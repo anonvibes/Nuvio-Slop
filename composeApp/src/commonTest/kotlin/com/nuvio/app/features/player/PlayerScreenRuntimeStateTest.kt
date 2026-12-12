@@ -30,6 +30,42 @@ class PlayerScreenRuntimeStateTest {
         assertFalse(PlayerScreenRuntime(testPlayerScreenArgs()).controlsVisible)
     }
 
+    private fun autoSelectedRuntime() = PlayerScreenRuntime(
+        testPlayerScreenArgs().copy(
+            sourceUrl = "https://example.com/video.mp4?token=expired",
+            sourceAutoSelected = true,
+        )
+    ).apply {
+        playerSettingsUiState = playerSettingsUiState.copy(
+            streamAutoPlayMode = StreamAutoPlayMode.FIRST_STREAM,
+            streamAutoPlayFallbackOnFailure = true,
+            autoSwitchPlaybackEngineOnError = false,
+        )
+    }
+
+    @Test
+    fun startupTimeoutLeavesAnExpiredLinkRefreshInCharge() = runTest {
+        val runtime = autoSelectedRuntime().apply { scope = backgroundScope }
+        assertTrue(runtime.tryRefreshExpiredLinkAfterError("expired"))
+        assertTrue(runtime.tryFallbackToNextSourceAfterError("timeout"))
+        assertNull(runtime.sourceFallbackJob)
+        assertTrue(runtime.credentialRefreshJob?.isActive == true)
+
+        runtime.credentialRefreshJob?.cancel()
+        runtime.showErrorUnlessSourceFallback("expired")
+        assertTrue(runtime.sourceFallbackJob?.isActive == true)
+    }
+
+    @Test
+    fun latePlaybackErrorDoesNotRefreshALinkDuringFallback() = runTest {
+        val runtime = autoSelectedRuntime().apply { scope = backgroundScope }
+        assertTrue(runtime.tryFallbackToNextSourceAfterError("timeout"))
+        assertTrue(runtime.tryRefreshExpiredLinkAfterError("expired"))
+        assertNull(runtime.credentialRefreshJob)
+        assertNull(runtime.credentialRefreshAttemptedSourceUrl)
+        assertTrue(runtime.sourceFallbackJob?.isActive == true)
+    }
+
     @Test
     fun subtitleAppearanceUpdatesWithoutAPlaybackSnapshot() {
         val runtime = PlayerScreenRuntime(testPlayerScreenArgs())
