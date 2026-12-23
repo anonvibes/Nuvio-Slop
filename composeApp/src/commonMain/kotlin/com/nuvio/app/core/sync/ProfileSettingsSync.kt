@@ -143,7 +143,7 @@ object ProfileSettingsSync {
 
                 val directRemoteJson = fetchRemoteSettingsJson(profileId)
                 if (ProfileRepository.activeProfileId != profileId) return@withLock false
-                val inheritedFromPrimary = directRemoteJson == null && profileId != PRIMARY_PROFILE_ID
+                val inheritedFromPrimary = !com.nuvio.app.core.network.OFFICIAL_NUVIO_SERVER && directRemoteJson == null && profileId != PRIMARY_PROFILE_ID
                 val remoteJson = directRemoteJson ?: if (inheritedFromPrimary) {
                     fetchRemoteSettingsJson(PRIMARY_PROFILE_ID)
                 } else {
@@ -426,6 +426,7 @@ object ProfileSettingsSync {
 
     /** Publish this profile's TMDB choices so a fresh device or platform agrees on its next pull. */
     private suspend fun publishKidsTmdbLocked(profileId: Int, settings: JsonObject) {
+        if (com.nuvio.app.core.network.OFFICIAL_NUVIO_SERVER) return
         if (profileId to settings.toString() == lastKidsTmdbSignature) return
         writeSharedKidsTmdb(profileId, settings)
         rememberKidsTmdb(profileId, settings)
@@ -443,6 +444,7 @@ object ProfileSettingsSync {
         remoteJson: JsonObject,
         remoteIsInherited: Boolean,
     ): JsonObject {
+        if (com.nuvio.app.core.network.OFFICIAL_NUVIO_SERVER) return remoteJson
         return runCatching {
             val shared = sharedTmdbSettings(fetchPlatformSettingsJson(profileId, KIDS_TMDB_SHARED_SYNC_PLATFORM))
             if (shared != null) {

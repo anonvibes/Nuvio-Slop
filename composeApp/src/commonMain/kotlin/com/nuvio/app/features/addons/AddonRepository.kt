@@ -183,7 +183,7 @@ object AddonRepository {
             val rows = SupabaseProvider.client.postgrest
                 .from("addons")
                 .select {
-                    filter { eq("profile_id", effectiveProfileId) }
+                    filter { eq("profile_id", addonSourceProfileId(effectiveProfileId)) }
                     order("sort_order", Order.ASCENDING)
                 }
                 .decodeList<AddonRow>()
@@ -303,6 +303,7 @@ object AddonRepository {
      * add-on is not undone on the next launch.
      */
     suspend fun seedDefaultAddonsIfEmpty(profileId: Int) {
+        if (com.nuvio.app.core.network.OFFICIAL_NUVIO_SERVER && !AuthRepository.state.value.isAnonymous) return
         if (profileId != currentProfileId) return
         val profile = ProfileRepository.state.value.profiles.find { it.profileIndex == profileId }
         // Kids profiles get their managed KidsScreen add-on; linked profiles inherit another profile's add-ons.
@@ -575,7 +576,15 @@ object AddonRepository {
         }
     }
 
+    /** On the official service a profile that uses the main profile's add-ons reads profile 1's list. */
+    private fun addonSourceProfileId(profileId: Int): Int {
+        if (!com.nuvio.app.core.network.OFFICIAL_NUVIO_SERVER || profileId == 1) return profileId
+        val profile = ProfileRepository.state.value.profiles.firstOrNull { it.profileIndex == profileId }
+        return if (profile?.usesPrimaryAddons == true) 1 else profileId
+    }
+
     private fun pushToServer() {
+        if (addonSourceProfileId(currentProfileId) != currentProfileId) return
         if (!shouldPushAddonsToServer(AuthRepository.state.value)) {
             log.d { "pushToServer() — skipped: registered authenticated session required" }
             return
@@ -782,6 +791,7 @@ object AddonRepository {
      * active; does not touch currentProfileId/initialized/_uiState.
      */
     suspend fun copyPrimaryAddonsToProfile(targetProfileId: Int, allowlist: List<String>?) {
+        if (com.nuvio.app.core.network.OFFICIAL_NUVIO_SERVER) return
         if (targetProfileId == 1) return
         val primaryItems = fetchPrimaryAddonsForPicker()
         val selected = (if (allowlist == null) primaryItems else primaryItems.filter { it.manifestUrl in allowlist })

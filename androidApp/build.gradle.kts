@@ -227,6 +227,10 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-test-manifest:${libs.versions.composeMultiplatform.get()}")
 }
 
-extra["usenetSdkDirectory"] = androidComponents.sdkComponents.sdkDirectory.get().asFile.absolutePath
-extra["usenetNdkVersion"] = android.ndkVersion
-apply(from = rootProject.file("native/usenet/android.gradle.kts"))
+// No Android SDK on the PC that builds the desktop backend: only wire the Usenet engine in when one is found.
+val usenetSdkDirectory = runCatching { androidComponents.sdkComponents.sdkDirectory.get().asFile.absolutePath }.getOrNull()
+if (usenetSdkDirectory != null) {
+    extra["usenetSdkDirectory"] = usenetSdkDirectory
+    extra["usenetNdkVersion"] = android.ndkVersion
+    apply(from = rootProject.file("native/usenet/android.gradle.kts"))
+}

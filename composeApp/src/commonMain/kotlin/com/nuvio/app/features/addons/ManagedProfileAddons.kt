@@ -48,6 +48,7 @@ internal fun isManagedSubtitlesUrl(url: String): Boolean =
  * or dropped when a configured Pro row already exists.
  */
 internal fun withRecommendedSubtitles(rows: List<AddonRow>): List<AddonRow> {
+    if (com.nuvio.app.core.network.OFFICIAL_NUVIO_SERVER) return rows
     var hasPro = rows.any { isConfiguredOpenSubtitlesProUrl(it.url) }
     val migrated = rows.mapNotNull { row ->
         when {

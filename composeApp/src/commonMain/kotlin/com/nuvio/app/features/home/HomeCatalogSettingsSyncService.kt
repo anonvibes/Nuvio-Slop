@@ -104,7 +104,7 @@ object HomeCatalogSettingsSyncService {
             // profile's layout and seeds its own row with it, instead of falling back to stock
             // defaults. Same intent as ProfileSettingsSync.seedProfileFromCurrent, but this also
             // covers profiles created before the seeding path existed.
-            val inheritedFromPrimary = directBlob == null && profileId != PRIMARY_PROFILE_ID
+            val inheritedFromPrimary = !com.nuvio.app.core.network.OFFICIAL_NUVIO_SERVER && directBlob == null && profileId != PRIMARY_PROFILE_ID
             val remoteBlob = directBlob
                 ?: if (inheritedFromPrimary) fetchRemoteBlob(PRIMARY_PROFILE_ID) else null
             val remotePayload = remoteBlob?.let { blob ->
@@ -175,6 +175,7 @@ object HomeCatalogSettingsSyncService {
      * just like [pullFromServer] does for a profile without a row of its own.
      */
     suspend fun seedProfileFrom(sourceProfileId: Int, profileId: Int): Boolean = runCatching {
+        if (com.nuvio.app.core.network.OFFICIAL_NUVIO_SERVER) return@runCatching false
         if (sourceProfileId == profileId || currentPullToken(sourceProfileId) == null) {
             return@runCatching false
         }
@@ -235,6 +236,7 @@ object HomeCatalogSettingsSyncService {
     }
 
     private suspend fun pushToRemote(token: PullToken) {
+        if (com.nuvio.app.core.network.OFFICIAL_SERVER_HOME_LAYOUT_READ_ONLY) return
         runCatching {
             val payload = HomeCatalogSettingsRepository.exportToSyncPayload()
             val jsonElement = mergedSharedPayloadJson(token, payload)
