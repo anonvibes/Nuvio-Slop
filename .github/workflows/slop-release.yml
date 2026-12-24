@@ -44,6 +44,11 @@ jobs:
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
+      # Keeps compiled Rust libraries between runs. GitHub drops caches unused for a week.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-ui/src-tauri -> target
+          cache-on-failure: true
       - name: Write sign-in settings
         env:
           PROPERTIES: ${{ secrets.NUVIO_LOCAL_PROPERTIES }}
