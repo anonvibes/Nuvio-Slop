@@ -112,11 +112,11 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v8
         with:
-          path: assets
+          path: downloads
           merge-multiple: true
       - name: Create the release
         run: |
-          test -s assets/Nuvio-Slop-Windows-x64.zip
-          (cd assets && sha256sum * > SHA256SUMS.txt)
+          test -s downloads/Nuvio-Slop-Windows-x64.zip
+          (cd downloads && sha256sum * > SHA256SUMS.txt)
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Nuvio-Slop $TAG" --notes-file docs/releases/slop.md --latest assets/*
+            --title "Nuvio-Slop $TAG" --notes-file docs/releases/slop.md --latest downloads/*
