@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Nuvio",
+  "productName": "Nuvio-Slop",
   "version": "0.1.0",
   "identifier": "com.nuvio.media.desktop.preview",
   "mainBinaryName": "Nuvio",
@@ -13,7 +13,7 @@
   "app": {
     "windows": [
       {
-        "title": "Nuvio",
+        "title": "Nuvio-Slop",
         "width": 1280,
         "height": 800,
         "minWidth": 900,

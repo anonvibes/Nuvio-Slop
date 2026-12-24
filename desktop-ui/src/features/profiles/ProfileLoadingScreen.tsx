@@ -59,6 +59,6 @@ export function ProfileLoadingScreen({ startup = false }: { startup?: boolean })
     ...(transition?.backgroundUrl ? { backgroundImage: `linear-gradient(#00000047,#00000047),url("${transition.backgroundUrl}")` } : {}),
   } as CSSProperties;
   return <div className={`profile-picker profile-loading-screen ${startup ? 'startup-loading-screen' : ''} ${leaving?'leaving':''}`} style={style} role="status" aria-label={startup ? 'Starting Nuvio' : 'Loading profile'} aria-live="polite">
-    <div className="profile-loading-content"><img src="/images/nuvio-wordmark.png" alt="Nuvio" /><LoadingArc /></div>
+    <div className="profile-loading-content"><img src="/images/nuvio-slop-wordmark.svg" alt="Nuvio-Slop" /><LoadingArc /></div>
   </div>;
 }

@@ -46,7 +46,7 @@ export function AuthPage() {
   return <main className="auth-page">
     <section className="auth-brand-pane" aria-label="Nuvio">
       <div className="auth-brand-copy">
-        <img className="auth-brand-wordmark" src="/images/nuvio-wordmark.png" alt="Nuvio" />
+        <img className="auth-brand-wordmark" src="/images/nuvio-slop-wordmark.svg" alt="Nuvio-Slop" />
         <h1>{t('compose_auth_tagline')}</h1>
         <p>{t('compose_auth_sign_up_subtitle')}</p>
       </div>

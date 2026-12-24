@@ -51,6 +51,6 @@ export function SettingsLayout({ children }: { children: ReactNode }) {
     <aside className="settings-sidebar"><h1>Settings</h1><nav aria-label="Settings categories">{[
       ['account','Account',UserCircle],['general','General',Settings],['about','About',Info],['advanced','Advanced',SlidersHorizontal],
     ].map(([id,label,Icon]) => { const Glyph=Icon as typeof Info;return <Link key={String(id)} to={`/settings?category=${id}`} className={category===id?'selected':''} aria-current={category===id?'page':undefined}><span><Glyph size={23}/></span>{String(label)}</Link>; })}</nav></aside>
-    <div className="settings-pane"><div className="settings-pane-inner">{children}</div>{root&&<footer className="settings-attribution"><img src="/images/nuvio-wordmark.png" alt="Nuvio"/><div>Made with ❤️ by Tapframe and friends</div><div>Version {version}{about?.versionCode!=null?` (${about.versionCode})`:null}</div>{about?.basedOnVersion&&<div>Based on Nuvio {about.basedOnVersion}</div>}</footer>}</div>
+    <div className="settings-pane"><div className="settings-pane-inner">{children}</div>{root&&<footer className="settings-attribution"><img src="/images/nuvio-slop-wordmark.svg" alt="Nuvio-Slop"/><div>Made with ❤️ by Tapframe and friends</div><div>Version {version}{about?.versionCode!=null?` (${about.versionCode})`:null}</div>{about?.basedOnVersion&&<div>Based on Nuvio {about.basedOnVersion}</div>}</footer>}</div>
   </div>;
 }

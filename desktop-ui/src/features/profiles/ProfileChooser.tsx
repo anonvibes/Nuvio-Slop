@@ -29,7 +29,7 @@ export function ProfileChooser({ onSelected, onBack }: { onSelected?:()=>void; o
   return <main className="profile-picker" style={style}>
     {onBack&&<button className="profile-picker-back" onClick={onBack} aria-label="Back"><ArrowLeft size={24}/></button>}
     <div className="profile-picker-content">
-      <img className="profile-picker-wordmark" src="/images/nuvio-wordmark.png" alt="Nuvio"/>
+      <img className="profile-picker-wordmark" src="/images/nuvio-slop-wordmark.svg" alt="Nuvio-Slop"/>
       <h1>Who's watching?</h1>
       <div className="profile-picker-row">{session.profiles.map((profile,index)=>{
         const profileColor=snapshot?.items.find(item=>item.id===profile.id)?.avatarColorHex??profile.color;
