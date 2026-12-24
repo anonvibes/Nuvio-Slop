@@ -95,38 +95,37 @@ jobs:
             --config '{"bundle":{"active":true,"targets":["dmg"],"macOS":{"minimumSystemVersion":"11.0","signingIdentity":"-"}}}'
           mkdir -p "$GITHUB_WORKSPACE/out"
           cp src-tauri/target/release/bundle/dmg/*.dmg "$GITHUB_WORKSPACE/out/Nuvio-Slop-${{ matrix.name }}.dmg"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.name }}
-          path: |
-            out/*.zip
-            out/*.dmg
-          if-no-files-found: error
-          retention-days: 3
+      # Publish each download as soon as it is built, so Windows does not wait for the Mac machines.
+      - name: Publish this download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          # The first job to finish creates the release; the others find it there.
+          gh release view "$TAG" >/dev/null 2>&1 ||
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "Nuvio-Slop $TAG" \
+              --notes-file docs/releases/slop.md --latest=false ||
+            gh release view "$TAG" >/dev/null
+          # Old checksums would not match a replaced file; the checksums job writes new ones.
+          gh release delete-asset "$TAG" SHA256SUMS.txt --yes 2>/dev/null || true
+          gh release upload "$TAG" --clobber out/Nuvio-Slop-${{ matrix.name }}.*
+          # Only a release with the Windows download becomes the one the README links to.
+          # Filling in an older release must not move the link back to it.
+          newest=$(gh release list --limit 1 --json tagName --jq '.[0].tagName')
+          if [[ "$RUNNER_OS" == Windows && "$newest" == "$TAG" ]]; then gh release edit "$TAG" --latest; fi
 
-  release:
-    name: Publish
+  checksums:
+    name: Checksums
     needs: build
-    # Publish whatever built: a failed Mac build must not hold back Windows.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
       TAG: ${{ inputs.tag }}
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/download-artifact@v8
-        with:
-          path: downloads
-          merge-multiple: true
-      - name: Create the release
+      - name: List checksums for everything that was published
         run: |
-          test -s downloads/Nuvio-Slop-Windows-x64.zip
-          (cd downloads && sha256sum * > SHA256SUMS.txt)
-          # A second run adds the builds that were missing the first time.
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber downloads/*
-          else
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-              --title "Nuvio-Slop $TAG" --notes-file docs/releases/slop.md --latest downloads/*
-          fi
+          gh release download "$TAG" --pattern 'Nuvio-Slop-*' --dir downloads
+          (cd downloads && sha256sum Nuvio-Slop-* > SHA256SUMS.txt)
+          gh release upload "$TAG" --clobber downloads/SHA256SUMS.txt
