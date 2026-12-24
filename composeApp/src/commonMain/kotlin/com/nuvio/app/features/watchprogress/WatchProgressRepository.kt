@@ -1366,7 +1366,10 @@ object WatchProgressRepository {
 
     fun continueWatching(): List<WatchProgressEntry> {
         ensureLoaded()
-        return currentEntries().continueWatchingEntries()
+        ContinueWatchingPreferencesRepository.ensureLoaded()
+        return currentEntries().continueWatchingEntries(
+            preferFurthestEpisode = ContinueWatchingPreferencesRepository.uiState.value.upNextFromFurthestEpisode,
+        )
     }
 
     fun refreshEpisodeProgress(contentId: String, forceRefresh: Boolean = false) {

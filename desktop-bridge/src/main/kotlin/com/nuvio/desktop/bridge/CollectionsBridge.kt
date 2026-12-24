@@ -207,7 +207,7 @@ object CollectionsBridge {
 
     private fun catalog(params: JsonObject): AvailableCatalog {
         val c = params.jsonObject
-        return AvailableCatalog(c.str("addonId"), c.str("addonName"), c.str("type"), c.str("catalogId"), c.str("catalogName"), c["genreOptions"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty(), c.bool("genreRequired", false))
+        return AvailableCatalog(c.str("addonId"), c.str("addonName"), c.str("type"), c.str("catalogId"), c.str("catalogName"), c["genreOptions"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty(), c.bool("genreRequired", false), defaultGenre = c.optionalStr("defaultGenre"))
     }
     private fun source(value: JsonObject): CollectionSource = json.decodeFromJsonElement(value)
     private fun filters(value: JsonObject): TmdbCollectionFilters = json.decodeFromJsonElement(value)
@@ -218,7 +218,7 @@ object CollectionsBridge {
     )
     private fun catalogJson(c: AvailableCatalog) = buildJsonObject {
         put("addonId", c.addonId); put("addonName", c.addonName); put("type", c.type); put("catalogId", c.catalogId); put("catalogName", c.catalogName)
-        put("genreOptions", JsonArray(c.genreOptions.map(::JsonPrimitive))); put("genreRequired", c.genreRequired)
+        put("genreOptions", JsonArray(c.genreOptions.map(::JsonPrimitive))); put("genreRequired", c.genreRequired); putNullable("defaultGenre", c.defaultGenre)
     }
     private fun traktResultJson(value: TraktPublicListSearchResult) = buildJsonObject {
         put("traktListId", value.traktListId); put("title", value.title); put("subtitle", value.subtitle)
