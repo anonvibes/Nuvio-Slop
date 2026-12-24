@@ -60,6 +60,19 @@ object DetailsExtrasBridge {
         "details.shuffle.snapshot", "details.shuffle.pick", "details.shuffle.save" -> shuffleSnapshot(method, params)
         "details.extras" -> metaDetailsJson(requireMeta(params.str("type"), params.str("id")))
         "details.comments.page" -> commentsPage(params)
+        "trailers.resolve" -> {
+            // A trailer the user picked from the list. Null sources let the UI open YouTube instead.
+            val url = params.str("url")
+            require(java.net.URI(url).host?.removePrefix("www.") in setOf("youtube.com", "youtu.be")) { "Not a YouTube address" }
+            val source = try {
+                TrailerPlaybackResolver.resolveWebPlayableFromYouTubeUrl(url)
+            } catch (cancelled: kotlin.coroutines.cancellation.CancellationException) { throw cancelled }
+            catch (_: Throwable) { null }
+            buildJsonObject {
+                putNullable("videoUrl", source?.videoUrl)
+                putNullable("audioUrl", source?.audioUrl)
+            }
+        }
         "trailers.resolveHover" -> {
             // Same extraction path as Kotlin hover previews: cached meta,
             // hero trailer selection, then platform YouTube resolution. No

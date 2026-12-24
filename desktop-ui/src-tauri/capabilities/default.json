@@ -3,6 +3,6 @@
   "identifier": "default",
   "description": "Minimal application permissions for the Nuvio desktop shell.",
   "windows": ["main"],
-  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "core:window:allow-is-fullscreen", "core:window:allow-set-fullscreen"]
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "core:window:allow-is-fullscreen", "core:window:allow-set-fullscreen", "core:webview:allow-set-webview-zoom"]
 }
 

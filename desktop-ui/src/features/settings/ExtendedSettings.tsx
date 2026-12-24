@@ -25,6 +25,7 @@ type PlaybackSnapshot = {
   animeSkipClientId: string; introDbApiKey: string;
   streamAutoPlayNextEpisodeEnabled: boolean; streamAutoPlayNextEpisodeFallbackEnabled: boolean; stillWatchingEnabled?: boolean; stillWatchingEpisodeThreshold?: number; streamAutoPlayPreferBingeGroup: boolean; streamAutoPlayReuseBingeGroup: boolean; nextEpisodeThresholdMode: 'PERCENTAGE' | 'MINUTES_BEFORE_END'; nextEpisodeThresholdPercent: number; nextEpisodeThresholdMinutesBeforeEnd: number; preloadNextEpisodeSources: boolean; useLibass: boolean; nvidiaRtxSuperResolutionEnabled: boolean; nvidiaRtxHdrEnabled: boolean;
   nvidiaRtxSuperResolutionSupported: boolean;
+  externalPlayerSupported?: boolean; externalPlayerEnabled?: boolean; externalPlayerForwardSubtitles?: boolean; externalPlayerId?: string | null; externalPlayers?: Array<{ id: string; name: string; supportsPlaybackOptions: boolean }>;
 };
 type MetadataSnapshot = { items: Array<{ key: string; title: string; description: string; enabled: boolean; order: number; tabGroup: number | null; canBeTabbed: boolean }>; backgroundMode: 'normal' | 'cinematic' | 'dominant_color'; heroTrailerPlayback: boolean; heroTrailerPlaybackSupported?: boolean; tabLayout: boolean; episodeCardStyle: 'horizontal' | 'list'; blurUnwatchedEpisodes: boolean; posterTransitionEnabled: boolean; showOverallRatings: boolean; episodeRatingsVisibility: 'show_all' | 'hide_episodes' | 'hide_unwatched_episodes'; episodeShuffleAvailable: boolean };
 type P2PSnapshot = { available: boolean; enabled: boolean; enableUpload: boolean; hideTorrentStats: boolean; torrentProfile: 'SOFT' | 'BALANCED' | 'FAST'; cacheSize: 'NONE' | 'GB_2' | 'GB_5' | 'GB_10'; cache: { usedBytes: number; protectedBytes: number; isClearing: boolean; hasMeasurement: boolean }; stream: { state: 'idle' | 'connecting' | 'streaming' | 'error'; downloadSpeed: number | string | null; uploadSpeed: number | string | null; peers: number; seeds: number; bufferProgress: number; totalProgress: number; errorMessage: string | null } };
@@ -108,6 +109,7 @@ export function PlaybackSettingsPage() {
       <Toggle title="Pause Overlay" description="Show details overlay after 5 seconds while paused." checked={s.pauseOverlayEnabled} onChange={(value) => set('pauseOverlayEnabled', value)} />
       <Toggle title="Content Warnings" description="Show parental guidance overlay when playback starts." checked={s.showParentalGuide} onChange={(value) => set('showParentalGuide', value)} />
     </SettingCard>
+    {s.externalPlayerSupported && <ExternalPlayerSettings settings={s} set={set} run={run} />}
     <SettingCard icon={Volume2} title="Subtitle and audio">
       <LanguageField title="Preferred Audio Language" value={s.preferredAudioLanguage} choices={['default', 'device', 'original', ...s.availableLanguages]} onSave={(value) => set('preferredAudioLanguage', value)} />
       <LanguageField title="Secondary Audio Language" value={s.secondaryPreferredAudioLanguage} choices={[null, 'original', ...s.availableLanguages]} onSave={(value) => set('secondaryPreferredAudioLanguage', value)} />
@@ -135,7 +137,6 @@ export function PlaybackSettingsPage() {
       {style.outlineEnabled && <><ColorSetting title="Outline color" value={style.outlineColor} kind="text" onChange={(value) => updateSubtitle({ outlineColor: value })} /><NumberField title="Outline width" value={style.outlineWidth} min={0} max={10} onSave={(value) => updateSubtitle({ outlineWidth: value })} /></>}
       <Toggle title="Use libass for ASS/SSA subtitles" description="Experimental: advanced ASS/SSA rendering (styles, positioning, animations)." checked={s.useLibass} onChange={(value) => set('useLibass', value)} />
     </SettingCard>
-    {s.nvidiaRtxSuperResolutionSupported && <SettingCard icon={Gauge} title="NVIDIA RTX Video"><Toggle title="RTX Video Super Resolution" description="Upscale low-resolution video using NVIDIA RTX AI Super Resolution." checked={s.nvidiaRtxSuperResolutionEnabled} onChange={(value) => set('nvidiaRtxSuperResolutionEnabled', value)} /><Toggle title="RTX Video HDR" description="Converts SDR video to HDR output using NVIDIA RTX AI for better contrast, colors and brightness. Requires Windows HDR enabled and an HDR-capable display." checked={s.nvidiaRtxHdrEnabled} onChange={(value) => set('nvidiaRtxHdrEnabled', value)} /></SettingCard>}
     <SettingCard icon={Gauge} title="Stream selection">
       <Toggle title="Reuse the last stream link" checked={s.streamReuseLastLinkEnabled} onChange={(value) => set('streamReuseLastLinkEnabled', value)} />
       {s.streamReuseLastLinkEnabled && <Select title="Remember link for" value={String(s.streamReuseLastLinkCacheHours)} values={['1', '2', '3', '6', '12', '24', '48', '72', '168']} labels={['1 hour', '2 hours', '3 hours', '6 hours', '12 hours', '24 hours', '2 days', '3 days', '7 days']} onChange={(value) => set('streamReuseLastLinkCacheHours', Number(value))} />}
@@ -175,6 +176,17 @@ export function PlaybackSettingsPage() {
       {s.nextEpisodeThresholdMode === 'PERCENTAGE' ? <NumberField title="Play next at" value={s.nextEpisodeThresholdPercent} min={97} max={100} step={0.5} onSave={(value) => set('nextEpisodeThresholdPercent', value)} suffix="%" /> : <NumberField title="Play next before end" value={s.nextEpisodeThresholdMinutesBeforeEnd} min={0} max={3.5} step={0.5} onSave={(value) => set('nextEpisodeThresholdMinutesBeforeEnd', value)} suffix="min" />}
     </SettingCard>
   </SubPage>;
+}
+
+function ExternalPlayerSettings({ settings: s, set, run }: { settings: PlaybackSnapshot; set: (key: string, value: unknown) => void; run: (method: string) => Promise<void> }) {
+  const players = s.externalPlayers ?? [];
+  const selected = players.find((player) => player.id === s.externalPlayerId);
+  return <SettingCard icon={Film} title="External player" description="Play videos in VLC, mpv or another program instead of the built-in player.">
+    <Toggle title="Use an external player" description={players.length ? 'Torrents and media-server titles still use the built-in player. Continue Watching follows mpv and VLC only.' : 'No player was found. Choose a program first.'} checked={s.externalPlayerEnabled ?? false} disabled={!players.length} onChange={(value) => set('externalPlayerEnabled', value)} />
+    {!!players.length && <Select title="Player" value={s.externalPlayerId ?? ''} values={players.map((player) => player.id)} labels={players.map((player) => player.name)} onChange={(value) => set('externalPlayerId', value)} />}
+    <button type="button" className="settings-choice-row" onClick={() => void run('playbackSettings.chooseExternalPlayer').catch(() => {})}><span><strong>Choose another program</strong><span>Pick its .exe file. The window may take a moment to appear.</span></span><ChevronRight size={17} /></button>
+    {s.externalPlayerEnabled && selected?.supportsPlaybackOptions !== false && <Toggle title="Send subtitles to the player" description="Download subtitles in your preferred languages and pass them on." checked={s.externalPlayerForwardSubtitles ?? false} onChange={(value) => set('externalPlayerForwardSubtitles', value)} />}
+  </SettingCard>;
 }
 
 function ColorSetting({ title, value, kind, onChange }: { title: string; value: string; kind: 'text' | 'background'; onChange: (value: string) => void }) {

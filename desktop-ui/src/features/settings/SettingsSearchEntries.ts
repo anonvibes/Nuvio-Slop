@@ -18,7 +18,7 @@ export type SettingsSearchEntry = {
 
 /** Require every meaningful query word, then rank specific controls over page matches. */
 export function searchSettings(query: string, entries = settingsSearchEntries): SettingsSearchEntry[] {
-  return entries.filter(entry => !['account-delete', 'external-player', 'tunneled-playback', 'dv7-hevc', 'libass-render'].includes(entry.key))
+  return entries.filter(entry => !['account-delete', 'tunneled-playback', 'dv7-hevc', 'libass-render'].includes(entry.key))
     .map((entry, index) => ({ entry, index, score: settingsMatchScore(query, [
       [entry.title, 50], [entry.keywords ?? '', 35], [entry.description, 20],
       [entry.page, 10], [entry.section, 10], [entry.category, 5], [entry.route, 3],
@@ -50,6 +50,7 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
   row('mdblist-authentication', 'MDBList', 'Connect or disconnect your MDBList account.', 'Tracking', 'Tracking providers', '/settings/integrations/tracking', 'account'),
   page('layout', 'Layout', 'Home, streams, collections, and detail pages', '/settings/appearance'),
   row('theme', 'Theme', 'Choose the application color theme.', 'Layout', 'Theme', '/settings/appearance'),
+  row('interface-size', 'Interface size', 'Make everything bigger or smaller. Ctrl +, Ctrl - and Ctrl 0.', 'Layout', 'Display', '/settings/appearance'),
   row('amoled', 'AMOLED black', 'Use a true black background.', 'Layout', 'Display', '/settings/appearance'),
   row('app-language', 'App language', 'Choose the language used by Nuvio.', 'Layout', 'Display', '/settings/appearance'),
   page('content-discovery', 'Content & Discovery', 'Manage addons and discovery sources.', '/settings/content'),
@@ -152,7 +153,6 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
     ['subtitle-bold', 'Bold subtitles', 'Use bold subtitle text.'],
     ['forced-subtitles', 'Use Forced Subtitles', 'Display forced foreign language dialogue.'],
     ['strip-sdh', 'Strip SDH Subtitles', 'Remove hearing impaired closed caption annotations.'],
-    ['rtx-super-resolution', 'RTX Video Super Resolution', 'NVIDIA AI video upscaling.'],
     ['preload-next', 'Preload Next Episode Sources', 'Search for next episode streams in the background.'],
   ].map(([key, title, description]) => row(key, title, description, 'Playback', 'Player', '/settings/playback')),
   row('discord-presence', 'Discord Rich Presence', 'Show what you are watching in Discord activity.', 'Advanced', 'Integrations', '/settings/advanced', 'advanced'),
@@ -177,6 +177,7 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
   row('poster-width', 'Poster width', 'Adjust poster card width.', 'Poster Customization', 'Poster Card Style', '/settings/appearance/posters'),
   row('poster-radius', 'Poster radius', 'Adjust poster corner radius.', 'Poster Customization', 'Poster Card Style', '/settings/appearance/posters'),
   row('poster-landscape', 'Landscape posters', 'Choose the poster card orientation.', 'Poster Customization', 'Poster Card Style', '/settings/appearance/posters'),
+  row('poster-library-badge', 'Mark titles in your library', 'Show a bookmark on posters of titles that are already in your library.', 'Poster Customization', 'Poster Card Style', '/settings/appearance/posters'),
   row('poster-hide-labels', 'Hide poster labels', 'Hide labels displayed over posters.', 'Poster Customization', 'Poster Card Style', '/settings/appearance/posters'),
   row('poster-card-depth', 'Card depth effect', 'Adjust the poster card depth effect.', 'Poster Customization', 'Card Depth', '/settings/appearance/posters'),
   page('hover-preview', 'Hover Preview', 'Configure poster hover cards and their opening delay.', '/settings/appearance/hover-preview'),
@@ -213,7 +214,6 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
   row('player-license', 'Playback license', 'Third-party playback component licenses.', 'Licenses & Attributions', 'About', '/settings/licenses', 'about'),
   page('advanced', 'Advanced', 'Startup and profile behavior.', '/settings/advanced', 'advanced'),
   row('remember-last-profile', 'Remember Last Profile', 'Remember last selected profile at startup.', 'Advanced', 'Startup', '/settings/advanced', 'advanced'),
-  row('desktop-opengl-renderer', 'Use OpenGL renderer', 'May fix interface stutter or flicker with NVIDIA G-SYNC and some high-refresh-rate displays.', 'Advanced', 'Windows Graphics', '/settings/advanced', 'advanced'),
   row('sentry-crash-reports', 'Sentry Crash Reports', 'Choose whether to send safe diagnostic crash reports.', 'Advanced', 'Diagnostics', '/settings/advanced', 'advanced'),
   row('clear-cw-cache', 'Clear Continue Watching Cache', 'Remove cached Continue Watching data and refresh watch progress.', 'Advanced', 'Cache', '/settings/advanced', 'advanced'),
 ];

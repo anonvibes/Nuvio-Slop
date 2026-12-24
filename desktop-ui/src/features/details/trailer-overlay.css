@@ -1,0 +1,6 @@
+.dialog-backdrop.trailer-overlay{background:#000e}
+.trailer-overlay .dialog-surface{position:relative;width:min(1280px,calc(100vw - 48px),calc((100vh - 48px) * 16 / 9));max-width:none;max-height:none;aspect-ratio:16/9;padding:0;border:0;border-radius:16px;overflow:hidden;background:#000}
+.trailer-overlay-stage{position:absolute;inset:0;cursor:pointer}
+.trailer-overlay-stage .hover-trailer{object-fit:contain}
+.trailer-overlay-spinner{position:absolute;top:calc(50% - 14px);left:calc(50% - 14px);color:#fff}
+.trailer-overlay-close{position:absolute;top:12px;right:12px;z-index:1;display:grid;place-items:center;width:40px;height:40px;border:0;border-radius:50%;background:#000a;color:#fff;cursor:pointer}

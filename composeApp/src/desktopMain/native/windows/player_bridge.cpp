@@ -92,6 +92,24 @@ constexpr UINT kUiTaskTimeoutMs = 2000;
 constexpr UINT kShutdownJoinTimeoutMs = 3000;
 constexpr double kMaxVolumePercent = 200.0;
 
+// True for a resolved YouTube stream's HLS playlist: one on manifest.googlevideo.com, or the app's slim local
+// copy of it (TrailerExtractionPlatform.singleUrlManifest names those files "nuvio-youtube-hls-*.m3u8").
+bool isYouTubeHlsManifest(const std::string &url) {
+    size_t nameStart = url.find_last_of("/\\");
+    std::string name = url.substr(nameStart == std::string::npos ? 0 : nameStart + 1);
+    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+    if (name.rfind("nuvio-youtube-hls-", 0) == 0 && name.size() > 5 && name.compare(name.size() - 5, 5, ".m3u8") == 0) {
+        return true;
+    }
+    size_t hostStart = url.find("://");
+    if (hostStart == std::string::npos) return false;
+    hostStart += 3;
+    size_t hostEnd = url.find_first_of(":/?#", hostStart);
+    std::string host = url.substr(hostStart, hostEnd == std::string::npos ? std::string::npos : hostEnd - hostStart);
+    std::transform(host.begin(), host.end(), host.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+    return host == "manifest.googlevideo.com";
+}
+
 const wchar_t *kMessageWindowClass = L"NuvioPlayerBridgeMessageWindow";
 const wchar_t *kContainerWindowClass = L"NuvioPlayerBridgeContainerWindow";
 const wchar_t *kPipWindowClass = L"NuvioPlayerBridgePipWindow";
@@ -2132,10 +2150,15 @@ private:
             // Fork: multiple_requests=1 keeps one HTTP connection for the open/index/resume
             // requests mpv makes at start-up instead of reconnecting for each (see
             // StreamStartupWarmup.kt and docs/FORK_CHANGES.md).
-            setMpvOptionStringLocked(
-                "stream-lavf-o",
-                "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=%23%408,429,500,502,503,504,reconnect_delay_max=15,multiple_requests=1"
-            );
+            // Not for a YouTube stream's HLS playlist: with these options mpv never starts one. Segment
+            // reads end in "Will reconnect at <n> ... error=End of file" with backoff up to 15 s for each
+            // quality level the HLS demuxer opens while probing, so the player sits on "Starting stream...".
+            if (!isYouTubeHlsManifest(sourceUrl)) {
+                setMpvOptionStringLocked(
+                    "stream-lavf-o",
+                    "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=%23%408,429,500,502,503,504,reconnect_delay_max=15,multiple_requests=1"
+                );
+            }
             if (!preferredAudioLanguages.empty()) {
                 setMpvOptionStringLocked("alang", preferredAudioLanguages.c_str());
             }

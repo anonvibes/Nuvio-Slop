@@ -49,9 +49,11 @@ private data class StoredPosterCardStylePreferences(
     val homeHeroTrailerEnabled: Boolean = false,
     val alwaysShowLandscapeClearlogo: Boolean = false,
     val animatedArtworkMode: String = AnimatedArtworkMode.Always.name,
+    val showLibraryBadge: Boolean = false,
 )
 
 data class PosterCardStyleUiState(
+    val showLibraryBadge: Boolean = false,
     val widthDp: Int = DefaultPosterCardWidthDp,
     val heightDp: Int = DefaultPosterCardHeightDp,
     val cornerRadiusDp: Int = DefaultPosterCardCornerRadiusDp,
@@ -115,6 +117,13 @@ object PosterCardStyleRepository {
         ensureLoaded()
         if (_uiState.value.catalogLandscapeModeEnabled == enabled) return
         _uiState.value = _uiState.value.copy(catalogLandscapeModeEnabled = enabled)
+        persist()
+    }
+
+    fun setShowLibraryBadge(enabled: Boolean) {
+        ensureLoaded()
+        if (_uiState.value.showLibraryBadge == enabled) return
+        _uiState.value = _uiState.value.copy(showLibraryBadge = enabled)
         persist()
     }
 
@@ -238,6 +247,7 @@ object PosterCardStyleRepository {
                 animatedArtworkMode = AnimatedArtworkMode.entries
                     .firstOrNull { it.name == stored.animatedArtworkMode }
                     ?: AnimatedArtworkMode.Always,
+                showLibraryBadge = stored.showLibraryBadge,
             )
         } else {
             PosterCardStyleUiState()
@@ -261,6 +271,7 @@ object PosterCardStyleRepository {
                     homeHeroTrailerEnabled = _uiState.value.homeHeroTrailerEnabled,
                     alwaysShowLandscapeClearlogo = _uiState.value.alwaysShowLandscapeClearlogo,
                     animatedArtworkMode = _uiState.value.animatedArtworkMode.name,
+                    showLibraryBadge = _uiState.value.showLibraryBadge,
                 ),
             ),
         )

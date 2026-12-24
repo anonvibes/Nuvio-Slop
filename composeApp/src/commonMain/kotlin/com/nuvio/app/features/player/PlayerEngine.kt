@@ -19,6 +19,11 @@ interface PlayerEngineController {
     fun setMuted(muted: Boolean) {}
     /** Adjusts output volume by [deltaFraction] on a 0..1 scale; true when the platform applied it. */
     fun adjustVolumeBy(deltaFraction: Float): Boolean = false
+    /**
+     * Plays the listener's volume scaled by [fraction] without remembering the quieter level.
+     * 1 restores the listener's volume. Used while a sleep timer fades the audio out.
+     */
+    fun setVolumeFade(fraction: Float) {}
     fun getAudioTracks(): List<AudioTrack>
     fun getSubtitleTracks(): List<SubtitleTrack>
     fun applyAudioLanguagePreferences(languages: List<String>)
@@ -69,6 +74,11 @@ interface PlayerEngineController {
     }
 
     suspend fun getMediaInfo(): PlayerMediaInfo = PlayerMediaInfo()
+    /**
+     * Desktop: live values for the open Stream info panel (#27). Null means "nothing new right now"
+     * (no player, or the window is minimised): the caller keeps the values it has.
+     */
+    suspend fun getLiveStats(): PlayerLiveStats? = null
     /** The loaded file's chapters, unsorted; empty when the engine cannot read them. */
     suspend fun getChapters(): List<PlayerChapter> = emptyList()
 }
@@ -155,6 +165,8 @@ data class PlayerControlsState(
     val unmuteLabel: String = "Unmute",
     val showRemainingTimeLabel: String = "Show remaining time",
     val showElapsedTimeLabel: String = "Show elapsed time",
+    val showEndTimeLabel: String = "Show end time",
+    val timeEndsAtTemplate: String = "Ends {time}",
     val volumeLevelLabelFormat: String = "",
     val lockLabel: String = "Lock player controls",
     val unlockLabel: String = "Unlock player controls",
@@ -344,6 +356,22 @@ data class PlayerControlsState(
     val subtitleSyncStatusTitle: String = "Auto sync status",
     val streamInfoLabel: String = "Stream info",
     val streamInfoSections: List<PlayerControlInfoSection> = emptyList(),
+    val sleepTimerLabel: String = "Sleep timer",
+    val sleepTimerPanelTitle: String = "Sleep timer",
+    val sleepTimerOffLabel: String = "Off",
+    val sleepTimer15Label: String = "15 minutes",
+    val sleepTimer30Label: String = "30 minutes",
+    val sleepTimer45Label: String = "45 minutes",
+    val sleepTimer60Label: String = "60 minutes",
+    val sleepTimer90Label: String = "90 minutes",
+    val sleepTimerEndLabel: String = "End of episode",
+    val sleepTimerStopAfterLabel: String = "Stop after this episode",
+    val sleepTimerShortcutLabel: String = "Sleep timer (Z)",
+    val sleepTimerOption: String = "off",
+    val sleepTimerStopAfter: Boolean = false,
+    val sleepTimerRemainingLabel: String = "",
+    val sleepTimerFading: Boolean = false,
+    val sleepTimerActive: Boolean = false,
 )
 
 data class PlayerControlFilterItem(

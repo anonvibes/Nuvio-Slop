@@ -93,6 +93,12 @@ const subtitleModal = document.getElementById("subtitleModal");
 const speedModal = document.getElementById("speedModal");
 const speedOptionList = document.getElementById("speedOptionList");
 const speedPanelTitle = document.getElementById("speedPanelTitle");
+const sleepModal = document.getElementById("sleepModal");
+const sleepOptionList = document.getElementById("sleepOptionList");
+const sleepPanelTitle = document.getElementById("sleepPanelTitle");
+const sleepTimerButton = document.getElementById("sleepTimerButton");
+const sleepTimerLabel = document.getElementById("sleepTimerLabel");
+const sleepRemaining = document.getElementById("sleepRemaining");
 const audioPanelTitle = document.getElementById("audioPanelTitle");
 const audioTrackList = document.getElementById("audioTrackList");
 const subtitleTrackList = document.getElementById("subtitleTrackList");
@@ -246,6 +252,8 @@ let state = {
   unmuteLabel: "Unmute",
   showRemainingTimeLabel: "Show remaining time",
   showElapsedTimeLabel: "Show elapsed time",
+  showEndTimeLabel: "Show end time",
+  timeEndsAtTemplate: "Ends {time}",
   unlockLabel: "Unlock player controls",
   submitIntroLabel: "Submit Intro",
   videoSettingsLabel: "Video settings",
@@ -483,7 +491,9 @@ let playerToastTimer = 0;
 let playerToastToken = 0;
 let pendingSettingToastCommand = "";
 let pendingSettingToastToken = 0;
-let timeLabelShowRemaining = false;
+// #timeLabel cycles on click: "pos / dur", "-remaining", "Ends 22:47".
+const timeLabelModes = ["total", "remaining", "ends"];
+let timeLabelMode = "total";
 let isPipLocked = false;
 const pipLockButton = document.getElementById("pipLockButton");
 const pipLockOverlay = document.getElementById("pipLockOverlay");
@@ -886,15 +896,40 @@ const setProgress = (positionMs, durationMs, bufferedPositionMs) => {
   seek.style.setProperty("--bufferProgress", `${bufferPercent}%`);
   setTextContent(positionLabel, formatTime(positionMs));
   setTextContent(durationLabel, formatTime(durationMs));
-  if (timeLabel) {
-    durationMs = durationMs - (durationMs % 1000);
-    if (timeLabelShowRemaining) {
-      let remainingTimeMs = durationMs - positionMs + (positionMs % 1000 == 0 ? 0 : 1000);
-      setTextContent(timeLabel, `-${formatTime(remainingTimeMs)}`);
-    } else {
-      setTextContent(timeLabel, `${formatTime(positionMs)} / ${formatTime(durationMs)}`);
+  renderTimeLabel(positionMs, durationMs);
+};
+
+let endClockFormatter = null;
+
+// Wall-clock time playback reaches the end, at the current playback speed.
+const formatEndClock = (positionMs, durationMs) => {
+  const totalMs = Math.max(0, Number(durationMs) || 0);
+  if (totalMs <= 0) return "";
+  const currentMs = Math.max(0, Number(positionMs) || 0);
+  const speed = Math.max(0.01, parseFloat(String(state.playbackSpeedLabel || "1x").replace(/x$/i, "")) || 1);
+  const endsAt = new Date(Date.now() + Math.max(0, totalMs - currentMs) / speed);
+  try {
+    if (!endClockFormatter) {
+      endClockFormatter = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
     }
+    return endClockFormatter.format(endsAt);
+  } catch (_) {
+    return `${endsAt.getHours()}:${String(endsAt.getMinutes()).padStart(2, "0")}`;
   }
+};
+
+const renderTimeLabel = (positionMs, durationMs) => {
+  if (!timeLabel) return;
+  durationMs = durationMs - (durationMs % 1000);
+  if (timeLabelMode === "remaining") {
+    let remainingTimeMs = durationMs - positionMs + (positionMs % 1000 == 0 ? 0 : 1000);
+    setTextContent(timeLabel, `-${formatTime(remainingTimeMs)}`);
+    return;
+  }
+  const endClock = timeLabelMode === "ends" ? formatEndClock(positionMs, durationMs) : "";
+  setTextContent(timeLabel, endClock
+    ? (state.timeEndsAtTemplate || "Ends {time}").replace("{time}", () => endClock)
+    : `${formatTime(positionMs)} / ${formatTime(durationMs)}`);
 };
 
 const setText = (element, text) => {
@@ -1074,6 +1109,7 @@ const rangePositionMs = () => {
 const modalByName = {
   audio: audioModal,
   subtitles: subtitleModal,
+  sleep: sleepModal,
   speed: speedModal,
   sources: sourceModal,
   episodes: episodesModal,
@@ -1144,6 +1180,7 @@ const closePlayerModal = (notifyDismiss = false, animated = true) => {
   }
   if (closingModal === "episodes") onEpisodesModalClosed();
   if (closingModal === "party") onPartyModalClosed();
+  if (closingModal === "streamInfo") stopStreamInfoLive();
   renderChrome();
 };
 
@@ -1155,6 +1192,7 @@ const openPlayerModal = modal => {
   }
   if (activeModal === "party" && modal !== "party") onPartyModalClosed();
   if (modal === "party" && activeModal !== "party") onPartyModalOpened();
+  if (activeModal === "streamInfo" && modal !== "streamInfo") stopStreamInfoLive();
   activeModal = modal;
   if (modal === "submitIntro") {
     const contentKey = state.submitIntroContentKey || "";
@@ -1220,6 +1258,75 @@ const speedOptions = [
   { value: 1.75, label: "1.75x" },
   { value: 2.0, label: "2x" },
 ];
+
+const sleepTimerChoices = () => [
+  { value: 0, wire: "off", label: state.sleepTimerOffLabel || "Off" },
+  { value: 15, wire: "15", label: state.sleepTimer15Label || "15 minutes" },
+  { value: 30, wire: "30", label: state.sleepTimer30Label || "30 minutes" },
+  { value: 45, wire: "45", label: state.sleepTimer45Label || "45 minutes" },
+  { value: 60, wire: "60", label: state.sleepTimer60Label || "60 minutes" },
+  { value: 90, wire: "90", label: state.sleepTimer90Label || "90 minutes" },
+  { value: -1, wire: "end", label: state.sleepTimerEndLabel || "End of episode" },
+];
+
+let sleepOptionSignature = "";
+
+const sleepOptionSignatureNow = () => [
+  state.sleepTimerPanelTitle || state.sleepTimerLabel || "",
+  state.sleepTimerOption || "off",
+  state.sleepTimerStopAfter ? "1" : "0",
+  state.sleepTimerOffLabel || "",
+  state.sleepTimer15Label || "",
+  state.sleepTimer30Label || "",
+  state.sleepTimer45Label || "",
+  state.sleepTimer60Label || "",
+  state.sleepTimer90Label || "",
+  state.sleepTimerEndLabel || "",
+  state.sleepTimerStopAfterLabel || "",
+].join("|");
+
+const renderSleepOptionList = () => {
+  if (!sleepOptionList) return;
+  const signature = sleepOptionSignatureNow();
+  if (signature === sleepOptionSignature && sleepOptionList.childElementCount > 0) return;
+  sleepOptionSignature = signature;
+  sleepOptionList.textContent = "";
+  if (sleepPanelTitle) {
+    sleepPanelTitle.textContent = state.sleepTimerPanelTitle || state.sleepTimerLabel || "Sleep timer";
+  }
+  const selectedWire = String(state.sleepTimerOption || "off");
+  sleepTimerChoices().forEach(choice => {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = `track-row${selectedWire === choice.wire ? " selected" : ""}`;
+    row.addEventListener("click", event => {
+      event.stopPropagation();
+      send("sleepTimerOption", choice.value);
+      window.setTimeout(closePlayerModal, 120);
+    });
+    const labelElement = document.createElement("span");
+    labelElement.className = "track-label";
+    labelElement.textContent = choice.label;
+    row.appendChild(labelElement);
+    row.appendChild(buildCheckIcon());
+    sleepOptionList.appendChild(row);
+  });
+
+  const stopAfter = document.createElement("button");
+  stopAfter.type = "button";
+  stopAfter.className = `track-row sleep-stop-after${state.sleepTimerStopAfter ? " selected" : ""}`;
+  stopAfter.addEventListener("click", event => {
+    event.stopPropagation();
+    send("toggleStopAfterEpisode", 0);
+    window.setTimeout(closePlayerModal, 120);
+  });
+  const stopLabel = document.createElement("span");
+  stopLabel.className = "track-label";
+  stopLabel.textContent = state.sleepTimerStopAfterLabel || "Stop after this episode";
+  stopAfter.appendChild(stopLabel);
+  stopAfter.appendChild(buildCheckIcon());
+  sleepOptionList.appendChild(stopAfter);
+};
 
 const renderSpeedOptionList = () => {
   if (!speedOptionList) return;
@@ -2417,12 +2524,41 @@ const currentChapterIndex = chapters => {
 let chapterListSignature = "";
 
 let streamInfoSignature = "";
+// Live stats (#27) change values about once a second: when only values changed, the value cells
+// are updated in place so the panel's scroll position doesn't jump. It is rebuilt only when its
+// rows change.
+let streamInfoStructureSignature = "";
+let streamInfoValueCells = [];
+
+const streamInfoStructureOf = sections => JSON.stringify(sections.map(section => [
+  section.title, section.logo, section.name, section.subtitle, section.description,
+  (Array.isArray(section.items) ? section.items : []).map(item => item.label),
+]));
+
+const updateStreamInfoValues = sections => {
+  let index = 0;
+  sections.forEach(section => {
+    (Array.isArray(section.items) ? section.items : []).forEach(item => {
+      const cell = streamInfoValueCells[index++];
+      const text = String(item.value ?? "");
+      if (cell && cell.textContent !== text) cell.textContent = text;
+    });
+  });
+};
 
 const renderStreamInfoModal = () => {
   const sections = Array.isArray(state.streamInfoSections) ? state.streamInfoSections : [];
   const signature = JSON.stringify(sections);
   if (signature === streamInfoSignature) return;
   streamInfoSignature = signature;
+  const structure = streamInfoStructureOf(sections);
+  if (structure === streamInfoStructureSignature) {
+    updateStreamInfoValues(sections);
+    return;
+  }
+  streamInfoStructureSignature = structure;
+  const scrollTop = streamInfoContent.scrollTop;
+  streamInfoValueCells = [];
   streamInfoContent.textContent = "";
   sections.forEach(section => {
     const block = document.createElement("div");
@@ -2476,6 +2612,7 @@ const renderStreamInfoModal = () => {
         const value = document.createElement("div");
         value.className = "stream-info-value";
         value.textContent = item.value;
+        streamInfoValueCells.push(value);
         cell.append(label, value);
         row.appendChild(cell);
       });
@@ -2483,6 +2620,29 @@ const renderStreamInfoModal = () => {
     }
     streamInfoContent.appendChild(block);
   });
+  streamInfoContent.scrollTop = scrollTop;
+};
+
+// While the panel is open, renew the native side's polling lease about once a second; it stops
+// polling on "streamInfoClosed", or on its own when the renewals stop.
+let streamInfoLiveTimer = 0;
+
+const stopStreamInfoLive = () => {
+  if (!streamInfoLiveTimer) return;
+  window.clearInterval(streamInfoLiveTimer);
+  streamInfoLiveTimer = 0;
+  send("streamInfoClosed", 0);
+};
+
+const startStreamInfoLive = () => {
+  if (streamInfoLiveTimer) return;
+  streamInfoLiveTimer = window.setInterval(() => {
+    if (activeModal !== "streamInfo") {
+      stopStreamInfoLive();
+      return;
+    }
+    send("streamInfoAlive", 0);
+  }, 1000);
 };
 
 const renderChaptersModal = (modalOpened = false) => {
@@ -2585,6 +2745,7 @@ const renderChapterMarks = () => {
 const renderActiveModal = (modalOpened = false) => {
   if (activeModal === "audio") renderAudioTrackList();
   if (activeModal === "subtitles") renderSubtitleModal();
+  if (activeModal === "sleep") renderSleepOptionList();
   if (activeModal === "speed") renderSpeedOptionList();
   if (activeModal === "sources") renderSourceModal(modalOpened);
   if (activeModal === "episodes") renderEpisodesModal(modalOpened);
@@ -3011,9 +3172,12 @@ const renderChrome = () => {
   const bufferedPositionMs = Math.max(0, Number(state.bufferedPositionMs) || 0);
   const isPlaying = Boolean(state.isPlaying);
   const showError = renderPlaybackError();
-  const timeLabelAria = timeLabelShowRemaining
-    ? (state.showElapsedTimeLabel || "Show elapsed time")
-    : (state.showRemainingTimeLabel || "Show remaining time");
+  // Names what the next click shows.
+  const timeLabelAria = timeLabelMode === "total"
+    ? (state.showRemainingTimeLabel || "Show remaining time")
+    : timeLabelMode === "remaining"
+      ? (state.showEndTimeLabel || "Show end time")
+      : (state.showElapsedTimeLabel || "Show elapsed time");
   root.classList.toggle("pip-mode", Boolean(state.isInPip));
   if (!state.isInPip && isPipLocked) setPipLocked(false);
   root.classList.toggle("chrome-hidden", Boolean(showError || !state.controlsVisible));
@@ -3066,6 +3230,15 @@ const renderChrome = () => {
   setActionButtonLabel("chapters", state.chaptersLabel || "Chapters");
   setTextContent(streamInfoLabel, state.streamInfoLabel || "Stream info");
   setActionButtonLabel("streamInfo", state.streamInfoLabel || "Stream info");
+  const sleepLabel = state.sleepTimerShortcutLabel || state.sleepTimerLabel || "Sleep timer";
+  setTextContent(sleepTimerLabel, state.sleepTimerLabel || "Sleep timer");
+  setActionButtonLabel("sleepTimer", sleepLabel);
+  if (sleepTimerButton) {
+    setAttr(sleepTimerButton, "aria-label", sleepLabel);
+    setAttr(sleepTimerButton, "title", sleepLabel);
+    sleepTimerButton.classList.toggle("sleep-active", Boolean(state.sleepTimerActive));
+  }
+  setText(sleepRemaining, state.sleepTimerRemainingLabel || "");
   renderChapterMarks();
   if (!hasChapters && activeModal === "chapters") closePlayerModal(false);
   syncActionFocusState();
@@ -3510,8 +3683,14 @@ document.querySelectorAll("[data-command]").forEach(button => {
     }
     if (command === "streamInfo") {
       streamInfoSignature = "";
+      streamInfoStructureSignature = "";
       send("streamInfo", 0);
       openPlayerModal("streamInfo");
+      startStreamInfoLive();
+      return;
+    }
+    if (command === "sleepTimer") {
+      openPlayerModal("sleep");
       return;
     }
     if (command === "submitIntro") {
@@ -3909,12 +4088,14 @@ volumeSlider.addEventListener("input", event => {
   if (nextLevel > 0) {
     preMuteVolumeLevel = nextLevel;
   }
+  sleepFadeVolumeLatch = false;
   syncVolumeControl();
   showPlayerToast(volumeToastLabel());
   send("volumeChange", nextLevel);
 });
 
 let preMuteVolumeLevel = 1.0;
+let sleepFadeVolumeLatch = false;
 let subtitlesHidden = false;
 
 function showHiddenSubtitles() {
@@ -3937,7 +4118,7 @@ volumeButton.addEventListener("click", () => {
 
 timeLabel.addEventListener("click", () => {
   noteChromeActivity();
-  timeLabelShowRemaining = !timeLabelShowRemaining;
+  timeLabelMode = timeLabelModes[(timeLabelModes.indexOf(timeLabelMode) + 1) % timeLabelModes.length];
   renderChrome();
 });
 
@@ -3946,7 +4127,20 @@ window.playerUpdate = update => {
   const positionMs = Math.round((Number(update.position) || 0) * 1000);
   const bufferedPositionMs = Math.round((Number(update.bufferedPosition) || 0) * 1000);
   const reportedVolumeLevel = Number(update.volumeLevel);
-  const volumeLevel = Number.isFinite(reportedVolumeLevel)
+  const fading = Boolean(state.sleepTimerFading);
+  let acceptReportedVolume = !fading && !sleepFadeVolumeLatch;
+  if (sleepFadeVolumeLatch && !fading && Number.isFinite(reportedVolumeLevel)) {
+    // The fade puts back the level on screen, including a mute. The level from before mute is not this.
+    const listenerLevel = typeof state.volumeLevel === "number" ? state.volumeLevel : null;
+    if (
+      listenerLevel !== null &&
+      Math.abs(clampVolumeLevel(reportedVolumeLevel) - clampVolumeLevel(listenerLevel)) < 0.05
+    ) {
+      sleepFadeVolumeLatch = false;
+      acceptReportedVolume = true;
+    }
+  }
+  const volumeLevel = acceptReportedVolume && Number.isFinite(reportedVolumeLevel)
     ? clampVolumeLevel(reportedVolumeLevel)
     : state.volumeLevel;
   const audioTracks = normalizeTracks(update.audioTracks);
@@ -3986,10 +4180,14 @@ window.playerUpdate = update => {
     appliedRememberedVolume = true;
     syncVolumeControl();
   }
-  if (typeof volumeLevel === "number" && volumeLevel > 0) {
+  if (acceptReportedVolume && typeof volumeLevel === "number" && volumeLevel > 0) {
     preMuteVolumeLevel = volumeLevel;
   }
-  if (unchanged) return;
+  if (unchanged) {
+    // While paused nothing else changes, but the end clock still moves on.
+    if (timeLabelMode === "ends" && !isScrubbing) renderTimeLabel(positionMs, durationMs);
+    return;
+  }
   renderChrome();
   if ((audioTracksChanged && activeModal === "audio") ||
       (nativeIsPlaying && activeModal === "chapters")) {
@@ -3997,7 +4195,50 @@ window.playerUpdate = update => {
   }
 };
 
+const sleepClockFields = new Set([
+  "sleepTimerRemainingLabel",
+  "isPlaying",
+  "isLoading",
+  "durationMs",
+  "positionMs",
+  "bufferedPositionMs",
+  "volumeLevel",
+]);
+
+const sameControlValue = (left, right) => {
+  if (Object.is(left, right)) return true;
+  if (typeof left === "number" && typeof right === "number") {
+    return left === right || (Number.isNaN(left) && Number.isNaN(right));
+  }
+  if (left == null || right == null || typeof left !== "object" || typeof right !== "object") return false;
+  try {
+    return JSON.stringify(left) === JSON.stringify(right);
+  } catch (error) {
+    return false;
+  }
+};
+
+// The countdown changes every second. Rebuilding the open menus for that tick steals focus.
+const onlySleepClockChanged = (current, next) => {
+  if (!next || typeof next !== "object") return false;
+  const keys = Object.keys(next);
+  for (let index = 0; index < keys.length; index += 1) {
+    const key = keys[index];
+    if (sleepClockFields.has(key)) continue;
+    if (!sameControlValue(current[key], next[key])) return false;
+  }
+  return !sameControlValue(current.sleepTimerRemainingLabel, next.sleepTimerRemainingLabel);
+};
+
 window.playerControls = nextState => {
+  if (hasReceivedPlayerControls && onlySleepClockChanged(state, nextState)) {
+    state = {
+      ...state,
+      sleepTimerRemainingLabel: nextState.sleepTimerRemainingLabel || "",
+    };
+    setText(sleepRemaining, state.sleepTimerRemainingLabel || "");
+    return;
+  }
   const previousCloseToken = Number(state.closeModalsToken) || 0;
   const previousSubmitIntroSuccessToken = Number(state.submitIntroSuccessToken) || 0;
   const previousNotificationToken = Number(state.notificationToken) || 0;
@@ -4012,6 +4253,7 @@ window.playerControls = nextState => {
     ? state.isPlaying
     : pendingIsPlaying;
   const currentVolumeLevel = hasReceivedPlayerControls ? state.volumeLevel : undefined;
+  const wasFading = Boolean(state.sleepTimerFading);
   state = {
     ...state,
     ...nextState,
@@ -4020,7 +4262,10 @@ window.playerControls = nextState => {
   };
   syncChromeWithPointerPolicy({ renderNow: false });
   if (!state.isFullscreen) fullscreenExitPending = false;
-  if (typeof state.volumeLevel === "number" && state.volumeLevel > 0) {
+  if (wasFading && !state.sleepTimerFading) {
+    sleepFadeVolumeLatch = true;
+  }
+  if (!state.sleepTimerFading && !sleepFadeVolumeLatch && typeof state.volumeLevel === "number" && state.volumeLevel > 0) {
     preMuteVolumeLevel = state.volumeLevel;
   }
   hasReceivedPlayerControls = true;
@@ -4415,6 +4660,17 @@ root.addEventListener("wheel", event => {
   sendKeyboardVolume(delta);
 }, { passive: false });
 
+// Ctrl +/-/0 set the app's interface size. When this page has focus, stop WebView2 from zooming the
+// player controls instead (the browser default for these keys).
+const browserZoomKeyCodes = new Set(["Equal", "Minus", "Digit0", "NumpadAdd", "NumpadSubtract", "Numpad0"]);
+document.addEventListener("keydown", event => {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+  if (browserZoomKeyCodes.has(event.code)) event.preventDefault();
+}, true);
+window.addEventListener("wheel", event => {
+  if (event.ctrlKey) event.preventDefault();
+}, { passive: false, capture: true });
+
 document.addEventListener("keyup", event => {
   if (event.key === "Alt" || event.key === "Control" || event.key === "Meta" || event.metaKey || event.ctrlKey || event.altKey) {
     clearSpaceHoldTimerAndStopSpeedBoost();
@@ -4593,6 +4849,12 @@ document.addEventListener("keydown", event => {
     return;
   }
 
+  if (event.code === "KeyZ" && !event.shiftKey) {
+    event.preventDefault();
+    if (activeModal === "sleep") closePlayerModal(true);
+    else openPlayerModal("sleep");
+    return;
+  }
   if (event.code === "KeyA") {
     event.preventDefault();
     if (activeModal === "audio") closePlayerModal(true);

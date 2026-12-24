@@ -29,6 +29,7 @@ use tokio_util::sync::CancellationToken;
 const READY_PREFIX: &str = "NUVIO_BRIDGE_READY ";
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const CHOOSER_TIMEOUT: Duration = Duration::from_secs(600);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_SAFE_JS_INTEGER: u64 = 9_007_199_254_740_991;
 
@@ -532,12 +533,15 @@ impl BridgeManager {
             params: &request.params,
             epoch: request.epoch,
         };
+        let mut post = self
+            .client
+            .post(format!("http://127.0.0.1:{}/rpc", api.port));
+        // The file picker stays open for as long as the user takes.
+        if request.method == "playbackSettings.chooseExternalPlayer" {
+            post = post.timeout(CHOOSER_TIMEOUT);
+        }
         let response = self
-            .authorized(
-                self.client
-                    .post(format!("http://127.0.0.1:{}/rpc", api.port)),
-                &api,
-            )
+            .authorized(post, &api)
             .json(&body)
             .send()
             .await

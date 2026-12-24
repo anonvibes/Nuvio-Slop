@@ -10,3 +10,5 @@
 .poster-preview.is-closing{pointer-events:none;animation:poster-preview-close 170ms ease-in forwards;transform-origin:center center}
 @keyframes poster-preview-close{from{opacity:1;transform:scale(1) translateY(0)}to{opacity:0;transform:scale(.97) translateY(8px)}}
 @media(prefers-reduced-motion:reduce){.poster-preview.is-closing{animation:none;opacity:0}}
+
+.poster-library-badge{position:absolute;top:6px;left:6px;z-index:2;display:grid;place-items:center;width:22px;height:22px;background:rgba(0,0,0,.72);color:#fff;border-radius:50%}

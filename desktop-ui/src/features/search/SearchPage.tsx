@@ -12,6 +12,7 @@ import { InlineError } from '../../components/Status';
 import { FullscreenButton } from '../../components/FullscreenButton';
 import '../home/homeParity.css';
 import './search.css';
+import { RandomPick } from './RandomPick';
 import { useDiscoverScroll } from './useDiscoverScroll';
 import { useTabActive, useTabActivated } from '../../navigation/tabActivity';
 
@@ -175,6 +176,7 @@ export function SearchPage({ focusRequested = false, onFocusHandled }: { focusRe
         />
         {query && <button type="button" className="search-clear" aria-label="Clear search" onMouseDown={(event) => event.preventDefault()} onClick={() => { updateQuery(''); inputRef.current?.focus(); }}><X size={18} /></button>}
       </div>
+      {!query.trim() && !scrolled && <RandomPick />}
     </header>
 
     {showHistory && <section ref={historyRef} className="search-history" aria-label="Recent searches" onFocus={() => setFocused(true)} onBlur={releaseFocus}>

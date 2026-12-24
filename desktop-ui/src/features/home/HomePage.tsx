@@ -1,3 +1,6 @@
+import { HoverTrailer } from '../../components/HoverTrailer';
+import { useDataSaverEnabled } from '../../features/downloads/useDataSaverEnabled';
+import { useTabActive } from '../../navigation/tabActivity';
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { CheckCircle2, Compass, MoreHorizontal, RotateCcw, Shuffle, Trash2, Info, Play } from 'lucide-react';
@@ -110,6 +113,7 @@ export function HomePage() {
   const heroElement=useRef<HTMLElement>(null);
   const [heroActive,setHeroActive]=useState(true);
   const [heroDragging,setHeroDragging]=useState(false);
+  const [heroTrailerOn,setHeroTrailerOn]=useState(false);
   const viewportHost = useRef<HTMLDivElement>(null);
   const attachViewportHost = useCallback((element: HTMLDivElement | null) => {
     viewportHost.current = element;
@@ -234,7 +238,7 @@ export function HomePage() {
 
   return <ContinueActionHost scope={profileId}><div ref={attachViewportHost} className="home-page" style={heroStyle}>
     <HomeViewportMetrics host={viewportHost} />
-    <HomeActivity viewKey={viewKey} locationKey={location.key} resetScroll={resetHomeScroll} heroIndexRef={heroIndexRef} heroIndex={heroIndex} heroKey={heroKey} settledHero={settledHero} heroActive={heroActive} heroDragging={heroDragging} heroCount={heroItems.length} setHeroIndex={setHeroIndex} onError={setActionError} />
+    <HomeActivity viewKey={viewKey} locationKey={location.key} resetScroll={resetHomeScroll} heroIndexRef={heroIndexRef} heroIndex={heroIndex} heroKey={heroKey} settledHero={settledHero} heroActive={heroActive} heroDragging={heroDragging||heroTrailerOn} heroCount={heroItems.length} setHeroIndex={setHeroIndex} onError={setActionError} />
     {hero && appearance?.home.heroEnabled!==false && <section ref={heroElement} className="home-hero" tabIndex={0} aria-label="Featured titles" aria-roledescription="carousel" onKeyDown={event=>{if(event.key==='ArrowRight'){event.preventDefault();moveHero(1);}if(event.key==='ArrowLeft'){event.preventDefault();moveHero(-1);}}}
       onClickCapture={event=>{if(heroSuppressedClick.current){heroSuppressedClick.current=false;event.preventDefault();event.stopPropagation();}}}
       onPointerDown={event=>{if(event.button!==0||(event.target as HTMLElement).closest('button'))return;const now=performance.now();heroDrag.current={startX:event.clientX,dx:0,dragging:false,startT:now,lastX:event.clientX,lastT:now};swipeStart.current=event.clientX;setHeroDragging(true);try{event.currentTarget.setPointerCapture(event.pointerId);}catch{/* noop */}}}
@@ -242,6 +246,7 @@ export function HomePage() {
       onPointerUp={event=>{const drag=heroDrag.current;heroDrag.current=null;swipeStart.current=null;setHeroDragging(false);if(!drag||!drag.dragging){applyHeroDrag(0,true);return;}const width=event.currentTarget.clientWidth||1;const dt=Math.max(1,performance.now()-drag.lastT);const velocity=(event.clientX-drag.lastX)/dt;const fling=velocity<-0.5?1:velocity>0.5?-1:0;const advance=drag.dx<-Math.max(60,width*0.15)||fling===1?1:drag.dx>Math.max(60,width*0.15)||fling===-1?-1:0;if(advance!==0){heroSuppressedClick.current=true;applyHeroDrag(0,true);moveHero(advance);}else applyHeroDrag(0,true);}}
       onPointerCancel={()=>{heroDrag.current=null;swipeStart.current=null;setHeroDragging(false);applyHeroDrag(0,true);}}>
       <HeroBackdrop key={`${hero.type}:${hero.id}`} elementRef={heroBgRef} url={hero.background} onSettled={onHeroSettled} />
+      <HeroTrailer key={`trailer:${hero.type}:${hero.id}`} host={heroElement} type={hero.type} id={hero.id} blocked={heroDragging||!heroActive} onActiveChange={setHeroTrailerOn} />
       <div className="home-hero-top-fade"/><div className="home-hero-side-fade"/><div className="home-hero-bottom-fade"/>
       <div key={`copy:${hero.id}`} ref={heroCopyRef} className="home-hero-copy">
         <HeroTitle key={`${hero.type}:${hero.id}`} url={hero.logo} name={hero.name} onOpen={() => openTitle(hero.type,hero.id)} />
@@ -260,15 +265,49 @@ export function HomePage() {
     {continueWatchingVisible && (continueWatchingLoading || cwRemoval.visible.length > 0) && <section className="home-cw-section" aria-busy={continueWatchingLoading}>
       <div className="home-cw-heading"><h2>Continue Watching</h2></div>
       <HorizontalRail label="Continue Watching" trackRef={cwRailRef} className={`home-cw-rail style-${preferences?.style.toLowerCase() ?? 'wide'}`}>
-        {continueWatchingLoading ? Array.from({ length: 5 }, (_, index) => <PosterLoadingCard key={index} variant="poster" className="home-cw-skeleton" />) : cwRemoval.visible.map((item) => <ContinueCard key={`${item.parentMetaId}:${item.videoId}`} item={item} disintegrating={cwRemoval.bursting.has(`${item.parentMetaId}:${item.videoId}`)} blurArtwork={preferences?.blurNextUp&&!!item.isNextUp&&preferences?.useEpisodeThumbnails&&!!item.episodeThumbnail} useEpisodeThumbnails={preferences?.useEpisodeThumbnails ?? true} isBusy={busyKey === item.videoId} onResume={() => selectContinueItem(item)} onManual={() => playManually(item)} onRemove={() => cwRemoval.remove(item, () => runAction(item.videoId, item.isNextUp?'home.continueWatching.dismissUpNext':'home.continueWatching.remove', { contentId: item.parentMetaId, seasonNumber: item.isNextUp?item.nextUpSeedSeasonNumber:item.seasonNumber, episodeNumber: item.isNextUp?item.nextUpSeedEpisodeNumber:item.episodeNumber }))} onDetails={()=>openTitle(item.parentMetaType,item.parentMetaId)} onMarkWatched={() => cwRemoval.remove(item, () => runAction(item.videoId, 'home.continueWatching.markWatched', { parentMetaId: item.parentMetaId, parentMetaType: item.parentMetaType, videoId: item.videoId, title: item.title, seasonNumber: item.seasonNumber, episodeNumber: item.episodeNumber, episodeTitle: item.episodeTitle, released: item.released }))} onReset={item.isNextUp?undefined:()=>navigate(playbackRoute(item, 'beginning'))} />)}
+        {continueWatchingLoading ? Array.from({ length: 5 }, (_, index) => <PosterLoadingCard key={index} variant="poster" className="home-cw-skeleton" />) : cwRemoval.visible.map((item) => <ContinueCard wide={(preferences?.style.toLowerCase() ?? 'wide') === 'wide'} key={`${item.parentMetaId}:${item.videoId}`} item={item} disintegrating={cwRemoval.bursting.has(`${item.parentMetaId}:${item.videoId}`)} blurArtwork={preferences?.blurNextUp&&!!item.isNextUp&&preferences?.useEpisodeThumbnails&&!!item.episodeThumbnail} useEpisodeThumbnails={preferences?.useEpisodeThumbnails ?? true} isBusy={busyKey === item.videoId} onResume={() => selectContinueItem(item)} onManual={() => playManually(item)} onRemove={() => cwRemoval.remove(item, () => runAction(item.videoId, item.isNextUp?'home.continueWatching.dismissUpNext':'home.continueWatching.remove', { contentId: item.parentMetaId, seasonNumber: item.isNextUp?item.nextUpSeedSeasonNumber:item.seasonNumber, episodeNumber: item.isNextUp?item.nextUpSeedEpisodeNumber:item.episodeNumber }))} onDetails={()=>openTitle(item.parentMetaType,item.parentMetaId)} onMarkWatched={() => cwRemoval.remove(item, () => runAction(item.videoId, 'home.continueWatching.markWatched', { parentMetaId: item.parentMetaId, parentMetaType: item.parentMetaType, videoId: item.videoId, title: item.title, seasonNumber: item.seasonNumber, episodeNumber: item.episodeNumber, episodeTitle: item.episodeTitle, released: item.released }))} onReset={item.isNextUp?undefined:()=>navigate(playbackRoute(item, 'beginning'))} />)}
       </HorizontalRail>
     </section>}
     {preferences?.isVisible && upcomingRemoval.visible.length > 0 && <section className="home-cw-section"><div className="home-cw-heading"><h2>Upcoming</h2></div>
-      <HorizontalRail label="Upcoming" trackRef={upcomingRailRef} className={`home-cw-rail style-${preferences.style.toLowerCase()}`}>{upcomingRemoval.visible.map((item) => <ContinueCard key={`${item.parentMetaId}:next:${item.videoId}`} item={item} disintegrating={upcomingRemoval.bursting.has(`${item.parentMetaId}:next:${item.videoId}`)} blurArtwork={preferences.blurNextUp} useEpisodeThumbnails={preferences.useEpisodeThumbnails} onResume={() => selectContinueItem(item)} onManual={() => playManually(item)} onDetails={()=>openTitle(item.parentMetaType,item.parentMetaId)} onMarkWatched={() => upcomingRemoval.remove(item, () => runAction(`watched:${item.parentMetaId}`, 'home.continueWatching.markWatched', { parentMetaId: item.parentMetaId, parentMetaType: item.parentMetaType, videoId: item.videoId, title: item.title, seasonNumber: item.seasonNumber, episodeNumber: item.episodeNumber, episodeTitle: item.episodeTitle, released: item.released }))} onDismiss={() => upcomingRemoval.remove(item, () => runAction(`dismiss:${item.parentMetaId}`, 'home.continueWatching.dismissUpNext', { contentId: item.parentMetaId, seasonNumber: item.nextUpSeedSeasonNumber, episodeNumber: item.nextUpSeedEpisodeNumber }))} />)}</HorizontalRail>
+      <HorizontalRail label="Upcoming" trackRef={upcomingRailRef} className={`home-cw-rail style-${preferences.style.toLowerCase()}`}>{upcomingRemoval.visible.map((item) => <ContinueCard wide={preferences.style.toLowerCase() === 'wide'} key={`${item.parentMetaId}:next:${item.videoId}`} item={item} disintegrating={upcomingRemoval.bursting.has(`${item.parentMetaId}:next:${item.videoId}`)} blurArtwork={preferences.blurNextUp} useEpisodeThumbnails={preferences.useEpisodeThumbnails} onResume={() => selectContinueItem(item)} onManual={() => playManually(item)} onDetails={()=>openTitle(item.parentMetaType,item.parentMetaId)} onMarkWatched={() => upcomingRemoval.remove(item, () => runAction(`watched:${item.parentMetaId}`, 'home.continueWatching.markWatched', { parentMetaId: item.parentMetaId, parentMetaType: item.parentMetaType, videoId: item.videoId, title: item.title, seasonNumber: item.seasonNumber, episodeNumber: item.episodeNumber, episodeTitle: item.episodeTitle, released: item.released }))} onDismiss={() => upcomingRemoval.remove(item, () => runAction(`dismiss:${item.parentMetaId}`, 'home.continueWatching.dismissUpNext', { contentId: item.parentMetaId, seasonNumber: item.nextUpSeedSeasonNumber, episodeNumber: item.nextUpSeedEpisodeNumber }))} />)}</HorizontalRail>
     </section>}
     <HomeCollections shelves={home.shelves} />
     {showHomeEmpty && <EmptyState title="Your home is ready for content" message="Install an addon from Settings to add catalogs and discover titles here." icon={<Compass size={22} />} />}
   </div></ContinueActionHost>;
+}
+
+/** How long the pointer rests on the banner before its trailer starts (Kotlin HERO_TRAILER_START_DELAY_MS). */
+export const HERO_TRAILER_DELAY_MS = 800;
+
+/** The featured title's trailer, played while the pointer is over the banner. Follows the preview trailer settings. */
+function HeroTrailer({ host, type, id, blocked, onActiveChange }: { host: RefObject<HTMLElement | null>; type: string; id: string; blocked: boolean; onActiveChange: (active: boolean) => void }) {
+  const appearance = useFeatureSnapshot<AppearanceSnapshot>('appearance');
+  const dataSaverOn = useDataSaverEnabled();
+  const visible = useTabActive();
+  const [hovered, setHovered] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const card = appearance?.cardStyle;
+  const wanted = hovered && visible && !blocked && !dataSaverOn && appearance?.trailerPlaybackMode === 'in_app' && !!card?.hoverPreviewTrailerEnabled;
+  useEffect(() => {
+    const element = host.current;
+    if (!element) return;
+    const enter = (event: PointerEvent) => { if (event.pointerType !== 'touch') setHovered(true); };
+    const leave = () => setHovered(false);
+    // A move also counts: after a slide change the pointer is already inside, so no enter arrives.
+    element.addEventListener('pointerenter', enter);
+    element.addEventListener('pointermove', enter);
+    element.addEventListener('pointerleave', leave);
+    return () => { element.removeEventListener('pointerenter', enter); element.removeEventListener('pointermove', enter); element.removeEventListener('pointerleave', leave); };
+  }, [host]);
+  useEffect(() => {
+    if (!wanted) { setPlaying(false); return; }
+    const timer = window.setTimeout(() => setPlaying(true), HERO_TRAILER_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [wanted]);
+  const active = wanted && playing;
+  useEffect(() => { onActiveChange(active); return () => onActiveChange(false); }, [active, onActiveChange]);
+  if (!active) return null;
+  return <div className="home-hero-trailer"><HoverTrailer ownerId={`hero:${type}:${id}`} type={type} id={id} soundEnabled={card.hoverPreviewTrailerSoundEnabled} startSeconds={card.hoverPreviewTrailerStartSeconds} onReady={() => {}} onDone={() => setPlaying(false)} /></div>;
 }
 
 /** Visibility changes only update lifecycle work, not the retained Home content. */
@@ -347,8 +386,8 @@ export function continueClickOpensDetails(action: string | undefined, item: { is
   }
 }
 
-function ContinueCard({ item, isBusy, disintegrating = false, onResume, onManual, onRemove, onReset, onDismiss, onDetails, onMarkWatched, blurArtwork = false, useEpisodeThumbnails = true }: {
-  item: ContinueItem; isBusy?: boolean; disintegrating?: boolean; blurArtwork?: boolean; useEpisodeThumbnails?: boolean; onResume: () => void; onManual?: () => void; onRemove?: () => void | Promise<void>; onReset?: () => void; onDismiss?: () => void | Promise<void>; onDetails?:()=>void; onMarkWatched?: () => void | Promise<void>;
+function ContinueCard({ item, isBusy, disintegrating = false, onResume, onManual, onRemove, onReset, onDismiss, onDetails, onMarkWatched, blurArtwork = false, useEpisodeThumbnails = true, wide = false }: {
+  item: ContinueItem; isBusy?: boolean; disintegrating?: boolean; blurArtwork?: boolean; useEpisodeThumbnails?: boolean; wide?: boolean; onResume: () => void; onManual?: () => void; onRemove?: () => void | Promise<void>; onReset?: () => void; onDismiss?: () => void | Promise<void>; onDetails?:()=>void; onMarkWatched?: () => void | Promise<void>;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const presentAction = useContinueActionHost();
@@ -370,10 +409,23 @@ function ContinueCard({ item, isBusy, disintegrating = false, onResume, onManual
       {item.shufflePlayback && <span className="home-cw-shuffle" role="img" aria-label="Shuffle" title="Shuffle"><Shuffle size={16} aria-hidden="true" /></span>}
       <span className="home-cw-art-copy">{item.seasonNumber!=null&&item.episodeNumber!=null&&<small>S{item.seasonNumber} E{item.episodeNumber}</small>}<strong>{item.title}</strong>{item.episodeTitle&&<small>{item.episodeTitle}</small>}</span>
   </>;
+  // The wide card keeps the artwork in its own strip and lays the text out beside it (upstream ContinueWatchingWideCard).
+  // The long-press dialog stays on the full-art layout above.
+  const stripArtwork=(useEpisodeThumbnails?item.episodeThumbnail:null)||item.poster||item.background||item.imageUrl;
+  const wideContent=<>
+      <span className="home-cw-strip">{blurArtwork&&<span className="home-cw-blurred-image" style={{backgroundImage:stripArtwork?`url("${stripArtwork}")`:undefined}}/>}<span className="home-cw-strip-art" style={{backgroundImage:!blurArtwork&&stripArtwork?`url("${stripArtwork}")`:undefined}}/></span>
+      {item.shufflePlayback && <span className="home-cw-shuffle" role="img" aria-label="Shuffle" title="Shuffle"><Shuffle size={16} aria-hidden="true" /></span>}
+      <span className="home-cw-wide-copy">
+        <span className="home-cw-wide-title"><strong>{item.title}</strong>{item.isNextUp&&<span className="home-cw-badge">{badge}</span>}</span>
+        <small>{item.seasonNumber!=null&&item.episodeNumber!=null?`S${item.seasonNumber} E${item.episodeNumber}`:'Movie'}</small>
+        {item.episodeTitle&&<small>{item.episodeTitle}</small>}
+        {!item.isNextUp && <span className="home-cw-wide-foot">{progress>0&&<span className="home-cw-progress"><i style={{ width: `${progress}%` }} /></span>}<small className="home-cw-badge">{badge}</small></span>}
+      </span>
+  </>;
   return <article className={`home-cw-card ${menuOpen?'action-anchor-hidden':''} ${blurArtwork ? "blur-artwork" : ""} ${depthOn?'has-card-depth':''} ${disintegrating?'is-disintegrating':''}`} style={depthOn ? depthVars(appearance?.cardDepth) : undefined} data-flip-key={`${item.parentMetaId}:${item.videoId}`}>
     {disintegrating && !menuOpen && <span className="disintegration-burst" aria-hidden="true"><i/><i/><i/><i/><i/><i/><i/><i/><i/><i/></span>}
-    <button {...hold} data-source-key={sourceKey} ref={artRef} className={`home-cw-art ${depthOn?'depth-frame':''}`} onClick={onResume} onContextMenu={event=>{event.preventDefault();openActions();}} aria-label={`Resume ${item.title}`} style={{ backgroundImage: artwork ? `linear-gradient(0deg,rgba(0,0,0,.82),transparent 60%),url("${artwork}")` : undefined }}>
-      {blurArtwork&&<span className="home-cw-blurred-image" style={{backgroundImage:artwork?`url("${artwork}")`:undefined}}/>}{cardContent}
+    <button {...hold} data-source-key={sourceKey} ref={artRef} className={`home-cw-art ${depthOn?'depth-frame':''}`} onClick={onResume} onContextMenu={event=>{event.preventDefault();openActions();}} aria-label={`Resume ${item.title}`} style={{ backgroundImage: artwork && !wide ? `linear-gradient(0deg,rgba(0,0,0,.82),transparent 60%),url("${artwork}")` : undefined }}>
+      {wide?wideContent:<>{blurArtwork&&<span className="home-cw-blurred-image" style={{backgroundImage:artwork?`url("${artwork}")`:undefined}}/>}{cardContent}</>}
     </button>
     <div className="home-cw-copy"><div className="home-cw-text"><strong title={item.title}>{item.title}</strong><span>{item.subtitle || (item.isNextUp ? 'Next episode' : item.providerName || 'Continue watching')}</span></div>
       <button className="home-icon-button" aria-label="More continue watching actions" aria-expanded={menuOpen} onClick={openActions}><MoreHorizontal size={18} /></button>

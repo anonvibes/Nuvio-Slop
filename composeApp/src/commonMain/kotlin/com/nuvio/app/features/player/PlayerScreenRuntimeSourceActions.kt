@@ -575,6 +575,10 @@ internal fun PlayerScreenRuntime.switchToDownloadedEpisode(
 }
 
 internal fun PlayerScreenRuntime.playNextEpisode(automatic: Boolean = false) {
+    if (automatic && sleepTimer.blocksAutomaticNextEpisode()) {
+        cancelNextEpisodeAutoPlay()
+        return
+    }
     playPlayerEpisode(automatic = automatic)
 }
 

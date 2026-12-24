@@ -2216,6 +2216,17 @@
     <!-- PlayerControls a11y -->
     <string name="player_action_submit_intro">Submit Intro</string>
     <string name="player_action_video_settings">Video settings</string>
+    <string name="player_time_ends_at">Ends %1$s</string>
+    <string name="player_sleep_timer">Sleep timer</string>
+    <string name="player_sleep_timer_off">Off</string>
+    <string name="player_sleep_timer_15">15 minutes</string>
+    <string name="player_sleep_timer_30">30 minutes</string>
+    <string name="player_sleep_timer_45">45 minutes</string>
+    <string name="player_sleep_timer_60">60 minutes</string>
+    <string name="player_sleep_timer_90">90 minutes</string>
+    <string name="player_sleep_timer_end">End of episode</string>
+    <string name="player_sleep_timer_stop_after">Stop after this episode</string>
+    <string name="player_sleep_timer_shortcut">Sleep timer (Z)</string>
     <!-- CloudLibrary -->
     <string name="cloud_library_provider_unavailable">Cloud library is not available for %1$s.</string>
     <!-- Player iOS video settings modal -->
@@ -2710,6 +2721,7 @@
     <string name="compose_player_fewer_actions">Fewer controls</string>
     <string name="compose_player_speed">Playback speed</string>
     <string name="compose_player_show_elapsed_time">Show elapsed time</string>
+    <string name="compose_player_show_end_time">Show end time</string>
     <string name="compose_player_show_remaining_time">Show remaining time</string>
     <string name="compose_player_brightness">Brightness</string>
     <string name="compose_player_volume">Volume</string>
@@ -2776,6 +2788,35 @@
     <string name="stream_info_subtitle_source_embedded">Embedded</string>
     <string name="stream_info_player_engine">Player Engine</string>
     <string name="stream_info_server">Server</string>
+    <string name="stream_info_decoder">Decoder</string>
+    <string name="stream_info_decoder_software">Software (CPU)</string>
+    <string name="stream_info_decoder_hardware">Hardware (%1$s)</string>
+    <string name="stream_info_section_network">NETWORK</string>
+    <string name="stream_info_section_file">FILE</string>
+    <string name="stream_info_output_frame_rate">Output Frame Rate</string>
+    <string name="stream_info_display_refresh">Display Refresh</string>
+    <string name="stream_info_renderer">Renderer</string>
+    <string name="stream_info_pixel_format">Pixel Format</string>
+    <string name="stream_info_color">Color</string>
+    <string name="stream_info_color_range">Color Range</string>
+    <string name="stream_info_color_range_limited">Limited</string>
+    <string name="stream_info_color_range_full">Full</string>
+    <string name="stream_info_output_color">Output Color</string>
+    <string name="stream_info_mastering_luminance">Mastering Luminance</string>
+    <string name="stream_info_content_light">MaxCLL / MaxFALL</string>
+    <string name="stream_info_signal_peak">Signal Peak</string>
+    <string name="stream_info_decoder_drops">Decoder Drops</string>
+    <string name="stream_info_output_drops">Output Drops</string>
+    <string name="stream_info_delayed_frames">Delayed Frames</string>
+    <string name="stream_info_av_sync">A/V Sync</string>
+    <string name="stream_info_audio_output">Output</string>
+    <string name="stream_info_audio_output_format">Output Format</string>
+    <string name="stream_info_buffer_ahead">Buffer Ahead</string>
+    <string name="stream_info_cache_size">Cache Size</string>
+    <string name="stream_info_download_speed">Download Speed</string>
+    <string name="stream_info_container">Container</string>
+    <string name="stream_info_file_size">File Size</string>
+    <string name="stream_info_chapter">Chapter</string>
     <string name="settings_group_you">You</string>
     <string name="settings_group_look">Look</string>
     <string name="settings_group_watch">Media</string>

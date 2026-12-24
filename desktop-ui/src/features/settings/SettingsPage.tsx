@@ -19,6 +19,7 @@ import { DownloadFiltersPage } from '../downloads/DownloadFilters';
 import { DataSaverPage } from '../downloads/DataSaverPage';
 import { ContinueWatchingStyleCheck, ContinueWatchingStylePreview } from './ContinueWatchingStylePreview';
 import './appearanceParity.css';
+import { setUiZoom, UI_ZOOM_STEPS, useUiZoom } from '../../uiZoom';
 import { HomeSettings } from './HomeSettings';
 import { SettingsSearchTarget } from './SettingsSearchTarget';
 import { SteppedSlider } from './SteppedSlider';
@@ -56,6 +57,7 @@ function AppearancePage() {
       <SettingsChoice title={(snapshot?.navigationLayout ?? 'topbar') === 'sidebar' ? 'Sidebar Style' : 'Top Bar Style'} value={({ adaptive: 'Adaptive', expanded: 'Always Expanded', compact: 'Always Compact', classic: 'Classic' } as Record<string, string>)[snapshot?.navBarStyle ?? 'expanded']} onClick={() => setOpenChoice('style')} />
       {!!snapshot?.appIcon?.options.length && <SettingsChoice title="App Icon" value={snapshot.appIcon.options.find((value) => value === snapshot.appIcon?.selected)?.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase()) ?? 'Original'} trailing={<img className="app-icon-thumb" src={appIconAsset(snapshot.appIcon.selected)} alt="" />} onClick={() => setShowAppIcons(true)} />}
       {snapshot?.appIcon?.changeFailed && <InlineError message="The app icon could not be changed." />}
+      <InterfaceSizeControl />
       <LanguageChoiceControl />
     </section>
     {openChoice && <Dialog label={openChoice === 'layout' ? 'Choose desktop navigation' : 'Choose navigation style'} onClose={() => setOpenChoice(null)} className="settings-choice-dialog"><h2>{openChoice === 'layout' ? 'Choose desktop navigation' : 'Choose navigation style'}</h2><div className="settings-dialog-options">{(openChoice === 'layout' ? [['sidebar', 'Sidebar'], ['topbar', 'Top bar']] : [['adaptive', 'Adaptive'], ['expanded', 'Always Expanded'], ['compact', 'Always Compact'], ['classic', 'Classic']]).map(([value, label]) => { const selected = openChoice === 'layout' ? snapshot?.navigationLayout === value : snapshot?.navBarStyle === value; return <button key={value} role="radio" aria-checked={selected} className={`settings-dialog-option${selected ? ' selected' : ''}`} onClick={() => { void run(openChoice === 'layout' ? 'appearance.setNavigationLayout' : 'appearance.setNavBarStyle', openChoice === 'layout' ? { layout: value } : { style: value }); setOpenChoice(null); }}><span>{label}</span>{selected && <Check size={20} aria-hidden="true" />}</button>; })}</div><div className="dialog-actions"><button type="button" className="button secondary" onClick={() => setOpenChoice(null)}>Done</button></div></Dialog>}
@@ -81,6 +83,12 @@ function AppearanceNavRow({ to, icon: Icon, title, description }: { to: string; 
 
 /** Kotlin STREAM_BADGE_IMPORT_LIMIT. */
 const BADGE_IMPORT_LIMIT = 3;
+
+function InterfaceSizeControl() {
+  const zoom = useUiZoom();
+  const [open, setOpen] = useState(false);
+  return <><SettingsChoice title="Interface size" value={`${zoom}%`} onClick={() => setOpen(true)} />{open && <Dialog label="Choose interface size" onClose={() => setOpen(false)} className="settings-choice-dialog"><h2>Choose interface size</h2><p className="muted">Also Ctrl +, Ctrl - and Ctrl 0 (back to 100%).</p><div className="settings-dialog-options">{UI_ZOOM_STEPS.map((step) => <button type="button" role="radio" aria-checked={step === zoom} key={step} className={`settings-dialog-option${step === zoom ? ' selected' : ''}`} onClick={() => { setUiZoom(step); setOpen(false); }}><span>{step}%</span>{step === zoom && <Check size={20} aria-hidden="true" />}</button>)}</div><div className="dialog-actions"><button type="button" className="button secondary" onClick={() => setOpen(false)}>Done</button></div></Dialog>}</>;
+}
 
 function LanguageChoiceControl() {
   const snapshot = useFeatureSnapshot<{ language: string; languages: Array<{ code: string; label: string }> }>('about');
@@ -201,13 +209,14 @@ function PostersSettings() {
   const preset = (title: string, options: Array<[string, number]>, value: number, field: 'edgeStrength' | 'sheenStrength' | 'edgeCoverage') => <div className="poster-preset-row"><strong>{title}</strong><div>{options.map(([label, amount]) => <button type="button" key={label} aria-pressed={value === amount} className={`poster-preset-chip ${value === amount ? 'selected' : ''}`} onClick={() => void run('posters.setCardDepth', { [field]: amount })}>{label}</button>)}</div></div>;
   if (loading && !snapshot) return <SettingsSubPage title="Poster Card Style" back="/settings/appearance"><div className="loading-block"><span className="spin" /> Loading…</div></SettingsSubPage>;
   return <SettingsSubPage title="Poster Card Style" back="/settings/appearance">{error && <InlineError message={error} onRetry={() => { void refresh(); }} />}
-    <h2 className="settings-group-title poster-section-title">POSTER CARD STYLE<button className="button secondary" onClick={() => void run('posters.setCardStyle', { widthDp: 126, cornerRadiusDp: 12, catalogLandscapeModeEnabled: false, hideLabelsEnabled: false, alwaysShowLandscapeClearlogo: false })}>Reset</button></h2><section className="settings-section poster-style-panel">
+    <h2 className="settings-group-title poster-section-title">POSTER CARD STYLE<button className="button secondary" onClick={() => void run('posters.setCardStyle', { widthDp: 126, cornerRadiusDp: 12, catalogLandscapeModeEnabled: false, hideLabelsEnabled: false, alwaysShowLandscapeClearlogo: false, showLibraryBadge: false })}>Reset</button></h2><section className="settings-section poster-style-panel">
       <p className="muted">Tune card width and corner radius.</p>
       <div className="poster-live-preview"><div className="poster-preview-shape" style={{ width: `${Math.min(140, card?.widthDp ?? 126)}px`, height: `${Math.min(210, Math.round((card?.widthDp ?? 126) * 1.5))}px`, borderRadius: `${card?.cornerRadiusDp ?? 12}px` }} /><div className="poster-preview-values"><strong>Live Preview</strong><span>Width: {card?.widthDp ?? 126} dp</span><span>Corner radius: {card?.cornerRadiusDp ?? 12} dp</span><small>Height: {Math.round((card?.widthDp ?? 126) * 1.5)} dp</small></div></div>
       <PosterPresetControl title={`Width · ${({104:'Compact',112:'Dense',120:'Standard',126:'Balanced',134:'Comfort',140:'Large'} as Record<number,string>)[card?.widthDp ?? 126] ?? 'Custom'}`} value={card?.widthDp ?? 126} options={[["Compact",104],["Dense",112],["Standard",120],["Balanced",126],["Comfort",134],["Large",140]]} onSelect={(widthDp) => run('posters.setCardStyle', { widthDp })} />
       <PosterPresetControl title={`Corner radius · ${({0:'Sharp',4:'Subtle',8:'Classic',12:'Rounded',16:'Pill'} as Record<number,string>)[card?.cornerRadiusDp ?? 12] ?? 'Custom'}`} value={card?.cornerRadiusDp ?? 12} options={[["Sharp",0],["Subtle",4],["Classic",8],["Rounded",12],["Pill",16]]} onSelect={(cornerRadiusDp) => run('posters.setCardStyle', { cornerRadiusDp })} />
       <ControlRow title="Landscape Posters" checked={card?.catalogLandscapeModeEnabled ?? false} onChange={(enabled) => run('posters.setCardStyle', { catalogLandscapeModeEnabled: enabled })} />
       <ControlRow title="Hide poster labels" checked={card?.hideLabelsEnabled ?? false} onChange={(enabled) => run('posters.setCardStyle', { hideLabelsEnabled: enabled })} />
+      <ControlRow title="Mark titles in your library" description="Show a bookmark on posters of titles that are already in your library." checked={card?.showLibraryBadge ?? false} onChange={(enabled) => run('posters.setCardStyle', { showLibraryBadge: enabled })} />
       <ControlRow title="Always show landscape clearlogo" checked={card?.alwaysShowLandscapeClearlogo ?? false} onChange={(enabled) => run('posters.setCardStyle', { alwaysShowLandscapeClearlogo: enabled })} />
       <PosterPresetControl title="Animated artwork" value={(['Always', 'OnHover', 'Off'] as const).indexOf((card?.animatedArtworkMode ?? 'Always') as 'Always' | 'OnHover' | 'Off')} options={[['Always', 0], ['On hover', 1], ['Off', 2]]} onSelect={(index) => run('posters.setCardStyle', { animatedArtworkMode: (['Always', 'OnHover', 'Off'] as const)[index] })} />
     </section>

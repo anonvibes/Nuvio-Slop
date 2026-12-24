@@ -1,0 +1,6 @@
+.random-pick-button{display:inline-flex;align-items:center;gap:6px;margin-top:8px}
+.random-pick-types{display:flex;gap:8px;margin-bottom:12px}
+.random-pick-types .selected{border-color:currentColor}
+.random-pick-result{display:flex;gap:16px;min-height:180px}
+.random-pick-result img{width:120px;height:180px;object-fit:cover;border-radius:10px;flex:none}
+.random-pick-result p{display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden}

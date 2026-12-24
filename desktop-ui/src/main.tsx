@@ -3,8 +3,10 @@ import ReactDOM from 'react-dom/client';
 import './styles.css';
 import './parity.css';
 import { initializeDesktopMetrics } from './desktopMetrics';
+import { initializeUiZoom } from './uiZoom';
 
 initializeDesktopMetrics();
+initializeUiZoom();
 
 const root = document.getElementById('root')!;
 

@@ -173,6 +173,7 @@ internal fun PlayerScreenRuntime.resetIdentityStateIfNeeded() {
         currentTrackingMedia = null
         resetTrackSelectionState()
     }
+    noteSleepTimerEpisode()
 }
 
 private fun PlayerScreenRuntime.resetTrackSelectionState() {

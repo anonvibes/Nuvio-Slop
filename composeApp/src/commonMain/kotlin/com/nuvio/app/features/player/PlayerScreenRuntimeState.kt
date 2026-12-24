@@ -277,6 +277,9 @@ internal class PlayerScreenRuntime(
     var nextEpisodeAutoPlayJob by mutableStateOf<Job?>(null)
     var nextEpisodeAutoPlayAutomatic by mutableStateOf(false)
     var selectedEpisodeAutoPlay by mutableStateOf<MetaVideo?>(null)
+    var sleepTimer by mutableStateOf(SleepTimerState())
+    var sleepTimerRemainingLabel by mutableStateOf("")
+    var lastSleepTimerEpisodeKey: String? = null
     var nextEpisodePreloadJob by mutableStateOf<Job?>(null)
     var nextEpisodePreloadTriggered by mutableStateOf(false)
     var consecutiveAutoPlayCount by mutableStateOf(0)
@@ -321,6 +324,11 @@ internal class PlayerScreenRuntime(
     var playbackSnapshotMark: TimeMark? = null
     var pendingSeekTarget: Pair<Long, TimeMark>? = null
     var streamMediaInfo by mutableStateOf(PlayerMediaInfo())
+    /** Desktop Stream info panel (#27): live stats while it is open, else null. See StreamInfoLivePolling.kt. */
+    var streamLiveStats by mutableStateOf<PlayerLiveStats?>(null)
+    var streamLiveStatsKeys by mutableStateOf(emptySet<StreamInfoLiveKey>())
+    var streamInfoLiveActive by mutableStateOf(false)
+    val streamInfoLiveLease = StreamInfoLiveLease()
     var playbackEngineOverride by mutableStateOf<AndroidPlaybackEngine?>(null)
     var engineFailoverTriggered by mutableStateOf(false)
     var engineFailoverDisarmed by mutableStateOf(false)

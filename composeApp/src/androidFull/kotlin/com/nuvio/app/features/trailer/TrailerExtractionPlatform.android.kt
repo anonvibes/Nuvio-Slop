@@ -46,6 +46,10 @@ internal object TrailerExtractionPlatform {
 
     fun diagnostic(message: String) = Unit
 
+    /** ExoPlayer fetches only the variant it plays, so the master playlist is used as it is. */
+    @Suppress("UNUSED_PARAMETER")
+    suspend fun singleUrlManifest(manifestUrl: String, masterText: String): String = manifestUrl
+
     suspend fun performRequest(
         url: String,
         method: String,

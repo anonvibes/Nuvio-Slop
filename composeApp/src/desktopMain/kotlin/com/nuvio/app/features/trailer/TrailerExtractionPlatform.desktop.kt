@@ -90,6 +90,61 @@ internal object TrailerExtractionPlatform {
         }
     }
 
+    /**
+     * What mpv opens for a YouTube stream given as a single URL: a slim copy of the HLS master ([slimHlsMaster])
+     * in the cache folder, as a `file:` URI. With the full master, mpv's HLS demuxer fetched ~22 playlists one by
+     * one and the first frame took ~25 s. Falls back to [manifestUrl] when the copy cannot be made, and always
+     * with `-Dnuvio.youtube.slimMaster=off`.
+     *
+     * The file name starts with [SlimMasterFilePrefix]: the Windows player bridge recognises it and leaves out
+     * FFmpeg's reconnect options, as it does for manifest.googlevideo.com (those options never let a YouTube
+     * stream start).
+     */
+    suspend fun singleUrlManifest(manifestUrl: String, masterText: String): String = withContext(Dispatchers.IO) {
+        if (System.getProperty(SlimMasterProperty)?.trim()?.lowercase() in setOf("off", "false")) {
+            return@withContext manifestUrl
+        }
+        runCatching {
+            val slim = slimHlsMaster(masterText, manifestUrl) ?: return@runCatching manifestUrl
+            val directory = com.nuvio.app.core.storage.DesktopStorage.cacheDir.resolve("youtube-hls").toFile()
+            directory.mkdirs()
+            val cutoff = System.currentTimeMillis() - SlimMasterMaxAgeMs
+            directory.listFiles { file -> file.name.startsWith(SlimMasterFilePrefix) && file.lastModified() < cutoff }
+                ?.forEach { it.delete() }
+            val file = java.io.File(
+                directory,
+                "$SlimMasterFilePrefix${Integer.toHexString(manifestUrl.hashCode())}-${System.currentTimeMillis()}.m3u8",
+            )
+            file.writeText(slim, Charsets.UTF_8)
+            diagnostic("single url: slim master ${slim.lines().count { it.startsWith("#EXT-X-") }} tags -> ${file.name}")
+            file.toURI().toString()
+        }.getOrElse { error ->
+            diagnostic("single url: slim master failed (${error::class.simpleName}), using the full master")
+            manifestUrl
+        }
+    }
+
+    /**
+     * mpv demuxer options (`demuxer-lavf-o`) for [sourceUrl] when it is a slim master from [singleUrlManifest],
+     * otherwise null. FFmpeg lets a playlist opened from a local file open only `file,crypto,data` children
+     * (2026-12-08 TEST: "Protocol 'https' not on whitelist 'file,crypto,data'!"), and every playlist and segment
+     * a slim master lists is https, so this whitelist adds the network protocols.
+     */
+    fun slimMasterLavfOptions(sourceUrl: String): String? {
+        if (!sourceUrl.startsWith("file:", ignoreCase = true)) return null
+        val name = sourceUrl.substringAfterLast('/').lowercase()
+        if (!name.startsWith(SlimMasterFilePrefix) || !name.endsWith(".m3u8")) return null
+        val protocols = "file,http,https,tls,tcp,crypto,data"
+        // %n% quoting keeps the commas inside one mpv key-value entry.
+        return "protocol_whitelist=%${protocols.length}%$protocols"
+    }
+
+    private const val SlimMasterProperty = "nuvio.youtube.slimMaster"
+    private const val SlimMasterFilePrefix = "nuvio-youtube-hls-"
+
+    // Stream URLs inside expire after ~6 hours; a copy older than a day is never played again.
+    private const val SlimMasterMaxAgeMs = 24L * 60 * 60 * 1000
+
     fun describeUrl(url: String): String {
         val parsed = url.toHttpUrlOrNull()
         return "host=${parsed?.host ?: "unknown"} itag=${parsed?.queryParameter("itag") ?: "unknown"}"

@@ -16,6 +16,17 @@ import com.nuvio.app.features.debrid.DirectDebridPlaybackResolver
 import com.nuvio.app.features.debrid.DirectDebridPlayableResult
 import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.player.PlayerScreen
+import com.nuvio.app.features.player.canOpenExternally
+import com.nuvio.app.core.build.AppFeaturePolicy
+import com.nuvio.app.features.details.MetaVideo
+import com.nuvio.app.features.player.ExternalPlayerIntentResult
+import com.nuvio.app.features.player.ExternalPlayerPlatform
+import com.nuvio.app.features.player.PlayerLaunch
+import com.nuvio.app.features.player.launchExternalPlayer
+import com.nuvio.app.features.player.prepareExternalPlayerLaunch
+import com.nuvio.app.features.player.recordExternalPlaybackProgress
+import com.nuvio.app.features.streams.BingeGroupCacheRepository
+import com.nuvio.app.toExternalPlayerPlaybackRequest
 import com.nuvio.app.features.player.SubtitleRequestExtras
 import com.nuvio.app.features.player.desktop.DesktopAppFullscreenController
 import com.nuvio.app.features.player.desktop.DesktopHostOs
@@ -114,27 +125,43 @@ class NativePlayback(
         if (selectedStream.shouldOpenExternally) {
             val uri = java.net.URI(requireNotNull(selectedStream.externalOpenUrl))
             require(uri.scheme?.lowercase() in setOf("http", "https") && !uri.host.isNullOrBlank() && uri.userInfo == null) { "Unsupported external stream URL" }
-            withContext(Dispatchers.IO) { java.awt.Desktop.getDesktop().browse(uri) }
+            withContext(Dispatchers.IO) { UserBrowser.open(uri) }
             playbackState = "external"
             publishState()
             return@withLock buildJsonObject { put("started", true); put("host", "external") }
         }
         val episode = videoId?.let { id -> meta.videos.firstOrNull { it.id == id } }
+        suspend fun resolvePlayable(): StreamItem {
+            return if (selectedStream.needsServerPreparation) {
+                com.nuvio.app.features.servers.ServerPlayback.prepare(selectedStream)
+            } else if (!DirectDebridPlaybackResolver.shouldResolveToPlayableStream(selectedStream)) selectedStream else when (val resolved = DirectDebridPlaybackResolver.resolveToPlayableStream(selectedStream, episode?.season, episode?.episode)) {
+                is DirectDebridPlayableResult.Success -> resolved.stream
+                DirectDebridPlayableResult.MissingApiKey -> error("Connect the required debrid service before playback.")
+                DirectDebridPlayableResult.NotCached -> error("This stream is not cached by your debrid service.")
+                DirectDebridPlayableResult.Stale -> error("The selected stream expired. Refresh the stream list.")
+                else -> error("The selected stream could not be resolved.")
+            }
+        }
+        if (opensInExternalPlayer(selectedStream)) {
+            val playable = resolvePlayable()
+            val settings = PlayerSettingsRepository.uiState.value
+            // A source that needs headers the chosen player cannot send stays in the internal player.
+            if (playable.playableDirectUrl != null && settings.canOpenExternally(playable.behaviorHints.proxyHeaders?.request)) {
+                stopLocked()
+                openInExternalPlayer(playable, meta, videoId ?: meta.defaultVideoId ?: meta.id, episode, startFromBeginning)
+                playbackState = "external"
+                playbackPhase = "idle"
+                publishState()
+                return@withLock buildJsonObject { put("started", true); put("host", "external") }
+            }
+        }
         val embeddedInTauri = DesktopHostOs.current == DesktopHostOs.WINDOWS && nativeHostWindow != null
         DesktopDiagnostics.record("bridge_playback_start", "embedded=$embeddedInTauri")
         withPreparedPlaybackHost(
             dispatcher = Dispatchers.Swing,
             prepare = { prepareWindow(meta.name, embeddedInTauri) },
             resolve = {
-                val playable = if (selectedStream.needsServerPreparation) {
-                    com.nuvio.app.features.servers.ServerPlayback.prepare(selectedStream)
-                } else if (!DirectDebridPlaybackResolver.shouldResolveToPlayableStream(selectedStream)) selectedStream else when (val resolved = DirectDebridPlaybackResolver.resolveToPlayableStream(selectedStream, episode?.season, episode?.episode)) {
-                    is DirectDebridPlayableResult.Success -> resolved.stream
-                    DirectDebridPlayableResult.MissingApiKey -> error("Connect the required debrid service before playback.")
-                    DirectDebridPlayableResult.NotCached -> error("This stream is not cached by your debrid service.")
-                    DirectDebridPlayableResult.Stale -> error("The selected stream expired. Refresh the stream list.")
-                    else -> error("The selected stream could not be resolved.")
-                }
+                val playable = resolvePlayable()
                 if (playbackPhase == "resolving") {
                     playbackPhase = "preparing"
                     publishState()
@@ -368,6 +395,71 @@ class NativePlayback(
         }
     }
 
+    /** Torrents and media-server streams need the internal player's session handling. */
+    private fun opensInExternalPlayer(stream: StreamItem): Boolean {
+        PlayerSettingsRepository.ensureLoaded()
+        val settings = PlayerSettingsRepository.uiState.value
+        return AppFeaturePolicy.externalPlayerSupported && settings.externalPlayerEnabled &&
+            stream.serverTarget == null && stream.behaviorHints.clearKeys == null &&
+            (stream.playableDirectUrl != null || DirectDebridPlaybackResolver.shouldResolveToPlayableStream(stream))
+    }
+
+    /** Continue Watching and scrobbling follow mpv and VLC through ExternalPlaybackTracker. */
+    private suspend fun openInExternalPlayer(
+        stream: StreamItem,
+        meta: MetaDetails,
+        videoId: String,
+        episode: MetaVideo?,
+        startFromBeginning: Boolean,
+    ) {
+        val url = requireNotNull(stream.playableDirectUrl)
+        cacheForReuseIfEnabled(stream, meta, videoId, episode?.season, episode?.episode)
+        stream.behaviorHints.bingeGroup?.let { BingeGroupCacheRepository.save(meta.id, it) }
+        val progress = WatchProgressRepository.progressForVideo(videoId, meta.id, episode?.season, episode?.episode)
+        val launch = PlayerLaunch(
+            profileId = ProfileRepository.activeProfileId,
+            title = meta.name,
+            sourceUrl = url,
+            sourceHeaders = sanitizePlaybackHeaders(stream.behaviorHints.proxyHeaders?.request),
+            logo = meta.logo,
+            poster = meta.poster,
+            background = meta.background,
+            seasonNumber = episode?.season,
+            episodeNumber = episode?.episode,
+            episodeTitle = episode?.title,
+            episodeThumbnail = episode?.thumbnail,
+            streamTitle = stream.streamLabel,
+            streamSubtitle = stream.streamSubtitle,
+            providerName = stream.addonName,
+            providerAddonId = stream.addonId,
+            contentType = meta.type,
+            videoId = videoId,
+            parentMetaId = meta.id,
+            parentMetaType = meta.type,
+            initialPositionMs = if (startFromBeginning) 0L else progress?.takeIf { it.isResumable }?.lastPositionMs ?: 0L,
+        )
+        val settings = PlayerSettingsRepository.uiState.value
+        val request = prepareExternalPlayerLaunch(
+            request = launch.toExternalPlayerPlaybackRequest(),
+            type = meta.type,
+            videoId = videoId,
+            contentId = meta.id,
+            forwardSubtitles = settings.externalPlayerForwardSubtitles,
+            sendSkipSegments = false,
+            preferredLanguage = settings.preferredSubtitleLanguage,
+            secondaryLanguage = settings.secondaryPreferredSubtitleLanguage,
+            subtitleExtras = SubtitleRequestExtras.from(stream.behaviorHints, url),
+            onOverlayMessage = {},
+        )
+        val unavailable = "The external player could not be started. Choose a player in Settings > Playback."
+        val intent = ExternalPlayerPlatform.buildIntent(request, settings.externalPlayerId) as? ExternalPlayerIntentResult.Success
+            ?: throw BridgeFeatureException("UNAVAILABLE", unavailable)
+        val process = withContext(Dispatchers.Swing) {
+            launchExternalPlayer(intent.intent) { result -> result?.let { recordExternalPlaybackProgress(it, null) } }
+        }
+        if (process == null) throw BridgeFeatureException("UNAVAILABLE", unavailable)
+    }
+
     private fun prepareWindow(title: String, embedded: Boolean): ComposeWindow {
         val window = ComposeWindow()
         try {
@@ -477,6 +569,6 @@ class NativePlayback(
     private fun openExternalUrl(rawUrl: String) {
         val uri = runCatching { java.net.URI(rawUrl) }.getOrNull() ?: return
         if (uri.scheme?.lowercase() !in setOf("http", "https") || uri.host.isNullOrBlank() || uri.userInfo != null) return
-        if (java.awt.Desktop.isDesktopSupported()) runCatching { java.awt.Desktop.getDesktop().browse(uri) }
+        runCatching { UserBrowser.open(uri) }
     }
 }

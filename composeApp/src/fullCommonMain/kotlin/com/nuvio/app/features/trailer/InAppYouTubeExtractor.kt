@@ -58,6 +58,7 @@ private data class ManifestBestVariant(
     val width: Int,
     val height: Int,
     val bandwidth: Long,
+    val masterText: String,
 )
 
 internal data class ManifestCandidate(
@@ -67,6 +68,8 @@ internal data class ManifestCandidate(
     val selectedVariantUrl: String,
     val height: Int,
     val bandwidth: Long,
+    /** The master playlist's text as fetched, for [TrailerExtractionPlatform.singleUrlManifest]. */
+    val masterText: String = "",
 )
 
 internal data class TrailerRequestResponse(
@@ -343,6 +346,7 @@ class InAppYouTubeExtractor {
                     selectedVariantUrl = variant.url,
                     height = variant.height,
                     bandwidth = variant.bandwidth,
+                    masterText = variant.masterText,
                 )
                 if (
                     bestManifest == null ||
@@ -412,7 +416,10 @@ class InAppYouTubeExtractor {
         bestManifest: ManifestCandidate?,
         bestProgressive: StreamCandidate?,
     ): TrailerPlaybackSource? {
-        selectSingleUrlManifest(bestManifest)?.let { return TrailerPlaybackSource(videoUrl = it) }
+        selectSingleUrlManifest(bestManifest)?.let { manifestUrl ->
+            val playable = TrailerExtractionPlatform.singleUrlManifest(manifestUrl, bestManifest?.masterText.orEmpty())
+            return TrailerPlaybackSource(videoUrl = playable)
+        }
         return TrailerExtractionPlatform.buildPlaybackSource(
             bestManifest = null,
             bestProgressive = bestProgressive,
@@ -510,6 +517,7 @@ class InAppYouTubeExtractor {
                 width = width,
                 height = height,
                 bandwidth = bandwidth,
+                masterText = response.body,
             )
 
             if (

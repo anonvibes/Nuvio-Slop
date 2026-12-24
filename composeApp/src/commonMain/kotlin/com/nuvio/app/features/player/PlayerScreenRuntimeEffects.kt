@@ -47,6 +47,7 @@ import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.hasLikelyExpiringPlaybackCredentials
 import com.nuvio.app.features.tracking.TrackingScrobbleAction
 import com.nuvio.app.features.usenet.UsenetPlayback
+import com.nuvio.app.features.watchprogress.WatchProgressClock
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.isDesktop
 import com.nuvio.app.features.watchprogress.buildPlaybackVideoId
@@ -666,6 +667,16 @@ private fun PlayerScreenRuntime.BindPlayerUiVisibilityEffects() {
             persistPlaybackProgressTick()
         }
     }
+
+    if (isDesktop) {
+        LaunchedEffect(Unit) {
+            while (true) {
+                val fading = sleepTimer.phase == SleepTimerPhase.Fading
+                delay(if (fading) 200L else 1_000L)
+                advanceSleepTimer(WatchProgressClock.nowEpochMs())
+            }
+        }
+    }
 }
 
 @Composable
@@ -983,33 +994,11 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
         playerSettingsUiState.nextEpisodeThresholdMinutesBeforeEnd,
         playerSettingsUiState.streamAutoPlayNextEpisodeEnabled,
         nextEpisodeCardDismissed,
+        sleepTimer.option,
+        sleepTimer.phase,
+        sleepTimer.stopAfterEpisode,
     ) {
-        val shouldShow = nextEpisodeInfo != null && !nextEpisodeCardDismissed && isAtNextEpisodeThreshold()
-        if (nextEpisodeAutoPlayAutomatic &&
-            (!shouldShow || !playerSettingsUiState.streamAutoPlayNextEpisodeEnabled)
-        ) {
-            cancelNextEpisodeAutoPlay()
-        }
-        if (shouldShow && !showNextEpisodeCard) {
-            showNextEpisodeCard = true
-            val autoPlayNextEpisode = playerSettingsUiState.streamAutoPlayNextEpisodeEnabled
-            val nextEpisodeHasAired = nextEpisodeInfo?.hasAired == true
-            when {
-                // Only the party host advances episodes, so guests get neither autoplay nor the prompt.
-                isPartyControlLocked -> Unit
-                shouldEnterStillWatchingPrompt(
-                    stillWatchingEnabled = playerSettingsUiState.stillWatchingEnabled,
-                    autoPlayNextEpisodeEnabled = autoPlayNextEpisode,
-                    nextEpisodeHasAired = nextEpisodeHasAired,
-                    consecutiveAutoPlayCount = consecutiveAutoPlayCount,
-                    threshold = playerSettingsUiState.stillWatchingEpisodeThreshold,
-                ) -> enterStillWatchingPrompt()
-                autoPlayNextEpisode && nextEpisodeHasAired -> playNextEpisode(automatic = true)
-            }
-        } else if (!shouldShow && (stillWatchingCountdown == null || nextEpisodeInfo == null)) {
-            showNextEpisodeCard = false
-            cancelStillWatchingPrompt()
-        }
+        onNextEpisodeThresholdChanged()
     }
 
     LaunchedEffect(stillWatchingCountdown != null, playbackSnapshot.isPlaying) {

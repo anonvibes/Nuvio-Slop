@@ -85,6 +85,12 @@ describe('PosterHoverPreview', () => {
     fireEvent.click(screen.getByRole('button', { name: /view details/i }));
     expect(onOpen).toHaveBeenCalledOnce();
     expect(onCardClick).not.toHaveBeenCalled();
+    // Anywhere else on the card opens the details too; the round buttons keep their own action.
+    fireEvent.click(screen.getByText('A romance.'));
+    expect(onOpen).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Add to library' }));
+    expect(onOpen).toHaveBeenCalledTimes(2);
+    expect(onCardClick).not.toHaveBeenCalled();
   });
   it('dismisses on wheel over the card like the Kotlin preview', () => {
     const onMouseLeave = vi.fn();

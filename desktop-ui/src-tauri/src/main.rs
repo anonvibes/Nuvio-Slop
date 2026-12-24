@@ -159,6 +159,7 @@ const ALLOWED_METHODS: &[&str] = &[
     "downloads.markSeen",
     "downloads.openFolder",
     "trailers.resolveHover",
+    "trailers.resolve",
     "downloads.filter.snapshot",
     "downloads.filter.setMaxResolution",
     "downloads.filter.setSourceAllowed",
@@ -392,6 +393,8 @@ const ALLOWED_METHODS: &[&str] = &[
     "watched.loadMore",
     "advanced.setControllerSounds",
     "homePreferences.setFollowAddonsOrder",
+    "random.pick",
+    "playbackSettings.chooseExternalPlayer",
 ];
 
 fn request_is_allowed(request: &BridgeRequest) -> bool {

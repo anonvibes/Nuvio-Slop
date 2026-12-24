@@ -932,6 +932,7 @@
             "downloads.markSeen",
             "downloads.openFolder",
             "trailers.resolveHover",
+            "trailers.resolve",
             "downloads.filter.snapshot",
             "downloads.filter.setMaxResolution",
             "downloads.filter.setSourceAllowed",
@@ -1164,7 +1165,9 @@
             "watched.artwork",
             "watched.loadMore",
             "advanced.setControllerSounds",
-            "homePreferences.setFollowAddonsOrder"
+            "homePreferences.setFollowAddonsOrder",
+            "random.pick",
+            "playbackSettings.chooseExternalPlayer"
           ]
         },
         "params": {

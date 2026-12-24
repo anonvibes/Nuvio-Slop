@@ -195,8 +195,9 @@ private fun NativePlayerSurface(
     val latestOnError = rememberUpdatedState(onError)
     val playerSettings by PlayerSettingsRepository.uiState.collectAsState()
     val decoderPriority = playerSettings.decoderPriority
-    val nvidiaRtxSuperResolutionEnabled = playerSettings.nvidiaRtxSuperResolutionEnabled
-    val nvidiaRtxHdrEnabled = playerSettings.nvidiaRtxHdrEnabled
+    // This fork has no NVIDIA settings. A value synced from another app must not switch them on.
+    val nvidiaRtxSuperResolutionEnabled = false
+    val nvidiaRtxHdrEnabled = false
     // The offscreen Compose window used by the Tauri shell intentionally keeps
     // its Swing host at 1dp. Once its peer exists, create mpv directly under the
     // real Tauri HWND instead of waiting for a full-size paint from this host.
@@ -285,7 +286,10 @@ private fun NativePlayerSurface(
         controller.attach(
             sourceUrl = sourceUrl,
             sourceHeaders = playbackHeaders,
-            lavfOptions = clearKeys?.let(::clearKeyLavfOptions).orEmpty(),
+            lavfOptions = listOfNotNull(
+                clearKeys?.let(::clearKeyLavfOptions),
+                com.nuvio.app.features.trailer.TrailerExtractionPlatform.slimMasterLavfOptions(sourceUrl),
+            ).joinToString(","),
             preferredAudioLanguages = preferredAudioLanguages,
             preferredSubtitleLanguages = preferredSubtitleLanguages,
             subtitlesDisabledAtStartup = subtitlesDisabledAtStartup,

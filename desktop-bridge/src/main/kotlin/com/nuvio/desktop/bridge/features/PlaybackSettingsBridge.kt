@@ -6,6 +6,10 @@ import com.nuvio.app.features.addons.AddonRepository
 import com.nuvio.app.features.plugins.PluginRepository
 import com.nuvio.app.features.autosync.AutoSyncPreferencesRepository
 import com.nuvio.app.features.player.PlayerSettingsRepository
+import com.nuvio.app.features.player.ExternalPlayerPlatform
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.swing.Swing
+import kotlinx.coroutines.withContext
 import com.nuvio.app.features.player.MAX_STILL_WATCHING_EPISODE_THRESHOLD
 import com.nuvio.app.features.player.MIN_STILL_WATCHING_EPISODE_THRESHOLD
 import com.nuvio.app.features.player.AvailableLanguageOptions
@@ -43,6 +47,7 @@ object PlaybackSettingsBridge {
     suspend fun dispatch(method: String, params: JsonObject): JsonElement? = when (method) {
         "playbackSettings.snapshot" -> snapshot()
         "playbackSettings.set" -> set(params)
+        "playbackSettings.chooseExternalPlayer" -> chooseExternalPlayer()
         "playbackSettings.setAutoSkipType" -> {
             PlayerSettingsRepository.setAutoSkipSegmentTypeEnabled(enumValue<AutoSkipSegmentType>(params.str("type")), params.bool("enabled"))
             snapshot()
@@ -76,6 +81,15 @@ object PlaybackSettingsBridge {
             }
         }
         else -> null
+    }
+
+    private suspend fun chooseExternalPlayer(): JsonObject {
+        PlayerSettingsRepository.ensureLoaded()
+        // The file picker blocks until it is closed, so it runs on the AWT event thread.
+        withContext(Dispatchers.Swing) {
+            ExternalPlayerPlatform.chooseCustomPlayer("Choose a video player")
+        }?.let { PlayerSettingsRepository.setExternalPlayerId(it.id) }
+        return snapshot()
     }
 
     fun snapshot(): JsonObject {
@@ -153,6 +167,16 @@ object PlaybackSettingsBridge {
             put("nextEpisodeThresholdMinutesBeforeEnd", state.nextEpisodeThresholdMinutesBeforeEnd)
             put("preloadNextEpisodeSources", state.preloadNextEpisodeSources)
             put("useLibass", state.useLibass)
+            put("externalPlayerSupported", AppFeaturePolicy.externalPlayerSupported)
+            put("externalPlayerEnabled", state.externalPlayerEnabled)
+            put("externalPlayerForwardSubtitles", state.externalPlayerForwardSubtitles)
+            putNullable("externalPlayerId", state.externalPlayerId)
+            put("externalPlayers", JsonArray(ExternalPlayerPlatform.availablePlayers().map { player ->
+                buildJsonObject {
+                    put("id", player.id); put("name", player.name)
+                    put("supportsPlaybackOptions", player.supportsPlaybackOptions)
+                }
+            }))
             put("nvidiaRtxSuperResolutionEnabled", state.nvidiaRtxSuperResolutionEnabled)
             put("nvidiaRtxHdrEnabled", state.nvidiaRtxHdrEnabled)
             put("nvidiaRtxSuperResolutionSupported", isWindows)
@@ -276,6 +300,13 @@ object PlaybackSettingsBridge {
             "nextEpisodeThresholdMinutesBeforeEnd" -> PlayerSettingsRepository.setNextEpisodeThresholdMinutesBeforeEnd(value.asFloat(key).also { if (it !in 0f..3.5f || (it * 2f) % 1f != 0f) invalid(key) })
             "preloadNextEpisodeSources" -> PlayerSettingsRepository.setPreloadNextEpisodeSources(value.asBool(key))
             "useLibass" -> PlayerSettingsRepository.setUseLibass(value.asBool(key))
+            "externalPlayerEnabled" -> PlayerSettingsRepository.setExternalPlayerEnabled(value.asBool(key))
+            "externalPlayerForwardSubtitles" -> PlayerSettingsRepository.setExternalPlayerForwardSubtitles(value.asBool(key))
+            "externalPlayerId" -> {
+                val id = value.asString(key)
+                if (ExternalPlayerPlatform.availablePlayers().none { it.id == id }) invalid(key)
+                PlayerSettingsRepository.setExternalPlayerId(id)
+            }
             "nvidiaRtxSuperResolutionEnabled" -> PlayerSettingsRepository.setNvidiaRtxSuperResolutionEnabled(value.asBool(key))
             "nvidiaRtxHdrEnabled" -> PlayerSettingsRepository.setNvidiaRtxHdrEnabled(value.asBool(key))
             else -> throw BridgeFeatureException("UNKNOWN_SETTING", "Unknown playback setting: $key")

@@ -32,6 +32,7 @@ function panels() {
   const source = controls.slice(controls.indexOf('const ensureEpisodeSeason ='), controls.indexOf('const renderEpisodesModal ='));
   const nativePush = controls.slice(controls.indexOf('window.playerControls ='), controls.indexOf('\n};', controls.indexOf('window.playerControls =')) + 4)
     .replace('window.playerControls =', 'const pushNativeState =');
+  const clockOnly = controls.slice(controls.indexOf('const sleepClockFields ='), controls.indexOf('window.playerControls ='));
   const create = new Function('nodes', `
     const { ${Object.keys(nodes).join(', ')} } = nodes;
     let state = {}, selectedEpisodeSeason = null, lastRenderedEpisodeListKey = '', episodeSelectionScrollPending = false;
@@ -53,7 +54,8 @@ function panels() {
     // Production scrolls containers directly; record each alignment like scrollIntoView did.
     const scrollChildIntoContainer = (container, child) => { if (child) nodes.scrollIntoView(child); };
     ${source}
-    let pendingIsPlaying = null, hasReceivedPlayerControls = true, preMuteVolumeLevel = 1;
+    ${clockOnly}
+    let pendingIsPlaying = null, hasReceivedPlayerControls = true, preMuteVolumeLevel = 1, sleepFadeVolumeLatch = false;
     let fullscreenExitPending = false, presentationScheduled = true, pendingSettingToastCommand = '';
     const syncChromeWithPointerPolicy = () => {}, applyPartyControls = () => {}, showPlayerToast = () => {};
     const resetSubtitleSelectionState = () => {}, openPlayerModal = () => {};

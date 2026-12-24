@@ -385,6 +385,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
         PlayerControlSubtitleFont(it, subtitleFontLabel(it, installedSubtitleFonts))
     } + installedSubtitleFonts.map { PlayerControlSubtitleFont(it.id, it.name) }
     val streamInfoSections = if (isDesktop) {
+        StreamInfoLiveStatsPolling()
         rememberStreamInfoSections(
             addonName = activeProviderName,
             addonLogo = activeAddonLogo,
@@ -396,6 +397,8 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
             audioTrack = audioTracks.firstOrNull { it.index == selectedAudioIndex },
             subtitleTrack = subtitleTracks.firstOrNull { it.index == selectedSubtitleIndex }.takeIf { !useCustomSubtitles },
             addonSubtitle = selectedAddonSubtitle.takeIf { useCustomSubtitles },
+            liveStats = streamLiveStats,
+            liveKeys = streamLiveStatsKeys,
         )
     } else emptyList()
     val controlChapters = chapters.mapIndexed { index, chapter ->
@@ -403,6 +406,10 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
             startMs = chapter.startMs,
             title = chapter.title ?: stringResource(Res.string.compose_player_chapter_number, index + 1),
         )
+    }
+    val sleepTimerStopAfterText = stringResource(Res.string.player_sleep_timer_stop_after)
+    val sleepTimerClockLabel = sleepTimerRemainingLabel.ifBlank {
+        if (sleepTimer.stopAfterEpisode) sleepTimerStopAfterText else ""
     }
     val playerControlsState = PlayerControlsState(
         chapters = controlChapters,
@@ -447,6 +454,8 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
         unmuteLabel = stringResource(Res.string.compose_player_unmute),
         showRemainingTimeLabel = stringResource(Res.string.compose_player_show_remaining_time),
         showElapsedTimeLabel = stringResource(Res.string.compose_player_show_elapsed_time),
+        showEndTimeLabel = stringResource(Res.string.compose_player_show_end_time),
+        timeEndsAtTemplate = stringResource(Res.string.player_time_ends_at, "{time}"),
         volumeLevelLabelFormat = stringResource(Res.string.compose_player_volume_level, "%s"),
         lockLabel = stringResource(Res.string.compose_player_lock_controls),
         unlockLabel = stringResource(Res.string.compose_player_unlock_controls),
@@ -663,6 +672,22 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
         } else {
             ""
         },
+        sleepTimerLabel = stringResource(Res.string.player_sleep_timer),
+        sleepTimerPanelTitle = stringResource(Res.string.player_sleep_timer),
+        sleepTimerOffLabel = stringResource(Res.string.player_sleep_timer_off),
+        sleepTimer15Label = stringResource(Res.string.player_sleep_timer_15),
+        sleepTimer30Label = stringResource(Res.string.player_sleep_timer_30),
+        sleepTimer45Label = stringResource(Res.string.player_sleep_timer_45),
+        sleepTimer60Label = stringResource(Res.string.player_sleep_timer_60),
+        sleepTimer90Label = stringResource(Res.string.player_sleep_timer_90),
+        sleepTimerEndLabel = stringResource(Res.string.player_sleep_timer_end),
+        sleepTimerStopAfterLabel = sleepTimerStopAfterText,
+        sleepTimerShortcutLabel = stringResource(Res.string.player_sleep_timer_shortcut),
+        sleepTimerOption = sleepTimer.option.wire,
+        sleepTimerStopAfter = sleepTimer.stopAfterEpisode,
+        sleepTimerRemainingLabel = sleepTimerClockLabel,
+        sleepTimerFading = sleepTimer.phase == SleepTimerPhase.Fading,
+        sleepTimerActive = sleepTimer.phase != SleepTimerPhase.Idle || sleepTimer.stopAfterEpisode,
     )
     val gestureCallbacks = rememberSurfaceGestureCallbacks()
     val fold = LocalFold.current?.takeIf { !isInPip }
@@ -1210,7 +1235,12 @@ internal fun PlayerScreenRuntime.handlePlayerControlsEvent(type: String, value: 
             if (!isPartySynced) return false
             selectPlaybackSpeed(value.toFloat())
         }
-        "streamInfo" -> refreshStreamInfo()
+        "streamInfo" -> {
+            refreshStreamInfo()
+            renewStreamInfoLive()
+        }
+        "streamInfoAlive" -> renewStreamInfoLive()
+        "streamInfoClosed" -> endStreamInfoLive()
         "selectChapter" -> {
             selectChapter(value.toInt())
         }
@@ -1302,6 +1332,11 @@ internal fun PlayerScreenRuntime.handlePlayerControlsEvent(type: String, value: 
                 showNextEpisodeCard = false
             }
         }
+        "sleepTimerOption" -> {
+            val option = sleepTimerOptionFromControl(value) ?: return true
+            selectSleepTimerOption(option)
+        }
+        "toggleStopAfterEpisode" -> toggleStopAfterThisEpisode()
         "enableP2pForPlayerControls" -> enableP2pForPlayerControls()
         "cancelP2pForPlayerControls" -> {
             playerControlsPendingP2pSwitch = null

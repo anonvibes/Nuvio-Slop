@@ -157,7 +157,7 @@ internal object ServerSignInBridge {
         val uri = URI(url)
         require(uri.scheme?.lowercase() in setOf("http", "https") && !uri.host.isNullOrBlank() && uri.userInfo == null) { "Expected a web URL" }
         // Opening the browser can block; keep it off the RPC thread (requests are serialized behind it).
-        scope.launch(Dispatchers.IO) { runCatching { java.awt.Desktop.getDesktop().browse(uri) } }
+        scope.launch(Dispatchers.IO) { runCatching { UserBrowser.open(uri) } }
     }
 
     private fun plexFlow() = plex ?: error("No Plex sign-in")

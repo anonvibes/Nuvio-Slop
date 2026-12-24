@@ -22,8 +22,10 @@ import com.nuvio.app.features.player.PlayerChapter
 import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.features.player.MpvErrorLog
 import com.nuvio.app.features.player.PlayerEngineController
+import com.nuvio.app.features.player.PlayerLiveStats
 import com.nuvio.app.features.player.PlayerMediaInfo
 import com.nuvio.app.features.player.mpvHttpStatusCode
+import com.nuvio.app.features.player.mpvLiveStats
 import com.nuvio.app.features.player.mpvMediaInfo
 import com.nuvio.app.features.player.PlayerPlaybackSnapshot
 import com.nuvio.app.features.player.PlayerResizeMode
@@ -933,6 +935,23 @@ internal class NativePlayerController(
         }
     }
 
+    /**
+     * Quietens playback for a sleep-timer fade. Scales the level being heard now,
+     * so a mute stays silent. The slider and the saved volume stay put.
+     * A fraction of 1 puts the heard level back.
+     */
+    @Synchronized
+    override fun setVolumeFade(fraction: Float) {
+        val current = handle
+        if (current == 0L) return
+        val scaled = sleepTimerFadeOutputLevel(
+            audibleLevel = currentVolumeLevel,
+            rememberedLevel = rememberedVolumeLevel,
+            fraction = fraction,
+        )
+        NativePlayerBridge.setVolume(current, scaled)
+    }
+
     @Synchronized
     private fun applyRememberedVolume() {
         val current = handle
@@ -1358,6 +1377,16 @@ internal class NativePlayerController(
         return mpvMediaInfo { name -> NativePlayerBridge.stringProperty(current, name).takeIf { it.isNotBlank() } }
     }
 
+    /** Stream info panel stats (#27). Skips the mpv reads while the window is minimised. */
+    override suspend fun getLiveStats(): PlayerLiveStats? {
+        val current = handle.takeIf { it != 0L } ?: return null
+        val frame = SwingUtilities.getWindowAncestor(host) as? java.awt.Frame
+        if (frame != null && frame.extendedState and java.awt.Frame.ICONIFIED != 0) return null
+        return runCatching {
+            mpvLiveStats { name -> NativePlayerBridge.stringProperty(current, name).takeIf { it.isNotBlank() } }
+        }.getOrNull()
+    }
+
     override fun getSubtitleTracks(): List<SubtitleTrack> {
         val externalTrackIds = externalSubtitleTrackIds()
         return decodeTracks { NativePlayerBridge.subtitleTracksJson(it) }
@@ -1773,6 +1802,10 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageRea
         append(',')
         appendJsonField("showElapsedTimeLabel", showElapsedTimeLabel)
         append(',')
+        appendJsonField("showEndTimeLabel", showEndTimeLabel)
+        append(',')
+        appendJsonField("timeEndsAtTemplate", timeEndsAtTemplate)
+        append(',')
         appendJsonField("volumeLevelLabelFormat", volumeLevelLabelFormat)
         append(',')
         appendJsonField("submitIntroLabel", submitIntroLabel)
@@ -2183,6 +2216,38 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageRea
             }
             append("]}")
         }
+        append(',')
+        appendJsonField("sleepTimerLabel", sleepTimerLabel)
+        append(',')
+        appendJsonField("sleepTimerPanelTitle", sleepTimerPanelTitle)
+        append(',')
+        appendJsonField("sleepTimerOffLabel", sleepTimerOffLabel)
+        append(',')
+        appendJsonField("sleepTimer15Label", sleepTimer15Label)
+        append(',')
+        appendJsonField("sleepTimer30Label", sleepTimer30Label)
+        append(',')
+        appendJsonField("sleepTimer45Label", sleepTimer45Label)
+        append(',')
+        appendJsonField("sleepTimer60Label", sleepTimer60Label)
+        append(',')
+        appendJsonField("sleepTimer90Label", sleepTimer90Label)
+        append(',')
+        appendJsonField("sleepTimerEndLabel", sleepTimerEndLabel)
+        append(',')
+        appendJsonField("sleepTimerStopAfterLabel", sleepTimerStopAfterLabel)
+        append(',')
+        appendJsonField("sleepTimerShortcutLabel", sleepTimerShortcutLabel)
+        append(',')
+        appendJsonField("sleepTimerOption", sleepTimerOption)
+        append(',')
+        appendJsonField("sleepTimerStopAfter", sleepTimerStopAfter)
+        append(',')
+        appendJsonField("sleepTimerRemainingLabel", sleepTimerRemainingLabel)
+        append(',')
+        appendJsonField("sleepTimerFading", sleepTimerFading)
+        append(',')
+        appendJsonField("sleepTimerActive", sleepTimerActive)
         append(",\"party\":")
         append(partyJson.encodeToString(PlayerControlPartyState.serializer(), party.withWebviewImages(onImageReady)))
         append('}')

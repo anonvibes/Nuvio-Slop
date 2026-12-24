@@ -175,6 +175,12 @@ class DesktopBridgeRuntime {
 
     private fun updateProfileSync() {
         val auth = AuthRepository.state.value as? AuthState.Authenticated
+        // AppGate starts these uploads in the Compose app. Without them an edit stays on this device
+        // and the next pull replaces it. Both calls do nothing while already running; sign-out stops one.
+        if (auth != null && !auth.isAnonymous) {
+            com.nuvio.app.features.collection.CollectionSyncService.startObserving()
+            com.nuvio.app.core.sync.ProfileSettingsSync.startObserving()
+        }
         syncLifecycle.update(
             userId = auth?.takeUnless { it.isAnonymous }?.userId,
             profileId = ProfileRepository.state.value.activeProfile?.profileIndex,
@@ -638,7 +644,7 @@ class DesktopBridgeRuntime {
 
     private val epochChangingMethods = setOf("session.signIn", "session.signUp", "session.guest", "session.signOut", "profiles.select", "profiles.delete")
     /** Pure read-only methods that can take seconds (YouTube extraction) and therefore run outside rpcMutex. */
-    private val unserializedMethods = setOf("trailers.resolveHover")
+    private val unserializedMethods = setOf("trailers.resolveHover", "trailers.resolve", "playbackSettings.chooseExternalPlayer", "random.pick")
     private val epochOptionalMethods = setOf("session.snapshot", "session.signIn", "session.signUp", "session.guest", "playback.hostFullscreenChanged")
 
     private suspend fun dispatch(method: String, params: JsonObject, requestId: String): JsonElement = when (method) {
@@ -842,6 +848,13 @@ class DesktopBridgeRuntime {
             emit("playback", buildJsonObject { put("playing", false); put("active", false); put("state", "stopped") })
             JsonObject(emptyMap())
         }
+        "random.pick" -> {
+            val item = pickRandomTitle(
+                pickableCatalogs(AddonRepository.uiState.value.addons.enabledAddons().forKidsCatalogs(), params.optionalStr("type")),
+                (params["exclude"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty().toSet(),
+            )
+            buildJsonObject { put("item", item?.let(::mediaJson) ?: JsonNull) }
+        }
         "playback.restoreFromPip" -> {
             withContext(Dispatchers.Swing) {
                 com.nuvio.app.features.player.desktop.DesktopPlayerPictureInPicture.clear()
@@ -851,7 +864,7 @@ class DesktopBridgeRuntime {
         "app.openExternal" -> {
             val uri = java.net.URI(params.str("url"))
             require(uri.scheme?.lowercase() in setOf("http", "https") && !uri.host.isNullOrBlank() && uri.userInfo == null) { "Expected a web URL" }
-            kotlinx.coroutines.withContext(Dispatchers.IO) { java.awt.Desktop.getDesktop().browse(uri) }
+            kotlinx.coroutines.withContext(Dispatchers.IO) { UserBrowser.open(uri) }
             buildJsonObject { put("opened", true) }
         }
         "posters.resolve" -> {
@@ -1405,7 +1418,8 @@ class DesktopBridgeRuntime {
                         put("id", streamId); put("name", stream.streamLabel); put("description", stream.description.orEmpty())
                         put("url", JsonNull); put("source", stream.addonName)
                         put("headers", JsonObject(emptyMap()))
-                        put("playable", stream.playableDirectUrl != null || stream.p2pInfoHash != null || DirectDebridPlaybackResolver.shouldResolveToPlayableStream(stream))
+                        put("playable", stream.playableDirectUrl != null || stream.p2pInfoHash != null || DirectDebridPlaybackResolver.shouldResolveToPlayableStream(stream) ||
+                            stream.youTubeIdToResolve != null || stream.shouldOpenExternally)
                         put("downloadable", stream.p2pInfoHash == null || DirectDebridPlaybackResolver.shouldResolveToPlayableStream(stream))
                         putNullable("infoHash", stream.p2pInfoHash); putNullable("fileIndex", stream.p2pFileIdx)
                         put("presentation", StreamSelectionBridge.present(streamId, stream))

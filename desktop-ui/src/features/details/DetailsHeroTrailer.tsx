@@ -5,6 +5,7 @@ import { useTrailerImmersion, type TrailerUiState } from './useTrailerImmersion'
 import { call } from '../../bridge';
 import { HoverTrailer, type TrailerSource } from '../../components/HoverTrailer';
 import { mainScroller } from '../../navigation/scrollStore';
+import { useTrailerOverlayOpen } from './trailerOverlayState';
 
 const MUTE_KEY = 'nuvio.details.trailerMuted';
 // Resolved YouTube URLs expire after a few hours; this only needs to survive
@@ -143,7 +144,8 @@ export function DetailsHeroTrailer({ type, id, enabled, visible = true, onUiStat
     return () => { active = false; };
   }, [type, id, enabled]);
 
-  const playing = enabled && visible && !!source && !done;
+  const overlayOpen = useTrailerOverlayOpen();
+  const playing = enabled && visible && !!source && !done && !overlayOpen;
   useEffect(() => {
     if (!playing) return;
     const scroller = mainScroller();
