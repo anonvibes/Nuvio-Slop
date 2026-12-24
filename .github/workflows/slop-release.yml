@@ -118,5 +118,10 @@ jobs:
         run: |
           test -s downloads/Nuvio-Slop-Windows-x64.zip
           (cd downloads && sha256sum * > SHA256SUMS.txt)
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Nuvio-Slop $TAG" --notes-file docs/releases/slop.md --latest downloads/*
+          # A second run adds the builds that were missing the first time.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber downloads/*
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "Nuvio-Slop $TAG" --notes-file docs/releases/slop.md --latest downloads/*
+          fi
