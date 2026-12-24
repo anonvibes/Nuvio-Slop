@@ -3,7 +3,7 @@
 > [!WARNING]
 > **This app is entirely vibe-coded, and it will not be actively maintained.**
 > I am not a developer. An AI (Claude Code) wrote the changes while I described what I wanted and tried the result.
-> Expect bugs. There are no releases, no support, no issue tracker and no promise of updates. Use it at your own risk.
+> Expect bugs. There is no support, no issue tracker and no promise of updates. Use it at your own risk.
 
 This is an unofficial project. It is not affiliated with or endorsed by NuvioMedia.
 
@@ -38,11 +38,15 @@ This is an unofficial project. It is not affiliated with or endorsed by NuvioMed
 
 ## How well it has been checked
 
-The screen tests pass. Much of the above has **not** been tried by hand, and the Kotlin tests have not been run for these changes. It has only ever been run on one Windows laptop. macOS and Linux have not been tried.
+The screen tests pass. Much of the above has **not** been tried by hand, and the Kotlin tests have not been run for these changes. It has only been used by hand on one Windows laptop. macOS and Linux have not been tried.
+
+## Download
+
+Unsigned builds for Windows and macOS are on the [Releases page](https://github.com/anonvibes/Nuvio-Slop/releases/latest). Read the notes there before installing. The macOS builds have never been tried on a real Mac.
 
 ## Building
 
-There is no download. To build it you need your own `local.properties` with the service keys (not included here); see the [build notes](docs/DESKTOP_UI_REWRITE.md#build-the-windows-preview).
+You need your own `local.properties` with the service keys (not included here); see the [build notes](docs/DESKTOP_UI_REWRITE.md#build-the-windows-preview).
 
 ## Legal
 

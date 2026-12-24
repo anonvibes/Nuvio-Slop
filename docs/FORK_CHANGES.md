@@ -1,3 +1,7 @@
+## Nuvio-Slop changes (December 2026)
+
+See the README. Everything below this section describes the parent fork and is kept as history; its release, sync and server notes no longer apply here.
+
 # Fork changes vs. upstream
 
 A detailed reference of everything this fork (`MichaelCommitsAt3AM/NuvioDesktopButBetter`) changes

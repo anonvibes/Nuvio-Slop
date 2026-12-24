@@ -1,0 +1,119 @@
+name: Nuvio-Slop release
+
+# Builds unsigned downloads for Windows and macOS and publishes them as a GitHub release.
+# The NUVIO_LOCAL_PROPERTIES secret holds only the three Nuvio sign-in settings. Never add other keys:
+# everything in it ends up inside the public download.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, for example slop-1
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows-x64, runner: windows-2022 }
+          - { name: macOS-AppleSilicon, runner: macos-15 }
+          - { name: macOS-Intel, runner: macos-15-intel }
+    defaults:
+      run:
+        shell: bash
+    env:
+      WEBVIEW2_VERSION: 1.0.4078.44
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          lfs: true
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Write sign-in settings
+        env:
+          PROPERTIES: ${{ secrets.NUVIO_LOCAL_PROPERTIES }}
+        run: |
+          test -n "$PROPERTIES"
+          printf '%s\n' "$PROPERTIES" > local.properties
+      - name: Install WebView2 SDK
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          nuget install Microsoft.Web.WebView2 -Version $env:WEBVIEW2_VERSION -OutputDirectory "$env:RUNNER_TEMP\nuget" -DirectDownload -NonInteractive
+          "WEBVIEW2_ROOT=$env:RUNNER_TEMP\nuget\Microsoft.Web.WebView2.$env:WEBVIEW2_VERSION" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Install frontend packages
+        working-directory: desktop-ui
+        run: npm ci
+      - name: Build the backend
+        run: |
+          args=(:composeApp:stageBridgeRuntime --no-configuration-cache --no-daemon)
+          if [[ "$RUNNER_OS" == Windows ]]; then args+=("-Pnuvio.webview2.dir=$WEBVIEW2_ROOT"); fi
+          ./gradlew "${args[@]}"
+          node scripts/desktop-ui/bundle-java.mjs
+      - name: Package for Windows
+        if: runner.os == 'Windows'
+        working-directory: desktop-ui
+        run: |
+          node node_modules/@tauri-apps/cli/tauri.js build --ci --no-bundle --config src-tauri/tauri.release.conf.json
+          out="$GITHUB_WORKSPACE/out/Nuvio-Slop"
+          mkdir -p "$out"
+          release=src-tauri/target/release
+          cp "$release/Nuvio.exe" "$out/"
+          cp "$release"/*.dll "$out/" 2>/dev/null || true
+          cp -r "$release/resources" "$out/"
+          test -s "$out/resources/backend/classpath.txt"
+          cd "$GITHUB_WORKSPACE/out"
+          7z a -tzip "Nuvio-Slop-${{ matrix.name }}.zip" Nuvio-Slop >/dev/null
+      - name: Package for macOS
+        if: runner.os == 'macOS'
+        working-directory: desktop-ui
+        run: |
+          node node_modules/@tauri-apps/cli/tauri.js build --ci --config src-tauri/tauri.release.conf.json \
+            --config '{"bundle":{"active":true,"targets":["dmg"],"macOS":{"minimumSystemVersion":"11.0","signingIdentity":"-"}}}'
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp src-tauri/target/release/bundle/dmg/*.dmg "$GITHUB_WORKSPACE/out/Nuvio-Slop-${{ matrix.name }}.dmg"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            out/*.zip
+            out/*.dmg
+          if-no-files-found: error
+          retention-days: 3
+
+  release:
+    name: Publish
+    needs: build
+    # Publish whatever built: a failed Mac build must not hold back Windows.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Create the release
+        run: |
+          test -s assets/Nuvio-Slop-Windows-x64.zip
+          (cd assets && sha256sum * > SHA256SUMS.txt)
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Nuvio-Slop $TAG" --notes-file docs/releases/slop.md --latest assets/*
