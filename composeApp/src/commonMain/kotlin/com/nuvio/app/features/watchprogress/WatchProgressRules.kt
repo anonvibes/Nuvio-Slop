@@ -118,6 +118,7 @@ internal fun List<WatchProgressEntry>.resumeEntryForSeries(metaId: String): Watc
 
 internal fun List<WatchProgressEntry>.continueWatchingEntries(
     limit: Int = ContinueWatchingLimit,
+    preferFurthestEpisode: Boolean = true,
 ): List<WatchProgressEntry> {
     val selectionEntries = filter { entry ->
         entry.isEffectivelyCompleted || entry.shouldTreatAsInProgressForContinueWatching()
@@ -125,6 +126,7 @@ internal fun List<WatchProgressEntry>.continueWatchingEntries(
     val domainEntries = continueWatchingProgressEntries(
         progressRecords = selectionEntries.map(WatchProgressEntry::toDomainProgressRecord),
         limit = limit,
+        preferFurthestEpisode = preferFurthestEpisode,
     )
     val identityKeys = domainEntries.map { record -> record.identityKey }.toSet()
     return selectionEntries
