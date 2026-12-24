@@ -41,6 +41,7 @@ import com.nuvio.app.features.watchprogress.ContinueWatchingPreferencesRepositor
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.rpc
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -79,6 +80,7 @@ object ProfileRepository {
     private val log = Logger.withTag("ProfileRepository")
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val profileSwitchMutex = Mutex()
+    private val profileWriteMutex = Mutex()
     internal val settingsGuard = ProfileSettingsGuard { activeProfileId }
     private fun localizedString(resource: StringResource): String = runBlocking { getString(resource) }
 
@@ -168,18 +170,21 @@ object ProfileRepository {
         _state.value = ProfileState()
     }
 
-    suspend fun pullProfiles() {
-        if (AuthRepository.state.value.isAnonymous) {
+    /** Returns null when the profile list could not be read. */
+    suspend fun pullProfiles(): List<NuvioProfile>? {
+        val authState = AuthRepository.state.value
+        if (authState.isAnonymous) {
             if (!_state.value.isLoaded) {
                 _state.value = _state.value.copy(isLoaded = true)
             }
-            return
+            return _state.value.profiles
         }
-        try {
+        return try {
             val result = SupabaseProvider.client.postgrest.rpc("sync_pull_profiles")
-            val profiles = result.decodeList<NuvioProfile>()
+            val profiles = result.decodeList<NuvioProfile>().sortedBy { it.profileIndex }
+            if (AuthRepository.state.value != authState) return null
             _state.value = _state.value.copy(
-                profiles = profiles.sortedBy { it.profileIndex },
+                profiles = profiles,
                 isLoaded = true,
                 activeProfile = profiles.find { it.profileIndex == activeProfileIndex }
                     ?: profiles.firstOrNull(),
@@ -188,13 +193,24 @@ object ProfileRepository {
                 activeProfileIndex = _state.value.activeProfile!!.profileIndex
             }
             persist()
+            profiles
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Throwable) {
-            if (AuthRepository.signOutIfSessionInvalid(e, "Profile pull")) return
+            if (AuthRepository.state.value != authState) return null
+            if (AuthRepository.signOutIfSessionInvalid(e, "Profile pull")) return null
             log.e(e) { "Failed to pull profiles" }
             if (!_state.value.isLoaded) {
                 _state.value = _state.value.copy(isLoaded = true)
             }
+            null
         }
+    }
+
+    /** The server replaces the whole list on push, so writes start from a fresh read. */
+    private suspend fun readProfilesForWrite(authState: AuthState.Authenticated): List<NuvioProfile>? {
+        val profiles = if (authState.isAnonymous) _state.value.profiles else pullProfiles()
+        return profiles.takeIf { AuthRepository.state.value == authState }
     }
 
     suspend fun preload(profileIndex: Int) {
@@ -267,10 +283,10 @@ object ProfileRepository {
         ProfileSettingsSync.onProfileChanged()
     }
 
-    suspend fun pushProfiles(profiles: List<ProfilePushPayload>) {
+    private suspend fun pushProfiles(profiles: List<ProfilePushPayload>): Boolean {
         if (AuthRepository.state.value.isAnonymous) {
             applyPayloadsLocally(profiles)
-            return
+            return true
         }
         try {
             val params = buildJsonObject {
@@ -279,11 +295,16 @@ object ProfileRepository {
                 putSyncOriginClientId()
             }
             SupabaseProvider.client.postgrest.rpc("sync_push_profiles", params)
-            pullProfiles()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Throwable) {
-            if (AuthRepository.signOutIfSessionInvalid(e, "Profile push")) return
-            log.e(e) { "Failed to push profiles" }
+            if (!AuthRepository.signOutIfSessionInvalid(e, "Profile push")) {
+                log.e(e) { "Failed to push profiles" }
+            }
+            return false
         }
+        pullProfiles()
+        return true
     }
 
     suspend fun createProfile(
@@ -293,9 +314,19 @@ object ProfileRepository {
         avatarUrl: String? = null,
         usesPrimaryAddons: Boolean = false,
         primaryAddonsAllowlist: List<String>? = null,
-    ) {
-        val existing = _state.value.profiles
-        val nextIndex = ((1..MAX_PROFILES).toSet() - existing.map { it.profileIndex }.toSet()).minOrNull() ?: return
+        onCreated: (profileIndex: Int) -> Unit = {},
+    ): ProfileCreationResult = profileWriteMutex.withLock {
+        val authState = AuthRepository.state.value as? AuthState.Authenticated
+            ?: return@withLock ProfileCreationResult.SignInRequired
+        val existing = readProfilesForWrite(authState)
+            ?: return@withLock if (AuthRepository.state.value != authState) {
+                ProfileCreationResult.SignInRequired
+            } else {
+                ProfileCreationResult.Failed
+            }
+        val occupiedIndexes = existing.map { it.profileIndex }.toSet()
+        val nextIndex = (1..MAX_PROFILES).firstOrNull { it !in occupiedIndexes }
+            ?: return@withLock ProfileCreationResult.LimitReached
 
         val allPayloads = existing.map { profile ->
             ProfilePushPayload(
@@ -320,7 +351,14 @@ object ProfileRepository {
             avatarUrl = avatarUrl,
         )
 
-        pushProfiles(allPayloads)
+        if (!pushProfiles(allPayloads)) {
+            return@withLock if (AuthRepository.state.value != authState) {
+                ProfileCreationResult.SignInRequired
+            } else {
+                ProfileCreationResult.Failed
+            }
+        }
+        onCreated(nextIndex)
 
         // Seed before the profile is first selected. Otherwise its profile-scoped
         // repositories load defaults and those defaults can become the first
@@ -338,6 +376,7 @@ object ProfileRepository {
         if (usesPrimaryAddons && _state.value.profiles.any { it.profileIndex == nextIndex }) {
             AddonRepository.copyPrimaryAddonsToProfile(nextIndex, primaryAddonsAllowlist)
         }
+        ProfileCreationResult.Created
     }
 
     suspend fun updateProfile(
@@ -351,8 +390,11 @@ object ProfileRepository {
         usesPrimaryAddons: Boolean = false,
         usesPrimaryPlugins: Boolean = false,
         primaryAddonsAllowlist: List<String>? = null,
-    ) {
-        val allPayloads = _state.value.profiles.map { profile ->
+    ): Boolean = profileWriteMutex.withLock {
+        val authState = AuthRepository.state.value as? AuthState.Authenticated ?: return@withLock false
+        val existing = readProfilesForWrite(authState) ?: return@withLock false
+        if (existing.none { it.profileIndex == profileIndex }) return@withLock false
+        val allPayloads = existing.map { profile ->
             if (profile.profileIndex == profileIndex) {
                 ProfilePushPayload(
                     profileIndex = profileIndex,
@@ -382,13 +424,14 @@ object ProfileRepository {
             }
         }
 
-        pushProfiles(allPayloads)
+        if (!pushProfiles(allPayloads)) return@withLock false
 
         // One-time onboarding convenience, not an ongoing tie to the primary profile â€”
         // re-copying on every save is safe since it only ever merges, never replaces.
         if (usesPrimaryAddons) {
             AddonRepository.copyPrimaryAddonsToProfile(profileIndex, primaryAddonsAllowlist)
         }
+        true
     }
 
     suspend fun deleteProfile(profileIndex: Int) {

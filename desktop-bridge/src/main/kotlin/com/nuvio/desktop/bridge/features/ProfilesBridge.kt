@@ -11,6 +11,7 @@ import com.nuvio.app.features.profiles.AvatarRepository
 import com.nuvio.app.features.profiles.avatarImageUrl
 import com.nuvio.app.features.profiles.MAX_PROFILES
 import com.nuvio.app.features.profiles.NuvioProfile
+import com.nuvio.app.features.profiles.ProfileCreationResult
 import com.nuvio.app.features.profiles.ProfilePushPayload
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.profiles.normalizedAvatarUrl
@@ -103,7 +104,6 @@ object ProfilesBridge {
 
     private suspend fun create(params: JsonObject): JsonElement {
         val name = params.str("name").trim().requireValidName()
-        val indexBefore = ProfileRepository.state.value.profiles.map { it.profileIndex }.toSet()
         val color = params.optionalStr("avatarColorHex") ?: "#1E88E5"
         validateCosmetics(params.optionalStr("avatarId"), params.optionalStr("avatarUrl"), params.optionalStr("backgroundId"), params.optionalStr("backgroundUrl"))
         val primaryAddons = params.optionalBool("usesPrimaryAddons") ?: false
@@ -113,16 +113,27 @@ object ProfilesBridge {
         val settingsSource = params.optionalProfileIndex("settingsCopyProfileId")
         settingsSource?.let(::requireProfile)
         ProfileRepository.checkAddonLinkAvailable(null, addonSource)
-        ProfileRepository.createProfile(
+        var createdIndex: Int? = null
+        val result = ProfileRepository.createProfile(
             name = name,
             avatarColorHex = color,
             avatarId = params.optionalStr("avatarId"),
             avatarUrl = params.optionalStr("avatarUrl"),
             usesPrimaryAddons = primaryAddons,
             primaryAddonsAllowlist = allowlist,
+            onCreated = { createdIndex = it },
         )
-        val created = ProfileRepository.state.value.profiles.firstOrNull { it.profileIndex !in indexBefore }
-            ?: throw BridgeFeatureException("PROFILE_CREATE_FAILED", "Profile could not be created (limit reached or server operation failed)")
+        when (result) {
+            ProfileCreationResult.Created -> Unit
+            ProfileCreationResult.LimitReached ->
+                throw BridgeFeatureException("PROFILE_CREATE_FAILED", "You already have the maximum number of profiles")
+            ProfileCreationResult.SignInRequired ->
+                throw BridgeFeatureException("PROFILE_CREATE_FAILED", "Sign in again to create a profile")
+            ProfileCreationResult.Failed ->
+                throw BridgeFeatureException("PROFILE_CREATE_FAILED", "Profile could not be created. Check your connection and try again")
+        }
+        val created = ProfileRepository.state.value.profiles.firstOrNull { it.profileIndex == createdIndex }
+            ?: throw BridgeFeatureException("PROFILE_CREATE_FAILED", "Profile was created, but the profile list could not be refreshed")
         val needsFollowup = params.optionalBool("usesPrimaryPlugins") == true || params.has("backgroundId") || params.has("backgroundUrl")
         if (needsFollowup) {
             ensurePluginsAllowed(params.optionalBool("usesPrimaryPlugins") ?: false)
@@ -188,7 +199,7 @@ object ProfilesBridge {
             if (params.has("backgroundId")) params.optionalStr("backgroundId") else profile.profileBackgroundId,
             if (params.has("backgroundUrl")) params.optionalStr("backgroundUrl") else profile.profileBackgroundUrl,
         )
-        ProfileRepository.updateProfile(
+        val saved = ProfileRepository.updateProfile(
             profileIndex = index,
             name = name,
             avatarColorHex = params.optionalStr("avatarColorHex") ?: profile.avatarColorHex,
@@ -202,7 +213,7 @@ object ProfilesBridge {
         )
         val updated = ProfileRepository.state.value.profiles.firstOrNull { it.profileIndex == index }
         if (
-            updated == null || updated.name != name ||
+            !saved || updated == null || updated.name != name ||
             updated.avatarColorHex != (params.optionalStr("avatarColorHex") ?: profile.avatarColorHex) ||
             updated.avatarId != (if (params.has("avatarId")) params.optionalStr("avatarId") else profile.avatarId) ||
             updated.avatarUrl != (if (params.has("avatarUrl")) params.optionalStr("avatarUrl") else profile.avatarUrl) ||
