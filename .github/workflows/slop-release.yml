@@ -68,6 +68,9 @@ jobs:
       - name: Package for Windows
         if: runner.os == 'Windows'
         working-directory: desktop-ui
+        env:
+          # No separate Visual C++ runtime needed on the friend's PC.
+          RUSTFLAGS: -C target-feature=+crt-static
         run: |
           node node_modules/@tauri-apps/cli/tauri.js build --ci --no-bundle --config src-tauri/tauri.release.conf.json
           out="$GITHUB_WORKSPACE/out/Nuvio-Slop"
