@@ -1,7 +1,5 @@
 # Nuvio Slop
 
-**A personal fork, hyper-optimised for one particular Windows laptop.**
-
 > [!WARNING]
 > **This app is entirely vibe-coded, and it will not be actively maintained.**
 > I am not a developer. An AI (Claude Code) wrote the changes while I described what I wanted and tried the result.
@@ -36,6 +34,7 @@ This is an unofficial project. It is not affiliated with or endorsed by NuvioMed
 
 **Removed**
 - NVIDIA-only settings.
+- In-app updates.
 
 ## How well it has been checked
 

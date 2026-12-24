@@ -42,9 +42,7 @@ fn unsupported_reason(app: &AppHandle) -> Option<&'static str> {
         .unwrap_or_default()
         .is_empty()
     {
-        return Some(
-            "This build has no updater signing key. Install a release build to enable updates.",
-        );
+        return Some("Updates are switched off in this build.");
     }
     None
 }
