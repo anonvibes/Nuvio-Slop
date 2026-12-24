@@ -320,6 +320,12 @@ impl BridgeManager {
                 "-Dcompose.application.resources.dir={}",
                 compose_resources.to_string_lossy()
             ))
+            // Same memory limits as the upstream Compose launcher. Without them Java may grow
+            // to a quarter of the PC's RAM and keep what it no longer uses.
+            .arg("-Xmx2g")
+            .arg("-XX:MinHeapFreeRatio=15")
+            .arg("-XX:MaxHeapFreeRatio=50")
+            .arg("-XX:G1PeriodicGCInterval=15000")
             .arg("-Dswing.defaultlaf=javax.swing.plaf.metal.MetalLookAndFeel")
             .arg("-Dfile.encoding=UTF-8")
             .arg("-Dstdout.encoding=UTF-8")
