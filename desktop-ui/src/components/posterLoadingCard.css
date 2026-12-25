@@ -8,4 +8,7 @@
 .poster-loading-card:nth-child(3n + 2) .poster-loading-shimmer::after{animation-delay:.12s}
 .poster-loading-card:nth-child(3n) .poster-loading-shimmer::after{animation-delay:.24s}
 @keyframes poster-loading-sweep{to{transform:translateX(100%)}}
+/* A home page holds hundreds of placeholders, most of them off screen. Skipping those stops
+   their sweep from being restyled every frame; visible ones look the same. */
+.poster-loading-shimmer{content-visibility:auto}
 @media(prefers-reduced-motion:reduce){.poster-loading-shimmer::after{animation:none;transform:none;opacity:0}}
