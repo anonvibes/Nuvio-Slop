@@ -15,6 +15,7 @@ use std::{
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use crate::cds;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -136,6 +137,7 @@ pub struct BridgeManager {
     diagnostic_log: PathBuf,
     state: Mutex<State>,
     worker: Mutex<Option<Worker>>,
+    archive_build: Mutex<Option<JoinHandle<()>>>,
     operation: Mutex<()>,
     #[cfg(windows)]
     fullscreen_sync: Mutex<Option<(u64, bool)>>,
@@ -241,6 +243,7 @@ impl BridgeManager {
                 api: None,
             }),
             worker: Mutex::new(None),
+            archive_build: Mutex::new(None),
             operation: Mutex::new(()),
             #[cfg(windows)]
             fullscreen_sync: Mutex::new(None),
@@ -272,6 +275,17 @@ impl BridgeManager {
     }
 
     async fn start_locked(self: &Arc<Self>) -> Result<(), String> {
+        let mut retry = false;
+        let result = self.launch_locked(&mut retry).await;
+        if !retry {
+            return result;
+        }
+        self.log_diagnostic("startup", "class archive deleted; starting again without it");
+        self.launch_locked(&mut false).await
+    }
+
+    /// Sets `retry` when Java failed to start with a class archive, which is then gone.
+    async fn launch_locked(self: &Arc<Self>, retry: &mut bool) -> Result<(), String> {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err("The application is shutting down.".into());
         }
@@ -302,11 +316,20 @@ impl BridgeManager {
         let compose_resources = dunce::canonicalize(&self.runtime_dir)
             .unwrap_or_else(|_| self.runtime_dir.clone())
             .join("native");
+        // Local data: the archive is large, rebuildable and only good on this computer.
+        let archive = self.app.path().app_local_data_dir().ok().and_then(|data| {
+            cds::Archive::new(&self.runtime_dir, &java, &classpath, &data.join("cds"))
+        });
+        let cds_options = archive.as_ref().map(cds::Archive::options).unwrap_or_default();
+        let used_archive = !cds_options.is_empty();
+        let discard_archive =
+            || used_archive && archive.as_ref().is_some_and(cds::Archive::discard);
         let mut command = Command::new(&java);
         // Preserve piped handshake/logging without opening a Windows console.
         #[cfg(windows)]
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
         let mut child = match command
+            .args(cds_options)
             // Keep the backend's AWT access consistent with the upstream Compose
             // Desktop launcher. Native playback resolves the AWT peer/HWND through
             // reflection (java.awt.Component.peer and sun.awt.windows.WComponentPeer).
@@ -439,6 +462,7 @@ impl BridgeManager {
             Ok(Ok(Err(message))) => {
                 self.log_diagnostic("startup", &format!("bridge handshake failed: {message}"));
                 self.stop_worker_locked().await;
+                *retry = discard_archive();
                 return Err(message);
             }
             Ok(Err(_)) => {
@@ -447,10 +471,12 @@ impl BridgeManager {
                     "bridge supervisor stopped before startup completed",
                 );
                 self.stop_worker_locked().await;
+                *retry = discard_archive();
                 return Err("bridge supervisor stopped before startup completed".into());
             }
             Err(_) => {
                 self.stop_worker_locked().await;
+                *retry = discard_archive();
                 let message = "desktop bridge did not become ready within 30 seconds";
                 self.log_diagnostic("startup", message);
                 self.set_status_for(generation, BridgeStatus::Disconnected, Some(message.into()))
@@ -468,6 +494,9 @@ impl BridgeManager {
                 &format!("bridge ready (generation={generation}, port={})", api.port),
             );
             state.api = Some(api);
+            drop(state);
+            // Only after a good start: the next launch's archive.
+            self.build_archive(archive).await;
             Ok(())
         } else {
             Err("desktop bridge exited during startup".into())
@@ -641,6 +670,10 @@ impl BridgeManager {
 
     pub async fn shutdown(self: &Arc<Self>) {
         self.shutting_down.store(true, Ordering::Release);
+        if let Some(build) = self.archive_build.lock().await.take() {
+            build.abort();
+            let _ = build.await;
+        }
         let _operation = self.operation.lock().await;
         let shutdown = crate::BridgeRequest {
             id: "app-shutdown".into(),
@@ -667,6 +700,22 @@ impl BridgeManager {
             Some(sanitize_message(message)),
         )
         .await;
+    }
+
+    /// Prepares the next launch's class archive, once per run.
+    async fn build_archive(&self, archive: Option<cds::Archive>) {
+        let mut build = self.archive_build.lock().await;
+        let (Some(archive), None) = (archive, build.as_ref()) else {
+            return;
+        };
+        let log = self.diagnostic_log.clone();
+        *build = Some(tokio::spawn(async move {
+            match archive.build_if_missing().await {
+                Ok(true) => append_diagnostic(&log, "startup", "class archive built"),
+                Ok(false) => {}
+                Err(error) => append_diagnostic(&log, "startup", &error),
+            }
+        }));
     }
 
     async fn stop_worker_locked(&self) {
