@@ -495,7 +495,12 @@ class DesktopBridgeRuntime {
                     }
                     result.fold(
                         onSuccess = {
-                            if (epochAtStart != epoch && method !in epochChangingMethods) {
+                            // "Who is signed in" belongs to no profile, so a switch under it does not make it stale.
+                            // Refusing it made the screens report a lost connection: answer as things are now.
+                            if (method == "session.snapshot") {
+                                val answeredIn = epoch
+                                call.respond(buildJsonObject { put("id", id); put("epoch", answeredIn); put("result", sessionJson()) })
+                            } else if (epochAtStart != epoch && method !in epochChangingMethods) {
                                 call.respond(HttpStatusCode.Conflict, errorBody(id, epoch, "stale_epoch", "Request became stale while running"))
                             } else {
                                 val committedEpoch = epoch
