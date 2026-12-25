@@ -275,6 +275,17 @@ impl BridgeManager {
     }
 
     async fn start_locked(self: &Arc<Self>) -> Result<(), String> {
+        let mut retry = false;
+        let result = self.launch_locked(&mut retry).await;
+        if !retry {
+            return result;
+        }
+        self.log_diagnostic("startup", "class archive deleted; starting again without it");
+        self.launch_locked(&mut false).await
+    }
+
+    /// Sets `retry` when Java failed to start with a class archive, which is then gone.
+    async fn launch_locked(self: &Arc<Self>, retry: &mut bool) -> Result<(), String> {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err("The application is shutting down.".into());
         }
@@ -305,10 +316,14 @@ impl BridgeManager {
         let compose_resources = dunce::canonicalize(&self.runtime_dir)
             .unwrap_or_else(|_| self.runtime_dir.clone())
             .join("native");
-        let archive = self.app.path().app_data_dir().ok().and_then(|data| {
+        // Local data: the archive is large, rebuildable and only good on this computer.
+        let archive = self.app.path().app_local_data_dir().ok().and_then(|data| {
             cds::Archive::new(&self.runtime_dir, &java, &classpath, &data.join("cds"))
         });
         let cds_options = archive.as_ref().map(cds::Archive::options).unwrap_or_default();
+        let used_archive = !cds_options.is_empty();
+        let discard_archive =
+            || used_archive && archive.as_ref().is_some_and(cds::Archive::discard);
         let mut command = Command::new(&java);
         // Preserve piped handshake/logging without opening a Windows console.
         #[cfg(windows)]
@@ -380,7 +395,6 @@ impl BridgeManager {
             message
         })?;
         drop(stdin);
-        self.build_archive(archive).await;
 
         let stdout = child
             .stdout
@@ -448,6 +462,7 @@ impl BridgeManager {
             Ok(Ok(Err(message))) => {
                 self.log_diagnostic("startup", &format!("bridge handshake failed: {message}"));
                 self.stop_worker_locked().await;
+                *retry = discard_archive();
                 return Err(message);
             }
             Ok(Err(_)) => {
@@ -456,10 +471,12 @@ impl BridgeManager {
                     "bridge supervisor stopped before startup completed",
                 );
                 self.stop_worker_locked().await;
+                *retry = discard_archive();
                 return Err("bridge supervisor stopped before startup completed".into());
             }
             Err(_) => {
                 self.stop_worker_locked().await;
+                *retry = discard_archive();
                 let message = "desktop bridge did not become ready within 30 seconds";
                 self.log_diagnostic("startup", message);
                 self.set_status_for(generation, BridgeStatus::Disconnected, Some(message.into()))
@@ -477,6 +494,9 @@ impl BridgeManager {
                 &format!("bridge ready (generation={generation}, port={})", api.port),
             );
             state.api = Some(api);
+            drop(state);
+            // Only after a good start: the next launch's archive.
+            self.build_archive(archive).await;
             Ok(())
         } else {
             Err("desktop bridge exited during startup".into())
