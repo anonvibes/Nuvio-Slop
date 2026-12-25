@@ -53,6 +53,7 @@ object HomeRepository {
 
     private var activeJob: Job? = null
     private var activeRequestKey: String? = null
+    private var fetchRetry = HomeFetchRetry()
     private var currentRequestKey: String? = null
     private var currentDefinitions: List<HomeCatalogDefinition> = emptyList()
     private var cachedSections: Map<String, HomeCatalogSection> = emptyMap()
@@ -150,6 +151,7 @@ object HomeRepository {
         }
 
         activeRequestKey = requestKey
+        fetchRetry = HomeFetchRetry()
 
         activeJob?.cancel()
         _uiState.update { it.copy(isLoading = true, errorMessage = null) }
@@ -452,15 +454,17 @@ object HomeRepository {
         itemLimit = DESKTOP_HOME_CATALOG_PREVIEW_FETCH_LIMIT,
         maxPages = DESKTOP_HOME_CATALOG_PREVIEW_MAX_PAGES,
         fetch = { nextSkip, remaining ->
-            fetchCatalogPage(
-                manifestUrl = manifestUrl,
-                type = type,
-                catalogId = catalogId,
-                genre = genre,
-                skip = nextSkip,
-                maxItems = remaining,
-                forceRefresh = forceRefresh,
-            )
+            fetchRetry.retryQuickFailures(manifestUrl) {
+                fetchCatalogPage(
+                    manifestUrl = manifestUrl,
+                    type = type,
+                    catalogId = catalogId,
+                    genre = genre,
+                    skip = nextSkip,
+                    maxItems = remaining,
+                    forceRefresh = forceRefresh,
+                )
+            }
         },
         onPreview = onPreview,
     )
