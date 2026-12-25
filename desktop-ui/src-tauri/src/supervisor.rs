@@ -15,6 +15,7 @@ use std::{
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use crate::cds;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -136,6 +137,7 @@ pub struct BridgeManager {
     diagnostic_log: PathBuf,
     state: Mutex<State>,
     worker: Mutex<Option<Worker>>,
+    archive_build: Mutex<Option<JoinHandle<()>>>,
     operation: Mutex<()>,
     #[cfg(windows)]
     fullscreen_sync: Mutex<Option<(u64, bool)>>,
@@ -241,6 +243,7 @@ impl BridgeManager {
                 api: None,
             }),
             worker: Mutex::new(None),
+            archive_build: Mutex::new(None),
             operation: Mutex::new(()),
             #[cfg(windows)]
             fullscreen_sync: Mutex::new(None),
@@ -302,11 +305,16 @@ impl BridgeManager {
         let compose_resources = dunce::canonicalize(&self.runtime_dir)
             .unwrap_or_else(|_| self.runtime_dir.clone())
             .join("native");
+        let archive = self.app.path().app_data_dir().ok().and_then(|data| {
+            cds::Archive::new(&self.runtime_dir, &java, &classpath, &data.join("cds"))
+        });
+        let cds_options = archive.as_ref().map(cds::Archive::options).unwrap_or_default();
         let mut command = Command::new(&java);
         // Preserve piped handshake/logging without opening a Windows console.
         #[cfg(windows)]
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
         let mut child = match command
+            .args(cds_options)
             // Keep the backend's AWT access consistent with the upstream Compose
             // Desktop launcher. Native playback resolves the AWT peer/HWND through
             // reflection (java.awt.Component.peer and sun.awt.windows.WComponentPeer).
@@ -372,6 +380,7 @@ impl BridgeManager {
             message
         })?;
         drop(stdin);
+        self.build_archive(archive).await;
 
         let stdout = child
             .stdout
@@ -641,6 +650,10 @@ impl BridgeManager {
 
     pub async fn shutdown(self: &Arc<Self>) {
         self.shutting_down.store(true, Ordering::Release);
+        if let Some(build) = self.archive_build.lock().await.take() {
+            build.abort();
+            let _ = build.await;
+        }
         let _operation = self.operation.lock().await;
         let shutdown = crate::BridgeRequest {
             id: "app-shutdown".into(),
@@ -667,6 +680,22 @@ impl BridgeManager {
             Some(sanitize_message(message)),
         )
         .await;
+    }
+
+    /// Prepares the next launch's class archive, once per run.
+    async fn build_archive(&self, archive: Option<cds::Archive>) {
+        let mut build = self.archive_build.lock().await;
+        let (Some(archive), None) = (archive, build.as_ref()) else {
+            return;
+        };
+        let log = self.diagnostic_log.clone();
+        *build = Some(tokio::spawn(async move {
+            match archive.build_if_missing().await {
+                Ok(true) => append_diagnostic(&log, "startup", "class archive built"),
+                Ok(false) => {}
+                Err(error) => append_diagnostic(&log, "startup", &error),
+            }
+        }));
     }
 
     async fn stop_worker_locked(&self) {

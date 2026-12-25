@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, copyFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -9,6 +9,9 @@ const runtime = path.join(backend, 'runtime');
 const jars = readdirSync(path.join(backend, 'lib')).filter(name => name.endsWith('.jar'));
 if (!jars.length) throw new Error('Stage the Kotlin bridge before bundling Java.');
 writeFileSync(path.join(backend, 'classpath.txt'), jars.map(name => 'lib/' + name).join(path.delimiter));
+// The classes Java loads at startup. The app turns this list into a class data sharing archive on the
+// user's computer (cds.rs); Java 17 will not accept one that was built in another folder.
+copyFileSync(path.join(root, 'scripts/desktop-ui/cds-classes.lst'), path.join(backend, 'cds-classes.lst'));
 if (!process.env.JAVA_HOME) throw new Error('JAVA_HOME must point to the release JDK.');
 if (!existsSync(runtime)) {
   const modules = ['java.base', 'java.desktop', 'java.instrument', 'java.logging', 'java.management', 'java.naming', 'java.net.http', 'java.prefs', 'java.sql', 'java.xml', 'jdk.accessibility', 'jdk.charsets', 'jdk.crypto.ec', 'jdk.httpserver', 'jdk.management', 'jdk.net', 'jdk.security.auth', 'jdk.unsupported', 'jdk.zipfs'];
