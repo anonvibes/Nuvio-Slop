@@ -133,6 +133,9 @@ interface BridgePlaybackAdapter {
 /** Delay before warming other profiles' manifest caches after the active profile settles. */
 private const val ADDON_MANIFEST_PREFETCH_DELAY_MS = 2_000L
 
+/** Shortest gap between two Home events. */
+private const val HOME_EVENT_INTERVAL_MS = 500L
+
 /** Runtime for the local-only bridge consumed by the Tauri shell. */
 class DesktopBridgeRuntime {
     /** [authorized] is the (type, id) the kids check already approved when the streams were loaded. */
@@ -148,6 +151,9 @@ class DesktopBridgeRuntime {
     private val sourceVersions = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private data class HomeEmission(val epoch: Long, val version: Long, val data: JsonObject)
     private var homeEmissions: Channel<HomeEmission>? = null
+    // The home list the screens were last sent, so an unchanged one is not sent again.
+    private data class SentHome(val epoch: Long, val data: JsonObject)
+    @Volatile private var sentHome: SentHome? = null
     private val streamRegistry = mutableMapOf<String, StreamRecord>()
     private val eventClients = java.util.concurrent.CopyOnWriteArraySet<suspend (JsonObject) -> Unit>()
     private var server: EmbeddedServer<*, *>? = null
@@ -206,7 +212,13 @@ class DesktopBridgeRuntime {
             for (pending in homeQueue) {
                 val current = { pending.epoch == epoch && sourceVersions["home"] == pending.version }
                 if (!current()) continue
-                KidsBridge.publishHome(pending.data, current) { safe -> deliverEvent("home", safe, pending.epoch, pending.version) }
+                var sent = false
+                KidsBridge.publishHome(pending.data, current) { safe ->
+                    if (deliverEvent("home", safe, pending.epoch, pending.version)) sent = true
+                }
+                // The whole list is several MB. While this waits, the conflated queue keeps only the newest
+                // change, so a loading Home sends a few lists instead of one for every catalogue.
+                if (sent) delay(HOME_EVENT_INTERVAL_MS)
             }
         }
 
@@ -701,7 +713,11 @@ class DesktopBridgeRuntime {
             }
             sessionJson()
         }
-        "home.snapshot" -> homeJson().also { emit("home", it) }
+        "home.snapshot" -> homeJson().also {
+            // The screens take this reply as their list, so a different earlier one no longer counts as sent.
+            if (it != sentHome?.data) sentHome = null
+            emit("home", it)
+        }
         "home.refresh" -> {
             if (AddonRepository.uiState.value.profileLoadError != null) AddonRepository.pullFromServer(ProfileRepository.activeProfileId)
             HomeRepository.refresh(AddonRepository.uiState.value.addons, force = true)
@@ -1145,6 +1161,7 @@ class DesktopBridgeRuntime {
     private suspend fun sendInitialSnapshots(sender: suspend (JsonObject) -> Unit) {
         val snapshotEpoch = epoch
         val initialVersions = sourceVersions.toMap()
+        sentHome = null // A newly connected screen has not been sent anything yet.
         listOf(
             "session" to sessionJson(), "home" to homeJson(), "library" to libraryJson(),
             "addons" to addonsJson(), "settings" to settingsJson(), "search" to searchJson("idle-${epoch}", ""),
@@ -1203,9 +1220,15 @@ class DesktopBridgeRuntime {
         }
     }
 
-    private suspend fun deliverEvent(topic: String, safeData: JsonObject, emittedEpoch: Long, version: Long) {
-            eventMutex.withLock {
-                if (emittedEpoch != epoch || sourceVersions[topic] != version) return@withLock
+    /** Returns false when nothing was sent: the event is out of date, or Home has not changed. */
+    private suspend fun deliverEvent(topic: String, safeData: JsonObject, emittedEpoch: Long, version: Long): Boolean {
+            return eventMutex.withLock {
+                if (emittedEpoch != epoch || sourceVersions[topic] != version) return@withLock false
+                if (topic == "home") {
+                    val next = SentHome(emittedEpoch, safeData)
+                    if (next == sentHome) return@withLock false
+                    sentHome = next
+                }
                 val message = eventJson(topic, safeData)
                 eventClients.forEach { client ->
                     try {
@@ -1214,6 +1237,7 @@ class DesktopBridgeRuntime {
                         throw cancelled
                     } catch (failure: Throwable) {
                         System.err.println("[BridgeEvents] delivery failed topic=$topic kind=${failure::class.simpleName}")
+                        if (topic == "home") sentHome = null
                         if (topic == "streams") {
                             val fallback = buildJsonObject {
                                 put("requestId", safeData["requestId"] ?: JsonPrimitive("idle"))
@@ -1224,6 +1248,7 @@ class DesktopBridgeRuntime {
                         }
                     }
                 }
+                true
             }
     }
 
