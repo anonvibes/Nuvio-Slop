@@ -28,6 +28,9 @@ data class RawHttpResponse(
 /** Default safety limit for generic and plugin-provided HTTP responses. */
 internal const val DefaultRawHttpResponseMaxBytes = 1024 * 1024
 
+/** An add-on answered with an error status. */
+class HttpStatusException(val status: Int, message: String) : IllegalStateException(message)
+
 expect suspend fun httpGetText(url: String): String
 
 expect suspend fun httpPostJson(url: String, body: String): String

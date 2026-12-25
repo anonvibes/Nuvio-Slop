@@ -452,15 +452,17 @@ object HomeRepository {
         itemLimit = DESKTOP_HOME_CATALOG_PREVIEW_FETCH_LIMIT,
         maxPages = DESKTOP_HOME_CATALOG_PREVIEW_MAX_PAGES,
         fetch = { nextSkip, remaining ->
-            fetchCatalogPage(
-                manifestUrl = manifestUrl,
-                type = type,
-                catalogId = catalogId,
-                genre = genre,
-                skip = nextSkip,
-                maxItems = remaining,
-                forceRefresh = forceRefresh,
-            )
+            retryQuickFailures {
+                fetchCatalogPage(
+                    manifestUrl = manifestUrl,
+                    type = type,
+                    catalogId = catalogId,
+                    genre = genre,
+                    skip = nextSkip,
+                    maxItems = remaining,
+                    forceRefresh = forceRefresh,
+                )
+            }
         },
         onPreview = onPreview,
     )
