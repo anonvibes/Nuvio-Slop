@@ -174,7 +174,12 @@ object HomeRepository {
             val attemptedKeys = mutableSetOf<String>()
             val previewedKeys = mutableSetOf<String>()
             var firstErrorMessage: String? = null
-            forEachHomeCatalogUpdate<HomeCatalogDefinition, HomeCatalogUpdate>(prioritizedRequests, HOME_CATALOG_FETCH_BATCH_SIZE, fetch = { request, publish ->
+            forEachHomeCatalogUpdateByServer<HomeCatalogDefinition, HomeCatalogUpdate>(
+                requests = prioritizedRequests,
+                total = HOME_CATALOG_FETCH_TOTAL,
+                perServer = HOME_CATALOG_FETCH_PER_SERVER,
+                serverOf = { it.serverKey },
+                fetch = { request, publish ->
                 try {
                     val section = request.toSection(forceRefresh = force, onPreview = { preview ->
                         publish(HomeCatalogUpdate(request, Result.success(preview), complete = false))
@@ -186,7 +191,7 @@ object HomeRepository {
                     publish(HomeCatalogUpdate(request, Result.failure(error), complete = true))
                 }
             }) { (request, result, complete) ->
-                if (activeRequestKey != requestKey) return@forEachHomeCatalogUpdate
+                if (activeRequestKey != requestKey) return@forEachHomeCatalogUpdateByServer
                 val section = result.getOrNull()
                 if (section != null) {
                     loadedSections[request.cacheKey] = section
@@ -647,7 +652,10 @@ object HomeRepository {
 private const val HOME_HERO_ITEM_LIMIT = 8
 private const val HOME_COLLECTION_HERO_SOURCE_LIMIT = 6
 private const val HOME_COLLECTION_HERO_SOURCE_ITEM_LIMIT = 8
-private const val HOME_CATALOG_FETCH_BATCH_SIZE = 4
+private const val HOME_CATALOG_FETCH_TOTAL = 16
+// Below OkHttp's own five per host, which leaves room for a title or stream lookup, except while
+// requests of a replaced load are still running.
+private const val HOME_CATALOG_FETCH_PER_SERVER = 4
 internal const val HOME_CATALOG_CACHE_TTL_MS = 20 * 60 * 1000L
 private const val HOME_CATALOG_PREVIEW_FETCH_LIMIT = 18
 private const val DESKTOP_HOME_CATALOG_PREVIEW_FETCH_LIMIT = 64
@@ -655,6 +663,10 @@ private const val DESKTOP_HOME_CATALOG_PREVIEW_MAX_PAGES = 4
 
 internal fun isHomeCatalogCacheFresh(fetchedAt: Long?, now: Long): Boolean =
     fetchedAt != null && now >= fetchedAt && now - fetchedAt < HOME_CATALOG_CACHE_TTL_MS
+
+/** Catalogs with the same value are answered by the same machine. */
+private val HomeCatalogDefinition.serverKey: String
+    get() = serverConnectionId ?: manifestUrl.substringAfter("://").substringBefore('/').lowercase()
 
 private fun prioritizeDefinitions(
     definitions: List<HomeCatalogDefinition>,
