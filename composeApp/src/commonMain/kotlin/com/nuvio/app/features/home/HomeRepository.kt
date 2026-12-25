@@ -653,7 +653,8 @@ private const val HOME_HERO_ITEM_LIMIT = 8
 private const val HOME_COLLECTION_HERO_SOURCE_LIMIT = 6
 private const val HOME_COLLECTION_HERO_SOURCE_ITEM_LIMIT = 8
 private const val HOME_CATALOG_FETCH_TOTAL = 16
-// Below OkHttp's own five per host, so a title or stream lookup is not stuck behind Home.
+// Below OkHttp's own five per host, which leaves room for a title or stream lookup, except while
+// requests of a replaced load are still running.
 private const val HOME_CATALOG_FETCH_PER_SERVER = 4
 internal const val HOME_CATALOG_CACHE_TTL_MS = 20 * 60 * 1000L
 private const val HOME_CATALOG_PREVIEW_FETCH_LIMIT = 18

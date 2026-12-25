@@ -62,7 +62,8 @@ internal suspend fun <T, R> forEachHomeCatalogUpdateByServer(
                 servers.getValue(serverOf(request)).withPermit {
                     all.withPermit {
                         // Loads are often replaced within moments of starting (add-ons arriving one by one).
-                        // Yield first, so a replaced load does not leave requests behind.
+                        // A row of a replaced load that has not started by now asks for nothing. Requests
+                        // already under way (up to `total`) are not stopped: they run on to their end.
                         ensureActive()
                         fetch(request) { send(it) }
                     }
