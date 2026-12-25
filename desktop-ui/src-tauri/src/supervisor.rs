@@ -23,9 +23,15 @@ use tokio::{
     task::JoinHandle,
     time::timeout,
 };
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::{
+    connect_async_with_config,
+    tungstenite::{protocol::WebSocketConfig, Message},
+};
 use tokio_util::sync::CancellationToken;
 
+// The whole Home list arrives as one frame (about 19 MB for 500 rows), above the
+// socket library's 16 MiB default. The sender is our own backend on this computer.
+const MAX_EVENT_BYTES: usize = 256 * 1024 * 1024;
 const READY_PREFIX: &str = "NUVIO_BRIDGE_READY ";
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -936,9 +942,12 @@ async fn event_loop(
             Err(_) => return,
         };
         request.headers_mut().insert(AUTHORIZATION, bearer);
+        let config = WebSocketConfig::default()
+            .max_frame_size(Some(MAX_EVENT_BYTES))
+            .max_message_size(Some(MAX_EVENT_BYTES));
         let connected = tokio::select! {
             _ = cancellation.cancelled() => return,
-            result = timeout(Duration::from_secs(5), connect_async(request)) => {
+            result = timeout(Duration::from_secs(5), connect_async_with_config(request, Some(config), false)) => {
                 match result {
                     Ok(Ok(socket)) => Some(socket),
                     _ => None,
