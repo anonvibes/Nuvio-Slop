@@ -669,8 +669,12 @@ class DesktopBridgeRuntime {
     }
 
     private val epochChangingMethods = setOf("session.signIn", "session.signUp", "session.guest", "session.signOut", "profiles.select", "profiles.delete")
-    /** Pure read-only methods that can take seconds (YouTube extraction) and therefore run outside rpcMutex. */
-    private val unserializedMethods = setOf("trailers.resolveHover", "trailers.resolve", "playbackSettings.chooseExternalPlayer", "random.pick")
+    /**
+     * Pure read-only methods that can take seconds (YouTube extraction) and therefore run outside rpcMutex.
+     * session.snapshot only reads current state; at launch it otherwise waited about 0.7 s behind Home work,
+     * holding back the profile screen. A snapshot taken during a profile switch is followed by the switch's own.
+     */
+    private val unserializedMethods = setOf("trailers.resolveHover", "trailers.resolve", "playbackSettings.chooseExternalPlayer", "random.pick", "session.snapshot")
     private val epochOptionalMethods = setOf("session.snapshot", "session.signIn", "session.signUp", "session.guest", "playback.hostFullscreenChanged")
 
     private suspend fun dispatch(method: String, params: JsonObject, requestId: String): JsonElement = when (method) {
