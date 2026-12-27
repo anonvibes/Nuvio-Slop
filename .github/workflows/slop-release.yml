@@ -11,6 +11,14 @@ on:
         description: Release tag, for example slop-1
         required: true
         type: string
+      dry_run:
+        description: Test build. Uses fake sign-in settings and publishes nothing.
+        type: boolean
+        default: false
+      cold:
+        description: Dry run only. Ignore the Gradle caches, to time a build from nothing.
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -40,6 +48,8 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-disabled: ${{ inputs.dry_run && inputs.cold }}
       - uses: actions/setup-node@v6
         with:
           node-version: 22
@@ -50,11 +60,20 @@ jobs:
           workspaces: desktop-ui/src-tauri -> target
           cache-on-failure: true
       - name: Write sign-in settings
+        if: ${{ !inputs.dry_run }}
         env:
           PROPERTIES: ${{ secrets.NUVIO_LOCAL_PROPERTIES }}
         run: |
           test -n "$PROPERTIES"
           printf '%s\n' "$PROPERTIES" > local.properties
+      # A dry run must never read the real settings: what it builds is public.
+      - name: Write fake sign-in settings
+        if: ${{ inputs.dry_run }}
+        run: |
+          printf '%s\n' \
+            'NUVIO_SUPABASE_URL=https://dry-run.invalid' \
+            'NUVIO_SUPABASE_ANON_KEY=dry-run-not-a-key' \
+            'NUVIO_SUPABASE_FALLBACK_URL=https://dry-run.invalid' > local.properties
       - name: Install WebView2 SDK
         if: runner.os == 'Windows'
         shell: pwsh
@@ -97,6 +116,7 @@ jobs:
           cp src-tauri/target/release/bundle/dmg/*.dmg "$GITHUB_WORKSPACE/out/Nuvio-Slop-${{ matrix.name }}.dmg"
       # Publish each download as soon as it is built, so Windows does not wait for the Mac machines.
       - name: Publish this download
+        if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
@@ -113,11 +133,38 @@ jobs:
           # Filling in an older release must not move the link back to it.
           newest=$(gh release list --limit 1 --json tagName --jq '.[0].tagName')
           if [[ "$RUNNER_OS" == Windows && "$newest" == "$TAG" ]]; then gh release edit "$TAG" --latest; fi
+      # Dry runs only: record what is inside each download, so two builds can be compared.
+      - name: List what is inside the download
+        if: ${{ inputs.dry_run }}
+        run: |
+          mkdir -p listing
+          list="$GITHUB_WORKSPACE/listing/${{ matrix.name }}.txt"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            7z l -ba -slt "out/Nuvio-Slop-${{ matrix.name }}.zip" | tr -d '\r' |
+              awk -F' = ' '$1=="Path"{p=$2} $1=="Size"{print $2 "\t" p}' | tr '\\' '/' | sort -t$'\t' -k2 > "$list"
+          else
+            hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" "out/Nuvio-Slop-${{ matrix.name }}.dmg" >/dev/null
+            (cd "$RUNNER_TEMP/dmg" && find . \( -type f -o -type l \) -print0 | while IFS= read -r -d '' f; do
+              arch=''
+              if [[ ! -L "$f" ]] && file -b "$f" | grep -q Mach-O; then arch=$(lipo -archs "$f"); fi
+              printf '%s\t%s\t%s\n' "$(stat -f %z "$f")" "$f" "$arch"
+            done) | sort -t$'\t' -k2 > "$list"
+            hdiutil detach "$RUNNER_TEMP/dmg" >/dev/null
+          fi
+          test -s "$list"
+          ls -l out
+          cat "$list"
+      - uses: actions/upload-artifact@v7
+        if: ${{ inputs.dry_run }}
+        with:
+          name: listing-${{ matrix.name }}
+          path: listing/
+          retention-days: 14
 
   checksums:
     name: Checksums
     needs: build
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && !inputs.dry_run }}
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
