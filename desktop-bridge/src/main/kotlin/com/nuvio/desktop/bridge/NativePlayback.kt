@@ -112,6 +112,9 @@ class NativePlayback(
         nativeHostWindow: Long?,
         nativeHostFullscreen: Boolean,
     ): JsonObject = mutex.withLock {
+        // The backend now starts before the Compose application exists (Main.kt). It is normally
+        // there long before anyone can press play; never hold the playback lock for long on it.
+        kotlinx.coroutines.withTimeoutOrNull(10_000) { composeApplicationReady.await() }
         val startJob = currentCoroutineContext().job
         startingJob = startJob
         playbackState = "starting"

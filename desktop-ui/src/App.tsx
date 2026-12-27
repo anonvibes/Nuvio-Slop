@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
-import { actions, initialize, refreshFeature, useFeatureSnapshot, useSelector } from './bridge';
+import { actions, initialize, refreshFeature, reportUiMark, useFeatureSnapshot, useSelector } from './bridge';
 import { AuthPage } from './features/auth/AuthPage';
 // Retain the stylesheet order when moving profile controls into AppNavigation.
 import './features/profiles/ProfileMenu';
@@ -191,6 +191,14 @@ function AppContent() {
   const explicitPicker=location.pathname==='/profiles/choose';
   const showPicker=explicitPicker||(!profileSetupRoute&&launchPicker===true);
   const startupLoading = offlineStartup === null || (state.session.status === 'loading' && state.status !== 'disconnected') || (state.session.status === 'signedIn' && launchPicker === null && !profileSetupRoute);
+  // Startup breadcrumbs for the shell log: when the profile screen and the chosen profile appear.
+  const pickerVisible = showPicker && !startupLoading;
+  useEffect(() => { if (pickerVisible) reportUiMark('profile picker shown'); }, [pickerVisible]);
+  const hadTransition = useRef(false);
+  useEffect(() => {
+    if (state.profileTransition) hadTransition.current = true;
+    else if (hadTransition.current) { hadTransition.current = false; reportUiMark('profile entered'); }
+  }, [state.profileTransition]);
   return <div className="app" style={style} onContextMenu={event => {
     const target = event.target;
     const editable = target instanceof Element && (

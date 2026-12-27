@@ -222,9 +222,13 @@ class DesktopBridgeRuntime {
             }
         }
 
+        StartupMarks.mark("runtime-start")
         NetworkStatusRepository.ensureStarted()
         scope.launch {
-            NetworkStatusRepository.uiState.collect { emit("session", sessionJson()) }
+            NetworkStatusRepository.uiState.collect {
+                if (it.condition != NetworkCondition.Unknown && it.condition != NetworkCondition.Checking) StartupMarks.once("network-checked")
+                emit("session", sessionJson())
+            }
         }
         scope.launch {
             while (isActive) {
@@ -257,6 +261,7 @@ class DesktopBridgeRuntime {
         AddonRepository.initialize()
         CollectionRepository.initialize()
         if (AppFeaturePolicy.pluginsEnabled) PluginRepository.initialize()
+        StartupMarks.mark("repositories-loaded")
 
         val homeCatalogLifecycle = BridgeHomeCatalogLifecycle(
             syncCatalogs = HomeCatalogSettingsRepository::syncCatalogs,
@@ -449,6 +454,7 @@ class DesktopBridgeRuntime {
                 }
             }
         }
+        StartupMarks.mark("observers-started")
         val running = embeddedServer(CIO, host = "127.0.0.1", port = 0) {
             install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true; encodeDefaults = true }) }
             install(WebSockets)
@@ -592,7 +598,9 @@ class DesktopBridgeRuntime {
                     ProfileRepository.ensureLoaded(state.userId)
                     // Publish the account's local profiles before cloud requests.
                     // A first sign-in with no cache still waits for its profile pull.
+                    StartupMarks.once("signed-in")
                     if (ProfileRepository.state.value.profiles.isNotEmpty()) {
+                        StartupMarks.once("profiles-ready")
                         sessionProfilesReady = true
                         emit("session", sessionJson())
                     }
@@ -601,6 +609,7 @@ class DesktopBridgeRuntime {
                     updateProfileSync()
                     ProfileRepository.pullProfiles()
                     if ((AuthRepository.state.value as? AuthState.Authenticated)?.userId != state.userId) return@collect
+                    StartupMarks.once("profiles-pulled")
                     sessionProfilesReady = true
                     emit("session", sessionJson())
                     val profiles = ProfileRepository.state.value.profiles
@@ -716,6 +725,7 @@ class DesktopBridgeRuntime {
                 runCatching { AddonRepository.pullFromServer(selected) }
                 runCatching { AddonRepository.seedDefaultAddonsIfEmpty(selected) }
             }
+            StartupMarks.mark("profile-selected")
             sessionJson()
         }
         "home.snapshot" -> homeJson().also {

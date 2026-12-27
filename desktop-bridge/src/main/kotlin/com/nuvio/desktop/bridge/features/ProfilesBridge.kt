@@ -91,11 +91,38 @@ object ProfilesBridge {
         }
     }
 
+    /**
+     * The PIN screen asks the server first and then selects the profile with the same PIN.
+     * That pass is remembered once, for a short time, so the selection does not repeat the
+     * server check and its profile reload. Anything else falls back to a fresh check.
+     */
+    private data class VerifiedPin(val userId: String?, val profileIndex: Int, val pin: String, val atMillis: Long)
+    @Volatile private var lastVerifiedPin: VerifiedPin? = null
+    private const val VERIFIED_PIN_REUSE_MS = 60_000L
+
+    private fun currentUserId(): String? = (AuthRepository.state.value as? AuthState.Authenticated)?.userId
+
+    internal fun rememberVerified(profileIndex: Int, pin: String, nowMillis: Long = System.currentTimeMillis()) {
+        lastVerifiedPin = VerifiedPin(currentUserId(), profileIndex, pin, nowMillis)
+    }
+
+    internal fun forgetVerified() { lastVerifiedPin = null }
+
+    /** True once for the PIN that was just verified for this profile and account. */
+    internal fun consumeVerified(profileIndex: Int, pin: String, nowMillis: Long = System.currentTimeMillis()): Boolean {
+        val verified = lastVerifiedPin ?: return false
+        lastVerifiedPin = null
+        return verified.profileIndex == profileIndex && verified.pin == pin &&
+            verified.userId == currentUserId() &&
+            nowMillis - verified.atMillis in 0..VERIFIED_PIN_REUSE_MS
+    }
+
     suspend fun authorizeSelection(profileIndex: Int, pin: String?) {
         val profile = requireProfile(profileIndex)
         if (!profile.pinEnabled) return
         if (pin.isNullOrBlank()) throw BridgeFeatureException("PROFILE_PIN_REQUIRED", "This profile requires a PIN")
         requireFourDigitPin(pin)
+        if (consumeVerified(profileIndex, pin)) return
         val result = ProfileRepository.verifyPin(profileIndex, pin)
         if (!result.unlocked) {
             throw BridgeFeatureException("PROFILE_PIN_REJECTED", result.message ?: "The profile PIN is incorrect")
@@ -285,6 +312,8 @@ object ProfilesBridge {
                 return snapshot()
             }
         }
+        if (operation == "verify") com.nuvio.desktop.bridge.StartupMarks.mark("pin-checked")
+        if (operation == "verify" && result.unlocked) rememberVerified(index, params.str("pin")) else forgetVerified()
         if (operation != "verify" && !result.unlocked) {
             throw BridgeFeatureException("PROFILE_PIN_UPDATE_FAILED", result.message ?: "The profile PIN could not be updated")
         }
