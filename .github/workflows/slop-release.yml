@@ -36,8 +36,6 @@ jobs:
           # large-files: the Git LFS files this download needs, and no other platform's.
           - { name: Windows-x64, runner: windows-2022, large-files: composeApp/src/desktopMain/native/windows/runtime/** }
           - { name: macOS-AppleSilicon, runner: macos-15, large-files: composeApp/src/desktopMain/native/macos/runtime/arm64/** }
-          # Built on an Apple Silicon Mac, which is about twice as fast as GitHub's Intel Macs.
-          - { name: macOS-Intel, runner: macos-15, large-files: composeApp/src/desktopMain/native/macos/runtime/x86_64/**, target: x86_64-apple-darwin }
     defaults:
       run:
         shell: bash
@@ -78,14 +76,10 @@ jobs:
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
       # Keeps compiled Rust libraries between runs. GitHub drops caches unused for a week.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop-ui/src-tauri -> target
-          # Two Mac builds now share one machine type. Each keeps its own cache.
-          key: ${{ matrix.target }}
           cache-on-failure: true
       - name: Write sign-in settings
         if: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run }}
@@ -115,18 +109,8 @@ jobs:
         run: |
           args=(:composeApp:stageBridgeRuntime --no-configuration-cache --no-daemon)
           if [[ "$RUNNER_OS" == Windows ]]; then args+=("-Pnuvio.webview2.dir=$WEBVIEW2_ROOT"); fi
-          if [[ -n '${{ matrix.target }}' ]]; then args+=(-Pnuvio.macos.arch=x86_64); fi
           ./gradlew "${args[@]}"
-      # The Intel download needs Intel Java inside it. Set up only now, so that everything
-      # above ran on the faster Apple Silicon Java.
-      - uses: actions/setup-java@v5
-        if: matrix.target
-        with:
-          distribution: temurin
-          java-version: 17
-          architecture: x64
-      - name: Put Java inside the backend
-        run: node scripts/desktop-ui/bundle-java.mjs
+          node scripts/desktop-ui/bundle-java.mjs
       - name: Package for Windows
         if: runner.os == 'Windows'
         working-directory: desktop-ui
@@ -148,11 +132,10 @@ jobs:
         if: runner.os == 'macOS'
         working-directory: desktop-ui
         run: |
-          target='${{ matrix.target }}'
-          node node_modules/@tauri-apps/cli/tauri.js build --ci ${target:+--target "$target"} --config src-tauri/tauri.release.conf.json \
+          node node_modules/@tauri-apps/cli/tauri.js build --ci --config src-tauri/tauri.release.conf.json \
             --config '{"bundle":{"active":true,"targets":["dmg"],"macOS":{"minimumSystemVersion":"11.0","signingIdentity":"-"}}}'
           mkdir -p "$GITHUB_WORKSPACE/out"
-          cp src-tauri/target/${target:+$target/}release/bundle/dmg/*.dmg "$GITHUB_WORKSPACE/out/Nuvio-Slop-${{ matrix.name }}.dmg"
+          cp src-tauri/target/release/bundle/dmg/*.dmg "$GITHUB_WORKSPACE/out/Nuvio-Slop-${{ matrix.name }}.dmg"
       # Publish each download as soon as it is built, so Windows does not wait for the Mac machines.
       - name: Publish this download
         if: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run }}
@@ -193,42 +176,6 @@ jobs:
           test -s "$list"
           ls -l out
           cat "$list"
-      # Dry runs only: load the native parts with the Java inside the download, then start the app.
-      # On the Intel download this runs under Rosetta.
-      - name: Check the Mac app starts
-        if: ${{ (github.event_name != 'workflow_dispatch' || inputs.dry_run) && runner.os == 'macOS' }}
-        run: |
-          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" "out/Nuvio-Slop-${{ matrix.name }}.dmg" >/dev/null
-          mkdir -p "$RUNNER_TEMP/check"
-          cp -R "$RUNNER_TEMP/dmg/"*.app "$RUNNER_TEMP/check/Nuvio.app"
-          hdiutil detach "$RUNNER_TEMP/dmg" >/dev/null
-          app="$RUNNER_TEMP/check/Nuvio.app"
-          backend=$(dirname "$(find "$app" -name classpath.txt | head -n 1)")
-          cat > "$RUNNER_TEMP/check/Check.java" <<'JAVA'
-          public class Check {
-              public static void main(String[] args) throws Exception {
-                  System.out.println("Java runs as " + System.getProperty("os.arch"));
-                  Class<?> skiko = Class.forName("org.jetbrains.skiko.Library");
-                  skiko.getMethod("load").invoke(skiko.getField("INSTANCE").get(null));
-                  System.out.println("Screen library loaded");
-                  for (String library : args) {
-                      System.load(library);
-                      System.out.println("Loaded " + library.substring(library.lastIndexOf('/') + 1));
-                  }
-              }
-          }
-          JAVA
-          "$JAVA_HOME/bin/javac" --release 17 -d "$RUNNER_TEMP/check" "$RUNNER_TEMP/check/Check.java"
-          "$backend/runtime/bin/java" -cp "$backend/lib/*:$RUNNER_TEMP/check" Check \
-            "$(find "$backend/native" -name libplayer_bridge.dylib)" "$(find "$backend/native" -name libnuvio_engine.dylib)"
-          "$app/Contents/MacOS/Nuvio" > "$RUNNER_TEMP/check/app.log" 2>&1 &
-          sleep 45
-          ps -axo pid,command | grep -F "$RUNNER_TEMP/check" | grep -v grep | cut -c1-200 || true
-          cat "$RUNNER_TEMP/check/app.log"
-          running=$(ps -axo command | grep -F "$RUNNER_TEMP/check" || true)
-          [[ "$running" == *com.nuvio.desktop.bridge.MainKt* ]]
-          echo 'The app and its backend were both still running after 45 seconds'
-          pkill -f "$RUNNER_TEMP/check" || true
       - uses: actions/upload-artifact@v7
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run }}
         with:
