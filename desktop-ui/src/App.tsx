@@ -190,7 +190,10 @@ function AppContent() {
   const profileSetupRoute = location.pathname.startsWith('/profiles');
   const explicitPicker=location.pathname==='/profiles/choose';
   const showPicker=explicitPicker||(!profileSetupRoute&&launchPicker===true);
-  const startupLoading = offlineStartup === null || (state.session.status === 'loading' && state.status !== 'disconnected') || (state.session.status === 'signedIn' && launchPicker === null && !profileSetupRoute);
+  // Saved profiles can be shown while the internet check is still running; if it then finds no
+  // internet, the effect above still switches to Downloads.
+  const internetCheckPending = offlineStartup === null && !(state.session.status === 'signedIn' && state.session.profiles.length > 0 && !browserOfflineAtLaunch.current);
+  const startupLoading = internetCheckPending || (state.session.status === 'loading' && state.status !== 'disconnected') || (state.session.status === 'signedIn' && launchPicker === null && !profileSetupRoute);
   // Startup breadcrumbs for the shell log: when the profile screen and the chosen profile appear.
   const pickerVisible = showPicker && !startupLoading;
   useEffect(() => { if (pickerVisible) reportUiMark('profile picker shown'); }, [pickerVisible]);

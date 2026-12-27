@@ -183,11 +183,11 @@ describe('desktop bridge UI workflow', () => {
     } finally { online.mockRestore(); }
   });
 
-  it('waits for a checking startup probe, then opens Downloads when the offline result arrives', async () => {
+  it('does not wait for a checking startup probe with saved profiles, then opens Downloads when the offline result arrives', async () => {
     bridgeMock.networkCondition = 'Checking';
     render(<AppRoot />);
     await waitFor(() => expect(getSnapshot().session.networkCondition).toBe('Checking'));
-    expect(screen.queryByRole('link', { name: 'Home' })).toBeNull();
+    expect(await screen.findByRole('link', { name: 'Home' })).toBeInTheDocument();
     await act(async () => emit({ topic: 'session', epoch: bridgeMock.epoch, revision: 999, data: { ...getSnapshot().session, networkCondition: 'NoInternet' } }));
     expect(await screen.findByRole('heading', { name: 'Downloads' })).toBeInTheDocument();
   });

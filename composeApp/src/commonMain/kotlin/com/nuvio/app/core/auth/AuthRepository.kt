@@ -66,7 +66,6 @@ object AuthRepository {
                     is SessionStatus.Authenticated -> {
                         val user = status.session.user
                         val userId = user?.id.orEmpty()
-                        if (!validateRemoteSession(userId)) return@collect
                         AuthStorage.saveFlag(KEY_HAD_ACCOUNT_SESSION, true)
                         AuthStorage.saveFlag(KEY_SIGNED_OUT_NOTICE, false)
                         _state.value = AuthState.Authenticated(
@@ -74,6 +73,11 @@ object AuthRepository {
                             email = user?.email,
                             isAnonymous = false,
                         )
+                        // The saved session opens the account at once; the server check runs after it
+                        // and still clears the session (and local account data) if it is no longer valid.
+                        if (userId.isNotBlank() && validatedRemoteUserId != userId) {
+                            scope.launch { validateRemoteSession(userId) }
+                        }
                     }
                     is SessionStatus.NotAuthenticated -> {
                         if (AuthStorage.loadFlag(KEY_HAD_ACCOUNT_SESSION)) {
