@@ -31,9 +31,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Windows-x64, runner: windows-2022 }
-          - { name: macOS-AppleSilicon, runner: macos-15 }
-          - { name: macOS-Intel, runner: macos-15-intel }
+          # large-files: the Git LFS files this download needs, and no other platform's.
+          - { name: Windows-x64, runner: windows-2022, large-files: composeApp/src/desktopMain/native/windows/runtime/** }
+          - { name: macOS-AppleSilicon, runner: macos-15, large-files: composeApp/src/desktopMain/native/macos/runtime/arm64/** }
+          - { name: macOS-Intel, runner: macos-15-intel, large-files: composeApp/src/desktopMain/native/macos/runtime/x86_64/** }
     defaults:
       run:
         shell: bash
@@ -41,8 +42,28 @@ jobs:
       WEBVIEW2_VERSION: 1.0.4078.44
     steps:
       - uses: actions/checkout@v6
+        env:
+          GIT_LFS_SKIP_SMUDGE: '1'
+      # Large files count against a monthly download allowance, so fetch only this platform's
+      # and keep them for the next run. GitHub drops caches unused for a week.
+      - name: List the large files
+        env:
+          LARGE_FILES: ${{ matrix.large-files }}
+        run: |
+          git lfs ls-files --long --include="$LARGE_FILES" > .large-files
+          test -s .large-files
+      - uses: actions/cache@v6
         with:
-          lfs: true
+          path: .git/lfs
+          key: large-files-${{ matrix.name }}-${{ hashFiles('.large-files') }}
+      - name: Fetch the large files
+        env:
+          LARGE_FILES: ${{ matrix.large-files }}
+        run: |
+          git lfs pull --include="$LARGE_FILES"
+          # Fail here rather than pack a placeholder into the download.
+          git lfs ls-files --include="$LARGE_FILES" | awk '$2 != "*" { print "Not fetched: " $3; bad = 1 } END { exit bad }'
+          rm .large-files
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
