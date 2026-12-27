@@ -4481,12 +4481,19 @@ root.addEventListener("contextmenu", event => {
   event.preventDefault();
 });
 
+// A touchpad's physical click is often held for 200-500 ms. Hold-to-speed waits longer than that, and a
+// press released within POINTER_CLICK_MAX_MS still counts as a click (play/pause), not as a hold.
+const POINTER_HOLD_SPEED_DELAY_MS = 500;
+const POINTER_CLICK_MAX_MS = 1000;
+let rootPointerDownAt = 0;
+
 root.addEventListener("pointerdown", event => {
   if (!canSpeedBoostStart() || state.isInPip || playbackErrorText() || isControlsSurfaceEvent(event)) return;
   if (event.button !== 0) return;
 
   rootPointerStartX = event.clientX;
   rootPointerStartY = event.clientY;
+  rootPointerDownAt = performance.now();
   isHoldSpeedActive = false;
   suppressNextRootClick = false;
 
@@ -4495,7 +4502,7 @@ root.addEventListener("pointerdown", event => {
     isHoldSpeedActive = true;
     suppressNextRootClick = true;
     startSpeedBoost();
-  }, 220);
+  }, POINTER_HOLD_SPEED_DELAY_MS);
 });
 
 const PIP_RESIZE_BORDER = 8;
@@ -4558,6 +4565,13 @@ window.addEventListener("pointermove", event => {
 window.addEventListener("pointerup", () => {
   pipPointerDown = false;
   clearSpeedBoostHoldTimer();
+  if (isHoldSpeedActive && performance.now() - rootPointerDownAt < POINTER_CLICK_MAX_MS) {
+    // A slow click, not a hold: end the short boost and let the click toggle play/pause.
+    isHoldSpeedActive = false;
+    stopSpeedBoost();
+    suppressNextRootClick = false;
+    return;
+  }
   preventClickAndStopSpeedBoost();
 });
 
