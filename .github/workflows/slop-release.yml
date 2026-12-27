@@ -5,11 +5,8 @@ name: Nuvio-Slop release
 # everything in it ends up inside the public download.
 
 on:
-  # Twice a week: a dry run, which publishes nothing and never reads the sign-in secret. It keeps the
-  # compiled libraries that releases reuse, which GitHub otherwise drops after a week unused.
-  # Only a run started by hand can publish.
-  schedule:
-    - cron: '17 3 * * 1,4'
+  # Lets slop-keep-caches.yml run this as a dry run. Only a run started by hand can publish.
+  workflow_call:
   workflow_dispatch:
     inputs:
       tag:
