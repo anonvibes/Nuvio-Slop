@@ -1320,12 +1320,7 @@ kotlin {
             )
             resources.srcDir(desktopSentryResourceDir)
             dependencies {
-                // The Intel Mac download is built on an Apple Silicon Mac, so it must not
-                // take the screen library of the computer that builds it.
-                implementation(
-                    if (isMacHost && macosPlayerBridgeArch == "x86_64") compose.desktop.macos_x64
-                    else compose.desktop.currentOs,
-                )
+                implementation(compose.desktop.currentOs)
                 if (!isWindowsHost) {
                     implementation(project(":composeMediaPlayer"))
                 }
