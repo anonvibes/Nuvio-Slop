@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } fr
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { actions, initialize, refreshFeature, reportUiMark, useFeatureSnapshot, useSelector } from './bridge';
 import { AuthPage } from './features/auth/AuthPage';
+import { clearSavedProfiles, loadSavedProfiles } from './features/profiles/savedProfiles';
 // Retain the stylesheet order when moving profile controls into AppNavigation.
 import './features/profiles/ProfileMenu';
 // Screens used only by RetainedMainTabs are imported for their stylesheet
@@ -135,6 +136,8 @@ function AppContent() {
   useFullscreenEscape(() => { if ((window.history.state?.idx ?? 0) > 0) navigate(-1); });
   const [launchPicker,setLaunchPicker]=useState<boolean|null>(null);
   const [offlineStartup, setOfflineStartup] = useState<boolean | null>(null);
+  const [savedProfiles] = useState(loadSavedProfiles);
+  useEffect(() => { if (state.session.status === 'signedOut') clearSavedProfiles(); }, [state.session.status]);
   const browserOfflineAtLaunch = useRef(navigator.onLine === false);
   useEffect(() => {
     if (offlineStartup !== null || state.status !== 'ready') return;
@@ -194,6 +197,11 @@ function AppContent() {
   // internet, the effect above still switches to Downloads.
   const internetCheckPending = offlineStartup === null && !(state.session.status === 'signedIn' && state.session.profiles.length > 0 && !browserOfflineAtLaunch.current);
   const startupLoading = internetCheckPending || (state.session.status === 'loading' && state.status !== 'disconnected') || (state.session.status === 'signedIn' && launchPicker === null && !profileSetupRoute);
+  // While the backend starts, draw the profile screen from the saved copy instead of the loading screen.
+  const showSavedPicker = startupLoading && savedProfiles !== null && !browserOfflineAtLaunch.current && offlineStartup !== true && state.status !== 'disconnected'
+    && (state.session.status === 'loading' || (state.session.status === 'signedIn' && launchPicker === null)) && !profileSetupRoute;
+  const choosingProfile = showSavedPicker || (!startupLoading && state.session.status !== 'signedOut' && showPicker);
+  useEffect(() => { if (showSavedPicker) reportUiMark('saved profiles shown'); }, [showSavedPicker]);
   // Startup breadcrumbs for the shell log: when the profile screen and the chosen profile appear.
   const pickerVisible = showPicker && !startupLoading;
   useEffect(() => { if (pickerVisible) reportUiMark('profile picker shown'); }, [pickerVisible]);
@@ -219,13 +227,13 @@ function AppContent() {
       ? <Shell offlineDownloads welcomePending={welcome.pending} />
       : state.session.status === 'loading' && state.status === 'disconnected'
       ? <div className="boot"><InlineError message={startupError ?? 'The Kotlin backend could not start.'} onRetry={() => { void actions.restartBridge().catch(() => {}); }} /></div>
+      : choosingProfile
+      ? <ProfileChooser saved={savedProfiles} onSelected={() => { setLaunchPicker(false); navigate('/'); }} onBack={explicitPicker && !launchPicker && state.session.activeProfile !== null ? () => navigate(-1) : undefined} />
       : startupLoading
       ? <ProfileLoadingScreen startup />
       : state.session.status === 'signedOut'
         ? <AuthPage />
-        : showPicker
-          ? <ProfileChooser onSelected={() => { setLaunchPicker(false); navigate('/'); }} onBack={explicitPicker && !launchPicker && state.session.activeProfile !== null ? () => navigate(-1) : undefined} />
-          : <Shell welcomePending={welcome.pending} />}
+        : <Shell welcomePending={welcome.pending} />}
     {state.profileTransition && !startupLoading && !offlineDownloads && <ProfileLoadingScreen />}
     {welcome.pending && state.status === 'ready' && !startupLoading && state.session.status !== 'signedOut' && !showPicker && !state.profileTransition && location.pathname === '/' && <RewriteWelcome onClose={welcome.dismiss} />}
   </div>;

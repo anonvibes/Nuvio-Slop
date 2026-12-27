@@ -97,6 +97,18 @@ function reportDiagnostic(message: string) {
 /** One startup step for the shell log (a fixed name, never data). */
 export function reportUiMark(name: string) { reportDiagnostic(`[mark] ${name}`); }
 
+/** Resolves once a signed-in session can take requests; used by choices made on the saved profile screen. */
+export function whenSignedIn(): Promise<void> {
+  const settled = () => state.status === 'ready' && state.session.status === 'signedIn' && state.session.profiles.length > 0;
+  if (settled()) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const stop = subscribe(() => {
+      if (settled()) { stop(); resolve(); }
+      else if (state.session.status === 'signedOut' || state.status === 'disconnected') { stop(); reject(new Error(state.connectionMessage ?? 'You are signed out.')); }
+    });
+  });
+}
+
 export function subscribe(listener: () => void) { subscribers.add(listener); return () => subscribers.delete(listener); }
 export function getSnapshot() { return state; }
 

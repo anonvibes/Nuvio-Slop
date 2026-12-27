@@ -93,7 +93,31 @@ async function openPreparedStream() {
 }
 
 describe('desktop bridge UI workflow', () => {
-  beforeEach(() => { window.history.replaceState({}, '', '/'); bridgeMock.kidsProfile=false;bridgeMock.networkCondition=undefined;bridgeMock.deferPlayback=false;bridgeMock.deferProfiles=false;bridgeMock.multipleProfiles=false;bridgeMock.homeLoading=false;bridgeMock.rejectSelection=false;bridgeMock.failSessionSnapshot=false;bridgeMock.failSignOut=false;bridgeMock.streamAutoPlayMode='MANUAL';bridgeMock.epoch=5;bridgeMock.activeProfile=7;bridgeMock.sessionStatus='signedIn';bridgeMock.listeners.clear(); bridgeMock.requests.length = 0; });
+  beforeEach(() => { window.history.replaceState({}, '', '/'); localStorage.removeItem('nuvio.savedProfiles.v1'); bridgeMock.kidsProfile=false;bridgeMock.networkCondition=undefined;bridgeMock.deferPlayback=false;bridgeMock.deferProfiles=false;bridgeMock.multipleProfiles=false;bridgeMock.homeLoading=false;bridgeMock.rejectSelection=false;bridgeMock.failSessionSnapshot=false;bridgeMock.failSignOut=false;bridgeMock.streamAutoPlayMode='MANUAL';bridgeMock.epoch=5;bridgeMock.activeProfile=7;bridgeMock.sessionStatus='signedIn';bridgeMock.listeners.clear(); bridgeMock.requests.length = 0; });
+
+  const saveProfiles = (profiles: Array<{ id: number; name: string; locked: boolean }>) => localStorage.setItem('nuvio.savedProfiles.v1',
+    JSON.stringify({ backgroundUrl: null, profiles: profiles.map(profile => ({ color: '#1E88E5', avatarUrl: null, kidsEnabled: false, ...profile })) }));
+  const signIn = () => act(async () => { bridgeMock.sessionStatus = 'signedIn'; bridgeMock.listeners.get('bridge:status')?.({ payload: { status: 'ready' } }); });
+
+  it('shows the saved profile screen before sign-in and opens the choice once the session is live', async () => {
+    saveProfiles([{ id: 7, name: 'Michael', locked: false }, { id: 8, name: 'Guest', locked: true }]);
+    bridgeMock.sessionStatus = 'loading'; bridgeMock.multipleProfiles = true;
+    render(<AppRoot />);
+    fireEvent.click(await screen.findByRole('button', { name: /Michael/ }));
+    expect(bridgeMock.requests.some(request => request.method === 'profiles.select')).toBe(false);
+    await signIn();
+    await waitFor(() => expect(bridgeMock.requests.some(request => request.method === 'profiles.select' && request.params.id === 7)).toBe(true));
+  });
+
+  it('asks for the PIN when the saved copy did not know the profile has one', async () => {
+    saveProfiles([{ id: 7, name: 'Michael', locked: false }, { id: 8, name: 'Guest', locked: false }]);
+    bridgeMock.sessionStatus = 'loading'; bridgeMock.multipleProfiles = true;
+    render(<AppRoot />);
+    fireEvent.click(await screen.findByRole('button', { name: /Guest/ }));
+    await signIn();
+    expect(await screen.findByRole('dialog', { name: 'Enter PIN' })).toBeInTheDocument();
+    expect(bridgeMock.requests.some(request => request.method === 'profiles.select')).toBe(false);
+  });
 
   it('defers the rewrite welcome until Home is visible after profile selection', async () => {
     const key = 'nuvio.rewrite-welcome.v1';
