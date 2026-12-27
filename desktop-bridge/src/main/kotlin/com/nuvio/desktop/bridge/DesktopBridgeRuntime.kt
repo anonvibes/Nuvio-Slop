@@ -81,6 +81,7 @@ import io.ktor.serialization.kotlinx.json.json
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.send
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -157,6 +158,7 @@ class DesktopBridgeRuntime {
     private val streamRegistry = mutableMapOf<String, StreamRecord>()
     private val eventClients = java.util.concurrent.CopyOnWriteArraySet<suspend (JsonObject) -> Unit>()
     private var server: EmbeddedServer<*, *>? = null
+    private val screensHaveSession = kotlinx.coroutines.CompletableDeferred<Unit>()
     private var runtimeScope: CoroutineScope? = null
     private var authToken: String? = null
     private var currentEpoch = AtomicLong(1)
@@ -263,6 +265,14 @@ class DesktopBridgeRuntime {
         if (AppFeaturePolicy.pluginsEnabled) PluginRepository.initialize()
         StartupMarks.mark("repositories-loaded")
 
+        // These only keep other pages up to date. Starting them before the screens have their session
+        // makes them compete for the processor during launch. A collector gets the current value when it
+        // starts, so nothing is missed by starting late.
+        fun later(block: suspend () -> Unit) = scope.launch {
+            withTimeoutOrNull(5_000) { screensHaveSession.await() }
+            block()
+        }
+
         val homeCatalogLifecycle = BridgeHomeCatalogLifecycle(
             syncCatalogs = HomeCatalogSettingsRepository::syncCatalogs,
             syncCollections = { collections, addons -> HomeCatalogSettingsRepository.syncCollections(collections, addons) },
@@ -303,23 +313,23 @@ class DesktopBridgeRuntime {
         scope.launch { com.nuvio.app.features.details.MetaScreenSettingsRepository.uiState.collect { emit("home", homeJson()) } }
 
         scope.launch { WatchProgressRepository.uiState.collect { emit("home", homeJson()) } }
-        scope.launch { WatchProgressRepository.uiState.collect { emit("homeExtras", HomeBridge.snapshot()) } }
-        scope.launch { HomeBridge.updates.collect { emit("homeExtras", HomeBridge.snapshot()) } }
-        scope.launch { com.nuvio.app.features.watchprogress.ContinueWatchingPreferencesRepository.uiState.collect { emit("homeExtras", HomeBridge.snapshot()) } }
-        scope.launch { com.nuvio.app.features.watched.WatchedRepository.uiState.collect { emit("homeExtras", HomeBridge.snapshot()) } }
-        scope.launch { com.nuvio.app.features.player.PlayerSettingsRepository.uiState.collect { emit("playbackSettings", PlaybackSettingsBridge.snapshot()) } }
-        scope.launch {
+        later { WatchProgressRepository.uiState.collect { emit("homeExtras", HomeBridge.snapshot()) } }
+        later { HomeBridge.updates.collect { emit("homeExtras", HomeBridge.snapshot()) } }
+        later { com.nuvio.app.features.watchprogress.ContinueWatchingPreferencesRepository.uiState.collect { emit("homeExtras", HomeBridge.snapshot()) } }
+        later { com.nuvio.app.features.watched.WatchedRepository.uiState.collect { emit("homeExtras", HomeBridge.snapshot()) } }
+        later { com.nuvio.app.features.player.PlayerSettingsRepository.uiState.collect { emit("playbackSettings", PlaybackSettingsBridge.snapshot()) } }
+        later {
             val preferences = com.nuvio.app.features.autosync.AutoSyncPreferencesRepository
             kotlinx.coroutines.flow.combine(preferences.preferredSubtitleAutoSyncOnStart, preferences.aggressiveMode, preferences.syncToleranceMs) { _, _, _ -> Unit }
                 .collect { emit("playbackSettings", PlaybackSettingsBridge.snapshot()) }
         }
-        scope.launch { com.nuvio.app.features.details.MetaScreenSettingsRepository.uiState.collect { emit("metadataSettings", MetadataSettingsBridge.snapshot()) } }
-        scope.launch { com.nuvio.app.features.p2p.P2pSettingsRepository.uiState.collect { emit("p2p", PlaybackSettingsBridge.p2pSnapshot()) } }
-        scope.launch { com.nuvio.app.features.auth.ServerConnectionController.state.collect { emit("authOptions", AuthOptionsBridge.snapshot()) } }
-        scope.launch { com.nuvio.app.core.auth.DeviceLinkAuthRepository.state.collect { emit("authOptions", AuthOptionsBridge.snapshot()) } }
-        scope.launch { com.nuvio.app.features.party.PartyRepository.state.collect { PartyBridge.onState(); emit("party", PartyBridge.snapshot()) } }
+        later { com.nuvio.app.features.details.MetaScreenSettingsRepository.uiState.collect { emit("metadataSettings", MetadataSettingsBridge.snapshot()) } }
+        later { com.nuvio.app.features.p2p.P2pSettingsRepository.uiState.collect { emit("p2p", PlaybackSettingsBridge.p2pSnapshot()) } }
+        later { com.nuvio.app.features.auth.ServerConnectionController.state.collect { emit("authOptions", AuthOptionsBridge.snapshot()) } }
+        later { com.nuvio.app.core.auth.DeviceLinkAuthRepository.state.collect { emit("authOptions", AuthOptionsBridge.snapshot()) } }
+        later { com.nuvio.app.features.party.PartyRepository.state.collect { PartyBridge.onState(); emit("party", PartyBridge.snapshot()) } }
         // The host's link can arrive after the streams page opened: show it and let auto-play pick it up.
-        scope.launch {
+        later {
             com.nuvio.app.features.party.PartyRepository.sharedStream.collect {
                 latestRequest["streams"]?.let { id ->
                     runCatching {
@@ -329,49 +339,49 @@ class DesktopBridgeRuntime {
                 }
             }
         }
-        scope.launch { com.nuvio.app.features.tmdb.TmdbSettingsRepository.uiState.collect { emitIntegrations() } }
-        scope.launch { com.nuvio.app.features.mdblist.MdbListSettingsRepository.uiState.collect { emitIntegrations() } }
-        scope.launch { com.nuvio.app.features.mdblist.MdbListTracker.auth.state.collect { emitIntegrations() } }
-        scope.launch { com.nuvio.app.features.mdblist.MdbListTracker.account.status.collect { emitIntegrations() } }
-        scope.launch { com.nuvio.app.features.debrid.DebridSettingsRepository.uiState.collect { emitIntegrations() } }
-        scope.launch { com.nuvio.app.features.simkl.SimklAuthRepository.uiState.collect { emitIntegrations() } }
-        scope.launch { com.nuvio.app.features.tracking.TrackingSettingsRepository.uiState.collect { emitIntegrations() } }
-        scope.launch { com.nuvio.app.features.simkl.SimklSyncRepository.state.collect { emitIntegrations() } }
-        scope.launch { com.nuvio.app.features.mdblist.MdbListTracker.sync.state.collect { emitIntegrations() } }
-        scope.launch { com.nuvio.app.features.watchprogress.WatchProgressSourceCoordinator.uiState.collect { emitIntegrations() } }
-        scope.launch { com.nuvio.app.features.collection.CollectionRepository.collections.collect { emit("collections", CollectionsBridge.snapshot("collections")!!) } }
-        scope.launch { com.nuvio.app.features.collection.CollectionEditorRepository.uiState.collect { emit("collectionEditor", CollectionsBridge.snapshot("collectionEditor")!!) } }
-        scope.launch { com.nuvio.app.features.collection.FolderDetailRepository.uiState.collect { emit("folderDetail", CollectionsBridge.snapshot("folderDetail")!!) } }
-        scope.launch { com.nuvio.app.features.servers.ServerRepository.uiState.collect { emit("servers", ServersBridge.snapshot()) } }
-        scope.launch { ServerSignInBridge.revision.collect { emit("servers", ServersBridge.snapshot()) } }
-        scope.launch { LibraryExtrasBridge.changes.collect { emit("libraryExtras", LibraryExtrasBridge.snapshot()) } }
-        scope.launch { LibraryRepository.uiState.collect { emit("library", libraryJson()) } }
-        scope.launch { LibraryRepository.uiState.collect { emit("libraryExtras", LibraryExtrasBridge.snapshot()) } }
-        scope.launch { com.nuvio.app.features.library.LibraryDisplaySettingsRepository.uiState.collect { emit("libraryExtras", LibraryExtrasBridge.snapshot()) } }
-        scope.launch { com.nuvio.app.features.cloud.CloudLibraryRepository.uiState.collect { emit("cloud", LibraryExtrasBridge.cloudSnapshot()) } }
+        later { com.nuvio.app.features.tmdb.TmdbSettingsRepository.uiState.collect { emitIntegrations() } }
+        later { com.nuvio.app.features.mdblist.MdbListSettingsRepository.uiState.collect { emitIntegrations() } }
+        later { com.nuvio.app.features.mdblist.MdbListTracker.auth.state.collect { emitIntegrations() } }
+        later { com.nuvio.app.features.mdblist.MdbListTracker.account.status.collect { emitIntegrations() } }
+        later { com.nuvio.app.features.debrid.DebridSettingsRepository.uiState.collect { emitIntegrations() } }
+        later { com.nuvio.app.features.simkl.SimklAuthRepository.uiState.collect { emitIntegrations() } }
+        later { com.nuvio.app.features.tracking.TrackingSettingsRepository.uiState.collect { emitIntegrations() } }
+        later { com.nuvio.app.features.simkl.SimklSyncRepository.state.collect { emitIntegrations() } }
+        later { com.nuvio.app.features.mdblist.MdbListTracker.sync.state.collect { emitIntegrations() } }
+        later { com.nuvio.app.features.watchprogress.WatchProgressSourceCoordinator.uiState.collect { emitIntegrations() } }
+        later { com.nuvio.app.features.collection.CollectionRepository.collections.collect { emit("collections", CollectionsBridge.snapshot("collections")!!) } }
+        later { com.nuvio.app.features.collection.CollectionEditorRepository.uiState.collect { emit("collectionEditor", CollectionsBridge.snapshot("collectionEditor")!!) } }
+        later { com.nuvio.app.features.collection.FolderDetailRepository.uiState.collect { emit("folderDetail", CollectionsBridge.snapshot("folderDetail")!!) } }
+        later { com.nuvio.app.features.servers.ServerRepository.uiState.collect { emit("servers", ServersBridge.snapshot()) } }
+        later { ServerSignInBridge.revision.collect { emit("servers", ServersBridge.snapshot()) } }
+        later { LibraryExtrasBridge.changes.collect { emit("libraryExtras", LibraryExtrasBridge.snapshot()) } }
+        later { LibraryRepository.uiState.collect { emit("library", libraryJson()) } }
+        later { LibraryRepository.uiState.collect { emit("libraryExtras", LibraryExtrasBridge.snapshot()) } }
+        later { com.nuvio.app.features.library.LibraryDisplaySettingsRepository.uiState.collect { emit("libraryExtras", LibraryExtrasBridge.snapshot()) } }
+        later { com.nuvio.app.features.cloud.CloudLibraryRepository.uiState.collect { emit("cloud", LibraryExtrasBridge.cloudSnapshot()) } }
         // Library Watched tab: rebuilt from the watch history, progress, saved items and its sort.
-        scope.launch { com.nuvio.app.features.watched.WatchedRepository.uiState.collect { emit("watched", WatchedBridge.snapshot()) } }
-        scope.launch { WatchProgressRepository.uiState.collect { emit("watched", WatchedBridge.snapshot()) } }
-        scope.launch { LibraryRepository.uiState.collect { emit("watched", WatchedBridge.snapshot()) } }
-        scope.launch { com.nuvio.app.features.library.LibraryDisplaySettingsRepository.uiState.collect { emit("watched", WatchedBridge.snapshot()) } }
-        scope.launch {
+        later { com.nuvio.app.features.watched.WatchedRepository.uiState.collect { emit("watched", WatchedBridge.snapshot()) } }
+        later { WatchProgressRepository.uiState.collect { emit("watched", WatchedBridge.snapshot()) } }
+        later { LibraryRepository.uiState.collect { emit("watched", WatchedBridge.snapshot()) } }
+        later { com.nuvio.app.features.library.LibraryDisplaySettingsRepository.uiState.collect { emit("watched", WatchedBridge.snapshot()) } }
+        later {
             WatchedBridge.changes.collect {
                 emit("watched", WatchedBridge.snapshot())
                 // A Watched row's full list fills from the same saved artwork.
                 emit("catalog", CatalogBridge.snapshot("catalog")!!)
             }
         }
-        scope.launch { AddonRepository.uiState.collect { emit("addons", addonsJson()); emit("appearance", AppearanceBridge.snapshot()) } }
-        scope.launch { ThemeSettingsRepository.selectedTheme.collect { emit("settings", settingsJson()) } }
-        scope.launch { ThemeSettingsRepository.customThemeColors.collect { emit("appearance", AppearanceBridge.snapshot()) } }
-        scope.launch { ThemeSettingsRepository.amoledEnabled.collect { emit("appearance", AppearanceBridge.snapshot()) } }
-        scope.launch { ThemeSettingsRepository.desktopNavigationLayout.collect { emit("appearance", AppearanceBridge.snapshot()) } }
-        scope.launch { ThemeSettingsRepository.navBarStyle.collect { emit("appearance", AppearanceBridge.snapshot()) } }
-        scope.launch { ThemeSettingsRepository.navBarGlowEnabled.collect { emit("appearance", AppearanceBridge.snapshot()) } }
-        scope.launch { com.nuvio.app.core.ui.PosterCardStyleRepository.uiState.collect { emit("appearance", AppearanceBridge.snapshot()) } }
-        scope.launch { com.nuvio.app.core.ui.CardDepthStyleRepository.uiState.collect { emit("appearance", AppearanceBridge.snapshot()) } }
-        scope.launch { com.nuvio.app.core.poster.CustomPosterUrlRepository.pattern.collect { emit("appearance", AppearanceBridge.snapshot()) } }
-        scope.launch { com.nuvio.app.core.poster.CustomPosterUrlRepository.enabledScreens.collect { emit("appearance", AppearanceBridge.snapshot()) } }
+        later { AddonRepository.uiState.collect { emit("addons", addonsJson()); emit("appearance", AppearanceBridge.snapshot()) } }
+        later { ThemeSettingsRepository.selectedTheme.collect { emit("settings", settingsJson()) } }
+        later { ThemeSettingsRepository.customThemeColors.collect { emit("appearance", AppearanceBridge.snapshot()) } }
+        later { ThemeSettingsRepository.amoledEnabled.collect { emit("appearance", AppearanceBridge.snapshot()) } }
+        later { ThemeSettingsRepository.desktopNavigationLayout.collect { emit("appearance", AppearanceBridge.snapshot()) } }
+        later { ThemeSettingsRepository.navBarStyle.collect { emit("appearance", AppearanceBridge.snapshot()) } }
+        later { ThemeSettingsRepository.navBarGlowEnabled.collect { emit("appearance", AppearanceBridge.snapshot()) } }
+        later { com.nuvio.app.core.ui.PosterCardStyleRepository.uiState.collect { emit("appearance", AppearanceBridge.snapshot()) } }
+        later { com.nuvio.app.core.ui.CardDepthStyleRepository.uiState.collect { emit("appearance", AppearanceBridge.snapshot()) } }
+        later { com.nuvio.app.core.poster.CustomPosterUrlRepository.pattern.collect { emit("appearance", AppearanceBridge.snapshot()) } }
+        later { com.nuvio.app.core.poster.CustomPosterUrlRepository.enabledScreens.collect { emit("appearance", AppearanceBridge.snapshot()) } }
         scope.launch {
             HomeCatalogSettingsRepository.uiState.collect {
                 rpcMutex.withLock {
@@ -409,15 +419,15 @@ class DesktopBridgeRuntime {
             // The picker uses session profiles; publish cloud changes there too.
             if (sessionStatus == "signedIn" && sessionProfilesReady) emit("session", sessionJson())
         } }
-        scope.launch { com.nuvio.app.features.profiles.AvatarRepository.avatars.collect { emit("profiles", ProfilesBridge.snapshot()) } }
-        scope.launch { com.nuvio.app.features.membership.ProfileBackgroundRepository.catalog.collect { emit("profiles", ProfilesBridge.snapshot()) } }
-        scope.launch { CatalogRepository.uiState.collect { emit("catalog", CatalogBridge.snapshot("catalog")!!) } }
-        scope.launch { SearchRepository.discoverUiState.collect { emit("discover", CatalogBridge.snapshot("discover")!!) } }
-        scope.launch { SearchHistoryRepository.uiState.collect { emit("searchHistory", CatalogBridge.snapshot("searchHistory")!!) } }
-        scope.launch { SearchHistoryRepository.enabled.collect { emit("searchHistory", CatalogBridge.snapshot("searchHistory")!!) } }
-        scope.launch { DownloadsRepository.uiState.collect { emit("downloads", DownloadsBridge.snapshot()) } }
+        later { com.nuvio.app.features.profiles.AvatarRepository.avatars.collect { emit("profiles", ProfilesBridge.snapshot()) } }
+        later { com.nuvio.app.features.membership.ProfileBackgroundRepository.catalog.collect { emit("profiles", ProfilesBridge.snapshot()) } }
+        later { CatalogRepository.uiState.collect { emit("catalog", CatalogBridge.snapshot("catalog")!!) } }
+        later { SearchRepository.discoverUiState.collect { emit("discover", CatalogBridge.snapshot("discover")!!) } }
+        later { SearchHistoryRepository.uiState.collect { emit("searchHistory", CatalogBridge.snapshot("searchHistory")!!) } }
+        later { SearchHistoryRepository.enabled.collect { emit("searchHistory", CatalogBridge.snapshot("searchHistory")!!) } }
+        later { DownloadsRepository.uiState.collect { emit("downloads", DownloadsBridge.snapshot()) } }
         // Data Saver: its page, the open streams list (Data Saver mode filters by its rules) and trailer autoplay.
-        scope.launch {
+        later {
             kotlinx.coroutines.flow.combine(
                 com.nuvio.app.features.datasaver.DataSaverPlaybackRepository.uiState,
                 com.nuvio.app.features.datasaver.DataSaverSettingsRepository.uiState,
@@ -426,14 +436,14 @@ class DesktopBridgeRuntime {
                 latestRequest["streams"]?.let { id -> runCatching { emit("streams", streamsJson(id)) } }
             }
         }
-        scope.launch { com.nuvio.app.features.downloads.DownloadFilterSettingsRepository.uiState.collect { emit("downloads", DownloadsBridge.snapshot()) } }
+        later { com.nuvio.app.features.downloads.DownloadFilterSettingsRepository.uiState.collect { emit("downloads", DownloadsBridge.snapshot()) } }
         // Download rows show watch progress/watched marks (upstream 0.1.38), so republish when those change.
-        scope.launch { WatchProgressRepository.uiState.collect { if (DownloadsRepository.uiState.value.items.isNotEmpty()) emit("downloads", DownloadsBridge.snapshot()) } }
-        scope.launch { com.nuvio.app.features.watched.WatchedRepository.uiState.collect { if (DownloadsRepository.uiState.value.items.isNotEmpty()) emit("downloads", DownloadsBridge.snapshot()) } }
-        if (AppFeaturePolicy.pluginsEnabled) scope.launch { PluginRepository.uiState.collect { emit("plugins", PluginsBridge.snapshot()) } }
-        scope.launch { SearchRepository.uiState.collect { latestRequest["search"]?.let { id -> emit("search", searchJson(id, requestQueries["search"].orEmpty())) } } }
-        scope.launch { MetaDetailsRepository.uiState.collect { latestRequest["details"]?.let { id -> emit("details", detailsJson(id)) } } }
-        scope.launch {
+        later { WatchProgressRepository.uiState.collect { if (DownloadsRepository.uiState.value.items.isNotEmpty()) emit("downloads", DownloadsBridge.snapshot()) } }
+        later { com.nuvio.app.features.watched.WatchedRepository.uiState.collect { if (DownloadsRepository.uiState.value.items.isNotEmpty()) emit("downloads", DownloadsBridge.snapshot()) } }
+        if (AppFeaturePolicy.pluginsEnabled) later { PluginRepository.uiState.collect { emit("plugins", PluginsBridge.snapshot()) } }
+        later { SearchRepository.uiState.collect { latestRequest["search"]?.let { id -> emit("search", searchJson(id, requestQueries["search"].orEmpty())) } } }
+        later { MetaDetailsRepository.uiState.collect { latestRequest["details"]?.let { id -> emit("details", detailsJson(id)) } } }
+        later {
             StreamsRepository.uiState.collect { state ->
                 latestRequest["streams"]?.let { id ->
                     try {
@@ -674,7 +684,9 @@ class DesktopBridgeRuntime {
     private val epochOptionalMethods = setOf("session.snapshot", "session.signIn", "session.signUp", "session.guest", "playback.hostFullscreenChanged")
 
     private suspend fun dispatch(method: String, params: JsonObject, requestId: String): JsonElement = when (method) {
-        "session.snapshot" -> sessionJson()
+        "session.snapshot" -> sessionJson().also {
+            if ((it["status"] as? JsonPrimitive)?.contentOrNull != "loading") screensHaveSession.complete(Unit)
+        }
         "session.signIn" -> {
             requireParam(params, "email"); requireParam(params, "password")
             AuthRepository.signInWithEmail(params.str("email"), params.str("password")).getOrThrow()

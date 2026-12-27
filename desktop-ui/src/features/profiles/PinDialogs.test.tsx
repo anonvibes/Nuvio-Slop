@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { PinEntryDialog, ProfilePinManager, ProfileUnlockDialog } from './PinDialogs';
 
 const bridge = vi.hoisted(() => ({ call: vi.fn(), selectProfile: vi.fn(), refresh: vi.fn() }));
-vi.mock('../../bridge', () => ({ call: bridge.call, actions: { selectProfile: bridge.selectProfile }, refreshFeature: bridge.refresh }));
+vi.mock('../../bridge', () => ({ call: bridge.call, actions: { selectProfile: bridge.selectProfile }, refreshFeature: bridge.refresh, whenSignedIn: () => Promise.resolve() }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 function digits(pin: string) { for (const digit of pin) fireEvent.click(screen.getByRole('button', { name: digit })); }
 

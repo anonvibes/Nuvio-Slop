@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Delete } from 'lucide-react';
 import { Dialog } from '../../components/Dialog';
-import { actions, call, refreshFeature } from '../../bridge';
+import { actions, call, refreshFeature, whenSignedIn } from '../../bridge';
 import './pinDialogs.css';
 
 export type PinResult = { unlocked: boolean; retryAfterSeconds?: number; message?: string | null };
@@ -91,5 +91,5 @@ export function ProfileUnlockDialog({ profile, onSelected, onClose }: {
 }) {
   const [recovering, setRecovering] = useState(false);
   return recovering ? <ProfilePinManager profile={profile} action="clear" passwordRecovery onClose={onClose} onDone={async () => { await actions.selectProfile(profile.id); await onSelected(); }} />
-    : <PinEntryDialog profileName={profile.name} onClose={onClose} onForgotPin={() => setRecovering(true)} onVerify={pin => call<PinResult>('profiles.pin.verify', { id: profile.id, pin })} onVerified={async pin => { await actions.selectProfile(profile.id, pin); await onSelected(); }} />;
+    : <PinEntryDialog profileName={profile.name} onClose={onClose} onForgotPin={() => setRecovering(true)} onVerify={async pin => { await whenSignedIn(); return call<PinResult>('profiles.pin.verify', { id: profile.id, pin }); }} onVerified={async pin => { await actions.selectProfile(profile.id, pin); await onSelected(); }} />;
 }
