@@ -5,6 +5,11 @@ name: Nuvio-Slop release
 # everything in it ends up inside the public download.
 
 on:
+  # Twice a week: a dry run, which publishes nothing and never reads the sign-in secret. It keeps the
+  # compiled libraries that releases reuse, which GitHub otherwise drops after a week unused.
+  # Only a run started by hand can publish.
+  schedule:
+    - cron: '17 3 * * 1,4'
   workflow_dispatch:
     inputs:
       tag:
@@ -86,7 +91,7 @@ jobs:
           key: ${{ matrix.target }}
           cache-on-failure: true
       - name: Write sign-in settings
-        if: ${{ !inputs.dry_run }}
+        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run }}
         env:
           PROPERTIES: ${{ secrets.NUVIO_LOCAL_PROPERTIES }}
         run: |
@@ -94,7 +99,7 @@ jobs:
           printf '%s\n' "$PROPERTIES" > local.properties
       # A dry run must never read the real settings: what it builds is public.
       - name: Write fake sign-in settings
-        if: ${{ inputs.dry_run }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run }}
         run: |
           printf '%s\n' \
             'NUVIO_SUPABASE_URL=https://dry-run.invalid' \
@@ -153,7 +158,7 @@ jobs:
           cp src-tauri/target/${target:+$target/}release/bundle/dmg/*.dmg "$GITHUB_WORKSPACE/out/Nuvio-Slop-${{ matrix.name }}.dmg"
       # Publish each download as soon as it is built, so Windows does not wait for the Mac machines.
       - name: Publish this download
-        if: ${{ !inputs.dry_run }}
+        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
@@ -172,7 +177,7 @@ jobs:
           if [[ "$RUNNER_OS" == Windows && "$newest" == "$TAG" ]]; then gh release edit "$TAG" --latest; fi
       # Dry runs only: record what is inside each download, so two builds can be compared.
       - name: List what is inside the download
-        if: ${{ inputs.dry_run }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run }}
         run: |
           mkdir -p listing
           list="$GITHUB_WORKSPACE/listing/${{ matrix.name }}.txt"
@@ -194,7 +199,7 @@ jobs:
       # Dry runs only: load the native parts with the Java inside the download, then start the app.
       # On the Intel download this runs under Rosetta.
       - name: Check the Mac app starts
-        if: ${{ inputs.dry_run && runner.os == 'macOS' }}
+        if: ${{ (github.event_name != 'workflow_dispatch' || inputs.dry_run) && runner.os == 'macOS' }}
         run: |
           hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" "out/Nuvio-Slop-${{ matrix.name }}.dmg" >/dev/null
           mkdir -p "$RUNNER_TEMP/check"
@@ -228,7 +233,7 @@ jobs:
           echo 'The app and its backend were both still running after 45 seconds'
           pkill -f "$RUNNER_TEMP/check" || true
       - uses: actions/upload-artifact@v7
-        if: ${{ inputs.dry_run }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run }}
         with:
           name: listing-${{ matrix.name }}
           path: listing/
@@ -237,7 +242,7 @@ jobs:
   checksums:
     name: Checksums
     needs: build
-    if: ${{ !cancelled() && !inputs.dry_run }}
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && !inputs.dry_run }}
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
