@@ -94,6 +94,9 @@ function reportDiagnostic(message: string) {
   void invoke('bridge_report_diagnostic', { message }).catch(() => {});
 }
 
+/** One startup step for the shell log (a fixed name, never data). */
+export function reportUiMark(name: string) { reportDiagnostic(`[mark] ${name}`); }
+
 export function subscribe(listener: () => void) { subscribers.add(listener); return () => subscribers.delete(listener); }
 export function getSnapshot() { return state; }
 
