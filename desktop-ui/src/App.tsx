@@ -25,6 +25,7 @@ import { ProfileEditorPage } from './features/profiles/ProfileEditorPage';
 import { ProfileChooser } from './features/profiles/ProfileChooser';
 import { ProfileLoadingScreen } from './features/profiles/ProfileLoadingScreen';
 import { CatalogPage } from './features/catalog/CatalogPage';
+import { CalendarPage } from './features/calendar/CalendarPage';
 import { DownloadsPage } from './features/downloads/DownloadsPage';
 import { DownloadNotifications } from './features/downloads/DownloadNotifications';
 import { CollectionsPage, CollectionEditorPage, CollectionFolderPage } from './features/collections/CollectionsPages';
@@ -99,6 +100,7 @@ const Shell = memo(function Shell({ offlineDownloads = false, welcomePending = f
         <Route path="/" element={null} />
         <Route path="/search" element={null} />
         <Route path="/library" element={null} />
+        <Route path="/calendar" element={<CalendarPage />} />
         <Route path="/library/downloads" element={<DownloadsPage />} />
         <Route path="/library/downloads/show/:showId" element={<DownloadsPage />} />
         <Route path="/downloads" element={<Navigate to="/library/downloads" replace />} />

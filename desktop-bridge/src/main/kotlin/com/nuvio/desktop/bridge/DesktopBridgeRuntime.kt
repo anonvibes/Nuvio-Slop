@@ -359,6 +359,8 @@ class DesktopBridgeRuntime {
         later { LibraryRepository.uiState.collect { emit("libraryExtras", LibraryExtrasBridge.snapshot()) } }
         later { com.nuvio.app.features.library.LibraryDisplaySettingsRepository.uiState.collect { emit("libraryExtras", LibraryExtrasBridge.snapshot()) } }
         later { com.nuvio.app.features.cloud.CloudLibraryRepository.uiState.collect { emit("cloud", LibraryExtrasBridge.cloudSnapshot()) } }
+        // Quiet until the Calendar screen has been opened once.
+        later { com.nuvio.app.features.calendar.CalendarRepository.changes.collect { emit("calendar", CalendarBridge.snapshot()) } }
         // Library Watched tab: rebuilt from the watch history, progress, saved items and its sort.
         later { com.nuvio.app.features.watched.WatchedRepository.uiState.collect { emit("watched", WatchedBridge.snapshot()) } }
         later { WatchProgressRepository.uiState.collect { emit("watched", WatchedBridge.snapshot()) } }
@@ -1064,6 +1066,7 @@ class DesktopBridgeRuntime {
             ?: ServersBridge.dispatch(method, params)
             ?: LibraryExtrasBridge.dispatch(method, params)
             ?: WatchedBridge.dispatch(method, params)
+            ?: CalendarBridge.dispatch(method)
             ?: PlaybackSettingsBridge.dispatch(method, params)
             ?: MetadataSettingsBridge.dispatch(method, params)
             ?: HomeBridge.dispatch(method, params)
@@ -1101,6 +1104,7 @@ class DesktopBridgeRuntime {
             "servers" -> ServersBridge.snapshot()
             "library" -> LibraryExtrasBridge.snapshot()
             "watched" -> WatchedBridge.snapshot()
+            "calendar" -> CalendarBridge.snapshot()
             "playbackSettings" -> PlaybackSettingsBridge.snapshot()
             "metadataSettings" -> MetadataSettingsBridge.snapshot()
             "p2p" -> PlaybackSettingsBridge.p2pSnapshot()

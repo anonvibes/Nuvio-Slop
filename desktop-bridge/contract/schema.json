@@ -1164,6 +1164,7 @@
             "watched.setSort",
             "watched.artwork",
             "watched.loadMore",
+            "calendar.snapshot",
             "advanced.setControllerSounds",
             "homePreferences.setFollowAddonsOrder",
             "random.pick",
@@ -1254,7 +1255,8 @@
             "servers",
             "party",
             "dataSaver",
-            "watched"
+            "watched",
+            "calendar"
           ]
         },
         "epoch": {
