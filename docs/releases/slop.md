@@ -1,6 +1,6 @@
 An unofficial, vibe-coded personal build. Not maintained. Use at your own risk.
 
-**New in this version:** bug fixes copied from official Nuvio: safer profile adding, settings no longer jumping back, better resume and next-episode behaviour, episode list order, and subtitles that come with a stream.
+**New in this version:** the app opens much faster, PIN profiles get to Home sooner, big or slow accounts load Home more reliably without a false "Connection unavailable", smoother scrolling while loading, and a slightly slow click now pauses the video. There is no Intel Mac download any more.
 
 **Windows:** download the zip, unpack it anywhere and run `Nuvio.exe`. If Windows warns you, choose *More info* then *Run anyway*.
 
