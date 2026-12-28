@@ -392,6 +392,7 @@ const ALLOWED_METHODS: &[&str] = &[
     "watched.setSort",
     "watched.artwork",
     "watched.loadMore",
+    "calendar.snapshot",
     "advanced.setControllerSounds",
     "homePreferences.setFollowAddonsOrder",
     "random.pick",

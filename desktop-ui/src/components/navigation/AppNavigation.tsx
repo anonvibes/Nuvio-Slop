@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Home, LibraryBig, Search as SearchIcon, Settings as SettingsIcon } from 'lucide-react';
+import { CalendarDays, Home, LibraryBig, Search as SearchIcon, Settings as SettingsIcon } from 'lucide-react';
 import { refreshFeature, useFeatureSnapshot, useSelector } from '../../bridge';
 import { ProfileMenu } from '../../features/profiles/ProfileMenu';
 import { Avatar } from '../ui';
@@ -15,6 +15,7 @@ const navItems = [
   { to: '/', key: 'compose_nav_home', Icon: Home },
   { to: '/search', key: 'compose_nav_search', Icon: SearchIcon },
   { to: '/library', key: 'compose_nav_library', Icon: LibraryBig },
+  { to: '/calendar', key: 'compose_nav_calendar', Icon: CalendarDays },
   { to: '/settings', key: 'compose_nav_settings', Icon: SettingsIcon },
 ] as const;
 

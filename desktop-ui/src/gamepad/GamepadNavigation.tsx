@@ -13,7 +13,7 @@ import './gamepad.css';
 const POINTER_GUARD_MS = 180;
 /** Right-stick scroll speed in px per frame at full deflection. */
 const ANALOG_SCROLL_SPEED = 22;
-const MAIN_TABS = ['/', '/search', '/library', '/settings'];
+const MAIN_TABS = ['/', '/search', '/library', '/calendar', '/settings'];
 
 
 function keyEvent(target: EventTarget, key: string): KeyboardEvent {

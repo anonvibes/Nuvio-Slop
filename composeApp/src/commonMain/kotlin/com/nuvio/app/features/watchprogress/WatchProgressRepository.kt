@@ -1893,6 +1893,9 @@ object WatchProgressRepository {
             keysToRemove.mapNotNull(entriesByProgressKey::remove)
         }
 
+    /** Other ids the tracking provider knows the same show by. */
+    internal fun showIdSiblings(): Map<String, Set<String>> = activeProgressProvider()?.showIdSiblings().orEmpty()
+
     fun isDroppedShow(contentId: String): Boolean {
         return activeProgressProvider()?.isHiddenFromProgress(contentId) == true
     }

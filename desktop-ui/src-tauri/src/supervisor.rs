@@ -88,6 +88,7 @@ enum BridgeTopic {
     #[serde(rename = "libraryExtras")]
     LibraryExtras,
     Watched,
+    Calendar,
     Cloud,
     #[serde(rename = "playbackSettings")]
     PlaybackSettings,
