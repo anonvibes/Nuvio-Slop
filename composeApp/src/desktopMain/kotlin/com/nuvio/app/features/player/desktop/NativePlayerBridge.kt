@@ -75,6 +75,32 @@ internal object NativePlayerBridge {
     external fun updateControls(handle: Long, controlsJson: String)
     external fun refreshLayout(handle: Long)
 
+    /** Windows only: runs a small script on the controls page without replacing the coalesced controls payload. */
+    external fun evaluateControlsScript(handle: Long, script: String)
+
+    /**
+     * Seek-bar thumbnails (Windows bridge: native/windows/seek_thumbnailer.h). A headless second mpv for one
+     * stream; returns 0 when it cannot be created. Thread-safe: a stale handle is a no-op.
+     */
+    external fun seekThumbnailerCreate(url: String, headerLines: Array<String>): Long
+
+    /** Writes a JPEG; returns the keyframe position (ms), -1 when unavailable, -2 on a timeout or while closing. */
+    external fun seekThumbnailerFrame(handle: Long, positionMs: Long, outputPath: String, timeoutMs: Long): Long
+    external fun seekThumbnailerDestroy(handle: Long)
+
+    /**
+     * False on macOS, Linux and with a Windows player_bridge.dll built before these calls existed. Probing with
+     * handle 0 is a no-op on the native side and opens nothing.
+     */
+    val seekThumbnailsSupported: Boolean by lazy {
+        DesktopHostOs.current == DesktopHostOs.WINDOWS && loadFailure == null && runCatching {
+            evaluateControlsScript(0L, "")
+            seekThumbnailerDestroy(0L)
+        }.onFailure { error ->
+            log.i { "seek-bar thumbnails unavailable in this player bridge: ${error.javaClass.simpleName}" }
+        }.isSuccess
+    }
+
     /** macOS only: title, episode line, and poster for the system now-playing widget (Control Center). */
     external fun setNowPlayingMetadata(handle: Long, title: String, subtitle: String, artworkUrl: String)
     external fun requestFocus(handle: Long)
@@ -354,6 +380,7 @@ internal object NativePlayerBridge {
             "presentation.js" to readResourceBytes("/player-ui/presentation.js"),
             "party.css" to readResourceBytes("/player-ui/party.css"),
             "party.js" to readResourceBytes("/player-ui/party.js"),
+            "seek-preview.js" to readResourceBytes("/player-ui/seek-preview.js"),
             "gamepad.js" to readResourceBytes("/player-ui/gamepad.js"),
             "loading-indicator.js" to readResourceBytes("/player-ui/loading-indicator.js"),
             "fonts/jetbrains_sans_regular.ttf" to readResourceBytes(

@@ -50,6 +50,7 @@ import java.awt.event.WindowEvent
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.swing.SwingUtilities
 import kotlin.concurrent.Volatile
 import kotlin.math.roundToInt
@@ -147,6 +148,11 @@ internal class NativePlayerController(
     private var releaseTimedOut: Boolean = false
     private var terminalReleaseFailure: String? = null
     private var controlsState = PlayerControlsState()
+    // What the player behind [handle] was given to open: the seek-bar thumbnailer opens the same URL with the same
+    // headers. The thumbnailer itself only exists once the pointer has rested on the timeline.
+    @Volatile
+    private var openedSource: OpenedSource? = null
+    private val seekPreviewThumbnailer = AtomicReference<HandleThumbnailer?>(null)
     private var pictureInPictureActive = false
     @Volatile
     private var currentVolumeLevel = rememberedVolumeLevel.coerceDesktopPlayerVolumeLevel()
@@ -287,6 +293,8 @@ internal class NativePlayerController(
                 }
                 else -> {
                     pendingSource = pending
+                    // Free the second connection before the new source opens (debrid services limit them).
+                    disposeSeekPreviewThumbnailer()
                     true
                 }
             }
@@ -481,6 +489,10 @@ internal class NativePlayerController(
                     val accepted = synchronized(lifecycleLock) {
                         if (!releaseRequested && terminalReleaseFailure == null && pendingSource === pending) {
                             handle = created
+                            // Sources with demuxer options (ClearKey) get no thumbnails: the second
+                            // decoder is not given them.
+                            openedSource = pending.lavfOptions.takeIf { it.isBlank() }
+                                ?.let { OpenedSource(created, playerSource, pending.headerLines) }
                             true
                         } else {
                             false
@@ -497,6 +509,7 @@ internal class NativePlayerController(
                                 handle != created -> false
                                 pendingSource !== pending || !isHostDisplayable() -> {
                                     handle = 0L
+                                    disposeSeekPreviewThumbnailer()
                                     lastSentControlsStructureKey = null
                                     startTrackedDisposeLocked(created)
                                     false
@@ -600,6 +613,8 @@ internal class NativePlayerController(
     @Synchronized
     fun updateControls(state: PlayerControlsState) {
         host.setControlsVisible(state.controlsVisible)
+        // Turning the setting off releases the thumbnail connection right away.
+        if (!state.seekPreviewThumbnails) disposeSeekPreviewThumbnailer()
         val currentHandle = handle
         val current = currentHandle.takeIf { it != 0L } ?: run {
             controlsState = state
@@ -628,7 +643,56 @@ internal class NativePlayerController(
                 "speed=${stateWithVolume.playbackSpeedLabel} audioLabel=${stateWithVolume.audioLabel} " +
                 "subsLabel=${stateWithVolume.subtitlesLabel} fullscreen=$isFullscreen"
         }
-        NativePlayerBridge.updateControls(current, stateWithVolume.toControlsJson(isFullscreen, ::refreshControlsForImage))
+        // Only the page is told what the running source allows; controlsState keeps the setting itself.
+        val stateForPage = stateWithVolume.copy(
+            seekPreviewThumbnails = stateWithVolume.seekPreviewThumbnails && seekPreviewThumbnailsAvailable(),
+        )
+        NativePlayerBridge.updateControls(current, stateForPage.toControlsJson(isFullscreen, ::refreshControlsForImage))
+    }
+
+    private fun seekPreviewThumbnailsAvailable(): Boolean {
+        val opened = openedSource?.takeIf { it.handle == handle } ?: return false
+        return seekPreviewSourceAllowed(opened.url) && NativePlayerBridge.seekThumbnailsSupported
+    }
+
+    /** EDT. Creates the running player's thumbnailer on its first request. */
+    private fun seekPreviewThumbnailerForRequest(): SeekPreviewThumbnailer? {
+        if (!controlsState.seekPreviewThumbnails || releaseRequested || !seekPreviewThumbnailsAvailable()) return null
+        val currentHandle = handle.takeIf { it != 0L } ?: return null
+        seekPreviewThumbnailer.get()?.let { existing ->
+            if (existing.handle == currentHandle) return existing.thumbnailer
+            disposeSeekPreviewThumbnailer()
+        }
+        val opened = openedSource?.takeIf { it.handle == currentHandle } ?: return null
+        lateinit var created: SeekPreviewThumbnailer
+        created = SeekPreviewThumbnailer(
+            openSource = { NativeSeekPreviewFrameSource.open(opened.url, opened.headerLines) },
+            onThumbnail = { thumbnail ->
+                val script = "window.seekPreviewFrame&&window.seekPreviewFrame(" +
+                    "{bucketMs:${thumbnail.bucketMs},src:\"${thumbnail.dataUrl()}\"})"
+                deliverSeekPreviewScript(created, script)
+            },
+            onUnavailable = {
+                deliverSeekPreviewScript(created, "window.seekPreviewUnavailable&&window.seekPreviewUnavailable()")
+            },
+        )
+        seekPreviewThumbnailer.set(HandleThumbnailer(currentHandle, created))
+        return created
+    }
+
+    /** From the thumbnailer thread: hands a script to the controls page of the player it belongs to. */
+    private fun deliverSeekPreviewScript(owner: SeekPreviewThumbnailer, script: String) {
+        SwingUtilities.invokeLater {
+            val entry = seekPreviewThumbnailer.get()
+            if (entry == null || entry.thumbnailer !== owner || entry.handle != handle || releaseRequested) return@invokeLater
+            runCatching { NativePlayerBridge.evaluateControlsScript(entry.handle, script) }
+                .onFailure { error -> log.w(error) { "seek preview script failed" } }
+        }
+    }
+
+    /** Any thread, never blocks: the connection is closed on its own thread. */
+    private fun disposeSeekPreviewThumbnailer() {
+        seekPreviewThumbnailer.getAndSet(null)?.thumbnailer?.dispose()
     }
 
     private fun refreshControlsForImage() {
@@ -797,6 +861,14 @@ internal class NativePlayerController(
                 return
             }
             "cursorActivity" -> host.noteCursorActivity()
+            "seekPreviewRequest" -> {
+                seekPreviewThumbnailerForRequest()?.request(value.toLong())
+                return
+            }
+            "seekPreviewEnd" -> {
+                seekPreviewThumbnailer.get()?.thumbnailer?.cancelRequest()
+                return
+            }
             "scrubChange" -> {
                 val handled = onScrubChange(value.toLong())
                 log.d { "scrubChange positionMs=${value.toLong()} handled=$handled handle=$handle" }
@@ -1166,6 +1238,7 @@ internal class NativePlayerController(
     fun dispose() = dispose(reason = "composition_disposal")
 
     private fun dispose(reason: String) {
+        disposeSeekPreviewThumbnailer()
         DesktopDiagnostics.record(
             "player_dispose_requested",
             "reason=$reason handle=$handle hostDisplayable=${runCatching { isHostDisplayable() }.getOrDefault(false)}",
@@ -1197,6 +1270,7 @@ internal class NativePlayerController(
     }
 
     private fun invalidateForRelease() {
+        disposeSeekPreviewThumbnailer()
         cancelPendingAttachment()
         host.onCursorActivity = null
         onAction = { false }
@@ -1253,6 +1327,7 @@ internal class NativePlayerController(
     private fun detachPlayerHandle(): Long = synchronized(lifecycleLock) {
         val current = handle
         handle = 0L
+        disposeSeekPreviewThumbnailer()
         lastSentControlsStructureKey = null
         current
     }
@@ -1290,6 +1365,7 @@ internal class NativePlayerController(
             val current = handle
             if (current == 0L) return
             handle = 0L
+            disposeSeekPreviewThumbnailer()
             lastSentControlsStructureKey = null
             // Register and start teardown atomically so terminal release cannot sample an empty
             // worker slot between detaching the handle and starting native disposal.
@@ -1578,6 +1654,8 @@ private fun String.toPlaybackLogKey(): String {
 
 private fun String.shouldLogNativeControlEvent(): Boolean {
     val normalized = lowercase()
+    // Seek-bar thumbnail requests are frequent while the pointer is on the timeline.
+    if (normalized.startsWith("seekpreview")) return false
     return normalized.contains("audio") ||
         normalized.contains("subtitle") ||
         normalized.contains("speed") ||
@@ -1670,6 +1748,28 @@ private fun Int.toHexByte(): String {
         append(digits[value / 16])
         append(digits[value % 16])
     }
+}
+
+/** What a native player opened, by its handle: its seek-bar thumbnailer opens the same. */
+private data class OpenedSource(
+    val handle: Long,
+    val url: String,
+    val headerLines: List<String>,
+)
+
+private class HandleThumbnailer(val handle: Long, val thumbnailer: SeekPreviewThumbnailer)
+
+/**
+ * Local files and remote streams can have seek-bar thumbnails; a loopback HTTP URL is a local engine (torrent,
+ * Usenet) serving one reader, which a second one would slow down.
+ */
+internal fun seekPreviewSourceAllowed(url: String): Boolean {
+    if (url.isBlank()) return false
+    val uri = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return true
+    val scheme = uri.scheme?.lowercase() ?: return true
+    if (scheme != "http" && scheme != "https") return true
+    val host = uri.host?.lowercase()?.removePrefix("[")?.removeSuffix("]") ?: return false
+    return !(host == "localhost" || host == "::1" || host == "0:0:0:0:0:0:0:1" || host.startsWith("127."))
 }
 
 private data class PendingSource(
@@ -2184,6 +2284,8 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageRea
         }
         append(',')
         appendJsonField("chapterTitleEnabled", chapterTitleEnabled)
+        append(',')
+        appendJsonField("seekPreviewThumbnails", seekPreviewThumbnails)
         append(',')
         appendJsonField("chaptersLabel", chaptersLabel)
         append(',')
