@@ -614,7 +614,7 @@ internal class NativePlayerController(
     fun updateControls(state: PlayerControlsState) {
         host.setControlsVisible(state.controlsVisible)
         // Turning the setting off releases the thumbnail connection right away.
-        if (!state.seekPreviewThumbnails) disposeSeekPreviewThumbnailer()
+        if (!state.seekPreview.thumbnails) disposeSeekPreviewThumbnailer()
         val currentHandle = handle
         val current = currentHandle.takeIf { it != 0L } ?: run {
             controlsState = state
@@ -645,7 +645,9 @@ internal class NativePlayerController(
         }
         // Only the page is told what the running source allows; controlsState keeps the setting itself.
         val stateForPage = stateWithVolume.copy(
-            seekPreviewThumbnails = stateWithVolume.seekPreviewThumbnails && seekPreviewThumbnailsAvailable(),
+            seekPreview = stateWithVolume.seekPreview.copy(
+                thumbnails = stateWithVolume.seekPreview.thumbnails && seekPreviewThumbnailsAvailable(),
+            ),
         )
         NativePlayerBridge.updateControls(current, stateForPage.toControlsJson(isFullscreen, ::refreshControlsForImage))
     }
@@ -655,15 +657,15 @@ internal class NativePlayerController(
 
     /** What the local decoder may open for the running player, if anything. */
     private fun localSeekPreviewSource(): OpenedSource? =
-        openedSource?.takeIf { it.handle == handle && controlsState.seekPreviewLocalDecoder && seekPreviewSourceAllowed(it.url) }
+        openedSource?.takeIf { it.handle == handle && controlsState.seekPreview.localDecoder && seekPreviewSourceAllowed(it.url) }
 
     /** Null without the user's Seekr key: Seekr is then never contacted. */
     private fun seekrPreviewQuery(): String? =
-        seekrQuery(controlsState.seekPreviewTitle)?.takeIf { SeekrApiKey.get().isNotEmpty() }
+        seekrQuery(controlsState.seekPreview.title)?.takeIf { SeekrApiKey.get().isNotEmpty() }
 
     /** EDT. Creates the running player's thumbnailer on its first request. */
     private fun seekPreviewThumbnailerForRequest(): SeekPreviewThumbnailer? {
-        if (!controlsState.seekPreviewThumbnails || releaseRequested || !seekPreviewThumbnailsAvailable()) return null
+        if (!controlsState.seekPreview.thumbnails || releaseRequested || !seekPreviewThumbnailsAvailable()) return null
         val currentHandle = handle.takeIf { it != 0L } ?: return null
         val query = seekrPreviewQuery()
         seekPreviewThumbnailer.get()?.let { existing ->
@@ -2304,7 +2306,7 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageRea
         append(',')
         appendJsonField("chapterTitleEnabled", chapterTitleEnabled)
         append(',')
-        appendJsonField("seekPreviewThumbnails", seekPreviewThumbnails)
+        appendJsonField("seekPreviewThumbnails", seekPreview.thumbnails)
         append(',')
         appendJsonField("chaptersLabel", chaptersLabel)
         append(',')

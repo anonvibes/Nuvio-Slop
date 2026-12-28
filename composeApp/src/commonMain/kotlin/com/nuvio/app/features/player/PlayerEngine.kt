@@ -347,12 +347,8 @@ data class PlayerControlsState(
     val badges: List<StreamBadge> = emptyList(),
     val chapters: List<PlayerControlChapter> = emptyList(),
     val chapterTitleEnabled: Boolean = true,
-    /** Desktop controls page: grab seek-bar thumbnails from the stream (#26). Off unless the player turns it on. */
-    val seekPreviewThumbnails: Boolean = false,
-    /** False for sources a second reader would slow down (torrents); Seekr previews still work. */
-    val seekPreviewLocalDecoder: Boolean = true,
-    /** What is playing, for the Seekr preview lookup. */
-    val seekPreviewTitle: SeekPreviewTitle? = null,
+    /** One field on purpose: this class is at the JVM limit for constructor parameters. */
+    val seekPreview: SeekPreview = SeekPreview(),
     val chaptersLabel: String = "Chapters",
     val chaptersPanelTitle: String = "Chapters",
     val chapterRemainingTemplate: String = "{time} left",
@@ -378,6 +374,15 @@ data class PlayerControlsState(
     val sleepTimerRemainingLabel: String = "",
     val sleepTimerFading: Boolean = false,
     val sleepTimerActive: Boolean = false,
+)
+
+data class SeekPreview(
+    /** Desktop controls page: grab seek-bar thumbnails from the stream (#26). Off unless the player turns it on. */
+    val thumbnails: Boolean = false,
+    /** False for sources a second reader would slow down (torrents); Seekr previews still work. */
+    val localDecoder: Boolean = true,
+    /** What is playing, for the Seekr preview lookup. */
+    val title: SeekPreviewTitle? = null,
 )
 
 data class SeekPreviewTitle(
