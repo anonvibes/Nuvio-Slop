@@ -13,7 +13,7 @@ import { SkipSegmentSettings } from './SkipSegmentSettings';
 import './choiceDialog.css';
 
 type PlaybackSnapshot = {
-  showLoadingOverlay: boolean; showPlayerLoadingStatus: boolean; pauseOverlayEnabled: boolean; showParentalGuide: boolean;
+  showLoadingOverlay: boolean; showPlayerLoadingStatus: boolean; pauseOverlayEnabled: boolean; seekPreviewEnabled?: boolean; showParentalGuide: boolean;
   decoderPriority: number; chaptersEnabled: boolean; chapterTitleEnabled: boolean; rememberAudioDelayPerDevice: boolean;
   streamAutoPlayFallbackOnFailure: boolean; streamAutoPlayFallbackMaxSources: number; streamAutoPlayFallbackStartupTimeoutSeconds: number; streamAutoPlayFallbackBlockedByEngineSwitch: boolean; subtitleAutoSync: SubtitleAutoSyncPreferences;
   availableLanguages: string[];
@@ -107,6 +107,7 @@ export function PlaybackSettingsPage() {
       <Toggle title="Loading Overlay" description="Show loading screen until first video frame appears." checked={s.showLoadingOverlay} onChange={(value) => set('showLoadingOverlay', value)} />
       <Toggle title="Show loading status" description="Display step-by-step progress while the player is initializing." checked={s.showPlayerLoadingStatus} onChange={(value) => set('showPlayerLoadingStatus', value)} />
       <Toggle title="Pause Overlay" description="Show details overlay after 5 seconds while paused." checked={s.pauseOverlayEnabled} onChange={(value) => set('pauseOverlayEnabled', value)} />
+      <Toggle title="Seek bar previews" description="Show a picture when you rest the pointer on the timeline (Windows)." checked={s.seekPreviewEnabled ?? true} onChange={(value) => set('seekPreviewEnabled', value)} />
       <Toggle title="Content Warnings" description="Show parental guidance overlay when playback starts." checked={s.showParentalGuide} onChange={(value) => set('showParentalGuide', value)} />
     </SettingCard>
     {s.externalPlayerSupported && <ExternalPlayerSettings settings={s} set={set} run={run} />}

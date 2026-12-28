@@ -53,6 +53,7 @@ typedef enum mpv_event_id {
     MPV_EVENT_LOG_MESSAGE = 2,
     MPV_EVENT_END_FILE = 7,
     MPV_EVENT_VIDEO_RECONFIG = 17,
+    MPV_EVENT_PLAYBACK_RESTART = 21,
 } mpv_event_id;
 
 typedef enum mpv_end_file_reason {
@@ -1113,6 +1114,17 @@ public:
         }
         postUiTask([self = shared_from_this()]() {
             self->flushPendingControlsJsonIfReady();
+        });
+    }
+
+    // Seek-bar thumbnails: small page calls that must not replace the coalesced controls payload.
+    // Dropped until the page is ready.
+    void evaluateControlsScript(const std::string &script) {
+        if (script.empty()) return;
+        postUiTask([self = shared_from_this(), script]() {
+            if (self->shuttingDown.load() || !self->webView || !self->controlsWebReady.load()) return;
+            std::wstring wideScript = toWide(script);
+            self->webView->ExecuteScript(wideScript.c_str(), nullptr);
         });
     }
 
@@ -3118,6 +3130,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_refreshLayout(JNIE
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_evaluateControlsScript(JNIEnv *env, jobject, jlong handle, jstring script) {
+    auto player = playerFromHandle(handle);
+    if (!player) return;
+    player->evaluateControlsScript(jstringToUtf8(env, script));
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_requestFocus(JNIEnv *, jobject, jlong handle) {
     auto player = playerFromHandle(handle);
     if (player) player->requestFocus();
@@ -3733,3 +3752,6 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setSubtitleAppeara
         shadowBlur
     );
 }
+
+// Seek-bar thumbnails: a second, headless mpv per player.
+#include "seek_thumbnailer.h"

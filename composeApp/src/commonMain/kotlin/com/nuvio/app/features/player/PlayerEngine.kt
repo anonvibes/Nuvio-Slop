@@ -347,6 +347,8 @@ data class PlayerControlsState(
     val badges: List<StreamBadge> = emptyList(),
     val chapters: List<PlayerControlChapter> = emptyList(),
     val chapterTitleEnabled: Boolean = true,
+    /** Desktop controls page: grab seek-bar thumbnails from the stream (#26). Off unless the player turns it on. */
+    val seekPreviewThumbnails: Boolean = false,
     val chaptersLabel: String = "Chapters",
     val chaptersPanelTitle: String = "Chapters",
     val chapterRemainingTemplate: String = "{time} left",

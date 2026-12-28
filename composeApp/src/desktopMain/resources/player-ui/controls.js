@@ -3166,6 +3166,15 @@ const finishChromePointerInteraction = event => {
   noteChromeActivity(true);
 };
 
+// Made by seek-preview.js, which also owns its element and hover handling.
+const seekPreview = window.createSeekPreview?.({
+  seek,
+  container: seek.parentElement,
+  send: (type, value) => send(type, value),
+  formatTime: milliseconds => formatTime(milliseconds),
+  getState: () => state,
+});
+
 const renderChrome = () => {
   const durationMs = Math.max(0, Number(state.durationMs) || 0);
   const positionMs = isScrubbing ? scrubPositionMs : Math.max(0, Number(state.positionMs) || 0);
@@ -3265,6 +3274,7 @@ const renderChrome = () => {
   setAttr(submitIntroButton, "aria-label", state.submitIntroLabel || "Submit Intro");
   setAttr(videoSettingsButton, "aria-label", state.videoSettingsLabel || "Video settings");
   setProgress(positionMs, durationMs, bufferedPositionMs);
+  seekPreview?.sync();
   if (showError) {
     skipPrompt.classList.remove("visible", "show-progress");
     setAttr(skipPrompt, "aria-hidden", "true");
