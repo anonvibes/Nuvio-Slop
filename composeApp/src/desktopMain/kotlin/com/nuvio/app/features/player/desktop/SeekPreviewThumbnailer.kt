@@ -61,7 +61,7 @@ internal class NativeSeekPreviewFrameSource private constructor(handle: Long) : 
 /**
  * Hover-only seek-bar thumbnails: the stream is opened by the first [request] and only requested positions are
  * decoded, the latest one first (no warm-up, no prefetch; the controls page debounces and caches). The connection
- * is closed [idleReleaseMs] after the last request and on [dispose]. Gives up after [MaxInitialFailures] failures
+ * is closed [idleReleaseMs] after the last request and on [dispose]. Gives up after [maxInitialFailures] failures
  * without a first frame.
  */
 internal class SeekPreviewThumbnailer(
@@ -70,6 +70,7 @@ internal class SeekPreviewThumbnailer(
     private val onUnavailable: () -> Unit,
     private val idleReleaseMs: Long = 20_000L,
     private val frameTimeoutMs: Long = 15_000L,
+    private val maxInitialFailures: Int = 3,
 ) {
     private val log = Logger.withTag("SeekPreviewThumbs")
     private val executor = ScheduledThreadPoolExecutor(
@@ -167,7 +168,7 @@ internal class SeekPreviewThumbnailer(
         if (jpeg == null || jpeg.isEmpty()) {
             if (result != SeekPreviewFrameSource.RETRY_LATER && !hasSucceeded) {
                 failures += 1
-                if (failures >= MaxInitialFailures) markUnavailable("no frame after $failures attempts")
+                if (failures >= maxInitialFailures) markUnavailable("no frame after $failures attempts")
             }
             return
         }
@@ -187,7 +188,6 @@ internal class SeekPreviewThumbnailer(
     }
 
     private companion object {
-        const val MaxInitialFailures = 3
         const val NONE = -1L
     }
 }

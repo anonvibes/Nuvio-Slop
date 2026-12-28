@@ -349,6 +349,10 @@ data class PlayerControlsState(
     val chapterTitleEnabled: Boolean = true,
     /** Desktop controls page: grab seek-bar thumbnails from the stream (#26). Off unless the player turns it on. */
     val seekPreviewThumbnails: Boolean = false,
+    /** False for sources a second reader would slow down (torrents); Seekr previews still work. */
+    val seekPreviewLocalDecoder: Boolean = true,
+    /** What is playing, for the Seekr preview lookup. */
+    val seekPreviewTitle: SeekPreviewTitle? = null,
     val chaptersLabel: String = "Chapters",
     val chaptersPanelTitle: String = "Chapters",
     val chapterRemainingTemplate: String = "{time} left",
@@ -374,6 +378,13 @@ data class PlayerControlsState(
     val sleepTimerRemainingLabel: String = "",
     val sleepTimerFading: Boolean = false,
     val sleepTimerActive: Boolean = false,
+)
+
+data class SeekPreviewTitle(
+    val contentId: String,
+    val contentType: String,
+    val season: Int?,
+    val episode: Int?,
 )
 
 data class PlayerControlFilterItem(

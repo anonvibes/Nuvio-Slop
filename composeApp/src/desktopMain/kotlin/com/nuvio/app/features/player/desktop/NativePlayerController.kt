@@ -650,23 +650,34 @@ internal class NativePlayerController(
         NativePlayerBridge.updateControls(current, stateForPage.toControlsJson(isFullscreen, ::refreshControlsForImage))
     }
 
-    private fun seekPreviewThumbnailsAvailable(): Boolean {
-        val opened = openedSource?.takeIf { it.handle == handle } ?: return false
-        return seekPreviewSourceAllowed(opened.url) && NativePlayerBridge.seekThumbnailsSupported
-    }
+    private fun seekPreviewThumbnailsAvailable(): Boolean =
+        NativePlayerBridge.seekThumbnailsSupported && (localSeekPreviewSource() != null || seekrPreviewQuery() != null)
+
+    /** What the local decoder may open for the running player, if anything. */
+    private fun localSeekPreviewSource(): OpenedSource? =
+        openedSource?.takeIf { it.handle == handle && controlsState.seekPreviewLocalDecoder && seekPreviewSourceAllowed(it.url) }
+
+    /** Null without the user's Seekr key: Seekr is then never contacted. */
+    private fun seekrPreviewQuery(): String? =
+        seekrQuery(controlsState.seekPreviewTitle)?.takeIf { SeekrApiKey.get().isNotEmpty() }
 
     /** EDT. Creates the running player's thumbnailer on its first request. */
     private fun seekPreviewThumbnailerForRequest(): SeekPreviewThumbnailer? {
         if (!controlsState.seekPreviewThumbnails || releaseRequested || !seekPreviewThumbnailsAvailable()) return null
         val currentHandle = handle.takeIf { it != 0L } ?: return null
+        val query = seekrPreviewQuery()
         seekPreviewThumbnailer.get()?.let { existing ->
-            if (existing.handle == currentHandle) return existing.thumbnailer
+            if (existing.handle == currentHandle && existing.seekrQuery == query) return existing.thumbnailer
             disposeSeekPreviewThumbnailer()
         }
-        val opened = openedSource?.takeIf { it.handle == currentHandle } ?: return null
+        val opened = localSeekPreviewSource()
+        val seekr = query?.let { SeekrSession(SeekrApiKey.get(), it, controlsState.durationMs) }
+        val openLocal = opened?.let { source -> { NativeSeekPreviewFrameSource.open(source.url, source.headerLines) } }
         lateinit var created: SeekPreviewThumbnailer
         created = SeekPreviewThumbnailer(
-            openSource = { NativeSeekPreviewFrameSource.open(opened.url, opened.headerLines) },
+            openSource = { SeekrFirstFrameSource(seekr, openLocal) },
+            // Without a local decoder, one miss means there is nothing to show.
+            maxInitialFailures = if (openLocal == null) 1 else 3,
             onThumbnail = { thumbnail ->
                 val script = "window.seekPreviewFrame&&window.seekPreviewFrame(" +
                     "{bucketMs:${thumbnail.bucketMs},src:\"${thumbnail.dataUrl()}\"})"
@@ -676,7 +687,7 @@ internal class NativePlayerController(
                 deliverSeekPreviewScript(created, "window.seekPreviewUnavailable&&window.seekPreviewUnavailable()")
             },
         )
-        seekPreviewThumbnailer.set(HandleThumbnailer(currentHandle, created))
+        seekPreviewThumbnailer.set(HandleThumbnailer(currentHandle, created, query, seekr))
         return created
     }
 
@@ -692,7 +703,10 @@ internal class NativePlayerController(
 
     /** Any thread, never blocks: the connection is closed on its own thread. */
     private fun disposeSeekPreviewThumbnailer() {
-        seekPreviewThumbnailer.getAndSet(null)?.thumbnailer?.dispose()
+        seekPreviewThumbnailer.getAndSet(null)?.let { entry ->
+            entry.seekr?.close()
+            entry.thumbnailer.dispose()
+        }
     }
 
     private fun refreshControlsForImage() {
@@ -1757,7 +1771,12 @@ private data class OpenedSource(
     val headerLines: List<String>,
 )
 
-private class HandleThumbnailer(val handle: Long, val thumbnailer: SeekPreviewThumbnailer)
+private class HandleThumbnailer(
+    val handle: Long,
+    val thumbnailer: SeekPreviewThumbnailer,
+    val seekrQuery: String?,
+    val seekr: SeekrSession?,
+)
 
 /**
  * Local files and remote streams can have seek-bar thumbnails; a loopback HTTP URL is a local engine (torrent,

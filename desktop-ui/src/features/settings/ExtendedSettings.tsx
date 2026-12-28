@@ -10,10 +10,11 @@ import { ReorderableSettingsRow } from './ReorderableSettingsRow';
 import { usePointerSettingsReorder } from './usePointerSettingsReorder';
 import { SteppedSlider } from './SteppedSlider';
 import { SkipSegmentSettings } from './SkipSegmentSettings';
+import { IntegrationApiKeyField } from './IntegrationSettings';
 import './choiceDialog.css';
 
 type PlaybackSnapshot = {
-  showLoadingOverlay: boolean; showPlayerLoadingStatus: boolean; pauseOverlayEnabled: boolean; seekPreviewEnabled?: boolean; showParentalGuide: boolean;
+  showLoadingOverlay: boolean; showPlayerLoadingStatus: boolean; pauseOverlayEnabled: boolean; seekPreviewEnabled?: boolean; seekrApiKeyConfigured?: boolean; showParentalGuide: boolean;
   decoderPriority: number; chaptersEnabled: boolean; chapterTitleEnabled: boolean; rememberAudioDelayPerDevice: boolean;
   streamAutoPlayFallbackOnFailure: boolean; streamAutoPlayFallbackMaxSources: number; streamAutoPlayFallbackStartupTimeoutSeconds: number; streamAutoPlayFallbackBlockedByEngineSwitch: boolean; subtitleAutoSync: SubtitleAutoSyncPreferences;
   availableLanguages: string[];
@@ -108,6 +109,7 @@ export function PlaybackSettingsPage() {
       <Toggle title="Show loading status" description="Display step-by-step progress while the player is initializing." checked={s.showPlayerLoadingStatus} onChange={(value) => set('showPlayerLoadingStatus', value)} />
       <Toggle title="Pause Overlay" description="Show details overlay after 5 seconds while paused." checked={s.pauseOverlayEnabled} onChange={(value) => set('pauseOverlayEnabled', value)} />
       <Toggle title="Seek bar previews" description="Show a picture when you rest the pointer on the timeline (Windows)." checked={s.seekPreviewEnabled ?? true} onChange={(value) => set('seekPreviewEnabled', value)} />
+      <IntegrationApiKeyField title="Seekr API key" description="Optional, for faster previews: get a free key at seekr.tv. Seekr sees which title you are watching." inputLabel="Seekr API key" configured={s.seekrApiKeyConfigured ?? false} onSave={(value) => run('playbackSettings.set', { key: 'seekrApiKey', value })} />
       <Toggle title="Content Warnings" description="Show parental guidance overlay when playback starts." checked={s.showParentalGuide} onChange={(value) => set('showParentalGuide', value)} />
     </SettingCard>
     {s.externalPlayerSupported && <ExternalPlayerSettings settings={s} set={set} run={run} />}

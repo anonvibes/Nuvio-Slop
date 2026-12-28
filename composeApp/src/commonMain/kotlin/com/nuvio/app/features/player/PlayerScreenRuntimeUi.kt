@@ -415,8 +415,10 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
     val playerControlsState = PlayerControlsState(
         chapters = controlChapters,
         chapterTitleEnabled = playerSettingsUiState.chapterTitleEnabled,
+        seekPreviewThumbnails = playerSettingsUiState.seekPreviewEnabled,
         // Torrent sources are served by the local engine; a second reader would compete with playback.
-        seekPreviewThumbnails = playerSettingsUiState.seekPreviewEnabled && activeTorrentInfoHash == null,
+        seekPreviewLocalDecoder = activeTorrentInfoHash == null,
+        seekPreviewTitle = SeekPreviewTitle(parentMetaId, contentType ?: parentMetaType, activeSeasonNumber, activeEpisodeNumber),
         chaptersLabel = stringResource(Res.string.compose_player_chapters),
         chaptersPanelTitle = stringResource(Res.string.compose_player_panel_chapters, chapters.size),
         chapterRemainingTemplate = stringResource(Res.string.compose_player_chapter_remaining, "{time}"),

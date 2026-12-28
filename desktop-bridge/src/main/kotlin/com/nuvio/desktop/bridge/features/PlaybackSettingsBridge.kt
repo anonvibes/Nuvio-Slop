@@ -7,6 +7,7 @@ import com.nuvio.app.features.plugins.PluginRepository
 import com.nuvio.app.features.autosync.AutoSyncPreferencesRepository
 import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.features.player.ExternalPlayerPlatform
+import com.nuvio.app.features.player.desktop.SeekrApiKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.swing.Swing
 import kotlinx.coroutines.withContext
@@ -117,6 +118,8 @@ object PlaybackSettingsBridge {
             put("showPlayerLoadingStatus", state.showPlayerLoadingStatus)
             put("pauseOverlayEnabled", state.pauseOverlayEnabled)
             put("seekPreviewEnabled", state.seekPreviewEnabled)
+            // Only whether a key is saved: the key itself never goes back to the screen.
+            put("seekrApiKeyConfigured", SeekrApiKey.get().isNotEmpty())
             put("showParentalGuide", state.showParentalGuide)
             put("preferredAudioLanguage", state.preferredAudioLanguage)
             put("availableLanguages", JsonArray(AvailableLanguageOptions.map { JsonPrimitive(it.code) }))
@@ -236,6 +239,7 @@ object PlaybackSettingsBridge {
             "showPlayerLoadingStatus" -> PlayerSettingsRepository.setShowPlayerLoadingStatus(value.asBool(key))
             "pauseOverlayEnabled" -> PlayerSettingsRepository.setPauseOverlayEnabled(value.asBool(key))
             "seekPreviewEnabled" -> PlayerSettingsRepository.setSeekPreviewEnabled(value.asBool(key))
+            "seekrApiKey" -> if (!SeekrApiKey.set(value.asString(key))) invalid(key)
             "showParentalGuide" -> PlayerSettingsRepository.setShowParentalGuide(value.asBool(key))
             "preferredAudioLanguage" -> PlayerSettingsRepository.setPreferredAudioLanguage(value.asString(key))
             "secondaryPreferredAudioLanguage" -> PlayerSettingsRepository.setSecondaryPreferredAudioLanguage(value.asNullableString(key))
