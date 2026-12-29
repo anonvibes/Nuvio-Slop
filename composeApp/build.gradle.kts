@@ -8,6 +8,7 @@ import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.OutputFile
@@ -1078,6 +1079,11 @@ abstract class DownloadAudioSyncRuntimeTask : DefaultTask() {
     @get:Input
     abstract val fileName: Property<String>
 
+    // One checked copy per computer. Without it every new work folder downloads these again,
+    // and a short network drop fails the whole build.
+    @get:Internal
+    abstract val sharedDirectory: DirectoryProperty
+
     @get:OutputFile
     abstract val outputFile: RegularFileProperty
 
@@ -1087,23 +1093,37 @@ abstract class DownloadAudioSyncRuntimeTask : DefaultTask() {
 
     @TaskAction
     fun download() {
-        val aar = outputFile.get().asFile
-        aar.parentFile.mkdirs()
-        val partial = File(aar.path + ".part")
+        val shared = sharedDirectory.get().file(fileName.get()).asFile
+        if (!isGood(shared)) fetch(shared)
+        val output = outputFile.get().asFile
+        output.parentFile.mkdirs()
+        shared.copyTo(output, overwrite = true)
+    }
+
+    private fun fetch(shared: File) {
+        shared.parentFile.mkdirs()
+        // A name of its own, because two work folders may download at the same time.
+        val partial = File.createTempFile(shared.name, ".part", shared.parentFile)
         val url = URI("https://github.com/k2-fsa/sherpa-onnx/releases/download/v${version.get()}/${fileName.get()}")
         try {
             url.toURL().openConnection().apply {
                 connectTimeout = 30_000
                 readTimeout = 60_000
             }.getInputStream().use { input -> partial.outputStream().use { input.copyTo(it) } }
-            val digest = MessageDigest.getInstance("SHA-256")
-                .digest(partial.readBytes()).joinToString("") { "%02x".format(it) }
-            check(digest == sha256.get()) { "Checksum mismatch for $url" }
-            Files.move(partial.toPath(), aar.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            check(isGood(partial)) { "Checksum mismatch for $url" }
+            // The other work folder may have finished first and be reading its copy, so leave that one alone.
+            if (!isGood(shared)) Files.move(partial.toPath(), shared.toPath(), StandardCopyOption.REPLACE_EXISTING)
         } finally {
             partial.delete()
         }
     }
+
+    private fun isGood(file: File): Boolean = file.isFile && sha256.get() == MessageDigest.getInstance("SHA-256")
+        .digest(file.readBytes()).joinToString("") { "%02x".format(it) }
+}
+
+tasks.withType<DownloadAudioSyncRuntimeTask>().configureEach {
+    sharedDirectory.set(File(gradle.gradleUserHomeDir, "caches/nuvio-audio-sync"))
 }
 
 // Same pinned speech runtime as NuvioTV. Download only during a build, never at
