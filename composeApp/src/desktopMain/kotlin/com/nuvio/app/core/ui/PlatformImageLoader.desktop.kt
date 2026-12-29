@@ -30,6 +30,7 @@ import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
+import com.nuvio.app.core.network.DesktopDnsSettings
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
@@ -68,6 +69,7 @@ private val ImageFetchContext: CoroutineContext = Dispatchers.IO.limitedParallel
 
 private val DesktopImageOkHttpClient: OkHttpClient by lazy {
     OkHttpClient.Builder()
+        .apply { DesktopDnsSettings.resolver?.let { dns(it) } }
         .dispatcher(
             Dispatcher().apply {
                 maxRequests = 64

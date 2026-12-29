@@ -1166,6 +1166,7 @@
             "watched.loadMore",
             "calendar.snapshot",
             "advanced.setControllerSounds",
+            "advanced.setDns",
             "homePreferences.setFollowAddonsOrder",
             "random.pick",
             "playbackSettings.chooseExternalPlayer"

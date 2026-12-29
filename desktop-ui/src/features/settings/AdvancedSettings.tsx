@@ -18,8 +18,57 @@ type Advanced = {
   rendererExternallyControlled: boolean;
   controllerSoundsSupported?: boolean;
   controllerSoundsEnabled?: boolean;
+  dnsProvider?: string;
+  dnsRestartRequired?: boolean;
 };
 type ProfilePreference = { rememberLastProfileEnabled: boolean };
+
+function DnsSettings({ savedProvider, restartRequired, busy, save }: {
+  savedProvider: string;
+  restartRequired: boolean;
+  busy: boolean;
+  save: (provider: string, customUrl: string) => Promise<boolean>;
+}) {
+  const [provider, setProvider] = useState(savedProvider);
+  const [customUrl, setCustomUrl] = useState('');
+  return <section className="settings-section">
+    <div className="settings-section-heading"><div><h2>DNS</h2></div></div>
+    <form onSubmit={event => {
+      event.preventDefault();
+      void save(provider, provider === 'custom' ? customUrl : '').then(saved => {
+        if (saved) setCustomUrl('');
+      });
+    }}>
+      <div className="settings-control-row">
+        <label className="settings-control-copy" htmlFor="dns-provider">
+          <strong>DNS provider</strong>
+          <span>Used for add-ons, artwork, and supported services. Video playback uses system DNS.</span>
+        </label>
+        <select className="settings-inline-select" id="dns-provider" value={provider} disabled={busy} onChange={event => setProvider(event.target.value)}>
+          <option value="system">System default</option>
+          <option value="cloudflare">Cloudflare</option>
+          <option value="google">Google</option>
+          <option value="quad9">Quad9</option>
+          <option value="adguard">AdGuard</option>
+          <option value="custom">Custom DNS over HTTPS</option>
+        </select>
+      </div>
+      {provider === 'custom' && <div className="settings-text-row">
+        <label>DNS-over-HTTPS URL
+          <input type="password" autoComplete="off" spellCheck={false} maxLength={2048}
+            placeholder="https://example.com/dns-query" value={customUrl} disabled={busy} required
+            onChange={event => setCustomUrl(event.target.value)} />
+        </label>
+      </div>}
+      <div className="settings-control-row">
+        <button className="button secondary" disabled={busy || (provider === 'custom' ? !customUrl.trim() : provider === savedProvider)}>
+          Save DNS
+        </button>
+        {restartRequired && <span role="status">Restart Nuvio to apply your DNS setting.</span>}
+      </div>
+    </form>
+  </section>;
+}
 
 export function AdvancedSettingsPage() {
   const snapshot = useFeatureSnapshot<Advanced>('advanced');
@@ -43,8 +92,10 @@ export function AdvancedSettingsPage() {
       await refreshFeature('advanced');
       if (method === 'advanced.clearContinueWatchingCache') setCacheCleared(true);
       setSentryChoice(null);
+      return true;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -56,6 +107,9 @@ export function AdvancedSettingsPage() {
     {error && <InlineError message={error} />}
     {!snapshot && !error && <p>Loading settings…</p>}
     {snapshot && <>
+      {snapshot.dnsProvider && <DnsSettings key={snapshot.dnsProvider} savedProvider={snapshot.dnsProvider}
+        restartRequired={snapshot.dnsRestartRequired ?? false} busy={busy}
+        save={(provider, customUrl) => run('advanced.setDns', { provider, customUrl })} />}
       {profilePreference && <section className="settings-section">
         <div className="settings-section-heading"><div><h2>Startup</h2></div></div>
         <div className="settings-control-row"><span className="settings-control-copy"><strong>Remember Last Profile</strong><span>Remember last selected profile at startup.</span></span><label className="switch" aria-label="Remember Last Profile"><input type="checkbox" checked={profilePreference.rememberLastProfileEnabled} disabled={profileBusy} onChange={event => { setProfileBusy(true); void call('profiles.rememberLast.set', { enabled: event.target.checked }).then(() => refreshFeature('profiles')).catch(cause => setError(cause instanceof Error ? cause.message : String(cause))).finally(() => setProfileBusy(false)); }} /><span /></label></div>

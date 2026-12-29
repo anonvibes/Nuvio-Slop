@@ -5,6 +5,7 @@ import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.build.AppVersionPolicy
 import com.nuvio.app.core.build.AppFeaturePolicy
+import com.nuvio.app.core.network.DesktopDnsSettings
 import com.nuvio.app.features.membership.MembershipOverviewRepository
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.settings.AppLanguage
@@ -47,6 +48,14 @@ object AboutBridge {
         "advanced.setDiscordPresence" -> setDiscordPresence(params.boolean("enabled"))
         "advanced.setOpenGlRenderer" -> setOpenGlRenderer(params.boolean("enabled"))
         "advanced.setControllerSounds" -> setControllerSounds(params.boolean("enabled"))
+        "advanced.setDns" -> {
+            try {
+                DesktopDnsSettings.save(params.string("provider"), params.string("customUrl"))
+            } catch (error: IllegalArgumentException) {
+                throw BridgeFeatureException("INVALID_ARGUMENT", error.message ?: "Invalid DNS setting")
+            }
+            advancedSnapshot()
+        }
         else -> null
     }
 
@@ -182,6 +191,8 @@ object AboutBridge {
             put("rendererExternallyControlled", DesktopRendererSettings.isExternallyControlled)
             put("controllerSoundsSupported", ControllerSoundSettings.isSupported)
             put("controllerSoundsEnabled", ControllerSoundSettings.isEnabled())
+            put("dnsProvider", DesktopDnsSettings.provider)
+            put("dnsRestartRequired", DesktopDnsSettings.restartRequired)
         }
     }
 

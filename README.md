@@ -17,6 +17,7 @@ This is an unofficial project. It is not affiliated with or endorsed by NuvioMed
 **Account**
 - Signs in to the official Nuvio service instead of the parent fork's own server. A few features that need that server are switched off.
 - Settings and collections you change are now uploaded, so they are still there after a restart.
+- Under **Settings → Advanced → DNS**, choose an encrypted DNS provider or enter your own DNS-over-HTTPS URL. This device-only setting applies after restarting Nuvio and covers add-ons, artwork and supported app services. The native video player uses system DNS.
 
 **YouTube**
 - YouTube streams and trailers play in the app, and streams start much faster.

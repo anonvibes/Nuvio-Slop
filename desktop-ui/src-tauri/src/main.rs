@@ -394,6 +394,7 @@ const ALLOWED_METHODS: &[&str] = &[
     "watched.loadMore",
     "calendar.snapshot",
     "advanced.setControllerSounds",
+    "advanced.setDns",
     "homePreferences.setFollowAddonsOrder",
     "random.pick",
     "playbackSettings.chooseExternalPlayer",
