@@ -22,4 +22,4 @@
 .folder-message{color:var(--app-muted,#9aa1a9);font-size:16px}
 .folder-message.error{color:var(--app-error,#ff9f9f)}
 .folder-loading-more{display:grid;place-items:center;padding:8px 0}
-.folder-rows{display:grid;gap:16px}
+.folder-rows{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
