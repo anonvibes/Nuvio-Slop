@@ -31,6 +31,7 @@ On a modest laptop a full Kotlin build takes about 10 minutes, and much longer w
 - Some player files are thousands of lines. Search first, then read line ranges.
 - One thread per shipped item. Start a new one with a short handoff when the context gets large.
 - Use at most 3 or 4 helper agents, on a lighter model for searching and mechanical work.
+- Search text with the Grep tool and file names with Glob, several calls in one message. On the command line use `git grep`; `grep -r` takes several times as long. Grep skips what git ignores, such as build output and logs, and `git grep` also skips files not yet added: to search those, give Grep that file or folder as its path.
 - While iterating run only the affected tests; run the whole screen suite once at the end.
 
 ## Releases
