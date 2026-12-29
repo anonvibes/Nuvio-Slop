@@ -90,7 +90,7 @@ export function MdbListSettingsPage() {
   return <SubPage title="MDBList Ratings">{error && <SettingsError error={error} refresh={refresh} />}
     <h2 className="settings-group-title">MDBLIST RATINGS</h2><section className="settings-section">
       <Toggle title="Enable MDBList Ratings" description="Fetch ratings from external providers in metadata detail screen" checked={s.enabled} onChange={(value) => set('enabled', value)} />
-      <Toggle title="Show ratings on Home" description="Show enabled external ratings on featured titles." checked={s.showOnHero ?? false} disabled={!s.enabled} onChange={value => set('showOnHero', value)} />
+      <Toggle title="Show ratings on Home and in collections" description="Show available ratings on posters and enabled external ratings on featured titles." checked={s.showOnHero ?? false} onChange={value => set('showOnHero', value)} />
       {!s.hasCredentials && <p className="muted small">Connect MDBList in Tracking or enter an API key to fetch ratings.</p>}
     </section>
     <h2 className="settings-group-title">API KEY</h2><section className="settings-section">

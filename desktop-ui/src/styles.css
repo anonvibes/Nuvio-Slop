@@ -757,6 +757,7 @@ button:focus-visible,a:focus-visible,input:focus-visible {
 }
 .poster-frame .rating-chip {
   position:absolute;
+  z-index:2;
   top:calc(7px * var(--ui-scale, 1));
   right:calc(7px * var(--ui-scale, 1));
   background:rgba(10,10,10,.72);
