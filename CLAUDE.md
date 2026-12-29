@@ -22,9 +22,11 @@ A personal, vibe-coded desktop media app: a fork of [Nuvio Desktop But Better](h
 
 ## Spending less compute
 
-On a modest laptop a change to shared Kotlin costs about 10 minutes to compile.
+On a modest laptop a full Kotlin build takes about 10 minutes, and much longer when other work is running. After that only what changed is rebuilt, in 1 to 3 minutes.
 
 - Batch Kotlin edits and compile once. Screen-only changes do not need the engine build.
+- In a new work folder, copy `local.properties` from the folder that built this code last (never commit it) and build once before changing any Kotlin. Gradle then fetches the stored result instead of compiling, and your own changes build quickly. With other settings it compiles everything.
+- Quick Kotlin builds can, rarely, report an error that is not there or accept code that a full build refuses. If an error makes no sense, or a release fails on code that built here, delete `composeApp/build/kotlin` and build with `--no-build-cache`.
 - Run long builds and CI waits once in the background and let the exit notice wake you. No sleep loops or repeated status checks.
 - Some player files are thousands of lines. Search first, then read line ranges.
 - One thread per shipped item. Start a new one with a short handoff when the context gets large.
