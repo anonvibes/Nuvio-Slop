@@ -49,7 +49,16 @@ function sourceName(source: Source) {
 function folderShapeLabel(tileShape?: string): string { const shape = folderShape(tileShape, false); return shape === 'landscape' ? 'Wide' : shape === 'square' ? 'Square' : 'Poster'; }
 function resolvedSources(folder: Folder): Source[] { return folder.sources?.length ? folder.sources : folder.catalogSources ?? []; }
 
+function useBrowseRatings() {
+  const settings = useFeatureSnapshot<{ showOnHero?: boolean }>('mdblist');
+  useEffect(() => {
+    if (!settings) void refreshFeature('mdblist').catch(() => {});
+  }, [settings]);
+  return settings?.showOnHero ?? false;
+}
+
 export const HomeCollections = memo(function HomeCollections({ shelves }: { shelves: ShelfData[] }) {
+  const showRatings = useBrowseRatings();
   const state = useFeatureSnapshot<{ items: Collection[] }>('collections');
   const appearance = useFeatureSnapshot<AppearanceSnapshot>('appearance');
   useEffect(() => { void refreshFeature('collections').catch(() => {}); }, []);
@@ -63,7 +72,7 @@ export const HomeCollections = memo(function HomeCollections({ shelves }: { shel
   const rows = [...items.filter(collection => !preferences.some(p => p.collectionId === collection.id && !p.enabled)).map(collection => {
     const setting = preferences.find(p => p.collectionId === collection.id);
     return { key: `collection:${collection.id}`, order: collection.pinToTop ? -1 : setting?.order ?? Number.MAX_SAFE_INTEGER, content: <section className="shelf home-collection" key={collection.id}><div className="shelf-heading"><h2>{setting?.title ?? collection.title}</h2>{/* Temporarily hidden: <Link className="text-button" to={`/collections/${collection.id}/edit`}>Edit collection</Link> */}</div><HorizontalRail label={collection.title}>{collection.folders.map(folder => <HomeFolderTile key={folder.id} collectionId={collection.id} folder={folder} />)}</HorizontalRail></section> };
-  }), ...shelves.map((shelf,index) => ({ key: `shelf:${shelf.key}`, order: preferences.find(p => p.key === shelf.key)?.order ?? index, content: <Shelf key={shelf.key} shelf={shelf} /> }))];
+  }), ...shelves.map((shelf,index) => ({ key: `shelf:${shelf.key}`, order: preferences.find(p => p.key === shelf.key)?.order ?? index, content: <Shelf key={shelf.key} shelf={shelf} showPosterRating={showRatings} /> }))];
   return <>{rows.sort((a,b) => a.order-b.order).map(row => <HomeRow key={row.key} estimatedHeight={rowHeight}>{row.content}</HomeRow>)}</>;
 });
 // Mirrors Kotlin CollectionFolder.posterShape: case-insensitive, "wide" means landscape, unknown means poster.
@@ -278,6 +287,7 @@ function TraktPicker({ editor, act }: { editor: Editor; act: (method: string, pa
 }
 
 export function CollectionFolderPage() {
+  const showRatings = useBrowseRatings();
   const { collectionId = '', folderId = '' } = useParams(); const navigate = useNavigate();
   const navigationType = useNavigationType();
   const profileId = useActiveProfileId();
@@ -300,12 +310,12 @@ export function CollectionFolderPage() {
   else if (!snapshot.folder && !snapshot.isLoading) content = message(t('collections_folder_not_found'));
   else if (snapshot.viewMode !== 'TABBED_GRID') {
     const rows = snapshot.tabs.filter(tab => !tab.isAllTab && tab.items.length);
-    content = rows.length ? <div className="folder-rows">{rows.map((tab,index) => <Shelf key={`${tab.catalogId}-${index}`} shelf={{ key: tab.catalogId, title: tab.label, subtitle: tab.typeLabel, items: tab.items, hasMore: false }} />)}</div> : snapshot.isLoading ? loading : message(t('collections_folder_empty_items'));
+    content = rows.length ? <div className="folder-rows">{rows.map((tab,index) => <Shelf key={`${tab.catalogId}-${index}`} shelf={{ key: tab.catalogId, title: tab.label, subtitle: tab.typeLabel, items: tab.items, hasMore: false }} showPosterRating={showRatings} />)}</div> : snapshot.isLoading ? loading : message(t('collections_folder_empty_items'));
   } else {
     content = <>
       {snapshot.tabs.length>1 && <div className="folder-tabs" role="tablist">{snapshot.tabs.map((tab,index)=><button key={`${tab.label}-${index}`} type="button" role="tab" aria-selected={index===snapshot.selectedTabIndex} className={index===snapshot.selectedTabIndex?'active':''} title={tab.label} onClick={()=>void run('collections.folder.selectTab',{index})}><span>{tab.isAllTab ? t('collections_tab_all') : tab.label}</span></button>)}</div>}
       {!selected ? null : selected.isLoading && !selected.items.length ? loading : selected.error && !selected.items.length ? message(selected.error, true) : !selected.items.length ? message(t('collections_folder_empty_items')) : <>
-        <div className="folder-grid">{stableKeys(selected.items, (item) => mediaKey(item.type, item.id)).map((itemKey, index) => <Poster key={itemKey} item={selected.items[index]} />)}</div>
+        <div className="folder-grid">{stableKeys(selected.items, (item) => mediaKey(item.type, item.id)).map((itemKey, index) => <Poster key={itemKey} item={selected.items[index]} showRating={showRatings} />)}</div>
         <div className="folder-load-sentinel" />
         {selectedLoadingMore && <div className="folder-loading-more"><LoaderCircle className="spin" size={28}/></div>}
       </>}
