@@ -15,5 +15,13 @@ export default defineConfig({
   plugins: [react(), startupPlaceholder],
   clearScreen: false,
   server: { strictPort: true },
-  test: { environment: 'jsdom', setupFiles: './src/testSetup.ts' },
+  test: {
+    environment: 'jsdom',
+    setupFiles: './src/testSetup.ts',
+    // Loading jsdom takes seconds, a fresh page takes milliseconds. This loads it once per worker and still gives
+    // every test file its own page and its own copy of the app's modules.
+    pool: 'vmThreads',
+    // In this mode one long-list test takes 2 seconds on a quiet laptop but 5 to 7 on a busy one. The default limit is 5.
+    testTimeout: 15_000,
+  },
 });
