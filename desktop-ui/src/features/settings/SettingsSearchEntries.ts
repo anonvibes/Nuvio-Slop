@@ -213,6 +213,7 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
   row('imdb-datasets', 'IMDb datasets', 'IMDb data attribution.', 'Licenses & Attributions', 'About', '/settings/licenses', 'about'),
   row('player-license', 'Playback license', 'Third-party playback component licenses.', 'Licenses & Attributions', 'About', '/settings/licenses', 'about'),
   page('advanced', 'Advanced', 'Startup and profile behavior.', '/settings/advanced', 'advanced'),
+  row('dns', 'DNS', 'Choose a DNS provider or enter a custom DNS-over-HTTPS URL.', 'Advanced', 'DNS', '/settings/advanced', 'advanced'),
   row('remember-last-profile', 'Remember Last Profile', 'Remember last selected profile at startup.', 'Advanced', 'Startup', '/settings/advanced', 'advanced'),
   row('sentry-crash-reports', 'Sentry Crash Reports', 'Choose whether to send safe diagnostic crash reports.', 'Advanced', 'Diagnostics', '/settings/advanced', 'advanced'),
   row('clear-cw-cache', 'Clear Continue Watching Cache', 'Remove cached Continue Watching data and refresh watch progress.', 'Advanced', 'Cache', '/settings/advanced', 'advanced'),

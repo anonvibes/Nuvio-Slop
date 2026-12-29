@@ -393,6 +393,7 @@ const ALLOWED_METHODS: &[&str] = &[
     "watched.artwork",
     "watched.loadMore",
     "advanced.setControllerSounds",
+    "advanced.setDns",
     "homePreferences.setFollowAddonsOrder",
     "random.pick",
     "playbackSettings.chooseExternalPlayer",

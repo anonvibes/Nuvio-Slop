@@ -16,12 +16,14 @@ import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.OkHttpClient
+import com.nuvio.app.core.network.DesktopDnsSettings
 import okhttp3.Request
 import okhttp3.Response
 
 /** Dedicated client for container index range requests, kept apart from Nuvio's shared pool. */
 private val containerIndexHttpClient: OkHttpClient by lazy {
     OkHttpClient.Builder()
+        .apply { DesktopDnsSettings.resolver?.let { dns(it) } }
         .connectTimeout(3, TimeUnit.SECONDS)
         .readTimeout(4, TimeUnit.SECONDS)
         .callTimeout(5, TimeUnit.SECONDS)
