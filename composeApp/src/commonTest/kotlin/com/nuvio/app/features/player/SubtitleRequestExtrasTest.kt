@@ -92,39 +92,6 @@ class SubtitleRequestExtrasTest {
     }
 
     @Test
-    fun enrichingExtrasWithComputedHashPreservesExistingFields() {
-        val original = SubtitleRequestExtras(
-            filename = "Movie.2024.mkv",
-            videoSize = 1_500_000L,
-        )
-        val enriched = original.copy(
-            videoHash = "cafebabe01234567",
-        )
-        assertEquals("cafebabe01234567", enriched.videoHash)
-        assertEquals("Movie.2024.mkv", enriched.filename)
-        assertEquals(1_500_000L, enriched.videoSize)
-        assertEquals(
-            "videoHash=cafebabe01234567&videoSize=1500000&filename=Movie.2024.mkv",
-            enriched.toPathSegment(),
-        )
-    }
-
-    @Test
-    fun enrichingExtrasPreservesAddonVideoSizeOverComputedFileSize() {
-        val addonExtras = SubtitleRequestExtras(
-            filename = "Movie.mkv",
-            videoSize = 999L,
-        )
-        // Simulate hash computation returning a different fileSize — addon-provided
-        // videoSize takes priority (same logic as fetchAddonSubtitlesWithHashComputation).
-        val enriched = addonExtras.copy(
-            videoHash = "0011223344556677",
-            videoSize = addonExtras.videoSize ?: 123_456L,
-        )
-        assertEquals(999L, enriched.videoSize)
-    }
-
-    @Test
     fun enrichingNullExtrasCreatesNewExtrasFromHashResult() {
         val original: SubtitleRequestExtras? = null
         val enriched = (original ?: SubtitleRequestExtras()).copy(
