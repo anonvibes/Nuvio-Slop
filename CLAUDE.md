@@ -35,4 +35,6 @@ On a modest laptop a change to shared Kotlin costs about 10 minutes to compile.
 
 `.github/workflows/slop-release.yml`, run by hand with a tag. It builds Windows and macOS downloads from the `slop` branch using the `NUVIO_LOCAL_PROPERTIES` secret, which holds only the Nuvio sign-in settings. Never add other keys to it or commit `local.properties`: they would be published. Release notes are in `docs/releases/slop.md`.
 
+If GitHub has no Mac free, `retry-missing-machines.yml` asks again by itself for about 6 hours. Do not start the run again by hand; cancel it to stop the asking.
+
 The repository is public. Publish only when the owner asks.
