@@ -1128,16 +1128,14 @@ val sherpaOnnxDesktopJars = buildMap {
             "sherpa-onnx-native-lib-win-x64-$sherpaOnnxVersion.jar",
             "33fbdbd5410e9ba9bdda94aa164ec8f7825bb49246420d8ce9bdd88219d97039",
         )
-        isMacHost -> {
-            put(
-                "sherpa-onnx-native-lib-osx-aarch64-$sherpaOnnxVersion.jar",
-                "42e272180c8836127f024f3335d7afcdfb30fe0164b78330d5d449034e34ce34",
-            )
-            put(
-                "sherpa-onnx-native-lib-osx-x64-$sherpaOnnxVersion.jar",
-                "9190c28951d85efdbd376bae6b6dff12993311ad605945289e8459bf9c886a96",
-            )
-        }
+        isMacHost && macosPlayerBridgeArch == "arm64" -> put(
+            "sherpa-onnx-native-lib-osx-aarch64-$sherpaOnnxVersion.jar",
+            "42e272180c8836127f024f3335d7afcdfb30fe0164b78330d5d449034e34ce34",
+        )
+        isMacHost -> put(
+            "sherpa-onnx-native-lib-osx-x64-$sherpaOnnxVersion.jar",
+            "9190c28951d85efdbd376bae6b6dff12993311ad605945289e8459bf9c886a96",
+        )
     }
 }
 val downloadDesktopAudioSyncRuntime = sherpaOnnxDesktopJars.map { (jarName, jarSha256) ->

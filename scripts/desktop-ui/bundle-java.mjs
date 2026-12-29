@@ -13,6 +13,8 @@ writeFileSync(path.join(backend, 'classpath.txt'), jars.map(name => 'lib/' + nam
 // user's computer (cds.rs); Java 17 will not accept one that was built in another folder.
 copyFileSync(path.join(root, 'scripts/desktop-ui/cds-classes.lst'), path.join(backend, 'cds-classes.lst'));
 if (!process.env.JAVA_HOME) throw new Error('JAVA_HOME must point to the release JDK.');
+const icons = spawnSync(path.join(process.env.JAVA_HOME, 'bin', process.platform === 'win32' ? 'java.exe' : 'java'), [path.join(root, 'scripts/desktop-ui/KeepUsedIcons.java'), path.join(backend, 'lib')], { stdio: 'inherit' });
+if (icons.error || icons.status !== 0) throw new Error('Failed to trim the icon library: ' + (icons.error?.message ?? icons.status));
 if (!existsSync(runtime)) {
   const modules = ['java.base', 'java.desktop', 'java.instrument', 'java.logging', 'java.management', 'java.naming', 'java.net.http', 'java.prefs', 'java.sql', 'java.xml', 'jdk.accessibility', 'jdk.charsets', 'jdk.crypto.ec', 'jdk.httpserver', 'jdk.management', 'jdk.net', 'jdk.security.auth', 'jdk.unsupported', 'jdk.zipfs'];
   const result = spawnSync(path.join(process.env.JAVA_HOME, 'bin', process.platform === 'win32' ? 'jlink.exe' : 'jlink'), ['--add-modules', modules.join(','), '--strip-debug', '--no-header-files', '--no-man-pages', '--output', runtime], { stdio: 'inherit' });
