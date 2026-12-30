@@ -106,14 +106,6 @@ object TraktSettingsRepository {
         if (_uiState.value.watchProgressSource == source) return
         val nextState = _uiState.value.copy(watchProgressSource = source)
         persist(nextState)
-        val authState = AuthRepository.state.value
-        if (authState is AuthState.Authenticated && !authState.isAnonymous) {
-            ProfileSettingsWatchSourceOutbox.record(
-                accountId = authState.userId,
-                profileId = profileId,
-                source = source,
-            )
-        }
         _uiState.value = nextState
     }
 

@@ -46,7 +46,6 @@ import com.nuvio.app.features.debrid.DirectDebridPlaybackResolver
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.hasLikelyExpiringPlaybackCredentials
 import com.nuvio.app.features.tracking.TrackingScrobbleAction
-import com.nuvio.app.features.usenet.UsenetPlayback
 import com.nuvio.app.features.watchprogress.WatchProgressClock
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.isDesktop
@@ -137,7 +136,6 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
         credentialRefreshJob?.cancel()
         credentialRefreshJob = null
         sourceFallbackJob?.cancel()
-        usenetFallbackJob?.cancel()
         credentialRefreshAttemptedSourceUrl = null
         initialLoadCompleted = false
         lastProgressPersistEpochMs = 0L
@@ -259,7 +257,6 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
     }
 
     BindAudioDelayEffects()
-    BindAudioAmplificationEffects()
     BindNightModeEffects()
 
     LaunchedEffect(selectedAddonSubtitleId, useCustomSubtitles, activeSourceUrl) {
@@ -426,24 +423,6 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
         if (!preferredSubtitleSelectionApplied) preferredSubtitleSelectionApplied = true
     }
 
-    // A pending carry-over is re-applied as soon as the new engine exposes its tracks; poll
-    // briefly, then give up.
-    LaunchedEffect(playerController, pendingEngineSwitchTrackPreference != null) {
-        if (playerController == null) return@LaunchedEffect
-        if (pendingEngineSwitchTrackPreference == null) return@LaunchedEffect
-
-        repeat(30) {
-            refreshTracks()
-            if (pendingEngineSwitchTrackPreference == null) return@LaunchedEffect
-            delay(300)
-        }
-
-        val pending = pendingEngineSwitchTrackPreference ?: return@LaunchedEffect
-        if (playerController?.playbackEngine == pending.targetEngine) {
-            // The new engine never exposed a matching track: drop the carry-over.
-            clearPendingEngineSwitchTrackPreference()
-        }    }
-
     LaunchedEffect(
         playerController,
         playerControllerSourceUrl,
@@ -493,8 +472,6 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
         val effectSourceUrl = activeSourceUrl
         onDispose {
             ServerPlayback.stop(effectSourceUrl)
-            // Only the session that still plays this URL is closed; a newer one keeps playing.
-            UsenetPlayback.release(effectSourceUrl)
         }
     }
 
@@ -516,13 +493,6 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
     DisposableEffect(Unit) {
         PlayerStreamsRepository.pauseSearchForPlayback()
         onDispose {
-            args.launchId?.let { launchId ->
-                PlayerLaunchStore.update(launchId) { currentLaunch(it) }
-                // The player is gone: release the launch payload once the restore window has
-                // passed (a configuration change recreates the composition and the player
-                // re-reads its launch from the store).
-                PlayerLaunchStore.markExited(launchId)
-            }
             playerController?.clearNowPlayingInfo()
             P2pStreamingEngine.shutdown()
             cancelNextEpisodePreload()

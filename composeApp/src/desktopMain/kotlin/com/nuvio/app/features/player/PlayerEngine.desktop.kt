@@ -333,32 +333,10 @@ private fun NativePlayerSurface(
         }
     }
 
-    val mprisPlayer = remember(controller) {
-        if (DesktopHostOs.current == DesktopHostOs.LINUX) {
-            LinuxMprisPlayer(onCommand = { command ->
-                controller.dispatchMediaPlayback(
-                    when (command) {
-                        LinuxMediaCommand.Play -> true
-                        LinuxMediaCommand.Pause, LinuxMediaCommand.Stop -> false
-                        LinuxMediaCommand.PlayPause -> null
-                    },
-                )
-            })
-        } else {
-            null
-        }
-    }
-
-    DisposableEffect(mprisPlayer) {
-        mprisPlayer?.start()
-        onDispose { mprisPlayer?.close() }
-    }
-
     LaunchedEffect(controller) {
         AppPresenceState.current.collect { snapshot ->
             val player = snapshot as? PresenceSnapshot.Player
             controller.setNowPlayingMetadata(player?.title, player?.episodeLabel, player?.posterUrl)
-            mprisPlayer?.setMetadata(player?.title, player?.episodeLabel, player?.posterUrl)
         }
     }
 
@@ -385,7 +363,6 @@ private fun NativePlayerSurface(
                 controller.snapshot() to controller.isPausedForMediaControls()
             }
             onSnapshot(snapshot)
-            mprisPlayer?.setPlaying(!paused)
             // STREAM-LOAD-TIMELINE: mpv reports it is no longer idle/buffering -> first frame is up.
             if (!firstFrameReported && !snapshot.isLoading && !snapshot.isEnded) {
                 firstFrameReported = true

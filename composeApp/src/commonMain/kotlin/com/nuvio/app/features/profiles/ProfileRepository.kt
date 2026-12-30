@@ -35,7 +35,6 @@ import com.nuvio.app.features.streams.StreamBadgeSettingsRepository
 import com.nuvio.app.features.tracking.TrackingProviderRegistry
 import com.nuvio.app.features.tracking.TrackingSettingsRepository
 import com.nuvio.app.features.tmdb.TmdbSettingsRepository
-import com.nuvio.app.features.usenet.UsenetRepository
 import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watchprogress.ContinueWatchingPreferencesRepository
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
@@ -260,7 +259,6 @@ object ProfileRepository {
         PlayerSettingsRepository.onProfileChanged()
         StreamBadgeSettingsRepository.onProfileChanged()
         P2pSettingsRepository.onProfileChanged()
-        UsenetRepository.onProfileChanged()
         HomeCatalogSettingsRepository.onProfileChanged()
         // Catalog responses are profile-independent when their definition keys
         // match. Keep the in-memory catalog cache so Home can render immediately
@@ -373,11 +371,6 @@ object ProfileRepository {
             HomeCatalogSettingsSyncService.seedProfileFromCurrent(nextIndex)
         }
 
-        // One-time onboarding convenience, not an ongoing tie to the primary profile â€”
-        // the new profile manages its own addon list independently from here on.
-        if (usesPrimaryAddons && _state.value.profiles.any { it.profileIndex == nextIndex }) {
-            AddonRepository.copyPrimaryAddonsToProfile(nextIndex, primaryAddonsAllowlist)
-        }
         ProfileCreationResult.Created
     }
 
@@ -428,11 +421,6 @@ object ProfileRepository {
 
         if (!pushProfiles(allPayloads)) return@withLock false
 
-        // One-time onboarding convenience, not an ongoing tie to the primary profile â€”
-        // re-copying on every save is safe since it only ever merges, never replaces.
-        if (usesPrimaryAddons) {
-            AddonRepository.copyPrimaryAddonsToProfile(profileIndex, primaryAddonsAllowlist)
-        }
         true
     }
 
@@ -444,7 +432,6 @@ object ProfileRepository {
             }
             ProfilePinCacheStorage.removePayload(profileIndex)
             ServerRepository.removeProfile(profileIndex)
-            UsenetRepository.removeProfile(profileIndex)
             _state.value = _state.value.copy(
                 profiles = remaining,
                 activeProfile = if (_state.value.activeProfile?.profileIndex == profileIndex) remaining.firstOrNull() else remaining.find { it.profileIndex == activeProfileIndex },
@@ -462,7 +449,6 @@ object ProfileRepository {
             }
             SupabaseProvider.client.postgrest.rpc("sync_delete_profile_data", params)
             ServerRepository.removeProfile(profileIndex)
-            UsenetRepository.removeProfile(profileIndex)
             pullProfiles()
         } catch (e: Throwable) {
             if (AuthRepository.signOutIfSessionInvalid(e, "Profile delete")) return

@@ -23,7 +23,6 @@ export function releaseConfig(version, format, publicKey, upgradeCode) {
       linux: {
         deb: { depends: ['libwebkit2gtk-4.1-0', 'libgtk-3-0', 'libmpv2', 'libx11-6', 'libxcomposite1', 'libxext6', 'policykit-1'], section: 'video' },
         rpm: { depends: ['webkit2gtk4.1', 'gtk3', 'mpv-libs', 'libX11', 'libXcomposite', 'libXext', 'polkit'] },
-        appimage: { bundleMediaFramework: true, files: { '/usr/lib/libplayer_bridge.so': '../../composeApp/build/native/linux/libplayer_bridge.so', '/usr/lib/libmpv.so.2': '/usr/lib/x86_64-linux-gnu/libmpv.so.2' } },
       },
     },
     plugins: { updater: { pubkey: publicKey.trim() } },

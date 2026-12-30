@@ -13,9 +13,6 @@ type Advanced = {
   discordSupported: boolean;
   discordPresenceEnabled: boolean;
   continueWatchingCacheClearSupported: boolean;
-  rendererPreferenceSupportedInThisUi: boolean;
-  rendererPreferenceEnabled: boolean;
-  rendererExternallyControlled: boolean;
   controllerSoundsSupported?: boolean;
   controllerSoundsEnabled?: boolean;
   dnsProvider?: string;

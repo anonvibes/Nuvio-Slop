@@ -152,7 +152,6 @@ internal class AutoSyncMpvCoordinator(
                             { candidates }
                         } else null,
                         onAnalysisOutcome = { outcome = it },
-                        allowLiveReference = false,
                     )
                 var resolved = search(candidateScope)
                 // The restored subtitle does not fit: look for another one that does.

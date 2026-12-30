@@ -240,7 +240,6 @@ object PartyRepository {
                         return@withLock error
                     }
                     val party = snapshot.toActiveParty() ?: return@withLock PartyError.Network
-                    PartyCompanion.stop()
                     stopSession()
                     clock.reset()
                     snapshot.serverTimeMs?.let { clock.addSample(it, sentAt) }

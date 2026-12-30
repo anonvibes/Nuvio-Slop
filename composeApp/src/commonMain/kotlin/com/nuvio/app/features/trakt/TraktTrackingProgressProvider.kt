@@ -132,9 +132,6 @@ object TraktTrackingProgressProvider : TrackingProgressProvider {
     override fun normalizeParentContentId(parentContentId: String, videoId: String?): String =
         resolveEffectiveContentId(parentContentId, videoId)
 
-    override suspend fun refreshEpisodeProgress(contentId: String, forceRefresh: Boolean) =
-        TraktProgressRepository.refreshEpisodeProgress(contentId, forceRefresh)
-
     override fun isHiddenFromProgress(contentId: String): Boolean =
         TraktProgressRepository.isShowHiddenFromProgress(contentId)
 }

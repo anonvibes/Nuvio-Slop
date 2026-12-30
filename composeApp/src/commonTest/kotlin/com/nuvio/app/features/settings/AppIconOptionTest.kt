@@ -24,12 +24,4 @@ class AppIconOptionTest {
     fun unknownIconFallsBackToOriginal() {
         assertEquals(AppIconOption.ORIGINAL, AppIconOption.fromPlatformName("UnknownIcon"))
     }
-
-    @Test
-    fun goldThemeUsesGoldWordmark() {
-        assertEquals(
-            Res.drawable.app_logo_wordmark_gold,
-            AppTheme.GOLD.wordmarkResource(AppIconOption.COPPER),
-        )
-    }
 }

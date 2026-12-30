@@ -27,10 +27,6 @@ import com.nuvio.app.features.streams.streamAddonInstanceId
 import com.nuvio.app.features.streams.supportsStream
 import com.nuvio.app.features.streams.toEmptyStateReason
 import com.nuvio.app.features.streams.toPluginProviderGroups
-import com.nuvio.app.features.usenet.BuiltInUsenetOrder
-import com.nuvio.app.features.usenet.UsenetPlayback
-import com.nuvio.app.features.usenet.UsenetRepository
-import com.nuvio.app.features.usenet.UsenetStreamSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -62,21 +58,6 @@ object PlayerStreamsRepository {
     private var episodeStreamsJob: Job? = null
     private var episodeStreamsRequestKey: String? = null
 
-    init {
-        // A release that just failed for good, or played, is relabelled and moved in both panels.
-        scope.launch {
-            UsenetPlayback.outcomeChanges.drop(1).collect {
-                for (state in listOf(_sourceState, _episodeStreamsState)) {
-                    state.update { current ->
-                        val groups = UsenetPlayback.arrangeOutcomes(current.groups)
-                        if (groups === current.groups) current else current.copy(groups = groups)
-                    }
-                }
-            }
-        }
-    }
-
-    /** [parentMetaId] is the title's own id, which built-in Usenet maps an anime catalog's episode by. */
     fun loadSources(
         type: String,
         videoId: String,
@@ -279,10 +260,7 @@ object PlayerStreamsRepository {
             repositories = pluginUiState.repositories,
             groupByRepository = pluginUiState.groupStreamsByRepository,
         )
-        // The same targets as the stream screen, so both share one search.
-        val usenetSource = if (isNativeServerRequest) null else UsenetStreamSource.create(type, videoId, season, episode, parentMetaId)
-
-        if (installedAddons.isEmpty() && pluginProviderGroups.isEmpty() && serverSources.isEmpty() && usenetSource == null) {
+        if (installedAddons.isEmpty() && pluginProviderGroups.isEmpty() && serverSources.isEmpty()) {
             stateFlow.value = StreamsUiState(
                 isAnyLoading = false,
                 emptyStateReason = com.nuvio.app.features.streams.StreamsEmptyStateReason.NoAddonsInstalled,
@@ -304,7 +282,7 @@ object PlayerStreamsRepository {
                 )
             }
 
-        if (streamAddons.isEmpty() && pluginProviderGroups.isEmpty() && serverSources.isEmpty() && usenetSource == null) {
+        if (streamAddons.isEmpty() && pluginProviderGroups.isEmpty() && serverSources.isEmpty()) {
             stateFlow.value = StreamsUiState(
                 isAnyLoading = false,
                 emptyStateReason = com.nuvio.app.features.streams.StreamsEmptyStateReason.NoCompatibleAddons,
@@ -324,14 +302,9 @@ object PlayerStreamsRepository {
             streamAddons = streamAddons,
             serverSources = serverSources,
             pluginProviderGroups = pluginProviderGroups,
-            usenetSource = usenetSource,
         )
-        val installedAddonOrder = BuiltInUsenetOrder.sourceOrder(
-            addonNames = streamAddons.map { it.addonName },
-            addonUrls = streamAddons.map { it.manifestUrl },
-            usenetName = usenetSource?.addonName,
-            addonsAbove = UsenetRepository.sources().addonsAbove,
-        )
+        // The same targets as the stream screen, so both share one search.
+        val installedAddonOrder = streamAddons.map { it.addonName }
         log.d {
             "targets $panelName request=$requestKey installed=${installedAddons.size} " +
                 "compatible=${streamAddons.size} plugins=${pluginProviderGroups.size}"
@@ -350,7 +323,7 @@ object PlayerStreamsRepository {
                 streams = emptyList(),
                 isLoading = true,
             )
-        } + serverSources.map { it.loadingGroup() } + listOfNotNull(usenetSource?.loadingGroup()),
+        } + serverSources.map { it.loadingGroup() },
             installedAddonOrder, preferredGroupIds)
         val isInitiallyLoading = initialGroups.any { it.isLoading }
         stateFlow.value = StreamsUiState(
@@ -369,11 +342,10 @@ object PlayerStreamsRepository {
             val pluginFirstErrorByAddonId = mutableMapOf<String, String>()
 
             fun presentStreamGroup(group: AddonStreamGroup): AddonStreamGroup {
-                val arrangedGroup = UsenetPlayback.arrangeOutcomes(group)
                 val badgeGroup = StreamBadgePresentation.apply(
-                    groups = listOf(arrangedGroup),
+                    groups = listOf(group),
                     rules = streamBadgeRules,
-                ).firstOrNull() ?: arrangedGroup
+                ).firstOrNull() ?: group
                 return DebridStreamPresentation.apply(
                     groups = listOf(badgeGroup),
                     settings = debridSettings,

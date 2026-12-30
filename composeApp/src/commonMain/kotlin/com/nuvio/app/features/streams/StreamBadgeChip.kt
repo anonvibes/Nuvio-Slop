@@ -27,7 +27,6 @@ import com.nuvio.app.core.ui.NuvioDesktopAnimation
 import com.nuvio.app.core.ui.NuvioAsyncImage
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.nuvio
-import com.nuvio.app.features.usenet.usenetBadgeText
 import kotlin.math.round
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.streams_size
@@ -164,7 +163,7 @@ internal fun StreamLabelBadge(badge: StreamBadge) {
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = usenetBadgeText(badge.name),
+            text = badge.name,
             style = MaterialTheme.typography.labelSmall.copy(
                 fontSize = StreamBadgeChipDefaults.fileSizeFontSize,
                 lineHeight = StreamBadgeChipDefaults.fileSizeLineHeight,

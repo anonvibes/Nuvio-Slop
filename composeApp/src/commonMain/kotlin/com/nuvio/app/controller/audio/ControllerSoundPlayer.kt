@@ -44,32 +44,3 @@ object ControllerSoundSettings {
         ControllerSoundSettingsStorage.saveEnabled(value)
     }
 }
-
-/**
- * Navigation feedback sounds.
- *
- * [backend] stays null on platforms without audio support (or when audio initialisation fails),
- * which keeps every call a no-op there.
- */
-object ControllerSoundPlayer {
-    interface Backend {
-        fun playNavigate()
-        fun playSelect()
-        fun playBack()
-    }
-
-    @Volatile
-    var backend: Backend? = null
-
-    fun playNavigate() {
-        backend?.playNavigate()
-    }
-
-    fun playSelect() {
-        backend?.playSelect()
-    }
-
-    fun playBack() {
-        backend?.playBack()
-    }
-}

@@ -16,24 +16,6 @@ import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
 
-internal data class PlayerSurfaceGestureCallbacks(
-    val onSurfaceTap: State<(Offset) -> Unit>,
-    val onSurfaceDoubleTap: State<(Offset) -> Unit>,
-    val activateHoldToSpeed: State<() -> Unit>,
-    val deactivateHoldToSpeed: State<() -> Unit>,
-    val showHorizontalSeekPreview: State<(Long, Long) -> Unit>,
-    val showBrightnessFeedback: State<(Float) -> Unit>,
-    val showVolumeFeedback: State<(PlayerAudioLevel) -> Unit>,
-    val clearLiveGestureFeedback: State<() -> Unit>,
-    val revealLockedOverlay: State<() -> Unit>,
-    val isHoldToSpeedGestureActive: State<Boolean>,
-    val touchGesturesEnabled: State<Boolean>,
-    val playerControlsLocked: State<Boolean>,
-    val currentPositionMs: State<Long>,
-    val currentDurationMs: State<Long>,
-    val commitHorizontalSeek: State<(Long) -> Unit>,
-)
-
 internal fun PlayerScreenRuntime.showGestureFeedback(feedback: GestureFeedbackState) {
     gestureMessageJob?.cancel()
     gestureFeedback = feedback
@@ -418,67 +400,5 @@ internal fun PlayerScreenRuntime.deactivateHoldToSpeed() {
     liveGestureFeedback = null
 }
 
-@Composable
-internal fun PlayerScreenRuntime.rememberSurfaceGestureCallbacks(): PlayerSurfaceGestureCallbacks {
-    val onSurfaceTap = rememberUpdatedState { offset: Offset ->
-        if (playerControlsLocked) {
-            revealLockedOverlay()
-            return@rememberUpdatedState
-        }
-        val centerStart = layoutSize.width * PlayerLeftGestureBoundary
-        val centerEnd = layoutSize.width * PlayerRightGestureBoundary
-        if (controlsVisible && offset.x in centerStart..centerEnd) {
-            controlsVisible = false
-        } else {
-            controlsVisible = !controlsVisible
-        }
-    }
-    val onSurfaceDoubleTap = rememberUpdatedState { offset: Offset ->
-        if (playerControlsLocked) {
-            revealLockedOverlay()
-            return@rememberUpdatedState
-        }
-        if (!playerSettingsUiState.touchGesturesEnabled) {
-            controlsVisible = !controlsVisible
-            return@rememberUpdatedState
-        }
-        when {
-            offset.x < layoutSize.width * PlayerLeftGestureBoundary -> {
-                handleDoubleTapSeek(PlayerSeekDirection.Backward)
-            }
-            offset.x > layoutSize.width * PlayerRightGestureBoundary -> {
-                handleDoubleTapSeek(PlayerSeekDirection.Forward)
-            }
-            else -> controlsVisible = !controlsVisible
-        }
-    }
-    return PlayerSurfaceGestureCallbacks(
-        onSurfaceTap = onSurfaceTap,
-        onSurfaceDoubleTap = onSurfaceDoubleTap,
-        activateHoldToSpeed = rememberUpdatedState(::activateHoldToSpeed),
-        deactivateHoldToSpeed = rememberUpdatedState(::deactivateHoldToSpeed),
-        showHorizontalSeekPreview = rememberUpdatedState(::showHorizontalSeekPreview),
-        showBrightnessFeedback = rememberUpdatedState(::showBrightnessFeedback),
-        showVolumeFeedback = rememberUpdatedState(::showVolumeFeedback),
-        clearLiveGestureFeedback = rememberUpdatedState(::clearLiveGestureFeedback),
-        revealLockedOverlay = rememberUpdatedState(::revealLockedOverlay),
-        isHoldToSpeedGestureActive = rememberUpdatedState(isHoldToSpeedGestureActive),
-        touchGesturesEnabled = rememberUpdatedState(playerSettingsUiState.touchGesturesEnabled),
-        playerControlsLocked = rememberUpdatedState(playerControlsLocked),
-        currentPositionMs = rememberUpdatedState(playbackSnapshot.positionMs.coerceAtLeast(0L)),
-        currentDurationMs = rememberUpdatedState(playbackSnapshot.durationMs),
-        commitHorizontalSeek = rememberUpdatedState { requestedPositionMs: Long ->
-            val targetPositionMs = if (isPartyControlLocked) {
-                ownSeekTarget(requestedPositionMs) ?: return@rememberUpdatedState
-            } else {
-                requestedPositionMs
-            }
-            lastManualSkipSeekPositions = playbackSnapshot.positionMs to targetPositionMs
-            playerController?.seekTo(targetPositionMs)
-            scheduleProgressSyncAfterSeek()
-            publishPartyPlayback(positionMs = targetPositionMs)
-        },
-    )
-}
 
 private val PendingSeekWindow = 1_500.milliseconds

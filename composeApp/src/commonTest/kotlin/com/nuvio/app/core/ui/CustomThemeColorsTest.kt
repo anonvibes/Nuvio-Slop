@@ -82,14 +82,4 @@ class CustomThemeColorsTest {
 
         assertEquals(listOf(Color.Red, Color.Blue, Color.Red), palette.accentGradient)
     }
-
-    @Test
-    fun hsvRoundTripsGraysAndSaturatedColors() {
-        listOf(0x000000, 0xFFFFFF, 0x808080, 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0x00FFFF, 0xFF00FF, 0xB75AFF, 0xEC70A9)
-            .forEach { assertEquals(it, HsvColor.fromRgb(it).toRgb()) }
-        assertEquals(0f, HsvColor.fromRgb(0).saturation)
-        assertEquals(0f, HsvColor.fromRgb(0x808080).saturation)
-        assertEquals(120f, HsvColor.fromRgb(0x00FF00).hue)
-        assertEquals(240f, HsvColor.fromRgb(0x0000FF).hue)
-    }
 }

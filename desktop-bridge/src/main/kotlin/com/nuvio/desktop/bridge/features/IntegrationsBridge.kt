@@ -348,16 +348,6 @@ object IntegrationsBridge {
                 if (limit !in 0..5) invalid(key)
                 DebridSettingsRepository.setInstantPlaybackPreparationLimit(limit)
             }
-            "streamMaxResults" -> {
-                val max = value.asInt(key)
-                if (max !in 0..100) invalid(key)
-                DebridSettingsRepository.setStreamMaxResults(max)
-            }
-            "streamSortMode" -> DebridSettingsRepository.setStreamSortMode(enumValue(value.asString(key)))
-            "streamMinimumQuality" -> DebridSettingsRepository.setStreamMinimumQuality(enumValue(value.asString(key)))
-            "streamDolbyVisionFilter" -> DebridSettingsRepository.setStreamDolbyVisionFilter(enumValue(value.asString(key)))
-            "streamHdrFilter" -> DebridSettingsRepository.setStreamHdrFilter(enumValue(value.asString(key)))
-            "streamCodecFilter" -> DebridSettingsRepository.setStreamCodecFilter(enumValue<DebridStreamCodecFilter>(value.asString(key)))
             "streamPreferences" -> {
                 val preferences = try { json.decodeFromJsonElement<DebridStreamPreferences>(value) } catch (_: Exception) { invalid(key) }
                 DebridSettingsRepository.setStreamPreferences(preferences)

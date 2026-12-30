@@ -56,7 +56,6 @@ fun DialogSurface(
     val tokens = MaterialTheme.nuvio
     BasicAlertDialog(
         onDismissRequest = onDismissRequest,
-        modifier = Modifier.platformTouchScroll(),
         properties = properties,
     ) {
         Surface(

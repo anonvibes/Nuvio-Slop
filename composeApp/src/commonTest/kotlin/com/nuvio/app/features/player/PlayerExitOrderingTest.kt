@@ -4,43 +4,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class PlayerExitOrderingTest {
-    @Test
-    fun systemBackDoesNotPopPlayerUntilGuardedReleaseCompletes() {
-        val events = mutableListOf<String>()
-        var completeRelease: (() -> Unit)? = null
-        val playerBack = {
-            releasePlayerBeforeNavigation(
-                releasePlayer = { onReleased, _ ->
-                    events += "release-started"
-                    completeRelease = onReleased
-                },
-                navigateBack = { events += "pop" },
-            )
-        }
-
-        dispatchNavigationBack(
-            isPlayerRoute = true,
-            playerBack = playerBack,
-            pop = { events += "direct-pop" },
-        )
-
-        assertEquals(listOf("release-started"), events)
-        completeRelease?.invoke()
-        assertEquals(listOf("release-started", "pop"), events)
-    }
-
-    @Test
-    fun systemBackFailsClosedDuringPlayerHandlerRegistrationGap() {
-        val events = mutableListOf<String>()
-
-        dispatchNavigationBack(
-            isPlayerRoute = true,
-            playerBack = null,
-            pop = { events += "direct-pop" },
-        )
-
-        assertEquals(emptyList(), events)
-    }
 
     @Test
     fun retainedControllerBarriersBackDuringActiveControllerGap() {

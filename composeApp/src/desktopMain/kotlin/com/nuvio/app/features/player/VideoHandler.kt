@@ -14,8 +14,7 @@ internal fun registeredVideoPlayers(): List<VideoHandler> = when (DesktopHostOs.
     // This branch's macOS bridge cannot list applications; known paths and a chosen program still work.
     DesktopHostOs.MACOS -> emptyList()
     DesktopHostOs.WINDOWS -> windowsVideoPlayers()
-    DesktopHostOs.LINUX -> linuxVideoPlayers()
-    DesktopHostOs.UNKNOWN -> emptyList()
+    DesktopHostOs.LINUX, DesktopHostOs.UNKNOWN -> emptyList()
 }
 
 internal fun installedPlayers(

@@ -3,8 +3,6 @@ package com.nuvio.app.features.streams
 import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.features.datasaver.DataSaverPlaybackRepository
 import com.nuvio.app.features.datasaver.DataSaverStreamRanking
-import com.nuvio.app.features.usenet.UsenetPlayback
-import com.nuvio.app.features.usenet.UsenetRepository
 
 object StreamAutoPlaySelector {
 
@@ -89,8 +87,6 @@ object StreamAutoPlaySelector {
         activeResolverProviderId: String? = null,
         contentTitle: String? = null,
         preferMatchingReleaseTitles: Boolean = false,
-        /** Moves streams labelled Dolby Vision only after the rest; on by default without a DV decoder. */
-        demoteDolbyVisionOnly: Boolean = !platformDecodesDolbyVision(),
         /** While Data Saver is on: the bitrate to aim for at each resolution (see [DataSaverStreamRanking]); null leaves the order alone. */
         dataSaverTargets: com.nuvio.app.features.datasaver.DataSaverPlaybackConfig? = DataSaverPlaybackRepository.activeTargets(),
         /** The title's runtime, to turn file sizes into bitrates for Data Saver; null assumes a feature film. */
@@ -217,8 +213,6 @@ object StreamAutoPlaySelector {
                 val (kept, rest) = ranked.partition { it == preferredStream }
                 kept + rest
             }
-        }.let { ordered ->
-            if (demoteDolbyVisionOnly) StreamDolbyVision.orderForDeviceWithoutDolbyVision(ordered) else ordered
         }
         val selected = readyStreams.firstOrNull()
         if (selected != null) {
@@ -242,8 +236,6 @@ object StreamAutoPlaySelector {
     ): Boolean =
         playableDirectUrl != null ||
             serverTarget != null ||
-            // A release already found unplayable with these providers is never chosen automatically.
-            (isUsenet && UsenetRepository.isSupported && !UsenetPlayback.isMarkedUnavailable(this)) ||
             (
                 AppFeaturePolicy.p2pEnabled &&
                     needsLocalDebridResolve &&

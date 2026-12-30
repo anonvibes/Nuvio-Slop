@@ -1,5 +1,6 @@
 package com.nuvio.desktop.bridge.features
 
+import com.nuvio.app.features.watchprogress.ContinueWatchingEnrichmentCache
 import com.nuvio.app.controller.audio.ControllerSoundSettings
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
@@ -11,17 +12,11 @@ import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.settings.AppLanguage
 import com.nuvio.app.features.settings.CommunityConfig
 import com.nuvio.app.features.settings.DiscordRichPresenceRepository
-import com.nuvio.app.features.settings.DesktopRendererSettings
 import com.nuvio.app.features.settings.SentrySettingsRepository
 import com.nuvio.app.features.settings.SupportersContributorsRepository
 import com.nuvio.app.features.settings.ThemeSettingsRepository
 import com.nuvio.app.features.updater.AppUpdaterPlatform
-import com.nuvio.app.features.updater.AppUpdaterRepository
-import com.nuvio.app.features.updater.UpdateChannel
-import com.nuvio.app.features.updater.VersionUtils
-import com.nuvio.app.features.watchprogress.ContinueWatchingEnrichmentCache
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
-import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonNull
@@ -41,12 +36,10 @@ object AboutBridge {
         "about.refreshCommunity" -> refreshCommunity(params.string("kind"))
         "about.refreshMembership" -> refreshMembership()
         "about.setLanguage" -> setLanguage(params.string("language"))
-        "about.checkUpdates" -> checkUpdates()
         "advanced.snapshot" -> advancedSnapshot()
         "advanced.clearContinueWatchingCache" -> clearContinueWatchingCache()
         "advanced.setSentry" -> setSentry(params.boolean("enabled"))
         "advanced.setDiscordPresence" -> setDiscordPresence(params.boolean("enabled"))
-        "advanced.setOpenGlRenderer" -> setOpenGlRenderer(params.boolean("enabled"))
         "advanced.setControllerSounds" -> setControllerSounds(params.boolean("enabled"))
         "advanced.setDns" -> {
             try {
@@ -64,7 +57,6 @@ object AboutBridge {
         MembershipOverviewRepository.ensureStarted()
         val auth = AuthRepository.state.value
         val membership = MembershipOverviewRepository.state.value
-        val updaterChannel = updateChannel()
         val languages = AppLanguage.entries.map { language -> language.code to getString(language.labelRes) }
         return buildJsonObject {
             put("versionCode", AppVersionPolicy.displayVersionCode)
@@ -113,7 +105,7 @@ object AboutBridge {
                 put("membershipUrl", "https://www.patreon.com/settings/memberships")
                 put("donationsConfigured", CommunityConfig.DONATIONS_BASE_URL.trim().isNotBlank())
             })
-            put("updater", updaterSnapshot(updaterChannel))
+            put("updater", updaterSnapshot())
         }
     }
 
@@ -154,29 +146,6 @@ object AboutBridge {
         return buildJsonObject { put("language", selected.code) }
     }
 
-    suspend fun checkUpdates(): JsonObject {
-        val channel = updateChannel()
-        if (!AppFeaturePolicy.inAppUpdaterEnabled || !AppUpdaterPlatform.isSupported) {
-            return buildJsonObject { put("supported", false); put("currentVersion", AppUpdaterPlatform.currentVersionName); put("channel", channel.storedValue) }
-        }
-        return try {
-            val update = AppUpdaterRepository.getLatestChannelUpdate(channel).getOrThrow()
-            buildJsonObject {
-                put("supported", true); put("checked", true); put("currentVersion", AppUpdaterPlatform.currentVersionName)
-                put("tag", update.tag); put("title", update.title); put("notes", update.notes)
-                putNullable("releaseUrl", update.releaseUrl)
-                put("assetName", update.assetName); putNullable("assetSizeBytes", update.assetSizeBytes)
-                put("newerAvailable", VersionUtils.isRemoteNewer(update.tag, AppUpdaterPlatform.currentVersionName))
-                put("channel", channel.storedValue)
-                put("installSupportedInThisUI", false)
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            buildJsonObject { put("supported", true); put("checked", false); put("currentVersion", AppUpdaterPlatform.currentVersionName); put("channel", channel.storedValue); put("error", error.message ?: "Could not check releases") }
-        }
-    }
-
     fun advancedSnapshot(): JsonObject {
         SentrySettingsRepository.ensureLoaded()
         DiscordRichPresenceRepository.ensureLoaded()
@@ -186,9 +155,6 @@ object AboutBridge {
             put("discordSupported", DiscordRichPresenceRepository.isSupported)
             put("discordPresenceEnabled", DiscordRichPresenceRepository.enabled.value)
             put("continueWatchingCacheClearSupported", true)
-            put("rendererPreferenceSupportedInThisUi", DesktopRendererSettings.isSupported)
-            put("rendererPreferenceEnabled", DesktopRendererSettings.useOpenGl)
-            put("rendererExternallyControlled", DesktopRendererSettings.isExternallyControlled)
             put("controllerSoundsSupported", ControllerSoundSettings.isSupported)
             put("controllerSoundsEnabled", ControllerSoundSettings.isEnabled())
             put("dnsProvider", DesktopDnsSettings.provider)
@@ -221,23 +187,10 @@ object AboutBridge {
         return advancedSnapshot()
     }
 
-    fun setOpenGlRenderer(enabled: Boolean): JsonObject {
-        if (!DesktopRendererSettings.isSupported) throw BridgeFeatureException("CAPABILITY_UNAVAILABLE", "OpenGL renderer selection is only available on supported Windows devices")
-        if (DesktopRendererSettings.isExternallyControlled) throw BridgeFeatureException("SETTING_EXTERNALLY_CONTROLLED", "The renderer is controlled by SKIKO_RENDER_API or skiko.renderApi")
-        DesktopRendererSettings.setUseOpenGl(enabled)
-        return advancedSnapshot()
-    }
-
-    private fun updateChannel(): UpdateChannel = if (AppUpdaterPlatform.hasSingleUpdateChannel) {
-        UpdateChannel.ALL_RELEASES
-    } else {
-        UpdateChannel.fromStoredValue(AppUpdaterPlatform.getUpdateChannel()) ?: UpdateChannel.defaultForVersion(AppUpdaterPlatform.currentVersionName)
-    }
-
-    private fun updaterSnapshot(channel: UpdateChannel) = buildJsonObject {
+    private fun updaterSnapshot() = buildJsonObject {
         put("supported", AppFeaturePolicy.inAppUpdaterEnabled && AppUpdaterPlatform.isSupported)
         put("currentVersion", AppUpdaterPlatform.currentVersionName)
-        put("channel", channel.storedValue)
+        put("channel", "all")
         put("singleChannel", AppUpdaterPlatform.hasSingleUpdateChannel)
         put("releaseUrl", "https://github.com/${AppUpdaterPlatform.releaseSource.owner}/${AppUpdaterPlatform.releaseSource.repo}/releases")
         put("installSupportedInThisUi", false)

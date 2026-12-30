@@ -76,13 +76,6 @@ internal object AutomaticSubtitleSync {
     private const val MIN_FULL_DIALOGUE_TEXT_RATIO = 0.45
     private const val MIN_INDEXED_REFERENCE_SPAN_MS = 45_000L
 
-    private const val LIVE_REFERENCE_WAIT_MS = 12_000L
-    private const val SPARSE_LIVE_REFERENCE_WAIT_MS = 60_000L
-    private const val MIN_SPARSE_LIVE_REFERENCE_CUES = 8
-    private const val MIN_SPARSE_LIVE_REFERENCE_SPAN_MS = 30_000L
-    private const val LIVE_REFERENCE_POLL_MS = 500L
-    private const val MIN_LIVE_REFERENCE_CUES = 20
-    private const val MIN_LIVE_REFERENCE_SPAN_RATIO = 0.80
 
     private const val HTTP_429_RETRY_DELAY_MS = 900L
     private const val SUBTITLE_DOWNLOAD_TIMEOUT_MS = 15_000L
@@ -237,8 +230,6 @@ internal object AutomaticSubtitleSync {
         onNoSubtitleTracks: () -> Unit = {},
         onAnalysisOutcome: ((AutoSyncAnalysisOutcome) -> Unit)? = null,
         sourceHeaders: Map<String, String> = emptyMap(),
-        /** False when the player does not feed [EmbeddedSubtitleCueStore] (libmpv): indexed references only. */
-        allowLiveReference: Boolean = true,
     ): AutoSyncResolvedTimeline? {
         Unit
         val aggressiveMode = AutoSyncPreferencesRepository.aggressiveMode.value
@@ -543,24 +534,6 @@ internal object AutomaticSubtitleSync {
                 forcedFallbackTracks = preparedIndexed.forcedFallbackTracks
                 referenceActivityCache = preparedIndexed.activityCache
                 usedIndexedReferences = referenceTracks.isNotEmpty()
-            }
-
-            if (referenceTracks.isEmpty() && allowLiveReference) {
-                val useSparseLiveReference =
-                    indexedTimeline?.source == "matroska-cues-no-subtitle-entries"
-                val liveSelection = awaitNearCompleteLiveReferences(
-                    sourceKey = sourceKey,
-                    preferredLanguage = preferredLanguage,
-                    target = seedTarget,
-                    waitMs = when {
-                        useSparseLiveReference -> SPARSE_LIVE_REFERENCE_WAIT_MS
-                        indexedTimeline?.skipLiveFallbackWait == true -> 0L
-                        else -> LIVE_REFERENCE_WAIT_MS
-                    },
-                    allowSparseLiveReference = useSparseLiveReference,
-                )
-                referenceTracks = liveSelection.primary
-                forcedFallbackTracks = liveSelection.forcedFallback
             }
 
             if (referenceTracks.isEmpty()) {
@@ -1682,108 +1655,6 @@ internal object AutomaticSubtitleSync {
         return response.body
     }
 
-    private suspend fun awaitNearCompleteLiveReferences(
-        sourceKey: String,
-        preferredLanguage: String?,
-        target: List<SubtitleSyncCue>,
-        waitMs: Long = LIVE_REFERENCE_WAIT_MS,
-        allowSparseLiveReference: Boolean = false,
-    ): ReferenceSelection {
-        val targetSpan = referenceSpanMs(target).coerceAtLeast(1L)
-        val started = autoSyncElapsedRealtimeMs()
-        var lastSignature = ""
-        var forcedFallback: List<ReferenceProfile> = emptyList()
-        var lowDensityFallback: List<ReferenceProfile> = emptyList()
-
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val prepared = EmbeddedSubtitleCueStore
-                .candidateTracks(sourceKey, preferredLanguage)
-                .map { track -> track.copy(cues = deduplicateReferenceCues(track.cues)) }
-
-            val profiles = prepared.map(::buildReferenceProfile)
-            val eligibleProfiles = profiles.filter { profile ->
-                profile.fullDialogueCandidate &&
-                    profile.cueCount >= MIN_LIVE_REFERENCE_CUES &&
-                    profile.spanMs.toDouble() / targetSpan.toDouble() >= MIN_LIVE_REFERENCE_SPAN_RATIO
-            }
-            val ready = orderReferenceProfiles(
-                eligibleProfiles.filter { profile -> profile.fullDialogue },
-            )
-            val sparseReady = if (allowSparseLiveReference) {
-                orderReferenceProfiles(
-                    prepared.asSequence()
-                        .filter { track ->
-                            track.cues.size >= MIN_SPARSE_LIVE_REFERENCE_CUES &&
-                                referenceSpanMs(track.cues) >= MIN_SPARSE_LIVE_REFERENCE_SPAN_MS
-                        }
-                        .map { track -> buildReferenceProfile(track.copy(sampled = true)) }
-                        .filter { profile -> profile.fullDialogue }
-                        .toList(),
-                )
-            } else {
-                emptyList()
-            }
-            lowDensityFallback = orderReferenceProfiles(
-                profiles.filter { profile ->
-                    profile.lowDensityDialogueCandidate &&
-                        profile.spanMs.toDouble() / targetSpan.toDouble() >= MIN_LIVE_REFERENCE_SPAN_RATIO
-                },
-            )
-            forcedFallback = orderReferenceProfiles(
-                profiles.filter { profile ->
-                    (profile.forcedCandidate || profile.unflaggedSparseCandidate) &&
-                        profile.spanMs.toDouble() / targetSpan.toDouble() >= MIN_LIVE_REFERENCE_SPAN_RATIO
-                },
-            )
-
-            val signature = prepared.joinToString("|") { track ->
-                "${track.key}:g${track.generation}:${track.cues.size}:" +
-                    "${track.cues.lastOrNull()?.startTimeMs ?: -1L}"
-            }
-            if (signature != lastSignature) {
-                lastSignature = signature
-            }
-
-            if (ready.isNotEmpty()) {
-                return ReferenceSelection(
-                    primary = ready.map { it.track.copy(cues = it.track.cues.toList()) },
-                    forcedFallback = forcedFallback.map {
-                        it.track.copy(cues = it.track.cues.toList())
-                    },
-                )
-            }
-
-            if (sparseReady.isNotEmpty()) {
-                return ReferenceSelection(
-                    primary = sparseReady.map { it.track.copy(cues = it.track.cues.toList()) },
-                )
-            }
-
-            val elapsedMs = autoSyncElapsedRealtimeMs() - started
-            if (elapsedMs >= waitMs) break
-            delay(minOf(LIVE_REFERENCE_POLL_MS, waitMs - elapsedMs))
-        }
-
-        if (lowDensityFallback.isNotEmpty()) {
-            val lowDensityKeys = lowDensityFallback.mapTo(hashSetOf()) { it.track.key }
-            return ReferenceSelection(
-                primary = lowDensityFallback.map { it.track.copy(cues = it.track.cues.toList()) },
-                forcedFallback = forcedFallback
-                    .filterNot { it.track.key in lowDensityKeys }
-                    .map { it.track.copy(cues = it.track.cues.toList()) },
-            )
-        }
-
-        if (forcedFallback.isNotEmpty()) {
-            return ReferenceSelection(
-                primary = forcedFallback.map { it.track.copy(cues = it.track.cues.toList()) },
-            )
-        }
-
-        return ReferenceSelection()
-    }
-
     private fun groupEquivalentReferenceTimelines(
         referenceTracks: List<ReferenceTrack>,
     ): List<ReferenceTimingGroup> {
@@ -2125,10 +1996,6 @@ internal object AutomaticSubtitleSync {
         val timingHash: Long,
     )
     private data class ReferenceTimingGroup(val members: MutableList<ReferenceTrack>)
-    private data class ReferenceSelection(
-        val primary: List<ReferenceTrack> = emptyList(),
-        val forcedFallback: List<ReferenceTrack> = emptyList(),
-    )
     private data class ReferenceProfile(
         val track: ReferenceTrack,
         val cueCount: Int,
@@ -2236,172 +2103,3 @@ internal data class ReferenceTrack(
     val sampled: Boolean = false,
 )
 
-/** Thread-safe accumulation of the embedded text timing already passing through Media3. */
-internal object EmbeddedSubtitleCueStore {
-    private const val SEEK_DEDUP_WINDOW_MS = 1_500L
-    private const val SEEK_TARGET_TOLERANCE_MS = 1_000L
-    private const val MAX_RETAINED_GENERATIONS = 6
-
-    private data class Track(
-        var language: String?,
-        var label: String?,
-        var selectionFlags: Int,
-        var roleFlags: Int,
-        val cues: LinkedHashMap<String, SubtitleSyncCue> = linkedMapOf(),
-    )
-
-    private data class RetainedGeneration(
-        val generation: Long,
-        val tracks: MutableMap<String, Track>,
-    )
-
-    private val lock = SynchronizedObject()
-    private val sources = mutableMapOf<String, MutableMap<String, Track>>()
-    private val retainedGenerations = mutableMapOf<String, MutableList<RetainedGeneration>>()
-    private val generations = mutableMapOf<String, Long>()
-    private val lastSeekTargetMs = mutableMapOf<String, Long?>()
-    private val lastSeekWallMs = mutableMapOf<String, Long>()
-
-    fun reset(sourceKey: String) {
-        if (sourceKey.isBlank()) return
-
-        var generation = 0L
-        synchronized(lock) {
-            generation = (generations[sourceKey] ?: 0L) + 1L
-            sources[sourceKey] = linkedMapOf()
-            retainedGenerations.remove(sourceKey)
-            generations[sourceKey] = generation
-            lastSeekTargetMs.remove(sourceKey)
-            lastSeekWallMs.remove(sourceKey)
-        }
-
-    }
-
-    fun beginNewGeneration(sourceKey: String, targetTimeMs: Long?) {
-        if (sourceKey.isBlank()) return
-
-        val now = autoSyncElapsedRealtimeMs()
-        var generation: Long? = null
-        synchronized(lock) {
-            val previousTarget = lastSeekTargetMs[sourceKey]
-            val previousWall = lastSeekWallMs[sourceKey]
-            val duplicateSeek =
-                previousWall != null &&
-                    now - previousWall <= SEEK_DEDUP_WINDOW_MS &&
-                    when {
-                        previousTarget == null && targetTimeMs == null -> true
-                        previousTarget != null && targetTimeMs != null ->
-                            abs(previousTarget - targetTimeMs) <= SEEK_TARGET_TOLERANCE_MS
-                        else -> false
-                    }
-
-            if (!duplicateSeek) {
-                val currentGeneration = generations[sourceKey] ?: 0L
-                val currentTracks = sources[sourceKey]
-                if (currentTracks != null && currentTracks.isNotEmpty()) {
-                    val retained = retainedGenerations.getOrPut(sourceKey) { mutableListOf() }
-                    retained += RetainedGeneration(currentGeneration, currentTracks)
-                    while (retained.size > MAX_RETAINED_GENERATIONS) {
-                        retained.removeAt(0)
-                    }
-                }
-
-                generation = currentGeneration + 1L
-                generations[sourceKey] = generation!!
-                sources[sourceKey] = linkedMapOf()
-            }
-            lastSeekTargetMs[sourceKey] = targetTimeMs
-            lastSeekWallMs[sourceKey] = now
-        }
-    }
-
-    fun record(
-        sourceKey: String,
-        trackKey: String,
-        language: String?,
-        label: String?,
-        selectionFlags: Int,
-        roleFlags: Int,
-        cue: SubtitleSyncCue,
-    ) {
-        if (sourceKey.isBlank() || trackKey.isBlank()) return
-
-        synchronized(lock) {
-            val track = sources
-                .getOrPut(sourceKey) { linkedMapOf() }
-                .getOrPut(trackKey) {
-                    Track(
-                        language = language,
-                        label = label,
-                        selectionFlags = selectionFlags,
-                        roleFlags = roleFlags,
-                    )
-                }
-
-            track.language = track.language ?: language
-            track.label = track.label ?: label
-            track.selectionFlags = track.selectionFlags or selectionFlags
-            track.roleFlags = track.roleFlags or roleFlags
-
-            val cueKey = "${cue.startTimeMs}:${cue.endTimeMs}:${cue.text}"
-            track.cues[cueKey] = cue
-        }
-
-    }
-
-    fun candidateTracks(
-        sourceKey: String,
-        preferredLanguage: String?,
-    ): List<ReferenceTrack> = synchronized(lock) {
-        val preferred = preferredLanguage?.trim()?.lowercase().orEmpty()
-        val currentGeneration = generations[sourceKey] ?: 0L
-
-        val snapshots = buildList {
-            retainedGenerations[sourceKey].orEmpty().forEach { retained ->
-                add(retained.generation to retained.tracks)
-            }
-            sources[sourceKey]?.takeIf { it.isNotEmpty() }?.let { currentTracks ->
-                add(currentGeneration to currentTracks)
-            }
-        }
-
-        snapshots
-            .flatMap { (generation, tracks) ->
-                tracks.map { (key, track) ->
-                    ReferenceTrack(
-                        key = key,
-                        language = track.language,
-                        cues = track.cues.values.sortedBy { it.startTimeMs },
-                        label = track.label,
-                        selectionFlags = track.selectionFlags,
-                        roleFlags = track.roleFlags,
-                        generation = generation,
-                    )
-                }
-            }
-            .filter { it.cues.size >= 3 }
-            .sortedWith(
-                compareByDescending<ReferenceTrack> {
-                    languageRank(it.language, preferred)
-                }.thenByDescending {
-                    it.cues.size
-                }.thenByDescending {
-                    it.generation
-                },
-            )
-    }
-
-    private fun languageRank(language: String?, preferred: String): Int {
-        val normalized = language?.trim()?.lowercase().orEmpty()
-        val preferredBase = preferred.substringBefore('-')
-        val normalizedBase = normalized.substringBefore('-')
-
-        return when {
-            preferred.isNotBlank() && normalized == preferred -> 4
-            preferredBase.isNotBlank() && normalizedBase == preferredBase -> 3
-            normalized == "en" || normalized.startsWith("en-") -> 2
-            normalized.isNotBlank() -> 1
-            else -> 0
-        }
-    }
-}

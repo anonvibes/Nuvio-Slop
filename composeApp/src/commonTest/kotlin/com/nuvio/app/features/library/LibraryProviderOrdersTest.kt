@@ -76,19 +76,6 @@ class LibraryProviderOrdersTest {
     }
 
     @Test
-    fun `vertical filtering preserves server positions and title sorting stays local`() {
-        val orders = mapOf(firstKey to keys.withIndex().associate { (index, key) -> key to index })
-        val sections = listOf(LibrarySection(firstKey, "First", items))
-        val projection = buildLibraryVerticalProjection(sections, LibrarySourceMode.MDBLIST, firstKey, "movie",
-            LibrarySortOption.ADDED_ASC, orders)
-        assertEquals(listOf("Zulu", "Bravo"), projection.entries.map { it.item.name })
-        assertEquals(listOf("Alpha", "Bravo", "Zulu"),
-            sortLibraryItems(items, LibrarySortOption.TITLE_ASC, LibrarySourceMode.MDBLIST, firstKey, orders[firstKey]).map { it.name })
-        assertEquals(listOf("Zulu", "Bravo", "Alpha"),
-            sortLibraryItems(items, LibrarySortOption.TITLE_DESC, LibrarySourceMode.MDBLIST, firstKey, orders[firstKey]).map { it.name })
-    }
-
-    @Test
     fun `active orders update when the provider refreshes its cache`() = runTest {
         val keysFlow = MutableStateFlow<List<String>?>(keys)
         val sorter = object : TrackingLibrarySorter {

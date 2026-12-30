@@ -122,27 +122,6 @@ constexpr DWORD kDwmwaCaptionColor = 35;
 constexpr DWORD kDwmwaTextColor = 36;
 constexpr DWORD kDwmwcpRound = 2;
 
-struct BorderlessFullscreenState {
-    LONG_PTR style = 0;
-    LONG_PTR exStyle = 0;
-    WINDOWPLACEMENT placement = {};
-};
-
-std::mutex gBorderlessFullscreenMutex;
-std::unordered_map<HWND, BorderlessFullscreenState> gBorderlessFullscreenStates;
-
-// Remembered so the dark chrome can be restored after leaving borderless fullscreen:
-// re-adding WS_CAPTION otherwise flashes a default white title bar.
-struct DwmChromeColors {
-    bool darkMode = false;
-    COLORREF caption = 0;
-    COLORREF border = 0;
-    COLORREF text = 0;
-};
-
-std::mutex gDwmChromeMutex;
-std::unordered_map<HWND, DwmChromeColors> gDwmChromeColors;
-
 struct DisplaySleepInhibitRequest {
     std::mutex mutex;
     std::condition_variable condition;
@@ -289,33 +268,6 @@ void setDwmWindowAttribute(HWND hwnd, DWORD attribute, const void *value, DWORD 
     (void)DwmSetWindowAttribute(hwnd, attribute, value, valueSize);
 }
 
-bool getMonitorRect(HWND hwnd, bool workArea, RECT &rect) {
-    HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-    if (!monitor) return false;
-
-    MONITORINFO monitorInfo = {};
-    monitorInfo.cbSize = sizeof(MONITORINFO);
-    if (!GetMonitorInfoW(monitor, &monitorInfo)) return false;
-
-    rect = workArea ? monitorInfo.rcWork : monitorInfo.rcMonitor;
-    const LONG width = rect.right - rect.left;
-    const LONG height = rect.bottom - rect.top;
-    if (width <= 0 || height <= 0) return false;
-
-    return true;
-}
-
-RECT resolveBorderlessFullscreenRect(HWND hwnd, int x, int y, int width, int height) {
-    RECT rect = {};
-    if (getMonitorRect(hwnd, false, rect)) return rect;
-
-    rect.left = x;
-    rect.top = y;
-    rect.right = x + std::max(1, width);
-    rect.bottom = y + std::max(1, height);
-    return rect;
-}
-
 void applyDwmWindowChrome(HWND hwnd, bool darkMode, COLORREF captionColor, COLORREF borderColor, COLORREF textColor) {
     if (!hwnd || !IsWindow(hwnd)) return;
 
@@ -333,129 +285,6 @@ void applyDwmWindowChrome(HWND hwnd, bool darkMode, COLORREF captionColor, COLOR
     setDwmWindowAttribute(hwnd, kDwmwaCaptionColor, &captionColor, sizeof(captionColor));
     setDwmWindowAttribute(hwnd, kDwmwaBorderColor, &borderColor, sizeof(borderColor));
     setDwmWindowAttribute(hwnd, kDwmwaTextColor, &textColor, sizeof(textColor));
-
-    {
-        std::lock_guard<std::mutex> lock(gDwmChromeMutex);
-        gDwmChromeColors[hwnd] = DwmChromeColors{darkMode, captionColor, borderColor, textColor};
-    }
-}
-
-// Re-apply the previously stored dark chrome for a window (used after leaving fullscreen).
-void reapplyDwmWindowChrome(HWND hwnd) {
-    DwmChromeColors colors;
-    {
-        std::lock_guard<std::mutex> lock(gDwmChromeMutex);
-        auto it = gDwmChromeColors.find(hwnd);
-        if (it == gDwmChromeColors.end()) return;
-        colors = it->second;
-    }
-    applyDwmWindowChrome(hwnd, colors.darkMode, colors.caption, colors.border, colors.text);
-}
-
-void setBorderlessFullscreen(HWND hwnd, bool fullscreen, int x, int y, int width, int height) {
-    if (!hwnd || !IsWindow(hwnd)) return;
-
-    if (fullscreen) {
-        {
-            std::lock_guard<std::mutex> lock(gBorderlessFullscreenMutex);
-            if (gBorderlessFullscreenStates.find(hwnd) == gBorderlessFullscreenStates.end()) {
-                BorderlessFullscreenState state;
-                state.style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-                state.exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                state.placement.length = sizeof(WINDOWPLACEMENT);
-                GetWindowPlacement(hwnd, &state.placement);
-                gBorderlessFullscreenStates.emplace(hwnd, state);
-            }
-        }
-
-        RECT fullscreenRect = resolveBorderlessFullscreenRect(hwnd, x, y, width, height);
-        if (IsIconic(hwnd) || IsZoomed(hwnd)) {
-            ShowWindow(hwnd, SW_RESTORE);
-        }
-
-        // Every step below (frame change, then the inset nudge) would otherwise repaint the window
-        // while Compose is still laid out at the old framed size, and those intermediate frames are
-        // what shows as a flash on the way into fullscreen. Suppress painting for the whole
-        // transition and draw exactly once at the end.
-        SendMessageW(hwnd, WM_SETREDRAW, FALSE, 0);
-
-        LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-        LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        style &= ~(LONG_PTR)(WS_CAPTION | WS_THICKFRAME);
-        exStyle &= ~(LONG_PTR)(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE);
-        SetWindowLongPtrW(hwnd, GWL_STYLE, style);
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exStyle);
-
-        SetWindowPos(
-            hwnd,
-            HWND_TOP,
-            fullscreenRect.left,
-            fullscreenRect.top,
-            fullscreenRect.right - fullscreenRect.left,
-            fullscreenRect.bottom - fullscreenRect.top,
-            SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_NOREDRAW
-        );
-
-        // Removing the caption/frame changes the client insets but NOT the outer window rect when
-        // the window was previously maximized (both are the full monitor). AWT only recomputes a
-        // top-level window's insets on an actual size change, so without one it keeps laying Compose
-        // out at the old, inset (framed) client size, leaving an unpainted strip on the right and
-        // bottom (the "white border"). Nudge the size by 1px to force AWT to recompute insets to
-        // zero and re-lay-out its children to fill the borderless client.
-        const int fsWidth = fullscreenRect.right - fullscreenRect.left;
-        const int fsHeight = fullscreenRect.bottom - fullscreenRect.top;
-        SetWindowPos(hwnd, nullptr, 0, 0, fsWidth, fsHeight - 1,
-            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_NOREDRAW);
-        SetWindowPos(hwnd, nullptr, 0, 0, fsWidth, fsHeight,
-            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_NOREDRAW);
-
-        SendMessageW(hwnd, WM_SETREDRAW, TRUE, 0);
-        reapplyDwmWindowChrome(hwnd);
-        RedrawWindow(hwnd, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN);
-        return;
-    }
-
-    BorderlessFullscreenState state;
-    bool hasState = false;
-    {
-        std::lock_guard<std::mutex> lock(gBorderlessFullscreenMutex);
-        auto iterator = gBorderlessFullscreenStates.find(hwnd);
-        if (iterator != gBorderlessFullscreenStates.end()) {
-            state = iterator->second;
-            gBorderlessFullscreenStates.erase(iterator);
-            hasState = true;
-        }
-    }
-    if (!hasState) return;
-
-    SetWindowLongPtrW(hwnd, GWL_STYLE, state.style);
-    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, state.exStyle);
-    SetWindowPos(
-        hwnd,
-        nullptr,
-        0,
-        0,
-        0,
-        0,
-        SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE
-    );
-
-    // Re-adding the caption re-exposes a default (white) title bar; restore the dark chrome and
-    // force a non-client redraw before the placement change so it never flashes through.
-    reapplyDwmWindowChrome(hwnd);
-    RedrawWindow(hwnd, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
-
-    state.placement.length = sizeof(WINDOWPLACEMENT);
-    const bool restoreMaximized = state.placement.showCmd == SW_SHOWMAXIMIZED;
-    if (restoreMaximized) {
-        WINDOWPLACEMENT normalPlacement = state.placement;
-        normalPlacement.showCmd = SW_SHOWNORMAL;
-        SetWindowPlacement(hwnd, &normalPlacement);
-        ShowWindow(hwnd, SW_MAXIMIZE);
-        return;
-    }
-
-    SetWindowPlacement(hwnd, &state.placement);
 }
 
 bool containsCaseInsensitive(const std::string &haystack, const std::string &needle) {
@@ -3666,27 +3495,6 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_applyWindowChrome(
     if (hwnd && IsWindow(hwnd)) {
         SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, (LONG_PTR)GetStockObject(BLACK_BRUSH));
     }
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setWindowBorderlessFullscreen(
-    JNIEnv *,
-    jobject,
-    jlong windowHwnd,
-    jboolean fullscreen,
-    jint x,
-    jint y,
-    jint width,
-    jint height
-) {
-    setBorderlessFullscreen(
-        (HWND)(intptr_t)windowHwnd,
-        fullscreen == JNI_TRUE,
-        x,
-        y,
-        width,
-        height
-    );
 }
 
 extern "C" JNIEXPORT void JNICALL

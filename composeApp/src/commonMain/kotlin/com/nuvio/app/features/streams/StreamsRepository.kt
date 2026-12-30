@@ -13,10 +13,6 @@ import com.nuvio.app.features.plugins.PluginRepository
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.plugins.PluginsUiState
 import com.nuvio.app.features.servers.ServerStreams
-import com.nuvio.app.features.usenet.BuiltInUsenetOrder
-import com.nuvio.app.features.usenet.UsenetPlayback
-import com.nuvio.app.features.usenet.UsenetRepository
-import com.nuvio.app.features.usenet.UsenetStreamSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -40,18 +36,6 @@ object StreamsRepository {
     private var activeRequestKey: String? = null
     /** The saved link offered to the current search, and the key it is saved under. */
     private var reusedLink: Pair<StreamItem, String>? = null
-
-    init {
-        // A release that just failed for good, or played, is relabelled and moved in the list on screen.
-        scope.launch {
-            UsenetPlayback.outcomeChanges.drop(1).collect {
-                _uiState.update { current ->
-                    val groups = UsenetPlayback.arrangeOutcomes(current.groups)
-                    if (groups === current.groups) current else current.copy(groups = groups)
-                }
-            }
-        }
-    }
 
     fun requestToken(
         type: String,
@@ -198,9 +182,7 @@ object StreamsRepository {
             groupByRepository = pluginUiState.groupStreamsByRepository,
         )
         // Built-in sources are searched on play, so a title can play even with no addon installed.
-        val usenetSource = if (isNativeServerRequest) null else UsenetStreamSource.create(type, videoId, season, episode, parentMetaId)
-
-        if (installedAddons.isEmpty() && pluginProviderGroups.isEmpty() && serverSources.isEmpty() && usenetSource == null) {
+        if (installedAddons.isEmpty() && pluginProviderGroups.isEmpty() && serverSources.isEmpty()) {
             _uiState.value = StreamsUiState(
                 requestToken = requestToken,
                 isAnyLoading = false,
@@ -225,7 +207,7 @@ object StreamsRepository {
 
         log.d { "Found ${streamAddons.size} addons for stream type=$type id=$videoId" }
 
-        if (streamAddons.isEmpty() && pluginProviderGroups.isEmpty() && serverSources.isEmpty() && usenetSource == null) {
+        if (streamAddons.isEmpty() && pluginProviderGroups.isEmpty() && serverSources.isEmpty()) {
             _uiState.value = StreamsUiState(
                 requestToken = requestToken,
                 isAnyLoading = false,
@@ -244,15 +226,8 @@ object StreamsRepository {
             streamAddons = streamAddons,
             serverSources = serverSources,
             pluginProviderGroups = pluginProviderGroups,
-            usenetSource = usenetSource,
         )
-        // Built-in Usenet is listed where it was placed among the addons, and counts as one for auto-play.
-        val installedAddonOrder = BuiltInUsenetOrder.sourceOrder(
-            addonNames = streamAddons.map { it.addonName },
-            addonUrls = streamAddons.map { it.manifestUrl },
-            usenetName = usenetSource?.addonName,
-            addonsAbove = UsenetRepository.sources().addonsAbove,
-        )
+        val installedAddonOrder = streamAddons.map { it.addonName }
         val initialGroups = StreamAutoPlaySelector.orderAddonStreams(streamAddons.map { addon ->
             AddonStreamGroup(
                 addonName = addon.addonName,
@@ -267,7 +242,7 @@ object StreamsRepository {
                 streams = emptyList(),
                 isLoading = true,
             )
-        } + serverSources.map { it.loadingGroup() } + listOfNotNull(usenetSource?.loadingGroup()),
+        } + serverSources.map { it.loadingGroup() },
             installedAddonOrder, preferredGroupIds)
         val isInitiallyLoading = initialGroups.any { it.isLoading }
         // A saved link plays at once; the search still runs so the list is there if it fails.
@@ -303,7 +278,7 @@ object StreamsRepository {
             val autoPlayRuntimeSeconds = MetaDetailsRepository.peek(type, parentMetaId ?: videoId)
                 ?.let { meta -> com.nuvio.app.features.downloads.DownloadRuntimeResolver.runtimeSeconds(meta, videoId) }
             val installedAddonIds = streamAddons.map { it.addonId }.toSet()
-            val autoPlayAddonIds = installedAddonIds + listOfNotNull(usenetSource?.addonId)
+            val autoPlayAddonIds = installedAddonIds
             var autoSelectTriggered = reused != null
             var timeoutElapsed = false
             // Started once some add-on has a playable stream while another is still loading (see below).
@@ -423,12 +398,10 @@ object StreamsRepository {
 
             fun presentStreamGroup(group: AddonStreamGroup): AddonStreamGroup {
                 log.i { "Stream presentation started: video=$videoId source=${group.addonName} count=${group.streams.size}" }
-                // Results held from earlier predate releases tried since: label and arrange them again.
-                val arrangedGroup = UsenetPlayback.arrangeOutcomes(group)
                 val badgeGroup = StreamBadgePresentation.apply(
-                    groups = listOf(arrangedGroup),
+                    groups = listOf(group),
                     rules = streamBadgeRules,
-                ).firstOrNull() ?: arrangedGroup
+                ).firstOrNull() ?: group
                 return DebridStreamPresentation.apply(
                     groups = listOf(badgeGroup),
                     settings = debridSettings,

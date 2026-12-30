@@ -32,26 +32,6 @@ internal data class PlaybackBufferSettings(
         const val MIN_APPLIED_BUFFER_MB = 25
     }
 
-    fun sanitized(nativeMemory: Boolean, maxTargetMb: Int): PlaybackBufferSettings {
-        val maxDurationMs = (if (nativeMemory) MAX_DURATION_SEC_NATIVE else MAX_DURATION_SEC_HEAP) * 1_000
-        val minMs = minBufferMs.coerceIn(MIN_DURATION_SEC * 1_000, maxDurationMs)
-        val maxMs = maxBufferMs.coerceIn(minMs, maxDurationMs)
-        val targetMb = targetBufferSizeMb
-            .coerceIn(MIN_TARGET_MB, maxTargetMb.coerceAtLeast(MIN_TARGET_MB))
-            .coerceAtLeast(MIN_APPLIED_BUFFER_MB)
-        return copy(
-            minBufferMs = minMs,
-            maxBufferMs = maxMs,
-            bufferForPlaybackMs = bufferForPlaybackMs
-                .coerceIn(MIN_START_SEC * 1_000, MAX_START_SEC * 1_000)
-                .coerceAtMost(minMs),
-            bufferForPlaybackAfterRebufferMs = bufferForPlaybackAfterRebufferMs
-                .coerceIn(MIN_START_SEC * 1_000, MAX_REBUFFER_SEC * 1_000)
-                .coerceAtMost(minMs),
-            backBufferDurationMs = backBufferDurationMs.coerceIn(0, MAX_BACK_SEC * 1_000),
-            targetBufferSizeMb = if (nativeMemory) targetMb else targetMb,
-        )
-    }
 }
 
 internal expect fun playbackHeapBufferMaxMb(): Int

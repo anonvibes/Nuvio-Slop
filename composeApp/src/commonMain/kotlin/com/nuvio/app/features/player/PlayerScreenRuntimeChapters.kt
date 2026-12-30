@@ -27,14 +27,6 @@ internal suspend fun PlayerScreenRuntime.loadChaptersIfNeeded() {
     onChaptersLoaded(loaded)
 }
 
-internal fun PlayerScreenRuntime.openChaptersPanel() {
-    if (chapters.isEmpty()) return
-    showChaptersPanel = true
-    showSourcesPanel = false
-    showEpisodesPanel = false
-    controlsVisible = false
-}
-
 internal fun PlayerScreenRuntime.selectChapter(index: Int) {
     val chapter = chapters.getOrNull(index) ?: return
     showChaptersPanel = false

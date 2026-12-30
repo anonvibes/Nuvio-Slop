@@ -5,8 +5,7 @@
  * shortcuts controls.js already handles, with upstream's Kotlin controller
  * layout: D-pad seeks/volume (or moves in panels), A plays/pauses or picks the
  * focused row, B goes back, LB/RB seek, X audio, Y subtitles, Menu episodes and
- * View sources. The legacy Compose app polls the controller natively and sets
- * state.nativeControllerInput, so this stays off there to avoid double input.
+ * View sources.
  */
 (() => {
   if (typeof navigator === "undefined" || typeof navigator.getGamepads !== "function") return;
@@ -23,9 +22,6 @@
   const heldDirections = new Map();
   let frame = 0;
 
-  const nativeInputActive = () => {
-    try { return typeof state !== "undefined" && state && state.nativeControllerInput === true; } catch (_) { return false; }
-  };
   const target = () => document.activeElement && document.activeElement !== document.body ? document.activeElement : document.body;
   const key = (type, code) => {
     const keyName = code.startsWith("Key") ? code.slice(3).toLowerCase() : code === "Space" ? " " : code;
@@ -84,7 +80,7 @@
     const connected = pads.filter(pad => pad && pad.connected);
     if (!connected.length) { pressedButtons.clear(); heldDirections.clear(); return; }
     frame = requestAnimationFrame(tick);
-    if (nativeInputActive() || document.visibilityState !== "visible" || !document.hasFocus()) {
+    if (document.visibilityState !== "visible" || !document.hasFocus()) {
       pressedButtons.clear(); heldDirections.clear(); return;
     }
     const now = performance.now();

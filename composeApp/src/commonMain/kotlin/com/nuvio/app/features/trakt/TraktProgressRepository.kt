@@ -54,8 +54,6 @@ private const val METADATA_FETCH_TIMEOUT_MS = 3_500L
 private const val METADATA_FETCH_CONCURRENCY = 5
 private const val METADATA_HYDRATION_LIMIT = 110
 private const val REFRESH_BASE_INTERVAL_MS = 60L * 1000L
-private const val EPISODE_PROGRESS_CACHE_TTL_MS = 30L * 60L * 1000L
-private const val EPISODE_PROGRESS_FETCH_THROTTLE_MS = 60L * 1000L
 private const val OPTIMISTIC_PROGRESS_TTL_MS = 3L * 60L * 1000L
 private const val MILLIS_PER_DAY = 24L * 60L * 60L * 1000L
 private const val AMBIGUOUS_ID_MARKER = "__ambiguous__"
@@ -99,10 +97,6 @@ object TraktProgressRepository {
     private var lastKnownMoviesWatchedAt: String? = null
     private var lastKnownEpisodeActivityFingerprint: String? = null
     private var lastKnownActivityFingerprint: String? = null
-    private val episodeProgressMutex = Mutex()
-    private val episodeProgressFetchedAtMsByContentId = mutableMapOf<String, Long>()
-    private val episodeProgressLastAttemptAtMsByContentId = mutableMapOf<String, Long>()
-    private val inFlightEpisodeProgressContentIds = mutableSetOf<String>()
     private var watchedShowEpisodesById: Map<String, Set<Pair<Int, Int>>> = emptyMap()
     private var showIdToTraktPathId: Map<String, String> = emptyMap()
     private var showIdSiblingsMap: Map<String, Set<String>> = emptyMap()
@@ -206,57 +200,7 @@ object TraktProgressRepository {
         ensureLoaded()
         invalidateInFlightRefreshes()
         resetActivitySnapshot()
-        episodeProgressMutex.withLock {
-            episodeProgressFetchedAtMsByContentId.clear()
-            episodeProgressLastAttemptAtMsByContentId.clear()
-            inFlightEpisodeProgressContentIds.clear()
-        }
         refreshNow()
-    }
-
-    suspend fun refreshEpisodeProgress(
-        contentId: String,
-        forceRefresh: Boolean = false,
-    ) {
-        ensureLoaded()
-        val normalizedContentId = contentId.trim()
-        if (normalizedContentId.isBlank()) return
-        val headers = TraktAuthRepository.authorizedHeaders() ?: return
-        val cacheKey = canonicalLookupKey(normalizedContentId)
-        val now = TraktPlatformClock.nowEpochMs()
-
-        var shouldFetch = forceRefresh
-        episodeProgressMutex.withLock {
-            val lastFetchedAt = episodeProgressFetchedAtMsByContentId[cacheKey] ?: 0L
-            val isFresh = lastFetchedAt > 0L && now - lastFetchedAt <= EPISODE_PROGRESS_CACHE_TTL_MS
-            if (!forceRefresh && isFresh) return
-
-            val lastAttemptAt = episodeProgressLastAttemptAtMsByContentId[cacheKey] ?: 0L
-            if (!forceRefresh && now - lastAttemptAt < EPISODE_PROGRESS_FETCH_THROTTLE_MS) return
-
-            if (!inFlightEpisodeProgressContentIds.add(cacheKey)) return
-            episodeProgressLastAttemptAtMsByContentId[cacheKey] = now
-            shouldFetch = true
-        }
-
-        if (!shouldFetch) return
-
-        try {
-            val entries = fetchEpisodeProgressEntries(headers = headers, contentId = normalizedContentId)
-            remoteEntriesSnapshot = mergeNewestByVideoId(remoteEntriesSnapshot + entries)
-            reconcileOptimisticProgress(remoteEntriesSnapshot)
-            publishProgressState(entries = remoteEntriesSnapshot)
-            episodeProgressMutex.withLock {
-                episodeProgressFetchedAtMsByContentId[cacheKey] = TraktPlatformClock.nowEpochMs()
-            }
-            if (entries.isNotEmpty()) {
-                launchHydration(requestId = refreshRequestId, entries = _uiState.value.entries)
-            }
-        } finally {
-            episodeProgressMutex.withLock {
-                inFlightEpisodeProgressContentIds.remove(cacheKey)
-            }
-        }
     }
 
     private suspend fun refreshIfActivityChanged() {
@@ -291,9 +235,6 @@ object TraktProgressRepository {
         ).joinToString("|")
         if (episodeFingerprint != lastKnownEpisodeActivityFingerprint) {
             lastKnownEpisodeActivityFingerprint = episodeFingerprint
-            episodeProgressMutex.withLock {
-                episodeProgressFetchedAtMsByContentId.clear()
-            }
         }
 
         val fingerprint = listOfNotNull(
@@ -322,9 +263,6 @@ object TraktProgressRepository {
         watchedShowEpisodesById = emptyMap()
         showIdToTraktPathId = emptyMap()
         showIdSiblingsMap = emptyMap()
-        episodeProgressFetchedAtMsByContentId.clear()
-        episodeProgressLastAttemptAtMsByContentId.clear()
-        inFlightEpisodeProgressContentIds.clear()
     }
 
     private suspend fun refreshNowInternal() {
@@ -880,120 +818,6 @@ object TraktProgressRepository {
                 }
             }
         }
-    }
-
-    private suspend fun fetchEpisodeProgressEntries(
-        headers: Map<String, String>,
-        contentId: String,
-    ): List<WatchProgressEntry> = withContext(Dispatchers.Default) {
-        val pathId = resolveToTraktAcceptedId(headers = headers, contentId = contentId)
-        val response = httpRequestRaw(
-            method = "GET",
-            url = "$BASE_URL/shows/$pathId/progress/watched?hidden=false&specials=false&count_specials=false",
-            headers = headers,
-            body = "",
-        )
-        if (response.status !in 200..299) return@withContext emptyList()
-
-        val progress = runCatching {
-            json.decodeFromString<TraktShowProgressResponse>(response.body)
-        }.getOrNull() ?: return@withContext emptyList()
-
-        val completed = mutableListOf<WatchProgressEntry>()
-        progress.seasons.orEmpty()
-            .filter { season -> (season.number ?: 0) > 0 }
-            .forEach { season ->
-                val seasonNumber = season.number ?: return@forEach
-                season.episodes.orEmpty()
-                    .filter { episode -> episode.completed == true && (episode.number ?: 0) > 0 }
-                    .forEach { episode ->
-                        val episodeNumber = episode.number ?: return@forEach
-                        completed += mapShowProgressEpisode(
-                            contentId = contentId,
-                            season = seasonNumber,
-                            episode = episodeNumber,
-                            lastWatchedAt = episode.lastWatchedAt,
-                        )
-                    }
-            }
-
-        val inProgress = fetchPlaybackEntries(headers)
-            .filter { entry ->
-                entry.parentMetaId == contentId &&
-                    entry.seasonNumber != null &&
-                    entry.episodeNumber != null
-            }
-
-        mergeNewestByVideoId(completed + inProgress)
-    }
-
-    private suspend fun resolveToTraktAcceptedId(
-        headers: Map<String, String>,
-        contentId: String,
-    ): String {
-        val parsed = parseTraktContentIds(contentId)
-        parsed.imdb?.takeIf { it.isNotBlank() }?.let { return it }
-        parsed.trakt?.let { return it.toString() }
-
-        val tmdb = parsed.tmdb
-        if (tmdb != null) {
-            showIdToTraktPathId["tmdb:$tmdb"]?.let { return it }
-            runCatching {
-                TmdbService.tmdbToImdb(tmdbId = tmdb, mediaType = "series")
-                    ?: TmdbService.tmdbToImdb(tmdbId = tmdb, mediaType = "movie")
-            }.getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
-
-            val response = runCatching {
-                httpRequestRaw(
-                    method = "GET",
-                    url = "$BASE_URL/search/tmdb/$tmdb?type=show",
-                    headers = headers,
-                    body = "",
-                )
-            }.getOrNull()
-            if (response != null && response.status in 200..299) {
-                val result = runCatching {
-                    json.decodeFromString<List<TraktSearchResult>>(response.body)
-                }.getOrDefault(emptyList()).firstOrNull()
-                result?.show?.ids?.let { ids ->
-                    ids.imdb?.takeIf { it.isNotBlank() }?.let { return it }
-                    ids.slug?.takeIf { it.isNotBlank() }?.let { return it }
-                    ids.trakt?.let { return it.toString() }
-                }
-            }
-            return "tmdb:$tmdb"
-        }
-
-        return contentId
-    }
-
-    private fun mapShowProgressEpisode(
-        contentId: String,
-        season: Int,
-        episode: Int,
-        lastWatchedAt: String?,
-    ): WatchProgressEntry {
-        return WatchProgressEntry(
-            contentType = "series",
-            parentMetaId = contentId,
-            parentMetaType = "series",
-            videoId = buildPlaybackVideoId(
-                parentMetaId = contentId,
-                seasonNumber = season,
-                episodeNumber = episode,
-                fallbackVideoId = null,
-            ),
-            title = contentId,
-            seasonNumber = season,
-            episodeNumber = episode,
-            episodeTitle = null,
-            lastPositionMs = 1L,
-            durationMs = 1L,
-            lastUpdatedEpochMs = rankedTimestamp(lastWatchedAt, fallbackIndex = 0),
-            isCompleted = true,
-            progressPercent = 100f,
-            source = WatchProgressSourceTraktShowProgress,
-        )
     }
 
     private fun watchedShowLookupKeys(ids: TraktExternalIds?): List<String> {

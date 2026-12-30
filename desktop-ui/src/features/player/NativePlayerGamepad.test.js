@@ -14,7 +14,7 @@ function press(index) { pressed.add(index); step(); pressed.delete(index); step(
 
 beforeEach(() => {
   pressed = new Set(); frames = []; keys = [];
-  controls = { state: { nativeControllerInput: false, isFullscreen: false, isInPip: false }, activeModal: '', send: vi.fn() };
+  controls = { state: { isFullscreen: false, isInPip: false }, activeModal: '', send: vi.fn() };
   vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   const pad = () => ({ connected: true, axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, (_, index) => ({ pressed: pressed.has(index), value: pressed.has(index) ? 1 : 0 })) });
   const navigatorStub = { getGamepads: () => [pad()] };
@@ -49,12 +49,6 @@ it('picks the focused row with A instead of toggling playback', () => {
   document.body.append(row); row.focus();
   press(0);
   expect(click).toHaveBeenCalledTimes(1);
-  expect(keys).toEqual([]);
-});
-
-it('stays off while the Compose app polls the controller natively', () => {
-  controls.state.nativeControllerInput = true;
-  press(0); press(1);
   expect(keys).toEqual([]);
 });
 

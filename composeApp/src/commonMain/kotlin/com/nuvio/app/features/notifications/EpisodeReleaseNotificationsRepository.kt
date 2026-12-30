@@ -62,10 +62,6 @@ object EpisodeReleaseNotificationsRepository {
                 if (changed) {
                     persist()
                 }
-
-                if (_uiState.value.isEnabled) {
-                    refreshScheduledNotifications()
-                }
             }
         }
     }
@@ -74,14 +70,14 @@ object EpisodeReleaseNotificationsRepository {
         if (hasLoaded) return
         loadFromDisk()
         scope.launch {
-            syncAuthorizationState(refreshIfEnabled = true)
+            syncAuthorizationState()
         }
     }
 
     fun onProfileChanged() {
         loadFromDisk()
         scope.launch {
-            syncAuthorizationState(refreshIfEnabled = true)
+            syncAuthorizationState()
         }
     }
 
@@ -109,138 +105,6 @@ object EpisodeReleaseNotificationsRepository {
             errorMessage = null,
         )
         persist()
-
-        scope.launch {
-            refreshScheduledNotifications()
-        }
-    }
-
-    fun setEnabled(enabled: Boolean) {
-        ensureLoaded()
-        scope.launch {
-            if (!enabled) {
-                runCatching { EpisodeReleaseNotificationPlatform.clearScheduledEpisodeReleaseNotifications() }
-                    .onFailure { error ->
-                        log.w { "Failed to clear episode release notifications: ${error.message}" }
-                    }
-                _uiState.value = _uiState.value.copy(
-                    isEnabled = false,
-                    isLoading = false,
-                    scheduledCount = 0,
-                    statusMessage = null,
-                    errorMessage = null,
-                )
-                persist()
-                return@launch
-            }
-
-            _uiState.value = _uiState.value.copy(
-                isLoading = true,
-                errorMessage = null,
-            )
-
-            val granted = runCatching { EpisodeReleaseNotificationPlatform.requestAuthorization() }
-                .onFailure { error ->
-                    log.e(error) { "Failed to request episode release notification permission" }
-                }
-                .getOrDefault(false)
-
-            if (!granted) {
-                _uiState.value = _uiState.value.copy(
-                    isEnabled = false,
-                    isLoading = false,
-                    permissionGranted = false,
-                    scheduledCount = 0,
-                    statusMessage = null,
-                    errorMessage = getString(Res.string.settings_notifications_permission_disabled),
-                )
-                persist()
-                return@launch
-            }
-
-            _uiState.value = _uiState.value.copy(
-                isEnabled = true,
-                isLoading = false,
-                permissionGranted = true,
-                statusMessage = null,
-                errorMessage = null,
-            )
-            persist()
-            refreshScheduledNotifications()
-        }
-    }
-
-    fun sendTestNotification() {
-        ensureLoaded()
-        scope.launch {
-            val target = currentTestTarget()
-            if (target == null) {
-                _uiState.value = _uiState.value.copy(
-                    isSendingTest = false,
-                    statusMessage = null,
-                    errorMessage = getString(Res.string.settings_notifications_test_requires_saved_show),
-                )
-                return@launch
-            }
-
-            _uiState.value = _uiState.value.copy(
-                isSendingTest = true,
-                statusMessage = null,
-                errorMessage = null,
-            )
-
-            val granted = runCatching { EpisodeReleaseNotificationPlatform.requestAuthorization() }
-                .onFailure { error ->
-                    log.e(error) { "Failed to request permission for test notification" }
-                }
-                .getOrDefault(false)
-
-            if (!granted) {
-                _uiState.value = _uiState.value.copy(
-                    isSendingTest = false,
-                    permissionGranted = false,
-                    statusMessage = null,
-                    errorMessage = getString(Res.string.settings_notifications_permission_disabled),
-                )
-                return@launch
-            }
-
-            val request = EpisodeReleaseNotificationRequest(
-                requestId = "episode-release-test-${ProfileRepository.activeProfileId}-${EpisodeReleaseDatePlatform.nowEpochMs()}",
-                notificationTitle = target.name,
-                notificationBody = getString(Res.string.notifications_test_preview_body),
-                releaseDateIso = CurrentDateProvider.todayIsoDate(),
-                deepLinkUrl = buildMetaDeepLinkUrl(type = target.type, id = target.id),
-                backdropUrl = target.banner ?: target.poster,
-            )
-
-            runCatching {
-                EpisodeReleaseNotificationPlatform.showTestNotification(request)
-            }.onFailure { error ->
-                log.e(error) { "Failed to send test notification" }
-            }.onSuccess {
-                _uiState.value = _uiState.value.copy(
-                    isSendingTest = false,
-                    permissionGranted = true,
-                    statusMessage = getString(Res.string.notifications_test_sent_for, target.name),
-                    errorMessage = null,
-                )
-            }.onFailure {
-                _uiState.value = _uiState.value.copy(
-                    isSendingTest = false,
-                    permissionGranted = true,
-                    statusMessage = null,
-                    errorMessage = getString(Res.string.notifications_test_send_failed),
-                )
-            }
-        }
-    }
-
-    fun refreshAsync() {
-        ensureLoaded()
-        scope.launch {
-            refreshScheduledNotifications()
-        }
     }
 
     private fun loadFromDisk() {
@@ -284,7 +148,7 @@ object EpisodeReleaseNotificationsRepository {
         )
     }
 
-    private suspend fun syncAuthorizationState(refreshIfEnabled: Boolean) {
+    private suspend fun syncAuthorizationState() {
         val granted = runCatching { EpisodeReleaseNotificationPlatform.notificationsAuthorized() }
             .onFailure { error ->
                 log.w { "Failed to read episode release notification permission: ${error.message}" }
@@ -299,10 +163,6 @@ object EpisodeReleaseNotificationsRepository {
                 else -> _uiState.value.errorMessage
             },
         )
-
-        if (refreshIfEnabled && _uiState.value.isEnabled) {
-            refreshScheduledNotifications()
-        }
     }
 
     private fun reconcileTrackedShows(state: LibraryUiState): Boolean {
@@ -336,87 +196,6 @@ object EpisodeReleaseNotificationsRepository {
         return CurrentDateProvider.todayIsoDate()
     }
 
-    private suspend fun refreshScheduledNotifications() {
-        refreshMutex.withLock {
-            LibraryRepository.ensureLoaded()
-
-            val currentLibraryState = LibraryRepository.uiState.value
-            val trackedShowsChanged = reconcileTrackedShows(currentLibraryState)
-            if (trackedShowsChanged) {
-                persist()
-            }
-
-            val permissionGranted = runCatching { EpisodeReleaseNotificationPlatform.notificationsAuthorized() }
-                .onFailure { error ->
-                    log.w { "Failed to refresh episode release notification permission: ${error.message}" }
-                }
-                .getOrDefault(false)
-
-            if (!_uiState.value.isEnabled || !permissionGranted) {
-                runCatching { EpisodeReleaseNotificationPlatform.clearScheduledEpisodeReleaseNotifications() }
-                    .onFailure { error ->
-                        log.w { "Failed to clear scheduled episode release notifications: ${error.message}" }
-                    }
-                _uiState.value = _uiState.value.copy(
-                    isLoading = false,
-                    permissionGranted = permissionGranted,
-                    scheduledCount = 0,
-                    testTargetTitle = currentTestTarget()?.name,
-                    errorMessage = if (_uiState.value.isEnabled && !permissionGranted) {
-                        runBlocking { getString(Res.string.settings_notifications_permission_disabled) }
-                    } else {
-                        null
-                    },
-                )
-                return
-            }
-
-            _uiState.value = _uiState.value.copy(
-                isLoading = true,
-                permissionGranted = true,
-                errorMessage = null,
-            )
-
-            if (trackedShowsByKey.isEmpty()) {
-                runCatching { EpisodeReleaseNotificationPlatform.clearScheduledEpisodeReleaseNotifications() }
-                _uiState.value = _uiState.value.copy(
-                    isLoading = false,
-                    scheduledCount = 0,
-                    testTargetTitle = currentTestTarget()?.name,
-                    errorMessage = null,
-                )
-                return
-            }
-
-            AddonRepository.initialize()
-            withTimeoutOrNull(10_000L) {
-                AddonRepository.awaitManifestsLoaded()
-            }
-
-            val semaphore = Semaphore(metadataFetchConcurrency)
-            val requests = trackedShowsByKey.values.map { trackedShow ->
-                scope.async {
-                    semaphore.withPermit {
-                        buildRequestsForShow(trackedShow)
-                    }
-                }
-            }.awaitAll().flatten()
-
-            runCatching {
-                EpisodeReleaseNotificationPlatform.scheduleEpisodeReleaseNotifications(requests)
-            }.onFailure { error ->
-                log.e(error) { "Failed to schedule episode release notifications" }
-            }
-
-            _uiState.value = _uiState.value.copy(
-                isLoading = false,
-                permissionGranted = true,
-                scheduledCount = requests.size,
-                testTargetTitle = currentTestTarget()?.name,
-                errorMessage = null,
-            )
-        }
-    }
 
     private fun updateTestTargetState() {
         _uiState.value = _uiState.value.copy(

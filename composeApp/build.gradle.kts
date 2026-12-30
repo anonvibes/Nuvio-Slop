@@ -709,43 +709,7 @@ val buildMacosPlayerBridge = tasks.register<Exec>("buildMacosPlayerBridge") {
     commandLine(macosPlayerBridgeCommand)
 }
 
-// ---- Linux player bridge (system libmpv, X11 "wid" embedding) ----
-// Compiles a single JNI .so against the system libmpv + JDK JNI headers.
-// Requires a C++ toolchain, pkg-config, and libmpv development files on the
-// build host (all provided by the Nix dev shell).
 val isLinuxHost = System.getProperty("os.name").contains("linux", ignoreCase = true)
-val linuxPlayerBridgeSource = layout.projectDirectory.file("src/desktopMain/native/linux/player_bridge.cpp")
-val linuxPlayerBridgeOutput = layout.buildDirectory.file("native/linux/libplayer_bridge.so")
-val linuxPlayerBridgeJavaHome = providers.systemProperty("java.home").get()
-val linuxPlayerBridgeSourceFile = linuxPlayerBridgeSource.asFile
-val linuxPlayerBridgeOutputFile = linuxPlayerBridgeOutput.get().asFile
-// Keep the distributed bridge compatible with x86-64 CPUs without AVX.
-val linuxPlayerBridgeCpuFlags = if (isLinuxHost && normalizedLinuxArch(System.getProperty("os.arch")) == "x86_64") {
-    "-march=x86-64 -mtune=generic"
-} else {
-    ""
-}
-val buildLinuxPlayerBridge = tasks.register<Exec>("buildLinuxPlayerBridge") {
-    notCompatibleWithConfigurationCache("Builds a host-local player bridge against system libmpv.")
-    enabled = isLinuxHost
-    inputs.file(linuxPlayerBridgeSourceFile)
-    inputs.property("cpuFlags", linuxPlayerBridgeCpuFlags)
-    outputs.file(linuxPlayerBridgeOutputFile)
-    val src = linuxPlayerBridgeSourceFile.absolutePath
-    val out = linuxPlayerBridgeOutputFile.absolutePath
-    val outParent = linuxPlayerBridgeOutputFile.parentFile
-    val jni = "$linuxPlayerBridgeJavaHome/include"
-    doFirst { outParent.mkdirs() }
-    commandLine(
-        "bash", "-c",
-        "c++ -std=c++17 -shared -fPIC -O2 " +
-            "-I'$jni' -I'$jni/linux' " +
-            "$(pkg-config --cflags mpv webkit2gtk-4.1 gtk+-3.0 x11 xcomposite xext) " +
-            "$linuxPlayerBridgeCpuFlags " +
-            "'$src' -o '$out' " +
-            "$(pkg-config --libs mpv webkit2gtk-4.1 gtk+-3.0 x11 xcomposite xext) -lpthread",
-    )
-}
 
 val windowsPlayerBridgeArch = when (System.getProperty("os.arch").lowercase()) {
     "aarch64", "arm64" -> "arm64"
@@ -1015,15 +979,6 @@ tasks.withType<Jar>().configureEach {
     // Native player bridge + runtime libs are shipped as static jpackage app resources
     // (see prepareWindowsAppResources / prepareMacosPlayerAppResources) instead of jar
     // resources, so they never need to be extracted to disk at runtime.
-    if (isLinuxHost && name == "desktopJar") {
-        dependsOn(buildLinuxPlayerBridge)
-        from(linuxPlayerBridgeOutput) {
-            into("native/linux")
-        }
-        from(layout.projectDirectory.file("src/desktopMain/native/linux/engine/libnuvio_engine.so")) {
-            into("native/linux")
-        }
-    }
 }
 
 tasks.matching { it.name == "prepareAppResources" }.configureEach {
@@ -1351,8 +1306,6 @@ kotlin {
                 implementation(libs.ksoup)
                 implementation(libs.sentry.jvm)
                 implementation(libs.jna)
-                implementation(libs.dbus.java.core)
-                implementation(libs.dbus.java.transport.native.unixsocket)
                 implementation(files("libs/nuvio-engine-jvm-0.1.7.jar"))
                 implementation(
                     files(downloadDesktopAudioSyncRuntime.map { task -> task.flatMap { it.outputFile } })
@@ -1433,7 +1386,7 @@ tasks.matching {
 
 compose.desktop {
     application {
-        mainClass = "com.nuvio.app.MainKt"
+        mainClass = "com.nuvio.desktop.bridge.MainKt"
         val smokePlayerUrl = providers.gradleProperty("nuvio.desktop.smokePlayerUrl").orNull
             ?: System.getenv("NUVIO_DESKTOP_SMOKE_PLAYER_URL")
         val imageTelemetryEnabled = providers.gradleProperty("nuvio.desktop.imageTelemetry").orNull

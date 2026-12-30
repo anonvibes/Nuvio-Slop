@@ -2,7 +2,6 @@ package com.nuvio.app.features.watchprogress
 
 import com.nuvio.app.features.cloud.TorboxCloudLibraryPosterUrl
 import com.nuvio.app.features.details.MetaVideo
-import com.nuvio.app.features.trakt.parseTraktIsoDateTimeToEpochMs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -504,19 +503,6 @@ class WatchProgressRulesTest {
         )
 
         assertEquals("kitsu:244:2", item.videoId)
-    }
-
-    @Test
-    fun `parseReleaseDateToEpochMs handles ISO and date-only formats`() {
-        val t1 = parseReleaseDateToEpochMs("2026-05-24T15:00:00Z")
-        assertEquals(1779634800000L, t1)
-
-        val t2 = parseReleaseDateToEpochMs("2026-05-24")
-        assertEquals(parseTraktIsoDateTimeToEpochMs("2026-05-24T00:00:00Z"), t2)
-
-        assertNull(parseReleaseDateToEpochMs(null))
-        assertNull(parseReleaseDateToEpochMs("   "))
-        assertNull(parseReleaseDateToEpochMs("invalid-date"))
     }
 
     private fun entry(

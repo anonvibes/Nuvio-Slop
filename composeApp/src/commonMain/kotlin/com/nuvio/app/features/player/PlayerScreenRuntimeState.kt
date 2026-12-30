@@ -23,7 +23,6 @@ import com.nuvio.app.features.tracking.TrackingMediaReference
 import com.nuvio.app.features.watched.WatchedUiState
 import com.nuvio.app.features.watchprogress.WatchProgressUiState
 import kotlinx.coroutines.CoroutineScope
-import com.nuvio.app.features.usenet.UsenetFallbackSession
 import kotlinx.coroutines.Job
 import kotlin.time.TimeMark
 
@@ -67,21 +66,6 @@ internal class PlayerReleaseSurfaceRetention {
         return true
     }
 }
-
-/**
- * Audio/subtitle selection captured right before the playback engine changes, together with the
- * engine expected to take over. Re-applied as soon as the new engine exposes its track list.
- */
-internal data class PendingEngineSwitchTrackPreference(
-    val sourceIdentity: String,
-    val capturedController: PlayerEngineController?,
-    val targetEngine: AndroidPlaybackEngine,
-    val preference: PersistedPlayerTrackPreference,
-    val hasAudioSelection: Boolean,
-    val hasSubtitleSelection: Boolean,
-    val audioApplied: Boolean = false,
-    val subtitleApplied: Boolean = false,
-)
 
 internal class PlayerScreenRuntime(
     args: PlayerScreenArgs,
@@ -238,7 +222,6 @@ internal class PlayerScreenRuntime(
     /** The source whose chapters [chapters] holds, so a rebuffer does not read them again. */
     var chaptersLoadedForSourceUrl: String? = null
     var showSubmitIntroModal by mutableStateOf(false)
-    var showSwitchEngineConfirm by mutableStateOf(false)
     var submitIntroSegmentType by mutableStateOf("intro")
     var submitIntroStartTimeStr by mutableStateOf("00:00")
     var submitIntroEndTimeStr by mutableStateOf("00:00")
@@ -298,12 +281,8 @@ internal class PlayerScreenRuntime(
     var sourceFallbackJob: Job? = null
     /** Source already checked for being an error clip (fork change, see tryFallbackAfterErrorClip). */
     var errorClipCheckedSourceUrl: String? = null
-    /** Automatic Usenet fallback of the release playing now, from the stream screen or a source switch. */
-    var usenetFallbackSession: UsenetFallbackSession? = null
-    var usenetFallbackJob: Job? = null
     val sourceReplacementInProgress: Boolean
-        get() = credentialRefreshJob?.isActive == true || sourceFallbackJob?.isActive == true ||
-            usenetFallbackJob?.isActive == true
+        get() = credentialRefreshJob?.isActive == true || sourceFallbackJob?.isActive == true
 
     var showAudioModal by mutableStateOf(false)
     var showSubtitleModal by mutableStateOf(false)
@@ -333,10 +312,6 @@ internal class PlayerScreenRuntime(
     var streamInfoLiveActive by mutableStateOf(false)
     val streamInfoLiveLease = StreamInfoLiveLease()
     var playbackEngineOverride by mutableStateOf<AndroidPlaybackEngine?>(null)
-    var engineFailoverTriggered by mutableStateOf(false)
-    var engineFailoverDisarmed by mutableStateOf(false)
-    var engineFailoverSourceIdentity: String? = null
-    var pendingEngineSwitchTrackPreference by mutableStateOf<PendingEngineSwitchTrackPreference?>(null)
     var audioTracks by mutableStateOf<List<AudioTrack>>(emptyList())
     var serverAudioTracks by mutableStateOf<List<AudioTrack>>(emptyList())
     var serverSubtitleTracks by mutableStateOf<List<SubtitleTrack>>(emptyList())
