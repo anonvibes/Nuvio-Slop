@@ -20,6 +20,10 @@ A personal, vibe-coded desktop media app: a fork of [Nuvio Desktop But Better](h
 - Screen tests: `npx vitest run` in `desktop-ui`. Check an isolated profile before running any Kotlin test.
 - Plain language for anything a user reads.
 
+## Pull requests
+
+This is a fork with several remotes, so T3's `pull_request_*` tools and a plain `gh pr ...` act on the parent project. Do not use them here. Push with `git push origin <branch>`, then `gh pr create -R anonvibes/Nuvio-Slop --base slop --head <branch>`, then link that URL.
+
 ## Spending less compute
 
 On a modest laptop a full Kotlin build takes about 10 minutes, and much longer when other work is running. After that only what changed is rebuilt, in 1 to 3 minutes.
