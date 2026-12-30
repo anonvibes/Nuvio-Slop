@@ -46,14 +46,6 @@ internal object NativePlayerBridge {
         )
     }
 
-    /**
-     * Linux only: initialize GTK before any AWT/Compose/Skia code runs, so GDK's
-     * types are registered once and canonically (prevents a GdkDisplayManager
-     * GType conflict with Skiko on some JDK builds). Must be the first thing
-     * main() calls. Approach from skoruppa's linux-webkitgtk branch.
-     */
-    external fun initGtkEarly(): Boolean
-
     external fun create(
         hostViewPtr: Long,
         sourceUrl: String,
@@ -197,14 +189,8 @@ internal object NativePlayerBridge {
             val controlsPage = runCatching { controlsPageAssets }
                 .getOrNull()
                 ?: return@Thread
-            // Linux warms the WebKitGTK engine through the same entry point
-            // (the bridge maps warmupWebView2 to a hidden WebKitGTK view).
-            if (DesktopHostOs.current == DesktopHostOs.WINDOWS ||
-                DesktopHostOs.current == DesktopHostOs.LINUX
-            ) {
-                runCatching { warmupWebView2(controlsPage.url) }
-            }
             if (DesktopHostOs.current == DesktopHostOs.WINDOWS) {
+                runCatching { warmupWebView2(controlsPage.url) }
                 runCatching { shutdownWebView2Warmup() }
             }
         }.apply {
@@ -212,24 +198,11 @@ internal object NativePlayerBridge {
             isDaemon = true
             start()
         }
-        if (DesktopHostOs.current == DesktopHostOs.LINUX) {
-            Runtime.getRuntime().addShutdownHook(
-                Thread {
-                    runCatching { shutdownWebView2Warmup() }
-                }.apply {
-                    name = "nuvio-webview2-warmup-shutdown"
-                }
-            )
-        }
     }
 
     private fun loadNativeLibrary() {
         val platform = DesktopHostOs.current
-        require(
-            platform == DesktopHostOs.MACOS ||
-                platform == DesktopHostOs.WINDOWS ||
-                platform == DesktopHostOs.LINUX
-        ) {
+        require(platform == DesktopHostOs.MACOS || platform == DesktopHostOs.WINDOWS) {
             "Native desktop playback is not implemented for $platform yet."
         }
 
@@ -251,16 +224,7 @@ internal object NativePlayerBridge {
             return
         }
 
-        val resources = (listOf(libraryName) + bundledRuntimeResourceNames(platformDir))
-            .mapNotNull { name ->
-                NativePlayerBridge::class.java.getResource("/native/$platformDir/$name")?.let { url -> name to url }
-            }
-            .toMap()
-        require(libraryName in resources) { "Missing native player resource: /native/$platformDir/$libraryName" }
-        val directory = DesktopCache.installVersionedResources("native-player-bridge/$platformDir", resources).toFile()
-        loadNativeRuntimeDependencies(platform, directory)
-        System.load(directory.resolve(libraryName).absolutePath)
-        nativeLibraryDirectory = directory
+        error("Native player library not found: $platformDir/$libraryName")
     }
 
     /**
@@ -293,24 +257,6 @@ internal object NativePlayerBridge {
                 runCatching { System.load(dependency.absolutePath) }
                     .onFailure { error -> log.w(error) { "skipping runtime dependency $name" } }
             }
-        }
-    }
-
-    private fun bundledRuntimeResourceNames(platformDir: String): List<String> {
-        val indexResource = "/native/$platformDir/runtime-files.txt"
-        val indexed = NativePlayerBridge::class.java.getResourceAsStream(indexResource)
-            ?.bufferedReader()
-            ?.useLines { lines ->
-                lines.map(String::trim)
-                    .filter { it.isNotEmpty() && !it.startsWith("#") }
-                    .toList()
-            }
-            .orEmpty()
-        if (indexed.isNotEmpty()) return indexed
-
-        return when (platformDir) {
-            "windows" -> listOf("libmpv-2.dll")
-            else -> emptyList()
         }
     }
 
@@ -358,16 +304,14 @@ internal object NativePlayerBridge {
         when (platform) {
             DesktopHostOs.MACOS -> "macos"
             DesktopHostOs.WINDOWS -> "windows"
-            DesktopHostOs.LINUX -> "linux"
-            DesktopHostOs.UNKNOWN -> "unknown"
+            DesktopHostOs.LINUX, DesktopHostOs.UNKNOWN -> "unknown"
         }
 
     private fun nativeLibraryName(platform: DesktopHostOs): String =
         when (platform) {
             DesktopHostOs.MACOS -> "libplayer_bridge.dylib"
             DesktopHostOs.WINDOWS -> "player_bridge.dll"
-            DesktopHostOs.LINUX -> "libplayer_bridge.so"
-            DesktopHostOs.UNKNOWN -> "player_bridge"
+            DesktopHostOs.LINUX, DesktopHostOs.UNKNOWN -> "player_bridge"
         }
 
     private fun exportControlsPageAssets(): ControlsPageAssets {
@@ -440,8 +384,7 @@ internal object NativePlayerBridge {
 
 internal fun preloadNativePlayerBridgeAsync() {
     if (DesktopHostOs.current != DesktopHostOs.MACOS &&
-        DesktopHostOs.current != DesktopHostOs.WINDOWS &&
-        DesktopHostOs.current != DesktopHostOs.LINUX
+        DesktopHostOs.current != DesktopHostOs.WINDOWS
     ) {
         return
     }

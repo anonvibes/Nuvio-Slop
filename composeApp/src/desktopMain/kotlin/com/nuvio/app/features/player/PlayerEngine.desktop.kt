@@ -34,7 +34,6 @@ import com.nuvio.app.core.diagnostics.DesktopDiagnostics
 import com.nuvio.app.core.ui.AppPresenceState
 import com.nuvio.app.core.ui.LocalNuvioPlatformDensity
 import com.nuvio.app.core.ui.PresenceSnapshot
-import com.nuvio.app.features.player.desktop.DesktopHostOs
 import com.nuvio.app.features.player.desktop.DesktopPlayerPictureInPicture
 import com.nuvio.app.features.player.desktop.EmbeddedTauriPlayerHost
 import com.nuvio.app.features.player.desktop.NativePlayerController
@@ -80,43 +79,29 @@ actual fun PlatformPlayerSurface(
     onError: (String?) -> Unit,
     sourceAvailable: Boolean,
 ) {
-    if (DesktopHostOs.current == DesktopHostOs.MACOS ||
-        DesktopHostOs.current == DesktopHostOs.WINDOWS ||
-        DesktopHostOs.current == DesktopHostOs.LINUX
-    ) {
-        NativePlayerSurface(
-            sourceUrl = sourceUrl,
-            sourceAvailable = sourceAvailable,
-            sourceHeaders = sourceHeaders,
-            clearKeys = clearKeys,
-            preferredAudioLanguages = preferredAudioLanguages,
-            preferredSubtitleLanguages = preferredSubtitleLanguages,
-            subtitlesDisabledAtStartup = subtitlesDisabledAtStartup,
-            externalSubtitles = externalSubtitles,
-            modifier = modifier,
-            playWhenReady = playWhenReady,
-            resizeMode = resizeMode,
-            initialPositionMs = initialPositionMs ?: 0L,
-            initialPositionRequestKey = initialPositionRequestKey,
-            playerControlsState = playerControlsState,
-            onPlayerControlsAction = onPlayerControlsAction,
-            onPlayerControlsEvent = onPlayerControlsEvent,
-            onPlayerControlsScrubChange = onPlayerControlsScrubChange,
-            onPlayerControlsScrubFinished = onPlayerControlsScrubFinished,
-            onInitialPositionHandled = onInitialPositionHandled,
-            onControllerReady = onControllerReady,
-            onSnapshot = onSnapshot,
-            onError = onError,
-        )
-        return
-    }
-
-    DesktopStubPlayerSurface(
+    NativePlayerSurface(
+        sourceUrl = sourceUrl,
+        sourceAvailable = sourceAvailable,
+        sourceHeaders = sourceHeaders,
+        clearKeys = clearKeys,
+        preferredAudioLanguages = preferredAudioLanguages,
+        preferredSubtitleLanguages = preferredSubtitleLanguages,
+        subtitlesDisabledAtStartup = subtitlesDisabledAtStartup,
+        externalSubtitles = externalSubtitles,
         modifier = modifier,
+        playWhenReady = playWhenReady,
+        resizeMode = resizeMode,
+        initialPositionMs = initialPositionMs ?: 0L,
         initialPositionRequestKey = initialPositionRequestKey,
+        playerControlsState = playerControlsState,
+        onPlayerControlsAction = onPlayerControlsAction,
+        onPlayerControlsEvent = onPlayerControlsEvent,
+        onPlayerControlsScrubChange = onPlayerControlsScrubChange,
+        onPlayerControlsScrubFinished = onPlayerControlsScrubFinished,
         onInitialPositionHandled = onInitialPositionHandled,
         onControllerReady = onControllerReady,
         onSnapshot = onSnapshot,
+        onError = onError,
     )
 }
 
@@ -359,9 +344,7 @@ private fun NativePlayerSurface(
         var firstFrameReported = false // STREAM-LOAD-TIMELINE
         while (true) {
             if (controller.isReleasing) break
-            val (snapshot, paused) = withContext(Dispatchers.IO) {
-                controller.snapshot() to controller.isPausedForMediaControls()
-            }
+            val snapshot = withContext(Dispatchers.IO) { controller.snapshot() }
             onSnapshot(snapshot)
             // STREAM-LOAD-TIMELINE: mpv reports it is no longer idle/buffering -> first frame is up.
             if (!firstFrameReported && !snapshot.isLoading && !snapshot.isEnded) {
@@ -429,54 +412,4 @@ private fun NativePlayerSurface(
             }
         }
     }
-}
-
-@Composable
-private fun DesktopStubPlayerSurface(
-    modifier: Modifier,
-    initialPositionRequestKey: String?,
-    onInitialPositionHandled: (key: String, handled: Boolean) -> Unit,
-    onControllerReady: (PlayerEngineController) -> Unit,
-    onSnapshot: (PlayerPlaybackSnapshot) -> Unit,
-) {
-    val controller = remember { DesktopStubPlayerController() }
-
-    LaunchedEffect(controller) {
-        onControllerReady(controller)
-        onSnapshot(PlayerPlaybackSnapshot(isLoading = false))
-    }
-
-    LaunchedEffect(initialPositionRequestKey) {
-        initialPositionRequestKey?.let { key -> onInitialPositionHandled(key, false) }
-    }
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Color.Black),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = "Desktop in-app playback is not available yet.",
-            color = Color.White,
-            style = MaterialTheme.typography.bodyMedium,
-        )
-    }
-}
-
-private class DesktopStubPlayerController : PlayerEngineController {
-    override fun play() = Unit
-    override fun pause() = Unit
-    override fun seekTo(positionMs: Long) = Unit
-    override fun seekBy(offsetMs: Long) = Unit
-    override fun retry() = Unit
-    override fun setPlaybackSpeed(speed: Float) = Unit
-    override fun getAudioTracks(): List<AudioTrack> = emptyList()
-    override fun getSubtitleTracks(): List<SubtitleTrack> = emptyList()
-    override fun applyAudioLanguagePreferences(languages: List<String>) = Unit
-    override fun selectAudioTrack(index: Int) = Unit
-    override fun selectSubtitleTrack(index: Int) = Unit
-    override fun setSubtitleUri(url: String) = Unit
-    override fun clearExternalSubtitle() = Unit
-    override fun clearExternalSubtitleAndSelect(trackIndex: Int) = Unit
 }

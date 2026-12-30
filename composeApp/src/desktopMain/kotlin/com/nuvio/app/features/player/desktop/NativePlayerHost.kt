@@ -51,24 +51,6 @@ internal class NativePlayerHost : Canvas() {
                 onBoundsChanged?.invoke()
             }
         })
-        // On Linux/XWayland a heavyweight Canvas embedded in a Compose SwingPanel is not
-        // guaranteed an expose-driven paint() when it is first laid out, so the paint()-based
-        // first-full-size-paint signal (which unlocks the native attach) can never fire and
-        // playback silently never starts. componentResized fires reliably on layout, so use it
-        // to drive the same signal. Linux-only to keep macOS/Windows behaviour byte-identical.
-        if (DesktopHostOs.current == DesktopHostOs.LINUX) {
-            addComponentListener(object : ComponentAdapter() {
-                override fun componentResized(event: ComponentEvent) {
-                    repaint()
-                    notifyFirstPaints()
-                }
-
-                override fun componentShown(event: ComponentEvent) {
-                    repaint()
-                    notifyFirstPaints()
-                }
-            })
-        }
     }
 
     private fun notifyFirstPaints() {

@@ -349,7 +349,6 @@ impl BridgeManager {
             .arg("--add-opens=java.desktop/sun.lwawt=ALL-UNNAMED")
             .arg("--add-opens=java.desktop/sun.lwawt.macosx=ALL-UNNAMED")
             .arg("--add-opens=java.desktop/sun.awt.windows=ALL-UNNAMED")
-            .arg("--add-opens=java.desktop/sun.awt.X11=ALL-UNNAMED")
             .arg(format!(
                 "-Dcompose.application.resources.dir={}",
                 compose_resources.to_string_lossy()

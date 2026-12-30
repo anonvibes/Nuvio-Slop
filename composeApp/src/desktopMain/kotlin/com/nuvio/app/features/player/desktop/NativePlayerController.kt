@@ -810,20 +810,6 @@ internal class NativePlayerController(
         }
     }
 
-    fun isPausedForMediaControls(): Boolean = readState(true) { current ->
-        NativePlayerBridge.isPaused(current) || NativePlayerBridge.isEnded(current)
-    }
-
-    fun dispatchMediaPlayback(play: Boolean?) {
-        SwingUtilities.invokeLater {
-            if (handle == 0L || releaseRequested) return@invokeLater
-            val paused = runCatching { NativePlayerBridge.isPaused(handle) }.getOrDefault(true)
-            if (play == null || play == paused) {
-                handlePlayerEvent("keyboardToggle", 0.0)
-            }
-        }
-    }
-
     @Synchronized
     fun setResizeMode(mode: PlayerResizeMode) {
         rememberedResizeMode = mode
