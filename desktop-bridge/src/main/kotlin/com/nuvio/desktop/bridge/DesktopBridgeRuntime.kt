@@ -685,8 +685,8 @@ class DesktopBridgeRuntime {
     }
 
     private val epochChangingMethods = setOf("session.signIn", "session.signUp", "session.guest", "session.signOut", "profiles.select", "profiles.delete")
-    /** Pure read-only methods that can take seconds (YouTube extraction) and therefore run outside rpcMutex. */
-    private val unserializedMethods = setOf("trailers.resolveHover", "trailers.resolve", "playbackSettings.chooseExternalPlayer", "random.pick")
+    /** Lookups that can take seconds (YouTube extraction, add-on searches) and therefore run outside rpcMutex. */
+    private val unserializedMethods = setOf("trailers.resolveHover", "trailers.resolve", "playbackSettings.chooseExternalPlayer", "random.pick", "downloads.qualityOptions")
     private val epochOptionalMethods = setOf("session.snapshot", "session.signIn", "session.signUp", "session.guest", "playback.hostFullscreenChanged", "app.shutdown")
 
     private suspend fun dispatch(method: String, params: JsonObject, requestId: String): JsonElement = when (method) {
@@ -1009,8 +1009,16 @@ class DesktopBridgeRuntime {
         val type = params.str("type"); val id = params.str("id")
         val videoId = params.optionalStr("videoId") ?: id
         KidsBridge.requireMedia(type, id)
-        val loaded = com.nuvio.app.features.downloads.DownloadQualityOptionsLoader.load(type, id, videoId)
+        val startEpoch = epoch
+        val loaded = com.nuvio.app.features.downloads.DownloadQualityOptionsLoader.load(type, id, videoId) { search ->
+            // The wait for add-ons runs outside rpcMutex; taking over the shared search does not.
+            rpcMutex.withLock {
+                if (startEpoch != epoch) error("STALE_EPOCH")
+                search()
+            }
+        }
         return synchronized(qualityRegistry) {
+            if (startEpoch != epoch) error("STALE_EPOCH")
             qualityRegistry.clear()
             buildJsonObject {
                 put("loadedStreams", loaded.loadedStreams)

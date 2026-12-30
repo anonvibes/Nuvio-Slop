@@ -41,25 +41,34 @@ object DownloadQualityOptionsLoader {
 
     /**
      * @param videoId the movie id, or the episode video id for a series.
-     * @throws IllegalStateException when the title's details cannot be loaded.
+     * @param startSearch runs the step that takes over the shared stream search, so a caller can guard it.
+     * @throws IllegalStateException when the title's details cannot be loaded, or another search replaced this one.
      */
-    suspend fun load(type: String, id: String, videoId: String = id): QualityDownloadOptions {
+    suspend fun load(
+        type: String,
+        id: String,
+        videoId: String = id,
+        startSearch: suspend (() -> Unit) -> Unit = { it() },
+    ): QualityDownloadOptions {
         val meta = MetaDetailsRepository.peek(type, id)
             ?: MetaDetailsRepository.fetch(type, id)
             ?: error("Title details are unavailable")
         val video = meta.videos.firstOrNull { it.id == videoId }
         val token = StreamsRepository.requestToken(type, videoId, video?.season, video?.episode, true)
         // Manual mode so no autoplay decision is made; this search only feeds the download menu.
-        StreamsRepository.reload(
-            type, videoId, id, video?.season, video?.episode,
-            manualSelection = true,
-            contentTitle = meta.name,
-        )
+        startSearch {
+            StreamsRepository.reload(
+                type, videoId, id, video?.season, video?.episode,
+                manualSelection = true,
+                contentTitle = meta.name,
+            )
+        }
         val state = withTimeoutOrNull(STREAM_SEARCH_TIMEOUT_MS) {
             StreamsRepository.uiState.first { current ->
-                current.requestToken == token && !current.isAnyLoading && current.groups.none { it.isLoading }
+                current.requestToken != token || !current.isAnyLoading && current.groups.none { it.isLoading }
             }
         } ?: StreamsRepository.uiState.value
+        check(state.requestToken == token) { "Another search started. Open the download menu again." }
         val runtime = DownloadRuntimeResolver.runtimeSeconds(meta, videoId)
         val streams = state.groups.flatMap { it.streams }
         val isDownloadable: (StreamItem) -> Boolean = {

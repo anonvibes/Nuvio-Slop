@@ -37,6 +37,8 @@ const READY_PREFIX: &str = "NUVIO_BRIDGE_READY ";
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CHOOSER_TIMEOUT: Duration = Duration::from_secs(600);
+// The backend itself gives add-ons 30 seconds, then answers with what it has.
+const ADDON_SEARCH_TIMEOUT: Duration = Duration::from_secs(90);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_SAFE_JS_INTEGER: u64 = 9_007_199_254_740_991;
 
@@ -581,6 +583,9 @@ impl BridgeManager {
         // The file picker stays open for as long as the user takes.
         if request.method == "playbackSettings.chooseExternalPlayer" {
             post = post.timeout(CHOOSER_TIMEOUT);
+        }
+        if request.method == "downloads.qualityOptions" {
+            post = post.timeout(ADDON_SEARCH_TIMEOUT);
         }
         let response = self
             .authorized(post, &api)
