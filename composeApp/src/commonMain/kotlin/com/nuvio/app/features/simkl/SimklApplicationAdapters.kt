@@ -100,13 +100,13 @@ object SimklWatchedSyncAdapter : TrackingWatchedProvider {
 
     override suspend fun delete(profileId: Int, items: Collection<WatchedItem>) {
         if (profileId != ProfileRepository.activeProfileId || items.isEmpty()) return
-        val episodeItems = items.filter { item -> item.season != null && item.episode != null }
-        if (episodeItems.isEmpty()) return
+        val removableItems = simklHistoryRemovalItems(items)
+        if (removableItems.isEmpty()) return
         // Optimistically mark video IDs as removed so fallback won't show them as watched
-        episodeItems.forEach { item -> item.videoId?.let(SimklAnimeWatchedFallback::markOptimisticallyRemoved) }
+        removableItems.forEach { item -> item.videoId?.let(SimklAnimeWatchedFallback::markOptimisticallyRemoved) }
         SimklSyncRepository.ensureLoaded()
         val snapshot = SimklSyncRepository.state.value.snapshot
-        val media = episodeItems.map { item ->
+        val media = removableItems.map { item ->
             snapshot.mediaReference(
                 contentId = item.id,
                 contentType = item.type,
@@ -150,6 +150,10 @@ data class SimklProgressUiState(
  */
 internal fun simklHistoryPushItems(items: Collection<WatchedItem>): List<WatchedItem> =
     items.filterNot(WatchedItem::isWholeSeriesMark)
+
+/** Episodes and films. A removal without an episode number would otherwise wipe a whole show. */
+internal fun simklHistoryRemovalItems(items: Collection<WatchedItem>): List<WatchedItem> =
+    simklHistoryPushItems(items).filter { item -> (item.season == null) == (item.episode == null) }
 
 private fun WatchedItem.isWholeSeriesMark(): Boolean =
     season == null && episode == null && type.trim().lowercase() !in MOVIE_LIKE_WATCHED_TYPES

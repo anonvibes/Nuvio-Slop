@@ -28,7 +28,7 @@ internal object SimklRatings : TrackingRatingProvider {
 
     override suspend fun rate(profileId: Int, media: TrackingMediaReference, rating: Int?): TrackingMutationResult {
         if (profileId != ProfileRepository.activeProfileId) return TrackingMutationResult(attemptedCount = 1, notFoundCount = 1)
-        SimklSyncRepository.ensureLoaded()
+        val generation = SimklSyncRepository.writeGeneration()
         val snapshot = SimklSyncRepository.state.value.snapshot
         val response = SimklApi.client.execute(
             SimklApiRequest(
@@ -43,7 +43,7 @@ internal object SimklRatings : TrackingRatingProvider {
             ),
         )
         val notFound = simklNotFoundCount(response.body)
-        if (notFound == 0) SimklSyncRepository.commitRating(media, rating)
+        if (notFound == 0) SimklSyncRepository.commitRating(media, rating, generation)
         return TrackingMutationResult(attemptedCount = 1, notFoundCount = notFound.coerceAtMost(1))
     }
 }

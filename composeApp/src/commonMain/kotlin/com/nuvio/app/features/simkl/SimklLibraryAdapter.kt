@@ -90,7 +90,8 @@ object SimklLibraryRepository {
         require(desiredStatus == null || desiredStatus.supportedContentTypes.any { supported ->
             supported.equals(item.type, ignoreCase = true)
         }) { "${desiredStatus?.title} does not support ${item.type}" }
-        val currentStatus = findItem(item.id, item.type)?.listKeys.orEmpty()
+        val current = findItem(item.id, item.type)
+        val currentStatus = current?.listKeys.orEmpty()
             .firstNotNullOfOrNull(::simklLibraryStatusDefinition)
         if (desiredStatus == currentStatus) return null
 
@@ -111,7 +112,7 @@ object SimklLibraryRepository {
 
             currentStatus != null -> {
                 require(
-                    snapshot.membershipRemovalConfirmation(item.id) == null ||
+                    snapshot.membershipRemovalConfirmation(current?.id ?: item.id) == null ||
                         destructiveRemovalConfirmed,
                 ) {
                     "Removing this item from Simkl would also clear watched history or a rating"
@@ -144,13 +145,14 @@ object SimklLibraryRepository {
         desiredMembership: Map<String, Boolean>,
     ): TrackingMembershipRemovalConfirmation? {
         ensureLoaded()
+        val current = findItem(item.id, item.type)
         val removesStatus = simklLibraryStatusDefinitions.none { definition ->
             desiredMembership[definition.key] == true
-        } && findItem(item.id, item.type)?.listKeys.orEmpty().any { key ->
+        } && current?.listKeys.orEmpty().any { key ->
             simklLibraryStatusDefinition(key) != null
         }
         if (!removesStatus) return null
-        return SimklSyncRepository.state.value.snapshot.membershipRemovalConfirmation(item.id)
+        return SimklSyncRepository.state.value.snapshot.membershipRemovalConfirmation(current?.id ?: item.id)
     }
 
     private fun publish(syncState: SimklSyncUiState) {
@@ -168,11 +170,18 @@ object SimklLibraryRepository {
         }
     }
 
-    private fun findItem(contentId: String, contentType: String?): LibraryItem? =
-        uiState.value.items.firstOrNull { item ->
-            item.id.equals(contentId, ignoreCase = true) &&
+    private fun findItem(contentId: String, contentType: String?): LibraryItem? {
+        fun byId(id: String) = uiState.value.items.firstOrNull { item ->
+            item.id.equals(id, ignoreCase = true) &&
                 (contentType == null || item.type.equals(contentType, ignoreCase = true))
         }
+        byId(contentId)?.let { return it }
+        // The same title under another of its ids. Without a type, a TMDB film and show could be confused.
+        if (contentType == null) return null
+        return SimklSyncRepository.state.value.snapshot.entries.asSequence()
+            .filter { entry -> entry.matchesContentId(contentId) }
+            .firstNotNullOfOrNull { entry -> entry.media?.canonicalContentId()?.let(::byId) }
+    }
 }
 
 object SimklTrackingLibraryProvider : TrackingLibraryProvider {

@@ -315,7 +315,12 @@ internal fun SimklMedia.canonicalContentId(animeIdPreference: SimklAnimeIdPrefer
  * is emitted to prevent duplicates in continue watching and watched badge resolution.
  */
 private fun SimklMedia.alternateContentIds(): Set<String> {
-    val preference = TrackingSettingsRepository.uiState.value.simklAnimeIdPreference
+    val isAnime = listOf("mal", "kitsu", "anidb").any { !ids.idValue(it).isNullOrBlank() }
+    val preference = if (isAnime) {
+        TrackingSettingsRepository.uiState.value.simklAnimeIdPreference
+    } else {
+        SimklAnimeIdPreference.IMDB
+    }
     return when (preference) {
         SimklAnimeIdPreference.IMDB -> buildSet {
             ids.idValue("imdb")?.takeIf(String::isNotBlank)?.let(::add)
