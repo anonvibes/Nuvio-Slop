@@ -51,6 +51,15 @@ static constexpr double kMaxVolumePercent = 200.0;
 @class MpvWebPlayer;
 @class NuvioPlayerOpenGLLayer;
 
+// True for a resolved YouTube stream's HLS playlist: one on manifest.googlevideo.com, or the app's slim local
+// copy of it (TrailerExtractionPlatform.singleUrlManifest names those files "nuvio-youtube-hls-*.m3u8").
+static BOOL isYouTubeHlsManifest(NSString *url) {
+    NSString *lower = url.lowercaseString;
+    NSString *name = [[lower componentsSeparatedByString:@"/"] lastObject];
+    if ([name hasPrefix:@"nuvio-youtube-hls-"] && [name hasSuffix:@".m3u8"]) return YES;
+    return [[NSURL URLWithString:url].host.lowercaseString isEqualToString:@"manifest.googlevideo.com"];
+}
+
 @interface PlayerMetalView : NSView
 - (double)edrMax;
 - (double)hdrTargetPeakNits;
@@ -1799,11 +1808,15 @@ subtitlesDisabledAtStartup:(BOOL)subtitlesDisabledAtStartup
     setMpvOptionString(_mpv, "hdr-compute-peak", "no");
     setMpvOptionString(_mpv, "dither-depth", "auto");
     setMpvOptionString(_mpv, "demuxer-max-bytes", "150MiB");
-    setMpvOptionString(
-        _mpv,
-        "stream-lavf-o",
-        "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=%23%408,429,500,502,503,504,reconnect_delay_max=15"
-    );
+    // Not for a YouTube stream's HLS playlist: with these options mpv never starts one (see the
+    // Windows player).
+    if (!isYouTubeHlsManifest(sourceUrl)) {
+        setMpvOptionString(
+            _mpv,
+            "stream-lavf-o",
+            "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=%23%408,429,500,502,503,504,reconnect_delay_max=15"
+        );
+    }
     if (preferredAudioLanguages.length > 0) {
         setMpvOptionString(_mpv, "alang", preferredAudioLanguages.UTF8String);
     }
@@ -2310,19 +2323,28 @@ static void nuvioMpvWakeup(void *ctx) {
                 }
                 break;
             }
+            case MPV_EVENT_AUDIO_RECONFIG:
+                // A reopened output starts at full volume, and mpv may report no change of
+                // current-ao when it reopens the same driver.
+                if (_aoIsAvfoundation.load()) {
+                    [self applyVolumeSplit:_requestedVolumePercent.load()];
+                }
+                break;
             case MPV_EVENT_PROPERTY_CHANGE: {
                 mpv_event_property *prop = (mpv_event_property *)event->data;
                 if (event->reply_userdata == 2 && prop && prop->format == MPV_FORMAT_STRING) {
                     const char *ao = prop->data ? *(const char **)prop->data : NULL;
-                    BOOL isAvf = ao && strcmp(ao, "avfoundation") == 0;
-                    BOOL was = _aoIsAvfoundation.exchange(isAvf);
-                    if (isAvf && !was) {
-                        // The AO just came up: move the requested level onto the
-                        // renderer volume now, so the first user change later does
-                        // not have to migrate it (which would dip audibly while the
-                        // old softvol drained out of the renderer's queue).
+                    _aoIsAvfoundation.store(ao && strcmp(ao, "avfoundation") == 0);
+                    if (ao) {
+                        // The AO just came up: move the requested level onto it now, so
+                        // the first user change later does not have to migrate it (which
+                        // would dip audibly while the old softvol drained out of the
+                        // renderer's queue).
                         [self applyVolumeSplit:_requestedVolumePercent.load()];
                     }
+                } else if (event->reply_userdata == 2) {
+                    // No output right now (mpv is reopening it).
+                    _aoIsAvfoundation.store(false);
                 } else if (event->reply_userdata == 3) {
                     [self syncSubtitleTrackOverride];
                 }
