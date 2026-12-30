@@ -12,6 +12,7 @@ class TraktIdUtilsTest {
         assertEquals(TraktExternalIds(imdb = "tt1234567"), parseTraktContentIds("tt1234567:movie"))
         assertEquals(TraktExternalIds(tmdb = 42), parseTraktContentIds("tmdb:42"))
         assertEquals(TraktExternalIds(trakt = 99), parseTraktContentIds("trakt:99"))
+        assertEquals(TraktExternalIds(tmdb = 1399), parseTraktContentIds("tmdb:1399:3:7"))
         assertEquals(TraktExternalIds(trakt = 77), parseTraktContentIds("77:show"))
     }
 
