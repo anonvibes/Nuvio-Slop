@@ -3,7 +3,7 @@ import { cleanup } from '@testing-library/react';
 import arTables from '../generated/locales/ar.json';
 import manifest from '../generated/locales/manifest.json';
 import {
-  formatBytes, formatCount, formatDate, formatPattern, isRtl, pickLocale, translate, translatePlural,
+  formatBytes, formatCount, formatDate, formatPattern, isRtl, loadLocale, pickLocale, translate, translatePlural,
 } from './strings';
 
 afterEach(cleanup);
@@ -18,6 +18,13 @@ describe('locale resolution', () => {
     expect(pickLocale('xx', [])).toBe('en');
     expect(pickLocale('device', ['fr-CA', 'en'])).toBe('fr');
     expect(pickLocale(undefined, [])).toBe('en');
+  });
+
+  it('loads the catalog of every listed language', async () => {
+    const english = await loadLocale('en');
+    for (const code of manifest.locales.filter((code) => code !== 'en')) {
+      expect(await loadLocale(code), code).not.toBe(english);
+    }
   });
 
   it('flags supported RTL locales case by case', () => {
