@@ -79,7 +79,12 @@ class OfflineSyncRetryTest {
             WatchedRepository.markWatchedLocally(
                 listOf(movie, movie.copy(id = "srv1:private")),
             )
-            assertTrue(WatchedRepository.uiState.value.items.all { it.markedAtEpochMs == movie.markedAtEpochMs })
+            assertEquals(
+                listOf(movie.markedAtEpochMs, movie.markedAtEpochMs),
+                WatchedRepository.uiState.value.items
+                    .filter { it.id == movie.id || it.id == "srv1:private" }
+                    .map { it.markedAtEpochMs },
+            )
             WatchedRepository.pushPendingToCloud(1, USER)
             assertFalse("srv1:private" in pushed)
             assertTrue(movie.id in pushed)
