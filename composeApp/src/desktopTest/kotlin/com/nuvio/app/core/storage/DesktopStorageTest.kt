@@ -5,6 +5,7 @@ import java.nio.file.attribute.FileTime
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
+import kotlin.test.assertSame
 import kotlin.test.assertFailsWith
 
 class DesktopStorageTest {
@@ -78,6 +79,12 @@ class DesktopStorageTest {
             Files.deleteIfExists(file)
             Files.deleteIfExists(directory)
         }
+    }
+
+    @Test fun wipingKeepsOneStorePerFile() {
+        val before = DesktopStorage.store("nuvio_wipe_test")
+        DesktopStorage.wipe()
+        assertSame(before, DesktopStorage.store("nuvio_wipe_test"))
     }
 
     @Test fun deletingAProfileDoesNotClearAnotherProfileOrAccountSettings() {

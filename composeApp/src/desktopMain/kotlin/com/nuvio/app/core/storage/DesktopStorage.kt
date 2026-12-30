@@ -43,8 +43,8 @@ internal object DesktopStorage {
 
     fun wipe() {
         synchronized(stores) {
+            // Settings objects hold on to their Store, so keep one instance per file.
             stores.values.forEach(Store::clearInMemory)
-            stores.clear()
         }
         if (!rootDir.exists()) return
         Files.walk(rootDir).use { stream ->
