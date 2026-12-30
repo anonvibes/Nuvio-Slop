@@ -835,6 +835,8 @@ class DesktopBridgeRuntime {
             loadedVideoId = params.optionalStr("videoId")
             prepareRequest("details", requestId)
             MetaDetailsRepository.load(type, id)
+            // Loads what the progress provider needs to mark this show's episodes correctly.
+            if (type == "series") WatchProgressRepository.refreshEpisodeProgress(id)
             activateRequest("details", requestId)
             detailsJson(requestId)
         }

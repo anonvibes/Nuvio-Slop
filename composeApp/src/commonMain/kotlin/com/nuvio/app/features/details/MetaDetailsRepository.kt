@@ -48,7 +48,8 @@ object MetaDetailsRepository {
         val baseMeta: MetaDetails,
         val metaScreenMeta: MetaDetails? = null,
         val metaScreenSettingsFingerprint: String? = null,
-        val episodesPending: Boolean = false,
+        /** Episode details or ratings are still missing, so the next visit asks for them again. */
+        val incomplete: Boolean = false,
     )
 
     private val log = Logger.withTag("MetaDetailsRepo")
@@ -82,7 +83,7 @@ object MetaDetailsRepository {
         cachedMetaByRequestKey[requestKey]?.let { cachedEntry ->
             cachedEntry.metaScreenMeta
                 ?.takeIf { cachedEntry.metaScreenSettingsFingerprint == metaScreenSettingsFingerprint }
-                ?.takeIf { !cachedEntry.episodesPending || enrichmentJobsByRequestKey[requestKey]?.isActive == true }
+                ?.takeIf { !cachedEntry.incomplete || enrichmentJobsByRequestKey[requestKey]?.isActive == true }
                 ?.let { cachedMeta ->
                     _uiState.value = MetaDetailsUiState(meta = cachedMeta.withUnreleasedFilter())
                     activeRequestKey = requestKey
@@ -566,7 +567,7 @@ object MetaDetailsRepository {
                     baseMeta = meta,
                     metaScreenMeta = enrichedMeta,
                     metaScreenSettingsFingerprint = metaScreenSettingsFingerprint.takeIf { tmdbAttempt != null },
-                    episodesPending = true,
+                    incomplete = true,
                 )
                 if (activeRequestKey == requestKey) {
                     _uiState.value = MetaDetailsUiState(meta = enrichedMeta.withUnreleasedFilter())
@@ -589,7 +590,8 @@ object MetaDetailsRepository {
                     baseMeta = meta,
                     metaScreenMeta = episodeEnrichedMeta,
                     metaScreenSettingsFingerprint = metaScreenSettingsFingerprint.takeIf { tmdbAttempt != null },
-                    episodesPending = episodeAttempt == null,
+                    incomplete = episodeAttempt == null || episodeEnrichedMeta.externalRatings.isEmpty() &&
+                        shouldFetchMdbListOnMetaScreen(episodeEnrichedMeta, fallbackItemId, mdbListSettings),
                 )
                 if (episodeEnrichedMeta != enrichedMeta && activeRequestKey == requestKey) {
                     _uiState.value = MetaDetailsUiState(meta = episodeEnrichedMeta.withUnreleasedFilter())
@@ -645,13 +647,13 @@ object MetaDetailsRepository {
             ?.copy(
                 metaScreenMeta = enrichedMeta,
                 metaScreenSettingsFingerprint = settingsFingerprint,
-                episodesPending = true,
+                incomplete = true,
             )
             ?: CachedMetaEntry(
                 baseMeta = meta,
                 metaScreenMeta = enrichedMeta,
                 metaScreenSettingsFingerprint = settingsFingerprint,
-                episodesPending = true,
+                incomplete = true,
             )
 
         return enrichedMeta

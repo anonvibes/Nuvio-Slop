@@ -146,13 +146,15 @@ class MdbListEpisodeMappingService internal constructor(
         if (seasons.isEmpty()) return null
         if (seasons.keys == addon.mapTo(mutableSetOf(), EpisodeMappingEntry::season)) return MdbListEpisodeMapping.Unchanged
 
-        val tmdbEpisodes = coroutineScope {
+        val bySeason = coroutineScope {
             val semaphore = Semaphore(TMDB_SEASON_REQUEST_CONCURRENCY)
             seasons.keys.sorted().map { season ->
                 async { semaphore.withPermit { tmdb.episodes(tmdbId, season) } }
-            }.awaitAll().flatten()
+            }.awaitAll()
         }
-        if (tmdbEpisodes.isEmpty()) return null
+        // A season that failed to load would shift every episode matched by position after it.
+        if (bySeason.any { it.isEmpty() }) return null
+        val tmdbEpisodes = bySeason.flatten()
         log.d { "remapping $contentId: addon=${addon.seasonCounts()} tmdb=${tmdbEpisodes.seasonCounts()}" }
         return MdbListEpisodeMapping.between(addon, tmdbEpisodes)
     }

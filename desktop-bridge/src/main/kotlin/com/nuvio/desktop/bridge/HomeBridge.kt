@@ -219,8 +219,14 @@ object HomeBridge {
         val now = LocalDate.now().toString()
         EpisodeShuffleRepository.ensureLoaded()
         val shuffleProfile = EpisodeShuffleRepository.uiState.value
-        return seeds.mapNotNull { seed ->
-            val meta = MetaDetailsRepository.fetch(seed.type, seed.id) ?: return@mapNotNull null
+        return seeds.mapNotNull { stored ->
+            val meta = MetaDetailsRepository.fetch(stored.type, stored.id) ?: return@mapNotNull null
+            // MDBList numbers episodes as TMDB does; move them to the add-on's numbering first.
+            val tracked = entries.filter { it.parentMetaId == stored.id && it.trackingProviderId == "mdblist" }
+            val seed = tracked.takeIf { it.isNotEmpty() }
+                ?.let { WatchProgressRepository.prepareNextUpProgressEntries(it, stored.id) }
+                ?.let { upNextSeeds(it, emptyList(), true, preferFurthest) { false }.singleOrNull() }
+                ?: stored
             val next = meta.videos.asSequence()
                 .filter { video -> video.season != null && video.episode != null && video.season != 0 }
                 .filter { video -> compareEpisode(video, seed.season, seed.episode) > 0 }
