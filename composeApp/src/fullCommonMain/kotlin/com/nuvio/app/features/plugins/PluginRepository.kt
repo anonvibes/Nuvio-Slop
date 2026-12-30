@@ -427,17 +427,19 @@ actual object PluginRepository {
             val manifest = PluginManifestParser.parse(payload)
             val baseUrl = manifestUrl.substringBefore("?").removeSuffix("/manifest.json")
 
-            val scrapers = manifest.scrapers
-                .filter { scraper -> scraper.isSupportedOnCurrentPlatform() }
+            val supported = manifest.scrapers.filter { scraper -> scraper.isSupportedOnCurrentPlatform() }
+            var downloadError: Throwable? = null
+            val scrapers = supported
                 .mapNotNull { info ->
                     val codeUrl = if (info.filename.startsWith("http://") || info.filename.startsWith("https://")) {
                         info.filename
                     } else {
                         "$baseUrl/${info.filename.trimStart('/')}"
                     }
+                    val scraperId = "${manifestUrl.lowercase()}:${info.id}"
+                    val previous = previousScrapers[scraperId]
                     runCatching {
                         val code = httpGetText(codeUrl)
-                        val scraperId = "${manifestUrl.lowercase()}:${info.id}"
                         val cached = PluginStorage.saveScraperCode(
                             profileId = storageProfileId,
                             scraperId = scraperId,
@@ -447,7 +449,6 @@ actual object PluginRepository {
                         if (!cached) {
                             log.w { "Failed to cache plugin scraper $scraperId" }
                         }
-                        val previous = previousScrapers[scraperId]
                         val enabled = when {
                             !info.enabled -> false
                             previous != null -> previous.enabled
@@ -470,15 +471,21 @@ actual object PluginRepository {
                             formats = info.formats ?: info.supportedFormats,
                             code = code,
                         )
-                    }.getOrNull()
+                    }.getOrElse { error ->
+                        log.w { "Could not download plugin scraper $scraperId: ${error.message}" }
+                        downloadError = error
+                        // Keep the installed copy, including whether the user switched it off.
+                        previous?.copy(manifestEnabled = info.enabled, enabled = info.enabled && previous.enabled)
+                    }
                 }
+            if (scrapers.isEmpty()) downloadError?.let { throw it }
 
             val repo = PluginRepositoryItem(
                 manifestUrl = manifestUrl,
                 name = manifest.name,
                 description = manifest.description,
                 version = manifest.version,
-                scraperCount = scrapers.size,
+                scraperCount = supported.size,
                 lastUpdated = currentEpochMillis(),
                 isRefreshing = false,
                 errorMessage = null,

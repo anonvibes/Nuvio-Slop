@@ -136,16 +136,18 @@ actual suspend fun httpRequestRaw(
     val request = buildDesktopRequest(method, url, headers, body, bodyBytes)
 
     client.newCall(request).execute().use { response ->
+        val (text, bytes) = readResponseBodyLimited(response.body, maxResponseBodyBytes)
         RawHttpResponse(
             status = response.code,
             statusText = response.message,
             url = response.request.url.toString(),
-            body = readResponseBodyLimited(response.body, maxResponseBodyBytes),
+            body = text,
             headers = response.headers.toMultimap().mapValues { (_, values) ->
                 values.joinToString(",")
             }.mapKeys { (name, _) ->
                 name.lowercase()
             },
+            bodyBytes = bytes,
         )
     }
 }
@@ -248,8 +250,8 @@ private fun readAtMostBytes(stream: InputStream, maxBytes: Int): LimitedReadResu
     return LimitedReadResult(out.toByteArray(), truncated)
 }
 
-private fun readResponseBodyLimited(body: ResponseBody?, maxBytes: Int): String {
-    if (body == null) return ""
+private fun readResponseBodyLimited(body: ResponseBody?, maxBytes: Int): Pair<String, ByteArray> {
+    if (body == null) return "" to ByteArray(0)
     val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
     val readResult = body.byteStream().use { stream ->
         readAtMostBytes(stream, maxBytes.coerceAtLeast(0))
@@ -259,7 +261,7 @@ private fun readResponseBodyLimited(body: ResponseBody?, maxBytes: Int): String 
     }.getOrElse {
         String(readResult.bytes, Charsets.UTF_8)
     }
-    return if (readResult.truncated) decoded + truncationSuffix else decoded
+    return (if (readResult.truncated) decoded + truncationSuffix else decoded) to readResult.bytes
 }
 
 private fun readResponseBody(body: ResponseBody?): String {
