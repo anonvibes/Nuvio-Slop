@@ -34,8 +34,17 @@ pub struct TrackingLibraryTab {
 fn yes() -> bool { true }
 
 impl TrackingLibraryTab {
-    pub fn supports_content_type(&self, _content_type: &str) -> bool { todo!() }
-    pub fn membership_title(&self) -> String { todo!() }
+    pub fn supports_content_type(&self, content_type: &str) -> bool {
+        self.supported_content_types
+            .as_ref()
+            .is_none_or(|types| types.iter().any(|t| t.to_lowercase() == content_type.to_lowercase()))
+    }
+    pub fn membership_title(&self) -> String {
+        match self.provider_id {
+            Some(id) => format!("{} \u{b7} {}", id.display_name(), self.title),
+            None => self.title.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

@@ -4,23 +4,23 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::streams::{StreamBadge, StreamItem};
+use crate::streams::{to_stream_clear_keys, StreamBadge, StreamBehaviorHints, StreamItem, StreamProxyHeaders};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PartySource {
-    #[serde(rename = "info_hash", default)]
+    #[serde(rename = "info_hash", default, skip_serializing_if = "Option::is_none")]
     pub info_hash: Option<String>,
-    #[serde(rename = "file_idx", default)]
+    #[serde(rename = "file_idx", default, skip_serializing_if = "Option::is_none")]
     pub file_idx: Option<i32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filename: Option<String>,
-    #[serde(rename = "video_size", default)]
+    #[serde(rename = "video_size", default, skip_serializing_if = "Option::is_none")]
     pub video_size: Option<i64>,
-    #[serde(rename = "binge_group", default)]
+    #[serde(rename = "binge_group", default, skip_serializing_if = "Option::is_none")]
     pub binge_group: Option<String>,
-    #[serde(rename = "addon_id", default)]
+    #[serde(rename = "addon_id", default, skip_serializing_if = "Option::is_none")]
     pub addon_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
 
@@ -32,25 +32,25 @@ pub struct PartyMedia {
     pub meta_id: String,
     #[serde(rename = "meta_type")]
     pub meta_type: String,
-    #[serde(rename = "video_id", default)]
+    #[serde(rename = "video_id", default, skip_serializing_if = "Option::is_none")]
     pub video_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub season: Option<i32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub episode: Option<i32>,
     #[serde(default)]
     pub title: String,
-    #[serde(rename = "episode_title", default)]
+    #[serde(rename = "episode_title", default, skip_serializing_if = "Option::is_none")]
     pub episode_title: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poster: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logo: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<PartySource>,
 }
 
@@ -69,44 +69,93 @@ pub struct PartyStream {
     pub headers: HashMap<String, String>,
     #[serde(rename = "response_headers", default)]
     pub response_headers: HashMap<String, String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(rename = "addon_name", default)]
     pub addon_name: String,
     #[serde(rename = "addon_id", default)]
     pub addon_id: String,
-    #[serde(rename = "addon_logo", default)]
+    #[serde(rename = "addon_logo", default, skip_serializing_if = "Option::is_none")]
     pub addon_logo: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filename: Option<String>,
-    #[serde(rename = "video_size", default)]
+    #[serde(rename = "video_size", default, skip_serializing_if = "Option::is_none")]
     pub video_size: Option<i64>,
-    #[serde(rename = "binge_group", default)]
+    #[serde(rename = "binge_group", default, skip_serializing_if = "Option::is_none")]
     pub binge_group: Option<String>,
-    #[serde(rename = "stream_type", default)]
+    #[serde(rename = "stream_type", default, skip_serializing_if = "Option::is_none")]
     pub stream_type: Option<String>,
     #[serde(default)]
     pub badges: Vec<StreamBadge>,
-    #[serde(rename = "clear_keys", default)]
+    #[serde(rename = "clear_keys", default, skip_serializing_if = "Option::is_none")]
     pub clear_keys: Option<String>,
 }
 
 impl PartyStream {
     pub fn to_stream_item(&self) -> StreamItem {
-        todo!()
+        StreamItem {
+            name: self.name.clone(),
+            title: None,
+            description: self.description.clone(),
+            url: Some(self.url.clone()),
+            info_hash: None,
+            file_idx: None,
+            external_url: None,
+            yt_id: None,
+            sources: Vec::new(),
+            source_name: None,
+            addon_name: self.addon_name.clone(),
+            addon_id: self.addon_id.clone(),
+            addon_logo: self.addon_logo.clone(),
+            stream_type: self.stream_type.clone(),
+            behavior_hints: StreamBehaviorHints {
+                binge_group: self.binge_group.clone(),
+                not_web_ready: false,
+                video_hash: None,
+                video_size: self.video_size,
+                filename: self.filename.clone(),
+                proxy_headers: Some(StreamProxyHeaders {
+                    request: Some(self.headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
+                    response: Some(self.response_headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
+                }),
+                clear_keys: to_stream_clear_keys(self.clear_keys.clone().map(serde_json::Value::String).as_ref()),
+            },
+            client_resolve: None,
+            debrid_cache_status: None,
+            external_subtitles: Vec::new(),
+            badges: self.badges.clone(),
+            server_target: None,
+            debrid_resolved: false,
+            nzb_url: None,
+            nzb_servers: Vec::new(),
+            file_must_include: None,
+            published_at: None,
+            usenet_season: None,
+            usenet_episode: None,
+        }
     }
 }
 
 pub fn is_shareable_stream_url(url: &str) -> bool {
-    let _ = url;
-    todo!()
+    // Kotlin: ^https?://(?!localhost|127\.|0\.0\.0\.0|\[::1])[^\s/]+ ignoring case (regex has no look-ahead).
+    let lower = url.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://")) else {
+        return false;
+    };
+    !["localhost", "127.", "0.0.0.0", "[::1]"].iter().any(|p| rest.starts_with(p))
+        && rest.chars().next().is_some_and(|c| c != '/' && !matches!(c, ' ' | '\t' | '\n' | '\x0B' | '\x0C' | '\r'))
 }
 
 pub fn party_media_key(meta_type: &str, meta_id: &str, season: Option<i32>, episode: Option<i32>) -> String {
-    let _ = (meta_type, meta_id, season, episode);
-    todo!()
+    [
+        meta_type.to_lowercase(),
+        meta_id.to_string(),
+        season.map(|v| v.to_string()).unwrap_or_default(),
+        episode.map(|v| v.to_string()).unwrap_or_default(),
+    ]
+    .join("|")
 }
 
 fn default_rate() -> f32 {
@@ -116,7 +165,7 @@ fn default_rate() -> f32 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PartyPlayback {
     pub seq: i64,
-    #[serde(rename = "member_id", default)]
+    #[serde(rename = "member_id", default, skip_serializing_if = "Option::is_none")]
     pub member_id: Option<String>,
     pub paused: bool,
     #[serde(rename = "position_ms")]
@@ -124,7 +173,7 @@ pub struct PartyPlayback {
     #[serde(default = "default_rate")]
     pub rate: f32,
     pub at: i64,
-    #[serde(rename = "media_key", default)]
+    #[serde(rename = "media_key", default, skip_serializing_if = "Option::is_none")]
     pub media_key: Option<String>,
     #[serde(default)]
     pub waiting: bool,
@@ -135,9 +184,9 @@ pub struct PartyMember {
     pub id: String,
     #[serde(rename = "display_name")]
     pub display_name: String,
-    #[serde(rename = "avatar_url", default)]
+    #[serde(rename = "avatar_url", default, skip_serializing_if = "Option::is_none")]
     pub avatar_url: Option<String>,
-    #[serde(rename = "avatar_color", default)]
+    #[serde(rename = "avatar_color", default, skip_serializing_if = "Option::is_none")]
     pub avatar_color: Option<String>,
 }
 
@@ -162,9 +211,9 @@ pub struct PartyPresence {
     pub member_id: String,
     #[serde(default)]
     pub status: PartyMemberStatus,
-    #[serde(rename = "media_key", default)]
+    #[serde(rename = "media_key", default, skip_serializing_if = "Option::is_none")]
     pub media_key: Option<String>,
-    #[serde(rename = "behind_ms", default)]
+    #[serde(rename = "behind_ms", default, skip_serializing_if = "Option::is_none")]
     pub behind_ms: Option<i64>,
 }
 
@@ -181,8 +230,15 @@ pub enum PartyError {
 }
 
 pub fn party_error_of(code: Option<&str>) -> Option<PartyError> {
-    let _ = code;
-    todo!()
+    Some(match code? {
+        "party_not_found" => PartyError::NotFound,
+        "party_full" => PartyError::Full,
+        "removed" | "not_member" => PartyError::Removed,
+        "party_ended" => PartyError::Ended,
+        "rate_limited" => PartyError::RateLimited,
+        "unavailable" => PartyError::Unavailable,
+        _ => PartyError::Network,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -242,4 +298,66 @@ pub struct PartyNotice {
     pub action: PartyAction,
     pub position_ms: i64,
     pub rate: f32,
+}
+
+fn default_max_members() -> i32 {
+    3
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct PartyInfo {
+    pub id: String,
+    pub code: String,
+    #[serde(default)]
+    pub host_member_id: Option<String>,
+    #[serde(default)]
+    pub host_only: bool,
+    pub media: PartyMedia,
+    #[serde(default)]
+    pub playback: Option<PartyPlayback>,
+    #[serde(default = "default_max_members")]
+    pub max_members: i32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PartySnapshot {
+    pub party: Option<PartyInfo>,
+    pub members: Vec<PartyMember>,
+    pub member_id: Option<String>,
+    pub server_time_ms: Option<i64>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct PartyChatPayload {
+    pub id: i64,
+    pub member_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub avatar_color: Option<String>,
+    pub body: String,
+    #[serde(default)]
+    pub client_id: Option<String>,
+    #[serde(default)]
+    pub sent_at: i64,
+    #[serde(default)]
+    pub mine: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PartyChatSendResult {
+    pub message: Option<PartyChatPayload>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PartyChatHistory {
+    pub messages: Vec<PartyChatPayload>,
+    pub error: Option<String>,
 }

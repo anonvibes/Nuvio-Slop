@@ -2,6 +2,8 @@
 
 pub mod plex_account_client;
 pub mod plex_artwork;
+pub(crate) mod plex_client;
+pub(crate) mod plex_mapper;
 pub mod plex_models;
 pub mod plex_provider;
 

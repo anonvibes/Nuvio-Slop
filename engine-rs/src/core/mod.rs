@@ -1,9 +1,16 @@
 //! Shared foundation: storage, config, HTTP, the Nuvio server client, state, time, logging.
 //! Areas receive an `Arc<Core>` in `Service::new` and never build these themselves.
 
+pub mod build;
 pub mod config;
+pub mod diagnostics;
+pub mod format;
 pub mod http;
+pub mod i18n;
+pub mod json;
 pub mod log;
+pub mod network;
+pub mod realtime;
 pub mod state;
 pub mod storage;
 pub mod supabase;
@@ -37,6 +44,12 @@ pub struct Core {
     pub storage: Storage,
     pub http: HttpClient,
     pub supabase: SupabaseClient,
+    /// Kotlin `ServerConfigurationRepository`.
+    pub server_configuration: network::server_configuration::ServerConfigurationRepository,
+    /// Kotlin `NetworkStatusRepository`.
+    pub network_status: network::status::NetworkStatusRepository,
+    /// Kotlin `DesktopDnsSettings`.
+    pub dns_settings: network::dns::DesktopDnsSettings,
     /// Where areas register methods and publish topic events.
     pub bridge: Bridge,
     app: OnceLock<Weak<crate::app::App>>,
@@ -51,6 +64,12 @@ fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
 }
 
 impl Core {
+    /// Kotlin `ProfileScopedKey.of(baseKey)`: the key for the active profile. Not inside `Service::new`.
+    /// With an explicit profile use `storage::profile_key`.
+    pub fn profile_scoped_key(&self, base_key: &str) -> String {
+        storage::profile_key(base_key, self.app().account.profile_repository.active_profile_id())
+    }
+
     /// The App this core belongs to, for calling another area: `self.core.app().account...`.
     /// Never call it inside `Service::new` (the App does not exist yet). Panics for a bare `Core::for_tests`
     /// with no App: tests that cross areas use `testing::test_app`.
@@ -103,11 +122,15 @@ impl Core {
             (None, false) => Storage::temporary()?,
         };
 
+        let server_configuration =
+            network::server_configuration::ServerConfigurationRepository::new(storage.store("server_configuration"));
+        let custom = Some(server_configuration.active.value()).filter(|c| c.is_custom);
         let endpoint = match (&options.supabase_url, real) {
             (Some(url), _) => Some(ServerEndpoint::new(
                 url,
                 options.supabase_key.as_deref().unwrap_or(if real { config::SUPABASE_ANON_KEY } else { "" }),
             )),
+            (None, true) if custom.is_some() => custom.as_ref().map(|c| ServerEndpoint::new(&c.backend_url, &c.publishable_key)),
             (None, true) if !config::SUPABASE_URL.trim().is_empty() => {
                 Some(ServerEndpoint::new(config::SUPABASE_URL, options.supabase_key.as_deref().unwrap_or(config::SUPABASE_ANON_KEY)))
             }
@@ -122,7 +145,31 @@ impl Core {
             Box::<supabase::MemorySessionStore>::default()
         };
         let supabase = SupabaseClient::new(real, endpoint, store).map_err(|e| anyhow::anyhow!(e.to_string()))?;
-        Ok(Arc::new(Self { real, storage, http: HttpClient::new(), supabase, bridge: Bridge::new(), app: OnceLock::new() }))
+        let dns_settings = network::dns::DesktopDnsSettings::new(storage.store("nuvio_desktop_dns"));
+        let http = HttpClient::with_resolver(dns_settings.resolver());
+        let network_status = network::status::NetworkStatusRepository::new(real, http.clone(), supabase.clone());
+        diagnostics::set_root_dir(storage.root_dir());
+        Ok(Arc::new(Self {
+            real,
+            storage,
+            http,
+            supabase,
+            server_configuration,
+            network_status,
+            dns_settings,
+            bridge: Bridge::new(),
+            app: OnceLock::new(),
+        }))
+    }
+}
+
+impl Core {
+    /// Kotlin `SupabaseProvider.reset()`: call after `server_configuration.save_custom` / `use_official`
+    /// to move the server client (and the saved sign-in) over to the chosen server.
+    pub fn apply_server_configuration(&self) -> Result<(), SupabaseError> {
+        let active = self.server_configuration.active.value();
+        let store = self.real.then(|| real_session_store(&self.storage, &active.backend_url));
+        self.supabase.reset(Some(ServerEndpoint::new(&active.backend_url, &active.publishable_key)), store)
     }
 }
 
@@ -130,7 +177,8 @@ impl Core {
 /// multiplatform-settings store, which on the JVM is `Preferences.userRoot()`: on Windows a value directly
 /// under HKCU\\Software\\JavaSoft\\Prefs. Its name is `createDefaultSettingsKey(supabaseUrl)`:
 /// "sb-" + the address without scheme and trailing slash, with '/' and '.' replaced by '-'. (Older versions used
-/// the plain key "session".) Read from the library classes; not yet tried against a real sign-in.
+/// the plain key "session".) Checked against the auth-kt 3.4.1 and
+/// multiplatform-settings classes (the saved field is "expiresAt"); not tried against a real sign-in.
 pub const JAVA_PREFS_SESSION_NODE: &str = "";
 pub const JAVA_PREFS_LEGACY_SESSION_KEY: &str = "session";
 

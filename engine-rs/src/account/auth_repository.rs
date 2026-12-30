@@ -2,28 +2,322 @@
 
 use std::sync::Arc;
 
-use crate::core::{Core, StateFlow};
+use crate::core::storage::local_account_data_cleaner;
+use crate::core::{Core, Session, StateFlow, Store, SupabaseError};
 
 use super::AuthState;
 
+const KEY_HAD_ACCOUNT_SESSION: &str = "had_account_session";
+const KEY_SIGNED_OUT_NOTICE: &str = "signed_out_notice";
+const KEY_ANONYMOUS_USER_ID: &str = "anonymous_user_id";
+const SIGNED_OUT_NOTICE: &str = "You have been signed out of Nuvio. Please sign in again.";
+
+#[derive(Default)]
+struct Inner {
+    initialized: bool,
+    job: Option<tokio::task::JoinHandle<()>>,
+    validated_remote_user_id: Option<String>,
+}
+
 pub struct AuthRepository {
-    #[allow(dead_code)]
     core: Arc<Core>,
     pub state: StateFlow<AuthState>,
     pub error: StateFlow<Option<String>>,
+    inner: parking_lot::Mutex<Inner>,
+    refresh_mutex: tokio::sync::Mutex<()>,
 }
 
 impl AuthRepository {
     pub fn new(core: Arc<Core>) -> Self {
-        Self { core, state: StateFlow::new(AuthState::Loading), error: StateFlow::new(None) }
+        Self {
+            core,
+            state: StateFlow::new(AuthState::Loading),
+            error: StateFlow::new(None),
+            inner: Default::default(),
+            refresh_mutex: Default::default(),
+        }
     }
-    pub fn initialize(&self) { todo!() }
-    pub fn sign_in_anonymously(&self) { todo!() }
-    pub async fn sign_up_with_email(&self, _email: &str, _password: &str) -> anyhow::Result<()> { todo!() }
-    pub async fn sign_in_with_email(&self, _email: &str, _password: &str) -> anyhow::Result<()> { todo!() }
-    pub async fn sign_out(&self) -> anyhow::Result<()> { todo!() }
-    pub async fn prepare_for_server_switch(&self) -> anyhow::Result<()> { todo!() }
-    pub fn reinitialize(&self) { todo!() }
+
+    fn store(&self) -> Arc<Store> {
+        self.core.storage.store("nuvio_auth")
+    }
+
+    fn flag(&self, key: &str) -> bool {
+        self.store().get_boolean(key) == Some(true)
+    }
+
+    fn save_flag(&self, key: &str, value: bool) {
+        self.store().put_boolean(key, value)
+    }
+
+    fn anonymous_user_id(&self) -> Option<String> {
+        self.store().get_string(KEY_ANONYMOUS_USER_ID)
+    }
+
+    pub fn initialize(&self) {
+        {
+            let mut inner = self.inner.lock();
+            if inner.initialized {
+                return;
+            }
+            inner.initialized = true;
+        }
+        if let Some(user_id) = self.anonymous_user_id() {
+            self.state.set(AuthState::Authenticated { user_id, email: None, is_anonymous: true, session_pending: false });
+        }
+        if self.flag(KEY_SIGNED_OUT_NOTICE) {
+            self.error.set(Some(SIGNED_OUT_NOTICE.into()));
+        }
+        let app = self.core.app();
+        let job = self.core.supabase.session().collect(move |session| {
+            let app = app.clone();
+            async move { app.account.auth_repository.on_session(session) }
+        });
+        self.inner.lock().job = Some(job);
+    }
+
+    /// One value of Kotlin's `sessionStatus` collector.
+    fn on_session(&self, session: Option<Session>) {
+        if self.anonymous_user_id().is_some() {
+            return;
+        }
+        let Some(session) = session else {
+            if self.flag(KEY_HAD_ACCOUNT_SESSION) {
+                self.reset_after_lost_session();
+            } else {
+                self.state.set(AuthState::Unauthenticated);
+            }
+            return;
+        };
+        let user_id = session.user_id().unwrap_or_default().to_string();
+        let email = session.email().map(str::to_string);
+        // An expired login that cannot be renewed yet still opens the account.
+        let session_pending = session
+            .expires_at_millis()
+            .is_some_and(|at| at <= crate::core::time::now_millis());
+        self.save_flag(KEY_HAD_ACCOUNT_SESSION, true);
+        self.save_flag(KEY_SIGNED_OUT_NOTICE, false);
+        self.state.set(AuthState::Authenticated { user_id: user_id.clone(), email, is_anonymous: false, session_pending });
+        if !user_id.trim().is_empty() && self.inner.lock().validated_remote_user_id.as_deref() != Some(user_id.as_str()) {
+            let app = self.core.app();
+            tokio::spawn(async move { app.account.auth_repository.validate_remote_session(user_id).await });
+        }
+    }
+
+    async fn validate_remote_session(&self, user_id: String) {
+        // Renews an expired login first; a network failure leaves the old one in place.
+        let result = match self.core.supabase.access_token().await {
+            Ok(_) => self.core.supabase.retrieve_user().await.map(|_| ()),
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok(()) => self.inner.lock().validated_remote_user_id = Some(user_id),
+            Err(error) => {
+                let error = anyhow::Error::from(error);
+                let invalid = if is_jwt_expired_error(&error) {
+                    self.refresh_rejected().await
+                } else {
+                    is_invalid_session_error(&error)
+                };
+                if invalid {
+                    crate::core::log::line("Auth", &format!("Stored session no longer belongs to an active account; clearing local auth: {error}"));
+                    self.clear_local_session_after_remote_invalidation();
+                } else {
+                    crate::core::log::line("Auth", &format!("Unable to validate stored session; keeping cached auth state: {error}"));
+                }
+            }
+        }
+    }
+
+    pub fn sign_in_anonymously(&self) {
+        self.error.set(None);
+        let user_id = uuid::Uuid::new_v4().to_string();
+        self.store().put_string(KEY_ANONYMOUS_USER_ID, Some(&user_id));
+        self.state.set(AuthState::Authenticated { user_id, email: None, is_anonymous: true, session_pending: false });
+    }
+
+    pub async fn sign_up_with_email(&self, email: &str, password: &str) -> anyhow::Result<()> {
+        self.error.set(None);
+        match self.core.supabase.sign_up(email, password, None).await {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                crate::core::log::line("Auth", &format!("Email sign-up failed: {error}"));
+                self.error.set(Some(auth_error_description(&error).unwrap_or_else(|| "Sign-up failed".into())));
+                Err(error.into())
+            }
+        }
+    }
+
+    pub async fn sign_in_with_email(&self, email: &str, password: &str) -> anyhow::Result<()> {
+        self.error.set(None);
+        match self.core.supabase.sign_in_with_password(email, password).await {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                crate::core::log::line("Auth", &format!("Email sign-in failed: {error}"));
+                self.error.set(Some(auth_error_description(&error).unwrap_or_else(|| "Sign-in failed".into())));
+                Err(error.into())
+            }
+        }
+    }
+
+    pub async fn sign_out(&self) -> anyhow::Result<()> {
+        self.error.set(None);
+        let was_anonymous = self.anonymous_user_id().is_some();
+        self.store().remove(KEY_ANONYMOUS_USER_ID);
+        self.save_flag(KEY_HAD_ACCOUNT_SESSION, false);
+        self.save_flag(KEY_SIGNED_OUT_NOTICE, false);
+        self.inner.lock().validated_remote_user_id = None;
+        if !was_anonymous {
+            self.core.supabase.sign_out().await;
+        }
+        local_account_data_cleaner::wipe(&self.core.app());
+        self.state.set(AuthState::Unauthenticated);
+        Ok(())
+    }
+
+    pub async fn prepare_for_server_switch(&self) -> anyhow::Result<()> {
+        self.error.set(None);
+        self.store().remove(KEY_ANONYMOUS_USER_ID);
+        self.save_flag(KEY_HAD_ACCOUNT_SESSION, false);
+        self.inner.lock().validated_remote_user_id = None;
+        self.core.supabase.clear_session();
+        self.state.set(AuthState::Unauthenticated);
+        Ok(())
+    }
+
+    pub fn reinitialize(&self) {
+        {
+            let mut inner = self.inner.lock();
+            if let Some(job) = inner.job.take() {
+                job.abort();
+            }
+            inner.initialized = false;
+            inner.validated_remote_user_id = None;
+        }
+        self.state.set(AuthState::Loading);
+        self.initialize();
+    }
+
     /// Kotlin takes a Throwable; here the error's message/status text.
-    pub async fn sign_out_if_session_invalid(&self, _error: &anyhow::Error, _source: &str) -> bool { todo!() }
+    pub async fn sign_out_if_session_invalid(&self, error: &anyhow::Error, source: &str) -> bool {
+        let invalid = if is_jwt_expired_error(error) {
+            self.refresh_rejected().await
+        } else {
+            is_deleted_account_error(error)
+        };
+        if !invalid {
+            return false;
+        }
+        crate::core::log::line("Auth", &format!("{source} failed because the account/session is no longer valid; clearing local auth: {error}"));
+        self.clear_local_session_after_remote_invalidation();
+        true
+    }
+
+    async fn refresh_rejected(&self) -> bool {
+        let _guard = self.refresh_mutex.lock().await;
+        match self.core.supabase.refresh_session().await {
+            Ok(_) => false,
+            Err(error) => {
+                crate::core::log::line("Auth", &format!("Session refresh failed: {error}"));
+                is_invalid_refresh_error(&anyhow::Error::from(error))
+            }
+        }
+    }
+
+    fn clear_local_session_after_remote_invalidation(&self) {
+        // Cleared first, so the session collector does not reset a second time.
+        self.save_flag(KEY_HAD_ACCOUNT_SESSION, false);
+        self.core.supabase.clear_session();
+        self.reset_after_lost_session();
+    }
+
+    fn reset_after_lost_session(&self) {
+        self.store().remove(KEY_ANONYMOUS_USER_ID);
+        self.inner.lock().validated_remote_user_id = None;
+        local_account_data_cleaner::wipe(&self.core.app());
+        self.save_flag(KEY_HAD_ACCOUNT_SESSION, false);
+        self.save_flag(KEY_SIGNED_OUT_NOTICE, true);
+        self.error.set(Some(SIGNED_OUT_NOTICE.into()));
+        self.state.set(AuthState::Unauthenticated);
+    }
+}
+
+fn auth_error_description(error: &SupabaseError) -> Option<String> {
+    match error {
+        SupabaseError::Http { message, .. } => {
+            let message = message.trim();
+            (!message.is_empty()).then(|| message.to_string())
+        }
+        _ => None,
+    }
+}
+
+fn supabase_error(error: &anyhow::Error) -> Option<&SupabaseError> {
+    error.chain().find_map(|cause| cause.downcast_ref::<SupabaseError>())
+}
+
+fn auth_messages(error: &anyhow::Error) -> String {
+    let mut text = String::new();
+    for cause in error.chain() {
+        text.push_str(&cause.to_string());
+        text.push(' ');
+        if let Some(SupabaseError::Http { code, body, .. }) = cause.downcast_ref::<SupabaseError>() {
+            if let Some(code) = code {
+                text.push_str(code);
+                text.push(' ');
+            }
+            for key in ["error", "error_code", "error_description", "msg", "details"] {
+                if let Some(value) = body.get(key).and_then(|v| v.as_str()) {
+                    text.push_str(value);
+                    text.push(' ');
+                }
+            }
+        }
+    }
+    text.to_lowercase()
+}
+
+fn is_jwt_expired_error(error: &anyhow::Error) -> bool {
+    auth_messages(error).contains("jwt expired")
+}
+
+fn is_invalid_session_error(error: &anyhow::Error) -> bool {
+    if supabase_error(error).and_then(SupabaseError::status) == Some(401) {
+        return true;
+    }
+    let messages = auth_messages(error);
+    ["session not found", "session_not_found", "invalid session", "invalid token", "invalid jwt"]
+        .iter()
+        .any(|marker| messages.contains(marker))
+        || is_deleted_account_error(error)
+}
+
+fn is_invalid_refresh_error(error: &anyhow::Error) -> bool {
+    if !matches!(supabase_error(error).and_then(SupabaseError::status), Some(400 | 401 | 403)) {
+        return false;
+    }
+    let messages = auth_messages(error);
+    [
+        "invalid refresh token",
+        "refresh token is not valid",
+        "refresh token not found",
+        "refresh_token_not_found",
+        "invalid_grant",
+        "session not found",
+        "session_not_found",
+        "invalid session",
+    ]
+    .iter()
+    .any(|marker| messages.contains(marker))
+}
+
+fn is_deleted_account_error(error: &anyhow::Error) -> bool {
+    let messages = auth_messages(error);
+    // "user" as its own word, so a missing table such as user_profiles is not a deleted account.
+    static DELETED_USER: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let pattern = DELETED_USER.get_or_init(|| {
+        regex::Regex::new(r"user_not_found|\buser\b[^.\n]{0,40}(does not exist|not found|deleted)").expect("pattern")
+    });
+    pattern.is_match(&messages)
+        || (messages.contains("foreign key") && (messages.contains("auth.users") || messages.contains("user_id")))
 }

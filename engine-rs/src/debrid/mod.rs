@@ -11,24 +11,36 @@ use crate::core::Core;
 pub mod debrid_api_clients;
 pub mod debrid_api_models;
 pub mod debrid_device_auth_flow;
+pub mod debrid_file_selectors;
 pub mod debrid_magnet_builder;
 pub mod debrid_provider;
 pub mod debrid_settings;
 pub mod debrid_settings_repository;
+pub mod debrid_stream_formatter;
+pub mod debrid_stream_language_detector;
+mod debrid_stream_language_tables;
 pub mod debrid_stream_presentation;
+pub mod debrid_stream_template_engine;
+pub mod debrid_url_encoding;
 pub mod direct_debrid_resolver;
 pub mod direct_debrid_stream_preparer;
 pub mod local_debrid_availability_service;
+mod p2p_engine_ffi;
 pub mod p2p_streaming;
 
 pub use debrid_api_clients::*;
 pub use debrid_api_models::*;
 pub use debrid_device_auth_flow::*;
+pub use debrid_file_selectors::*;
 pub use debrid_magnet_builder::*;
 pub use debrid_provider::*;
 pub use debrid_settings::*;
 pub use debrid_settings_repository::*;
+pub use debrid_stream_formatter::*;
+pub use debrid_stream_language_detector::*;
 pub use debrid_stream_presentation::*;
+pub use debrid_stream_template_engine::*;
+pub use debrid_url_encoding::*;
 pub use direct_debrid_resolver::*;
 pub use direct_debrid_stream_preparer::*;
 pub use local_debrid_availability_service::*;
@@ -69,5 +81,7 @@ impl Service {
     }
 }
 
-/// Called once at startup. Stage 2: register the debrid/p2p bridge methods and observers.
+/// Called once at startup. This area owns no bridge methods or topics (PORTING.md §9): `debrid.*`
+/// is tracking's IntegrationsBridge, `p2p.*` and the p2p snapshot are player_settings', and the
+/// "p2p" observer is the desktop runtime's.
 pub fn register(_app: &Arc<App>, _bridge: &Bridge) {}

@@ -96,4 +96,14 @@ fn default_category() -> String { "character".into() }
 fn default_true() -> bool { true }
 
 /// Kotlin `parseHexColor` returns a Compose Color; here ARGB as u32 (default 0xFF1E88E5).
-pub fn parse_hex_color(_hex: &str) -> u32 { todo!() }
+pub fn parse_hex_color(hex: &str) -> u32 {
+    const DEFAULT: u32 = 0xFF1E88E5;
+    let cleaned = hex.strip_prefix('#').unwrap_or(hex);
+    // Kotlin: toLong(16) then Color(Long) keeps the low 32 bits; failure -> default.
+    let parsed = match cleaned.chars().count() {
+        6 => i64::from_str_radix(&format!("FF{cleaned}"), 16).ok(),
+        8 => i64::from_str_radix(cleaned, 16).ok(),
+        _ => Some(DEFAULT as i64),
+    };
+    parsed.map(|v| v as u32).unwrap_or(DEFAULT)
+}

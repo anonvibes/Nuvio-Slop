@@ -14,7 +14,9 @@ pub mod addon_manifest_parser;
 pub mod addon_models;
 pub mod addon_platform;
 pub mod addon_repository;
+mod bridge;
 pub mod calendar;
+mod json;
 pub mod meta_details_helpers;
 pub mod meta_details_models;
 pub mod meta_details_repository;
@@ -29,6 +31,7 @@ pub use addon_manifest_parser::*;
 pub use addon_models::*;
 pub use addon_platform::*;
 pub use addon_repository::*;
+pub use bridge::{calendar_snapshot, load_pickable_catalog, pick_random_title, pickable_catalogs, watched_snapshot, PickableCatalog};
 pub use calendar::*;
 pub use meta_details_helpers::*;
 pub use meta_details_models::*;
@@ -74,8 +77,6 @@ impl Service {
 }
 
 /// Called once at startup, inside the tokio runtime, before the bridge accepts calls.
-/// Stage 2 registers: calendar.snapshot, details.entity, details.entity.page, details.extras, details.person,
-/// details.rating.set, details.rating.snapshot, details.shuffle.pick/save/snapshot,
-/// details.watched.snapshot/toggle/toggleEpisode/togglePreviousEpisodes/toggleSeason,
-/// trailers.resolve, trailers.resolveHover.
-pub fn register(_app: &Arc<App>, _bridge: &Bridge) {}
+pub fn register(app: &Arc<App>, bridge: &Bridge) {
+    bridge::register(app, bridge);
+}

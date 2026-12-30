@@ -40,18 +40,18 @@ impl SubtitleSyncStatus {
         }
     }
 
-    pub fn publish_speech_model(&self, _state: SpeechModelState) {
-        todo!()
+    pub fn publish_speech_model(&self, state: SpeechModelState) {
+        self.speech_model.set(state);
     }
 
     /// Kotlin `var modelActions` getter.
     pub fn model_actions(&self) -> Option<Arc<dyn SpeechModelActions>> {
-        todo!()
+        self.model_actions.read().clone()
     }
 
     /// Kotlin `var modelActions` setter.
-    pub fn set_model_actions(&self, _actions: Option<Arc<dyn SpeechModelActions>>) {
-        todo!()
+    pub fn set_model_actions(&self, actions: Option<Arc<dyn SpeechModelActions>>) {
+        *self.model_actions.write() = actions;
     }
 }
 

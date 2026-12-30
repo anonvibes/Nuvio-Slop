@@ -133,6 +133,18 @@ impl MethodOptions {
     }
 }
 
+/// Rules applied to every call and event (DesktopBridgeRuntime.kt: Plex art links and Kids checks).
+pub trait BridgeFilters: Send + Sync {
+    /// Before a handler runs; an error refuses the call.
+    fn request(&self, method: &str, params: Params) -> Result<Params, BridgeError>;
+    /// A handler's answer, made safe for the profile.
+    fn reply(&self, method: &str, result: Value) -> Value;
+    /// Links the screens cannot open themselves, rewritten.
+    fn screen_links(&self, value: Value) -> Value;
+    /// An event's data; None drops the event.
+    fn event(&self, topic: &str, data: Value) -> Option<Value>;
+}
+
 struct Method {
     handler: Handler,
     options: MethodOptions,
@@ -158,6 +170,7 @@ struct Inner {
     shutdown: tokio::sync::Notify,
     port: AtomicU64,
     extra_routes: Mutex<Option<Router>>,
+    filters: RwLock<Option<Arc<dyn BridgeFilters>>>,
 }
 
 /// Cheap to clone. Reach it as `core.bridge` (or `app.bridge()`).
@@ -187,6 +200,7 @@ impl Bridge {
                 shutdown: tokio::sync::Notify::new(),
                 port: AtomicU64::new(0),
                 extra_routes: Mutex::new(None),
+                filters: RwLock::new(None),
             }),
         }
     }
@@ -238,6 +252,14 @@ impl Bridge {
         names
     }
 
+    pub fn set_filters(&self, filters: Arc<dyn BridgeFilters>) {
+        *self.inner.filters.write() = Some(filters);
+    }
+
+    fn filters(&self) -> Option<Arc<dyn BridgeFilters>> {
+        self.inner.filters.read().clone()
+    }
+
     // ---- epoch and events ------------------------------------------------------------------
 
     /// Kotlin `epoch`: starts at 1, grows whenever the signed-in user or active profile changes.
@@ -258,11 +280,17 @@ impl Bridge {
 
     /// Like `emit`, but dropped when the engine has left `epoch` (data computed for an older profile).
     pub fn emit_for_epoch(&self, topic: &str, data: Value, epoch: u64) {
+        // Filtered before the lock: the filters read other state.
+        let data = match self.filters() {
+            Some(filters) if epoch == self.epoch() => filters.event(topic, data),
+            _ => Some(data),
+        };
         let mut events = self.inner.events.lock();
         *events.versions.entry(topic.to_string()).or_insert(0) += 1;
         if epoch != self.epoch() {
             return;
         }
+        let Some(data) = data else { return };
         if events.clients.is_empty() {
             return;
         }
@@ -410,14 +438,21 @@ async fn rpc(State(bridge): State<Bridge>, headers: HeaderMap, body: Bytes) -> R
         let Some((handler, _)) = found else {
             return Err(BridgeError::failed(format!("Unknown method: {method_name}")));
         };
+        let filters = runner.filters();
+        let filtered = |params: Map<String, Value>| match &filters {
+            Some(filters) => filters.request(&context.method, Params(params)),
+            None => Ok(Params(params)),
+        };
         if options.concurrent {
-            handler(Params(params), context).await
+            let params = filtered(params)?;
+            handler(params, context).await
         } else {
             let _guard = runner.inner.rpc_mutex.lock().await;
             if request_epoch.is_some_and(|e| e != runner.epoch()) {
                 return Err(BridgeError::stale());
             }
-            handler(Params(params), context).await
+            let params = filtered(params)?;
+            handler(params, context).await
         }
     })
     .await
@@ -427,6 +462,17 @@ async fn rpc(State(bridge): State<Bridge>, headers: HeaderMap, body: Bytes) -> R
             if epoch_at_start != epoch() && !options.epoch_changing && !options.answer_when_stale {
                 reply(StatusCode::CONFLICT, error_body(Some(&id), epoch(), "stale_epoch", "Request became stale while running"))
             } else {
+                let committed = epoch();
+                let result = match bridge.filters() {
+                    Some(filters) => {
+                        let safe = filters.reply(&method, result);
+                        if committed != epoch() {
+                            return reply(StatusCode::CONFLICT, error_body(Some(&id), epoch(), "stale_epoch", "Profile changed while checking content"));
+                        }
+                        filters.screen_links(safe)
+                    }
+                    None => result,
+                };
                 reply(StatusCode::OK, json!({ "id": id, "epoch": epoch(), "result": result }))
             }
         }
@@ -477,7 +523,11 @@ async fn event_session(bridge: Bridge, socket: WebSocket) {
         let list: Vec<(String, Snapshot)> = bridge.inner.snapshots.read().clone();
         let initial: Vec<u64> = list.iter().map(|(topic, _)| bridge.topic_version(topic)).collect();
         for ((topic, snapshot), version) in list.into_iter().zip(initial) {
-            let Some(data) = snapshot().await else { continue };
+            let Some(mut data) = snapshot().await else { continue };
+            if let Some(filters) = bridge.filters() {
+                let Some(safe) = filters.event(&topic, data) else { continue };
+                data = safe;
+            }
             if snapshot_epoch != bridge.epoch() {
                 return;
             }

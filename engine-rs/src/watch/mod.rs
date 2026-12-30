@@ -20,6 +20,7 @@ pub mod watched_models;
 pub mod watched_repository;
 pub mod watching_actions;
 pub mod watching_domain;
+pub mod release_date;
 
 // Flat re-exports under the Kotlin names (crate::watch::TypeName).
 pub use bridge::*;
@@ -70,7 +71,7 @@ impl Service {
             watching_actions: WatchingActions::new(core.clone()),
             supabase_progress_sync_adapter: Arc::new(SupabaseProgressSyncAdapter::new(core.clone())),
             supabase_watched_sync_adapter: Arc::new(SupabaseWatchedSyncAdapter::new(core.clone())),
-            watched_bridge: WatchedBridge::default(),
+            watched_bridge: WatchedBridge::new(core.clone()),
             playback_resume_prompt: PlaybackResumePrompt::default(),
             core,
         }

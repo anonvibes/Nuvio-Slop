@@ -14,8 +14,21 @@ pub enum TrackingListStatus {
     #[serde(rename = "dropped")] Dropped,
 }
 impl TrackingListStatus {
-    pub fn wire_value(&self) -> &'static str { todo!() }
-    pub fn from_wire_value(_value: Option<&str>) -> Option<TrackingListStatus> { todo!() }
+    pub fn wire_value(&self) -> &'static str {
+        match self {
+            Self::Watching => "watching",
+            Self::PlanToWatch => "plantowatch",
+            Self::OnHold => "hold",
+            Self::Completed => "completed",
+            Self::Dropped => "dropped",
+        }
+    }
+    pub fn from_wire_value(value: Option<&str>) -> Option<TrackingListStatus> {
+        let value = value?;
+        [Self::Watching, Self::PlanToWatch, Self::OnHold, Self::Completed, Self::Dropped]
+            .into_iter()
+            .find(|s| s.wire_value().eq_ignore_ascii_case(value))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -57,8 +70,8 @@ pub struct TrackingMutationResult {
     pub resolutions: Vec<TrackingMutationResolution>,
 }
 impl TrackingMutationResult {
-    pub fn resolved_list_statuses(&self) -> Vec<TrackingListStatus> { todo!() }
-    pub fn is_complete(&self) -> bool { todo!() }
+    pub fn resolved_list_statuses(&self) -> Vec<TrackingListStatus> { self.resolutions.iter().filter_map(|r| r.list_status).collect() }
+    pub fn is_complete(&self) -> bool { self.not_found_count == 0 }
 }
 
 #[async_trait]

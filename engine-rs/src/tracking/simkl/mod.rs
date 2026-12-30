@@ -1,17 +1,46 @@
-//! Port of features/simkl (interfaces only). Stage 2 adds one file per remaining Kotlin file
-//! (api client, PKCE/PIN auth, sync engine/storage, projections, mutations, ratings, scrobble, ...).
+//! Port of features/simkl, one file per Kotlin file.
 pub mod simkl_anime_id_preference;
 pub mod simkl_anime_watched_fallback;
+pub mod simkl_api_client;
+pub mod simkl_application_adapters;
 pub mod simkl_auth_models;
 pub mod simkl_auth_repository;
+pub mod simkl_diagnostics;
+pub mod simkl_library_adapter;
+pub mod simkl_mutation_receipt;
+pub mod simkl_mutation_reconciliation;
+pub mod simkl_mutation_repository;
 pub mod simkl_platform;
+pub mod simkl_playback_merge;
+pub mod simkl_playback_reconciliation;
+pub mod simkl_projections;
+pub mod simkl_ratings;
+pub mod simkl_related_repository;
+pub mod simkl_scrobble_reconciliation;
+pub mod simkl_scrobble_result;
+pub mod simkl_sync_engine;
 pub mod simkl_sync_models;
 pub mod simkl_sync_repository;
 
 pub use simkl_anime_id_preference::*;
 pub use simkl_anime_watched_fallback::*;
+pub use simkl_api_client::*;
+pub use simkl_application_adapters::*;
 pub use simkl_auth_models::*;
 pub use simkl_auth_repository::*;
+pub use simkl_diagnostics::*;
+pub use simkl_library_adapter::*;
+pub use simkl_mutation_receipt::*;
+pub use simkl_mutation_reconciliation::*;
+pub use simkl_mutation_repository::*;
 pub use simkl_platform::*;
+pub use simkl_playback_merge::*;
+pub use simkl_playback_reconciliation::*;
+pub use simkl_projections::*;
+pub use simkl_ratings::*;
+pub use simkl_related_repository::*;
+pub use simkl_scrobble_reconciliation::*;
+pub use simkl_scrobble_result::*;
+pub use simkl_sync_engine::*;
 pub use simkl_sync_models::*;
 pub use simkl_sync_repository::*;

@@ -50,6 +50,10 @@ pub struct Service {
     pub simkl_auth_repository: SimklAuthRepository,
     pub simkl_sync_repository: SimklSyncRepository,
     pub simkl_anime_watched_fallback: SimklAnimeWatchedFallback,
+    pub simkl_api: SimklApiClient,
+    pub simkl_progress_repository: SimklProgressRepository,
+    pub simkl_library_repository: SimklLibraryRepository,
+    pub simkl_related_repository: SimklRelatedRepository,
 }
 
 impl Service {
@@ -62,11 +66,17 @@ impl Service {
             simkl_auth_repository: SimklAuthRepository::new(core.clone()),
             simkl_sync_repository: SimklSyncRepository::new(core.clone()),
             simkl_anime_watched_fallback: SimklAnimeWatchedFallback::new(core.clone()),
+            simkl_api: SimklApiClient::new(core.clone()),
+            simkl_progress_repository: SimklProgressRepository::new(core.clone()),
+            simkl_library_repository: SimklLibraryRepository::new(core.clone()),
+            simkl_related_repository: SimklRelatedRepository::new(core.clone()),
             core,
         }
     }
 }
 
 /// Called once at startup, inside the tokio runtime, before the bridge accepts calls.
-/// Stage 2 registers the IntegrationsBridge methods (see integrations_bridge.rs) and observers here.
-pub fn register(_app: &Arc<App>, _bridge: &Bridge) {}
+pub fn register(app: &Arc<App>, bridge: &Bridge) {
+    ensure_tracking_providers_registered(app);
+    integrations_bridge::register(app, bridge);
+}

@@ -50,6 +50,7 @@ pub struct Service {
 
 impl Service {
     pub fn new(core: Arc<Core>) -> Self {
+        external_player_platform::attach(&core);
         Self {
             player_settings_repository: PlayerSettingsRepository::new(core.clone()),
             player_settings_storage: PlayerSettingsStorage::new(core.clone()),

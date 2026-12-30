@@ -71,9 +71,14 @@ fn builder() -> reqwest::ClientBuilder {
 
 impl HttpClient {
     pub fn new() -> Self {
+        Self::with_resolver(std::sync::Arc::new(super::network::dns::Ipv4FirstResolver::new(None)))
+    }
+
+    /// Names are looked up IPv4 first, over the DNS server chosen in settings (`DesktopDnsSettings`).
+    pub fn with_resolver(resolver: std::sync::Arc<super::network::dns::Ipv4FirstResolver>) -> Self {
         Self {
-            client: builder().redirect(reqwest::redirect::Policy::none()).build().expect("http client"),
-            following: builder().redirect(reqwest::redirect::Policy::limited(20)).build().expect("http client"),
+            client: builder().dns_resolver(resolver.clone()).redirect(reqwest::redirect::Policy::none()).build().expect("http client"),
+            following: builder().dns_resolver(resolver).redirect(reqwest::redirect::Policy::limited(20)).build().expect("http client"),
         }
     }
 

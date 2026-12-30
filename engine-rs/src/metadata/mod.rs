@@ -9,11 +9,19 @@ use crate::core::Core;
 
 pub mod mdblist;
 pub mod metadata_settings_bridge;
+pub mod progressive_tmdb_enrichment;
+pub mod tmdb_age_ratings;
+pub mod tmdb_images;
+pub mod tmdb_metadata_service;
 pub mod tmdb_service;
 pub mod tmdb_settings;
 
 pub use mdblist::*;
-pub use tmdb_service::*;
+pub use progressive_tmdb_enrichment::*;
+pub use tmdb_age_ratings::*;
+pub use tmdb_images::{build_image_url, tmdb_image_languages};
+pub use tmdb_metadata_service::*;
+pub use tmdb_service::{build_tmdb_url, TmdbEntityBrowseData, TmdbEntityHeader, TmdbEntityKind, TmdbEntityMediaType, TmdbEntityRail, TmdbEntityRailPageResult, TmdbEntityRailType, TmdbService};
 pub use tmdb_settings::*;
 
 pub struct Service {

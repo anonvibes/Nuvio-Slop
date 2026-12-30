@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use once_cell::sync::Lazy;
 use parking_lot::Mutex;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::core::Core;
@@ -39,10 +41,8 @@ pub struct ParentalGuideLabels {
 
 /// Kotlin `object ParentalGuideRepository` (`app.player_runtime.parental_guide_repository`).
 pub struct ParentalGuideRepository {
-    #[allow(dead_code)]
     core: Arc<Core>,
     pub base_url: String,
-    #[allow(dead_code)]
     cache: Mutex<HashMap<String, Option<ParentalGuideResult>>>,
 }
 
@@ -52,34 +52,136 @@ impl ParentalGuideRepository {
     }
 
     pub async fn get_parental_guide(&self, imdb_id: &str) -> Option<ParentalGuideResult> {
-        let _ = imdb_id;
-        todo!()
+        let normalized_imdb_id = extract_parental_guide_imdb_id(Some(imdb_id))?;
+
+        {
+            let cache = self.cache.lock();
+            if let Some(cached) = cache.get(&normalized_imdb_id) {
+                return cached.clone();
+            }
+        }
+
+        // Kotlin httpRequestRaw(GET, followRedirects = true).
+        let url = format!("{}/titles/{normalized_imdb_id}/parentsGuide", self.base_url);
+        let request = self.core.http.raw_following().get(&url).header("Accept", "application/json");
+        let result: Result<Option<ParentalGuideResult>, String> = match self.core.http.send(request).await {
+            Err(error) => Err(error.to_string()),
+            // Only a real answer is remembered; a server that could not answer is asked again.
+            Ok(response) if response.status == 404 => Ok(None),
+            Ok(response) => {
+                let body = response.text();
+                if !(200..=299).contains(&response.status) || body.trim().is_empty() {
+                    Err(format!("HTTP {}", response.status))
+                } else {
+                    match serde_json::from_str::<ImdbApiParentsGuideResponse>(&body) {
+                        Ok(parsed) => {
+                            let categories = parsed.parents_guide;
+                            Ok(if categories.is_empty() { None } else { Some(map_parental_guide_categories_to_result(&categories)) })
+                        }
+                        Err(_) => Err("invalid response".to_string()),
+                    }
+                }
+            }
+        };
+        let result = match result {
+            Ok(result) => result,
+            Err(reason) => {
+                crate::core::log::line("ParentalGuide", &format!("Failed to fetch parental guide for {normalized_imdb_id}: {reason}"));
+                return None;
+            }
+        };
+        self.cache.lock().insert(normalized_imdb_id, result.clone());
+        result
     }
 }
 
 pub fn map_parental_guide_categories_to_result(categories: &[ImdbApiParentsGuideCategory]) -> ParentalGuideResult {
-    let _ = categories;
-    todo!()
+    // associateBy: the last category with a given name wins.
+    let mut category_map: HashMap<String, &ImdbApiParentsGuideCategory> = HashMap::new();
+    for category in categories {
+        category_map.insert(category.category.to_uppercase(), category);
+    }
+    let get = |key: &str| category_map.get(key).copied();
+    ParentalGuideResult {
+        nudity: resolve_parental_guide_severity(get("SEXUAL_CONTENT")),
+        violence: resolve_parental_guide_severity(get("VIOLENCE")),
+        profanity: resolve_parental_guide_severity(get("PROFANITY")),
+        alcohol: resolve_parental_guide_severity(get("ALCOHOL_DRUGS")),
+        frightening: resolve_parental_guide_severity(get("FRIGHTENING_INTENSE_SCENES")),
+    }
 }
 
 pub fn resolve_parental_guide_severity(category: Option<&ImdbApiParentsGuideCategory>) -> Option<String> {
-    let _ = category;
-    todo!()
+    let breakdowns = category?.severity_breakdowns.as_ref()?;
+    // maxByOrNull: the first of the largest wins.
+    let dominant = breakdowns
+        .iter()
+        .filter(|it| it.severity_level.to_lowercase() != "none")
+        .fold(None::<&ImdbApiSeverityBreakdown>, |best, it| match best {
+            Some(b) if b.vote_count >= it.vote_count => Some(b),
+            _ => Some(it),
+        });
+    let none_votes = breakdowns.iter().find(|it| it.severity_level.to_lowercase() == "none").map(|it| it.vote_count).unwrap_or(0);
+    let dominant = dominant?;
+    if dominant.vote_count <= none_votes {
+        return None;
+    }
+    Some(dominant.severity_level.to_lowercase())
 }
 
 pub fn build_parental_warnings(guide: &ParentalGuideResult, labels: &ParentalGuideLabels) -> Vec<ParentalWarning> {
-    let _ = (guide, labels);
-    todo!()
+    let severity_order = |s: &str| match s.to_lowercase().as_str() {
+        "severe" => 0,
+        "moderate" => 1,
+        "mild" => 2,
+        _ => 3,
+    };
+    let mut pairs: Vec<(&String, &String)> = [
+        guide.nudity.as_ref().map(|it| (&labels.nudity, it)),
+        guide.violence.as_ref().map(|it| (&labels.violence, it)),
+        guide.profanity.as_ref().map(|it| (&labels.profanity, it)),
+        guide.alcohol.as_ref().map(|it| (&labels.alcohol, it)),
+        guide.frightening.as_ref().map(|it| (&labels.frightening, it)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    // Stable, like sortedBy.
+    pairs.sort_by_key(|(_, severity)| severity_order(severity));
+    pairs
+        .into_iter()
+        .map(|(label, severity)| ParentalWarning {
+            label: label.clone(),
+            severity: match severity.to_lowercase().as_str() {
+                "severe" => labels.severe.clone(),
+                "moderate" => labels.moderate.clone(),
+                "mild" => labels.mild.clone(),
+                _ => severity.clone(),
+            },
+        })
+        .collect()
 }
 
+static IMDB_ID_PATTERN: Lazy<Regex> = Lazy::new(|| Regex::new(r"tt[0-9]+").expect("regex"));
+
 pub fn extract_parental_guide_imdb_id(value: Option<&str>) -> Option<String> {
-    let _ = value;
-    todo!()
+    value.and_then(|v| IMDB_ID_PATTERN.find(v)).map(|m| m.as_str().to_string())
 }
 
 pub fn extract_parental_guide_tmdb_id(value: Option<&str>) -> Option<i32> {
-    let _ = value;
-    todo!()
+    let normalized = value.map(str::trim).filter(|s| !s.is_empty())?;
+    if normalized.chars().all(|c| c.is_ascii_digit()) {
+        return normalized.parse::<i32>().ok();
+    }
+    if normalized.len() >= 5 && normalized.is_char_boundary(5) && normalized[..5].eq_ignore_ascii_case("tmdb:") {
+        let after = normalized.split_once(':').map(|(_, rest)| rest).unwrap_or(normalized);
+        let before = after.split(':').next().unwrap_or(after);
+        return before.parse::<i32>().ok();
+    }
+    let tokens: Vec<&str> = normalized.split([':', '/', '|']).collect();
+    // indexOfFirst gives -1 when absent, so Kotlin then reads tokens[0].
+    let tmdb_index: i64 = tokens.iter().position(|t| t.eq_ignore_ascii_case("tmdb")).map(|i| i as i64).unwrap_or(-1);
+    tokens.get((tmdb_index + 1) as usize).and_then(|t| t.parse::<i32>().ok())
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

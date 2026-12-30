@@ -4,9 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::content::MetaDetails;
+use once_cell::sync::Lazy;
+use regex::Regex;
+
+use crate::content::{parse_runtime_minutes, MetaDetails};
 use crate::streams::{AddonStreamGroup, StreamItem};
-use super::data_use_preset::DataUsePreset;
+use super::data_use_preset::{effective_preset, DataUsePreset, PRESET_TIERS};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DownloadStreamFilterMode {
@@ -133,34 +136,258 @@ impl DownloadFilterConfig {
     pub fn default_allowed_sources() -> BTreeSet<StreamSourceType> {
         [StreamSourceType::WEBDL, StreamSourceType::WEBRIP].into_iter().collect()
     }
-    pub fn data_use_preset(&self) -> DataUsePreset { todo!() }
-    pub fn with_data_use(&self, preset: DataUsePreset) -> DownloadFilterConfig { let _ = preset; todo!() }
-    pub fn tier_bitrate_kbps(&self, tier: StreamResolutionTier) -> i32 { let _ = tier; todo!() }
+    /// The level the current limits match; Custom when they were set per resolution.
+    pub fn data_use_preset(&self) -> DataUsePreset {
+        effective_preset(self.data_use, |t| self.tier_bitrate_kbps(t), Self::default_tier_bitrate_kbps)
+    }
+    pub fn with_data_use(&self, preset: DataUsePreset) -> DownloadFilterConfig {
+        if preset == DataUsePreset::CUSTOM {
+            let mut start = if self.data_use_preset() == preset { self.clone() } else { self.with_data_use(DataUsePreset::BALANCED) };
+            start.data_use = preset;
+            return start;
+        }
+        DownloadFilterConfig {
+            data_use: preset,
+            max_bitrate_kbps: preset.scale(Self::default_tier_bitrate_kbps(StreamResolutionTier::FHD_1080)),
+            bitrate_overrides_kbps: PRESET_TIERS
+                .iter()
+                .filter(|t| **t != StreamResolutionTier::FHD_1080)
+                .map(|t| (*t, preset.scale(Self::default_tier_bitrate_kbps(*t))))
+                .collect(),
+            ..self.clone()
+        }
+    }
+    /// The H.264 bitrate limit for `tier`, before the HEVC / AV1 allowance.
+    pub fn tier_bitrate_kbps(&self, tier: StreamResolutionTier) -> i32 {
+        match tier {
+            StreamResolutionTier::FHD_1080 | StreamResolutionTier::UNKNOWN => self.max_bitrate_kbps,
+            _ => self
+                .bitrate_overrides_kbps
+                .get(&tier)
+                .copied()
+                .unwrap_or_else(|| (self.max_bitrate_kbps as f64 * Self::resolution_bitrate_factor(tier)) as i32),
+        }
+    }
     /// Kotlin default `runtimeSeconds = null`.
-    pub fn allows(&self, stream: &StreamItem, runtime_seconds: Option<i64>) -> bool { let _ = (stream, runtime_seconds); todo!() }
-    pub fn bitrate_ceiling_kbps(&self, resolution: StreamResolutionTier, codec: StreamCodec) -> f64 { let _ = (resolution, codec); todo!() }
-    pub fn default_tier_bitrate_kbps(tier: StreamResolutionTier) -> i32 { let _ = tier; todo!() }
-    pub fn resolution_bitrate_factor(tier: StreamResolutionTier) -> f64 { let _ = tier; todo!() }
-    pub fn resolution_size_factor(tier: StreamResolutionTier) -> f64 { let _ = tier; todo!() }
+    pub fn allows(&self, stream: &StreamItem, runtime_seconds: Option<i64>) -> bool {
+        let resolution = stream_quality_classifier::resolution_of(stream);
+        if resolution != StreamResolutionTier::UNKNOWN && resolution.rank() > self.max_resolution.rank() {
+            return false;
+        }
+        let source = stream_quality_classifier::source_type_of(stream);
+        if source != StreamSourceType::UNKNOWN && !self.allowed_sources.contains(&source) {
+            return false;
+        }
+        let size = stream_quality_classifier::size_of(stream);
+        match size {
+            None => {
+                if !self.show_unknown_size_streams {
+                    return false;
+                }
+            }
+            Some(size) => {
+                if size > self.max_size_bytes {
+                    return false;
+                }
+            }
+        }
+        if let (true, Some(size), Some(runtime)) = (self.bitrate_limit_enabled, size, runtime_seconds) {
+            if runtime > 0
+                && stream_quality_classifier::bitrate_kbps(size, runtime)
+                    > self.bitrate_ceiling_kbps(resolution, stream_quality_classifier::codec_of(stream))
+            {
+                return false;
+            }
+        }
+        true
+    }
+    pub fn bitrate_ceiling_kbps(&self, resolution: StreamResolutionTier, codec: StreamCodec) -> f64 {
+        let codec_factor = if self.scale_bitrate_by_codec { codec.bitrate_factor() } else { 1.0 };
+        self.tier_bitrate_kbps(resolution) as f64 * codec_factor
+    }
+    pub fn default_tier_bitrate_kbps(tier: StreamResolutionTier) -> i32 {
+        (Self::DEFAULT_MAX_BITRATE_KBPS as f64 * Self::resolution_bitrate_factor(tier)) as i32
+    }
+    pub fn resolution_bitrate_factor(tier: StreamResolutionTier) -> f64 {
+        match tier {
+            StreamResolutionTier::SD => 0.35,
+            StreamResolutionTier::HD_720 => 0.4,
+            StreamResolutionTier::FHD_1080 => 1.0,
+            StreamResolutionTier::UHD_4K => 4.5,
+            StreamResolutionTier::UNKNOWN => 1.0,
+        }
+    }
+    pub fn resolution_size_factor(tier: StreamResolutionTier) -> f64 {
+        match tier {
+            StreamResolutionTier::UHD_4K => 2.5,
+            _ => 1.0,
+        }
+    }
 }
 
 /// Kotlin `object DownloadRuntimeResolver`.
 pub mod download_runtime_resolver {
     use super::*;
-    pub fn runtime_seconds(meta: Option<&MetaDetails>, video_id: Option<&str>) -> Option<i64> { let _ = (meta, video_id); todo!() }
+    pub fn runtime_seconds(meta: Option<&MetaDetails>, video_id: Option<&str>) -> Option<i64> {
+        let meta = meta?;
+        let episode_minutes = video_id.and_then(|id| meta.videos.iter().find(|v| v.id == id)).and_then(|v| v.runtime);
+        let minutes = episode_minutes
+            .filter(|m| *m > 0)
+            .or_else(|| parse_runtime_minutes(meta.runtime.as_deref()).filter(|m| *m > 0))?;
+        Some(minutes as i64 * 60)
+    }
 }
 pub use download_runtime_resolver as DownloadRuntimeResolver;
 
 /// Kotlin `object StreamQualityClassifier`.
 pub mod stream_quality_classifier {
     use super::*;
-    pub fn resolution_of(stream: &StreamItem) -> StreamResolutionTier { let _ = stream; todo!() }
-    pub fn source_type_of(stream: &StreamItem) -> StreamSourceType { let _ = stream; todo!() }
-    pub fn size_of(stream: &StreamItem) -> Option<i64> { let _ = stream; todo!() }
-    pub fn codec_of(stream: &StreamItem) -> StreamCodec { let _ = stream; todo!() }
-    pub fn bitrate_kbps(size_bytes: i64, runtime_seconds: i64) -> f64 { let _ = (size_bytes, runtime_seconds); todo!() }
-    pub fn is_hdr(stream: &StreamItem) -> bool { let _ = stream; todo!() }
-    pub fn sd_height_of(stream: &StreamItem) -> Option<i32> { let _ = stream; todo!() }
+
+    pub fn resolution_of(stream: &StreamItem) -> StreamResolutionTier { resolution_of_text(&haystack(stream)) }
+    pub fn source_type_of(stream: &StreamItem) -> StreamSourceType { source_type_of_text(&haystack(stream)) }
+
+    /// Detected file size in bytes, or None if no addon reported one.
+    pub fn size_of(stream: &StreamItem) -> Option<i64> {
+        let raw = stream.client_resolve.as_ref().and_then(|r| r.stream.as_ref()).and_then(|s| s.raw.as_ref());
+        stream
+            .behavior_hints
+            .video_size
+            .or_else(|| raw.and_then(|r| r.size))
+            .or_else(|| raw.and_then(|r| r.folder_size))
+            .or_else(|| stream.debrid_cache_status.as_ref().and_then(|d| d.cached_size))
+            .or_else(|| size_in_text(&haystack(stream)))
+            .filter(|s| *s > 0)
+    }
+
+    /// "💾 24.3 GB" first, then the first plain size; binary units, as add-ons print them.
+    pub fn size_in_text(text: &str) -> Option<i64> {
+        static MARKED: Lazy<Regex> = Lazy::new(|| re(r"(?i)💾\s*(\d+(?:[.,]\d+)?)\s*(tib|tb|gib|gb|mib|mb)(?-u:\b)"));
+        static PLAIN: Lazy<Regex> =
+            Lazy::new(|| re(r"(?i)(?:^|[^0-9A-Za-z_.])(\d+(?:[.,]\d+)?)\s*(tib|tb|gib|gb|mib|mb)(?-u:\b)"));
+        let found = MARKED.captures(text).or_else(|| PLAIN.captures(text))?;
+        let amount: f64 = found[1].replace(',', ".").parse().ok()?;
+        let unit = match found[2].to_lowercase().as_str() {
+            "tib" | "tb" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+            "gib" | "gb" => 1024.0 * 1024.0 * 1024.0,
+            _ => 1024.0 * 1024.0,
+        };
+        Some((amount * unit) as i64).filter(|s| *s > 0)
+    }
+
+    pub fn codec_of(stream: &StreamItem) -> StreamCodec { codec_of_text(&haystack(stream)) }
+
+    /// Average bitrate in kbps for a file of `size_bytes` lasting `runtime_seconds`.
+    pub fn bitrate_kbps(size_bytes: i64, runtime_seconds: i64) -> f64 {
+        size_bytes as f64 * 8.0 / runtime_seconds as f64 / 1000.0
+    }
+
+    pub fn is_hdr(stream: &StreamItem) -> bool { is_hdr_text(&haystack(stream)) }
+
+    pub fn is_hdr_text(text: &str) -> bool {
+        static HDR: Lazy<Regex> = Lazy::new(|| re(r"((?-u:\b)hdr10\+?|(?-u:\b)hdr(?-u:\b)|(?-u:\b)hlg(?-u:\b)|dolby[ .-]?vision|(?-u:\b)dv(?-u:\b))"));
+        HDR.is_match(text)
+    }
+
+    pub fn codec_of_text(text: &str) -> StreamCodec {
+        static HEVC: Lazy<Regex> = Lazy::new(|| re(r"(?-u:\b)(x265|h\.?265|hevc)(?-u:\b)"));
+        static AV1: Lazy<Regex> = Lazy::new(|| re(r"(?-u:\b)av1(?-u:\b)"));
+        static AVC: Lazy<Regex> = Lazy::new(|| re(r"(?-u:\b)(x264|h\.?264|avc)(?-u:\b)"));
+        if HEVC.is_match(text) {
+            StreamCodec::HEVC
+        } else if AV1.is_match(text) {
+            StreamCodec::AV1
+        } else if AVC.is_match(text) {
+            StreamCodec::AVC
+        } else {
+            StreamCodec::UNKNOWN
+        }
+    }
+
+    /// The tagged line count of a standard-definition stream, or None.
+    pub fn sd_height_of(stream: &StreamItem) -> Option<i32> { sd_height_of_text(&haystack(stream)) }
+
+    pub fn sd_height_of_text(text: &str) -> Option<i32> {
+        static SD: Lazy<Regex> = Lazy::new(|| re(r"(576|540|480|360|240)p"));
+        SD.captures(text).and_then(|c| c[1].parse().ok())
+    }
+
+    // Pixel counts come before words: "1080p UHD BluRay" is a 1080p file.
+    pub fn resolution_of_text(text: &str) -> StreamResolutionTier {
+        use StreamResolutionTier::*;
+        static RULES: Lazy<Vec<(Regex, StreamResolutionTier)>> = Lazy::new(|| {
+            vec![
+                (re(r"(2160p|(?-u:\b)4320p)"), UHD_4K),
+                (re(r"(1080p|1080i)"), FHD_1080),
+                (re(r"720p"), HD_720),
+                (re(r"(576p|540p|480p|360p|240p)"), SD),
+                (re(r"(?-u:\b)(4k|uhd|8k)(?-u:\b)"), UHD_4K),
+                (re(r"(?-u:\b)fhd(?-u:\b)"), FHD_1080),
+                (re(r"(?-u:\b)hd(?-u:\b)"), HD_720),
+                (re(r"((?-u:\b)sd(?-u:\b)|dvdrip|dvdscr)"), SD),
+            ]
+        });
+        RULES.iter().find(|(r, _)| r.is_match(text)).map_or(UNKNOWN, |(_, t)| *t)
+    }
+
+    pub fn source_type_of_text(text: &str) -> StreamSourceType {
+        use StreamSourceType::*;
+        static RULES: Lazy<Vec<(Regex, StreamSourceType)>> = Lazy::new(|| {
+            vec![
+                (re(r"remux"), REMUX),
+                (re(r"(blu-?ray|bluray|(?-u:\b)(bdrip|brrip|bd25|bd50|bdmv)(?-u:\b))"), BLURAY),
+                (re(r"(web-?dl|web\.dl|(?-u:\b)(webdl|hdrip)(?-u:\b))"), WEBDL),
+                (re(r"(web-?rip|(?-u:\b)(webrip|web)(?-u:\b))"), WEBRIP),
+                (re(r"(hdtv|(?-u:\b)(pdtv|dvbrip)(?-u:\b))"), HDTV),
+                (re(r"(dvdrip|dvdscr|(?-u:\b)(dvd|xvid)(?-u:\b))"), DVD),
+                (re(r"((?-u:\b)cam(?-u:\b)|hdcam|camrip|(?-u:\b)ts(?-u:\b)|telesync|(?-u:\b)tc(?-u:\b)|telecine)"), CAM),
+            ]
+        });
+        RULES.iter().find(|(r, _)| r.is_match(text)).map_or(UNKNOWN, |(_, t)| *t)
+    }
+
+    fn re(pattern: &str) -> Regex { Regex::new(pattern).expect("fixed pattern") }
+
+    /// StreamBadgeMatcher.badgeMatchCandidates joined and lowercased.
+    fn haystack(stream: &StreamItem) -> String {
+        let resolve = stream.client_resolve.as_ref();
+        let raw = resolve.and_then(|r| r.stream.as_ref()).and_then(|s| s.raw.as_ref());
+        let parsed = raw.and_then(|r| r.parsed.as_ref());
+        let values: [Option<String>; 21] = [
+            raw.and_then(|r| r.filename.clone()),
+            resolve.and_then(|r| r.filename.clone()),
+            stream.behavior_hints.filename.clone(),
+            stream.debrid_cache_status.as_ref().and_then(|d| d.cached_name.clone()),
+            raw.and_then(|r| r.torrent_name.clone()),
+            resolve.and_then(|r| r.torrent_name.clone()),
+            stream.name.clone(),
+            stream.title.clone(),
+            stream.description.clone(),
+            parsed.and_then(|p| p.raw_title.clone()),
+            parsed.and_then(|p| p.parsed_title.clone()),
+            parsed.and_then(|p| p.resolution.clone()),
+            parsed.and_then(|p| p.quality.clone()),
+            parsed.and_then(|p| p.codec.clone()),
+            parsed.and_then(|p| p.edition.clone()),
+            parsed.map(|p| p.audio.join(" ")),
+            parsed.map(|p| p.channels.join(" ")),
+            parsed.map(|p| p.hdr.join(" ")),
+            parsed.and_then(|p| p.group.clone()),
+            stream.source_name.clone(),
+            Some(stream.addon_name.clone()),
+        ];
+        let mut candidates: Vec<String> = Vec::new();
+        for value in values.into_iter().flatten() {
+            let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !value.is_empty() && !candidates.contains(&value) {
+                candidates.push(value);
+            }
+        }
+        if candidates.len() > 1 {
+            let all = candidates.join(" ");
+            candidates.push(all);
+        }
+        candidates.join(" ").to_lowercase()
+    }
 }
 pub use stream_quality_classifier as StreamQualityClassifier;
 
@@ -175,8 +402,22 @@ pub mod download_stream_filter {
     use super::*;
     /// Kotlin default `runtimeSeconds = null`.
     pub fn apply(groups: &[AddonStreamGroup], config: &DownloadFilterConfig, runtime_seconds: Option<i64>) -> DownloadFilterResult {
-        let _ = (groups, config, runtime_seconds);
-        todo!()
+        let mut hidden = 0;
+        let groups = groups
+            .iter()
+            .map(|group| {
+                let mut kept = group.clone();
+                kept.streams.retain(|stream| {
+                    let keep = config.allows(stream, runtime_seconds);
+                    if !keep {
+                        hidden += 1;
+                    }
+                    keep
+                });
+                kept
+            })
+            .collect();
+        DownloadFilterResult { groups, hidden_count: hidden }
     }
 }
 pub use download_stream_filter as DownloadStreamFilter;
@@ -198,7 +439,22 @@ pub struct QualityDownloadOption {
 /// Kotlin `object DownloadQualityPicker`.
 pub mod download_quality_picker {
     use super::*;
+    use super::stream_quality_classifier as classify;
+
+    /// Preference order of tagged SD line counts for the 480p option; None is a file tagged only "SD" / "DVDRip".
+    const SD_HEIGHT_PREFERENCE: [Option<i32>; 6] = [Some(480), Some(360), Some(240), None, Some(540), Some(576)];
     pub const ASSUMED_RUNTIME_SECONDS: i64 = 100 * 60;
+    /// Below this average bitrate (HEVC; scaled for other codecs) a "4K" file is treated as fake or starved.
+    pub const MIN_4K_HEVC_KBPS: f64 = 8_000.0;
+    pub const MIN_4K_SHARE_OF_MEDIAN: f64 = 0.5;
+    pub const MIN_4K_PEERS: usize = 3;
+
+    struct Candidate {
+        option: QualityDownloadOption,
+        has_size: bool,
+        score: f64,
+    }
+
     /// Kotlin default `isDownloadable = { true }`.
     pub fn pick(
         streams: &[StreamItem],
@@ -206,11 +462,181 @@ pub mod download_quality_picker {
         runtime_seconds: Option<i64>,
         is_downloadable: &dyn Fn(&StreamItem) -> bool,
     ) -> Vec<QualityDownloadOption> {
-        let _ = (streams, config, runtime_seconds, is_downloadable);
-        todo!()
+        let runtime = runtime_seconds.filter(|r| *r > 0).unwrap_or(ASSUMED_RUNTIME_SECONDS);
+        let downloadable: Vec<&StreamItem> = streams.iter().filter(|s| is_downloadable(s)).collect();
+        let mut options: Vec<QualityDownloadOption> =
+            PRESET_TIERS.iter().filter_map(|t| pick_for_tier(&downloadable, *t, config, runtime)).collect();
+        // A real 4K file is never smaller than the 1080p one offered beside it.
+        let fhd_size = options.iter().find(|o| o.tier == StreamResolutionTier::FHD_1080).and_then(|o| o.size_bytes);
+        options.retain(|o| {
+            !(o.tier == StreamResolutionTier::UHD_4K && matches!((fhd_size, o.size_bytes), (Some(f), Some(s)) if s < f))
+        });
+        without_surplus_sd(options)
+    }
+
+    fn without_surplus_sd(mut options: Vec<QualityDownloadOption>) -> Vec<QualityDownloadOption> {
+        let Some(sd_size) = options.iter().find(|o| o.tier == StreamResolutionTier::SD).map(|o| o.size_bytes) else {
+            return options;
+        };
+        let higher: Vec<&QualityDownloadOption> = options.iter().filter(|o| o.tier != StreamResolutionTier::SD).collect();
+        let fhd_is_top = higher.first().map(|o| o.tier) == Some(StreamResolutionTier::FHD_1080);
+        let smallest_higher = higher.iter().filter_map(|o| o.size_bytes).min();
+        let not_smaller = matches!((sd_size, smallest_higher), (Some(s), Some(h)) if s >= h);
+        if !fhd_is_top || not_smaller {
+            options.retain(|o| o.tier != StreamResolutionTier::SD);
+        }
+        options
+    }
+
+    fn pick4k(streams: &[&StreamItem], tier_config: &DownloadFilterConfig, runtime: i64) -> Option<QualityDownloadOption> {
+        let size_only = DownloadFilterConfig { bitrate_limit_enabled: false, ..tier_config.clone() };
+        let sized: Vec<Candidate> = streams
+            .iter()
+            .filter(|s| classify::size_of(s).is_some() && size_only.allows(s, Some(runtime)))
+            .map(|s| candidate(s, StreamResolutionTier::UHD_4K, tier_config, runtime))
+            .collect();
+        let mut sizes: Vec<i64> = sized.iter().filter_map(|c| c.option.size_bytes).collect();
+        sizes.sort_unstable();
+        let median = (sizes.len() >= MIN_4K_PEERS).then(|| {
+            let n = sizes.len();
+            if n % 2 == 1 { sizes[n / 2] as f64 } else { (sizes[n / 2 - 1] + sizes[n / 2]) as f64 / 2.0 }
+        });
+        first_min(
+            sized
+                .into_iter()
+                // The floor scales with the file's codec; an untagged 4K file is assumed HEVC.
+                .filter(|c| {
+                    c.option.bitrate_kbps.unwrap_or(0) as f64
+                        >= MIN_4K_HEVC_KBPS * four_k_codec(c.option.codec).bitrate_factor() / StreamCodec::HEVC.bitrate_factor()
+                })
+                .filter(|c| median.map_or(true, |m| c.option.size_bytes.unwrap_or(0) as f64 >= m * MIN_4K_SHARE_OF_MEDIAN)),
+        )
+        .map(|c| c.option)
+    }
+
+    /// Kotlin minByOrNull: the first of equals.
+    fn first_min(items: impl Iterator<Item = Candidate>) -> Option<Candidate> {
+        items.reduce(|best, next| if next.score < best.score { next } else { best })
+    }
+
+    fn tier_config(config: &DownloadFilterConfig, tier: StreamResolutionTier) -> DownloadFilterConfig {
+        use StreamSourceType::*;
+        DownloadFilterConfig {
+            max_resolution: tier,
+            allowed_sources: [REMUX, BLURAY, WEBDL, WEBRIP, HDTV, DVD, UNKNOWN].into_iter().collect(),
+            max_size_bytes: ((config.max_size_bytes as f64 * DownloadFilterConfig::resolution_size_factor(tier)) as i64)
+                .max(config.max_size_bytes),
+            bitrate_limit_enabled: true,
+            ..config.clone()
+        }
+    }
+
+    fn pick_for_tier(
+        streams: &[&StreamItem],
+        tier: StreamResolutionTier,
+        config: &DownloadFilterConfig,
+        runtime: i64,
+    ) -> Option<QualityDownloadOption> {
+        let tier_config = tier_config(config, tier);
+        let of_tier: Vec<&StreamItem> = streams.iter().copied().filter(|s| classify::resolution_of(s) == tier).collect();
+        if tier == StreamResolutionTier::UHD_4K {
+            return pick4k(&of_tier, &tier_config, runtime);
+        }
+        // 480p tries each SD line count in preference order.
+        let groups: Vec<Vec<&StreamItem>> = if tier != StreamResolutionTier::SD {
+            vec![of_tier]
+        } else {
+            SD_HEIGHT_PREFERENCE
+                .iter()
+                .filter_map(|height| {
+                    let group: Vec<&StreamItem> = of_tier.iter().copied().filter(|s| classify::sd_height_of(s) == *height).collect();
+                    (!group.is_empty()).then_some(group)
+                })
+                .collect()
+        };
+        groups
+            .iter()
+            .find_map(|g| pick_within_budget(g, tier, &tier_config, runtime))
+            .or_else(|| groups.iter().find_map(|g| pick_over_budget(g, tier, &tier_config, runtime)))
+    }
+
+    fn pick_within_budget(
+        streams: &[&StreamItem],
+        tier: StreamResolutionTier,
+        tier_config: &DownloadFilterConfig,
+        runtime: i64,
+    ) -> Option<QualityDownloadOption> {
+        streams
+            .iter()
+            .filter(|s| tier_config.allows(s, Some(runtime)))
+            .map(|s| candidate(s, tier, tier_config, runtime))
+            // Kotlin maxWithOrNull: the first of equals.
+            .reduce(|best, next| {
+                if next.has_size.cmp(&best.has_size).then(next.score.total_cmp(&best.score)).is_gt() { next } else { best }
+            })
+            .map(|c| c.option)
+    }
+
+    fn pick_over_budget(
+        streams: &[&StreamItem],
+        tier: StreamResolutionTier,
+        tier_config: &DownloadFilterConfig,
+        runtime: i64,
+    ) -> Option<QualityDownloadOption> {
+        let size_only = DownloadFilterConfig { bitrate_limit_enabled: false, ..tier_config.clone() };
+        first_min(
+            streams
+                .iter()
+                .filter(|s| classify::size_of(s).is_some() && size_only.allows(s, Some(runtime)))
+                .map(|s| candidate(s, tier, tier_config, runtime)),
+        )
+        .map(|c| QualityDownloadOption { over_budget: true, ..c.option })
+    }
+
+    fn four_k_codec(codec: StreamCodec) -> StreamCodec {
+        if codec == StreamCodec::UNKNOWN { StreamCodec::HEVC } else { codec }
+    }
+
+    fn candidate(stream: &StreamItem, tier: StreamResolutionTier, config: &DownloadFilterConfig, runtime: i64) -> Candidate {
+        let size = classify::size_of(stream);
+        let codec = classify::codec_of(stream);
+        let bitrate = size.map(|s| classify::bitrate_kbps(s, runtime));
+        let codec_factor = if config.scale_bitrate_by_codec { codec.bitrate_factor() } else { 1.0 };
+        Candidate {
+            option: QualityDownloadOption {
+                tier,
+                stream: stream.clone(),
+                size_bytes: size,
+                bitrate_kbps: bitrate.map(|b| b as i32),
+                codec,
+                source: classify::source_type_of(stream),
+                hdr: classify::is_hdr(stream),
+                over_budget: false,
+            },
+            has_size: size.is_some(),
+            // Dividing by the codec factor credits efficient codecs with the quality they deliver.
+            score: bitrate.unwrap_or(0.0) / codec_factor,
+        }
     }
 }
 pub use download_quality_picker as DownloadQualityPicker;
 
 /// DownloadFilterSettingsPage.kt `bitrateChoicesKbps`.
-pub fn bitrate_choices_kbps(tier: StreamResolutionTier) -> Vec<i32> { let _ = tier; todo!() }
+pub fn bitrate_choices_kbps(tier: StreamResolutionTier) -> Vec<i32> {
+    let mut choices: Vec<i32> = match tier {
+        StreamResolutionTier::UHD_4K => (8..=40).step_by(2).map(|v| v * 1_000).chain([25_000, 27_000]).collect(),
+        StreamResolutionTier::HD_720 => (2..=16).map(|v| v * 500).collect(),
+        _ => (1..=20).map(|v| v * 1_000).collect(),
+    };
+    choices.sort_unstable();
+    choices.dedup();
+    choices
+}
+
+/// DownloadFilterDesktopAccess.kt (with ReleaseTypeBands.kt): the resolutions the Data use card previews.
+pub const PREVIEW_RESOLUTIONS: [StreamResolutionTier; 2] = [StreamResolutionTier::FHD_1080, StreamResolutionTier::UHD_4K];
+
+/// Where each release type (compact, streaming, Blu-ray encode, remux) typically ends at `tier`, in kbps.
+pub fn release_bands_kbps(tier: StreamResolutionTier) -> [i32; 4] {
+    if tier == StreamResolutionTier::UHD_4K { [10_000, 30_000, 50_000, 90_000] } else { [4_000, 10_000, 20_000, 40_000] }
+}

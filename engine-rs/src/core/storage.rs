@@ -1,6 +1,10 @@
 //! Desktop storage, file-compatible with Kotlin `DesktopStorage`:
 //! `<root>/<name>.properties` in java.util.Properties format, profile data in keys ending `_<profileId>`.
 
+pub mod cache;
+pub mod local_account_data_cleaner;
+pub mod synced_settings;
+
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Write;
@@ -564,5 +568,35 @@ mod tests {
         assert_eq!(store.get_string("items_2").as_deref(), Some("[2]"));
         storage.wipe();
         assert_eq!(store.get_string("items_2"), None);
+    }
+
+    #[test]
+    fn unchanged_operations_do_not_rewrite_the_store() {
+        let storage = Storage::temporary().unwrap();
+        let store = storage.store("s");
+        let file = storage.root_dir().join("s.properties");
+        store.put_string("key", Some("value"));
+        fs::write(&file, "key=value\nsentinel=1\n").unwrap();
+        store.put_string("key", Some("value"));
+        store.remove("missing");
+        store.remove_all(["also-missing"]);
+        assert!(fs::read_to_string(&file).unwrap().contains("sentinel"));
+        store.put_string("key", Some("updated"));
+        assert!(!fs::read_to_string(&file).unwrap().contains("sentinel"));
+    }
+
+    #[test]
+    fn profile_removal_keeps_other_profiles_and_wipe_keeps_one_store_per_file() {
+        let storage = Storage::temporary().unwrap();
+        for name in ["nuvio_library", "nuvio_search_history", "nuvio_simkl_auth", "nuvio_mdblist_auth"] {
+            storage.store(name).put_strings(&[("key_3", Some("deleted")), ("key_2", Some("kept")), ("key_13", Some("kept"))]);
+            storage.clear_profile_data(3);
+            assert_eq!(storage.store(name).get_string("key_3"), None);
+            assert_eq!(storage.store(name).get_string("key_2").as_deref(), Some("kept"));
+            assert_eq!(storage.store(name).get_string("key_13").as_deref(), Some("kept"));
+        }
+        let before = storage.store("nuvio_wipe_test");
+        storage.wipe();
+        assert!(Arc::ptr_eq(&before, &storage.store("nuvio_wipe_test")));
     }
 }

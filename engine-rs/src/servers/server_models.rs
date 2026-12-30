@@ -32,7 +32,11 @@ impl ServerMediaKind {
     }
 
     pub fn from_content_type(kind: Option<&str>) -> Option<ServerMediaKind> {
-        todo!("{kind:?}")
+        match kind.map(|k| k.trim().to_lowercase()).as_deref() {
+            Some("movie") | Some("film") => Some(Self::Movie),
+            Some("series") | Some("show") | Some("tv") => Some(Self::Series),
+            _ => None,
+        }
     }
 }
 
@@ -42,18 +46,26 @@ pub struct ServerLibrary {
     pub id: String,
     pub name: String,
     pub kind: ServerMediaKind,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub selected: bool,
 }
 
 impl ServerLibrary {
     pub fn holds(&self, kind: ServerMediaKind) -> bool {
-        todo!("{kind:?}")
+        self.kind == kind || (self.kind == ServerMediaKind::Mixed && kind != ServerMediaKind::Collection)
     }
 }
 
 pub(crate) fn default_true() -> bool {
     true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -67,25 +79,25 @@ pub struct ServerConnection {
     pub remote_user_id: String,
     pub user_name: String,
     pub credential_ref: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub libraries: Vec<ServerLibrary>,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub enabled: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub use_catalog_metadata: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub import_watch_state: bool,
 }
 
 impl ServerConnection {
     /// Kotlin `val selectedLibraries`.
     pub fn selected_libraries_all(&self) -> Vec<ServerLibrary> {
-        todo!()
+        self.libraries.iter().filter(|l| l.selected).cloned().collect()
     }
 
     /// Kotlin `fun selectedLibraries(kind)`.
     pub fn selected_libraries(&self, kind: ServerMediaKind) -> Vec<ServerLibrary> {
-        todo!("{kind:?}")
+        self.libraries.iter().filter(|l| l.selected && l.holds(kind)).cloned().collect()
     }
 }
 
@@ -128,15 +140,25 @@ impl ServerItemRef {
     pub const PREFIX: &'static str = "srv1:";
 
     pub fn encode(&self) -> String {
-        todo!()
+        format!("{}{}:{}", Self::PREFIX, self.connection_id, self.item_id.replace('%', "%25").replace(':', "%3A"))
     }
 
     pub fn is_server_id(id: Option<&str>) -> bool {
-        todo!("{id:?}")
+        id.is_some_and(|id| id.starts_with(Self::PREFIX))
     }
 
     pub fn parse(id: Option<&str>) -> Option<ServerItemRef> {
-        todo!("{id:?}")
+        let body = id?.strip_prefix(Self::PREFIX)?;
+        let separator = body.find(':')?;
+        if separator == 0 || separator == body.len() - 1 {
+            return None;
+        }
+        let item = &body[separator + 1..];
+        if item.contains(':') {
+            return None;
+        }
+        let item_id = item.replace("%3A", ":").replace("%3a", ":").replace("%25", "%");
+        Some(ServerItemRef { connection_id: body[..separator].to_string(), item_id })
     }
 }
 

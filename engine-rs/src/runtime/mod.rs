@@ -43,4 +43,6 @@ impl Service {
 /// Called once at startup, inside the tokio runtime, before the bridge accepts calls.
 /// Registers the methods listed in `desktop_bridge_runtime`, the `session` snapshot, and the
 /// session/profile/home observers.
-pub fn register(_app: &Arc<App>, _bridge: &Bridge) {}
+pub fn register(app: &Arc<App>, bridge: &Bridge) {
+    desktop_bridge_runtime::register(app, bridge);
+}

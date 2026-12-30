@@ -64,7 +64,10 @@ pub struct PluginScraper {
     pub code: String,
 }
 impl PluginScraper {
-    pub fn supports_type(&self, _type_: &str) -> bool { todo!() }
+    pub fn supports_type(&self, type_: &str) -> bool {
+        let wanted = normalize_plugin_type(type_);
+        self.supported_types.iter().any(|t| normalize_plugin_type(t) == wanted)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -135,7 +138,6 @@ pub struct StoredPluginRepository {
     #[serde(default)] pub last_updated: i64,
 }
 
-/// Stage 2: copy the remaining Kotlin fields of StoredPluginScraper exactly.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredPluginScraper {
@@ -149,7 +151,110 @@ pub struct StoredPluginScraper {
     pub enabled: bool,
     pub manifest_enabled: bool,
     #[serde(default)] pub has_settings: bool,
+    #[serde(default)] pub logo: Option<String>,
+    #[serde(default)] pub content_language: Vec<String>,
+    #[serde(default)] pub formats: Option<Vec<String>>,
+    #[serde(default)] pub code: Option<String>,
 }
 
-/// Kotlin internal `pluginContentId(...)`; stage 2 copies the exact parameters.
-pub fn plugin_content_id(_media_type: &str, _tmdb_id: &str, _season: Option<i32>, _episode: Option<i32>) -> String { todo!() }
+pub const PLUGIN_REPOSITORY_REFRESH_INTERVAL_MS: i64 = 6 * 60 * 60 * 1_000;
+
+pub fn is_plugin_repository_refresh_due(last_updated_epoch_ms: i64, now_epoch_ms: i64) -> bool {
+    last_updated_epoch_ms <= 0 || now_epoch_ms.saturating_sub(last_updated_epoch_ms) >= PLUGIN_REPOSITORY_REFRESH_INTERVAL_MS
+}
+
+impl PluginsUiState {
+    pub fn to_stored(&self) -> StoredPluginsState {
+        StoredPluginsState {
+            plugins_enabled: self.plugins_enabled,
+            group_streams_by_repository: self.group_streams_by_repository,
+            repositories: self.repositories.iter().map(|r| StoredPluginRepository {
+                manifest_url: r.manifest_url.clone(),
+                name: r.name.clone(),
+                description: r.description.clone(),
+                version: r.version.clone(),
+                scraper_count: r.scraper_count,
+                last_updated: r.last_updated,
+            }).collect(),
+            scrapers: self.scrapers.iter().map(PluginScraper::to_stored).collect(),
+        }
+    }
+}
+
+impl PluginScraper {
+    pub fn to_stored(&self) -> StoredPluginScraper {
+        StoredPluginScraper {
+            id: self.id.clone(),
+            repository_url: self.repository_url.clone(),
+            name: self.name.clone(),
+            description: self.description.clone(),
+            version: self.version.clone(),
+            filename: self.filename.clone(),
+            supported_types: self.supported_types.clone(),
+            enabled: self.enabled,
+            manifest_enabled: self.manifest_enabled,
+            has_settings: self.has_settings,
+            logo: self.logo.clone(),
+            content_language: self.content_language.clone(),
+            formats: self.formats.clone(),
+            code: None,
+        }
+    }
+}
+
+impl StoredPluginScraper {
+    /// Kotlin `restorePluginScraper`: the scraper and whether the old inline code must be migrated.
+    pub fn restore(&self, load_cached_code: impl Fn(&str) -> Option<String>) -> Option<(PluginScraper, bool)> {
+        let code = load_cached_code(&self.id).or_else(|| self.code.clone())?;
+        Some((PluginScraper {
+            id: self.id.clone(),
+            repository_url: self.repository_url.clone(),
+            name: self.name.clone(),
+            description: self.description.clone(),
+            version: self.version.clone(),
+            filename: self.filename.clone(),
+            supported_types: self.supported_types.clone(),
+            enabled: self.enabled,
+            manifest_enabled: self.manifest_enabled,
+            has_settings: self.has_settings,
+            logo: self.logo.clone(),
+            content_language: self.content_language.clone(),
+            formats: self.formats.clone(),
+            code,
+        }, self.code.is_some()))
+    }
+}
+
+pub fn normalize_plugin_type(value: &str) -> String {
+    let lower = value.to_lowercase();
+    match lower.as_str() {
+        "series" | "show" | "other" => "tv".into(),
+        _ => lower,
+    }
+}
+
+/// Kotlin `jsPluginMediaType`: restore the declared episodic JS type after series was mapped to tv.
+pub fn js_plugin_media_type(media_type: &str, supported_types: &[String], season: Option<i32>, episode: Option<i32>) -> String {
+    if media_type.eq_ignore_ascii_case("tv") && season.is_some() && episode.is_some()
+        && supported_types.iter().any(|t| t.eq_ignore_ascii_case("series"))
+    {
+        "series".into()
+    } else {
+        media_type.into()
+    }
+}
+
+/// Kotlin `pluginContentId(videoId, season, episode)`.
+pub fn plugin_content_id(video_id: &str, season: Option<i32>, episode: Option<i32>) -> String {
+    let trimmed = video_id.trim();
+    if trimmed.is_empty() { return video_id.to_string(); }
+    let without_prefix = trimmed.strip_prefix("tmdb:").or_else(|| trimmed.strip_prefix("tmdb/")).unwrap_or(trimmed);
+    let without_suffix = match (season, episode) {
+        (Some(season), Some(episode)) => {
+            without_prefix.strip_suffix(&format!(":{season}:{episode}")).unwrap_or(without_prefix)
+        }
+        _ => without_prefix,
+    };
+    let head = without_suffix.split('/').next().unwrap_or("");
+    if head.trim().is_empty() { trimmed.to_string() } else { head.to_string() }
+}

@@ -1,10 +1,12 @@
 //! Kotlin core/ui: AppTheme, CustomThemeColors, PosterCardStyleRepository/Storage,
 //! CardDepthStyleRepository/Storage, AppPresenceState (the non-Compose parts).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::core::storage::profile_key;
 use crate::core::{Core, StateFlow};
 
 pub const POSTER_CARD_STYLE_STORE: &str = "nuvio_poster_card_style";
@@ -40,6 +42,69 @@ impl Default for CustomThemeColors {
     fn default() -> Self {
         Self { first: 0xB75AFF, second: 0xEC70A9, third: 0xFFB37A }
     }
+}
+
+impl CustomThemeColors {
+    pub fn colors(&self) -> [i32; 3] {
+        [self.first, self.second, self.third]
+    }
+    pub fn is_solid(&self) -> bool {
+        self.first == self.second && self.second == self.third
+    }
+    pub fn encode(&self) -> String {
+        self.colors().iter().map(|c| format_hex_color(*c)).collect::<Vec<_>>().join(",")
+    }
+    pub fn solid(color: i32) -> Self {
+        Self { first: color, second: color, third: color }
+    }
+    pub fn decode(value: Option<&str>) -> Self {
+        let Some(value) = value else { return Self::default() };
+        let mut colors = Vec::new();
+        for part in value.split(',') {
+            match parse_hex_color(part) {
+                Some(color) => colors.push(color),
+                None => return Self::default(),
+            }
+        }
+        if colors.len() == 3 {
+            Self { first: colors[0], second: colors[1], third: colors[2] }
+        } else {
+            Self::default()
+        }
+    }
+}
+
+pub fn parse_hex_color(value: &str) -> Option<i32> {
+    let trimmed = value.trim();
+    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    i32::from_str_radix(hex, 16).ok()
+}
+
+pub fn format_hex_color(color: i32) -> String {
+    format!("#{:06X}", color)
+}
+
+const DEFAULT_POSTER_CARD_WIDTH_DP: i32 = 126;
+
+fn normalize_hover_preview_open_delay_millis(delay: i32) -> i32 {
+    (delay.clamp(500, 5_000) as f32 / 500.0).round() as i32 * 500
+}
+
+fn normalize_hover_preview_trailer_start_seconds(seconds: i32) -> i32 {
+    seconds.clamp(0, 5)
+}
+
+/// Kotlin `decodeFromString` with `coerceInputValues`: nulls and unknown enum names fall back to defaults.
+fn decode_poster_card_style(payload: &str) -> Option<PosterCardStyleUiState> {
+    let mut value: serde_json::Value = serde_json::from_str(payload).ok()?;
+    value.as_object_mut()?.retain(|key, v| {
+        !v.is_null()
+            && (key != "animatedArtworkMode" || !matches!(v.as_str(), Some(s) if !["Always", "OnHover", "Off"].contains(&s)))
+    });
+    serde_json::from_value(value).ok()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,28 +156,104 @@ impl Default for PosterCardStyleUiState {
 }
 
 pub struct PosterCardStyleRepository {
-    #[allow(dead_code)]
     core: Arc<Core>,
     pub ui_state: StateFlow<PosterCardStyleUiState>,
+    has_loaded: AtomicBool,
 }
 
 impl PosterCardStyleRepository {
-    pub fn new(core: Arc<Core>) -> Self { Self { core, ui_state: StateFlow::new(PosterCardStyleUiState::default()) } }
-    pub fn ensure_loaded(&self) { todo!() }
-    pub fn on_profile_changed(&self) { todo!() }
-    pub fn clear_local_state(&self) { todo!() }
-    pub fn set_width_dp(&self, width_dp: i32) { let _ = width_dp; todo!() }
-    pub fn set_corner_radius_dp(&self, corner_radius_dp: i32) { let _ = corner_radius_dp; todo!() }
-    pub fn set_catalog_landscape_mode_enabled(&self, enabled: bool) { let _ = enabled; todo!() }
-    pub fn set_show_library_badge(&self, enabled: bool) { let _ = enabled; todo!() }
-    pub fn set_hide_labels_enabled(&self, enabled: bool) { let _ = enabled; todo!() }
-    pub fn set_hover_preview_enabled(&self, enabled: bool) { let _ = enabled; todo!() }
-    pub fn set_hover_preview_open_delay_millis(&self, delay_millis: i32) { let _ = delay_millis; todo!() }
-    pub fn set_hover_preview_trailer_enabled(&self, enabled: bool) { let _ = enabled; todo!() }
-    pub fn set_hover_preview_trailer_sound_enabled(&self, enabled: bool) { let _ = enabled; todo!() }
-    pub fn set_hover_preview_trailer_start_seconds(&self, start_seconds: i32) { let _ = start_seconds; todo!() }
-    pub fn set_always_show_landscape_clearlogo(&self, enabled: bool) { let _ = enabled; todo!() }
-    pub fn set_animated_artwork_mode(&self, mode: AnimatedArtworkMode) { let _ = mode; todo!() }
+    pub fn new(core: Arc<Core>) -> Self {
+        Self { core, ui_state: StateFlow::new(PosterCardStyleUiState::default()), has_loaded: AtomicBool::new(false) }
+    }
+    pub fn ensure_loaded(&self) {
+        if !self.has_loaded.load(Ordering::SeqCst) {
+            self.load_from_disk();
+        }
+    }
+    pub fn on_profile_changed(&self) {
+        self.load_from_disk();
+    }
+    pub fn clear_local_state(&self) {
+        self.has_loaded.store(false, Ordering::SeqCst);
+        self.ui_state.set(PosterCardStyleUiState::default());
+    }
+    pub fn set_width_dp(&self, width_dp: i32) {
+        self.update(|s| {
+            s.width_dp = width_dp;
+            s.height_dp = width_dp.wrapping_mul(3) / 2;
+        });
+    }
+    pub fn set_corner_radius_dp(&self, corner_radius_dp: i32) {
+        self.update(|s| s.corner_radius_dp = corner_radius_dp);
+    }
+    pub fn set_catalog_landscape_mode_enabled(&self, enabled: bool) {
+        self.update(|s| s.catalog_landscape_mode_enabled = enabled);
+    }
+    pub fn set_show_library_badge(&self, enabled: bool) {
+        self.update(|s| s.show_library_badge = enabled);
+    }
+    pub fn set_hide_labels_enabled(&self, enabled: bool) {
+        self.update(|s| s.hide_labels_enabled = enabled);
+    }
+    pub fn set_hover_preview_enabled(&self, enabled: bool) {
+        self.update(|s| s.hover_preview_enabled = enabled);
+    }
+    pub fn set_hover_preview_trailer_enabled(&self, enabled: bool) {
+        self.update(|s| s.hover_preview_trailer_enabled = enabled);
+    }
+    pub fn set_hover_preview_trailer_sound_enabled(&self, enabled: bool) {
+        self.update(|s| s.hover_preview_trailer_sound_enabled = enabled);
+    }
+    pub fn set_always_show_landscape_clearlogo(&self, enabled: bool) {
+        self.update(|s| s.always_show_landscape_clearlogo = enabled);
+    }
+    pub fn set_hover_preview_open_delay_millis(&self, delay_millis: i32) {
+        self.update(|s| s.hover_preview_open_delay_millis = normalize_hover_preview_open_delay_millis(delay_millis));
+    }
+    pub fn set_hover_preview_trailer_start_seconds(&self, start_seconds: i32) {
+        self.update(|s| s.hover_preview_trailer_start_seconds = normalize_hover_preview_trailer_start_seconds(start_seconds));
+    }
+    pub fn set_animated_artwork_mode(&self, mode: AnimatedArtworkMode) {
+        self.update(|s| s.animated_artwork_mode = mode);
+    }
+
+    fn key(&self) -> String {
+        profile_key("poster_card_style", self.core.app().account.profile_repository.active_profile_id())
+    }
+
+    fn update(&self, change: impl FnOnce(&mut PosterCardStyleUiState)) {
+        self.ensure_loaded();
+        let current = self.ui_state.value();
+        let mut next = current.clone();
+        change(&mut next);
+        if current == next {
+            return;
+        }
+        self.ui_state.set(next.clone());
+        self.core.storage.store(POSTER_CARD_STYLE_STORE).put_json(&self.key(), &next);
+    }
+
+    fn load_from_disk(&self) {
+        self.has_loaded.store(true, Ordering::SeqCst);
+        let payload = self.core.storage.store(POSTER_CARD_STYLE_STORE).get_string(&self.key()).unwrap_or_default();
+        let next = decode_poster_card_style(payload.trim())
+            .map(|mut stored| {
+                if stored.width_dp <= 0 {
+                    stored.width_dp = DEFAULT_POSTER_CARD_WIDTH_DP;
+                }
+                if stored.height_dp <= 0 {
+                    stored.height_dp = stored.width_dp.wrapping_mul(3) / 2;
+                }
+                stored.corner_radius_dp = stored.corner_radius_dp.max(0);
+                stored.hover_preview_open_delay_millis =
+                    normalize_hover_preview_open_delay_millis(stored.hover_preview_open_delay_millis);
+                stored.hover_preview_trailer_start_seconds =
+                    normalize_hover_preview_trailer_start_seconds(stored.hover_preview_trailer_start_seconds);
+                stored
+            })
+            .unwrap_or_default();
+        self.ui_state.set(next);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -155,21 +296,78 @@ impl Default for CardDepthStyleUiState {
 }
 
 pub struct CardDepthStyleRepository {
-    #[allow(dead_code)]
     core: Arc<Core>,
     pub ui_state: StateFlow<CardDepthStyleUiState>,
+    has_loaded: AtomicBool,
 }
 
 impl CardDepthStyleRepository {
-    pub fn new(core: Arc<Core>) -> Self { Self { core, ui_state: StateFlow::new(CardDepthStyleUiState::default()) } }
-    pub fn ensure_loaded(&self) { todo!() }
-    pub fn on_profile_changed(&self) { todo!() }
-    pub fn clear_local_state(&self) { todo!() }
-    pub fn set_enabled(&self, enabled: bool) { let _ = enabled; todo!() }
-    pub fn set_edge_strength(&self, strength: i32) { let _ = strength; todo!() }
-    pub fn set_sheen_strength(&self, strength: i32) { let _ = strength; todo!() }
-    pub fn set_edge_coverage(&self, coverage: i32) { let _ = coverage; todo!() }
-    pub fn set_surface_enabled(&self, surface: NuvioCardDepthSurface, enabled: bool) { let _ = (surface, enabled); todo!() }
+    pub fn new(core: Arc<Core>) -> Self {
+        Self { core, ui_state: StateFlow::new(CardDepthStyleUiState::default()), has_loaded: AtomicBool::new(false) }
+    }
+    pub fn ensure_loaded(&self) {
+        if !self.has_loaded.load(Ordering::SeqCst) {
+            self.load_from_disk();
+        }
+    }
+    pub fn on_profile_changed(&self) {
+        self.load_from_disk();
+    }
+    pub fn clear_local_state(&self) {
+        self.has_loaded.store(false, Ordering::SeqCst);
+        self.ui_state.set(CardDepthStyleUiState::default());
+    }
+    pub fn set_enabled(&self, enabled: bool) {
+        self.update(|s| s.enabled = enabled);
+    }
+    pub fn set_edge_strength(&self, strength: i32) {
+        self.update(|s| s.edge_strength = strength.clamp(0, 100));
+    }
+    pub fn set_sheen_strength(&self, strength: i32) {
+        self.update(|s| s.sheen_strength = strength.clamp(0, 100));
+    }
+    pub fn set_edge_coverage(&self, coverage: i32) {
+        self.update(|s| s.edge_coverage = coverage.clamp(0, 100));
+    }
+    pub fn set_surface_enabled(&self, surface: NuvioCardDepthSurface, enabled: bool) {
+        self.update(|s| match surface {
+            NuvioCardDepthSurface::Posters => s.posters_enabled = enabled,
+            NuvioCardDepthSurface::ContinueWatching => s.continue_watching_enabled = enabled,
+            NuvioCardDepthSurface::EpisodeCards => s.episode_cards_enabled = enabled,
+            NuvioCardDepthSurface::Cast => s.cast_enabled = enabled,
+            NuvioCardDepthSurface::Trailers => s.trailers_enabled = enabled,
+        });
+    }
+
+    fn key(&self) -> String {
+        profile_key("card_depth_style_payload", self.core.app().account.profile_repository.active_profile_id())
+    }
+
+    fn update(&self, change: impl FnOnce(&mut CardDepthStyleUiState)) {
+        self.ensure_loaded();
+        let current = self.ui_state.value();
+        let mut next = current.clone();
+        change(&mut next);
+        if current == next {
+            return;
+        }
+        self.ui_state.set(next.clone());
+        self.core.storage.store(CARD_DEPTH_STYLE_STORE).put_json(&self.key(), &next);
+    }
+
+    fn load_from_disk(&self) {
+        self.has_loaded.store(true, Ordering::SeqCst);
+        let payload = self.core.storage.store(CARD_DEPTH_STYLE_STORE).get_string(&self.key()).unwrap_or_default();
+        let next = serde_json::from_str::<CardDepthStyleUiState>(payload.trim())
+            .map(|mut stored| {
+                stored.edge_strength = stored.edge_strength.clamp(0, 100);
+                stored.sheen_strength = stored.sheen_strength.clamp(0, 100);
+                stored.edge_coverage = stored.edge_coverage.clamp(0, 100);
+                stored
+            })
+            .unwrap_or_default();
+        self.ui_state.set(next);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

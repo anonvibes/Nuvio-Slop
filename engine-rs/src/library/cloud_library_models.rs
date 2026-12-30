@@ -41,7 +41,7 @@ impl CloudLibraryItem {
     pub fn stable_key(&self) -> String { format!("{}:{:?}:{}", self.provider_id, self.r#type, self.id) }
     pub fn playable_files(&self) -> Vec<CloudLibraryFile> { self.files.iter().filter(|f| f.playable).cloned().collect() }
     /// Kotlin `CloudLibraryItem.playbackVideoId(file)`.
-    pub fn playback_video_id(&self, file: &CloudLibraryFile) -> String { let _ = file; todo!() }
+    pub fn playback_video_id(&self, file: &CloudLibraryFile) -> String { format!("{}:{}", self.stable_key(), file.stable_key()) }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -67,8 +67,18 @@ pub const TorboxCloudLibraryPosterUrl: &str = "https://torbox.app/assets/logo-bb
 #[allow(non_upper_case_globals)]
 pub const PremiumizeCloudLibraryPosterUrl: &str = "https://www.premiumize.me/icon_normal.svg";
 
-pub fn cloud_library_provider_poster_url(provider_id_or_content_id: Option<&str>) -> Option<String> { let _ = provider_id_or_content_id; todo!() }
-pub fn cloud_library_provider_id(provider_id_or_content_id: Option<&str>) -> String { let _ = provider_id_or_content_id; todo!() }
+pub fn cloud_library_provider_poster_url(provider_id_or_content_id: Option<&str>) -> Option<String> {
+    match cloud_library_provider_id(provider_id_or_content_id).as_str() {
+        "torbox" => Some(TorboxCloudLibraryPosterUrl.to_string()),
+        "premiumize" => Some(PremiumizeCloudLibraryPosterUrl.to_string()),
+        _ => None,
+    }
+}
+pub fn cloud_library_provider_id(provider_id_or_content_id: Option<&str>) -> String {
+    let value = provider_id_or_content_id.unwrap_or_default().trim();
+    let value = value.strip_prefix("cloud:").unwrap_or(value);
+    value.split(':').next().unwrap_or_default().to_lowercase()
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CloudLibraryProviderState {

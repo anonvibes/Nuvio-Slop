@@ -391,6 +391,42 @@ impl PlayerSession {
         }
     }
 
+    /// Replaces the playing file with another source in the same window (sources / episodes panels:
+    /// PlayerScreenRuntime.switchToSource sets activeSourceUrl and the player reloads). Builds the source as
+    /// `start` does, then recreates the native player the way the user-agent retry does.
+    pub fn replace_source(&self, request: AttachRequest) {
+        if self.is_released() {
+            return;
+        }
+        let requested_headers = user_agent::with_default_user_agent(&request.headers);
+        let fallback_from_host_cache = user_agent::uses_fallback_for_host(&request.source_url, &requested_headers);
+        let sent = if fallback_from_host_cache {
+            user_agent::with_fallback_user_agent(&requested_headers)
+        } else {
+            requested_headers.clone()
+        };
+        let next = Source {
+            header_lines: user_agent::to_header_lines(&sent),
+            requested_headers,
+            fallback_from_host_cache,
+            user_agent_retried: false,
+            initial_position_ms: request.initial_position_ms.max(0),
+            request,
+        };
+        let session = self.clone();
+        let _ = std::thread::Builder::new().name("nuvio-player-create".into()).spawn(move || {
+            let old = session.inner.player.lock().take();
+            if let Some(old) = old {
+                old.dispose();
+            }
+            if let Err(error) = session.create_player(next) {
+                if !session.is_released() {
+                    (session.inner.sink)(PlayerEvent::Error(error.to_string()));
+                }
+            }
+        });
+    }
+
     fn retry_with_other_user_agent(&self, http_status: Option<i32>) -> bool {
         let Some(source) = self.inner.source.lock().clone() else { return false };
         let Some(retry) = user_agent::retry_headers(

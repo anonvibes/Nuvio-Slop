@@ -20,6 +20,17 @@ pub mod player_loading_status;
 pub mod player_models;
 pub mod player_still_watching;
 pub mod player_streams_repository;
+pub mod session;
+pub mod session_controls;
+pub mod session_extras;
+pub mod session_host;
+pub mod session_next_episode;
+pub mod session_addon_subtitles;
+pub mod session_skip;
+pub mod session_sleep;
+pub mod session_sources;
+pub mod session_still_watching;
+pub mod session_tracks;
 pub mod skip;
 pub mod sleep_timer;
 
@@ -60,4 +71,6 @@ impl Service {
 
 /// Called once at startup, inside the tokio runtime, before the bridge accepts calls.
 /// Register this area's bridge methods and topic snapshots here and spawn its observers.
-pub fn register(_app: &Arc<App>, _bridge: &Bridge) {}
+pub fn register(app: &Arc<App>, bridge: &Bridge) {
+    session_host::register(app, bridge);
+}

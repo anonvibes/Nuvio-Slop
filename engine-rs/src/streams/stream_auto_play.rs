@@ -1,7 +1,11 @@
 //! Port of StreamAutoPlayModels.kt, StreamAutoPlayPolicy.kt, StreamAutoPlaySelector.kt, StreamAutoPlayLoadingPolicy.kt.
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+
+use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
-use super::stream_models::{AddonStreamGroup, StreamItem};
+
+use super::stream_helpers::StreamTitlePreference;
+use super::stream_models::{AddonStreamGroup, StreamDebridCacheState, StreamItem, P2P_ENABLED};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum StreamAutoPlayMode { #[default] MANUAL, FIRST_STREAM, REGEX_MATCH }
@@ -16,56 +20,343 @@ pub struct StreamAutoPlayEvaluation {
     pub has_pending_debrid_candidate: bool,
 }
 
+/// Kotlin `Regex(pattern, IGNORE_CASE)`. Java features the `regex` crate lacks (look-around,
+/// possessive/atomic groups, back references) are covered by `FancyRegex`.
+pub(crate) enum PatternRegex {
+    Plain(Regex),
+    /// Leading negative look-aheads split off: (excluded, the rest).
+    Excluding(Vec<Regex>, Regex),
+}
+
+impl PatternRegex {
+    pub(crate) fn new(pattern: &str, ignore_case: bool) -> Option<Self> {
+        let build = |p: &str| RegexBuilder::new(p).case_insensitive(ignore_case).build().ok();
+        if let Some(plain) = build(pattern) {
+            return Some(Self::Plain(plain));
+        }
+        // The `regex` crate has no look-around. The common filter form is one or more
+        // negative look-aheads `(?!...)` (optionally after `^`): test each one separately.
+        let mut excluded = Vec::new();
+        let mut rest = String::new();
+        let chars: Vec<char> = pattern.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i] == '\\' && i + 1 < chars.len() {
+                rest.push(chars[i]);
+                rest.push(chars[i + 1]);
+                i += 2;
+                continue;
+            }
+            if chars[i..].starts_with(&['(', '?', '!']) {
+                let mut depth = 1;
+                let mut j = i + 3;
+                while j < chars.len() {
+                    match chars[j] {
+                        '\\' => j += 1,
+                        '(' => depth += 1,
+                        ')' => {
+                            depth -= 1;
+                            if depth == 0 { break; }
+                        }
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                if depth != 0 || j >= chars.len() { return None; }
+                let inner: String = chars[i + 3..j].iter().collect();
+                excluded.push(build(&inner)?);
+                i = j + 1;
+                continue;
+            }
+            rest.push(chars[i]);
+            i += 1;
+        }
+        if excluded.is_empty() { return None; }
+        Some(Self::Excluding(excluded, build(&rest)?))
+    }
+
+    pub(crate) fn is_match(&self, text: &str) -> bool {
+        match self {
+            Self::Plain(r) => r.is_match(text),
+            Self::Excluding(excluded, rest) => !excluded.iter().any(|r| r.is_match(text)) && rest.is_match(text),
+        }
+    }
+}
+
 /// Kotlin `object StreamAutoPlayPolicy`.
 pub struct StreamAutoPlayPolicy;
 impl StreamAutoPlayPolicy {
-    pub fn is_effectively_enabled(_settings: &crate::player_settings::PlayerSettingsUiState) -> bool { todo!() }
-    pub fn is_regex_selection_configured(_regex_pattern: &str) -> bool { todo!() }
+    pub fn is_effectively_enabled(settings: &crate::player_settings::PlayerSettingsUiState) -> bool {
+        if settings.stream_reuse_last_link_enabled { return true; }
+        if settings.stream_auto_play_reuse_binge_group && settings.stream_auto_play_prefer_binge_group { return true; }
+        match settings.stream_auto_play_mode {
+            StreamAutoPlayMode::MANUAL => false,
+            StreamAutoPlayMode::FIRST_STREAM => true,
+            StreamAutoPlayMode::REGEX_MATCH => Self::is_regex_selection_configured(&settings.stream_auto_play_regex),
+        }
+    }
+    pub fn is_regex_selection_configured(regex_pattern: &str) -> bool {
+        let pattern = regex_pattern.trim();
+        if pattern.is_empty() || !pattern.chars().any(char::is_alphanumeric) { return false; }
+        PatternRegex::new(pattern, true).is_some()
+    }
+}
+
+/// Kotlin `List<AddonStreamGroup>.areAutoPlaySourcesLoaded(...)`.
+pub fn are_auto_play_sources_loaded(
+    groups: &[AddonStreamGroup],
+    source: StreamAutoPlaySource,
+    installed_addon_ids: &BTreeSet<String>,
+) -> bool {
+    !groups.iter().any(|group| {
+        group.is_loading && match source {
+            StreamAutoPlaySource::ALL_SOURCES => true,
+            StreamAutoPlaySource::INSTALLED_ADDONS_ONLY => installed_addon_ids.contains(&group.addon_id),
+            StreamAutoPlaySource::ENABLED_PLUGINS_ONLY => !installed_addon_ids.contains(&group.addon_id),
+        }
+    })
+}
+
+fn matches_resolver(value: Option<&str>, active: Option<&str>) -> bool {
+    let active = active.map(str::trim).unwrap_or("");
+    active.is_empty() || value.map_or(true, |v| v.to_lowercase() == active.to_lowercase())
+}
+
+fn is_auto_playable(stream: &StreamItem, debrid_enabled: bool, active: Option<&str>) -> bool {
+    stream.playable_direct_url().is_some()
+        || stream.server_target.is_some()
+        || (P2P_ENABLED
+            && stream.needs_local_debrid_resolve()
+            && stream.p2p_info_hash().is_some()
+            && !is_pending_debrid(stream, debrid_enabled, active))
+        || (debrid_enabled && stream.is_addon_debrid_candidate() && is_ready_debrid(stream, active))
+}
+
+fn is_ready_debrid(stream: &StreamItem, active: Option<&str>) -> bool {
+    if stream.is_direct_debrid_stream() {
+        matches_resolver(stream.client_resolve.as_ref().and_then(|c| c.service.as_deref()), active)
+    } else if stream.is_cached_debrid_torrent_stream() {
+        matches_resolver(stream.debrid_cache_status.as_ref().map(|s| s.provider_id.as_str()), active)
+    } else {
+        false
+    }
+}
+
+fn is_pending_debrid(stream: &StreamItem, debrid_enabled: bool, active: Option<&str>) -> bool {
+    if !debrid_enabled || !stream.is_installed_addon_stream() || !stream.needs_local_debrid_resolve() { return false; }
+    if !matches_resolver(stream.debrid_cache_status.as_ref().map(|s| s.provider_id.as_str()), active) { return false; }
+    matches!(stream.debrid_cache_status.as_ref().map(|s| s.state), None | Some(StreamDebridCacheState::CHECKING))
 }
 
 /// Kotlin `object StreamAutoPlaySelector`. Optional Kotlin params are plain parameters here.
 pub struct StreamAutoPlaySelector;
 impl StreamAutoPlaySelector {
     pub fn order_addon_streams(
-        _groups: &[AddonStreamGroup],
-        _installed_order: &[String],
-        _preferred_group_ids: &BTreeSet<String>,
-    ) -> Vec<AddonStreamGroup> { todo!() }
+        groups: &[AddonStreamGroup],
+        installed_order: &[String],
+        preferred_group_ids: &BTreeSet<String>,
+    ) -> Vec<AddonStreamGroup> {
+        if groups.is_empty() { return Vec::new(); }
+        if !preferred_group_ids.is_empty() {
+            let (mut preferred, rest): (Vec<_>, Vec<_>) =
+                groups.iter().cloned().partition(|g| preferred_group_ids.contains(&g.addon_id));
+            preferred.extend(Self::order_addon_streams(&rest, installed_order, &BTreeSet::new()));
+            return preferred;
+        }
+        let mut rank: HashMap<&str, usize> = HashMap::new();
+        for name in installed_order {
+            let next = rank.len();
+            rank.entry(name.as_str()).or_insert(next);
+        }
+        let (mut direct, remaining): (Vec<_>, Vec<_>) = groups.iter().cloned().partition(|group| {
+            group.addon_id.starts_with("debrid:")
+                || group.streams.iter().any(|s| s.is_addon_debrid_candidate() && s.is_direct_debrid_stream())
+        });
+        if installed_order.is_empty() {
+            direct.extend(remaining);
+            return direct;
+        }
+        let (mut addons, plugins): (Vec<_>, Vec<_>) =
+            remaining.into_iter().partition(|g| rank.contains_key(g.addon_name.as_str()));
+        addons.sort_by_key(|g| rank.get(g.addon_name.as_str()).copied().unwrap_or(usize::MAX));
+        direct.extend(addons);
+        direct.extend(plugins);
+        direct
+    }
 
     #[allow(clippy::too_many_arguments)]
     pub fn select_auto_play_stream(
-        _streams: &[StreamItem],
-        _mode: StreamAutoPlayMode,
-        _regex_pattern: &str,
-        _source: StreamAutoPlaySource,
-        _installed_addon_names: &BTreeSet<String>,
-        _selected_addons: &BTreeSet<String>,
-        _selected_plugins: &BTreeSet<String>,
-        _preferred_binge_group: Option<&str>,
-        _prefer_binge_group_in_selection: bool,
-        _binge_group_only: bool,
-        _debrid_enabled: bool,
-        _active_resolver_provider_id: Option<&str>,
-        _content_title: Option<&str>,
-    ) -> Option<StreamItem> { todo!() }
+        streams: &[StreamItem],
+        mode: StreamAutoPlayMode,
+        regex_pattern: &str,
+        source: StreamAutoPlaySource,
+        installed_addon_names: &BTreeSet<String>,
+        selected_addons: &BTreeSet<String>,
+        selected_plugins: &BTreeSet<String>,
+        preferred_binge_group: Option<&str>,
+        prefer_binge_group_in_selection: bool,
+        binge_group_only: bool,
+        debrid_enabled: bool,
+        active_resolver_provider_id: Option<&str>,
+        content_title: Option<&str>,
+    ) -> Option<StreamItem> {
+        // Kotlin's remaining arguments keep their defaults: no title preference, no runtime.
+        // Data Saver's defaults are read from the app by `evaluate_auto_play_stream`'s caller;
+        // this shorthand has no app, so it applies none.
+        Self::evaluate_auto_play_stream(
+            streams, mode, regex_pattern, source, installed_addon_names, selected_addons, selected_plugins,
+            preferred_binge_group, prefer_binge_group_in_selection, binge_group_only, debrid_enabled,
+            active_resolver_provider_id, content_title, false, None, None,
+        ).stream
+    }
 
+    /// `data_saver_targets` carries Data Saver's maximum resolution with it: see
+    /// `evaluate_auto_play_stream_capped`; this form uses Kotlin's default cap (1080p).
     #[allow(clippy::too_many_arguments)]
     pub fn evaluate_auto_play_stream(
-        _streams: &[StreamItem],
-        _mode: StreamAutoPlayMode,
-        _regex_pattern: &str,
-        _source: StreamAutoPlaySource,
-        _installed_addon_names: &BTreeSet<String>,
-        _selected_addons: &BTreeSet<String>,
-        _selected_plugins: &BTreeSet<String>,
-        _preferred_binge_group: Option<&str>,
-        _prefer_binge_group_in_selection: bool,
-        _binge_group_only: bool,
-        _debrid_enabled: bool,
-        _active_resolver_provider_id: Option<&str>,
-        _content_title: Option<&str>,
-        _prefer_matching_release_titles: bool,
-        _data_saver_targets: Option<&crate::social::DataSaverPlaybackConfig>,
-        _runtime_seconds: Option<i64>,
-    ) -> StreamAutoPlayEvaluation { todo!() }
+        streams: &[StreamItem],
+        mode: StreamAutoPlayMode,
+        regex_pattern: &str,
+        source: StreamAutoPlaySource,
+        installed_addon_names: &BTreeSet<String>,
+        selected_addons: &BTreeSet<String>,
+        selected_plugins: &BTreeSet<String>,
+        preferred_binge_group: Option<&str>,
+        prefer_binge_group_in_selection: bool,
+        binge_group_only: bool,
+        debrid_enabled: bool,
+        active_resolver_provider_id: Option<&str>,
+        content_title: Option<&str>,
+        prefer_matching_release_titles: bool,
+        data_saver_targets: Option<&crate::social::DataSaverPlaybackConfig>,
+        runtime_seconds: Option<i64>,
+    ) -> StreamAutoPlayEvaluation {
+        Self::evaluate_auto_play_stream_capped(
+            streams, mode, regex_pattern, source, installed_addon_names, selected_addons, selected_plugins,
+            preferred_binge_group, prefer_binge_group_in_selection, binge_group_only, debrid_enabled,
+            active_resolver_provider_id, content_title, prefer_matching_release_titles, data_saver_targets,
+            runtime_seconds, crate::library::StreamResolutionTier::FHD_1080,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_auto_play_stream_capped(
+        streams: &[StreamItem],
+        mode: StreamAutoPlayMode,
+        regex_pattern: &str,
+        source: StreamAutoPlaySource,
+        installed_addon_names: &BTreeSet<String>,
+        selected_addons: &BTreeSet<String>,
+        selected_plugins: &BTreeSet<String>,
+        preferred_binge_group: Option<&str>,
+        prefer_binge_group_in_selection: bool,
+        binge_group_only: bool,
+        debrid_enabled: bool,
+        active_resolver_provider_id: Option<&str>,
+        content_title: Option<&str>,
+        prefer_matching_release_titles: bool,
+        data_saver_targets: Option<&crate::social::DataSaverPlaybackConfig>,
+        runtime_seconds: Option<i64>,
+        data_saver_max_resolution: crate::library::StreamResolutionTier,
+    ) -> StreamAutoPlayEvaluation {
+        let none = StreamAutoPlayEvaluation::default;
+        let active = active_resolver_provider_id;
+        if streams.is_empty() { return none(); }
+        let candidates: Vec<StreamItem> = streams.iter()
+            .filter(|s| match source {
+                StreamAutoPlaySource::ALL_SOURCES => true,
+                StreamAutoPlaySource::INSTALLED_ADDONS_ONLY => {
+                    s.server_target.is_some() || installed_addon_names.contains(&s.addon_name)
+                }
+                StreamAutoPlaySource::ENABLED_PLUGINS_ONLY => !installed_addon_names.contains(&s.addon_name),
+            })
+            .filter(|s| {
+                if s.server_target.is_some() {
+                    true
+                } else if installed_addon_names.contains(&s.addon_name) {
+                    selected_addons.is_empty() || selected_addons.contains(&s.addon_name)
+                } else {
+                    selected_plugins.is_empty() || selected_plugins.contains(&s.addon_name)
+                }
+            })
+            .cloned()
+            .collect();
+        if candidates.is_empty() { return none(); }
+        if mode == StreamAutoPlayMode::MANUAL && !binge_group_only { return none(); }
+
+        let target = preferred_binge_group.map(str::trim).unwrap_or("");
+        let binge: Vec<&StreamItem> = if prefer_binge_group_in_selection && !target.is_empty() {
+            candidates.iter().filter(|s| s.behavior_hints.binge_group.as_deref() == Some(target)).collect()
+        } else {
+            Vec::new()
+        };
+        let playable: Vec<StreamItem> =
+            candidates.iter().filter(|s| is_auto_playable(s, debrid_enabled, active)).cloned().collect();
+        let preferred_ready = binge.iter().find(|s| {
+            is_auto_playable(s, debrid_enabled, active)
+                && !StreamTitlePreference::is_deprioritized(s, &playable, content_title, prefer_matching_release_titles)
+        }).map(|s| (*s).clone());
+        if binge_group_only {
+            let pending = preferred_ready.is_none() && binge.iter().any(|s| is_pending_debrid(s, debrid_enabled, active));
+            return StreamAutoPlayEvaluation {
+                ready_streams: preferred_ready.clone().into_iter().collect(),
+                stream: preferred_ready,
+                has_pending_debrid_candidate: pending,
+            };
+        }
+        let preferred = binge.iter().find(|s| is_auto_playable(s, debrid_enabled, active)).map(|s| (*s).clone());
+        let matching: Vec<StreamItem> = match mode {
+            StreamAutoPlayMode::MANUAL => Vec::new(),
+            StreamAutoPlayMode::FIRST_STREAM => candidates.clone(),
+            StreamAutoPlayMode::REGEX_MATCH => {
+                let pattern = regex_pattern.trim();
+                let Some(user) = PatternRegex::new(pattern, true) else { return none() };
+                let exclusion_words: Vec<String> = Regex::new(r"\(\?![^)]*?\(([^)]+)\)").ok()
+                    .map(|finder| {
+                        finder.captures_iter(pattern)
+                            .flat_map(|c| c.get(1).map_or("", |m| m.as_str()).split('|'))
+                            .map(|w| w.trim().to_string())
+                            .filter(|w| !w.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let exclude = if exclusion_words.is_empty() {
+                    None
+                } else {
+                    let joined: Vec<String> = exclusion_words.iter().map(|w| regex::escape(w)).collect();
+                    RegexBuilder::new(&format!(r"\b({})\b", joined.join("|"))).case_insensitive(true).build().ok()
+                };
+                candidates.iter().filter(|stream| {
+                    let text = format!(
+                        "{} {} {} {} {}",
+                        stream.addon_name,
+                        stream.name.as_deref().unwrap_or(""),
+                        stream.stream_label(),
+                        stream.description.as_deref().unwrap_or(""),
+                        stream.playable_direct_url().unwrap_or_default(),
+                    );
+                    user.is_match(&text) && !exclude.as_ref().is_some_and(|r| r.is_match(&text))
+                }).cloned().collect()
+            }
+        };
+        if matching.is_empty() && preferred.is_none() { return none(); }
+
+        let mut list: Vec<StreamItem> = preferred.clone().into_iter().collect();
+        list.extend(matching.iter()
+            .filter(|s| is_auto_playable(s, debrid_enabled, active))
+            .filter(|s| Some(*s) != preferred.as_ref())
+            .cloned());
+        let mut ready = StreamTitlePreference::order(&list, content_title, prefer_matching_release_titles);
+        if let Some(targets) = data_saver_targets {
+            // The binge group's stream stays first if Data Saver allows it, so a series keeps its source.
+            let ranked = crate::social::data_saver_stream_ranking::order(
+                ready, &|tier| targets.target_for(tier), runtime_seconds, data_saver_max_resolution,
+            );
+            let (mut kept, rest): (Vec<_>, Vec<_>) = ranked.into_iter().partition(|s| Some(s) == preferred.as_ref());
+            kept.extend(rest);
+            ready = kept;
+        }
+        let pending = ready.is_empty() && matching.iter().any(|s| is_pending_debrid(s, debrid_enabled, active));
+        StreamAutoPlayEvaluation { stream: ready.first().cloned(), ready_streams: ready, has_pending_debrid_candidate: pending }
+    }
 }

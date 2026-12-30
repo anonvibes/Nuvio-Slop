@@ -7,9 +7,22 @@ pub struct Platform {
     pub name: String,
 }
 
+/// Java's `System.getProperty("os.name")` for the systems this app is built for.
+fn os_name() -> &'static str {
+    if cfg!(windows) {
+        "Windows"
+    } else if cfg!(target_os = "macos") {
+        "Mac OS X"
+    } else if cfg!(target_os = "linux") {
+        "Linux"
+    } else {
+        ""
+    }
+}
+
 /// Kotlin `getPlatform()`.
 pub fn get_platform() -> Platform {
-    todo!()
+    Platform { name: format!("Desktop {}", os_name()).trim().to_string() }
 }
 
 /// Kotlin `isIos` (always false on desktop).

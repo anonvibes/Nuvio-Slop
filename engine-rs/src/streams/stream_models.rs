@@ -45,29 +45,141 @@ pub struct StreamItem {
 
 /// Kotlin computed properties of StreamItem.
 impl StreamItem {
-    pub fn stream_label(&self) -> String { todo!() }
-    pub fn stream_subtitle(&self) -> Option<String> { todo!() }
-    pub fn direct_playback_url(&self) -> Option<String> { todo!() }
-    pub fn playable_direct_url(&self) -> Option<String> { todo!() }
-    pub fn external_open_url(&self) -> Option<String> { todo!() }
-    pub fn is_usenet(&self) -> bool { todo!() }
-    pub fn should_open_externally(&self) -> bool { todo!() }
-    pub fn you_tube_id_to_resolve(&self) -> Option<String> { todo!() }
-    pub fn torrent_magnet_uri(&self) -> Option<String> { todo!() }
-    pub fn torrent_scheme_uri(&self) -> Option<String> { todo!() }
-    pub fn is_direct_debrid_stream(&self) -> bool { todo!() }
-    pub fn is_installed_addon_stream(&self) -> bool { todo!() }
-    pub fn is_torrent_stream(&self) -> bool { todo!() }
-    pub fn is_cached_debrid_torrent_stream(&self) -> bool { todo!() }
-    pub fn needs_local_debrid_resolve(&self) -> bool { todo!() }
-    pub fn p2p_info_hash(&self) -> Option<String> { todo!() }
-    pub fn p2p_file_idx(&self) -> Option<i32> { todo!() }
-    pub fn p2p_trackers(&self) -> Vec<String> { todo!() }
-    pub fn is_addon_debrid_candidate(&self) -> bool { todo!() }
-    pub fn has_playable_source(&self) -> bool { todo!() }
-    pub fn needs_server_preparation(&self) -> bool { todo!() }
+    pub fn stream_label(&self) -> String {
+        match &self.name { Some(n) if !n.trim().is_empty() => n.clone(), _ => "Stream".to_string() }
+    }
+    pub fn stream_subtitle(&self) -> Option<String> { self.description.clone() }
+    pub fn direct_playback_url(&self) -> Option<String> {
+        self.url.as_deref().map(str::trim).filter(|u| !u.is_empty()).map(str::to_string)
+    }
+    pub fn playable_direct_url(&self) -> Option<String> {
+        self.direct_playback_url().filter(|u| !is_magnet_link(Some(u)) && !is_torrent_scheme_url(Some(u)))
+    }
+    pub fn external_open_url(&self) -> Option<String> {
+        self.external_url.as_deref().map(str::trim)
+            .filter(|u| !u.is_empty() && !is_magnet_link(Some(u)) && !is_torrent_scheme_url(Some(u)))
+            .map(str::to_string)
+    }
+    pub fn is_usenet(&self) -> bool { !is_blank(&self.nzb_url) && is_blank(&self.url) }
+    pub fn should_open_externally(&self) -> bool {
+        !self.is_usenet() && is_blank(&self.url) && is_blank(&self.info_hash) && self.client_resolve.is_none()
+            && self.external_open_url().is_some()
+    }
+    pub fn you_tube_id_to_resolve(&self) -> Option<String> {
+        self.yt_id.as_deref().map(str::trim).filter(|id| {
+            !id.is_empty() && is_blank(&self.url) && is_blank(&self.external_url) && is_blank(&self.info_hash)
+                && self.client_resolve.is_none()
+        }).map(str::to_string)
+    }
+    pub fn torrent_magnet_uri(&self) -> Option<String> {
+        [&self.url, &self.external_url].into_iter().flatten().find(|u| is_magnet_link(Some(u.as_str()))).cloned()
+    }
+    pub fn torrent_scheme_uri(&self) -> Option<String> {
+        [&self.url, &self.external_url].into_iter().flatten().find(|u| is_torrent_scheme_url(Some(u.as_str()))).cloned()
+    }
+    pub fn is_direct_debrid_stream(&self) -> bool {
+        self.client_resolve.as_ref().is_some_and(StreamClientResolve::is_direct_debrid_candidate)
+    }
+    pub fn is_installed_addon_stream(&self) -> bool { self.addon_id.starts_with("addon:") }
+    pub fn is_torrent_stream(&self) -> bool {
+        !self.is_usenet() && !self.is_direct_debrid_stream() && (
+            !is_blank(&self.info_hash)
+                || is_magnet_link(self.url.as_deref())
+                || is_magnet_link(self.external_url.as_deref())
+                || is_torrent_scheme_url(self.url.as_deref())
+                || is_torrent_scheme_url(self.external_url.as_deref())
+        )
+    }
+    pub fn is_cached_debrid_torrent_stream(&self) -> bool {
+        self.is_torrent_stream()
+            && self.debrid_cache_status.as_ref().map(|s| s.state) == Some(StreamDebridCacheState::CACHED)
+    }
+    pub fn needs_local_debrid_resolve(&self) -> bool { self.is_torrent_stream() && self.playable_direct_url().is_none() }
+    pub fn p2p_info_hash(&self) -> Option<String> {
+        normalized_info_hash(self.info_hash.as_deref())
+            .or_else(|| normalized_info_hash(self.client_resolve.as_ref().and_then(|c| c.info_hash.as_deref())))
+            .or_else(|| extract_btih_info_hash(self.torrent_magnet_uri().as_deref()))
+            .or_else(|| extract_torrent_scheme_info_hash(self.torrent_scheme_uri().as_deref()))
+    }
+    pub fn p2p_file_idx(&self) -> Option<i32> {
+        self.file_idx.or_else(|| extract_torrent_scheme_file_idx(self.torrent_scheme_uri().as_deref()))
+    }
+    pub fn p2p_trackers(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for source in &self.sources {
+            if let Some(tracker) = source.strip_prefix("tracker:") {
+                let tracker = tracker.trim();
+                if !tracker.is_empty() && !out.iter().any(|t| t == tracker) { out.push(tracker.to_string()); }
+            }
+        }
+        out
+    }
+    pub fn is_addon_debrid_candidate(&self) -> bool {
+        self.is_installed_addon_stream() && (self.needs_local_debrid_resolve() || self.is_direct_debrid_stream())
+    }
+    pub fn has_playable_source(&self) -> bool {
+        self.url.is_some() || self.info_hash.is_some() || self.external_url.is_some() || self.client_resolve.is_some()
+            || self.yt_id.is_some() || self.server_target.is_some() || self.is_usenet()
+    }
+    pub fn needs_server_preparation(&self) -> bool { self.server_target.is_some() && self.playable_direct_url().is_none() }
     /// Kotlin `StreamItem.isSelectableForPlayback(debridEnabled)`.
-    pub fn is_selectable_for_playback(&self, _debrid_enabled: bool) -> bool { todo!() }
+    pub fn is_selectable_for_playback(&self, debrid_enabled: bool) -> bool {
+        self.playable_direct_url().is_some()
+            || self.server_target.is_some()
+            || self.should_open_externally()
+            || self.you_tube_id_to_resolve().is_some()
+            || (P2P_ENABLED && self.needs_local_debrid_resolve() && self.p2p_info_hash().is_some())
+            || (debrid_enabled && self.is_addon_debrid_candidate())
+    }
+}
+
+/// Kotlin AppFeaturePolicy (desktop values).
+pub const P2P_ENABLED: bool = true;
+pub const PLUGINS_ENABLED: bool = true;
+pub const IN_APP_TRAILER_PLAYBACK: bool = true;
+
+pub(crate) fn is_blank(value: &Option<String>) -> bool { value.as_deref().map_or(true, |v| v.trim().is_empty()) }
+
+fn starts_with_ignore_case(value: Option<&str>, prefix: &str) -> bool {
+    value.is_some_and(|v| v.trim_start().get(..prefix.len()).is_some_and(|p| p.eq_ignore_ascii_case(prefix)))
+}
+fn is_magnet_link(value: Option<&str>) -> bool { starts_with_ignore_case(value, "magnet:") }
+fn is_torrent_scheme_url(value: Option<&str>) -> bool { starts_with_ignore_case(value, "torrent://") }
+
+fn is_valid_info_hash(hash: &str) -> bool {
+    (hash.len() == 40 && hash.chars().all(|c| c.is_ascii_hexdigit()))
+        || (hash.len() == 32 && hash.chars().all(|c| ('2'..='7').contains(&c) || c.is_ascii_alphabetic()))
+}
+
+fn extract_torrent_scheme_info_hash(value: Option<&str>) -> Option<String> {
+    let raw = value?.trim_start();
+    if !is_torrent_scheme_url(Some(raw)) { return None; }
+    let rest = &raw["torrent://".len()..];
+    let hash = rest.split('/').next().unwrap_or("").split('?').next().unwrap_or("").trim();
+    is_valid_info_hash(hash).then(|| hash.to_string())
+}
+
+fn extract_torrent_scheme_file_idx(value: Option<&str>) -> Option<i32> {
+    let raw = value?.trim_start();
+    if !is_torrent_scheme_url(Some(raw)) { return None; }
+    let path = raw["torrent://".len()..].split('?').next().unwrap_or("");
+    let (_, segment) = path.split_once('/')?;
+    let segment = segment.trim();
+    if segment.is_empty() || !segment.chars().all(|c| c.is_ascii_digit()) { return None; }
+    segment.parse().ok()
+}
+
+fn normalized_info_hash(value: Option<&str>) -> Option<String> {
+    value.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string)
+}
+
+fn extract_btih_info_hash(value: Option<&str>) -> Option<String> {
+    let raw = value?.trim();
+    if !is_magnet_link(Some(raw)) { return None; }
+    let start = raw.to_ascii_lowercase().find("btih:")? + 5;
+    let end = raw[start..].find('&').map_or(raw.len(), |i| start + i);
+    let hash = raw[start..end].trim();
+    (!hash.is_empty()).then(|| hash.to_string())
 }
 
 pub const LABEL_BADGE_STYLE: &str = "label";
@@ -83,10 +195,12 @@ pub struct StreamBadge {
     #[serde(default)] pub border_color: String,
 }
 impl StreamBadge {
-    pub fn is_label_badge(&self) -> bool { todo!() }
+    pub fn is_label_badge(&self) -> bool { self.image_url.trim().is_empty() && self.tag_style == LABEL_BADGE_STYLE }
 }
 
-pub fn normalize_stream_type(_raw: Option<&str>) -> Option<String> { todo!() }
+pub fn normalize_stream_type(raw: Option<&str>) -> Option<String> {
+    raw.map(|r| r.trim().to_lowercase()).filter(|r| !r.is_empty())
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -142,7 +256,11 @@ pub struct StreamClientResolve {
     #[serde(default)] pub stream: Option<StreamClientResolveStream>,
 }
 impl StreamClientResolve {
-    pub fn is_direct_debrid_candidate(&self) -> bool { todo!() }
+    pub fn is_direct_debrid_candidate(&self) -> bool {
+        self.type_.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("debrid"))
+            && !is_blank(&self.service)
+            && self.is_cached == Some(true)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -220,11 +338,18 @@ pub struct StreamsUiState {
     pub content_video_id: Option<String>,
 }
 impl StreamsUiState {
-    pub fn filtered_groups(&self) -> Vec<AddonStreamGroup> { todo!() }
-    pub fn all_streams(&self) -> Vec<StreamItem> { todo!() }
+    pub fn filtered_groups(&self) -> Vec<AddonStreamGroup> {
+        match &self.selected_filter {
+            None => self.groups.clone(),
+            Some(filter) => self.groups.iter().filter(|g| &g.addon_id == filter).cloned().collect(),
+        }
+    }
+    pub fn all_streams(&self) -> Vec<StreamItem> { self.filtered_groups().into_iter().flat_map(|g| g.streams).collect() }
 }
 
 /// Kotlin top-level helpers other areas import.
 /// Kotlin `ManagedAddon.streamAddonInstanceId(manifestId)`.
-pub fn stream_addon_instance_id(_addon: &crate::content::ManagedAddon, _manifest_id: &str) -> String { todo!() }
+pub fn stream_addon_instance_id(addon: &crate::content::ManagedAddon, manifest_id: &str) -> String {
+    format!("addon:{manifest_id}:{}", addon.manifest_url)
+}
 pub fn epoch_ms() -> i64 { crate::core::time::now_millis() }

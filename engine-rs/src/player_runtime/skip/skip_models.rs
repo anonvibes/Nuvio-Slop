@@ -45,8 +45,19 @@ pub struct IntroDbSegmentsResponse {
 }
 
 impl IntroDbSegmentsResponse {
+    /// Kotlin `IntroDbSegmentsResponse.movieSkipIntervals()`.
     pub fn movie_skip_intervals(&self) -> Vec<SkipInterval> {
-        todo!()
+        let credits = movie_interval_or_null(self.outro.as_ref(), "movie-credits");
+        let scene = movie_interval_or_null(self.post_credits.as_ref(), "post-credits");
+        // End-credit skipping must stop before the post-credits scene, even if data overlaps.
+        let safe_credits = match (&credits, &scene) {
+            (Some(c), Some(sc)) if sc.start_time < c.end_time && sc.end_time > c.start_time => {
+                let trimmed = SkipInterval { end_time: sc.start_time, ..c.clone() };
+                if trimmed.end_time > trimmed.start_time { Some(trimmed) } else { None }
+            }
+            _ => credits,
+        };
+        safe_credits.into_iter().chain(scene).collect()
     }
 }
 
@@ -64,8 +75,13 @@ pub struct IntroDbSegment {
 
 /// Kotlin `IntroDbSegment?.movieIntervalOrNull(type)`.
 pub fn movie_interval_or_null(segment: Option<&IntroDbSegment>, r#type: &str) -> Option<SkipInterval> {
-    let _ = (segment, r#type);
-    todo!()
+    let segment = segment?;
+    let start = segment.start_sec.or_else(|| segment.start_ms.map(|ms| ms as f64 / 1000.0))?;
+    let end = segment.end_sec.or_else(|| segment.end_ms.map(|ms| ms as f64 / 1000.0))?;
+    if !start.is_finite() || !end.is_finite() || start < 0.0 || end <= start {
+        return None;
+    }
+    Some(SkipInterval { start_time: start, end_time: end, r#type: r#type.to_string(), provider: "introdb".to_string() })
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

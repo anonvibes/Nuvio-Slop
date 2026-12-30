@@ -8,6 +8,7 @@ use crate::app::App;
 use crate::bridge::Bridge;
 use crate::core::Core;
 
+pub(crate) mod http_util;
 pub mod mediabrowser;
 pub mod plex;
 pub mod plex_art_proxy;
@@ -19,6 +20,8 @@ pub mod server_playback;
 pub mod server_provider;
 pub mod server_repository;
 pub mod server_sign_in_bridge;
+pub(crate) mod plex_sign_in_flow;
+pub(crate) mod silo_sign_in_flow;
 pub mod server_storage;
 pub mod server_streams;
 pub mod server_sync;
@@ -65,6 +68,7 @@ pub struct Service {
     pub jellyfin_provider: Arc<JellyfinProvider>,
     pub emby_provider: Arc<EmbyProvider>,
     pub server_sign_in_bridge: ServerSignInBridge,
+    pub plex_art_proxy: PlexArtProxy,
 }
 
 impl Service {
@@ -95,6 +99,7 @@ impl Service {
             jellyfin_provider,
             emby_provider,
             server_sign_in_bridge: ServerSignInBridge::default(),
+            plex_art_proxy: PlexArtProxy::default(),
             core,
         }
     }
@@ -103,6 +108,5 @@ impl Service {
 /// Called once at startup, inside the tokio runtime, before the bridge accepts calls.
 pub fn register(app: &Arc<App>, bridge: &Bridge) {
     servers_bridge::register(app, bridge);
-    server_sign_in_bridge::register(app, bridge);
     plex_art_proxy::register(app, bridge);
 }

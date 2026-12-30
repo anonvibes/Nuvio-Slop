@@ -2,21 +2,26 @@
 //! Kotlin packages: features/streams, features/plugins (+ runtime), PluginsBridge, StreamSelectionBridge.
 #![allow(non_camel_case_types)]
 
+pub mod plugin_crypto;
+pub mod plugin_dom;
 pub mod plugin_models;
 pub mod plugin_repository;
 pub mod plugin_runtime;
 pub mod stream_auto_play;
 pub mod stream_badges;
+pub mod stream_bridges;
 pub mod stream_helpers;
 pub mod stream_link_cache;
 pub mod stream_models;
 pub mod streams_repository;
 
+pub use plugin_crypto::*;
 pub use plugin_models::*;
 pub use plugin_repository::*;
 pub use plugin_runtime::*;
 pub use stream_auto_play::*;
 pub use stream_badges::*;
+pub use stream_bridges::*;
 pub use stream_helpers::*;
 pub use stream_link_cache::*;
 pub use stream_models::*;
@@ -30,7 +35,6 @@ use crate::core::Core;
 
 /// Every Kotlin object of this area, as `app.streams.<object_name>`.
 pub struct Service {
-    #[allow(dead_code)]
     core: Arc<Core>,
     pub streams_repository: StreamsRepository,
     pub stream_search_sessions: StreamSearchSessions,
@@ -56,11 +60,11 @@ impl Service {
     }
 
     /// PluginsBridge snapshot (topic "plugins"); stage 2.
-    pub fn plugins_snapshot_json(&self) -> serde_json::Value { todo!() }
+    pub fn plugins_snapshot_json(&self) -> serde_json::Value { plugins_snapshot(&self.plugin_repository.ui_state.value()) }
     /// StreamSelectionBridge snapshot (topic "streams"); stage 2.
-    pub fn streams_snapshot_json(&self) -> serde_json::Value { todo!() }
+    pub fn streams_snapshot_json(&self) -> serde_json::Value { selection_snapshot(&self.core.app()) }
 }
 
 /// Called once at startup, inside the tokio runtime, before the bridge accepts calls.
-/// Stage 2 registers the PluginsBridge and StreamSelectionBridge methods/topics here.
-pub fn register(_app: &Arc<App>, _bridge: &Bridge) {}
+/// Registers the PluginsBridge and StreamSelectionBridge methods and topics.
+pub fn register(app: &Arc<App>, bridge: &Bridge) { register_bridges(app, bridge) }

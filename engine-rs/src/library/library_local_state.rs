@@ -1,0 +1,523 @@
+//! LibraryLocalState.kt, LibraryStoragePayload.kt, LibrarySyncReconciler.kt.
+
+use std::collections::HashMap;
+
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use tokio::task::AbortHandle;
+
+use super::library_models::{LibraryDeltaEvent, LibraryItem, LibrarySyncKey};
+
+/// Kotlin `LinkedHashMap`: a put on an existing key keeps its place.
+#[derive(Clone, Debug)]
+pub struct OrderedMap<V> {
+    map: HashMap<String, (u64, V)>,
+    next: u64,
+}
+
+impl<V> Default for OrderedMap<V> {
+    fn default() -> Self {
+        Self { map: HashMap::new(), next: 0 }
+    }
+}
+
+impl<V: PartialEq> PartialEq for OrderedMap<V> {
+    /// Like Kotlin map equality: order does not matter.
+    fn eq(&self, other: &Self) -> bool {
+        self.map.len() == other.map.len() && self.map.iter().all(|(k, (_, v))| other.map.get(k).is_some_and(|(_, o)| o == v))
+    }
+}
+
+impl<V: Clone> OrderedMap<V> {
+    pub fn insert(&mut self, key: String, value: V) {
+        match self.map.get_mut(&key) {
+            Some(slot) => slot.1 = value,
+            None => {
+                self.next += 1;
+                self.map.insert(key, (self.next, value));
+            }
+        }
+    }
+    pub fn remove(&mut self, key: &str) -> Option<V> {
+        self.map.remove(key).map(|(_, v)| v)
+    }
+    pub fn get(&self, key: &str) -> Option<&V> {
+        self.map.get(key).map(|(_, v)| v)
+    }
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.map.contains_key(key)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+    pub fn clear(&mut self) {
+        self.map.clear();
+    }
+    pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.map.retain(|k, _| keep(k));
+    }
+    pub fn entries(&self) -> Vec<(&String, &V)> {
+        let mut all: Vec<_> = self.map.iter().collect();
+        all.sort_by_key(|(_, (seq, _))| *seq);
+        all.into_iter().map(|(k, (_, v))| (k, v)).collect()
+    }
+    pub fn keys(&self) -> Vec<String> {
+        self.entries().into_iter().map(|(k, _)| k.clone()).collect()
+    }
+    pub fn values(&self) -> Vec<V> {
+        self.entries().into_iter().map(|(_, v)| v.clone()).collect()
+    }
+}
+
+pub fn library_item_key(id: &str, r#type: &str) -> String {
+    format!("{}:{}", r#type.trim().to_lowercase(), id.trim())
+}
+
+fn item_key(item: &LibraryItem) -> String {
+    library_item_key(&item.id, &item.r#type)
+}
+
+fn sync_key_of(key: &LibrarySyncKey) -> String {
+    library_item_key(&key.content_id, &key.content_type)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LibraryProfileToken {
+    pub profile_id: i32,
+    pub generation: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LibraryLocalSnapshot {
+    pub token: LibraryProfileToken,
+    pub revision: i64,
+    pub content_revision: i64,
+    pub has_loaded: bool,
+    pub is_loading: bool,
+    pub items: Vec<LibraryItem>,
+    pub delta_cursor_event_id: i64,
+    pub delta_initialized: bool,
+    pub pending_upsert_keys: Vec<LibrarySyncKey>,
+    pub pending_delete_keys: Vec<LibrarySyncKey>,
+}
+
+impl LibraryLocalSnapshot {
+    pub fn has_pending_push(&self) -> bool {
+        !self.pending_upsert_keys.is_empty() || !self.pending_delete_keys.is_empty()
+    }
+}
+
+/// A scheduled upload: `id` stands in for Kotlin's `Job` identity.
+pub struct PushJob {
+    pub id: u64,
+    pub handle: AbortHandle,
+}
+
+impl PushJob {
+    pub fn cancel(job: Option<PushJob>) {
+        if let Some(job) = job {
+            job.handle.abort();
+        }
+    }
+}
+
+pub struct LibraryStateTransition {
+    pub snapshot: LibraryLocalSnapshot,
+    pub detached_push_job: Option<PushJob>,
+}
+
+struct Inner {
+    has_loaded: bool,
+    current_profile_id: i32,
+    profile_generation: i64,
+    revision: i64,
+    content_revision: i64,
+    is_loading: bool,
+    items_by_id: OrderedMap<LibraryItem>,
+    delta_cursor_event_id: i64,
+    delta_initialized: bool,
+    pending_upserts: OrderedMap<LibrarySyncKey>,
+    pending_deletes: OrderedMap<LibrarySyncKey>,
+    push_job: Option<PushJob>,
+}
+
+impl Inner {
+    fn token(&self) -> LibraryProfileToken {
+        LibraryProfileToken { profile_id: self.current_profile_id, generation: self.profile_generation }
+    }
+    fn snapshot(&self) -> LibraryLocalSnapshot {
+        LibraryLocalSnapshot {
+            token: self.token(),
+            revision: self.revision,
+            content_revision: self.content_revision,
+            has_loaded: self.has_loaded,
+            is_loading: self.is_loading,
+            items: self.items_by_id.values(),
+            delta_cursor_event_id: self.delta_cursor_event_id,
+            delta_initialized: self.delta_initialized,
+            pending_upsert_keys: self.pending_upserts.values(),
+            pending_delete_keys: self.pending_deletes.values(),
+        }
+    }
+    fn is_current_token(&self, token: LibraryProfileToken) -> bool {
+        self.token() == token
+    }
+    fn is_current_snapshot(&self, snapshot: &LibraryLocalSnapshot) -> bool {
+        self.is_current_token(snapshot.token) && self.revision == snapshot.revision
+    }
+    fn clear_for_profile(&mut self, profile_id: i32, loading: bool) -> LibraryStateTransition {
+        let detached_push_job = self.push_job.take();
+        self.current_profile_id = profile_id;
+        self.profile_generation += 1;
+        self.revision += 1;
+        self.content_revision += 1;
+        self.has_loaded = false;
+        self.is_loading = loading;
+        self.items_by_id = OrderedMap::default();
+        self.delta_cursor_event_id = 0;
+        self.delta_initialized = false;
+        self.pending_upserts = OrderedMap::default();
+        self.pending_deletes = OrderedMap::default();
+        LibraryStateTransition { snapshot: self.snapshot(), detached_push_job }
+    }
+    fn bump(&mut self) {
+        self.revision += 1;
+        self.content_revision += 1;
+    }
+}
+
+/// Owns the profile-scoped local-library state behind one lock.
+pub struct LibraryLocalState {
+    inner: Mutex<Inner>,
+}
+
+impl Default for LibraryLocalState {
+    fn default() -> Self {
+        Self {
+            inner: Mutex::new(Inner {
+                has_loaded: false,
+                current_profile_id: 1,
+                profile_generation: 0,
+                revision: 0,
+                content_revision: 0,
+                is_loading: false,
+                items_by_id: OrderedMap::default(),
+                delta_cursor_event_id: 0,
+                delta_initialized: false,
+                pending_upserts: OrderedMap::default(),
+                pending_deletes: OrderedMap::default(),
+                push_job: None,
+            }),
+        }
+    }
+}
+
+impl LibraryLocalState {
+    pub fn snapshot(&self) -> LibraryLocalSnapshot {
+        self.inner.lock().snapshot()
+    }
+    pub fn current_token_if_loaded(&self, profile_id: i32) -> Option<LibraryProfileToken> {
+        let s = self.inner.lock();
+        (s.has_loaded && s.current_profile_id == profile_id).then(|| s.token())
+    }
+    pub fn is_current(&self, token: LibraryProfileToken) -> bool {
+        self.inner.lock().is_current_token(token)
+    }
+    pub fn run_if_current(&self, snapshot: &LibraryLocalSnapshot, block: impl FnOnce()) -> bool {
+        let s = self.inner.lock();
+        let current = s.is_current_snapshot(snapshot);
+        if current {
+            block();
+        }
+        current
+    }
+    pub fn run_if_token_current(&self, token: LibraryProfileToken, block: impl FnOnce()) -> bool {
+        let s = self.inner.lock();
+        let current = s.is_current_token(token);
+        if current {
+            block();
+        }
+        current
+    }
+    pub fn begin_profile_load(&self, profile_id: i32) -> LibraryStateTransition {
+        self.inner.lock().clear_for_profile(profile_id, true)
+    }
+    pub fn complete_profile_load(
+        &self,
+        token: LibraryProfileToken,
+        active_profile_id: i32,
+        payload: StoredLibraryPayload,
+    ) -> Option<LibraryLocalSnapshot> {
+        let mut s = self.inner.lock();
+        if active_profile_id != token.profile_id || !s.is_current_token(token) {
+            return None;
+        }
+        let mut items = OrderedMap::default();
+        for item in payload.items {
+            items.insert(item_key(&item), item);
+        }
+        let mut upserts = OrderedMap::default();
+        for key in payload.pending_upsert_keys {
+            upserts.insert(sync_key_of(&key), key);
+        }
+        upserts.retain(|k| items.contains_key(k));
+        let mut deletes = OrderedMap::default();
+        for key in payload.pending_delete_keys {
+            deletes.insert(sync_key_of(&key), key);
+        }
+        deletes.retain(|k| !upserts.contains_key(k));
+        for key in deletes.keys() {
+            items.remove(&key);
+        }
+        s.items_by_id = items;
+        s.delta_cursor_event_id = payload.delta_cursor_event_id.max(0);
+        s.delta_initialized = payload.delta_initialized;
+        s.pending_upserts = upserts;
+        s.pending_deletes = deletes;
+        s.has_loaded = true;
+        s.is_loading = false;
+        s.bump();
+        Some(s.snapshot())
+    }
+    pub fn reset(&self) -> LibraryStateTransition {
+        self.inner.lock().clear_for_profile(1, false)
+    }
+    pub fn mark_pull_started(&self, token: LibraryProfileToken) -> Option<LibraryLocalSnapshot> {
+        let s = self.inner.lock();
+        s.is_current_token(token).then(|| s.snapshot())
+    }
+    /// Returns the new snapshot and whether pending local changes were kept.
+    pub fn apply_server_items(
+        &self,
+        pull_snapshot: &LibraryLocalSnapshot,
+        server_items: Vec<LibraryItem>,
+        cursor_event_id: i64,
+    ) -> Option<(LibraryLocalSnapshot, bool)> {
+        let mut s = self.inner.lock();
+        if !s.is_current_token(pull_snapshot.token) {
+            return None;
+        }
+        let r = reconcile_library_snapshot(server_items, &s.items_by_id, &s.pending_upserts, &s.pending_deletes);
+        if s.items_by_id != r.items_by_key {
+            s.content_revision += 1;
+        }
+        s.items_by_id = r.items_by_key;
+        s.pending_upserts = r.pending_upserts;
+        s.pending_deletes = r.pending_deletes;
+        s.delta_cursor_event_id = cursor_event_id.max(0);
+        s.delta_initialized = true;
+        s.has_loaded = true;
+        s.is_loading = false;
+        s.revision += 1;
+        Some((s.snapshot(), r.preserved_local_items))
+    }
+    pub fn apply_delta_events(&self, token: LibraryProfileToken, events: &[LibraryDeltaEvent]) -> Option<LibraryLocalSnapshot> {
+        let mut s = self.inner.lock();
+        if !s.is_current_token(token) {
+            return None;
+        }
+        let r = reconcile_library_delta(events, &s.items_by_id, &s.pending_upserts, &s.pending_deletes, s.delta_cursor_event_id);
+        if r.changed {
+            s.items_by_id = r.items_by_key;
+            s.content_revision += 1;
+        }
+        s.delta_cursor_event_id = r.cursor_event_id;
+        s.delta_initialized = true;
+        s.revision += 1;
+        Some(s.snapshot())
+    }
+    pub fn upsert(&self, item: LibraryItem) -> LibraryLocalSnapshot {
+        let mut s = self.inner.lock();
+        let key = item_key(&item);
+        s.pending_upserts.insert(key.clone(), item.to_library_sync_key());
+        s.pending_deletes.remove(&key);
+        s.items_by_id.insert(key, item);
+        s.bump();
+        s.snapshot()
+    }
+    /// Returns the new snapshot and whether the item is now saved.
+    pub fn toggle(&self, item: LibraryItem) -> (LibraryLocalSnapshot, bool) {
+        let mut s = self.inner.lock();
+        let key = item_key(&item);
+        let saved = match s.items_by_id.remove(&key) {
+            Some(removed) => {
+                s.pending_upserts.remove(&key);
+                s.pending_deletes.insert(key, removed.to_library_sync_key());
+                false
+            }
+            None => {
+                s.pending_upserts.insert(key.clone(), item.to_library_sync_key());
+                s.pending_deletes.remove(&key);
+                s.items_by_id.insert(key, item);
+                true
+            }
+        };
+        s.bump();
+        (s.snapshot(), saved)
+    }
+    pub fn remove_by_id(&self, id: &str) -> (LibraryLocalSnapshot, usize) {
+        let mut s = self.inner.lock();
+        let removed: Vec<(String, LibraryItem)> = s
+            .items_by_id
+            .entries()
+            .into_iter()
+            .filter(|(_, item)| item.id == id)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (key, item) in &removed {
+            s.items_by_id.remove(key);
+            s.pending_upserts.remove(key);
+            s.pending_deletes.insert(key.clone(), item.to_library_sync_key());
+        }
+        if !removed.is_empty() {
+            s.bump();
+        }
+        (s.snapshot(), removed.len())
+    }
+    pub fn remove(&self, id: &str, r#type: &str) -> (LibraryLocalSnapshot, usize) {
+        let mut s = self.inner.lock();
+        let key = library_item_key(id, r#type);
+        let mut count = 0;
+        if let Some(removed) = s.items_by_id.remove(&key) {
+            count = 1;
+            s.pending_upserts.remove(&key);
+            s.pending_deletes.insert(key, removed.to_library_sync_key());
+            s.bump();
+        }
+        (s.snapshot(), count)
+    }
+    pub fn contains(&self, id: &str, r#type: &str) -> bool {
+        self.inner.lock().items_by_id.contains_key(&library_item_key(id, r#type))
+    }
+    pub fn contains_id(&self, id: &str) -> bool {
+        self.find_by_id(id).is_some()
+    }
+    pub fn find_by_id(&self, id: &str) -> Option<LibraryItem> {
+        self.inner.lock().items_by_id.entries().into_iter().find(|(_, i)| i.id == id).map(|(_, i)| i.clone())
+    }
+    /// Err gives the job back when the snapshot is stale; Ok gives the job it replaced.
+    pub fn install_push_job(&self, snapshot: &LibraryLocalSnapshot, job: PushJob) -> Result<Option<PushJob>, PushJob> {
+        let mut s = self.inner.lock();
+        if !s.is_current_snapshot(snapshot) {
+            return Err(job);
+        }
+        Ok(s.push_job.replace(job))
+    }
+    pub fn clear_push_job(&self, id: u64) {
+        let mut s = self.inner.lock();
+        if s.push_job.as_ref().is_some_and(|j| j.id == id) {
+            s.push_job = None;
+        }
+    }
+    pub fn mark_push_completed(&self, snapshot: &LibraryLocalSnapshot) -> Option<LibraryLocalSnapshot> {
+        let mut s = self.inner.lock();
+        if !s.is_current_snapshot(snapshot) {
+            return None;
+        }
+        s.pending_upserts.clear();
+        s.pending_deletes.clear();
+        s.revision += 1;
+        Some(s.snapshot())
+    }
+}
+
+// ---- LibraryStoragePayload.kt ----
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StoredLibraryPayload {
+    pub items: Vec<LibraryItem>,
+    pub delta_cursor_event_id: i64,
+    pub delta_initialized: bool,
+    pub pending_upsert_keys: Vec<LibrarySyncKey>,
+    pub pending_delete_keys: Vec<LibrarySyncKey>,
+}
+
+pub fn decode_library_payload(payload: &str) -> StoredLibraryPayload {
+    serde_json::from_str(payload).unwrap_or_default()
+}
+
+pub fn encode_library_payload(snapshot: &LibraryLocalSnapshot) -> String {
+    let mut items = snapshot.items.clone();
+    items.sort_by(|a, b| b.saved_at_epoch_ms.cmp(&a.saved_at_epoch_ms));
+    serde_json::to_string(&StoredLibraryPayload {
+        items,
+        delta_cursor_event_id: snapshot.delta_cursor_event_id,
+        delta_initialized: snapshot.delta_initialized,
+        pending_upsert_keys: snapshot.pending_upsert_keys.clone(),
+        pending_delete_keys: snapshot.pending_delete_keys.clone(),
+    })
+    .unwrap_or_default()
+}
+
+// ---- LibrarySyncReconciler.kt ----
+
+pub struct LibrarySnapshotReconciliation {
+    pub items_by_key: OrderedMap<LibraryItem>,
+    pub pending_upserts: OrderedMap<LibrarySyncKey>,
+    pub pending_deletes: OrderedMap<LibrarySyncKey>,
+    pub preserved_local_items: bool,
+}
+
+pub struct LibraryDeltaReconciliation {
+    pub items_by_key: OrderedMap<LibraryItem>,
+    pub changed: bool,
+    pub cursor_event_id: i64,
+}
+
+pub fn reconcile_library_snapshot(
+    server_items: Vec<LibraryItem>,
+    local_items_by_key: &OrderedMap<LibraryItem>,
+    pending_upserts: &OrderedMap<LibrarySyncKey>,
+    pending_deletes: &OrderedMap<LibrarySyncKey>,
+) -> LibrarySnapshotReconciliation {
+    let mut server = OrderedMap::default();
+    for item in server_items {
+        server.insert(item_key(&item), item);
+    }
+    for key in pending_deletes.keys() {
+        server.remove(&key);
+    }
+    for key in pending_upserts.keys() {
+        if let Some(item) = local_items_by_key.get(&key) {
+            server.insert(key, item.clone());
+        }
+    }
+    LibrarySnapshotReconciliation {
+        items_by_key: server,
+        preserved_local_items: !pending_upserts.is_empty() || !pending_deletes.is_empty(),
+        pending_upserts: pending_upserts.clone(),
+        pending_deletes: pending_deletes.clone(),
+    }
+}
+
+pub fn reconcile_library_delta(
+    events: &[LibraryDeltaEvent],
+    current: &OrderedMap<LibraryItem>,
+    pending_upserts: &OrderedMap<LibrarySyncKey>,
+    pending_deletes: &OrderedMap<LibrarySyncKey>,
+    current_cursor_event_id: i64,
+) -> LibraryDeltaReconciliation {
+    let mut items = current.clone();
+    let mut ordered: Vec<&LibraryDeltaEvent> = events.iter().collect();
+    ordered.sort_by_key(|e| e.event_id);
+    for event in ordered {
+        let key = item_key(&event.item);
+        if pending_upserts.contains_key(&key) || pending_deletes.contains_key(&key) {
+            continue;
+        }
+        match event.operation.trim().to_lowercase().as_str() {
+            "upsert" => items.insert(key, event.item.clone()),
+            "delete" => {
+                items.remove(&key);
+            }
+            _ => {}
+        }
+    }
+    let changed = items != *current;
+    LibraryDeltaReconciliation {
+        items_by_key: items,
+        changed,
+        cursor_event_id: events.iter().map(|e| e.event_id).max().map_or(current_cursor_event_id, |m| m.max(current_cursor_event_id)),
+    }
+}

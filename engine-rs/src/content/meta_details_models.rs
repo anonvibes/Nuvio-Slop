@@ -169,3 +169,32 @@ pub struct PersonDetail {
     pub movie_credits: Vec<MetaPreview>,
     pub tv_credits: Vec<MetaPreview>,
 }
+
+impl EpisodeRatingsVisibility {
+    pub fn show_ratings(self) -> bool {
+        self != Self::HideEpisodes
+    }
+
+    pub fn show_rating(self, is_watched: bool) -> bool {
+        match self {
+            Self::ShowAll => true,
+            Self::HideEpisodes => false,
+            Self::HideUnwatchedEpisodes => is_watched,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ShowAll => "SHOW_ALL",
+            Self::HideEpisodes => "HIDE_EPISODES",
+            Self::HideUnwatchedEpisodes => "HIDE_UNWATCHED_EPISODES",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        [Self::ShowAll, Self::HideEpisodes, Self::HideUnwatchedEpisodes]
+            .into_iter()
+            .find(|v| v.name() == value)
+            .unwrap_or(Self::ShowAll)
+    }
+}

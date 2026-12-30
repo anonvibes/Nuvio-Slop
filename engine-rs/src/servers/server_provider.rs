@@ -115,19 +115,33 @@ pub struct ServerEpisode {
 
 /// Kotlin `object ServerProviders`: the registered providers (Jellyfin, Emby, Plex, Silo).
 pub struct ServerProviders {
-    pub registered: Vec<Arc<dyn ServerProvider>>,
+    pub registered: parking_lot::RwLock<Vec<Arc<dyn ServerProvider>>>,
 }
 
 impl ServerProviders {
     pub fn new(registered: Vec<Arc<dyn ServerProvider>>) -> Self {
-        Self { registered }
+        Self { registered: parking_lot::RwLock::new(registered) }
     }
 
     pub fn for_id(&self, id: Option<&str>) -> Option<Arc<dyn ServerProvider>> {
-        todo!("{id:?}")
+        let id = id?;
+        self.registered.read().iter().find(|p| p.id() == id).cloned()
     }
 }
 
 pub fn verified_title_matches(entries: &[ServerIndexEntry], query: &ServerTitleQuery) -> Vec<String> {
-    todo!("{} {:?}", entries.len(), query.name)
+    let by_item: std::collections::HashMap<&str, &ServerIndexEntry> =
+        entries.iter().map(|e| (e.item_id.as_str(), e)).collect();
+    super::server_matcher::LibraryIndex::new(entries.to_vec())
+        .lookup(&query.ids)
+        .into_iter()
+        .filter(|item_id| {
+            let Some(entry) = by_item.get(item_id.as_str()) else { return false };
+            (entry.ids.imdb.is_some() && query.ids.imdb.is_some())
+                || match (query.year, entry.year) {
+                    (Some(a), Some(b)) => (a - b).abs() <= 1,
+                    _ => true,
+                }
+        })
+        .collect()
 }

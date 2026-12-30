@@ -63,7 +63,19 @@ impl LibraryItem {
     }
     /// Kotlin `LibraryItem.toMetaPreview()`.
     pub fn to_meta_preview(&self) -> MetaPreview {
-        todo!()
+        MetaPreview {
+            poster: self.poster.clone(),
+            banner: self.banner.clone(),
+            logo: self.logo.clone(),
+            poster_shape: self.poster_shape,
+            description: self.description.clone(),
+            release_info: self.release_info.clone(),
+            imdb_rating: self.imdb_rating.clone(),
+            genres: self.genres.clone(),
+            raw_poster_url: self.raw_poster_url.clone(),
+            landscape_poster: self.landscape_poster.clone(),
+            ..blank_meta_preview(&self.id, &self.r#type, &self.name)
+        }
     }
     /// Kotlin `LibraryItem.toLibrarySyncKey()`.
     pub fn to_library_sync_key(&self) -> LibrarySyncKey {
@@ -72,15 +84,98 @@ impl LibraryItem {
 }
 
 /// Kotlin `MetaDetails.toLibraryItem(savedAtEpochMs)`.
+/// Kotlin `MetaDetails.toLibraryItem(savedAtEpochMs)`.
+pub fn to_library_item(meta: &MetaDetails, saved_at_epoch_ms: i64) -> LibraryItem {
+    meta_details_to_library_item(meta, saved_at_epoch_ms)
+}
+
 pub fn meta_details_to_library_item(meta: &MetaDetails, saved_at_epoch_ms: i64) -> LibraryItem {
-    let _ = (meta, saved_at_epoch_ms);
-    todo!()
+    LibraryItem {
+        poster: meta.poster.clone(),
+        banner: meta.background.clone(),
+        logo: meta.logo.clone(),
+        description: meta.description.clone(),
+        release_info: meta.release_info.clone(),
+        imdb_rating: meta.imdb_rating.clone(),
+        genres: meta.genres.clone(),
+        poster_shape: PosterShape::Poster,
+        imdb_id: meta.id.starts_with("tt").then(|| meta.id.clone()),
+        ..blank_library_item(&meta.id, &meta.type_, &meta.name, saved_at_epoch_ms)
+    }
 }
 
 /// Kotlin `MetaPreview.toLibraryItem(savedAtEpochMs)`.
 pub fn meta_preview_to_library_item(meta: &MetaPreview, saved_at_epoch_ms: i64) -> LibraryItem {
-    let _ = (meta, saved_at_epoch_ms);
-    todo!()
+    LibraryItem {
+        poster: meta.poster.clone(),
+        banner: meta.banner.clone(),
+        logo: meta.logo.clone(),
+        description: meta.description.clone(),
+        release_info: meta.release_info.clone(),
+        imdb_rating: meta.imdb_rating.clone(),
+        genres: meta.genres.clone(),
+        poster_shape: meta.poster_shape,
+        imdb_id: meta.id.starts_with("tt").then(|| meta.id.clone()),
+        ..blank_library_item(&meta.id, &meta.r#type, &meta.name, saved_at_epoch_ms)
+    }
+}
+
+/// A MetaPreview with every Kotlin default.
+pub(crate) fn blank_meta_preview(id: &str, r#type: &str, name: &str) -> MetaPreview {
+    MetaPreview {
+        id: id.to_string(),
+        r#type: r#type.to_string(),
+        name: name.to_string(),
+        poster: None,
+        banner: None,
+        logo: None,
+        poster_shape: PosterShape::Poster,
+        description: None,
+        release_info: None,
+        raw_release_date: None,
+        popularity: None,
+        vote_count: None,
+        imdb_rating: None,
+        genres: Vec::new(),
+        raw_poster_url: None,
+        landscape_poster: None,
+        raw_landscape_poster_url: None,
+        runtime: None,
+        status: None,
+        age_rating: None,
+        language: None,
+        external_ratings: Vec::new(),
+    }
+}
+
+/// A LibraryItem with every Kotlin default.
+pub(crate) fn blank_library_item(id: &str, r#type: &str, name: &str, saved_at_epoch_ms: i64) -> LibraryItem {
+    LibraryItem {
+        id: id.to_string(),
+        r#type: r#type.to_string(),
+        name: name.to_string(),
+        poster: None,
+        banner: None,
+        logo: None,
+        description: None,
+        release_info: None,
+        imdb_rating: None,
+        genres: Vec::new(),
+        poster_shape: PosterShape::Poster,
+        addon_base_url: None,
+        list_keys: BTreeSet::new(),
+        list_ranks: BTreeMap::new(),
+        imdb_id: None,
+        tmdb_id: None,
+        trakt_id: None,
+        media_category: None,
+        raw_poster_url: None,
+        landscape_poster: None,
+        tracking_provider_id: None,
+        tracking_provider_item_id: None,
+        tracking_source_url: None,
+        saved_at_epoch_ms,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

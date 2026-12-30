@@ -14,7 +14,7 @@ impl Color {
     pub const TRANSPARENT: Color = Color(0x0000_0000);
     /// Kotlin `Color.toStorageHexString()`.
     pub fn to_storage_hex_string(&self) -> String {
-        todo!()
+        format!("#{:08X}", self.0)
     }
 }
 
@@ -44,18 +44,43 @@ pub enum SubtitleFormatBadge {
 
 impl SubtitleFormatBadge {
     pub fn label(&self) -> &'static str {
-        todo!()
+        match self {
+            Self::Ass => "ASS",
+            Self::Pgs => "PGS",
+            Self::VobSub => "VobSub",
+            Self::Dvb => "DVB",
+        }
     }
 }
 
 pub fn subtitle_format_badge_for_codec(codec: Option<&str>) -> Option<SubtitleFormatBadge> {
-    let _ = codec;
-    todo!()
+    match codec?.trim().to_lowercase().as_str() {
+        "ass" | "ssa" => Some(SubtitleFormatBadge::Ass),
+        "hdmv_pgs_subtitle" | "pgssub" => Some(SubtitleFormatBadge::Pgs),
+        "dvd_subtitle" | "dvdsub" => Some(SubtitleFormatBadge::VobSub),
+        "dvb_subtitle" | "dvbsub" => Some(SubtitleFormatBadge::Dvb),
+        _ => None,
+    }
 }
 
 pub fn subtitle_format_badge_from_name(names: &[Option<&str>]) -> Option<SubtitleFormatBadge> {
-    let _ = names;
-    todo!()
+    // Kotlin Java `\b` is ASCII based here.
+    static WORDS: std::sync::OnceLock<Vec<(regex::Regex, SubtitleFormatBadge)>> = std::sync::OnceLock::new();
+    let words = WORDS.get_or_init(|| {
+        [
+            (r"(?i-u:\b(pgs|pgssub|sup|hdmv)\b)", SubtitleFormatBadge::Pgs),
+            (r"(?i-u:\b(vobsub|dvdsub|idx)\b)", SubtitleFormatBadge::VobSub),
+            (r"(?i-u:\b(dvb|dvbsub)\b)", SubtitleFormatBadge::Dvb),
+            (r"(?i-u:\b(ass|ssa)\b)", SubtitleFormatBadge::Ass),
+        ]
+        .into_iter()
+        .filter_map(|(pattern, badge)| regex::Regex::new(pattern).ok().map(|regex| (regex, badge)))
+        .collect()
+    });
+    names
+        .iter()
+        .flatten()
+        .find_map(|name| words.iter().find(|(regex, _)| regex.is_match(name)).map(|(_, badge)| *badge))
 }
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
@@ -133,12 +158,34 @@ pub enum AudioOutputChannels {
 }
 
 impl AudioOutputChannels {
+    pub const ENTRIES: [AudioOutputChannels; 10] = [
+        Self::Channels2_0,
+        Self::Channels2_1,
+        Self::Channels3_0,
+        Self::Channels3_1,
+        Self::Channels4_0,
+        Self::Channels4_1,
+        Self::Channels5_0,
+        Self::Channels5_1,
+        Self::Channels7_0,
+        Self::Channels7_1,
+    ];
     pub fn setting_value(&self) -> &'static str {
-        todo!()
+        match self {
+            Self::Channels2_0 => "2.0",
+            Self::Channels2_1 => "2.1",
+            Self::Channels3_0 => "3.0",
+            Self::Channels3_1 => "3.1",
+            Self::Channels4_0 => "4.0",
+            Self::Channels4_1 => "4.1",
+            Self::Channels5_0 => "5.0",
+            Self::Channels5_1 => "5.1",
+            Self::Channels7_0 => "7.0",
+            Self::Channels7_1 => "7.1",
+        }
     }
     pub fn from_setting_value(value: Option<&str>) -> Self {
-        let _ = value;
-        todo!()
+        Self::ENTRIES.into_iter().find(|c| Some(c.setting_value()) == value).unwrap_or_default()
     }
 }
 
@@ -153,12 +200,17 @@ pub enum NightMode {
 }
 
 impl NightMode {
+    pub const ENTRIES: [NightMode; 4] = [Self::Off, Self::Light, Self::Medium, Self::Strong];
     pub fn setting_value(&self) -> &'static str {
-        todo!()
+        match self {
+            Self::Off => "off",
+            Self::Light => "light",
+            Self::Medium => "medium",
+            Self::Strong => "strong",
+        }
     }
     pub fn from_setting_value(value: Option<&str>) -> Self {
-        let _ = value;
-        todo!()
+        Self::ENTRIES.into_iter().find(|m| Some(m.setting_value()) == value).unwrap_or_default()
     }
 }
 
@@ -222,15 +274,30 @@ pub struct SubtitleAutoSyncUiState {
 
 /// Kotlin `SubtitleColorSwatches`.
 pub fn subtitle_color_swatches() -> Vec<Color> {
-    todo!()
+    [0xFFFF_FFFF, 0xFFFF_D700, 0xFF00_E5FF, 0xFFFF_5C5C, 0xFF00_FF88, 0xFF9B_59B6, 0xFFF9_7316, 0xFF22_C55E, 0xFF3B_82F6, 0xFF00_0000]
+        .into_iter()
+        .map(Color)
+        .collect()
 }
 
 pub fn subtitle_color_from_storage(value: Option<&str>) -> Option<Color> {
-    let _ = value;
-    todo!()
+    let trimmed = value?.trim();
+    let normalized = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    let argb = match normalized.chars().count() {
+        6 => format!("FF{normalized}"),
+        8 => normalized.to_string(),
+        _ => return None,
+    };
+    let parsed = i64::from_str_radix(&argb, 16).ok()?;
+    Some(Color((parsed & 0xFFFF_FFFF) as u32))
 }
 
 pub fn localized_track_display_name(label: Option<&str>, language: Option<&str>, index: i32) -> String {
-    let _ = (label, language, index);
-    todo!()
+    if let Some(label) = label.filter(|l| !l.trim().is_empty()) {
+        return label.to_string();
+    }
+    if let Some(language) = language.filter(|l| !l.trim().is_empty()) {
+        return super::player_language_preferences::language_label_for_code(Some(language));
+    }
+    format!("Track {}", index + 1)
 }

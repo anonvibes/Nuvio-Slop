@@ -2,71 +2,1050 @@
 //! SyncManager, AppForegroundMonitor, ProviderCredential*, PendingProviderCredentials, MediaServerSync,
 //! KidsTmdbSettingsPolicy, UnsentSettingsPolicy, RetiredCommentsStorage, SyncPlatform.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
+use tokio::task::JoinHandle;
 
+use crate::core::log;
+use crate::core::storage::profile_key;
+use crate::core::time::{iso_to_millis, now_millis};
 use crate::core::{Core, StateFlow};
+
+use super::{AuthState, ThemeSettingsStorage};
+use crate::library::LibrarySourceMode;
+use crate::servers::{merge_synced_servers, server_key, to_sync_payload, RefusedServerTypes, ServerSyncSnapshot, SyncedServer};
+use crate::tracking::{
+    effective_library_source_mode, effective_watch_progress_source, TrackingRefreshIntent,
+    WatchProgressSource,
+};
 
 pub const DESKTOP_SYNC_PLATFORM: &str = "desktop";
 pub const MOBILE_SYNC_PLATFORM: &str = "mobile";
-pub const HOME_CATALOG_SHARED_SYNC_PLATFORM: &str = "shared";
+pub const HOME_CATALOG_SHARED_SYNC_PLATFORM: &str = "home_catalog_shared";
+
+const CLIENT_ID_LENGTH: usize = 32;
+const CLIENT_ID_PREFIX: &str = "nuvio-mobile-";
+const ORIGIN_CLIENT_ID_PARAM: &str = "p_origin_client_id";
+const CLIENT_ID_ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
 
 pub struct SyncClientIdentity {
-    #[allow(dead_code)]
     core: Arc<Core>,
+    cached: parking_lot::Mutex<Option<String>>,
 }
 impl SyncClientIdentity {
-    pub fn new(core: Arc<Core>) -> Self { Self { core } }
-    pub fn current_client_id(&self) -> String { todo!() }
+    pub fn new(core: Arc<Core>) -> Self { Self { core, cached: parking_lot::Mutex::new(None) } }
+    pub fn current_client_id(&self) -> String {
+        let mut cached = self.cached.lock();
+        if let Some(id) = cached.as_ref() {
+            return id.clone();
+        }
+        let store = self.core.storage.store("nuvio_sync_client_identity");
+        let stored = store
+            .get_string("client_instance_id")
+            .map(|id| id.trim().to_string())
+            .filter(|id| is_valid_sync_client_id(id));
+        let id = stored.unwrap_or_else(|| {
+            let generated = generate_client_id();
+            store.put_string("client_instance_id", Some(&generated));
+            generated
+        });
+        *cached = Some(id.clone());
+        id
+    }
+}
+
+fn generate_client_id() -> String {
+    let mut id = String::from(CLIENT_ID_PREFIX);
+    while id.len() < CLIENT_ID_PREFIX.len() + CLIENT_ID_LENGTH {
+        for byte in uuid::Uuid::new_v4().into_bytes() {
+            // 252 = 7 * 36, so every letter is equally likely. Bytes 6 and 8 carry fixed UUID bits and are rare rejects.
+            if byte < 252 && id.len() < CLIENT_ID_PREFIX.len() + CLIENT_ID_LENGTH {
+                id.push(CLIENT_ID_ALPHABET[usize::from(byte) % CLIENT_ID_ALPHABET.len()] as char);
+            }
+        }
+    }
+    id
+}
+
+fn is_valid_sync_client_id(id: &str) -> bool {
+    (16..=96).contains(&id.chars().count()) && id.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_')
 }
 
 /// Kotlin `JsonObjectBuilder.putSyncOriginClientId()`.
-pub fn put_sync_origin_client_id(_app: &crate::app::App, _obj: &mut Map<String, Value>) { todo!() }
+pub fn put_sync_origin_client_id(app: &crate::app::App, obj: &mut Map<String, Value>) {
+    obj.insert(ORIGIN_CLIENT_ID_PARAM.to_string(), Value::String(app.account.sync_client_identity.current_client_id()));
+}
 
-pub fn encode_sync_string(_value: &str) -> Value { todo!() }
-pub fn encode_sync_boolean(_value: bool) -> Value { todo!() }
-pub fn encode_sync_int(_value: i32) -> Value { todo!() }
-pub fn encode_sync_float(_value: f32) -> Value { todo!() }
-pub fn encode_sync_string_set(_values: &BTreeSet<String>) -> Value { todo!() }
-pub fn decode_sync_string(_obj: &Map<String, Value>, _key: &str) -> Option<String> { todo!() }
-pub fn decode_sync_boolean(_obj: &Map<String, Value>, _key: &str) -> Option<bool> { todo!() }
-pub fn decode_sync_int(_obj: &Map<String, Value>, _key: &str) -> Option<i32> { todo!() }
-pub fn decode_sync_float(_obj: &Map<String, Value>, _key: &str) -> Option<f32> { todo!() }
-pub fn decode_sync_string_set(_obj: &Map<String, Value>, _key: &str) -> Option<BTreeSet<String>> { todo!() }
+fn encode_sync(kind: &str, value: Value) -> Value {
+    let mut map = Map::new();
+    map.insert("type".to_string(), Value::String(kind.to_string()));
+    map.insert("value".to_string(), value);
+    Value::Object(map)
+}
+pub fn encode_sync_string(value: &str) -> Value { encode_sync("string", Value::from(value)) }
+pub fn encode_sync_boolean(value: bool) -> Value { encode_sync("boolean", Value::from(value)) }
+pub fn encode_sync_int(value: i32) -> Value { encode_sync("int", Value::from(value)) }
+pub fn encode_sync_float(value: f32) -> Value {
+    // Kotlin writes a Float with its own shortest text (0.1, not 0.10000000149011612).
+    let number = value.to_string().parse::<f64>().unwrap_or(f64::from(value));
+    encode_sync("float", Value::from(number))
+}
+pub fn encode_sync_string_set(values: &BTreeSet<String>) -> Value {
+    encode_sync("string_set", Value::Array(values.iter().cloned().map(Value::String).collect()))
+}
+
+fn sync_value<'a>(obj: &'a Map<String, Value>, key: &str, kind: &str) -> Option<&'a Value> {
+    let entry = obj.get(key)?.as_object()?;
+    if entry.get("type").and_then(Value::as_str) != Some(kind) {
+        return None;
+    }
+    entry.get("value")
+}
+/// kotlinx `contentOrNull`: any primitive's text, but not null.
+fn content(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Bool(flag) => Some(flag.to_string()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+pub fn decode_sync_string(obj: &Map<String, Value>, key: &str) -> Option<String> {
+    sync_value(obj, key, "string").and_then(content)
+}
+pub fn decode_sync_boolean(obj: &Map<String, Value>, key: &str) -> Option<bool> {
+    match content(sync_value(obj, key, "boolean")?)?.to_ascii_lowercase().as_str() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+pub fn decode_sync_int(obj: &Map<String, Value>, key: &str) -> Option<i32> {
+    content(sync_value(obj, key, "int")?)?.parse().ok()
+}
+pub fn decode_sync_float(obj: &Map<String, Value>, key: &str) -> Option<f32> {
+    content(sync_value(obj, key, "float")?)?.parse().ok()
+}
+pub fn decode_sync_string_set(obj: &Map<String, Value>, key: &str) -> Option<BTreeSet<String>> {
+    let items = sync_value(obj, key, "string_set")?.as_array()?;
+    Some(items.iter().filter_map(content).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProfileSettingsToken { pub profile_id: i32, pub generation: u64 }
 
 /// Kotlin ProfileSettingsGuard (built from `{ activeProfileId }`; here the caller passes the id).
+/// The lock is reentrant, as in Kotlin; never hold it across `.await`.
 pub struct ProfileSettingsGuard {
-    generation: parking_lot::Mutex<u64>,
+    generation: parking_lot::ReentrantMutex<std::cell::Cell<u64>>,
 }
 impl ProfileSettingsGuard {
-    pub fn new() -> Self { Self { generation: parking_lot::Mutex::new(0) } }
-    pub fn capture<T>(&self, _profile_id: i32, _read: impl FnOnce() -> T) -> (ProfileSettingsToken, T) { let _ = &self.generation; todo!() }
-    pub fn run_if_current<T>(&self, _token: ProfileSettingsToken, _profile_id: i32, _block: impl FnOnce() -> T) -> Option<T> { todo!() }
-    pub fn invalidate(&self) { todo!() }
+    pub fn new() -> Self { Self { generation: parking_lot::ReentrantMutex::new(std::cell::Cell::new(0)) } }
+    pub fn with_lock<T>(&self, block: impl FnOnce() -> T) -> T {
+        let _lock = self.generation.lock();
+        block()
+    }
+    /// Kotlin `switching`: makes every token captured before this call stale.
+    pub fn switching<T>(&self, block: impl FnOnce() -> T) -> T {
+        let lock = self.generation.lock();
+        lock.set(lock.get() + 1);
+        block()
+    }
+    pub fn capture<T>(&self, profile_id: i32, read: impl FnOnce() -> T) -> (ProfileSettingsToken, T) {
+        let lock = self.generation.lock();
+        let token = ProfileSettingsToken { profile_id, generation: lock.get() };
+        (token, read())
+    }
+    pub fn run_if_current<T>(&self, token: ProfileSettingsToken, profile_id: i32, block: impl FnOnce() -> T) -> Option<T> {
+        let lock = self.generation.lock();
+        if token != (ProfileSettingsToken { profile_id, generation: lock.get() }) {
+            return None;
+        }
+        Some(block())
+    }
+    pub fn invalidate(&self) { self.switching(|| ()) }
 }
 impl Default for ProfileSettingsGuard { fn default() -> Self { Self::new() } }
 
+const PUSH_DEBOUNCE_MS: u64 = 500;
+const PRIMARY_PROFILE_ID: i32 = 1;
+const PLAYER_FEATURE: &str = "player_settings";
+const DEBRID_FEATURE: &str = "debrid_settings";
+const TMDB_FEATURE: &str = "tmdb_settings";
+const MDBLIST_FEATURE: &str = "mdblist_settings";
+const RETIRED_COMMENTS_STORE: &str = "nuvio_trakt_comments";
+const RETIRED_COMMENTS_KEY: &str = "trakt_comments_enabled";
+
+fn profile_credential_keys(feature: &str) -> &'static [&'static str] {
+    match feature {
+        PLAYER_FEATURE => &["animeskip_client_id", "introdb_api_key"],
+        DEBRID_FEATURE => &["debrid_torbox_api_key", "debrid_premiumize_api_key", "debrid_real_debrid_api_key"],
+        TMDB_FEATURE => &["tmdb_api_key"],
+        MDBLIST_FEATURE => &["mdblist_api_key"],
+        _ => &[],
+    }
+}
+
+fn object(value: Option<&Value>) -> Map<String, Value> {
+    value.and_then(Value::as_object).cloned().unwrap_or_default()
+}
+
+fn without_profile_credentials(feature: &str, mut payload: Map<String, Value>) -> Map<String, Value> {
+    let keys = profile_credential_keys(feature);
+    payload.retain(|key, _| !keys.contains(&key.as_str()));
+    payload
+}
+
+fn preserving_local_profile_credentials(feature: &str, remote: Map<String, Value>, local: Map<String, Value>) -> Map<String, Value> {
+    // Older versions may omit options introduced by a newer client. Absence must not reset a saved
+    // switch; explicit remote values still win. Credentials use their separate sync channel.
+    let mut preferences = local.clone();
+    preferences.extend(without_profile_credentials(feature, remote));
+    if feature == TMDB_FEATURE {
+        return without_profile_credentials(feature, preferences);
+    }
+    for key in profile_credential_keys(feature) {
+        match local.get(*key) {
+            Some(value) => {
+                preferences.insert(key.to_string(), value.clone());
+            }
+            None => {
+                preferences.remove(*key);
+            }
+        }
+    }
+    preferences
+}
+
+const TEXT_FEATURES: [&str; 8] = [
+    "poster_card_style_settings_payload", "custom_poster_url_pattern", "custom_poster_enabled_screens",
+    "card_depth_style_settings_payload", "meta_screen_settings_payload", "collection_mobile_settings_payload",
+    "continue_watching_settings_payload", "trakt_settings_payload",
+];
+
+/// The settings record in Kotlin's key order, with every default filled in (Kotlin
+/// `MobileProfileSettingsBlob` decode followed by encode). None when it cannot be read.
+fn normalize_blob(value: &Value) -> Option<Value> {
+    let root = value.as_object()?;
+    let version = match root.get("version") {
+        None => 4,
+        Some(v) => v.as_i64()?,
+    };
+    let features = match root.get("features") {
+        None => Map::new(),
+        Some(v) => v.as_object()?.clone(),
+    };
+    let text = |key: &str| match features.get(key) {
+        None => Some(Value::from("")),
+        Some(Value::String(s)) => Some(Value::from(s.as_str())),
+        Some(_) => None,
+    };
+    let map = |key: &str| match features.get(key) {
+        None => Some(Value::Object(Map::new())),
+        Some(Value::Object(m)) => Some(Value::Object(m.clone())),
+        Some(_) => None,
+    };
+    let flag = |group: &Map<String, Value>, key: &str, default: bool| match group.get(key) {
+        None => Some(default),
+        Some(v) => v.as_bool(),
+    };
+    let p2p = match features.get("p2p_settings") {
+        None | Some(Value::Null) => Value::Null,
+        Some(v) => {
+            let group = v.as_object()?;
+            json!({
+                "p2p_enabled": flag(group, "p2p_enabled", false)?,
+                "enable_upload": flag(group, "enable_upload", true)?,
+                "hide_torrent_stats": flag(group, "hide_torrent_stats", true)?,
+            })
+        }
+    };
+    let notifications = match features.get("notifications_settings") {
+        None => json!({ "episode_release_alerts_enabled": false }),
+        Some(v) => json!({ "episode_release_alerts_enabled": flag(v.as_object()?, "episode_release_alerts_enabled", false)? }),
+    };
+    let mut out = Map::new();
+    for key in [
+        "theme_settings", "poster_card_style_settings_payload", "custom_poster_url_pattern", "custom_poster_enabled_screens",
+        "card_depth_style_settings_payload", "player_settings", "stream_badge_settings", "p2p_settings", "debrid_settings",
+        "tmdb_settings", "mdblist_settings", "meta_screen_settings_payload", "collection_mobile_settings_payload",
+        "continue_watching_settings_payload", "trakt_settings_payload", "trakt_comments_settings", "notifications_settings",
+    ] {
+        let value = match key {
+            "p2p_settings" => p2p.clone(),
+            "notifications_settings" => notifications.clone(),
+            key if TEXT_FEATURES.contains(&key) => text(key)?,
+            key => map(key)?,
+        };
+        out.insert(key.to_string(), value);
+    }
+    Some(json!({ "version": version, "features": out }))
+}
+
+/// UnsentSettingsPolicy.kt: the edit time held in a pending marker ("milliseconds:random").
+fn pending_settings_edited_at(marker: Option<&str>) -> Option<i64> {
+    marker?.split(':').next()?.parse().ok()
+}
+
+fn keep_unsent_settings(edited_at_ms: Option<i64>, cloud_updated_at: Option<&str>, cloud_changed_since_sync: bool) -> bool {
+    if !cloud_changed_since_sync {
+        return true;
+    }
+    let Some(cloud_at) = cloud_updated_at.and_then(iso_to_millis) else { return true };
+    edited_at_ms.is_some_and(|edited| cloud_at <= edited)
+}
+
+fn reconcile_settings(synced: Option<&Value>, local: &Value, remote: &Value, local_wins: bool) -> Value {
+    match synced {
+        None => remote.clone(),
+        Some(synced) => merge_settings(synced, local, remote, local_wins),
+    }
+}
+
+fn merge_settings(base: &Value, local: &Value, remote: &Value, local_wins: bool) -> Value {
+    merge_setting(Some(base), Some(local), Some(remote), local_wins).unwrap_or_else(|| local.clone())
+}
+
+/// None is a setting that the copy does not hold.
+fn merge_setting(base: Option<&Value>, local: Option<&Value>, remote: Option<&Value>, local_wins: bool) -> Option<Value> {
+    if local == remote || remote == base {
+        return local.cloned();
+    }
+    if local == base {
+        return remote.cloned();
+    }
+    if let (Some(Value::Object(l)), Some(Value::Object(r))) = (local, remote) {
+        let b = base.and_then(Value::as_object);
+        let keys = l.keys().chain(r.keys().filter(|k| !l.contains_key(k.as_str())));
+        let merged: Map<String, Value> = keys
+            .filter_map(|k| merge_setting(b.and_then(|b| b.get(k)), l.get(k), r.get(k), local_wins).map(|v| (k.clone(), v)))
+            .collect();
+        return Some(Value::Object(merged));
+    }
+    merge_json_text(base, local, remote, local_wins).or_else(|| if local_wins { local.cloned() } else { remote.cloned() })
+}
+
+/// Several settings are a whole group saved as JSON text; merge the settings inside it.
+fn merge_json_text(base: Option<&Value>, local: Option<&Value>, remote: Option<&Value>, local_wins: bool) -> Option<Value> {
+    let group = |value: Option<&Value>| -> Option<Value> {
+        serde_json::from_str::<Value>(value?.as_str()?).ok().filter(Value::is_object)
+    };
+    let (base_group, local_group, remote_group) = (group(base)?, group(local)?, group(remote)?);
+    let merged = merge_setting(Some(&base_group), Some(&local_group), Some(&remote_group), local_wins)?;
+    if merged == local_group {
+        local.cloned()
+    } else if merged == remote_group {
+        remote.cloned()
+    } else {
+        Some(Value::String(merged.to_string()))
+    }
+}
+
+/// KidsTmdbSettingsPolicy.kt
+fn tmdb_settings_from_profile_blob(blob: &Value) -> Map<String, Value> {
+    without_profile_credentials(TMDB_FEATURE, object(blob.get("features").and_then(|f| f.get(TMDB_FEATURE))))
+}
+
+fn tmdb_settings_with_preferences(settings: Map<String, Value>, preferences: [(&str, bool); 4]) -> Map<String, Value> {
+    let mut updated = without_profile_credentials(TMDB_FEATURE, settings);
+    for (key, value) in preferences {
+        updated.insert(key.to_string(), encode_sync_boolean(value));
+    }
+    updated
+}
+
+fn with_shared_tmdb_settings(blob: &Value, shared: &Map<String, Value>) -> Value {
+    let sanitized = without_profile_credentials(TMDB_FEATURE, shared.clone());
+    if sanitized.is_empty() {
+        return blob.clone();
+    }
+    let mut root = object(Some(blob));
+    let mut features = object(root.get("features"));
+    let mut merged = without_profile_credentials(TMDB_FEATURE, object(features.get(TMDB_FEATURE)));
+    merged.extend(sanitized);
+    features.insert(TMDB_FEATURE.to_string(), Value::Object(merged));
+    root.insert("features".to_string(), Value::Object(features));
+    Value::Object(root)
+}
+
+struct SettingsRow {
+    settings_json: Option<Value>,
+    updated_at: Option<String>,
+}
+
 pub struct ProfileSettingsSync {
-    #[allow(dead_code)]
     core: Arc<Core>,
+    sync_mutex: tokio::sync::Mutex<()>,
+    is_applying_remote_blob: AtomicBool,
+    is_server_sync_in_flight: AtomicBool,
+    skip_next_push_signature: parking_lot::Mutex<Option<String>>,
+    /// Stops a request that outlives a sign-out from writing its record into the wiped storage.
+    account_epoch: AtomicU64,
+    observe_jobs: parking_lot::Mutex<Vec<JoinHandle<()>>>,
+    /// Whose settings the observer last looked at.
+    seen_profile_id: AtomicI32,
 }
 impl ProfileSettingsSync {
-    pub fn new(core: Arc<Core>) -> Self { Self { core } }
-    pub fn mark_integration_preferences_changed(&self) { todo!() }
-    pub fn start_observing(&self) { todo!() }
-    pub fn start_recording_edits(&self) { todo!() }
-    pub fn clear_account_state(&self) { todo!() }
-    pub fn on_profile_changed(&self) { todo!() }
-    pub async fn pull(&self, _profile_id: i32) -> bool { todo!() }
-    pub async fn push_current(&self) -> bool { todo!() }
-    pub async fn seed_profile_from_current(&self, _profile_id: i32) -> bool { todo!() }
-    pub async fn seed_profile_from(&self, _source_profile_id: i32, _profile_id: i32) -> bool { todo!() }
-    pub async fn sync_kids_tmdb_settings(&self, _profile_id: i32) { todo!() }
+    pub fn new(core: Arc<Core>) -> Self {
+        Self {
+            core,
+            sync_mutex: tokio::sync::Mutex::new(()),
+            is_applying_remote_blob: AtomicBool::new(false),
+            is_server_sync_in_flight: AtomicBool::new(false),
+            skip_next_push_signature: Default::default(),
+            account_epoch: AtomicU64::new(0),
+            observe_jobs: Default::default(),
+            seen_profile_id: AtomicI32::new(PRIMARY_PROFILE_ID),
+        }
+    }
+
+    fn active_profile_id(&self) -> i32 { self.core.app().account.profile_repository.active_profile_id() }
+
+    fn is_observing(&self) -> bool { self.observe_jobs.lock().last().is_some_and(|job| !job.is_finished()) }
+
+    /// Records when an edit was made, so it can be weighed against the cloud copy, including after restart.
+    pub fn mark_integration_preferences_changed(&self) {
+        let marker = format!("{}:{}", now_millis(), uuid::Uuid::new_v4().as_u128() as i64);
+        self.core.app().metadata.tmdb_settings_storage.save_pending_preferences(self.active_profile_id(), Some(&marker));
+    }
+
+    pub fn start_observing(&self) {
+        self.ensure_repositories_loaded();
+        let app = self.core.app();
+        app.account.provider_credential_sync.start_observing();
+        app.account.media_server_sync.start_observing();
+        self.start_recording_edits();
+    }
+
+    /// For a login that cannot be renewed yet: edits get a time now and are uploaded later.
+    pub fn start_recording_edits(&self) {
+        if self.is_observing() {
+            return;
+        }
+        self.ensure_repositories_loaded();
+        self.observe_local_changes_and_push();
+    }
+
+    pub fn clear_account_state(&self) {
+        self.account_epoch.fetch_add(1, Ordering::SeqCst);
+        for job in self.observe_jobs.lock().drain(..) {
+            job.abort();
+        }
+        *self.skip_next_push_signature.lock() = None;
+        let app = self.core.app();
+        app.account.provider_credential_sync.clear_account_state();
+        app.account.media_server_sync.clear_account_state();
+    }
+
+    pub fn on_profile_changed(&self) {
+        if !self.is_observing() {
+            return;
+        }
+        let signature = self.current_observed_state_signature();
+        *self.skip_next_push_signature.lock() = Some(signature);
+        self.seen_profile_id.store(self.active_profile_id(), Ordering::SeqCst);
+        self.core.app().account.provider_credential_sync.on_profile_changed();
+    }
+
+    pub async fn pull(&self, profile_id: i32) -> bool { self.sync(profile_id, false).await }
+
+    pub async fn push_current(&self) -> bool {
+        let profile_id = self.active_profile_id();
+        self.sync(profile_id, true).await
+    }
+
+    /// Brings this device and the cloud into line. An edited setting is uploaded this way too, so
+    /// an upload never replaces the cloud copy without reading it first.
+    async fn sync(&self, profile_id: i32, edited: bool) -> bool {
+        self.ensure_repositories_loaded();
+        let _guard = self.sync_mutex.lock().await;
+        if self.active_profile_id() != profile_id {
+            return false;
+        }
+        self.is_server_sync_in_flight.store(true, Ordering::SeqCst);
+        let result = self.sync_locked(profile_id, edited).await;
+        self.is_applying_remote_blob.store(false, Ordering::SeqCst);
+        self.is_server_sync_in_flight.store(false, Ordering::SeqCst);
+        result.unwrap_or_else(|error| {
+            log::line("ProfileSettingsSync", &format!("pull(profileId={profile_id}) failed: {error}"));
+            false
+        })
+    }
+
+    async fn sync_locked(&self, profile_id: i32, edited: bool) -> anyhow::Result<bool> {
+        let app = self.core.app();
+        let guard = &app.account.profile_repository.settings_guard;
+        let user_id = self.sync_user_id();
+        let epoch = self.account_epoch.load(Ordering::SeqCst);
+        let pending = app.metadata.tmdb_settings_storage.load_pending_preferences(profile_id);
+        let synced = self.load_synced_signature(profile_id, user_id.as_deref());
+        let (token, local) = guard.capture(self.active_profile_id(), || self.export_settings_blob());
+        if token.profile_id != profile_id {
+            return Ok(false);
+        }
+        // The settings as last synced differ from what is stored now: a change never reached the cloud.
+        let unsent = pending.is_some() || synced.as_ref().is_some_and(|s| *s != local);
+
+        let row = self.fetch_platform_settings_row(profile_id, DESKTOP_SYNC_PLATFORM).await?;
+        let (remote_json, updated_at) = match row {
+            Some(row) => (row.settings_json, row.updated_at),
+            None => (None, None),
+        };
+        if self.active_profile_id() != profile_id {
+            return Ok(false);
+        }
+        // A new platform may have no settings blob yet.
+        if remote_json.is_none() && (unsent || edited) {
+            return Ok(self.push_current_profile_to_remote_locked(profile_id).await);
+        }
+        self.is_applying_remote_blob.store(true, Ordering::SeqCst);
+        // A record that cannot be read is never replaced.
+        let remote = normalize_blob(remote_json.as_ref().unwrap_or(&local))
+            .ok_or_else(|| anyhow::anyhow!("failed to decode remote settings blob"))?;
+        if remote == local {
+            guard.with_lock(|| {
+                self.clear_pending_if_unchanged(profile_id, pending.as_deref());
+                self.save_synced_signature(profile_id, user_id.as_deref(), epoch, &local);
+            });
+            return Ok(false);
+        }
+        let local_wins = keep_unsent_settings(
+            pending_settings_edited_at(pending.as_deref()),
+            updated_at.as_deref(),
+            synced.as_ref() != Some(&remote),
+        );
+        let reconciled = reconcile_settings(synced.as_ref(), &local, &remote, local_wins);
+        if self.active_profile_id() != profile_id {
+            return Ok(false);
+        }
+        let mut applied = false;
+        let mut upload = false;
+        let current = guard.run_if_current(token, self.active_profile_id(), || -> anyhow::Result<()> {
+            let now = self.export_settings_blob();
+            // What was changed here while the cloud copy was being fetched stays.
+            let merged = merge_settings(&local, &now, &reconciled, true);
+            if merged != now {
+                let blob = normalize_blob(&merged).ok_or_else(|| anyhow::anyhow!("failed to decode merged settings"))?;
+                self.apply_remote_blob(&blob);
+                let signature = self.current_observed_state_signature();
+                *self.skip_next_push_signature.lock() = Some(signature);
+                applied = true;
+            }
+            if merged == remote {
+                self.clear_pending_if_unchanged(profile_id, pending.as_deref());
+                // What this device now holds, not what was sent: applying can keep local values.
+                self.save_synced_signature(profile_id, user_id.as_deref(), epoch, &self.export_settings_blob());
+            } else {
+                // What the cloud holds, so a failed upload is still seen as unsent.
+                self.save_synced_signature(profile_id, user_id.as_deref(), epoch, &remote);
+                upload = true;
+            }
+            Ok(())
+        });
+        match current {
+            None => return Ok(false),
+            Some(result) => result?,
+        }
+        let uploaded = upload && self.push_current_profile_to_remote_locked(profile_id).await;
+        Ok(applied || uploaded)
+    }
+
+    async fn push_current_profile_to_remote_locked(&self, expected_profile_id: i32) -> bool {
+        let app = self.core.app();
+        let guard = &app.account.profile_repository.settings_guard;
+        let (token, (blob, pending)) = guard.capture(self.active_profile_id(), || {
+            (
+                self.export_settings_blob(),
+                app.metadata.tmdb_settings_storage.load_pending_preferences(self.active_profile_id()),
+            )
+        });
+        let profile_id = token.profile_id;
+        if profile_id != expected_profile_id {
+            return false;
+        }
+        // Blob and profile id were captured together, so a profile switch during the upload cannot
+        // publish the next profile's preferences under this one.
+        let user_id = self.sync_user_id();
+        let epoch = self.account_epoch.load(Ordering::SeqCst);
+        if let Err(error) = self.push_settings_blob(profile_id, &blob, DESKTOP_SYNC_PLATFORM).await {
+            log::line("ProfileSettingsSync", &format!("push(profileId={profile_id}) failed: {error}"));
+            return false;
+        }
+        guard.with_lock(|| {
+            self.clear_pending_if_unchanged(profile_id, pending.as_deref());
+            self.save_synced_signature(profile_id, user_id.as_deref(), epoch, &blob);
+        });
+        true
+    }
+
+    /// Seeds a newly-created profile with the settings of the currently active one.
+    pub async fn seed_profile_from_current(&self, profile_id: i32) -> bool {
+        self.seed_profile_from(self.active_profile_id(), profile_id).await
+    }
+
+    /// One-time copy of one profile's settings onto another, without selecting either.
+    pub async fn seed_profile_from(&self, source_profile_id: i32, profile_id: i32) -> bool {
+        self.ensure_repositories_loaded();
+        let _guard = self.sync_mutex.lock().await;
+        if source_profile_id == profile_id {
+            return false;
+        }
+        match self.seed_locked(source_profile_id, profile_id).await {
+            Ok(seeded) => seeded,
+            Err(error) => {
+                log::line("ProfileSettingsSync", &format!("seedProfileFrom({source_profile_id}, {profile_id}) failed: {error}"));
+                false
+            }
+        }
+    }
+
+    async fn seed_locked(&self, source_profile_id: i32, profile_id: i32) -> anyhow::Result<bool> {
+        let blob = if self.active_profile_id() == source_profile_id {
+            let blob = self.export_settings_blob();
+            Some(blob).filter(|_| self.active_profile_id() == source_profile_id)
+        } else {
+            let mut source = self.fetch_platform_settings_json(source_profile_id, DESKTOP_SYNC_PLATFORM).await?;
+            if source.is_none() && source_profile_id != PRIMARY_PROFILE_ID {
+                source = self.fetch_platform_settings_json(PRIMARY_PROFILE_ID, DESKTOP_SYNC_PLATFORM).await?;
+            }
+            source.as_ref().and_then(normalize_blob)
+        };
+        let Some(blob) = blob else { return Ok(false) };
+        self.push_settings_blob(profile_id, &blob, DESKTOP_SYNC_PLATFORM).await?;
+        Ok(true)
+    }
+
+    /// Save the kids setup defaults to both platform blobs, so desktop and mobile agree without
+    /// copying either platform's unrelated settings.
+    pub async fn sync_kids_tmdb_settings(&self, profile_id: i32) {
+        let _guard = self.sync_mutex.lock().await;
+        if let Err(error) = self.sync_kids_locked(profile_id).await {
+            log::line("ProfileSettingsSync", &format!("Kids TMDB settings sync failed for profile {profile_id}: {error}"));
+        }
+    }
+
+    async fn sync_kids_locked(&self, profile_id: i32) -> anyhow::Result<()> {
+        let app = self.core.app();
+        let kids = app
+            .account
+            .profile_repository
+            .state
+            .value()
+            .profiles
+            .iter()
+            .find(|p| p.profile_index == profile_id)
+            .is_some_and(|p| p.kids_enabled);
+        if !kids {
+            return Ok(());
+        }
+        let active = self.active_profile_id() == profile_id;
+        let own_blob = if active {
+            Some(self.export_settings_blob())
+        } else {
+            self.fetch_platform_settings_json(profile_id, DESKTOP_SYNC_PLATFORM).await?
+        };
+        let original = own_blob.clone().unwrap_or_else(|| Value::Object(Map::new()));
+        let remote = tmdb_settings_from_profile_blob(&original);
+        let storage = &app.metadata.tmdb_settings_storage;
+        let choose = |local: Option<bool>, key: &str, default: bool| local.or_else(|| decode_sync_boolean(&remote, key)).unwrap_or(default);
+        let enabled = choose(storage.load_enabled_for_profile(profile_id), "tmdb_enabled", true);
+        let use_credits = choose(storage.load_use_credits_for_profile(profile_id), "tmdb_use_credits", true);
+        let use_productions = choose(storage.load_use_productions_for_profile(profile_id), "tmdb_use_productions", false);
+        let use_networks = choose(storage.load_use_networks_for_profile(profile_id), "tmdb_use_networks", false);
+        let preferences = [
+            ("tmdb_enabled", enabled),
+            ("tmdb_use_credits", use_credits),
+            ("tmdb_use_productions", use_productions),
+            ("tmdb_use_networks", use_networks),
+        ];
+        let shared = tmdb_settings_with_preferences(remote.clone(), preferences);
+        // The Kotlin engine's "shared_tmdb_v1" bucket belongs to the parent fork's own server and is
+        // switched off (OFFICIAL_NUVIO_SERVER), so nothing is written there.
+        if let Some(own) = &own_blob {
+            self.push_settings_blob(profile_id, &with_shared_tmdb_settings(own, &shared), DESKTOP_SYNC_PLATFORM).await?;
+        }
+        if let Some(other) = self.fetch_platform_settings_json(profile_id, MOBILE_SYNC_PLATFORM).await? {
+            self.push_settings_blob(profile_id, &with_shared_tmdb_settings(&other, &shared), MOBILE_SYNC_PLATFORM).await?;
+        }
+        storage.save_kids_profile_settings(profile_id, None, Some(enabled), Some(use_credits), Some(use_productions), Some(use_networks));
+        if active {
+            app.metadata.tmdb_settings_repository.on_profile_changed();
+        }
+        // These four were set by the app and already uploaded, so they are not an unsent change.
+        let user_id = self.sync_user_id();
+        if let Some(record) = self.load_synced_signature(profile_id, user_id.as_deref()) {
+            let tmdb = tmdb_settings_with_preferences(tmdb_settings_from_profile_blob(&record), preferences);
+            let updated = with_shared_tmdb_settings(&record, &tmdb);
+            self.save_synced_signature(profile_id, user_id.as_deref(), self.account_epoch.load(Ordering::SeqCst), &updated);
+        }
+        Ok(())
+    }
+
+    fn observe_local_changes_and_push(&self) {
+        let app = self.core.app();
+        let changed = Arc::new(tokio::sync::Notify::new());
+        let mut jobs = self.observe_jobs.lock();
+        for job in jobs.drain(..) {
+            job.abort();
+        }
+        macro_rules! watch_flow {
+            ($flow:expr) => {{
+                let changed = changed.clone();
+                jobs.push($flow.collect(move |_| {
+                    changed.notify_one();
+                    std::future::ready(())
+                }));
+            }};
+        }
+        let theme = &app.account.theme_settings_repository;
+        watch_flow!(theme.selected_theme_preference);
+        watch_flow!(theme.custom_theme_preference);
+        watch_flow!(theme.amoled_enabled);
+        watch_flow!(theme.liquid_glass_native_tab_bar_enabled);
+        watch_flow!(theme.desktop_navigation_layout);
+        watch_flow!(theme.nav_bar_glow_enabled);
+        watch_flow!(theme.nav_bar_style);
+        watch_flow!(app.social.poster_card_style_repository.ui_state);
+        watch_flow!(app.home.custom_poster_url_repository.pattern);
+        watch_flow!(app.home.custom_poster_url_repository.enabled_screens);
+        watch_flow!(app.social.card_depth_style_repository.ui_state);
+        watch_flow!(app.player_settings.player_settings_repository.ui_state);
+        watch_flow!(app.streams.stream_badge_settings_repository.ui_state);
+        watch_flow!(app.debrid.p2p_settings_repository.ui_state);
+        watch_flow!(app.debrid.debrid_settings_repository.ui_state);
+        watch_flow!(app.metadata.tmdb_settings_repository.ui_state);
+        watch_flow!(app.metadata.mdb_list_settings_repository.ui_state);
+        watch_flow!(app.content.meta_screen_settings_repository.ui_state);
+        watch_flow!(app.home.collection_mobile_settings_repository.ui_state);
+        watch_flow!(app.watch.continue_watching_preferences_repository.ui_state);
+        watch_flow!(app.tracking.tracking_settings_repository.ui_state);
+        watch_flow!(app.social.episode_release_notifications_repository.ui_state);
+
+        self.seen_profile_id.store(self.active_profile_id(), Ordering::SeqCst);
+        let mut seen_signature = self.current_observed_state_signature();
+        let task_app = app.clone();
+        // Kept last: `is_observing` looks at it.
+        jobs.push(tokio::spawn(async move {
+            let this = &task_app.account.profile_settings_sync;
+            loop {
+                changed.notified().await;
+                // Repositories publish before writing to storage, so read the signature after the debounce.
+                while tokio::time::timeout(Duration::from_millis(PUSH_DEBOUNCE_MS), changed.notified()).await.is_ok() {}
+                let signature = this.current_observed_state_signature();
+                let profile_id = this.active_profile_id();
+                let skip = this.skip_next_push_signature.lock().take();
+                // Not a user's change: a repeat, another profile's settings, or an applied cloud copy.
+                let edited = signature != seen_signature
+                    && skip.as_ref() != Some(&signature)
+                    && profile_id == this.seen_profile_id.load(Ordering::SeqCst);
+                seen_signature = signature;
+                this.seen_profile_id.store(profile_id, Ordering::SeqCst);
+                if !edited {
+                    continue;
+                }
+                this.mark_if_unsent(profile_id);
+                let signed_in = matches!(
+                    task_app.account.auth_repository.state.value(),
+                    AuthState::Authenticated { is_anonymous: false, session_pending: false, .. }
+                );
+                if !signed_in
+                    || this.is_applying_remote_blob.load(Ordering::SeqCst)
+                    || this.is_server_sync_in_flight.load(Ordering::SeqCst)
+                {
+                    continue;
+                }
+                this.sync(profile_id, true).await;
+            }
+        }));
+    }
+
+    fn mark_if_unsent(&self, profile_id: i32) {
+        self.core.app().account.profile_repository.settings_guard.with_lock(|| {
+            if self.active_profile_id() != profile_id {
+                return;
+            }
+            // No record yet means these may be first-run defaults, which must never beat the cloud.
+            let user_id = self.sync_user_id();
+            let Some(synced) = self.load_synced_signature(profile_id, user_id.as_deref()) else { return };
+            if self.export_settings_blob() != synced {
+                self.mark_integration_preferences_changed();
+            }
+        });
+    }
+
+    fn sync_user_id(&self) -> Option<String> {
+        match self.core.app().account.auth_repository.state.value() {
+            AuthState::Authenticated { user_id, is_anonymous: false, .. } => Some(user_id),
+            _ => None,
+        }
+    }
+
+    fn load_synced_signature(&self, profile_id: i32, user_id: Option<&str>) -> Option<Value> {
+        let user_id = user_id?;
+        let stored = self.core.app().metadata.tmdb_settings_storage.load_synced_settings(profile_id)?;
+        let (owner, record) = stored.split_once('\n')?;
+        if owner != user_id {
+            return None;
+        }
+        // Read back through the current shape, so a field added by an update is not seen as a change.
+        normalize_blob(&serde_json::from_str(record).ok()?)
+    }
+
+    fn save_synced_signature(&self, profile_id: i32, user_id: Option<&str>, epoch: u64, signature: &Value) {
+        let Some(user_id) = user_id else { return };
+        if epoch != self.account_epoch.load(Ordering::SeqCst) {
+            return;
+        }
+        let record = format!("{user_id}\n{signature}");
+        self.core.app().metadata.tmdb_settings_storage.save_synced_settings(profile_id, Some(&record));
+    }
+
+    fn clear_pending_if_unchanged(&self, profile_id: i32, pending: Option<&str>) {
+        let app = self.core.app();
+        let storage = &app.metadata.tmdb_settings_storage;
+        if pending.is_some() && storage.load_pending_preferences(profile_id).as_deref() == pending {
+            storage.save_pending_preferences(profile_id, None);
+        }
+    }
+
+    async fn fetch_platform_settings_json(&self, profile_id: i32, platform: &str) -> anyhow::Result<Option<Value>> {
+        Ok(self.fetch_platform_settings_row(profile_id, platform).await?.and_then(|row| row.settings_json))
+    }
+
+    async fn fetch_platform_settings_row(&self, profile_id: i32, platform: &str) -> anyhow::Result<Option<SettingsRow>> {
+        let response = self
+            .core
+            .supabase
+            .rpc("sync_pull_profile_settings_blob", json!({ "p_profile_id": profile_id, "p_platform": platform }))
+            .await?;
+        Ok(response.as_array().and_then(|rows| rows.first()).map(|row| SettingsRow {
+            settings_json: row.get("settings_json").filter(|v| v.is_object()).cloned(),
+            updated_at: row.get("updated_at").and_then(Value::as_str).map(str::to_string),
+        }))
+    }
+
+    async fn push_settings_blob(&self, profile_id: i32, blob: &Value, platform: &str) -> anyhow::Result<()> {
+        let mut params = Map::new();
+        params.insert("p_profile_id".to_string(), Value::from(profile_id));
+        params.insert("p_platform".to_string(), Value::from(platform));
+        params.insert("p_settings_json".to_string(), blob.clone());
+        put_sync_origin_client_id(&self.core.app(), &mut params);
+        self.core.supabase.rpc("sync_push_profile_settings_blob", Value::Object(params)).await?;
+        Ok(())
+    }
+
+    fn export_settings_blob(&self) -> Value {
+        let app = self.core.app();
+        app.account.profile_repository.settings_guard.with_lock(|| {
+            self.ensure_repositories_loaded();
+            let text = |payload: Option<String>| payload.unwrap_or_default().trim().to_string();
+            let profile_id = self.active_profile_id();
+            let poster = self.core.storage.store("nuvio_poster_card_style").get_string(&profile_key("poster_card_style", profile_id));
+            let depth = self.core.storage.store("nuvio_card_depth_style").get_string(&profile_key("card_depth_style_payload", profile_id));
+            let watching = self
+                .core
+                .storage
+                .store("nuvio_continue_watching_preferences")
+                .get_string(&profile_key("continue_watching_preferences", profile_id));
+            let poster_storage = &app.home.custom_poster_url_repository.storage;
+            // Blank means never set, so every screen switched off needs a word of its own.
+            let screens = poster_storage
+                .load_enabled_screens()
+                .map(|mut keys| {
+                    keys.sort();
+                    let joined = keys.join(",");
+                    if joined.is_empty() { "none".to_string() } else { joined }
+                })
+                .unwrap_or_default();
+            let p2p = app.debrid.p2p_settings_repository.ui_state.value();
+            let mut retired = Map::new();
+            if let Some(value) = self.core.storage.store(RETIRED_COMMENTS_STORE).get_boolean(&profile_key(RETIRED_COMMENTS_KEY, profile_id)) {
+                retired.insert(RETIRED_COMMENTS_KEY.to_string(), encode_sync_boolean(value));
+            }
+            let player = without_profile_credentials(PLAYER_FEATURE, app.player_settings.player_settings_storage.export_to_sync_payload());
+            let debrid = without_profile_credentials(DEBRID_FEATURE, app.debrid.debrid_settings_storage.export_to_sync_payload());
+            let tmdb = without_profile_credentials(TMDB_FEATURE, object(Some(&app.metadata.tmdb_settings_storage.export_to_sync_payload())));
+            let mdb_list =
+                without_profile_credentials(MDBLIST_FEATURE, object(Some(&app.metadata.mdb_list_settings_storage.export_to_sync_payload())));
+            let features = json!({
+                "theme_settings": ThemeSettingsStorage::export_to_sync_payload(&self.core),
+                "poster_card_style_settings_payload": text(poster),
+                "custom_poster_url_pattern": text(poster_storage.load_pattern()),
+                "custom_poster_enabled_screens": screens,
+                "card_depth_style_settings_payload": text(depth),
+                "player_settings": player,
+                "stream_badge_settings": app.streams.stream_badge_settings_repository.export_to_sync_payload(),
+                "p2p_settings": {
+                    "p2p_enabled": p2p.p2p_enabled,
+                    "enable_upload": p2p.enable_upload,
+                    "hide_torrent_stats": p2p.hide_torrent_stats,
+                },
+                "debrid_settings": debrid,
+                "tmdb_settings": tmdb,
+                "mdblist_settings": mdb_list,
+                "meta_screen_settings_payload": text(app.content.meta_screen_settings_storage.load_payload()),
+                "collection_mobile_settings_payload": text(app.home.collection_mobile_settings_repository.storage.load_payload()),
+                "continue_watching_settings_payload": text(watching),
+                "trakt_settings_payload": text(crate::tracking::TrackingSettingsStorage::load_payload(&self.core)),
+                "trakt_comments_settings": retired,
+                "notifications_settings": {
+                    "episode_release_alerts_enabled": app.social.episode_release_notifications_repository.ui_state.value().is_enabled,
+                },
+            });
+            json!({ "version": 4, "features": features })
+        })
+    }
+
+    /// `blob` has been through `normalize_blob`.
+    fn apply_remote_blob(&self, blob: &Value) {
+        let app = self.core.app();
+        let features = object(blob.get("features"));
+        let text = |key: &str| features.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+        let map = |key: &str| object(features.get(key));
+        let profile_id = self.active_profile_id();
+
+        ThemeSettingsStorage::replace_from_sync_payload(&self.core, &Value::Object(map("theme_settings")));
+        app.account.theme_settings_repository.on_profile_changed();
+
+        self.core.storage.store("nuvio_poster_card_style").put_string(
+            &profile_key("poster_card_style", profile_id),
+            Some(&text("poster_card_style_settings_payload")),
+        );
+        app.social.poster_card_style_repository.on_profile_changed();
+
+        let poster_storage = &app.home.custom_poster_url_repository.storage;
+        let pattern = text("custom_poster_url_pattern");
+        poster_storage.save_pattern(Some(pattern.as_str()).filter(|p| !p.trim().is_empty()));
+        let screens = text("custom_poster_enabled_screens");
+        let screens: Option<Vec<String>> = (!screens.trim().is_empty()).then(|| screens.split(',').map(str::to_string).collect());
+        poster_storage.save_enabled_screens(screens.as_deref());
+        app.home.custom_poster_url_repository.on_profile_changed();
+        app.home.home_repository.apply_current_settings();
+
+        self.core.storage.store("nuvio_card_depth_style").put_string(
+            &profile_key("card_depth_style_payload", profile_id),
+            Some(&text("card_depth_style_settings_payload")),
+        );
+        app.social.card_depth_style_repository.on_profile_changed();
+
+        let player_storage = &app.player_settings.player_settings_storage;
+        let local_player = player_storage.export_to_sync_payload();
+        let local_intro_db_key = player_storage.load_string("introdb_api_key");
+        player_storage.replace_from_sync_payload(&preserving_local_profile_credentials(PLAYER_FEATURE, map("player_settings"), local_player));
+        if let Some(key) = local_intro_db_key {
+            player_storage.save_string("introdb_api_key", Some(&key));
+        }
+        app.player_settings.player_settings_repository.on_profile_changed();
+
+        app.streams.stream_badge_settings_repository.replace_from_sync_payload(&map("stream_badge_settings"));
+        app.streams.stream_badge_settings_repository.on_profile_changed();
+
+        if let Some(p2p) = features.get("p2p_settings").and_then(Value::as_object) {
+            let flag = |key: &str| p2p.get(key).and_then(Value::as_bool).unwrap_or_default();
+            let repository = &app.debrid.p2p_settings_repository;
+            repository.set_p2p_enabled(flag("p2p_enabled"));
+            repository.set_enable_upload(flag("enable_upload"));
+            repository.set_hide_torrent_stats(flag("hide_torrent_stats"));
+        }
+
+        let debrid_storage = &app.debrid.debrid_settings_storage;
+        let local = debrid_storage.export_to_sync_payload();
+        debrid_storage.replace_from_sync_payload(&preserving_local_profile_credentials(DEBRID_FEATURE, map("debrid_settings"), local));
+        app.debrid.debrid_settings_repository.on_profile_changed();
+
+        let tmdb_storage = &app.metadata.tmdb_settings_storage;
+        let local = object(Some(&tmdb_storage.export_to_sync_payload()));
+        tmdb_storage.replace_from_sync_payload(&Value::Object(preserving_local_profile_credentials(TMDB_FEATURE, map("tmdb_settings"), local)));
+        app.metadata.tmdb_settings_repository.on_profile_changed();
+
+        let mdb_storage = &app.metadata.mdb_list_settings_storage;
+        let local = object(Some(&mdb_storage.export_to_sync_payload()));
+        mdb_storage.replace_from_sync_payload(&Value::Object(preserving_local_profile_credentials(MDBLIST_FEATURE, map("mdblist_settings"), local)));
+        app.metadata.mdb_list_metadata_service.clear_cache();
+        app.metadata.mdb_list_settings_repository.on_profile_changed();
+
+        app.content.meta_screen_settings_storage.save_payload(&text("meta_screen_settings_payload"));
+        app.content.meta_screen_settings_repository.on_profile_changed();
+
+        app.home.collection_mobile_settings_repository.storage.save_payload(&text("collection_mobile_settings_payload"));
+        app.home.collection_mobile_settings_repository.on_profile_changed();
+
+        self.core.storage.store("nuvio_continue_watching_preferences").put_string(
+            &profile_key("continue_watching_preferences", profile_id),
+            Some(&text("continue_watching_settings_payload")),
+        );
+        app.watch.continue_watching_preferences_repository.on_profile_changed();
+
+        crate::tracking::TrackingSettingsStorage::save_payload(&self.core, &text("trakt_settings_payload"));
+        app.tracking.tracking_settings_repository.on_profile_changed();
+
+        let retired_store = self.core.storage.store(RETIRED_COMMENTS_STORE);
+        let retired_key = profile_key(RETIRED_COMMENTS_KEY, profile_id);
+        retired_store.remove(&retired_key);
+        if let Some(value) = decode_sync_boolean(&map("trakt_comments_settings"), RETIRED_COMMENTS_KEY) {
+            retired_store.put_boolean(&retired_key, value);
+        }
+
+        let alerts = features
+            .get("notifications_settings")
+            .and_then(|n| n.get("episode_release_alerts_enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or_default();
+        app.social.episode_release_notifications_repository.apply_from_sync_enabled(alerts);
+    }
+
+    fn ensure_repositories_loaded(&self) {
+        let app = self.core.app();
+        app.account.theme_settings_repository.ensure_loaded();
+        app.social.poster_card_style_repository.ensure_loaded();
+        app.home.custom_poster_url_repository.ensure_loaded();
+        app.social.card_depth_style_repository.ensure_loaded();
+        app.player_settings.player_settings_repository.ensure_loaded();
+        app.streams.stream_badge_settings_repository.ensure_loaded();
+        app.debrid.p2p_settings_repository.ensure_loaded();
+        app.debrid.debrid_settings_repository.ensure_loaded();
+        app.metadata.tmdb_settings_repository.ensure_loaded();
+        app.metadata.mdb_list_settings_repository.ensure_loaded();
+        app.content.meta_screen_settings_repository.ensure_loaded();
+        app.home.collection_mobile_settings_repository.ensure_loaded();
+        app.watch.continue_watching_preferences_repository.ensure_loaded();
+        app.tracking.tracking_settings_repository.ensure_loaded();
+        app.social.episode_release_notifications_repository.ensure_loaded();
+    }
+
+    fn current_observed_state_signature(&self) -> String {
+        let app = self.core.app();
+        let theme = &app.account.theme_settings_repository;
+        [
+            format!("{:?}", theme.selected_theme_preference.value()),
+            format!("{:?}", theme.custom_theme_preference.value()),
+            format!("{:?}", theme.amoled_enabled.value()),
+            format!("{:?}", theme.liquid_glass_native_tab_bar_enabled.value()),
+            format!("{:?}", theme.desktop_navigation_layout.value()),
+            format!("{:?}", theme.nav_bar_glow_enabled.value()),
+            format!("{:?}", theme.nav_bar_style.value()),
+            format!("{:?}", app.social.poster_card_style_repository.ui_state.value()),
+            format!("{:?}", app.home.custom_poster_url_repository.pattern.value()),
+            format!("{:?}", app.home.custom_poster_url_repository.enabled_screens.value()),
+            format!("{:?}", app.social.card_depth_style_repository.ui_state.value()),
+            format!("{:?}", app.player_settings.player_settings_repository.ui_state.value()),
+            format!("{:?}", app.streams.stream_badge_settings_repository.ui_state.value()),
+            format!("{:?}", app.debrid.p2p_settings_repository.ui_state.value()),
+            format!("{:?}", app.debrid.debrid_settings_repository.ui_state.value()),
+            format!("{:?}", app.metadata.tmdb_settings_repository.ui_state.value()),
+            format!("{:?}", app.metadata.mdb_list_settings_repository.ui_state.value()),
+            format!("{:?}", app.content.meta_screen_settings_repository.ui_state.value()),
+            format!("{:?}", app.home.collection_mobile_settings_repository.ui_state.value()),
+            format!("{:?}", app.watch.continue_watching_preferences_repository.ui_state.value()),
+            format!("{:?}", app.tracking.tracking_settings_repository.ui_state.value()),
+            format!("{:?}", app.social.episode_release_notifications_repository.ui_state.value().is_enabled),
+        ]
+        .join("||")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -78,17 +1057,279 @@ pub enum ProfileSyncStep {
 pub struct ProfileSyncResult { pub failed_steps: BTreeSet<ProfileSyncStep> }
 impl ProfileSyncResult { pub fn succeeded(&self) -> bool { self.failed_steps.is_empty() } }
 
+const FOREGROUND_PULL_DELAY_MS: u64 = 2500;
+const FOREGROUND_ACTIVITY_PULL_MIN_INTERVAL_MS: i64 = 2 * 60_000;
+const FULL_PULL_MIN_INTERVAL_MS: i64 = 10_000;
+const PERIODIC_NUVIO_SYNC_PULL_INTERVAL_MS: u64 = 15 * 60_000;
+
+#[derive(Clone, Copy, PartialEq)]
+enum ProfileSyncRequestKind {
+    Activity,
+    Full,
+}
+
+#[derive(Clone, Copy, Default)]
+struct ProfilePullFreshness {
+    profile_id: Option<i32>,
+    completed_at_ms: i64,
+}
+impl ProfilePullFreshness {
+    fn is_recent(&self, profile_id: i32, min_interval_ms: i64) -> bool {
+        self.profile_id == Some(profile_id) && now_millis() - self.completed_at_ms < min_interval_ms
+    }
+    fn record_if_successful(&mut self, profile_id: i32, result: &ProfileSyncResult) {
+        if result.succeeded() {
+            *self = Self { profile_id: Some(profile_id), completed_at_ms: now_millis() };
+        }
+    }
+}
+
+struct SyncRequest {
+    profile_id: i32,
+    kind: ProfileSyncRequestKind,
+    job: JoinHandle<()>,
+}
+
+#[derive(Default)]
+struct PullState {
+    request: Option<SyncRequest>,
+    foreground: Option<(i32, JoinHandle<()>)>,
+    periodic: Option<(i32, JoinHandle<()>)>,
+    activity_freshness: ProfilePullFreshness,
+    full_freshness: ProfilePullFreshness,
+}
+
+/// Lets the watch source move by itself again, also when the sync is cancelled half way.
+struct ResumeTransitions(Arc<crate::app::App>);
+impl Drop for ResumeTransitions {
+    fn drop(&mut self) {
+        self.0.watch.watch_progress_source_coordinator.resume_automatic_transitions();
+    }
+}
+
+fn record_step(failed: &mut BTreeSet<ProfileSyncStep>, step: ProfileSyncStep, result: anyhow::Result<()>) {
+    if let Err(error) = result {
+        log::line("SyncManager", &format!("Profile sync step {step:?} failed: {error}"));
+        failed.insert(step);
+    }
+}
+
+async fn refresh_watch_source(app: &crate::app::App, profile_id: i32, force: bool) -> anyhow::Result<()> {
+    let result = app.watch.watch_progress_source_coordinator.refresh_active_source(profile_id, force).await;
+    anyhow::ensure!(
+        result.succeeded(),
+        "Active watch source refresh was incomplete: progress={} watched={}",
+        result.progress_refreshed,
+        result.watched_history_refreshed
+    );
+    Ok(())
+}
+
+async fn run_ordered_profile_sync(app: &crate::app::App, profile_id: i32) -> ProfileSyncResult {
+    let mut failed = BTreeSet::new();
+    app.account.profile_settings_sync.pull(profile_id).await;
+    let credentials = app.account.provider_credential_sync.sync_from_remote(profile_id).await.map(|_| ());
+    record_step(&mut failed, ProfileSyncStep::ProviderCredentials, credentials);
+    record_step(&mut failed, ProfileSyncStep::Addons, app.content.addon_repository.pull_from_server(profile_id).await);
+    record_step(&mut failed, ProfileSyncStep::Plugins, app.streams.plugin_repository.pull_from_server(profile_id).await);
+    let (_, watch, collections, home, servers) = tokio::join!(
+        app.library.library_repository.pull_from_server(profile_id, TrackingRefreshIntent::Automatic),
+        refresh_watch_source(app, profile_id, true),
+        app.home.collection_sync_service.pull_from_server(profile_id),
+        app.home.home_catalog_settings_sync_service.pull_from_server(profile_id),
+        app.account.media_server_sync.sync_from_remote(profile_id),
+    );
+    record_step(&mut failed, ProfileSyncStep::WatchSource, watch);
+    record_step(&mut failed, ProfileSyncStep::Collections, collections);
+    record_step(&mut failed, ProfileSyncStep::HomeCatalogSettings, home);
+    record_step(&mut failed, ProfileSyncStep::MediaServers, servers.map(|_| ()));
+    ProfileSyncResult { failed_steps: failed }
+}
+
+async fn run_activity_profile_sync(
+    app: &crate::app::App,
+    profile_id: i32,
+    pull_library: bool,
+    pull_watch_activity: bool,
+) -> ProfileSyncResult {
+    let mut failed = BTreeSet::new();
+    let library = async {
+        if pull_library {
+            app.library.library_repository.pull_from_server(profile_id, TrackingRefreshIntent::Automatic).await;
+        }
+    };
+    let watch = async {
+        if pull_watch_activity { refresh_watch_source(app, profile_id, false).await } else { Ok(()) }
+    };
+    let (_, watch) = tokio::join!(library, watch);
+    record_step(&mut failed, ProfileSyncStep::WatchSource, watch);
+    ProfileSyncResult { failed_steps: failed }
+}
+
 pub struct SyncManager {
-    #[allow(dead_code)]
     core: Arc<Core>,
+    state: parking_lot::Mutex<PullState>,
 }
 impl SyncManager {
-    pub fn new(core: Arc<Core>) -> Self { Self { core } }
-    pub fn cancel_account_sync(&self) { todo!() }
-    pub fn request_foreground_pull(&self, _profile_id: i32) { todo!() }
-    pub fn pull_all_for_profile(&self, _profile_id: i32) { todo!() }
-    pub fn pull_activity_for_profile(&self, _profile_id: i32) { todo!() }
-    pub fn start_periodic_nuvio_sync_pull(&self, _profile_id: i32) { todo!() }
+    pub fn new(core: Arc<Core>) -> Self { Self { core, state: Default::default() } }
+
+    pub fn cancel_account_sync(&self) {
+        {
+            let mut state = self.state.lock();
+            if let Some(request) = state.request.take() {
+                request.job.abort();
+            }
+            if let Some((_, job)) = state.foreground.take() {
+                job.abort();
+            }
+            state.activity_freshness = Default::default();
+            state.full_freshness = Default::default();
+        }
+        self.stop_periodic_nuvio_sync_pull();
+    }
+
+    fn signed_in(&self) -> bool {
+        matches!(
+            self.core.app().account.auth_repository.state.value(),
+            AuthState::Authenticated { is_anonymous: false, .. }
+        )
+    }
+
+    fn is_active_profile(&self, profile_id: i32) -> bool {
+        self.core.app().account.profile_repository.active_profile_id() == profile_id
+    }
+
+    pub fn request_foreground_pull(&self, profile_id: i32) {
+        if !self.signed_in() {
+            return;
+        }
+        let mut state = self.state.lock();
+        if state.activity_freshness.is_recent(profile_id, FOREGROUND_ACTIVITY_PULL_MIN_INTERVAL_MS) {
+            return;
+        }
+        if state.foreground.as_ref().is_some_and(|(id, job)| *id == profile_id && !job.is_finished()) {
+            return;
+        }
+        if let Some((_, previous)) = state.foreground.take() {
+            previous.abort();
+        }
+        let app = self.core.app();
+        let job = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(FOREGROUND_PULL_DELAY_MS)).await;
+            let manager = &app.account.sync_manager;
+            let recent = manager
+                .state
+                .lock()
+                .activity_freshness
+                .is_recent(profile_id, FOREGROUND_ACTIVITY_PULL_MIN_INTERVAL_MS);
+            if !recent && manager.is_active_profile(profile_id) {
+                manager.start_activity_profile_pull(profile_id, true, true);
+            }
+        });
+        state.foreground = Some((profile_id, job));
+    }
+
+    /// Kotlin ProfileSyncRequestGate: one sync at a time; a full one replaces an activity one.
+    fn launch(&self, profile_id: i32, kind: ProfileSyncRequestKind, spawn: impl FnOnce() -> JoinHandle<()>) {
+        let mut state = self.state.lock();
+        if let Some(active) = state.request.as_ref().filter(|r| !r.job.is_finished()) {
+            if active.profile_id == profile_id
+                && (active.kind == ProfileSyncRequestKind::Full || kind == ProfileSyncRequestKind::Activity)
+            {
+                return;
+            }
+            active.job.abort();
+        }
+        state.request = Some(SyncRequest { profile_id, kind, job: spawn() });
+    }
+
+    pub fn pull_all_for_profile(&self, profile_id: i32) {
+        if !self.signed_in() || !self.is_active_profile(profile_id) {
+            return;
+        }
+        if self.state.lock().full_freshness.is_recent(profile_id, FULL_PULL_MIN_INTERVAL_MS) {
+            return;
+        }
+        let app = self.core.app();
+        self.launch(profile_id, ProfileSyncRequestKind::Full, move || {
+            tokio::spawn(async move {
+                let manager = &app.account.sync_manager;
+                if !manager.signed_in() || !manager.is_active_profile(profile_id) {
+                    return;
+                }
+                app.watch.watch_progress_source_coordinator.pause_automatic_transitions();
+                let result = {
+                    let _resume = ResumeTransitions(app.clone());
+                    run_ordered_profile_sync(&app, profile_id).await
+                };
+                let mut state = manager.state.lock();
+                state.activity_freshness.record_if_successful(profile_id, &result);
+                state.full_freshness.record_if_successful(profile_id, &result);
+            })
+        });
+    }
+
+    pub fn pull_activity_for_profile(&self, profile_id: i32) {
+        self.start_activity_profile_pull(profile_id, true, true);
+    }
+
+    fn start_activity_profile_pull(&self, profile_id: i32, pull_library: bool, pull_watch_activity: bool) {
+        if !self.signed_in() || !self.is_active_profile(profile_id) {
+            return;
+        }
+        let app = self.core.app();
+        self.launch(profile_id, ProfileSyncRequestKind::Activity, move || {
+            tokio::spawn(async move {
+                let manager = &app.account.sync_manager;
+                if !manager.signed_in() || !manager.is_active_profile(profile_id) {
+                    return;
+                }
+                let result = run_activity_profile_sync(&app, profile_id, pull_library, pull_watch_activity).await;
+                manager.state.lock().activity_freshness.record_if_successful(profile_id, &result);
+            })
+        });
+    }
+
+    pub fn start_periodic_nuvio_sync_pull(&self, profile_id: i32) {
+        if !self.signed_in() {
+            self.stop_periodic_nuvio_sync_pull();
+            return;
+        }
+        let mut state = self.state.lock();
+        if state.periodic.as_ref().is_some_and(|(id, job)| *id == profile_id && !job.is_finished()) {
+            return;
+        }
+        if let Some((_, previous)) = state.periodic.take() {
+            previous.abort();
+        }
+        let app = self.core.app();
+        let job = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(PERIODIC_NUVIO_SYNC_PULL_INTERVAL_MS)).await;
+                let manager = &app.account.sync_manager;
+                if !manager.signed_in() || !manager.is_active_profile(profile_id) {
+                    continue;
+                }
+                app.tracking.tracking_provider_registry.ensure_loaded();
+                app.tracking.tracking_settings_repository.ensure_loaded();
+                let settings = app.tracking.tracking_settings_repository.ui_state.value();
+                let authenticated = |id| app.tracking.tracking_provider_registry.is_authenticated(id);
+                let library = effective_library_source_mode(settings.library_source_mode, authenticated) == LibrarySourceMode::Local;
+                let progress = effective_watch_progress_source(settings.watch_progress_source, authenticated)
+                    == WatchProgressSource::NuvioSync;
+                if library || progress {
+                    manager.start_activity_profile_pull(profile_id, library, progress);
+                }
+            }
+        });
+        state.periodic = Some((profile_id, job));
+    }
+
+    pub fn stop_periodic_nuvio_sync_pull(&self) {
+        if let Some((_, job)) = self.state.lock().periodic.take() {
+            job.abort();
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -99,24 +1340,625 @@ pub struct AppForegroundMonitor {
 }
 impl AppForegroundMonitor {
     pub fn new() -> Self { Self { visibility: StateFlow::new(AppVisibility::Foreground) } }
-    pub fn set_visibility(&self, _visibility: AppVisibility) { todo!() }
+    pub fn set_visibility(&self, visibility: AppVisibility) { self.visibility.set(visibility) }
 }
 impl Default for AppForegroundMonitor { fn default() -> Self { Self::new() } }
 
-pub struct ProviderCredentialSync {
-    #[allow(dead_code)]
-    core: Arc<Core>,
-}
-impl ProviderCredentialSync {
-    pub fn new(core: Arc<Core>) -> Self { Self { core } }
-    pub async fn sync(&self, _profile_id: i32) { todo!() }
+const PROVIDER_CREDENTIAL_PUSH_DEBOUNCE_MS: u64 = 500;
+
+const PENDING_PROVIDER_CREDENTIALS_STORE: &str = "nuvio_pending_provider_credentials";
+
+#[derive(Clone, Debug, PartialEq)]
+struct ProviderCredentialValue {
+    provider: String,
+    field: &'static str,
+    value: String,
 }
 
-pub struct MediaServerSync {
-    #[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq)]
+struct ProviderCredentialSnapshot {
+    profile_id: i32,
+    values: Vec<ProviderCredentialValue>,
+}
+
+impl ProviderCredentialSnapshot {
+    fn with_values(&self, values: Vec<ProviderCredentialValue>) -> Self { Self { profile_id: self.profile_id, values } }
+
+    fn merge_remote(&self, rows: &[SupabaseProviderCredential], preserve_missing: bool) -> anyhow::Result<Self> {
+        let mut values = Vec::with_capacity(self.values.len());
+        for local in &self.values {
+            let remote = rows.iter().rev().find(|row| row.provider.to_lowercase() == local.provider.to_lowercase());
+            let mut next = local.clone();
+            match remote {
+                None if preserve_missing => {}
+                None => next.value = String::new(),
+                Some(remote) => {
+                    let element = remote
+                        .credential_json
+                        .get(local.field)
+                        .filter(|v| !v.is_object() && !v.is_array())
+                        .ok_or_else(|| anyhow::anyhow!("Invalid credential payload for {}", local.provider))?;
+                    let value = content(element)
+                        .ok_or_else(|| anyhow::anyhow!("Invalid credential value for {}", local.provider))?;
+                    next.value = value.trim().to_string();
+                }
+            }
+            values.push(next);
+        }
+        Ok(self.with_values(values))
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct SupabaseProviderCredential {
+    provider: String,
+    credential_json: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ProviderCredentialScope {
+    user_id: String,
+    profile_id: i32,
+}
+
+#[derive(Default)]
+struct ProviderCredentialState {
+    observed: HashMap<i32, ProviderCredentialSnapshot>,
+    baseline: HashMap<ProviderCredentialScope, ProviderCredentialSnapshot>,
+}
+
+fn pending_credential_key(profile_id: i32, provider: &str) -> String {
+    profile_key(&format!("pending_{provider}"), profile_id)
+}
+
+pub struct ProviderCredentialSync {
     core: Arc<Core>,
+    sync_mutex: tokio::sync::Mutex<()>,
+    state: parking_lot::Mutex<ProviderCredentialState>,
+    observe_job: parking_lot::Mutex<Option<JoinHandle<()>>>,
+    is_applying_remote: AtomicBool,
+}
+impl ProviderCredentialSync {
+    pub fn new(core: Arc<Core>) -> Self {
+        Self {
+            core,
+            sync_mutex: tokio::sync::Mutex::new(()),
+            state: Default::default(),
+            observe_job: Default::default(),
+            is_applying_remote: AtomicBool::new(false),
+        }
+    }
+
+    /// Called while the profile settings lock is held, before the credential is changed.
+    pub fn record_local_edit(&self, provider: &str, value: &str) {
+        if !self.is_applying_remote.load(Ordering::SeqCst) {
+            let profile_id = self.core.app().account.profile_repository.active_profile_id();
+            self.pending_put(profile_id, provider, value);
+        }
+    }
+
+    fn pending_get(&self, profile_id: i32, provider: &str) -> Option<String> {
+        self.core.storage.store(PENDING_PROVIDER_CREDENTIALS_STORE).get_string(&pending_credential_key(profile_id, provider))
+    }
+    fn pending_put(&self, profile_id: i32, provider: &str, value: &str) {
+        self.core
+            .storage
+            .store(PENDING_PROVIDER_CREDENTIALS_STORE)
+            .put_string(&pending_credential_key(profile_id, provider), Some(value));
+    }
+    fn pending_clear_if_matches(&self, profile_id: i32, provider: &str, value: &str) {
+        let key = pending_credential_key(profile_id, provider);
+        let _ = self.core.storage.store(PENDING_PROVIDER_CREDENTIALS_STORE).update(|edit| {
+            if edit.get_string(&key).as_deref() == Some(value) {
+                edit.remove(&key);
+            }
+            Ok::<_, ()>(())
+        });
+    }
+
+    pub fn start_observing(&self) {
+        let mut job = self.observe_job.lock();
+        if job.as_ref().is_some_and(|job| !job.is_finished()) {
+            return;
+        }
+        self.ensure_repositories_loaded();
+        let app = self.core.app();
+        *job = Some(tokio::spawn(async move {
+            let mut profile = app.account.profile_repository.state.subscribe();
+            let mut debrid = app.debrid.debrid_settings_repository.ui_state.subscribe();
+            let mut tmdb = app.metadata.tmdb_settings_repository.ui_state.subscribe();
+            let mut mdb_list = app.metadata.mdb_list_settings_repository.ui_state.subscribe();
+            let mut player = app.player_settings.player_settings_repository.ui_state.subscribe();
+            macro_rules! any_change {
+                () => {
+                    tokio::select! {
+                        r = profile.changed() => r,
+                        r = debrid.changed() => r,
+                        r = tmdb.changed() => r,
+                        r = mdb_list.changed() => r,
+                        r = player.changed() => r,
+                    }
+                };
+            }
+            let sync = &app.account.provider_credential_sync;
+            let mut last: Option<ProviderCredentialSnapshot> = None;
+            loop {
+                // Debounce: wait until nothing has changed for a while.
+                loop {
+                    tokio::select! {
+                        changed = async { any_change!() } => if changed.is_err() { return },
+                        _ = tokio::time::sleep(Duration::from_millis(PROVIDER_CREDENTIAL_PUSH_DEBOUNCE_MS)) => break,
+                    }
+                }
+                let snapshot = sync.build_snapshot(
+                    app.account.profile_repository.active_profile_id(),
+                    &debrid.borrow_and_update().clone(),
+                    &tmdb.borrow_and_update().api_key.clone(),
+                    &mdb_list.borrow_and_update().api_key.clone(),
+                    &player.borrow_and_update().clone(),
+                );
+                profile.borrow_and_update();
+                if last.as_ref() != Some(&snapshot) {
+                    last = Some(snapshot.clone());
+                    sync.handle_local_snapshot(snapshot).await;
+                }
+                if any_change!().is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
+    pub fn clear_account_state(&self) {
+        if let Some(job) = self.observe_job.lock().take() {
+            job.abort();
+        }
+        let mut state = self.state.lock();
+        state.observed.clear();
+        state.baseline.clear();
+    }
+
+    pub fn on_profile_changed(&self) {
+        if !self.observe_job.lock().as_ref().is_some_and(|job| !job.is_finished()) {
+            return;
+        }
+        self.ensure_repositories_loaded();
+        let profile_id = self.core.app().account.profile_repository.active_profile_id();
+        let Some(snapshot) = self.current_snapshot(profile_id) else { return };
+        let scope = self.current_scope(profile_id);
+        let mut state = self.state.lock();
+        state.observed.insert(profile_id, snapshot.clone());
+        if let Some(scope) = scope {
+            state.baseline.insert(scope, snapshot);
+        }
+    }
+
+    pub async fn sync(&self, profile_id: i32) {
+        // Failures are logged inside.
+        let _ = self.sync_from_remote(profile_id).await;
+    }
+
+    /// Kotlin `syncFromRemote`: true when the cloud copy changed something here.
+    pub async fn sync_from_remote(&self, profile_id: i32) -> anyhow::Result<bool> {
+        let _guard = self.sync_mutex.lock().await;
+        self.ensure_repositories_loaded();
+        let Some(scope) = self.current_scope(profile_id) else { return Ok(false) };
+        match self.sync_locked(profile_id, &scope).await {
+            Ok(applied) => Ok(applied),
+            Err(error) => {
+                self.core.app().account.auth_repository.sign_out_if_session_invalid(&error, "Provider credential sync").await;
+                log::line("ProviderCredentialSync", &format!("Provider credential sync failed for profile {profile_id}: {error}"));
+                Err(error)
+            }
+        }
+    }
+
+    async fn sync_locked(&self, profile_id: i32, scope: &ProviderCredentialScope) -> anyhow::Result<bool> {
+        let app = self.core.app();
+        let guard = &app.account.profile_repository.settings_guard;
+        let (token, local) = guard.capture(app.account.profile_repository.active_profile_id(), || -> anyhow::Result<_> {
+            let Some(current) = self.current_snapshot(profile_id) else { return Ok(None) };
+            let pending: Vec<_> = current
+                .values
+                .iter()
+                .filter_map(|credential| {
+                    self.pending_get(profile_id, &credential.provider)
+                        .map(|value| ProviderCredentialValue { value, ..credential.clone() })
+                })
+                .collect();
+            if !pending.is_empty() {
+                self.apply_remote(&current.with_values(pending), scope)?;
+            }
+            Ok(self.current_snapshot(profile_id))
+        });
+        let Some(local) = local? else { return Ok(false) };
+        if token.profile_id != profile_id {
+            return Ok(false);
+        }
+        // A local edit must reach the server before its older value can be pulled.
+        if let Some(pending_key) = app.metadata.tmdb_settings_storage.load_pending_api_key(profile_id) {
+            if let Some(pending) = local.values.iter().find(|v| v.provider == "tmdb").filter(|v| v.value == pending_key) {
+                self.push_snapshot(&local.with_values(vec![pending.clone()])).await?;
+                self.require_current_scope(scope)?;
+                guard.run_if_current(token, app.account.profile_repository.active_profile_id(), || {
+                    app.metadata.tmdb_settings_storage.clear_pending_api_key(profile_id, &pending_key)
+                });
+            }
+        }
+        let pending: Vec<_> = local
+            .values
+            .iter()
+            .filter(|v| self.pending_get(profile_id, &v.provider).as_deref() == Some(v.value.as_str()))
+            .cloned()
+            .collect();
+        if !pending.is_empty() {
+            self.push_snapshot(&local.with_values(pending.clone())).await?;
+            self.require_current_scope(scope)?;
+            guard.run_if_current(token, app.account.profile_repository.active_profile_id(), || {
+                for v in &pending {
+                    self.pending_clear_if_matches(profile_id, &v.provider, &v.value);
+                }
+            });
+        }
+        let rows = self.pull_rows(profile_id).await?;
+        self.require_current_scope(scope)?;
+        // A key saved while offline (or immediately before closing) may not have a cloud row yet.
+        // Desktop disconnects push explicit empty-value tombstones; absence is not a disconnect.
+        if self.current_snapshot(profile_id).as_ref() != Some(&local) {
+            return Ok(false);
+        }
+        let remote = local.merge_remote(&rows, true)?;
+        let applied = remote != local;
+        if applied {
+            let unchanged = guard.run_if_current(token, app.account.profile_repository.active_profile_id(), || -> anyhow::Result<bool> {
+                if self.current_snapshot(profile_id).as_ref() != Some(&local) {
+                    return Ok(false);
+                }
+                self.apply_remote(&remote, scope)?;
+                Ok(true)
+            });
+            if !matches!(unchanged.transpose()?, Some(true)) {
+                return Ok(false);
+            }
+        }
+        self.require_current_scope(scope)?;
+        let remote_providers: HashSet<String> = rows.iter().map(|row| row.provider.to_lowercase()).collect();
+        let unsynced: Vec<_> = remote
+            .values
+            .iter()
+            .filter(|v| !v.value.trim().is_empty() && !remote_providers.contains(&v.provider.to_lowercase()))
+            .cloned()
+            .collect();
+        if !unsynced.is_empty() {
+            self.push_snapshot(&remote.with_values(unsynced)).await?;
+        }
+        self.require_current_scope(scope)?;
+        let mut state = self.state.lock();
+        state.observed.insert(profile_id, remote.clone());
+        state.baseline.insert(scope.clone(), remote);
+        Ok(applied)
+    }
+
+    async fn push_snapshot(&self, snapshot: &ProviderCredentialSnapshot) -> anyhow::Result<()> {
+        let credentials: Vec<Value> = snapshot
+            .values
+            .iter()
+            .map(|credential| {
+                let mut json = Map::new();
+                json.insert(credential.field.to_string(), Value::from(credential.value.trim()));
+                json!({ "provider": credential.provider, "credential_json": Value::Object(json) })
+            })
+            .collect();
+        let mut params = Map::new();
+        params.insert("p_profile_id".to_string(), Value::from(snapshot.profile_id));
+        params.insert("p_credentials".to_string(), Value::Array(credentials));
+        put_sync_origin_client_id(&self.core.app(), &mut params);
+        self.core.supabase.rpc("sync_push_provider_credentials", Value::Object(params)).await?;
+        Ok(())
+    }
+
+    async fn pull_rows(&self, profile_id: i32) -> anyhow::Result<Vec<SupabaseProviderCredential>> {
+        let rows = self
+            .core
+            .supabase
+            .rpc("sync_pull_provider_credentials", json!({ "p_profile_id": profile_id }))
+            .await?;
+        Ok(serde_json::from_value(rows)?)
+    }
+
+    fn current_snapshot(&self, profile_id: i32) -> Option<ProviderCredentialSnapshot> {
+        let app = self.core.app();
+        app.account.profile_repository.settings_guard.with_lock(|| {
+            if app.account.profile_repository.active_profile_id() != profile_id {
+                return None;
+            }
+            let snapshot = self.build_snapshot(
+                profile_id,
+                &app.debrid.debrid_settings_repository.snapshot(),
+                &app.metadata.tmdb_settings_repository.snapshot().api_key,
+                &app.metadata.mdb_list_settings_repository.snapshot().api_key,
+                &app.player_settings.player_settings_repository.ui_state.value(),
+            );
+            (app.account.profile_repository.active_profile_id() == profile_id).then_some(snapshot)
+        })
+    }
+
+    fn build_snapshot(
+        &self,
+        profile_id: i32,
+        debrid: &crate::debrid::DebridSettings,
+        tmdb_api_key: &str,
+        mdb_list_api_key: &str,
+        player: &crate::player_settings::PlayerSettingsUiState,
+    ) -> ProviderCredentialSnapshot {
+        let value = |provider: String, field: &'static str, value: &str| ProviderCredentialValue {
+            provider,
+            field,
+            value: value.trim().to_string(),
+        };
+        let mut values: Vec<_> = crate::debrid::DebridProviders::all()
+            .into_iter()
+            .map(|p| value(format!("debrid:{}", p.id), "api_key", &debrid.api_key_for(Some(p.id.as_str()))))
+            .collect();
+        values.push(value("tmdb".into(), "api_key", tmdb_api_key));
+        values.push(value("mdblist".into(), "api_key", mdb_list_api_key));
+        values.push(value("animeskip".into(), "client_id", &player.anime_skip_client_id));
+        values.push(value("introdb".into(), "api_key", &player.intro_db_api_key));
+        ProviderCredentialSnapshot { profile_id, values }
+    }
+
+    fn apply_remote(&self, snapshot: &ProviderCredentialSnapshot, expected: &ProviderCredentialScope) -> anyhow::Result<()> {
+        let app = self.core.app();
+        self.is_applying_remote.store(true, Ordering::SeqCst);
+        let result = snapshot.values.iter().try_for_each(|credential| {
+            self.require_current_scope(expected)?;
+            let value = credential.value.clone();
+            if let Some(id) = credential.provider.strip_prefix("debrid:") {
+                app.debrid.debrid_settings_repository.set_provider_api_key(id, &value);
+            } else {
+                match credential.provider.as_str() {
+                    "tmdb" => app.metadata.tmdb_settings_repository.set_api_key_from_sync(&value),
+                    "mdblist" => app.metadata.mdb_list_settings_repository.set_api_key(&value),
+                    "animeskip" => app.player_settings.player_settings_repository.set_anime_skip_client_id(value),
+                    "introdb" => app.player_settings.player_settings_repository.set_intro_db_api_key(value),
+                    _ => {}
+                }
+            }
+            anyhow::Ok(())
+        });
+        self.is_applying_remote.store(false, Ordering::SeqCst);
+        result
+    }
+
+    async fn handle_local_snapshot(&self, snapshot: ProviderCredentialSnapshot) {
+        if self.is_applying_remote.load(Ordering::SeqCst) {
+            return;
+        }
+        let _guard = self.sync_mutex.lock().await;
+        let app = self.core.app();
+        let profile_id = snapshot.profile_id;
+        if app.account.profile_repository.active_profile_id() != profile_id {
+            return;
+        }
+        if self.current_snapshot(profile_id).as_ref() != Some(&snapshot) {
+            return;
+        }
+        let previous = self.state.lock().observed.insert(profile_id, snapshot.clone());
+        let Some(scope) = self.current_scope(profile_id) else { return };
+        let Some(previous) = previous else {
+            self.state.lock().baseline.entry(scope).or_insert(snapshot);
+            return;
+        };
+        if previous == snapshot {
+            return;
+        }
+        let baseline = self.state.lock().baseline.entry(scope.clone()).or_insert(previous).clone();
+        if baseline == snapshot {
+            return;
+        }
+        if let Err(error) = self.push_snapshot(&snapshot).await {
+            app.account.auth_repository.sign_out_if_session_invalid(&error, "Provider credential push").await;
+            log::line("ProviderCredentialSync", &format!("Failed to push provider credentials for profile {profile_id}: {error}"));
+            return;
+        }
+        app.account.profile_repository.settings_guard.with_lock(|| {
+            if app.account.profile_repository.active_profile_id() == profile_id {
+                if let Some(tmdb) = snapshot.values.iter().find(|v| v.provider == "tmdb") {
+                    app.metadata.tmdb_settings_storage.clear_pending_api_key(profile_id, &tmdb.value);
+                }
+                for v in &snapshot.values {
+                    self.pending_clear_if_matches(profile_id, &v.provider, &v.value);
+                }
+            }
+        });
+        self.state.lock().baseline.insert(scope, snapshot);
+    }
+
+    fn current_scope(&self, profile_id: i32) -> Option<ProviderCredentialScope> {
+        let app = self.core.app();
+        match app.account.auth_repository.state.value() {
+            AuthState::Authenticated { user_id, is_anonymous: false, .. }
+                if app.account.profile_repository.active_profile_id() == profile_id =>
+            {
+                Some(ProviderCredentialScope { user_id, profile_id })
+            }
+            _ => None,
+        }
+    }
+
+    fn require_current_scope(&self, expected: &ProviderCredentialScope) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.current_scope(expected.profile_id).as_ref() == Some(expected),
+            "Provider credential sync target changed"
+        );
+        Ok(())
+    }
+
+    fn ensure_repositories_loaded(&self) {
+        let app = self.core.app();
+        app.debrid.debrid_settings_repository.ensure_loaded();
+        app.metadata.tmdb_settings_repository.ensure_loaded();
+        app.metadata.mdb_list_settings_repository.ensure_loaded();
+        app.player_settings.player_settings_repository.ensure_loaded();
+    }
+}
+
+const MEDIA_SERVER_PUSH_DEBOUNCE_MS: u64 = 500;
+
+pub struct MediaServerSync {
+    core: Arc<Core>,
+    sync_mutex: tokio::sync::Mutex<()>,
+    observe_job: parking_lot::Mutex<Option<JoinHandle<()>>>,
+    refused_types: RefusedServerTypes,
 }
 impl MediaServerSync {
-    pub fn new(core: Arc<Core>) -> Self { Self { core } }
-    pub async fn sync(&self, _profile_id: i32) { todo!() }
+    pub fn new(core: Arc<Core>) -> Self {
+        let clock_start = std::time::Instant::now();
+        Self {
+            core,
+            sync_mutex: tokio::sync::Mutex::new(()),
+            observe_job: Default::default(),
+            refused_types: RefusedServerTypes::new(Box::new(move || clock_start.elapsed().as_millis() as i64)),
+        }
+    }
+
+    pub fn start_observing(&self) {
+        let mut job = self.observe_job.lock();
+        if job.as_ref().is_some_and(|job| !job.is_finished()) {
+            return;
+        }
+        let app = self.core.app();
+        let mut changes = app.servers.server_repository.local_changes.subscribe();
+        *job = Some(tokio::spawn(async move {
+            use tokio::sync::broadcast::error::RecvError;
+            let this = &app.account.media_server_sync;
+            loop {
+                let mut profile_id = match changes.recv().await {
+                    Ok(id) => id,
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => return,
+                };
+                while let Ok(Ok(id)) =
+                    tokio::time::timeout(Duration::from_millis(MEDIA_SERVER_PUSH_DEBOUNCE_MS), changes.recv()).await
+                {
+                    profile_id = id;
+                }
+                let result = {
+                    let _guard = this.sync_mutex.lock().await;
+                    this.sync_locked(profile_id, true).await
+                };
+                if let Err(error) = result {
+                    app.account.auth_repository.sign_out_if_session_invalid(&error, "Media server push").await;
+                    log::line("MediaServerSync", &format!("Failed to push media servers for profile {profile_id}: {error}"));
+                }
+            }
+        }));
+    }
+
+    pub fn clear_account_state(&self) {
+        if let Some(job) = self.observe_job.lock().take() {
+            job.abort();
+        }
+    }
+
+    pub async fn sync(&self, profile_id: i32) {
+        // Failures are logged inside.
+        let _ = self.sync_from_remote(profile_id).await;
+    }
+
+    pub async fn sync_from_remote(&self, profile_id: i32) -> anyhow::Result<bool> {
+        let _guard = self.sync_mutex.lock().await;
+        match self.sync_locked(profile_id, false).await {
+            Ok(changed) => Ok(changed),
+            Err(error) => {
+                self.core.app().account.auth_repository.sign_out_if_session_invalid(&error, "Media server sync").await;
+                log::line("MediaServerSync", &format!("Media server sync failed for profile {profile_id}: {error}"));
+                Err(error)
+            }
+        }
+    }
+
+    async fn sync_locked(&self, profile_id: i32, push_only: bool) -> anyhow::Result<bool> {
+        if !self.can_sync(profile_id) {
+            return Ok(false);
+        }
+        let app = self.core.app();
+        let repository = &app.servers.server_repository;
+        let Some(local) = repository.sync_snapshot(profile_id) else { return Ok(false) };
+        if local.synced_keys.is_some() && (push_only || local.pending_push) {
+            if local.pending_push {
+                self.push(local).await?;
+            }
+            return Ok(false);
+        }
+        let remote = self.pull(profile_id).await?;
+        if !self.can_sync(profile_id) {
+            return Ok(false);
+        }
+        let Some(remote) = remote else {
+            if !local.servers.is_empty() || local.pending_push {
+                self.push(local).await?;
+            }
+            return Ok(false);
+        };
+        let merged = merge_synced_servers(&local.servers, &remote, local.synced_keys.as_ref());
+        let remote_keys: BTreeSet<String> =
+            remote.iter().map(|s| server_key(&s.provider_id, &s.remote_server_id, &s.remote_user_id)).collect();
+        if !repository.apply_sync(&local, &merged, &remote_keys) {
+            return Ok(false);
+        }
+        let has_new = merged.iter().any(|s| {
+            !remote_keys.contains(&server_key(&s.provider_id, &s.remote_server_id, &s.remote_user_id))
+                && !self.refused_types.is_refused(&s.provider_id)
+        });
+        if has_new {
+            if let Some(snapshot) = repository.sync_snapshot(profile_id) {
+                self.push(snapshot).await?;
+            }
+        }
+        Ok(merged != local.servers)
+    }
+
+    async fn pull(&self, profile_id: i32) -> anyhow::Result<Option<Vec<SyncedServer>>> {
+        let response = self
+            .core
+            .supabase
+            .rpc("sync_pull_media_servers", json!({ "p_profile_id": profile_id }))
+            .await?;
+        let Some(row) = response.as_array().and_then(|rows| rows.first()) else { return Ok(None) };
+        match row.get("servers_json") {
+            None => Ok(Some(Vec::new())),
+            Some(servers) => Ok(Some(serde_json::from_value(servers.clone())?)),
+        }
+    }
+
+    async fn push(&self, snapshot: ServerSyncSnapshot) -> anyhow::Result<()> {
+        let app = self.core.app();
+        let target = app.clone();
+        let uploaded = self
+            .refused_types
+            .upload(snapshot, move |allowed: ServerSyncSnapshot| {
+                let app = target.clone();
+                async move {
+                    let mut params = Map::new();
+                    params.insert("p_profile_id".to_string(), Value::from(allowed.profile_id));
+                    params.insert("p_servers".to_string(), to_sync_payload(&allowed.servers));
+                    put_sync_origin_client_id(&app, &mut params);
+                    app.core.supabase.rpc("sync_push_media_servers", Value::Object(params)).await?;
+                    anyhow::Ok(())
+                }
+            })
+            .await?;
+        app.servers.server_repository.mark_pushed(&uploaded);
+        Ok(())
+    }
+
+    fn can_sync(&self, profile_id: i32) -> bool {
+        let app = self.core.app();
+        if !app.core.server_configuration.active.value().capabilities.media_server_sync {
+            return false;
+        }
+        matches!(app.account.auth_repository.state.value(), AuthState::Authenticated { is_anonymous: false, .. })
+            && app.account.profile_repository.active_profile_id() == profile_id
+    }
 }

@@ -1,30 +1,144 @@
-//! TmdbService.kt, TmdbMetadataService.kt, TmdbImages.kt, TmdbAgeRatings.kt, ProgressiveTmdbEnrichment.kt
+//! TmdbService.kt, and the entity types at the end of TmdbMetadataService.kt.
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 
-use crate::content::{MetaDetails, PersonDetail};
 use crate::core::Core;
 use crate::home::MetaPreview;
 
-use super::tmdb_settings::TmdbSettings;
+/// ktor `encodeURLParameter`: only the unreserved characters stay as they are.
+const PARAMETER: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
+
+#[derive(Default)]
+struct Caches {
+    imdb_to_tmdb: HashMap<String, String>,
+    tmdb_to_imdb: HashMap<String, String>,
+}
 
 pub struct TmdbService {
-    #[allow(dead_code)]
     core: Arc<Core>,
+    caches: parking_lot::Mutex<Caches>,
+}
+
+#[derive(Deserialize)]
+struct TmdbFindResponse {
+    #[serde(default)]
+    movie_results: Vec<TmdbExternalResult>,
+    #[serde(default)]
+    tv_results: Vec<TmdbExternalResult>,
+}
+
+#[derive(Deserialize)]
+struct TmdbExternalResult {
+    id: i32,
+}
+
+#[derive(Deserialize)]
+struct TmdbExternalIdsResponse {
+    #[serde(default)]
+    imdb_id: Option<String>,
+}
+
+fn starts_with_tt(value: &str) -> bool {
+    value.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("tt"))
 }
 
 impl TmdbService {
-    pub fn new(core: Arc<Core>) -> Self { Self { core } }
-    pub async fn ensure_tmdb_id(&self, _video_id: &str, _media_type: &str, _fallback_imdb_id: Option<&str>) -> Option<String> { todo!() }
-    pub async fn tmdb_to_imdb(&self, _tmdb_id: i32, _media_type: &str) -> Option<String> { todo!() }
+    pub fn new(core: Arc<Core>) -> Self { Self { core, caches: Default::default() } }
+
+    pub async fn ensure_tmdb_id(&self, video_id: &str, media_type: &str, fallback_imdb_id: Option<&str>) -> Option<String> {
+        let id = video_id.strip_prefix("tmdb:").unwrap_or(video_id);
+        let id = id.strip_prefix("movie:").unwrap_or(id);
+        let id = id.strip_prefix("series:").unwrap_or(id);
+        let normalized = id.split(':').next().unwrap_or("").split('/').next().unwrap_or("").trim();
+
+        if normalized.is_empty() { return None; }
+        if normalized.chars().all(|c| c.is_numeric()) { return Some(normalized.to_string()); }
+        if starts_with_tt(normalized) { return self.imdb_to_tmdb(normalized, media_type).await; }
+
+        // Fallback: use the IMDB ID supplied by the addon's meta response
+        let fallback = fallback_imdb_id
+            .map(|v| v.trim().split(':').next().unwrap_or(""))
+            .filter(|v| starts_with_tt(v))?;
+        self.imdb_to_tmdb(fallback, media_type).await
+    }
+
+    pub async fn tmdb_to_imdb(&self, tmdb_id: i32, media_type: &str) -> Option<String> {
+        let kind = Self::normalize_media_type(media_type);
+        let cache_key = format!("{tmdb_id}:{kind}");
+        if let Some(found) = self.caches.lock().tmdb_to_imdb.get(&cache_key) { return Some(found.clone()); }
+
+        let endpoint = if kind == "tv" { format!("tv/{tmdb_id}/external_ids") } else { format!("movie/{tmdb_id}/external_ids") };
+        let app = self.core.app();
+        let body: TmdbExternalIdsResponse = app.metadata.tmdb_metadata_service.fetch(&endpoint, &[]).await?;
+        let imdb_id = body.imdb_id.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())?;
+
+        let mut caches = self.caches.lock();
+        caches.tmdb_to_imdb.insert(cache_key, imdb_id.clone());
+        caches.imdb_to_tmdb.insert(format!("{imdb_id}:{kind}"), tmdb_id.to_string());
+        Some(imdb_id)
+    }
+
+    async fn imdb_to_tmdb(&self, imdb_id: &str, media_type: &str) -> Option<String> {
+        let kind = Self::normalize_media_type(media_type);
+        let cache_key = format!("{imdb_id}:{kind}");
+        if let Some(found) = self.caches.lock().imdb_to_tmdb.get(&cache_key) { return Some(found.clone()); }
+
+        let app = self.core.app();
+        let query = [("external_source".to_string(), "imdb_id".to_string())];
+        let body: TmdbFindResponse =
+            app.metadata.tmdb_metadata_service.fetch(&format!("find/{imdb_id}"), &query).await?;
+        let movie = body.movie_results.first().map(|r| r.id);
+        let tv = body.tv_results.first().map(|r| r.id);
+        let found = match kind.as_str() {
+            "movie" => movie,
+            "tv" => tv,
+            _ => movie.or(tv),
+        }
+        .filter(|id| *id > 0)
+        .map(|id| id.to_string());
+
+        match &found {
+            Some(id) => {
+                let mut caches = self.caches.lock();
+                caches.imdb_to_tmdb.insert(cache_key, id.clone());
+                caches.tmdb_to_imdb.insert(format!("{id}:{kind}"), imdb_id.to_string());
+            }
+            None => crate::core::log::line("TmdbService", &format!("No TMDB ID found for {imdb_id} ({kind})")),
+        }
+        found
+    }
+
+    pub fn normalize_media_type(media_type: &str) -> String {
+        let lower = media_type.trim().to_lowercase();
+        match lower.as_str() {
+            "movie" | "film" => "movie".into(),
+            "tv" | "series" | "show" | "tvshow" => "tv".into(),
+            _ => lower,
+        }
+    }
 }
 
 /// `buildTmdbUrl(endpoint, apiKey, query)`
-pub fn build_tmdb_url(_endpoint: &str, _api_key: &str, _query: &[(String, String)]) -> String { todo!() }
-pub fn build_image_url(_path: Option<&str>, _size: &str) -> Option<String> { todo!() }
-pub fn normalize_tmdb_language(_language: Option<&str>) -> String { todo!() }
-pub fn tmdb_image_languages(_language: &str) -> String { todo!() }
+pub fn build_tmdb_url(endpoint: &str, api_key: &str, query: &[(String, String)]) -> String {
+    build_tmdb_url_with_base("https://api.themoviedb.org/3", endpoint, api_key, query)
+}
+
+pub(crate) fn build_tmdb_url_with_base(base: &str, endpoint: &str, api_key: &str, query: &[(String, String)]) -> String {
+    let mut params: Vec<(&str, &str)> = vec![("api_key", api_key)];
+    for (key, value) in query {
+        if value.trim().is_empty() { continue; }
+        match params.iter_mut().find(|(k, _)| *k == key.as_str()) {
+            Some(slot) => slot.1 = value,
+            None => params.push((key, value)),
+        }
+    }
+    let joined: Vec<String> =
+        params.iter().map(|(k, v)| format!("{k}={}", utf8_percent_encode(v, PARAMETER))).collect();
+    format!("{base}/{}?{}", endpoint.strip_prefix('/').unwrap_or(endpoint), joined.join("&"))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TmdbEntityKind {
@@ -49,6 +163,10 @@ pub enum TmdbEntityMediaType {
     Tv,
 }
 
+impl TmdbEntityMediaType {
+    pub fn value(&self) -> &'static str { match self { Self::Movie => "movie", Self::Tv => "tv" } }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TmdbEntityRailType {
     #[serde(rename = "popular")]
@@ -57,6 +175,13 @@ pub enum TmdbEntityRailType {
     TopRated,
     #[serde(rename = "recent")]
     Recent,
+}
+
+impl TmdbEntityRailType {
+    pub const ENTRIES: [Self; 3] = [Self::Popular, Self::TopRated, Self::Recent];
+    pub fn value(&self) -> &'static str {
+        match self { Self::Popular => "popular", Self::TopRated => "top_rated", Self::Recent => "recent" }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -91,40 +216,4 @@ pub struct TmdbEntityRailPageResult {
     pub items: Vec<MetaPreview>,
     pub has_more: bool,
     pub failed: bool,
-}
-
-/// ProgressiveTmdbEnrichment.kt stages.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TmdbEnrichmentStage { BasicInfo, Details, Artwork, Credits, Episodes, MoreLikeThis, Collections, Trailers }
-
-/// Result of the TMDB details fetch (`TmdbEnrichment`).
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct TmdbEnrichment {
-    pub tmdb_id: Option<String>,
-    pub imdb_id: Option<String>,
-    pub title: Option<String>,
-    pub original_title: Option<String>,
-}
-
-/// `TmdbFailureTracker`
-#[derive(Default)]
-pub struct TmdbFailureTracker;
-
-pub type ProgressCallback = Box<dyn Fn(MetaDetails, std::collections::HashSet<TmdbEnrichmentStage>) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
-
-pub struct TmdbMetadataService {
-    #[allow(dead_code)]
-    core: Arc<Core>,
-}
-
-impl TmdbMetadataService {
-    pub fn new(core: Arc<Core>) -> Self { Self { core } }
-    pub fn cached_original_title(&self, _tmdb_id: &str, _type: &str) -> Option<String> { todo!() }
-    pub async fn fetch_person_detail(&self, _person_id: i32, _prefer_crew_credits: Option<bool>) -> Option<PersonDetail> { todo!() }
-    pub async fn fetch_entity_browse(&self, _entity_kind: TmdbEntityKind, _entity_id: i32, _source_type: &str, _fallback_name: Option<&str>) -> Option<TmdbEntityBrowseData> { todo!() }
-    pub async fn fetch_entity_rail_page(&self, _entity_kind: TmdbEntityKind, _entity_id: i32, _media_type: TmdbEntityMediaType, _rail_type: TmdbEntityRailType, _language: &str, _page: i32) -> TmdbEntityRailPageResult { todo!() }
-    pub async fn enrich_meta(&self, _meta: MetaDetails, _fallback_item_id: &str, _settings: &TmdbSettings, _include_episodes: bool, _on_progress: Option<ProgressCallback>) -> MetaDetails { todo!() }
-    pub async fn enrich_episodes(&self, _meta: MetaDetails, _fallback_item_id: &str, _settings: &TmdbSettings) -> MetaDetails { todo!() }
-    pub async fn fetch_standalone_meta(&self, _type: &str, _id: &str, _settings: &TmdbSettings) -> Option<MetaDetails> { todo!() }
-    pub fn clear_details_caches(&self) { todo!() }
 }
