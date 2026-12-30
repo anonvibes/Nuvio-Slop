@@ -229,7 +229,8 @@ function DebridPreferenceDialogs({ active, setActive, preferences, onSave }: { a
   if (optionGroup) {
     const selected = preferences[optionGroup.field] ?? [];
     return <DebridMultiChoiceDialog title={optionGroup.title} values={optionGroup.choices} selected={selected} onClose={() => setActive(null)} onSave={(values) => {
-      const normalized = values.length || !optionGroup.field.startsWith('preferred') ? values : optionGroup.choices;
+      // No preferred language means "Any"; the other preferred lists default to every choice.
+      const normalized = values.length || !optionGroup.field.startsWith('preferred') || optionGroup.field === 'preferredLanguages' ? values : optionGroup.choices;
       onSave({ ...preferences, [optionGroup.field]: normalized });
     }} />;
   }
@@ -253,7 +254,7 @@ function DebridSingleChoiceDialog<T extends string | number>({ title, options, s
   </Dialog>;
 }
 
-const SIZE_PRESET_VALUES_GB = [0, 0.5, 1, 2, 5, 10, 20, 50, 100];
+const SIZE_PRESET_VALUES_GB = [0, 1, 2, 5, 10, 20, 50, 100];
 const SIZE_CUSTOM_KEY = 'custom';
 
 function sizePresetKey(value: number): string {
@@ -262,7 +263,7 @@ function sizePresetKey(value: number): string {
 }
 function sizeOptionLabel(value: number): string {
   if (value <= 0) return 'Any';
-  return value < 1 ? `${Math.round(value * 1000)} MB` : `${value} GB`;
+  return `${value} GB`;
 }
 function sizeKeyLabel(key: string, text: string): string {
   if (key === 'any') return 'Any';
@@ -272,8 +273,9 @@ function sizeKeyLabel(key: string, text: string): string {
 function sizeKeyValue(key: string, text: string): number | null {
   if (key === 'any') return 0;
   if (key === SIZE_CUSTOM_KEY) {
-    const value = Number(text.replace(',', '.'));
-    return Number.isFinite(value) && value > 0 ? value : null;
+    // Saved as whole gigabytes, up to 100.
+    const value = Number(text);
+    return Number.isInteger(value) && value >= 1 && value <= 100 ? value : null;
   }
   const value = Number(key);
   return Number.isFinite(value) ? value : null;
@@ -298,7 +300,7 @@ export function DebridSizeRangeDialog({ min, max, onClose, onSave }: { min: numb
       <button type="button" className="debrid-size-select" aria-haspopup="listbox" aria-expanded={openField === kind} aria-label={label} onClick={() => setOpenField(openField === kind ? null : kind)}>
         <span>{sizeKeyLabel(key, text)}</span><ChevronDown size={18} aria-hidden="true" />
       </button>
-      {key === SIZE_CUSTOM_KEY && <input className="debrid-size-custom-input" type="number" min="0.1" step="0.1" inputMode="decimal" placeholder="Size in GB" aria-label={`${label} in GB`} value={text} onChange={(event) => { const value = event.target.value; if (kind === 'min') setMinText(value); else setMaxText(value); }} />}
+      {key === SIZE_CUSTOM_KEY && <input className="debrid-size-custom-input" type="number" min="1" max="100" step="1" inputMode="numeric" placeholder="Size in GB" aria-label={`${label} in GB`} value={text} onChange={(event) => { const value = event.target.value; if (kind === 'min') setMinText(value); else setMaxText(value); }} />}
     </div>;
   };
   return <Dialog label="Size range" onClose={onClose} className="settings-choice-dialog debrid-result-dialog debrid-size-dialog">
@@ -316,7 +318,7 @@ export function DebridSizeRangeDialog({ min, max, onClose, onSave }: { min: numb
     <DebridDialogActions onClear={() => { setMinKey('any'); setMaxKey('any'); setMinText(''); setMaxText(''); setError(''); }} onSave={() => {
       const minValue = sizeKeyValue(minKey, minText);
       const maxValue = sizeKeyValue(maxKey, maxText);
-      if (minValue == null || maxValue == null) { setError('Enter a size greater than 0 GB.'); return; }
+      if (minValue == null || maxValue == null) { setError('Enter a whole number of GB from 1 to 100.'); return; }
       if (maxValue > 0 && minValue > maxValue) { setError('Maximum size must be at least the minimum size.'); return; }
       onSave(minValue, maxValue);
     }} />
