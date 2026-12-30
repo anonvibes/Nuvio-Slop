@@ -52,10 +52,28 @@ fn main() {
         "IMDB_RATINGS_API_BASE_URL",
         "IMDB_TAPFRAME_API_BASE_URL",
         "PREMIUMIZE_CLIENT_ID",
+        "CONTRIBUTIONS_URL",
+        "SUPPORTERS_WALL_URL",
+        "DONATIONS_BASE_URL",
+        "DONATIONS_DONATE_URL",
     ] {
         if let Some(value) = props.get(key) {
             println!("cargo:rustc-env=NUVIO_CFG_{key}={value}");
         }
+    }
+    // Desktop version, in the Gradle order: environment, local.properties, DesktopVersion.properties.
+    let desktop = root.join("composeApp/Configuration/DesktopVersion.properties");
+    println!("cargo:rerun-if-changed={}", desktop.display());
+    let desktop = fs::read_to_string(&desktop).map(|t| parse(&t)).unwrap_or_default();
+    for (key, file_key) in [("NUVIO_DESKTOP_VERSION_NAME", "VERSION_NAME"), ("NUVIO_DESKTOP_VERSION_CODE", "VERSION_CODE")] {
+        println!("cargo:rerun-if-env-changed={key}");
+        let value = env::var(key)
+            .ok()
+            .or_else(|| props.get(key).cloned())
+            .or_else(|| desktop.get(file_key).cloned())
+            .map(|v| v.trim().to_string())
+            .unwrap_or_default();
+        println!("cargo:rustc-env=NUVIO_CFG_{key}={value}");
     }
     let version = root.join("iosApp/Configuration/Version.xcconfig");
     println!("cargo:rerun-if-changed={}", version.display());

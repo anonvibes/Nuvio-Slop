@@ -222,6 +222,8 @@ pub struct EngineEvent {
     pub dropped_events: i64,
     pub torrent_id: Option<String>,
     pub message: Option<String>,
+    /// Decoded like Kotlin's EngineEvent; Kotlin never reads it either.
+    #[allow(dead_code)]
     pub file_index: Option<i32>,
     pub stream_id: Option<String>,
     pub stream_url: Option<String>,

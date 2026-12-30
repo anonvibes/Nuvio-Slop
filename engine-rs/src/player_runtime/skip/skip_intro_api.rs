@@ -28,9 +28,9 @@ async fn http_get_text(core: &Core, url: &str) -> Result<String, HttpError> {
 
 impl SkipIntroApi {
     pub fn new(core: Arc<Core>) -> Self {
-        // intro_db_url: Kotlin IntroDbConfig.URL (local.properties INTRODB_API_URL, compiled in). The Rust build
-        // does not compile that key in, so IntroDB stays unconfigured (every IntroDB call answers "nothing").
-        Self { core, intro_db_url: String::new(), aniskip_base: ANISKIP_BASE.to_string(), anime_skip_url: ANIMESKIP_BASE.to_string() }
+        // intro_db_url: Kotlin IntroDbConfig.URL (local.properties INTRODB_API_URL, compiled in by build.rs).
+        let intro_db_url = option_env!("NUVIO_CFG_INTRODB_API_URL").unwrap_or("").to_string();
+        Self { core, intro_db_url, aniskip_base: ANISKIP_BASE.to_string(), anime_skip_url: ANIMESKIP_BASE.to_string() }
     }
 
     fn intro_db_base(&self) -> String {

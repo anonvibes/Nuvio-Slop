@@ -417,22 +417,16 @@ fn shelf_json(section: &crate::home::HomeCatalogSection) -> Value {
     })
 }
 
-/// Kotlin `isHomeContentLoading` (BridgeHomeLoadingState.kt).
+/// Kotlin `isHomeContentLoading` (BridgeHomeLoadingState.kt), with the Kids filter applied to the add-ons.
 fn is_home_content_loading(app: &App, catalogs_loading: bool, addons: &crate::content::AddonsUiState) -> bool {
-    catalogs_loading
-        || addons.profile_load_pending
-        || crate::content::has_pending_enabled_manifests(&crate::account::for_kids_catalogs(&addons.addons, active_profile(app).as_ref()))
+    let for_kids = crate::account::for_kids_catalogs(&addons.addons, active_profile(app).as_ref());
+    crate::home::bridge::is_home_content_loading(catalogs_loading, addons, &for_kids)
 }
 
-/// Kotlin `homeContentError` (BridgeHomeLoadingState.kt).
+/// Kotlin `homeContentError` (BridgeHomeLoadingState.kt), with the Kids filter applied to the add-ons.
 fn home_content_error(app: &App, catalog_error: Option<String>, addons: &crate::content::AddonsUiState, has_content: bool) -> Option<String> {
-    catalog_error.or_else(|| addons.profile_load_error.clone()).or_else(|| {
-        if !has_content {
-            crate::content::first_enabled_manifest_error(&crate::account::for_kids_catalogs(&addons.addons, active_profile(app).as_ref()))
-        } else {
-            None
-        }
-    })
+    let for_kids = crate::account::for_kids_catalogs(&addons.addons, active_profile(app).as_ref());
+    crate::home::bridge::home_content_error(catalog_error, addons, &for_kids, has_content)
 }
 
 /// Kotlin `homeJson()`.

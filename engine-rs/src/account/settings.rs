@@ -430,5 +430,3 @@ impl SupportersContributorsRepository {
     pub async fn load(&self) -> anyhow::Result<serde_json::Value> { todo!() }
 }
 
-/// TrackingSettingsPage.kt `effectiveTrackingRecommendationsSource`.
-pub fn effective_tracking_recommendations_source(_selected: Option<&str>) -> String { todo!() }

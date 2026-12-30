@@ -60,7 +60,7 @@ impl ActivityTimeline {
             return base;
         }
         let word = self.packed.get(word_index).copied().unwrap_or(0);
-        base + (word & ((1i64 << bit_index) - 1)).count_ones() as i32
+        base + (word & (1i64 << bit_index).wrapping_sub(1)).count_ones() as i32
     }
 }
 
@@ -847,7 +847,7 @@ fn packed_activity_window(packed: &[i64], start_bit: i32) -> i64 {
 
 fn activity_range_mask(first_bit: i32, last_bit: i32) -> i64 {
     let lower = -1i64 << first_bit;
-    let upper = if last_bit == 63 { -1i64 } else { (1i64 << (last_bit + 1)) - 1 };
+    let upper = if last_bit == 63 { -1i64 } else { (1i64 << (last_bit + 1)).wrapping_sub(1) };
     lower & upper
 }
 

@@ -1,5 +1,4 @@
 //! AddonModels.kt, AddonCatalogRequirements.kt, AddonTransportUrls.kt, ManagedProfileAddons.kt (stage 1: signatures).
-#![allow(dead_code)]
 
 use serde::{Deserialize, Serialize};
 

@@ -82,15 +82,15 @@ impl NativePlayback {
     }
 
     /// Kotlin `snapshot()`.
-    pub fn snapshot(&self, app: &App) -> Value {
+    pub fn snapshot(&self) -> Value {
         let status = self.status.lock().clone();
-        let active = self.session.lock().is_some();
+        let session = self.session.lock().clone();
         json!({
             "state": status.state,
             "phase": status.phase,
-            "active": active,
-            // DesktopPlayerPictureInPicture.isEnabled: picture-in-picture is not driven by the ported runtime yet.
-            "isInPip": active && false,
+            "active": session.is_some(),
+            // Kotlin `session != null && DesktopPlayerPictureInPicture.isEnabled`.
+            "isInPip": session.is_some_and(|s| s.runtime.is_in_picture_in_picture()),
             "error": status.error,
         })
     }
@@ -107,11 +107,11 @@ impl NativePlayback {
 
     /// Kotlin `publishState()` = onPlaybackStateChanged(snapshot()) = emit("playback", ...).
     fn publish_state(&self, app: &App) {
-        app.core.bridge.emit("playback", self.snapshot(app));
+        app.core.bridge.emit("playback", self.snapshot());
     }
 
     fn publish_with(&self, app: &App, key: &str, value: Value) {
-        let mut data = match self.snapshot(app) {
+        let mut data = match self.snapshot() {
             Value::Object(map) => map,
             _ => Map::new(),
         };

@@ -1,7 +1,6 @@
 //! Area `watch`. See engine-rs/PORTING.md before adding code here.
 //! Kotlin packages: features/watched, features/watching/{application,domain,sync}, features/watchprogress,
 //! and desktop-bridge WatchedBridge / OfflinePlaybackSync / PlaybackResumePrompt.
-#![allow(unused_variables, dead_code)]
 
 use std::sync::Arc;
 
@@ -45,7 +44,6 @@ pub use watch_progress_models::build_playback_video_id;
 
 /// Kotlin objects of this area, as `app.watch.<object_name>`.
 pub struct Service {
-    core: Arc<Core>,
     pub watch_progress_repository: WatchProgressRepository,
     pub watched_repository: WatchedRepository,
     pub continue_watching_preferences_repository: ContinueWatchingPreferencesRepository,
@@ -73,7 +71,6 @@ impl Service {
             supabase_watched_sync_adapter: Arc::new(SupabaseWatchedSyncAdapter::new(core.clone())),
             watched_bridge: WatchedBridge::new(core.clone()),
             playback_resume_prompt: PlaybackResumePrompt::default(),
-            core,
         }
     }
 }

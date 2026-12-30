@@ -129,6 +129,8 @@ impl SubtitleEntryWire {
 /// What a Silo playback needs to keep reporting to the server after it started.
 pub(crate) struct SiloPlayState {
     pub installation_id: String,
+    /// Kept like Kotlin's SiloPlayState.itemId, which is never read either.
+    #[allow(dead_code)]
     pub item_id: String,
     pub timeline_offset_seconds: f64,
     sequence: AtomicI64,

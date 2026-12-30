@@ -13,8 +13,11 @@ use crate::core::{log, Core};
 
 use super::appearance::PresenceSnapshot;
 
-/// Kotlin `DiscordConfig.CLIENT_ID` (the build default in composeApp/build.gradle.kts).
-pub const DISCORD_CLIENT_ID: &str = "1538974392376369212";
+/// Kotlin `DiscordConfig.CLIENT_ID`: local.properties NUVIO_DISCORD_CLIENT_ID, else the build default.
+pub const DISCORD_CLIENT_ID: &str = match option_env!("NUVIO_CFG_NUVIO_DISCORD_CLIENT_ID") {
+    Some(value) => value,
+    None => "1538974392376369212",
+};
 
 const OPCODE_HANDSHAKE: i32 = 0;
 const OPCODE_FRAME: i32 = 1;
@@ -349,6 +352,9 @@ impl DiscordPresenceManager {
 
     /// Follows the Discord setting. Needs the tokio runtime.
     pub fn start(&self) {
+        if DISCORD_CLIENT_ID.trim().is_empty() {
+            return;
+        }
         let core = self.core.clone();
         let job = tokio::spawn(async move {
             let app = core.app();

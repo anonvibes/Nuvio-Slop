@@ -182,7 +182,7 @@ async fn run_script(app: Arc<App>, script: Script, token: CancellationToken) -> 
             done.notified().await;
             Ok(())
         })
-        .await?;
+        .await??;
     let result = captured.borrow_mut().take().ok_or_else(|| anyhow::anyhow!("Plugin returned nothing"));
     result
 }

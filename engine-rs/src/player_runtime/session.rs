@@ -276,6 +276,11 @@ impl PlaybackSession {
         self.state.lock().error_message.clone()
     }
 
+    /// Kotlin `DesktopPlayerPictureInPicture.isEnabled` for the player of this session.
+    pub fn is_in_picture_in_picture(&self) -> bool {
+        self.player.lock().as_ref().is_some_and(|p| p.is_picture_in_picture_active())
+    }
+
     pub fn player(&self) -> Option<PlayerSession> {
         self.player.lock().clone()
     }

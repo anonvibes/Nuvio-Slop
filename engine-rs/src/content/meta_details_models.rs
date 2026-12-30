@@ -1,5 +1,4 @@
 //! MetaDetailsModels.kt, PersonDetail.kt, EpisodeRatingsVisibility.kt (stage 1: types).
-#![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
 

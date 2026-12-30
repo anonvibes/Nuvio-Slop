@@ -12,7 +12,7 @@ use crate::tracking::tracking_reads::TrackingRefreshIntent;
 pub const SIMKL_API_BASE_URL: &str = "https://api.simkl.com";
 
 /// Kotlin `SimklConfig` (compiled-in client settings). Never log these values.
-/// Empty until build.rs emits NUVIO_CFG_SIMKL_CLIENT_ID (release builds have none).
+/// From local.properties through build.rs (NUVIO_CFG_SIMKL_*); empty client id when the key is absent.
 pub struct SimklConfig;
 impl SimklConfig {
     pub fn client_id() -> String { option_env!("NUVIO_CFG_SIMKL_CLIENT_ID").unwrap_or("").to_string() }

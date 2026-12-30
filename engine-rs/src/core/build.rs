@@ -32,20 +32,20 @@ impl AppFeaturePolicy {
     pub const CUSTOM_SERVER_CONNECTIONS_ENABLED: bool = true;
 }
 
-/// composeApp/Configuration/DesktopVersion.properties; a release build may override both through the
-/// NUVIO_DESKTOP_VERSION_NAME / _CODE environment variables, as the Gradle build does.
-const DESKTOP_VERSION_NAME: &str = "0.1.42.1";
-const DESKTOP_VERSION_CODE: &str = "58";
+/// build.rs: NUVIO_DESKTOP_VERSION_NAME / _CODE from the environment, else local.properties, else
+/// composeApp/Configuration/DesktopVersion.properties, as the Gradle build does. Gradle's last fallbacks follow.
+const DESKTOP_VERSION_NAME: &str = "0.1.0";
+const DESKTOP_VERSION_CODE: &str = "1";
 
 pub struct AppVersionPolicy;
 
 impl AppVersionPolicy {
     pub fn display_version_name() -> &'static str {
-        option_env!("NUVIO_DESKTOP_VERSION_NAME").map(str::trim).filter(|v| !v.is_empty()).unwrap_or(DESKTOP_VERSION_NAME)
+        option_env!("NUVIO_CFG_NUVIO_DESKTOP_VERSION_NAME").map(str::trim).filter(|v| !v.is_empty()).unwrap_or(DESKTOP_VERSION_NAME)
     }
 
     pub fn display_version_code() -> i32 {
-        option_env!("NUVIO_DESKTOP_VERSION_CODE")
+        option_env!("NUVIO_CFG_NUVIO_DESKTOP_VERSION_CODE")
             .and_then(|v| v.trim().parse().ok())
             .or_else(|| DESKTOP_VERSION_CODE.parse().ok())
             .unwrap_or(1)

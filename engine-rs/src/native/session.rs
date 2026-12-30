@@ -628,6 +628,11 @@ impl PlayerSession {
         self.inner.resize_mode.lock().0
     }
 
+    /// Whether the video is in picture-in-picture (native PiP window or a reparented surface).
+    pub fn is_picture_in_picture_active(&self) -> bool {
+        self.inner.resize_mode.lock().1
+    }
+
     pub fn set_picture_in_picture_active(&self, active: bool) {
         self.inner.resize_mode.lock().1 = active;
         self.apply_resize_mode();

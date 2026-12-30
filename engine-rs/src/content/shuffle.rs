@@ -1,5 +1,4 @@
 //! features/shuffle/*.kt (stage 1: types and signatures).
-#![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;

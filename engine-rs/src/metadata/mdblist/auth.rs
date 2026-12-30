@@ -11,7 +11,7 @@ use crate::core::{Core, StateFlow};
 
 pub const AUTH_STORE: &str = "nuvio_mdblist_auth";
 
-/// Kotlin `MdbListConfig.CLIENT_ID` (local.properties `MDBLIST_CLIENT_ID`). Empty until build.rs passes it.
+/// Kotlin `MdbListConfig.CLIENT_ID` (local.properties `MDBLIST_CLIENT_ID`). Empty when local.properties has no such key.
 pub fn client_id() -> &'static str {
     option_env!("NUVIO_CFG_MDBLIST_CLIENT_ID").unwrap_or("")
 }
