@@ -182,9 +182,10 @@ function AppContent() {
   },[state.session.status,launchPicker,offlineDownloads]);
   const appearance = useFeatureSnapshot<{ theme?: string; customThemeColors?: string[]; amoledEnabled?: boolean; cardStyle?: Parameters<typeof posterMetrics>[0] }>('appearance');
   useEffect(() => { void initialize(); }, []);
-  // Saved language drives translated chrome; load it at startup so the first
-  // paint already reflects the profile's locale and document direction.
-  useEffect(() => { void refreshFeature('about').catch(() => {}); }, []);
+  // Saved language drives translated chrome. Kotlin only answers once there is a session,
+  // and a profile or account change drops the snapshot again.
+  const aboutMissing = !useFeatureSnapshot('about');
+  useEffect(() => { if (aboutMissing && state.session.status !== 'loading') void refreshFeature('about').catch(() => {}); }, [aboutMissing, state.session.status, state.session.activeProfile]);
   const themeId = appearance?.theme ?? state.settings.theme;
   const entry = resolveThemeEntry(state.settings.themes, themeId);
   const customColors = appearance?.customThemeColors;
