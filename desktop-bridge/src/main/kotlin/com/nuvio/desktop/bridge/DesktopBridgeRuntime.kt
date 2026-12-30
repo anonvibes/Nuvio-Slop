@@ -245,7 +245,7 @@ class DesktopBridgeRuntime {
             contexts = combine(NetworkStatusRepository.uiState, AuthRepository.state, ProfileRepository.state) { network, auth, profiles ->
                 OfflinePlaybackSyncContext(
                     online = network.condition == NetworkCondition.Online,
-                    accountId = (auth as? AuthState.Authenticated)?.takeUnless { it.isAnonymous }
+                    accountId = (auth as? AuthState.Authenticated)?.takeUnless { it.isAnonymous || it.sessionPending }
                         ?.userId?.takeIf(ProfileRepository::hasLoadedProfilesFor),
                     profileIds = profiles.profiles.map { it.profileIndex }.distinct(),
                 )

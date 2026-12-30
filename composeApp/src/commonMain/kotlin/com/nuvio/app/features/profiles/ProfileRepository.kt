@@ -210,6 +210,7 @@ object ProfileRepository {
 
     /** The server replaces the whole list on push, so writes start from a fresh read. */
     private suspend fun readProfilesForWrite(authState: AuthState.Authenticated): List<NuvioProfile>? {
+        if (authState.sessionPending) return null
         val profiles = if (authState.isAnonymous) _state.value.profiles else pullProfiles()
         return profiles.takeIf { AuthRepository.state.value == authState }
     }
