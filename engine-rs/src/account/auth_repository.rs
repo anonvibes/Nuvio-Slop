@@ -197,6 +197,8 @@ impl AuthRepository {
             }
             inner.initialized = false;
             inner.validated_remote_user_id = None;
+            // A sign-in seen on the previous server says nothing about this one.
+            inner.saw_session = false;
         }
         self.state.set(AuthState::Loading);
         self.initialize();

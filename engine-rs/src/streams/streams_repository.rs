@@ -649,8 +649,8 @@ impl AutoPlay {
     fn update(&self, change: impl FnOnce(&StreamsUiState) -> StreamsUiState) {
         let active = self.active.lock();
         if active.generation != self.generation { return; }
-        let next = change(&self.state.value());
-        self.state.set(next);
+        // Atomic, so a screen's consume, skip or filter change is never written over.
+        self.state.update(change);
     }
 
     fn all_streams(&self) -> Vec<StreamItem> {

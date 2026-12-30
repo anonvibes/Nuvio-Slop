@@ -287,11 +287,10 @@ fn follow_history<T: Clone + Send + Sync + 'static>(app: &Arc<App>, flow: &State
 
 fn observe(app: &Arc<App>) {
     // Kotlin `later`: these only keep other pages up to date, so they stay out of the way of the launch.
-    // (Kotlin also starts them as soon as the screens have their session; that signal is private to runtime.)
     let a = app.clone();
     tokio::spawn(async move {
         let app = a;
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        app.runtime.desktop_bridge_runtime.wait_for_screens().await;
         follow_history(&app, &app.watch.watch_progress_repository.ui_state);
         follow(&app, app.home.home_bridge.updates(), "homeExtras");
         follow(&app, &app.watch.continue_watching_preferences_repository.ui_state, "homeExtras");
@@ -318,10 +317,15 @@ fn observe(app: &Arc<App>) {
             addons.borrow_and_update();
             collections.borrow_and_update();
             servers.borrow_and_update();
-            lifecycle.update(&app).await;
-            let runtime = &app.runtime.desktop_bridge_runtime;
-            runtime.emit(&app, "home", crate::runtime::desktop_bridge_runtime::home_json(&app));
-            runtime.emit(&app, "appearance", crate::social::appearance_bridge::snapshot(&app));
+            {
+                // Never in the middle of a call. Read after the wait: a profile switch may have replaced
+                // both repositories meanwhile.
+                let _calls = app.core.bridge.lock_calls().await;
+                lifecycle.update(&app).await;
+                let runtime = &app.runtime.desktop_bridge_runtime;
+                runtime.emit(&app, "home", crate::runtime::desktop_bridge_runtime::home_json(&app));
+                runtime.emit(&app, "appearance", crate::social::appearance_bridge::snapshot(&app));
+            }
             tokio::select! {
                 r = addons.changed() => if r.is_err() { break },
                 r = collections.changed() => if r.is_err() { break },

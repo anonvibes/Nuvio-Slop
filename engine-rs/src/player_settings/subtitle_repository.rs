@@ -521,7 +521,12 @@ pub fn forwarded_subtitle_languages(preferred_language: &str, secondary_language
 }
 
 /// Kotlin `DesktopSubtitleFileCache.resolve` for a web link: download once into `<cache>/subtitle-files`.
-async fn download_subtitle(core: &Core, url: &str) -> Option<std::path::PathBuf> {
+/// DesktopSubtitleFileCache.resolve: the subtitle at `url` as a cached local file.
+pub async fn resolve_subtitle_file(
+    core: &Core,
+    url: &str,
+    headers: &std::collections::HashMap<String, String>,
+) -> Option<std::path::PathBuf> {
     let directory = core.storage.cache_dir().join("subtitle-files");
     let path = url.split('?').next()?.split('#').next()?;
     let extension = path
@@ -533,15 +538,14 @@ async fn download_subtitle(core: &Core, url: &str) -> Option<std::path::PathBuf>
     if std::fs::metadata(&target).is_ok_and(|m| m.is_file() && m.len() > 0) {
         return Some(target);
     }
-    let response = core
-        .http
-        .raw_following()
-        .get(url)
-        .header("User-Agent", "Nuvio/1.0")
-        .timeout(Duration::from_secs(25))
-        .send()
-        .await
-        .ok()?;
+    let mut request = core.http.raw_following().get(url).timeout(Duration::from_secs(25));
+    if !headers.keys().any(|k| k.eq_ignore_ascii_case("User-Agent")) {
+        request = request.header("User-Agent", "Nuvio/1.0");
+    }
+    for (name, value) in headers {
+        request = request.header(name.as_str(), value.as_str());
+    }
+    let response = request.send().await.ok()?;
     if !response.status().is_success() {
         return None;
     }
@@ -569,7 +573,7 @@ impl SubtitleCacheProvider {
             if !lower.starts_with("http://") && !lower.starts_with("https://") {
                 return Some(subtitle);
             }
-            let file = download_subtitle(&self.core, &subtitle.url).await?;
+            let file = resolve_subtitle_file(&self.core, &subtitle.url, &Default::default()).await?;
             let uri = url::Url::from_file_path(&file).ok()?;
             Some(SubtitleInput { url: uri.to_string(), ..subtitle })
         }))

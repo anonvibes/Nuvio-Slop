@@ -155,14 +155,16 @@ impl ProfileSettingsGuard {
         lock.set(lock.get() + 1);
         block()
     }
-    pub fn capture<T>(&self, profile_id: i32, read: impl FnOnce() -> T) -> (ProfileSettingsToken, T) {
+    /// The profile id is read under the lock, so a token never pairs one profile's id with the
+    /// next one's settings.
+    pub fn capture<T>(&self, profile_id: impl FnOnce() -> i32, read: impl FnOnce() -> T) -> (ProfileSettingsToken, T) {
         let lock = self.generation.lock();
-        let token = ProfileSettingsToken { profile_id, generation: lock.get() };
+        let token = ProfileSettingsToken { profile_id: profile_id(), generation: lock.get() };
         (token, read())
     }
-    pub fn run_if_current<T>(&self, token: ProfileSettingsToken, profile_id: i32, block: impl FnOnce() -> T) -> Option<T> {
+    pub fn run_if_current<T>(&self, token: ProfileSettingsToken, profile_id: impl FnOnce() -> i32, block: impl FnOnce() -> T) -> Option<T> {
         let lock = self.generation.lock();
-        if token != (ProfileSettingsToken { profile_id, generation: lock.get() }) {
+        if token != (ProfileSettingsToken { profile_id: profile_id(), generation: lock.get() }) {
             return None;
         }
         Some(block())
@@ -377,6 +379,14 @@ struct SettingsRow {
     updated_at: Option<String>,
 }
 
+struct SyncInFlight<'a>(&'a ProfileSettingsSync);
+impl Drop for SyncInFlight<'_> {
+    fn drop(&mut self) {
+        self.0.is_applying_remote_blob.store(false, Ordering::SeqCst);
+        self.0.is_server_sync_in_flight.store(false, Ordering::SeqCst);
+    }
+}
+
 pub struct ProfileSettingsSync {
     core: Arc<Core>,
     sync_mutex: tokio::sync::Mutex<()>,
@@ -467,9 +477,10 @@ impl ProfileSettingsSync {
             return false;
         }
         self.is_server_sync_in_flight.store(true, Ordering::SeqCst);
+        // Cleared on the way out even if the task is cancelled mid-request.
+        let in_flight = SyncInFlight(self);
         let result = self.sync_locked(profile_id, edited).await;
-        self.is_applying_remote_blob.store(false, Ordering::SeqCst);
-        self.is_server_sync_in_flight.store(false, Ordering::SeqCst);
+        drop(in_flight);
         result.unwrap_or_else(|error| {
             log::line("ProfileSettingsSync", &format!("pull(profileId={profile_id}) failed: {error}"));
             false
@@ -483,7 +494,7 @@ impl ProfileSettingsSync {
         let epoch = self.account_epoch.load(Ordering::SeqCst);
         let pending = app.metadata.tmdb_settings_storage.load_pending_preferences(profile_id);
         let synced = self.load_synced_signature(profile_id, user_id.as_deref());
-        let (token, local) = guard.capture(self.active_profile_id(), || self.export_settings_blob());
+        let (token, local) = guard.capture(|| self.active_profile_id(), || self.export_settings_blob());
         if token.profile_id != profile_id {
             return Ok(false);
         }
@@ -524,7 +535,7 @@ impl ProfileSettingsSync {
         }
         let mut applied = false;
         let mut upload = false;
-        let current = guard.run_if_current(token, self.active_profile_id(), || -> anyhow::Result<()> {
+        let current = guard.run_if_current(token, || self.active_profile_id(), || -> anyhow::Result<()> {
             let now = self.export_settings_blob();
             // What was changed here while the cloud copy was being fetched stays.
             let merged = merge_settings(&local, &now, &reconciled, true);
@@ -557,7 +568,7 @@ impl ProfileSettingsSync {
     async fn push_current_profile_to_remote_locked(&self, expected_profile_id: i32) -> bool {
         let app = self.core.app();
         let guard = &app.account.profile_repository.settings_guard;
-        let (token, (blob, pending)) = guard.capture(self.active_profile_id(), || {
+        let (token, (blob, pending)) = guard.capture(|| self.active_profile_id(), || {
             (
                 self.export_settings_blob(),
                 app.metadata.tmdb_settings_storage.load_pending_preferences(self.active_profile_id()),
@@ -621,11 +632,11 @@ impl ProfileSettingsSync {
 
     /// Save the kids setup defaults to both platform blobs, so desktop and mobile agree without
     /// copying either platform's unrelated settings.
-    pub async fn sync_kids_tmdb_settings(&self, profile_id: i32) {
+    pub async fn sync_kids_tmdb_settings(&self, profile_id: i32) -> anyhow::Result<()> {
         let _guard = self.sync_mutex.lock().await;
-        if let Err(error) = self.sync_kids_locked(profile_id).await {
+        self.sync_kids_locked(profile_id).await.inspect_err(|error| {
             log::line("ProfileSettingsSync", &format!("Kids TMDB settings sync failed for profile {profile_id}: {error}"));
-        }
+        })
     }
 
     async fn sync_kids_locked(&self, profile_id: i32) -> anyhow::Result<()> {
@@ -1556,7 +1567,7 @@ impl ProviderCredentialSync {
     async fn sync_locked(&self, profile_id: i32, scope: &ProviderCredentialScope) -> anyhow::Result<bool> {
         let app = self.core.app();
         let guard = &app.account.profile_repository.settings_guard;
-        let (token, local) = guard.capture(app.account.profile_repository.active_profile_id(), || -> anyhow::Result<_> {
+        let (token, local) = guard.capture(|| app.account.profile_repository.active_profile_id(), || -> anyhow::Result<_> {
             let Some(current) = self.current_snapshot(profile_id) else { return Ok(None) };
             let pending: Vec<_> = current
                 .values
@@ -1580,7 +1591,7 @@ impl ProviderCredentialSync {
             if let Some(pending) = local.values.iter().find(|v| v.provider == "tmdb").filter(|v| v.value == pending_key) {
                 self.push_snapshot(&local.with_values(vec![pending.clone()])).await?;
                 self.require_current_scope(scope)?;
-                guard.run_if_current(token, app.account.profile_repository.active_profile_id(), || {
+                guard.run_if_current(token, || app.account.profile_repository.active_profile_id(), || {
                     app.metadata.tmdb_settings_storage.clear_pending_api_key(profile_id, &pending_key)
                 });
             }
@@ -1594,7 +1605,7 @@ impl ProviderCredentialSync {
         if !pending.is_empty() {
             self.push_snapshot(&local.with_values(pending.clone())).await?;
             self.require_current_scope(scope)?;
-            guard.run_if_current(token, app.account.profile_repository.active_profile_id(), || {
+            guard.run_if_current(token, || app.account.profile_repository.active_profile_id(), || {
                 for v in &pending {
                     self.pending_clear_if_matches(profile_id, &v.provider, &v.value);
                 }
@@ -1610,7 +1621,7 @@ impl ProviderCredentialSync {
         let remote = local.merge_remote(&rows, true)?;
         let applied = remote != local;
         if applied {
-            let unchanged = guard.run_if_current(token, app.account.profile_repository.active_profile_id(), || -> anyhow::Result<bool> {
+            let unchanged = guard.run_if_current(token, || app.account.profile_repository.active_profile_id(), || -> anyhow::Result<bool> {
                 if self.current_snapshot(profile_id).as_ref() != Some(&local) {
                     return Ok(false);
                 }

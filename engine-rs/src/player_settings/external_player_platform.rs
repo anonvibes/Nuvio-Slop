@@ -1,6 +1,6 @@
 //! Port of ExternalPlayerPlatform(.desktop).kt, VideoHandler.kt, WindowsVideoPlayers.kt, DesktopPlayerIntent.kt
 //! (launch and command line) and the pure helpers of ExternalPlayerLauncherEffect.kt /
-//! ExternalPlayerLaunchCoordinator.kt. Progress tracking (MpvPlaybackMonitor / VlcPlaybackMonitor) is not ported.
+//! ExternalPlayerLaunchCoordinator.kt. Progress tracking is in external_playback.rs.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -564,23 +564,18 @@ impl ExternalPlayerPlatform {
         players().into_iter().map(|p| p.app).collect()
     }
 
-    /// The player runs on its own; its playback position is not read back (monitors not ported).
+    /// Starts the player; mpv and VLC also report their position back (see external_playback.rs).
+    /// Call inside the tokio runtime (`spawn_blocking` is fine).
     pub fn open(request: &ExternalPlayerPlaybackRequest, player_id: Option<&str>) -> ExternalPlayerOpenResult {
         let Some(player) = players().into_iter().find(|p| player_id.map_or(true, |id| p.app.id == id)) else {
             return ExternalPlayerOpenResult::NotConfigured;
         };
         let Some(command) = player.command(request) else { return ExternalPlayerOpenResult::Failed };
-        let Some((program, arguments)) = command.split_first() else { return ExternalPlayerOpenResult::Failed };
-        let mut process = std::process::Command::new(program);
-        process.args(arguments).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            process.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
-        match process.spawn() {
-            Ok(_) => ExternalPlayerOpenResult::Opened,
-            Err(_) => ExternalPlayerOpenResult::Failed,
+        let app = CORE.lock().as_ref().and_then(Weak::upgrade).map(|core| core.app());
+        if super::external_playback::launch_external_player(command, player.protocol.as_deref(), request, app) {
+            ExternalPlayerOpenResult::Opened
+        } else {
+            ExternalPlayerOpenResult::Failed
         }
     }
 
@@ -598,8 +593,13 @@ impl ExternalPlayerPlatform {
     }
 }
 
-#[cfg(windows)]
 fn choose_program_file(title: &str) -> Option<PathBuf> {
+    choose_file(title, "Programs\0*.exe\0\0")
+}
+
+/// The system "open file" dialog; `filter` is the Win32 double-NUL list. Blocks until it closes.
+#[cfg(windows)]
+pub(crate) fn choose_file(title: &str, filter: &str) -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
 
     #[repr(C)]
@@ -633,7 +633,7 @@ fn choose_program_file(title: &str) -> Option<PathBuf> {
         fn GetOpenFileNameW(value: *mut OpenFileNameW) -> i32;
     }
 
-    let filter: Vec<u16> = "Programs\0*.exe\0\0".encode_utf16().collect();
+    let filter: Vec<u16> = filter.encode_utf16().collect();
     let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
     let mut file = vec![0u16; 32_768];
     // SAFETY: every field may be zero; the buffers outlive the call and their sizes are passed with them.
@@ -653,7 +653,7 @@ fn choose_program_file(title: &str) -> Option<PathBuf> {
 }
 
 #[cfg(not(windows))]
-fn choose_program_file(_title: &str) -> Option<PathBuf> {
+pub(crate) fn choose_file(_title: &str, _filter: &str) -> Option<PathBuf> {
     None
 }
 

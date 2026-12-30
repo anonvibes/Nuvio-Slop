@@ -17,6 +17,7 @@ use parking_lot::Mutex;
 use crate::core::Core;
 
 pub mod controls_page;
+pub mod desktop_controller;
 pub mod engine;
 pub mod errors;
 #[cfg(windows)]
@@ -24,11 +25,13 @@ pub mod ffi;
 pub mod host_window;
 pub mod player;
 pub mod session;
+pub mod stream_startup_warmup;
 pub mod thumbnails;
 pub mod user_agent;
 #[cfg(windows)]
 mod win32;
 
+pub use desktop_controller::DesktopEngineController;
 pub use engine::PlayerEngineController;
 pub use host_window::{HostWindow, HostWindowEvent, HostWindowOptions};
 pub use player::{MpvSubtitleStyle, MpvTrack, ResizeMode};

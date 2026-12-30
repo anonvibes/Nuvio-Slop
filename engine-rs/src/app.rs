@@ -87,6 +87,7 @@ impl App {
         servers::register(self, &bridge);
         social::register(self, &bridge);
         player_settings::register(self, &bridge);
+        native::register(self, &bridge);
         player_runtime::register(self, &bridge);
         subsync_auto::register(self, &bridge);
         subsync_load::register(self, &bridge);

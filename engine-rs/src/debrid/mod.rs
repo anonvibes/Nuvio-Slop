@@ -79,6 +79,5 @@ impl Service {
 }
 
 /// Called once at startup. This area owns no bridge methods or topics (PORTING.md §9): `debrid.*`
-/// is tracking's IntegrationsBridge, `p2p.*` and the p2p snapshot are player_settings', and the
-/// "p2p" observer is the desktop runtime's.
+/// is tracking's IntegrationsBridge. There is no `p2p` topic: torrent playback was removed.
 pub fn register(_app: &Arc<App>, _bridge: &Bridge) {}

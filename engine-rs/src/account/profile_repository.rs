@@ -256,7 +256,11 @@ impl ProfileRepository {
 
     fn select_profile(&self, profile_index: i32) {
         let app: Arc<App> = self.core.app();
-        self.settings_guard.invalidate();
+        // Held for the whole switch, so a sync never reads a half-switched set of settings.
+        self.settings_guard.switching(|| self.select_profile_locked(&app, profile_index));
+    }
+
+    fn select_profile_locked(&self, app: &Arc<App>, profile_index: i32) {
         self.set_active_index(profile_index);
         app.home.custom_poster_url_repository.on_profile_changed();
         let selected = self.state.with(|s| s.profiles.iter().find(|p| p.profile_index == profile_index).cloned());
@@ -268,7 +272,7 @@ impl ProfileRepository {
         self.persist();
         app.watch.watched_repository.on_profile_changed(profile_index);
         app.tracking.tracking_settings_repository.on_profile_changed();
-        crate::tracking::tracking_provider_bootstrap::ensure_tracking_providers_registered(&app);
+        crate::tracking::tracking_provider_bootstrap::ensure_tracking_providers_registered(app);
         app.tracking.tracking_provider_registry.on_profile_changed();
         app.library.library_repository.on_profile_changed(profile_index);
         app.library.library_display_settings_repository.on_profile_changed();
@@ -302,7 +306,6 @@ impl ProfileRepository {
         app.social.data_saver_playback_repository.on_profile_changed();
         app.servers.server_repository.on_profile_changed();
         app.account.profile_settings_sync.on_profile_changed();
-        self.settings_guard.invalidate();
     }
 
     async fn push_profiles(&self, payloads: Vec<ProfilePushPayload>) -> bool {

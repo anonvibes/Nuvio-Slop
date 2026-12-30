@@ -554,7 +554,7 @@ impl SiloFlow {
                 (self.connected)(connection.name);
             }
             Err(error) => {
-                if self.current(generation) {
+                if self.current(generation) && !error.is_scope_changed() {
                     self.abandon();
                     self.fail(&error);
                 }

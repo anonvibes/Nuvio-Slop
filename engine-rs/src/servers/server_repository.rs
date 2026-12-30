@@ -630,7 +630,7 @@ impl ServerRepository {
 }
 
 fn scope_changed() -> ServerException {
-    ServerException::new(ServerFailure::Failed, Some("Server scope changed".into()))
+    ServerException::new(ServerFailure::Failed, Some(ServerException::SCOPE_CHANGED.into()))
 }
 
 fn merge_libraries(previous: &[ServerLibrary], current: Vec<ServerLibrary>) -> Vec<ServerLibrary> {

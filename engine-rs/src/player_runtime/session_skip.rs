@@ -1,21 +1,22 @@
 //! Skip intro / recap / outro of the headless player runtime (PlayerScreenRuntimeEffects.kt: the skip
 //! interval lookup, `recomputeChapterSkipIntervalsIfNeeded`, the active-interval LaunchedEffect with auto
-//! skip; PlayerScreenRuntimeUi.kt: the skip prompt fields; the `skipInterval` control).
-//!
-//! Not ported yet: the auto-skip notification text, the lookup timeout and offline check, intro
-//! submission, party publishing after a skip.
+//! skip and its notification; PlayerScreenRuntimeUi.kt: the skip prompt fields; the `skipInterval` control).
 
 use std::collections::HashSet;
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use serde_json::json;
 
 use crate::player_runtime::{
-    auto_skip_key, auto_skip_keys_completed_by, from_chapters, internal_skip_action, merge_skip_intervals,
-    resolve_skip_interval_lookup, segment_category, should_auto_skip, PlayerChapter, SkipInterval, SkipIntervalLookup,
+    auto_skip_key, auto_skip_keys_completed_by, from_chapters, internal_skip_action, intervals_at_seek_positions,
+    merge_skip_intervals, resolve_skip_interval_lookup, segment_category, should_auto_skip, AutoSkipSegmentType,
+    PlayerChapter, SkipInterval, SkipIntervalLookup,
 };
 
 use super::session::PlaybackSession;
+
+const SKIP_INTERVAL_RESOLVE_TIMEOUT_MS: u64 = 4_000;
 
 /// Per-playback skip state (the Kotlin runtime's `skipIntervals`, `activeSkipInterval`,
 /// `skipIntervalDismissed`, `autoSkippedIntervalKeys`, `autoSkippedIntervals`).
@@ -30,12 +31,32 @@ pub(crate) struct SkipState {
     dismissed: bool,
     auto_skipped_keys: HashSet<String>,
     auto_skipped: Vec<SkipInterval>,
+    /// The item the intervals belong to; a source switch of the same item keeps them.
+    item_key: Option<(String, Option<i32>, Option<i32>)>,
+    looked_up: bool,
+    /// The last seek the user made, so what it jumped into is not skipped for them.
+    last_manual_seek: Option<(i64, i64)>,
 }
 
-/// Kotlin `(contentType ?: parentMetaType).equals("movie", ignoreCase = true)`.
-fn is_movie(args: &super::session::PlaybackArgs) -> bool {
-    let content_type = if args.content_type.is_empty() { &args.parent_meta_type } else { &args.content_type };
-    content_type.eq_ignore_ascii_case("movie")
+fn playback_time(position_ms: i64) -> String {
+    let total = (position_ms / 1000).max(0);
+    let (hours, minutes, seconds) = (total / 3600, (total / 60) % 60, total % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes:02}:{seconds:02}")
+    }
+}
+
+/// `autoSkipNotificationMessage`
+fn auto_skip_message(interval: &SkipInterval, seek_position_ms: i64) -> Option<String> {
+    let what = match AutoSkipSegmentType::from_skip_interval_type(&interval.r#type)? {
+        AutoSkipSegmentType::Intro => "Intro",
+        AutoSkipSegmentType::Recap => "Recap",
+        AutoSkipSegmentType::Outro => "Outro",
+        AutoSkipSegmentType::MovieCredits => "Credits",
+    };
+    Some(format!("{what} skipped to {}", playback_time(seek_position_ms)))
 }
 
 /// PlayerScreenRuntimeUi.kt `skipPromptLabel`.
@@ -50,6 +71,33 @@ fn skip_prompt_label(r#type: &str) -> &'static str {
 }
 
 impl PlaybackSession {
+    fn is_movie(&self) -> bool {
+        self.content_type().eq_ignore_ascii_case("movie")
+    }
+
+    /// A new source drops its chapters; a new item drops everything.
+    pub(super) fn reset_skip_state(&self) {
+        let active = self.active();
+        let key = (active.video_id, active.season, active.episode);
+        {
+            let mut skip = self.skip.lock();
+            if skip.item_key.as_ref() != Some(&key) {
+                *skip = SkipState { item_key: Some(key), ..Default::default() };
+            } else {
+                skip.chapters.clear();
+                skip.chapter_intervals.clear();
+                skip.chapter_duration_ms = 0;
+            }
+        }
+        self.apply_skip_prompt_fields(0);
+    }
+
+    /// The seek of a finished timeline scrub.
+    pub(super) fn note_manual_skip_seek(&self, to_ms: i64) {
+        let from_ms = self.snapshot().position_ms;
+        self.skip.lock().last_manual_seek = Some((from_ms, to_ms));
+    }
+
     /// Called by the chapter loader with the normalized chapter list.
     pub(super) fn set_skip_chapters(&self, chapters: &[PlayerChapter]) {
         let mut skip = self.skip.lock();
@@ -63,7 +111,7 @@ impl PlaybackSession {
             skip.chapter_intervals = from_chapters(&skip.chapters, duration_ms);
             skip.chapter_duration_ms = duration_ms;
         }
-        skip.intervals = merge_skip_intervals(&skip.api_intervals, &skip.chapter_intervals, is_movie(&self.args));
+        skip.intervals = merge_skip_intervals(&skip.api_intervals, &skip.chapter_intervals, self.is_movie());
     }
 
     /// The active-interval LaunchedEffect, run on every snapshot.
@@ -76,7 +124,9 @@ impl PlaybackSession {
         let Some(app) = self.app() else { return };
         let settings = app.player_settings.player_settings_repository.ui_state.value();
         let snapshot = self.snapshot();
-        let mut auto_seek: Option<i64> = None;
+        let mut auto_seek: Option<(i64, Option<String>)> = None;
+        let active_source = self.active();
+        let may_auto_skip = self.initial_seek_applied() && self.initial_load_completed() && !self.is_party_control_locked();
         {
             let mut skip = self.skip.lock();
             let skip = &mut *skip;
@@ -84,15 +134,22 @@ impl PlaybackSession {
             if skip.intervals.is_empty() {
                 skip.active = None;
             } else {
-                let initial_position_ms = if self.args.initial_position_ms > 0 {
-                    self.args.initial_position_ms
-                } else if let (Some(fraction), true) = (self.args.initial_progress_fraction, snapshot.duration_ms > 0) {
+                let initial_position_ms = if active_source.initial_position_ms > 0 {
+                    active_source.initial_position_ms
+                } else if let (Some(fraction), true) = (active_source.initial_progress_fraction, snapshot.duration_ms > 0) {
                     (snapshot.duration_ms as f64 * fraction.clamp(0.0, 1.0) as f64) as i64
                 } else {
                     0
                 };
                 let completed = auto_skip_keys_completed_by(&skip.intervals, initial_position_ms);
                 skip.auto_skipped_keys.extend(completed);
+                if let Some((from_ms, to_ms)) = skip.last_manual_seek {
+                    for interval in intervals_at_seek_positions(&skip.intervals, from_ms, to_ms) {
+                        if !skip.auto_skipped.contains(&interval) {
+                            skip.auto_skipped.push(interval);
+                        }
+                    }
+                }
                 let position_sec = snapshot.position_ms as f64 / 1000.0;
                 let current = skip
                     .intervals
@@ -140,6 +197,7 @@ impl PlaybackSession {
                         && snapshot.is_playing
                         && !snapshot.is_loading
                         && !scrubbing
+                        && may_auto_skip
                         && should_auto_skip(&current, &settings.auto_skip_segment_types)
                         && !skip.auto_skipped.contains(&current)
                         && !skip.auto_skipped_keys.contains(&key)
@@ -150,20 +208,25 @@ impl PlaybackSession {
                             } else {
                                 action.target_ms
                             };
+                            auto_seek = Some((target, auto_skip_message(&current, target)));
                             skip.auto_skipped_keys.insert(key);
                             skip.auto_skipped.push(current);
                             skip.dismissed = true;
-                            auto_seek = Some(target);
                         }
                     }
                 }
             }
         }
-        if let Some(target) = auto_seek {
-            if let Some(player) = self.player() {
-                player.seek_to(target);
+        if let Some((target, message)) = auto_seek {
+            if !self.party_seek(target) {
+                if let Some(player) = self.player() {
+                    player.seek_to(target);
+                }
             }
             self.schedule_progress_sync_after_seek_now();
+            if let Some(message) = message {
+                self.notify(&message);
+            }
         }
         self.apply_skip_prompt_fields(snapshot.duration_ms);
     }
@@ -203,8 +266,10 @@ impl PlaybackSession {
                 action.target_ms
             }
         };
-        if let Some(player) = self.player() {
-            player.seek_to(target);
+        if !self.party_seek(target) {
+            if let Some(player) = self.player() {
+                player.seek_to(target);
+            }
         }
         self.schedule_progress_sync_after_seek_now();
         self.apply_skip_prompt_fields(snapshot.duration_ms);
@@ -213,50 +278,86 @@ impl PlaybackSession {
 
     /// Starts the skip interval lookup (IntroDB / AniSkip / Anime-Skip through SkipIntroRepository).
     pub(super) fn start_skip_interval_lookup(self: &Arc<Self>) {
+        let Some(app) = self.app() else { return };
+        if !app.player_settings.player_settings_repository.ui_state.value().skip_intro_enabled {
+            return;
+        }
+        if self.skip.lock().looked_up {
+            return;
+        }
+        let generation = self.generation();
         let weak = Arc::downgrade(self);
-        self.spawn_session_task(async move { load_skip_intervals(weak).await });
+        self.spawn_item_task(async move { load_skip_intervals(weak, generation).await });
     }
 }
 
-async fn load_skip_intervals(session: Weak<PlaybackSession>) {
+async fn load_skip_intervals(session: Weak<PlaybackSession>, generation: u64) {
     let Some(me) = session.upgrade() else { return };
     let Some(app) = me.app() else { return };
-    let args = me.args.clone();
+    let active = me.active();
+    let parent_meta_id = me.args.parent_meta_id.clone();
+    let parent_meta_type = me.args.parent_meta_type.clone();
+    let movie = me.is_movie();
     drop(me);
     let repo = &app.player_runtime.skip_intro_repository;
-    let intervals = if is_movie(&args) {
-        repo.get_movie_skip_intervals(Some(args.parent_meta_id.as_str()), Some(args.video_id.as_str()), true).await
+    let intervals = if movie {
+        repo.get_movie_skip_intervals(Some(parent_meta_id.as_str()), Some(active.video_id.as_str()), true).await
     } else {
-        let imdb_from_content = Some(args.parent_meta_id.as_str()).filter(|id| id.starts_with("tt"));
-        match resolve_skip_interval_lookup(Some(args.video_id.as_str()), args.season_number, args.episode_number) {
-            None => return,
-            Some(SkipIntervalLookup::Imdb { imdb_id, season, episode }) => {
-                repo.get_skip_intervals(Some(imdb_id.as_str()), season, episode, true).await
+        let lookup = resolve_skip_interval_lookup(Some(active.video_id.as_str()), active.season, active.episode);
+        let Some(lookup) = lookup else { return };
+        if app.core.network_status.ui_state.value().is_offline_like() {
+            return;
+        }
+        let imdb_from_content = Some(parent_meta_id.clone()).filter(|id| id.starts_with("tt")).or_else(|| {
+            app.content
+                .meta_details_repository
+                .peek(&parent_meta_type, &parent_meta_id)
+                .and_then(|meta| meta.imdb_id)
+                .filter(|id| id.starts_with("tt"))
+        });
+        let resolve = async {
+            match lookup {
+                SkipIntervalLookup::Imdb { imdb_id, season, episode } => {
+                    repo.get_skip_intervals(Some(imdb_id.as_str()), season, episode, true).await
+                }
+                SkipIntervalLookup::Mal { mal_id, episode } => {
+                    repo.get_skip_intervals_for_mal(
+                        &mal_id,
+                        episode,
+                        true,
+                        imdb_from_content.as_deref(),
+                        active.season,
+                        Some(active.episode.unwrap_or(episode)),
+                    )
+                    .await
+                }
+                SkipIntervalLookup::Kitsu { kitsu_id, episode } => {
+                    repo.get_skip_intervals_for_kitsu(
+                        &kitsu_id,
+                        episode,
+                        true,
+                        imdb_from_content.as_deref(),
+                        active.season,
+                        Some(active.episode.unwrap_or(episode)),
+                    )
+                    .await
+                }
             }
-            Some(SkipIntervalLookup::Mal { mal_id, episode }) => {
-                repo.get_skip_intervals_for_mal(
-                    &mal_id,
-                    episode,
-                    true,
-                    imdb_from_content,
-                    args.season_number,
-                    Some(args.episode_number.unwrap_or(episode)),
-                )
-                .await
-            }
-            Some(SkipIntervalLookup::Kitsu { kitsu_id, episode }) => {
-                repo.get_skip_intervals_for_kitsu(
-                    &kitsu_id,
-                    episode,
-                    true,
-                    imdb_from_content,
-                    args.season_number,
-                    Some(args.episode_number.unwrap_or(episode)),
-                )
-                .await
-            }
+        };
+        match tokio::time::timeout(Duration::from_millis(SKIP_INTERVAL_RESOLVE_TIMEOUT_MS), resolve).await {
+            Ok(intervals) => intervals,
+            Err(_) => return,
         }
     };
     let Some(me) = session.upgrade() else { return };
-    me.skip.lock().api_intervals = intervals;
+    if me.generation() != generation {
+        return;
+    }
+    {
+        let mut skip = me.skip.lock();
+        skip.looked_up = true;
+        skip.api_intervals = intervals;
+    }
+    let intervals = me.current_skip_intervals();
+    me.on_next_episode_threshold_changed(&intervals);
 }

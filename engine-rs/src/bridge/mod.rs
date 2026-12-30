@@ -133,7 +133,9 @@ impl MethodOptions {
     }
 }
 
-/// Rules applied to every call and event (DesktopBridgeRuntime.kt: Plex art links and Kids checks).
+/// Rules applied to every call and event (DesktopBridgeRuntime.kt: Plex art links, Kids checks and the
+/// work `dispatchFeature` does around a call).
+#[async_trait::async_trait]
 pub trait BridgeFilters: Send + Sync {
     /// Before a handler runs; an error refuses the call.
     fn request(&self, method: &str, params: Params) -> Result<Params, BridgeError>;
@@ -143,6 +145,13 @@ pub trait BridgeFilters: Send + Sync {
     fn screen_links(&self, value: Value) -> Value;
     /// An event's data; None drops the event.
     fn event(&self, topic: &str, data: Value) -> Option<Value>;
+    /// Before a handler runs, inside the call lock. The answer is handed to `after_call`.
+    async fn before_call(&self, _method: &str, _params: &Params) -> Option<i32> {
+        None
+    }
+    /// After a handler succeeded and before its reply goes out, still inside the call lock.
+    /// `beside` = the call ran beside other calls.
+    async fn after_call(&self, _method: &str, _beside: bool, _before: Option<i32>) {}
 }
 
 struct Method {
@@ -171,6 +180,11 @@ struct Inner {
     port: AtomicU64,
     extra_routes: Mutex<Option<Router>>,
     filters: RwLock<Option<Arc<dyn BridgeFilters>>>,
+    /// Which first snapshots a new screen gets, in this order. None = all, as registered.
+    snapshot_order: RwLock<Option<Vec<String>>>,
+    /// Grows with every playback.start, playback.stop and app.shutdown: a start still waiting for its
+    /// turn when it moved is cancelled (Kotlin `requestJobs["playback"]`).
+    playback_generation: AtomicU64,
 }
 
 /// Cheap to clone. Reach it as `core.bridge` (or `app.bridge()`).
@@ -201,6 +215,8 @@ impl Bridge {
                 port: AtomicU64::new(0),
                 extra_routes: Mutex::new(None),
                 filters: RwLock::new(None),
+                snapshot_order: RwLock::new(None),
+                playback_generation: AtomicU64::new(0),
             }),
         }
     }
@@ -230,6 +246,29 @@ impl Bridge {
         let mut snapshots = self.inner.snapshots.write();
         assert!(!snapshots.iter().any(|(name, _)| name == topic), "bridge snapshot registered twice: {topic}");
         snapshots.push((topic.to_string(), snapshot));
+    }
+
+    pub fn has_snapshot(&self, topic: &str) -> bool {
+        self.inner.snapshots.read().iter().any(|(name, _)| name == topic)
+    }
+
+    /// Kotlin `sendInitialSnapshots`: a new screen is sent exactly these topics, in this order.
+    pub fn set_snapshot_order(&self, topics: &[&str]) {
+        *self.inner.snapshot_order.write() = Some(topics.iter().map(|t| t.to_string()).collect());
+    }
+
+    fn initial_snapshots(&self) -> Vec<(String, Snapshot)> {
+        let registered = self.inner.snapshots.read().clone();
+        match self.inner.snapshot_order.read().as_ref() {
+            Some(order) => order.iter().filter_map(|topic| registered.iter().find(|(name, _)| name == topic).cloned()).collect(),
+            None => registered,
+        }
+    }
+
+    /// The lock ordinary calls run under (Kotlin `rpcMutex`), for observers that must not run in the
+    /// middle of one. Never take it inside a call that does not run beside others: it is not reentrant.
+    pub async fn lock_calls(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.inner.rpc_mutex.lock().await
     }
 
     /// Extra plain HTTP routes on the same port (Kotlin `get("/plex-art")` etc.). Call from `register`, before `start`.
@@ -430,6 +469,15 @@ async fn rpc(State(bridge): State<Bridge>, headers: HeaderMap, body: Bytes) -> R
         return reply(StatusCode::CONFLICT, error_body(Some(&id), epoch(), "stale_epoch", "Request epoch is stale"));
     }
     let epoch_at_start = epoch();
+    // Kotlin keeps the start's job so a stop, a shutdown or a newer start cancels it while it still waits.
+    let playback_start = match method.as_str() {
+        "playback.start" => Some(bridge.inner.playback_generation.fetch_add(1, Ordering::SeqCst) + 1),
+        "playback.stop" | "app.shutdown" => {
+            bridge.inner.playback_generation.fetch_add(1, Ordering::SeqCst);
+            None
+        }
+        _ => None,
+    };
     let context = CallContext { id: id.clone(), method: method.clone(), epoch: epoch_at_start };
     let runner = bridge.clone();
     let method_name = method.clone();
@@ -443,17 +491,30 @@ async fn rpc(State(bridge): State<Bridge>, headers: HeaderMap, body: Bytes) -> R
             Some(filters) => filters.request(&context.method, Params(params)),
             None => Ok(Params(params)),
         };
-        if options.concurrent {
-            let params = filtered(params)?;
-            handler(params, context).await
+        // Kotlin runs details.extras beside other calls only for a refresh.
+        let beside = options.concurrent && (method_name != "details.extras" || params.get("refresh").is_some_and(|v| v == true || v == "true"));
+        let _guard = if beside {
+            None
         } else {
-            let _guard = runner.inner.rpc_mutex.lock().await;
+            let guard = runner.inner.rpc_mutex.lock().await;
             if request_epoch.is_some_and(|e| e != runner.epoch()) {
                 return Err(BridgeError::stale());
             }
-            let params = filtered(params)?;
-            handler(params, context).await
+            Some(guard)
+        };
+        if playback_start.is_some_and(|mine| mine != runner.inner.playback_generation.load(Ordering::SeqCst)) {
+            return Err(BridgeError::failed("Playback was cancelled"));
         }
+        let params = filtered(params)?;
+        let before = match &filters {
+            Some(filters) => filters.before_call(&method_name, &Params(params.0.clone())).await,
+            None => None,
+        };
+        let result = handler(params, context).await?;
+        if let Some(filters) = &filters {
+            filters.after_call(&method_name, beside, before).await;
+        }
+        Ok(result)
     })
     .await
     .unwrap_or_else(|_| Err(BridgeError::failed("Operation failed")));
@@ -520,7 +581,7 @@ async fn event_session(bridge: Bridge, socket: WebSocket) {
     let snapshots = tokio::spawn(async move {
         let bridge = snapshot_bridge;
         let snapshot_epoch = bridge.epoch();
-        let list: Vec<(String, Snapshot)> = bridge.inner.snapshots.read().clone();
+        let list = bridge.initial_snapshots();
         let initial: Vec<u64> = list.iter().map(|(topic, _)| bridge.topic_version(topic)).collect();
         for ((topic, snapshot), version) in list.into_iter().zip(initial) {
             let Some(mut data) = snapshot().await else { continue };

@@ -16,8 +16,8 @@ use super::thumbnails::{self, SeekPreviewThumbnailer};
 use super::user_agent::{self, Headers};
 use super::{Library, NativeError};
 
-pub const SUBTITLE_DELAY_MIN_MS: i32 = -10_000;
-pub const SUBTITLE_DELAY_MAX_MS: i32 = 10_000;
+pub const SUBTITLE_DELAY_MIN_MS: i32 = -60_000;
+pub const SUBTITLE_DELAY_MAX_MS: i32 = 60_000;
 pub const MAX_VOLUME_LEVEL: f32 = 2.0;
 
 pub fn coerce_volume(level: f32) -> f32 {
@@ -294,7 +294,8 @@ impl PlayerSession {
             }
         });
         let options = CreateOptions {
-            source_url: resolve_file_url(&source.request.source_url),
+            // A warmed final address when the start prepared one.
+            source_url: super::stream_startup_warmup::source_for_player(&resolve_file_url(&source.request.source_url)),
             header_lines: source.header_lines.clone(),
             lavf_options: source.request.lavf_options.clone(),
             preferred_audio_languages: source.request.preferred_audio_languages.clone(),
@@ -470,6 +471,14 @@ impl PlayerSession {
     // ---- controls page ----
 
     /// Sends the controls payload (PlayerControlsState.toControlsJson, built by the player runtime).
+    /// NativePlayerController.retry: opens the current source again.
+    pub fn retry(&self) {
+        let request = self.inner.source.lock().as_ref().map(|s| s.request.clone());
+        if let Some(request) = request {
+            self.replace_source(request);
+        }
+    }
+
     pub fn update_controls(&self, controls_json: &str) {
         if let Some(p) = self.player() {
             p.update_controls(controls_json);

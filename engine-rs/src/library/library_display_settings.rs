@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering as AtomicOrdering};
 use std::sync::Arc;
 
 use once_cell::sync::Lazy;
@@ -50,6 +50,8 @@ pub struct LibraryDisplaySettingsUiState {
 pub struct LibraryDisplaySettingsRepository {
     core: Arc<Core>,
     has_loaded: AtomicBool,
+    /// The profile whose settings are in `ui_state`.
+    loaded_profile: AtomicI32,
     pub ui_state: StateFlow<LibraryDisplaySettingsUiState>,
 }
 
@@ -58,10 +60,12 @@ const PAYLOAD_KEY: &str = "library_display_settings_payload";
 
 impl LibraryDisplaySettingsRepository {
     pub fn new(core: Arc<Core>) -> Self {
-        Self { core, has_loaded: AtomicBool::new(false), ui_state: StateFlow::new(LibraryDisplaySettingsUiState::default()) }
+        Self { core, has_loaded: AtomicBool::new(false), loaded_profile: AtomicI32::new(0), ui_state: StateFlow::new(LibraryDisplaySettingsUiState::default()) }
     }
     pub fn ensure_loaded(&self) {
-        if !self.has_loaded.load(AtomicOrdering::SeqCst) {
+        if !self.has_loaded.load(AtomicOrdering::SeqCst)
+            || self.loaded_profile.load(AtomicOrdering::SeqCst) != self.core.app().account.profile_repository.active_profile_id()
+        {
             self.load_from_disk();
         }
     }
@@ -99,6 +103,7 @@ impl LibraryDisplaySettingsRepository {
     }
     fn load_from_disk(&self) {
         self.has_loaded.store(true, AtomicOrdering::SeqCst);
+        self.loaded_profile.store(self.core.app().account.profile_repository.active_profile_id(), AtomicOrdering::SeqCst);
         let payload = self.core.storage.store(STORE).get_string(&self.key());
         self.ui_state.set(decode_library_display_settings(payload.as_deref()));
     }

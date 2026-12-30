@@ -62,6 +62,10 @@ impl ServerStreamSource {
     pub async fn load(&self) -> AddonStreamGroup {
         match (self.loader)().await {
             Ok(streams) => self.group(streams, false, None),
+            // The server list changed under the request: nothing to report.
+            Err(error) if error.downcast_ref::<ServerException>().is_some_and(ServerException::is_scope_changed) => {
+                self.group(Vec::new(), false, None)
+            }
             Err(error) => self.group(Vec::new(), false, Some(message(server_failure(&error)).to_string())),
         }
     }

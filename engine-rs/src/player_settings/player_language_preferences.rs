@@ -186,7 +186,7 @@ pub fn expand_audio_language_targets_for_mpv(targets: &[String]) -> Vec<String> 
 }
 
 /// English label of a normalized or region-qualified code (Kotlin `languageLabelResForCode`).
-fn language_label_res_for_code(code: Option<&str>) -> Option<&'static str> {
+pub fn language_label_res_for_code(code: Option<&str>) -> Option<&'static str> {
     let normalized = normalize_language_code(code)?;
     let lookup = |wanted: &str| {
         AVAILABLE

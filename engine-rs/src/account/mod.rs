@@ -57,6 +57,7 @@ pub struct Service {
     pub sentry_settings_repository: SentrySettingsRepository,
     pub supporters_contributors_repository: SupportersContributorsRepository,
     pub server_connection_controller: ServerConnectionController,
+    pub(crate) verified_pin: parking_lot::Mutex<Option<bridge::VerifiedPin>>,
 }
 
 impl Service {
@@ -83,11 +84,16 @@ impl Service {
             sentry_settings_repository: SentrySettingsRepository::new(core.clone()),
             supporters_contributors_repository: SupportersContributorsRepository::new(core.clone()),
             server_connection_controller: ServerConnectionController::new(core.clone()),
+            verified_pin: Default::default(),
             core,
         }
     }
 }
 
 /// Called once at startup, inside the tokio runtime, before the bridge accepts calls.
-/// Stage 2 registers profiles.*, auth.*, about.* methods and the sync lifecycle here.
-pub fn register(_app: &Arc<App>, _bridge: &Bridge) {}
+/// The session.* and profiles.select methods and the sync lifecycle are the runtime's.
+pub fn register(app: &Arc<App>, bridge: &Bridge) {
+    register_profiles(app, bridge);
+    register_auth_options(app, bridge);
+    register_about(app, bridge);
+}

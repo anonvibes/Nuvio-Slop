@@ -1,26 +1,30 @@
-//! Next-episode card and auto play of the headless player runtime (PlayerNextEpisodeAutoPlay.kt:
-//! `isAtNextEpisodeThreshold`, `cancelNextEpisodeAutoPlay`, `preloadNextEpisodeSources`;
+//! Next-episode card and auto play of the headless player runtime (PlayerNextEpisodeAutoPlay.kt;
 //! SleepTimerRuntime.kt `onNextEpisodeThresholdChanged`; PlayerScreenRuntimeSourceActions.kt
-//! `playNextEpisode`) and the stream choice rule (PlayerNextEpisodeStreamSelection.kt).
-//!
-//! Not ported yet: the in-place episode switch (`switchToEpisodeStream` / `switchToDownloadedEpisode`,
-//! which re-open the native player on another source) and the stream pick with debrid fallback. When the
-//! card asks to play the next episode, the episode's streams are searched (so the episodes panel is filled)
-//! and the request is logged; playback of the current episode carries on.
+//! `playNextEpisode`, `playSelectedEpisode`, `playPlayerEpisode`; the next-episode effects of
+//! PlayerScreenRuntimeEffects.kt) and the stream choice rule (PlayerNextEpisodeStreamSelection.kt).
 
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
-use parking_lot::Mutex;
 use serde_json::json;
+use tokio::task::JoinHandle;
 
+use crate::app::App;
 use crate::content::MetaVideo;
 use crate::player_runtime::player_next_episode_rules::{
     has_episode_aired, post_credits_skip_start_ms, resolve_next_episode, should_show_next_episode_card,
 };
 use crate::player_runtime::{should_enter_still_watching_prompt, SkipInterval};
+use crate::streams::{StreamAutoPlayMode, StreamAutoPlaySource, StreamItem, StreamsUiState};
 use crate::watch::is_short_placeholder_duration;
 
 use super::session::PlaybackSession;
+use super::session_fallback::{enabled_addon_display_names, next_source_fallback_candidate, FallbackTried};
+use super::session_state::player_source_identity_key;
+
+/// PlayerNextEpisodeAutoPlay.kt
+const NEXT_EPISODE_HARD_TIMEOUT_MS: u64 = 120_000;
 
 /// PlayerNextEpisodeStreamSelection.kt `NextEpisodeStreamSelectionDecision`.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,60 +79,94 @@ where
     }
 }
 
-/// The Kotlin runtime's `NextEpisodeInfo` subset the card needs.
-#[derive(Clone, Debug, Default)]
+/// The Kotlin runtime's `NextEpisodeInfo`.
+#[derive(Clone, Debug)]
 pub struct NextEpisodeCardInfo {
-    pub video_id: String,
-    pub season: Option<i32>,
-    pub episode: Option<i32>,
-    pub title: String,
-    pub thumbnail: Option<String>,
+    pub video: MetaVideo,
     pub has_aired: bool,
 }
 
 impl NextEpisodeCardInfo {
-    pub fn from_video(video: &MetaVideo) -> Self {
-        Self {
-            video_id: video.id.clone(),
-            season: video.season,
-            episode: video.episode,
-            title: video.title.clone(),
-            thumbnail: video.thumbnail.clone(),
-            has_aired: has_episode_aired(video.released.as_deref()),
-        }
+    pub fn from_video(video: MetaVideo) -> Self {
+        let has_aired = has_episode_aired(video.released.as_deref());
+        Self { video, has_aired }
     }
 }
 
 /// Per-playback next-episode state (`nextEpisodeInfo`, `showNextEpisodeCard`, `nextEpisodeCardDismissed`,
-/// `nextEpisodeAutoPlayAutomatic`, `nextEpisodeAutoPlaySearching`, `nextEpisodePreloadTriggered`).
+/// `nextEpisodeAutoPlay*`, `selectedEpisodeAutoPlay`, `nextEpisodePreloadTriggered`).
 #[derive(Default)]
-struct NextEpisodeState {
+pub struct NextEpisodeState {
     info: Option<NextEpisodeCardInfo>,
     card_visible: bool,
     card_dismissed: bool,
     automatic: bool,
     searching: bool,
+    countdown: Option<i32>,
+    source_name: Option<String>,
+    /// The episode the user picked from the list, while its source is being found.
+    selected: Option<MetaVideo>,
     preload_triggered: bool,
-    /// Last published card fields, so the controls are pushed only on a change.
-    published: Option<(bool, String)>,
+    job: Option<JoinHandle<()>>,
+    was_ended: bool,
+    /// The episode the card state belongs to.
+    item: Option<EpisodeItem>,
 }
 
-/// Kept outside `PlaybackSession` so the session struct needs no new field: keyed by session address.
-static STATES: Mutex<Vec<(usize, NextEpisodeState)>> = Mutex::new(Vec::new());
+/// Video id, season, episode.
+type EpisodeItem = (String, Option<i32>, Option<i32>);
+/// Source URL and episode: what an auto play request was made for.
+type RequestKey = (String, EpisodeItem);
 
-fn key(session: &PlaybackSession) -> usize {
-    session as *const PlaybackSession as usize
+/// The settings auto selection picks with, fixed when the search starts.
+struct Selector {
+    mode: StreamAutoPlayMode,
+    regex: String,
+    source: StreamAutoPlaySource,
+    installed: BTreeSet<String>,
+    selected_addons: BTreeSet<String>,
+    selected_plugins: BTreeSet<String>,
+    binge_group: Option<String>,
+    debrid_enabled: bool,
+    resolver: Option<String>,
+    title: String,
+    prefer_titles: bool,
+    data_saver: Option<crate::social::DataSaverPlaybackConfig>,
+    runtime_seconds: Option<i64>,
+    max_resolution: crate::library::StreamResolutionTier,
 }
 
-fn with_state<R>(session: &PlaybackSession, f: impl FnOnce(&mut NextEpisodeState) -> R) -> R {
-    let k = key(session);
-    let mut states = STATES.lock();
-    if let Some(pos) = states.iter().position(|(id, _)| *id == k) {
-        return f(&mut states[pos].1);
+impl Selector {
+    fn select(&self, streams: &[StreamItem], prefer_binge: bool, binge_only: bool) -> Option<StreamItem> {
+        crate::streams::StreamAutoPlaySelector::evaluate_auto_play_stream_capped(
+            streams,
+            self.mode,
+            &self.regex,
+            self.source,
+            &self.installed,
+            &self.selected_addons,
+            &self.selected_plugins,
+            self.binge_group.as_deref(),
+            prefer_binge,
+            binge_only,
+            self.debrid_enabled,
+            self.resolver.as_deref(),
+            Some(self.title.as_str()),
+            self.prefer_titles,
+            self.data_saver.as_ref(),
+            self.runtime_seconds,
+            self.max_resolution,
+        )
+        .stream
     }
-    states.push((k, NextEpisodeState::default()));
-    let last = states.len() - 1;
-    f(&mut states[last].1)
+}
+
+fn flatten(state: &StreamsUiState) -> (Vec<StreamItem>, bool) {
+    (state.groups.iter().flat_map(|group| group.streams.iter().cloned()).collect(), state.is_any_loading)
+}
+
+fn offline(app: &Arc<App>) -> bool {
+    app.core.network_status.ui_state.value().is_offline_like()
 }
 
 impl PlaybackSession {
@@ -136,59 +174,114 @@ impl PlaybackSession {
     /// which claims `playNextEpisode` while its prompt is open.
     pub(super) fn handle_next_episode_control(self: &Arc<Self>, kind: &str, _value: f64) -> bool {
         match kind {
-            "playNextEpisode" => self.play_next_episode(false),
+            "playNextEpisode" => {
+                let ready = {
+                    let state = self.next_episode.lock();
+                    state.info.as_ref().is_some_and(|i| i.has_aired) && !state.searching && state.countdown.is_none()
+                };
+                if ready && !self.party_blocks_control() {
+                    self.play_next_episode(false);
+                }
+            }
             "dismissNextEpisode" => {
-                // PlayerScreenRuntimeUi.kt: dismissing hides the card until the next threshold crossing.
-                self.cancel_next_episode_auto_play();
-                with_state(self, |s| {
-                    s.card_dismissed = true;
-                    s.card_visible = false;
-                });
-                self.publish_next_episode_fields();
+                if self.still_watching_countdown().is_some() {
+                    self.exit_from_still_watching();
+                } else {
+                    self.cancel_next_episode_auto_play();
+                    self.dismiss_next_episode_card();
+                }
             }
             _ => return false,
         }
         true
     }
 
-    /// Sets the episode after this one from the series' episode list (`resolveNextEpisode` in
-    /// PlayerScreenRuntimeEffects.kt). Movies and the last episode clear the card.
-    pub fn set_next_episode_videos(self: &Arc<Self>, videos: &[MetaVideo]) {
-        let info = resolve_next_episode(videos, self.args.season_number, self.args.episode_number)
-            .map(|video| NextEpisodeCardInfo::from_video(&video));
-        self.set_next_episode_info(info);
+    pub(super) fn dismiss_next_episode_card(&self) {
+        {
+            let mut state = self.next_episode.lock();
+            state.card_dismissed = true;
+            state.card_visible = false;
+        }
+        self.publish_next_episode_fields();
     }
 
-    /// Reads the series' episode list (the details cache first, as PlayerScreenRuntimeEffects.kt reads
-    /// `MetaDetailsRepository`) and fills the next-episode card. Movies have no card.
+    /// Run when the source changes. A new episode also forgets the dismissed card.
+    pub(super) fn reset_next_episode_state(&self) {
+        self.cancel_next_episode_auto_play();
+        let active = self.active();
+        let item = (active.video_id.clone(), active.season, active.episode);
+        {
+            let mut state = self.next_episode.lock();
+            state.was_ended = false;
+            if state.item.as_ref() != Some(&item) {
+                state.item = Some(item);
+                state.info = None;
+                state.card_visible = false;
+                state.card_dismissed = false;
+                state.preload_triggered = false;
+            }
+        }
+        self.publish_next_episode_fields();
+    }
+
     pub(super) fn start_next_episode_lookup(self: &Arc<Self>) {
-        let content_type = if self.args.content_type.is_empty() { &self.args.parent_meta_type } else { &self.args.content_type };
-        if content_type.eq_ignore_ascii_case("movie") || self.args.parent_meta_id.is_empty() || self.args.episode_number.is_none() {
+        self.refresh_next_episode_info();
+    }
+
+    /// The episode after the playing one (`nextEpisodeInfo`), from the series' episode list. Movies and
+    /// the last episode have none.
+    pub(super) fn refresh_next_episode_info(&self) {
+        let Some(app) = self.app() else { return };
+        let videos = self.episodes.lock().videos.clone();
+        if !self.is_series() || videos.is_empty() {
+            self.next_episode.lock().info = None;
+            self.publish_next_episode_fields();
             return;
         }
-        let weak = Arc::downgrade(self);
-        self.spawn_session_task(async move {
-            let Some(me) = weak.upgrade() else { return };
-            let Some(app) = me.app() else { return };
-            let r#type = me.args.parent_meta_type.clone();
-            let id = me.args.parent_meta_id.clone();
-            drop(me);
-            let repository = &app.content.meta_details_repository;
-            let details = match repository.peek(&r#type, &id) {
-                Some(details) => Some(details),
-                None => repository.fetch(&r#type, &id, true).await,
-            };
-            let Some(details) = details else { return };
-            let Some(me) = weak.upgrade() else { return };
-            me.set_next_episode_videos(&details.videos);
-        });
-    }
-
-    pub fn set_next_episode_info(self: &Arc<Self>, info: Option<NextEpisodeCardInfo>) {
-        with_state(self, |s| {
-            s.info = info;
-            s.preload_triggered = false;
-        });
+        let active = self.active();
+        let (Some(season), Some(episode)) = (active.season, active.episode) else { return };
+        let parent_id = self.args.parent_meta_id.clone();
+        let parent_type = self.args.parent_meta_type.clone();
+        let repository = &app.content.episode_shuffle_repository;
+        repository.ensure_loaded();
+        let profile = if self.args.profile_id == app.account.profile_repository.active_profile_id() {
+            repository.ui_state.value()
+        } else {
+            repository.read_profile(self.args.profile_id)
+        };
+        let shuffle = profile.settings(&parent_id, &parent_type);
+        let next = if shuffle.enabled {
+            let watched_keys = app.watch.watched_repository.ui_state.with(|s| s.watched_keys.clone());
+            let entries = app.watch.watch_progress_repository.ui_state.with(|s| s.entries.clone());
+            repository.shuffle.select(
+                self.args.profile_id,
+                &parent_id,
+                &videos,
+                shuffle.include_watched,
+                &crate::content::watched_shuffle_episodes(&parent_id, &parent_type, &videos, &watched_keys),
+                &crate::content::shuffle_episode_progress(&parent_id, &entries),
+                crate::content::ShuffleSurface::Playback,
+                Some((season, episode)),
+                0,
+            )
+        } else {
+            repository.shuffle.clear_selection(
+                self.args.profile_id,
+                &parent_id,
+                crate::content::ShuffleSurface::Playback,
+            );
+            resolve_next_episode(&videos, Some(season), Some(episode))
+        };
+        let info = next
+            .filter(|video| video.season.is_some() && video.episode.is_some())
+            .map(NextEpisodeCardInfo::from_video);
+        {
+            let mut state = self.next_episode.lock();
+            if state.info.as_ref().map(|i| &i.video.id) != info.as_ref().map(|i| &i.video.id) {
+                state.preload_triggered = false;
+            }
+            state.info = info;
+        }
         self.publish_next_episode_fields();
     }
 
@@ -198,15 +291,19 @@ impl PlaybackSession {
         let settings = app.player_settings.player_settings_repository.ui_state.value();
         let snapshot = self.snapshot();
         if snapshot.is_loading
+            || !self.initial_seek_applied()
             || self.is_scrubbing_timeline()
             || self.error_message().is_some()
             || is_short_placeholder_duration(snapshot.duration_ms)
         {
             return false;
         }
-        let info = with_state(self, |s| if s.preload_triggered { None } else { s.info.clone() });
-        if settings.preload_next_episode_sources {
-            if let Some(info) = info {
+        let preload = {
+            let state = self.next_episode.lock();
+            if state.preload_triggered { None } else { state.info.clone() }
+        };
+        if settings.preload_next_episode_sources && !offline(&app) {
+            if let Some(info) = preload {
                 let lead_ms = (settings.stream_auto_play_timeout_seconds as i64 * 1_000).max(10_000).min(30_000);
                 let by_card = should_show_next_episode_card(
                     snapshot.position_ms + lead_ms,
@@ -220,7 +317,7 @@ impl PlaybackSession {
                 let by_post_credits = post_credits_skip_start_ms(skip_intervals, snapshot.duration_ms)
                     .is_some_and(|start| snapshot.position_ms + lead_ms >= start);
                 if by_card || by_end || by_post_credits {
-                    self.preload_next_episode_sources(&info);
+                    self.preload_next_episode_sources(&app, &info);
                 }
             }
         }
@@ -236,57 +333,58 @@ impl PlaybackSession {
     }
 
     /// `preloadNextEpisodeSources`
-    fn preload_next_episode_sources(self: &Arc<Self>, info: &NextEpisodeCardInfo) {
-        if !info.has_aired {
+    fn preload_next_episode_sources(&self, app: &Arc<App>, info: &NextEpisodeCardInfo) {
+        // The preload fills the same list the user has open for another episode.
+        if self.is_showing_episode_streams() || !info.has_aired {
             return;
         }
-        if with_state(self, |s| std::mem::replace(&mut s.preload_triggered, true)) {
+        if std::mem::replace(&mut self.next_episode.lock().preload_triggered, true) {
             return;
         }
-        self.load_next_episode_streams(info);
+        self.load_next_episode_streams(app, &info.video, false);
     }
 
-    fn load_next_episode_streams(&self, info: &NextEpisodeCardInfo) {
-        let Some(app) = self.app() else { return };
-        let r#type = if self.args.content_type.is_empty() { &self.args.parent_meta_type } else { &self.args.content_type };
+    fn load_next_episode_streams(&self, app: &Arc<App>, video: &MetaVideo, force_refresh: bool) {
         app.player_runtime.player_streams_repository.load_episode_streams(
-            r#type,
-            &info.video_id,
-            info.season,
-            info.episode,
-            false,
+            &self.content_type(),
+            &video.id,
+            video.season,
+            video.episode,
+            force_refresh,
             Some(&self.args.title),
             Some(&self.args.parent_meta_id),
         );
     }
 
-    /// SleepTimerRuntime.kt `onNextEpisodeThresholdChanged`. Call it from the snapshot tick with the
+    /// SleepTimerRuntime.kt `onNextEpisodeThresholdChanged`. Called from the snapshot tick with the
     /// current skip intervals.
     pub(super) fn on_next_episode_threshold_changed(self: &Arc<Self>, skip_intervals: &[SkipInterval]) {
         let Some(app) = self.app() else { return };
         let settings = app.player_settings.player_settings_repository.ui_state.value();
-        let (has_info, dismissed, automatic, visible, has_aired) = with_state(self, |s| {
-            (s.info.is_some(), s.card_dismissed, s.automatic, s.card_visible, s.info.as_ref().is_some_and(|i| i.has_aired))
-        });
-        // PlayerScreenRuntimeEffects.kt: reaching the end re-arms a dismissed card when auto play is on.
-        let snapshot = self.snapshot();
-        let dismissed = if snapshot.is_ended && dismissed && settings.stream_auto_play_next_episode_enabled && has_aired {
-            with_state(self, |s| s.card_dismissed = false);
-            false
-        } else {
-            dismissed
+        let is_ended = self.snapshot().is_ended;
+        let (has_info, dismissed, automatic, visible, has_aired) = {
+            let mut state = self.next_episode.lock();
+            let has_aired = state.info.as_ref().is_some_and(|i| i.has_aired);
+            // Reaching the end re-arms a dismissed card when auto play is on.
+            let reached_end = is_ended && !std::mem::replace(&mut state.was_ended, is_ended);
+            state.was_ended = is_ended;
+            if reached_end && state.card_dismissed && settings.stream_auto_play_next_episode_enabled && has_aired {
+                state.card_dismissed = false;
+            }
+            (state.info.is_some(), state.card_dismissed, state.automatic, state.card_visible, has_aired)
         };
         let should_show = has_info && !dismissed && self.is_at_next_episode_threshold(skip_intervals);
         let blocked = self.sleep_timer.lock().blocks_automatic_next_episode();
         if automatic && (!should_show || !settings.stream_auto_play_next_episode_enabled || blocked) {
             self.cancel_next_episode_auto_play();
+            self.publish_next_episode_fields();
         }
         if should_show && !visible {
-            with_state(self, |s| s.card_visible = true);
+            self.next_episode.lock().card_visible = true;
             self.publish_next_episode_fields();
             let auto_play = settings.stream_auto_play_next_episode_enabled;
-            if blocked {
-                // A sleep timer already stops here, so there is nothing to ask.
+            // Only the party host advances episodes; a sleep timer already stops here.
+            if self.is_party_control_locked() || blocked {
             } else if should_enter_still_watching_prompt(
                 settings.still_watching_enabled,
                 auto_play,
@@ -300,92 +398,449 @@ impl PlaybackSession {
             }
         } else if !should_show && visible && (self.still_watching_countdown().is_none() || !has_info) {
             // Loading, scrubbing and errors briefly drop the threshold; an open prompt stays until answered.
-            with_state(self, |s| s.card_visible = false);
+            self.next_episode.lock().card_visible = false;
             self.cancel_still_watching_prompt();
             self.publish_next_episode_fields();
         }
     }
 
-    /// `playNextEpisode(automatic)` / `playPlayerEpisode`.
+    /// Whether the next-episode card holds this episode, already aired.
+    pub(super) fn next_episode_matches(&self, season: i32, episode: i32) -> bool {
+        self.next_episode.lock().info.as_ref().is_some_and(|info| {
+            info.has_aired && info.video.season == Some(season) && info.video.episode == Some(episode)
+        })
+    }
+
+    /// `playNextEpisode(automatic)`
     pub fn play_next_episode(self: &Arc<Self>, automatic: bool) {
         if automatic && self.sleep_timer.lock().blocks_automatic_next_episode() {
             self.cancel_next_episode_auto_play();
+            self.publish_next_episode_fields();
             return;
         }
-        let info = with_state(self, |s| {
-            if s.searching {
-                return None;
-            }
-            let info = s.info.clone().filter(|i| i.has_aired)?;
-            s.preload_triggered = false;
-            s.automatic = automatic;
-            s.searching = true;
-            Some(info)
-        });
-        let Some(info) = info else { return };
-        self.load_next_episode_streams(&info);
-        crate::core::log::line(
-            "PlayerRuntime",
-            &format!(
-                "next episode requested ({}); switching episode in place is not ported yet, playback carries on",
-                if automatic { "auto play" } else { "card" }
-            ),
-        );
-        // Without the switch the request ends here: the card goes away the way it does after a pick.
-        with_state(self, |s| {
-            s.searching = false;
-            s.card_visible = false;
-            s.card_dismissed = true;
-        });
+        self.play_player_episode(None, automatic);
+    }
+
+    /// `playSelectedEpisode`: an episode the user picked, played with auto source selection.
+    pub(super) fn play_selected_episode(self: &Arc<Self>, episode: MetaVideo) {
+        self.cancel_next_episode_auto_play();
+        {
+            let mut state = self.next_episode.lock();
+            state.selected = Some(episode.clone());
+            state.card_dismissed = true;
+        }
+        self.close_episode_streams();
+        self.bump_token("closeModalsToken");
+        self.play_player_episode(Some(episode), false);
         self.publish_next_episode_fields();
+        self.push_controls_now();
+    }
+
+    fn request_key(&self) -> RequestKey {
+        let active = self.active();
+        (active.url.clone(), (active.video_id.clone(), active.season, active.episode))
+    }
+
+    fn is_current_request(self: &Arc<Self>, key: &RequestKey, video_id: &str, explicit: bool, automatic: bool) -> bool {
+        if self.is_disposed() || *key != self.request_key() {
+            return false;
+        }
+        if !explicit && !self.next_episode.lock().info.as_ref().is_some_and(|i| i.video.id == video_id) {
+            return false;
+        }
+        if !automatic {
+            return true;
+        }
+        let Some(app) = self.app() else { return false };
+        if !app.player_settings.player_settings_repository.ui_state.value().stream_auto_play_next_episode_enabled
+            || self.next_episode.lock().card_dismissed
+        {
+            return false;
+        }
+        let intervals = self.current_skip_intervals();
+        self.is_at_next_episode_threshold(&intervals)
+    }
+
+    /// `playPlayerEpisode` and `launchPlayerNextEpisodeAutoPlay`
+    fn play_player_episode(self: &Arc<Self>, selected: Option<MetaVideo>, automatic: bool) {
+        let Some(app) = self.app() else { return };
+        let explicit = selected.is_some();
+        let video = {
+            let mut state = self.next_episode.lock();
+            if state.searching || state.countdown.is_some() {
+                return;
+            }
+            state.preload_triggered = false;
+            let chosen = selected.or_else(|| state.info.as_ref().filter(|i| i.has_aired).map(|i| i.video.clone()));
+            let Some(chosen) = chosen else { return };
+            chosen
+        };
+        let key = self.request_key();
+        if !self.is_current_request(&key, &video.id, explicit, automatic) {
+            return;
+        }
+        self.next_episode.lock().automatic = automatic;
+
+        let downloaded = app.library.downloads_repository.find_playable_download(
+            &self.args.parent_meta_id,
+            video.season,
+            video.episode,
+            Some(video.id.as_str()),
+        );
+        if let Some(item) = downloaded {
+            self.next_episode.lock().card_dismissed = true;
+            self.switch_to_downloaded_episode(item, video, automatic);
+            return;
+        }
+        // Offline: the auto play fan-out is a network search.
+        if offline(&app) {
+            return;
+        }
+        let previous = {
+            let mut state = self.next_episode.lock();
+            state.searching = true;
+            state.source_name = None;
+            state.countdown = None;
+            state.job.take()
+        };
+        if let Some(previous) = previous {
+            previous.abort();
+        }
+        self.publish_next_episode_fields();
+
+        let weak = Arc::downgrade(self);
+        let job = tokio::spawn(async move {
+            let settings = app.player_settings.player_settings_repository.ui_state.value();
+            let Some(me) = weak.upgrade() else { return };
+            let manual_auto = settings.stream_auto_play_mode == StreamAutoPlayMode::MANUAL
+                && (settings.stream_auto_play_next_episode_enabled || settings.stream_auto_play_prefer_binge_group);
+            let binge_only = manual_auto
+                && (!settings.stream_auto_play_next_episode_enabled
+                    || !settings.stream_auto_play_next_episode_fallback_enabled)
+                && settings.stream_auto_play_prefer_binge_group;
+            let mode = if manual_auto { StreamAutoPlayMode::FIRST_STREAM } else { settings.stream_auto_play_mode };
+            let binge_group = if settings.stream_auto_play_prefer_binge_group { me.active().binge_group.clone() } else { None };
+            let title = me.args.title.clone();
+            let content_type = me.content_type();
+            let parent_id = me.args.parent_meta_id.clone();
+
+            me.load_next_episode_streams(&app, &video, false);
+            if mode == StreamAutoPlayMode::MANUAL {
+                me.finish_next_episode_search();
+                me.next_episode.lock().card_visible = false;
+                me.require_manual_selection(&key, video, explicit, automatic);
+                return;
+            }
+            drop(me);
+
+            let debrid = app.debrid.debrid_settings_repository.snapshot();
+            // Data Saver turns file sizes into bitrates with the episode's runtime.
+            let runtime_seconds = video.runtime.filter(|r| *r > 0).map(|r| r as i64 * 60).or_else(|| {
+                let meta = app.content.meta_details_repository.peek(&content_type, &parent_id);
+                crate::library::download_filter_models::download_runtime_resolver::runtime_seconds(
+                    meta.as_ref(),
+                    Some(video.id.as_str()),
+                )
+            });
+            let selector = Selector {
+                mode,
+                regex: if manual_auto { String::new() } else { settings.stream_auto_play_regex.clone() },
+                source: if manual_auto { StreamAutoPlaySource::ALL_SOURCES } else { settings.stream_auto_play_source },
+                installed: enabled_addon_display_names(&app),
+                selected_addons: if manual_auto {
+                    BTreeSet::new()
+                } else {
+                    settings.stream_auto_play_selected_addons.clone()
+                },
+                selected_plugins: if manual_auto {
+                    BTreeSet::new()
+                } else {
+                    settings.stream_auto_play_selected_plugins.clone()
+                },
+                binge_group,
+                debrid_enabled: debrid.can_resolve_playable_links(),
+                resolver: debrid.active_resolver_provider_id(),
+                title: title.clone(),
+                prefer_titles: debrid.stream_preferences.prefer_matching_release_titles,
+                data_saver: app.social.data_saver_playback_repository.active_targets(),
+                runtime_seconds,
+                max_resolution: app.social.data_saver_settings_repository.snapshot().max_resolution,
+            };
+            let prefer_binge = settings.stream_auto_play_prefer_binge_group;
+            let stream = pick_next_episode_stream(
+                &app,
+                &selector,
+                prefer_binge,
+                binge_only,
+                settings.stream_auto_play_timeout_seconds,
+            )
+            .await;
+
+            // A debrid result that cannot be played moves on to the next source when falling back is on.
+            let max_sources = if settings.stream_auto_play_fallback_active() {
+                settings.stream_auto_play_fallback_max_sources
+            } else {
+                0
+            };
+            let mut tried_keys: HashSet<String> = HashSet::new();
+            let mut attempts = 0;
+            let mut resolved: Option<StreamItem> = None;
+            let mut failure_message: Option<Option<String>> = None;
+            let mut candidate = stream;
+            while let Some(current) = candidate.take() {
+                let result = app
+                    .debrid
+                    .direct_debrid_playback_resolver
+                    .resolve_to_playable_stream(&current, video.season, video.episode, false)
+                    .await;
+                if let Some(identity) = player_source_identity_key(&current) {
+                    tried_keys.insert(identity);
+                }
+                match result {
+                    crate::debrid::DirectDebridPlayableResult::Success(stream) => resolved = Some(stream),
+                    other => {
+                        if attempts < max_sources {
+                            let streams =
+                                flatten(&app.player_runtime.player_streams_repository.episode_streams_state.value()).0;
+                            let info_hash = current.p2p_info_hash();
+                            candidate = next_source_fallback_candidate(
+                                &app,
+                                &streams,
+                                &settings,
+                                settings.stream_auto_play_mode,
+                                &tried_keys,
+                                Some(current.addon_id.as_str()),
+                                info_hash.as_deref(),
+                                &title,
+                                runtime_seconds,
+                            );
+                        }
+                        if candidate.is_some() {
+                            attempts += 1;
+                        } else {
+                            failure_message = Some(other.toast_message());
+                        }
+                    }
+                }
+            }
+
+            let Some(me) = weak.upgrade() else { return };
+            if let Some(message) = failure_message {
+                if let Some(message) = message {
+                    me.notify(&message);
+                }
+                me.load_next_episode_streams(&app, &video, true);
+            }
+            me.finish_next_episode_search();
+            let Some(stream) = resolved else {
+                me.require_manual_selection(&key, video, explicit, automatic);
+                me.next_episode.lock().card_visible = false;
+                me.publish_next_episode_fields();
+                me.push_controls_now();
+                return;
+            };
+            let name = stream.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| stream.addon_name.clone());
+            me.next_episode.lock().source_name = Some(name.trim().to_string());
+            me.publish_next_episode_fields();
+            drop(me);
+            if !explicit {
+                for remaining in (1..=3).rev() {
+                    let Some(me) = weak.upgrade() else { return };
+                    me.next_episode.lock().countdown = Some(remaining);
+                    me.publish_next_episode_fields();
+                    me.push_controls_now();
+                    drop(me);
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }
+            let Some(me) = weak.upgrade() else { return };
+            if me.is_current_request(&key, &video.id, explicit, automatic) {
+                // Hidden until the new episode takes over, so the tick does not ask again meanwhile.
+                me.next_episode.lock().card_dismissed = true;
+                me.switch_to_episode_stream(stream, video, automatic, Some(FallbackTried { keys: tried_keys, attempts }));
+            }
+            {
+                let mut state = me.next_episode.lock();
+                state.card_visible = false;
+                state.countdown = None;
+                state.source_name = None;
+            }
+            me.publish_next_episode_fields();
+            me.push_controls_now();
+        });
+        self.next_episode.lock().job = Some(job);
+    }
+
+    fn finish_next_episode_search(&self) {
+        {
+            let mut state = self.next_episode.lock();
+            state.searching = false;
+            state.selected = None;
+        }
+        self.publish_next_episode_fields();
+        self.push_controls_now();
+    }
+
+    /// `onManualSelectionRequired`: the episode's streams are offered for the user to pick.
+    fn require_manual_selection(self: &Arc<Self>, key: &RequestKey, video: MetaVideo, explicit: bool, automatic: bool) {
+        if !self.is_current_request(key, &video.id, explicit, automatic) {
+            return;
+        }
+        self.next_episode.lock().card_dismissed = true;
+        self.show_episode_streams(video);
+    }
+
+    pub(super) fn next_episode_is_automatic(&self) -> bool {
+        self.next_episode.lock().automatic
     }
 
     /// `cancelNextEpisodeAutoPlay`
     pub(super) fn cancel_next_episode_auto_play(&self) {
-        with_state(self, |s| {
-            s.automatic = false;
-            s.searching = false;
-        });
-    }
-
-    pub(super) fn drop_next_episode_state(&self) {
-        let k = key(self);
-        STATES.lock().retain(|(id, _)| *id != k);
-    }
-
-    fn publish_next_episode_fields(&self) {
-        // The still-watching prompt uses the same card; leave it alone while the prompt is open.
-        if self.still_watching_countdown().is_some() {
-            return;
+        let job = {
+            let mut state = self.next_episode.lock();
+            state.automatic = false;
+            state.searching = false;
+            state.selected = None;
+            state.source_name = None;
+            state.countdown = None;
+            state.job.take()
+        };
+        if let Some(job) = job {
+            job.abort();
         }
-        let (visible, title, thumbnail, playable, changed) = with_state(self, |s| {
-            let visible = s.card_visible && s.info.is_some();
-            let title = match &s.info {
-                Some(info) => match (info.season, info.episode) {
-                    (Some(season), Some(episode)) if !info.title.trim().is_empty() => format!("S{season} E{episode} • {}", info.title),
-                    (Some(season), Some(episode)) => format!("S{season} E{episode}"),
-                    _ => info.title.clone(),
-                },
-                None => String::new(),
+    }
+
+    /// The card fields PlayerScreenRuntimeUi.kt derives, the still-watching prompt included.
+    pub(super) fn publish_next_episode_fields(&self) {
+        let Some(app) = self.app() else { return };
+        let still_watching = self.still_watching_countdown();
+        let (info, shown, selected, searching, countdown, source_name) = {
+            let state = self.next_episode.lock();
+            (
+                state.info.clone(),
+                state.card_visible || state.searching || state.countdown.is_some(),
+                state.selected.clone(),
+                state.searching,
+                state.countdown,
+                state.source_name.clone(),
+            )
+        };
+        let info_aired = info.as_ref().is_some_and(|i| i.has_aired);
+        let card = selected
+            .map(|video| NextEpisodeCardInfo { video, has_aired: true })
+            .or(info)
+            .filter(|_| self.is_series() && (shown || still_watching.is_some()));
+
+        let mut title = String::new();
+        let mut thumbnail = String::new();
+        let mut blurred = false;
+        let mut status = String::new();
+        if let Some(card) = &card {
+            let video = &card.video;
+            title = format!("S{} E{} • {}", video.season.unwrap_or(0), video.episode.unwrap_or(0), video.title);
+            thumbnail = video.thumbnail.clone().unwrap_or_default();
+            let blur = app.content.meta_screen_settings_repository.ui_state.with(|s| s.blur_unwatched_episodes);
+            if blur {
+                let completed = self.episode_progress(&app, video).is_some_and(|p| p.is_effectively_completed());
+                blurred = !completed && {
+                    let watched_keys = app.watch.watched_repository.ui_state.with(|s| s.watched_keys.clone());
+                    !crate::watch::WatchingActions::is_episode_watched_in(
+                        &app,
+                        &watched_keys,
+                        &self.args.parent_meta_type,
+                        &self.args.parent_meta_id,
+                        video,
+                    )
+                };
+            }
+            status = if let Some(remaining) = still_watching {
+                format!("Stopping in {remaining}")
+            } else if !card.has_aired {
+                format!("Airs {}", video.released.as_deref().unwrap_or("TBA"))
+            } else if searching {
+                "Finding source…".to_string()
+            } else {
+                match (source_name.filter(|n| !n.trim().is_empty()), countdown) {
+                    (Some(name), Some(seconds)) => format!("Playing via {name} in {seconds}s…"),
+                    _ => String::new(),
+                }
             };
-            let playable = s.info.as_ref().is_some_and(|i| i.has_aired);
-            let thumbnail = s.info.as_ref().and_then(|i| i.thumbnail.clone()).unwrap_or_default();
-            let next = (visible, title.clone());
-            let changed = s.published.as_ref() != Some(&next);
-            s.published = Some(next);
-            (visible, title, thumbnail, playable, changed)
-        });
-        if !changed {
-            return;
         }
-        self.set_control_scalar("nextEpisodeVisible", json!(visible));
-        self.set_control_scalar("nextEpisodeHeaderLabel", json!("Next episode"));
+        let aired = card.as_ref().is_some_and(|c| c.has_aired);
+        self.set_control_scalar("nextEpisodeVisible", json!(card.is_some()));
+        self.set_control_scalar(
+            "nextEpisodeHeaderLabel",
+            json!(if still_watching.is_some() { "Are you still watching?" } else { "Next Episode" }),
+        );
         self.set_control_scalar("nextEpisodeTitle", json!(title));
         self.set_control_scalar("nextEpisodeThumbnail", json!(thumbnail));
-        self.set_control_scalar("nextEpisodeStatus", json!(if playable { "" } else { "Not aired yet" }));
-        self.set_control_scalar("nextEpisodeActionLabel", json!("Play"));
-        self.set_control_scalar("nextEpisodePlayable", json!(playable));
-        self.set_control_scalar("nextEpisodeExitLabel", json!(""));
-        self.push_controls_now();
+        self.set_control_scalar("nextEpisodeThumbnailBlurred", json!(blurred));
+        self.set_control_scalar("nextEpisodeStatus", json!(status));
+        self.set_control_scalar("nextEpisodeActionLabel", json!(if aired { "Play" } else { "Unaired" }));
+        self.set_control_scalar("nextEpisodePlayable", json!(info_aired));
+        self.set_control_scalar("nextEpisodeExitLabel", json!(if still_watching.is_some() { "Exit" } else { "" }));
+    }
+}
+
+/// The wait for a stream to pick: a preferred one (same binge group) at once, any one after the
+/// configured delay, and whatever there is when the hard limit passes.
+async fn pick_next_episode_stream(
+    app: &Arc<App>,
+    selector: &Selector,
+    prefer_binge: bool,
+    binge_only: bool,
+    timeout_seconds: i32,
+) -> Option<StreamItem> {
+    use NextEpisodeStreamSelectionDecision as Decision;
+    let mut coordinator = NextEpisodeStreamSelectionCoordinator::new(
+        |streams: &[StreamItem]| selector.select(streams, prefer_binge, binge_only),
+        |streams: &[StreamItem]| {
+            if selector.binge_group.is_none() || !prefer_binge {
+                None
+            } else {
+                selector.select(streams, true, true)
+            }
+        },
+    );
+    let mut states = app.player_runtime.player_streams_repository.episode_streams_state.subscribe();
+    let mut decision = Decision::Waiting;
+
+    if (1..=30).contains(&timeout_seconds) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_seconds as u64);
+        while decision == Decision::Waiting {
+            let state = states.borrow_and_update().clone();
+            let (streams, loading) = flatten(&state);
+            decision = coordinator.on_streams_changed(&streams, loading);
+            if decision != Decision::Waiting {
+                break;
+            }
+            tokio::select! {
+                changed = states.changed() => if changed.is_err() { break },
+                _ = tokio::time::sleep_until(deadline) => break,
+            }
+        }
+    }
+    if decision == Decision::Waiting {
+        let state = states.borrow_and_update().clone();
+        let (streams, loading) = flatten(&state);
+        decision = coordinator.on_selection_delay_elapsed(&streams, loading);
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(NEXT_EPISODE_HARD_TIMEOUT_MS);
+    while decision == Decision::Waiting {
+        tokio::select! {
+            changed = states.changed() => if changed.is_err() { break },
+            _ = tokio::time::sleep_until(deadline) => break,
+        }
+        let state = states.borrow_and_update().clone();
+        let (streams, loading) = flatten(&state);
+        decision = coordinator.on_streams_changed(&streams, loading);
+    }
+    match decision {
+        Decision::Selected(stream) => Some(stream),
+        Decision::ManualSelection => None,
+        Decision::Waiting => {
+            let state = states.borrow().clone();
+            selector.select(&flatten(&state).0, prefer_binge, binge_only)
+        }
     }
 }

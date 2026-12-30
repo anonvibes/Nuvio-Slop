@@ -41,8 +41,8 @@ pub struct Result {
 
 impl AutoSyncDelayPreflight {
     #[allow(clippy::too_many_arguments)]
-    pub fn evaluate(
-        reference_tracks: &[ReferenceTrack],
+    pub fn evaluate<T: std::borrow::Borrow<ReferenceTrack>>(
+        reference_tracks: &[T],
         target: &[SubtitleSyncCue],
         reference_activity_cache: &mut HashMap<String, Option<Arc<PreparedActivity>>>,
         prepared_target_activity: &PreparedActivity,
@@ -56,6 +56,7 @@ impl AutoSyncDelayPreflight {
         let mut probed_count = 0i32;
 
         for track in reference_tracks {
+            let track: &ReferenceTrack = track.borrow();
             if let Some(check) = cancellation_check {
                 check()?;
             }

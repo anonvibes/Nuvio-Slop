@@ -11,6 +11,7 @@ use super::addon_models::encode_unsafe_http_url_characters;
 
 pub const DEFAULT_RAW_HTTP_RESPONSE_MAX_BYTES: usize = 1024 * 1024;
 const TRUNCATION_SUFFIX: &str = "\n...[truncated]";
+/// Connect, read and whole-call timeouts of the Kotlin add-on client.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const USER_AGENT: &str = "okhttp/4.12.0";
 
@@ -30,6 +31,25 @@ pub struct RawHttpResponse {
 pub struct HttpStatusException {
     pub status: u16,
     pub message: String,
+}
+
+/// Kotlin `desktopHttpClient`: its own client, as add-ons are given longer to connect than other calls.
+fn client(core: &Core, follow_redirects: bool) -> &'static reqwest::Client {
+    static CLIENTS: std::sync::OnceLock<(reqwest::Client, reqwest::Client)> = std::sync::OnceLock::new();
+    let (plain, following) = CLIENTS.get_or_init(|| {
+        let build = |policy: reqwest::redirect::Policy| {
+            reqwest::Client::builder()
+                .connect_timeout(REQUEST_TIMEOUT)
+                .read_timeout(REQUEST_TIMEOUT)
+                .dns_resolver(core.dns_settings.resolver())
+                .redirect(policy)
+                .use_rustls_tls()
+                .build()
+                .expect("add-on http client")
+        };
+        (build(reqwest::redirect::Policy::none()), build(reqwest::redirect::Policy::limited(20)))
+    });
+    if follow_redirects { following } else { plain }
 }
 
 fn build_request(
@@ -97,7 +117,7 @@ async fn execute_text_request(
     headers: &BTreeMap<String, String>,
     body: &str,
 ) -> anyhow::Result<String> {
-    let response = build_request(core.http.raw_following(), method, url, headers, body, None)?.send().await?;
+    let response = build_request(client(core, true), method, url, headers, body, None)?.send().await?;
     let status = response.status();
     let content_type = response.headers().get("content-type").and_then(|v| v.to_str().ok()).map(str::to_string);
     let bytes = response.bytes().await?;
@@ -145,8 +165,7 @@ pub async fn http_request_raw(
     max_response_body_bytes: usize,
     body_bytes: Option<&[u8]>,
 ) -> anyhow::Result<RawHttpResponse> {
-    let client = if follow_redirects { core.http.raw_following() } else { core.http.raw() };
-    let mut response = build_request(client, method, url, headers, body, body_bytes)?.send().await?;
+    let mut response = build_request(client(core, follow_redirects), method, url, headers, body, body_bytes)?.send().await?;
     let status = response.status();
     let final_url = response.url().to_string();
     let mut out_headers: BTreeMap<String, String> = BTreeMap::new();

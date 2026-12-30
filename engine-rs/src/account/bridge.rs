@@ -1,8 +1,6 @@
-//! Port of desktop-bridge BridgeSyncLifecycle.kt, features/AboutBridge.kt, AuthOptionsBridge.kt, ProfilesBridge.kt.
-//! Bridge handlers for these are registered from `super::register` in stage 2.
-//!
-//! Not ported here: profiles.kids.configure, about.snapshot, about.refreshCommunity, and server
-//! discovery (authOptions.discoverServer and friends: ServerConnectionController is not ported).
+//! Port of desktop-bridge features/AboutBridge.kt, AuthOptionsBridge.kt, ProfilesBridge.kt.
+//! Registered from `super::register`. The `profiles` and `authOptions` snapshots, their observers and the
+//! topic each call sends back are the runtime's (`runtime/`).
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -13,18 +11,12 @@ use serde_json::{json, Map, Value};
 use crate::app::App;
 use crate::bridge::{Bridge, BridgeError, BridgeResult, CallContext, MethodOptions, Params};
 use crate::content::AddonRow;
+use crate::core::network::server_configuration::ServerConfiguration;
 
 use super::{
-    AppLanguage, AuthState, CosmeticEntitlement, DeviceLinkAuthState, NuvioProfile, ProfileCreationResult,
-    MAX_PROFILES,
+    AppLanguage, AuthState, CommunityConfig, CosmeticEntitlement, DeviceLinkAuthState, NuvioProfile,
+    MembershipOverviewState, ProfileCreationResult, MAX_PROFILES,
 };
-
-/// BridgeSyncLifecycle: starts/stops profile sync observers on auth and profile changes.
-pub struct BridgeSyncLifecycle;
-impl BridgeSyncLifecycle {
-    /// Nothing to do: the desktop bridge runtime owns this (`update_profile_sync`).
-    pub fn start(_app: &Arc<App>) {}
-}
 
 fn reg<F, Fut>(app: &Arc<App>, bridge: &Bridge, method: &'static str, options: MethodOptions, handler: F)
 where
@@ -40,6 +32,11 @@ pub fn register_profiles(app: &Arc<App>, bridge: &Bridge) {
     reg(app, bridge, "profiles.snapshot", serial, |app, _| async move {
         app.account.member_access_repository.ensure_started();
         app.account.avatar_repository.ensure_loaded();
+        app.account.profile_background_repository.ensure_loaded();
+        Ok(profiles_snapshot_json(&app))
+    });
+    reg(app, bridge, "profiles.kids.configure", serial, |app, params| async move {
+        super::kids::configure(&app, &Value::Object(params.0)).await?;
         Ok(profiles_snapshot_json(&app))
     });
     reg(app, bridge, "profiles.create", serial, |app, params| async move { create(&app, &params).await });
@@ -139,7 +136,7 @@ fn opt_profile_index(params: &Params, key: &str) -> Result<Option<i32>, BridgeEr
 
 /// A key that is present replaces the value (null clears it); an absent one keeps it.
 fn replaced(params: &Params, key: &str, current: &Option<String>) -> Option<String> {
-    if params.get(key).is_some() { opt_str(params, key) } else { current.clone() }
+    if params.0.contains_key(key) { opt_str(params, key) } else { current.clone() }
 }
 
 fn require_profile(app: &App, index: i32) -> Result<NuvioProfile, BridgeError> {
@@ -199,7 +196,12 @@ fn validate_cosmetics(
                 "Profile backgrounds require profile background access",
             ));
         }
-        // The background catalog is not ported yet, so the id is not checked against it.
+        let listed = |id: &str| {
+            app.account.profile_background_repository.catalog.with(|list| list.iter().any(|b| b.id == id))
+        };
+        if background_id.is_some_and(|id| !listed(id)) {
+            return Err(BridgeError::new("BACKGROUND_NOT_AVAILABLE", "Selected profile background is not available"));
+        }
         if has_text(background_url) && super::normalized_avatar_url(background_url).is_none() {
             return Err(BridgeError::new("INVALID_BACKGROUND_URL", "Background URL must be a valid HTTP or HTTPS URL"));
         }
@@ -353,7 +355,7 @@ async fn update(app: &Arc<App>, params: &Params) -> BridgeResult {
     let repository = &app.account.profile_repository;
     let index = int(params, "id")?;
     let profile = require_profile(app, index)?;
-    let addon_source = if params.get("addonSyncProfileId").is_some() {
+    let addon_source = if params.0.contains_key("addonSyncProfileId") {
         opt_profile_index(params, "addonSyncProfileId")?
     } else {
         profile.addon_sync_profile_id
@@ -386,7 +388,7 @@ async fn update(app: &Arc<App>, params: &Params) -> BridgeResult {
     wanted.avatar_url = replaced(params, "avatarUrl", &profile.avatar_url);
     wanted.profile_background_id = replaced(params, "backgroundId", &profile.profile_background_id);
     wanted.profile_background_url = replaced(params, "backgroundUrl", &profile.profile_background_url);
-    if params.get("primaryAddonsAllowlist").is_some() {
+    if params.0.contains_key("primaryAddonsAllowlist") {
         wanted.primary_addons_allowlist = opt_list(params, "primaryAddonsAllowlist")?;
     }
     let saved = repository.update_profile(&wanted).await;
@@ -405,13 +407,38 @@ async fn update(app: &Arc<App>, params: &Params) -> BridgeResult {
     if !stored {
         return Err(BridgeError::new("PROFILE_UPDATE_FAILED", "Profile changes were not saved"));
     }
-    if params.get("addonSyncProfileId").is_some() {
+    if params.0.contains_key("addonSyncProfileId") {
         repository.set_addon_profile_link(index, addon_source).await?;
     }
     if let Some(rows) = copied {
         app.content.addon_repository.import_profile_addons(index, &rows).await?;
     }
     Ok(profiles_snapshot_json(app))
+}
+
+const VERIFIED_PIN_REUSE_MS: i64 = 60_000;
+
+/// The PIN the server has just accepted, so opening the profile does not ask it again. Used once.
+pub(crate) struct VerifiedPin {
+    user_id: Option<String>,
+    profile_index: i32,
+    pin: String,
+    at_millis: i64,
+}
+
+fn current_user_id(app: &App) -> Option<String> {
+    match app.account.auth_repository.state.value() {
+        AuthState::Authenticated { user_id, .. } => Some(user_id),
+        _ => None,
+    }
+}
+
+fn consume_verified(app: &App, index: i32, pin: &str) -> bool {
+    let Some(verified) = app.account.verified_pin.lock().take() else { return false };
+    verified.profile_index == index
+        && verified.pin == pin
+        && verified.user_id == current_user_id(app)
+        && (0..=VERIFIED_PIN_REUSE_MS).contains(&(crate::core::time::now_millis() - verified.at_millis))
 }
 
 /// Kotlin `ProfilesBridge.authorizeSelection`: a locked profile opens only with its PIN.
@@ -424,6 +451,9 @@ pub(crate) async fn authorize_selection(app: &App, index: i32, pin: Option<&str>
         .filter(|p| !p.trim().is_empty())
         .ok_or_else(|| BridgeError::new("PROFILE_PIN_REQUIRED", "This profile requires a PIN"))?;
     require_four_digit_pin(pin)?;
+    if consume_verified(app, index, pin) {
+        return Ok(());
+    }
     let result = app.account.profile_repository.verify_pin(index, pin).await;
     if !result.unlocked {
         let message = result.message.unwrap_or_else(|| "The profile PIN is incorrect".to_string());
@@ -477,6 +507,15 @@ async fn pin(app: &Arc<App>, params: &Params, operation: &str) -> BridgeResult {
             return Ok(profiles_snapshot_json(app));
         }
     };
+    if operation == "verify" {
+        crate::runtime::startup_marks::mark("pin-checked");
+    }
+    *app.account.verified_pin.lock() = (operation == "verify" && result.unlocked).then(|| VerifiedPin {
+        user_id: current_user_id(app),
+        profile_index: index,
+        pin: opt_str(params, "pin").unwrap_or_default(),
+        at_millis: crate::core::time::now_millis(),
+    });
     if operation != "verify" && !result.unlocked {
         return Err(BridgeError::new(
             "PROFILE_PIN_UPDATE_FAILED",
@@ -494,6 +533,26 @@ async fn pin(app: &Arc<App>, params: &Params, operation: &str) -> BridgeResult {
 pub fn register_auth_options(app: &Arc<App>, bridge: &Bridge) {
     let serial = MethodOptions::SERIAL;
     reg(app, bridge, "authOptions.snapshot", serial, |app, _| async move { Ok(auth_snapshot_json(&app)) });
+    reg(app, bridge, "authOptions.discoverServer", serial, |app, params| async move {
+        require_custom_servers()?;
+        let url = opt_str(&params, "url").ok_or_else(|| BridgeError::failed("URL required"))?;
+        app.account.server_connection_controller.discover(url);
+        Ok(auth_snapshot_json(&app))
+    });
+    reg(app, bridge, "authOptions.connectServer", serial, |app, _| async move {
+        require_custom_servers()?;
+        app.account.server_connection_controller.connect_discovered();
+        Ok(auth_snapshot_json(&app))
+    });
+    reg(app, bridge, "authOptions.useOfficialServer", serial, |app, _| async move {
+        require_custom_servers()?;
+        app.account.server_connection_controller.use_official();
+        Ok(auth_snapshot_json(&app))
+    });
+    reg(app, bridge, "authOptions.resetDiscovery", serial, |app, _| async move {
+        app.account.server_connection_controller.reset_discovery();
+        Ok(auth_snapshot_json(&app))
+    });
     reg(app, bridge, "authOptions.deviceStart", serial, |app, _| async move {
         if !app.core.server_configuration.active.value().capabilities.tv_login {
             return Err(BridgeError::failed("Failed requirement."));
@@ -507,12 +566,30 @@ pub fn register_auth_options(app: &Arc<App>, bridge: &Bridge) {
     });
 }
 
+fn require_custom_servers() -> Result<(), BridgeError> {
+    if crate::core::build::AppFeaturePolicy::CUSTOM_SERVER_CONNECTIONS_ENABLED {
+        Ok(())
+    } else {
+        Err(BridgeError::failed("Failed requirement."))
+    }
+}
+
 pub fn register_about(app: &Arc<App>, bridge: &Bridge) {
     let serial = MethodOptions::SERIAL;
+    reg(app, bridge, "about.snapshot", serial, |app, _| async move { Ok(about_snapshot_json(&app)) });
+    reg(app, bridge, "about.refreshCommunity", serial, |app, params| async move {
+        let kind = text(&params, "kind")?;
+        let repository = &app.account.supporters_contributors_repository;
+        match kind.as_str() {
+            "contributors" => Ok(json!({ "kind": kind, "items": repository.contributors().await? })),
+            "supporters" => {
+                Ok(json!({ "kind": kind, "items": repository.supporters().await?, "donationProgress": Value::Null }))
+            }
+            _ => Err(invalid("kind must be contributors or supporters")),
+        }
+    });
     reg(app, bridge, "about.refreshMembership", serial, |app, _| async move {
-        tokio::spawn(async move {
-            let _ = app.account.membership_overview_repository.refresh().await;
-        });
+        app.account.membership_overview_repository.refresh();
         Ok(json!({ "accepted": true }))
     });
     reg(app, bridge, "about.setLanguage", serial, |app, params| async move {
@@ -557,6 +634,97 @@ pub fn register_about(app: &Arc<App>, bridge: &Bridge) {
     });
 }
 
+/// Labels of the offered languages, in the order of the Kotlin `AppLanguage` entries.
+const LANGUAGES: [(&str, &str); 31] = [
+    ("device", "Device language"),
+    ("ar", "Arabic"),
+    ("bn", "Bengali"),
+    ("bg", "Bulgarian"),
+    ("hr", "Croatian"),
+    ("cs", "Czech"),
+    ("nl", "Dutch"),
+    ("en", "English"),
+    ("fr", "French"),
+    ("de", "German"),
+    ("el", "Greek"),
+    ("he", "Hebrew"),
+    ("hu", "Hungarian"),
+    ("id", "Indonesian"),
+    ("it", "Italian"),
+    ("pl", "Polish"),
+    ("pt-BR", "Portuguese (Brazil)"),
+    ("pt", "Portuguese (Portugal)"),
+    ("ro", "Romanian"),
+    ("ru", "Russian"),
+    ("sk", "Slovak"),
+    ("es", "Spanish"),
+    ("ta", "Tamil"),
+    ("tr", "Turkish"),
+    ("uk", "Ukrainian"),
+    ("ur", "Urdu"),
+    ("nb", "Norwegian"),
+    ("ja", "Japanese"),
+    ("vi", "Vietnamese"),
+    ("zh", "Chinese"),
+    ("zh-Hant", "Chinese (Traditional)"),
+];
+
+const RELEASES_URL: &str = "https://github.com/anonvibes/Nuvio-Slop/releases";
+
+fn membership_json(state: &MembershipOverviewState) -> Value {
+    let mut membership = Map::new();
+    membership.insert("loading".into(), json!(state.is_loading));
+    membership.insert("refreshing".into(), json!(state.is_refreshing));
+    membership.insert("error".into(), json!(state.error_message));
+    if let Some(overview) = &state.overview {
+        let field = |key: &str| overview.extra.get(key).cloned().unwrap_or(Value::Null);
+        let active = field("status") == json!("active") && overview.tier.is_some();
+        membership.insert("tier".into(), json!(overview.tier));
+        membership.insert("active".into(), json!(active));
+        for key in [
+            "status",
+            "providerConnected",
+            "subscriptionActive",
+            "supporterSince",
+            "hasActiveGrant",
+            "grantKind",
+            "grantTier",
+        ] {
+            membership.insert(key.into(), field(key));
+        }
+    }
+    Value::Object(membership)
+}
+
+/// AboutBridge snapshot (topic "about").
+fn about_snapshot_json(app: &App) -> Value {
+    use crate::core::build::{AppFeaturePolicy, AppVersionPolicy};
+    app.account.theme_settings_repository.ensure_loaded();
+    app.account.membership_overview_repository.ensure_started();
+    let languages: Vec<Value> = LANGUAGES.iter().map(|(code, label)| json!({ "code": code, "label": label })).collect();
+    let donate = CommunityConfig::donations_donate_url();
+    json!({
+        "versionCode": AppVersionPolicy::display_version_code(),
+        "basedOnVersion": AppVersionPolicy::based_on_version_name(),
+        "language": app.account.theme_settings_repository.selected_app_language.value().code,
+        "languages": languages,
+        "membership": membership_json(&app.account.membership_overview_repository.state.value()),
+        "community": {
+            "supportersEnabled": AppFeaturePolicy::SUPPORTERS_CONTRIBUTORS_PAGE_ENABLED,
+            "donationActionsEnabled": AppFeaturePolicy::DONATION_ACTIONS_ENABLED,
+            "donationProgressEnabled": AppFeaturePolicy::DONATION_PROGRESS_ENABLED,
+            "donateUrl": donate.strip_suffix('/').unwrap_or(donate),
+            "membershipUrl": "https://www.patreon.com/settings/memberships",
+            "donationsConfigured": !CommunityConfig::donations_base_url().is_empty(),
+            "contributorsConfigured": !CommunityConfig::contributions_url().is_empty(),
+        },
+        "updater": {
+            "currentVersion": AppVersionPolicy::display_version_name(),
+            "releaseUrl": RELEASES_URL,
+        },
+    })
+}
+
 fn advanced_snapshot_json(app: &App) -> Value {
     app.account.sentry_settings_repository.ensure_loaded();
     app.account.discord_rich_presence_repository.ensure_loaded();
@@ -596,8 +764,18 @@ pub fn profiles_snapshot_json(app: &App) -> Value {
     snapshot.insert("activeProfile".into(), json!(state.active_profile.as_ref().map(|p| p.profile_index)));
     snapshot.insert("rememberLastProfileEnabled".into(), json!(state.remember_last_profile_enabled));
     snapshot.insert("avatars".into(), Value::Array(avatars));
-    // The profile background catalog is not ported yet.
-    snapshot.insert("backgrounds".into(), json!([]));
+    let backgrounds: Vec<Value> = app.account.profile_background_repository.catalog.with(|list| {
+        list.iter()
+            .map(|background| {
+                json!({
+                    "id": background.id,
+                    "name": background.display_name,
+                    "url": format!("nuvio-profile-background:{}:{}", background.asset_version, background.id),
+                })
+            })
+            .collect()
+    });
+    snapshot.insert("backgrounds".into(), Value::Array(backgrounds));
     Value::Object(snapshot)
 }
 
@@ -638,17 +816,24 @@ pub fn auth_snapshot_json(app: &App) -> Value {
     };
     json!({
         "customServersEnabled": crate::core::build::AppFeaturePolicy::CUSTOM_SERVER_CONNECTIONS_ENABLED,
-        "active": {
-            "url": server.backend_url,
-            "custom": server.is_custom,
-            "secure": server.is_secure(),
-            "emailPassword": server.capabilities.email_password_auth,
-            "deviceLogin": server.capabilities.tv_login,
-        },
-        "discovered": Value::Null,
-        "discovering": false,
+        "active": server_json(&server),
+        "discovered": state.discovered.as_ref().map(server_json),
+        "discovering": state.discovering,
         "switching": state.switching,
-        "error": state.error,
+        "error": state
+            .failure
+            .map(|failure| format!("{failure:?}"))
+            .or_else(|| state.switch_failure.map(|failure| format!("{failure:?}"))),
         "device": device,
+    })
+}
+
+fn server_json(server: &ServerConfiguration) -> Value {
+    json!({
+        "url": server.backend_url,
+        "custom": server.is_custom,
+        "secure": server.is_secure(),
+        "emailPassword": server.capabilities.email_password_auth,
+        "deviceLogin": server.capabilities.tv_login,
     })
 }

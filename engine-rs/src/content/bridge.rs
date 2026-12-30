@@ -56,6 +56,7 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
         let app = snapshot_app.clone();
         async move { KidsBridge::sanitize_topic(&app, "calendar", calendar_snapshot(&app)) }
     });
+    follow_watched(&app);
     // Quiet until the Calendar screen has been opened once: nothing bumps `changes` before that.
     let app = app.clone();
     let mut changes = app.content.calendar_repository.changes.subscribe();
@@ -67,6 +68,20 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
             if let Some(safe) = KidsBridge::sanitize_topic(&app, "calendar", data) {
                 app.core.bridge.emit_for_epoch("calendar", safe, epoch);
             }
+        }
+    });
+}
+
+/// DesktopBridgeRuntime's `later` collector of `homeWatched`: the poster ticks follow changes made on
+/// any page. Only changes are followed, so the stored profile is loaded first.
+fn follow_watched(app: &Arc<App>) {
+    let app = app.clone();
+    let mut changes = app.watch.watched_repository.ui_state.subscribe();
+    changes.borrow_and_update();
+    tokio::spawn(async move {
+        while changes.changed().await.is_ok() {
+            changes.borrow_and_update();
+            app.core.bridge.emit("homeWatched", watched_snapshot(&app, None, None));
         }
     });
 }
@@ -222,7 +237,9 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Params) -> Reply {
         }
         "calendar.snapshot" => {
             app.content.calendar_repository.open();
-            Ok(calendar_snapshot(app))
+            let snapshot = calendar_snapshot(app);
+            app.core.bridge.emit("calendar", snapshot.clone());
+            Ok(snapshot)
         }
         _ => Err(BridgeError::failed(format!("Unknown method: {method}"))),
     }

@@ -13,8 +13,7 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 
-use super::bridge_params;
-use super::startup_marks;
+use super::{bridge_params, feature_publish, kids_publish, startup_marks};
 use crate::account::{AuthState, KidsBridge, NuvioProfile};
 use crate::app::App;
 use crate::bridge::{Bridge, BridgeError, BridgeResult, CallContext, MethodOptions, Params};
@@ -24,6 +23,12 @@ use crate::core::{Core, StateFlow};
 pub const ADDON_MANIFEST_PREFETCH_DELAY_MS: u64 = 2_000;
 /// Shortest gap between two Home events.
 pub const HOME_EVENT_INTERVAL_MS: u64 = 500;
+/// Kotlin `sendInitialSnapshots`: what a newly connected screen is sent, in this order.
+const INITIAL_TOPICS: [&str; 21] = [
+    "session", "home", "library", "addons", "settings", "playback", "profiles", "appearance", "downloads",
+    "dataSaver", "plugins", "servers", "libraryExtras", "cloud", "watched", "homeExtras", "authOptions", "party",
+    "catalog", "discover", "searchHistory",
+];
 
 /// Kotlin `interface BridgePlaybackAdapter` (implemented by the player area).
 #[async_trait::async_trait]
@@ -92,17 +97,15 @@ pub struct DesktopBridgeRuntime {
     pub source_versions: Mutex<HashMap<String, u64>>,
     /// Last home payload sent (epoch, data), so an unchanged one is not sent again.
     pub sent_home: Mutex<Option<(u64, Value)>>,
-    pub request_jobs: Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
     pub request_queries: Mutex<HashMap<String, String>>,
     /// Kotlin `latestRequest`.
     pub latest_request: Mutex<HashMap<String, String>>,
     /// Kotlin `streamContext` / `streamAuthorized`.
     pub stream_context: Mutex<HashMap<String, (Option<crate::content::MetaDetails>, Option<String>)>>,
     pub stream_authorized: Mutex<HashMap<String, (String, String)>>,
-    /// Kotlin `NetworkStatusRepository.uiState.value.condition.name`. NetworkStatusRepository (core/network) is
-    /// not in the crate; this keeps its initial value until something sets it.
+    /// Kotlin `NetworkStatusRepository.uiState.value.condition.name`, kept by the network observer.
     pub network_condition: Mutex<String>,
-    /// Kotlin `playbackAdapter` (NativePlayback); set by the player area.
+    /// Kotlin `playbackAdapter` (NativePlayback); installed at startup.
     pub playback_adapter: Mutex<Option<Arc<dyn BridgePlaybackAdapter>>>,
     /// Kotlin `BridgeSyncLifecycle.active`.
     sync_active: Mutex<Option<(String, i32)>>,
@@ -125,7 +128,6 @@ impl DesktopBridgeRuntime {
             source_sequence: AtomicU64::new(0),
             source_versions: Mutex::new(HashMap::new()),
             sent_home: Mutex::new(None),
-            request_jobs: Mutex::new(HashMap::new()),
             request_queries: Mutex::new(HashMap::new()),
             latest_request: Mutex::new(HashMap::new()),
             stream_context: Mutex::new(HashMap::new()),
@@ -141,6 +143,12 @@ impl DesktopBridgeRuntime {
     /// Kotlin `epoch` (delegates to `core.bridge.epoch()`).
     pub fn epoch(&self) -> u64 {
         self.core.bridge.epoch()
+    }
+
+    /// Waits until the screens have their session, at most 5 s (Kotlin `later`).
+    pub async fn wait_for_screens(&self) {
+        let mut ready = self.screens_have_session.subscribe();
+        let _ = tokio::time::timeout(Duration::from_secs(5), ready.wait_for(|ready| *ready)).await;
     }
 
     /// Kotlin `updateProfileSync()`: starts collection/settings upload observers for a signed-in
@@ -219,8 +227,7 @@ impl DesktopBridgeRuntime {
         json!({
             "status": status,
             "email": email,
-            // Kotlin AppVersionPolicy.displayVersionName = AppVersionConfig.DESKTOP_VERSION_NAME (not in core::config).
-            "version": crate::core::config::VERSION_NAME,
+            "version": crate::core::build::AppVersionPolicy::display_version_name(),
             "activeProfile": active_profile,
             "profiles": profile.profiles.iter().map(profile_json).collect::<Vec<_>>(),
             "capabilities": ["auth", "profiles", "home", "library", "addons", "settings", "search", "details", "streams"],
@@ -250,13 +257,34 @@ impl DesktopBridgeRuntime {
         let topic = topic.to_string();
         tokio::spawn(async move {
             let runtime = &app.runtime.desktop_bridge_runtime;
-            if !runtime.is_current(&topic, emitted_epoch, version) {
+            let current = || runtime.is_current(&topic, emitted_epoch, version);
+            if !current() {
                 return;
             }
-            // Kotlin `KidsBridge.publishDetails` is not in the crate; details go through sanitizeTopic like the rest.
+            if topic == "details" {
+                // Show the verified title without waiting for every related title's rating check.
+                kids_publish::publish_details(&app, &data, &current, &mut |safe| {
+                    runtime.deliver_event(&app, &topic, safe, emitted_epoch, version);
+                });
+                return;
+            }
             let Some(safe) = KidsBridge::sanitize_topic(&app, &topic, data) else { return };
             runtime.deliver_event(&app, &topic, safe, emitted_epoch, version);
         });
+    }
+
+    /// Like `emit`, but sent before returning, so it reaches the screens ahead of the reply to the call
+    /// that changed the topic.
+    pub(super) fn emit_now(&self, app: &Arc<App>, topic: &str, data: Value) {
+        if topic == "home" {
+            self.emit_home(app, data);
+            return;
+        }
+        let emitted_epoch = self.epoch();
+        let version = self.next_version(topic);
+        if let Some(safe) = KidsBridge::sanitize_topic(app, topic, data) {
+            self.deliver_event(app, topic, safe, emitted_epoch, version);
+        }
     }
 
     fn next_version(&self, topic: &str) -> u64 {
@@ -319,18 +347,15 @@ impl DesktopBridgeRuntime {
         self.request_queries.lock().clear();
         self.stream_context.lock().clear();
         self.stream_authorized.lock().clear();
-        for (_, job) in self.request_jobs.lock().drain() {
-            job.abort();
-        }
         self.stream_registry.lock().clear();
         app.home.catalog_bridge.reset();
         app.home.home_bridge.reset();
-        // Kotlin IntegrationsBridge.reset(): the tracking area's IntegrationsBridge has no reset in the crate.
+        crate::tracking::integrations_bridge::reset(app);
         app.home.collections_bridge.reset();
         self.emit(app, "session", self.session_json(app));
     }
 
-    async fn stop_playback(&self) -> anyhow::Result<()> {
+    pub(super) async fn stop_playback(&self) -> anyhow::Result<()> {
         let adapter = self.playback_adapter.lock().clone();
         match adapter {
             Some(adapter) => adapter.stop().await,
@@ -351,9 +376,9 @@ impl DesktopBridgeRuntime {
     }
 }
 
-/// `SyncManager.stopPeriodicNuvioSyncPull` is not in the crate's SyncManager yet (account area);
-/// nothing to call until it exists.
-fn stop_periodic(_app: &Arc<App>) {}
+fn stop_periodic(app: &Arc<App>) {
+    app.account.sync_manager.stop_periodic_nuvio_sync_pull();
+}
 
 fn safe_message(error: &anyhow::Error) -> String {
     let message: String = error.to_string().chars().take(500).collect();
@@ -839,7 +864,22 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
 }
 
 fn register_snapshots(app: &Arc<App>, bridge: &Bridge) {
-    // Kotlin `sendInitialSnapshots`: the runtime's own topics. The other topics belong to their areas.
+    // Kotlin `sendInitialSnapshots`: the areas register their own topics; the order is set here.
+    bridge.set_snapshot_order(&INITIAL_TOPICS);
+    if !bridge.has_snapshot("profiles") {
+        let a = app.clone();
+        bridge.register_snapshot("profiles", move || {
+            let app = a.clone();
+            async move { Some(crate::account::profiles_snapshot_json(&app)) }
+        });
+    }
+    if !bridge.has_snapshot("authOptions") {
+        let a = app.clone();
+        bridge.register_snapshot("authOptions", move || {
+            let app = a.clone();
+            async move { Some(crate::account::auth_snapshot_json(&app)) }
+        });
+    }
     let a = app.clone();
     bridge.register_snapshot("session", move || {
         let app = a.clone();
@@ -857,7 +897,13 @@ fn register_snapshots(app: &Arc<App>, bridge: &Bridge) {
             let inner = app.clone();
             guarded(async move {
                 let data = home_json(&inner);
-                KidsBridge::sanitize_topic(&inner, "home", data)
+                if active_profile(&inner).is_some_and(|p| p.kids_enabled) {
+                    // Checked titles are sent as they are decided, not after the whole list.
+                    inner.runtime.desktop_bridge_runtime.emit_home(&inner, data);
+                    None
+                } else {
+                    Some(data)
+                }
             })
             .await
             .flatten()
@@ -1113,20 +1159,21 @@ fn register_methods(app: &Arc<App>, bridge: &Bridge) {
         let visible = params.opt_bool("visible").ok_or_else(|| BridgeError::failed("visible must be a boolean"))?;
         *runtime.app_visible.lock() = visible;
         if visible {
-            // Kotlin also calls notifyDesktopWindowGainedFocus(), NetworkStatusRepository.requestForegroundRefresh()
-            // and DeviceSessionRegistration.registerIfAuthenticated(); none of them is in the crate yet.
+            // Kotlin notifyDesktopWindowGainedFocus(): the player takes the keyboard again.
+            if let Some(player) = app.native.current() {
+                player.request_focus();
+            }
             app.core.network_status.request_foreground_refresh();
+            let registration = app.clone();
+            tokio::spawn(async move {
+                registration.account.device_session_registration.register_if_authenticated(false).await;
+            });
             app.account.member_access_repository.refresh_if_stale();
         }
         runtime.update_profile_sync(&app);
         Ok(json!({"visible": visible}))
     });
     reg(bridge, app, "app.shutdown", MethodOptions::CONCURRENT.epoch_optional(), |app, _params, _ctx| async move {
-        let runtime = &app.runtime.desktop_bridge_runtime;
-        // A stop or shutdown must be able to cancel a start resolving under rpcMutex.
-        if let Some(job) = runtime.request_jobs.lock().remove("playback") {
-            job.abort();
-        }
         crate::player_runtime::session_host::shutdown_playback(&app).await?;
         // The shell kills this process as soon as it gets the answer, and waits 3 seconds for it.
         let inner = app.clone();
@@ -1165,8 +1212,7 @@ where
 {
     let app = app.clone();
     tokio::spawn(async move {
-        let mut rx = app.runtime.desktop_bridge_runtime.screens_have_session.subscribe();
-        let _ = tokio::time::timeout(Duration::from_secs(5), rx.wait_for(|ready| *ready)).await;
+        app.runtime.desktop_bridge_runtime.wait_for_screens().await;
         block(app).await;
     });
 }
@@ -1188,8 +1234,18 @@ where
     })
 }
 
+/// A panic drops only the step or event it happened in, not the startup or the observer.
+fn contained(what: &str, work: impl FnOnce()) -> bool {
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_ok();
+    if !done {
+        crate::core::log::line("DesktopBridge", &format!("{what} failed"));
+    }
+    done
+}
+
 fn start_runtime(app: &Arc<App>) {
     let runtime = &app.runtime.desktop_bridge_runtime;
+    app.core.bridge.set_filters(Arc::new(RuntimeFilters(app.clone())));
     // Home queue: conflated; after a sent list wait HOME_EVENT_INTERVAL_MS so a loading Home sends a few
     // lists instead of one for every catalogue.
     let a = app.clone();
@@ -1198,50 +1254,48 @@ fn start_runtime(app: &Arc<App>) {
         async move {
             let Some(pending) = pending else { return };
             let runtime = &app.runtime.desktop_bridge_runtime;
-            if !runtime.is_current("home", pending.epoch, pending.version) {
+            let current = || runtime.is_current("home", pending.epoch, pending.version);
+            if !current() {
                 return;
             }
-            // Kotlin `KidsBridge.publishHome` is not in the crate; sanitizeTopic is used instead.
-            let inner = app.clone();
-            let data = pending.data.clone();
-            let Some(Some(safe)) = guarded(async move { KidsBridge::sanitize_topic(&inner, "home", data) }).await else { return };
-            if runtime.deliver_event(&app, "home", safe, pending.epoch, pending.version) {
+            let mut sent = false;
+            contained("Home event", || {
+                kids_publish::publish_home(&app, &pending.data, &current, &mut |safe| {
+                    if runtime.deliver_event(&app, "home", safe, pending.epoch, pending.version) {
+                        sent = true;
+                    }
+                })
+            });
+            if sent {
                 tokio::time::sleep(Duration::from_millis(HOME_EVENT_INTERVAL_MS)).await;
             }
         }
     });
 
-    app.core.bridge.set_filters(Arc::new(RuntimeFilters(app.clone())));
     startup_marks::mark("runtime-start");
     // Match AppGate/MainAppContent initialization while keeping ownership in one runtime.
     start_network_status(app);
-    let init = app.clone();
-    tokio::spawn(async move {
-        let app = init;
-        let steps: Vec<(&str, Box<dyn FnOnce(&App) + Send>)> = vec![
-            ("auth", Box::new(|a: &App| a.account.auth_repository.initialize())),
-            ("profiles", Box::new(|a: &App| {
-                a.account.profile_repository.load_cached_profiles();
-            })),
-            ("theme", Box::new(|a: &App| a.account.theme_settings_repository.ensure_loaded())),
-            ("searchHistory", Box::new(|a: &App| a.home.search_history_repository.ensure_loaded())),
-            ("downloads", Box::new(|a: &App| a.library.downloads_repository.ensure_loaded())),
-            ("library", Box::new(|a: &App| a.library.library_repository.ensure_loaded())),
-            ("discord", Box::new(|a: &App| a.social.discord_presence_manager.start())),
-            ("addons", Box::new(|a: &App| a.content.addon_repository.initialize())),
-            ("collections", Box::new(|a: &App| a.home.collection_repository.initialize())),
-            ("plugins", Box::new(|a: &App| a.streams.plugin_repository.initialize())),
-            ("audioSync", Box::new(|a: &App| a.audiosync.ensure_audio_sync_initialized())),
-        ];
-        for (_name, step) in steps {
-            let inner = app.clone();
-            let _ = guarded(async move { step(&inner) }).await;
-        }
-        startup_marks::mark("repositories-loaded");
-        observe_authentication(&app);
-        start_observers(&app);
-        startup_marks::mark("observers-started");
+    *runtime.playback_adapter.lock() = Some(Arc::new(crate::player_runtime::session_host::AppPlayback::new(app)));
+    // Loaded before the server accepts calls, as in Kotlin.
+    contained("auth", || app.account.auth_repository.initialize());
+    contained("profiles", || {
+        app.account.profile_repository.load_cached_profiles();
     });
+    contained("autoSync", || app.subsync_load.auto_sync_preferences_repository.initialize());
+    contained("theme", || app.account.theme_settings_repository.ensure_loaded());
+    contained("discord", || app.social.discord_presence_manager.start());
+    contained("searchHistory", || app.home.search_history_repository.ensure_loaded());
+    contained("downloads", || app.library.downloads_repository.ensure_loaded());
+    contained("library", || app.library.library_repository.ensure_loaded());
+    contained("addons", || app.content.addon_repository.initialize());
+    contained("collections", || app.home.collection_repository.initialize());
+    contained("plugins", || app.streams.plugin_repository.initialize());
+    // Once, before any thread asks: a second caller does not wait for the first to finish loading.
+    contained("audioSync", || app.audiosync.ensure_audio_sync_initialized());
+    startup_marks::mark("repositories-loaded");
+    observe_authentication(app);
+    start_observers(app);
+    startup_marks::mark("observers-started");
 }
 
 /// Kotlin's NetworkStatusRepository observers and startOfflinePlaybackSync.
@@ -1287,31 +1341,30 @@ fn start_network_status(app: &Arc<App>) {
 }
 
 fn start_observers(app: &Arc<App>) {
-    observe(app, &app.streams.streams_repository.ui_state, |app, _| {
-        let runtime = &app.runtime.desktop_bridge_runtime;
-        let id = runtime.latest_request.lock().get("streams").cloned();
-        if let Some(id) = id {
-            runtime.emit(&app, "streams", streams_json(&app, Some(&id)));
-            runtime.emit(&app, "streamSelection", stream_selection_json(&app));
-        }
-    });
+    observe(app, &app.streams.streams_repository.ui_state, |app, _| publish_streams(&app, true));
     observe(app, &app.home.home_repository.ui_state, |app, _| app.runtime.desktop_bridge_runtime.emit(&app, "home", home_json(&app)));
     observe(app, &app.home.home_hero_meta_repository.metas, |app, _| app.runtime.desktop_bridge_runtime.emit(&app, "home", home_json(&app)));
     observe(app, &app.content.meta_screen_settings_repository.ui_state, |app, _| {
         app.runtime.desktop_bridge_runtime.emit(&app, "home", home_json(&app))
     });
     observe(app, &app.watch.watch_progress_repository.ui_state, |app, _| app.runtime.desktop_bridge_runtime.emit(&app, "home", home_json(&app)));
-    // Kotlin: combine(AddonRepository.uiState, CollectionRepository.collections, ServerRepository.uiState) ->
-    // BridgeHomeCatalogLifecycle.update + home + appearance, under rpcMutex. The lifecycle (home area) and the
-    // foundation's rpc mutex are not reachable from here; home is re-published on add-on changes.
+    // The add-on, collection and media server effect (BridgeHomeCatalogLifecycle) runs in the home area;
+    // Home is also re-published on every add-on change, so a failed or disabled add-on shows at once.
     observe(app, &app.content.addon_repository.ui_state, |app, _| {
-        let runtime = &app.runtime.desktop_bridge_runtime;
-        runtime.emit(&app, "home", home_json(&app));
-    });
-    // Kotlin: HomeCatalogSettingsRepository.uiState -> HomeRepository.applyCurrentSettings + home.
-    observe(app, &app.home.home_catalog_settings_repository.ui_state, |app, _| {
-        app.home.home_repository.apply_current_settings();
         app.runtime.desktop_bridge_runtime.emit(&app, "home", home_json(&app));
+    });
+    let a = app.clone();
+    app.home.home_catalog_settings_repository.ui_state.collect(move |_| {
+        let app = a.clone();
+        async move {
+            let _calls = app.core.bridge.lock_calls().await;
+            contained("Home settings", || {
+                app.home.home_repository.apply_current_settings();
+                let runtime = &app.runtime.desktop_bridge_runtime;
+                runtime.emit(&app, "home", home_json(&app));
+                runtime.emit(&app, "appearance", crate::social::appearance_bridge::snapshot(&app));
+            });
+        }
     });
     // Hero enrichment: collectLatest over (hero items, ratings, tmdb, active profile).
     start_hero_meta_loader(app);
@@ -1338,10 +1391,46 @@ fn start_observers(app: &Arc<App>) {
                 runtime.emit(&app, "details", details_json(&app, Some(&id)));
             }
         });
-        // Kotlin's other `later` observers publish topics whose snapshot builders belong to other areas
-        // (homeExtras, playbackSettings, integrations, collections, servers, catalog, downloads, ...); those
-        // areas register their own observers.
+        observe(&app, &app.account.server_connection_controller.state, |app, _| publish_auth_options(&app));
+        observe(&app, &app.account.device_link_auth_repository.state, |app, _| publish_auth_options(&app));
+        observe(&app, &app.account.avatar_repository.avatars, |app, _| {
+            app.runtime.desktop_bridge_runtime.emit(&app, "profiles", crate::account::profiles_snapshot_json(&app))
+        });
+        observe(&app, &app.account.profile_background_repository.catalog, |app, _| {
+            app.runtime.desktop_bridge_runtime.emit(&app, "profiles", crate::account::profiles_snapshot_json(&app))
+        });
+        // The host's link can arrive after the streams page opened: show it and let auto-play pick it up.
+        observe(&app, &app.social.party_repository.shared_stream, |app, _| publish_streams(&app, true));
+        // Data Saver mode filters the open streams list by its rules.
+        observe(&app, &app.social.data_saver_playback_repository.ui_state, |app, _| publish_streams(&app, false));
+        observe(&app, &app.social.data_saver_settings_repository.ui_state, |app, _| publish_streams(&app, false));
+        // The other `later` topics (homeExtras, playbackSettings, integrations, collections, servers,
+        // catalog, downloads, ...) are followed by the areas that build them.
     });
+}
+
+fn publish_auth_options(app: &Arc<App>) {
+    app.runtime.desktop_bridge_runtime.emit(app, "authOptions", crate::account::auth_snapshot_json(app));
+}
+
+/// Re-sends the open streams list, if the streams page has asked for one.
+fn publish_streams(app: &Arc<App>, with_selection: bool) {
+    let runtime = &app.runtime.desktop_bridge_runtime;
+    let id = runtime.latest_request.lock().get("streams").cloned();
+    let Some(id) = id else { return };
+    let sent = contained("Streams snapshot", || {
+        runtime.emit(app, "streams", streams_json(app, Some(&id)));
+        if with_selection {
+            runtime.emit(app, "streamSelection", stream_selection_json(app));
+        }
+    });
+    if !sent {
+        runtime.emit(
+            app,
+            "streams",
+            json!({ "requestId": id, "loading": false, "error": "Could not display stream results. Please try again.", "groups": [] }),
+        );
+    }
 }
 
 fn start_hero_meta_loader(app: &Arc<App>) {
@@ -1408,6 +1497,7 @@ fn start_profile_observer(app: &Arc<App>) {
             let index = profile.as_ref().map(|p| p.profile_index);
             let (previous_profile, previous_policy) = previous.lock().clone();
             if previous_profile == index && previous_policy.is_some() && previous_policy != policy {
+                let _calls = app.core.bridge.lock_calls().await;
                 let _ = runtime.stop_playback().await;
                 runtime.advance_epoch(&app);
                 let inner = app.clone();
@@ -1428,10 +1518,14 @@ fn start_profile_observer(app: &Arc<App>) {
                 })
                 .await;
             }
-            // Kotlin: on a profile change AutoSyncPreferencesRepository.ensureLoaded() + playbackSettings
-            // (player_settings/subsync areas publish that topic).
+            if previous_profile != index {
+                contained("Auto sync preferences", || {
+                    app.subsync_load.auto_sync_preferences_repository.ensure_loaded();
+                    let settings = crate::player_settings::playback_settings_bridge::snapshot(&app);
+                    runtime.emit(&app, "playbackSettings", settings);
+                });
+            }
             *previous.lock() = (index, policy);
-            // Kotlin emit("profiles", ProfilesBridge.snapshot()): the account area's snapshot builder.
             let inner = app.clone();
             if let Some(snapshot) = guarded(async move { crate::account::profiles_snapshot_json(&inner) }).await {
                 runtime.emit(&app, "profiles", snapshot);
@@ -1523,11 +1617,13 @@ async fn on_auth_state(app: &Arc<App>, state: AuthState) {
         }
         let profile_id = active.map(|p| p.profile_index).unwrap_or_else(|| app.account.profile_repository.active_profile_id());
         runtime.update_profile_sync(app);
-        // Kotlin holds rpcMutex here (not reachable outside the foundation).
-        if app.account.profile_repository.active_profile_id() != profile_id || auth_user_id(app).as_deref() != Some(user_id.as_str()) {
-            return Ok(());
+        {
+            let _calls = app.core.bridge.lock_calls().await;
+            if app.account.profile_repository.active_profile_id() != profile_id || auth_user_id(app).as_deref() != Some(user_id.as_str()) {
+                return Ok(());
+            }
+            app.content.addon_repository.on_profile_changed(profile_id);
         }
-        app.content.addon_repository.on_profile_changed(profile_id);
         app.content.addon_repository.pull_from_server(profile_id).await?;
         // Selection can now happen while startup sync is in flight.
         if app.account.profile_repository.active_profile_id() != profile_id || auth_user_id(app).as_deref() != Some(user_id.as_str()) {
@@ -1537,7 +1633,8 @@ async fn on_auth_state(app: &Arc<App>, state: AuthState) {
         if !session_pending {
             app.content.addon_repository.seed_default_addons_if_empty(profile_id).await;
         }
-        // Kotlin: if (AppFeaturePolicy.pluginsEnabled) PluginRepository.onProfileChanged(profileId).
+        app.streams.plugin_repository.on_profile_changed(profile_id);
+        app.streams.plugin_repository.initialize();
         // Load the profile's home catalog settings before refreshing home.
         sync_home_catalogs_and_refresh(app).await;
         app.library.library_repository.ensure_loaded();
@@ -1565,6 +1662,7 @@ async fn on_auth_state(app: &Arc<App>, state: AuthState) {
 /// What the Kotlin /rpc route and event sender do around every call: Plex art links and Kids rules.
 struct RuntimeFilters(Arc<App>);
 
+#[async_trait::async_trait]
 impl crate::bridge::BridgeFilters for RuntimeFilters {
     fn request(&self, method: &str, params: Params) -> Result<Params, BridgeError> {
         let port = self.0.core.bridge.port();
@@ -1586,6 +1684,14 @@ impl crate::bridge::BridgeFilters for RuntimeFilters {
 
     fn event(&self, topic: &str, data: Value) -> Option<Value> {
         KidsBridge::sanitize_topic(&self.0, topic, data).map(|safe| self.screen_links(safe))
+    }
+
+    async fn before_call(&self, method: &str, params: &Params) -> Option<i32> {
+        feature_publish::before_feature(&self.0, method, params).await
+    }
+
+    async fn after_call(&self, method: &str, beside: bool, before: Option<i32>) {
+        feature_publish::after_feature(&self.0, method, beside, before).await
     }
 }
 
@@ -1632,8 +1738,8 @@ async fn streams_load(app: Arc<App>, params: Params, ctx: CallContext) -> Bridge
     runtime.latest_request.lock().insert("streams".into(), ctx.id.clone());
     // Publish after activation so early repository events cannot leave the screens waiting.
     let snapshot = streams_json(&app, Some(&ctx.id));
-    runtime.emit(&app, "streams", snapshot.clone());
-    runtime.emit(&app, "streamSelection", stream_selection_json(&app));
+    runtime.emit_now(&app, "streams", snapshot.clone());
+    runtime.emit_now(&app, "streamSelection", stream_selection_json(&app));
     Ok(snapshot)
 }
 
@@ -1731,7 +1837,7 @@ fn streams_json(app: &App, request_id: Option<&str>) -> Value {
 }
 
 /// Kotlin `streamSelectionJson()`.
-fn stream_selection_json(app: &App) -> Value {
+pub fn stream_selection_json(app: &App) -> Value {
     let runtime = &app.runtime.desktop_bridge_runtime;
     // The streams page's own title: it can be opened without loading details first.
     let latest = runtime.latest_request.lock().get("streams").cloned();

@@ -12,6 +12,8 @@ pub mod app_navigation_support;
 pub mod bridge_background_value;
 pub mod bridge_params;
 pub mod desktop_bridge_runtime;
+mod feature_publish;
+mod kids_publish;
 pub mod main;
 pub mod platform;
 pub mod startup_marks;

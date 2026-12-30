@@ -1,40 +1,33 @@
-//! Sources panel of the headless player runtime (PlayerScreenRuntimeSourceActions.kt `switchToSource`,
-//! PlayerScreenRuntimeUi.kt `buildPlayerControlFilters` / `buildPlayerControlStreamItems`).
-//!
-//! Wired: opening and reloading the panel (PlayerStreamsRepository.loadSources), the filter and stream
-//! rows, and switching to a direct (http) source in the same window (`switch_to_stream`, also meant for the
-//! next-episode work). Not ported: debrid / server / YouTube resolution, P2P and external sources (logged
-//! and ignored), the episodes panel, add-on subtitles.
+//! Sources panel of the headless player runtime (PlayerScreenRuntimeUi.kt
+//! `prepareSourcesForPlayerControls`, `buildPlayerControlFilters`, `buildPlayerControlStreamItems`,
+//! `isCurrentPlayerControlStream`). Picking a row switches the source in place (session_switch.rs).
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Weak};
 
-use serde_json::json;
+use serde_json::{json, Value};
+use tokio::task::JoinHandle;
 
-use crate::streams::{AddonStreamGroup, StreamItem, StreamsUiState};
+use crate::app::App;
+use crate::streams::{AddonStreamGroup, StreamItem};
 
 use super::session::PlaybackSession;
-use super::session_host::sanitize_playback_headers;
+use super::session_state::player_source_identity_key;
 
-/// Per-playback state of the sources panel.
+/// Per-playback state of the stream panels.
 #[derive(Default)]
 pub struct SourcesState {
-    /// PlayerScreenRuntime.activeSourceUrl once a source was switched (None = args.source_url).
-    pub active_source_url: Option<String>,
-    /// The panel watcher runs once per playback.
-    pub watcher_started: bool,
-}
-
-fn log(text: &str) {
-    crate::core::log::line("PlayerRuntime", text);
+    /// The pick being resolved; a newer pick replaces it.
+    pub pick_job: Option<JoinHandle<()>>,
 }
 
 /// `buildPlayerControlFilters`
-fn build_filters(groups: &[AddonStreamGroup], all_label: &str) -> Vec<serde_json::Value> {
+pub(super) fn stream_filters(groups: &[AddonStreamGroup]) -> Vec<Value> {
     if groups.len() <= 1 {
         return Vec::new();
     }
-    let mut seen = std::collections::HashSet::new();
-    let mut out = vec![json!({ "id": "", "label": all_label, "isSelected": true, "isLoading": false, "hasError": false })];
+    let mut seen = HashSet::new();
+    let mut out = vec![json!({ "id": "", "label": "All", "isSelected": true, "isLoading": false, "hasError": false })];
     for group in groups {
         if !seen.insert(group.addon_id.clone()) {
             continue;
@@ -50,19 +43,67 @@ fn build_filters(groups: &[AddonStreamGroup], all_label: &str) -> Vec<serde_json
     out
 }
 
-/// `formatStreamVideoSize` (English labels).
+/// `formatStreamVideoSize`
 fn format_size(bytes: Option<i64>) -> String {
     let Some(bytes) = bytes.filter(|b| *b > 0) else { return String::new() };
     let gib = bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-    if gib >= 1.0 {
-        format!("{} GB", (gib * 10.0).round() / 10.0)
+    let label = if gib >= 1.0 {
+        format!("{:.1} GB", (gib * 10.0).round() / 10.0)
     } else {
         format!("{} MB", (bytes as f64 / (1024.0 * 1024.0)).round() as i64)
-    }
+    };
+    format!("SIZE {label}")
 }
 
-fn flatten(groups: &[AddonStreamGroup]) -> Vec<(String, StreamItem)> {
-    groups.iter().flat_map(|g| g.streams.iter().map(move |s| (g.addon_id.clone(), s.clone()))).collect()
+/// `buildPlayerControlStreamItems`
+pub(super) fn stream_items(app: &Arc<App>, groups: &[AddonStreamGroup], is_current: impl Fn(&StreamItem) -> bool) -> Vec<Value> {
+    let can_resolve_debrid = app.debrid.debrid_settings_repository.snapshot().can_resolve_playable_links();
+    let repository = &app.streams.stream_badge_settings_repository;
+    repository.ensure_loaded();
+    let badge_settings = repository.ui_state.value();
+    groups
+        .iter()
+        .flat_map(|group| group.streams.iter().map(move |stream| (&group.addon_id, stream)))
+        .enumerate()
+        .map(|(index, (filter_id, stream))| {
+            let badges: Vec<Value> = stream
+                .badges
+                .iter()
+                .map(|badge| {
+                    json!({
+                        "name": badge.name,
+                        "imageURL": badge.image_url,
+                        "tagColor": badge.tag_color,
+                        "tagStyle": badge.tag_style,
+                        "borderColor": badge.border_color,
+                    })
+                })
+                .collect();
+            let size = if badge_settings.show_file_size_badges {
+                format_size(stream.behavior_hints.video_size)
+            } else {
+                String::new()
+            };
+            json!({
+                "index": index,
+                "filterId": filter_id,
+                "label": stream.stream_label(),
+                "subtitle": stream.stream_subtitle().unwrap_or_default(),
+                "addonName": stream.addon_name,
+                "addonLogo": stream.addon_logo.clone().unwrap_or_default(),
+                "showAddonLogo": badge_settings.show_addon_logo,
+                "isCurrent": is_current(stream),
+                "isEnabled": stream.is_selectable_for_playback(can_resolve_debrid),
+                "badges": badges,
+                "formattedSize": size,
+                "badgePlacement": badge_settings.badge_placement.name(),
+            })
+        })
+        .collect()
+}
+
+pub(super) fn flatten_streams(groups: &[AddonStreamGroup]) -> Vec<StreamItem> {
+    groups.iter().flat_map(|g| g.streams.iter().cloned()).collect()
 }
 
 impl PlaybackSession {
@@ -77,64 +118,42 @@ impl PlaybackSession {
         true
     }
 
-    fn active_source_url(&self) -> String {
-        self.sources.lock().active_source_url.clone().unwrap_or_else(|| self.args.source_url.clone())
+    /// `prepareSourcesForPlayerControls`
+    pub(super) fn open_sources_panel(&self, force_refresh: bool) {
+        self.load_sources(force_refresh);
+        self.refresh_sources_panel();
+        self.push_controls_now();
     }
 
-    /// `showSourcesPanel = true` + PlayerStreamsRepository.loadSources.
-    fn open_sources_panel(self: &Arc<Self>, force_refresh: bool) {
+    pub(super) fn load_sources(&self, force_refresh: bool) {
         let Some(app) = self.app() else { return };
-        let content_type = if self.args.content_type.is_empty() { self.args.parent_meta_type.clone() } else { self.args.content_type.clone() };
+        let active = self.active();
+        if active.video_id.trim().is_empty() {
+            return;
+        }
         app.player_runtime.player_streams_repository.load_sources(
-            &content_type,
-            &self.args.video_id,
-            self.args.season_number,
-            self.args.episode_number,
+            &self.content_type(),
+            &active.video_id,
+            active.season,
+            active.episode,
             force_refresh,
             Some(&self.args.title),
             Some(&self.args.parent_meta_id),
         );
-        self.set_control_scalar("sourceIsLoading", json!(true));
-        self.push_controls_now();
-        let start = {
-            let mut state = self.sources.lock();
-            !std::mem::replace(&mut state.watcher_started, true)
-        };
-        if start {
-            let weak = Arc::downgrade(self);
-            self.spawn_session_task(async move { watch_sources(weak).await });
-        }
     }
 
     /// Rebuilds the panel rows from the repository state.
-    fn refresh_sources_panel(&self, state: &StreamsUiState) {
-        let all_label = "All";
-        let active = self.active_source_url();
-        let items: Vec<serde_json::Value> = flatten(&state.groups)
-            .into_iter()
-            .enumerate()
-            .map(|(index, (filter_id, stream))| {
-                let is_current = stream.playable_direct_url().as_deref() == Some(active.as_str());
-                json!({
-                    "index": index,
-                    "filterId": filter_id,
-                    "label": stream.stream_label(),
-                    "subtitle": stream.stream_subtitle().unwrap_or_default(),
-                    "addonName": stream.addon_name,
-                    "addonLogo": stream.addon_logo.clone().unwrap_or_default(),
-                    "showAddonLogo": false,
-                    "isCurrent": is_current,
-                    "isEnabled": !stream.is_usenet(),
-                    "badges": [],
-                    "formattedSize": format_size(stream.behavior_hints.video_size),
-                    "badgePlacement": "BOTTOM",
-                })
-            })
-            .collect();
-        self.set_control_array("sourceFilters", json!(build_filters(&state.groups, all_label)));
+    pub(super) fn refresh_sources_panel(&self) {
+        let Some(app) = self.app() else { return };
+        let state = app.player_runtime.player_streams_repository.source_state.value();
+        let active = self.active();
+        let items = stream_items(&app, &state.groups, |stream| match &active.identity_key {
+            Some(key) => player_source_identity_key(stream).as_ref() == Some(key),
+            None => stream.playable_direct_url().is_some_and(|url| url == active.url),
+        });
+        self.set_control_array("sourceFilters", json!(stream_filters(&state.groups)));
         self.set_control_array("sourceItems", json!(items));
         self.set_control_scalar("sourceIsLoading", json!(state.is_any_loading));
-        self.push_controls_now();
     }
 
     /// `selectSource`: the row index from `sourceItems`.
@@ -144,56 +163,37 @@ impl PlaybackSession {
         }
         let Some(app) = self.app() else { return };
         let state = app.player_runtime.player_streams_repository.source_state.value();
-        let Some((_, stream)) = flatten(&state.groups).into_iter().nth(index as usize) else { return };
-        self.switch_to_stream(&stream);
+        let Some(stream) = flatten_streams(&state.groups).into_iter().nth(index as usize) else { return };
+        self.switch_to_source(stream);
+        self.bump_token("closeModalsToken");
+        self.push_controls_now();
     }
 
-    /// `switchToSource` for a direct link: reloads the player in place, keeping the position.
-    /// Returns false when the stream was not switched to.
-    pub(super) fn switch_to_stream(self: &Arc<Self>, stream: &StreamItem) -> bool {
-        if stream.is_usenet() {
-            return false;
-        }
-        let Some(url) = stream.playable_direct_url() else {
-            log("switch source: this stream needs debrid, server, YouTube or P2P resolution, not ported yet; ignored");
-            return false;
-        };
-        if url == self.active_source_url() {
-            return true;
-        }
-        let Some(app) = self.app() else { return false };
-        let Some(player) = self.player() else { return false };
-        let position_ms = self.snapshot().position_ms.max(0);
-        self.flush_watch_progress(&app);
-        let mut request = self.attach_request(&app);
-        request.source_url = url.clone();
-        request.headers =
-            sanitize_playback_headers(stream.behavior_hints.proxy_headers.as_ref().and_then(|h| h.request.as_ref())).into_iter().collect();
-        // Clear keys belonged to the previous stream.
-        request.lavf_options = String::new();
-        request.initial_position_ms = position_ms;
-        request.play_when_ready = true;
-        self.sources.lock().active_source_url = Some(url);
-        player.replace_source(request);
-        app.player_runtime.player_streams_repository.pause_search_for_playback();
-        let state = app.player_runtime.player_streams_repository.source_state.value();
-        self.refresh_sources_panel(&state);
-        true
+    /// Mirrors both stream lists of PlayerStreamsRepository into the panels while the playback lives.
+    pub(super) fn start_panel_watchers(self: &Arc<Self>) {
+        let Some(app) = self.app() else { return };
+        let states = app.player_runtime.player_streams_repository.source_state.subscribe();
+        let weak = Arc::downgrade(self);
+        self.spawn_session_task(watch_panel(weak, states, |me| me.refresh_sources_panel()));
+        let states = app.player_runtime.player_streams_repository.episode_streams_state.subscribe();
+        let weak = Arc::downgrade(self);
+        self.spawn_session_task(watch_panel(weak, states, |me| me.refresh_episode_streams_panel()));
     }
 }
 
-/// Mirrors PlayerStreamsRepository.sourceState into the panel while the playback lives.
-async fn watch_sources(session: std::sync::Weak<PlaybackSession>) {
-    let mut last: Option<StreamsUiState> = None;
+async fn watch_panel<T: Send + Sync + 'static>(
+    session: Weak<PlaybackSession>,
+    mut states: tokio::sync::watch::Receiver<T>,
+    refresh: fn(&PlaybackSession),
+) {
     loop {
+        states.borrow_and_update();
         let Some(me) = session.upgrade() else { return };
-        let Some(app) = me.app() else { return };
-        let state = app.player_runtime.player_streams_repository.source_state.value();
-        if last.as_ref() != Some(&state) {
-            me.refresh_sources_panel(&state);
-            last = Some(state);
-        }
+        refresh(&me);
+        me.push_controls_now();
         drop(me);
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        if states.changed().await.is_err() {
+            return;
+        }
     }
 }

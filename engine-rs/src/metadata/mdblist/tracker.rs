@@ -42,6 +42,8 @@ pub struct MdbListTracker {
     /// Kotlin's private `activeProfile` flow; 0 until first read.
     pub(crate) active_profile: StateFlow<i32>,
     registered: AtomicBool,
+    /// The one shared `changes` signal, made on first use.
+    combined: std::sync::OnceLock<ChangeSignal>,
 }
 
 impl MdbListTracker {
@@ -58,6 +60,7 @@ impl MdbListTracker {
             episode_mappings: MdbListEpisodeMappingService::new(core.clone()),
             writes: MdbListWrites { core: core.clone() },
             active_profile: StateFlow::new(0),
+            combined: Default::default(),
             registered: AtomicBool::new(false),
             store,
             auth,
@@ -171,6 +174,10 @@ impl MdbListTracker {
 
     /// Kotlin `changes`: emits for sync, account, profile and episode-mapping changes.
     fn combined_changes(&self) -> ChangeSignal {
+        self.combined.get_or_init(|| self.follow_changes()).clone()
+    }
+
+    fn follow_changes(&self) -> ChangeSignal {
         let signal: ChangeSignal = StateFlow::new(0);
         let out = signal.clone();
         let mut library = self.library.changes.subscribe();

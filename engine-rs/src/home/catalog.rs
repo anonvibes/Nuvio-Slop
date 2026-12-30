@@ -161,6 +161,9 @@ async fn deduplicated_http_get_text(core: &Arc<Core>, url: &str, force_refresh: 
 }
 
 fn to_fetch_error(error: anyhow::Error) -> FetchError {
+    if let Some(answered) = error.downcast_ref::<crate::content::HttpStatusException>() {
+        return FetchError { message: error.to_string(), status: Some(answered.status), network: false };
+    }
     let (status, network) = match error.downcast_ref::<HttpError>() {
         Some(HttpError::Status { status, .. }) => (Some(*status), false),
         Some(HttpError::Network(_)) => (None, true),

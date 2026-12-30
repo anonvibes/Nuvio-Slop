@@ -90,6 +90,15 @@ impl PartyRepository {
             return;
         }
         self.update_available();
+        // `available` follows the active server as well as the server-side switch.
+        let app = self.core.app();
+        tokio::spawn(async move {
+            let mut server = app.core.server_configuration.active.subscribe();
+            while server.changed().await.is_ok() {
+                server.borrow_and_update();
+                app.social.party_repository.update_available();
+            }
+        });
         let app = self.core.app();
         tokio::spawn(async move {
             let mut auth = app.account.auth_repository.state.subscribe();
@@ -123,13 +132,7 @@ impl PartyRepository {
 
     /// Kotlin `ServerConfigurationRepository.active.capabilities.watchParty`.
     fn server_supports_parties(&self) -> bool {
-        let store = self.core.storage.store("server_configuration");
-        let filled = |key: &str| store.get_string(key).is_some_and(|v| !v.trim().is_empty());
-        let custom = store.get_boolean("custom_enabled") == Some(true)
-            && filled("backend_url")
-            && filled("publishable_key")
-            && store.get_boolean("email_password_auth") == Some(true);
-        !custom || store.get_boolean("watch_party") == Some(true)
+        self.core.server_configuration.active.value().capabilities.watch_party
     }
 
     fn update_available(&self) {

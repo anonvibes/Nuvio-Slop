@@ -6,6 +6,7 @@ use crate::app::App;
 use crate::bridge::Bridge;
 use crate::core::Core;
 
+pub mod external_playback;
 pub mod external_player_platform;
 pub mod playback_helpers;
 pub mod playback_settings_bridge;
@@ -21,7 +22,9 @@ pub mod subtitle_fonts;
 pub mod subtitle_repository;
 pub mod subtitle_text;
 
+pub use external_playback::{record_external_playback_progress, send_external_playback_event, ExternalPlaybackSample};
 pub use external_player_platform::*;
+pub(crate) use external_player_platform::choose_file;
 pub use playback_helpers::*;
 pub use player_language_preferences::*;
 pub use player_live_stats::*;

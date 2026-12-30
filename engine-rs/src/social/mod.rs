@@ -169,6 +169,8 @@ fn start_observers(app: &Arc<App>) {
             }
             addons.borrow_and_update();
             collections.borrow_and_update();
+            // Never in the middle of a call: a profile switch may be replacing both repositories.
+            let _calls = a.core.bridge.lock_calls().await;
             appearance_bridge::synchronize_home_catalogs(&a).await;
             emit_appearance(&a);
         }

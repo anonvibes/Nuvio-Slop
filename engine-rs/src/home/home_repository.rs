@@ -52,10 +52,11 @@ const HOME_FETCH_RETRY_WINDOW: Duration = Duration::from_secs(10);
 /// A server that failed more often than this with no success in between is not retried.
 const HOME_FETCH_FAILURES_IN_A_ROW: u32 = 5;
 
-/// The retries of one Home load. (Kotlin also stops retrying while there is no internet; the engine
-/// has no network status yet, so the other limits apply.)
+/// The retries of one Home load. Nothing is retried while there is no internet.
 #[derive(Default)]
 struct HomeFetchRetry {
+    /// For the network status; None outside a real load.
+    core: Option<Arc<Core>>,
     failures_in_a_row: Mutex<HashMap<String, u32>>,
 }
 
@@ -87,6 +88,10 @@ impl HomeFetchRetry {
                     if retries == HOME_FETCH_RETRY_DELAYS_MS.len()
                         || failures > HOME_FETCH_FAILURES_IN_A_ROW
                         || started.elapsed() > HOME_FETCH_RETRY_WINDOW
+                        || self.core.as_ref().is_some_and(|core| {
+                            core.network_status.ui_state.value().condition
+                                == crate::core::network::status::NetworkCondition::NoInternet
+                        })
                     {
                         return Err(error);
                     }
@@ -238,7 +243,7 @@ impl HomeRepository {
         }
 
         data.active_request_key = Some(request_key.clone());
-        let retry = Arc::new(HomeFetchRetry::default());
+        let retry = Arc::new(HomeFetchRetry { core: Some(self.core.clone()), ..Default::default() });
         if let Some(job) = data.active_job.take() {
             job.abort();
         }

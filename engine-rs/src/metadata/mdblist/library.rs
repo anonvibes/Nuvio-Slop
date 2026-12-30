@@ -844,6 +844,8 @@ pub struct MdbListLibraryService {
     load_state: Mutex<LibraryLoadState>,
     pub changes: ChangeSignal,
     orders: Mutex<HashMap<(String, String, bool), StateFlow<Option<Vec<String>>>>>,
+    /// Kotlin `LibraryProviderOrders.failed`: the last order lookup did not work.
+    pub order_failed: StateFlow<bool>,
 }
 
 impl MdbListLibraryService {
@@ -854,6 +856,7 @@ impl MdbListLibraryService {
             load_state: Default::default(),
             changes: StateFlow::new(0),
             orders: Default::default(),
+            order_failed: StateFlow::new(false),
         }
     }
 
@@ -1142,8 +1145,14 @@ impl MdbListLibraryService {
                 changes.borrow_and_update();
                 let app = core.app();
                 match app.metadata.mdb_list_tracker.library.order(&list_key, &cache_key, reversed).await {
-                    Ok(order) => out.set(order),
-                    Err(error) => crate::core::log::line("MdbListLibrarySorter", &format!("order failed: {error}")),
+                    Ok(order) => {
+                        app.metadata.mdb_list_tracker.library.order_failed.set(false);
+                        out.set(order)
+                    }
+                    Err(error) => {
+                        app.metadata.mdb_list_tracker.library.order_failed.set(true);
+                        crate::core::log::line("MdbListLibrarySorter", &format!("order failed: {error}"))
+                    }
                 }
                 drop(app);
                 if changes.changed().await.is_err() {
@@ -1250,6 +1259,9 @@ impl TrackingLibrarySorter for MdbListLibrarySorter {
     }
     fn observe_release_order(&self, list_key: &str, descending: bool) -> StateFlow<Option<Vec<String>>> {
         self.core.app().metadata.mdb_list_tracker.library.observe_order(list_key, RELEASED_ORDER_KEY, descending)
+    }
+    fn order_failure(&self) -> Option<StateFlow<bool>> {
+        Some(self.core.app().metadata.mdb_list_tracker.library.order_failed.clone())
     }
 }
 

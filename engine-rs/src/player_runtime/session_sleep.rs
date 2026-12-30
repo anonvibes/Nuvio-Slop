@@ -1,14 +1,14 @@
 //! Sleep timer of the headless player runtime (SleepTimerRuntime.kt: `selectSleepTimerOption`,
 //! `toggleStopAfterThisEpisode`, `advanceSleepTimer`, `applySleepTimerStep`), ticked by the snapshot poll.
-//!
-//! Not ported: `noteSleepTimerEpisode` (episode changes inside one player need next-episode play, not
-//! ported yet), cancelling next-episode auto play, the party publish and the tracking scrobble on save.
+//! `noteSleepTimerEpisode` runs when the source changes: a fired timer and "stop after this episode"
+//! apply to one episode.
 
 use std::sync::Arc;
 
 use serde_json::json;
 
 use crate::player_runtime::{format_sleep_timer_clock, sleep_timer_option_from_control, SleepTimerPhase, SleepTimerStep};
+use crate::tracking::TrackingScrobbleAction;
 
 use super::session::PlaybackSession;
 
@@ -37,12 +37,40 @@ impl PlaybackSession {
                     let mut timer = self.sleep_timer.lock();
                     *timer = timer.toggle_stop_after_episode();
                 }
+                self.cancel_blocked_next_episode();
                 self.publish_sleep_timer_fields(None);
                 self.push_controls_now();
             }
             _ => return false,
         }
         true
+    }
+
+    /// `noteSleepTimerEpisode`
+    pub(super) fn note_sleep_timer_episode(&self) {
+        let episode = self.active().video_id.clone();
+        let changed = {
+            let mut last = self.sleep_timer_episode.lock();
+            let changed = last.as_ref().is_some_and(|last| *last != episode);
+            *last = Some(episode);
+            changed
+        };
+        if !changed {
+            return;
+        }
+        {
+            let mut timer = self.sleep_timer.lock();
+            *timer = timer.on_episode_changed();
+        }
+        self.publish_sleep_timer_fields(None);
+    }
+
+    fn cancel_blocked_next_episode(&self) {
+        let blocked = self.sleep_timer.lock().blocks_automatic_next_episode();
+        if blocked && self.next_episode_is_automatic() {
+            self.cancel_next_episode_auto_play();
+            self.publish_next_episode_fields();
+        }
     }
 
     /// The snapshot poll's tick: nothing to do while the timer is off.
@@ -98,8 +126,12 @@ impl PlaybackSession {
         }
         if step.save_progress {
             if let Some(app) = self.app() {
-                self.flush_watch_progress(&app);
+                self.flush_watch_progress(&app, TrackingScrobbleAction::Pause);
             }
+        }
+        self.cancel_blocked_next_episode();
+        if step.pause {
+            self.party_publish_current();
         }
     }
 

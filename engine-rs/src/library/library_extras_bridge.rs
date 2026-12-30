@@ -33,11 +33,12 @@ pub struct LibraryExtrasBridge {
     pub changes: StateFlow<u64>,
     provider_orders: Mutex<ProviderOrders>,
     observing: AtomicBool,
+    orders_failed: AtomicBool,
 }
 
 impl LibraryExtrasBridge {
     pub fn new(core: Arc<Core>) -> Self {
-        Self { core, changes: StateFlow::new(0), provider_orders: Default::default(), observing: AtomicBool::new(false) }
+        Self { core, changes: StateFlow::new(0), provider_orders: Default::default(), observing: AtomicBool::new(false), orders_failed: AtomicBool::new(false) }
     }
 
     pub async fn dispatch(&self, method: &str, params: &Params) -> Result<Value, BridgeError> {
@@ -92,7 +93,11 @@ impl LibraryExtrasBridge {
         let state = library.ui_state.value();
         let display = app.library.library_display_settings_repository.ui_state.value();
         let orders = self.provider_orders.lock().clone();
-        let sort = effective_library_sort_option(display.sort_option, state.source_mode);
+        let sort = if self.orders_failed.load(Ordering::SeqCst) {
+            LibrarySortOption::DEFAULT
+        } else {
+            effective_library_sort_option(display.sort_option, state.source_mode)
+        };
         let sorted_items = sort_library_items(&state.items, sort, state.source_mode, None);
         let sorted_sections = sort_library_sections(&state.sections, sort, state.source_mode, &orders);
         let tabs: Vec<Value> = library
@@ -229,6 +234,23 @@ fn order_receivers(app: &App, (source, types, sort): &OrderQuery) -> Vec<OrderRe
     receivers
 }
 
+/// The sorter's failure flag, for queries that use a provider order.
+fn order_failure(app: &App, (source, types, sort): &OrderQuery) -> Option<StateFlow<bool>> {
+    let provider = match source {
+        LibrarySourceMode::Local => return None,
+        LibrarySourceMode::Simkl => TrackingProviderId::Simkl,
+        LibrarySourceMode::Mdblist => TrackingProviderId::Mdblist,
+    };
+    let ordered = matches!(
+        sort,
+        LibrarySortOption::ADDED_DESC | LibrarySortOption::ADDED_ASC | LibrarySortOption::RELEASED_DESC | LibrarySortOption::RELEASED_ASC
+    );
+    if !ordered || types.is_empty() {
+        return None;
+    }
+    app.tracking.tracking_provider_registry.library_provider(provider).and_then(|p| p.list_sorter())?.order_failure()
+}
+
 /// Kotlin `observeOrders`: follows the orders of the current query, starting over when the query changes.
 async fn run_order_observer(app: Arc<App>) {
     let mut library = app.library.library_repository.ui_state.subscribe();
@@ -237,7 +259,12 @@ async fn run_order_observer(app: Arc<App>) {
     loop {
         let query = order_query(&app);
         let mut receivers = order_receivers(&app, &query);
+        let mut failure = order_failure(&app, &query).map(|flow| flow.subscribe());
         loop {
+            let failed = failure.as_mut().is_some_and(|rx| *rx.borrow_and_update());
+            if app.library.library_extras_bridge.orders_failed.swap(failed, Ordering::SeqCst) != failed {
+                app.library.library_extras_bridge.changes.modify(|n| *n += 1);
+            }
             let orders: ProviderOrders = receivers
                 .iter_mut()
                 .filter_map(|(key, rx)| {
@@ -259,7 +286,16 @@ async fn run_order_observer(app: Arc<App>) {
                     std::future::pending::<()>().await;
                 }
             };
+            let failure_changed = async {
+                if let Some(rx) = failure.as_mut() {
+                    if rx.changed().await.is_ok() {
+                        return;
+                    }
+                }
+                std::future::pending::<()>().await
+            };
             tokio::select! {
+                _ = failure_changed => continue,
                 changed = library.changed() => if changed.is_err() { return },
                 changed = display.changed() => if changed.is_err() { return },
                 _ = order_changed => continue,

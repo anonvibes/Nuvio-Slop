@@ -256,30 +256,31 @@ pub fn register_methods(app: &Arc<App>, bridge: &Bridge) {
         async move { Some(app.watch.watched_bridge.snapshot(&app)) }
     });
     fn emit(app: &Arc<App>) { app.core.bridge.emit("watched", app.watch.watched_bridge.snapshot(app)) }
-    let a = app.clone();
-    app.watch.watched_repository.ui_state.collect(move |_| {
-        let app = a.clone();
-        async move { emit(&app) }
+    // Kotlin starts these `later`, after the stored profile is loaded. Only changes are followed here:
+    // building a snapshot now would load profile 1 before the remembered profile is restored.
+    on_change(app, &app.watch.watched_repository.ui_state, emit);
+    on_change(app, &app.watch.watch_progress_repository.ui_state, emit);
+    on_change(app, &app.library.library_repository.ui_state, emit);
+    on_change(app, &app.library.library_display_settings_repository.ui_state, emit);
+    // A Watched row's full list fills from the same saved artwork.
+    on_change(app, &app.watch.watched_bridge.changes, |app| {
+        emit(app);
+        if let Some(catalog) = app.home.catalog_bridge.snapshot("catalog") {
+            app.core.bridge.emit("catalog", catalog);
+        }
     });
-    let a = app.clone();
-    app.watch.watch_progress_repository.ui_state.collect(move |_| {
-        let app = a.clone();
-        async move { emit(&app) }
-    });
-    let a = app.clone();
-    app.library.library_repository.ui_state.collect(move |_| {
-        let app = a.clone();
-        async move { emit(&app) }
-    });
-    let a = app.clone();
-    app.library.library_display_settings_repository.ui_state.collect(move |_| {
-        let app = a.clone();
-        async move { emit(&app) }
-    });
-    let a = app.clone();
-    app.watch.watched_bridge.changes.collect(move |_| {
-        let app = a.clone();
-        async move { emit(&app) }
+}
+
+/// Runs `then` on every change after the current value.
+fn on_change<T: Clone + Send + Sync + 'static>(app: &Arc<App>, flow: &StateFlow<T>, then: fn(&Arc<App>)) {
+    let mut rx = flow.subscribe();
+    let app = app.clone();
+    rx.borrow_and_update();
+    tokio::spawn(async move {
+        while rx.changed().await.is_ok() {
+            rx.borrow_and_update();
+            then(&app);
+        }
     });
 }
 

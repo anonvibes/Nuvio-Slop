@@ -6,7 +6,6 @@
 //!   under the Tauri window (or its own window). `withPreparedPlaybackHost` therefore reduces to
 //!   "resolve, then attach; release whatever attached if the start does not finish" (see `StartGuard`).
 //! - `composeApplicationReady` has no counterpart.
-//! - StreamStartupWarmup is not ported by the native area yet; the warm-up step is skipped.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -144,6 +143,7 @@ impl NativePlayback {
             guard.finished = true;
             if let Err(error) = &result {
                 // Kotlin catch: cancel the warm-up, record the failure.
+                crate::native::stream_startup_warmup::cancel();
                 let code = match error.downcast_ref::<BridgeError>() {
                     Some(e) if e.code != "operation_failed" => e.code.clone(),
                     _ => "PLAYBACK_FAILED".to_string(),
@@ -259,6 +259,22 @@ impl NativePlayback {
             self.publish_state(app);
         }
 
+        // Warm the stream while the player is being prepared.
+        if let Some(direct) = playable.playable_direct_url() {
+            let resume_fraction = if start_from_beginning {
+                None
+            } else {
+                let video = video_id.as_deref().or(meta.default_video_id.as_deref()).unwrap_or(&meta.id);
+                app.watch
+                    .watch_progress_repository
+                    .progress_for_video(video, Some(meta.id.as_str()), season, episode_number)
+                    .filter(|p| p.is_resumable())
+                    .map(|p| p.progress_fraction() as f64)
+            };
+            let headers = sanitize_playback_headers(playable.behavior_hints.proxy_headers.as_ref().and_then(|h| h.request.as_ref()));
+            crate::native::stream_startup_warmup::start(app.core.clone(), &direct, !headers.is_empty(), resume_fraction);
+        }
+
         // attach
         let direct_url = playable.playable_direct_url();
         let url = direct_url
@@ -284,6 +300,7 @@ impl NativePlayback {
             source_response_headers: response_headers.into_iter().collect(),
             clear_keys: playable.behavior_hints.clear_keys.clone(),
             external_subtitles: playable.external_subtitles.clone(),
+            stream: Some(playable.clone()),
             stream_type: playable.stream_type.clone(),
             provider_name: Some(playable.addon_name.clone()),
             provider_addon_id: Some(playable.addon_id.clone()),
@@ -373,6 +390,12 @@ impl NativePlayback {
         let host = self.clone();
         let weak_app = Arc::downgrade(app);
         let weak_current = Arc::downgrade(current);
+        let party_host = self.clone();
+        let party_app = Arc::downgrade(app);
+        current.runtime.set_on_open_party(Arc::new(move |media: Value| {
+            let Some(app) = party_app.upgrade() else { return };
+            party_host.publish_with(&app, "openParty", media);
+        }));
         current.runtime.set_on_back(Arc::new(move |release: ReleaseFn| {
             let (Some(app), Some(current)) = (weak_app.upgrade(), weak_current.upgrade()) else { return };
             current.resume_prompt.exit(&app);
@@ -389,10 +412,10 @@ impl NativePlayback {
                         host_after.set_status(Some("stopped"), Some("idle"));
                         host_after.publish_state(&app_after);
                     }
-                    let _ = current_after.closed.send(Some(Ok(())));
+                    current_after.closed.send_replace(Some(Ok(())));
                 }),
                 Box::new(move |message| {
-                    let _ = current_failed.closed.send(Some(Err(message)));
+                    current_failed.closed.send_replace(Some(Err(message)));
                 }),
             );
         }));
@@ -471,9 +494,22 @@ impl NativePlayback {
             ..Default::default()
         };
         let settings = app.player_settings.player_settings_repository.ui_state.value();
-        // prepareExternalPlayerLaunch (subtitle forwarding) and launchExternalPlayer's progress callback live in
-        // the native area's ExternalPlayerLauncherEffect port; the Rust platform opener covers launch only.
-        let request = crate::runtime::to_external_player_playback_request(&launch, app);
+        let mut request = crate::runtime::to_external_player_playback_request(&launch, app);
+        // prepareExternalPlayerLaunch; skip segments are not sent from here (sendSkipSegments = false).
+        let preferred = settings.preferred_subtitle_language.clone();
+        if settings.external_player_forward_subtitles && !preferred.eq_ignore_ascii_case("none") {
+            let extras = crate::player_settings::SubtitleRequestExtras::from(
+                &stream.behavior_hints,
+                Some(request.source_url.as_str()),
+            );
+            let secondary = settings.secondary_preferred_subtitle_language.clone();
+            let source_url = request.source_url.clone();
+            let forwarded =
+                forwarded_subtitles(app, &meta.type_, video_id, &source_url, &preferred, secondary.as_deref(), extras).await;
+            if forwarded.is_some() {
+                request.subtitles = forwarded;
+            }
+        }
         let unavailable = "The external player could not be started. Choose a player in Settings > Playback.";
         let player_id = settings.external_player_id.clone();
         let opened = tokio::task::spawn_blocking(move || crate::player_settings::ExternalPlayerPlatform::open(&request, player_id.as_deref()))
@@ -511,7 +547,7 @@ impl NativePlayback {
         self.set_status(Some("stopping"), Some("stopping"));
         // A release that timed out fails `closed` for good; this attempt needs its own answer.
         if matches!(&*current.closed.borrow(), Some(Err(_))) {
-            let _ = current.closed.send(None);
+            current.closed.send_replace(None);
         }
         let mut closed = current.closed.subscribe();
         current.runtime.request_back();
@@ -527,7 +563,7 @@ impl NativePlayback {
         };
         match outcome {
             None => {
-                let _ = current.closed.send(Some(Err("timeout".into())));
+                current.closed.send_replace(Some(Err("timeout".into())));
                 return Err(anyhow::anyhow!("Timed out waiting for {CLOSE_TIMEOUT_MS} ms"));
             }
             Some(Some(Err(message))) => return Err(BridgeError::failed(message).into()),
@@ -598,6 +634,7 @@ impl Drop for StartGuard {
             return;
         }
         self.cancelled.store(true, Ordering::Release);
+        crate::native::stream_startup_warmup::cancel();
         {
             let mut status = self.host.status.lock();
             status.state = "cancelled".into();
@@ -616,6 +653,43 @@ impl Drop for StartGuard {
             }
         }
     }
+}
+
+/// The subtitle half of `prepareExternalPlayerLaunch`: a download's own files, else the add-ons', as local files.
+async fn forwarded_subtitles(
+    app: &Arc<App>,
+    type_: &str,
+    video_id: &str,
+    source_url: &str,
+    preferred: &str,
+    secondary: Option<&str>,
+    extras: Option<crate::player_settings::SubtitleRequestExtras>,
+) -> Option<Vec<crate::player_settings::SubtitleInput>> {
+    let downloaded = crate::library::download_subtitles::local_subtitles(source_url);
+    let subtitles: Vec<crate::player_settings::SubtitleInput> = if downloaded.is_empty() {
+        app.player_settings
+            .subtitle_forwarder
+            .fetch_for_external_player(type_, video_id, preferred, secondary, extras, 10_000)
+            .await?
+    } else {
+        let targets = crate::player_settings::forwarded_subtitle_languages(preferred, secondary);
+        let wanted: Vec<_> = downloaded
+            .into_iter()
+            .filter(|s| targets.iter().any(|t| crate::player_settings::language_matches_preference(Some(&s.language), t)))
+            .map(|s| crate::player_settings::SubtitleInput {
+                url: s.url,
+                name: s.name.unwrap_or_else(|| s.language.clone()),
+                lang: s.language,
+            })
+            .collect();
+        if wanted.is_empty() {
+            return None;
+        }
+        wanted
+    };
+    // The original links if caching fails.
+    let cached = app.player_settings.subtitle_cache_provider.cache_for_external_player(subtitles.clone()).await;
+    Some(cached.unwrap_or(subtitles))
 }
 
 /// Kotlin `resolvePlayable()`.
@@ -638,7 +712,7 @@ async fn resolve_playable(app: &Arc<App>, selected: &StreamItem, season: Option<
 }
 
 /// `YouTubeStreamResolver.Default`: in-app playback (desktop TrailerPlaybackMode.IN_APP) through the trailer resolver.
-fn youtube_stream_resolver(app: &Arc<App>) -> crate::streams::YouTubeStreamResolver {
+pub(super) fn youtube_stream_resolver(app: &Arc<App>) -> crate::streams::YouTubeStreamResolver {
     let weak = Arc::downgrade(app);
     crate::streams::YouTubeStreamResolver::new(
         true,
@@ -764,10 +838,12 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
                 .desktop_bridge_runtime
                 .stream(&stream_id)
                 .ok_or_else(|| BridgeError::failed("Stream is no longer available"))?;
-            // KidsBridge.requireMedia(record.kidsType, record.kidsId): the Rust KidsBridge has only `authorize`.
-            // Kotlin authorizes the call, then KidsBridge.requireMedia(record.kidsType, record.kidsId); the Rust
-            // KidsBridge has no requireMedia yet (reported).
-            crate::account::KidsBridge::authorize(&app, "playback.start", &Value::Object(params.0.clone()))?;
+            // Kotlin `KidsBridge.requireMedia`: the same check "library.add" makes.
+            crate::account::KidsBridge::authorize(
+                &app,
+                "library.add",
+                &json!({ "type": record.kids_type(), "id": record.kids_id() }),
+            )?;
             // Streams opened without the details page can be registered before the title's details were
             // available. Retry the lookup once at playback time.
             let meta = match record.meta.clone() {

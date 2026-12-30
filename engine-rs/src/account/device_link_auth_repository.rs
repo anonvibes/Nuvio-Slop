@@ -167,19 +167,13 @@ impl DeviceLinkAuthRepository {
             "expiresAt".into(),
             json!(crate::core::time::millis_to_iso(crate::core::time::now_millis() + expires_in * 1000)),
         );
-        match answer.get("user").filter(|u| !u.is_null()) {
-            Some(user) => {
-                map.insert("user".into(), user.clone());
-                self.core.supabase.import_session(Session(map));
-            }
-            None => {
-                // The user can only be asked for with the new token, so it is imported first.
-                self.core.supabase.import_session(Session(map.clone()));
-                let user = self.core.supabase.retrieve_user().await.ok()?;
-                map.insert("user".into(), user);
-                self.core.supabase.import_session(Session(map));
-            }
-        }
+        // The session is stored once, complete: one without a user would read as signed out.
+        let user = match answer.get("user").filter(|u| !u.is_null()) {
+            Some(user) => user.clone(),
+            None => self.core.supabase.retrieve_user_with(&access_token).await.ok()?,
+        };
+        map.insert("user".into(), user);
+        self.core.supabase.import_session(Session(map));
         Some(())
     }
 }

@@ -1,163 +1,149 @@
-//! Add-on subtitles of the headless player runtime (PlayerScreenRuntime `selectAddonSubtitle`, the
-//! add-on subtitle list in the controls, and the startup preferred add-on subtitle).
-//!
-//! Wired: fetching through player_settings SubtitleRepository once the player is attached, mirroring
-//! `addonSubtitles` / `addonSubtitlesLoading` into the controls, `selectAddonSubtitle` (row index, -1 = off),
-//! and picking the first add-on subtitle in the preferred language at startup when the player chose none.
-//! Not ported: DesktopSubtitleFileCache (remote URLs are handed straight to the native player), video
-//! hash computation, the per-title persisted add-on choice.
+//! Add-on and stream subtitles of the playing source (PlayerScreenRuntimeSubtitleActions.kt
+//! `fetchAddonSubtitlesForActiveItem`, the fetch effect of PlayerScreenRuntimeEffects.kt and the applied
+//! listener of PlayerRuntimeAutoSync.kt).
 
 use std::sync::Arc;
 
 use serde_json::json;
 
+use crate::app::App;
+use crate::player_settings as ps;
 use crate::player_settings::AddonSubtitle;
 
 use super::session::PlaybackSession;
 
-fn log(text: &str) {
-    crate::core::log::line("PlayerRuntime", text);
-}
-
-/// Per-playback state of the add-on subtitle list.
-#[derive(Default)]
-pub struct AddonSubtitleState {
-    /// Id of the add-on subtitle in use (None = an embedded track or off).
-    pub selected_id: Option<String>,
-    /// The startup preferred pick is made once.
-    pub startup_pick_done: bool,
-}
-
 impl PlaybackSession {
-    /// Returns true when `kind` belongs to add-on subtitles.
-    pub(super) fn handle_addon_subtitle_control(self: &Arc<Self>, kind: &str, value: f64) -> bool {
-        match kind {
-            "selectAddonSubtitle" => self.select_addon_subtitle(value as i64),
-            _ => return false,
-        }
-        true
-    }
-
-    /// Starts the add-on subtitle fetch and the watcher that mirrors it into the controls.
+    /// The list of the previous source goes; the new one is fetched as soon as the add-ons are known.
     pub(super) fn start_addon_subtitle_fetch(self: &Arc<Self>) {
         let Some(app) = self.app() else { return };
-        let content_type = if self.args.content_type.is_empty() { self.args.parent_meta_type.clone() } else { self.args.content_type.clone() };
-        app.player_settings.subtitle_repository.fetch_addon_subtitles(&content_type, &self.args.video_id, None);
-        let weak = Arc::downgrade(self);
-        self.spawn_session_task(async move { watch_addon_subtitles(weak).await });
+        app.player_settings.subtitle_repository.clear();
+        self.maybe_fetch_addon_subtitles(&app);
+        self.refresh_subtitle_panel();
     }
 
-    fn addon_subtitle_list(&self) -> Vec<AddonSubtitle> {
-        let Some(app) = self.app() else { return Vec::new() };
-        let mut list = app.player_settings.subtitle_repository.addon_subtitles.value();
-        let selected = self.addon_subtitles.lock().selected_id.clone();
-        for s in &mut list {
-            s.is_selected = selected.as_deref() == Some(s.id.as_str());
+    /// `addonSubtitleFetchKey`: changes when an add-on that can answer for this item appears.
+    pub(super) fn addon_subtitle_fetch_key(&self, app: &Arc<App>) -> Option<String> {
+        let state = app.content.addon_repository.ui_state.value();
+        let content_type = self.content_type();
+        let video_id = self.active().video_id;
+        ps::build_addon_subtitle_fetch_key(&state.addons, Some(content_type.as_str()), Some(video_id.as_str()))
+    }
+
+    /// Fetches once per fetch key. Offline the key stays unset, so the fetch runs when the network is back.
+    pub(super) fn maybe_fetch_addon_subtitles(self: &Arc<Self>, app: &Arc<App>) {
+        let active = self.active();
+        if active.url.starts_with("file:") && !active.external_subtitles.is_empty() {
+            return;
         }
-        list
+        let Some(key) = self.addon_subtitle_fetch_key(app) else { return };
+        if self.tracks.lock().fetched_subtitle_key.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        if app.core.network_status.ui_state.value().is_offline_like() {
+            return;
+        }
+        self.tracks.lock().fetched_subtitle_key = Some(key);
+
+        let content_type = self.content_type();
+        let video_id = active.video_id.clone();
+        if content_type.trim().is_empty() || video_id.trim().is_empty() {
+            return;
+        }
+        let repository = &app.player_settings.subtitle_repository;
+        let extras = active.subtitle_extras.clone();
+        let url = active.url.clone();
+        let lower = url.to_ascii_lowercase();
+        let hashable = lower.starts_with("http://") || lower.starts_with("https://");
+        if extras.as_ref().and_then(|e| e.video_hash.as_ref()).is_none() && hashable {
+            let weak = Arc::downgrade(self);
+            let expected_url = url.clone();
+            repository.fetch_addon_subtitles_with_hash_computation(
+                &content_type,
+                &video_id,
+                extras,
+                &url,
+                active.header_map(),
+                Box::new(move |enriched| {
+                    let Some(me) = weak.upgrade() else { return };
+                    {
+                        let mut active = me.active.lock();
+                        if active.url != expected_url {
+                            return;
+                        }
+                        active.subtitle_extras = Some(enriched.clone());
+                    }
+                    me.persist_computed_video_hash(enriched.video_hash.as_deref(), enriched.video_size);
+                }),
+            );
+        } else {
+            repository.fetch_addon_subtitles(&content_type, &video_id, extras);
+        }
     }
 
-    fn refresh_addon_subtitle_panel(&self) {
+    /// Patches the hash into the saved link of this item; never creates one.
+    fn persist_computed_video_hash(&self, video_hash: Option<&str>, video_size: Option<i64>) {
         let Some(app) = self.app() else { return };
-        let items: Vec<serde_json::Value> = self
-            .addon_subtitle_list()
-            .iter()
-            .enumerate()
-            .map(|(index, s)| {
-                json!({
-                    "index": index,
-                    "id": s.id,
-                    "label": s.display,
-                    "language": s.language,
-                    "addonName": s.addon_name.clone().unwrap_or_default(),
-                    "isSelected": s.is_selected,
-                })
-            })
-            .collect();
-        self.set_control_array("addonSubtitles", json!(items));
-        self.set_control_scalar("addonSubtitlesLoading", json!(app.player_settings.subtitle_repository.is_loading.value()));
-        self.push_controls_now();
-    }
-
-    /// `selectAddonSubtitle`: the row index from `addonSubtitles`; negative turns the add-on subtitle off.
-    fn select_addon_subtitle(self: &Arc<Self>, index: i64) {
-        let Some(player) = self.player() else { return };
-        if index < 0 {
-            self.addon_subtitles.lock().selected_id = None;
-            player.clear_external_subtitle();
-            self.refresh_addon_subtitle_panel();
+        if !app.player_settings.player_settings_repository.ui_state.value().stream_reuse_last_link_enabled {
             return;
         }
-        let list = self.addon_subtitle_list();
-        let Some(subtitle) = list.get(index as usize) else { return };
-        self.apply_addon_subtitle(subtitle);
-    }
-
-    fn apply_addon_subtitle(&self, subtitle: &AddonSubtitle) {
-        let Some(player) = self.player() else { return };
-        {
-            let mut state = self.addon_subtitles.lock();
-            state.selected_id = Some(subtitle.id.clone());
-            state.startup_pick_done = true;
-        }
-        let request_id = player.begin_subtitle_request();
-        player.apply_external_subtitle(request_id, &subtitle.url);
-        self.refresh_addon_subtitle_panel();
-    }
-
-    /// Startup preferred add-on subtitle: once the list arrives, if nothing was chosen yet and the preferred
-    /// language is set (and subtitles are not disabled), use the first add-on subtitle in that language.
-    fn maybe_pick_startup_addon_subtitle(&self) {
-        if self.addon_subtitles.lock().startup_pick_done {
+        let active = self.active();
+        if active.video_id.trim().is_empty() {
             return;
         }
-        let Some(app) = self.app() else { return };
-        let list = app.player_settings.subtitle_repository.addon_subtitles.value();
-        if list.is_empty() {
-            return;
-        }
-        let settings = app.player_settings.player_settings_repository.ui_state.value();
-        let targets = crate::player_settings::resolve_preferred_subtitle_language_targets(
-            &settings.preferred_subtitle_language,
-            settings.secondary_preferred_subtitle_language.as_deref(),
-            &crate::player_settings::DeviceLanguagePreferences::preferred_language_codes(),
+        let key = crate::streams::StreamLinkCacheRepository::content_key(
+            &self.content_type(),
+            &active.video_id,
+            Some(self.args.parent_meta_id.as_str()),
+            active.season,
+            active.episode,
         );
-        let pick = targets.iter().find_map(|target| {
-            let target = target.to_ascii_lowercase();
-            list.iter().find(|s| {
-                let lang = s.language.to_ascii_lowercase();
-                !target.is_empty() && (lang == target || lang.starts_with(&target) || target.starts_with(&lang))
-            })
-        });
-        match pick {
-            Some(subtitle) => {
-                log("startup: using the preferred add-on subtitle");
-                let subtitle = subtitle.clone();
-                self.apply_addon_subtitle(&subtitle);
-            }
-            None => {
-                if !app.player_settings.subtitle_repository.is_loading.value() {
-                    self.addon_subtitles.lock().startup_pick_done = true;
-                }
-            }
-        }
+        app.streams.stream_link_cache_repository.update_video_hash(&key, video_hash, video_size);
     }
-}
 
-/// Mirrors SubtitleRepository into the controls while the playback lives.
-async fn watch_addon_subtitles(session: std::sync::Weak<PlaybackSession>) {
-    let mut last: Option<(Vec<AddonSubtitle>, bool)> = None;
-    loop {
-        let Some(me) = session.upgrade() else { return };
-        let Some(app) = me.app() else { return };
-        let repo = &app.player_settings.subtitle_repository;
-        let current = (repo.addon_subtitles.value(), repo.is_loading.value());
-        if last.as_ref() != Some(&current) {
-            me.maybe_pick_startup_addon_subtitle();
-            me.refresh_addon_subtitle_panel();
-            last = Some(current);
+    /// `addonSubtitles`: the stream's own subtitles with the add-ons' ones.
+    pub(super) fn addon_subtitles_merged(&self) -> Vec<AddonSubtitle> {
+        let Some(app) = self.app() else { return Vec::new() };
+        let external = self.active().external_subtitles;
+        ps::merge_stream_and_addon_subtitles(&app.player_settings.subtitle_repository.addon_subtitles.value(), &external)
+    }
+
+    /// `visibleAddonSubtitles`: filtered by the language setting, the selected one always included.
+    pub(super) fn visible_addon_subtitles(&self) -> Vec<AddonSubtitle> {
+        let Some(app) = self.app() else { return Vec::new() };
+        let settings = app.player_settings.player_settings_repository.ui_state.value();
+        let all = self.addon_subtitles_merged();
+        let mut filtered = ps::filter_addon_subtitles_for_settings(&all, &settings);
+        let Some(selected) = self.tracks.lock().selected_addon_id.clone() else { return filtered };
+        if filtered.iter().any(|s| ps::addon_matches_selection(s, Some(selected.as_str()))) {
+            return filtered;
         }
-        drop(me);
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        if let Some(subtitle) = ps::find_selected_addon(&all, Some(selected.as_str())) {
+            filtered.insert(0, subtitle.clone());
+        }
+        filtered
+    }
+
+    /// The listener of an auto sync run that put a synced subtitle on the player.
+    pub(super) fn on_auto_sync_applied(&self, url: &str, delay_ms: i32) {
+        let merged = self.addon_subtitles_merged();
+        let applied = merged.iter().find(|s| s.url == url);
+        let explicit = {
+            let mut tracks = self.tracks.lock();
+            tracks.selected_addon_id =
+                Some(applied.map(ps::addon_selection_key).unwrap_or_else(|| url.to_string()));
+            tracks.selected_subtitle_index = -1;
+            tracks.use_custom_subtitles = true;
+            tracks.user_explicit_subtitle
+        };
+        if let Some(subtitle) = applied.filter(|_| explicit) {
+            self.persist_addon_subtitle_preference(subtitle);
+        }
+        let delay = delay_ms.clamp(ps::SUBTITLE_DELAY_MIN_MS, ps::SUBTITLE_DELAY_MAX_MS);
+        self.set_control_scalar("subtitleDelayMs", json!(delay as i64));
+        if let Some(app) = self.app() {
+            let video_id = self.playback_session().video_id;
+            app.player_settings.player_track_preference_storage.save_subtitle_delay_ms(&video_id, delay);
+        }
+        self.refresh_subtitle_panel();
     }
 }

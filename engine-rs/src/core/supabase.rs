@@ -225,38 +225,15 @@ pub fn java_prefs_decode(text: &str) -> String {
     String::from_utf16_lossy(&units)
 }
 
-/// Values get one more step in Java (`toWindowsValueString`): characters outside 0x20..0x7f become `/uXXXX` first.
+/// Java writes values (`toWindowsValueString`) in the same single pass as names: a character
+/// outside 0x20..0x7f becomes a literal `/uXXXX`.
 pub fn java_prefs_encode_value(text: &str) -> String {
-    let mut plain = String::with_capacity(text.len());
-    for unit in text.encode_utf16() {
-        if (0x20..=0x7f).contains(&unit) {
-            plain.push(unit as u8 as char);
-        } else {
-            plain.push_str(&format!("/u{unit:04x}"));
-        }
-    }
-    java_prefs_encode(&plain)
+    java_prefs_encode(text)
 }
 
 /// The reverse (`toJavaValueString`).
 pub fn java_prefs_decode_value(raw: &str) -> String {
-    let chars: Vec<char> = java_prefs_decode(raw).chars().collect();
-    let mut units: Vec<u16> = Vec::with_capacity(chars.len());
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '/' && chars.get(i + 1) == Some(&'u') && i + 6 <= chars.len() {
-            let hex: String = chars[i + 2..i + 6].iter().collect();
-            if let Ok(unit) = u16::from_str_radix(&hex, 16) {
-                units.push(unit);
-                i += 6;
-                continue;
-            }
-        }
-        let mut buffer = [0u16; 2];
-        units.extend_from_slice(chars[i].encode_utf16(&mut buffer));
-        i += 1;
-    }
-    String::from_utf16_lossy(&units)
+    java_prefs_decode(raw)
 }
 
 /// The Java Preferences store supabase-kt writes on Windows (registry, current user).
@@ -609,6 +586,19 @@ impl SupabaseClient {
         self.request(reqwest::Method::GET, "/auth/v1/user", &[], None, &[], AuthMode::UserOrKey).await
     }
 
+    /// GET /auth/v1/user for a token that is not the stored session yet.
+    pub async fn retrieve_user_with(&self, access_token: &str) -> SupabaseResult<Value> {
+        let endpoint = self.endpoint()?;
+        let request = self
+            .inner
+            .http
+            .get(format!("{}/auth/v1/user", endpoint.url))
+            .header("X-Client-Info", "supabase-kt/3.4.1")
+            .header("apikey", &endpoint.key)
+            .bearer_auth(access_token);
+        self.finish(request).await.and_then(decode)
+    }
+
     /// Any other auth endpoint (`PUT user`, `recover`, `otp`, ...): path below /auth/v1/.
     pub async fn auth_request(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> SupabaseResult<Value> {
         self.request(method, &format!("/auth/v1/{}", path.trim_start_matches('/')), &[], body, &[], AuthMode::UserOrKey).await
@@ -951,7 +941,7 @@ mod tests {
         assert!(encoded.contains("/u00e9"));
         assert_eq!(java_prefs_decode(&encoded), text);
         let value = java_prefs_encode_value(text);
-        assert!(value.contains("\\u00e9") && value.is_ascii());
+        assert!(value.contains("/u00e9") && !value.contains("\\u00e9") && value.is_ascii());
         assert_eq!(java_prefs_decode_value(&value), text);
     }
 

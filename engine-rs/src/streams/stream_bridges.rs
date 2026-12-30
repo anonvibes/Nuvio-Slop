@@ -331,18 +331,31 @@ const SELECTION_METHODS: [&str; 14] = [
 ];
 
 /// Registers the methods, snapshots and the plugins observer. The "streamSelection" events that
-/// follow a stream search are sent by the runtime together with its "streams" topic.
+/// follow a stream search are sent by the runtime together with its "streams" topic. As in Kotlin,
+/// that topic has no first snapshot: it would lack the chosen auto-play stream.
 pub fn register_bridges(app: &Arc<App>, bridge: &Bridge) {
     for method in PLUGIN_METHODS {
         let a = app.clone();
         bridge.register(method, MethodOptions::SERIAL, move |params: Params, _ctx: CallContext| {
-            plugins_dispatch(a.clone(), method, params)
+            let app = a.clone();
+            async move {
+                let reply = plugins_dispatch(app.clone(), method, params).await?;
+                app.core.bridge.emit("plugins", plugins_snapshot(&app.streams.plugin_repository.ui_state.value()));
+                Ok(reply)
+            }
         });
     }
     for method in SELECTION_METHODS {
         let a = app.clone();
         bridge.register(method, MethodOptions::SERIAL, move |params: Params, _ctx: CallContext| {
-            selection_dispatch(a.clone(), method, params)
+            let app = a.clone();
+            async move {
+                let reply = selection_dispatch(app.clone(), method, params).await?;
+                // Sent before the reply, with the chosen auto-play stream the reply does not carry.
+                let selection = crate::runtime::desktop_bridge_runtime::stream_selection_json(&app);
+                app.runtime.desktop_bridge_runtime.emit(&app, "streamSelection", selection);
+                Ok(reply)
+            }
         });
     }
 
@@ -351,12 +364,6 @@ pub fn register_bridges(app: &Arc<App>, bridge: &Bridge) {
         let app = a.clone();
         async move { Some(plugins_snapshot(&app.streams.plugin_repository.ui_state.value())) }
     });
-    let a = app.clone();
-    bridge.register_snapshot("streamSelection", move || {
-        let app = a.clone();
-        async move { Some(selection_snapshot(&app)) }
-    });
-
     if PLUGINS_ENABLED {
         let a = app.clone();
         app.streams.plugin_repository.ui_state.collect(move |state| {

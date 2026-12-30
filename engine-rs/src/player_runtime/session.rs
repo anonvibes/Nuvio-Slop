@@ -1,39 +1,34 @@
 //! Headless port of the player screen runtime (PlayerScreen.kt, PlayerScreenRuntime*.kt) as the desktop
 //! engine runs it: one `PlaybackSession` per playback, driven by the native player's events
-//! (`crate::native::PlayerSession`) instead of Compose effects.
+//! (`crate::native::PlayerSession`) instead of Compose effects. A source or episode switch happens in
+//! place: the active source changes and the per-source work restarts (`start_source`).
 //!
-//! Ported here:
-//! - the attach effect of `PlatformPlayerSurface` (PlayerEngine.desktop.kt) with the startup language
-//!   hints of PlayerScreenRuntimeUi.kt (`preferredStartupAudioLanguages`, `preferredStartupSubtitleLanguages`,
-//!   `startupSubtitlesDisabled`) and the lavf options;
-//! - the snapshot poll (100 ms until the first frame, then 250 ms) and `updatePlaybackSnapshot`;
-//! - the progress effect of BindPlayerUiVisibilityEffects (ServerPlayback.onPlaybackSnapshot, flush on end /
-//!   pause, the 60 s persist tick), `flushWatchProgress`, `scheduleProgressSyncAfterSeek`,
-//!   `persistPlaybackProgressTick`;
-//! - `handlePlayerControlsAction` for back / play-pause / seek (non-party path: the native fallback the
-//!   Kotlin controller applied when the runtime answered `false`), scrub finish, playback speed;
-//! - `requestBack` + `releaseRetainedPlayerBeforeNavigation` and the dispose effects (flush, ServerPlayback.stop,
-//!   P2P shutdown, PlayerStreamsRepository.clearAll).
+//! Here: the attach effect of `PlatformPlayerSurface` (PlayerEngine.desktop.kt) with the startup language
+//! hints, the snapshot poll and `updatePlaybackSnapshot`, the progress effect of
+//! BindPlayerUiVisibilityEffects, the identity reset, the basic control actions, `requestBack` and dispose.
 //!
-//! Split out: track actions and the built-in subtitle panel (session_tracks.rs), chapters and the dispatch
-//! of the remaining control events (session_extras.rs), the sleep timer (session_sleep.rs), skip intro / recap /
-//! outro with auto skip (session_skip.rs).
-//!
-//! Not ported yet (logged no-ops): tracking scrobbles and addon player events, source fallback, sources and
-//! episodes panels, next episode, still watching, party, add-on subtitles, audio delay,
-//! night mode, stream info polling, picture-in-picture.
+//! Split out: the active source (session_state.rs), in-place switching (session_switch.rs), the sources and
+//! episodes panels (session_sources.rs, session_episodes.rs), next episode and still watching, source
+//! fallback (session_fallback.rs), tracks and subtitles (session_tracks.rs, session_addon_subtitles.rs,
+//! session_style.rs, session_engine.rs), scrobbling and add-on player events (session_events.rs), intro
+//! submission, parental guide and stream info (session_info.rs), watch party (session_party.rs), presence,
+//! picture-in-picture and display sleep (session_presence.rs), skip intervals and the sleep timer.
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
-use tokio::sync::{mpsc, oneshot};
 use serde_json::json;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::app::App;
 use crate::native::{AttachRequest, PlayerEvent, PlayerEventSink, PlayerSession};
 use crate::player_runtime::PlayerPlaybackSnapshot;
-use crate::watch::WatchProgressPlaybackSession;
+use crate::tracking::TrackingScrobbleAction;
+use crate::watch::is_short_placeholder_duration;
+
+use super::session_state::ActiveSource;
 
 /// PlayerScreenSupport.kt
 pub const PLAYBACK_PROGRESS_PERSIST_INTERVAL_MS: i64 = 60_000;
@@ -73,6 +68,8 @@ pub struct PlaybackArgs {
     pub content_language: Option<String>,
     pub source_from_link_cache: bool,
     pub source_auto_selected: bool,
+    /// The picked stream (Kotlin `activeStream`).
+    pub stream: Option<crate::streams::StreamItem>,
 }
 
 /// `onBack(release)` of NativePlayback: the host gives the runtime its "after release" and "release failed"
@@ -111,6 +108,9 @@ struct RuntimeState {
     scrubbing_position_ms: Option<i64>,
     is_scrubbing_timeline: bool,
     seek_progress_sync_job: Option<JoinHandle<()>>,
+    initial_load_completed: bool,
+    initial_seek_applied: bool,
+    controls_visible: bool,
     disposed: bool,
 }
 
@@ -118,22 +118,41 @@ struct RuntimeState {
 pub struct PlaybackSession {
     app: Weak<App>,
     pub args: PlaybackArgs,
-    playback_session: WatchProgressPlaybackSession,
+    /// What is playing now (session_state.rs).
+    pub(super) active: Mutex<ActiveSource>,
     state: Mutex<RuntimeState>,
     player: Mutex<Option<PlayerSession>>,
+    /// The controller of the active source (session_engine.rs).
+    pub(super) engine: Mutex<Option<super::session_engine::SourceEngine>>,
     on_back: Mutex<Option<OnBack>>,
     presented: Mutex<Option<oneshot::Sender<Result<(), String>>>>,
+    /// Tasks that live as long as the playback.
     tasks: Mutex<Vec<JoinHandle<()>>>,
-    release_started: std::sync::atomic::AtomicBool,
+    /// Tasks of the active source; restarted by every switch.
+    item_tasks: Mutex<Vec<JoinHandle<()>>>,
+    generation: AtomicU64,
+    release_started: AtomicBool,
     controls: Mutex<ControlsState>,
     /// SleepTimerRuntime.kt state (session_sleep.rs).
     pub(super) sleep_timer: Mutex<super::sleep_timer::SleepTimerState>,
+    /// The episode the sleep timer last saw.
+    pub(super) sleep_timer_episode: Mutex<Option<String>>,
     /// Skip intro / recap / outro state (session_skip.rs).
     pub(super) skip: Mutex<super::session_skip::SkipState>,
     /// Sources panel state (session_sources.rs).
     pub(super) sources: Mutex<super::session_sources::SourcesState>,
-    /// Add-on subtitle state (session_addon_subtitles.rs).
-    pub(super) addon_subtitles: Mutex<super::session_addon_subtitles::AddonSubtitleState>,
+    /// Episodes panel state (session_episodes.rs).
+    pub(super) episodes: Mutex<super::session_episodes::EpisodesState>,
+    /// Track and subtitle selection (session_tracks.rs).
+    pub(super) tracks: Mutex<super::session_tracks::TrackState>,
+    pub(super) next_episode: Mutex<super::session_next_episode::NextEpisodeState>,
+    pub(super) still_watching: Mutex<super::session_still_watching::StillWatchingState>,
+    pub(super) fallback: Mutex<super::session_fallback::FallbackState>,
+    pub(super) events: Mutex<super::session_events::ScrobbleState>,
+    pub(super) info: Mutex<super::session_info::InfoState>,
+    pub(super) party_player: Mutex<super::session_party::PartyPlayerState>,
+    /// PlayerScreen `onOpenPartyMedia` (session_party.rs).
+    on_open_party: Mutex<Option<Arc<dyn Fn(serde_json::Value) + Send + Sync>>>,
 }
 
 /// The controls payload the runtime keeps (PlayerControlsState) and the last structure key sent
@@ -147,32 +166,14 @@ struct ControlsState {
 
 impl PlaybackSession {
     pub fn new(app: &Arc<App>, args: PlaybackArgs) -> Arc<Self> {
-        // PlayerScreenRuntimeState.kt: playbackSession.
-        let playback_session = WatchProgressPlaybackSession {
-            profile_id: args.profile_id,
-            content_type: args.content_type.clone(),
-            parent_meta_id: args.parent_meta_id.clone(),
-            parent_meta_type: args.parent_meta_type.clone(),
-            video_id: args.video_id.clone(),
-            title: args.title.clone(),
-            logo: args.logo.clone(),
-            poster: args.poster.clone(),
-            background: args.background.clone(),
-            season_number: args.season_number,
-            episode_number: args.episode_number,
-            episode_title: args.episode_title.clone(),
-            episode_thumbnail: args.episode_thumbnail.clone(),
-            provider_name: args.provider_name.clone(),
-            provider_addon_id: args.provider_addon_id.clone(),
-            last_stream_title: args.stream_title.clone(),
-            last_stream_subtitle: args.stream_subtitle.clone(),
-            pause_description: Some(args.pause_description.clone()).filter(|d| !d.is_empty()),
-            last_source_url: Some(args.source_url.clone()),
-        };
+        let active = ActiveSource::from_args(&args);
+        let fallback = super::session_fallback::FallbackState::new(&args);
+        let initial_seek_applied =
+            args.initial_position_ms <= 0 && !args.initial_progress_fraction.is_some_and(|f| f > 0.0);
         Arc::new(Self {
             app: Arc::downgrade(app),
             args,
-            playback_session,
+            active: Mutex::new(active),
             state: Mutex::new(RuntimeState {
                 snapshot: PlayerPlaybackSnapshot::default(),
                 signals: None,
@@ -183,13 +184,19 @@ impl PlaybackSession {
                 scrubbing_position_ms: None,
                 is_scrubbing_timeline: false,
                 seek_progress_sync_job: None,
+                initial_load_completed: false,
+                initial_seek_applied,
+                controls_visible: true,
                 disposed: false,
             }),
             player: Mutex::new(None),
+            engine: Mutex::new(None),
             on_back: Mutex::new(None),
             presented: Mutex::new(None),
             tasks: Mutex::new(Vec::new()),
-            release_started: std::sync::atomic::AtomicBool::new(false),
+            item_tasks: Mutex::new(Vec::new()),
+            generation: AtomicU64::new(0),
+            release_started: AtomicBool::new(false),
             controls: Mutex::new(ControlsState {
                 scalars: super::session_controls::controls_defaults(),
                 arrays: super::session_controls::controls_default_arrays(),
@@ -197,9 +204,18 @@ impl PlaybackSession {
                 last_sent_key: None,
             }),
             sleep_timer: Mutex::new(Default::default()),
+            sleep_timer_episode: Mutex::new(None),
             skip: Mutex::new(Default::default()),
             sources: Mutex::new(Default::default()),
-            addon_subtitles: Mutex::new(Default::default()),
+            episodes: Mutex::new(Default::default()),
+            tracks: Mutex::new(Default::default()),
+            next_episode: Mutex::new(Default::default()),
+            still_watching: Mutex::new(Default::default()),
+            fallback: Mutex::new(fallback),
+            events: Mutex::new(Default::default()),
+            info: Mutex::new(Default::default()),
+            party_player: Mutex::new(Default::default()),
+            on_open_party: Mutex::new(None),
         })
     }
 
@@ -224,6 +240,24 @@ impl PlaybackSession {
         self.controls.lock().arrays.insert(key.to_string(), value);
     }
 
+    pub(super) fn set_party_controls(&self, party: super::session_controls::PlayerControlPartyState) {
+        self.controls.lock().party = party;
+    }
+
+    /// Adds one to a token the overlay watches for changes.
+    pub(super) fn bump_token(&self, key: &str) {
+        let mut controls = self.controls.lock();
+        let next = controls.scalars.get(key).and_then(|v| v.as_i64()).unwrap_or(0) + 1;
+        controls.scalars.insert(key.to_string(), json!(next));
+    }
+
+    /// The player's own toast (`playerNotificationMessage`).
+    pub(super) fn notify(&self, message: &str) {
+        self.set_control_scalar("notificationMessage", json!(message));
+        self.bump_token("notificationToken");
+        self.push_controls_now();
+    }
+
     pub(super) fn push_controls_now(&self) {
         self.push_controls();
     }
@@ -234,7 +268,31 @@ impl PlaybackSession {
             return;
         }
         let handle = tokio::spawn(task);
-        self.tasks.lock().push(handle);
+        let mut tasks = self.tasks.lock();
+        tasks.retain(|t| !t.is_finished());
+        tasks.push(handle);
+    }
+
+    /// Runs a task for the active source; the next switch aborts it.
+    pub(super) fn spawn_item_task(&self, task: impl std::future::Future<Output = ()> + Send + 'static) {
+        if self.state.lock().disposed {
+            return;
+        }
+        let handle = tokio::spawn(task);
+        self.item_tasks.lock().push(handle);
+    }
+
+    /// Changes with every switch; a task holding an old number is stale.
+    pub(super) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    pub(super) fn bump_generation(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(super) fn is_disposed(&self) -> bool {
+        self.state.lock().disposed
     }
 
     pub(super) fn is_scrubbing_timeline(&self) -> bool {
@@ -249,8 +307,60 @@ impl PlaybackSession {
         self.state.lock().should_play = should_play;
     }
 
+    pub(super) fn set_controls_visible(&self, visible: bool) {
+        let changed = std::mem::replace(&mut self.state.lock().controls_visible, visible) != visible;
+        if changed {
+            self.push_controls();
+        }
+    }
+
+    pub(super) fn controls_visible(&self) -> bool {
+        self.state.lock().controls_visible
+    }
+
+    pub(super) fn initial_load_completed(&self) -> bool {
+        self.state.lock().initial_load_completed
+    }
+
+    pub(super) fn set_initial_load_completed(&self, completed: bool) {
+        self.state.lock().initial_load_completed = completed;
+    }
+
+    pub(super) fn initial_seek_applied(&self) -> bool {
+        self.state.lock().initial_seek_applied
+    }
+
+    pub(super) fn set_error(&self, message: Option<String>) {
+        let mut state = self.state.lock();
+        if message.is_some() {
+            state.scrubbing_position_ms = None;
+            state.is_scrubbing_timeline = false;
+            state.controls_visible = true;
+        }
+        state.error_message = message;
+    }
+
     pub(super) fn schedule_progress_sync_after_seek_now(self: &Arc<Self>) {
         self.schedule_progress_sync_after_seek();
+    }
+
+    pub fn set_on_open_party(&self, open: Arc<dyn Fn(serde_json::Value) + Send + Sync>) {
+        *self.on_open_party.lock() = Some(open);
+    }
+
+    /// Closes the player and asks the screens to open the party's title.
+    pub(super) fn open_party_media(self: &Arc<Self>, media: serde_json::Value) {
+        let open = self.on_open_party.lock().clone();
+        self.request_back();
+        if let Some(open) = open {
+            open(media);
+        }
+    }
+
+    pub(super) fn clear_scrubbing(&self) {
+        let mut state = self.state.lock();
+        state.is_scrubbing_timeline = false;
+        state.scrubbing_position_ms = None;
     }
 
     pub fn set_on_back(&self, on_back: OnBack) {
@@ -286,52 +396,91 @@ impl PlaybackSession {
     pub fn enter(self: &Arc<Self>, app: &Arc<App>) {
         app.player_runtime.player_streams_repository.pause_search_for_playback();
         let settings = app.player_settings.player_settings_repository.ui_state.value();
-        let a = &self.args;
-        let episode_text = match (a.season_number, a.episode_number, a.episode_title.as_deref()) {
+        self.set_control_scalar("holdToSpeedEnabled", json!(settings.hold_to_speed_enabled));
+        self.set_control_scalar(
+            "holdToSpeedValue",
+            super::session_controls::float_field("holdToSpeedValue", Some(settings.hold_to_speed_value)),
+        );
+        self.set_control_scalar("subtitleStyle", super::session_controls::subtitle_style_json(&settings.subtitle_style));
+        self.publish_resize_label(settings.resize_mode);
+        self.publish_metadata();
+    }
+
+    /// The controls fields that describe what is playing (they change with a switch).
+    pub(super) fn publish_metadata(&self) {
+        let Some(app) = self.app() else { return };
+        let settings = app.player_settings.player_settings_repository.ui_state.value();
+        let a = self.active();
+        let args = &self.args;
+        let episode_text = match (a.season, a.episode, a.episode_title.as_deref()) {
             (Some(s), Some(e), Some(t)) if !t.trim().is_empty() => format!("S{s} E{e} • {t}"),
             _ => String::new(),
         };
         let provider = a.provider_name.clone().unwrap_or_default();
-        let episode_info = match (a.season_number, a.episode_number) {
+        let episode_info = match (a.season, a.episode) {
             (Some(s), Some(e)) => format!("S{s} E{e}"),
             _ => provider.clone(),
         };
-        let description = if a.pause_description.is_empty() { a.stream_subtitle.clone().unwrap_or_default() } else { a.pause_description.clone() };
+        let description = if a.pause_description.is_empty() {
+            a.stream_subtitle.clone().unwrap_or_default()
+        } else {
+            a.pause_description.clone()
+        };
+        // A picture stored by a Plex server needs the account token added.
+        let artwork = |link: Option<String>| -> String {
+            let Some(link) = link else { return String::new() };
+            if crate::servers::PlexArtwork::needs_token(&link) {
+                crate::servers::PlexArtwork::signed_url(&app.core, &link).unwrap_or_default()
+            } else {
+                link
+            }
+        };
+        let opening_artwork = artwork(args.background.clone().or_else(|| args.poster.clone()));
+        let logo = artwork(args.logo.clone());
         let mut controls = self.controls.lock();
         let m = &mut controls.scalars;
-        m.insert("title".into(), json!(a.title));
+        m.insert("title".into(), json!(args.title));
         m.insert("episodeText".into(), json!(episode_text));
         m.insert("streamTitle".into(), json!(a.stream_title.clone().unwrap_or_default()));
         m.insert("providerName".into(), json!(provider));
         m.insert("pauseOverlayEnabled".into(), json!(settings.pause_overlay_enabled));
-        m.insert("pauseOverlayLogo".into(), json!(a.logo.clone().unwrap_or_default()));
+        m.insert("pauseOverlayLogo".into(), json!(logo));
         m.insert("pauseOverlayEpisodeInfo".into(), json!(episode_info));
         m.insert("pauseOverlayEpisodeTitle".into(), json!(a.episode_title.clone().unwrap_or_default()));
         m.insert("pauseOverlayDescription".into(), json!(description));
-        m.insert("holdToSpeedEnabled".into(), json!(settings.hold_to_speed_enabled));
-        m.insert("holdToSpeedValue".into(), super::session_controls::float_field("holdToSpeedValue", Some(settings.hold_to_speed_value)));
-        m.insert("subtitleStyle".into(), super::session_controls::subtitle_style_json(&settings.subtitle_style));
-        m.insert("openingArtwork".into(), json!(a.background.clone().or_else(|| a.poster.clone()).unwrap_or_default()));
-        m.insert("openingLogo".into(), json!(a.logo.clone().unwrap_or_default()));
-        if m.contains_key("openingTitle") {
-            m.insert("openingTitle".into(), json!(a.title));
-        }
-        if m.contains_key("showEpisodes") {
-            m.insert("showEpisodes".into(), json!(a.content_type == "series" || a.season_number.is_some()));
-        }
+        m.insert("openingArtwork".into(), json!(opening_artwork));
+        m.insert("openingLogo".into(), json!(logo));
+        m.insert("openingTitle".into(), json!(args.title));
+        m.insert("showSources".into(), json!(!a.video_id.trim().is_empty()));
+        m.insert("showEpisodes".into(), json!(self.is_series()));
     }
 
     /// NativePlayerController.updateControls: sends the payload when anything but the playback position changed.
     fn push_controls(&self) {
         let Some(player) = self.player() else { return };
         let app = self.app();
+        let settings = app.as_ref().map(|a| a.player_settings.player_settings_repository.ui_state.value());
         let snapshot = self.snapshot();
-        let (should_play, error) = {
+        let (should_play, error, controls_visible, load_completed, scrubbing) = {
             let state = self.state.lock();
-            (state.should_play, state.error_message.clone())
+            (
+                state.should_play,
+                state.error_message.clone(),
+                state.controls_visible,
+                state.initial_load_completed,
+                state.scrubbing_position_ms,
+            )
         };
-        let displayed_position = self.state.lock().scrubbing_position_ms.unwrap_or(snapshot.position_ms);
+        let displayed_position = scrubbing.unwrap_or(snapshot.position_ms);
         let is_fullscreen = app.as_ref().map(|a| a.native.is_fullscreen()).unwrap_or(false);
+        let show_opening =
+            settings.as_ref().is_some_and(|s| s.show_loading_overlay) && !load_completed && error.is_none();
+        let opening_message = crate::player_runtime::player_loading_status_message(
+            settings.as_ref().is_some_and(|s| s.show_player_loading_status),
+            true,
+            &snapshot,
+        )
+        .unwrap_or_default();
         let mut controls = self.controls.lock();
         {
             let m = &mut controls.scalars;
@@ -339,6 +488,10 @@ impl PlaybackSession {
             m.insert("playbackErrorMessage".into(), json!(error.unwrap_or_default()));
             m.insert("volumeLevel".into(), super::session_controls::float_field("volumeLevel", Some(player.volume())));
             m.insert("isFullscreen".into(), json!(is_fullscreen));
+            m.insert("isInPip".into(), json!(player.is_picture_in_picture_active()));
+            m.insert("controlsVisible".into(), json!(controls_visible));
+            m.insert("showOpeningOverlay".into(), json!(show_opening));
+            m.insert("openingMessage".into(), json!(opening_message));
             // Structure key: the playback fields are zeroed (nativeControlsStructureKey).
             m.insert("isPlaying".into(), json!(false));
             m.insert("isLoading".into(), json!(false));
@@ -346,7 +499,11 @@ impl PlaybackSession {
             m.insert("positionMs".into(), json!(0));
             m.insert("bufferedPositionMs".into(), json!(0));
         }
-        let key = super::session_controls::to_controls_json(&controls.scalars, &controls.arrays, &controls.party);
+        let mut key = super::session_controls::to_controls_json(&controls.scalars, &controls.arrays, &controls.party);
+        // Play state changes must reach the overlay even though the payload carries them zeroed in the key.
+        key.push_str(if should_play { "|play" } else { "|pause" });
+        key.push_str(if snapshot.is_loading { "|loading" } else { "" });
+        key.push_str(&format!("|{}", snapshot.duration_ms));
         if controls.last_sent_key.as_deref() == Some(key.as_str()) {
             return;
         }
@@ -367,6 +524,7 @@ impl PlaybackSession {
     /// PlayerScreenRuntimeUi.kt startup language hints + PlayerEngine.desktop.kt attach request.
     pub fn attach_request(&self, app: &Arc<App>) -> AttachRequest {
         let settings = app.player_settings.player_settings_repository.ui_state.value();
+        let active = self.active();
         let persisted = app.player_settings.player_track_preference_storage.load(&self.args.parent_meta_id);
         let persisted_audio = persisted
             .as_ref()
@@ -375,23 +533,7 @@ impl PlaybackSession {
         let device_languages = crate::player_settings::DeviceLanguagePreferences::preferred_language_codes();
         let audio_targets = match persisted_audio {
             Some(language) => vec![language],
-            None => {
-                let cached_meta = app
-                    .content
-                    .meta_details_repository
-                    .peek(&self.args.parent_meta_type, &self.args.parent_meta_id);
-                let content_language = crate::player_settings::resolve_content_language(
-                    cached_meta.as_ref().and_then(|m| m.language.as_deref()),
-                    cached_meta.as_ref().and_then(|m| m.country.as_deref()),
-                )
-                .or_else(|| self.args.content_language.clone());
-                crate::player_settings::resolve_preferred_audio_language_targets(
-                    &settings.preferred_audio_language,
-                    settings.secondary_preferred_audio_language.as_deref(),
-                    &device_languages,
-                    content_language.as_deref(),
-                )
-            }
+            None => self.preferred_audio_targets(app),
         };
         let preferred_audio_languages = crate::player_settings::expand_audio_language_targets_for_mpv(&audio_targets);
         let persisted_type = persisted.as_ref().and_then(|p| p.subtitle_type.clone());
@@ -412,22 +554,25 @@ impl PlaybackSession {
         let preferred_subtitle_languages = crate::player_settings::expand_audio_language_targets_for_mpv(&subtitle_targets);
         let subtitles_disabled_at_startup =
             persisted_type.as_deref() == Some(crate::player_settings::PersistedSubtitleSelectionType::DISABLED);
-        // lavfOptions = listOfNotNull(clearKeyLavfOptions, TrailerExtractionPlatform.slimMasterLavfOptions).joinToString(",")
-        // The slim-master option belongs to the trailer area and is not ported in Rust yet.
-        let lavf_options = [self.args.clear_keys.as_deref().map(crate::player_settings::clear_key_lavf_options)]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(",");
+        // lavfOptions = listOfNotNull(clearKeyLavfOptions, TrailerExtractionPlatform.slimMasterLavfOptions).
+        let lavf_options = [
+            active.clear_keys.as_deref().map(crate::player_settings::clear_key_lavf_options),
+            crate::content::slim_master_lavf_options(&active.url),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|o| !o.is_empty())
+        .collect::<Vec<_>>()
+        .join(",");
         AttachRequest {
-            source_url: self.args.source_url.clone(),
-            headers: self.args.source_headers.clone(),
+            source_url: active.url.clone(),
+            headers: active.headers.clone(),
             lavf_options,
             preferred_audio_languages,
             preferred_subtitle_languages,
             subtitles_disabled_at_startup,
             play_when_ready: self.state.lock().should_play,
-            initial_position_ms: self.args.initial_position_ms.max(0),
+            initial_position_ms: active.initial_position_ms.max(0),
             decoder_priority: settings.decoder_priority,
             // This fork has no NVIDIA settings. A value synced from another app must not switch them on.
             nvidia_rtx_super_resolution_enabled: false,
@@ -436,8 +581,28 @@ impl PlaybackSession {
         }
     }
 
+    /// `preferredAudioLanguageTargets`: the settings, with the title's own language for "original".
+    pub(super) fn preferred_audio_targets(&self, app: &Arc<App>) -> Vec<String> {
+        let settings = app.player_settings.player_settings_repository.ui_state.value();
+        let cached_meta = app
+            .content
+            .meta_details_repository
+            .peek(&self.args.parent_meta_type, &self.args.parent_meta_id);
+        let content_language = crate::player_settings::resolve_content_language(
+            cached_meta.as_ref().and_then(|m| m.language.as_deref()),
+            cached_meta.as_ref().and_then(|m| m.country.as_deref()),
+        )
+        .or_else(|| self.args.content_language.clone());
+        crate::player_settings::resolve_preferred_audio_language_targets(
+            &settings.preferred_audio_language,
+            settings.secondary_preferred_audio_language.as_deref(),
+            &crate::player_settings::DeviceLanguagePreferences::preferred_language_codes(),
+            content_language.as_deref(),
+        )
+    }
+
     /// Creates the native player (blocking part on a blocking thread) and starts the event and snapshot loops.
-    pub async fn attach(self: &Arc<Self>, app: &Arc<App>, cancelled: Arc<std::sync::atomic::AtomicBool>) -> anyhow::Result<PlayerSession> {
+    pub async fn attach(self: &Arc<Self>, app: &Arc<App>, cancelled: Arc<AtomicBool>) -> anyhow::Result<PlayerSession> {
         let request = self.attach_request(app);
         let (tx, mut rx) = mpsc::unbounded_channel::<PlayerEvent>();
         let sink: PlayerEventSink = Arc::new(move |event| {
@@ -455,7 +620,7 @@ impl PlaybackSession {
         let title = self.args.title.clone();
         let attached = tokio::task::spawn_blocking(move || {
             let session = native.attach(&title, request, sink)?;
-            if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            if cancelled.load(Ordering::Acquire) {
                 // The start was cancelled while the player was being built: nobody owns it.
                 native.release();
                 return Err(crate::native::NativeError::Released);
@@ -466,8 +631,8 @@ impl PlaybackSession {
         .map_err(|error| anyhow::anyhow!("player attach failed: {error}"))?
         .map_err(|error| anyhow::anyhow!("{error}"))?;
         *self.player.lock() = Some(attached.clone());
-        self.apply_startup_track_settings();
-        self.on_session_attached();
+        self.start_playback_tasks();
+        self.start_source(&attached);
         self.push_controls();
         let me = self.clone();
         let poll = tokio::spawn(async move { me.poll_snapshots().await });
@@ -475,18 +640,77 @@ impl PlaybackSession {
         Ok(attached)
     }
 
+    /// Work that lives as long as the playback, whatever the source.
+    fn start_playback_tasks(self: &Arc<Self>) {
+        self.start_panel_watchers();
+        self.start_meta_lookup();
+        self.start_party_watch();
+    }
+
+    /// Everything the Kotlin runtime restarts when the active source changes. The active source is already
+    /// set and the player is already loading it.
+    pub(super) fn start_source(self: &Arc<Self>, player: &PlayerSession) {
+        let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        for task in std::mem::take(&mut *self.item_tasks.lock()) {
+            task.abort();
+        }
+        self.rebuild_engine(player);
+        self.reset_track_state();
+        self.reset_skip_state();
+        self.reset_next_episode_state();
+        self.reset_info_state();
+        self.reset_scrobble_state();
+        self.note_sleep_timer_episode();
+        self.publish_metadata();
+        self.refresh_sources_panel();
+        self.refresh_episodes_panel();
+        self.apply_startup_track_settings();
+        self.start_chapter_lookup();
+        self.start_track_selection(generation);
+        self.start_skip_interval_lookup();
+        self.start_next_episode_lookup();
+        self.start_addon_subtitle_fetch();
+        self.start_parental_guide_lookup();
+        self.start_startup_timeout(generation);
+        self.apply_subtitle_style_to_player(true);
+    }
+
+    /// Resets the per-source playback flags before the player is pointed at a new source.
+    pub(super) fn reset_playback_flags(&self) {
+        let active = self.active();
+        let mut state = self.state.lock();
+        if let Some(job) = state.seek_progress_sync_job.take() {
+            job.abort();
+        }
+        state.snapshot = PlayerPlaybackSnapshot::default();
+        state.signals = None;
+        state.previous_is_playing = false;
+        state.last_progress_persist_epoch_ms = 0;
+        state.should_play = true;
+        state.error_message = None;
+        state.scrubbing_position_ms = None;
+        state.is_scrubbing_timeline = false;
+        state.initial_load_completed = false;
+        state.initial_seek_applied =
+            active.initial_position_ms <= 0 && !active.initial_progress_fraction.is_some_and(|f| f > 0.0);
+    }
+
     async fn poll_snapshots(self: Arc<Self>) {
         let mut first_frame_reported = false;
         loop {
             let Some(player) = self.player() else { break };
-            if player.is_released() || self.release_started.load(std::sync::atomic::Ordering::Acquire) {
+            if player.is_released() || self.release_started.load(Ordering::Acquire) {
                 break;
             }
+            let generation = self.generation();
             let snapshot: PlayerPlaybackSnapshot = match tokio::task::spawn_blocking(move || player.snapshot()).await {
                 Ok(s) => s.into(),
                 Err(_) => break,
             };
-            self.update_playback_snapshot(snapshot.clone());
+            // A snapshot read before a switch belongs to the previous source.
+            if generation == self.generation() {
+                self.update_playback_snapshot(snapshot.clone());
+            }
             if !first_frame_reported && !snapshot.is_loading && !snapshot.is_ended {
                 first_frame_reported = true;
             }
@@ -494,9 +718,9 @@ impl PlaybackSession {
         }
     }
 
-    /// PlayerScreenRuntimePlaybackActions.kt `updatePlaybackSnapshot` (party nudge not ported) followed by the
-    /// progress effect, which reruns only when its signals change.
-    fn update_playback_snapshot(self: &Arc<Self>, reported: PlayerPlaybackSnapshot) {
+    /// PlayerScreenRuntimePlaybackActions.kt `updatePlaybackSnapshot` followed by the effects keyed on it.
+    fn update_playback_snapshot(self: &Arc<Self>, mut reported: PlayerPlaybackSnapshot) {
+        reported.playback_speed = self.party_reported_speed(reported.playback_speed);
         let changed = {
             let mut state = self.state.lock();
             let snapshot = if reported.duration_ms <= 0 {
@@ -517,7 +741,27 @@ impl PlaybackSession {
             state.signals = Some(signals);
             changed
         };
+        if self.try_fallback_after_error_clip() {
+            self.push_controls();
+            return;
+        }
+        {
+            let mut state = self.state.lock();
+            if !reported.is_loading {
+                state.initial_load_completed = true;
+            }
+            if reported.is_ended {
+                state.should_play = false;
+                state.controls_visible = true;
+            }
+        }
+        self.apply_initial_seek();
         if changed {
+            let snapshot = self.snapshot();
+            // Desktop: a paused player keeps its controls up.
+            if !snapshot.is_playing && !snapshot.is_loading {
+                self.state.lock().controls_visible = true;
+            }
             self.on_snapshot_signals_changed();
         }
         self.on_still_watching_playback_changed(reported.is_playing);
@@ -525,29 +769,73 @@ impl PlaybackSession {
         self.tick_skip_intervals();
         let skip_intervals = self.current_skip_intervals();
         self.on_next_episode_threshold_changed(&skip_intervals);
+        self.tick_info(reported.is_playing);
+        self.tick_presence(reported.is_playing);
         self.push_controls();
+    }
+
+    /// The initial seek effect. A saved position in milliseconds is handled by the player itself on
+    /// desktop; a saved percentage waits for the duration.
+    fn apply_initial_seek(&self) {
+        let active = self.active();
+        // Inside a party the party's position wins over the saved one.
+        let party_position = self.party_owns_position();
+        let target = {
+            let mut state = self.state.lock();
+            if state.initial_seek_applied || state.snapshot.is_loading {
+                return;
+            }
+            if party_position {
+                state.initial_seek_applied = true;
+                return;
+            }
+            let fraction = active.initial_progress_fraction.filter(|f| *f > 0.0).map(|f| f.clamp(0.0, 1.0));
+            let target = if active.initial_position_ms > 0 {
+                0
+            } else {
+                match fraction {
+                    Some(fraction) if state.snapshot.duration_ms > 0 => {
+                        (state.snapshot.duration_ms as f64 * fraction as f64) as i64
+                    }
+                    Some(_) => return,
+                    None => 0,
+                }
+            };
+            state.initial_seek_applied = true;
+            target
+        };
+        if target > 0 {
+            if let Some(player) = self.player() {
+                player.seek_to(target);
+            }
+        }
     }
 
     /// BindPlayerUiVisibilityEffects' progress LaunchedEffect.
     fn on_snapshot_signals_changed(self: &Arc<Self>) {
         let Some(app) = self.app() else { return };
         let snapshot = self.snapshot();
+        let url = self.active_url();
         app.servers.server_playback.on_playback_snapshot(
-            Some(self.args.source_url.as_str()),
+            Some(url.as_str()),
             snapshot.position_ms,
             snapshot.is_playing,
             snapshot.is_loading,
             snapshot.is_ended,
         );
+        self.update_display_sleep(&app);
         if snapshot.is_ended {
-            self.flush_watch_progress(&app);
+            self.flush_watch_progress(&app, TrackingScrobbleAction::Stop);
             self.state.lock().previous_is_playing = false;
+            self.set_pending_seek_scrobble(false);
             return;
         }
         let previous_is_playing = self.state.lock().previous_is_playing;
         if previous_is_playing && !snapshot.is_playing && !snapshot.is_loading {
-            self.flush_watch_progress(&app);
+            self.set_pending_seek_scrobble(false);
+            self.flush_watch_progress(&app, TrackingScrobbleAction::Pause);
         }
+        self.on_playing_changed(previous_is_playing, snapshot.is_playing);
         if !snapshot.is_loading {
             self.state.lock().previous_is_playing = snapshot.is_playing;
         }
@@ -556,10 +844,12 @@ impl PlaybackSession {
         }
     }
 
-    /// `flushWatchProgress` (scrobble and addon player events are not ported).
-    pub fn flush_watch_progress(&self, app: &Arc<App>) {
+    /// `flushWatchProgress`: the tracking scrobble, the add-on player event and the saved progress.
+    pub(super) fn flush_watch_progress(&self, app: &Arc<App>, action: TrackingScrobbleAction) {
+        self.emit_flush_events(app, action);
         let snapshot = self.snapshot();
-        app.watch.watch_progress_repository.flush_playback_progress(&self.playback_session, &snapshot, true);
+        let session = self.playback_session();
+        app.watch.watch_progress_repository.flush_playback_progress(&session, &snapshot, true);
     }
 
     /// `persistPlaybackProgressTick`
@@ -573,21 +863,25 @@ impl PlaybackSession {
             state.last_progress_persist_epoch_ms = now;
         }
         let snapshot = self.snapshot();
-        app.watch.watch_progress_repository.upsert_playback_progress(&self.playback_session, &snapshot, false);
+        let session = self.playback_session();
+        app.watch.watch_progress_repository.upsert_playback_progress(&session, &snapshot, false);
     }
 
-    /// `scheduleProgressSyncAfterSeek` (the tracking scrobble part is not ported).
+    /// `scheduleProgressSyncAfterSeek`
     fn schedule_progress_sync_after_seek(self: &Arc<Self>) {
-        let me = self.clone();
+        let restart_scrobble = self.should_play_now() || self.snapshot().is_playing;
+        let weak = Arc::downgrade(self);
         let job = tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(PLAYER_SEEK_PROGRESS_SYNC_DEBOUNCE_MS)).await;
+            let Some(me) = weak.upgrade() else { return };
             let snapshot = me.snapshot();
             if is_short_placeholder_duration(snapshot.duration_ms) {
                 return;
             }
-            if let Some(app) = me.app() {
-                app.watch.watch_progress_repository.upsert_playback_progress(&me.playback_session, &snapshot, true);
-            }
+            let Some(app) = me.app() else { return };
+            let session = me.playback_session();
+            app.watch.watch_progress_repository.upsert_playback_progress(&session, &snapshot, true);
+            me.after_seek_events(restart_scrobble);
         });
         if let Some(previous) = self.state.lock().seek_progress_sync_job.replace(job) {
             previous.abort();
@@ -609,30 +903,32 @@ impl PlaybackSession {
                 }
             }
             PlayerEvent::ScrubChange(position_ms) => {
-                let mut state = self.state.lock();
-                state.is_scrubbing_timeline = true;
-                state.scrubbing_position_ms = Some(position_ms);
+                {
+                    let mut state = self.state.lock();
+                    state.is_scrubbing_timeline = true;
+                    state.scrubbing_position_ms = Some(position_ms);
+                }
+                self.push_controls();
             }
             PlayerEvent::ScrubFinish(position_ms) => {
-                // finishTimelineSeek (non-party): seek, keep the target until the player reaches it.
-                if let Some(player) = self.player() {
-                    player.seek_to(position_ms);
-                }
+                // finishTimelineSeek: seek, keep the target until the player reaches it.
+                self.note_manual_skip_seek(position_ms);
                 {
                     let mut state = self.state.lock();
                     state.is_scrubbing_timeline = false;
                     state.scrubbing_position_ms = Some(position_ms);
                 }
+                if !self.party_seek(position_ms) {
+                    if let Some(player) = self.player() {
+                        player.seek_to(position_ms);
+                    }
+                }
                 self.schedule_progress_sync_after_seek();
             }
-            PlayerEvent::SetPlaybackSpeed(speed) => {
-                if let Some(player) = self.player() {
-                    player.set_playback_speed(speed);
-                }
-            }
+            PlayerEvent::SetPlaybackSpeed(speed) => self.select_playback_speed(speed),
             PlayerEvent::Error(message) => {
                 crate::core::log::line("PlayerRuntime", "playback error reported by the native player");
-                self.state.lock().error_message = Some(message);
+                self.on_playback_error(message);
                 self.push_controls();
             }
             PlayerEvent::HostCloseRequested => self.request_back(),
@@ -646,65 +942,177 @@ impl PlaybackSession {
                     self.handle_control(&kind);
                 }
             }
-            PlayerEvent::ToggleFullscreen | PlayerEvent::ControlsReady => self.push_controls(),
-            PlayerEvent::Attached
-            | PlayerEvent::CursorActivity
-            | PlayerEvent::VolumeChanged { .. }
-            | PlayerEvent::RetryingWithOtherUserAgent => {}
+            PlayerEvent::CursorActivity => self.set_controls_visible(true),
+            PlayerEvent::ToggleFullscreen | PlayerEvent::ControlsReady | PlayerEvent::VolumeChanged { .. } => {
+                self.push_controls()
+            }
+            PlayerEvent::Attached | PlayerEvent::RetryingWithOtherUserAgent => {}
         }
     }
 
-    /// `handlePlayerControlsAction` for the actions the engine can act on without the screen state.
+    /// `handlePlayerControlsAction`
     fn handle_control(self: &Arc<Self>, kind: &str) {
         use crate::native::PlayerControlsAction as A;
         let Some(action) = A::from_event(kind) else { return };
         match action {
+            A::ToggleChrome => {
+                let visible = self.controls_visible();
+                self.set_controls_visible(!visible);
+            }
             A::Back => self.request_back(),
-            A::TogglePlayback | A::KeyboardTogglePlayback => self.toggle_playback(),
-            A::SeekBack | A::KeyboardSeekBack => self.seek_by(-10_000),
-            A::SeekForward | A::KeyboardSeekForward => self.seek_by(10_000),
-            _ => {}
+            A::TogglePlayback => self.toggle_playback(true),
+            A::KeyboardTogglePlayback => self.toggle_playback(false),
+            A::SeekBack => self.seek_by(-10_000, true),
+            A::KeyboardSeekBack => self.seek_by(-10_000, false),
+            A::SeekForward => self.seek_by(10_000, true),
+            A::KeyboardSeekForward => self.seek_by(10_000, false),
+            A::KeyboardVolumeDown | A::KeyboardVolumeUp => {
+                // The player changes the volume itself; only the shown level follows.
+                if let Some(player) = self.player() {
+                    player.adjust_volume_by(if action == A::KeyboardVolumeUp { 0.05 } else { -0.05 });
+                }
+                self.push_controls();
+            }
+            A::ResizeMode => self.cycle_resize_mode(),
+            A::Speed => self.cycle_playback_speed(),
+            A::Subtitles | A::Audio => {
+                self.refresh_tracks();
+                self.push_controls();
+            }
+            A::Sources => self.open_sources_panel(false),
+            A::Episodes => self.open_episodes_panel(),
+            A::SubmitIntro => {
+                self.set_control_scalar("submitIntroStatusMessage", json!(""));
+                self.push_controls();
+            }
+            A::PictureInPicture => self.toggle_picture_in_picture(),
+            A::VideoSettings => {}
         }
     }
 
-    /// `togglePlayback` (non-party).
-    fn toggle_playback(&self) {
+    /// `togglePlayback`
+    fn toggle_playback(self: &Arc<Self>, reveal_controls: bool) {
         let snapshot = self.snapshot();
         let Some(player) = self.player() else { return };
-        if snapshot.is_playing {
-            self.state.lock().should_play = false;
+        if self.party_toggle(&snapshot) {
+            // The party decides; nothing more here.
+        } else if snapshot.is_playing {
+            self.set_should_play(false);
             player.pause();
         } else {
             if snapshot.is_ended {
                 player.seek_to(0);
             }
-            self.state.lock().should_play = true;
+            self.set_should_play(true);
             player.play();
+        }
+        if reveal_controls {
+            self.state.lock().controls_visible = true;
+        }
+        self.push_controls();
+    }
+
+    /// `applyNativePlaybackState`
+    pub(super) fn apply_native_playback_state(self: &Arc<Self>, play: bool) {
+        if self.party_set_playing(play) {
+            return;
+        }
+        self.set_should_play(play);
+        if let Some(player) = self.player() {
+            if play {
+                player.play();
+            } else {
+                player.pause();
+            }
         }
     }
 
-    /// `seekBy` (non-party): the player seeks relative to its own position.
-    fn seek_by(self: &Arc<Self>, offset_ms: i64) {
-        if let Some(player) = self.player() {
-            player.seek_by(offset_ms);
+    /// `seekBy`: the player seeks relative to its own position.
+    fn seek_by(self: &Arc<Self>, offset_ms: i64, reveal_controls: bool) {
+        let snapshot = self.snapshot();
+        if !self.party_seek((snapshot.position_ms + offset_ms).max(0)) {
+            if let Some(player) = self.player() {
+                player.seek_by(offset_ms);
+            }
+        }
+        if reveal_controls {
+            self.set_controls_visible(true);
         }
         self.schedule_progress_sync_after_seek();
+    }
+
+    /// `selectPlaybackSpeed`
+    pub(super) fn select_playback_speed(self: &Arc<Self>, speed: f32) {
+        if self.party_blocks_control() {
+            return;
+        }
+        if let Some(player) = self.player() {
+            player.set_playback_speed(speed);
+        }
+        self.party_publish_rate(speed);
+    }
+
+    /// `cyclePlaybackSpeed`
+    fn cycle_playback_speed(self: &Arc<Self>) {
+        let current = self.snapshot().playback_speed;
+        let speeds = [1.0_f32, 1.25, 1.5, 2.0];
+        let next = speeds.iter().copied().find(|s| *s > current + 0.01).unwrap_or(speeds[0]);
+        self.select_playback_speed(next);
+        self.state.lock().controls_visible = true;
+        self.notify(&super::session_controls::format_playback_speed_label(next));
+    }
+
+    fn publish_resize_label(&self, mode: crate::player_runtime::PlayerResizeMode) {
+        use crate::player_runtime::PlayerResizeMode as M;
+        let label = match mode {
+            M::Fit => "Fit",
+            M::Fill => "Fill",
+            M::Zoom => "Zoom",
+            M::Stretch => "Stretch",
+        };
+        self.set_control_scalar("resizeModeLabel", json!(label));
+    }
+
+    /// `cycleResizeMode`
+    fn cycle_resize_mode(&self) {
+        use crate::native::ResizeMode as N;
+        use crate::player_runtime::PlayerResizeMode as M;
+        let Some(app) = self.app() else { return };
+        let settings = &app.player_settings.player_settings_repository;
+        let next = match settings.ui_state.value().resize_mode {
+            M::Fit => M::Fill,
+            M::Fill => M::Zoom,
+            M::Zoom => M::Stretch,
+            M::Stretch => M::Fit,
+        };
+        settings.set_resize_mode(next);
+        app.native.set_resize_mode(match next {
+            M::Fit => N::Fit,
+            M::Fill => N::Fill,
+            M::Zoom => N::Zoom,
+            M::Stretch => N::Stretch,
+        });
+        self.publish_resize_label(next);
+        let label = self.control_scalar("resizeModeLabel").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+        self.notify(&label);
     }
 
     /// `requestBack`: save progress, release the native player, then let the host navigate.
     pub fn request_back(self: &Arc<Self>) {
         let Some(app) = self.app() else { return };
-        self.flush_watch_progress(&app);
+        self.flush_watch_progress(&app, TrackingScrobbleAction::Stop);
         let on_back = self.on_back.lock().clone();
         let me = self.clone();
         let release: ReleaseFn = Box::new(move |after_release: Box<dyn FnOnce() + Send>, release_failed: Box<dyn FnOnce(String) + Send>| {
-            if me.release_started.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            if me.release_started.swap(true, Ordering::AcqRel) {
                 // A release is already running; this attempt waits for the host's own timeout.
                 let _ = release_failed;
                 return;
             }
             let native = me.app().map(|a| a.native.clone());
             tokio::spawn(async move {
+                // The auto sync runs talk to the player, so they stop first.
+                me.dispose_engine();
                 let had_player = me.player.lock().take().is_some();
                 let released = match (had_player, native) {
                     (true, Some(native)) => tokio::task::spawn_blocking(move || native.release()).await.map_err(|e| e.to_string()),
@@ -739,13 +1147,20 @@ impl PlaybackSession {
         for task in tasks {
             task.abort();
         }
-        self.drop_still_watching_state();
-        self.drop_next_episode_state();
+        for task in std::mem::take(&mut *self.item_tasks.lock()) {
+            task.abort();
+        }
+        self.dispose_engine();
+        self.cancel_still_watching_prompt();
+        self.cancel_next_episode_auto_play();
+        self.cancel_fallback_jobs();
+        self.cancel_episode_pick();
+        self.party_leave_playback();
         if let Some(app) = self.app() {
-            app.servers.server_playback.stop(Some(self.args.source_url.as_str()));
+            self.clear_presence(&app);
+            let url = self.active_url();
+            app.servers.server_playback.stop(Some(url.as_str()));
             app.player_runtime.player_streams_repository.clear_all();
         }
     }
 }
-
-use crate::watch::is_short_placeholder_duration;

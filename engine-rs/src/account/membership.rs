@@ -137,7 +137,9 @@ impl MemberAccessRepository {
         self.access.set(MemberAccess::default());
         self.verified_access.set(None);
         *self.verified.lock() = (None, 0);
-        self.core.app().account.member_asset_storage.save_access_payload(None);
+        let app = self.core.app();
+        app.account.member_asset_storage.save_access_payload(None);
+        app.account.profile_background_repository.invalidate();
     }
 
     async fn load_access(&self, auth: AuthState) {
@@ -232,40 +234,121 @@ pub struct MembershipOverview {
     #[serde(flatten)] pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct MembershipOverviewState {
+    pub overview: Option<MembershipOverview>,
+    pub is_loading: bool,
+    pub is_refreshing: bool,
+    pub error_message: Option<String>,
+}
+
+impl Default for MembershipOverviewState {
+    fn default() -> Self { Self { overview: None, is_loading: true, is_refreshing: false, error_message: None } }
+}
+
 pub struct MembershipOverviewRepository {
     core: Arc<Core>,
+    started: AtomicBool,
+    refresh_generation: StateFlow<u64>,
     current_user_id: parking_lot::Mutex<Option<String>>,
-    pub overview: StateFlow<Option<MembershipOverview>>,
+    pub state: StateFlow<MembershipOverviewState>,
 }
 impl MembershipOverviewRepository {
-    pub fn new(core: Arc<Core>) -> Self { Self { core, current_user_id: Default::default(), overview: StateFlow::new(None) } }
+    pub fn new(core: Arc<Core>) -> Self {
+        Self {
+            core,
+            started: AtomicBool::new(false),
+            refresh_generation: StateFlow::new(0),
+            current_user_id: Default::default(),
+            state: StateFlow::new(MembershipOverviewState::default()),
+        }
+    }
 
-    pub async fn refresh(&self) -> anyhow::Result<()> {
-        let user_id = match self.core.app().account.auth_repository.state.value() {
+    pub fn ensure_started(&self) {
+        if self.started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let app = self.core.app();
+        tokio::spawn(async move {
+            let repository = &app.account.membership_overview_repository;
+            let mut auth = app.account.auth_repository.state.subscribe();
+            let mut generation = repository.refresh_generation.subscribe();
+            loop {
+                let value = auth.borrow_and_update().clone();
+                generation.borrow_and_update();
+                // A newer sign-in state or refresh request drops the load in progress (collectLatest).
+                let load = async {
+                    repository.load_overview(value).await;
+                    std::future::pending::<()>().await
+                };
+                tokio::select! {
+                    changed = auth.changed() => if changed.is_err() { return },
+                    changed = generation.changed() => if changed.is_err() { return },
+                    () = load => {}
+                }
+            }
+        });
+    }
+
+    pub fn refresh(&self) {
+        self.ensure_started();
+        self.refresh_generation.modify(|generation| *generation += 1);
+    }
+
+    async fn load_overview(&self, auth: AuthState) {
+        let user_id = match auth {
             AuthState::Loading => {
-                self.overview.set(None);
-                return Ok(());
+                self.state.set(MembershipOverviewState::default());
+                return;
             }
             AuthState::Authenticated { user_id, is_anonymous: false, .. } => user_id,
             _ => {
-                *self.current_user_id.lock() = None;
-                self.overview.set(Some(overview_from_row(&serde_json::Map::new())));
-                return Ok(());
+                self.clear_local_state();
+                return;
             }
         };
-        let previous_user = self.current_user_id.lock().replace(user_id.clone());
-        if previous_user.as_ref() != Some(&user_id) {
-            self.overview.set(None);
+        let same_user = self.current_user_id.lock().replace(user_id.clone()).as_ref() == Some(&user_id);
+        let previous = if same_user { self.state.value().overview } else { None };
+        self.state.set(MembershipOverviewState {
+            overview: previous.clone(),
+            is_loading: previous.is_none(),
+            is_refreshing: previous.is_some(),
+            error_message: None,
+        });
+        match self.fetch_overview().await {
+            Ok(overview) => self.state.set(MembershipOverviewState {
+                overview: Some(overview),
+                is_loading: false,
+                is_refreshing: false,
+                error_message: None,
+            }),
+            Err(error) => {
+                log::line("MembershipOverviewRepository", &format!("Unable to load membership overview: {error}"));
+                self.state.set(MembershipOverviewState {
+                    overview: previous,
+                    is_loading: false,
+                    is_refreshing: false,
+                    error_message: Some(error.to_string()),
+                });
+            }
         }
-        let response = self.core.supabase.rpc("get_my_membership_overview", serde_json::json!({})).await?;
-        let row = response.as_array().and_then(|rows| rows.first()).and_then(|row| row.as_object()).cloned();
-        self.overview.set(Some(overview_from_row(&row.unwrap_or_default())));
-        Ok(())
     }
 
+    async fn fetch_overview(&self) -> anyhow::Result<MembershipOverview> {
+        let response = self.core.supabase.rpc("get_my_membership_overview", serde_json::json!({})).await?;
+        let row = response.as_array().and_then(|rows| rows.first()).and_then(|row| row.as_object()).cloned();
+        Ok(overview_from_row(&row.unwrap_or_default()))
+    }
+
+    /// The signed-out answer.
     pub fn clear_local_state(&self) {
         *self.current_user_id.lock() = None;
-        self.overview.set(None);
+        self.state.set(MembershipOverviewState {
+            overview: Some(overview_from_row(&serde_json::Map::new())),
+            is_loading: false,
+            is_refreshing: false,
+            error_message: None,
+        });
     }
 }
 
@@ -320,19 +403,77 @@ struct StoredProfileBackgroundCatalogPayload {
     items: Vec<SupabaseProfileBackgroundCatalogItem>,
 }
 
+/// What the profile editor lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileBackgroundCatalogItem {
+    pub id: String,
+    pub display_name: String,
+    pub asset_version: i32,
+}
+
 pub struct ProfileBackgroundRepository {
     core: Arc<Core>,
     refresh_mutex: tokio::sync::Mutex<()>,
     remote_loaded: AtomicBool,
+    cache_hydrated: AtomicBool,
+    loading: AtomicBool,
+    pub catalog: StateFlow<Vec<ProfileBackgroundCatalogItem>>,
 }
 impl ProfileBackgroundRepository {
     pub fn new(core: Arc<Core>) -> Self {
-        Self { core, refresh_mutex: tokio::sync::Mutex::new(()), remote_loaded: AtomicBool::new(false) }
+        Self {
+            core,
+            refresh_mutex: tokio::sync::Mutex::new(()),
+            remote_loaded: AtomicBool::new(false),
+            cache_hydrated: AtomicBool::new(false),
+            loading: AtomicBool::new(false),
+            catalog: StateFlow::new(Vec::new()),
+        }
+    }
+
+    /// Publishes the saved catalogue at once and asks the server for the current one.
+    pub fn ensure_loaded(&self) {
+        self.hydrate_from_cache();
+        if self.remote_loaded.load(Ordering::SeqCst) || self.loading.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let app = self.core.app();
+        tokio::spawn(async move {
+            let repository = &app.account.profile_background_repository;
+            repository.refresh(false).await;
+            repository.loading.store(false, Ordering::SeqCst);
+        });
+    }
+
+    pub fn invalidate(&self) {
+        self.cache_hydrated.store(false, Ordering::SeqCst);
+        self.remote_loaded.store(false, Ordering::SeqCst);
+        self.catalog.set(Vec::new());
+    }
+
+    fn hydrate_from_cache(&self) {
+        if !self.cache_hydrated.swap(true, Ordering::SeqCst) {
+            self.publish(&self.cached_catalog());
+        }
+    }
+
+    fn publish(&self, items: &[SupabaseProfileBackgroundCatalogItem]) {
+        self.catalog.set(
+            items
+                .iter()
+                .map(|item| ProfileBackgroundCatalogItem {
+                    id: item.id.clone(),
+                    display_name: item.display_name.clone(),
+                    asset_version: item.asset_version,
+                })
+                .collect(),
+        );
     }
 
     /// Loads the catalogue (once, unless forced) and saves the wide pictures that are missing.
     pub async fn refresh(&self, force: bool) {
         let _guard = self.refresh_mutex.lock().await;
+        self.hydrate_from_cache();
         if force || !self.remote_loaded.load(Ordering::SeqCst) {
             if let Err(error) = self.load_catalog().await {
                 log::line("ProfileBackgroundRepository", &format!("Unable to load supporter profile backgrounds: {error}"));
@@ -361,6 +502,7 @@ impl ProfileBackgroundRepository {
         let items: Vec<SupabaseProfileBackgroundCatalogItem> = serde_json::from_value(response)?;
         let payload = serde_json::to_string(&StoredProfileBackgroundCatalogPayload { items })?;
         self.core.storage.store("nuvio_member_access").put_string(BACKGROUND_CATALOG_KEY, Some(&payload));
+        self.publish(&self.cached_catalog());
         self.remote_loaded.store(true, Ordering::SeqCst);
         Ok(())
     }

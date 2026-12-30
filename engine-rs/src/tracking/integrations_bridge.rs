@@ -82,10 +82,18 @@ pub fn mdb_snapshot(app: &App) -> Value {
     } else {
         "disconnected"
     };
-    // TODO(metadata): `listOptions` and `lastSyncedAtEpochMs` need the MDBList library in
-    // MdbListSyncSnapshot, which does not carry it yet.
+    let synced = sync.as_ref().and_then(|s| s.snapshot.clone());
+    let list_options: Vec<Value> = synced
+        .as_ref()
+        .and_then(|s| s.library.as_ref())
+        .map(|library| library.list_options())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|option| json!({ "key": option.key, "name": option.name, "visible": option.visible }))
+        .collect();
+    let last_synced = synced.as_ref().and_then(|s| s.checked_at_epoch_ms);
     json!({
-        "listOptions": [],
+        "listOptions": list_options,
         "enabled": settings.enabled, "hasApiKey": settings.has_api_key(),
         "hasAccount": auth.is_authenticated, "hasCredentials": settings.has_credentials(), "isActive": settings.is_active(),
         "useImdb": settings.use_imdb, "useTmdb": settings.use_tmdb, "useTomatoes": settings.use_tomatoes,
@@ -103,7 +111,7 @@ pub fn mdb_snapshot(app: &App) -> Value {
             "error": error,
             "revokeFailed": status.as_ref().is_some_and(|s| s.revoke_failed),
             "isSyncing": sync.as_ref().is_some_and(|s| s.is_loading),
-            "lastSyncedAtEpochMs": Value::Null,
+            "lastSyncedAtEpochMs": last_synced,
         },
     })
 }

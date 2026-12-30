@@ -132,7 +132,13 @@ async fn serve_profile_background(app: Arc<App>, Query(params): Params) -> Respo
         let rest = link.strip_prefix(PROFILE_BACKGROUND_LINK).unwrap_or(link);
         rest.split_once(':').map(|(_, id)| id).unwrap_or(rest).to_string()
     });
-    let path = id.and_then(|id| app.account.profile_background_repository.local_background_path(&id));
+    let repository = &app.account.profile_background_repository;
+    let mut path = id.as_deref().and_then(|id| repository.local_background_path(id));
+    if let (None, Some(id)) = (&path, id.as_deref()) {
+        // Not saved yet (the preload is still running, or failed): fetch what is missing.
+        repository.refresh(false).await;
+        path = repository.local_background_path(id);
+    }
     let bytes = match path {
         Some(path) => tokio::fs::read(path).await.ok(),
         None => None,

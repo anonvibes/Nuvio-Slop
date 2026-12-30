@@ -324,6 +324,13 @@ pub struct ServerException {
 }
 
 impl ServerException {
+    /// Marks an answer that belongs to another server list (Kotlin's CancellationException): callers drop it.
+    pub const SCOPE_CHANGED: &'static str = "Server scope changed";
+
+    pub fn is_scope_changed(&self) -> bool {
+        self.message == Self::SCOPE_CHANGED
+    }
+
     pub fn new(failure: ServerFailure, message: Option<String>) -> Self {
         let message = message.unwrap_or_else(|| failure.name().to_string());
         Self { failure, message, silo_code: None }

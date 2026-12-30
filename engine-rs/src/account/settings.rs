@@ -1,18 +1,22 @@
 //! Port of features/settings files owned by account: ThemeSettings*, AppLanguage, NavBarStyle,
-//! DesktopNavigationLayout, AppIcon*, DiscordRichPresence*, SentrySettings*, PlexSignInFlow, SiloSignInFlow,
-//! SupportersContributorsPage (repository + CommunityConfig), TrackingSettingsPage (non-Trakt parts).
+//! DesktopNavigationLayout, AppIcon*, DiscordRichPresence*, SentrySettings*, SupportersContributorsPage
+//! (repository + CommunityConfig). The Plex and Silo sign-in flows are in `servers/`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::core::log::line;
 use crate::core::storage::profile_key;
 use crate::core::storage::synced_settings::SyncedSettings;
 use crate::core::{Core, StateFlow};
 use crate::social::{AppTheme, CustomThemeColors};
+use super::AppVisibility;
 
-use super::{available_app_themes, resolve_app_theme, resolve_custom_theme_colors};
+use super::{
+    available_app_themes, resolve_app_theme, resolve_custom_theme_colors, CosmeticEntitlement, MemberAccess,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum DesktopNavigationLayout { Sidebar, #[default] TopBar }
@@ -80,6 +84,30 @@ impl AppIconOption {
             Self::ROSE_GOLD => "rose_gold",
             Self::COPPER => "copper",
             Self::GRAPHITE => "graphite",
+        }
+    }
+    /// The supporter entitlement an icon needs; the others are free.
+    pub fn entitlement(self) -> Option<CosmeticEntitlement> {
+        (self == Self::GOLD).then_some(CosmeticEntitlement::GOLD_THEME)
+    }
+    fn windows_icon(self) -> &'static [u8] {
+        macro_rules! icon {
+            ($key:literal) => {
+                include_bytes!(concat!(
+                    "../../../composeApp/src/desktopMain/resources/icons/app-icon-",
+                    $key,
+                    "-transparent.ico"
+                ))
+            };
+        }
+        match self {
+            Self::ORIGINAL => icon!("original"),
+            Self::GOLD => icon!("gold"),
+            Self::ARCTIC_BLUE => icon!("arctic_blue"),
+            Self::EMERALD => icon!("emerald"),
+            Self::ROSE_GOLD => icon!("rose_gold"),
+            Self::COPPER => icon!("copper"),
+            Self::GRAPHITE => icon!("graphite"),
         }
     }
     pub fn platform_name(self) -> Option<&'static str> {
@@ -345,8 +373,44 @@ impl AppIconRepository {
             store.put_string("selected_icon_key", Some(selected.key()));
         }
         self.selected.set(selected);
+        self.revert_when_entitlement_lost();
     }
-    /// Saves the choice. Repainting the desktop shortcuts is not ported.
+
+    /// A supporter icon goes back to the original one once the server says it is no longer included.
+    fn revert_when_entitlement_lost(&self) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let app = self.core.app();
+        tokio::spawn(async move {
+            let mut verified = app.account.member_access_repository.verified_access.subscribe();
+            let mut visibility = app.account.app_foreground_monitor.visibility.subscribe();
+            loop {
+                let access = verified.borrow_and_update().clone();
+                if let Some(access) = access {
+                    let repository = &app.account.app_icon_repository;
+                    let entitled = |access: &MemberAccess| {
+                        repository.selected.value().entitlement().is_none_or(|needed| access.entitlements.includes(needed))
+                    };
+                    if !entitled(&access) {
+                        // Changing the icon waits until the window is in the background.
+                        if visibility.wait_for(|v| *v == AppVisibility::Background).await.is_err() {
+                            return;
+                        }
+                        let latest = app.account.member_access_repository.verified_access.value().unwrap_or(access);
+                        if !entitled(&latest) {
+                            repository.set_icon(AppIconOption::ORIGINAL);
+                        }
+                    }
+                }
+                if verified.changed().await.is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Saves the choice and, in the real app on Windows, repaints this app's shortcuts. No restart.
     pub fn set_icon(&self, option: AppIconOption) {
         self.ensure_loaded();
         if self.selected.value() == option {
@@ -356,7 +420,67 @@ impl AppIconRepository {
         store.put_string("selected_icon", option.platform_name());
         store.put_string("selected_icon_key", Some(option.key()));
         self.selected.set(option);
+        if cfg!(windows) && self.core.real {
+            std::thread::spawn(move || {
+                if let Err(error) = update_windows_shortcuts(option) {
+                    line("AppIcon", &format!("Unable to update the shortcut icons: {error}"));
+                }
+            });
+        }
     }
+}
+
+/// Kotlin WindowsAppShortcutIconUpdater. Only shortcuts that point into this app's folder are
+/// changed (the shell is this process's parent); another Nuvio may be installed too.
+fn update_windows_shortcuts(option: AppIconOption) -> std::io::Result<()> {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else { return Ok(()) };
+    let directory = std::path::PathBuf::from(local).join("Nuvio").join("icons");
+    std::fs::create_dir_all(&directory)?;
+    let icon = directory.join(format!("app-icon-{}-transparent.ico", option.key()));
+    std::fs::write(&icon, option.windows_icon())?;
+
+    let quoted = |value: &str| format!("'{}'", value.replace('\'', "''"));
+    let script = [
+        format!("$me = Get-CimInstance Win32_Process -Filter 'ProcessId={}'", std::process::id()),
+        "$shellPath = (Get-CimInstance Win32_Process -Filter ('ProcessId=' + $($me.ParentProcessId))).ExecutablePath".to_string(),
+        "if (-not $shellPath) { exit }".to_string(),
+        "$appFolder = (Split-Path -Parent $shellPath) + '\\'".to_string(),
+        "$folders = @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'), \
+         (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar'))"
+            .to_string(),
+        "$shell = New-Object -ComObject WScript.Shell".to_string(),
+        "Get-ChildItem -LiteralPath $folders -Filter *.lnk | ForEach-Object {".to_string(),
+        "    $shortcut = $shell.CreateShortcut($_.FullName)".to_string(),
+        "    if ($shortcut.TargetPath.StartsWith($appFolder, [StringComparison]::OrdinalIgnoreCase)) {".to_string(),
+        format!("        $shortcut.IconLocation = {}", quoted(&format!("{},0", icon.display()))),
+        "        $shortcut.Save()".to_string(),
+        "    }".to_string(),
+        "}".to_string(),
+    ]
+    .join("\n");
+
+    let mut command = std::process::Command::new("powershell.exe");
+    command
+        .args(["-WindowStyle", "Hidden", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while child.try_wait()?.is_none() {
+        if std::time::Instant::now() >= deadline {
+            child.kill()?;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Ok(())
 }
 
 pub struct DiscordRichPresenceRepository {
@@ -407,26 +531,142 @@ impl SentrySettingsRepository {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum PlexCodeMode { #[default] Pin, Link }
+/// SupportersContributorsPage.kt: `CommunityConfig`, compiled in from local.properties.
+pub struct CommunityConfig;
 
-#[derive(Clone, Debug, PartialEq, Default)]
-pub enum SiloSignInStep { #[default] Idle, AwaitingCode { code: String, url: String }, Done, Failed { message: String } }
+impl CommunityConfig {
+    pub fn contributions_url() -> &'static str {
+        option_env!("NUVIO_CFG_CONTRIBUTIONS_URL").unwrap_or("").trim()
+    }
+    pub fn supporters_wall_url() -> &'static str {
+        option_env!("NUVIO_CFG_SUPPORTERS_WALL_URL").unwrap_or("https://nuvio.tv/api/supporters/wall").trim()
+    }
+    pub fn donations_base_url() -> &'static str {
+        option_env!("NUVIO_CFG_DONATIONS_BASE_URL").unwrap_or("").trim()
+    }
+    pub fn donations_donate_url() -> &'static str {
+        option_env!("NUVIO_CFG_DONATIONS_DONATE_URL").unwrap_or("").trim()
+    }
+}
 
-pub struct PlexSignInFlow;
-pub struct SiloSignInFlow;
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityContributor {
+    pub login: String,
+    pub avatar_url: Option<String>,
+    pub profile_url: Option<String>,
+    pub total_contributions: i64,
+}
 
-#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
-pub struct CommunityConfig {
-    #[serde(flatten)] pub fields: serde_json::Map<String, serde_json::Value>,
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommunitySupporter {
+    pub key: String,
+    pub name: String,
+    pub avatar_url: Option<String>,
+    pub membership_level: String,
+    pub supporter_since: Option<String>,
+}
+
+fn filled(value: Option<&serde_json::Value>) -> Option<String> {
+    value.and_then(serde_json::Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string)
+}
+
+fn parse_contributors(body: &serde_json::Value) -> Vec<CommunityContributor> {
+    let mut list: Vec<CommunityContributor> = body
+        .get("contributors")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let login = filled(entry.get("name"))?;
+            let total = entry.get("total").and_then(serde_json::Value::as_i64).filter(|t| *t > 0)?;
+            Some(CommunityContributor {
+                login,
+                avatar_url: filled(entry.get("avatar")),
+                profile_url: filled(entry.get("profile")),
+                total_contributions: total,
+            })
+        })
+        .collect();
+    list.sort_by(|a, b| {
+        b.total_contributions.cmp(&a.total_contributions).then_with(|| a.login.to_lowercase().cmp(&b.login.to_lowercase()))
+    });
+    list
+}
+
+fn parse_supporters(body: &serde_json::Value) -> Vec<CommunitySupporter> {
+    body.get("top")
+        .and_then(|top| top.get("members"))
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|member| {
+            let name = filled(member.get("displayName"))?;
+            let since = member.get("supporterSince").and_then(serde_json::Value::as_str).unwrap_or("");
+            Some((format!("{}-{since}", name.to_lowercase()), name, member))
+        })
+        .enumerate()
+        .map(|(index, (key, name, member))| CommunitySupporter {
+            key: format!("{key}#{index}"),
+            name,
+            avatar_url: filled(member.get("avatarUrl")),
+            membership_level: filled(member.get("membershipLevel")).unwrap_or_else(|| "SUPPORTER".into()),
+            supporter_since: filled(member.get("supporterSince")),
+        })
+        .collect()
 }
 
 pub struct SupportersContributorsRepository {
-    #[allow(dead_code)]
     core: Arc<Core>,
 }
 impl SupportersContributorsRepository {
     pub fn new(core: Arc<Core>) -> Self { Self { core } }
-    pub async fn load(&self) -> anyhow::Result<serde_json::Value> { todo!() }
+
+    async fn fetch(&self, url: &str, failed: &str) -> anyhow::Result<serde_json::Value> {
+        // The address and the answer stay out of errors and logs.
+        let failure = || anyhow::anyhow!("{failed}");
+        let response = self.core.http.raw_following().get(url).send().await.map_err(|_| failure())?;
+        if !response.status().is_success() {
+            return Err(failure());
+        }
+        let bytes = response.bytes().await.map_err(|_| failure())?;
+        serde_json::from_slice(&bytes).map_err(|_| failure())
+    }
+
+    pub async fn contributors(&self) -> anyhow::Result<Vec<CommunityContributor>> {
+        let url = CommunityConfig::contributions_url();
+        anyhow::ensure!(!url.is_empty(), "Unable to load contributors.");
+        Ok(parse_contributors(&self.fetch(url, "Couldn't load contributors right now.").await?))
+    }
+
+    pub async fn supporters(&self) -> anyhow::Result<Vec<CommunitySupporter>> {
+        let url = CommunityConfig::supporters_wall_url();
+        anyhow::ensure!(
+            !url.is_empty(),
+            "Supporters API is not configured. Add DONATIONS_BASE_URL to local.properties."
+        );
+        Ok(parse_supporters(&self.fetch(url, "Couldn't load supporters right now.").await?))
+    }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn community_answers_are_filtered_and_ordered() {
+        let contributors = parse_contributors(&json!({ "contributors": [
+            { "name": "b", "total": 2 }, { "name": "A", "total": 2 }, { "name": "c", "total": 5 },
+            { "name": " ", "total": 9 }, { "name": "none", "total": 0 }
+        ] }));
+        assert_eq!(contributors.iter().map(|c| c.login.as_str()).collect::<Vec<_>>(), ["c", "A", "b"]);
+        let supporters = parse_supporters(&json!({ "top": { "members": [
+            { "displayName": " " }, { "displayName": "Ann", "supporterSince": "2024" }
+        ] } }));
+        assert_eq!(supporters.len(), 1);
+        assert_eq!(supporters[0].key, "ann-2024#0");
+        assert_eq!(supporters[0].membership_level, "SUPPORTER");
+    }
+}

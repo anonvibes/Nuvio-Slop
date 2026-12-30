@@ -393,11 +393,11 @@ impl PlexFlow {
                 s.pin_wrong = true;
             }),
             Err(error) => {
-                let failure = error.failure;
+                let failure = (!error.is_scope_changed()).then_some(error.failure);
                 self.update_from(generation, |s| {
                     s.step = step;
                     s.busy = false;
-                    s.error = Some(failure);
+                    s.error = failure;
                 })
             }
         }

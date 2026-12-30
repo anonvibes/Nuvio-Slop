@@ -244,7 +244,16 @@ impl DebridSettingsRepository {
         self.core.app().account.profile_settings_sync.mark_integration_preferences_changed();
     }
 
+    /// Kotlin `ProfileRepository.settingsGuard.withLock`: a setter never straddles a profile switch.
+    fn guarded<T>(&self, edit: impl FnOnce() -> T) -> T {
+        self.core.app().account.profile_repository.settings_guard.with_lock(edit)
+    }
+
     pub fn set_enabled(&self, value: bool) {
+        self.guarded(|| self.set_enabled_locked(value));
+    }
+
+    fn set_enabled_locked(&self, value: bool) {
         self.ensure_loaded();
         {
             let mut state = self.state.lock();
@@ -258,6 +267,10 @@ impl DebridSettingsRepository {
     }
 
     pub fn set_cloud_library_enabled(&self, value: bool) {
+        self.guarded(|| self.set_cloud_library_enabled_locked(value));
+    }
+
+    fn set_cloud_library_enabled_locked(&self, value: bool) {
         self.ensure_loaded();
         {
             let mut state = self.state.lock();
@@ -271,6 +284,10 @@ impl DebridSettingsRepository {
     }
 
     pub fn set_provider_api_key(&self, provider_id: &str, value: &str) {
+        self.guarded(|| self.set_provider_api_key_locked(provider_id, value));
+    }
+
+    fn set_provider_api_key_locked(&self, provider_id: &str, value: &str) {
         self.ensure_loaded();
         let Some(provider) = DebridProviders::by_id(Some(provider_id)) else { return };
         let normalized = value.trim().to_string();

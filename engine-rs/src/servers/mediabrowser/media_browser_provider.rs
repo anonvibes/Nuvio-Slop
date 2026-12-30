@@ -675,7 +675,7 @@ impl MediaBrowserProvider {
     }
 
     pub(crate) fn authorization_value(&self, device_id: &str, token: Option<&str>) -> String {
-        let platform = if cfg!(windows) { "Windows" } else { "macOS" };
+        let platform = header_value(&crate::runtime::get_platform().name);
         let mut value = format!(
             "MediaBrowser Client=\"Nuvio\", Device=\"{platform}\", DeviceId=\"{}\", Version=\"{}\"",
             header_value(device_id),

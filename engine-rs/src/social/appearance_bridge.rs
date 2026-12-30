@@ -5,6 +5,7 @@ use std::sync::Arc;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
+use crate::account::DesktopNavigationLayout;
 use crate::app::App;
 use crate::bridge::{Bridge, BridgeError, BridgeResult, MethodOptions, Params};
 use crate::content::{enabled_addons, is_waiting_for_first_enabled_manifest};
@@ -166,7 +167,13 @@ async fn dispatch(app: &Arc<App>, method: &str, params: &Params) -> BridgeResult
             snapshot(app)
         }
         "appearance.setNavigationLayout" => {
-            theme.set_desktop_navigation_layout(enum_value("DesktopNavigationLayout", &str_param(params, "layout")?)?);
+            // PascalCase names ("TopBar"), so the generic `enum_value` spellings do not fit.
+            let value = str_param(params, "layout")?;
+            let layout = [DesktopNavigationLayout::Sidebar, DesktopNavigationLayout::TopBar]
+                .into_iter()
+                .find(|entry| entry.name().eq_ignore_ascii_case(&value))
+                .ok_or_else(|| invalid(format!("Unknown DesktopNavigationLayout: {value}")))?;
+            theme.set_desktop_navigation_layout(layout);
             snapshot(app)
         }
         "appearance.setNavBarStyle" => {
@@ -342,7 +349,7 @@ pub fn snapshot(app: &Arc<App>) -> Value {
         "customThemeGradientEnabled": app.account.member_access_repository.access.with(|a| a.tier.is_some()),
         "trailerPlaybackMode": "in_app",
         "amoledEnabled": theme.amoled_enabled.value(),
-        "navigationLayout": entry_key(&theme.desktop_navigation_layout.value()),
+        "navigationLayout": theme.desktop_navigation_layout.value().name().to_lowercase(),
         "navBarStyle": entry_key(&theme.nav_bar_style.value()),
         "navBarGlowEnabled": theme.nav_bar_glow_enabled.value(),
         "posters": posters,

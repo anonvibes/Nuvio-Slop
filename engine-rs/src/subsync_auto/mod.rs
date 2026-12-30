@@ -1,6 +1,5 @@
 //! Area `subsync_auto`: automatic subtitle sync (Kotlin `features/autosync`, the analysis half).
 //! See engine-rs/PORTING.md before adding code here.
-//! Stage 1: interfaces only; bodies are `todo!()`.
 
 use std::sync::Arc;
 

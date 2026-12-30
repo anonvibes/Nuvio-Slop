@@ -9,6 +9,7 @@ pub mod http;
 pub mod i18n;
 pub mod json;
 pub mod log;
+pub mod mac_prefs;
 pub mod network;
 pub mod realtime;
 pub mod state;
@@ -121,6 +122,9 @@ impl Core {
             (None, true) => Storage::at(storage::real_data_dir(), Some(options.cache_dir.clone().unwrap_or_else(storage::real_cache_dir)))?,
             (None, false) => Storage::temporary()?,
         };
+        if !real && options.data_dir.is_some() {
+            claim_test_folder(&storage)?;
+        }
 
         let server_configuration =
             network::server_configuration::ServerConfigurationRepository::new(storage.store("server_configuration"));
@@ -192,10 +196,33 @@ fn real_session_store(_storage: &Storage, server_url: &str) -> Box<dyn supabase:
     Box::new(supabase::RegistrySessionStore { node: JAVA_PREFS_SESSION_NODE.into(), key: java_prefs_session_key(server_url) })
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn real_session_store(_storage: &Storage, server_url: &str) -> Box<dyn supabase::SessionStore> {
+    Box::new(mac_prefs::JavaPlistSessionStore::new(java_prefs_session_key(server_url), JAVA_PREFS_LEGACY_SESSION_KEY))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn real_session_store(storage: &Storage, _server_url: &str) -> Box<dyn supabase::SessionStore> {
-    // macOS Java Preferences live in a plist; not ported. The session is kept in a file instead.
     Box::new(supabase::FileSessionStore(storage.root_dir().join("engine_session.json")))
+}
+
+const TEST_FOLDER_MARKER: &str = "engine_test_folder";
+
+/// A copy of a real data folder still holds the sign-ins for trackers, debrid services and media
+/// servers, which test mode would write to. So test mode refuses a folder with a signed-in account
+/// that it did not first open itself.
+fn claim_test_folder(storage: &Storage) -> anyhow::Result<()> {
+    let marker = storage.root_dir().join(TEST_FOLDER_MARKER);
+    if marker.exists() {
+        return Ok(());
+    }
+    if storage.store("nuvio_auth").get_boolean("had_account_session") == Some(true) {
+        anyhow::bail!(
+            "This folder holds a signed-in account, so test mode does not open it. For a deliberate test folder, create a file named {TEST_FOLDER_MARKER} in it"
+        );
+    }
+    std::fs::write(marker, b"")?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -205,6 +232,18 @@ mod tests {
     #[test]
     fn session_key_matches_supabase_kt() {
         assert_eq!(java_prefs_session_key("https://abc.example.co/"), "sb-abc-example-co-session");
+    }
+
+    #[test]
+    fn test_mode_refuses_a_copy_of_a_signed_in_folder() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _guard = runtime.enter();
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("nuvio_auth.properties"), "had_account_session=true\n").unwrap();
+        let options = || CoreOptions { data_dir: Some(folder.path().to_path_buf()), ..CoreOptions::default() };
+        assert!(Core::new(options()).is_err());
+        std::fs::write(folder.path().join(TEST_FOLDER_MARKER), "").unwrap();
+        assert!(Core::new(options()).is_ok());
     }
 
     #[test]

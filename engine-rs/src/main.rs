@@ -12,6 +12,10 @@ fn main() {
         eprintln!("Nuvio bridge failed to start: Missing bridge token on stdin");
         std::process::exit(2);
     }
+    if token.len() < 32 {
+        eprintln!("Nuvio bridge failed to start: Bridge token must contain at least 32 characters");
+        std::process::exit(2);
+    }
     core::log::add_secret(&token);
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
     runtime.block_on(async move {
@@ -36,7 +40,16 @@ fn main() {
                 std::process::exit(2);
             }
         }
-        core.bridge.wait_for_shutdown().await;
+        // Ctrl+C stands in for Kotlin's shutdown hook; "app.shutdown" stops the runtime itself.
+        let interrupted = async {
+            if tokio::signal::ctrl_c().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            _ = core.bridge.wait_for_shutdown() => {}
+            _ = interrupted => app.runtime.desktop_bridge_runtime.stop(&app).await,
+        }
         core.bridge.stop().await;
     });
     std::process::exit(0);

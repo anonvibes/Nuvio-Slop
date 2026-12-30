@@ -20,65 +20,71 @@ pub struct StreamAutoPlayEvaluation {
     pub has_pending_debrid_candidate: bool,
 }
 
-/// Kotlin `Regex(pattern, IGNORE_CASE)`. Java features the `regex` crate lacks (look-around,
-/// possessive/atomic groups, back references) are covered by `FancyRegex`.
+/// Kotlin `Regex(pattern, IGNORE_CASE)` for patterns the user supplies. The `regex` crate has no
+/// look-around or back references; patterns that need them run on QuickJS's RegExp, which does.
 pub(crate) enum PatternRegex {
     Plain(Regex),
-    /// Leading negative look-aheads split off: (excluded, the rest).
-    Excluding(Vec<Regex>, Regex),
+    /// Source and flags for `new RegExp`.
+    Script(String, String),
 }
+
+thread_local! {
+    static SCRIPT_REGEX: Option<(rquickjs::Runtime, rquickjs::Context)> = {
+        rquickjs::Runtime::new()
+            .ok()
+            .and_then(|runtime| rquickjs::Context::full(&runtime).ok().map(|context| (runtime, context)))
+    };
+}
+
+/// Runs a `(pattern, flags, text) => ..` function; None when the pattern does not compile.
+fn run_script_regex(function: &str, pattern: &str, flags: &str, text: &str) -> Option<bool> {
+    SCRIPT_REGEX.with(|script| {
+        let (_, context) = script.as_ref()?;
+        context.with(|ctx| {
+            let result = ctx
+                .eval::<rquickjs::Function, _>(function)
+                .and_then(|f| f.call::<_, bool>((pattern, flags, text)));
+            if result.is_err() {
+                // Leave no pending exception behind for the next pattern.
+                let _ = ctx.catch();
+            }
+            result.ok()
+        })
+    })
+}
+
+const SCRIPT_TEST: &str = "(p, f, s) => new RegExp(p, f).test(s)";
 
 impl PatternRegex {
     pub(crate) fn new(pattern: &str, ignore_case: bool) -> Option<Self> {
-        let build = |p: &str| RegexBuilder::new(p).case_insensitive(ignore_case).build().ok();
-        if let Some(plain) = build(pattern) {
+        if let Ok(plain) = RegexBuilder::new(pattern).case_insensitive(ignore_case).build() {
             return Some(Self::Plain(plain));
         }
-        // The `regex` crate has no look-around. The common filter form is one or more
-        // negative look-aheads `(?!...)` (optionally after `^`): test each one separately.
-        let mut excluded = Vec::new();
-        let mut rest = String::new();
-        let chars: Vec<char> = pattern.chars().collect();
-        let mut i = 0;
-        while i < chars.len() {
-            if chars[i] == '\\' && i + 1 < chars.len() {
-                rest.push(chars[i]);
-                rest.push(chars[i + 1]);
-                i += 2;
-                continue;
+        // Java allows flags at the start of the pattern; RegExp takes them separately.
+        let mut source = pattern;
+        let mut flags = if ignore_case { String::from("i") } else { String::new() };
+        while let Some((inline, rest)) = source.strip_prefix("(?").and_then(|r| r.split_once(')')) {
+            if inline.is_empty() || !inline.chars().all(|c| "ims".contains(c)) {
+                break;
             }
-            if chars[i..].starts_with(&['(', '?', '!']) {
-                let mut depth = 1;
-                let mut j = i + 3;
-                while j < chars.len() {
-                    match chars[j] {
-                        '\\' => j += 1,
-                        '(' => depth += 1,
-                        ')' => {
-                            depth -= 1;
-                            if depth == 0 { break; }
-                        }
-                        _ => {}
-                    }
-                    j += 1;
+            for flag in inline.chars() {
+                if !flags.contains(flag) {
+                    flags.push(flag);
                 }
-                if depth != 0 || j >= chars.len() { return None; }
-                let inner: String = chars[i + 3..j].iter().collect();
-                excluded.push(build(&inner)?);
-                i = j + 1;
-                continue;
             }
-            rest.push(chars[i]);
-            i += 1;
+            source = rest;
         }
-        if excluded.is_empty() { return None; }
-        Some(Self::Excluding(excluded, build(&rest)?))
+        // Unicode mode first (for p{..} classes); it is stricter about escapes, so fall back without it.
+        [format!("{flags}u"), flags]
+            .into_iter()
+            .find(|f| run_script_regex(SCRIPT_TEST, source, f, "").is_some())
+            .map(|f| Self::Script(source.to_string(), f))
     }
 
     pub(crate) fn is_match(&self, text: &str) -> bool {
         match self {
             Self::Plain(r) => r.is_match(text),
-            Self::Excluding(excluded, rest) => !excluded.iter().any(|r| r.is_match(text)) && rest.is_match(text),
+            Self::Script(source, flags) => run_script_regex(SCRIPT_TEST, source, flags, text).unwrap_or(false),
         }
     }
 }
@@ -358,5 +364,22 @@ impl StreamAutoPlaySelector {
         }
         let pending = ready.is_empty() && matching.iter().any(|s| is_pending_debrid(s, debrid_enabled, active));
         StreamAutoPlayEvaluation { stream: ready.first().cloned(), ready_streams: ready, has_pending_debrid_candidate: pending }
+    }
+}
+
+#[cfg(test)]
+mod pattern_tests {
+    use super::PatternRegex;
+
+    #[test]
+    fn java_only_syntax_still_matches() {
+        let behind = PatternRegex::new(r"(?<!WEB[ .])DL", true).expect("look-behind");
+        assert!(behind.is_match("movie dl"));
+        assert!(!behind.is_match("movie web dl"));
+        let ahead = PatternRegex::new(r"(?i)^(?!.*cam).*(?=.*2160p)", false).expect("look-ahead");
+        assert!(ahead.is_match("Movie 2160P"));
+        assert!(!ahead.is_match("Movie CAM 2160p"));
+        assert!(PatternRegex::new(r"(a)\1", false).expect("back reference").is_match("aa"));
+        assert!(PatternRegex::new(r"(?<=x", false).is_none());
     }
 }
