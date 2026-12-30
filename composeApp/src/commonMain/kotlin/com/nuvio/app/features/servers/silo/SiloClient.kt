@@ -39,9 +39,16 @@ internal class SiloClient(
     val deviceId: String
         get() = deviceIdProvider()
 
-    /** "android" or "ios", as Silo's own apps name their platform. */
+    /** As Silo's own apps name their platform. The server takes this and [formFactor] as free text. */
     val platform: String
-        get() = if (isIos) "ios" else "android"
+        get() = when {
+            isIos -> "ios"
+            isDesktop -> if (isWindows) "windows" else "macos"
+            else -> "android"
+        }
+
+    val formFactor: String
+        get() = if (isDesktop) "desktop" else "mobile"
 
     val appVersion: String
         get() = AppVersionConfig.VERSION_NAME

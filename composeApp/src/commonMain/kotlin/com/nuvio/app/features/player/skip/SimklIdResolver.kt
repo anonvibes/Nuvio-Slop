@@ -1,5 +1,6 @@
 package com.nuvio.app.features.player.skip
 
+import com.nuvio.app.features.addons.HttpStatusException
 import com.nuvio.app.features.addons.httpGetText
 import com.nuvio.app.features.simkl.SIMKL_API_BASE_URL
 import com.nuvio.app.features.simkl.SimklConfig
@@ -41,7 +42,17 @@ internal object SimklIdResolver {
         return "client_id=$clientId&app-name=$appName&app-version=1.0"
     }
 
-    suspend fun resolveIds(source: String, id: String, contentTypeHint: String? = null): ResolvedIds? {
+    /** Calls [onFailure] when Simkl could not answer, as opposed to knowing nothing about the title. */
+    private fun reportFailure(error: Exception, onFailure: () -> Unit) {
+        if ((error as? HttpStatusException)?.status != 404) onFailure()
+    }
+
+    suspend fun resolveIds(
+        source: String,
+        id: String,
+        contentTypeHint: String? = null,
+        onFailure: () -> Unit = {},
+    ): ResolvedIds? {
         val cacheKey = if (contentTypeHint != null) "$source:$id:$contentTypeHint" else "$source:$id"
         idsCache[cacheKey]?.let { return it }
         if (SimklConfig.CLIENT_ID.isBlank()) return null
@@ -78,12 +89,17 @@ internal object SimklIdResolver {
             val detailsText = httpGetText("$SIMKL_API_BASE_URL/$mediaType/$simklId?extended=full&${commonParams()}")
             val details = json.parseToJsonElement(detailsText).jsonObject
             resolvedIds(details, simklId, mediaType).also { idsCache[cacheKey] = it }
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            reportFailure(error, onFailure)
             null
         }
     }
 
-    suspend fun getEpisodeMapping(simklId: Long, type: String = "anime"): List<EpisodeMapping> {
+    suspend fun getEpisodeMapping(
+        simklId: Long,
+        type: String = "anime",
+        onFailure: () -> Unit = {},
+    ): List<EpisodeMapping> {
         episodeCache[simklId]?.let { return it }
         if (SimklConfig.CLIENT_ID.isBlank()) return emptyList()
 
@@ -102,14 +118,20 @@ internal object SimklIdResolver {
                 }
             }
             mapping.also { episodeCache[simklId] = it }
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            reportFailure(error, onFailure)
             emptyList()
         }
     }
 
-    suspend fun resolveEpisodeTvdb(source: String, id: String, episode: Int): Pair<Int, Int>? {
-        val ids = resolveIds(source, id) ?: return null
-        val entry = getEpisodeMapping(ids.simklId, ids.type).firstOrNull { it.animeEpisode == episode }
+    suspend fun resolveEpisodeTvdb(
+        source: String,
+        id: String,
+        episode: Int,
+        onFailure: () -> Unit = {},
+    ): Pair<Int, Int>? {
+        val ids = resolveIds(source, id, onFailure = onFailure) ?: return null
+        val entry = getEpisodeMapping(ids.simklId, ids.type, onFailure).firstOrNull { it.animeEpisode == episode }
         return entry?.let { it.tvdbSeason to it.tvdbEpisode }
     }
 
@@ -120,9 +142,10 @@ internal object SimklIdResolver {
     suspend fun resolveIdsForImdbEpisode(
         imdbId: String,
         season: Int,
-        episode: Int
+        episode: Int,
+        onFailure: () -> Unit = {},
     ): ResolvedIds? {
-        val base = resolveIds("imdb", imdbId) ?: return null
+        val base = resolveIds("imdb", imdbId, onFailure = onFailure) ?: return null
         if (base.type != "anime") return base
 
         // If the parent entry already owns this season, no sibling lookup needed.
@@ -130,16 +153,21 @@ internal object SimklIdResolver {
         if (baseSeason != null && baseSeason == season) return base
 
         // Fetch the parent with full_anime_seasons to discover per-season entries.
-        val seasonSimklId = resolveSeasonSimklId(base.simklId, base.type, season)
+        val seasonSimklId = resolveSeasonSimklId(base.simklId, base.type, season, onFailure)
         if (seasonSimklId != null && seasonSimklId != base.simklId) {
-            val siblingIds = resolveIdsBySimklId(seasonSimklId, base.type)
+            val siblingIds = resolveIdsBySimklId(seasonSimklId, base.type, onFailure)
             if (siblingIds != null) return siblingIds
         }
 
         return base
     }
 
-    private suspend fun resolveSeasonSimklId(parentSimklId: Long, type: String, tvdbSeason: Int): Long? {
+    private suspend fun resolveSeasonSimklId(
+        parentSimklId: Long,
+        type: String,
+        tvdbSeason: Int,
+        onFailure: () -> Unit,
+    ): Long? {
         val cacheKey = "anime_seasons:$parentSimklId"
         animeSeasonCache[cacheKey]?.let { seasons ->
             return seasons.firstOrNull { it.tvdbSeason == tvdbSeason }?.simklId
@@ -161,12 +189,13 @@ internal object SimklIdResolver {
             }
             animeSeasonCache[cacheKey] = seasons
             seasons.firstOrNull { it.tvdbSeason == tvdbSeason }?.simklId
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            reportFailure(error, onFailure)
             null
         }
     }
 
-    private suspend fun resolveIdsBySimklId(simklId: Long, type: String): ResolvedIds? {
+    private suspend fun resolveIdsBySimklId(simklId: Long, type: String, onFailure: () -> Unit): ResolvedIds? {
         val cacheKey = "simkl:$simklId"
         idsCache[cacheKey]?.let { return it }
 
@@ -174,7 +203,8 @@ internal object SimklIdResolver {
             val text = httpGetText("$SIMKL_API_BASE_URL/$type/$simklId?extended=full&${commonParams()}")
             val details = json.parseToJsonElement(text).jsonObject
             resolvedIds(details, simklId, type).also { idsCache[cacheKey] = it }
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            reportFailure(error, onFailure)
             null
         }
     }

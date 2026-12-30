@@ -105,7 +105,7 @@ internal class SiloProvider(
             DEVICE_START_PATH,
             DeviceStartWire.serializer(),
             DeviceStartBody.serializer(),
-            DeviceStartBody(client.deviceName.take(DEVICE_NAME_MAX)),
+            DeviceStartBody(client.deviceName.take(DEVICE_NAME_MAX), client.platform),
         )
         if (reply.deviceCode.isBlank() || reply.userCode.isBlank()) throw ServerException(ServerFailure.FAILED)
         return SiloCode(
@@ -603,6 +603,7 @@ internal class SiloProvider(
             audioIndex = request.audioStreamIndex,
             subtitleIndex = request.subtitleStreamIndex,
             platform = client.platform,
+            formFactor = client.formFactor,
             appVersion = client.appVersion,
             support = support,
             legacyQuality = legacy,

@@ -98,7 +98,7 @@ class SiloProviderTest {
 
     @Test
     fun aCodeMovesItsDeadlineWhileSomeoneHasItOpen() = runTest {
-        val (silo, _) = provider { request ->
+        val (silo, http) = provider { request ->
             when (request.url.encodedPath) {
                 "/api/v2/auth/device/start" -> ok(
                     """{"device_code":"dev","user_code":"48217730","verification_uri":"https://silo.example.com/activate",
@@ -113,6 +113,8 @@ class SiloProviderTest {
         val code = silo.startCode(server)
         val status = silo.pollCode(server, code) as SiloCodeStatus.Waiting
 
+        val started = Json.parseToJsonElement(http.requests("/api/v2/auth/device/start").single().text).jsonObject
+        assertTrue(started["device_platform"]?.jsonPrimitive?.content in setOf("windows", "macos"))
         assertEquals("4821 7730", code.shownCode)
         assertEquals(clock + 900_000L + 300_000L, status.expiresAtMs)
         assertTrue(status.opened)
@@ -491,15 +493,15 @@ class SiloProviderTest {
     }
 
     @Test
-    fun asksSiloAsAPhone() = runTest {
+    fun asksSiloAsADesktopComputer() = runTest {
         val (silo, http) = provider(playbackRoute)
 
         silo.preparePlayback(session(), request)
 
         val start = Json.parseToJsonElement(http.requests("/api/v2/playback/start").single().text).jsonObject
         val context = start["client_playback_context"]!!.jsonObject
-        assertEquals("mobile", context["form_factor"]?.jsonPrimitive?.content)
-        assertEquals("android", context["device"]!!.jsonObject["platform"]?.jsonPrimitive?.content)
+        assertEquals("desktop", context["form_factor"]?.jsonPrimitive?.content)
+        assertTrue(context["device"]!!.jsonObject["platform"]?.jsonPrimitive?.content in setOf("windows", "macos"))
     }
 
     @Test

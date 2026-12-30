@@ -171,6 +171,7 @@ internal fun siloStartBody(
     audioIndex: Int?,
     subtitleIndex: Int?,
     platform: String,
+    formFactor: String,
     appVersion: String,
     support: SiloDirectSupport = SiloDirectSupport.ANY,
     legacyQuality: Boolean = false,
@@ -211,7 +212,7 @@ internal fun siloStartBody(
     })
     put("client_playback_context", buildJsonObject {
         put("protocol_version", PROTOCOL_VERSION)
-        put("form_factor", "mobile")
+        put("form_factor", formFactor)
         put("app_version", appVersion.take(64).ifBlank { "1" })
         put("device", buildJsonObject {
             put("platform", platform)

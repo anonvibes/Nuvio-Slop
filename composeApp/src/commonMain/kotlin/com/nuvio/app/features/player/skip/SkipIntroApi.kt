@@ -1,5 +1,6 @@
 package com.nuvio.app.features.player.skip
 
+import com.nuvio.app.features.addons.HttpStatusException
 import com.nuvio.app.features.addons.httpGetText
 import com.nuvio.app.features.addons.httpPostJsonWithHeaders
 import kotlinx.serialization.json.Json
@@ -38,6 +39,8 @@ internal object SkipIntroApi {
         return try {
             val text = httpGetText(url)
             json.decodeFromString<IntroDbSegmentsResponse>(text)
+        } catch (error: HttpStatusException) {
+            if (error.status == 404) IntroDbSegmentsResponse() else null
         } catch (_: Exception) {
             null
         }
@@ -102,6 +105,9 @@ internal object SkipIntroApi {
         return try {
             val text = httpGetText(url)
             json.decodeFromString<AniSkipResponse>(text)
+        } catch (error: HttpStatusException) {
+            // AniSkip answers 404 when it has no times for the episode.
+            if (error.status == 404) AniSkipResponse(found = false) else null
         } catch (_: Exception) {
             null
         }
