@@ -13,6 +13,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 private const val DEFAULT_STORED_DAYS_CAP = 60
+private const val RETIRED_SOURCE = "TRAKT"
 
 @Serializable
 enum class MoreLikeThisSourcePreference {
@@ -57,6 +58,10 @@ object TrackingSettingsRepository {
     private var hasLoaded = false
     // Not used here; written back so other apps sharing this record keep their value.
     private var storedDaysCap = DEFAULT_STORED_DAYS_CAP
+    // A saved Trakt choice reads as the default here, but is written back until that setting is changed.
+    private var retiredWatchProgressSource: String? = null
+    private var retiredLibrarySourceMode: String? = null
+    private var retiredMoreLikeThisSource: String? = null
 
     fun ensureLoaded() {
         if (hasLoaded) return
@@ -70,6 +75,7 @@ object TrackingSettingsRepository {
     fun clearLocalState() {
         hasLoaded = false
         storedDaysCap = DEFAULT_STORED_DAYS_CAP
+        forgetRetiredSources()
         _uiState.value = TrackingSettingsUiState()
     }
 
@@ -80,6 +86,7 @@ object TrackingSettingsRepository {
         ensureLoaded()
         if (_uiState.value.watchProgressSource == source) return
         val nextState = _uiState.value.copy(watchProgressSource = source)
+        retiredWatchProgressSource = null
         persist(nextState)
         _uiState.value = nextState
     }
@@ -88,6 +95,7 @@ object TrackingSettingsRepository {
         ensureLoaded()
         if (_uiState.value.librarySourceMode == mode) return
         _uiState.value = _uiState.value.copy(librarySourceMode = mode)
+        retiredLibrarySourceMode = null
         persist()
     }
 
@@ -95,6 +103,7 @@ object TrackingSettingsRepository {
         ensureLoaded()
         if (_uiState.value.moreLikeThisSource == source) return
         _uiState.value = _uiState.value.copy(moreLikeThisSource = source)
+        retiredMoreLikeThisSource = null
         persist()
     }
 
@@ -116,6 +125,7 @@ object TrackingSettingsRepository {
     private fun loadFromDisk() {
         hasLoaded = true
         storedDaysCap = DEFAULT_STORED_DAYS_CAP
+        forgetRetiredSources()
 
         val payload = TrackingSettingsStorage.loadPayload().orEmpty().trim()
         if (payload.isEmpty()) {
@@ -128,6 +138,9 @@ object TrackingSettingsRepository {
         }.getOrNull()
 
         storedDaysCap = stored?.continueWatchingDaysCap ?: DEFAULT_STORED_DAYS_CAP
+        retiredWatchProgressSource = stored?.watchProgressSource?.takeIf { it == RETIRED_SOURCE }
+        retiredLibrarySourceMode = stored?.librarySourceMode?.takeIf { it == RETIRED_SOURCE }
+        retiredMoreLikeThisSource = stored?.moreLikeThisSource?.takeIf { it == RETIRED_SOURCE }
         _uiState.value = if (stored != null) {
             TrackingSettingsUiState(
                 watchProgressSource = WatchProgressSource.fromStorage(stored.watchProgressSource),
@@ -141,14 +154,20 @@ object TrackingSettingsRepository {
         }
     }
 
+    private fun forgetRetiredSources() {
+        retiredWatchProgressSource = null
+        retiredLibrarySourceMode = null
+        retiredMoreLikeThisSource = null
+    }
+
     private fun persist(state: TrackingSettingsUiState = _uiState.value) {
         TrackingSettingsStorage.savePayload(
             json.encodeToString(
                 StoredTrackingSettings(
-                    watchProgressSource = state.watchProgressSource.name,
+                    watchProgressSource = retiredWatchProgressSource ?: state.watchProgressSource.name,
                     continueWatchingDaysCap = storedDaysCap,
-                    librarySourceMode = state.librarySourceMode.name,
-                    moreLikeThisSource = state.moreLikeThisSource.name,
+                    librarySourceMode = retiredLibrarySourceMode ?: state.librarySourceMode.name,
+                    moreLikeThisSource = retiredMoreLikeThisSource ?: state.moreLikeThisSource.name,
                     simklAnimeIdPreference = state.simklAnimeIdPreference.name,
                     ratingSource = state.ratingSource?.storageId,
                 ),

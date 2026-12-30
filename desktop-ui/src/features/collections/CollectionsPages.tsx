@@ -288,7 +288,7 @@ export function CollectionFolderPage() {
   } else {
     content = <>
       {snapshot.tabs.length>1 && <div className="folder-tabs" role="tablist">{snapshot.tabs.map((tab,index)=><button key={`${tab.label}-${index}`} type="button" role="tab" aria-selected={index===snapshot.selectedTabIndex} className={index===snapshot.selectedTabIndex?'active':''} title={tab.label} onClick={()=>void run('collections.folder.selectTab',{index})}><span>{tab.isAllTab ? t('collections_tab_all') : tab.label}</span></button>)}</div>}
-      {!selected ? null : selected.isLoading && !selected.items.length ? loading : selected.error && !selected.items.length ? message(selected.error, true) : !selected.items.length ? message(t('collections_folder_empty_items')) : <>
+      {!selected ? (snapshot.isLoading ? loading : message(t('collections_folder_empty_items'))) : selected.isLoading && !selected.items.length ? loading : selected.error && !selected.items.length ? message(selected.error, true) : !selected.items.length ? message(t('collections_folder_empty_items')) : <>
         <div className="folder-grid">{stableKeys(selected.items, (item) => mediaKey(item.type, item.id)).map((itemKey, index) => <Poster key={itemKey} item={selected.items[index]} showRating={showRatings} />)}</div>
         <div className="folder-load-sentinel" />
         {loadError && !selectedLoadingMore && <InlineError message={loadError} onRetry={()=>void run('collections.folder.loadMore')} />}

@@ -157,7 +157,7 @@ const entries: SettingsSearchEntry[] = [
   page('mdblist', 'MDBList Ratings', 'Manage external rating providers.', '/settings/integrations/mdblist'),
   row('mdb-enable', 'Enable MDBList Ratings', 'Fetch ratings from external providers in metadata detail screen.', 'MDBList Ratings', 'MDBList Ratings', '/settings/integrations/mdblist'),
   row('mdb-api-key', 'MDBList API key', 'Configure your MDBList API key.', 'MDBList Ratings', 'MDBList Ratings', '/settings/integrations/mdblist'),
-  ...['IMDb','TMDB','Rotten Tomatoes','Metacritic','Letterboxd','Audience score'].map((name) => row(`mdb-${name.toLowerCase().replaceAll(' ', '-')}`, name, `Show ${name} ratings from MDBList.`, 'MDBList Ratings', 'Rating providers', '/settings/integrations/mdblist')),
+  ...['IMDb','TMDB','Rotten Tomatoes','Metacritic','Trakt','Letterboxd','Audience score'].map((name) => row(`mdb-${name.toLowerCase().replaceAll(' ', '-')}`, name, `Show ${name} ratings from MDBList.`, 'MDBList Ratings', 'Rating providers', '/settings/integrations/mdblist')),
   page('continue-watching', 'Continue Watching', 'Configure Continue Watching behavior.', '/settings/appearance/continue-watching'),
   row('show-continue-watching', 'Show Continue Watching', 'Show or hide the Continue Watching shelf.', 'Continue Watching', 'Visibility', '/settings/appearance/continue-watching'),
   row('episode-thumbnails', 'Use episode thumbnails', 'Use episode artwork for Continue Watching items.', 'Continue Watching', 'Up Next Behavior', '/settings/appearance/continue-watching'),
