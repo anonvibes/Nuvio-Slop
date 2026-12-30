@@ -5,6 +5,7 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.core.diagnostics.DesktopDiagnostics
 import com.nuvio.app.core.diagnostics.StreamLoadTimeline
 import com.nuvio.app.core.diagnostics.KermitFileLogWriter
+import com.nuvio.app.features.servers.plex.PlexArtwork
 import com.nuvio.app.features.player.PlayerControlAddonSubtitleItem
 import com.nuvio.app.features.player.PlayerControlEpisodeItem
 import com.nuvio.app.features.player.PlayerControlFilterItem
@@ -2152,9 +2153,9 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageRea
         append(',')
         appendJsonField("showOpeningOverlay", showOpeningOverlay)
         append(',')
-        appendJsonField("openingArtwork", openingArtwork.orEmpty())
+        appendJsonField("openingArtwork", openingArtwork?.let { PlexArtwork.signedUrl(it) ?: it }.orEmpty())
         append(',')
-        appendJsonField("openingLogo", openingLogo.orEmpty())
+        appendJsonField("openingLogo", openingLogo?.let { PlexArtwork.signedUrl(it) ?: it }.orEmpty())
         append(',')
         appendJsonField("openingTitle", openingTitle)
         append(',')

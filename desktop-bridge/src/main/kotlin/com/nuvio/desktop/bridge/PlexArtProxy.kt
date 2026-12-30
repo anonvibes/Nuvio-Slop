@@ -1,0 +1,76 @@
+package com.nuvio.desktop.bridge
+
+import com.nuvio.app.features.servers.plex.PlexArtwork
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.decodeURLQueryComponent
+import io.ktor.http.encodeURLParameter
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.response.header
+import io.ktor.server.response.respond
+import io.ktor.server.response.respondBytes
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import java.io.IOException
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.time.Duration
+import java.util.UUID
+
+/**
+ * Plex pictures need the server token, which the app's links do not carry. The screens get an address on this
+ * backend instead, and it is turned back into the plain link when they send it here, so neither the token nor
+ * this run's address is saved or synced.
+ */
+internal class PlexArtProxy(port: Int) {
+    private val key = UUID.randomUUID().toString()
+    private val prefix = "http://127.0.0.1:$port/plex-art?key=$key&url="
+    private val client by lazy {
+        HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(10))
+            .followRedirects(HttpClient.Redirect.NORMAL)
+            .build()
+    }
+
+    fun forScreens(value: JsonElement): JsonElement = value.mapStrings {
+        if (PlexArtwork.needsToken(it)) prefix + it.encodeURLParameter() else it
+    }
+
+    fun fromScreens(value: JsonObject): JsonObject = value.mapStrings {
+        if (it.startsWith(prefix)) it.removePrefix(prefix).decodeURLQueryComponent() else it
+    } as JsonObject
+
+    suspend fun serve(call: ApplicationCall) {
+        if (call.request.queryParameters["key"] != key) return call.respond(HttpStatusCode.Forbidden)
+        val target = call.request.queryParameters["url"]?.let(PlexArtwork::signedUrl)
+            ?: return call.respond(HttpStatusCode.NotFound)
+        val response = try {
+            withContext(Dispatchers.IO) {
+                client.send(
+                    HttpRequest.newBuilder(URI(target)).timeout(Duration.ofSeconds(30)).build(),
+                    HttpResponse.BodyHandlers.ofByteArray(),
+                )
+            }
+        } catch (_: IOException) {
+            return call.respond(HttpStatusCode.BadGateway)
+        }
+        val type = response.headers().firstValue(HttpHeaders.ContentType).map { ContentType.parse(it) }.orElse(null)
+        if (response.statusCode() != 200 || type?.contentType != "image") return call.respond(HttpStatusCode.BadGateway)
+        call.response.header(HttpHeaders.AccessControlAllowOrigin, "*")
+        call.response.header(HttpHeaders.CacheControl, "private, max-age=86400")
+        call.respondBytes(response.body(), type)
+    }
+
+    private fun JsonElement.mapStrings(transform: (String) -> String): JsonElement = when (this) {
+        is JsonObject -> JsonObject(mapValues { it.value.mapStrings(transform) })
+        is JsonArray -> JsonArray(map { it.mapStrings(transform) })
+        is JsonPrimitive -> if (!isString) this else transform(content).let { if (it === content) this else JsonPrimitive(it) }
+    }
+}

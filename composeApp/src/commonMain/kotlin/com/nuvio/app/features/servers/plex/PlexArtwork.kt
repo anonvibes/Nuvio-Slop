@@ -10,6 +10,17 @@ import io.ktor.http.decodeURLQueryComponent
 import io.ktor.http.encodeURLParameter
 import io.ktor.http.encodedPath
 
+/** Marked Plex artwork links, for the places that show pictures without the app's image loader. */
+object PlexArtwork {
+    fun needsToken(link: String): Boolean = PlexArtworkLink.connectionId(link) != null
+
+    /** [link] with the token added, or null when it is not a marked link of a connected Plex server. */
+    fun signedUrl(link: String): String? {
+        val server = PlexArtworkLink.connectionId(link)?.let(::plexArtworkAccess) ?: return null
+        return PlexArtworkLink.signed(link, server.address, server.token)
+    }
+}
+
 /**
  * Plex artwork needs the server token. Links the app keeps (rows, Continue watching, watch history) only carry a mark
  * in their fragment naming the connection, so no token is saved or synced; it is added when the picture is downloaded.

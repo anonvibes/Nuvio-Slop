@@ -73,6 +73,7 @@ import io.ktor.server.engine.embeddedServer
 import io.ktor.server.cio.CIO
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
+import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import io.ktor.server.websocket.WebSockets
@@ -147,6 +148,7 @@ class DesktopBridgeRuntime {
     }
     private val lifecycle = Mutex()
     private val rpcMutex = Mutex()
+    @Volatile private var plexArt: PlexArtProxy? = null
     private val eventMutex = Mutex()
     private val revisions = AtomicLong(0)
     private val sourceSequence = AtomicLong(0)
@@ -475,6 +477,7 @@ class DesktopBridgeRuntime {
             install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true; encodeDefaults = true }) }
             install(WebSockets)
             routing {
+                get("/plex-art") { plexArt?.serve(call) ?: call.respond(HttpStatusCode.NotFound) }
                 post("/rpc") {
                     if (!authorized(call.request.headers["Authorization"])) {
                         call.respond(HttpStatusCode.Unauthorized, errorBody(null, epoch, "unauthorized", "Invalid bridge token"))
@@ -486,7 +489,7 @@ class DesktopBridgeRuntime {
                     }
                     val id = request["id"]?.jsonPrimitive?.contentOrNull
                     val method = request["method"]?.jsonPrimitive?.contentOrNull
-                    val params = request["params"] as? JsonObject
+                    val params = (request["params"] as? JsonObject)?.let { plexArt?.fromScreens(it) ?: it }
                     if (params == null) {
                         call.respond(HttpStatusCode.BadRequest, errorBody(id, epoch, "invalid_request", "params must be a JSON object"))
                         return@post
@@ -540,7 +543,7 @@ class DesktopBridgeRuntime {
                                 val committedEpoch = epoch
                                 val safeResult = KidsBridge.sanitizeReply(method, it)
                                 if (committedEpoch != epoch) call.respond(HttpStatusCode.Conflict, errorBody(id, epoch, "stale_epoch", "Profile changed while checking content"))
-                                else call.respond(buildJsonObject { put("id", id); put("epoch", epoch); put("result", safeResult) })
+                                else call.respond(buildJsonObject { put("id", id); put("epoch", epoch); put("result", plexArt?.forScreens(safeResult) ?: safeResult) })
                             }
                         },
                         onFailure = { error ->
@@ -575,6 +578,7 @@ class DesktopBridgeRuntime {
         }.start(wait = false)
         server = running
         val connector = running.engine.resolvedConnectors().first()
+        plexArt = PlexArtProxy(connector.port)
         connector.port
     }
 
@@ -1310,7 +1314,7 @@ class DesktopBridgeRuntime {
     }
 
     private fun eventJson(topic: String, data: JsonObject) = buildJsonObject {
-        put("topic", topic); put("epoch", epoch); put("revision", revisions.incrementAndGet()); put("data", data)
+        put("topic", topic); put("epoch", epoch); put("revision", revisions.incrementAndGet()); put("data", plexArt?.forScreens(data) ?: data)
     }
 
     private fun sessionJson(): JsonObject {
