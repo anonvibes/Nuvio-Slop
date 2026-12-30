@@ -7,6 +7,17 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class StreamParserTest {
+    @Test
+    fun `one odd field does not drop the add-on's streams`() {
+        val streams = StreamParser.parse(
+            payload = """{"streams":[{"url":"https://example.com/a.mp4","title":["x"]},{"url":"https://example.com/b.mp4","name":"ok"}]}""",
+            addonName = "Addon",
+            addonId = "addon",
+        )
+
+        assertEquals(2, streams.size)
+    }
+
 
     @Test
     fun `parse keeps bingeGroup and explicit notWebReady`() {
