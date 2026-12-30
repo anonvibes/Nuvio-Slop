@@ -271,6 +271,7 @@ internal fun PlayerScreenRuntime.switchToP2pSourceStream(stream: StreamItem) {
         requestP2pSwitchConsent(PendingPlayerP2pSwitch(stream = stream, episode = null, isAutoPlay = false))
         return
     }
+    pendingSourcePickJob?.cancel()
     // Before the first load the position is 0; the pending resume must be kept.
     val currentPositionMs = playbackSnapshot.positionMs.coerceAtLeast(0L).takeIf { initialLoadCompleted }
     flushWatchProgress()
@@ -324,6 +325,7 @@ internal fun PlayerScreenRuntime.switchToP2pEpisodeStream(
         requestP2pSwitchConsent(PendingPlayerP2pSwitch(stream = stream, episode = episode, isAutoPlay = isAutoPlay))
         return
     }
+    pendingSourcePickJob?.cancel()
     countEpisodeSwitch(isAutoPlay)
     resetEpisodePanelAndNextEpisodeState()
     flushWatchProgress()

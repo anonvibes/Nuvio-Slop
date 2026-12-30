@@ -806,6 +806,7 @@ object PlayerSettingsRepository {
             appearance = style.appearance.normalized(),
         )
         if (assSubtitleStyle == normalized) return
+        com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         assSubtitleStyle = normalized
         publish()
         PlayerSettingsStorage.saveAssSubtitleStyle(normalized.encodeAssStyle())
