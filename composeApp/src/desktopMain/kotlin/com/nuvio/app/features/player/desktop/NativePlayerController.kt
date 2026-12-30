@@ -1757,7 +1757,7 @@ private data class NativeControlsStructureKey(
     val isInPip: Boolean,
 )
 
-private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageReady: () -> Unit): String =
+internal fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageReady: () -> Unit): String =
     buildString {
         append('{')
         appendJsonField("title", title)
@@ -2019,8 +2019,6 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageRea
         appendJsonField("unlockLabel", unlockLabel)
         append(',')
         appendJsonField("isInPip", DesktopPlayerPictureInPicture.isEnabled)
-        append(',')
-        // Fork: the overlay's gamepad.js stays off while the Compose app polls the controller itself.
         append(',')
         appendJsonField("controlsVisible", controlsVisible)
         append(',')
