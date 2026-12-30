@@ -13,7 +13,7 @@ type AboutSnapshot = {
   language: string;
   languages: Array<{ code: string; label: string }>;
   membership: { loading: boolean; refreshing: boolean; error: string | null; status?: string; tier?: string | null; active?: boolean; providerConnected?: boolean; hasSubscription?: boolean; subscriptionActive?: boolean; subscriptionStatus?: string | null; billingProvider?: string | null; supporterSince?: string | null; currentPeriodEnd?: string | null; cancelsAtPeriodEnd?: boolean; hasActiveGrant?: boolean; grantIsLifetime?: boolean; grantExpiresAt?: string | null; grantKind?: string | null; grantTier?: string | null; grantSource?: string | null };
-  community: { supportersEnabled: boolean; donationActionsEnabled: boolean; donationProgressEnabled: boolean; donateUrl: string; membershipUrl: string; donationsConfigured: boolean };
+  community: { supportersEnabled: boolean; donationActionsEnabled: boolean; donationProgressEnabled: boolean; donateUrl: string; membershipUrl: string; donationsConfigured: boolean; contributorsConfigured?: boolean };
   updater: { supported: boolean; currentVersion: string; channel: string; singleChannel: boolean; releaseUrl: string; installSupportedInThisUi: boolean };
 };
 type CommunityItem = { login?: string; name?: string; key?: string; avatarUrl?: string | null; profileUrl?: string | null; totalContributions?: number; membershipLevel?: string; supporterSince?: string | null };
@@ -45,7 +45,10 @@ export function AboutSettingsPage() {
 
 export function CommunitySettingsPage() {
   const { snapshot, loading: aboutLoading, error: aboutError, refresh: refreshAbout } = useAbout();
-  const [tab, setTab] = useState<'contributors' | 'supporters'>('contributors');
+  const [chosenTab, setTab] = useState<'contributors' | 'supporters'>('contributors');
+  // Downloads built without a contributors address can only show supporters.
+  const hasContributors = snapshot?.community.contributorsConfigured !== false;
+  const tab = hasContributors ? chosenTab : 'supporters';
   const [itemsByKind, setItemsByKind] = useState<Record<string, CommunityItem[]>>({});
   const [progressByKind, setProgressByKind] = useState<Record<string, DonationProgress | null>>({});
   const [selectedItem, setSelectedItem] = useState<CommunityItem | null>(null);
@@ -69,7 +72,7 @@ export function CommunitySettingsPage() {
       setErrors((value) => ({ ...value, [kind]: cause instanceof Error ? cause.message : `Could not load ${kind}.` }));
     } finally { setLoadingKinds((value) => ({ ...value, [kind]: false })); }
   }, [loadingKinds, loaded]);
-  useEffect(() => { if (snapshot?.community.supportersEnabled && !initialLoadsStarted.current) { initialLoadsStarted.current = true; void load('contributors'); void load('supporters'); } }, [snapshot?.community.supportersEnabled, load]);
+  useEffect(() => { if (snapshot?.community.supportersEnabled && !initialLoadsStarted.current) { initialLoadsStarted.current = true; if (hasContributors) void load('contributors'); void load('supporters'); } }, [snapshot?.community.supportersEnabled, load]);
   const membership = snapshot?.membership;
   const community = snapshot?.community;
   const membershipActionUrl = membership?.subscriptionActive ? community?.membershipUrl : community?.donateUrl;
@@ -91,7 +94,7 @@ export function CommunitySettingsPage() {
         </div>
       </section>
       {community?.donationProgressEnabled && <section className="donation-progress-card">{community.donationsConfigured ? <><div className="donation-progress-heading"><strong>This month's server &amp; maintenance</strong>{donationProgress && !errors.supporters && <strong>{donationProgress.progressPercent}%</strong>}</div>{donationProgress && !errors.supporters ? <progress max={100} value={donationProgress.progressPercent} /> : loading && tab === 'supporters' && !errors.supporters ? <progress /> : null}<small>{errors.supporters || (loading && tab === 'supporters' && !donationProgress ? 'Loading funding progress…' : donationProgress?.progressPercent === 100 ? 'Covered. Additional support now goes to development.' : 'After 100%, additional support goes to development.')}</small></> : <p className="supporter-membership-error">Supporters API is not configured. Add DONATIONS_BASE_URL to local.properties.</p>}</section>}
-      <section className="community-tabs-card"><div className="community-tabs"><button className={tab === 'contributors' ? 'selected' : ''} onClick={() => setTab('contributors')}>Contributors</button><button className={tab === 'supporters' ? 'selected' : ''} onClick={() => setTab('supporters')}>Supporters</button></div></section>
+      <section className="community-tabs-card"><div className="community-tabs">{hasContributors && <button className={tab === 'contributors' ? 'selected' : ''} onClick={() => setTab('contributors')}>Contributors</button>}<button className={tab === 'supporters' ? 'selected' : ''} onClick={() => setTab('supporters')}>Supporters</button></div></section>
       <section className="community-results-card">
         {loading ? <div className="loading-block"><span className="spin" /> Loading {tab}...</div> : error ? <div className="community-load-error"><h2>{tab === 'contributors' ? 'Couldn’t load contributors' : 'Couldn’t load supporters'}</h2><InlineError message={error} onRetry={() => void load(tab, true)} /></div> : !items.length ? <p className="community-empty">{tab === 'contributors' ? 'No contributors found.' : 'No supporters found.'}</p> : <div className="community-list">{items.map((item) => { const title = item.login ?? item.name ?? 'Community member'; return <button className="community-row" key={item.key ?? item.login ?? title} onClick={() => { setSelectedItem(item); setSelectedKind(tab); }}><span className="community-avatar" style={{ width: 54, height: 54 }}>{item.avatarUrl ? <img src={item.avatarUrl} alt="" /> : title.slice(0, 1).toUpperCase()}</span><span><strong>{title}</strong>{tab === 'supporters' && <><small>{formatMembershipTier(item.membershipLevel)}</small>{item.supporterSince && <small>{formatCommunityDate(item.supporterSince)}</small>}</>}</span><ExternalLink size={14} /></button>; })}</div>}
       </section>

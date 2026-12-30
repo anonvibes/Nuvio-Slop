@@ -394,8 +394,8 @@ async function changeProfileEpoch(action: () => Promise<unknown>, showLoading = 
     await reconcile();
   } catch (error) {
     sessionEpochReady = true;
-    replayBufferedEvents(activeEpoch ?? 0);
     publish({ ...previousState, status: state.status, session: { ...previousSession, error: errorMessage(error) } });
+    replayBufferedEvents(activeEpoch ?? 0);
     throw error;
   }
 }
