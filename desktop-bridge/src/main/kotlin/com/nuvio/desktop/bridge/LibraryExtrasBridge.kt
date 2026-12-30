@@ -104,5 +104,12 @@ object LibraryExtrasBridge {
         val item = CloudLibraryRepository.uiState.value.items.firstOrNull { it.stableKey == itemKey } ?: error("Cloud item unavailable")
         return item to (item.files.firstOrNull { it.stableKey == fileKey } ?: error("Cloud file unavailable"))
     }
+    suspend fun resumeTarget(itemKey: String, videoId: String): Pair<CloudLibraryItem, CloudLibraryFile> =
+        when (val lookup = CloudLibraryRepository.findPlaybackTargetForProgressResult(itemKey, videoId)) {
+            is CloudLibraryPlaybackTargetLookupResult.Found -> lookup.target.item to lookup.target.file
+            CloudLibraryPlaybackTargetLookupResult.Disabled -> error("The cloud library is turned off. Turn it on in Settings.")
+            is CloudLibraryPlaybackTargetLookupResult.NotConnected -> error("Connect ${lookup.providerName ?: "your cloud service"} in Settings to play this file.")
+            CloudLibraryPlaybackTargetLookupResult.NotFound -> error("This file is no longer in your cloud library.")
+        }
     private fun JsonObject.str(key: String) = this[key]?.jsonPrimitive?.contentOrNull ?: error("$key is required")
 }
