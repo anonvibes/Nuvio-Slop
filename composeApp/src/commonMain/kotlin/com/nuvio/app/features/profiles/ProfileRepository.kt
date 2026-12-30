@@ -173,7 +173,8 @@ object ProfileRepository {
     /** Returns null when the profile list could not be read. */
     suspend fun pullProfiles(): List<NuvioProfile>? {
         val authState = AuthRepository.state.value
-        if (authState.isAnonymous) {
+        // Without a renewed login the request would go out signed out and could replace the saved profiles.
+        if (authState.isAnonymous || (authState as? AuthState.Authenticated)?.sessionPending == true) {
             if (!_state.value.isLoaded) {
                 _state.value = _state.value.copy(isLoaded = true)
             }

@@ -91,7 +91,19 @@ object AuthRepository {
                             _state.value = AuthState.Loading
                         }
                     }
-                    is SessionStatus.RefreshFailure -> Unit
+                    // An expired login that cannot be renewed (no internet, server down) still opens the
+                    // account, so downloads stay usable. The library keeps retrying the renewal.
+                    is SessionStatus.RefreshFailure -> if (_state.value == AuthState.Loading) {
+                        val user = SupabaseProvider.client.auth.sessionManager.loadSession()?.user
+                        if (user != null) {
+                            _state.value = AuthState.Authenticated(
+                                userId = user.id,
+                                email = user.email,
+                                isAnonymous = false,
+                                sessionPending = true,
+                            )
+                        }
+                    }
                 }
             }
         }

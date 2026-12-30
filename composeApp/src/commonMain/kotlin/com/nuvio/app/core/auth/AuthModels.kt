@@ -7,6 +7,8 @@ sealed interface AuthState {
         val userId: String,
         val email: String?,
         val isAnonymous: Boolean,
+        /** Opened from the saved login because it could not be renewed; the cloud is not usable yet. */
+        val sessionPending: Boolean = false,
     ) : AuthState
 }
 

@@ -183,7 +183,7 @@ class DesktopBridgeRuntime {
     )
 
     private fun updateProfileSync() {
-        val auth = AuthRepository.state.value as? AuthState.Authenticated
+        val auth = (AuthRepository.state.value as? AuthState.Authenticated)?.takeUnless { it.sessionPending }
         // AppGate starts these uploads in the Compose app. Without them an edit stays on this device
         // and the next pull replaces it. Both calls do nothing while already running; sign-out stops one.
         if (auth != null && !auth.isAnonymous) {
@@ -651,7 +651,7 @@ class DesktopBridgeRuntime {
                     ) return@collect
                     // A brand-new main profile has no add-ons yet; install the built-in
                     // defaults so the account is not stuck on an empty Home.
-                    AddonRepository.seedDefaultAddonsIfEmpty(profileId)
+                    if (!state.sessionPending) AddonRepository.seedDefaultAddonsIfEmpty(profileId)
                     if (AppFeaturePolicy.pluginsEnabled) PluginRepository.onProfileChanged(profileId)
                     val enabledAddons = AddonRepository.uiState.value.addons.enabledAddons().forKidsCatalogs()
                     // Match AppGate/MainAppContent: load the profile's home catalog settings

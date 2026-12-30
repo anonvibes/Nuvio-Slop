@@ -58,7 +58,7 @@ private data class AddonPushItem(
 private const val ADDON_PUSH_DEBOUNCE_MS = 500L
 
 internal fun shouldPushAddonsToServer(authState: AuthState): Boolean =
-    authState is AuthState.Authenticated && !authState.isAnonymous
+    authState is AuthState.Authenticated && !authState.isAnonymous && !authState.sessionPending
 
 object AddonRepository {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -100,7 +100,7 @@ object AddonRepository {
         val storedUrls = reconciledRows.map { it.url }
         val enabledByUrl = reconciledRows.associate { it.url to it.enabled }
         log.d { "initialize() — local addon count: ${storedUrls.size}" }
-        val awaitingCloud = AuthRepository.state.value.let { it is AuthState.Loading || (it is AuthState.Authenticated && !it.isAnonymous) }
+        val awaitingCloud = AuthRepository.state.value.let { it is AuthState.Loading || (it is AuthState.Authenticated && !it.isAnonymous && !it.sessionPending) }
         if (storedUrls.isEmpty()) {
             _uiState.update { it.copy(profileLoadPending = awaitingCloud, profileLoadError = null) }
             return
@@ -173,8 +173,9 @@ object AddonRepository {
     suspend fun pullFromServer(profileId: Int) {
         val effectiveProfileId = profileId
         val accountAtStart = AuthRepository.state.value
-        // Guests have no cloud list; asking for one would replace their local add-ons with nothing.
-        if (accountAtStart.isAnonymous) {
+        // Guests have no cloud list, and a login that is not renewed cannot read it; asking
+        // would replace the local add-ons with nothing.
+        if (accountAtStart.isAnonymous || (accountAtStart as? AuthState.Authenticated)?.sessionPending == true) {
             if (ProfileRepository.activeProfileId != effectiveProfileId) return
             onProfileChanged(effectiveProfileId)
             initialize()

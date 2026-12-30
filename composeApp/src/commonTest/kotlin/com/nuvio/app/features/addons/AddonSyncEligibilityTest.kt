@@ -30,6 +30,20 @@ class AddonSyncEligibilityTest {
     }
 
     @Test
+    fun `server push is disabled while the saved login is not renewed`() {
+        assertFalse(
+            shouldPushAddonsToServer(
+                AuthState.Authenticated(
+                    userId = "member-id",
+                    email = "member@example.com",
+                    isAnonymous = false,
+                    sessionPending = true,
+                ),
+            ),
+        )
+    }
+
+    @Test
     fun `server push is enabled for registered authenticated users`() {
         assertTrue(
             shouldPushAddonsToServer(
