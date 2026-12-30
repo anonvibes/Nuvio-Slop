@@ -197,7 +197,8 @@ object HomeBridge {
         val current = currentSeeds(
             WatchProgressRepository.uiState.value.entries, prefs.dismissedNextUpKeys, prefs.upNextFromFurthestEpisode,
         )
-        if (current != resolved) refreshSnapshot()
+        // The time is left out: it moves on every save while a finished episode's credits play.
+        if (current.map { it.copy(updated = 0) } != resolved.map { it.copy(updated = 0) }) refreshSnapshot()
     }
 
     private fun currentSeeds(entries: List<WatchProgressEntry>, dismissed: Set<String>, preferFurthest: Boolean) = upNextSeeds(
