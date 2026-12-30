@@ -65,5 +65,3 @@ Added 2026-11-17. The Kotlin code is merged and compiled, but these have no brid
 
 - **Audio amplification, audio delay and center mix.** The player runtime supports them; the native overlay and React settings were not checked for controls, so assume they are missing.
 - **Mpv subtitle auto-sync.** The coordinator is wired into the desktop player surface; the rewrite's auto-sync settings and result messaging were not re-reviewed against it.
-
-`StreamSearchSessionsTest` lives only in the Android host tests, which this Windows desktop-only tree does not run.

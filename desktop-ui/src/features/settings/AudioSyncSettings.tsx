@@ -22,7 +22,7 @@ export function AudioSyncSettings({ preferences, autoSyncEnabled, onChange, onMo
   const showModel = model.supported && (active || model.downloaded || model.downloading);
   const action = model.downloading ? 'cancel' : model.downloaded ? 'delete' : 'download';
   return <>
-    <div className="settings-control-row"><span className="settings-control-copy"><strong>Sync subtitles to the audio</strong><span>When auto sync finds no reliable match, listen to the dialogue and time the subtitles to it. The player's subtitle panel shows how it is going. Needs Subtitle auto sync.</span></span>
+    <div className="settings-control-row"><span className="settings-control-copy"><strong>Sync subtitles to the audio</strong><span>When auto sync finds no reliable match, listen to the dialogue and time the subtitles to it. The player's subtitle panel shows how it is going. Needs Subtitle auto sync. Works only on videos over 20 minutes, not on HLS or DASH streams.</span></span>
       <label className="switch"><input aria-label="Sync subtitles to the audio" type="checkbox" checked={enabled} disabled={!autoSyncEnabled} onChange={event => onChange('audioSyncEnabled', event.target.checked)} /><span /></label>
     </div>
     {active && <button type="button" className="settings-control-row settings-cycle-row" aria-label="Audio sampling" onClick={() => onChange('audioSyncSamplingMode', samplingMode === 'LOW' ? 'HIGH' : 'LOW')}>

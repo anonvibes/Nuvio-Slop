@@ -33,6 +33,3 @@ dependencyResolutionManagement {
 }
 
 include(":composeApp")
-include(":androidApp")
-include(":desktopSentry")
-include(":baselineprofile")

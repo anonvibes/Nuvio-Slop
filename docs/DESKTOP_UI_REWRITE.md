@@ -43,7 +43,7 @@ Push-Location desktop-ui
 npm ci
 npm run build
 Push-Location src-tauri
-cargo build --features custom-protocol
+cargo build --features tauri/custom-protocol
 Pop-Location
 Pop-Location
 ```

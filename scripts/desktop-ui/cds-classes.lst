@@ -4247,9 +4247,7 @@ com/nuvio/app/features/watchprogress/RemoteProgressWriteDeduplicator
 com/nuvio/app/features/watching/sync/ProgressSyncAdapter
 com/nuvio/app/features/watching/sync/SupabaseProgressSyncAdapter
 @lambda-proxy com/nuvio/app/features/player/desktop/NativePlayerBridge invoke ()Lkotlin/jvm/functions/Function0; ()Ljava/lang/Object; REF_invokeStatic com/nuvio/app/features/player/desktop/NativePlayerBridge controlsPageUrl_delegate$lambda$0 ()Ljava/lang/String; ()Ljava/lang/String;
-com/nuvio/app/features/player/desktop/NativePlayerBridge$ControlsPageAssets
 @lambda-proxy com/nuvio/app/features/watching/sync/SupabaseProgressSyncAdapter invoke ()Lkotlin/jvm/functions/Function1; (Ljava/lang/Object;)Ljava/lang/Object; REF_invokeStatic com/nuvio/app/features/watching/sync/SupabaseProgressSyncAdapter json$lambda$0 (Lkotlinx/serialization/json/JsonBuilder;)Lkotlin/Unit; (Lkotlinx/serialization/json/JsonBuilder;)Lkotlin/Unit;
-@lambda-proxy com/nuvio/app/features/player/desktop/NativePlayerBridge invoke ()Lkotlin/jvm/functions/Function0; ()Ljava/lang/Object; REF_invokeStatic com/nuvio/app/features/player/desktop/NativePlayerBridge controlsPageAssets_delegate$lambda$0 ()Lcom/nuvio/app/features/player/desktop/NativePlayerBridge$ControlsPageAssets; ()Lcom/nuvio/app/features/player/desktop/NativePlayerBridge$ControlsPageAssets;
 com/nuvio/app/core/tracking/TrackingProviderBootstrapKt
 @lambda-proxy com/nuvio/app/features/player/desktop/NativePlayerBridge run ()Ljava/lang/Runnable; ()V REF_invokeStatic com/nuvio/app/features/player/desktop/NativePlayerBridge preloadAsync$lambda$0 ()V ()V
 com/nuvio/app/features/tracking/TrackingProfileStore
