@@ -96,7 +96,6 @@ object DebridSettingsRepository {
         // A key arriving after the settings were synced turns the saved switch back on.
         enabled = DebridSettingsStorage.loadEnabled() == true && hasResolverProvider()
         DebridSettingsStorage.saveProviderApiKey(provider.id, normalized)
-        com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         publish()
     }
 

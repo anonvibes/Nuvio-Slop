@@ -4,6 +4,7 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.isDesktop
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
+import com.nuvio.app.core.network.OFFICIAL_NUVIO_SERVER
 import com.nuvio.app.core.network.SupabaseProvider
 import com.nuvio.app.features.collection.CollectionMobileSettingsRepository
 import com.nuvio.app.features.collection.CollectionMobileSettingsStorage
@@ -68,7 +69,7 @@ private const val PUSH_DEBOUNCE_MS = 500L
 private const val PRIMARY_PROFILE_ID = 1
 
 object ProfileSettingsSync {
-    /** A queued local integration edit wins over an older cloud pull, including after restart. */
+    /** Records when an edit was made, so it can be weighed against the cloud copy, including after restart. */
     internal fun markIntegrationPreferencesChanged() {
         val profileId = ProfileRepository.activeProfileId
         TmdbSettingsStorage.savePendingPreferences(profileId, "${kotlin.time.Clock.System.now().toEpochMilliseconds()}:${kotlin.random.Random.nextLong()}")
@@ -90,7 +91,15 @@ object ProfileSettingsSync {
     @Volatile
     private var skipNextPushSignature: String? = null
 
+    /** Stops a request that outlives a sign-out from writing its record into the wiped storage. */
+    @Volatile
+    private var accountEpoch: Int = 0
+
     private var observeJob: Job? = null
+
+    /** Whose settings the observer last looked at. */
+    @Volatile
+    private var seenProfileId: Int = PRIMARY_PROFILE_ID
 
     private val profileSettingsPlatform: String
         get() = if (isDesktop) DESKTOP_SYNC_PLATFORM else MOBILE_SYNC_PLATFORM
@@ -104,6 +113,7 @@ object ProfileSettingsSync {
     }
 
     fun clearAccountState() {
+        accountEpoch++
         observeJob?.cancel()
         observeJob = null
         skipNextPushSignature = null
@@ -114,6 +124,7 @@ object ProfileSettingsSync {
     fun onProfileChanged() {
         if (observeJob?.isActive != true) return
         skipNextPushSignature = currentObservedStateSignature()
+        seenProfileId = ProfileRepository.activeProfileId
         ProviderCredentialSync.onProfileChanged()
     }
 
@@ -126,20 +137,26 @@ object ProfileSettingsSync {
             }
             isServerSyncInFlight = true
             try {
-                if (TmdbSettingsStorage.loadPendingPreferences(profileId) != null) {
-                    return@withLock pushCurrentProfileToRemoteLocked(profileId)
-                }
+                val userId = syncUserId()
+                val epoch = accountEpoch
+                val pending = TmdbSettingsStorage.loadPendingPreferences(profileId)
+                val synced = loadSyncedSignature(profileId, userId)
                 val captured = ProfileRepository.settingsGuard.capture { exportSettingsBlob() }
                 if (captured.token.profileId != profileId) return@withLock false
                 val localBlob = captured.value
                 val localSignature = buildSignature(localBlob)
 
-                val remoteJson = fetchPlatformSettingsJson(profileId)
+                // The settings as last synced differ from what is stored now: a change never reached the cloud.
+                val unsent = pending != null || (synced != null && synced != localSignature)
+
+                val remoteRow = fetchPlatformSettingsRow(profileId)
+                val remoteJson = remoteRow?.settingsJson
                 if (ProfileRepository.activeProfileId != profileId) return@withLock false
 
                 // A new platform may have no settings blob yet, while the profile's
                 // shared TMDB preferences already exist. Still pull those, preserving
                 // this device's other settings when there is no platform blob.
+                if (remoteJson == null && unsent) return@withLock pushCurrentProfileToRemoteLocked(profileId)
                 val baseJson = remoteJson ?: json.encodeToJsonElement(MobileProfileSettingsBlob.serializer(), localBlob).jsonObject
 
                 isApplyingRemoteBlob = true
@@ -148,19 +165,35 @@ object ProfileSettingsSync {
                         json.decodeFromJsonElement(MobileProfileSettingsBlob.serializer(), baseJson)
                     }.getOrElse { error ->
                         log.e(error) { "pull(profileId=$profileId) — failed to decode remote settings blob" }
-                        return@withLock false
+                        return@withLock unsent && pushCurrentProfileToRemoteLocked(profileId)
                     }
                     val remoteSignature = buildSignature(remoteBlob)
                     if (remoteSignature == localSignature) {
                         log.d { "pull(profileId=$profileId) — remote matches local" }
+                        ProfileRepository.settingsGuard.withLock {
+                            clearPendingIfUnchanged(profileId, pending)
+                            saveSyncedSignature(profileId, userId, epoch, localSignature)
+                        }
                         return@withLock false
+                    }
+
+                    if (unsent && keepUnsentSettings(
+                            editedAtMs = pendingSettingsEditedAt(pending),
+                            cloudUpdatedAt = remoteRow?.updatedAt,
+                            cloudChangedSinceSync = remoteSignature != synced,
+                        )
+                    ) {
+                        return@withLock pushCurrentProfileToRemoteLocked(profileId)
                     }
 
                     if (ProfileRepository.activeProfileId != profileId) return@withLock false
                     var applied = false
                     ProfileRepository.settingsGuard.runIfCurrent(captured.token) {
-                        if (buildSignature(exportSettingsBlob()) == localSignature && TmdbSettingsStorage.loadPendingPreferences(profileId) == null) {
+                        if (buildSignature(exportSettingsBlob()) == localSignature && TmdbSettingsStorage.loadPendingPreferences(profileId) == pending) {
                             applyRemoteBlob(remoteBlob)
+                            clearPendingIfUnchanged(profileId, pending)
+                            // What this device now holds, not what was sent: applying can keep local values.
+                            saveSyncedSignature(profileId, userId, epoch, buildSignature(exportSettingsBlob()))
                             skipNextPushSignature = currentObservedStateSignature()
                             applied = true
                         }
@@ -198,9 +231,12 @@ object ProfileSettingsSync {
             // Blob and profile id were captured together, so a profile switch during the
             // upload cannot publish the next profile's preferences under this one.
             val (blob, pending) = captured.value
+            val userId = syncUserId()
+            val epoch = accountEpoch
             pushToRemoteLocked(profileId, blob)
             ProfileRepository.settingsGuard.withLock {
-                if (pending != null && TmdbSettingsStorage.loadPendingPreferences(profileId) == pending) TmdbSettingsStorage.savePendingPreferences(profileId, null)
+                clearPendingIfUnchanged(profileId, pending)
+                saveSyncedSignature(profileId, userId, epoch, buildSignature(blob))
             }
             true
         }.onFailure { error ->
@@ -290,6 +326,13 @@ object ProfileSettingsSync {
             }
             TmdbSettingsStorage.saveKidsProfileSettings(profileId, null, enabled, useCredits, useProductions, useNetworks)
             if (active) TmdbSettingsRepository.onProfileChanged()
+            // These four were set by the app and already uploaded, so they are not an unsent change.
+            val userId = syncUserId()
+            loadSyncedSignature(profileId, userId)?.let { synced ->
+                val record = synced as JsonObject
+                val tmdb = tmdbSettingsWithPreferences(tmdbSettingsFromProfileBlob(record), enabled, useCredits, useProductions, useNetworks)
+                saveSyncedSignature(profileId, userId, accountEpoch, withSharedTmdbSettings(record, tmdb))
+            }
         }
     }
 
@@ -322,26 +365,61 @@ object ProfileSettingsSync {
         )
 
         observeJob = scope.launch {
-            var lastSyncedSignature = currentObservedStateSignature()
+            var seenSignature = currentObservedStateSignature()
+            seenProfileId = ProfileRepository.activeProfileId
             // Repositories publish before writing to storage, so read the signature after the debounce.
             combine(signatureFlows) { }
                 .drop(1)
                 .debounce(PUSH_DEBOUNCE_MS)
                 .collect {
                     val signature = currentObservedStateSignature()
-                    val pending = TmdbSettingsStorage.loadPendingPreferences(ProfileRepository.activeProfileId)
-                    if (signature == lastSyncedSignature && pending == null) return@collect
-                    if (signature == skipNextPushSignature && pending == null) {
-                        skipNextPushSignature = null
-                        lastSyncedSignature = signature
-                        return@collect
-                    }
+                    val profileId = ProfileRepository.activeProfileId
+                    // Not a user's change: a repeat, another profile's settings, or an applied cloud copy.
+                    // Anything still unsent from those is left to pull(), which compares it with the cloud first.
+                    val changed = signature != seenSignature && signature != skipNextPushSignature && profileId == seenProfileId
+                    seenSignature = signature
+                    seenProfileId = profileId
                     skipNextPushSignature = null
+                    if (!changed) return@collect
+                    markIfUnsent(profileId)
                     val authState = AuthRepository.state.value
                     if (authState !is AuthState.Authenticated || authState.isAnonymous) return@collect
                     if (isApplyingRemoteBlob || isServerSyncInFlight) return@collect
-                    if (pushCurrentProfileToRemote()) lastSyncedSignature = signature
+                    pushCurrentProfileToRemote()
                 }
+        }
+    }
+
+    private fun markIfUnsent(profileId: Int) {
+        ProfileRepository.settingsGuard.withLock {
+            if (ProfileRepository.activeProfileId != profileId) return@withLock
+            // No record yet means these may be first-run defaults, which must never beat the cloud.
+            val synced = loadSyncedSignature(profileId, syncUserId()) ?: return@withLock
+            if (buildSignature(exportSettingsBlob()) != synced) markIntegrationPreferencesChanged()
+        }
+    }
+
+    private fun syncUserId(): String? =
+        (AuthRepository.state.value as? AuthState.Authenticated)?.takeUnless { it.isAnonymous }?.userId
+
+    private fun loadSyncedSignature(profileId: Int, userId: String?): JsonElement? {
+        if (userId == null) return null
+        val stored = TmdbSettingsStorage.loadSyncedSettings(profileId) ?: return null
+        if (stored.substringBefore('\n') != userId) return null
+        // Read back through the current model, so a field added by an update is not seen as a change.
+        return runCatching {
+            buildSignature(json.decodeFromString(MobileProfileSettingsBlob.serializer(), stored.substringAfter('\n')))
+        }.getOrNull()
+    }
+
+    private fun saveSyncedSignature(profileId: Int, userId: String?, epoch: Int, signature: JsonElement) {
+        if (userId == null || epoch != accountEpoch) return
+        TmdbSettingsStorage.saveSyncedSettings(profileId, "$userId\n$signature")
+    }
+
+    private fun clearPendingIfUnchanged(profileId: Int, pending: String?) {
+        if (pending != null && TmdbSettingsStorage.loadPendingPreferences(profileId) == pending) {
+            TmdbSettingsStorage.savePendingPreferences(profileId, null)
         }
     }
 
@@ -349,13 +427,16 @@ object ProfileSettingsSync {
         pushSettingsBlob(profileId, json.encodeToJsonElement(MobileProfileSettingsBlob.serializer(), blob).jsonObject, profileSettingsPlatform)
     }
 
-    private suspend fun fetchPlatformSettingsJson(profileId: Int, platform: String = profileSettingsPlatform): JsonObject? {
+    private suspend fun fetchPlatformSettingsJson(profileId: Int, platform: String = profileSettingsPlatform): JsonObject? =
+        fetchPlatformSettingsRow(profileId, platform)?.settingsJson
+
+    private suspend fun fetchPlatformSettingsRow(profileId: Int, platform: String = profileSettingsPlatform): SettingsBlobResponse? {
         val params = buildJsonObject {
             put("p_profile_id", profileId)
             put("p_platform", platform)
         }
         val result = SupabaseProvider.client.postgrest.rpc("sync_pull_profile_settings_blob", params)
-        return result.decodeList<SettingsBlobResponse>().firstOrNull()?.settingsJson
+        return result.decodeList<SettingsBlobResponse>().firstOrNull()
     }
 
     private fun isKidsProfile(profileId: Int): Boolean =
@@ -371,6 +452,8 @@ object ProfileSettingsSync {
     }
 
     private suspend fun writeSharedKidsTmdb(profileId: Int, settings: JsonObject) {
+        // The shared bucket belongs to the parent fork's own server.
+        if (OFFICIAL_NUVIO_SERVER) return
         pushSettingsBlob(profileId, sharedTmdbRecord(settings), KIDS_TMDB_SHARED_SYNC_PLATFORM)
     }
 
@@ -384,7 +467,7 @@ object ProfileSettingsSync {
                 customPosterUrlPattern = CustomPosterUrlStorage.loadPattern().orEmpty().trim(),
                 customPosterEnabledScreens = CustomPosterUrlStorage.loadEnabledScreens()
                     // Blank means never set, so every screen switched off needs a word of its own.
-                    ?.joinToString(",")?.ifEmpty { "none" }.orEmpty(),
+                    ?.sorted()?.joinToString(",")?.ifEmpty { "none" }.orEmpty(),
                 cardDepthStyleSettingsPayload = CardDepthStyleStorage.loadPayload().orEmpty().trim(),
                 playerSettings = withoutProfileCredentials(
                     PROFILE_PLAYER_SETTINGS_FEATURE,

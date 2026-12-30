@@ -39,6 +39,8 @@ internal actual object TmdbSettingsStorage {
     private val synced = SyncedSettings(store, syncKeys, textKeys = setOf(languageKey))
     actual fun loadPendingPreferences(profileId: Int): String? = store.getString(ProfileScopedKey.of("tmdb_pending_preferences", profileId))
     actual fun savePendingPreferences(profileId: Int, value: String?) = store.putString(ProfileScopedKey.of("tmdb_pending_preferences", profileId), value)
+    actual fun loadSyncedSettings(profileId: Int): String? = store.getString(ProfileScopedKey.of("synced_profile_settings", profileId))
+    actual fun saveSyncedSettings(profileId: Int, value: String?) = store.putString(ProfileScopedKey.of("synced_profile_settings", profileId), value)
 
     actual fun loadEnabledForProfile(profileId: Int): Boolean? = store.getBoolean(ProfileScopedKey.of(enabledKey, profileId))
     actual fun loadUseCreditsForProfile(profileId: Int): Boolean? = store.getBoolean(ProfileScopedKey.of(useCreditsKey, profileId))

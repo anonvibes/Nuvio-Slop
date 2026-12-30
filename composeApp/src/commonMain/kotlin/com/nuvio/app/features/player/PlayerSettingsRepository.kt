@@ -799,7 +799,6 @@ object PlayerSettingsRepository {
         com.nuvio.app.core.sync.ProviderCredentialSync.recordLocalEdit(com.nuvio.app.core.sync.ProviderCredentialIds.ANIMESKIP, clientId.trim())
         animeSkipClientId = clientId
         PlayerSettingsStorage.saveAnimeSkipClientId(clientId)
-        com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         publish()
     }
 
@@ -809,7 +808,6 @@ object PlayerSettingsRepository {
         com.nuvio.app.core.sync.ProviderCredentialSync.recordLocalEdit(com.nuvio.app.core.sync.ProviderCredentialIds.INTRODB, apiKey.trim())
         introDbApiKey = apiKey
         PlayerSettingsStorage.saveIntroDbApiKey(apiKey)
-        com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         publish()
     }
 

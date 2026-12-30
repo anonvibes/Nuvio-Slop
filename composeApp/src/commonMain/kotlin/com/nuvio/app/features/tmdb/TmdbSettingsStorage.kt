@@ -5,6 +5,9 @@ import kotlinx.serialization.json.JsonObject
 internal expect object TmdbSettingsStorage {
     fun loadPendingPreferences(profileId: Int): String?
     fun savePendingPreferences(profileId: Int, value: String?)
+    /** The profile settings as last matched with the cloud, to spot changes that never got there. */
+    fun loadSyncedSettings(profileId: Int): String?
+    fun saveSyncedSettings(profileId: Int, value: String?)
     fun loadEnabled(): Boolean?
     fun saveEnabled(enabled: Boolean)
     fun loadEnabledForProfile(profileId: Int): Boolean?

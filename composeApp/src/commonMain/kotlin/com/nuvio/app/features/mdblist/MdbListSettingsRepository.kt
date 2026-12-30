@@ -59,7 +59,6 @@ object MdbListSettingsRepository {
         if (current.apiKey == normalized) return
         com.nuvio.app.core.sync.ProviderCredentialSync.recordLocalEdit(com.nuvio.app.core.sync.ProviderCredentialIds.MDBLIST, normalized)
         MdbListSettingsStorage.saveApiKey(normalized)
-        com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         _uiState.value = current.copy(apiKey = normalized)
         MdbListMetadataService.clearCache()
     }
