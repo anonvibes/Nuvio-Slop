@@ -56,6 +56,7 @@ object StreamAutoPlaySelector {
         activeResolverProviderId: String? = null,
         contentTitle: String? = null,
         preferMatchingReleaseTitles: Boolean = false,
+        runtimeSeconds: Long? = null,
     ): StreamItem? =
         evaluateAutoPlayStream(
             streams = streams,
@@ -72,6 +73,7 @@ object StreamAutoPlaySelector {
             activeResolverProviderId = activeResolverProviderId,
             contentTitle = contentTitle,
             preferMatchingReleaseTitles = preferMatchingReleaseTitles,
+            runtimeSeconds = runtimeSeconds,
         ).stream
 
     fun evaluateAutoPlayStream(

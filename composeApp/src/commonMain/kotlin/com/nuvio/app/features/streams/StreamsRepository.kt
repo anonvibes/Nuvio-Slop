@@ -353,6 +353,11 @@ object StreamsRepository {
                 // Try binge group + filename first (most precise), then infoHash
                 if (persistedBingeGroup != null && !timeoutElapsed) {
                     val allStreams = _uiState.value.groups.flatMap { it.streams }
+                    // Retries after the remembered release follow the normal auto-play rules.
+                    fun remembered(stream: StreamItem) = StreamAutoPlayEvaluation(
+                        stream,
+                        listOf(stream) + evaluateAutoPlay().readyStreams.filterNot { it == stream },
+                    )
                     // Filename match
                     if (persistedFilename != null) {
                         val nextFilename = run {
@@ -368,7 +373,7 @@ object StreamsRepository {
                                 FilenameEpisodeMatcher.matches(stream.behaviorHints.filename, nextFilename)
                         }
                         if (bingeAndFilename != null) {
-                            settleAutoPlay(StreamAutoPlayEvaluation(bingeAndFilename, allStreams))
+                            settleAutoPlay(remembered(bingeAndFilename))
                             return
                         }
                     }
@@ -379,7 +384,7 @@ object StreamsRepository {
                                 stream.infoHash?.equals(persistedInfoHash, ignoreCase = true) == true
                         }
                         if (bingeAndInfoHash != null) {
-                            settleAutoPlay(StreamAutoPlayEvaluation(bingeAndInfoHash, allStreams))
+                            settleAutoPlay(remembered(bingeAndInfoHash))
                             return
                         }
                     }
