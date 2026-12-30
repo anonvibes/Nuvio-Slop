@@ -134,7 +134,7 @@ impl StreamItem {
 }
 
 /// Kotlin AppFeaturePolicy (desktop values).
-pub const P2P_ENABLED: bool = true;
+pub const P2P_ENABLED: bool = false;
 pub const PLUGINS_ENABLED: bool = true;
 pub const IN_APP_TRAILER_PLAYBACK: bool = true;
 

@@ -17,6 +17,7 @@ struct Inner {
     initialized: bool,
     job: Option<tokio::task::JoinHandle<()>>,
     validated_remote_user_id: Option<String>,
+    saw_session: bool,
 }
 
 pub struct AuthRepository {
@@ -82,13 +83,16 @@ impl AuthRepository {
             return;
         }
         let Some(session) = session else {
-            if self.flag(KEY_HAD_ACCOUNT_SESSION) {
+            // Wiping needs a sign-in that this run actually had. A sign-in that was never found (wrong
+            // store, a Mac sign-in the engine cannot read, a test store) must not delete the data folder.
+            if self.flag(KEY_HAD_ACCOUNT_SESSION) && self.inner.lock().saw_session {
                 self.reset_after_lost_session();
             } else {
                 self.state.set(AuthState::Unauthenticated);
             }
             return;
         };
+        self.inner.lock().saw_session = true;
         let user_id = session.user_id().unwrap_or_default().to_string();
         let email = session.email().map(str::to_string);
         // An expired login that cannot be renewed yet still opens the account.

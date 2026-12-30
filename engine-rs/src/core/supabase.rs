@@ -599,7 +599,7 @@ impl SupabaseClient {
     /// Kotlin `auth.signOut()`: tells the server (best effort) and always forgets the session locally.
     pub async fn sign_out(&self) {
         if self.current_session().is_some() {
-            let _ = self.request(reqwest::Method::POST, "/auth/v1/logout", &[], None, &[], AuthMode::UserOrKey).await;
+            let _ = self.request(reqwest::Method::POST, "/auth/v1/logout", &[("scope".to_string(), "local".to_string())], None, &[], AuthMode::UserOrKey).await;
         }
         self.store_session(None);
     }

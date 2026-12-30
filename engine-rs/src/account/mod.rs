@@ -6,6 +6,7 @@ use crate::app::App;
 use crate::bridge::Bridge;
 use crate::core::Core;
 
+pub(crate) use bridge::authorize_selection;
 pub mod auth_models;
 pub mod auth_repository;
 pub mod avatar_repository;

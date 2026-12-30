@@ -176,7 +176,7 @@ impl Core {
 /// supabase-kt 3.4.1 keeps its session with `SettingsSessionManager` in the no-argument
 /// multiplatform-settings store, which on the JVM is `Preferences.userRoot()`: on Windows a value directly
 /// under HKCU\\Software\\JavaSoft\\Prefs. Its name is `createDefaultSettingsKey(supabaseUrl)`:
-/// "sb-" + the address without scheme and trailing slash, with '/' and '.' replaced by '-'. (Older versions used
+/// "sb-" + the address without scheme and trailing slash, with '/' and '.' replaced by '-', then "-session". (Older versions used
 /// the plain key "session".) Checked against the auth-kt 3.4.1 and
 /// multiplatform-settings classes (the saved field is "expiresAt"); not tried against a real sign-in.
 pub const JAVA_PREFS_SESSION_NODE: &str = "";
@@ -184,7 +184,7 @@ pub const JAVA_PREFS_LEGACY_SESSION_KEY: &str = "session";
 
 pub fn java_prefs_session_key(server_url: &str) -> String {
     let address = server_url.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/');
-    format!("sb-{}", address.replace(['/', '.'], "-"))
+    format!("sb-{}-session", address.replace(['/', '.'], "-"))
 }
 
 #[cfg(windows)]
@@ -204,7 +204,7 @@ mod tests {
 
     #[test]
     fn session_key_matches_supabase_kt() {
-        assert_eq!(java_prefs_session_key("https://abc.example.co/"), "sb-abc-example-co");
+        assert_eq!(java_prefs_session_key("https://abc.example.co/"), "sb-abc-example-co-session");
     }
 
     #[test]

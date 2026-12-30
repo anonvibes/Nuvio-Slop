@@ -2,7 +2,7 @@ import type { SubtitleAutoSyncPreferences } from '../../generated/contract';
 import { SubtitleAutoSyncSettings } from './SubtitleAutoSyncSettings';
 import { AudioSyncSettings, type AudioSyncPreferences } from './AudioSyncSettings';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { ArrowLeft, Check, ChevronRight, Film, Gauge, HardDrive, LoaderCircle, Network, RotateCcw, Subtitles, Volume2 } from 'lucide-react';
+import { ArrowLeft, Check, ChevronRight, Film, Gauge, LoaderCircle, Subtitles, Volume2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { call, refreshFeature, useFeatureSnapshot, useSelector } from '../../bridge';
 import { Dialog } from '../../components/Dialog';
@@ -29,10 +29,9 @@ type PlaybackSnapshot = {
   externalPlayerSupported?: boolean; externalPlayerEnabled?: boolean; externalPlayerForwardSubtitles?: boolean; externalPlayerId?: string | null; externalPlayers?: Array<{ id: string; name: string; supportsPlaybackOptions: boolean }>;
 };
 type MetadataSnapshot = { items: Array<{ key: string; title: string; description: string; enabled: boolean; order: number; tabGroup: number | null; canBeTabbed: boolean }>; backgroundMode: 'normal' | 'cinematic' | 'dominant_color'; heroTrailerPlayback: boolean; heroTrailerPlaybackSupported?: boolean; tabLayout: boolean; episodeCardStyle: 'horizontal' | 'list'; blurUnwatchedEpisodes: boolean; showOverallRatings: boolean; episodeRatingsVisibility: 'show_all' | 'hide_episodes' | 'hide_unwatched_episodes'; episodeShuffleAvailable: boolean };
-type P2PSnapshot = { available: boolean; enabled: boolean; enableUpload: boolean; hideTorrentStats: boolean; torrentProfile: 'SOFT' | 'BALANCED' | 'FAST'; cacheSize: 'NONE' | 'GB_2' | 'GB_5' | 'GB_10'; cache: { usedBytes: number; protectedBytes: number; isClearing: boolean; hasMeasurement: boolean }; stream: { state: 'idle' | 'connecting' | 'streaming' | 'error'; downloadSpeed: number | string | null; uploadSpeed: number | string | null; peers: number; seeds: number; bufferProgress: number; totalProgress: number; errorMessage: string | null } };
 type PluginSourceSnapshot = { scrapers: Array<{ id: string; name: string; enabled: boolean }> };
 
-function useSettingsDomain<T>(topic: 'playbackSettings' | 'metadataSettings' | 'p2p') {
+function useSettingsDomain<T>(topic: 'playbackSettings' | 'metadataSettings') {
   const snapshot = useFeatureSnapshot<T>(topic);
   const [loading, setLoading] = useState(!snapshot);
   const [error, setError] = useState('');
@@ -183,7 +182,7 @@ function ExternalPlayerSettings({ settings: s, set, run }: { settings: PlaybackS
   const players = s.externalPlayers ?? [];
   const selected = players.find((player) => player.id === s.externalPlayerId);
   return <SettingCard icon={Film} title="External player" description="Play videos in VLC, mpv or another program instead of the built-in player.">
-    <Toggle title="Use an external player" description={players.length ? 'Torrents and media-server titles still use the built-in player. Continue Watching follows mpv and VLC only.' : 'No player was found. Choose a program first.'} checked={s.externalPlayerEnabled ?? false} disabled={!players.length} onChange={(value) => set('externalPlayerEnabled', value)} />
+    <Toggle title="Use an external player" description={players.length ? 'Media-server titles still use the built-in player. Continue Watching follows mpv and VLC only.' : 'No player was found. Choose a program first.'} checked={s.externalPlayerEnabled ?? false} disabled={!players.length} onChange={(value) => set('externalPlayerEnabled', value)} />
     {!!players.length && <Select title="Player" value={s.externalPlayerId ?? ''} values={players.map((player) => player.id)} labels={players.map((player) => player.name)} onChange={(value) => set('externalPlayerId', value)} />}
     <button type="button" className="settings-choice-row" onClick={() => void run('playbackSettings.chooseExternalPlayer').catch(() => {})}><span><strong>Choose another program</strong><span>Pick its .exe file. The window may take a moment to appear.</span></span><ChevronRight size={17} /></button>
     {s.externalPlayerEnabled && selected?.supportsPlaybackOptions !== false && <Toggle title="Send subtitles to the player" description="Download subtitles in your preferred languages and pass them on." checked={s.externalPlayerForwardSubtitles ?? false} onChange={(value) => set('externalPlayerForwardSubtitles', value)} />}
@@ -290,33 +289,3 @@ export function MetadataSettingsPage() {
   </SubPage>;
 }
 
-export function P2PSettingsPage() {
-  const { snapshot: s, loading, error, refresh, run } = useSettingsDomain<P2PSnapshot>('p2p');
-  const [showConsent, setShowConsent] = useState(false);
-  const [clearing, setClearing] = useState(false);
-  const set = (method: string, params: Record<string, unknown>) => void run(method, params).catch(() => {});
-  async function enable(value: boolean) { if (value) { setShowConsent(true); return; } set('p2p.setEnabled', { enabled: false }); }
-  async function confirmConsent() { setShowConsent(false); set('p2p.setEnabled', { enabled: true, consentAccepted: true }); }
-  async function clearCache() { setClearing(true); try { await run('p2p.clearCache', {}); } catch { /* error banner */ } finally { setClearing(false); } }
-  if (loading && !s) return <LoadingPage title="Peer-to-peer" back="/settings" />;
-  if (!s) return <SubPage title="Peer-to-peer" back="/settings">{error && <InlineError message={error} onRetry={() => { void refresh(); }} />}</SubPage>;
-  const stream = s.stream;
-  return <SubPage title="Peer-to-peer" back="/settings">{error && <InlineError message={error} onRetry={() => { void refresh(); }} />}
-      <SettingCard icon={Network} title="Peer-to-peer streaming" description="Stream torrent sources through the built-in local peer engine.">
-        <Toggle title="Enable peer-to-peer streaming" description="Acknowledge that peer-to-peer sources may share your network address with other peers." checked={s.enabled} onChange={(value) => void enable(value)} />
-        {s.enabled && <><Toggle title="Allow uploads" description="Share downloaded pieces with other peers." checked={s.enableUpload} onChange={(value) => set('p2p.setUploadEnabled', { enabled: value })} /><Toggle title="Hide torrent stats" checked={s.hideTorrentStats} onChange={(value) => set('p2p.setHideStats', { enabled: value })} /><Select title="Streaming profile" value={s.torrentProfile} values={['SOFT', 'BALANCED', 'FAST']} labels={['Low bandwidth', 'Balanced', 'Fast']} onChange={(value) => set('p2p.setTorrentProfile', { profile: value })} /><Select title="Cache size" value={s.cacheSize} values={['NONE', 'GB_2', 'GB_5', 'GB_10']} labels={['None', '2 GB', '5 GB', '10 GB']} onChange={(value) => set('p2p.setCacheSize', { size: value })} /></>}
-      </SettingCard>
-      <SettingCard icon={HardDrive} title="Peer cache" description="Manage the space used for downloaded torrent pieces." action={<button className="button secondary" onClick={() => void clearCache()} disabled={clearing || s.cache.isClearing}>{clearing || s.cache.isClearing ? <LoaderCircle className="spin" size={14} /> : <RotateCcw size={14} />} Clear cache</button>}>
-        <div className="p2p-cache-summary"><span><strong>{formatBytes(s.cache.usedBytes)}</strong><small>Used</small></span><span><strong>{formatBytes(s.cache.protectedBytes)}</strong><small>Protected</small></span>{!s.cache.hasMeasurement && <small>Cache size is not available yet.</small>}</div>
-      </SettingCard>
-      <SettingCard icon={Gauge} title="Current stream" description="Live peer and buffer status reported by the bridge.">
-        <div className={`p2p-stream-state ${stream.state}`}><span className="p2p-state-dot" /><strong>{stream.state === 'idle' ? 'No active peer stream' : stream.state[0].toUpperCase() + stream.state.slice(1)}</strong>{stream.errorMessage && <small>{stream.errorMessage}</small>}</div>
-        <div className="p2p-stats-grid"><Stat label="Download" value={formatRate(stream.downloadSpeed)} /><Stat label="Upload" value={formatRate(stream.uploadSpeed)} /><Stat label="Peers" value={`${stream.peers ?? '—'}`} /><Stat label="Seeds" value={`${stream.seeds ?? '—'}`} /><Stat label="Buffer" value={stream.bufferProgress == null ? '—' : `${Math.round(stream.bufferProgress)}%`} /><Stat label="Progress" value={stream.totalProgress == null ? '—' : `${Math.round(stream.totalProgress)}%`} /></div>
-      </SettingCard>
-    {showConsent && <div className="consent-backdrop"><div className="consent-card" role="dialog" aria-modal="true" aria-labelledby="p2p-consent-title"><div className="dialog-head"><strong id="p2p-consent-title">Enable peer-to-peer streaming?</strong></div><p className="muted">Peer-to-peer connections share your public IP address with other peers and may upload data if uploads are enabled. Continue only if you understand and accept this behavior.</p><div className="dialog-actions"><button className="button secondary" onClick={() => setShowConsent(false)}>Cancel</button><button className="button primary" onClick={() => void confirmConsent()}>I understand and enable</button></div></div></div>}
-  </SubPage>;
-}
-
-function Stat({ label, value }: { label: string; value: string }) { return <div className="p2p-stat"><strong>{value}</strong><small>{label}</small></div>; }
-function formatBytes(value: number) { if (!Number.isFinite(value) || value <= 0) return '0 B'; const unit = 1024; const names = ['B', 'KB', 'MB', 'GB']; const index = Math.min(names.length - 1, Math.floor(Math.log(value) / Math.log(unit))); return `${(value / unit ** index).toFixed(index ? 1 : 0)} ${names[index]}`; }
-function formatRate(value: number | string | null) { if (value == null) return '—'; if (typeof value === 'string') return value; return `${formatBytes(value)}/s`; }

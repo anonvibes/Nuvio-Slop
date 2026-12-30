@@ -25,7 +25,6 @@ pub mod debrid_url_encoding;
 pub mod direct_debrid_resolver;
 pub mod direct_debrid_stream_preparer;
 pub mod local_debrid_availability_service;
-mod p2p_engine_ffi;
 pub mod p2p_streaming;
 
 pub use debrid_api_clients::*;
@@ -58,7 +57,6 @@ pub struct Service {
     pub direct_debrid_stream_preparer: DirectDebridStreamPreparer,
     pub local_debrid_availability_service: LocalDebridAvailabilityService,
     pub p2p_settings_repository: P2pSettingsRepository,
-    pub p2p_streaming_engine: P2pStreamingEngine,
     pub debrid_device_auth_flow: DebridDeviceAuthFlow,
 }
 
@@ -74,7 +72,6 @@ impl Service {
             direct_debrid_stream_preparer: DirectDebridStreamPreparer::new(core.clone()),
             local_debrid_availability_service: LocalDebridAvailabilityService::new(core.clone()),
             p2p_settings_repository: P2pSettingsRepository::new(core.clone()),
-            p2p_streaming_engine: P2pStreamingEngine::new(core.clone()),
             debrid_device_auth_flow: DebridDeviceAuthFlow::new(core.clone()),
             core,
         }

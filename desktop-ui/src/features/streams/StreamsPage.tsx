@@ -92,7 +92,6 @@ export function StreamsPage() {
   const [busy, setBusy] = useState('');
   const [provider, setProvider] = useState('all');
   const [qualityOpen, setQualityOpen] = useState(false);
-  const [consent, setConsent] = useState<string | null>(null);
   const [failedSharedId, setFailedSharedId] = useState<string | null>(null);
   const [replace, setReplace] = useState<{ id: string; title: string } | null>(null);
   const [notice, setNotice] = useState('');
@@ -136,7 +135,7 @@ export function StreamsPage() {
   useEffect(() => {
     if (selection?.selectedAddonId) setProvider(selection.selectedAddonId);
   }, [selection?.selectedAddonId]);
-  const play = async (streamId: string, enableP2p = false, automatic = false) => {
+  const play = async (streamId: string, automatic = false) => {
     setBusy(streamId); setError('');
     cancelStartingPlayback.current = false;
     pendingPlayback.current = true;
@@ -145,10 +144,8 @@ export function StreamsPage() {
     const selectedPresentation = selectedStream?.presentation as Presentation | undefined;
     setPlaybackStarting({ resolvingDebrid: selectedPresentation?.resolvingDebrid === true });
     try {
-      if (enableP2p) await call('p2p.setEnabled', { enabled: true, consentAccepted: true });
       if (cancelStartingPlayback.current) return;
       const result = await actions.playback(streamId, type, id, episodeTitle ?? title, { videoId, startFromBeginning });
-      setConsent(null);
       if (cancelStartingPlayback.current) {
         startingStreamId.current = null;
         if (result.started) await call('playback.stop').catch(() => {});
@@ -166,8 +163,7 @@ export function StreamsPage() {
       if (cancelStartingPlayback.current) { startingStreamId.current = null; return; }
       startingStreamId.current = null;
       setPlaybackStarting(null);
-      if (cause instanceof BridgeError && cause.code === 'P2P_CONSENT_REQUIRED') { setConsent(streamId); setError(''); }
-      else {
+      {
         setError(cause instanceof Error ? cause.message : String(cause));
         // Only move auto-play to the next stream when this stream is the problem.
         // Title- or account-level failures would fail every candidate the same way.
@@ -197,9 +193,9 @@ export function StreamsPage() {
   }, []);
   useEffect(() => {
     const streamId = selection?.autoPlayStreamId;
-    if (manual || !streamId || streamId === lastAuto.current || busy || consent) return;
-    lastAuto.current = streamId; void play(streamId, false, true);
-  }, [selection?.autoPlayStreamId, busy, consent, manual]);
+    if (manual || !streamId || streamId === lastAuto.current || busy) return;
+    lastAuto.current = streamId; void play(streamId, true);
+  }, [selection?.autoPlayStreamId, busy, manual]);
   const prevPlaybackState = useRef(playback.state);
   useEffect(() => {
     // The playback.start RPC answer can be lost (e.g. a cancelled start tears
@@ -254,8 +250,7 @@ export function StreamsPage() {
   const hasStreams = groupsWithItems.some(group => group.streams.length > 0);
   const isStreamsLoading = streams.loading || groups.some(group => group.loading);
   const autoSelectionEnabled = isAutomaticStreamSelectionEnabled(playbackLoadingSettings?.streamAutoPlayMode, playbackLoadingSettings?.streamAutoPlayRegexUsable);
-  // Not while asking about peer-to-peer: the question is drawn over the list.
-  const waitingForAutomaticSelection = !manual && !consent && (
+  const waitingForAutomaticSelection = !manual && (
     (!playbackSettingsReady && isStreamsLoading)
     || (autoSelectionEnabled && (isStreamsLoading || (!!selection?.autoPlayStreamId && selection.autoPlayStreamId !== failedSharedId) || selection?.autoPlay.overlayVisible === true))
   );
@@ -277,14 +272,6 @@ export function StreamsPage() {
   const loadingMessage = playback.phase === 'resolving' || playbackStarting?.resolvingDebrid && playback.phase !== 'preparing' && playback.phase !== 'buffering'
     ? 'Resolving debrid stream'
     : playback.phase === 'buffering' ? 'Buffering…' : 'Building player…';
-  const declineP2p = () => {
-    // A watch-party host's link stays selected after auto-play ends.
-    setFailedSharedId(consent);
-    setConsent(null);
-    void call('streams.autoplay.consume')
-      .then(() => refreshFeature('streamSelection', 'streams.snapshot'))
-      .catch(() => {});
-  };
   const cancelPlayerStart = () => {
     cancelStartingPlayback.current = true;
     startingStreamId.current = null;
@@ -365,7 +352,6 @@ export function StreamsPage() {
       </section>
     </div>
     <button className="streams-back" aria-label={`Back to ${title}`} onClick={() => navigate(-1)}><ArrowLeft size={20} /></button>
-    {consent && <Dialog label="Enable peer-to-peer playback" onClose={declineP2p}><h2>Enable peer-to-peer playback?</h2><p>Torrent playback connects your device to other peers. Your IP address is visible to them and upload is enabled by default. You can change P2P and upload preferences in Settings.</p><div className="dialog-actions"><button className="button secondary" onClick={declineP2p}>Cancel</button><button className="button primary" disabled={!!busy} onClick={() => void play(consent, true)}>Enable and play</button></div></Dialog>}
     {replace && <Dialog label="Replace download" onClose={() => setReplace(null)}><h2>Replace {replace.title}?</h2><p>The existing download and its local file will be removed before the new download starts.</p><div className="dialog-actions"><button className="button secondary" onClick={() => setReplace(null)}>Keep existing</button><button className="button primary" disabled={!!busy} onClick={() => void download(replace.id, true)}>Replace download</button></div></Dialog>}
     {contextMenu && <StreamContextMenu stream={contextMenu.stream} x={contextMenu.x} y={contextMenu.y} onClose={() => setContextMenu(null)} onCopy={() => void copyStreamLink(contextMenu.stream)} onDownload={() => { setContextMenu(null); void download(contextMenu.stream.id); }} />}
   </div>;

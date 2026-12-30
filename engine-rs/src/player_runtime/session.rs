@@ -46,10 +46,6 @@ pub struct PlaybackArgs {
     pub profile_id: i32,
     pub title: String,
     pub source_url: String,
-    pub torrent_info_hash: Option<String>,
-    pub torrent_file_idx: Option<i32>,
-    pub torrent_filename: Option<String>,
-    pub torrent_trackers: Vec<String>,
     pub source_headers: Vec<(String, String)>,
     pub source_response_headers: Vec<(String, String)>,
     pub clear_keys: Option<String>,
@@ -747,7 +743,6 @@ impl PlaybackSession {
         self.drop_next_episode_state();
         if let Some(app) = self.app() {
             app.servers.server_playback.stop(Some(self.args.source_url.as_str()));
-            app.debrid.p2p_streaming_engine.shutdown();
             app.player_runtime.player_streams_repository.clear_all();
         }
     }

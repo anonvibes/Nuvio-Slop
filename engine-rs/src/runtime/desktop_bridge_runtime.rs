@@ -925,8 +925,7 @@ fn register_methods(app: &Arc<App>, bridge: &Bridge) {
         if !app.account.profile_repository.state.with(|s| s.profiles.iter().any(|p| p.profile_index == selected)) {
             return Err(BridgeError::failed("Profile does not exist"));
         }
-        // Kotlin ProfilesBridge.authorizeSelection(selected, pin): not exposed by the account area yet.
-        let _pin = params.opt_str("pin");
+        crate::account::authorize_selection(&app, selected, params.opt_str("pin").as_deref()).await?;
         runtime.stop_playback().await?;
         app.content.meta_details_repository.clear();
         app.streams.streams_repository.clear();
@@ -1116,6 +1115,7 @@ fn register_methods(app: &Arc<App>, bridge: &Bridge) {
         if visible {
             // Kotlin also calls notifyDesktopWindowGainedFocus(), NetworkStatusRepository.requestForegroundRefresh()
             // and DeviceSessionRegistration.registerIfAuthenticated(); none of them is in the crate yet.
+            app.core.network_status.request_foreground_refresh();
             app.account.member_access_repository.refresh_if_stale();
         }
         runtime.update_profile_sync(&app);
@@ -1214,8 +1214,7 @@ fn start_runtime(app: &Arc<App>) {
     app.core.bridge.set_filters(Arc::new(RuntimeFilters(app.clone())));
     startup_marks::mark("runtime-start");
     // Match AppGate/MainAppContent initialization while keeping ownership in one runtime.
-    // Kotlin: NetworkStatusRepository.ensureStarted + its observers and startOfflinePlaybackSync are not in
-    // the crate (core/network, OfflinePlaybackSync.kt).
+    start_network_status(app);
     let init = app.clone();
     tokio::spawn(async move {
         let app = init;
@@ -1228,19 +1227,62 @@ fn start_runtime(app: &Arc<App>) {
             ("searchHistory", Box::new(|a: &App| a.home.search_history_repository.ensure_loaded())),
             ("downloads", Box::new(|a: &App| a.library.downloads_repository.ensure_loaded())),
             ("library", Box::new(|a: &App| a.library.library_repository.ensure_loaded())),
+            ("discord", Box::new(|a: &App| a.social.discord_presence_manager.start())),
             ("addons", Box::new(|a: &App| a.content.addon_repository.initialize())),
             ("collections", Box::new(|a: &App| a.home.collection_repository.initialize())),
+            ("plugins", Box::new(|a: &App| a.streams.plugin_repository.initialize())),
+            ("audioSync", Box::new(|a: &App| a.audiosync.ensure_audio_sync_initialized())),
         ];
         for (_name, step) in steps {
             let inner = app.clone();
             let _ = guarded(async move { step(&inner) }).await;
         }
-        // Kotlin also: AutoSyncPreferencesDesktop.initialize(), DiscordPresenceManager.start(),
-        // PluginRepository.initialize() (when plugins are enabled), ensureAudioSyncInitialized().
         startup_marks::mark("repositories-loaded");
         observe_authentication(&app);
         start_observers(&app);
         startup_marks::mark("observers-started");
+    });
+}
+
+/// Kotlin's NetworkStatusRepository observers and startOfflinePlaybackSync.
+fn start_network_status(app: &Arc<App>) {
+    use crate::core::network::status::NetworkCondition;
+    app.core.network_status.ensure_started();
+    let contexts = StateFlow::new(crate::watch::OfflinePlaybackSyncContext::default());
+    let publish = {
+        let contexts = contexts.clone();
+        move |app: &Arc<App>| {
+            let online = app.core.network_status.ui_state.value().condition == NetworkCondition::Online;
+            let account_id = match app.account.auth_repository.state.value() {
+                crate::account::AuthState::Authenticated { user_id, is_anonymous: false, session_pending: false, .. } => Some(user_id),
+                _ => None,
+            }
+            .filter(|id| app.account.profile_repository.has_loaded_profiles_for(id));
+            let mut profile_ids: Vec<i32> =
+                app.account.profile_repository.state.with(|s| s.profiles.iter().map(|p| p.profile_index).collect());
+            profile_ids.dedup();
+            contexts.set(crate::watch::OfflinePlaybackSyncContext { online, account_id, profile_ids });
+        }
+    };
+    let network = publish.clone();
+    observe(app, &app.core.network_status.ui_state, move |app, state| {
+        let runtime = &app.runtime.desktop_bridge_runtime;
+        *runtime.network_condition.lock() = format!("{:?}", state.condition);
+        runtime.emit(&app, "session", runtime.session_json(&app));
+        network(&app);
+    });
+    let auth = publish.clone();
+    observe(app, &app.account.auth_repository.state, move |app, _| auth(&app));
+    observe(app, &app.account.profile_repository.state, move |app, _| publish(&app));
+    crate::watch::start_offline_playback_sync(app, contexts, 30_000);
+    let core = app.core.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            if core.network_status.ui_state.value().is_offline_like() {
+                core.network_status.request_refresh(false, false);
+            }
+        }
     });
 }
 
@@ -1375,6 +1417,14 @@ fn start_profile_observer(app: &Arc<App>) {
                     *inner.runtime.desktop_bridge_runtime.last_details.lock() = None;
                     inner.home.home_repository.clear(false);
                     refresh_home_after_addon_change(&inner).await;
+                })
+                .await;
+            }
+            if let Some(index) = index.filter(|i| previous_profile != Some(*i)) {
+                let inner = app.clone();
+                let _ = guarded(async move {
+                    inner.streams.plugin_repository.on_profile_changed(index);
+                    inner.streams.plugin_repository.initialize();
                 })
                 .await;
             }
@@ -1662,7 +1712,7 @@ fn streams_json(app: &App, request_id: Option<&str>) -> Value {
                         "id": stream_id, "name": stream.stream_label(),
                         "description": stream.description.clone().unwrap_or_default(),
                         "url": Value::Null, "source": stream.addon_name, "headers": {},
-                        "playable": stream.playable_direct_url().is_some() || stream.p2p_info_hash().is_some() || debrid
+                        "playable": stream.playable_direct_url().is_some() || debrid
                             || stream.you_tube_id_to_resolve().is_some() || stream.should_open_externally(),
                         "downloadable": stream.p2p_info_hash().is_none() || debrid,
                         "infoHash": stream.p2p_info_hash(), "fileIndex": stream.p2p_file_idx(),

@@ -414,6 +414,24 @@ async fn update(app: &Arc<App>, params: &Params) -> BridgeResult {
     Ok(profiles_snapshot_json(app))
 }
 
+/// Kotlin `ProfilesBridge.authorizeSelection`: a locked profile opens only with its PIN.
+pub(crate) async fn authorize_selection(app: &App, index: i32, pin: Option<&str>) -> Result<(), BridgeError> {
+    let profile = require_profile(app, index)?;
+    if !profile.pin_enabled {
+        return Ok(());
+    }
+    let pin = pin
+        .filter(|p| !p.trim().is_empty())
+        .ok_or_else(|| BridgeError::new("PROFILE_PIN_REQUIRED", "This profile requires a PIN"))?;
+    require_four_digit_pin(pin)?;
+    let result = app.account.profile_repository.verify_pin(index, pin).await;
+    if !result.unlocked {
+        let message = result.message.unwrap_or_else(|| "The profile PIN is incorrect".to_string());
+        return Err(BridgeError::new("PROFILE_PIN_REJECTED", message));
+    }
+    Ok(())
+}
+
 async fn pin(app: &Arc<App>, params: &Params, operation: &str) -> BridgeResult {
     let repository = &app.account.profile_repository;
     let index = int(params, "id")?;

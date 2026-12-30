@@ -9,7 +9,7 @@ import { SettingsLayout } from './SettingsLayout';
 import { SettingsLanding } from './SettingsLanding';
 import { InlineError } from '../../components/Status';
 import { useAppearance, type AppearanceSnapshot } from './appearanceStore';
-import { MetadataSettingsPage, P2PSettingsPage, PlaybackSettingsPage } from './ExtendedSettings';
+import { MetadataSettingsPage, PlaybackSettingsPage } from './ExtendedSettings';
 import { PluginsSettingsPage } from './PluginsSettings';
 import { DebridSettingsPage, IntegrationsLanding, MdbListSettingsPage, TmdbSettingsPage } from './IntegrationSettings';
 import { TrackingSettingsPage } from './TrackingSettings';
@@ -424,7 +424,6 @@ function SettingsContent() {
   if (path === 'details') return <MetadataSettingsPage />;
   if (path === 'downloads') return <DownloadFiltersPage />;
   if (path === 'data-saver') return <DataSaverPage />;
-  if (path === 'peer-to-peer') return <P2PSettingsPage />;
   if (path === 'content') return <ContentSettings />;
   if (path === 'content/addons') return <AddonsSettings />;
   if (path === 'content/plugins') return <PluginsSettingsPage />;

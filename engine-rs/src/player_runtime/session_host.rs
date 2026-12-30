@@ -261,21 +261,8 @@ impl NativePlayback {
 
         // attach
         let direct_url = playable.playable_direct_url();
-        let torrent_hash = playable.p2p_info_hash().filter(|_| direct_url.is_none());
-        if torrent_hash.is_some() {
-            app.debrid.p2p_settings_repository.ensure_loaded();
-            // P2pSettingsRepository.isVisible = AppFeaturePolicy.p2pEnabled, true on desktop.
-            if !app.debrid.p2p_settings_repository.ui_state.with(|s| s.p2p_enabled) {
-                return Err(BridgeError::new("P2P_CONSENT_REQUIRED", "Enable peer-to-peer playback before opening this torrent.").into());
-            }
-        }
         let url = direct_url
             .clone()
-            .or_else(|| {
-                torrent_hash.as_ref().map(|hash| {
-                    format!("torrent://{hash}{}", playable.p2p_file_idx().map(|i| format!("?index={i}")).unwrap_or_default())
-                })
-            })
             .ok_or_else(|| BridgeError::new("UNAVAILABLE", "The selected stream has no playable source."))?;
         self.stop_locked(app).await?;
         let playback_video_id = video_id.clone().or_else(|| meta.default_video_id.clone()).unwrap_or_else(|| meta.id.clone());
@@ -293,10 +280,6 @@ impl NativePlayback {
             profile_id: app.account.profile_repository.active_profile_id(),
             title: meta.name.clone(),
             source_url: url.clone(),
-            torrent_info_hash: torrent_hash.clone(),
-            torrent_file_idx: playable.p2p_file_idx().filter(|_| torrent_hash.is_some()),
-            torrent_filename: playable.behavior_hints.filename.clone().filter(|_| torrent_hash.is_some()),
-            torrent_trackers: if torrent_hash.is_some() { playable.p2p_trackers() } else { Vec::new() },
             source_headers: request_headers.into_iter().collect(),
             source_response_headers: response_headers.into_iter().collect(),
             clear_keys: playable.behavior_hints.clear_keys.clone(),

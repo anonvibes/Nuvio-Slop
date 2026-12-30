@@ -1,6 +1,6 @@
 //! Port of desktop-bridge PlaybackSettingsBridge.kt. Methods: playbackSettings.snapshot, playbackSettings.set,
 //! playbackSettings.chooseExternalPlayer, playbackSettings.setAutoSkipType, playbackSettings.saveSkipCredential,
-//! playbackSettings.speechModel, p2p.*. Topics: "playbackSettings", "p2p" (its observer is the desktop runtime's).
+//! playbackSettings.speechModel. Topic: "playbackSettings".
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::Display;
@@ -11,7 +11,6 @@ use serde_json::{json, Map, Value};
 use crate::app::App;
 use crate::audiosync::AudioSamplingMode;
 use crate::bridge::{Bridge, BridgeError, BridgeResult, MethodOptions, Params};
-use crate::debrid::{P2pCacheSize, P2pStreamingState, P2pTorrentProfile};
 use crate::player_runtime::{
     AutoSkipSegmentType, NextEpisodeThresholdMode, MAX_STILL_WATCHING_EPISODE_THRESHOLD,
     MIN_STILL_WATCHING_EPISODE_THRESHOLD,
@@ -27,7 +26,6 @@ use super::player_settings_repository::{
 use super::subtitle_audio_models::{subtitle_color_from_storage, Color, SubtitleStyleState};
 
 pub const TOPIC: &str = "playbackSettings";
-pub const P2P_TOPIC: &str = "p2p";
 
 const SEEKR_STORE: &str = "nuvio_player_settings";
 const SEEKR_KEY: &str = "seekr_api_key";
@@ -38,15 +36,6 @@ const METHODS: [&str; 5] = [
     "playbackSettings.setAutoSkipType",
     "playbackSettings.saveSkipCredential",
     "playbackSettings.speechModel",
-];
-const P2P_METHODS: [&str; 7] = [
-    "p2p.snapshot",
-    "p2p.setEnabled",
-    "p2p.setUploadEnabled",
-    "p2p.setHideStats",
-    "p2p.setTorrentProfile",
-    "p2p.setCacheSize",
-    "p2p.clearCache",
 ];
 const CHOOSE_EXTERNAL_PLAYER: &str = "playbackSettings.chooseExternalPlayer";
 
@@ -290,42 +279,6 @@ pub fn snapshot(app: &Arc<App>) -> Value {
         .collect();
     put!("externalPlayers", players);
     Value::Object(out)
-}
-
-fn p2p_snapshot(app: &Arc<App>) -> Value {
-    let repository = &app.debrid.p2p_settings_repository;
-    repository.ensure_loaded();
-    let preferences = repository.ui_state.value();
-    let cache = app.debrid.p2p_streaming_engine.cache_state.value();
-    let stream = match app.debrid.p2p_streaming_engine.state.value() {
-        P2pStreamingState::Idle => json!({ "state": "idle" }),
-        P2pStreamingState::Connecting { phase, download_speed, upload_speed, peers, seeds } => json!({
-            "state": "connecting", "phase": phase, "downloadSpeed": download_speed,
-            "uploadSpeed": upload_speed, "peers": peers, "seeds": seeds,
-        }),
-        P2pStreamingState::Streaming {
-            download_speed, upload_speed, peers, seeds, buffer_progress, total_progress, ..
-        } => json!({
-            "state": "streaming", "downloadSpeed": download_speed, "uploadSpeed": upload_speed, "peers": peers,
-            "seeds": seeds, "bufferProgress": buffer_progress, "totalProgress": total_progress,
-        }),
-        P2pStreamingState::Error { message } => json!({ "state": "error", "errorMessage": message }),
-    };
-    json!({
-        "available": repository.is_visible(),
-        "enabled": preferences.p2p_enabled,
-        "enableUpload": preferences.enable_upload,
-        "hideTorrentStats": preferences.hide_torrent_stats,
-        "torrentProfile": format!("{:?}", preferences.torrent_profile),
-        "cacheSize": format!("{:?}", preferences.cache_size),
-        "cache": {
-            "usedBytes": cache.used_bytes,
-            "protectedBytes": cache.protected_bytes,
-            "isClearing": cache.is_clearing,
-            "hasMeasurement": cache.has_measurement,
-        },
-        "stream": stream,
-    })
 }
 
 fn parse_subtitle_style(app: &Arc<App>, object: &Map<String, Value>) -> Result<SubtitleStyleState, BridgeError> {
@@ -633,49 +586,6 @@ fn speech_model(app: &Arc<App>, action: &str) -> BridgeResult {
     Ok(snapshot(app))
 }
 
-async fn dispatch_p2p(app: &Arc<App>, method: &str, params: &Params) -> BridgeResult {
-    let repository = &app.debrid.p2p_settings_repository;
-    if !repository.is_visible() {
-        return Err(error("CAPABILITY_UNAVAILABLE", "Peer-to-peer playback is unavailable in this app build"));
-    }
-    match method {
-        "p2p.setEnabled" => {
-            let enabled = required_bool(params, "enabled")?;
-            if enabled && params.0.get("consentAccepted").and_then(boolean) != Some(true) {
-                return Err(error(
-                    "P2P_CONSENT_REQUIRED",
-                    "Accept the peer-to-peer sharing notice before enabling torrent playback",
-                ));
-            }
-            repository.set_p2p_enabled(enabled);
-        }
-        "p2p.setUploadEnabled" => repository.set_enable_upload(required_bool(params, "enabled")?),
-        "p2p.setHideStats" => repository.set_hide_torrent_stats(required_bool(params, "enabled")?),
-        "p2p.setTorrentProfile" => {
-            use P2pTorrentProfile::*;
-            let entries = [("SOFT", SOFT), ("BALANCED", BALANCED), ("FAST", FAST)];
-            let profile = required_string(params, "profile")?;
-            repository.set_torrent_profile(enum_value("P2pTorrentProfile", &profile, &entries)?);
-        }
-        "p2p.setCacheSize" => {
-            use P2pCacheSize::*;
-            let entries =
-                [("MEMORY_ONLY", MEMORY_ONLY), ("NONE", NONE), ("GB_2", GB_2), ("GB_5", GB_5), ("GB_10", GB_10)];
-            let size = required_string(params, "size")?;
-            repository.set_cache_size(enum_value("P2pCacheSize", &size, &entries)?);
-        }
-        "p2p.clearCache" => {
-            app.debrid
-                .p2p_streaming_engine
-                .clear_cache()
-                .await
-                .map_err(|e| error("P2P_CACHE_CLEAR_FAILED", e.to_string()))?;
-        }
-        _ => {}
-    }
-    Ok(p2p_snapshot(app))
-}
-
 /// Kotlin `PlaybackSettingsBridge.dispatch(method, params)`; `None` = not this bridge's method.
 pub async fn dispatch(app: &Arc<App>, method: &str, params: Params) -> Option<BridgeResult> {
     Some(match method {
@@ -697,7 +607,6 @@ pub async fn dispatch(app: &Arc<App>, method: &str, params: Params) -> Option<Br
         "playbackSettings.speechModel" => {
             required_string(&params, "action").and_then(|action| speech_model(app, &action))
         }
-        _ if P2P_METHODS.contains(&method) => dispatch_p2p(app, method, &params).await,
         _ => return None,
     })
 }
@@ -734,16 +643,6 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
         register_method(app, bridge, method, MethodOptions::SERIAL);
     }
     register_method(app, bridge, CHOOSE_EXTERNAL_PLAYER, MethodOptions::CONCURRENT);
-    if !bridge.has_method("p2p.snapshot") {
-        for method in P2P_METHODS {
-            register_method(app, bridge, method, MethodOptions::SERIAL);
-        }
-        let p2p_app = app.clone();
-        bridge.register_snapshot(P2P_TOPIC, move || {
-            let app = p2p_app.clone();
-            async move { Some(p2p_snapshot(&app)) }
-        });
-    }
     let snapshot_app = app.clone();
     bridge.register_snapshot(TOPIC, move || {
         let app = snapshot_app.clone();
