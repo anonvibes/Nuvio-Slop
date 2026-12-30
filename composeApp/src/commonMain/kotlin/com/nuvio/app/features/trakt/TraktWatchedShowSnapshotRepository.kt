@@ -4,8 +4,11 @@ import com.nuvio.app.features.addons.RawHttpResponse
 import com.nuvio.app.features.addons.httpRequestRaw
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -131,6 +134,13 @@ internal class TraktWatchedShowSnapshotStore(
     private var generation = 0L
 
     suspend fun get(headers: Map<String, String>): List<TraktWatchedShowSnapshotItem> {
+        while (true) {
+            getShared(headers)?.let { return it }
+        }
+    }
+
+    /** Null when the caller whose request was being shared got cancelled, so this one must retry. */
+    private suspend fun getShared(headers: Map<String, String>): List<TraktWatchedShowSnapshotItem>? {
         val credentialKey = credentialKey(headers)
         val now = nowEpochMs()
         val lease = synchronized(stateLock) {
@@ -160,7 +170,12 @@ internal class TraktWatchedShowSnapshotStore(
 
         val deferred = requireNotNull(lease.deferred)
         if (!lease.ownsFetch) {
-            return deferred.await()
+            return try {
+                deferred.await()
+            } catch (_: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                null
+            }
         }
 
         return try {

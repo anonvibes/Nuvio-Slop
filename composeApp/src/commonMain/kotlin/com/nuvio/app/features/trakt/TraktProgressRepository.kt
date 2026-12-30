@@ -22,7 +22,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -93,6 +95,8 @@ object TraktProgressRepository {
     private var remoteEntriesSnapshot: List<WatchProgressEntry> = emptyList()
     private var lastKnownActivityFingerprint: String? = null
     private var showIdSiblingsMap: Map<String, Set<String>> = emptyMap()
+    /** IMDb ids that more than one watched show on Trakt carries. */
+    private var sharedImdbIds: Set<String> = emptySet()
 
     fun getShowIdSiblings(): Map<String, Set<String>> = showIdSiblingsMap
 
@@ -157,7 +161,7 @@ object TraktProgressRepository {
         }
 
         try {
-            refresh.await()
+            refresh.awaitUnlessSuperseded()
         } finally {
             refreshJobMutex.withLock {
                 if (inFlightRefresh == refresh && refresh.isCompleted) {
@@ -211,12 +215,23 @@ object TraktProgressRepository {
 
     private fun resetShowProgressCaches() {
         showIdSiblingsMap = emptyMap()
+        sharedImdbIds = emptySet()
     }
 
     private suspend fun refreshNowInternal() {
         val requestId = nextRefreshRequestId()
         val headers = TraktAuthRepository.authorizedHeaders()
         if (headers == null) {
+            if (!isLatestRefreshRequest(requestId)) return
+            // Still signed in means the token could not be renewed this time: keep what is shown.
+            if (TraktAuthRepository.isAuthenticated.value) {
+                lastKnownActivityFingerprint = null
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    errorMessage = getString(Res.string.trakt_progress_load_failed),
+                )
+                return
+            }
             remoteEntriesSnapshot = emptyList()
             optimisticProgress.value = emptyMap()
             _uiState.value = TraktProgressUiState()
@@ -225,14 +240,14 @@ object TraktProgressRepository {
 
         publishProgressState(isLoading = true, errorMessage = null)
 
-        val playbackEntries = runCatching {
-            fetchPlaybackEntries(headers)
+        val playbackItems = runCatching {
+            fetchPlaybackItems(headers)
         }.onFailure { error ->
             if (error is CancellationException) throw error
             log.w { "Failed to refresh Trakt progress: ${error.message}" }
         }.getOrNull()
 
-        if (playbackEntries == null) {
+        if (playbackItems == null) {
             if (!isLatestRefreshRequest(requestId)) return
             // The activity fingerprint already counts this change, so without clearing it the next
             // poll would see nothing new and the last snapshot would stay until the next activity.
@@ -245,9 +260,11 @@ object TraktProgressRepository {
         }
         if (!isLatestRefreshRequest(requestId)) return
 
+        val playbackEntries = mapPlaybackItems(playbackItems)
+
         // Merge new playback entries into the existing state rather than replacing it wholesale.
         // This prevents the CW list from briefly losing "next up" seeds (like One Piece) for the
-        // ~2.8s gap between fetchPlaybackEntries completing and the full sync finishing.
+        // ~2.8s gap between fetchPlaybackItems completing and the full sync finishing.
         val existingEntries = remoteEntriesSnapshot
         remoteEntriesSnapshot = if (existingEntries.isEmpty()) {
             playbackEntries
@@ -263,8 +280,12 @@ object TraktProgressRepository {
 
         val completedEntries = runCatching {
             coroutineScope {
-                val history = async { fetchHistoryEntries(headers) }
                 val watchedShowSeeds = async { fetchWatchedShowSeedEntries(headers) }
+                // The watched shows say which IMDb ids are shared, which decides the history's ids.
+                val history = async {
+                    watchedShowSeeds.join()
+                    fetchHistoryEntries(headers)
+                }
                 val hiddenShows = async { fetchHiddenShowIds(headers) }
                 
                 val list = history.await() + watchedShowSeeds.await()
@@ -288,7 +309,8 @@ object TraktProgressRepository {
 
         if (!isLatestRefreshRequest(requestId)) return
 
-        remoteEntriesSnapshot = mergeNewestByVideoId(playbackEntries + completedEntries)
+        // Mapped again: the watched shows may have changed which id a paused episode goes under.
+        remoteEntriesSnapshot = mergeNewestByVideoId(mapPlaybackItems(playbackItems) + completedEntries)
         reconcileOptimisticProgress(remoteEntriesSnapshot)
 
         publishProgressState(
@@ -445,6 +467,7 @@ object TraktProgressRepository {
         contentId: String,
         seasonNumber: Int? = null,
         episodeNumber: Int? = null,
+        traktEpisode: Pair<Int, Int>? = null,
     ) {
         val normalizedContentId = contentId.trim()
         if (normalizedContentId.isBlank()) return
@@ -477,17 +500,38 @@ object TraktProgressRepository {
         val movieIds = playbackMovies
             .filter { item -> normalizeTraktContentId(item.movie?.ids, fallback = item.movie?.title) == normalizedContentId }
             .mapNotNull { it.id }
-        val episodeIds = playbackEpisodes
-            .filter { item ->
-                val sameContent = normalizeTraktContentId(item.show?.ids, fallback = item.show?.title) == normalizedContentId
-                val sameEpisode = if (seasonNumber != null && episodeNumber != null) {
-                    item.episode?.season == seasonNumber && item.episode.number == episodeNumber
-                } else {
-                    true
-                }
-                sameContent && sameEpisode
+        val showEpisodes = playbackEpisodes.filter { item ->
+            traktShowContentId(item.show?.ids, item.show?.title, sharedImdbIds) == normalizedContentId
+        }
+        var removedTraktEpisode = traktEpisode
+        val matchingEpisodes = if (seasonNumber == null || episodeNumber == null) {
+            showEpisodes
+        } else {
+            fun numbered(numbers: Pair<Int, Int>) = showEpisodes.filter { item ->
+                item.episode?.season == numbers.first && item.episode.number == numbers.second
             }
-            .mapNotNull { it.id }
+            var matches = numbered(traktEpisode ?: (seasonNumber to episodeNumber))
+            if (matches.isEmpty() && traktEpisode == null && showEpisodes.isNotEmpty()) {
+                // The add-on's numbering can differ from Trakt's.
+                val mapped = runCatching {
+                    TraktEpisodeMappingService.resolveEpisodeMapping(
+                        contentId = normalizedContentId,
+                        contentType = "series",
+                        videoId = null,
+                        season = seasonNumber,
+                        episode = episodeNumber,
+                    )
+                }.onFailure { error ->
+                    if (error is CancellationException) throw error
+                }.getOrNull()
+                if (mapped != null) {
+                    removedTraktEpisode = mapped.season to mapped.episode
+                    matches = numbered(mapped.season to mapped.episode)
+                }
+            }
+            matches
+        }
+        val episodeIds = matchingEpisodes.mapNotNull { it.id }
 
         (movieIds + episodeIds).forEach { playbackId ->
             runCatching {
@@ -503,7 +547,13 @@ object TraktProgressRepository {
             }
         }
 
-        refreshNow()
+        // A sync already running read the playback list before the delete, so it must not be joined.
+        invalidateInFlightRefreshes()
+        applyOptimisticRemoval(normalizedContentId, seasonNumber, episodeNumber)
+        removedTraktEpisode?.let { (season, episode) ->
+            applyOptimisticRemoval(normalizedContentId, season, episode)
+        }
+        invalidateAndRefresh()
     }
 
     /** Null when a page fails, so the caller keeps the last hidden set instead of a partial one. */
@@ -529,7 +579,9 @@ object TraktProgressRepository {
         return allIds
     }
 
-    private suspend fun fetchPlaybackEntries(headers: Map<String, String>): List<WatchProgressEntry> = withContext(Dispatchers.Default) {
+    private suspend fun fetchPlaybackItems(
+        headers: Map<String, String>,
+    ): Pair<List<TraktPlaybackItem>, List<TraktPlaybackItem>> = withContext(Dispatchers.Default) {
         val (moviesPayload, episodesPayload) = coroutineScope {
             val movies = async {
                 httpGetTextWithHeaders(
@@ -546,8 +598,14 @@ object TraktProgressRepository {
             movies.await() to episodes.await()
         }
 
-        val moviePlayback = json.decodeFromString<List<TraktPlaybackItem>>(moviesPayload)
-        val episodePlayback = json.decodeFromString<List<TraktPlaybackItem>>(episodesPayload)
+        json.decodeFromString<List<TraktPlaybackItem>>(moviesPayload) to
+            json.decodeFromString<List<TraktPlaybackItem>>(episodesPayload)
+    }
+
+    private fun mapPlaybackItems(
+        items: Pair<List<TraktPlaybackItem>, List<TraktPlaybackItem>>,
+    ): List<WatchProgressEntry> {
+        val (moviePlayback, episodePlayback) = items
 
         val inProgressMovies = moviePlayback.mapIndexedNotNull { index, item ->
             mapPlaybackMovie(item = item, fallbackIndex = index)
@@ -557,7 +615,7 @@ object TraktProgressRepository {
             mapPlaybackEpisode(item = item, fallbackIndex = index)
         }
 
-        mergeNewestByVideoId(inProgressMovies + inProgressEpisodes)
+        return mergeNewestByVideoId(inProgressMovies + inProgressEpisodes)
     }
 
     private suspend fun fetchHistoryEntries(headers: Map<String, String>): List<WatchProgressEntry> = withContext(Dispatchers.Default) {
@@ -645,7 +703,8 @@ object TraktProgressRepository {
             }
         }
 
-        showIdSiblingsMap = siblingsMap.mapValues { (_, siblings) -> siblings.toSet() }
+        sharedImdbIds = sharedTraktImdbIds(items.map { it.show?.ids?.imdb })
+        showIdSiblingsMap = siblingsMap.mapValues { (_, siblings) -> siblings - sharedImdbIds }
     }
 
     private fun watchedShowLookupKeys(ids: TraktExternalIds?): List<String> {
@@ -903,7 +962,7 @@ object TraktProgressRepository {
         val season = episode.season ?: return null
         val number = episode.number ?: return null
 
-        val parentMetaId = normalizeTraktContentId(show.ids, fallback = show.title)
+        val parentMetaId = traktShowContentId(show.ids, show.title, sharedImdbIds)
         if (parentMetaId.isBlank()) return null
 
         val progressPercent = normalizeTraktProgressPercent(item.progress) ?: return null
@@ -929,7 +988,7 @@ object TraktProgressRepository {
         val season = episode.season ?: return null
         val number = episode.number ?: return null
 
-        val parentMetaId = normalizeTraktContentId(show.ids, fallback = show.title)
+        val parentMetaId = traktShowContentId(show.ids, show.title, sharedImdbIds)
         if (parentMetaId.isBlank()) return null
 
         return episodeEntry(
@@ -1023,7 +1082,7 @@ object TraktProgressRepository {
         useFurthestEpisode: Boolean,
     ): WatchProgressEntry? {
         val show = item.show ?: return null
-        val parentMetaId = normalizeTraktContentId(show.ids?.toExternalIds(), fallback = show.title)
+        val parentMetaId = traktShowContentId(show.ids?.toExternalIds(), show.title, sharedImdbIds)
         if (parentMetaId.isBlank()) return null
 
         val completedEpisode = item.seasons.orEmpty()
@@ -1085,16 +1144,6 @@ object TraktProgressRepository {
         )
     }
 
-    private fun normalizeTraktProgressPercent(rawProgress: Float?): Float? {
-        val value = rawProgress ?: return null
-        if (!value.isFinite()) return null
-        val normalized = when {
-            value <= 1f -> value * 100f
-            else -> value
-        }
-        return normalized.coerceIn(0f, 100f)
-    }
-
     private fun recentWatchCutoffMs(): Long? {
         val daysCap = normalizeTraktContinueWatchingDaysCap(
             TraktSettingsRepository.uiState.value.continueWatchingDaysCap,
@@ -1112,6 +1161,53 @@ object TraktProgressRepository {
             ?.let(TraktPlatformClock::parseIsoDateTimeToEpochMs)
             ?.let { return it }
         return TraktPlatformClock.nowEpochMs() - (fallbackIndex * 1_000L)
+    }
+}
+
+/** Trakt reports progress as a percentage, so 1 means one percent. */
+internal fun normalizeTraktProgressPercent(rawProgress: Float?): Float? =
+    rawProgress?.takeIf { it.isFinite() }?.coerceIn(0f, 100f)
+
+internal fun sharedTraktImdbIds(imdbIds: List<String?>): Set<String> =
+    imdbIds.filterNotNull()
+        .filter { it.isNotBlank() }
+        .groupingBy { it }
+        .eachCount()
+        .filterValues { it > 1 }
+        .keys
+
+/** A show whose IMDb id another show also carries goes under its TMDB or Trakt id instead. */
+internal fun traktShowContentId(
+    ids: TraktExternalIds?,
+    title: String?,
+    sharedImdbIds: Set<String>,
+): String {
+    val usable = if (ids != null && ids.imdb in sharedImdbIds && (ids.tmdb != null || ids.trakt != null)) {
+        ids.copy(imdb = null)
+    } else {
+        ids
+    }
+    return normalizeTraktContentId(usable, fallback = title)
+}
+
+/**
+ * Trakt's own numbers for a paused episode. Its video id keeps them after the season and episode
+ * are rewritten to the add-on's numbering.
+ */
+internal fun WatchProgressEntry.traktPlaybackEpisodeNumbers(): Pair<Int, Int>? {
+    if (source != WatchProgressSourceTraktPlayback) return null
+    val prefix = "$parentMetaId:"
+    if (!videoId.startsWith(prefix)) return null
+    val numbers = videoId.removePrefix(prefix).split(':').map { it.toIntOrNull() ?: return null }
+    return if (numbers.size == 2) numbers[0] to numbers[1] else null
+}
+
+/** A refresh replaced by a newer one ends quietly; only the caller's own cancellation is thrown. */
+internal suspend fun Deferred<Unit>.awaitUnlessSuperseded() {
+    try {
+        await()
+    } catch (_: CancellationException) {
+        currentCoroutineContext().ensureActive()
     }
 }
 

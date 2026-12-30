@@ -86,6 +86,7 @@ object TraktTrackingProgressProvider : TrackingProgressProvider {
                         contentId = entry.parentMetaId,
                         seasonNumber = entry.seasonNumber,
                         episodeNumber = entry.episodeNumber,
+                        traktEpisode = entry.traktPlaybackEpisodeNumbers(),
                     )
                 } catch (error: CancellationException) {
                     throw error

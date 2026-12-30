@@ -3,6 +3,7 @@ package com.nuvio.app.features.trakt
 import com.nuvio.app.features.addons.RawHttpResponse
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import kotlin.test.Test
@@ -60,6 +61,35 @@ class TraktWatchedShowSnapshotRepositoryTest {
         store.clear()
         store.get(headers())
 
+        assertEquals(2, requests)
+    }
+
+    @Test
+    fun `a waiter fetches for itself when the shared request is cancelled`() = runBlocking {
+        var requests = 0
+        val requestStarted = CompletableDeferred<Unit>()
+        val never = CompletableDeferred<Unit>()
+        val store = TraktWatchedShowSnapshotStore(
+            pageClient = TraktWatchedPageClient(
+                engine = TraktWatchedHttpEngine { url, _, _ ->
+                    requests += 1
+                    if (requests == 1) {
+                        requestStarted.complete(Unit)
+                        never.await()
+                    }
+                    response(url)
+                },
+            ),
+            nowEpochMs = { 1_000L },
+        )
+
+        val owner = async { store.get(headers()) }
+        requestStarted.await()
+        val waiter = async { store.get(headers()) }
+        yield()
+        owner.cancelAndJoin()
+
+        assertEquals(1, waiter.await().size)
         assertEquals(2, requests)
     }
 

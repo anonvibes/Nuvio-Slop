@@ -1,6 +1,6 @@
 package com.nuvio.app.features.watching.sync
 
-import co.touchlab.kermit.Logger
+import com.nuvio.app.features.addons.RawHttpResponse
 import com.nuvio.app.features.addons.httpRequestRaw
 import com.nuvio.app.features.simkl.epochMsToUtcIso
 import com.nuvio.app.features.tmdb.TmdbService
@@ -10,19 +10,21 @@ import com.nuvio.app.features.tracking.extractTrackingYear
 import com.nuvio.app.features.trakt.TraktAuthRepository
 import com.nuvio.app.features.trakt.TraktEpisodeMappingService
 import com.nuvio.app.features.trakt.TraktPlatformClock
+import com.nuvio.app.features.trakt.TraktWatchedHttpException
 import com.nuvio.app.features.trakt.TraktWatchedPageClient
 import com.nuvio.app.features.trakt.TraktWatchedShowSnapshotRepository
 import com.nuvio.app.features.trakt.TraktWatchedSnapshotIds
 import com.nuvio.app.features.trakt.TraktWatchedSnapshotMedia
 import com.nuvio.app.features.trakt.fetchTraktWatchedPages
 import com.nuvio.app.features.trakt.platformTraktWatchedHttpEngine
+import com.nuvio.app.features.trakt.traktWatchedRetryDelayMs
 import com.nuvio.app.features.watched.WatchedItem
 import com.nuvio.app.features.watched.normalizeWatchedMarkedAtEpochMs
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -34,7 +36,6 @@ private const val WATCHED_PAGE_LIMIT = 250
 
 object TraktWatchedSyncAdapter : TrackingWatchedProvider {
     override val providerId: TrackingProviderId = TrackingProviderId.TRAKT
-    private val log = Logger.withTag("TraktWatchedSync")
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = false
@@ -49,6 +50,8 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
         pageSize: Int,
     ): List<WatchedItem> {
         val headers = TraktAuthRepository.authorizedHeaders() ?: run {
+            // Failing keeps the watched history; an empty answer would replace it.
+            check(!TraktAuthRepository.isAuthenticated.value) { "Trakt token could not be renewed" }
             setExtraWatchedKeys(profileId, emptySet())
             return emptyList()
         }
@@ -165,40 +168,43 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
             ),
         )
 
-        val response = runCatching {
-            httpRequestRaw(
-                method = "POST",
-                url = "$BASE_URL/sync/history",
-                body = body,
-                headers = jsonHeaders(headers),
-            )
-        }.onFailure { e ->
-            if (e is CancellationException) throw e
-            log.w { "Failed to push watched items to Trakt: ${e.message}" }
-        }.getOrNull()
+        try {
+            val response = postHistory("$BASE_URL/sync/history", body, headers)
 
-        val responseBody = response?.body?.takeIf { it.isNotBlank() }?.let { payload ->
-            runCatching { json.decodeFromString<TraktHistoryAddResponseDto>(payload) }.getOrNull()
-        }
-        val shouldRetryRemap = shows.isNotEmpty() && (
-            response == null ||
-                response.status !in 200..299 ||
+            val responseBody = response.body.takeIf { it.isNotBlank() }?.let { payload ->
+                runCatching { json.decodeFromString<TraktHistoryAddResponseDto>(payload) }.getOrNull()
+            }
+            val shouldRetryRemap = shows.isNotEmpty() && (
                 hasHistoryAddNotFound(responseBody) ||
-                !hasSuccessfulHistoryAdd(responseBody)
-        )
-        if (shouldRetryRemap) {
-            val episodeItems = items.filter {
-                it.season != null && it.episode != null &&
-                    it.type.trim().lowercase() !in listOf("movie", "film")
+                    !hasSuccessfulHistoryAdd(responseBody)
+            )
+            if (shouldRetryRemap) {
+                val episodeItems = items.filter {
+                    it.season != null && it.episode != null &&
+                        it.type.trim().lowercase() !in listOf("movie", "film")
+                }
+                if (episodeItems.isNotEmpty()) {
+                    retryWithRemappedEpisodes(headers, episodeItems)
+                }
             }
-            if (episodeItems.isNotEmpty()) {
-                retryWithRemappedEpisodes(headers, episodeItems)
+        } finally {
+            if (shows.isNotEmpty()) {
+                TraktWatchedShowSnapshotRepository.clear()
             }
-        }
-        if (shows.isNotEmpty()) {
-            TraktWatchedShowSnapshotRepository.clear()
         }
     }
+
+    private suspend fun postHistory(url: String, body: String, headers: Map<String, String>): RawHttpResponse =
+        postTraktHistory(
+            send = {
+                httpRequestRaw(
+                    method = "POST",
+                    url = url,
+                    body = body,
+                    headers = jsonHeaders(headers),
+                )
+            },
+        )
 
     private suspend fun retryWithRemappedEpisodes(
         headers: Map<String, String>,
@@ -231,17 +237,7 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
             ),
         )
 
-        runCatching {
-            httpRequestRaw(
-                method = "POST",
-                url = "$BASE_URL/sync/history",
-                body = retryBody,
-                headers = jsonHeaders(headers),
-            )
-        }.onFailure { e ->
-            if (e is CancellationException) throw e
-            log.w { "Failed to push remapped episodes to Trakt: ${e.message}" }
-        }
+        postHistory("$BASE_URL/sync/history", retryBody, headers)
     }
 
     override suspend fun delete(
@@ -280,36 +276,27 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
             ),
         )
 
-        val response = runCatching {
-            httpRequestRaw(
-                method = "POST",
-                url = "$BASE_URL/sync/history/remove",
-                body = body,
-                headers = jsonHeaders(headers),
-            )
-        }.onFailure { e ->
-            if (e is CancellationException) throw e
-            log.w { "Failed to remove watched items from Trakt: ${e.message}" }
-        }.getOrNull()
+        try {
+            val response = postHistory("$BASE_URL/sync/history/remove", body, headers)
 
-        val episodeItems = items.filter {
-            it.season != null && it.episode != null &&
-                it.type.trim().lowercase() !in listOf("movie", "film")
-        }
-        val responseBody = response?.body?.takeIf { it.isNotBlank() }?.let { payload ->
-            runCatching { json.decodeFromString<TraktHistoryRemoveResponseDto>(payload) }.getOrNull()
-        }
-        val shouldRetryRemap = episodeItems.isNotEmpty() && (
-            response == null ||
-                response.status !in 200..299 ||
+            val episodeItems = items.filter {
+                it.season != null && it.episode != null &&
+                    it.type.trim().lowercase() !in listOf("movie", "film")
+            }
+            val responseBody = response.body.takeIf { it.isNotBlank() }?.let { payload ->
+                runCatching { json.decodeFromString<TraktHistoryRemoveResponseDto>(payload) }.getOrNull()
+            }
+            val shouldRetryRemap = episodeItems.isNotEmpty() && (
                 hasHistoryRemoveNotFound(responseBody) ||
-                (responseBody?.deleted?.episodes ?: 0) == 0
-        )
-        if (shouldRetryRemap) {
-            retryDeleteWithRemappedEpisodes(headers, episodeItems)
-        }
-        if (shows.isNotEmpty()) {
-            TraktWatchedShowSnapshotRepository.clear()
+                    (responseBody?.deleted?.episodes ?: 0) == 0
+            )
+            if (shouldRetryRemap) {
+                retryDeleteWithRemappedEpisodes(headers, episodeItems)
+            }
+        } finally {
+            if (shows.isNotEmpty()) {
+                TraktWatchedShowSnapshotRepository.clear()
+            }
         }
     }
 
@@ -344,17 +331,7 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
             ),
         )
 
-        runCatching {
-            httpRequestRaw(
-                method = "POST",
-                url = "$BASE_URL/sync/history/remove",
-                body = retryBody,
-                headers = jsonHeaders(headers),
-            )
-        }.onFailure { e ->
-            if (e is CancellationException) throw e
-            log.w { "Failed to remove remapped episodes from Trakt: ${e.message}" }
-        }
+        postHistory("$BASE_URL/sync/history/remove", retryBody, headers)
     }
 
     private fun WatchedItem.watchedAtIso(): String? =
@@ -499,6 +476,26 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
         normalizeWatchedMarkedAtEpochMs(epochMs).epochMsToUtcIso()
             ?.removeSuffix("Z")?.plus(".000Z")
             ?: "unknown"
+}
+
+/**
+ * Sends a history change and fails on any error reply, so the caller logs it. Only a rate limit is
+ * retried: Trakt did not take the request then, while after a server error it may have.
+ */
+internal suspend fun postTraktHistory(
+    send: suspend () -> RawHttpResponse,
+    sleep: suspend (Long) -> Unit = { delayMs -> delay(delayMs) },
+): RawHttpResponse {
+    var response = send()
+    if (response.status == 429) {
+        val retryAfter = response.headers.entries
+            .firstOrNull { (name, _) -> name.equals("retry-after", ignoreCase = true) }
+            ?.value
+        sleep(traktWatchedRetryDelayMs(attempt = 0, retryAfterSeconds = retryAfter))
+        response = send()
+    }
+    if (response.status !in 200..299) throw TraktWatchedHttpException(response.status)
+    return response
 }
 
 internal fun WatchedItem.shouldSyncToTraktHistory(): Boolean {

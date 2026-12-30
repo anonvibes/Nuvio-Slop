@@ -164,6 +164,15 @@ object TraktLibraryRepository {
 
             val headers = TraktAuthRepository.authorizedHeaders()
             if (headers == null) {
+                // Still signed in means the token could not be renewed this time: keep the library.
+                if (TraktAuthRepository.isAuthenticated.value) {
+                    _uiState.value = current.copy(
+                        isLoading = false,
+                        hasLoaded = true,
+                        errorMessage = getString(Res.string.trakt_library_load_failed),
+                    )
+                    return
+                }
                 _uiState.value = TraktLibraryUiState()
                 lastRefreshAtMs = 0L
                 lastListTabsRefreshAtMs = 0L
