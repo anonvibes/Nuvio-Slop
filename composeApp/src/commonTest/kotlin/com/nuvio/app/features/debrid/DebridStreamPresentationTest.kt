@@ -17,6 +17,17 @@ import kotlin.test.assertFalse
 
 class DebridStreamPresentationTest {
     @Test
+    fun `any minimum quality requires no resolution`() {
+        val preferences = DebridStreamPresentation.effectivePreferences(DebridSettings(streamMaxResults = 5))
+
+        assertEquals(emptyList(), preferences.requiredResolutions)
+        val saved = DebridStreamPreferences(
+            requiredResolutions = DebridStreamResolution.entries - DebridStreamResolution.UNKNOWN,
+        )
+        assertEquals(emptyList(), saved.withoutImpliedResolutionRule().requiredResolutions)
+    }
+
+    @Test
     fun `formats cached addon torrent streams with custom templates`() {
         val stream = localTorboxStream(
             filename = "Lost.S01E01.2160p.WEB-DL.H265.AAC-NAKSU.mkv",

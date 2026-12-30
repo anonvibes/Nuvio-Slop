@@ -239,9 +239,7 @@ internal object DebridStreamMetadata {
                     DebridStreamSortCriterion(DebridStreamSortKey.SIZE, DebridStreamSortDirection.ASC),
                 )
             },
-            requiredResolutions = DebridStreamResolution.defaultOrder.filter {
-                it.value >= settings.streamMinimumQuality.minResolution && it != DebridStreamResolution.UNKNOWN
-            },
+            requiredResolutions = resolutionsForMinimumQuality(settings.streamMinimumQuality),
         )
         preferences = when (settings.streamDolbyVisionFilter) {
             DebridStreamFeatureFilter.ANY -> preferences
