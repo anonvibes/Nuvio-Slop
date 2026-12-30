@@ -134,7 +134,13 @@ object ProfileSettingsSync {
         ProviderCredentialSync.onProfileChanged()
     }
 
-    suspend fun pull(profileId: Int): Boolean {
+    suspend fun pull(profileId: Int): Boolean = sync(profileId, edited = false)
+
+    /**
+     * Brings this device and the cloud into line. An [edited] setting is uploaded this way too, so
+     * an upload never replaces the cloud copy without reading it first.
+     */
+    private suspend fun sync(profileId: Int, edited: Boolean): Boolean {
         ensureRepositoriesLoaded()
         return syncMutex.withLock {
             if (ProfileRepository.activeProfileId != profileId) {
@@ -162,7 +168,7 @@ object ProfileSettingsSync {
                 // A new platform may have no settings blob yet, while the profile's
                 // shared TMDB preferences already exist. Still pull those, preserving
                 // this device's other settings when there is no platform blob.
-                if (remoteJson == null && unsent) return@withLock pushCurrentProfileToRemoteLocked(profileId)
+                if (remoteJson == null && (unsent || edited)) return@withLock pushCurrentProfileToRemoteLocked(profileId)
                 val baseJson = remoteJson ?: json.encodeToJsonElement(MobileProfileSettingsBlob.serializer(), localBlob).jsonObject
 
                 var applied = false
@@ -173,7 +179,8 @@ object ProfileSettingsSync {
                         json.decodeFromJsonElement(MobileProfileSettingsBlob.serializer(), baseJson)
                     }.getOrElse { error ->
                         log.e(error) { "pull(profileId=$profileId) — failed to decode remote settings blob" }
-                        return@withLock unsent && pushCurrentProfileToRemoteLocked(profileId)
+                        // A record that cannot be read is never replaced.
+                        return@withLock false
                     }
                     val remoteSignature = buildSignature(remoteBlob)
                     if (remoteSignature == localSignature) {
@@ -190,13 +197,7 @@ object ProfileSettingsSync {
                         cloudUpdatedAt = remoteRow?.updatedAt,
                         cloudChangedSinceSync = remoteSignature != synced,
                     )
-                    // Setting by setting, so an unsent change does not undo what another device changed.
-                    val reconciled = when {
-                        synced != null -> mergeSettings(synced, localSignature, remoteSignature, localWins)
-                        // Nothing to compare with: one copy wins whole.
-                        unsent && localWins -> localSignature
-                        else -> remoteSignature
-                    }
+                    val reconciled = reconcileSettings(synced, localSignature, remoteSignature, localWins)
 
                     if (ProfileRepository.activeProfileId != profileId) return@withLock false
                     var upload = false
@@ -236,20 +237,13 @@ object ProfileSettingsSync {
         }
     }
 
-    suspend fun pushCurrentProfileToRemote(): Boolean {
-        ensureRepositoriesLoaded()
-        return syncMutex.withLock {
-            pushCurrentProfileToRemoteLocked()
-        }
-    }
-
-    private suspend fun pushCurrentProfileToRemoteLocked(expectedProfileId: Int? = null): Boolean {
+    private suspend fun pushCurrentProfileToRemoteLocked(expectedProfileId: Int): Boolean {
         return runCatching {
             val captured = ProfileRepository.settingsGuard.capture {
                 exportSettingsBlob() to TmdbSettingsStorage.loadPendingPreferences(ProfileRepository.activeProfileId)
             }
             val profileId = captured.token.profileId
-            if (expectedProfileId != null && profileId != expectedProfileId) return@runCatching false
+            if (profileId != expectedProfileId) return@runCatching false
             // Blob and profile id were captured together, so a profile switch during the
             // upload cannot publish the next profile's preferences under this one.
             val (blob, pending) = captured.value
@@ -262,7 +256,7 @@ object ProfileSettingsSync {
             }
             true
         }.onFailure { error ->
-            log.e(error) { "pushCurrentProfileToRemote() — FAILED" }
+            log.e(error) { "pushCurrentProfileToRemoteLocked(profileId=$expectedProfileId) — FAILED" }
         }.getOrDefault(false)
     }
 
@@ -407,7 +401,7 @@ object ProfileSettingsSync {
                     val authState = AuthRepository.state.value
                     if (authState !is AuthState.Authenticated || authState.isAnonymous || authState.sessionPending) return@collect
                     if (isApplyingRemoteBlob || isServerSyncInFlight) return@collect
-                    pushCurrentProfileToRemote()
+                    sync(profileId, edited = true)
                 }
         }
     }

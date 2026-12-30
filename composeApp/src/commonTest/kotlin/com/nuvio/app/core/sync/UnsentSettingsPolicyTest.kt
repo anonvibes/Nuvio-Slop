@@ -7,6 +7,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 class UnsentSettingsPolicyTest {
     private val editedAt = Instant.parse("2026-01-02T12:00:00Z").toEpochMilliseconds()
@@ -51,6 +53,42 @@ class UnsentSettingsPolicyTest {
         assertEquals(local, mergeSettings(base, local, remote, localWinsConflicts = true))
         assertEquals(remote, mergeSettings(base, local, remote, localWinsConflicts = false))
     }
+
+    @Test
+    fun withNoSyncedRecordTheCloudCopyWins() {
+        val local = json("""{"layout":"default"}""")
+        val remote = json("""{"layout":"theirs"}""")
+
+        assertEquals(remote, reconcileSettings(null, local, remote, localWinsConflicts = true))
+    }
+
+    @Test
+    fun optionsSavedTogetherAsTextAreMergedOneByOne() {
+        val base = group("""{"visible":true,"style":"wide","sort":"a"}""")
+        val local = group("""{"visible":false,"style":"wide","sort":"mine"}""")
+        val remote = group("""{"visible":true,"style":"poster","sort":"theirs"}""")
+
+        assertEquals(
+            group("""{"visible":false,"style":"poster","sort":"mine"}"""),
+            mergeSettings(base, local, remote, localWinsConflicts = true),
+        )
+        assertEquals(
+            group("""{"visible":false,"style":"poster","sort":"theirs"}"""),
+            mergeSettings(base, local, remote, localWinsConflicts = false),
+        )
+    }
+
+    @Test
+    fun textThatIsNotAGroupOfOptionsIsOneSetting() {
+        val base = group("")
+        val local = group("""{"sort":"mine"}""")
+        val remote = group("""{"sort":"theirs"}""")
+
+        assertEquals(local, mergeSettings(base, local, remote, localWinsConflicts = true))
+        assertEquals(remote, mergeSettings(base, local, remote, localWinsConflicts = false))
+    }
+
+    private fun group(text: String) = JsonObject(mapOf("payload" to JsonPrimitive(text)))
 
     private fun json(text: String) = Json.parseToJsonElement(text)
 
