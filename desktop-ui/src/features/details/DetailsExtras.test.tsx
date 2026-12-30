@@ -249,6 +249,19 @@ it('shows episode download progress and downloads an episode from its actions sh
   expect(screen.getByText('S1 E2 · Episode title 2')).toBeInTheDocument();
 });
 
+it('does not count specials as episodes before season 2', async () => {
+  const episode = (season: number, n: number) => ({ id: `show:${season}:${n}`, title: `Episode ${season}-${n}`, season, episode: n, released: '2020-01-01', thumbnail: null, overview: null, available: true, runtime: null, rating: null, seasonPoster: null });
+  const series = { ...meta('show'), type: 'series', videos: [episode(0, 1), episode(1, 1), episode(2, 1)] } as unknown as ExtrasMeta;
+  bridge.details = { media: { id: 'show', type: 'series' } };
+  bridge.settings = { items: [{ key: 'EPISODES', enabled: true, order: 0, tabGroup: null }] };
+  bridge.call.mockImplementation(async (method: string) => method === 'details.extras' ? series
+    : { episodes: [{ season: 1, episode: 1, watched: true }] });
+  render(<MemoryRouter><DetailsExtras type="series" id="show" /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Season 2' }));
+  fireEvent.contextMenu((await screen.findByText('Episode 2-1')).closest('button')!);
+  expect(await screen.findByRole('button', { name: 'Mark previous episodes unwatched' })).toBeInTheDocument();
+});
+
 it('opens the quality sheet from the download control on an episode card', async () => {
   const episode = { id: 'show:1:1', title: 'Pilot', season: 1, episode: 1, released: '2020-01-01', thumbnail: null, overview: null, available: true, runtime: null, rating: null, seasonPoster: null };
   bridge.details = { media: { id: 'show', type: 'series' } };

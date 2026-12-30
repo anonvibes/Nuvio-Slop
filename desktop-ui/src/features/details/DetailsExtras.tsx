@@ -454,7 +454,9 @@ function actionEpisodeCode(video: Video) {
   const code = video.episode == null ? `Season ${video.season ?? 0}` : `S${video.season ?? 0} E${video.episode}`;
   return code;
 }
-function compareEpisodes(a: Video, b: Video) { return (a.season ?? 0) - (b.season ?? 0) || (a.episode ?? 0) - (b.episode ?? 0) || (a.released ?? '').localeCompare(b.released ?? ''); }
+// Same order as Kotlin, which decides what counts as previous: specials last.
+function seasonOrder(video: Video) { return video.season != null && video.season > 0 ? video.season : Number.MAX_SAFE_INTEGER; }
+function compareEpisodes(a: Video, b: Video) { return seasonOrder(a) - seasonOrder(b) || (a.episode ?? 0) - (b.episode ?? 0) || (a.released ?? '').localeCompare(b.released ?? ''); }
 
 function InfoRow({ label, value }: { label: string; value: string }) {
   return <div className="details-info-row"><strong>{label}</strong><span>{value}</span></div>;
