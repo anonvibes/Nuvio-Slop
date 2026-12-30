@@ -1,6 +1,7 @@
 package com.nuvio.app.features.downloads
 
 import com.nuvio.app.core.storage.DesktopStorage
+import com.nuvio.app.features.player.encodeIllegalUrlCharacters
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -291,7 +292,7 @@ internal actual object DownloadsPlatformDownloader {
         rangeStart: Long?,
     ): HttpResponse<java.io.InputStream> {
         val builder = HttpRequest.newBuilder()
-            .uri(URI(request.sourceUrl))
+            .uri(URI(encodeIllegalUrlCharacters(request.sourceUrl)))
             .timeout(Duration.ofSeconds(60))
             .GET()
         request.sourceHeaders.forEach { (key, value) ->
