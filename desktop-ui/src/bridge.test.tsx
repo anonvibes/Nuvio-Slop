@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { flushSync } from 'react-dom';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { invoke } from '@tauri-apps/api/core';
 import AppRoot from './App';
 import { actions, call, disposeBridge, getSnapshot, refreshFeature, subscribe } from './bridge';
 import { isAutomaticStreamSelectionEnabled, streamAddonNames } from './features/streams/StreamsPage';
@@ -449,6 +450,15 @@ describe('desktop bridge UI workflow', () => {
     // Manifests settle with no addons installed: the empty state may now appear.
     await act(async () => { emit({ topic: 'addons', epoch: bridgeMock.epoch, revision: 402, data: { items: [] } }); });
     expect(await screen.findByText('Your home is ready for content')).toBeInTheDocument();
+  });
+
+  it('ends loading from the reply when Kotlin reuses an earlier search', async () => {
+    vi.mocked(invoke).mockImplementationOnce(async (_command, args) => {
+      const { id } = (args as { request: { id: string } }).request;
+      return { id, epoch: bridgeMock.epoch, result: { requestId: id, query: 'nothing', loading: false, error: null, shelves: [] } };
+    });
+    await actions.searchStart('nothing');
+    expect(getSnapshot().search).toMatchObject({ query: 'nothing', loading: false, error: null });
   });
 
   it('returns to the previous search results after viewing a title', async () => {

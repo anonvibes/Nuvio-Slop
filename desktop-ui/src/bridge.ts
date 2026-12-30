@@ -463,8 +463,13 @@ export const actions = {
   },
   async searchStart(query: string) {
     const id = requestId();
-    update((current) => ({ ...current, search: { requestId: id, query, loading: true, error: null, shelves: [] } }));
-    try { await call('search.start', { query }, true, id); }
+    const pending: Search = { requestId: id, query, loading: true, error: null, shelves: [] };
+    update((current) => ({ ...current, search: pending }));
+    try {
+      // Kotlin sends no event when it reuses an earlier result, so the reply is the only answer.
+      const reply = await call<Search | null>('search.start', { query }, true, id);
+      if (reply) update((current) => current.search === pending ? { ...current, search: reply } : current);
+    }
     catch (error) { update((current) => current.search.requestId === id ? { ...current, search: { ...current.search, loading: false, error: errorMessage(error) } } : current); }
   },
   async loadDetails(type: string, id: string) {
