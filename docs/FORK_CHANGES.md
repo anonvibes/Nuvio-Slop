@@ -52,7 +52,7 @@ Some debrid services answer a link that no longer works with a short "Something 
 
 ### Faster stream start-up: warm the stream before mpv opens it — 2026-12-06
 
-Measured first (scripts and data under `scripts/bench/` and `docs/benchmarks/torbox-resolve/`, the latter Git-ignored). Real plays took 7.3–13.5 s (mean 9.0 s) from the stream search to the first frame. Only about 1–2 s of that is the addon/debrid resolve. The rest is mpv opening a remote Matroska file with several sequential HTTP requests: the header, then a seek to the end for the index, back, then to the resume position. TorBox's storage (`*.tb-cdn.io`) answers a part of a file it hasn't served recently in about 1.2 s and a recently served part in about 0.5 s, and parallel requests work. The network round trip is about 65 ms, so the latency is server-side.
+Measured first. Real plays took 7.3–13.5 s (mean 9.0 s) from the stream search to the first frame. Only about 1–2 s of that is the addon/debrid resolve. The rest is mpv opening a remote Matroska file with several sequential HTTP requests: the header, then a seek to the end for the index, back, then to the resume position. TorBox's storage (`*.tb-cdn.io`) answers a part of a file it hasn't served recently in about 1.2 s and a recently served part in about 0.5 s, and parallel requests work. The network round trip is about 65 ms, so the latency is server-side.
 
 - **Warm-up** (`StreamStartupWarmup.kt`, desktopMain): started from `NativePlayback.start`'s resolve step (`desktop-bridge`) once the playable direct URL is known. It runs while the player window is prepared. It follows redirects with one-byte `Range` requests (at most 8 hops, 5 s budget), then, for resumes only, fetches in parallel the first 4 MB, the last 4 MB and an 8 MB window around the estimated resume offset (watch-progress fraction × size). Plays from the start only resolve: there the fetches compete with mpv's own reads of the head. The prototype measured no gain from the start, and the first app test was slower (11.0 s). Each fetch reads at most its range length, even from a server that ignores `Range`, and the data is discarded.
 - **Player source** (`NativePlayerController.createPlayer`): the create worker (off the EDT) asks `StreamStartupWarmup.sourceForPlayer` for the URL to open. That returns the final URL if it was resolved within the budget, else the original. It is single use and expires after 2 minutes. Only the URL mpv opens changes: `PlayerScreen`, subtitles, link reuse and progress keep the addon URL.
@@ -141,8 +141,6 @@ Fork behavior kept through the merge:
 - Desktop defaults stay: AMOLED on, libass off. Add-on moves keep the fork's per-profile allowlist instead of upstream's secondary-profile guard.
 - Addon subtitle rows keep the fork's numbered language titles.
 
-See [the batch report](UPSTREAM_SYNC_2026-12-11.md).
-
 ### Upstream 0.1.41-alpha integration — 2026-12-06
 
 The sync branch `codex/sync-upstream-0.1.41-alpha` merges upstream 0.1.41-alpha, which includes 0.1.40-alpha. The desktop pieces are:
@@ -164,8 +162,6 @@ Fork behavior kept through the merge:
 
 Fork code replaced: the per-track mpv codec lookup in `NativePlayerController` (upstream's track JSON now carries `codec`).
 
-See [the batch report](UPSTREAM_SYNC_2026-12-06.md).
-
 ### Upstream 0.1.39-alpha integration — 2026-11-27
 
 The sync branch `codex/sync-upstream-0.1.39-alpha` merges upstream 0.1.39-alpha. The new pieces are subtitle shadow blur, RTX HDR for SDR sources only, mouse-wheel volume in the player, foreground-only controller input, once-per-second download progress, a registered-session guard on addon pushes, Traditional Chinese and the desktop source-fallback unlock.
@@ -175,8 +171,6 @@ Home loading keeps the fork's pipeline (TTL cache, progressive previews, sliding
 Bridge and React changes:
 - The playback snapshot no longer locks source fallback behind the Android-only engine switch.
 - `generate-locales.mjs` maps `values-b+zh+Hant` to `zh-Hant` (the code `AppLanguage` saves) and treats `iw` as RTL.
-
-See [the batch report](UPSTREAM_SYNC_2026-11-27.md).
 
 ### Gamepad navigation in the React shell and the player — 2026-11-26
 
@@ -368,12 +362,6 @@ Desktop's unset `useLibass` preference now defaults to false, enabling the playe
 
 Home featured metadata and shared movie/series hover previews replace the plain IMDb label with the existing `/images/ratings/imdb.png` asset used by Details. A shared inline rating component keeps the logo and score aligned and sizes the logo relative to each metadata row's font. Existing Home and hover-preview tests verify the reused asset and score.
 
-### Readable updater release notes — 2026-10-25
-
-The update banner renders release notes as separate list items with hyphen markers, spacing and wrapped continuation lines. Older feeds have leading commit hashes and trailing author attribution removed at presentation. Desktop CI requests plain subject-only bullets from the shared release-note generator and uses `docs/releases/<version>.md` when present, so curated concise notes reach both GitHub and the updater feed. Other generator callers retain their existing format. The current release has a concise curated note file covering the shipped user-facing changes.
-
-Validation: all 16 updater tests and the frontend production build passed; the plain generator was checked against the actual 0.1.32.1 commit range. The published 0.1.32.1 feed and GitHub notes were updated from the curated file, with only the feed's checksum entry recalculated. Installer URLs, signatures and package checksum entries were preserved.
-
 ### Details title artwork loading — 2026-10-25
 
 Details shows a logo-sized shimmer while title artwork loads and decodes, then fades in the ready image instead of briefly displaying a large text title. It also waits while metadata is still loading before choosing a no-logo fallback. Missing artwork, download/decode failures and a failed image paint retain a readable text title. The retained-image hook exposes pending/failure state without changing existing URL-only consumers; an already decoded logo remains visible during enrichment and failed replacements. The placeholder reserves the normal responsive logo dimensions, announces loading accessibly and disables animation for reduced-motion users. Twenty targeted title-artwork, retained-image and Details navigation tests passed.
@@ -425,18 +413,6 @@ Removed the redundant standalone Profiles list. Existing `/profiles` links redir
 The earlier settled-list guard hid usable Kotlin hero previews until HomeRepository completed every catalog and preview page. On an empty cache, the featured skeleton therefore waited for the slowest request, in adult and kids profiles alike. React now displays the first nonempty Kotlin hero preview immediately, holds it during subsequent loading updates, and retains that first title in the completed selection if it is still eligible. Profile changes reset the selection; an empty completed Kotlin selection still removes it. Kotlin source/rating policies and catalog fetching remain authoritative and unchanged.
 
 Validation: all 17 targeted Home regression tests and the frontend production build passed. The user confirmed the fix works in the debug shell with an isolated copy of existing profiles/settings, empty content/artwork/webview caches and cached add-on manifests removed. Exact startup timings and a completely new account/install remain unmeasured; this removes a confirmed UI wait and does not guarantee a particular startup duration.
-
-### Flatpak CI dependency download recovery — 2026-10-22
-
-Previous successful Flatpak jobs installed Linux dependencies in 62–74 seconds and completed in roughly 13 minutes. Release 0.1.31.3's first attempt spent over 35 minutes fetching Ubuntu packages from the Azure archive, and its retry again remained in dependency installation for over 15 minutes. Flatpak CI now substitutes Ubuntu's main HTTPS archive for the Azure regional mirror and configures 30-second APT connection/inactivity timeouts with three retries. Other platform dependency setup is unchanged. A Flatpak-only build can be attached through `publish-ready` using `flatpak_run`; CI checks that the separate Flatpak job succeeded with identical application/version sources before downloading its artifact. The published packages/updater feed remain unchanged.
-
-### Publish completed packages while Flatpak finishes — 2026-10-22
-
-At the user's explicit request for release 0.1.31.3, the desktop CI workflow adds `publish-ready` with an existing source run ID. It requires successful Windows, both macOS and all three signed Linux updater-package jobs, identical application/version sources and nonempty signed updater targets. Only Flatpak may be absent. It publishes the original CI artifacts, checksums and full signed updater feed without rebuilding or local packaging. The same CI mode can append a subsequently completed Flatpak and refresh checksums while preserving the published updater feed/packages. Ordinary draft/publish runs still require all platforms. This is an explicit exception to the usual all-platform release sequence; Flatpak delivery remains pending until its artifact succeeds.
-
-### Release notes survive GitHub API failures — 2026-10-22
-
-The desktop release workflow falls back to offline repository-history notes when GitHub PR lookup fails, replacing any partial online output. Its empty-note fallback also runs offline. This addresses the repeated invalid-JSON failures in release run 39802032418 before platform builds started. Version/tag checks, platform tests, package validation and publication gates remain unchanged.
 
 ### Kotlin-style Media servers presentation — 2026-10-22
 
@@ -514,12 +490,6 @@ The add-on sync/import card now sits immediately below Kids profile settings. Ci
 
 Validation: 35 targeted Kotlin tests passed across storage restart/disconnect isolation, deleted-slot removal, credential sync, delayed device-auth scope, subtitle reconciliation/disabled state and kids-copy policy. All 404 frontend tests passed; the final editor refinement passed all 23 profile-editor tests again. Generated contracts, frontend production build, Rust formatting, all 9 Rust tests, embedded debug shell build and Kotlin runtime staging passed. The Supabase RPC contract check passed (42 client RPCs/50 migration functions), as did its 3 checker tests. No database migration/RPC shape changed; fresh/upgrade database runs remain CI checks because Docker is unavailable on this Windows host. Live TorBox/Premiumize account authorization, subtitle availability and hosted KidsScreen creation still require external-service acceptance. Automated regression tests use temporary stores and fake provider credentials. The rebuilt embedded Windows debug rewrite was launched successfully: its window responds and the frontend accepted the signed-in session with three existing profiles. Provider-login and subtitle/playback acceptance remain user-led.
 
-
-### Supabase upgrade-test database isolation — 2026-10-18
-
-GitHub run `39150021770` failed before migrations ran: Docker could not bind the upgrade database to host port 54322 (`address already in use`). RPC-contract and fresh-database checks passed. ECR throttling preceded the failure but the fallback image download succeeded, so it was not the final failure. The log does not identify the port owner; an ephemeral outbound connection is one possible cause.
-
-The disposable upgrade project now uses a unique project/container name and an available port from 15432–15531, below Linux's usual ephemeral connection range. Only its temporary configuration changes; repository/deployed configuration and database migrations are untouched. The helper rejects occupied ports and validates the resulting TOML. Two isolation/occupied-port tests, RPC checker tests and the RPC contract check pass locally, as does Bash syntax validation. Docker is unavailable on this Windows host, so the actual migration run remains a GitHub CI acceptance check.
 
 ### Card action popup spring motion — 2026-10-18
 
@@ -789,7 +759,7 @@ The same decoded-image gate now covers the title/clearlogo artwork on the left. 
 
 Hover trailers play in-app on supported desktop platforms through a new scoped `trailers.resolveHover` bridge method that reuses Kotlin's meta peek, hero-trailer selection, and platform YouTube resolution (no new scraping). Playback honors the `trailerPlaybackMode` capability (`in_app` on macOS/Linux, `external` on Windows), the saved hover-preview trailer/sound/start settings, and autoplay policy (muted start, sound only when permitted). A single-owner policy guarantees one preview player at a time with teardown on takeover, route/profile change, hidden window, unmount, errors, or ending; the poster artwork is always the fallback. CSP `media-src` gains `https:` (matching the existing `img-src` level) so backend-resolved streams can play; no frames, scripts, or connectors change. Hero trailer playback stays behind the bridge's unsupported flag. Native macOS/Linux playback validation is explicitly pending.
 
-Parity handoff: the checklist in `DESKTOP_UI_PARITY.md` moves implemented areas to `built`; nothing is marked user-accepted. Frontend evidence: 51 test files / 293 tests green, `tsc` + Vite production build green, contract and locale `--check` green, `:composeApp:compileKotlinDesktop` green. Locales ship as on-demand chunks (App ~854KB JS; English inlined). Remaining runtime acceptance — paired captures/recordings across themes, viewports, DPI, inputs, and platforms; large-list measurements; installed migration and second-update journeys; macOS/Linux trailer and package checks — requires the native app and is listed as pending, not claimed.
+Parity handoff: nothing is marked user-accepted. Frontend evidence: 51 test files / 293 tests green, `tsc` + Vite production build green, contract and locale `--check` green, `:composeApp:compileKotlinDesktop` green. Locales ship as on-demand chunks (App ~854KB JS; English inlined). Remaining runtime acceptance — paired captures/recordings across themes, viewports, DPI, inputs, and platforms; large-list measurements; installed migration and second-update journeys; macOS/Linux trailer and package checks — requires the native app and is listed as pending, not claimed.
 
 ### Rewrite details depth, secondary screens, and localization — 2026-10-16
 
@@ -824,10 +794,6 @@ Lists use duplicate-safe logical-ID keys (no index suffixes) across shelves, gri
 The settings bridge now projects Kotlin's full derived `ThemeColorPalette` per theme (accent variant, on-accent colors, focus ring/background, accent gradient, native accent) instead of only background/accent/surface. The React shell resolves the active entry — including the custom theme — from that canonical list, so custom themes use the same lerped surfaces as Kotlin rather than mapping the three raw editor slots directly onto background/accent/surface. AMOLED still overrides only the page background, matching `buildColorScheme`. Shared focus outlines use the palette focus ring.
 
 Shared color tokens follow `defaultNuvioThemeTokens`: sheet/dialog resolve to the elevated surface, popover to the card surface; primary buttons use on-accent content with accent-38% disabled state; settings switches use accent track with on-accent thumb (unchecked: border-default track, muted thumb); dialog scrims use black-56%; form errors use the palette danger. Motion durations tokenize `NuvioTokens.Motion` (sheet enter 300ms / exit 250ms); jelly/spring curves stay with existing navigation motion since springs have no CSS equivalent. Raw custom colors remain only as a fallback for backends predating the projection.
-
-### Automatic installation after update download — 2026-10-16
-
-The rewrite's Update action downloads and verifies the signed package, then immediately starts installation and restart without a separate confirmation button. The banner explains this before downloading and moves directly into installation afterward. A failed download never installs. An installation error keeps the verified download and offers Retry update, avoiding another download or an automatic retry loop. About's isolated banner preview remains a simulation.
 
 ### Rewrite welcome and release acceptance — 2026-10-16
 
@@ -931,27 +897,6 @@ The rewrite's stream metadata truncation preserves UTF-16 surrogate pairs. Previ
 
 Stream source tasks and desktop HTTP exchanges have a 60-second deadline. Navigating away cancels HTTP requests. Each source keeps its shimmer until optional debrid availability enrichment and presentation finish, then publishes its settled labels and ordering once. This prevents a temporary P2P list from flashing before TB Instant results. Availability enrichment has a 20-second deadline and falls back to unknown availability; other sources can finish independently. Processing failures settle loading state without allowing cancelled searches to overwrite newer requests. The rewrite stream-event subscription survives serialization failures and returns a visible error. Search phases, elapsed times, counts, and event delivery are recorded in `%APPDATA%/com.nuvio.media.desktop.preview/logs/bridge-diagnostics.log`; diagnostics exclude request URLs, response payloads, and credentials. Searches still fetch fresh sources on every entry.
 
-## Baseline and how to regenerate
-
-- **Upstream branch:** `NuvioMedia/NuvioDesktop` → `Dev`
-- **Last shared commit (merge base) when this was written:** `b1e00724` (2026-09-28, "fix(windows): bundle
-  jdk.accessibility so Access Bridge doesn't break launch (#747)")
-- **Fork-only commits:** 39 non-merge commits (plus 12 upstream-sync merges). About 10 are `bump version` and
-  several are CI/docs only.
-- **Net diff vs. upstream:** 172 files, +9.9k / −0.8k lines. About 45% of that is the Supabase backend
-  (migrations, tests, config).
-
-To check what has changed since this document was last updated:
-
-```bash
-git remote add upstream https://github.com/NuvioMedia/NuvioDesktop.git   # once
-git fetch upstream Dev
-git log --no-merges --oneline upstream/Dev..HEAD          # fork-only commits
-git diff --stat $(git merge-base HEAD upstream/Dev) HEAD  # full fork diff vs. upstream
-```
-
-Keep this file current: when a fork-only feature or fix lands, add it to the matching section below.
-
 ## React/Tauri desktop preview
 
 ### Signed rewrite updates and CI delivery — 2026-10-14
@@ -1051,7 +996,9 @@ The expanded preview includes profile CRUD/PINs, auth-server/device options, cat
 
 ---
 
-## 1. Own Supabase backend (version-controlled in `supabase/`)
+## 1. Own Supabase backend (removed from this repo)
+
+The `supabase/` folder and its check scripts described below were the parent fork's own server. Nuvio-Slop signs in to the official service and no longer carries them.
 
 Upstream's client talks to upstream's hosted Supabase project, and upstream keeps that schema private.
 Its `.gitignore` even excludes `supabase/migrations/`. This fork runs its own Supabase project, and the
@@ -1487,8 +1434,6 @@ Commits: `ebfe83f5`…`010ad2a2` (bumps), `679f78e2`, `5f320e3e`, `9b67e4e3`, `8
 
 The React rewrite's Settings hold popup follows Kotlin `ProfilePopupContent`: responsive avatar grid (two columns for four tiles), active check badge, Add Profile tile, inline PIN verification and hold/drag selection. It uses the Kotlin 0.96-to-1 scale and fade timing (180 ms enter; 140 ms fade/160 ms scale exit), retaining the popup until dismissal completes. Positioning chooses above/below the Settings trigger with viewport clamping. Episode thumbnails show white progress bars using `WatchProgressRepository.progressForVideo`, excluding completed/watched entries, in both list and horizontal layouts. Stream discovery and debrid resolution use parent-title artwork rather than episode thumbnails, consistent with the native player's opening artwork.
 
-- `scratch_debrid.diff` at the repo root is a leftover working diff (committed in `eee2644f`), not part of
-  the app. Safe to delete.
 - `StreamLoadTimeline` / `StreamLoadTimelineFile` and the `// STREAM-LOAD-TIMELINE` call sites are temporary
   instrumentation (§11).
 - `PlayerControlsAction.KeyboardHoldSpeedStart/End` (and their mapping in `NativePlayerController`) are dead code
@@ -1695,7 +1640,7 @@ The watch-party backend now lives in the separate `nuvio_backend` repository (mi
 
 ## Upstream 0.1.37-alpha integration (2026-11-17)
 
-Synced with upstream `65061186d` (0.1.37-alpha plus two commits); see `UPSTREAM_SYNC_2026-11-17.md` for conflict decisions.
+Synced with upstream `65061186d` (0.1.37-alpha plus two commits).
 
 - Stream searches are shared per title and episode (`StreamSearchSessions`), so the stream screen, the player's sources panel and next-episode search reuse one search. The fork's 60 s per-source timeout, generic error text and 20 s debrid-availability timeout are kept inside it.
 - Installing a tracking add-on now needs consent. The bridge's `addons.install` returns `trackingConsent` and the Settings → Addons page shows a consent dialog before repeating the call with `acceptTracking`. Default add-ons that need consent are skipped.
