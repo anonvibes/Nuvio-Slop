@@ -183,7 +183,10 @@ class DesktopBridgeRuntime {
     )
 
     private fun updateProfileSync() {
-        val auth = (AuthRepository.state.value as? AuthState.Authenticated)?.takeUnless { it.sessionPending }
+        val account = AuthRepository.state.value as? AuthState.Authenticated
+        val auth = account?.takeUnless { it.sessionPending }
+        // Edits made before an expired login is renewed need a time, or they cannot be weighed against the cloud.
+        if (account?.sessionPending == true) com.nuvio.app.core.sync.ProfileSettingsSync.startRecordingEdits()
         // AppGate starts these uploads in the Compose app. Without them an edit stays on this device
         // and the next pull replaces it. Both calls do nothing while already running; sign-out stops one.
         if (auth != null && !auth.isAnonymous) {

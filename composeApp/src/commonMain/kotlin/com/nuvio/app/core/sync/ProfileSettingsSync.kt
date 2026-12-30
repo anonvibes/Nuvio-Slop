@@ -105,10 +105,16 @@ object ProfileSettingsSync {
         get() = if (isDesktop) DESKTOP_SYNC_PLATFORM else MOBILE_SYNC_PLATFORM
 
     fun startObserving() {
-        if (observeJob?.isActive == true) return
         ensureRepositoriesLoaded()
         ProviderCredentialSync.startObserving()
         MediaServerSync.startObserving()
+        startRecordingEdits()
+    }
+
+    /** For a login that cannot be renewed yet: edits get a time now and are uploaded later. */
+    fun startRecordingEdits() {
+        if (observeJob?.isActive == true) return
+        ensureRepositoriesLoaded()
         observeLocalChangesAndPush()
     }
 
@@ -159,6 +165,8 @@ object ProfileSettingsSync {
                 if (remoteJson == null && unsent) return@withLock pushCurrentProfileToRemoteLocked(profileId)
                 val baseJson = remoteJson ?: json.encodeToJsonElement(MobileProfileSettingsBlob.serializer(), localBlob).jsonObject
 
+                var applied = false
+                var uploaded = false
                 isApplyingRemoteBlob = true
                 try {
                     val remoteBlob = runCatching {
@@ -177,34 +185,48 @@ object ProfileSettingsSync {
                         return@withLock false
                     }
 
-                    if (unsent && keepUnsentSettings(
-                            editedAtMs = pendingSettingsEditedAt(pending),
-                            cloudUpdatedAt = remoteRow?.updatedAt,
-                            cloudChangedSinceSync = remoteSignature != synced,
-                        )
-                    ) {
-                        return@withLock pushCurrentProfileToRemoteLocked(profileId)
+                    val localWins = keepUnsentSettings(
+                        editedAtMs = pendingSettingsEditedAt(pending),
+                        cloudUpdatedAt = remoteRow?.updatedAt,
+                        cloudChangedSinceSync = remoteSignature != synced,
+                    )
+                    // Setting by setting, so an unsent change does not undo what another device changed.
+                    val reconciled = when {
+                        synced != null -> mergeSettings(synced, localSignature, remoteSignature, localWins)
+                        // Nothing to compare with: one copy wins whole.
+                        unsent && localWins -> localSignature
+                        else -> remoteSignature
                     }
 
                     if (ProfileRepository.activeProfileId != profileId) return@withLock false
-                    var applied = false
-                    ProfileRepository.settingsGuard.runIfCurrent(captured.token) {
-                        if (buildSignature(exportSettingsBlob()) == localSignature && TmdbSettingsStorage.loadPendingPreferences(profileId) == pending) {
-                            applyRemoteBlob(remoteBlob)
-                            clearPendingIfUnchanged(profileId, pending)
-                            // What this device now holds, not what was sent: applying can keep local values.
-                            saveSyncedSignature(profileId, userId, epoch, buildSignature(exportSettingsBlob()))
+                    var upload = false
+                    val current = ProfileRepository.settingsGuard.runIfCurrent(captured.token) {
+                        val now = buildSignature(exportSettingsBlob())
+                        // What was changed here while the cloud copy was being fetched stays.
+                        val merged = mergeSettings(localSignature, now, reconciled, localWinsConflicts = true)
+                        if (merged != now) {
+                            applyRemoteBlob(json.decodeFromJsonElement(MobileProfileSettingsBlob.serializer(), merged))
                             skipNextPushSignature = currentObservedStateSignature()
                             applied = true
                         }
+                        if (merged == remoteSignature) {
+                            clearPendingIfUnchanged(profileId, pending)
+                            // What this device now holds, not what was sent: applying can keep local values.
+                            saveSyncedSignature(profileId, userId, epoch, buildSignature(exportSettingsBlob()))
+                        } else {
+                            // What the cloud holds, so a failed upload is still seen as unsent.
+                            saveSyncedSignature(profileId, userId, epoch, remoteSignature)
+                            upload = true
+                        }
                     }
-                    if (!applied) return@withLock false
+                    if (!current) return@withLock false
+                    if (upload) uploaded = pushCurrentProfileToRemoteLocked(profileId)
                 } finally {
                     isApplyingRemoteBlob = false
                 }
 
-                log.i { "pull(profileId=$profileId) — applied remote settings blob" }
-                true
+                if (applied) log.i { "pull(profileId=$profileId) — applied remote settings blob" }
+                applied || uploaded
             } catch (error: Exception) {
                 log.e(error) { "pull(profileId=$profileId) — FAILED" }
                 false
@@ -383,7 +405,7 @@ object ProfileSettingsSync {
                     if (!changed) return@collect
                     markIfUnsent(profileId)
                     val authState = AuthRepository.state.value
-                    if (authState !is AuthState.Authenticated || authState.isAnonymous) return@collect
+                    if (authState !is AuthState.Authenticated || authState.isAnonymous || authState.sessionPending) return@collect
                     if (isApplyingRemoteBlob || isServerSyncInFlight) return@collect
                     pushCurrentProfileToRemote()
                 }
