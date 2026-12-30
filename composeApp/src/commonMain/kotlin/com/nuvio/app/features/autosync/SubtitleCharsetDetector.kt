@@ -309,8 +309,11 @@ internal object SubtitleCharsetDetector {
             val b = bytes[i].toInt() and 0xFF
             if (b in 0xA1..0xBF) thaiConsonantsEarly++
         }
-        // Mostly ASCII letters means Latin text with accents (Polish, Spanish), not Thai.
-        if (thaiConsonantsEarly * 4 >= nonAscii && thaiConsonantsEarly >= 4 && asciiLetters < nonAscii) {
+        // Mostly ASCII letters in short accent runs means Latin text (Polish, Spanish), not Thai.
+        // Long runs keep styled Thai files, full of ASCII tag words, on the Thai path.
+        if (thaiConsonantsEarly * 4 >= nonAscii && thaiConsonantsEarly >= 4 &&
+            (asciiLetters < nonAscii || maxConsecutiveNonAscii >= 6)
+        ) {
             return CHARSET_WIN874
         }
 
