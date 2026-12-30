@@ -30,9 +30,7 @@
     return event;
   };
   const tap = code => { key("keydown", code); key("keyup", code); };
-  const modalOpen = () => {
-    try { return typeof activeModal !== "undefined" && Boolean(activeModal); } catch (_) { return false; }
-  };
+  const modalOpen = () => Boolean(activeModal);
 
   const pressA = () => {
     const focused = document.activeElement;

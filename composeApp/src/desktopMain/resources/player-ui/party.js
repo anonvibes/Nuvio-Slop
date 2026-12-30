@@ -31,7 +31,6 @@ const partyChatInput = document.getElementById("partyChatInput");
 const partyChatSend = document.getElementById("partyChatSend");
 const partyCodeLength = 6;
 const partyChatAvatarSize = 28;
-const partyChatMaxLength = 500;
 const partyChatMaxInputHeight = 102;
 const partyChatCompactHeight = 150;
 const partyChatBottomSlack = 24;
@@ -54,23 +53,15 @@ let partyChatNewestKey = "";
 let partyChatNewBelow = false;
 let partyChatScrollFrame = 0;
 let partyChatSignature = "";
-let partyChatComposerFrame = 0;
 const partyChatRows = new Map();
 
 const currentParty = () => (state.party && typeof state.party === "object" ? state.party : {});
 
-const partyLabel = (key, fallback = "") => {
-  const labels = currentParty().labels;
-  const value = labels && typeof labels === "object" ? labels[key] : "";
-  return String(value || fallback);
-};
+const partyLabel = (key, fallback = "") => currentParty().labels?.[key] || fallback;
 
 const partyMembers = () => normalizeItems(currentParty().members);
 
-const currentPartyChat = () => {
-  const chat = currentParty().chat;
-  return chat && typeof chat === "object" ? chat : {};
-};
+const currentPartyChat = () => currentParty().chat ?? {};
 
 const partyUnreadCount = () => (currentParty().active ? Math.max(0, Number(currentPartyChat().unread) || 0) : 0);
 
@@ -638,7 +629,7 @@ const updatePartyChatComposer = () => {
 };
 
 const sendPartyChatMessage = () => {
-  const text = partyChatInput.value.trim().slice(0, partyChatMaxLength);
+  const text = partyChatInput.value.trim();
   if (!text) return;
   send(`partyChatSend:${partyEncodeText(text)}`, 0);
   partyChatInput.value = "";
@@ -667,7 +658,6 @@ const renderPartyChat = visible => {
   const firstRender = !partyChatReady;
   syncPartyChatRows(messages);
   partyChatEmpty.hidden = messages.length > 0;
-  partyChatEmpty.classList.toggle("compact", partyChatViewport.clientHeight < partyChatCompactHeight);
   if (firstRender) updatePartyChatComposer();
 };
 
@@ -774,14 +764,7 @@ partyTabChat.addEventListener("click", event => {
   setPartyTab("chat");
 });
 
-partyChatInput.addEventListener("input", () => {
-  partyChatSend.disabled = !partyChatInput.value.trim();
-  if (partyChatComposerFrame) return;
-  partyChatComposerFrame = window.requestAnimationFrame(() => {
-    partyChatComposerFrame = 0;
-    updatePartyChatComposer();
-  });
-});
+partyChatInput.addEventListener("input", updatePartyChatComposer);
 
 partyChatInput.addEventListener("keydown", event => {
   if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
@@ -811,11 +794,9 @@ partyChatViewport.addEventListener("click", event => {
   partyChatInput.blur();
 });
 
-if (window.ResizeObserver) {
-  new ResizeObserver(() => {
-    partyChatEmpty.classList.toggle("compact", partyChatViewport.clientHeight < partyChatCompactHeight);
-  }).observe(partyChatViewport);
-}
+new ResizeObserver(() => {
+  partyChatEmpty.classList.toggle("compact", partyChatViewport.clientHeight < partyChatCompactHeight);
+}).observe(partyChatViewport);
 
 partyButton.addEventListener("click", event => {
   event.stopPropagation();
