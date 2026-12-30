@@ -500,6 +500,10 @@ MpvApi &mpvApi() {
     return api;
 }
 
+// Plain C callers (player_bridge_capi.inc) receive events through these instead of a Java sink.
+typedef void (*NuvioPlayerEventCallback)(void *userData, const char *type, double value);
+typedef void (*NuvioPlayerLogCallback)(void *userData, const char *prefix, int level, const char *text);
+
 class WindowsMpvWebPlayer;
 LRESULT CALLBACK messageWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
 LRESULT CALLBACK containerWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
@@ -777,6 +781,13 @@ public:
     // ClearKey keys for FFmpeg's DASH/MP4/HLS demuxers (see clearKeyLavfOptions), set before
     // initialize() starts the UI thread that reads it. Never logged.
     std::string lavfOptions;
+
+    // C interface only (player_bridge_capi.inc): call before initialize(). The JNI path never sets these.
+    void setCCallbacks(NuvioPlayerEventCallback eventCallback, NuvioPlayerLogCallback logCallback, void *userData) {
+        cEventCallback = eventCallback;
+        cLogCallback = logCallback;
+        cCallbackUserData = userData;
+    }
 
     void initialize(
         HWND host,
@@ -1483,6 +1494,10 @@ private:
     jobject eventSink = nullptr;
     jmethodID eventMethod = nullptr;
     jmethodID logMethod = nullptr;
+    // Set only by the C interface, before initialize(); null for the JNI path.
+    NuvioPlayerEventCallback cEventCallback = nullptr;
+    NuvioPlayerLogCallback cLogCallback = nullptr;
+    void *cCallbackUserData = nullptr;
 
     std::atomic_bool controlsWebReady = false;
     bool deferPresentation = false;
@@ -2303,6 +2318,10 @@ private:
     }
 
     void sendPlayerEvent(const std::string &type, double value) {
+        if (cEventCallback) {
+            cEventCallback(cCallbackUserData, type.c_str(), value);
+            return;
+        }
         if (!eventSink || !eventMethod) return;
         bool didAttach = false;
         JNIEnv *env = jniEnvDidAttach(&didAttach);
@@ -2322,6 +2341,10 @@ private:
     }
 
     void sendPlayerLog(const char *prefix, int level, const char *text) {
+        if (cLogCallback) {
+            if (text) cLogCallback(cCallbackUserData, prefix ? prefix : "", level, text);
+            return;
+        }
         if (!eventSink || !logMethod || !text) return;
         bool didAttach = false;
         JNIEnv *env = jniEnvDidAttach(&didAttach);
@@ -3381,3 +3404,6 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setSubtitleAppeara
 
 // Seek-bar thumbnails: a second, headless mpv per player.
 #include "seek_thumbnailer.h"
+
+// Plain C interface for callers without a JVM (the Rust engine).
+#include "player_bridge_capi.inc"
