@@ -844,8 +844,10 @@ object CollectionEditorRepository {
     }
 
     fun save(): Boolean {
+        if (_uiState.value.title.isBlank()) return false
+        // A folder still open in the folder editor is part of what the user is saving.
+        saveFolderEdit()
         val state = _uiState.value
-        if (state.title.isBlank()) return false
 
         val collection = Collection(
             id = state.collectionId,
