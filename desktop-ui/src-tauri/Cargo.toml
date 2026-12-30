@@ -28,3 +28,7 @@ tokio-util = { version = "0.7", features = ["rt"] }
 [features]
 custom-protocol = ["tauri/custom-protocol"]
 
+[profile.release]
+# Local rebuilds reuse the last one. On GitHub the step that installs Rust sets CARGO_INCREMENTAL=0, which wins over this.
+# If a local build misbehaves, delete target/release/incremental.
+incremental = true
