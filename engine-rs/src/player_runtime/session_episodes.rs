@@ -164,7 +164,7 @@ impl PlaybackSession {
                 let video_id =
                     crate::watch::build_playback_video_id(parent_id, video.season, video.episode, Some(video.id.as_str()));
                 let watched = progress.get(&video_id).is_some_and(|p| p.is_effectively_completed())
-                    || crate::watch::WatchingActions::is_episode_watched_in(&app, &watched_keys, parent_type, parent_id, &video);
+                    || crate::watch::WatchingState::is_episode_watched_in(&app, &watched_keys, parent_type, parent_id, &video);
                 let season = video.season.unwrap_or(0).max(0);
                 if !seasons.contains(&season) {
                     seasons.push(season);

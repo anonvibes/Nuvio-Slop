@@ -744,7 +744,7 @@ impl PlaybackSession {
                 let completed = self.episode_progress(&app, video).is_some_and(|p| p.is_effectively_completed());
                 blurred = !completed && {
                     let watched_keys = app.watch.watched_repository.ui_state.with(|s| s.watched_keys.clone());
-                    !crate::watch::WatchingActions::is_episode_watched_in(
+                    !crate::watch::WatchingState::is_episode_watched_in(
                         &app,
                         &watched_keys,
                         &self.args.parent_meta_type,
