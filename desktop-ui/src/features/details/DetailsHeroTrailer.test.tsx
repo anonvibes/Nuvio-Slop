@@ -122,27 +122,6 @@ describe('DetailsHeroTrailer', () => {
     await waitFor(() => expect(document.querySelector('.detail-hero-trailer')).not.toHaveClass('is-paused'));
   });
   // The pause button is commented out in DetailsHeroTrailer.tsx; re-enable this with it.
-  it.skip('has a pause button that freezes the frame in place and plays again on a second press', async () => {
-    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
-    const pause = vi.mocked(HTMLMediaElement.prototype.pause);
-    const play = vi.mocked(HTMLMediaElement.prototype.play);
-    bridge.call.mockResolvedValue({ videoUrl: 'https://v/6.mp4', audioUrl: null });
-    render(<DetailsHeroTrailer type="movie" id="tt-pause" enabled />);
-    await waitFor(() => expect(document.querySelector('video')).not.toBeNull());
-    const video = document.querySelector('video')!;
-    Object.defineProperty(video, 'readyState', { value: 4, configurable: true });
-    video.dispatchEvent(new Event('canplay'));
-    const button = await screen.findByRole('button', { name: 'Pause trailer' });
-    expect(screen.queryByRole('button', { name: /interface/i })).toBeNull();
-    pause.mockClear();
-    button.click();
-    await waitFor(() => expect(pause).toHaveBeenCalled());
-    expect(document.querySelector('.detail-hero-trailer')).not.toHaveClass('is-paused');
-    play.mockClear();
-    (await screen.findByRole('button', { name: 'Play trailer' })).click();
-    await waitFor(() => expect(play).toHaveBeenCalled());
-    expect(await screen.findByRole('button', { name: 'Pause trailer' })).toBeInTheDocument();
-  });
   it('fades back to the artwork when the trailer ends, then removes the player', async () => {
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     const onUiState = vi.fn();

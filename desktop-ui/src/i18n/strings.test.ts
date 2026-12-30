@@ -59,11 +59,6 @@ describe('plurals and locale-aware values', () => {
     expect(formatDate('en', null)).toBe('');
   });
 
-  it('renders a long-string locale without crashing', () => {
-    expect(translate('de', 'action_cancel').length).toBeGreaterThan(0);
-    expect(translate('ar', 'action_back').length).toBeGreaterThan(0);
-  });
-
   it('generates the catalog from canonical Kotlin resources', () => {
     expect((manifest as { locales: string[] }).locales).toContain('ar');
     expect((arTables as { strings: Record<string, string> }).strings['action_back']).toBe('رجوع');

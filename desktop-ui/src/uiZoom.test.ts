@@ -8,6 +8,7 @@ vi.mock('@tauri-apps/api/webview', () => ({ getCurrentWebview: () => ({ setZoom 
 beforeEach(() => { window.localStorage.clear(); setZoom.mockClear(); Object.assign(window, { __TAURI_INTERNALS__: {} }); });
 afterEach(() => { delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__; });
 
+// Good test: caught quick Ctrl +/- presses applying zoom sizes out of order (Dec 2026).
 it('leaves the window alone by default and steps with Ctrl +, Ctrl - and Ctrl 0', async () => {
   const uninstall = initializeUiZoom();
   expect(setZoom).not.toHaveBeenCalled();

@@ -55,6 +55,7 @@ it('finds Size range and related Result management controls by their real destin
   expect(searchSettings('addon')[0]?.route).toBe('/settings/content/addons');
 });
 
+// Good test: caught a duplicated settings search entry (Dec 2026).
 it('ranks specific controls, handles synonyms, punctuation and a small typo', () => {
   expect(searchSettings('how do i change captions size')[0]?.key).toBe('subtitle-size');
   expect(searchSettings('subtile size')[0]?.key).toBe('subtitle-size');

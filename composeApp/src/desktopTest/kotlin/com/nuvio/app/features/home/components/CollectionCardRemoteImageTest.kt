@@ -73,7 +73,8 @@ class CollectionCardRemoteImageTest {
                 compose.mainClock.advanceTimeBy(200)
                 Thread.sleep(20)
             }
-            repeat(200) { round ->
+            // The two delays below form 28 combinations; 56 rounds covers each one twice.
+            repeat(56) { round ->
                 compose.runOnIdle { visible = true }
                 repeat(1 + round % 4) {
                     compose.mainClock.advanceTimeBy(150)

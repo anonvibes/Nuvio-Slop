@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { CollectionEditorPage } from './collections/CollectionsPages';
 import { useDisintegratingRemoval } from '../components/disintegration';
@@ -65,7 +65,7 @@ it('does not merge an old company page into a newly opened company', async () =>
   render(<MemoryRouter initialEntries={['/entity/company/1']}><Link to="/entity/company/2">Next studio</Link><Routes><Route path="/entity/:kind/:entityId" element={<EntityPage />} /></Routes></MemoryRouter>);
   await screen.findByRole('heading', { name: 'Studio 1' });
   // The rail's end is visible at once, so its next page is requested (and held by `delayed`).
-  expect(bridge.call.mock.calls.some(([method]) => method === 'details.entity.page')).toBe(true);
+  await waitFor(() => expect(bridge.call.mock.calls.some(([method]) => method === 'details.entity.page')).toBe(true));
   fireEvent.click(screen.getByRole('link', { name: 'Next studio' }));
   await screen.findByRole('heading', { name: 'Studio 2' });
   await act(async () => release({ page: 2, hasMore: false, items: [media('Late Studio 1 movie')] }));
