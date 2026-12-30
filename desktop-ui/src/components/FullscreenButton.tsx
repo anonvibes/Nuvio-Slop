@@ -46,7 +46,7 @@ export function FullscreenButton({ onError, inline = false }: { onError?: (messa
       const value = await appWindow.isFullscreen();
       lastKnownFullscreen = value;
       setFullscreen(value);
-    } catch (error) { onError?.(String(error)); }
+    } catch (error) { onError?.(error instanceof Error ? error.message : String(error)); }
     finally { setBusy(false); }
   };
 

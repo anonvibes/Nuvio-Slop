@@ -43,6 +43,7 @@ export function EntityPage() {
   const [entity, setEntity] = useState<EntityBrowse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
   const [railPages, setRailPages] = useState<Record<string, RailPage>>({});
   const [railBusy, setRailBusy] = useState('');
   const generation = useRef(0);
@@ -67,7 +68,7 @@ export function EntityPage() {
       .catch((cause) => { if (generation.current === generationAtCall) setError(cause instanceof Error ? cause.message : String(cause)); })
       .finally(() => { if (generation.current === generationAtCall) setLoading(false); });
     return () => { generation.current += 1; };
-  }, [kind, entityId, sessionProfile]);
+  }, [kind, entityId, sessionProfile, retry]);
 
   const loadPage = async (rail: EntityRail) => {
     const key = `${rail.mediaType}:${rail.railType}`;
@@ -112,7 +113,7 @@ export function EntityPage() {
     {backdrop && <div className="entity-backdrop" aria-hidden="true" style={{ backgroundImage: `url("${backdrop}")` }} />}
     <div className="person-controls"><BackButton className="person-back" onClick={back} /></div>
     <FullscreenButton onError={setError} />
-    {error && !entity && !loading ? <div className="person-error"><h1>{`Could not load ${name || 'this page'}`}</h1><InlineError message={error} onRetry={() => navigate(0)} /></div> : <div className="person-columns" aria-busy={loading}>
+    {error && !entity && !loading ? <div className="person-error"><h1>{`Could not load ${name || 'this page'}`}</h1><InlineError message={error} onRetry={() => setRetry((value) => value + 1)} /></div> : <div className="person-columns" aria-busy={loading}>
       <aside className="person-identity entity-identity" aria-label="Company information">
         <span className="entity-kind">{kindLabel}</span>
         {loading && !header ? <>

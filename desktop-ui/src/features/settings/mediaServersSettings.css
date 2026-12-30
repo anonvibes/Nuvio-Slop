@@ -31,3 +31,4 @@ body .dialog-surface.media-server-signin{width:min(560px,calc(100vw - 40px));pad
 .guided-signin-list{display:grid;gap:6px}
 .guided-signin-list .settings-nav-row{border-radius:14px}
 .guided-signin-list .settings-nav-row:disabled{opacity:.5}
+.guided-signin-list .settings-nav-copy strong{font-size:18px}.guided-signin-list .settings-nav-copy span{font-size:16px}

@@ -730,11 +730,11 @@ describe('desktop bridge UI workflow', () => {
   });
 
   it('recognizes configured automatic stream-selection modes', () => {
-    expect(isAutomaticStreamSelectionEnabled('FIRST_STREAM', '')).toBe(true);
-    expect(isAutomaticStreamSelectionEnabled('REGEX_MATCH', '2160p')).toBe(true);
-    expect(isAutomaticStreamSelectionEnabled('REGEX_MATCH', '[')).toBe(false);
-    expect(isAutomaticStreamSelectionEnabled('REGEX_MATCH', '')).toBe(false);
-    expect(isAutomaticStreamSelectionEnabled('MANUAL', '2160p')).toBe(false);
+    expect(isAutomaticStreamSelectionEnabled('FIRST_STREAM', false)).toBe(true);
+    expect(isAutomaticStreamSelectionEnabled('REGEX_MATCH', true)).toBe(true);
+    expect(isAutomaticStreamSelectionEnabled('REGEX_MATCH', false)).toBe(false);
+    expect(isAutomaticStreamSelectionEnabled('REGEX_MATCH', undefined)).toBe(false);
+    expect(isAutomaticStreamSelectionEnabled('MANUAL', true)).toBe(false);
   });
 
   it('goes straight to the full-screen loading state for auto-play mode', async () => {

@@ -29,7 +29,7 @@ export function DataSaverPage() {
   const snapshot = useFeatureSnapshot<DataSaverSnapshot>('dataSaver');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  useEffect(() => { void refreshFeature('dataSaver').catch(e => setError(String(e))); }, []);
+  useEffect(() => { void refreshFeature('dataSaver').catch(e => setError(e instanceof Error ? e.message : String(e))); }, []);
   const save = async (method: string, params = {}) => {
     setBusy(true); setError('');
     try { await call(method, params); await refreshFeature('dataSaver'); }
