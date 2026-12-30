@@ -50,11 +50,9 @@ suspend fun prepareExternalPlayerLaunch(
 
             val downloadedSubtitles = DownloadSubtitles.localSubtitles(request.sourceUrl)
             val subtitles = if (downloadedSubtitles.isNotEmpty()) {
+                val targets = forwardedSubtitleLanguages(preferredLanguage, secondaryLanguage)
                 downloadedSubtitles
-                    .filter {
-                        languageMatchesPreference(it.language, preferredLanguage) ||
-                            (secondaryLanguage != null && languageMatchesPreference(it.language, secondaryLanguage))
-                    }
+                    .filter { subtitle -> targets.any { languageMatchesPreference(subtitle.language, it) } }
                     .map { SubtitleInput(it.url, it.name ?: it.language, it.language) }
                     .ifEmpty { null }
             } else {

@@ -31,7 +31,7 @@ internal object DesktopSubtitleFileCache {
      * Returns a local absolute path for [url], downloading and caching it first if needed.
      * Safe to call from a background thread only — this blocks on network I/O.
      */
-    fun resolve(url: String): String {
+    fun resolve(url: String, headers: Map<String, String> = emptyMap()): String {
         if (isLocalPath(url)) return url
 
         val target = File(cacheDir, "${sha256(url)}.${extensionFor(url)}")
@@ -43,6 +43,7 @@ internal object DesktopSubtitleFileCache {
             requestMethod = "GET"
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", "Nuvio/1.0")
+            headers.forEach { (name, value) -> setRequestProperty(name, value) }
         }
         try {
             val status = connection.responseCode

@@ -24,9 +24,10 @@ object SubtitleForwarder {
         timeoutMs: Long = 10_000L,
     ): List<SubtitleInput>? {
         return try {
-            withTimeoutOrNull(timeoutMs) {
-                SubtitleRepository.fetchAddonSubtitles(type, videoId, extras)
+            SubtitleRepository.fetchAddonSubtitles(type, videoId, extras)
 
+            // An add-on that never answers must not cost the subtitles the others have delivered.
+            withTimeoutOrNull(timeoutMs) {
                 // Give the internal coroutine a chance to start and set isLoading = true
                 kotlinx.coroutines.delay(50)
 
@@ -35,25 +36,28 @@ object SubtitleForwarder {
                 if (SubtitleRepository.isLoading.value) {
                     SubtitleRepository.isLoading.first { !it }
                 }
+            }
 
-                val allSubtitles = SubtitleRepository.addonSubtitles.value
-
-                val filtered = allSubtitles.filter { subtitle ->
-                    languageMatchesPreference(subtitle.language, preferredLanguage) ||
-                        (secondaryLanguage != null &&
-                            languageMatchesPreference(subtitle.language, secondaryLanguage))
-                }
-
-                filtered.map { subtitle ->
+            val targets = forwardedSubtitleLanguages(preferredLanguage, secondaryLanguage)
+            SubtitleRepository.addonSubtitles.value
+                .filter { subtitle -> targets.any { languageMatchesPreference(subtitle.language, it) } }
+                .map { subtitle ->
                     SubtitleInput(
                         url = subtitle.url,
                         name = subtitle.display,
                         lang = subtitle.language,
                     )
                 }
-            }
         } catch (_: Exception) {
             null
         }
     }
 }
+
+/** The languages to forward, with "Device language" turned into the device's own. */
+internal fun forwardedSubtitleLanguages(preferredLanguage: String, secondaryLanguage: String?): List<String> =
+    resolvePreferredSubtitleLanguageTargets(
+        preferredSubtitleLanguage = preferredLanguage,
+        secondaryPreferredSubtitleLanguage = secondaryLanguage,
+        deviceLanguages = DeviceLanguagePreferences.preferredLanguageCodes(),
+    )
