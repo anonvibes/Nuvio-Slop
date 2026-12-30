@@ -95,8 +95,10 @@ object DebridSettingsRepository {
         } else {
             providerApiKeys + (provider.id to normalized)
         }
-        normalizePreferredResolverProviderId(save = true)
+        normalizePreferredResolverProviderId()
         disableIfNoResolver()
+        // A key arriving after the settings were synced turns the saved switch back on.
+        enabled = DebridSettingsStorage.loadEnabled() == true && hasResolverProvider()
         DebridSettingsStorage.saveProviderApiKey(provider.id, normalized)
         com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         publish()
@@ -271,20 +273,14 @@ object DebridSettingsRepository {
             providerApiKeys[provider.id].orEmpty().isNotBlank()
         }.map { it.id }
 
-    private fun normalizePreferredResolverProviderId(save: Boolean = false) {
-        val providerId = DebridProviders.byId(preferredResolverProviderId)?.id.orEmpty()
+    // The fallback is never saved: the saved choice may belong to a key that has not arrived yet.
+    private fun normalizePreferredResolverProviderId() {
+        val saved = DebridSettingsStorage.loadPreferredResolverProviderId()
+            ?.let(DebridProviders::byId)
+            ?.id
         val connectedResolverIds = connectedResolverProviderIds()
-        val normalized = if (providerId in connectedResolverIds) {
-            providerId
-        } else {
-            connectedResolverIds.firstOrNull().orEmpty()
-        }
-        if (preferredResolverProviderId != normalized) {
-            preferredResolverProviderId = normalized
-            if (save) {
-                DebridSettingsStorage.savePreferredResolverProviderId(normalized)
-            }
-        }
+        preferredResolverProviderId = saved?.takeIf { it in connectedResolverIds }
+            ?: connectedResolverIds.firstOrNull().orEmpty()
     }
 
     private fun loadFromDisk() {
@@ -297,11 +293,7 @@ object DebridSettingsRepository {
                     ?.let { apiKey -> provider.id to apiKey }
             }
             .toMap()
-        preferredResolverProviderId = DebridSettingsStorage.loadPreferredResolverProviderId()
-            ?.let(DebridProviders::byId)
-            ?.id
-            .orEmpty()
-        normalizePreferredResolverProviderId(save = true)
+        normalizePreferredResolverProviderId()
         enabled = (DebridSettingsStorage.loadEnabled() ?: false) && hasResolverProvider()
         cloudLibraryEnabled = DebridSettingsStorage.loadCloudLibraryEnabled() ?: true
         instantPlaybackPreparationLimit = normalizeDebridInstantPlaybackPreparationLimit(
