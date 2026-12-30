@@ -3,9 +3,11 @@ package com.nuvio.app.features.downloads
 import com.nuvio.app.core.storage.DesktopStorage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -21,6 +23,8 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.io.path.createDirectories
 
 internal suspend fun copyDesktopDownload(
@@ -31,7 +35,21 @@ internal suspend fun copyDesktopDownload(
     onProgress: (Long, Long?) -> Unit,
     nanoTime: () -> Long = System::nanoTime,
     endExclusive: Long? = null,
-): Long {
+    stallTimeoutMs: Long = StallTimeoutMs,
+): Long = coroutineScope {
+    val reads = AtomicLong()
+    // input.read() has no time limit and ignores cancellation; closing the stream ends it,
+    // both when the connection has gone silent and when the download is paused or cancelled.
+    val watchdog = launch(Dispatchers.IO, CoroutineStart.UNDISPATCHED) {
+        try {
+            do {
+                val seen = reads.get()
+                delay(stallTimeoutMs)
+            } while (reads.get() != seen)
+        } finally {
+            runCatching { input.close() }
+        }
+    }
     var transferred = startingBytes
     var reported = startingBytes
     var lastReport = nanoTime()
@@ -39,7 +57,13 @@ internal suspend fun copyDesktopDownload(
     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
     while (true) {
         currentCoroutineContext().ensureActive()
-        val count = input.read(buffer)
+        val count = try {
+            input.read(buffer)
+        } catch (error: IOException) {
+            currentCoroutineContext().ensureActive()
+            throw error
+        }
+        reads.incrementAndGet()
         if (count < 0) break
         if (count == 0) continue
         if (endExclusive != null && count > endExclusive - transferred) {
@@ -55,7 +79,8 @@ internal suspend fun copyDesktopDownload(
         }
     }
     if (transferred != reported) onProgress(transferred, totalBytes)
-    return transferred
+    watchdog.cancel()
+    transferred
 }
 
 private val desktopDownloadHttpClient: HttpClient = HttpClient.newBuilder()
@@ -84,7 +109,7 @@ internal actual object DownloadsPlatformDownloader {
         val job = SupervisorJob()
         val scope = CoroutineScope(job + Dispatchers.IO)
 
-        scope.launch {
+        val worker = scope.launch {
             val destination = File(downloadsDir, request.destinationFileName)
             val tempFile = File(downloadsDir, "${request.destinationFileName}.part")
 
@@ -128,6 +153,9 @@ internal actual object DownloadsPlatformDownloader {
             }
         }
 
+        runningWorkers[request.destinationFileName] = worker
+        worker.invokeOnCompletion { runningWorkers.remove(request.destinationFileName, worker) }
+
         return DesktopDownloadsTaskHandle(job)
     }
 
@@ -138,6 +166,11 @@ internal actual object DownloadsPlatformDownloader {
     }
 
     actual fun removePartialFile(destinationFileName: String): Boolean {
+        // Windows will not delete a file that is still open, so wait for a cancelled download to let go of it.
+        runningWorkers[destinationFileName]?.let { worker ->
+            worker.invokeOnCompletion { File(downloadsDir, "$destinationFileName.part").delete() }
+            return true
+        }
         val tempFile = File(downloadsDir, "$destinationFileName.part")
         if (!tempFile.exists()) return true
         return runCatching { tempFile.delete() }.getOrDefault(false)
@@ -270,6 +303,8 @@ private fun openDirectoryWithPlatformCommand(directory: File): Boolean {
     return runCatching { ProcessBuilder(command).start() }.isSuccess
 }
 
+private val runningWorkers = ConcurrentHashMap<String, Job>()
+
 private class DesktopDownloadsTaskHandle(
     private val job: Job,
 ) : DownloadsTaskHandle {
@@ -279,6 +314,7 @@ private class DesktopDownloadsTaskHandle(
 }
 
 private const val MaxTransientRetries = 10
+private const val StallTimeoutMs = 60_000L
 private const val ProgressIntervalNanos = 1_000_000_000L
 private const val MaxRetryDelayMs = 30_000L
 

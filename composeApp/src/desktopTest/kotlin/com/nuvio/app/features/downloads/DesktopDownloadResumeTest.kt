@@ -2,16 +2,21 @@ package com.nuvio.app.features.downloads
 
 import com.nuvio.app.core.storage.DesktopStorage
 import com.sun.net.httpserver.HttpServer
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.URI
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
+import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -196,6 +201,73 @@ class DesktopDownloadResumeTest {
             server.stop(0)
             destination.delete()
             File(downloadsDir, "$fileName.part").delete()
+        }
+    }
+
+    @Test
+    fun a_silent_connection_times_out_instead_of_hanging() {
+        val closed = CountDownLatch(1)
+        val silent = object : InputStream() {
+            override fun read(): Int {
+                closed.await()
+                throw IOException("closed")
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int = read()
+
+            override fun close() = closed.countDown()
+        }
+
+        assertFailsWith<IOException> {
+            runBlocking {
+                copyDesktopDownload(silent, ByteArrayOutputStream(), 0L, null, { _, _ -> }, stallTimeoutMs = 200L)
+            }
+        }
+    }
+
+    @Test
+    fun removing_a_running_download_deletes_its_partial_file() {
+        val serverDone = CountDownLatch(1)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/video.mkv") { exchange ->
+            exchange.sendResponseHeaders(200, 1_000_000L)
+            exchange.responseBody.write(ByteArray(64 * 1024))
+            exchange.responseBody.flush()
+            serverDone.await()
+            exchange.close()
+        }
+        server.start()
+
+        val fileName = "nuvio-cancel-test-${System.nanoTime()}.mkv"
+        val partial = File(DesktopStorage.rootDir.resolve("downloads").toFile(), "$fileName.part")
+        try {
+            val handle = DownloadsPlatformDownloader.start(
+                request = DownloadPlatformRequest(
+                    testItem("http://127.0.0.1:${server.address.port}/video.mkv", fileName),
+                ),
+                onProgress = { _, _ -> },
+                onSuccess = { _, _ -> },
+                onFailure = {},
+                onPaused = {},
+            )
+            waitUntil { partial.length() > 0L }
+
+            handle.cancel()
+            DownloadsPlatformDownloader.removePartialFile(fileName)
+
+            waitUntil { !partial.exists() }
+        } finally {
+            serverDone.countDown()
+            server.stop(0)
+            partial.delete()
+        }
+    }
+
+    private fun waitUntil(condition: () -> Boolean) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (!condition()) {
+            assertTrue(System.nanoTime() < deadline, "timed out")
+            Thread.sleep(20)
         }
     }
 
