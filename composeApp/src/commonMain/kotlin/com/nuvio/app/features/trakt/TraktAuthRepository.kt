@@ -766,15 +766,17 @@ object TraktAuthRepository : TrackingAuthProvider {
                 }
             }
 
+        // A saved sign-in is unusable without this build's Trakt keys.
+        val connected = authState.isAuthenticated && hasRequiredCredentials()
         val mode = when {
-            authState.isAuthenticated -> TraktConnectionMode.CONNECTED
+            connected -> TraktConnectionMode.CONNECTED
             !authState.pendingAuthorizationState.isNullOrBlank() ||
                 (authState.hasPendingDeviceAuthorization && !isDeviceAuthorizationExpired(authState)) ->
                 TraktConnectionMode.AWAITING_APPROVAL
             else -> TraktConnectionMode.DISCONNECTED
         }
 
-        _isAuthenticated.value = authState.isAuthenticated
+        _isAuthenticated.value = connected
         _uiState.value = TraktAuthUiState(
             mode = mode,
             credentialsConfigured = hasRequiredCredentials(),

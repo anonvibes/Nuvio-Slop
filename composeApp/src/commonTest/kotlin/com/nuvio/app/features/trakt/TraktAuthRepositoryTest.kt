@@ -6,6 +6,15 @@ import kotlin.test.assertEquals
 class TraktAuthRepositoryTest {
 
     @Test
+    fun `a saved sign-in only counts when the build has Trakt keys`() {
+        TraktAuthStorage.savePayload(4, """{"accessToken":"a","refreshToken":"r"}""")
+        TraktAuthRepository.onProfileChanged(4)
+        assertEquals(TraktAuthRepository.hasRequiredCredentials(), TraktAuthRepository.isAuthenticated.value)
+        TraktAuthRepository.removeStoredProfile(4)
+        TraktAuthRepository.clearLocalState()
+    }
+
+    @Test
     fun `HTTP 400 permanently invalidates a rejected refresh token`() {
         assertEquals(
             TraktTokenRefreshResponseAction.INVALIDATE,
