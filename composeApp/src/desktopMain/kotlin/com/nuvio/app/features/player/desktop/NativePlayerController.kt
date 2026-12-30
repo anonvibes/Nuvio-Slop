@@ -535,6 +535,7 @@ internal class NativePlayerController(
                             setNowPlayingMetadata(currentNowPlayingTitle, currentNowPlayingSubtitle, currentArtworkUrl)
                         }
                         applyPendingSubtitleSettings()
+                        DesktopPlayerPictureInPicture.onPlayerCreated()
                     }
                 }.onFailure { error ->
                     DesktopDiagnostics.recordFailure("player_attach_failed", error)

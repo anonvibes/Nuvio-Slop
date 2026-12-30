@@ -41,6 +41,28 @@ internal object DesktopPlayerPictureInPicture {
         controller = value
     }
 
+    /** A new source gets a new native player; disposing the old one took its video out of PiP. */
+    fun onPlayerCreated() = onEdt {
+        if (!isEnabled) return@onEdt
+        val player = controller ?: return@onEdt
+        if (nativePipEnabled) {
+            nativePipEnabled = player.enterNativePictureInPicture(windowTitle, videoAspectRatio())
+            isEnabled = nativePipEnabled
+        } else {
+            val pipHost = pipWindow?.videoHolderPanel ?: return@onEdt
+            if (player.reparentSurface(pipHost)) {
+                player.layoutNativeSubviews()
+            } else {
+                pipWindow?.dispose()
+                pipWindow = null
+                isEnabled = false
+            }
+        }
+        DesktopDiagnostics.record("pip_player_replaced", "ok=$isEnabled")
+        if (!isEnabled) player.setPictureInPictureActive(false)
+        notifyChanged()
+    }
+
     fun setWindowTitle(title: String) = onEdt {
         windowTitle = title
         pipWindow?.updateWindowTitle(title)
