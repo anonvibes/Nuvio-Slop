@@ -59,6 +59,15 @@ it('stops auto-play on a title-level failure instead of trying every stream', as
   expect(bridge.call).toHaveBeenCalledWith('streams.autoplay.consume');
 });
 
+it('asks about peer-to-peer instead of staying on Finding streams', async () => {
+  bridge.playback.mockRejectedValue(new bridge.BridgeError('P2P_CONSENT_REQUIRED', 'Enable peer-to-peer playback before opening this torrent.'));
+  renderStreams();
+  expect(await screen.findByText('Enable peer-to-peer playback?')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(await screen.findByRole('button', { name: 'Play Stream one' })).toBeInTheDocument();
+  expect(bridge.call).toHaveBeenCalledWith('streams.autoplay.consume');
+});
+
 it('keeps every provider chip after one provider is selected', async () => {
   bridge.selection = { ...bridge.selection, autoPlayStreamId: null };
   bridge.state.streams.groups = [

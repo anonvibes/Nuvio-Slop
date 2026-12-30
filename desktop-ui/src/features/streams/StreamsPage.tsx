@@ -102,6 +102,7 @@ export function StreamsPage() {
   const [provider, setProvider] = useState('all');
   const [qualityOpen, setQualityOpen] = useState(false);
   const [consent, setConsent] = useState<string | null>(null);
+  const [failedSharedId, setFailedSharedId] = useState<string | null>(null);
   const [replace, setReplace] = useState<{ id: string; title: string } | null>(null);
   const [notice, setNotice] = useState('');
   const [playbackStarting, setPlaybackStarting] = useState<{ resolvingDebrid: boolean } | null>(null);
@@ -173,7 +174,10 @@ export function StreamsPage() {
         // Those end auto-play so the list (and this error) is shown instead of the
         // auto-play overlay.
         const notStreamSpecific = cause instanceof BridgeError && TITLE_LEVEL_PLAYBACK_ERRORS.has(cause.code);
-        if (automatic && notStreamSpecific) {
+        const sharedByHost = streams.groups.some(group => group.id === 'party-shared' && group.streams.some(item => item.id === streamId));
+        // The host's link stays selected after auto-play ends, so stop waiting for it.
+        if (automatic && sharedByHost) setFailedSharedId(streamId);
+        if (automatic && (notStreamSpecific || sharedByHost)) {
           await call('streams.autoplay.consume').catch(() => {});
           await refreshFeature('streamSelection', 'streams.snapshot').catch(() => {});
         } else if (automatic) await call('streams.autoplay.skip', { streamId }).catch(() => {});
@@ -251,9 +255,10 @@ export function StreamsPage() {
   const hasStreams = groupsWithItems.some(group => group.streams.length > 0);
   const isStreamsLoading = streams.loading || groups.some(group => group.loading);
   const autoSelectionEnabled = isAutomaticStreamSelectionEnabled(playbackLoadingSettings?.streamAutoPlayMode, playbackLoadingSettings?.streamAutoPlayRegex);
-  const waitingForAutomaticSelection = !manual && (
+  // Not while asking about peer-to-peer: the question is drawn over the list.
+  const waitingForAutomaticSelection = !manual && !consent && (
     (!playbackSettingsReady && isStreamsLoading)
-    || (autoSelectionEnabled && (isStreamsLoading || !!selection?.autoPlayStreamId || selection?.autoPlay.overlayVisible === true))
+    || (autoSelectionEnabled && (isStreamsLoading || (!!selection?.autoPlayStreamId && selection.autoPlayStreamId !== failedSharedId) || selection?.autoPlay.overlayVisible === true))
   );
   const isDataSaver = (selection?.downloadFilterMode ?? 'best_quality').toLowerCase() === 'data_saver';
   const addonLoadingNames = groupsWithItems.filter(group => group.loading).map(group => group.name);
@@ -273,6 +278,12 @@ export function StreamsPage() {
   const loadingMessage = playback.phase === 'resolving' || playbackStarting?.resolvingDebrid && playback.phase !== 'preparing' && playback.phase !== 'buffering'
     ? 'Resolving debrid stream'
     : playback.phase === 'buffering' ? 'Buffering…' : 'Building player…';
+  const declineP2p = () => {
+    setConsent(null);
+    void call('streams.autoplay.consume')
+      .then(() => refreshFeature('streamSelection', 'streams.snapshot'))
+      .catch(() => {});
+  };
   const cancelPlayerStart = () => {
     cancelStartingPlayback.current = true;
     startingStreamId.current = null;
@@ -353,7 +364,7 @@ export function StreamsPage() {
       </section>
     </div>
     <button className="streams-back" aria-label={`Back to ${title}`} onClick={() => navigate(-1)}><ArrowLeft size={20} /></button>
-    {consent && <Dialog label="Enable peer-to-peer playback" onClose={() => setConsent(null)}><h2>Enable peer-to-peer playback?</h2><p>Torrent playback connects your device to other peers. Your IP address is visible to them and upload is enabled by default. You can change P2P and upload preferences in Settings.</p><div className="dialog-actions"><button className="button secondary" onClick={() => setConsent(null)}>Cancel</button><button className="button primary" disabled={!!busy} onClick={() => void play(consent, true)}>Enable and play</button></div></Dialog>}
+    {consent && <Dialog label="Enable peer-to-peer playback" onClose={declineP2p}><h2>Enable peer-to-peer playback?</h2><p>Torrent playback connects your device to other peers. Your IP address is visible to them and upload is enabled by default. You can change P2P and upload preferences in Settings.</p><div className="dialog-actions"><button className="button secondary" onClick={declineP2p}>Cancel</button><button className="button primary" disabled={!!busy} onClick={() => void play(consent, true)}>Enable and play</button></div></Dialog>}
     {replace && <Dialog label="Replace download" onClose={() => setReplace(null)}><h2>Replace {replace.title}?</h2><p>The existing download and its local file will be removed before the new download starts.</p><div className="dialog-actions"><button className="button secondary" onClick={() => setReplace(null)}>Keep existing</button><button className="button primary" disabled={!!busy} onClick={() => void download(replace.id, true)}>Replace download</button></div></Dialog>}
     {contextMenu && <StreamContextMenu stream={contextMenu.stream} x={contextMenu.x} y={contextMenu.y} onClose={() => setContextMenu(null)} onCopy={() => void copyStreamLink(contextMenu.stream)} onDownload={() => { setContextMenu(null); void download(contextMenu.stream.id); }} />}
   </div>;
