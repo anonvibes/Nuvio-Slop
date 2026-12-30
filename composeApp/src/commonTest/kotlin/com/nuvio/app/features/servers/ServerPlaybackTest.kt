@@ -23,6 +23,16 @@ class ServerPlaybackTest {
     fun tearDown() = removeFakeServer()
 
     @Test
+    fun desktopAsksTheServerForTheOriginalFile() = runTest {
+        val provider = FakeServerProvider()
+        val connection = installFakeServer(provider)
+
+        ServerPlayback.prepare(ServerStreams.candidates(ServerItemRef(connection.id, "42")).single())
+
+        assertTrue(provider.playbackRequests.last().capabilities.directPlayAll)
+    }
+
+    @Test
     fun nativeRequestsProduceOneAttributedGroup() = runTest {
         val connection = installFakeServer()
         val videoId = ServerItemRef(connection.id, "42").encode()
