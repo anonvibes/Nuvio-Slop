@@ -107,7 +107,8 @@ export function StreamsPage() {
   useEffect(() => {
     if (!qualityOpen) return;
     const dismiss = (event: MouseEvent) => { if (!(event.target instanceof Element) || !event.target.closest('.streams-quality-wrap')) setQualityOpen(false); };
-    const keydown = (event: KeyboardEvent) => { if (event.key === 'Escape') setQualityOpen(false); };
+    // preventDefault keeps the same press from also going back a page.
+    const keydown = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); setQualityOpen(false); } };
     document.addEventListener('mousedown', dismiss);
     document.addEventListener('keydown', keydown);
     return () => { document.removeEventListener('mousedown', dismiss); document.removeEventListener('keydown', keydown); };
