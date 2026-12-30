@@ -32,14 +32,15 @@ internal fun mpvMediaInfo(property: (String) -> String?): PlayerMediaInfo =
                 "hlg" -> add("HLG")
             }
         },
-        bitDepth = property("video-params/pixelformat")?.let(::mpvBitDepth),
+        // With hardware decoding "pixelformat" only names the surface ("d3d11").
+        bitDepth = (property("video-params/hw-pixelformat") ?: property("video-params/pixelformat"))?.let(::mpvBitDepth),
     )
 
-private fun mpvBitDepth(pixelFormat: String): Int? = when {
-    pixelFormat.contains("12") -> 12
-    pixelFormat.contains("10") -> 10
-    else -> null
-}
+// "yuv420p10" and "p010" are 10-bit; "nv12" is a layout name, not 12-bit.
+private val HighBitDepthFormat = Regex("(?:p|p0|rgb)(10|12)")
+
+private fun mpvBitDepth(pixelFormat: String): Int? =
+    HighBitDepthFormat.find(pixelFormat)?.groupValues?.get(1)?.toInt()
 
 private fun mpvCodecLabel(codec: String): String? =
     when (val c = codec.trim().lowercase()) {

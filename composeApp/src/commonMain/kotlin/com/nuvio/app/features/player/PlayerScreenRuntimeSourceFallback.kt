@@ -206,6 +206,7 @@ private fun PlayerScreenRuntime.startSourceFallback(
         try {
             // Joins the shared source search, so results the stream screen already found are reused.
             PlayerStreamsRepository.loadSources(
+                contentTitle = title,
                 type = contentType ?: parentMetaType,
                 parentMetaId = parentMetaId,
                 videoId = videoId,
@@ -222,6 +223,7 @@ private fun PlayerScreenRuntime.startSourceFallback(
                     triedKeys = sourceFallbackTriedKeys,
                     failedAddonId = failedAddonId,
                     failedInfoHash = failedInfoHash,
+                    contentTitle = title,
                     runtimeSeconds = DownloadRuntimeResolver.runtimeSeconds(
                         MetaDetailsRepository.peek(contentType ?: parentMetaType, parentMetaId),
                         videoId,
@@ -288,6 +290,8 @@ internal fun nextSourceFallbackCandidate(
     debridEnabled: Boolean = DebridSettingsRepository.snapshot().canResolvePlayableLinks,
     activeResolverProviderId: String? = DebridSettingsRepository.snapshot().activeResolverProviderId,
     runtimeSeconds: Long? = null,
+    contentTitle: String? = null,
+    preferMatchingReleaseTitles: Boolean = DebridSettingsRepository.snapshot().streamPreferences.preferMatchingReleaseTitles,
 ): StreamItem? {
     val untried = streams.filterNot { stream ->
         val key = stream.playerSourceIdentityKey()
@@ -306,6 +310,8 @@ internal fun nextSourceFallbackCandidate(
         debridEnabled = debridEnabled,
         activeResolverProviderId = activeResolverProviderId,
         runtimeSeconds = runtimeSeconds,
+        contentTitle = contentTitle,
+        preferMatchingReleaseTitles = preferMatchingReleaseTitles,
     ).readyStreams.firstOrNull()
 }
 

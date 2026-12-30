@@ -2,6 +2,7 @@ package com.nuvio.desktop.bridge.features
 
 import androidx.compose.ui.graphics.Color
 import com.nuvio.app.core.build.AppFeaturePolicy
+import com.nuvio.app.core.sync.ProfileSettingsSync
 import com.nuvio.app.features.addons.AddonRepository
 import com.nuvio.app.features.plugins.PluginRepository
 import com.nuvio.app.features.autosync.AutoSyncPreferencesRepository
@@ -47,7 +48,10 @@ import kotlinx.serialization.json.put
 /** Desktop RPC adapter for the real player and peer-to-peer preference repositories. */
 object PlaybackSettingsBridge {
     suspend fun dispatch(method: String, params: JsonObject): JsonElement? = when (method) {
-        "playbackSettings.snapshot" -> snapshot()
+        "playbackSettings.snapshot" -> {
+            ExternalPlayerPlatform.rescan()
+            snapshot()
+        }
         "playbackSettings.set" -> set(params)
         "playbackSettings.chooseExternalPlayer" -> chooseExternalPlayer()
         "playbackSettings.setAutoSkipType" -> {
@@ -213,6 +217,7 @@ object PlaybackSettingsBridge {
         PlayerSettingsRepository.ensureLoaded()
         val key = params.str("key")
         val value = params["value"] ?: throw BridgeFeatureException("INVALID_ARGUMENT", "value is required")
+        val before = PlayerSettingsRepository.uiState.value
         when (key) {
             "chaptersEnabled" -> PlayerSettingsRepository.setAndroidExoChaptersEnabled(value.asBool(key))
             "chapterTitleEnabled" -> PlayerSettingsRepository.setChapterTitleEnabled(value.asBool(key))
@@ -324,6 +329,8 @@ object PlaybackSettingsBridge {
             "nvidiaRtxHdrEnabled" -> PlayerSettingsRepository.setNvidiaRtxHdrEnabled(value.asBool(key))
             else -> throw BridgeFeatureException("UNKNOWN_SETTING", "Unknown playback setting: $key")
         }
+        // Without this marker an edit made offline is overwritten by the older cloud copy.
+        if (PlayerSettingsRepository.uiState.value != before) ProfileSettingsSync.markIntegrationPreferencesChanged()
         return snapshot()
     }
 

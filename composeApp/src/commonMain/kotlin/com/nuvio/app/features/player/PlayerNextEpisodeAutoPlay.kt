@@ -323,6 +323,7 @@ internal fun CoroutineScope.launchPlayerNextEpisodeAutoPlay(
                         triedKeys = triedKeys,
                         failedAddonId = failed.addonId,
                         failedInfoHash = failed.p2pInfoHash,
+                        contentTitle = contentTitle,
                         runtimeSeconds = runtimeSeconds,
                     )
                 },
@@ -363,6 +364,8 @@ internal fun CoroutineScope.launchPlayerNextEpisodeAutoPlay(
 
 internal fun PlayerScreenRuntime.preloadNextEpisodeSources() {
     if (nextEpisodePreloadTriggered) return
+    // The preload fills the same list the user has open for another episode.
+    if (episodeStreamsPanelState.showStreams) return
     val nextEp = nextEpisodeInfo ?: return
     if (nextEp.hasAired != true) return
     val type = contentType ?: return
@@ -373,6 +376,7 @@ internal fun PlayerScreenRuntime.preloadNextEpisodeSources() {
     nextEpisodePreloadJob?.cancel()
     nextEpisodePreloadJob = scope.launch {
         PlayerStreamsRepository.loadEpisodeStreams(
+            contentTitle = title,
             type = type,
             parentMetaId = parentMetaId,
             videoId = nextEp.videoId,

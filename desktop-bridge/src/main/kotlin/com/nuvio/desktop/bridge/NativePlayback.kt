@@ -335,6 +335,18 @@ class NativePlayback(
                                     contentLanguage = meta.language,
                                     onSystemBackHandlerChanged = { current.requestBack = it },
                                     onOpenExternalUrl = ::openExternalUrl,
+                                    // The player closes and the screens open the party's title.
+                                    onOpenPartyMedia = { media ->
+                                        current.requestBack?.invoke()
+                                        onPlaybackStateChanged(buildJsonObject {
+                                            snapshot().forEach { (key, value) -> put(key, value) }
+                                            put("openParty", buildJsonObject {
+                                                put("metaType", media.metaType)
+                                                put("metaId", media.metaId)
+                                                put("videoId", media.videoId ?: media.metaId)
+                                            })
+                                        })
+                                    },
                                     onBack = { release ->
                                         current.resumePrompt.exit()
                                         release(

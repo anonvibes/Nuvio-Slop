@@ -186,8 +186,10 @@ function acceptEvent(event: Event) {
       // and must not linger in UI state, where a stale flag would look like a
       // pending request to every later reader of the playback snapshot.
       {
-        const { toggleHostFullscreen: _dropped, ...fields } = data as Partial<PlaybackState> & { toggleHostFullscreen?: unknown };
+        const { toggleHostFullscreen: _dropped, openParty, ...fields } = data as Partial<PlaybackState> & { toggleHostFullscreen?: unknown; openParty?: unknown };
         void _dropped;
+        // One-off request from the player's "Watch with the party"; the app shell navigates.
+        if (openParty) window.dispatchEvent(new CustomEvent('nuvio:open-party', { detail: openParty }));
         update((current) => {
           const merged = { ...current.playback, ...fields };
           delete (merged as Record<string, unknown>).toggleHostFullscreen;

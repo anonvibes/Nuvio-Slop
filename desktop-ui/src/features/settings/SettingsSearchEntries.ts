@@ -65,7 +65,6 @@ const entries: SettingsSearchEntry[] = [
   row('external-player', 'External player', 'Choose whether to open playback in an external player.', 'Playback', 'Player', '/settings/playback'),
   row('audio-language', 'Preferred audio language', 'Set the preferred audio track language.', 'Playback', 'Subtitle & Audio', '/settings/playback'),
   row('secondary-audio', 'Secondary preferred audio language', 'Set a fallback audio track language.', 'Playback', 'Subtitle & Audio', '/settings/playback'),
-  row('remember-audio-delay', 'Remember audio delay per device', 'Restore the audio delay whenever the same audio output plays again.', 'Playback', 'Subtitle & Audio', '/settings/playback'),
   row('subtitle-language', 'Preferred subtitle language', 'Set the preferred subtitle language.', 'Playback', 'Subtitle & Audio', '/settings/playback'),
   row('secondary-subtitles', 'Secondary preferred subtitle language', 'Set a fallback subtitle language.', 'Playback', 'Subtitle & Audio', '/settings/playback'),
   row('subtitle-auto-sync', 'Subtitle auto sync', 'Align external subtitles with the playing video.', 'Playback', 'Subtitle auto sync', '/settings/playback'),

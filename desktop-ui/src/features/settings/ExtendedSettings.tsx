@@ -42,7 +42,8 @@ function useSettingsDomain<T>(topic: 'playbackSettings' | 'metadataSettings' | '
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not load these settings.'); }
     finally { setLoading(false); }
   }, [topic]);
-  useEffect(() => { if (!snapshot) void refresh(); }, [snapshot, refresh]);
+  // Also on a return visit: a video player may have been installed meanwhile.
+  useEffect(() => { void refresh(); }, [refresh]);
   const run = useCallback(async (method: string, params: Record<string, unknown> = {}) => {
     setError('');
     try { await call(method, params); await refreshFeature<T>(topic); }
@@ -116,7 +117,6 @@ export function PlaybackSettingsPage() {
     <SettingCard icon={Volume2} title="Subtitle and audio">
       <LanguageField title="Preferred Audio Language" value={s.preferredAudioLanguage} choices={['default', 'device', 'original', ...s.availableLanguages]} onSave={(value) => set('preferredAudioLanguage', value)} />
       <LanguageField title="Secondary Audio Language" value={s.secondaryPreferredAudioLanguage} choices={[null, 'original', ...s.availableLanguages]} onSave={(value) => set('secondaryPreferredAudioLanguage', value)} />
-      <Toggle title="Remember Audio Delay per Device" description="Restore the audio delay set in the player whenever the same audio output plays again, such as speakers, wired headphones or each Bluetooth device." checked={s.rememberAudioDelayPerDevice ?? false} onChange={(value) => set('rememberAudioDelayPerDevice', value)} />
       <LanguageField title="Preferred Language" value={s.preferredSubtitleLanguage} choices={['none', 'device', 'forced', ...s.availableLanguages]} onSave={(value) => set('preferredSubtitleLanguage', value)} />
       <LanguageField title="Secondary Preferred Language" value={s.secondaryPreferredSubtitleLanguage} choices={[null, 'forced', ...s.availableLanguages]} onSave={(value) => set('secondaryPreferredSubtitleLanguage', value)} />
       <Toggle title="Strip SDH Subtitles" description="Hide sound descriptions and speaker labels from text subtitles." checked={style.stripSdh} onChange={(value) => updateSubtitle({ stripSdh: value })} />

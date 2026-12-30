@@ -314,6 +314,15 @@ describe('desktop bridge UI workflow', () => {
     expect(getSnapshot().playback).not.toHaveProperty('toggleHostFullscreen');
   });
 
+  it('opens the party title when the player asks to watch with the party', async () => {
+    bridgeMock.deferPlayback = true;
+    await openPreparedStream();
+    await act(async () => { emit({ topic: 'playback', epoch: bridgeMock.epoch, revision: 903,
+      data: { state: 'stopping', active: true, error: null, openParty: { metaType: 'series', metaId: 'tt9', videoId: 'tt9:1:5' } } }); });
+    expect(window.location.pathname).toBe('/details/series/tt9/streams/tt9%3A1%3A5');
+    expect(getSnapshot().playback).not.toHaveProperty('openParty');
+  });
+
   it('shows cached profiles while the cosmetic snapshot is still pending and accepts cloud profile updates', async () => {
     bridgeMock.multipleProfiles = true;
     bridgeMock.deferProfiles = true;
