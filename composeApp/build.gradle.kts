@@ -1352,6 +1352,7 @@ kotlin {
         val desktopTest by getting {
             dependencies {
                 implementation(compose.desktop.uiTestJUnit4)
+                implementation("com.squareup.okhttp3:mockwebserver:5.3.2")
             }
         }
         commonTest.dependencies {
