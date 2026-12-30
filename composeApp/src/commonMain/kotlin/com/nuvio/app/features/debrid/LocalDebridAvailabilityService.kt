@@ -96,11 +96,6 @@ object LocalDebridAvailabilityService {
     fun cacheCheckConfiguration(): String =
         cacheCheckAccount()?.let { account -> "${account.provider.id}:${account.apiKey.hashCode()}" } ?: "none"
 
-    suspend fun isCached(hash: String): Boolean? {
-        val account = cacheCheckAccount() ?: return null
-        return LocalDebridService.isCached(account, hash)
-    }
-
     private fun cacheCheckAccount(): DebridServiceCredential? {
         val settings = DebridSettingsRepository.snapshot()
         if (!settings.canResolvePlayableLinks) return null

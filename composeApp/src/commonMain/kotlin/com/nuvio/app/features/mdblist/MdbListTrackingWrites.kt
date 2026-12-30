@@ -29,10 +29,16 @@ class MdbListTrackingWrites(
     override suspend fun scrobble(profileId: Int, action: TrackingScrobbleAction, event: TrackingScrobbleEvent) =
         scope(profileId).let { scope -> scrobble.scrobble(scope, action, event.copy(media = event.media.inMdbListNumbering())) }
 
-    private suspend fun TrackingMediaReference.inMdbListNumbering() =
-        episodeMappings.toMdbListNumbering(this, sync.currentProjection())
+    private suspend fun TrackingMediaReference.inMdbListNumbering() = inMdbListNumbering(episodeMappings, sync)
 
-    private fun scope(profileId: Int): MdbListAuthScope = sync.currentScope().also {
-        if (it.profileId != profileId) throw CancellationException("MDBList profile changed")
-    }
+    private fun scope(profileId: Int): MdbListAuthScope = sync.scopeFor(profileId)
+}
+
+internal suspend fun TrackingMediaReference.inMdbListNumbering(
+    episodeMappings: MdbListEpisodeMappingService,
+    sync: MdbListSyncRepository,
+) = episodeMappings.toMdbListNumbering(this, sync.currentProjection())
+
+internal fun MdbListSyncRepository.scopeFor(profileId: Int): MdbListAuthScope = currentScope().also {
+    if (it.profileId != profileId) throw CancellationException("MDBList profile changed")
 }

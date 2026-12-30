@@ -19,39 +19,29 @@ object TrackingScrobbleCoordinator {
         profileId: Int,
         action: TrackingScrobbleAction,
         event: TrackingScrobbleEvent,
-    ): List<TrackingScrobbleFailure> {
-        if (profileId != ProfileRepository.activeProfileId) return emptyList()
-        TrackingProviderRegistry.ensureLoaded()
-        val failures = dispatchTrackingScrobble(
-            scrobblers = TrackingProviderRegistry.connectedScrobblers(),
-            profileId = profileId,
-            action = action,
-            event = event,
-        )
-        failures.forEach { failure ->
-            log.w(failure.cause) {
-                "${failure.providerId.storageId} scrobble ${action.wireValue} failed"
-            }
-        }
-        return failures
-    }
+    ): List<TrackingScrobbleFailure> =
+        send(profileId, action, event, "scrobble", ::dispatchTrackingScrobble)
 
     suspend fun scrobbleSeek(
         profileId: Int,
         action: TrackingScrobbleAction,
         event: TrackingScrobbleEvent,
+    ): List<TrackingScrobbleFailure> =
+        send(profileId, action, event, "seek scrobble", ::dispatchTrackingSeekScrobble)
+
+    private suspend fun send(
+        profileId: Int,
+        action: TrackingScrobbleAction,
+        event: TrackingScrobbleEvent,
+        label: String,
+        dispatch: suspend (Collection<TrackingScrobbler>, Int, TrackingScrobbleAction, TrackingScrobbleEvent) -> List<TrackingScrobbleFailure>,
     ): List<TrackingScrobbleFailure> {
         if (profileId != ProfileRepository.activeProfileId) return emptyList()
         TrackingProviderRegistry.ensureLoaded()
-        val failures = dispatchTrackingSeekScrobble(
-            scrobblers = TrackingProviderRegistry.connectedScrobblers(),
-            profileId = profileId,
-            action = action,
-            event = event,
-        )
+        val failures = dispatch(TrackingProviderRegistry.connectedScrobblers(), profileId, action, event)
         failures.forEach { failure ->
             log.w(failure.cause) {
-                "${failure.providerId.storageId} seek scrobble ${action.wireValue} failed"
+                "${failure.providerId.storageId} $label ${action.wireValue} failed"
             }
         }
         return failures

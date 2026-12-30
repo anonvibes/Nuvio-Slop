@@ -3,7 +3,6 @@ package com.nuvio.app.features.membership
 data class MembershipOverview(
     val status: String = "inactive",
     val tier: MemberTier? = null,
-    val verifiedAt: String? = null,
     val supporterSince: String? = null,
     val providerConnected: Boolean = false,
     val hasSubscription: Boolean = false,
@@ -19,8 +18,6 @@ data class MembershipOverview(
     val grantKind: String? = null,
     val grantTier: MemberTier? = null,
     val grantSource: String? = null,
-    val hasLifetimeGrant: Boolean = false,
-    val lifetimeGrantTier: MemberTier? = null,
 ) {
     val active: Boolean
         get() = status == "active" && tier != null

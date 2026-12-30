@@ -5,6 +5,7 @@ import com.nuvio.app.features.player.AndroidPlaybackEngine
 import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.StreamProxyHeaders
+import com.nuvio.app.isDesktop
 import com.nuvio.app.isIos
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -34,7 +35,7 @@ internal object ServerPlayback {
             Triple(provider, provider.preparePlayback(session, ServerPlaybackRequest(target, capabilities())), session)
         }
         val orphans = synchronized(lock) {
-            val unstarted = active.filterValues { !it.started }.keys.toList()
+            val unstarted = active.filterValues { !it.started }.keys.filter { it != playback.url }
             active[playback.url] = ActivePlayback(provider, session, playback)
             unstarted.mapNotNull(active::remove)
         }
@@ -152,7 +153,7 @@ internal object ServerPlayback {
     private fun List<ServerTrack>.selectedIndex(): Int? = firstOrNull { it.selected }?.index
 
     private fun capabilities() = ServerPlayerCapabilities(
-        directPlayAll = isIos ||
+        directPlayAll = isIos || isDesktop ||
             PlayerSettingsRepository.uiState.value.androidPlaybackEngine == AndroidPlaybackEngine.Libmpv,
     )
 

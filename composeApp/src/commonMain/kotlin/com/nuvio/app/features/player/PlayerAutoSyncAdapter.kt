@@ -16,15 +16,6 @@ internal fun PlayerEngineController.setAutoSyncSubtitleCandidates(
     (this as? AutoSyncPlayerController)?.setAutoSyncSubtitleCandidates(candidates)
 }
 
-internal fun PlayerEngineController.setSubtitleUriWithAutoSync(url: String) {
-    val autoSync = this as? AutoSyncPlayerController
-    if (autoSync != null) {
-        autoSync.setSubtitleUriWithAutoSync(url)
-    } else {
-        setSubtitleUri(url)
-    }
-}
-
 internal fun PlayerEngineController.setSubtitleUriWithSelectedAutoSync(url: String) {
     val autoSync = this as? AutoSyncPlayerController
     if (autoSync != null) {

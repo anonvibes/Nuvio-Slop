@@ -1,20 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { HeroTitle } from './HeroTitle';
+import { images, ProbeImage } from '../../testImages';
 
-class Probe {
-  onload: (() => void) | null = null;
-  onerror: (() => void) | null = null;
-  src = '';
-  decoding = '';
-  complete = false;
-  naturalWidth = 0;
-  resolve!: () => void;
-  decode = vi.fn(() => new Promise<void>(resolve => { this.resolve = resolve; }));
-  constructor() { probes.push(this); }
-}
-let probes: Probe[];
-beforeEach(() => { probes = []; vi.stubGlobal('Image', Probe); });
+const probes = images as ProbeImage[];
+beforeEach(() => { images.length = 0; vi.stubGlobal('Image', ProbeImage); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 it('reserves the logo area and reveals the title artwork only after load and decode', async () => {

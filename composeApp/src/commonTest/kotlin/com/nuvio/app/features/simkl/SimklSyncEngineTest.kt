@@ -17,6 +17,19 @@ class SimklSyncEngineTest {
     private val json = Json { ignoreUnknownKeys = true }
 
     @Test
+    fun `a local mark without a Simkl id is replaced by the server entry`() {
+        fun show(vararg ids: Pair<String, String>) = SimklLibraryEntry(
+            mediaType = SimklMediaType.SHOWS,
+            show = SimklMedia(title = "Show", ids = buildJsonObject { ids.forEach { put(it.first, it.second) } }),
+        )
+        val server = show("simkl" to "7", "imdb" to "tt1")
+
+        val merged = mergeDelta(listOf(show("imdb" to "tt1")), SimklAllItemsResponse(shows = listOf(server)))
+
+        assertEquals(listOf(server), merged)
+    }
+
+    @Test
     fun `documented all items fixture decodes flexible ids and nullable fields`() {
         val response = json.decodeFromString<SimklAllItemsResponse>(ALL_ITEMS_FIXTURE)
 
@@ -368,20 +381,12 @@ class SimklSyncEngineTest {
 
     @Test
     fun `remote applies documented bootstrap delta and reconciliation parameters`() = runBlocking {
-        var now = 0L
         val urls = mutableListOf<String>()
         val engine = SimklHttpEngine { _, url, _, _ ->
             urls += url
             RawHttpResponse(200, "", url, "{}", emptyMap())
         }
-        val client = SimklApiClient(
-            engine = engine,
-            accessToken = { "token" },
-            onUnauthorized = {},
-            nowEpochMs = { now },
-            sleep = { duration -> now += duration },
-            retryJitterMs = { 0L },
-        )
+        val client = simklTestClient(engine)
         val remote = SimklApiSyncRemote(client)
 
         remote.fetchAllItems(SimklAllItemsRequest.Bootstrap(SimklMediaType.SHOWS))
@@ -407,14 +412,7 @@ class SimklSyncEngineTest {
             val engine = SimklHttpEngine { _, url, _, _ ->
                 RawHttpResponse(200, "", url, body, emptyMap())
             }
-            val client = SimklApiClient(
-                engine = engine,
-                accessToken = { "token" },
-                onUnauthorized = {},
-                nowEpochMs = { 0L },
-                sleep = {},
-                retryJitterMs = { 0L },
-            )
+            val client = simklTestClient(engine)
 
             val response = SimklApiSyncRemote(client).fetchAllItems(
                 SimklAllItemsRequest.Bootstrap(SimklMediaType.ANIME),

@@ -12,7 +12,6 @@
     "contract:check": "node ../scripts/desktop-ui/generate-contract.mjs --check"
   },
   "dependencies": {
-    "@tanstack/react-virtual": "^3.14.14",
     "@tauri-apps/api": "^2.12.2",
     "ajv": "^8.20.0",
     "lucide-react": "^1.55.0",

@@ -55,21 +55,13 @@ function usePreloadedImage(src: string | null): boolean {
     const probe = new Image();
     probe.decoding = 'async';
     probe.onload = () => {
-      if (typeof probe.decode === 'function') {
-        probe.decode().then(
-          () => { if (!cancelled) setReady(true); },
-          () => { if (!cancelled) setReady(true); },
-        );
-      } else if (!cancelled) {
-        setReady(true);
-      }
+      const show = () => { if (!cancelled) setReady(true); };
+      probe.decode().then(show, show);
     };
-    probe.onerror = () => { if (!cancelled) setReady(false); };
     probe.src = src;
     return () => {
       cancelled = true;
       probe.onload = null;
-      probe.onerror = null;
     };
   }, [src]);
   return ready;
@@ -141,7 +133,7 @@ export function PosterHoverPreview({ visible = true, item, rect, anchorRef, save
     {item.background && <div className="home-preview-art">{backdropReady && <img className="home-preview-backdrop" src={item.background} alt="" draggable={false} decoding="async" />}{trailer?.enabled && !trailerDone && <HoverTrailer ownerId={`hover:${item.type}:${item.id}`} type={item.type} id={item.id} soundEnabled={trailer.soundEnabled} startSeconds={trailer.startSeconds} onReady={() => {}} onDone={() => setTrailerDone(true)} />}</div>}
     {item.logo && logoReady && <img className="home-preview-logo" src={item.logo} alt={item.name} draggable={false} decoding="async" />}
     <div className="poster-preview-copy">
-      {(!item.logo) && <h3 className="home-preview-title">{item.name}</h3>}
+      {(!item.logo || !logoReady) && <h3 className="home-preview-title">{item.name}</h3>}
       <p>{[item.type.replace(/^./, letter => letter.toUpperCase()), item.releaseInfo].filter(Boolean).join(' · ')}{item.rating && <> · <ImdbRating rating={item.rating} /></>}</p>
       {!!item.genres.length && <p>{item.genres.slice(0, 3).join(' · ')}</p>}
       {item.description && <p className="home-preview-description">{item.description.slice(0, 360)}</p>}

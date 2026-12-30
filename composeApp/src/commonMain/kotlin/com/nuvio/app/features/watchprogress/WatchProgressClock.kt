@@ -1,5 +1,7 @@
 package com.nuvio.app.features.watchprogress
 
-internal expect object WatchProgressClock {
-    fun nowEpochMs(): Long
+import com.nuvio.app.core.time.EpisodeReleaseDatePlatform
+
+internal object WatchProgressClock {
+    fun nowEpochMs(): Long = EpisodeReleaseDatePlatform.nowEpochMs()
 }

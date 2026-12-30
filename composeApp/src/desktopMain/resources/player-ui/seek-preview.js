@@ -40,7 +40,7 @@ window.createSeekPreview = ({ seek, container, send, formatTime, getState }) => 
   };
   const nearest = bucket => {
     let best = "";
-    let distance = Infinity;
+    let distance = 10001; // further off is a different scene
     frames.forEach((src, key) => {
       if (Math.abs(key - bucket) < distance) {
         best = src;
@@ -74,11 +74,11 @@ window.createSeekPreview = ({ seek, container, send, formatTime, getState }) => 
     const left = Math.max(0, Math.min(width - bubbleWidth, center - bubbleWidth / 2));
     root.style.left = `${seek.offsetLeft + left}px`;
     root.style.top = `${seek.offsetTop}px`;
+    return bucket;
   };
 
   const hide = () => {
     window.clearTimeout(restTimer);
-    restTimer = 0;
     fraction = null;
     shown = false;
     root.hidden = true;
@@ -89,12 +89,9 @@ window.createSeekPreview = ({ seek, container, send, formatTime, getState }) => 
   };
 
   const rest = () => {
-    restTimer = 0;
     if (fraction === null || !enabled()) return hide();
     shown = true;
-    render();
-    const duration = durationMs();
-    const bucket = bucketFor(Math.round(duration * fraction), duration);
+    const bucket = render();
     if (frames.has(bucket) || requested === bucket) return;
     requested = bucket;
     send("seekPreviewRequest", bucket);
@@ -116,8 +113,7 @@ window.createSeekPreview = ({ seek, container, send, formatTime, getState }) => 
   seek.addEventListener("pointercancel", hide);
 
   window.seekPreviewFrame = answer => {
-    const bucket = Number(answer && answer.bucketMs);
-    if (!Number.isFinite(bucket) || typeof answer.src !== "string" || !answer.src.startsWith("data:image/")) return;
+    const bucket = answer.bucketMs;
     frames.delete(bucket);
     frames.set(bucket, answer.src);
     while (frames.size > maxFrames) frames.delete(frames.keys().next().value);

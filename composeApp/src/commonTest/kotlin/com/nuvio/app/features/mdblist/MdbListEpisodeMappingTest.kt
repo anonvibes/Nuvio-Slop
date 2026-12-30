@@ -6,7 +6,6 @@ import com.nuvio.app.features.tracking.TrackingExternalIds
 import com.nuvio.app.features.tracking.TrackingHistoryItem
 import com.nuvio.app.features.tracking.TrackingMediaKind
 import com.nuvio.app.features.tracking.TrackingMediaReference
-import com.nuvio.app.features.trakt.EpisodeMappingEntry
 import com.nuvio.app.features.watched.watchedItemKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.test.runTest
@@ -126,23 +125,6 @@ class MdbListEpisodeMappingTest {
 
         assertEquals(2 to 11, prepared.seasonNumber to prepared.episodeNumber)
         assertEquals("tt1:2:11", prepared.videoId)
-    }
-
-    @Test
-    fun `marking an addon episode watched writes TMDB's episode`() = runTest {
-        val h = MdbListSyncTestHarness(backgroundScope)
-        h.http.reply(body = """{"updated":{"episodes":1}}""")
-        val writer = MdbListTrackingWrites(
-            h.repository, MdbListHistoryService(h.http.api, h.repository), MdbListScrobbleService(h.http.api, h.repository),
-            mdbListTestEpisodeMappings(backgroundScope, addonSeasons = listOf(24, 23), tmdbSeasons = listOf(47)),
-        )
-
-        writer.addToHistory(1, listOf(TrackingHistoryItem(episodeReference(2, 11), mdbListTimestamp(MDBLIST_TEST_TIME))))
-
-        val show = mdbListResponseElement(h.http.engine.requests.single().body).objectValue().arrayValue("shows").single().objectValue()
-        val season = show.arrayValue("seasons").single().objectValue()
-        assertEquals(1, season.integer("number"))
-        assertEquals(35, season.arrayValue("episodes").single().objectValue().integer("number"))
     }
 
     private fun progressProvider(h: MdbListSyncTestHarness, mappings: MdbListEpisodeMappingService) =

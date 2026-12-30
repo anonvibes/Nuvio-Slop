@@ -1,6 +1,5 @@
 package com.nuvio.app.features.home
 
-import co.touchlab.kermit.Logger
 import com.nuvio.app.features.addons.AddonRepository
 import androidx.compose.ui.text.intl.Locale
 import com.nuvio.app.features.addons.ManagedAddon
@@ -49,24 +48,7 @@ data class HomeCatalogSettingsUiState(
     val hideUnreleasedContent: Boolean = false,
     val followAddonsOrder: Boolean = false,
     val items: List<HomeCatalogSettingsItem> = emptyList(),
-) {
-    val signature: String
-        get() = buildString {
-            append(heroEnabled)
-            append('|')
-            append(showCatalogType)
-            append('|')
-            append(hideUnreleasedContent)
-            append('|')
-            append(followAddonsOrder)
-            append('|')
-            append(
-                items.joinToString(separator = "|") { item ->
-                    "${item.key}:${item.order}:${item.enabled}:${item.heroSourceEnabled}:${item.customTitle}"
-                }
-            )
-        }
-}
+)
 
 internal data class HomeCatalogPreference(
     val customTitle: String,
@@ -89,6 +71,8 @@ private data class StoredHomeCatalogPreference(
     val enabled: Boolean = true,
     val heroSourceEnabled: Boolean = true,
     val order: Int = 0,
+    /** Stands in only until a source the user chose is available again. */
+    val heroAutoPicked: Boolean = false,
 )
 
 @Serializable
@@ -103,7 +87,6 @@ private data class StoredHomeCatalogSettingsPayload(
 object HomeCatalogSettingsRepository {
     const val HERO_SOURCE_SELECTION_LIMIT = 2
 
-    private val log = Logger.withTag("HomeCatalogSettingsRepository")
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -154,21 +137,7 @@ object HomeCatalogSettingsRepository {
         _uiState.value = HomeCatalogSettingsUiState()
     }
 
-    fun clearLocalState() {
-        hasLoaded = false
-        definitions = emptyList()
-        collectionDefinitions = emptyList()
-        lastCatalogSync = null
-        lastCollectionSync = null
-        preferences = emptyMap()
-        heroEnabled = true
-        showCatalogType = true
-        hideUnreleasedContent = false
-        followAddonsOrder = false
-        snapshotRef.value = emptySnapshot
-        lastPersistedPayload = null
-        _uiState.value = HomeCatalogSettingsUiState()
-    }
+    fun clearLocalState() = onProfileChanged()
 
     suspend fun syncCatalogs(
         addons: List<ManagedAddon>,
@@ -212,7 +181,7 @@ object HomeCatalogSettingsRepository {
         if (selectedHeroSourceCount() > 0) return
         val catalogKeys = definitions.mapTo(mutableSetOf()) { it.key }
         val first = preferences.values.filter { it.key in catalogKeys }.minByOrNull { it.order } ?: return
-        preferences = preferences + (first.key to first.copy(heroSourceEnabled = true))
+        preferences = preferences + (first.key to first.copy(heroSourceEnabled = true, heroAutoPicked = true))
     }
 
     suspend fun syncCollections(
@@ -265,7 +234,6 @@ object HomeCatalogSettingsRepository {
         publish()
         persist()
         HomeRepository.applyCurrentSettings()
-        HomeCatalogSettingsSyncService.triggerPush()
     }
 
     fun setHideUnreleasedContent(enabled: Boolean) {
@@ -275,7 +243,6 @@ object HomeCatalogSettingsRepository {
         publish()
         persist()
         HomeRepository.applyCurrentSettings()
-        HomeCatalogSettingsSyncService.triggerPush()
     }
 
     fun setFollowAddonsOrder(enabled: Boolean) {
@@ -288,13 +255,13 @@ object HomeCatalogSettingsRepository {
     }
 
     fun setHeroSourceEnabled(key: String, enabled: Boolean) {
-        updatePreference(key, pushRemote = false) { preference ->
+        updatePreference(key) { preference ->
             if (!enabled) {
-                preference.copy(heroSourceEnabled = false)
+                preference.copy(heroSourceEnabled = false, heroAutoPicked = false)
             } else if (selectedHeroSourceCount(excludingKey = key) >= HERO_SOURCE_SELECTION_LIMIT) {
                 preference
             } else {
-                preference.copy(heroSourceEnabled = true)
+                preference.copy(heroSourceEnabled = true, heroAutoPicked = false)
             }
         }
     }
@@ -319,10 +286,10 @@ object HomeCatalogSettingsRepository {
         followAddonsOrder = false
         preferences = emptyMap()
         normalizePreferences()
+        enforcePinnedCollectionsAtTop()
         publish()
         persist()
         HomeRepository.applyCurrentSettings()
-        HomeCatalogSettingsSyncService.triggerPush()
     }
 
     fun moveUp(key: String) {
@@ -335,21 +302,11 @@ object HomeCatalogSettingsRepository {
 
     fun moveByIndex(fromIndex: Int, toIndex: Int) {
         ensureLoaded()
-        moveInEffectiveOrder(effectiveOrderedKeys(), fromIndex, toIndex)
-    }
-
-    fun moveByKey(fromKey: String, toKey: String): Boolean {
-        ensureLoaded()
         val allKeys = effectiveOrderedKeys()
-        return moveInEffectiveOrder(allKeys, allKeys.indexOf(fromKey), allKeys.indexOf(toKey))
-    }
-
-    private fun moveInEffectiveOrder(allKeys: List<String>, fromIndex: Int, toIndex: Int): Boolean {
-        if (allKeys.isEmpty()) return false
-        if (fromIndex !in allKeys.indices || toIndex !in allKeys.indices) return false
-        if (fromIndex == toIndex) return false
+        if (fromIndex !in allKeys.indices || toIndex !in allKeys.indices) return
+        if (fromIndex == toIndex) return
         val pinnedKeys = pinnedCollectionKeys()
-        if (allKeys[fromIndex] in pinnedKeys || allKeys[toIndex] in pinnedKeys) return false
+        if (allKeys[fromIndex] in pinnedKeys || allKeys[toIndex] in pinnedKeys) return
         val orderedKeys = if (followAddonsOrder) {
             dragCollectionOverAddonBlock(
                 order = allKeys,
@@ -358,21 +315,14 @@ object HomeCatalogSettingsRepository {
                 collectionKeys = collectionDefinitions.mapTo(mutableSetOf()) { it.key },
                 pinnedKeys = pinnedKeys,
                 ownerOf = catalogOwnerOf(),
-            ) ?: return false
+            ) ?: return
         } else {
             allKeys.toMutableList().apply { add(toIndex, removeAt(fromIndex)) }
         }
-        val updatedPreferences = preferences.toMutableMap()
-        orderedKeys.forEachIndexed { index, itemKey ->
-            val current = updatedPreferences[itemKey] ?: return@forEachIndexed
-            updatedPreferences[itemKey] = current.copy(order = index)
-        }
-        preferences = updatedPreferences
+        applyOrder(orderedKeys)
         publish()
         persist()
         HomeRepository.applyCurrentSettings()
-        HomeCatalogSettingsSyncService.triggerPush()
-        return true
     }
 
     private fun ensureLoaded() {
@@ -414,29 +364,23 @@ object HomeCatalogSettingsRepository {
         val knownKeys = allEntries.mapTo(linkedSetOf(), UnifiedEntry::key)
         var nextOrder = (current.values.maxOfOrNull(StoredHomeCatalogPreference::order) ?: -1) + 1
 
-        val orderedEntries = allEntries.mapIndexed { defaultIndex, entry ->
-            Triple(
-                entry,
-                current[entry.key]?.order ?: (nextOrder + defaultIndex),
-                defaultIndex,
-            )
-        }.sortedWith(
-            compareBy<Triple<UnifiedEntry, Int, Int>>(
-                { it.second },
-                { it.third },
-            ),
-        ).map { it.first }
+        // Saved order first; keys without one keep their default order after them (the sort is stable).
+        val orderedEntries = allEntries.sortedBy { current[it.key]?.order ?: Int.MAX_VALUE }
 
         val normalized = current
             .filterKeys { it !in knownKeys }
             .toMutableMap()
         var enabledHeroSourceCount = 0
+        val hasChosenHeroSource = orderedEntries.any { entry ->
+            !entry.isCollection && current[entry.key]?.let { it.heroSourceEnabled && !it.heroAutoPicked } == true
+        }
         orderedEntries.forEach { entry ->
             val stored = current[entry.key]
             val heroSourceEnabled = if (entry.isCollection) {
                 false
             } else {
                 (stored?.heroSourceEnabled ?: true) &&
+                    !(stored?.heroAutoPicked == true && hasChosenHeroSource) &&
                     enabledHeroSourceCount < HERO_SOURCE_SELECTION_LIMIT
             }
             if (heroSourceEnabled) {
@@ -448,6 +392,7 @@ object HomeCatalogSettingsRepository {
                 enabled = stored?.enabled ?: true,
                 heroSourceEnabled = heroSourceEnabled,
                 order = stored?.order ?: nextOrder++,
+                heroAutoPicked = heroSourceEnabled && stored?.heroAutoPicked == true,
             )
         }
         preferences = normalized.toMap()
@@ -530,7 +475,6 @@ object HomeCatalogSettingsRepository {
 
     private fun updatePreference(
         key: String,
-        pushRemote: Boolean = true,
         transform: (StoredHomeCatalogPreference) -> StoredHomeCatalogPreference,
     ) {
         ensureLoaded()
@@ -541,9 +485,6 @@ object HomeCatalogSettingsRepository {
         publish()
         persist()
         HomeRepository.applyCurrentSettings()
-        if (pushRemote) {
-            HomeCatalogSettingsSyncService.triggerPush()
-        }
     }
 
     private fun selectedHeroSourceCount(excludingKey: String? = null): Int {
@@ -573,17 +514,20 @@ object HomeCatalogSettingsRepository {
             allKeys.toMutableList().apply { add(targetIndex, removeAt(currentIndex)) }
         }
 
+        applyOrder(orderedKeys)
+
+        publish()
+        persist()
+        HomeRepository.applyCurrentSettings()
+    }
+
+    private fun applyOrder(orderedKeys: List<String>) {
         val updatedPreferences = preferences.toMutableMap()
         orderedKeys.forEachIndexed { index, itemKey ->
             val current = updatedPreferences[itemKey] ?: return@forEachIndexed
             updatedPreferences[itemKey] = current.copy(order = index)
         }
         preferences = updatedPreferences
-
-        publish()
-        persist()
-        HomeRepository.applyCurrentSettings()
-        HomeCatalogSettingsSyncService.triggerPush()
     }
 
     fun exportToSyncPayload(): SyncHomeCatalogPayload {
@@ -632,15 +576,16 @@ object HomeCatalogSettingsRepository {
         showCatalogType = payload.showCatalogType
         hideUnreleasedContent = payload.hideUnreleasedContent
         if (payload.items.isNotEmpty()) {
-            val existingHeroState = preferences.mapValues { it.value.heroSourceEnabled }
+            val existingPreferences = preferences
             val remotePreferences = payload.items.associate { item ->
                 val key = item.preferenceKey()
                 key to StoredHomeCatalogPreference(
                     key = key,
                     customTitle = item.customTitle,
                     enabled = item.enabled,
-                    heroSourceEnabled = existingHeroState[key] ?: true,
+                    heroSourceEnabled = existingPreferences[key]?.heroSourceEnabled ?: true,
                     order = item.order,
+                    heroAutoPicked = existingPreferences[key]?.heroAutoPicked == true,
                 )
             }
             val remoteKeys = remotePreferences.keys
@@ -649,12 +594,6 @@ object HomeCatalogSettingsRepository {
                 key !in remoteKeys && (key in knownKeys || key.requiresExplicitSyncKey())
             }
             preferences = preservedPreferences + remotePreferences
-            val disabledRemoteKeys = payload.items.filterNot { it.enabled }.map { it.preferenceKey() }
-            log.i {
-                "applyFromRemote() — items=${payload.items.size} disabled=${disabledRemoteKeys.size} " +
-                    "knownKeysAtApplyTime=${knownKeys.size} remoteKeysMatchingKnown=${remoteKeys.count { it in knownKeys }} " +
-                    "disabledKeys=$disabledRemoteKeys"
-            }
             normalizePreferences()
         }
         hasLoaded = true
@@ -715,24 +654,13 @@ object HomeCatalogSettingsRepository {
 
     private fun enforcePinnedCollectionsAtTop() {
         val orderedKeys = allOrderedKeys()
-        if (orderedKeys.isEmpty()) return
-
         val pinnedCollectionKeys = pinnedCollectionKeys()
-        if (pinnedCollectionKeys.isEmpty()) return
-
         val pinnedKeys = orderedKeys.filter { it in pinnedCollectionKeys }
-        if (pinnedKeys.isEmpty()) return
-
         val nonPinnedKeys = orderedKeys.filterNot { it in pinnedCollectionKeys }
         val reorderedKeys = pinnedKeys + nonPinnedKeys
         if (reorderedKeys == orderedKeys) return
 
-        val updatedPreferences = preferences.toMutableMap()
-        reorderedKeys.forEachIndexed { index, itemKey ->
-            val current = updatedPreferences[itemKey] ?: return@forEachIndexed
-            updatedPreferences[itemKey] = current.copy(order = index)
-        }
-        preferences = updatedPreferences
+        applyOrder(reorderedKeys)
     }
 
     private fun defaultPreferenceForMissingKey(key: String): StoredHomeCatalogPreference? {

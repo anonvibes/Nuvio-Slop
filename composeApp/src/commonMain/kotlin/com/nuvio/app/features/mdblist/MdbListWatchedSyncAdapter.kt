@@ -66,12 +66,9 @@ class MdbListWatchedSyncAdapter(
         check(result.isComplete) { "MDBList could not match ${result.notFoundCount} watched items" }
     }
 
-    private suspend fun TrackingMediaReference.inMdbListNumbering() =
-        episodeMappings.toMdbListNumbering(this, sync.currentProjection())
+    private suspend fun TrackingMediaReference.inMdbListNumbering() = inMdbListNumbering(episodeMappings, sync)
 
-    private fun scope(profileId: Int) = sync.currentScope().also {
-        if (it.profileId != profileId) throw CancellationException("MDBList profile changed")
-    }
+    private fun scope(profileId: Int) = sync.scopeFor(profileId)
 
     private fun WatchedItem.reference() = buildTrackingMediaReference(
         contentType = type, parentMetaId = id, videoId = videoId, title = name, releaseInfo = releaseInfo,

@@ -27,7 +27,7 @@ it('limits a remote source to the selected section and filters by type', () => {
     extraItems: [extra('a', 'movie', 'movie'), extra('b', 'series', 'series')],
     orderedKeys: [],
     sections,
-    source: 'trakt',
+    source: 'simkl',
     selectedSectionType: 'movies',
     selectedType: 'series',
   });

@@ -3,7 +3,7 @@ package com.nuvio.app.features.tmdb
 import com.nuvio.app.isDesktop
 
 import co.touchlab.kermit.Logger
-import com.nuvio.app.features.addons.httpGetText
+import com.nuvio.app.features.addons.HttpStatusException
 import com.nuvio.app.core.time.parseEpisodeReleaseEpochMs
 import com.nuvio.app.features.details.MetaCompany
 import com.nuvio.app.features.details.MetaDetails
@@ -15,6 +15,7 @@ import com.nuvio.app.features.details.MoreLikeThisSource
 import com.nuvio.app.features.details.PersonDetail
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.PosterShape
+import com.nuvio.app.features.tracking.parseTrackingExternalIds
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.Dispatchers
@@ -23,19 +24,19 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.getString
+import kotlin.concurrent.Volatile
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.currentCoroutineContext
 
 object TmdbMetadataService {
-    private val log = Logger.withTag("TmdbMetadata")
-    private val json = Json { ignoreUnknownKeys = true }
+    internal val log = Logger.withTag("TmdbMetadata")
+    internal val json = Json { ignoreUnknownKeys = true }
 
     fun cachedOriginalTitle(tmdbId: String, type: String): String? {
         val mediaType = TmdbService.normalizeMediaType(type)
@@ -55,37 +56,6 @@ object TmdbMetadataService {
     private val entityBrowseCache = mutableMapOf<String, TmdbEntityBrowseData>()
     private val entityHeaderCache = mutableMapOf<String, TmdbEntityHeader>()
     private val entityRailCache = mutableMapOf<String, List<MetaPreview>>()
-    private val backdropCache = linkedMapOf<String, String?>()
-    private val backdropCacheMutex = Mutex()
-    private val backdropRequests = Semaphore(4)
-
-    suspend fun fetchLocalizedBackdrop(id: String, type: String, language: String): String? =
-        withContext(Dispatchers.Default) {
-            val mediaType = TmdbService.normalizeMediaType(type)
-            if (mediaType != "movie" && mediaType != "tv") return@withContext null
-            val normalizedLanguage = normalizeTmdbLanguage(language)
-            backdropRequests.withPermit {
-                val tmdbId = TmdbService.ensureTmdbId(id, mediaType) ?: return@withPermit null
-                val cacheKey = "$tmdbId:$mediaType:$normalizedLanguage"
-                backdropCacheMutex.withLock {
-                    if (backdropCache.containsKey(cacheKey)) return@withPermit backdropCache[cacheKey]
-                }
-                val images = fetch<TmdbImagesResponse>(
-                    endpoint = "$mediaType/$tmdbId/images",
-                    query = mapOf("include_image_language" to tmdbImageLanguages(normalizedLanguage)),
-                ) ?: return@withPermit null
-                val backdrop = buildImageUrl(
-                    images.backdrops.selectBestLocalizedImagePath(normalizedLanguage),
-                    "w1280",
-                )
-                backdropCacheMutex.withLock {
-                    backdropCache[cacheKey] = backdrop
-                    if (backdropCache.size > 256) backdropCache.remove(backdropCache.keys.first())
-                }
-                backdrop
-            }
-        }
-
     suspend fun fetchPersonDetail(
         personId: Int,
         preferCrewCredits: Boolean? = null,
@@ -115,9 +85,7 @@ object TmdbMetadataService {
 
             if (person == null) return@withContext null
 
-            val isCjkLanguage = language.startsWith("ja") ||
-                language.startsWith("ko") ||
-                language.startsWith("zh")
+            val isCjkLanguage = isCjkLanguage(language)
             val shouldFetchEnglishPerson = language != "en" &&
                 (
                     person.biography.isNullOrBlank() ||
@@ -136,24 +104,20 @@ object TmdbMetadataService {
                 coroutineScope {
                     val englishPersonDeferred = async {
                         if (shouldFetchEnglishPerson) {
-                            runCatching {
-                                fetch<TmdbPersonResponse>(
-                                    endpoint = "person/$personId",
-                                    query = mapOf("language" to "en"),
-                                )
-                            }.getOrNull()
+                            fetch<TmdbPersonResponse>(
+                                endpoint = "person/$personId",
+                                query = mapOf("language" to "en"),
+                            )
                         } else {
                             null
                         }
                     }
                     val englishCreditsDeferred = async {
                         if (shouldFetchEnglishCredits) {
-                            runCatching {
-                                fetch<TmdbPersonCombinedCreditsResponse>(
-                                    endpoint = "person/$personId/combined_credits",
-                                    query = mapOf("language" to "en"),
-                                )
-                            }.getOrNull()
+                            fetch<TmdbPersonCombinedCreditsResponse>(
+                                endpoint = "person/$personId/combined_credits",
+                                query = mapOf("language" to "en"),
+                            )
                         } else {
                             null
                         }
@@ -175,29 +139,34 @@ object TmdbMetadataService {
 
             val (castMovieCredits, crewMovieCredits, castTvCredits, crewTvCredits) = coroutineScope {
                 val castMovieDeferred = async {
-                    mapPersonMovieCreditsFromCast(
-                        cast = credits?.cast.orEmpty(),
+                    mapPersonCredits(
+                        credits = credits?.cast.orEmpty(),
+                        mediaType = "movie",
                         preferredLanguage = language,
                         englishTitlesById = englishTitlesById,
                     )
                 }
                 val crewMovieDeferred = async {
-                    mapPersonMovieCreditsFromCrew(
-                        crew = credits?.crew.orEmpty(),
+                    mapPersonCredits(
+                        credits = credits?.crew.orEmpty(),
+                        mediaType = "movie",
                         preferredLanguage = language,
                         englishTitlesById = englishTitlesById,
                     )
                 }
                 val castTvDeferred = async {
-                    mapPersonTvCreditsFromCast(
-                        cast = credits?.cast.orEmpty(),
+                    mapPersonCredits(
+                        credits = credits?.cast.orEmpty()
+                            .filterNot { isTalkShowGuestAppearance(it.genreIds.orEmpty(), it.character) },
+                        mediaType = "tv",
                         preferredLanguage = language,
                         englishTitlesById = englishTitlesById,
                     )
                 }
                 val crewTvDeferred = async {
-                    mapPersonTvCreditsFromCrew(
-                        crew = credits?.crew.orEmpty(),
+                    mapPersonCredits(
+                        credits = credits?.crew.orEmpty(),
+                        mediaType = "tv",
                         preferredLanguage = language,
                         englishTitlesById = englishTitlesById,
                     )
@@ -235,7 +204,7 @@ object TmdbMetadataService {
                     crewCredits = crewTvCredits,
                 ),
             )
-            personCache[cacheKey] = detail
+            if (credits != null) personCache[cacheKey] = detail
             detail
         } catch (e: Exception) {
             log.w(e) { "Failed to fetch person detail for $personId" }
@@ -265,145 +234,43 @@ object TmdbMetadataService {
         else -> crewCredits
     }
 
-    private fun mapPersonMovieCreditsFromCast(
-        cast: List<TmdbPersonCreditCast>,
+    private fun mapPersonCredits(
+        credits: List<TmdbPersonCredit>,
+        mediaType: String,
         preferredLanguage: String,
         englishTitlesById: Map<Int, String>,
     ): List<MetaPreview> {
+        val isMovie = mediaType == "movie"
         val seen = mutableSetOf<Int>()
-        return cast
-            .filter { it.mediaType == "movie" && (it.posterPath != null || it.backdropPath != null) }
+        return credits
+            .filter { it.mediaType == mediaType && (it.posterPath != null || it.backdropPath != null) }
             .sortedByDescending { it.voteAverage ?: 0.0 }
             .mapNotNull { credit ->
                 if (!seen.add(credit.id)) return@mapNotNull null
                 val title = resolvePersonName(
-                    localizedName = credit.title ?: credit.name,
-                    originalName = credit.originalTitle ?: credit.originalName,
+                    localizedName = if (isMovie) credit.title ?: credit.name else credit.name ?: credit.title,
+                    originalName = if (isMovie) {
+                        credit.originalTitle ?: credit.originalName
+                    } else {
+                        credit.originalName ?: credit.originalTitle
+                    },
                     fallbackEnglishName = englishTitlesById[credit.id],
                     preferredLanguage = preferredLanguage,
                 ) ?: return@mapNotNull null
                 val poster = buildImageUrl(credit.posterPath, "w500")
                     ?: buildImageUrl(credit.backdropPath, "w780")
                     ?: return@mapNotNull null
+                val date = if (isMovie) credit.releaseDate else credit.firstAirDate
                 MetaPreview(
                     id = "tmdb:${credit.id}",
-                    type = "movie",
+                    type = if (isMovie) "movie" else "series",
                     name = title,
                     poster = poster,
                     banner = buildImageUrl(credit.backdropPath, "w780"),
                     logo = null,
                     description = credit.overview?.takeIf { it.isNotBlank() },
-                    releaseInfo = credit.releaseDate?.take(4),
-                    rawReleaseDate = credit.releaseDate,
-                    popularity = credit.popularity,
-                )
-            }
-    }
-
-    private fun mapPersonMovieCreditsFromCrew(
-        crew: List<TmdbPersonCreditCrew>,
-        preferredLanguage: String,
-        englishTitlesById: Map<Int, String>,
-    ): List<MetaPreview> {
-        val seen = mutableSetOf<Int>()
-        return crew
-            .filter { it.mediaType == "movie" && (it.posterPath != null || it.backdropPath != null) }
-            .sortedByDescending { it.voteAverage ?: 0.0 }
-            .mapNotNull { credit ->
-                if (!seen.add(credit.id)) return@mapNotNull null
-                val title = resolvePersonName(
-                    localizedName = credit.title ?: credit.name,
-                    originalName = credit.originalTitle ?: credit.originalName,
-                    fallbackEnglishName = englishTitlesById[credit.id],
-                    preferredLanguage = preferredLanguage,
-                ) ?: return@mapNotNull null
-                val poster = buildImageUrl(credit.posterPath, "w500")
-                    ?: buildImageUrl(credit.backdropPath, "w780")
-                    ?: return@mapNotNull null
-                MetaPreview(
-                    id = "tmdb:${credit.id}",
-                    type = "movie",
-                    name = title,
-                    poster = poster,
-                    banner = buildImageUrl(credit.backdropPath, "w780"),
-                    logo = null,
-                    description = credit.overview?.takeIf { it.isNotBlank() },
-                    releaseInfo = credit.releaseDate?.take(4),
-                    rawReleaseDate = credit.releaseDate,
-                    popularity = credit.popularity,
-                )
-            }
-    }
-
-    private fun mapPersonTvCreditsFromCast(
-        cast: List<TmdbPersonCreditCast>,
-        preferredLanguage: String,
-        englishTitlesById: Map<Int, String>,
-    ): List<MetaPreview> {
-        val seen = mutableSetOf<Int>()
-        return cast
-            .filter {
-                it.mediaType == "tv" &&
-                    (it.posterPath != null || it.backdropPath != null) &&
-                    !isTalkShowGuestAppearance(it.genreIds.orEmpty(), it.character)
-            }
-            .sortedByDescending { it.voteAverage ?: 0.0 }
-            .mapNotNull { credit ->
-                if (!seen.add(credit.id)) return@mapNotNull null
-                val title = resolvePersonName(
-                    localizedName = credit.name ?: credit.title,
-                    originalName = credit.originalName ?: credit.originalTitle,
-                    fallbackEnglishName = englishTitlesById[credit.id],
-                    preferredLanguage = preferredLanguage,
-                ) ?: return@mapNotNull null
-                val poster = buildImageUrl(credit.posterPath, "w500")
-                    ?: buildImageUrl(credit.backdropPath, "w780")
-                    ?: return@mapNotNull null
-                MetaPreview(
-                    id = "tmdb:${credit.id}",
-                    type = "series",
-                    name = title,
-                    poster = poster,
-                    banner = buildImageUrl(credit.backdropPath, "w780"),
-                    logo = null,
-                    description = credit.overview?.takeIf { it.isNotBlank() },
-                    releaseInfo = credit.firstAirDate?.take(4),
-                    rawReleaseDate = credit.firstAirDate,
-                    popularity = credit.popularity,
-                )
-            }
-    }
-
-    private fun mapPersonTvCreditsFromCrew(
-        crew: List<TmdbPersonCreditCrew>,
-        preferredLanguage: String,
-        englishTitlesById: Map<Int, String>,
-    ): List<MetaPreview> {
-        val seen = mutableSetOf<Int>()
-        return crew
-            .filter { it.mediaType == "tv" && (it.posterPath != null || it.backdropPath != null) }
-            .sortedByDescending { it.voteAverage ?: 0.0 }
-            .mapNotNull { credit ->
-                if (!seen.add(credit.id)) return@mapNotNull null
-                val title = resolvePersonName(
-                    localizedName = credit.name ?: credit.title,
-                    originalName = credit.originalName ?: credit.originalTitle,
-                    fallbackEnglishName = englishTitlesById[credit.id],
-                    preferredLanguage = preferredLanguage,
-                ) ?: return@mapNotNull null
-                val poster = buildImageUrl(credit.posterPath, "w500")
-                    ?: buildImageUrl(credit.backdropPath, "w780")
-                    ?: return@mapNotNull null
-                MetaPreview(
-                    id = "tmdb:${credit.id}",
-                    type = "series",
-                    name = title,
-                    poster = poster,
-                    banner = buildImageUrl(credit.backdropPath, "w780"),
-                    logo = null,
-                    description = credit.overview?.takeIf { it.isNotBlank() },
-                    releaseInfo = credit.firstAirDate?.take(4),
-                    rawReleaseDate = credit.firstAirDate,
+                    releaseInfo = date?.take(4),
+                    rawReleaseDate = date,
                     popularity = credit.popularity,
                 )
             }
@@ -422,6 +289,7 @@ object TmdbMetadataService {
         val cacheKey = "${entityKind.routeValue}:$entityId:$normalizedSourceType:$language"
         entityBrowseCache[cacheKey]?.let { return@withContext it }
 
+        var railFailed = false
         val (header, rails) = coroutineScope {
             val headerDeferred = async {
                 fetchEntityHeader(
@@ -443,6 +311,7 @@ object TmdbMetadataService {
                                 language = language,
                                 page = 1,
                             )
+                            if (pageResult.failed) railFailed = true
                             if (pageResult.items.isEmpty()) {
                                 null
                             } else {
@@ -474,7 +343,10 @@ object TmdbMetadataService {
             ),
             rails = rails,
         )
-        entityBrowseCache[cacheKey] = data
+        // A page with a failed request is shown but not cached, so it is asked for again.
+        if (!railFailed && entityHeaderCache.containsKey("${entityKind.routeValue}:$entityId:$language:header")) {
+            entityBrowseCache[cacheKey] = data
+        }
         data
     }
 
@@ -497,7 +369,7 @@ object TmdbMetadataService {
 
         val voteCountFloor = if (railType == TmdbEntityRailType.TOP_RATED) ENTITY_TOP_RATED_VOTE_FLOOR else null
 
-        val result = try {
+        val result = run {
             val sortBy = when (mediaType) {
                 TmdbEntityMediaType.MOVIE -> when (railType) {
                     TmdbEntityRailType.POPULAR -> "popularity.desc"
@@ -539,9 +411,7 @@ object TmdbMetadataService {
             val results = response?.results.orEmpty()
             val totalPages = response?.totalPages ?: page
 
-            val isCjkLanguage = language.startsWith("ja") ||
-                language.startsWith("ko") ||
-                language.startsWith("zh")
+            val isCjkLanguage = isCjkLanguage(language)
             val englishTitlesById = if (
                 language != "en" &&
                 !isCjkLanguage &&
@@ -567,10 +437,8 @@ object TmdbMetadataService {
             TmdbEntityRailPageResult(
                 items = mappedItems,
                 hasMore = page < totalPages && mappedItems.isNotEmpty(),
+                failed = response == null,
             )
-        } catch (e: Exception) {
-            log.w(e) { "Failed to fetch entity rail ${railType.value}/${mediaType.value} for $entityId" }
-            TmdbEntityRailPageResult(items = emptyList(), hasMore = false)
         }
 
         if (result.items.isNotEmpty()) {
@@ -588,7 +456,7 @@ object TmdbMetadataService {
         val cacheKey = "${entityKind.routeValue}:$entityId:$language:header"
         entityHeaderCache[cacheKey]?.let { return it }
 
-        val header = try {
+        val header = run {
             when (entityKind) {
                 TmdbEntityKind.COMPANY -> {
                     val body = fetch<TmdbCompanyDetailsResponse>(endpoint = "company/$entityId")
@@ -623,10 +491,13 @@ object TmdbMetadataService {
                     }
                 }
             }
-        } catch (e: Exception) {
-            log.w(e) { "Failed to fetch ${entityKind.routeValue} header for $entityId" }
-            null
-        } ?: fallbackName?.takeIf { it.isNotBlank() }?.let {
+        }
+
+        if (header != null) {
+            entityHeaderCache[cacheKey] = header
+            return header
+        }
+        return fallbackName?.takeIf { it.isNotBlank() }?.let {
             TmdbEntityHeader(
                 id = entityId,
                 kind = entityKind,
@@ -637,11 +508,6 @@ object TmdbMetadataService {
                 description = null,
             )
         }
-
-        if (header != null) {
-            entityHeaderCache[cacheKey] = header
-        }
-        return header
     }
 
     private fun mapEntityDiscoverResult(
@@ -690,11 +556,7 @@ object TmdbMetadataService {
     }
 
     private fun normalizeEntitySourceType(sourceType: String): String {
-        return when (sourceType.trim().lowercase()) {
-            "movie" -> "movie"
-            "tv", "series", "show" -> "tv"
-            else -> "tv"
-        }
+        return if (sourceType.trim().lowercase() == "movie") "movie" else "tv"
     }
 
     suspend fun enrichMeta(
@@ -767,8 +629,8 @@ object TmdbMetadataService {
 
         val tmdbType = normalizeMetaType(meta.type)
         if (tmdbType != "tv") return meta
-        val tmdbId = TmdbService.ensureTmdbId(meta.id, tmdbType)
-            ?: TmdbService.ensureTmdbId(fallbackItemId, tmdbType)
+        val tmdbId = TmdbService.ensureTmdbId(meta.id, tmdbType, fallbackImdbId = meta.imdbId)
+            ?: TmdbService.ensureTmdbId(fallbackItemId, tmdbType, fallbackImdbId = meta.imdbId)
             ?: return meta
         val seasons = meta.videos.mapNotNull { it.season }.distinct()
         val episodeMap = fetchEpisodeEnrichment(
@@ -789,12 +651,7 @@ object TmdbMetadataService {
         id: String,
         settings: TmdbSettings,
     ): MetaDetails? {
-        val tmdbId = id
-            .takeIf { it.startsWith("tmdb:", ignoreCase = true) }
-            ?.substringAfter(':')
-            ?.substringBefore(':')
-            ?.toIntOrNull()
-            ?: return null
+        val tmdbId = parseTrackingExternalIds(id).tmdb?.toInt() ?: return null
         val tmdbType = normalizeMetaType(type)
         val enrichment = fetchEnrichment(
             tmdbId = tmdbId.toString(),
@@ -912,33 +769,14 @@ object TmdbMetadataService {
                     if (enrichmentForEpisode == null) {
                         video
                     } else {
+                        val episodeData = enrichmentForEpisode.takeIf { settings.useEpisodes }
                         video.copy(
-                            title = if (settings.useEpisodes) {
-                                enrichmentForEpisode.title ?: video.title
-                            } else {
-                                video.title
-                            },
-                            overview = if (settings.useEpisodes) {
-                                enrichmentForEpisode.overview ?: video.overview
-                            } else {
-                                video.overview
-                            },
-                            released = video.released,
-                            thumbnail = if (settings.useEpisodes) {
-                                enrichmentForEpisode.thumbnail ?: video.thumbnail
-                            } else {
-                                video.thumbnail
-                            },
-                            seasonPoster = if (settings.useSeasonPosters) {
-                                enrichmentForEpisode.seasonPoster ?: video.seasonPoster
-                            } else {
-                                video.seasonPoster
-                            },
-                            runtime = if (settings.useEpisodes) {
-                                enrichmentForEpisode.runtimeMinutes ?: video.runtime
-                            } else {
-                                video.runtime
-                            },
+                            title = episodeData?.title ?: video.title,
+                            overview = episodeData?.overview ?: video.overview,
+                            thumbnail = episodeData?.thumbnail ?: video.thumbnail,
+                            seasonPoster = enrichmentForEpisode.seasonPoster.takeIf { settings.useSeasonPosters }
+                                ?: video.seasonPoster,
+                            runtime = episodeData?.runtimeMinutes ?: video.runtime,
                         )
                     }
                 },
@@ -946,11 +784,10 @@ object TmdbMetadataService {
         }
 
         if (enrichment != null && settings.useMoreLikeThis) {
-            val userMoreLikeThisSource = run {
-                com.nuvio.app.features.tracking.TrackingSettingsRepository.ensureLoaded()
-                com.nuvio.app.features.tracking.TrackingSettingsRepository.uiState.value.moreLikeThisSource
-            }
-            val tmdbIsPreferredSource = userMoreLikeThisSource == com.nuvio.app.features.trakt.MoreLikeThisSourcePreference.TMDB
+            com.nuvio.app.features.tracking.TrackingSettingsRepository.ensureLoaded()
+            val tmdbIsPreferredSource =
+                com.nuvio.app.features.tracking.TrackingSettingsRepository.uiState.value.moreLikeThisSource ==
+                    com.nuvio.app.features.tracking.MoreLikeThisSourcePreference.TMDB
             if (tmdbIsPreferredSource || updated.moreLikeThis.isEmpty()) {
                 updated = updated.copy(
                     moreLikeThis = enrichment.moreLikeThis,
@@ -1031,6 +868,8 @@ object TmdbMetadataService {
         val numericId = tmdbId.toIntOrNull() ?: return@withContext null
         val includeImageLanguage = tmdbImageLanguages(normalizedLanguage)
 
+        // A result with a failed part is shown but not cached, so it is asked for again.
+        var partFailed = false
         val response = coroutineScope {
             val details = async {
                 fetch<TmdbDetailsResponse>(
@@ -1066,7 +905,7 @@ object TmdbMetadataService {
                 if (!settings.useDetails) null else when (mediaType) {
                     "tv" -> fetch<TmdbTvContentRatingsResponse>(
                         endpoint = "tv/$numericId/content_ratings",
-                    )?.results.orEmpty().selectTvAgeRating(normalizedLanguage)
+                    ).also { if (it == null) partFailed = true }?.results.orEmpty().selectTvAgeRating(normalizedLanguage)
                     else -> movieReleaseDates.await().orEmpty().selectMovieAgeRating(normalizedLanguage)
                 }
             }
@@ -1092,26 +931,29 @@ object TmdbMetadataService {
                     emptyList()
                 }
             }
-            Quadruple(
-                first = details.await(),
-                second = credits.await(),
-                third = images.await(),
-                fourth = EnrichmentPayload(
-                    ageRating = ageRating.await(),
-                    releaseWindow = when {
-                        !settings.useDetails -> null
-                        mediaType == "tv" -> MetaReleaseWindow()
-                        else -> movieReleaseDates.await()?.selectReleaseWindow(normalizedLanguage)
-                    },
-                    moreLikeThis = moreLikeThis.await(),
-                    trailers = trailers.await(),
-                ),
+            EnrichmentPayload(
+                details = details.await(),
+                credits = credits.await(),
+                images = images.await(),
+                ageRating = ageRating.await(),
+                releaseWindow = when {
+                    !settings.useDetails -> null
+                    mediaType == "tv" -> MetaReleaseWindow()
+                    else -> movieReleaseDates.await()?.selectReleaseWindow(normalizedLanguage)
+                },
+                moreLikeThis = moreLikeThis.await(),
+                trailers = trailers.await(),
             )
         }
 
-        val details = response.first ?: return@withContext null
-        val credits = response.second
-        val images = response.third
+        val details = response.details ?: return@withContext null
+        val credits = response.credits
+        val images = response.images
+        if ((settings.useCredits && credits == null) || (settings.useArtwork && images == null) ||
+            (settings.useDetails && mediaType != "tv" && response.releaseWindow == null)
+        ) {
+            partFailed = true
+        }
         val englishFallbackNames = if (!settings.useCredits) emptyMap() else fetchEnglishFallbackNames(
             numericId = numericId,
             mediaType = mediaType,
@@ -1131,20 +973,6 @@ object TmdbMetadataService {
             preferredLanguage = normalizedLanguage,
             englishFallbackNames = englishFallbackNames,
         )
-        val directors = buildDirectors(
-            details = details,
-            credits = credits,
-            mediaType = mediaType,
-            preferredLanguage = normalizedLanguage,
-            englishFallbackNames = englishFallbackNames,
-        )
-        val writers = buildWriters(
-            credits = credits,
-            mediaType = mediaType,
-            hasDirectors = directors.isNotEmpty(),
-            preferredLanguage = normalizedLanguage,
-            englishFallbackNames = englishFallbackNames,
-        )
         val lastAirDate = details.lastAirDate?.trim()?.takeIf(String::isNotBlank)
             ?.takeIf { mediaType == "tv" }
         val enrichment = TmdbEnrichment(
@@ -1155,15 +983,15 @@ object TmdbMetadataService {
             backdrop = buildImageUrl(details.backdropPath, "w1280"),
             logo = buildImageUrl(images?.logos.orEmpty().selectBestLocalizedImagePath(normalizedLanguage), "w500"),
             poster = buildImageUrl(details.posterPath, "w500"),
-            people = people,
-            director = directors,
-            writer = writers,
+            people = people.people,
+            director = people.directors,
+            writer = people.writers,
             releaseInfo = releaseInfo,
             lastAirDate = lastAirDate,
             rating = details.voteAverage,
             runtimeMinutes = details.runtime ?: details.episodeRunTime.firstOrNull(),
-            ageRating = response.fourth.ageRating,
-            releaseWindow = response.fourth.releaseWindow,
+            ageRating = response.ageRating,
+            releaseWindow = response.releaseWindow,
             status = details.status?.trim()?.takeIf(String::isNotBlank),
             countries = details.productionCountries
                 .mapNotNull { it.iso31661?.trim()?.takeIf(String::isNotBlank) }
@@ -1181,12 +1009,12 @@ object TmdbMetadataService {
             } else {
                 emptyList()
             },
-            moreLikeThis = response.fourth.moreLikeThis,
-            trailers = response.fourth.trailers,
+            moreLikeThis = response.moreLikeThis,
+            trailers = response.trailers,
         )
 
         if (!enrichment.hasContent()) return@withContext null
-        synchronized(enrichmentCacheLock) { enrichmentCache[cacheKey] = enrichment }
+        if (!partFailed) synchronized(enrichmentCacheLock) { enrichmentCache[cacheKey] = enrichment }
         enrichment
     }
 
@@ -1197,12 +1025,7 @@ object TmdbMetadataService {
         details: TmdbDetailsResponse,
         credits: TmdbCreditsResponse?,
     ): Map<Int, String> {
-        if (
-            language.startsWith("en") ||
-            language.startsWith("ja") ||
-            language.startsWith("ko") ||
-            language.startsWith("zh")
-        ) {
+        if (language.startsWith("en") || isCjkLanguage(language)) {
             return emptyMap()
         }
         val needsFallback = credits?.cast.orEmpty().any { member ->
@@ -1214,7 +1037,7 @@ object TmdbMetadataService {
         }
         if (!needsFallback) return emptyMap()
 
-        return runCatching {
+        return run {
             val englishCredits = fetch<TmdbCreditsResponse>(
                 endpoint = "$mediaType/$numericId/credits",
                 query = mapOf("language" to "en-US"),
@@ -1244,9 +1067,6 @@ object TmdbMetadataService {
                     if (id != null && name != null) put(id, name)
                 }
             }
-        }.getOrElse { error ->
-            log.w(error) { "Failed to fetch English credits fallback for $numericId" }
-            emptyMap()
         }
     }
 
@@ -1269,7 +1089,9 @@ object TmdbMetadataService {
                     val details = fetch<TmdbSeasonDetailsResponse>(
                         endpoint = "tv/$numericId/season/$season",
                         query = mapOf("language" to normalizedLanguage),
-                    ) ?: return@async emptyMap()
+                        // A season the add-on numbers and TMDB does not.
+                        missing = TmdbSeasonDetailsResponse(),
+                    ) ?: return@async null
 
                     details.episodes
                         .mapNotNull { episode ->
@@ -1279,7 +1101,6 @@ object TmdbMetadataService {
                                 overview = episode.overview?.trim()?.takeIf(String::isNotBlank),
                                 thumbnail = buildImageUrl(episode.stillPath, "w500"),
                                 seasonPoster = buildImageUrl(details.posterPath, "w500"),
-                                airDate = episode.airDate?.trim()?.takeIf(String::isNotBlank),
                                 runtimeMinutes = episode.runtime,
                             )
                         }
@@ -1288,25 +1109,40 @@ object TmdbMetadataService {
             }.awaitAll()
         }
 
-        val merged = pairs.fold(emptyMap<Pair<Int, Int>, TmdbEpisodeEnrichment>()) { acc, value -> acc + value }
-        if (merged.isNotEmpty()) {
+        val merged = pairs.filterNotNull().fold(emptyMap<Pair<Int, Int>, TmdbEpisodeEnrichment>()) { acc, value -> acc + value }
+        if (merged.isNotEmpty() && pairs.none { it == null }) {
             episodeCache[cacheKey] = merged
         }
         merged
     }
 
-    private suspend inline fun <reified T> fetch(
+    /** Drops everything loaded for details pages, so a forced reload asks TMDB again. */
+    fun clearDetailsCaches() {
+        synchronized(enrichmentCacheLock) { enrichmentCache.clear() }
+        episodeCache.clear()
+        moreLikeThisCache.clear()
+        collectionCache.clear()
+        trailerCache.clear()
+    }
+
+    internal suspend inline fun <reified T> fetch(
         endpoint: String,
         query: Map<String, String> = emptyMap(),
+        /** The answer to give when TMDB has no such record. */
+        missing: T? = null,
     ): T? {
         if (!TmdbTransport.hasAccess()) return null
         return runCatching {
             TmdbRequestLimiter.run {
                 json.decodeFromString<T>(TmdbTransport.get(endpoint, query))
             }
-        }.onFailure { error ->
+        }.getOrElse { error ->
+            // "No such record" is an answer: asking again would not change it.
+            val notFound = (error as? HttpStatusException)?.status == 404
+            if (!notFound) currentCoroutineContext()[TmdbFailureTracker]?.failed = true
             log.w { "TMDB request failed for $endpoint: ${error.message}" }
-        }.getOrNull()
+            if (notFound) missing else null
+        }
     }
 
     private suspend fun fetchMoreLikeThis(
@@ -1317,18 +1153,20 @@ object TmdbMetadataService {
         val cacheKey = "$tmdbId:$mediaType:$language:recommendations"
         moreLikeThisCache[cacheKey]?.let { return it }
 
-        val recommendations = fetch<TmdbRecommendationResponse>(
+        val recommendationResponse = fetch<TmdbRecommendationResponse>(
             endpoint = "$mediaType/$tmdbId/recommendations",
             query = mapOf("language" to language),
-        )?.results.orEmpty()
-        val similar = if (recommendations.size < MORE_LIKE_THIS_LIMIT) {
+        )
+        val recommendations = recommendationResponse?.results.orEmpty()
+        val similarResponse = if (recommendations.size < MORE_LIKE_THIS_LIMIT) {
             fetch<TmdbRecommendationResponse>(
                 endpoint = "$mediaType/$tmdbId/similar",
                 query = mapOf("language" to language),
-            )?.results.orEmpty()
+            )
         } else {
-            emptyList()
+            null
         }
+        val similar = similarResponse?.results.orEmpty()
 
         val items = (recommendations + similar)
             .filter { it.id > 0 }
@@ -1363,7 +1201,10 @@ object TmdbMetadataService {
             }
             .take(MORE_LIKE_THIS_LIMIT)
 
-        moreLikeThisCache[cacheKey] = items
+        // A failed or cancelled request must be asked again next time.
+        if (recommendationResponse != null && (recommendations.size >= MORE_LIKE_THIS_LIMIT || similarResponse != null)) {
+            moreLikeThisCache[cacheKey] = items
+        }
         log.d {
             "Loaded related titles for $mediaType/$tmdbId: " +
                 "recommendations=${recommendations.size}, similar=${similar.size}, usable=${items.size}"
@@ -1474,20 +1315,14 @@ object TmdbMetadataService {
             .distinctBy { it.key }
             .forEach { trailer ->
                 byCategory.getOrPut(
-                    trailer.type.ifBlank { runBlocking { getString(Res.string.generic_trailer) } },
+                    trailer.type,
                 ) { mutableListOf() }
                     .add(trailer)
             }
 
         byCategory.values.forEach { trailers ->
             trailers.sortWith(
-                compareBy<MetaTrailer> {
-                    when {
-                        it.seasonNumber != null -> 0
-                        else -> 1
-                    }
-                }
-                    .thenByDescending { it.seasonNumber ?: Int.MIN_VALUE }
+                compareByDescending<MetaTrailer> { it.seasonNumber ?: Int.MIN_VALUE }
                     .thenBy {
                         val lang = it.iso6391?.trim()?.lowercase()
                         when {
@@ -1535,6 +1370,14 @@ object TmdbMetadataService {
         val english = fetch<TmdbVideosResponse>(endpoint = endpoint, query = mapOf("language" to "en-US"))
         return localized + english?.results.orEmpty()
     }
+}
+
+/** Notes whether any TMDB request made under it failed, so a partly loaded title is asked for again. */
+internal class TmdbFailureTracker : AbstractCoroutineContextElement(Key) {
+    @Volatile
+    var failed = false
+
+    companion object Key : CoroutineContext.Key<TmdbFailureTracker>
 }
 
 internal data class TmdbEnrichment(
@@ -1592,6 +1435,9 @@ internal data class TmdbEnrichment(
 }
 
 private data class EnrichmentPayload(
+    val details: TmdbDetailsResponse?,
+    val credits: TmdbCreditsResponse?,
+    val images: TmdbImagesResponse?,
     val ageRating: String?,
     val releaseWindow: MetaReleaseWindow?,
     val moreLikeThis: List<MetaPreview>,
@@ -1603,7 +1449,6 @@ internal data class TmdbEpisodeEnrichment(
     val overview: String?,
     val thumbnail: String?,
     val seasonPoster: String? = null,
-    val airDate: String?,
     val runtimeMinutes: Int?,
 )
 
@@ -1680,6 +1525,9 @@ internal fun isTalkShowGuestAppearance(genreIds: List<Int>, character: String?):
     return character?.let { TALK_SHOW_HOST_CHARACTER_REGEX.containsMatchIn(it) } != true
 }
 
+private fun isCjkLanguage(language: String): Boolean =
+    language.startsWith("ja") || language.startsWith("ko") || language.startsWith("zh")
+
 internal fun containsCjkOrHangul(text: String): Boolean {
     return text.any { ch ->
         ch in '\u3040'..'\u30FF' ||  // Hiragana + Katakana
@@ -1704,7 +1552,7 @@ internal fun resolvePersonName(
     if (name == null) return original ?: fallback
     val lang = preferredLanguage.lowercase()
 
-    if (lang.startsWith("ja") || lang.startsWith("ko") || lang.startsWith("zh")) {
+    if (isCjkLanguage(lang)) {
         return name
     }
 
@@ -1742,13 +1590,19 @@ private fun resolvedPersonDisplayName(
     preferredLanguage = preferredLanguage,
 )?.takeIf { it.isNotBlank() }
 
+private class TmdbPeople(
+    val people: List<MetaPerson>,
+    val directors: List<String>,
+    val writers: List<String>,
+)
+
 private fun buildPeople(
     details: TmdbDetailsResponse,
     credits: TmdbCreditsResponse?,
     mediaType: String,
     preferredLanguage: String,
     englishFallbackNames: Map<Int, String>,
-): List<MetaPerson> {
+): TmdbPeople {
     val creators = if (mediaType == "tv") {
         details.createdBy.mapNotNull { creator ->
             val name = resolvedPersonDisplayName(
@@ -1831,71 +1685,12 @@ private fun buildPeople(
         else -> writers
     }
 
-    return (primaryCrew + cast)
-        .dedupePeople()
-}
-
-private fun buildDirectors(
-    details: TmdbDetailsResponse,
-    credits: TmdbCreditsResponse?,
-    mediaType: String,
-    preferredLanguage: String,
-    englishFallbackNames: Map<Int, String>,
-): List<String> {
-    if (mediaType == "tv") {
-        return details.createdBy
-            .mapNotNull { creator ->
-                resolvedPersonDisplayName(
-                    localizedName = creator.name,
-                    originalName = creator.originalName,
-                    personId = creator.id,
-                    preferredLanguage = preferredLanguage,
-                    englishFallbackNames = englishFallbackNames,
-                )
-            }
-            .distinct()
-    }
-
-    return credits?.crew.orEmpty()
-        .filter { it.job.equals("Director", ignoreCase = true) }
-        .mapNotNull { crew ->
-            resolvedPersonDisplayName(
-                localizedName = crew.name,
-                originalName = crew.originalName,
-                personId = crew.id,
-                preferredLanguage = preferredLanguage,
-                englishFallbackNames = englishFallbackNames,
-            )
-        }
-        .distinct()
-}
-
-private fun buildWriters(
-    credits: TmdbCreditsResponse?,
-    mediaType: String,
-    hasDirectors: Boolean,
-    preferredLanguage: String,
-    englishFallbackNames: Map<Int, String>,
-): List<String> {
-    if (hasDirectors) {
-        return emptyList()
-    }
-
-    return credits?.crew.orEmpty()
-        .filter { crew ->
-            val job = crew.job?.lowercase().orEmpty()
-            job.contains("writer") || job.contains("screenplay")
-        }
-        .mapNotNull { crew ->
-            resolvedPersonDisplayName(
-                localizedName = crew.name,
-                originalName = crew.originalName,
-                personId = crew.id,
-                preferredLanguage = preferredLanguage,
-                englishFallbackNames = englishFallbackNames,
-            )
-        }
-        .distinct()
+    val directorNames = (if (mediaType == "tv") creators else directors).map { it.name }.distinct()
+    return TmdbPeople(
+        people = (primaryCrew + cast).dedupePeople(),
+        directors = directorNames,
+        writers = if (directorNames.isNotEmpty()) emptyList() else writers.map { it.name }.distinct(),
+    )
 }
 
 private fun List<MetaPerson>.dedupePeople(): List<MetaPerson> {
@@ -1912,17 +1707,12 @@ private fun List<MetaPerson>.dedupePeople(): List<MetaPerson> {
     return merged.values.toList()
 }
 
-private fun buildImageUrl(path: String?, size: String): String? {
+internal fun buildImageUrl(path: String?, size: String): String? {
     val clean = path?.trim()?.takeIf(String::isNotBlank) ?: return null
     return "https://image.tmdb.org/t/p/$size$clean"
 }
 
-private fun Double.formatRating(): String =
-    if (this == 0.0) {
-        "0.0"
-    } else {
-        (kotlin.math.round(this * 10.0) / 10.0).toString()
-    }
+private fun Double.formatRating(): String = (kotlin.math.round(this * 10.0) / 10.0).toString()
 
 private fun Int.formatRuntime(): String = "${this}m"
 
@@ -1982,13 +1772,6 @@ private fun TmdbCompany.toMetaCompany(): MetaCompany? {
         tmdbId = id,
     )
 }
-
-private data class Quadruple<A, B, C, D>(
-    val first: A,
-    val second: B,
-    val third: C,
-    val fourth: D,
-)
 
 @Serializable
 private data class TmdbDetailsResponse(
@@ -2119,14 +1902,12 @@ private data class TmdbAggregateCastMember(
 @Serializable
 private data class TmdbAggregateRole(
     val character: String? = null,
-    @SerialName("episode_count") val episodeCount: Int? = null,
 )
 
 @Serializable
 private data class TmdbAggregateCrewMember(
     val id: Int? = null,
     val name: String? = null,
-    val department: String? = null,
     val jobs: List<TmdbAggregateJob> = emptyList(),
     @SerialName("profile_path") val profilePath: String? = null,
 )
@@ -2134,7 +1915,6 @@ private data class TmdbAggregateCrewMember(
 @Serializable
 private data class TmdbAggregateJob(
     val job: String? = null,
-    @SerialName("episode_count") val episodeCount: Int? = null,
 )
 
 @Serializable
@@ -2247,12 +2027,9 @@ private data class TmdbEpisodeResponse(
     val name: String? = null,
     val overview: String? = null,
     @SerialName("still_path") val stillPath: String? = null,
-    @SerialName("air_date") val airDate: String? = null,
     val runtime: Int? = null,
     @SerialName("episode_number") val episodeNumber: Int? = null,
 )
-
-// ─── Person Detail Models ───
 
 @Serializable
 private data class TmdbPersonResponse(
@@ -2269,12 +2046,12 @@ private data class TmdbPersonResponse(
 
 @Serializable
 private data class TmdbPersonCombinedCreditsResponse(
-    val cast: List<TmdbPersonCreditCast> = emptyList(),
-    val crew: List<TmdbPersonCreditCrew> = emptyList(),
+    val cast: List<TmdbPersonCredit> = emptyList(),
+    val crew: List<TmdbPersonCredit> = emptyList(),
 )
 
 @Serializable
-private data class TmdbPersonCreditCast(
+private data class TmdbPersonCredit(
     val id: Int = 0,
     @SerialName("media_type") val mediaType: String? = null,
     val title: String? = null,
@@ -2291,26 +2068,6 @@ private data class TmdbPersonCreditCast(
     val popularity: Double? = null,
     @SerialName("genre_ids") val genreIds: List<Int>? = null,
 )
-
-@Serializable
-private data class TmdbPersonCreditCrew(
-    val id: Int = 0,
-    @SerialName("media_type") val mediaType: String? = null,
-    val title: String? = null,
-    val name: String? = null,
-    @SerialName("original_title") val originalTitle: String? = null,
-    @SerialName("original_name") val originalName: String? = null,
-    val job: String? = null,
-    @SerialName("poster_path") val posterPath: String? = null,
-    @SerialName("backdrop_path") val backdropPath: String? = null,
-    val overview: String? = null,
-    @SerialName("release_date") val releaseDate: String? = null,
-    @SerialName("first_air_date") val firstAirDate: String? = null,
-    @SerialName("vote_average") val voteAverage: Double? = null,
-    val popularity: Double? = null,
-)
-
-// ─── Entity Browse (Company / Network) Models ───
 
 private const val MORE_LIKE_THIS_LIMIT = 12
 private const val ENTITY_RAIL_MAX_ITEMS = 20
@@ -2366,6 +2123,7 @@ data class TmdbEntityBrowseData(
 data class TmdbEntityRailPageResult(
     val items: List<MetaPreview>,
     val hasMore: Boolean,
+    val failed: Boolean = false,
 )
 
 @Serializable
@@ -2374,7 +2132,6 @@ private data class TmdbCompanyDetailsResponse(
     val name: String? = null,
     val description: String? = null,
     val headquarters: String? = null,
-    val homepage: String? = null,
     @SerialName("logo_path") val logoPath: String? = null,
     @SerialName("origin_country") val originCountry: String? = null,
 )
@@ -2384,17 +2141,14 @@ private data class TmdbNetworkDetailsResponse(
     val id: Int,
     val name: String? = null,
     val headquarters: String? = null,
-    val homepage: String? = null,
     @SerialName("logo_path") val logoPath: String? = null,
     @SerialName("origin_country") val originCountry: String? = null,
 )
 
 @Serializable
 private data class TmdbDiscoverResponse(
-    val page: Int? = null,
     val results: List<TmdbDiscoverResult> = emptyList(),
     @SerialName("total_pages") val totalPages: Int? = null,
-    @SerialName("total_results") val totalResults: Int? = null,
 )
 
 @Serializable
@@ -2409,6 +2163,4 @@ internal data class TmdbDiscoverResult(
     val overview: String? = null,
     @SerialName("release_date") val releaseDate: String? = null,
     @SerialName("first_air_date") val firstAirDate: String? = null,
-    @SerialName("vote_average") val voteAverage: Double? = null,
-    @SerialName("vote_count") val voteCount: Int? = null,
 )

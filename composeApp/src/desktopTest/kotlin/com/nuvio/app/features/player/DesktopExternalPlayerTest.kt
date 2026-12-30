@@ -148,6 +148,12 @@ class DesktopExternalPlayerTest {
         assertEquals(ExternalPlayerIntentResult.NotConfigured, ExternalPlayerPlatform.buildIntent(request, "missing"))
     }
 
+    @Test
+    fun rawSpacesAndBracketsInLinksAreEncoded() {
+        val command = player("mpv").command(request.copy(sourceUrl = "https://example.invalid/Movie [1080p].mkv"))
+        assertEquals("https://example.invalid/Movie%20%5B1080p%5D.mkv", command?.last())
+    }
+
     private fun player(id: String, os: DesktopHostOs = DesktopHostOs.LINUX) =
         InstalledPlayer(ExternalPlayerApp(id, id), File(id), os)
 }

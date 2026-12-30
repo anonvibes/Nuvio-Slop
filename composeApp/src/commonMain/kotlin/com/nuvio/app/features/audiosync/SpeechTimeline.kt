@@ -92,22 +92,9 @@ internal class SpeechTimeline {
     fun knownRange(): IntRange? {
         if (knownFrames == 0) return null
         val raw = copyRange(0, Int.MAX_VALUE)
-        var first = -1
-        for (i in raw.indices) {
-            if (raw[i].toInt() != 0) {
-                first = i
-                break
-            }
-        }
+        val first = raw.indexOfFirst { it.toInt() != 0 }
         if (first < 0) return null
-        var last = first
-        for (i in raw.indices.reversed()) {
-            if (raw[i].toInt() != 0) {
-                last = i
-                break
-            }
-        }
-        return first..last
+        return first..raw.indexOfLast { it.toInt() != 0 }
     }
 
     /** Lock-free (see [values]): may miss frames being recorded concurrently. */
@@ -128,29 +115,6 @@ internal class SpeechTimeline {
         val start = fromFrame.coerceAtLeast(0)
         val end = toFrame.coerceAtMost(minOf(values.size, knownEnd))
         if (end <= start) EMPTY else values.copyOfRange(start, end)
-    }
-
-    /**
-     * The first stretch [segments] would return from [fromFrame] (with no frame limit), as its
-     * first..last known frame, without building it: lock-free (see [values]) and stopping where
-     * that stretch ends, so it is cheap enough for a once-a-second status line.
-     */
-    fun firstStretch(fromFrame: Int, joinGapFrames: Int = DEFAULT_JOIN_GAP_FRAMES): IntRange? {
-        if (knownFrames == 0) return null
-        val current = values
-        val end = minOf(current.size, knownEnd)
-        var runStart = -1
-        var lastKnown = -1
-        for (frame in fromFrame.coerceAtLeast(0) until end) {
-            if (current[frame].toInt() == 0) {
-                // A gap this long splits the stretch whatever follows.
-                if (runStart >= 0 && frame - lastKnown >= joinGapFrames) break
-                continue
-            }
-            if (runStart < 0) runStart = frame
-            lastKnown = frame
-        }
-        return if (runStart < 0) null else runStart..lastKnown
     }
 
     /**

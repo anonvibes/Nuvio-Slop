@@ -1,6 +1,5 @@
 package com.nuvio.app.features.home
 
-import com.nuvio.app.features.addons.ManagedAddon
 import com.nuvio.app.features.catalog.CatalogTarget
 import com.nuvio.app.features.details.MetaExternalRating
 
@@ -48,9 +47,6 @@ data class HomeCatalogSection(
     val hasMore: Boolean = false,
 )
 
-fun HomeCatalogSection.canOpenCatalog(previewLimit: Int): Boolean =
-    availableItemCount > previewLimit || hasMore
-
 data class HomeUiState(
     val isLoading: Boolean = false,
     val heroItems: List<MetaPreview> = emptyList(),
@@ -71,10 +67,3 @@ internal fun shouldShowHomeHeroSlot(
     hasRenderableHomeRows: Boolean,
 ): Boolean = heroEnabled && (hasHeroItems || isResolvingHeroSources || hasRenderableHomeRows)
 
-internal data class CatalogRequest(
-    val addon: ManagedAddon,
-    val catalogId: String,
-    val catalogName: String,
-    val type: String,
-    val supportsPagination: Boolean,
-)

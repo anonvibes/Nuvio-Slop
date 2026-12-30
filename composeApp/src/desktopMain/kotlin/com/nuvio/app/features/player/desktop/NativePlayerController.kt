@@ -1,11 +1,8 @@
 package com.nuvio.app.features.player.desktop
 
-import androidx.compose.ui.graphics.Color
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.diagnostics.DesktopDiagnostics
-import com.nuvio.app.core.diagnostics.StreamLoadTimeline
-import com.nuvio.app.core.diagnostics.KermitFileLogWriter
-import com.nuvio.app.features.player.PlayerControlAddonSubtitleItem
+import com.nuvio.app.features.servers.plex.PlexArtwork
 import com.nuvio.app.features.player.PlayerControlEpisodeItem
 import com.nuvio.app.features.player.PlayerControlFilterItem
 import com.nuvio.app.features.player.PlayerControlPartyState
@@ -34,16 +31,15 @@ import com.nuvio.app.features.player.findPreferredAudioTrackIndex
 import com.nuvio.app.features.player.SUBTITLE_DELAY_MIN_MS
 import com.nuvio.app.features.player.SubtitleColorSwatches
 import com.nuvio.app.features.player.SubtitleFontResolver
-import com.nuvio.app.features.player.SubtitleOutlineColorSwatches
 import com.nuvio.app.features.player.SubtitleStyleState
 import com.nuvio.app.features.player.SubtitleTrack
 import com.nuvio.app.features.player.subtitleFormatBadgeForCodec
 import com.nuvio.app.features.player.inferForcedSubtitleTrack
-import com.nuvio.app.features.player.subtitleFormatBadgeForCodec
 import com.nuvio.app.features.player.toStorageHexString
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import java.awt.Component
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
@@ -129,6 +125,9 @@ internal class NativePlayerController(
     /** Bumped on every setSubtitleUri/clear call so a stale background resolve is dropped. */
     private val subtitleUriRequestId = AtomicLong(0L)
 
+    /** The request headers a subtitle address needs, if its source named any. */
+    var subtitleHeaders: (String) -> Map<String, String> = { emptyMap() }
+
     /** Native teardown of the previous player, if one is still running. */
     @Volatile
     private var disposeInFlight: Thread? = null
@@ -158,7 +157,6 @@ internal class NativePlayerController(
     private var currentVolumeLevel = rememberedVolumeLevel.coerceDesktopPlayerVolumeLevel()
     private var pendingSubtitleDelayMs: Int? = null
     private var pendingSubtitleStyle: SubtitleStyleState? = null
-    private var pendingUseLibass: Boolean = false
     private var lastSentControlsStructureKey: NativeControlsStructureKey? = null
     private var onAction: (PlayerControlsAction) -> Boolean = { false }
     private var onEvent: (String, Double) -> Boolean = { _, _ -> false }
@@ -292,6 +290,8 @@ internal class NativePlayerController(
                     false
                 }
                 else -> {
+                    // A subtitle still downloading belongs to the previous video.
+                    if (pendingSource?.sourceUrl != pending.sourceUrl) subtitleUriRequestId.incrementAndGet()
                     pendingSource = pending
                     // Free the second connection before the new source opens (debrid services limit them).
                     disposeSeekPreviewThumbnailer()
@@ -318,14 +318,12 @@ internal class NativePlayerController(
                 "audioLanguages=${pending.preferredAudioLanguages.joinToString(",")}"
         }
         host.onPeerReady = { attachPending() }
-        DesktopDiagnostics.record("bridge_player_attach_pending_registered", "displayable=${isHostDisplayable()} host=${host.width}x${host.height}")
         if (isHostDisplayable()) {
             attachPending()
         }
     }
 
     private fun attachPending() {
-        DesktopDiagnostics.record("bridge_player_attach_pending_called", "displayable=${isHostDisplayable()} host=${host.width}x${host.height}")
         val pending = pendingSource ?: return
         SwingUtilities.invokeLater {
             val terminalFailure = synchronized(lifecycleLock) { terminalReleaseFailure }
@@ -365,9 +363,7 @@ internal class NativePlayerController(
                             createPlayer(pending)
                         } else {
                             log.w { "attach aborted because previous native teardown exceeded ${TEARDOWN_WAIT_MS}ms" }
-                            if (!releaseRequested && pendingSource === pending) {
-                                pending.onError("Previous player is still shutting down. Please try again.")
-                            }
+                            pending.onError("Previous player is still shutting down. Please try again.")
                         }
                     }
                 }
@@ -431,7 +427,6 @@ internal class NativePlayerController(
     }
 
     private fun createPlayer(pending: PendingSource) {
-        DesktopDiagnostics.record("bridge_player_create_enter", "displayable=${isHostDisplayable()} host=${host.width}x${host.height}")
         val terminalFailure = synchronized(lifecycleLock) { terminalReleaseFailure }
         if (terminalFailure != null) {
             if (!releaseRequested && pendingSource === pending) pending.onError(terminalFailure)
@@ -519,11 +514,6 @@ internal class NativePlayerController(
                         }
                         if (!shouldConfigure) return@invokeLater
                         DesktopDiagnostics.record("player_attach_completed", "handle=$created")
-                        StreamLoadTimeline.mark("mpv handle created (native player attached)") // STREAM-LOAD-TIMELINE
-                        // The user is now watching something — the startup window this logging
-                        // targets has passed, so stop before playback's own chatter rotates it
-                        // out of the file.
-                        KermitFileLogWriter.disable()
                         log.d {
                             "attach created handle=$created source=${resolvedSource.toPlaybackLogKey()} " +
                                 "initialPositionMs=${pending.initialPositionMs}"
@@ -535,10 +525,10 @@ internal class NativePlayerController(
                             setNowPlayingMetadata(currentNowPlayingTitle, currentNowPlayingSubtitle, currentArtworkUrl)
                         }
                         applyPendingSubtitleSettings()
+                        DesktopPlayerPictureInPicture.onPlayerCreated()
                     }
                 }.onFailure { error ->
                     DesktopDiagnostics.recordFailure("player_attach_failed", error)
-                    StreamLoadTimeline.fail("mpv attach failed: ${error.message}") // STREAM-LOAD-TIMELINE
                     log.w(error) { "attach failed source=${pending.sourceUrl.toPlaybackLogKey()}" }
                     SwingUtilities.invokeLater {
                         if (!releaseRequested && pendingSource === pending) pending.onError(error.message)
@@ -565,17 +555,12 @@ internal class NativePlayerController(
                 }
             }
         }
-        DesktopDiagnostics.record(
-            "bridge_player_create_worker_admission",
-            "admitted=$admitted releaseRequested=$releaseRequested pendingMatches=${pendingSource === pending} terminalFailure=${terminalReleaseFailure != null}",
-        )
         if (!admitted) {
             admissionFailure?.let { message ->
                 SwingUtilities.invokeLater {
                     if (!releaseRequested && pendingSource === pending) pending.onError(message)
                 }
             }
-            return
         }
     }
 
@@ -772,11 +757,6 @@ internal class NativePlayerController(
         return nativeReparent(current, pointer)
     }
 
-    fun layoutNativeSubviews() {
-        val current = handle.takeIf { it != 0L } ?: return
-        NativePlayerBridge.layoutNativeSubviews(current)
-    }
-
     fun requestKeyboardFocus() {
         SwingUtilities.invokeLater {
             val current = handle.takeIf { it != 0L } ?: return@invokeLater
@@ -805,20 +785,6 @@ internal class NativePlayerController(
                 currentNowPlayingSubtitle,
                 currentArtworkUrl,
             )
-        }
-    }
-
-    fun isPausedForMediaControls(): Boolean = readState(true) { current ->
-        NativePlayerBridge.isPaused(current) || NativePlayerBridge.isEnded(current)
-    }
-
-    fun dispatchMediaPlayback(play: Boolean?) {
-        SwingUtilities.invokeLater {
-            if (handle == 0L || releaseRequested) return@invokeLater
-            val paused = runCatching { NativePlayerBridge.isPaused(handle) }.getOrDefault(true)
-            if (play == null || play == paused) {
-                handlePlayerEvent("keyboardToggle", 0.0)
-            }
         }
     }
 
@@ -888,16 +854,10 @@ internal class NativePlayerController(
             "scrubChange" -> {
                 val handled = onScrubChange(value.toLong())
                 log.d { "scrubChange positionMs=${value.toLong()} handled=$handled handle=$handle" }
-                if (!handled) {
-                    updateLocalProgress(value.toLong())
-                }
             }
             "scrubFinish" -> {
                 val scrubHandled = onScrubFinished(value.toLong())
                 log.d { "scrubFinish positionMs=${value.toLong()} handled=$scrubHandled handle=$handle" }
-                if (!scrubHandled) {
-                    seekTo(value.toLong())
-                }
             }
             "toggleFullscreen" -> {
                 if (onEvent(type, value)) 
@@ -909,9 +869,8 @@ internal class NativePlayerController(
                     onDesktopFullscreenChanged()
                 }
             }
-            "dragWindow" -> NativePlayerBridge.beginWindowDrag(handle)
             "volumeChange" -> setFallbackVolume(value.toFloat())
-            "volumeChangeTemporary" -> setTemporaryVolume(value.toFloat())
+            "volumeChangeTemporary" -> setFallbackVolume(value.toFloat(), remember = false)
             "setPlaybackSpeed" -> {
                 if (onEvent(type, value)) return
                 setPlaybackSpeed(value.toFloat())
@@ -940,12 +899,6 @@ internal class NativePlayerController(
         }
     }
 
-    @Synchronized
-    private fun updateLocalProgress(positionMs: Long) {
-        controlsState = controlsState.copy(positionMs = positionMs)
-        updateControls(controlsState)
-    }
-
     private fun handleFallbackAction(action: PlayerControlsAction) {
         log.d { "fallback action=$action handle=$handle" }
         when (action) {
@@ -968,14 +921,8 @@ internal class NativePlayerController(
             PlayerControlsAction.KeyboardSeekForward -> fallbackSeekBy(10_000L)
             PlayerControlsAction.KeyboardVolumeDown -> adjustFallbackVolume(-10f)
             PlayerControlsAction.KeyboardVolumeUp -> adjustFallbackVolume(10f)
-            PlayerControlsAction.PictureInPicture -> togglePictureInPictureFromShortcut()
-            PlayerControlsAction.Speed -> cycleFallbackSpeed()
             else -> Unit
         }
-    }
-
-    fun togglePictureInPictureFromShortcut() {
-        DesktopPlayerPictureInPicture.toggle()
     }
 
     override fun adjustVolumeBy(deltaFraction: Float): Boolean {
@@ -985,38 +932,21 @@ internal class NativePlayerController(
 
     @Synchronized
     private fun adjustFallbackVolume(delta: Float) {
-        val current = handle
-        if (current != 0L) {
-            val currentLevel = resolveDesktopPlayerVolumeLevel(
-                requestedLevel = null,
-                currentLevel = currentVolumeLevel,
-                rememberedLevel = rememberedVolumeLevel,
-            )
-            val nextLevel = (currentLevel + (delta / 100f)).coerceDesktopPlayerVolumeLevel()
-            setFallbackVolume(nextLevel)
-        }
+        setFallbackVolume(currentVolumeLevel + (delta / 100f))
     }
 
     @Synchronized
-    private fun setFallbackVolume(level: Float) {
+    private fun setFallbackVolume(level: Float, remember: Boolean = true) {
         val current = handle
         if (current != 0L) {
             val nextLevel = level.coerceDesktopPlayerVolumeLevel()
-            rememberedVolumeLevel = nextLevel
+            if (remember) {
+                rememberedVolumeLevel = nextLevel
+            }
             currentVolumeLevel = nextLevel
-            DesktopPlayerVolumeStorage.saveVolumeLevel(nextLevel)
-            NativePlayerBridge.setVolume(current, nextLevel)
-            controlsState = controlsState.copy(volumeLevel = nextLevel)
-            updateControls(controlsState)
-        }
-    }
-
-    @Synchronized
-    private fun setTemporaryVolume(level: Float) {
-        val current = handle
-        if (current != 0L) {
-            val nextLevel = level.coerceDesktopPlayerVolumeLevel()
-            currentVolumeLevel = nextLevel
+            if (remember) {
+                DesktopPlayerVolumeStorage.saveVolumeLevel(nextLevel)
+            }
             NativePlayerBridge.setVolume(current, nextLevel)
             controlsState = controlsState.copy(volumeLevel = nextLevel)
             updateControls(controlsState)
@@ -1056,15 +986,6 @@ internal class NativePlayerController(
         if (current != 0L) {
             NativePlayerBridge.seekBy(current, offsetMs)
         }
-    }
-
-    private fun cycleFallbackSpeed() {
-        val current = handle
-        if (current == 0L) return
-        val speeds = listOf(1f, 1.25f, 1.5f, 2f)
-        val currentSpeed = NativePlayerBridge.speed(current)
-        val next = speeds.firstOrNull { it > currentSpeed + 0.01f } ?: speeds.first()
-        NativePlayerBridge.setSpeed(current, next)
     }
 
     fun snapshot(): PlayerPlaybackSnapshot = readState(
@@ -1557,8 +1478,9 @@ internal class NativePlayerController(
         // sub-add block on the HTTP fetch inside the mpv command call, freezing playback for the
         // round-trip. Downloading it here overlaps with playback instead, so mpv only ever sees a
         // local file (near-instant to register).
+        val headers = subtitleHeaders(url)
         Thread({
-            val resolved = runCatching { DesktopSubtitleFileCache.resolve(url) }
+            val resolved = runCatching { DesktopSubtitleFileCache.resolve(url, headers) }
                 .onFailure { error -> log.w(error) { "subtitle prefetch failed ${url.toPlaybackLogKey()}" } }
                 .getOrDefault(url)
             if (subtitleUriRequestId.get() != requestId) return@Thread // superseded by a newer selection
@@ -1613,9 +1535,8 @@ internal class NativePlayerController(
 
     override fun applySubtitleStyle(style: SubtitleStyleState, useLibass: Boolean) {
         pendingSubtitleStyle = style
-        pendingUseLibass = !style.appearance.customizeAss
         handle.takeIf { it != 0L }?.let { current ->
-            applySubtitleStyle(current, style, !style.appearance.customizeAss)
+            applySubtitleStyle(current, style)
         }
     }
 
@@ -1625,22 +1546,22 @@ internal class NativePlayerController(
             NativePlayerBridge.setSubtitleDelayMs(current, delayMs)
         }
         pendingSubtitleStyle?.let { style ->
-            applySubtitleStyle(current, style, pendingUseLibass)
+            applySubtitleStyle(current, style)
         }
     }
 
-    private fun applySubtitleStyle(handle: Long, style: SubtitleStyleState, useLibass: Boolean) {
+    private fun applySubtitleStyle(handle: Long, style: SubtitleStyleState) {
         val shadow = style.toMpvSubtitleShadow()
         NativePlayerBridge.applySubtitleStyle(
             handle = handle,
-            textColor = style.textColor.toMpvColorString(),
-            backgroundColor = style.backgroundColor.toMpvColorString(),
+            textColor = style.textColor.toStorageHexString(),
+            backgroundColor = style.backgroundColor.toStorageHexString(),
             outlineColor = shadow.outlineColor,
             outlineSize = shadow.outlineSize,
             bold = style.bold,
             fontSize = style.toMpvSubtitleFontSize(),
             subPos = style.toMpvSubtitlePosition(),
-            useLibass = useLibass,
+            useLibass = !style.appearance.customizeAss,
             stripSdh = style.stripSdh,
         )
         NativePlayerBridge.setSubtitleAppearance(
@@ -1702,20 +1623,6 @@ private fun resolveTrackId(index: Int, tracks: List<NativeMpvTrack>): Int? =
         }
     } ?: tracks.getOrNull(index)?.id?.toIntOrNull()
 
-private fun Color.toMpvColorString(): String {
-    val alphaInt = (alpha * 255f).toInt().coerceIn(0, 255)
-    val redInt = (red * 255f).toInt().coerceIn(0, 255)
-    val greenInt = (green * 255f).toInt().coerceIn(0, 255)
-    val blueInt = (blue * 255f).toInt().coerceIn(0, 255)
-    return buildString {
-        append('#')
-        append(alphaInt.toHexByte())
-        append(redInt.toHexByte())
-        append(greenInt.toHexByte())
-        append(blueInt.toHexByte())
-    }
-}
-
 private fun SubtitleStyleState.toMpvSubtitlePosition(): Int =
     (100 - (bottomOffset / 2)).coerceIn(0, 150)
 
@@ -1731,7 +1638,7 @@ private data class MpvSubtitleShadow(
 
 private fun SubtitleStyleState.toMpvSubtitleShadow(): MpvSubtitleShadow {
     val outlineSize = if (outlineEnabled) outlineWidth.toFloat() else 0f
-    val outlineColor = outlineColor.toMpvColorString()
+    val outlineColor = outlineColor.toStorageHexString()
     if (!appearance.shadowEnabled) {
         return MpvSubtitleShadow(
             color = "#00000000",
@@ -1746,7 +1653,7 @@ private fun SubtitleStyleState.toMpvSubtitleShadow(): MpvSubtitleShadow {
     val opacityScale = if (softened && !needsGlyphGuard) OUTLINED_SHADOW_OPACITY_SCALE else 1f
     val shadowAlpha = (appearance.shadowOpacity * 255 / 100 * opacityScale).roundToInt().coerceIn(0, 255)
     return MpvSubtitleShadow(
-        color = "#" + shadowAlpha.toHexByte() + "000000",
+        color = "#" + "%02X".format(shadowAlpha) + "000000",
         offset = appearance.shadowSize.toFloat(),
         blur = if (softened) (appearance.shadowSize * 0.5f + 1f).coerceIn(1.5f, 4f) else 0f,
         outlineColor = if (needsGlyphGuard) "#00000000" else outlineColor,
@@ -1756,15 +1663,6 @@ private fun SubtitleStyleState.toMpvSubtitleShadow(): MpvSubtitleShadow {
 
 private fun SubtitleStyleState.toMpvSubtitleFontSize(): Float =
     (fontSizeSp * 3f).coerceIn(18f, 120f)
-
-private fun Int.toHexByte(): String {
-    val digits = "0123456789ABCDEF"
-    val value = coerceIn(0, 255)
-    return buildString {
-        append(digits[value / 16])
-        append(digits[value % 16])
-    }
-}
 
 /** What a native player opened, by its handle: its seek-bar thumbnailer opens the same. */
 private data class OpenedSource(
@@ -1841,8 +1739,6 @@ private fun String.toPlayerControlsAction(): PlayerControlsAction? =
         "keyboardSeekForward" -> PlayerControlsAction.KeyboardSeekForward
         "keyboardVolumeDown" -> PlayerControlsAction.KeyboardVolumeDown
         "keyboardVolumeUp" -> PlayerControlsAction.KeyboardVolumeUp
-        "keyboardHoldSpeedStart" -> PlayerControlsAction.KeyboardHoldSpeedStart
-        "keyboardHoldSpeedEnd" -> PlayerControlsAction.KeyboardHoldSpeedEnd
         "pictureInPicture", "pip" -> PlayerControlsAction.PictureInPicture
         "resize" -> PlayerControlsAction.ResizeMode
         "speed" -> PlayerControlsAction.Speed
@@ -1850,7 +1746,6 @@ private fun String.toPlayerControlsAction(): PlayerControlsAction? =
         "audio" -> PlayerControlsAction.Audio
         "sources" -> PlayerControlsAction.Sources
         "episodes" -> PlayerControlsAction.Episodes
-        "external" -> PlayerControlsAction.OpenExternalPlayer
         "submitIntro" -> PlayerControlsAction.SubmitIntro
         "videoSettings" -> PlayerControlsAction.VideoSettings
         else -> null
@@ -1862,7 +1757,7 @@ private data class NativeControlsStructureKey(
     val isInPip: Boolean,
 )
 
-private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageReady: () -> Unit): String =
+internal fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageReady: () -> Unit): String =
     buildString {
         append('{')
         appendJsonField("title", title)
@@ -1905,13 +1800,13 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageRea
         append(',')
         appendJsonField("episodesLabel", episodesLabel)
         append(',')
-        appendJsonField("externalPlayerLabel", externalPlayerLabel)
-        append(',')
         appendJsonField("playLabel", playLabel)
         append(',')
         appendJsonField("pauseLabel", pauseLabel)
         append(',')
         appendJsonField("closeLabel", closeLabel)
+        append(',')
+        appendJsonField("appLanguage", java.util.Locale.getDefault().toLanguageTag())
         append(',')
         appendJsonField("mutedLabel", mutedLabel)
         append(',')
@@ -1997,15 +1892,9 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageRea
         append(',')
         appendJsonField("subtitleLanguagesLabel", subtitleLanguagesLabel)
         append(',')
-        appendJsonField("subtitleBuiltInTabLabel", subtitleBuiltInTabLabel)
-        append(',')
-        appendJsonField("subtitleAddonsTabLabel", subtitleAddonsTabLabel)
-        append(',')
         appendJsonField("subtitleStyleTabLabel", subtitleStyleTabLabel)
         append(',')
         appendJsonField("customSubtitleStyleLabel", customSubtitleStyleLabel)
-        append(',')
-        appendJsonField("forcedLabel", forcedLabel)
         append(',')
         appendJsonField("noneLabel", noneLabel)
         append(',')
@@ -2123,25 +2012,13 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageRea
         append(',')
         appendJsonField("isLoading", isLoading)
         append(',')
-        appendJsonField(
-            "pipLabel",
-            if (DesktopHostOs.current == DesktopHostOs.WINDOWS ||
-                DesktopHostOs.current == DesktopHostOs.MACOS
-            ) {
-                pipLabel
-            } else {
-                ""
-            },
-        )
+        appendJsonField("pipLabel", pipLabel)
         append(',')
         appendJsonField("lockLabel", lockLabel)
         append(',')
         appendJsonField("unlockLabel", unlockLabel)
         append(',')
         appendJsonField("isInPip", DesktopPlayerPictureInPicture.isEnabled)
-        append(',')
-        // Fork: the overlay's gamepad.js stays off while the Compose app polls the controller itself.
-        appendJsonField("nativeControllerInput", com.nuvio.app.controller.DesktopControllerInput.isPolling)
         append(',')
         appendJsonField("controlsVisible", controlsVisible)
         append(',')
@@ -2151,9 +2028,9 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageRea
         append(',')
         appendJsonField("showOpeningOverlay", showOpeningOverlay)
         append(',')
-        appendJsonField("openingArtwork", openingArtwork.orEmpty())
+        appendJsonField("openingArtwork", openingArtwork?.let { PlexArtwork.signedUrl(it) ?: it }.orEmpty())
         append(',')
-        appendJsonField("openingLogo", openingLogo.orEmpty())
+        appendJsonField("openingLogo", openingLogo?.let { PlexArtwork.signedUrl(it) ?: it }.orEmpty())
         append(',')
         appendJsonField("openingTitle", openingTitle)
         append(',')
@@ -2197,8 +2074,6 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageRea
         append(',')
         appendJsonField("showEpisodes", showEpisodes)
         append(',')
-        appendJsonField("showExternalPlayer", showExternalPlayer)
-        append(',')
         appendJsonField("durationMs", durationMs)
         append(',')
         appendJsonField("positionMs", positionMs)
@@ -2241,8 +2116,6 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageRea
         append(',')
         appendJsonField("showP2pConsent", showP2pConsent)
         append(',')
-        appendJsonField("subtitleActiveTab", subtitleActiveTab)
-        append(',')
         appendJsonArrayField("subtitleLanguageItems", subtitleLanguageItems) { appendSubtitleLanguageItemJson(it) }
         append(',')
         appendJsonArrayField("subtitleOptionItems", subtitleOptionItems) { appendSubtitleOptionItemJson(it) }
@@ -2251,13 +2124,7 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageRea
         append(',')
         appendJsonField("selectedSubtitleOptionId", selectedSubtitleOptionId)
         append(',')
-        appendJsonArrayField("addonSubtitleItems", addonSubtitleItems) { appendAddonSubtitleItemJson(it) }
-        append(',')
         appendJsonField("isLoadingAddonSubtitles", isLoadingAddonSubtitles)
-        append(',')
-        appendJsonField("selectedAddonSubtitleId", selectedAddonSubtitleId)
-        append(',')
-        appendJsonField("useCustomSubtitles", useCustomSubtitles)
         append(',')
         appendJsonField("showCustomSubtitleStyleToggle", showCustomSubtitleStyleToggle)
         append(',')
@@ -2278,8 +2145,6 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageRea
         appendJsonField("subtitleStyle", subtitleStyle)
         append(',')
         appendJsonArrayField("subtitleColorSwatches", SubtitleColorSwatches.map { it.toStorageHexString() }) { append(it.toJsonString()) }
-        append(',')
-        appendJsonArrayField("subtitleOutlineColorSwatches", SubtitleOutlineColorSwatches.map { it.toStorageHexString() }) { append(it.toJsonString()) }
         append(',')
         appendJsonField("closeModalsToken", closeModalsToken)
         append(',')
@@ -2526,24 +2391,6 @@ private fun StringBuilder.appendEpisodeItemJson(item: PlayerControlEpisodeItem) 
     append('}')
 }
 
-private fun StringBuilder.appendAddonSubtitleItemJson(item: PlayerControlAddonSubtitleItem) {
-    append('{')
-    appendJsonField("index", item.index)
-    append(',')
-    appendJsonField("id", item.id)
-    append(',')
-    appendJsonField("display", item.display)
-    append(',')
-    appendJsonField("language", item.language)
-    append(',')
-    appendJsonField("languageLabel", item.languageLabel)
-    append(',')
-    appendJsonField("addonName", item.addonName)
-    append(',')
-    appendJsonField("isSelected", item.isSelected)
-    append('}')
-}
-
 private fun StringBuilder.appendSubtitleLanguageItemJson(item: PlayerControlSubtitleLanguageItem) {
     append('{')
     appendJsonField("key", item.key)
@@ -2586,8 +2433,6 @@ private fun StringBuilder.appendSubtitleCueItemJson(item: PlayerControlSubtitleC
     append('{')
     appendJsonField("index", item.index)
     append(',')
-    appendJsonField("timeMs", item.timeMs)
-    append(',')
     appendJsonField("timeLabel", item.timeLabel)
     append(',')
     appendJsonField("text", item.text)
@@ -2628,27 +2473,4 @@ private fun StringBuilder.appendSubtitleStyleJson(style: SubtitleStyleState) {
     append('}')
 }
 
-private fun String.toJsonString(): String =
-    buildString(length + 2) {
-        append('"')
-        for (char in this@toJsonString) {
-            when (char) {
-                '\\' -> append("\\\\")
-                '"' -> append("\\\"")
-                '\b' -> append("\\b")
-                '\u000C' -> append("\\f")
-                '\n' -> append("\\n")
-                '\r' -> append("\\r")
-                '\t' -> append("\\t")
-                else -> {
-                    if (char.code < 0x20) {
-                        append("\\u")
-                        append(char.code.toString(16).padStart(4, '0'))
-                    } else {
-                        append(char)
-                    }
-                }
-            }
-        }
-        append('"')
-    }
+private fun String.toJsonString(): String = JsonPrimitive(this).toString()

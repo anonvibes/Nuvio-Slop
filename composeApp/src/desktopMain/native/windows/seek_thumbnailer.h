@@ -4,7 +4,8 @@
 // (mpvApi()); it needs no export beyond the ones the player already loads.
 //
 // Included once, at the end of player_bridge.cpp, after its anonymous namespace: it uses
-// mpvApi(), jstringToUtf8() and jstringArrayToVector() from there.
+// mpvApi(), jstringToUtf8() and jstringArrayToVector(),
+// headerFieldsOption() and isYouTubeHlsManifest() from there.
 //
 // It calls only mpv_create/set_option_string/initialize/command/get_property/wait_event/
 // wakeup/terminate_destroy: no render context, no video output (vo=null), no GPU, so it never
@@ -32,33 +33,18 @@ std::unordered_map<jlong, std::shared_ptr<Thumbnailer>> gRegistry;
 jlong gNextId = 1;
 
 std::shared_ptr<Thumbnailer> findThumbnailer(jlong id) {
-    if (id == 0) return nullptr;
     std::lock_guard<std::mutex> guard(gRegistryMutex);
     auto it = gRegistry.find(id);
     return it == gRegistry.end() ? nullptr : it->second;
 }
 
 std::shared_ptr<Thumbnailer> takeThumbnailer(jlong id) {
-    if (id == 0) return nullptr;
     std::lock_guard<std::mutex> guard(gRegistryMutex);
     auto it = gRegistry.find(id);
     if (it == gRegistry.end()) return nullptr;
     std::shared_ptr<Thumbnailer> found = it->second;
     gRegistry.erase(it);
     return found;
-}
-
-// Same escaping as the main player's http-header-fields (startMpv): backslash and comma.
-std::string headerFieldsOption(const std::vector<std::string> &headerLines) {
-    std::string fields;
-    for (size_t index = 0; index < headerLines.size(); index++) {
-        if (index > 0) fields.push_back(',');
-        for (char c : headerLines[index]) {
-            if (c == '\\' || c == ',') fields.push_back('\\');
-            fields.push_back(c);
-        }
-    }
-    return fields;
 }
 
 // Returns a registry id, or 0 when the stream cannot be opened for thumbnails.
@@ -232,7 +218,6 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_seekThumbnailerCre
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_seekThumbnailerFrame(
     JNIEnv *env, jobject, jlong handle, jlong positionMs, jstring outputPath, jlong timeoutMs) {
-    if (handle == 0) return -1;
     std::string path = jstringToUtf8(env, outputPath);
     try {
         return (jlong)nuvio_seek_thumbs::frame(handle, (long long)positionMs, path, (long long)timeoutMs);
@@ -243,7 +228,6 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_seekThumbnailerFra
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_seekThumbnailerDestroy(JNIEnv *, jobject, jlong handle) {
-    if (handle == 0) return;
     try {
         nuvio_seek_thumbs::destroy(handle);
     } catch (...) {

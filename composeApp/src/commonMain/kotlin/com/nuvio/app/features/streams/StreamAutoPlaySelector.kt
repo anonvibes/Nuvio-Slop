@@ -3,8 +3,6 @@ package com.nuvio.app.features.streams
 import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.features.datasaver.DataSaverPlaybackRepository
 import com.nuvio.app.features.datasaver.DataSaverStreamRanking
-import com.nuvio.app.features.usenet.UsenetPlayback
-import com.nuvio.app.features.usenet.UsenetRepository
 
 object StreamAutoPlaySelector {
 
@@ -19,12 +17,7 @@ object StreamAutoPlaySelector {
             return preferred + orderAddonStreams(rest, installedOrder)
         }
 
-        val addonRankByName = HashMap<String, Int>(installedOrder.size)
-        installedOrder.forEachIndexed { index, addonName ->
-            if (addonName !in addonRankByName) {
-                addonRankByName[addonName] = index
-            }
-        }
+        val addonRankByName = installedOrder.distinct().withIndex().associate { (index, name) -> name to index }
 
         val (directDebridEntries, remainingEntries) = groups.partition { group ->
             group.addonId.startsWith("debrid:") ||
@@ -56,6 +49,7 @@ object StreamAutoPlaySelector {
         activeResolverProviderId: String? = null,
         contentTitle: String? = null,
         preferMatchingReleaseTitles: Boolean = false,
+        runtimeSeconds: Long? = null,
     ): StreamItem? =
         evaluateAutoPlayStream(
             streams = streams,
@@ -72,6 +66,7 @@ object StreamAutoPlaySelector {
             activeResolverProviderId = activeResolverProviderId,
             contentTitle = contentTitle,
             preferMatchingReleaseTitles = preferMatchingReleaseTitles,
+            runtimeSeconds = runtimeSeconds,
         ).stream
 
     fun evaluateAutoPlayStream(
@@ -89,8 +84,6 @@ object StreamAutoPlaySelector {
         activeResolverProviderId: String? = null,
         contentTitle: String? = null,
         preferMatchingReleaseTitles: Boolean = false,
-        /** Moves streams labelled Dolby Vision only after the rest; on by default without a DV decoder. */
-        demoteDolbyVisionOnly: Boolean = !platformDecodesDolbyVision(),
         /** While Data Saver is on: the bitrate to aim for at each resolution (see [DataSaverStreamRanking]); null leaves the order alone. */
         dataSaverTargets: com.nuvio.app.features.datasaver.DataSaverPlaybackConfig? = DataSaverPlaybackRepository.activeTargets(),
         /** The title's runtime, to turn file sizes into bitrates for Data Saver; null assumes a feature film. */
@@ -144,17 +137,7 @@ object StreamAutoPlaySelector {
                     },
             )
         }
-        if (mode == StreamAutoPlayMode.MANUAL) {
-            return StreamAutoPlayEvaluation()
-        }
-        val preferredStream = if (preferBingeGroupInSelection && targetBingeGroup.isNotEmpty()) {
-            candidateStreams.firstOrNull { stream ->
-                stream.behaviorHints.bingeGroup == targetBingeGroup &&
-                    stream.isAutoPlayable(debridEnabled, activeResolverProviderId)
-            }
-        } else {
-            null
-        }
+        val preferredStream = bingeGroupCandidates.firstOrNull { it.isAutoPlayable(debridEnabled, activeResolverProviderId) }
         val matchingStreams = when (mode) {
             StreamAutoPlayMode.MANUAL -> emptyList()
             StreamAutoPlayMode.FIRST_STREAM -> candidateStreams
@@ -217,20 +200,11 @@ object StreamAutoPlaySelector {
                 val (kept, rest) = ranked.partition { it == preferredStream }
                 kept + rest
             }
-        }.let { ordered ->
-            if (demoteDolbyVisionOnly) StreamDolbyVision.orderForDeviceWithoutDolbyVision(ordered) else ordered
         }
-        val selected = readyStreams.firstOrNull()
-        if (selected != null) {
-            return StreamAutoPlayEvaluation(
-                stream = selected,
-                readyStreams = readyStreams,
-            )
-        }
-
         return StreamAutoPlayEvaluation(
+            stream = readyStreams.firstOrNull(),
             readyStreams = readyStreams,
-            hasPendingDebridCandidate = matchingStreams.any {
+            hasPendingDebridCandidate = readyStreams.isEmpty() && matchingStreams.any {
                 it.isPendingDebridAutoPlay(debridEnabled, activeResolverProviderId)
             },
         )
@@ -242,8 +216,6 @@ object StreamAutoPlaySelector {
     ): Boolean =
         playableDirectUrl != null ||
             serverTarget != null ||
-            // A release already found unplayable with these providers is never chosen automatically.
-            (isUsenet && UsenetRepository.isSupported && !UsenetPlayback.isMarkedUnavailable(this)) ||
             (
                 AppFeaturePolicy.p2pEnabled &&
                     needsLocalDebridResolve &&

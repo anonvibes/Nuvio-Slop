@@ -4,8 +4,8 @@ import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.details.MetaVideo
 import com.nuvio.app.features.details.normalizeSeasonNumber
 import com.nuvio.app.features.details.sortedPlayableEpisodes
+import com.nuvio.app.features.details.toDomainReleasedEpisode
 import com.nuvio.app.features.watching.domain.WatchingContentRef
-import com.nuvio.app.features.watching.domain.WatchingReleasedEpisode
 import com.nuvio.app.features.watching.domain.buildPlaybackVideoId
 import com.nuvio.app.features.watching.domain.hasWatchedAllMainSeasonEpisodes as domainHasWatchedAllMainSeasonEpisodes
 import com.nuvio.app.features.watching.domain.releasedEpisodes
@@ -61,8 +61,10 @@ fun MetaDetails.previousReleasedEpisodesBefore(
     todayIsoDate: String,
 ): List<MetaVideo> {
     val targetVideoId = episodePlaybackId(target)
-    return releasedPlayableEpisodes(todayIsoDate)
+    val releasedIds = releasedPlayableEpisodes(todayIsoDate).mapTo(mutableSetOf()) { episode -> episode.id }
+    return sortedPlayableEpisodes()
         .takeWhile { episode -> episodePlaybackId(episode) != targetVideoId }
+        .filter { episode -> episode.id in releasedIds }
 }
 
 fun MetaDetails.releasedEpisodesForSeason(
@@ -91,15 +93,4 @@ fun MetaDetails.episodePlaybackId(video: MetaVideo): String =
         seasonNumber = video.season,
         episodeNumber = video.episode,
         fallbackVideoId = video.id,
-    )
-
-private fun MetaVideo.toDomainReleasedEpisode(): WatchingReleasedEpisode =
-    WatchingReleasedEpisode(
-        videoId = id,
-        seasonNumber = season,
-        episodeNumber = episode,
-        title = title,
-        thumbnail = thumbnail,
-        releasedDate = released,
-        available = available,
     )

@@ -14,15 +14,6 @@ data class SubtitleAppearance(
     val shadowSize: Int = 2,
     val customizeAss: Boolean = false,
 ) {
-    // Keep the existing constructor used by Swift callers.
-    constructor(
-        fontId: String,
-        backgroundRadius: Int,
-        shadowEnabled: Boolean,
-        shadowOpacity: Int,
-        shadowSize: Int,
-    ) : this(fontId, backgroundRadius, shadowEnabled, shadowOpacity, shadowSize, customizeAss = false)
-
     fun normalized(): SubtitleAppearance = copy(
         fontId = fontId.takeIf { it in BuiltInSubtitleFonts || it.matches(Regex("custom-[a-f0-9-]{36}")) } ?: "default",
         backgroundRadius = backgroundRadius.coerceIn(0, 24),
@@ -106,9 +97,6 @@ object SubtitleRendering {
         "subrip", "srt", "webvtt", "text", "mov_text", "microdvd", "mpl2", "subviewer", "subviewer1", "sami", "realtext",
     )
 }
-
-internal val SubtitleStyleState.assScale: Double
-    get() = fontSizeSp.toDouble() / SubtitleStyleState.DEFAULT.fontSizeSp
 
 internal fun SubtitleStyleState.resetAppearance(): SubtitleStyleState = SubtitleStyleState.DEFAULT.copy(
     stripSdh = stripSdh,

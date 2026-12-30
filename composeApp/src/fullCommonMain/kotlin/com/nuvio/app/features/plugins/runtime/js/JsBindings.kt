@@ -20,9 +20,6 @@ internal object JsBindings {
             ${textEncoderPolyfill()}
             ${cheerioPolyfill()}
             ${requirePolyfill()}
-            ${arrayPolyfill()}
-            ${objectPolyfill()}
-            ${stringPolyfill()}
         """.trimIndent()
 
     val staticCallCode: String = """
@@ -182,13 +179,32 @@ internal object JsBindings {
             return { kind: 'text', value: String(body) };
         }
 
+        var __fetch_request_id = 0;
+
         var fetch = async function(url, options) {
             options = options || {};
             var method = (options.method || 'GET').toUpperCase();
             var headers = __normalize_fetch_headers(options.headers);
             var body = __normalize_fetch_body(options.body);
             var followRedirects = options.redirect !== 'manual';
-            var result = await __native_fetch(url, method, JSON.stringify(headers), body.kind, body.value, followRedirects);
+            var signal = options.signal;
+            var abortError = function() {
+                var error = new Error('The operation was aborted.');
+                error.name = 'AbortError';
+                return error;
+            };
+            if (signal && signal.aborted) throw abortError();
+            var requestId = String(++__fetch_request_id);
+            var request = __native_fetch(url, method, JSON.stringify(headers), body.kind, body.value, followRedirects, requestId);
+            if (signal && signal.addEventListener) {
+                request = Promise.race([request, new Promise(function(_, reject) {
+                    signal.addEventListener('abort', function() {
+                        __native_abort_fetch(requestId);
+                        reject(abortError());
+                    });
+                })]);
+            }
+            var result = await request;
             var parsed = JSON.parse(result);
             var responseBytes = __fetch_base64_to_bytes(parsed.bodyBase64);
             return {
@@ -295,7 +311,9 @@ internal object JsBindings {
             var fullUrl = urlString;
             if (base && !/^https?:\/\//i.test(urlString)) {
                 var b = typeof base === 'string' ? base : base.href;
-                if (urlString.charAt(0) === '/') {
+                if (urlString.indexOf('//') === 0) {
+                    fullUrl = b.split('//')[0] + urlString;
+                } else if (urlString.charAt(0) === '/') {
                     var m = b.match(/^(https?:\/\/[^\/]+)/);
                     fullUrl = m ? m[1] + urlString : urlString;
                 } else {
@@ -304,7 +322,19 @@ internal object JsBindings {
             }
             var parsed = __native_parse_url(fullUrl);
             var data = JSON.parse(parsed);
-            this.href = fullUrl;
+            var self = this;
+            Object.defineProperty(this, 'href', {
+                enumerable: true,
+                get: function() {
+                    if (!self.searchParams._changed) return fullUrl;
+                    var query = self.searchParams.toString();
+                    return fullUrl.split('#')[0].split('?')[0] + (query ? '?' + query : '') + self.hash;
+                },
+                set: function(value) {
+                    fullUrl = String(value);
+                    self.searchParams._changed = false;
+                }
+            });
             this.protocol = data.protocol;
             this.host = data.host;
             this.hostname = data.hostname;
@@ -324,8 +354,10 @@ internal object JsBindings {
                 Object.keys(init).forEach(function(key) { self._params[key] = String(init[key]); });
             } else if (typeof init === 'string') {
                 init.replace(/^\?/, '').split('&').forEach(function(pair) {
-                    var parts = pair.split('=');
-                    if (parts[0]) self._params[decodeURIComponent(parts[0])] = decodeURIComponent(parts[1] || '');
+                    var equals = pair.indexOf('=');
+                    var name = equals < 0 ? pair : pair.slice(0, equals);
+                    var value = equals < 0 ? '' : pair.slice(equals + 1);
+                    if (name) self._params[decodeURIComponent(name.replace(/\+/g, ' '))] = decodeURIComponent(value.replace(/\+/g, ' '));
                 });
             }
         };
@@ -336,10 +368,10 @@ internal object JsBindings {
             }).join('&');
         };
         URLSearchParams.prototype.get = function(key) { return this._params.hasOwnProperty(key) ? this._params[key] : null; };
-        URLSearchParams.prototype.set = function(key, value) { this._params[key] = String(value); };
-        URLSearchParams.prototype.append = function(key, value) { this._params[key] = String(value); };
+        URLSearchParams.prototype.set = function(key, value) { this._params[key] = String(value); this._changed = true; };
+        URLSearchParams.prototype.append = function(key, value) { this._params[key] = String(value); this._changed = true; };
         URLSearchParams.prototype.has = function(key) { return this._params.hasOwnProperty(key); };
-        URLSearchParams.prototype.delete = function(key) { delete this._params[key]; };
+        URLSearchParams.prototype.delete = function(key) { delete this._params[key]; this._changed = true; };
         URLSearchParams.prototype.keys = function() { return Object.keys(this._params); };
         URLSearchParams.prototype.values = function() {
             var self = this;
@@ -361,6 +393,7 @@ internal object JsBindings {
             var self = this;
             Object.keys(this._params).sort().forEach(function(k) { sorted[k] = self._params[k]; });
             this._params = sorted;
+            this._changed = true;
         };
     """.trimIndent()
 
@@ -523,17 +556,14 @@ internal object JsBindings {
         }
 
         function __nativeDigestBytes(hash, dataBytes) {
-            if (typeof __crypto_digest_hex_raw === 'undefined') throw new Error('Native digest bridge is unavailable');
             return __hexToBytes(__crypto_digest_hex_raw(__normalizeHashName(hash), __bytesToHex(dataBytes)));
         }
 
         function __nativeHmacBytes(hash, keyBytes, dataBytes) {
-            if (typeof __crypto_hmac_hex_raw === 'undefined') throw new Error('Native HMAC bridge is unavailable');
             return __hexToBytes(__crypto_hmac_hex_raw(__normalizeHashName(hash), __bytesToHex(keyBytes), __bytesToHex(dataBytes)));
         }
 
         function __nativePbkdf2Bytes(passwordBytes, saltBytes, iterations, keySizeBits, hash) {
-            if (typeof __crypto_pbkdf2_hex === 'undefined') throw new Error('Native PBKDF2 bridge is unavailable');
             return __hexToBytes(__crypto_pbkdf2_hex(__bytesToHex(passwordBytes), __bytesToHex(saltBytes), iterations, keySizeBits, __normalizeHashName(hash)));
         }
 
@@ -845,7 +875,6 @@ internal object JsBindings {
                         var hash = (algo && algo.hash) || (key.algorithm && key.algorithm.hash) || 'SHA-256';
                         return __bytesToArrayBuffer(__nativeHmacBytes(hash, __toUint8Array(key._raw), __toUint8Array(data)));
                     }
-                    if (typeof __crypto_sign_hex === 'undefined') throw new Error('Native signature bridge is unavailable');
                     var sigHex = __crypto_sign_hex(__signatureAlgorithmName(algo, key), __bytesToHex(key._raw), __bytesToHex(__toUint8Array(data)));
                     return __bytesToArrayBuffer(__hexToBytes(sigHex));
                 },
@@ -858,7 +887,6 @@ internal object JsBindings {
                         for (var i = 0; i < expected.length; i++) diff |= expected[i] ^ actual[i];
                         return diff === 0;
                     }
-                    if (typeof __crypto_verify_hex === 'undefined') throw new Error('Native signature bridge is unavailable');
                     return __crypto_verify_hex(__signatureAlgorithmName(algo, key), __bytesToHex(key._raw), __bytesToHex(__toUint8Array(sig)), __bytesToHex(__toUint8Array(data)));
                 }
             },
@@ -866,7 +894,6 @@ internal object JsBindings {
                 if (!arr) return arr;
                 var byteLength = arr.byteLength != undefined ? arr.byteLength : arr.length;
                 if (!byteLength) return arr;
-                if (typeof __crypto_get_random_values_hex === 'undefined') throw new Error('Native random bridge is unavailable');
                 var random = __hexToBytes(__crypto_get_random_values_hex(byteLength));
                 if (arr.buffer && arr.byteLength != undefined) {
                     new Uint8Array(arr.buffer, arr.byteOffset || 0, arr.byteLength).set(random);
@@ -927,21 +954,15 @@ internal object JsBindings {
                 var $ = function(selector, context) {
                     if (selector && selector._elementIds) return selector;
                     if (context && context._elementIds && context._elementIds.length > 0) {
-                        var allIds = [];
-                        for (var i = 0; i < context._elementIds.length; i++) {
-                            var childIdsJson = __cheerio_find(docId, context._elementIds[i], selector);
-                            var childIds = JSON.parse(childIdsJson);
-                            allIds = allIds.concat(childIds);
-                        }
-                        return createCheerioWrapperFromIds(docId, allIds);
+                        return createCheerioWrapperFromIds(docId, context._elementIds).find(selector);
                     }
                     return createCheerioWrapper(docId, selector);
                 };
                 $.html = function(el) {
                     if (el && el._elementIds && el._elementIds.length > 0) {
-                        return __cheerio_html(docId, el._elementIds[0]);
+                        return __cheerio_outer_html(docId, el._elementIds[0]);
                     }
-                    return __cheerio_html(docId, '');
+                    return __cheerio_document_html(docId);
                 };
                 return $;
             }
@@ -1044,10 +1065,21 @@ internal object JsBindings {
                         }
                         return createCheerioWrapperFromIds(docId, filteredIds);
                     }
-                    return wrapper;
+                    return createCheerioWrapperFromIds(docId, ids.filter(function(id) {
+                        return __cheerio_matches(docId, id, selectorOrCallback);
+                    }));
                 },
-                children: function(sel) { return this.find(sel || '*'); },
-                parent: function() { return createCheerioWrapperFromIds(docId, []); },
+                children: function(sel) {
+                    var childIds = [];
+                    for (var i = 0; i < ids.length; i++) {
+                        childIds = childIds.concat(JSON.parse(__cheerio_children(docId, ids[i])));
+                    }
+                    var all = createCheerioWrapperFromIds(docId, childIds);
+                    return sel ? all.filter(sel) : all;
+                },
+                parent: function() {
+                    return createCheerioWrapperFromIds(docId, JSON.parse(__cheerio_parent(docId, ids.join(','))));
+                },
                 toArray: function() { return ids.map(function(id) { return createCheerioWrapperFromIds(docId, [id]); }); }
             };
             return wrapper;
@@ -1064,57 +1096,5 @@ internal object JsBindings {
             }
             throw new Error("Module '" + moduleName + "' is not available");
         };
-    """.trimIndent()
-
-    private fun arrayPolyfill() = """
-        if (!Array.prototype.flat) {
-            Array.prototype.flat = function(depth) {
-                depth = depth === undefined ? 1 : Math.floor(depth);
-                if (depth < 1) return Array.prototype.slice.call(this);
-                return (function flatten(arr, d) {
-                    return d > 0
-                        ? arr.reduce(function(acc, val) { return acc.concat(Array.isArray(val) ? flatten(val, d - 1) : val); }, [])
-                        : arr.slice();
-                })(this, depth);
-            };
-        }
-
-        if (!Array.prototype.flatMap) {
-            Array.prototype.flatMap = function(callback, thisArg) { return this.map(callback, thisArg).flat(); };
-        }
-    """.trimIndent()
-
-    private fun objectPolyfill() = """
-        if (!Object.entries) {
-            Object.entries = function(obj) {
-                var result = [];
-                for (var key in obj) {
-                    if (obj.hasOwnProperty(key)) result.push([key, obj[key]]);
-                }
-                return result;
-            };
-        }
-
-        if (!Object.fromEntries) {
-            Object.fromEntries = function(entries) {
-                var result = {};
-                for (var i = 0; i < entries.length; i++) {
-                    result[entries[i][0]] = entries[i][1];
-                }
-                return result;
-            };
-        }
-    """.trimIndent()
-
-    private fun stringPolyfill() = """
-        if (!String.prototype.replaceAll) {
-            String.prototype.replaceAll = function(search, replace) {
-                if (search instanceof RegExp) {
-                    if (!search.global) throw new TypeError('replaceAll must be called with a global RegExp');
-                    return this.replace(search, replace);
-                }
-                return this.split(search).join(replace);
-            };
-        }
     """.trimIndent()
 }

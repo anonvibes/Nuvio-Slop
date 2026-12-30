@@ -170,6 +170,6 @@ class StreamStartupWarmupTest {
         assertEquals(listOf(0L..(4 * mb - 1), (6 * mb)..(tenMb - 1), 0L..(6 * mb + mb / 2 - 1)), early)
         // A resume area already inside the tail fetch is not requested twice.
         assertEquals(2, StreamStartupWarmupEngine.warmRanges(tenMb, 0.95).size)
-        assertEquals(emptyList(), StreamStartupWarmupEngine.warmRanges(0, null))
+        assertEquals(emptyList(), StreamStartupWarmupEngine.warmRanges(0, 0.5))
     }
 }

@@ -14,8 +14,7 @@ internal fun registeredVideoPlayers(): List<VideoHandler> = when (DesktopHostOs.
     // This branch's macOS bridge cannot list applications; known paths and a chosen program still work.
     DesktopHostOs.MACOS -> emptyList()
     DesktopHostOs.WINDOWS -> windowsVideoPlayers()
-    DesktopHostOs.LINUX -> linuxVideoPlayers()
-    DesktopHostOs.UNKNOWN -> emptyList()
+    DesktopHostOs.LINUX, DesktopHostOs.UNKNOWN -> emptyList()
 }
 
 internal fun installedPlayers(
@@ -51,12 +50,7 @@ internal fun installedPlayers(
                     environment["LOCALAPPDATA"]?.let { add(File(it, "Programs/$path")) }
                     add(File(home, "scoop/apps/${app.id}/current/${app.id}.exe"))
                 }
-                DesktopHostOs.LINUX -> {
-                    add(File("/usr/bin", binary))
-                    add(File("/usr/local/bin", binary))
-                    add(File("/snap/bin", binary))
-                }
-                DesktopHostOs.UNKNOWN -> Unit
+                DesktopHostOs.LINUX, DesktopHostOs.UNKNOWN -> Unit
             }
             val name = if (os == DesktopHostOs.WINDOWS) "$binary.exe" else binary
             searchPath.forEach { add(File(it, name)) }
@@ -70,7 +64,6 @@ internal fun installedPlayers(
 
 internal fun VideoHandler.toPlayer(os: DesktopHostOs, custom: Boolean = false): InstalledPlayer? {
     if (!executable.isAbsolute) return null
-    if (os == DesktopHostOs.LINUX && arguments.firstOrNull() == "launch" && !File(arguments.last()).isFile) return null
     val bundle = os == DesktopHostOs.MACOS && executable.isDirectory && executable.extension.equals("app", true)
     val file = if (bundle) {
         val bundleContents = executable.resolve("Contents")

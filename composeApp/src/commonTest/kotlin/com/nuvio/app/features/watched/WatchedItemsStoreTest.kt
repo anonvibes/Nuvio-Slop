@@ -27,10 +27,10 @@ class WatchedItemsStoreTest {
                         store.update { nuvioItems, providerItems, dirtyNuvioKeys, dirtyProviderKeys ->
                             nuvioItems[key] = item
                             providerItems
-                                .getOrPut(TrackingProviderId.TRAKT, ::mutableMapOf)[key] = item
+                                .getOrPut(TrackingProviderId.SIMKL, ::mutableMapOf)[key] = item
                             dirtyNuvioKeys += key
                             dirtyProviderKeys
-                                .getOrPut(TrackingProviderId.TRAKT, ::mutableSetOf) += key
+                                .getOrPut(TrackingProviderId.SIMKL, ::mutableSetOf) += key
                         }
                     }
                 }
@@ -40,9 +40,9 @@ class WatchedItemsStoreTest {
                     repeat(500) {
                         store.read { nuvioItems, providerItems, dirtyNuvioKeys, dirtyProviderKeys ->
                             val nuvioKeys = nuvioItems.keys.toSet()
-                            assertEquals(nuvioKeys, providerItems[TrackingProviderId.TRAKT].orEmpty().keys)
+                            assertEquals(nuvioKeys, providerItems[TrackingProviderId.SIMKL].orEmpty().keys)
                             assertEquals(nuvioKeys, dirtyNuvioKeys)
-                            assertEquals(nuvioKeys, dirtyProviderKeys[TrackingProviderId.TRAKT].orEmpty())
+                            assertEquals(nuvioKeys, dirtyProviderKeys[TrackingProviderId.SIMKL].orEmpty())
                         }
                     }
                 }
@@ -51,9 +51,9 @@ class WatchedItemsStoreTest {
 
         store.read { nuvioItems, providerItems, dirtyNuvioKeys, dirtyProviderKeys ->
             assertEquals(2_000, nuvioItems.size)
-            assertEquals(nuvioItems.keys, providerItems[TrackingProviderId.TRAKT].orEmpty().keys)
+            assertEquals(nuvioItems.keys, providerItems[TrackingProviderId.SIMKL].orEmpty().keys)
             assertEquals(nuvioItems.keys, dirtyNuvioKeys)
-            assertEquals(nuvioItems.keys, dirtyProviderKeys[TrackingProviderId.TRAKT])
+            assertEquals(nuvioItems.keys, dirtyProviderKeys[TrackingProviderId.SIMKL])
         }
     }
 }

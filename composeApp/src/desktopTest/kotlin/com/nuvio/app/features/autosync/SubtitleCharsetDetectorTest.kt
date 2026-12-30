@@ -1,14 +1,10 @@
 package com.nuvio.app.features.autosync
 
 import java.nio.charset.Charset
-import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-/**
- * The shared detector must decode exactly like the Android one it replaced, and subtitle bytes in
- * legacy encodings with a language hint must decode back to the original text.
- */
+/** Subtitle bytes in legacy encodings must decode back to the original text. */
 class SubtitleCharsetDetectorTest {
 
     private fun subtitle(vararg lines: String): String = buildString {
@@ -56,47 +52,7 @@ class SubtitleCharsetDetectorTest {
         assertRoundTrip(russian, "windows-1251", null)
         assertRoundTrip(hebrew, "windows-1255", null)
         assertRoundTrip(french, "windows-1252", null)
-    }
-
-    private val corpus = listOf(polish, russian, hebrew, greek, french,
-        subtitle("你好，今天天气很好。", "我们明天早上去公园散步。"),
-        subtitle("你好，今天天氣很好。", "我們明天早上去公園散步。"),
-        subtitle("こんにちは、元気ですか？", "それはとてもいい考えですね。"),
-        subtitle("안녕하세요, 오늘 날씨가 좋네요.", "내일 아침에 공원에 갑시다."),
-        subtitle("مرحبا، كيف حالك اليوم؟", "هذه فكرة جيدة جدا."),
-        subtitle("Merhaba, bugün nasılsın? Çok güzel.", "Şimdi gidiyoruz, ığdır."),
-        subtitle("Xin chào, hôm nay bạn thế nào?", "Đây là một ý tưởng rất hay."),
-        subtitle("สวัสดีครับ วันนี้เป็นอย่างไรบ้าง", "นี่เป็นความคิดที่ดีมาก"),
-    )
-    private val charsets = listOf("UTF-8", "UTF-16LE", "windows-1250", "windows-1251", "windows-1252",
-        "windows-1253", "windows-1254", "windows-1255", "windows-1256", "windows-1258", "windows-874",
-        "KOI8-R", "GB18030", "Big5", "Shift_JIS", "EUC-KR")
-    private val hints = listOf(null, "", "pol", "ru", "uk", "he", "heb", "ar", "el", "tr", "fr", "en", "vi",
-        "th", "zh", "zh-TW", "zh-CN", "zh-Hant", "ja", "ko", "srp", "hungarian", "pt-BR", "xx")
-
-    private fun assertSameAsLegacy(bytes: ByteArray, hint: String?, label: String) {
-        assertEquals(
-            LegacySubtitleCharsetDetector.decode(bytes, languageHint = hint),
-            SubtitleCharsetDetector.decode(bytes, languageHint = hint),
-            label,
-        )
-    }
-
-    @Test
-    fun `decodes exactly like the Android detector it replaced`() {
-        for (text in corpus) {
-            for (charset in charsets) {
-                val encoded = runCatching { text.toByteArray(Charset.forName(charset)) }.getOrNull() ?: continue
-                for (hint in hints) assertSameAsLegacy(encoded, hint, "$charset hint=$hint text=${text.take(40)}")
-            }
-            val mojibake = String(text.toByteArray(Charset.forName("windows-1255")), Charset.forName("windows-1252"))
-            for (hint in hints) assertSameAsLegacy(mojibake.toByteArray(Charsets.UTF_8), hint, "mojibake hint=$hint")
-        }
-        val random = Random(20261105)
-        repeat(400) { round ->
-            val bytes = ByteArray(random.nextInt(1, 600)) { random.nextInt(0, 256).toByte() }
-            assertSameAsLegacy(bytes, hints[round % hints.size], "random $round")
-        }
+        assertRoundTrip(polish, "windows-1250", null)
     }
 
     @Test
@@ -109,6 +65,13 @@ class SubtitleCharsetDetectorTest {
         assertRoundTrip(japanese, "Shift_JIS", "ja")
         val korean = subtitle("안녕하세요, 오늘 날씨가 좋네요.", "내일 아침에 공원에 갑시다.", "정말 좋은 생각이에요.")
         assertRoundTrip(korean, "EUC-KR", "ko")
+    }
+
+    @Test
+    fun `a long korean file without a hint is not cut inside a character`() {
+        val korean = subtitle("안녕하세요, 오늘 날씨가 좋네요.", "내일 아침에 공원에 갑시다.")
+        // Shift the 4096-byte sample boundary across every alignment.
+        for (pad in 0..3) assertRoundTrip(" ".repeat(pad) + korean.repeat(60), "EUC-KR", null)
     }
 
     @Test

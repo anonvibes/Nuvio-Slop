@@ -28,5 +28,9 @@ internal object SubtitleSyncStatus {
 
 internal interface SpeechModelActions {
     fun download()
+
+    /** Stops a running download and removes what it fetched. */
+    fun cancel() {}
+
     fun delete()
 }

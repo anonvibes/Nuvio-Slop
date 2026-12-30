@@ -29,12 +29,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import com.nuvio.app.core.diagnostics.StreamLoadTimeline
 import com.nuvio.app.core.diagnostics.DesktopDiagnostics
 import com.nuvio.app.core.ui.AppPresenceState
 import com.nuvio.app.core.ui.LocalNuvioPlatformDensity
 import com.nuvio.app.core.ui.PresenceSnapshot
-import com.nuvio.app.features.player.desktop.DesktopHostOs
 import com.nuvio.app.features.player.desktop.DesktopPlayerPictureInPicture
 import com.nuvio.app.features.player.desktop.EmbeddedTauriPlayerHost
 import com.nuvio.app.features.player.desktop.NativePlayerController
@@ -80,43 +78,29 @@ actual fun PlatformPlayerSurface(
     onError: (String?) -> Unit,
     sourceAvailable: Boolean,
 ) {
-    if (DesktopHostOs.current == DesktopHostOs.MACOS ||
-        DesktopHostOs.current == DesktopHostOs.WINDOWS ||
-        DesktopHostOs.current == DesktopHostOs.LINUX
-    ) {
-        NativePlayerSurface(
-            sourceUrl = sourceUrl,
-            sourceAvailable = sourceAvailable,
-            sourceHeaders = sourceHeaders,
-            clearKeys = clearKeys,
-            preferredAudioLanguages = preferredAudioLanguages,
-            preferredSubtitleLanguages = preferredSubtitleLanguages,
-            subtitlesDisabledAtStartup = subtitlesDisabledAtStartup,
-            externalSubtitles = externalSubtitles,
-            modifier = modifier,
-            playWhenReady = playWhenReady,
-            resizeMode = resizeMode,
-            initialPositionMs = initialPositionMs ?: 0L,
-            initialPositionRequestKey = initialPositionRequestKey,
-            playerControlsState = playerControlsState,
-            onPlayerControlsAction = onPlayerControlsAction,
-            onPlayerControlsEvent = onPlayerControlsEvent,
-            onPlayerControlsScrubChange = onPlayerControlsScrubChange,
-            onPlayerControlsScrubFinished = onPlayerControlsScrubFinished,
-            onInitialPositionHandled = onInitialPositionHandled,
-            onControllerReady = onControllerReady,
-            onSnapshot = onSnapshot,
-            onError = onError,
-        )
-        return
-    }
-
-    DesktopStubPlayerSurface(
+    NativePlayerSurface(
+        sourceUrl = sourceUrl,
+        sourceAvailable = sourceAvailable,
+        sourceHeaders = sourceHeaders,
+        clearKeys = clearKeys,
+        preferredAudioLanguages = preferredAudioLanguages,
+        preferredSubtitleLanguages = preferredSubtitleLanguages,
+        subtitlesDisabledAtStartup = subtitlesDisabledAtStartup,
+        externalSubtitles = externalSubtitles,
         modifier = modifier,
+        playWhenReady = playWhenReady,
+        resizeMode = resizeMode,
+        initialPositionMs = initialPositionMs ?: 0L,
         initialPositionRequestKey = initialPositionRequestKey,
+        playerControlsState = playerControlsState,
+        onPlayerControlsAction = onPlayerControlsAction,
+        onPlayerControlsEvent = onPlayerControlsEvent,
+        onPlayerControlsScrubChange = onPlayerControlsScrubChange,
+        onPlayerControlsScrubFinished = onPlayerControlsScrubFinished,
         onInitialPositionHandled = onInitialPositionHandled,
         onControllerReady = onControllerReady,
         onSnapshot = onSnapshot,
+        onError = onError,
     )
 }
 
@@ -161,6 +145,7 @@ private fun NativePlayerSurface(
                 ?.headers
                 .orEmpty()
         }
+        controller.subtitleHeaders = subtitleHeaders
         AutoSyncMpvCoordinator(
             scope = autoSyncScope,
             sourceUrl = sourceUrl,
@@ -195,9 +180,6 @@ private fun NativePlayerSurface(
     val latestOnError = rememberUpdatedState(onError)
     val playerSettings by PlayerSettingsRepository.uiState.collectAsState()
     val decoderPriority = playerSettings.decoderPriority
-    // This fork has no NVIDIA settings. A value synced from another app must not switch them on.
-    val nvidiaRtxSuperResolutionEnabled = false
-    val nvidiaRtxHdrEnabled = false
     // The offscreen Compose window used by the Tauri shell intentionally keeps
     // its Swing host at 1dp. Once its peer exists, create mpv directly under the
     // real Tauri HWND instead of waiting for a full-size paint from this host.
@@ -271,8 +253,6 @@ private fun NativePlayerSurface(
         preferredSubtitleLanguages,
         subtitlesDisabledAtStartup,
         decoderPriority,
-        nvidiaRtxSuperResolutionEnabled,
-        nvidiaRtxHdrEnabled,
         playerSurfaceReady,
         initialPositionMs,
         initialPositionRequestKey,
@@ -282,7 +262,6 @@ private fun NativePlayerSurface(
             return@LaunchedEffect
         }
         delay(16L)
-        StreamLoadTimeline.mark("player screen ready (host painted) → attaching to mpv") // STREAM-LOAD-TIMELINE
         controller.attach(
             sourceUrl = sourceUrl,
             sourceHeaders = playbackHeaders,
@@ -296,10 +275,10 @@ private fun NativePlayerSurface(
             playWhenReady = playWhenReady,
             initialPositionMs = initialPositionMs,
             decoderPriority = decoderPriority,
-            nvidiaRtxSuperResolutionEnabled = nvidiaRtxSuperResolutionEnabled,
-            nvidiaRtxHdrEnabled = nvidiaRtxHdrEnabled,
+            // This fork has no NVIDIA settings. A value synced from another app must not switch them on.
+            nvidiaRtxSuperResolutionEnabled = false,
+            nvidiaRtxHdrEnabled = false,
             onError = { message ->
-                StreamLoadTimeline.fail("player error before playback: $message") // STREAM-LOAD-TIMELINE
                 latestOnError.value(message)
             },
         )
@@ -333,32 +312,10 @@ private fun NativePlayerSurface(
         }
     }
 
-    val mprisPlayer = remember(controller) {
-        if (DesktopHostOs.current == DesktopHostOs.LINUX) {
-            LinuxMprisPlayer(onCommand = { command ->
-                controller.dispatchMediaPlayback(
-                    when (command) {
-                        LinuxMediaCommand.Play -> true
-                        LinuxMediaCommand.Pause, LinuxMediaCommand.Stop -> false
-                        LinuxMediaCommand.PlayPause -> null
-                    },
-                )
-            })
-        } else {
-            null
-        }
-    }
-
-    DisposableEffect(mprisPlayer) {
-        mprisPlayer?.start()
-        onDispose { mprisPlayer?.close() }
-    }
-
     LaunchedEffect(controller) {
         AppPresenceState.current.collect { snapshot ->
             val player = snapshot as? PresenceSnapshot.Player
             controller.setNowPlayingMetadata(player?.title, player?.episodeLabel, player?.posterUrl)
-            mprisPlayer?.setMetadata(player?.title, player?.episodeLabel, player?.posterUrl)
         }
     }
 
@@ -378,18 +335,14 @@ private fun NativePlayerSurface(
     }
 
     LaunchedEffect(controller) {
-        var firstFrameReported = false // STREAM-LOAD-TIMELINE
+        var firstFrameReported = false
         while (true) {
             if (controller.isReleasing) break
-            val (snapshot, paused) = withContext(Dispatchers.IO) {
-                controller.snapshot() to controller.isPausedForMediaControls()
-            }
+            val snapshot = withContext(Dispatchers.IO) { controller.snapshot() }
             onSnapshot(snapshot)
-            mprisPlayer?.setPlaying(!paused)
-            // STREAM-LOAD-TIMELINE: mpv reports it is no longer idle/buffering -> first frame is up.
+            // mpv reports it is no longer idle/buffering -> first frame is up.
             if (!firstFrameReported && !snapshot.isLoading && !snapshot.isEnded) {
                 firstFrameReported = true
-                StreamLoadTimeline.finish("playback started (first frame)")
             }
             delay(if (firstFrameReported) 250L else 100L)
         }
@@ -452,54 +405,4 @@ private fun NativePlayerSurface(
             }
         }
     }
-}
-
-@Composable
-private fun DesktopStubPlayerSurface(
-    modifier: Modifier,
-    initialPositionRequestKey: String?,
-    onInitialPositionHandled: (key: String, handled: Boolean) -> Unit,
-    onControllerReady: (PlayerEngineController) -> Unit,
-    onSnapshot: (PlayerPlaybackSnapshot) -> Unit,
-) {
-    val controller = remember { DesktopStubPlayerController() }
-
-    LaunchedEffect(controller) {
-        onControllerReady(controller)
-        onSnapshot(PlayerPlaybackSnapshot(isLoading = false))
-    }
-
-    LaunchedEffect(initialPositionRequestKey) {
-        initialPositionRequestKey?.let { key -> onInitialPositionHandled(key, false) }
-    }
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Color.Black),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = "Desktop in-app playback is not available yet.",
-            color = Color.White,
-            style = MaterialTheme.typography.bodyMedium,
-        )
-    }
-}
-
-private class DesktopStubPlayerController : PlayerEngineController {
-    override fun play() = Unit
-    override fun pause() = Unit
-    override fun seekTo(positionMs: Long) = Unit
-    override fun seekBy(offsetMs: Long) = Unit
-    override fun retry() = Unit
-    override fun setPlaybackSpeed(speed: Float) = Unit
-    override fun getAudioTracks(): List<AudioTrack> = emptyList()
-    override fun getSubtitleTracks(): List<SubtitleTrack> = emptyList()
-    override fun applyAudioLanguagePreferences(languages: List<String>) = Unit
-    override fun selectAudioTrack(index: Int) = Unit
-    override fun selectSubtitleTrack(index: Int) = Unit
-    override fun setSubtitleUri(url: String) = Unit
-    override fun clearExternalSubtitle() = Unit
-    override fun clearExternalSubtitleAndSelect(trackIndex: Int) = Unit
 }

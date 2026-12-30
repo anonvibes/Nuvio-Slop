@@ -39,17 +39,12 @@
     <string name="party_removed">You were removed from the watch party</string>
     <string name="party_ended">The watch party has ended</string>
     <string name="party_media_changed">The party is now watching %1$s</string>
-    <string name="party_join_title">Join a watch party</string>
-    <string name="party_join_description">Enter the 6-character code your friend shared.</string>
-    <string name="party_join_action">Join</string>
     <string name="party_error_not_found">No watch party found with that code.</string>
     <string name="party_error_full">This watch party is full.</string>
     <string name="party_error_removed">You can't join this watch party.</string>
     <string name="party_error_ended">This watch party has ended.</string>
     <string name="party_error_rate_limited">Too many attempts. Try again in a few minutes.</string>
     <string name="party_error_network">Couldn't reach the watch party. Check your connection.</string>
-    <string name="party_settings_description">Join friends with a party code</string>
-    <string name="party_source">Party's source</string>
     <string name="party_episode_format">S%1$d E%2$d</string>
     <string name="party_host_only_title">Only I can control playback</string>
     <string name="party_host_only_description">Others can still pause or rewind for themselves.</string>
@@ -65,14 +60,10 @@
     <string name="party_action_resumed">%1$s resumed</string>
     <string name="party_action_seeked">%1$s skipped to %2$s</string>
     <string name="party_action_speed">%1$s changed the speed to %2$s</string>
-    <string name="party_joined_title">You're in</string>
-    <string name="party_hosted_by">Hosted by %1$s</string>
     <string name="party_open_seat">Invite a friend</string>
-    <string name="party_host_hint">To host, start a party from the player.</string>
     <string name="party_share_title">Share my stream</string>
     <string name="party_share_description">Friends can play your link instead of picking their own. It can include your debrid key.</string>
     <string name="party_share_unavailable">This stream can't be shared.</string>
-    <string name="party_shared_by">Shared by %1$s</string>
     <string name="party_tab_party">Party</string>
     <string name="party_tab_chat">Chat</string>
     <string name="party_chat_empty_title">No messages yet</string>
@@ -81,6 +72,4 @@
     <string name="party_chat_send">Send</string>
     <string name="party_chat_not_sent">Not sent. Tap to retry</string>
     <string name="party_chat_new_messages">New messages</string>
-    <string name="party_companion_chatting_as">Chatting as %1$s</string>
-    <string name="party_companion_seat_left">Your other device left the watch party.</string>
 </resources>

@@ -33,10 +33,6 @@ export function TrailerOverlay({ url, title, onClose, onUnplayable }: {
 
   useEffect(() => {
     let active = true;
-    ready.current = false;
-    setStarted(false);
-    setSource(null);
-    setPaused(false);
     void call<TrailerSource>('trailers.resolve', { url })
       .then((result) => {
         if (!active) return;

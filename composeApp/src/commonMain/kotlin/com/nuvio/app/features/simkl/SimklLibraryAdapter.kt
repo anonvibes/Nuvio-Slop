@@ -25,18 +25,26 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-data class SimklLibraryUiState(
-    val items: List<LibraryItem> = emptyList(),
-    val sections: List<LibrarySection> = emptyList(),
-    val isLoading: Boolean = false,
-    val hasLoaded: Boolean = false,
-    val errorMessage: String? = null,
-)
+private val simklLibraryTabs: List<TrackingLibraryTab> = simklLibraryStatusDefinitions.map { definition ->
+    TrackingLibraryTab(
+        key = definition.key,
+        title = definition.title,
+        providerId = TrackingProviderId.SIMKL,
+        kind = if (definition.status == SimklListStatus.PLAN_TO_WATCH) {
+            TrackingLibraryTabKind.WATCHLIST
+        } else {
+            TrackingLibraryTabKind.STATUS
+        },
+        selectionGroup = SIMKL_STATUS_SELECTION_GROUP,
+        supportedContentTypes = definition.supportedContentTypes,
+        isMembershipDestination = definition.isMembershipDestination,
+    )
+}
 
 object SimklLibraryRepository {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val _uiState = MutableStateFlow(SimklLibraryUiState())
-    val uiState: StateFlow<SimklLibraryUiState> = _uiState.asStateFlow()
+    private val _uiState = MutableStateFlow(TrackingLibrarySnapshot(tabs = simklLibraryTabs))
+    val uiState: StateFlow<TrackingLibrarySnapshot> = _uiState.asStateFlow()
     private val publicationLock = SynchronizedObject()
     private val projectionCache = SimklSnapshotProjectionCache(SimklSyncSnapshot::toSimklLibraryProjection)
     private var publishedSyncState: SimklSyncUiState? = null
@@ -90,7 +98,8 @@ object SimklLibraryRepository {
         require(desiredStatus == null || desiredStatus.supportedContentTypes.any { supported ->
             supported.equals(item.type, ignoreCase = true)
         }) { "${desiredStatus?.title} does not support ${item.type}" }
-        val currentStatus = findItem(item.id, item.type)?.listKeys.orEmpty()
+        val current = findItem(item.id, item.type)
+        val currentStatus = current?.listKeys.orEmpty()
             .firstNotNullOfOrNull(::simklLibraryStatusDefinition)
         if (desiredStatus == currentStatus) return null
 
@@ -111,7 +120,7 @@ object SimklLibraryRepository {
 
             currentStatus != null -> {
                 require(
-                    snapshot.membershipRemovalConfirmation(item.id) == null ||
+                    snapshot.membershipRemovalConfirmation(current?.id ?: item.id) == null ||
                         destructiveRemovalConfirmed,
                 ) {
                     "Removing this item from Simkl would also clear watched history or a rating"
@@ -124,7 +133,7 @@ object SimklLibraryRepository {
         check(result.isComplete) {
             "Simkl could not match ${result.notFoundCount} of ${result.attemptedCount} library items"
         }
-        val resolution = desiredStatus?.let { requested ->
+        return desiredStatus?.let { requested ->
             result.resolvedListStatuses
                 .singleOrNull()
                 ?.let(::simklLibraryStatusDefinition)
@@ -136,7 +145,6 @@ object SimklLibraryRepository {
                     )
                 }
         }
-        return resolution
     }
 
     fun membershipRemovalConfirmation(
@@ -144,22 +152,24 @@ object SimklLibraryRepository {
         desiredMembership: Map<String, Boolean>,
     ): TrackingMembershipRemovalConfirmation? {
         ensureLoaded()
+        val current = findItem(item.id, item.type)
         val removesStatus = simklLibraryStatusDefinitions.none { definition ->
             desiredMembership[definition.key] == true
-        } && findItem(item.id, item.type)?.listKeys.orEmpty().any { key ->
+        } && current?.listKeys.orEmpty().any { key ->
             simklLibraryStatusDefinition(key) != null
         }
         if (!removesStatus) return null
-        return SimklSyncRepository.state.value.snapshot.membershipRemovalConfirmation(item.id)
+        return SimklSyncRepository.state.value.snapshot.membershipRemovalConfirmation(current?.id ?: item.id)
     }
 
     private fun publish(syncState: SimklSyncUiState) {
         synchronized(publicationLock) {
             if (syncState === publishedSyncState || syncState !== SimklSyncRepository.state.value) return
             val projection = projectionCache.get(syncState)
-            _uiState.value = SimklLibraryUiState(
+            _uiState.value = TrackingLibrarySnapshot(
                 items = projection.items,
                 sections = projection.sections,
+                tabs = simklLibraryTabs,
                 isLoading = syncState.isLoading,
                 hasLoaded = syncState.hasLoaded,
                 errorMessage = syncState.errorMessage,
@@ -168,11 +178,18 @@ object SimklLibraryRepository {
         }
     }
 
-    private fun findItem(contentId: String, contentType: String?): LibraryItem? =
-        uiState.value.items.firstOrNull { item ->
-            item.id.equals(contentId, ignoreCase = true) &&
+    private fun findItem(contentId: String, contentType: String?): LibraryItem? {
+        fun byId(id: String) = uiState.value.items.firstOrNull { item ->
+            item.id.equals(id, ignoreCase = true) &&
                 (contentType == null || item.type.equals(contentType, ignoreCase = true))
         }
+        byId(contentId)?.let { return it }
+        // The same title under another of its ids. Without a type, a TMDB film and show could be confused.
+        if (contentType == null) return null
+        return SimklSyncRepository.state.value.snapshot.entries.asSequence()
+            .filter { entry -> entry.matchesContentId(contentId) }
+            .firstNotNullOfOrNull { entry -> entry.media?.canonicalContentId()?.let(::byId) }
+    }
 }
 
 object SimklTrackingLibraryProvider : TrackingLibraryProvider {
@@ -187,31 +204,7 @@ object SimklTrackingLibraryProvider : TrackingLibraryProvider {
     override suspend fun refresh(intent: TrackingRefreshIntent) =
         SimklLibraryRepository.refresh(intent)
 
-    override fun snapshot(): TrackingLibrarySnapshot {
-        val state = SimklLibraryRepository.uiState.value
-        return TrackingLibrarySnapshot(
-            items = state.items,
-            sections = state.sections,
-            tabs = simklLibraryStatusDefinitions.map { definition ->
-                TrackingLibraryTab(
-                    key = definition.key,
-                    title = definition.title,
-                    providerId = TrackingProviderId.SIMKL,
-                    kind = if (definition.status == SimklListStatus.PLAN_TO_WATCH) {
-                        TrackingLibraryTabKind.WATCHLIST
-                    } else {
-                        TrackingLibraryTabKind.STATUS
-                    },
-                    selectionGroup = SIMKL_STATUS_SELECTION_GROUP,
-                    supportedContentTypes = definition.supportedContentTypes,
-                    isMembershipDestination = definition.isMembershipDestination,
-                )
-            },
-            hasLoaded = state.hasLoaded,
-            isLoading = state.isLoading,
-            errorMessage = state.errorMessage,
-        )
-    }
+    override fun snapshot(): TrackingLibrarySnapshot = SimklLibraryRepository.uiState.value
 
     override fun contains(contentId: String, contentType: String?): Boolean =
         SimklLibraryRepository.isTracked(contentId, contentType)

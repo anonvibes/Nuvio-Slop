@@ -23,6 +23,7 @@ internal data class StoredWatchProgressPayload(
     val deltaCursorEventId: Long = 0L,
     val deltaInitialized: Boolean = false,
     val dirtyProgressKeys: Set<String> = emptySet(),
+    val pendingDeletes: List<WatchProgressEntry> = emptyList(),
 )
 
 internal object WatchProgressCodec {
@@ -65,6 +66,7 @@ internal object WatchProgressCodec {
         deltaCursorEventId: Long,
         deltaInitialized: Boolean,
         dirtyProgressKeys: Set<String> = emptySet(),
+        pendingDeletes: List<WatchProgressEntry> = emptyList(),
     ): String =
         json.encodeToString(
             StoredWatchProgressPayload(
@@ -76,6 +78,7 @@ internal object WatchProgressCodec {
                 deltaCursorEventId = deltaCursorEventId,
                 deltaInitialized = deltaInitialized,
                 dirtyProgressKeys = dirtyProgressKeys,
+                pendingDeletes = pendingDeletes,
             ),
         )
 }
@@ -139,12 +142,8 @@ internal fun WatchProgressEntry.shouldTreatAsInProgressForContinueWatching(): Bo
     val entry = normalizedCompletion()
     if (entry.isEffectivelyCompleted) return false
 
-    val hasStartedPlayback = entry.lastPositionMs > 0L ||
+    return entry.lastPositionMs > 0L ||
         entry.normalizedProgressPercent?.let { it > 0f } == true
-    if (!hasStartedPlayback) return false
-
-    return entry.source != WatchProgressSourceTraktHistory &&
-        entry.source != WatchProgressSourceTraktShowProgress
 }
 
 internal fun WatchProgressEntry.shouldUseAsCompletedSeedForContinueWatching(): Boolean {

@@ -71,8 +71,6 @@ internal class MediaBrowserClient(
             }
         } catch (error: CancellationException) {
             throw error
-        } catch (error: ServerException) {
-            throw error
         } catch (_: Exception) {
             throw ServerException(ServerFailure.UNREACHABLE)
         }
@@ -97,16 +95,19 @@ internal class MediaBrowserClient(
     }
 
     private fun throwForStatus(status: Int) {
-        val failure = when {
-            status in 200..299 -> return
-            status == 401 -> ServerFailure.AUTH_REQUIRED
-            status == 403 -> ServerFailure.FORBIDDEN
-            status == 404 -> ServerFailure.NOT_FOUND
-            status in 500..599 -> ServerFailure.UNREACHABLE
-            else -> ServerFailure.FAILED
-        }
+        if (status in 200..299) return
+        val failure = serverFailureFor(status)
         throw ServerException(failure, "HTTP $status")
     }
+}
+
+/** What a refused request's HTTP status means. */
+internal fun serverFailureFor(status: Int): ServerFailure = when {
+    status == 401 -> ServerFailure.AUTH_REQUIRED
+    status == 403 -> ServerFailure.FORBIDDEN
+    status == 404 -> ServerFailure.NOT_FOUND
+    status in 500..599 -> ServerFailure.UNREACHABLE
+    else -> ServerFailure.FAILED
 }
 
 internal class ApiResponse(

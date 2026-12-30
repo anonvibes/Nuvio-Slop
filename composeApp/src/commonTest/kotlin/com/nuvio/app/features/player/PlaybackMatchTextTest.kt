@@ -120,6 +120,16 @@ class PlaybackMatchTextTest {
     }
 
     @Test
+    fun bitDepthComesFromTheDecodedFormatNotTheSurface() {
+        fun depth(vararg properties: Pair<String, String>) = mpvMediaInfo(mapOf(*properties)::get).bitDepth
+        assertEquals(10, depth("video-params/pixelformat" to "d3d11", "video-params/hw-pixelformat" to "p010"))
+        assertEquals(null, depth("video-params/pixelformat" to "nv12"))
+        assertEquals(10, depth("video-params/pixelformat" to "yuv420p10"))
+        assertEquals(10, depth("video-params/pixelformat" to "p210"))
+        assertEquals(10, depth("video-params/pixelformat" to "y410"))
+    }
+
+    @Test
     fun pcmVariantsMapToPcmViaMpv() {
         val info = mpvMediaInfo { name ->
             when (name) {

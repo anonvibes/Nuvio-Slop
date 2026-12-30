@@ -12,13 +12,6 @@ data class CustomThemeColors(
     val colors: List<Int> get() = listOf(first, second, third)
     val isSolid: Boolean get() = first == second && second == third
 
-    fun withColor(index: Int, color: Int): CustomThemeColors = when (index) {
-        0 -> copy(first = color)
-        1 -> copy(second = color)
-        2 -> copy(third = color)
-        else -> this
-    }
-
     fun encode(): String = colors.joinToString(",", transform = ::formatHexColor)
 
     companion object {

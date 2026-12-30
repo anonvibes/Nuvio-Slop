@@ -157,15 +157,9 @@ internal class WatchProgressSourceTransitionRunner(
             progress.await() to watched.await()
         }
 
-        if (progressRefreshed && watchedHistoryRefreshed) {
-            synchronized(lifecycleLock) {
-                ensureCurrentGeneration(transitionGeneration)
-                lastAppliedContext = context
-            }
-        } else {
-            synchronized(lifecycleLock) {
-                ensureCurrentGeneration(transitionGeneration)
-            }
+        synchronized(lifecycleLock) {
+            ensureCurrentGeneration(transitionGeneration)
+            if (progressRefreshed && watchedHistoryRefreshed) lastAppliedContext = context
         }
         WatchProgressSourceTransitionResult(
             requestedSource = context.requestedSource,
@@ -391,12 +385,7 @@ object WatchProgressSourceCoordinator {
     ): WatchProgressSourceTransitionResult {
         currentCoroutineContext().ensureActive()
         val transitionToken = synchronized(startLock) {
-            if (
-                expectedCoordinatorGeneration != null &&
-                expectedCoordinatorGeneration != lifecycleGeneration
-            ) {
-                throw CancellationException("Watch progress source operation belongs to a cleared account")
-            }
+            expectedCoordinatorGeneration?.let(::ensureCoordinatorGeneration)
             TransitionToken(
                 coordinatorGeneration = lifecycleGeneration,
                 runnerGeneration = runner.currentGeneration(),

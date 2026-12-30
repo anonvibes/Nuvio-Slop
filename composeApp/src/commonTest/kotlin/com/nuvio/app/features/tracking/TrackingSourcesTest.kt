@@ -7,10 +7,20 @@ import kotlin.test.assertNull
 
 class TrackingSourcesTest {
     @Test
+    fun `removed or unset saved choices fall back to the defaults`() {
+        for (saved in listOf("TRAKT", null, "", "not-a-source")) {
+            assertEquals(WatchProgressSource.NUVIO_SYNC, WatchProgressSource.fromStorage(saved))
+            assertEquals(LibrarySourceMode.LOCAL, librarySourceModeFromStorage(saved))
+            assertEquals(MoreLikeThisSourcePreference.TMDB, MoreLikeThisSourcePreference.fromStorage(saved))
+        }
+        assertNull(TrackingProviderId.fromStorage("trakt"))
+    }
+
+    @Test
     fun `stored legacy source names retain their meaning`() {
-        assertEquals(WatchProgressSource.TRAKT, WatchProgressSource.fromStorage("TRAKT"))
+        assertEquals(WatchProgressSource.SIMKL, WatchProgressSource.fromStorage("SIMKL"))
         assertEquals(WatchProgressSource.NUVIO_SYNC, WatchProgressSource.fromStorage("NUVIO_SYNC"))
-        assertEquals(LibrarySourceMode.TRAKT, librarySourceModeFromStorage("TRAKT"))
+        assertEquals(LibrarySourceMode.SIMKL, librarySourceModeFromStorage("SIMKL"))
     }
 
     @Test

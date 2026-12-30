@@ -2,6 +2,7 @@ package com.nuvio.app.features.catalog
 
 import com.nuvio.app.features.addons.AddonCatalog
 import com.nuvio.app.features.addons.buildAddonResourceUrl
+import com.nuvio.app.features.addons.encodeAddonPathSegment
 import com.nuvio.app.features.addons.fetchAddonResponseText
 import com.nuvio.app.features.home.HomeCatalogParser
 import com.nuvio.app.features.home.MetaPreview
@@ -164,17 +165,8 @@ fun mergeCatalogItems(
     }
 }
 
-fun dedupeCatalogItems(items: List<MetaPreview>): List<MetaPreview> {
-    if (items.size < 2) return items
-    val seen = mutableSetOf<String>()
-    return buildList(items.size) {
-        items.forEach { item ->
-            if (seen.add(item.stableKey())) {
-                add(item)
-            }
-        }
-    }
-}
+fun dedupeCatalogItems(items: List<MetaPreview>): List<MetaPreview> =
+    items.distinctBy { it.stableKey() }
 
 internal fun buildCatalogUrl(
     manifestUrl: String,
@@ -185,8 +177,8 @@ internal fun buildCatalogUrl(
     skip: Int?,
 ): String {
     val extraParts = buildList {
-        if (!search.isNullOrBlank()) add("search=${search.encodeCatalogExtra()}")
-        if (!genre.isNullOrBlank()) add("genre=${genre.encodeCatalogExtra()}")
+        if (!search.isNullOrBlank()) add("search=${search.encodeAddonPathSegment()}")
+        if (!genre.isNullOrBlank()) add("genre=${genre.encodeAddonPathSegment()}")
         if (skip != null && skip > 0) add("skip=$skip")
     }
 
@@ -198,28 +190,3 @@ internal fun buildCatalogUrl(
         extraPathSegment = extraParts.joinToString(separator = "&").ifBlank { null },
     )
 }
-
-private fun String.encodeCatalogExtra(): String =
-    buildString {
-        encodeToByteArray().forEach { byte ->
-            val value = byte.toInt() and 0xFF
-            val char = value.toChar()
-            if (
-                char in 'a'..'z' ||
-                char in 'A'..'Z' ||
-                char in '0'..'9' ||
-                char == '-' ||
-                char == '_' ||
-                char == '.' ||
-                char == '~'
-            ) {
-                append(char)
-            } else {
-                append('%')
-                append(HEX[value shr 4])
-                append(HEX[value and 0x0F])
-            }
-        }
-    }
-
-private val HEX = "0123456789ABCDEF"

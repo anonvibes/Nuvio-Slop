@@ -2,6 +2,7 @@ package com.nuvio.app.features.tmdb
 
 import com.nuvio.app.core.network.SupabaseProvider
 import com.nuvio.app.core.network.createApiHttpClient
+import com.nuvio.app.features.addons.HttpStatusException
 import com.nuvio.app.features.addons.httpGetText
 import com.nuvio.app.features.profiles.NuvioProfile
 import com.nuvio.app.features.profiles.ProfileRepository
@@ -48,10 +49,10 @@ internal object TmdbTransport {
                 put("query", buildJsonObject { query.forEach { (key, value) -> put(key, value) } })
             }.toString())
         }
+        if (response.status.value == 404) throw HttpStatusException(404, "This title is unavailable for the kids profile.")
         check(response.status.value in 200..299) {
             when (response.status.value) {
                 401, 403 -> "Sign in to Nuvio to use KidsScreen enrichment."
-                404 -> "This title is unavailable for the kids profile."
                 else -> "KidsScreen enrichment is unavailable. Check your connection and sign-in."
             }
         }

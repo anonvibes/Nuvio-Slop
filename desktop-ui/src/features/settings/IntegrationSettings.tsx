@@ -10,7 +10,7 @@ import { useActiveProfileId } from '../../navigation/scrollStore';
 import { InlineError } from '../../components/Status';
 import { PageHeader } from '../../components/ui';
 
-type Domain = 'integrations' | 'tmdb' | 'mdblist' | 'debrid' | 'simkl' | 'trackingSettings';
+type Domain = 'tmdb' | 'mdblist' | 'debrid' | 'trackingSettings';
 function useDomain<T>(topic: Domain) {
   const snapshot = useFeatureSnapshot<T>(topic);
   const [loading, setLoading] = useState(!snapshot);
@@ -36,9 +36,7 @@ function SettingsError({ error, refresh }: { error: string; refresh: () => void 
 function Loading({ title }: { title: string }) { return <SubPage title={title}><div className="loading-block"><LoaderCircle size={17} className="spin" /> Loading settings…</div></SubPage>; }
 
 export function IntegrationsLanding() {
-  const { snapshot: _snapshot, loading, error, refresh } = useDomain<{ tmdb: { enabled: boolean; hasApiKey: boolean }; mdblist: { isActive: boolean; hasAccount: boolean }; debrid: { enabled: boolean; hasAnyApiKey: boolean } }>('integrations');
-  if (loading && !_snapshot) return <div className="page settings-page"><Link to="/settings" className="back-button settings-page-back" aria-label="Settings"><ArrowLeft size={15} /></Link><PageHeader title="Integrations" /><div className="loading-block"><LoaderCircle size={17} className="spin" /> Loading integrations…</div></div>;
-  return <div className="page settings-page"><Link to="/settings" className="back-button settings-page-back" aria-label="Settings"><ArrowLeft size={15} /></Link><PageHeader title="Integrations" />{error && <SettingsError error={error} refresh={refresh} />}<h2 className="settings-group-title">INTEGRATIONS</h2><div className="settings-nav-card">
+  return <div className="page settings-page"><Link to="/settings" className="back-button settings-page-back" aria-label="Settings"><ArrowLeft size={15} /></Link><PageHeader title="Integrations" /><h2 className="settings-group-title">INTEGRATIONS</h2><div className="settings-nav-card">
     <IntegrationLink to="servers" title="Media servers" detail="Connect Jellyfin or Emby libraries" />
     <IntegrationLink to="tmdb" logoSrc="/images/attributions/tmdb.png" icon={<Film size={18} />} title="TMDB Enrichment" detail="Metadata enrichment controls" />
     <IntegrationLink to="mdblist" logoSrc="/images/attributions/mdblist.svg" icon={<Link2 size={18} />} title="MDBList Ratings" detail="External ratings providers" />
@@ -126,7 +124,7 @@ export function DebridSettingsPage() {
   if (loading && !s) return <Loading title="Connected Services" />;
   if (!s) return <SubPage title="Connected Services"><SettingsError error={error} refresh={refresh} /></SubPage>;
   return <SubPage title="Connected Services">{error && <SettingsError error={error} refresh={refresh} />}
-    <section className="settings-section"><div className="settings-section-heading"><span className="settings-icon"><Cloud size={18} /></span><div><h2>Connected Services</h2><p>Connect a resolver provider to enable cloud playback.</p></div></div><p className="muted small debrid-experimental-notice">These integrations are experimental and may be kept, changed, or removed later.</p><Toggle title="Cloud library" description="Browse and play files already in your connected accounts." checked={s.cloudLibraryEnabled} disabled={!s.hasCloudLibraryProvider} onChange={(value) => set('cloudLibraryEnabled', value)} /><Toggle title="Resolve playable links" description="Ask a connected service for playable links when a result needs it. This may add the item to that service." checked={s.enabled} disabled={!s.hasResolverProvider} onChange={(value) => set('enabled', value)} />{!s.hasResolverProvider && <p className="muted small">Connect an account first.</p>}{s.enabled && s.providers.filter((provider) => provider.configured).length > 1 && <Select title="Resolve with" description="Choose which connected account handles playable links." value={s.preferredResolverProviderId ?? ''} values={['', ...s.providers.filter((provider) => provider.configured).map((provider) => provider.id)]} labels={['Automatic', ...s.providers.filter((provider) => provider.configured).map((provider) => provider.displayName)]} onChange={(value) => { if (value) set('preferredResolverProviderId', value); }} />}</section>
+    <section className="settings-section"><div className="settings-section-heading"><span className="settings-icon"><Cloud size={18} /></span><div><h2>Connected Services</h2><p>Connect a resolver provider to enable cloud playback.</p></div></div><p className="muted small debrid-experimental-notice">These integrations are experimental and may be kept, changed, or removed later.</p><Toggle title="Cloud library" description="Browse and play files already in your connected accounts." checked={s.cloudLibraryEnabled} disabled={!s.hasCloudLibraryProvider} onChange={(value) => set('cloudLibraryEnabled', value)} /><Toggle title="Resolve playable links" description="Ask a connected service for playable links when a result needs it. This may add the item to that service." checked={s.enabled} disabled={!s.hasResolverProvider} onChange={(value) => set('enabled', value)} />{!s.hasResolverProvider && <p className="muted small">Connect an account first.</p>}{s.enabled && s.providers.filter((provider) => provider.configured).length > 1 && <Select title="Resolve with" description="Choose which connected account handles playable links." value={s.preferredResolverProviderId ?? ''} values={s.providers.filter((provider) => provider.configured).map((provider) => provider.id)} labels={s.providers.filter((provider) => provider.configured).map((provider) => provider.displayName)} onChange={(value) => { if (value) set('preferredResolverProviderId', value); }} />}</section>
     <section className="settings-section"><div className="settings-section-heading"><span className="settings-icon"><KeyRound size={18} /></span><div><h2>Accounts</h2><p>Choose a provider to connect or enter its API key.</p></div></div>
       {s.providers.map((provider) => <div key={provider.id}>
       <button type="button" className="settings-control-row integration-provider-choice" onClick={() => { setReplacingProviderKey(false); setActiveProviderId(provider.id); }}><span className="settings-control-copy"><strong>{provider.displayName}</strong><span>{provider.authMethod === 'DeviceCode' ? `Link your ${provider.displayName} account in the browser.` : `Connect your ${provider.displayName} account.`}</span></span><span className="integration-provider-status">{provider.configured ? (provider.authMethod === 'DeviceCode' ? 'Connected' : 'Key saved') : 'Not set'}</span></button>
@@ -216,7 +214,7 @@ function DebridPreferenceDialogs({ active, setActive, preferences, onSave }: { a
 
   if (active === 'maxResults' || active === 'maxPerResolution' || active === 'maxPerQuality') {
     const options = active === 'maxResults' ? [0, 5, 10, 20, 50] : [0, 1, 2, 3, 5];
-    return <DebridSingleChoiceDialog title="Max results" selected={preferences[active]} options={options.map((value) => ({ value, label: resultCountLabel(value) }))} onClose={() => setActive(null)} onSelect={(value) => { onSave({ ...preferences, [active]: value }); setActive(null); }} />;
+    return <DebridSingleChoiceDialog title={{ maxResults: 'Max results', maxPerResolution: 'Per resolution limit', maxPerQuality: 'Per quality limit' }[active]} selected={preferences[active]} options={options.map((value) => ({ value, label: resultCountLabel(value) }))} onClose={() => setActive(null)} onSelect={(value) => { onSave({ ...preferences, [active]: value }); setActive(null); }} />;
   }
 
   if (active === 'sizeRange') {
@@ -229,7 +227,8 @@ function DebridPreferenceDialogs({ active, setActive, preferences, onSave }: { a
   if (optionGroup) {
     const selected = preferences[optionGroup.field] ?? [];
     return <DebridMultiChoiceDialog title={optionGroup.title} values={optionGroup.choices} selected={selected} onClose={() => setActive(null)} onSave={(values) => {
-      const normalized = values.length || !optionGroup.field.startsWith('preferred') ? values : optionGroup.choices;
+      // No preferred language means "Any"; the other preferred lists default to every choice.
+      const normalized = values.length || !optionGroup.field.startsWith('preferred') || optionGroup.field === 'preferredLanguages' ? values : optionGroup.choices;
       onSave({ ...preferences, [optionGroup.field]: normalized });
     }} />;
   }
@@ -253,7 +252,7 @@ function DebridSingleChoiceDialog<T extends string | number>({ title, options, s
   </Dialog>;
 }
 
-const SIZE_PRESET_VALUES_GB = [0, 0.5, 1, 2, 5, 10, 20, 50, 100];
+const SIZE_PRESET_VALUES_GB = [0, 1, 2, 5, 10, 20, 50, 100];
 const SIZE_CUSTOM_KEY = 'custom';
 
 function sizePresetKey(value: number): string {
@@ -262,7 +261,7 @@ function sizePresetKey(value: number): string {
 }
 function sizeOptionLabel(value: number): string {
   if (value <= 0) return 'Any';
-  return value < 1 ? `${Math.round(value * 1000)} MB` : `${value} GB`;
+  return `${value} GB`;
 }
 function sizeKeyLabel(key: string, text: string): string {
   if (key === 'any') return 'Any';
@@ -272,8 +271,9 @@ function sizeKeyLabel(key: string, text: string): string {
 function sizeKeyValue(key: string, text: string): number | null {
   if (key === 'any') return 0;
   if (key === SIZE_CUSTOM_KEY) {
-    const value = Number(text.replace(',', '.'));
-    return Number.isFinite(value) && value > 0 ? value : null;
+    // Saved as whole gigabytes, up to 100.
+    const value = Number(text);
+    return Number.isInteger(value) && value >= 1 && value <= 100 ? value : null;
   }
   const value = Number(key);
   return Number.isFinite(value) ? value : null;
@@ -298,7 +298,7 @@ export function DebridSizeRangeDialog({ min, max, onClose, onSave }: { min: numb
       <button type="button" className="debrid-size-select" aria-haspopup="listbox" aria-expanded={openField === kind} aria-label={label} onClick={() => setOpenField(openField === kind ? null : kind)}>
         <span>{sizeKeyLabel(key, text)}</span><ChevronDown size={18} aria-hidden="true" />
       </button>
-      {key === SIZE_CUSTOM_KEY && <input className="debrid-size-custom-input" type="number" min="0.1" step="0.1" inputMode="decimal" placeholder="Size in GB" aria-label={`${label} in GB`} value={text} onChange={(event) => { const value = event.target.value; if (kind === 'min') setMinText(value); else setMaxText(value); }} />}
+      {key === SIZE_CUSTOM_KEY && <input className="debrid-size-custom-input" type="number" min="1" max="100" step="1" inputMode="numeric" placeholder="Size in GB" aria-label={`${label} in GB`} value={text} onChange={(event) => { const value = event.target.value; if (kind === 'min') setMinText(value); else setMaxText(value); }} />}
     </div>;
   };
   return <Dialog label="Size range" onClose={onClose} className="settings-choice-dialog debrid-result-dialog debrid-size-dialog">
@@ -316,7 +316,7 @@ export function DebridSizeRangeDialog({ min, max, onClose, onSave }: { min: numb
     <DebridDialogActions onClear={() => { setMinKey('any'); setMaxKey('any'); setMinText(''); setMaxText(''); setError(''); }} onSave={() => {
       const minValue = sizeKeyValue(minKey, minText);
       const maxValue = sizeKeyValue(maxKey, maxText);
-      if (minValue == null || maxValue == null) { setError('Enter a size greater than 0 GB.'); return; }
+      if (minValue == null || maxValue == null) { setError('Enter a whole number of GB from 1 to 100.'); return; }
       if (maxValue > 0 && minValue > maxValue) { setError('Maximum size must be at least the minimum size.'); return; }
       onSave(minValue, maxValue);
     }} />
@@ -365,15 +365,3 @@ function preferenceChoiceLabel(value: string) {
   const special: Record<string, string> = { P2160: '2160p', P1440: '1440p', P1080: '1080p', P720: '720p', P576: '576p', P480: '480p', P360: '360p', UNKNOWN: 'Unknown', BLURAY_REMUX: 'BluRay REMUX', BLURAY: 'BluRay', WEB_DL: 'WEB-DL', WEBRIP: 'WEBRip', HDRIP: 'HDRip', HD_RIP: 'HC HD-Rip', DVDRIP: 'DVDRip', HDTV: 'HDTV', HDR_DV: 'HDR+DV', DV_ONLY: 'DV Only', HDR_ONLY: 'HDR Only', HDR10_PLUS: 'HDR10+', HDR10: 'HDR10', DV: 'DV', HDR: 'HDR', HLG: 'HLG', TEN_BIT: '10bit', THREE_D: '3D', IMAX: 'IMAX', AI: 'AI', SDR: 'SDR', H_OU: 'H-OU', H_SBS: 'H-SBS', ATMOS: 'Atmos', DD_PLUS: 'DD+', DD: 'DD', DTS_X: 'DTS:X', DTS_HD_MA: 'DTS-HD MA', DTS_HD: 'DTS-HD', DTS_ES: 'DTS-ES', DTS: 'DTS', TRUEHD: 'TrueHD', OPUS: 'OPUS', FLAC: 'FLAC', AAC: 'AAC', CH_7_1: '7.1', CH_6_1: '6.1', CH_5_1: '5.1', CH_2_0: '2.0', AV1: 'AV1', HEVC: 'HEVC', AVC: 'AVC', XVID: 'XviD', DIVX: 'DivX', EN: 'English', HI: 'Hindi', IT: 'Italian', ES: 'Spanish', FR: 'French', DE: 'German', PT: 'Portuguese', PL: 'Polish', CS: 'Czech', LA: 'Latino', JA: 'Japanese', KO: 'Korean', ZH: 'Chinese', HU: 'Hungarian', HE: 'Hebrew', RU: 'Russian', UK: 'Ukrainian', AR: 'Arabic', TR: 'Turkish', TA: 'Tamil', TE: 'Telugu', ML: 'Malayalam', KN: 'Kannada', NL: 'Dutch', SV: 'Swedish', NO: 'Norwegian', DA: 'Danish', FI: 'Finnish', EL: 'Greek', RO: 'Romanian', TH: 'Thai', VI: 'Vietnamese', ID: 'Indonesian', MULTI: 'Multi' };
   return special[value] ?? value;
 }
-
-type Simkl = { mode: string; connected: boolean; credentialsConfigured: boolean; isLoading: boolean; usesPinFlow: boolean; username: string | null; accountId: string | null; pendingPinUserCode: string | null; pendingPinVerificationUrl: string | null; pendingPinExpiresAtEpochMs: number | null; error: string | null };
-export function SimklSettingsPage() {
-  const [busy, setBusy] = useState(false);
-  const { snapshot: s, loading, error, refresh, run } = useDomain<Simkl>('simkl');
-  if (loading && !s) return <Loading title="Simkl" />;
-  if (!s) return <SubPage title="Simkl"><SettingsError error={error} refresh={refresh} /></SubPage>;
-  async function connect() { setBusy(true); try { const result = await run('simkl.connect') as { authorizationUrl?: string | null }; if (result.authorizationUrl) await call('app.openExternal', { url: result.authorizationUrl }); } catch { /* error shown inline */ } finally { setBusy(false); } }
-  return <SubPage title="Simkl">{error && <SettingsError error={error} refresh={refresh} />}<section className="settings-section"><div className="settings-section-heading"><span className="settings-icon"><img src="/images/attributions/simkl.svg" alt="" className="integration-brand-logo" /></span><div><h2>Simkl account</h2><p>Use Simkl for watch progress, library, and recommendations.</p></div></div><div className="settings-row-card"><span className="settings-row-copy"><strong>{s.connected ? `Connected${s.username ? ` as ${s.username}` : ''}` : s.mode === 'connecting' ? 'Waiting for authorization' : 'Not connected'}</strong><span>{s.credentialsConfigured ? 'Client credentials are configured.' : 'The built-in desktop authorization is available.'}</span></span>{s.connected ? <button className="button secondary" onClick={() => void run('simkl.disconnect')}>Disconnect</button> : <button className="button primary" onClick={() => void connect()} disabled={busy || s.isLoading}>{busy || s.isLoading ? 'Connecting…' : 'Connect Simkl'}</button>}</div>{s.pendingPinUserCode && <div className="device-auth-card"><strong>Approve Simkl sign-in</strong><p>Enter this code in the Simkl device authorization page.</p><code className="auth-device-code">{s.pendingPinUserCode}</code>{s.pendingPinVerificationUrl && <button className="button secondary" onClick={() => void call('app.openExternal', { url: s.pendingPinVerificationUrl }).catch(() => {})}>Open approval page</button>}</div>}{s.error && <p className="form-error">Connection status: {s.error}</p>}</section></SubPage>;
-}
-
-export { TrackingSettingsPage } from './TrackingSettings';

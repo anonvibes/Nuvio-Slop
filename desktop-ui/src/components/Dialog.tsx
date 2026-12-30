@@ -67,9 +67,8 @@ export function Dialog({ label, onClose, children, className = '', exiting = fal
       surface.classList.add('sheet-dragged');
       surface.setPointerCapture?.(event.pointerId);
     }
-    const clamped = Math.max(-24, dy);
     surface.style.transition = 'none';
-    surface.style.transform = `translateY(${Math.max(0, clamped)}px)`;
+    surface.style.transform = `translateY(${Math.max(0, dy)}px)`;
     const now = performance.now();
     state.prevY = state.lastY; state.prevT = state.lastT;
     state.lastY = event.clientY; state.lastT = now;

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { flushSync } from 'react-dom';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { invoke } from '@tauri-apps/api/core';
 import AppRoot from './App';
 import { actions, call, disposeBridge, getSnapshot, refreshFeature, subscribe } from './bridge';
 import { isAutomaticStreamSelectionEnabled, streamAddonNames } from './features/streams/StreamsPage';
@@ -313,6 +314,15 @@ describe('desktop bridge UI workflow', () => {
     expect(getSnapshot().playback).not.toHaveProperty('toggleHostFullscreen');
   });
 
+  it('opens the party title when the player asks to watch with the party', async () => {
+    bridgeMock.deferPlayback = true;
+    await openPreparedStream();
+    await act(async () => { emit({ topic: 'playback', epoch: bridgeMock.epoch, revision: 903,
+      data: { state: 'stopping', active: true, error: null, openParty: { metaType: 'series', metaId: 'tt9', videoId: 'tt9:1:5' } } }); });
+    expect(window.location.pathname).toBe('/details/series/tt9/streams/tt9%3A1%3A5');
+    expect(getSnapshot().playback).not.toHaveProperty('openParty');
+  });
+
   it('shows cached profiles while the cosmetic snapshot is still pending and accepts cloud profile updates', async () => {
     bridgeMock.multipleProfiles = true;
     bridgeMock.deferProfiles = true;
@@ -406,24 +416,13 @@ describe('desktop bridge UI workflow', () => {
     expect(getSnapshot().streams.loading).toBe(false);
   });
 
-  it('opens Home with shimmer cards while the home snapshot is still loading', async () => {
-    render(<AppRoot />);
-    await screen.findByText('Your home is ready for content');
-    bridgeMock.homeLoading=true;
-    await act(async()=>{await actions.selectProfile(7);});
-    expect(await screen.findByRole('status',{name:'Loading titles'})).toBeInTheDocument();
-    await waitFor(()=>expect(screen.queryByRole('status',{name:'Loading profile'})).not.toBeInTheDocument());
-    expect(screen.queryByText('Loading your home…')).not.toBeInTheDocument();
-    await act(async()=>{emit({topic:'home',epoch:bridgeMock.epoch,revision:10,data:{loading:false,error:null,hero:[],shelves:[]}});});
-    expect(await screen.findByText('Your home is ready for content')).toBeInTheDocument();
-  });
-
   it('keeps Home shimmer during a profile catalog load until content or a settled empty result arrives', async () => {
     render(<AppRoot />);
     await screen.findByText('Your home is ready for content');
     bridgeMock.homeLoading = true;
     await act(async () => { await actions.selectProfile(7); });
     expect(await screen.findByRole('status', { name: 'Loading titles' })).toBeVisible();
+    await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading profile' })).not.toBeInTheDocument());
     await act(async () => { emit({ topic: 'home', epoch: bridgeMock.epoch, revision: 301, data: { loading: true, error: null, hero: [], shelves: [] } }); });
     expect(screen.queryByText('Your home is ready for content')).not.toBeInTheDocument();
     await act(async () => { emit({ topic: 'home', epoch: bridgeMock.epoch, revision: 302, data: { loading: false, error: null, hero: [], shelves: [{ key: 'new', title: 'New profile catalogs', subtitle: '', items: [media('new', 'New title')], hasMore: false }] } }); });
@@ -449,6 +448,15 @@ describe('desktop bridge UI workflow', () => {
     // Manifests settle with no addons installed: the empty state may now appear.
     await act(async () => { emit({ topic: 'addons', epoch: bridgeMock.epoch, revision: 402, data: { items: [] } }); });
     expect(await screen.findByText('Your home is ready for content')).toBeInTheDocument();
+  });
+
+  it('ends loading from the reply when Kotlin reuses an earlier search', async () => {
+    vi.mocked(invoke).mockImplementationOnce(async (_command, args) => {
+      const { id } = (args as { request: { id: string } }).request;
+      return { id, epoch: bridgeMock.epoch, result: { requestId: id, query: 'nothing', loading: false, error: null, shelves: [] } };
+    });
+    await actions.searchStart('nothing');
+    expect(getSnapshot().search).toMatchObject({ query: 'nothing', loading: false, error: null });
   });
 
   it('returns to the previous search results after viewing a title', async () => {
@@ -536,15 +544,6 @@ describe('desktop bridge UI workflow', () => {
     expect(await screen.findByRole('searchbox', { name: 'Search movies and shows' })).toHaveValue('');
     expect(screen.getByRole('heading', { name: 'Discover' })).toBeInTheDocument();
     expect(screen.queryByRole('region', { name: 'Search results' })).toBeNull();
-  });
-
-  it('preserves an empty selected hero when unrelated shelf titles are available', async () => {
-    render(<AppRoot />);
-    await screen.findByText('Your home is ready for content');
-    const items = Array.from({ length: 20 }, (_, index) => media(`shelf-${index}`, `Shelf title ${index}`));
-    await act(async () => { emit({ topic: 'home', epoch: bridgeMock.epoch, revision: 960, data: { loading: false, error: null, hero: [], shelves: [{ key: 'shelf', title: 'Shelf', subtitle: '', items, hasMore: false }] } }); });
-    expect(await screen.findByText('Shelf')).toBeInTheDocument();
-    expect(document.querySelector('.home-hero')).toBeNull();
   });
 
   it('accepts epoch-changing responses instead of discarding them', async () => {
@@ -720,11 +719,11 @@ describe('desktop bridge UI workflow', () => {
   });
 
   it('recognizes configured automatic stream-selection modes', () => {
-    expect(isAutomaticStreamSelectionEnabled('FIRST_STREAM', '')).toBe(true);
-    expect(isAutomaticStreamSelectionEnabled('REGEX_MATCH', '2160p')).toBe(true);
-    expect(isAutomaticStreamSelectionEnabled('REGEX_MATCH', '[')).toBe(false);
-    expect(isAutomaticStreamSelectionEnabled('REGEX_MATCH', '')).toBe(false);
-    expect(isAutomaticStreamSelectionEnabled('MANUAL', '2160p')).toBe(false);
+    expect(isAutomaticStreamSelectionEnabled('FIRST_STREAM', false)).toBe(true);
+    expect(isAutomaticStreamSelectionEnabled('REGEX_MATCH', true)).toBe(true);
+    expect(isAutomaticStreamSelectionEnabled('REGEX_MATCH', false)).toBe(false);
+    expect(isAutomaticStreamSelectionEnabled('REGEX_MATCH', undefined)).toBe(false);
+    expect(isAutomaticStreamSelectionEnabled('MANUAL', true)).toBe(false);
   });
 
   it('goes straight to the full-screen loading state for auto-play mode', async () => {
@@ -814,20 +813,6 @@ describe('desktop bridge UI workflow', () => {
     fireEvent.click(screen.getByRole('link', { name: /settings/i }));
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Settings' })).toBeVisible());
     expect(document.querySelector('.settings-desktop')).toBe(settingsPage);
-  });
-
-  it('does not keep a retained tab visible or interactive behind another tab', async () => {
-    render(<AppRoot />);
-    await screen.findByText('Your home is ready for content');
-    fireEvent.click(screen.getByRole('link', { name: /search/i }));
-    await screen.findByRole('searchbox', { name: 'Search movies and shows' });
-    fireEvent.click(screen.getByRole('link', { name: /library/i }));
-    expect(await screen.findByRole('heading', { name: 'Library' })).toBeVisible();
-    // The retained Search DOM stays mounted, but display:none removes it from
-    // the accessibility tree and the tab order.
-    expect(screen.queryByRole('searchbox', { name: 'Search movies and shows' })).toBeNull();
-    expect(document.querySelector('[data-retained-tab="search"]')).toHaveAttribute('aria-hidden', 'true');
-    expect(document.querySelector('[data-retained-tab="library"]')).not.toHaveAttribute('aria-hidden');
   });
 
   it('pauses pending Search work while its tab is hidden and resumes on return', async () => {

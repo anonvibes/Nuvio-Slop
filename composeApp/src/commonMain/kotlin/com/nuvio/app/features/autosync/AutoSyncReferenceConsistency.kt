@@ -1,6 +1,5 @@
 package com.nuvio.app.features.autosync
 
-import kotlin.math.abs
 import kotlin.math.max
 
 /**
@@ -71,13 +70,12 @@ internal object AutoSyncReferenceConsistency {
     }
 
     private fun agreeAtNearZeroDelay(reference: Reference, target: Reference): Boolean {
-        val alignment = AutoSyncTimelineRetimer.findDelayOnlyAlignmentPrepared(
+        return AutoSyncTimelineRetimer.findDelayOnlyAlignmentPrepared(
             referenceActivity = reference.activity,
             targetActivity = target.activity,
             targetSize = target.cueCount,
             maxAbsOffsetMs = MAX_AGREEING_OFFSET_MS,
-        ) ?: return false
-        return abs(alignment.offsetMs) <= MAX_AGREEING_OFFSET_MS
+        ) != null
     }
 
     /** Near-identical timing (e.g. CHS / CHT / bilingual variants of one source). */

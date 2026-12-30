@@ -28,39 +28,17 @@ internal class DomBridge : HostModule {
 
         runtime.function("__cheerio_select") { args ->
             val docId = args.getOrNull(0)?.toString() ?: ""
-            var selector = args.getOrNull(1)?.toString() ?: ""
+            val selector = args.getOrNull(1)?.toString() ?: ""
             val doc = documentCache[docId] ?: return@function "[]"
-            try {
-                selector = selector.replace(containsRegex, ":contains($1)")
-                val elements = if (selector.isEmpty()) Elements() else doc.select(selector)
-                val ids = elements.mapIndexed { index, el ->
-                    val id = "$docId:$index:${el.hashCode()}"
-                    elementCache[id] = el
-                    id
-                }
-                "[" + ids.joinToString(",") { "\"${it.replace("\"", "\\\"")}\"" } + "]"
-            } catch (_: Exception) {
-                "[]"
-            }
+            selectElements(docId, selector) { if (it.isEmpty()) Elements() else doc.select(it) }
         }
 
         runtime.function("__cheerio_find") { args ->
             val docId = args.getOrNull(0)?.toString() ?: ""
             val elementId = args.getOrNull(1)?.toString() ?: ""
-            var selector = args.getOrNull(2)?.toString() ?: ""
+            val selector = args.getOrNull(2)?.toString() ?: ""
             val element = elementCache[elementId] ?: return@function "[]"
-            try {
-                selector = selector.replace(containsRegex, ":contains($1)")
-                val elements = element.select(selector)
-                val ids = elements.mapIndexed { index, el ->
-                    val id = "$docId:find:$index:${el.hashCode()}"
-                    elementCache[id] = el
-                    id
-                }
-                "[" + ids.joinToString(",") { "\"${it.replace("\"", "\\\"")}\"" } + "]"
-            } catch (_: Exception) {
-                "[]"
-            }
+            selectElements("$docId:find", selector) { element.select(it) }
         }
 
         runtime.function("__cheerio_text") { args ->
@@ -71,14 +49,35 @@ internal class DomBridge : HostModule {
                 .joinToString(" ")
         }
 
-        runtime.function("__cheerio_html") { args ->
+        runtime.function("__cheerio_document_html") { args ->
+            documentCache[args.getOrNull(0)?.toString() ?: ""]?.html() ?: ""
+        }
+
+        runtime.function("__cheerio_outer_html") { args ->
+            elementCache[args.getOrNull(1)?.toString() ?: ""]?.outerHtml() ?: ""
+        }
+
+        runtime.function("__cheerio_matches") { args ->
+            val document = documentCache[args.getOrNull(0)?.toString() ?: ""]
+            val element = elementCache[args.getOrNull(1)?.toString() ?: ""]
+            val selector = (args.getOrNull(2)?.toString() ?: "").replace(containsRegex, ":contains($1)")
+            runCatching { document?.select(selector)?.any { it === element } == true }.getOrDefault(false)
+        }
+
+        runtime.function("__cheerio_children") { args ->
             val docId = args.getOrNull(0)?.toString() ?: ""
-            val elementId = args.getOrNull(1)?.toString() ?: ""
-            if (elementId.isEmpty()) {
-                documentCache[docId]?.html() ?: ""
-            } else {
-                elementCache[elementId]?.html() ?: ""
+            val element = elementCache[args.getOrNull(1)?.toString() ?: ""] ?: return@function "[]"
+            cacheElements(docId, element.children())
+        }
+
+        runtime.function("__cheerio_parent") { args ->
+            val docId = args.getOrNull(0)?.toString() ?: ""
+            val parents = mutableListOf<Element>()
+            (args.getOrNull(1)?.toString() ?: "").split(",").forEach { id ->
+                val parent = elementCache[id]?.parent()
+                if (parent != null && parent !is Document && parents.none { it === parent }) parents.add(parent)
             }
+            cacheElements(docId, parents)
         }
 
         runtime.function("__cheerio_inner_html") { args ->
@@ -113,6 +112,25 @@ internal class DomBridge : HostModule {
             prevId
         }
     }
+
+    private fun selectElements(idPrefix: String, selector: String, select: (String) -> Elements): String =
+        try {
+            val ids = select(selector.replace(containsRegex, ":contains($1)")).mapIndexed { index, el ->
+                val id = "$idPrefix:$index:${el.hashCode()}"
+                elementCache[id] = el
+                id
+            }
+            "[" + ids.joinToString(",") { "\"${it.replace("\"", "\\\"")}\"" } + "]"
+        } catch (_: Exception) {
+            "[]"
+        }
+
+    private fun cacheElements(docId: String, elements: List<Element>): String =
+        elements.joinToString(prefix = "[", separator = ",", postfix = "]") { element ->
+            val id = "$docId:node:${idCounter++}"
+            elementCache[id] = element
+            "\"$id\""
+        }
 
     fun clear() {
         documentCache.clear()

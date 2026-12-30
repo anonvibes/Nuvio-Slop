@@ -1,23 +1,14 @@
 package com.nuvio.app.features.home
 
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.details.MetaExternalRating
-import com.nuvio.app.features.details.MetaScreenSettingsRepository
 import com.nuvio.app.features.mdblist.MdbListMetadataService
 import com.nuvio.app.features.mdblist.MdbListSettings
-import com.nuvio.app.features.mdblist.MdbListSettingsRepository
-import com.nuvio.app.features.tmdb.TmdbSettingsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,12 +18,6 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-
-internal data class HomeHeroState(
-    val items: List<MetaPreview>,
-    val showImdbRating: Boolean,
-    val showMdbListRatings: Boolean,
-)
 
 internal data class HomeHeroMeta(
     val details: MetaDetails? = null,
@@ -127,47 +112,5 @@ internal fun MetaPreview.withHeroMeta(meta: HomeHeroMeta): MetaPreview {
     )
 }
 
-@Composable
-internal fun HomeHeroMetaLoadEffect(items: List<MetaPreview>) {
-    val mdbListSettings by remember {
-        MdbListSettingsRepository.ensureLoaded()
-        MdbListSettingsRepository.uiState
-    }.collectAsStateWithLifecycle()
-    val tmdbSettings by remember {
-        TmdbSettingsRepository.ensureLoaded()
-        TmdbSettingsRepository.uiState
-    }.collectAsStateWithLifecycle()
-    val showMdbListRatings = mdbListSettings.isActive && mdbListSettings.showOnHero
-
-    LaunchedEffect(items, mdbListSettings, tmdbSettings) {
-        delay(LOAD_DEBOUNCE_MS)
-        HomeHeroMetaRepository.load(items, mdbListSettings.takeIf { showMdbListRatings })
-    }
-}
-
-@Composable
-internal fun rememberHomeHeroState(items: List<MetaPreview>): HomeHeroState {
-    val mdbListSettings by remember {
-        MdbListSettingsRepository.ensureLoaded()
-        MdbListSettingsRepository.uiState
-    }.collectAsStateWithLifecycle()
-    val metaScreenSettings by remember {
-        MetaScreenSettingsRepository.ensureLoaded()
-        MetaScreenSettingsRepository.uiState
-    }.collectAsStateWithLifecycle()
-    val metas by HomeHeroMetaRepository.metas.collectAsStateWithLifecycle()
-    val showMdbListRatings = mdbListSettings.isActive && mdbListSettings.showOnHero
-
-    val heroItems = remember(items, metas) {
-        items.map { item -> metas[item.stableKey()]?.let(item::withHeroMeta) ?: item }
-    }
-    return HomeHeroState(
-        items = heroItems,
-        showImdbRating = metaScreenSettings.showOverallRatings,
-        showMdbListRatings = showMdbListRatings,
-    )
-}
-
 private const val DETAILS_FETCH_CONCURRENCY = 4
 private const val RATINGS_TIMEOUT_MS = 5_000L
-private const val LOAD_DEBOUNCE_MS = 400L

@@ -101,11 +101,7 @@ object CloudLibraryRepository {
 
     fun ensureLoaded() {
         DebridSettingsRepository.ensureLoaded()
-        if (!DebridSettingsRepository.snapshot().cloudLibraryEnabled) {
-            loadedConnectionKeys = emptyList()
-            _uiState.value = CloudLibraryUiState(isLoaded = true, isEnabled = false)
-            return
-        }
+        if (!DebridSettingsRepository.snapshot().cloudLibraryEnabled) return refresh()
         val current = _uiState.value
         if (current.isRefreshing) return
         val connectedKeys = connectedCloudConnectionKeys()
@@ -129,23 +125,21 @@ object CloudLibraryRepository {
             )
         }
         scope.launch {
+            val requestedKeys = connectedCloudConnectionKeys()
             val refreshed = store.refresh()
-            loadedConnectionKeys = connectedCloudConnectionKeys()
+            if (!DebridSettingsRepository.snapshot().cloudLibraryEnabled) {
+                ensureLoaded()
+                return@launch
+            }
+            loadedConnectionKeys = requestedKeys
             _uiState.value = refreshed
+            // The profile or keys changed while loading: what arrived belongs to the old ones.
+            if (connectedCloudConnectionKeys() != requestedKeys) {
+                _uiState.value = CloudLibraryUiState()
+                refresh()
+            }
         }
     }
-
-    suspend fun findPlaybackTargetForProgress(
-        contentId: String,
-        videoId: String,
-    ): CloudLibraryPlaybackTarget? =
-        when (val result = findPlaybackTargetForProgressResult(contentId = contentId, videoId = videoId)) {
-            is CloudLibraryPlaybackTargetLookupResult.Found -> result.target
-            CloudLibraryPlaybackTargetLookupResult.Disabled,
-            is CloudLibraryPlaybackTargetLookupResult.NotConnected,
-            CloudLibraryPlaybackTargetLookupResult.NotFound,
-            -> null
-        }
 
     suspend fun findPlaybackTargetForProgressResult(
         contentId: String,
@@ -202,24 +196,9 @@ object CloudLibraryRepository {
         }
         val result = store.resolvePlayback(item, file)
         if (result is CloudLibraryPlaybackResult.Success) {
-            rememberResolvedPlaybackUrl(item = item, file = file, url = result.url)
+            _uiState.update { it.withResolvedPlaybackUrl(item = item, file = file, url = result.url) }
         }
         return result
-    }
-
-    private fun rememberResolvedPlaybackUrl(
-        item: CloudLibraryItem,
-        file: CloudLibraryFile,
-        url: String,
-    ) {
-        if (url.isBlank()) return
-        _uiState.update { current ->
-            current.withResolvedPlaybackUrl(
-                item = item,
-                file = file,
-                url = url,
-            )
-        }
     }
 
     private fun connectedCloudCredentials(): List<DebridServiceCredential> =
@@ -290,7 +269,6 @@ internal fun CloudLibraryUiState.withResolvedPlaybackUrl(
     val normalizedUrl = url.trim().takeIf { it.isNotBlank() } ?: return this
     val targetItemKey = item.stableKey
     val targetFileKey = file.stableKey
-    var didUpdate = false
     val updatedProviders = providers.map { providerState ->
         if (providerState.providerId != item.providerId) return@map providerState
         val updatedItems = providerState.items.map { candidateItem ->
@@ -299,7 +277,6 @@ internal fun CloudLibraryUiState.withResolvedPlaybackUrl(
                 if (candidateFile.stableKey != targetFileKey) {
                     candidateFile
                 } else {
-                    didUpdate = true
                     candidateFile.copy(playbackUrl = normalizedUrl)
                 }
             }
@@ -307,9 +284,5 @@ internal fun CloudLibraryUiState.withResolvedPlaybackUrl(
         }
         providerState.copy(items = updatedItems)
     }
-    return if (didUpdate) {
-        copy(providers = updatedProviders)
-    } else {
-        this
-    }
+    return copy(providers = updatedProviders)
 }

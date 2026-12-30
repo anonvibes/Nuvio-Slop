@@ -15,8 +15,8 @@ import kotlin.time.TimeSource
 /**
  * Lightweight, text-independent full-timeline subtitle retiming.
  *
- * The existing AutoSync matcher supplies a coarse affine transform that puts an add-on subtitle
- * near an embedded subtitle timeline. This aligner then walks both ordered cue sequences and
+ * A coarse affine transform, found here by activity correlation, puts an add-on subtitle near an
+ * embedded subtitle timeline. This aligner then walks both ordered cue sequences and
  * resolves local 1:1 / 1:2 / 2:1 / 1:3 / 3:1 / 2:2 groupings plus skips. Matched add-on groups
  * are locally anchored to embedded starts while preserving the add-on cue durations; unmatched
  * add-on cues retain the coarse affine timing. For validated delay-only matches, this DP remains
@@ -85,7 +85,6 @@ internal object AutoSyncTimelineRetimer {
 
     // Cheap delay-only fast path. It always APPLIES scale=1.0; the segment drift tolerance
     // merely allows near-1.0 timelines to qualify when one constant delay remains visually valid.
-    private const val DELAY_ONLY_MIN_CUES = 4
     private const val DELAY_ONLY_SCALE_TOLERANCE = 0.0015
     private const val DELAY_ONLY_MAX_DRIFT_MS = 600.0
     private const val DELAY_ONLY_CLOSE_SCORE_MAX_DRIFT_MS = 1_000.0
@@ -99,9 +98,9 @@ internal object AutoSyncTimelineRetimer {
     private const val DELAY_ONLY_SEGMENT_SEARCH_RADIUS_MS = 1_000L
     private const val DELAY_ONLY_MAX_SEGMENT_OFFSET_DELTA_MS = 500L
     private const val DELAY_ONLY_DISTINCT_OFFSET_MS = 3_000L
-    private const val DELAY_ONLY_FAST_PATH_MIN_SCORE = 0.90
-    private const val DELAY_ONLY_FAST_PATH_MIN_MARGIN = 0.04
-    private const val DELAY_ONLY_FAST_PATH_REQUIRED_SEGMENTS = 3
+    internal const val DELAY_ONLY_FAST_PATH_MIN_SCORE = 0.90
+    internal const val DELAY_ONLY_FAST_PATH_MIN_MARGIN = 0.04
+    internal const val DELAY_ONLY_FAST_PATH_REQUIRED_SEGMENTS = 3
     private const val SMALL_SAMPLE_CUE_LIMIT = 8
     private const val SMALL_SAMPLE_ACTIVITY_MIN_SCORE = 0.72
     private const val SMALL_SAMPLE_ACTIVITY_MIN_MARGIN = 0.03
@@ -169,14 +168,7 @@ internal object AutoSyncTimelineRetimer {
     ): List<SubtitleSyncCue> {
         if (cues.size < 2) return cues
 
-        var alreadySorted = true
-        for (i in 1 until cues.size) {
-            if (cues[i].startTimeMs < cues[i - 1].startTimeMs) {
-                alreadySorted = false
-                break
-            }
-        }
-        val sorted = if (alreadySorted) cues else cues.sortedBy { it.startTimeMs }
+        val sorted = cues.sortedBy { it.startTimeMs }
         val normalized = ArrayList<SubtitleSyncCue>(sorted.size)
         var groupStartIdx = 0
         var prevStartMs = Long.MIN_VALUE
@@ -218,15 +210,10 @@ internal object AutoSyncTimelineRetimer {
         val coarse = buildActivityTimeline(cues, 1.0, ACTIVITY_COARSE_BIN_MS) ?: return null
         val fine = buildActivityTimeline(cues, 1.0, ACTIVITY_FINE_BIN_MS) ?: return null
         val starts = LongArray(cues.size)
-        var sorted = true
-        var prev = Long.MIN_VALUE
         for (i in cues.indices) {
-            val s = cues[i].startTimeMs.coerceAtLeast(0L)
-            starts[i] = s
-            if (s < prev) sorted = false
-            prev = s
+            starts[i] = cues[i].startTimeMs.coerceAtLeast(0L)
         }
-        if (!sorted) starts.sort()
+        starts.sort()
         return PreparedActivity(
             coarse = coarse,
             fine = fine,
@@ -355,7 +342,6 @@ internal object AutoSyncTimelineRetimer {
                     candidateActivityScore = fastDelayOnly.score,
                     candidateActivityMargin = fastDelayOnly.margin,
                     delayOnly = true,
-                    allowAmbiguousDelayOnlyMargin = false,
                 )
                 validationMs += elapsedMs(fastValidationMark)
                 if (validatedFast.confident) {
@@ -443,11 +429,10 @@ internal object AutoSyncTimelineRetimer {
             if (smallSample) SMALL_SAMPLE_ACTIVITY_MIN_SCORE else ACTIVITY_MIN_SCORE
         val requiredActivityMargin =
             if (smallSample) SMALL_SAMPLE_ACTIVITY_MIN_MARGIN else ACTIVITY_MIN_MARGIN
-        var effectiveAllowAmbiguousMargin =
-            allowAmbiguousDelayOnlyMargin || (delayOnly?.stableSegmentMarginOverride == true)
         var activityMarginAccepted =
             candidateActivityMargin >= requiredActivityMargin ||
-                (delayOnly != null && effectiveAllowAmbiguousMargin)
+                (delayOnly != null &&
+                    (allowAmbiguousDelayOnlyMargin || delayOnly.stableSegmentMarginOverride))
 
         // Two-tier wide-offset fallback (±180s -> ±600s) for long recaps or extended intros,
         // paid only when the normal ±180s corridor fails AND a cheap stride-2 outer-wing probe
@@ -494,7 +479,6 @@ internal object AutoSyncTimelineRetimer {
                     candidateInterceptMs = wideDelayOnly?.offsetMs ?: wideAlignment.interceptMs
                     candidateActivityScore = wideScore
                     candidateActivityMargin = wideMargin
-                    effectiveAllowAmbiguousMargin = wideEffectiveAmbiguous
                     activityMarginAccepted = wideMarginAccepted
                 }
             }
@@ -564,7 +548,6 @@ internal object AutoSyncTimelineRetimer {
             candidateActivityScore = candidateActivityScore,
             candidateActivityMargin = candidateActivityMargin,
             delayOnly = delayOnly != null,
-            allowAmbiguousDelayOnlyMargin = effectiveAllowAmbiguousMargin,
         )
         // Single-pass post-DP affine slope/intercept refinement when non-standard FPS drift or
         // intro/outro differences left residual error after coarse scale discovery.
@@ -602,7 +585,6 @@ internal object AutoSyncTimelineRetimer {
                         candidateActivityScore = candidateActivityScore,
                         candidateActivityMargin = candidateActivityMargin,
                         delayOnly = false,
-                        allowAmbiguousDelayOnlyMargin = effectiveAllowAmbiguousMargin,
                     )
                     val upgradesConfidence = refinedFinalized.confident && !finalized.confident
                     val improvesConfidentFit =
@@ -646,6 +628,7 @@ internal object AutoSyncTimelineRetimer {
         }
     }
 
+    /** Callers have already passed the activity score and margin gates. */
     private fun finalizeDiscoveredResult(
         result: AutoSyncTimelineRetimeResult,
         referenceSize: Int,
@@ -655,7 +638,6 @@ internal object AutoSyncTimelineRetimer {
         candidateActivityScore: Double,
         candidateActivityMargin: Double,
         delayOnly: Boolean,
-        allowAmbiguousDelayOnlyMargin: Boolean,
     ): AutoSyncTimelineRetimeResult {
         val coverageSegments = coverageSegmentsPassed(result, targetSize)
         val simpleRatio = structuralGroupRatio(
@@ -664,15 +646,8 @@ internal object AutoSyncTimelineRetimer {
             targetSize = targetSize,
         )
         val smallSample = targetSize < SMALL_SAMPLE_CUE_LIMIT
-        val requiredActivityScore =
-            if (smallSample) SMALL_SAMPLE_ACTIVITY_MIN_SCORE else ACTIVITY_MIN_SCORE
-        val requiredActivityMargin =
-            if (smallSample) SMALL_SAMPLE_ACTIVITY_MIN_MARGIN else ACTIVITY_MIN_MARGIN
         val requiredCoverageSegments =
             if (smallSample) SMALL_SAMPLE_REQUIRED_COVERAGE_SEGMENTS else 3
-        val activityMarginAccepted =
-            candidateActivityMargin >= requiredActivityMargin ||
-                (delayOnly && allowAmbiguousDelayOnlyMargin)
 
         // A long unmatched target run alone is tolerated when every other gate passes: it is
         // typically localized content the reference lacks (lyrics, credits, sign translations).
@@ -686,7 +661,7 @@ internal object AutoSyncTimelineRetimer {
 
         // Symmetric acceptance for targets with substantial extra cues absent from the reference
         // (unbracketed SDH, extra signs/lyrics, TV recaps): accept only when virtually the entire
-        // reference matches tightly across all three reference thirds and activity gates pass.
+        // reference matches tightly across all three reference thirds.
         val needsAsymmetricExtraTargetCheck =
             result.targetCoverage < DISCOVERED_MIN_TARGET_COVERAGE ||
                 coverageSegments < requiredCoverageSegments ||
@@ -700,18 +675,10 @@ internal object AutoSyncTimelineRetimer {
                 result.targetCoverage >= ASYMMETRIC_EXTRA_TARGET_MIN_TARGET_COVERAGE &&
                 result.averageGroupCost <= ASYMMETRIC_EXTRA_TARGET_MAX_AVERAGE_GROUP_COST &&
                 simpleRatio >= DISCOVERED_MIN_SIMPLE_GROUP_RATIO &&
-                candidateActivityScore >= requiredActivityScore &&
-                activityMarginAccepted &&
                 referenceCoverageSegmentsPassed(result, referenceSize) >= 3
 
         val rejectReasons = buildList {
             if (!skipRunOnlyFailure && !asymmetricExtraTargetAccepted) result.rejectReason?.let(::add)
-            if (candidateActivityScore < requiredActivityScore) {
-                add("activityScore=${round3(candidateActivityScore)}<$requiredActivityScore")
-            }
-            if (!activityMarginAccepted) {
-                add("activityMargin=${round3(candidateActivityMargin)}<$requiredActivityMargin")
-            }
             if (!asymmetricExtraTargetAccepted && coverageSegments < requiredCoverageSegments) {
                 add("coverageSegments=$coverageSegments<$requiredCoverageSegments")
             }
@@ -870,12 +837,8 @@ internal object AutoSyncTimelineRetimer {
         for (targetIndex in 0 until tgtSize) {
             val predictedStart =
                 transformedTargetStarts[targetIndex].roundToLong().coerceAtLeast(0L)
-            if (centerScan > 0 && reference[centerScan - 1].startTimeMs >= predictedStart) {
-                centerScan = lowerBoundReference(reference, predictedStart)
-            } else {
-                while (centerScan < refSize && reference[centerScan].startTimeMs < predictedStart) {
-                    centerScan++
-                }
+            while (centerScan < refSize && reference[centerScan].startTimeMs < predictedStart) {
+                centerScan++
             }
             centers[targetIndex] = centerScan
         }
@@ -1144,8 +1107,6 @@ internal object AutoSyncTimelineRetimer {
         val groups = ArrayList<AutoSyncCueGroup>(tgtSize)
         var btRef = bestFinalRef
         var btTgt = tgtSize
-        var guard = 0
-        val guardLimit = (tgtSize + 1) * 8 + bestFinalRef * 2 + 32
         var oneToOne = 0
         var oneToTwo = 0
         var twoToOne = 0
@@ -1155,7 +1116,6 @@ internal object AutoSyncTimelineRetimer {
         var groupCostSum = 0.0
 
         while (btRef != 0 || btTgt != 0) {
-            if (++guard > guardLimit) return null
             if (btTgt !in 0..tgtSize) return null
             val rs = rowStarts[btTgt]
             val re = rowEnds[btTgt]
@@ -1237,15 +1197,11 @@ internal object AutoSyncTimelineRetimer {
         val tgtSize = target.size
         val groups = backtracked.groups
         val matchedTarget = BooleanArray(tgtSize)
-        val matchedReference = BooleanArray(refSize)
         var matchedTargetCount = 0
-        var matchedReferenceCount = 0
+        val matchedReferenceCount = groups.sumOf { it.referenceCount }
         for (group in groups) {
             for (index in group.targetStartIndex until group.targetStartIndex + group.targetCount) {
                 if (!matchedTarget[index]) { matchedTarget[index] = true; matchedTargetCount++ }
-            }
-            for (index in group.referenceStartIndex until group.referenceStartIndex + group.referenceCount) {
-                if (!matchedReference[index]) { matchedReference[index] = true; matchedReferenceCount++ }
             }
         }
 
@@ -1373,23 +1329,6 @@ internal object AutoSyncTimelineRetimer {
         }
     }
 
-    internal fun findDelayOnlyAlignment(
-        reference: List<SubtitleSyncCue>,
-        target: List<SubtitleSyncCue>,
-        allowAmbiguousMargin: Boolean = false,
-    ): AutoSyncDelayOnlyAlignment? {
-        if (reference.size < DELAY_ONLY_MIN_CUES || target.size < DELAY_ONLY_MIN_CUES) return null
-        val referenceActivity = prepareUnitActivity(reference) ?: return null
-        val targetActivity = prepareUnitActivity(target) ?: return null
-        return findDelayOnlyAlignmentPrepared(
-            referenceActivity = referenceActivity,
-            targetActivity = targetActivity,
-            targetSize = target.size,
-            allowAmbiguousMargin = allowAmbiguousMargin,
-            seed = null,
-        )
-    }
-
     internal fun prepareDelayOnlySearchEvidence(
         referenceActivity: PreparedActivity,
         targetActivity: PreparedActivity,
@@ -1499,26 +1438,7 @@ internal object AutoSyncTimelineRetimer {
         targetActivity: PreparedActivity,
         targetSize: Int,
         allowAmbiguousMargin: Boolean = false,
-        precomputedEvidence: DelayOnlySearchEvidence? = null,
-        maxAbsOffsetMs: Double = Double.POSITIVE_INFINITY,
-        cancellationCheck: (() -> Unit)? = null,
-    ): AutoSyncDelayOnlyAlignment? =
-        findDelayOnlyAlignmentPrepared(
-            referenceActivity = referenceActivity,
-            targetActivity = targetActivity,
-            targetSize = targetSize,
-            allowAmbiguousMargin = allowAmbiguousMargin,
-            seed = precomputedEvidence?.seed,
-            maxAbsOffsetMs = maxAbsOffsetMs,
-            cancellationCheck = cancellationCheck,
-        )
-
-    private fun findDelayOnlyAlignmentPrepared(
-        referenceActivity: PreparedActivity,
-        targetActivity: PreparedActivity,
-        targetSize: Int,
-        allowAmbiguousMargin: Boolean,
-        seed: DelayOnlySearchSeed?,
+        seed: DelayOnlySearchSeed? = null,
         allowStableSegmentMarginOverride: Boolean = false,
         maxAbsOffsetMs: Double = Double.POSITIVE_INFINITY,
         cancellationCheck: (() -> Unit)? = null,
@@ -1563,7 +1483,7 @@ internal object AutoSyncTimelineRetimer {
                 referenceStarts = referenceActivity.starts,
                 targetStarts = targetActivity.starts,
                 cancellationCheck = cancellationCheck,
-            )?.also { coarseSeed.cachedFine = it }
+            )?.also { coarseSeed.fine = it }
             ?: coarse
 
         if (best.score < DELAY_ONLY_MIN_SCORE) return null
@@ -1583,11 +1503,12 @@ internal object AutoSyncTimelineRetimer {
         for (segment in 0..2) {
             cancellationCheck?.invoke()
             if (allowAmbiguousMargin) {
-                val targetCoverage = targetActivityCoverageAtOffsetSegment(
+                val targetCoverage = scoreOrCoverageActivityOffsetSegment(
                     reference = referenceFine,
                     target = targetFine,
                     offsetBins = globalOffsetBins,
                     segment = segment,
+                    coverageOnly = true,
                 ) ?: continue
                 availableSegments++
                 if (targetCoverage >= DELAY_ONLY_MIN_SEGMENT_SCORE) passedSegments++
@@ -1597,11 +1518,12 @@ internal object AutoSyncTimelineRetimer {
             val segmentScores = DoubleArray(2 * localRadiusBins + 1) { Double.NaN }
             var segmentBestScore = Double.NEGATIVE_INFINITY
             for (delta in -localRadiusBins..localRadiusBins) {
-                val score = scoreActivityOffsetSegment(
+                val score = scoreOrCoverageActivityOffsetSegment(
                     reference = referenceFine,
                     target = targetFine,
                     offsetBins = globalOffsetBins + delta,
                     segment = segment,
+                    coverageOnly = false,
                 ) ?: continue
                 segmentScores[delta + localRadiusBins] = score
                 if (score > segmentBestScore) segmentBestScore = score
@@ -1660,19 +1582,16 @@ internal object AutoSyncTimelineRetimer {
         target: List<SubtitleSyncCue>,
         offsetMs: Double,
     ): AutoSyncTimelineRetimeResult {
-        val refinedResidual = if (groups.isNotEmpty()) {
-            val residuals = DoubleArray(groups.size) { index ->
-                val group = groups[index]
-                abs(
-                    reference[group.referenceStartIndex].startTimeMs.toDouble() -
-                        (target[group.targetStartIndex].startTimeMs.toDouble() + offsetMs),
-                )
-            }
-            residuals.sort()
-            residuals[residuals.size / 2]
-        } else {
-            medianGroupResidualMs
+        // Callers pass structural DP results, which always have at least one group.
+        val residuals = DoubleArray(groups.size) { index ->
+            val group = groups[index]
+            abs(
+                reference[group.referenceStartIndex].startTimeMs.toDouble() -
+                    (target[group.targetStartIndex].startTimeMs.toDouble() + offsetMs),
+            )
         }
+        residuals.sort()
+        val refinedResidual = residuals[residuals.size / 2]
         return copy(
             cues = buildUniformDelayCues(
                 target = target,
@@ -1784,11 +1703,7 @@ internal object AutoSyncTimelineRetimer {
         val triggerScore = max(requiredScore - 0.05, innerBestScore + ACTIVITY_MIN_MARGIN)
         for (scale in WIDE_PROBE_SCALES) {
             cancellationCheck?.invoke()
-            val targetCoarse = if (scale == 1.0) {
-                targetActivity.coarse
-            } else {
-                targetActivity.scaledCoarse(scale, target) ?: continue
-            }
+            val targetCoarse = targetActivity.scaledCoarse(scale, target) ?: continue
             var offset = -outerBins
             while (offset < -innerBins) {
                 val score = scoreActivityOffset(referenceCoarse, targetCoarse, offset)
@@ -1842,7 +1757,6 @@ internal object AutoSyncTimelineRetimer {
         referenceActivity: PreparedActivity,
         cancellationCheck: (() -> Unit)?,
     ): AutoSyncTimelineRetimeResult? {
-        if (!canTrySparseTarget(reference, target)) return null
         searchSparseTargetAtMaxOffset(reference, target, referenceActivity.starts, ACTIVITY_MAX_OFFSET_MS, cancellationCheck)
             ?.let { return it }
         val refSpanMs = (reference.last().startTimeMs - reference.first().startTimeMs).coerceAtLeast(0L)
@@ -1859,7 +1773,6 @@ internal object AutoSyncTimelineRetimer {
     ): AutoSyncTimelineRetimeResult? {
         val refSize = refStarts.size
         val tgtSize = target.size
-        if (refSize < tgtSize * SPARSE_TARGET_MIN_REF_RATIO || tgtSize < SPARSE_TARGET_MIN_CUES) return null
 
         val binMs = SPARSE_TARGET_BIN_MS
         val halfBins = (maxOffsetMs / binMs).toInt()
@@ -2130,20 +2043,6 @@ internal object AutoSyncTimelineRetimer {
         )
     }
 
-    private fun targetActivityCoverageAtOffsetSegment(
-        reference: ActivityTimeline,
-        target: ActivityTimeline,
-        offsetBins: Int,
-        segment: Int,
-    ): Double? = scoreOrCoverageActivityOffsetSegment(reference, target, offsetBins, segment, coverageOnly = true)
-
-    private fun scoreActivityOffsetSegment(
-        reference: ActivityTimeline,
-        target: ActivityTimeline,
-        offsetBins: Int,
-        segment: Int,
-    ): Double? = scoreOrCoverageActivityOffsetSegment(reference, target, offsetBins, segment, coverageOnly = false)
-
     private fun scoreOrCoverageActivityOffsetSegment(
         reference: ActivityTimeline,
         target: ActivityTimeline,
@@ -2151,9 +2050,7 @@ internal object AutoSyncTimelineRetimer {
         segment: Int,
         coverageOnly: Boolean,
     ): Double? {
-        if (segment !in 0..2) return null
         val activeSpan = target.lastActive - target.firstActive + 1
-        if (activeSpan <= 0) return null
         val segmentStart = target.firstActive + activeSpan * segment / 3
         val segmentEnd = if (segment == 2) target.lastActive else target.firstActive + activeSpan * (segment + 1) / 3 - 1
         if (segmentEnd < segmentStart) return null
@@ -2180,8 +2077,6 @@ internal object AutoSyncTimelineRetimer {
         maxOffsetMs: Long = ACTIVITY_MAX_OFFSET_MS,
         cancellationCheck: (() -> Unit)? = null,
     ): ActivityAlignment? {
-        if (reference.size < MIN_CUES || target.size < MIN_CUES) return null
-
         val referenceCoarse = referenceActivity.coarse
         val scales = activityScaleCandidates(reference, target)
         val scaleCount = scales.size
@@ -2199,48 +2094,32 @@ internal object AutoSyncTimelineRetimer {
             cancellationCheck?.invoke()
             val scale = scales[scaleIdx]
 
-            if (scale == 1.0) {
-                unitScaleIndex = scaleIdx
-                if (precomputedUnitEvidence != null) {
-                    val scores = precomputedUnitEvidence.coarseScores
-                    scoresPerScale[scaleIdx] = scores
-                    firstOffsetPerScale[scaleIdx] = precomputedUnitEvidence.firstOffsetBins
-                    for (i in scores.indices) {
-                        val score = scores[i]
-                        if (score.isNaN()) continue
-                        if (score > unitBestScore) {
-                            unitBestScore = score
-                            unitBestOffsetIndex = i
-                        }
-                        if (score > bestScore) {
-                            bestScore = score
-                            bestScaleIndex = scaleIdx
-                            bestOffsetIndex = i
-                        }
-                    }
-                    continue
-                }
-            }
+            if (scale == 1.0) unitScaleIndex = scaleIdx
 
-            val targetCoarse = if (scale == 1.0) {
-                targetActivity.coarse
+            val scores: DoubleArray
+            val scaleBestIdx: Int
+            if (scale == 1.0 && precomputedUnitEvidence != null) {
+                scores = precomputedUnitEvidence.coarseScores
+                firstOffsetPerScale[scaleIdx] = precomputedUnitEvidence.firstOffsetBins
+                scaleBestIdx =
+                    (precomputedUnitEvidence.seed.coarse.interceptMs / ACTIVITY_COARSE_BIN_MS).toInt() -
+                        precomputedUnitEvidence.firstOffsetBins
             } else {
-                targetActivity.scaledCoarse(scale, target) ?: continue
+                val targetCoarse = targetActivity.scaledCoarse(scale, target) ?: continue
+                val offsetRange = coarseOffsetRange(referenceCoarse, targetCoarse, maxOffsetMs)
+                val firstOffset = offsetRange.first
+                val count = offsetRange.last - firstOffset + 1
+                scores = DoubleArray(count) { Double.NaN }
+                firstOffsetPerScale[scaleIdx] = firstOffset
+                scaleBestIdx = scoreCoarseRangeInto(
+                    reference = referenceCoarse,
+                    target = targetCoarse,
+                    firstOffset = firstOffset,
+                    scores = scores,
+                    cancellationCheck = cancellationCheck,
+                )
             }
-            val offsetRange = coarseOffsetRange(referenceCoarse, targetCoarse, maxOffsetMs)
-            val firstOffset = offsetRange.first
-            val count = offsetRange.last - firstOffset + 1
-            val scores = DoubleArray(count) { Double.NaN }
             scoresPerScale[scaleIdx] = scores
-            firstOffsetPerScale[scaleIdx] = firstOffset
-
-            val scaleBestIdx = scoreCoarseRangeInto(
-                reference = referenceCoarse,
-                target = targetCoarse,
-                firstOffset = firstOffset,
-                scores = scores,
-                cancellationCheck = cancellationCheck,
-            )
             if (scaleBestIdx >= 0) {
                 val scaleBestScore = scores[scaleBestIdx]
                 if (scale == 1.0 && scaleBestScore > unitBestScore) {
@@ -2306,18 +2185,7 @@ internal object AutoSyncTimelineRetimer {
             bestScore = bestScore,
         )
 
-        val reusedPrecomputedFine =
-            if (
-                bestScale == 1.0 &&
-                precomputedUnitEvidence != null &&
-                precomputedUnitEvidence.seed.coarse.interceptMs == bestInterceptMs &&
-                precomputedUnitEvidence.seed.tieStartMs == tieStartMs &&
-                precomputedUnitEvidence.seed.tieEndMs == tieEndMs
-            ) {
-                precomputedUnitEvidence.seed.fine
-            } else {
-                null
-            }
+        val reusedPrecomputedFine = if (bestScale == 1.0) precomputedUnitEvidence?.seed?.fine else null
 
         val fineBest = reusedPrecomputedFine ?: fineActivitySearch(
             referenceFine = referenceFine,
@@ -2333,11 +2201,8 @@ internal object AutoSyncTimelineRetimer {
 
         val best = fineBest ?: coarseBest
         val unitSeed = precomputedUnitEvidence?.seed?.let { seed ->
-            if (bestScale == 1.0) {
-                if (seed.fine == null && fineBest != null) seed.copy(fine = fineBest) else seed
-            } else {
-                seed.copy(fine = null)
-            }
+            if (bestScale == 1.0 && seed.fine == null) seed.fine = fineBest
+            seed
         } ?: if (unitScaleIndex >= 0 && unitBestOffsetIndex >= 0) {
             val uScores = scoresPerScale[unitScaleIndex]!!
             val uSeed = buildDelayOnlySearchSeedFromScores(
@@ -2346,7 +2211,8 @@ internal object AutoSyncTimelineRetimer {
                 bestIndex = unitBestOffsetIndex,
                 bestScore = unitBestScore,
             )
-            if (bestScale == 1.0) uSeed.copy(fine = fineBest) else uSeed
+            if (bestScale == 1.0) uSeed.fine = fineBest
+            uSeed
         } else {
             null
         }
@@ -2399,13 +2265,12 @@ internal object AutoSyncTimelineRetimer {
             }
             offsetMs += ACTIVITY_FINE_BIN_MS
         }
-        // First highest score, as before, unless other delays tie with it.
+        // The first highest score wins, unless other delays tie with it.
         var best: ActivityCandidate? = null
         for (candidate in scored) {
             if (best == null || candidate.score > best.score) best = candidate
         }
         best ?: return null
-        if (referenceStarts.isEmpty() || targetStarts.isEmpty()) return best
         val tied = scored.filter { it.score >= best.score - ACTIVITY_TIE_SCORE_EPSILON }
         if (tied.size < 2) return best
         var chosen = best
@@ -2461,10 +2326,6 @@ internal object AutoSyncTimelineRetimer {
         scale: Double,
         binMs: Long,
     ): ActivityTimeline? {
-        if (!scale.isFinite() || scale !in ACTIVITY_MIN_SCALE..ACTIVITY_MAX_SCALE) return null
-        if (cues.isEmpty() || binMs <= 0L) return null
-
-        val isUnitScale = scale == 1.0
         var maxEndMs = 0L
         for (i in cues.indices) {
             val cue = cues[i]
@@ -2472,12 +2333,8 @@ internal object AutoSyncTimelineRetimer {
             val safeEnd = cue.endTimeMs
                 .coerceAtLeast(safeStart + 1L)
                 .coerceAtMost(safeStart + ACTIVITY_MAX_CUE_DURATION_MS)
-            val end = if (isUnitScale) {
-                safeEnd
-            } else {
-                val start = (safeStart * scale).roundToLong().coerceAtLeast(0L)
-                (safeEnd * scale).roundToLong().coerceAtLeast(start + 1L)
-            }
+            val start = (safeStart * scale).roundToLong().coerceAtLeast(0L)
+            val end = (safeEnd * scale).roundToLong().coerceAtLeast(start + 1L)
             if (end > ACTIVITY_MAX_TIMELINE_MS) return null
             if (end > maxEndMs) maxEndMs = end
         }
@@ -2493,33 +2350,21 @@ internal object AutoSyncTimelineRetimer {
             val safeEnd = cue.endTimeMs
                 .coerceAtLeast(safeStart + 1L)
                 .coerceAtMost(safeStart + ACTIVITY_MAX_CUE_DURATION_MS)
-            val start: Long
-            val end: Long
-            if (isUnitScale) {
-                start = safeStart
-                end = safeEnd
-            } else {
-                start = (safeStart * scale).roundToLong().coerceAtLeast(0L)
-                end = (safeEnd * scale).roundToLong().coerceAtLeast(start + 1L)
-            }
+            val start = (safeStart * scale).roundToLong().coerceAtLeast(0L)
+            val end = (safeEnd * scale).roundToLong().coerceAtLeast(start + 1L)
             val first = (start / binMs).toInt().coerceIn(0, lastBin)
             val lastExclusive = ((end + binMs - 1L) / binMs).toInt().coerceIn(first + 1, binCount)
             val lastInclusive = lastExclusive - 1
             val firstWord = first ushr 6
             val lastWord = lastInclusive ushr 6
             if (firstWord == lastWord) {
-                val lower = -1L shl (first and 63)
-                val upperBit = lastInclusive and 63
-                val upper = if (upperBit == 63) -1L else (1L shl (upperBit + 1)) - 1L
-                packed[firstWord] = packed[firstWord] or (lower and upper)
+                packed[firstWord] = packed[firstWord] or activityRangeMask(first and 63, lastInclusive and 63)
             } else {
                 packed[firstWord] = packed[firstWord] or (-1L shl (first and 63))
                 for (w in firstWord + 1 until lastWord) {
                     packed[w] = -1L
                 }
-                val upperBit = lastInclusive and 63
-                val upper = if (upperBit == 63) -1L else (1L shl (upperBit + 1)) - 1L
-                packed[lastWord] = packed[lastWord] or upper
+                packed[lastWord] = packed[lastWord] or activityRangeMask(0, lastInclusive and 63)
             }
         }
 
@@ -2538,7 +2383,6 @@ internal object AutoSyncTimelineRetimer {
             }
             wordPrefix[w + 1] = activeCount
         }
-        if (activeCount == 0) return null
 
         return ActivityTimeline(
             binCount = binCount,
@@ -2581,8 +2425,7 @@ internal object AutoSyncTimelineRetimer {
         }
 
         val firstMask = -1L shl (clampedStart and 63)
-        val lastBit = clampedEnd and 63
-        val lastMask = if (lastBit == 63) -1L else (1L shl (lastBit + 1)) - 1L
+        val lastMask = activityRangeMask(0, clampedEnd and 63)
 
         if (bitOffset == 0) {
             var intersection =
@@ -2695,15 +2538,7 @@ internal object AutoSyncTimelineRetimer {
         reference: List<SubtitleSyncCue>,
         target: List<SubtitleSyncCue>,
     ): List<Double> {
-        val candidates = mutableListOf(
-            1.0,
-            25.0 / 23.976,
-            23.976 / 25.0,
-            25.0 / 24.0,
-            24.0 / 25.0,
-            24.0 / 23.976,
-            23.976 / 24.0,
-        )
+        val candidates = SPARSE_TARGET_SCALES.toMutableList()
         val referenceSpan = reference.last().startTimeMs - reference.first().startTimeMs
         val targetSpan = target.last().startTimeMs - target.first().startTimeMs
         if (referenceSpan > 0L && targetSpan > 0L) {
@@ -2731,14 +2566,14 @@ internal object AutoSyncTimelineRetimer {
             }
         }
 
-        val unique = mutableListOf<Double>()
+        // 1.0 first, so a span ratio just under it cannot crowd out a plain constant delay.
+        val unique = mutableListOf(1.0)
         candidates
-            .filter { it.isFinite() && it in ACTIVITY_MIN_SCALE..ACTIVITY_MAX_SCALE }
             .sorted()
             .forEach { candidate ->
                 if (unique.none { abs(it - candidate) < ACTIVITY_SCALE_DEDUP }) unique += candidate
             }
-        return unique
+        return unique.sorted()
     }
 
     /**
@@ -2878,7 +2713,7 @@ internal object AutoSyncTimelineRetimer {
         val coarse: ActivityTimeline,
         val fine: ActivityTimeline,
         /** Sorted cue start times, for breaking ties between equally overlapping delays. */
-        val starts: LongArray = LongArray(0),
+        val starts: LongArray,
     ) {
         private val scaledCoarseLock = SynchronizedObject()
         private var scaledCoarseCache: MutableMap<Double, ActivityTimeline?>? = null
@@ -2911,25 +2746,11 @@ internal object AutoSyncTimelineRetimer {
     internal class DelayOnlySearchSeed(
         val coarse: ActivityCandidate,
         val margin: Double,
-        fine: ActivityCandidate?,
+        @Volatile var fine: ActivityCandidate?,
         /** Ends of the run of coarse delays that tie with [coarse]. */
         val tieStartMs: Long = coarse.interceptMs,
         val tieEndMs: Long = coarse.interceptMs,
-    ) {
-        @Volatile
-        internal var cachedFine: ActivityCandidate? = fine
-
-        val fine: ActivityCandidate? get() = cachedFine
-
-        fun copy(fine: ActivityCandidate? = this.cachedFine): DelayOnlySearchSeed =
-            DelayOnlySearchSeed(
-                coarse = coarse,
-                margin = margin,
-                fine = fine,
-                tieStartMs = tieStartMs,
-                tieEndMs = tieEndMs,
-            )
-    }
+    )
 
     internal data class DelayOnlySearchEvidence(
         /** Coarse score per offset, where index 0 is [firstOffsetBins]; NaN when unscorable. */
@@ -2969,10 +2790,6 @@ internal object AutoSyncTimelineRetimer {
             val secondReferenceIndex = firstReferenceIndex + 1
             val firstTargetIndex = group.targetStartIndex
             val secondTargetIndex = firstTargetIndex + 1
-            if (secondReferenceIndex !in reference.indices || secondTargetIndex !in target.indices) {
-                continue
-            }
-
             val firstReference = reference[firstReferenceIndex]
             val secondReference = reference[secondReferenceIndex]
             val firstTarget = target[firstTargetIndex]
@@ -3020,17 +2837,7 @@ internal object AutoSyncTimelineRetimer {
             val currentCues = refinedCues ?: result.cues
             val firstOutput = currentCues[firstTargetIndex]
             val secondOutput = currentCues[secondTargetIndex]
-            if (
-                !isValidRetimedCue(firstOutput) ||
-                !isValidRetimedCue(secondOutput) ||
-                firstOutput.originalStartTimeMs != firstTarget.startTimeMs ||
-                firstOutput.originalEndTimeMs != firstTarget.endTimeMs ||
-                secondOutput.originalStartTimeMs != secondTarget.startTimeMs ||
-                secondOutput.originalEndTimeMs != secondTarget.endTimeMs ||
-                firstOutput.endTimeMs > secondOutput.startTimeMs
-            ) {
-                continue
-            }
+            if (firstOutput.endTimeMs > secondOutput.startTimeMs) continue
 
             if (
                 abs(firstOutput.startTimeMs - firstReference.startTimeMs) >
@@ -3126,8 +2933,6 @@ internal object AutoSyncTimelineRetimer {
             if (neighbor.referenceCount != 1 || neighbor.targetCount != 1) continue
             val referenceIndex = neighbor.referenceStartIndex
             val targetIndex = neighbor.targetStartIndex
-            if (referenceIndex !in reference.indices || targetIndex !in target.indices) continue
-
             val referenceCue = reference[referenceIndex]
             val targetCue = target[targetIndex]
             if (!isValidCueInterval(referenceCue) || !isValidCueInterval(targetCue)) continue
@@ -3172,9 +2977,6 @@ internal object AutoSyncTimelineRetimer {
     }
 
     private fun isValidCueInterval(cue: SubtitleSyncCue): Boolean =
-        cue.startTimeMs >= 0L && cue.endTimeMs > cue.startTimeMs
-
-    private fun isValidRetimedCue(cue: AutoSyncRetimedCue): Boolean =
         cue.startTimeMs >= 0L && cue.endTimeMs > cue.startTimeMs
 
     /**
@@ -3297,7 +3099,6 @@ internal object AutoSyncTimelineRetimer {
 
     private val EMPTY_INT_ARRAY = IntArray(0)
 
-    private const val DP_CODE_UNREACHABLE: Byte = 0
     private const val DP_CODE_START: Byte = 1
     private const val DP_CODE_SKIP_REF: Byte = 2
     private const val DP_CODE_SKIP_TGT: Byte = 3

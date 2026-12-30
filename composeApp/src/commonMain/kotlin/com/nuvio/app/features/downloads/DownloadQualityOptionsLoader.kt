@@ -11,7 +11,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 /** Result of looking up download choices for a title, ready for the details-screen Download picker. */
 data class QualityDownloadOptions(
     val meta: MetaDetails,
-    val videoId: String,
     val options: List<QualityDownloadOption>,
     /**
      * How many real streams the add-ons returned (see [DownloadQualityOptionsLoader.countSources]),
@@ -19,10 +18,6 @@ data class QualityDownloadOptions(
      */
     val loadedStreams: Int,
     val runtimeKnown: Boolean,
-    /** Every downloadable stream found, so a compatible one can replace an unplayable Dolby Vision pick. */
-    val streams: List<StreamItem> = emptyList(),
-    /** The title's runtime, for the bitrate limits; null when unknown. */
-    val runtimeSeconds: Long? = null,
 )
 
 /**
@@ -41,25 +36,34 @@ object DownloadQualityOptionsLoader {
 
     /**
      * @param videoId the movie id, or the episode video id for a series.
-     * @throws IllegalStateException when the title's details cannot be loaded.
+     * @param startSearch runs the step that takes over the shared stream search, so a caller can guard it.
+     * @throws IllegalStateException when the title's details cannot be loaded, or another search replaced this one.
      */
-    suspend fun load(type: String, id: String, videoId: String = id): QualityDownloadOptions {
+    suspend fun load(
+        type: String,
+        id: String,
+        videoId: String = id,
+        startSearch: suspend (() -> Unit) -> Unit = { it() },
+    ): QualityDownloadOptions {
         val meta = MetaDetailsRepository.peek(type, id)
             ?: MetaDetailsRepository.fetch(type, id)
             ?: error("Title details are unavailable")
         val video = meta.videos.firstOrNull { it.id == videoId }
         val token = StreamsRepository.requestToken(type, videoId, video?.season, video?.episode, true)
         // Manual mode so no autoplay decision is made; this search only feeds the download menu.
-        StreamsRepository.reload(
-            type, videoId, id, video?.season, video?.episode,
-            manualSelection = true,
-            contentTitle = meta.name,
-        )
+        startSearch {
+            StreamsRepository.reload(
+                type, videoId, id, video?.season, video?.episode,
+                manualSelection = true,
+                contentTitle = meta.name,
+            )
+        }
         val state = withTimeoutOrNull(STREAM_SEARCH_TIMEOUT_MS) {
             StreamsRepository.uiState.first { current ->
-                current.requestToken == token && !current.isAnyLoading && current.groups.none { it.isLoading }
+                current.requestToken != token || !current.isAnyLoading && current.groups.none { it.isLoading }
             }
         } ?: StreamsRepository.uiState.value
+        check(state.requestToken == token) { "Another search started. Open the download menu again." }
         val runtime = DownloadRuntimeResolver.runtimeSeconds(meta, videoId)
         val streams = state.groups.flatMap { it.streams }
         val isDownloadable: (StreamItem) -> Boolean = {
@@ -68,12 +72,9 @@ object DownloadQualityOptionsLoader {
         val options = DownloadQualityPicker.pick(streams, DownloadFilterSettingsRepository.snapshot(), runtime, isDownloadable)
         return QualityDownloadOptions(
             meta = meta,
-            videoId = videoId,
             options = options,
             loadedStreams = countSources(streams),
             runtimeKnown = runtime != null,
-            streams = streams.filter(isDownloadable),
-            runtimeSeconds = runtime,
         )
     }
 }

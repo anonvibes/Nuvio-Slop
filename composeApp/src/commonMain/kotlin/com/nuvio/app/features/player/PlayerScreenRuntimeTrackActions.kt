@@ -50,11 +50,7 @@ internal val PlayerScreenRuntime.visibleAddonSubtitles: List<AddonSubtitle>
     }
 
 internal val PlayerScreenRuntime.selectedAddonSubtitle: AddonSubtitle?
-    get() {
-        val selectedId = selectedAddonSubtitleId ?: return null
-        return addonSubtitles.findSelectedAddon(selectedId)
-            ?: visibleAddonSubtitles.findSelectedAddon(selectedId)
-    }
+    get() = addonSubtitles.findSelectedAddon(selectedAddonSubtitleId)
 
 internal fun PlayerScreenRuntime.updateTrackPreference(
     update: (PersistedPlayerTrackPreference) -> PersistedPlayerTrackPreference,
@@ -114,9 +110,6 @@ internal fun PlayerScreenRuntime.persistAddonSubtitlePreference(subtitle: AddonS
 
 internal fun PlayerScreenRuntime.restorePersistedTrackPreferenceIfNeeded(): Boolean {
     if (trackPreferenceRestoreApplied) return true
-    // A pending carry-over describes the selection playing right now; it wins over the stored
-    // preference (same ordering as NuvioTV).
-    if (pendingEngineSwitchTrackPreference?.sourceIdentity == activePlaybackIdentity) return true
     val preference = PlayerTrackPreferenceStorage.load(parentMetaId)
     if (preference == null) {
         trackPreferenceRestoreApplied = true
@@ -238,9 +231,6 @@ internal fun PlayerScreenRuntime.refreshTracks() {
     if (subtitlePreferenceReady && (preferredAudioSelectionApplied || audioTracks.isEmpty())) {
         tryAutoSelectPreferredSubtitleFromAvailableTracks(preferredAudioTargets)
     }
-
-    // The engine may have just switched: restore the selection captured before the switch.
-    applyPendingEngineSwitchTrackPreference()
 }
 
 private fun PlayerScreenRuntime.tryAutoSelectPreferredSubtitleFromAvailableTracks(
@@ -383,21 +373,13 @@ private fun PlayerScreenRuntime.tryAutoSelectPreferredSubtitleFromAvailableTrack
     }
 
     val selectedAddon = selectedAddonSubtitle
-    val selectedAddonMatchesTarget = selectedAddon != null &&
+    if (selectedAddon != null &&
         (!subtitleStyle.useForcedSubtitles || !addonSubtitleIsForced(selectedAddon)) &&
-        selectionPlan.targets.any { target ->
-            SubtitleLanguageMatching.matchesLanguageCode(selectedAddon.language, target)
-        }
-    if (selectedAddonMatchesTarget && selectedAddon != null) {
-        val selectedMatchesPrimary = SubtitleLanguageMatching.matchesLanguageCode(
-            selectedAddon.language,
-            selectionPlan.targets.first(),
-        )
-        if (selectedMatchesPrimary) {
-            preferredSubtitleSelectionApplied = true
-            maybeAutoSyncPreferredSubtitleAtStart(selectedAddon) // AutoSync hook
-            return
-        }
+        SubtitleLanguageMatching.matchesLanguageCode(selectedAddon.language, selectionPlan.targets.first())
+    ) {
+        preferredSubtitleSelectionApplied = true
+        maybeAutoSyncPreferredSubtitleAtStart(selectedAddon) // AutoSync hook
+        return
     }
 
     if (!hasScannedTextTracksOnce) return

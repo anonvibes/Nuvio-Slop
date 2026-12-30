@@ -14,12 +14,10 @@ internal object MembershipOverviewRemoteDataSource {
             ?: return MembershipOverview()
         val hasActiveGrant = response.hasActiveGrant == true
         val subscriptionActive = response.subscriptionAccessActive == true
-        val hasLifetimeGrant = hasActiveGrant && response.hasLifetimeGrant == true
 
         return MembershipOverview(
             status = response.status ?: "inactive",
             tier = response.tier.toMemberTier(),
-            verifiedAt = response.verifiedAt,
             supporterSince = response.supporterSince,
             providerConnected = response.providerConnected == true,
             hasSubscription = response.hasSubscription == true,
@@ -35,8 +33,6 @@ internal object MembershipOverviewRemoteDataSource {
             grantKind = response.grantKind.takeIf { hasActiveGrant },
             grantTier = response.grantTier.toMemberTier().takeIf { hasActiveGrant },
             grantSource = response.grantSource.takeIf { hasActiveGrant },
-            hasLifetimeGrant = hasLifetimeGrant,
-            lifetimeGrantTier = response.lifetimeGrantTier.toMemberTier().takeIf { hasLifetimeGrant },
         )
     }
 }

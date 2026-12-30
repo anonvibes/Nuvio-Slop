@@ -197,17 +197,6 @@ internal actual object PlayerSettingsStorage {
         preloadNextEpisodeSourcesKey,
         stillWatchingEnabledKey,
         stillWatchingEpisodeThresholdKey,
-        exoNativeMemoryEnabledKey,
-        vodCacheEnabledKey,
-        vodCacheSizeModeKey,
-        vodCacheSizeMbKey,
-        bufferEngineEnabledKey,
-        minBufferMsKey,
-        maxBufferMsKey,
-        bufferForPlaybackMsKey,
-        bufferForPlaybackAfterRebufferMsKey,
-        backBufferDurationMsKey,
-        targetBufferSizeMbKey,
         autoSkipMovieCreditsKey,
         autoSkipPostCreditsKey,
         animeSkipEnabledKey,
@@ -243,8 +232,6 @@ internal actual object PlayerSettingsStorage {
 
     actual fun loadPendingExternalPlayback(): String? = store.getString(pendingExternalPlaybackKey)
     actual fun savePendingExternalPlayback(value: String?) = store.putString(pendingExternalPlaybackKey, value)
-    actual fun loadPlaybackBrightness(): Float? = loadFloat(playbackBrightnessKey)
-    actual fun savePlaybackBrightness(level: Float) = saveFloat(playbackBrightnessKey, level)
     actual fun loadUseLegacyPlayerLayout(): Boolean? = loadBoolean(useLegacyPlayerLayoutKey)
     actual fun saveUseLegacyPlayerLayout(enabled: Boolean) = saveBoolean(useLegacyPlayerLayoutKey, enabled)
     actual fun loadPreloadNextEpisodeSources(): Boolean? = loadBoolean(preloadNextEpisodeSourcesKey)

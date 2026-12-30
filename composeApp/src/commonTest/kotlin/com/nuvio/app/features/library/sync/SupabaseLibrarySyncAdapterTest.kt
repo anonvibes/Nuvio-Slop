@@ -1,8 +1,8 @@
 package com.nuvio.app.features.library.sync
 
 import com.nuvio.app.features.library.LibraryItem
-import com.nuvio.app.features.library.LibraryLocalState
 import com.nuvio.app.features.library.LibraryStoragePayloadCodec
+import com.nuvio.app.features.library.loadedState
 import com.nuvio.app.features.library.toMetaPreview
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -90,12 +90,5 @@ class SupabaseLibrarySyncAdapterTest {
 
         assertNull(item.logo)
         assertEquals("Title", item.name)
-    }
-
-    private fun loadedState(items: List<LibraryItem> = emptyList()): LibraryLocalState {
-        val state = LibraryLocalState()
-        val token = state.beginProfileLoad(profileId = 1).snapshot.token
-        state.completeProfileLoad(token = token, activeProfileId = 1, items = items)
-        return state
     }
 }

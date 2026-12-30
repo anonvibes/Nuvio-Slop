@@ -11,7 +11,6 @@ enum class AppIconResource {
     PlayerAudioFilled,
     PlayerSource,
     PlayerEpisodes,
-    LibraryAddPlus,
 }
 
 @Composable

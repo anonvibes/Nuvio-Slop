@@ -1,7 +1,7 @@
 package com.nuvio.app.features.mdblist
 
 import com.nuvio.app.features.addons.httpGetText
-import com.nuvio.app.features.addons.httpPostJson
+import com.nuvio.app.features.addons.httpPostJsonWithHeaders
 import io.ktor.http.encodeURLParameter
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
@@ -22,7 +22,7 @@ internal class MdbListRatingsClient(
     private val accountApi: MdbListApiClient,
     private val authStore: MdbListAuthStore,
     private val getText: suspend (String) -> String = { httpGetText(it) },
-    private val postJson: suspend (String, String) -> String = { url, body -> httpPostJson(url, body) },
+    private val postJson: suspend (String, String) -> String = { url, body -> httpPostJsonWithHeaders(url, body, emptyMap()) },
 ) {
     fun checkCredential(credential: MdbListRatingsCredential) {
         if (credential is MdbListRatingsCredential.Account) authStore.checkScope(credential.scope)

@@ -87,6 +87,20 @@ object ProfileBackgroundRepository {
         }
     }
 
+    /** One background's wide picture, from the saved copy or downloaded; null when it cannot be had. */
+    suspend fun landscapeImage(id: String): ByteArray? {
+        hydrateFromCacheIfNeeded()
+        val item = remoteCatalog.firstOrNull { it.id == id } ?: return null
+        return try {
+            loadLandscapeImage(item)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            log.w(error) { "Unable to load supporter profile background ${item.id}" }
+            null
+        }
+    }
+
     fun preloadLandscapeImages() {
         ensureLoaded()
         assetLoadJob?.cancel()

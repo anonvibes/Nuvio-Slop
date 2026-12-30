@@ -40,17 +40,12 @@
     <string name="party_removed">நீங்கள் அறையிலிருந்து அகற்றப்பட்டீர்கள்</string>
     <string name="party_ended">ஒன்றாகப் பார்க்கும் அறை முடிந்தது</string>
     <string name="party_media_changed">அறையில் இப்போது %1$s பார்க்கப்படுகிறது</string>
-    <string name="party_join_title">ஒன்றாகப் பார்க்கும் அறையில் சேரவும்</string>
-    <string name="party_join_description">நண்பர் பகிர்ந்த 6 எழுத்துக் குறியீட்டை உள்ளிடவும்.</string>
-    <string name="party_join_action">சேர்</string>
     <string name="party_error_not_found">இந்தக் குறியீட்டில் அறை எதுவும் இல்லை.</string>
     <string name="party_error_full">இந்த அறை நிரம்பியுள்ளது.</string>
     <string name="party_error_removed">இந்த அறையில் நீங்கள் சேர முடியாது.</string>
     <string name="party_error_ended">இந்த அறை முடிந்துவிட்டது.</string>
     <string name="party_error_rate_limited">பலமுறை முயற்சித்துள்ளீர்கள். சில நிமிடங்கள் கழித்து முயற்சிக்கவும்.</string>
     <string name="party_error_network">அறையை அணுக முடியவில்லை. உங்கள் இணைய இணைப்பைச் சரிபார்க்கவும்.</string>
-    <string name="party_settings_description">அறைக் குறியீட்டைப் பயன்படுத்தி நண்பர்களுடன் சேரவும்</string>
-    <string name="party_source">அறையின் ஆதாரம்</string>
     <string name="party_episode_format">சீசன் %1$d · எபிசோடு %2$d</string>
     <string name="party_host_only_title">பிளேபேக்கைக் கட்டுப்படுத்துவது நான் மட்டுமே</string>
     <string name="party_host_only_description">மற்றவர்கள் தங்களுக்காக இடைநிறுத்தவோ பின்னோக்கிச் செல்லவோ முடியும்.</string>
@@ -66,14 +61,10 @@
     <string name="party_action_resumed">%1$s மீண்டும் தொடங்கினார்</string>
     <string name="party_action_seeked">%1$s %2$s-க்கு நகர்த்தினார்</string>
     <string name="party_action_speed">%1$s வேகத்தை %2$s-ஆக மாற்றினார்</string>
-    <string name="party_joined_title">நீங்கள் இணைந்துவிட்டீர்கள்</string>
-    <string name="party_hosted_by">%1$s நடத்துகிறார்</string>
     <string name="party_open_seat">நண்பரை அழைக்கவும்</string>
-    <string name="party_host_hint">அறையை நடத்த, பிளேயரில் இருந்து தொடங்கவும்.</string>
     <string name="party_share_title">என் ஸ்ட்ரீமைப் பகிரவும்</string>
     <string name="party_share_description">நண்பர்கள் தங்கள் சொந்தத்தைத் தேர்ந்தெடுப்பதற்குப் பதிலாக உங்கள் இணைப்பை இயக்கலாம். இதில் உங்கள் debrid விசை இருக்கலாம்.</string>
     <string name="party_share_unavailable">இந்த ஸ்ட்ரீமைப் பகிர முடியாது.</string>
-    <string name="party_shared_by">%1$s பகிர்ந்தது</string>
     <string name="party_tab_party">அறை</string>
     <string name="party_tab_chat">அரட்டை</string>
     <string name="party_chat_empty_title">இதுவரை செய்திகள் இல்லை</string>
@@ -82,6 +73,4 @@
     <string name="party_chat_send">அனுப்பு</string>
     <string name="party_chat_not_sent">அனுப்பப்படவில்லை. மீண்டும் முயற்சிக்கத் தட்டவும்</string>
     <string name="party_chat_new_messages">புதிய செய்திகள்</string>
-    <string name="party_companion_chatting_as">%1$s என்ற பெயரில் அரட்டை</string>
-    <string name="party_companion_seat_left">உங்கள் மற்ற சாதனம் அறையிலிருந்து வெளியேறியது.</string>
 </resources>

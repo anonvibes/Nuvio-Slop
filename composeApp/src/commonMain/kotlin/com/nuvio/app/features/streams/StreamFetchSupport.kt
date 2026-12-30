@@ -79,15 +79,6 @@ internal fun List<AddonStreamGroup>.toEmptyStateReason(anyLoading: Boolean): Str
     }
 }
 
-internal suspend fun <T> runCatchingUnlessCancelled(block: suspend () -> T): Result<T> =
-    try {
-        Result.success(block())
-    } catch (error: CancellationException) {
-        throw error
-    } catch (error: Throwable) {
-        Result.failure(error)
-    }
-
 /** A source timeout is a failed result; navigation cancellation still cancels the search. */
 internal suspend fun <T> runStreamSourceTask(
     timeoutMillis: Long = 60_000L,

@@ -157,5 +157,3 @@ private class CatalogDescriptorSignature {
         hash = (hash xor value.toLong()) * 1099511628211L
     }
 }
-
-internal fun String.displayLabel(): String = localizedMediaTypeLabel(this)

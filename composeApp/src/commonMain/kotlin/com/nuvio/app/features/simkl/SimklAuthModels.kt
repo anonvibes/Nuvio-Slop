@@ -10,8 +10,6 @@ enum class SimklConnectionMode {
 
 enum class SimklAuthError {
     MISSING_CLIENT_ID,
-    INVALID_CALLBACK,
-    INVALID_CALLBACK_STATE,
     AUTHORIZATION_EXPIRED,
     TOKEN_EXCHANGE_FAILED,
     INVALID_TOKEN_RESPONSE,
@@ -73,14 +71,4 @@ internal fun simklSettingsRefreshAction(
         SimklSettingsRefreshAction.RECORD_WATERMARK
     }
     else -> SimklSettingsRefreshAction.FETCH
-}
-
-internal sealed interface SimklAuthCallback {
-    data class AuthorizationCode(
-        val code: String,
-        val state: String,
-    ) : SimklAuthCallback
-
-    data object Invalid : SimklAuthCallback
-    data object NotSimkl : SimklAuthCallback
 }

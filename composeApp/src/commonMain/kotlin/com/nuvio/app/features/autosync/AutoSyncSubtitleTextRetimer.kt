@@ -9,7 +9,6 @@ package com.nuvio.app.features.autosync
  * timing to rewrite.
  */
 internal object AutoSyncSubtitleTextRetimer {
-    private val ttmlRegex = Regex("""<tt[\s>]""", RegexOption.IGNORE_CASE)
     private const val ASS_DEFAULT_FIELD_COUNT = 10
     private const val ASS_DEFAULT_START_INDEX = 1
     private const val ASS_DEFAULT_END_INDEX = 2
@@ -20,7 +19,7 @@ internal object AutoSyncSubtitleTextRetimer {
 
     fun retime(body: String, mapper: SubtitleTimeMapping): String? {
         val text = AutoSyncSubtitleCueParser.cleanText(body)
-        if (ttmlRegex.containsMatchIn(text.substring(0, minOf(512, text.length)))) return null
+        if (AutoSyncSubtitleCueParser.ttmlDetectRegex.containsMatchIn(text.substring(0, minOf(512, text.length)))) return null
         // Not a prefix sample: embedded [Fonts] or [Graphics] can push [Events] far into the file.
         return if (AutoSyncSubtitleCueParser.hasAssEventsHeader(text)) {
             retimeAss(text, mapper)
@@ -175,49 +174,46 @@ internal object AutoSyncSubtitleTextRetimer {
                 } else if (inEvents && tEnd - tStart >= 9 &&
                     text.regionMatches(tStart, "Dialogue:", 0, 9, ignoreCase = true)
                 ) {
-                    val colon = text.indexOf(':', pos)
-                    if (colon in pos until lineEnd) {
-                        val partCount = AutoSyncSubtitleCueParser.splitAssCommaRanges(
-                            text = text,
-                            start = colon + 1,
-                            end = lineEnd,
-                            maxParts = fieldCount,
-                            partStarts = partStarts,
-                            partEnds = partEnds,
-                            trim = false,
-                        )
-                        if (startIndex != endIndex && partCount > maxOf(startIndex, endIndex)) {
-                            val sRawStart = partStarts[startIndex]
-                            val sRawEnd = partEnds[startIndex]
-                            val sTsStart = AutoSyncSubtitleCueParser.trimStartIndex(text, sRawStart, sRawEnd)
-                            val sTsEnd = AutoSyncSubtitleCueParser.trimEndIndex(text, sTsStart, sRawEnd)
-                            val eRawStart = partStarts[endIndex]
-                            val eRawEnd = partEnds[endIndex]
-                            val eTsStart = AutoSyncSubtitleCueParser.trimStartIndex(text, eRawStart, eRawEnd)
-                            val eTsEnd = AutoSyncSubtitleCueParser.trimEndIndex(text, eTsStart, eRawEnd)
+                    val partCount = AutoSyncSubtitleCueParser.splitAssCommaRanges(
+                        text = text,
+                        start = tStart + 9,
+                        end = lineEnd,
+                        maxParts = fieldCount,
+                        partStarts = partStarts,
+                        partEnds = partEnds,
+                        trim = false,
+                    )
+                    if (startIndex != endIndex && partCount > maxOf(startIndex, endIndex)) {
+                        val sRawStart = partStarts[startIndex]
+                        val sRawEnd = partEnds[startIndex]
+                        val sTsStart = AutoSyncSubtitleCueParser.trimStartIndex(text, sRawStart, sRawEnd)
+                        val sTsEnd = AutoSyncSubtitleCueParser.trimEndIndex(text, sTsStart, sRawEnd)
+                        val eRawStart = partStarts[endIndex]
+                        val eRawEnd = partEnds[endIndex]
+                        val eTsStart = AutoSyncSubtitleCueParser.trimStartIndex(text, eRawStart, eRawEnd)
+                        val eTsEnd = AutoSyncSubtitleCueParser.trimEndIndex(text, eTsStart, eRawEnd)
 
-                            val startOrig = AutoSyncSubtitleCueParser.parseTimestampMsRange(text, sTsStart, sTsEnd)
-                            val endOrig = AutoSyncSubtitleCueParser.parseTimestampMsRange(text, eTsStart, eTsEnd)
-                            if (startOrig != null && endOrig != null) {
-                                val startMs = mapper.mapStartMs(startOrig)
-                                val endMs = mapper.mapEndMs(endOrig.coerceAtLeast(startOrig + 1L))
-                                    .coerceAtLeast(startMs + ASS_MIN_DURATION_MS)
-                                if (startIndex < endIndex) {
-                                    out.append(text, pos, sTsStart)
-                                    appendAssTimestamp(out, startMs)
-                                    out.append(text, sRawEnd, eTsStart)
-                                    appendAssTimestamp(out, endMs)
-                                    out.append(text, eRawEnd, lineEnd)
-                                } else {
-                                    out.append(text, pos, eTsStart)
-                                    appendAssTimestamp(out, endMs)
-                                    out.append(text, eRawEnd, sTsStart)
-                                    appendAssTimestamp(out, startMs)
-                                    out.append(text, sRawEnd, lineEnd)
-                                }
-                                rewritten++
-                                handled = true
+                        val startOrig = AutoSyncSubtitleCueParser.parseTimestampMsRange(text, sTsStart, sTsEnd)
+                        val endOrig = AutoSyncSubtitleCueParser.parseTimestampMsRange(text, eTsStart, eTsEnd)
+                        if (startOrig != null && endOrig != null) {
+                            val startMs = mapper.mapStartMs(startOrig)
+                            val endMs = mapper.mapEndMs(endOrig.coerceAtLeast(startOrig + 1L))
+                                .coerceAtLeast(startMs + ASS_MIN_DURATION_MS)
+                            if (startIndex < endIndex) {
+                                out.append(text, pos, sTsStart)
+                                appendAssTimestamp(out, startMs)
+                                out.append(text, sRawEnd, eTsStart)
+                                appendAssTimestamp(out, endMs)
+                                out.append(text, eRawEnd, lineEnd)
+                            } else {
+                                out.append(text, pos, eTsStart)
+                                appendAssTimestamp(out, endMs)
+                                out.append(text, eRawEnd, sTsStart)
+                                appendAssTimestamp(out, startMs)
+                                out.append(text, sRawEnd, lineEnd)
                             }
+                            rewritten++
+                            handled = true
                         }
                     }
                 }

@@ -39,17 +39,12 @@
     <string name="party_removed">Sei stato rimosso dalla watch party</string>
     <string name="party_ended">La watch party è terminata</string>
     <string name="party_media_changed">Ora la party sta guardando %1$s</string>
-    <string name="party_join_title">Unisciti a una watch party</string>
-    <string name="party_join_description">Inserisci il codice di 6 caratteri condiviso dal tuo amico.</string>
-    <string name="party_join_action">Unisciti</string>
     <string name="party_error_not_found">Nessuna watch party trovata con questo codice.</string>
     <string name="party_error_full">Questa watch party è al completo.</string>
     <string name="party_error_removed">Non puoi unirti a questa watch party.</string>
     <string name="party_error_ended">Questa watch party è terminata.</string>
     <string name="party_error_rate_limited">Troppi tentativi. Riprova tra qualche minuto.</string>
     <string name="party_error_network">Impossibile raggiungere la watch party. Controlla la connessione.</string>
-    <string name="party_settings_description">Unisciti agli amici con un codice party</string>
-    <string name="party_source">Sorgente della party</string>
     <string name="party_episode_format">S%1$d E%2$d</string>
     <string name="party_host_only_title">Solo io posso controllare la riproduzione</string>
     <string name="party_host_only_description">Gli altri possono comunque mettere in pausa o tornare indietro per sé.</string>
@@ -65,14 +60,10 @@
     <string name="party_action_resumed">%1$s ha ripreso</string>
     <string name="party_action_seeked">%1$s è passato a %2$s</string>
     <string name="party_action_speed">%1$s ha impostato la velocità a %2$s</string>
-    <string name="party_joined_title">Sei dentro</string>
-    <string name="party_hosted_by">Ospitata da %1$s</string>
     <string name="party_open_seat">Invita un amico</string>
-    <string name="party_host_hint">Per ospitare, avvia una party dal player.</string>
     <string name="party_share_title">Condividi il mio flusso</string>
     <string name="party_share_description">Gli amici possono riprodurre il tuo link invece di sceglierne uno proprio. Può includere la tua chiave debrid.</string>
     <string name="party_share_unavailable">Questo flusso non può essere condiviso.</string>
-    <string name="party_shared_by">Condiviso da %1$s</string>
     <string name="party_tab_party">Party</string>
     <string name="party_tab_chat">Chat</string>
     <string name="party_chat_empty_title">Ancora nessun messaggio</string>
@@ -81,6 +72,4 @@
     <string name="party_chat_send">Invia</string>
     <string name="party_chat_not_sent">Non inviato. Tocca per riprovare</string>
     <string name="party_chat_new_messages">Nuovi messaggi</string>
-    <string name="party_companion_chatting_as">Stai scrivendo come %1$s</string>
-    <string name="party_companion_seat_left">Il tuo altro dispositivo ha lasciato la watch party.</string>
 </resources>

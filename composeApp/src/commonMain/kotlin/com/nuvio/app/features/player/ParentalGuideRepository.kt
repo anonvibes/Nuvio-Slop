@@ -2,6 +2,7 @@ package com.nuvio.app.features.player
 
 import co.touchlab.kermit.Logger
 import com.nuvio.app.features.addons.httpRequestRaw
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
@@ -50,22 +51,27 @@ internal object ParentalGuideRepository {
             }
         }
 
-        val result = runCatching {
+        val result = try {
             val response = httpRequestRaw(
                 method = "GET",
                 url = "$PARENTAL_GUIDE_BASE_URL/titles/$normalizedImdbId/parentsGuide",
                 headers = mapOf("Accept" to "application/json"),
                 body = "",
             )
-            if (response.status !in 200..299 || response.body.isBlank()) {
-                return@runCatching null
+            // Only a real answer is remembered; a server that could not answer is asked again.
+            if (response.status == 404) {
+                null
+            } else {
+                check(response.status in 200..299 && response.body.isNotBlank()) { "HTTP ${response.status}" }
+                val categories = json.decodeFromString<ImdbApiParentsGuideResponse>(response.body).parentsGuide
+                if (categories.isEmpty()) null else mapParentalGuideCategoriesToResult(categories)
             }
-            val body = json.decodeFromString<ImdbApiParentsGuideResponse>(response.body)
-            val categories = body.parentsGuide
-            if (categories.isEmpty()) null else mapParentalGuideCategoriesToResult(categories)
-        }.onFailure { error ->
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
             log.w(error) { "Failed to fetch parental guide for $normalizedImdbId" }
-        }.getOrNull()
+            return null
+        }
 
         cacheMutex.withLock {
             cache[normalizedImdbId] = result
@@ -112,23 +118,16 @@ internal fun buildParentalWarnings(
     )
 
     return listOfNotNull(
-        guide.nudity?.let { "nudity" to it },
-        guide.violence?.let { "violence" to it },
-        guide.profanity?.let { "profanity" to it },
-        guide.alcohol?.let { "alcohol" to it },
-        guide.frightening?.let { "frightening" to it },
+        guide.nudity?.let { labels.nudity to it },
+        guide.violence?.let { labels.violence to it },
+        guide.profanity?.let { labels.profanity to it },
+        guide.alcohol?.let { labels.alcohol to it },
+        guide.frightening?.let { labels.frightening to it },
     )
         .sortedBy { severityOrder[it.second.lowercase()] ?: 3 }
-        .map { (category, severity) ->
+        .map { (label, severity) ->
             ParentalWarning(
-                label = when (category) {
-                    "nudity" -> labels.nudity
-                    "violence" -> labels.violence
-                    "profanity" -> labels.profanity
-                    "alcohol" -> labels.alcohol
-                    "frightening" -> labels.frightening
-                    else -> category
-                },
+                label = label,
                 severity = when (severity.lowercase()) {
                     "severe" -> labels.severe
                     "moderate" -> labels.moderate
@@ -137,13 +136,10 @@ internal fun buildParentalWarnings(
                 },
             )
         }
-        .take(5)
 }
 
 internal fun extractParentalGuideImdbId(value: String?): String? =
-    value
-        ?.let { imdbIdPattern.find(it)?.value }
-        ?.takeIf { it.startsWith("tt") }
+    value?.let { imdbIdPattern.find(it)?.value }
 
 internal fun extractParentalGuideTmdbId(value: String?): Int? {
     val normalized = value?.trim()?.takeIf(String::isNotBlank) ?: return null

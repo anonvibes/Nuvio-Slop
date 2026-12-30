@@ -7,8 +7,6 @@ import com.nuvio.app.features.tracking.TrackingScrobbleEvent
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
 internal enum class SimklScrobbleOutcome {
     START,
@@ -31,10 +29,7 @@ internal fun SimklApiResponse.toSimklScrobbleResult(
     event: TrackingScrobbleEvent,
     json: Json,
 ): SimklScrobbleResult {
-    val payload = body
-        .takeIf(String::isNotBlank)
-        ?.let { value -> runCatching { json.parseToJsonElement(value).jsonObject }.getOrNull() }
-        ?: JsonObject(emptyMap())
+    val payload = payload(json)
     val responseMediaType = payload.responseMediaType()
     val mediaType = responseMediaType ?: event.media.kind.toSimklMediaType()
     val responseMedia = responseMediaType
@@ -140,14 +135,6 @@ private fun String.toSimklScrobbleOutcome(): SimklScrobbleOutcome? = when (lower
     else -> null
 }
 
-private fun JsonObject.stringValue(key: String): String? =
-    runCatching { get(key)?.jsonPrimitive?.content }
-        .getOrNull()
-        ?.trim()
-        ?.takeIf(String::isNotEmpty)
-
 private fun JsonObject.longValue(key: String): Long? = stringValue(key)?.toLongOrNull()
-
-private fun JsonObject.intValue(key: String): Int? = stringValue(key)?.toIntOrNull()
 
 private fun JsonObject.doubleValue(key: String): Double? = stringValue(key)?.toDoubleOrNull()

@@ -30,7 +30,7 @@ class TorboxDeviceAuthTest {
                     status = 200,
                     body = TorboxEnvelopeDto(
                         success = true,
-                        data = TorboxDeviceTokenDto(accessToken = "tb-token", tokenType = "Bearer"),
+                        data = TorboxDeviceTokenDto(accessToken = "tb-token"),
                     ),
                     rawBody = "",
                 ),

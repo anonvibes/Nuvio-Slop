@@ -36,8 +36,6 @@ data class PluginManifestScraper(
     @SerialName("disabledPlatforms") val disabledPlatforms: List<String>? = null,
     val formats: List<String>? = null,
     @SerialName("supportedFormats") val supportedFormats: List<String>? = null,
-    @SerialName("supportsExternalPlayer") val supportsExternalPlayer: Boolean? = null,
-    val limited: Boolean? = null,
 )
 
 data class PluginRepositoryItem(

@@ -84,6 +84,18 @@ describe('Kotlin collection management parity', () => {
     pointer('pointerdown', 30); pointer('pointermove', 200); pointer('pointerup', 200);
     await waitFor(() => expect(bridge.call).toHaveBeenCalledWith('collections.move', { from: 0, to: 1 }));
   });
+  it('drops on the hovered place and ignores a small wiggle of the handle', async () => {
+    bridge.items = ['Movies', 'Shows', 'Anime'].map((title) => ({ id: title, title, folders: [], pinToTop: false }));
+    const view = render(page());
+    view.container.querySelectorAll('article').forEach((row, index) => vi.spyOn(row, 'getBoundingClientRect').mockReturnValue({ top: index * 120, height: 110 } as DOMRect));
+    const handle = screen.getByRole('button', { name: 'Reorder Movies' });
+    Object.assign(handle, { setPointerCapture: vi.fn(), hasPointerCapture: () => true, releasePointerCapture: vi.fn() });
+    const drag = (from: number, to: number) => ['pointerdown', 'pointermove', 'pointerup'].forEach((type) => { const event = new Event(type, { bubbles: true }); Object.assign(event, { button: 0, pointerId: 1, clientY: type === 'pointerdown' ? from : to }); fireEvent(handle, event); });
+    drag(90, 96);
+    expect(bridge.call).not.toHaveBeenCalled();
+    drag(90, 210);
+    await waitFor(() => expect(bridge.call).toHaveBeenCalledWith('collections.move', { from: 0, to: 1 }));
+  });
   it('retains collections and surfaces failed deletion', async () => {
     bridge.items = [{ id: 'a', title: 'Movies', folders: [], pinToTop: false }]; bridge.call.mockRejectedValue(new Error('Backend unavailable'));
     render(page()); fireEvent.click(screen.getByRole('button', { name: 'Delete Movies' })); fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));

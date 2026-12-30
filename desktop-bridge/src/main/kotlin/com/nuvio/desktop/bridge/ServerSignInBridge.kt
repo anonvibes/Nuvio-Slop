@@ -233,7 +233,6 @@ internal object ServerSignInBridge {
     /** Clears the "connected" result once React has shown it. */
     fun acknowledge() {
         synchronized(lock) { connectedName = null }
-        bump()
     }
 
     private fun displayLink(link: String): String = runCatching {

@@ -11,7 +11,6 @@ import com.nuvio.app.features.addons.enabledAddons
 import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.player.PlayerPlaybackSnapshot
-import com.nuvio.app.features.profiles.ProfilePreload
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.servers.ServerItemRef
 import com.nuvio.app.features.tracking.TrackingProgressProvider
@@ -39,6 +38,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -53,6 +54,7 @@ private const val WATCH_PROGRESS_METADATA_RESOLUTION_CONCURRENCY = 4
 private const val WATCH_PROGRESS_METADATA_RESOLUTION_LIMIT = 64
 private const val WATCH_PROGRESS_METADATA_FETCH_ATTEMPTS = 3
 private const val WATCH_PROGRESS_METADATA_ENRICHMENT_MAX_ATTEMPTS = 3
+private const val WATCH_PROGRESS_METADATA_ENRICHMENT_BACKOFF_MS = 10 * 60_000L
 private const val WATCH_PROGRESS_METADATA_RETRY_BASE_DELAY_MS = 750L
 // When a resolution pass finishes but some continue-watching entries still lack
 // metadata (e.g. a freshly-synced item whose live meta fetch failed transiently,
@@ -84,6 +86,7 @@ private data class PendingWatchProgressPayload(
     val deltaCursorEventId: Long,
     val deltaInitialized: Boolean,
     val dirtyProgressKeys: Set<String>,
+    val pendingDeletes: List<WatchProgressEntry>,
 )
 
 private data class MetadataProviderReadiness(
@@ -185,13 +188,6 @@ internal class MetadataResolutionRetryCoordinator {
     }
 }
 
-private data class WatchProgressDeltaApplyResult(
-    val appliedUpserts: Int,
-    val appliedDeletes: Int,
-    val preservedLocalItems: Boolean,
-    val changed: Boolean,
-)
-
 internal enum class WatchProgressDeltaDecisionType {
     UPSERT,
     DELETE,
@@ -280,11 +276,11 @@ object WatchProgressRepository {
     private var incompleteMetadataRetryAttempt = 0
     private val metadataEnrichmentLock = SynchronizedObject()
     private val metadataEnrichmentAttempts = mutableMapOf<String, Int>()
+    private val metadataEnrichmentFailedAt = mutableMapOf<String, Long>()
     private val persistLock = SynchronizedObject()
     private var persistSequence = 0L
     private val persistedSequences = mutableMapOf<Int, Long>()
     private val pendingPersists = mutableMapOf<Int, PendingWatchProgressPayload>()
-    private val payloadPreload = ProfilePreload<StoredWatchProgressPayload>()
     private val providerMetadataOverlay = ProviderProgressMetadataOverlay()
     private val nuvioPullMutex = Mutex()
     private var lastSuccessfulPushEpochMs = 0L
@@ -292,6 +288,8 @@ object WatchProgressRepository {
     private var deltaInitialized = false
     private val remoteWriteDeduplicator = RemoteProgressWriteDeduplicator()
     internal var syncAdapter: ProgressSyncAdapter = SupabaseProgressSyncAdapter
+    /** Removals Nuvio Sync has not confirmed, stamped with the time of removal. Server items stay here for good. */
+    private val pendingDeletes = MutableStateFlow<Map<String, WatchProgressEntry>>(emptyMap())
 
     init {
         ensureTrackingProvidersRegistered()
@@ -332,14 +330,7 @@ object WatchProgressRepository {
         }
     }
 
-    suspend fun preload(profileId: Int) {
-        if (synchronized(persistLock) { pendingPersists[profileId] } != null) return
-        val payload = withContext(Dispatchers.Default) { readStoredPayload(profileId) } ?: return
-        payloadPreload.put(profileId, payload)
-    }
-
     fun onProfileChanged(profileId: Int) {
-        val preloaded = payloadPreload.take(profileId)
         if (profileId == currentProfileId && hasLoaded) return
         updateActiveSource(
             effectiveWatchProgressSource(
@@ -347,7 +338,7 @@ object WatchProgressRepository {
                 isProviderAuthenticated = ::isProgressProviderAvailable,
             ),
         )
-        loadFromDisk(profileId, preloaded)
+        loadFromDisk(profileId)
         TrackingProviderRegistry.progressProviders().forEach(TrackingProgressProvider::onProfileChanged)
     }
 
@@ -371,6 +362,7 @@ object WatchProgressRepository {
         lastSuccessfulPushEpochMs = 0L
         deltaCursorEventId = 0L
         deltaInitialized = false
+        pendingDeletes.value = emptyMap()
         remoteWriteDeduplicator.clear()
         TrackingProviderRegistry.progressProviders().forEach(TrackingProgressProvider::clearLocalState)
         _uiState.value = WatchProgressUiState()
@@ -381,7 +373,7 @@ object WatchProgressRepository {
             .takeIf { it.isNotEmpty() }
             ?.let(WatchProgressCodec::decodePayload)
 
-    private fun loadFromDisk(profileId: Int, preloaded: StoredWatchProgressPayload? = null) {
+    private fun loadFromDisk(profileId: Int) {
         cancelMetadataResolution(resetProviderHistory = true)
         currentProfileId = profileId
         profileGeneration += 1L
@@ -392,7 +384,9 @@ object WatchProgressRepository {
         clearMetadataEnrichmentAttempts()
 
         val pending = synchronized(persistLock) { pendingPersists[profileId] }
-        val storedPayload = if (pending == null) preloaded ?: readStoredPayload(profileId) else null
+        val storedPayload = if (pending == null) readStoredPayload(profileId) else null
+        pendingDeletes.value = (pending?.pendingDeletes ?: storedPayload?.pendingDeletes).orEmpty()
+            .associateBy { it.resolvedProgressKey() }
         if (pending != null) {
             // A persist is still in flight: its snapshot is newer than the stored file.
             lastSuccessfulPushEpochMs = pending.lastSuccessfulPushEpochMs
@@ -438,15 +432,6 @@ object WatchProgressRepository {
         source: WatchProgressSource,
     ): Boolean = isActiveOperation(profileId, generation) && activeSource == source
 
-    suspend fun pullFromServer(profileId: Int) {
-        refreshForSource(
-            profileId = profileId,
-            source = activeSource,
-            sourceChanged = false,
-            force = false,
-        )
-    }
-
     suspend fun forceSnapshotRefreshFromServer(profileId: Int) {
         refreshForSource(
             profileId = profileId,
@@ -454,10 +439,6 @@ object WatchProgressRepository {
             sourceChanged = false,
             force = true,
         )
-    }
-
-    suspend fun selectWatchProgressSource(profileId: Int, source: WatchProgressSource) {
-        WatchProgressSourceCoordinator.selectSource(profileId = profileId, source = source)
     }
 
     suspend fun clearLocalAndForceSnapshotRefreshFromServer(profileId: Int) {
@@ -494,9 +475,6 @@ object WatchProgressRepository {
         force: Boolean,
     ): Boolean {
         ensureLoaded()
-        if (currentProfileId != profileId) {
-            loadFromDisk(profileId)
-        }
         val operationGeneration = activeOperationGeneration(profileId) ?: run {
             log.d { "Skipping watch progress refresh for inactive profile $profileId" }
             return false
@@ -629,7 +607,6 @@ object WatchProgressRepository {
             profileId = profileId,
             resetDeltaState = cursorBeforeSnapshot == null,
             operationGeneration = operationGeneration,
-            preserveLocalEntries = true,
         )
         if (!isActiveOperation(profileId, operationGeneration)) return
 
@@ -651,46 +628,12 @@ object WatchProgressRepository {
         }
         if (!deltaInitialized) {
             log.d { "Watch progress delta not initialized for profile $profileId; requesting cursor before snapshot" }
-            val cursorBeforeSnapshot = try {
-                syncAdapter.getDeltaCursor(profileId)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                log.w { "Watch progress delta cursor unavailable, falling back to full pull: ${error.message}" }
-                null
-            }
-            if (cursorBeforeSnapshot == null) {
-                log.d { "Watch progress delta cursor unavailable for profile $profileId; using snapshot fallback" }
-                pullFullFromAdapter(
-                    profileId = profileId,
-                    resetDeltaState = true,
-                    operationGeneration = operationGeneration,
-                )
-                return
-            }
-
-            log.d { "Watch progress delta cursor before snapshot for profile $profileId is $cursorBeforeSnapshot" }
-            pullFullFromAdapter(
-                profileId = profileId,
-                resetDeltaState = false,
-                operationGeneration = operationGeneration,
-            )
-            if (!isActiveOperation(profileId, operationGeneration)) return
-            deltaCursorEventId = cursorBeforeSnapshot
-            deltaInitialized = true
-            persist()
-            log.d {
-                "Watch progress delta initialized for profile $profileId: cursor=$deltaCursorEventId " +
-                    "entries=${localEntryCount()}"
-            }
+            pullNuvioSnapshotFromServer(profileId = profileId, operationGeneration = operationGeneration)
             return
         }
 
         var cursor = deltaCursorEventId
         var changed = false
-        var totalUpserts = 0
-        var totalDeletes = 0
-        var preservedLocalItems = false
         var cursorAdvanced = false
         var page = 1
 
@@ -719,31 +662,12 @@ object WatchProgressRepository {
                 break
             }
 
-            val firstEvent = events.firstOrNull()?.eventId
-            val lastEvent = events.lastOrNull()?.eventId
-            val eventUpserts = events.count { it.operation.equals(WATCH_PROGRESS_DELTA_OPERATION_UPSERT, ignoreCase = true) }
-            val eventDeletes = events.count { it.operation.equals(WATCH_PROGRESS_DELTA_OPERATION_DELETE, ignoreCase = true) }
-            log.d {
-                "Watch progress delta page $page fetched ${events.size} events for profile $profileId " +
-                    "first=$firstEvent last=$lastEvent upserts=$eventUpserts deletes=$eventDeletes"
-            }
-
-            val pageResult = applyWatchProgressDeltaEvents(events = events)
-            changed = pageResult.changed || changed
-            totalUpserts += pageResult.appliedUpserts
-            totalDeletes += pageResult.appliedDeletes
-            preservedLocalItems = preservedLocalItems || pageResult.preservedLocalItems
+            changed = applyWatchProgressDeltaEvents(events = events) || changed
             val previousCursor = cursor
             cursor = maxOf(cursor, events.maxOf { it.eventId })
             cursorAdvanced = cursorAdvanced || cursor > previousCursor
             deltaCursorEventId = cursor
             deltaInitialized = true
-            log.d {
-                "Watch progress delta page $page applied for profile $profileId: " +
-                    "appliedUpserts=${pageResult.appliedUpserts} appliedDeletes=${pageResult.appliedDeletes} " +
-                    "preservedLocal=${pageResult.preservedLocalItems} newCursor=$cursor"
-            }
-
             if (events.size < WATCH_PROGRESS_DELTA_PAGE_SIZE) break
             page += 1
         }
@@ -762,7 +686,6 @@ object WatchProgressRepository {
         }
         log.d {
             "Watch progress delta sync finished for profile $profileId: changed=$changed " +
-                "appliedUpserts=$totalUpserts appliedDeletes=$totalDeletes preservedLocal=$preservedLocalItems " +
                 "cursor=$deltaCursorEventId entries=${localEntryCount()}"
         }
     }
@@ -771,13 +694,13 @@ object WatchProgressRepository {
         profileId: Int,
         resetDeltaState: Boolean,
         operationGeneration: Long,
-        preserveLocalEntries: Boolean = true,
     ) {
-        val serverEntries = syncAdapter.pull(profileId = profileId)
+        val pulledEntries = syncAdapter.pull(profileId = profileId)
         if (!isActiveOperation(profileId, operationGeneration)) return
+        val serverEntries = pulledEntries.filterNot { isPendingDelete(it.resolvedProgressKey(), it.lastWatched) }
         log.d {
             "Watch progress snapshot fetched ${serverEntries.size} entries for profile $profileId " +
-                "resetDeltaState=$resetDeltaState preserveLocalEntries=$preserveLocalEntries"
+                "resetDeltaState=$resetDeltaState"
         }
         val localBeforePull = localEntriesSnapshot()
         val reconciliation = reconcileLocalProgressKeysWithSnapshot(
@@ -786,25 +709,12 @@ object WatchProgressRepository {
         )
         migrateDirtyProgressKeys(reconciliation.migratedKeys)
         val dirtyBeforeApply = dirtyProgressKeysSnapshot()
-        val updatedEntries = if (preserveLocalEntries) {
-            mergeWatchProgressEntriesPreservingUnsynced(
-                serverEntries = serverEntries,
-                localEntries = reconciliation.entries,
-                dirtyProgressKeys = dirtyBeforeApply,
-            )
-        } else {
-            val newestRemoteByKey = linkedMapOf<String, WatchProgressEntry>()
-            serverEntries.forEach { record ->
-                val key = record.resolvedProgressKey()
-                val candidate = record.toWatchProgressEntry(cached = null)
-                val existing = newestRemoteByKey[key]
-                if (existing == null || candidate.isFresherThan(existing)) {
-                    newestRemoteByKey[key] = candidate
-                }
-            }
-            newestRemoteByKey
-        }
-        replaceLocalEntries(updatedEntries)
+        val updatedEntries = mergeWatchProgressEntriesPreservingUnsynced(
+            serverEntries = serverEntries,
+            localEntries = reconciliation.entries,
+            dirtyProgressKeys = dirtyBeforeApply,
+        )
+        replaceLocalEntries(updatedEntries.values)
         acknowledgeDirtyProgressFromSnapshot(
             serverEntries = serverEntries,
             localEntriesBeforeApply = reconciliation.entries,
@@ -827,11 +737,8 @@ object WatchProgressRepository {
 
     private fun applyWatchProgressDeltaEvents(
         events: Collection<ProgressDeltaEvent>,
-    ): WatchProgressDeltaApplyResult {
+    ): Boolean {
         var changed = false
-        var appliedUpserts = 0
-        var appliedDeletes = 0
-        var preservedLocalItems = false
         val latestEventByProgressKey = linkedMapOf<String, ProgressDeltaEvent>()
         events.sortedBy(ProgressDeltaEvent::eventId).forEach { event ->
             val progressKey = event.resolvedProgressKey()
@@ -843,7 +750,7 @@ object WatchProgressRepository {
                     latestEventByProgressKey[progressKey] = event
                 }
                 WATCH_PROGRESS_DELTA_OPERATION_UPSERT -> {
-                    if (event.videoId.isNotBlank()) {
+                    if (event.videoId.isNotBlank() && !isPendingDelete(progressKey, event.lastWatched)) {
                         latestEventByProgressKey[progressKey] = event
                     }
                 }
@@ -862,29 +769,20 @@ object WatchProgressRepository {
                 WatchProgressDeltaDecisionType.UPSERT -> {
                     upsertLocalEntry(requireNotNull(decision.updatedEntry))
                     changed = true
-                    appliedUpserts += 1
                 }
                 WatchProgressDeltaDecisionType.DELETE -> {
                     if (removeLocalEntry(progressKey) != null) {
                         changed = true
-                        appliedDeletes += 1
                     }
                 }
-                WatchProgressDeltaDecisionType.PRESERVE_LOCAL -> {
-                    preservedLocalItems = true
-                }
+                WatchProgressDeltaDecisionType.PRESERVE_LOCAL,
                 WatchProgressDeltaDecisionType.IGNORE -> Unit
             }
             if (decision.clearsDirtyProgress) {
                 clearProgressDirty(progressKey)
             }
         }
-        return WatchProgressDeltaApplyResult(
-            appliedUpserts = appliedUpserts,
-            appliedDeletes = appliedDeletes,
-            preservedLocalItems = preservedLocalItems,
-            changed = changed,
-        )
+        return changed
     }
 
     internal fun decideWatchProgressDeltaEvent(
@@ -957,6 +855,22 @@ object WatchProgressRepository {
             progressKey = resolvedProgressKey(),
         )
 
+    /** The freshest server record of each progress key, filled in from the local entry of that key. */
+    private fun Collection<ProgressSyncRecord>.newestEntriesByProgressKey(
+        cached: Map<String, WatchProgressEntry>,
+    ): LinkedHashMap<String, WatchProgressEntry> {
+        val newest = linkedMapOf<String, WatchProgressEntry>()
+        forEach { record ->
+            val key = record.resolvedProgressKey()
+            val candidate = record.toWatchProgressEntry(cached = cached[key])
+            val existing = newest[key]
+            if (existing == null || candidate.isFresherThan(existing)) {
+                newest[key] = candidate
+            }
+        }
+        return newest
+    }
+
     private fun ProgressDeltaEvent.toProgressSyncRecord(): ProgressSyncRecord =
         ProgressSyncRecord(
             progressKey = progressKey,
@@ -983,15 +897,7 @@ object WatchProgressRepository {
             reconciliation.migratedKeys[key] ?: key
         }
         val localByProgressKey = reconciliation.entries.newestByProgressKey()
-        val merged = linkedMapOf<String, WatchProgressEntry>()
-        serverEntries.forEach { record ->
-            val progressKey = record.resolvedProgressKey()
-            val candidate = record.toWatchProgressEntry(cached = localByProgressKey[progressKey])
-            val existing = merged[progressKey]
-            if (existing == null || candidate.isFresherThan(existing)) {
-                merged[progressKey] = candidate
-            }
-        }
+        val merged = serverEntries.newestEntriesByProgressKey(cached = localByProgressKey)
 
         localByProgressKey.forEach { (progressKey, localEntry) ->
             val remoteEntry = merged[progressKey]
@@ -1012,6 +918,7 @@ object WatchProgressRepository {
 
         val fingerprint = readiness.fingerprint
         if (!metadataResolutionRetryCoordinator.requestForProviders(fingerprint)) return
+        clearMetadataEnrichmentAttempts()
         resolveRemoteMetadata()
     }
 
@@ -1032,7 +939,14 @@ object WatchProgressRepository {
     private fun isMetadataEnrichmentBackedOff(entry: WatchProgressEntry): Boolean =
         synchronized(metadataEnrichmentLock) {
             val attempts = metadataEnrichmentAttempts[entry.videoId] ?: 0
-            attempts >= WATCH_PROGRESS_METADATA_ENRICHMENT_MAX_ATTEMPTS
+            // Old failures expire, so an add-on that has recovered is asked again.
+            val age = WatchProgressClock.nowEpochMs() - (metadataEnrichmentFailedAt[entry.videoId] ?: 0L)
+            if (age >= WATCH_PROGRESS_METADATA_ENRICHMENT_BACKOFF_MS) {
+                metadataEnrichmentAttempts.remove(entry.videoId)
+                false
+            } else {
+                attempts >= WATCH_PROGRESS_METADATA_ENRICHMENT_MAX_ATTEMPTS
+            }
         }
 
     private fun recordMetadataEnrichmentFailure(entries: List<WatchProgressEntry>) {
@@ -1040,6 +954,7 @@ object WatchProgressRepository {
             entries.forEach { entry ->
                 val attempts = (metadataEnrichmentAttempts[entry.videoId] ?: 0) + 1
                 metadataEnrichmentAttempts[entry.videoId] = attempts
+                metadataEnrichmentFailedAt[entry.videoId] = WatchProgressClock.nowEpochMs()
             }
         }
     }
@@ -1148,6 +1063,7 @@ object WatchProgressRepository {
                     currentProviderFingerprint = currentReadiness.fingerprint.takeIf { currentReadiness.isReady },
                 )
                 if (shouldRetry && hasLoaded && activeProgressProvider()?.providesCompleteMetadata != true) {
+                    clearMetadataEnrichmentAttempts()
                     resolveRemoteMetadata()
                 } else {
                     scheduleIncompleteMetadataRetryIfNeeded(
@@ -1170,7 +1086,7 @@ object WatchProgressRepository {
         if (!hasLoaded || activeProgressProvider()?.providesCompleteMetadata == true) return
         if (!isActiveOperation(profileId, generation)) return
 
-        val stillMissingKeys = localEntriesSnapshot()
+        val stillMissingKeys = currentEntries()
             .filter(WatchProgressEntry::needsRemoteMetadataEnrichment)
             .continueWatchingEntries(limit = WATCH_PROGRESS_METADATA_RESOLUTION_LIMIT)
             .map { "${it.parentMetaId}|${it.contentType}" }
@@ -1238,17 +1154,14 @@ object WatchProgressRepository {
         syncRemote: Boolean = true,
     ) {
         ensureLoaded()
-        upsert(session = session, snapshot = snapshot, persist = true, syncRemote = syncRemote)
+        upsert(session = session, snapshot = snapshot, syncRemote = syncRemote)
     }
 
     fun flushPlaybackProgress(
         session: WatchProgressPlaybackSession,
         snapshot: PlayerPlaybackSnapshot,
         syncRemote: Boolean = true,
-    ) {
-        ensureLoaded()
-        upsert(session = session, snapshot = snapshot, persist = true, syncRemote = syncRemote)
-    }
+    ) = upsertPlaybackProgress(session = session, snapshot = snapshot, syncRemote = syncRemote)
 
     fun applyExternalProgress(entries: List<WatchProgressEntry>) {
         ensureLoaded()
@@ -1284,7 +1197,10 @@ object WatchProgressRepository {
             }
             val locallyRemovedEntries = removeStoredLocalEntries(entriesToRemove)
             provider.applyOptimisticRemoval(entriesToRemove)
-            if (locallyRemovedEntries.isNotEmpty()) persist()
+            if (locallyRemovedEntries.isNotEmpty()) {
+                persist()
+                pushDeleteToServer(locallyRemovedEntries)
+            }
             publish()
             if (entriesToRemove.isNotEmpty()) {
                 syncScope.launch {
@@ -1328,7 +1244,10 @@ object WatchProgressRepository {
         activeProgressProvider()?.let { provider ->
             val locallyRemovedEntries = removeStoredLocalEntries(entriesToRemove)
             provider.applyOptimisticRemoval(entriesToRemove)
-            if (locallyRemovedEntries.isNotEmpty()) persist()
+            if (locallyRemovedEntries.isNotEmpty()) {
+                persist()
+                pushDeleteToServer(locallyRemovedEntries)
+            }
             publish()
             syncScope.launch {
                 removeProviderProgress(provider, entriesToRemove, "remove playback progress")
@@ -1394,7 +1313,6 @@ object WatchProgressRepository {
     private fun upsert(
         session: WatchProgressPlaybackSession,
         snapshot: PlayerPlaybackSnapshot,
-        persist: Boolean,
         syncRemote: Boolean,
     ) {
         val targetProfileId = session.profileId
@@ -1455,11 +1373,7 @@ object WatchProgressRepository {
             ) {
                 return
             }
-            val entry = if (persist) {
-                upsertStoredProfileProgress(profileId = targetProfileId, entry = resolvedEntry)
-            } else {
-                resolvedEntry
-            }
+            val entry = upsertStoredProfileProgress(profileId = targetProfileId, entry = resolvedEntry)
             if (syncRemote) {
                 pushScrobbleToServer(entry = entry, profileId = targetProfileId)
             }
@@ -1493,7 +1407,7 @@ object WatchProgressRepository {
         markProgressDirty(entry)
         progressProvider?.applyOptimisticProgress(entry)
         publish()
-        if (persist) persist()
+        persist()
         if (entry.needsRemoteMetadataEnrichment() && !isMetadataEnrichmentBackedOff(entry)) {
             resolveRemoteMetadata()
         }
@@ -1514,12 +1428,7 @@ object WatchProgressRepository {
         profileId: Int,
         entry: WatchProgressEntry,
     ): WatchProgressEntry {
-        val payload = WatchProgressStorage.loadPayload(profileId).orEmpty().trim()
-        val storedPayload = if (payload.isNotEmpty()) {
-            WatchProgressCodec.decodePayload(payload)
-        } else {
-            StoredWatchProgressPayload()
-        }
+        val storedPayload = readStoredPayload(profileId) ?: StoredWatchProgressPayload()
         val resolvedEntry = storedPayload.entries.resolveIdentityForUpsert(entry)
         val progressKey = resolvedEntry.resolvedProgressKey()
         val updatedEntries = storedPayload.entries
@@ -1532,6 +1441,7 @@ object WatchProgressRepository {
                 deltaCursorEventId = storedPayload.deltaCursorEventId,
                 deltaInitialized = storedPayload.deltaInitialized,
                 dirtyProgressKeys = storedPayload.dirtyProgressKeys + progressKey,
+                pendingDeletes = storedPayload.pendingDeletes.filterNot { it.resolvedProgressKey() == progressKey },
             ),
         )
         return resolvedEntry
@@ -1541,13 +1451,7 @@ object WatchProgressRepository {
         profileId: Int,
         entry: WatchProgressEntry,
     ): WatchProgressEntry {
-        val payload = WatchProgressStorage.loadPayload(profileId).orEmpty().trim()
-        val storedEntries = if (payload.isEmpty()) {
-            emptyList()
-        } else {
-            WatchProgressCodec.decodePayload(payload).entries
-        }
-        return storedEntries.resolveIdentityForUpsert(entry)
+        return readStoredPayload(profileId)?.entries.orEmpty().resolveIdentityForUpsert(entry)
     }
 
     private fun pushScrobbleToServer(entry: WatchProgressEntry, profileId: Int) {
@@ -1573,6 +1477,13 @@ object WatchProgressRepository {
         if (auth.isAnonymous || auth.userId != accountId || !ProfileRepository.hasLoadedProfilesFor(accountId)) return
         ensureLoaded()
         val generation = profileGeneration.takeIf { profileId == currentProfileId }
+        if (generation != null) {
+            val deletes = pendingDeletes.value.values.filterNot { ServerItemRef.isServerId(it.parentMetaId) }
+            if (deletes.isNotEmpty()) {
+                syncAdapter.delete(profileId, deletes)
+                settlePendingDeletes(profileId, deletes)
+            }
+        }
         val pending = if (generation != null) {
             synchronized(entriesLock) {
                 entriesByProgressKey.filterKeys { it in dirtyProgressKeys }.values.toList()
@@ -1581,7 +1492,7 @@ object WatchProgressRepository {
             val payload = WatchProgressStorage.loadPayload(profileId)?.takeIf { it.isNotBlank() } ?: return
             val stored = WatchProgressCodec.decodePayload(payload)
             stored.entries.filter { it.resolvedProgressKey() in stored.dirtyProgressKeys }
-        }
+        }.filterNot { ServerItemRef.isServerId(it.parentMetaId) }
         if (pending.isEmpty()) return
         syncAdapter.push(profileId, pending)
         if ((AuthRepository.state.value as? AuthState.Authenticated)?.userId != accountId) return
@@ -1592,17 +1503,43 @@ object WatchProgressRepository {
     }
 
     private fun pushDeleteToServer(entries: Collection<WatchProgressEntry>) {
-        if (activeSource.providerId != null) return
+        val removedAt = WatchProgressClock.nowEpochMs()
+        pendingDeletes.update { deletes ->
+            deletes + entries.associate { it.resolvedProgressKey() to it.copy(lastUpdatedEpochMs = removedAt) }
+        }
+        persist()
         val entries = entries.filterNot { ServerItemRef.isServerId(it.parentMetaId) }
         val profileId = currentProfileId
         accountScopeSnapshot().launch {
             runCatching {
                 if (entries.isEmpty()) return@runCatching
                 syncAdapter.delete(profileId = profileId, entries = entries)
+                settlePendingDeletes(profileId, entries)
             }.onFailure { e ->
                 log.e(e) { "Failed to push watch progress delete" }
             }
         }
+    }
+
+    /** True for a server row this device removed afterwards. Newer playback from elsewhere cancels the removal. */
+    private fun isPendingDelete(progressKey: String, lastWatchedEpochMs: Long): Boolean {
+        val removed = pendingDeletes.value[progressKey] ?: return false
+        if (lastWatchedEpochMs <= removed.lastUpdatedEpochMs) return true
+        pendingDeletes.update { it - progressKey }
+        return false
+    }
+
+    private fun settlePendingDeletes(profileId: Int, entries: Collection<WatchProgressEntry>) {
+        if (profileId != currentProfileId) return
+        val keys = entries.map { it.resolvedProgressKey() }.toSet()
+        pendingDeletes.update { it - keys }
+        persist()
+    }
+
+    /** Lets an exit wait, within its own time limit, for uploads in flight and saves not yet on disk. */
+    suspend fun awaitPendingWrites() {
+        accountScopeSnapshot().coroutineContext[Job]?.children?.toList()?.joinAll()
+        while (synchronized(persistLock) { pendingPersists.isNotEmpty() }) delay(20)
     }
 
     private fun publish() {
@@ -1625,6 +1562,7 @@ object WatchProgressRepository {
             deltaCursorEventId = deltaCursorEventId,
             deltaInitialized = deltaInitialized,
             dirtyProgressKeys = dirtyProgressKeysSnapshot(),
+            pendingDeletes = pendingDeletes.value.values.toList(),
         )
         val pending = synchronized(persistLock) {
             persistSequence += 1
@@ -1639,6 +1577,7 @@ object WatchProgressRepository {
                 deltaCursorEventId = pending.deltaCursorEventId,
                 deltaInitialized = pending.deltaInitialized,
                 dirtyProgressKeys = pending.dirtyProgressKeys,
+                pendingDeletes = pending.pendingDeletes,
             )
             synchronized(persistLock) {
                 if (pending.sequence <= (persistedSequences[profileId] ?: 0L)) return@synchronized
@@ -1694,9 +1633,7 @@ object WatchProgressRepository {
         profileId: Int,
         pushedEntries: Collection<WatchProgressEntry>,
     ) {
-        val payload = WatchProgressStorage.loadPayload(profileId).orEmpty().trim()
-        if (payload.isEmpty()) return
-        val storedPayload = WatchProgressCodec.decodePayload(payload)
+        val storedPayload = readStoredPayload(profileId) ?: return
         val storedByKey = storedPayload.entries.newestByProgressKey()
         val acknowledgedKeys = pushedEntries.mapNotNullTo(mutableSetOf()) { pushed ->
             val key = pushed.resolvedProgressKey()
@@ -1719,6 +1656,7 @@ object WatchProgressRepository {
                 deltaCursorEventId = storedPayload.deltaCursorEventId,
                 deltaInitialized = storedPayload.deltaInitialized,
                 dirtyProgressKeys = remainingDirtyKeys,
+                pendingDeletes = storedPayload.pendingDeletes,
             ),
         )
     }
@@ -1801,6 +1739,7 @@ object WatchProgressRepository {
     }
 
     private fun markProgressDirty(entry: WatchProgressEntry) {
+        pendingDeletes.update { it - entry.resolvedProgressKey() }
         synchronized(entriesLock) {
             dirtyProgressKeys += entry.resolvedProgressKey()
         }
@@ -1830,15 +1769,7 @@ object WatchProgressRepository {
     ) {
         if (dirtyKeysBeforeApply.isEmpty()) return
         val localByKey = localEntriesBeforeApply.newestByProgressKey()
-        val remoteByKey = linkedMapOf<String, WatchProgressEntry>()
-        serverEntries.forEach { record ->
-            val key = record.resolvedProgressKey()
-            val candidate = record.toWatchProgressEntry(cached = localByKey[key])
-            val existing = remoteByKey[key]
-            if (existing == null || candidate.isFresherThan(existing)) {
-                remoteByKey[key] = candidate
-            }
-        }
+        val remoteByKey = serverEntries.newestEntriesByProgressKey(cached = localByKey)
         synchronized(entriesLock) {
             dirtyKeysBeforeApply.forEach { key ->
                 val local = localByKey[key]
@@ -1853,12 +1784,6 @@ object WatchProgressRepository {
     private fun replaceLocalEntries(entries: Collection<WatchProgressEntry>) {
         synchronized(entriesLock) {
             entriesByProgressKey = entries.newestByProgressKey().toMutableMap()
-        }
-    }
-
-    private fun replaceLocalEntries(entries: Map<String, WatchProgressEntry>) {
-        synchronized(entriesLock) {
-            entriesByProgressKey = entries.values.newestByProgressKey().toMutableMap()
         }
     }
 
@@ -1880,7 +1805,6 @@ object WatchProgressRepository {
         parentMetaId: String?,
     ): List<WatchProgressEntry> =
         synchronized(entriesLock) {
-            if (videoIds.isEmpty()) return@synchronized emptyList()
             val ids = videoIds.toSet()
             val keysToRemove = entriesByProgressKey
                 .filterValues { entry ->
@@ -1902,15 +1826,6 @@ object WatchProgressRepository {
 
     fun activeProviderOwnsCompletedHistoryProjection(): Boolean =
         activeProgressProvider()?.ownsCompletedHistoryProjection == true
-
-    fun activeProviderContinueWatchingCutoffEpochMs(
-        daysCap: Int,
-        nowEpochMs: Long,
-    ): Long? = activeProgressProvider()?.continueWatchingCutoffEpochMs(daysCap, nowEpochMs)
-
-    fun shouldUseAsNextUpSeed(entry: WatchProgressEntry, nowEpochMs: Long): Boolean =
-        activeProgressProvider()?.shouldUseAsNextUpSeed(entry, nowEpochMs)
-            ?: entry.shouldUseAsCompletedSeedForContinueWatching()
 
     suspend fun prepareNextUpProgressEntries(
         entries: List<WatchProgressEntry>,

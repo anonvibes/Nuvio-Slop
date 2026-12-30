@@ -14,11 +14,4 @@ for (const name of sources) {
   }
 }
 schema.$defs.Request.properties.method.enum = [...methods];
-for (const topic of ['dataSaver', 'servers', 'plugins', 'libraryExtras', 'watched', 'cloud', 'playbackSettings', 'metadataSettings', 'p2p', 'homeExtras', 'authOptions', 'party', 'integrations', 'tmdb', 'mdblist', 'debrid', 'simkl', 'trackingSettings', 'collections', 'collectionEditor', 'folderDetail', 'about', 'advanced', 'streamSelection']) {
-  if (!schema.$defs.Event.properties.topic.enum.includes(topic)) schema.$defs.Event.properties.topic.enum.push(topic);
-}
 fs.writeFileSync(schemaPath, JSON.stringify(schema, null, 2) + '\n');
-const rustPath = path.join(root, 'desktop-ui/src-tauri/src/main.rs');
-const rust = fs.readFileSync(rustPath, 'utf8').replace(/const ALLOWED_METHODS: &\[&str\] = &\[[\s\S]*?\];/,
-  'const ALLOWED_METHODS: &[&str] = &[\n' + [...methods].map(method => `    "${method}",`).join('\n') + '\n];');
-fs.writeFileSync(rustPath, rust);

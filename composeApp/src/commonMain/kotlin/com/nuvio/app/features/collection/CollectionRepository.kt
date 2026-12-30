@@ -1,6 +1,8 @@
 package com.nuvio.app.features.collection
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.core.auth.AuthRepository
+import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.features.addons.AddonRepository
 import com.nuvio.app.features.addons.ManagedAddon
 import com.nuvio.app.features.addons.enabledAddons
@@ -30,10 +32,7 @@ import nuvio.composeapp.generated.resources.collections_import_error_folder_blan
 import nuvio.composeapp.generated.resources.collections_import_error_folder_duplicate_id
 import nuvio.composeapp.generated.resources.collections_import_error_invalid_json
 import nuvio.composeapp.generated.resources.collections_import_error_source_blank_fields
-import nuvio.composeapp.generated.resources.collections_import_error_trakt_list_id
 import org.jetbrains.compose.resources.getString
-import kotlin.uuid.ExperimentalUuidApi
-import kotlin.uuid.Uuid
 
 object CollectionRepository {
     private val log = Logger.withTag("CollectionRepository")
@@ -76,11 +75,7 @@ object CollectionRepository {
         rawCollectionsJson = JsonArray(emptyList())
     }
 
-    fun clearLocalState() {
-        hasLoaded = false
-        _collections.value = emptyList()
-        rawCollectionsJson = JsonArray(emptyList())
-    }
+    fun clearLocalState() = onProfileChanged()
 
     fun getCollection(id: String): Collection? =
         _collections.value.find { it.id == id }
@@ -105,21 +100,6 @@ object CollectionRepository {
         ensureLoaded()
         _collections.value = _collections.value.filter { it.id != collectionId }
         persist()
-    }
-
-    fun setCollections(collections: List<Collection>) {
-        ensureLoaded()
-        val normalized = normalizeCollections(collections, source = "setCollections")
-        _collections.value = CollectionMobileSettingsRepository.applyToCollections(normalized)
-        persist()
-    }
-
-    fun moveUp(index: Int) {
-        moveByIndex(index, index - 1)
-    }
-
-    fun moveDown(index: Int) {
-        moveByIndex(index, index + 1)
     }
 
     fun moveByIndex(fromIndex: Int, toIndex: Int) {
@@ -179,15 +159,10 @@ object CollectionRepository {
         }
     }
 
-    @OptIn(ExperimentalUuidApi::class)
-    fun generateId(): String = Uuid.random().toString()
-
     fun getAvailableCatalogs(): List<AvailableCatalog> {
         val addons = AddonRepository.uiState.value.addons.enabledAddons()
-        return addons.mapNotNull { addon ->
-            val manifest = addon.manifest ?: return@mapNotNull null
-            addon to manifest
-        }.flatMap { (addon, manifest) ->
+        return addons.flatMap { addon ->
+            val manifest = addon.manifest ?: return@flatMap emptyList<AvailableCatalog>()
             manifest.catalogs
                 .filter { catalog ->
                     catalog.requiredExtraNames().all { it.equals("genre", ignoreCase = true) }
@@ -242,6 +217,9 @@ object CollectionRepository {
         runCatching {
             CollectionStorage.savePayload(mergedCollectionsJson().toString())
             if (sync) {
+                // Only an account's edits are owed to the server; a guest's must not replace it at sign-in.
+                val auth = AuthRepository.state.value
+                if (auth is AuthState.Authenticated && !auth.isAnonymous) CollectionStorage.saveUnsent(true)
                 _localChangeEvents.tryEmit(Unit)
             }
         }.onFailure { e ->
@@ -282,7 +260,6 @@ internal sealed interface CollectionImportModelError {
     data class BlankFolderId(val folderIndex: Int, val collectionTitle: String) : CollectionImportModelError
     data class DuplicateFolderId(val folderId: String, val collectionTitle: String) : CollectionImportModelError
     data class BlankFolderTitle(val folderId: String, val collectionTitle: String) : CollectionImportModelError
-    data class InvalidTraktListId(val sourceIndex: Int, val folderTitle: String) : CollectionImportModelError
     data class BlankSourceFields(val sourceIndex: Int, val folderTitle: String) : CollectionImportModelError
 }
 
@@ -311,11 +288,7 @@ internal fun validateImportModel(collections: List<Collection>): CollectionImpor
                 return CollectionImportModelError.BlankFolderTitle(f.id, c.title)
             }
             f.resolvedSources.forEachIndexed { si, s ->
-                if (s.hasInvalidTraktListId()) {
-                    return CollectionImportModelError.InvalidTraktListId(si + 1, f.title)
-                }
-
-                val invalidAddon = !s.isTmdb && !s.isTrakt &&
+                val invalidAddon = !s.isTmdb && !s.isUnsupported &&
                     (s.addonId.isNullOrBlank() || s.type.isNullOrBlank() || s.catalogId.isNullOrBlank())
                 val invalidTmdb = s.isTmdb &&
                     s.tmdbSourceType.isNullOrBlank()
@@ -343,8 +316,6 @@ private fun CollectionImportModelError.localizedMessage(): String =
                 getString(Res.string.collections_import_error_folder_duplicate_id, folderId, collectionTitle)
             is CollectionImportModelError.BlankFolderTitle ->
                 getString(Res.string.collections_import_error_folder_blank_title, folderId, collectionTitle)
-            is CollectionImportModelError.InvalidTraktListId ->
-                getString(Res.string.collections_import_error_trakt_list_id, sourceIndex, folderTitle)
             is CollectionImportModelError.BlankSourceFields ->
                 getString(Res.string.collections_import_error_source_blank_fields, sourceIndex, folderTitle)
         }

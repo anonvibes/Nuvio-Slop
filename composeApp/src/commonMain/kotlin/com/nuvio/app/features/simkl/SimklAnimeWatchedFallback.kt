@@ -28,8 +28,8 @@ object SimklAnimeWatchedFallback {
     }
 
     /**
-     * Called when snapshot refreshes — clear optimistic removals since
-     * the snapshot now reflects the true state.
+     * Called on every Simkl sync state change (including loading changes that
+     * still carry the old snapshot) to drop the optimistic removals.
      */
     fun clearOptimisticRemovals() {
         optimisticallyRemoved.clear()

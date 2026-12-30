@@ -1,6 +1,5 @@
 package com.nuvio.app.features.discordrpc
 
-import com.nuvio.app.AppScreenTab
 import com.nuvio.app.core.ui.PresenceSnapshot
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -31,7 +30,7 @@ class DiscordIpcClientTest {
         val published = mutableListOf<DiscordActivity>()
         client.publishPresence(
             flowOf(
-                PresenceSnapshot.Tab(AppScreenTab.Home),
+                PresenceSnapshot.Details("Home"),
                 PresenceSnapshot.Player(
                     title = "Dune: Prophecy",
                     episodeLabel = "S1E2 - Two Wolves",
@@ -47,7 +46,7 @@ class DiscordIpcClientTest {
         assertEquals(2, published.size)
         val sent = pipe.setActivityRequests.map { it["args"]!!.jsonObject["activity"]!!.jsonObject }
         assertEquals(3, sent.size)
-        assertEquals("Browsing Home", sent[0].text("details"))
+        assertEquals("Viewing Home", sent[0].text("details"))
         assertEquals("Dune: Prophecy", sent[1].text("name"))
         assertTrue("assets" in sent[1])
         val retry = sent[2]

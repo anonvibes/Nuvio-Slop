@@ -41,7 +41,7 @@ describe('scroll restoration store', () => {
     expect(shouldResetMainScroll('/search', 'PUSH')).toBe(false);
   });
 
-  it('restores the saved offset and yields to user scrolling', () => {
+  it('restores the saved offset', () => {
     vi.useFakeTimers();
     try {
       document.body.innerHTML = '<main class="main-area" style="height:100px;overflow:auto"><div style="height:2000px"></div></main>';

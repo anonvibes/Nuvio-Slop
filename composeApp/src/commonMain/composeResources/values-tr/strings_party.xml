@@ -40,17 +40,12 @@
     <string name="party_removed">Birlikte izlemeden çıkarıldınız</string>
     <string name="party_ended">Birlikte izleme sona erdi</string>
     <string name="party_media_changed">Oda artık %1$s izliyor</string>
-    <string name="party_join_title">Birlikte izlemeye katıl</string>
-    <string name="party_join_description">Arkadaşınızın paylaştığı 6 karakterlik kodu girin.</string>
-    <string name="party_join_action">Katıl</string>
     <string name="party_error_not_found">Bu kodla bir oda bulunamadı.</string>
     <string name="party_error_full">Bu oda dolu.</string>
     <string name="party_error_removed">Bu odaya katılamazsınız.</string>
     <string name="party_error_ended">Bu birlikte izleme sona erdi.</string>
     <string name="party_error_rate_limited">Çok fazla deneme. Birkaç dakika sonra tekrar deneyin.</string>
     <string name="party_error_network">Odaya ulaşılamadı. Bağlantınızı kontrol edin.</string>
-    <string name="party_settings_description">Oda koduyla arkadaşlarınıza katılın</string>
-    <string name="party_source">Odanın kaynağı</string>
     <string name="party_episode_format">S%1$d E%2$d</string>
     <string name="party_host_only_title">Oynatmayı yalnızca ben yöneteyim</string>
     <string name="party_host_only_description">Diğerleri yine de kendileri için duraklatabilir veya geri sarabilir.</string>
@@ -66,14 +61,10 @@
     <string name="party_action_resumed">%1$s devam ettirdi</string>
     <string name="party_action_seeked">%1$s %2$s konumuna atladı</string>
     <string name="party_action_speed">%1$s hızı %2$s yaptı</string>
-    <string name="party_joined_title">İçeridesiniz</string>
-    <string name="party_hosted_by">Ev sahibi: %1$s</string>
     <string name="party_open_seat">Bir arkadaş davet edin</string>
-    <string name="party_host_hint">Ev sahibi olmak için odayı oynatıcıdan başlatın.</string>
     <string name="party_share_title">Yayınımı paylaş</string>
     <string name="party_share_description">Arkadaşlarınız kendi kaynaklarını seçmek yerine sizin bağlantınızı oynatabilir. Bağlantıda debrid anahtarınız bulunabilir.</string>
     <string name="party_share_unavailable">Bu yayın paylaşılamaz.</string>
-    <string name="party_shared_by">%1$s paylaştı</string>
     <string name="party_tab_party">Parti</string>
     <string name="party_tab_chat">Sohbet</string>
     <string name="party_chat_empty_title">Henüz mesaj yok</string>
@@ -82,6 +73,4 @@
     <string name="party_chat_send">Gönder</string>
     <string name="party_chat_not_sent">Gönderilemedi. Tekrar denemek için dokunun</string>
     <string name="party_chat_new_messages">Yeni mesajlar</string>
-    <string name="party_companion_chatting_as">%1$s olarak sohbet ediliyor</string>
-    <string name="party_companion_seat_left">Diğer cihazınız izleme partisinden ayrıldı.</string>
 </resources>

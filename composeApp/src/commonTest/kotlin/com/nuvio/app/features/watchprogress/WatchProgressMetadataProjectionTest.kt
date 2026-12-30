@@ -41,13 +41,13 @@ class WatchProgressMetadataProjectionTest {
         val raw = entry(source = WatchProgressSourceSimklPlayback)
         val overlay = ProviderProgressMetadataOverlay()
         overlay.put(
-            source = WatchProgressSource.SIMKL,
+            source = WatchProgressSource.MDBLIST,
             key = raw.metadataKey(),
             metadata = metadata(),
         )
 
         val projected = overlay.project(
-            source = WatchProgressSource.TRAKT,
+            source = WatchProgressSource.SIMKL,
             entries = listOf(raw),
         ).single()
 

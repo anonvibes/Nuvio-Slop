@@ -4,7 +4,6 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.features.addons.AddonRepository
 import com.nuvio.app.features.catalog.CATALOG_PAGE_SIZE
 import com.nuvio.app.features.catalog.CatalogPage
-import com.nuvio.app.features.catalog.CatalogTarget
 import com.nuvio.app.features.catalog.fetchCatalogPage
 import com.nuvio.app.features.catalog.mergeCatalogItems
 import com.nuvio.app.features.catalog.nextCatalogPaginationState
@@ -12,11 +11,9 @@ import com.nuvio.app.features.catalog.supportsPagination
 import com.nuvio.app.core.poster.withCustomPosterUrls
 import com.nuvio.app.core.i18n.localizedMediaTypeLabel
 import com.nuvio.app.features.home.HomeCatalogSettingsRepository
-import com.nuvio.app.features.home.HomeCatalogSection
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.filterReleasedItems
 import com.nuvio.app.features.home.stableKey
-import com.nuvio.app.features.trakt.TraktPublicListSourceResolver
 import com.nuvio.app.features.watchprogress.CurrentDateProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,8 +27,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.collections_folder_addon_not_found
-import nuvio.composeapp.generated.resources.collections_folder_trakt_movie_list
-import nuvio.composeapp.generated.resources.collections_folder_trakt_series_list
 import nuvio.composeapp.generated.resources.collections_tab_all
 import nuvio.composeapp.generated.resources.home_catalog_default_title
 import org.jetbrains.compose.resources.getString
@@ -69,26 +64,6 @@ data class FolderDetailUiState(
 ) {
     val selectedTab: FolderTab?
         get() = tabs.getOrNull(selectedTabIndex)
-
-    val selectedTabCanLoadMore: Boolean
-        get() {
-            val currentTab = selectedTab ?: return false
-            return if (currentTab.isAllTab) {
-                tabs.any { !it.isAllTab && it.canLoadMore }
-            } else {
-                currentTab.canLoadMore
-            }
-        }
-
-    val selectedTabIsLoadingMore: Boolean
-        get() {
-            val currentTab = selectedTab ?: return false
-            return if (currentTab.isAllTab) {
-                tabs.any { !it.isAllTab && it.isLoadingMore }
-            } else {
-                currentTab.isLoadingMore
-            }
-        }
 }
 
 object FolderDetailRepository {
@@ -133,7 +108,7 @@ object FolderDetailRepository {
             return
         }
 
-        val sources = folder.resolvedSources
+        val sources = folder.resolvedSources.filterNot { it.isUnsupported }
         val showAll = collection.showAllTab && sources.size > 1
         val addons = AddonRepository.uiState.value.addons
 
@@ -143,7 +118,6 @@ object FolderDetailRepository {
                     FolderTab(
                         label = runBlocking { getString(Res.string.collections_tab_all) },
                         isAllTab = true,
-                        isLoading = true,
                     ),
                 )
             }
@@ -164,31 +138,6 @@ object FolderDetailRepository {
                                 TmdbCollectionSourceType.PERSON.name,
                                 TmdbCollectionSourceType.DIRECTOR.name,
                             ),
-                            isLoading = true,
-                        ),
-                    )
-                } else if (source.isTrakt) {
-                    val mediaType = TmdbCollectionMediaType.fromString(source.mediaType)
-                    val type = if (mediaType == TmdbCollectionMediaType.TV) "series" else "movie"
-                    val typeLabel = runBlocking {
-                        getString(
-                            if (mediaType == TmdbCollectionMediaType.TV) {
-                                Res.string.collections_folder_trakt_series_list
-                            } else {
-                                Res.string.collections_folder_trakt_movie_list
-                            },
-                        )
-                    }
-                    add(
-                        FolderTab(
-                            label = source.title?.takeIf { it.isNotBlank() } ?: "Trakt",
-                            typeLabel = typeLabel,
-                            source = source,
-                            sourceKey = source.catalogRouteKey(),
-                            type = type,
-                            catalogId = traktCatalogId(source),
-                            supportsPagination = true,
-                            isLoading = true,
                         ),
                     )
                 } else {
@@ -216,7 +165,6 @@ object FolderDetailRepository {
                             catalogId = catalogSource.catalogId,
                             genre = catalogSource.genre,
                             supportsPagination = catalog?.supportsPagination() == true,
-                            isLoading = true,
                         ),
                     )
                 }
@@ -228,17 +176,15 @@ object FolderDetailRepository {
             collectionTitle = collection.title,
             viewMode = collection.folderViewMode,
             tabs = tabs,
-            selectedTabIndex = 0,
-            isLoading = true,
             showAllTab = showAll,
         )
 
-        // Load catalog data for each source
-        sources.forEachIndexed { sourceIndex, source ->
-            val tabIndex = if (showAll) sourceIndex + 1 else sourceIndex
+        // Load catalog data for each tab; unreadable sources have none.
+        tabs.forEachIndexed { tabIndex, tab ->
+            val source = tab.source ?: return@forEachIndexed
             val catalogSource = source.addonCatalogSource()
             val resolvedCatalog = catalogSource?.let { addons.findCollectionCatalog(it) }
-            if (!source.isTmdb && !source.isTrakt && resolvedCatalog == null) {
+            if (!source.isTmdb && resolvedCatalog == null) {
                 updateTab(tabIndex) {
                     it.copy(
                         isLoading = false,
@@ -247,6 +193,7 @@ object FolderDetailRepository {
                         },
                     )
                 }
+                rebuildAllTab()
                 return@forEachIndexed
             }
 
@@ -254,7 +201,8 @@ object FolderDetailRepository {
         }
 
         // If no sources, mark as done
-        if (sources.isEmpty()) {
+        if (tabs.all { it.isAllTab }) {
+            rebuildAllTab()
             _uiState.value = _uiState.value.copy(isLoading = false)
         }
     }
@@ -309,7 +257,6 @@ object FolderDetailRepository {
         val currentSource = currentTab.source
         if (
             currentSource?.isTmdb != true &&
-            currentSource?.isTrakt != true &&
             currentTab.manifestUrl == null
         ) return
 
@@ -337,11 +284,6 @@ object FolderDetailRepository {
                 val source = currentTab.source
                 when {
                     source?.isTmdb == true -> TmdbCollectionSourceResolver.resolve(
-                        source = source,
-                        page = if (reset) 1 else requestedSkip,
-                    )
-
-                    source?.isTrakt == true -> TraktPublicListSourceResolver.resolve(
                         source = source,
                         page = if (reset) 1 else requestedSkip,
                     )
@@ -401,9 +343,8 @@ object FolderDetailRepository {
         loadJobs[index] = job
     }
 
-    private fun rebuildAllTab() {
-        val current = _uiState.value
-        if (!current.showAllTab) return
+    private fun rebuildAllTab() = _uiState.update { current ->
+        if (!current.showAllTab) return@update current
         val sourceTabs = current.tabs.filter { !it.isAllTab }
 
         // Round-robin merge
@@ -437,50 +378,10 @@ object FolderDetailRepository {
                 error = errorMessage.takeIf { merged.isEmpty() },
             )
         }
-        _uiState.value = current.copy(tabs = updatedTabs)
+        current.copy(tabs = updatedTabs)
     }
 
-    fun getCatalogSectionsForRows(): List<HomeCatalogSection> {
-        val current = _uiState.value
-        val folder = current.folder ?: return emptyList()
-        val collectionId = activeCollectionId ?: return emptyList()
-
-        return current.tabs.filter { !it.isAllTab && it.items.isNotEmpty() }.mapNotNull { tab ->
-            val directSource = tab.source?.let { it.isTmdb || it.isTrakt } == true
-            val target = if (directSource) {
-                val sourceKey = tab.sourceKey ?: return@mapNotNull null
-                CatalogTarget.CollectionSource(
-                    collectionId = collectionId,
-                    folderId = folder.id,
-                    sourceKey = sourceKey,
-                    contentType = tab.type,
-                    supportsPagination = tab.supportsPagination,
-                )
-            } else {
-                val manifestUrl = tab.manifestUrl ?: return@mapNotNull null
-                CatalogTarget.Addon(
-                    manifestUrl = manifestUrl,
-                    contentType = tab.type,
-                    catalogId = tab.catalogId,
-                    genre = tab.genre,
-                    supportsPagination = tab.supportsPagination,
-                )
-            }
-            HomeCatalogSection(
-                key = "folder_${folder.id}_${tab.label}",
-                title = tab.label,
-                subtitle = tab.typeLabel,
-                addonName = "",
-                target = target,
-                items = tab.items,
-                availableItemCount = tab.items.size,
-                hasMore = tab.canLoadMore,
-            )
-        }
-    }
 }
-
-private fun Boolean?.orFalse(): Boolean = this == true
 
 private fun CatalogPage.withUnreleasedFilter(): CatalogPage {
     if (!HomeCatalogSettingsRepository.snapshot().hideUnreleasedContent) return this
@@ -499,16 +400,6 @@ private fun tmdbCatalogId(source: CollectionSource): String =
         append("_")
         append(source.mediaType?.lowercase().orEmpty())
     }
-
-private fun traktCatalogId(source: CollectionSource): String =
-    listOf(
-        "trakt",
-        "list",
-        source.traktListId?.toString().orEmpty(),
-        source.mediaType?.lowercase().orEmpty(),
-        TraktListSort.normalize(source.sortBy),
-        TraktSortHow.normalize(source.sortHow),
-    ).joinToString("_")
 
 /**
  * A folder tab's label: the catalog name and its genre, followed by the type when "Show catalog

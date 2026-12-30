@@ -46,13 +46,13 @@ export function ashGrainFrame(grain: AshField['grains'][number], p: number, widt
   return result;
 }
 
-/** Compose FastOutSlowInEasing = cubic-bezier(.4, 0, .2, 1). */
-export function ashProgress(fraction: number) {
+/** Compose FastOutSlowInEasing = cubic-bezier(.4, 0, .2, 1); x1 and x2 take another curve with the same y points. */
+export function ashProgress(fraction: number, x1 = .4, x2 = .2) {
   const x = clamp(fraction);
   let low = 0, high = 1;
   for (let i = 0; i < 18; i++) {
     const t = (low + high) / 2;
-    const bezierX = 3 * (1 - t) ** 2 * t * .4 + 3 * (1 - t) * t * t * .2 + t ** 3;
+    const bezierX = 3 * (1 - t) ** 2 * t * x1 + 3 * (1 - t) * t * t * x2 + t ** 3;
     if (bezierX < x) low = t; else high = t;
   }
   const t = (low + high) / 2;

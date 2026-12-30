@@ -10,6 +10,13 @@ import kotlin.test.assertTrue
  * leave the app without episode coordinates.
  */
 class SimklHistoryPushGuardTest {
+    @Test
+    fun removalKeepsFilmsButNeverAWholeSeries() {
+        assertEquals(1, simklHistoryRemovalItems(listOf(mark("movie"))).size)
+        assertEquals(1, simklHistoryRemovalItems(listOf(mark("series", season = 1, episode = 1))).size)
+        assertTrue(simklHistoryRemovalItems(listOf(mark("series"), mark("series", season = 1))).isEmpty())
+    }
+
     private fun mark(
         type: String,
         season: Int? = null,

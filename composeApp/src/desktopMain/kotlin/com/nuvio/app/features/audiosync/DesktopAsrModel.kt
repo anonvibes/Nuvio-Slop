@@ -22,11 +22,22 @@ internal object DesktopAsrModel {
 
     private val log = Logger.withTag("NuvioAsrModel")
     private val downloading = AtomicBoolean(false)
+    private val cancelRequested = AtomicBoolean(false)
 
     fun initialize() {
         SubtitleSyncStatus.modelActions = object : SpeechModelActions {
             override fun download() {
+                // Marked as downloading here, so a cancel that follows at once is not lost.
+                if (isReady()) return publish()
+                // A second click leaves the running download and its progress alone.
+                if (!downloading.compareAndSet(false, true)) return
+                cancelRequested.set(false)
+                publish()
                 startAudioSyncThread("NuvioAsrModelDownload") { downloadModel() }
+            }
+
+            override fun cancel() {
+                if (downloading.get()) cancelRequested.set(true)
             }
 
             override fun delete() {
@@ -90,27 +101,27 @@ internal object DesktopAsrModel {
     }
 
     private fun downloadModel() {
-        if (isReady()) {
-            publish()
-            return
-        }
-        if (!downloading.compareAndSet(false, true)) return
         var error: String? = null
         try {
-            publish()
             val ortHost = AsrModelFiles.ORT_DOWNLOAD
             val ortFailure = if (ortHost != null) {
                 downloadAll(ortDirectory(), AsrModelFiles.optimized) { ortHost + it }
-                    ?.also { log.w { "optimized speech model unavailable ($it); downloading the upstream ONNX model" } }
+                    ?.also { log.w { "optimized speech model not downloaded ($it)" } }
                     ?: return
             } else {
                 null
             }
+            if (cancelRequested.get()) return
             val onnxFailure = downloadAll(onnxDirectory(), AsrModelFiles.legacy) {
                 AsrModelFiles.ONNX_DOWNLOAD + AsrModelFiles.ONNX_UPSTREAM_NAMES.getValue(it)
             } ?: return
             error = listOfNotNull(ortFailure, onnxFailure).joinToString("; ")
         } finally {
+            if (cancelRequested.get() && !isReady()) {
+                ortDirectory().deleteRecursively()
+                onnxDirectory().deleteRecursively()
+                error = null
+            }
             downloading.set(false)
             publish(error = error)
         }
@@ -125,6 +136,7 @@ internal object DesktopAsrModel {
         val totalBytes = assets.sumOf { it.size }.coerceAtLeast(1L)
         var doneBytes = 0L
         for (asset in assets) {
+            if (cancelRequested.get()) return "cancelled"
             val file = File(directory, asset.name)
             if (!file.isFile || file.length() != asset.size) {
                 val base = doneBytes
@@ -182,6 +194,7 @@ internal object DesktopAsrModel {
                 while (true) {
                     val read = input.read(buffer)
                     if (read < 0) break
+                    if (cancelRequested.get()) throw IOException("cancelled")
                     written += read
                     if (written > asset.size) throw IOException("Model file exceeds expected size")
                     digest.update(buffer, 0, read)

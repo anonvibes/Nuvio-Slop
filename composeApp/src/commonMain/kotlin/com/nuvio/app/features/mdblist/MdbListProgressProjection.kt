@@ -39,10 +39,8 @@ internal class MdbListProgressProjection(snapshot: MdbListSyncSnapshot) {
         droppedById[contentId]?.any { it == null || (season != null && it == season) } == true
 
     fun canonicalContentId(contentId: String): String? =
-        runCatching {
-            val ids = com.nuvio.app.features.tracking.parseTrackingExternalIds(contentId).toMdbListIds() ?: return null
-            mediaIndex.resolve(MdbListItemType.SHOW, ids).ids.contentId
-        }.getOrNull()
+        com.nuvio.app.features.tracking.parseTrackingExternalIds(contentId).toMdbListIds()
+            ?.let { mediaIndex.resolve(MdbListItemType.SHOW, it).ids.contentId }
 
     fun tmdbShowId(contentId: String): Long? =
         com.nuvio.app.features.tracking.parseTrackingExternalIds(contentId).toMdbListIds()

@@ -16,8 +16,7 @@ Desktop (React): a Watch Party button on Home (left of the fullscreen button) op
 Media-server cloud sync is still unavailable: `ServerCapabilities.mediaServerSync` defaults false so
 ordinary profile sync does not call the absent `sync_pull_media_servers` / `sync_push_media_servers`
 RPCs. Do not enable it by simply removing the static RPC exemptions: supply forward migrations,
-authorization/contract tests and the required React/event flows first. See
-`UPSTREAM_SYNC_2026-10-18.md` for the original sync note.
+authorization/contract tests and the required React/event flows first.
 
 ## "Resolve playable links" sometimes turns itself off
 
@@ -48,7 +47,7 @@ Added 2026-11-22. Studio and decade folders from a shared collection point at AI
 
 ## Upstream 0.1.39 items deferred for the React shell
 
-Added 2026-11-27. See `UPSTREAM_SYNC_2026-11-27.md`.
+Added 2026-11-27.
 
 - **JDK 25 private runtime.** Upstream packages with JDK 25 and adds `--enable-native-access=ALL-UNNAMED`. The rewrite still jlinks its private runtime from the CI JDK 17 (`scripts/desktop-ui/bundle-java.mjs`, `desktop-release.yml`), and `supervisor.rs` does not pass the flag. Move both together and recheck native loading (player bridge, JNA, Skiko) on all three platforms.
 - **Bridge JVM heap flags.** Upstream's `-Xms128m -Xmx2g`, G1 free-ratio and periodic-GC flags only reach the Compose launcher. The Kotlin bridge started by `supervisor.rs` still sizes its heap from machine RAM. Measure the bridge's idle and peak memory before adopting them.
@@ -58,15 +57,11 @@ Added 2026-11-27. See `UPSTREAM_SYNC_2026-11-27.md`.
 
 Added 2026-11-22.
 
-- **Gamepad navigation.** Done 2026-11-26 with the browser Gamepad API in the React shell and `player-ui/gamepad.js` in the player overlay; not yet tried with a physical controller. See FORK_CHANGES.md.
 - **Plex and Silo sign-in were not tried against real servers.** The guided dialog drives upstream's unchanged sign-in flows and is covered by unit tests only. Check a real plex.tv approval, Plex Home PIN and a Silo code/password sign-in before relying on it.
 
 ## Upstream 0.1.37 features not yet in the React shell
 
 Added 2026-11-17. The Kotlin code is merged and compiled, but these have no bridge or React flow:
 
-- **User ratings.** Done 2026-11-26 (rating chip, sheet, Rate episode and the Tracking Ratings source); see FORK_CHANGES.md.
 - **Audio amplification, audio delay and center mix.** The player runtime supports them; the native overlay and React settings were not checked for controls, so assume they are missing.
 - **Mpv subtitle auto-sync.** The coordinator is wired into the desktop player surface; the rewrite's auto-sync settings and result messaging were not re-reviewed against it.
-
-`StreamSearchSessionsTest` lives only in the Android host tests, which this Windows desktop-only tree does not run.

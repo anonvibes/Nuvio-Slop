@@ -7,9 +7,10 @@ import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -57,7 +58,7 @@ internal actual suspend fun <T> autoSyncHttpGet(
             object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
                     if (continuation.isActive) {
-                        continuation.resumeWith(Result.failure(cancellationIfCanceled(call, e)))
+                        continuation.resumeWith(Result.failure(e))
                     }
                 }
 
@@ -73,7 +74,9 @@ internal actual suspend fun <T> autoSyncHttpGet(
     }
 
     // Cancelling the caller while the body is read cancels the call, which aborts the read.
-    val cancelHandle = currentCoroutineContext().job.invokeOnCompletion { cause ->
+    // onCancelling: a plain completion handler only runs after the blocking read has returned.
+    @OptIn(InternalCoroutinesApi::class)
+    val cancelHandle = currentCoroutineContext().job.invokeOnCompletion(onCancelling = true) { cause ->
         if (cause != null) call.cancel()
     }
     return try {
@@ -95,18 +98,13 @@ internal actual suspend fun <T> autoSyncHttpGet(
             withContext(Dispatchers.IO) { block(wrapped) }
         }
     } catch (error: IOException) {
-        throw cancellationIfCanceled(call, error)
+        // A read aborted by cancellation is a cancellation; OkHttp's own timeout stays a failure.
+        currentCoroutineContext().ensureActive()
+        throw error
     } finally {
         cancelHandle.dispose()
     }
 }
-
-private fun cancellationIfCanceled(call: Call, error: Throwable): Throwable =
-    if (call.isCanceled() && error !is CancellationException) {
-        CancellationException("Cancelled AutoSync HTTP request").also { it.initCause(error) }
-    } else {
-        error
-    }
 
 internal actual fun autoSyncIsCharsetSupported(charsetName: String): Boolean =
     try {

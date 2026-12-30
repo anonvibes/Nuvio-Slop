@@ -121,11 +121,13 @@ class SeriesPlaybackResolverTest {
                 ),
             ),
             todayIsoDate = "2026-03-30",
+            allowRewatch = true,
         )
 
         assertNotNull(action)
         assertEquals("Next Up • S1 E3", action.label)
         assertEquals("show:1:3", action.videoId)
+        assertEquals(3, action.episodeNumber)
     }
 
     @Test

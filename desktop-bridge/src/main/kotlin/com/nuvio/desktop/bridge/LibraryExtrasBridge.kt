@@ -1,8 +1,6 @@
 package com.nuvio.desktop.bridge
 
 import com.nuvio.app.features.library.*
-import com.nuvio.app.features.details.MetaDetailsRepository
-import com.nuvio.app.features.tracking.TrackingProviderId
 import com.nuvio.app.features.cloud.*
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.launch
@@ -29,33 +27,9 @@ object LibraryExtrasBridge {
         "library.extras" -> snapshot()
         "library.setLayout" -> { LibraryDisplaySettingsRepository.setLayoutMode(LibraryLayoutMode.valueOf(params.str("layout").uppercase())); snapshot() }
         "library.setSort" -> { LibraryDisplaySettingsRepository.setSortOption(LibrarySortOption.valueOf(params.str("sort").uppercase())); snapshot() }
-        "library.membership" -> {
-            val item = item(params)
-            buildJsonObject {
-                put("membership", JsonObject(LibraryRepository.getMembershipSnapshot(item).mapValues { JsonPrimitive(it.value) }))
-                put("tabs", tabs(item))
-            }
-        }
-        "library.setMembership" -> {
-            val membership = params["membership"] as? JsonObject ?: error("Membership is required")
-            val confirmed = (params["confirmedProviders"] as? JsonArray).orEmpty().map { value -> TrackingProviderId.entries.first { it.storageId == value.jsonPrimitive.content } }.toSet()
-            val result = LibraryRepository.applyMembershipChanges(item(params), membership.mapValues { it.value.jsonPrimitive.boolean }, confirmed)
-            buildJsonObject {
-                put("requiresConfirmation", result.requiresRemovalConfirmation)
-                put("confirmations", JsonArray(result.requiredRemovalConfirmations.map { confirmation -> buildJsonObject {
-                    put("provider", confirmation.providerId.storageId); put("name", confirmation.providerId.displayName)
-                    put("impacts", JsonArray(confirmation.impacts.map { JsonPrimitive(it.name.lowercase()) }))
-                } }))
-            }
-        }
         "cloud.snapshot" -> { CloudLibraryRepository.ensureLoaded(); cloudSnapshot() }
         "cloud.refresh" -> { CloudLibraryRepository.refresh(); cloudSnapshot() }
         else -> null
-    }
-    private suspend fun item(params: JsonObject): LibraryItem {
-        val id = params.str("id"); val type = params.str("type")
-        return LibraryRepository.uiState.value.items.firstOrNull { it.id == id && it.type == type }
-            ?: MetaDetailsRepository.fetch(type, id)?.toLibraryItem(System.currentTimeMillis()) ?: error("Title unavailable")
     }
     fun snapshot(): JsonObject {
         LibraryRepository.ensureLoaded(); LibraryDisplaySettingsRepository.ensureLoaded()
@@ -104,5 +78,12 @@ object LibraryExtrasBridge {
         val item = CloudLibraryRepository.uiState.value.items.firstOrNull { it.stableKey == itemKey } ?: error("Cloud item unavailable")
         return item to (item.files.firstOrNull { it.stableKey == fileKey } ?: error("Cloud file unavailable"))
     }
+    suspend fun resumeTarget(itemKey: String, videoId: String): Pair<CloudLibraryItem, CloudLibraryFile> =
+        when (val lookup = CloudLibraryRepository.findPlaybackTargetForProgressResult(itemKey, videoId)) {
+            is CloudLibraryPlaybackTargetLookupResult.Found -> lookup.target.item to lookup.target.file
+            CloudLibraryPlaybackTargetLookupResult.Disabled -> error("The cloud library is turned off. Turn it on in Settings.")
+            is CloudLibraryPlaybackTargetLookupResult.NotConnected -> error("Connect ${lookup.providerName ?: "your cloud service"} in Settings to play this file.")
+            CloudLibraryPlaybackTargetLookupResult.NotFound -> error("This file is no longer in your cloud library.")
+        }
     private fun JsonObject.str(key: String) = this[key]?.jsonPrimitive?.contentOrNull ?: error("$key is required")
 }

@@ -17,6 +17,7 @@ export function LaunchResumePrompt() {
   const profile = useSelector(state => state.session.activeProfile);
   const navigate = useNavigate();
   const pending = useRef<{ profile: number | null; promise: Promise<LaunchResumeItem | null> } | null>(null);
+  const [error, setError] = useState('');
   const [result, setResult] = useState<{ profile: number | null; item: LaunchResumeItem | null } | null>(null);
   useEffect(() => {
     if (profile === null) return;
@@ -34,6 +35,10 @@ export function LaunchResumePrompt() {
   if (!item) return null;
   const dismiss = () => setResult(null);
   const resume = () => {
+    if (item.parentMetaType.toLowerCase() === 'cloud') {
+      void call('cloud.play', { itemKey: item.parentMetaId, videoId: item.videoId }).then(dismiss, cause => setError(cause instanceof Error ? cause.message : String(cause)));
+      return;
+    }
     const query = new URLSearchParams();
     for (const [key, value] of Object.entries({
       title: item.title, poster: item.poster, background: item.background, logo: item.logo,
@@ -48,6 +53,7 @@ export function LaunchResumePrompt() {
     {(item.poster || item.imageUrl) && <img className="launch-resume-poster" src={item.poster || item.imageUrl || undefined} alt="" />}
     <h2>Continue watching?</h2><h3>{item.title}</h3>
     {item.subtitle && <p>{item.subtitle}</p>}
+    {error && <p role="alert">{error}</p>}
     <progress aria-label="Playback progress" max={1} value={item.progressFraction} />
     <div className="launch-resume-actions"><button onClick={resume}>Resume</button><button onClick={dismiss}>Dismiss</button></div>
   </Dialog>;

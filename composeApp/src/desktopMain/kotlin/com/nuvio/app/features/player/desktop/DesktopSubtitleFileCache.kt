@@ -1,10 +1,10 @@
 package com.nuvio.app.features.player.desktop
 
 import com.nuvio.app.core.storage.DesktopStorage
+import com.nuvio.app.features.profiles.ProfilePinCrypto
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
-import java.security.MessageDigest
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
@@ -31,10 +31,10 @@ internal object DesktopSubtitleFileCache {
      * Returns a local absolute path for [url], downloading and caching it first if needed.
      * Safe to call from a background thread only — this blocks on network I/O.
      */
-    fun resolve(url: String): String {
+    fun resolve(url: String, headers: Map<String, String> = emptyMap()): String {
         if (isLocalPath(url)) return url
 
-        val target = File(cacheDir, "${sha256(url)}.${extensionFor(url)}")
+        val target = File(cacheDir, "${ProfilePinCrypto.sha256Hex(url)}.${extensionFor(url)}")
         if (target.isFile && target.length() > 0L) return target.absolutePath
 
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -43,6 +43,7 @@ internal object DesktopSubtitleFileCache {
             requestMethod = "GET"
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", "Nuvio/1.0")
+            headers.forEach { (name, value) -> setRequestProperty(name, value) }
         }
         try {
             val status = connection.responseCode
@@ -70,10 +71,5 @@ internal object DesktopSubtitleFileCache {
         val path = url.substringBefore('?').substringBefore('#')
         val ext = path.substringAfterLast('.', "")
         return if (ext.isNotBlank() && ext.length <= 5 && ext.all(Char::isLetterOrDigit)) ext else "srt"
-    }
-
-    private fun sha256(value: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { byte -> "%02x".format(byte) }
     }
 }

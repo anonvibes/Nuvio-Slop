@@ -12,7 +12,6 @@ import com.nuvio.app.features.profiles.avatarImageUrl
 import com.nuvio.app.features.profiles.MAX_PROFILES
 import com.nuvio.app.features.profiles.NuvioProfile
 import com.nuvio.app.features.profiles.ProfileCreationResult
-import com.nuvio.app.features.profiles.ProfilePushPayload
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.profiles.normalizedAvatarUrl
 import com.nuvio.app.features.addons.AddonRepository
@@ -20,7 +19,6 @@ import com.nuvio.app.features.addons.AddonRow
 import com.nuvio.app.features.addons.withRecommendedSubtitles
 import com.nuvio.app.features.addons.isManagedSubtitlesUrl
 import com.nuvio.app.features.addons.isKidsConflictingAddon
-import com.nuvio.app.features.profiles.addonGroupRoot
 import com.nuvio.app.core.sync.ProfileSettingsSync
 import com.nuvio.app.features.home.HomeCatalogSettingsSyncService
 import kotlinx.serialization.json.JsonArray
@@ -66,12 +64,14 @@ object ProfilesBridge {
             ProfileRepository.setRememberLastProfileEnabled(params.bool("enabled"))
             snapshot()
         }
-        "profiles.avatars.refresh" -> {
-            AvatarRepository.refreshAvatars(force = true)
-            snapshot()
-        }
         else -> null
     }
+
+    /**
+     * Stands for a catalog background's picture, which only the backend can download. The runtime
+     * turns it into an address on this backend (see PlexArtProxy) before the screens get it.
+     */
+    internal const val PROFILE_BACKGROUND_LINK = "nuvio-profile-background:"
 
     fun snapshot(): JsonObject {
         val state = ProfileRepository.state.value
@@ -79,7 +79,6 @@ object ProfilesBridge {
             put("items", JsonArray(state.profiles.map(::profileJson)))
             put("activeProfile", state.activeProfile?.profileIndex?.let(::JsonPrimitive) ?: JsonNull)
             put("rememberLastProfileEnabled", state.rememberLastProfileEnabled)
-            put("maxProfiles", MAX_PROFILES)
             put("avatars", JsonArray(AvatarRepository.avatars.value.map { avatar -> buildJsonObject {
                 put("id", avatar.id); put("name", avatar.displayName); put("category", avatar.category)
                 putNullable("color", avatar.bgColor); putNullable("url", avatarImageUrl(avatar))
@@ -87,6 +86,7 @@ object ProfilesBridge {
             } }))
             put("backgrounds", JsonArray(ProfileBackgroundRepository.catalog.value.map { background -> buildJsonObject {
                 put("id", background.id); put("name", background.displayName)
+                put("url", "$PROFILE_BACKGROUND_LINK${background.assetVersion}:${background.id}")
             } }))
         }
     }
@@ -220,34 +220,38 @@ object ProfilesBridge {
         val addons = params.optionalBool("usesPrimaryAddons") ?: profile.usesPrimaryAddons
         val plugins = params.optionalBool("usesPrimaryPlugins") ?: profile.usesPrimaryPlugins
         if (plugins != profile.usesPrimaryPlugins) ensurePluginsAllowed(plugins)
+        // Only what changes is checked: a saved member picture must not block other edits once access ends.
         validateCosmetics(
-            if (params.has("avatarId")) params.optionalStr("avatarId") else profile.avatarId,
-            if (params.has("avatarUrl")) params.optionalStr("avatarUrl") else profile.avatarUrl,
-            if (params.has("backgroundId")) params.optionalStr("backgroundId") else profile.profileBackgroundId,
-            if (params.has("backgroundUrl")) params.optionalStr("backgroundUrl") else profile.profileBackgroundUrl,
+            params.optionalStr("avatarId")?.takeIf { it != profile.avatarId },
+            params.optionalStr("avatarUrl")?.takeIf { it != profile.avatarUrl },
+            params.optionalStr("backgroundId")?.takeIf { it != profile.profileBackgroundId },
+            params.optionalStr("backgroundUrl")?.takeIf { it != profile.profileBackgroundUrl },
         )
+        val avatarColorHex = params.optionalStr("avatarColorHex") ?: profile.avatarColorHex
+        val avatarId = if (params.has("avatarId")) params.optionalStr("avatarId") else profile.avatarId
+        val avatarUrl = if (params.has("avatarUrl")) params.optionalStr("avatarUrl") else profile.avatarUrl
+        val backgroundId = if (params.has("backgroundId")) params.optionalStr("backgroundId") else profile.profileBackgroundId
+        val backgroundUrl = if (params.has("backgroundUrl")) params.optionalStr("backgroundUrl") else profile.profileBackgroundUrl
+        val allowlist = if (params.has("primaryAddonsAllowlist")) params.optionalStringList("primaryAddonsAllowlist") else profile.primaryAddonsAllowlist
         val saved = ProfileRepository.updateProfile(
             profileIndex = index,
             name = name,
-            avatarColorHex = params.optionalStr("avatarColorHex") ?: profile.avatarColorHex,
-            avatarId = if (params.has("avatarId")) params.optionalStr("avatarId") else profile.avatarId,
-            avatarUrl = if (params.has("avatarUrl")) params.optionalStr("avatarUrl") else profile.avatarUrl,
-            profileBackgroundId = if (params.has("backgroundId")) params.optionalStr("backgroundId") else profile.profileBackgroundId,
-            profileBackgroundUrl = if (params.has("backgroundUrl")) params.optionalStr("backgroundUrl") else profile.profileBackgroundUrl,
+            avatarColorHex = avatarColorHex,
+            avatarId = avatarId,
+            avatarUrl = avatarUrl,
+            profileBackgroundId = backgroundId,
+            profileBackgroundUrl = backgroundUrl,
             usesPrimaryAddons = addons,
             usesPrimaryPlugins = plugins,
-            primaryAddonsAllowlist = if (params.has("primaryAddonsAllowlist")) params.optionalStringList("primaryAddonsAllowlist") else profile.primaryAddonsAllowlist,
+            primaryAddonsAllowlist = allowlist,
         )
         val updated = ProfileRepository.state.value.profiles.firstOrNull { it.profileIndex == index }
         if (
             !saved || updated == null || updated.name != name ||
-            updated.avatarColorHex != (params.optionalStr("avatarColorHex") ?: profile.avatarColorHex) ||
-            updated.avatarId != (if (params.has("avatarId")) params.optionalStr("avatarId") else profile.avatarId) ||
-            updated.avatarUrl != (if (params.has("avatarUrl")) params.optionalStr("avatarUrl") else profile.avatarUrl) ||
-            updated.profileBackgroundId != (if (params.has("backgroundId")) params.optionalStr("backgroundId") else profile.profileBackgroundId) ||
-            updated.profileBackgroundUrl != (if (params.has("backgroundUrl")) params.optionalStr("backgroundUrl") else profile.profileBackgroundUrl) ||
+            updated.avatarColorHex != avatarColorHex || updated.avatarId != avatarId || updated.avatarUrl != avatarUrl ||
+            updated.profileBackgroundId != backgroundId || updated.profileBackgroundUrl != backgroundUrl ||
             updated.usesPrimaryAddons != addons || updated.usesPrimaryPlugins != plugins ||
-            updated.primaryAddonsAllowlist != (if (params.has("primaryAddonsAllowlist")) params.optionalStringList("primaryAddonsAllowlist") else profile.primaryAddonsAllowlist)
+            updated.primaryAddonsAllowlist != allowlist
         ) {
             throw BridgeFeatureException("PROFILE_UPDATE_FAILED", "Profile changes were not saved")
         }
@@ -282,7 +286,7 @@ object ProfilesBridge {
         if (ProfileRepository.state.value.profiles.any { it.profileIndex == index }) {
             throw BridgeFeatureException("PROFILE_DELETE_FAILED", "Profile could not be deleted")
         }
-        com.nuvio.app.core.storage.DesktopStorage.clearProfileCredentials(index)
+        com.nuvio.app.core.storage.DesktopStorage.clearProfileData(index)
         if (wasActive) ProfileRepository.switchToProfile(ProfileRepository.activeProfileId)
         return snapshot()
     }

@@ -141,10 +141,6 @@ internal fun PlayerScreenRuntime.resetIdentityStateIfNeeded() {
     val sourceIdentity = sourcePlaybackKey
     if (lastResetSourcePlaybackIdentity != sourceIdentity) {
         lastResetSourcePlaybackIdentity = sourceIdentity
-        engineFailoverTriggered = false
-        engineFailoverDisarmed = false
-        engineFailoverSourceIdentity = null
-        playbackEngineOverride = null
         autoFetchedAddonSubtitlesForKey = null
     }
 
@@ -160,15 +156,8 @@ internal fun PlayerScreenRuntime.resetIdentityStateIfNeeded() {
         lastProgressPersistEpochMs = 0L
         previousIsPlaying = false
         pendingSeekScrobbleRestart = false
-        resetTrackSelectionState()
-    }
-
-    val videoIdentity = "$identity:$activeVideoId:$activeSeasonNumber:$activeEpisodeNumber"
-    if (lastResetVideoIdentity != videoIdentity) {
-        lastResetVideoIdentity = videoIdentity
         hasRequestedScrobbleStartForCurrentItem = false
         scrobbleStartRequestGeneration = 0L
-        pendingSeekScrobbleRestart = false
         hasSentCompletionScrobbleForCurrentItem = false
         currentTrackingMedia = null
         resetTrackSelectionState()
@@ -199,11 +188,9 @@ internal fun PlayerScreenRuntime.resetAddonSubtitlesIfSourceChanged() {
     autoFetchedAddonSubtitlesForKey = null
 }
 
-internal fun PlayerScreenRuntime.currentPlaybackProgressPercent(
-    snapshot: PlayerPlaybackSnapshot = playbackSnapshot,
-): Float {
-    val duration = snapshot.durationMs.takeIf { it > 0L } ?: return 0f
-    return ((snapshot.positionMs.toFloat() / duration.toFloat()) * 100f)
+internal fun PlayerScreenRuntime.currentPlaybackProgressPercent(): Float {
+    val duration = playbackSnapshot.durationMs.takeIf { it > 0L } ?: return 0f
+    return ((playbackSnapshot.positionMs.toFloat() / duration.toFloat()) * 100f)
         .coerceIn(0f, 100f)
 }
 
@@ -278,10 +265,10 @@ internal fun PlayerScreenRuntime.emitTrackingScrobbleStart() {
     }
 }
 
-internal fun PlayerScreenRuntime.emitTrackingScrobblePause(progressPercent: Float? = null) {
+internal fun PlayerScreenRuntime.emitTrackingScrobblePause() {
     emitTrackingScrobbleTerminal(
         action = TrackingScrobbleAction.PAUSE,
-        progressPercent = progressPercent,
+        progressPercent = null,
     )
 }
 
@@ -297,10 +284,9 @@ private fun PlayerScreenRuntime.emitTrackingScrobbleTerminal(
     progressPercent: Float?,
 ) {
     if (isShortPlaceholderDuration(playbackSnapshot.durationMs)) return
-    val provided = progressPercent
-    if (!hasRequestedScrobbleStartForCurrentItem && (provided ?: 0f) < 80f) return
+    if (!hasRequestedScrobbleStartForCurrentItem && (progressPercent ?: 0f) < 80f) return
 
-    val percent = provided ?: currentPlaybackProgressPercent()
+    val percent = progressPercent ?: currentPlaybackProgressPercent()
     val mediaSnapshot = currentTrackingMedia
     val inputsSnapshot = snapshotTrackingScrobbleItemInputs()
     scope.launch(NonCancellable) {
@@ -324,15 +310,11 @@ internal fun PlayerScreenRuntime.emitStopScrobbleForCurrentProgress() {
     if (!shouldSendStopScrobble(hasRequestedScrobbleStartForCurrentItem, progressPercent)) {
         return
     }
-    if (progressPercent < 80f) {
-        emitTrackingScrobbleStop(progressPercent)
-        return
-    }
-
-    if (progressPercent >= 80f && !hasSentCompletionScrobbleForCurrentItem) {
+    if (progressPercent >= 80f) {
+        if (hasSentCompletionScrobbleForCurrentItem) return
         hasSentCompletionScrobbleForCurrentItem = true
-        emitTrackingScrobbleStop(progressPercent)
     }
+    emitTrackingScrobbleStop(progressPercent)
 }
 
 internal fun shouldSendStopScrobble(
@@ -503,93 +485,9 @@ internal fun PlayerScreenRuntime.persistPlaybackProgressTick() {
     )
 }
 
-internal val AndroidPlaybackEngine.switchTarget: AndroidPlaybackEngine
-    get() = if (this == AndroidPlaybackEngine.Libmpv) AndroidPlaybackEngine.ExoPlayer else AndroidPlaybackEngine.Libmpv
-
-// Encrypted HLS stays on ExoPlayer (libmpv's FFmpeg cannot decrypt it), so a switch to libmpv would do nothing.
-private val PlayerScreenRuntime.clearKeyHlsNeedsExoPlayer: Boolean
-    get() = activeStream?.behaviorHints?.clearKeys != null &&
-        (activeStreamType == "hls" || activeSourceUrl.substringBefore('?').endsWith(".m3u8", ignoreCase = true))
-
-internal fun PlayerScreenRuntime.switchPlaybackEngine() {
-    val target = playerController?.playbackEngine?.switchTarget ?: return
-    if (target == AndroidPlaybackEngine.Libmpv && clearKeyHlsNeedsExoPlayer) return
-    flushWatchProgress()
-    if (initialSeekApplied) {
-        activeInitialPositionMs = playbackSnapshot.positionMs.coerceAtLeast(0L)
-        activeInitialProgressFraction = null
-    }
-    // Capture the current track selection so it can be restored on the new engine.
-    rememberCurrentTrackPreferenceForEngineSwitch(target)
-    playbackEngineOverride = target
-    // A manual switch is an explicit user decision: never let the automatic engine
-    // failover drag the user back to the engine they just switched away from.
-    engineFailoverDisarmed = true
-    showGestureFeedback(
-        GestureFeedbackState(
-            messageRes = Res.string.player_engine_switching_manual_message,
-            messageArgs = listOf(target.label),
-        ),
-    )
-}
-
 internal fun PlayerScreenRuntime.refreshStreamInfo() {
     refreshTracks()
     val controller = playerController ?: return
     scope.launch { streamMediaInfo = controller.getMediaInfo() }
 }
 
-/**
- * Switches to the opposite playback engine after a playback error, when the
- * "auto-switch engine on playback error" setting is enabled. Applies whichever engine is
- * selected; fires at most once per source, after the engine's own retries, and never after a
- * manual engine switch.
- *
- * @return true when the failover was started and the caller should swallow the error.
- */
-internal fun PlayerScreenRuntime.maybeFailoverPlaybackEngine(
-    resolvedAutoEngine: AndroidPlaybackEngine?,
-): Boolean {
-    if (!playerSettingsUiState.autoSwitchPlaybackEngineOnError) return false
-    if (engineFailoverDisarmed) return false
-    val sourceIdentity = activePlaybackIdentity
-    if (engineFailoverSourceIdentity == sourceIdentity) return false
-
-    val current = playerController?.playbackEngine
-        ?: playbackEngineOverride
-        ?: resolvedAutoEngine
-        ?: playerSettingsUiState.androidPlaybackEngine
-    val target = if (current == AndroidPlaybackEngine.Libmpv) {
-        AndroidPlaybackEngine.ExoPlayer
-    } else {
-        AndroidPlaybackEngine.Libmpv
-    }
-    if (target == AndroidPlaybackEngine.Libmpv && clearKeyHlsNeedsExoPlayer) return false
-
-    engineFailoverTriggered = true
-    engineFailoverSourceIdentity = sourceIdentity
-    flushWatchProgress()
-    if (initialSeekApplied) {
-        activeInitialPositionMs = playbackSnapshot.positionMs.coerceAtLeast(0L)
-        activeInitialProgressFraction = null
-    }
-    // Capture the current track selection so it can be restored on the new engine.
-    rememberCurrentTrackPreferenceForEngineSwitch(target)
-    playbackEngineOverride = target
-    showGestureFeedback(
-        GestureFeedbackState(
-            messageRes = Res.string.player_engine_switching_automatic_message,
-            messageArgs = listOf(target.label),
-        ),
-    )
-    return true
-}
-
-internal fun PlayerScreenRuntime.openStreamInfo() {
-    refreshTracks()
-    val controller = playerController
-    scope.launch {
-        streamMediaInfo = controller?.getMediaInfo() ?: PlayerMediaInfo()
-        showStreamInfo = true
-    }
-}

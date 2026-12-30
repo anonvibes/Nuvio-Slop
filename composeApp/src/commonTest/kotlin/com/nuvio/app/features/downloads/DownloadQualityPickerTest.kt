@@ -132,12 +132,6 @@ class DownloadQualityPickerTest {
     }
 
     @Test
-    fun theFallbackNeedsAKnownSize() {
-        val unknown = stream("Movie.1080p.WEB-DL.x264", null)
-        assertTrue(pick(unknown).isEmpty())
-    }
-
-    @Test
     fun acceptsBluRayEncodesButNeverCamRips() {
         val bluray = stream("Movie.1080p.BluRay.x264", 3_000_000_000L)
         assertSame(bluray, pick(bluray).single().stream)

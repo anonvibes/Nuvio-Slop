@@ -11,18 +11,6 @@ import kotlin.test.assertTrue
 
 class SimklRefreshPolicyTest {
     @Test
-    fun `startup refresh paths share automatic freshness`() {
-        assertEquals(
-            TrackingRefreshIntent.AUTOMATIC,
-            simklConnectionRefreshIntent,
-        )
-        assertEquals(
-            TrackingRefreshIntent.AUTOMATIC,
-            simklProgressRefreshIntent,
-        )
-    }
-
-    @Test
     fun `automatic refresh is throttled for fifteen minutes`() {
         val lastCheckedAt = 1_000L
 

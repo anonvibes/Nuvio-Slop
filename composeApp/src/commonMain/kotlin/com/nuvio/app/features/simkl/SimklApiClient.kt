@@ -42,7 +42,6 @@ internal data class SimklApiRequest(
 internal data class SimklApiResponse(
     val status: Int,
     val body: String,
-    val headers: Map<String, String>,
     val isSoftSuccess: Boolean = false,
 )
 
@@ -289,7 +288,6 @@ private fun RawHttpResponse.toApiResponse(isSoftSuccess: Boolean = false): Simkl
     SimklApiResponse(
         status = status,
         body = body,
-        headers = headers,
         isSoftSuccess = isSoftSuccess,
     )
 
@@ -318,7 +316,6 @@ private fun Map<String, String>.headerValue(name: String): String? =
 @Serializable
 private data class SimklErrorEnvelope(
     val error: String? = null,
-    val code: Int? = null,
     val message: String? = null,
     @SerialName("error_description") val errorDescription: String? = null,
 )

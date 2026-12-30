@@ -1,37 +1,27 @@
 package com.nuvio.desktop.bridge.features
 
-import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.features.debrid.DebridDeviceAuthorization
-import com.nuvio.app.features.debrid.DebridDeviceAuthorizationTokenResult
-import com.nuvio.app.features.debrid.DebridProviderApi
 import com.nuvio.app.features.debrid.DebridProviderApis
 import com.nuvio.app.features.debrid.DebridProviders
 import com.nuvio.app.features.debrid.DebridSettingsRepository
-import com.nuvio.app.features.debrid.DebridStreamCodecFilter
-import com.nuvio.app.features.debrid.DebridStreamFeatureFilter
-import com.nuvio.app.features.debrid.DebridStreamMinimumQuality
 import com.nuvio.app.features.debrid.DebridStreamPreferences
-import com.nuvio.app.features.debrid.DebridStreamSortMode
 import com.nuvio.app.features.library.LibrarySourceMode
-import com.nuvio.app.features.mdblist.MdbListDevicePollResult
 import com.nuvio.app.features.mdblist.MdbListSettingsRepository
 import com.nuvio.app.features.mdblist.MdbListTracker
 import com.nuvio.app.features.profiles.ProfileRepository
-import com.nuvio.app.features.simkl.SimklAnimeIdPreference
 import com.nuvio.app.features.simkl.SimklAuthRepository
 import com.nuvio.app.features.simkl.SimklConnectionMode
 import com.nuvio.app.features.simkl.SimklSyncRepository
 import com.nuvio.app.features.tracking.TrackingProviderId
 import com.nuvio.app.features.tracking.TrackingRefreshIntent
 import com.nuvio.app.features.watchprogress.WatchProgressSourceCoordinator
-import com.nuvio.app.features.tmdb.TmdbConfig
 import com.nuvio.app.features.tmdb.TmdbSettingsRepository
 import com.nuvio.app.features.tracking.TrackingSettingsRepository
 import com.nuvio.app.features.tracking.TrackingRatings
 import com.nuvio.app.features.tracking.WatchProgressSource
 import com.nuvio.app.features.tracking.effectiveLibrarySourceMode
 import com.nuvio.app.features.tracking.effectiveWatchProgressSource
-import com.nuvio.app.features.trakt.MoreLikeThisSourcePreference
+import com.nuvio.app.features.tracking.MoreLikeThisSourcePreference
 import com.nuvio.app.features.settings.effectiveTrackingRecommendationsSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
@@ -44,13 +34,10 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
-import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonObject
 
 /** Settings and account authorization adapter backed by the existing provider repositories. */
 object IntegrationsBridge {
@@ -86,14 +73,12 @@ object IntegrationsBridge {
         "mdblist.connect" -> connectMdb()
         "mdblist.cancel" -> cancelMdb()
         "mdblist.disconnect" -> disconnectMdb()
-        "mdblist.poll" -> pollMdb()
         "mdblist.resume" -> resumeMdb()
         "mdblist.sync" -> syncMdb()
         "debrid.snapshot" -> debridSnapshot()
         "debrid.set" -> setDebrid(params)
         "debrid.device.start" -> startDebridDevice(params)
         "debrid.device.poll" -> pollDebridDevice(params)
-        "debrid.device.cancel" -> cancelDebridDevice(params)
         "debrid.validateKey" -> validateDebridKey(params)
         "simkl.snapshot" -> simklSnapshot()
         "simkl.connect" -> connectSimkl()
@@ -112,7 +97,6 @@ object IntegrationsBridge {
             put("tmdb", tmdbSnapshot())
             put("mdblist", mdbSnapshot())
             put("debrid", debridSnapshot())
-            put("imdb", imdbSnapshot())
             put("simkl", simklSnapshot())
             put("tracking", trackingSnapshot())
         }
@@ -123,7 +107,6 @@ object IntegrationsBridge {
         return buildJsonObject {
             put("enabled", settings.enabled)
             put("hasApiKey", settings.hasApiKey)
-            put("hasEffectiveApiKey", TmdbSettingsRepository.hasEffectiveAccess())
             put("proxyAccess", TmdbSettingsRepository.hasProxyAccess())
             put("language", settings.language)
             put("useTrailers", settings.useTrailers); put("useArtwork", settings.useArtwork)
@@ -186,14 +169,9 @@ object IntegrationsBridge {
             put("account", buildJsonObject {
                 put("connected", auth.isAuthenticated)
                 putNullable("username", auth.user?.username)
-                putNullable("userId", auth.user?.id?.toString())
-                put("isSupporter", auth.user?.isSupporter ?: false)
                 putNullable("mode", if (auth.isAuthenticated) "connected" else if (auth.session != null) "awaiting_approval" else "disconnected")
                 putNullable("userCode", auth.session?.userCode)
                 putNullable("verificationUrl", auth.session?.verificationUri)
-                putNullable("verificationUrlComplete", auth.session?.verificationUriComplete)
-                putNullable("expiresAtEpochMs", auth.session?.expiresAtEpochMs)
-                put("pollIntervalSeconds", auth.session?.intervalSeconds ?: 0)
                 put("credentialsConfigured", MdbListTracker.auth.hasRequiredCredentials())
                 put("isBusy", status?.isBusy == true)
                 putNullable("error", auth.error?.name ?: status?.authError?.name ?: status?.error?.name ?: sync?.error?.name)
@@ -282,12 +260,6 @@ object IntegrationsBridge {
         }
     }
 
-    private fun pollMdb(): JsonObject {
-        MdbListTracker.ensureLoaded()
-        MdbListTracker.account.resumePolling()
-        return mdbSnapshot()
-    }
-
     fun debridSnapshot(): JsonObject {
         val settings = DebridSettingsRepository.snapshot()
         return buildJsonObject {
@@ -296,10 +268,6 @@ object IntegrationsBridge {
             put("canResolvePlayableLinks", settings.canResolvePlayableLinks); put("hasCloudLibraryProvider", settings.hasCloudLibraryProvider)
             put("preferredResolverProviderId", settings.preferredResolverProviderId)
             put("instantPlaybackPreparationLimit", settings.instantPlaybackPreparationLimit)
-            put("streamMaxResults", settings.streamMaxResults)
-            put("streamSortMode", settings.streamSortMode.name); put("streamMinimumQuality", settings.streamMinimumQuality.name)
-            put("streamDolbyVisionFilter", settings.streamDolbyVisionFilter.name); put("streamHdrFilter", settings.streamHdrFilter.name)
-            put("streamCodecFilter", settings.streamCodecFilter.name)
             put("streamNameTemplate", settings.streamNameTemplate); put("streamDescriptionTemplate", settings.streamDescriptionTemplate)
             put("providers", JsonArray(DebridProviders.visible().map { provider -> buildJsonObject {
                 put("id", provider.id); put("displayName", provider.displayName); put("shortName", provider.shortName)
@@ -348,16 +316,6 @@ object IntegrationsBridge {
                 if (limit !in 0..5) invalid(key)
                 DebridSettingsRepository.setInstantPlaybackPreparationLimit(limit)
             }
-            "streamMaxResults" -> {
-                val max = value.asInt(key)
-                if (max !in 0..100) invalid(key)
-                DebridSettingsRepository.setStreamMaxResults(max)
-            }
-            "streamSortMode" -> DebridSettingsRepository.setStreamSortMode(enumValue(value.asString(key)))
-            "streamMinimumQuality" -> DebridSettingsRepository.setStreamMinimumQuality(enumValue(value.asString(key)))
-            "streamDolbyVisionFilter" -> DebridSettingsRepository.setStreamDolbyVisionFilter(enumValue(value.asString(key)))
-            "streamHdrFilter" -> DebridSettingsRepository.setStreamHdrFilter(enumValue(value.asString(key)))
-            "streamCodecFilter" -> DebridSettingsRepository.setStreamCodecFilter(enumValue<DebridStreamCodecFilter>(value.asString(key)))
             "streamPreferences" -> {
                 val preferences = try { json.decodeFromJsonElement<DebridStreamPreferences>(value) } catch (_: Exception) { invalid(key) }
                 DebridSettingsRepository.setStreamPreferences(preferences)
@@ -386,12 +344,6 @@ object IntegrationsBridge {
         return devicePollResult(status, provider.id, debridAuth.nextPoll(provider.id))
     }
 
-    private fun cancelDebridDevice(params: JsonObject): JsonObject {
-        val provider = visibleDebridProvider(params.str("providerId"))
-        debridAuth.cancel(provider.id)
-        return buildJsonObject { put("status", "cancelled"); put("providerId", provider.id) }
-    }
-
     private suspend fun validateDebridKey(params: JsonObject): JsonObject {
         val provider = visibleDebridProvider(params.str("providerId"))
         val apiKey = params.str("apiKey").trim()
@@ -411,10 +363,7 @@ object IntegrationsBridge {
             put("mode", state.mode.name.lowercase()); put("connected", state.mode == SimklConnectionMode.CONNECTED)
             put("credentialsConfigured", state.credentialsConfigured); put("isLoading", state.isLoading); put("usesPinFlow", state.usesPinFlow)
             putNullable("username", state.username); putNullable("accountId", state.accountId?.toString())
-            putNullable("tokenExpiresAtEpochMs", state.tokenExpiresAtEpochMs)
-            putNullable("pendingAuthorizationStartedAtEpochMs", state.pendingAuthorizationStartedAtEpochMs)
             putNullable("pendingPinUserCode", state.pendingPinUserCode); putNullable("pendingPinVerificationUrl", state.pendingPinVerificationUrl)
-            putNullable("pendingPinExpiresAtEpochMs", state.pendingPinExpiresAtEpochMs)
             putNullable("error", state.error?.name)
             put("isSyncing", sync.isLoading)
             putNullable("syncErrorMessage", sync.errorMessage)
@@ -468,13 +417,11 @@ object IntegrationsBridge {
         SimklAuthRepository.ensureLoaded()
         val simklConnected = SimklAuthRepository.isAuthenticated.value
         val mdbConnected = MdbListTracker.isAuthenticated.value
-        val effectiveLibrary = effectiveLibrarySourceMode(state.librarySourceMode) { id ->
-            when (id.name) { "SIMKL" -> simklConnected; "MDBLIST" -> mdbConnected; else -> false }
-        }
-        val effectiveProgress = effectiveWatchProgressSource(state.watchProgressSource) { id ->
-            when (id.name) { "SIMKL" -> simklConnected; "MDBLIST" -> mdbConnected; else -> false }
-        }
-        val effectiveMoreLikeThis = effectiveTrackingRecommendationsSource(state.moreLikeThisSource, traktConnected = false)
+        fun isConnected(id: TrackingProviderId) =
+            (id == TrackingProviderId.SIMKL && simklConnected) || (id == TrackingProviderId.MDBLIST && mdbConnected)
+        val effectiveLibrary = effectiveLibrarySourceMode(state.librarySourceMode, ::isConnected)
+        val effectiveProgress = effectiveWatchProgressSource(state.watchProgressSource, ::isConnected)
+        val effectiveMoreLikeThis = effectiveTrackingRecommendationsSource(state.moreLikeThisSource)
         return buildJsonObject {
             put("librarySourceMode", state.librarySourceMode.name); put("effectiveLibrarySourceMode", effectiveLibrary.name)
             put("watchProgressSource", state.watchProgressSource.name); put("effectiveWatchProgressSource", effectiveProgress.name)
@@ -483,10 +430,8 @@ object IntegrationsBridge {
             // Kotlin TrackingSettingsPage RATINGS row: a saved source whose account is
             // disconnected falls back to Off.
             put("ratingSource", state.ratingSource?.name ?: "OFF")
-            put("effectiveRatingSource", state.ratingSource?.takeIf { source ->
-                (source == TrackingProviderId.SIMKL && simklConnected) || (source == TrackingProviderId.MDBLIST && mdbConnected)
-            }?.name ?: "OFF")
-            put("simklConnected", simklConnected); put("mdblistConnected", mdbConnected); put("traktAvailable", false)
+            put("effectiveRatingSource", state.ratingSource?.takeIf(::isConnected)?.name ?: "OFF")
+            put("simklConnected", simklConnected); put("mdblistConnected", mdbConnected)
             val transition = WatchProgressSourceCoordinator.uiState.value
             put("isRefreshingProgress", transition.isRefreshing)
             put("lastProgressRefreshSucceeded", transition.lastRefreshSucceeded?.let(::JsonPrimitive) ?: JsonNull)
@@ -502,19 +447,16 @@ object IntegrationsBridge {
         when (key) {
             "librarySourceMode" -> {
                 val source = enumValue<LibrarySourceMode>(value.asString(key))
-                requireTrackingProvider(source.name, source != LibrarySourceMode.LOCAL, simklConnected, mdbConnected)
-                if (source == LibrarySourceMode.TRAKT) unsupported("Trakt tracking is disabled in this app build")
+                requireTrackingProvider(source.name, simklConnected, mdbConnected)
                 TrackingSettingsRepository.setLibrarySourceMode(source)
             }
             "watchProgressSource" -> {
                 val source = enumValue<WatchProgressSource>(value.asString(key))
-                requireTrackingProvider(source.name, source != WatchProgressSource.NUVIO_SYNC, simklConnected, mdbConnected)
-                if (source == WatchProgressSource.TRAKT) unsupported("Trakt tracking is disabled in this app build")
+                requireTrackingProvider(source.name, simklConnected, mdbConnected)
                 WatchProgressSourceCoordinator.selectSource(ProfileRepository.activeProfileId, source)
             }
             "moreLikeThisSource" -> {
                 val source = enumValue<MoreLikeThisSourcePreference>(value.asString(key))
-                if (source == MoreLikeThisSourcePreference.TRAKT) unsupported("Trakt recommendations are disabled in this app build")
                 if (source == MoreLikeThisSourcePreference.SIMKL && !simklConnected) throw BridgeFeatureException("ACCOUNT_REQUIRED", "Connect Simkl before choosing it as a recommendation source")
                 TrackingSettingsRepository.setMoreLikeThisSource(source)
             }
@@ -525,7 +467,6 @@ object IntegrationsBridge {
                     null -> Unit
                     TrackingProviderId.SIMKL -> if (!simklConnected) throw BridgeFeatureException("ACCOUNT_REQUIRED", "Connect Simkl before choosing it as the ratings source")
                     TrackingProviderId.MDBLIST -> if (!mdbConnected) throw BridgeFeatureException("ACCOUNT_REQUIRED", "Connect an MDBList account before choosing it as the ratings source")
-                    TrackingProviderId.TRAKT -> unsupported("Trakt ratings are disabled in this app build")
                 }
                 TrackingRatings.setSource(source)
             }
@@ -543,19 +484,11 @@ object IntegrationsBridge {
         return trackingSnapshot()
     }
 
-    private fun requireTrackingProvider(name: String, external: Boolean, simklConnected: Boolean, mdbConnected: Boolean) {
-        if (!external) return
+    private fun requireTrackingProvider(name: String, simklConnected: Boolean, mdbConnected: Boolean) {
         when (name) {
             "SIMKL" -> if (!simklConnected) throw BridgeFeatureException("ACCOUNT_REQUIRED", "Connect Simkl before selecting it as a data source")
             "MDBLIST" -> if (!mdbConnected) throw BridgeFeatureException("ACCOUNT_REQUIRED", "Connect an MDBList account before selecting it as a data source")
-            "TRAKT" -> unsupported("Trakt tracking is disabled in this app build")
         }
-    }
-
-    private fun imdbSnapshot(): JsonObject = buildJsonObject {
-        // IMDb episode ratings are fetched through the built-in public ratings APIs; there is no user API key or account repository.
-        put("available", true); put("requiresAuthentication", false); put("requiresApiKey", false)
-        put("features", JsonArray(listOf(JsonPrimitive("episodeRatings"), JsonPrimitive("parentalGuide"))))
     }
 
     private fun safeDebridAuthorization(auth: DebridDeviceAuthorization, nextPollAt: Long) = buildJsonObject {

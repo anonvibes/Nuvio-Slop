@@ -35,7 +35,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
 
 enum class DialogButtonStyle {
     Primary,
@@ -50,14 +49,11 @@ fun DialogSurface(
     modifier: Modifier = Modifier,
     title: String? = null,
     message: String? = null,
-    properties: DialogProperties = DialogProperties(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val tokens = MaterialTheme.nuvio
     BasicAlertDialog(
         onDismissRequest = onDismissRequest,
-        modifier = Modifier.platformTouchScroll(),
-        properties = properties,
     ) {
         Surface(
             modifier = modifier

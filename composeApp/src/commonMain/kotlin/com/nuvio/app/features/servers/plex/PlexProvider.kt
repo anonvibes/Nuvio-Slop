@@ -36,7 +36,6 @@ import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.serialization.SerializationException
 import kotlin.random.Random
 import kotlin.time.Clock
 
@@ -71,7 +70,7 @@ internal class PlexProvider(
 
     /** The server's own id at [address]; null when nothing that answers as Plex is there. */
     suspend fun machineId(address: String): String? = try {
-        container(address, null, IDENTITY_PATH).machineIdentifier?.takeIf { it.isNotBlank() }
+        decode(client.execute(HttpMethod.Get, address, IDENTITY_PATH, null).body)?.machineIdentifier?.takeIf { it.isNotBlank() }
     } catch (_: ServerException) {
         null
     }
@@ -218,8 +217,7 @@ internal class PlexProvider(
         episode: Int,
     ): ServerEpisode? =
         allLeaves(session, seriesItemId)
-            .filter { it.parentIndex == season && it.index == episode }
-            .singleOrNull()
+            .singleOrNull { it.parentIndex == season && it.index == episode }
             ?.let { ServerEpisode(it.ratingKey, it.originallyAvailableAt) }
 
     // Playback
@@ -517,13 +515,8 @@ internal class PlexProvider(
         return decode(reply.body) ?: throw ServerException(ServerFailure.FAILED)
     }
 
-    private suspend fun container(address: String, token: String?, path: String): MediaContainerWire =
-        decode(client.execute(HttpMethod.Get, address, path, token).body) ?: throw ServerException(ServerFailure.FAILED)
-
     private fun decode(body: String): MediaContainerWire? = try {
         client.json.decodeFromString(ContainerReply.serializer(), body).container
-    } catch (_: SerializationException) {
-        null
     } catch (_: IllegalArgumentException) {
         null
     }

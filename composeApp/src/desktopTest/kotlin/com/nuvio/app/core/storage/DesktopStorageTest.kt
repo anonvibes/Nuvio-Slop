@@ -5,6 +5,7 @@ import java.nio.file.attribute.FileTime
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
+import kotlin.test.assertSame
 import kotlin.test.assertFailsWith
 
 class DesktopStorageTest {
@@ -77,6 +78,22 @@ class DesktopStorageTest {
         } finally {
             Files.deleteIfExists(file)
             Files.deleteIfExists(directory)
+        }
+    }
+
+    @Test fun wipingKeepsOneStorePerFile() {
+        val before = DesktopStorage.store("nuvio_wipe_test")
+        DesktopStorage.wipe()
+        assertSame(before, DesktopStorage.store("nuvio_wipe_test"))
+    }
+
+    @Test fun aDeletedProfilesDataAndSignInsAreNotLeftForItsSlot() {
+        val names = listOf("nuvio_library", "nuvio_watch_progress", "nuvio_search_history", "nuvio_autosync_settings", "nuvio_simkl_auth", "nuvio_mdblist_auth")
+        names.forEach { DesktopStorage.store(it).putStrings(mapOf("key_3" to "deleted", "key_2" to "kept")) }
+        DesktopStorage.clearProfileData(3)
+        names.forEach { name ->
+            assertEquals(null, DesktopStorage.store(name).getString("key_3"), name)
+            assertEquals("kept", DesktopStorage.store(name).getString("key_2"), name)
         }
     }
 

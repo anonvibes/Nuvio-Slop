@@ -4,11 +4,11 @@ package com.nuvio.app.features.audiosync
 internal sealed interface AudioSyncStatus {
     data object Failed : AudioSyncStatus
 
+    /** This video's audio cannot be sampled (too short, live, too large), so nothing will be heard. */
+    data object Unavailable : AudioSyncStatus
+
     /** A subtitle was picked and the audio is being analysed. */
     data object Listening : AudioSyncStatus
-
-    /** No second decoder for this codec: syncing uses the playing audio only, without look-ahead. */
-    data class LiveOnly(val mimeType: String) : AudioSyncStatus
 
     /** The early estimate could not be confirmed; subtitles are back on the file's own timing. */
     data object Withdrawn : AudioSyncStatus

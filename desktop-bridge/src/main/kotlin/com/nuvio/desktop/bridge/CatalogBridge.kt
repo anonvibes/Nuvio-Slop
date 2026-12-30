@@ -11,13 +11,10 @@ import com.nuvio.app.features.search.SearchHistoryRepository
 import com.nuvio.app.features.search.SearchRepository
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
@@ -55,16 +52,6 @@ object CatalogBridge {
         }
         "catalog.refresh" -> {
             activeCatalog?.let { CatalogRepository.load(it.target, force = true) }
-            catalogSnapshot()
-        }
-        "catalog.saveScrollPosition" -> {
-            activeCatalog?.let { active ->
-                CatalogRepository.saveScrollPosition(
-                    target = active.target,
-                    firstVisibleItemIndex = params.int("firstVisibleItemIndex", 0),
-                    firstVisibleItemScrollOffset = params.int("firstVisibleItemScrollOffset", 0),
-                )
-            }
             catalogSnapshot()
         }
         "discover.snapshot" -> discoverSnapshot()
@@ -152,7 +139,6 @@ object CatalogBridge {
         }
         LibraryDisplaySettingsRepository.ensureLoaded()
         // Artwork comes from WatchedBridge, for the cards on screen only.
-        CatalogRepository.watchedArtworkLookups = false
         val target = CatalogTarget.Watched(
             contentType = contentType,
             sortOption = LibraryDisplaySettingsRepository.uiState.value.watchedSortOption,
@@ -171,7 +157,6 @@ object CatalogBridge {
     private fun catalogSnapshot(): JsonObject {
         val active = activeCatalog
         val state = CatalogRepository.uiState.value
-        val position = active?.let { CatalogRepository.scrollPosition(it.target) }
         return buildJsonObject {
             put("key", active?.key)
             put("source", active?.source)
@@ -182,9 +167,7 @@ object CatalogBridge {
             put("hasMore", state.canLoadMore)
             put("error", state.errorMessage)
             val items = if (active?.source == "watched") state.items.map(WatchedBridge::withSavedArtwork) else state.items
-            put("items", JsonArray(items.map(::mediaJson)))
-            put("firstVisibleItemIndex", position?.firstVisibleItemIndex ?: 0)
-            put("firstVisibleItemScrollOffset", position?.firstVisibleItemScrollOffset ?: 0)
+            put("items", JsonArray(items.map(WatchedBridge::mediaJson)))
         }
     }
 
@@ -198,7 +181,7 @@ object CatalogBridge {
             put("selectedCatalogKey", state.selectedCatalogKey)
             put("selectedGenre", state.selectedGenre)
             put("genreOptions", JsonArray(state.genreOptions.map(::JsonPrimitive)))
-            put("items", JsonArray(state.items.map(::mediaJson)))
+            put("items", JsonArray(state.items.map(WatchedBridge::mediaJson)))
             put("hasMore", state.canLoadMore)
             put("emptyStateReason", state.emptyStateReason?.name?.replaceFirstChar(Char::lowercase))
             put("error", state.errorMessage)
@@ -224,30 +207,6 @@ object CatalogBridge {
         }
     }
 
-    private fun mediaJson(item: MetaPreview) = buildJsonObject {
-        put("id", item.id)
-        put("type", item.type)
-        put("name", item.name)
-        put("poster", item.poster?.let(::JsonPrimitive) ?: JsonNull)
-        put("rawPoster", item.rawPosterUrl?.let(::JsonPrimitive) ?: JsonNull)
-        put("background", (item.banner ?: item.landscapePoster)?.let(::JsonPrimitive) ?: JsonNull)
-        put("logo", item.logo?.let(::JsonPrimitive) ?: JsonNull)
-        put("description", item.description?.let(::JsonPrimitive) ?: JsonNull)
-        put("releaseInfo", item.releaseInfo?.let(::JsonPrimitive) ?: JsonNull)
-        put("rating", item.imdbRating?.let(::JsonPrimitive) ?: JsonNull)
-        put("genres", JsonArray(item.genres.map(::JsonPrimitive)))
-    }
-
-    private fun JsonObject.str(key: String): String =
-        this[key]?.jsonPrimitive?.contentOrNull ?: error("$key is required")
-
-    private fun JsonObject.optionalStr(key: String): String? =
-        this[key]?.takeUnless { it == JsonNull }?.jsonPrimitive?.contentOrNull
-
-    private fun JsonObject.int(key: String, default: Int): Int =
-        this[key]?.jsonPrimitive?.intOrNull ?: default
-
     private fun JsonObject.bool(key: String, default: Boolean): Boolean =
         this[key]?.jsonPrimitive?.booleanOrNull ?: default
-
 }

@@ -16,6 +16,7 @@ import org.jetbrains.skia.Image
 import org.jetbrains.skia.Rect
 import org.jetbrains.skia.Surface
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLEncoder
@@ -70,15 +71,19 @@ internal class SeekrSession(
     private val durationMs: Long,
 ) {
     private var cues: List<SeekrCue>? = null
+    private var failedLookups = 0
     private val sheets = LinkedHashMap<String, Image>(4, 0.75f, true)
 
     @Volatile
     private var closed = false
 
+    /** True after a lookup that failed to get through, while another try is still allowed. */
+    val lookupPending: Boolean get() = cues == null && failedLookups > 0
+
     /** Writes the JPEG covering [positionMs] to [output]; false when Seekr has nothing for it. */
     fun writeFrame(positionMs: Long, output: File): Boolean = runCatching {
         if (closed) return false
-        val track = cues ?: loadTrack().also { cues = it }
+        val track = cues ?: loadTrack()?.also { cues = it } ?: return false
         val cue = track.lastOrNull { it.startMs <= positionMs } ?: track.firstOrNull() ?: return false
         val sheet = sheet(cue.sheetUrl) ?: return false
         val x = cue.x.coerceIn(0, sheet.width - 1)
@@ -104,7 +109,7 @@ internal class SeekrSession(
         synchronized(sheets) { sheets.clear() }
     }
 
-    private fun loadTrack(): List<SeekrCue> = runCatching {
+    private fun loadTrack(): List<SeekrCue>? = runCatching {
         // The only request that carries the key; redirects are not followed, so it stays on api.seekr.tv.
         val lookup = download("https://api.seekr.tv/sprites?$query&duration_ms=$durationMs", MaxTextBytes, apiKey)
             ?: return@runCatching emptyList()
@@ -113,7 +118,7 @@ internal class SeekrSession(
         val separator = if ('?' in vttUrl) '&' else '?'
         val vtt = download("$vttUrl${separator}st=1", MaxTextBytes) ?: return@runCatching emptyList()
         parseVtt(vtt.decodeToString())
-    }.getOrDefault(emptyList())
+    }.getOrElse { if (++failedLookups < MaxLookups) null else emptyList() }
 
     private fun parseVtt(vtt: String): List<SeekrCue> {
         val lines = vtt.lines().map(String::trim).filter(String::isNotEmpty)
@@ -166,7 +171,10 @@ internal class SeekrSession(
             connection.readTimeout = 10_000
             connection.instanceFollowRedirects = key == null
             key?.let { connection.setRequestProperty("X-API-Key", it) }
-            if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
+            val status = connection.responseCode
+            // Busy or broken for now: thrown, so the lookup is tried again. Anything else means nothing here.
+            if (status == 429 || status in 500..599) throw IOException("Seekr HTTP $status")
+            if (status != HttpURLConnection.HTTP_OK) return null
             connection.inputStream.use { it.readNBytes(maxBytes + 1) }.takeIf { it.size <= maxBytes }
         } finally {
             connection.disconnect()
@@ -175,6 +183,7 @@ internal class SeekrSession(
 
     private companion object {
         const val MaxSheets = 3
+        const val MaxLookups = 3
         const val MaxTextBytes = 2 * 1024 * 1024
         const val MaxSheetBytes = 8 * 1024 * 1024
         const val MaxSheetPixels = 16_000_000L
@@ -198,7 +207,11 @@ internal class SeekrFirstFrameSource(
         if (seekr?.writeFrame(positionMs, output) == true) return positionMs
         if (closed) return SeekPreviewFrameSource.RETRY_LATER
         val decoder = local.get() ?: openLocal?.invoke()?.also { local.set(it) }
-            ?: return SeekPreviewFrameSource.UNAVAILABLE
+            ?: return if (seekr?.lookupPending == true) {
+                SeekPreviewFrameSource.RETRY_LATER
+            } else {
+                SeekPreviewFrameSource.UNAVAILABLE
+            }
         // close() may have run while opening.
         if (closed) {
             close()

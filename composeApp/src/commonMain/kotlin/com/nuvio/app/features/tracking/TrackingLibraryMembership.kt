@@ -4,10 +4,7 @@ data class TrackingMembershipResolution(
     val providerId: TrackingProviderId,
     val requestedListKey: String,
     val resolvedListKey: String,
-) {
-    val wasRewritten: Boolean
-        get() = requestedListKey != resolvedListKey
-}
+)
 
 enum class TrackingMembershipRemovalImpact {
     WATCHED_HISTORY,
@@ -23,9 +20,6 @@ data class TrackingMembershipApplyResult(
     val resolutions: List<TrackingMembershipResolution> = emptyList(),
     val requiredRemovalConfirmations: List<TrackingMembershipRemovalConfirmation> = emptyList(),
 ) {
-    val rewrites: List<TrackingMembershipResolution>
-        get() = resolutions.filter(TrackingMembershipResolution::wasRewritten)
-
     val requiresRemovalConfirmation: Boolean
         get() = requiredRemovalConfirmations.isNotEmpty()
 }

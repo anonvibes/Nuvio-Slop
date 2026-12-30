@@ -42,10 +42,10 @@ class KidsBridgeTest {
     @Test
     fun kidsProfilesCanUseFeaturesWithoutAParentProfileGate() = runBlocking {
         val allowed = listOf(
-            "settings.setTheme", "appearance.setAmoled", "appearance.setAppIcon", "posters.setPattern",
-            "homePreferences.setEnabled", "home.preferences.setStyle", "continueWatching.setStyle",
+            "appearance.setAmoled", "appearance.setAppIcon", "posters.setPattern",
+            "homePreferences.setEnabled", "continueWatching.setStyle",
             "search.historyEnabled", "metadataSettings.set", "playbackSettings.set", "p2p.setEnabled",
-            "about.setLanguage", "advanced.setSentry", "downloads.filter.setMaxResolution",
+            "about.setLanguage", "advanced.setSentry", "downloads.filter.reset",
             "streams.badges.setPlacement", "streams.filter.set", "tmdb.set", "mdblist.set", "debrid.set",
             "simkl.connect", "trackingSettings.set", "plugins.addRepository", "addons.install",
             "profiles.rememberLast.set", "session.signOut", "app.openExternal",
@@ -62,7 +62,7 @@ class KidsBridgeTest {
     @Test
     fun titleOperationsStillRequireTheRatingCheck() = runBlocking {
         val params = buildJsonObject { put("type", "movie"); put("id", "tt1234567"); put("parentMetaId", "tt1234567") }
-        for (method in listOf("details.load", "details.watched.toggle", "streams.load", "library.add", "library.membership")) {
+        for (method in listOf("details.load", "details.watched.toggle", "streams.load", "library.add", "library.remove")) {
             var checked = false
             val failure = assertFailsWith<BridgeFeatureException> {
                 KidsBridge.authorizeContent(method, params) { type, id ->

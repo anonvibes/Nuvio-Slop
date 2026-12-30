@@ -1,6 +1,5 @@
 package com.nuvio.app.features.player
 
-import com.nuvio.app.features.home.buildHomeContinueWatchingItems
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.tracking.TrackingAuthProvider
 import com.nuvio.app.features.tracking.TrackingCapability
@@ -10,6 +9,7 @@ import com.nuvio.app.features.tracking.TrackingProviderRegistry
 import com.nuvio.app.features.tracking.TrackingScrobbleAction
 import com.nuvio.app.features.tracking.TrackingScrobbleEvent
 import com.nuvio.app.features.tracking.TrackingScrobbler
+import com.nuvio.app.features.tracking.TrackingSeekScrobblePolicy
 import com.nuvio.app.features.watched.WatchedItem
 import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watching.sync.ProgressSyncAdapter
@@ -39,23 +39,23 @@ class DesktopExternalProgressTest {
         ProgressFixture("tt9010123").use { fixture ->
             val tracker = ExternalPlaybackTracker(fixture.session, this)
             tracker.update(ExternalPlaybackSample(20_000, 200_000, true), 0)
-            assertEquals(20_000L, fixture.homeItem()?.resumePositionMs)
+            assertEquals(20_000L, fixture.homeItem()?.lastPositionMs)
             tracker.update(ExternalPlaybackSample(30_000, 200_000, true), 10_000)
             assertEquals(0.15f, fixture.homeItem()?.progressFraction)
             tracker.update(ExternalPlaybackSample(32_000, 200_000, false), 12_000)
             tracker.update(ExternalPlaybackSample(32_000, 200_000, false), 13_000)
-            assertEquals(32_000L, fixture.homeItem()?.resumePositionMs)
+            assertEquals(32_000L, fixture.homeItem()?.lastPositionMs)
             tracker.update(ExternalPlaybackSample(32_000, 200_000, true), 14_000)
             tracker.update(ExternalPlaybackSample(56_000, 200_000, true), 14_500)
             tracker.update(ExternalPlaybackSample(80_000, 200_000, true), 15_000)
             withTimeout(3_000) {
-                while (fixture.homeItem()?.resumePositionMs != 80_000L) delay(20)
+                while (fixture.homeItem()?.lastPositionMs != 80_000L) delay(20)
             }
             tracker.update(ExternalPlaybackSample(83_000, 200_000, true), 18_000)
             val result = assertNotNull(tracker.finish())
             assertTrue(result.endedByUser)
             recordExternalPlaybackProgress(result, null)
-            assertEquals(83_000L, fixture.homeItem()?.resumePositionMs)
+            assertEquals(83_000L, fixture.homeItem()?.lastPositionMs)
             assertEquals(listOf("start", "pause", "start", "stop", "start", "stop"), fixture.actions)
             assertEquals(listOf(10.0, 16.0, 16.0, 40.0, 40.0, 41.5), fixture.events.map { it.progressPercent })
             assertTrue(fixture.events.all { it.media.ids.imdb == fixture.session.videoId })
@@ -86,7 +86,7 @@ class DesktopExternalProgressTest {
 
     @Test
     fun episodeSeekUsesTheConnectedProvidersPolicy() = runBlocking {
-        ProgressFixture("tt9010126", TrackingProviderId.SIMKL).use { fixture ->
+        ProgressFixture("tt9010126", TrackingSeekScrobblePolicy.NONE).use { fixture ->
             val series = fixture.session.copy(
                 contentType = "series",
                 parentMetaType = "series",
@@ -121,7 +121,7 @@ class DesktopExternalProgressTest {
             tracker.update(ExternalPlaybackSample(41_000, 200_000, false), 31_000)
             fixture.awaitPush(21_000L)
             fixture.awaitPush(41_000L)
-            assertEquals(41_000L, fixture.homeItem()?.resumePositionMs)
+            assertEquals(41_000L, fixture.homeItem()?.lastPositionMs)
             tracker.update(ExternalPlaybackSample(0, 200_000, false), 32_000)
             recordExternalPlaybackProgress(assertNotNull(tracker.finish()), null)
             assertEquals(listOf("start", "pause", "stop"), fixture.actions)
@@ -139,7 +139,7 @@ class DesktopExternalProgressTest {
             tracker.update(ExternalPlaybackSample(26_000, 200_000, true), 6_000)
             val finishing = async(start = CoroutineStart.UNDISPATCHED) { tracker.finish() }
             try {
-                assertEquals(26_000L, fixture.homeItem()?.resumePositionMs)
+                assertEquals(26_000L, fixture.homeItem()?.lastPositionMs)
                 assertTrue(fixture.events.isEmpty())
             } finally {
                 gate.complete(Unit)
@@ -173,10 +173,12 @@ class DesktopExternalProgressTest {
 
 internal class ProgressFixture(
     id: String,
-    private val provider: TrackingProviderId = TrackingProviderId.TRAKT,
+    // The default is MDBList's: a seek closes the scrobble and opens a new one.
+    private val policy: TrackingSeekScrobblePolicy = TrackingSeekScrobblePolicy.STOP_AND_RESTART,
 ) : AutoCloseable {
     private val sync = WatchProgressRepository.syncAdapter
     private val watched = WatchedRepository.syncAdapter
+    private val provider = TrackingProviderId.SIMKL
     private val auth = requireNotNull(TrackingProviderRegistry.authProvider(provider))
     private val scrobbler = requireNotNull(TrackingProviderRegistry.scrobbler(provider))
     val session = WatchProgressPlaybackSession(
@@ -220,7 +222,7 @@ internal class ProgressFixture(
         })
         TrackingProviderRegistry.registerScrobbler(object : TrackingScrobbler {
             override val providerId = provider
-            override val seekScrobblePolicy = scrobbler.seekScrobblePolicy
+            override val seekScrobblePolicy = policy
             override suspend fun scrobble(profileId: Int, action: TrackingScrobbleAction, event: TrackingScrobbleEvent) {
                 beforeScrobble()
                 actions.add(action.wireValue)
@@ -229,10 +231,8 @@ internal class ProgressFixture(
         })
     }
 
-    fun homeItem() = buildHomeContinueWatchingItems(
-        visibleEntries = WatchProgressRepository.uiState.value.continueWatchingEntries,
-        nextUpItemsBySeries = emptyMap(),
-    ).singleOrNull { it.videoId == session.videoId }
+    fun homeItem() = WatchProgressRepository.uiState.value.continueWatchingEntries
+        .singleOrNull { it.videoId == session.videoId }
 
     override fun close() {
         TrackingProviderRegistry.registerScrobbler(scrobbler)

@@ -59,6 +59,23 @@ it('stops auto-play on a title-level failure instead of trying every stream', as
   expect(bridge.call).toHaveBeenCalledWith('streams.autoplay.consume');
 });
 
+it('asks about peer-to-peer instead of staying on Finding streams', async () => {
+  bridge.playback.mockRejectedValue(new bridge.BridgeError('P2P_CONSENT_REQUIRED', 'Enable peer-to-peer playback before opening this torrent.'));
+  renderStreams();
+  expect(await screen.findByText('Enable peer-to-peer playback?')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(await screen.findByRole('button', { name: 'Play Stream one' })).toBeInTheDocument();
+  expect(bridge.call).toHaveBeenCalledWith('streams.autoplay.consume');
+});
+
+it('shows the list after declining peer-to-peer for a link that stays selected', async () => {
+  bridge.call.mockReset().mockResolvedValue({});
+  bridge.playback.mockRejectedValue(new bridge.BridgeError('P2P_CONSENT_REQUIRED', 'Enable peer-to-peer playback before opening this torrent.'));
+  renderStreams();
+  fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+  expect(await screen.findByRole('button', { name: 'Play Stream one' })).toBeInTheDocument();
+});
+
 it('keeps every provider chip after one provider is selected', async () => {
   bridge.selection = { ...bridge.selection, autoPlayStreamId: null };
   bridge.state.streams.groups = [
@@ -79,4 +96,13 @@ it('still skips to the next stream when the selected stream fails', async () => 
   bridge.playback.mockRejectedValue(new bridge.BridgeError('BRIDGE_ERROR', 'The operation could not be completed.'));
   renderStreams();
   await waitFor(() => expect(skipCalls()).toEqual([['streams.autoplay.skip', { streamId: 's1' }]]));
+});
+
+it('closes the quality menu on Escape without letting the press go back a page', () => {
+  bridge.selection = { ...bridge.selection, autoPlayStreamId: null };
+  renderStreams();
+  fireEvent.click(screen.getByRole('button', { name: 'Best quality' }));
+  expect(screen.getByRole('menu')).toBeInTheDocument();
+  expect(fireEvent.keyDown(document.body, { key: 'Escape' })).toBe(false);
+  expect(screen.queryByRole('menu')).toBeNull();
 });

@@ -8,13 +8,8 @@ import java.awt.Frame
 import java.awt.KeyEventDispatcher
 import java.awt.KeyboardFocusManager
 import java.awt.Window
-import java.awt.event.ComponentAdapter
-import java.awt.event.ComponentEvent
 import java.awt.event.KeyEvent
-import java.awt.event.WindowAdapter
-import java.awt.event.WindowEvent
 import javax.swing.SwingUtilities
-import javax.swing.Timer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -80,8 +75,6 @@ internal fun notifyDesktopAppFullscreenChanged() = DesktopAppFullscreen.notifyCh
 internal val desktopFullscreenChanges: StateFlow<Int>
     get() = DesktopAppFullscreen.changes
 
-private const val FullscreenReassertDelayMs = 250
-
 internal class DesktopAppFullscreenController {
     private val log = Logger.withTag("DesktopAppFullscreen")
     private var restoreWindowPlacement = WindowPlacement.Floating
@@ -92,61 +85,11 @@ internal class DesktopAppFullscreenController {
             toggleWindowsFullscreen(window, windowState)
         } else {
             toggleComposeFullscreen(window, windowState)
-            if (DesktopHostOs.current == DesktopHostOs.LINUX) {
-                enforceLinuxFullscreen(window, windowState)
-            }
         }
-    }
-
-    /**
-     * Compose applies [WindowState.placement] through updaters memoized on the
-     * last value it applied, with a write-back listener that re-reads window
-     * state on AWT window events. Some window managers (mutter) emit extra
-     * state events that convince Compose the window is already windowed while
-     * the X11 window still carries _NET_WM_STATE_FULLSCREEN — the exit write is
-     * then skipped and the window stays fullscreen. Verify the AWT device state
-     * against the intended placement and correct it; a no-op when Compose
-     * applied the change itself.
-     */
-    private fun enforceLinuxFullscreen(window: Window, windowState: WindowState) {
-        fun enforce(stage: String) {
-            val device = window.graphicsConfiguration?.device ?: return
-            val wantFullscreen = windowState.placement == WindowPlacement.Fullscreen
-            val awtFullscreen = device.fullScreenWindow === window
-            if (wantFullscreen == awtFullscreen) return
-            device.fullScreenWindow = if (wantFullscreen) window else null
-        }
-        SwingUtilities.invokeLater { enforce("immediate") }
-        Timer(250) { enforce("delayed") }.apply { isRepeats = false }.start()
     }
 
     fun dispose(window: Window) {
         exitWindowsFullscreen(window)
-    }
-
-    /**
-     * Applies a fullscreen state restored from a previous session, before the
-     * window has been interacted with. Only acts when [fullscreen] is true;
-     * windowed is already the default state for a freshly created window.
-     */
-    fun applyRestoredFullscreenState(window: Window, windowState: WindowState, fullscreen: Boolean) {
-        if (!fullscreen) return
-        if (DesktopHostOs.current == DesktopHostOs.WINDOWS) {
-            runWhenWindowShown(window) {
-                enterWindowsFullscreen(window, windowState)
-                // AWT and Compose can still apply the window's restored bounds after this
-                // point, which would size the window back out of fullscreen while the app
-                // still considers itself fullscreen. Re-assert once so a late write loses.
-                Timer(FullscreenReassertDelayMs) { reassertWindowsFullscreen(window) }
-                    .apply { isRepeats = false }
-                    .start()
-            }
-        } else {
-            restoreWindowPlacement = windowState.placement
-                .takeUnless { it == WindowPlacement.Fullscreen }
-                ?: WindowPlacement.Floating
-            windowState.placement = WindowPlacement.Fullscreen
-        }
     }
 
     fun isFullscreen(window: Window, windowState: WindowState): Boolean =
@@ -238,66 +181,6 @@ internal class DesktopAppFullscreenController {
         if (!window.isFocused) window.requestFocus()
     }
 
-    /**
-     * Runs [action] once [window] is actually on screen, not merely constructed.
-     *
-     * Entering emulated fullscreen needs a window Windows has already shown. The native call
-     * snapshots the live window placement as the point to restore to on exit, and sizes the
-     * window with SetWindowPos — run before the window is shown, both fail: the snapshot
-     * captures Windows' minimum window rect (132x37) rather than real geometry, and the bounds
-     * AWT and Compose apply while showing the window overwrite the fullscreen rect afterwards.
-     * Displayability is not enough, since the peer is attached partway through being shown.
-     */
-    private fun runWhenWindowShown(window: Window, action: () -> Unit) {
-        var started = false
-        var detach: () -> Unit = {}
-
-        fun ready(): Boolean = window.isShowing && window.width > 1 && window.height > 1
-
-        fun attempt() {
-            if (started || !ready()) return
-            started = true
-            detach()
-            // Let whatever event made the window visible finish first: AWT and Compose apply
-            // the window's initial bounds around that point.
-            SwingUtilities.invokeLater(action)
-        }
-
-        val onWindow = object : WindowAdapter() {
-            override fun windowOpened(event: WindowEvent) = attempt()
-            override fun windowActivated(event: WindowEvent) = attempt()
-        }
-        val onComponent = object : ComponentAdapter() {
-            override fun componentShown(event: ComponentEvent) = attempt()
-            override fun componentResized(event: ComponentEvent) = attempt()
-        }
-        detach = {
-            window.removeWindowListener(onWindow)
-            window.removeComponentListener(onComponent)
-        }
-        window.addWindowListener(onWindow)
-        window.addComponentListener(onComponent)
-        attempt()
-    }
-
-    /**
-     * Re-applies the borderless fullscreen rect if [window] is still meant to be fullscreen.
-     * The native side keeps the restore point it captured when fullscreen was entered, so
-     * re-entering cannot corrupt it.
-     */
-    private fun reassertWindowsFullscreen(window: Window) {
-        val fullscreenState = windowsFullscreenState?.takeIf { it.window === window } ?: return
-        runCatching {
-            NativePlayerBridge.setWindowBorderlessFullscreen(
-                windowHwnd = fullscreenState.windowHwnd,
-                fullscreen = true,
-                x = 0,
-                y = 0,
-                width = 0,
-                height = 0,
-            )
-        }
-    }
 
     private fun exitWindowsFullscreen(window: Window, windowState: WindowState? = null) {
         val fullscreenState = windowsFullscreenState?.takeIf { it.window === window } ?: return

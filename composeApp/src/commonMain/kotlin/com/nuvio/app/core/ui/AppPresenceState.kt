@@ -1,6 +1,5 @@
 package com.nuvio.app.core.ui
 
-import com.nuvio.app.AppScreenTab
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,8 +14,6 @@ internal object AppPresenceState {
 }
 
 internal sealed interface PresenceSnapshot {
-    data class Tab(val tab: AppScreenTab) : PresenceSnapshot
-
     data class Details(val title: String) : PresenceSnapshot
 
     data class Player(

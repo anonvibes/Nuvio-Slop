@@ -104,15 +104,13 @@ internal object AddonManifestCache {
     }
 
     private fun persistNow() {
-        val payload = runCatching {
-            json.encodeToString(
-                StoredManifestCache(
-                    entries = entries.value.map { (url, entry) ->
-                        StoredManifestEntry(url = url, payload = entry.payload, fetchedAtMs = entry.fetchedAtMs)
-                    },
-                ),
-            )
-        }.getOrNull() ?: return
+        val payload = json.encodeToString(
+            StoredManifestCache(
+                entries = entries.value.map { (url, entry) ->
+                    StoredManifestEntry(url = url, payload = entry.payload, fetchedAtMs = entry.fetchedAtMs)
+                },
+            ),
+        )
         runCatching { AddonStorage.saveCachedManifests(payload) }
     }
 
@@ -124,7 +122,6 @@ internal object AddonManifestCache {
 
 @Serializable
 private data class StoredManifestCache(
-    val version: Int = 1,
     val entries: List<StoredManifestEntry> = emptyList(),
 )
 

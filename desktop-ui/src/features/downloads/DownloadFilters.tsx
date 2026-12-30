@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
-import { call, refreshFeature, useFeatureSnapshot } from '../../bridge';
+import { useFeatureSnapshot } from '../../bridge';
 import { InlineError } from '../../components/Status';
 import { PageHeader } from '../../components/ui';
 import { BitrateCustomRows, DataUseGrid, ReleaseTypeScale, ResolutionSegments, releaseTypeSummary, splitReleaseTypes, type DataUse } from './BitrateControls';
 import { ResetRow, SettingsGroup, SettingsSection, SizeSection, SwitchRow } from './FilterSettingsShared';
+import { useFilterSave } from './useFilterSave';
 import './downloads.css';
 
 export type DownloadFilter = {
@@ -32,16 +33,8 @@ export function DownloadFiltersPage() {
   const returnTo = (useLocation().state as DownloadFiltersLocationState | null)?.returnTo;
   const snapshot = useFeatureSnapshot<Snapshot>('downloads');
   const filter = snapshot?.filter;
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
   const [previewTier, setPreviewTier] = useState('fhd_1080');
-  useEffect(() => { void refreshFeature('downloads').catch(e => setError(String(e))); }, []);
-  const save = async (method: string, params = {}) => {
-    setBusy(true); setError('');
-    try { await call(method, params); await refreshFeature('downloads'); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
-    finally { setBusy(false); }
-  };
+  const { error, busy, save } = useFilterSave('downloads');
   const dataUse = filter?.dataUse ?? 'balanced';
   const limits = filter?.tierLimitsKbps ?? {};
   // 4K releases are nearly always HEVC, so with the HEVC / AV1 allowance on the 4K preview describes the HEVC limit.

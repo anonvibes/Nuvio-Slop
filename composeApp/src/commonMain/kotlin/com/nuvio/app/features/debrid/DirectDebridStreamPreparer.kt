@@ -79,7 +79,6 @@ object DirectDebridStreamPreparer {
             .distinctBy { it.preparationKey() }
         if (candidates.isEmpty()) return emptyList()
 
-        val prioritized = mutableListOf<StreamItem>()
         val autoPlaySelection = StreamAutoPlaySelector.selectAutoPlayStream(
             streams = streams,
             mode = playerSettings.streamAutoPlayMode,
@@ -89,30 +88,22 @@ object DirectDebridStreamPreparer {
             selectedAddons = playerSettings.streamAutoPlaySelectedAddons,
             selectedPlugins = playerSettings.streamAutoPlaySelectedPlugins,
         )
-        if (autoPlaySelection?.let { it.isAddonDebridCandidate && (it.isDirectDebridStream || it.isCachedDebridTorrentStream) } == true) {
-            candidates.firstOrNull { it.preparationKey() == autoPlaySelection.preparationKey() }
-                ?.let(prioritized::add)
+        val autoPlayMatch = autoPlaySelection?.let { selection ->
+            candidates.firstOrNull { it.preparationKey() == selection.preparationKey() }
         }
-
-        if (playerSettings.streamAutoPlayMode == StreamAutoPlayMode.REGEX_MATCH) {
-            val regex = runCatching {
+        val regexMatches = if (playerSettings.streamAutoPlayMode == StreamAutoPlayMode.REGEX_MATCH) {
+            runCatching {
                 Regex(playerSettings.streamAutoPlayRegex.trim(), RegexOption.IGNORE_CASE)
             }.getOrNull()
-            if (regex != null) {
-                candidates
-                    .filter { candidate ->
-                        prioritized.none { it.preparationKey() == candidate.preparationKey() } &&
-                            regex.containsMatchIn(candidate.searchableText())
-                    }
-                    .forEach(prioritized::add)
-            }
+                ?.let { regex -> candidates.filter { regex.containsMatchIn(it.searchableText()) } }
+                .orEmpty()
+        } else {
+            emptyList()
         }
 
-        candidates
-            .filter { candidate -> prioritized.none { it.preparationKey() == candidate.preparationKey() } }
-            .forEach(prioritized::add)
-
-        return prioritized.take(limit)
+        return (listOfNotNull(autoPlayMatch) + regexMatches + candidates)
+            .distinctBy { it.preparationKey() }
+            .take(limit)
     }
 
     fun replacePreparedStream(

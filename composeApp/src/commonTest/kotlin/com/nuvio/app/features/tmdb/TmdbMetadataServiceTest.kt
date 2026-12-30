@@ -100,7 +100,6 @@ class TmdbMetadataServiceTest {
                 title = "Pilot",
                 overview = "Episode overview",
                 thumbnail = "https://example.com/thumb.jpg",
-                airDate = "2024-01-01",
                 runtimeMinutes = 58,
             ),
         )
@@ -148,7 +147,6 @@ class TmdbMetadataServiceTest {
                 title = null,
                 overview = null,
                 thumbnail = null,
-                airDate = "2024-01-01",
                 runtimeMinutes = null,
             ),
         )

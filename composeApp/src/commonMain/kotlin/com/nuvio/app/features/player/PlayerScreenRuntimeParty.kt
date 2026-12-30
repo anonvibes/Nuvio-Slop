@@ -3,7 +3,6 @@ package com.nuvio.app.features.player
 import androidx.compose.animation.AnimatedVisibility
 import com.nuvio.app.features.party.OwnSeek
 import com.nuvio.app.features.party.PartyMember
-import com.nuvio.app.features.party.AvatarStack
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.slideOutVertically
@@ -46,8 +45,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import co.touchlab.kermit.Logger
 import com.nuvio.app.features.party.ActiveParty
 import com.nuvio.app.features.party.PartyAction
-import com.nuvio.app.core.sync.AppForegroundMonitor
-import com.nuvio.app.core.sync.AppVisibility
 import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.features.party.PartyChat
 import com.nuvio.app.features.party.PartyCorrection
@@ -55,7 +52,6 @@ import com.nuvio.app.features.party.PartyEvent
 import com.nuvio.app.features.party.PartyMedia
 import com.nuvio.app.features.party.PartyMemberStatus
 import com.nuvio.app.features.party.PartyNotice
-import com.nuvio.app.features.party.PartyPanel
 import com.nuvio.app.features.party.PartyPlayback
 import com.nuvio.app.features.party.PartyRepository
 import com.nuvio.app.features.party.PartySource
@@ -63,7 +59,6 @@ import com.nuvio.app.features.party.PartyStream
 import com.nuvio.app.features.party.isShareableStreamUrl
 import com.nuvio.app.features.party.PartySync
 import com.nuvio.app.features.party.message
-import com.nuvio.app.features.party.UnreadBadge
 import com.nuvio.app.features.party.messageRes
 import com.nuvio.app.features.party.partyMediaKey
 import com.nuvio.app.isDesktop
@@ -106,20 +101,8 @@ internal fun PlayerScreenRuntime.partyBlocksControl(): Boolean {
 }
 
 internal fun PlayerScreenRuntime.showPartyMessage(message: String) {
-    if (isDesktop) {
-        partyMessage = message
-        partyMessageToken += 1L
-    } else {
-        showGestureMessage(message)
-    }
-}
-
-internal fun PlayerScreenRuntime.openPartyPanel() {
-    if (PartyChat.unread.value > 0) showPartyChat = true
-    showPartyPanel = true
-    if (!isDesktop) controlsVisible = false
-    partyPanelToken += 1L
-    controlsActivityTick += 1
+    partyMessage = message
+    partyMessageToken += 1L
 }
 
 internal fun PlayerScreenRuntime.switchPartyMedia() {
@@ -274,7 +257,7 @@ private fun PlayerScreenRuntime.handlePartyMediaChange(media: PartyMedia) {
         }
         val video = playerMetaVideos.firstOrNull { it.season == season && it.episode == episode }
         if (video != null) {
-            episodeStreamsPanelState = EpisodeStreamsPanelState(showStreams = true, selectedEpisode = video)
+            requestEpisodeStreamsForPlayerControls(video)
             showEpisodesPanel = true
             showPartyPanel = false
             return
@@ -287,42 +270,11 @@ private fun PlayerScreenRuntime.handlePartyMediaChange(media: PartyMedia) {
 
 @Composable
 internal fun PlayerScreenRuntime.BindPartyEffects() {
-    // This binding belongs to the player session, including background PiP.
     val partyState by PartyRepository.state.collectAsState()
     val partyId = partyState.party?.id
     val key = partyKey
     val sharing = partyState.party?.let { it.isHost && it.sharing } == true
     val sharedStream = if (sharing) currentPartyStream() else null
-
-    DisposableEffect(playerController) {
-        val source = playerController as? PlayerSystemControlSource
-        // System controls follow the same party rules as the in-player controls.
-        source?.setSystemControlHandler(object : PlayerSystemControlHandler {
-            override fun handleSetPlaying(playing: Boolean): Boolean {
-                if (!isPartySynced) return false
-                setPlaybackPlaying(playing)
-                return true
-            }
-
-            override fun handleSeekTo(positionMs: Long): Boolean {
-                if (!isPartySynced) return false
-                val targetMs = if (isPartyControlLocked) ownSeekTarget(positionMs) else positionMs
-                if (targetMs != null) {
-                    playerController?.seekTo(targetMs)
-                    scheduleProgressSyncAfterSeek()
-                    publishPartyPlayback(positionMs = targetMs)
-                }
-                return true
-            }
-
-            override fun handleSeekBy(offsetMs: Long): Boolean {
-                if (!isPartySynced) return false
-                this@BindPartyEffects.seekBy(offsetMs)
-                return true
-            }
-        })
-        onDispose { source?.setSystemControlHandler(null) }
-    }
 
     LaunchedEffect(sharing, sharedStream) {
         if (sharing) PartyRepository.shareStream(sharedStream)
@@ -345,13 +297,6 @@ internal fun PlayerScreenRuntime.BindPartyEffects() {
         }
     }
 
-    LaunchedEffect(Unit) {
-        if (isDesktop) return@LaunchedEffect
-        AppForegroundMonitor.events().collect { visibility ->
-            partyAppInBackground = visibility == AppVisibility.Background
-        }
-    }
-
     LaunchedEffect(partyId) {
         if (partyId == null) {
             clearPartyNudge()
@@ -364,7 +309,6 @@ internal fun PlayerScreenRuntime.BindPartyEffects() {
         var lastCorrection: TimeMark? = null
         var lastSeq: Pair<Long, String?>? = null
         var lastStatus: Triple<PartyMemberStatus, String, Long?>? = null
-        var wasInBackground = false
         var publishedInitial = false
         var seekLeadMs = 0L
         var measureSeekLead = false
@@ -373,16 +317,11 @@ internal fun PlayerScreenRuntime.BindPartyEffects() {
             delay(PARTY_TICK)
             val party = PartyRepository.state.value.party ?: break
             val snapshot = playbackSnapshot
-            val awayFromPlayback = partyAppInBackground &&
-                (playerController as? PlayerSystemControlSource)?.keepsPlaybackInBackground != true
-            val resumedFromBackground = wasInBackground && !partyAppInBackground
-            wasInBackground = partyAppInBackground
-            if (resumedFromBackground) lastSeq = null
             val behindGap = PartyRepository.playback.value
                 ?.takeIf { partyBehind && party.media.key == partyKey }
                 ?.let { PartySync.expectedPositionMs(it, PartyRepository.nowMs(), snapshot.durationMs) - currentPlaybackPositionMs() }
             val status = when {
-                errorMessage != null || awayFromPlayback -> PartyMemberStatus.Browsing
+                errorMessage != null -> PartyMemberStatus.Browsing
                 behindGap != null -> PartyMemberStatus.Behind
                 !initialLoadCompleted -> PartyMemberStatus.Loading
                 snapshot.isLoading && !snapshot.isEnded -> {
@@ -405,7 +344,7 @@ internal fun PlayerScreenRuntime.BindPartyEffects() {
             }
 
             val controller = playerController
-            if (party.media.key != partyKey || controller == null || errorMessage != null || awayFromPlayback) {
+            if (party.media.key != partyKey || controller == null || errorMessage != null) {
                 clearPartyNudge()
                 continue
             }
@@ -544,58 +483,6 @@ private fun PlayerScreenRuntime.clearPartyNudge(playback: PartyPlayback? = Party
 }
 
 @Composable
-internal fun BoxScope.RenderParty(
-    runtime: PlayerScreenRuntime,
-    panelWidth: Dp,
-    modal: Boolean,
-    panelVisible: Boolean,
-) {
-    val partyState by PartyRepository.state.collectAsStateWithLifecycle()
-    val playback by PartyRepository.playback.collectAsStateWithLifecycle()
-    val unread by PartyChat.unread.collectAsStateWithLifecycle()
-    val notice = rememberPartyNotice()
-    val party = partyState.party
-    runtime.run {
-        if (party != null) {
-            PartyStatusPill(
-                visible = (controlsVisible || partyPillPinned(party, playback, notice)) && !playerControlsLocked && !showPartyPanel,
-                members = party.members,
-                unread = unread,
-                message = partyPillMessage(party, playback, notice),
-                onClick = { openPartyPanel() },
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .windowInsetsPadding(WindowInsets.safeContent.only(WindowInsetsSides.Top))
-                    .padding(top = metrics.verticalPadding / 4 + 8.dp),
-            )
-        }
-        PartyPanel(
-            visible = panelVisible,
-            width = panelWidth,
-            modal = modal,
-            state = partyState,
-            showChat = showPartyChat,
-            onShowChatChange = { showPartyChat = it },
-            playerMedia = currentPartyMedia(),
-            isSupported = PartyRepository.available.collectAsStateWithLifecycle().value,
-            canStart = PartyRepository.canUse,
-            onStart = { startParty() },
-            onSwitchParty = { switchPartyMedia() },
-            onWatchWithParty = { watchWithParty() },
-            onLeave = { leaveParty() },
-            onEnd = { endParty() },
-            onRemove = { member -> PartyRepository.removeMember(member.id) },
-            onHostOnlyChange = { enabled -> PartyRepository.setHostOnly(enabled) },
-            canShareStream = currentPartyStream() != null,
-            onSharingChange = { enabled -> PartyRepository.setSharing(enabled) },
-            behindMs = if (partyBehind) partyBehindMs ?: 0L else null,
-            onCatchUp = { catchUpWithParty() },
-            onDismiss = { showPartyPanel = false },
-        )
-    }
-}
-
-@Composable
 internal fun rememberPartyNotice(): PartyNotice? {
     var notice by remember { mutableStateOf<PartyNotice?>(null) }
     LaunchedEffect(Unit) {
@@ -638,60 +525,6 @@ private fun ActiveParty.waitingNames(playback: PartyPlayback?): List<String> {
     return PartySync.waitingMemberIds(this, emptySet())
         .filter { it != memberId }
         .mapNotNull { id -> member(id)?.displayName }
-}
-
-@Composable
-private fun PartyStatusPill(
-    visible: Boolean,
-    members: List<PartyMember>,
-    unread: Int,
-    message: String?,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(),
-        exit = fadeOut(),
-        modifier = modifier,
-    ) {
-        Row(
-            modifier = Modifier
-                .clip(CircleShape)
-                .clickable(onClick = onClick)
-                .animateContentSize()
-                .padding(6.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            AvatarStack(
-                members = members,
-                size = 28.dp,
-                ringColor = Color.Black.copy(alpha = 0.5f),
-            )
-            UnreadBadge(count = unread, icon = true)
-            AnimatedContent(
-                targetState = message,
-                transitionSpec = {
-                    (fadeIn(tween(200)) + slideInVertically(tween(240)) { it / 2 }) togetherWith
-                        (fadeOut(tween(120)) + slideOutVertically(tween(160)) { -it / 2 })
-                },
-            ) { text ->
-                if (text != null) {
-                    Text(
-                        text = text,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            shadow = Shadow(color = Color.Black.copy(alpha = 0.8f), blurRadius = 12f),
-                        ),
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-    }
 }
 
 private val partyLog = Logger.withTag("Party")

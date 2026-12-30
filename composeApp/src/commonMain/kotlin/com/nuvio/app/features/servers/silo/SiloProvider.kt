@@ -72,7 +72,6 @@ internal class SiloProvider(
     private val lock = SynchronizedObject()
     private val plays = mutableMapOf<String, SiloPlayState>()
     private val installations = mutableMapOf<String, String>()
-    private val capabilityCache = mutableMapOf<String, Pair<Long, PlaybackCapabilitiesWire>>()
     private val legacyQuality = mutableSetOf<String>()
     private val traversals = LinkedHashMap<String, Traversal>()
 
@@ -106,7 +105,7 @@ internal class SiloProvider(
             DEVICE_START_PATH,
             DeviceStartWire.serializer(),
             DeviceStartBody.serializer(),
-            DeviceStartBody(client.deviceName.take(DEVICE_NAME_MAX)),
+            DeviceStartBody(client.deviceName.take(DEVICE_NAME_MAX), client.platform),
         )
         if (reply.deviceCode.isBlank() || reply.userCode.isBlank()) throw ServerException(ServerFailure.FAILED)
         return SiloCode(
@@ -604,6 +603,7 @@ internal class SiloProvider(
             audioIndex = request.audioStreamIndex,
             subtitleIndex = request.subtitleStreamIndex,
             platform = client.platform,
+            formFactor = client.formFactor,
             appVersion = client.appVersion,
             support = support,
             legacyQuality = legacy,
@@ -769,10 +769,7 @@ internal class SiloProvider(
     private suspend fun installationId(session: ServerSession): String {
         val key = cacheKey(session)
         synchronized(lock) { installations[key] }?.let { return it }
-        val cached = synchronized(lock) { capabilityCache[key] }?.takeIf { now() - it.first < CAPABILITIES_TTL_MS }?.second
-        val document = cached
-            ?: get(session.address, PLAYBACK_CAPABILITIES_PATH, PlaybackCapabilitiesWire.serializer(), authHeaders(session))
-                .also { synchronized(lock) { capabilityCache[key] = now() to it } }
+        val document = get(session.address, PLAYBACK_CAPABILITIES_PATH, PlaybackCapabilitiesWire.serializer(), authHeaders(session))
         val usable = document.state == "available" && document.allowed &&
             PLAYBACK_PROTOCOL in document.protocolVersions && "sequenced_progress_v1" in document.features
         val id = document.installationId?.takeIf { usable && it.isNotBlank() } ?: throw ServerException(ServerFailure.UNSUPPORTED)
@@ -787,26 +784,17 @@ internal class SiloProvider(
         body: JsonObject,
         reply: DeserializationStrategy<T>?,
     ): T {
-        val response = try {
-            client.execute(method, session.address, path, authHeaders(session) + client.deviceHeaders, body = body.toString())
+        try {
+            return send(method, session.address, path, reply, JsonObject.serializer(), body, authHeaders(session) + client.deviceHeaders)
         } catch (error: ServerException) {
             if (error.siloCode == INSTALLATION_CHANGED) synchronized(lock) { installations.remove(cacheKey(session)) }
-            throw error.profileLocked()
+            throw error
         }
-        @Suppress("UNCHECKED_CAST")
-        if (reply == null) return Unit as T
-        return client.decode(reply, response.body)
     }
 
     /** A link from a playback plan: root-relative to the address Silo is used at, path prefix included. */
-    private fun playbackUrl(session: ServerSession, url: String?): String? {
-        val value = url?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return when {
-            value.startsWith("http://", ignoreCase = true) || value.startsWith("https://", ignoreCase = true) -> value
-            value.startsWith("/") -> session.address.trimEnd('/') + value
-            else -> null
-        }
-    }
+    private fun playbackUrl(session: ServerSession, url: String?): String? =
+        absoluteUrl(session.address.trimEnd('/'), url)
 
     private fun cacheKey(session: ServerSession): String = session.address + "|" + profileId(session)
 
@@ -1006,7 +994,6 @@ internal class SiloProvider(
         const val PLAYBACK_START_PATH = "/api/v2/playback/start"
         const val PLAYBACK_CAPABILITIES_PATH = "/api/v2/playback/capabilities"
         const val PLAYBACK_PROTOCOL = 3
-        const val CAPABILITIES_TTL_MS = 10 * 60_000L
         const val STOP_TRIES = 3
         const val STOP_RETRY_MS = 250L
         const val MAX_REPLANS = 3

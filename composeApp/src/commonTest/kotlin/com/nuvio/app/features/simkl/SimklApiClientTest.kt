@@ -50,7 +50,7 @@ class SimklApiClientTest {
 
     @Test
     fun `every request carries metadata query and required headers`() = runBlocking {
-        val engine = RecordingEngine(response(200))
+        val engine = SimklRecordingEngine(simklRawResponse(200))
         val harness = TestHarness(engine)
 
         harness.client.execute(
@@ -71,7 +71,7 @@ class SimklApiClientTest {
 
     @Test
     fun `bodyless post sends json content type without inventing a payload`() = runBlocking {
-        val engine = RecordingEngine(response(200))
+        val engine = SimklRecordingEngine(simklRawResponse(200))
         val harness = TestHarness(engine)
 
         harness.client.execute(
@@ -97,7 +97,7 @@ class SimklApiClientTest {
 
         val message = simklSyncResponseLogMessage(
             request = request,
-            response = response(
+            response = simklRawResponse(
                 status = 200,
                 body = body,
                 headers = mapOf("Content-Type" to "application/json"),
@@ -113,7 +113,7 @@ class SimklApiClientTest {
 
     @Test
     fun `single use unauthenticated posts keep metadata and never retry`() = runBlocking {
-        val engine = RecordingEngine(response(503), response(200))
+        val engine = SimklRecordingEngine(simklRawResponse(503), simklRawResponse(200))
         val harness = TestHarness(engine)
 
         assertFailsWith<SimklApiException> {
@@ -140,7 +140,7 @@ class SimklApiClientTest {
 
     @Test
     fun `unauthenticated 401 does not invalidate an existing session`() = runBlocking {
-        val engine = RecordingEngine(response(401))
+        val engine = SimklRecordingEngine(simklRawResponse(401))
         val harness = TestHarness(engine)
 
         assertFailsWith<SimklApiException> {
@@ -161,7 +161,7 @@ class SimklApiClientTest {
 
     @Test
     fun `authenticated requests are serialized at documented method rates`() = runBlocking {
-        val engine = RecordingEngine(response(200), response(200), response(200), response(200))
+        val engine = SimklRecordingEngine(simklRawResponse(200), simklRawResponse(200), simklRawResponse(200), simklRawResponse(200))
         val harness = TestHarness(engine)
 
         harness.client.execute(SimklApiRequest(SimklHttpMethod.GET, "/one"))
@@ -175,7 +175,7 @@ class SimklApiClientTest {
 
     @Test
     fun `post cooldown starts after the previous response completes`() = runBlocking {
-        val engine = RecordingEngine(response(200), response(200))
+        val engine = SimklRecordingEngine(simklRawResponse(200), simklRawResponse(200))
         val harness = TestHarness(engine, responseDurationMs = 400L)
 
         harness.client.execute(
@@ -195,7 +195,7 @@ class SimklApiClientTest {
 
     @Test
     fun `transient responses retry sequentially and deterministic errors do not`() = runBlocking {
-        val transientEngine = RecordingEngine(response(503), response(502), response(200))
+        val transientEngine = SimklRecordingEngine(simklRawResponse(503), simklRawResponse(502), simklRawResponse(200))
         val transientHarness = TestHarness(transientEngine)
 
         transientHarness.client.execute(SimklApiRequest(SimklHttpMethod.GET, "/retry"))
@@ -203,7 +203,7 @@ class SimklApiClientTest {
         assertEquals(listOf(1_000L, 2_000L), transientHarness.sleeps)
         assertEquals(3, transientEngine.requests.size)
 
-        val deterministicEngine = RecordingEngine(response(400, """{"error":"wrong_parameter","code":400}"""))
+        val deterministicEngine = SimklRecordingEngine(simklRawResponse(400, """{"error":"wrong_parameter","code":400}"""))
         val deterministicHarness = TestHarness(deterministicEngine)
         val error = assertFailsWith<SimklApiException> {
             deterministicHarness.client.execute(SimklApiRequest(SimklHttpMethod.POST, "/bad", body = "{}"))
@@ -214,13 +214,13 @@ class SimklApiClientTest {
 
     @Test
     fun `transient failures stop after five total attempts`() = runBlocking {
-        val engine = RecordingEngine(
-            response(503),
-            response(503),
-            response(503),
-            response(503),
-            response(503),
-            response(200),
+        val engine = SimklRecordingEngine(
+            simklRawResponse(503),
+            simklRawResponse(503),
+            simklRawResponse(503),
+            simklRawResponse(503),
+            simklRawResponse(503),
+            simklRawResponse(200),
         )
         val harness = TestHarness(engine)
 
@@ -234,9 +234,9 @@ class SimklApiClientTest {
 
     @Test
     fun `sync write lock is retried once and other bad requests are not`() = runBlocking {
-        val lockedEngine = RecordingEngine(
-            response(400, """{"error":"rate_limit","error_description":"Another sync is in progress"}"""),
-            response(200),
+        val lockedEngine = SimklRecordingEngine(
+            simklRawResponse(400, """{"error":"rate_limit","error_description":"Another sync is in progress"}"""),
+            simklRawResponse(200),
         )
         val lockedHarness = TestHarness(lockedEngine)
 
@@ -252,9 +252,9 @@ class SimklApiClientTest {
         assertEquals(2, lockedEngine.requests.size)
         assertEquals(listOf(3_000L), lockedHarness.sleeps)
 
-        val invalidEngine = RecordingEngine(
-            response(400, """{"error":"wrong_parameter"}"""),
-            response(200),
+        val invalidEngine = SimklRecordingEngine(
+            simklRawResponse(400, """{"error":"wrong_parameter"}"""),
+            simklRawResponse(200),
         )
         val invalidHarness = TestHarness(invalidEngine)
 
@@ -274,15 +274,15 @@ class SimklApiClientTest {
 
     @Test
     fun `retry after and unauthorized handling are applied once`() = runBlocking {
-        val retryEngine = RecordingEngine(
-            response(429, headers = mapOf("Retry-After" to "3")),
-            response(200),
+        val retryEngine = SimklRecordingEngine(
+            simklRawResponse(429, headers = mapOf("Retry-After" to "3")),
+            simklRawResponse(200),
         )
         val retryHarness = TestHarness(retryEngine)
         retryHarness.client.execute(SimklApiRequest(SimklHttpMethod.GET, "/limited"))
         assertEquals(listOf(3_000L), retryHarness.sleeps)
 
-        val unauthorizedEngine = RecordingEngine(response(401))
+        val unauthorizedEngine = SimklRecordingEngine(simklRawResponse(401))
         val unauthorizedHarness = TestHarness(unauthorizedEngine)
         assertFailsWith<SimklApiException> {
             unauthorizedHarness.client.execute(SimklApiRequest(SimklHttpMethod.GET, "/private"))
@@ -293,7 +293,7 @@ class SimklApiClientTest {
 
     @Test
     fun `duplicate scrobble stop is a soft success`() = runBlocking {
-        val engine = RecordingEngine(response(409))
+        val engine = SimklRecordingEngine(simklRawResponse(409))
         val harness = TestHarness(engine)
 
         val result = harness.client.execute(
@@ -311,7 +311,7 @@ class SimklApiClientTest {
     }
 
     private class TestHarness(
-        engine: RecordingEngine,
+        engine: SimklRecordingEngine,
         responseDurationMs: Long = 0L,
     ) {
         var now = 0L
@@ -332,43 +332,56 @@ class SimklApiClientTest {
             retryJitterMs = { 0L },
         )
     }
+}
 
-    private class RecordingEngine(vararg responses: RawHttpResponse) : SimklHttpEngine {
-        private val queuedResponses = responses.toMutableList()
-        val requests = mutableListOf<RecordedRequest>()
-        var now: () -> Long = { 0L }
-        var onResponse: () -> Unit = {}
+internal class SimklRecordingEngine(vararg responses: RawHttpResponse) : SimklHttpEngine {
+    private val queuedResponses = responses.toMutableList()
+    val requests = mutableListOf<SimklRecordedRequest>()
+    val paths: List<String>
+        get() = requests.map { it.url.substringAfter("api.simkl.com").substringBefore('?') }
+    var now: () -> Long = { 0L }
+    var onResponse: () -> Unit = {}
 
-        override suspend fun execute(
-            method: String,
-            url: String,
-            headers: Map<String, String>,
-            body: String,
-        ): RawHttpResponse {
-            requests += RecordedRequest(method, url, headers, body, now())
-            return queuedResponses.removeAt(0).also { onResponse() }
-        }
+    override suspend fun execute(
+        method: String,
+        url: String,
+        headers: Map<String, String>,
+        body: String,
+    ): RawHttpResponse {
+        requests += SimklRecordedRequest(method, url, headers, body, now())
+        return queuedResponses.removeAt(0).also { onResponse() }
     }
+}
 
-    private data class RecordedRequest(
-        val method: String,
-        val url: String,
-        val headers: Map<String, String>,
-        val body: String,
-        val atEpochMs: Long,
+internal data class SimklRecordedRequest(
+    val method: String,
+    val url: String,
+    val headers: Map<String, String>,
+    val body: String,
+    val atEpochMs: Long,
+)
+
+internal fun simklRawResponse(
+    status: Int,
+    body: String = "{}",
+    headers: Map<String, String> = emptyMap(),
+) = RawHttpResponse(
+    status = status,
+    statusText = "",
+    url = "https://api.simkl.com/test",
+    body = body,
+    headers = headers,
+)
+
+/** A signed-in client on a clock that only moves when the client sleeps. */
+internal fun simklTestClient(engine: SimklHttpEngine): SimklApiClient {
+    var now = 0L
+    return SimklApiClient(
+        engine = engine,
+        accessToken = { "token" },
+        onUnauthorized = {},
+        nowEpochMs = { now },
+        sleep = { duration -> now += duration },
+        retryJitterMs = { 0L },
     )
-
-    private companion object {
-        fun response(
-            status: Int,
-            body: String = "{}",
-            headers: Map<String, String> = emptyMap(),
-        ) = RawHttpResponse(
-            status = status,
-            statusText = "",
-            url = "https://api.simkl.com/test",
-            body = body,
-            headers = headers,
-        )
-    }
 }

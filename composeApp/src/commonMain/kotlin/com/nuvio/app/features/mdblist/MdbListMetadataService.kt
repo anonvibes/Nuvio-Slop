@@ -1,6 +1,9 @@
 package com.nuvio.app.features.mdblist
 
 import com.nuvio.app.features.details.MetaDetails
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 object MdbListMetadataService {
     const val PROVIDER_IMDB = "imdb"
@@ -54,12 +57,18 @@ object MdbListMetadataService {
         val mediaType = toMdbListMediaType(meta.type)
         val enabledProviders = settings.enabledProvidersInPriorityOrder()
 
-        val ratings = repository.getRatings(
-            imdbId = imdbId,
-            mediaType = mediaType,
-            credential = credential,
-            providers = enabledProviders,
-        )
+        val ratings = try {
+            repository.getRatings(
+                imdbId = imdbId,
+                mediaType = mediaType,
+                credential = credential,
+                providers = enabledProviders,
+            )
+        } catch (error: CancellationException) {
+            // Clearing the cache cancels the shared request, not the page waiting for it.
+            currentCoroutineContext().ensureActive()
+            return meta
+        }
 
         return meta.copy(externalRatings = ratings)
     }

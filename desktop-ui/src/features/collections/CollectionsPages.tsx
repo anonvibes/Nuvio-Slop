@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowLeft, ArrowUp, Check, Film, Grid2X2, LoaderCircle, Menu, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, Check, Grid2X2, LoaderCircle, Menu, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { Link, useNavigate, useNavigationType, useParams } from 'react-router-dom';
 import { call, refreshFeature, useFeatureSnapshot } from '../../bridge';
 import type { Media, Shelf as ShelfData } from '../../generated/contract';
@@ -25,8 +25,7 @@ type Source = { provider?: string; addonId?: string | null; type?: string | null
 type Folder = { id: string; title: string; coverImageUrl?: string | null; focusGifUrl?: string | null; focusGifEnabled?: boolean; mobileFocusGifEnabled?: boolean; coverEmoji?: string | null; tileShape?: string; hideTitle?: boolean; sources?: Source[]; catalogSources?: Source[] };
 type Collection = { id: string; title: string; backdropImageUrl?: string | null; pinToTop: boolean; viewMode: string; showAllTab: boolean; folders: Folder[] };
 type CatalogOption = { addonId: string; addonName: string; type: string; catalogId: string; catalogName: string; genreOptions: string[]; genreRequired: boolean };
-type Result = { traktListId: number; title: string; subtitle: string; coverImageUrl?: string | null; sortBy?: string | null; sortHow?: string | null };
-type Editor = { isNew: boolean; collectionId: string | null; title: string; backdropImageUrl: string | null; pinToTop: boolean; viewMode: string; showAllTab: boolean; folders: Folder[]; isLoading: boolean; availableCatalogs: CatalogOption[]; editingFolder: Folder | null; showFolderEditor: boolean; showCatalogPicker: boolean; showTmdbSourcePicker: boolean; showTraktSourcePicker: boolean; editingTraktSourceIndex: number | null; genrePickerSourceIndex: number | null; tmdbBuilderMode: string; tmdbInput: string; tmdbTitleInput: string; tmdbMediaType: string; tmdbMediaBoth: boolean; tmdbSortBy: string; tmdbPresets: { label: string; source: Source }[]; tmdbFilters: Record<string, any>; tmdbCompanyResults: any[]; tmdbCollectionResults: any[]; tmdbSearchError: string | null; traktInput: string; traktTitleInput: string; traktMediaType: string; traktMediaBoth: boolean; traktSortBy: string; traktSortHow: string; traktSearchResults: Result[]; traktTrendingResults: Result[]; traktPopularResults: Result[]; traktSearchError: string | null };
+type Editor = { isNew: boolean; collectionId: string | null; title: string; backdropImageUrl: string | null; pinToTop: boolean; viewMode: string; showAllTab: boolean; folders: Folder[]; isLoading: boolean; availableCatalogs: CatalogOption[]; editingFolder: Folder | null; showFolderEditor: boolean; showCatalogPicker: boolean; showTmdbSourcePicker: boolean; genrePickerSourceIndex: number | null; tmdbBuilderMode: string; tmdbInput: string; tmdbTitleInput: string; tmdbMediaType: string; tmdbMediaBoth: boolean; tmdbSortBy: string; tmdbPresets: { label: string; source: Source }[]; tmdbFilters: Record<string, any>; tmdbCompanyResults: any[]; tmdbCollectionResults: any[]; tmdbSearchError: string | null };
 type FolderTab = { isAllTab?: boolean; label: string; typeLabel: string; type: string; catalogId: string; items: Media[]; isLoading: boolean; isLoadingMore: boolean; canLoadMore: boolean; error?: string | null; source?: Source | null };
 type FolderDetail = { folder: Folder | null; collectionTitle: string; viewMode: string; selectedTabIndex: number; isLoading: boolean; showAllTab: boolean; tabs: FolderTab[] };
 
@@ -34,14 +33,13 @@ async function commitEditorDraft(method: string, params: Record<string, unknown>
   await featureAction(method, params, 'collectionEditor');
 }
 
-async function featureAction<T>(method: string, params: Record<string, unknown>, topic: string): Promise<T | undefined> {
-  const result = await call<T>(method, params);
-  await refreshFeature(topic, topic === 'collectionEditor' ? 'collections.editor.snapshot' : topic === 'folderDetail' ? 'collections.folder.snapshot' : 'collections.snapshot');
-  return result;
+async function featureAction(method: string, params: Record<string, unknown>, topic: 'collectionEditor' | 'folderDetail') {
+  await call(method, params);
+  await refreshFeature(topic, topic === 'collectionEditor' ? 'collections.editor.snapshot' : 'collections.folder.snapshot');
 }
 function sourceName(source: Source) {
   if (source.provider === 'tmdb') return `TMDB · ${source.title || source.tmdbSourceType || 'Collection'}`;
-  if (source.provider === 'trakt') return `Trakt · ${source.title || `List ${source.traktListId ?? ''}`}`;
+  if (source.provider === 'trakt') return `${source.title || 'Trakt list'} · no longer supported`;
   return `${source.addonId || 'Add-on'} · ${source.catalogId || source.type || 'Catalog'}${source.genre ? ` · ${source.genre}` : ''}`;
 }
 
@@ -119,12 +117,9 @@ function CollectionEditorContent() {
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const editor = useFeatureSnapshot<Editor>('collectionEditor');
   const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
-  const openKey = useRef('');
   useEffect(() => {
     const key = collectionId === 'new' ? null : collectionId;
-    if (openKey.current === (key ?? 'new')) return; openKey.current = key ?? 'new';
-    void featureAction('collections.editor.open', { collectionId: key }, 'collectionEditor').catch((e) => setError(String(e)));
-    return () => { openKey.current = ''; };
+    void featureAction('collections.editor.open', { collectionId: key }, 'collectionEditor').catch((e) => setError(e instanceof Error ? e.message : String(e)));
   }, [collectionId]);
   const act = async (method: string, params: Record<string, unknown> = {}) => { setError(''); try {
     if (method.endsWith('.cancel') || method.endsWith('.cancelFolder')) drafts.cancel();
@@ -151,50 +146,40 @@ function CollectionEditorContent() {
     setFolderDrag({ id, from: index, startY: event.clientY, dy: 0, over: index });
     const handle = event.currentTarget;
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    // Where the dragged row would land; unchanged while the list is not mounted.
+    const dropIndexAt = (from: number, pointerY: number) => {
+      const list = folderListRef.current;
+      if (!list) return from;
+      const midpoints = [...list.querySelectorAll<HTMLElement>('.editor-folder-row')].map((row) => {
+        const bounds = row.getBoundingClientRect();
+        return bounds.top + bounds.height / 2;
+      });
+      const index = folderDropIndex(midpoints, pointerY);
+      // Dropping below the dragged row counts its own slot; adjust.
+      return index > from ? index - 1 : index;
+    };
+    const stop = () => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', up);
+      handle.removeEventListener('pointercancel', cancel);
+      folderDragRef.current = null;
+      setFolderDrag(null);
+    };
     const move = (moveEvent: PointerEvent) => {
       const drag = folderDragRef.current;
       if (!drag) return;
       const dy = moveEvent.clientY - drag.startY;
-      const list = folderListRef.current;
-      let over = drag.from;
-      if (list) {
-        const midpoints = [...list.querySelectorAll<HTMLElement>('.editor-folder-row')].map((row) => {
-          const bounds = row.getBoundingClientRect();
-          return bounds.top + bounds.height / 2;
-        });
-        over = folderDropIndex(midpoints, moveEvent.clientY);
-        if (over > drag.from) over -= 1;
-      }
+      const over = dropIndexAt(drag.from, moveEvent.clientY);
       setFolderDrag({ ...drag, dy: reduced ? 0 : dy, over });
     };
     const up = (upEvent: PointerEvent) => {
-      handle.removeEventListener('pointermove', move);
-      handle.removeEventListener('pointerup', up);
-      handle.removeEventListener('pointercancel', cancel);
       const drag = folderDragRef.current;
-      folderDragRef.current = null;
-      setFolderDrag(null);
+      stop();
       if (!drag) return;
-      const list = folderListRef.current;
-      let to = drag.from;
-      if (list) {
-        const midpoints = [...list.querySelectorAll<HTMLElement>('.editor-folder-row')].map((row) => {
-          const bounds = row.getBoundingClientRect();
-          return bounds.top + bounds.height / 2;
-        });
-        to = folderDropIndex(midpoints, upEvent.clientY);
-        // Dropping below the dragged row counts its own slot; adjust.
-        if (to > drag.from) to -= 1;
-      }
+      const to = dropIndexAt(drag.from, upEvent.clientY);
       if (to !== drag.from) void act('collections.editor.moveFolder', { from: drag.from, to });
     };
-    const cancel = () => {
-      handle.removeEventListener('pointermove', move);
-      handle.removeEventListener('pointerup', up);
-      handle.removeEventListener('pointercancel', cancel);
-      folderDragRef.current = null;
-      setFolderDrag(null);
-    };
+    const cancel = () => stop();
     handle.addEventListener('pointermove', move);
     handle.addEventListener('pointerup', up);
     handle.addEventListener('pointercancel', cancel);
@@ -223,7 +208,6 @@ function CollectionEditorContent() {
     {editor.showFolderEditor && folder && <FolderEditor editor={editor} act={act} />}
     {editor.showCatalogPicker && <PickerPanel title="Add-on catalogs" onClose={() => void act('collections.editor.hideCatalogPicker')}><div className="catalog-option-list">{editor.availableCatalogs.map((catalog) => <CatalogOption folder={folder} key={`${catalog.addonId}/${catalog.type}/${catalog.catalogId}`} catalog={catalog} selected={(folder ? resolvedSources(folder) : []).some(s => s.addonId === catalog.addonId && s.type === catalog.type && s.catalogId === catalog.catalogId)} act={act} />)}</div></PickerPanel>}
     {editor.showTmdbSourcePicker && <TmdbPicker editor={editor} act={act} />}
-    {editor.showTraktSourcePicker && <TraktPicker editor={editor} act={act} />}
   </div>;
 }
 
@@ -235,11 +219,11 @@ function FolderEditor({ editor, act }: { editor: Editor; act: (method: string, p
   const sources = resolvedSources(folder);
   return <section className="collection-editor-card folder-editor"><div className="collection-editor-heading"><div><h2>Edit folder</h2><p>Folder settings and real source pickers.</p></div><button className="button secondary" onClick={() => void act('collections.editor.cancelFolder')}><X size={14} /> Close</button></div>
     <div className="collection-editor-grid"><label className="collection-field">Folder name<DraftInput value={folder.title} onCommit={(title) => draftField('title', title)} aria-label="Folder name" /></label><label className="collection-field">Cover image URL<DraftInput value={folder.coverImageUrl || ''} onCommit={(coverImageUrl) => draftField('coverImageUrl', coverImageUrl)} placeholder="https://…" aria-label="Cover image URL" /></label><label className="collection-field">Focus GIF URL<DraftInput value={folder.focusGifUrl || ''} onCommit={(focusGifUrl) => draftField('focusGifUrl', focusGifUrl)} placeholder="https://…" aria-label="Focus GIF URL" /></label><label className="collection-field">Cover emoji<DraftInput value={folder.coverEmoji || ''} onCommit={(coverEmoji) => draftField('coverEmoji', coverEmoji)} placeholder="Optional" aria-label="Cover emoji" /></label>
-      <label className="collection-field">Tile shape<select value={folder.tileShape || 'poster'} onChange={(e) => field('tileShape', e.target.value)}><option value="poster">Poster</option><option value="landscape">Landscape</option><option value="square">Square</option></select></label>
+      <label className="collection-field">Tile shape<select value={folderShape(folder.tileShape, false)} onChange={(e) => field('tileShape', e.target.value)}><option value="poster">Poster</option><option value="landscape">Landscape</option><option value="square">Square</option></select></label>
     </div>
     <div className="collection-control-row"><label className="collection-check"><input type="checkbox" checked={folder.mobileFocusGifEnabled ?? true} onChange={(e) => bool('mobileFocusGifEnabled', e.target.checked)} /> Enable focus GIF on mobile</label><label className="collection-check"><input type="checkbox" checked={folder.hideTitle ?? false} onChange={(e) => bool('hideTitle', e.target.checked)} /> Hide folder title</label><button className="button secondary" onClick={() => void act('collections.editor.updateFolder', { field: 'clearCover' })}>Clear cover</button></div>
-    <div className="collection-source-heading"><h3>Sources</h3><div><button className="button secondary" onClick={() => void act('collections.editor.showCatalogPicker')}><Plus size={14} /> Add-on catalog</button><button className="button secondary" onClick={() => void act('collections.editor.showTmdbPicker')}><Plus size={14} /> TMDB source</button><button className="button secondary" onClick={() => void act('collections.editor.showTraktPicker')}><Plus size={14} /> Trakt list</button></div></div>
-    {sources.length ? <div className="collection-source-list">{sources.map((source, i) => <div key={`${source.provider}/${source.addonId}/${source.catalogId}/${source.tmdbId}/${source.traktListId}/${i}`} className="collection-source-pill"><span>{sourceName(source)}</span>{!['tmdb','trakt'].includes(source.provider ?? '') && <select aria-label={`Genre for ${sourceName(source)}`} value={source.genre ?? ''} onChange={e => void act('collections.editor.setCatalogGenre', { index: i, genre: e.target.value || null })}><option value="">All genres</option>{editor.availableCatalogs.find(c => c.addonId === source.addonId && c.type === source.type && c.catalogId === source.catalogId)?.genreOptions.map(g => <option key={g}>{g}</option>)}</select>}{source.provider === 'trakt' && <button className="icon-button" aria-label="Edit Trakt source" onClick={() => void act('collections.editor.editTraktSource', { index: i })}><Pencil size={16} /></button>}<button className="icon-button" aria-label={`Remove ${sourceName(source)}`} onClick={() => void act('collections.editor.removeSource', { index: i })}><Trash2 size={16} /></button></div>)}</div> : <p className="collection-muted">No sources added. Choose one of the source types above.</p>}
+    <div className="collection-source-heading"><h3>Sources</h3><div><button className="button secondary" onClick={() => void act('collections.editor.showCatalogPicker')}><Plus size={14} /> Add-on catalog</button><button className="button secondary" onClick={() => void act('collections.editor.showTmdbPicker')}><Plus size={14} /> TMDB source</button></div></div>
+    {sources.length ? <div className="collection-source-list">{sources.map((source, i) => <div key={`${source.provider}/${source.addonId}/${source.catalogId}/${source.tmdbId}/${source.traktListId}/${i}`} className="collection-source-pill"><span>{sourceName(source)}</span>{!['tmdb','trakt'].includes(source.provider ?? '') && <select aria-label={`Genre for ${sourceName(source)}`} value={source.genre ?? ''} onChange={e => void act('collections.editor.setCatalogGenre', { index: i, genre: e.target.value || null })}><option value="">All genres</option>{editor.availableCatalogs.find(c => c.addonId === source.addonId && c.type === source.type && c.catalogId === source.catalogId)?.genreOptions.map(g => <option key={g}>{g}</option>)}</select>}<button className="icon-button" aria-label={`Remove ${sourceName(source)}`} onClick={() => void act('collections.editor.removeSource', { index: i })}><Trash2 size={16} /></button></div>)}</div> : <p className="collection-muted">No sources added. Choose one of the source types above.</p>}
     <div className="collection-editor-footer"><button className="button primary" onClick={() => void act('collections.editor.saveFolder')}>Done with folder</button></div>
   </section>;
 }
@@ -272,20 +256,6 @@ function TmdbPicker({ editor, act }: { editor: Editor; act: (method: string, par
   </PickerPanel>;
 }
 
-function TraktPicker({ editor, act }: { editor: Editor; act: (method: string, params?: Record<string, unknown>) => Promise<void> }) {
-  const [query, setQuery] = useState(''); const [tab, setTab] = useState<'trending'|'popular'|'search'>('trending');
-  const results = tab === 'trending' ? editor.traktTrendingResults : tab === 'popular' ? editor.traktPopularResults : editor.traktSearchResults;
-  return <PickerPanel title="Add Trakt list" onClose={() => void act('collections.editor.hideTraktPicker')}>
-    <label className="collection-field">List URL or ID<DraftInput value={editor.traktInput} onCommit={(value) => commitEditorDraft('collections.editor.trakt.setInput', { value })} placeholder="https://trakt.tv/lists/… or list ID" aria-label="Trakt list URL or ID" /></label><label className="collection-field">Source title<DraftInput value={editor.traktTitleInput} onCommit={(value) => commitEditorDraft('collections.editor.trakt.setTitle', { value })} placeholder="Optional title" aria-label="Trakt source title" /></label>
-    <div className="collection-control-row"><label className="collection-field">Media type<select value={editor.traktMediaType} onChange={(e) => void act('collections.editor.trakt.setMediaType', { value: e.target.value })}><option value="MOVIE">Movies</option><option value="TV">Series</option></select></label><label className="collection-check"><input type="checkbox" checked={editor.traktMediaBoth} onChange={(e) => void act('collections.editor.trakt.setMediaBoth', { enabled: e.target.checked })} /> Both types</label><label className="collection-field">Sort<select value={editor.traktSortBy} onChange={(e) => void act('collections.editor.trakt.setSort', { value: e.target.value })}>{['rank','added','title','released','runtime','popularity','percentage','votes'].map(x=><option key={x}>{x}</option>)}</select></label><label className="collection-field">Direction<select value={editor.traktSortHow} onChange={(e) => void act('collections.editor.trakt.setDirection', { value: e.target.value })}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label></div>
-    <div className="tmdb-input-row"><label className="collection-field">Find public lists<input value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e)=>{if(e.key==='Enter') void act('collections.editor.trakt.setInput',{value:query}).then(()=>act('collections.editor.trakt.search'));}} placeholder="Search lists" /></label><button className="button secondary" onClick={() => void act('collections.editor.trakt.setInput', { value: query }).then(() => act('collections.editor.trakt.search'))}><Search size={14} /> Search</button></div>
-    {editor.traktSearchError && <InlineError message={editor.traktSearchError} />}
-    <div className="source-mode-tabs"><button className={tab==='trending'?'active':''} onClick={()=>setTab('trending')}>Trending</button><button className={tab==='popular'?'active':''} onClick={()=>setTab('popular')}>Popular</button><button className={tab==='search'?'active':''} onClick={()=>setTab('search')}>Search results</button></div>
-    <div className="picker-results">{results.map(result=><button className="picker-result" key={result.traktListId} onClick={()=>void act('collections.editor.trakt.addResult',{result})}><span className="picker-result-art">{result.coverImageUrl ? <img src={result.coverImageUrl} /> : <Film size={18}/>}</span><span className="picker-result-copy"><strong>{result.title}</strong><small>{result.subtitle}</small></span><Plus size={15}/></button>)}</div>
-    <button className="button primary" onClick={() => void act('collections.editor.trakt.addInput')}>Add list URL / ID</button>
-  </PickerPanel>;
-}
-
 export function CollectionFolderPage() {
   const showRatings = useBrowseRatings();
   const { collectionId = '', folderId = '' } = useParams(); const navigate = useNavigate();
@@ -295,12 +265,15 @@ export function CollectionFolderPage() {
   const snapshot = useFeatureSnapshot<FolderDetail>('folderDetail'); const [error, setError] = useState('');
   const key = `${collectionId}/${folderId}`; const active = useRef('');
   useListScrollRestore(scrollKey(profileId, `/collections/${collectionId}/folders/${folderId}`, String(snapshot?.selectedTabIndex ?? 0)), navigationType, !!snapshot?.tabs.length);
-  useEffect(() => { if (active.current === key) return; active.current = key; void featureAction('collections.folder.open', { collectionId, folderId }, 'folderDetail').catch((e)=>setError(String(e))); return ()=>{active.current='';}; }, [key]);
+  useEffect(() => { if (active.current === key) return; active.current = key; void featureAction('collections.folder.open', { collectionId, folderId }, 'folderDetail').catch((e)=>setError(e instanceof Error ? e.message : String(e))); return ()=>{active.current='';}; }, [key]);
   const run = async (method: string, params: Record<string, unknown> = {}) => { setError(''); try { await featureAction(method, params, 'folderDetail'); } catch(e) { setError(e instanceof Error ? e.message : String(e)); } };
   const selected = snapshot?.tabs[snapshot.selectedTabIndex];
   const selectedCanLoadMore = selected?.isAllTab ? !!snapshot?.tabs.some(tab => !tab.isAllTab && tab.canLoadMore) : !!selected?.canLoadMore;
   const selectedLoadingMore = selected?.isAllTab ? !!snapshot?.tabs.some(tab => !tab.isAllTab && tab.isLoadingMore) : !!selected?.isLoadingMore;
-  useEffect(() => { if (!selectedCanLoadMore || selectedLoadingMore) return; const sentinel = document.querySelector('.folder-load-sentinel'); if (!sentinel) return; const observer = new IntersectionObserver(entries=>{if(entries.some(e=>e.isIntersecting)) void run('collections.folder.loadMore');},{rootMargin:'650px'}); observer.observe(sentinel); return ()=>observer.disconnect(); }, [snapshot?.selectedTabIndex, selectedCanLoadMore, selectedLoadingMore, snapshot?.tabs.map(t=>t.items.length).join(',')]);
+  // A failed page keeps "can load more", so wait for Retry instead of asking again at once.
+  const loadable = (selected?.isAllTab ? snapshot?.tabs.filter(tab => !tab.isAllTab) : selected ? [selected] : [])?.filter(tab => tab.canLoadMore) ?? [];
+  const loadError = loadable.length && loadable.every(tab => tab.error) ? loadable[0].error! : '';
+  useEffect(() => { if (!selectedCanLoadMore || selectedLoadingMore || loadError) return; const sentinel = document.querySelector('.folder-load-sentinel'); if (!sentinel) return; const observer = new IntersectionObserver(entries=>{if(entries.some(e=>e.isIntersecting)) void run('collections.folder.loadMore');},{rootMargin:'650px'}); observer.observe(sentinel); return ()=>observer.disconnect(); }, [snapshot?.selectedTabIndex, selectedCanLoadMore, selectedLoadingMore, loadError, snapshot?.tabs.map(t=>t.items.length).join(',')]);
   const cover = snapshot?.folder?.coverImageUrl?.trim();
   const title = snapshot?.folder?.title || snapshot?.collectionTitle || '';
   const loading = <div className="folder-state"><LoaderCircle className="spin" size={32}/></div>;
@@ -310,13 +283,15 @@ export function CollectionFolderPage() {
   else if (!snapshot.folder && !snapshot.isLoading) content = message(t('collections_folder_not_found'));
   else if (snapshot.viewMode !== 'TABBED_GRID') {
     const rows = snapshot.tabs.filter(tab => !tab.isAllTab && tab.items.length);
-    content = rows.length ? <div className="folder-rows">{rows.map((tab,index) => <Shelf key={`${tab.catalogId}-${index}`} shelf={{ key: tab.catalogId, title: tab.label, subtitle: tab.typeLabel, items: tab.items, hasMore: false }} showPosterRating={showRatings} />)}</div> : snapshot.isLoading ? loading : message(t('collections_folder_empty_items'));
+    const failed = snapshot.tabs.find(tab => !tab.isAllTab && tab.error)?.error;
+    content = rows.length ? <div className="folder-rows">{rows.map((tab,index) => <Shelf key={`${tab.catalogId}-${index}`} shelf={{ key: tab.catalogId, title: tab.label, subtitle: tab.typeLabel, items: tab.items, hasMore: false }} showPosterRating={showRatings} />)}</div> : snapshot.isLoading ? loading : failed ? message(failed, true) : message(t('collections_folder_empty_items'));
   } else {
     content = <>
       {snapshot.tabs.length>1 && <div className="folder-tabs" role="tablist">{snapshot.tabs.map((tab,index)=><button key={`${tab.label}-${index}`} type="button" role="tab" aria-selected={index===snapshot.selectedTabIndex} className={index===snapshot.selectedTabIndex?'active':''} title={tab.label} onClick={()=>void run('collections.folder.selectTab',{index})}><span>{tab.isAllTab ? t('collections_tab_all') : tab.label}</span></button>)}</div>}
-      {!selected ? null : selected.isLoading && !selected.items.length ? loading : selected.error && !selected.items.length ? message(selected.error, true) : !selected.items.length ? message(t('collections_folder_empty_items')) : <>
+      {!selected ? (snapshot.isLoading ? loading : message(t('collections_folder_empty_items'))) : selected.isLoading && !selected.items.length ? loading : selected.error && !selected.items.length ? message(selected.error, true) : !selected.items.length ? message(t('collections_folder_empty_items')) : <>
         <div className="folder-grid">{stableKeys(selected.items, (item) => mediaKey(item.type, item.id)).map((itemKey, index) => <Poster key={itemKey} item={selected.items[index]} showRating={showRatings} />)}</div>
         <div className="folder-load-sentinel" />
+        {loadError && !selectedLoadingMore && <InlineError message={loadError} onRetry={()=>void run('collections.folder.loadMore')} />}
         {selectedLoadingMore && <div className="folder-loading-more"><LoaderCircle className="spin" size={28}/></div>}
       </>}
     </>;

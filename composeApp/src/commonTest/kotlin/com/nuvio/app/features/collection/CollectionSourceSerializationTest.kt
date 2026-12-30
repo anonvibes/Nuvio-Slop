@@ -35,8 +35,8 @@ class CollectionSourceSerializationTest {
                             title = "Criterion Movies",
                             traktListId = 123456L,
                             mediaType = TmdbCollectionMediaType.MOVIE.name,
-                            sortBy = TraktListSort.ADDED.value,
-                            sortHow = TraktSortHow.DESC.value,
+                            sortBy = "added",
+                            sortHow = "desc",
                         ),
                     ),
                 ),
@@ -50,11 +50,11 @@ class CollectionSourceSerializationTest {
 
         val decoded = json.decodeFromString<List<Collection>>(encoded)
         val source = decoded.single().folders.single().resolvedSources.single()
-        assertTrue(source.isTrakt)
+        assertTrue(source.isUnsupported)
         assertEquals(123456L, source.traktListId)
         assertEquals(TmdbCollectionMediaType.MOVIE.name, source.mediaType)
-        assertEquals(TraktListSort.ADDED.value, source.sortBy)
-        assertEquals(TraktSortHow.DESC.value, source.sortHow)
+        assertEquals("added", source.sortBy)
+        assertEquals("desc", source.sortHow)
     }
 
     @Test
@@ -111,39 +111,22 @@ class CollectionSourceSerializationTest {
     }
 
     @Test
-    fun importedTraktSourceWithoutListIdIsRejected() {
-        val payload = """
-            [
-              {
-                "id": "collection-1",
-                "title": "Favorites",
-                "folders": [
-                  {
-                    "id": "folder-1",
-                    "title": "Lists",
-                    "sources": [
-                      {
-                        "provider": "trakt",
-                        "title": "Missing List",
-                        "mediaType": "MOVIE",
-                        "sortBy": "rank",
-                        "sortHow": "asc"
-                      }
-                    ]
-                  }
-                ]
-              }
-            ]
-        """.trimIndent()
+    fun removedProviderSourcesDoNotBlockAnImport() {
+        val collections = listOf(
+            Collection(
+                id = "collection-1",
+                title = "Favorites",
+                folders = listOf(
+                    CollectionFolder(
+                        id = "folder-1",
+                        title = "Lists",
+                        sources = listOf(CollectionSource(provider = "trakt", title = "Missing List")),
+                    ),
+                ),
+            ),
+        )
 
-        val source = json.decodeFromString<List<Collection>>(payload)
-            .single()
-            .folders
-            .single()
-            .resolvedSources
-            .single()
-
-        assertTrue(source.hasInvalidTraktListId())
+        assertEquals(null, validateImportModel(collections))
     }
 
     @Test
@@ -259,8 +242,8 @@ class CollectionSourceSerializationTest {
                             title = "Criterion Movies",
                             traktListId = 123456L,
                             mediaType = TmdbCollectionMediaType.MOVIE.name,
-                            sortBy = TraktListSort.RANK.value,
-                            sortHow = TraktSortHow.ASC.value,
+                            sortBy = "rank",
+                            sortHow = "asc",
                         ),
                     ),
                 ),

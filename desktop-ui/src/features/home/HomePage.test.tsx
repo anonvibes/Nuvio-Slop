@@ -308,6 +308,33 @@ describe('Continue Watching snapshot loading', () => {
     fireEvent.click(allowed);
     fireEvent.click(await screen.findByRole('button', { name: 'Mark as watched' }));
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith('home.continueWatching.markWatched', expect.objectContaining({ parentMetaId: 'movie-1', parentMetaType: 'movie', videoId: 'movie-1' })));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('keeps a half-watched episode unless a later-watched one produced the Up Next card', async () => {
+    render(<MemoryRouter><HomePage /></MemoryRouter>);
+    const started = (id: string) => ({ ...item, parentMetaId: id, videoId: id, title: `Started ${id}`, lastUpdatedEpochMs: 100 });
+    const next = (id: string, seed: number) => ({ ...item, parentMetaId: id, videoId: `${id}-next`, title: `Next ${id}`, isNextUp: true, lastUpdatedEpochMs: 500, nextUpSeedUpdatedEpochMs: seed });
+    await act(async () => {
+      bridge.extras = { ...snapshot([started('a'), started('b')]), upcoming: [next('a', 50), next('b', 200)] };
+      resolveSnapshot(bridge.extras);
+    });
+    expect(screen.getByRole('button', { name: 'Resume Started a' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Resume Next a' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Resume Next b' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Resume Started b' })).toBeNull();
+  });
+
+  it('plays a saved cloud file instead of opening add-on streams', async () => {
+    const { call } = await import('../../bridge');
+    vi.mocked(call).mockResolvedValue({});
+    render(<MemoryRouter><HomePage /></MemoryRouter>);
+    await act(async () => {
+      bridge.extras = snapshot([{ ...item, parentMetaType: 'cloud' }]);
+      resolveSnapshot(bridge.extras);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Resume Saved movie' }));
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith('cloud.play', { itemKey: 'movie-1', videoId: 'movie-1', startFromBeginning: false }));
   });
 
   it('hides the previous profile progress behind placeholders until the new snapshot settles', async () => {

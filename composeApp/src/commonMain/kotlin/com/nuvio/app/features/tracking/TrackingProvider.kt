@@ -17,7 +17,6 @@ enum class TrackingProviderId(
     val storageId: String,
     val displayName: String,
 ) {
-    TRAKT("trakt", "Trakt"),
     SIMKL("simkl", "Simkl"),
     MDBLIST("mdblist", "MDBList");
 
@@ -39,7 +38,6 @@ enum class TrackingCapability {
     PROGRESS_READ,
     PROGRESS_WRITE,
     SCROBBLE,
-    COMMENTS,
     RECOMMENDATIONS,
     RATINGS,
 }
@@ -67,7 +65,6 @@ interface TrackingAuthProvider : TrackingProfileStore {
         get() = descriptor.id
 
     fun ensureLoaded()
-    fun handleAuthCallback(url: String): Boolean = false
 }
 
 object TrackingProviderRegistry {
@@ -152,19 +149,6 @@ object TrackingProviderRegistry {
             .mapTo(linkedSetOf()) { provider -> provider.descriptor.id }
     }
 
-    fun providersWith(capability: TrackingCapability): List<TrackingAuthProvider> =
-        providerSnapshot()
-            .filter { provider -> capability in provider.descriptor.capabilities }
-            .sortedBy { provider -> provider.descriptor.id.ordinal }
-
-    fun listWriter(id: TrackingProviderId): TrackingListWriter? = synchronized(lock) {
-        listWriters[id]
-    }
-
-    fun historyWriter(id: TrackingProviderId): TrackingHistoryWriter? = synchronized(lock) {
-        historyWriters[id]
-    }
-
     fun scrobbler(id: TrackingProviderId): TrackingScrobbler? = synchronized(lock) {
         scrobblers[id]
     }
@@ -197,16 +181,6 @@ object TrackingProviderRegistry {
         ratingProviders[id]
     }
 
-    fun ratingProviders(): List<TrackingRatingProvider> = synchronized(lock) {
-        ratingProviders.values.toList()
-    }
-
-    fun connectedListWriters(): List<TrackingListWriter> =
-        connectedPorts(listWriters, TrackingCapability.LIBRARY_WRITE)
-
-    fun connectedHistoryWriters(): List<TrackingHistoryWriter> =
-        connectedPorts(historyWriters, TrackingCapability.WATCHED_WRITE)
-
     fun connectedScrobblers(): List<TrackingScrobbler> =
         connectedPorts(scrobblers, TrackingCapability.SCROBBLE)
 
@@ -215,13 +189,6 @@ object TrackingProviderRegistry {
 
     fun connectedWatchedProviders(): List<TrackingWatchedProvider> =
         connectedPorts(watchedProviders, TrackingCapability.WATCHED_READ)
-
-    fun connectedProgressProviders(): List<TrackingProgressProvider> =
-        connectedPorts(progressProviders, TrackingCapability.PROGRESS_READ)
-
-    fun handleAuthCallback(url: String): Boolean =
-        providersWith(TrackingCapability.AUTHENTICATION)
-            .any { provider -> provider.handleAuthCallback(url) }
 
     fun ensureLoaded() {
         providerSnapshot().forEach(TrackingAuthProvider::ensureLoaded)

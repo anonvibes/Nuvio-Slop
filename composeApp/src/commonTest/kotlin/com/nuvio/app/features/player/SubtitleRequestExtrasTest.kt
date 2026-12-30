@@ -92,22 +92,6 @@ class SubtitleRequestExtrasTest {
     }
 
     @Test
-    fun enrichingNullExtrasCreatesNewExtrasFromHashResult() {
-        val original: SubtitleRequestExtras? = null
-        val enriched = (original ?: SubtitleRequestExtras()).copy(
-            videoHash = "aabbccdd",
-            videoSize = (original?.videoSize ?: 42L),
-        )
-        assertEquals("aabbccdd", enriched.videoHash)
-        assertEquals(42L, enriched.videoSize)
-        assertNull(enriched.filename)
-        assertEquals(
-            "videoHash=aabbccdd&videoSize=42",
-            enriched.toPathSegment(),
-        )
-    }
-
-    @Test
     fun fromReturnsNullWhenHintsHaveOnlyBlankValues() {
         assertNull(SubtitleRequestExtras.from(StreamBehaviorHints(filename = "  ", videoSize = 0L, videoHash = "")))
     }
@@ -145,40 +129,6 @@ class SubtitleRequestExtrasTest {
                 extras = SubtitleRequestExtras(videoHash = "abc"),
             ),
         )
-    }
-
-    // --- sourceFilenameFromUrl tests (already covered in AutoPlaybackEngineResolverTest,
-    // but verified here for subtitle extras integration) ---
-
-    @Test
-    fun sourceFilenameFromUrlExtractsLastPathSegment() {
-        assertEquals(
-            "Movie.2024.1080p.mkv",
-            sourceFilenameFromUrl("https://cdn.example.com/files/Movie.2024.1080p.mkv"),
-        )
-    }
-
-    @Test
-    fun sourceFilenameFromUrlStripsQueryParameters() {
-        assertEquals(
-            "video.mp4",
-            sourceFilenameFromUrl("https://cdn.example.com/video.mp4?token=abc&expires=123"),
-        )
-    }
-
-    @Test
-    fun sourceFilenameFromUrlReturnsNullWhenNoExtension() {
-        assertNull(sourceFilenameFromUrl("https://cdn.example.com/stream"))
-    }
-
-    @Test
-    fun sourceFilenameFromUrlReturnsNullForEmptyPath() {
-        assertNull(sourceFilenameFromUrl("https://cdn.example.com/"))
-    }
-
-    @Test
-    fun sourceFilenameFromUrlReturnsNullForNull() {
-        assertNull(sourceFilenameFromUrl(null))
     }
 
     // --- from(hints, sourceUrl) tests ---

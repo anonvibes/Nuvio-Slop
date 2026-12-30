@@ -63,17 +63,3 @@ fun NuvioAnimatedWatchedBadge(
         NuvioWatchedBadge()
     }
 }
-
-@Composable
-fun BoxScope.NuvioPosterWatchedOverlay(
-    isWatched: Boolean,
-    modifier: Modifier = Modifier,
-    padding: Dp = NuvioTokens.Space.s6,
-) {
-    NuvioAnimatedWatchedBadge(
-        isVisible = isWatched,
-        modifier = modifier
-            .align(Alignment.TopEnd)
-            .padding(padding),
-    )
-}

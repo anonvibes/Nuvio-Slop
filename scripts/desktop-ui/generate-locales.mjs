@@ -10,8 +10,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const resDir = path.join(root, 'composeApp/src/commonMain/composeResources');
 const outDir = path.join(root, 'desktop-ui/src/generated/locales');
 
-// iw is the legacy code for Hebrew (upstream ships values-iw beside values-he).
-const RTL = new Set(['ar', 'he', 'iw', 'ur']);
+const RTL = new Set(['ar', 'he', 'ur']);
 
 function unescapeXml(value) {
   return value
@@ -44,11 +43,12 @@ for (const entry of entries) {
     .replace(/^b\+(.+)$/, (_, tags) => tags.split('+').join('-'))
     .replace(/-r([A-Z]{2})$/, (_, region) => `-${region.toLowerCase()}`);
   const code = suffix === '' ? 'en' : suffix;
-  try {
-    const xml = await readFile(path.join(resDir, entry.name, 'strings.xml'), 'utf8');
-    const tables = (locales[code] ??= { strings: {}, plurals: {} });
-    parseStrings(xml, tables);
-  } catch { /* locale without strings.xml */ }
+  const names = (await readdir(path.join(resDir, entry.name))).filter((name) => name.endsWith('.xml')).sort();
+  // Some translations (values-ta) are split into several files and have no strings.xml.
+  for (const name of names.includes('strings.xml') ? ['strings.xml'] : names) {
+    const xml = await readFile(path.join(resDir, entry.name, name), 'utf8');
+    parseStrings(xml, (locales[code] ??= { strings: {}, plurals: {} }));
+  }
 }
 // pt-rBR quirk: upstream uses values-pt-rBR; normalize to pt-BR like AppLanguage.
 if (locales['pt-br'] && !locales['pt-BR']) {
@@ -63,13 +63,12 @@ await mkdir(outDir, { recursive: true });
 const manifest = { locales: Object.keys(locales).sort(), rtl: [...RTL].filter((code) => locales[code]), fallback: 'en' };
 const serialize = (code) => JSON.stringify(locales[code]);
 if (process.argv.includes('--check')) {
-  const { readFile: read } = await import('node:fs/promises');
-  const current = JSON.parse(await read(path.join(outDir, 'manifest.json'), 'utf8').catch(() => '{}'));
+  const current = JSON.parse(await readFile(path.join(outDir, 'manifest.json'), 'utf8').catch(() => '{}'));
   if (JSON.stringify(current) !== JSON.stringify(manifest)) {
     throw new Error('Locale manifest is stale. Run node scripts/desktop-ui/generate-locales.mjs.');
   }
   for (const code of manifest.locales) {
-    const onDisk = await read(path.join(outDir, `${code}.json`), 'utf8').catch(() => '');
+    const onDisk = await readFile(path.join(outDir, `${code}.json`), 'utf8').catch(() => '');
     if (onDisk !== serialize(code)) throw new Error(`Locale ${code} is stale. Run node scripts/desktop-ui/generate-locales.mjs.`);
   }
 } else {

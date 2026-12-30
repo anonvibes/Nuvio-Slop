@@ -8,8 +8,6 @@ private val invalidSessionMarkers = listOf(
     "invalid session",
     "invalid token",
     "invalid jwt",
-    "user not found",
-    "user does not exist",
 )
 
 private val invalidRefreshMarkers = listOf(
@@ -22,6 +20,10 @@ private val invalidRefreshMarkers = listOf(
     "session_not_found",
     "invalid session",
 )
+
+// "user" as its own word, so a missing table such as user_profiles is not a deleted account.
+private val deletedUserPattern =
+    Regex("""user_not_found|\buser\b[^.\n]{0,40}(does not exist|not found|deleted)""")
 
 internal inline fun <reified T : Throwable> Throwable.findCause(): T? {
     var current: Throwable? = this
@@ -49,10 +51,7 @@ internal fun Throwable.isInvalidRefreshError(): Boolean {
 
 internal fun Throwable.isDeletedAccountError(): Boolean {
     val messages = authMessages()
-    return (
-        "user" in messages &&
-            ("does not exist" in messages || "not found" in messages || "deleted" in messages)
-        ) || (
+    return deletedUserPattern.containsMatchIn(messages) || (
         "foreign key" in messages &&
             ("auth.users" in messages || "user_id" in messages)
         )
@@ -61,14 +60,15 @@ internal fun Throwable.isDeletedAccountError(): Boolean {
 private fun Throwable.authMessages(): String = buildString {
     var current: Throwable? = this@authMessages
     while (current != null) {
-        append(current.message.orEmpty())
-        append(' ')
+        // A RestException's message repeats the request headers, User-Agent included.
         if (current is RestException) {
             append(current.error)
             append(' ')
             append(current.description.orEmpty())
-            append(' ')
+        } else {
+            append(current.message.orEmpty())
         }
+        append(' ')
         current = current.cause
     }
 }.lowercase()

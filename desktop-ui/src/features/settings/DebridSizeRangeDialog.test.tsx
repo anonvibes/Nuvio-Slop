@@ -33,10 +33,10 @@ describe('size range dialog', () => {
     render(<DebridSizeRangeDialog min={0} max={0} onClose={() => {}} onSave={onSave} />);
 
     openOption('Minimum size', 'Custom…');
-    fireEvent.change(screen.getByLabelText('Minimum size in GB'), { target: { value: '3.5' } });
+    fireEvent.change(screen.getByLabelText('Minimum size in GB'), { target: { value: '3' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
-    expect(onSave).toHaveBeenCalledWith(3.5, 0);
+    expect(onSave).toHaveBeenCalledWith(3, 0);
   });
 
   it('restores a stored custom value as a custom selection', () => {
@@ -56,14 +56,15 @@ describe('size range dialog', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Maximum size must be at least the minimum size.');
   });
 
-  it('requires a custom value to be greater than zero', () => {
+  it.each(['', '7.5', '200'])('rejects the custom value "%s", which cannot be saved', (value) => {
     const onSave = vi.fn();
     render(<DebridSizeRangeDialog min={0} max={0} onClose={() => {}} onSave={onSave} />);
 
     openOption('Maximum size', 'Custom…');
+    fireEvent.change(screen.getByLabelText('Maximum size in GB'), { target: { value } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     expect(onSave).not.toHaveBeenCalled();
-    expect(screen.getByRole('alert')).toHaveTextContent('Enter a size greater than 0 GB.');
+    expect(screen.getByRole('alert')).toHaveTextContent('Enter a whole number of GB from 1 to 100.');
   });
 });

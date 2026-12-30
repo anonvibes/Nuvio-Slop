@@ -1,6 +1,7 @@
 package com.nuvio.desktop.bridge
 
 import com.nuvio.desktop.bridge.features.KidsBridge
+import com.nuvio.app.features.discordrpc.DiscordPresenceManager
 import com.nuvio.app.features.profiles.forKidsCatalogs
 
 import androidx.compose.ui.graphics.toArgb
@@ -33,7 +34,6 @@ import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.auth.isAnonymous
 import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.core.build.AppVersionPolicy
-import com.nuvio.app.core.ui.AppTheme
 import com.nuvio.app.core.ui.ThemeColors
 import com.nuvio.app.core.sync.SyncManager
 import com.nuvio.app.core.network.NetworkStatusRepository
@@ -72,6 +72,7 @@ import io.ktor.server.engine.embeddedServer
 import io.ktor.server.cio.CIO
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
+import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import io.ktor.server.websocket.WebSockets
@@ -91,6 +92,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -107,7 +109,6 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -146,6 +147,7 @@ class DesktopBridgeRuntime {
     }
     private val lifecycle = Mutex()
     private val rpcMutex = Mutex()
+    @Volatile private var plexArt: PlexArtProxy? = null
     private val eventMutex = Mutex()
     private val revisions = AtomicLong(0)
     private val sourceSequence = AtomicLong(0)
@@ -170,7 +172,6 @@ class DesktopBridgeRuntime {
     private var playbackAdapter: BridgePlaybackAdapter? = NativePlayback { state ->
         runtimeScope?.launch { emit("playback", state) }
     }
-    private var loadedVideoId: String? = null
     private var lastDetails: MetaDetails? = null
     @Volatile private var appVisible = true
     private val syncLifecycle = BridgeSyncLifecycle(
@@ -182,7 +183,10 @@ class DesktopBridgeRuntime {
     )
 
     private fun updateProfileSync() {
-        val auth = AuthRepository.state.value as? AuthState.Authenticated
+        val account = AuthRepository.state.value as? AuthState.Authenticated
+        val auth = account?.takeUnless { it.sessionPending }
+        // Edits made before an expired login is renewed need a time, or they cannot be weighed against the cloud.
+        if (account?.sessionPending == true) com.nuvio.app.core.sync.ProfileSettingsSync.startRecordingEdits()
         // AppGate starts these uploads in the Compose app. Without them an edit stays on this device
         // and the next pull replaces it. Both calls do nothing while already running; sign-out stops one.
         if (auth != null && !auth.isAnonymous) {
@@ -199,8 +203,6 @@ class DesktopBridgeRuntime {
     private val requestQueries = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     val epoch: Long get() = currentEpoch.get()
-
-    fun setPlaybackAdapter(adapter: BridgePlaybackAdapter?) { playbackAdapter = adapter }
 
     suspend fun start(token: String): Int = lifecycle.withLock {
         check(server == null) { "Bridge runtime is already started" }
@@ -242,7 +244,7 @@ class DesktopBridgeRuntime {
             contexts = combine(NetworkStatusRepository.uiState, AuthRepository.state, ProfileRepository.state) { network, auth, profiles ->
                 OfflinePlaybackSyncContext(
                     online = network.condition == NetworkCondition.Online,
-                    accountId = (auth as? AuthState.Authenticated)?.takeUnless { it.isAnonymous }
+                    accountId = (auth as? AuthState.Authenticated)?.takeUnless { it.isAnonymous || it.sessionPending }
                         ?.userId?.takeIf(ProfileRepository::hasLoadedProfilesFor),
                     profileIds = profiles.profiles.map { it.profileIndex }.distinct(),
                 )
@@ -257,12 +259,15 @@ class DesktopBridgeRuntime {
         ProfileRepository.loadCachedProfiles()
         com.nuvio.app.features.autosync.AutoSyncPreferencesDesktop.initialize()
         ThemeSettingsRepository.ensureLoaded()
+        DiscordPresenceManager.start()
         SearchHistoryRepository.ensureLoaded()
         DownloadsRepository.ensureLoaded()
         LibraryRepository.ensureLoaded()
         AddonRepository.initialize()
         CollectionRepository.initialize()
         if (AppFeaturePolicy.pluginsEnabled) PluginRepository.initialize()
+        // Once, before any thread asks: a second caller does not wait for the first to finish loading.
+        com.nuvio.app.features.audiosync.ensureAudioSyncInitialized()
         StartupMarks.mark("repositories-loaded")
 
         // These only keep other pages up to date. Starting them before the screens have their session
@@ -313,14 +318,24 @@ class DesktopBridgeRuntime {
         scope.launch { com.nuvio.app.features.details.MetaScreenSettingsRepository.uiState.collect { emit("home", homeJson()) } }
 
         scope.launch { WatchProgressRepository.uiState.collect { emit("home", homeJson()) } }
-        later { WatchProgressRepository.uiState.collect { emit("homeExtras", HomeBridge.snapshot()) } }
+        later { WatchProgressRepository.uiState.collect { HomeBridge.rebuildUpNextIfHistoryChanged(); emit("homeExtras", HomeBridge.snapshot()) } }
         later { HomeBridge.updates.collect { emit("homeExtras", HomeBridge.snapshot()) } }
         later { com.nuvio.app.features.watchprogress.ContinueWatchingPreferencesRepository.uiState.collect { emit("homeExtras", HomeBridge.snapshot()) } }
-        later { com.nuvio.app.features.watched.WatchedRepository.uiState.collect { emit("homeExtras", HomeBridge.snapshot()) } }
+        later { com.nuvio.app.features.watched.WatchedRepository.uiState.collect { HomeBridge.rebuildUpNextIfHistoryChanged(); emit("homeExtras", HomeBridge.snapshot()) } }
+        // Poster ticks: follow changes made on any page.
+        later { com.nuvio.app.features.watched.WatchedRepository.uiState.collect { emit("homeWatched", DetailsExtrasBridge.watchedSnapshot(null, null)) } }
         later { com.nuvio.app.features.player.PlayerSettingsRepository.uiState.collect { emit("playbackSettings", PlaybackSettingsBridge.snapshot()) } }
         later {
             val preferences = com.nuvio.app.features.autosync.AutoSyncPreferencesRepository
             kotlinx.coroutines.flow.combine(preferences.preferredSubtitleAutoSyncOnStart, preferences.aggressiveMode, preferences.syncToleranceMs) { _, _, _ -> Unit }
+                .collect { emit("playbackSettings", PlaybackSettingsBridge.snapshot()) }
+        }
+        later {
+            val settings = com.nuvio.app.features.audiosync.AudioSyncSettings
+            // One update per percent of the speech model download is enough.
+            val model = com.nuvio.app.features.audiosync.SubtitleSyncStatus.speechModel
+                .distinctUntilChangedBy { it.copy(progress = (it.progress * 100).toInt().toFloat()) }
+            kotlinx.coroutines.flow.combine(settings.fallbackEnabled, settings.samplingMode, model) { _, _, _ -> Unit }
                 .collect { emit("playbackSettings", PlaybackSettingsBridge.snapshot()) }
         }
         later { com.nuvio.app.features.details.MetaScreenSettingsRepository.uiState.collect { emit("metadataSettings", MetadataSettingsBridge.snapshot()) } }
@@ -406,7 +421,6 @@ class DesktopBridgeRuntime {
                     MetaDetailsRepository.clear()
                     StreamsRepository.clear()
                     lastDetails = null
-                    loadedVideoId = null
                     HomeRepository.clear()
                     refreshHomeAfterAddonChange()
                 }
@@ -446,12 +460,11 @@ class DesktopBridgeRuntime {
         later { SearchRepository.uiState.collect { latestRequest["search"]?.let { id -> emit("search", searchJson(id, requestQueries["search"].orEmpty())) } } }
         later { MetaDetailsRepository.uiState.collect { latestRequest["details"]?.let { id -> emit("details", detailsJson(id)) } } }
         later {
-            StreamsRepository.uiState.collect { state ->
+            StreamsRepository.uiState.collect {
                 latestRequest["streams"]?.let { id ->
                     try {
                         emit("streams", streamsJson(id))
                         emit("streamSelection", streamSelectionJson())
-                        System.err.println("[StreamsBridge] snapshot request=$id loading=${state.isAnyLoading} groups=${state.groups.size} streams=${state.groups.sumOf { it.streams.size }}")
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled
                     } catch (failure: Throwable) {
@@ -471,6 +484,9 @@ class DesktopBridgeRuntime {
             install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true; encodeDefaults = true }) }
             install(WebSockets)
             routing {
+                get("/plex-art") { plexArt?.serve(call) ?: call.respond(HttpStatusCode.NotFound) }
+                get("/silo-art") { plexArt?.serveSilo(call) ?: call.respond(HttpStatusCode.NotFound) }
+                get("/profile-background") { plexArt?.serveProfileBackground(call) ?: call.respond(HttpStatusCode.NotFound) }
                 post("/rpc") {
                     if (!authorized(call.request.headers["Authorization"])) {
                         call.respond(HttpStatusCode.Unauthorized, errorBody(null, epoch, "unauthorized", "Invalid bridge token"))
@@ -482,7 +498,7 @@ class DesktopBridgeRuntime {
                     }
                     val id = request["id"]?.jsonPrimitive?.contentOrNull
                     val method = request["method"]?.jsonPrimitive?.contentOrNull
-                    val params = request["params"] as? JsonObject
+                    val params = (request["params"] as? JsonObject)?.let { plexArt?.fromScreens(it) ?: it }
                     if (params == null) {
                         call.respond(HttpStatusCode.BadRequest, errorBody(id, epoch, "invalid_request", "params must be a JSON object"))
                         return@post
@@ -504,13 +520,13 @@ class DesktopBridgeRuntime {
                     val playbackStartJob = if (method == "playback.start") currentCoroutineContext()[Job] else null
                     if (playbackStartJob != null) requestJobs.put("playback", playbackStartJob)?.cancel()
                     val result = try { runCatching {
-                        if (method == "playback.stop") {
-                            // A stop must be able to cancel a start resolving under rpcMutex.
+                        if (method == "playback.stop" || method == "app.shutdown") {
+                            // A stop or shutdown must be able to cancel a start resolving under rpcMutex.
                             // This also cancels starts still queued behind another RPC.
                             requestJobs.remove("playback")?.cancel()
                             KidsBridge.authorize(method, params)
                             dispatch(method, params, id)
-                        } else if (method in unserializedMethods) {
+                        } else if (runsBesideOtherCalls(method, params)) {
                             // Slow, read-only lookups must not hold every other RPC
                             // (details loading, navigation) behind rpcMutex.
                             KidsBridge.authorize(method, params)
@@ -536,7 +552,7 @@ class DesktopBridgeRuntime {
                                 val committedEpoch = epoch
                                 val safeResult = KidsBridge.sanitizeReply(method, it)
                                 if (committedEpoch != epoch) call.respond(HttpStatusCode.Conflict, errorBody(id, epoch, "stale_epoch", "Profile changed while checking content"))
-                                else call.respond(buildJsonObject { put("id", id); put("epoch", epoch); put("result", safeResult) })
+                                else call.respond(buildJsonObject { put("id", id); put("epoch", epoch); put("result", plexArt?.forScreens(safeResult) ?: safeResult) })
                             }
                         },
                         onFailure = { error ->
@@ -571,6 +587,7 @@ class DesktopBridgeRuntime {
         }.start(wait = false)
         server = running
         val connector = running.engine.resolvedConnectors().first()
+        plexArt = PlexArtProxy(connector.port)
         connector.port
     }
 
@@ -647,18 +664,12 @@ class DesktopBridgeRuntime {
                     ) return@collect
                     // A brand-new main profile has no add-ons yet; install the built-in
                     // defaults so the account is not stuck on an empty Home.
-                    AddonRepository.seedDefaultAddonsIfEmpty(profileId)
+                    if (!state.sessionPending) AddonRepository.seedDefaultAddonsIfEmpty(profileId)
                     if (AppFeaturePolicy.pluginsEnabled) PluginRepository.onProfileChanged(profileId)
-                    val enabledAddons = AddonRepository.uiState.value.addons.enabledAddons().forKidsCatalogs()
                     // Match AppGate/MainAppContent: load the profile's home catalog settings
                     // before refreshing home so the featured hero sources and catalog order
                     // are initialized for the first snapshot.
-                    HomeCatalogSettingsRepository.syncCatalogs(enabledAddons)
-                    HomeCatalogSettingsRepository.syncCollections(
-                        collections = CollectionRepository.collections.value,
-                        addons = enabledAddons,
-                    )
-                    HomeRepository.refresh(enabledAddons)
+                    syncHomeCatalogsAndRefresh()
                     LibraryRepository.ensureLoaded()
                     sessionError = null
                     // Once the active profile has settled, warm every profile's
@@ -681,9 +692,13 @@ class DesktopBridgeRuntime {
     }
 
     private val epochChangingMethods = setOf("session.signIn", "session.signUp", "session.guest", "session.signOut", "profiles.select", "profiles.delete")
-    /** Pure read-only methods that can take seconds (YouTube extraction) and therefore run outside rpcMutex. */
-    private val unserializedMethods = setOf("trailers.resolveHover", "trailers.resolve", "playbackSettings.chooseExternalPlayer", "random.pick")
-    private val epochOptionalMethods = setOf("session.snapshot", "session.signIn", "session.signUp", "session.guest", "playback.hostFullscreenChanged")
+    /** Lookups that can take seconds (YouTube extraction, add-on searches) and therefore run outside rpcMutex. */
+    private val unserializedMethods = setOf("trailers.resolveHover", "trailers.resolve", "playbackSettings.chooseExternalPlayer", "random.pick", "downloads.qualityOptions")
+    private fun runsBesideOtherCalls(method: String, params: JsonObject): Boolean =
+        method in unserializedMethods ||
+            // Refresh details waits on add-ons and TMDB; a plain read of the page does not.
+            (method == "details.extras" && (params["refresh"] as? JsonPrimitive)?.booleanOrNull == true)
+    private val epochOptionalMethods = setOf("session.snapshot", "session.signIn", "session.signUp", "session.guest", "playback.hostFullscreenChanged", "app.visibility", "app.shutdown")
 
     private suspend fun dispatch(method: String, params: JsonObject, requestId: String): JsonElement = when (method) {
         "session.snapshot" -> sessionJson().also {
@@ -723,7 +738,6 @@ class DesktopBridgeRuntime {
             MetaDetailsRepository.clear()
             StreamsRepository.clear()
             lastDetails = null
-            loadedVideoId = null
             advanceEpoch()
             // Returning from the editor and choosing the current profile must not
             // clear loaded Home/settings repositories without a real profile change.
@@ -754,6 +768,7 @@ class DesktopBridgeRuntime {
         }
         "addons.snapshot" -> addonsJson()
         "addons.install" -> {
+            requireOwnAddons()
             val raw = params.str("url")
             val acceptTracking = params["acceptTracking"]?.jsonPrimitive?.booleanOrNull == true
             var consentNeeded: com.nuvio.app.features.addons.AddonManifest? = null
@@ -781,11 +796,11 @@ class DesktopBridgeRuntime {
                 }
             } ?: snapshot
         }
-        "addons.toggle" -> { AddonRepository.setAddonEnabled(params.str("id"), params.bool("enabled")); refreshHomeAfterAddonChange(); addonsJson() }
-        "addons.remove" -> { AddonRepository.removeAddon(params.str("id")); refreshHomeAfterAddonChange(); addonsJson() }
+        "addons.toggle" -> { requireOwnAddons(); AddonRepository.setAddonEnabled(params.str("id"), params.bool("enabled")); refreshHomeAfterAddonChange(); addonsJson() }
+        "addons.remove" -> { requireOwnAddons(); AddonRepository.removeAddon(params.str("id")); refreshHomeAfterAddonChange(); addonsJson() }
         "addons.refresh" -> { AddonRepository.refreshAddon(params.str("id"), forceRefresh = true); refreshHomeAfterAddonChange(); addonsJson() }
         "addons.refreshAll" -> { AddonRepository.refreshAll(); refreshHomeAfterAddonChange(); addonsJson() }
-        "addons.move" -> { AddonRepository.moveAddon(params.int("from"), params.int("to")); refreshHomeAfterAddonChange(); addonsJson() }
+        "addons.move" -> { requireOwnAddons(); AddonRepository.moveAddon(params.int("from"), params.int("to")); refreshHomeAfterAddonChange(); addonsJson() }
         "library.snapshot" -> libraryJson()
         "library.add" -> {
             val mediaId = params.str("id")
@@ -799,38 +814,35 @@ class DesktopBridgeRuntime {
         }
         "library.remove" -> {
             val mediaId = params.str("id")
-            val item = LibraryRepository.uiState.value.items.firstOrNull { it.id == mediaId }
-            if (item == null) LibraryRepository.remove(mediaId) else {
+            val mediaType = params.str("type")
+            val matches = LibraryRepository.uiState.value.items.filter { it.id == mediaId }
+            val item = matches.firstOrNull { it.type == mediaType } ?: matches.singleOrNull()
+            if (matches.isEmpty()) LibraryRepository.remove(mediaId) else if (item != null) {
                 val result = LibraryRepository.toggleSaved(item)
                 if (result.requiresRemovalConfirmation) error("This item requires removal confirmation")
             }
             libraryJson()
         }
         "settings.snapshot" -> settingsJson()
-        "settings.setTheme" -> {
-            ThemeSettingsRepository.setTheme(AppTheme.valueOf(params.str("theme").uppercase()))
-            settingsJson()
-        }
         "search.start" -> {
             val query = params.str("query")
-            prepareRequest("search", requestId)
             SearchRepository.search(query, AddonRepository.uiState.value.addons)
             requestQueries["search"] = query
-            activateRequest("search", requestId)
+            latestRequest["search"] = requestId
             searchJson(requestId, query)
         }
         "details.load" -> {
             val type = params.str("type"); val id = params.str("id")
-            loadedVideoId = params.optionalStr("videoId")
-            prepareRequest("details", requestId)
             MetaDetailsRepository.load(type, id)
-            activateRequest("details", requestId)
+            // Loads what the progress provider needs to mark this show's episodes correctly.
+            if (type == "series") WatchProgressRepository.refreshEpisodeProgress(id)
+            latestRequest["details"] = requestId
             detailsJson(requestId)
         }
         "streams.load" -> {
             val type = params.str("type"); val videoId = params.str("videoId")
             val parentId = params.optionalStr("parentMetaId")
-            prepareRequest("streams", requestId)
+            clearStreamRequest()
             val meta = parentId?.let { MetaDetailsRepository.peek(type, it) ?: MetaDetailsRepository.fetch(type, it) }
                 ?: lastDetails?.takeIf { it.id == parentId && it.type == type }
             val video = meta?.videos?.firstOrNull { it.id == videoId }
@@ -841,18 +853,13 @@ class DesktopBridgeRuntime {
             // Every rewrite entry (manual or autoplay) starts a new source search,
             // cancelling the previous one and bypassing unchanged-request reuse.
             StreamsRepository.reload(type, videoId, parentId, season, episode, manualSelection = params["manualSelection"]?.jsonPrimitive?.booleanOrNull ?: false, contentTitle = streamContext[requestId]?.first?.name)
-            activateRequest("streams", requestId)
+            latestRequest["streams"] = requestId
             // Publish after activation so early repository events cannot leave
             // the frontend waiting under the previous request identity.
             val snapshot = streamsJson(requestId)
             emit("streams", snapshot)
             emit("streamSelection", streamSelectionJson())
             snapshot
-        }
-        "streams.resolve" -> {
-            val record = synchronized(streamRegistry) { streamRegistry[params.str("streamId")] } ?: error("Stream is no longer available")
-            KidsBridge.requireMedia(record.kidsType, record.kidsId)
-            resolveStream(params.str("streamId"))
         }
         "playback.start" -> {
             val record = synchronized(streamRegistry) { streamRegistry[params.str("streamId")] }
@@ -930,7 +937,10 @@ class DesktopBridgeRuntime {
             enqueueRecord(record, params["replaceConfirmed"]?.jsonPrimitive?.booleanOrNull == true)
         }
         "cloud.play" -> {
-            val (item, file) = LibraryExtrasBridge.target(params.str("itemKey"), params.str("fileKey"))
+            // Continue Watching knows the saved video, not the file.
+            val fileKey = params.optionalStr("fileKey")
+            val (item, file) = if (fileKey != null) LibraryExtrasBridge.target(params.str("itemKey"), fileKey)
+                else LibraryExtrasBridge.resumeTarget(params.str("itemKey"), params.str("videoId"))
             // Cloud files have no verified movie/series identity. Keep the
             // existing fail-closed content rule when opening feature access.
             KidsBridge.requireMedia("cloud", item.stableKey)
@@ -942,6 +952,7 @@ class DesktopBridgeRuntime {
                 StreamItem(url = playable.url, addonName = item.providerName, addonId = "cloud:${item.providerId}"),
                 meta,
                 videoId,
+                startFromBeginning = params["startFromBeginning"]?.jsonPrimitive?.booleanOrNull ?: false,
                 nativeHostWindow = params["tauriHostWindow"]?.jsonPrimitive?.longOrNull,
                 nativeHostFullscreen = params["tauriHostFullscreen"]?.jsonPrimitive?.booleanOrNull ?: false,
             )
@@ -977,6 +988,8 @@ class DesktopBridgeRuntime {
         }
         "app.shutdown" -> {
             playbackAdapter?.shutdown()
+            // The shell kills this process as soon as it gets the answer, and waits 3 seconds for it.
+            withTimeoutOrNull(1_500) { WatchProgressRepository.awaitPendingWrites() }
             runtimeScope?.launch { kotlinx.coroutines.delay(100); stop() }
             JsonObject(emptyMap())
         }
@@ -999,8 +1012,16 @@ class DesktopBridgeRuntime {
         val type = params.str("type"); val id = params.str("id")
         val videoId = params.optionalStr("videoId") ?: id
         KidsBridge.requireMedia(type, id)
-        val loaded = com.nuvio.app.features.downloads.DownloadQualityOptionsLoader.load(type, id, videoId)
+        val startEpoch = epoch
+        val loaded = com.nuvio.app.features.downloads.DownloadQualityOptionsLoader.load(type, id, videoId) { search ->
+            // The wait for add-ons runs outside rpcMutex; taking over the shared search does not.
+            rpcMutex.withLock {
+                if (startEpoch != epoch) error("STALE_EPOCH")
+                search()
+            }
+        }
         return synchronized(qualityRegistry) {
+            if (startEpoch != epoch) error("STALE_EPOCH")
             qualityRegistry.clear()
             buildJsonObject {
                 put("loadedStreams", loaded.loadedStreams)
@@ -1043,16 +1064,6 @@ class DesktopBridgeRuntime {
         }
     }
 
-    private fun p2pJson(): JsonObject {
-        com.nuvio.app.features.p2p.P2pSettingsRepository.ensureLoaded()
-        val state = com.nuvio.app.features.p2p.P2pSettingsRepository.uiState.value
-        return buildJsonObject {
-            put("enabled", state.p2pEnabled); put("uploadEnabled", state.enableUpload)
-            put("hideTorrentStats", state.hideTorrentStats); put("torrentProfile", state.torrentProfile.name.lowercase())
-            put("cacheSize", state.cacheSize.name.lowercase()); put("available", com.nuvio.app.features.p2p.P2pSettingsRepository.isVisible)
-        }
-    }
-
     private suspend fun dispatchFeature(method: String, params: JsonObject): JsonElement? {
         val previousProfile = ProfileRepository.activeProfileId
         if (method == "profiles.delete" && params.optionalInt("id") == previousProfile) playbackAdapter?.stop()
@@ -1077,7 +1088,8 @@ class DesktopBridgeRuntime {
             ?: AboutBridge.dispatch(method, params)
             ?: StreamSelectionBridge.dispatch(method, params) { id -> synchronized(streamRegistry) { streamRegistry[id]?.stream } }
             ?: return null
-        if (previousProfile != ProfileRepository.activeProfileId) {
+        // Slow lookups run beside profile switches, so a changed profile there was not their doing.
+        if (!runsBesideOtherCalls(method, params) && previousProfile != ProfileRepository.activeProfileId) {
             updateProfileSync()
             advanceEpoch()
             HomeRepository.clear()
@@ -1094,9 +1106,6 @@ class DesktopBridgeRuntime {
         val snapshot = when (topic) {
             "profiles" -> ProfilesBridge.snapshot()
             "appearance" -> AppearanceBridge.snapshot()
-            "posters" -> AppearanceBridge.posterSnapshot()
-            "homePreferences" -> AppearanceBridge.homePreferencesSnapshot()
-            "continueWatching" -> AppearanceBridge.continueWatchingSnapshot()
             "downloads" -> DownloadsBridge.snapshot()
             "dataSaver" -> DataSaverBridge.snapshot()
             "plugins" -> PluginsBridge.snapshot()
@@ -1133,6 +1142,10 @@ class DesktopBridgeRuntime {
 
     private suspend fun refreshHomeAfterAddonChange() {
         AddonRepository.initialize()
+        syncHomeCatalogsAndRefresh()
+    }
+
+    private suspend fun syncHomeCatalogsAndRefresh() {
         val enabledAddons = AddonRepository.uiState.value.addons.enabledAddons().forKidsCatalogs()
         HomeCatalogSettingsRepository.syncCatalogs(enabledAddons)
         HomeCatalogSettingsRepository.syncCollections(
@@ -1145,18 +1158,10 @@ class DesktopBridgeRuntime {
     private val latestRequest = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val streamContext = java.util.concurrent.ConcurrentHashMap<String, Pair<MetaDetails?, String?>>()
     private val streamAuthorized = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
-    private fun prepareRequest(feature: String, requestId: String) {
-        require(requestId.isNotBlank())
-        requestJobs.remove(feature)?.cancel()
-        if (feature == "streams") {
-            synchronized(streamRegistry) { streamRegistry.clear() }
-            streamContext.clear()
-            streamAuthorized.clear()
-        }
-    }
-
-    private fun activateRequest(feature: String, requestId: String) {
-        latestRequest[feature] = requestId
+    private fun clearStreamRequest() {
+        synchronized(streamRegistry) { streamRegistry.clear() }
+        streamContext.clear()
+        streamAuthorized.clear()
     }
 
     private suspend fun awaitAuthTransition() {
@@ -1166,8 +1171,8 @@ class DesktopBridgeRuntime {
         }
     }
 
-    private fun advanceEpoch(): Long {
-        val next = currentEpoch.incrementAndGet()
+    private fun advanceEpoch() {
+        currentEpoch.incrementAndGet()
         latestRequest.clear()
         requestQueries.clear()
         streamContext.clear()
@@ -1180,7 +1185,6 @@ class DesktopBridgeRuntime {
         IntegrationsBridge.reset()
         CollectionsBridge.reset()
         emit("session", sessionJson())
-        return next
     }
 
     private fun authorized(header: String?): Boolean {
@@ -1195,8 +1199,7 @@ class DesktopBridgeRuntime {
         sentHome = null // A newly connected screen has not been sent anything yet.
         listOf(
             "session" to sessionJson(), "home" to homeJson(), "library" to libraryJson(),
-            "addons" to addonsJson(), "settings" to settingsJson(), "search" to searchJson("idle-${epoch}", ""),
-            "details" to detailsJson("idle-${epoch}"), "streams" to streamsJson("idle-${epoch}"),
+            "addons" to addonsJson(), "settings" to settingsJson(),
             "playback" to buildJsonObject { put("playing", false) },
             "profiles" to ProfilesBridge.snapshot(), "appearance" to AppearanceBridge.snapshot(),
             "downloads" to DownloadsBridge.snapshot(),
@@ -1292,14 +1295,14 @@ class DesktopBridgeRuntime {
     }
 
     private fun eventJson(topic: String, data: JsonObject) = buildJsonObject {
-        put("topic", topic); put("epoch", epoch); put("revision", revisions.incrementAndGet()); put("data", data)
+        put("topic", topic); put("epoch", epoch); put("revision", revisions.incrementAndGet()); put("data", plexArt?.forScreens(data) ?: data)
     }
 
     private fun sessionJson(): JsonObject {
         val auth = AuthRepository.state.value as? AuthState.Authenticated
         val profile = ProfileRepository.state.value
         return buildJsonObject {
-            put("status", if (sessionStatus == "signedIn" && !sessionProfilesReady) "loading" else sessionStatus); putNullable("email", auth?.email); put("version", versionName())
+            put("status", if (sessionStatus == "signedIn" && !sessionProfilesReady) "loading" else sessionStatus); putNullable("email", auth?.email); put("version", AppVersionPolicy.displayVersionName)
             if (auth != null && profile.activeProfile != null) put("activeProfile", profile.activeProfile!!.profileIndex) else put("activeProfile", JsonNull)
             put("profiles", JsonArray(profile.profiles.map(::profileJson)))
             put("capabilities", JsonArray(listOf("auth", "profiles", "home", "library", "addons", "settings", "search", "details", "streams").map(::JsonPrimitive)))
@@ -1371,6 +1374,15 @@ class DesktopBridgeRuntime {
         } }))
     }
 
+    private fun requireOwnAddons() {
+        check(!AddonRepository.usesPrimaryProfileAddons()) {
+            "This profile uses the main profile's add-ons. Switch to the main profile to change them."
+        }
+        // An edit now would not be uploaded, and the next sync would undo it.
+        check((AuthRepository.state.value as? AuthState.Authenticated)?.sessionPending != true) {
+            "Your sign-in has not been renewed yet. Try changing add-ons again in a moment."
+        }
+    }
     private fun addonsJson() = buildJsonObject {
         put("items", JsonArray(AddonRepository.uiState.value.addons.map(::addonJson)))
     }
@@ -1442,7 +1454,7 @@ class DesktopBridgeRuntime {
         put("requestId", requestId ?: "idle-${epoch}")
         val state = StreamsRepository.uiState.value
         val groups = if (state.downloadFilterMode == com.nuvio.app.features.downloads.DownloadStreamFilterMode.DATA_SAVER) {
-            val (filterMeta, filterVideoId) = requestId?.let(streamContext::get) ?: (lastDetails to loadedVideoId)
+            val (filterMeta, filterVideoId) = requestId?.let(streamContext::get) ?: (lastDetails to null)
             com.nuvio.app.features.downloads.DownloadStreamFilter.apply(
                 state.groups,
                 // Data Saver's own rules, with bitrate limits taken from its targets (as on mobile).
@@ -1453,7 +1465,7 @@ class DesktopBridgeRuntime {
         synchronized(streamRegistry) {
             streamRegistry.clear()
             put("loading", state.isAnyLoading); putNullable("error", null as String?)
-            val (currentMeta, currentVideoId) = requestId?.let(streamContext::get) ?: (lastDetails to loadedVideoId)
+            val (currentMeta, currentVideoId) = requestId?.let(streamContext::get) ?: (lastDetails to null)
             val shared = partySharedStreamFor(currentMeta?.id, currentVideoId)
             val rows = listOfNotNull(shared?.let { ShownGroup("party-shared", it.first, false, null, listOf(it.second)) }) +
                 groups.map { ShownGroup(it.addonId, it.addonName, it.isLoading, it.error, it.streams) }
@@ -1468,7 +1480,7 @@ class DesktopBridgeRuntime {
                 put("id", group.id); put("name", group.name); put("loading", group.loading); putNullable("error", group.error)
                 put("streams", JsonArray(group.streams.map { stream ->
                     val streamId = streamRecordId(requestId, stream)
-                    val (meta, videoId) = requestId?.let(streamContext::get) ?: (lastDetails to loadedVideoId)
+                    val (meta, videoId) = requestId?.let(streamContext::get) ?: (lastDetails to null)
                     streamRegistry[streamId] = StreamRecord(stream, meta, videoId, requestId?.let(streamAuthorized::get))
                     buildJsonObject {
                         put("id", streamId); put("name", stream.streamLabel); put("description", stream.description.orEmpty())
@@ -1505,37 +1517,20 @@ class DesktopBridgeRuntime {
     }
 
     private fun streamSelectionJson(): JsonObject {
-        val meta = lastDetails
-        val sharedItem = partySharedStreamFor(meta?.id, loadedVideoId)?.second
+        // The streams page's own title: it can be opened without loading details first.
+        val (meta, videoId) = latestRequest["streams"]?.let(streamContext::get) ?: (lastDetails to null)
+        val sharedItem = partySharedStreamFor(meta?.id, videoId)?.second
         val candidate = sharedItem ?: StreamsRepository.uiState.value.autoPlayStream
         val id = synchronized(streamRegistry) { streamRegistry.entries.firstOrNull { it.value.stream == candidate }?.key }
         return JsonObject(StreamSelectionBridge.snapshot() + ("autoPlayStreamId" to (id?.let(::JsonPrimitive) ?: JsonNull)))
     }
 
-    private fun resolveStream(id: String): JsonObject = synchronized(streamRegistry) {
-        val original = streamRegistry[id]?.stream ?: error("Stream is no longer available")
-        buildJsonObject {
-            put("streamId", id); put("source", original.addonName); putNullable("url", original.playableDirectUrl)
-            putNullable("infoHash", original.p2pInfoHash); putNullable("fileIndex", original.p2pFileIdx)
-            putNullable("externalUrl", original.externalOpenUrl)
-            put("headers", JsonObject(emptyMap()))
-        }
-    }
-
-    private fun versionName(): String = AppVersionPolicy.displayVersionName
 
     private fun safeMessage(error: Throwable): String = error.message?.take(500)?.ifBlank { null } ?: "Operation failed"
     private fun androidx.compose.ui.graphics.Color.hex(): String = "#%06X".format(toArgb() and 0xFFFFFF)
     private fun requireParam(params: JsonObject, key: String) { require(!params[key].isNullOrBlank()) { "$key is required" } }
-    private fun JsonObject.str(key: String): String = this[key]?.jsonPrimitive?.contentOrNull ?: error("$key is required")
-    private fun JsonObject.optionalStr(key: String): String? = this[key]?.takeUnless { it == JsonNull }?.jsonPrimitive?.contentOrNull
-    private fun JsonObject.int(key: String): Int = this[key]?.jsonPrimitive?.intOrNull ?: error("$key must be an integer")
-    private fun JsonObject.optionalInt(key: String): Int? = this[key]?.takeUnless { it == JsonNull }?.jsonPrimitive?.intOrNull
     private fun JsonObject.bool(key: String): Boolean = this[key]?.jsonPrimitive?.booleanOrNull ?: error("$key must be a boolean")
     private fun JsonElement?.isNullOrBlank(): Boolean = this == null || this == JsonNull || (this as? JsonPrimitive)?.contentOrNull.isNullOrBlank()
-    private fun JsonObjectBuilder.putNullable(key: String, value: String?) { put(key, value?.let(::JsonPrimitive) ?: JsonNull) }
-    private fun JsonObjectBuilder.putNullable(key: String, value: Int?) { put(key, value?.let(::JsonPrimitive) ?: JsonNull) }
-    private fun JsonObjectBuilder.putNullable(key: String, value: Double?) { put(key, value?.let(::JsonPrimitive) ?: JsonNull) }
 
     private fun errorBody(id: String?, epoch: Long, code: String, message: String) = buildJsonObject {
         put("id", id ?: "")

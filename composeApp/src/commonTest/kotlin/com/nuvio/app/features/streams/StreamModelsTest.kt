@@ -261,29 +261,6 @@ class StreamModelsTest {
     }
 
     @Test
-    fun `parser keeps normal http stream playable and not torrent`() {
-        val streams = StreamParser.parse(
-            payload = """
-                {
-                  "streams": [
-                    {
-                      "url": "https://cdn.example.com/video.mp4",
-                      "name": "1080p"
-                    }
-                  ]
-                }
-            """.trimIndent(),
-            addonName = "Addon",
-            addonId = "addon.id",
-        )
-
-        val stream = streams.single()
-        assertFalse(stream.isTorrentStream)
-        assertEquals("https://cdn.example.com/video.mp4", stream.playableDirectUrl)
-        assertNull(stream.p2pInfoHash)
-    }
-
-    @Test
     fun `parser keeps externalUrl as external target instead of playable URL`() {
         val streams = StreamParser.parse(
             payload = """

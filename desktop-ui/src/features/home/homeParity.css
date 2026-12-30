@@ -1,13 +1,12 @@
 /* Desktop Home measurements mirror HomeHeroSection, HomeSectionLayout and
-   ShelfComponents. Keep these overrides scoped to Home for upstream audits. */
+   ShelfComponents. */
 .home-layout .main-area{zoom:1;padding:0 0 48px;--ui-scale:1.08;--desktop-font-scale:1}
 .home-layout .home-page{max-width:none;margin:0;--ui-scale:1.08;--desktop-font-scale:1}
 .home-layout .topbar{padding-top:10px}
 .home-layout .floating-nav{padding:3px;background:#24242480;border-color:transparent;box-shadow:none}
-.home-layout .nav-link{height:44px;padding-inline:20px;font-weight:400}
-.home-layout .nav-link span{font-size:16px;font-weight:400}
-.home-layout .nav-link.active{background:#ffffff20;color:white}
-.home-layout .settings-profile-anchor .avatar.sm{background:transparent!important;border:2px solid #167ab2;color:#198cd4}
+.home-layout :where(.topbar) .nav-link{height:44px;padding-inline:20px;font-weight:400}
+.home-layout :where(.topbar) .nav-link span{font-size:16px;font-weight:400}
+.home-layout :where(.topbar) .nav-link.active{background:#ffffff20;color:white}
 .home-page .home-hero{display:block;height:var(--home-hero-height);min-height:0;margin:0;padding:0;background:#000;touch-action:pan-y;isolation:isolate}
 .home-loading-skeleton{padding-bottom:32px}.home-loading-hero{position:relative;height:var(--home-hero-height,620px);margin-bottom:24px;background:#111}.home-loading-hero-copy{position:absolute;left:var(--home-hero-inset,8%);bottom:var(--home-hero-bottom,100px);display:grid;width:min(540px,58%);gap:14px}.home-loading-hero-copy i{display:block;height:18px;border-radius:999px;background:#1b1b1b}.home-loading-hero-copy i:first-child{width:58%;height:42px}.home-loading-hero-copy i:last-child{width:120px;height:44px}.home-loading-shelf{padding-inline:var(--page-gutter,32px);margin:0 0 24px}.home-loading-heading{display:block;width:240px;height:23px;margin:0 0 22px;border-radius:999px;background:#151515}.home-loading-posters{display:flex;gap:10.8px;overflow:hidden}.home-loading-posters .poster-loading-card{width:var(--home-poster-width,176px)}
 .home-hero-background,.home-hero-side-fade,.home-hero-top-fade,.home-hero-bottom-fade{position:absolute;inset:0;pointer-events:none}
@@ -19,8 +18,7 @@
 .home-page .home-hero-copy{position:absolute;left:var(--home-hero-inset);bottom:var(--home-hero-bottom);width:58%;max-width:none;animation:home-copy-enter 300ms ease-out}
 .home-page .hero-logo-button{display:block;width:74%;height:130px;margin:0;padding:0;border:0;background:none;cursor:pointer;text-align:left}
 .home-page .home-hero-copy .hero-logo{width:100%;height:100%;max-height:none;max-width:none;margin:0;object-position:left center}
-.home-page .hero-logo-ready{animation:home-title-reveal 450ms ease-out}
-@keyframes home-title-reveal{from{opacity:0}to{opacity:1}}
+.home-page .hero-logo-ready{animation:home-actions-scrim-in 450ms ease-out}
 @media(prefers-reduced-motion:reduce){.home-page .hero-logo-ready{animation:none}}
 .home-page .home-hero-copy h1{font-size:52px;line-height:1.08;letter-spacing:0;font-weight:800;margin:0}
 .hero-genres{font-size:15px;font-weight:600;color:#aaa;margin-top:13px}
@@ -38,13 +36,8 @@
 .shelf-title-button{border:0;padding:0;background:none;font:inherit;color:inherit;text-align:left;cursor:pointer}
 .home-page .shelf-view-all{display:grid;place-items:center;width:35px;height:35px;padding:0;border-radius:50%;background:#1b1b1b;color:#aaa}
 :is(.home-page,.search-page) .shelf-track{gap:10.8px;padding-block:12px 22px;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;overscroll-behavior-y:auto;touch-action:pan-x pan-y;scrollbar-width:none;scroll-snap-type:none}
-.home-page .poster-item{width:var(--home-poster-width)}
-.home-page .poster-item.landscape{width:calc(var(--home-poster-width)*1.63636)}
-.home-page .poster-frame{border:0}
-.home-watched-badge{position:absolute;top:6px;right:6px;z-index:2;display:grid;place-items:center;width:22px;height:22px;background:#f5f5f5;color:#555;border-radius:50%}
-.home-watched-badge{background:#fff;color:#000}
+.home-watched-badge{position:absolute;top:6px;right:6px;z-index:2;display:grid;place-items:center;width:22px;height:22px;background:#fff;color:#000;border-radius:50%}
 .home-page .poster-menu-button{display:none}
-.home-page .media-card{gap:6.5px}
 .home-page .home-cw-rail{grid-auto-columns:var(--home-cw-width);gap:21.6px;padding-block:0;scrollbar-width:none}
 .home-page .home-cw-art{aspect-ratio:1.77;border:0;border-radius:13px}
 .home-page .home-cw-skeleton{width:100%;--poster-ratio:1.77;--poster-radius:13px}
@@ -53,15 +46,13 @@
 .home-page .home-cw-copy{display:none}
 .home-cw-art-copy{position:absolute;left:11px;right:11px;bottom:11px;display:flex;flex-direction:column;gap:2px}
 .home-cw-art-copy strong{font-size:15px;font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.home-cw-art-copy small{font-size:10.8px;color:#eee;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.home-cw-art-copy small,.home-cw-wide-copy small{font-size:10.8px;color:#eee;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .home-cw-badge{position:absolute;top:8px;right:8px;padding:4px 7px;background:#000c;border-radius:4px;font-size:10.8px;font-weight:600}
 /* Kotlin ShuffleBadge: white shuffle icon in a black 80% circle at the top start of the card. */
 .home-cw-shuffle{position:absolute;top:8px;left:8px;display:grid;place-items:center;padding:6px;border-radius:50%;background:#000c;color:#fff;line-height:0}
 .home-cw-zoom .home-cw-shuffle{top:14px;left:14px;padding:10px}
 .home-page .home-cw-progress{left:10px;right:10px;bottom:4px;height:3px;border-radius:99px;background:#0005;overflow:hidden}
 .home-page .home-cw-progress i{border-radius:99px}
-.home-page .home-cw-menu{bottom:12px;font-size:14px}
-.home-page .home-cw-menu button{font-size:14px;padding:12px}
 .home-page .home-cw-rail.style-wide{grid-auto-columns:432px}
 .home-page .style-wide .home-cw-art{height:173px;aspect-ratio:auto;background-color:#202020}
 .home-cw-strip{position:absolute;top:0;bottom:0;left:0;width:30%;overflow:hidden}
@@ -69,7 +60,6 @@
 .home-cw-wide-copy{position:absolute;top:16px;bottom:14px;left:calc(30% + 16px);right:16px;display:flex;flex-direction:column;gap:5px;min-width:0}
 .home-cw-wide-title{display:flex;align-items:flex-start;gap:8px}
 .home-cw-wide-title strong{flex:1;min-width:0;font-size:15px;font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.home-cw-wide-copy small{font-size:10.8px;color:#eee;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .home-cw-wide-copy .home-cw-badge{position:static;flex:none}
 .home-cw-wide-foot{display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin-top:auto}
 .home-cw-wide-copy .home-cw-wide-foot small.home-cw-badge{padding:0;background:none}
@@ -105,10 +95,9 @@
 .hover-trailer.is-ready{opacity:1}
 .home-hero-trailer{position:absolute;inset:0;overflow:hidden;pointer-events:none}
 @media(prefers-reduced-motion:reduce){.hover-trailer{transition:none}}
-.home-preview-art>.home-preview-backdrop{display:block;width:100%;height:100%;object-fit:cover;mask-image:linear-gradient(#000 70%,transparent);animation:home-preview-art-in 220ms ease-out}
-.home-preview .home-preview-logo{position:absolute;left:20px;top:175px;width:195px;height:58px;object-fit:contain;object-position:left;animation:home-preview-art-in 220ms ease-out}
-.home-preview .home-preview-title{animation:home-preview-art-in 220ms ease-out}
-@keyframes home-preview-art-in{from{opacity:0}to{opacity:1}}
+.home-preview-art>.home-preview-backdrop{display:block;width:100%;height:100%;object-fit:cover;mask-image:linear-gradient(#000 70%,transparent);animation:home-actions-scrim-in 220ms ease-out}
+.home-preview .home-preview-logo{position:absolute;left:20px;top:175px;width:195px;height:58px;object-fit:contain;object-position:left;animation:home-actions-scrim-in 220ms ease-out}
+.home-preview .home-preview-title{animation:home-actions-scrim-in 220ms ease-out}
 @media(prefers-reduced-motion:reduce){.home-preview-art>.home-preview-backdrop,.home-preview .home-preview-logo,.home-preview .home-preview-title{animation:none}}
 .home-preview .poster-preview-copy{padding:12px 20px 20px}.home-preview .poster-preview-copy p{font-size:16px;line-height:24px;margin:0 0 8px}
 .home-preview .home-preview-description{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;color:#eee!important}
@@ -126,9 +115,7 @@
 .home-cw-zoom .home-cw-art-copy{left:19px;right:19px;bottom:20px;gap:8px}
 .home-cw-zoom .home-cw-art-copy strong{font-size:28px}.home-cw-zoom .home-cw-art-copy small{font-size:20px}
 .home-cw-zoom .home-cw-badge{top:14px;right:14px;font-size:20px;padding:10px 14px}
-.home-cw-zoom .home-cw-progress{left:19px;right:19px;bottom:7px;height:6px}
-
-.home-cw-zoom .home-cw-progress{background:#0005;border-radius:99px;overflow:hidden}.home-cw-zoom .home-cw-progress i{border-radius:99px}
+.home-cw-zoom .home-cw-progress{left:19px;right:19px;bottom:7px;height:6px;background:#0005;border-radius:99px;overflow:hidden}.home-cw-zoom .home-cw-progress i{border-radius:99px}
 
 .poster-item.action-anchor-hidden .media-card,.home-cw-card.action-anchor-hidden .home-cw-art{visibility:hidden}
 .home-actions-dialog.is-closing::before,.home-actions-dialog.is-closing::after{animation:home-actions-scrim-out 260ms 80ms cubic-bezier(.2,0,0,1) both}

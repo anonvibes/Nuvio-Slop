@@ -2,12 +2,12 @@ package com.nuvio.desktop.bridge
 
 import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.details.MetaVideo
-import com.nuvio.app.features.home.HomeRepository
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.shuffle.EpisodeShuffleRepository
 import com.nuvio.app.features.shuffle.ShuffleSurface
 import com.nuvio.app.features.shuffle.shuffleEpisodeProgress
 import com.nuvio.app.features.shuffle.watchedShuffleEpisodes
+import com.nuvio.app.features.watched.WatchedItem
 import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watching.application.WatchingActions
 import com.nuvio.app.features.watching.application.canMarkWatched
@@ -15,8 +15,6 @@ import com.nuvio.app.features.watching.domain.isReleasedBy
 import com.nuvio.app.features.watchprogress.ContinueWatchingItem
 import com.nuvio.app.features.watchprogress.toContinueWatchingItem
 import com.nuvio.app.features.watchprogress.ContinueWatchingPreferencesRepository
-import com.nuvio.app.features.watchprogress.ContinueWatchingSectionStyle
-import com.nuvio.app.features.watchprogress.ContinueWatchingSortMode
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.features.watchprogress.ResumePromptRepository
@@ -28,7 +26,6 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -43,6 +40,7 @@ import kotlinx.coroutines.SupervisorJob
 object HomeBridge {
     private val upcoming = BridgeBackgroundValue<List<JsonObject>>(emptyList(), CoroutineScope(SupervisorJob() + Dispatchers.Default))
     internal val updates = upcoming.state
+    @Volatile private var resolvedSeeds: List<UpNextSeed>? = null
 
     suspend fun dispatch(method: String, params: JsonObject): JsonElement? = when (method) {
         "home.resumePrompt.consume" -> {
@@ -73,8 +71,8 @@ object HomeBridge {
         "home.continueWatching.remove" -> {
             WatchProgressRepository.removeProgress(
                 contentId = params.str("contentId"),
-                seasonNumber = params.intOrNull("seasonNumber"),
-                episodeNumber = params.intOrNull("episodeNumber"),
+                seasonNumber = params.optionalInt("seasonNumber"),
+                episodeNumber = params.optionalInt("episodeNumber"),
             )
             refreshSnapshot()
         }
@@ -99,8 +97,8 @@ object HomeBridge {
                     title = params.str("title"),
                     subtitle = "",
                     imageUrl = null,
-                    seasonNumber = params.intOrNull("seasonNumber"),
-                    episodeNumber = params.intOrNull("episodeNumber"),
+                    seasonNumber = params.optionalInt("seasonNumber"),
+                    episodeNumber = params.optionalInt("episodeNumber"),
                     episodeTitle = params["episodeTitle"]?.jsonPrimitive?.contentOrNull,
                     released = params["released"]?.jsonPrimitive?.contentOrNull,
                     isNextUp = true,
@@ -113,21 +111,7 @@ object HomeBridge {
             refreshSnapshot()
         }
         "home.continueWatching.dismissUpNext" -> {
-            val key = "${params.str("contentId").trim()}|${params.intOrNull("seasonNumber") ?: -1}|${params.intOrNull("episodeNumber") ?: -1}"
-            ContinueWatchingPreferencesRepository.addDismissedNextUpKey(key)
-            refreshSnapshot()
-        }
-        "home.preferences.setVisible" -> { ContinueWatchingPreferencesRepository.setVisible(params.bool("enabled", true)); refreshSnapshot() }
-        "home.preferences.setStyle" -> {
-            ContinueWatchingPreferencesRepository.setStyle(enumValue<ContinueWatchingSectionStyle>(params.str("style")))
-            refreshSnapshot()
-        }
-        "home.preferences.setUpNextFromFurthestEpisode" -> { ContinueWatchingPreferencesRepository.setUpNextFromFurthestEpisode(params.bool("enabled", true)); refreshSnapshot() }
-        "home.preferences.setUseEpisodeThumbnails" -> { ContinueWatchingPreferencesRepository.setUseEpisodeThumbnails(params.bool("enabled", true)); refreshSnapshot() }
-        "home.preferences.setShowUnairedNextUp" -> { ContinueWatchingPreferencesRepository.setShowUnairedNextUp(params.bool("enabled", true)); refreshSnapshot() }
-        "home.preferences.setBlurNextUp" -> { ContinueWatchingPreferencesRepository.setBlurNextUp(params.bool("enabled", false)); refreshSnapshot() }
-        "home.preferences.setSortMode" -> {
-            ContinueWatchingPreferencesRepository.setSortMode(enumValue<ContinueWatchingSortMode>(params.str("sortMode")))
+            ContinueWatchingPreferencesRepository.addDismissedNextUpKey(params.str("contentId"))
             refreshSnapshot()
         }
         else -> null
@@ -139,21 +123,15 @@ object HomeBridge {
         ContinueWatchingPreferencesRepository.ensureLoaded()
         val prefs = ContinueWatchingPreferencesRepository.uiState.value
         val progress = WatchProgressRepository.continueWatching()
-            .filterNot { it.parentMetaId in WatchProgressRepository.uiState.value.hiddenContentIds }
+            .filterNot { isHidden(it.parentMetaId) }
             .sortedByDescending(WatchProgressEntry::lastUpdatedEpochMs)
             .take(30)
         return buildJsonObject {
-            // ensureLoaded() synchronously reads this profile's saved progress.
-            // Remote sync enriches local data and may fail or remain offline;
-            // it must not prevent displaying entries or settling an empty profile.
-            put("loading", false)
             val (continueWatching, upNext) = applyEpisodeShuffle(
                 progress.map(::progressJson),
                 upcoming.state.value.filterNot { item ->
                     val id = item["parentMetaId"]?.jsonPrimitive?.contentOrNull ?: return@filterNot false
-                    val season = item["nextUpSeedSeasonNumber"]?.jsonPrimitive?.intOrNull ?: -1
-                    val episode = item["nextUpSeedEpisodeNumber"]?.jsonPrimitive?.intOrNull ?: -1
-                    "$id|$season|$episode" in prefs.dismissedNextUpKeys
+                    id.trim() in prefs.dismissedNextUpKeys || isHidden(id)
                 },
             )
             put("continueWatching", JsonArray(continueWatching))
@@ -179,17 +157,34 @@ object HomeBridge {
         ContinueWatchingPreferencesRepository.ensureLoaded()
         val prefs = ContinueWatchingPreferencesRepository.uiState.value
         val entries = WatchProgressRepository.uiState.value.entries
-            .filterNot { it.parentMetaId in WatchProgressRepository.uiState.value.hiddenContentIds }
         // dispatch runs under the runtime RPC mutex. Return local progress now;
         // cold Next Up metadata may need many remote requests and must not block
         // addon lifecycle observers, profile selection or other snapshots.
+        resolvedSeeds = currentSeeds(entries, prefs.dismissedNextUpKeys, prefs.upNextFromFurthestEpisode)
         upcoming.refresh {
             resolveUpNext(entries, prefs.dismissedNextUpKeys, prefs.showUnairedNextUp, prefs.upNextFromFurthestEpisode)
         }
         return snapshot()
     }
 
-    fun snapshot(topic: String): JsonObject? = if (topic == "homeExtras") snapshot() else null
+    /** Synced history can arrive after Home asked for Up Next, which then follows the wrong episodes. */
+    suspend fun rebuildUpNextIfHistoryChanged() {
+        val resolved = resolvedSeeds ?: return
+        val prefs = ContinueWatchingPreferencesRepository.uiState.value
+        val current = currentSeeds(
+            WatchProgressRepository.uiState.value.entries, prefs.dismissedNextUpKeys, prefs.upNextFromFurthestEpisode,
+        )
+        // The time is left out: it moves on every save while a finished episode's credits play.
+        if (current.map { it.copy(updated = 0) } != resolved.map { it.copy(updated = 0) }) refreshSnapshot()
+    }
+
+    private fun currentSeeds(entries: List<WatchProgressEntry>, dismissed: Set<String>, preferFurthest: Boolean) = upNextSeeds(
+        entries = entries,
+        watched = WatchedRepository.uiState.value.items,
+        providerOwnsCompletedHistory = WatchProgressRepository.activeProviderOwnsCompletedHistoryProjection(),
+        preferFurthest = preferFurthest,
+        isExcluded = { it.trim() in dismissed || isHidden(it) },
+    )
 
     private suspend fun resolveUpNext(
         entries: List<WatchProgressEntry>,
@@ -197,30 +192,22 @@ object HomeBridge {
         showUnaired: Boolean,
         preferFurthest: Boolean,
     ): List<JsonObject> {
-        data class Seed(val id: String, val type: String, val season: Int, val episode: Int, val updated: Long)
-        val progressSeeds = entries.asSequence()
-            .filter { it.isEffectivelyCompleted && it.seasonNumber != null && it.episodeNumber != null && it.seasonNumber != 0 }
-            .map { Seed(it.parentMetaId, it.parentMetaType, it.seasonNumber!!, it.episodeNumber!!, it.lastUpdatedEpochMs) }
-        val watchedSeeds = WatchedRepository.uiState.value.items.asSequence()
-            .filter { it.season != null && it.episode != null && it.season != 0 }
-            .map { item -> Seed(item.id, item.type, item.season!!, item.episode!!, item.markedAtEpochMs) }
-        val seeds = (progressSeeds + watchedSeeds)
-            .groupBy(Seed::id)
-            .values.mapNotNull { rows ->
-                if (preferFurthest) rows.maxWithOrNull(compareBy<Seed> { it.season }.thenBy { it.episode }.thenBy { it.updated })
-                else rows.maxByOrNull(Seed::updated)
-            }
-            .sortedByDescending(Seed::updated)
-            .take(16)
+        val seeds = currentSeeds(entries, dismissed, preferFurthest)
         val now = LocalDate.now().toString()
         EpisodeShuffleRepository.ensureLoaded()
         val shuffleProfile = EpisodeShuffleRepository.uiState.value
-        return seeds.mapNotNull { seed ->
-            val meta = MetaDetailsRepository.fetch(seed.type, seed.id) ?: return@mapNotNull null
+        return seeds.mapNotNull { stored ->
+            val meta = MetaDetailsRepository.fetch(stored.type, stored.id) ?: return@mapNotNull null
+            // MDBList numbers episodes as TMDB does; move them to the add-on's numbering first.
+            val tracked = entries.filter { it.parentMetaId == stored.id && it.trackingProviderId == "mdblist" }
+            val seed = tracked.takeIf { it.isNotEmpty() }
+                ?.let { WatchProgressRepository.prepareNextUpProgressEntries(it, stored.id) }
+                ?.let { upNextSeeds(it, emptyList(), true, preferFurthest) { false }.singleOrNull() }
+                ?: stored
             val next = meta.videos.asSequence()
                 .filter { video -> video.season != null && video.episode != null && video.season != 0 }
                 .filter { video -> compareEpisode(video, seed.season, seed.episode) > 0 }
-                .filter { video -> showUnaired || video.released.isNullOrBlank() || video.released.take(10) <= now }
+                .filter { video -> showUnaired || isReleasedBy(now, video.released) }
                 .sortedWith(compareBy<MetaVideo> { it.season }.thenBy { it.episode })
                 .firstOrNull()
                 // A finished series stays on Home while shuffle is on (Kotlin's completed-series
@@ -228,8 +215,6 @@ object HomeBridge {
                 ?: meta.videos.firstOrNull { it.season != null && it.episode != null }
                     ?.takeIf { shuffleProfile.settings(seed.id, seed.type).enabled }
                 ?: return@mapNotNull null
-            val key = "${seed.id}|${seed.season}|${seed.episode}"
-            if (key in dismissed) return@mapNotNull null
             // Kotlin CachedNextUpItem.toContinueWatchingItem: an episode that aired after the
             // seed was watched (within 60 days) is a "New Episode"/"New Season" alert and sorts
             // by its release time. The shuffle placeholder is never an alert.
@@ -257,6 +242,7 @@ object HomeBridge {
                 putNullable("pauseDescription", next.overview); putNullable("released", next.released)
                 put("isNextUp", true); put("nextUpSeedSeasonNumber", seed.season)
                 put("nextUpSeedEpisodeNumber", seed.episode)
+                put("nextUpSeedUpdatedEpochMs", seed.updated)
                 put("lastUpdatedEpochMs", if (isReleaseAlert) releaseEpochMs ?: seed.updated else seed.updated)
                 put("resumePositionMs", 0); put("durationMs", 0); put("progressFraction", 0)
                 put("isReleaseAlert", isReleaseAlert); put("isNewSeasonRelease", isReleaseAlert && alert?.isNewSeasonRelease == true)
@@ -264,6 +250,38 @@ object HomeBridge {
             }
         }
     }
+
+    internal data class UpNextSeed(val id: String, val type: String, val season: Int, val episode: Int, val updated: Long)
+
+    /** The finished episode each show's Up Next card follows, newest first. */
+    internal fun upNextSeeds(
+        entries: List<WatchProgressEntry>,
+        watched: List<WatchedItem>,
+        providerOwnsCompletedHistory: Boolean,
+        preferFurthest: Boolean,
+        isExcluded: (String) -> Boolean,
+    ): List<UpNextSeed> {
+        val progressSeeds = entries
+            .filter { it.isEffectivelyCompleted && it.seasonNumber != null && it.episodeNumber != null && it.seasonNumber != 0 }
+            .map { UpNextSeed(it.parentMetaId, it.parentMetaType, it.seasonNumber!!, it.episodeNumber!!, it.lastUpdatedEpochMs) }
+        // MDBList sends its own completed history with the progress entries.
+        val watchedSeeds = if (providerOwnsCompletedHistory) emptyList() else watched
+            .filter { it.season != null && it.episode != null && it.season != 0 }
+            .map { UpNextSeed(it.id, it.type, it.season!!, it.episode!!, it.markedAtEpochMs) }
+        return (progressSeeds + watchedSeeds)
+            .filterNot { isExcluded(it.id) }
+            .groupBy(UpNextSeed::id)
+            .values.mapNotNull { rows ->
+                if (preferFurthest) rows.maxWithOrNull(compareBy<UpNextSeed> { it.season }.thenBy { it.episode }.thenBy { it.updated })
+                else rows.maxByOrNull(UpNextSeed::updated)
+            }
+            .sortedByDescending(UpNextSeed::updated)
+            .take(16)
+    }
+
+    private fun isHidden(contentId: String): Boolean =
+        contentId in WatchProgressRepository.uiState.value.hiddenContentIds ||
+            WatchProgressRepository.isDroppedShow(contentId)
 
     /**
      * Kotlin's applyHomeShuffle for the bridge's JSON rows: a shuffle-enabled series keeps only its
@@ -343,7 +361,7 @@ object HomeBridge {
 
     private var shuffleVisit = System.currentTimeMillis()
 
-    fun reset() { upcoming.reset() }
+    fun reset() { resolvedSeeds = null; upcoming.reset() }
 
     private fun progressJson(entry: WatchProgressEntry) = buildJsonObject {
         put("parentMetaId", entry.parentMetaId); put("parentMetaType", entry.parentMetaType)
@@ -365,19 +383,5 @@ object HomeBridge {
     private fun episodeSubtitle(entry: WatchProgressEntry): String = when {
         entry.seasonNumber != null && entry.episodeNumber != null -> "S${entry.seasonNumber} · E${entry.episodeNumber}${entry.episodeTitle?.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()}"
         else -> entry.title
-    }
-
-    private inline fun <reified T : Enum<T>> enumValue(value: String): T =
-        enumValues<T>().firstOrNull { it.name.equals(value, ignoreCase = true) }
-            ?: error("Unknown ${T::class.simpleName}: $value")
-
-    private fun JsonObject.str(key: String): String = this[key]?.jsonPrimitive?.contentOrNull ?: error("$key is required")
-    private fun JsonObject.bool(key: String, default: Boolean): Boolean = this[key]?.jsonPrimitive?.booleanOrNull ?: default
-    private fun JsonObject.intOrNull(key: String): Int? = this[key]?.takeUnless { it == JsonNull }?.jsonPrimitive?.intOrNull
-    private fun kotlinx.serialization.json.JsonObjectBuilder.putNullable(key: String, value: String?) {
-        put(key, value?.let(::JsonPrimitive) ?: JsonNull)
-    }
-    private fun kotlinx.serialization.json.JsonObjectBuilder.putNullable(key: String, value: Int?) {
-        put(key, value?.let(::JsonPrimitive) ?: JsonNull)
     }
 }

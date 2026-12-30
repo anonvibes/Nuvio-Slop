@@ -21,12 +21,10 @@
 .settings-desktop .settings-value-row:disabled{opacity:.48;cursor:default}
 .settings-value-chevron{font-size:28px;line-height:1;color:#92969c}
 .settings-value-current{margin-top:4px;color:var(--accent)!important}
-.settings-choice-dialog .dialog-surface{max-height:min(78vh,720px);overflow:auto}
 .settings-radio-list{display:grid;margin-top:8px}
 .settings-radio-option{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:54px;padding:12px 2px;border-bottom:1px solid rgba(255,255,255,.06);color:var(--text);cursor:pointer}
 .settings-radio-option:last-child{border-bottom:0}
 .settings-radio-option input{width:18px;height:18px;accent-color:var(--accent)}
-.settings-choice-dialog>input[type=password]{width:100%;margin:12px 0;padding:12px;border:1px solid rgba(255,255,255,.12);border-radius:9px;background:#131417;color:#edf0f2}
 .plugin-overview-badges{display:flex;flex-wrap:wrap;gap:9px;padding:18px 21px}
 .plugin-overview-badges span{padding:7px 11px;border-radius:20px;background:rgba(255,255,255,.07);color:#c8cdd3;font-size:13px}
 .plugin-add-repository{display:grid;gap:10px;padding:20px 21px}
@@ -44,4 +42,3 @@
 .plugins-page .plugin-test-results{flex:0 0 100%;padding:12px 0;border-top:1px solid rgba(255,255,255,.06)}
 .plugins-page .plugin-test-results>div{display:flex;gap:9px;padding:8px 0}
 .plugins-page .plugin-test-results>div>span{display:grid;gap:4px;min-width:0}
-.plugins-page .plugin-test-results code{overflow-wrap:anywhere}

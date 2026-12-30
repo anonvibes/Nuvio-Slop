@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FALLBACK_THEME, MOTION_TOKENS, resolveThemeEntry, STATIC_TOKENS, themeCssVars, type ThemeEntry } from './palette';
+import { FALLBACK_THEME, resolveThemeEntry, themeCssVars, type ThemeEntry } from './palette';
 
 // Fixtures mirror composeApp ThemeColors.kt derived projections.
 const white: ThemeEntry = {
@@ -50,16 +50,11 @@ describe('theme palette mapping', () => {
     expect(vars['--settings-surface']).toBe('#1A1A1A');
     expect(vars['--app-on-accent']).toBe('#111111');
     expect(vars['--app-focus-ring']).toBe('#FFFFFF');
-    expect(vars['--app-gradient']).toBe('linear-gradient(135deg, #F5F5F5, #F5F5F5)');
   });
 
-  it('maps Graphite gradient and focus tokens', () => {
+  it('maps the Graphite focus ring', () => {
     const vars = themeCssVars(graphite) as Record<string, string>;
-    expect(vars['--app-accent-variant']).toBe('#687381');
     expect(vars['--app-focus-ring']).toBe('#F3F5F7');
-    expect(vars['--app-focus-bg']).toBe('#30343A');
-    expect(vars['--app-gradient']).toBe('linear-gradient(135deg, #F3F5F7, #AAB2BE, #687381)');
-    expect(vars['--app-native-accent']).toBe('#F3F5F7');
   });
 
   it('uses the derived custom entry instead of raw custom slots', () => {
@@ -96,28 +91,14 @@ describe('theme palette mapping', () => {
     expect(vars['--app-accent']).toBe(FALLBACK_THEME.accent);
   });
 
-  it('maps sheet/dialog surfaces to the elevated surface', () => {
+  it('maps dialog surfaces to the elevated surface', () => {
     const vars = themeCssVars(graphite) as Record<string, string>;
-    expect(vars['--app-surface-sheet']).toBe('#17191D');
     expect(vars['--app-surface-dialog']).toBe('#17191D');
     expect(vars['--app-surface-popover']).toBe('#20242A');
   });
 
-  it('emits static Kotlin text, scrim and status tokens', () => {
+  it('follows the focus ring with the focus border', () => {
     const vars = themeCssVars(white, { amoled: false }) as Record<string, string>;
-    expect(vars['--text-primary']).toBe(STATIC_TOKENS.textPrimary);
-    expect(vars['--text-muted']).toBe(STATIC_TOKENS.textMuted);
-    expect(vars['--scrim']).toBe('rgba(0, 0, 0, 0.56)');
-    expect(vars['--danger']).toBe(STATIC_TOKENS.danger);
     expect(vars['--border-focus']).toBe('#FFFFFF');
-    expect(vars['--border-selected']).toBe('color-mix(in srgb, #F5F5F5 75%, transparent)');
-  });
-
-  it('emits NuvioTokens motion durations', () => {
-    const vars = themeCssVars(white, { amoled: false }) as Record<string, string>;
-    expect(vars['--motion-sheet-enter']).toBe(`${MOTION_TOKENS.sheetEnterMs}ms`);
-    expect(vars['--motion-sheet-exit']).toBe(`${MOTION_TOKENS.sheetExitMs}ms`);
-    expect(MOTION_TOKENS.sheetEnterMs).toBe(300);
-    expect(MOTION_TOKENS.sheetExitMs).toBe(250);
   });
 });

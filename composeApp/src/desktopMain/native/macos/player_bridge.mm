@@ -25,31 +25,18 @@
 #define NX_SUBTYPE_AUX_CONTROL_BUTTONS 8
 #endif
 
-#ifndef NX_KEYTYPE_PLAY
-#define NX_KEYTYPE_PLAY 16
-#endif
-
-#ifndef NX_KEYTYPE_NEXT
-#define NX_KEYTYPE_NEXT 17
-#endif
-
-#ifndef NX_KEYTYPE_PREVIOUS
-#define NX_KEYTYPE_PREVIOUS 18
-#endif
-
-#ifndef NX_KEYTYPE_FAST
-#define NX_KEYTYPE_FAST 19
-#endif
-
-#ifndef NX_KEYTYPE_REWIND
-#define NX_KEYTYPE_REWIND 20
-#endif
-
 static constexpr double kMaxVolumePercent = 200.0;
 
-@class PlayerMetalView;
 @class MpvWebPlayer;
-@class NuvioPlayerOpenGLLayer;
+
+// True for a resolved YouTube stream's HLS playlist: one on manifest.googlevideo.com, or the app's slim local
+// copy of it (TrailerExtractionPlatform.singleUrlManifest names those files "nuvio-youtube-hls-*.m3u8").
+static BOOL isYouTubeHlsManifest(NSString *url) {
+    NSString *lower = url.lowercaseString;
+    NSString *name = [[lower componentsSeparatedByString:@"/"] lastObject];
+    if ([name hasPrefix:@"nuvio-youtube-hls-"] && [name hasSuffix:@".m3u8"]) return YES;
+    return [[NSURL URLWithString:url].host.lowercaseString isEqualToString:@"manifest.googlevideo.com"];
+}
 
 @interface PlayerMetalView : NSView
 - (double)edrMax;
@@ -145,7 +132,6 @@ static jstring javaStringFromNSString(JNIEnv *env, NSString *value) {
 - (void)shutdown;
 - (void)updateControlsJson:(NSString *)controlsJson;
 - (void)requestFocus;
-- (void)beginWindowDrag;
 - (void)reparentSurfaceToHostView:(NSView *)hostView;
 - (void)setPaused:(BOOL)paused;
 - (BOOL)isPaused;
@@ -167,7 +153,6 @@ static jstring javaStringFromNSString(JNIEnv *env, NSString *value) {
 - (void)setAudioLanguages:(NSString *)languages;
 - (void)selectSubtitleTrackId:(int)trackId;
 - (void)addSubtitleUrl:(NSString *)url;
-- (void)removeExternalSubtitles;
 - (void)removeExternalSubtitlesAndSelect:(int)trackId;
 - (void)setSubtitleDelayMs:(int)delayMs;
 - (void)setSubtitleVisible:(BOOL)visible;
@@ -1324,11 +1309,6 @@ static void setMpvOptionString(mpv_handle *mpv, const char *name, const char *va
     [_webView.window makeFirstResponder:_webView];
 }
 
-- (void)beginWindowDrag {
-    // AppKit requires the original mouse event for performWindowDragWithEvent:;
-    // the native view remains movable through the window manager on macOS.
-}
-
 - (void)reparentSurfaceToHostView:(NSView *)newHostView {
     if (!newHostView || !newHostView.window) return;
     [self endWindowTracking];
@@ -1799,11 +1779,15 @@ subtitlesDisabledAtStartup:(BOOL)subtitlesDisabledAtStartup
     setMpvOptionString(_mpv, "hdr-compute-peak", "no");
     setMpvOptionString(_mpv, "dither-depth", "auto");
     setMpvOptionString(_mpv, "demuxer-max-bytes", "150MiB");
-    setMpvOptionString(
-        _mpv,
-        "stream-lavf-o",
-        "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=%23%408,429,500,502,503,504,reconnect_delay_max=15"
-    );
+    // Not for a YouTube stream's HLS playlist: with these options mpv never starts one (see the
+    // Windows player).
+    if (!isYouTubeHlsManifest(sourceUrl)) {
+        setMpvOptionString(
+            _mpv,
+            "stream-lavf-o",
+            "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=%23%408,429,500,502,503,504,reconnect_delay_max=15"
+        );
+    }
     if (preferredAudioLanguages.length > 0) {
         setMpvOptionString(_mpv, "alang", preferredAudioLanguages.UTF8String);
     }
@@ -1937,10 +1921,6 @@ subtitlesDisabledAtStartup:(BOOL)subtitlesDisabledAtStartup
             });
         }
     });
-}
-
-- (void)configureHdrForCurrentScreenIfNeeded {
-    [self configureHdrForCurrentScreenWithReason:@"legacy" force:NO];
 }
 
 - (void)configureHdrForCurrentScreenWithReason:(NSString *)reason force:(BOOL)force {
@@ -2310,19 +2290,28 @@ static void nuvioMpvWakeup(void *ctx) {
                 }
                 break;
             }
+            case MPV_EVENT_AUDIO_RECONFIG:
+                // A reopened output starts at full volume, and mpv may report no change of
+                // current-ao when it reopens the same driver.
+                if (_aoIsAvfoundation.load()) {
+                    [self applyVolumeSplit:_requestedVolumePercent.load()];
+                }
+                break;
             case MPV_EVENT_PROPERTY_CHANGE: {
                 mpv_event_property *prop = (mpv_event_property *)event->data;
                 if (event->reply_userdata == 2 && prop && prop->format == MPV_FORMAT_STRING) {
                     const char *ao = prop->data ? *(const char **)prop->data : NULL;
-                    BOOL isAvf = ao && strcmp(ao, "avfoundation") == 0;
-                    BOOL was = _aoIsAvfoundation.exchange(isAvf);
-                    if (isAvf && !was) {
-                        // The AO just came up: move the requested level onto the
-                        // renderer volume now, so the first user change later does
-                        // not have to migrate it (which would dip audibly while the
-                        // old softvol drained out of the renderer's queue).
+                    _aoIsAvfoundation.store(ao && strcmp(ao, "avfoundation") == 0);
+                    if (ao) {
+                        // The AO just came up: move the requested level onto it now, so
+                        // the first user change later does not have to migrate it (which
+                        // would dip audibly while the old softvol drained out of the
+                        // renderer's queue).
                         [self applyVolumeSplit:_requestedVolumePercent.load()];
                     }
+                } else if (event->reply_userdata == 2) {
+                    // No output right now (mpv is reopening it).
+                    _aoIsAvfoundation.store(false);
                 } else if (event->reply_userdata == 3) {
                     [self syncSubtitleTrackOverride];
                 }
@@ -2342,12 +2331,6 @@ static void nuvioMpvWakeup(void *ctx) {
     if (_mpvDrainQueue) {
         dispatch_sync(_mpvDrainQueue, ^{});
     }
-}
-
-- (void)adjustVolume:(double)delta {
-    if (!_mpv) return;
-    double current = [self volume] * 100.0;
-    [self writeVolumePercent:current + delta];
 }
 
 - (void)setVolume:(double)level {
@@ -2477,23 +2460,6 @@ static void nuvioMpvWakeup(void *ctx) {
     return duration > 0.0 ? fmin(position, duration) : position;
 }
 
-- (double)rawPositionSeconds {
-    double position = [self doubleProperty:"time-pos" fallback:0.0];
-    return std::isfinite(position) ? fmax(position, 0.0) : 0.0;
-}
-
-- (double)effectiveCachePositionSeconds {
-    double position = [self rawPositionSeconds];
-    if (_initialStartSeconds > 0.0 && position + 5.0 < _initialStartSeconds) {
-        return _initialStartSeconds;
-    }
-    return position;
-}
-
-- (double)cacheAheadSeconds {
-    return [self cacheAheadSecondsForPosition:[self rawPositionSeconds]];
-}
-
 - (double)cacheAheadSecondsForPosition:(double)position {
     double safePosition = std::isfinite(position) ? fmax(position, 0.0) : 0.0;
     double effectivePosition = safePosition;
@@ -2597,20 +2563,10 @@ static void nuvioMpvWakeup(void *ctx) {
     [self command:@[@"sub-add", url, @"select"]];
 }
 
-- (void)removeExternalSubtitles {
-    if (!_mpv) return;
-    [self removeExternalSubtitleTracks];
-    [self setStringProperty:"sid" value:@"no"];
-}
-
 - (void)removeExternalSubtitlesAndSelect:(int)trackId {
     if (!_mpv) return;
     [self removeExternalSubtitleTracks];
-    if (trackId >= 0) {
-        [self selectSubtitleTrackId:trackId];
-    } else {
-        [self setStringProperty:"sid" value:@"no"];
-    }
+    [self selectSubtitleTrackId:trackId];
 }
 
 - (void)setSubtitleVisible:(BOOL)visible {
@@ -2994,11 +2950,6 @@ static void nuvioMpvWakeup(void *ctx) {
     if ([type isEqualToString:@"controlsReady"]) {
         _controlsWebReady = YES;
         [self flushPendingControlsJsonIfReady];
-        [self syncControls];
-        return;
-    }
-    if ([type isEqualToString:@"selectSubtitleTrack"] && value) {
-        [self selectSubtitleTrackId:(int)llround(value.doubleValue)];
         [self syncControls];
         return;
     }
@@ -3525,13 +3476,6 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_requestFocus(
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_beginWindowDrag(
-    JNIEnv *, jobject, jlong handle
-) {
-    if (handle == 0) return;
-}
-
-extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setWindowResizable(
     JNIEnv *, jobject, jlong, jboolean
 ) {
@@ -3629,20 +3573,6 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setSpeed(
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_adjustVolume(
-    JNIEnv * /* env */,
-    jobject /* bridge */,
-    jlong handle,
-    jfloat delta
-) {
-    if (handle == 0) return;
-    MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
-    runOnMainAsync(^{
-        [player adjustVolume:delta];
-    });
-}
-
-extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setVolume(
     JNIEnv * /* env */,
     jobject /* bridge */,
@@ -3733,17 +3663,6 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_speed(
     return (jfloat)[player speed];
 }
 
-extern "C" JNIEXPORT jfloat JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_volume(
-    JNIEnv * /* env */,
-    jobject /* bridge */,
-    jlong handle
-) {
-    if (handle == 0) return 1.0f;
-    MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
-    return (jfloat)[player volume];
-}
-
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setResizeMode(
     JNIEnv * /* env */,
@@ -3767,7 +3686,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_audioTracksJson(
     if (handle == 0) return env->NewStringUTF("[]");
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     NSString *json = [player audioTracksJson] ?: @"[]";
-    return env->NewStringUTF(json.UTF8String);
+    return javaStringFromNSString(env, json);
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -3782,7 +3701,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_stringProperty(
     const char *chars = env->GetStringUTFChars(name, nullptr);
     NSString *value = [player stringProperty:chars fallback:@""];
     env->ReleaseStringUTFChars(name, chars);
-    return env->NewStringUTF(value.UTF8String);
+    return javaStringFromNSString(env, value);
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -3794,7 +3713,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_subtitleTracksJson
     if (handle == 0) return env->NewStringUTF("[]");
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     NSString *json = [player subtitleTracksJson] ?: @"[]";
-    return env->NewStringUTF(json.UTF8String);
+    return javaStringFromNSString(env, json);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -3864,7 +3783,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_clearExternalSubti
     if (handle == 0) return;
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     runOnMainAsync(^{
-        [player removeExternalSubtitles];
+        [player removeExternalSubtitlesAndSelect:-1];
     });
 }
 

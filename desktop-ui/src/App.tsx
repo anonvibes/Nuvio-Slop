@@ -17,6 +17,7 @@ import { isDetailsFlowPath, resetFinishedHeroTrailers } from './features/details
 import { PersonPage } from './features/details/PersonPage';
 import { EntityPage } from './features/details/EntityPage';
 import { StreamsPage } from './features/streams/StreamsPage';
+import { playPath } from './features/party/PartyButton';
 import { PlaybackSurfacePage } from './features/player/PlaybackSurfacePage';
 import { UpdateBanner } from './features/updater/UpdateBanner';
 import { GamepadNavigation } from './gamepad/GamepadNavigation';
@@ -40,6 +41,7 @@ import { resolveThemeEntry, themeCssVars } from './theme/palette';
 import { useThemeRoot } from './theme/useThemeRoot';
 import { mainScroller, shouldResetMainScroll } from './navigation/scrollStore';
 import { useFullscreenEscape } from './components/useFullscreenEscape';
+import { isDetails, isStreams } from './gamepad/ControllerHintToolbar';
 
 const Shell = memo(function Shell({ offlineDownloads = false, welcomePending = false }: { offlineDownloads?: boolean; welcomePending?: boolean }) {
   const profileId = useSelector(current => current.session.activeProfile);
@@ -52,11 +54,9 @@ const Shell = memo(function Shell({ offlineDownloads = false, welcomePending = f
   const isStreamsOrPlaybackRoute = (path: string) => path.includes('/streams/') || path === '/playback';
   const isOpeningMovieDetails = fromPath !== null && !isMovieDetailsRoute(fromPath) && isMovieDetailsRoute(location.pathname);
   const isReturningFromMovieDetails = isMovieDetailsRoute(fromPath ?? '') && !isStreamsOrPlaybackRoute(location.pathname);
-  const routeMotion = isOpeningMovieDetails
+  const routeMotion = isOpeningMovieDetails || isReturningFromMovieDetails
     ? navigationType === 'POP' ? 'route-enter-back' : 'route-enter-forward'
-    : isReturningFromMovieDetails
-      ? navigationType === 'POP' ? 'route-enter-back' : 'route-enter-forward'
-      : '';
+    : '';
   useEffect(() => { previousPath.current = location.pathname; }, [location.pathname]);
   // Leaving the details flow (Home, Search, ...) ends the visit, so the next trailer plays again.
   useEffect(() => { if (!isDetailsFlowPath(location.pathname)) resetFinishedHeroTrailers(); }, [location.pathname]);
@@ -69,6 +69,11 @@ const Shell = memo(function Shell({ offlineDownloads = false, welcomePending = f
     const open = () => { setFocusSearch(true); shellNavigate('/search'); };
     window.addEventListener(GAMEPAD_SEARCH_EVENT, open);
     return () => window.removeEventListener(GAMEPAD_SEARCH_EVENT, open);
+  }, [shellNavigate]);
+  useEffect(() => {
+    const open = (event: Event) => shellNavigate(playPath((event as CustomEvent<Parameters<typeof playPath>[0]>).detail), { replace: window.location.pathname === '/playback' });
+    window.addEventListener('nuvio:open-party', open);
+    return () => window.removeEventListener('nuvio:open-party', open);
   }, [shellNavigate]);
   useEffect(() => {
     // A pending double-click focus must not fire when Search is opened later
@@ -89,8 +94,8 @@ const Shell = memo(function Shell({ offlineDownloads = false, welcomePending = f
     }
   }, [location.pathname, navigationType]);
   const sidebar = appearance?.navigationLayout === 'sidebar';
-  const isDetailsRoute = /^\/(details\/[^/]+\/[^/]+|person\/[^/]+|entity\/[^/]+\/[^/]+)$/.test(location.pathname);
-  const isStreamsRoute = /^\/details\/[^/]+\/[^/]+\/streams\/[^/]+$/.test(location.pathname);
+  const isDetailsRoute = isDetails(location.pathname);
+  const isStreamsRoute = isStreams(location.pathname);
   const isPlaybackRoute = location.pathname === '/playback';
   return <div className={`shell ${sidebar ? 'sidebar-layout' : 'topbar-layout'} ${location.pathname==='/'?'home-layout':''} ${isDetailsRoute?'details-layout':''} ${isStreamsRoute?'streams-layout':''} ${isPlaybackRoute?'playback-layout':''} nav-style-${navBarStyle} ${appearance?.navBarGlowEnabled ? 'nav-glow' : ''}`}>
     <AppNavigation onSearchFocus={requestSearchFocus} />
@@ -103,7 +108,6 @@ const Shell = memo(function Shell({ offlineDownloads = false, welcomePending = f
         <Route path="/calendar" element={<CalendarPage />} />
         <Route path="/library/downloads" element={<DownloadsPage />} />
         <Route path="/library/downloads/show/:showId" element={<DownloadsPage />} />
-        <Route path="/downloads" element={<Navigate to="/library/downloads" replace />} />
         <Route path="/collections" element={<CollectionsPage />} />
         <Route path="/collections/:collectionId/edit" element={<CollectionEditorPage />} />
         <Route path="/collections/:collectionId/folders/:folderId" element={<CollectionFolderPage />} />
@@ -162,7 +166,6 @@ function AppContent() {
     if(offlineDownloads||state.session.status!=='signedIn'||launchPicker!==null)return;
     let active=true;
     void (async()=>{
-      if(!active)return;
       // Session already contains account-scoped cached profiles. Cosmetic
       // catalogs are refreshed by the picker/editor without delaying startup.
       const available=state.session.profiles;
@@ -177,14 +180,15 @@ function AppContent() {
         return;
       }
       setLaunchPicker(true);
-    })().catch(()=>{if(active)setLaunchPicker(true);});
+    })();
     return ()=>{active=false;};
   },[state.session.status,launchPicker,offlineDownloads]);
   const appearance = useFeatureSnapshot<{ theme?: string; customThemeColors?: string[]; amoledEnabled?: boolean; cardStyle?: Parameters<typeof posterMetrics>[0] }>('appearance');
   useEffect(() => { void initialize(); }, []);
-  // Saved language drives translated chrome; load it at startup so the first
-  // paint already reflects the profile's locale and document direction.
-  useEffect(() => { void refreshFeature('about').catch(() => {}); }, []);
+  // Saved language drives translated chrome. Kotlin only answers once there is a session,
+  // and a profile or account change drops the snapshot again.
+  const aboutMissing = !useFeatureSnapshot('about');
+  useEffect(() => { if (aboutMissing && state.session.status !== 'loading') void refreshFeature('about').catch(() => {}); }, [aboutMissing, state.session.status, state.session.activeProfile]);
   const themeId = appearance?.theme ?? state.settings.theme;
   const entry = resolveThemeEntry(state.settings.themes, themeId);
   const customColors = appearance?.customThemeColors;

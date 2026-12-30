@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { Star } from 'lucide-react';
 import { call, useFeatureSnapshot } from '../../bridge';
 import { Dialog } from '../../components/Dialog';
@@ -28,21 +28,20 @@ export function useUserRating(target: RatingTarget | null, scope?: string | numb
   const type = target?.type ?? null;
   const id = target?.id ?? null;
   const videoId = target?.videoId ?? null;
-  const key = type && id ? `${type}\u0000${id}\u0000${videoId ?? ''}` : '';
-  const latest = useRef(key);
-  latest.current = key;
-  const refresh = useCallback(async () => {
-    if (!type || !id) { setState(null); return; }
-    const requested = `${type}\u0000${id}\u0000${videoId ?? ''}`;
-    try {
-      const result = await call<UserRatingState>('details.rating.snapshot', ratingParams({ type, id, videoId }));
-      if (latest.current === requested) setState(result);
-    } catch {
-      if (latest.current === requested) setState(null);
-    }
-  }, [type, id, videoId]);
-  useEffect(() => { setState(null); void refresh(); }, [refresh, tracking?.effectiveRatingSource, scope]);
-  return { state, setState, refresh };
+  useEffect(() => {
+    let active = true;
+    setState(null);
+    if (type && id) void (async () => {
+      try {
+        const result = await call<UserRatingState>('details.rating.snapshot', ratingParams({ type, id, videoId }));
+        if (active) setState(result);
+      } catch {
+        if (active) setState(null);
+      }
+    })();
+    return () => { active = false; };
+  }, [type, id, videoId, tracking?.effectiveRatingSource, scope]);
+  return { state, setState };
 }
 
 function ratingParams(target: RatingTarget) {

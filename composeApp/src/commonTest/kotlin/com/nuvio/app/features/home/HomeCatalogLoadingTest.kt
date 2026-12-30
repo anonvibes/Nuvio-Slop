@@ -20,7 +20,7 @@ class HomeCatalogLoadingTest {
         val results = mutableListOf<CatalogPage>()
         val skips = mutableListOf<Int?>()
         val job = launch {
-            forEachHomeCatalogUpdate<Int, CatalogPage>(listOf(1), 1, fetch = { _, publish ->
+            forEachHomeCatalogUpdateByServer<Int, CatalogPage>(listOf(1), 1, 1, { "server" }, fetch = { _, publish ->
                 val complete = loadHomeCatalogPreview(true, 64, 4, fetch = { skip, _ ->
                     skips += skip
                     if (skip == null) CatalogPage(listOf(first), 20, 20)
@@ -95,9 +95,9 @@ class HomeCatalogLoadingTest {
         val slowCatalog = CompletableDeferred<Unit>()
         val results = mutableListOf<Int>()
         val job = launch {
-            forEachHomeCatalogResult((0..5).toList(), parallelism = 2, fetch = { request ->
+            forEachHomeCatalogUpdateByServer<Int, Int>((0..5).toList(), 2, 2, { "server" }, fetch = { request, publish ->
                 if (request == 0) slowCatalog.await()
-                request
+                publish(request)
             }) { results += it }
         }
         runCurrent()
@@ -113,7 +113,7 @@ class HomeCatalogLoadingTest {
         var active = 0
         var peak = 0
         val job = launch {
-            forEachHomeCatalogResult((0..9).toList(), parallelism = 4, fetch = {
+            forEachHomeCatalogUpdateByServer<Int, Unit>((0..9).toList(), 4, 4, { "server" }, fetch = { _, _ ->
                 active++
                 peak = maxOf(peak, active)
                 try {

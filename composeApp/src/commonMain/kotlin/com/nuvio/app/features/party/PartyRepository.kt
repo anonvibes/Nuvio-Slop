@@ -119,18 +119,6 @@ object PartyRepository {
     suspend fun join(code: String): PartyError? =
         start { identity -> PartyApi.join(normalizePartyCode(code), identity) }
 
-    suspend fun preview(code: String): PartyPreview =
-        withContext(dispatcher) {
-            try {
-                PartyApi.preview(normalizePartyCode(code))
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                log.w(error) { "Watch party preview failed" }
-                PartyPreview(error = "network")
-            }
-        }
-
     fun leave() {
         scope.launch {
             mutex.withLock {
@@ -240,7 +228,6 @@ object PartyRepository {
                         return@withLock error
                     }
                     val party = snapshot.toActiveParty() ?: return@withLock PartyError.Network
-                    PartyCompanion.stop()
                     stopSession()
                     clock.reset()
                     snapshot.serverTimeMs?.let { clock.addSample(it, sentAt) }
@@ -604,10 +591,12 @@ object PartyRepository {
                 mutex.withLock {
                     if (_state.value.party?.id != party.id) return@withLock
                     val snapshot = runRemote { PartyApi.join(party.code, identity()) }
-                    val rejoined = snapshot?.takeIf { it.error == null }?.toActiveParty()
+                    // The party may well be running; the next heartbeat asks again.
+                    if (snapshot == null || snapshot.error == "party_full" || snapshot.error == "rate_limited") return@withLock
+                    val rejoined = snapshot.takeIf { it.error == null }?.toActiveParty()
                     if (rejoined == null) {
                         stopSession()
-                        _events.tryEmit(if (snapshot?.error == "removed") PartyEvent.Removed else PartyEvent.Ended)
+                        _events.tryEmit(if (snapshot.error == "removed") PartyEvent.Removed else PartyEvent.Ended)
                         return@withLock
                     }
                     if (rejoined.memberId == party.memberId) {
@@ -710,10 +699,6 @@ fun isValidPartyCode(input: String): Boolean = normalizePartyCode(input).length 
 
 fun formatPartyCode(code: String): String =
     normalizePartyCode(code).let { if (it.length == PARTY_CODE_LENGTH) "${it.take(3)} ${it.drop(3)}" else it }
-
-// The invite always carries the code, which works on any backend. The link uses the app's own scheme:
-// https://nuvio.tv/party/<code> only opens the app for the domain's owner (app-link verification).
-fun partyInviteLink(code: String): String = "nuvio://party/$code"
 
 const val PARTY_CODE_LENGTH = 6
 private const val PARTY_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"

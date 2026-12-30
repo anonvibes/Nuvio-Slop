@@ -1,6 +1,7 @@
 package com.nuvio.app.core.sync
 
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -46,43 +47,26 @@ internal fun encodeSyncStringSet(values: Set<String>): JsonObject = buildJsonObj
     put(VALUE_KEY, JsonArray(values.sorted().map(::JsonPrimitive)))
 }
 
-internal fun JsonObject.decodeSyncString(key: String): String? =
+private fun JsonObject.syncValue(key: String, type: String): JsonElement? =
     get(key)
         ?.jsonObject
-        ?.takeIf { it[TYPE_KEY]?.jsonPrimitive?.contentOrNull == TYPE_STRING }
+        ?.takeIf { it[TYPE_KEY]?.jsonPrimitive?.contentOrNull == type }
         ?.get(VALUE_KEY)
-        ?.jsonPrimitive
-        ?.contentOrNull
+
+internal fun JsonObject.decodeSyncString(key: String): String? =
+    syncValue(key, TYPE_STRING)?.jsonPrimitive?.contentOrNull
 
 internal fun JsonObject.decodeSyncBoolean(key: String): Boolean? =
-    get(key)
-        ?.jsonObject
-        ?.takeIf { it[TYPE_KEY]?.jsonPrimitive?.contentOrNull == TYPE_BOOLEAN }
-        ?.get(VALUE_KEY)
-        ?.jsonPrimitive
-        ?.booleanOrNull
+    syncValue(key, TYPE_BOOLEAN)?.jsonPrimitive?.booleanOrNull
 
 internal fun JsonObject.decodeSyncInt(key: String): Int? =
-    get(key)
-        ?.jsonObject
-        ?.takeIf { it[TYPE_KEY]?.jsonPrimitive?.contentOrNull == TYPE_INT }
-        ?.get(VALUE_KEY)
-        ?.jsonPrimitive
-        ?.intOrNull
+    syncValue(key, TYPE_INT)?.jsonPrimitive?.intOrNull
 
 internal fun JsonObject.decodeSyncFloat(key: String): Float? =
-    get(key)
-        ?.jsonObject
-        ?.takeIf { it[TYPE_KEY]?.jsonPrimitive?.contentOrNull == TYPE_FLOAT }
-        ?.get(VALUE_KEY)
-        ?.jsonPrimitive
-        ?.floatOrNull
+    syncValue(key, TYPE_FLOAT)?.jsonPrimitive?.floatOrNull
 
 internal fun JsonObject.decodeSyncStringSet(key: String): Set<String>? =
-    get(key)
-        ?.jsonObject
-        ?.takeIf { it[TYPE_KEY]?.jsonPrimitive?.contentOrNull == TYPE_STRING_SET }
-        ?.get(VALUE_KEY)
+    syncValue(key, TYPE_STRING_SET)
         ?.jsonArray
         ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim() }
         ?.filter(String::isNotBlank)

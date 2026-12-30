@@ -3,16 +3,12 @@ package com.nuvio.app.features.tracking
 import com.nuvio.app.features.profiles.ProfileRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 
 interface TrackingRatingProvider {
     val providerId: TrackingProviderId
-    val changes: Flow<Any?>
 
     fun supports(media: TrackingMediaReference): Boolean
 
@@ -35,12 +31,6 @@ object TrackingRatings {
     const val MAX = 10
 
     private val recent = MutableStateFlow<Map<String, Double?>>(emptyMap())
-
-    fun observe(media: TrackingMediaReference): Flow<TrackingRatingState> =
-        combine(
-            listOf(TrackingSettingsRepository.uiState, TrackingProviderRegistry.connectedProviderIds, recent) +
-                TrackingProviderRegistry.ratingProviders().map(TrackingRatingProvider::changes),
-        ) { current(media) }.distinctUntilChanged()
 
     fun current(media: TrackingMediaReference): TrackingRatingState {
         val provider = provider(media) ?: return TrackingRatingState()

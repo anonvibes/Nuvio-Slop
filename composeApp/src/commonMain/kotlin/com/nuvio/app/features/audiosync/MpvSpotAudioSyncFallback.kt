@@ -3,6 +3,7 @@ package com.nuvio.app.features.audiosync
 import com.nuvio.app.features.autosync.AutoSyncMpvAudioFallback
 import com.nuvio.app.features.autosync.AutoSyncPreferencesRepository
 import com.nuvio.app.features.autosync.AutoSyncState
+import com.nuvio.app.features.autosync.retimedSubtitleExtension
 import com.nuvio.app.features.autosync.AutoSyncSubtitleCandidate
 import com.nuvio.app.features.autosync.AutoSyncSubtitleTextRetimer
 import com.nuvio.app.features.autosync.AutoSyncSyncedSubtitle
@@ -215,19 +216,23 @@ internal class MpvSpotAudioSyncFallback(
             )
         }
 
-    private suspend fun takeOverSubtitle(url: String) {
+    private suspend fun downloadBody(url: String, purpose: String = ""): String? {
         val candidate = candidates.firstOrNull { it.url == url }
         val headers = candidate?.headers?.ifEmpty { getSubtitleHeaders(url) } ?: getSubtitleHeaders(url)
-        val body = try {
+        return try {
             withContext(Dispatchers.IO) {
                 AutomaticSubtitleSync.downloadSubtitleBody(url = url, headers = headers, languageHint = candidate?.language)
             }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
-            log("could not download $url for audio sync: ${error.message}")
+            log("could not download $url for audio sync$purpose: ${error.message}")
             null
         }
+    }
+
+    private suspend fun takeOverSubtitle(url: String) {
+        val body = downloadBody(url)
         if (activeUrl != url) return disarm()
         val dialogue = body?.let { text ->
             withContext(Dispatchers.Default) { SpotAudioSyncEngine.dialogueOf(text, url) }
@@ -289,6 +294,12 @@ internal class MpvSpotAudioSyncFallback(
                                 AutoSyncSyncedSubtitle.mark(current.url, AutoSyncState.FAILED)
                             }
                         }
+                        AudioSyncStatus.Unavailable -> {
+                            if (engine.currentModel() == null) {
+                                unmatchedReported = true
+                                AutoSyncSyncedSubtitle.mark(current.url, AutoSyncState.NO_AUDIO)
+                            }
+                        }
                         else -> Unit
                     }
                 }
@@ -341,22 +352,7 @@ internal class MpvSpotAudioSyncFallback(
         switchJob?.cancel()
         switchJob = scope.launch {
             val current = target ?: return@launch
-            val candidate = candidates.firstOrNull { it.url == url }
-            val headers = candidate?.headers?.ifEmpty { getSubtitleHeaders(url) } ?: getSubtitleHeaders(url)
-            val body = try {
-                withContext(Dispatchers.IO) {
-                    AutomaticSubtitleSync.downloadSubtitleBody(
-                        url = url,
-                        headers = headers,
-                        languageHint = candidate?.language,
-                    )
-                }
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (error: Exception) {
-                log("could not download $url for audio sync switch: ${error.message}")
-                null
-            }
+            val body = downloadBody(url, " switch")
             if (body == null || target !== current || activeUrl != current.url) return@launch
             val dialogue = withContext(Dispatchers.Default) { SpotAudioSyncEngine.dialogueOf(body, url) }
             if (dialogue.isEmpty() || target !== current || activeUrl != current.url) return@launch
@@ -375,11 +371,7 @@ internal class MpvSpotAudioSyncFallback(
 
     private suspend fun writeCopy(url: String, text: String, original: Boolean): String? {
         val prefix = "${LIBMPV_AUTOSYNC_FILE_PREFIX}audio_${url.hashCode().toUInt().toString(16)}_"
-        val extension = when {
-            text.trimStart().startsWith("WEBVTT") -> "vtt"
-            text.contains("[Events]", ignoreCase = true) -> "ass"
-            else -> "srt"
-        }
+        val extension = retimedSubtitleExtension(text)
         val name = if (original) "orig" else text.hashCode().toUInt().toString(16)
         return runCatching {
             host.writeSubtitleFile(fileName = "$prefix$name.$extension", stalePrefix = prefix, content = text)
@@ -388,7 +380,8 @@ internal class MpvSpotAudioSyncFallback(
 
     private fun onStatus(status: AudioSyncStatus) {
         if (status !is AudioSyncStatus.Synced && status !is AudioSyncStatus.Adjusted &&
-            status != AudioSyncStatus.Withdrawn && status != AudioSyncStatus.Failed
+            status != AudioSyncStatus.Withdrawn && status != AudioSyncStatus.Failed &&
+            status != AudioSyncStatus.Unavailable
         ) return
         val current = target ?: return
         scope.launch {

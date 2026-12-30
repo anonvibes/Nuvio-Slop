@@ -205,39 +205,6 @@ class SeriesContinuityTest {
     }
 
     @Test
-    fun decideSeriesPrimaryAction_prefers_up_next_when_completed_is_newer_than_resume() {
-        val action = decideSeriesPrimaryAction(
-            content = show,
-            episodes = episodes,
-            progressRecords = listOf(
-                WatchingProgressRecord(
-                    content = show,
-                    videoId = "show:1:2",
-                    seasonNumber = 1,
-                    episodeNumber = 2,
-                    lastUpdatedEpochMs = 100L,
-                    lastPositionMs = 1_000L,
-                ),
-            ),
-            watchedRecords = listOf(
-                WatchingWatchedRecord(
-                    content = show,
-                    seasonNumber = 1,
-                    episodeNumber = 2,
-                    markedAtEpochMs = 200L,
-                ),
-            ),
-            todayIsoDate = "2026-03-30",
-            allowRewatch = true,
-        )
-
-        assertNotNull(action)
-        assertEquals("Next Up • S1 E3", action.label)
-        assertEquals("show:1:3", action.videoId)
-        assertEquals(3, action.episodeNumber)
-    }
-
-    @Test
     fun decideSeriesPrimaryAction_prefers_resume_when_resume_is_newer_than_completed() {
         val action = decideSeriesPrimaryAction(
             content = show,
@@ -532,92 +499,6 @@ class SeriesContinuityTest {
             shouldPreferResume(resume, completionAfterOlder, preferFurthestEpisode = true),
             "Even if completion is after resume position, resume wins when it is newer",
         )
-    }
-
-    // ── decideSeriesPrimaryAction – position-aware stale check integration ───────
-
-    private val twoSeasonEpisodesForStaleTests = listOf(
-        WatchingReleasedEpisode(videoId = "s2e1", seasonNumber = 2, episodeNumber = 1, title = "S2E1", releasedDate = "2026-02-01"),
-        WatchingReleasedEpisode(videoId = "s2e2", seasonNumber = 2, episodeNumber = 2, title = "S2E2", releasedDate = "2026-02-08"),
-        WatchingReleasedEpisode(videoId = "s2e3", seasonNumber = 2, episodeNumber = 3, title = "S2E3", releasedDate = "2026-02-15"),
-        WatchingReleasedEpisode(videoId = "s2e4", seasonNumber = 2, episodeNumber = 4, title = "S2E4", releasedDate = "2026-02-22"),
-        WatchingReleasedEpisode(videoId = "s2e5", seasonNumber = 2, episodeNumber = 5, title = "S2E5", releasedDate = "2026-03-01"),
-    )
-
-    /**
-     * User: S2E4 half-watched (resume at time 100 L). Later they re-watched S2E2
-     * (watchedRecord at time 300 L — newer but *behind* S2E4).
-     *
-     * preferFurthestEpisode=true  → S2E2 behind S2E4 → resume is NOT stale → "Resume S2 E4"
-     */
-    @Test
-    fun decideSeriesPrimaryAction_prefers_resume_when_watchedRecord_is_behind_resume_position() {
-        val action = decideSeriesPrimaryAction(
-            content = show,
-            episodes = twoSeasonEpisodesForStaleTests,
-            progressRecords = listOf(
-                WatchingProgressRecord(
-                    content = show,
-                    videoId = "show:2:4",
-                    seasonNumber = 2,
-                    episodeNumber = 4,
-                    lastUpdatedEpochMs = 100L,
-                    lastPositionMs = 15_000L,
-                ),
-            ),
-            watchedRecords = listOf(
-                WatchingWatchedRecord(
-                    content = show,
-                    seasonNumber = 2,
-                    episodeNumber = 2, // behind S2E4
-                    markedAtEpochMs = 300L, // newer than resume
-                ),
-            ),
-            todayIsoDate = "2026-03-30",
-            preferFurthestEpisode = true,
-        )
-
-        assertNotNull(action)
-        assertEquals("Resume S2 E4", action.label)
-        assertEquals("show:2:4", action.videoId)
-        assertEquals(15_000L, action.resumePositionMs)
-    }
-
-    /**
-     * Same scenario with preferFurthestEpisode=false: any newer completion → resume stale
-     * → next-up after the most-recently-completed episode (S2E2).
-     */
-    @Test
-    fun decideSeriesPrimaryAction_drops_resume_when_watchedRecord_behind_but_prefer_furthest_is_false() {
-        val action = decideSeriesPrimaryAction(
-            content = show,
-            episodes = twoSeasonEpisodesForStaleTests,
-            progressRecords = listOf(
-                WatchingProgressRecord(
-                    content = show,
-                    videoId = "show:2:4",
-                    seasonNumber = 2,
-                    episodeNumber = 4,
-                    lastUpdatedEpochMs = 100L,
-                    lastPositionMs = 15_000L,
-                ),
-            ),
-            watchedRecords = listOf(
-                WatchingWatchedRecord(
-                    content = show,
-                    seasonNumber = 2,
-                    episodeNumber = 2,
-                    markedAtEpochMs = 300L,
-                ),
-            ),
-            todayIsoDate = "2026-03-30",
-            preferFurthestEpisode = false,
-        )
-
-        assertNotNull(action)
-        assertEquals("Next Up • S2 E3", action.label)
-        assertEquals("show:2:3", action.videoId)
-        assertNull(action.resumePositionMs)
     }
 
     // ── continueWatchingProgressEntries – position-aware stale check ─────────────

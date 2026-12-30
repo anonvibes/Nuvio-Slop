@@ -334,3 +334,13 @@ it('keeps the configured KidsScreen server during cosmetic and rating edits', as
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
   await waitFor(() => expect(store.run).toHaveBeenCalledWith('profiles.kids.configure', expect.objectContaining({ maxRating: 'G', serviceUrl: 'https://private-kids.example', apiKey: '' })));
 });
+it('shows a catalog background and saves its id, not the backend address of this run', async () => {
+  const url = 'http://127.0.0.1:4321/profile-background?key=k&link=aurora';
+  store.snapshot = { ...store.snapshot, backgrounds: [{ id: 'aurora', name: 'Aurora', url }] };
+  editor('/profiles/2/edit');
+  const tile = screen.getByRole('button', { name: 'Aurora' });
+  expect(tile.querySelector('.background-preview')).toHaveStyle({ backgroundImage: `url("${url}")` });
+  fireEvent.click(tile);
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(store.run).toHaveBeenCalledWith('profiles.update', expect.objectContaining({ backgroundId: 'aurora', backgroundUrl: null })));
+});

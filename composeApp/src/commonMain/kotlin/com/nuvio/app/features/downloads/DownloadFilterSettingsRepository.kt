@@ -3,7 +3,6 @@ package com.nuvio.app.features.downloads
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -175,8 +174,6 @@ open class FilterConfigStore(
                     config
                 }
             }
-        } catch (_: SerializationException) {
-            null
         } catch (_: IllegalArgumentException) {
             null
         }

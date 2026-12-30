@@ -3,12 +3,10 @@ package com.nuvio.app.features.player.desktop
 import androidx.compose.ui.unit.IntSize
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.diagnostics.DesktopDiagnostics
-import com.nuvio.app.features.settings.AppIconRepository
 import java.awt.GraphicsEnvironment
 import java.awt.KeyboardFocusManager
 import java.awt.Rectangle
 import java.awt.Window
-import javax.imageio.ImageIO
 import javax.swing.SwingUtilities
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -39,6 +37,26 @@ internal object DesktopPlayerPictureInPicture {
 
     fun setController(value: NativePlayerController) = onEdt {
         controller = value
+    }
+
+    /** A new source gets a new native player; disposing the old one took its video out of PiP. */
+    fun onPlayerCreated() = onEdt {
+        if (!isEnabled) return@onEdt
+        val player = controller ?: return@onEdt
+        if (nativePipEnabled) {
+            nativePipEnabled = player.enterNativePictureInPicture(windowTitle, videoAspectRatio())
+            isEnabled = nativePipEnabled
+        } else {
+            val pipHost = pipWindow?.videoHolderPanel ?: return@onEdt
+            if (!player.reparentSurface(pipHost)) {
+                pipWindow?.dispose()
+                pipWindow = null
+                isEnabled = false
+            }
+        }
+        DesktopDiagnostics.record("pip_player_replaced", "ok=$isEnabled")
+        if (!isEnabled) player.setPictureInPictureActive(false)
+        notifyChanged()
     }
 
     fun setWindowTitle(title: String) = onEdt {
@@ -115,7 +133,6 @@ internal object DesktopPlayerPictureInPicture {
         val window = DesktopPlayerPipWindow(
             ownerWindow = null,
             onCloseRequested = ::clear,
-            onResized = { controller?.layoutNativeSubviews() },
             onFocusGained = { controller?.requestKeyboardFocus() },
         ).apply {
             aspectRatio = videoAspectRatio()
@@ -123,20 +140,12 @@ internal object DesktopPlayerPictureInPicture {
             bounds = computeDefaultBounds(owner, aspectRatio)
             isAlwaysOnTop = true
             isVisible = true
-            AppIconRepository.ensureLoaded()
-            val iconKey = AppIconRepository.state.value.selected.key
-            runCatching {
-                val iconPath = "icons/app-icon-${iconKey}-transparent.png"
-                val stream = Thread.currentThread().contextClassLoader.getResourceAsStream(iconPath)
-                stream?.use { ImageIO.read(it) }?.let { image -> iconImages = listOf(image) }
-            }.onFailure { error -> log.w(error) { "failed to set PiP window icon key=$iconKey" } }
         }
         pipWindow = window
 
         runCatching {
             val windowPointer = AwtNativeViewResolver.resolveNativeViewPointer(window)
             NativePlayerBridge.setWindowAspectRatio(windowPointer, window.aspectRatio)
-            NativePlayerBridge.setWindowResizable(windowPointer, true)
             window.validate()
         }.onFailure { error -> log.w(error) { "failed to enable PiP native resize" } }
 
@@ -157,9 +166,6 @@ internal object DesktopPlayerPictureInPicture {
             return
         }
         DesktopDiagnostics.record("pip_native_reparent", "ok=true stage=enter")
-        // The surface changed homes; force-apply the PiP size instead of
-        // trusting whatever the layout cache holds from the main window.
-        player.layoutNativeSubviews()
         player.setPictureInPictureActive(true)
         isEnabled = true
         log.d { "PiP entered" }
@@ -199,14 +205,9 @@ internal object DesktopPlayerPictureInPicture {
                 transition = false
                 return
             }
-            player.layoutNativeSubviews()
             player.requestKeyboardFocus()
         }
         player?.setPictureInPictureActive(false)
-        runCatching {
-            val windowPointer = AwtNativeViewResolver.resolveNativeViewPointer(window)
-            NativePlayerBridge.setWindowResizable(windowPointer, false)
-        }
         window.isVisible = false
         window.dispose()
         pipWindow = null

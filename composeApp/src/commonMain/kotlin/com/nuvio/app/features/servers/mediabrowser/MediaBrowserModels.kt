@@ -53,7 +53,6 @@ internal data class BaseItem(
     @SerialName("OfficialRating") val officialRating: String? = null,
     @SerialName("RunTimeTicks") val runTimeTicks: Long? = null,
     @SerialName("Genres") val genres: List<String> = emptyList(),
-    @SerialName("Studios") val studios: List<NamedItem> = emptyList(),
     @SerialName("People") val people: List<PersonInfo> = emptyList(),
     @SerialName("ProviderIds") val providerIds: Map<String, String?> = emptyMap(),
     @SerialName("ImageTags") val imageTags: Map<String, String> = emptyMap(),
@@ -75,11 +74,6 @@ internal data class BaseItem(
     val isMissing: Boolean
         get() = locationType.equals("Virtual", ignoreCase = true)
 }
-
-@Serializable
-internal data class NamedItem(
-    @SerialName("Name") val name: String? = null,
-)
 
 @Serializable
 internal data class PersonInfo(
@@ -120,12 +114,10 @@ internal data class MediaSource(
 internal data class MediaStream(
     @SerialName("Type") val type: String? = null,
     @SerialName("Index") val index: Int? = null,
-    @SerialName("Codec") val codec: String? = null,
     @SerialName("Language") val language: String? = null,
     @SerialName("DisplayTitle") val displayTitle: String? = null,
     @SerialName("Width") val width: Int? = null,
     @SerialName("Height") val height: Int? = null,
-    @SerialName("IsExternal") val isExternal: Boolean = false,
     @SerialName("DeliveryMethod") val deliveryMethod: String? = null,
     @SerialName("DeliveryUrl") val deliveryUrl: String? = null,
 )

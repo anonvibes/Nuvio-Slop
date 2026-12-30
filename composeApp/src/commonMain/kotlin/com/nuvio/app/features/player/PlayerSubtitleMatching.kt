@@ -21,6 +21,8 @@ internal object SubtitleLanguageMatching {
     private val LANGUAGE_OVERRIDES = mapOf(
         "pt" to "pt",
         "pt-pt" to "pt",
+        "es-es" to "es",
+        "es_es" to "es",
         "pt_pt" to "pt",
         "por" to "pt",
         "pt-br" to "pt-br",
@@ -304,8 +306,7 @@ internal object SubtitleLanguageMatching {
         if (normalizedTarget == "pt") return normalizedLanguage == "pt"
         if (normalizedTarget == "es") return normalizedLanguage == "es"
         return normalizedLanguage == normalizedTarget ||
-            normalizedLanguage.startsWith("$normalizedTarget-") ||
-            normalizedLanguage.startsWith("${normalizedTarget}_")
+            normalizedLanguage.startsWith("$normalizedTarget-")
     }
 
     fun detectTrackLanguageVariant(language: String?, name: String?, trackId: String?): String {

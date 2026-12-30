@@ -39,17 +39,12 @@
     <string name="party_removed">Αφαιρεθήκατε από το πάρτι προβολής</string>
     <string name="party_ended">Το πάρτι προβολής ολοκληρώθηκε</string>
     <string name="party_media_changed">Το πάρτι παρακολουθεί τώρα %1$s</string>
-    <string name="party_join_title">Συμμετοχή σε πάρτι προβολής</string>
-    <string name="party_join_description">Εισάγετε τον κωδικό 6 χαρακτήρων που μοιράστηκε μαζί σας ο φίλος σας.</string>
-    <string name="party_join_action">Συμμετοχή</string>
     <string name="party_error_not_found">Δεν βρέθηκε πάρτι προβολής με αυτόν τον κωδικό.</string>
     <string name="party_error_full">Αυτό το πάρτι προβολής είναι γεμάτο.</string>
     <string name="party_error_removed">Δεν μπορείτε να συμμετάσχετε σε αυτό το πάρτι προβολής.</string>
     <string name="party_error_ended">Αυτό το πάρτι προβολής έχει ολοκληρωθεί.</string>
     <string name="party_error_rate_limited">Πολλές προσπάθειες. Δοκιμάστε ξανά σε λίγα λεπτά.</string>
     <string name="party_error_network">Δεν ήταν δυνατή η πρόσβαση στο πάρτι προβολής. Ελέγξτε τη σύνδεσή σας.</string>
-    <string name="party_settings_description">Συμμετέχετε με φίλους χρησιμοποιώντας έναν κωδικό πάρτι</string>
-    <string name="party_source">Πηγή του πάρτι</string>
     <string name="party_episode_format">S%1$d E%2$d</string>
     <string name="party_host_only_title">Μόνο εγώ μπορώ να ελέγχω την αναπαραγωγή</string>
     <string name="party_host_only_description">Οι άλλοι μπορούν ακόμα να κάνουν παύση ή να γυρίσουν πίσω για τον εαυτό τους.</string>
@@ -65,14 +60,10 @@
     <string name="party_action_resumed">Ο/Η %1$s συνέχισε την αναπαραγωγή</string>
     <string name="party_action_seeked">Ο/Η %1$s μετέβη στο %2$s</string>
     <string name="party_action_speed">Ο/Η %1$s άλλαξε την ταχύτητα σε %2$s</string>
-    <string name="party_joined_title">Είστε μέσα</string>
-    <string name="party_hosted_by">Διοργανώνεται από %1$s</string>
     <string name="party_open_seat">Προσκαλέστε έναν φίλο</string>
-    <string name="party_host_hint">Για να διοργανώσετε, ξεκινήστε ένα πάρτι από το πρόγραμμα αναπαραγωγής.</string>
     <string name="party_share_title">Κοινοποίηση της ροής μου</string>
     <string name="party_share_description">Οι φίλοι μπορούν να αναπαράγουν τον σύνδεσμό σας αντί να επιλέξουν τον δικό τους. Μπορεί να περιλαμβάνει το κλειδί debrid σας.</string>
     <string name="party_share_unavailable">Αυτή η ροή δεν μπορεί να κοινοποιηθεί.</string>
-    <string name="party_shared_by">Κοινοποιήθηκε από %1$s</string>
     <string name="party_tab_party">Πάρτι</string>
     <string name="party_tab_chat">Συνομιλία</string>
     <string name="party_chat_empty_title">Δεν υπάρχουν μηνύματα ακόμη</string>
@@ -81,6 +72,4 @@
     <string name="party_chat_send">Αποστολή</string>
     <string name="party_chat_not_sent">Δεν στάλθηκε. Πατήστε για επανάληψη</string>
     <string name="party_chat_new_messages">Νέα μηνύματα</string>
-    <string name="party_companion_chatting_as">Συνομιλείτε ως %1$s</string>
-    <string name="party_companion_seat_left">Η άλλη συσκευή σας αποχώρησε από το πάρτι προβολής.</string>
 </resources>

@@ -5,11 +5,7 @@ import com.nuvio.app.features.tracking.TrackingMutationResult
 import com.nuvio.app.features.tracking.TrackingProviderId
 import com.nuvio.app.features.tracking.TrackingRatingProvider
 import com.nuvio.app.features.tracking.TrackingRefreshIntent
-import kotlinx.coroutines.flow.Flow
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
+import kotlinx.serialization.json.JsonPrimitive
 import kotlin.time.Clock
 
 class MdbListUserRatings(
@@ -18,7 +14,6 @@ class MdbListUserRatings(
     private val now: () -> String = { Clock.System.now().toString() }
 ) : TrackingRatingProvider {
     override val providerId = TrackingProviderId.MDBLIST
-    override val changes: Flow<Any?> = sync.state
 
     override fun supports(media: TrackingMediaReference): Boolean = media.ids.toMdbListIds() != null
 
@@ -65,32 +60,8 @@ internal fun MdbListRatingRecord.matches(target: MdbListMutationTarget): Boolean
         (episodeTvdbId != null && episodeTvdbId == target.episodeTvdbId) ||
         (season == target.season && episode == target.episode))
 
-internal fun mdbListRatingPayload(target: MdbListMutationTarget, rating: Int?): String = buildJsonObject {
-    val episodeIds = buildJsonObject {
-        target.episodeTmdbId?.let { put("tmdb", it) }
-        target.episodeTvdbId?.let { put("tvdb", it) }
-    }
-    when {
-        target.type == MdbListItemType.MOVIE -> put("movies", ratingItems(target.media.ids.requestIds(), rating))
-        target.type != MdbListItemType.EPISODE -> put("shows", ratingItems(target.media.ids.requestIds(), rating))
-        episodeIds.isNotEmpty() -> put("episodes", ratingItems(episodeIds, rating))
-        else -> put("shows", JsonArray(listOf(buildJsonObject {
-            put("ids", target.media.ids.requestIds())
-            put("seasons", JsonArray(listOf(buildJsonObject {
-                put("number", requireNotNull(target.season))
-                put("episodes", JsonArray(listOf(buildJsonObject {
-                    put("number", requireNotNull(target.episode))
-                    rating?.let { put("rating", it) }
-                })))
-            })))
-        })))
-    }
-}.toString()
-
-private fun ratingItems(ids: JsonObject, rating: Int?): JsonArray = JsonArray(listOf(buildJsonObject {
-    put("ids", ids)
-    rating?.let { put("rating", it) }
-}))
+internal fun mdbListRatingPayload(target: MdbListMutationTarget, rating: Int?): String =
+    mdbListSyncPayload(listOf(target to rating?.let(::JsonPrimitive)), "rating")
 
 private fun MdbListMutationTarget.rated(rating: Double, at: String) = MdbListRatingRecord(
     type, media, rating, at, season, episode, episodeTmdbId, episodeTvdbId

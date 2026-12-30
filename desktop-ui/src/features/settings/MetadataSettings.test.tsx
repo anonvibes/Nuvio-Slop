@@ -11,7 +11,7 @@ vi.mock('../../bridge', () => ({
 function section(key: string, extra = {}) { return { key, title: key, description: `Description for ${key}`, enabled: true, order: 0, tabGroup: null, canBeTabbed: true, ...extra }; }
 function page() { render(<MemoryRouter><div className="settings-desktop"><MetadataSettingsPage /></div></MemoryRouter>); }
 beforeEach(() => {
-  bridge.snapshot = { items: [section('CAST'), section('COMMENTS', { order: 1 }), section('TRAILERS', { order: 2 }), section('EPISODES', { order: 3, canBeTabbed: false })], backgroundMode: 'normal', episodeCardStyle: 'horizontal', tabLayout: true, episodeRatingsVisibility: 'show_all' };
+  bridge.snapshot = { items: [section('CAST'), section('PRODUCTION', { order: 1 }), section('TRAILERS', { order: 2 }), section('EPISODES', { order: 3, canBeTabbed: false })], backgroundMode: 'normal', episodeCardStyle: 'horizontal', tabLayout: true, episodeRatingsVisibility: 'show_all' };
   bridge.call.mockReset().mockResolvedValue({}); bridge.refresh.mockReset().mockResolvedValue({});
 });
 afterEach(cleanup);
@@ -50,13 +50,13 @@ describe('shared Kotlin settings rows in Detail Page', () => {
   });
   it('saves keyboard reordering by section keys and never starts a native drag', async () => {
     page(); fireEvent.keyDown(screen.getByLabelText('Reorder CAST'), { key: 'ArrowDown' });
-    await waitFor(() => expect(bridge.call).toHaveBeenCalledWith('metadataSettings.move', { fromSection: 'CAST', toSection: 'COMMENTS' }));
+    await waitFor(() => expect(bridge.call).toHaveBeenCalledWith('metadataSettings.move', { fromSection: 'CAST', toSection: 'PRODUCTION' }));
     await waitFor(() => expect(screen.getByLabelText('Reorder CAST')).toBeEnabled());
     // Pointer drags are covered by usePointerSettingsReorder.test; native HTML drag would cancel them.
     expect(screen.getByLabelText('Reorder CAST')).toHaveAttribute('draggable', 'false');
   });
   it('limits tab groups, lets selected sections leave, and hides chips on disabled sections', async () => {
-    bridge.snapshot.items = [section('CAST', { tabGroup: 1 }), section('COMMENTS', { tabGroup: 1 }), section('TRAILERS', { tabGroup: 1 }), section('COLLECTION'), section('EPISODES', { enabled: false })];
+    bridge.snapshot.items = [section('CAST', { tabGroup: 1 }), section('PRODUCTION', { tabGroup: 1 }), section('TRAILERS', { tabGroup: 1 }), section('COLLECTION'), section('EPISODES', { enabled: false })];
     page();
     const collection = screen.getByLabelText('Show COLLECTION').closest('article')!;
     expect(within(collection).getByRole('button', { name: 'Group 1' })).toBeDisabled();

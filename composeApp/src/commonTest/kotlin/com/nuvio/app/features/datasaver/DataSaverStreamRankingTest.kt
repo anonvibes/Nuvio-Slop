@@ -103,7 +103,6 @@ class DataSaverStreamRankingTest {
             installedAddonNames = setOf("Test"),
             selectedAddons = emptySet(),
             selectedPlugins = emptySet(),
-            demoteDolbyVisionOnly = false,
             dataSaverTargets = target,
             runtimeSeconds = hour,
             dataSaverMaxResolution = StreamResolutionTier.FHD_1080,

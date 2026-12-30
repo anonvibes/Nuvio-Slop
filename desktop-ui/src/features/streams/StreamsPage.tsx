@@ -18,10 +18,10 @@ type Selection = {
   selectedAddonId: string | null;
   downloadFilterMode: string;
   autoPlayStreamId: string | null;
-  autoPlay: { enabled: boolean; overlayVisible: boolean; message: string | null };
+  autoPlay: { overlayVisible: boolean };
   badges: { showFileSize: boolean; showAddonLogo: boolean; placement?: string; backgroundMode?: string };
 };
-type PlaybackSettings = { showPlayerLoadingStatus: boolean; streamAutoPlayMode?: string; streamAutoPlayRegex?: string };
+type PlaybackSettings = { showPlayerLoadingStatus: boolean; streamAutoPlayMode?: string; streamAutoPlayRegexUsable?: boolean };
 // Playback failures that do not depend on the chosen stream; auto-play must not skip past them.
 const TITLE_LEVEL_PLAYBACK_ERRORS = new Set([
   'DETAILS_UNAVAILABLE',
@@ -37,12 +37,7 @@ type Presentation = {
   resolvingDebrid?: boolean;
   providerLogo?: string | null;
   fileSizeBytes?: number | null;
-  torrent?: boolean;
-  cached?: boolean;
-  playable?: boolean;
-  external?: boolean;
-  fileName?: string | null;
-  metadata?: { resolution?: string | null; quality?: string | null; codec?: string | null; hdr?: string[]; audio?: string[]; channels?: string[]; languages?: string[]; year?: number | null } | null;
+  metadata?: { resolution?: string | null; quality?: string | null; codec?: string | null; hdr?: string[]; audio?: string[]; channels?: string[]; year?: number | null } | null;
   badges?: { name: string; imageUrl: string; tagColor: string; tagStyle?: string; textColor?: string; borderColor?: string }[];
 };
 
@@ -57,13 +52,9 @@ export function streamAddonNames(addons: Addons | undefined, type: string) {
     .map(addon => addon.name))];
 }
 
-export function isAutomaticStreamSelectionEnabled(mode: string | undefined, regex: string | undefined) {
-  if (mode === 'FIRST_STREAM') return true;
-  if (mode !== 'REGEX_MATCH') return false;
-  const pattern = regex?.trim() ?? '';
-  if (!pattern || !/[\p{L}\p{N}]/u.test(pattern)) return false;
-  try { new RegExp(pattern, 'i'); return true; }
-  catch { return false; }
+/** Kotlin runs the pattern, so it also says whether the pattern is usable. */
+export function isAutomaticStreamSelectionEnabled(mode: string | undefined, regexUsable: boolean | undefined) {
+  return mode === 'FIRST_STREAM' || (mode === 'REGEX_MATCH' && !!regexUsable);
 }
 
 export function StreamsPage() {
@@ -102,11 +93,21 @@ export function StreamsPage() {
   const [provider, setProvider] = useState('all');
   const [qualityOpen, setQualityOpen] = useState(false);
   const [consent, setConsent] = useState<string | null>(null);
+  const [failedSharedId, setFailedSharedId] = useState<string | null>(null);
   const [replace, setReplace] = useState<{ id: string; title: string } | null>(null);
   const [notice, setNotice] = useState('');
   const [playbackStarting, setPlaybackStarting] = useState<{ resolvingDebrid: boolean } | null>(null);
   const [contextMenu, setContextMenu] = useState<{ stream: Stream; x: number; y: number } | null>(null);
   const menuNav = useMenuNav();
+  useEffect(() => {
+    if (!qualityOpen) return;
+    const dismiss = (event: MouseEvent) => { if (!(event.target instanceof Element) || !event.target.closest('.streams-quality-wrap')) setQualityOpen(false); };
+    // preventDefault keeps the same press from also going back a page.
+    const keydown = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); setQualityOpen(false); } };
+    document.addEventListener('mousedown', dismiss);
+    document.addEventListener('keydown', keydown);
+    return () => { document.removeEventListener('mousedown', dismiss); document.removeEventListener('keydown', keydown); };
+  }, [qualityOpen]);
   const playback = useSelector(current => current.playback);
   // The details snapshot survives navigation. Only use it for this title;
   // Continue Watching can start playback without loading its details first.
@@ -165,7 +166,7 @@ export function StreamsPage() {
       if (cancelStartingPlayback.current) { startingStreamId.current = null; return; }
       startingStreamId.current = null;
       setPlaybackStarting(null);
-      if (cause instanceof BridgeError && cause.code === 'P2P_CONSENT_REQUIRED') setConsent(streamId);
+      if (cause instanceof BridgeError && cause.code === 'P2P_CONSENT_REQUIRED') { setConsent(streamId); setError(''); }
       else {
         setError(cause instanceof Error ? cause.message : String(cause));
         // Only move auto-play to the next stream when this stream is the problem.
@@ -173,7 +174,10 @@ export function StreamsPage() {
         // Those end auto-play so the list (and this error) is shown instead of the
         // auto-play overlay.
         const notStreamSpecific = cause instanceof BridgeError && TITLE_LEVEL_PLAYBACK_ERRORS.has(cause.code);
-        if (automatic && notStreamSpecific) {
+        const sharedByHost = streams.groups.some(group => group.id === 'party-shared' && group.streams.some(item => item.id === streamId));
+        // The host's link stays selected after auto-play ends, so stop waiting for it.
+        if (automatic && sharedByHost) setFailedSharedId(streamId);
+        if (automatic && (notStreamSpecific || sharedByHost)) {
           await call('streams.autoplay.consume').catch(() => {});
           await refreshFeature('streamSelection', 'streams.snapshot').catch(() => {});
         } else if (automatic) await call('streams.autoplay.skip', { streamId }).catch(() => {});
@@ -225,11 +229,11 @@ export function StreamsPage() {
   const setFilter = async (addonId: string) => {
     setProvider(addonId);
     try { await call('streams.filter.set', { addonId: addonId === 'all' ? null : addonId }); }
-    catch (cause) { setError(String(cause)); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
   };
   const setDownloadFilter = async (mode: string) => {
     try { await call('streams.downloadFilter.set', { mode }); setError(''); }
-    catch (cause) { setError(String(cause)); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
   };
   const refreshStreams = () => { setError(''); void actions.loadStreams(type, videoId, id, loadSeason, loadEpisode, manual); };
   const download = async (streamId: string, replaceConfirmed = false) => {
@@ -242,18 +246,18 @@ export function StreamsPage() {
     finally { setBusy(''); }
   };
   const groups = streams.groups
-    .filter(group => provider === 'all' || group.id === provider)
-    .map(group => ({ ...group }));
+    .filter(group => provider === 'all' || group.id === provider);
   const groupsWithItems = groups.filter(group => group.streams.length || group.loading);
   // Header chips list every provider, not just the selected one, so another
   // provider can be picked without going back through All.
   const providerChips = streams.groups.filter(group => group.streams.length || group.loading);
   const hasStreams = groupsWithItems.some(group => group.streams.length > 0);
   const isStreamsLoading = streams.loading || groups.some(group => group.loading);
-  const autoSelectionEnabled = isAutomaticStreamSelectionEnabled(playbackLoadingSettings?.streamAutoPlayMode, playbackLoadingSettings?.streamAutoPlayRegex);
-  const waitingForAutomaticSelection = !manual && (
+  const autoSelectionEnabled = isAutomaticStreamSelectionEnabled(playbackLoadingSettings?.streamAutoPlayMode, playbackLoadingSettings?.streamAutoPlayRegexUsable);
+  // Not while asking about peer-to-peer: the question is drawn over the list.
+  const waitingForAutomaticSelection = !manual && !consent && (
     (!playbackSettingsReady && isStreamsLoading)
-    || (autoSelectionEnabled && (isStreamsLoading || !!selection?.autoPlayStreamId || selection?.autoPlay.overlayVisible === true))
+    || (autoSelectionEnabled && (isStreamsLoading || (!!selection?.autoPlayStreamId && selection.autoPlayStreamId !== failedSharedId) || selection?.autoPlay.overlayVisible === true))
   );
   const isDataSaver = (selection?.downloadFilterMode ?? 'best_quality').toLowerCase() === 'data_saver';
   const addonLoadingNames = groupsWithItems.filter(group => group.loading).map(group => group.name);
@@ -273,6 +277,14 @@ export function StreamsPage() {
   const loadingMessage = playback.phase === 'resolving' || playbackStarting?.resolvingDebrid && playback.phase !== 'preparing' && playback.phase !== 'buffering'
     ? 'Resolving debrid stream'
     : playback.phase === 'buffering' ? 'Buffering…' : 'Building player…';
+  const declineP2p = () => {
+    // A watch-party host's link stays selected after auto-play ends.
+    setFailedSharedId(consent);
+    setConsent(null);
+    void call('streams.autoplay.consume')
+      .then(() => refreshFeature('streamSelection', 'streams.snapshot'))
+      .catch(() => {});
+  };
   const cancelPlayerStart = () => {
     cancelStartingPlayback.current = true;
     startingStreamId.current = null;
@@ -314,8 +326,8 @@ export function StreamsPage() {
           </div>
         </div>
         <div className="streams-provider-row" aria-label="Stream providers">
-          <div className="streams-provider-filters">
-            <button className="streams-filter-chip streams-refresh-chip" onClick={refreshStreams} aria-label="Refresh streams" title="Refresh streams"><RefreshCw className={streams.loading ? 'spin' : ''} size={19} /></button>
+          <div className="streams-provider-filters" data-gamepad-tabs>
+            <button data-gamepad-not-tab className="streams-filter-chip streams-refresh-chip" onClick={refreshStreams} aria-label="Refresh streams" title="Refresh streams"><RefreshCw className={streams.loading ? 'spin' : ''} size={19} /></button>
             <button className={`streams-filter-chip ${provider === 'all' ? 'selected' : ''}`} aria-pressed={provider === 'all'} onClick={() => void setFilter('all')}>All</button>
             {providerChips.map(group => <button className={`streams-filter-chip ${provider === group.id ? 'selected' : ''}`} key={group.id} aria-pressed={provider === group.id} onClick={() => void setFilter(group.id)}>{group.name}</button>)}
           </div>
@@ -353,7 +365,7 @@ export function StreamsPage() {
       </section>
     </div>
     <button className="streams-back" aria-label={`Back to ${title}`} onClick={() => navigate(-1)}><ArrowLeft size={20} /></button>
-    {consent && <Dialog label="Enable peer-to-peer playback" onClose={() => setConsent(null)}><h2>Enable peer-to-peer playback?</h2><p>Torrent playback connects your device to other peers. Your IP address is visible to them and upload is enabled by default. You can change P2P and upload preferences in Settings.</p><div className="dialog-actions"><button className="button secondary" onClick={() => setConsent(null)}>Cancel</button><button className="button primary" disabled={!!busy} onClick={() => void play(consent, true)}>Enable and play</button></div></Dialog>}
+    {consent && <Dialog label="Enable peer-to-peer playback" onClose={declineP2p}><h2>Enable peer-to-peer playback?</h2><p>Torrent playback connects your device to other peers. Your IP address is visible to them and upload is enabled by default. You can change P2P and upload preferences in Settings.</p><div className="dialog-actions"><button className="button secondary" onClick={declineP2p}>Cancel</button><button className="button primary" disabled={!!busy} onClick={() => void play(consent, true)}>Enable and play</button></div></Dialog>}
     {replace && <Dialog label="Replace download" onClose={() => setReplace(null)}><h2>Replace {replace.title}?</h2><p>The existing download and its local file will be removed before the new download starts.</p><div className="dialog-actions"><button className="button secondary" onClick={() => setReplace(null)}>Keep existing</button><button className="button primary" disabled={!!busy} onClick={() => void download(replace.id, true)}>Replace download</button></div></Dialog>}
     {contextMenu && <StreamContextMenu stream={contextMenu.stream} x={contextMenu.x} y={contextMenu.y} onClose={() => setContextMenu(null)} onCopy={() => void copyStreamLink(contextMenu.stream)} onDownload={() => { setContextMenu(null); void download(contextMenu.stream.id); }} />}
   </div>;

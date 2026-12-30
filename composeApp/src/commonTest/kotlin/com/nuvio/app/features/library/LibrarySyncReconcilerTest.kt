@@ -103,15 +103,4 @@ class LibrarySyncReconcilerTest {
         assertEquals(12L, result.cursorEventId)
         assertFalse(result.changed)
     }
-
-    private fun libraryItem(
-        id: String,
-        savedAtEpochMs: Long,
-    ): LibraryItem =
-        LibraryItem(
-            id = id,
-            type = "movie",
-            name = id,
-            savedAtEpochMs = savedAtEpochMs,
-        )
 }

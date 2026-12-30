@@ -104,6 +104,16 @@ it('shows the watched state and toggles it through the existing backend action',
 });
 
 
+it('drops the tick once the title is unmarked somewhere else', async () => {
+  const page = () => <MemoryRouter><Poster item={{ ...movie }} /></MemoryRouter>;
+  const view = render(page());
+  fireEvent.contextMenu(screen.getByRole('button', { name: 'Open Saved Movie' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Mark as watched' }));
+  await waitFor(() => expect(bridge.refresh).toHaveBeenCalled());
+  view.rerender(page());
+  expect(screen.queryByLabelText('Watched')).toBeNull();
+});
+
 it('removes completed poster shimmers and keeps cached cards free of loading animations', () => {
   const item = { ...movie, id: 'shimmer-lifecycle', name: 'Shimmer lifecycle', poster: '/shimmer-lifecycle.jpg' };
   const page = () => <MemoryRouter><Poster item={item} /></MemoryRouter>;
@@ -122,4 +132,13 @@ it('removes completed poster shimmers and keeps cached cards free of loading ani
 it('keeps loading placeholders for missing artwork', () => {
   const view = render(<MemoryRouter><Poster item={{ ...movie, id: 'no-art', poster: null }} /></MemoryRouter>);
   expect(view.container.querySelector('.poster-loading-shimmer')).not.toBeNull();
+});
+
+it('reopens the actions with the message when adding to the library fails', async () => {
+  bridge.saved = false;
+  bridge.add.mockRejectedValue(new Error('Media was not found'));
+  render(<MemoryRouter><Poster item={movie} /></MemoryRouter>);
+  fireEvent.contextMenu(screen.getByRole('button', { name: 'Open Saved Movie' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Add to library' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Media was not found');
 });

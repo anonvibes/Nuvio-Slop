@@ -157,8 +157,9 @@ export function HoverTrailer({ ownerId, type, id, soundEnabled, startSeconds, on
             if (!cancelled) { video.muted = true; if (audio) { audio.muted = true; audio.pause(); } }
           }
         }
-      } catch {
-        if (!cancelled) doneRef.current();
+      } catch (error) {
+        // A hold that pauses before playback began rejects play() with AbortError; the resume below retries.
+        if (!cancelled && (error as Error | undefined)?.name !== 'AbortError') doneRef.current();
       }
     };
     void start();
@@ -186,9 +187,9 @@ export function HoverTrailer({ ownerId, type, id, soundEnabled, startSeconds, on
     const video = videoRef.current;
     if (!video || !source) return;
     if (paused) { video.pause(); audioRef.current?.pause(); }
-    else if (video.paused && !video.ended && video.readyState >= 2) {
+    else if (video.paused && !video.ended) {
       if (soundRef.current && !audioRef.current) { rampVolume(); video.muted = false; }
-      void video.play().catch(() => { video.muted = true; void video.play().catch(() => {}); });
+      void video.play().catch(() => { if (pausedRef.current) return; video.muted = true; void video.play().catch(() => {}); });
     }
   }, [paused, source]);
 

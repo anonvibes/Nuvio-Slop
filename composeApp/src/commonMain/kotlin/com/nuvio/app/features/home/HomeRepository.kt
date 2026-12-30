@@ -21,9 +21,7 @@ import com.nuvio.app.features.collection.TmdbCollectionSourceResolver
 import com.nuvio.app.features.collection.catalogRouteKey
 import com.nuvio.app.features.collection.findCollectionCatalog
 import com.nuvio.app.features.servers.ServerCatalog
-import com.nuvio.app.features.trakt.TraktPublicListSourceResolver
 import com.nuvio.app.features.watchprogress.CurrentDateProvider
-import com.nuvio.app.isDesktop
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +32,6 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
 import kotlin.random.Random
@@ -63,25 +60,17 @@ object HomeRepository {
     private var collectionHeroRequestKey: String? = null
     private var lastPublishedCatalogHeroEmpty: Boolean = true
     private var lastErrorMessage: String? = null
-    private var publishedSectionsByKey: Map<String, HomeCatalogSection> = emptyMap()
     // The request whose catalog hero is on screen. While that request keeps loading,
     // its hero is kept as is so later catalog pages do not reshuffle the banner.
     private var publishedHeroRequestKey: String? = null
+    private var publishedHeroSettings: Pair<String?, Set<String>>? = null
 
     fun refresh(
         addons: List<ManagedAddon>,
         force: Boolean = false,
-        definitions: List<HomeCatalogDefinition>? = null,
     ) {
         val activeAddons = addons.enabledAddons().forKidsCatalogs()
-        // Definitions built by the caller come from the unfiltered addon list:
-        // keep only the ones the kids policy allows for the active profile.
-        val requests = definitions
-            ?.let { provided ->
-                val allowedManifests = activeAddons.mapTo(mutableSetOf(), ManagedAddon::manifestUrl)
-                provided.filter { it.manifestUrl in allowedManifests }
-            }
-            ?: buildHomeCatalogDefinitions(activeAddons)
+        val requests = buildHomeCatalogDefinitions(activeAddons)
         // A profile switch rebuilds the addon list before its manifests resolve.
         // An empty definition list then only means "not known yet", so keep the
         // section cache: catalogs shared with an already-visited profile are
@@ -113,28 +102,7 @@ object HomeRepository {
             "refresh() — definitions=${requests.size} reused=${cachedSections.size} fetch=${requestsToFetch.size} pending=$definitionsPending"
         }
 
-        if (requests.isEmpty()) {
-            activeJob?.cancel()
-            activeJob = null
-            activeRequestKey = null
-            if (!definitionsPending) {
-                cachedSections = emptyMap()
-                cachedSectionTimestamps = emptyMap()
-            }
-            lastErrorMessage = null
-            publishCurrentState(
-                isLoading = false,
-                requestKey = requestKey,
-            )
-            ensureCollectionHeroFallback(
-                addons = activeAddons,
-                forceRefresh = force,
-                refreshSources = true,
-                requestKey = requestKey,
-            )
-            return
-        }
-
+        // No requests at all also means nothing to fetch; only then are the hero sources refreshed.
         if (requestsToFetch.isEmpty()) {
             activeJob?.cancel()
             activeJob = null
@@ -143,8 +111,8 @@ object HomeRepository {
             publishCurrentState(isLoading = false, requestKey = requestKey)
             ensureCollectionHeroFallback(
                 addons = activeAddons,
-                forceRefresh = false,
-                refreshSources = false,
+                forceRefresh = force,
+                refreshSources = requests.isEmpty(),
                 requestKey = requestKey,
             )
             return
@@ -154,7 +122,6 @@ object HomeRepository {
         fetchRetry = HomeFetchRetry()
 
         activeJob?.cancel()
-        _uiState.update { it.copy(isLoading = true, errorMessage = null) }
         // Publish any definition-matching cached sections before refreshing
         // expired or missing catalogs, so Home can paint immediately.
         publishCurrentState(isLoading = true, requestKey = requestKey)
@@ -271,7 +238,6 @@ object HomeRepository {
         collectionHeroRequestKey = null
         lastPublishedCatalogHeroEmpty = true
         lastErrorMessage = null
-        publishedSectionsByKey = emptyMap()
         publishedHeroRequestKey = null
         _uiState.value = HomeUiState()
     }
@@ -292,7 +258,6 @@ object HomeRepository {
         fun HomeCatalogSection.withPosterOverlay(): HomeCatalogSection =
             copy(items = items.reapplyCustomPosterUrls(posterPattern))
 
-        val nextPublishedSectionsByKey = mutableMapOf<String, HomeCatalogSection>()
         val sections = currentDefinitions
             .sortedBy { definition -> preferences[definition.key]?.order ?: Int.MAX_VALUE }
             .mapNotNull { definition ->
@@ -305,43 +270,13 @@ object HomeRepository {
                     ?: return@mapNotNull null
                 if (section.items.isEmpty()) return@mapNotNull null
                 val customTitle = preference?.customTitle.orEmpty()
-                val processedSection = section.copy(
+                section.copy(
                     title = customTitle.ifBlank { definition.titleFor(snapshot.showCatalogType) },
                     // The addon name is not part of the cache key, so a rename shows up here.
                     subtitle = definition.addonName,
                     addonName = definition.addonName,
                 )
-                // Reuse the previously published instance when nothing about it actually
-                // changed. publishCurrentState runs repeatedly while a batch is still loading
-                // (and again on unrelated settings changes), and rebuilding every section via
-                // copy() on every call broke reference equality for sections that hadn't
-                // changed at all — under Compose's strong-skipping mode, an unstable type like
-                // HomeCatalogSection can still be skipped by reference equality, but not by
-                // structural equality, so a fresh copy() forced every visible shelf to
-                // recompose on every publish.
-                val stableSection = publishedSectionsByKey[definition.key]
-                    ?.takeIf { it == processedSection }
-                    ?: processedSection
-                nextPublishedSectionsByKey[definition.key] = stableSection
-                stableSection
             }
-        publishedSectionsByKey = nextPublishedSectionsByKey
-
-        if (sections.isEmpty() && currentDefinitions.isNotEmpty()) {
-            val disabledByPreferenceCount = currentDefinitions.count { preferences[it.key]?.enabled == false }
-            val missingCachedSectionCount = currentDefinitions.count { definition ->
-                preferences[definition.key]?.enabled != false && cachedSections[definition.cacheKey] == null
-            }
-            val emptyCachedSectionCount = currentDefinitions.count { definition ->
-                preferences[definition.key]?.enabled != false &&
-                    cachedSections[definition.cacheKey]?.items?.isEmpty() == true
-            }
-            log.w {
-                "publishCurrentState() — 0 sections from ${currentDefinitions.size} definitions: " +
-                    "disabledByPreference=$disabledByPreferenceCount missingCachedSection=$missingCachedSectionCount " +
-                    "emptyCachedSection=$emptyCachedSectionCount isLoading=$isLoading requestKey=$requestKey"
-            }
-        }
 
         if (snapshot.heroEnabled && !heroSourcesResolved) {
             _uiState.value = HomeUiState(
@@ -353,9 +288,15 @@ object HomeRepository {
             return
         }
 
+        // What the banner is built from; a change here must not be hidden by the kept banner.
+        val heroSettings = todayIsoDate to currentDefinitions
+            .filter { definition -> preferences[definition.key]?.heroSourceEnabled != false }
+            .map { definition -> definition.key }
+            .toSet()
         val keptHeroItems = _uiState.value.heroItems.takeIf {
             keepPublishedHero && snapshot.heroEnabled && it.isNotEmpty() &&
-                requestKey != null && requestKey == publishedHeroRequestKey
+                requestKey != null && requestKey == publishedHeroRequestKey &&
+                heroSettings == publishedHeroSettings
         }
         val catalogHeroItems = if (keptHeroItems != null) {
             keptHeroItems
@@ -374,6 +315,7 @@ object HomeRepository {
         }
         lastPublishedCatalogHeroEmpty = snapshot.heroEnabled && catalogHeroItems.isEmpty()
         publishedHeroRequestKey = requestKey.takeIf { catalogHeroItems.isNotEmpty() }
+        publishedHeroSettings = heroSettings
         val heroItems = if (snapshot.heroEnabled) {
             catalogHeroItems.ifEmpty { cachedCollectionHeroItems }
         } else {
@@ -397,42 +339,12 @@ object HomeRepository {
         CustomPosterUrlRepository.ensureLoaded()
         val pattern = CustomPosterUrlRepository.patternForScreen(com.nuvio.app.core.poster.CustomPosterScreen.HOME)
         fun section(page: CatalogPage): HomeCatalogSection = toSection(page, pattern)
-        val page = if (isDesktop) {
-            fetchDesktopHomePreview(forceRefresh) { onPreview(section(it)) }
-        } else {
-            fetchCatalogPage(
-                manifestUrl = manifestUrl,
-                type = type,
-                catalogId = catalogId,
-                genre = genre,
-                maxItems = HOME_CATALOG_PREVIEW_FETCH_LIMIT,
-                forceRefresh = forceRefresh,
-            )
-        }
+        val page = fetchDesktopHomePreview(forceRefresh) { onPreview(section(it)) }
         return section(page)
     }
 
     private fun HomeCatalogDefinition.toSection(page: CatalogPage, pattern: String): HomeCatalogSection {
         val items = if (pattern.isNotBlank()) page.items.withCustomPosterUrls(pattern) else page.items
-        if (items.isEmpty()) {
-            return HomeCatalogSection(
-                key = key,
-                title = defaultTitle,
-                subtitle = addonName,
-                addonName = addonName,
-                target = CatalogTarget.Addon(
-                    manifestUrl = manifestUrl,
-                    contentType = type,
-                    catalogId = catalogId,
-                    genre = genre,
-                    supportsPagination = supportsPagination,
-                ),
-                items = emptyList(),
-                availableItemCount = 0,
-                hasMore = false,
-            )
-        }
-
         return HomeCatalogSection(
             key = key,
             title = defaultTitle,
@@ -561,6 +473,7 @@ object HomeRepository {
         collections
             .flatMap { collection -> collection.folders }
             .flatMap { folder -> folder.resolvedSources }
+            .filterNot { it.isUnsupported }
             .take(HOME_COLLECTION_HERO_SOURCE_LIMIT)
 
     private suspend fun CollectionSource.resolveCollectionHeroItems(
@@ -569,7 +482,6 @@ object HomeRepository {
     ): List<MetaPreview> {
         val page = when {
             isTmdb -> TmdbCollectionSourceResolver.resolve(source = this, page = 1)
-            isTrakt -> TraktPublicListSourceResolver.resolve(source = this, page = 1)
             else -> {
                 val catalogSource = addonCatalogSource() ?: return emptyList()
                 val resolvedCatalog = addons.findCollectionCatalog(catalogSource) ?: return emptyList()
@@ -631,7 +543,7 @@ object HomeRepository {
                 append(folder.id)
                 append("[")
                 folder.resolvedSources.forEach { source ->
-                    append(collectionSourceKey(source))
+                    append(source.catalogRouteKey())
                     append(",")
                 }
                 append("]")
@@ -648,9 +560,6 @@ object HomeRepository {
             append(";")
         }
     }
-
-    private fun collectionSourceKey(source: CollectionSource): String =
-        source.catalogRouteKey()
 }
 
 private const val HOME_HERO_ITEM_LIMIT = 8

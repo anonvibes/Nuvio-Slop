@@ -27,7 +27,6 @@ import com.nuvio.app.core.ui.NuvioDesktopAnimation
 import com.nuvio.app.core.ui.NuvioAsyncImage
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.nuvio
-import com.nuvio.app.features.usenet.usenetBadgeText
 import kotlin.math.round
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.streams_size
@@ -79,34 +78,21 @@ internal enum class StreamBadgeChipSize(
         horizontalPadding = 3.dp,
         verticalPadding = 2.dp,
     ),
-    PREVIEW(
-        containerHeight = 24.dp,
-        imageHeight = 18.dp,
-        minImageWidth = 38.dp,
-        maxImageWidth = 112.dp,
-        horizontalPadding = 4.dp,
-        verticalPadding = 3.dp,
-    ),
 }
 
 @Composable
-internal fun StreamBadgeChip(
-    imageURL: String,
-    name: String,
-    tagColor: String,
-    tagStyle: String,
-    borderColor: String,
-    size: StreamBadgeChipSize,
-    modifier: Modifier = Modifier,
+internal fun StreamBadgeImage(
+    badge: StreamBadge,
+    size: StreamBadgeChipSize = StreamBadgeChipSize.STREAM,
 ) {
-    val backgroundColorArgb = if (tagStyle.equals("filled", ignoreCase = true)) {
-        tagColor.toBadgeColorArgbOrNull()
+    val backgroundColorArgb = if (badge.tagStyle.equals("filled", ignoreCase = true)) {
+        badge.tagColor.toBadgeColorArgbOrNull()
     } else {
         null
     }
-    val outlineColorArgb = borderColor.toBadgeColorArgbOrNull()
+    val outlineColorArgb = badge.borderColor.toBadgeColorArgbOrNull()
     val shape = StreamBadgeChipDefaults.shape
-    var chipModifier = modifier.height(size.containerHeight)
+    var chipModifier = Modifier.height(size.containerHeight)
     if (backgroundColorArgb != null) {
         chipModifier = chipModifier.background(Color(backgroundColorArgb), shape)
     }
@@ -121,9 +107,9 @@ internal fun StreamBadgeChip(
     ) {
         val platformContext = LocalPlatformContext.current
         NuvioAsyncImage(
-            model = imageURL,
+            model = badge.imageURL,
             imageLoader = BadgeImageLoader.get(platformContext),
-            contentDescription = name,
+            contentDescription = badge.name,
             modifier = Modifier
                 .height(size.imageHeight)
                 .widthIn(min = size.minImageWidth, max = size.maxImageWidth)
@@ -132,21 +118,6 @@ internal fun StreamBadgeChip(
             desktopAnimation = NuvioDesktopAnimation.Always,
         )
     }
-}
-
-@Composable
-internal fun StreamBadgeImage(
-    badge: StreamBadge,
-    size: StreamBadgeChipSize = StreamBadgeChipSize.STREAM,
-) {
-    StreamBadgeChip(
-        imageURL = badge.imageURL,
-        name = badge.name,
-        tagColor = badge.tagColor,
-        tagStyle = badge.tagStyle,
-        borderColor = badge.borderColor,
-        size = size,
-    )
 }
 
 /** A badge a source draws as its name, in its colours, rather than as an image. */
@@ -164,7 +135,7 @@ internal fun StreamLabelBadge(badge: StreamBadge) {
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = usenetBadgeText(badge.name),
+            text = badge.name,
             style = MaterialTheme.typography.labelSmall.copy(
                 fontSize = StreamBadgeChipDefaults.fileSizeFontSize,
                 lineHeight = StreamBadgeChipDefaults.fileSizeLineHeight,

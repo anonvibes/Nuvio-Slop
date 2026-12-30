@@ -79,16 +79,7 @@ object SimklWatchedSyncAdapter : TrackingWatchedProvider {
         val snapshot = SimklSyncRepository.state.value.snapshot
         val historyItems = pushableItems.map { item ->
             TrackingHistoryItem(
-                media = snapshot.mediaReference(
-                    contentId = item.id,
-                    contentType = item.type,
-                    title = item.name,
-                    releaseInfo = item.releaseInfo,
-                    season = item.season,
-                    episode = item.episode,
-                    videoId = item.videoId,
-                    posterUrl = item.poster,
-                ),
+                media = snapshot.watchedReference(item),
                 watchedAtEpochMs = item.markedAtEpochMs,
             )
         }
@@ -100,22 +91,14 @@ object SimklWatchedSyncAdapter : TrackingWatchedProvider {
 
     override suspend fun delete(profileId: Int, items: Collection<WatchedItem>) {
         if (profileId != ProfileRepository.activeProfileId || items.isEmpty()) return
-        val episodeItems = items.filter { item -> item.season != null && item.episode != null }
-        if (episodeItems.isEmpty()) return
+        val removableItems = simklHistoryRemovalItems(items)
+        if (removableItems.isEmpty()) return
         // Optimistically mark video IDs as removed so fallback won't show them as watched
-        episodeItems.forEach { item -> item.videoId?.let(SimklAnimeWatchedFallback::markOptimisticallyRemoved) }
+        removableItems.forEach { item -> item.videoId?.let(SimklAnimeWatchedFallback::markOptimisticallyRemoved) }
         SimklSyncRepository.ensureLoaded()
         val snapshot = SimklSyncRepository.state.value.snapshot
-        val media = episodeItems.map { item ->
-            snapshot.mediaReference(
-                contentId = item.id,
-                contentType = item.type,
-                title = item.name,
-                releaseInfo = item.releaseInfo,
-                season = item.season,
-                episode = item.episode,
-                videoId = item.videoId,
-            ).let { ref ->
+        val media = removableItems.map { item ->
+            snapshot.watchedReference(item).let { ref ->
                 val enriched = snapshot.enrichMediaReference(ref)
                 enriched.resolveAnimeEpisodeForSimkl()
             }
@@ -126,6 +109,17 @@ object SimklWatchedSyncAdapter : TrackingWatchedProvider {
         }
     }
 }
+
+private fun SimklSyncSnapshot.watchedReference(item: WatchedItem) = mediaReference(
+    contentId = item.id,
+    contentType = item.type,
+    title = item.name,
+    releaseInfo = item.releaseInfo,
+    season = item.season,
+    episode = item.episode,
+    videoId = item.videoId,
+    posterUrl = item.poster,
+)
 
 data class SimklProgressUiState(
     val entries: List<WatchProgressEntry> = emptyList(),
@@ -144,12 +138,16 @@ data class SimklProgressUiState(
  * without coordinates; a whole-series action still reports its episodes one by one (`WatchingActions`
  * marks the series and its released episodes together), which carries the same information and cannot
  * touch anything else. A mark whose type is `anime` is dropped too: the app cannot tell an anime film
- * from an anime series without more metadata, and Trakt's adapter drops both for the same reason. That
+ * from an anime series without more metadata. That
  * is the accepted trade, because a mark the user made by hand staying out of the history is cheaper
  * than a single call stamping a whole series.
  */
 internal fun simklHistoryPushItems(items: Collection<WatchedItem>): List<WatchedItem> =
     items.filterNot(WatchedItem::isWholeSeriesMark)
+
+/** Episodes and films. A removal without an episode number would otherwise wipe a whole show. */
+internal fun simklHistoryRemovalItems(items: Collection<WatchedItem>): List<WatchedItem> =
+    simklHistoryPushItems(items).filter { item -> (item.season == null) == (item.episode == null) }
 
 private fun WatchedItem.isWholeSeriesMark(): Boolean =
     season == null && episode == null && type.trim().lowercase() !in MOVIE_LIKE_WATCHED_TYPES

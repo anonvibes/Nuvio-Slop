@@ -13,13 +13,12 @@ internal fun shouldRunSimklRefresh(
     lastCheckedAtEpochMs: Long?,
     nowEpochMs: Long,
     hasError: Boolean,
-    automaticIntervalMs: Long = SIMKL_AUTOMATIC_REFRESH_INTERVAL_MS,
 ): Boolean {
     if (intent != TrackingRefreshIntent.AUTOMATIC) return true
     if (hasError || lastCheckedAtEpochMs == null) return true
 
     val elapsedMs = nowEpochMs - lastCheckedAtEpochMs
-    return elapsedMs < 0L || elapsedMs >= automaticIntervalMs
+    return elapsedMs < 0L || elapsedMs >= SIMKL_AUTOMATIC_REFRESH_INTERVAL_MS
 }
 
 internal typealias SimklRefreshGate = com.nuvio.app.features.tracking.TrackingRefreshGate

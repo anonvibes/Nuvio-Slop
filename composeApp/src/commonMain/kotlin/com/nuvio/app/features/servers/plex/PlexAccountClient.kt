@@ -14,7 +14,6 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.DeserializationStrategy
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlin.time.Clock
 
@@ -22,8 +21,6 @@ import kotlin.time.Clock
 internal class PlexAccountClient(
     private val client: PlexClient,
     private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() },
-    private val accountBase: String = ACCOUNT_BASE,
-    private val clientsBase: String = CLIENTS_BASE,
 ) {
     private val probes = Semaphore(MAX_PROBES)
 
@@ -31,7 +28,7 @@ internal class PlexAccountClient(
         val startedAt = now()
         val reply = send(
             HttpMethod.Post,
-            accountBase,
+            ACCOUNT_BASE,
             PINS_PATH,
             PinWire.serializer(),
             query = mapOf("strong" to strong.toString()),
@@ -51,7 +48,7 @@ internal class PlexAccountClient(
     /** plex.tv can answer a fresh code with 404 for a moment; that counts as waiting until the code runs out. */
     suspend fun checkPin(pin: PlexPin): PlexPinStatus {
         val reply = try {
-            send(HttpMethod.Get, accountBase, "$PINS_PATH/${pin.id}", PinWire.serializer())
+            send(HttpMethod.Get, ACCOUNT_BASE, "$PINS_PATH/${pin.id}", PinWire.serializer())
         } catch (error: ServerException) {
             if (error.failure != ServerFailure.NOT_FOUND) throw error
             return if (now() >= pin.expiresAtMs) PlexPinStatus.Expired else PlexPinStatus.Waiting
@@ -65,7 +62,7 @@ internal class PlexAccountClient(
     }
 
     suspend fun account(token: String): PlexAccount {
-        val reply = send(HttpMethod.Get, accountBase, USER_PATH, AccountWire.serializer(), token)
+        val reply = send(HttpMethod.Get, ACCOUNT_BASE, USER_PATH, AccountWire.serializer(), token)
         if (reply.id <= 0) throw ServerException(ServerFailure.FAILED)
         return PlexAccount(token, reply.id.toString(), reply.uuid, reply.title.ifBlank { reply.username })
     }
@@ -74,7 +71,7 @@ internal class PlexAccountClient(
     suspend fun servers(token: String): List<PlexServer> =
         send(
             HttpMethod.Get,
-            clientsBase,
+            CLIENTS_BASE,
             RESOURCES_PATH,
             ListSerializer(ResourceWire.serializer()),
             token,
@@ -115,7 +112,7 @@ internal class PlexAccountClient(
     suspend fun homeUsers(account: PlexAccount): List<PlexHomeUser> {
         val users = sendOrNull(
             HttpMethod.Get,
-            clientsBase,
+            CLIENTS_BASE,
             HOME_USERS_PATH,
             HomeUsersWire.serializer(),
             account.token,
@@ -141,7 +138,7 @@ internal class PlexAccountClient(
         if (user.uuid == account.uuid && !user.hasPin) return account
         val reply = sendOrNull(
             HttpMethod.Post,
-            clientsBase,
+            CLIENTS_BASE,
             "$HOME_USERS_PATH/${pathSegment(user.uuid)}/switch",
             AccountWire.serializer(),
             account.token,
@@ -210,8 +207,6 @@ internal class PlexAccountClient(
         if (response.status in accepted) return null
         return try {
             client.json.decodeFromString(reply, response.body)
-        } catch (_: SerializationException) {
-            throw ServerException(ServerFailure.FAILED)
         } catch (_: IllegalArgumentException) {
             throw ServerException(ServerFailure.FAILED)
         }

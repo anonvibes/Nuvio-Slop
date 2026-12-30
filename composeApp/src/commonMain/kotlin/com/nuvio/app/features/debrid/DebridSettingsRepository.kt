@@ -44,6 +44,14 @@ object DebridSettingsRepository {
         loadFromDisk()
     }
 
+    fun clearLocalState() {
+        loadedProfileId = null
+        providerApiKeys = emptyMap()
+        preferredResolverProviderId = ""
+        enabled = false
+        _uiState.value = DebridSettings()
+    }
+
     fun snapshot(): DebridSettings {
         ensureLoaded()
         return _uiState.value
@@ -58,10 +66,6 @@ object DebridSettingsRepository {
         DebridSettingsStorage.saveEnabled(value)
         com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         publish()
-    }
-
-    fun setLinkResolvingEnabled(value: Boolean) {
-        setEnabled(value)
     }
 
     fun setCloudLibraryEnabled(value: Boolean) = com.nuvio.app.features.profiles.ProfileRepository.settingsGuard.withLock { setCloudLibraryEnabledLocked(value) }
@@ -87,10 +91,11 @@ object DebridSettingsRepository {
         } else {
             providerApiKeys + (provider.id to normalized)
         }
-        normalizePreferredResolverProviderId(save = true)
+        normalizePreferredResolverProviderId()
         disableIfNoResolver()
+        // A key arriving after the settings were synced turns the saved switch back on.
+        enabled = DebridSettingsStorage.loadEnabled() == true && hasResolverProvider()
         DebridSettingsStorage.saveProviderApiKey(provider.id, normalized)
-        com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         publish()
     }
 
@@ -125,67 +130,6 @@ object DebridSettingsRepository {
         instantPlaybackPreparationLimit = normalized
         publish()
         DebridSettingsStorage.saveInstantPlaybackPreparationLimit(normalized)
-    }
-
-    fun setStreamMaxResults(value: Int) {
-        ensureLoaded()
-        val normalized = normalizeDebridStreamMaxResults(value)
-        if (streamMaxResults == normalized && streamPreferences.maxResults == normalized) return
-        streamMaxResults = normalized
-        streamPreferences = streamPreferences.copy(maxResults = normalized).normalized()
-        publish()
-        DebridSettingsStorage.saveStreamMaxResults(normalized)
-        saveStreamPreferences()
-    }
-
-    fun setStreamSortMode(value: DebridStreamSortMode) {
-        ensureLoaded()
-        if (streamSortMode == value && streamPreferences.sortCriteria == sortCriteriaForLegacyMode(value)) return
-        streamSortMode = value
-        streamPreferences = streamPreferences.copy(sortCriteria = sortCriteriaForLegacyMode(value)).normalized()
-        publish()
-        DebridSettingsStorage.saveStreamSortMode(value.name)
-        saveStreamPreferences()
-    }
-
-    fun setStreamMinimumQuality(value: DebridStreamMinimumQuality) {
-        ensureLoaded()
-        if (streamMinimumQuality == value && streamPreferences.requiredResolutions == resolutionsForMinimumQuality(value)) return
-        streamMinimumQuality = value
-        streamPreferences = streamPreferences.copy(requiredResolutions = resolutionsForMinimumQuality(value)).normalized()
-        publish()
-        DebridSettingsStorage.saveStreamMinimumQuality(value.name)
-        saveStreamPreferences()
-    }
-
-    fun setStreamDolbyVisionFilter(value: DebridStreamFeatureFilter) {
-        ensureLoaded()
-        if (streamDolbyVisionFilter == value) return
-        streamDolbyVisionFilter = value
-        streamPreferences = streamPreferences.applyDolbyVisionFilter(value).normalized()
-        publish()
-        DebridSettingsStorage.saveStreamDolbyVisionFilter(value.name)
-        saveStreamPreferences()
-    }
-
-    fun setStreamHdrFilter(value: DebridStreamFeatureFilter) {
-        ensureLoaded()
-        if (streamHdrFilter == value) return
-        streamHdrFilter = value
-        streamPreferences = streamPreferences.applyHdrFilter(value).normalized()
-        publish()
-        DebridSettingsStorage.saveStreamHdrFilter(value.name)
-        saveStreamPreferences()
-    }
-
-    fun setStreamCodecFilter(value: DebridStreamCodecFilter) {
-        ensureLoaded()
-        if (streamCodecFilter == value) return
-        streamCodecFilter = value
-        streamPreferences = streamPreferences.applyCodecFilter(value).normalized()
-        publish()
-        DebridSettingsStorage.saveStreamCodecFilter(value.name)
-        saveStreamPreferences()
     }
 
     fun setStreamPreferences(value: DebridStreamPreferences) {
@@ -247,36 +191,23 @@ object DebridSettingsRepository {
     }
 
     private fun hasCloudLibraryProvider(): Boolean =
-        DebridProviders.visible().any { provider ->
-            provider.supports(DebridProviderCapability.CloudLibrary) &&
-                providerApiKeys[provider.id].orEmpty().isNotBlank()
-        }
+        DebridProviders.configuredServices(DebridSettings(providerApiKeys = providerApiKeys))
+            .any { it.provider.supports(DebridProviderCapability.CloudLibrary) }
 
     private fun hasResolverProvider(): Boolean = connectedResolverProviderIds().isNotEmpty()
 
     private fun connectedResolverProviderIds(): List<String> =
-        DebridProviders.visible().filter { provider ->
-            (
-                provider.supports(DebridProviderCapability.ClientResolve) ||
-                    provider.supports(DebridProviderCapability.LocalTorrentResolve)
-                ) &&
-            providerApiKeys[provider.id].orEmpty().isNotBlank()
-        }.map { it.id }
+        DebridProviders.configuredResolverServices(DebridSettings(providerApiKeys = providerApiKeys))
+            .map { it.provider.id }
 
-    private fun normalizePreferredResolverProviderId(save: Boolean = false) {
-        val providerId = DebridProviders.byId(preferredResolverProviderId)?.id.orEmpty()
+    // The fallback is never saved: the saved choice may belong to a key that has not arrived yet.
+    private fun normalizePreferredResolverProviderId() {
+        val saved = DebridSettingsStorage.loadPreferredResolverProviderId()
+            ?.let(DebridProviders::byId)
+            ?.id
         val connectedResolverIds = connectedResolverProviderIds()
-        val normalized = if (providerId in connectedResolverIds) {
-            providerId
-        } else {
-            connectedResolverIds.firstOrNull().orEmpty()
-        }
-        if (preferredResolverProviderId != normalized) {
-            preferredResolverProviderId = normalized
-            if (save) {
-                DebridSettingsStorage.savePreferredResolverProviderId(normalized)
-            }
-        }
+        preferredResolverProviderId = saved?.takeIf { it in connectedResolverIds }
+            ?: connectedResolverIds.firstOrNull().orEmpty()
     }
 
     private fun loadFromDisk() {
@@ -289,11 +220,7 @@ object DebridSettingsRepository {
                     ?.let { apiKey -> provider.id to apiKey }
             }
             .toMap()
-        preferredResolverProviderId = DebridSettingsStorage.loadPreferredResolverProviderId()
-            ?.let(DebridProviders::byId)
-            ?.id
-            .orEmpty()
-        normalizePreferredResolverProviderId(save = true)
+        normalizePreferredResolverProviderId()
         enabled = (DebridSettingsStorage.loadEnabled() ?: false) && hasResolverProvider()
         cloudLibraryEnabled = DebridSettingsStorage.loadCloudLibraryEnabled() ?: true
         instantPlaybackPreparationLimit = normalizeDebridInstantPlaybackPreparationLimit(
@@ -321,7 +248,7 @@ object DebridSettingsRepository {
             DebridStreamCodecFilter.ANY,
         )
         val parsedStreamPreferences = parseStreamPreferences(DebridSettingsStorage.loadStreamPreferences())
-        streamPreferences = parsedStreamPreferences
+        streamPreferences = parsedStreamPreferences?.withoutImpliedResolutionRule()
             ?: legacyStreamPreferences(
                 maxResults = streamMaxResults,
                 sortMode = streamSortMode,
@@ -411,29 +338,13 @@ internal fun DebridStreamPreferences.normalized(): DebridStreamPreferences =
         sizeMinGb = sizeMinGb.coerceIn(0, 100),
         sizeMaxGb = sizeMaxGb.coerceIn(0, 100),
         preferredResolutions = preferredResolutions.ifEmpty { DebridStreamResolution.defaultOrder },
-        requiredResolutions = requiredResolutions,
-        excludedResolutions = excludedResolutions,
         preferredQualities = preferredQualities.ifEmpty { DebridStreamQuality.defaultOrder },
-        requiredQualities = requiredQualities,
-        excludedQualities = excludedQualities,
         preferredVisualTags = preferredVisualTags.ifEmpty { DebridStreamVisualTag.defaultOrder },
-        requiredVisualTags = requiredVisualTags,
-        excludedVisualTags = excludedVisualTags,
         preferredAudioTags = preferredAudioTags.ifEmpty { DebridStreamAudioTag.defaultOrder },
-        requiredAudioTags = requiredAudioTags,
-        excludedAudioTags = excludedAudioTags,
         preferredAudioChannels = preferredAudioChannels.ifEmpty { DebridStreamAudioChannel.defaultOrder },
-        requiredAudioChannels = requiredAudioChannels,
-        excludedAudioChannels = excludedAudioChannels,
         preferredEncodes = preferredEncodes.ifEmpty { DebridStreamEncode.defaultOrder },
-        requiredEncodes = requiredEncodes,
-        excludedEncodes = excludedEncodes,
-        preferredLanguages = preferredLanguages,
-        requiredLanguages = requiredLanguages,
-        excludedLanguages = excludedLanguages,
         requiredReleaseGroups = requiredReleaseGroups.map { it.trim() }.filter { it.isNotBlank() }.distinct(),
         excludedReleaseGroups = excludedReleaseGroups.map { it.trim() }.filter { it.isNotBlank() }.distinct(),
-        sortCriteria = sortCriteria,
     )
 
 private fun legacyStreamPreferences(
@@ -449,44 +360,27 @@ private fun legacyStreamPreferences(
         sortCriteria = sortCriteriaForLegacyMode(sortMode),
         requiredResolutions = resolutionsForMinimumQuality(minimumQuality),
     )
-        .applyDolbyVisionFilter(dolbyVisionFilter)
-        .applyHdrFilter(hdrFilter)
+        .applyVisualTagFilter(dolbyVisionFilter, dolbyVisionTags)
+        .applyVisualTagFilter(hdrFilter, hdrTags)
         .applyCodecFilter(codecFilter)
         .normalized()
 
-private fun DebridStreamPreferences.applyDolbyVisionFilter(
+private fun DebridStreamPreferences.applyVisualTagFilter(
     filter: DebridStreamFeatureFilter,
+    tags: List<DebridStreamVisualTag>,
 ): DebridStreamPreferences =
     when (filter) {
         DebridStreamFeatureFilter.ANY -> copy(
-            requiredVisualTags = requiredVisualTags - dolbyVisionTags.toSet(),
-            excludedVisualTags = excludedVisualTags - dolbyVisionTags.toSet(),
+            requiredVisualTags = requiredVisualTags - tags.toSet(),
+            excludedVisualTags = excludedVisualTags - tags.toSet(),
         )
         DebridStreamFeatureFilter.EXCLUDE -> copy(
-            requiredVisualTags = requiredVisualTags - dolbyVisionTags.toSet(),
-            excludedVisualTags = (excludedVisualTags + dolbyVisionTags).distinct(),
+            requiredVisualTags = requiredVisualTags - tags.toSet(),
+            excludedVisualTags = (excludedVisualTags + tags).distinct(),
         )
         DebridStreamFeatureFilter.ONLY -> copy(
-            requiredVisualTags = (requiredVisualTags + dolbyVisionTags).distinct(),
-            excludedVisualTags = excludedVisualTags - dolbyVisionTags.toSet(),
-        )
-    }
-
-private fun DebridStreamPreferences.applyHdrFilter(
-    filter: DebridStreamFeatureFilter,
-): DebridStreamPreferences =
-    when (filter) {
-        DebridStreamFeatureFilter.ANY -> copy(
-            requiredVisualTags = requiredVisualTags - hdrTags.toSet(),
-            excludedVisualTags = excludedVisualTags - hdrTags.toSet(),
-        )
-        DebridStreamFeatureFilter.EXCLUDE -> copy(
-            requiredVisualTags = requiredVisualTags - hdrTags.toSet(),
-            excludedVisualTags = (excludedVisualTags + hdrTags).distinct(),
-        )
-        DebridStreamFeatureFilter.ONLY -> copy(
-            requiredVisualTags = (requiredVisualTags + hdrTags).distinct(),
-            excludedVisualTags = excludedVisualTags - hdrTags.toSet(),
+            requiredVisualTags = (requiredVisualTags + tags).distinct(),
+            excludedVisualTags = excludedVisualTags - tags.toSet(),
         )
     }
 
@@ -502,9 +396,21 @@ private fun DebridStreamPreferences.applyCodecFilter(
         },
     )
 
-private fun resolutionsForMinimumQuality(quality: DebridStreamMinimumQuality): List<DebridStreamResolution> =
-    DebridStreamResolution.defaultOrder.filter {
+internal fun resolutionsForMinimumQuality(quality: DebridStreamMinimumQuality): List<DebridStreamResolution> =
+    if (quality == DebridStreamMinimumQuality.ANY) emptyList()
+    else DebridStreamResolution.defaultOrder.filter {
         it.value >= quality.minResolution && it != DebridStreamResolution.UNKNOWN
+    }
+
+/**
+ * Earlier versions saved "any quality" as requiring every named resolution, which hid sources
+ * that name none.
+ */
+internal fun DebridStreamPreferences.withoutImpliedResolutionRule(): DebridStreamPreferences =
+    if (requiredResolutions.toSet() == DebridStreamResolution.entries.toSet() - DebridStreamResolution.UNKNOWN) {
+        copy(requiredResolutions = emptyList())
+    } else {
+        this
     }
 
 private fun sortCriteriaForLegacyMode(mode: DebridStreamSortMode): List<DebridStreamSortCriterion> =
@@ -519,19 +425,13 @@ private fun sortCriteriaForLegacyMode(mode: DebridStreamSortMode): List<DebridSt
         DebridStreamSortMode.SIZE_ASC -> listOf(DebridStreamSortCriterion(DebridStreamSortKey.SIZE, DebridStreamSortDirection.ASC))
     }
 
-private fun legacyModeForSortCriteria(criteria: List<DebridStreamSortCriterion>): DebridStreamSortMode {
-    val normalized = criteria.map { it.key to it.direction }
-    val bestQuality = DebridStreamSortCriterion.defaultOrder.map { it.key to it.direction }
-    fun legacySignature(mode: DebridStreamSortMode) = sortCriteriaForLegacyMode(mode).map { it.key to it.direction }
-    return when {
-        normalized.isEmpty() -> DebridStreamSortMode.DEFAULT
-        normalized == bestQuality -> DebridStreamSortMode.QUALITY_DESC
-        normalized == legacySignature(DebridStreamSortMode.QUALITY_DESC) -> DebridStreamSortMode.QUALITY_DESC
-        normalized == legacySignature(DebridStreamSortMode.SIZE_DESC) -> DebridStreamSortMode.SIZE_DESC
-        normalized == legacySignature(DebridStreamSortMode.SIZE_ASC) -> DebridStreamSortMode.SIZE_ASC
-        else -> DebridStreamSortMode.DEFAULT
+private fun legacyModeForSortCriteria(criteria: List<DebridStreamSortCriterion>): DebridStreamSortMode =
+    if (criteria == DebridStreamSortCriterion.defaultOrder) {
+        DebridStreamSortMode.QUALITY_DESC
+    } else {
+        DebridStreamSortMode.entries.firstOrNull { sortCriteriaForLegacyMode(it) == criteria }
+            ?: DebridStreamSortMode.DEFAULT
     }
-}
 
 private val dolbyVisionTags = listOf(
     DebridStreamVisualTag.DV,

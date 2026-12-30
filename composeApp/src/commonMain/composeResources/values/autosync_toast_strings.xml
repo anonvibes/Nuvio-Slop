@@ -7,5 +7,6 @@
     <string name="autosync_status_in_progress">In progress</string>
     <string name="autosync_status_no_fit">May not match</string>
     <string name="autosync_status_no_reference">No embedded subtitles</string>
+    <string name="autosync_status_no_audio">Can\'t use this video\'s audio</string>
     <string name="autosync_status_failed">Failed</string>
 </resources>

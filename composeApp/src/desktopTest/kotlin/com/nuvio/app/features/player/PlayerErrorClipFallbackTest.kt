@@ -1,6 +1,5 @@
 package com.nuvio.app.features.player
 
-import androidx.compose.ui.Modifier
 import com.nuvio.app.features.streams.StreamAutoPlayMode
 import com.nuvio.app.features.streams.StreamItem
 import kotlinx.coroutines.CoroutineScope
@@ -88,41 +87,14 @@ class PlayerErrorClipFallbackTest {
     }
 
     private fun runtime(autoSelected: Boolean = true) = PlayerScreenRuntime(
-        PlayerScreenArgs(
-            profileId = 1,
+        testPlayerScreenArgs().copy(
             title = "Movie",
             sourceUrl = failedUrl,
-            sourceAudioUrl = null,
-            sourceHeaders = emptyMap(),
-            sourceResponseHeaders = emptyMap(),
-            streamType = null,
             providerName = "Test",
             streamTitle = "Failed",
-            streamSubtitle = null,
-            initialBingeGroup = null,
-            pauseDescription = null,
-            onBack = {},
-            onOpenInExternalPlayer = null,
-            onOpenExternalUrl = null,
-            modifier = Modifier,
-            logo = null,
-            poster = null,
-            background = null,
-            seasonNumber = null,
-            episodeNumber = null,
-            episodeTitle = null,
-            episodeThumbnail = null,
-            contentType = "movie",
             videoId = "tt2026",
             parentMetaId = "tt2026",
-            parentMetaType = "movie",
             providerAddonId = "test",
-            torrentInfoHash = null,
-            torrentFileIdx = null,
-            torrentFilename = null,
-            torrentTrackers = emptyList(),
-            initialPositionMs = 0L,
-            initialProgressFraction = null,
             stream = StreamItem(name = "Failed", url = failedUrl, addonName = "Test", addonId = "test"),
             sourceAutoSelected = autoSelected,
         ),

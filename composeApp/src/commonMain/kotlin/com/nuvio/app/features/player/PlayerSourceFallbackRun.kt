@@ -3,12 +3,7 @@ package com.nuvio.app.features.player
 import com.nuvio.app.features.streams.StreamItem
 
 /** The sources auto source selection tried before the one that plays, and how many further ones. */
-internal data class PlayerSourceFallbackTried(val keys: Set<String>, val attempts: Int) {
-    companion object {
-        /** A source auto selection picked first, with nothing tried before it. */
-        val None = PlayerSourceFallbackTried(keys = emptySet(), attempts = 0)
-    }
-}
+internal data class PlayerSourceFallbackTried(val keys: Set<String>, val attempts: Int)
 
 /** What resolving one auto-selected source gave. */
 internal sealed interface PlayerSourceResolveAttempt<out T, out F> {

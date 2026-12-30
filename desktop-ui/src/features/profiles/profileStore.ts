@@ -23,15 +23,6 @@ export type AvatarChoice = { id: string; name: string; category: string; color: 
 export type BackgroundChoice = { id: string; name: string; url?: string | null };
 export type ProfilesSnapshot = { items: ProfileRecord[]; activeProfile: number | null; rememberLastProfileEnabled: boolean; avatars: AvatarChoice[]; backgrounds: BackgroundChoice[] };
 
-export async function loadProfiles(): Promise<ProfilesSnapshot> {
-  return call<ProfilesSnapshot>('profiles.snapshot');
-}
-
-export async function mutateProfile(method: string, params: Record<string, unknown>) {
-  await call(method, params);
-  return loadProfiles();
-}
-
 export function useProfiles() {
   const snapshot = useFeatureSnapshot<ProfilesSnapshot>('profiles') ?? null;
   const [loading, setLoading] = useState(true);

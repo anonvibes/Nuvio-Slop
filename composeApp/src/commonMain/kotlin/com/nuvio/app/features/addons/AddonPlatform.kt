@@ -33,8 +33,6 @@ class HttpStatusException(val status: Int, message: String) : IllegalStateExcept
 
 expect suspend fun httpGetText(url: String): String
 
-expect suspend fun httpPostJson(url: String, body: String): String
-
 expect suspend fun httpGetTextWithHeaders(
     url: String,
     headers: Map<String, String>,
@@ -55,4 +53,6 @@ expect suspend fun httpRequestRaw(
     maxResponseBodyBytes: Int = DefaultRawHttpResponseMaxBytes,
     /** When present, sends these bytes verbatim instead of UTF-8 encoding [body]. */
     bodyBytes: ByteArray? = null,
+    /** Abort the exchange when the calling coroutine is cancelled. Off so writes still finish. */
+    cancellable: Boolean = false,
 ): RawHttpResponse

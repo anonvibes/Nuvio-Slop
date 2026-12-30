@@ -6,7 +6,6 @@ import androidx.compose.runtime.LaunchedEffect
 import com.nuvio.app.features.autosync.AutoSyncPlayerController
 import com.nuvio.app.features.autosync.AutoSyncPreferencesRepository
 import com.nuvio.app.features.autosync.AutoSyncSubtitleCandidate
-import kotlinx.coroutines.flow.collect
 
 private fun List<AddonSubtitle>.toAutoSyncCandidates(
     headersByUrl: Map<String, Map<String, String>> = emptyMap(),
@@ -20,7 +19,7 @@ private fun List<AddonSubtitle>.toAutoSyncCandidates(
         )
     }
 
-private fun PlayerScreenRuntime.externalSubtitleHeadersByUrl(): Map<String, Map<String, String>> =
+internal fun PlayerScreenRuntime.externalSubtitleHeadersByUrl(): Map<String, Map<String, String>> =
     externalSubtitles.associate { it.url to it.headers.orEmpty() }
 
 private fun PlayerScreenRuntime.currentAutoSyncCandidates(): List<AutoSyncSubtitleCandidate> =

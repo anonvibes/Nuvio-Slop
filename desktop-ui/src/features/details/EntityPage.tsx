@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useNavigationType, useParams } from 'react-router-dom';
 import { BackButton } from '../../components/BackButton';
+import { PersonFact, initials } from './personShared';
 import { FullscreenButton } from '../../components/FullscreenButton';
 import { HorizontalRail } from '../../components/HorizontalRail';
 import { PosterLoadingCard } from '../../components/PosterLoadingCard';
@@ -43,6 +44,7 @@ export function EntityPage() {
   const [entity, setEntity] = useState<EntityBrowse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
   const [railPages, setRailPages] = useState<Record<string, RailPage>>({});
   const [railBusy, setRailBusy] = useState('');
   const generation = useRef(0);
@@ -67,7 +69,7 @@ export function EntityPage() {
       .catch((cause) => { if (generation.current === generationAtCall) setError(cause instanceof Error ? cause.message : String(cause)); })
       .finally(() => { if (generation.current === generationAtCall) setLoading(false); });
     return () => { generation.current += 1; };
-  }, [kind, entityId, sessionProfile]);
+  }, [kind, entityId, sessionProfile, retry]);
 
   const loadPage = async (rail: EntityRail) => {
     const key = `${rail.mediaType}:${rail.railType}`;
@@ -95,7 +97,6 @@ export function EntityPage() {
     if (window.history.length > 1) navigate(-1);
     else navigate(state?.origin ?? '/');
   };
-  const openMedia = (item: Media) => navigate(`/details/${encodeURIComponent(item.type)}/${encodeURIComponent(item.id)}`);
 
   // Kotlin TmdbEntityBrowseScreen (desktop, wide): the actor page's two-column layout. A 392px
   // identity pane (kind, white logo box, name, facts, About) beside the independently scrolling
@@ -112,7 +113,7 @@ export function EntityPage() {
     {backdrop && <div className="entity-backdrop" aria-hidden="true" style={{ backgroundImage: `url("${backdrop}")` }} />}
     <div className="person-controls"><BackButton className="person-back" onClick={back} /></div>
     <FullscreenButton onError={setError} />
-    {error && !entity && !loading ? <div className="person-error"><h1>{`Could not load ${name || 'this page'}`}</h1><InlineError message={error} onRetry={() => navigate(0)} /></div> : <div className="person-columns" aria-busy={loading}>
+    {error && !entity && !loading ? <div className="person-error"><h1>{`Could not load ${name || 'this page'}`}</h1><InlineError message={error} onRetry={() => setRetry((value) => value + 1)} /></div> : <div className="person-columns" aria-busy={loading}>
       <aside className="person-identity entity-identity" aria-label="Company information">
         <span className="entity-kind">{kindLabel}</span>
         {loading && !header ? <>
@@ -122,15 +123,15 @@ export function EntityPage() {
         </> : header && <>
           {header.logo
             ? <span className="entity-logo-box"><img src={header.logo} alt={header.name} /></span>
-            : <span className="entity-initials" aria-hidden="true"><span>{initials(header.name)}</span></span>}
+            : <span className="entity-initials" aria-hidden="true"><span>{initials(header.name) || '?'}</span></span>}
           <div className="entity-name">
             <h1>{header.name}</h1>
             {metaLine && <p>{metaLine}</p>}
           </div>
           <div className="person-facts">
-            {header.originCountry?.trim() && <EntityFact label="Country" value={header.originCountry} />}
-            {header.secondaryLabel?.trim() && <EntityFact label="Type" value={header.secondaryLabel} />}
-            {catalogueCount > 0 && <EntityFact label="Catalogue" value={`${catalogueCount} ${catalogueCount === 1 ? 'title' : 'titles'}`} />}
+            {header.originCountry?.trim() && <PersonFact label="Country" value={header.originCountry} />}
+            {header.secondaryLabel?.trim() && <PersonFact label="Type" value={header.secondaryLabel} />}
+            {catalogueCount > 0 && <PersonFact label="Catalogue" value={`${catalogueCount} ${catalogueCount === 1 ? 'title' : 'titles'}`} />}
           </div>
           {header.description?.trim() && <section className="person-biography entity-about"><h2>About</h2><p>{header.description}</p></section>}
         </>}
@@ -143,7 +144,7 @@ export function EntityPage() {
             {entity.rails.map((rail) => {
               const key = `${rail.mediaType}:${rail.railType}`;
               const page = railPages[key];
-              return <EntityRailSection key={key} rail={rail} items={page?.items ?? rail.items} hasMore={page?.hasMore ?? rail.hasMore} busy={railBusy === key} onLoadMore={() => void loadPage(rail)} onOpen={openMedia} />;
+              return <EntityRailSection key={key} rail={rail} items={page?.items ?? rail.items} hasMore={page?.hasMore ?? rail.hasMore} busy={railBusy === key} onLoadMore={() => void loadPage(rail)} />;
             })}
           </div>}
       </div>
@@ -161,7 +162,7 @@ function railTitle(rail: EntityRail) {
 }
 
 /** A Kotlin DetailPosterRailSection; further pages load as the rail nears its end, without a button. */
-function EntityRailSection({ rail, items, hasMore, busy, onLoadMore, onOpen }: { rail: EntityRail; items: Media[]; hasMore: boolean; busy: boolean; onLoadMore: () => void; onOpen: (item: Media) => void }) {
+function EntityRailSection({ rail, items, hasMore, busy, onLoadMore }: { rail: EntityRail; items: Media[]; hasMore: boolean; busy: boolean; onLoadMore: () => void }) {
   const track = useRef<HTMLDivElement>(null);
   const sentinel = useRef<HTMLSpanElement>(null);
   const keys = stableKeys(items, (item) => mediaKey(item.type, item.id));
@@ -174,11 +175,5 @@ function EntityRailSection({ rail, items, hasMore, busy, onLoadMore, onOpen }: {
   }, [hasMore, busy, items.length]);
   if (!items.length) return null;
   const title = railTitle(rail);
-  return <section className="person-rail"><h2>{title}</h2><HorizontalRail label={title} trackRef={track}>{items.map((item, index) => <Poster key={keys[index]} item={item} onClick={() => onOpen(item)} />)}{hasMore && <span ref={sentinel} className="entity-rail-sentinel" aria-hidden="true">{busy && <PosterLoadingCard />}</span>}</HorizontalRail></section>;
+  return <section className="person-rail"><h2>{title}</h2><HorizontalRail label={title} trackRef={track}>{items.map((item, index) => <Poster key={keys[index]} item={item} />)}{hasMore && <span ref={sentinel} className="entity-rail-sentinel" aria-hidden="true">{busy && <PosterLoadingCard />}</span>}</HorizontalRail></section>;
 }
-
-function EntityFact({ label, value }: { label: string; value: string }) {
-  return <div className="person-fact"><h2>{label}</h2><p>{value}</p></div>;
-}
-
-function initials(name: string) { return name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase() || '?'; }

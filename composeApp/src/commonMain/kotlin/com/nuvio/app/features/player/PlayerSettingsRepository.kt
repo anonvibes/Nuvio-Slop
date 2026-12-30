@@ -19,19 +19,8 @@ val STREAM_AUTO_PLAY_TIMEOUT_VALUES: List<Int> = listOf(
  * Snaps [value] to the nearest allowed timeout value in [STREAM_AUTO_PLAY_TIMEOUT_VALUES].
  * Ties break to the lower value. Negative values snap to 0.
  */
-fun snapToAllowedTimeout(value: Int): Int {
-    if (value <= 0) return 0
-    var bestValue = STREAM_AUTO_PLAY_TIMEOUT_VALUES[0]
-    var bestDistance = Long.MAX_VALUE
-    for (allowed in STREAM_AUTO_PLAY_TIMEOUT_VALUES) {
-        val distance = abs(value.toLong() - allowed.toLong())
-        if (distance < bestDistance || (distance == bestDistance && allowed < bestValue)) {
-            bestDistance = distance
-            bestValue = allowed
-        }
-    }
-    return bestValue
-}
+fun snapToAllowedTimeout(value: Int): Int =
+    STREAM_AUTO_PLAY_TIMEOUT_VALUES.minBy { abs(value.toLong() - it) }
 
 data class PlayerSettingsUiState(
     val useLegacyPlayerLayout: Boolean = false,
@@ -46,7 +35,6 @@ data class PlayerSettingsUiState(
     val touchGesturesEnabled: Boolean = true,
     val externalPlayerEnabled: Boolean = false,
     val externalPlayerForwardSubtitles: Boolean = false,
-    val externalPlayerSendSkipSegments: Boolean = false,
     val externalPlayerId: String? = ExternalPlayerPlatform.defaultPlayerId(),
     val externalPlayerApp: ExternalPlayerApp? = null,
     val preferredAudioLanguage: String = AudioLanguageOption.DEVICE,
@@ -62,33 +50,15 @@ data class PlayerSettingsUiState(
     val streamAutoPlayFallbackOnFailure: Boolean = false,
     val streamAutoPlayFallbackMaxSources: Int = DEFAULT_SOURCE_FALLBACK_MAX_SOURCES,
     val streamAutoPlayFallbackStartupTimeoutSeconds: Int = DEFAULT_SOURCE_STARTUP_TIMEOUT_SECONDS,
-    val androidLibmpvVideoOutput: AndroidLibmpvVideoOutput = AndroidLibmpvVideoOutput.GpuNext,
-    val androidLibmpvHardwareDecodingEnabled: Boolean = true,
-    val androidLibmpvYuv420pEnabled: Boolean = false,
     val androidExoChaptersEnabled: Boolean = isDesktop,
     val chapterTitleEnabled: Boolean = true,
     val rememberAudioDelayPerDevice: Boolean = true,
     val persistAudioAmplification: Boolean = false,
     val audioAmplificationDb: Int = 0,
     val downmixEnabled: Boolean = false,
-    val audioOutputChannels: AudioOutputChannels = AudioOutputChannels.default,
-    val maintainOriginalAudioOnDownmix: Boolean = true,
     val centerMixLevelDb: Int = 0,
     val nightMode: NightMode = NightMode.OFF,
     val decoderPriority: Int = 1,
-    val mapDV7ToHevc: Boolean = false,
-    val tunnelingEnabled: Boolean = false,
-    val exoNativeMemoryEnabled: Boolean = false,
-    val bufferEngineEnabled: Boolean = false,
-    val minBufferMs: Int = PlaybackBufferSettings.DEFAULT_MIN_BUFFER_MS,
-    val maxBufferMs: Int = PlaybackBufferSettings.DEFAULT_MAX_BUFFER_MS,
-    val bufferForPlaybackMs: Int = PlaybackBufferSettings.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
-    val bufferForPlaybackAfterRebufferMs: Int = PlaybackBufferSettings.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
-    val backBufferDurationMs: Int = PlaybackBufferSettings.DEFAULT_BACK_BUFFER_MS,
-    val targetBufferSizeMb: Int = PlaybackBufferSettings.DEFAULT_TARGET_BUFFER_MB,
-    val vodCacheEnabled: Boolean = false,
-    val vodCacheSizeMode: VodCacheSizeMode = VodCacheSizeMode.AUTO,
-    val vodCacheSizeMb: Int = VodCacheSizing.DEFAULT_SIZE_MB,
     val streamAutoPlayMode: StreamAutoPlayMode = StreamAutoPlayMode.MANUAL,
     val streamAutoPlaySource: StreamAutoPlaySource = StreamAutoPlaySource.ALL_SOURCES,
     val streamAutoPlaySelectedAddons: Set<String> = emptySet(),
@@ -112,24 +82,6 @@ data class PlayerSettingsUiState(
     val stillWatchingEnabled: Boolean = false,
     val stillWatchingEpisodeThreshold: Int = DEFAULT_STILL_WATCHING_EPISODE_THRESHOLD,
     val useLibass: Boolean = !isDesktop,
-    val libassRenderType: String = "CUES",
-    val libassRenderScale: String = "FULL",
-    val libassRenderMode: String = "OVERLAY",
-    val iosVideoOutputPreset: IosVideoOutputPreset = IosVideoOutputPreset.NativeEdr,
-    val iosToneMappingMode: IosToneMappingMode = IosToneMappingMode.Auto,
-    val iosTargetPrimaries: IosTargetPrimaries = IosTargetPrimaries.Auto,
-    val iosTargetTransfer: IosTargetTransfer = IosTargetTransfer.Auto,
-    val iosHardwareDecoderMode: IosHardwareDecoderMode = IosHardwareDecoderMode.VideoToolbox,
-    val iosAudioOutputMode: IosAudioOutputMode = IosAudioOutputMode.Auto,
-    val iosExtendedDynamicRangeEnabled: Boolean = true,
-    val iosTargetColorspaceHintEnabled: Boolean = true,
-    val iosHdrComputePeakEnabled: Boolean = true,
-    val iosDebandEnabled: Boolean = false,
-    val iosInterpolationEnabled: Boolean = false,
-    val iosBrightness: Int = 0,
-    val iosContrast: Int = 0,
-    val iosSaturation: Int = 0,
-    val iosGamma: Int = 0,
     val nvidiaRtxSuperResolutionEnabled: Boolean = false,
     val nvidiaRtxHdrEnabled: Boolean = false,
 )
@@ -171,7 +123,6 @@ object PlayerSettingsRepository {
     private var externalPlayerEnabled = false
     private var externalPlayerForwardSubtitles = false
     private var externalPlayerApp: ExternalPlayerApp? = null
-    private var externalPlayerSendSkipSegments = false
     private var externalPlayerId: String? = ExternalPlayerPlatform.defaultPlayerId()
     private var preferredAudioLanguage = AudioLanguageOption.DEVICE
     private var secondaryPreferredAudioLanguage: String? = null
@@ -186,33 +137,15 @@ object PlayerSettingsRepository {
     private var streamAutoPlayFallbackOnFailure = false
     private var streamAutoPlayFallbackMaxSources = DEFAULT_SOURCE_FALLBACK_MAX_SOURCES
     private var streamAutoPlayFallbackStartupTimeoutSeconds = DEFAULT_SOURCE_STARTUP_TIMEOUT_SECONDS
-    private var androidLibmpvVideoOutput = AndroidLibmpvVideoOutput.GpuNext
-    private var androidLibmpvHardwareDecodingEnabled = true
-    private var androidLibmpvYuv420pEnabled = false
     private var androidExoChaptersEnabled = isDesktop
     private var chapterTitleEnabled = true
     private var rememberAudioDelayPerDevice = true
     private var persistAudioAmplification = false
     private var audioAmplificationDb = 0
     private var downmixEnabled = false
-    private var audioOutputChannels = AudioOutputChannels.default
-    private var maintainOriginalAudioOnDownmix = true
     private var centerMixLevelDb = 0
     private var nightMode = NightMode.OFF
     private var decoderPriority = 1
-    private var mapDV7ToHevc = false
-    private var tunnelingEnabled = false
-    private var exoNativeMemoryEnabled = false
-    private var bufferEngineEnabled = false
-    private var minBufferMs = PlaybackBufferSettings.DEFAULT_MIN_BUFFER_MS
-    private var maxBufferMs = PlaybackBufferSettings.DEFAULT_MAX_BUFFER_MS
-    private var bufferForPlaybackMs = PlaybackBufferSettings.DEFAULT_BUFFER_FOR_PLAYBACK_MS
-    private var bufferForPlaybackAfterRebufferMs = PlaybackBufferSettings.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
-    private var backBufferDurationMs = PlaybackBufferSettings.DEFAULT_BACK_BUFFER_MS
-    private var targetBufferSizeMb = PlaybackBufferSettings.DEFAULT_TARGET_BUFFER_MB
-    private var vodCacheEnabled = false
-    private var vodCacheSizeMode = VodCacheSizeMode.AUTO
-    private var vodCacheSizeMb = VodCacheSizing.DEFAULT_SIZE_MB
     private var streamAutoPlayMode = StreamAutoPlayMode.MANUAL
     private var streamAutoPlaySource = StreamAutoPlaySource.ALL_SOURCES
     private var streamAutoPlaySelectedAddons: Set<String> = emptySet()
@@ -236,24 +169,6 @@ object PlayerSettingsRepository {
     private var stillWatchingEnabled = false
     private var stillWatchingEpisodeThreshold = DEFAULT_STILL_WATCHING_EPISODE_THRESHOLD
     private var useLibass = !isDesktop
-    private var libassRenderType = "OVERLAY_OPEN_GL"
-    private var libassRenderScale = "FULL"
-    private var libassRenderMode = "OVERLAY"
-    private var iosVideoOutputPreset = IosVideoOutputPreset.NativeEdr
-    private var iosToneMappingMode = IosToneMappingMode.Auto
-    private var iosTargetPrimaries = IosTargetPrimaries.Auto
-    private var iosTargetTransfer = IosTargetTransfer.Auto
-    private var iosHardwareDecoderMode = IosHardwareDecoderMode.VideoToolbox
-    private var iosAudioOutputMode = IosAudioOutputMode.Auto
-    private var iosExtendedDynamicRangeEnabled = true
-    private var iosTargetColorspaceHintEnabled = true
-    private var iosHdrComputePeakEnabled = true
-    private var iosDebandEnabled = false
-    private var iosInterpolationEnabled = false
-    private var iosBrightness = 0
-    private var iosContrast = 0
-    private var iosSaturation = 0
-    private var iosGamma = 0
     private var nvidiaRtxSuperResolutionEnabled = false
     private var nvidiaRtxHdrEnabled = false
 
@@ -281,7 +196,6 @@ object PlayerSettingsRepository {
         externalPlayerEnabled = false
         externalPlayerForwardSubtitles = false
         externalPlayerApp = null
-        externalPlayerSendSkipSegments = false
         externalPlayerId = ExternalPlayerPlatform.defaultPlayerId()
         preferredAudioLanguage = AudioLanguageOption.DEVICE
         secondaryPreferredAudioLanguage = null
@@ -296,34 +210,15 @@ object PlayerSettingsRepository {
         streamAutoPlayFallbackOnFailure = false
         streamAutoPlayFallbackMaxSources = DEFAULT_SOURCE_FALLBACK_MAX_SOURCES
         streamAutoPlayFallbackStartupTimeoutSeconds = DEFAULT_SOURCE_STARTUP_TIMEOUT_SECONDS
-        androidLibmpvVideoOutput = AndroidLibmpvVideoOutput.GpuNext
-        androidLibmpvHardwareDecodingEnabled = true
-        androidLibmpvYuv420pEnabled = false
         androidExoChaptersEnabled = isDesktop
         chapterTitleEnabled = true
         rememberAudioDelayPerDevice = true
         persistAudioAmplification = false
         audioAmplificationDb = 0
         downmixEnabled = false
-        audioOutputChannels = AudioOutputChannels.default
-        maintainOriginalAudioOnDownmix = true
         centerMixLevelDb = 0
         nightMode = NightMode.OFF
         decoderPriority = 1
-        mapDV7ToHevc = false
-        tunnelingEnabled = false
-        exoNativeMemoryEnabled = false
-        bufferEngineEnabled = false
-        minBufferMs = PlaybackBufferSettings.DEFAULT_MIN_BUFFER_MS
-        maxBufferMs = PlaybackBufferSettings.DEFAULT_MAX_BUFFER_MS
-        bufferForPlaybackMs = PlaybackBufferSettings.DEFAULT_BUFFER_FOR_PLAYBACK_MS
-        bufferForPlaybackAfterRebufferMs = PlaybackBufferSettings.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
-        backBufferDurationMs = PlaybackBufferSettings.DEFAULT_BACK_BUFFER_MS
-        targetBufferSizeMb = PlaybackBufferSettings.DEFAULT_TARGET_BUFFER_MB
-        vodCacheEnabled = false
-        vodCacheSizeMode = VodCacheSizeMode.AUTO
-        vodCacheSizeMb = VodCacheSizing.DEFAULT_SIZE_MB
-        applyExoPlayerNativeMemory(false)
         streamAutoPlayMode = StreamAutoPlayMode.MANUAL
         streamAutoPlaySource = StreamAutoPlaySource.ALL_SOURCES
         streamAutoPlaySelectedAddons = emptySet()
@@ -347,24 +242,6 @@ object PlayerSettingsRepository {
         stillWatchingEnabled = false
         stillWatchingEpisodeThreshold = DEFAULT_STILL_WATCHING_EPISODE_THRESHOLD
         useLibass = !isDesktop
-        libassRenderType = "OVERLAY_OPEN_GL"
-        libassRenderScale = "FULL"
-        libassRenderMode = "OVERLAY"
-        iosVideoOutputPreset = IosVideoOutputPreset.NativeEdr
-        iosToneMappingMode = IosToneMappingMode.Auto
-        iosTargetPrimaries = IosTargetPrimaries.Auto
-        iosTargetTransfer = IosTargetTransfer.Auto
-        iosHardwareDecoderMode = IosHardwareDecoderMode.VideoToolbox
-        iosAudioOutputMode = IosAudioOutputMode.Auto
-        iosExtendedDynamicRangeEnabled = true
-        iosTargetColorspaceHintEnabled = true
-        iosHdrComputePeakEnabled = true
-        iosDebandEnabled = false
-        iosInterpolationEnabled = false
-        iosBrightness = 0
-        iosContrast = 0
-        iosSaturation = 0
-        iosGamma = 0
         nvidiaRtxSuperResolutionEnabled = false
         nvidiaRtxHdrEnabled = false
         publish()
@@ -395,7 +272,6 @@ object PlayerSettingsRepository {
         } else {
             false
         }
-        externalPlayerSendSkipSegments = PlayerSettingsStorage.loadExternalPlayerSendSkipSegments() ?: false
         externalPlayerId = PlayerSettingsStorage.loadExternalPlayerId()
             ?: ExternalPlayerPlatform.defaultPlayerId()
         if (isDesktop) {
@@ -454,11 +330,6 @@ object PlayerSettingsRepository {
         streamAutoPlayFallbackStartupTimeoutSeconds = PlayerSettingsStorage.loadStreamAutoPlayFallbackStartupTimeoutSeconds()
             ?.coerceIn(SOURCE_STARTUP_TIMEOUT_SECONDS_RANGE)
             ?: DEFAULT_SOURCE_STARTUP_TIMEOUT_SECONDS
-        androidLibmpvVideoOutput = PlayerSettingsStorage.loadAndroidLibmpvVideoOutput()
-            ?.let { runCatching { AndroidLibmpvVideoOutput.valueOf(it) }.getOrNull() }
-            ?: AndroidLibmpvVideoOutput.GpuNext
-        androidLibmpvHardwareDecodingEnabled = PlayerSettingsStorage.loadAndroidLibmpvHardwareDecodingEnabled() ?: true
-        androidLibmpvYuv420pEnabled = PlayerSettingsStorage.loadAndroidLibmpvYuv420pEnabled() ?: false
         androidExoChaptersEnabled = PlayerSettingsStorage.loadAndroidExoChaptersEnabled() ?: isDesktop
         chapterTitleEnabled = PlayerSettingsStorage.loadChapterTitleEnabled() ?: true
         rememberAudioDelayPerDevice = PlayerSettingsStorage.loadRememberAudioDelayPerDevice() ?: true
@@ -466,35 +337,10 @@ object PlayerSettingsRepository {
         audioAmplificationDb = (PlayerSettingsStorage.loadAudioAmplificationDb() ?: 0)
             .coerceIn(AUDIO_AMPLIFICATION_MIN_DB, AUDIO_AMPLIFICATION_MAX_DB)
         downmixEnabled = PlayerSettingsStorage.loadDownmixEnabled() ?: false
-        audioOutputChannels = AudioOutputChannels.fromSettingValue(PlayerSettingsStorage.loadAudioOutputChannels())
-        maintainOriginalAudioOnDownmix = PlayerSettingsStorage.loadMaintainOriginalAudioOnDownmix() ?: true
         centerMixLevelDb = (PlayerSettingsStorage.loadCenterMixLevelDb() ?: 0)
             .coerceIn(CENTER_MIX_LEVEL_MIN_DB, CENTER_MIX_LEVEL_MAX_DB)
         nightMode = NightMode.fromSettingValue(PlayerSettingsStorage.loadNightMode())
         decoderPriority = PlayerSettingsStorage.loadDecoderPriority() ?: 1
-        mapDV7ToHevc = PlayerSettingsStorage.loadMapDV7ToHevc() ?: false
-        tunnelingEnabled = PlayerSettingsStorage.loadTunnelingEnabled() ?: false
-        exoNativeMemoryEnabled = (PlayerSettingsStorage.loadExoNativeMemoryEnabled() ?: false) &&
-            isExoNativeMemorySupported()
-        vodCacheEnabled = PlayerSettingsStorage.loadVodCacheEnabled() ?: false
-        vodCacheSizeMode = PlayerSettingsStorage.loadVodCacheSizeMode()
-            ?.let { runCatching { VodCacheSizeMode.valueOf(it) }.getOrNull() }
-            ?: VodCacheSizeMode.AUTO
-        vodCacheSizeMb = (PlayerSettingsStorage.loadVodCacheSizeMb() ?: VodCacheSizing.DEFAULT_SIZE_MB)
-            .coerceIn(VodCacheSizing.MIN_SIZE_MB, VodCacheSizing.MAX_SIZE_MB)
-        applyExoPlayerNativeMemory(exoNativeMemoryEnabled)
-        bufferEngineEnabled = PlayerSettingsStorage.loadBufferEngineEnabled() ?: false
-        minBufferMs = PlayerSettingsStorage.loadMinBufferMs() ?: PlaybackBufferSettings.DEFAULT_MIN_BUFFER_MS
-        maxBufferMs = (PlayerSettingsStorage.loadMaxBufferMs() ?: PlaybackBufferSettings.DEFAULT_MAX_BUFFER_MS)
-            .coerceAtLeast(minBufferMs)
-        bufferForPlaybackMs = PlayerSettingsStorage.loadBufferForPlaybackMs()
-            ?: PlaybackBufferSettings.DEFAULT_BUFFER_FOR_PLAYBACK_MS
-        bufferForPlaybackAfterRebufferMs = PlayerSettingsStorage.loadBufferForPlaybackAfterRebufferMs()
-            ?: PlaybackBufferSettings.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
-        backBufferDurationMs = PlayerSettingsStorage.loadBackBufferDurationMs()
-            ?: PlaybackBufferSettings.DEFAULT_BACK_BUFFER_MS
-        targetBufferSizeMb = PlayerSettingsStorage.loadTargetBufferSizeMb()
-            ?: PlaybackBufferSettings.DEFAULT_TARGET_BUFFER_MB
         streamAutoPlayMode = PlayerSettingsStorage.loadStreamAutoPlayMode()
             ?.let { runCatching { StreamAutoPlayMode.valueOf(it) }.getOrNull() }
             ?: StreamAutoPlayMode.MANUAL
@@ -548,45 +394,9 @@ object PlayerSettingsRepository {
             PlayerSettingsStorage.loadStillWatchingEpisodeThreshold() ?: DEFAULT_STILL_WATCHING_EPISODE_THRESHOLD
         ).coerceIn(MIN_STILL_WATCHING_EPISODE_THRESHOLD, MAX_STILL_WATCHING_EPISODE_THRESHOLD)
         useLibass = PlayerSettingsStorage.loadUseLibass() ?: !isDesktop
-        libassRenderType = PlayerSettingsStorage.loadLibassRenderType() ?: "CUES"
-        libassRenderScale = PlayerSettingsStorage.loadLibassRenderScale() ?: "FULL"
-        libassRenderMode = PlayerSettingsStorage.loadLibassRenderMode() ?: "OVERLAY"
-        iosVideoOutputPreset = PlayerSettingsStorage.loadIosVideoOutputPreset()
-            ?.let { runCatching { IosVideoOutputPreset.valueOf(it) }.getOrNull() }
-            ?: IosVideoOutputPreset.NativeEdr
-        iosToneMappingMode = PlayerSettingsStorage.loadIosToneMappingMode()
-            ?.let { runCatching { IosToneMappingMode.valueOf(it) }.getOrNull() }
-            ?: IosToneMappingMode.Auto
-        iosTargetPrimaries = PlayerSettingsStorage.loadIosTargetPrimaries()
-            ?.let { runCatching { IosTargetPrimaries.valueOf(it) }.getOrNull() }
-            ?: IosTargetPrimaries.Auto
-        iosTargetTransfer = PlayerSettingsStorage.loadIosTargetTransfer()
-            ?.let { runCatching { IosTargetTransfer.valueOf(it) }.getOrNull() }
-            ?: IosTargetTransfer.Auto
-        iosHardwareDecoderMode = PlayerSettingsStorage.loadIosHardwareDecoderMode()
-            ?.let { runCatching { IosHardwareDecoderMode.valueOf(it) }.getOrNull() }
-            ?: IosHardwareDecoderMode.VideoToolbox
-        iosAudioOutputMode = IosAudioOutputMode.fromStoredName(PlayerSettingsStorage.loadIosAudioOutputMode())
-        iosExtendedDynamicRangeEnabled = PlayerSettingsStorage.loadIosExtendedDynamicRangeEnabled() ?: true
-        iosTargetColorspaceHintEnabled = PlayerSettingsStorage.loadIosTargetColorspaceHintEnabled() ?: true
-        iosHdrComputePeakEnabled = PlayerSettingsStorage.loadIosHdrComputePeakEnabled() ?: true
-        iosDebandEnabled = PlayerSettingsStorage.loadIosDebandEnabled() ?: false
-        iosInterpolationEnabled = PlayerSettingsStorage.loadIosInterpolationEnabled() ?: false
-        iosBrightness = PlayerSettingsStorage.loadIosBrightness() ?: 0
-        iosContrast = PlayerSettingsStorage.loadIosContrast() ?: 0
-        iosSaturation = PlayerSettingsStorage.loadIosSaturation() ?: 0
-        iosGamma = PlayerSettingsStorage.loadIosGamma() ?: 0
         nvidiaRtxSuperResolutionEnabled = PlayerSettingsStorage.loadNvidiaRtxSuperResolutionEnabled() ?: false
         nvidiaRtxHdrEnabled = PlayerSettingsStorage.loadNvidiaRtxHdrEnabled() ?: false
         publish()
-    }
-
-    fun setUseLegacyPlayerLayout(enabled: Boolean) {
-        ensureLoaded()
-        if (useLegacyPlayerLayout == enabled) return
-        useLegacyPlayerLayout = enabled
-        publish()
-        PlayerSettingsStorage.saveUseLegacyPlayerLayout(enabled)
     }
 
     fun setShowLoadingOverlay(enabled: Boolean) {
@@ -632,6 +442,7 @@ object PlayerSettingsRepository {
     fun setResizeMode(mode: PlayerResizeMode) {
         ensureLoaded()
         if (resizeMode == mode) return
+        com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         resizeMode = mode
         publish()
         PlayerSettingsStorage.saveResizeMode(mode.name)
@@ -652,14 +463,6 @@ object PlayerSettingsRepository {
         holdToSpeedValue = normalized
         publish()
         PlayerSettingsStorage.saveHoldToSpeedValue(normalized)
-    }
-
-    fun setTouchGesturesEnabled(enabled: Boolean) {
-        ensureLoaded()
-        if (touchGesturesEnabled == enabled) return
-        touchGesturesEnabled = enabled
-        publish()
-        PlayerSettingsStorage.saveTouchGesturesEnabled(enabled)
     }
 
     fun setExternalPlayerEnabled(enabled: Boolean) {
@@ -710,14 +513,6 @@ object PlayerSettingsRepository {
         }
     }
 
-    fun setExternalPlayerSendSkipSegments(enabled: Boolean) {
-        ensureLoaded()
-        if (externalPlayerSendSkipSegments == enabled) return
-        externalPlayerSendSkipSegments = enabled
-        publish()
-        PlayerSettingsStorage.saveExternalPlayerSendSkipSegments(enabled)
-    }
-
     fun setPreferredAudioLanguage(language: String) {
         ensureLoaded()
         val normalized = normalizeLanguageCode(language) ?: AudioLanguageOption.DEVICE
@@ -763,15 +558,18 @@ object PlayerSettingsRepository {
         PlayerSettingsStorage.saveSubtitleShowOnlyPreferredLanguages(false)
     }
 
+    private fun SubtitleStyleState.withClampedValues() = copy(
+        fontSizeSp = fontSizeSp.coerceIn(subtitleFontSizeRangeSp),
+        outlineWidth = outlineWidth.coerceIn(subtitleOutlineWidthRange),
+        bottomOffset = bottomOffset.coerceIn(0, 200),
+        appearance = appearance.normalized(),
+    )
+
     fun setSubtitleStyle(style: SubtitleStyleState) {
         ensureLoaded()
-        val normalized = style.copy(
-            fontSizeSp = style.fontSizeSp.coerceIn(subtitleFontSizeRangeSp),
-            outlineWidth = style.outlineWidth.coerceIn(subtitleOutlineWidthRange),
-            bottomOffset = style.bottomOffset.coerceIn(0, 200),
-            appearance = style.appearance.normalized(),
-        )
+        val normalized = style.withClampedValues()
         if (subtitleStyle == normalized) return
+        com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         subtitleStyle = normalized
         publish()
         PlayerSettingsStorage.saveSubtitleTextColor(normalized.textColor.toStorageHexString())
@@ -797,13 +595,9 @@ object PlayerSettingsRepository {
                 showOnlyPreferredLanguages = style.showOnlyPreferredLanguages,
             ),
         )
-        val normalized = style.copy(
-            fontSizeSp = style.fontSizeSp.coerceIn(subtitleFontSizeRangeSp),
-            outlineWidth = style.outlineWidth.coerceIn(subtitleOutlineWidthRange),
-            bottomOffset = style.bottomOffset.coerceIn(0, 200),
-            appearance = style.appearance.normalized(),
-        )
+        val normalized = style.withClampedValues()
         if (assSubtitleStyle == normalized) return
+        com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         assSubtitleStyle = normalized
         publish()
         PlayerSettingsStorage.saveAssSubtitleStyle(normalized.encodeAssStyle())
@@ -823,22 +617,6 @@ object PlayerSettingsRepository {
         streamReuseLastLinkCacheHours = hours
         publish()
         PlayerSettingsStorage.saveStreamReuseLastLinkCacheHours(hours)
-    }
-
-    fun setAndroidPlaybackEngine(engine: AndroidPlaybackEngine) {
-        ensureLoaded()
-        if (androidPlaybackEngine == engine) return
-        androidPlaybackEngine = engine
-        publish()
-        PlayerSettingsStorage.saveAndroidPlaybackEngine(engine.name)
-    }
-
-    fun setAutoSwitchPlaybackEngineOnError(enabled: Boolean) {
-        ensureLoaded()
-        if (autoSwitchPlaybackEngineOnError == enabled) return
-        autoSwitchPlaybackEngineOnError = enabled
-        publish()
-        PlayerSettingsStorage.saveAutoSwitchPlaybackEngineOnError(enabled)
     }
 
     fun setStreamAutoPlayFallbackOnFailure(enabled: Boolean) {
@@ -865,30 +643,6 @@ object PlayerSettingsRepository {
         streamAutoPlayFallbackStartupTimeoutSeconds = normalized
         publish()
         PlayerSettingsStorage.saveStreamAutoPlayFallbackStartupTimeoutSeconds(normalized)
-    }
-
-    fun setAndroidLibmpvVideoOutput(output: AndroidLibmpvVideoOutput) {
-        ensureLoaded()
-        if (androidLibmpvVideoOutput == output) return
-        androidLibmpvVideoOutput = output
-        publish()
-        PlayerSettingsStorage.saveAndroidLibmpvVideoOutput(output.name)
-    }
-
-    fun setAndroidLibmpvHardwareDecodingEnabled(enabled: Boolean) {
-        ensureLoaded()
-        if (androidLibmpvHardwareDecodingEnabled == enabled) return
-        androidLibmpvHardwareDecodingEnabled = enabled
-        publish()
-        PlayerSettingsStorage.saveAndroidLibmpvHardwareDecodingEnabled(enabled)
-    }
-
-    fun setAndroidLibmpvYuv420pEnabled(enabled: Boolean) {
-        ensureLoaded()
-        if (androidLibmpvYuv420pEnabled == enabled) return
-        androidLibmpvYuv420pEnabled = enabled
-        publish()
-        PlayerSettingsStorage.saveAndroidLibmpvYuv420pEnabled(enabled)
     }
 
     fun setAndroidExoChaptersEnabled(enabled: Boolean) {
@@ -918,6 +672,7 @@ object PlayerSettingsRepository {
     fun setPersistAudioAmplification(enabled: Boolean) {
         ensureLoaded()
         if (persistAudioAmplification == enabled) return
+        com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         persistAudioAmplification = enabled
         publish()
         PlayerSettingsStorage.savePersistAudioAmplification(enabled)
@@ -927,39 +682,17 @@ object PlayerSettingsRepository {
         ensureLoaded()
         val clamped = db.coerceIn(AUDIO_AMPLIFICATION_MIN_DB, AUDIO_AMPLIFICATION_MAX_DB)
         if (audioAmplificationDb == clamped) return
+        com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         audioAmplificationDb = clamped
         publish()
         PlayerSettingsStorage.saveAudioAmplificationDb(clamped)
-    }
-
-    fun setDownmixEnabled(enabled: Boolean) {
-        ensureLoaded()
-        if (downmixEnabled == enabled) return
-        downmixEnabled = enabled
-        publish()
-        PlayerSettingsStorage.saveDownmixEnabled(enabled)
-    }
-
-    fun setAudioOutputChannels(channels: AudioOutputChannels) {
-        ensureLoaded()
-        if (audioOutputChannels == channels) return
-        audioOutputChannels = channels
-        publish()
-        PlayerSettingsStorage.saveAudioOutputChannels(channels.settingValue)
-    }
-
-    fun setMaintainOriginalAudioOnDownmix(enabled: Boolean) {
-        ensureLoaded()
-        if (maintainOriginalAudioOnDownmix == enabled) return
-        maintainOriginalAudioOnDownmix = enabled
-        publish()
-        PlayerSettingsStorage.saveMaintainOriginalAudioOnDownmix(enabled)
     }
 
     fun setCenterMixLevelDb(db: Int) {
         ensureLoaded()
         val clamped = db.coerceIn(CENTER_MIX_LEVEL_MIN_DB, CENTER_MIX_LEVEL_MAX_DB)
         if (centerMixLevelDb == clamped) return
+        com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         centerMixLevelDb = clamped
         publish()
         PlayerSettingsStorage.saveCenterMixLevelDb(clamped)
@@ -968,6 +701,7 @@ object PlayerSettingsRepository {
     fun setNightMode(mode: NightMode) {
         ensureLoaded()
         if (nightMode == mode) return
+        com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         nightMode = mode
         publish()
         PlayerSettingsStorage.saveNightMode(mode.settingValue)
@@ -979,145 +713,6 @@ object PlayerSettingsRepository {
         decoderPriority = priority
         publish()
         PlayerSettingsStorage.saveDecoderPriority(priority)
-    }
-
-    fun setMapDV7ToHevc(enabled: Boolean) {
-        ensureLoaded()
-        if (mapDV7ToHevc == enabled) return
-        mapDV7ToHevc = enabled
-        publish()
-        PlayerSettingsStorage.saveMapDV7ToHevc(enabled)
-    }
-
-    fun setTunnelingEnabled(enabled: Boolean) {
-        ensureLoaded()
-        if (tunnelingEnabled == enabled) return
-        tunnelingEnabled = enabled
-        publish()
-        PlayerSettingsStorage.saveTunnelingEnabled(enabled)
-    }
-
-    fun setExoNativeMemoryEnabled(enabled: Boolean) {
-        ensureLoaded()
-        val supported = enabled && isExoNativeMemorySupported()
-        if (exoNativeMemoryEnabled == supported) return
-        exoNativeMemoryEnabled = supported
-        resetBufferSettingsToDefaults()
-        applyExoPlayerNativeMemory(supported)
-        publish()
-        PlayerSettingsStorage.saveExoNativeMemoryEnabled(supported)
-    }
-
-    private fun resetBufferSettingsToDefaults() {
-        minBufferMs = PlaybackBufferSettings.DEFAULT_MIN_BUFFER_MS
-        maxBufferMs = PlaybackBufferSettings.DEFAULT_MAX_BUFFER_MS
-        bufferForPlaybackMs = PlaybackBufferSettings.DEFAULT_BUFFER_FOR_PLAYBACK_MS
-        bufferForPlaybackAfterRebufferMs = PlaybackBufferSettings.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
-        backBufferDurationMs = PlaybackBufferSettings.DEFAULT_BACK_BUFFER_MS
-        targetBufferSizeMb = PlaybackBufferSettings.DEFAULT_TARGET_BUFFER_MB
-        PlayerSettingsStorage.saveMinBufferMs(minBufferMs)
-        PlayerSettingsStorage.saveMaxBufferMs(maxBufferMs)
-        PlayerSettingsStorage.saveBufferForPlaybackMs(bufferForPlaybackMs)
-        PlayerSettingsStorage.saveBufferForPlaybackAfterRebufferMs(bufferForPlaybackAfterRebufferMs)
-        PlayerSettingsStorage.saveBackBufferDurationMs(backBufferDurationMs)
-        PlayerSettingsStorage.saveTargetBufferSizeMb(targetBufferSizeMb)
-    }
-
-    fun setBufferEngineEnabled(enabled: Boolean) {
-        ensureLoaded()
-        if (bufferEngineEnabled == enabled) return
-        bufferEngineEnabled = enabled
-        publish()
-        PlayerSettingsStorage.saveBufferEngineEnabled(enabled)
-    }
-
-    fun setMinBufferMs(value: Int) {
-        ensureLoaded()
-        val coerced = value.coerceAtLeast(PlaybackBufferSettings.MIN_DURATION_SEC * 1_000)
-        if (minBufferMs == coerced && maxBufferMs >= coerced) return
-        minBufferMs = coerced
-        if (maxBufferMs < coerced) {
-            maxBufferMs = coerced
-            PlayerSettingsStorage.saveMaxBufferMs(coerced)
-        }
-        publish()
-        PlayerSettingsStorage.saveMinBufferMs(coerced)
-    }
-
-    fun setMaxBufferMs(value: Int) {
-        ensureLoaded()
-        val coerced = value.coerceAtLeast(minBufferMs)
-        if (maxBufferMs == coerced) return
-        maxBufferMs = coerced
-        publish()
-        PlayerSettingsStorage.saveMaxBufferMs(coerced)
-    }
-
-    fun setBufferForPlaybackMs(value: Int) {
-        ensureLoaded()
-        val coerced = value.coerceIn(
-            PlaybackBufferSettings.MIN_START_SEC * 1_000,
-            PlaybackBufferSettings.MAX_START_SEC * 1_000,
-        )
-        if (bufferForPlaybackMs == coerced) return
-        bufferForPlaybackMs = coerced
-        publish()
-        PlayerSettingsStorage.saveBufferForPlaybackMs(coerced)
-    }
-
-    fun setBufferForPlaybackAfterRebufferMs(value: Int) {
-        ensureLoaded()
-        val coerced = value.coerceIn(
-            PlaybackBufferSettings.MIN_START_SEC * 1_000,
-            PlaybackBufferSettings.MAX_REBUFFER_SEC * 1_000,
-        )
-        if (bufferForPlaybackAfterRebufferMs == coerced) return
-        bufferForPlaybackAfterRebufferMs = coerced
-        publish()
-        PlayerSettingsStorage.saveBufferForPlaybackAfterRebufferMs(coerced)
-    }
-
-    fun setBackBufferDurationMs(value: Int) {
-        ensureLoaded()
-        val coerced = value.coerceIn(0, PlaybackBufferSettings.MAX_BACK_SEC * 1_000)
-        if (backBufferDurationMs == coerced) return
-        backBufferDurationMs = coerced
-        publish()
-        PlayerSettingsStorage.saveBackBufferDurationMs(coerced)
-    }
-
-    fun setTargetBufferSizeMb(value: Int) {
-        ensureLoaded()
-        val coerced = value.coerceAtLeast(PlaybackBufferSettings.MIN_TARGET_MB)
-        if (targetBufferSizeMb == coerced) return
-        targetBufferSizeMb = coerced
-        publish()
-        PlayerSettingsStorage.saveTargetBufferSizeMb(coerced)
-    }
-
-    fun setVodCacheEnabled(enabled: Boolean) {
-        ensureLoaded()
-        if (vodCacheEnabled == enabled) return
-        vodCacheEnabled = enabled
-        publish()
-        PlayerSettingsStorage.saveVodCacheEnabled(enabled)
-    }
-
-    fun setVodCacheSizeMode(mode: VodCacheSizeMode) {
-        ensureLoaded()
-        if (vodCacheSizeMode == mode) return
-        vodCacheSizeMode = mode
-        publish()
-        PlayerSettingsStorage.saveVodCacheSizeMode(mode.name)
-    }
-
-    fun setVodCacheSizeMb(sizeMb: Int) {
-        ensureLoaded()
-        val coerced = sizeMb.coerceIn(VodCacheSizing.MIN_SIZE_MB, VodCacheSizing.MAX_SIZE_MB)
-        if (vodCacheSizeMb == coerced) return
-        vodCacheSizeMb = coerced
-        publish()
-        PlayerSettingsStorage.saveVodCacheSizeMb(coerced)
     }
 
     fun setStreamAutoPlayMode(mode: StreamAutoPlayMode) {
@@ -1170,63 +765,55 @@ object PlayerSettingsRepository {
         PlayerSettingsStorage.saveStreamAutoPlayTimeoutSeconds(seconds)
     }
 
-    fun setSkipIntroEnabled(enabled: Boolean) = com.nuvio.app.features.profiles.ProfileRepository.settingsGuard.withLock { setSkipIntroEnabledLocked(enabled) }
-    private fun setSkipIntroEnabledLocked(enabled: Boolean) {
+    fun setSkipIntroEnabled(enabled: Boolean) = com.nuvio.app.features.profiles.ProfileRepository.settingsGuard.withLock {
         ensureLoaded()
-        if (skipIntroEnabled == enabled) return
+        if (skipIntroEnabled == enabled) return@withLock
         skipIntroEnabled = enabled
         PlayerSettingsStorage.saveSkipIntroEnabled(enabled)
         com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         publish()
     }
 
-    fun setAutoSkipSegmentTypeEnabled(segmentType: AutoSkipSegmentType, enabled: Boolean) = com.nuvio.app.features.profiles.ProfileRepository.settingsGuard.withLock { setAutoSkipSegmentTypeEnabledLocked(segmentType, enabled) }
-    private fun setAutoSkipSegmentTypeEnabledLocked(segmentType: AutoSkipSegmentType, enabled: Boolean) {
+    fun setAutoSkipSegmentTypeEnabled(segmentType: AutoSkipSegmentType, enabled: Boolean) = com.nuvio.app.features.profiles.ProfileRepository.settingsGuard.withLock {
         ensureLoaded()
         val updated = if (enabled) autoSkipSegmentTypes + segmentType else autoSkipSegmentTypes - segmentType
-        if (autoSkipSegmentTypes == updated) return
+        if (autoSkipSegmentTypes == updated) return@withLock
         autoSkipSegmentTypes = updated
         PlayerSettingsStorage.saveAutoSkipSegmentTypes(updated.mapTo(linkedSetOf()) { it.storedValue })
         com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         publish()
     }
 
-    fun setAnimeSkipEnabled(enabled: Boolean) = com.nuvio.app.features.profiles.ProfileRepository.settingsGuard.withLock { setAnimeSkipEnabledLocked(enabled) }
-    private fun setAnimeSkipEnabledLocked(enabled: Boolean) {
+    fun setAnimeSkipEnabled(enabled: Boolean) = com.nuvio.app.features.profiles.ProfileRepository.settingsGuard.withLock {
         ensureLoaded()
-        if (animeSkipEnabled == enabled) return
+        if (animeSkipEnabled == enabled) return@withLock
         animeSkipEnabled = enabled
         PlayerSettingsStorage.saveAnimeSkipEnabled(enabled)
         com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         publish()
     }
 
-    fun setAnimeSkipClientId(clientId: String) = com.nuvio.app.features.profiles.ProfileRepository.settingsGuard.withLock { setAnimeSkipClientIdLocked(clientId) }
-    private fun setAnimeSkipClientIdLocked(clientId: String) {
+    fun setAnimeSkipClientId(clientId: String) = com.nuvio.app.features.profiles.ProfileRepository.settingsGuard.withLock {
         ensureLoaded()
-        if (animeSkipClientId == clientId) return
+        if (animeSkipClientId == clientId) return@withLock
         com.nuvio.app.core.sync.ProviderCredentialSync.recordLocalEdit(com.nuvio.app.core.sync.ProviderCredentialIds.ANIMESKIP, clientId.trim())
         animeSkipClientId = clientId
         PlayerSettingsStorage.saveAnimeSkipClientId(clientId)
-        com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         publish()
     }
 
-    fun setIntroDbApiKey(apiKey: String) = com.nuvio.app.features.profiles.ProfileRepository.settingsGuard.withLock { setIntroDbApiKeyLocked(apiKey) }
-    private fun setIntroDbApiKeyLocked(apiKey: String) {
+    fun setIntroDbApiKey(apiKey: String) = com.nuvio.app.features.profiles.ProfileRepository.settingsGuard.withLock {
         ensureLoaded()
-        if (introDbApiKey == apiKey) return
+        if (introDbApiKey == apiKey) return@withLock
         com.nuvio.app.core.sync.ProviderCredentialSync.recordLocalEdit(com.nuvio.app.core.sync.ProviderCredentialIds.INTRODB, apiKey.trim())
         introDbApiKey = apiKey
         PlayerSettingsStorage.saveIntroDbApiKey(apiKey)
-        com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         publish()
     }
 
-    fun setIntroSubmitEnabled(enabled: Boolean) = com.nuvio.app.features.profiles.ProfileRepository.settingsGuard.withLock { setIntroSubmitEnabledLocked(enabled) }
-    private fun setIntroSubmitEnabledLocked(enabled: Boolean) {
+    fun setIntroSubmitEnabled(enabled: Boolean) = com.nuvio.app.features.profiles.ProfileRepository.settingsGuard.withLock {
         ensureLoaded()
-        if (introSubmitEnabled == enabled) return
+        if (introSubmitEnabled == enabled) return@withLock
         introSubmitEnabled = enabled
         PlayerSettingsStorage.saveIntroSubmitEnabled(enabled)
         com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
@@ -1343,194 +930,6 @@ object PlayerSettingsRepository {
         PlayerSettingsStorage.saveNvidiaRtxHdrEnabled(enabled)
     }
 
-    fun setLibassRenderType(renderType: String) {
-        ensureLoaded()
-        if (libassRenderType == renderType) return
-        libassRenderType = renderType
-        publish()
-        PlayerSettingsStorage.saveLibassRenderType(renderType)
-    }
-
-    fun setLibassRenderScale(scale: String) {
-        ensureLoaded()
-        if (libassRenderScale == scale) return
-        libassRenderScale = scale
-        publish()
-        PlayerSettingsStorage.saveLibassRenderScale(scale)
-    }
-
-    fun setLibassRenderMode(mode: String) {
-        ensureLoaded()
-        if (libassRenderMode == mode) return
-        libassRenderMode = mode
-        publish()
-        PlayerSettingsStorage.saveLibassRenderMode(mode)
-    }
-
-    fun setIosVideoOutputPreset(preset: IosVideoOutputPreset) {
-        ensureLoaded()
-        iosVideoOutputPreset = preset
-        when (preset) {
-            IosVideoOutputPreset.NativeEdr -> {
-                iosExtendedDynamicRangeEnabled = true
-                iosTargetColorspaceHintEnabled = true
-                iosHdrComputePeakEnabled = true
-                iosToneMappingMode = IosToneMappingMode.Auto
-                iosTargetPrimaries = IosTargetPrimaries.Auto
-                iosTargetTransfer = IosTargetTransfer.Auto
-            }
-            IosVideoOutputPreset.SdrToneMapped -> {
-                iosExtendedDynamicRangeEnabled = false
-                iosTargetColorspaceHintEnabled = false
-                iosHdrComputePeakEnabled = true
-                iosToneMappingMode = IosToneMappingMode.Bt2390
-                iosTargetPrimaries = IosTargetPrimaries.Bt709
-                iosTargetTransfer = IosTargetTransfer.Srgb
-            }
-            IosVideoOutputPreset.Compatibility -> {
-                iosExtendedDynamicRangeEnabled = false
-                iosTargetColorspaceHintEnabled = true
-                iosHdrComputePeakEnabled = false
-                iosToneMappingMode = IosToneMappingMode.Auto
-                iosTargetPrimaries = IosTargetPrimaries.Auto
-                iosTargetTransfer = IosTargetTransfer.Auto
-            }
-            IosVideoOutputPreset.Custom -> Unit
-        }
-        publish()
-        saveIosVideoOutputSettings()
-    }
-
-    fun setIosToneMappingMode(mode: IosToneMappingMode) {
-        ensureLoaded()
-        iosVideoOutputPreset = IosVideoOutputPreset.Custom
-        iosToneMappingMode = mode
-        publish()
-        saveIosVideoOutputSettings()
-    }
-
-    fun setIosTargetPrimaries(primaries: IosTargetPrimaries) {
-        ensureLoaded()
-        iosVideoOutputPreset = IosVideoOutputPreset.Custom
-        iosTargetPrimaries = primaries
-        publish()
-        saveIosVideoOutputSettings()
-    }
-
-    fun setIosTargetTransfer(transfer: IosTargetTransfer) {
-        ensureLoaded()
-        iosVideoOutputPreset = IosVideoOutputPreset.Custom
-        iosTargetTransfer = transfer
-        publish()
-        saveIosVideoOutputSettings()
-    }
-
-    fun setIosHardwareDecoderMode(mode: IosHardwareDecoderMode) {
-        ensureLoaded()
-        iosHardwareDecoderMode = mode
-        publish()
-        PlayerSettingsStorage.saveIosHardwareDecoderMode(mode.name)
-    }
-
-    fun setIosAudioOutputMode(mode: IosAudioOutputMode) {
-        ensureLoaded()
-        iosAudioOutputMode = mode.takeUnless { it == IosAudioOutputMode.AvFoundation } ?: IosAudioOutputMode.Auto
-        publish()
-        PlayerSettingsStorage.saveIosAudioOutputMode(iosAudioOutputMode.name)
-    }
-
-    fun setIosExtendedDynamicRangeEnabled(enabled: Boolean) {
-        ensureLoaded()
-        iosVideoOutputPreset = IosVideoOutputPreset.Custom
-        iosExtendedDynamicRangeEnabled = enabled
-        publish()
-        saveIosVideoOutputSettings()
-    }
-
-    fun setIosTargetColorspaceHintEnabled(enabled: Boolean) {
-        ensureLoaded()
-        iosVideoOutputPreset = IosVideoOutputPreset.Custom
-        iosTargetColorspaceHintEnabled = enabled
-        publish()
-        saveIosVideoOutputSettings()
-    }
-
-    fun setIosHdrComputePeakEnabled(enabled: Boolean) {
-        ensureLoaded()
-        iosVideoOutputPreset = IosVideoOutputPreset.Custom
-        iosHdrComputePeakEnabled = enabled
-        publish()
-        saveIosVideoOutputSettings()
-    }
-
-    fun setIosDebandEnabled(enabled: Boolean) {
-        ensureLoaded()
-        iosDebandEnabled = enabled
-        publish()
-        PlayerSettingsStorage.saveIosDebandEnabled(enabled)
-    }
-
-    fun setIosInterpolationEnabled(enabled: Boolean) {
-        ensureLoaded()
-        iosInterpolationEnabled = enabled
-        publish()
-        PlayerSettingsStorage.saveIosInterpolationEnabled(enabled)
-    }
-
-    fun setIosBrightness(value: Int) {
-        ensureLoaded()
-        iosBrightness = value.coerceIn(-50, 50)
-        publish()
-        PlayerSettingsStorage.saveIosBrightness(iosBrightness)
-    }
-
-    fun setIosContrast(value: Int) {
-        ensureLoaded()
-        iosContrast = value.coerceIn(-50, 50)
-        publish()
-        PlayerSettingsStorage.saveIosContrast(iosContrast)
-    }
-
-    fun setIosSaturation(value: Int) {
-        ensureLoaded()
-        iosSaturation = value.coerceIn(-50, 50)
-        publish()
-        PlayerSettingsStorage.saveIosSaturation(iosSaturation)
-    }
-
-    fun setIosGamma(value: Int) {
-        ensureLoaded()
-        iosGamma = value.coerceIn(-50, 50)
-        publish()
-        PlayerSettingsStorage.saveIosGamma(iosGamma)
-    }
-
-    fun resetIosVideoOutputTuning() {
-        ensureLoaded()
-        iosBrightness = 0
-        iosContrast = 0
-        iosSaturation = 0
-        iosGamma = 0
-        iosDebandEnabled = false
-        iosInterpolationEnabled = false
-        publish()
-        PlayerSettingsStorage.saveIosBrightness(0)
-        PlayerSettingsStorage.saveIosContrast(0)
-        PlayerSettingsStorage.saveIosSaturation(0)
-        PlayerSettingsStorage.saveIosGamma(0)
-        PlayerSettingsStorage.saveIosDebandEnabled(false)
-        PlayerSettingsStorage.saveIosInterpolationEnabled(false)
-    }
-
-    private fun saveIosVideoOutputSettings() {
-        PlayerSettingsStorage.saveIosVideoOutputPreset(iosVideoOutputPreset.name)
-        PlayerSettingsStorage.saveIosToneMappingMode(iosToneMappingMode.name)
-        PlayerSettingsStorage.saveIosTargetPrimaries(iosTargetPrimaries.name)
-        PlayerSettingsStorage.saveIosTargetTransfer(iosTargetTransfer.name)
-        PlayerSettingsStorage.saveIosExtendedDynamicRangeEnabled(iosExtendedDynamicRangeEnabled)
-        PlayerSettingsStorage.saveIosTargetColorspaceHintEnabled(iosTargetColorspaceHintEnabled)
-        PlayerSettingsStorage.saveIosHdrComputePeakEnabled(iosHdrComputePeakEnabled)
-    }
 
     private fun publish() {
         _uiState.value = PlayerSettingsUiState(
@@ -1547,7 +946,6 @@ object PlayerSettingsRepository {
             externalPlayerEnabled = externalPlayerEnabled && AppFeaturePolicy.externalPlayerSupported,
             externalPlayerForwardSubtitles = externalPlayerForwardSubtitles &&
                 externalPlayerApp?.supportsPlaybackOptions != false && AppFeaturePolicy.externalPlayerSupported,
-            externalPlayerSendSkipSegments = externalPlayerSendSkipSegments,
             externalPlayerId = externalPlayerId,
             externalPlayerApp = externalPlayerApp,
             preferredAudioLanguage = preferredAudioLanguage,
@@ -1567,33 +965,15 @@ object PlayerSettingsRepository {
             streamAutoPlayFallbackOnFailure = streamAutoPlayFallbackOnFailure,
             streamAutoPlayFallbackMaxSources = streamAutoPlayFallbackMaxSources,
             streamAutoPlayFallbackStartupTimeoutSeconds = streamAutoPlayFallbackStartupTimeoutSeconds,
-            androidLibmpvVideoOutput = androidLibmpvVideoOutput,
-            androidLibmpvHardwareDecodingEnabled = androidLibmpvHardwareDecodingEnabled,
-            androidLibmpvYuv420pEnabled = androidLibmpvYuv420pEnabled,
             androidExoChaptersEnabled = androidExoChaptersEnabled,
             chapterTitleEnabled = chapterTitleEnabled,
             rememberAudioDelayPerDevice = rememberAudioDelayPerDevice,
             persistAudioAmplification = persistAudioAmplification,
             audioAmplificationDb = audioAmplificationDb,
             downmixEnabled = downmixEnabled,
-            audioOutputChannels = audioOutputChannels,
-            maintainOriginalAudioOnDownmix = maintainOriginalAudioOnDownmix,
             centerMixLevelDb = centerMixLevelDb,
             nightMode = nightMode,
             decoderPriority = decoderPriority,
-            mapDV7ToHevc = mapDV7ToHevc,
-            tunnelingEnabled = tunnelingEnabled,
-            exoNativeMemoryEnabled = exoNativeMemoryEnabled,
-            bufferEngineEnabled = bufferEngineEnabled,
-            minBufferMs = minBufferMs,
-            maxBufferMs = maxBufferMs,
-            bufferForPlaybackMs = bufferForPlaybackMs,
-            bufferForPlaybackAfterRebufferMs = bufferForPlaybackAfterRebufferMs,
-            backBufferDurationMs = backBufferDurationMs,
-            targetBufferSizeMb = targetBufferSizeMb,
-            vodCacheEnabled = vodCacheEnabled,
-            vodCacheSizeMode = vodCacheSizeMode,
-            vodCacheSizeMb = vodCacheSizeMb,
             streamAutoPlayMode = streamAutoPlayMode,
             streamAutoPlaySource = streamAutoPlaySource,
             streamAutoPlaySelectedAddons = streamAutoPlaySelectedAddons,
@@ -1617,24 +997,6 @@ object PlayerSettingsRepository {
             stillWatchingEnabled = stillWatchingEnabled,
             stillWatchingEpisodeThreshold = stillWatchingEpisodeThreshold,
             useLibass = useLibass,
-            libassRenderType = libassRenderType,
-            libassRenderScale = libassRenderScale,
-            libassRenderMode = libassRenderMode,
-            iosVideoOutputPreset = iosVideoOutputPreset,
-            iosToneMappingMode = iosToneMappingMode,
-            iosTargetPrimaries = iosTargetPrimaries,
-            iosTargetTransfer = iosTargetTransfer,
-            iosHardwareDecoderMode = iosHardwareDecoderMode,
-            iosAudioOutputMode = iosAudioOutputMode,
-            iosExtendedDynamicRangeEnabled = iosExtendedDynamicRangeEnabled,
-            iosTargetColorspaceHintEnabled = iosTargetColorspaceHintEnabled,
-            iosHdrComputePeakEnabled = iosHdrComputePeakEnabled,
-            iosDebandEnabled = iosDebandEnabled,
-            iosInterpolationEnabled = iosInterpolationEnabled,
-            iosBrightness = iosBrightness,
-            iosContrast = iosContrast,
-            iosSaturation = iosSaturation,
-            iosGamma = iosGamma,
             nvidiaRtxSuperResolutionEnabled = nvidiaRtxSuperResolutionEnabled,
             nvidiaRtxHdrEnabled = nvidiaRtxHdrEnabled,
         )

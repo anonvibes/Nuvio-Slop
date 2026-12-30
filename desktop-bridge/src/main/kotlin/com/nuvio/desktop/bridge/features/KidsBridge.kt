@@ -132,6 +132,7 @@ object KidsBridge {
             }
         }
         var policySaved = false
+        var tmdbSyncFailed = false
         var originalRows: List<AddonRow>? = null
         try {
             if (enabled) {
@@ -165,7 +166,7 @@ object KidsBridge {
                 try {
                     com.nuvio.app.core.sync.ProfileSettingsSync.syncKidsTmdbSettings(id)
                 } catch (error: CancellationException) { throw error } catch (_: Exception) {
-                    error("Kids profile saved, but TMDB enrichment setup could not be synced. Re-enter the key and save again to finish setup.")
+                    tmdbSyncFailed = true
                 }
             }
             if (profile.kidsConfigId != null && profile.kidsConfigId != configId) revoke(profile)
@@ -173,6 +174,7 @@ object KidsBridge {
             verdicts.clear()
             loadedPolicies.clear()
             runCatching { verdictStore.remove(storedPolicy(profile)) }
+            if (tmdbSyncFailed) throw BridgeFeatureException("KIDS_TMDB_SYNC_FAILED", "Kids profile saved, but TMDB setup did not sync")
             return ProfilesBridge.snapshot()
         } catch (error: Exception) {
             if (!policySaved) {
@@ -224,10 +226,10 @@ object KidsBridge {
     /** Feature access is unrestricted; title operations retain their rating check. */
     internal suspend fun authorizeContent(method: String, params: JsonObject, requireTitle: suspend (String?, String?) -> Unit) {
         if (method == "streams.load") { requireTitle(params["type"]?.jsonPrimitive?.content, params["parentMetaId"]?.jsonPrimitive?.contentOrNull ?: params["videoId"]?.jsonPrimitive?.contentOrNull); return }
-        if (method.startsWith("details.") && method !in setOf("details.person", "details.entity", "details.entity.page", "details.comments.page")) {
+        if (method.startsWith("details.") && method !in setOf("details.person", "details.entity", "details.entity.page")) {
             requireTitle(params["type"]?.jsonPrimitive?.content, params["id"]?.jsonPrimitive?.content); return
         }
-        if (method in setOf("library.add", "library.remove", "library.membership", "library.setMembership")) {
+        if (method in setOf("library.add", "library.remove")) {
             requireTitle(params["type"]?.jsonPrimitive?.content, params["id"]?.jsonPrimitive?.content); return
         }
     }
@@ -245,6 +247,14 @@ object KidsBridge {
 
     internal data class Ref(val type: String, val id: String)
     private fun mediaRef(type: String?, id: String?): Ref? = if (type in setOf("movie", "series") && !id.isNullOrBlank()) Ref(type!!, id) else null
+    /** Every title referenced anywhere in [data], in the order found. */
+    internal fun references(data: JsonElement): LinkedHashSet<Ref> {
+        val refs = linkedSetOf<Ref>()
+        fun collect(node: JsonElement) { when (node) { is JsonObject -> { reference(node)?.let(refs::add); node.values.forEach(::collect) }; is JsonArray -> node.forEach(::collect); else -> Unit } }
+        collect(data)
+        return refs
+    }
+
     internal fun reference(value: JsonObject): Ref? {
         val parentId = (value["parentMetaId"] as? JsonPrimitive)?.contentOrNull
         val parentType = (value["parentMetaType"] as? JsonPrimitive)?.contentOrNull
@@ -348,9 +358,7 @@ object KidsBridge {
     }
 
     internal suspend fun publishDetailsFor(profile: NuvioProfile, data: JsonObject, isCurrent: () -> Boolean, publish: suspend (JsonObject) -> Unit) {
-        val refs = linkedSetOf<Ref>()
-        fun collect(node: JsonElement) { when (node) { is JsonObject -> { reference(node)?.let(refs::add); node.values.forEach(::collect) }; is JsonArray -> node.forEach(::collect); else -> Unit } }
-        collect(data)
+        val refs = references(data)
         val main = (data["media"] as? JsonObject)?.let(::reference)
         val allowed = (main?.let { check(profile, setOf(it)) } ?: emptySet()).toMutableSet()
         val now = System.currentTimeMillis()
@@ -374,9 +382,7 @@ object KidsBridge {
     private fun cachedHome(data: JsonObject): JsonObject {
         val profile = active ?: return data
         restoreVerdicts(profile)
-        val refs = mutableSetOf<Ref>()
-        fun collect(node: JsonElement) { when (node) { is JsonObject -> { reference(node)?.let(refs::add); node.values.forEach(::collect) }; is JsonArray -> node.forEach(::collect); else -> Unit } }
-        collect(data)
+        val refs = references(data)
         val now = System.currentTimeMillis()
         val allowed = refs.filter { verdicts[verdictKey(profile, it)]?.let { verdict -> verdict.allowed && verdict.expires > now } == true }.toSet()
         val pending = refs.any { verdicts[verdictKey(profile, it)]?.expires?.let { expiry -> expiry > now } != true }
@@ -385,9 +391,7 @@ object KidsBridge {
     }
     suspend fun sanitize(value: JsonElement): JsonElement {
         val profile = active ?: return value
-        val refs = mutableSetOf<Ref>()
-        fun collect(node: JsonElement) { when (node) { is JsonObject -> { reference(node)?.let(refs::add); node.values.forEach(::collect) }; is JsonArray -> node.forEach(::collect); else -> Unit } }
-        collect(value)
+        val refs = references(value)
         return sanitizeDetails(filter(value, check(profile, refs)))
     }
 }

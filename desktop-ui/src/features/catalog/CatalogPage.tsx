@@ -3,7 +3,7 @@ import { Compass, LoaderCircle } from 'lucide-react';
 import { BackButton } from '../../components/BackButton';
 import { useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { call, refreshFeature, useSelector } from '../../bridge';
-import type { Media } from '../../generated/contract';
+import type { Catalog } from '../../generated/contract';
 import { mediaKey, stableKeys } from '../../components/keys';
 import { EmptyState } from '../../components/EmptyState';
 import { InlineError } from '../../components/Status';
@@ -16,23 +16,10 @@ import { useLocale } from '../../i18n/strings';
 import { watchedRowTitle } from '../library/libraryLabels';
 import { requestWatchedArtwork } from '../library/watchedArtwork';
 
-type CatalogState = {
-  key: string | null;
-  source: string | null;
-  title: string;
-  subtitle: string;
-  contentType: string;
-  loading: boolean;
-  hasMore: boolean;
-  error: string | null;
-  items: Media[];
-  firstVisibleItemIndex: number;
-  firstVisibleItemScrollOffset: number;
-};
-const emptyCatalog: CatalogState = { key: null, source: null, title: 'Catalog', subtitle: '', contentType: '', loading: false, hasMore: false, error: null, items: [], firstVisibleItemIndex: 0, firstVisibleItemScrollOffset: 0 };
+const emptyCatalog: Catalog = { key: null, source: null, title: 'Catalog', subtitle: '', contentType: '', loading: false, hasMore: false, error: null, items: [] };
 
 export function CatalogPage() {
-  const catalog = (useSelector((current) => current.catalog) as CatalogState | null) ?? emptyCatalog;
+  const snapshot = useSelector((current) => current.catalog) ?? emptyCatalog;
   const location = useLocation();
   const navigate = useNavigate();
   const { t } = useLocale();
@@ -43,18 +30,25 @@ export function CatalogPage() {
   const profileId = useActiveProfileId();
   const [loadingMore, setLoadingMore] = useState(false);
   const search = new URLSearchParams(location.search);
-  const key = search.get('key') ?? catalog.key ?? '';
-  const source = search.get('source') ?? catalog.source ?? 'home';
+  const key = search.get('key') ?? snapshot.key ?? '';
+  const source = search.get('source') ?? snapshot.source ?? 'home';
+  const [failed, setFailed] = useState('');
+  // A catalog that can no longer be opened must not show whichever one the backend still holds.
+  const gone = failed === `${source}:${key}` && (snapshot.key !== key || snapshot.source !== source);
+  const catalog = gone ? { ...emptyCatalog, error: 'This catalog is no longer available.' } : snapshot;
 
   useEffect(() => {
     const generation = ++listGeneration.current;
+    setFailed('');
     if (!key) return;
     // Watched-tab rows have no Kotlin section to read a title from; the UI names them.
     const params = source === 'watched' ? { key, source, title: watchedRowTitle(t, key), subtitle: t('library_source_watched') } : { key, source };
     void call('catalog.open', params).then(() => {
       if (listGeneration.current === generation) return refreshFeature('catalog', 'catalog.snapshot');
     }).catch(() => {
-      if (listGeneration.current === generation) void refreshFeature('catalog', 'catalog.snapshot');
+      if (listGeneration.current !== generation) return;
+      setFailed(`${source}:${key}`);
+      void refreshFeature('catalog', 'catalog.snapshot');
     });
     return () => { listGeneration.current += 1; };
   }, [key, source]);
@@ -85,9 +79,7 @@ export function CatalogPage() {
     const scroller = document.querySelector<HTMLElement>('.main-area');
     const node = grid.current;
     if (!scroller || !node) return;
-    const saved = navigationType === 'POP' ? readCatalogAnchor(context) ?? {
-      itemKey: null, index: catalog.firstVisibleItemIndex, offset: catalog.firstVisibleItemScrollOffset,
-    } : { itemKey: null, index: 0, offset: 0 };
+    const saved = navigationType === 'POP' ? readCatalogAnchor(context) ?? { itemKey: null, index: 0, offset: 0 } : { itemKey: null, index: 0, offset: 0 };
     restoring.current = true;
     let frame = 0;
     let done = false;
@@ -129,12 +121,14 @@ export function CatalogPage() {
   return <div className="page catalog-page">
     <BackButton className="catalog-back" onClick={() => navigate(-1)} />
     <PageHeader title={catalog.title || 'Catalog'} subtitle={catalog.subtitle || catalog.contentType} />
-    {catalog.error && <InlineError message={catalog.error} onRetry={() => void call('catalog.refresh', {}).catch(() => {})} />}
+    {catalog.error && (catalog.hasMore || catalog.items.length === 0) && <InlineError message={catalog.error} onRetry={gone ? undefined : () => void call('catalog.refresh', {}).catch(() => {})} />}
     {catalog.loading && catalog.items.length === 0 && <div className="loading-block"><LoaderCircle className="spin" size={22} /><span>Loading {catalog.title || 'catalog'}…</span></div>}
     {!catalog.loading && !catalog.error && catalog.items.length === 0 && <EmptyState title="No titles found" message="This catalog did not return any titles." icon={<Compass size={22} />} />}
     {catalog.items.length > 0 && <div className="catalog-grid" ref={grid}>{catalog.items.map((item, index) => <Poster key={itemKeys[index]} item={item} watched={source === 'watched'} onVisible={source === 'watched' && !item.poster ? requestWatchedArtwork : undefined} />)}</div>}
     <div ref={sentinel} className="catalog-sentinel" />
     {(catalog.loading || loadingMore) && catalog.items.length > 0 && <div className="loading-block"><LoaderCircle className="spin" size={20} /><span>Loading more…</span></div>}
-    {!catalog.hasMore && catalog.items.length > 0 && !catalog.loading && <div className="discover-end">You’re all caught up</div>}
+    {!catalog.hasMore && catalog.items.length > 0 && !catalog.loading && (catalog.error
+      ? <InlineError message={catalog.error} onRetry={gone ? undefined : () => void call('catalog.refresh', {}).catch(() => {})} />
+      : <div className="discover-end">You’re all caught up</div>)}
   </div>;
 }

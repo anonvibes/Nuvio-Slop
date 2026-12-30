@@ -69,27 +69,18 @@ object WatchingActions {
 
         if (isCurrentlyWatched) {
             WatchedRepository.unmarkWatched(seriesItems)
-            WatchProgressRepository.clearProgress(
-                videoIds = releasedMainEpisodes.map(meta::episodePlaybackId),
-                parentMetaId = meta.id,
-            )
-            WatchedRepository.updateFullyWatchedSeries(
-                id = meta.id,
-                type = meta.type,
-                isFullyWatched = false,
-            )
         } else {
             WatchedRepository.markWatched(seriesItems)
-            WatchedRepository.updateFullyWatchedSeries(
-                id = meta.id,
-                type = meta.type,
-                isFullyWatched = true,
-            )
-            WatchProgressRepository.clearProgress(
-                videoIds = releasedMainEpisodes.map(meta::episodePlaybackId),
-                parentMetaId = meta.id,
-            )
         }
+        WatchProgressRepository.clearProgress(
+            videoIds = releasedMainEpisodes.map(meta::episodePlaybackId),
+            parentMetaId = meta.id,
+        )
+        WatchedRepository.updateFullyWatchedSeries(
+            id = meta.id,
+            type = meta.type,
+            isFullyWatched = !isCurrentlyWatched,
+        )
     }
 
     fun toggleEpisodeWatched(
@@ -97,21 +88,7 @@ object WatchingActions {
         episode: MetaVideo,
         isCurrentlyWatched: Boolean,
     ) {
-        val watchedItem = meta.toEpisodeWatchedItem(episode)
-        if (isCurrentlyWatched) {
-            WatchedRepository.unmarkWatched(watchedItem)
-            WatchProgressRepository.clearProgress(
-                videoId = meta.episodePlaybackId(episode),
-                parentMetaId = meta.id,
-            )
-        } else {
-            WatchedRepository.markWatched(watchedItem)
-            WatchProgressRepository.clearProgress(
-                videoId = meta.episodePlaybackId(episode),
-                parentMetaId = meta.id,
-            )
-        }
-        reconcileSeriesWatchedState(meta)
+        toggleEpisodesWatched(meta, listOf(episode), isCurrentlyWatched)
     }
 
     fun togglePreviousEpisodesWatched(
@@ -208,17 +185,13 @@ object WatchingActions {
         val watchedItems = episodes.map(meta::toEpisodeWatchedItem)
         if (areCurrentlyWatched) {
             WatchedRepository.unmarkWatched(watchedItems)
-            WatchProgressRepository.clearProgress(
-                videoIds = episodes.map(meta::episodePlaybackId),
-                parentMetaId = meta.id,
-            )
         } else {
             WatchedRepository.markWatched(watchedItems)
-            WatchProgressRepository.clearProgress(
-                videoIds = episodes.map(meta::episodePlaybackId),
-                parentMetaId = meta.id,
-            )
         }
+        WatchProgressRepository.clearProgress(
+            videoIds = episodes.map(meta::episodePlaybackId),
+            parentMetaId = meta.id,
+        )
         reconcileSeriesWatchedState(meta)
     }
 }

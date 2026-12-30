@@ -24,6 +24,19 @@ internal object DialogueSpotPlanner {
     private const val SKIP_START_MS = 3 * 60_000L
     private const val SKIP_END_MS = 6 * 60_000L
 
+    /** Shorter videos have shorter credits and less room: they skip a share of their length instead. */
+    private const val FULL_LENGTH_MS = 20 * 60_000L
+
+    private fun skipStartMs(durationMs: Long) = if (durationMs < FULL_LENGTH_MS) durationMs / 20 else SKIP_START_MS
+
+    private fun skipEndMs(durationMs: Long) = if (durationMs < FULL_LENGTH_MS) durationMs / 10 else SKIP_END_MS
+
+    /** Length of each spot: [spotMs], or all there is of a video too short to hold two of them. */
+    fun spotLengthMs(durationMs: Long, spotMs: Long): Long {
+        val window = durationMs - skipStartMs(durationMs) - skipEndMs(durationMs)
+        return if (durationMs < FULL_LENGTH_MS && window < 2 * spotMs) window.coerceAtLeast(0L) else spotMs
+    }
+
     /**
      * Returns up to [count] spot start times (media ms) of [spotMs] each within [durationMs], after
      * [notBeforeMs] (audio already covered), in the order they should be fetched: the most widely
@@ -36,19 +49,24 @@ internal object DialogueSpotPlanner {
         spotMs: Long,
         notBeforeMs: Long = 0L,
     ): List<Long> {
-        val from = maxOf(SKIP_START_MS, notBeforeMs)
-        val to = durationMs - SKIP_END_MS - spotMs
-        if (count <= 0 || to <= from) return emptyList()
-        val sections = minOf(count, ((to - from) / (2 * spotMs)).toInt()).coerceAtLeast(1)
-        val sectionMs = (to - from) / sections
+        val short = durationMs < FULL_LENGTH_MS
+        val from = maxOf(skipStartMs(durationMs), notBeforeMs)
+        val to = durationMs - skipEndMs(durationMs) - spotMs
+        if (count <= 0 || spotMs <= 0L || to < from || (!short && to == from)) return emptyList()
+        // A short video is packed back to back; a long one leaves room between spots.
+        val span = if (short) to + spotMs - from else to - from
+        val perSpot = if (short) spotMs else 2 * spotMs
+        val sections = minOf(count, (span / perSpot).toInt()).coerceAtLeast(1)
+        val sectionMs = span / sections
         val usable = tracks.filter { it.size > 0 }
         val spots = List(sections) { index ->
             val sectionStart = from + index * sectionMs
-            val sectionEnd = sectionStart + sectionMs
+            val sectionEnd = if (short) sectionStart + sectionMs - spotMs else sectionStart + sectionMs
+            val middle = if (short) (sectionStart + sectionEnd) / 2 else sectionStart + sectionMs / 2
             if (usable.isEmpty()) {
-                sectionStart + sectionMs / 2
+                middle
             } else {
-                var best = sectionStart + sectionMs / 2
+                var best = middle
                 var bestScore = 0.0
                 var start = sectionStart
                 while (start <= sectionEnd) {

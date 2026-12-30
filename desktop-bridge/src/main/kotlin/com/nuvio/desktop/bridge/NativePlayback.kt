@@ -9,8 +9,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.window.WindowState
-import com.nuvio.app.core.ui.NuvioTheme
 import com.nuvio.app.core.ui.ProvideDesktopWindowInsets
+import com.nuvio.app.core.ui.NuvioTheme
 import com.nuvio.app.core.diagnostics.DesktopDiagnostics
 import com.nuvio.app.features.debrid.DirectDebridPlaybackResolver
 import com.nuvio.app.features.debrid.DirectDebridPlayableResult
@@ -43,6 +43,7 @@ import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.features.settings.ThemeSettingsRepository
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.StreamLinkCacheRepository
+import com.nuvio.app.features.streams.StreamsRepository
 import com.nuvio.app.features.player.sanitizePlaybackHeaders
 import com.nuvio.app.features.player.sanitizePlaybackResponseHeaders
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
@@ -69,8 +70,8 @@ import kotlinx.serialization.json.put
 
 /**
  * Transitional player host: reuse the upstream PlayerScreen runtime and JNI host.
- * Browsing is React; video remains native mpv, never HTML <video>. A Tauri-owned
- * cross-platform surface is a separate migration milestone, not assumed JNI interoperability.
+ * Browsing is React; video remains native mpv, never HTML <video>. On Windows the video surface
+ * already sits under the Tauri window; macOS still uses the separate native window.
  */
 class NativePlayback(
     private val onPlaybackStateChanged: (JsonObject) -> Unit = {},
@@ -84,7 +85,7 @@ class NativePlayback(
 
     private class Session(val window: ComposeWindow) {
         val resumePrompt = PlaybackResumePrompt()
-        val closed = CompletableDeferred<Unit>()
+        @Volatile var closed = CompletableDeferred<Unit>()
         var requestBack: (() -> Unit)? = null
     }
     private val mutex = Mutex()
@@ -121,6 +122,9 @@ class NativePlayback(
         playbackPhase = if (DirectDebridPlaybackResolver.shouldResolveToPlayableStream(stream)) "resolving" else "preparing"
         playbackError = null
         publishState()
+        // Read before anything consumes auto-play: the player falls back from, and re-fetches, its own picks.
+        val autoSelected = StreamsRepository.uiState.value.autoPlayStream == stream
+        val fromLinkCache = StreamsRepository.isReusedLink(stream)
         try {
         if (meta == null) throw BridgeFeatureException("DETAILS_UNAVAILABLE", "Load matching title details before starting playback.")
         val selectedStream = com.nuvio.app.features.streams.YouTubeStreamResolver.Default.resolve(stream)
@@ -196,13 +200,13 @@ class NativePlayback(
                 stopLocked()
                 val playbackVideoId = videoId ?: meta.defaultVideoId ?: meta.id
                 val progress = WatchProgressRepository.progressForVideo(playbackVideoId, meta.id, episode?.season, episode?.episode)
-                cacheForReuseIfEnabled(playable, meta, playbackVideoId, episode?.season, episode?.episode)
+                // A reused link keeps the time it was first saved.
+                if (!fromLinkCache) cacheForReuseIfEnabled(playable, meta, playbackVideoId, episode?.season, episode?.episode)
                 val presented = CompletableDeferred<Unit>()
                 withContext(Dispatchers.Swing) {
                     val current = Session(window)
                     session = current
                     current.resumePrompt.enter(playbackVideoId)
-                    window.title = meta.name
                     if (embeddedInTauri) {
                         // Layout-debugging breadcrumb: the Tauri HWND the native
                         // surface is parented under, sampled at attach time.
@@ -214,8 +218,6 @@ class NativePlayback(
                         // actual mpv + controls HWNDs are created directly under Tauri's HWND; keeping
                         // this transparent host visible to AWT preserves the Canvas peer and player
                         // lifecycle while video is shown in the Tauri window.
-                        // Keep this offscreen transparent host visible to AWT so its
-                        // Canvas peer and PlayerScreen lifetime survive playback start.
                         // Hiding it after attach triggers removeNotify(), which disposes
                         // the native player hosted in the separate Tauri HWND.
                         EmbeddedTauriPlayerHost.begin(
@@ -238,8 +240,6 @@ class NativePlayback(
                         window.setLocationRelativeTo(null)
                         EmbeddedTauriPlayerHost.begin(null)
                     }
-                    window.minimumSize = Dimension(640, 360)
-                    window.setSize(1280, 720)
                     window.defaultCloseOperation = javax.swing.WindowConstants.DO_NOTHING_ON_CLOSE
                     window.addWindowListener(object : WindowAdapter() {
                         override fun windowClosing(event: WindowEvent) {
@@ -330,6 +330,18 @@ class NativePlayback(
                                     contentLanguage = meta.language,
                                     onSystemBackHandlerChanged = { current.requestBack = it },
                                     onOpenExternalUrl = ::openExternalUrl,
+                                    // The player closes and the screens open the party's title.
+                                    onOpenPartyMedia = { media ->
+                                        current.requestBack?.invoke()
+                                        onPlaybackStateChanged(buildJsonObject {
+                                            snapshot().forEach { (key, value) -> put(key, value) }
+                                            put("openParty", buildJsonObject {
+                                                put("metaType", media.metaType)
+                                                put("metaId", media.metaId)
+                                                put("videoId", media.videoId ?: media.metaId)
+                                            })
+                                        })
+                                    },
                                     onBack = { release ->
                                         current.resumePrompt.exit()
                                         release(
@@ -346,6 +358,8 @@ class NativePlayback(
                                             { message -> current.closed.completeExceptionally(IllegalStateException(message)) },
                                         )
                                     },
+                                    sourceFromLinkCache = fromLinkCache,
+                                    sourceAutoSelected = autoSelected,
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
@@ -516,6 +530,8 @@ class NativePlayback(
         val current = session ?: return
         playbackState = "stopping"
         playbackPhase = "stopping"
+        // A release that timed out fails `closed` for good; this attempt needs its own answer.
+        if (current.closed.isCancelled) current.closed = CompletableDeferred()
         withContext(Dispatchers.Swing) {
             val back = current.requestBack
             if (back != null) back() else {
@@ -539,7 +555,8 @@ class NativePlayback(
         episode: Int?,
     ) {
         PlayerSettingsRepository.ensureLoaded()
-        if (!PlayerSettingsRepository.uiState.value.streamReuseLastLinkEnabled) return
+        // A media server's link ends with its session.
+        if (!PlayerSettingsRepository.uiState.value.streamReuseLastLinkEnabled || stream.serverTarget != null) return
         val directUrl = stream.playableDirectUrl
         val infoHash = stream.p2pInfoHash
         if (directUrl == null && infoHash == null) return
@@ -566,6 +583,7 @@ class NativePlayback(
             bingeGroup = stream.behaviorHints.bingeGroup,
             streamType = stream.streamType,
             contentLanguage = meta.language,
+            clearKeys = stream.behaviorHints.clearKeys,
         )
     }
 

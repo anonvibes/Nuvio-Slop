@@ -1,7 +1,9 @@
 package com.nuvio.app.features.player.skip
 
+import com.nuvio.app.core.time.isEpisodeReleaseAired
 import com.nuvio.app.features.details.MetaVideo
 import com.nuvio.app.features.watching.domain.isShortPlaceholderDuration
+import com.nuvio.app.features.watchprogress.CurrentDateProvider
 
 object PlayerNextEpisodeRules {
 
@@ -38,6 +40,9 @@ object PlayerNextEpisodeRules {
             it.type in OUTRO_SEGMENT_TYPES && it.startTime * 1_000.0 < durationMs
         }
 
+        val userTriggerMs = userThresholdPositionMs(
+            durationMs, thresholdMode, thresholdPercent, thresholdMinutesBeforeEnd
+        )
         if (outroSegments.isNotEmpty()) {
             // Use the same post-credits detection as the skip button so the
             // next-episode card never appears over a post-credits scene.
@@ -47,9 +52,6 @@ object PlayerNextEpisodeRules {
             if (postCreditsScene != null) {
                 val sceneEndMs = (postCreditsScene.endTime * 1_000.0).toLong()
                     .coerceAtMost(durationMs)
-                val userTriggerMs = userThresholdPositionMs(
-                    durationMs, thresholdMode, thresholdPercent, thresholdMinutesBeforeEnd
-                )
                 val isHeuristic = postCreditsScene.provider == "heuristic"
                 val sceneDurationMs = sceneEndMs - (postCreditsScene.startTime * 1_000.0).toLong()
                 val userThresholdFromEndMs = durationMs - userTriggerMs
@@ -63,32 +65,9 @@ object PlayerNextEpisodeRules {
             }
 
             val latestOutroEndMs = (outroSegments.maxOf { it.endTime } * 1_000.0).toLong()
-            val postOutroGapMs = durationMs - latestOutroEndMs
 
-            // Calculate the user's configured threshold as milliseconds from end.
-            val userThresholdMs = when (thresholdMode) {
-                NextEpisodeThresholdMode.PERCENTAGE -> {
-                    val clampedPercent = thresholdPercent.coerceIn(97f, 100f)
-                    ((1.0 - clampedPercent / 100.0) * durationMs).toLong()
-                }
-                NextEpisodeThresholdMode.MINUTES_BEFORE_END -> {
-                    val clampedMinutes = thresholdMinutesBeforeEnd.coerceIn(0f, 3.5f)
-                    (clampedMinutes * 60_000f).toLong()
-                }
-            }
-
-            return if (postOutroGapMs > userThresholdMs) {
-                when (thresholdMode) {
-                    NextEpisodeThresholdMode.PERCENTAGE -> {
-                        val clampedPercent = thresholdPercent.coerceIn(97f, 100f)
-                        (positionMs.toDouble() / durationMs.toDouble()) >= (clampedPercent / 100.0)
-                    }
-                    NextEpisodeThresholdMode.MINUTES_BEFORE_END -> {
-                        val clampedMinutes = thresholdMinutesBeforeEnd.coerceIn(0f, 3.5f)
-                        val remainingMs = durationMs - positionMs
-                        remainingMs <= (clampedMinutes * 60_000f).toLong()
-                    }
-                }
+            return if (userTriggerMs > latestOutroEndMs) {
+                positionMs >= userTriggerMs
             } else {
                 // Outro ends close to the file end — fire at earliest outro start.
                 positionMs / 1_000.0 >= outroSegments.minOf { it.startTime }
@@ -96,17 +75,7 @@ object PlayerNextEpisodeRules {
         }
 
         // Fallback to the settings threshold when no outro data exists.
-        return when (thresholdMode) {
-            NextEpisodeThresholdMode.PERCENTAGE -> {
-                val clampedPercent = thresholdPercent.coerceIn(97f, 100f)
-                (positionMs.toDouble() / durationMs.toDouble()) >= (clampedPercent / 100.0)
-            }
-            NextEpisodeThresholdMode.MINUTES_BEFORE_END -> {
-                val clampedMinutes = thresholdMinutesBeforeEnd.coerceIn(0f, 3.5f)
-                val remainingMs = durationMs - positionMs
-                remainingMs <= (clampedMinutes * 60_000f).toLong()
-            }
-        }
+        return positionMs >= userTriggerMs
     }
 
     fun postCreditsSkipStartMs(
@@ -122,6 +91,8 @@ object PlayerNextEpisodeRules {
 
     fun hasEpisodeAired(raw: String?): Boolean {
         val value = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return true
+        // A timestamp is an exact moment, as everywhere else; only a plain date is compared by calendar day.
+        if ('T' in value) isEpisodeReleaseAired(value)?.let { return it }
         val dateStr = when {
             value.length >= 10 -> value.substring(0, 10)
             else -> return true
@@ -133,8 +104,8 @@ object PlayerNextEpisodeRules {
         val month = parts[1].toIntOrNull() ?: return true
         val day = parts[2].toIntOrNull() ?: return true
 
-        val today = currentDateComponents()
-        return compareDate(year, month, day, today.year, today.month, today.day) <= 0
+        val (todayYear, todayMonth, todayDay) = CurrentDateProvider.todayIsoDate().split("-").map { it.toInt() }
+        return compareDate(year, month, day, todayYear, todayMonth, todayDay) <= 0
     }
 
     private fun compareDate(
@@ -148,31 +119,26 @@ object PlayerNextEpisodeRules {
 
     val OUTRO_SEGMENT_TYPES = setOf("outro", "ed", "mixed-ed")
 
-    private const val POST_CREDITS_GAP_MS = 5_000L
-
     private fun SkipInterval.findFollowingPostCreditsScene(
         intervals: List<SkipInterval>,
         durationMs: Long,
     ): SkipInterval? {
-        if (type !in OUTRO_SEGMENT_TYPES) return null
         val explicit = intervals.filter {
             it.type.trim().lowercase() == "post-credits" &&
                 it.startTime.isFinite() && it.endTime.isFinite() &&
                 it.startTime >= endTime && it.endTime > it.startTime &&
-                (durationMs <= 0L || it.startTime * 1000.0 < durationMs)
+                it.startTime * 1000.0 < durationMs
         }.minByOrNull { it.startTime }
         if (explicit != null) return explicit
-        if (durationMs > 0L) {
-            val creditsEndMs = (endTime * 1000.0).toLong()
-            val gapMs = durationMs - creditsEndMs
-            if (gapMs > POST_CREDITS_GAP_MS) {
-                return SkipInterval(
-                    startTime = endTime,
-                    endTime = durationMs / 1000.0,
-                    type = "post-credits",
-                    provider = "heuristic",
-                )
-            }
+        val creditsEndMs = (endTime * 1000.0).toLong()
+        val gapMs = durationMs - creditsEndMs
+        if (gapMs > POST_CREDITS_GAP_MS) {
+            return SkipInterval(
+                startTime = endTime,
+                endTime = durationMs / 1000.0,
+                type = "post-credits",
+                provider = "heuristic",
+            )
         }
         return null
     }
@@ -193,7 +159,3 @@ object PlayerNextEpisodeRules {
         }
     }
 }
-
-internal expect fun currentDateComponents(): DateComponents
-
-data class DateComponents(val year: Int, val month: Int, val day: Int)

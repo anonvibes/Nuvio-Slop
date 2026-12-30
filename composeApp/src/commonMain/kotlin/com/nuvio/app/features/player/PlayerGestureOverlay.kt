@@ -59,7 +59,6 @@ internal fun PlayerGestureOverlay(
     renderedFeedback: GestureFeedbackState?,
     useLegacyLayout: Boolean,
     horizontalSafePadding: Dp,
-    horizontalPadding: Dp,
 ) {
     AnimatedVisibility(
         visible = currentFeedback != null,
@@ -78,116 +77,8 @@ internal fun PlayerGestureOverlay(
                             .padding(top = 40.dp),
                     )
                 }
-            } else {
-                (currentFeedback ?: renderedFeedback)?.let { feedback ->
-                    PlayerGestureFeedback(
-                        feedback = feedback,
-                        horizontalSafePadding = horizontalSafePadding,
-                        horizontalPadding = horizontalPadding,
-                    )
-                }
             }
         }
     }
 }
 
-@Composable
-private fun PlayerGestureFeedback(
-    feedback: GestureFeedbackState,
-    horizontalSafePadding: Dp,
-    horizontalPadding: Dp,
-) {
-    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            when (feedback.icon) {
-                GestureFeedbackIcon.Brightness, GestureFeedbackIcon.Volume, GestureFeedbackIcon.VolumeMuted -> {
-                    val isBrightness = feedback.icon == GestureFeedbackIcon.Brightness
-                    val description = stringResource(
-                        if (isBrightness) Res.string.compose_player_brightness else Res.string.compose_player_volume,
-                    )
-                    val level = feedback.level?.coerceIn(0f, 1f) ?: 0f
-                    val trackHeight = minOf(maxHeight / 4, 104.dp)
-                    val animatedLevel by animateFloatAsState(level, tween(80), label = "playerGestureLevel")
-                    val percent = (level * 100f).roundToInt()
-                    Column(
-                        modifier = Modifier
-                            .align(if (isBrightness) Alignment.CenterStart else Alignment.CenterEnd)
-                            .padding(horizontal = horizontalSafePadding + 8.dp)
-                            .width(6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        // Centered on the bar; unbounded width lets the digits overflow the 6dp
-                        // column evenly on both sides so the bar itself never moves.
-                        Text(
-                            text = percent.toString(),
-                            color = Color.White,
-                            style = MaterialTheme.nuvioTypeScale.bodySm.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                shadow = Shadow(Color.Black.copy(alpha = 0.8f), blurRadius = 8f),
-                            ),
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.wrapContentWidth(unbounded = true),
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Box(
-                            modifier = Modifier
-                                .semantics {
-                                    contentDescription = description
-                                    progressBarRangeInfo = ProgressBarRangeInfo(level, 0f..1f)
-                                }
-                                .width(6.dp)
-                                .height(trackHeight)
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(Color.White.copy(alpha = 0.3f)),
-                        ) {
-                            Box(
-                                Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .fillMaxHeight(animatedLevel)
-                                    .background(MaterialTheme.themePalette.accentBrush()),
-                            )
-                        }
-                    }
-                }
-                GestureFeedbackIcon.Speed, GestureFeedbackIcon.SeekForward, GestureFeedbackIcon.SeekBackward -> {
-                    val message = feedback.messageRes?.let { stringResource(it, *feedback.messageArgs.toTypedArray()) }
-                        ?: feedback.message.orEmpty()
-                    val secondaryMessage = feedback.secondaryMessageRes?.let {
-                        stringResource(it, *feedback.secondaryMessageArgs.toTypedArray())
-                    } ?: feedback.secondaryMessage
-                    val shadow = Shadow(Color.Black.copy(alpha = 0.8f), blurRadius = 8f)
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .windowInsetsPadding(WindowInsets.safeContent.only(WindowInsetsSides.Top))
-                            .padding(horizontal = horizontalSafePadding + horizontalPadding)
-                            .padding(top = 40.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = message,
-                            color = Color.White,
-                            style = MaterialTheme.nuvioTypeScale.bodyLg.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                shadow = shadow,
-                            ),
-                        )
-                        secondaryMessage?.let {
-                            Text(
-                                text = it,
-                                color = feedback.secondaryMessageColor ?: Color.White,
-                                style = MaterialTheme.nuvioTypeScale.bodyMd.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    shadow = shadow,
-                                ),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}

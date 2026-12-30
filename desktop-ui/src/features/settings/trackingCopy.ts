@@ -1,6 +1,6 @@
-// Fork-only MDBList copy: no canonical Kotlin source exists for these keys,
-// so they stay English-only. Every other tracking string resolves through the
-// generated locale catalog (scripts/desktop-ui/generate-locales.mjs).
+// MDBList copy, repeated from composeResources/values/strings_mdblist.xml because
+// scripts/desktop-ui/generate-locales.mjs reads only strings.xml, so these stay
+// English-only. Every other tracking string resolves through the generated catalog.
 import { formatPattern, translateActive } from '../../i18n/strings';
 
 const copy: Record<string, string> = {

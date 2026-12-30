@@ -20,27 +20,6 @@ private val failNativeCreate: NativePlayerCreate = { _, _, _, _, _, _, _, _, _, 
 
 class NativePlayerControllerTeardownTest {
     @Test
-    fun completesNavigationOnlyAfterNativeHandleIsDisposed() {
-        val events = Collections.synchronizedList(mutableListOf<String>())
-        val released = CountDownLatch(1)
-        val host = NativePlayerHost()
-        val controller = NativePlayerController(
-            host = host,
-            nativeCreate = failNativeCreate,
-            nativeDispose = { handle -> events += "disposed-$handle" },
-        )
-        controller.setNativeHandleForTest(42L)
-
-        controller.releaseBeforeNavigation {
-            events += "released"
-            released.countDown()
-        }
-
-        assertTrue(released.await(2, TimeUnit.SECONDS))
-        assertEquals(listOf("disposed-42", "released"), events.toList())
-    }
-
-    @Test
     fun releaseInvalidatesPendingAttachBeforeItsNativeCreateCanPublish() {
         val host = NativePlayerHost()
         val controller = NativePlayerController(host = host, nativeCreate = failNativeCreate, nativeDispose = {})

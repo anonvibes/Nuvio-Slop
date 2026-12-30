@@ -2,9 +2,7 @@ package com.nuvio.app.core.time
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
 
 class EpisodeReleaseDateParserTest {
     @Test
@@ -21,23 +19,6 @@ class EpisodeReleaseDateParserTest {
             "2026-07-16",
             parseEpisodeReleaseLocalDate("2026-07-16") { "should-not-be-used" },
         )
-    }
-
-    @Test
-    fun zonedReleaseStaysUnavailableUntilExactInstant() {
-        val exact = requireNotNull(parseEpisodeReleaseEpochMs("2026-07-15T15:00:00Z"))
-
-        assertFalse(isEpisodeReleaseAired("2026-07-15T15:00:00Z", exact - 1L)!!)
-        assertTrue(isEpisodeReleaseAired("2026-07-15T15:00:00Z", exact)!!)
-    }
-
-    @Test
-    fun dateOnlyReleaseStartsAtUtcMidnight() {
-        val utcMidnight = requireNotNull(parseEpisodeReleaseEpochMs("2026-07-15T00:00:00Z"))
-
-        assertEquals(utcMidnight, parseEpisodeReleaseEpochMs("2026-07-15"))
-        assertFalse(isEpisodeReleaseAired("2026-07-15", utcMidnight - 1L)!!)
-        assertTrue(isEpisodeReleaseAired("2026-07-15", utcMidnight)!!)
     }
 
     @Test

@@ -3,6 +3,7 @@ package com.nuvio.app.features.library
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
+import com.nuvio.app.core.time.EpisodeReleaseDatePlatform
 import com.nuvio.app.core.tracking.ensureTrackingProvidersRegistered
 import com.nuvio.app.features.addons.ADDON_LIBRARY_RESOURCE
 import com.nuvio.app.features.addons.AddonEventDispatcher
@@ -13,7 +14,6 @@ import com.nuvio.app.features.library.sync.consumeCursorPages
 import com.nuvio.app.features.library.sync.libraryDeltaPageSize
 import com.nuvio.app.features.library.sync.librarySnapshotPageSize
 import com.nuvio.app.features.profiles.ProfileRepository
-import com.nuvio.app.core.poster.CustomPosterUrlRepository
 import com.nuvio.app.features.servers.ServerItemRef
 import com.nuvio.app.features.tracking.TrackingLibraryProvider
 import com.nuvio.app.features.tracking.TrackingLibraryTab
@@ -37,7 +37,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -104,15 +103,6 @@ object LibraryRepository {
                     }
                 }
             }
-        }
-        syncScope.launch {
-            kotlinx.coroutines.flow.combine(
-                CustomPosterUrlRepository.pattern,
-                CustomPosterUrlRepository.enabledScreens
-            ) { _, _ -> Unit }
-                .distinctUntilChanged()
-                .drop(1)
-                .collectLatest { publish() }
         }
     }
 
@@ -216,6 +206,7 @@ object LibraryRepository {
             )
             if (!isActiveOperation(operationToken)) return
             publish()
+            pushToServer(localState.snapshot(), delayMs = 0L)
             return
         }
 
@@ -251,6 +242,8 @@ object LibraryRepository {
                 log.e(error) { "Failed to pull library from server" }
             }
         }
+        // Changes made offline, or cut off by closing the app, have no other retry.
+        if (isActiveOperation(operationToken)) pushToServer(localState.snapshot(), delayMs = 0L)
     }
 
     private suspend fun pullLibraryDelta(
@@ -329,16 +322,9 @@ object LibraryRepository {
         return toggleLocalSavedInternal(item)
     }
 
-    fun toggleLocalSaved(item: LibraryItem) {
-        ensureLoaded()
-        withAddonLibraryEvent(item.id, item.type) {
-            toggleLocalSavedInternal(item)
-        }
-    }
-
     private fun toggleLocalSavedInternal(item: LibraryItem): TrackingMembershipApplyResult {
         val result = localState.toggle(
-            item.copy(savedAtEpochMs = LibraryClock.nowEpochMs()),
+            item.copy(savedAtEpochMs = EpisodeReleaseDatePlatform.nowEpochMs()),
         )
         if (result.isSaved) {
             log.i {
@@ -359,7 +345,7 @@ object LibraryRepository {
 
     fun save(item: LibraryItem) {
         ensureLoaded()
-        val snapshot = localState.upsert(item.copy(savedAtEpochMs = LibraryClock.nowEpochMs()))
+        val snapshot = localState.upsert(item.copy(savedAtEpochMs = EpisodeReleaseDatePlatform.nowEpochMs()))
         log.i {
             "Saving local library item item=${item.id} type=${item.type} profile=${snapshot.token.profileId}"
         }
@@ -426,19 +412,6 @@ object LibraryRepository {
         ).filter { tab ->
             item == null || (tab.supportsContentType(item.type) && (!item.isServerItem || tab.key == LOCAL_LIBRARY_LIST_KEY))
         }
-
-    internal fun listManagementContext(): LibraryManagementContext? {
-        val source = effectiveLibrarySourceMode()
-        val provider = activeLibraryProvider(source) ?: return null
-        if (provider.listManager == null) return null
-        val account = TrackingProviderRegistry.authProvider(provider.providerId) ?: return null
-        return LibraryManagementContext(ProfileRepository.activeProfileId, source, account.accountGeneration)
-    }
-
-    internal fun listManager(context: LibraryManagementContext): com.nuvio.app.features.tracking.TrackingListManager {
-        check(context == listManagementContext()) { "Library account changed" }
-        return requireNotNull(activeLibraryProvider(context.source)?.listManager)
-    }
 
     suspend fun getMembershipSnapshot(item: LibraryItem): Map<String, Boolean> {
         ensureLoaded()
@@ -549,40 +522,6 @@ object LibraryRepository {
         return TrackingMembershipApplyResult(resolutions = resolutions)
     }
 
-    suspend fun removeFromList(
-        item: LibraryItem,
-        listKey: String,
-        confirmedRemovalProviders: Set<TrackingProviderId> = emptySet(),
-    ): TrackingMembershipApplyResult = withAddonLibraryEvent(item.id, item.type) {
-        removeFromListInternal(item, listKey, confirmedRemovalProviders)
-    }
-
-    private suspend fun removeFromListInternal(
-        item: LibraryItem,
-        listKey: String,
-        confirmedRemovalProviders: Set<TrackingProviderId>,
-    ): TrackingMembershipApplyResult {
-        ensureLoaded()
-        val targetProvider = TrackingProviderRegistry.connectedLibraryProviders()
-            .firstOrNull { provider -> provider.snapshot().tabs.any { tab -> tab.key == listKey } }
-        val currentMembership = if (listKey == LOCAL_LIBRARY_LIST_KEY) {
-            mapOf(LOCAL_LIBRARY_LIST_KEY to localState.contains(item.id, item.type))
-        } else {
-            targetProvider?.membership(item).orEmpty()
-        }
-        val desiredMembership = libraryMembershipWithRemovedList(
-            currentMembership = currentMembership,
-            listKey = listKey,
-        )
-        return applyMembershipChanges(
-            item = item,
-            desiredMembership = desiredMembership,
-            confirmedRemovalProviders = confirmedRemovalProviders,
-            targetProviderIds = targetProvider?.let { provider -> setOf(provider.providerId) }.orEmpty(),
-            updateLocal = listKey == LOCAL_LIBRARY_LIST_KEY,
-        )
-    }
-
     private fun pushToServer(
         snapshot: LibraryLocalSnapshot,
         delayMs: Long = pushDebounceMs,
@@ -601,38 +540,32 @@ object LibraryRepository {
         val pushJob = syncScope.launch(start = CoroutineStart.LAZY) {
             delay(delayMs)
             nuvioSyncMutex.withLock {
-                if (!localState.isCurrent(snapshot)) {
-                    val current = localState.snapshot()
-                    log.d {
-                        "Skipping stale debounced library push scheduled=${snapshot.token} " +
-                            "current=${current.token} scheduledRevision=${snapshot.revision} " +
-                            "currentRevision=${current.revision}"
-                    }
-                    return@withLock
-                }
+                // A pull may have run since this was scheduled, so send what is pending now.
+                val pending = localState.snapshot()
+                if (pending.token != snapshot.token || !pending.hasPendingPush) return@withLock
                 val currentAuthState = AuthRepository.state.value
                 if (currentAuthState !is AuthState.Authenticated || currentAuthState.isAnonymous) {
                     return@withLock
                 }
                 runCatching {
-                    val itemsByKey = snapshot.items.associateBy { item ->
+                    val itemsByKey = pending.items.associateBy { item ->
                         libraryItemKey(item.id, item.type)
                     }
-                    val upsertItems = snapshot.pendingUpsertKeys.mapNotNull { key ->
+                    val upsertItems = pending.pendingUpsertKeys.mapNotNull { key ->
                         itemsByKey[libraryItemKey(key.contentId, key.contentType)]
                     }.filterNot { ServerItemRef.isServerId(it.id) }
                     syncAdapter.pushItems(profileId, upsertItems)
-                    syncAdapter.deleteItems(profileId, snapshot.pendingDeleteKeys.filterNot { ServerItemRef.isServerId(it.contentId) })
-                    localState.markPushCompleted(snapshot)?.let(::persist)
+                    syncAdapter.deleteItems(profileId, pending.pendingDeleteKeys.filterNot { ServerItemRef.isServerId(it.contentId) })
+                    localState.markPushCompleted(pending)?.let(::persist)
                     log.i {
                         "Library delta push completed profile=$profileId " +
-                            "upserts=${upsertItems.size} deletes=${snapshot.pendingDeleteKeys.size}"
+                            "upserts=${upsertItems.size} deletes=${pending.pendingDeleteKeys.size}"
                     }
                 }.onFailure { error ->
                     if (error is CancellationException) throw error
                     log.e(error) {
                         "Failed to push library delta profile=$profileId " +
-                            "upserts=${snapshot.pendingUpsertKeys.size} deletes=${snapshot.pendingDeleteKeys.size}"
+                            "upserts=${pending.pendingUpsertKeys.size} deletes=${pending.pendingDeleteKeys.size}"
                     }
                 }
             }
@@ -784,14 +717,6 @@ internal fun libraryMembershipWithLocal(
 ): Map<String, Boolean> =
     linkedMapOf<String, Boolean>(LOCAL_LIBRARY_LIST_KEY to inLocal).apply {
         putAll(providerMembership)
-    }
-
-internal fun libraryMembershipWithRemovedList(
-    currentMembership: Map<String, Boolean>,
-    listKey: String,
-): Map<String, Boolean> =
-    currentMembership.toMutableMap().apply {
-        this[listKey] = false
     }
 
 internal fun String.toLibraryDisplayTitle(): String {

@@ -27,14 +27,6 @@ internal suspend fun PlayerScreenRuntime.loadChaptersIfNeeded() {
     onChaptersLoaded(loaded)
 }
 
-internal fun PlayerScreenRuntime.openChaptersPanel() {
-    if (chapters.isEmpty()) return
-    showChaptersPanel = true
-    showSourcesPanel = false
-    showEpisodesPanel = false
-    controlsVisible = false
-}
-
 internal fun PlayerScreenRuntime.selectChapter(index: Int) {
     val chapter = chapters.getOrNull(index) ?: return
     showChaptersPanel = false
@@ -55,14 +47,12 @@ private fun PlayerScreenRuntime.onChaptersLoaded(chapters: List<PlayerChapter>) 
     }
 }
 
-private fun PlayerScreenRuntime.tryComputeChapterSkipIntervals(): Boolean {
-    val chapters = skipDetectionChapters.takeIf { it.size >= 2 } ?: return false
-    val durationMs = playbackSnapshot.durationMs.takeIf { it > 0L } ?: return false
-    if (skipChaptersComputedForDuration == durationMs) return false
+private fun PlayerScreenRuntime.tryComputeChapterSkipIntervals() {
+    val chapters = skipDetectionChapters.takeIf { it.size >= 2 } ?: return
+    val durationMs = playbackSnapshot.durationMs.takeIf { it > 0L } ?: return
     skipChaptersComputedForDuration = durationMs
     chapterSkipIntervals = ChapterSkipIntervals.fromChapters(chapters, durationMs)
     recomputeMergedSkipIntervals()
-    return true
 }
 
 /**

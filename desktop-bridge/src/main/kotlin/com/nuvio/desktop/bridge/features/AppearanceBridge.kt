@@ -78,7 +78,6 @@ object AppearanceBridge {
             AppIconRepository.select(icon)
             snapshot()
         }
-        "posters.snapshot" -> posterSnapshot()
         "posters.setPattern" -> { CustomPosterUrlRepository.setPattern(params.str("pattern")); posterSnapshot() }
         "posters.clearPattern" -> { CustomPosterUrlRepository.clearPattern(); posterSnapshot() }
         "posters.setScreenEnabled" -> {
@@ -86,7 +85,6 @@ object AppearanceBridge {
         }
         "posters.setCardStyle" -> posterStyle(params)
         "posters.setCardDepth" -> cardDepth(params)
-        "homePreferences.snapshot" -> { synchronizeHomeCatalogs(); homePreferencesSnapshot() }
         "homePreferences.setHeroEnabled" -> { HomeCatalogSettingsRepository.setHeroEnabled(params.bool("enabled")); homePreferencesSnapshot() }
         "homePreferences.setShowCatalogType" -> { HomeCatalogSettingsRepository.setShowCatalogType(params.bool("enabled")); homePreferencesSnapshot() }
         "homePreferences.setHideUnreleasedContent" -> { HomeCatalogSettingsRepository.setHideUnreleasedContent(params.bool("enabled")); homePreferencesSnapshot() }
@@ -97,23 +95,17 @@ object AppearanceBridge {
         "homePreferences.reset" -> { HomeCatalogSettingsRepository.resetToDefaults(); homePreferencesSnapshot() }
         "homePreferences.move" -> {
             val targetKey = params["targetKey"]?.jsonPrimitive?.contentOrNull
-            if (targetKey != null) {
-                val items = HomeCatalogSettingsRepository.uiState.value.items
-                val from = items.indexOfFirst { it.key == params.str("key") }
-                val to = items.indexOfFirst { it.key == targetKey }
-                if (from < 0 || to < 0) throw BridgeFeatureException("INVALID_ARGUMENT", "Unknown Home catalog")
-                if (items[from].isPinnedToTop || items[to].isPinnedToTop) {
-                    throw BridgeFeatureException("INVALID_ARGUMENT", "Remove pin to top from collection to move")
-                }
-                HomeCatalogSettingsRepository.moveByIndex(from, to)
-            } else when (params.str("direction").lowercase()) {
-                "up" -> HomeCatalogSettingsRepository.moveUp(params.str("key"))
-                "down" -> HomeCatalogSettingsRepository.moveDown(params.str("key"))
-                else -> throw BridgeFeatureException("INVALID_ARGUMENT", "direction must be up or down")
+            if (targetKey == null) throw BridgeFeatureException("INVALID_ARGUMENT", "targetKey is required")
+            val items = HomeCatalogSettingsRepository.uiState.value.items
+            val from = items.indexOfFirst { it.key == params.str("key") }
+            val to = items.indexOfFirst { it.key == targetKey }
+            if (from < 0 || to < 0) throw BridgeFeatureException("INVALID_ARGUMENT", "Unknown Home catalog")
+            if (items[from].isPinnedToTop || items[to].isPinnedToTop) {
+                throw BridgeFeatureException("INVALID_ARGUMENT", "Remove pin to top from collection to move")
             }
+            HomeCatalogSettingsRepository.moveByIndex(from, to)
             homePreferencesSnapshot()
         }
-        "continueWatching.snapshot" -> continueWatchingSnapshot()
         "continueWatching.setVisible" -> { ContinueWatchingPreferencesRepository.setVisible(params.bool("enabled")); continueWatchingSnapshot() }
         "continueWatching.setStyle" -> { ContinueWatchingPreferencesRepository.setStyle(enumValue<ContinueWatchingSectionStyle>(params.str("style"))); continueWatchingSnapshot() }
         "continueWatching.setUpNextFromFurthestEpisode" -> { ContinueWatchingPreferencesRepository.setUpNextFromFurthestEpisode(params.bool("enabled")); continueWatchingSnapshot() }
@@ -123,8 +115,6 @@ object AppearanceBridge {
         "continueWatching.setShowResumePromptOnLaunch" -> { ContinueWatchingPreferencesRepository.setShowResumePromptOnLaunch(params.bool("enabled")); continueWatchingSnapshot() }
         "continueWatching.setClickAction" -> { ContinueWatchingPreferencesRepository.setClickAction(enumValue<ContinueWatchingClickAction>(params.str("clickAction"))); continueWatchingSnapshot() }
         "continueWatching.setSortMode" -> { ContinueWatchingPreferencesRepository.setSortMode(enumValue<ContinueWatchingSortMode>(params.str("sortMode"))); continueWatchingSnapshot() }
-        "continueWatching.dismissNextUp" -> { ContinueWatchingPreferencesRepository.addDismissedNextUpKey(params.str("key")); continueWatchingSnapshot() }
-        "continueWatching.removeDismissedForContent" -> { ContinueWatchingPreferencesRepository.removeDismissedNextUpKeysForContent(params.str("contentId")); continueWatchingSnapshot() }
         else -> null
     }
 
@@ -158,7 +148,9 @@ object AppearanceBridge {
         put("appIcon", buildJsonObject {
             put("selected", AppIconRepository.state.value.selected.key)
             put("changeFailed", AppIconRepository.state.value.changeFailed)
-            put("options", JsonArray(AppIconOption.entries.map { JsonPrimitive(it.key) }))
+            // A Mac cannot change its icon from here (the signed app bundle holds it), so none is offered.
+            val icons = if (System.getProperty("os.name").orEmpty().startsWith("Mac")) emptyList() else AppIconOption.entries
+            put("options", JsonArray(icons.map { JsonPrimitive(it.key) }))
         })
     }
 
@@ -166,7 +158,6 @@ object AppearanceBridge {
         CustomPosterUrlRepository.ensureLoaded()
         return buildJsonObject {
             put("pattern", CustomPosterUrlRepository.pattern.value)
-            put("enabledScreens", JsonArray(CustomPosterScreen.entries.map { JsonPrimitive(it.key) }))
             put("activeScreens", JsonArray(CustomPosterUrlRepository.enabledScreens.value.map { JsonPrimitive(it.key) }.sortedBy { it.content }))
         }
     }
@@ -202,7 +193,6 @@ object AppearanceBridge {
             put("blurNextUp", state.blurNextUp); put("showResumePromptOnLaunch", state.showResumePromptOnLaunch)
             put("sortMode", state.sortMode.name.lowercase())
             put("clickAction", state.clickAction.name.lowercase())
-            put("dismissedNextUpKeys", JsonArray(state.dismissedNextUpKeys.sorted().map(::JsonPrimitive)))
         }
     }
 

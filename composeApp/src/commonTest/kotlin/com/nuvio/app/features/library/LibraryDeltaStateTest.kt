@@ -130,23 +130,23 @@ class LibraryDeltaStateTest {
         assertTrue(snapshot.items.isEmpty())
         assertEquals(listOf("item"), snapshot.pendingDeleteKeys.map { it.contentId })
     }
-
-    private fun loadedState(items: List<LibraryItem>): LibraryLocalState {
-        val state = LibraryLocalState()
-        val token = state.beginProfileLoad(profileId = 1).snapshot.token
-        state.completeProfileLoad(
-            token = token,
-            activeProfileId = 1,
-            items = items,
-        )
-        return state
-    }
-
-    private fun libraryItem(id: String): LibraryItem =
-        LibraryItem(
-            id = id,
-            type = "movie",
-            name = id,
-            savedAtEpochMs = 1L,
-        )
 }
+
+internal fun loadedState(items: List<LibraryItem> = emptyList()): LibraryLocalState {
+    val state = LibraryLocalState()
+    val token = state.beginProfileLoad(profileId = 1).snapshot.token
+    state.completeProfileLoad(
+        token = token,
+        activeProfileId = 1,
+        items = items,
+    )
+    return state
+}
+
+internal fun libraryItem(id: String, savedAtEpochMs: Long = 1L): LibraryItem =
+    LibraryItem(
+        id = id,
+        type = "movie",
+        name = id,
+        savedAtEpochMs = savedAtEpochMs,
+    )

@@ -2,7 +2,7 @@ import { useLayoutEffect, useEffect, useRef, useState, type ReactNode } from 're
 import { Download, LoaderCircle, Settings } from 'lucide-react';
 import { useInRouterContext, useLocation, useNavigate } from 'react-router-dom';
 import { call, useFeatureSnapshot } from '../../bridge';
-import { DATA_USE_TITLES } from './BitrateControls';
+import { DATA_USE_TITLES, TIER_LABELS } from './BitrateControls';
 import type { DownloadFilter } from './DownloadFilters';
 import { BottomSheet } from '../../components/BottomSheet';
 import { notifyDownloadStarted } from './DownloadNotifications';
@@ -13,12 +13,12 @@ export type QualityOption = { id: string; tier: string; sizeBytes: number | null
 type QualityOptions = { options: QualityOption[]; loadedStreams: number; runtimeKnown: boolean };
 type Phase = { kind: 'loading' } | { kind: 'ready'; result: QualityOptions } | { kind: 'error'; message: string };
 
-const TIER_LABELS: Record<string, [string, string]> = {
-  uhd_4k: ['4K', 'Ultra HD'],
-  fhd_1080: ['1080p', 'Full HD'],
-  hd_720: ['720p', 'HD'],
+const TIER_NAMES: Record<string, string> = {
+  uhd_4k: 'Ultra HD',
+  fhd_1080: 'Full HD',
+  hd_720: 'HD',
   // Only sent when 1080p is the top quality (no 4K), as a smaller-file choice.
-  sd: ['480p', 'SD'],
+  sd: 'SD',
 };
 
 export function formatDownloadSize(bytes: number | null) {
@@ -103,7 +103,8 @@ export function QualityDownloadSheet({ type, id, videoId, subtitle, open, onClos
         <p className="nuvio-bottom-sheet-note">{dataUseSummary(filter)}</p>
         <div className="quality-download-options" role="group" aria-label="Download quality">
           {phase.result.options.map(option => {
-            const [tierLabel, name] = TIER_LABELS[option.tier] ?? [option.tier, ''];
+            const tierLabel = TIER_LABELS[option.tier] ?? option.tier;
+            const name = TIER_NAMES[option.tier] ?? '';
             // HDR is only called out on 4K, and only when this particular file is HDR.
             const label = option.tier === 'uhd_4k' && option.hdr ? `${tierLabel} HDR` : tierLabel;
             // Every stream of this quality is over the data saver budget: this is the smallest, offered anyway.

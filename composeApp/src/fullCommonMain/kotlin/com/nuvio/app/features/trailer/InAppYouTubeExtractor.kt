@@ -1,6 +1,7 @@
 package com.nuvio.app.features.trailer
 
 import co.touchlab.kermit.Logger
+import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -237,28 +238,7 @@ class InAppYouTubeExtractor {
                     val mimeType = format.stringValue("mimeType").orEmpty()
                     if (!mimeType.contains("video/") && mimeType.isNotBlank()) continue
 
-                    val height = (
-                        format.numberValue("height")
-                            ?: parseQualityLabel(format.stringValue("qualityLabel"))?.toDouble()
-                            ?: 0.0
-                        ).toInt()
-                    val fps = (format.numberValue("fps") ?: 0.0).toInt()
-                    val bitrate = format.numberValue("bitrate")
-                        ?: format.numberValue("averageBitrate")
-                        ?: 0.0
-
-                    progressive += StreamCandidate(
-                        client = client.key,
-                        priority = client.priority,
-                        url = url,
-                        score = videoScore(height, fps, bitrate),
-                        bitrate = bitrate.toLong(),
-                        mimeType = mimeType,
-                        hasN = hasNParam(url),
-                        height = height,
-                        fps = fps,
-                        ext = if (mimeType.contains("webm")) "webm" else "mp4",
-                    )
+                    progressive += videoCandidate(format, client, url, mimeType)
                 }
 
                 for (format in streamingData.listObjectValue("adaptiveFormats")) {
@@ -268,28 +248,7 @@ class InAppYouTubeExtractor {
                     val hasAudio = mimeType.contains("audio/") || mimeType.startsWith("audio/")
 
                     if (hasVideo) {
-                        val height = (
-                            format.numberValue("height")
-                                ?: parseQualityLabel(format.stringValue("qualityLabel"))?.toDouble()
-                                ?: 0.0
-                            ).toInt()
-                        val fps = (format.numberValue("fps") ?: 0.0).toInt()
-                        val bitrate = format.numberValue("bitrate")
-                            ?: format.numberValue("averageBitrate")
-                            ?: 0.0
-
-                        adaptiveVideo += StreamCandidate(
-                            client = client.key,
-                            priority = client.priority,
-                            url = url,
-                            score = videoScore(height, fps, bitrate),
-                            bitrate = bitrate.toLong(),
-                            mimeType = mimeType,
-                            hasN = hasNParam(url),
-                            height = height,
-                            fps = fps,
-                            ext = if (mimeType.contains("webm")) "webm" else "mp4",
-                        )
+                        adaptiveVideo += videoCandidate(format, client, url, mimeType)
                     } else if (hasAudio) {
                         val bitrate = format.numberValue("bitrate")
                             ?: format.numberValue("averageBitrate")
@@ -336,7 +295,8 @@ class InAppYouTubeExtractor {
         }
 
         var bestManifest: ManifestCandidate? = null
-        for ((clientKey, priority, manifestUrl) in manifestUrls) {
+        // The screens play separate tracks or one file, never HLS, so do not wait for those playlists.
+        for ((clientKey, priority, manifestUrl) in if (webPlayable) emptyList() else manifestUrls) {
             runCatching {
                 val variant = parseHlsManifest(manifestUrl) ?: return@runCatching
                 val candidate = ManifestCandidate(
@@ -412,6 +372,30 @@ class InAppYouTubeExtractor {
         )
     }
 
+    private fun videoCandidate(format: JsonObject, client: YouTubeClient, url: String, mimeType: String): StreamCandidate {
+        val height = (
+            format.numberValue("height")
+                ?: parseQualityLabel(format.stringValue("qualityLabel"))?.toDouble()
+                ?: 0.0
+            ).toInt()
+        val fps = (format.numberValue("fps") ?: 0.0).toInt()
+        val bitrate = format.numberValue("bitrate")
+            ?: format.numberValue("averageBitrate")
+            ?: 0.0
+        return StreamCandidate(
+            client = client.key,
+            priority = client.priority,
+            url = url,
+            score = videoScore(height, fps, bitrate),
+            bitrate = bitrate.toLong(),
+            mimeType = mimeType,
+            hasN = hasNParam(url),
+            height = height,
+            fps = fps,
+            ext = if (mimeType.contains("webm")) "webm" else "mp4",
+        )
+    }
+
     private suspend fun singleUrlSource(
         bestManifest: ManifestCandidate?,
         bestProgressive: StreamCandidate?,
@@ -442,7 +426,7 @@ class InAppYouTubeExtractor {
         client: YouTubeClient,
         visitorData: String?,
     ): JsonObject {
-        val endpoint = "https://www.youtube.com/youtubei/v1/player?key=${encodeUrlComponent(apiKey)}"
+        val endpoint = "https://www.youtube.com/youtubei/v1/player?key=${apiKey.encodeURLParameter()}"
 
         val headers = buildMap {
             putAll(TrailerExtractionPlatform.defaultHeaders)
@@ -504,7 +488,7 @@ class InAppYouTubeExtractor {
             val line = lines[index]
             if (!line.startsWith("#EXT-X-STREAM-INF:")) continue
 
-            val attrs = parseHlsAttributeList(line)
+            val attrs = hlsAttributes(line)
             val nextLine = lines.getOrNull(index + 1) ?: continue
             if (nextLine.startsWith("#")) continue
 
@@ -513,7 +497,7 @@ class InAppYouTubeExtractor {
             val bandwidth = attrs["BANDWIDTH"]?.toLongOrNull() ?: 0L
 
             val candidate = ManifestBestVariant(
-                url = absolutizeUrl(manifestUrl, nextLine),
+                url = absoluteHlsUri(manifestUrl, nextLine),
                 width = width,
                 height = height,
                 bandwidth = bandwidth,
@@ -572,54 +556,6 @@ class InAppYouTubeExtractor {
         return WatchConfig(apiKey = apiKey, visitorData = visitorData)
     }
 
-    private fun parseHlsAttributeList(line: String): Map<String, String> {
-        val index = line.indexOf(':')
-        if (index == -1) return emptyMap()
-
-        val raw = line.substring(index + 1)
-        val out = LinkedHashMap<String, String>()
-        val key = StringBuilder()
-        val value = StringBuilder()
-        var inKey = true
-        var inQuote = false
-
-        for (ch in raw) {
-            if (inKey) {
-                if (ch == '=') {
-                    inKey = false
-                } else {
-                    key.append(ch)
-                }
-                continue
-            }
-
-            if (ch == '"') {
-                inQuote = !inQuote
-                continue
-            }
-
-            if (ch == ',' && !inQuote) {
-                val parsedKey = key.toString().trim()
-                if (parsedKey.isNotEmpty()) {
-                    out[parsedKey] = value.toString().trim()
-                }
-                key.clear()
-                value.clear()
-                inKey = true
-                continue
-            }
-
-            value.append(ch)
-        }
-
-        val lastKey = key.toString().trim()
-        if (lastKey.isNotEmpty()) {
-            out[lastKey] = value.toString().trim()
-        }
-
-        return out
-    }
-
     private fun parseResolution(raw: String): Pair<Int, Int> {
         val parts = raw.split('x')
         if (parts.size != 2) return 0 to 0
@@ -671,27 +607,6 @@ class InAppYouTubeExtractor {
         }
     }
 
-    private fun absolutizeUrl(baseUrl: String, maybeRelative: String): String {
-        if (maybeRelative.startsWith("http://") || maybeRelative.startsWith("https://")) {
-            return maybeRelative
-        }
-        if (maybeRelative.startsWith('/')) {
-            val scheme = baseUrl.substringBefore("://", "https")
-            val host = baseUrl.substringAfter("://", "").substringBefore('/')
-            return if (host.isNotBlank()) "$scheme://$host$maybeRelative" else maybeRelative
-        }
-        val baseDir = baseUrl.substringBeforeLast('/', missingDelimiterValue = baseUrl)
-        return "$baseDir/$maybeRelative"
-    }
-
-    private fun encodeUrlComponent(value: String): String {
-        return value
-            .replace("%", "%25")
-            .replace("+", "%2B")
-            .replace(" ", "%20")
-            .replace("&", "%26")
-            .replace("=", "%3D")
-    }
 }
 
 private data class ParsedUrl(
@@ -775,25 +690,9 @@ private fun jsonObjectOf(vararg pairs: Pair<String, Any?>): JsonObject {
 private fun toJsonElement(value: Any): JsonElement {
     return when (value) {
         is JsonElement -> value
-        is JsonObject -> value
         is String -> JsonPrimitive(value)
         is Boolean -> JsonPrimitive(value)
         is Int -> JsonPrimitive(value)
-        is Long -> JsonPrimitive(value)
-        is Double -> JsonPrimitive(value)
-        is Float -> JsonPrimitive(value)
-        is Number -> JsonPrimitive(value.toDouble())
-        is Map<*, *> -> {
-            val map = LinkedHashMap<String, JsonElement>()
-            value.forEach { (key, nestedValue) ->
-                val parsedKey = key?.toString() ?: return@forEach
-                if (nestedValue != null) {
-                    map[parsedKey] = toJsonElement(nestedValue)
-                }
-            }
-            JsonObject(map)
-        }
-        is List<*> -> JsonArray(value.mapNotNull { it?.let(::toJsonElement) })
         else -> JsonPrimitive(value.toString())
     }
 }

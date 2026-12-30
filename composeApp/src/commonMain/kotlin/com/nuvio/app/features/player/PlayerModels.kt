@@ -1,17 +1,5 @@
 package com.nuvio.app.features.player
 
-import androidx.compose.runtime.Composable
-import nuvio.composeapp.generated.resources.Res
-import nuvio.composeapp.generated.resources.player_ios_hardware_decoder_off
-import nuvio.composeapp.generated.resources.player_ios_preset_compatibility_desc
-import nuvio.composeapp.generated.resources.player_ios_preset_compatibility_label
-import nuvio.composeapp.generated.resources.player_ios_preset_custom_desc
-import nuvio.composeapp.generated.resources.player_ios_preset_custom_label
-import nuvio.composeapp.generated.resources.player_ios_preset_native_edr_desc
-import nuvio.composeapp.generated.resources.player_ios_preset_native_edr_label
-import nuvio.composeapp.generated.resources.player_ios_preset_sdr_tone_mapped_desc
-import nuvio.composeapp.generated.resources.player_ios_preset_sdr_tone_mapped_label
-import org.jetbrains.compose.resources.stringResource
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
@@ -58,94 +46,6 @@ data class PlayerLaunch(
     val sourceAutoSelected: Boolean = false,
 )
 
-object PlayerLaunchStore {
-    /**
-     * Hard cap on the launches kept in memory. A launch carries the whole playback payload
-     * (headers, subtitles, stream metadata), so only the most recent ones are retained.
-     */
-    private const val MAX_LAUNCHES = 8
-
-    /**
-     * How long a launch stays readable after the player screen went away. A configuration
-     * change disposes and recreates the composition and the player re-reads its launch from
-     * the store, so the payload has to outlive the disposal by a small margin.
-     */
-    private const val EXITED_LAUNCH_GRACE_MS = 30_000L
-
-    private val exitClock = TimeSource.Monotonic
-
-    private var nextLaunchId = 1L
-    private val launches = mutableMapOf<Long, LaunchEntry>()
-
-    private data class LaunchEntry(
-        val launch: PlayerLaunch,
-        /** Set once the player screen for this launch is gone. */
-        val exitedAt: TimeMark? = null,
-    )
-
-    fun put(launch: PlayerLaunch): Long {
-        val launchId = nextLaunchId++
-        launches[launchId] = LaunchEntry(launch)
-        prune()
-        return launchId
-    }
-
-    fun get(launchId: Long): PlayerLaunch? {
-        prune()
-        val entry = launches[launchId] ?: return null
-        if (entry.exitedAt != null) {
-            // The player came back (configuration change): reclaim the launch.
-            launches[launchId] = entry.copy(exitedAt = null)
-        }
-        return entry.launch
-    }
-
-    fun update(launchId: Long, transform: (PlayerLaunch) -> PlayerLaunch) {
-        val entry = launches[launchId] ?: return
-        launches[launchId] = entry.copy(launch = transform(entry.launch))
-    }
-
-    fun remove(launchId: Long) {
-        launches.remove(launchId)
-    }
-
-    fun clear() {
-        nextLaunchId = 1L
-        launches.clear()
-    }
-
-    /**
-     * Called when the player screen goes away: the launch is dropped as soon as the restore
-     * window expires, so leaving the player does not keep the payload alive for the session.
-     */
-    fun markExited(launchId: Long) {
-        val entry = launches[launchId] ?: return
-        launches[launchId] = entry.copy(exitedAt = exitClock.markNow())
-    }
-
-    /** Number of launches currently held by the store. */
-    internal val size: Int get() = launches.size
-
-    private fun prune() {
-        val expired = launches.entries
-            .filter { (_, entry) ->
-                val exitedAt = entry.exitedAt
-                exitedAt != null && exitedAt.elapsedNow() >= EXITED_LAUNCH_GRACE_MS.milliseconds
-            }
-            .map { it.key }
-        expired.forEach { launches.remove(it) }
-
-        while (launches.size > MAX_LAUNCHES) {
-            // Prefer dropping launches whose player already exited, oldest first.
-            val victim = launches.entries
-                .filter { it.value.exitedAt != null }
-                .minByOrNull { it.key }
-                ?: launches.entries.minByOrNull { it.key }
-                ?: break
-            launches.remove(victim.key)
-        }
-    }
-}
 
 enum class PlayerResizeMode {
     Fit,
@@ -265,28 +165,6 @@ enum class IosAudioOutputMode(
     }
 }
 
-@Composable
-fun IosVideoOutputPreset.localizedLabel(): String = when (this) {
-    IosVideoOutputPreset.NativeEdr -> stringResource(Res.string.player_ios_preset_native_edr_label)
-    IosVideoOutputPreset.SdrToneMapped -> stringResource(Res.string.player_ios_preset_sdr_tone_mapped_label)
-    IosVideoOutputPreset.Compatibility -> stringResource(Res.string.player_ios_preset_compatibility_label)
-    IosVideoOutputPreset.Custom -> stringResource(Res.string.player_ios_preset_custom_label)
-}
-
-@Composable
-fun IosVideoOutputPreset.localizedDescription(): String = when (this) {
-    IosVideoOutputPreset.NativeEdr -> stringResource(Res.string.player_ios_preset_native_edr_desc)
-    IosVideoOutputPreset.SdrToneMapped -> stringResource(Res.string.player_ios_preset_sdr_tone_mapped_desc)
-    IosVideoOutputPreset.Compatibility -> stringResource(Res.string.player_ios_preset_compatibility_desc)
-    IosVideoOutputPreset.Custom -> stringResource(Res.string.player_ios_preset_custom_desc)
-}
-
-@Composable
-fun IosHardwareDecoderMode.localizedLabel(): String = when (this) {
-    IosHardwareDecoderMode.Off -> stringResource(Res.string.player_ios_hardware_decoder_off)
-    else -> label
-}
-
 internal data class PlaybackKey(
     val sourceIdentity: String,
     val videoId: String?,
@@ -307,10 +185,4 @@ data class PlayerPlaybackSnapshot(
     val playbackSpeed: Float = 1f,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
-)
-
-data class PlayerNowPlayingInfo(
-    val title: String,
-    val subtitle: String? = null,
-    val artworkUrl: String? = null,
 )

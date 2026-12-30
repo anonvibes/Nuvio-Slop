@@ -142,10 +142,7 @@ class SimklProjectionsTest {
             imdb = "tt1520211",
             lastWatchedAt = "2023-11-14T23:13:20Z",
         ).copy(
-            lastWatched = "S01E03",
-            nextToWatch = "S01E04",
             watchedEpisodesCount = 3,
-            totalEpisodesCount = 6,
         )
 
         val projection = SimklSyncSnapshot(entries = listOf(summary)).toSimklWatchedProjection()

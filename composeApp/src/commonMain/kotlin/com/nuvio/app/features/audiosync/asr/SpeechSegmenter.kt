@@ -60,7 +60,8 @@ internal class SpeechSegmenter(
 
     private fun flushPending() {
         if (inSpeech) finish()
-        discard()
+        preroll.clear()
+        expectedFrame = Int.MIN_VALUE
     }
 
     private fun finish() {
@@ -72,13 +73,6 @@ internal class SpeechSegmenter(
         inSpeech = false
         bufferFrames = 0
         preroll.clear()
-    }
-
-    private fun discard() {
-        inSpeech = false
-        bufferFrames = 0
-        preroll.clear()
-        expectedFrame = Int.MIN_VALUE
     }
 
     private fun append(samples: FloatArray) {

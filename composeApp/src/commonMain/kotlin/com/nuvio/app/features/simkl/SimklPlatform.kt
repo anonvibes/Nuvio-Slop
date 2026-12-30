@@ -1,7 +1,9 @@
 package com.nuvio.app.features.simkl
 
-internal expect object SimklPlatformClock {
-    fun nowEpochMs(): Long
+import com.nuvio.app.core.time.EpisodeReleaseDatePlatform
+
+internal object SimklPlatformClock {
+    fun nowEpochMs(): Long = EpisodeReleaseDatePlatform.nowEpochMs()
 }
 
 internal expect object SimklPkceCrypto {

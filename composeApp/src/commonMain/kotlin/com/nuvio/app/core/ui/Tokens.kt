@@ -1,7 +1,5 @@
 package com.nuvio.app.core.ui
 
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.Easing
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -25,7 +23,6 @@ object NuvioTokens {
         val s4 = 4.dp
         val s5 = 5.dp
         val s6 = 6.dp
-        val s7 = 7.dp
         val s8 = 8.dp
         val s10 = 10.dp
         val s12 = 12.dp
@@ -48,8 +45,6 @@ object NuvioTokens {
     }
 
     object Radius {
-        val none = Space.none
-        val xs = Space.s4
         val sm = Space.s6
         val md = Space.s8
         val lg = Space.s12
@@ -65,7 +60,6 @@ object NuvioTokens {
         val chip = full
         val poster = lg
         val avatar = full
-        val playerPanel = xxl
     }
 
     object Border {
@@ -83,10 +77,7 @@ object NuvioTokens {
     }
 
     object Opacity {
-        const val invisible = 0f
         const val disabled = 0.38f
-        const val secondary = 0.70f
-        const val muted = 0.60f
         const val selected = 0.15f
         const val hover = 0.08f
         const val pressed = 0.12f
@@ -97,21 +88,6 @@ object NuvioTokens {
         const val overlayMedium = 0.56f
         const val overlayHeavy = 0.82f
         const val visible = 1f
-    }
-
-    object Motion {
-        const val instantMillis = 0
-        const val fastMillis = 150
-        const val normalMillis = 220
-        const val sheetEnterMillis = 300
-        const val sheetExitMillis = 250
-        const val slowMillis = 400
-        const val cinematicMillis = 700
-
-        val standard: Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
-        val emphasized: Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
-        val decelerate: Easing = CubicBezierEasing(0f, 0f, 0f, 1f)
-        val accelerate: Easing = CubicBezierEasing(0.3f, 0f, 1f, 1f)
     }
 
     object Icon {
@@ -162,38 +138,17 @@ object NuvioTokens {
         val headline = (-0.8).sp
         val label = 0.8.sp
     }
-
-    object Breakpoint {
-        val phone = 0.dp
-        val largePhone = 420.dp
-        val tablet = 600.dp
-        val largeTablet = 840.dp
-        val desktop = 1024.dp
-        val playerWide = 1280.dp
-    }
-
-    object Z {
-        const val base = 0f
-        const val stickyHeader = 2f
-        const val navigation = 4f
-        const val sheet = 8f
-        const val dialog = 10f
-        const val playerOverlay = 12f
-        const val toast = 16f
-    }
 }
 
 @Immutable
 data class NuvioColorTokens(
     val background: Color,
-    val backgroundAmoled: Color,
     val surface: Color,
     val surfaceElevated: Color,
     val surfaceCard: Color,
     val surfaceSheet: Color,
     val surfaceDialog: Color,
     val surfacePopover: Color,
-    val nativeChrome: Color,
     val textPrimary: Color,
     val textSecondary: Color,
     val textMuted: Color,
@@ -203,7 +158,6 @@ data class NuvioColorTokens(
     val accentStrong: Color,
     val onAccent: Color,
     val focusRing: Color,
-    val focusBackground: Color,
     val borderSubtle: Color,
     val borderDefault: Color,
     val borderStrong: Color,
@@ -212,22 +166,14 @@ data class NuvioColorTokens(
     val success: Color,
     val warning: Color,
     val danger: Color,
-    val info: Color,
-    val neutral: Color,
     val overlayScrim: Color,
-    val overlayHover: Color,
-    val overlayPressed: Color,
     val overlaySelected: Color,
-    val overlayDisabled: Color,
     val shimmer: Color,
     val skeleton: Color,
-    val playerControlsBackground: Color,
     val playerControlsForeground: Color,
     val playerTimelineTrack: Color,
     val playerTimelineFill: Color,
-    val playerSubtitlePreview: Color,
     val playerBuffering: Color,
-    val parentalGuide: Color,
 )
 
 @Immutable
@@ -238,9 +184,7 @@ data class NuvioShapeTokens(
     val dialog: Shape,
     val button: Shape,
     val chip: Shape,
-    val poster: Shape,
     val avatar: Shape,
-    val playerPanel: Shape,
 )
 
 @Immutable
@@ -256,7 +200,6 @@ data class NuvioSpacingTokens(
     val controlGap: Dp,
     val dialogPadding: Dp,
     val sheetPadding: Dp,
-    val playerOverlayPadding: Dp,
 )
 
 @Immutable
@@ -276,26 +219,8 @@ data class NuvioElevationTokens(
 )
 
 @Immutable
-data class NuvioMotionTokens(
-    val instantMillis: Int,
-    val fastMillis: Int,
-    val normalMillis: Int,
-    val sheetEnterMillis: Int,
-    val sheetExitMillis: Int,
-    val slowMillis: Int,
-    val cinematicMillis: Int,
-    val standard: Easing,
-    val emphasized: Easing,
-    val decelerate: Easing,
-    val accelerate: Easing,
-)
-
-@Immutable
 data class NuvioOpacityTokens(
-    val invisible: Float,
     val disabled: Float,
-    val secondary: Float,
-    val muted: Float,
     val selected: Float,
     val hover: Float,
     val pressed: Float,
@@ -303,43 +228,20 @@ data class NuvioOpacityTokens(
     val medium: Float,
     val strong: Float,
     val overlayLight: Float,
-    val overlayMedium: Float,
     val overlayHeavy: Float,
-    val visible: Float,
 )
 
 @Immutable
 data class NuvioIconTokens(
-    val xs: Dp,
     val sm: Dp,
     val md: Dp,
     val lg: Dp,
     val xl: Dp,
-    val xxl: Dp,
-)
-
-@Immutable
-data class NuvioBreakpointTokens(
-    val phone: Dp,
-    val largePhone: Dp,
-    val tablet: Dp,
-    val largeTablet: Dp,
-    val desktop: Dp,
-    val playerWide: Dp,
 )
 
 @Immutable
 data class NuvioComponentTokens(
-    val navItemShape: Shape,
-    val navIconSize: Dp,
-    val navItemMaxWidth: Dp,
-    val sheetMaxWidth: Dp,
     val dialogMaxWidth: Dp,
-    val chipHorizontalPadding: Dp,
-    val chipVerticalPadding: Dp,
-    val posterRadius: Dp,
-    val avatarSize: Dp,
-    val playerPanelMaxWidth: Dp,
 )
 
 @Immutable
@@ -349,10 +251,8 @@ data class NuvioThemeTokens(
     val shapes: NuvioShapeTokens,
     val borders: NuvioBorderTokens,
     val elevation: NuvioElevationTokens,
-    val motion: NuvioMotionTokens,
     val opacity: NuvioOpacityTokens,
     val icons: NuvioIconTokens,
-    val breakpoints: NuvioBreakpointTokens,
     val components: NuvioComponentTokens,
 )
 
@@ -385,14 +285,12 @@ internal fun defaultNuvioThemeTokens(
     return NuvioThemeTokens(
         colors = NuvioColorTokens(
             background = background,
-            backgroundAmoled = Color.Black,
             surface = surface,
             surfaceElevated = surface,
             surfaceCard = surfaceCard,
             surfaceSheet = surface,
             surfaceDialog = surface,
             surfacePopover = surfaceCard,
-            nativeChrome = background,
             textPrimary = textPrimary,
             textSecondary = textSecondary,
             textMuted = textMuted,
@@ -402,7 +300,6 @@ internal fun defaultNuvioThemeTokens(
             accentStrong = accentStrong,
             onAccent = palette.onSecondary,
             focusRing = palette.focusRing,
-            focusBackground = palette.focusBackground,
             borderSubtle = borderSubtle,
             borderDefault = borderDefault,
             borderStrong = Color(0xFF3A4040),
@@ -411,22 +308,14 @@ internal fun defaultNuvioThemeTokens(
             success = Color(0xFF66BB6A),
             warning = Color(0xFFFFC857),
             danger = colorScheme?.error ?: Color(0xFFE36A8A),
-            info = Color(0xFF42A5F5),
-            neutral = textMuted,
             overlayScrim = overlayScrim,
-            overlayHover = Color.White.copy(alpha = NuvioTokens.Opacity.hover),
-            overlayPressed = Color.White.copy(alpha = NuvioTokens.Opacity.pressed),
             overlaySelected = Color.White.copy(alpha = NuvioTokens.Opacity.selected),
-            overlayDisabled = Color.Black.copy(alpha = NuvioTokens.Opacity.disabled),
             shimmer = Color.White.copy(alpha = 0.10f),
             skeleton = Color.White.copy(alpha = 0.06f),
-            playerControlsBackground = Color.Black.copy(alpha = 0.72f),
             playerControlsForeground = Color.White,
             playerTimelineTrack = Color.White.copy(alpha = 0.30f),
             playerTimelineFill = accent,
-            playerSubtitlePreview = Color.Black.copy(alpha = 0.55f),
             playerBuffering = accent,
-            parentalGuide = Color(0xFF5D1F1F),
         ),
         spacing = NuvioSpacingTokens(
             screenHorizontal = NuvioTokens.Space.s16,
@@ -440,7 +329,6 @@ internal fun defaultNuvioThemeTokens(
             controlGap = NuvioTokens.Space.s8,
             dialogPadding = NuvioTokens.Space.s20,
             sheetPadding = NuvioTokens.Space.s20,
-            playerOverlayPadding = NuvioTokens.Space.s24,
         ),
         shapes = NuvioShapeTokens(
             card = RoundedCornerShape(NuvioTokens.Radius.card),
@@ -449,9 +337,7 @@ internal fun defaultNuvioThemeTokens(
             dialog = RoundedCornerShape(NuvioTokens.Radius.dialog),
             button = RoundedCornerShape(NuvioTokens.Radius.button),
             chip = RoundedCornerShape(NuvioTokens.Radius.chip),
-            poster = RoundedCornerShape(NuvioTokens.Radius.poster),
             avatar = RoundedCornerShape(NuvioTokens.Radius.avatar),
-            playerPanel = RoundedCornerShape(NuvioTokens.Radius.playerPanel),
         ),
         borders = NuvioBorderTokens(
             hairline = NuvioTokens.Border.hairline,
@@ -465,24 +351,8 @@ internal fun defaultNuvioThemeTokens(
             overlay = NuvioTokens.Elevation.overlay,
             playerControls = NuvioTokens.Elevation.playerControls,
         ),
-        motion = NuvioMotionTokens(
-            instantMillis = NuvioTokens.Motion.instantMillis,
-            fastMillis = NuvioTokens.Motion.fastMillis,
-            normalMillis = NuvioTokens.Motion.normalMillis,
-            sheetEnterMillis = NuvioTokens.Motion.sheetEnterMillis,
-            sheetExitMillis = NuvioTokens.Motion.sheetExitMillis,
-            slowMillis = NuvioTokens.Motion.slowMillis,
-            cinematicMillis = NuvioTokens.Motion.cinematicMillis,
-            standard = NuvioTokens.Motion.standard,
-            emphasized = NuvioTokens.Motion.emphasized,
-            decelerate = NuvioTokens.Motion.decelerate,
-            accelerate = NuvioTokens.Motion.accelerate,
-        ),
         opacity = NuvioOpacityTokens(
-            invisible = NuvioTokens.Opacity.invisible,
             disabled = NuvioTokens.Opacity.disabled,
-            secondary = NuvioTokens.Opacity.secondary,
-            muted = NuvioTokens.Opacity.muted,
             selected = NuvioTokens.Opacity.selected,
             hover = NuvioTokens.Opacity.hover,
             pressed = NuvioTokens.Opacity.pressed,
@@ -490,37 +360,16 @@ internal fun defaultNuvioThemeTokens(
             medium = NuvioTokens.Opacity.medium,
             strong = NuvioTokens.Opacity.strong,
             overlayLight = NuvioTokens.Opacity.overlayLight,
-            overlayMedium = NuvioTokens.Opacity.overlayMedium,
             overlayHeavy = NuvioTokens.Opacity.overlayHeavy,
-            visible = NuvioTokens.Opacity.visible,
         ),
         icons = NuvioIconTokens(
-            xs = NuvioTokens.Icon.xs,
             sm = NuvioTokens.Icon.sm,
             md = NuvioTokens.Icon.md,
             lg = NuvioTokens.Icon.lg,
             xl = NuvioTokens.Icon.xl,
-            xxl = NuvioTokens.Icon.xxl,
-        ),
-        breakpoints = NuvioBreakpointTokens(
-            phone = NuvioTokens.Breakpoint.phone,
-            largePhone = NuvioTokens.Breakpoint.largePhone,
-            tablet = NuvioTokens.Breakpoint.tablet,
-            largeTablet = NuvioTokens.Breakpoint.largeTablet,
-            desktop = NuvioTokens.Breakpoint.desktop,
-            playerWide = NuvioTokens.Breakpoint.playerWide,
         ),
         components = NuvioComponentTokens(
-            navItemShape = RoundedCornerShape(NuvioTokens.Radius.xl),
-            navIconSize = NuvioTokens.Icon.xl,
-            navItemMaxWidth = 150.dp,
-            sheetMaxWidth = 520.dp,
             dialogMaxWidth = 460.dp,
-            chipHorizontalPadding = NuvioTokens.Space.s14,
-            chipVerticalPadding = NuvioTokens.Space.s8,
-            posterRadius = NuvioTokens.Radius.poster,
-            avatarSize = NuvioTokens.Space.s48,
-            playerPanelMaxWidth = 600.dp,
         ),
     )
 }

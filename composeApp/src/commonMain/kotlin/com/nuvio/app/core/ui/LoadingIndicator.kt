@@ -24,7 +24,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.util.lerp
 
 private val LoadingEasing = CubicBezierEasing(0.333f, 0f, 0.667f, 1f)
@@ -33,15 +32,13 @@ private val LoadingEasing = CubicBezierEasing(0.333f, 0f, 0.667f, 1f)
 fun NuvioLoadingIndicator(
     modifier: Modifier = Modifier,
     color: Color = Color.Unspecified,
-    size: Dp = NuvioTokens.Space.s40,
-    active: Boolean = LocalScreenActive.current,
 ) {
     val brush = if (color == Color.Unspecified) MaterialTheme.themePalette.accentBrush() else SolidColor(color)
     Box(
-        modifier = modifier.size(size),
+        modifier = modifier.size(NuvioTokens.Space.s40),
         contentAlignment = Alignment.Center,
     ) {
-        val frame = rememberLoadingIndicatorFrame(active)
+        val frame = rememberLoadingIndicatorFrame(LocalScreenActive.current)
 
         Spacer(
             modifier = Modifier

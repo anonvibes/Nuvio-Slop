@@ -34,16 +34,6 @@ internal fun PlayerLaunch.externalPlaybackSession(): WatchProgressPlaybackSessio
     lastSourceUrl = sourceUrl,
 )
 
-internal fun externalStopScrobblePercent(
-    positionMs: Long,
-    durationMs: Long,
-    playedToEnd: Boolean,
-): Double {
-    if (playedToEnd) return 100.0
-    if (durationMs <= 0L) return 0.0
-    return (positionMs.toDouble() / durationMs.toDouble() * 100).coerceIn(0.0, 100.0)
-}
-
 internal suspend fun recordExternalPlaybackProgress(
     result: ExternalPlaybackResult,
     fallbackSession: WatchProgressPlaybackSession?,

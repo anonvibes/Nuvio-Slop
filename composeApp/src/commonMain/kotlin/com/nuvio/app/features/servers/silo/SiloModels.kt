@@ -112,7 +112,7 @@ internal data class DeviceCapabilityWire(
 @Serializable
 internal data class DeviceStartBody(
     @SerialName("device_name") val deviceName: String,
-    @SerialName("device_platform") val devicePlatform: String = "android-tv"
+    @SerialName("device_platform") val devicePlatform: String
 )
 
 @Serializable

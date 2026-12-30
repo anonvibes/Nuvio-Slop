@@ -188,14 +188,10 @@ internal fun selectedSubtitleOptionId(
     selectedAddonSubtitle: AddonSubtitle?,
 ): String? {
     selectedAddonSubtitle?.let { subtitle -> return SubtitleSelectionOption.Addon(subtitle).id }
-    return subtitleTracks
-        .firstOrNull { it.index == selectedSubtitleIndex }
-        ?.let { SubtitleSelectionOption.BuiltIn(it) }
-        ?.id
-        ?: subtitleTracks
-            .firstOrNull { it.isSelected }
-            ?.let { SubtitleSelectionOption.BuiltIn(it) }
-            ?.id
+    return (
+        subtitleTracks.firstOrNull { it.index == selectedSubtitleIndex }
+            ?: subtitleTracks.firstOrNull { it.isSelected }
+        )?.let { SubtitleSelectionOption.BuiltIn(it).id }
 }
 
 /** [selectedSubtitleOptionId] variant where an explicit "None" clears the option. */
@@ -230,7 +226,7 @@ private fun SubtitleTrack.subtitleLanguageKey(): String {
         }
         "es" -> when {
             LatinAmericanSpanishHints.any(haystack::contains) &&
-                CastilianSpanishHints.none(haystack::contains) -> "es-419"
+                SubtitleLanguageMatching.CASTILIAN_TAGS.none(haystack::contains) -> "es-419"
             else -> normalized
         }
         else -> normalized
@@ -253,8 +249,4 @@ private val EuropeanPortugueseHints = listOf(
 
 private val LatinAmericanSpanishHints = listOf(
     "es-419", "es_419", "es-la", "es-lat", "latino", "latinoamerica", "latam", "latin america",
-)
-
-private val CastilianSpanishHints = listOf(
-    "es-es", "es_es", "castilian", "castellano", "spain", "españa", "espana", "iberian",
 )

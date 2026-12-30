@@ -9,7 +9,6 @@ import com.nuvio.app.features.downloads.DownloadItem
 import com.nuvio.app.features.downloads.DownloadsRepository
 import com.nuvio.app.features.downloads.DownloadStatus
 import com.nuvio.app.features.downloads.StreamResolutionTier
-import com.nuvio.app.features.downloads.StreamSourceType
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.downloads.DownloadsPlatformDownloader
 import com.nuvio.app.features.downloads.posterArtwork
@@ -26,7 +25,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
@@ -43,7 +41,6 @@ object DownloadsBridge {
         "downloads.pause" -> mutate(params.str("id"), setOf(DownloadStatus.Downloading), "pause")
         "downloads.resume" -> mutate(params.str("id"), setOf(DownloadStatus.Paused, DownloadStatus.Failed), "resume")
         "downloads.retry" -> mutate(params.str("id"), setOf(DownloadStatus.Failed), "retry")
-        "downloads.cancel" -> mutate(params.str("id"), setOf(DownloadStatus.Downloading, DownloadStatus.Paused, DownloadStatus.Failed), "cancel")
         "downloads.remove" -> mutate(params.str("id"), null, "remove")
         "downloads.pauseAll" -> { DownloadsRepository.pauseActiveDownloads(); snapshot() }
         "downloads.resumeAll" -> { DownloadsRepository.resumePausedDownloads(); snapshot() }
@@ -59,15 +56,6 @@ object DownloadsBridge {
             if (!opened) throw BridgeFeatureException("PLATFORM_UNAVAILABLE", "The downloads folder could not be opened on this device")
             snapshot()
         }
-        "downloads.filter.snapshot" -> filterSnapshot()
-        "downloads.filter.setMaxResolution" -> {
-            DownloadFilterSettingsRepository.setMaxResolution(enumValue(params.str("tier")))
-            filterSnapshot()
-        }
-        "downloads.filter.setSourceAllowed" -> {
-            DownloadFilterSettingsRepository.setSourceAllowed(enumValue(params.str("source")), params.bool("allowed"))
-            filterSnapshot()
-        }
         "downloads.filter.setMaxSizeBytes" -> {
             val bytes = params.long("bytes")
             if (bytes <= 0L) throw BridgeFeatureException("INVALID_ARGUMENT", "bytes must be positive")
@@ -80,12 +68,6 @@ object DownloadsBridge {
         }
         "downloads.filter.setBitrateLimitEnabled" -> {
             DownloadFilterSettingsRepository.setBitrateLimitEnabled(params.bool("enabled"))
-            filterSnapshot()
-        }
-        "downloads.filter.setMaxBitrateKbps" -> {
-            val kbps = params.long("kbps")
-            if (kbps <= 0L) throw BridgeFeatureException("INVALID_ARGUMENT", "kbps must be positive")
-            DownloadFilterSettingsRepository.setMaxBitrateKbps(kbps.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
             filterSnapshot()
         }
         "downloads.filter.setDataUse" -> {
@@ -137,7 +119,7 @@ object DownloadsBridge {
             put("scaleBitrateByCodec", config.scaleBitrateByCodec)
             put("minMaxBitrateKbps", DownloadFilterConfig.MIN_MAX_BITRATE_KBPS)
             put("maxMaxBitrateKbps", DownloadFilterConfig.MAX_MAX_BITRATE_KBPS)
-            // Data use levels and per-resolution limits (ported from NuvioMobileButBetter).
+            // Data use levels and per-resolution limits.
             val tiers = com.nuvio.app.features.datasaver.DataSaverDesktopAccess.settingResolutions
             put("dataUse", config.dataUsePreset().name.lowercase())
             put("resolutions", JsonArray(tiers.map { JsonPrimitive(it.name.lowercase()) }))
@@ -228,21 +210,15 @@ object DownloadsBridge {
             "pause" -> DownloadsRepository.pauseDownload(id)
             "resume" -> DownloadsRepository.resumeDownload(id)
             "retry" -> DownloadsRepository.retryDownload(id)
-            "cancel", "remove" -> DownloadsRepository.cancelDownload(id)
-            else -> throw BridgeFeatureException("UNKNOWN_OPERATION", "Unknown download operation")
+            "remove" -> DownloadsRepository.cancelDownload(id)
         }
-        if (operation == "cancel" || operation == "remove") {
+        if (operation == "remove") {
             if (DownloadsRepository.uiState.value.items.any { it.id == id }) {
                 throw BridgeFeatureException("DOWNLOAD_OPERATION_FAILED", "Download could not be removed")
             }
         } else {
-            val next = DownloadsRepository.uiState.value.items.firstOrNull { it.id == id }
-            val expected = when (operation) {
-                "pause" -> DownloadStatus.Paused
-                "resume", "retry" -> DownloadStatus.Downloading
-                else -> current.status
-            }
-            if (next == null || next.status != expected) {
+            val expected = if (operation == "pause") DownloadStatus.Paused else DownloadStatus.Downloading
+            if (DownloadsRepository.uiState.value.items.firstOrNull { it.id == id }?.status != expected) {
                 throw BridgeFeatureException("DOWNLOAD_OPERATION_FAILED", "Download could not be $operation")
             }
         }
@@ -305,9 +281,6 @@ object DownloadsBridge {
             type = if (item.parentMetaType.equals("movie", ignoreCase = true)) "movie" else "series",
         )?.takeIf { it != item.posterArtwork() }
     }
-
-    private inline fun <reified T : Enum<T>> enumValue(value: String): T = enumValues<T>().firstOrNull { it.name.equals(value, true) }
-        ?: throw BridgeFeatureException("INVALID_ARGUMENT", "Unknown ${T::class.simpleName}: $value")
 
     private fun JsonObject.str(key: String) = this[key]?.jsonPrimitive?.contentOrNull
         ?: throw BridgeFeatureException("INVALID_ARGUMENT", "$key is required")

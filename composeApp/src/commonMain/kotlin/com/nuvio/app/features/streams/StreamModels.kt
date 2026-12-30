@@ -2,7 +2,6 @@ package com.nuvio.app.features.streams
 
 import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.features.servers.ServerPlaybackTarget
-import com.nuvio.app.features.usenet.UsenetRepository
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -73,12 +72,9 @@ data class StreamItem(
             ?.trim()
             ?.takeIf { it.isNotEmpty() && !it.isMagnetLink() && !it.isTorrentSchemeUrl() }
 
-    /** An NZB the Usenet engine opens before playback; its [url] is the engine's once prepared. */
+    /** An NZB link from an add-on; this app cannot play it. */
     val isUsenet: Boolean
         get() = !nzbUrl.isNullOrBlank() && url.isNullOrBlank()
-
-    val needsUsenetPreparation: Boolean
-        get() = isUsenet
 
     val shouldOpenExternally: Boolean
         get() = !isUsenet &&
@@ -171,6 +167,12 @@ data class StreamBadge(
     val borderColor: String = "",
 )
 
+/** A badge drawn as its name in its colours rather than as an image. */
+private const val LABEL_BADGE_STYLE = "label"
+
+/** Whether this badge is drawn as a text label rather than an image. */
+fun StreamBadge.isLabelBadge(): Boolean = imageURL.isBlank() && tagStyle == LABEL_BADGE_STYLE
+
 fun normalizeStreamType(raw: String?): String? =
     raw?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
 
@@ -222,7 +224,6 @@ private fun String?.extractBtihInfoHash(): String? {
 
 fun StreamItem.isSelectableForPlayback(debridEnabled: Boolean): Boolean =
     playableDirectUrl != null ||
-        (isUsenet && UsenetRepository.isSupported) ||
         serverTarget != null ||
         shouldOpenExternally ||
         youTubeIdToResolve != null ||
@@ -369,7 +370,4 @@ data class StreamsUiState(
 
     val allStreams: List<StreamItem>
         get() = filteredGroups.flatMap { it.streams }
-
-    val hasAnyStreams: Boolean
-        get() = groups.any { it.streams.isNotEmpty() }
 }

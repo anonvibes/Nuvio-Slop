@@ -14,7 +14,6 @@ class AutoSyncNoFitTrackerTest {
 
         assertFalse(tracker.recordNoFit(english))
         assertFalse(tracker.recordNoFit(activity(seed = 1))) // variant of the same source
-        assertEquals(1, tracker.sourceCount)
         assertFalse(tracker.recordNoFit(activity(seed = 2)))
         assertTrue(tracker.recordNoFit(activity(seed = 3)))
     }

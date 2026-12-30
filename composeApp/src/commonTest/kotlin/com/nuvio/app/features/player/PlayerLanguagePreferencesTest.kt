@@ -33,6 +33,14 @@ class PlayerLanguagePreferencesTest {
     }
 
     @Test
+    fun regionTagsAndCountryListsResolveToALanguage() {
+        assertEquals(Res.string.lang_english, languageLabelResForCode("en-US"))
+        assertEquals("en", countryToLanguageCode("United States"))
+        assertEquals("fr", countryToLanguageCode("France, Belgium"))
+        assertEquals(true, SubtitleLanguageMatching.matchesLanguageCode("es-ES", "es"))
+    }
+
+    @Test
     fun returnsNoLabelForMissingOrUnknownCodes() {
         assertNull(languageLabelResForCode(null))
         assertNull(languageLabelResForCode(" "))

@@ -1,7 +1,5 @@
 package com.nuvio.app.features.simkl
 
-import kotlinx.serialization.Serializable
-
 /**
  * Determines which external ID is used as the canonical content ID for anime entries
  * resolved through Simkl.
@@ -10,7 +8,6 @@ import kotlinx.serialization.Serializable
  * (e.g. multiple MAL seasons of one franchise). Choosing MAL or KITSU gives each season
  * its own canonical ID so they appear as separate items in the library and watched state.
  */
-@Serializable
 enum class SimklAnimeIdPreference {
     /** Use IMDB ID when available (groups multiple seasons under one ID). */
     IMDB,

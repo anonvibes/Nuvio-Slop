@@ -104,42 +104,23 @@ private fun <T> selectDebridFile(
 private fun String.normalizedPath(): String = trim().replace('\\', '/').removePrefix("/")
 
 private fun <T> List<T>.matchingFiles(name: String, path: (T) -> String): List<T> {
-    for (ignoreCase in listOf(false, true)) {
-        val matches = filter {
-            val filePath = path(it).normalizedPath()
-            filePath.equals(name, ignoreCase = ignoreCase) ||
-                (name.contains('/') && filePath.endsWith("/$name", ignoreCase = ignoreCase))
+    for (normalize in listOf<(String) -> String>({ it }, { it.normalizeAmpersandConjunction() })) {
+        val wanted = normalize(name)
+        for (ignoreCase in listOf(false, true)) {
+            val matches = filter {
+                val filePath = normalize(path(it).normalizedPath())
+                filePath.equals(wanted, ignoreCase = ignoreCase) ||
+                    (wanted.contains('/') && filePath.endsWith("/$wanted", ignoreCase = ignoreCase))
+            }
+            if (matches.isNotEmpty()) return matches
         }
-        if (matches.isNotEmpty()) return matches
-    }
-    val basename = name.substringAfterLast('/')
-    for (ignoreCase in listOf(false, true)) {
-        val matches = filter {
-            path(it).normalizedPath().substringAfterLast('/').equals(basename, ignoreCase = ignoreCase)
+        val basename = wanted.substringAfterLast('/')
+        for (ignoreCase in listOf(false, true)) {
+            val matches = filter {
+                normalize(path(it).normalizedPath().substringAfterLast('/')).equals(basename, ignoreCase = ignoreCase)
+            }
+            if (matches.isNotEmpty()) return matches
         }
-        if (matches.isNotEmpty()) return matches
-    }
-
-    val ampersandEquivalentName = name.normalizeAmpersandConjunction()
-    for (ignoreCase in listOf(false, true)) {
-        val matches = filter {
-            val filePath = path(it).normalizedPath().normalizeAmpersandConjunction()
-            filePath.equals(ampersandEquivalentName, ignoreCase = ignoreCase) ||
-                (ampersandEquivalentName.contains('/') &&
-                    filePath.endsWith("/$ampersandEquivalentName", ignoreCase = ignoreCase))
-        }
-        if (matches.isNotEmpty()) return matches
-    }
-    val ampersandEquivalentBasename = ampersandEquivalentName.substringAfterLast('/')
-    for (ignoreCase in listOf(false, true)) {
-        val matches = filter {
-            path(it)
-                .normalizedPath()
-                .substringAfterLast('/')
-                .normalizeAmpersandConjunction()
-                .equals(ampersandEquivalentBasename, ignoreCase = ignoreCase)
-        }
-        if (matches.isNotEmpty()) return matches
     }
     return emptyList()
 }

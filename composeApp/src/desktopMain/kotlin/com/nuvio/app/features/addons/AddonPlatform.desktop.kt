@@ -4,7 +4,11 @@ import com.nuvio.app.core.storage.DesktopStorage
 import com.nuvio.app.core.network.DesktopIPv4FirstDns
 import com.nuvio.app.core.network.DesktopDnsSettings
 import okhttp3.Dns
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -20,8 +24,10 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.ResponseBody
 import org.jetbrains.compose.resources.getString
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal actual object AddonStorage {
     private val store = DesktopStorage.store("nuvio_addons")
@@ -80,17 +86,6 @@ actual suspend fun httpGetText(url: String): String =
         headers = mapOf("Accept" to "application/json"),
     )
 
-actual suspend fun httpPostJson(url: String, body: String): String =
-    executeTextRequest(
-        method = "POST",
-        url = url,
-        headers = mapOf(
-            "Accept" to "application/json",
-            "Content-Type" to "application/json",
-        ),
-        body = body,
-    )
-
 actual suspend fun httpGetTextWithHeaders(
     url: String,
     headers: Map<String, String>,
@@ -124,6 +119,7 @@ actual suspend fun httpRequestRaw(
     followRedirects: Boolean,
     maxResponseBodyBytes: Int,
     bodyBytes: ByteArray?,
+    cancellable: Boolean,
 ): RawHttpResponse = withContext(Dispatchers.IO) {
     val client = if (followRedirects) {
         desktopHttpClient
@@ -135,18 +131,43 @@ actual suspend fun httpRequestRaw(
     }
     val request = buildDesktopRequest(method, url, headers, body, bodyBytes)
 
-    client.newCall(request).execute().use { response ->
-        RawHttpResponse(
-            status = response.code,
-            statusText = response.message,
-            url = response.request.url.toString(),
-            body = readResponseBodyLimited(response.body, maxResponseBodyBytes),
-            headers = response.headers.toMultimap().mapValues { (_, values) ->
-                values.joinToString(",")
-            }.mapKeys { (name, _) ->
-                name.lowercase()
-            },
-        )
+    val call = client.newCall(request)
+    val finished = AtomicBoolean(false)
+    // execute() blocks and ignores coroutine cancellation, so a sibling cancels the call.
+    val canceller = if (cancellable) {
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                if (!finished.get()) call.cancel()
+            }
+        }
+    } else {
+        null
+    }
+
+    try {
+        call.execute().use { response ->
+            val (text, bytes) = readResponseBodyLimited(response.body, maxResponseBodyBytes)
+            RawHttpResponse(
+                status = response.code,
+                statusText = response.message,
+                url = response.request.url.toString(),
+                body = text,
+                headers = response.headers.toMultimap().mapValues { (_, values) ->
+                    values.joinToString(",")
+                }.mapKeys { (name, _) ->
+                    name.lowercase()
+                },
+                bodyBytes = bytes,
+            )
+        }
+    } catch (error: IOException) {
+        ensureActive()
+        throw error
+    } finally {
+        finished.set(true)
+        canceller?.cancel()
     }
 }
 
@@ -210,10 +231,7 @@ private fun buildDesktopRequest(
 }
 
 private fun requestAllowsBody(method: String): Boolean =
-    when (method.uppercase()) {
-        "POST", "PUT", "PATCH", "DELETE" -> true
-        else -> false
-    }
+    method in setOf("POST", "PUT", "PATCH", "DELETE")
 
 private fun Map<String, String>.withoutAcceptEncoding(): Map<String, String> =
     entries
@@ -248,27 +266,17 @@ private fun readAtMostBytes(stream: InputStream, maxBytes: Int): LimitedReadResu
     return LimitedReadResult(out.toByteArray(), truncated)
 }
 
-private fun readResponseBodyLimited(body: ResponseBody?, maxBytes: Int): String {
-    if (body == null) return ""
+private fun readResponseBodyLimited(body: ResponseBody?, maxBytes: Int): Pair<String, ByteArray> {
+    if (body == null) return "" to ByteArray(0)
     val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
     val readResult = body.byteStream().use { stream ->
         readAtMostBytes(stream, maxBytes.coerceAtLeast(0))
     }
-    val decoded = runCatching {
-        String(readResult.bytes, charset)
-    }.getOrElse {
-        String(readResult.bytes, Charsets.UTF_8)
-    }
-    return if (readResult.truncated) decoded + truncationSuffix else decoded
+    val decoded = String(readResult.bytes, charset)
+    return (if (readResult.truncated) decoded + truncationSuffix else decoded) to readResult.bytes
 }
 
 private fun readResponseBody(body: ResponseBody?): String {
     if (body == null) return ""
-    val bytes = body.bytes()
-    return runCatching {
-        val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
-        String(bytes, charset)
-    }.getOrElse {
-        String(bytes, Charsets.UTF_8)
-    }
+    return String(body.bytes(), body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8)
 }

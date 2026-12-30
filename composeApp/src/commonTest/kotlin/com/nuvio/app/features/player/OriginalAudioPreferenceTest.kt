@@ -411,41 +411,13 @@ class OriginalAudioPreferenceTest {
 
     private fun runtime(controller: RecordingController, contentLanguage: String? = null) =
         PlayerScreenRuntime(
-            PlayerScreenArgs(
-                profileId = 1,
+            testPlayerScreenArgs().copy(
                 title = "Test movie",
                 sourceUrl = "https://example.com/video.mkv",
-                sourceAudioUrl = null,
-                sourceHeaders = emptyMap(),
-                sourceResponseHeaders = emptyMap(),
-                streamType = null,
                 providerName = "Test provider",
                 streamTitle = "Dual audio",
-                streamSubtitle = null,
-                initialBingeGroup = null,
-                pauseDescription = null,
-                onBack = {},
-                onOpenInExternalPlayer = null,
-                onOpenExternalUrl = null,
-                modifier = Modifier,
-                logo = null,
-                poster = null,
-                background = null,
-                seasonNumber = null,
-                episodeNumber = null,
-                episodeTitle = null,
-                episodeThumbnail = null,
-                contentType = "movie",
                 videoId = "tt-original-audio-test",
                 parentMetaId = "tt-original-audio-test",
-                parentMetaType = "movie",
-                providerAddonId = null,
-                torrentInfoHash = null,
-                torrentFileIdx = null,
-                torrentFilename = null,
-                torrentTrackers = emptyList(),
-                initialPositionMs = 0L,
-                initialProgressFraction = null,
                 contentLanguage = contentLanguage,
             ),
         ).apply {
@@ -459,37 +431,4 @@ class OriginalAudioPreferenceTest {
             preferredSubtitleSelectionApplied = true
         }
 
-    private class RecordingController(var tracks: List<AudioTrack>) : PlayerEngineController {
-        val audioSelections = mutableListOf<Int>()
-        val audioLanguagePreferences = mutableListOf<List<String>>()
-        val subtitleSelections = mutableListOf<Int>()
-        var subtitles = emptyList<SubtitleTrack>()
-
-        override fun getAudioTracks() = tracks
-        override fun getSubtitleTracks() = subtitles
-        override fun applyAudioLanguagePreferences(languages: List<String>) {
-            audioLanguagePreferences += languages
-        }
-        override fun selectAudioTrack(index: Int) {
-            audioSelections += index
-            reportAudioSelection(index)
-        }
-        fun reportAudioSelection(index: Int) {
-            tracks = tracks.map { it.copy(isSelected = it.index == index) }
-        }
-        override fun selectSubtitleTrack(index: Int) {
-            subtitleSelections += index
-            subtitles = subtitles.map { it.copy(isSelected = it.index == index) }
-        }
-
-        override fun play() = Unit
-        override fun pause() = Unit
-        override fun seekTo(positionMs: Long) = Unit
-        override fun seekBy(offsetMs: Long) = Unit
-        override fun retry() = Unit
-        override fun setPlaybackSpeed(speed: Float) = Unit
-        override fun setSubtitleUri(url: String) = Unit
-        override fun clearExternalSubtitle() = Unit
-        override fun clearExternalSubtitleAndSelect(trackIndex: Int) = Unit
-    }
 }

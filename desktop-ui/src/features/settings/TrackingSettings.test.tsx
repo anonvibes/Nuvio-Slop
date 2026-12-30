@@ -28,7 +28,6 @@ describe('Kotlin Tracking settings parity', () => {
     expect(screen.queryByRole('region', { name: 'MDBList account' })).toBeNull();
     expect(screen.getByText('Nuvio Library')).toBeInTheDocument();
     expect(screen.getByText('Nuvio Sync')).toBeInTheDocument();
-    expect(screen.queryByText('Trakt sync is unavailable in this desktop build.')).toBeNull();
     expect(screen.queryByRole('button', { name: /Anime ID preference/ })).toBeNull();
     expect(screen.getByRole('link', { name: 'Back to Settings' })).toHaveAttribute('href', '/settings?category=account');
   });
@@ -100,11 +99,11 @@ describe('Kotlin Tracking settings parity', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(bridge.call).toHaveBeenCalledWith('trackingSettings.refreshProgress'));
   });
-  it('matches anime and recommendations choices, including disabled Trakt recommendations', async () => {
+  it('matches anime and recommendations choices', async () => {
     bridge.snapshots.trackingSettings.simklConnected = true;
     render(page());
     fireEvent.click(screen.getByRole('button', { name: /More Like This source/ }));
-    expect(screen.getByRole('radio', { name: /Trakt/ })).toBeDisabled();
+    expect(screen.getByRole('radio', { name: /Simkl/ })).toBeEnabled();
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     fireEvent.click(screen.getByRole('button', { name: /Anime ID preference/ }));
     fireEvent.click(screen.getByRole('radio', { name: /Prefer MyAnimeList/ }));

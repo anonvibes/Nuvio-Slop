@@ -249,11 +249,23 @@ it('shows episode download progress and downloads an episode from its actions sh
   expect(screen.getByText('S1 E2 · Episode title 2')).toBeInTheDocument();
 });
 
+it('does not count specials as episodes before season 2', async () => {
+  const episode = (season: number, n: number) => ({ id: `show:${season}:${n}`, title: `Episode ${season}-${n}`, season, episode: n, released: '2020-01-01', thumbnail: null, overview: null, available: true, runtime: null, rating: null, seasonPoster: null });
+  const series = { ...meta('show'), type: 'series', videos: [episode(0, 1), episode(1, 1), episode(2, 1)] } as unknown as ExtrasMeta;
+  bridge.details = { media: { id: 'show', type: 'series' } };
+  bridge.settings = { items: [{ key: 'EPISODES', enabled: true, order: 0, tabGroup: null }] };
+  bridge.call.mockImplementation(async (method: string) => method === 'details.extras' ? series
+    : { episodes: [{ season: 1, episode: 1, watched: true }] });
+  render(<MemoryRouter><DetailsExtras type="series" id="show" /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Season 2' }));
+  fireEvent.contextMenu((await screen.findByText('Episode 2-1')).closest('button')!);
+  expect(await screen.findByRole('button', { name: 'Mark previous episodes unwatched' })).toBeInTheDocument();
+});
+
 it('opens the quality sheet from the download control on an episode card', async () => {
   const episode = { id: 'show:1:1', title: 'Pilot', season: 1, episode: 1, released: '2020-01-01', thumbnail: null, overview: null, available: true, runtime: null, rating: null, seasonPoster: null };
   bridge.details = { media: { id: 'show', type: 'series' } };
   bridge.settings = { items: [{ key: 'EPISODES', enabled: true, order: 0, tabGroup: null }] };
-  bridge.downloads = { items: [{ parentMetaType: 'series', parentMetaId: 'show', videoId: 'show:1:1', status: 'paused', progress: 0.5 }] };
   bridge.call.mockImplementation(async (method: string) => method === 'details.extras' ? { ...meta('show'), type: 'series', videos: [episode] }
     : method === 'downloads.qualityOptions' ? { loadedStreams: 0, runtimeKnown: true, options: [] } : {});
   bridge.downloads = { items: [{ parentMetaType: 'series', parentMetaId: 'show', videoId: 'show:1:1', status: 'failed', progress: 0.5 }] };
@@ -276,4 +288,23 @@ it('opens the Downloads page from an episode that is still downloading', async (
   fireEvent.click(await screen.findByRole('img', { name: 'Pilot: Downloading 50%' }));
   expect(await screen.findByText('Downloads page')).toBeInTheDocument();
   expect(bridge.call).not.toHaveBeenCalledWith('downloads.qualityOptions', expect.anything());
+});
+
+it('drops the answer of a Refresh details that finishes after another title was opened', async () => {
+  let finish: (result: ExtrasMeta) => void = () => {};
+  bridge.call.mockImplementation(async (method: string, params: { id: string; refresh?: boolean }) => {
+    if (method !== 'details.extras') return { loaded: true };
+    if (params.refresh) return new Promise<ExtrasMeta>((resolve) => { finish = resolve; });
+    return { ...meta(params.id), runtime: params.id === 'movie' ? '90m' : '100m' };
+  });
+  const rendered = render(view());
+  fireEvent.click(await screen.findByRole('button', { name: /Refresh details/ }));
+  expect(screen.getByRole('button', { name: /Refresh details/ })).toBeDisabled();
+  expect(bridge.call).toHaveBeenCalledWith('details.extras', { type: 'movie', id: 'movie', refresh: true });
+
+  rendered.rerender(view('other'));
+  expect(await screen.findByText('1h 40m')).toBeInTheDocument();
+  await act(async () => finish({ ...meta(), runtime: '95m' }));
+  expect(screen.getByText('1h 40m')).toBeInTheDocument();
+  expect(screen.queryByText('1h 35m')).toBeNull();
 });

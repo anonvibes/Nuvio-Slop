@@ -70,3 +70,11 @@ it('keeps only the newest 60 pictures', () => {
   vi.advanceTimersByTime(250);
   expect(send).toHaveBeenCalledWith('seekPreviewRequest', 0);
 });
+
+it('does not stand in a picture from a far off place', () => {
+  const { move, bubble } = preview();
+  window.seekPreviewFrame({ bucketMs: 100000, src: 'data:image/jpeg;base64,AA==' });
+  move(505);
+  vi.advanceTimersByTime(250);
+  expect(bubble.querySelector('img').hasAttribute('src')).toBe(false);
+});

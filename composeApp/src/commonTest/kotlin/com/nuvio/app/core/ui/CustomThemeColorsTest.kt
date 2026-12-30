@@ -39,13 +39,6 @@ class CustomThemeColorsTest {
     }
 
     @Test
-    fun editingOneStopPreservesTheOtherStops() {
-        val colors = CustomThemeColors(0x112233, 0x445566, 0x778899)
-        assertEquals(CustomThemeColors(0x112233, 0xABCDEF, 0x778899), colors.withColor(1, 0xABCDEF))
-        assertEquals(colors, colors.withColor(3, 0xABCDEF))
-    }
-
-    @Test
     fun customPaletteUsesSavedStopsAndReadableForegrounds() {
         val palette = ThemeColors.getColorPalette(AppTheme.CUSTOM, CustomThemeColors(0xFF0000, 0xFFFFFF, 0x000000))
 
@@ -81,15 +74,5 @@ class CustomThemeColorsTest {
         val palette = CustomThemeColors(0xFF0000, 0x0000FF, 0xFF0000).toColorPalette()
 
         assertEquals(listOf(Color.Red, Color.Blue, Color.Red), palette.accentGradient)
-    }
-
-    @Test
-    fun hsvRoundTripsGraysAndSaturatedColors() {
-        listOf(0x000000, 0xFFFFFF, 0x808080, 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0x00FFFF, 0xFF00FF, 0xB75AFF, 0xEC70A9)
-            .forEach { assertEquals(it, HsvColor.fromRgb(it).toRgb()) }
-        assertEquals(0f, HsvColor.fromRgb(0).saturation)
-        assertEquals(0f, HsvColor.fromRgb(0x808080).saturation)
-        assertEquals(120f, HsvColor.fromRgb(0x00FF00).hue)
-        assertEquals(240f, HsvColor.fromRgb(0x0000FF).hue)
     }
 }

@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
-import { call, refreshFeature, useFeatureSnapshot } from '../../bridge';
+import { useFeatureSnapshot } from '../../bridge';
 import { InlineError } from '../../components/Status';
 import { PageHeader } from '../../components/ui';
 import { BitrateCustomRows, BitrateScale, CardHeading, DataUseGrid, ResolutionSegments, type DataUse } from './BitrateControls';
 import { ResetRow, SelectableRow, SettingsGroup, SettingsSection, SizeSection, SOURCES, SwitchRow } from './FilterSettingsShared';
+import { useFilterSave } from './useFilterSave';
 import './downloads.css';
 
 export type DataSaverSnapshot = {
@@ -13,9 +13,6 @@ export type DataSaverSnapshot = {
   targetsKbps: Record<string, number>; levelKbps: Record<string, number>; choicesKbps: Record<string, number[]>;
   allowedSources: string[]; maxSizeBytes: number; minMaxSizeBytes: number; maxMaxSizeBytes: number; showUnknownSizeStreams: boolean;
 };
-
-/** Resolution ranks, to offer custom targets only up to the maximum resolution. */
-const RANK: Record<string, number> = { sd: 1, hd_720: 2, fhd_1080: 3, uhd_4k: 4 };
 
 export type DataSaverLocationState = { returnTo?: string };
 
@@ -26,19 +23,12 @@ export type DataSaverLocationState = { returnTo?: string };
  */
 export function DataSaverPage() {
   const returnTo = (useLocation().state as DataSaverLocationState | null)?.returnTo;
-  const snapshot = useFeatureSnapshot<DataSaverSnapshot>('dataSaver');
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  useEffect(() => { void refreshFeature('dataSaver').catch(e => setError(String(e))); }, []);
-  const save = async (method: string, params = {}) => {
-    setBusy(true); setError('');
-    try { await call(method, params); await refreshFeature('dataSaver'); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
-    finally { setBusy(false); }
-  };
-  const s = snapshot;
+  const s = useFeatureSnapshot<DataSaverSnapshot>('dataSaver');
+  const { error, busy, save } = useFilterSave('dataSaver');
   const lowestFirst = [...(s?.resolutions ?? [])].reverse();
-  const targetTiers = (s?.resolutions ?? []).filter(tier => (RANK[tier] ?? 0) <= (RANK[s?.maxResolution ?? ''] ?? 0));
+  // Custom targets only up to the maximum resolution; the list arrives highest first.
+  const maxIndex = s?.resolutions.indexOf(s.maxResolution) ?? -1;
+  const targetTiers = s && maxIndex >= 0 ? s.resolutions.slice(maxIndex) : [];
   return <div className="page settings-page download-filter-page data-saver-page">
     {/* Back goes to Settings, where Data Saver is listed, unless the opener passed { returnTo } (Playback, Streams). */}
     <Link to={returnTo ?? '/settings'} className="back-button settings-page-back" aria-label={returnTo ? 'Back' : 'Back to Settings'}><ArrowLeft /></Link>

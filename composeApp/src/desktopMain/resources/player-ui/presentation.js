@@ -10,13 +10,8 @@ window.addEventListener('unhandledrejection', () => reportPlayerPresentation('br
 reportPlayerPresentation('bridgeControlsScriptLoaded');
 window.preparePlayerPresentation = async (images, present) => {
   reportPlayerPresentation('bridgeControlsPresentationStage', 1);
-  const bounded = (work, milliseconds) => new Promise(resolve => {
-    const timeout = setTimeout(resolve, milliseconds);
-    Promise.resolve(work).catch(() => {}).then(() => {
-      clearTimeout(timeout);
-      resolve();
-    });
-  });
+  const bounded = (work, milliseconds) =>
+    Promise.race([work, new Promise(resolve => setTimeout(resolve, milliseconds))]);
   await bounded(Promise.all(images.filter(image => image.getAttribute('src'))
     .map(image => image.decode().catch(() => {}))), 1500);
   reportPlayerPresentation('bridgeControlsPresentationStage', 2);

@@ -10,9 +10,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import nuvio.composeapp.generated.resources.Res
-import nuvio.composeapp.generated.resources.compose_player_no_subtitles_found
-import org.jetbrains.compose.resources.getString
 
 object SubtitleRepository {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -26,9 +23,6 @@ object SubtitleRepository {
     private val _loadingProgress = MutableStateFlow<SubtitleLoadingProgress?>(null)
     internal val loadingProgress: StateFlow<SubtitleLoadingProgress?> = _loadingProgress.asStateFlow()
 
-    private val _error = MutableStateFlow<String?>(null)
-    val error: StateFlow<String?> = _error.asStateFlow()
-
     private var activeFetchJob: Job? = null
 
     fun fetchAddonSubtitles(
@@ -36,11 +30,7 @@ object SubtitleRepository {
         videoId: String,
         extras: SubtitleRequestExtras? = null,
     ) {
-        activeFetchJob?.cancel()
-        _loadingProgress.value = null
-        activeFetchJob = scope.launch {
-            executeSubtitleFetch(type, videoId, extras)
-        }
+        startFetch { executeSubtitleLoad(type, videoId, extras) }
     }
 
     /**
@@ -55,13 +45,7 @@ object SubtitleRepository {
         sourceHeaders: Map<String, String>,
         onExtrasUpdated: (SubtitleRequestExtras) -> Unit,
     ) {
-        activeFetchJob?.cancel()
-        _loadingProgress.value = null
-        activeFetchJob = scope.launch {
-            _isLoading.value = true
-            _error.value = null
-            _addonSubtitles.value = emptyList()
-
+        startFetch {
             val enrichedExtras = try {
                 val hashResult = computeVideoHash(sourceUrl, sourceHeaders)
                 if (hashResult != null) {
@@ -88,18 +72,16 @@ object SubtitleRepository {
         _loadingProgress.value = null
         _addonSubtitles.value = emptyList()
         _isLoading.value = false
-        _error.value = null
     }
 
-    private suspend fun executeSubtitleFetch(
-        type: String,
-        videoId: String,
-        extras: SubtitleRequestExtras?,
-    ) {
-        _isLoading.value = true
-        _error.value = null
-        _addonSubtitles.value = emptyList()
-        executeSubtitleLoad(type, videoId, extras)
+    private fun startFetch(load: suspend () -> Unit) {
+        activeFetchJob?.cancel()
+        _loadingProgress.value = null
+        activeFetchJob = scope.launch {
+            _isLoading.value = true
+            _addonSubtitles.value = emptyList()
+            load()
+        }
     }
 
     private suspend fun executeSubtitleLoad(
@@ -125,9 +107,6 @@ object SubtitleRepository {
         }
 
         _addonSubtitles.value = ordered
-        if (_addonSubtitles.value.isEmpty()) {
-            _error.value = getString(Res.string.compose_player_no_subtitles_found)
-        }
         _isLoading.value = false
     }
 }

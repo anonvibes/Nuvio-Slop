@@ -43,17 +43,19 @@ private val MPV_LOG_URL_REGEX = Regex("https?://\\S+")
 
 internal fun mpvDiagnosticLogLine(prefix: String, level: Int, text: String): String? {
     if (level > MPV_LOG_LEVEL_WARN) return null
-    val message = text.replace(MPV_LOG_URL_REGEX, "<url>").replace('\n', ' ').replace('\r', ' ').trim().take(300)
-    if (message.isEmpty()) return null
+    val message = sanitizeMpvLogText(text) ?: return null
     return "mpv_log level=$level prefix=${prefix.trim()} message=$message"
 }
+
+private fun sanitizeMpvLogText(text: String): String? =
+    text.replace(MPV_LOG_URL_REGEX, "<url>").replace('\n', ' ').replace('\r', ' ').trim().take(300)
+        .ifEmpty { null }
 
 private const val MPV_LOG_LEVEL_INFO = 40
 
 /** Same sanitizing as [mpvDiagnosticLogLine], but keeps info-level lines for the log file. */
 internal fun mpvPersistedLogLine(prefix: String, level: Int, text: String): String? {
     if (level > MPV_LOG_LEVEL_INFO) return null
-    val message = text.replace(MPV_LOG_URL_REGEX, "<url>").replace('\n', ' ').replace('\r', ' ').trim().take(300)
-    if (message.isEmpty()) return null
+    val message = sanitizeMpvLogText(text) ?: return null
     return "level=$level prefix=${prefix.trim()} message=$message"
 }

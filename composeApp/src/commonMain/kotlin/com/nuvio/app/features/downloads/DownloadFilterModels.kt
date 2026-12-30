@@ -174,15 +174,15 @@ data class DownloadFilterConfig(
         const val MIN_MAX_BITRATE_KBPS: Int = 1_000
         const val MAX_MAX_BITRATE_KBPS: Int = 20_000
 
+        /** The default (Balanced) limit for [tier]: the 1080p default scaled by [resolutionBitrateFactor]. */
+        fun defaultTierBitrateKbps(tier: StreamResolutionTier): Int =
+            (DEFAULT_MAX_BITRATE_KBPS * resolutionBitrateFactor(tier)).toInt()
+
         /**
          * How much of the 1080p ceiling each resolution tier gets. 4K gets 4.5x because 4K files are nearly always
          * HEVC, which then takes the codec cut: 6 Mbps x 4.5 x 0.6 is about 16 Mbps, Netflix's 4K level. (At 2.5x
          * a 4K HEVC file was held to 9 Mbps and real 4K web releases, typically 15-30 Mbps, never fit.)
          */
-        /** The default (Balanced) limit for [tier]: the 1080p default scaled by [resolutionBitrateFactor]. */
-        fun defaultTierBitrateKbps(tier: StreamResolutionTier): Int =
-            (DEFAULT_MAX_BITRATE_KBPS * resolutionBitrateFactor(tier)).toInt()
-
         fun resolutionBitrateFactor(tier: StreamResolutionTier): Double = when (tier) {
             StreamResolutionTier.SD -> 0.35
             StreamResolutionTier.HD_720 -> 0.4
@@ -295,11 +295,16 @@ object StreamQualityClassifier {
     internal fun sdHeightOf(text: String): Int? =
         Regex("(576|540|480|360|240)p").find(text)?.groupValues?.get(1)?.toInt()
 
+    // Pixel counts come before words: "1080p UHD BluRay" is a 1080p file.
     internal fun resolutionOf(text: String): StreamResolutionTier = when {
-        Regex("(2160p|\\b4k\\b|\\buhd\\b|\\b4320p|8k\\b)").containsMatchIn(text) -> StreamResolutionTier.UHD_4K
-        Regex("(1080p|1080i|\\bfhd\\b)").containsMatchIn(text) -> StreamResolutionTier.FHD_1080
-        Regex("(720p|\\bhd\\b)").containsMatchIn(text) -> StreamResolutionTier.HD_720
-        Regex("(576p|540p|480p|360p|240p|\\bsd\\b|dvdrip|dvdscr)").containsMatchIn(text) -> StreamResolutionTier.SD
+        Regex("(2160p|\\b4320p)").containsMatchIn(text) -> StreamResolutionTier.UHD_4K
+        Regex("(1080p|1080i)").containsMatchIn(text) -> StreamResolutionTier.FHD_1080
+        Regex("720p").containsMatchIn(text) -> StreamResolutionTier.HD_720
+        Regex("(576p|540p|480p|360p|240p)").containsMatchIn(text) -> StreamResolutionTier.SD
+        Regex("\\b(4k|uhd|8k)\\b").containsMatchIn(text) -> StreamResolutionTier.UHD_4K
+        Regex("\\bfhd\\b").containsMatchIn(text) -> StreamResolutionTier.FHD_1080
+        Regex("\\bhd\\b").containsMatchIn(text) -> StreamResolutionTier.HD_720
+        Regex("(\\bsd\\b|dvdrip|dvdscr)").containsMatchIn(text) -> StreamResolutionTier.SD
         else -> StreamResolutionTier.UNKNOWN
     }
 
@@ -324,9 +329,7 @@ object StreamQualityClassifier {
 data class DownloadFilterResult(
     val groups: List<AddonStreamGroup>,
     val hiddenCount: Int,
-) {
-    val hasHidden: Boolean get() = hiddenCount > 0
-}
+)
 
 /** Removes streams that fall outside the configured data-saver limits. */
 object DownloadStreamFilter {

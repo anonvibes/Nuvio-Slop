@@ -41,8 +41,7 @@ internal class EpisodeShuffle {
         progress: Map<Pair<Int, Int>, WatchProgressEntry> = emptyMap(),
         surface: ShuffleSurface,
         current: Pair<Int, Int>? = null,
-        visit: Long = 0,
-        preferredVideoId: String? = null
+        visit: Long = 0
     ): MetaVideo? = synchronized(lock) {
         val key = Key(profileId, contentId, surface, includeWatched)
         val session = sessions.remove(key) ?: Session()
@@ -56,7 +55,6 @@ internal class EpisodeShuffle {
         session.current = current
         session.visit = visit
         session.selected = session.selected?.let { picker.find(it.id, includeWatched, current) }
-            ?: preferredVideoId?.let { picker.find(it, includeWatched, current) }
             ?: picker.pick(includeWatched, current, consumeSelection = surface != ShuffleSurface.PLAYBACK || current == null)
         session.selected
     }

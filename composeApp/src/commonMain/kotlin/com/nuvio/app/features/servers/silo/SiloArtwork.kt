@@ -1,10 +1,6 @@
 package com.nuvio.app.features.servers.silo
 
 import co.touchlab.kermit.Logger
-import coil3.intercept.Interceptor
-import coil3.network.HttpException
-import coil3.request.ErrorResult
-import coil3.request.ImageResult
 import com.nuvio.app.features.servers.ServerException
 import com.nuvio.app.features.servers.ServerFailure
 import com.nuvio.app.features.servers.ServerRepository
@@ -147,35 +143,24 @@ internal class SiloArtworkRefresher(
     }
 }
 
+/** For the desktop backend: its screens download pictures themselves, so expired links are swapped there. */
+object SiloScreenArtwork {
+    private val refresher = SiloArtworkRefresher()
+
+    fun isExpired(url: String): Boolean {
+        if (SiloArtworkLink.parse(url) == null) return false
+        val expiresAt = SiloArtworkLink.expiresAt(url) ?: return false
+        return expiresAt <= Clock.System.now().epochSeconds + 60
+    }
+
+    /** A current link to the same picture, or [url] itself when the server gives none. */
+    suspend fun freshLink(url: String): String {
+        val mark = SiloArtworkLink.parse(url) ?: return url
+        return SiloArtworkLink.withoutMark(refresher.fresh(mark, url) ?: url)
+    }
+}
+
 private suspend fun fetchFromServer(mark: SiloArtworkMark): Map<SiloArtworkKind, String>? =
     ServerRepository.call(mark.connectionId) { provider, session ->
         (provider as? SiloProvider)?.freshArtwork(session, mark.contentId)
     }
-
-/** Swaps an expired (or refused) Silo artwork link for a fresh one before the picture is downloaded. */
-internal class SiloArtworkInterceptor(
-    private val refresher: SiloArtworkRefresher = SiloArtworkRefresher(),
-    private val nowSeconds: () -> Long = { Clock.System.now().epochSeconds },
-) : Interceptor {
-    override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
-        val request = chain.request
-        val url = request.data as? String ?: return chain.proceed()
-        val mark = SiloArtworkLink.parse(url) ?: return chain.proceed()
-        val expiresAt = SiloArtworkLink.expiresAt(url)
-        if (expiresAt != null && expiresAt - EXPIRY_MARGIN_S <= nowSeconds()) {
-            refresher.fresh(mark, url)?.let { fresh ->
-                return chain.withRequest(request.newBuilder().data(fresh).build()).proceed()
-            }
-        }
-        val result = chain.proceed()
-        val refused = (result as? ErrorResult)?.throwable as? HttpException
-        if (refused == null || refused.response.code !in REFUSED) return result
-        val fresh = refresher.fresh(mark, url) ?: return result
-        return chain.withRequest(request.newBuilder().data(fresh).build()).proceed()
-    }
-
-    private companion object {
-        const val EXPIRY_MARGIN_S = 60L
-        val REFUSED = setOf(403, 404, 410)
-    }
-}

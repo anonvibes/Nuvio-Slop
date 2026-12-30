@@ -35,23 +35,17 @@ import com.nuvio.app.features.streams.StreamBadgeSettingsRepository
 import com.nuvio.app.features.tracking.TrackingProviderRegistry
 import com.nuvio.app.features.tracking.TrackingSettingsRepository
 import com.nuvio.app.features.tmdb.TmdbSettingsRepository
-import com.nuvio.app.features.usenet.UsenetRepository
 import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watchprogress.ContinueWatchingPreferencesRepository
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.rpc
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -63,7 +57,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import nuvio.composeapp.generated.resources.*
-import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.getString
 
 @Serializable
@@ -76,13 +69,11 @@ private data class StoredProfilePayload(
 )
 
 object ProfileRepository {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val log = Logger.withTag("ProfileRepository")
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val profileSwitchMutex = Mutex()
     private val profileWriteMutex = Mutex()
     internal val settingsGuard = ProfileSettingsGuard { activeProfileId }
-    private fun localizedString(resource: StringResource): String = runBlocking { getString(resource) }
 
     private val _state = MutableStateFlow(ProfileState())
     val state: StateFlow<ProfileState> = _state.asStateFlow()
@@ -173,7 +164,8 @@ object ProfileRepository {
     /** Returns null when the profile list could not be read. */
     suspend fun pullProfiles(): List<NuvioProfile>? {
         val authState = AuthRepository.state.value
-        if (authState.isAnonymous) {
+        // Without a renewed login the request would go out signed out and could replace the saved profiles.
+        if (authState.isAnonymous || (authState as? AuthState.Authenticated)?.sessionPending == true) {
             if (!_state.value.isLoaded) {
                 _state.value = _state.value.copy(isLoaded = true)
             }
@@ -189,9 +181,7 @@ object ProfileRepository {
                 activeProfile = profiles.find { it.profileIndex == activeProfileIndex }
                     ?: profiles.firstOrNull(),
             )
-            if (_state.value.activeProfile != null) {
-                activeProfileIndex = _state.value.activeProfile!!.profileIndex
-            }
+            _state.value.activeProfile?.let { activeProfileIndex = it.profileIndex }
             persist()
             profiles
         } catch (e: CancellationException) {
@@ -209,18 +199,9 @@ object ProfileRepository {
 
     /** The server replaces the whole list on push, so writes start from a fresh read. */
     private suspend fun readProfilesForWrite(authState: AuthState.Authenticated): List<NuvioProfile>? {
+        if (authState.sessionPending) return null
         val profiles = if (authState.isAnonymous) _state.value.profiles else pullProfiles()
         return profiles.takeIf { AuthRepository.state.value == authState }
-    }
-
-    suspend fun preload(profileIndex: Int) {
-        coroutineScope {
-            launch { runCatching { WatchedRepository.preload(profileIndex) } }
-            launch { runCatching { WatchProgressRepository.preload(profileIndex) } }
-            if (com.nuvio.app.core.build.AppFeaturePolicy.pluginsEnabled) {
-                launch { runCatching { PluginRepository.preload(profileIndex) } }
-            }
-        }
     }
 
     suspend fun switchToProfile(profileIndex: Int) {
@@ -258,7 +239,6 @@ object ProfileRepository {
         PlayerSettingsRepository.onProfileChanged()
         StreamBadgeSettingsRepository.onProfileChanged()
         P2pSettingsRepository.onProfileChanged()
-        UsenetRepository.onProfileChanged()
         HomeCatalogSettingsRepository.onProfileChanged()
         // Catalog responses are profile-independent when their definition keys
         // match. Keep the in-memory catalog cache so Home can render immediately
@@ -328,20 +308,7 @@ object ProfileRepository {
         val nextIndex = (1..MAX_PROFILES).firstOrNull { it !in occupiedIndexes }
             ?: return@withLock ProfileCreationResult.LimitReached
 
-        val allPayloads = existing.map { profile ->
-            ProfilePushPayload(
-                profileIndex = profile.profileIndex,
-                name = profile.name,
-                avatarColorHex = profile.avatarColorHex,
-                usesPrimaryAddons = profile.usesPrimaryAddons,
-                usesPrimaryPlugins = profile.usesPrimaryPlugins,
-                primaryAddonsAllowlist = profile.primaryAddonsAllowlist,
-                avatarId = profile.avatarId,
-                avatarUrl = profile.avatarUrl,
-                profileBackgroundId = profile.profileBackgroundId,
-                profileBackgroundUrl = profile.profileBackgroundUrl,
-            )
-        } + ProfilePushPayload(
+        val allPayloads = existing.map { it.toPushPayload() } + ProfilePushPayload(
             profileIndex = nextIndex,
             name = name,
             avatarColorHex = avatarColorHex,
@@ -371,11 +338,6 @@ object ProfileRepository {
             HomeCatalogSettingsSyncService.seedProfileFromCurrent(nextIndex)
         }
 
-        // One-time onboarding convenience, not an ongoing tie to the primary profile â€”
-        // the new profile manages its own addon list independently from here on.
-        if (usesPrimaryAddons && _state.value.profiles.any { it.profileIndex == nextIndex }) {
-            AddonRepository.copyPrimaryAddonsToProfile(nextIndex, primaryAddonsAllowlist)
-        }
         ProfileCreationResult.Created
     }
 
@@ -396,8 +358,7 @@ object ProfileRepository {
         if (existing.none { it.profileIndex == profileIndex }) return@withLock false
         val allPayloads = existing.map { profile ->
             if (profile.profileIndex == profileIndex) {
-                ProfilePushPayload(
-                    profileIndex = profileIndex,
+                profile.toPushPayload().copy(
                     name = name,
                     avatarColorHex = avatarColorHex,
                     usesPrimaryAddons = usesPrimaryAddons,
@@ -409,47 +370,41 @@ object ProfileRepository {
                     profileBackgroundUrl = profileBackgroundUrl,
                 )
             } else {
-                ProfilePushPayload(
-                    profileIndex = profile.profileIndex,
-                    name = profile.name,
-                    avatarColorHex = profile.avatarColorHex,
-                    usesPrimaryAddons = profile.usesPrimaryAddons,
-                    usesPrimaryPlugins = profile.usesPrimaryPlugins,
-                    primaryAddonsAllowlist = profile.primaryAddonsAllowlist,
-                    avatarId = profile.avatarId,
-                    avatarUrl = profile.avatarUrl,
-                    profileBackgroundId = profile.profileBackgroundId,
-                    profileBackgroundUrl = profile.profileBackgroundUrl,
-                )
+                profile.toPushPayload()
             }
         }
 
         if (!pushProfiles(allPayloads)) return@withLock false
 
-        // One-time onboarding convenience, not an ongoing tie to the primary profile â€”
-        // re-copying on every save is safe since it only ever merges, never replaces.
-        if (usesPrimaryAddons) {
-            AddonRepository.copyPrimaryAddonsToProfile(profileIndex, primaryAddonsAllowlist)
-        }
         true
     }
 
+    private fun NuvioProfile.toPushPayload() = ProfilePushPayload(
+        profileIndex = profileIndex,
+        name = name,
+        avatarColorHex = avatarColorHex,
+        usesPrimaryAddons = usesPrimaryAddons,
+        usesPrimaryPlugins = usesPrimaryPlugins,
+        primaryAddonsAllowlist = primaryAddonsAllowlist,
+        avatarId = avatarId,
+        avatarUrl = avatarUrl,
+        profileBackgroundId = profileBackgroundId,
+        profileBackgroundUrl = profileBackgroundUrl,
+    )
+
     suspend fun deleteProfile(profileIndex: Int) {
-        AddonRepository.clearLocalDataForDeletedProfile(profileIndex)
         if (AuthRepository.state.value.isAnonymous) {
+            AddonRepository.clearLocalDataForDeletedProfile(profileIndex)
             val remaining = _state.value.profiles.filter { it.profileIndex != profileIndex }.map {
                 if (it.addonSyncProfileId == profileIndex) it.copy(addonSyncProfileId = null) else it
             }
             ProfilePinCacheStorage.removePayload(profileIndex)
             ServerRepository.removeProfile(profileIndex)
-            UsenetRepository.removeProfile(profileIndex)
             _state.value = _state.value.copy(
                 profiles = remaining,
                 activeProfile = if (_state.value.activeProfile?.profileIndex == profileIndex) remaining.firstOrNull() else remaining.find { it.profileIndex == activeProfileIndex },
             )
-            if (_state.value.activeProfile != null) {
-                activeProfileIndex = _state.value.activeProfile!!.profileIndex
-            }
+            _state.value.activeProfile?.let { activeProfileIndex = it.profileIndex }
             persist()
             return
         }
@@ -459,8 +414,8 @@ object ProfileRepository {
                 putSyncOriginClientId()
             }
             SupabaseProvider.client.postgrest.rpc("sync_delete_profile_data", params)
+            AddonRepository.clearLocalDataForDeletedProfile(profileIndex)
             ServerRepository.removeProfile(profileIndex)
-            UsenetRepository.removeProfile(profileIndex)
             pullProfiles()
         } catch (e: Throwable) {
             if (AuthRepository.signOutIfSessionInvalid(e, "Profile delete")) return
@@ -567,16 +522,6 @@ object ProfileRepository {
         persist()
     }
 
-    suspend fun pullProfileLocks(): List<ProfileLockState> {
-        return runCatching {
-            val result = SupabaseProvider.client.postgrest.rpc("sync_pull_profile_locks")
-            result.decodeList<ProfileLockState>()
-        }.getOrElse { e ->
-            log.e(e) { "Failed to pull profile locks" }
-            emptyList()
-        }
-    }
-
     private fun applyPayloadsLocally(payloads: List<ProfilePushPayload>) {
         val authState = AuthRepository.state.value as? AuthState.Authenticated ?: return
         val profiles = payloads.map { p ->
@@ -600,9 +545,7 @@ object ProfileRepository {
             isLoaded = true,
             activeProfile = profiles.find { it.profileIndex == activeProfileIndex } ?: profiles.firstOrNull(),
         )
-        if (_state.value.activeProfile != null) {
-            activeProfileIndex = _state.value.activeProfile!!.profileIndex
-        }
+        _state.value.activeProfile?.let { activeProfileIndex = it.profileIndex }
         syncPinCache(profiles)
         persist()
     }
@@ -641,7 +584,7 @@ object ProfileRepository {
         ProfilePinCacheStorage.savePayload(profileIndex, json.encodeToString(payload))
     }
 
-    private fun verifyPinLocally(profileIndex: Int, pin: String): PinVerifyResult {
+    private suspend fun verifyPinLocally(profileIndex: Int, pin: String): PinVerifyResult {
         val profile = _state.value.profiles.find { it.profileIndex == profileIndex }
         if (profile == null) return PinVerifyResult(message = "Profile not found")
         if (!profile.pinEnabled) {
@@ -652,7 +595,7 @@ object ProfileRepository {
         if (payload.isEmpty()) {
             return PinVerifyResult(
                 unlocked = false,
-                message = localizedString(Res.string.profile_pin_offline_verification_requires_online),
+                message = getString(Res.string.profile_pin_offline_verification_requires_online),
             )
         }
 
@@ -660,7 +603,7 @@ object ProfileRepository {
             json.decodeFromString<CachedProfilePinPayload>(payload)
         }.getOrNull() ?: return PinVerifyResult(
             unlocked = false,
-            message = localizedString(Res.string.profile_pin_offline_verification_requires_online),
+            message = getString(Res.string.profile_pin_offline_verification_requires_online),
         )
 
         if (
@@ -671,7 +614,7 @@ object ProfileRepository {
             ProfilePinCacheStorage.removePayload(profileIndex)
             return PinVerifyResult(
                 unlocked = false,
-                message = localizedString(Res.string.profile_pin_changed_requires_refresh),
+                message = getString(Res.string.profile_pin_changed_requires_refresh),
             )
         }
 
@@ -679,7 +622,7 @@ object ProfileRepository {
         return if (digest == cached.digest) {
             PinVerifyResult(unlocked = true)
         } else {
-            PinVerifyResult(unlocked = false, message = localizedString(Res.string.pin_incorrect))
+            PinVerifyResult(unlocked = false, message = getString(Res.string.pin_incorrect))
         }
     }
 
@@ -728,10 +671,3 @@ object ProfileRepository {
         )
     }
 }
-
-@kotlinx.serialization.Serializable
-data class ProfileLockState(
-    @kotlinx.serialization.SerialName("profile_index") val profileIndex: Int,
-    @kotlinx.serialization.SerialName("pin_enabled") val pinEnabled: Boolean = false,
-    @kotlinx.serialization.SerialName("pin_locked_until") val pinLockedUntil: String? = null,
-)

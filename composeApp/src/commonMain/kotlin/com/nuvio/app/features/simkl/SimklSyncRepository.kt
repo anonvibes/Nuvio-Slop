@@ -7,7 +7,6 @@ import com.nuvio.app.features.tracking.TrackingProfileStore
 import com.nuvio.app.features.tracking.TrackingProviderId
 import com.nuvio.app.features.tracking.TrackingProviderRegistry
 import com.nuvio.app.features.tracking.TrackingRefreshIntent
-import kotlinx.atomicfu.atomic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +33,6 @@ object SimklSyncRepository : TrackingProfileStore {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val refreshGate = SimklRefreshGate()
     private val snapshotMutex = Mutex()
-    private val refreshRequestSequence = atomic(0L)
     private val engine = SimklSyncEngine(
         remote = SimklApiSyncRemote(),
         nowEpochMs = SimklPlatformClock::nowEpochMs,
@@ -66,10 +64,6 @@ object SimklSyncRepository : TrackingProfileStore {
         SimklWatchDiagnostics.logSnapshot(stage = "cache-load", snapshot = snapshot)
     }
 
-    fun refreshAsync(intent: TrackingRefreshIntent) {
-        refreshAsync(intent, SimklRefreshOrigin.UNKNOWN)
-    }
-
     internal fun refreshAsync(
         intent: TrackingRefreshIntent,
         origin: SimklRefreshOrigin,
@@ -85,57 +79,25 @@ object SimklSyncRepository : TrackingProfileStore {
         origin: SimklRefreshOrigin,
     ): Boolean {
         ensureLoaded()
-        val requestId = refreshRequestSequence.incrementAndGet()
         val requestedGeneration = profileGeneration
         val requestedProfileId = ProfileRepository.activeProfileId
-        val before = _state.value
-        SimklWatchDiagnostics.logRefreshRequest(
-            requestId = requestId,
-            origin = origin,
-            intent = intent,
-            profileId = requestedProfileId,
-            profileGeneration = requestedGeneration,
-            authenticated = SimklAuthRepository.isAuthenticated.value,
-            snapshot = before.snapshot,
-            errorMessage = before.errorMessage,
-        )
-        val outcome = refreshGate.runIfNeeded(
+        refreshGate.runIfNeeded(
             profileGeneration = requestedGeneration,
             shouldRun = {
                 val current = _state.value
                 val authenticated = SimklAuthRepository.isAuthenticated.value
-                val nowEpochMs = SimklPlatformClock.nowEpochMs()
-                val eligible = requestedGeneration == profileGeneration &&
+                requestedGeneration == profileGeneration &&
                     authenticated &&
                     shouldRunSimklRefresh(
                         intent = intent,
                         lastCheckedAtEpochMs = current.snapshot.lastCheckedAtEpochMs,
-                        nowEpochMs = nowEpochMs,
+                        nowEpochMs = SimklPlatformClock.nowEpochMs(),
                         hasError = current.errorMessage != null,
                     )
-                SimklWatchDiagnostics.logRefreshDecision(
-                    requestId = requestId,
-                    origin = origin,
-                    intent = intent,
-                    nowEpochMs = nowEpochMs,
-                    lastCheckedAtEpochMs = current.snapshot.lastCheckedAtEpochMs,
-                    authenticated = authenticated,
-                    hasError = current.errorMessage != null,
-                    eligible = eligible,
-                )
-                eligible
             },
         ) {
             refreshSnapshot(requestedGeneration)
         }
-        SimklWatchDiagnostics.logRefreshCompletion(
-            requestId = requestId,
-            origin = origin,
-            intent = intent,
-            outcome = outcome,
-            before = before,
-            after = _state.value,
-        )
         val completed = _state.value
         return requestedGeneration == profileGeneration &&
             requestedProfileId == ProfileRepository.activeProfileId &&
@@ -194,53 +156,44 @@ object SimklSyncRepository : TrackingProfileStore {
         }
     }
 
-    internal suspend fun commitScrobble(result: SimklScrobbleResult) {
+    /** Taken before a write is sent, so a reply that arrives after a profile switch is dropped. */
+    internal fun writeGeneration(): Long {
         ensureLoaded()
-        val generation = profileGeneration
+        return profileGeneration
+    }
+
+    internal suspend fun commitScrobble(result: SimklScrobbleResult, generation: Long) =
+        commitSnapshot(stage = "scrobble-commit", generation = generation) { snapshot ->
+            snapshot.applyScrobbleResult(result = result, committedAtEpochMs = SimklPlatformClock.nowEpochMs())
+        }
+
+    internal suspend fun commitMutation(receipt: SimklMutationReceipt, generation: Long) =
+        commitSnapshot(stage = "mutation-commit", generation = generation) { snapshot ->
+            snapshot.applyMutationReceipt(receipt = receipt, committedAtEpochMs = SimklPlatformClock.nowEpochMs())
+        }
+
+    private suspend fun commitSnapshot(
+        stage: String,
+        generation: Long,
+        transform: (SimklSyncSnapshot) -> SimklSyncSnapshot,
+    ) {
         val profileId = ProfileRepository.activeProfileId
         snapshotMutex.withLock {
             if (generation != profileGeneration || profileId != ProfileRepository.activeProfileId) {
                 return@withLock
             }
             val current = _state.value
-            val snapshot = current.snapshot.applyScrobbleResult(
-                result = result,
-                committedAtEpochMs = SimklPlatformClock.nowEpochMs(),
-            )
+            val snapshot = transform(current.snapshot)
             if (snapshot == current.snapshot) return@withLock
             SimklSyncStorage.savePayload(json.encodeToString(snapshot))
             if (generation == profileGeneration && profileId == ProfileRepository.activeProfileId) {
                 _state.value = current.copy(snapshot = snapshot)
-                SimklWatchDiagnostics.logSnapshot(stage = "scrobble-commit", snapshot = snapshot)
+                SimklWatchDiagnostics.logSnapshot(stage = stage, snapshot = snapshot)
             }
         }
     }
 
-    internal suspend fun commitMutation(receipt: SimklMutationReceipt) {
-        ensureLoaded()
-        val generation = profileGeneration
-        val profileId = ProfileRepository.activeProfileId
-        snapshotMutex.withLock {
-            if (generation != profileGeneration || profileId != ProfileRepository.activeProfileId) {
-                return@withLock
-            }
-            val current = _state.value
-            val snapshot = current.snapshot.applyMutationReceipt(
-                receipt = receipt,
-                committedAtEpochMs = SimklPlatformClock.nowEpochMs(),
-            )
-            if (snapshot == current.snapshot) return@withLock
-            SimklSyncStorage.savePayload(json.encodeToString(snapshot))
-            if (generation == profileGeneration && profileId == ProfileRepository.activeProfileId) {
-                _state.value = current.copy(snapshot = snapshot)
-                SimklWatchDiagnostics.logSnapshot(stage = "mutation-commit", snapshot = snapshot)
-            }
-        }
-    }
-
-    internal suspend fun commitRating(media: TrackingMediaReference, rating: Int?) {
-        ensureLoaded()
-        val generation = profileGeneration
+    internal suspend fun commitRating(media: TrackingMediaReference, rating: Int?, generation: Long) {
         val profileId = ProfileRepository.activeProfileId
         val ratedAt = SimklPlatformClock.nowEpochMs().epochMsToUtcIso()
         val committed = snapshotMutex.withLock {

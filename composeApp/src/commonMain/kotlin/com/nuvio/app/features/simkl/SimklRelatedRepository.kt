@@ -5,8 +5,7 @@ import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.PosterShape
 import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.player.skip.SimklIdResolver
-import com.nuvio.app.features.trakt.TraktPlatformClock
-import com.nuvio.app.features.trakt.TraktSettingsRepository
+import com.nuvio.app.features.tracking.TrackingSettingsRepository
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -33,7 +32,6 @@ private data class SimklRelatedItemDto(
 @Serializable
 private data class SimklRelatedIdsDto(
     @SerialName("simkl") val simkl: Long? = null,
-    @SerialName("slug") val slug: String? = null,
     @SerialName("imdb") val imdb: String? = null,
     @SerialName("tmdb") val tmdb: String? = null,
     @SerialName("tvdb") val tvdb: String? = null,
@@ -58,7 +56,6 @@ object SimklRelatedRepository {
         meta: MetaDetails,
         fallbackItemId: String? = null,
         fallbackItemType: String? = null,
-        forceRefresh: Boolean = false,
     ): List<MetaPreview> {
         val (source, id) = parseSimklRedirectParam(meta.id)
             ?: meta.imdbId?.takeIf(String::isNotBlank)?.let { "imdb" to it }
@@ -69,12 +66,8 @@ object SimklRelatedRepository {
         val resolved = SimklIdResolver.resolveIds(source, id, contentTypeHint) ?: return emptyList()
         val cacheKey = "${resolved.type}|${resolved.simklId}"
 
-        if (!forceRefresh) {
-            cache[cacheKey]?.let { cached ->
-                if (currentTimeMs() - cached.updatedAtMs <= RELATED_CACHE_TTL_MS) return cached.items
-            }
-        } else {
-            cache.remove(cacheKey)
+        cache[cacheKey]?.let { cached ->
+            if (SimklPlatformClock.nowEpochMs() - cached.updatedAtMs <= RELATED_CACHE_TTL_MS) return cached.items
         }
 
         val detail = fetchDetail(resolved.type, resolved.simklId) ?: return emptyList()
@@ -86,18 +79,11 @@ object SimklRelatedRepository {
             }
         }.take(RELATED_LIMIT)
 
-        if (rawItems.isEmpty()) {
-            cache[cacheKey] = TimedCache(emptyList(), currentTimeMs())
-            return emptyList()
-        }
-
         val items = rawItems.mapNotNull(::itemToMetaPreview)
             .distinctBy { "${it.type}:${it.id}" }
-        cache[cacheKey] = TimedCache(items, currentTimeMs())
+        cache[cacheKey] = TimedCache(items, SimklPlatformClock.nowEpochMs())
         return items
     }
-
-    fun clearCache() { cache.clear() }
 
     private suspend fun fetchDetail(type: String, simklId: Long): SimklDetailDto? = try {
         val response = SimklApi.client.execute(
@@ -121,8 +107,8 @@ object SimklRelatedRepository {
             ?: return null
         val contentId = resolveContentId(item.ids, item.type) ?: return null
         val year = item.year ?: return null
-        val fanart = simklFanartUrl(item.fanart)
-        val posterCrop = simklPosterLandscapeUrl(item.poster)
+        val fanart = simklWideImageUrl("fanart", item.fanart)
+        val posterCrop = simklWideImageUrl("posters", item.poster)
 
         return MetaPreview(
             id = contentId,
@@ -156,7 +142,7 @@ object SimklRelatedRepository {
     private fun resolveContentId(ids: SimklRelatedIdsDto?, type: String?): String? {
         if (ids == null) return null
         if (type?.trim()?.lowercase() == "anime") {
-            when (TraktSettingsRepository.uiState.value.simklAnimeIdPreference) {
+            when (TrackingSettingsRepository.uiState.value.simklAnimeIdPreference) {
                 SimklAnimeIdPreference.MAL -> {
                     ids.mal?.takeIf(String::isNotBlank)?.let { return "mal:$it" }
                     ids.kitsu?.takeIf(String::isNotBlank)?.let { return "kitsu:$it" }
@@ -185,13 +171,8 @@ object SimklRelatedRepository {
     }
 
     private data class TimedCache(val items: List<MetaPreview>, val updatedAtMs: Long)
-    private fun currentTimeMs(): Long = TraktPlatformClock.nowEpochMs()
 }
 
-private fun simklFanartUrl(path: String?): String? = path?.trim()?.trim('/')
+private fun simklWideImageUrl(folder: String, path: String?): String? = path?.trim()?.trim('/')
     ?.takeIf(String::isNotBlank)
-    ?.let { "https://wsrv.nl/?url=https://simkl.in/fanart/${it}_w.webp&q=90" }
-
-private fun simklPosterLandscapeUrl(path: String?): String? = path?.trim()?.trim('/')
-    ?.takeIf(String::isNotBlank)
-    ?.let { "https://wsrv.nl/?url=https://simkl.in/posters/${it}_w.webp&q=90" }
+    ?.let { "https://wsrv.nl/?url=https://simkl.in/$folder/${it}_w.webp&q=90" }

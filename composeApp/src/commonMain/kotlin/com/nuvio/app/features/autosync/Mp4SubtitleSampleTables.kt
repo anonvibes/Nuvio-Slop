@@ -358,9 +358,9 @@ internal object Mp4SubtitleSampleTables {
             val editMediaTime = edits.mediaTimes[i]
             if (editMediaTime != -1L) {
                 val editDuration = scaleLargeTimestamp(edits.durations[i], timescale, movieTimescale)
-                startIndices[i] = binarySearchFloor(timestamps, editMediaTime, inclusive = true, stayInBounds = true)
+                startIndices[i] = binarySearchFloor(timestamps, editMediaTime)
                 // Text keeps a sample that starts exactly at the end of an edit.
-                endIndices[i] = binarySearchCeil(timestamps, editMediaTime + editDuration, inclusive = false, stayInBounds = false)
+                endIndices[i] = binarySearchCeil(timestamps, editMediaTime + editDuration)
 
                 val initialStartIndex = startIndices[i]
                 while (startIndices[i] >= 0 && !keyFrames[startIndices[i]]) {
@@ -558,7 +558,7 @@ internal object Mp4SubtitleSampleTables {
     private fun child(bytes: ByteArray, parent: Box, type: Int): Box? =
         children(bytes, parent).firstOrNull { it.type == type }
 
-    private fun readUInt32(bytes: ByteArray, offset: Int): Long =
+    internal fun readUInt32(bytes: ByteArray, offset: Int): Long =
         ((bytes[offset].toLong() and 0xFF) shl 24) or
             ((bytes[offset + 1].toLong() and 0xFF) shl 16) or
             ((bytes[offset + 2].toLong() and 0xFF) shl 8) or
@@ -630,25 +630,24 @@ internal object Mp4SubtitleSampleTables {
     }
 
     // Media3 Util.binarySearchFloor / binarySearchCeil over a long array.
-    private fun binarySearchFloor(array: LongArray, value: Long, inclusive: Boolean, stayInBounds: Boolean): Int {
+    private fun binarySearchFloor(array: LongArray, value: Long): Int {
         var index = binarySearch(array, value)
         if (index < 0) {
             index = -(index + 2)
         } else {
             while (--index >= 0 && array[index] == value) Unit
-            if (inclusive) index++
+            index++
         }
-        return if (stayInBounds) maxOf(0, index) else index
+        return maxOf(0, index)
     }
 
-    private fun binarySearchCeil(array: LongArray, value: Long, inclusive: Boolean, stayInBounds: Boolean): Int {
+    private fun binarySearchCeil(array: LongArray, value: Long): Int {
         var index = binarySearch(array, value)
         if (index < 0) {
             index = index.inv()
         } else {
             while (++index < array.size && array[index] == value) Unit
-            if (inclusive) index--
         }
-        return if (stayInBounds) minOf(array.size - 1, index) else index
+        return index
     }
 }

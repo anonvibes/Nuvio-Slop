@@ -2,7 +2,12 @@ package com.nuvio.desktop.bridge.features
 
 import androidx.compose.ui.graphics.Color
 import com.nuvio.app.core.build.AppFeaturePolicy
+import com.nuvio.app.core.sync.ProfileSettingsSync
 import com.nuvio.app.features.addons.AddonRepository
+import com.nuvio.app.features.audiosync.AudioSamplingMode
+import com.nuvio.app.features.audiosync.AudioSyncSettings
+import com.nuvio.app.features.audiosync.SubtitleSyncStatus
+import com.nuvio.app.features.audiosync.ensureAudioSyncInitialized
 import com.nuvio.app.features.plugins.PluginRepository
 import com.nuvio.app.features.autosync.AutoSyncPreferencesRepository
 import com.nuvio.app.features.player.PlayerSettingsRepository
@@ -20,13 +25,10 @@ import com.nuvio.app.features.player.toStorageHexString
 import com.nuvio.app.features.player.skip.AutoSkipSegmentType
 import com.nuvio.app.features.player.skip.NextEpisodeThresholdMode
 import com.nuvio.app.features.player.skip.SkipIntroRepository
-import com.nuvio.app.isWindows
-import com.nuvio.app.features.p2p.P2pCacheSize
 import com.nuvio.app.features.p2p.P2pSettingsRepository
 import com.nuvio.app.features.p2p.P2pStreamingEngine
 import com.nuvio.app.features.p2p.P2pStreamingState
-import com.nuvio.app.features.p2p.P2pTorrentProfile
-import com.nuvio.app.features.streams.StreamAutoPlayMode
+import com.nuvio.app.features.streams.StreamAutoPlayPolicy
 import com.nuvio.app.features.streams.StreamAutoPlaySource
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
@@ -46,7 +48,10 @@ import kotlinx.serialization.json.put
 /** Desktop RPC adapter for the real player and peer-to-peer preference repositories. */
 object PlaybackSettingsBridge {
     suspend fun dispatch(method: String, params: JsonObject): JsonElement? = when (method) {
-        "playbackSettings.snapshot" -> snapshot()
+        "playbackSettings.snapshot" -> {
+            ExternalPlayerPlatform.rescan()
+            snapshot()
+        }
         "playbackSettings.set" -> set(params)
         "playbackSettings.chooseExternalPlayer" -> chooseExternalPlayer()
         "playbackSettings.setAutoSkipType" -> {
@@ -54,6 +59,7 @@ object PlaybackSettingsBridge {
             snapshot()
         }
         "playbackSettings.saveSkipCredential" -> saveSkipCredential(params)
+        "playbackSettings.speechModel" -> speechModel(params.str("action"))
         "p2p.snapshot" -> p2pSnapshot()
         "p2p.setEnabled" -> {
             ensureP2pAvailable()
@@ -70,16 +76,11 @@ object PlaybackSettingsBridge {
         "p2p.setCacheSize" -> { ensureP2pAvailable(); P2pSettingsRepository.setCacheSize(enumValue(params.str("size"))); p2pSnapshot() }
         "p2p.clearCache" -> {
             ensureP2pAvailable()
-            val result = try { P2pStreamingEngine.clearCache() } catch (error: Throwable) {
+            try { P2pStreamingEngine.clearCache() } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 throw BridgeFeatureException("P2P_CACHE_CLEAR_FAILED", error.message ?: "Torrent cache could not be cleared")
             }
-            buildJsonObject {
-                put("snapshot", p2pSnapshot())
-                put("reclaimedBytes", result.reclaimedBytes)
-                put("remainingBytes", result.remainingBytes)
-                put("protectedBytes", result.protectedBytes)
-            }
+            p2pSnapshot()
         }
         else -> null
     }
@@ -91,6 +92,37 @@ object PlaybackSettingsBridge {
             ExternalPlayerPlatform.chooseCustomPlayer("Choose a video player")
         }?.let { PlayerSettingsRepository.setExternalPlayerId(it.id) }
         return snapshot()
+    }
+
+    private fun speechModel(action: String): JsonObject {
+        ensureAudioSyncInitialized()
+        val actions = SubtitleSyncStatus.modelActions
+            ?: throw BridgeFeatureException("CAPABILITY_UNAVAILABLE", "The speech model is unavailable on this computer")
+        when (action) {
+            "download" -> actions.download()
+            "cancel" -> actions.cancel()
+            "delete" -> actions.delete()
+            else -> throw BridgeFeatureException("INVALID_ARGUMENT", "Unknown speech model action")
+        }
+        return snapshot()
+    }
+
+    private fun audioSyncSnapshot(): JsonObject {
+        ensureAudioSyncInitialized()
+        val model = SubtitleSyncStatus.speechModel.value
+        return buildJsonObject {
+            put("enabled", AudioSyncSettings.fallbackEnabled.value)
+            // The desktop sync always samples ahead, so a stored "off" counts as low.
+            put("samplingMode", if (AudioSyncSettings.samplingMode.value == AudioSamplingMode.HIGH) "HIGH" else "LOW")
+            put("model", buildJsonObject {
+                put("supported", model.supported)
+                put("sizeMb", model.sizeMb)
+                put("downloaded", model.downloaded)
+                put("downloading", model.downloading)
+                put("percent", (model.progress * 100).toInt())
+                put("failed", model.error != null)
+            })
+        }
     }
 
     fun snapshot(): JsonObject {
@@ -105,10 +137,7 @@ object PlaybackSettingsBridge {
             put("streamAutoPlayFallbackOnFailure", state.streamAutoPlayFallbackOnFailure)
             put("streamAutoPlayFallbackMaxSources", state.streamAutoPlayFallbackMaxSources)
             put("streamAutoPlayFallbackStartupTimeoutSeconds", state.streamAutoPlayFallbackStartupTimeoutSeconds)
-            // The engine switch on error is Android-only; since upstream 0.1.39 desktop never locks
-            // source fallback behind it (PlaybackStreamSettings / PlayerScreenRuntimeSourceFallback).
-            // Kept in the snapshot for contract stability.
-            put("streamAutoPlayFallbackBlockedByEngineSwitch", false)
+            put("audioSync", audioSyncSnapshot())
             put("subtitleAutoSync", buildJsonObject {
                 put("enabled", AutoSyncPreferencesRepository.preferredSubtitleAutoSyncOnStart.value)
                 put("aggressiveMode", AutoSyncPreferencesRepository.aggressiveMode.value)
@@ -147,6 +176,7 @@ object PlaybackSettingsBridge {
             put("streamAutoPlaySelectedAddons", JsonArray(state.streamAutoPlaySelectedAddons.sorted().map(::JsonPrimitive)))
             put("streamAutoPlaySelectedPlugins", JsonArray(state.streamAutoPlaySelectedPlugins.sorted().map(::JsonPrimitive)))
             put("streamAutoPlayRegex", state.streamAutoPlayRegex)
+            put("streamAutoPlayRegexUsable", StreamAutoPlayPolicy.isRegexSelectionConfigured(state.streamAutoPlayRegex))
             put("streamAutoPlayTimeoutSeconds", state.streamAutoPlayTimeoutSeconds)
             put("decoderPriority", state.decoderPriority)
             put("holdToSpeedEnabled", state.holdToSpeedEnabled)
@@ -154,8 +184,6 @@ object PlaybackSettingsBridge {
             put("skipIntroEnabled", state.skipIntroEnabled)
             put("autoSkipSegmentTypes", JsonArray(state.autoSkipSegmentTypes.map { JsonPrimitive(it.name) }.sortedBy { it.content }))
             put("animeSkipEnabled", state.animeSkipEnabled)
-            put("animeSkipClientIdConfigured", state.animeSkipClientId.isNotBlank())
-            put("introDbApiKeyConfigured", state.introDbApiKey.isNotBlank())
             // These two editable fields mirror the Kotlin settings rows/dialogs.
             put("animeSkipClientId", state.animeSkipClientId)
             put("introDbApiKey", state.introDbApiKey)
@@ -181,9 +209,6 @@ object PlaybackSettingsBridge {
                     put("supportsPlaybackOptions", player.supportsPlaybackOptions)
                 }
             }))
-            put("nvidiaRtxSuperResolutionEnabled", state.nvidiaRtxSuperResolutionEnabled)
-            put("nvidiaRtxHdrEnabled", state.nvidiaRtxHdrEnabled)
-            put("nvidiaRtxSuperResolutionSupported", isWindows)
         }
     }
 
@@ -211,6 +236,7 @@ object PlaybackSettingsBridge {
         PlayerSettingsRepository.ensureLoaded()
         val key = params.str("key")
         val value = params["value"] ?: throw BridgeFeatureException("INVALID_ARGUMENT", "value is required")
+        val before = PlayerSettingsRepository.uiState.value
         when (key) {
             "chaptersEnabled" -> PlayerSettingsRepository.setAndroidExoChaptersEnabled(value.asBool(key))
             "chapterTitleEnabled" -> PlayerSettingsRepository.setChapterTitleEnabled(value.asBool(key))
@@ -234,6 +260,16 @@ object PlaybackSettingsBridge {
                 val tolerance = value.asInt(key)
                 if (tolerance !in AutoSyncPreferencesRepository.syncToleranceOptionsMs) invalid(key)
                 AutoSyncPreferencesRepository.setSyncToleranceMs(tolerance)
+            }
+            "audioSyncEnabled" -> {
+                ensureAudioSyncInitialized()
+                AudioSyncSettings.setFallbackEnabled(value.asBool(key))
+            }
+            "audioSyncSamplingMode" -> {
+                val mode = value.asString(key)
+                if (mode != "LOW" && mode != "HIGH") invalid(key)
+                ensureAudioSyncInitialized()
+                AudioSyncSettings.setSamplingMode(AudioSamplingMode.valueOf(mode))
             }
             "showLoadingOverlay" -> PlayerSettingsRepository.setShowLoadingOverlay(value.asBool(key))
             "showPlayerLoadingStatus" -> PlayerSettingsRepository.setShowPlayerLoadingStatus(value.asBool(key))
@@ -260,16 +296,21 @@ object PlaybackSettingsBridge {
             }
             "streamAutoPlaySelectedAddons" -> {
                 val selected = value.asStringSet(key)
-                val available = AddonRepository.uiState.value.addons.filter { it.isActive }.map { it.displayTitle }.toSet()
-                if (!available.containsAll(selected)) throw BridgeFeatureException("INVALID_ARGUMENT", "Selected add-ons must be installed and active")
-                PlayerSettingsRepository.setStreamAutoPlaySelectedAddons(selected)
+                val addons = AddonRepository.uiState.value.addons
+                // Only new picks must be active; earlier picks since turned off or removed must not block a change.
+                val added = selected - PlayerSettingsRepository.uiState.value.streamAutoPlaySelectedAddons
+                if (!addons.filter { it.isActive }.map { it.displayTitle }.containsAll(added)) throw BridgeFeatureException("INVALID_ARGUMENT", "Selected add-ons must be installed and active")
+                val installed = addons.map { it.displayTitle }.toSet()
+                PlayerSettingsRepository.setStreamAutoPlaySelectedAddons(selected.filterTo(mutableSetOf()) { it in installed })
             }
             "streamAutoPlaySelectedPlugins" -> {
                 val selected = value.asStringSet(key)
                 if (!AppFeaturePolicy.pluginsEnabled && selected.isNotEmpty()) throw BridgeFeatureException("CAPABILITY_UNAVAILABLE", "Plugins are unavailable in this app build")
-                val available = PluginRepository.uiState.value.scrapers.filter { it.enabled }.map { it.name }.toSet()
-                if (!available.containsAll(selected)) throw BridgeFeatureException("INVALID_ARGUMENT", "Selected plugins must be installed and enabled")
-                PlayerSettingsRepository.setStreamAutoPlaySelectedPlugins(selected)
+                val scrapers = PluginRepository.uiState.value.scrapers
+                val added = selected - PlayerSettingsRepository.uiState.value.streamAutoPlaySelectedPlugins
+                if (!scrapers.filter { it.enabled }.map { it.name }.containsAll(added)) throw BridgeFeatureException("INVALID_ARGUMENT", "Selected plugins must be installed and enabled")
+                val installed = scrapers.map { it.name }.toSet()
+                PlayerSettingsRepository.setStreamAutoPlaySelectedPlugins(selected.filterTo(mutableSetOf()) { it in installed })
             }
             "streamAutoPlayRegex" -> PlayerSettingsRepository.setStreamAutoPlayRegex(value.asString(key))
             "streamAutoPlayTimeoutSeconds" -> {
@@ -285,13 +326,7 @@ object PlaybackSettingsBridge {
             "holdToSpeedEnabled" -> PlayerSettingsRepository.setHoldToSpeedEnabled(value.asBool(key))
             "holdToSpeedValue" -> PlayerSettingsRepository.setHoldToSpeedValue(value.asFloat(key).also { if (it !in 1f..4f || (it * 4f) % 1f != 0f) invalid(key) })
             "skipIntroEnabled" -> PlayerSettingsRepository.setSkipIntroEnabled(value.asBool(key))
-            "autoSkipSegmentTypes" -> {
-                val types = value.asStringSet(key).map { enumValue<AutoSkipSegmentType>(it) }.toSet()
-                AutoSkipSegmentType.entries.forEach { PlayerSettingsRepository.setAutoSkipSegmentTypeEnabled(it, it in types) }
-            }
             "animeSkipEnabled" -> PlayerSettingsRepository.setAnimeSkipEnabled(value.asBool(key))
-            "animeSkipClientId" -> PlayerSettingsRepository.setAnimeSkipClientId(value.asString(key))
-            "introDbApiKey" -> PlayerSettingsRepository.setIntroDbApiKey(value.asString(key))
             "introSubmitEnabled" -> PlayerSettingsRepository.setIntroSubmitEnabled(value.asBool(key))
             "streamAutoPlayNextEpisodeEnabled" -> PlayerSettingsRepository.setStreamAutoPlayNextEpisodeEnabled(value.asBool(key))
             "streamAutoPlayNextEpisodeFallbackEnabled" -> PlayerSettingsRepository.setStreamAutoPlayNextEpisodeFallbackEnabled(value.asBool(key))
@@ -313,10 +348,10 @@ object PlaybackSettingsBridge {
                 if (ExternalPlayerPlatform.availablePlayers().none { it.id == id }) invalid(key)
                 PlayerSettingsRepository.setExternalPlayerId(id)
             }
-            "nvidiaRtxSuperResolutionEnabled" -> PlayerSettingsRepository.setNvidiaRtxSuperResolutionEnabled(value.asBool(key))
-            "nvidiaRtxHdrEnabled" -> PlayerSettingsRepository.setNvidiaRtxHdrEnabled(value.asBool(key))
             else -> throw BridgeFeatureException("UNKNOWN_SETTING", "Unknown playback setting: $key")
         }
+        // Without this marker an edit made offline is overwritten by the older cloud copy.
+        if (PlayerSettingsRepository.uiState.value != before) ProfileSettingsSync.markIntegrationPreferencesChanged()
         return snapshot()
     }
 
@@ -332,7 +367,7 @@ object PlaybackSettingsBridge {
         val fontSize = int("fontSizeSp", defaults.fontSizeSp)
         val outlineWidth = int("outlineWidth", defaults.outlineWidth)
         val bottomOffset = int("bottomOffset", defaults.bottomOffset)
-        if (fontSize !in 6..40 || outlineWidth !in 0..10 || bottomOffset !in 0..200) throw BridgeFeatureException("INVALID_ARGUMENT", "Subtitle style values are out of range")
+        if (fontSize !in 6..40 || outlineWidth !in 1..5 || bottomOffset !in 0..200) throw BridgeFeatureException("INVALID_ARGUMENT", "Subtitle style values are out of range")
         val fontId = json["fontId"]?.asString("fontId") ?: defaults.appearance.fontId
         val radius = int("backgroundRadius", defaults.appearance.backgroundRadius)
         val opacity = int("shadowOpacity", defaults.appearance.shadowOpacity)

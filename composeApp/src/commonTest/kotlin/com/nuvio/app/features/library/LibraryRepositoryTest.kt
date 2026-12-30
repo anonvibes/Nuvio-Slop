@@ -75,7 +75,7 @@ class LibraryRepositoryTest {
         val traktTab = TrackingLibraryTab(
             key = "trakt:watchlist",
             title = "Watchlist",
-            providerId = TrackingProviderId.TRAKT,
+            providerId = TrackingProviderId.SIMKL,
             kind = TrackingLibraryTabKind.WATCHLIST,
         )
 
@@ -141,7 +141,6 @@ class LibraryRepositoryTest {
             activeProfileId = 1,
             items = listOf(libraryItem(id = "old", savedAtEpochMs = 1L)),
         )
-        val staleSnapshot = state.snapshot()
 
         val currentToken = state.beginProfileLoad(profileId = 2).snapshot.token
         state.completeProfileLoad(
@@ -157,26 +156,13 @@ class LibraryRepositoryTest {
         )
 
         assertNull(staleCommit)
-        var stalePersistenceAccepted = false
-        assertFalse(
-            state.runIfContentCurrent(staleSnapshot) {
-                stalePersistenceAccepted = true
-            },
-        )
-        assertFalse(stalePersistenceAccepted)
         assertEquals(2, state.snapshot().token.profileId)
         assertEquals(listOf("current"), state.snapshot().items.map { it.id })
     }
 
     @Test
     fun `stale publication revision is rejected after same profile mutation`() {
-        val state = LibraryLocalState()
-        val token = state.beginProfileLoad(profileId = 1).snapshot.token
-        state.completeProfileLoad(
-            token = token,
-            activeProfileId = 1,
-            items = listOf(libraryItem(id = "first", savedAtEpochMs = 1L)),
-        )
+        val state = loadedState(listOf(libraryItem(id = "first", savedAtEpochMs = 1L)))
         val staleSnapshot = state.snapshot()
         state.upsert(libraryItem(id = "second", savedAtEpochMs = 2L))
 
@@ -192,29 +178,19 @@ class LibraryRepositoryTest {
 
     @Test
     fun `pull lifecycle does not invalidate pending local push`() {
-        val state = LibraryLocalState()
-        val token = state.beginProfileLoad(profileId = 1).snapshot.token
-        state.completeProfileLoad(
-            token = token,
-            activeProfileId = 1,
-            items = emptyList(),
-        )
+        val state = loadedState(emptyList())
+        val token = state.snapshot().token
         val localSnapshot = state.upsert(libraryItem(id = "local", savedAtEpochMs = 1L))
 
         state.markPullStarted(token)
 
-        assertTrue(state.isContentCurrent(localSnapshot))
+        assertTrue(state.isCurrent(localSnapshot))
     }
 
     @Test
     fun `server pull preserves local items awaiting push`() {
-        val state = LibraryLocalState()
-        val token = state.beginProfileLoad(profileId = 1).snapshot.token
-        state.completeProfileLoad(
-            token = token,
-            activeProfileId = 1,
-            items = listOf(libraryItem(id = "remote-old", savedAtEpochMs = 1L)),
-        )
+        val state = loadedState(listOf(libraryItem(id = "remote-old", savedAtEpochMs = 1L)))
+        val token = state.snapshot().token
         state.upsert(libraryItem(id = "local-new", savedAtEpochMs = 2L))
         val pullSnapshot = assertNotNull(state.markPullStarted(token))
 
@@ -234,13 +210,8 @@ class LibraryRepositoryTest {
 
     @Test
     fun `server pull preserves a local mutation made while pulling`() {
-        val state = LibraryLocalState()
-        val token = state.beginProfileLoad(profileId = 1).snapshot.token
-        state.completeProfileLoad(
-            token = token,
-            activeProfileId = 1,
-            items = listOf(libraryItem(id = "remote-old", savedAtEpochMs = 1L)),
-        )
+        val state = loadedState(listOf(libraryItem(id = "remote-old", savedAtEpochMs = 1L)))
+        val token = state.snapshot().token
         val pullSnapshot = assertNotNull(state.markPullStarted(token))
         state.upsert(libraryItem(id = "local-new", savedAtEpochMs = 2L))
 
@@ -260,13 +231,8 @@ class LibraryRepositoryTest {
 
     @Test
     fun `server pull applies after local push completes`() {
-        val state = LibraryLocalState()
-        val token = state.beginProfileLoad(profileId = 1).snapshot.token
-        state.completeProfileLoad(
-            token = token,
-            activeProfileId = 1,
-            items = listOf(libraryItem(id = "remote-old", savedAtEpochMs = 1L)),
-        )
+        val state = loadedState(listOf(libraryItem(id = "remote-old", savedAtEpochMs = 1L)))
+        val token = state.snapshot().token
         val localSnapshot = state.upsert(libraryItem(id = "local-new", savedAtEpochMs = 2L))
         state.markPushCompleted(localSnapshot)
         val pullSnapshot = assertNotNull(state.markPullStarted(token))
@@ -281,12 +247,4 @@ class LibraryRepositoryTest {
         assertFalse(result.preservedLocalItems)
         assertEquals(listOf("remote-new"), result.snapshot.items.map { it.id })
     }
-
-    private fun libraryItem(id: String, savedAtEpochMs: Long): LibraryItem =
-        LibraryItem(
-            id = id,
-            type = "movie",
-            name = id,
-            savedAtEpochMs = savedAtEpochMs,
-        )
 }

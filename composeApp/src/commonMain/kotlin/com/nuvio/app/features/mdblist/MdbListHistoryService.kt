@@ -21,9 +21,8 @@ class MdbListHistoryService(
         items: List<TrackingHistoryItem>,
         remove: Boolean
     ): TrackingMutationResult {
-        var failed = 0
         val resolvable = items.filter { item -> item.media.ids.toMdbListIds() != null }
-        failed += items.size - resolvable.size
+        var failed = items.size - resolvable.size
         for (batch in resolvable.chunked(100)) {
             val result = sync.write(scope, setOf(MdbListSyncBucket.WATCHED)) { snapshot ->
                 val mapped = batch.mapNotNull { item ->

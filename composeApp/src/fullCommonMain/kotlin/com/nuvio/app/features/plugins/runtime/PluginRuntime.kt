@@ -4,15 +4,14 @@ import com.nuvio.app.features.plugins.PluginRuntimeResult
 import com.nuvio.app.features.plugins.PluginStorage
 import com.nuvio.app.features.plugins.runtime.crypto.CryptoBridge
 import com.nuvio.app.features.plugins.runtime.dom.DomBridge
-import com.nuvio.app.features.plugins.runtime.host.HostApiRegistry
 import com.nuvio.app.features.plugins.runtime.host.HostFunctions
 import com.nuvio.app.features.plugins.runtime.js.JsBindings
 import com.nuvio.app.features.plugins.runtime.js.JsRuntime
 import com.nuvio.app.features.plugins.runtime.network.FetchBridge
 import com.nuvio.app.features.plugins.runtime.network.UrlBridge
-import com.nuvio.app.features.plugins.runtime.wasm.WasmBridge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -32,7 +31,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonPrimitive
 import com.nuvio.app.features.streams.toStreamClearKeys
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.generic_unknown
@@ -144,25 +142,22 @@ internal object PluginRuntime {
         ).toString()
 
         val domBridge = DomBridge()
-        val hostRegistry = HostApiRegistry().apply {
-            addModule(
-                HostFunctions(
-                    scraperId = scraperId,
-                    scraperSettingsJson = settingsJson,
-                    callArgsJson = callArgsJson,
-                    onResult = { deferred.complete(it) },
-                ),
-            )
-            addModule(FetchBridge())
-            addModule(UrlBridge())
-            addModule(CryptoBridge())
-            addModule(WasmBridge())
-            addModule(domBridge)
-        }
+        val hostModules = listOf(
+            HostFunctions(
+                scraperId = scraperId,
+                scraperSettingsJson = settingsJson,
+                callArgsJson = callArgsJson,
+                onResult = { deferred.complete(it) },
+            ),
+            FetchBridge(),
+            UrlBridge(),
+            CryptoBridge(),
+            domBridge,
+        )
 
         try {
             jsRuntime.use {
-                hostRegistry.registerAll(this)
+                hostModules.forEach { it.register(this) }
                 evaluateCached({ JsRuntime.polyfillBytecode(this) }, JsBindings.staticPolyfillCode)
                 evaluate<Any?>(wrapPluginModule(code))
                 evaluateCached({ JsRuntime.callBytecode(this) }, JsBindings.staticCallCode)
@@ -201,28 +196,18 @@ internal object PluginRuntime {
                 val item = element as? JsonObject ?: return@mapNotNull null
                 val url = when (val urlValue = item["url"]) {
                     is JsonPrimitive -> urlValue.contentOrNull?.takeIf { it.isNotBlank() }
-                    is JsonObject -> urlValue["url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    is JsonObject -> (urlValue["url"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
                     else -> null
                 } ?: return@mapNotNull null
 
-                val headers = (item["headers"] as? JsonObject)
-                    ?.mapNotNull { (key, value) ->
-                        value.jsonPrimitive.contentOrNull?.let { key to it }
-                    }
-                    ?.toMap()
-                    ?.takeIf { it.isNotEmpty() }
+                val headers = item.headersOrNull()
 
                 val subtitles = (item["subtitles"] as? JsonArray)?.mapNotNull { subElement ->
                     val subObj = subElement as? JsonObject ?: return@mapNotNull null
-                    val subUrl = subObj["url"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-                    val subLang = subObj["language"]?.jsonPrimitive?.contentOrNull ?: "Unknown"
-                    val subName = subObj["name"]?.jsonPrimitive?.contentOrNull
-                    val subHeaders = (subObj["headers"] as? JsonObject)
-                        ?.mapNotNull { (key, value) ->
-                            value.jsonPrimitive.contentOrNull?.let { key to it }
-                        }
-                        ?.toMap()
-                        ?.takeIf { it.isNotEmpty() }
+                    val subUrl = (subObj["url"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+                    val subLang = (subObj["language"] as? JsonPrimitive)?.contentOrNull ?: "Unknown"
+                    val subName = (subObj["name"] as? JsonPrimitive)?.contentOrNull
+                    val subHeaders = subObj.headersOrNull()
                     com.nuvio.app.features.plugins.PluginSubtitleResult(
                         url = subUrl,
                         language = subLang,
@@ -240,8 +225,8 @@ internal object PluginRuntime {
                     language = item.stringOrNull("language"),
                     provider = item.stringOrNull("provider"),
                     type = item.stringOrNull("type"),
-                    seeders = item["seeders"]?.jsonPrimitive?.intOrNull,
-                    peers = item["peers"]?.jsonPrimitive?.intOrNull,
+                    seeders = (item["seeders"] as? JsonPrimitive)?.intOrNull,
+                    peers = (item["peers"] as? JsonPrimitive)?.intOrNull,
                     infoHash = item.stringOrNull("infoHash"),
                     headers = headers,
                     subtitles = subtitles,
@@ -252,19 +237,29 @@ internal object PluginRuntime {
     }
 
     private fun JsonObject.stringOrNull(key: String): String? =
-        this[key]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && !it.contains("[object") }
+        (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() && !it.contains("[object") }
+
+    private fun JsonObject.headersOrNull(): Map<String, String>? =
+        (this["headers"] as? JsonObject)
+            ?.mapNotNull { (key, value) ->
+                (value as? JsonPrimitive)?.contentOrNull?.let { key to it }
+            }
+            ?.toMap()
+            ?.takeIf { it.isNotEmpty() }
 
     private suspend fun <T> runWhenSearchActive(block: suspend () -> T): T {
         while (true) {
             searchPaused.first { !it }
             try {
                 return coroutineScope {
+                    val search = async { block() }
+                    // A child that merely throws CancellationException would leave the search running.
                     val watcher = launch {
                         searchPaused.first { it }
-                        throw CancellationException(PAUSED_MESSAGE)
+                        search.cancel(CancellationException(PAUSED_MESSAGE))
                     }
                     try {
-                        block()
+                        search.await()
                     } finally {
                         watcher.cancel()
                     }

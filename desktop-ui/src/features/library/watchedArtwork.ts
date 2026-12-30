@@ -17,10 +17,8 @@ export function requestWatchedArtwork(item: { type: string; id: string }): void 
   timer = setTimeout(flushWatchedArtwork, BATCH_DELAY_MS);
 }
 
-export function flushWatchedArtwork(): void {
-  if (timer !== undefined) clearTimeout(timer);
+function flushWatchedArtwork(): void {
   timer = undefined;
-  if (!pending.size) return;
   const items = [...pending.values()];
   pending.clear();
   void call('watched.artwork', { items }).catch(() => {});

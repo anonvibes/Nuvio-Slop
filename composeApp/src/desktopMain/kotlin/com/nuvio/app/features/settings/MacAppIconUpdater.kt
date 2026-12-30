@@ -1,6 +1,5 @@
 package com.nuvio.app.features.settings
 
-import com.nuvio.app.features.player.desktop.DesktopHostOs
 
 import java.nio.file.Files
 import java.nio.file.Path
@@ -18,7 +17,6 @@ internal object MacAppIconUpdater {
     }
 
     private fun update(icon: AppIconOption) {
-        if (DesktopHostOs.current != DesktopHostOs.MACOS) return
         runCatching {
             val appBundle = applicationBundle() ?: return@runCatching
             val destination = appBundle.resolve("Contents/Resources/nuvio-app-icon.icns")

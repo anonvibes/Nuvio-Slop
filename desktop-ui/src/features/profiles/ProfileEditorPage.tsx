@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, Check, CheckCircle2, ChevronDown, Shield, Trash2, UserRound, WandSparkles } from 'lucide-react';
+import { ArrowLeft, Check, ChevronDown, Shield, Trash2, UserRound, WandSparkles } from 'lucide-react';
 import { FullscreenButton } from '../../components/FullscreenButton';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { PageHeader } from '../../components/ui';
 import { Dialog } from '../../components/Dialog';
+import { SavedCredentialCard } from '../../components/SavedCredentialCard';
 import { ProfilePinManager } from './PinDialogs';
 import { InlineError } from '../../components/Status';
 import { useProfiles, type AvatarChoice } from './profileStore';
@@ -15,7 +16,6 @@ import '../settings/choiceDialog.css';
 
 const defaultColor = '#1E88E5';
 const kidsServiceUrl = 'https://kids-screen.vercel.app';
-type CopyAddon = ProfileAddonChoice;
 
 export function ProfileEditorPage() {
   const { id } = useParams();
@@ -42,7 +42,7 @@ export function ProfileEditorPage() {
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false);
   const [settingsSyncProfileId, setSettingsSyncProfileId] = useState<number | null>(null);
   const [settingsPickerOpen, setSettingsPickerOpen] = useState(false);
-  const [copyAddons, setCopyAddons] = useState<CopyAddon[]>([]);
+  const [copyAddons, setCopyAddons] = useState<ProfileAddonChoice[]>([]);
   const [copyUrls, setCopyUrls] = useState<string[]>([]);
   const [copyLoading, setCopyLoading] = useState(false);
   const [copyError, setCopyError] = useState('');
@@ -91,7 +91,7 @@ export function ProfileEditorPage() {
     if (!syncAddons || addonSyncProfileId === null) { setCopyLoading(false); return; }
     let cancelled = false;
     setCopyLoading(true);
-    void call<CopyAddon[]>('profiles.addons.snapshot', { id: addonSyncProfileId }).then(items => {
+    void call<ProfileAddonChoice[]>('profiles.addons.snapshot', { id: addonSyncProfileId }).then(items => {
       if (cancelled) return;
       setCopyAddons(items); setCopyUrls(items.map(item => item.url)); setCopyLoadedSource(addonSyncProfileId);
     }).catch(cause => { if (!cancelled) setCopyError(cause instanceof Error ? cause.message : 'Could not load source add-ons.'); })
@@ -168,7 +168,7 @@ export function ProfileEditorPage() {
         <label className="profile-accent-row"><span>Accent color</span><input aria-label="Accent color" type="color" value={color} onChange={(event) => setColor(event.target.value)} /></label>
       </section>
       <section className="settings-section profile-custom-avatar-section"><h2>Custom avatar URL</h2><p>Paste an image link, or leave this empty to use the built-in avatar catalog.</p><input aria-label="Custom avatar image URL" type="url" value={avatarUrl} onChange={(event) => { setAvatarUrl(event.target.value); if (event.target.value) setAvatarId(null); }} placeholder="https://example.com/avatar.png" />{urlInvalid && <p className="form-error">Use a valid http or https image URL.</p>}</section>
-      {(snapshot?.backgrounds.length ?? 0) > 0 && <section className="settings-section background-picker-section"><h2>Profile background</h2><p>Choose a backdrop from the available profile collection.</p><div className="background-choice-grid"><button type="button" className={`background-choice ${backgroundId === null ? 'selected' : ''}`} onClick={() => { setBackgroundId(null); setBackgroundUrl(''); }}><span className="background-preview plain" /><span>Use theme background</span></button>{snapshot?.backgrounds.map(background => <button type="button" key={background.id} className={`background-choice ${backgroundId === background.id ? 'selected' : ''}`} onClick={() => { setBackgroundId(background.id); setBackgroundUrl(background.url ?? ''); }}><span className="background-preview" style={background.url ? { backgroundImage: `url(${background.url})` } : undefined}><WandSparkles size={16} /></span><span>{background.name}</span></button>)}</div><label className="profile-url-field">Custom background image URL<input type="url" value={backgroundUrl} onChange={(event) => { setBackgroundUrl(event.target.value); if (event.target.value) setBackgroundId(null); }} placeholder="https://example.com/background.jpg" /></label></section>}
+      {(snapshot?.backgrounds.length ?? 0) > 0 && <section className="settings-section background-picker-section"><h2>Profile background</h2><p>Choose a backdrop from the available profile collection.</p><div className="background-choice-grid"><button type="button" className={`background-choice ${backgroundId === null ? 'selected' : ''}`} onClick={() => { setBackgroundId(null); setBackgroundUrl(''); }}><span className="background-preview plain" /><span>Use theme background</span></button>{snapshot?.backgrounds.map(background => <button type="button" key={background.id} className={`background-choice ${backgroundId === background.id ? 'selected' : ''}`} onClick={() => { setBackgroundId(background.id); setBackgroundUrl(''); }}><span className="background-preview" style={background.url ? { backgroundImage: `url("${background.url}")` } : undefined}><WandSparkles size={16} /></span><span>{background.name}</span></button>)}</div><label className="profile-url-field">Custom background image URL<input type="url" value={backgroundUrl} onChange={(event) => { setBackgroundUrl(event.target.value); if (event.target.value) setBackgroundId(null); }} placeholder="https://example.com/background.jpg" /></label></section>}
       <section className="settings-section avatar-picker-section"><h2>Choose an avatar</h2><p>{selectedAvatar?.name ?? (avatars.length ? 'Select an avatar for this profile.' : 'Avatar choices are not available right now.')}</p>{avatars.length > 0 && <div className="avatar-choice-grid">{avatars.map(avatar => <button key={avatar.id} type="button" aria-label={avatar.name || avatar.id} aria-pressed={avatarId === avatar.id && !safeAvatarUrl} className={`avatar-choice ${avatarId === avatar.id && !safeAvatarUrl ? 'selected' : ''} ${avatar.memberOnly ? 'member-only' : ''}`} disabled={avatar.memberOnly} onClick={() => chooseAvatar(avatar)} title={avatar.memberOnly ? `${avatar.name} is a member avatar` : avatar.name}><span className="avatar-choice-image" style={{ background: avatar.color ?? '#30343a' }}>{avatar.url ? <img src={avatar.url} alt="" /> : avatar.name.slice(0, 1).toUpperCase()}</span></button>)}</div>}</section>
       {editingId !== 1 && <section className="settings-section profile-sharing-section">
         <div className="settings-section-heading"><span className="settings-icon"><Shield size={18} /></span><div><h2>Kids profile</h2><p>Browse stories within the age limit you choose.</p></div></div>
@@ -176,7 +176,7 @@ export function ProfileEditorPage() {
         {kidsEnabled && <div className="profile-kids-fields">
           <label>Maximum Age Rating<select value={kidsMaxRating} onChange={event => setKidsMaxRating(event.target.value)}><option value="G">G — General audiences</option><option value="PG">PG — Parental guidance</option><option value="PG-13">PG-13 — Teens</option></select></label>
           {profile?.kidsEnabled && !replacingKidsKey
-            ? <div className="profile-kids-key-saved"><span role="status"><CheckCircle2 size={21} aria-hidden="true" />Key saved</span><button className="button secondary" type="button" onClick={() => setReplacingKidsKey(true)}>Replace key</button></div>
+            ? <SavedCredentialCard onReplace={() => setReplacingKidsKey(true)} />
             : <div className="profile-kids-key-editor"><label>TMDB API key<input type="password" autoComplete="off" value={kidsApiKey} onChange={event => setKidsApiKey(event.target.value)} aria-describedby={profile?.kidsEnabled ? 'kids-api-key-status' : undefined} placeholder="Your personal TMDB API key" /></label>{profile?.kidsEnabled && <><small id="kids-api-key-status">Enter a replacement key, or leave blank to keep the saved key.</small><button type="button" className="button secondary" onClick={() => { setKidsApiKey(''); setReplacingKidsKey(false); }}>Cancel replacement</button></>}</div>}
           <small>This key is used through KidsScreen for TMDB metadata enrichment. A new kids profile starts with enrichment on and cast enrichment off. Turn it off in Settings → Integrations → TMDB at any time.</small>
           <small>The key is validated and stored encrypted by KidsScreen. Unrated titles and TV-14/TV-MA series are hidden. Featured titles use the same rating checks.</small>

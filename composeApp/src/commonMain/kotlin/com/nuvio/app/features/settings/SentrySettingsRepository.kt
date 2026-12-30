@@ -15,10 +15,6 @@ internal object SentrySettingsRepository {
 
     fun ensureLoaded() {
         if (hasLoaded) return
-        loadFromDisk()
-    }
-
-    private fun loadFromDisk() {
         hasLoaded = true
         _enabled.value = SentrySettingsStorage.loadEnabled() ?: true
     }

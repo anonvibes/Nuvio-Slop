@@ -1,4 +1,5 @@
 import type { Media } from '../../generated/contract';
+import { projectLibraryItems } from './libraryProjection';
 
 /** Port of `buildLibraryVerticalProjection` in `LibraryDisplaySettings.kt`. */
 
@@ -55,12 +56,11 @@ export function projectLibraryVertical({ items, extraItems, orderedKeys, section
   const rank = new Map(orderPool.map((key, index) => [key, index]));
   const orderedFiltered = [...filteredKeys].sort((a, b) => (rank.get(a) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b) ?? Number.MAX_SAFE_INTEGER));
 
-  const byKey = new Map(items.map(item => [keyOf(item), item]));
   return {
     availableSections,
     selectedSection,
     availableTypes,
     selectedType: effectiveType,
-    items: orderedFiltered.flatMap(key => { const item = byKey.get(key); return item ? [item] : []; }),
+    items: projectLibraryItems(items, orderedFiltered),
   };
 }

@@ -6,7 +6,10 @@ import com.nuvio.app.core.sync.SyncClientIdentity
 import com.nuvio.app.features.servers.ServerException
 import com.nuvio.app.features.servers.ServerFailure
 import com.nuvio.app.features.servers.mediabrowser.buildUrl
+import com.nuvio.app.features.servers.mediabrowser.serverFailureFor
+import com.nuvio.app.isDesktop
 import com.nuvio.app.isIos
+import com.nuvio.app.isWindows
 import io.ktor.client.HttpClient
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareRequest
@@ -34,7 +37,11 @@ internal class PlexClient(
 
     val headers: Map<String, String>
         get() {
-            val platform = if (isIos) "iOS" else "Android"
+            val platform = when {
+                isIos -> "iOS"
+                isDesktop -> if (isWindows) "Windows" else "macOS"
+                else -> "Android"
+            }
             return mapOf(
                 "X-Plex-Product" to PRODUCT,
                 "X-Plex-Version" to AppVersionConfig.VERSION_NAME.take(MAX_HEADER),
@@ -81,14 +88,8 @@ internal class PlexClient(
         } catch (_: Exception) {
             throw ServerException(ServerFailure.UNREACHABLE)
         }
-        val failure = when {
-            response.status in 200..299 || response.status in accepted -> return response
-            response.status == 401 -> ServerFailure.AUTH_REQUIRED
-            response.status == 403 -> ServerFailure.FORBIDDEN
-            response.status == 404 -> ServerFailure.NOT_FOUND
-            response.status in 500..599 -> ServerFailure.UNREACHABLE
-            else -> ServerFailure.FAILED
-        }
+        if (response.status in 200..299 || response.status in accepted) return response
+        val failure = serverFailureFor(response.status)
         throw ServerException(failure, "HTTP ${response.status}")
     }
 
@@ -103,4 +104,4 @@ internal class PlexResponse(val status: Int, val body: String) {
     override fun toString(): String = "PlexResponse(status=$status)"
 }
 
-private fun String.headerValue(): String = filter { it in ' '..'~' }
+internal fun String.headerValue(): String = filter { it in ' '..'~' }

@@ -22,16 +22,4 @@ class DeviceSessionRegistrationTest {
         assertEquals("macOS 15.5", params.getValue("p_platform").toString().trim('"'))
         assertEquals("Nayif MacBook Pro", params.getValue("p_device_name").toString().trim('"'))
     }
-
-    @Test
-    fun combinesManufacturerAndModelWithoutRepeatingManufacturer() {
-        assertEquals(
-            "Samsung SM-S918B",
-            formatDeviceName("Samsung", "SM-S918B", "Android device"),
-        )
-        assertEquals(
-            "Google Pixel 9",
-            formatDeviceName("Google", "Google Pixel 9", "Android device"),
-        )
-    }
 }

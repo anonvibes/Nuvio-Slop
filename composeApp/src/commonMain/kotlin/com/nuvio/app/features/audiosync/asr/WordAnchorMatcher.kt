@@ -1,5 +1,6 @@
 package com.nuvio.app.features.audiosync.asr
 
+import com.nuvio.app.features.audiosync.SubtitleAudioAligner
 import kotlin.math.abs
 
 /** A recognised word at media time [timeSec]; [segment] groups words from one speech segment. */
@@ -368,14 +369,7 @@ internal class WordAnchorMatcher(cues: List<Triple<Long, Long, String>>) {
         private const val PLACE_CAP_UNITS = 90
         private const val NO_CAP = Int.MAX_VALUE
         private const val INITIAL_CAPACITY = 64
-        private val RATE_CANDIDATES = doubleArrayOf(
-            24_000.0 / 23_976.0,
-            23_976.0 / 24_000.0,
-            25.0 / 23.976,
-            23.976 / 25.0,
-            25.0 / 24.0,
-            24.0 / 25.0,
-        )
+        private val RATE_CANDIDATES = SubtitleAudioAligner.CANDIDATE_SCALES.filter { it != 1.0 }.toDoubleArray()
 
         private val STOP_WORDS = (
             "the a an and or but to of in on at for is it i you he she we they me my your our his her its " +

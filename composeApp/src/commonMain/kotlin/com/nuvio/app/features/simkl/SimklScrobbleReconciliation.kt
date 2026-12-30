@@ -39,7 +39,13 @@ private fun SimklSyncSnapshot.withPausedScrobble(
         progress = result.progress,
         pausedAt = committedAt,
         type = if (mediaType == SimklMediaType.MOVIES || isAnimeMovie) "movie" else "episode",
-        episode = result.episode?.mergeMissing(existingSession?.episode),
+        episode = result.episode?.let { episode ->
+            episode.mergeMissing(
+                existingSession?.episode?.takeIf { held ->
+                    held.number == episode.number && (episode.season == null || held.season == episode.season)
+                },
+            )
+        },
         show = media.takeIf { mediaType == SimklMediaType.SHOWS },
         anime = media.takeIf { mediaType == SimklMediaType.ANIME && !isAnimeMovie },
         movie = media.takeIf { mediaType == SimklMediaType.MOVIES || isAnimeMovie },
@@ -63,7 +69,7 @@ private fun SimklSyncSnapshot.withCompletedScrobble(
             (result.mediaType == SimklMediaType.ANIME &&
                 (existing?.animeType == "movie" || result.episode == null)) -> existing
             ?.withWatchedMovie(result, committedAt)
-            ?: result.toWatchedMovieEntry(committedAt)
+            ?: SimklLibraryEntry(mediaType = result.mediaType).withWatchedMovie(result, committedAt)
         else -> existing
             ?.withWatchedEpisode(result, committedAt)
             ?: result.toWatchedSeriesEntry(committedAt)
@@ -93,15 +99,6 @@ private fun SimklLibraryEntry.withWatchedMovie(
     show = null,
 )
 
-private fun SimklScrobbleResult.toWatchedMovieEntry(committedAt: String): SimklLibraryEntry =
-    SimklLibraryEntry(
-        mediaType = mediaType,
-        animeType = if (mediaType == SimklMediaType.ANIME) "movie" else null,
-        lastWatchedAt = committedAt,
-        status = SimklListStatus.COMPLETED,
-        movie = media,
-    )
-
 private fun SimklLibraryEntry.withWatchedEpisode(
     result: SimklScrobbleResult,
     committedAt: String,
@@ -119,10 +116,10 @@ private fun SimklLibraryEntry.withWatchedEpisode(
 
 private fun SimklScrobbleResult.toWatchedSeriesEntry(committedAt: String): SimklLibraryEntry {
     val target = episode
-    val update = if (target == null) {
-        EpisodeUpdate(emptyList(), wasAlreadyWatched = false)
+    val watchedSeasons = if (target == null) {
+        emptyList()
     } else {
-        emptyList<SimklSeason>().withWatchedEpisode(target, committedAt)
+        emptyList<SimklSeason>().withWatchedEpisode(target, committedAt).seasons
     }
     return SimklLibraryEntry(
         mediaType = mediaType,
@@ -130,7 +127,7 @@ private fun SimklScrobbleResult.toWatchedSeriesEntry(committedAt: String): Simkl
         status = SimklListStatus.WATCHING,
         watchedEpisodesCount = if (target == null) 0 else 1,
         show = media,
-        seasons = update.seasons,
+        seasons = watchedSeasons,
     )
 }
 

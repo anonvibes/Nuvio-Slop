@@ -23,6 +23,16 @@ class ServerPlaybackTest {
     fun tearDown() = removeFakeServer()
 
     @Test
+    fun desktopAsksTheServerForTheOriginalFile() = runTest {
+        val provider = FakeServerProvider()
+        val connection = installFakeServer(provider)
+
+        ServerPlayback.prepare(ServerStreams.candidates(ServerItemRef(connection.id, "42")).single())
+
+        assertTrue(provider.playbackRequests.last().capabilities.directPlayAll)
+    }
+
+    @Test
     fun nativeRequestsProduceOneAttributedGroup() = runTest {
         val connection = installFakeServer()
         val videoId = ServerItemRef(connection.id, "42").encode()
@@ -39,20 +49,6 @@ class ServerPlaybackTest {
         assertTrue(stream.needsServerPreparation)
         assertFalse(stream.isTorrentStream)
         assertTrue(stream.isSelectableForPlayback(debridEnabled = false))
-    }
-
-    @Test
-    fun serverItemsAndMatchableCatalogTitlesArePlayable() {
-        val connection = installFakeServer()
-        assertTrue(ServerStreams.canServe("movie", ServerItemRef(connection.id, "42").encode()))
-        assertTrue(ServerStreams.canServe("movie", "tt0111161"))
-        assertTrue(ServerStreams.canServe("series", "tt0944947:1:1"))
-        assertFalse(ServerStreams.canServe("movie", "someaddon:1"))
-        assertFalse(ServerStreams.canServe("movie", ServerItemRef("cmissing", "42").encode()))
-
-        ServerRepository.setEnabled(connection.id, false)
-        assertFalse(ServerStreams.canServe("movie", ServerItemRef(connection.id, "42").encode()))
-        assertFalse(ServerStreams.canServe("movie", "tt0111161"))
     }
 
     @Test

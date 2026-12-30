@@ -63,7 +63,7 @@ it('keeps the current action and reports a failed toggle', async () => {
   host.setFullscreen.mockRejectedValueOnce(new Error('Window unavailable'));
   render(<FullscreenButton onError={onError} />);
   fireEvent.click(await screen.findByRole('button', { name: 'Enter fullscreen' }));
-  await waitFor(() => expect(onError).toHaveBeenCalledWith('Error: Window unavailable'));
+  await waitFor(() => expect(onError).toHaveBeenCalledWith('Window unavailable'));
   expect(screen.getByRole('button', { name: 'Enter fullscreen' })).toBeEnabled();
 });
 

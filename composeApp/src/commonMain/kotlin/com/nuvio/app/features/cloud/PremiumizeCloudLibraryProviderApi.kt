@@ -26,15 +26,6 @@ internal class PremiumizeCloudLibraryProviderApi : CloudLibraryProviderApi {
         item: CloudLibraryItem,
         file: CloudLibraryFile,
     ): CloudLibraryPlaybackResult {
-        if (!file.playable) return CloudLibraryPlaybackResult.NotPlayable
-        file.playbackUrl?.takeIf { it.isNotBlank() }?.let { url ->
-            return CloudLibraryPlaybackResult.Success(
-                url = url,
-                filename = file.name.takeIf { it.isNotBlank() },
-                videoSizeBytes = file.sizeBytes,
-            )
-        }
-
         val fileId = file.id?.takeIf { it.isNotBlank() } ?: return CloudLibraryPlaybackResult.Failed()
         return try {
             val response = PremiumizeApiClient.itemDetails(apiKey = apiKey, itemId = fileId)
@@ -62,7 +53,7 @@ internal fun premiumizeCloudItemsFromFiles(
 ): List<CloudLibraryItem> {
     val mappedFiles = files.mapNotNull { it.toPremiumizeCloudFile() }
     val groups = mappedFiles.groupBy { file ->
-        file.groupKey
+        file.itemId
     }
     return groups.values
         .mapNotNull { group ->
@@ -89,7 +80,6 @@ internal fun premiumizeCloudItemsFromFiles(
 }
 
 private data class PremiumizeMappedCloudFile(
-    val groupKey: String,
     val itemId: String,
     val itemName: String,
     val file: CloudLibraryFile,
@@ -115,9 +105,7 @@ private fun PremiumizeCloudFileDto.toPremiumizeCloudFile(): PremiumizeMappedClou
     } else {
         "folder:${topLevel ?: itemName}"
     }
-    val groupKey = if (isRootFile) itemId else "folder:${topLevel ?: itemName}"
     return PremiumizeMappedCloudFile(
-        groupKey = groupKey,
         itemId = itemId,
         itemName = itemName,
         file = CloudLibraryFile(

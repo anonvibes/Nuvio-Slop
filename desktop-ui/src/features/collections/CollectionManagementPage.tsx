@@ -79,8 +79,7 @@ export function CollectionsPage() {
               if (!current.active && Math.abs(event.clientY - current.y) < 4) return;
               current.active = true; setDragging(index);
               const rows = [...(list.current?.children ?? [])];
-              const target = rows.findIndex(row => { const bounds = row.getBoundingClientRect(); return event.clientY < bounds.top + bounds.height / 2; });
-              current.to = target < 0 ? items.length - 1 : target;
+              current.to = rows.filter((row, rowIndex) => { const bounds = row.getBoundingClientRect(); return rowIndex !== current.from && event.clientY >= bounds.top + bounds.height / 2; }).length;
               rows.forEach((row, rowIndex) => row.classList.toggle('drop-target', rowIndex === current.to && rowIndex !== current.from));
               if (list.current) { const bounds = list.current.getBoundingClientRect(); if (event.clientY < bounds.top + 40) list.current.scrollTop -= 12; else if (event.clientY > bounds.bottom - 40) list.current.scrollTop += 12; }
             }}

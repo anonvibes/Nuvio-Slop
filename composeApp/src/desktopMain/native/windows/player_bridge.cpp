@@ -122,27 +122,6 @@ constexpr DWORD kDwmwaCaptionColor = 35;
 constexpr DWORD kDwmwaTextColor = 36;
 constexpr DWORD kDwmwcpRound = 2;
 
-struct BorderlessFullscreenState {
-    LONG_PTR style = 0;
-    LONG_PTR exStyle = 0;
-    WINDOWPLACEMENT placement = {};
-};
-
-std::mutex gBorderlessFullscreenMutex;
-std::unordered_map<HWND, BorderlessFullscreenState> gBorderlessFullscreenStates;
-
-// Remembered so the dark chrome can be restored after leaving borderless fullscreen:
-// re-adding WS_CAPTION otherwise flashes a default white title bar.
-struct DwmChromeColors {
-    bool darkMode = false;
-    COLORREF caption = 0;
-    COLORREF border = 0;
-    COLORREF text = 0;
-};
-
-std::mutex gDwmChromeMutex;
-std::unordered_map<HWND, DwmChromeColors> gDwmChromeColors;
-
 struct DisplaySleepInhibitRequest {
     std::mutex mutex;
     std::condition_variable condition;
@@ -289,33 +268,6 @@ void setDwmWindowAttribute(HWND hwnd, DWORD attribute, const void *value, DWORD 
     (void)DwmSetWindowAttribute(hwnd, attribute, value, valueSize);
 }
 
-bool getMonitorRect(HWND hwnd, bool workArea, RECT &rect) {
-    HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-    if (!monitor) return false;
-
-    MONITORINFO monitorInfo = {};
-    monitorInfo.cbSize = sizeof(MONITORINFO);
-    if (!GetMonitorInfoW(monitor, &monitorInfo)) return false;
-
-    rect = workArea ? monitorInfo.rcWork : monitorInfo.rcMonitor;
-    const LONG width = rect.right - rect.left;
-    const LONG height = rect.bottom - rect.top;
-    if (width <= 0 || height <= 0) return false;
-
-    return true;
-}
-
-RECT resolveBorderlessFullscreenRect(HWND hwnd, int x, int y, int width, int height) {
-    RECT rect = {};
-    if (getMonitorRect(hwnd, false, rect)) return rect;
-
-    rect.left = x;
-    rect.top = y;
-    rect.right = x + std::max(1, width);
-    rect.bottom = y + std::max(1, height);
-    return rect;
-}
-
 void applyDwmWindowChrome(HWND hwnd, bool darkMode, COLORREF captionColor, COLORREF borderColor, COLORREF textColor) {
     if (!hwnd || !IsWindow(hwnd)) return;
 
@@ -333,129 +285,6 @@ void applyDwmWindowChrome(HWND hwnd, bool darkMode, COLORREF captionColor, COLOR
     setDwmWindowAttribute(hwnd, kDwmwaCaptionColor, &captionColor, sizeof(captionColor));
     setDwmWindowAttribute(hwnd, kDwmwaBorderColor, &borderColor, sizeof(borderColor));
     setDwmWindowAttribute(hwnd, kDwmwaTextColor, &textColor, sizeof(textColor));
-
-    {
-        std::lock_guard<std::mutex> lock(gDwmChromeMutex);
-        gDwmChromeColors[hwnd] = DwmChromeColors{darkMode, captionColor, borderColor, textColor};
-    }
-}
-
-// Re-apply the previously stored dark chrome for a window (used after leaving fullscreen).
-void reapplyDwmWindowChrome(HWND hwnd) {
-    DwmChromeColors colors;
-    {
-        std::lock_guard<std::mutex> lock(gDwmChromeMutex);
-        auto it = gDwmChromeColors.find(hwnd);
-        if (it == gDwmChromeColors.end()) return;
-        colors = it->second;
-    }
-    applyDwmWindowChrome(hwnd, colors.darkMode, colors.caption, colors.border, colors.text);
-}
-
-void setBorderlessFullscreen(HWND hwnd, bool fullscreen, int x, int y, int width, int height) {
-    if (!hwnd || !IsWindow(hwnd)) return;
-
-    if (fullscreen) {
-        {
-            std::lock_guard<std::mutex> lock(gBorderlessFullscreenMutex);
-            if (gBorderlessFullscreenStates.find(hwnd) == gBorderlessFullscreenStates.end()) {
-                BorderlessFullscreenState state;
-                state.style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-                state.exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                state.placement.length = sizeof(WINDOWPLACEMENT);
-                GetWindowPlacement(hwnd, &state.placement);
-                gBorderlessFullscreenStates.emplace(hwnd, state);
-            }
-        }
-
-        RECT fullscreenRect = resolveBorderlessFullscreenRect(hwnd, x, y, width, height);
-        if (IsIconic(hwnd) || IsZoomed(hwnd)) {
-            ShowWindow(hwnd, SW_RESTORE);
-        }
-
-        // Every step below (frame change, then the inset nudge) would otherwise repaint the window
-        // while Compose is still laid out at the old framed size, and those intermediate frames are
-        // what shows as a flash on the way into fullscreen. Suppress painting for the whole
-        // transition and draw exactly once at the end.
-        SendMessageW(hwnd, WM_SETREDRAW, FALSE, 0);
-
-        LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-        LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        style &= ~(LONG_PTR)(WS_CAPTION | WS_THICKFRAME);
-        exStyle &= ~(LONG_PTR)(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE);
-        SetWindowLongPtrW(hwnd, GWL_STYLE, style);
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exStyle);
-
-        SetWindowPos(
-            hwnd,
-            HWND_TOP,
-            fullscreenRect.left,
-            fullscreenRect.top,
-            fullscreenRect.right - fullscreenRect.left,
-            fullscreenRect.bottom - fullscreenRect.top,
-            SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_NOREDRAW
-        );
-
-        // Removing the caption/frame changes the client insets but NOT the outer window rect when
-        // the window was previously maximized (both are the full monitor). AWT only recomputes a
-        // top-level window's insets on an actual size change, so without one it keeps laying Compose
-        // out at the old, inset (framed) client size, leaving an unpainted strip on the right and
-        // bottom (the "white border"). Nudge the size by 1px to force AWT to recompute insets to
-        // zero and re-lay-out its children to fill the borderless client.
-        const int fsWidth = fullscreenRect.right - fullscreenRect.left;
-        const int fsHeight = fullscreenRect.bottom - fullscreenRect.top;
-        SetWindowPos(hwnd, nullptr, 0, 0, fsWidth, fsHeight - 1,
-            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_NOREDRAW);
-        SetWindowPos(hwnd, nullptr, 0, 0, fsWidth, fsHeight,
-            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_NOREDRAW);
-
-        SendMessageW(hwnd, WM_SETREDRAW, TRUE, 0);
-        reapplyDwmWindowChrome(hwnd);
-        RedrawWindow(hwnd, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN);
-        return;
-    }
-
-    BorderlessFullscreenState state;
-    bool hasState = false;
-    {
-        std::lock_guard<std::mutex> lock(gBorderlessFullscreenMutex);
-        auto iterator = gBorderlessFullscreenStates.find(hwnd);
-        if (iterator != gBorderlessFullscreenStates.end()) {
-            state = iterator->second;
-            gBorderlessFullscreenStates.erase(iterator);
-            hasState = true;
-        }
-    }
-    if (!hasState) return;
-
-    SetWindowLongPtrW(hwnd, GWL_STYLE, state.style);
-    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, state.exStyle);
-    SetWindowPos(
-        hwnd,
-        nullptr,
-        0,
-        0,
-        0,
-        0,
-        SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE
-    );
-
-    // Re-adding the caption re-exposes a default (white) title bar; restore the dark chrome and
-    // force a non-client redraw before the placement change so it never flashes through.
-    reapplyDwmWindowChrome(hwnd);
-    RedrawWindow(hwnd, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
-
-    state.placement.length = sizeof(WINDOWPLACEMENT);
-    const bool restoreMaximized = state.placement.showCmd == SW_SHOWMAXIMIZED;
-    if (restoreMaximized) {
-        WINDOWPLACEMENT normalPlacement = state.placement;
-        normalPlacement.showCmd = SW_SHOWNORMAL;
-        SetWindowPlacement(hwnd, &normalPlacement);
-        ShowWindow(hwnd, SW_MAXIMIZE);
-        return;
-    }
-
-    SetWindowPlacement(hwnd, &state.placement);
 }
 
 bool containsCaseInsensitive(const std::string &haystack, const std::string &needle) {
@@ -602,7 +431,6 @@ struct MpvApi {
     }
 
     std::string errorText(int error) {
-        if (!errorString) return "unknown";
         const char *text = errorString(error);
         return text ? text : "unknown";
     }
@@ -622,8 +450,6 @@ struct MpvApi {
             candidates.push_back(moduleDir + L"\\libmpv-2.dll");
         }
         candidates.push_back(L"libmpv-2.dll");
-        candidates.push_back(L"C:\\Program Files (x86)\\Nuvio\\app\\native\\libmpv-2.dll");
-        candidates.push_back(L"C:\\msys64\\ucrt64\\bin\\libmpv-2.dll");
 
         for (const std::wstring &candidate : candidates) {
             if (candidate.find(L'\\') != std::wstring::npos || candidate.find(L'/') != std::wstring::npos) {
@@ -740,7 +566,6 @@ void runWebView2WarmupThread(std::string controlsUrl) {
     MSG queueProbe = {};
     PeekMessageW(&queueProbe, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
 
-    bool didOleInitialize = false;
     ComPtr<ICoreWebView2Environment> environment;
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> webView;
@@ -748,7 +573,6 @@ void runWebView2WarmupThread(std::string controlsUrl) {
     EventRegistrationToken navigationToken = {};
 
     HRESULT oleResult = OleInitialize(nullptr);
-    didOleInitialize = SUCCEEDED(oleResult);
     if (FAILED(oleResult)) {
         notifyWebView2WarmupReady(false);
         return;
@@ -859,9 +683,7 @@ void runWebView2WarmupThread(std::string controlsUrl) {
     }
     webView.Reset();
     environment.Reset();
-    if (didOleInitialize) {
-        OleUninitialize();
-    }
+    OleUninitialize();
 }
 
 bool startWebView2Warmup(const std::string &controlsUrl) {
@@ -928,10 +750,20 @@ void stopWebView2Warmup() {
      return static_cast<double>(width) * 100000.0 + static_cast<double>(height);
  }
 
- // Bump when the layout/reparent path changes so logs identify the running code.
- constexpr double kLayoutInstrumentationVersion = 3.0;
-
  void configureNativePipWindow(HWND window, jlong handle, float ratio);
+
+// http-header-fields value for mpv: entries joined by commas, with backslashes and commas escaped.
+std::string headerFieldsOption(const std::vector<std::string> &headerLines) {
+    std::string fields;
+    for (size_t index = 0; index < headerLines.size(); index++) {
+        if (index > 0) fields.push_back(',');
+        for (char c : headerLines[index]) {
+            if (c == '\\' || c == ',') fields.push_back('\\');
+            fields.push_back(c);
+        }
+    }
+    return fields;
+}
 
 class WindowsMpvWebPlayer : public std::enable_shared_from_this<WindowsMpvWebPlayer> {
     struct InitializationState {
@@ -958,8 +790,6 @@ public:
         const std::string &controlsUrl,
         JavaVM *vm,
         int decoderPriority,
-        bool nvidiaRtxSuperResolutionEnabled,
-        bool nvidiaRtxHdrEnabled,
         jobject sink,
         jmethodID method,
         jmethodID logMethodId
@@ -977,8 +807,8 @@ public:
         auto initState = std::make_shared<InitializationState>();
         auto self = shared_from_this();
         uiThread = std::thread(
-            [self, sourceUrl, headerLines, preferredAudioLanguages, preferredSubtitleLanguages, subtitlesDisabledAtStartup, playWhenReady, initialPositionMs, controlsUrl, decoderPriority, nvidiaRtxSuperResolutionEnabled, nvidiaRtxHdrEnabled, initState]() {
-                self->runNativeUiThread(sourceUrl, headerLines, preferredAudioLanguages, preferredSubtitleLanguages, subtitlesDisabledAtStartup, playWhenReady, initialPositionMs, controlsUrl, decoderPriority, nvidiaRtxSuperResolutionEnabled, nvidiaRtxHdrEnabled, initState);
+            [self, sourceUrl, headerLines, preferredAudioLanguages, preferredSubtitleLanguages, subtitlesDisabledAtStartup, playWhenReady, initialPositionMs, controlsUrl, decoderPriority, initState]() {
+                self->runNativeUiThread(sourceUrl, headerLines, preferredAudioLanguages, preferredSubtitleLanguages, subtitlesDisabledAtStartup, playWhenReady, initialPositionMs, controlsUrl, decoderPriority, initState);
             }
         );
 
@@ -1140,16 +970,6 @@ public:
         });
     }
 
-    void beginWindowDrag() {
-        if (!containerHwnd) return;
-        HWND rootWindow = GetAncestor(containerHwnd, GA_ROOT);
-        if (!rootWindow || !IsWindow(rootWindow)) return;
-        ReleaseCapture();
-        POINT pt;
-        GetCursorPos(&pt);
-        PostMessageW(rootWindow, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(pt.x, pt.y));
-    }
-
     void beginWindowResize(int hitTest) {
         if (!containerHwnd) return;
         HWND rootWindow = GetAncestor(containerHwnd, GA_ROOT);
@@ -1239,8 +1059,16 @@ public:
         postUiTask([self = shared_from_this(), title, ratio]() {
             if (!self->pipHwnd) return;
             SetWindowTextW(self->pipHwnd, title.c_str());
-            SetPropW(self->pipHwnd, L"NuvioPipRatio",
-                reinterpret_cast<HANDLE>(static_cast<uintptr_t>(std::round(ratio * 10000.0f))));
+            const HANDLE prop = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(std::round(ratio * 10000.0f)));
+            if (GetPropW(self->pipHwnd, L"NuvioPipRatio") == prop) return;
+            SetPropW(self->pipHwnd, L"NuvioPipRatio", prop);
+            // The video size arrived after the window opened: keep its width and bottom-right corner.
+            RECT rc = {};
+            GetWindowRect(self->pipHwnd, &rc);
+            const int width = static_cast<int>(rc.right - rc.left);
+            const int height = static_cast<int>(std::round(width / ratio));
+            SetWindowPos(self->pipHwnd, nullptr, rc.left, rc.bottom - height, width, height,
+                SWP_NOZORDER | SWP_NOACTIVATE);
         });
     }
 
@@ -1306,18 +1134,6 @@ public:
                 ShowWindow(self->containerHwnd, SW_SHOW);
                 self->focusNativeControls();
                 ok = (GetParent(self->containerHwnd) == newHost);
-                {
-                    RECT reparented = {};
-                    LONG reparentedWidth = 0;
-                    LONG reparentedHeight = 0;
-                    if (ok && GetClientRect(newHost, &reparented)) {
-                        reparentedWidth = std::max<LONG>(1, reparented.right - reparented.left);
-                        reparentedHeight = std::max<LONG>(1, reparented.bottom - reparented.top);
-                    }
-                    self->sendPlayerEvent(
-                        "bridgeControlsLayoutReparent",
-                        ok ? packWindowSize(reparentedWidth, reparentedHeight) : -1.0);
-                }
             }
             moved->store(ok);
             completed->store(true);
@@ -1363,15 +1179,6 @@ public:
         return doubleProperty("speed", 1.0);
     }
 
-    void adjustVolume(double delta) {
-        std::lock_guard<std::mutex> lock(mpvMutex);
-        if (!mpv) return;
-        double current = 100.0;
-        mpvApi().getProperty(mpv, "volume", MPV_FORMAT_DOUBLE, &current);
-        double next = std::max(0.0, std::min(kMaxVolumePercent, current + delta));
-        mpvApi().setProperty(mpv, "volume", MPV_FORMAT_DOUBLE, &next);
-    }
-
     void setVolume(double level) {
         std::lock_guard<std::mutex> lock(mpvMutex);
         if (!mpv) return;
@@ -1384,24 +1191,9 @@ public:
     }
 
     void setResizeMode(int mode) {
-        switch (mode) {
-            case 1:
-            case 2:
-                setStringProperty("keepaspect", "yes");
-                setStringProperty("panscan", "1.0");
-                setStringProperty("video-unscaled", "no");
-                break;
-            case 3:
-                setStringProperty("keepaspect", "no");
-                setStringProperty("panscan", "0.0");
-                setStringProperty("video-unscaled", "no");
-                break;
-            default:
-                setStringProperty("keepaspect", "yes");
-                setStringProperty("panscan", "0.0");
-                setStringProperty("video-unscaled", "no");
-                break;
-        }
+        setStringProperty("keepaspect", mode == 3 ? "no" : "yes");
+        setStringProperty("panscan", mode == 1 || mode == 2 ? "1.0" : "0.0");
+        setStringProperty("video-unscaled", "no");
     }
 
     long long durationMs() {
@@ -1472,18 +1264,9 @@ public:
         command({"sub-add", url, "select"});
     }
 
-    void removeExternalSubtitles() {
-        removeExternalSubtitleTracks();
-        setStringProperty("sid", "no");
-    }
-
     void removeExternalSubtitlesAndSelect(int trackId) {
         removeExternalSubtitleTracks();
-        if (trackId >= 0) {
-            selectSubtitleTrackId(trackId);
-        } else {
-            setStringProperty("sid", "no");
-        }
+        selectSubtitleTrackId(trackId);
     }
 
     void setSubtitleVisible(bool visible) {
@@ -1645,7 +1428,6 @@ private:
             }
         }
 
-        appliedSubtitleTrackCodec = subCodec;
         appliedSubtitleAssOverride = assOverride;
         appliedSubtitleAssStyleOverride = styleOverride;
         appliedSubtitleScale = effectiveScale;
@@ -1679,11 +1461,7 @@ private:
     mpv_handle *mpv = nullptr;
     std::thread eventThread;
     std::atomic_bool stopping = false;
-    bool rtxSuperResolution = false;
-    bool rtxHdr = false;
-    std::string appliedVideoFilter;
     std::atomic_bool shuttingDown = false;
-    std::atomic_bool hwdecLogged = false;  // one-shot log for hwdec-current
 
     std::mutex subtitleStyleMutex;
     bool hasAppliedSubtitleStyle = false;
@@ -1697,7 +1475,6 @@ private:
     int64_t appliedSubtitleRawPosition = 90;
     int64_t appliedSubtitlePosition = 0;
     double appliedSubtitleScale = 1.0;
-    std::string appliedSubtitleTrackCodec;
     std::string appliedSubtitleAssOverride;
     std::string appliedSubtitleAssStyleOverride;
     bool appliedSubtitleStripSdh = false;
@@ -1729,13 +1506,11 @@ private:
         long long initialPositionMs,
         std::string controlsUrl,
         int decoderPriority,
-        bool nvidiaRtxSuperResolutionEnabled,
-        bool nvidiaRtxHdrEnabled,
         std::shared_ptr<InitializationState> initState
     ) {
         std::string failure;
         try {
-            initializeOnNativeUiThread(sourceUrl, headerLines, preferredAudioLanguages, preferredSubtitleLanguages, subtitlesDisabledAtStartup, playWhenReady, initialPositionMs, controlsUrl, decoderPriority, nvidiaRtxSuperResolutionEnabled, nvidiaRtxHdrEnabled);
+            initializeOnNativeUiThread(sourceUrl, headerLines, preferredAudioLanguages, preferredSubtitleLanguages, subtitlesDisabledAtStartup, playWhenReady, initialPositionMs, controlsUrl, decoderPriority);
         } catch (const std::exception &error) {
             failure = error.what();
             cleanupUiResources();
@@ -1768,9 +1543,7 @@ private:
         bool playWhenReady,
         long long initialPositionMs,
         const std::string &controlsUrl,
-        int decoderPriority,
-        bool nvidiaRtxSuperResolutionEnabled,
-        bool nvidiaRtxHdrEnabled
+        int decoderPriority
     ) {
         registerWindowClasses();
         uiThreadId = GetCurrentThreadId();
@@ -1832,25 +1605,8 @@ private:
         if (!containerHwnd) {
             throw std::runtime_error("Unable to create native player container window.");
         }
-        // Creation-time geometry breadcrumb: host rect read, actual container
-        // rect right after creation, and whether presentation is deferred.
-        // Decoded offline from nuvio-player.log player_presentation_event lines.
-        sendPlayerEvent("bridgeControlsLayoutVersion", kLayoutInstrumentationVersion);
-        sendPlayerEvent("bridgeControlsLayoutCreate", packWindowSize(width, height));
-        {
-            RECT created = {};
-            LONG createdWidth = width;
-            LONG createdHeight = height;
-            if (GetClientRect(containerHwnd, &created)) {
-                createdWidth = std::max<LONG>(1, created.right - created.left);
-                createdHeight = std::max<LONG>(1, created.bottom - created.top);
-            }
-            sendPlayerEvent("bridgeControlsLayoutContainer", packWindowSize(createdWidth, createdHeight));
-        }
-        sendPlayerEvent("bridgeControlsLayoutDeferred", deferPresentation ? 1.0 : 0.0);
-
         startWebView(controlsUrl);
-        startMpv(sourceUrl, headerLines, preferredAudioLanguages, preferredSubtitleLanguages, subtitlesDisabledAtStartup, playWhenReady, initialPositionMs, decoderPriority, nvidiaRtxSuperResolutionEnabled, nvidiaRtxHdrEnabled);
+        startMpv(sourceUrl, headerLines, preferredAudioLanguages, preferredSubtitleLanguages, subtitlesDisabledAtStartup, playWhenReady, initialPositionMs, decoderPriority);
         layoutNativeSubviews();
         if (!SetTimer(messageHwnd, NUVIO_TIMER_ID, 500, nullptr)) {
             throw std::runtime_error("Unable to start native player timer.");
@@ -1975,12 +1731,11 @@ private:
                         return S_OK;
                     }
                     self->environment = createdEnvironment;
-                    auto controllerWeakSelf = weakSelf;
                     HRESULT controllerResult = createdEnvironment->CreateCoreWebView2Controller(
                         self->containerHwnd,
                         Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-                            [controllerWeakSelf, controlsUrl](HRESULT controllerResult, ICoreWebView2Controller *createdController) -> HRESULT {
-                                auto controllerSelf = controllerWeakSelf.lock();
+                            [weakSelf, controlsUrl](HRESULT controllerResult, ICoreWebView2Controller *createdController) -> HRESULT {
+                                auto controllerSelf = weakSelf.lock();
                                 if (!controllerSelf || controllerSelf->shuttingDown.load()) return S_OK;
                                 controllerSelf->sendPlayerEvent("bridgeControlsController", static_cast<double>(controllerResult));
                                 if (FAILED(controllerResult) || !createdController) {
@@ -2007,11 +1762,10 @@ private:
                                 }
 
                                 if (controllerSelf->webView) {
-                                    auto acceleratorWeakSelf = controllerWeakSelf;
                                     controllerSelf->controller->add_AcceleratorKeyPressed(
                                         Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
-                                            [acceleratorWeakSelf](ICoreWebView2Controller *, ICoreWebView2AcceleratorKeyPressedEventArgs *args) -> HRESULT {
-                                                auto acceleratorSelf = acceleratorWeakSelf.lock();
+                                            [weakSelf](ICoreWebView2Controller *, ICoreWebView2AcceleratorKeyPressedEventArgs *args) -> HRESULT {
+                                                auto acceleratorSelf = weakSelf.lock();
                                                 if (!acceleratorSelf || acceleratorSelf->shuttingDown.load() || !args) return S_OK;
 
                                                 COREWEBVIEW2_KEY_EVENT_KIND keyEventKind = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
@@ -2034,11 +1788,10 @@ private:
                                         &controllerSelf->acceleratorToken
                                     );
 
-                                    auto messageWeakSelf = controllerWeakSelf;
                                     controllerSelf->webView->add_WebMessageReceived(
                                         Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-                                            [messageWeakSelf](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *args) -> HRESULT {
-                                                auto messageSelf = messageWeakSelf.lock();
+                                            [weakSelf](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *args) -> HRESULT {
+                                                auto messageSelf = weakSelf.lock();
                                                 if (!messageSelf || messageSelf->shuttingDown.load() || !args) return S_OK;
                                                 PWSTR messageJson = nullptr;
                                                 if (SUCCEEDED(args->get_WebMessageAsJson(&messageJson)) && messageJson) {
@@ -2053,8 +1806,8 @@ private:
                                     controllerSelf->layoutNativeSubviews();
                                     controllerSelf->webView->add_NavigationCompleted(
                                         Callback<ICoreWebView2NavigationCompletedEventHandler>(
-                                            [messageWeakSelf](ICoreWebView2 *, ICoreWebView2NavigationCompletedEventArgs *args) -> HRESULT {
-                                                auto self = messageWeakSelf.lock();
+                                            [weakSelf](ICoreWebView2 *, ICoreWebView2NavigationCompletedEventArgs *args) -> HRESULT {
+                                                auto self = weakSelf.lock();
                                                 if (!self || self->shuttingDown.load() || !args) return S_OK;
                                                 BOOL success = FALSE;
                                                 COREWEBVIEW2_WEB_ERROR_STATUS status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
@@ -2091,13 +1844,10 @@ private:
         bool subtitlesDisabledAtStartup,
         bool playWhenReady,
         long long initialPositionMs,
-        int decoderPriority,
-        bool nvidiaRtxSuperResolutionEnabled,
-        bool nvidiaRtxHdrEnabled
+        int decoderPriority
     ) {
         MpvApi &api = mpvApi();
-        bool rtxVideoEnabled = nvidiaRtxSuperResolutionEnabled || nvidiaRtxHdrEnabled;
-        bool fastProfile = !rtxVideoEnabled && unifiedMemoryGpu();
+        bool fastProfile = unifiedMemoryGpu();
         {
             std::lock_guard<std::mutex> lock(mpvMutex);
             // libmpv requires LC_NUMERIC=C: non-"C" locales that use comma
@@ -2122,22 +1872,10 @@ private:
             setMpvOptionStringLocked("stop-playback-on-init-failure", "no");
             setMpvOptionStringLocked("volume-max", "200");
             setMpvOptionStringLocked("vo", "gpu-next,gpu,");
-            if (rtxVideoEnabled) {
-                setMpvOptionStringLocked("gpu-api", "d3d11");
-                setMpvOptionStringLocked("hwdec", "d3d11va");
-                setMpvOptionStringLocked("d3d11-adapter", "NVIDIA");
-            } else {
-                setMpvOptionStringLocked("gpu-api", "auto");
-                setMpvOptionStringLocked("hwdec", "auto");
-            }
+            setMpvOptionStringLocked("gpu-api", "auto");
+            setMpvOptionStringLocked("hwdec", "auto");
             setMpvOptionStringLocked("hwdec-codecs", "all");
 
-            rtxSuperResolution = nvidiaRtxSuperResolutionEnabled;
-            rtxHdr = nvidiaRtxHdrEnabled;
-            appliedVideoFilter = rtxVideoFilter(false);
-            if (!appliedVideoFilter.empty()) {
-                setMpvOptionStringLocked("vf", appliedVideoFilter.c_str());
-            }
             setMpvOptionStringLocked("target-colorspace-hint", "yes");
             if (decoderPriority == 0) {
                 setMpvOptionStringLocked("vd-lavc-software-fallback", "no");
@@ -2197,15 +1935,7 @@ private:
             }
 
             if (!headerLines.empty()) {
-                std::string headers;
-                for (size_t index = 0; index < headerLines.size(); index++) {
-                    if (index > 0) headers.push_back(',');
-                    // Escape backslashes and commas in header values
-                    for (char c : headerLines[index]) {
-                        if (c == '\\' || c == ',') headers.push_back('\\');
-                        headers.push_back(c);
-                    }
-                }
+                std::string headers = headerFieldsOption(headerLines);
                 setMpvOptionStringLocked("http-header-fields", headers.c_str());
             }
             if (!lavfOptions.empty()) {
@@ -2277,15 +2007,6 @@ private:
             (width != lastContainerLayoutWidth || height != lastContainerLayoutHeight ||
              width != actualWidth || height != actualHeight)
         ) {
-            if (
-                width == lastContainerLayoutWidth && height == lastContainerLayoutHeight &&
-                (width != actualWidth || height != actualHeight)
-            ) {
-                // Cache matched but the window did not: report once per correction.
-                sendPlayerEvent("bridgeControlsLayoutCorrected", packWindowSize(width, height));
-                sendPlayerEvent("bridgeControlsLayoutActual", packWindowSize(actualWidth, actualHeight));
-            }
-            sendPlayerEvent("bridgeControlsLayoutApplied", packWindowSize(width, height));
             UINT visibility = (!deferPresentation || controlsPresented) ? SWP_SHOWWINDOW : 0;
             SetWindowPos(containerHwnd, HWND_TOP, 0, 0, width, height, visibility | SWP_NOACTIVATE | SWP_NOCOPYBITS);
             lastContainerLayoutWidth = width;
@@ -2435,16 +2156,6 @@ private:
                 // visible instead of trusting the cached creation size.
                 resetLayoutCache();
                 layoutNativeSubviews();
-                {
-                    RECT shown = {};
-                    LONG shownWidth = 0;
-                    LONG shownHeight = 0;
-                    if (containerHwnd && GetClientRect(containerHwnd, &shown)) {
-                        shownWidth = std::max<LONG>(1, shown.right - shown.left);
-                        shownHeight = std::max<LONG>(1, shown.bottom - shown.top);
-                    }
-                    sendPlayerEvent("bridgeControlsLayoutShown", packWindowSize(shownWidth, shownHeight));
-                }
             }
             focusNativeControls();
             sendPlayerEvent("nativeControlsPresented", 0.0);
@@ -2461,11 +2172,6 @@ private:
             sendPlayerEvent("nativeControlsReady", 0.0);
             return;
         }
-        if (type == "selectSubtitleTrack") {
-            selectSubtitleTrackId((int)std::llround(value));
-            syncControls();
-            return;
-        }
         if (type == "setPlaybackState" || type == "setPlaybackStateQuiet") {
             bool shouldPlay = value >= 0.5;
             if (shouldPlay && isEnded()) {
@@ -2476,7 +2182,7 @@ private:
             return;
         }
         if (type == "dragWindow") {
-            beginWindowDrag();
+            beginWindowResize(HTCAPTION);
             return;
         }
         if (type == "resizeWindow") {
@@ -2551,33 +2257,6 @@ private:
         }
     }
 
-    std::string rtxVideoFilter(bool sourceIsSdr) const {
-        const bool hdr = rtxHdr && sourceIsSdr;
-        if (rtxSuperResolution && hdr) {
-            return "d3d11vpp=scale=2:scaling-mode=nvidia:format=x2bgr10:nvidia-true-hdr,format=x2bgr10:transfer=pq:primaries=bt.2020";
-        }
-        if (rtxSuperResolution) {
-            return "d3d11vpp=scale=2:scaling-mode=nvidia";
-        }
-        if (hdr) {
-            return "d3d11vpp=format=x2bgr10:nvidia-true-hdr,format=x2bgr10:transfer=pq:primaries=bt.2020";
-        }
-        return "";
-    }
-
-    void updateRtxVideoFilter() {
-        if (!rtxHdr) return;
-        std::string gamma = stringProperty("video-params/gamma", "");
-        if (gamma.empty()) return;
-        const bool sourceIsSdr = gamma != "pq" && gamma != "hlg";
-        std::string wanted = rtxVideoFilter(sourceIsSdr);
-        if (wanted == appliedVideoFilter) return;
-        std::lock_guard<std::mutex> lock(mpvMutex);
-        if (!mpv) return;
-        mpvApi().setPropertyString(mpv, "vf", wanted.c_str());
-        appliedVideoFilter = wanted;
-    }
-
     void drainMpvEvents() {
         while (!stopping.load()) {
             mpv_handle *current = nullptr;
@@ -2599,9 +2278,6 @@ private:
                 if (message) {
                     sendPlayerLog(message->prefix, message->log_level, message->text);
                 }
-            }
-            if (event->event_id == MPV_EVENT_VIDEO_RECONFIG) {
-                updateRtxVideoFilter();
             }
             if (event->event_id == MPV_EVENT_END_FILE) {
                 const auto *end = static_cast<const mpv_event_end_file *>(event->data);
@@ -2785,7 +2461,6 @@ private:
         std::ostringstream json;
         json << "[";
         int logicalIndex = 0;
-        bool first = true;
         for (long long index = 0; index < count; index++) {
             std::string prefix = "track-list/" + std::to_string(index);
             std::string type = stringProperty((prefix + "/type").c_str(), "");
@@ -2802,8 +2477,7 @@ private:
             bool forced = flagProperty((prefix + "/forced").c_str(), false);
             std::string label = formatTrackTitle(type, logicalIndex, title, language, codec, decoderDescription, channels, (int)channelCount);
 
-            if (!first) json << ",";
-            first = false;
+            if (logicalIndex > 0) json << ",";
             json << "{"
                  << "\"index\":" << logicalIndex << ","
                  << "\"id\":\"" << jsonEscape(std::to_string(trackId)) << "\","
@@ -2893,13 +2567,6 @@ private:
         if (codec.find("flac") != std::string::npos) return "FLAC";
         if (codec.find("alac") != std::string::npos) return "ALAC";
         if (codec.find("pcm") != std::string::npos || codec.find("wav") != std::string::npos) return "WAV";
-        if (codec.find("pgs") != std::string::npos || codec.find("hdmv") != std::string::npos) return "PGS";
-        if (codec.find("subrip") != std::string::npos || codec == "srt") return "SRT";
-        if (codec.find("ass") != std::string::npos || codec.find("ssa") != std::string::npos) return "SSA";
-        if (codec.find("webvtt") != std::string::npos || codec == "vtt") return "VTT";
-        if (codec.find("ttml") != std::string::npos) return "TTML";
-        if (codec.find("mov_text") != std::string::npos || codec.find("tx3g") != std::string::npos) return "TX3G";
-        if (codec.find("dvb") != std::string::npos) return "DVB";
         return raw;
     }
 };
@@ -3060,8 +2727,6 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_create(
             controlsPageUrlText,
             javaVm,
             decoderPriority,
-            nvidiaRtxSuperResolutionEnabled == JNI_TRUE,
-            nvidiaRtxHdrEnabled == JNI_TRUE,
             eventSinkRef,
             eventMethod,
             logMethod
@@ -3140,12 +2805,6 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_requestFocus(JNIEnv *, jobject, jlong handle) {
     auto player = playerFromHandle(handle);
     if (player) player->requestFocus();
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_beginWindowDrag(JNIEnv *, jobject, jlong handle) {
-    auto player = playerFromHandle(handle);
-    if (player) player->beginWindowDrag();
 }
 
 static LRESULT CALLBACK pipWindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -3509,12 +3168,6 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setSpeed(JNIEnv *,
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_adjustVolume(JNIEnv *, jobject, jlong handle, jfloat delta) {
-    auto player = playerFromHandle(handle);
-    if (player) player->adjustVolume(delta);
-}
-
-extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setVolume(JNIEnv *, jobject, jlong handle, jfloat level) {
     auto player = playerFromHandle(handle);
     if (player) player->setVolume(level);
@@ -3560,12 +3213,6 @@ extern "C" JNIEXPORT jfloat JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_speed(JNIEnv *, jobject, jlong handle) {
     auto player = playerFromHandle(handle);
     return player ? (jfloat)player->speed() : 1.0f;
-}
-
-extern "C" JNIEXPORT jfloat JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_volume(JNIEnv *, jobject, jlong handle) {
-    auto player = playerFromHandle(handle);
-    return player ? (jfloat)player->volume() : 1.0f;
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -3619,7 +3266,7 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_addSubtitleUrl(JNI
 extern "C" JNIEXPORT void JNICALL
 Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_clearExternalSubtitles(JNIEnv *, jobject, jlong handle) {
     auto player = playerFromHandle(handle);
-    if (player) player->removeExternalSubtitles();
+    if (player) player->removeExternalSubtitlesAndSelect(-1);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -3666,27 +3313,6 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_applyWindowChrome(
     if (hwnd && IsWindow(hwnd)) {
         SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, (LONG_PTR)GetStockObject(BLACK_BRUSH));
     }
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setWindowBorderlessFullscreen(
-    JNIEnv *,
-    jobject,
-    jlong windowHwnd,
-    jboolean fullscreen,
-    jint x,
-    jint y,
-    jint width,
-    jint height
-) {
-    setBorderlessFullscreen(
-        (HWND)(intptr_t)windowHwnd,
-        fullscreen == JNI_TRUE,
-        x,
-        y,
-        width,
-        height
-    );
 }
 
 extern "C" JNIEXPORT void JNICALL

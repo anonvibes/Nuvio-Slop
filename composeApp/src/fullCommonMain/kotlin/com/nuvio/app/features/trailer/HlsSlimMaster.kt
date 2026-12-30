@@ -68,14 +68,14 @@ internal fun slimHlsMaster(masterText: String, masterUrl: String): String? {
 private val HlsAttribute = Regex("""([A-Z0-9-]+)=("[^"]*"|[^,]*)""")
 private val HlsMediaUri = Regex("""URI="([^"]*)"""")
 
-private fun hlsAttributes(line: String): Map<String, String> =
+internal fun hlsAttributes(line: String): Map<String, String> =
     HlsAttribute.findAll(line.substringAfter(':'))
         .associate { match -> match.groupValues[1] to match.groupValues[2].removeSurrounding("\"") }
 
 private fun absoluteMediaUri(masterUrl: String, line: String): String =
     line.replace(HlsMediaUri) { match -> "URI=\"${absoluteHlsUri(masterUrl, match.groupValues[1])}\"" }
 
-private fun absoluteHlsUri(masterUrl: String, uri: String): String {
+internal fun absoluteHlsUri(masterUrl: String, uri: String): String {
     if (uri.startsWith("http://") || uri.startsWith("https://")) return uri
     val scheme = masterUrl.substringBefore("://", "https")
     if (uri.startsWith('/')) {

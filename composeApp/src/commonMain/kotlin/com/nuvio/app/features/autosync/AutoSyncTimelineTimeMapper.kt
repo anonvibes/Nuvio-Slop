@@ -20,38 +20,13 @@ internal class AutoSyncTimelineTimeMapper(private val timeline: AutoSyncTimeline
     private val endRetimed: LongArray
 
     init {
-        val cues = timeline.cues
-        val n = cues.size
-        startOriginal = LongArray(n)
-        startRetimed = LongArray(n)
-        endOriginal = LongArray(n)
-        endRetimed = LongArray(n)
-
-        var startsSorted = true
-        var endsSorted = true
-        var prevStart = Long.MIN_VALUE
-        var prevEnd = Long.MIN_VALUE
-        for (i in 0 until n) {
-            val cue = cues[i]
-            val os = cue.originalStartTimeMs
-            val oe = cue.originalEndTimeMs
-            startOriginal[i] = os
-            startRetimed[i] = cue.startTimeMs
-            endOriginal[i] = oe
-            endRetimed[i] = cue.endTimeMs
-            if (os < prevStart) startsSorted = false
-            if (oe < prevEnd) endsSorted = false
-            prevStart = os
-            prevEnd = oe
-        }
-        if (!startsSorted) sortPairs(startOriginal, startRetimed)
-        if (!endsSorted) sortPairs(endOriginal, endRetimed)
+        val byStart = timeline.cues.sortedBy { it.originalStartTimeMs }
+        val byEnd = timeline.cues.sortedBy { it.originalEndTimeMs }
+        startOriginal = LongArray(byStart.size) { byStart[it].originalStartTimeMs }
+        startRetimed = LongArray(byStart.size) { byStart[it].startTimeMs }
+        endOriginal = LongArray(byEnd.size) { byEnd[it].originalEndTimeMs }
+        endRetimed = LongArray(byEnd.size) { byEnd[it].endTimeMs }
     }
-
-    var boundaryMapped = 0
-        private set
-    var affineFallback = 0
-        private set
 
     override fun mapStartMs(originalMs: Long): Long = mapTime(originalMs, startOriginal, startRetimed)
 
@@ -81,7 +56,6 @@ internal class AutoSyncTimelineTimeMapper(private val timeline: AutoSyncTimeline
                 index++
             }
             if (bestIdx >= 0 && bestError <= BOUNDARY_TOLERANCE_MS) {
-                boundaryMapped++
                 if (bestError <= EXACT_BOUNDARY_TOLERANCE_MS) {
                     return retimed[bestIdx].coerceAtLeast(0L)
                 }
@@ -94,26 +68,10 @@ internal class AutoSyncTimelineTimeMapper(private val timeline: AutoSyncTimeline
             }
         }
 
-        affineFallback++
         return (
             originalMs.toDouble() * timeline.alignmentScale +
                 timeline.alignmentInterceptMs
             ).roundToLong().coerceAtLeast(0L)
-    }
-
-    private fun sortPairs(keys: LongArray, values: LongArray) {
-        val n = keys.size
-        val order = Array(n) { it }
-        order.sortWith(compareBy<Int> { keys[it] }.thenBy { it })
-        val sortedKeys = LongArray(n)
-        val sortedValues = LongArray(n)
-        for (i in 0 until n) {
-            val idx = order[i]
-            sortedKeys[i] = keys[idx]
-            sortedValues[i] = values[idx]
-        }
-        sortedKeys.copyInto(keys)
-        sortedValues.copyInto(values)
     }
 
     private companion object {

@@ -1,5 +1,6 @@
 package com.nuvio.app.features.player.skip
 
+import com.nuvio.app.features.addons.HttpStatusException
 import com.nuvio.app.features.addons.httpGetText
 import com.nuvio.app.features.addons.httpPostJsonWithHeaders
 import kotlinx.serialization.json.Json
@@ -38,6 +39,8 @@ internal object SkipIntroApi {
         return try {
             val text = httpGetText(url)
             json.decodeFromString<IntroDbSegmentsResponse>(text)
+        } catch (error: HttpStatusException) {
+            if (error.status == 404) IntroDbSegmentsResponse() else null
         } catch (_: Exception) {
             null
         }
@@ -85,15 +88,7 @@ internal object SkipIntroApi {
             )
             
             // 400 means Auth passed but payload was empty/invalid -> Key is Valid
-            if (response.status == 400) return true
-            
-            // 200/201 would also mean valid (though unexpected with empty body)
-            if (response.status == 200 || response.status == 201) return true
-            
-            // Explicitly handle auth failures
-            if (response.status == 401 || response.status == 403) return false
-            
-            false
+            response.status in setOf(200, 201, 400)
         } catch (_: Exception) {
             false
         }
@@ -110,6 +105,9 @@ internal object SkipIntroApi {
         return try {
             val text = httpGetText(url)
             json.decodeFromString<AniSkipResponse>(text)
+        } catch (error: HttpStatusException) {
+            // AniSkip answers 404 when it has no times for the episode.
+            if (error.status == 404) AniSkipResponse(found = false) else null
         } catch (_: Exception) {
             null
         }

@@ -17,14 +17,12 @@ import com.nuvio.app.features.servers.ServerRepository
 import com.nuvio.app.features.catalog.CATALOG_PAGE_SIZE
 import com.nuvio.app.features.catalog.CatalogPage
 import com.nuvio.app.features.catalog.CatalogTarget
-import com.nuvio.app.features.catalog.buildCatalogUrl
 import com.nuvio.app.features.catalog.fetchCatalogPage
 import com.nuvio.app.features.catalog.mergeCatalogItems
 import com.nuvio.app.features.catalog.nextCatalogPaginationState
 import com.nuvio.app.features.catalog.supportsPagination
 import com.nuvio.app.features.home.HomeCatalogSettingsRepository
 import com.nuvio.app.features.home.HomeCatalogSection
-import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.filterReleasedItems
 import com.nuvio.app.core.poster.withCustomPosterUrls
 import com.nuvio.app.features.watchprogress.CurrentDateProvider
@@ -35,6 +33,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -144,11 +143,7 @@ object SearchRepository {
             requests.map { request -> suspend { request.toSection(forceRefresh = forceRefresh) } } +
                 serverSearches.map { ref ->
                     suspend {
-                        ServerCatalog.searchSection(ref, normalizedQuery).also { section ->
-                            require(section.items.isNotEmpty()) {
-                                getString(Res.string.search_error_no_results_for_catalog, section.title)
-                            }
-                        }
+                        ServerCatalog.searchSection(ref, normalizedQuery)
                     }
                 }
         if (canReuseRequestState(forceRefresh, requestKey, lastRequestKey)) return
@@ -208,7 +203,10 @@ object SearchRepository {
             val completedResults = results.filterNotNull()
             val sections = results.orderedSections()
             val firstFailure = completedResults.firstNotNullOfOrNull { result -> result.error?.let { it.serverMessage() ?: it.message } }
-            val allFailed = completedResults.isNotEmpty() && completedResults.all { it.error != null }
+            // With nothing to show, a catalog that failed matters more than the ones that had no match.
+            val failed = sections.isEmpty() && completedResults.any { it.error != null }
+            // A failed search is not a result to reuse: Retry must ask again.
+            if (failed) lastRequestKey = null
 
             _uiState.value = SearchUiState(
                 isLoading = sections.isEmpty() && hasPendingAddonManifests,
@@ -216,10 +214,10 @@ object SearchRepository {
                 emptyStateReason = when {
                     sections.isNotEmpty() -> null
                     hasPendingAddonManifests -> null
-                    allFailed -> SearchEmptyStateReason.RequestFailed
+                    failed -> SearchEmptyStateReason.RequestFailed
                     else -> SearchEmptyStateReason.NoResults
                 },
-                errorMessage = if (allFailed) firstFailure else null,
+                errorMessage = if (failed) firstFailure else null,
             )
         }
     }
@@ -285,13 +283,7 @@ object SearchRepository {
             hideUnreleasedContent = hideUnreleasedContent,
             hasPendingAddonManifests = hasPendingAddonManifests,
         )
-        if (canReuseRequestState(forceRefresh, requestKey, lastDiscoverRequestKey)) {
-            log.d {
-                "Reusing discover state type=${current.selectedType} catalog=${current.selectedCatalogKey} " +
-                    "genre=${current.selectedGenre ?: "<all>"} items=${current.items.size} nextSkip=${current.nextSkip}"
-            }
-            return
-        }
+        if (canReuseRequestState(forceRefresh, requestKey, lastDiscoverRequestKey)) return
 
         discoverSources = sources
         lastDiscoverRequestKey = requestKey
@@ -326,17 +318,7 @@ object SearchRepository {
             catalogOptions = catalogOptions,
             selectedCatalogKey = selectedCatalog.key,
             selectedGenre = selectedGenre,
-            items = emptyList(),
-            isLoading = false,
-            nextSkip = null,
-            emptyStateReason = null,
-            errorMessage = null,
         )
-
-        log.d {
-            "Discover refresh prepared type=$selectedType catalog=${selectedCatalog.key} " +
-                "genre=${selectedGenre ?: "<all>"} sources=${sources.size}"
-        }
 
         loadDiscoverFeed(
             reset = true,
@@ -369,11 +351,6 @@ object SearchRepository {
             catalogOptions = catalogOptions,
             selectedCatalogKey = selectedCatalog.key,
             selectedGenre = selectedCatalog.resolveGenreSelection(null),
-            items = emptyList(),
-            isLoading = false,
-            nextSkip = null,
-            emptyStateReason = null,
-            errorMessage = null,
         )
         DiscoverSelectionStorage.saveCatalogKey(selectedCatalog.key)
         loadDiscoverFeed(
@@ -390,11 +367,6 @@ object SearchRepository {
         _discoverUiState.value = current.copy(
             selectedCatalogKey = selectedCatalog.key,
             selectedGenre = selectedCatalog.resolveGenreSelection(null),
-            items = emptyList(),
-            isLoading = false,
-            nextSkip = null,
-            emptyStateReason = null,
-            errorMessage = null,
         )
         DiscoverSelectionStorage.saveCatalogKey(selectedCatalog.key)
         loadDiscoverFeed(
@@ -411,11 +383,6 @@ object SearchRepository {
 
         _discoverUiState.value = current.copy(
             selectedGenre = normalizedGenre,
-            items = emptyList(),
-            isLoading = false,
-            nextSkip = null,
-            emptyStateReason = null,
-            errorMessage = null,
         )
         loadDiscoverFeed(
             reset = true,
@@ -491,9 +458,6 @@ object SearchRepository {
             it.patternForScreen(com.nuvio.app.core.poster.CustomPosterScreen.SEARCH)
         }
         val items = page.items.withCustomPosterUrls(posterPattern)
-        require(items.isNotEmpty()) {
-            getString(Res.string.search_error_no_results_for_catalog, catalogName)
-        }
 
         return HomeCatalogSection(
             key = "${manifest.id}:search:$type:$catalogId:${query.lowercase()}",
@@ -520,25 +484,6 @@ object SearchRepository {
         val current = _discoverUiState.value
         val selectedCatalog = current.selectedCatalog ?: return
         val requestedSkip = if (reset) 0 else current.nextSkip ?: return
-        val requestUrl = if (selectedCatalog.server != null) {
-            selectedCatalog.key
-        } else {
-            buildCatalogUrl(
-                manifestUrl = selectedCatalog.manifestUrl,
-                type = selectedCatalog.type,
-                catalogId = selectedCatalog.catalogId,
-                genre = current.selectedGenre,
-                search = null,
-                skip = requestedSkip.takeIf { it > 0 },
-            )
-        }
-
-        log.d {
-            "Discover request reset=$reset addon=${selectedCatalog.addonName} type=${selectedCatalog.type} " +
-                "catalogId=${selectedCatalog.catalogId} catalogKey=${selectedCatalog.key} " +
-                "genre=${current.selectedGenre ?: "<all>"} skip=$requestedSkip url=$requestUrl"
-        }
-
         _discoverUiState.value = current.copy(
             isLoading = true,
             items = if (reset) emptyList() else current.items,
@@ -589,11 +534,6 @@ object SearchRepository {
                         loadedNewItems = loadedNewItems,
                         consecutiveDuplicatePages = if (reset) 0 else latest.consecutiveDuplicatePages,
                     )
-                    log.d {
-                        "Discover response catalogKey=${selectedCatalog.key} returned=${page.items.size} " +
-                            "merged=${mergedItems.size} rawItemCount=${page.rawItemCount} nextSkip=${page.nextSkip} " +
-                            "sample=${page.items.previewNames()}"
-                    }
                     _discoverUiState.value = latest.copy(
                         items = mergedItems,
                         isLoading = false,
@@ -604,7 +544,8 @@ object SearchRepository {
                     )
                 },
                 onFailure = { error ->
-                    if (error is CancellationException) {
+                    // A media server changing mid-request also throws this, with this job still wanted.
+                    if (error is CancellationException && !isActive) {
                         log.d {
                             "Discover request cancelled catalogKey=${selectedCatalog.key} addon=${selectedCatalog.addonName} " +
                                 "type=${selectedCatalog.type} catalogId=${selectedCatalog.catalogId} " +
@@ -620,14 +561,18 @@ object SearchRepository {
                     log.e(error) {
                         "Discover request failed catalogKey=${selectedCatalog.key} addon=${selectedCatalog.addonName} " +
                             "type=${selectedCatalog.type} catalogId=${selectedCatalog.catalogId} " +
-                            "genre=${current.selectedGenre ?: "<all>"} skip=$requestedSkip url=$requestUrl"
+                            "genre=${current.selectedGenre ?: "<all>"} skip=$requestedSkip"
                     }
+                    // Not a result to reuse: opening Discover again must ask again.
+                    lastDiscoverRequestKey = null
                     _discoverUiState.value = latest.copy(
                         items = if (reset) emptyList() else latest.items,
                         isLoading = false,
                         nextSkip = null,
                         emptyStateReason = DiscoverEmptyStateReason.RequestFailed,
-                        errorMessage = error.message ?: getString(Res.string.discover_empty_load_failed_message),
+                        errorMessage = error.serverMessage()
+                            ?: error.message?.takeUnless { error is CancellationException }
+                            ?: getString(Res.string.discover_empty_load_failed_message),
                     )
                 },
             )
@@ -676,7 +621,7 @@ private data class IndexedSearchResult(
 )
 
 private fun Array<IndexedSearchResult?>.orderedSections(): List<HomeCatalogSection> =
-    mapNotNull { result -> result?.section }
+    mapNotNull { result -> result?.section?.takeIf { it.items.isNotEmpty() } }
 
 private fun CatalogPage.withUnreleasedFilter(): CatalogPage {
     if (!HomeCatalogSettingsRepository.snapshot().hideUnreleasedContent) return this
@@ -723,20 +668,5 @@ private fun DiscoverCatalogOption.resolveGenreSelection(requestedGenre: String?)
         else -> null
     }
 
-private fun List<MetaPreview>.previewNames(limit: Int = 5): String {
-    if (isEmpty()) return "[]"
-    return take(limit).joinToString(prefix = "[", postfix = if (size > limit) ", ...]" else "]") { item ->
-        item.name
-    }
-}
-
 private fun String.displayLabel(): String =
     localizedMediaTypeLabel(this)
-
-private fun String.typeSortKey(): String =
-    when (lowercase()) {
-        "movie" -> "0_movie"
-        "series" -> "1_series"
-        "anime" -> "2_anime"
-        else -> "9_$this"
-    }

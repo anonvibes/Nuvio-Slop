@@ -9,7 +9,7 @@ import kotlin.test.assertTrue
 class SimklScrobbleReconciliationTest {
     @Test
     fun `pause replaces local playback without advancing the sync watermark`() {
-        val media = showMedia(simklId = 2090L, imdb = "tt1520211")
+        val media = simklWalkingDeadMedia()
         val snapshot = SimklSyncSnapshot(
             isInitialized = true,
             watermark = "v1",
@@ -54,7 +54,7 @@ class SimklScrobbleReconciliationTest {
 
     @Test
     fun `completed stop records the exact episode and removes its playback`() {
-        val media = showMedia(simklId = 2090L, imdb = "tt1520211")
+        val media = simklWalkingDeadMedia()
         val snapshot = SimklSyncSnapshot(
             isInitialized = true,
             watermark = "v1",
@@ -146,14 +146,7 @@ class SimklScrobbleReconciliationTest {
 
     @Test
     fun `completed movie stop creates watched state without an activities refresh`() {
-        val media = SimklMedia(
-            title = "Inception",
-            year = 2010,
-            ids = mapOf(
-                "simkl" to JsonPrimitive(472214L),
-                "imdb" to JsonPrimitive("tt1375666"),
-            ),
-        )
+        val media = simklInceptionMedia()
 
         val updated = SimklSyncSnapshot().applyScrobbleResult(
             result = SimklScrobbleResult(
@@ -172,15 +165,6 @@ class SimklScrobbleReconciliationTest {
         assertEquals("2023-11-14T21:00:00Z", updated.entries.single().lastWatchedAt)
         assertEquals("tt1375666", updated.toSimklWatchedProjection().items.single().id)
     }
-
-    private fun showMedia(simklId: Long, imdb: String) = SimklMedia(
-        title = "The Walking Dead",
-        year = 2010,
-        ids = mapOf(
-            "simkl" to JsonPrimitive(simklId),
-            "imdb" to JsonPrimitive(imdb),
-        ),
-    )
 
     private fun animeMedia(simklId: Long, imdb: String, mal: Long) = SimklMedia(
         title = "Attack on Titan",

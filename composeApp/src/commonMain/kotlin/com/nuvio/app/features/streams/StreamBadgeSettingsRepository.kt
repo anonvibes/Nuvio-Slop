@@ -11,7 +11,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -47,14 +46,6 @@ object StreamBadgeSettingsRepository {
     }
 
     private var hasLoaded = false
-    private var streamBadgeRules = StreamBadgeRules()
-    private var showFileSizeBadges = true
-    private var showAddonLogo = false
-    private var showInPlayer = false
-    private var playerBadgeSource = ""
-    private var badgePlacement = StreamBadgePlacement.BOTTOM
-    private var backgroundMode = StreamBackgroundMode.Normal
-
     fun ensureLoaded() {
         if (hasLoaded) return
         loadFromDisk()
@@ -66,29 +57,12 @@ object StreamBadgeSettingsRepository {
 
     fun clearLocalState() {
         hasLoaded = false
-        streamBadgeRules = StreamBadgeRules()
-        showFileSizeBadges = true
-        showAddonLogo = false
-        showInPlayer = false
-        playerBadgeSource = ""
-        badgePlacement = StreamBadgePlacement.BOTTOM
-        backgroundMode = StreamBackgroundMode.Normal
         _uiState.value = StreamBadgeSettingsUiState()
     }
 
     fun snapshot(): StreamBadgeRules {
         ensureLoaded()
         return _uiState.value.rules
-    }
-
-    fun showFileSizeBadgesSnapshot(): Boolean {
-        ensureLoaded()
-        return _uiState.value.showFileSizeBadges
-    }
-
-    fun badgePlacementSnapshot(): StreamBadgePlacement {
-        ensureLoaded()
-        return _uiState.value.badgePlacement
     }
 
     suspend fun importStreamBadgeRulesFromUrl(url: String): StreamBadgeImportResult {
@@ -104,7 +78,7 @@ object StreamBadgeSettingsRepository {
         }
 
         return try {
-            val currentRules = streamBadgeRules.normalized()
+            val currentRules = _uiState.value.rules.normalized()
             val isExistingImport = currentRules.imports.any { import ->
                 import.sourceUrl.equals(normalizedUrl, ignoreCase = true)
             }
@@ -116,10 +90,9 @@ object StreamBadgeSettingsRepository {
                 sourceUrl = normalizedUrl,
                 payload = payload,
             )
-            streamBadgeRules = currentRules.upsert(parsedImport, activate = true)
-            saveStreamBadgeRules()
-            publish()
-            StreamBadgeImportResult.Success(streamBadgeRules)
+            val nextRules = currentRules.upsert(parsedImport, activate = true)
+            saveAndPublishRules(nextRules)
+            StreamBadgeImportResult.Success(nextRules)
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             StreamBadgeImportResult.Error(error.message ?: localizedBadgeImportFailed())
@@ -128,70 +101,60 @@ object StreamBadgeSettingsRepository {
 
     fun setActiveStreamBadgeRulesSource(sourceUrl: String) {
         ensureLoaded()
-        val currentRules = streamBadgeRules.normalized()
+        val currentRules = _uiState.value.rules.normalized()
         val nextRules = currentRules.setActiveSource(sourceUrl)
         if (nextRules == currentRules) return
-        streamBadgeRules = nextRules
-        saveStreamBadgeRules()
-        publish()
+        saveAndPublishRules(nextRules)
     }
 
     fun deleteStreamBadgeRulesSource(sourceUrl: String) {
         ensureLoaded()
-        val currentRules = streamBadgeRules.normalized()
+        val currentRules = _uiState.value.rules.normalized()
         val nextRules = currentRules.removeSource(sourceUrl)
         if (nextRules == currentRules) return
-        streamBadgeRules = nextRules
-        saveStreamBadgeRules()
-        publish()
+        saveAndPublishRules(nextRules)
     }
 
     fun setShowFileSizeBadges(enabled: Boolean) {
         ensureLoaded()
-        if (showFileSizeBadges == enabled) return
-        showFileSizeBadges = enabled
+        if (_uiState.value.showFileSizeBadges == enabled) return
         StreamBadgeSettingsStorage.saveShowFileSizeBadges(enabled)
-        publish()
+        _uiState.value = _uiState.value.copy(showFileSizeBadges = enabled)
     }
 
     fun setShowAddonLogo(enabled: Boolean) {
         ensureLoaded()
-        if (showAddonLogo == enabled) return
-        showAddonLogo = enabled
+        if (_uiState.value.showAddonLogo == enabled) return
         StreamBadgeSettingsStorage.saveShowAddonLogo(enabled)
-        publish()
+        _uiState.value = _uiState.value.copy(showAddonLogo = enabled)
     }
 
     fun setShowInPlayer(enabled: Boolean) {
         ensureLoaded()
-        if (showInPlayer == enabled) return
-        showInPlayer = enabled
+        if (_uiState.value.showInPlayer == enabled) return
         StreamBadgeSettingsStorage.saveShowInPlayer(enabled)
-        publish()
+        _uiState.value = _uiState.value.copy(showInPlayer = enabled)
     }
 
     fun setPlayerBadgeSource(source: String) {
         ensureLoaded()
-        if (playerBadgeSource == source) return
-        playerBadgeSource = source
+        if (_uiState.value.playerBadgeSource == source) return
         StreamBadgeSettingsStorage.savePlayerBadgeSource(source)
-        publish()
+        _uiState.value = _uiState.value.copy(playerBadgeSource = source)
     }
 
     fun setBadgePlacement(placement: StreamBadgePlacement) {
         ensureLoaded()
-        if (badgePlacement == placement) return
-        badgePlacement = placement
+        if (_uiState.value.badgePlacement == placement) return
         StreamBadgeSettingsStorage.saveStreamBadgePlacement(placement.name)
-        publish()
+        _uiState.value = _uiState.value.copy(badgePlacement = placement)
     }
 
     fun setBackgroundMode(mode: StreamBackgroundMode) {
         ensureLoaded()
-        if (backgroundMode == mode) return
-        backgroundMode = mode
+        if (_uiState.value.backgroundMode == mode) return
         StreamBadgeSettingsStorage.saveStreamBackgroundMode(mode.name.lowercase())
-        publish()
+        _uiState.value = _uiState.value.copy(backgroundMode = mode)
     }
 
     private fun loadFromDisk() {
@@ -202,42 +165,37 @@ object StreamBadgeSettingsRepository {
         } else {
             null
         }
-        streamBadgeRules = storedRules ?: legacyRules ?: StreamBadgeRules()
-        showFileSizeBadges = StreamBadgeSettingsStorage.loadShowFileSizeBadges() ?: true
-        showAddonLogo = StreamBadgeSettingsStorage.loadShowAddonLogo() ?: false
-        showInPlayer = StreamBadgeSettingsStorage.loadShowInPlayer() ?: false
-        playerBadgeSource = StreamBadgeSettingsStorage.loadPlayerBadgeSource().orEmpty()
-        backgroundMode = StreamBadgeSettingsStorage.loadStreamBackgroundMode()
-            ?.let { storedMode -> StreamBackgroundMode.entries.firstOrNull { it.name.equals(storedMode, ignoreCase = true) } }
-            ?: StreamBackgroundMode.Normal
-        badgePlacement = StreamBadgeSettingsStorage.loadStreamBadgePlacement()
-            ?.let { storedPlacement ->
-                StreamBadgePlacement.entries.firstOrNull { placement ->
-                    placement.name.equals(storedPlacement, ignoreCase = true)
+        val loaded = StreamBadgeSettingsUiState(
+            rules = storedRules ?: legacyRules ?: StreamBadgeRules(),
+            showFileSizeBadges = StreamBadgeSettingsStorage.loadShowFileSizeBadges() ?: true,
+            showAddonLogo = StreamBadgeSettingsStorage.loadShowAddonLogo() ?: false,
+            showInPlayer = StreamBadgeSettingsStorage.loadShowInPlayer() ?: false,
+            playerBadgeSource = StreamBadgeSettingsStorage.loadPlayerBadgeSource().orEmpty(),
+            backgroundMode = StreamBadgeSettingsStorage.loadStreamBackgroundMode()
+                ?.let { storedMode -> StreamBackgroundMode.entries.firstOrNull { it.name.equals(storedMode, ignoreCase = true) } }
+                ?: StreamBackgroundMode.Normal,
+            badgePlacement = StreamBadgeSettingsStorage.loadStreamBadgePlacement()
+                ?.let { storedPlacement ->
+                    StreamBadgePlacement.entries.firstOrNull { placement ->
+                        placement.name.equals(storedPlacement, ignoreCase = true)
+                    }
                 }
-            }
-            ?: StreamBadgePlacement.BOTTOM
+                ?: StreamBadgePlacement.BOTTOM,
+        )
         if (legacyRules != null) {
-            saveStreamBadgeRules()
+            saveStreamBadgeRules(loaded.rules)
             StreamBadgeSettingsStorage.clearLegacyDebridStreamBadgeRules()
         }
-        publish()
+        _uiState.value = loaded
     }
 
-    private fun publish() {
-        _uiState.value = StreamBadgeSettingsUiState(
-            rules = streamBadgeRules,
-            showFileSizeBadges = showFileSizeBadges,
-            showAddonLogo = showAddonLogo,
-            showInPlayer = showInPlayer,
-            playerBadgeSource = playerBadgeSource,
-            badgePlacement = badgePlacement,
-            backgroundMode = backgroundMode,
-        )
+    private fun saveAndPublishRules(rules: StreamBadgeRules) {
+        saveStreamBadgeRules(rules)
+        _uiState.value = _uiState.value.copy(rules = rules)
     }
 
-    private fun saveStreamBadgeRules() {
-        val normalizedRules = streamBadgeRules.normalized()
+    private fun saveStreamBadgeRules(rules: StreamBadgeRules) {
+        val normalizedRules = rules.normalized()
         val payload = if (normalizedRules.hasImport) {
             json.encodeToString(normalizedRules)
         } else {
@@ -250,8 +208,6 @@ object StreamBadgeSettingsRepository {
         if (value.isNullOrBlank()) return null
         val decodedRules = try {
             json.decodeFromString<StreamBadgeRules>(value).normalized()
-        } catch (_: SerializationException) {
-            null
         } catch (_: IllegalArgumentException) {
             null
         }
@@ -261,8 +217,6 @@ object StreamBadgeSettingsRepository {
             json.decodeFromString<LegacyStreamBadgeRules>(value)
                 .toBadgeRules()
                 .normalized()
-        } catch (_: SerializationException) {
-            null
         } catch (_: IllegalArgumentException) {
             null
         }

@@ -3,7 +3,6 @@ package com.nuvio.desktop.bridge
 import com.nuvio.app.features.collection.AvailableCatalog
 import com.nuvio.app.features.collection.Collection
 import com.nuvio.app.features.collection.CollectionEditorRepository
-import com.nuvio.app.features.collection.CollectionEditorUiState
 import com.nuvio.app.features.collection.CollectionFolder
 import com.nuvio.app.features.collection.CollectionRepository
 import com.nuvio.app.features.collection.CollectionSource
@@ -16,7 +15,6 @@ import com.nuvio.app.features.collection.TmdbCollectionMediaType
 import com.nuvio.app.features.collection.TmdbCollectionSourceResolver
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.PosterShape
-import com.nuvio.app.features.trakt.TraktPublicListSearchResult
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -28,7 +26,6 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
-import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -87,8 +84,6 @@ object CollectionsBridge {
             "collections.editor.toggleCatalog" -> { CollectionEditorRepository.toggleCatalogSource(catalog(params.json("catalog"))); editorSnapshot() }
             "collections.editor.removeSource" -> { CollectionEditorRepository.removeCatalogSource(params.int("index")); editorSnapshot() }
             "collections.editor.setCatalogGenre" -> { CollectionEditorRepository.updateCatalogSourceGenre(params.int("index"), params.optionalStr("genre")); editorSnapshot() }
-            "collections.editor.showGenrePicker" -> { CollectionEditorRepository.showGenrePicker(params.int("index")); editorSnapshot() }
-            "collections.editor.hideGenrePicker" -> { CollectionEditorRepository.hideGenrePicker(); editorSnapshot() }
             "collections.editor.showTmdbPicker" -> { CollectionEditorRepository.showTmdbSourcePicker(); editorSnapshot() }
             "collections.editor.hideTmdbPicker" -> { CollectionEditorRepository.hideTmdbSourcePicker(); editorSnapshot() }
             "collections.editor.tmdb.setMode" -> { CollectionEditorRepository.setTmdbBuilderMode(enumValue<TmdbBuilderMode>(params.str("mode"))); editorSnapshot() }
@@ -101,25 +96,11 @@ object CollectionsBridge {
             "collections.editor.tmdb.searchCompanies" -> { CollectionEditorRepository.searchTmdbCompanies(); editorSnapshot() }
             "collections.editor.tmdb.searchCollections" -> { CollectionEditorRepository.searchTmdbCollections(); editorSnapshot() }
             "collections.editor.tmdb.addInput" -> { CollectionEditorRepository.addTmdbSourceFromInput(); editorSnapshot() }
-            "collections.editor.tmdb.addSource" -> { CollectionEditorRepository.addTmdbSource(source(params.json("source"))); editorSnapshot() }
+            "collections.editor.tmdb.addSource" -> { CollectionEditorRepository.addTmdbSearchResult(source(params.json("source"))); editorSnapshot() }
             "collections.editor.tmdb.addPreset" -> {
                 val preset = TmdbCollectionSourceResolver.presets().getOrNull(params.int("index")) ?: error("Unknown preset")
                 CollectionEditorRepository.addTmdbPreset(preset.source); editorSnapshot()
             }
-            "collections.editor.tmdb.addSources" -> { CollectionEditorRepository.addTmdbSourcesFromPicker(params.json("sources").jsonArray.map { source(it.jsonObject) }); editorSnapshot() }
-            "collections.editor.showTraktPicker" -> { CollectionEditorRepository.showTraktSourcePicker(); editorSnapshot() }
-            "collections.editor.hideTraktPicker" -> { CollectionEditorRepository.hideTraktSourcePicker(); editorSnapshot() }
-            "collections.editor.editTraktSource" -> { CollectionEditorRepository.editTraktSource(params.int("index")); editorSnapshot() }
-            "collections.editor.trakt.setInput" -> { CollectionEditorRepository.setTraktInput(params.str("value")); editorSnapshot() }
-            "collections.editor.trakt.setTitle" -> { CollectionEditorRepository.setTraktTitleInput(params.str("value")); editorSnapshot() }
-            "collections.editor.trakt.setMediaType" -> { CollectionEditorRepository.setTraktMediaType(enumValue<TmdbCollectionMediaType>(params.str("value"))); editorSnapshot() }
-            "collections.editor.trakt.setMediaBoth" -> { CollectionEditorRepository.setTraktMediaBoth(params.bool("enabled")); editorSnapshot() }
-            "collections.editor.trakt.setSort" -> { CollectionEditorRepository.setTraktSortBy(params.str("value")); editorSnapshot() }
-            "collections.editor.trakt.setDirection" -> { CollectionEditorRepository.setTraktSortHow(params.str("value")); editorSnapshot() }
-            "collections.editor.trakt.search" -> { CollectionEditorRepository.searchTraktLists(); editorSnapshot() }
-            "collections.editor.trakt.addInput" -> { CollectionEditorRepository.addTraktSourceFromInput(); editorSnapshot() }
-            "collections.editor.trakt.addResult" -> { CollectionEditorRepository.addTraktSourceFromResult(traktResult(params.json("result"))); editorSnapshot() }
-            "collections.editor.trakt.addSources" -> { params.json("results").jsonArray.forEach { CollectionEditorRepository.addTraktSourceFromResult(traktResult(it.jsonObject)) }; editorSnapshot() }
             "collections.folder.snapshot" -> folderSnapshot()
             "collections.folder.open" -> { FolderDetailRepository.initialize(params.str("collectionId"), params.str("folderId")); folderSnapshot() }
             "collections.folder.selectTab" -> { FolderDetailRepository.selectTab(params.int("index")); folderSnapshot() }
@@ -140,21 +121,17 @@ object CollectionsBridge {
         put("items", JsonArray(CollectionRepository.collections.value.map { encode(it) }))
     }
 
-    private fun editorSnapshot(): JsonObject {
+    private fun editorSnapshot() = buildJsonObject {
         val state = CollectionEditorRepository.uiState.value
-        return editorJson(state)
-    }
-
-    private fun editorJson(state: CollectionEditorUiState) = buildJsonObject {
         put("isNew", state.isNew); put("collectionId", state.collectionId); put("title", state.title)
         put("backdropImageUrl", state.backdropImageUrl); put("pinToTop", state.pinToTop)
         put("viewMode", state.viewMode.name); put("showAllTab", state.showAllTab)
         put("folders", JsonArray(state.folders.map(::encode))); put("isLoading", state.isLoading)
         put("availableCatalogs", JsonArray(state.availableCatalogs.map(::catalogJson)))
-        put("editingFolder", state.editingFolder?.let(::encode) ?: JsonNull)
+        // mobileFocusGifEnabled is not part of the stored folder, so the editor needs it added.
+        put("editingFolder", state.editingFolder?.let { JsonObject(encode(it).jsonObject + ("mobileFocusGifEnabled" to JsonPrimitive(it.mobileFocusGifEnabled))) } ?: JsonNull)
         put("showFolderEditor", state.showFolderEditor); put("showCatalogPicker", state.showCatalogPicker)
-        put("showTmdbSourcePicker", state.showTmdbSourcePicker); put("showTraktSourcePicker", state.showTraktSourcePicker)
-        put("editingTraktSourceIndex", state.editingTraktSourceIndex?.let(::JsonPrimitive) ?: JsonNull)
+        put("showTmdbSourcePicker", state.showTmdbSourcePicker)
         put("genrePickerSourceIndex", state.genrePickerSourceIndex?.let(::JsonPrimitive) ?: JsonNull)
         put("tmdbBuilderMode", state.tmdbBuilderMode.name); put("tmdbInput", state.tmdbInput); put("tmdbTitleInput", state.tmdbTitleInput)
         put("tmdbMediaType", state.tmdbMediaType.name); put("tmdbMediaBoth", state.tmdbMediaBoth); put("tmdbSortBy", state.tmdbSortBy)
@@ -167,12 +144,8 @@ object CollectionsBridge {
         put("tmdbCollectionResults", JsonArray(state.tmdbCollectionResults.map { buildJsonObject {
             put("id", it.id); putNullable("name", it.name); putNullable("posterPath", it.posterPath); putNullable("backdropPath", it.backdropPath)
         } }))
-        putNullable("tmdbSearchError", state.tmdbSearchError); put("traktInput", state.traktInput); put("traktTitleInput", state.traktTitleInput)
-        put("traktMediaType", state.traktMediaType.name); put("traktMediaBoth", state.traktMediaBoth); put("traktSortBy", state.traktSortBy); put("traktSortHow", state.traktSortHow)
-        put("traktSearchResults", JsonArray(state.traktSearchResults.map(::traktResultJson)))
-        put("traktTrendingResults", JsonArray(state.traktTrendingResults.map(::traktResultJson)))
-        put("traktPopularResults", JsonArray(state.traktPopularResults.map(::traktResultJson)))
-        putNullable("traktSearchError", state.traktSearchError); put("sourcePickerCompletionGeneration", state.sourcePickerCompletionGeneration)
+        putNullable("tmdbSearchError", state.tmdbSearchError)
+        put("sourcePickerCompletionGeneration", state.sourcePickerCompletionGeneration)
     }
 
     private fun folderSnapshot() = folderJson(FolderDetailRepository.uiState.value)
@@ -182,9 +155,8 @@ object CollectionsBridge {
         put("isLoading", state.isLoading); put("showAllTab", state.showAllTab)
         put("tabs", JsonArray(state.tabs.map { tab -> buildJsonObject {
             put("label", tab.label); put("typeLabel", tab.typeLabel); put("source", tab.source?.let(::encode) ?: JsonNull)
-            put("sourceKey", tab.sourceKey?.let(::JsonPrimitive) ?: JsonNull); put("manifestUrl", tab.manifestUrl?.let(::JsonPrimitive) ?: JsonNull)
             put("type", tab.type); put("catalogId", tab.catalogId); putNullable("genre", tab.genre)
-            put("supportsPagination", tab.supportsPagination); put("items", JsonArray(tab.items.map(::mediaJson)))
+            put("supportsPagination", tab.supportsPagination); put("items", JsonArray(tab.items.map(WatchedBridge::mediaJson)))
             put("isLoading", tab.isLoading); put("isLoadingMore", tab.isLoadingMore); put("canLoadMore", tab.canLoadMore)
             putNullable("error", tab.error); put("isAllTab", tab.isAllTab)
         } }))
@@ -206,28 +178,13 @@ object CollectionsBridge {
     }
 
     private fun catalog(params: JsonObject): AvailableCatalog {
-        val c = params.jsonObject
-        return AvailableCatalog(c.str("addonId"), c.str("addonName"), c.str("type"), c.str("catalogId"), c.str("catalogName"), c["genreOptions"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty(), c.bool("genreRequired", false), defaultGenre = c.optionalStr("defaultGenre"))
+        return AvailableCatalog(params.str("addonId"), params.str("addonName"), params.str("type"), params.str("catalogId"), params.str("catalogName"), params["genreOptions"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty(), params.bool("genreRequired", false), defaultGenre = params.optionalStr("defaultGenre"))
     }
     private fun source(value: JsonObject): CollectionSource = json.decodeFromJsonElement(value)
     private fun filters(value: JsonObject): TmdbCollectionFilters = json.decodeFromJsonElement(value)
-    private fun traktResult(value: JsonObject) = TraktPublicListSearchResult(
-        traktListId = value["traktListId"]?.jsonPrimitive?.longOrNull ?: error("traktListId must be an integer"),
-        title = value.str("title"), subtitle = value.str("subtitle"), coverImageUrl = value.optionalStr("coverImageUrl"),
-        sortBy = value.optionalStr("sortBy"), sortHow = value.optionalStr("sortHow"),
-    )
     private fun catalogJson(c: AvailableCatalog) = buildJsonObject {
         put("addonId", c.addonId); put("addonName", c.addonName); put("type", c.type); put("catalogId", c.catalogId); put("catalogName", c.catalogName)
         put("genreOptions", JsonArray(c.genreOptions.map(::JsonPrimitive))); put("genreRequired", c.genreRequired); putNullable("defaultGenre", c.defaultGenre)
-    }
-    private fun traktResultJson(value: TraktPublicListSearchResult) = buildJsonObject {
-        put("traktListId", value.traktListId); put("title", value.title); put("subtitle", value.subtitle)
-        putNullable("coverImageUrl", value.coverImageUrl); putNullable("sortBy", value.sortBy); putNullable("sortHow", value.sortHow)
-    }
-    private fun mediaJson(item: MetaPreview) = buildJsonObject {
-        put("id", item.id); put("type", item.type); put("name", item.name); putNullable("poster", item.poster); putNullable("rawPoster", item.rawPosterUrl)
-        putNullable("background", item.banner ?: item.landscapePoster); putNullable("logo", item.logo); putNullable("description", item.description)
-        putNullable("releaseInfo", item.releaseInfo); putNullable("rating", item.imdbRating); put("genres", JsonArray(item.genres.map(::JsonPrimitive)))
     }
     private fun encode(collection: Collection): JsonElement = json.encodeToJsonElement(Collection.serializer(), collection)
     private fun encode(folder: CollectionFolder): JsonElement = json.encodeToJsonElement(CollectionFolder.serializer(), folder)
@@ -235,10 +192,6 @@ object CollectionsBridge {
     private fun encode(filters: TmdbCollectionFilters): JsonElement = json.encodeToJsonElement(TmdbCollectionFilters.serializer(), filters)
 
     private inline fun <reified T : Enum<T>> enumValue(value: String): T = enumValues<T>().firstOrNull { it.name.equals(value, true) } ?: error("Unknown ${T::class.simpleName}: $value")
-    private fun JsonObject.str(key: String): String = this[key]?.jsonPrimitive?.contentOrNull ?: error("$key is required")
-    private fun JsonObject.optionalStr(key: String): String? = this[key]?.takeUnless { it == JsonNull }?.jsonPrimitive?.contentOrNull
-    private fun JsonObject.int(key: String): Int = this[key]?.jsonPrimitive?.intOrNull ?: error("$key must be an integer")
     private fun JsonObject.bool(key: String, default: Boolean = false): Boolean = this[key]?.jsonPrimitive?.booleanOrNull ?: default
     private fun JsonObject.json(key: String): JsonObject = this[key]?.jsonObject ?: error("$key is required")
-    private fun JsonObjectBuilder.putNullable(key: String, value: String?) { put(key, value?.let(::JsonPrimitive) ?: JsonNull) }
 }

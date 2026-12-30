@@ -12,15 +12,10 @@ internal enum class SleepTimerOption(val wire: String, val durationMs: Long?) {
     EndOfEpisode("end", null),
 }
 
-internal fun sleepTimerOptionFromControl(value: Double): SleepTimerOption? = when (value.toInt()) {
+internal fun sleepTimerOptionFromControl(value: Double): SleepTimerOption? = when (val control = value.toInt()) {
     0 -> SleepTimerOption.Off
-    15 -> SleepTimerOption.Minutes15
-    30 -> SleepTimerOption.Minutes30
-    45 -> SleepTimerOption.Minutes45
-    60 -> SleepTimerOption.Minutes60
-    90 -> SleepTimerOption.Minutes90
     -1 -> SleepTimerOption.EndOfEpisode
-    else -> null
+    else -> SleepTimerOption.entries.firstOrNull { it.durationMs == control * 60_000L }
 }
 
 internal enum class SleepTimerPhase {
@@ -101,13 +96,6 @@ internal fun SleepTimerState.step(
         return SleepTimerStep(this, null, false, false, null)
     }
     return when (option) {
-        SleepTimerOption.Off -> SleepTimerStep(
-            copy(phase = SleepTimerPhase.Idle),
-            null,
-            false,
-            false,
-            null,
-        )
         SleepTimerOption.EndOfEpisode -> stepEndOfEpisode(
             nowEpochMs = nowEpochMs,
             positionMs = positionMs,

@@ -47,13 +47,6 @@ data class QualityDownloadOption(
  * SD stream fits, the option is simply absent.
  */
 object DownloadQualityPicker {
-    val TIERS: List<StreamResolutionTier> = listOf(
-        StreamResolutionTier.UHD_4K,
-        StreamResolutionTier.FHD_1080,
-        StreamResolutionTier.HD_720,
-        StreamResolutionTier.SD,
-    )
-
     /** Preference order of tagged SD line counts for the 480p option; null is a file tagged only "SD" / "DVDRip". */
     private val SD_HEIGHT_PREFERENCE: List<Int?> = listOf(480, 360, 240, null, 540, 576)
 
@@ -68,7 +61,7 @@ object DownloadQualityPicker {
     ): List<QualityDownloadOption> {
         val runtime = runtimeSeconds?.takeIf { it > 0L } ?: ASSUMED_RUNTIME_SECONDS
         val downloadable = streams.filter(isDownloadable)
-        val options = TIERS.mapNotNull { tier -> pickForTier(downloadable, tier, config, runtime) }
+        val options = presetTiers.mapNotNull { tier -> pickForTier(downloadable, tier, config, runtime) }
         // A real 4K file is never smaller than the 1080p one offered beside it.
         val fhdSize = options.firstOrNull { it.tier == StreamResolutionTier.FHD_1080 }?.sizeBytes
         val withoutFake4k = options.filterNot { option ->
@@ -106,13 +99,12 @@ object DownloadQualityPicker {
     private fun pick4k(
         streams: List<StreamItem>,
         tierConfig: DownloadFilterConfig,
-        config: DownloadFilterConfig,
         runtimeSeconds: Long,
     ): QualityDownloadOption? {
         val sizeOnly = tierConfig.copy(bitrateLimitEnabled = false)
         val sized = streams
             .filter { StreamQualityClassifier.sizeOf(it) != null && sizeOnly.allows(it, runtimeSeconds) }
-            .map { stream -> candidate(stream, StreamResolutionTier.UHD_4K, config, runtimeSeconds) }
+            .map { stream -> candidate(stream, StreamResolutionTier.UHD_4K, tierConfig, runtimeSeconds) }
         val median = sized.mapNotNull { it.option.sizeBytes }.sorted().takeIf { it.size >= MIN_4K_PEERS }
             ?.let { sizes -> if (sizes.size % 2 == 1) sizes[sizes.size / 2].toDouble() else (sizes[sizes.size / 2 - 1] + sizes[sizes.size / 2]) / 2.0 }
         return sized
@@ -140,22 +132,6 @@ object DownloadQualityPicker {
             bitrateLimitEnabled = true,
         )
 
-    /**
-     * Whether [stream] fits the user's filter limits for its own quality, as the quality options do
-     * within budget: size cap and source rules always, the bitrate budget for all but 4K (which,
-     * as in [pick4k], only has the size cap).
-     */
-    fun fitsLimits(stream: StreamItem, config: DownloadFilterConfig, runtimeSeconds: Long?): Boolean {
-        val tier = StreamQualityClassifier.resolutionOf(stream)
-        val runtime = runtimeSeconds?.takeIf { it > 0L } ?: ASSUMED_RUNTIME_SECONDS
-        val rules = if (tier == StreamResolutionTier.UNKNOWN) {
-            config.copy(allowedSources = StreamSourceType.entries.toSet() - StreamSourceType.CAM, bitrateLimitEnabled = true)
-        } else {
-            tierConfig(config, tier).let { if (tier == StreamResolutionTier.UHD_4K) it.copy(bitrateLimitEnabled = false) else it }
-        }
-        return rules.allows(stream, runtime)
-    }
-
     private fun pickForTier(
         streams: List<StreamItem>,
         tier: StreamResolutionTier,
@@ -164,44 +140,42 @@ object DownloadQualityPicker {
     ): QualityDownloadOption? {
         val tierConfig = tierConfig(config, tier)
         val ofTier = streams.filter { StreamQualityClassifier.resolutionOf(it) == tier }
-        if (tier == StreamResolutionTier.UHD_4K) return pick4k(ofTier, tierConfig, config, runtimeSeconds)
+        if (tier == StreamResolutionTier.UHD_4K) return pick4k(ofTier, tierConfig, runtimeSeconds)
         // 480p tries each SD line count in preference order, so a real 480p file beats a 576p one. All groups are
         // tried within budget before any over-budget fallback, so an in-budget 360p beats an over-budget 480p.
         val groups = if (tier != StreamResolutionTier.SD) listOf(ofTier) else {
             val byHeight = ofTier.groupBy { StreamQualityClassifier.sdHeightOf(it) }
             SD_HEIGHT_PREFERENCE.mapNotNull { byHeight[it] }
         }
-        groups.firstNotNullOfOrNull { pickWithinBudget(it, tier, tierConfig, config, runtimeSeconds) }?.let { return it }
-        return groups.firstNotNullOfOrNull { pickOverBudget(it, tier, tierConfig, config, runtimeSeconds) }
+        groups.firstNotNullOfOrNull { pickWithinBudget(it, tier, tierConfig, runtimeSeconds) }?.let { return it }
+        return groups.firstNotNullOfOrNull { pickOverBudget(it, tier, tierConfig, runtimeSeconds) }
     }
 
     private fun pickWithinBudget(
         streams: List<StreamItem>,
         tier: StreamResolutionTier,
         tierConfig: DownloadFilterConfig,
-        config: DownloadFilterConfig,
         runtimeSeconds: Long,
     ): QualityDownloadOption? = streams
         .filter { tierConfig.allows(it, runtimeSeconds) }
-        .map { stream -> candidate(stream, tier, config, runtimeSeconds) }
+        .map { stream -> candidate(stream, tier, tierConfig, runtimeSeconds) }
         .maxWithOrNull(compareBy<Candidate> { it.hasSize }.thenBy { it.score })
         ?.option
 
     /**
-     * Nothing fits the bitrate budget (e.g. Apple TV 4K at 25-30 Mbps): offer the smallest file that still passes the
+     * Nothing fits the bitrate budget (e.g. 1080p releases at 15 Mbps): offer the smallest file that still passes the
      * size cap and source rules, marked as over budget so the user can choose it knowingly.
      */
     private fun pickOverBudget(
         streams: List<StreamItem>,
         tier: StreamResolutionTier,
         tierConfig: DownloadFilterConfig,
-        config: DownloadFilterConfig,
         runtimeSeconds: Long,
     ): QualityDownloadOption? {
         val sizeOnly = tierConfig.copy(bitrateLimitEnabled = false)
         return streams
             .filter { StreamQualityClassifier.sizeOf(it) != null && sizeOnly.allows(it, runtimeSeconds) }
-            .map { stream -> candidate(stream, tier, config, runtimeSeconds) }
+            .map { stream -> candidate(stream, tier, tierConfig, runtimeSeconds) }
             .minByOrNull { it.score }
             ?.option?.copy(overBudget = true)
     }

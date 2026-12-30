@@ -5,7 +5,6 @@ import com.nuvio.app.features.watched.normalizeWatchedMarkedAtEpochMs
 import com.nuvio.app.features.watched.watchedItemKey
 import com.nuvio.app.features.watching.application.WatchingState
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
-import com.nuvio.app.features.watching.domain.WatchingCompletedEpisode
 import com.nuvio.app.features.watching.domain.WatchingContentRef
 import com.nuvio.app.features.watching.domain.WatchingProgressRecord
 import com.nuvio.app.features.watching.domain.WatchingReleasedEpisode
@@ -14,11 +13,9 @@ import com.nuvio.app.features.watching.domain.WatchingWatchedRecord
 import com.nuvio.app.features.watching.domain.buildPlaybackVideoId
 import com.nuvio.app.features.watching.domain.decideSeriesPrimaryAction
 import com.nuvio.app.features.watching.domain.isReleasedBy
-import com.nuvio.app.features.watching.domain.latestCompletedSeriesEpisode
 import com.nuvio.app.features.watching.domain.playLabel
 import com.nuvio.app.features.watching.domain.resumeLabel
 import com.nuvio.app.features.watching.domain.shouldSurfaceNextEpisode
-import com.nuvio.app.features.watching.domain.upNextLabel
 
 internal fun MetaDetails.sortedPlayableEpisodes(): List<MetaVideo> =
     videos
@@ -45,42 +42,10 @@ internal fun List<MetaVideo>.filterUnavailableFutureSeasons(
     }
 }
 
-internal fun MetaDetails.firstPlayableEpisode(): MetaVideo? =
-    sortedPlayableEpisodes().firstOrNull()
-
-internal fun MetaDetails.firstReleasedPlayableEpisode(todayIsoDate: String): MetaVideo? =
-    sortedPlayableEpisodes().firstOrNull { video ->
-        video.isReleasedBy(todayIsoDate)
-    }
-
-internal fun MetaDetails.nextReleasedEpisodeAfter(
-    completedEntry: WatchProgressEntry,
-    todayIsoDate: String,
-): MetaVideo? =
-    nextReleasedEpisodeAfter(
-        seasonNumber = completedEntry.seasonNumber,
-        episodeNumber = completedEntry.episodeNumber,
-        todayIsoDate = todayIsoDate,
-    )
-
 internal fun MetaDetails.nextReleasedEpisodeAfter(
     seasonNumber: Int?,
     episodeNumber: Int?,
     todayIsoDate: String,
-): MetaVideo? {
-    return nextReleasedEpisodeAfter(
-        seasonNumber = seasonNumber,
-        episodeNumber = episodeNumber,
-        todayIsoDate = todayIsoDate,
-        showUnairedNextUp = false,
-    )
-}
-
-internal fun MetaDetails.nextReleasedEpisodeAfter(
-    seasonNumber: Int?,
-    episodeNumber: Int?,
-    todayIsoDate: String,
-    showUnairedNextUp: Boolean,
 ): MetaVideo? {
     val sortedEpisodes = sortedPlayableEpisodes()
     val watchedVideoId = buildPlaybackVideoId(
@@ -98,7 +63,7 @@ internal fun MetaDetails.nextReleasedEpisodeAfter(
     }
 
     // Fallback: if the seed wasn't found by season+episode (anime with absolute
-    // numbering on Trakt vs multi-season on addon), try global index matching.
+    // numbering on a tracking service vs multi-season on addon), try global index matching.
     if (watchedIndex < 0 && seasonNumber != null && episodeNumber != null) {
         val mainEpisodes = sortedEpisodes.filter { episode -> normalizeSeasonNumber(episode.season) > 0 }
         val addonSeasons = mainEpisodes.mapTo(mutableSetOf()) { episode ->
@@ -123,22 +88,14 @@ internal fun MetaDetails.nextReleasedEpisodeAfter(
                 candidateSeasonNumber = episode.season,
                 todayIsoDate = todayIsoDate,
                 releasedDate = episode.released,
-                showUnairedNextUp = showUnairedNextUp,
+                showUnairedNextUp = false,
                 available = episode.available,
             )
         }
     return candidates.firstOrNull { normalizeSeasonNumber(it.season) > 0 }
 }
 
-data class SeriesPrimaryAction(
-    val label: String,
-    val videoId: String,
-    val seasonNumber: Int?,
-    val episodeNumber: Int?,
-    val episodeTitle: String?,
-    val episodeThumbnail: String?,
-    val resumePositionMs: Long?,
-)
+typealias SeriesPrimaryAction = WatchingSeriesPrimaryAction
 
 fun MetaDetails.seriesPrimaryAction(
     entries: List<WatchProgressEntry>,
@@ -198,13 +155,10 @@ internal fun MetaDetails.seriesPrimaryAction(
         showUnairedNextUp = showUnairedNextUp,
         defaultVideoId = defaultVideoId,
         allowRewatch = allowRewatch,
-    )?.toLegacySeriesPrimaryAction()
+    )
 
 internal fun MetaVideo.playLabel(): String =
     playLabel(seasonNumber = season, episodeNumber = episode)
-
-internal fun MetaVideo.upNextLabel(): String =
-    upNextLabel(seasonNumber = season, episodeNumber = episode)
 
 internal fun WatchProgressEntry.resumeLabel(): String =
     resumeLabel(seasonNumber = seasonNumber, episodeNumber = episodeNumber)
@@ -216,25 +170,7 @@ internal fun MetaVideo.isReleasedBy(todayIsoDate: String): Boolean =
         available = available,
     )
 
-internal data class CompletedSeriesEpisode(
-    val seasonNumber: Int,
-    val episodeNumber: Int,
-    val markedAtEpochMs: Long,
-)
-
-internal fun latestCompletedSeriesEpisode(
-    parentMetaId: String,
-    parentMetaType: String,
-    progressEntries: List<WatchProgressEntry>,
-    watchedItems: List<WatchedItem>,
-): CompletedSeriesEpisode? =
-    latestCompletedSeriesEpisode(
-        content = WatchingContentRef(type = parentMetaType, id = parentMetaId),
-        progressRecords = progressEntries.map(WatchProgressEntry::toDomainProgressRecord),
-        watchedRecords = watchedItems.map(WatchedItem::toDomainWatchedRecord),
-    )?.toLegacyCompletedEpisode()
-
-private fun MetaVideo.toDomainReleasedEpisode(): WatchingReleasedEpisode =
+internal fun MetaVideo.toDomainReleasedEpisode(): WatchingReleasedEpisode =
     WatchingReleasedEpisode(
         videoId = id,
         seasonNumber = season,
@@ -264,22 +200,4 @@ private fun WatchedItem.toDomainWatchedRecord(): WatchingWatchedRecord =
         seasonNumber = season,
         episodeNumber = episode,
         markedAtEpochMs = normalizeWatchedMarkedAtEpochMs(markedAtEpochMs),
-    )
-
-private fun WatchingSeriesPrimaryAction.toLegacySeriesPrimaryAction(): SeriesPrimaryAction =
-    SeriesPrimaryAction(
-        label = label,
-        videoId = videoId,
-        seasonNumber = seasonNumber,
-        episodeNumber = episodeNumber,
-        episodeTitle = episodeTitle,
-        episodeThumbnail = episodeThumbnail,
-        resumePositionMs = resumePositionMs,
-    )
-
-private fun WatchingCompletedEpisode.toLegacyCompletedEpisode(): CompletedSeriesEpisode =
-    CompletedSeriesEpisode(
-        seasonNumber = seasonNumber,
-        episodeNumber = episodeNumber,
-        markedAtEpochMs = markedAtEpochMs,
     )

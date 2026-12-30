@@ -2,13 +2,8 @@ package com.nuvio.app.features.tmdb
 
 import com.nuvio.app.core.storage.DesktopStorage
 import com.nuvio.app.core.storage.ProfileScopedKey
-import com.nuvio.app.core.sync.decodeSyncBoolean
-import com.nuvio.app.core.sync.decodeSyncString
-import com.nuvio.app.core.sync.encodeSyncBoolean
-import com.nuvio.app.core.sync.encodeSyncString
+import com.nuvio.app.core.storage.SyncedSettings
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 
 internal actual object TmdbSettingsStorage {
     private const val enabledKey = "tmdb_enabled"
@@ -41,8 +36,11 @@ internal actual object TmdbSettingsStorage {
         useCollectionsKey,
     )
     private val store = DesktopStorage.store("nuvio_tmdb_settings")
+    private val synced = SyncedSettings(store, syncKeys, textKeys = setOf(languageKey))
     actual fun loadPendingPreferences(profileId: Int): String? = store.getString(ProfileScopedKey.of("tmdb_pending_preferences", profileId))
     actual fun savePendingPreferences(profileId: Int, value: String?) = store.putString(ProfileScopedKey.of("tmdb_pending_preferences", profileId), value)
+    actual fun loadSyncedSettings(profileId: Int): String? = store.getString(ProfileScopedKey.of("synced_profile_settings", profileId))
+    actual fun saveSyncedSettings(profileId: Int, value: String?) = store.putString(ProfileScopedKey.of("synced_profile_settings", profileId), value)
 
     actual fun loadEnabledForProfile(profileId: Int): Boolean? = store.getBoolean(ProfileScopedKey.of(enabledKey, profileId))
     actual fun loadUseCreditsForProfile(profileId: Int): Boolean? = store.getBoolean(ProfileScopedKey.of(useCreditsKey, profileId))
@@ -99,36 +97,9 @@ internal actual object TmdbSettingsStorage {
     private fun loadBoolean(key: String): Boolean? = store.getBoolean(ProfileScopedKey.of(key))
     private fun saveBoolean(key: String, value: Boolean) = store.putBoolean(ProfileScopedKey.of(key), value)
 
-    actual fun exportToSyncPayload(): JsonObject = buildJsonObject {
-        loadEnabled()?.let { put(enabledKey, encodeSyncBoolean(it)) }
-        loadLanguage()?.let { put(languageKey, encodeSyncString(it)) }
-        loadUseTrailers()?.let { put(useTrailersKey, encodeSyncBoolean(it)) }
-        loadUseArtwork()?.let { put(useArtworkKey, encodeSyncBoolean(it)) }
-        loadUseBasicInfo()?.let { put(useBasicInfoKey, encodeSyncBoolean(it)) }
-        loadUseDetails()?.let { put(useDetailsKey, encodeSyncBoolean(it)) }
-        loadUseCredits()?.let { put(useCreditsKey, encodeSyncBoolean(it)) }
-        loadUseProductions()?.let { put(useProductionsKey, encodeSyncBoolean(it)) }
-        loadUseNetworks()?.let { put(useNetworksKey, encodeSyncBoolean(it)) }
-        loadUseEpisodes()?.let { put(useEpisodesKey, encodeSyncBoolean(it)) }
-        loadUseSeasonPosters()?.let { put(useSeasonPostersKey, encodeSyncBoolean(it)) }
-        loadUseMoreLikeThis()?.let { put(useMoreLikeThisKey, encodeSyncBoolean(it)) }
-        loadUseCollections()?.let { put(useCollectionsKey, encodeSyncBoolean(it)) }
-    }
+    actual fun exportToSyncPayload(): JsonObject = synced.export()
 
     actual fun replaceFromSyncPayload(payload: JsonObject) = store.update {
-        store.removeAll(syncKeys.map(ProfileScopedKey::of))
-        payload.decodeSyncBoolean(enabledKey)?.let(::saveEnabled)
-        payload.decodeSyncString(languageKey)?.let(::saveLanguage)
-        payload.decodeSyncBoolean(useTrailersKey)?.let(::saveUseTrailers)
-        payload.decodeSyncBoolean(useArtworkKey)?.let(::saveUseArtwork)
-        payload.decodeSyncBoolean(useBasicInfoKey)?.let(::saveUseBasicInfo)
-        payload.decodeSyncBoolean(useDetailsKey)?.let(::saveUseDetails)
-        payload.decodeSyncBoolean(useCreditsKey)?.let(::saveUseCredits)
-        payload.decodeSyncBoolean(useProductionsKey)?.let(::saveUseProductions)
-        payload.decodeSyncBoolean(useNetworksKey)?.let(::saveUseNetworks)
-        payload.decodeSyncBoolean(useEpisodesKey)?.let(::saveUseEpisodes)
-        payload.decodeSyncBoolean(useSeasonPostersKey)?.let(::saveUseSeasonPosters)
-        payload.decodeSyncBoolean(useMoreLikeThisKey)?.let(::saveUseMoreLikeThis)
-        payload.decodeSyncBoolean(useCollectionsKey)?.let(::saveUseCollections)
+        synced.replaceFrom(payload)
     }
 }

@@ -68,7 +68,6 @@ object AvatarRepository {
     private var standardCatalog = emptyList<AvatarCatalogItem>()
     private var memberCatalog = emptyList<AvatarCatalogItem>()
     private var memberCatalogMetadata = emptyList<MemberAvatarCatalogItem>()
-    private var standardLoaded = false
     private var cacheHydrated = false
     private var accessObserverStarted = false
     private var standardFetchInFlight = false
@@ -96,16 +95,6 @@ object AvatarRepository {
             log.w(error) { "Unable to share supporter avatar ${avatar.id}" }
             null
         }
-    }
-
-    suspend fun fetchAvatars() {
-        hydrateFromCacheIfNeeded()
-        ensureMemberAccessObserver()
-        if (standardLoaded && standardCatalog.isNotEmpty()) {
-            publishCatalog()
-            return
-        }
-        fetchStandardCatalog()
     }
 
     suspend fun refreshAvatars(force: Boolean = false) {
@@ -140,7 +129,6 @@ object AvatarRepository {
         memberCatalog = memberCatalogMetadata
             .mapNotNull(::loadCachedMemberAvatar)
             .sortedWith(compareBy({ it.category }, { it.sortOrder }))
-        standardLoaded = standardCatalog.isNotEmpty()
         publishCatalog()
     }
 
@@ -175,7 +163,6 @@ object AvatarRepository {
             standardCatalog = items.filter { it.isActive }.sortedWith(
                 compareBy({ it.category }, { it.sortOrder }),
             )
-            standardLoaded = true
             lastStandardRefresh = TimeSource.Monotonic.markNow()
             publishCatalog()
             saveCachedCatalog()

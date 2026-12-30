@@ -41,10 +41,11 @@ export function SettingsLayout({ children }: { children: ReactNode }) {
       pane.scrollTop = readListPosition(key) ?? 0;
     } else {
       pane.scrollTop = 0;
+      saveListPosition(key, 0);
     }
     const save = () => saveListPosition(key, pane.scrollTop);
     pane.addEventListener('scroll', save, { passive: true });
-    return () => { pane.removeEventListener('scroll', save); saveListPosition(key, pane.scrollTop); };
+    return () => pane.removeEventListener('scroll', save);
   }, [active, location.pathname, location.search, navigationType, profileId]);
   return <div className="settings-desktop" data-tab-active={active ? 'true' : undefined} style={{'--settings-surface':theme?.settingsSurface??'var(--app-surface)'} as React.CSSProperties}>
     <FullscreenButton />

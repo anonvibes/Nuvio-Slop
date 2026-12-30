@@ -14,9 +14,13 @@ internal actual object ExternalPlayerPlatform {
     @Volatile
     private var handlers: List<VideoHandler>? = null
 
-    private fun players(refresh: Boolean = false): List<InstalledPlayer> {
-        val registered = if (refresh) null else handlers
-        val current = registered ?: registeredVideoPlayers().also { handlers = it }
+    /** A player installed since the last look is found again on the next one. */
+    fun rescan() {
+        handlers = null
+    }
+
+    private fun players(): List<InstalledPlayer> {
+        val current = handlers ?: registeredVideoPlayers().also { handlers = it }
         val installed = installedPlayers(DesktopHostOs.current, handlers = current)
         val custom = PlayerSettingsStorage.loadCustomPlayerPath()?.let { customPlayer(File(it)) } ?: return installed
         return installed.filterNot { it.executable == custom.executable } + custom
@@ -49,7 +53,7 @@ internal actual object ExternalPlayerPlatform {
             dialog.isAlwaysOnTop = true
             dialog.isVisible = true
             val file = dialog.files.firstOrNull() ?: return null
-            return requireNotNull(selectCustomPlayer(file))
+            return requireNotNull(selectCustomPlayer(file)) { "That file is not a video player." }
         } finally {
             dialog.dispose()
             if (mac) {
@@ -86,6 +90,18 @@ internal actual object ExternalPlayerPlatform {
     }
 }
 
+private val IllegalUrlCharacter = Regex("[ \\[\\]{}|^`\"<>\\\\]|%(?![0-9A-Fa-f]{2})")
+
+/** Add-on links may carry raw spaces or brackets after the host, which java.net.URI rejects. */
+internal fun encodeIllegalUrlCharacters(url: String): String {
+    val scheme = url.indexOf("://")
+    if (scheme < 0) return url
+    val path = url.indexOfAny(charArrayOf('/', '?', '#'), scheme + 3)
+    if (path < 0) return url
+    return url.substring(0, path) +
+        url.substring(path).replace(IllegalUrlCharacter) { "%%%02X".format(it.value[0].code) }
+}
+
 internal class InstalledPlayer(
     app: ExternalPlayerApp,
     val executable: File,
@@ -102,7 +118,7 @@ internal class InstalledPlayer(
     )
 
     fun command(request: ExternalPlayerPlaybackRequest): List<String>? {
-        val source = request.sourceUrl.trim()
+        val source = encodeIllegalUrlCharacters(request.sourceUrl.trim())
         val uri = runCatching { URI(source) }.getOrNull() ?: return null
         val media = when (uri.scheme?.lowercase()) {
             "http", "https" -> source.takeIf { uri.host != null }

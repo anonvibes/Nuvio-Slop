@@ -67,11 +67,6 @@ internal fun OpeningOverlay(
     message: String? = null,
     progress: Float? = null,
 ) {
-    val contentAlpha by animateFloatAsState(
-        targetValue = 1f,
-        animationSpec = tween(durationMillis = 700, delayMillis = 400, easing = LinearEasing),
-        label = "openingOverlayContentAlpha",
-    )
     val pulse = rememberInfiniteTransition(label = "openingOverlayContentPulse")
     val contentScale by pulse.animateFloat(
         initialValue = 1f,
@@ -159,7 +154,7 @@ internal fun OpeningOverlay(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .graphicsLayer {
-                                        alpha = if (progressActive) 0.25f else contentAlpha
+                                        alpha = if (progressActive) 0.25f else 1f
                                         if (!progressActive) {
                                             scaleX = contentScale
                                             scaleY = contentScale
@@ -196,7 +191,7 @@ internal fun OpeningOverlay(
                             modifier = Modifier
                                 .padding(horizontal = 24.dp)
                                 .graphicsLayer {
-                                    alpha = contentAlpha
+                                    alpha = 1f
                                     scaleX = contentScale
                                     scaleY = contentScale
                                 },

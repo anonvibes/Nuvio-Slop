@@ -37,6 +37,8 @@ const READY_PREFIX: &str = "NUVIO_BRIDGE_READY ";
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CHOOSER_TIMEOUT: Duration = Duration::from_secs(600);
+// The backend itself gives add-ons 30 seconds, then answers with what it has.
+const ADDON_SEARCH_TIMEOUT: Duration = Duration::from_secs(90);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_SAFE_JS_INTEGER: u64 = 9_007_199_254_740_991;
 
@@ -117,6 +119,8 @@ enum BridgeTopic {
     #[serde(rename = "streamSelection")]
     StreamSelection,
     Servers,
+    #[serde(rename = "homeWatched")]
+    HomeWatched,
 }
 
 #[derive(Clone, Debug)]
@@ -345,7 +349,6 @@ impl BridgeManager {
             .arg("--add-opens=java.desktop/sun.lwawt=ALL-UNNAMED")
             .arg("--add-opens=java.desktop/sun.lwawt.macosx=ALL-UNNAMED")
             .arg("--add-opens=java.desktop/sun.awt.windows=ALL-UNNAMED")
-            .arg("--add-opens=java.desktop/sun.awt.X11=ALL-UNNAMED")
             .arg(format!(
                 "-Dcompose.application.resources.dir={}",
                 compose_resources.to_string_lossy()
@@ -386,17 +389,14 @@ impl BridgeManager {
             .stdin
             .take()
             .ok_or_else(|| "bridge process has no input channel".to_string())?;
-        stdin.write_all(token.as_bytes()).await.map_err(|error| {
-            let message = format!("could not initialize the bridge process stdin: {error}");
-            self.log_diagnostic("startup", &message);
-            message
-        })?;
-        stdin.write_all(b"\n").await.map_err(|error| {
-            let message = format!("could not initialize the bridge process stdin: {error}");
-            self.log_diagnostic("startup", &message);
-            message
-        })?;
-        stdin.flush().await.map_err(|error| {
+        async {
+            stdin.write_all(token.as_bytes()).await?;
+            stdin.write_all(b"\n").await?;
+            stdin.flush().await?;
+            Ok::<(), std::io::Error>(())
+        }
+        .await
+        .map_err(|error| {
             let message = format!("could not initialize the bridge process stdin: {error}");
             self.log_diagnostic("startup", &message);
             message
@@ -582,6 +582,9 @@ impl BridgeManager {
         if request.method == "playbackSettings.chooseExternalPlayer" {
             post = post.timeout(CHOOSER_TIMEOUT);
         }
+        if request.method == "downloads.qualityOptions" {
+            post = post.timeout(ADDON_SEARCH_TIMEOUT);
+        }
         let response = self
             .authorized(post, &api)
             .json(&body)
@@ -609,23 +612,11 @@ impl BridgeManager {
     }
 
     fn authorized(&self, request: reqwest::RequestBuilder, api: &Api) -> reqwest::RequestBuilder {
-        match HeaderValue::from_str(&format!("Bearer {}", api.token)) {
-            Ok(header) => request.header(AUTHORIZATION, header),
-            Err(_) => request,
-        }
+        request.bearer_auth(&api.token)
     }
 
     pub async fn status(&self) -> (BridgeStatus, Option<String>) {
         let state = self.state.lock().await;
-        append_diagnostic(
-            &self.diagnostic_log,
-            "status-query",
-            &format!(
-                "bridge_status returned {:?} ({})",
-                state.status,
-                state.message.as_deref().unwrap_or("no message")
-            ),
-        );
         (state.status.clone(), state.message.clone())
     }
 
@@ -736,9 +727,6 @@ impl BridgeManager {
     }
 
     async fn set_status_for(&self, generation: u64, status: BridgeStatus, message: Option<String>) {
-        if self.generation.load(Ordering::Acquire) != generation {
-            return;
-        }
         {
             let mut state = self.state.lock().await;
             if self.generation.load(Ordering::Acquire) != generation {
@@ -766,9 +754,6 @@ impl BridgeManager {
         status: BridgeStatus,
         message: Option<String>,
     ) {
-        if self.generation.load(Ordering::Acquire) != generation {
-            return;
-        }
         {
             let mut state = self.state.lock().await;
             if self.generation.load(Ordering::Acquire) != generation || state.api.is_none() {
@@ -795,10 +780,10 @@ impl BridgeManager {
 }
 
 #[derive(Clone, Serialize)]
-struct StatusEvent {
-    status: BridgeStatus,
+pub struct StatusEvent {
+    pub status: BridgeStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
-    message: Option<String>,
+    pub message: Option<String>,
 }
 
 async fn run_worker(
@@ -848,29 +833,16 @@ async fn run_worker(
     })
     .await;
 
+    let handshake = handshake.unwrap_or_else(|_| {
+        Err("desktop bridge did not become ready within 30 seconds".to_string())
+    });
     let api = match handshake {
-        Ok(Ok(api)) => api,
-        Ok(Err(message)) => {
+        Ok(api) => api,
+        Err(message) => {
             append_diagnostic(
                 &diagnostic_log,
                 "startup",
                 &format!("bridge handshake rejected (generation={generation}): {message}"),
-            );
-            let _ = ready_tx.send(Err(message.clone()));
-            terminate_child(&mut child).await;
-            if let Some(manager) = manager.upgrade() {
-                manager
-                    .set_status_for(generation, BridgeStatus::Disconnected, Some(message))
-                    .await;
-            }
-            return;
-        }
-        Err(_) => {
-            let message = "desktop bridge did not become ready within 30 seconds".to_string();
-            append_diagnostic(
-                &diagnostic_log,
-                "startup",
-                &format!("{message} (generation={generation})"),
             );
             let _ = ready_tx.send(Err(message.clone()));
             terminate_child(&mut child).await;
@@ -951,14 +923,6 @@ async fn run_worker(
                 Some("desktop bridge process stopped".into()),
             )
             .await;
-    } else {
-        let _ = app.emit(
-            "bridge:status",
-            StatusEvent {
-                status: BridgeStatus::Disconnected,
-                message: Some("desktop bridge process stopped".into()),
-            },
-        );
     }
 }
 
@@ -975,9 +939,6 @@ async fn event_loop(
     manager: std::sync::Weak<BridgeManager>,
 ) {
     let mut backoff = Duration::from_millis(250);
-    let diagnostic_log = manager
-        .upgrade()
-        .map(|manager| manager.diagnostic_log.clone());
     loop {
         if cancellation.is_cancelled() {
             return;
@@ -1030,19 +991,6 @@ async fn event_loop(
                                                     let _ = manager.sync_host_fullscreen().await;
                                                 }
                                             }
-                                        }
-                                    }
-                                    if matches!(&event.topic, BridgeTopic::Details) {
-                                        let request_id = event.data.get("requestId").and_then(Value::as_str).unwrap_or("missing");
-                                        let loading = event.data.get("loading").and_then(Value::as_bool).unwrap_or(false);
-                                        let has_media = event.data.get("media").is_some_and(|value| !value.is_null());
-                                        let has_error = event.data.get("error").is_some_and(|value| !value.is_null());
-                                        if let Some(path) = &diagnostic_log {
-                                            append_diagnostic(
-                                                path,
-                                                "details-event",
-                                                &format!("received details request={request_id} revision={} (loading={loading}, media={has_media}, error={has_error})", event.revision),
-                                            );
                                         }
                                     }
                                     let _ = app.emit("bridge:event", event);
@@ -1104,10 +1052,8 @@ fn validated_classpath(runtime_dir: &Path, contents: &str) -> Result<PathBuf, St
 }
 
 fn safe_error_code(code: &str) -> String {
-    if code == "DEVICE_AUTH_NOT_CONFIGURED" {
-        return code.into();
-    }
     const CODES: &[&str] = &[
+        "DEVICE_AUTH_NOT_CONFIGURED",
         "PARENT_REQUIRED",
         "SIGN_IN_REQUIRED",
         "KIDS_SETUP_INVALID",
@@ -1118,6 +1064,7 @@ fn safe_error_code(code: &str) -> String {
         "KIDSSCREEN_UNAVAILABLE",
         "KIDSSCREEN_REQUEST_FAILED",
         "KIDS_POLICY_SAVE_FAILED",
+        "KIDS_TMDB_SYNC_FAILED",
         "KIDS_TITLE_BLOCKED",
         "PROFILE_PIN_REQUIRED",
         "PROFILE_PIN_REJECTED",
@@ -1143,7 +1090,6 @@ fn safe_error_code(code: &str) -> String {
         "AUTH_REQUIRED",
         "AUTH_INVALID_CREDENTIALS",
         "AUTH_EMAIL_IN_USE",
-        "INVALID_ARGUMENT",
         "NOT_FOUND",
         "CONFLICT",
         "UNAVAILABLE",
@@ -1151,6 +1097,31 @@ fn safe_error_code(code: &str) -> String {
         "FORBIDDEN",
         "UNAUTHORIZED",
         "INTERNAL_ERROR",
+        "PROFILE_CREATED_ADDON_COPY_FAILED",
+        "PROFILE_CREATED_SETTINGS_COPY_FAILED",
+        "PROFILE_PIN_UPDATE_FAILED",
+        "INVALID_PROFILE_PIN",
+        "ACCOUNT_REQUIRED",
+        "ALREADY_CONNECTED",
+        "SERVER_OPERATION_FAILED",
+        "INVALID_API_KEY",
+        "CREDENTIAL_VALIDATION_FAILED",
+        "DEBRID_PROVIDER_REQUIRED",
+        "SIMKL_AUTH_START_FAILED",
+        "MDBLIST_AUTH_FAILED",
+        "DEVICE_AUTH_START_FAILED",
+        "TAB_GROUP_LIMIT_REACHED",
+        "SETTING_UPDATE_FAILED",
+        "SETTING_NOT_SUPPORTED",
+        "SETTING_EXTERNALLY_CONTROLLED",
+        "PERSISTENCE_FAILED",
+        "P2P_CACHE_CLEAR_FAILED",
+        "PLUGIN_NOT_FOUND",
+        "PLUGIN_SETTINGS_UNAVAILABLE",
+        "PLUGIN_SETTINGS_INVALID",
+        "PAYLOAD_TOO_LARGE",
+        "PLATFORM_UNAVAILABLE",
+        "KIDS_BLOCKED",
     ];
     if CODES.contains(&code) {
         code.to_string()
@@ -1216,6 +1187,32 @@ fn safe_error_message(code: &str) -> String {
         "DEVICE_AUTH_NOT_CONFIGURED" => "This sign-in method is not configured in this build.",
         "TIMEOUT" => "The operation took too long to complete.",
         "FORBIDDEN" | "UNAUTHORIZED" => "This operation is not allowed.",
+        "PROFILE_CREATED_ADDON_COPY_FAILED" => "Profile was created, but add-ons could not be copied. Open All profiles and edit it to retry.",
+        "PROFILE_CREATED_SETTINGS_COPY_FAILED" => "Profile was created, but settings could not be copied. Open All profiles and edit it to adjust them.",
+        "PROFILE_PIN_UPDATE_FAILED" => "The profile PIN could not be updated.",
+        "INVALID_PROFILE_PIN" => "Enter a four digit PIN.",
+        "ACCOUNT_REQUIRED" => "Connect the matching account first.",
+        "ALREADY_CONNECTED" => "This service is already connected.",
+        "SERVER_OPERATION_FAILED" => "The server operation failed. Check the server address, connection and sign-in details.",
+        "INVALID_API_KEY" => "The API key is invalid or the connection failed.",
+        "CREDENTIAL_VALIDATION_FAILED" => "The key could not be checked. Check it and your connection.",
+        "DEBRID_PROVIDER_REQUIRED" => "Set up a debrid service first.",
+        "SIMKL_AUTH_START_FAILED" => "Simkl sign-in could not be started.",
+        "MDBLIST_AUTH_FAILED" => "MDBList sign-in could not be started.",
+        "DEVICE_AUTH_START_FAILED" => "Could not start sign-in.",
+        "TAB_GROUP_LIMIT_REACHED" => "A tab group can contain at most three sections.",
+        "SETTING_UPDATE_FAILED" => "The setting could not be changed.",
+        "SETTING_NOT_SUPPORTED" => "This setting is not available here.",
+        "SETTING_EXTERNALLY_CONTROLLED" => "This setting is controlled outside the app.",
+        "PERSISTENCE_FAILED" => "The setting could not be saved.",
+        "P2P_CACHE_CLEAR_FAILED" => "The torrent cache could not be cleared.",
+        "PLUGIN_NOT_FOUND" => "The plugin provider was not found.",
+        "PLUGIN_SETTINGS_UNAVAILABLE" => "This provider's settings could not be loaded.",
+        "PLUGIN_SETTINGS_INVALID" => "This provider returned settings that cannot be shown.",
+        "PAYLOAD_TOO_LARGE" => "These provider settings are too large.",
+        "PLATFORM_UNAVAILABLE" => "This could not be opened on this device.",
+        "KIDS_BLOCKED" => "This is not available in kids mode.",
+        "KIDS_TMDB_SYNC_FAILED" => "Kids profile saved, but TMDB setup did not sync. Enter the key and save again to finish.",
         _ => "The operation could not be completed.",
     }
     .into()
