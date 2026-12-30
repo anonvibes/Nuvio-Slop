@@ -1176,7 +1176,11 @@ internal fun sharedTraktImdbIds(imdbIds: List<String?>): Set<String> =
         .filterValues { it > 1 }
         .keys
 
-/** A show whose IMDb id another show also carries goes under its TMDB or Trakt id instead. */
+/**
+ * A show whose IMDb id another show also carries goes under its TMDB or Trakt id instead.
+ * Known limit: a title an add-on opens under the shared IMDb id then finds no Trakt progress, since
+ * that id does not say which of the shows is meant.
+ */
 internal fun traktShowContentId(
     ids: TraktExternalIds?,
     title: String?,

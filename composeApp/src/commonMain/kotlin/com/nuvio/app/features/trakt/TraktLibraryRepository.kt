@@ -5,6 +5,7 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.features.addons.RawHttpResponse
 import com.nuvio.app.features.addons.httpRequestRaw
 import com.nuvio.app.features.library.LibraryItem
+import com.nuvio.app.features.profiles.ProfileRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -162,8 +163,12 @@ object TraktLibraryRepository {
                 return
             }
 
+            val profileId = ProfileRepository.activeProfileId
             val headers = TraktAuthRepository.authorizedHeaders()
             if (headers == null) {
+                // A profile switch during the renewal: what was read above belongs to the old profile.
+                if (ProfileRepository.activeProfileId != profileId) return
+
                 // Still signed in means the token could not be renewed this time: keep the library.
                 if (TraktAuthRepository.isAuthenticated.value) {
                     _uiState.value = current.copy(

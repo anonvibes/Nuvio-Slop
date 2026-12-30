@@ -762,6 +762,8 @@ internal class SpotAudioSyncEngine(
         var planned = 0
         var sampled = 0
         var failure: String? = null
+        // The reader was told to stop, if only for the moment a subtitle change takes.
+        var interrupted = false
         try {
             val referenceTracks = synchronized(referenceLock) {
                 englishCandidates().mapNotNull { parsedReferences[it.url]?.takeIf { cues -> cues.isNotEmpty() } }
@@ -801,7 +803,8 @@ internal class SpotAudioSyncEngine(
                 request,
                 object : AudioSyncSpotSink {
                     override fun isCancelled(): Boolean =
-                        released || !enabled || sourceUrl != url || session == null || (model != null && !estimated)
+                        (released || !enabled || sourceUrl != url || session == null || (model != null && !estimated))
+                            .also { if (it) interrupted = true }
 
                     override fun onPcm(samples: FloatArray, count: Int, sampleRate: Int, timeUs: Long) {
                         analyzer.accept(samples, count, sampleRate, timeUs)
@@ -824,11 +827,11 @@ internal class SpotAudioSyncEngine(
             failure = error.message
         }
         val stopped = released || !enabled || sourceUrl != url || session == null || (model != null && !estimated)
-        if (!stopped && sampled == 0) {
+        if (!stopped && !interrupted && sampled == 0) {
             giveUp(failure ?: "no audio could be read")
             return false
         }
-        val cutShort = sampled < planned && session !== current && sourceUrl == url &&
+        val cutShort = sampled < planned && (session !== current || interrupted) && sourceUrl == url &&
             !released && enabled && (model == null || estimated)
         if (cutShort && spotRestarts.incrementAndGet() <= MAX_SPOT_RESTARTS) {
             log("audio sampling cut short by a subtitle change ($sampled of $planned spots); resuming for the next subtitle")
