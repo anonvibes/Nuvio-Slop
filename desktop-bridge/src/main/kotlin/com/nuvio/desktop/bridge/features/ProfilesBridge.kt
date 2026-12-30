@@ -73,6 +73,12 @@ object ProfilesBridge {
         else -> null
     }
 
+    /**
+     * Stands for a catalog background's picture, which only the backend can download. The runtime
+     * turns it into an address on this backend (see PlexArtProxy) before the screens get it.
+     */
+    internal const val PROFILE_BACKGROUND_LINK = "nuvio-profile-background:"
+
     fun snapshot(): JsonObject {
         val state = ProfileRepository.state.value
         return buildJsonObject {
@@ -87,6 +93,7 @@ object ProfilesBridge {
             } }))
             put("backgrounds", JsonArray(ProfileBackgroundRepository.catalog.value.map { background -> buildJsonObject {
                 put("id", background.id); put("name", background.displayName)
+                put("url", "$PROFILE_BACKGROUND_LINK${background.assetVersion}:${background.id}")
             } }))
         }
     }

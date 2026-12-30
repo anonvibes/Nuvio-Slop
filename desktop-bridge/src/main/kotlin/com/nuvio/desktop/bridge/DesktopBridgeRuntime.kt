@@ -489,6 +489,7 @@ class DesktopBridgeRuntime {
             routing {
                 get("/plex-art") { plexArt?.serve(call) ?: call.respond(HttpStatusCode.NotFound) }
                 get("/silo-art") { plexArt?.serveSilo(call) ?: call.respond(HttpStatusCode.NotFound) }
+                get("/profile-background") { plexArt?.serveProfileBackground(call) ?: call.respond(HttpStatusCode.NotFound) }
                 post("/rpc") {
                     if (!authorized(call.request.headers["Authorization"])) {
                         call.respond(HttpStatusCode.Unauthorized, errorBody(null, epoch, "unauthorized", "Invalid bridge token"))

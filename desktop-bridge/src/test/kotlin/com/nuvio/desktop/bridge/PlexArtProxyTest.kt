@@ -30,6 +30,16 @@ class PlexArtProxyTest {
     }
 
     @Test
+    fun screensGetALocalAddressForCatalogProfileBackgrounds() {
+        val original = buildJsonObject { put("url", "nuvio-profile-background:3:aurora") }
+
+        val shown = proxy.forScreens(original) as kotlinx.serialization.json.JsonObject
+
+        assertTrue(shown.getValue("url").jsonPrimitive.content.startsWith("http://127.0.0.1:4321/profile-background?key="))
+        assertEquals(original, proxy.fromScreens(shown))
+    }
+
+    @Test
     fun screensGetALocalAddressForExpiredSiloPicturesOnly() {
         val expired = "https://silo.example/a.jpg?exp=1#nuvio-silo=c1.movie-1.poster"
         val current = "https://silo.example/b.jpg?exp=99999999999#nuvio-silo=c1.movie-2.poster"

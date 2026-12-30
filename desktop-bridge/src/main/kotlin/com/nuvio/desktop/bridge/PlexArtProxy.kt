@@ -1,7 +1,9 @@
 package com.nuvio.desktop.bridge
 
+import com.nuvio.app.features.membership.ProfileBackgroundRepository
 import com.nuvio.app.features.servers.plex.PlexArtwork
 import com.nuvio.app.features.servers.silo.SiloScreenArtwork
+import com.nuvio.desktop.bridge.features.ProfilesBridge.PROFILE_BACKGROUND_LINK
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -30,11 +32,13 @@ import java.util.UUID
  * Plex pictures need the server token, which the app's links do not carry, and Silo's signed picture links run
  * out after a few hours. The screens get an address on this backend instead, and it is turned back into the plain
  * link when they send it here, so neither the token nor this run's address is saved or synced.
+ * Supporter profile backgrounds need the signed-in account to download, so they are served the same way.
  */
 internal class PlexArtProxy(port: Int) {
     private val key = UUID.randomUUID().toString()
     private val prefix = "http://127.0.0.1:$port/plex-art?key=$key&url="
     private val siloPrefix = "http://127.0.0.1:$port/silo-art?key=$key&url="
+    private val backgroundPrefix = "http://127.0.0.1:$port/profile-background?key=$key&link="
     private val client by lazy {
         HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
@@ -46,6 +50,7 @@ internal class PlexArtProxy(port: Int) {
         when {
             PlexArtwork.needsToken(it) -> prefix + it.encodeURLParameter()
             SiloScreenArtwork.isExpired(it) -> siloPrefix + it.encodeURLParameter()
+            it.startsWith(PROFILE_BACKGROUND_LINK) -> backgroundPrefix + it.encodeURLParameter()
             else -> it
         }
     }
@@ -54,6 +59,7 @@ internal class PlexArtProxy(port: Int) {
         when {
             it.startsWith(prefix) -> it.removePrefix(prefix).decodeURLQueryComponent()
             it.startsWith(siloPrefix) -> it.removePrefix(siloPrefix).decodeURLQueryComponent()
+            it.startsWith(backgroundPrefix) -> it.removePrefix(backgroundPrefix).decodeURLQueryComponent()
             else -> it
         }
     } as JsonObject
@@ -65,6 +71,18 @@ internal class PlexArtProxy(port: Int) {
             ?: return call.respond(HttpStatusCode.NotFound)
         call.response.header(HttpHeaders.AccessControlAllowOrigin, "*")
         call.respondRedirect(SiloScreenArtwork.freshLink(stale))
+    }
+
+    suspend fun serveProfileBackground(
+        call: ApplicationCall,
+        picture: suspend (id: String) -> ByteArray? = ProfileBackgroundRepository::landscapeImage,
+    ) {
+        if (call.request.queryParameters["key"] != key) return call.respond(HttpStatusCode.Forbidden)
+        // The link is "<prefix><version>:<id>"; the version only makes a changed picture a new address.
+        val id = call.request.queryParameters["link"]?.removePrefix(PROFILE_BACKGROUND_LINK)?.substringAfter(':')
+        val bytes = id?.let { picture(it) } ?: return call.respond(HttpStatusCode.NotFound)
+        call.response.header(HttpHeaders.CacheControl, "private, max-age=86400")
+        call.respondBytes(bytes, ContentType.Image.PNG) // The web view goes by the bytes, not this label.
     }
 
     suspend fun serve(call: ApplicationCall) {

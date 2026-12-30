@@ -433,7 +433,7 @@ export const actions = {
     const profile = state.session.profiles.find(item => item.id === id);
     const profiles = state.featureSnapshots.profiles as ProfilesSnapshot | undefined;
     const record = profiles?.items.find(item => item.id === id);
-    if (profile) update(current => ({ ...current, profileTransition: { profile, backgroundUrl: record?.backgroundUrl, ready: false } }));
+    if (profile) update(current => ({ ...current, profileTransition: { profile, backgroundUrl: record?.backgroundUrl || profiles?.backgrounds?.find(item => item.id === record?.backgroundId)?.url, ready: false } }));
     try {
       // Keep the profile list (and its avatar URLs) so the chosen card does not fall back
       // to its initial letter while the new profile loads; refresh it once the switch lands.
