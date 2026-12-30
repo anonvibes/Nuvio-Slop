@@ -61,8 +61,10 @@ fun MetaDetails.previousReleasedEpisodesBefore(
     todayIsoDate: String,
 ): List<MetaVideo> {
     val targetVideoId = episodePlaybackId(target)
-    return releasedPlayableEpisodes(todayIsoDate)
+    val releasedIds = releasedPlayableEpisodes(todayIsoDate).mapTo(mutableSetOf()) { episode -> episode.id }
+    return sortedPlayableEpisodes()
         .takeWhile { episode -> episodePlaybackId(episode) != targetVideoId }
+        .filter { episode -> episode.id in releasedIds }
 }
 
 fun MetaDetails.releasedEpisodesForSeason(

@@ -104,6 +104,7 @@ object TmdbSettingsRepository {
         publish()
         TmdbSettingsStorage.saveLanguage(normalized)
         ProfileSettingsSync.markIntegrationPreferencesChanged()
+        invalidateMetadata()
     }
 
     fun setUseTrailers(value: Boolean) = setBoolean(
@@ -195,13 +196,12 @@ object TmdbSettingsRepository {
         persist(next)
         ProfileSettingsSync.markIntegrationPreferencesChanged()
         publish()
+        invalidateMetadata()
     }
 
     private fun loadFromDisk() {
         val wasLoaded = hasLoaded
-        val previousApiKey = apiKey
-        val previousEnabled = enabled
-        val previousUseCredits = useCredits
+        val previous = _uiState.value
         hasLoaded = true
         loadedProfileId = ProfileRepository.activeProfileId
         enabled = TmdbSettingsStorage.loadEnabled() ?: (ProfileRepository.state.value.activeProfile?.kidsEnabled == true)
@@ -220,7 +220,7 @@ object TmdbSettingsRepository {
         useMoreLikeThis = TmdbSettingsStorage.loadUseMoreLikeThis() ?: true
         useCollections = TmdbSettingsStorage.loadUseCollections() ?: true
         publish()
-        if (wasLoaded && (previousApiKey != apiKey || previousEnabled != enabled || previousUseCredits != useCredits)) {
+        if (wasLoaded && previous != _uiState.value) {
             invalidateMetadata()
         }
     }

@@ -603,10 +603,12 @@ object PartyRepository {
                 mutex.withLock {
                     if (_state.value.party?.id != party.id) return@withLock
                     val snapshot = runRemote { PartyApi.join(party.code, identity()) }
-                    val rejoined = snapshot?.takeIf { it.error == null }?.toActiveParty()
+                    // The party may well be running; the next heartbeat asks again.
+                    if (snapshot == null || snapshot.error == "party_full" || snapshot.error == "rate_limited") return@withLock
+                    val rejoined = snapshot.takeIf { it.error == null }?.toActiveParty()
                     if (rejoined == null) {
                         stopSession()
-                        _events.tryEmit(if (snapshot?.error == "removed") PartyEvent.Removed else PartyEvent.Ended)
+                        _events.tryEmit(if (snapshot.error == "removed") PartyEvent.Removed else PartyEvent.Ended)
                         return@withLock
                     }
                     if (rejoined.memberId == party.memberId) {

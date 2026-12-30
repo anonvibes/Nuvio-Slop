@@ -97,3 +97,12 @@ it('still skips to the next stream when the selected stream fails', async () => 
   renderStreams();
   await waitFor(() => expect(skipCalls()).toEqual([['streams.autoplay.skip', { streamId: 's1' }]]));
 });
+
+it('closes the quality menu on Escape without letting the press go back a page', () => {
+  bridge.selection = { ...bridge.selection, autoPlayStreamId: null };
+  renderStreams();
+  fireEvent.click(screen.getByRole('button', { name: 'Best quality' }));
+  expect(screen.getByRole('menu')).toBeInTheDocument();
+  expect(fireEvent.keyDown(document.body, { key: 'Escape' })).toBe(false);
+  expect(screen.queryByRole('menu')).toBeNull();
+});

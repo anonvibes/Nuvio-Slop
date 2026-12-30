@@ -264,6 +264,7 @@ internal class PlayerScreenRuntime(
     var sleepTimerRemainingLabel by mutableStateOf("")
     var lastSleepTimerEpisodeKey: String? = null
     var nextEpisodePreloadJob by mutableStateOf<Job?>(null)
+    var pendingSourcePickJob: Job? = null
     var nextEpisodePreloadTriggered by mutableStateOf(false)
     var consecutiveAutoPlayCount by mutableStateOf(0)
     var stillWatchingCountdown by mutableStateOf<Int?>(null)

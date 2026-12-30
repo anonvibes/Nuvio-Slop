@@ -130,6 +130,9 @@ internal class NativePlayerController(
     /** Bumped on every setSubtitleUri/clear call so a stale background resolve is dropped. */
     private val subtitleUriRequestId = AtomicLong(0L)
 
+    /** The request headers a subtitle address needs, if its source named any. */
+    var subtitleHeaders: (String) -> Map<String, String> = { emptyMap() }
+
     /** Native teardown of the previous player, if one is still running. */
     @Volatile
     private var disposeInFlight: Thread? = null
@@ -293,6 +296,8 @@ internal class NativePlayerController(
                     false
                 }
                 else -> {
+                    // A subtitle still downloading belongs to the previous video.
+                    if (pendingSource?.sourceUrl != pending.sourceUrl) subtitleUriRequestId.incrementAndGet()
                     pendingSource = pending
                     // Free the second connection before the new source opens (debrid services limit them).
                     disposeSeekPreviewThumbnailer()
@@ -1545,8 +1550,9 @@ internal class NativePlayerController(
         // sub-add block on the HTTP fetch inside the mpv command call, freezing playback for the
         // round-trip. Downloading it here overlaps with playback instead, so mpv only ever sees a
         // local file (near-instant to register).
+        val headers = subtitleHeaders(url)
         Thread({
-            val resolved = runCatching { DesktopSubtitleFileCache.resolve(url) }
+            val resolved = runCatching { DesktopSubtitleFileCache.resolve(url, headers) }
                 .onFailure { error -> log.w(error) { "subtitle prefetch failed ${url.toPlaybackLogKey()}" } }
                 .getOrDefault(url)
             if (subtitleUriRequestId.get() != requestId) return@Thread // superseded by a newer selection
@@ -1900,6 +1906,8 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageRea
         appendJsonField("pauseLabel", pauseLabel)
         append(',')
         appendJsonField("closeLabel", closeLabel)
+        append(',')
+        appendJsonField("appLanguage", java.util.Locale.getDefault().toLanguageTag())
         append(',')
         appendJsonField("mutedLabel", mutedLabel)
         append(',')

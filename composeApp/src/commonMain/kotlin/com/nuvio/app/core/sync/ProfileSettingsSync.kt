@@ -56,6 +56,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -376,6 +377,7 @@ object ProfileSettingsSync {
                         lastSyncedSignature = signature
                         return@collect
                     }
+                    skipNextPushSignature = null
                     val authState = AuthRepository.state.value
                     if (authState !is AuthState.Authenticated || authState.isAnonymous) return@collect
                     if (isApplyingRemoteBlob || isServerSyncInFlight) return@collect
@@ -482,7 +484,8 @@ object ProfileSettingsSync {
                 posterCardStyleSettingsPayload = PosterCardStyleStorage.loadPayload().orEmpty().trim(),
                 customPosterUrlPattern = CustomPosterUrlStorage.loadPattern().orEmpty().trim(),
                 customPosterEnabledScreens = CustomPosterUrlStorage.loadEnabledScreens()
-                    ?.joinToString(",").orEmpty(),
+                    // Blank means never set, so every screen switched off needs a word of its own.
+                    ?.joinToString(",")?.ifEmpty { "none" }.orEmpty(),
                 cardDepthStyleSettingsPayload = CardDepthStyleStorage.loadPayload().orEmpty().trim(),
                 playerSettings = withoutProfileCredentials(
                     PROFILE_PLAYER_SETTINGS_FEATURE,
@@ -619,8 +622,9 @@ object ProfileSettingsSync {
         EpisodeReleaseNotificationsRepository.ensureLoaded()
     }
 
-    private fun buildSignature(blob: MobileProfileSettingsBlob): String =
-        json.encodeToString(MobileProfileSettingsBlob.serializer(), blob)
+    // A JsonElement, not text: the server may return the same settings with their keys reordered.
+    private fun buildSignature(blob: MobileProfileSettingsBlob): JsonElement =
+        json.encodeToJsonElement(MobileProfileSettingsBlob.serializer(), blob)
 
     private fun currentObservedStateSignature(): String = listOf(
         "theme=${ThemeSettingsRepository.selectedThemePreference.value?.name}",
@@ -632,6 +636,7 @@ object ProfileSettingsSync {
         "nav_bar_style=${ThemeSettingsRepository.navBarStyle.value.key}",
         "poster_card_style=${PosterCardStyleRepository.uiState.value}",
         "custom_poster_url=${CustomPosterUrlRepository.pattern.value}",
+        "custom_poster_screens=${CustomPosterUrlRepository.enabledScreens.value}",
         "card_depth_style=${CardDepthStyleRepository.uiState.value}",
         "player=${PlayerSettingsRepository.uiState.value}",
         "stream_badges=${StreamBadgeSettingsRepository.uiState.value}",

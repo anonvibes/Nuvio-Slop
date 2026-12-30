@@ -39,7 +39,13 @@ private fun SimklSyncSnapshot.withPausedScrobble(
         progress = result.progress,
         pausedAt = committedAt,
         type = if (mediaType == SimklMediaType.MOVIES || isAnimeMovie) "movie" else "episode",
-        episode = result.episode?.mergeMissing(existingSession?.episode),
+        episode = result.episode?.let { episode ->
+            episode.mergeMissing(
+                existingSession?.episode?.takeIf { held ->
+                    held.number == episode.number && (episode.season == null || held.season == episode.season)
+                },
+            )
+        },
         show = media.takeIf { mediaType == SimklMediaType.SHOWS },
         anime = media.takeIf { mediaType == SimklMediaType.ANIME && !isAnimeMovie },
         movie = media.takeIf { mediaType == SimklMediaType.MOVIES || isAnimeMovie },

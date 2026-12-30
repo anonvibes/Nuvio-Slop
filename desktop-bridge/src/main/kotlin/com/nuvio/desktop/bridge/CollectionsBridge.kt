@@ -101,7 +101,7 @@ object CollectionsBridge {
             "collections.editor.tmdb.searchCompanies" -> { CollectionEditorRepository.searchTmdbCompanies(); editorSnapshot() }
             "collections.editor.tmdb.searchCollections" -> { CollectionEditorRepository.searchTmdbCollections(); editorSnapshot() }
             "collections.editor.tmdb.addInput" -> { CollectionEditorRepository.addTmdbSourceFromInput(); editorSnapshot() }
-            "collections.editor.tmdb.addSource" -> { CollectionEditorRepository.addTmdbSource(source(params.json("source"))); editorSnapshot() }
+            "collections.editor.tmdb.addSource" -> { CollectionEditorRepository.addTmdbSearchResult(source(params.json("source"))); editorSnapshot() }
             "collections.editor.tmdb.addPreset" -> {
                 val preset = TmdbCollectionSourceResolver.presets().getOrNull(params.int("index")) ?: error("Unknown preset")
                 CollectionEditorRepository.addTmdbPreset(preset.source); editorSnapshot()
@@ -151,7 +151,8 @@ object CollectionsBridge {
         put("viewMode", state.viewMode.name); put("showAllTab", state.showAllTab)
         put("folders", JsonArray(state.folders.map(::encode))); put("isLoading", state.isLoading)
         put("availableCatalogs", JsonArray(state.availableCatalogs.map(::catalogJson)))
-        put("editingFolder", state.editingFolder?.let(::encode) ?: JsonNull)
+        // mobileFocusGifEnabled is not part of the stored folder, so the editor needs it added.
+        put("editingFolder", state.editingFolder?.let { JsonObject(encode(it).jsonObject + ("mobileFocusGifEnabled" to JsonPrimitive(it.mobileFocusGifEnabled))) } ?: JsonNull)
         put("showFolderEditor", state.showFolderEditor); put("showCatalogPicker", state.showCatalogPicker)
         put("showTmdbSourcePicker", state.showTmdbSourcePicker); put("showTraktSourcePicker", state.showTraktSourcePicker)
         put("editingTraktSourceIndex", state.editingTraktSourceIndex?.let(::JsonPrimitive) ?: JsonNull)

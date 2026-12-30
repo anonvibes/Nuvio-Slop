@@ -448,6 +448,21 @@ class DebridStreamPresentationTest {
     }
 
     @Test
+    fun `reads resolution, quality, audio and release group from scene names`() {
+        fun facts(filename: String) = DebridStreamMetadata.facts(
+            stream = localTorboxStream(name = "Torrent", filename = filename, size = 1_000_000_000),
+            preferences = DebridStreamPreferences(),
+        )
+
+        val web = facts("Movie.2023.1080p.UHD.WEB.EAC3.5.1.H.264-NTb.mkv")
+        assertEquals(DebridStreamResolution.P1080, web.resolution)
+        assertEquals(DebridStreamQuality.WEB_DL, web.quality)
+        assertEquals(listOf(DebridStreamAudioTag.DD_PLUS), web.audioTags)
+        assertEquals("NTb", web.releaseGroup)
+        assertEquals("", facts("Movie.2023.1080p.WEB-DL.mkv").releaseGroup)
+    }
+
+    @Test
     fun `does not read title words as the stream language`() {
         fun languages(filename: String, title: String) = DebridStreamMetadata.facts(
             stream = premiumizeDirectStream(name = "PM Instant", filename = filename, size = 1_000_000_000, title = title),

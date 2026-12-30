@@ -52,6 +52,7 @@ internal object LocalAccountDataCleaner {
         ContinueWatchingEnrichmentCache.clearLocalState()
         WatchProgressRepository.clearLocalState()
         WatchedRepository.clearLocalState()
+        com.nuvio.app.features.downloads.DownloadsRepository.clearLocalState()
         LibraryRepository.runAccountStorageWipe {
             wipePlatformStorage()
         }
@@ -76,6 +77,7 @@ internal object LocalAccountDataCleaner {
         ThemeSettingsRepository.clearLocalState()
         PosterCardStyleRepository.clearLocalState()
         CardDepthStyleRepository.clearLocalState()
+        com.nuvio.app.core.poster.CustomPosterUrlRepository.clearLocalState()
         TrackingProviderRegistry.clearLocalState()
         TrackingSettingsRepository.clearLocalState()
         PlayerSettingsRepository.clearLocalState()

@@ -35,7 +35,7 @@ export function DownloadFiltersPage() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [previewTier, setPreviewTier] = useState('fhd_1080');
-  useEffect(() => { void refreshFeature('downloads').catch(e => setError(String(e))); }, []);
+  useEffect(() => { void refreshFeature('downloads').catch(e => setError(e instanceof Error ? e.message : String(e))); }, []);
   const save = async (method: string, params = {}) => {
     setBusy(true); setError('');
     try { await call(method, params); await refreshFeature('downloads'); }

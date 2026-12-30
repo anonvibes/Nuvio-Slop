@@ -7,8 +7,8 @@ actual object AppUpdaterPlatform {
     actual val isSupported: Boolean = true
 
     actual val releaseSource: AppUpdateReleaseSource = AppUpdateReleaseSource(
-        owner = "MichaelCommitsAt3AM",
-        repo = "NuvioDesktopButBetter",
+        owner = "anonvibes",
+        repo = "Nuvio-Slop",
         channelBranch = null,
         includePrereleases = true,
         userAgent = "NuvioDesktop",

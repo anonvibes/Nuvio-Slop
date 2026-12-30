@@ -74,7 +74,7 @@ object SkipIntroRepository {
             introDbDeferred.await(),
             aniSkipDeferred.await(),
             animeSkipDeferred.await(),
-        ).also { cache[cacheKey] = it }
+        ).also { if (it.isNotEmpty()) cache[cacheKey] = it }
     }
 
     suspend fun getSkipIntervalsForMal(
@@ -120,7 +120,7 @@ object SkipIntroRepository {
         }
 
         return@coroutineScope mergeByPriority(introDb, aniSkipDeferred.await(), animeSkipDeferred.await())
-            .also { cache[cacheKey] = it }
+            .also { if (it.isNotEmpty()) cache[cacheKey] = it }
     }
 
     suspend fun getSkipIntervalsForKitsu(
@@ -169,7 +169,7 @@ object SkipIntroRepository {
         }
 
         return@coroutineScope mergeByPriority(introDb, aniSkipDeferred.await(), animeSkipDeferred.await())
-            .also { cache[cacheKey] = it }
+            .also { if (it.isNotEmpty()) cache[cacheKey] = it }
     }
 
     private fun mergeByPriority(vararg providerResults: List<SkipInterval>): List<SkipInterval> {
@@ -257,13 +257,12 @@ object SkipIntroRepository {
             return if (cached == NO_ID) emptyList() else listOf(cached)
         }
         val query = "{ findShowsByExternalId(service: ANILIST, serviceId: \"$anilistId\") { id } }"
-        val showIds = try {
-            SkipIntroApi.queryAnimeSkip(clientId, query)
-                ?.data?.findShowsByExternalId?.map { it.id } ?: emptyList()
-        } catch (_: Exception) { emptyList() }
+        // Null when the request failed: that says nothing about the show, so it is not remembered.
+        val shows = SkipIntroApi.queryAnimeSkip(clientId, query)?.data?.findShowsByExternalId
+        val showIds = shows?.map { it.id }.orEmpty()
 
         if (showIds.size == 1) animeSkipShowIdCache[anilistId] = showIds[0]
-        else if (showIds.isEmpty()) animeSkipShowIdCache[anilistId] = NO_ID
+        else if (shows?.isEmpty() == true) animeSkipShowIdCache[anilistId] = NO_ID
         return showIds
     }
 

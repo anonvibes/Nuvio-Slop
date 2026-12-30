@@ -488,7 +488,9 @@ internal fun expandAudioLanguageTargetsForMpv(targets: List<String>): List<Strin
 
 internal fun languageLabelResForCode(code: String?): StringResource? {
     val normalized = normalizeLanguageCode(code) ?: return null
+    // A region or script this list does not name ("en-us", "zh-hans") is still that language.
     return LanguageLabelResByNormalizedCode[normalized]
+        ?: LanguageLabelResByNormalizedCode[normalized.substringBefore('-')]
 }
 
 @Composable
@@ -641,8 +643,8 @@ fun inferForcedSubtitleTrack(
  * Used as a fallback when [resolveContentLanguage] has no explicit language field.
  */
 fun countryToLanguageCode(country: String?): String? {
-    val normalized = country?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: return null
-    return COUNTRY_TO_LANGUAGE_MAP[normalized]
+    // Metadata may list several countries; the first one known decides.
+    return country?.split(',', '/')?.firstNotNullOfOrNull { COUNTRY_TO_LANGUAGE_MAP[it.trim().lowercase()] }
 }
 
 /**
@@ -682,4 +684,9 @@ private val COUNTRY_TO_LANGUAGE_MAP = mapOf(
     "denmark" to "da", "finland" to "fi", "thailand" to "th",
     "israel" to "he", "romania" to "ro", "hungary" to "hu",
     "ukraine" to "uk", "greece" to "el",
+    // English-speaking countries
+    "us" to "en", "usa" to "en", "united states" to "en", "united states of america" to "en",
+    "gb" to "en", "gbr" to "en", "uk" to "en", "united kingdom" to "en",
+    "au" to "en", "aus" to "en", "australia" to "en", "nz" to "en", "nzl" to "en", "new zealand" to "en",
+    "ie" to "en", "irl" to "en", "ireland" to "en",
 )

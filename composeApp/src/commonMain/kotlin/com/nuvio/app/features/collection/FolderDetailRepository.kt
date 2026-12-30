@@ -233,9 +233,9 @@ object FolderDetailRepository {
             showAllTab = showAll,
         )
 
-        // Load catalog data for each source
-        sources.forEachIndexed { sourceIndex, source ->
-            val tabIndex = if (showAll) sourceIndex + 1 else sourceIndex
+        // Load catalog data for each tab; unreadable sources have none.
+        tabs.forEachIndexed { tabIndex, tab ->
+            val source = tab.source ?: return@forEachIndexed
             val catalogSource = source.addonCatalogSource()
             val resolvedCatalog = catalogSource?.let { addons.findCollectionCatalog(it) }
             if (!source.isTmdb && !source.isTrakt && resolvedCatalog == null) {
@@ -247,6 +247,7 @@ object FolderDetailRepository {
                         },
                     )
                 }
+                rebuildAllTab()
                 return@forEachIndexed
             }
 
@@ -254,7 +255,8 @@ object FolderDetailRepository {
         }
 
         // If no sources, mark as done
-        if (sources.isEmpty()) {
+        if (tabs.all { it.isAllTab }) {
+            rebuildAllTab()
             _uiState.value = _uiState.value.copy(isLoading = false)
         }
     }
@@ -401,9 +403,8 @@ object FolderDetailRepository {
         loadJobs[index] = job
     }
 
-    private fun rebuildAllTab() {
-        val current = _uiState.value
-        if (!current.showAllTab) return
+    private fun rebuildAllTab() = _uiState.update { current ->
+        if (!current.showAllTab) return@update current
         val sourceTabs = current.tabs.filter { !it.isAllTab }
 
         // Round-robin merge
@@ -437,7 +438,7 @@ object FolderDetailRepository {
                 error = errorMessage.takeIf { merged.isEmpty() },
             )
         }
-        _uiState.value = current.copy(tabs = updatedTabs)
+        current.copy(tabs = updatedTabs)
     }
 
     fun getCatalogSectionsForRows(): List<HomeCatalogSection> {

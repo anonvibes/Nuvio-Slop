@@ -591,38 +591,32 @@ object LibraryRepository {
         val pushJob = syncScope.launch(start = CoroutineStart.LAZY) {
             delay(delayMs)
             nuvioSyncMutex.withLock {
-                if (!localState.isCurrent(snapshot)) {
-                    val current = localState.snapshot()
-                    log.d {
-                        "Skipping stale debounced library push scheduled=${snapshot.token} " +
-                            "current=${current.token} scheduledRevision=${snapshot.revision} " +
-                            "currentRevision=${current.revision}"
-                    }
-                    return@withLock
-                }
+                // A pull may have run since this was scheduled, so send what is pending now.
+                val pending = localState.snapshot()
+                if (pending.token != snapshot.token || !pending.hasPendingPush) return@withLock
                 val currentAuthState = AuthRepository.state.value
                 if (currentAuthState !is AuthState.Authenticated || currentAuthState.isAnonymous) {
                     return@withLock
                 }
                 runCatching {
-                    val itemsByKey = snapshot.items.associateBy { item ->
+                    val itemsByKey = pending.items.associateBy { item ->
                         libraryItemKey(item.id, item.type)
                     }
-                    val upsertItems = snapshot.pendingUpsertKeys.mapNotNull { key ->
+                    val upsertItems = pending.pendingUpsertKeys.mapNotNull { key ->
                         itemsByKey[libraryItemKey(key.contentId, key.contentType)]
                     }.filterNot { ServerItemRef.isServerId(it.id) }
                     syncAdapter.pushItems(profileId, upsertItems)
-                    syncAdapter.deleteItems(profileId, snapshot.pendingDeleteKeys.filterNot { ServerItemRef.isServerId(it.contentId) })
-                    localState.markPushCompleted(snapshot)?.let(::persist)
+                    syncAdapter.deleteItems(profileId, pending.pendingDeleteKeys.filterNot { ServerItemRef.isServerId(it.contentId) })
+                    localState.markPushCompleted(pending)?.let(::persist)
                     log.i {
                         "Library delta push completed profile=$profileId " +
-                            "upserts=${upsertItems.size} deletes=${snapshot.pendingDeleteKeys.size}"
+                            "upserts=${upsertItems.size} deletes=${pending.pendingDeleteKeys.size}"
                     }
                 }.onFailure { error ->
                     if (error is CancellationException) throw error
                     log.e(error) {
                         "Failed to push library delta profile=$profileId " +
-                            "upserts=${snapshot.pendingUpsertKeys.size} deletes=${snapshot.pendingDeleteKeys.size}"
+                            "upserts=${pending.pendingUpsertKeys.size} deletes=${pending.pendingDeleteKeys.size}"
                     }
                 }
             }

@@ -7,8 +7,10 @@ import com.nuvio.app.features.debrid.DebridSettingsRepository
 import com.nuvio.app.features.debrid.DirectDebridPlayableResult
 import com.nuvio.app.features.debrid.DirectDebridPlaybackResolver
 import com.nuvio.app.features.debrid.toastMessage
+import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.details.MetaVideo
 import com.nuvio.app.features.downloads.DownloadItem
+import com.nuvio.app.features.downloads.DownloadRuntimeResolver
 import com.nuvio.app.features.downloads.DownloadsRepository
 import com.nuvio.app.features.player.skip.NextEpisodeInfo
 import com.nuvio.app.features.player.skip.PlayerNextEpisodeRules
@@ -192,6 +194,9 @@ internal fun CoroutineScope.launchPlayerNextEpisodeAutoPlay(
             .map { it.displayTitle }
             .toSet()
         val debridSettings = DebridSettingsRepository.snapshot()
+        // Data Saver turns file sizes into bitrates with the episode's runtime.
+        val runtimeSeconds = nextVideo.runtime?.takeIf { it > 0 }?.let { it * 60L }
+            ?: DownloadRuntimeResolver.runtimeSeconds(MetaDetailsRepository.peek(type, parentMetaId), nextVideo.id)
 
         val timeoutSeconds = settings.streamAutoPlayTimeoutSeconds
         var autoSelectTriggered = false
@@ -231,6 +236,7 @@ internal fun CoroutineScope.launchPlayerNextEpisodeAutoPlay(
                 activeResolverProviderId = debridSettings.activeResolverProviderId,
                 contentTitle = contentTitle,
                 preferMatchingReleaseTitles = debridSettings.streamPreferences.preferMatchingReleaseTitles,
+                runtimeSeconds = runtimeSeconds,
             )
 
         fun tryBingeGroupOnly(streams: List<StreamItem>): StreamItem? {
@@ -250,6 +256,7 @@ internal fun CoroutineScope.launchPlayerNextEpisodeAutoPlay(
                 activeResolverProviderId = debridSettings.activeResolverProviderId,
                 contentTitle = contentTitle,
                 preferMatchingReleaseTitles = debridSettings.streamPreferences.preferMatchingReleaseTitles,
+                runtimeSeconds = runtimeSeconds,
             )
         }
 
@@ -315,6 +322,8 @@ internal fun CoroutineScope.launchPlayerNextEpisodeAutoPlay(
                         triedKeys = triedKeys,
                         failedAddonId = failed.addonId,
                         failedInfoHash = failed.p2pInfoHash,
+                        contentTitle = contentTitle,
+                        runtimeSeconds = runtimeSeconds,
                     )
                 },
             )
@@ -354,6 +363,8 @@ internal fun CoroutineScope.launchPlayerNextEpisodeAutoPlay(
 
 internal fun PlayerScreenRuntime.preloadNextEpisodeSources() {
     if (nextEpisodePreloadTriggered) return
+    // The preload fills the same list the user has open for another episode.
+    if (episodeStreamsPanelState.showStreams) return
     val nextEp = nextEpisodeInfo ?: return
     if (nextEp.hasAired != true) return
     val type = contentType ?: return
@@ -364,6 +375,7 @@ internal fun PlayerScreenRuntime.preloadNextEpisodeSources() {
     nextEpisodePreloadJob?.cancel()
     nextEpisodePreloadJob = scope.launch {
         PlayerStreamsRepository.loadEpisodeStreams(
+            contentTitle = title,
             type = type,
             parentMetaId = parentMetaId,
             videoId = nextEp.videoId,

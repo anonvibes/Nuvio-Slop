@@ -674,6 +674,7 @@ button:disabled {
 
 .next-episode-card {
   position: absolute;
+  touch-action: none;
   right: var(--hp);
   bottom: calc(var(--overlay-bottom) + env(safe-area-inset-bottom));
   z-index: 7;
@@ -887,8 +888,6 @@ button:disabled {
 .opening-button,
 .side-control,
 .play-control,
-.skip-prompt,
-  .next-episode-card,
 .action,
 .panel-button,
 .filter-chip,
@@ -1533,6 +1532,10 @@ button:disabled {
   opacity: 0;
 }
 
+.opening-overlay.has-progress .opening-logo-base.image-loaded {
+  opacity: .25;
+}
+
 .opening-logo-fill-clip {
   position: absolute;
   inset: 0 auto 0 0;
@@ -2027,7 +2030,8 @@ button:disabled {
   display: none;
 }
 
-.action.sleep-active {
+.action.sleep-active,
+.action.focused.sleep-active {
   color: var(--theme-accent);
 }
 
@@ -3610,10 +3614,6 @@ button:focus-visible,
   outline-offset: 3px;
 }
 
-button.action:focus-visible {
-  outline: none;
-}
-
 .track-empty {
   padding: 36px 12px 44px;
   color: rgba(255, 255, 255, .64);
@@ -4046,6 +4046,15 @@ button.action:focus-visible {
   .segment-button {
     transition-duration: 1ms;
     animation-duration: 1ms;
+  }
+
+  .opening-overlay::before,
+  .opening-artwork,
+  .opening-logo,
+  .opening-title,
+  .next-episode-thumb::before,
+  .episode-thumb::before {
+    animation: none !important;
   }
 }
 

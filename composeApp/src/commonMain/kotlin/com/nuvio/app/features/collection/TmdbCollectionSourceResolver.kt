@@ -379,7 +379,7 @@ object TmdbCollectionSourceResolver {
             TmdbCollectionSort.VOTE_COUNT_DESC.value -> sortedByDescending { it.voteCount ?: 0 }
             TmdbCollectionSort.RELEASE_DATE_DESC.value,
             TmdbCollectionSort.FIRST_AIR_DATE_DESC.value -> sortedByDescending { it.rawReleaseDate ?: it.releaseInfo.orEmpty() }
-            TmdbCollectionSort.POPULAR_DESC.value,
+            TmdbCollectionSort.POPULAR_DESC.value -> sortedByDescending { it.popularity ?: 0.0 }
             null,
             "" -> this
             else -> this

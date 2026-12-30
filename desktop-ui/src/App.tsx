@@ -17,6 +17,7 @@ import { isDetailsFlowPath, resetFinishedHeroTrailers } from './features/details
 import { PersonPage } from './features/details/PersonPage';
 import { EntityPage } from './features/details/EntityPage';
 import { StreamsPage } from './features/streams/StreamsPage';
+import { playPath } from './features/party/PartyButton';
 import { PlaybackSurfacePage } from './features/player/PlaybackSurfacePage';
 import { UpdateBanner } from './features/updater/UpdateBanner';
 import { GamepadNavigation } from './gamepad/GamepadNavigation';
@@ -69,6 +70,11 @@ const Shell = memo(function Shell({ offlineDownloads = false, welcomePending = f
     const open = () => { setFocusSearch(true); shellNavigate('/search'); };
     window.addEventListener(GAMEPAD_SEARCH_EVENT, open);
     return () => window.removeEventListener(GAMEPAD_SEARCH_EVENT, open);
+  }, [shellNavigate]);
+  useEffect(() => {
+    const open = (event: Event) => shellNavigate(playPath((event as CustomEvent<Parameters<typeof playPath>[0]>).detail), { replace: window.location.pathname === '/playback' });
+    window.addEventListener('nuvio:open-party', open);
+    return () => window.removeEventListener('nuvio:open-party', open);
   }, [shellNavigate]);
   useEffect(() => {
     // A pending double-click focus must not fire when Search is opened later

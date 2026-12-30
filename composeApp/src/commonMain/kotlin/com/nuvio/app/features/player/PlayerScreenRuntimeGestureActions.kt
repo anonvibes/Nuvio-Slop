@@ -203,6 +203,8 @@ internal fun PlayerScreenRuntime.seekFromNativeControls(offsetMs: Long, revealCo
         seekBy(offsetMs, revealControls)
         return true
     }
+    // Recorded like every other manual seek, so seeking into an intro does not skip it.
+    rememberManualSeek(offsetMs)
     prepareSeekByForNativeFallback(offsetMs, revealControls)
     return false
 }
@@ -246,6 +248,16 @@ internal fun PlayerScreenRuntime.setPlaybackPlaying(playing: Boolean) {
         ?.first
         ?: currentPlaybackPositionMs()
     publishPartyPlayback(positionMs = if (restart) 0L else positionMs)
+}
+
+private fun PlayerScreenRuntime.rememberManualSeek(offsetMs: Long) {
+    val fromMs = pendingSeekTarget
+        ?.takeIf { (_, mark) -> mark.elapsedNow() < PendingSeekWindow }
+        ?.first
+        ?: currentPlaybackPositionMs()
+    val targetMs = (fromMs + offsetMs).coerceAtLeast(0L)
+    lastManualSkipSeekPositions = fromMs to targetMs
+    pendingSeekTarget = targetMs to TimeSource.Monotonic.markNow()
 }
 
 internal fun PlayerScreenRuntime.seekBy(offsetMs: Long, revealControls: Boolean = true) {

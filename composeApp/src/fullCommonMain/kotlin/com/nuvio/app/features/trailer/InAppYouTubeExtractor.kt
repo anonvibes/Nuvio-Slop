@@ -336,7 +336,8 @@ class InAppYouTubeExtractor {
         }
 
         var bestManifest: ManifestCandidate? = null
-        for ((clientKey, priority, manifestUrl) in manifestUrls) {
+        // The screens play separate tracks or one file, never HLS, so do not wait for those playlists.
+        for ((clientKey, priority, manifestUrl) in if (webPlayable) emptyList() else manifestUrls) {
             runCatching {
                 val variant = parseHlsManifest(manifestUrl) ?: return@runCatching
                 val candidate = ManifestCandidate(

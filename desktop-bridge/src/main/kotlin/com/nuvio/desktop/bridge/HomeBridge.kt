@@ -44,6 +44,7 @@ import kotlinx.coroutines.SupervisorJob
 object HomeBridge {
     private val upcoming = BridgeBackgroundValue<List<JsonObject>>(emptyList(), CoroutineScope(SupervisorJob() + Dispatchers.Default))
     internal val updates = upcoming.state
+    @Volatile private var resolvedSeeds: List<UpNextSeed>? = null
 
     suspend fun dispatch(method: String, params: JsonObject): JsonElement? = when (method) {
         "home.resumePrompt.consume" -> {
@@ -180,6 +181,7 @@ object HomeBridge {
         // dispatch runs under the runtime RPC mutex. Return local progress now;
         // cold Next Up metadata may need many remote requests and must not block
         // addon lifecycle observers, profile selection or other snapshots.
+        resolvedSeeds = currentSeeds(entries, prefs.dismissedNextUpKeys, prefs.upNextFromFurthestEpisode)
         upcoming.refresh {
             resolveUpNext(entries, prefs.dismissedNextUpKeys, prefs.showUnairedNextUp, prefs.upNextFromFurthestEpisode)
         }
@@ -188,28 +190,47 @@ object HomeBridge {
 
     fun snapshot(topic: String): JsonObject? = if (topic == "homeExtras") snapshot() else null
 
+    /** Synced history can arrive after Home asked for Up Next, which then follows the wrong episodes. */
+    suspend fun rebuildUpNextIfHistoryChanged() {
+        val resolved = resolvedSeeds ?: return
+        val prefs = ContinueWatchingPreferencesRepository.uiState.value
+        val current = currentSeeds(
+            WatchProgressRepository.uiState.value.entries, prefs.dismissedNextUpKeys, prefs.upNextFromFurthestEpisode,
+        )
+        // The time is left out: it moves on every save while a finished episode's credits play.
+        if (current.map { it.copy(updated = 0) } != resolved.map { it.copy(updated = 0) }) refreshSnapshot()
+    }
+
+    private fun currentSeeds(entries: List<WatchProgressEntry>, dismissed: Set<String>, preferFurthest: Boolean) = upNextSeeds(
+        entries = entries,
+        watched = WatchedRepository.uiState.value.items,
+        providerOwnsCompletedHistory = WatchProgressRepository.activeProviderOwnsCompletedHistoryProjection(),
+        preferFurthest = preferFurthest,
+        isExcluded = { it.trim() in dismissed || isHidden(it) },
+    )
+
     private suspend fun resolveUpNext(
         entries: List<WatchProgressEntry>,
         dismissed: Set<String>,
         showUnaired: Boolean,
         preferFurthest: Boolean,
     ): List<JsonObject> {
-        val seeds = upNextSeeds(
-            entries = entries,
-            watched = WatchedRepository.uiState.value.items,
-            providerOwnsCompletedHistory = WatchProgressRepository.activeProviderOwnsCompletedHistoryProjection(),
-            preferFurthest = preferFurthest,
-            isExcluded = { it.trim() in dismissed || isHidden(it) },
-        )
+        val seeds = currentSeeds(entries, dismissed, preferFurthest)
         val now = LocalDate.now().toString()
         EpisodeShuffleRepository.ensureLoaded()
         val shuffleProfile = EpisodeShuffleRepository.uiState.value
-        return seeds.mapNotNull { seed ->
-            val meta = MetaDetailsRepository.fetch(seed.type, seed.id) ?: return@mapNotNull null
+        return seeds.mapNotNull { stored ->
+            val meta = MetaDetailsRepository.fetch(stored.type, stored.id) ?: return@mapNotNull null
+            // MDBList numbers episodes as TMDB does; move them to the add-on's numbering first.
+            val tracked = entries.filter { it.parentMetaId == stored.id && it.trackingProviderId == "mdblist" }
+            val seed = tracked.takeIf { it.isNotEmpty() }
+                ?.let { WatchProgressRepository.prepareNextUpProgressEntries(it, stored.id) }
+                ?.let { upNextSeeds(it, emptyList(), true, preferFurthest) { false }.singleOrNull() }
+                ?: stored
             val next = meta.videos.asSequence()
                 .filter { video -> video.season != null && video.episode != null && video.season != 0 }
                 .filter { video -> compareEpisode(video, seed.season, seed.episode) > 0 }
-                .filter { video -> showUnaired || video.released.isNullOrBlank() || video.released.take(10) <= now }
+                .filter { video -> showUnaired || isReleasedBy(now, video.released) }
                 .sortedWith(compareBy<MetaVideo> { it.season }.thenBy { it.episode })
                 .firstOrNull()
                 // A finished series stays on Home while shuffle is on (Kotlin's completed-series
@@ -363,7 +384,7 @@ object HomeBridge {
 
     private var shuffleVisit = System.currentTimeMillis()
 
-    fun reset() { upcoming.reset() }
+    fun reset() { resolvedSeeds = null; upcoming.reset() }
 
     private fun progressJson(entry: WatchProgressEntry) = buildJsonObject {
         put("parentMetaId", entry.parentMetaId); put("parentMetaType", entry.parentMetaType)

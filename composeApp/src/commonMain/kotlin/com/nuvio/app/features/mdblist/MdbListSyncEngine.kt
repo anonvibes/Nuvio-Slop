@@ -30,6 +30,7 @@ class MdbListSyncEngine(
             activities.droppedChanged(previousActivities)) {
             remote.dropped()
         } else previous.dropped
+        var ratingsFailed = false
         val ratings = when {
             !includeRatings -> null
             previous.ratings == null || full || expired || MdbListSyncBucket.RATINGS in previous.invalidatedBuckets ||
@@ -38,6 +39,7 @@ class MdbListSyncEngine(
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
+                ratingsFailed = true
                 previous.ratings
             }
             else -> previous.ratings
@@ -51,7 +53,8 @@ class MdbListSyncEngine(
             watermark = activities.serverTime,
             checkedAtEpochMs = now(),
             isInitialized = true,
-            invalidatedBuckets = emptySet()
+            // The activity times are saved either way, so only this mark asks for the ratings again.
+            invalidatedBuckets = if (ratingsFailed) setOf(MdbListSyncBucket.RATINGS) else emptySet()
         )
         return if (watched === previous.watched && playback === previous.playback) next else next.normalizeMedia()
     }

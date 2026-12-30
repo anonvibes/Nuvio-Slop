@@ -58,7 +58,11 @@ import kotlinx.serialization.json.put
 object DetailsExtrasBridge {
     suspend fun dispatch(method: String, params: JsonObject): JsonElement? = when (method) {
         "details.shuffle.snapshot", "details.shuffle.pick", "details.shuffle.save" -> shuffleSnapshot(method, params)
-        "details.extras" -> metaDetailsJson(requireMeta(params.str("type"), params.str("id")))
+        "details.extras" -> metaDetailsJson(
+            if (params.bool("refresh", false)) {
+                MetaDetailsRepository.fetch(params.str("type"), params.str("id"), fresh = true) ?: error("Title details are unavailable")
+            } else requireMeta(params.str("type"), params.str("id")),
+        )
         "details.comments.page" -> commentsPage(params)
         "trailers.resolve" -> {
             // A trailer the user picked from the list. Null sources let the UI open YouTube instead.
@@ -397,7 +401,7 @@ object DetailsExtrasBridge {
     }
 
     private fun personDetailJson(person: com.nuvio.app.features.details.PersonDetail) = buildJsonObject {
-        val credits = (person.movieCredits + person.tvCredits).distinctBy { it.id }
+        val credits = (person.movieCredits + person.tvCredits).distinctBy { it.type to it.id }
         val today = CurrentDateProvider.todayIsoDate()
         put("tmdbId", person.tmdbId)
         put("name", person.name)

@@ -37,7 +37,7 @@ export const PARTY_ERROR_MESSAGES: Record<string, string> = {
   Network: 'Could not reach the server. Check your connection.',
 };
 
-const playPath = (media: { metaType: string; metaId: string; videoId: string }) => `/details/${encodeURIComponent(media.metaType)}/${encodeURIComponent(media.metaId)}/streams/${encodeURIComponent(media.videoId)}`;
+export const playPath = (media: { metaType: string; metaId: string; videoId: string }) => `/details/${encodeURIComponent(media.metaType)}/${encodeURIComponent(media.metaId)}/streams/${encodeURIComponent(media.videoId)}`;
 
 export function PartyButton() {
   const snapshot = useFeatureSnapshot<PartySnapshot>('party');

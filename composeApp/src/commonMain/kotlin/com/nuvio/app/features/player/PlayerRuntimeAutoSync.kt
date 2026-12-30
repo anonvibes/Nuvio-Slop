@@ -20,7 +20,7 @@ private fun List<AddonSubtitle>.toAutoSyncCandidates(
         )
     }
 
-private fun PlayerScreenRuntime.externalSubtitleHeadersByUrl(): Map<String, Map<String, String>> =
+internal fun PlayerScreenRuntime.externalSubtitleHeadersByUrl(): Map<String, Map<String, String>> =
     externalSubtitles.associate { it.url to it.headers.orEmpty() }
 
 private fun PlayerScreenRuntime.currentAutoSyncCandidates(): List<AutoSyncSubtitleCandidate> =

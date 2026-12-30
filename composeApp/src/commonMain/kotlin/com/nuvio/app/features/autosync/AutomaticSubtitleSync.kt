@@ -322,7 +322,7 @@ internal object AutomaticSubtitleSync {
                     prefetchedAlternativeLoads[candidate.url] = async {
                         loadSelectedSubtitle(
                             url = candidate.url,
-                            headers = emptyMap(),
+                            headers = candidate.headers,
                             languageHint = candidate.language,
                             downloadSemaphore = alternativeDownloadSemaphore,
                             parseSemaphore = alternativeParseSemaphore,
@@ -477,7 +477,7 @@ internal object AutomaticSubtitleSync {
                         val job = async {
                             loadSelectedSubtitle(
                                 url = candidate.url,
-                                headers = emptyMap(),
+                                headers = candidate.headers,
                                 languageHint = candidate.language,
                                 downloadSemaphore = alternativeDownloadSemaphore,
                                 parseSemaphore = alternativeParseSemaphore,
@@ -625,7 +625,7 @@ internal object AutomaticSubtitleSync {
             }
 
             fun headersForCandidate(url: String): Map<String, String> =
-                if (url == selectedSubtitleUrl) selectedSubtitleHeaders else emptyMap()
+                if (url == selectedSubtitleUrl) selectedSubtitleHeaders else candidateByUrl[url]?.headers.orEmpty()
 
             fun scheduleMoreLoads() {
                 refreshCandidatePool()
@@ -644,7 +644,7 @@ internal object AutomaticSubtitleSync {
                         } else {
                             loadSelectedSubtitle(
                                 url = candidate.url,
-                                headers = emptyMap(),
+                                headers = candidate.headers,
                                 languageHint = candidate.language,
                                 downloadSemaphore = alternativeDownloadSemaphore,
                                 parseSemaphore = alternativeParseSemaphore,
@@ -1073,6 +1073,9 @@ internal object AutomaticSubtitleSync {
                         scheduleMoreLoads()
                         if (activeLoads.isEmpty()) break
                     }
+
+                    // Every running pair may have finished while more are queued: start those first.
+                    if (activeLoads.isEmpty() && activePairJobs.isEmpty()) continue
 
                     val event = select<SchedulerEvent> {
                         activeLoads.forEach { (url, job) ->

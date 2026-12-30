@@ -67,6 +67,7 @@ object HomeRepository {
     // The request whose catalog hero is on screen. While that request keeps loading,
     // its hero is kept as is so later catalog pages do not reshuffle the banner.
     private var publishedHeroRequestKey: String? = null
+    private var publishedHeroSettings: Pair<String?, Set<String>>? = null
 
     fun refresh(
         addons: List<ManagedAddon>,
@@ -353,9 +354,15 @@ object HomeRepository {
             return
         }
 
+        // What the banner is built from; a change here must not be hidden by the kept banner.
+        val heroSettings = todayIsoDate to currentDefinitions
+            .filter { definition -> preferences[definition.key]?.heroSourceEnabled != false }
+            .map { definition -> definition.key }
+            .toSet()
         val keptHeroItems = _uiState.value.heroItems.takeIf {
             keepPublishedHero && snapshot.heroEnabled && it.isNotEmpty() &&
-                requestKey != null && requestKey == publishedHeroRequestKey
+                requestKey != null && requestKey == publishedHeroRequestKey &&
+                heroSettings == publishedHeroSettings
         }
         val catalogHeroItems = if (keptHeroItems != null) {
             keptHeroItems
@@ -374,6 +381,7 @@ object HomeRepository {
         }
         lastPublishedCatalogHeroEmpty = snapshot.heroEnabled && catalogHeroItems.isEmpty()
         publishedHeroRequestKey = requestKey.takeIf { catalogHeroItems.isNotEmpty() }
+        publishedHeroSettings = heroSettings
         val heroItems = if (snapshot.heroEnabled) {
             catalogHeroItems.ifEmpty { cachedCollectionHeroItems }
         } else {

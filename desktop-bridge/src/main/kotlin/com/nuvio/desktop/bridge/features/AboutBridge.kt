@@ -104,6 +104,7 @@ object AboutBridge {
                 put("donateUrl", CommunityConfig.DONATIONS_DONATE_URL.trim().removeSuffix("/"))
                 put("membershipUrl", "https://www.patreon.com/settings/memberships")
                 put("donationsConfigured", CommunityConfig.DONATIONS_BASE_URL.trim().isNotBlank())
+                put("contributorsConfigured", CommunityConfig.CONTRIBUTIONS_URL.trim().isNotBlank())
             })
             put("updater", updaterSnapshot())
         }

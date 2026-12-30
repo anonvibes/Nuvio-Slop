@@ -347,7 +347,17 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
             overview = episode.overview,
             released = episode.released,
             hasAired = true,
-            isWatched = false,
+            isWatched = watchProgressUiState.progressForVideo(
+                videoId = buildPlaybackVideoId(parentMetaId, episode.season, episode.episode, episode.id),
+                parentMetaId = parentMetaId,
+                seasonNumber = episode.season,
+                episodeNumber = episode.episode,
+            )?.isEffectivelyCompleted == true || WatchingState.isEpisodeWatched(
+                watchedKeys = watchedUiState.watchedKeys,
+                metaType = parentMetaType,
+                metaId = parentMetaId,
+                episode = episode,
+            ),
             unairedMessage = null,
         )
     } ?: nextEpisodeInfo).takeIf {
@@ -668,7 +678,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
             )
         }.orEmpty(),
         nextEpisodeThumbnail = nextEpisodeForControls?.thumbnail.orEmpty(),
-        nextEpisodeThumbnailBlurred = metaScreenSettingsUiState.blurUnwatchedEpisodes && nextEpisodeInfo?.isWatched == false,
+        nextEpisodeThumbnailBlurred = metaScreenSettingsUiState.blurUnwatchedEpisodes && nextEpisodeForControls?.isWatched == false,
         nextEpisodeStatus = nextEpisodeStatus,
         nextEpisodeActionLabel = if (nextEpisodeForControls?.hasAired == true) {
             stringResource(Res.string.detail_btn_play)
@@ -1377,7 +1387,7 @@ private fun PlayerScreenRuntime.prepareEpisodesForPlayerControls() {
     }
 }
 
-private fun PlayerScreenRuntime.requestEpisodeStreamsForPlayerControls(
+internal fun PlayerScreenRuntime.requestEpisodeStreamsForPlayerControls(
     episode: MetaVideo,
     forceRefresh: Boolean = false,
 ) {

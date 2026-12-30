@@ -21,6 +21,8 @@ internal object SubtitleLanguageMatching {
     private val LANGUAGE_OVERRIDES = mapOf(
         "pt" to "pt",
         "pt-pt" to "pt",
+        "es-es" to "es",
+        "es_es" to "es",
         "pt_pt" to "pt",
         "por" to "pt",
         "pt-br" to "pt-br",

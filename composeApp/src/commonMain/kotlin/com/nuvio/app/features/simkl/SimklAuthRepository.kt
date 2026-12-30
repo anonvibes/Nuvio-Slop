@@ -84,7 +84,7 @@ object SimklAuthRepository : TrackingAuthProvider {
         profileGeneration += 1L
         storedState = SimklStoredAuthState()
         accessToken = null
-        publish()
+        publish(isLoading = false)
     }
 
     override fun removeStoredProfile(profileId: Int) {
@@ -134,7 +134,7 @@ object SimklAuthRepository : TrackingAuthProvider {
         profileGeneration += 1L
         clearPendingAuthorization()
         persistMetadata()
-        publish(error = null)
+        publish(isLoading = false, error = null)
     }
 
     fun onDisconnectRequested() {
@@ -147,7 +147,7 @@ object SimklAuthRepository : TrackingAuthProvider {
         storedState = SimklStoredAuthState()
         persistMetadata()
         SimklSyncRepository.clearLocalState()
-        publish(error = null)
+        publish(isLoading = false, error = null)
     }
 
     internal fun authorizedAccessToken(): String? {
@@ -331,8 +331,9 @@ object SimklAuthRepository : TrackingAuthProvider {
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
+            // A dropped connection or a busy server must not throw away the code; it expires by itself.
             log.w { "Failed to poll Simkl PIN authorization: ${error.message}" }
-            return SimklPinPollResult.Failed
+            return SimklPinPollResult.Pending
         }
         return runCatching { json.decodeFromString<SimklPinResponse>(response.body) }
             .getOrNull()
@@ -376,6 +377,7 @@ object SimklAuthRepository : TrackingAuthProvider {
 
 
     private suspend fun fetchAndStoreUserSettings(activityWatermark: String? = null): Boolean {
+        val generation = profileGeneration
         val response = try {
             SimklApi.client.execute(
                 SimklApiRequest(
@@ -391,6 +393,7 @@ object SimklAuthRepository : TrackingAuthProvider {
         }
         val settings = runCatching { json.decodeFromString<SimklUserSettingsResponse>(response.body) }
             .getOrNull() ?: return false
+        if (profileGeneration != generation) return false
         storedState = storedState.copy(
             username = settings.user?.name,
             accountId = settings.account?.id,
@@ -436,7 +439,7 @@ object SimklAuthRepository : TrackingAuthProvider {
             clearPendingAuthorization()
             persistMetadata()
         }
-        publish(error = null)
+        publish(isLoading = false, error = null)
         startPinPollingIfNeeded()
     }
 

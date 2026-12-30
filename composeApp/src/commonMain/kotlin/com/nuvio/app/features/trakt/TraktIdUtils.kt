@@ -19,11 +19,11 @@ internal fun parseTraktContentIds(contentId: String?): TraktExternalIds {
     }
 
     if (raw.startsWith("tmdb:", ignoreCase = true)) {
-        return TraktExternalIds(tmdb = raw.substringAfter(':').toIntOrNull())
+        return TraktExternalIds(tmdb = raw.substringAfter(':').substringBefore(':').toIntOrNull())
     }
 
     if (raw.startsWith("trakt:", ignoreCase = true)) {
-        return TraktExternalIds(trakt = raw.substringAfter(':').toIntOrNull())
+        return TraktExternalIds(trakt = raw.substringAfter(':').substringBefore(':').toIntOrNull())
     }
 
     val numeric = raw.substringBefore(':').toIntOrNull()

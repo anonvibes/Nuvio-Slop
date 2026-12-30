@@ -6,7 +6,9 @@ import com.nuvio.app.core.sync.SyncClientIdentity
 import com.nuvio.app.features.servers.ServerException
 import com.nuvio.app.features.servers.ServerFailure
 import com.nuvio.app.features.servers.mediabrowser.buildUrl
+import com.nuvio.app.isDesktop
 import com.nuvio.app.isIos
+import com.nuvio.app.isWindows
 import io.ktor.client.HttpClient
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareRequest
@@ -34,7 +36,11 @@ internal class PlexClient(
 
     val headers: Map<String, String>
         get() {
-            val platform = if (isIos) "iOS" else "Android"
+            val platform = when {
+                isIos -> "iOS"
+                isDesktop -> if (isWindows) "Windows" else "macOS"
+                else -> "Android"
+            }
             return mapOf(
                 "X-Plex-Product" to PRODUCT,
                 "X-Plex-Version" to AppVersionConfig.VERSION_NAME.take(MAX_HEADER),

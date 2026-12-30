@@ -194,9 +194,13 @@ object SimklSyncRepository : TrackingProfileStore {
         }
     }
 
-    internal suspend fun commitScrobble(result: SimklScrobbleResult) {
+    /** Taken before a write is sent, so a reply that arrives after a profile switch is dropped. */
+    internal fun writeGeneration(): Long {
         ensureLoaded()
-        val generation = profileGeneration
+        return profileGeneration
+    }
+
+    internal suspend fun commitScrobble(result: SimklScrobbleResult, generation: Long) {
         val profileId = ProfileRepository.activeProfileId
         snapshotMutex.withLock {
             if (generation != profileGeneration || profileId != ProfileRepository.activeProfileId) {
@@ -216,9 +220,7 @@ object SimklSyncRepository : TrackingProfileStore {
         }
     }
 
-    internal suspend fun commitMutation(receipt: SimklMutationReceipt) {
-        ensureLoaded()
-        val generation = profileGeneration
+    internal suspend fun commitMutation(receipt: SimklMutationReceipt, generation: Long) {
         val profileId = ProfileRepository.activeProfileId
         snapshotMutex.withLock {
             if (generation != profileGeneration || profileId != ProfileRepository.activeProfileId) {
@@ -238,9 +240,7 @@ object SimklSyncRepository : TrackingProfileStore {
         }
     }
 
-    internal suspend fun commitRating(media: TrackingMediaReference, rating: Int?) {
-        ensureLoaded()
-        val generation = profileGeneration
+    internal suspend fun commitRating(media: TrackingMediaReference, rating: Int?, generation: Long) {
         val profileId = ProfileRepository.activeProfileId
         val ratedAt = SimklPlatformClock.nowEpochMs().epochMsToUtcIso()
         val committed = snapshotMutex.withLock {

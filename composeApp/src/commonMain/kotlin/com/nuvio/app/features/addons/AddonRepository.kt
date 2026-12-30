@@ -294,9 +294,10 @@ object AddonRepository {
     private suspend fun profileAddonUrlsForPrefetch(profileId: Int): List<String> {
         val local = dedupeManifestUrls(AddonStorage.loadInstalledAddonUrls(profileId))
         if (AuthRepository.state.value.isAnonymous) return local
-        val rows = runCatching { readProfileAddonSnapshot(profileId) }.getOrNull().orEmpty()
+        val rows = runCatching { readProfileAddonSnapshot(addonSourceProfileId(profileId)) }.getOrNull().orEmpty()
         if (rows.isEmpty()) return local
-        val ordered = rows.sortedBy { it.sortOrder }
+        val profile = ProfileRepository.state.value.profiles.firstOrNull { it.profileIndex == profileId }
+        val ordered = reconcileProfileAddons(rows, profile).sortedBy { it.sortOrder }
             .map { it.copy(url = ensureManifestSuffix(it.url)) }
             .distinctBy { it.url }
         AddonStorage.saveInstalledAddonUrls(profileId, ordered.map { it.url })
@@ -591,8 +592,11 @@ object AddonRepository {
         return if (profile?.usesPrimaryAddons == true) 1 else profileId
     }
 
+    /** True while the active profile shows the main profile's add-ons, so changes to them cannot be kept. */
+    fun usesPrimaryProfileAddons(): Boolean = addonSourceProfileId(currentProfileId) != currentProfileId
+
     private fun pushToServer() {
-        if (addonSourceProfileId(currentProfileId) != currentProfileId) return
+        if (usesPrimaryProfileAddons()) return
         if (!shouldPushAddonsToServer(AuthRepository.state.value)) {
             log.d { "pushToServer() — skipped: registered authenticated session required" }
             return

@@ -1,5 +1,6 @@
 import type { SubtitleAutoSyncPreferences } from '../../generated/contract';
 import { SubtitleAutoSyncSettings } from './SubtitleAutoSyncSettings';
+import { AudioSyncSettings, type AudioSyncPreferences } from './AudioSyncSettings';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { ArrowLeft, Check, ChevronRight, Film, Gauge, HardDrive, LoaderCircle, Network, RotateCcw, Subtitles, Volume2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -16,7 +17,7 @@ import './choiceDialog.css';
 type PlaybackSnapshot = {
   showLoadingOverlay: boolean; showPlayerLoadingStatus: boolean; pauseOverlayEnabled: boolean; seekPreviewEnabled?: boolean; seekrApiKeyConfigured?: boolean; showParentalGuide: boolean;
   decoderPriority: number; chaptersEnabled: boolean; chapterTitleEnabled: boolean; rememberAudioDelayPerDevice: boolean;
-  streamAutoPlayFallbackOnFailure: boolean; streamAutoPlayFallbackMaxSources: number; streamAutoPlayFallbackStartupTimeoutSeconds: number; streamAutoPlayFallbackBlockedByEngineSwitch: boolean; subtitleAutoSync: SubtitleAutoSyncPreferences;
+  streamAutoPlayFallbackOnFailure: boolean; streamAutoPlayFallbackMaxSources: number; streamAutoPlayFallbackStartupTimeoutSeconds: number; streamAutoPlayFallbackBlockedByEngineSwitch: boolean; subtitleAutoSync: SubtitleAutoSyncPreferences; audioSync?: AudioSyncPreferences;
   availableLanguages: string[];
   preferredAudioLanguage: string; secondaryPreferredAudioLanguage: string | null; preferredSubtitleLanguage: string; secondaryPreferredSubtitleLanguage: string | null;
   subtitleStyle: { textColor: string; backgroundColor: string; outlineColor: string; outlineEnabled: boolean; outlineWidth: number; bold: boolean; fontSizeSp: number; bottomOffset: number; stripSdh: boolean; useForcedSubtitles: boolean; showOnlyPreferredLanguages: boolean; fontId?: string; backgroundRadius?: number; shadowEnabled?: boolean; shadowOpacity?: number; shadowSize?: number };
@@ -42,7 +43,8 @@ function useSettingsDomain<T>(topic: 'playbackSettings' | 'metadataSettings' | '
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not load these settings.'); }
     finally { setLoading(false); }
   }, [topic]);
-  useEffect(() => { if (!snapshot) void refresh(); }, [snapshot, refresh]);
+  // Also on a return visit: a video player may have been installed meanwhile.
+  useEffect(() => { void refresh(); }, [refresh]);
   const run = useCallback(async (method: string, params: Record<string, unknown> = {}) => {
     setError('');
     try { await call(method, params); await refreshFeature<T>(topic); }
@@ -74,7 +76,7 @@ const NumberField = SteppedSlider;
 function LanguageField({ title, value, choices, onSave }: { title: string; value: string | null; choices: Array<string | null>; onSave: (value: string | null) => void }) {
   const [open, setOpen] = useState(false);
   const displayName = (code: string) => {
-    if (!code) return 'None';
+    if (!code || code === 'none') return 'None';
     if (code === 'default') return 'Default';
     if (code === 'device') return 'Device language';
     if (code === 'original') return 'Original';
@@ -116,7 +118,6 @@ export function PlaybackSettingsPage() {
     <SettingCard icon={Volume2} title="Subtitle and audio">
       <LanguageField title="Preferred Audio Language" value={s.preferredAudioLanguage} choices={['default', 'device', 'original', ...s.availableLanguages]} onSave={(value) => set('preferredAudioLanguage', value)} />
       <LanguageField title="Secondary Audio Language" value={s.secondaryPreferredAudioLanguage} choices={[null, 'original', ...s.availableLanguages]} onSave={(value) => set('secondaryPreferredAudioLanguage', value)} />
-      <Toggle title="Remember Audio Delay per Device" description="Restore the audio delay set in the player whenever the same audio output plays again, such as speakers, wired headphones or each Bluetooth device." checked={s.rememberAudioDelayPerDevice ?? false} onChange={(value) => set('rememberAudioDelayPerDevice', value)} />
       <LanguageField title="Preferred Language" value={s.preferredSubtitleLanguage} choices={['none', 'device', 'forced', ...s.availableLanguages]} onSave={(value) => set('preferredSubtitleLanguage', value)} />
       <LanguageField title="Secondary Preferred Language" value={s.secondaryPreferredSubtitleLanguage} choices={[null, 'forced', ...s.availableLanguages]} onSave={(value) => set('secondaryPreferredSubtitleLanguage', value)} />
       <Toggle title="Strip SDH Subtitles" description="Hide sound descriptions and speaker labels from text subtitles." checked={style.stripSdh} onChange={(value) => updateSubtitle({ stripSdh: value })} />
@@ -125,6 +126,7 @@ export function PlaybackSettingsPage() {
     </SettingCard>
     <SettingCard icon={Subtitles} title="Subtitle auto sync">
       <SubtitleAutoSyncSettings preferences={s.subtitleAutoSync} preferredLanguage={s.preferredSubtitleLanguage} onChange={set} />
+      {s.audioSync && <AudioSyncSettings preferences={s.audioSync} autoSyncEnabled={s.subtitleAutoSync.enabled} onChange={set} onModel={(action) => void run('playbackSettings.speechModel', { action }).catch(() => {})} />}
     </SettingCard>
     <SettingCard icon={Subtitles} title="Subtitle rendering">
       <Select title="Subtitle font" value={style.fontId ?? 'default'} values={['default', 'sans', 'serif', 'mono', ...(style.fontId?.startsWith('custom-') ? [style.fontId] : [])]} labels={['Default', 'Sans serif', 'Serif', 'Monospace', ...(style.fontId?.startsWith('custom-') ? ['Imported font'] : [])]} onChange={(value) => updateSubtitle({ fontId: value })} />
@@ -137,7 +139,7 @@ export function PlaybackSettingsPage() {
       <NumberField title="Vertical offset" value={style.bottomOffset} min={0} max={200} step={5} onSave={(value) => updateSubtitle({ bottomOffset: value })} suffix="dp" />
       <Toggle title="Bold subtitles" checked={style.bold} onChange={(value) => updateSubtitle({ bold: value })} />
       <Toggle title="Subtitle outline" checked={style.outlineEnabled} onChange={(value) => updateSubtitle({ outlineEnabled: value })} />
-      {style.outlineEnabled && <><ColorSetting title="Outline color" value={style.outlineColor} kind="text" onChange={(value) => updateSubtitle({ outlineColor: value })} /><NumberField title="Outline width" value={style.outlineWidth} min={0} max={10} onSave={(value) => updateSubtitle({ outlineWidth: value })} /></>}
+      {style.outlineEnabled && <><ColorSetting title="Outline color" value={style.outlineColor} kind="text" onChange={(value) => updateSubtitle({ outlineColor: value })} /><NumberField title="Outline width" value={style.outlineWidth} min={1} max={5} onSave={(value) => updateSubtitle({ outlineWidth: value })} /></>}
       <Toggle title="Use libass for ASS/SSA subtitles" description="Experimental: advanced ASS/SSA rendering (styles, positioning, animations)." checked={s.useLibass} onChange={(value) => set('useLibass', value)} />
     </SettingCard>
     <SettingCard icon={Gauge} title="Stream selection">
@@ -314,7 +316,7 @@ export function P2PSettingsPage() {
       </SettingCard>
       <SettingCard icon={Gauge} title="Current stream" description="Live peer and buffer status reported by the bridge.">
         <div className={`p2p-stream-state ${stream.state}`}><span className="p2p-state-dot" /><strong>{stream.state === 'idle' ? 'No active peer stream' : stream.state[0].toUpperCase() + stream.state.slice(1)}</strong>{stream.errorMessage && <small>{stream.errorMessage}</small>}</div>
-        <div className="p2p-stats-grid"><Stat label="Download" value={formatRate(stream.downloadSpeed)} /><Stat label="Upload" value={formatRate(stream.uploadSpeed)} /><Stat label="Peers" value={`${stream.peers}`} /><Stat label="Seeds" value={`${stream.seeds}`} /><Stat label="Buffer" value={`${Math.round(stream.bufferProgress)}%`} /><Stat label="Progress" value={`${Math.round(stream.totalProgress)}%`} /></div>
+        <div className="p2p-stats-grid"><Stat label="Download" value={formatRate(stream.downloadSpeed)} /><Stat label="Upload" value={formatRate(stream.uploadSpeed)} /><Stat label="Peers" value={`${stream.peers ?? '—'}`} /><Stat label="Seeds" value={`${stream.seeds ?? '—'}`} /><Stat label="Buffer" value={stream.bufferProgress == null ? '—' : `${Math.round(stream.bufferProgress)}%`} /><Stat label="Progress" value={stream.totalProgress == null ? '—' : `${Math.round(stream.totalProgress)}%`} /></div>
       </SettingCard>
     </>}
     {showConsent && <div className="consent-backdrop"><div className="consent-card" role="dialog" aria-modal="true" aria-labelledby="p2p-consent-title"><div className="dialog-head"><strong id="p2p-consent-title">Enable peer-to-peer streaming?</strong></div><p className="muted">Peer-to-peer connections share your public IP address with other peers and may upload data if uploads are enabled. Continue only if you understand and accept this behavior.</p><div className="dialog-actions"><button className="button secondary" onClick={() => setShowConsent(false)}>Cancel</button><button className="button primary" onClick={() => void confirmConsent()}>I understand and enable</button></div></div></div>}

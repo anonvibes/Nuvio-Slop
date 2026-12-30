@@ -75,7 +75,18 @@ internal fun mergeDelta(
     val merged = current.mapNotNull { entry -> entry.stableKey()?.let { key -> key to entry } }.toMap().toMutableMap()
     delta.presentTypes().forEach { type ->
         delta.entriesFor(type).forEach { entry ->
-            entry.stableKey()?.let { key -> merged[key] = entry }
+            entry.stableKey()?.let { key ->
+                // A mark made here has no Simkl id until the server sends the title back with one.
+                val media = entry.media
+                if (media?.ids?.simklIdValue() != null) {
+                    merged.values.removeAll { held ->
+                        held.media?.ids?.simklIdValue() == null &&
+                            (held.mediaType == SimklMediaType.MOVIES) == (entry.mediaType == SimklMediaType.MOVIES) &&
+                            held.media?.matchesTarget(media) == true
+                    }
+                }
+                merged[key] = entry
+            }
         }
     }
     return merged.values.sortedWith(simklEntryComparator)

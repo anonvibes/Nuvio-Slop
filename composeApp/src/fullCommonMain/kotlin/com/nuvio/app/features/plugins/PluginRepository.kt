@@ -18,6 +18,7 @@ import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -134,6 +135,7 @@ actual object PluginRepository {
     actual suspend fun pullFromServer(profileId: Int) {
         val effectiveProfileId = resolveEffectiveProfileId(profileId)
         ensureStateLoadedForProfile(effectiveProfileId)
+        val generationAtStart = persistenceGeneration.value
         runCatching {
             val rows = SupabaseProvider.client.postgrest
                 .from("plugins")
@@ -142,6 +144,9 @@ actual object PluginRepository {
                     order("sort_order", Order.ASCENDING)
                 }
                 .decodeList<PluginRow>()
+
+            // The profile or account may have changed while the server was answering.
+            if (currentProfileId != effectiveProfileId || persistenceGeneration.value != generationAtStart) return@runCatching
 
             val urls = dedupeManifestUrls(rows.map { it.url })
             val existingState = _uiState.value
@@ -263,6 +268,8 @@ actual object PluginRepository {
                     val previous = _uiState.value.scrapers.associateBy { it.id }
                     fetchRepositoryData(manifestUrl, previous)
                 }
+                // A profile switch cancels this job; runCatching swallowed that.
+                ensureActive()
 
                 _uiState.update { state ->
                     if (state.repositories.none { it.manifestUrl == manifestUrl }) return@update state

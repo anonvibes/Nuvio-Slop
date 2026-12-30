@@ -146,6 +146,7 @@ private fun NativePlayerSurface(
                 ?.headers
                 .orEmpty()
         }
+        controller.subtitleHeaders = subtitleHeaders
         AutoSyncMpvCoordinator(
             scope = autoSyncScope,
             sourceUrl = sourceUrl,

@@ -1,5 +1,6 @@
 package com.nuvio.app.features.player.skip
 
+import com.nuvio.app.core.time.isEpisodeReleaseAired
 import com.nuvio.app.features.details.MetaVideo
 import com.nuvio.app.features.watching.domain.isShortPlaceholderDuration
 
@@ -122,6 +123,8 @@ object PlayerNextEpisodeRules {
 
     fun hasEpisodeAired(raw: String?): Boolean {
         val value = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return true
+        // A timestamp is an exact moment, as everywhere else; only a plain date is compared by calendar day.
+        if ('T' in value) isEpisodeReleaseAired(value)?.let { return it }
         val dateStr = when {
             value.length >= 10 -> value.substring(0, 10)
             else -> return true

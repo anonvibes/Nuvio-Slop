@@ -116,6 +116,9 @@ internal class SiloSignInFlow(
 
     fun backToAddress() {
         if (mutableState.value.busy) return
+        // Or a check still running could sign in to, or bring back, the server just left.
+        job?.cancel()
+        codeJob?.cancel()
         withdrawCode()
         mutableState.value = SiloSignInState()
     }

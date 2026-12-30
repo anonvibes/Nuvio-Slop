@@ -93,6 +93,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -267,6 +268,8 @@ class DesktopBridgeRuntime {
         AddonRepository.initialize()
         CollectionRepository.initialize()
         if (AppFeaturePolicy.pluginsEnabled) PluginRepository.initialize()
+        // Once, before any thread asks: a second caller does not wait for the first to finish loading.
+        com.nuvio.app.features.audiosync.ensureAudioSyncInitialized()
         StartupMarks.mark("repositories-loaded")
 
         // These only keep other pages up to date. Starting them before the screens have their session
@@ -317,16 +320,24 @@ class DesktopBridgeRuntime {
         scope.launch { com.nuvio.app.features.details.MetaScreenSettingsRepository.uiState.collect { emit("home", homeJson()) } }
 
         scope.launch { WatchProgressRepository.uiState.collect { emit("home", homeJson()) } }
-        later { WatchProgressRepository.uiState.collect { emit("homeExtras", HomeBridge.snapshot()) } }
+        later { WatchProgressRepository.uiState.collect { HomeBridge.rebuildUpNextIfHistoryChanged(); emit("homeExtras", HomeBridge.snapshot()) } }
         later { HomeBridge.updates.collect { emit("homeExtras", HomeBridge.snapshot()) } }
         later { com.nuvio.app.features.watchprogress.ContinueWatchingPreferencesRepository.uiState.collect { emit("homeExtras", HomeBridge.snapshot()) } }
-        later { com.nuvio.app.features.watched.WatchedRepository.uiState.collect { emit("homeExtras", HomeBridge.snapshot()) } }
+        later { com.nuvio.app.features.watched.WatchedRepository.uiState.collect { HomeBridge.rebuildUpNextIfHistoryChanged(); emit("homeExtras", HomeBridge.snapshot()) } }
         // Poster ticks: follow changes made on any page.
         later { com.nuvio.app.features.watched.WatchedRepository.uiState.collect { emit("homeWatched", DetailsExtrasBridge.watchedSnapshot(null, null)) } }
         later { com.nuvio.app.features.player.PlayerSettingsRepository.uiState.collect { emit("playbackSettings", PlaybackSettingsBridge.snapshot()) } }
         later {
             val preferences = com.nuvio.app.features.autosync.AutoSyncPreferencesRepository
             kotlinx.coroutines.flow.combine(preferences.preferredSubtitleAutoSyncOnStart, preferences.aggressiveMode, preferences.syncToleranceMs) { _, _, _ -> Unit }
+                .collect { emit("playbackSettings", PlaybackSettingsBridge.snapshot()) }
+        }
+        later {
+            val settings = com.nuvio.app.features.audiosync.AudioSyncSettings
+            // One update per percent of the speech model download is enough.
+            val model = com.nuvio.app.features.audiosync.SubtitleSyncStatus.speechModel
+                .distinctUntilChangedBy { it.copy(progress = (it.progress * 100).toInt().toFloat()) }
+            kotlinx.coroutines.flow.combine(settings.fallbackEnabled, settings.samplingMode, model) { _, _, _ -> Unit }
                 .collect { emit("playbackSettings", PlaybackSettingsBridge.snapshot()) }
         }
         later { com.nuvio.app.features.details.MetaScreenSettingsRepository.uiState.collect { emit("metadataSettings", MetadataSettingsBridge.snapshot()) } }
@@ -478,6 +489,8 @@ class DesktopBridgeRuntime {
             install(WebSockets)
             routing {
                 get("/plex-art") { plexArt?.serve(call) ?: call.respond(HttpStatusCode.NotFound) }
+                get("/silo-art") { plexArt?.serveSilo(call) ?: call.respond(HttpStatusCode.NotFound) }
+                get("/profile-background") { plexArt?.serveProfileBackground(call) ?: call.respond(HttpStatusCode.NotFound) }
                 post("/rpc") {
                     if (!authorized(call.request.headers["Authorization"])) {
                         call.respond(HttpStatusCode.Unauthorized, errorBody(null, epoch, "unauthorized", "Invalid bridge token"))
@@ -691,7 +704,7 @@ class DesktopBridgeRuntime {
     private val epochChangingMethods = setOf("session.signIn", "session.signUp", "session.guest", "session.signOut", "profiles.select", "profiles.delete")
     /** Lookups that can take seconds (YouTube extraction, add-on searches) and therefore run outside rpcMutex. */
     private val unserializedMethods = setOf("trailers.resolveHover", "trailers.resolve", "playbackSettings.chooseExternalPlayer", "random.pick", "downloads.qualityOptions")
-    private val epochOptionalMethods = setOf("session.snapshot", "session.signIn", "session.signUp", "session.guest", "playback.hostFullscreenChanged", "app.shutdown")
+    private val epochOptionalMethods = setOf("session.snapshot", "session.signIn", "session.signUp", "session.guest", "playback.hostFullscreenChanged", "app.visibility", "app.shutdown")
 
     private suspend fun dispatch(method: String, params: JsonObject, requestId: String): JsonElement = when (method) {
         "session.snapshot" -> sessionJson().also {
@@ -762,6 +775,7 @@ class DesktopBridgeRuntime {
         }
         "addons.snapshot" -> addonsJson()
         "addons.install" -> {
+            requireOwnAddons()
             val raw = params.str("url")
             val acceptTracking = params["acceptTracking"]?.jsonPrimitive?.booleanOrNull == true
             var consentNeeded: com.nuvio.app.features.addons.AddonManifest? = null
@@ -789,11 +803,11 @@ class DesktopBridgeRuntime {
                 }
             } ?: snapshot
         }
-        "addons.toggle" -> { AddonRepository.setAddonEnabled(params.str("id"), params.bool("enabled")); refreshHomeAfterAddonChange(); addonsJson() }
-        "addons.remove" -> { AddonRepository.removeAddon(params.str("id")); refreshHomeAfterAddonChange(); addonsJson() }
+        "addons.toggle" -> { requireOwnAddons(); AddonRepository.setAddonEnabled(params.str("id"), params.bool("enabled")); refreshHomeAfterAddonChange(); addonsJson() }
+        "addons.remove" -> { requireOwnAddons(); AddonRepository.removeAddon(params.str("id")); refreshHomeAfterAddonChange(); addonsJson() }
         "addons.refresh" -> { AddonRepository.refreshAddon(params.str("id"), forceRefresh = true); refreshHomeAfterAddonChange(); addonsJson() }
         "addons.refreshAll" -> { AddonRepository.refreshAll(); refreshHomeAfterAddonChange(); addonsJson() }
-        "addons.move" -> { AddonRepository.moveAddon(params.int("from"), params.int("to")); refreshHomeAfterAddonChange(); addonsJson() }
+        "addons.move" -> { requireOwnAddons(); AddonRepository.moveAddon(params.int("from"), params.int("to")); refreshHomeAfterAddonChange(); addonsJson() }
         "library.snapshot" -> libraryJson()
         "library.add" -> {
             val mediaId = params.str("id")
@@ -807,8 +821,10 @@ class DesktopBridgeRuntime {
         }
         "library.remove" -> {
             val mediaId = params.str("id")
-            val item = LibraryRepository.uiState.value.items.firstOrNull { it.id == mediaId }
-            if (item == null) LibraryRepository.remove(mediaId) else {
+            val mediaType = params.str("type")
+            val matches = LibraryRepository.uiState.value.items.filter { it.id == mediaId }
+            val item = matches.firstOrNull { it.type == mediaType } ?: matches.singleOrNull()
+            if (matches.isEmpty()) LibraryRepository.remove(mediaId) else if (item != null) {
                 val result = LibraryRepository.toggleSaved(item)
                 if (result.requiresRemovalConfirmation) error("This item requires removal confirmation")
             }
@@ -832,6 +848,8 @@ class DesktopBridgeRuntime {
             loadedVideoId = params.optionalStr("videoId")
             prepareRequest("details", requestId)
             MetaDetailsRepository.load(type, id)
+            // Loads what the progress provider needs to mark this show's episodes correctly.
+            if (type == "series") WatchProgressRepository.refreshEpisodeProgress(id)
             activateRequest("details", requestId)
             detailsJson(requestId)
         }
@@ -1099,7 +1117,8 @@ class DesktopBridgeRuntime {
             ?: AboutBridge.dispatch(method, params)
             ?: StreamSelectionBridge.dispatch(method, params) { id -> synchronized(streamRegistry) { streamRegistry[id]?.stream } }
             ?: return null
-        if (previousProfile != ProfileRepository.activeProfileId) {
+        // Slow lookups run beside profile switches, so a changed profile there was not their doing.
+        if (method !in unserializedMethods && previousProfile != ProfileRepository.activeProfileId) {
             updateProfileSync()
             advanceEpoch()
             HomeRepository.clear()
@@ -1393,6 +1412,9 @@ class DesktopBridgeRuntime {
         } }))
     }
 
+    private fun requireOwnAddons() = check(!AddonRepository.usesPrimaryProfileAddons()) {
+        "This profile uses the main profile's add-ons. Switch to the main profile to change them."
+    }
     private fun addonsJson() = buildJsonObject {
         put("items", JsonArray(AddonRepository.uiState.value.addons.map(::addonJson)))
     }

@@ -295,11 +295,16 @@ object StreamQualityClassifier {
     internal fun sdHeightOf(text: String): Int? =
         Regex("(576|540|480|360|240)p").find(text)?.groupValues?.get(1)?.toInt()
 
+    // Pixel counts come before words: "1080p UHD BluRay" is a 1080p file.
     internal fun resolutionOf(text: String): StreamResolutionTier = when {
-        Regex("(2160p|\\b4k\\b|\\buhd\\b|\\b4320p|8k\\b)").containsMatchIn(text) -> StreamResolutionTier.UHD_4K
-        Regex("(1080p|1080i|\\bfhd\\b)").containsMatchIn(text) -> StreamResolutionTier.FHD_1080
-        Regex("(720p|\\bhd\\b)").containsMatchIn(text) -> StreamResolutionTier.HD_720
-        Regex("(576p|540p|480p|360p|240p|\\bsd\\b|dvdrip|dvdscr)").containsMatchIn(text) -> StreamResolutionTier.SD
+        Regex("(2160p|\\b4320p)").containsMatchIn(text) -> StreamResolutionTier.UHD_4K
+        Regex("(1080p|1080i)").containsMatchIn(text) -> StreamResolutionTier.FHD_1080
+        Regex("720p").containsMatchIn(text) -> StreamResolutionTier.HD_720
+        Regex("(576p|540p|480p|360p|240p)").containsMatchIn(text) -> StreamResolutionTier.SD
+        Regex("\\b(4k|uhd|8k)\\b").containsMatchIn(text) -> StreamResolutionTier.UHD_4K
+        Regex("\\bfhd\\b").containsMatchIn(text) -> StreamResolutionTier.FHD_1080
+        Regex("\\bhd\\b").containsMatchIn(text) -> StreamResolutionTier.HD_720
+        Regex("(\\bsd\\b|dvdrip|dvdscr)").containsMatchIn(text) -> StreamResolutionTier.SD
         else -> StreamResolutionTier.UNKNOWN
     }
 

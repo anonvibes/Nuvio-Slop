@@ -105,13 +105,16 @@ function CustomThemeColors({ snapshot, onSaveColors, editing, onEditingChange }:
   const [selected, setSelected] = useState(0);
   const [hex, setHex] = useState(snapshot?.customThemeGradientEnabled ? initial[0] : initial[1]);
   const [error, setError] = useState('');
+  // Slider position: a hex value forgets the hue of greys and the saturation of black.
+  const [picked, setPicked] = useState<{ h: number; s: number; v: number } | null>(null);
   useEffect(() => {
-    if (snapshot?.customThemeColors?.length === 3) {
-      setColors(snapshot.customThemeColors);
-      setGradient(snapshot.customThemeGradientEnabled && new Set(snapshot.customThemeColors).size > 1);
-      setHex(snapshot.customThemeGradientEnabled ? snapshot.customThemeColors[0] : snapshot.customThemeColors[1]);
-    }
-  }, [snapshot?.customThemeColors.join('|'), snapshot?.customThemeGradientEnabled]);
+    setColors(initial);
+    setGradient(snapshot?.customThemeGradientEnabled === true && new Set(initial).size > 1);
+    setHex(snapshot?.customThemeGradientEnabled ? initial[0] : initial[1]);
+    setSelected(0);
+    setPicked(null);
+    setError('');
+  }, [initial.join('|'), snapshot?.customThemeGradientEnabled, editing]);
   const color = colors[gradient ? selected : 1] ?? colors[1];
   const updateColor = (value: string, index = gradient ? selected : 1) => {
     if (!/^#[\da-f]{6}$/i.test(value)) { setHex(value); return; }
@@ -121,7 +124,8 @@ function CustomThemeColors({ snapshot, onSaveColors, editing, onEditingChange }:
   };
   const swatches = ['#FF6B6B', '#FFB37A', '#D45C00', '#22D37C', '#4DE3FF', '#3185F5', '#B75AFF', '#EC70A9', '#FFFFFF'];
   const draft = gradient ? colors : [colors[1], colors[1], colors[1]];
-  const hsv = hexToHsv(color);
+  const hsv = picked && hsvToHex(picked.h, picked.s, picked.v) === color ? picked : hexToHsv(color);
+  const slide = (h: number, s: number, v: number) => { setPicked({ h, s, v }); updateColor(hsvToHex(h, s, v)); };
   const save = async () => {
     if (!/^#[\da-f]{6}$/i.test(hex)) { setError('Enter a valid six-digit hex color.'); return; }
     try { await onSaveColors(draft); onEditingChange(false); }
@@ -138,9 +142,9 @@ function CustomThemeColors({ snapshot, onSaveColors, editing, onEditingChange }:
       {gradient && <div className="custom-theme-color-slots">{colors.map((value, index) => <button key={index} type="button" className={selected === index ? 'selected' : ''} onClick={() => { setSelected(index); setHex(value); }}><i style={{ background: value }} /><strong>Color {index + 1}</strong><small>{value}</small></button>)}</div>}
       <div className="custom-theme-swatches" aria-label="Color presets">{swatches.map((value) => <button key={value} type="button" aria-label={value} aria-pressed={color === value} style={{ background: value }} onClick={() => updateColor(value)} />)}</div>
       <div className="custom-theme-channels">
-        <ColorChannel title="Hue" value={hsv.h} max={359} label={`${Math.round(hsv.h)}°`} gradient="linear-gradient(90deg,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)" onChange={(value) => updateColor(hsvToHex(value, hsv.s, hsv.v))} />
-        <ColorChannel title="Saturation" value={hsv.s * 100} max={100} label={`${Math.round(hsv.s * 100)}%`} gradient={`linear-gradient(90deg,#fff,${hsvToHex(hsv.h, 1, 1)})`} onChange={(value) => updateColor(hsvToHex(hsv.h, value / 100, hsv.v))} />
-        <ColorChannel title="Brightness" value={hsv.v * 100} max={100} label={`${Math.round(hsv.v * 100)}%`} gradient={`linear-gradient(90deg,#000,${hsvToHex(hsv.h, hsv.s, 1)})`} onChange={(value) => updateColor(hsvToHex(hsv.h, hsv.s, value / 100))} />
+        <ColorChannel title="Hue" value={hsv.h} max={359} label={`${Math.round(hsv.h)}°`} gradient="linear-gradient(90deg,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)" onChange={(value) => slide(value, hsv.s, hsv.v)} />
+        <ColorChannel title="Saturation" value={hsv.s * 100} max={100} label={`${Math.round(hsv.s * 100)}%`} gradient={`linear-gradient(90deg,#fff,${hsvToHex(hsv.h, 1, 1)})`} onChange={(value) => slide(hsv.h, value / 100, hsv.v)} />
+        <ColorChannel title="Brightness" value={hsv.v * 100} max={100} label={`${Math.round(hsv.v * 100)}%`} gradient={`linear-gradient(90deg,#000,${hsvToHex(hsv.h, hsv.s, 1)})`} onChange={(value) => slide(hsv.h, hsv.s, value / 100)} />
       </div>
       <label className="custom-theme-picker">Color<input type="color" value={/^#[\da-f]{6}$/i.test(color) ? color : '#B75AFF'} onChange={(event) => updateColor(event.target.value)} /></label>
       <label className="custom-theme-hex">Hex color<input value={hex} maxLength={7} aria-invalid={!!error} onChange={(event) => { const value = event.target.value; setHex(value); if (/^#[\da-f]{6}$/i.test(value)) updateColor(value); else setError('Enter a valid six-digit hex color.'); }} /></label>
@@ -320,7 +324,7 @@ function StreamsAppearanceSettings() {
       <div className="dialog-actions"><button type="button" className="button secondary" disabled={savingBadge} onClick={() => setBadgeUrlsOpen(false)}>Cancel</button></div>
     </Dialog>}
     {choice && <Dialog label={choice === 'placement' ? 'Badge position' : 'Stream background'} onClose={() => setChoice(null)} className="settings-choice-dialog"><h2>{choice === 'placement' ? 'Badge position' : 'Stream background'}</h2><div className="settings-dialog-options">{(choice === 'placement' ? [['TOP', 'Top'], ['BOTTOM', 'Bottom']] : [['Normal', 'Normal'], ['Cinematic', 'Cinematic']]).map(([value, label]) => <button key={value} className="settings-dialog-option" onClick={() => { void updateStream(choice === 'placement' ? 'streams.badges.setPlacement' : 'streams.badges.setBackgroundMode', choice === 'placement' ? { placement: value } : { mode: value }); setChoice(null); }}><span>{label}</span></button>)}</div><div className="dialog-actions"><button type="button" className="button secondary" onClick={() => setChoice(null)}>Done</button></div></Dialog>}
-    {previewUrl && (() => { const item = streams?.badges.rules.imports.find((entry) => entry.sourceUrl === previewUrl); if (!item) return null; const sections = item.groups.map((group) => ({ ...group, badges: item.filters.filter((filter) => filter.groupId === group.id && filter.isEnabled && filter.imageURL) })).filter((group) => group.badges.length); const ungrouped = item.filters.filter((filter) => filter.isEnabled && filter.imageURL && !item.groups.some((group) => group.id === filter.groupId)); return <Dialog label="Badge preview" onClose={() => setPreviewUrl(null)}><h2>Badge preview</h2><p className="muted">{item.sourceUrl}</p><div className="badge-preview-content">{[...sections, ...(ungrouped.length ? [{ id: 'other', name: 'Other', badges: ungrouped }] : [])].map((section) => <section key={section.id}><strong>{section.name || 'Badge group'}</strong><div>{section.badges.map((badge) => <span className="badge-preview-chip" key={badge.id} style={{ background: /^#[\da-f]{3}(?:[\da-f]{3})?(?:[\da-f]{2})?$/i.test(badge.tagColor) ? badge.tagColor : undefined }}>{badge.name}</span>)}</div></section>)}{!sections.length && !ungrouped.length && <p className="muted">This import has no enabled badge preview rules.</p>}</div><button className="button secondary" onClick={() => setPreviewUrl(null)}>Close</button></Dialog>; })()}
+    {previewUrl && (() => { const item = streams?.badges.rules.imports.find((entry) => entry.sourceUrl === previewUrl); if (!item) return null; const sections = item.groups.map((group) => ({ ...group, badges: item.filters.filter((filter) => filter.groupId === group.id && filter.isEnabled && filter.imageURL) })).filter((group) => group.badges.length); const ungrouped = item.filters.filter((filter) => filter.isEnabled && filter.imageURL && !item.groups.some((group) => group.id === filter.groupId)); return <Dialog label="Badge preview" onClose={() => setPreviewUrl(null)}><h2>Badge preview</h2><p className="muted">{item.sourceUrl}</p><div className="badge-preview-content">{[...sections, ...(ungrouped.length ? [{ id: 'other', name: 'Other', badges: ungrouped }] : [])].map((section) => <section key={section.id}><strong>{section.name || 'Badge group'}</strong><div>{section.badges.map((badge) => <span className="badge-preview-chip" key={badge.id} style={{ background: /^#[\da-f]{3}(?:[\da-f]{3})?(?:[\da-f]{2})?$/i.test(badge.tagColor) ? badge.tagColor.replace(/^#([\da-f]{2})([\da-f]{6})$/i, '#$2$1') : undefined }}>{badge.name}</span>)}</div></section>)}{!sections.length && !ungrouped.length && <p className="muted">This import has no enabled badge preview rules.</p>}</div><button className="button secondary" onClick={() => setPreviewUrl(null)}>Close</button></Dialog>; })()}
   </SettingsSubPage>;
 }
 
@@ -367,8 +371,8 @@ function ContinueWatchingSettings() {
 function ContentSettings() {
  const history=useSelector(current=>current.searchHistory);
  const [error,setError]=useState('');
- useEffect(()=>{void refreshFeature('searchHistory','search.historySnapshot').catch(cause=>setError(String(cause)));},[]);
- return <SettingsSubPage title="Content & Discovery">{error&&<InlineError message={error}/>}<h2 className="settings-group-title">Search</h2><section className="settings-section"><ControlRow title="Recent Searches" description="Save recent searches and show them when the search bar is focused." checked={history?.enabled??true} onChange={enabled=>{void call('search.historyEnabled',{enabled}).then(()=>refreshFeature('searchHistory','search.historySnapshot')).catch(cause=>setError(String(cause)));}}/></section><h2 className="settings-group-title">Sources</h2><div className="settings-nav-card"><Link className="settings-nav-row" to="/settings/content/addons"><span className="settings-nav-copy"><strong>Addons</strong><span>Install, remove, refresh, and sort your content sources.</span></span></Link><Link className="settings-nav-row" to="/settings/content/plugins"><span className="settings-nav-copy"><strong>Plugins</strong><span>Install JavaScript scraper repositories and test providers internally.</span></span></Link></div></SettingsSubPage>;
+ useEffect(()=>{void refreshFeature('searchHistory','search.historySnapshot').catch(cause=>setError(cause instanceof Error ? cause.message : String(cause)));},[]);
+ return <SettingsSubPage title="Content & Discovery">{error&&<InlineError message={error}/>}<h2 className="settings-group-title">Search</h2><section className="settings-section"><ControlRow title="Recent Searches" description="Save recent searches and show them when the search bar is focused." checked={history?.enabled??true} onChange={enabled=>{void call('search.historyEnabled',{enabled}).then(()=>refreshFeature('searchHistory','search.historySnapshot')).catch(cause=>setError(cause instanceof Error ? cause.message : String(cause)));}}/></section><h2 className="settings-group-title">Sources</h2><div className="settings-nav-card"><Link className="settings-nav-row" to="/settings/content/addons"><span className="settings-nav-copy"><strong>Addons</strong><span>Install, remove, refresh, and sort your content sources.</span></span></Link><Link className="settings-nav-row" to="/settings/content/plugins"><span className="settings-nav-copy"><strong>Plugins</strong><span>Install JavaScript scraper repositories and test providers internally.</span></span></Link></div></SettingsSubPage>;
 }
 
 export function AddonsSettings() {
@@ -401,7 +405,7 @@ function AccountSettings() {
   const session = useSelector(current => current.session);
   const [confirm,setConfirm]=useState(false);
   const [error,setError]=useState('');
-  return <SettingsSubPage title="Account"><section className="settings-section account-section"><h2>Account</h2><div className="account-info-row"><span>Status</span><strong>{session.email?'Signed in':'Anonymous'}</strong></div>{session.email&&<div className="account-info-row"><span>Email</span><strong>{session.email}</strong></div>}</section><button className="button primary full" onClick={()=>setConfirm(true)}>Sign Out</button>{error&&<InlineError message={error}/>} {confirm&&<Dialog label="Sign Out?" onClose={()=>setConfirm(false)}><h2>Sign Out?</h2><p>You will be returned to the login screen.</p><div className="dialog-actions"><button className="button secondary" onClick={()=>setConfirm(false)}>Cancel</button><button className="button primary" onClick={()=>{setConfirm(false);void actions.signOut().catch(cause=>setError(String(cause)));}}>Sign Out</button></div></Dialog>}</SettingsSubPage>;
+  return <SettingsSubPage title="Account"><section className="settings-section account-section"><h2>Account</h2><div className="account-info-row"><span>Status</span><strong>{session.email?'Signed in':'Anonymous'}</strong></div>{session.email&&<div className="account-info-row"><span>Email</span><strong>{session.email}</strong></div>}</section><button className="button primary full" onClick={()=>setConfirm(true)}>Sign Out</button>{error&&<InlineError message={error}/>} {confirm&&<Dialog label="Sign Out?" onClose={()=>setConfirm(false)}><h2>Sign Out?</h2><p>You will be returned to the login screen.</p><div className="dialog-actions"><button className="button secondary" onClick={()=>setConfirm(false)}>Cancel</button><button className="button primary" onClick={()=>{setConfirm(false);void actions.signOut().catch(cause=>setError(cause instanceof Error ? cause.message : String(cause)));}}>Sign Out</button></div></Dialog>}</SettingsSubPage>;
 }
 
 function ControlRow({ title, description, checked, onChange, icon: Icon, disabled = false }: { title: string; description?: string; checked: boolean; onChange: (checked: boolean) => void; icon?: typeof Moon; disabled?: boolean }) {

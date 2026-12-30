@@ -1,6 +1,7 @@
 package com.nuvio.app.features.autosync
 
 import com.nuvio.app.features.player.SubtitleSyncCue
+import io.ktor.utils.io.errors.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -204,6 +205,9 @@ internal object EmbeddedSubtitleTimelineLoader {
         } catch (cancel: CancellationException) {
             // External cancellation must remain observable and must never publish cache state.
             throw cancel
+        } catch (_: IOException) {
+            // A network error says nothing about the container either.
+            null
         } catch (_: Exception) {
             synchronized(cacheLock) {
                 cache[cacheKey] = CachedLoadResult(

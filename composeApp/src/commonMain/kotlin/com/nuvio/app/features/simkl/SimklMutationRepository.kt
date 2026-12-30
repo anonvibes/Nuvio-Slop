@@ -125,11 +125,13 @@ internal class SimklMutationService(
 object SimklMutationRepository : TrackingListWriter, TrackingHistoryWriter, TrackingScrobbler {
     override val providerId: TrackingProviderId = TrackingProviderId.SIMKL
 
-    private val service by lazy {
-        SimklMutationService(
+    /** One per write: it remembers which profile the write was made for. */
+    private fun service(): SimklMutationService {
+        val generation = SimklSyncRepository.writeGeneration()
+        return SimklMutationService(
             client = SimklApi.client,
             onMutationCommitted = { receipt ->
-                SimklSyncRepository.commitMutation(receipt)
+                SimklSyncRepository.commitMutation(receipt, generation)
                 if (receipt.requiresReconciliation) {
                     SimklSyncRepository.refreshAsync(
                         intent = TrackingRefreshIntent.INVALIDATED,
@@ -154,7 +156,7 @@ object SimklMutationRepository : TrackingListWriter, TrackingHistoryWriter, Trac
         destination: TrackingListStatus,
     ): TrackingMutationResult {
         if (!isActiveProfile(profileId)) return TrackingMutationResult(attemptedCount = 0)
-        return service.moveToList(items, destination)
+        return service().moveToList(items, destination)
     }
 
     override suspend fun removeFromList(
@@ -162,7 +164,7 @@ object SimklMutationRepository : TrackingListWriter, TrackingHistoryWriter, Trac
         items: Collection<TrackingMediaReference>,
     ): TrackingMutationResult {
         if (!isActiveProfile(profileId)) return TrackingMutationResult(attemptedCount = 0)
-        return service.removeFromList(items)
+        return service().removeFromList(items)
     }
 
     override suspend fun addToHistory(
@@ -176,7 +178,7 @@ object SimklMutationRepository : TrackingListWriter, TrackingHistoryWriter, Trac
             val enriched = snapshot.enrichMediaReference(item.media)
             item.copy(media = enriched.resolveAnimeEpisodeForSimkl())
         }
-        return service.addToHistory(resolved)
+        return service().addToHistory(resolved)
     }
 
     override suspend fun removeFromHistory(
@@ -184,7 +186,7 @@ object SimklMutationRepository : TrackingListWriter, TrackingHistoryWriter, Trac
         items: Collection<TrackingMediaReference>,
     ): TrackingMutationResult {
         if (!isActiveProfile(profileId)) return TrackingMutationResult(attemptedCount = 0)
-        return service.removeFromHistory(items)
+        return service().removeFromHistory(items)
     }
 
     override suspend fun scrobble(
@@ -193,16 +195,16 @@ object SimklMutationRepository : TrackingListWriter, TrackingHistoryWriter, Trac
         event: TrackingScrobbleEvent,
     ) {
         if (!isActiveProfile(profileId)) return
-        SimklSyncRepository.ensureLoaded()
+        val generation = SimklSyncRepository.writeGeneration()
         val enriched = SimklSyncRepository.state.value.snapshot.enrichMediaReference(event.media)
-        val result = service.scrobble(
+        val result = service().scrobble(
             action = action,
             event = event.copy(
                 media = enriched.resolveAnimeEpisodeForSimkl(),
             ),
         )
         if (action != TrackingScrobbleAction.START) {
-            SimklSyncRepository.commitScrobble(result)
+            SimklSyncRepository.commitScrobble(result, generation)
         }
     }
 

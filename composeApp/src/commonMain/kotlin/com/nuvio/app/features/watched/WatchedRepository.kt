@@ -808,7 +808,7 @@ object WatchedRepository {
     }
 
     internal fun markWatchedLocally(items: Collection<WatchedItem>) {
-        markWatched(items = items, trackerHistorySync = WatchedTrackerHistorySync.Skip, syncRemote = false)
+        markWatched(items = items, trackerHistorySync = WatchedTrackerHistorySync.Skip, syncRemote = false, keepDates = true)
     }
 
     internal fun unmarkWatchedLocally(items: Collection<WatchedItem>) {
@@ -819,13 +819,16 @@ object WatchedRepository {
         items: Collection<WatchedItem>,
         trackerHistorySync: WatchedTrackerHistorySync,
         syncRemote: Boolean = true,
+        keepDates: Boolean = false,
     ) {
         ensureLoaded()
         if (items.isEmpty()) return
         val source = activeSource
         val markedAt = WatchedClock.nowEpochMs()
         val timestampedItems = items.map { watchedItem ->
-            watchedItem.copy(markedAtEpochMs = markedAt)
+            watchedItem.copy(
+                markedAtEpochMs = watchedItem.markedAtEpochMs.takeIf { keepDates && it > 0L } ?: markedAt,
+            )
         }
         itemsStore.update { nuvioItems, providerItems, dirtyNuvioKeys, dirtyProviderKeys ->
             val targetItems = source.providerId
@@ -1540,7 +1543,9 @@ internal fun acknowledgeSuccessfulWatchedPush(
     pushedItems: Collection<WatchedItem>,
 ): Set<String> {
     val remainingDirtyKeys = dirtyKeys.toMutableSet()
+    // Server titles are never uploaded to Nuvio Sync, so they stay unsent and a full pull keeps them.
     pushedItems
+        .filterNot(ServerWatched::isServerItem)
         .map(WatchedItem::normalizedMarkedAt)
         .forEach { pushedItem ->
             val key = watchedItemKey(

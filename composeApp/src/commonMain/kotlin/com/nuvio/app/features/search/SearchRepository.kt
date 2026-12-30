@@ -35,6 +35,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -144,11 +145,7 @@ object SearchRepository {
             requests.map { request -> suspend { request.toSection(forceRefresh = forceRefresh) } } +
                 serverSearches.map { ref ->
                     suspend {
-                        ServerCatalog.searchSection(ref, normalizedQuery).also { section ->
-                            require(section.items.isNotEmpty()) {
-                                getString(Res.string.search_error_no_results_for_catalog, section.title)
-                            }
-                        }
+                        ServerCatalog.searchSection(ref, normalizedQuery)
                     }
                 }
         if (canReuseRequestState(forceRefresh, requestKey, lastRequestKey)) return
@@ -208,9 +205,10 @@ object SearchRepository {
             val completedResults = results.filterNotNull()
             val sections = results.orderedSections()
             val firstFailure = completedResults.firstNotNullOfOrNull { result -> result.error?.let { it.serverMessage() ?: it.message } }
-            val allFailed = completedResults.isNotEmpty() && completedResults.all { it.error != null }
+            // With nothing to show, a catalog that failed matters more than the ones that had no match.
+            val failed = sections.isEmpty() && completedResults.any { it.error != null }
             // A failed search is not a result to reuse: Retry must ask again.
-            if (allFailed) lastRequestKey = null
+            if (failed) lastRequestKey = null
 
             _uiState.value = SearchUiState(
                 isLoading = sections.isEmpty() && hasPendingAddonManifests,
@@ -218,10 +216,10 @@ object SearchRepository {
                 emptyStateReason = when {
                     sections.isNotEmpty() -> null
                     hasPendingAddonManifests -> null
-                    allFailed -> SearchEmptyStateReason.RequestFailed
+                    failed -> SearchEmptyStateReason.RequestFailed
                     else -> SearchEmptyStateReason.NoResults
                 },
-                errorMessage = if (allFailed) firstFailure else null,
+                errorMessage = if (failed) firstFailure else null,
             )
         }
     }
@@ -493,9 +491,6 @@ object SearchRepository {
             it.patternForScreen(com.nuvio.app.core.poster.CustomPosterScreen.SEARCH)
         }
         val items = page.items.withCustomPosterUrls(posterPattern)
-        require(items.isNotEmpty()) {
-            getString(Res.string.search_error_no_results_for_catalog, catalogName)
-        }
 
         return HomeCatalogSection(
             key = "${manifest.id}:search:$type:$catalogId:${query.lowercase()}",
@@ -606,7 +601,8 @@ object SearchRepository {
                     )
                 },
                 onFailure = { error ->
-                    if (error is CancellationException) {
+                    // A media server changing mid-request also throws this, with this job still wanted.
+                    if (error is CancellationException && !isActive) {
                         log.d {
                             "Discover request cancelled catalogKey=${selectedCatalog.key} addon=${selectedCatalog.addonName} " +
                                 "type=${selectedCatalog.type} catalogId=${selectedCatalog.catalogId} " +
@@ -624,12 +620,16 @@ object SearchRepository {
                             "type=${selectedCatalog.type} catalogId=${selectedCatalog.catalogId} " +
                             "genre=${current.selectedGenre ?: "<all>"} skip=$requestedSkip url=$requestUrl"
                     }
+                    // Not a result to reuse: opening Discover again must ask again.
+                    lastDiscoverRequestKey = null
                     _discoverUiState.value = latest.copy(
                         items = if (reset) emptyList() else latest.items,
                         isLoading = false,
                         nextSkip = null,
                         emptyStateReason = DiscoverEmptyStateReason.RequestFailed,
-                        errorMessage = error.message ?: getString(Res.string.discover_empty_load_failed_message),
+                        errorMessage = error.serverMessage()
+                            ?: error.message?.takeUnless { error is CancellationException }
+                            ?: getString(Res.string.discover_empty_load_failed_message),
                     )
                 },
             )
@@ -678,7 +678,7 @@ private data class IndexedSearchResult(
 )
 
 private fun Array<IndexedSearchResult?>.orderedSections(): List<HomeCatalogSection> =
-    mapNotNull { result -> result?.section }
+    mapNotNull { result -> result?.section?.takeIf { it.items.isNotEmpty() } }
 
 private fun CatalogPage.withUnreleasedFilter(): CatalogPage {
     if (!HomeCatalogSettingsRepository.snapshot().hideUnreleasedContent) return this

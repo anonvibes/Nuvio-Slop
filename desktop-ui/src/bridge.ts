@@ -186,8 +186,10 @@ function acceptEvent(event: Event) {
       // and must not linger in UI state, where a stale flag would look like a
       // pending request to every later reader of the playback snapshot.
       {
-        const { toggleHostFullscreen: _dropped, ...fields } = data as Partial<PlaybackState> & { toggleHostFullscreen?: unknown };
+        const { toggleHostFullscreen: _dropped, openParty, ...fields } = data as Partial<PlaybackState> & { toggleHostFullscreen?: unknown; openParty?: unknown };
         void _dropped;
+        // One-off request from the player's "Watch with the party"; the app shell navigates.
+        if (openParty) window.dispatchEvent(new CustomEvent('nuvio:open-party', { detail: openParty }));
         update((current) => {
           const merged = { ...current.playback, ...fields };
           delete (merged as Record<string, unknown>).toggleHostFullscreen;
@@ -394,8 +396,8 @@ async function changeProfileEpoch(action: () => Promise<unknown>, showLoading = 
     await reconcile();
   } catch (error) {
     sessionEpochReady = true;
-    replayBufferedEvents(activeEpoch ?? 0);
     publish({ ...previousState, status: state.status, session: { ...previousSession, error: errorMessage(error) } });
+    replayBufferedEvents(activeEpoch ?? 0);
     throw error;
   }
 }
@@ -431,7 +433,7 @@ export const actions = {
     const profile = state.session.profiles.find(item => item.id === id);
     const profiles = state.featureSnapshots.profiles as ProfilesSnapshot | undefined;
     const record = profiles?.items.find(item => item.id === id);
-    if (profile) update(current => ({ ...current, profileTransition: { profile, backgroundUrl: record?.backgroundUrl, ready: false } }));
+    if (profile) update(current => ({ ...current, profileTransition: { profile, backgroundUrl: record?.backgroundUrl || profiles?.backgrounds?.find(item => item.id === record?.backgroundId)?.url, ready: false } }));
     try {
       // Keep the profile list (and its avatar URLs) so the chosen card does not fall back
       // to its initial letter while the new profile loads; refresh it once the switch lands.

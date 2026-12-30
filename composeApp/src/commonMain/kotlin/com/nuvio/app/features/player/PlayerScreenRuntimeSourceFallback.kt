@@ -6,6 +6,8 @@ import com.nuvio.app.features.addons.enabledAddons
 import com.nuvio.app.features.debrid.DebridSettingsRepository
 import com.nuvio.app.features.debrid.DirectDebridPlayableResult
 import com.nuvio.app.features.debrid.DirectDebridPlaybackResolver
+import com.nuvio.app.features.details.MetaDetailsRepository
+import com.nuvio.app.features.downloads.DownloadRuntimeResolver
 import com.nuvio.app.features.streams.StreamAutoPlayMode
 import com.nuvio.app.features.streams.StreamAutoPlaySelector
 import com.nuvio.app.core.ui.NuvioToastController
@@ -160,6 +162,7 @@ private fun PlayerScreenRuntime.startSourceFallback(
         try {
             // Joins the shared source search, so results the stream screen already found are reused.
             PlayerStreamsRepository.loadSources(
+                contentTitle = title,
                 type = contentType ?: parentMetaType,
                 parentMetaId = parentMetaId,
                 videoId = videoId,
@@ -176,6 +179,11 @@ private fun PlayerScreenRuntime.startSourceFallback(
                     triedKeys = sourceFallbackTriedKeys,
                     failedAddonId = failedAddonId,
                     failedInfoHash = failedInfoHash,
+                    contentTitle = title,
+                    runtimeSeconds = DownloadRuntimeResolver.runtimeSeconds(
+                        MetaDetailsRepository.peek(contentType ?: parentMetaType, parentMetaId),
+                        videoId,
+                    ),
                 )
                 if (next == null) {
                     val searchDone = state.emptyStateReason != null || (!state.isAnyLoading && state.groups.isNotEmpty())
@@ -225,6 +233,9 @@ internal fun nextSourceFallbackCandidate(
     installedAddonNames: Set<String> = AddonRepository.uiState.value.addons.enabledAddons().map { it.displayTitle }.toSet(),
     debridEnabled: Boolean = DebridSettingsRepository.snapshot().canResolvePlayableLinks,
     activeResolverProviderId: String? = DebridSettingsRepository.snapshot().activeResolverProviderId,
+    runtimeSeconds: Long? = null,
+    contentTitle: String? = null,
+    preferMatchingReleaseTitles: Boolean = DebridSettingsRepository.snapshot().streamPreferences.preferMatchingReleaseTitles,
 ): StreamItem? {
     val untried = streams.filterNot { stream ->
         val key = stream.playerSourceIdentityKey()
@@ -242,6 +253,9 @@ internal fun nextSourceFallbackCandidate(
         selectedPlugins = settings.streamAutoPlaySelectedPlugins,
         debridEnabled = debridEnabled,
         activeResolverProviderId = activeResolverProviderId,
+        runtimeSeconds = runtimeSeconds,
+        contentTitle = contentTitle,
+        preferMatchingReleaseTitles = preferMatchingReleaseTitles,
     ).readyStreams.firstOrNull()
 }
 

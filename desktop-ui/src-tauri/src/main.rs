@@ -396,6 +396,7 @@ const ALLOWED_METHODS: &[&str] = &[
     "homePreferences.setFollowAddonsOrder",
     "random.pick",
     "playbackSettings.chooseExternalPlayer",
+    "playbackSettings.speechModel",
 ];
 
 fn request_is_allowed(request: &BridgeRequest) -> bool {

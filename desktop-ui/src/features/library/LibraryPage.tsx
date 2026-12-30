@@ -68,21 +68,21 @@ export function LibraryPage() {
   useEffect(() => { setSelectedList(''); setSelectedType(''); }, [profileId, extras?.source]);
   const layout = extras?.layout === 'vertical' ? 'vertical' : 'horizontal';
   const selectedSection = extras?.sections.find(section => section.type === selectedList);
-  useEffect(() => { void refreshFeature('libraryExtras', 'library.extras').catch(cause => setError(String(cause))); }, []);
+  useEffect(() => { void refreshFeature('libraryExtras', 'library.extras').catch(cause => setError(cause instanceof Error ? cause.message : String(cause))); }, []);
   // Retained Library keeps local filters/mode/scroll, but local repository
   // data can change from Details or Settings while it is hidden.
   useTabActivated(() => {
-    void refreshFeature('libraryExtras', 'library.extras').catch(cause => setError(String(cause)));
-    if (mode === 'cloud') void refreshFeature('cloud').catch(cause => setError(String(cause)));
-    if (mode === 'watched') void refreshFeature('watched').catch(cause => setError(String(cause)));
+    void refreshFeature('libraryExtras', 'library.extras').catch(cause => setError(cause instanceof Error ? cause.message : String(cause)));
+    if (mode === 'cloud') void refreshFeature('cloud').catch(cause => setError(cause instanceof Error ? cause.message : String(cause)));
+    if (mode === 'watched') void refreshFeature('watched').catch(cause => setError(cause instanceof Error ? cause.message : String(cause)));
   });
   useLayoutEffect(() => {
     if (active) return;
     // The cloud file picker is a transient view, not a tab-level filter.
     setSelectedCloudItem(null);
   }, [active]);
-  useEffect(() => { if (mode === 'cloud') { setSelectedCloudItem(null); void refreshFeature('cloud').catch(cause => setError(String(cause))); } }, [mode]);
-  useEffect(() => { if (mode === 'watched') void refreshFeature('watched').catch(cause => setError(String(cause))); }, [mode]);
+  useEffect(() => { if (mode === 'cloud') { setSelectedCloudItem(null); void refreshFeature('cloud').catch(cause => setError(cause instanceof Error ? cause.message : String(cause))); } }, [mode]);
+  useEffect(() => { if (mode === 'watched') void refreshFeature('watched').catch(cause => setError(cause instanceof Error ? cause.message : String(cause))); }, [mode]);
   const run = async (method: string, params: Record<string, unknown>, topic = 'libraryExtras') => { setError(''); try { await call(method, params); await refreshFeature(topic, topic === 'libraryExtras' ? 'library.extras' : `${topic}.snapshot`); } catch(cause) { setError(cause instanceof Error ? cause.message : String(cause)); } };
   const flatItems = useMemo(() => {
     const result = [...library.items];
@@ -180,8 +180,8 @@ export function LibraryPage() {
       {!library.loading && !hasContent && <EmptyState title="No saved titles" message="Save titles from their details page to add them here." icon={<LibraryBig />} />}
       {!library.loading && hasContent && <>
         {savedControls}
-        {layout === 'horizontal' && shelfSections.map(section => <Shelf className="library-shelf" key={section.type} scrollResetKey={extras?.sort ?? 'added_desc'} showPosterRating={false} shelf={{ key: `library:${section.type}`, title: sectionTitle(section), subtitle: '', items: projectLibraryItems(library.items, section.items), hasMore: false }} />)}
-        {layout === 'vertical' && <div className="library-grid" ref={gridRef} style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>{removalPaged.map(item => { const key = mediaKey(item.type, item.id); const bursting = removal.bursting.has(key); return <div key={key} data-flip-key={key} className={bursting ? 'is-disintegrating' : undefined}>{bursting && <span className="disintegration-burst" aria-hidden="true"><i/><i/><i/><i/><i/><i/><i/><i/><i/><i/></span>}<Poster item={item} onRemoveAction={(entry, operation) => void removal.remove(entry, operation).catch((cause) => setError(String(cause)))} /></div>; })}{Array.from({ length: pendingCount }, (_, index) => <div key={`skeleton-${index}`}><PosterLoadingCard variant="poster" /></div>)}</div>}
+        {layout === 'horizontal' && shelfSections.map(section => <Shelf className="library-shelf" plainTitle key={section.type} scrollResetKey={extras?.sort ?? 'added_desc'} showPosterRating={false} shelf={{ key: `library:${section.type}`, title: sectionTitle(section), subtitle: '', items: projectLibraryItems(library.items, section.items), hasMore: false }} />)}
+        {layout === 'vertical' && <div className="library-grid" ref={gridRef} style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>{removalPaged.map(item => { const key = mediaKey(item.type, item.id); const bursting = removal.bursting.has(key); return <div key={key} data-flip-key={key} className={bursting ? 'is-disintegrating' : undefined}>{bursting && <span className="disintegration-burst" aria-hidden="true"><i/><i/><i/><i/><i/><i/><i/><i/><i/><i/></span>}<Poster item={item} onRemoveAction={(entry, operation) => void removal.remove(entry, operation).catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)))} /></div>; })}{Array.from({ length: pendingCount }, (_, index) => <div key={`skeleton-${index}`}><PosterLoadingCard variant="poster" /></div>)}</div>}
       </>}
     </>}
     {mode === 'watched' && <>
@@ -212,7 +212,7 @@ export function LibraryPage() {
     {mode === 'cloud' && <>
       {cloud?.loading && <div className="loading-block">Refreshing cloud library…</div>}
       {cloud?.enabled === false && <EmptyState title="Cloud library is disabled" message="Enable it in the debrid service settings." icon={<LibraryBig />} />}
-      {cloud?.loaded && !cloud.providers.length && <EmptyState title="No connected cloud services" message="Connect a supported debrid provider in Settings to browse cloud files." icon={<LibraryBig />} />}
+      {cloud?.loaded && cloud.enabled && !cloud.providers.length && <EmptyState title="No connected cloud services" message="Connect a supported debrid provider in Settings to browse cloud files." icon={<LibraryBig />} />}
       {cloud?.providers.filter(provider => !cloudProvider || provider.id === cloudProvider).map(provider => {
         const visibleItems = provider.items.filter(item => (!cloudType || item.type === cloudType) && (item.name.toLowerCase().includes(cloudQuery.toLowerCase()) || item.files.some(file => file.name.toLowerCase().includes(cloudQuery.toLowerCase()))));
         const selectedItem = visibleItems.find(item => item.key === selectedCloudItem);

@@ -1021,6 +1021,7 @@ object WatchProgressRepository {
 
         val fingerprint = readiness.fingerprint
         if (!metadataResolutionRetryCoordinator.requestForProviders(fingerprint)) return
+        clearMetadataEnrichmentAttempts()
         resolveRemoteMetadata()
     }
 
@@ -1157,6 +1158,7 @@ object WatchProgressRepository {
                     currentProviderFingerprint = currentReadiness.fingerprint.takeIf { currentReadiness.isReady },
                 )
                 if (shouldRetry && hasLoaded && activeProgressProvider()?.providesCompleteMetadata != true) {
+                    clearMetadataEnrichmentAttempts()
                     resolveRemoteMetadata()
                 } else {
                     scheduleIncompleteMetadataRetryIfNeeded(
@@ -1179,7 +1181,7 @@ object WatchProgressRepository {
         if (!hasLoaded || activeProgressProvider()?.providesCompleteMetadata == true) return
         if (!isActiveOperation(profileId, generation)) return
 
-        val stillMissingKeys = localEntriesSnapshot()
+        val stillMissingKeys = currentEntries()
             .filter(WatchProgressEntry::needsRemoteMetadataEnrichment)
             .continueWatchingEntries(limit = WATCH_PROGRESS_METADATA_RESOLUTION_LIMIT)
             .map { "${it.parentMetaId}|${it.contentType}" }
@@ -1293,7 +1295,10 @@ object WatchProgressRepository {
             }
             val locallyRemovedEntries = removeStoredLocalEntries(entriesToRemove)
             provider.applyOptimisticRemoval(entriesToRemove)
-            if (locallyRemovedEntries.isNotEmpty()) persist()
+            if (locallyRemovedEntries.isNotEmpty()) {
+                persist()
+                pushDeleteToServer(locallyRemovedEntries)
+            }
             publish()
             if (entriesToRemove.isNotEmpty()) {
                 syncScope.launch {
@@ -1337,7 +1342,10 @@ object WatchProgressRepository {
         activeProgressProvider()?.let { provider ->
             val locallyRemovedEntries = removeStoredLocalEntries(entriesToRemove)
             provider.applyOptimisticRemoval(entriesToRemove)
-            if (locallyRemovedEntries.isNotEmpty()) persist()
+            if (locallyRemovedEntries.isNotEmpty()) {
+                persist()
+                pushDeleteToServer(locallyRemovedEntries)
+            }
             publish()
             syncScope.launch {
                 removeProviderProgress(provider, entriesToRemove, "remove playback progress")
@@ -1609,7 +1617,6 @@ object WatchProgressRepository {
     }
 
     private fun pushDeleteToServer(entries: Collection<WatchProgressEntry>) {
-        if (activeSource.providerId != null) return
         val removedAt = WatchProgressClock.nowEpochMs()
         pendingDeletes.update { deletes ->
             deletes + entries.associate { it.resolvedProgressKey() to it.copy(lastUpdatedEpochMs = removedAt) }

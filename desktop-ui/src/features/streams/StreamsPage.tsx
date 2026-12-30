@@ -21,7 +21,7 @@ type Selection = {
   autoPlay: { enabled: boolean; overlayVisible: boolean; message: string | null };
   badges: { showFileSize: boolean; showAddonLogo: boolean; placement?: string; backgroundMode?: string };
 };
-type PlaybackSettings = { showPlayerLoadingStatus: boolean; streamAutoPlayMode?: string; streamAutoPlayRegex?: string };
+type PlaybackSettings = { showPlayerLoadingStatus: boolean; streamAutoPlayMode?: string; streamAutoPlayRegexUsable?: boolean };
 // Playback failures that do not depend on the chosen stream; auto-play must not skip past them.
 const TITLE_LEVEL_PLAYBACK_ERRORS = new Set([
   'DETAILS_UNAVAILABLE',
@@ -57,13 +57,9 @@ export function streamAddonNames(addons: Addons | undefined, type: string) {
     .map(addon => addon.name))];
 }
 
-export function isAutomaticStreamSelectionEnabled(mode: string | undefined, regex: string | undefined) {
-  if (mode === 'FIRST_STREAM') return true;
-  if (mode !== 'REGEX_MATCH') return false;
-  const pattern = regex?.trim() ?? '';
-  if (!pattern || !/[\p{L}\p{N}]/u.test(pattern)) return false;
-  try { new RegExp(pattern, 'i'); return true; }
-  catch { return false; }
+/** Kotlin runs the pattern, so it also says whether the pattern is usable. */
+export function isAutomaticStreamSelectionEnabled(mode: string | undefined, regexUsable: boolean | undefined) {
+  return mode === 'FIRST_STREAM' || (mode === 'REGEX_MATCH' && !!regexUsable);
 }
 
 export function StreamsPage() {
@@ -108,6 +104,15 @@ export function StreamsPage() {
   const [playbackStarting, setPlaybackStarting] = useState<{ resolvingDebrid: boolean } | null>(null);
   const [contextMenu, setContextMenu] = useState<{ stream: Stream; x: number; y: number } | null>(null);
   const menuNav = useMenuNav();
+  useEffect(() => {
+    if (!qualityOpen) return;
+    const dismiss = (event: MouseEvent) => { if (!(event.target instanceof Element) || !event.target.closest('.streams-quality-wrap')) setQualityOpen(false); };
+    // preventDefault keeps the same press from also going back a page.
+    const keydown = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); setQualityOpen(false); } };
+    document.addEventListener('mousedown', dismiss);
+    document.addEventListener('keydown', keydown);
+    return () => { document.removeEventListener('mousedown', dismiss); document.removeEventListener('keydown', keydown); };
+  }, [qualityOpen]);
   const playback = useSelector(current => current.playback);
   // The details snapshot survives navigation. Only use it for this title;
   // Continue Watching can start playback without loading its details first.
@@ -166,7 +171,7 @@ export function StreamsPage() {
       if (cancelStartingPlayback.current) { startingStreamId.current = null; return; }
       startingStreamId.current = null;
       setPlaybackStarting(null);
-      if (cause instanceof BridgeError && cause.code === 'P2P_CONSENT_REQUIRED') setConsent(streamId);
+      if (cause instanceof BridgeError && cause.code === 'P2P_CONSENT_REQUIRED') { setConsent(streamId); setError(''); }
       else {
         setError(cause instanceof Error ? cause.message : String(cause));
         // Only move auto-play to the next stream when this stream is the problem.
@@ -229,11 +234,11 @@ export function StreamsPage() {
   const setFilter = async (addonId: string) => {
     setProvider(addonId);
     try { await call('streams.filter.set', { addonId: addonId === 'all' ? null : addonId }); }
-    catch (cause) { setError(String(cause)); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
   };
   const setDownloadFilter = async (mode: string) => {
     try { await call('streams.downloadFilter.set', { mode }); setError(''); }
-    catch (cause) { setError(String(cause)); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
   };
   const refreshStreams = () => { setError(''); void actions.loadStreams(type, videoId, id, loadSeason, loadEpisode, manual); };
   const download = async (streamId: string, replaceConfirmed = false) => {
@@ -254,7 +259,7 @@ export function StreamsPage() {
   const providerChips = streams.groups.filter(group => group.streams.length || group.loading);
   const hasStreams = groupsWithItems.some(group => group.streams.length > 0);
   const isStreamsLoading = streams.loading || groups.some(group => group.loading);
-  const autoSelectionEnabled = isAutomaticStreamSelectionEnabled(playbackLoadingSettings?.streamAutoPlayMode, playbackLoadingSettings?.streamAutoPlayRegex);
+  const autoSelectionEnabled = isAutomaticStreamSelectionEnabled(playbackLoadingSettings?.streamAutoPlayMode, playbackLoadingSettings?.streamAutoPlayRegexUsable);
   // Not while asking about peer-to-peer: the question is drawn over the list.
   const waitingForAutomaticSelection = !manual && !consent && (
     (!playbackSettingsReady && isStreamsLoading)
@@ -327,8 +332,8 @@ export function StreamsPage() {
           </div>
         </div>
         <div className="streams-provider-row" aria-label="Stream providers">
-          <div className="streams-provider-filters">
-            <button className="streams-filter-chip streams-refresh-chip" onClick={refreshStreams} aria-label="Refresh streams" title="Refresh streams"><RefreshCw className={streams.loading ? 'spin' : ''} size={19} /></button>
+          <div className="streams-provider-filters" data-gamepad-tabs>
+            <button data-gamepad-not-tab className="streams-filter-chip streams-refresh-chip" onClick={refreshStreams} aria-label="Refresh streams" title="Refresh streams"><RefreshCw className={streams.loading ? 'spin' : ''} size={19} /></button>
             <button className={`streams-filter-chip ${provider === 'all' ? 'selected' : ''}`} aria-pressed={provider === 'all'} onClick={() => void setFilter('all')}>All</button>
             {providerChips.map(group => <button className={`streams-filter-chip ${provider === group.id ? 'selected' : ''}`} key={group.id} aria-pressed={provider === group.id} onClick={() => void setFilter(group.id)}>{group.name}</button>)}
           </div>

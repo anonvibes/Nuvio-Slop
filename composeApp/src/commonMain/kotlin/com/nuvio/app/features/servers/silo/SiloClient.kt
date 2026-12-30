@@ -6,7 +6,9 @@ import com.nuvio.app.core.sync.SyncClientIdentity
 import com.nuvio.app.features.servers.ServerException
 import com.nuvio.app.features.servers.ServerFailure
 import com.nuvio.app.features.servers.mediabrowser.buildUrl
+import com.nuvio.app.isDesktop
 import com.nuvio.app.isIos
+import com.nuvio.app.isWindows
 import io.ktor.client.HttpClient
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareRequest
@@ -44,7 +46,11 @@ internal class SiloClient(
 
     /** The name the server shows for this device in its list of signed-in devices. */
     val deviceName: String
-        get() = "Nuvio on ${if (isIos) "iOS" else "Android"}"
+        get() = "Nuvio on " + when {
+            isIos -> "iOS"
+            isDesktop -> if (isWindows) "Windows" else "Mac"
+            else -> "Android"
+        }
 
     val deviceHeaders: Map<String, String>
         get() = mapOf(

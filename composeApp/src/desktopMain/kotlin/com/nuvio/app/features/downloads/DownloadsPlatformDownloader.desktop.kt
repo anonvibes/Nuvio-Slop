@@ -1,6 +1,7 @@
 package com.nuvio.app.features.downloads
 
 import com.nuvio.app.core.storage.DesktopStorage
+import com.nuvio.app.features.player.encodeIllegalUrlCharacters
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -67,6 +68,7 @@ internal suspend fun copyDesktopDownload(
             throw error
         }
         reads.incrementAndGet()
+        currentCoroutineContext().ensureActive()
         if (count < 0) break
         if (count == 0) continue
         if (endExclusive != null && count > endExclusive - transferred) {
@@ -114,7 +116,11 @@ internal actual object DownloadsPlatformDownloader {
         val job = SupervisorJob()
         val scope = CoroutineScope(job + Dispatchers.IO)
 
+        // A paused transfer of the same file must let go of it before this one appends to it.
+        val previous = runningWorkers[request.destinationFileName]
+
         val worker = scope.launch {
+            previous?.join()
             val destination = File(downloadsDir, request.destinationFileName)
             val tempFile = File(downloadsDir, "${request.destinationFileName}.part")
 
@@ -126,6 +132,7 @@ internal actual object DownloadsPlatformDownloader {
                 val bytesBeforeAttempt = tempFile.partialLength()
                 try {
                     val totalBytes = transferToTempFile(request, tempFile, onProgress)
+                    ensureActive()
 
                     if (destination.exists()) {
                         destination.delete()
@@ -139,12 +146,13 @@ internal actual object DownloadsPlatformDownloader {
                     onSuccess(destination.toURI().toString(), totalBytes ?: finalSize)
                     return@launch
                 } catch (error: CancellationException) {
-                    onPaused()
+                    // Only the handle cancels, and whoever called it has already set the status.
                     throw error
                 } catch (error: IOException) {
                     if (tempFile.partialLength() > bytesBeforeAttempt) {
                         failedAttemptsWithoutProgress = 0
                     }
+                    ensureActive()
                     failedAttemptsWithoutProgress++
                     if (failedAttemptsWithoutProgress > MaxTransientRetries) {
                         onFailure(error.message?.takeIf { it.isNotBlank() && it != "closed" } ?: "Connection lost")
@@ -152,6 +160,7 @@ internal actual object DownloadsPlatformDownloader {
                     }
                     delay(retryDelayMs(failedAttemptsWithoutProgress))
                 } catch (error: Throwable) {
+                    ensureActive()
                     onFailure(error.message ?: "Download failed")
                     return@launch
                 }
@@ -283,7 +292,7 @@ internal actual object DownloadsPlatformDownloader {
         rangeStart: Long?,
     ): HttpResponse<java.io.InputStream> {
         val builder = HttpRequest.newBuilder()
-            .uri(URI(request.sourceUrl))
+            .uri(URI(encodeIllegalUrlCharacters(request.sourceUrl)))
             .timeout(Duration.ofSeconds(60))
             .GET()
         request.sourceHeaders.forEach { (key, value) ->

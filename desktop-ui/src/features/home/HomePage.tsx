@@ -95,7 +95,7 @@ export function HomePage() {
   const [extrasSnapshotState, setExtrasSnapshotState] = useState<{ profileId: number | null; settled: boolean }>({ profileId: null, settled: false });
   const generation = useRef(0);
   const swipeStart = useRef<number | null>(null);
-  const heroDrag = useRef<{ startX: number; dx: number; dragging: boolean; startT: number; lastX: number; lastT: number } | null>(null);
+  const heroDrag = useRef<{ startX: number; dx: number; dragging: boolean; prevX: number; prevT: number; lastX: number; lastT: number } | null>(null);
   const heroBgRef = useRef<HTMLDivElement>(null);
   const heroCopyRef = useRef<HTMLDivElement>(null);
   const heroSuppressedClick = useRef(false);
@@ -247,9 +247,9 @@ export function HomePage() {
     <HomeActivity viewKey={viewKey} locationKey={location.key} resetScroll={resetHomeScroll} heroIndexRef={heroIndexRef} heroIndex={heroIndex} heroKey={heroKey} settledHero={settledHero} heroActive={heroActive} heroDragging={heroDragging||heroTrailerOn} heroCount={heroItems.length} setHeroIndex={setHeroIndex} onError={setActionError} />
     {hero && appearance?.home.heroEnabled!==false && <section ref={heroElement} className="home-hero" tabIndex={0} aria-label="Featured titles" aria-roledescription="carousel" onKeyDown={event=>{if(event.key==='ArrowRight'){event.preventDefault();moveHero(1);}if(event.key==='ArrowLeft'){event.preventDefault();moveHero(-1);}}}
       onClickCapture={event=>{if(heroSuppressedClick.current){heroSuppressedClick.current=false;event.preventDefault();event.stopPropagation();}}}
-      onPointerDown={event=>{if(event.button!==0||(event.target as HTMLElement).closest('button'))return;const now=performance.now();heroDrag.current={startX:event.clientX,dx:0,dragging:false,startT:now,lastX:event.clientX,lastT:now};swipeStart.current=event.clientX;setHeroDragging(true);try{event.currentTarget.setPointerCapture(event.pointerId);}catch{/* noop */}}}
-      onPointerMove={event=>{const drag=heroDrag.current;if(!drag)return;const now=performance.now();drag.dx=event.clientX-drag.startX;drag.lastX=event.clientX;drag.lastT=now;if(!drag.dragging&&Math.abs(drag.dx)>8)drag.dragging=true;if(drag.dragging)applyHeroDrag(drag.dx,false);}}
-      onPointerUp={event=>{const drag=heroDrag.current;heroDrag.current=null;swipeStart.current=null;setHeroDragging(false);if(!drag||!drag.dragging){applyHeroDrag(0,true);return;}const width=event.currentTarget.clientWidth||1;const dt=Math.max(1,performance.now()-drag.lastT);const velocity=(event.clientX-drag.lastX)/dt;const fling=velocity<-0.5?1:velocity>0.5?-1:0;const advance=drag.dx<-Math.max(60,width*0.15)||fling===1?1:drag.dx>Math.max(60,width*0.15)||fling===-1?-1:0;if(advance!==0){heroSuppressedClick.current=true;applyHeroDrag(0,true);moveHero(advance);}else applyHeroDrag(0,true);}}
+      onPointerDown={event=>{heroSuppressedClick.current=false;if(event.button!==0||(event.target as HTMLElement).closest('button'))return;const now=performance.now();heroDrag.current={startX:event.clientX,dx:0,dragging:false,prevX:event.clientX,prevT:now,lastX:event.clientX,lastT:now};swipeStart.current=event.clientX;setHeroDragging(true);try{event.currentTarget.setPointerCapture(event.pointerId);}catch{/* noop */}}}
+      onPointerMove={event=>{const drag=heroDrag.current;if(!drag)return;const now=performance.now();drag.dx=event.clientX-drag.startX;drag.prevX=drag.lastX;drag.prevT=drag.lastT;drag.lastX=event.clientX;drag.lastT=now;if(!drag.dragging&&Math.abs(drag.dx)>8)drag.dragging=true;if(drag.dragging)applyHeroDrag(drag.dx,false);}}
+      onPointerUp={event=>{const drag=heroDrag.current;heroDrag.current=null;swipeStart.current=null;setHeroDragging(false);if(!drag||!drag.dragging){applyHeroDrag(0,true);return;}const width=event.currentTarget.clientWidth||1;const dt=Math.max(1,performance.now()-drag.prevT);const velocity=(event.clientX-drag.prevX)/dt;const fling=Math.abs(drag.dx)<24?0:velocity<-0.5?1:velocity>0.5?-1:0;const advance=drag.dx<-Math.max(60,width*0.15)||fling===1?1:drag.dx>Math.max(60,width*0.15)||fling===-1?-1:0;if(advance!==0){heroSuppressedClick.current=true;applyHeroDrag(0,true);moveHero(advance);}else applyHeroDrag(0,true);}}
       onPointerCancel={()=>{heroDrag.current=null;swipeStart.current=null;setHeroDragging(false);applyHeroDrag(0,true);}}>
       <HeroBackdrop key={`${hero.type}:${hero.id}`} elementRef={heroBgRef} url={hero.background} onSettled={onHeroSettled} />
       <HeroTrailer key={`trailer:${hero.type}:${hero.id}`} host={heroElement} type={hero.type} id={hero.id} blocked={heroDragging||!heroActive} onActiveChange={setHeroTrailerOn} />
@@ -392,6 +392,22 @@ export function continueClickOpensDetails(action: string | undefined, item: { is
   }
 }
 
+// The custom poster address is applied for display only, so it is never saved with watch progress.
+function useContinuePosters(item: ContinueItem, appearance: AppearanceSnapshot | null | undefined) {
+  const pattern = appearance?.posters?.activeScreens?.includes('continue_watching') ? appearance.posters.pattern : '';
+  const [custom, setCustom] = useState<{ poster?: string | null; background?: string | null }>({});
+  useEffect(() => {
+    setCustom({});
+    if (!pattern) return;
+    let active = true;
+    const resolve = (shape: string) => call<{ url: string | null }>('posters.resolve', { id: item.parentMetaId, type: item.parentMetaType.toLowerCase() === 'movie' ? 'movie' : 'series', screen: 'continue_watching', shape });
+    void Promise.all([resolve('poster'), resolve('landscape')]).then(([poster, landscape]) => { if (active) setCustom({ poster: poster.url, background: landscape.url }); }).catch(() => {});
+    return () => { active = false; };
+  }, [pattern, item.parentMetaId, item.parentMetaType]);
+  const poster = custom.poster || item.poster;
+  return { poster, background: custom.background || item.background, imageUrl: item.imageUrl === item.poster ? poster : item.imageUrl };
+}
+
 function ContinueCard({ item, isBusy, disintegrating = false, onResume, onManual, onRemove, onReset, onDismiss, onDetails, onMarkWatched, blurArtwork = false, useEpisodeThumbnails = true, wide = false }: {
   item: ContinueItem; isBusy?: boolean; disintegrating?: boolean; blurArtwork?: boolean; useEpisodeThumbnails?: boolean; wide?: boolean; onResume: () => void; onManual?: () => void; onRemove?: () => void | Promise<void>; onReset?: () => void; onDismiss?: () => void | Promise<void>; onDetails?:()=>void; onMarkWatched?: () => void | Promise<void>;
 }) {
@@ -404,11 +420,12 @@ function ContinueCard({ item, isBusy, disintegrating = false, onResume, onManual
   const openActions = () => { setSourceRect(rectOf(artRef.current)); setMenuOpen(true); };
   const hold=useCardHold(openActions);
   const progress = Math.max(0, Math.min(100, item.progressPercent ?? item.progressFraction * 100));
-  const artwork = (useEpisodeThumbnails ? item.episodeThumbnail : null) || item.imageUrl || item.background || item.poster;
-  const remaining=Math.max(1,Math.floor((item.durationMs-item.resumePositionMs)/60000));
+  const remaining=Math.max(1,Math.ceil((item.durationMs-item.resumePositionMs)/60000));
   const badge=item.isNextUp?(item.isReleaseAlert?(item.isNewSeasonRelease?'New Season':'New Episode'):item.released&&new Date(item.released).getTime()>Date.now()?new Date(item.released).toLocaleDateString(undefined,{month:'short',day:'numeric'}):'Up Next'):item.durationMs>0?(remaining>=60?`${Math.floor(remaining/60)}h ${remaining%60}m left`:`${remaining}m left`):`${Math.max(1,Math.min(99,Math.round(progress)))}% watched`;
   const appearance = useFeatureSnapshot<AppearanceSnapshot>('appearance');
   const depthOn = depthActive(appearance?.cardDepth, 'continueWatching');
+  const { poster, background, imageUrl } = useContinuePosters(item, appearance);
+  const artwork = (useEpisodeThumbnails ? item.episodeThumbnail : null) || imageUrl || background || poster;
   const cardContent=<>
       {!item.isNextUp && <span className="home-cw-progress"><i style={{ width: `${progress}%` }} /></span>}
       <span className="home-cw-badge">{badge}</span>
@@ -417,7 +434,7 @@ function ContinueCard({ item, isBusy, disintegrating = false, onResume, onManual
   </>;
   // The wide card keeps the artwork in its own strip and lays the text out beside it (upstream ContinueWatchingWideCard).
   // The long-press dialog stays on the full-art layout above.
-  const stripArtwork=(useEpisodeThumbnails?item.episodeThumbnail:null)||item.poster||item.background||item.imageUrl;
+  const stripArtwork=(useEpisodeThumbnails?item.episodeThumbnail:null)||poster||background||imageUrl;
   const wideContent=<>
       <span className="home-cw-strip">{blurArtwork&&<span className="home-cw-blurred-image" style={{backgroundImage:stripArtwork?`url("${stripArtwork}")`:undefined}}/>}<span className="home-cw-strip-art" style={{backgroundImage:!blurArtwork&&stripArtwork?`url("${stripArtwork}")`:undefined}}/></span>
       {item.shufflePlayback && <span className="home-cw-shuffle" role="img" aria-label="Shuffle" title="Shuffle"><Shuffle size={16} aria-hidden="true" /></span>}
@@ -436,7 +453,7 @@ function ContinueCard({ item, isBusy, disintegrating = false, onResume, onManual
     <div className="home-cw-copy"><div className="home-cw-text"><strong title={item.title}>{item.title}</strong><span>{item.subtitle || (item.isNextUp ? 'Next episode' : item.providerName || 'Continue watching')}</span></div>
       <button className="home-icon-button" aria-label="More continue watching actions" aria-expanded={menuOpen} onClick={openActions}><MoreHorizontal size={18} /></button>
     </div>
-    {menuOpen && <ContinueActionPortal><HomeActionDialog title={item.title} poster={item.poster} artwork={<div className="home-cw-art home-cw-zoom" style={{backgroundImage:artwork?`linear-gradient(0deg,rgba(0,0,0,.82),transparent 60%),url("${artwork}")`:undefined}}>{cardContent}</div>} subtitle={item.subtitle} sourceKey={sourceKey} sourceRect={sourceRect} onClose={()=>{setMenuOpen(false);presentAction?.(null);}} onDestructiveAction={onRemove ?? onDismiss}>{onDetails&&<button onClick={()=>{setMenuOpen(false);presentAction?.(null);onDetails();}}>Go to details <Info size={18}/></button>}{onManual&&<button onClick={()=>{setMenuOpen(false);presentAction?.(null);onManual();}}>Play manually <Play size={18} fill="currentColor"/></button>}{onReset && <button disabled={isBusy} onClick={()=>{setMenuOpen(false);presentAction?.(null);onReset();}}>Start from beginning <RotateCcw size={18} /></button>}{onMarkWatched && item.canMarkWatched && <button disabled={isBusy} onClick={()=>{setMenuOpen(false);presentAction?.(null);onMarkWatched();}}>Mark as watched <CheckCircle2 size={18} /></button>}{onRemove && <button disabled={isBusy} className="destructive" onClick={()=>{setMenuOpen(false);onRemove();}}>Remove <Trash2 size={18} /></button>}{onDismiss && <button disabled={isBusy} className="destructive" onClick={()=>{setMenuOpen(false);onDismiss();}}>Remove <Trash2 size={18} /></button>}</HomeActionDialog></ContinueActionPortal>}
+    {menuOpen && <ContinueActionPortal><HomeActionDialog title={item.title} poster={poster} artwork={<div className="home-cw-art home-cw-zoom" style={{backgroundImage:artwork?`linear-gradient(0deg,rgba(0,0,0,.82),transparent 60%),url("${artwork}")`:undefined}}>{cardContent}</div>} subtitle={item.subtitle} sourceKey={sourceKey} sourceRect={sourceRect} onClose={()=>{setMenuOpen(false);presentAction?.(null);}} onDestructiveAction={onRemove ?? onDismiss}>{onDetails&&<button onClick={()=>{setMenuOpen(false);presentAction?.(null);onDetails();}}>Go to details <Info size={18}/></button>}{onManual&&<button onClick={()=>{setMenuOpen(false);presentAction?.(null);onManual();}}>Play manually <Play size={18} fill="currentColor"/></button>}{onReset && <button disabled={isBusy} onClick={()=>{setMenuOpen(false);presentAction?.(null);onReset();}}>Start from beginning <RotateCcw size={18} /></button>}{onMarkWatched && item.canMarkWatched && <button disabled={isBusy} onClick={()=>{setMenuOpen(false);presentAction?.(null);onMarkWatched();}}>Mark as watched <CheckCircle2 size={18} /></button>}{onRemove && <button disabled={isBusy} className="destructive" onClick={()=>{setMenuOpen(false);onRemove();}}>Remove <Trash2 size={18} /></button>}{onDismiss && <button disabled={isBusy} className="destructive" onClick={()=>{setMenuOpen(false);onDismiss();}}>Remove <Trash2 size={18} /></button>}</HomeActionDialog></ContinueActionPortal>}
   </article>;
 }
 

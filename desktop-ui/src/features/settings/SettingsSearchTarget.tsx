@@ -19,8 +19,10 @@ export function SettingsSearchTarget() {
     let previousTabIndex: string | null = null;
     let scrollFrame = 0;
     const find = () => {
-      const label = [...pane.querySelectorAll<HTMLElement>('strong,h1,h2,h3,label')]
-        .find(element => normalizeSettingsText(element.textContent ?? '') === normalizeSettingsText(entry.target ?? entry.title));
+      const wanted = entry.target ?? entry.title;
+      // A target ending in ':' or '·' matches a label whose value follows it.
+      const label = pane.querySelector<HTMLElement>(`[data-setting="${entry.key}"]`) ?? [...pane.querySelectorAll<HTMLElement>('strong,h1,h2,h3,label,small,.appearance-section-label')]
+        .find(element => /[:·]$/.test(wanted) ? element.textContent?.startsWith(wanted) : normalizeSettingsText(element.textContent ?? '') === normalizeSettingsText(wanted));
       if (!label) return;
       highlighted = label.closest<HTMLElement>('.settings-control-row,.settings-nav-row,.settings-row,.settings-section-heading') ?? label;
       highlighted.classList.add('settings-search-target');
