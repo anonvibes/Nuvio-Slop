@@ -368,6 +368,7 @@ object CustomPosterUrlResolver {
             if (!ids.imdbId.isNullOrBlank()) {
                 fallbacks += pattern
                     .replace("/tmdb/", "/imdb/")
+                    .replace("{type}-{tmdb_id}", ids.imdbId)
                     .replace("$typePrefix-{tmdb_id}", ids.imdbId)
                     .replace("{tmdb_id}", ids.imdbId)
             }
@@ -380,6 +381,7 @@ object CustomPosterUrlResolver {
             if (!ids.imdbId.isNullOrBlank()) {
                 fallbacks += pattern
                     .replace("/tvdb/", "/imdb/")
+                    .replace("{type}-{tvdb_id}", ids.imdbId)
                     .replace("$typePrefix-{tvdb_id}", ids.imdbId)
                     .replace("{tvdb_id}", ids.imdbId)
             }

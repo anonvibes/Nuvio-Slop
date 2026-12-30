@@ -40,7 +40,7 @@ window.createSeekPreview = ({ seek, container, send, formatTime, getState }) => 
   };
   const nearest = bucket => {
     let best = "";
-    let distance = Infinity;
+    let distance = 10001; // further off is a different scene
     frames.forEach((src, key) => {
       if (Math.abs(key - bucket) < distance) {
         best = src;

@@ -1095,6 +1095,7 @@ const renderPauseMetadataOverlay = showOpening => {
 };
 
 const normalizedOpeningProgress = () => {
+  if (state.openingProgress == null) return null;
   const progress = Number(state.openingProgress);
   return Number.isFinite(progress) ? Math.max(0, Math.min(1, progress)) : null;
 };
@@ -1402,7 +1403,7 @@ const displayLanguageName = (language, fallback = "") => {
   const normalized = normalizedLanguageCode(language);
   if (!normalized || normalized === "__unknown__" || normalized === "und") return fallback || "Unknown";
   try {
-    const locale = document.documentElement.lang || navigator.language || "en";
+    const locale = state.appLanguage || navigator.language || "en";
     const displayNames = new Intl.DisplayNames([locale], { type: "language" });
     return displayNames.of(normalized) || fallback || normalized.toUpperCase();
   } catch (_) {
@@ -2174,6 +2175,8 @@ const renderSourceModal = (modalOpened = false) => {
     });
   }
 
+  // Another add-on answering must not throw the reader back to the top.
+  const scrollTop = modalOpened ? 0 : sourceList.scrollTop;
   sourceList.textContent = "";
   sourceList.classList.remove("virtualized");
   let items = normalizeItems(state.sourceItems);
@@ -2194,7 +2197,6 @@ const renderSourceModal = (modalOpened = false) => {
   const nextKey = sourceKeyForItems(items);
   if (nextKey !== sourceVirtualKey) {
     resetSourceVirtualState(items, nextKey);
-    sourceList.scrollTop = 0;
   } else {
     sourceVirtualItems = items;
   }
@@ -2203,6 +2205,7 @@ const renderSourceModal = (modalOpened = false) => {
   sourceVirtualSpacer.className = "source-virtual-spacer";
   sourceList.appendChild(sourceVirtualSpacer);
   rebuildSourceVirtualLayout();
+  sourceList.scrollTop = scrollTop;
   requestSourceVirtualRender();
 };
 
@@ -3950,9 +3953,10 @@ const parseIntroTime = raw => {
   const separator = value.includes(":") ? ":" : (value.includes(".") ? "." : "");
   if (separator) {
     const parts = value.split(separator);
-    if (parts.length !== 2) return null;
-    const minutes = Number(parts[0]);
-    const seconds = Number(parts[1]);
+    // Capture writes h:mm:ss for times of an hour or more.
+    if (parts.length < 2 || parts.length > (separator === ":" ? 3 : 2)) return null;
+    const seconds = Number(parts.pop());
+    const minutes = parts.reduce((total, part) => total * 60 + Number(part), 0);
     if (!Number.isFinite(minutes) || !Number.isFinite(seconds) || seconds < 0 || seconds >= 60) return null;
     return minutes * 60 + seconds;
   }
@@ -4007,12 +4011,16 @@ nextEpisodeCardStartRight =
 nextEpisodeCardStartX = null;
 nextEpisodeCardPointerId = null;
 nextEpisodeCardDragging = false;
+let nextEpisodeCardWasDragged = false;
 
 nextEpisodeCard.addEventListener("pointerdown", event => {
+  nextEpisodeCardWasDragged = false;
   if (event.button == 0) nextEpisodeCardStartX = event.screenX;
 });
 
 nextEpisodeCard.addEventListener("pointermove", event => {
+  // The button can be released outside the card, which gets no pointerup then.
+  if (event.buttons === 0 && !nextEpisodeCardDragging) nextEpisodeCardStartX = null;
   if (nextEpisodeCardStartX) {
     const dx = event.screenX - nextEpisodeCardStartX;
     if (dx > 8) {
@@ -4028,22 +4036,33 @@ nextEpisodeCard.addEventListener("pointermove", event => {
   }
 });
 
-const checkNextEpisodeCardClickType = (event) => {
+const finishNextEpisodeCardDrag = event => {
+  if (!nextEpisodeCardDragging) {
+    nextEpisodeCardStartX = null;
+    return;
+  }
   let dismissed = false;
-  if (nextEpisodeCardDragging) {
+  if (event.type === "pointerup") {
     const nextEpisodeCardRight =
       Number(getComputedStyle(nextEpisodeCard).right.replace(/[^0-9.]/g, ''));
     if (nextEpisodeCardRight > nextEpisodeCardStartRight) {
       dismissed = true;
       send("dismissNextEpisode", 0);
     }
-  } else if (event && event.button == 0 && state.nextEpisodeExitLabel && event.target.closest("#nextEpisodeExit")) {
-    send("exitStillWatching", 0);
-  } else if (event && event.button == 0 && state.nextEpisodePlayable) {
-    send("playNextEpisode", 0);
   }
+  nextEpisodeCardWasDragged = true;
   clearNextEpisodeCardDrag(event, dismissed);
 };
+
+// A click, not pointerup: it also comes from Enter and the controller, and never from a swipe.
+nextEpisodeCard.addEventListener("click", event => {
+  if (nextEpisodeCardWasDragged && event.detail !== 0) return;
+  if (state.nextEpisodeExitLabel && event.target.closest("#nextEpisodeExit")) {
+    send("exitStillWatching", 0);
+  } else if (state.nextEpisodePlayable) {
+    send("playNextEpisode", 0);
+  }
+});
 
 const clearNextEpisodeCardDrag = (event = null, dismissed = false) => {
   if (event || nextEpisodeCardDragging) {
@@ -4069,8 +4088,8 @@ const resetDismissedNextEpisodeCard = () => {
   nextEpisodeCard.style.right = `${nextEpisodeCardStartRight}px`;
 };
 
-nextEpisodeCard.addEventListener("pointerup", checkNextEpisodeCardClickType);
-nextEpisodeCard.addEventListener("pointercancel", checkNextEpisodeCardClickType);
+nextEpisodeCard.addEventListener("pointerup", finishNextEpisodeCardDrag);
+nextEpisodeCard.addEventListener("pointercancel", finishNextEpisodeCardDrag);
 
 seek.addEventListener("input", () => {
   noteChromeActivity();
@@ -4344,7 +4363,7 @@ const isControlsSurfaceEvent = event => {
   const metaRow = document.querySelector(".meta-row");
   const mediaInfo = [title, episode, metaRow, playerBadges, chapterTitle];
 
-  const infoClick = mediaInfo.some(info => info.checkVisibility() && info.contains(event.target));
+  const infoClick = mediaInfo.some(info => info.contains(event.target));
   if (infoClick) return true;
 
   const header = document.querySelector(".header");

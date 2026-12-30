@@ -1239,8 +1239,16 @@ public:
         postUiTask([self = shared_from_this(), title, ratio]() {
             if (!self->pipHwnd) return;
             SetWindowTextW(self->pipHwnd, title.c_str());
-            SetPropW(self->pipHwnd, L"NuvioPipRatio",
-                reinterpret_cast<HANDLE>(static_cast<uintptr_t>(std::round(ratio * 10000.0f))));
+            const HANDLE prop = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(std::round(ratio * 10000.0f)));
+            if (GetPropW(self->pipHwnd, L"NuvioPipRatio") == prop) return;
+            SetPropW(self->pipHwnd, L"NuvioPipRatio", prop);
+            // The video size arrived after the window opened: keep its width and bottom-right corner.
+            RECT rc = {};
+            GetWindowRect(self->pipHwnd, &rc);
+            const int width = static_cast<int>(rc.right - rc.left);
+            const int height = static_cast<int>(std::round(width / ratio));
+            SetWindowPos(self->pipHwnd, nullptr, rc.left, rc.bottom - height, width, height,
+                SWP_NOZORDER | SWP_NOACTIVATE);
         });
     }
 

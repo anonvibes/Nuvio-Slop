@@ -1915,6 +1915,8 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageRea
         append(',')
         appendJsonField("closeLabel", closeLabel)
         append(',')
+        appendJsonField("appLanguage", java.util.Locale.getDefault().toLanguageTag())
+        append(',')
         appendJsonField("mutedLabel", mutedLabel)
         append(',')
         appendJsonField("muteLabel", muteLabel)

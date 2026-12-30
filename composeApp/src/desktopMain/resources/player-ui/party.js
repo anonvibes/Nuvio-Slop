@@ -47,7 +47,8 @@ let partyCopiedUntil = 0;
 let partyCopiedTimer = 0;
 let partyConfirmHandler = null;
 let partyTab = "party";
-let partyChatSentVisible = false;
+// null until this page has told Kotlin: a new episode gets a new page while Kotlin keeps the old value.
+let partyChatSentVisible = null;
 let partyChatReady = false;
 let partyChatNewestKey = "";
 let partyChatNewBelow = false;
@@ -760,6 +761,7 @@ const applyPartyControls = previous => {
     openPlayerModal("party");
   }
   if (!party.active && before.active) closePartyConfirm();
+  if (party.active) syncPartyChatVisible();
 };
 
 partyTabParty.addEventListener("click", event => {
