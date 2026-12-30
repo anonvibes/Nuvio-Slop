@@ -908,6 +908,7 @@ val windowsPlayerBridgeCommand = if (missingWindowsPlayerBridgeInputs.isNotEmpty
 val buildWindowsPlayerBridge = tasks.register<BuildWindowsPlayerBridgeTask>("buildWindowsPlayerBridge") {
     enabled = isWindowsHost
     sourceFile.set(windowsPlayerBridgeSource)
+    toolchainInputs.from(layout.projectDirectory.file("src/desktopMain/native/windows/seek_thumbnailer.h"))
     if (windowsWebView2IncludeDir.exists()) {
         toolchainInputs.from(windowsWebView2IncludeDir)
     }
