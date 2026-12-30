@@ -664,7 +664,8 @@ fn main() {
             if let tauri::RunEvent::Exit = event {
                 if let Some(bridge) = app.try_state::<Arc<BridgeManager>>() {
                     let bridge = bridge.inner().clone();
-                    tauri::async_runtime::spawn(async move { bridge.shutdown().await });
+                    // Cmd+Q on macOS skips CloseRequested; the process ends when this returns.
+                    tauri::async_runtime::block_on(bridge.shutdown());
                 }
             }
         });
