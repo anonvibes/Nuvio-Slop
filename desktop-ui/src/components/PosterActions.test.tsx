@@ -104,6 +104,16 @@ it('shows the watched state and toggles it through the existing backend action',
 });
 
 
+it('drops the tick once the title is unmarked somewhere else', async () => {
+  const page = () => <MemoryRouter><Poster item={{ ...movie }} /></MemoryRouter>;
+  const view = render(page());
+  fireEvent.contextMenu(screen.getByRole('button', { name: 'Open Saved Movie' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Mark as watched' }));
+  await waitFor(() => expect(bridge.refresh).toHaveBeenCalled());
+  view.rerender(page());
+  expect(screen.queryByLabelText('Watched')).toBeNull();
+});
+
 it('removes completed poster shimmers and keeps cached cards free of loading animations', () => {
   const item = { ...movie, id: 'shimmer-lifecycle', name: 'Shimmer lifecycle', poster: '/shimmer-lifecycle.jpg' };
   const page = () => <MemoryRouter><Poster item={item} /></MemoryRouter>;

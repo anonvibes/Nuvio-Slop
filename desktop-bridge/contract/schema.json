@@ -1257,6 +1257,7 @@
             "party",
             "dataSaver",
             "watched",
+            "homeWatched",
             "calendar"
           ]
         },

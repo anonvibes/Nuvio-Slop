@@ -283,7 +283,7 @@ object DetailsExtrasBridge {
         }
     }
 
-    private fun watchedSnapshot(type: String?, id: String?): JsonObject {
+    internal fun watchedSnapshot(type: String?, id: String?): JsonObject {
         WatchedRepository.ensureLoaded()
         WatchProgressRepository.ensureLoaded()
         val watched = WatchedRepository.uiState.value

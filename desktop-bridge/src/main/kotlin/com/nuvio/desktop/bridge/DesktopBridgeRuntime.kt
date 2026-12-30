@@ -317,6 +317,8 @@ class DesktopBridgeRuntime {
         later { HomeBridge.updates.collect { emit("homeExtras", HomeBridge.snapshot()) } }
         later { com.nuvio.app.features.watchprogress.ContinueWatchingPreferencesRepository.uiState.collect { emit("homeExtras", HomeBridge.snapshot()) } }
         later { com.nuvio.app.features.watched.WatchedRepository.uiState.collect { emit("homeExtras", HomeBridge.snapshot()) } }
+        // Poster ticks: follow changes made on any page.
+        later { com.nuvio.app.features.watched.WatchedRepository.uiState.collect { emit("homeWatched", DetailsExtrasBridge.watchedSnapshot(null, null)) } }
         later { com.nuvio.app.features.player.PlayerSettingsRepository.uiState.collect { emit("playbackSettings", PlaybackSettingsBridge.snapshot()) } }
         later {
             val preferences = com.nuvio.app.features.autosync.AutoSyncPreferencesRepository
@@ -930,7 +932,10 @@ class DesktopBridgeRuntime {
             enqueueRecord(record, params["replaceConfirmed"]?.jsonPrimitive?.booleanOrNull == true)
         }
         "cloud.play" -> {
-            val (item, file) = LibraryExtrasBridge.target(params.str("itemKey"), params.str("fileKey"))
+            // Continue Watching knows the saved video, not the file.
+            val fileKey = params.optionalStr("fileKey")
+            val (item, file) = if (fileKey != null) LibraryExtrasBridge.target(params.str("itemKey"), fileKey)
+                else LibraryExtrasBridge.resumeTarget(params.str("itemKey"), params.str("videoId"))
             // Cloud files have no verified movie/series identity. Keep the
             // existing fail-closed content rule when opening feature access.
             KidsBridge.requireMedia("cloud", item.stableKey)
@@ -942,6 +947,7 @@ class DesktopBridgeRuntime {
                 StreamItem(url = playable.url, addonName = item.providerName, addonId = "cloud:${item.providerId}"),
                 meta,
                 videoId,
+                startFromBeginning = params["startFromBeginning"]?.jsonPrimitive?.booleanOrNull ?: false,
                 nativeHostWindow = params["tauriHostWindow"]?.jsonPrimitive?.longOrNull,
                 nativeHostFullscreen = params["tauriHostFullscreen"]?.jsonPrimitive?.booleanOrNull ?: false,
             )
