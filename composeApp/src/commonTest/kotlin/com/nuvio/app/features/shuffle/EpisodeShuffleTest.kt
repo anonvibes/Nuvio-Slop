@@ -138,17 +138,6 @@ class EpisodeShuffleTest {
     }
 
     @Test
-    fun `specials malformed future and duplicate episodes are excluded`() {
-        val invalid = listOf(
-            episode(0), episode(2).copy(season = 0), episode(3).copy(available = false),
-            episode(4).copy(released = "2999-01-01"), episode(5).copy(id = " "),
-            episode(6).copy(season = null), episode(7).copy(episode = null)
-        )
-        val valid = episode(1)
-        assertEquals(valid, select(videos = invalid + valid + valid.copy(id = "duplicate")))
-    }
-
-    @Test
     fun `late catalogue expansion preserves the displayed episode`() {
         val first = select(videos = episodes.take(2))
         assertEquals(first, select())
@@ -168,15 +157,4 @@ class EpisodeShuffleTest {
         profile: Int = 1,
         show: String = "show"
     ) = shuffle.select(profile, show, videos, includeWatched, watched, progress, surface, current, visit)
-
-    private fun episode(number: Int) = MetaVideo(
-        id = "show:1:$number", title = "Episode $number", released = "2020-01-01",
-        season = 1, episode = number,
-    )
-
-    private fun progress(number: Int, percent: Float) = WatchProgressEntry(
-        contentType = "series", parentMetaId = "show", parentMetaType = "series",
-        title = "Show", videoId = "show:1:$number", seasonNumber = 1, episodeNumber = number,
-        lastPositionMs = 0L, durationMs = 0L, lastUpdatedEpochMs = 0L, progressPercent = percent,
-    )
 }

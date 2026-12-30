@@ -8,8 +8,6 @@ private val invalidSessionMarkers = listOf(
     "invalid session",
     "invalid token",
     "invalid jwt",
-    "user not found",
-    "user does not exist",
 )
 
 private val invalidRefreshMarkers = listOf(

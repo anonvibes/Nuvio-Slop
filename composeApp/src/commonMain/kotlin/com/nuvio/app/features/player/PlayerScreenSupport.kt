@@ -8,12 +8,6 @@ internal const val PlaybackProgressPersistIntervalMs = 60_000L
 internal const val PlayerDoubleTapSeekStepMs = 10_000L
 internal const val PlayerDoubleTapSeekResetDelayMs = 800L
 internal const val PlayerLockedOverlayDurationMs = 2_000L
-internal const val PlayerLeftGestureBoundary = 0.4f
-internal const val PlayerRightGestureBoundary = 0.6f
-internal const val PlayerVerticalGestureSensitivity = 0.65f
-internal const val PlayerVerticalGestureTouchSlopMultiplier = 3f
-internal const val PlayerVerticalGestureMinHeightFraction = 0.06f
-internal const val PlayerVerticalGestureDominanceRatio = 1.2f
 internal const val PlayerSeekProgressSyncDebounceMs = 700L
 internal const val P2pInitialByteProgressMidpoint = 5_242_880L
 internal const val P2pInitialBufferTargetMs = 10_000L
@@ -60,20 +54,9 @@ internal fun sliderOverlayBottomPadding(metrics: PlayerLayoutMetrics) =
         PlayerActionRowHeight +
         PlayerSliderOverlayGap
 
-internal enum class PlayerSideGesture {
-    Brightness,
-    Volume,
-}
-
 internal enum class PlayerSeekDirection {
     Backward,
     Forward,
-}
-
-internal enum class PlayerGestureMode {
-    HorizontalSeek,
-    Brightness,
-    Volume,
 }
 
 internal data class PlayerAccumulatedSeekState(

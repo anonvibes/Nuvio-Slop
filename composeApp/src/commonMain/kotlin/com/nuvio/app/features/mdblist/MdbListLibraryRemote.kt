@@ -137,13 +137,11 @@ private val log = Logger.withTag("MdbListLibraryRemote")
 
 internal fun mdbListLibraryItemsPath(key: String): String = when {
     key == MDBLIST_WATCHLIST_KEY -> "/watchlist/items"
-    key.startsWith(MDBLIST_EXTERNAL_LIST_KEY_PREFIX) -> "/external/lists/${mdbListExternalListId(key)}/items"
+    key.startsWith(MDBLIST_EXTERNAL_LIST_KEY_PREFIX) -> "/external/lists/${mdbListPrefixedListId(key, MDBLIST_EXTERNAL_LIST_KEY_PREFIX)}/items"
     key.startsWith(MDBLIST_DYNAMIC_LIST_KEY_PREFIX) -> "/lists/${mdbListPrefixedListId(key, MDBLIST_DYNAMIC_LIST_KEY_PREFIX)}/items"
     key.startsWith(MDBLIST_LIKED_LIST_KEY_PREFIX) -> "/lists/${mdbListPrefixedListId(key, MDBLIST_LIKED_LIST_KEY_PREFIX)}/items"
     else -> "/lists/${mdbListPersonalListId(key)}/items"
 }
-
-internal fun mdbListExternalListId(key: String): Long = mdbListPrefixedListId(key, MDBLIST_EXTERNAL_LIST_KEY_PREFIX)
 
 /** External, dynamic and liked lists are read-only: items are never added to or removed from them. */
 internal fun isMdbListReadOnlyListKey(key: String): Boolean =

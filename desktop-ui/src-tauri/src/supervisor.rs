@@ -389,17 +389,14 @@ impl BridgeManager {
             .stdin
             .take()
             .ok_or_else(|| "bridge process has no input channel".to_string())?;
-        stdin.write_all(token.as_bytes()).await.map_err(|error| {
-            let message = format!("could not initialize the bridge process stdin: {error}");
-            self.log_diagnostic("startup", &message);
-            message
-        })?;
-        stdin.write_all(b"\n").await.map_err(|error| {
-            let message = format!("could not initialize the bridge process stdin: {error}");
-            self.log_diagnostic("startup", &message);
-            message
-        })?;
-        stdin.flush().await.map_err(|error| {
+        async {
+            stdin.write_all(token.as_bytes()).await?;
+            stdin.write_all(b"\n").await?;
+            stdin.flush().await?;
+            Ok::<(), std::io::Error>(())
+        }
+        .await
+        .map_err(|error| {
             let message = format!("could not initialize the bridge process stdin: {error}");
             self.log_diagnostic("startup", &message);
             message
@@ -615,23 +612,11 @@ impl BridgeManager {
     }
 
     fn authorized(&self, request: reqwest::RequestBuilder, api: &Api) -> reqwest::RequestBuilder {
-        match HeaderValue::from_str(&format!("Bearer {}", api.token)) {
-            Ok(header) => request.header(AUTHORIZATION, header),
-            Err(_) => request,
-        }
+        request.bearer_auth(&api.token)
     }
 
     pub async fn status(&self) -> (BridgeStatus, Option<String>) {
         let state = self.state.lock().await;
-        append_diagnostic(
-            &self.diagnostic_log,
-            "status-query",
-            &format!(
-                "bridge_status returned {:?} ({})",
-                state.status,
-                state.message.as_deref().unwrap_or("no message")
-            ),
-        );
         (state.status.clone(), state.message.clone())
     }
 
@@ -742,9 +727,6 @@ impl BridgeManager {
     }
 
     async fn set_status_for(&self, generation: u64, status: BridgeStatus, message: Option<String>) {
-        if self.generation.load(Ordering::Acquire) != generation {
-            return;
-        }
         {
             let mut state = self.state.lock().await;
             if self.generation.load(Ordering::Acquire) != generation {
@@ -772,9 +754,6 @@ impl BridgeManager {
         status: BridgeStatus,
         message: Option<String>,
     ) {
-        if self.generation.load(Ordering::Acquire) != generation {
-            return;
-        }
         {
             let mut state = self.state.lock().await;
             if self.generation.load(Ordering::Acquire) != generation || state.api.is_none() {
@@ -801,10 +780,10 @@ impl BridgeManager {
 }
 
 #[derive(Clone, Serialize)]
-struct StatusEvent {
-    status: BridgeStatus,
+pub struct StatusEvent {
+    pub status: BridgeStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
-    message: Option<String>,
+    pub message: Option<String>,
 }
 
 async fn run_worker(
@@ -854,29 +833,16 @@ async fn run_worker(
     })
     .await;
 
+    let handshake = handshake.unwrap_or_else(|_| {
+        Err("desktop bridge did not become ready within 30 seconds".to_string())
+    });
     let api = match handshake {
-        Ok(Ok(api)) => api,
-        Ok(Err(message)) => {
+        Ok(api) => api,
+        Err(message) => {
             append_diagnostic(
                 &diagnostic_log,
                 "startup",
                 &format!("bridge handshake rejected (generation={generation}): {message}"),
-            );
-            let _ = ready_tx.send(Err(message.clone()));
-            terminate_child(&mut child).await;
-            if let Some(manager) = manager.upgrade() {
-                manager
-                    .set_status_for(generation, BridgeStatus::Disconnected, Some(message))
-                    .await;
-            }
-            return;
-        }
-        Err(_) => {
-            let message = "desktop bridge did not become ready within 30 seconds".to_string();
-            append_diagnostic(
-                &diagnostic_log,
-                "startup",
-                &format!("{message} (generation={generation})"),
             );
             let _ = ready_tx.send(Err(message.clone()));
             terminate_child(&mut child).await;
@@ -957,14 +923,6 @@ async fn run_worker(
                 Some("desktop bridge process stopped".into()),
             )
             .await;
-    } else {
-        let _ = app.emit(
-            "bridge:status",
-            StatusEvent {
-                status: BridgeStatus::Disconnected,
-                message: Some("desktop bridge process stopped".into()),
-            },
-        );
     }
 }
 
@@ -981,9 +939,6 @@ async fn event_loop(
     manager: std::sync::Weak<BridgeManager>,
 ) {
     let mut backoff = Duration::from_millis(250);
-    let diagnostic_log = manager
-        .upgrade()
-        .map(|manager| manager.diagnostic_log.clone());
     loop {
         if cancellation.is_cancelled() {
             return;
@@ -1036,19 +991,6 @@ async fn event_loop(
                                                     let _ = manager.sync_host_fullscreen().await;
                                                 }
                                             }
-                                        }
-                                    }
-                                    if matches!(&event.topic, BridgeTopic::Details) {
-                                        let request_id = event.data.get("requestId").and_then(Value::as_str).unwrap_or("missing");
-                                        let loading = event.data.get("loading").and_then(Value::as_bool).unwrap_or(false);
-                                        let has_media = event.data.get("media").is_some_and(|value| !value.is_null());
-                                        let has_error = event.data.get("error").is_some_and(|value| !value.is_null());
-                                        if let Some(path) = &diagnostic_log {
-                                            append_diagnostic(
-                                                path,
-                                                "details-event",
-                                                &format!("received details request={request_id} revision={} (loading={loading}, media={has_media}, error={has_error})", event.revision),
-                                            );
                                         }
                                     }
                                     let _ = app.emit("bridge:event", event);
@@ -1110,10 +1052,8 @@ fn validated_classpath(runtime_dir: &Path, contents: &str) -> Result<PathBuf, St
 }
 
 fn safe_error_code(code: &str) -> String {
-    if code == "DEVICE_AUTH_NOT_CONFIGURED" {
-        return code.into();
-    }
     const CODES: &[&str] = &[
+        "DEVICE_AUTH_NOT_CONFIGURED",
         "PARENT_REQUIRED",
         "SIGN_IN_REQUIRED",
         "KIDS_SETUP_INVALID",
@@ -1150,7 +1090,6 @@ fn safe_error_code(code: &str) -> String {
         "AUTH_REQUIRED",
         "AUTH_INVALID_CREDENTIALS",
         "AUTH_EMAIL_IN_USE",
-        "INVALID_ARGUMENT",
         "NOT_FOUND",
         "CONFLICT",
         "UNAVAILABLE",

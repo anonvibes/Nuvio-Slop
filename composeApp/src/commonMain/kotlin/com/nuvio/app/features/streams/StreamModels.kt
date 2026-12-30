@@ -370,7 +370,4 @@ data class StreamsUiState(
 
     val allStreams: List<StreamItem>
         get() = filteredGroups.flatMap { it.streams }
-
-    val hasAnyStreams: Boolean
-        get() = groups.any { it.streams.isNotEmpty() }
 }

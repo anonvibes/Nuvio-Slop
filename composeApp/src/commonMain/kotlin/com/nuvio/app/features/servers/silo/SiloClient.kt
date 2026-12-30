@@ -5,7 +5,10 @@ import com.nuvio.app.core.network.readBoundedResponseBody
 import com.nuvio.app.core.sync.SyncClientIdentity
 import com.nuvio.app.features.servers.ServerException
 import com.nuvio.app.features.servers.ServerFailure
+import com.nuvio.app.features.servers.mediabrowser.ApiResponse
 import com.nuvio.app.features.servers.mediabrowser.buildUrl
+import com.nuvio.app.features.servers.mediabrowser.serverFailureFor
+import com.nuvio.app.features.servers.plex.headerValue
 import com.nuvio.app.isDesktop
 import com.nuvio.app.isIos
 import com.nuvio.app.isWindows
@@ -19,7 +22,6 @@ import io.ktor.http.contentLength
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 
 /** Requests to Silo's own API (`/api/v2`). Failures keep Silo's problem code, which the sign-in and playback act on. */
@@ -68,7 +70,7 @@ internal class SiloClient(
         query: Map<String, String?> = emptyMap(),
         body: String? = null,
         allowRedirect: Boolean = false,
-    ): SiloResponse {
+    ): ApiResponse {
         val url = try {
             buildUrl(baseUrl, path, query)
         } catch (_: IllegalArgumentException) {
@@ -86,7 +88,7 @@ internal class SiloClient(
                     setBody(body)
                 }
             }.execute { response ->
-                SiloResponse(
+                ApiResponse(
                     status = response.status.value,
                     body = readBoundedResponseBody(response.bodyAsChannel(), response.contentLength()),
                     location = response.headers["Location"],
@@ -103,8 +105,6 @@ internal class SiloClient(
 
     fun <T> decode(deserializer: DeserializationStrategy<T>, body: String): T = try {
         json.decodeFromString(deserializer, body)
-    } catch (_: SerializationException) {
-        throw ServerException(ServerFailure.FAILED)
     } catch (_: IllegalArgumentException) {
         throw ServerException(ServerFailure.FAILED)
     }
@@ -114,33 +114,21 @@ internal class SiloClient(
     }
 }
 
-internal class SiloResponse(val status: Int, val body: String, val location: String?) {
-    override fun toString(): String = "SiloResponse(status=$status)"
-}
-
 /** A refused request: the HTTP status and Silo's problem code, when it sent one. */
 internal class SiloProblem(val status: Int, val code: String?) {
     fun toServerException(): ServerException {
-        val failure = when {
-            status == 401 -> ServerFailure.AUTH_REQUIRED
-            status == 403 -> ServerFailure.FORBIDDEN
-            status == 404 -> ServerFailure.NOT_FOUND
-            status in 500..599 -> ServerFailure.UNREACHABLE
-            else -> ServerFailure.FAILED
-        }
+        val failure = serverFailureFor(status)
         return ServerException(failure, "$PREFIX$status ${code.orEmpty()}".trim())
     }
 
     companion object {
         private const val PREFIX = "Silo "
 
-        fun from(response: SiloResponse, json: Json): SiloProblem {
+        fun from(response: ApiResponse, json: Json): SiloProblem {
             val code = try {
                 json.decodeFromString(ProblemWire.serializer(), response.body).type
                     ?.substringAfterLast('/')
                     ?.takeIf { it.isNotBlank() }
-            } catch (_: SerializationException) {
-                null
             } catch (_: IllegalArgumentException) {
                 null
             }
@@ -165,5 +153,3 @@ internal val ServerException.siloStatus: Int?
 
 internal val ServerException.siloCode: String?
     get() = SiloProblem.of(this)?.code
-
-private fun String.headerValue(): String = filter { it in ' '..'~' }

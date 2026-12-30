@@ -65,7 +65,6 @@ internal class SubtitleSpeechTrack private constructor(
 
     companion object {
         private val htmlTag = Regex("</?[a-zA-Z][^>]*>")
-        private val musicOnly = Regex("^[\\s♪♫#*~-]*$")
         private val musicLine = Regex("^\\s*[♪♫#].*|.*[♪♫]\\s*$")
 
         /** Builds the track from (startMs, endMs, text) cues, dropping sound-effect and lyric-only cues. */
@@ -95,7 +94,7 @@ internal class SubtitleSpeechTrack private constructor(
             ) {
                 return false
             }
-            val lines = nonBlankLines.filterNot { musicOnly.matches(it) || musicLine.matches(it) }
+            val lines = nonBlankLines.filterNot { musicLine.matches(it) }
             return lines.any { line -> line.any(Char::isLetterOrDigit) }
         }
 

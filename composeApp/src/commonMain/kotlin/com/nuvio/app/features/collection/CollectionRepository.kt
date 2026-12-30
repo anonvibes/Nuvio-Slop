@@ -34,8 +34,6 @@ import nuvio.composeapp.generated.resources.collections_import_error_invalid_jso
 import nuvio.composeapp.generated.resources.collections_import_error_source_blank_fields
 import nuvio.composeapp.generated.resources.collections_import_error_trakt_list_id
 import org.jetbrains.compose.resources.getString
-import kotlin.uuid.ExperimentalUuidApi
-import kotlin.uuid.Uuid
 
 object CollectionRepository {
     private val log = Logger.withTag("CollectionRepository")
@@ -78,11 +76,7 @@ object CollectionRepository {
         rawCollectionsJson = JsonArray(emptyList())
     }
 
-    fun clearLocalState() {
-        hasLoaded = false
-        _collections.value = emptyList()
-        rawCollectionsJson = JsonArray(emptyList())
-    }
+    fun clearLocalState() = onProfileChanged()
 
     fun getCollection(id: String): Collection? =
         _collections.value.find { it.id == id }
@@ -107,21 +101,6 @@ object CollectionRepository {
         ensureLoaded()
         _collections.value = _collections.value.filter { it.id != collectionId }
         persist()
-    }
-
-    fun setCollections(collections: List<Collection>) {
-        ensureLoaded()
-        val normalized = normalizeCollections(collections, source = "setCollections")
-        _collections.value = CollectionMobileSettingsRepository.applyToCollections(normalized)
-        persist()
-    }
-
-    fun moveUp(index: Int) {
-        moveByIndex(index, index - 1)
-    }
-
-    fun moveDown(index: Int) {
-        moveByIndex(index, index + 1)
     }
 
     fun moveByIndex(fromIndex: Int, toIndex: Int) {
@@ -181,15 +160,10 @@ object CollectionRepository {
         }
     }
 
-    @OptIn(ExperimentalUuidApi::class)
-    fun generateId(): String = Uuid.random().toString()
-
     fun getAvailableCatalogs(): List<AvailableCatalog> {
         val addons = AddonRepository.uiState.value.addons.enabledAddons()
-        return addons.mapNotNull { addon ->
-            val manifest = addon.manifest ?: return@mapNotNull null
-            addon to manifest
-        }.flatMap { (addon, manifest) ->
+        return addons.flatMap { addon ->
+            val manifest = addon.manifest ?: return@flatMap emptyList<AvailableCatalog>()
             manifest.catalogs
                 .filter { catalog ->
                     catalog.requiredExtraNames().all { it.equals("genre", ignoreCase = true) }

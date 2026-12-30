@@ -70,8 +70,8 @@ import kotlinx.serialization.json.put
 
 /**
  * Transitional player host: reuse the upstream PlayerScreen runtime and JNI host.
- * Browsing is React; video remains native mpv, never HTML <video>. A Tauri-owned
- * cross-platform surface is a separate migration milestone, not assumed JNI interoperability.
+ * Browsing is React; video remains native mpv, never HTML <video>. On Windows the video surface
+ * already sits under the Tauri window; macOS still uses the separate native window.
  */
 class NativePlayback(
     private val onPlaybackStateChanged: (JsonObject) -> Unit = {},
@@ -207,7 +207,6 @@ class NativePlayback(
                     val current = Session(window)
                     session = current
                     current.resumePrompt.enter(playbackVideoId)
-                    window.title = meta.name
                     if (embeddedInTauri) {
                         // Layout-debugging breadcrumb: the Tauri HWND the native
                         // surface is parented under, sampled at attach time.
@@ -219,8 +218,6 @@ class NativePlayback(
                         // actual mpv + controls HWNDs are created directly under Tauri's HWND; keeping
                         // this transparent host visible to AWT preserves the Canvas peer and player
                         // lifecycle while video is shown in the Tauri window.
-                        // Keep this offscreen transparent host visible to AWT so its
-                        // Canvas peer and PlayerScreen lifetime survive playback start.
                         // Hiding it after attach triggers removeNotify(), which disposes
                         // the native player hosted in the separate Tauri HWND.
                         EmbeddedTauriPlayerHost.begin(
@@ -243,8 +240,6 @@ class NativePlayback(
                         window.setLocationRelativeTo(null)
                         EmbeddedTauriPlayerHost.begin(null)
                     }
-                    window.minimumSize = Dimension(640, 360)
-                    window.setSize(1280, 720)
                     window.defaultCloseOperation = javax.swing.WindowConstants.DO_NOTHING_ON_CLOSE
                     window.addWindowListener(object : WindowAdapter() {
                         override fun windowClosing(event: WindowEvent) {

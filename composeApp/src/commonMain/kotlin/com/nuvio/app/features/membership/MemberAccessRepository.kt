@@ -73,28 +73,20 @@ object MemberAccessRepository {
     }
 
     private suspend fun loadAccess(auth: AuthState) {
-        when (auth) {
-            AuthState.Loading -> return
-            AuthState.Unauthenticated -> {
-                _access.value = MemberAccess.None
-                return
-            }
-            is AuthState.Authenticated -> {
-                if (auth.isAnonymous) {
-                    _access.value = MemberAccess.None
-                    return
-                }
-            }
+        if (auth == AuthState.Loading) return
+        val account = auth as? AuthState.Authenticated
+        if (account == null || account.isAnonymous) {
+            _access.value = MemberAccess.None
+            return
         }
-        val account = auth as AuthState.Authenticated
         val cached = loadCached(account.userId)
         _access.value = cached ?: MemberAccess.None
         warmMemberAssets(_access.value)
         val remote = fetchWithRetry() ?: return
-        val effective = saveRemote(account.userId, remote)
-        _access.value = effective
-        _verifiedAccess.value = effective
-        warmMemberAssets(effective)
+        saveRemote(account.userId, remote)
+        _access.value = remote
+        _verifiedAccess.value = remote
+        warmMemberAssets(remote)
         verifiedUserId = account.userId
         verifiedAtMs = EpisodeReleaseDatePlatform.nowEpochMs()
     }
@@ -151,7 +143,7 @@ object MemberAccessRepository {
         }
     }
 
-    private fun saveRemote(userId: String, remote: MemberAccess): MemberAccess {
+    private fun saveRemote(userId: String, remote: MemberAccess) {
         MemberAssetStorage.saveAccessPayload(
             json.encodeToString(
                 StoredMemberAccess(
@@ -161,7 +153,6 @@ object MemberAccessRepository {
                 ),
             ),
         )
-        return remote
     }
 }
 

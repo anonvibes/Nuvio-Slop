@@ -12,7 +12,7 @@ import kotlin.math.sin
  * Streaming front-end: mono PCM at any rate -> 16 kHz -> 32 ms chunks aligned to the media
  * timeline -> Silero VAD -> [SpeechTimeline].
  *
- * Blocks must arrive in presentation order. A timestamp jump, a rate change or [reset] restarts the
+ * Blocks must arrive in presentation order. A timestamp jump or a rate change restarts the
  * resampler and the VAD state, so seeks and dropped input never smear speech across the gap.
  */
 internal class SpeechAnalyzer(
@@ -54,30 +54,11 @@ internal class SpeechAnalyzer(
     @Volatile
     var starts: Long = 0L
         private set
-    @Volatile
-    var lastStartReason: String = "not started"
-        private set
-
-    fun reset() {
-        running = false
-        chunkFill = 0
-        historyLength = 0
-        vad.reset()
-        chunkListener?.onReset()
-    }
-
     /** Feeds [count] mono samples starting at media time [timeUs]. */
     fun accept(samples: FloatArray, count: Int, sampleRate: Int, timeUs: Long) {
         if (count <= 0 || sampleRate <= 0) return
         val deltaUs = if (running) timeUs - expectedNextTimeUs() else 0L
-        val reason = when {
-            !running -> "initial or reset"
-            sampleRate != sourceRate -> "rate $sourceRate->$sampleRate"
-            abs(deltaUs) > CONTINUITY_TOLERANCE_US -> "timestamp delta=${deltaUs}us block=$count@$sampleRate timeUs=$timeUs"
-            else -> null
-        }
-        if (reason != null) {
-            lastStartReason = reason
+        if (!running || sampleRate != sourceRate || abs(deltaUs) > CONTINUITY_TOLERANCE_US) {
             start(sampleRate, timeUs)
         }
         appendHistory(samples, count)

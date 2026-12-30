@@ -5,10 +5,6 @@ import com.nuvio.app.core.storage.ProfileScopedKey
 import java.security.MessageDigest
 import java.security.SecureRandom
 
-internal actual object SimklPlatformClock {
-    actual fun nowEpochMs(): Long = System.currentTimeMillis()
-}
-
 internal actual object SimklPkceCrypto {
     private val secureRandom = SecureRandom()
 

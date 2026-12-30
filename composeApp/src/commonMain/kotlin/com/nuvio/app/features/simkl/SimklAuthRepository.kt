@@ -21,7 +21,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -152,22 +151,11 @@ object SimklAuthRepository : TrackingAuthProvider {
 
     internal fun authorizedAccessToken(): String? {
         ensureLoaded()
-        val token = accessToken?.takeIf(String::isNotBlank) ?: return null
-        val expiresAt = storedState.tokenExpiresAtEpochMs
-        if (expiresAt != null && SimklPlatformClock.nowEpochMs() >= expiresAt - TOKEN_EXPIRY_SKEW_MS) {
-            invalidateCredentials(SimklAuthError.AUTHORIZATION_EXPIRED)
-            return null
-        }
-        return token
+        return accessToken?.takeIf(String::isNotBlank)
     }
 
     internal fun onUnauthorizedResponse() {
         invalidateCredentials(SimklAuthError.AUTHORIZATION_REVOKED)
-    }
-
-    suspend fun refreshUserSettings(): String? {
-        authorizedAccessToken() ?: return null
-        return if (fetchAndStoreUserSettings()) storedState.username else null
     }
 
     internal suspend fun synchronizeUserSettings(activityWatermark: String?) {
@@ -419,15 +407,6 @@ object SimklAuthRepository : TrackingAuthProvider {
             }
             ?: SimklStoredAuthState()
         accessToken = SimklAuthStorage.loadAccessToken()?.takeIf(String::isNotBlank)
-        if (accessToken != null && storedState.tokenExpiresAtEpochMs?.let { expiresAt ->
-                SimklPlatformClock.nowEpochMs() >= expiresAt - TOKEN_EXPIRY_SKEW_MS
-            } == true
-        ) {
-            accessToken = null
-            SimklAuthStorage.saveAccessToken(null)
-            storedState = SimklStoredAuthState()
-            persistMetadata()
-        }
         // A redirect sign-in left by another build cannot be finished here.
         val hasWrongPlatformAuthorization = !storedState.pendingAuthorizationState.isNullOrBlank()
         val hasExpiredAuthorization = storedState.hasPendingPinAuthorization &&
@@ -496,26 +475,7 @@ object SimklAuthRepository : TrackingAuthProvider {
             error = error,
         )
     }
-
-    private const val TOKEN_EXPIRY_SKEW_MS = 60_000L
 }
-
-@Serializable
-private data class SimklTokenRequest(
-    val code: String,
-    @SerialName("client_id") val clientId: String,
-    @SerialName("code_verifier") val codeVerifier: String,
-    @SerialName("redirect_uri") val redirectUri: String,
-    @SerialName("grant_type") val grantType: String = "authorization_code",
-)
-
-@Serializable
-private data class SimklTokenResponse(
-    @SerialName("access_token") val accessToken: String,
-    @SerialName("token_type") val tokenType: String? = null,
-    val scope: String? = null,
-    @SerialName("expires_in") val expiresIn: Long? = null,
-)
 
 @Serializable
 private data class SimklUserSettingsResponse(

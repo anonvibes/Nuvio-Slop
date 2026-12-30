@@ -7,7 +7,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -37,8 +36,9 @@ class MdbListLibraryServiceTest {
             hiddenListKeys = setOf(MDBLIST_TEST_LIST_KEY)
         ))
         val service = h.libraryService(backgroundScope)
-        assertEquals(listOf(MDBLIST_WATCHLIST_KEY), service.tabs.first().map { it.key })
-        assertEquals(listOf(MdbListLibraryListOption(MDBLIST_TEST_LIST_KEY, "Favourites", false)), service.listOptions.first())
+        h.repository.ensureLoaded()
+        assertEquals(listOf(MDBLIST_WATCHLIST_KEY), service.snapshot().tabs.map { it.key })
+        assertEquals(listOf(MdbListLibraryListOption(MDBLIST_TEST_LIST_KEY, "Favourites", false)), h.repository.currentSnapshot()!!.library!!.listOptions())
         val membership = service.getMembershipSnapshot(LibraryItem("tt0111161", "movie", "Shawshank", savedAtEpochMs = 0))
         assertEquals(setOf(MDBLIST_WATCHLIST_KEY), membership.keys)
 
@@ -49,7 +49,7 @@ class MdbListLibraryServiceTest {
         service.refresh(TrackingRefreshIntent.USER_INITIATED)
         assertEquals(listOf("/lists/user", "/watchlist/items", "/external/lists/user", "/lists/liked"), h.http.engine.requests.map { it.path })
         assertEquals(setOf(MDBLIST_TEST_LIST_KEY), h.repository.currentSnapshot()!!.library!!.hiddenListKeys)
-        assertEquals(listOf(setOf(MDBLIST_WATCHLIST_KEY)), service.items.first().map { it.listKeys })
+        assertEquals(listOf(setOf(MDBLIST_WATCHLIST_KEY)), service.snapshot().items.map { it.listKeys })
         assertEquals(listOf(MDBLIST_WATCHLIST_KEY), service.snapshot().tabs.map { it.key })
     }
 
@@ -64,13 +64,13 @@ class MdbListLibraryServiceTest {
         h.http.reply(body = MDBLIST_LIBRARY_MOVIE_PAGE)
         service.setListVisible(MDBLIST_TEST_LIST_KEY, true)
         assertEquals(listOf("/lists/7/items"), h.http.engine.requests.map { it.path })
-        assertEquals(listOf(MDBLIST_WATCHLIST_KEY, MDBLIST_TEST_LIST_KEY), service.tabs.first().map { it.key })
-        assertEquals(listOf("Shawshank"), service.items.first().map { it.name })
+        assertEquals(listOf(MDBLIST_WATCHLIST_KEY, MDBLIST_TEST_LIST_KEY), service.snapshot().tabs.map { it.key })
+        assertEquals(listOf("Shawshank"), service.snapshot().items.map { it.name })
 
         service.setListVisible(MDBLIST_TEST_LIST_KEY, false)
         assertEquals(1, h.http.engine.requests.size)
-        assertEquals(listOf(MDBLIST_WATCHLIST_KEY), service.tabs.first().map { it.key })
-        assertTrue(service.items.first().isEmpty())
+        assertEquals(listOf(MDBLIST_WATCHLIST_KEY), service.snapshot().tabs.map { it.key })
+        assertTrue(service.snapshot().items.isEmpty())
         assertEquals(null, h.repository.currentSnapshot()!!.library!!.itemsByList[MDBLIST_TEST_LIST_KEY])
         expectMdbListFailure<IllegalArgumentException> { service.setListVisible(MDBLIST_WATCHLIST_KEY, false) }
     }
@@ -82,7 +82,7 @@ class MdbListLibraryServiceTest {
         val service = h.libraryService(backgroundScope)
         service.refresh(TrackingRefreshIntent.AUTOMATIC)
         expectMdbListFailure<kotlinx.io.IOException> { service.refresh(TrackingRefreshIntent.USER_INITIATED) }
-        assertFalse(service.isRefreshing.first())
+        assertFalse(service.snapshot().isLoading)
         assertTrue(service.snapshot().hasLoaded)
         assertEquals("Could not sync with MDBList. Please try again.", service.snapshot().errorMessage)
         assertTrue(h.http.engine.requests.isEmpty())
@@ -102,8 +102,8 @@ class MdbListLibraryServiceTest {
         assertEquals("false", h.http.engine.requests.first().query["unified"])
         val persisted = Json.decodeFromString<MdbListSyncSnapshot>(h.storage.profiles.getValue(1))
         assertEquals(h.repository.currentSnapshot()!!.library, persisted.library)
-        assertEquals(listOf("Shawshank"), service.items.first().map { it.name })
-        assertEquals(2, service.tabs.first().size)
+        assertEquals(listOf("Shawshank"), service.snapshot().items.map { it.name })
+        assertEquals(2, service.snapshot().tabs.size)
         runCurrent()
         assertEquals(5, h.http.engine.requests.size)
         assertTrue(h.remote.calls.isEmpty())
@@ -121,11 +121,11 @@ class MdbListLibraryServiceTest {
         service.refresh(TrackingRefreshIntent.USER_INITIATED)
         assertEquals(listOf("/lists/user", "/watchlist/items", "/external/lists/user", "/external/lists/9/items", "/lists/liked"),
             h.http.engine.requests.map { it.path })
-        val external = service.tabs.first().single { it.key == "mdblist:external:9" }
+        val external = service.snapshot().tabs.single { it.key == "mdblist:external:9" }
         assertEquals(TrackingLibraryTabKind.EXTERNAL, external.kind)
         assertEquals("IMDb Top", external.title)
         assertFalse(external.isMembershipDestination)
-        assertEquals(listOf(setOf("mdblist:external:9")), service.items.first().map { it.listKeys })
+        assertEquals(listOf(setOf("mdblist:external:9")), service.snapshot().items.map { it.listKeys })
 
         service.applyMembershipChanges(LibraryItem("tt0111161", "movie", "Shawshank", savedAtEpochMs = 0),
             mapOf("mdblist:external:9" to false))
@@ -144,19 +144,19 @@ class MdbListLibraryServiceTest {
         service.refresh(TrackingRefreshIntent.USER_INITIATED)
         assertEquals(listOf("/lists/user", "/watchlist/items", "/lists/12/items", "/external/lists/user", "/lists/liked"),
             h.http.engine.requests.map { it.path })
-        val dynamic = service.tabs.first().single { it.key == "mdblist:dynamic:12" }
+        val dynamic = service.snapshot().tabs.single { it.key == "mdblist:dynamic:12" }
         assertEquals(TrackingLibraryTabKind.EXTERNAL, dynamic.kind)
         assertEquals("Top Horror", dynamic.title)
         assertFalse(dynamic.isMembershipDestination)
-        assertEquals(listOf(setOf("mdblist:dynamic:12")), service.items.first().map { it.listKeys })
+        assertEquals(listOf(setOf("mdblist:dynamic:12")), service.snapshot().items.map { it.listKeys })
 
         service.applyMembershipChanges(LibraryItem("tt0111161", "movie", "Shawshank", savedAtEpochMs = 0),
             mapOf("mdblist:dynamic:12" to false))
         assertEquals(5, h.http.engine.requests.size)
 
-        assertEquals(MdbListLibraryListOption("mdblist:dynamic:12", "Top Horror", true), service.listOptions.first().last())
+        assertEquals(MdbListLibraryListOption("mdblist:dynamic:12", "Top Horror", true), h.repository.currentSnapshot()!!.library!!.listOptions().last())
         service.setListVisible("mdblist:dynamic:12", false)
-        assertEquals(listOf(MDBLIST_WATCHLIST_KEY), service.tabs.first().map { it.key })
+        assertEquals(listOf(MDBLIST_WATCHLIST_KEY), service.snapshot().tabs.map { it.key })
 
         h.http.reply(body = """[{"id":12,"user_id":42,"type":"dynamic","dynamic":true,"name":"Top Horror","last_updated_at":"d2"}]""")
         h.http.reply(body = MDBLIST_EMPTY_LIBRARY_PAGE)
@@ -206,11 +206,11 @@ class MdbListLibraryServiceTest {
         assertEquals(listOf("/lists/user", "/watchlist/items", "/external/lists/user", "/lists/liked", "/lists/liked",
             "/lists/79776/items"), h.http.engine.requests.map { it.path })
         assertEquals("1", h.http.engine.requests[4].query["offset"])
-        val liked = service.tabs.first().single { it.key == "mdblist:liked:79776" }
+        val liked = service.snapshot().tabs.single { it.key == "mdblist:liked:79776" }
         assertEquals(TrackingLibraryTabKind.EXTERNAL, liked.kind)
         assertEquals("Best New Shows", liked.title)
         assertFalse(liked.isMembershipDestination)
-        assertEquals(listOf(setOf("mdblist:liked:79776")), service.items.first().map { it.listKeys })
+        assertEquals(listOf(setOf("mdblist:liked:79776")), service.snapshot().items.map { it.listKeys })
 
         h.http.reply(body = "[]")
         h.http.reply(body = MDBLIST_EMPTY_LIBRARY_PAGE)
@@ -239,7 +239,7 @@ class MdbListLibraryServiceTest {
         val library = h.repository.currentSnapshot()!!.library!!
         assertEquals(setOf("mdblist:external:9"), library.hiddenListKeys)
         assertEquals(listOf(9L), library.externalLists.map { it.id })
-        assertEquals(MdbListLibraryListOption("mdblist:external:9", "IMDb Top", false), service.listOptions.first().last())
+        assertEquals(MdbListLibraryListOption("mdblist:external:9", "IMDb Top", false), h.repository.currentSnapshot()!!.library!!.listOptions().last())
     }
 
     @Test
@@ -262,7 +262,7 @@ class MdbListLibraryServiceTest {
         val library = h.repository.currentSnapshot()!!.library!!
         assertEquals(listOf(9L), library.externalLists.map { it.id })
         assertEquals(movie, library.itemsByList["mdblist:external:9"])
-        assertTrue(service.tabs.first().any { it.key == "mdblist:external:9" })
+        assertTrue(service.snapshot().tabs.any { it.key == "mdblist:external:9" })
     }
 
     @Test
@@ -273,8 +273,7 @@ class MdbListLibraryServiceTest {
         repeat(5) {
             service.refresh(TrackingRefreshIntent.AUTOMATIC)
             service.getMembershipSnapshot(LibraryItem("tt1", "movie", "Movie", savedAtEpochMs = 0))
-            service.tabs.first()
-            service.items.first()
+            service.snapshot()
         }
         runCurrent()
         assertTrue(h.http.engine.requests.isEmpty())
@@ -361,8 +360,8 @@ class MdbListLibraryServiceTest {
         h.http.reply(body = MDBLIST_EMPTY_LIKED_LISTS)
         val service = h.libraryService(backgroundScope)
         service.refresh(TrackingRefreshIntent.USER_INITIATED)
-        assertEquals(listOf(MDBLIST_WATCHLIST_KEY), service.tabs.first().map { it.key })
-        assertTrue(service.items.first().isEmpty())
+        assertEquals(listOf(MDBLIST_WATCHLIST_KEY), service.snapshot().tabs.map { it.key })
+        assertTrue(service.snapshot().items.isEmpty())
     }
 
     @Test
@@ -407,7 +406,7 @@ class MdbListLibraryServiceTest {
         assertEquals(mdbListLibrarySnapshot(h.http.now), h.repository.currentSnapshot()!!.library)
         repeat(3) { service.refresh(TrackingRefreshIntent.AUTOMATIC) }
         assertEquals(3, h.http.engine.requests.size)
-        assertFalse(service.isRefreshing.first())
+        assertFalse(service.snapshot().isLoading)
     }
 
     @Test
@@ -464,11 +463,11 @@ class MdbListLibraryServiceTest {
         h.seedLibrary(mdbListLibrarySnapshot(h.http.now).copy(itemsByList = mapOf(MDBLIST_WATCHLIST_KEY to decodeMdbListLibraryPage(MDBLIST_LIBRARY_MOVIE_PAGE).items)))
         val service = h.libraryService(backgroundScope)
         h.repository.ensureLoaded()
-        assertEquals(1, service.items.first().size)
+        assertEquals(1, service.snapshot().items.size)
         h.http.store.clearAuth(h.http.store.scope())
-        assertTrue(service.items.first().isEmpty())
-        assertTrue(service.tabs.first().isEmpty())
-        assertTrue(service.observeMembership("tt0111161", "movie").first().isEmpty())
+        assertTrue(service.snapshot().items.isEmpty())
+        assertTrue(service.snapshot().tabs.isEmpty())
+        assertEquals(null, service.find("tt0111161", "movie"))
         runCurrent()
         assertTrue(h.http.engine.requests.isEmpty())
     }
@@ -481,10 +480,10 @@ class MdbListLibraryServiceTest {
         val service = h.libraryService(backgroundScope)
         val job = launch { service.refresh(TrackingRefreshIntent.USER_INITIATED) }
         runCurrent()
-        assertTrue(service.isRefreshing.first())
+        assertTrue(service.snapshot().isLoading)
         job.cancel()
         job.join()
-        assertFalse(service.isRefreshing.first())
+        assertFalse(service.snapshot().isLoading)
         assertEquals(mdbListLibrarySnapshot(h.http.now), h.repository.currentSnapshot()?.library)
     }
 }

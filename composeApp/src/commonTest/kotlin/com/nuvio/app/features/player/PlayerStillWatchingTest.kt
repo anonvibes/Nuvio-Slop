@@ -78,13 +78,4 @@ class PlayerStillWatchingTest {
         )
     }
 
-    @Test
-    fun `auto-played episodes count up and a manual switch resets the count`() {
-        var count = 0
-        count = nextConsecutiveAutoPlayCount(count, isAutoPlay = true)
-        count = nextConsecutiveAutoPlayCount(count, isAutoPlay = true)
-        assertEquals(2, count)
-        count = nextConsecutiveAutoPlayCount(count, isAutoPlay = false)
-        assertEquals(0, count)
-    }
 }

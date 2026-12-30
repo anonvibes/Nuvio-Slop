@@ -69,45 +69,6 @@ fun List<MetaPreview>.withCustomPosterUrls(pattern: String): List<MetaPreview> {
 }
 
 /**
- * Applies a custom poster URL pattern to a [LibraryItem].
- */
-fun com.nuvio.app.features.library.LibraryItem.withCustomPosterUrl(
-    pattern: String
-): com.nuvio.app.features.library.LibraryItem {
-    if (pattern.isBlank()) return this
-
-    val ids = CustomPosterUrlResolver.extractIds(id, explicitImdbId = imdbId)
-    val contentType = if (type.equals("tv", ignoreCase = true) || type.equals("series", ignoreCase = true)) "series" else type
-    val supportsShape = "{shape}" in pattern
-
-    val resolvedPoster = CustomPosterUrlResolver.resolve(
-        pattern = pattern,
-        ids = ids,
-        type = contentType,
-        shape = "poster"
-    )
-    val resolvedLandscape = if (supportsShape) {
-        CustomPosterUrlResolver.resolve(pattern, ids, contentType, shape = "landscape")
-    } else null
-
-    if (resolvedPoster == null && resolvedLandscape == null) return this
-
-    return copy(
-        poster = resolvedPoster ?: poster,
-        rawPosterUrl = rawPosterUrl ?: poster,
-        landscapePoster = resolvedLandscape ?: landscapePoster,
-    )
-}
-
-@JvmName("withCustomPosterUrlsLibrary")
-fun List<com.nuvio.app.features.library.LibraryItem>.withCustomPosterUrls(
-    pattern: String
-): List<com.nuvio.app.features.library.LibraryItem> {
-    if (pattern.isBlank()) return this
-    return map { it.withCustomPosterUrl(pattern) }
-}
-
-/**
  * Applies a custom poster URL pattern to a [ContinueWatchingItem].
  * The `poster` field is replaced with the portrait resolve. When the pattern contains
  * `{shape}`, a landscape URL is also resolved and set as `background` so that
@@ -163,24 +124,9 @@ fun com.nuvio.app.features.details.MetaDetails.withCustomPosterUrls(
     if (pattern.isBlank()) return this
     val overlaidMoreLikeThis = moreLikeThis.withCustomPosterUrls(pattern)
     val overlaidCollection = collectionItems.withCustomPosterUrls(pattern)
-    if (overlaidMoreLikeThis === moreLikeThis && overlaidCollection === collectionItems) return this
     return copy(
         moreLikeThis = overlaidMoreLikeThis,
         collectionItems = overlaidCollection,
-    )
-}
-
-/**
- * Applies custom poster URL overlay to all rails inside a [TmdbEntityBrowseData].
- */
-fun com.nuvio.app.features.tmdb.TmdbEntityBrowseData.withCustomPosterUrls(
-    pattern: String
-): com.nuvio.app.features.tmdb.TmdbEntityBrowseData {
-    if (pattern.isBlank()) return this
-    return copy(
-        rails = rails.map { rail ->
-            rail.copy(items = rail.items.withCustomPosterUrls(pattern))
-        }
     )
 }
 

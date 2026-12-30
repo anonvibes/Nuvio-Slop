@@ -1,6 +1,5 @@
 package com.nuvio.app.features.simkl
 
-import com.nuvio.app.features.addons.RawHttpResponse
 import com.nuvio.app.features.tracking.TrackingEpisode
 import com.nuvio.app.features.tracking.TrackingExternalIds
 import com.nuvio.app.features.tracking.TrackingHistoryItem
@@ -29,7 +28,7 @@ class SimklMutationRepositoryTest {
         val body = buildSimklListMutationBody(
             items = listOf(
                 movie().copy(posterUrl = "https://catalog.example/poster.webp"),
-                anime(),
+                simklAnimeReference(),
             ),
             destination = TrackingListStatus.PLAN_TO_WATCH,
         ).asObject()
@@ -49,7 +48,7 @@ class SimklMutationRepositoryTest {
 
     @Test
     fun `history mutation groups show episodes and keeps timestamps at event granularity`() {
-        val show = show(episode = TrackingEpisode(season = 1, number = 1))
+        val show = simklShowReference(episode = TrackingEpisode(season = 1, number = 1))
         val secondEpisode = show.copy(episode = TrackingEpisode(season = 1, number = 2))
         val body = buildSimklHistoryMutationBody(
             listOf(
@@ -77,7 +76,7 @@ class SimklMutationRepositoryTest {
         val seasonalBody = buildSimklHistoryMutationBody(
             listOf(
                 TrackingHistoryItem(
-                    anime(TrackingEpisode(season = 2, number = 4)),
+                    simklAnimeReference(TrackingEpisode(season = 2, number = 4)),
                     watchedAtEpochMs = 1_700_000_000_000L,
                 ),
             ),
@@ -88,7 +87,7 @@ class SimklMutationRepositoryTest {
         val flatBody = buildSimklHistoryMutationBody(
             listOf(
                 TrackingHistoryItem(
-                    anime(TrackingEpisode(number = 4)),
+                    simklAnimeReference(TrackingEpisode(number = 4)),
                     watchedAtEpochMs = 1_700_000_000_000L,
                 ),
             ),
@@ -98,7 +97,7 @@ class SimklMutationRepositoryTest {
         val showBody = buildSimklHistoryMutationBody(
             listOf(
                 TrackingHistoryItem(
-                    show(TrackingEpisode(season = 2, number = 4)),
+                    simklShowReference(TrackingEpisode(season = 2, number = 4)),
                     watchedAtEpochMs = 1_700_000_000_000L,
                 ),
             ),
@@ -109,7 +108,7 @@ class SimklMutationRepositoryTest {
     @Test
     fun `anime removal uses shows array and contains no response-only or watch fields`() {
         val body = buildSimklHistoryRemovalBody(
-            listOf(anime(TrackingEpisode(number = 4))),
+            listOf(simklAnimeReference(TrackingEpisode(number = 4))),
         ).asObject()
 
         assertNull(body["anime"])
@@ -119,7 +118,7 @@ class SimklMutationRepositoryTest {
         assertEquals(4, item.getValue("episodes").jsonArray.single().jsonObject.getValue("number").jsonPrimitive.content.toInt())
 
         val seasonalBody = buildSimklHistoryRemovalBody(
-            listOf(anime(TrackingEpisode(season = 2, number = 4))),
+            listOf(simklAnimeReference(TrackingEpisode(season = 2, number = 4))),
         ).asObject()
         val seasonalItem = seasonalBody.getValue("shows").jsonArray.single().jsonObject
         assertTrue(seasonalItem.getValue("use_tvdb_anime_seasons").jsonPrimitive.content.toBoolean())
@@ -136,7 +135,7 @@ class SimklMutationRepositoryTest {
 
         val tvStyleAnimeBody = buildSimklScrobbleBody(
             TrackingScrobbleEvent(
-                anime(TrackingEpisode(season = 2, number = 4)),
+                simklAnimeReference(TrackingEpisode(season = 2, number = 4)),
                 progressPercent = 42.236,
             ),
         ).asObject()
@@ -148,7 +147,7 @@ class SimklMutationRepositoryTest {
 
         val nativeAnimeBody = buildSimklScrobbleBody(
             TrackingScrobbleEvent(
-                anime(TrackingEpisode(number = 4)),
+                simklAnimeReference(TrackingEpisode(number = 4)),
                 progressPercent = 42.236,
             ),
         ).asObject()
@@ -159,27 +158,19 @@ class SimklMutationRepositoryTest {
 
     @Test
     fun `service reports partial not found and returns duplicate stop as scrobbled`() = runBlocking {
-        val engine = RecordingEngine(
-            response(
+        val engine = SimklRecordingEngine(
+            simklRawResponse(
                 status = 201,
                 body = """{"added":{"movies":[{"to":"completed"}]},"not_found":{"movies":[{"title":"Missing"}],"shows":[]}}""",
             ),
-            response(
+            simklRawResponse(
                 status = 409,
                 body = """{"watched_at":"2026-05-14T23:46:29Z","expires_at":"2026-05-15T00:46:29Z"}""",
             ),
         )
-        var now = 0L
         var committed = 0
         val service = SimklMutationService(
-            client = SimklApiClient(
-                engine = engine,
-                accessToken = { "token" },
-                onUnauthorized = {},
-                nowEpochMs = { now },
-                sleep = { duration -> now += duration },
-                retryJitterMs = { 0L },
-            ),
+            client = simklTestClient(engine),
             onMutationCommitted = { committed += 1 },
         )
 
@@ -204,8 +195,8 @@ class SimklMutationRepositoryTest {
 
     @Test
     fun `history response exposes resolved status catalog and anime subtype`() = runBlocking {
-        val engine = RecordingEngine(
-            response(
+        val engine = SimklRecordingEngine(
+            simklRawResponse(
                 status = 201,
                 body = """
                     {
@@ -230,20 +221,13 @@ class SimklMutationRepositoryTest {
             ),
         )
         val service = SimklMutationService(
-            client = SimklApiClient(
-                engine = engine,
-                accessToken = { "token" },
-                onUnauthorized = {},
-                nowEpochMs = { 0L },
-                sleep = {},
-                retryJitterMs = { 0L },
-            ),
+            client = simklTestClient(engine),
         )
 
         val result = service.addToHistory(
             listOf(
                 TrackingHistoryItem(
-                    media = anime(TrackingEpisode(number = 1)),
+                    media = simklAnimeReference(TrackingEpisode(number = 1)),
                     watchedAtEpochMs = 1_700_000_000_000L,
                 ),
             ),
@@ -256,16 +240,9 @@ class SimklMutationRepositoryTest {
 
     @Test
     fun `service leaves failed scrobble retry to the next player event`() = runBlocking {
-        val engine = RecordingEngine(response(status = 503), response(status = 200))
+        val engine = SimklRecordingEngine(simklRawResponse(status = 503), simklRawResponse(status = 200))
         val service = SimklMutationService(
-            client = SimklApiClient(
-                engine = engine,
-                accessToken = { "token" },
-                onUnauthorized = {},
-                nowEpochMs = { 0L },
-                sleep = {},
-                retryJitterMs = { 0L },
-            ),
+            client = simklTestClient(engine),
         )
 
         assertFailsWith<SimklApiException> {
@@ -280,22 +257,15 @@ class SimklMutationRepositoryTest {
 
     @Test
     fun `successful pause returns local reconciliation data without invalidating sync`() = runBlocking {
-        val engine = RecordingEngine(
-            response(
+        val engine = SimklRecordingEngine(
+            simklRawResponse(
                 status = 201,
                 body = """{"id":42,"action":"pause","progress":45,"movie":{"title":"Terminator 3: Rise of the Machines","year":2003,"ids":{"simkl":53536}}}""",
             ),
         )
         var committed = 0
         val service = SimklMutationService(
-            client = SimklApiClient(
-                engine = engine,
-                accessToken = { "token" },
-                onUnauthorized = {},
-                nowEpochMs = { 0L },
-                sleep = {},
-                retryJitterMs = { 0L },
-            ),
+            client = simklTestClient(engine),
             onMutationCommitted = { committed += 1 },
         )
 
@@ -313,22 +283,15 @@ class SimklMutationRepositoryTest {
 
     @Test
     fun `low progress stop returns a paused playback without invalidating sync`() = runBlocking {
-        val engine = RecordingEngine(
-            response(
+        val engine = SimklRecordingEngine(
+            simklRawResponse(
                 status = 201,
                 body = """{"id":42,"action":"pause","progress":30,"movie":{"title":"Terminator 3: Rise of the Machines","year":2003,"ids":{"simkl":53536}}}""",
             ),
         )
         var committed = 0
         val service = SimklMutationService(
-            client = SimklApiClient(
-                engine = engine,
-                accessToken = { "token" },
-                onUnauthorized = {},
-                nowEpochMs = { 0L },
-                sleep = {},
-                retryJitterMs = { 0L },
-            ),
+            client = simklTestClient(engine),
             onMutationCommitted = { committed += 1 },
         )
 
@@ -357,45 +320,20 @@ class SimklMutationRepositoryTest {
             trakt = 123,
         ),
     )
-
-    private fun show(episode: TrackingEpisode? = null) = TrackingMediaReference(
-        kind = TrackingMediaKind.SHOW,
-        title = "The Walking Dead",
-        year = 2010,
-        ids = TrackingExternalIds(simkl = 2090, imdb = "tt1520211", tvdb = "153021"),
-        episode = episode,
-    )
-
-    private fun anime(episode: TrackingEpisode? = null) = TrackingMediaReference(
-        kind = TrackingMediaKind.ANIME,
-        title = "Attack on Titan",
-        year = 2013,
-        ids = TrackingExternalIds(simkl = 39687, mal = 16498, anidb = 9541),
-        episode = episode,
-    )
-
-    private class RecordingEngine(vararg responses: RawHttpResponse) : SimklHttpEngine {
-        private val queued = responses.toMutableList()
-        val paths = mutableListOf<String>()
-
-        override suspend fun execute(
-            method: String,
-            url: String,
-            headers: Map<String, String>,
-            body: String,
-        ): RawHttpResponse {
-            paths += url.substringAfter("api.simkl.com").substringBefore('?')
-            return queued.removeAt(0)
-        }
-    }
-
-    private companion object {
-        fun response(status: Int, body: String = "{}") = RawHttpResponse(
-            status = status,
-            statusText = "",
-            url = "https://api.simkl.com/test",
-            body = body,
-            headers = emptyMap(),
-        )
-    }
 }
+
+internal fun simklShowReference(episode: TrackingEpisode? = null) = TrackingMediaReference(
+    kind = TrackingMediaKind.SHOW,
+    title = "The Walking Dead",
+    year = 2010,
+    ids = TrackingExternalIds(simkl = 2090, imdb = "tt1520211", tvdb = "153021"),
+    episode = episode,
+)
+
+internal fun simklAnimeReference(episode: TrackingEpisode? = null) = TrackingMediaReference(
+    kind = TrackingMediaKind.ANIME,
+    title = "Attack on Titan",
+    year = 2013,
+    ids = TrackingExternalIds(simkl = 39687, mal = 16498, anidb = 9541),
+    episode = episode,
+)

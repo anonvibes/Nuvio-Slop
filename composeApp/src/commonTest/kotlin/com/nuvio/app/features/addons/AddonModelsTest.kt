@@ -16,8 +16,6 @@ class AddonModelsTest {
         )
 
         assertFalse(addon.isActive)
-        assertEquals(0, listOf(addon).toOverview().activeAddons)
-        assertEquals(0, listOf(addon).toOverview().totalCatalogs)
     }
 
     @Test

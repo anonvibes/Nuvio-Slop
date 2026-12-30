@@ -4,7 +4,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import com.nuvio.app.features.player.skip.SkipInterval
 import com.nuvio.app.features.player.skip.internalSkipAction
@@ -12,7 +11,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.*
 import kotlin.math.abs
-import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
 
@@ -27,10 +25,6 @@ internal fun PlayerScreenRuntime.showGestureFeedback(feedback: GestureFeedbackSt
 
 internal fun PlayerScreenRuntime.showGestureMessage(message: String) {
     showGestureFeedback(GestureFeedbackState(message = message))
-}
-
-internal fun PlayerScreenRuntime.clearLiveGestureFeedback() {
-    liveGestureFeedback = null
 }
 
 internal fun PlayerScreenRuntime.revealLockedOverlay() {
@@ -83,59 +77,6 @@ internal fun PlayerScreenRuntime.showSeekFeedback(direction: PlayerSeekDirection
             } else {
                 GestureFeedbackIcon.SeekBackward
             },
-        ),
-    )
-}
-
-internal fun PlayerScreenRuntime.showHorizontalSeekPreview(previewPositionMs: Long, baselinePositionMs: Long) {
-    val deltaMs = previewPositionMs - baselinePositionMs
-    val direction = if (deltaMs < 0L) PlayerSeekDirection.Backward else PlayerSeekDirection.Forward
-    liveGestureFeedback = GestureFeedbackState(
-        message = formatPlaybackTime(previewPositionMs),
-        icon = if (direction == PlayerSeekDirection.Forward) {
-            GestureFeedbackIcon.SeekForward
-        } else {
-            GestureFeedbackIcon.SeekBackward
-        },
-        secondaryMessageRes = if (deltaMs >= 0L) {
-            Res.string.compose_player_seek_delta_forward
-        } else {
-            Res.string.compose_player_seek_delta_backward
-        },
-        secondaryMessageArgs = listOf((abs(deltaMs) / 1000f).roundToInt()),
-        secondaryMessageColor = if (direction == PlayerSeekDirection.Forward) {
-            Color(0xFF6EE7A8)
-        } else {
-            Color(0xFFFF9A76)
-        },
-    )
-}
-
-internal fun PlayerScreenRuntime.showBrightnessFeedback(level: Float) {
-    val percentage = (level.coerceIn(0f, 1f) * 100f).roundToInt()
-    showGestureFeedback(
-        GestureFeedbackState(
-            messageRes = Res.string.compose_player_brightness_level,
-            messageArgs = listOf("$percentage%"),
-            icon = GestureFeedbackIcon.Brightness,
-            level = level.coerceIn(0f, 1f),
-        ),
-    )
-}
-
-internal fun PlayerScreenRuntime.showVolumeFeedback(level: PlayerAudioLevel) {
-    val percentage = (level.fraction.coerceIn(0f, 1f) * 100f).roundToInt()
-    showGestureFeedback(
-        GestureFeedbackState(
-            messageRes = if (level.isMuted) {
-                Res.string.compose_player_muted
-            } else {
-                Res.string.compose_player_volume_level
-            },
-            messageArgs = if (level.isMuted) emptyList() else listOf("$percentage%"),
-            icon = if (level.isMuted) GestureFeedbackIcon.VolumeMuted else GestureFeedbackIcon.Volume,
-            isDanger = level.isMuted,
-            level = if (level.isMuted) 0f else level.fraction.coerceIn(0f, 1f),
         ),
     )
 }
@@ -205,7 +146,7 @@ internal fun PlayerScreenRuntime.seekFromNativeControls(offsetMs: Long, revealCo
     }
     // Recorded like every other manual seek, so seeking into an intro does not skip it.
     rememberManualSeek(offsetMs)
-    prepareSeekByForNativeFallback(offsetMs, revealControls)
+    applySeekByControlFeedback(offsetMs, revealControls)
     return false
 }
 
@@ -233,23 +174,6 @@ internal fun PlayerScreenRuntime.skipInterval(interval: SkipInterval) {
     skipIntervalDismissed = true
 }
 
-internal fun PlayerScreenRuntime.setPlaybackPlaying(playing: Boolean) {
-    if (playing == shouldPlay) return
-    if (isPartyControlLocked) {
-        toggleOwnPlayback()
-        return
-    }
-    val restart = playing && playbackSnapshot.isEnded
-    if (restart) playerController?.seekTo(0L)
-    shouldPlay = playing
-    if (playing) playerController?.play() else playerController?.pause()
-    val positionMs = pendingSeekTarget
-        ?.takeIf { (_, mark) -> mark.elapsedNow() < PendingSeekWindow }
-        ?.first
-        ?: currentPlaybackPositionMs()
-    publishPartyPlayback(positionMs = if (restart) 0L else positionMs)
-}
-
 private fun PlayerScreenRuntime.rememberManualSeek(offsetMs: Long) {
     val fromMs = pendingSeekTarget
         ?.takeIf { (_, mark) -> mark.elapsedNow() < PendingSeekWindow }
@@ -274,13 +198,6 @@ internal fun PlayerScreenRuntime.seekBy(offsetMs: Long, revealControls: Boolean 
     applySeekByControlFeedback(offsetMs, revealControls, partyPositionMs = targetMs)
 }
 
-internal fun PlayerScreenRuntime.prepareSeekByForNativeFallback(
-    offsetMs: Long,
-    revealControls: Boolean = true,
-) {
-    applySeekByControlFeedback(offsetMs, revealControls)
-}
-
 private fun PlayerScreenRuntime.applySeekByControlFeedback(
     offsetMs: Long,
     revealControls: Boolean = true,
@@ -297,18 +214,7 @@ private fun PlayerScreenRuntime.applySeekByControlFeedback(
     }
 }
 
-internal fun PlayerScreenRuntime.handleDoubleTapSeek(direction: PlayerSeekDirection) {
-    handleDoubleTapSeek(direction, sendToController = true)
-}
-
 internal fun PlayerScreenRuntime.prepareDoubleTapSeekForNativeFallback(direction: PlayerSeekDirection) {
-    handleDoubleTapSeek(direction, sendToController = false)
-}
-
-private fun PlayerScreenRuntime.handleDoubleTapSeek(
-    direction: PlayerSeekDirection,
-    sendToController: Boolean,
-) {
     val currentPositionMs = playbackSnapshot.positionMs.coerceAtLeast(0L)
     val currentSeekState = accumulatedSeekState
     val nextState = if (currentSeekState?.direction == direction) {
@@ -333,9 +239,6 @@ private fun PlayerScreenRuntime.handleDoubleTapSeek(
     val targetPositionMs = if (isPartyControlLocked) ownSeekTarget(requestedPositionMs) ?: return else requestedPositionMs
     accumulatedSeekState = nextState
     lastManualSkipSeekPositions = currentPositionMs to targetPositionMs
-    if (sendToController) {
-        playerController?.seekTo(targetPositionMs)
-    }
     scheduleProgressSyncAfterSeek()
     publishPartyPlayback(positionMs = targetPositionMs)
     showSeekFeedback(direction, nextState.amountMs)

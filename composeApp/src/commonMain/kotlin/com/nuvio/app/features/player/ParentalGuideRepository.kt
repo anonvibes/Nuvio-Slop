@@ -118,23 +118,16 @@ internal fun buildParentalWarnings(
     )
 
     return listOfNotNull(
-        guide.nudity?.let { "nudity" to it },
-        guide.violence?.let { "violence" to it },
-        guide.profanity?.let { "profanity" to it },
-        guide.alcohol?.let { "alcohol" to it },
-        guide.frightening?.let { "frightening" to it },
+        guide.nudity?.let { labels.nudity to it },
+        guide.violence?.let { labels.violence to it },
+        guide.profanity?.let { labels.profanity to it },
+        guide.alcohol?.let { labels.alcohol to it },
+        guide.frightening?.let { labels.frightening to it },
     )
         .sortedBy { severityOrder[it.second.lowercase()] ?: 3 }
-        .map { (category, severity) ->
+        .map { (label, severity) ->
             ParentalWarning(
-                label = when (category) {
-                    "nudity" -> labels.nudity
-                    "violence" -> labels.violence
-                    "profanity" -> labels.profanity
-                    "alcohol" -> labels.alcohol
-                    "frightening" -> labels.frightening
-                    else -> category
-                },
+                label = label,
                 severity = when (severity.lowercase()) {
                     "severe" -> labels.severe
                     "moderate" -> labels.moderate
@@ -143,13 +136,10 @@ internal fun buildParentalWarnings(
                 },
             )
         }
-        .take(5)
 }
 
 internal fun extractParentalGuideImdbId(value: String?): String? =
-    value
-        ?.let { imdbIdPattern.find(it)?.value }
-        ?.takeIf { it.startsWith("tt") }
+    value?.let { imdbIdPattern.find(it)?.value }
 
 internal fun extractParentalGuideTmdbId(value: String?): Int? {
     val normalized = value?.trim()?.takeIf(String::isNotBlank) ?: return null

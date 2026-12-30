@@ -5,12 +5,11 @@ import kotlin.math.max
 
 /**
  * AutoSync's subtitle cue parser (SRT, WebVTT, ASS/SSA and TTML), with cooperative cancellation
- * for long files. Nuvio TV's own [com.nuvio.tv.ui.screens.player.PlayerSubtitleCueParser] only
- * reads SRT and WebVTT, so AutoSync keeps this one to itself and leaves Nuvio's untouched.
+ * for long files.
  */
 internal object AutoSyncSubtitleCueParser {
     private const val CANCELLATION_CHECK_INTERVAL = 64
-    private val ttmlDetectRegex = Regex("""<tt[\s>]""", RegexOption.IGNORE_CASE)
+    internal val ttmlDetectRegex = Regex("""<tt[\s>]""", RegexOption.IGNORE_CASE)
     private val ttmlParagraphRegex = Regex("""(?is)<p\b([^>]*)>(.*?)</p>""")
     private val ttmlRootRegex = Regex("""(?is)<tt\b([^>]*)>""")
     private val ttmlBrRegex = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
@@ -24,17 +23,10 @@ internal object AutoSyncSubtitleCueParser {
     private val ttmlTtpMultiplierAttrRegex = Regex("""\bttp:frameRateMultiplier\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
     private val ttmlMultiplierAttrRegex = Regex("""\bframeRateMultiplier\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
 
-    fun parse(text: String, sourceUrl: String? = null): List<SubtitleSyncCue> =
-        parse(
-            text = text,
-            sourceUrl = sourceUrl,
-            cancellationCheck = null,
-        )
-
-    internal fun parse(
+    fun parse(
         text: String,
-        sourceUrl: String?,
-        cancellationCheck: (() -> Unit)?,
+        sourceUrl: String? = null,
+        cancellationCheck: (() -> Unit)? = null,
     ): List<SubtitleSyncCue> {
         cancellationCheck?.invoke()
         val cleanedText = cleanText(text)
@@ -49,21 +41,7 @@ internal object AutoSyncSubtitleCueParser {
 
     internal fun cleanText(rawText: String): String {
         if (rawText.indexOf('\uFEFF') < 0 && rawText.indexOf('\r') < 0) return rawText
-        val len = rawText.length
-        val out = StringBuilder(len)
-        var i = 0
-        while (i < len) {
-            val ch = rawText[i]
-            when {
-                ch == '\uFEFF' -> i++
-                ch == '\r' -> {
-                    out.append('\n')
-                    i += if (i + 1 < len && rawText[i + 1] == '\n') 2 else 1
-                }
-                else -> { out.append(ch); i++ }
-            }
-        }
-        return out.toString()
+        return rawText.replace("\uFEFF", "").replace("\r\n", "\n").replace('\r', '\n')
     }
 
     private enum class SubtitleFormatHint {
@@ -81,7 +59,7 @@ internal object AutoSyncSubtitleCueParser {
             .orEmpty()
 
         return when {
-            sourcePath.endsWith(".vtt") || sourcePath.endsWith(".webvtt") || startsWithTrimmed(text, "WEBVTT") ->
+            sourcePath.endsWith(".vtt") || sourcePath.endsWith(".webvtt") || text.startsWith("WEBVTT", trimStartIndex(text, 0, text.length)) ->
                 SubtitleFormatHint.WebVtt
             sourcePath.endsWith(".ass") || sourcePath.endsWith(".ssa") ||
                 hasAssEventsHeader(text) ->
@@ -111,13 +89,6 @@ internal object AutoSyncSubtitleCueParser {
             idx = text.indexOf('[', idx + 1)
         }
         return false
-    }
-
-    private fun startsWithTrimmed(text: String, prefix: String): Boolean {
-        var i = 0
-        val len = text.length
-        while (i < len && text[i].isWhitespace()) i++
-        return text.regionMatches(i, prefix, 0, prefix.length)
     }
 
     private fun lineEndAt(text: String, pos: Int, len: Int): Int =
@@ -340,17 +311,15 @@ internal object AutoSyncSubtitleCueParser {
                         ?.let { events += it }
                 } else if (startsWithIgnoreCase(text, tStart, tEnd, "Format:")) {
                     val fields = parseAssFormat(text.substring(tStart + 7, tEnd))
-                    if (fields.isNotEmpty()) {
-                        layout = AssFieldLayout(
-                            fieldCount = fields.size,
-                            startIndex = fields.indexOfField("Start").takeIf { it >= 0 } ?: 1,
-                            endIndex = fields.indexOfField("End").takeIf { it >= 0 } ?: 2,
-                            styleIndex = fields.indexOfField("Style").takeIf { it >= 0 } ?: 3,
-                            nameIndex = fields.indexOfField("Name").takeIf { it >= 0 } ?: 4,
-                            effectIndex = fields.indexOfField("Effect").takeIf { it >= 0 } ?: 8,
-                            textIndex = fields.indexOfField("Text").takeIf { it >= 0 } ?: 9,
-                        )
-                    }
+                    layout = AssFieldLayout(
+                        fieldCount = fields.size,
+                        startIndex = fields.indexOfField("Start").takeIf { it >= 0 } ?: 1,
+                        endIndex = fields.indexOfField("End").takeIf { it >= 0 } ?: 2,
+                        styleIndex = fields.indexOfField("Style").takeIf { it >= 0 } ?: 3,
+                        nameIndex = fields.indexOfField("Name").takeIf { it >= 0 } ?: 4,
+                        effectIndex = fields.indexOfField("Effect").takeIf { it >= 0 } ?: 8,
+                        textIndex = fields.indexOfField("Text").takeIf { it >= 0 } ?: 9,
+                    )
                 }
             } else if (section.contains("styles")) {
                 if (startsWithIgnoreCase(text, tStart, tEnd, "Format:")) {
@@ -370,8 +339,6 @@ internal object AutoSyncSubtitleCueParser {
         val cues = ArrayList<SubtitleSyncCue>(filtered.size)
         val stripBuf = StringBuilder(128)
         val normBuf = StringBuilder(128)
-        var sorted = true
-        var prevStart = Long.MIN_VALUE
 
         for (i in filtered.indices) {
             val event = filtered[i]
@@ -383,11 +350,9 @@ internal object AutoSyncSubtitleCueParser {
                     endTimeMs = event.endTimeMs,
                     text = body,
                 )
-                if (event.startTimeMs < prevStart) sorted = false
-                prevStart = event.startTimeMs
             }
         }
-        if (!sorted) cues.sortBy { it.startTimeMs }
+        cues.sortBy { it.startTimeMs }
         return cues
     }
 
@@ -569,11 +534,7 @@ internal object AutoSyncSubtitleCueParser {
                 val end = endRaw?.let { parseTtmlTimestamp(it, frameRate) } ?: (start + 3000L)
                 if (end - start <= 0) return@mapNotNull null
                 val rawBody = match.groupValues[2]
-                val withBreaks = if (rawBody.indexOf('<') >= 0) {
-                    ttmlBrRegex.replace(rawBody, "\n")
-                } else {
-                    rawBody
-                }
+                val withBreaks = ttmlBrRegex.replace(rawBody, "\n")
                 val body = normalizeCueTextFast(withBreaks, normBuf)
                 if (body.isEmpty()) null else SubtitleSyncCue(startTimeMs = start, endTimeMs = end, text = body)
             }
@@ -637,7 +598,6 @@ internal object AutoSyncSubtitleCueParser {
     }
 
     private fun parseClockTimeWithFrames(raw: String, frameRate: Double): Long? {
-        if (!frameRate.isFinite() || frameRate <= 0.0) return null
         val parts = raw.split(':')
         if (parts.size != 4) return null
 
@@ -874,7 +834,7 @@ internal object AutoSyncSubtitleCueParser {
         while (i < len) {
             val ch = input[i]
             if (ch == '<') {
-                val close = indexOfCharSeq(input, '>', i + 1, len)
+                val close = input.indexOf('>', i + 1)
                 if (close > i + 1 && isStrippableTag(input, i + 1, close)) {
                     i = close + 1
                     continue
@@ -882,19 +842,19 @@ internal object AutoSyncSubtitleCueParser {
                 emitChar('<')
                 i++
             } else if (ch == '&') {
-                if (matchesLiteral(input, i, len, "&nbsp;")) {
+                if (input.startsWith("&nbsp;", i)) {
                     emitSpace()
                     i += 6
-                } else if (matchesLiteral(input, i, len, "&amp;")) {
+                } else if (input.startsWith("&amp;", i)) {
                     emitChar('&')
                     i += 5
-                } else if (matchesLiteral(input, i, len, "&lt;")) {
+                } else if (input.startsWith("&lt;", i)) {
                     emitChar('<')
                     i += 4
-                } else if (matchesLiteral(input, i, len, "&gt;")) {
+                } else if (input.startsWith("&gt;", i)) {
                     emitChar('>')
                     i += 4
-                } else if (matchesLiteral(input, i, len, "&quot;")) {
+                } else if (input.startsWith("&quot;", i)) {
                     emitChar('"')
                     i += 6
                 } else {
@@ -914,24 +874,6 @@ internal object AutoSyncSubtitleCueParser {
         }
         if (outEnd != out.length) out.setLength(outEnd)
         return out.toString()
-    }
-
-    private fun indexOfCharSeq(text: CharSequence, target: Char, start: Int, end: Int): Int {
-        var i = start
-        while (i < end) {
-            if (text[i] == target) return i
-            i++
-        }
-        return -1
-    }
-
-    private fun matchesLiteral(text: CharSequence, offset: Int, len: Int, literal: String): Boolean {
-        val litLen = literal.length
-        if (offset + litLen > len) return false
-        for (k in 1 until litLen) {
-            if (text[offset + k] != literal[k]) return false
-        }
-        return true
     }
 
     /**

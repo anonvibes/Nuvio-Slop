@@ -6,6 +6,7 @@ import com.nuvio.app.features.catalog.CatalogPage
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.PosterShape
 import com.nuvio.app.features.tmdb.TmdbSettingsRepository
+import com.nuvio.app.features.tmdb.buildImageUrl
 import com.nuvio.app.features.tmdb.buildTmdbUrl
 import com.nuvio.app.features.tmdb.normalizeTmdbLanguage
 import kotlinx.coroutines.Dispatchers
@@ -72,7 +73,7 @@ object TmdbCollectionSourceResolver {
                     ) ?: error(getString(Res.string.collections_tmdb_collection_not_found))
                     TmdbSourceImportMetadata(
                         title = body.name?.takeIf { it.isNotBlank() },
-                        coverImageUrl = imageUrl(body.posterPath, "w500") ?: imageUrl(body.backdropPath, "w1280"),
+                        coverImageUrl = buildImageUrl(body.posterPath, "w500") ?: buildImageUrl(body.backdropPath, "w1280"),
                     )
                 }
 
@@ -83,7 +84,7 @@ object TmdbCollectionSourceResolver {
                     ) ?: error(getString(Res.string.collections_tmdb_company_not_found))
                     TmdbSourceImportMetadata(
                         title = body.name?.takeIf { it.isNotBlank() },
-                        coverImageUrl = imageUrl(body.logoPath, "w500"),
+                        coverImageUrl = buildImageUrl(body.logoPath, "w500"),
                     )
                 }
 
@@ -94,7 +95,7 @@ object TmdbCollectionSourceResolver {
                     ) ?: error(getString(Res.string.collections_tmdb_network_not_found))
                     TmdbSourceImportMetadata(
                         title = body.name?.takeIf { it.isNotBlank() },
-                        coverImageUrl = imageUrl(body.logoPath, "w500"),
+                        coverImageUrl = buildImageUrl(body.logoPath, "w500"),
                     )
                 }
 
@@ -107,7 +108,7 @@ object TmdbCollectionSourceResolver {
                     ) ?: error(getString(Res.string.collections_tmdb_person_not_found))
                     TmdbSourceImportMetadata(
                         title = body.name?.takeIf { it.isNotBlank() },
-                        coverImageUrl = imageUrl(body.profilePath, "w500"),
+                        coverImageUrl = buildImageUrl(body.profilePath, "w500"),
                     )
                 }
 
@@ -137,37 +138,6 @@ object TmdbCollectionSourceResolver {
             apiKey = apiKey,
             query = mapOf("query" to trimmed, "language" to language),
         )?.results.orEmpty()
-    }
-
-    suspend fun searchKeywords(query: String): Map<Int, String> = withContext(Dispatchers.Default) {
-        val trimmed = query.trim()
-        if (trimmed.isBlank()) return@withContext emptyMap()
-        val apiKey = TmdbSettingsRepository.effectiveApiKey()
-        fetch<TmdbKeywordSearchResponse>(
-            endpoint = "search/keyword",
-            apiKey = apiKey,
-            query = mapOf("query" to trimmed),
-        )?.results.orEmpty()
-            .mapNotNull { result ->
-                val name = result.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                result.id to name
-            }
-            .toMap()
-    }
-
-    suspend fun genres(mediaType: TmdbCollectionMediaType): Map<Int, String> = withContext(Dispatchers.Default) {
-        val settings = TmdbSettingsRepository.snapshot()
-        val apiKey = TmdbSettingsRepository.effectiveApiKey()
-        val language = normalizeTmdbLanguage(settings.language)
-        val endpoint = when (mediaType) {
-            TmdbCollectionMediaType.MOVIE -> "genre/movie/list"
-            TmdbCollectionMediaType.TV -> "genre/tv/list"
-        }
-        fetch<TmdbGenreResponse>(
-            endpoint = endpoint,
-            apiKey = apiKey,
-            query = mapOf("language" to language),
-        )?.genres.orEmpty().associate { it.id to it.name }
     }
 
     fun parseTmdbId(input: String): Int? {
@@ -234,6 +204,7 @@ object TmdbCollectionSourceResolver {
             query = mapOf("language" to language),
         ) ?: error(getString(Res.string.collections_tmdb_collection_not_found))
         val items = body.parts.orEmpty()
+            .filter { !it.title.isNullOrBlank() }
             .mapNotNull { it.toPreview(TmdbCollectionMediaType.MOVIE) }
             .sortedFor(source.sortBy)
             .distinctBy { it.id }
@@ -254,9 +225,11 @@ object TmdbCollectionSourceResolver {
         ) ?: error(getString(Res.string.collections_tmdb_person_credits_not_found))
         val items = when (source.tmdbType()) {
             TmdbCollectionSourceType.DIRECTOR -> body.crew.orEmpty()
-                .filter { it.job.equals("Director", ignoreCase = true) }
+                .filter { it.job.equals("Director", ignoreCase = true) && matchesMediaType(mediaType, it.mediaType) }
                 .mapNotNull { it.toPreview(mediaType) }
-            else -> body.cast.orEmpty().mapNotNull { it.toPreview(mediaType) }
+            else -> body.cast.orEmpty()
+                .filter { matchesMediaType(mediaType, it.mediaType) }
+                .mapNotNull { it.toPreview(mediaType) }
         }
             .distinctBy { "${it.type}:${it.id}" }
             .sortedFor(source.sortBy)
@@ -380,8 +353,6 @@ object TmdbCollectionSourceResolver {
             TmdbCollectionSort.RELEASE_DATE_DESC.value,
             TmdbCollectionSort.FIRST_AIR_DATE_DESC.value -> sortedByDescending { it.rawReleaseDate ?: it.releaseInfo.orEmpty() }
             TmdbCollectionSort.POPULAR_DESC.value -> sortedByDescending { it.popularity ?: 0.0 }
-            null,
-            "" -> this
             else -> this
         }
 
@@ -401,84 +372,8 @@ object TmdbCollectionSourceResolver {
             id = "tmdb:$id",
             type = if (mediaType == TmdbCollectionMediaType.TV) "series" else "movie",
             name = title,
-            poster = imageUrl(posterPath, "w500") ?: imageUrl(backdropPath, "w780"),
-            banner = imageUrl(backdropPath, "w1280"),
-            posterShape = PosterShape.Poster,
-            description = overview?.takeIf { it.isNotBlank() },
-            releaseInfo = when (mediaType) {
-                TmdbCollectionMediaType.MOVIE -> releaseDate?.take(4)
-                TmdbCollectionMediaType.TV -> firstAirDate?.take(4)
-            },
-            rawReleaseDate = when (mediaType) {
-                TmdbCollectionMediaType.MOVIE -> releaseDate
-                TmdbCollectionMediaType.TV -> firstAirDate
-            },
-            popularity = popularity,
-            voteCount = voteCount,
-            imdbRating = voteAverage?.let { ((it * 10).roundToInt() / 10.0).toString() },
-        )
-    }
-
-    private fun TmdbCollectionPart.toPreview(mediaType: TmdbCollectionMediaType): MetaPreview? {
-        val title = title?.takeIf { it.isNotBlank() } ?: return null
-        return MetaPreview(
-            id = "tmdb:$id",
-            type = if (mediaType == TmdbCollectionMediaType.TV) "series" else "movie",
-            name = title,
-            poster = imageUrl(posterPath, "w500") ?: imageUrl(backdropPath, "w780"),
-            banner = imageUrl(backdropPath, "w1280"),
-            posterShape = PosterShape.Poster,
-            description = overview?.takeIf { it.isNotBlank() },
-            releaseInfo = releaseDate?.take(4),
-            rawReleaseDate = releaseDate,
-            popularity = popularity,
-            voteCount = voteCount,
-            imdbRating = voteAverage?.let { ((it * 10).roundToInt() / 10.0).toString() },
-        )
-    }
-
-    private fun TmdbPersonCreditCast.toPreview(mediaType: TmdbCollectionMediaType): MetaPreview? {
-        if (!matchesMediaType(mediaType, this.mediaType)) return null
-        val title = title?.takeIf { it.isNotBlank() }
-            ?: name?.takeIf { it.isNotBlank() }
-            ?: originalTitle?.takeIf { it.isNotBlank() }
-            ?: originalName?.takeIf { it.isNotBlank() }
-            ?: return null
-        return MetaPreview(
-            id = "tmdb:$id",
-            type = if (mediaType == TmdbCollectionMediaType.TV) "series" else "movie",
-            name = title,
-            poster = imageUrl(posterPath, "w500") ?: imageUrl(backdropPath, "w780"),
-            banner = imageUrl(backdropPath, "w1280"),
-            posterShape = PosterShape.Poster,
-            description = overview?.takeIf { it.isNotBlank() },
-            releaseInfo = when (mediaType) {
-                TmdbCollectionMediaType.MOVIE -> releaseDate?.take(4)
-                TmdbCollectionMediaType.TV -> firstAirDate?.take(4)
-            },
-            rawReleaseDate = when (mediaType) {
-                TmdbCollectionMediaType.MOVIE -> releaseDate
-                TmdbCollectionMediaType.TV -> firstAirDate
-            },
-            popularity = popularity,
-            voteCount = voteCount,
-            imdbRating = voteAverage?.let { ((it * 10).roundToInt() / 10.0).toString() },
-        )
-    }
-
-    private fun TmdbPersonCreditCrew.toPreview(mediaType: TmdbCollectionMediaType): MetaPreview? {
-        if (!matchesMediaType(mediaType, this.mediaType)) return null
-        val title = title?.takeIf { it.isNotBlank() }
-            ?: name?.takeIf { it.isNotBlank() }
-            ?: originalTitle?.takeIf { it.isNotBlank() }
-            ?: originalName?.takeIf { it.isNotBlank() }
-            ?: return null
-        return MetaPreview(
-            id = "tmdb:$id",
-            type = if (mediaType == TmdbCollectionMediaType.TV) "series" else "movie",
-            name = title,
-            poster = imageUrl(posterPath, "w500") ?: imageUrl(backdropPath, "w780"),
-            banner = imageUrl(backdropPath, "w1280"),
+            poster = buildImageUrl(posterPath, "w500") ?: buildImageUrl(backdropPath, "w780"),
+            banner = buildImageUrl(backdropPath, "w1280"),
             posterShape = PosterShape.Poster,
             description = overview?.takeIf { it.isNotBlank() },
             releaseInfo = when (mediaType) {
@@ -531,7 +426,6 @@ object TmdbCollectionSourceResolver {
         when (sortBy) {
             TmdbCollectionSort.FIRST_AIR_DATE_DESC.value -> TmdbCollectionSort.RELEASE_DATE_DESC.value
             TmdbCollectionSort.ORIGINAL.value -> TmdbCollectionSort.POPULAR_DESC.value
-            TmdbCollectionSort.VOTE_COUNT_DESC.value -> TmdbCollectionSort.VOTE_COUNT_DESC.value
             null, "" -> TmdbCollectionSort.POPULAR_DESC.value
             else -> sortBy
         }
@@ -540,7 +434,6 @@ object TmdbCollectionSourceResolver {
         when (sortBy) {
             TmdbCollectionSort.RELEASE_DATE_DESC.value -> TmdbCollectionSort.FIRST_AIR_DATE_DESC.value
             TmdbCollectionSort.ORIGINAL.value -> TmdbCollectionSort.POPULAR_DESC.value
-            TmdbCollectionSort.VOTE_COUNT_DESC.value -> TmdbCollectionSort.VOTE_COUNT_DESC.value
             null, "" -> TmdbCollectionSort.POPULAR_DESC.value
             else -> sortBy
         }
@@ -550,11 +443,6 @@ private fun MutableMap<String, String>.putIfNotBlank(key: String, value: String?
     if (!value.isNullOrBlank()) {
         put(key, value)
     }
-}
-
-private fun imageUrl(path: String?, size: String): String? {
-    val clean = path?.takeIf { it.isNotBlank() } ?: return null
-    return "https://image.tmdb.org/t/p/$size$clean"
 }
 
 @Serializable
@@ -570,7 +458,7 @@ private data class TmdbCollectionResponse(
     val name: String? = null,
     @SerialName("poster_path") val posterPath: String? = null,
     @SerialName("backdrop_path") val backdropPath: String? = null,
-    val parts: List<TmdbCollectionPart>? = null,
+    val parts: List<TmdbListItem>? = null,
 )
 
 @Serializable
@@ -624,68 +512,9 @@ private data class TmdbCollectionSearchResponse(
 )
 
 @Serializable
-private data class TmdbKeywordSearchResponse(
-    val results: List<TmdbKeywordSearchResult>? = null,
-)
-
-@Serializable
-private data class TmdbKeywordSearchResult(
-    val id: Int,
-    val name: String? = null,
-)
-
-@Serializable
-private data class TmdbGenreResponse(
-    val genres: List<TmdbGenreItem>? = null,
-)
-
-@Serializable
-private data class TmdbGenreItem(
-    val id: Int,
-    val name: String,
-)
-
-@Serializable
 private data class TmdbPersonCreditsResponse(
-    val cast: List<TmdbPersonCreditCast>? = null,
-    val crew: List<TmdbPersonCreditCrew>? = null,
-)
-
-@Serializable
-private data class TmdbPersonCreditCast(
-    val id: Int,
-    @SerialName("media_type") val mediaType: String? = null,
-    val title: String? = null,
-    val name: String? = null,
-    @SerialName("original_title") val originalTitle: String? = null,
-    @SerialName("original_name") val originalName: String? = null,
-    val overview: String? = null,
-    @SerialName("poster_path") val posterPath: String? = null,
-    @SerialName("backdrop_path") val backdropPath: String? = null,
-    @SerialName("release_date") val releaseDate: String? = null,
-    @SerialName("first_air_date") val firstAirDate: String? = null,
-    @SerialName("vote_average") val voteAverage: Double? = null,
-    @SerialName("vote_count") val voteCount: Int? = null,
-    val popularity: Double? = null,
-)
-
-@Serializable
-private data class TmdbPersonCreditCrew(
-    val id: Int,
-    @SerialName("media_type") val mediaType: String? = null,
-    val title: String? = null,
-    val name: String? = null,
-    @SerialName("original_title") val originalTitle: String? = null,
-    @SerialName("original_name") val originalName: String? = null,
-    val overview: String? = null,
-    @SerialName("poster_path") val posterPath: String? = null,
-    @SerialName("backdrop_path") val backdropPath: String? = null,
-    @SerialName("release_date") val releaseDate: String? = null,
-    @SerialName("first_air_date") val firstAirDate: String? = null,
-    val job: String? = null,
-    @SerialName("vote_average") val voteAverage: Double? = null,
-    @SerialName("vote_count") val voteCount: Int? = null,
-    val popularity: Double? = null,
+    val cast: List<TmdbListItem>? = null,
+    val crew: List<TmdbListItem>? = null,
 )
 
 @Serializable
@@ -704,17 +533,5 @@ private data class TmdbListItem(
     @SerialName("vote_average") val voteAverage: Double? = null,
     @SerialName("vote_count") val voteCount: Int? = null,
     val popularity: Double? = null,
-)
-
-@Serializable
-private data class TmdbCollectionPart(
-    val id: Int,
-    val title: String? = null,
-    val overview: String? = null,
-    @SerialName("poster_path") val posterPath: String? = null,
-    @SerialName("backdrop_path") val backdropPath: String? = null,
-    @SerialName("release_date") val releaseDate: String? = null,
-    @SerialName("vote_average") val voteAverage: Double? = null,
-    @SerialName("vote_count") val voteCount: Int? = null,
-    val popularity: Double? = null,
+    val job: String? = null,
 )

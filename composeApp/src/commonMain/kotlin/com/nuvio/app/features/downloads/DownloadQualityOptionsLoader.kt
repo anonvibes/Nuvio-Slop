@@ -11,7 +11,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 /** Result of looking up download choices for a title, ready for the details-screen Download picker. */
 data class QualityDownloadOptions(
     val meta: MetaDetails,
-    val videoId: String,
     val options: List<QualityDownloadOption>,
     /**
      * How many real streams the add-ons returned (see [DownloadQualityOptionsLoader.countSources]),
@@ -19,10 +18,6 @@ data class QualityDownloadOptions(
      */
     val loadedStreams: Int,
     val runtimeKnown: Boolean,
-    /** Every downloadable stream found, so a compatible one can replace an unplayable Dolby Vision pick. */
-    val streams: List<StreamItem> = emptyList(),
-    /** The title's runtime, for the bitrate limits; null when unknown. */
-    val runtimeSeconds: Long? = null,
 )
 
 /**
@@ -77,12 +72,9 @@ object DownloadQualityOptionsLoader {
         val options = DownloadQualityPicker.pick(streams, DownloadFilterSettingsRepository.snapshot(), runtime, isDownloadable)
         return QualityDownloadOptions(
             meta = meta,
-            videoId = videoId,
             options = options,
             loadedStreams = countSources(streams),
             runtimeKnown = runtime != null,
-            streams = streams.filter(isDownloadable),
-            runtimeSeconds = runtime,
         )
     }
 }

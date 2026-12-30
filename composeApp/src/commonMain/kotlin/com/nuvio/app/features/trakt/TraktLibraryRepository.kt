@@ -1,5 +1,6 @@
 package com.nuvio.app.features.trakt
 
+import com.nuvio.app.features.tracking.extractTrackingYear
 import co.touchlab.kermit.Logger
 import com.nuvio.app.features.addons.RawHttpResponse
 import com.nuvio.app.features.addons.httpRequestRaw
@@ -103,8 +104,6 @@ object TraktLibraryRepository {
         TraktLibraryStorage.savePayload("")
     }
 
-    fun currentListTabs(): List<TraktListTab> = _uiState.value.listTabs
-
     fun isInAnyList(itemId: String, itemType: String): Boolean {
         val key = contentKey(itemId, itemType)
         return _uiState.value.membershipByContent[key].orEmpty().isNotEmpty()
@@ -193,12 +192,7 @@ object TraktLibraryRepository {
                 return
             }
 
-            val snapshot = result.getOrThrow()
-            _uiState.value = snapshot.copy(
-                isLoading = false,
-                hasLoaded = true,
-                errorMessage = null,
-            )
+            _uiState.value = result.getOrThrow()
             persistSnapshot(_uiState.value)
             lastRefreshAtMs = now
         }
@@ -219,7 +213,6 @@ object TraktLibraryRepository {
     suspend fun applyMembershipChanges(item: LibraryItem, changes: TraktMembershipChanges) {
         ensureLoaded()
         val headers = TraktAuthRepository.authorizedHeaders() ?: return
-        ensureFresh()
 
         val current = getMembershipSnapshot(item).listMembership
         val desired = changes.desiredMembership
@@ -338,14 +331,10 @@ object TraktLibraryRepository {
             }
         }
 
-        val allItemsByContent = linkedMapOf<String, LibraryItem>()
-        entriesWithMembership.values
+        val allItemsByContent = entriesWithMembership.values
             .flatten()
             .sortedByDescending { it.savedAtEpochMs }
-            .forEach { entry ->
-                val key = contentKey(entry.id, entry.type)
-                allItemsByContent[key] = entry.copy(listKeys = membershipByContent[key].orEmpty())
-            }
+            .associateBy { contentKey(it.id, it.type) }
 
         return TraktLibraryUiState(
             listTabs = listTabs,
@@ -360,7 +349,7 @@ object TraktLibraryRepository {
 
     private suspend fun fetchSnapshot(
         headers: Map<String, String>,
-        onPartialState: ((TraktLibraryUiState) -> Unit)? = null,
+        onPartialState: (TraktLibraryUiState) -> Unit,
     ): TraktLibraryUiState = withContext(Dispatchers.Default) {
         val now = TraktPlatformClock.nowEpochMs()
         val cachedTabs = _uiState.value.listTabs
@@ -378,15 +367,13 @@ object TraktLibraryRepository {
         val entriesByList = fetchEntriesByList(
             headers = headers,
             allTabs = allTabs,
-            onProgress = onPartialState?.let { emitPartial ->
-                { partialEntriesByList ->
-                    emitPartial(
-                        rebuildUiState(
-                            listTabs = allTabs,
-                            entriesByList = partialEntriesByList,
-                        ),
-                    )
-                }
+            onProgress = { partialEntriesByList ->
+                onPartialState(
+                    rebuildUiState(
+                        listTabs = allTabs,
+                        entriesByList = partialEntriesByList,
+                    ),
+                )
             },
         )
 
@@ -406,11 +393,10 @@ object TraktLibraryRepository {
             log.w { "Failed to parse cached Trakt library payload: ${it.message}" }
         }.getOrNull() ?: return
 
-        val state = rebuildUiState(
+        _uiState.value = rebuildUiState(
             listTabs = cached.listTabs,
             entriesByList = cached.entriesByList,
         )
-        _uiState.value = state.copy(isLoading = false, errorMessage = null, hasLoaded = true)
     }
 
     private fun persistSnapshot(state: TraktLibraryUiState) {
@@ -458,7 +444,7 @@ object TraktLibraryRepository {
     private suspend fun fetchEntriesByList(
         headers: Map<String, String>,
         allTabs: List<TraktListTab>,
-        onProgress: ((Map<String, List<LibraryItem>>) -> Unit)? = null,
+        onProgress: (Map<String, List<LibraryItem>>) -> Unit,
     ): Map<String, List<LibraryItem>> = coroutineScope {
         val entriesByList = linkedMapOf<String, List<LibraryItem>>()
         allTabs.forEach { tab ->
@@ -474,19 +460,14 @@ object TraktLibraryRepository {
         }
         val personalEntries = personalTabs.associate { tab ->
             tab.key to async {
-                val listId = tab.traktListId?.toString() ?: tab.slug.orEmpty()
-                if (listId.isBlank()) {
-                    emptyList()
-                } else {
-                    listSemaphore.withPermit {
-                        fetchPersonalListItems(headers, tab)
-                    }
+                listSemaphore.withPermit {
+                    fetchPersonalListItems(headers, tab)
                 }
             }
         }
 
         entriesByList[WATCHLIST_KEY] = watchlistDeferred.await()
-        onProgress?.invoke(entriesByList.toMap())
+        onProgress(entriesByList.toMap())
 
         val pendingEntries = personalEntries.toMutableMap()
         while (pendingEntries.isNotEmpty()) {
@@ -497,14 +478,14 @@ object TraktLibraryRepository {
             }
             entriesByList[listKey] = listItems
             pendingEntries.remove(listKey)
-            onProgress?.invoke(entriesByList.toMap())
+            onProgress(entriesByList.toMap())
         }
 
         entriesByList.toMap()
     }
 
     private suspend fun fetchPersonalLists(headers: Map<String, String>): List<TraktListTab> {
-        val payload = getJson(headers = headers, url = "$BASE_URL/users/me/lists")
+        val payload = getJsonResponse(headers = headers, url = "$BASE_URL/users/me/lists").body
         val lists = json.decodeFromString<List<TraktListSummaryDto>>(payload)
         return lists
             .filter { it.type.equals("personal", ignoreCase = true) }
@@ -608,9 +589,6 @@ object TraktLibraryRepository {
         return items
     }
 
-    private suspend fun getJson(headers: Map<String, String>, url: String): String =
-        getJsonResponse(headers, url).body
-
     private suspend fun getJsonResponse(
         headers: Map<String, String>,
         url: String,
@@ -651,13 +629,6 @@ object TraktLibraryRepository {
         }
         return response
     }
-
-    private fun RawHttpResponse.headerInt(name: String): Int? =
-        headers.entries.firstOrNull { (key, _) -> key.equals(name, ignoreCase = true) }
-            ?.value
-            ?.substringBefore(',')
-            ?.trim()
-            ?.toIntOrNull()
 
     private fun buildSortQuery(sortBy: String?, sortHow: String?): String = buildString {
         sortBy?.takeIf { it.isNotBlank() }?.let { append("&sort_by=").append(it) }
@@ -713,26 +684,15 @@ object TraktLibraryRepository {
             throw IllegalStateException(localizedString(Res.string.trakt_error_missing_ids))
         }
 
+        val requestItem = TraktListRequestItemDto(
+            title = item.name,
+            year = extractTrackingYear(item.releaseInfo),
+            ids = ids,
+        )
         val request = if (type == "movie") {
-            TraktListItemsMutationRequestDto(
-                movies = listOf(
-                    TraktListMovieRequestItemDto(
-                        title = item.name,
-                        year = extractYear(item.releaseInfo),
-                        ids = ids,
-                    ),
-                ),
-            )
+            TraktListItemsMutationRequestDto(movies = listOf(requestItem))
         } else {
-            TraktListItemsMutationRequestDto(
-                shows = listOf(
-                    TraktListShowRequestItemDto(
-                        title = item.name,
-                        year = extractYear(item.releaseInfo),
-                        ids = ids,
-                    ),
-                ),
-            )
+            TraktListItemsMutationRequestDto(shows = listOf(requestItem))
         }
         return json.encodeToString(request)
     }
@@ -748,17 +708,12 @@ object TraktLibraryRepository {
     }
 
     private fun mapToLibraryItem(item: TraktListItemDto): LibraryItem? {
-        val movie = item.movie
-        val show = item.show
-        val type = when (item.type?.lowercase()) {
-            "movie" -> "movie"
-            "show" -> "series"
+        val (type, typeMedia) = when (item.type?.lowercase()) {
+            "movie" -> "movie" to item.movie
+            "show" -> "series" to item.show
             else -> return null
         }
-        val media = when (type) {
-            "movie" -> movie
-            else -> show
-        } ?: return null
+        val media = typeMedia ?: return null
         val ids = media.ids
 
         val fallbackId = when {
@@ -769,7 +724,7 @@ object TraktLibraryRepository {
         } ?: return null
 
         val id = normalizeTraktContentId(
-            ids?.toExternalIds(),
+            ids,
             fallback = fallbackId,
         ).takeIf { it.isNotBlank() }
             ?: return null
@@ -850,21 +805,8 @@ object TraktLibraryRepository {
         }
     }
 
-    private fun extractYear(releaseInfo: String?): Int? {
-        if (releaseInfo.isNullOrBlank()) return null
-        val yearText = Regex("(19|20)\\d{2}").find(releaseInfo)?.value ?: return null
-        return yearText.toIntOrNull()
-    }
-
     private fun TraktIdsDto.hasAnyId(): Boolean =
         trakt != null || !imdb.isNullOrBlank() || tmdb != null
-
-    private fun TraktIdsDto.toExternalIds(): TraktExternalIds =
-        TraktExternalIds(
-            trakt = trakt,
-            imdb = imdb,
-            tmdb = tmdb,
-        )
 }
 
 @Serializable
@@ -904,7 +846,7 @@ private data class TraktListItemDto(
 private data class TraktMediaDto(
     val title: String? = null,
     val year: Int? = null,
-    val ids: TraktIdsDto? = null,
+    val ids: TraktExternalIds? = null,
     val overview: String? = null,
     val rating: Double? = null,
     val genres: List<String>? = null,
@@ -920,15 +862,14 @@ private data class TraktIdsDto(
 
 @Serializable
 private data class TraktListItemsMutationRequestDto(
-    val movies: List<TraktListMovieRequestItemDto>? = null,
-    val shows: List<TraktListShowRequestItemDto>? = null,
+    val movies: List<TraktListRequestItemDto>? = null,
+    val shows: List<TraktListRequestItemDto>? = null,
 )
 
 @Serializable
 private data class TraktListItemsMutationResponseDto(
     val added: TraktListMutationCountDto? = null,
     val existing: TraktListMutationCountDto? = null,
-    val deleted: TraktListMutationCountDto? = null,
 )
 
 @Serializable
@@ -940,14 +881,7 @@ private data class TraktListMutationCountDto(
 )
 
 @Serializable
-private data class TraktListMovieRequestItemDto(
-    val title: String? = null,
-    val year: Int? = null,
-    val ids: TraktIdsDto? = null,
-)
-
-@Serializable
-private data class TraktListShowRequestItemDto(
+private data class TraktListRequestItemDto(
     val title: String? = null,
     val year: Int? = null,
     val ids: TraktIdsDto? = null,

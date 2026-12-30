@@ -56,7 +56,7 @@ internal data class StoredWatchedPayload(
 internal fun compactProviderWatchedItems(items: Collection<WatchedItem>): List<StoredWatchedItemGroup> =
     items
         .groupBy { item ->
-            StoredWatchedItemGroupKey(
+            StoredWatchedItemGroup(
                 id = item.id,
                 type = item.type,
                 name = item.name,
@@ -67,16 +67,8 @@ internal fun compactProviderWatchedItems(items: Collection<WatchedItem>): List<S
                 trackingSourceUrl = item.trackingSourceUrl,
             )
         }
-        .map { (key, groupedItems) ->
-            StoredWatchedItemGroup(
-                id = key.id,
-                type = key.type,
-                name = key.name,
-                poster = key.poster,
-                releaseInfo = key.releaseInfo,
-                trackingProviderId = key.trackingProviderId,
-                trackingProviderItemId = key.trackingProviderItemId,
-                trackingSourceUrl = key.trackingSourceUrl,
+        .map { (group, groupedItems) ->
+            group.copy(
                 entries = groupedItems
                     .map { item ->
                         StoredWatchedItemEntry(
@@ -176,17 +168,6 @@ internal fun expandExtraWatchedKeys(groups: Collection<StoredWatchedAliasGroup>)
         }
     }
 }
-
-private data class StoredWatchedItemGroupKey(
-    val id: String,
-    val type: String,
-    val name: String,
-    val poster: String?,
-    val releaseInfo: String?,
-    val trackingProviderId: String?,
-    val trackingProviderItemId: String?,
-    val trackingSourceUrl: String?,
-)
 
 private data class WatchedAliasContentKey(
     val type: String,

@@ -1,6 +1,5 @@
 package com.nuvio.app.features.collection
 
-import co.touchlab.kermit.Logger
 import com.nuvio.app.features.home.PosterShape
 import com.nuvio.app.features.trakt.TraktPublicListSearchResult
 import com.nuvio.app.features.trakt.TraktPublicListSourceResolver
@@ -86,7 +85,6 @@ enum class TmdbBuilderMode {
 }
 
 object CollectionEditorRepository {
-    private val log = Logger.withTag("CollectionEditorRepository")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val _uiState = MutableStateFlow(CollectionEditorUiState())
@@ -116,14 +114,7 @@ object CollectionEditorRepository {
         }
 
         _uiState.value = CollectionEditorUiState(
-            isNew = true,
             collectionId = Uuid.random().toString(),
-            title = "",
-            backdropImageUrl = "",
-            pinToTop = false,
-            viewMode = FolderViewMode.TABBED_GRID,
-            showAllTab = true,
-            folders = emptyList(),
             isLoading = false,
             availableCatalogs = catalogs,
         )
@@ -177,14 +168,6 @@ object CollectionEditorRepository {
         _uiState.value = _uiState.value.copy(
             folders = _uiState.value.folders.filter { it.id != folderId },
         )
-    }
-
-    fun moveFolderUp(index: Int) {
-        moveFolderByIndex(index, index - 1)
-    }
-
-    fun moveFolderDown(index: Int) {
-        moveFolderByIndex(index, index + 1)
     }
 
     fun moveFolderByIndex(fromIndex: Int, toIndex: Int) {
@@ -263,9 +246,6 @@ object CollectionEditorRepository {
             catalogId = catalog.catalogId,
             genre = defaultGenre,
         )
-        if (folder.resolvedCatalogSources.any {
-                it.addonId == source.addonId && it.type == source.type && it.catalogId == source.catalogId
-            }) return
         _uiState.value = _uiState.value.copy(
             editingFolder = folder.withSources(folder.resolvedSources + source.toCollectionSource()),
         )
@@ -492,16 +472,8 @@ object CollectionEditorRepository {
         } else {
             existing + normalizedFolder
         }
-        _uiState.value = _uiState.value.copy(
-            folders = updated,
-            editingFolder = null,
-            showFolderEditor = false,
-            showCatalogPicker = false,
-            showTmdbSourcePicker = false,
-            showTraktSourcePicker = false,
-            editingTraktSourceIndex = null,
-            genrePickerSourceIndex = null,
-        )
+        _uiState.value = _uiState.value.copy(folders = updated)
+        cancelFolderEdit()
     }
 
     fun cancelFolderEdit() {
@@ -730,17 +702,17 @@ object CollectionEditorRepository {
 
     private fun addTmdbSources(sources: List<CollectionSource>, coverImageUrl: String? = null) {
         val folder = _uiState.value.editingFolder ?: return
-        val existingKeys = folder.resolvedSources.mapTo(mutableSetOf(), ::collectionSourceKey)
-        val newSources = sources.filter { existingKeys.add(collectionSourceKey(it)) }
+        val existingKeys = folder.resolvedSources.mapTo(mutableSetOf(), CollectionSource::catalogRouteKey)
+        val newSources = sources.filter { existingKeys.add(it.catalogRouteKey()) }
         if (newSources.isEmpty()) return
         val shouldApplyCover = newSources.any { it.tmdbType() in coverMetadataSourceTypes } &&
             !coverImageUrl.isNullOrBlank() &&
             folder.coverImageUrl.isNullOrBlank()
+        val withNewSources = folder.withSources(folder.resolvedSources + newSources)
         val updatedFolder = if (shouldApplyCover) {
-            folder.withSources(folder.resolvedSources + newSources)
-                .copy(coverImageUrl = coverImageUrl, coverEmoji = null)
+            withNewSources.copy(coverImageUrl = coverImageUrl, coverEmoji = null)
         } else {
-            folder.withSources(folder.resolvedSources + newSources)
+            withNewSources
         }
         _uiState.value = _uiState.value.copy(
             editingFolder = updatedFolder,
@@ -782,16 +754,7 @@ object CollectionEditorRepository {
 
             val title = state.traktTitleInput.ifBlank { resolved.title ?: getString(Res.string.collections_editor_trakt_list_title_format, listId) }
             addTraktSourcesToFolder(
-                sources = selectedTraktMediaTypes(state).map { mediaType ->
-                    CollectionSource(
-                        provider = "trakt",
-                        title = titleForMedia(title, mediaType, state.traktMediaBoth, moviesSuffix, seriesSuffix),
-                        traktListId = listId,
-                        mediaType = mediaType.name,
-                        sortBy = TraktListSort.normalize(state.traktSortBy),
-                        sortHow = TraktSortHow.normalize(state.traktSortHow),
-                    )
-                },
+                sources = traktSources(state, title, listId, moviesSuffix, seriesSuffix),
                 coverImageUrl = resolved.coverImageUrl,
             )
         }
@@ -804,16 +767,7 @@ object CollectionEditorRepository {
             val moviesSuffix = getString(Res.string.collections_editor_media_movies_suffix)
             val seriesSuffix = getString(Res.string.collections_editor_media_series_suffix)
             addTraktSourcesToFolder(
-                sources = selectedTraktMediaTypes(state).map { mediaType ->
-                    CollectionSource(
-                        provider = "trakt",
-                        title = titleForMedia(title, mediaType, state.traktMediaBoth, moviesSuffix, seriesSuffix),
-                        traktListId = result.traktListId,
-                        mediaType = mediaType.name,
-                        sortBy = TraktListSort.normalize(state.traktSortBy),
-                        sortHow = TraktSortHow.normalize(state.traktSortHow),
-                    )
-                },
+                sources = traktSources(state, title, result.traktListId, moviesSuffix, seriesSuffix),
                 coverImageUrl = result.coverImageUrl,
             )
         }
@@ -825,10 +779,10 @@ object CollectionEditorRepository {
         val editingIndex = state.editingTraktSourceIndex
         val existingKeys = folder.resolvedSources
             .mapIndexedNotNull { index, source ->
-                collectionSourceKey(source).takeUnless { index == editingIndex }
+                source.catalogRouteKey().takeUnless { index == editingIndex }
             }
             .toMutableSet()
-        val newSources = sources.filter { existingKeys.add(collectionSourceKey(it)) }
+        val newSources = sources.filter { existingKeys.add(it.catalogRouteKey()) }
         if (newSources.isEmpty()) return
 
         val updatedSources = if (
@@ -844,11 +798,11 @@ object CollectionEditorRepository {
             folder.resolvedSources + newSources
         }
         val shouldApplyCover = !coverImageUrl.isNullOrBlank() && folder.coverImageUrl.isNullOrBlank()
+        val withUpdatedSources = folder.withSources(updatedSources)
         val updatedFolder = if (shouldApplyCover) {
-            folder.withSources(updatedSources)
-                .copy(coverImageUrl = coverImageUrl, coverEmoji = null)
+            withUpdatedSources.copy(coverImageUrl = coverImageUrl, coverEmoji = null)
         } else {
-            folder.withSources(updatedSources)
+            withUpdatedSources
         }
 
         _uiState.value = state.copy(
@@ -913,9 +867,6 @@ private fun CollectionFolder.withSources(nextSources: List<CollectionSource>): C
         catalogSources = nextSources.mapNotNull { it.addonCatalogSource() },
     )
 
-private fun collectionSourceKey(source: CollectionSource): String =
-    source.catalogRouteKey()
-
 private fun selectedMediaTypes(
     state: CollectionEditorUiState,
     sourceType: TmdbCollectionSourceType,
@@ -949,6 +900,24 @@ private fun titleForMedia(
     return "$title $suffix"
 }
 
+private fun traktSources(
+    state: CollectionEditorUiState,
+    title: String,
+    listId: Long,
+    moviesSuffix: String,
+    seriesSuffix: String,
+): List<CollectionSource> =
+    selectedTraktMediaTypes(state).map { mediaType ->
+        CollectionSource(
+            provider = "trakt",
+            title = titleForMedia(title, mediaType, state.traktMediaBoth, moviesSuffix, seriesSuffix),
+            traktListId = listId,
+            mediaType = mediaType.name,
+            sortBy = TraktListSort.normalize(state.traktSortBy),
+            sortHow = TraktSortHow.normalize(state.traktSortHow),
+        )
+    }
+
 private fun selectedTraktMediaTypes(state: CollectionEditorUiState): List<TmdbCollectionMediaType> =
     if (state.traktMediaBoth) {
         listOf(TmdbCollectionMediaType.MOVIE, TmdbCollectionMediaType.TV)
@@ -962,9 +931,7 @@ private fun CollectionSource.tmdbType(): TmdbCollectionSourceType =
         ?: TmdbCollectionSourceType.DISCOVER
 
 private fun String.isTraktListIdentifierInput(): Boolean {
-    val trimmed = trim()
-    if (trimmed.isBlank()) return false
-    if (trimmed.toLongOrNull() != null) return true
-    if (trimmed.contains("trakt.tv/", ignoreCase = true)) return true
-    return Regex("""[?&]id=([^&#/]+)""").containsMatchIn(trimmed)
+    if (toLongOrNull() != null) return true
+    if (contains("trakt.tv/", ignoreCase = true)) return true
+    return Regex("""[?&]id=([^&#/]+)""").containsMatchIn(this)
 }

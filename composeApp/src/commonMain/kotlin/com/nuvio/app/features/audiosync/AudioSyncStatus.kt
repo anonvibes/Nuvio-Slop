@@ -7,9 +7,6 @@ internal sealed interface AudioSyncStatus {
     /** A subtitle was picked and the audio is being analysed. */
     data object Listening : AudioSyncStatus
 
-    /** No second decoder for this codec: syncing uses the playing audio only, without look-ahead. */
-    data class LiveOnly(val mimeType: String) : AudioSyncStatus
-
     /** The early estimate could not be confirmed; subtitles are back on the file's own timing. */
     data object Withdrawn : AudioSyncStatus
 

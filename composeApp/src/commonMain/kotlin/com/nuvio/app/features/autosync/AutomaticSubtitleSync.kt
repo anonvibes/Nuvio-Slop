@@ -7,7 +7,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -63,7 +62,6 @@ internal object AutomaticSubtitleSync {
     private const val CHEAP_REFERENCE_OFFSET_CANDIDATES = 4
     private const val CHEAP_REFERENCE_MATCH_TOLERANCE_MS = 1_800L
     private const val MAX_UNMATCHED_PREFLIGHT_REFERENCES = 4
-    private val cueWhitespaceRegex = Regex("\\s+")
 
     private const val FALLBACK_CANDIDATE_POLL_MS = 250L
     private const val FALLBACK_CANDIDATE_WAIT_MS = 10_000L
@@ -73,7 +71,6 @@ internal object AutomaticSubtitleSync {
     private const val MIN_FULL_DIALOGUE_DENSITY_PER_MINUTE = 2.0
     private const val MIN_LOW_DENSITY_DIALOGUE_CUES = 20
     private const val MIN_LOW_DENSITY_DENSITY_PER_MINUTE = 0.4
-    private const val MIN_FULL_DIALOGUE_TEXT_RATIO = 0.45
     private const val MIN_INDEXED_REFERENCE_SPAN_MS = 45_000L
 
 
@@ -84,7 +81,7 @@ internal object AutomaticSubtitleSync {
 
     private val parsedSubtitleCacheLock = SynchronizedObject()
     private val parsedSubtitleCache =
-        AutoSyncLruCache<ParsedSubtitleCacheKey, CachedParsedSubtitle>(MAX_PARSED_SUBTITLE_CACHE_ENTRIES)
+        AutoSyncLruCache<ParsedSubtitleCacheKey, LoadedSubtitle>(MAX_PARSED_SUBTITLE_CACHE_ENTRIES)
     private val referenceActivityLock = SynchronizedObject()
 
     private val preparedIndexedRefLock = SynchronizedObject()
@@ -222,19 +219,15 @@ internal object AutomaticSubtitleSync {
         sourceKey: String,
         selectedSubtitleUrl: String,
         selectedSubtitleHeaders: Map<String, String>,
-        selectedSubtitleBodyDeferred: Deferred<String?>? = null,
         preferredLanguage: String?,
         alternativeSubtitles: List<AutoSyncSubtitleCandidate> = emptyList(),
         alternativeSubtitlesProvider: (() -> List<AutoSyncSubtitleCandidate>)? = null,
-        onReferenceReady: () -> Unit = {},
-        onNoSubtitleTracks: () -> Unit = {},
         onAnalysisOutcome: ((AutoSyncAnalysisOutcome) -> Unit)? = null,
         sourceHeaders: Map<String, String> = emptyMap(),
     ): AutoSyncResolvedTimeline? {
-        Unit
         val aggressiveMode = AutoSyncPreferencesRepository.aggressiveMode.value
 
-        val result = supervisorScope {
+        return supervisorScope {
             val indexedTimelineDeferred = async {
                 EmbeddedSubtitleTimelineLoader.load(
                     sourceUrl = sourceKey,
@@ -242,54 +235,36 @@ internal object AutomaticSubtitleSync {
                 )
             }
             val selectedSubtitleDeferred = async {
-                val sharedBody = if (selectedSubtitleBodyDeferred != null) {
-                    try {
-                        selectedSubtitleBodyDeferred.await()
-                    } catch (cancel: CancellationException) {
-                        // If only the shared acquisition was cancelled, treat it as unavailable.
-                        // If this matcher coroutine itself is cancelled, keep cancellation prompt.
-                        currentCoroutineContext().ensureActive()
-                        null
-                    }
-                } else {
-                    null
-                }
-
-                if (selectedSubtitleBodyDeferred != null) {
-                    sharedBody?.let { body ->
-                        loadSelectedSubtitle(
-                            url = selectedSubtitleUrl,
-                            headers = selectedSubtitleHeaders,
-                            rawBodyOverride = body,
-                        )
-                    }
-                } else {
-                    loadSelectedSubtitle(
-                        url = selectedSubtitleUrl,
-                        headers = selectedSubtitleHeaders,
-                        languageHint = preferredLanguage,
-                    )
-                }
+                loadSelectedSubtitle(
+                    url = selectedSubtitleUrl,
+                    headers = selectedSubtitleHeaders,
+                    languageHint = preferredLanguage,
+                )
             }
 
             // Overlap same-language candidate downloads with embedded timeline indexing.
-            // Scoring remains entirely V2.
             val alternativeDownloadSemaphore = Semaphore(MAX_PARALLEL_ALTERNATIVE_DOWNLOADS)
             val alternativeParseSemaphore = Semaphore(MAX_PARALLEL_ALTERNATIVE_PARSES)
             val prefetchedAlternativeLoads =
                 linkedMapOf<String, Deferred<LoadedSubtitle?>>()
 
-            fun currentPrefetchCandidates(): List<AutoSyncSubtitleCandidate> {
-                val snapshot =
-                    (alternativeSubtitlesProvider?.invoke() ?: alternativeSubtitles)
-                        .distinctBy { it.url }
-                val language =
-                    snapshot.firstOrNull { it.url == selectedSubtitleUrl }
-                        ?.language
-                        ?.takeIf { it.isNotBlank() }
-                        ?: preferredLanguage?.takeIf { it.isNotBlank() }
+            fun currentExternalCandidates(): List<AutoSyncSubtitleCandidate> =
+                (alternativeSubtitlesProvider?.invoke() ?: alternativeSubtitles)
+                    .distinctBy { it.url }
 
-                return snapshot
+            fun selectedLanguage(
+                candidates: List<AutoSyncSubtitleCandidate>,
+            ): String? =
+                candidates.firstOrNull { it.url == selectedSubtitleUrl }
+                    ?.language
+                    ?.takeIf { it.isNotBlank() }
+                    ?: preferredLanguage?.takeIf { it.isNotBlank() }
+
+            fun sameLanguageAlternatives(
+                candidates: List<AutoSyncSubtitleCandidate>,
+                language: String?,
+            ): List<AutoSyncSubtitleCandidate> =
+                candidates
                     .asSequence()
                     .filter { it.url.isNotBlank() && it.url != selectedSubtitleUrl }
                     .filter { candidate ->
@@ -301,14 +276,14 @@ internal object AutomaticSubtitleSync {
                     }
                     .distinctBy { it.url }
                     .toList()
-            }
 
             fun fillPrefetchSlots() {
                 if (indexedTimelineDeferred.isCompleted) return
 
                 var activeCount =
                     prefetchedAlternativeLoads.values.count { !it.isCompleted }
-                val candidates = currentPrefetchCandidates()
+                val snapshot = currentExternalCandidates()
+                val candidates = sameLanguageAlternatives(snapshot, selectedLanguage(snapshot))
 
                 for (candidate in candidates) {
                     if (
@@ -339,18 +314,15 @@ internal object AutomaticSubtitleSync {
                 val activePrefetches =
                     prefetchedAlternativeLoads.values.filterNot { it.isCompleted }
 
-                if (activePrefetches.size < MAX_PARALLEL_ALTERNATIVE_DOWNLOADS) {
-                    // Candidate providers can populate after AutoSync starts. Poll only while
-                    // there is spare capacity; a full prefetch set already has useful work.
-                    withTimeoutOrNull(FALLBACK_CANDIDATE_POLL_MS) {
-                        select<Unit> {
-                            indexedTimelineDeferred.onAwait { }
-                            activePrefetches.forEach { job ->
-                                job.onAwait { }
-                            }
-                        }
+                // Candidate providers can populate after AutoSync starts. Poll only while
+                // there is spare capacity; a full prefetch set already has useful work.
+                val waitLimitMs =
+                    if (activePrefetches.size < MAX_PARALLEL_ALTERNATIVE_DOWNLOADS) {
+                        FALLBACK_CANDIDATE_POLL_MS
+                    } else {
+                        Long.MAX_VALUE
                     }
-                } else {
+                withTimeoutOrNull(waitLimitMs) {
                     select<Unit> {
                         indexedTimelineDeferred.onAwait { }
                         activePrefetches.forEach { job ->
@@ -378,35 +350,6 @@ internal object AutomaticSubtitleSync {
                 selectedResolved = true
                 return true
             }
-
-            fun currentExternalCandidates(): List<AutoSyncSubtitleCandidate> =
-                (alternativeSubtitlesProvider?.invoke() ?: alternativeSubtitles)
-                    .distinctBy { it.url }
-
-            fun selectedLanguage(
-                candidates: List<AutoSyncSubtitleCandidate>,
-            ): String? =
-                candidates.firstOrNull { it.url == selectedSubtitleUrl }
-                    ?.language
-                    ?.takeIf { it.isNotBlank() }
-                    ?: preferredLanguage?.takeIf { it.isNotBlank() }
-
-            fun sameLanguageAlternatives(
-                candidates: List<AutoSyncSubtitleCandidate>,
-                language: String?,
-            ): List<AutoSyncSubtitleCandidate> =
-                candidates
-                    .asSequence()
-                    .filter { it.url.isNotBlank() && it.url != selectedSubtitleUrl }
-                    .filter { candidate ->
-                        language.isNullOrBlank() ||
-                            SubtitleLanguageMatching.matchesLanguageCode(
-                                candidate.language,
-                                language,
-                            )
-                    }
-                    .distinctBy { it.url }
-                    .toList()
 
             var availableCandidates = currentExternalCandidates()
             var language = selectedLanguage(availableCandidates)
@@ -449,9 +392,7 @@ internal object AutomaticSubtitleSync {
 
             }
 
-            if (selected == null) {
-                awaitSameLanguageAlternatives()
-            }
+            awaitSameLanguageAlternatives()
 
             var seedTarget = selected?.cues
 
@@ -526,20 +467,16 @@ internal object AutomaticSubtitleSync {
             var forcedFallbackTracks: List<ReferenceTrack> = emptyList()
             var referenceActivityCache =
                 mutableMapOf<String, AutoSyncTimelineRetimer.PreparedActivity?>()
-            var usedIndexedReferences = false
 
             if (indexedTimeline != null && indexedTimeline.tracks.isNotEmpty()) {
                 val preparedIndexed = prepareIndexedReferences(indexedTimeline)
                 referenceTracks = preparedIndexed.referenceTracks
                 forcedFallbackTracks = preparedIndexed.forcedFallbackTracks
                 referenceActivityCache = preparedIndexed.activityCache
-                usedIndexedReferences = referenceTracks.isNotEmpty()
             }
 
             if (referenceTracks.isEmpty()) {
-                val noSubtitleTracks = indexedTimeline?.noSubtitleTracks == true
-                if (noSubtitleTracks) {
-                    onNoSubtitleTracks()
+                if (indexedTimeline?.noSubtitleTracks == true) {
                     onAnalysisOutcome?.invoke(AutoSyncAnalysisOutcome.NO_SUBTITLE_TRACKS)
                 } else {
                     onAnalysisOutcome?.invoke(AutoSyncAnalysisOutcome.NO_USABLE_REFERENCE)
@@ -547,18 +484,6 @@ internal object AutomaticSubtitleSync {
                 prefetchedAlternativeLoads.values.forEach { it.cancel() }
                 selectedSubtitleDeferred.cancel()
                 return@supervisorScope null
-            }
-
-            onReferenceReady()
-
-            if (!usedIndexedReferences) {
-                val filtered = filterOutliersAndDeduplicate(
-                    referenceTracks = referenceTracks,
-                    forcedFallbackTracks = forcedFallbackTracks,
-                    activityCache = referenceActivityCache,
-                )
-                referenceTracks = filtered.first
-                forcedFallbackTracks = filtered.second
             }
 
             // The Nuvio-selected subtitle is usually automatic, so treat it as one timing
@@ -604,12 +529,10 @@ internal object AutomaticSubtitleSync {
                 refreshed.distinctBy { it.url }.forEach(::registerCandidate)
             }
 
-            val loadedByUrl = mutableMapOf<String, LoadedSubtitle>()
             val scheduledUrls = hashSetOf<String>()
             val activeLoads = linkedMapOf<String, Deferred<LoadedSubtitle?>>()
 
             // Do not starve an already-parsed selected subtitle behind speculative prefetches.
-            // This changes only readiness order; matching and scoring remain identical.
             if (selected != null) {
                 activeLoads[selectedSubtitleUrl] = selectedSubtitleDeferred
                 scheduledUrls += selectedSubtitleUrl
@@ -630,8 +553,7 @@ internal object AutomaticSubtitleSync {
             fun scheduleMoreLoads() {
                 refreshCandidatePool()
                 val candidatesToSchedule = candidateByUrl.values.filter { candidate ->
-                    candidate.url !in scheduledUrls &&
-                        candidate.url !in loadedByUrl
+                    candidate.url !in scheduledUrls
                 }
 
                 for (candidate in candidatesToSchedule) {
@@ -660,8 +582,6 @@ internal object AutomaticSubtitleSync {
                 linkedMapOf<Int, Deferred<CompletedPairEvaluation>>()
             val activePairPriorities = mutableMapOf<Int, Double>()
             var nextPairJobId = 0
-            var evaluatedPairs = 0
-            var peakPairWorkers = 0
             var bestFamily: CandidateTimingFamilyState? = null
             var bestMatch: TimelineRetimeMatch? = null
 
@@ -690,7 +610,6 @@ internal object AutomaticSubtitleSync {
                 candidate: AutoSyncSubtitleCandidate,
                 loaded: LoadedSubtitle,
             ) {
-                loadedByUrl[candidate.url] = loaded
                 val index = candidateOrder[candidate.url] ?: return
                 val alternative = LoadedAlternative(
                     index = index,
@@ -748,23 +667,15 @@ internal object AutomaticSubtitleSync {
                 }
                 val preflight = preflightResult.best
 
-                val rankedReferences = promotePreferredReference(
-                    rankedReferences = initialRankedReferences,
-                    preferredReferenceKey = preflight?.referenceKey,
-                )
-
                 val family = CandidateTimingFamilyState(
                     representative = alternative,
                     members = mutableListOf(alternative),
                     targetActivity = targetActivity,
-                    preflight = preflight,
-                    preflightEvidenceByReferenceKey =
-                        preflightResult.evidenceByReferenceKey,
-                    rankedReferences = rankedReferences,
+                    rankedReferences = initialRankedReferences,
                 )
                 timingFamilies += family
 
-                rankedReferences.forEach { ranked ->
+                initialRankedReferences.forEach { ranked ->
                     val isPreflightChampion =
                         preflight?.referenceKey == ranked.track.key
                     val evidence =
@@ -805,10 +716,7 @@ internal object AutomaticSubtitleSync {
                     activePairPriorities[jobId] = hypothesis.schedulingScore
                     activePairJobs[jobId] = async(autoSyncCpuDispatcher) {
                         val representative = hypothesis.family.representative
-                        val evaluation = evaluatePair(
-                            label =
-                                "PAIR[${representative.index}/$referenceKey]",
-                            url = representative.candidate.url,
+                        val match = evaluatePair(
                             target = representative.loaded.cues,
                             rankedReference = hypothesis.rankedReference,
                             referenceActivityCache = referenceActivityCache,
@@ -819,11 +727,10 @@ internal object AutomaticSubtitleSync {
                         )
                         CompletedPairEvaluation(
                             hypothesis = hypothesis,
-                            evaluation = evaluation,
+                            match = match,
                         )
                     }
                 }
-                peakPairWorkers = maxOf(peakPairWorkers, activePairJobs.size)
             }
 
             fun isBetterMatch(
@@ -855,7 +762,6 @@ internal object AutomaticSubtitleSync {
 
                 var fallbackBestFamily: CandidateTimingFamilyState? = null
                 var fallbackBestMatch: TimelineRetimeMatch? = null
-                var fallbackPairs = 0
 
                 for (family in timingFamilies) {
                     pipelineContext.ensureActive()
@@ -891,10 +797,7 @@ internal object AutomaticSubtitleSync {
                         val referenceKey = ranked.track.key
                         val evidence = preflightResult.evidenceByReferenceKey[referenceKey]
                         val isPreflightChampion = preflight?.referenceKey == referenceKey
-                        val evaluation = evaluatePair(
-                            label =
-                                "FORCED PAIR[${family.representative.index}/$referenceKey]",
-                            url = family.representative.candidate.url,
+                        val match = evaluatePair(
                             target = target,
                             rankedReference = ranked,
                             referenceActivityCache = referenceActivityCache,
@@ -908,9 +811,7 @@ internal object AutomaticSubtitleSync {
                             allowPrecomputedDelayFastPath = isPreflightChampion,
                             preparedTargetActivity = family.targetActivity,
                         )
-                        fallbackPairs++
 
-                        val match = evaluation.match
                         if (
                             match != null &&
                             match.timeline.confident &&
@@ -939,7 +840,6 @@ internal object AutomaticSubtitleSync {
                 family: CandidateTimingFamilyState,
                 match: TimelineRetimeMatch,
             ): Boolean {
-                if (isExceptionalMatch(match)) return true
                 val requiredAttempts =
                     minOf(REFERENCE_SEARCH_CHECKPOINT, family.rankedReferences.size)
                 if (family.completedUsableAttempts < requiredAttempts) {
@@ -956,7 +856,6 @@ internal object AutomaticSubtitleSync {
                 family: CandidateTimingFamilyState,
             ): Boolean {
                 val threshold = family.bestSchedulingScore
-                if (!threshold.isFinite()) return true
                 return queuedPairs.any { it.schedulingScore >= threshold } ||
                     activePairPriorities.values.any { it >= threshold }
             }
@@ -964,15 +863,13 @@ internal object AutomaticSubtitleSync {
             fun recordCompletedPair(
                 completed: CompletedPairEvaluation,
             ) {
-                evaluatedPairs++
-
                 val family = completed.hypothesis.family
-                val pairMatch = completed.evaluation.match
+                val pairMatch = completed.match
                 family.evaluatedPairs++
                 if (
                     AutoSyncNoFitTracker.confirmsNoFit(
                         result = pairMatch?.timeline,
-                        sampledReference = completed.hypothesis.rankedReference.track.sampled,
+                        sampledReference = false,
                     )
                 ) {
                     family.noFitPairs++
@@ -1044,34 +941,26 @@ internal object AutomaticSubtitleSync {
             scheduleMoreLoads()
             startPairJobs()
 
-            fun authoritativeStopFamily(): CandidateTimingFamilyState? =
-                findStopFamily()
-
-            var strongStop = false
             try {
-                while (!strongStop) {
+                while (true) {
                     // Pair workers may finish while candidate preparation is running. Always
                     // consume those results before launching or admitting more speculative work.
                     drainCompletedPairs()
-                    if (authoritativeStopFamily() != null) strongStop = true
-                    if (strongStop) break
+                    if (findStopFamily() != null) break
 
                     startPairJobs()
                     scheduleMoreLoads()
 
                     // Starting/refilling is cheap, but a worker may already have completed.
                     drainCompletedPairs()
-                    if (authoritativeStopFamily() != null) strongStop = true
-                    if (strongStop) break
+                    if (findStopFamily() != null) break
 
                     if (
                         activeLoads.isEmpty() &&
                         activePairJobs.isEmpty() &&
                         queuedPairs.isEmpty()
                     ) {
-                        refreshCandidatePool()
-                        scheduleMoreLoads()
-                        if (activeLoads.isEmpty()) break
+                        break
                     }
 
                     // Every running pair may have finished while more are queued: start those first.
@@ -1099,8 +988,7 @@ internal object AutomaticSubtitleSync {
                             // Do not let synchronous activity/preflight/ranking preparation hide
                             // a matcher result that already completed.
                             drainCompletedPairs()
-                            if (authoritativeStopFamily() != null) strongStop = true
-                            if (strongStop) continue
+                            if (findStopFamily() != null) break
 
                             if (candidate != null && event.loaded != null) {
                                 admitLoadedCandidate(candidate, event.loaded)
@@ -1117,16 +1005,11 @@ internal object AutomaticSubtitleSync {
                         }
                     }
 
-                    if (authoritativeStopFamily() != null) strongStop = true
+                    if (findStopFamily() != null) break
                 }
             } finally {
-                val pendingLoads =
-                    activeLoads.filterValues { !it.isCompleted }
-                val pendingPairs =
-                    activePairJobs.values.filterNot { it.isCompleted }
-
-                pendingLoads.values.forEach { it.cancel() }
-                pendingPairs.forEach { it.cancel() }
+                activeLoads.values.forEach { it.cancel() }
+                activePairJobs.values.forEach { it.cancel() }
             }
 
             var winningFamily = bestFamily
@@ -1194,12 +1077,9 @@ internal object AutomaticSubtitleSync {
                 timeline = memberMatch.timeline,
             )
         }
-        return result
     }
 
     private suspend fun evaluatePair(
-        label: String,
-        url: String,
         target: List<SubtitleSyncCue>,
         rankedReference: RankedReferenceCandidate,
         referenceActivityCache: MutableMap<String, AutoSyncTimelineRetimer.PreparedActivity?>,
@@ -1207,26 +1087,17 @@ internal object AutomaticSubtitleSync {
         preflightEvidence: AutoSyncTimelineRetimer.DelayOnlySearchEvidence? = null,
         allowPrecomputedDelayFastPath: Boolean = false,
         preparedTargetActivity: AutoSyncTimelineRetimer.PreparedActivity? = null,
-    ): PairEvaluation = withContext(autoSyncCpuDispatcher) {
+    ): TimelineRetimeMatch? = withContext(autoSyncCpuDispatcher) {
         val evaluationContext = currentCoroutineContext()
-        val targetActivity =
-            preparedTargetActivity ?: AutoSyncTimelineRetimer.prepareUnitActivity(target)
         val track = rankedReference.track
 
-        preflightHint?.let { hint ->
-        }
-
-        val preparedReference = if (track.sampled) {
-            null
-        } else {
-            preparedReferenceActivity(track, referenceActivityCache)
-        }
+        val preparedReference = preparedReferenceActivity(track, referenceActivityCache)
 
         val timeline = buildTimelineRetimeResult(
             track = track,
             target = target,
             preparedReferenceActivity = preparedReference,
-            preparedTargetActivity = targetActivity,
+            preparedTargetActivity = preparedTargetActivity,
             delayOnlyHint =
                 preflightHint
                     ?.takeIf { it.referenceKey == track.key }
@@ -1235,13 +1106,7 @@ internal object AutomaticSubtitleSync {
             allowPrecomputedDelayFastPath = allowPrecomputedDelayFastPath,
             cancellationCheck = { evaluationContext.ensureActive() },
         )
-        if (timeline == null) {
-            return@withContext PairEvaluation(match = null)
-        }
-
-        val match = TimelineRetimeMatch(track, timeline)
-
-        PairEvaluation(match = match)
+        timeline?.let { TimelineRetimeMatch(track, it) }
     }
 
     /** Unit-scale activity for [track], prepared once per run and shared across workers. */
@@ -1306,28 +1171,15 @@ internal object AutomaticSubtitleSync {
         referenceTracks: List<ReferenceTrack>,
     ): List<ReferenceTrack> {
         if (referenceTracks.size <= 1) return referenceTracks
-        return groupEquivalentReferenceTimelines(referenceTracks)
+        return referenceTracks
+            .groupBy { track -> track.cues.map { it.startTimeMs to it.endTimeMs } }
+            .values
             .mapNotNull { group ->
-                group.members.minWithOrNull(
+                group.minWithOrNull(
                     compareBy<ReferenceTrack> { isSdhReferenceTrack(it) }
                         .thenBy { it.key },
                 )
             }
-    }
-
-    private fun promotePreferredReference(
-        rankedReferences: List<RankedReferenceCandidate>,
-        preferredReferenceKey: String?,
-    ): List<RankedReferenceCandidate> {
-        if (preferredReferenceKey == null || rankedReferences.size <= 1) return rankedReferences
-        val idx = rankedReferences.indexOfFirst { it.track.key == preferredReferenceKey }
-        if (idx <= 0) return rankedReferences
-        val out = ArrayList<RankedReferenceCandidate>(rankedReferences.size)
-        out += rankedReferences[idx]
-        for (i in rankedReferences.indices) {
-            if (i != idx) out += rankedReferences[i]
-        }
-        return out
     }
 
     private fun rankReferenceCandidates(
@@ -1352,22 +1204,13 @@ internal object AutomaticSubtitleSync {
                     .thenBy { it.track.key },
             )
 
-    private fun referenceCueRatio(
-        track: ReferenceTrack,
-        target: List<SubtitleSyncCue>,
-    ): Double {
-        if (track.cues.isEmpty() || target.isEmpty()) return 0.0
-        val smaller = minOf(track.cues.size, target.size).toDouble()
-        val larger = maxOf(track.cues.size, target.size).toDouble()
-        return if (larger <= 0.0) 0.0 else smaller / larger
-    }
-
     private fun referenceSuitabilityScore(
         track: ReferenceTrack,
         target: List<SubtitleSyncCue>,
     ): Double {
         if (track.cues.isEmpty() || target.isEmpty()) return 0.0
-        val cueRatio = referenceCueRatio(track, target)
+        val cueRatio =
+            minOf(track.cues.size, target.size).toDouble() / maxOf(track.cues.size, target.size)
         val referenceSpan = referenceSpanMs(track.cues).coerceAtLeast(1L)
         val targetSpan = referenceSpanMs(target).coerceAtLeast(1L)
         val spanRatio =
@@ -1385,31 +1228,25 @@ internal object AutomaticSubtitleSync {
 
         val referenceSample = evenlySampleCueStarts(reference, CHEAP_REFERENCE_SAMPLE_CUES)
         val targetSample = evenlySampleCueStarts(target, CHEAP_TARGET_SAMPLE_CUES)
-        if (referenceSample.isEmpty() || targetSample.isEmpty()) return 0.0
-
-        val scales = DoubleArray(8)
-        scales[0] = 1.0
-        scales[1] = 25.0 / 23.976
-        scales[2] = 23.976 / 25.0
-        scales[3] = 25.0 / 24.0
-        scales[4] = 24.0 / 25.0
-        scales[5] = 24.0 / 23.976
-        scales[6] = 23.976 / 24.0
-        var scaleCount = 7
+        val scales = mutableListOf(
+            1.0,
+            25.0 / 23.976,
+            23.976 / 25.0,
+            25.0 / 24.0,
+            24.0 / 25.0,
+            24.0 / 23.976,
+            23.976 / 24.0,
+        )
 
         val referenceSpan = reference.last().startTimeMs - reference.first().startTimeMs
         val targetSpan = target.last().startTimeMs - target.first().startTimeMs
         if (referenceSpan > 0L && targetSpan > 0L) {
             val observedScale = referenceSpan.toDouble() / targetSpan.toDouble()
-            if (observedScale.isFinite() && observedScale in 0.94..1.06) {
-                var distinct = true
-                for (i in 0 until scaleCount) {
-                    if (abs(scales[i] - observedScale) < 0.00035) {
-                        distinct = false
-                        break
-                    }
-                }
-                if (distinct) scales[scaleCount++] = observedScale
+            if (
+                observedScale.isFinite() && observedScale in 0.94..1.06 &&
+                scales.none { abs(it - observedScale) < 0.00035 }
+            ) {
+                scales += observedScale
             }
         }
 
@@ -1420,8 +1257,7 @@ internal object AutomaticSubtitleSync {
         val refSize = reference.size
         var bestScore = 0.0
 
-        for (sIdx in 0 until scaleCount) {
-            val scale = scales[sIdx]
+        for (scale in scales) {
             var offsetCount = 0
 
             for (anchor in 0 until CHEAP_REFERENCE_OFFSET_CANDIDATES) {
@@ -1431,14 +1267,7 @@ internal object AutomaticSubtitleSync {
                     (anchor.toLong() * tgtSampleLast / (CHEAP_REFERENCE_OFFSET_CANDIDATES - 1)).toInt()
                 val offset = referenceSample[referenceIndex] -
                     (targetSample[targetIndex].toDouble() * scale).roundToLong()
-                var dup = false
-                for (k in 0 until offsetCount) {
-                    if (offsets[k] == offset) {
-                        dup = true
-                        break
-                    }
-                }
-                if (!dup) offsets[offsetCount++] = offset
+                if ((0 until offsetCount).none { offsets[it] == offset }) offsets[offsetCount++] = offset
             }
 
             for (oIdx in 0 until offsetCount) {
@@ -1482,33 +1311,11 @@ internal object AutomaticSubtitleSync {
         cues: List<SubtitleSyncCue>,
         maxSamples: Int,
     ): LongArray {
-        val count = cues.size
-        if (count == 0) return LongArray(0)
-        if (count <= maxSamples) {
-            val out = LongArray(count)
-            for (i in 0 until count) out[i] = cues[i].startTimeMs
-            return out
-        }
-        if (maxSamples <= 1) return longArrayOf(cues[0].startTimeMs)
-
-        val temp = LongArray(maxSamples)
-        var outSize = 0
-        val lastIndex = count - 1
-        val denom = maxSamples - 1
-        for (sampleIndex in 0 until maxSamples) {
-            val start = cues[(sampleIndex.toLong() * lastIndex / denom).toInt()].startTimeMs
-            if (outSize == 0 || temp[outSize - 1] != start) {
-                var dup = false
-                for (k in 0 until outSize) {
-                    if (temp[k] == start) {
-                        dup = true
-                        break
-                    }
-                }
-                if (!dup) temp[outSize++] = start
-            }
-        }
-        return if (outSize == maxSamples) temp else temp.copyOf(outSize)
+        if (cues.size <= maxSamples) return LongArray(cues.size) { cues[it].startTimeMs }
+        val lastIndex = cues.size - 1
+        return LongArray(maxSamples) { sample ->
+            cues[(sample.toLong() * lastIndex / (maxSamples - 1)).toInt()].startTimeMs
+        }.distinct().toLongArray()
     }
 
     private fun lowerBoundCueStart(
@@ -1527,39 +1334,27 @@ internal object AutomaticSubtitleSync {
     private suspend fun loadSelectedSubtitle(
         url: String,
         headers: Map<String, String>,
-        rawBodyOverride: String? = null,
         languageHint: String? = null,
         downloadSemaphore: Semaphore? = null,
         parseSemaphore: Semaphore? = null,
     ): LoadedSubtitle? {
         val cacheKey = ParsedSubtitleCacheKey(url, stableHeaderIdentity(headers))
-        if (rawBodyOverride == null) {
-            synchronized(parsedSubtitleCacheLock) {
-                parsedSubtitleCache[cacheKey]
-            }?.let { cached ->
-                return LoadedSubtitle(
-                    cues = cached.cues,
-                    rawBody = cached.rawBody,
-                )
-            }
-        }
+        synchronized(parsedSubtitleCacheLock) {
+            parsedSubtitleCache[cacheKey]
+        }?.let { return it }
 
-        val text = if (rawBodyOverride != null) {
-            rawBodyOverride
-        } else {
-            try {
-                if (downloadSemaphore != null) {
-                    downloadSemaphore.withPermit {
-                        downloadSubtitleTextWithSingle429Retry(url, headers, languageHint)
-                    }
-                } else {
-                    downloadSubtitleTextWithSingle429Retry(url, headers, languageHint)
+        val text = try {
+            if (downloadSemaphore != null) {
+                downloadSemaphore.withPermit {
+                    downloadSubtitleBody(url, headers, languageHint)
                 }
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (error: Exception) {
-                return null
+            } else {
+                downloadSubtitleBody(url, headers, languageHint)
             }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            return null
         }
         val cues = try {
             val parseAndNormalize: suspend () -> List<SubtitleSyncCue> = {
@@ -1592,38 +1387,20 @@ internal object AutomaticSubtitleSync {
             return null
         }
 
-        val immutable = cues.toList()
-        // A body supplied by the active sidecar is selection-owned and exact. Do not let a
-        // URL/header-only cache substitute bytes from a mutable same-URL resource later.
-        if (rawBodyOverride == null) {
-            synchronized(parsedSubtitleCacheLock) {
-                parsedSubtitleCache[cacheKey] = CachedParsedSubtitle(
-                    cues = immutable,
-                    rawBody = text,
-                )
-            }
-        }
-        return LoadedSubtitle(
-            cues = immutable,
+        val loaded = LoadedSubtitle(
+            cues = cues.toList(),
             rawBody = text,
         )
+        synchronized(parsedSubtitleCacheLock) {
+            parsedSubtitleCache[cacheKey] = loaded
+        }
+        return loaded
     }
 
     internal suspend fun downloadSubtitleBody(
         url: String,
         headers: Map<String, String>,
         languageHint: String? = null,
-    ): String =
-        downloadSubtitleTextWithSingle429Retry(
-            url = url,
-            headers = headers,
-            languageHint = languageHint,
-        )
-
-    private suspend fun downloadSubtitleTextWithSingle429Retry(
-        url: String,
-        headers: Map<String, String>,
-        languageHint: String?,
     ): String {
         val first = requestSubtitle(url, headers, languageHint)
         if (first.status == 429) {
@@ -1658,74 +1435,20 @@ internal object AutomaticSubtitleSync {
         return response.body
     }
 
-    private fun groupEquivalentReferenceTimelines(
-        referenceTracks: List<ReferenceTrack>,
-    ): List<ReferenceTimingGroup> {
-        val buckets = linkedMapOf<ReferenceTimingFingerprint, MutableList<ReferenceTimingGroup>>()
-        referenceTracks.forEach { track ->
-            val fingerprint = referenceTimingFingerprint(track.cues)
-            val bucket = buckets.getOrPut(fingerprint) { mutableListOf() }
-            val exactGroup = bucket.firstOrNull { group ->
-                sameReferenceTiming(group.members.first().cues, track.cues)
-            }
-            if (exactGroup != null) exactGroup.members += track
-            else bucket += ReferenceTimingGroup(mutableListOf(track))
-        }
-        return buckets.values.flatten()
-    }
-
-    private fun referenceTimingFingerprint(cues: List<SubtitleSyncCue>): ReferenceTimingFingerprint {
-        var timingHash = 1_125_899_906_842_597L
-        for (cue in cues) {
-            timingHash = timingHash * 31L + cue.startTimeMs
-            timingHash = timingHash * 31L + cue.endTimeMs
-        }
-        return ReferenceTimingFingerprint(
-            cueCount = cues.size,
-            firstStartMs = cues.firstOrNull()?.startTimeMs ?: -1L,
-            lastStartMs = cues.lastOrNull()?.startTimeMs ?: -1L,
-            timingHash = timingHash,
-        )
-    }
-
-    private fun sameReferenceTiming(
-        left: List<SubtitleSyncCue>,
-        right: List<SubtitleSyncCue>,
-    ): Boolean {
-        if (left.size != right.size) return false
-        return left.indices.all { index ->
-            left[index].startTimeMs == right[index].startTimeMs &&
-                left[index].endTimeMs == right[index].endTimeMs
-        }
-    }
-
     private fun buildReferenceProfile(track: ReferenceTrack): ReferenceProfile {
         val cueCount = track.cues.size
         val spanMs = referenceSpanMs(track.cues)
         val density = if (spanMs <= 0L) 0.0 else cueCount * 60_000.0 / spanMs
 
-        var textCueCount = 0
-        var dialogueCueCount = 0
-        if (track.generation >= 0L) {
-            for (cue in track.cues) {
-                if (cue.text.isBlank()) continue
-                textCueCount++
-                if (isDialogueLikeReferenceCue(cue)) dialogueCueCount++
-            }
-        }
-        val dialogueRatio =
-            if (textCueCount == 0) 0.5 else dialogueCueCount.toDouble() / textCueCount
-
         val baseEligible =
             cueCount >= MIN_FULL_DIALOGUE_CUES &&
                 spanMs >= MIN_FULL_DIALOGUE_CLASSIFICATION_SPAN_MS &&
                 !isCommentaryReferenceTrack(track) &&
-                !isDescriptiveReferenceTrack(track) &&
-                (textCueCount < 4 || dialogueRatio >= MIN_FULL_DIALOGUE_TEXT_RATIO)
+                !isDescriptiveReferenceTrack(track)
         val isForced = isForcedReferenceTrack(track)
         val fullDialogueCandidate =
             baseEligible &&
-                (track.sampled || density >= MIN_FULL_DIALOGUE_DENSITY_PER_MINUTE)
+                density >= MIN_FULL_DIALOGUE_DENSITY_PER_MINUTE
         val fullDialogue =
             fullDialogueCandidate && !isForced
         val forcedCandidate =
@@ -1741,24 +1464,16 @@ internal object AutomaticSubtitleSync {
                 !isForced &&
                 !fullDialogue
 
-        val dialogueRoleBonus =
-            if ((track.roleFlags and AutoSyncTrackFlags.ROLE_FLAG_TRANSCRIBES_DIALOG) != 0) 8.0 else 0.0
-        val subtitleRoleBonus =
-            if ((track.roleFlags and AutoSyncTrackFlags.ROLE_FLAG_SUBTITLE) != 0) 4.0 else 0.0
         val sdhPenalty = if (isSdhReferenceTrack(track)) 5.0 else 0.0
         val rankingScore =
             cueCount * 2.0 +
-                density.coerceAtMost(20.0) * 1.5 +
-                dialogueRatio * 20.0 +
-                dialogueRoleBonus +
-                subtitleRoleBonus -
+                density.coerceAtMost(20.0) * 1.5 -
                 sdhPenalty
 
         return ReferenceProfile(
             track = track,
             cueCount = cueCount,
             spanMs = spanMs,
-            densityPerMinute = density,
             fullDialogueCandidate = fullDialogueCandidate,
             fullDialogue = fullDialogue,
             forcedCandidate = forcedCandidate,
@@ -1824,45 +1539,6 @@ internal object AutomaticSubtitleSync {
             label.contains("closed caption")
     }
 
-    private fun isDialogueLikeReferenceCue(cue: SubtitleSyncCue): Boolean {
-        val text = normalizedCueText(cue.text)
-        if (text.isBlank()) return false
-        val parentheticalOnly =
-            (text.startsWith("(") && text.endsWith(")")) ||
-                (text.startsWith("[") && text.endsWith("]"))
-        return !parentheticalOnly && text.any { it.isLetterOrDigit() }
-    }
-
-    private fun deduplicateReferenceCues(cues: List<SubtitleSyncCue>): List<SubtitleSyncCue> {
-        if (cues.size < 2) return cues
-        val sorted = cues.sortedBy { it.startTimeMs }
-        val out = ArrayList<SubtitleSyncCue>(sorted.size)
-        for (cue in sorted) {
-            val previous = out.lastOrNull()
-            if (
-                previous != null &&
-                abs(previous.startTimeMs - cue.startTimeMs) <= 125L &&
-                (
-                    previous.text.isBlank() ||
-                        cue.text.isBlank() ||
-                        normalizedCueText(previous.text) == normalizedCueText(cue.text)
-                    )
-            ) {
-                if (previous.text.isBlank() && cue.text.isNotBlank()) out[out.lastIndex] = cue
-            } else {
-                out += cue
-            }
-        }
-        return out
-    }
-
-    private fun normalizedCueText(text: String): String =
-        text.replace('\r', ' ')
-            .replace('\n', ' ')
-            .replace(cueWhitespaceRegex, " ")
-            .trim()
-            .lowercase()
-
     private fun referenceSpanMs(cues: List<SubtitleSyncCue>): Long =
         if (cues.size < 2) 0L else cues.last().endTimeMs - cues.first().startTimeMs
 
@@ -1918,7 +1594,6 @@ internal object AutomaticSubtitleSync {
         match: TimelineRetimeMatch,
         targetCueCount: Int,
     ): Boolean {
-        if (targetCueCount <= 0) return false
         val result = match.timeline
         val referenceRatio = match.track.cues.size.toDouble() / targetCueCount.toDouble()
 
@@ -1942,17 +1617,6 @@ internal object AutomaticSubtitleSync {
         allowPrecomputedDelayFastPath: Boolean = true,
         cancellationCheck: (() -> Unit)? = null,
     ): AutoSyncTimelineRetimeResult? {
-        if (track.sampled) {
-            val alignment = AutoSyncSampledReferenceAligner.findDelay(
-                reference = track.cues,
-                target = target,
-            ) ?: return null
-            return AutoSyncTimelineRetimer.buildDelayOnlyTimeline(target, alignment).copy(
-                alignmentSource = "sampled-delay",
-                referenceCoverage = alignment.score,
-            )
-        }
-
         val relaxDelayMargin = AutoSyncTimelineRetimer.shouldRelaxDelayOnlyMargin(
             sdhReference = isSdhReferenceTrack(track),
             referenceSize = track.cues.size,
@@ -1990,20 +1654,12 @@ internal object AutomaticSubtitleSync {
     )
     private data class LoadedSubtitle(
         val cues: List<SubtitleSyncCue>,
-        val rawBody: String?,
+        val rawBody: String,
     )
-    private data class ReferenceTimingFingerprint(
-        val cueCount: Int,
-        val firstStartMs: Long,
-        val lastStartMs: Long,
-        val timingHash: Long,
-    )
-    private data class ReferenceTimingGroup(val members: MutableList<ReferenceTrack>)
     private data class ReferenceProfile(
         val track: ReferenceTrack,
         val cueCount: Int,
         val spanMs: Long,
-        val densityPerMinute: Double,
         val fullDialogueCandidate: Boolean,
         val fullDialogue: Boolean,
         val forcedCandidate: Boolean,
@@ -2016,13 +1672,6 @@ internal object AutomaticSubtitleSync {
         val cheapAffinity: Double,
         val suitability: Double,
     )
-    private data class PairEvaluation(
-        val match: TimelineRetimeMatch?,
-    )
-    private data class CachedParsedSubtitle(
-        val cues: List<SubtitleSyncCue>,
-        val rawBody: String,
-    )
     private data class LoadedAlternative(
         val index: Int,
         val candidate: AutoSyncSubtitleCandidate,
@@ -2032,8 +1681,6 @@ internal object AutomaticSubtitleSync {
         val representative: LoadedAlternative,
         val members: MutableList<LoadedAlternative>,
         val targetActivity: AutoSyncTimelineRetimer.PreparedActivity?,
-        val preflight: AutoSyncDelayPreflight.Match?,
-        val preflightEvidenceByReferenceKey: Map<String, AutoSyncDelayPreflight.Evidence>,
         val rankedReferences: List<RankedReferenceCandidate>,
         val startedReferenceKeys: MutableSet<String> = hashSetOf(),
         var completedUsableAttempts: Int = 0,
@@ -2055,7 +1702,7 @@ internal object AutomaticSubtitleSync {
     )
     private data class CompletedPairEvaluation(
         val hypothesis: PairHypothesis,
-        val evaluation: PairEvaluation,
+        val match: TimelineRetimeMatch?,
     )
     private sealed class SchedulerEvent {
         data class CandidateLoaded(
@@ -2103,6 +1750,5 @@ internal data class ReferenceTrack(
     val roleFlags: Int = 0,
     val generation: Long = 0L,
     val estimatedEndStartsMs: Set<Long> = emptySet(),
-    val sampled: Boolean = false,
 )
 

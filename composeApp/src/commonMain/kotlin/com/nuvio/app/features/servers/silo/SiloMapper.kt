@@ -30,14 +30,7 @@ internal class SiloMapper(address: String, private val connectionId: String) {
 
     fun ref(contentId: String): String = ServerItemRef(connectionId, contentId).encode()
 
-    fun artwork(url: String?): String? {
-        val value = url?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return when {
-            value.startsWith("http://", ignoreCase = true) || value.startsWith("https://", ignoreCase = true) -> value
-            value.startsWith("/") -> origin + value
-            else -> null
-        }
-    }
+    fun artwork(url: String?): String? = absoluteUrl(origin, url)
 
     /** Silo signs artwork for a few hours; the link names its title so it can be renewed later. */
     fun artwork(url: String?, contentId: String, kind: SiloArtworkKind): String? =
@@ -188,6 +181,16 @@ internal class SiloMapper(address: String, private val connectionId: String) {
     private fun seconds(value: Double?): Long = value?.takeIf { it > 0 }?.let { (it * 1_000).toLong() } ?: 0L
 
     private fun Double.oneDecimal(): String = ((this * 10).roundToInt() / 10.0).toString()
+}
+
+/** Keeps a full web link; puts [base] in front of a root-relative one; drops anything else. */
+internal fun absoluteUrl(base: String, url: String?): String? {
+    val value = url?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return when {
+        value.startsWith("http://", ignoreCase = true) || value.startsWith("https://", ignoreCase = true) -> value
+        value.startsWith("/") -> base + value
+        else -> null
+    }
 }
 
 internal fun siloKind(type: String): ServerMediaKind? = when (type.trim().lowercase()) {

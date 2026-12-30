@@ -2,8 +2,6 @@ package com.nuvio.desktop.bridge.features
 
 import com.nuvio.app.features.watchprogress.ContinueWatchingEnrichmentCache
 import com.nuvio.app.controller.audio.ControllerSoundSettings
-import com.nuvio.app.core.auth.AuthRepository
-import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.build.AppVersionPolicy
 import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.core.network.DesktopDnsSettings
@@ -26,7 +24,6 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
-import kotlinx.serialization.json.putJsonObject
 import org.jetbrains.compose.resources.getString
 
 /** Thin bridge over existing settings and account repositories. Update calls intentionally preview only. */
@@ -55,23 +52,11 @@ object AboutBridge {
     suspend fun snapshot(): JsonObject {
         ThemeSettingsRepository.ensureLoaded()
         MembershipOverviewRepository.ensureStarted()
-        val auth = AuthRepository.state.value
         val membership = MembershipOverviewRepository.state.value
         val languages = AppLanguage.entries.map { language -> language.code to getString(language.labelRes) }
         return buildJsonObject {
             put("versionCode", AppVersionPolicy.displayVersionCode)
             putNullable("basedOnVersion", AppVersionPolicy.basedOnVersionName)
-            put("account", buildJsonObject {
-                when (auth) {
-                    is AuthState.Authenticated -> {
-                        put("status", if (auth.isAnonymous) "guest" else "signedIn")
-                        putNullable("email", auth.email)
-                        put("anonymous", auth.isAnonymous)
-                    }
-                    AuthState.Loading -> { put("status", "loading"); put("anonymous", false); put("email", JsonNull) }
-                    AuthState.Unauthenticated -> { put("status", "signedOut"); put("anonymous", false); put("email", JsonNull) }
-                }
-            })
             put("language", ThemeSettingsRepository.selectedAppLanguage.value.code)
             putJsonArray("languages") {
                 languages.forEach { (code, label) ->
@@ -88,13 +73,9 @@ object AboutBridge {
                 membership.overview?.let { overview ->
                     put("status", overview.status); putNullable("tier", overview.tier?.name)
                     put("active", overview.active); put("providerConnected", overview.providerConnected)
-                    put("hasSubscription", overview.hasSubscription); put("subscriptionActive", overview.subscriptionActive)
-                    putNullable("subscriptionStatus", overview.subscriptionStatus); putNullable("billingProvider", overview.billingProvider)
-                    putNullable("supporterSince", overview.supporterSince); putNullable("currentPeriodEnd", overview.currentPeriodEnd)
-                    put("cancelsAtPeriodEnd", overview.cancelsAtPeriodEnd); put("hasActiveGrant", overview.hasActiveGrant)
-                    put("grantIsLifetime", overview.grantIsLifetime); putNullable("grantExpiresAt", overview.grantExpiresAt)
+                    put("subscriptionActive", overview.subscriptionActive)
+                    putNullable("supporterSince", overview.supporterSince); put("hasActiveGrant", overview.hasActiveGrant)
                     putNullable("grantKind", overview.grantKind); putNullable("grantTier", overview.grantTier?.name)
-                    putNullable("grantSource", overview.grantSource)
                 }
             })
             put("community", buildJsonObject {
@@ -189,12 +170,8 @@ object AboutBridge {
     }
 
     private fun updaterSnapshot() = buildJsonObject {
-        put("supported", AppFeaturePolicy.inAppUpdaterEnabled && AppUpdaterPlatform.isSupported)
         put("currentVersion", AppUpdaterPlatform.currentVersionName)
-        put("channel", "all")
-        put("singleChannel", AppUpdaterPlatform.hasSingleUpdateChannel)
         put("releaseUrl", "https://github.com/${AppUpdaterPlatform.releaseSource.owner}/${AppUpdaterPlatform.releaseSource.repo}/releases")
-        put("installSupportedInThisUi", false)
     }
 
     private fun JsonObjectBuilder.putNullable(key: String, value: String?) {

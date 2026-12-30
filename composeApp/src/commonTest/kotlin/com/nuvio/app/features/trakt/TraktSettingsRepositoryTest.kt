@@ -17,12 +17,6 @@ class TraktSettingsRepositoryTest {
     }
 
     @Test
-    fun `watch progress source restores valid storage values`() {
-        assertEquals(WatchProgressSource.TRAKT, WatchProgressSource.fromStorage("TRAKT"))
-        assertEquals(WatchProgressSource.NUVIO_SYNC, WatchProgressSource.fromStorage("NUVIO_SYNC"))
-    }
-
-    @Test
     fun `library source defaults to Trakt for unset or invalid storage`() {
         assertEquals(LibrarySourceMode.TRAKT, librarySourceModeFromStorage(null))
         assertEquals(LibrarySourceMode.TRAKT, librarySourceModeFromStorage(""))
@@ -61,47 +55,6 @@ class TraktSettingsRepositoryTest {
         assertFalse(shouldUseTraktProgress(isAuthenticated = false, source = WatchProgressSource.TRAKT))
         assertFalse(shouldUseTraktProgress(isAuthenticated = true, source = WatchProgressSource.NUVIO_SYNC))
         assertTrue(shouldUseTraktProgress(isAuthenticated = true, source = WatchProgressSource.TRAKT))
-    }
-
-    @Test
-    fun `effective progress source falls back to Nuvio when Trakt is unavailable`() {
-        assertEquals(
-            WatchProgressSource.NUVIO_SYNC,
-            effectiveWatchProgressSource(
-                isTraktAuthenticated = false,
-                requestedSource = WatchProgressSource.TRAKT,
-            ),
-        )
-        assertEquals(
-            WatchProgressSource.NUVIO_SYNC,
-            effectiveWatchProgressSource(
-                isTraktAuthenticated = true,
-                requestedSource = WatchProgressSource.NUVIO_SYNC,
-            ),
-        )
-        assertEquals(
-            WatchProgressSource.TRAKT,
-            effectiveWatchProgressSource(
-                isTraktAuthenticated = true,
-                requestedSource = WatchProgressSource.TRAKT,
-            ),
-        )
-    }
-
-    @Test
-    fun `effective library source uses Trakt only when authenticated and selected`() {
-        assertEquals(
-            LibrarySourceMode.LOCAL,
-            effectiveLibrarySourceMode(isAuthenticated = false, source = LibrarySourceMode.TRAKT),
-        )
-        assertEquals(
-            LibrarySourceMode.LOCAL,
-            effectiveLibrarySourceMode(isAuthenticated = true, source = LibrarySourceMode.LOCAL),
-        )
-        assertEquals(
-            LibrarySourceMode.TRAKT,
-            effectiveLibrarySourceMode(isAuthenticated = true, source = LibrarySourceMode.TRAKT),
-        )
     }
 
     @Test

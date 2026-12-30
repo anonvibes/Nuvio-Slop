@@ -8,7 +8,6 @@ import io.github.jan.supabase.auth.exception.AuthRestException
 import io.github.jan.supabase.auth.providers.builtin.Email
 import io.github.jan.supabase.auth.status.SessionStatus
 import io.github.jan.supabase.exceptions.RestException
-import io.github.jan.supabase.functions.functions
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
@@ -87,9 +86,7 @@ object AuthRepository {
                         }
                     }
                     is SessionStatus.Initializing -> {
-                        if (AuthStorage.loadAnonymousUserId() == null) {
-                            _state.value = AuthState.Loading
-                        }
+                        _state.value = AuthState.Loading
                     }
                     // An expired login that cannot be renewed (no internet, server down) still opens the
                     // account, so downloads stay usable. The library keeps retrying the renewal.
@@ -109,22 +106,17 @@ object AuthRepository {
         }
     }
 
-    private suspend fun validateRemoteSession(userId: String): Boolean {
-        if (userId.isBlank() || validatedRemoteUserId == userId) return true
-
-        return runCatching {
+    private suspend fun validateRemoteSession(userId: String) {
+        runCatching {
             SupabaseProvider.client.auth.retrieveUserForCurrentSession(false)
             validatedRemoteUserId = userId
-            true
-        }.getOrElse { e ->
+        }.onFailure { e ->
             val invalid = if (e.isJwtExpiredError()) refreshRejected() else e.isInvalidSessionError()
             if (invalid) {
                 log.w(e) { "Stored Supabase session no longer belongs to an active account; clearing local auth" }
                 clearLocalSessionAfterRemoteInvalidation()
-                false
             } else {
                 log.w(e) { "Unable to validate stored Supabase session; keeping cached auth state" }
-                true
             }
         }
     }
@@ -273,26 +265,6 @@ object AuthRepository {
         localCleanup.onFailure { error ->
             log.e(error) { "Local account cleanup failed after losing the session" }
         }
-    }
-
-    suspend fun deleteAccount(): Result<Unit> = runCatching {
-        _error.value = null
-        SupabaseProvider.client.functions.invoke("delete-account")
-        AuthStorage.saveFlag(KEY_HAD_ACCOUNT_SESSION, false)
-        SupabaseProvider.client.auth.signOut()
-        validatedRemoteUserId = null
-        try {
-            LocalAccountDataCleaner.wipe()
-        } finally {
-            _state.value = AuthState.Unauthenticated
-        }
-    }.onFailure { e ->
-        log.e(e) { "Account deletion failed" }
-        _error.value = e.message ?: getString(Res.string.auth_account_deletion_failed)
-    }
-
-    fun clearError() {
-        _error.value = null
     }
 
     private fun Throwable.safeAuthErrorDescription(): String? =

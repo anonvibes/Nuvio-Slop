@@ -12,10 +12,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onEach
-import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 
 class MdbListLibraryService(
@@ -31,22 +27,6 @@ class MdbListLibraryService(
     val listSorter: TrackingLibrarySorter = MdbListLibrarySorter(api, sync, auth, activeProfileId)
     private val refreshGate = TrackingRefreshGate()
     private val loadState = MutableStateFlow(LibraryLoadState())
-    private val snapshots = combine(sync.state, auth.state, activeProfileId) { state, authorization, profileId ->
-        state.snapshot?.library?.takeIf {
-            authorization.isAuthenticated && state.scope == authorization.scope && state.scope.profileId == profileId
-        }
-    }.distinctUntilChanged().onEach { refreshAsync() }
-    private val projection = snapshots.map { MdbListLibraryProjection(it?.visible() ?: MdbListLibrarySnapshot()) }
-
-    /** Every list that can be hidden, with whether it is shown in the library, for MDBList settings. */
-    val listOptions = snapshots.map { it?.listOptions().orEmpty() }.distinctUntilChanged()
-
-    val items = projection.map { it.entries }.onStart { refreshAsync() }.distinctUntilChanged()
-    val tabs = snapshots.map { it?.visibleTabs().orEmpty() }.onStart { refreshAsync() }.distinctUntilChanged()
-    val isRefreshing = combine(loadState, auth.state, activeProfileId) { state, authorization, profileId ->
-        state.refreshing && state.scope == authorization.scope && authorization.isAuthenticated && state.scope.profileId == profileId
-    }.distinctUntilChanged()
-
     val changes = combine(sync.state, auth.state, activeProfileId, loadState) { _, _, _, _ -> Unit }
 
     fun snapshot(): TrackingLibrarySnapshot {
@@ -73,8 +53,6 @@ class MdbListLibraryService(
         val snapshot = sync.currentSnapshot()?.library ?: return null
         return MdbListLibraryProjection(snapshot.visible()).find(contentId, contentType)
     }
-
-    fun observeMembership(id: String, type: String) = projection.map { it.membership(id, type) }.distinctUntilChanged()
 
     fun prepare() = refreshAsync()
 
@@ -117,21 +95,6 @@ class MdbListLibraryService(
                 )
             }
             previous.copy(library = updated) to Unit
-        }
-    }
-
-    /** Runs [setListVisible] on the service scope so leaving the settings screen does not cancel it. */
-    fun setListVisibleAsync(key: String, visible: Boolean, onResult: (Throwable?) -> Unit) {
-        coroutineScope.launch {
-            val error = try {
-                setListVisible(key, visible)
-                null
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                error
-            }
-            onResult(error)
         }
     }
 

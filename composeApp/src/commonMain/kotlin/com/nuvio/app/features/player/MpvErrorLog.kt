@@ -38,11 +38,6 @@ internal class MpvErrorLog {
     private var logLine: String? = null
 
     @Synchronized
-    fun clear() {
-        logLine = null
-    }
-
-    @Synchronized
     fun onLog(prefix: String, level: Int, text: String) {
         val isHttp = MPV_HTTP_ERROR_REGEX.containsMatchIn(text)
         if (level > MPV_LOG_LEVEL_INFO) return

@@ -55,32 +55,14 @@ class DesktopDownloadResumeTest {
 
         val fileName = "nuvio-resume-test-${System.nanoTime()}.mkv"
         val downloadsDir = DesktopStorage.rootDir.resolve("downloads").toFile()
-        val completed = CountDownLatch(1)
-        var successUri: String? = null
-        var failureMessage: String? = null
 
         try {
-            DownloadsPlatformDownloader.start(
-                request = DownloadPlatformRequest(
-                    testItem(
-                        sourceUrl = "http://127.0.0.1:${server.address.port}/video.mkv",
-                        fileName = fileName,
-                    ),
-                ),
-                onProgress = { _, _ -> },
-                onSuccess = { uri, _ ->
-                    successUri = uri
-                    completed.countDown()
-                },
-                onFailure = { message ->
-                    failureMessage = message
-                    completed.countDown()
-                },
-                onPaused = { completed.countDown() },
+            val successUri = downloadToEnd(
+                downloadTestItem("http://127.0.0.1:${server.address.port}/video.mkv", fileName),
+                timeoutSeconds = 60,
+                failureHint = "download failed instead of resuming",
             )
 
-            assertTrue(completed.await(60, TimeUnit.SECONDS), "download did not finish")
-            assertNull(failureMessage, "download failed instead of resuming")
             val downloaded = File(URI(successUri!!))
             assertContentEquals(payload, downloaded.readBytes())
             assertEquals(droppedResponses + 1, requestCount.get())
@@ -115,26 +97,10 @@ class DesktopDownloadResumeTest {
         val downloadsDir = DesktopStorage.rootDir.resolve("downloads").toFile().apply { mkdirs() }
         val partial = File(downloadsDir, "$fileName.part")
         val destination = File(downloadsDir, fileName)
-        val completed = CountDownLatch(1)
-        var failureMessage: String? = null
 
         try {
             partial.writeBytes(payload.copyOfRange(0, 4))
-            DownloadsPlatformDownloader.start(
-                request = DownloadPlatformRequest(
-                    testItem("http://127.0.0.1:${server.address.port}/video.mkv", fileName),
-                ),
-                onProgress = { _, _ -> },
-                onSuccess = { _, _ -> completed.countDown() },
-                onFailure = { message ->
-                    failureMessage = message
-                    completed.countDown()
-                },
-                onPaused = { completed.countDown() },
-            )
-
-            assertTrue(completed.await(10, TimeUnit.SECONDS), "download did not finish")
-            assertNull(failureMessage)
+            downloadToEnd(downloadTestItem("http://127.0.0.1:${server.address.port}/video.mkv", fileName), timeoutSeconds = 10)
             assertContentEquals(payload, destination.readBytes())
             synchronized(rangeHeaders) { assertEquals(listOf("bytes=4-", null), rangeHeaders) }
         } finally {
@@ -172,24 +138,8 @@ class DesktopDownloadResumeTest {
         val fileName = "nuvio-full-range-test-${System.nanoTime()}.mkv"
         val downloadsDir = DesktopStorage.rootDir.resolve("downloads").toFile()
         val destination = File(downloadsDir, fileName)
-        val completed = CountDownLatch(1)
-        var failureMessage: String? = null
         try {
-            DownloadsPlatformDownloader.start(
-                request = DownloadPlatformRequest(
-                    testItem("http://127.0.0.1:${server.address.port}/video.mkv", fileName),
-                ),
-                onProgress = { _, _ -> },
-                onSuccess = { _, _ -> completed.countDown() },
-                onFailure = { message ->
-                    failureMessage = message
-                    completed.countDown()
-                },
-                onPaused = { completed.countDown() },
-            )
-
-            assertTrue(completed.await(10, TimeUnit.SECONDS), "download did not finish")
-            assertNull(failureMessage)
+            downloadToEnd(downloadTestItem("http://127.0.0.1:${server.address.port}/video.mkv", fileName), timeoutSeconds = 10)
             assertContentEquals(payload, destination.readBytes())
             val expectedRanges: List<String?> = if (firstResponseEnd == payload.size) {
                 listOf(null)
@@ -243,7 +193,7 @@ class DesktopDownloadResumeTest {
         try {
             val handle = DownloadsPlatformDownloader.start(
                 request = DownloadPlatformRequest(
-                    testItem("http://127.0.0.1:${server.address.port}/video.mkv", fileName),
+                    downloadTestItem("http://127.0.0.1:${server.address.port}/video.mkv", fileName),
                 ),
                 onProgress = { _, _ -> },
                 onSuccess = { _, _ -> },
@@ -270,20 +220,48 @@ class DesktopDownloadResumeTest {
             Thread.sleep(20)
         }
     }
-
-    private fun testItem(sourceUrl: String, fileName: String) = DownloadItem(
-        id = "resume-test",
-        contentType = "movie",
-        parentMetaId = "tt0000000",
-        parentMetaType = "movie",
-        videoId = "tt0000000",
-        title = "Resume test",
-        streamTitle = "Resume test",
-        providerName = "test",
-        sourceUrl = sourceUrl,
-        fileName = fileName,
-        status = DownloadStatus.Downloading,
-        createdAtEpochMs = 0L,
-        updatedAtEpochMs = 0L,
-    )
 }
+
+/** Runs one download to its end, fails the test unless it finished cleanly, and returns the saved file's URI. */
+internal fun downloadToEnd(
+    item: DownloadItem,
+    timeoutSeconds: Long,
+    failureHint: String? = null,
+    onProgress: (Long, Long?) -> Unit = { _, _ -> },
+): String? {
+    val completed = CountDownLatch(1)
+    var successUri: String? = null
+    var failureMessage: String? = null
+    DownloadsPlatformDownloader.start(
+        request = DownloadPlatformRequest(item),
+        onProgress = onProgress,
+        onSuccess = { uri, _ ->
+            successUri = uri
+            completed.countDown()
+        },
+        onFailure = { message ->
+            failureMessage = message
+            completed.countDown()
+        },
+        onPaused = { completed.countDown() },
+    )
+    assertTrue(completed.await(timeoutSeconds, TimeUnit.SECONDS), "download did not finish")
+    assertNull(failureMessage, failureHint)
+    return successUri
+}
+
+internal fun downloadTestItem(sourceUrl: String, fileName: String) = DownloadItem(
+    id = "resume-test",
+    contentType = "movie",
+    parentMetaId = "tt0000000",
+    parentMetaType = "movie",
+    videoId = "tt0000000",
+    title = "Resume test",
+    streamTitle = "Resume test",
+    providerName = "test",
+    sourceUrl = sourceUrl,
+    fileName = fileName,
+    status = DownloadStatus.Downloading,
+    createdAtEpochMs = 0L,
+    updatedAtEpochMs = 0L,
+)

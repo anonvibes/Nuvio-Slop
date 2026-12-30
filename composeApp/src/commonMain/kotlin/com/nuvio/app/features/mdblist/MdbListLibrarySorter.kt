@@ -69,13 +69,11 @@ internal class MdbListLibrarySorter(
         val keys = buildMap {
             itemsByList.values.flatten().forEach { item ->
                 val media = index.resolve(item.type, item.media.ids)
-                val type = if (item.type == MdbListItemType.MOVIE) "movie" else "series"
-                media.ids.aliases().forEach { put(item.type to it, "$type:${media.ids.contentId}") }
+                media.ids.aliases().forEach { put(item.type to it, "${item.type.contentType}:${media.ids.contentId}") }
             }
         }
         return (if (reversed) order.asReversed() else order).map { item ->
-            val type = if (item.type == MdbListItemType.MOVIE) "movie" else "series"
-            item.ids.aliases().firstNotNullOfOrNull { keys[item.type to it] } ?: "$type:${item.ids.contentId}"
+            item.ids.aliases().firstNotNullOfOrNull { keys[item.type to it] } ?: "${item.type.contentType}:${item.ids.contentId}"
         }
     }
 }

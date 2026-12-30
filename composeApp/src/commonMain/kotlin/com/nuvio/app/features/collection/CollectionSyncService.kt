@@ -8,13 +8,11 @@ import com.nuvio.app.core.sync.putSyncOriginClientId
 import com.nuvio.app.features.profiles.ProfileRepository
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.rpc
-import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -34,10 +32,6 @@ object CollectionSyncService {
 
     private const val PUSH_DEBOUNCE_MS = 1500L
 
-    @Volatile
-    var isSyncingFromRemote: Boolean = false
-
-    private var pushJob: Job? = null
     private var observeJob: Job? = null
 
     fun startObserving() {
@@ -87,29 +81,13 @@ object CollectionSyncService {
 
             if (remoteCollections != null) {
                 if (ProfileRepository.activeProfileId != profileId) return@runCatching
-                isSyncingFromRemote = true
                 CollectionRepository.applyFromRemote(remoteCollections, remoteCollectionsJson)
-                isSyncingFromRemote = false
                 log.i { "pullFromServer — applied ${remoteCollections.size} collections from remote" }
             } else {
                 log.w { "pullFromServer — failed to parse remote collections JSON" }
             }
         }.onFailure { e ->
-            isSyncingFromRemote = false
             log.e(e) { "pullFromServer — FAILED" }
-        }
-    }
-
-    fun triggerPush() {
-        pushJob?.cancel()
-        pushJob = scope.launch {
-            val profileId = ProfileRepository.activeProfileId
-            delay(500)
-            if (ProfileRepository.activeProfileId != profileId) return@launch
-            if (isSyncingFromRemote) return@launch
-            val authState = AuthRepository.state.value
-            if (authState !is AuthState.Authenticated || authState.isAnonymous) return@launch
-            pushToRemote(profileId)
         }
     }
 
@@ -118,9 +96,7 @@ object CollectionSyncService {
             if (ProfileRepository.activeProfileId != profileId) return@runCatching
             val collectionsJson = CollectionRepository.exportToJson()
             if (ProfileRepository.activeProfileId != profileId) return@runCatching
-            val jsonElement = runCatching {
-                json.parseToJsonElement(collectionsJson)
-            }.getOrDefault(JsonArray(emptyList()))
+            val jsonElement = json.parseToJsonElement(collectionsJson)
 
             val params = buildJsonObject {
                 put("p_profile_id", profileId)
@@ -145,7 +121,6 @@ object CollectionSyncService {
                 .map { ProfileRepository.activeProfileId }
                 .debounce(PUSH_DEBOUNCE_MS)
                 .collect { profileId ->
-                    if (isSyncingFromRemote) return@collect
                     val authState = AuthRepository.state.value
                     if (authState !is AuthState.Authenticated || authState.isAnonymous) return@collect
                     pushToRemote(profileId)

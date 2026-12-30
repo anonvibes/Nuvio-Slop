@@ -16,7 +16,6 @@ internal fun calendarPremiereCandidates(
     siblings: Map<String, Set<String>>,
     isDropped: (String) -> Boolean,
     currentYear: Int,
-    limit: Int = CALENDAR_MAX_PREMIERE_CANDIDATES,
 ): List<CalendarTarget> = library.asSequence()
     .filter { item ->
         isSeriesLibraryType(item.type) &&
@@ -33,17 +32,8 @@ internal fun calendarPremiereCandidates(
     .filterNot { item -> isDropped(item.id) || item.isPausedOrDropped() }
     .distinctBy { it.id }
     .sortedByDescending { it.savedAtEpochMs }
-    .take(limit)
-    .map { item ->
-        CalendarTarget(
-            contentId = item.id,
-            contentType = item.type,
-            name = item.name,
-            poster = item.poster,
-            background = item.banner,
-            logo = item.logo,
-        )
-    }
+    .take(CALENDAR_MAX_PREMIERE_CANDIDATES)
+    .map { it.toCalendarTarget() }
     .toList()
 
 internal fun releaseStartYear(releaseInfo: String?): Int? =

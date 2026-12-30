@@ -68,7 +68,6 @@ internal object EmbeddedSubtitleTimelineLoader {
     private const val MP4_TYPE_moov = 0x6D6F6F76
 
     // Top-level Matroska/EBML IDs.
-    private const val ID_EBML = 0x1A45DFA3L
     private const val ID_SEGMENT = 0x18538067L
     private const val ID_SEEK_HEAD = 0x114D9B74L
     private const val ID_INFO = 0x1549A966L
@@ -88,7 +87,6 @@ internal object EmbeddedSubtitleTimelineLoader {
     private const val ID_TRACK_ENTRY = 0xAEL
     private const val ID_TRACK_NUMBER = 0xD7L
     private const val ID_TRACK_TYPE = 0x83L
-    private const val ID_FLAG_DEFAULT = 0x88L
     private const val ID_FLAG_FORCED = 0x55AAL
     private const val ID_FLAG_HEARING_IMPAIRED = 0x55ABL
     private const val ID_FLAG_VISUAL_IMPAIRED = 0x55ACL
@@ -223,7 +221,6 @@ internal object EmbeddedSubtitleTimelineLoader {
         sourceUrl: String,
         sourceHeaders: Map<String, String>,
     ): IndexedEmbeddedTimeline? {
-        val startedAtNs = autoSyncNanoTime()
         val stats = RangeStats(
             deadlineNs = autoSyncNanoTime() + TOTAL_TIMEOUT_MS * 1_000_000L,
             maxBytes = MAX_TOTAL_DOWNLOAD_BYTES,
@@ -234,7 +231,6 @@ internal object EmbeddedSubtitleTimelineLoader {
             sourceHeaders = sourceHeaders,
             start = 0L,
             length = INITIAL_PROBE_BYTES,
-            requirePartialContent = false,
             stats = stats,
         ) ?: return null
 
@@ -245,21 +241,14 @@ internal object EmbeddedSubtitleTimelineLoader {
                 sourceHeaders = sourceHeaders,
                 initial = initial,
                 stats = stats,
-                startedAtNs = startedAtNs,
             )
         }
 
-        val initialMetadata = InitialMetadata(
-            segmentDataStart = segment.dataStart.toLong(),
-            directPositions = findInitialTopLevelPositions(
-                bytes = initial.bytes,
-                segment = segment,
-            ),
-            totalLength = initial.totalLength,
-            initialBytes = initial.bytes,
+        val segmentDataStart = segment.dataStart.toLong()
+        val directPositions = findInitialTopLevelPositions(
+            bytes = initial.bytes,
+            segment = segment,
         )
-        val segmentDataStart = initialMetadata.segmentDataStart
-        val directPositions = initialMetadata.directPositions
 
         // Resolve SeekHead chains. SeekPosition is relative to Segment payload start.
         val resolvedPositions = mutableMapOf<Long, Long>()
@@ -276,7 +265,7 @@ internal object EmbeddedSubtitleTimelineLoader {
             seekHeadHops++
 
             val seekHeadBytes = extractElementFromInitialProbe(
-                initialBytes = initialMetadata.initialBytes,
+                initialBytes = initial.bytes,
                 absolutePosition = seekHeadPosition,
                 expectedId = ID_SEEK_HEAD,
                 maxElementBytes = MAX_SEEK_HEAD_BYTES,
@@ -287,16 +276,13 @@ internal object EmbeddedSubtitleTimelineLoader {
                 expectedId = ID_SEEK_HEAD,
                 maxElementBytes = MAX_SEEK_HEAD_BYTES,
                 stats = stats,
-                totalLength = initialMetadata.totalLength,
+                totalLength = initial.totalLength,
             ) ?: continue
 
             parseSeekHead(seekHeadBytes).forEach { (id, relativePosition) ->
                 val absolute = segmentDataStart + relativePosition
-                if (resolvedPositions.autoSyncPutIfAbsent(id, absolute) == null && id == ID_SEEK_HEAD) {
-                    seekHeadQueue.addLast(absolute)
-                } else if (id == ID_SEEK_HEAD && absolute !in visitedSeekHeads) {
-                    seekHeadQueue.addLast(absolute)
-                }
+                resolvedPositions.autoSyncPutIfAbsent(id, absolute)
+                if (id == ID_SEEK_HEAD) seekHeadQueue.addLast(absolute)
             }
         }
 
@@ -304,7 +290,7 @@ internal object EmbeddedSubtitleTimelineLoader {
         val timestampScaleNs = infoPosition
             ?.let { position ->
                 extractElementFromInitialProbe(
-                    initialBytes = initialMetadata.initialBytes,
+                    initialBytes = initial.bytes,
                     absolutePosition = position,
                     expectedId = ID_INFO,
                     maxElementBytes = MAX_INFO_BYTES,
@@ -315,7 +301,7 @@ internal object EmbeddedSubtitleTimelineLoader {
                     expectedId = ID_INFO,
                     maxElementBytes = MAX_INFO_BYTES,
                     stats = stats,
-                    totalLength = initialMetadata.totalLength,
+                    totalLength = initial.totalLength,
                 )
             }
             ?.let(::parseTimestampScaleNs)
@@ -324,7 +310,7 @@ internal object EmbeddedSubtitleTimelineLoader {
         val tracksPosition = resolvedPositions[ID_TRACKS] ?: directPositions[ID_TRACKS]
             ?: return null
         val tracksBytes = extractElementFromInitialProbe(
-            initialBytes = initialMetadata.initialBytes,
+            initialBytes = initial.bytes,
             absolutePosition = tracksPosition,
             expectedId = ID_TRACKS,
             maxElementBytes = MAX_TRACKS_BYTES,
@@ -335,16 +321,13 @@ internal object EmbeddedSubtitleTimelineLoader {
             expectedId = ID_TRACKS,
             maxElementBytes = MAX_TRACKS_BYTES,
             stats = stats,
-            totalLength = initialMetadata.totalLength,
+            totalLength = initial.totalLength,
         ) ?: return null
         val subtitleTracks = parseSubtitleTracks(tracksBytes)
         if (subtitleTracks.isEmpty()) {
             return IndexedEmbeddedTimeline(
                 tracks = emptyList(),
                 source = "matroska-no-subtitle-tracks",
-                bytesDownloaded = stats.bytesDownloaded,
-                rangeRequests = stats.requests,
-                loadMs = (autoSyncNanoTime() - startedAtNs) / 1_000_000L,
                 skipLiveFallbackWait = true,
                 noSubtitleTracks = true,
             )
@@ -354,7 +337,7 @@ internal object EmbeddedSubtitleTimelineLoader {
         val parsedCues = if (cuesPosition != null) {
             (
                 extractElementFromInitialProbe(
-                    initialBytes = initialMetadata.initialBytes,
+                    initialBytes = initial.bytes,
                     absolutePosition = cuesPosition,
                     expectedId = ID_CUES,
                     maxElementBytes = MAX_CUES_BYTES,
@@ -365,7 +348,7 @@ internal object EmbeddedSubtitleTimelineLoader {
                     expectedId = ID_CUES,
                     maxElementBytes = MAX_CUES_BYTES,
                     stats = stats,
-                    totalLength = initialMetadata.totalLength,
+                    totalLength = initial.totalLength,
                 )
                 )?.let { cuesBytes ->
                 parseSubtitleCueTimelines(
@@ -379,7 +362,7 @@ internal object EmbeddedSubtitleTimelineLoader {
         } ?: findAndParseCuesNearFileEnd(
             sourceUrl = sourceUrl,
             sourceHeaders = sourceHeaders,
-            totalLength = initialMetadata.totalLength,
+            totalLength = initial.totalLength,
             subtitleTracks = subtitleTracks,
             timestampScaleNs = timestampScaleNs,
             stats = stats,
@@ -389,9 +372,6 @@ internal object EmbeddedSubtitleTimelineLoader {
             return IndexedEmbeddedTimeline(
                 tracks = emptyList(),
                 source = "matroska-cues-no-subtitle-entries",
-                bytesDownloaded = stats.bytesDownloaded,
-                rangeRequests = stats.requests,
-                loadMs = (autoSyncNanoTime() - startedAtNs) / 1_000_000L,
                 skipLiveFallbackWait = true,
             )
         }
@@ -446,9 +426,6 @@ internal object EmbeddedSubtitleTimelineLoader {
         return IndexedEmbeddedTimeline(
             tracks = referenceTracks,
             source = "matroska-cues",
-            bytesDownloaded = stats.bytesDownloaded,
-            rangeRequests = stats.requests,
-            loadMs = (autoSyncNanoTime() - startedAtNs) / 1_000_000L,
         )
     }
 
@@ -461,7 +438,6 @@ internal object EmbeddedSubtitleTimelineLoader {
         sourceHeaders: Map<String, String>,
         initial: RangeResponse,
         stats: RangeStats,
-        startedAtNs: Long,
     ): IndexedEmbeddedTimeline? {
         val moovLocation = findMp4Moov(
             sourceUrl = sourceUrl,
@@ -471,9 +447,6 @@ internal object EmbeddedSubtitleTimelineLoader {
         ) ?: return null
 
         if (moovLocation.size <= 0L || moovLocation.size > MAX_MP4_MOOV_BYTES.toLong()) {
-            return null
-        }
-        if (moovLocation.size > Int.MAX_VALUE.toLong()) {
             return null
         }
         if (moovLocation.position > Long.MAX_VALUE - moovLocation.size) {
@@ -503,7 +476,6 @@ internal object EmbeddedSubtitleTimelineLoader {
                         sourceHeaders = sourceHeaders,
                         start = moovLocation.position + already.size.toLong(),
                         length = moovSizeInt - already.size,
-                        requirePartialContent = true,
                         stats = stats,
                         requireExactLength = true,
                     )?.bytes ?: return null
@@ -518,7 +490,6 @@ internal object EmbeddedSubtitleTimelineLoader {
                         sourceHeaders = sourceHeaders,
                         start = moovLocation.position,
                         length = moovSizeInt,
-                        requirePartialContent = moovLocation.position > 0L,
                         stats = stats,
                         requireExactLength = true,
                     )?.bytes ?: return null
@@ -530,9 +501,6 @@ internal object EmbeddedSubtitleTimelineLoader {
             return IndexedEmbeddedTimeline(
                 tracks = emptyList(),
                 source = "mp4-no-text-tracks",
-                bytesDownloaded = stats.bytesDownloaded,
-                rangeRequests = stats.requests,
-                loadMs = (autoSyncNanoTime() - startedAtNs) / 1_000_000L,
                 skipLiveFallbackWait = true,
                 noSubtitleTracks = true,
             )
@@ -546,9 +514,6 @@ internal object EmbeddedSubtitleTimelineLoader {
         return IndexedEmbeddedTimeline(
             tracks = referenceTracks,
             source = "mp4-sample-table",
-            bytesDownloaded = stats.bytesDownloaded,
-            rangeRequests = stats.requests,
-            loadMs = (autoSyncNanoTime() - startedAtNs) / 1_000_000L,
         )
     }
 
@@ -611,7 +576,6 @@ internal object EmbeddedSubtitleTimelineLoader {
                     sourceHeaders = sourceHeaders,
                     start = position,
                     length = requestLength,
-                    requirePartialContent = position > 0L,
                     stats = stats,
                 )?.bytes ?: return null
                 headerOffset = 0
@@ -733,8 +697,8 @@ internal object EmbeddedSubtitleTimelineLoader {
     ): Mp4BoxHeader? {
         if (offset < 0 || limit > bytes.size || offset + 8 > limit) return null
 
-        val size32 = readMp4UnsignedInt(bytes, offset)
-        val type = readMp4Int(bytes, offset + 4)
+        val size32 = Mp4SubtitleSampleTables.readUInt32(bytes, offset)
+        val type = Mp4SubtitleSampleTables.readUInt32(bytes, offset + 4).toInt()
         var headerSize = 8
         val size = when (size32) {
             0L -> extendsToEndSize
@@ -748,18 +712,6 @@ internal object EmbeddedSubtitleTimelineLoader {
         if (size < headerSize.toLong()) return null
         return Mp4BoxHeader(type = type, size = size, headerSize = headerSize)
     }
-
-    private fun readMp4UnsignedInt(bytes: ByteArray, offset: Int): Long =
-        ((bytes[offset].toLong() and 0xFFL) shl 24) or
-            ((bytes[offset + 1].toLong() and 0xFFL) shl 16) or
-            ((bytes[offset + 2].toLong() and 0xFFL) shl 8) or
-            (bytes[offset + 3].toLong() and 0xFFL)
-
-    private fun readMp4Int(bytes: ByteArray, offset: Int): Int =
-        ((bytes[offset].toInt() and 0xFF) shl 24) or
-            ((bytes[offset + 1].toInt() and 0xFF) shl 16) or
-            ((bytes[offset + 2].toInt() and 0xFF) shl 8) or
-            (bytes[offset + 3].toInt() and 0xFF)
 
     private fun readMp4UnsignedLong(bytes: ByteArray, offset: Int): Long? {
         if ((bytes[offset].toInt() and 0x80) != 0) return null
@@ -786,7 +738,6 @@ internal object EmbeddedSubtitleTimelineLoader {
             sourceHeaders = sourceHeaders,
             start = start,
             length = tailLength,
-            requirePartialContent = true,
             stats = stats,
         ) ?: return null
         val candidates = findElementIdOffsets(tail.bytes, ID_CUES).asReversed()
@@ -822,11 +773,6 @@ internal object EmbeddedSubtitleTimelineLoader {
         while (position < bytes.size && elementCount++ < 32) {
             val element = readElement(bytes, position, bytes.size) ?: return null
             if (element.id == ID_SEGMENT) return element
-            if (element.id == ID_EBML) {
-                val end = element.endWithin(bytes.size) ?: return null
-                position = end
-                continue
-            }
             val end = element.endWithin(bytes.size) ?: return null
             position = end
         }
@@ -908,7 +854,6 @@ internal object EmbeddedSubtitleTimelineLoader {
             var language: String? = null
             var languageIetf: String? = null
             var codecId: String? = null
-            var isDefault = true
             var forced = false
             var hearingImpaired = false
             var visualImpaired = false
@@ -923,7 +868,6 @@ internal object EmbeddedSubtitleTimelineLoader {
                     ID_LANGUAGE -> language = readUtf8(tracksElement, child)
                     ID_LANGUAGE_IETF -> languageIetf = readUtf8(tracksElement, child)
                     ID_CODEC_ID -> codecId = readUtf8(tracksElement, child)
-                    ID_FLAG_DEFAULT -> isDefault = readUnsigned(tracksElement, child) != 0L
                     ID_FLAG_FORCED -> forced = readUnsigned(tracksElement, child) == 1L
                     ID_FLAG_HEARING_IMPAIRED -> hearingImpaired = readUnsigned(tracksElement, child) == 1L
                     ID_FLAG_VISUAL_IMPAIRED -> visualImpaired = readUnsigned(tracksElement, child) == 1L
@@ -940,7 +884,6 @@ internal object EmbeddedSubtitleTimelineLoader {
                     language = language,
                     languageIetf = languageIetf,
                     codecId = codecId,
-                    isDefault = isDefault,
                     forced = forced,
                     hearingImpaired = hearingImpaired,
                     visualImpaired = visualImpaired,
@@ -979,28 +922,10 @@ internal object EmbeddedSubtitleTimelineLoader {
         if (root.id != ID_CUES) return emptyMap()
         val rootEnd = root.endWithin(cuesElement.size) ?: return emptyMap()
 
-        var maxTrackNum = 0
-        for (i in subtitleTracks.indices) {
-            val n = subtitleTracks[i].number
-            if (n > maxTrackNum) maxTrackNum = n
-        }
-        val useDirectTable = maxTrackNum in 0..256
-        val directBuffers = if (useDirectTable) arrayOfNulls<PrimitiveTrackCueBuffer>(maxTrackNum + 1) else null
         val mapBuffers = LinkedHashMap<Int, PrimitiveTrackCueBuffer>(subtitleTracks.size * 2)
         for (i in subtitleTracks.indices) {
-            val n = subtitleTracks[i].number
-            val buf = mapBuffers.getOrPut(n) { PrimitiveTrackCueBuffer() }
-            if (directBuffers != null && n in directBuffers.indices) {
-                directBuffers[n] = buf
-            }
+            mapBuffers.getOrPut(subtitleTracks[i].number) { PrimitiveTrackCueBuffer() }
         }
-
-        fun bufferForTrack(trackNumber: Int): PrimitiveTrackCueBuffer? =
-            if (directBuffers != null) {
-                if (trackNumber in directBuffers.indices) directBuffers[trackNumber] else null
-            } else {
-                mapBuffers[trackNumber]
-            }
 
         // Reusable scratch for CueTrackPositions encountered before CueTime (rare in Matroska).
         var deferredTracks = IntArray(8)
@@ -1032,7 +957,7 @@ internal object EmbeddedSubtitleTimelineLoader {
                             else if (tpId == ID_CUE_DURATION) durationTicks = v
                         }
                     }
-                    val targetBuf = if (trackNumber >= 0) bufferForTrack(trackNumber) else null
+                    val targetBuf = if (trackNumber >= 0) mapBuffers[trackNumber] else null
                     if (targetBuf != null) {
                         val durMs = if (durationTicks > 0L) {
                             ticksToMs(durationTicks, timestampScaleNs)?.takeIf { it > 0L } ?: 0L
@@ -1055,7 +980,7 @@ internal object EmbeddedSubtitleTimelineLoader {
 
             if (hasCueTime && deferredCount > 0) {
                 for (i in 0 until deferredCount) {
-                    bufferForTrack(deferredTracks[i])?.add(cueTimeMs, deferredDurations[i])
+                    mapBuffers[deferredTracks[i]]?.add(cueTimeMs, deferredDurations[i])
                 }
             }
         }
@@ -1107,59 +1032,27 @@ internal object EmbeddedSubtitleTimelineLoader {
         val starts = buf.starts
         val durations = buf.durations
 
-        var sorted = true
-        var strictlyAscending = true
-        for (i in 1 until n) {
-            val prev = starts[i - 1]
-            val cur = starts[i]
-            if (cur < prev) {
-                sorted = false
-                strictlyAscending = false
-                break
-            } else if (cur == prev) {
-                strictlyAscending = false
-            }
-        }
-        if (strictlyAscending) return n
+        if ((1 until n).all { starts[it] > starts[it - 1] }) return n
 
-        if (!sorted) {
-            // Stable sort by startTimeMs via index permutation so first duplicate matches sortedBy.
-            val indices = Array(n) { it }
-            indices.sortWith(compareBy<Int> { starts[it] }.thenBy { it })
-            val newStarts = LongArray(n)
-            val newDurations = LongArray(n)
-            var outIdx = 0
-            var lastStart = Long.MIN_VALUE
-            for (k in 0 until n) {
-                val src = indices[k]
-                val s = starts[src]
-                if (outIdx == 0 || s != lastStart) {
-                    newStarts[outIdx] = s
-                    newDurations[outIdx] = durations[src]
-                    lastStart = s
-                    outIdx++
-                }
-            }
-            buf.starts = newStarts
-            buf.durations = newDurations
-            buf.size = outIdx
-            return outIdx
-        }
-
-        // Already sorted, just compact consecutive duplicate startTimeMs in-place.
-        var outIdx = 1
-        var lastStart = starts[0]
-        for (i in 1 until n) {
-            val s = starts[i]
-            if (s != lastStart) {
-                if (outIdx != i) {
-                    starts[outIdx] = s
-                    durations[outIdx] = durations[i]
-                }
+        // Stable sort by startTimeMs via index permutation so first duplicate matches sortedBy.
+        val indices = Array(n) { it }
+        indices.sortWith(compareBy<Int> { starts[it] }.thenBy { it })
+        val newStarts = LongArray(n)
+        val newDurations = LongArray(n)
+        var outIdx = 0
+        var lastStart = Long.MIN_VALUE
+        for (k in 0 until n) {
+            val src = indices[k]
+            val s = starts[src]
+            if (outIdx == 0 || s != lastStart) {
+                newStarts[outIdx] = s
+                newDurations[outIdx] = durations[src]
                 lastStart = s
                 outIdx++
             }
         }
+        buf.starts = newStarts
+        buf.durations = newDurations
         buf.size = outIdx
         return outIdx
     }
@@ -1344,16 +1237,7 @@ internal object EmbeddedSubtitleTimelineLoader {
         durations: LongArray,
         count: Int,
     ): IndexedSubtitleTimeline {
-        var estimatedCount = 0
-        for (i in 0 until count) {
-            if (durations[i] <= 0L) estimatedCount++
-        }
-        val estimatedEndStartsMs: Set<Long> = if (estimatedCount == 0) {
-            emptySet()
-        } else {
-            HashSet<Long>((estimatedCount * 4) / 3 + 2)
-        }
-        val estimatedMutable = estimatedEndStartsMs as? HashSet<Long>
+        val estimatedEndStartsMs = HashSet<Long>()
         val cues = ArrayList<SubtitleSyncCue>(count)
         for (index in 0 until count) {
             val startMs = starts[index]
@@ -1361,7 +1245,7 @@ internal object EmbeddedSubtitleTimelineLoader {
             val durationMs = if (explicit > 0L) {
                 explicit
             } else {
-                estimatedMutable?.add(startMs)
+                estimatedEndStartsMs.add(startMs)
                 if (index + 1 < count && starts[index + 1] > startMs) {
                     (starts[index + 1] - startMs)
                         .coerceAtMost(MAX_MKV_INTER_CUE_ESTIMATED_DURATION_MS)
@@ -1529,7 +1413,6 @@ internal object EmbeddedSubtitleTimelineLoader {
             sourceHeaders = sourceHeaders,
             start = absolutePosition,
             length = probeLength,
-            requirePartialContent = absolutePosition > 0L,
             stats = stats,
         ) ?: return null
         val header = readElement(probe.bytes, 0, probe.bytes.size) ?: return null
@@ -1560,7 +1443,6 @@ internal object EmbeddedSubtitleTimelineLoader {
                 sourceHeaders = sourceHeaders,
                 start = absolutePosition + filled.toLong(),
                 length = totalSizeInt - filled,
-                requirePartialContent = true,
                 stats = stats,
                 requireExactLength = false,
             )?.bytes ?: return null
@@ -1577,7 +1459,6 @@ internal object EmbeddedSubtitleTimelineLoader {
         sourceHeaders: Map<String, String>,
         start: Long,
         length: Int,
-        requirePartialContent: Boolean,
         stats: RangeStats,
         requireExactLength: Boolean = false,
     ): RangeResponse? {
@@ -1613,7 +1494,6 @@ internal object EmbeddedSubtitleTimelineLoader {
                 current = current,
                 start = start,
                 length = length,
-                requirePartialContent = requirePartialContent,
                 requireExactLength = requireExactLength,
                 stats = stats,
             )
@@ -1624,12 +1504,10 @@ internal object EmbeddedSubtitleTimelineLoader {
         current: AutoSyncHttpResponse,
         start: Long,
         length: Int,
-        requirePartialContent: Boolean,
         requireExactLength: Boolean,
         stats: RangeStats,
     ): RangeResponse? {
         if (current.status !in 200..299) return null
-        if (requirePartialContent && current.status != 206) return null
         if (start > 0L && current.status != 206) return null
 
         val contentRange = parseContentRange(current.header("Content-Range"))
@@ -1684,7 +1562,7 @@ internal object EmbeddedSubtitleTimelineLoader {
         val end = bounds.getOrNull(1)?.toLongOrNull()
         val total = rangeAndTotal[1].takeIf { it != "*" }?.toLongOrNull()
         if (start != null && end != null && end < start) return null
-        return ContentRange(start = start, end = end, total = total)
+        return ContentRange(start = start, total = total)
     }
 
     private fun findElementIdOffsets(bytes: ByteArray, id: Long): List<Int> {
@@ -1728,44 +1606,21 @@ internal object EmbeddedSubtitleTimelineLoader {
 
     private fun readElement(bytes: ByteArray, offset: Int, limit: Int): EbmlElement? {
         if (offset < 0 || offset >= limit || limit > bytes.size) return null
-        val idLength = vintLength(bytes[offset].toInt() and 0xFF) ?: return null
-        if (idLength > 4 || offset + idLength >= limit) return null
-
-        var id = 0L
-        for (index in 0 until idLength) {
-            id = (id shl 8) or (bytes[offset + index].toLong() and 0xFFL)
-        }
+        val idLength = vintLengthInt(bytes[offset].toInt() and 0xFF)
+        if (idLength !in 1..4 || offset + idLength >= limit) return null
+        val id = readRawId(bytes, offset, idLength)
 
         val sizeOffset = offset + idLength
-        val sizeLength = vintLength(bytes[sizeOffset].toInt() and 0xFF) ?: return null
-        if (sizeLength > 8 || sizeOffset + sizeLength > limit) return null
-        val markerMask = 1 shl (8 - sizeLength)
-        var sizeValue = (bytes[sizeOffset].toInt() and (markerMask - 1)).toLong()
-        for (index in 1 until sizeLength) {
-            sizeValue = (sizeValue shl 8) or (bytes[sizeOffset + index].toLong() and 0xFFL)
-        }
-        val unknownValue = (1L shl (7 * sizeLength)) - 1L
-        val size = if (sizeValue == unknownValue) null else sizeValue
+        val sizeLength = vintLengthInt(bytes[sizeOffset].toInt() and 0xFF)
+        if (sizeLength !in 1..8 || sizeOffset + sizeLength > limit) return null
+        val size = readVintSize(bytes, sizeOffset, sizeLength).takeIf { it >= 0L }
         val dataStart = sizeOffset + sizeLength
         return EbmlElement(
             id = id,
             size = size,
-            headerStart = offset,
             dataStart = dataStart,
             headerSize = dataStart - offset,
         )
-    }
-
-    private fun vintLength(firstByte: Int): Int? {
-        if (firstByte == 0) return null
-        var mask = 0x80
-        var length = 1
-        while ((firstByte and mask) == 0) {
-            mask = mask ushr 1
-            length++
-            if (length > 8) return null
-        }
-        return length
     }
 
     private fun readUnsigned(bytes: ByteArray, element: EbmlElement): Long? {
@@ -1774,11 +1629,7 @@ internal object EmbeddedSubtitleTimelineLoader {
         if (size !in 1L..8L) return null
         val end = element.dataStart + size.toInt()
         if (end > bytes.size) return null
-        var value = 0L
-        for (index in element.dataStart until end) {
-            value = (value shl 8) or (bytes[index].toLong() and 0xFFL)
-        }
-        return value
+        return readRawId(bytes, element.dataStart, size.toInt())
     }
 
     private fun readBinaryId(bytes: ByteArray, element: EbmlElement): Long? {
@@ -1786,11 +1637,7 @@ internal object EmbeddedSubtitleTimelineLoader {
         if (size !in 1L..4L) return null
         val end = element.dataStart + size.toInt()
         if (end > bytes.size) return null
-        var value = 0L
-        for (index in element.dataStart until end) {
-            value = (value shl 8) or (bytes[index].toLong() and 0xFFL)
-        }
-        return value
+        return readRawId(bytes, element.dataStart, size.toInt())
     }
 
     private fun readUtf8(bytes: ByteArray, element: EbmlElement): String? {
@@ -1846,21 +1693,12 @@ internal object EmbeddedSubtitleTimelineLoader {
 
     private data class ContentRange(
         val start: Long?,
-        val end: Long?,
         val total: Long?,
-    )
-
-    private data class InitialMetadata(
-        val segmentDataStart: Long,
-        val directPositions: Map<Long, Long>,
-        val totalLength: Long?,
-        val initialBytes: ByteArray,
     )
 
     private data class EbmlElement(
         val id: Long,
         val size: Long?,
-        val headerStart: Int,
         val dataStart: Int,
         val headerSize: Int,
     ) {
@@ -1879,7 +1717,6 @@ internal object EmbeddedSubtitleTimelineLoader {
         val language: String?,
         val languageIetf: String?,
         val codecId: String?,
-        val isDefault: Boolean,
         val forced: Boolean,
         val hearingImpaired: Boolean,
         val visualImpaired: Boolean,
@@ -1896,9 +1733,6 @@ internal object EmbeddedSubtitleTimelineLoader {
 internal data class IndexedEmbeddedTimeline(
     val tracks: List<ReferenceTrack>,
     val source: String,
-    val bytesDownloaded: Long,
-    val rangeRequests: Int,
-    val loadMs: Long,
     val skipLiveFallbackWait: Boolean = false,
     val noSubtitleTracks: Boolean = false,
 )

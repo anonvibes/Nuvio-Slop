@@ -2,19 +2,13 @@ package com.nuvio.app.features.catalog
 
 import com.nuvio.app.core.poster.CustomPosterUrlRepository
 import com.nuvio.app.core.poster.withCustomPosterUrls
-import com.nuvio.app.features.collection.CollectionRepository
-import com.nuvio.app.features.collection.TmdbCollectionSourceResolver
-import com.nuvio.app.features.collection.catalogRouteKey
 import com.nuvio.app.features.library.LibraryRepository
-import com.nuvio.app.features.details.MetaDetails
-import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.features.servers.ServerCatalog
 import com.nuvio.app.features.servers.serverMessage
 import com.nuvio.app.features.home.HomeCatalogSettingsRepository
 import com.nuvio.app.features.home.filterReleasedItems
-import com.nuvio.app.features.trakt.TraktPublicListSourceResolver
 import com.nuvio.app.features.watchprogress.CurrentDateProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -24,10 +18,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.getString
@@ -38,15 +28,7 @@ object CatalogRepository {
     val uiState: StateFlow<CatalogUiState> = _uiState.asStateFlow()
 
     private var activeJob: Job? = null
-
-    /**
-     * Whether a Watched list looks up artwork for its poster-less titles itself.
-     * The desktop bridge turns this off: its UI asks for artwork only for the cards
-     * on screen (`watched.artwork`).
-     */
-    var watchedArtworkLookups: Boolean = true
     private var activeRequest: CatalogRequest? = null
-    private val scrollPositions = linkedMapOf<CatalogRequest, CatalogScrollPosition>()
 
     fun load(
         target: CatalogTarget,
@@ -57,10 +39,6 @@ object CatalogRepository {
             return
         }
         activeRequest = request
-        if (target is CatalogTarget.Library) {
-            observeInternalLibrary(request)
-            return
-        }
         if (target is CatalogTarget.Watched) {
             observeWatched(request)
             return
@@ -86,60 +64,7 @@ object CatalogRepository {
     fun clear() {
         activeJob?.cancel()
         activeRequest = null
-        scrollPositions.clear()
         _uiState.value = CatalogUiState()
-    }
-
-    fun scrollPosition(
-        target: CatalogTarget,
-    ): CatalogScrollPosition =
-        scrollPositions[catalogRequest(target)]
-            ?: CatalogScrollPosition()
-
-    fun saveScrollPosition(
-        target: CatalogTarget,
-        firstVisibleItemIndex: Int,
-        firstVisibleItemScrollOffset: Int,
-    ) {
-        val request = catalogRequest(target)
-        scrollPositions[request] = CatalogScrollPosition(
-            firstVisibleItemIndex = firstVisibleItemIndex,
-            firstVisibleItemScrollOffset = firstVisibleItemScrollOffset,
-        )
-    }
-
-    private fun observeInternalLibrary(request: CatalogRequest) {
-        activeJob?.cancel()
-        _uiState.value = _uiState.value.copy(
-            isLoading = true,
-            errorMessage = null,
-        )
-
-        activeJob = scope.launch {
-            try {
-                val target = request.target as CatalogTarget.Library
-                LibraryRepository.ensureLoaded()
-                LibraryRepository.uiState.libraryCatalogStates(
-                    target, LibraryRepository.uiState.libraryCatalogOrders(target),
-                ).collect { state ->
-                    if (activeRequest != request) return@collect
-                    CustomPosterUrlRepository.ensureLoaded()
-                    val posterPattern = CustomPosterUrlRepository.patternForScreen(
-                        com.nuvio.app.core.poster.CustomPosterScreen.LIBRARY
-                    )
-                    _uiState.value = state.copy(
-                        items = state.items.withCustomPosterUrls(posterPattern)
-                    )
-                }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                if (activeRequest != request) return@launch
-                _uiState.value = CatalogUiState(
-                    errorMessage = error.serverMessage() ?: error.message ?: getString(Res.string.catalog_load_failed),
-                )
-            }
-        }
     }
 
     private fun observeWatched(request: CatalogRequest) {
@@ -151,39 +76,19 @@ object CatalogRepository {
             WatchedRepository.ensureLoaded()
             WatchProgressRepository.ensureLoaded()
             LibraryRepository.ensureLoaded()
-            // Titles whose history entry has no poster get it from their meta, a few
-            // at a time; fetches are cached, so ones already seen on the tab are instant.
-            val artwork = MutableStateFlow<Map<String, MetaDetails>>(emptyMap())
-            val requested = mutableSetOf<String>()
-            val fetchLimit = Semaphore(4)
-            combine(
-                watchedCatalogStates(
-                    target = target,
-                    watched = WatchedRepository.uiState,
-                    progress = WatchProgressRepository.uiState,
-                    library = LibraryRepository.uiState,
-                ),
-                artwork,
-            ) { state, art -> state to art }.collect { (state, art) ->
+            watchedCatalogStates(
+                target = target,
+                watched = WatchedRepository.uiState,
+                progress = WatchProgressRepository.uiState,
+                library = LibraryRepository.uiState,
+            ).collect { state ->
                 if (activeRequest != request) return@collect
-                if (watchedArtworkLookups) state.items.filter { it.poster == null }.forEach { item ->
-                    val key = watchedArtworkKey(item)
-                    if (!requested.add(key)) return@forEach
-                    launch {
-                        val meta = fetchLimit.withPermit {
-                            runCatching { MetaDetailsRepository.fetchCardArtwork(item.type, item.id) }
-                                .onFailure { if (it is CancellationException) throw it }
-                                .getOrNull()
-                        } ?: return@launch
-                        artwork.update { it + (key to meta) }
-                    }
-                }
                 CustomPosterUrlRepository.ensureLoaded()
                 val posterPattern = CustomPosterUrlRepository.patternForScreen(
                     com.nuvio.app.core.poster.CustomPosterScreen.LIBRARY
                 )
                 _uiState.value = state.copy(
-                    items = state.items.withMetaArtwork(art).withCustomPosterUrls(posterPattern),
+                    items = state.items.withCustomPosterUrls(posterPattern),
                 )
             }
         }
@@ -217,16 +122,9 @@ object CatalogRepository {
                         forceRefresh = forceRefresh,
                     )
 
-                    is CatalogTarget.CollectionSource -> fetchCollectionSourcePage(
-                        target = target,
-                        page = requestedSkip.takeIf { it > 0 } ?: 1,
-                    )
-
                     is CatalogTarget.Server -> ServerCatalog.page(target, skip = requestedSkip)
 
-                    is CatalogTarget.Library,
-                    is CatalogTarget.Watched,
-                    -> error(getString(Res.string.catalog_load_failed))
+                    else -> error(getString(Res.string.catalog_load_failed))
                 }.withUnreleasedFilter(request.hideUnreleasedContent)
             }.fold(
                 onSuccess = { page ->
@@ -247,14 +145,9 @@ object CatalogRepository {
                         consecutiveDuplicatePages = if (reset) 0 else current.consecutiveDuplicatePages,
                     )
                     CustomPosterUrlRepository.ensureLoaded()
-                    val posterScreen = when (request.target) {
-                        is CatalogTarget.Library,
-                        is CatalogTarget.Watched,
-                        -> com.nuvio.app.core.poster.CustomPosterScreen.LIBRARY
-                        is CatalogTarget.CollectionSource -> com.nuvio.app.core.poster.CustomPosterScreen.COLLECTIONS
-                        else -> com.nuvio.app.core.poster.CustomPosterScreen.HOME
-                    }
-                    val posterPattern = CustomPosterUrlRepository.patternForScreen(posterScreen)
+                    val posterPattern = CustomPosterUrlRepository.patternForScreen(
+                        com.nuvio.app.core.poster.CustomPosterScreen.HOME
+                    )
                     _uiState.value = CatalogUiState(
                         items = mergedItems.withCustomPosterUrls(posterPattern),
                         isLoading = false,
@@ -288,25 +181,6 @@ private fun CatalogPage.withUnreleasedFilter(hideUnreleasedContent: Boolean): Ca
     if (!hideUnreleasedContent) return this
     val filteredItems = items.filterReleasedItems(CurrentDateProvider.todayIsoDate())
     return if (filteredItems.size == items.size) this else copy(items = filteredItems)
-}
-
-private suspend fun fetchCollectionSourcePage(
-    target: CatalogTarget.CollectionSource,
-    page: Int,
-): CatalogPage {
-    CollectionRepository.initialize()
-    val source = CollectionRepository.getCollection(target.collectionId)
-        ?.folders
-        ?.firstOrNull { it.id == target.folderId }
-        ?.resolvedSources
-        ?.firstOrNull { it.catalogRouteKey() == target.sourceKey }
-        ?: error(getString(Res.string.catalog_load_failed))
-
-    return when {
-        source.isTmdb -> TmdbCollectionSourceResolver.resolve(source = source, page = page)
-        source.isTrakt -> TraktPublicListSourceResolver.resolve(source = source, page = page)
-        else -> error(getString(Res.string.catalog_load_failed))
-    }
 }
 
 private data class CatalogRequest(

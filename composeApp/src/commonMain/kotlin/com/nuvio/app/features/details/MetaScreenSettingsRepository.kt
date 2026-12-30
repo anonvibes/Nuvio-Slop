@@ -79,7 +79,6 @@ enum class MetaScreenBackgroundMode {
 data class MetaScreenSettingsUiState(
     val items: List<MetaScreenSectionItem> = emptyList(),
     val backgroundMode: MetaScreenBackgroundMode = MetaScreenBackgroundMode.Default,
-    val cinematicBackground: Boolean = MetaScreenBackgroundMode.Default.usesBackdropBackground,
     val heroTrailerPlayback: Boolean = false,
     /** Fork-only: autoplay the trailer behind the React desktop details hero. Default on. */
     val desktopHeroTrailerAutoplay: Boolean = true,
@@ -110,16 +109,6 @@ enum class MetaEpisodeCardStyle {
             List -> "list"
         }
     }
-}
-
-internal fun MetaScreenSectionItem.tabGroupForRendering(
-    episodeCardStyle: MetaEpisodeCardStyle,
-): Int? = if (
-    key == MetaScreenSectionKey.EPISODES && episodeCardStyle == MetaEpisodeCardStyle.List
-) {
-    null
-} else {
-    tabGroup
 }
 
 @Serializable
@@ -268,35 +257,13 @@ object MetaScreenSettingsRepository {
     }
 
     fun onProfileChanged() {
-        hasLoaded = false
-        preferences.clear()
-        backgroundMode = MetaScreenBackgroundMode.Default
-        heroTrailerPlayback = false
-        desktopHeroTrailerAutoplay = true
-        tabLayout = false
-        episodeCardStyle = MetaEpisodeCardStyle.Default
-        blurUnwatchedEpisodes = false
-        posterTransitionEnabled = false
-        showOverallRatings = true
-        episodeRatingsVisibility = EpisodeRatingsVisibility.SHOW_ALL
-        _uiState.value = MetaScreenSettingsUiState()
+        clearLocalState()
         ensureLoaded()
-    }
-
-    fun setCinematicBackground(enabled: Boolean) {
-        setBackgroundMode(MetaScreenBackgroundMode.fromLegacyCinematic(enabled))
     }
 
     fun setBackgroundMode(mode: MetaScreenBackgroundMode) {
         ensureLoaded()
         backgroundMode = mode
-        publish()
-        persist()
-    }
-
-    fun setHeroTrailerPlayback(enabled: Boolean) {
-        ensureLoaded()
-        heroTrailerPlayback = enabled
         publish()
         persist()
     }
@@ -365,6 +332,11 @@ object MetaScreenSettingsRepository {
 
     fun clearLocalState() {
         hasLoaded = false
+        resetFields()
+        _uiState.value = MetaScreenSettingsUiState()
+    }
+
+    private fun resetFields() {
         preferences.clear()
         backgroundMode = MetaScreenBackgroundMode.Default
         heroTrailerPlayback = false
@@ -375,41 +347,6 @@ object MetaScreenSettingsRepository {
         posterTransitionEnabled = false
         showOverallRatings = true
         episodeRatingsVisibility = EpisodeRatingsVisibility.SHOW_ALL
-        _uiState.value = MetaScreenSettingsUiState()
-    }
-
-    internal fun applyFromSync(
-        items: List<MetaScreenSectionItem>,
-        cinematicBackground: Boolean,
-        heroTrailerPlayback: Boolean = false,
-        tabLayout: Boolean,
-        episodeCardStyle: MetaEpisodeCardStyle = MetaEpisodeCardStyle.Default,
-        blurUnwatchedEpisodes: Boolean = false,
-        backgroundMode: MetaScreenBackgroundMode? = null,
-        posterTransitionEnabled: Boolean = false,
-        showOverallRatings: Boolean = true,
-        episodeRatingsVisibility: EpisodeRatingsVisibility = EpisodeRatingsVisibility.SHOW_ALL,
-    ) {
-        ensureLoaded()
-        this.backgroundMode = backgroundMode ?: MetaScreenBackgroundMode.fromLegacyCinematic(cinematicBackground)
-        this.heroTrailerPlayback = heroTrailerPlayback
-        this.tabLayout = tabLayout
-        this.episodeCardStyle = episodeCardStyle
-        this.blurUnwatchedEpisodes = blurUnwatchedEpisodes
-        this.posterTransitionEnabled = posterTransitionEnabled
-        this.showOverallRatings = showOverallRatings
-        this.episodeRatingsVisibility = episodeRatingsVisibility
-        preferences = items.associate { item ->
-            item.key to StoredMetaScreenSectionPreference(
-                key = item.key.name,
-                enabled = item.enabled,
-                order = item.order,
-                tabGroup = item.tabGroup,
-            )
-        }.toMutableMap()
-        normalizePreferences()
-        publish()
-        persist()
     }
 
     fun setEnabled(key: MetaScreenSectionKey, enabled: Boolean) {
@@ -420,16 +357,7 @@ object MetaScreenSettingsRepository {
 
     fun resetToDefaults() {
         ensureLoaded()
-        preferences.clear()
-        backgroundMode = MetaScreenBackgroundMode.Default
-        heroTrailerPlayback = false
-        desktopHeroTrailerAutoplay = true
-        tabLayout = false
-        episodeCardStyle = MetaEpisodeCardStyle.Default
-        blurUnwatchedEpisodes = false
-        posterTransitionEnabled = false
-        showOverallRatings = true
-        episodeRatingsVisibility = EpisodeRatingsVisibility.SHOW_ALL
+        resetFields()
         normalizePreferences()
         publish()
         persist()
@@ -496,7 +424,6 @@ object MetaScreenSettingsRepository {
                     )
                 },
             backgroundMode = backgroundMode,
-            cinematicBackground = backgroundMode.usesBackdropBackground,
             heroTrailerPlayback = heroTrailerPlayback,
             desktopHeroTrailerAutoplay = desktopHeroTrailerAutoplay,
             tabLayout = tabLayout,

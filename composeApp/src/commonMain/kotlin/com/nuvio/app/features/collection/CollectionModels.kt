@@ -1,7 +1,6 @@
 package com.nuvio.app.features.collection
 
 import androidx.compose.runtime.Immutable
-import com.nuvio.app.features.home.PosterShape
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
@@ -16,7 +15,6 @@ enum class FolderViewMode {
             when {
                 value.equals(FOLLOW_LAYOUT.name, ignoreCase = true) -> FOLLOW_LAYOUT
                 value.equals(ROWS.name, ignoreCase = true) -> ROWS
-                value.equals(TABBED_GRID.name, ignoreCase = true) -> TABBED_GRID
                 else -> TABBED_GRID
             }
     }
@@ -202,14 +200,6 @@ data class CollectionFolder(
     val heroVideoUrl: String? = null,
     val titleLogoUrl: String? = null,
 ) {
-    val posterShape: PosterShape
-        get() = when (tileShape.lowercase()) {
-            "poster" -> PosterShape.Poster
-            "landscape", "wide" -> PosterShape.Landscape
-            "square" -> PosterShape.Square
-            else -> PosterShape.Poster
-        }
-
     val resolvedSources: List<CollectionSource>
         get() = sources.ifEmpty {
             catalogSources.map { source ->

@@ -4,7 +4,6 @@ import com.nuvio.app.core.time.EpisodeReleaseDatePlatform
 import com.nuvio.app.core.time.daysUntilEpisodeRelease
 import com.nuvio.app.core.time.isEpisodeReleaseAired
 import com.nuvio.app.core.time.isoEpochDay as coreIsoEpochDay
-import com.nuvio.app.core.time.parseEpisodeReleaseLocalDate
 
 private const val CompletionThresholdFraction = 0.90
 private const val ProgressStoreThresholdMs = 1_000L
@@ -87,7 +86,7 @@ internal fun shouldSurfaceNextEpisode(
         )
     }
 
-    if (isExplicitlyReleasedBy(releasedDate = releasedDate, nowEpochMs = nowEpochMs)) {
+    if (isEpisodeReleaseAired(releasedDate, nowEpochMs) == true) {
         return true
     }
     if (!showUnairedNextUp) {
@@ -101,21 +100,12 @@ internal fun shouldSurfaceNextEpisode(
     return daysUntilRelease in 0..UpcomingNextSeasonWindowDays
 }
 
-private fun isExplicitlyReleasedBy(
-    releasedDate: String?,
-    nowEpochMs: Long,
-): Boolean {
-    return isEpisodeReleaseAired(releasedDate, nowEpochMs) ?: false
-}
-
 internal fun daysUntilExplicitRelease(
     todayIsoDate: String,
     releasedDate: String?,
 ): Int? {
     return daysUntilEpisodeRelease(todayIsoDate, releasedDate)
 }
-
-internal fun isoCalendarDateOrNull(value: String?): String? = parseEpisodeReleaseLocalDate(value)
 
 internal fun isoEpochDay(date: String): Long = coreIsoEpochDay(date)
 
@@ -181,10 +171,7 @@ fun latestCompletedSeriesEpisode(
         progressRecords
             .asSequence()
             .filter { record ->
-                record.content == content &&
-                    record.isCompleted &&
-                    record.seasonNumber != null &&
-                    record.episodeNumber != null
+                record.content == content && record.isCompleted
             }
             .mapNotNullTo(this) { record ->
                 val seasonNumber = record.seasonNumber ?: return@mapNotNullTo null
@@ -198,9 +185,7 @@ fun latestCompletedSeriesEpisode(
         watchedRecords
             .asSequence()
             .filter { record ->
-                record.content == content &&
-                    record.seasonNumber != null &&
-                    record.episodeNumber != null
+                record.content == content
             }
             .mapNotNullTo(this) { record ->
                 val seasonNumber = record.seasonNumber ?: return@mapNotNullTo null

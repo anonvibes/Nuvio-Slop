@@ -2,13 +2,8 @@ package com.nuvio.app.features.streams
 
 import com.nuvio.app.core.storage.DesktopStorage
 import com.nuvio.app.core.storage.ProfileScopedKey
-import com.nuvio.app.core.sync.decodeSyncBoolean
-import com.nuvio.app.core.sync.decodeSyncString
-import com.nuvio.app.core.sync.encodeSyncBoolean
-import com.nuvio.app.core.sync.encodeSyncString
+import com.nuvio.app.core.storage.SyncedSettings
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 
 internal actual object StreamBadgeSettingsStorage {
     private const val streamBadgeRulesKey = "stream_badge_rules"
@@ -19,8 +14,13 @@ internal actual object StreamBadgeSettingsStorage {
     private const val streamBackgroundModeKey = "stream_background_mode"
     private const val streamBadgePlacementKey = "stream_badge_placement"
     private const val legacyDebridStreamBadgeRulesKey = "debrid_stream_badge_rules"
-    private val syncKeys = listOf(streamBadgeRulesKey, showFileSizeBadgesKey, showInPlayerKey, playerBadgeSourceKey, streamBadgePlacementKey, streamBackgroundModeKey)
+    private val syncKeys = listOf(streamBadgeRulesKey, showFileSizeBadgesKey, showInPlayerKey, playerBadgeSourceKey, streamBackgroundModeKey, streamBadgePlacementKey)
     private val store = DesktopStorage.store("nuvio_stream_badge_settings")
+    private val synced = SyncedSettings(
+        store,
+        syncKeys,
+        textKeys = setOf(streamBadgeRulesKey, playerBadgeSourceKey, streamBackgroundModeKey, streamBadgePlacementKey),
+    )
     private val legacyDebridStore = DesktopStorage.store("nuvio_debrid_settings")
 
     actual fun loadStreamBadgeRules(): String? = loadString(streamBadgeRulesKey)
@@ -50,22 +50,9 @@ internal actual object StreamBadgeSettingsStorage {
     private fun loadBoolean(key: String): Boolean? = store.getBoolean(ProfileScopedKey.of(key))
     private fun saveBoolean(key: String, value: Boolean) = store.putBoolean(ProfileScopedKey.of(key), value)
 
-    actual fun exportToSyncPayload(): JsonObject = buildJsonObject {
-        loadStreamBadgeRules()?.let { put(streamBadgeRulesKey, encodeSyncString(it)) }
-        loadShowFileSizeBadges()?.let { put(showFileSizeBadgesKey, encodeSyncBoolean(it)) }
-        loadShowInPlayer()?.let { put(showInPlayerKey, encodeSyncBoolean(it)) }
-        loadPlayerBadgeSource()?.let { put(playerBadgeSourceKey, encodeSyncString(it)) }
-        loadStreamBackgroundMode()?.let { put(streamBackgroundModeKey, encodeSyncString(it)) }
-        loadStreamBadgePlacement()?.let { put(streamBadgePlacementKey, encodeSyncString(it)) }
-    }
+    actual fun exportToSyncPayload(): JsonObject = synced.export()
 
     actual fun replaceFromSyncPayload(payload: JsonObject) = store.update {
-        store.removeAll(syncKeys.map(ProfileScopedKey::of))
-        payload.decodeSyncString(streamBadgeRulesKey)?.let(::saveStreamBadgeRules)
-        payload.decodeSyncBoolean(showFileSizeBadgesKey)?.let(::saveShowFileSizeBadges)
-        payload.decodeSyncBoolean(showInPlayerKey)?.let(::saveShowInPlayer)
-        payload.decodeSyncString(playerBadgeSourceKey)?.let(::savePlayerBadgeSource)
-        payload.decodeSyncString(streamBackgroundModeKey)?.let(::saveStreamBackgroundMode)
-        payload.decodeSyncString(streamBadgePlacementKey)?.let(::saveStreamBadgePlacement)
+        synced.replaceFrom(payload)
     }
 }

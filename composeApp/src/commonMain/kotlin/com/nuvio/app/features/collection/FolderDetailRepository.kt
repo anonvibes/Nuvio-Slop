@@ -4,7 +4,6 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.features.addons.AddonRepository
 import com.nuvio.app.features.catalog.CATALOG_PAGE_SIZE
 import com.nuvio.app.features.catalog.CatalogPage
-import com.nuvio.app.features.catalog.CatalogTarget
 import com.nuvio.app.features.catalog.fetchCatalogPage
 import com.nuvio.app.features.catalog.mergeCatalogItems
 import com.nuvio.app.features.catalog.nextCatalogPaginationState
@@ -12,7 +11,6 @@ import com.nuvio.app.features.catalog.supportsPagination
 import com.nuvio.app.core.poster.withCustomPosterUrls
 import com.nuvio.app.core.i18n.localizedMediaTypeLabel
 import com.nuvio.app.features.home.HomeCatalogSettingsRepository
-import com.nuvio.app.features.home.HomeCatalogSection
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.filterReleasedItems
 import com.nuvio.app.features.home.stableKey
@@ -69,26 +67,6 @@ data class FolderDetailUiState(
 ) {
     val selectedTab: FolderTab?
         get() = tabs.getOrNull(selectedTabIndex)
-
-    val selectedTabCanLoadMore: Boolean
-        get() {
-            val currentTab = selectedTab ?: return false
-            return if (currentTab.isAllTab) {
-                tabs.any { !it.isAllTab && it.canLoadMore }
-            } else {
-                currentTab.canLoadMore
-            }
-        }
-
-    val selectedTabIsLoadingMore: Boolean
-        get() {
-            val currentTab = selectedTab ?: return false
-            return if (currentTab.isAllTab) {
-                tabs.any { !it.isAllTab && it.isLoadingMore }
-            } else {
-                currentTab.isLoadingMore
-            }
-        }
 }
 
 object FolderDetailRepository {
@@ -143,7 +121,6 @@ object FolderDetailRepository {
                     FolderTab(
                         label = runBlocking { getString(Res.string.collections_tab_all) },
                         isAllTab = true,
-                        isLoading = true,
                     ),
                 )
             }
@@ -164,7 +141,6 @@ object FolderDetailRepository {
                                 TmdbCollectionSourceType.PERSON.name,
                                 TmdbCollectionSourceType.DIRECTOR.name,
                             ),
-                            isLoading = true,
                         ),
                     )
                 } else if (source.isTrakt) {
@@ -188,7 +164,6 @@ object FolderDetailRepository {
                             type = type,
                             catalogId = traktCatalogId(source),
                             supportsPagination = true,
-                            isLoading = true,
                         ),
                     )
                 } else {
@@ -216,7 +191,6 @@ object FolderDetailRepository {
                             catalogId = catalogSource.catalogId,
                             genre = catalogSource.genre,
                             supportsPagination = catalog?.supportsPagination() == true,
-                            isLoading = true,
                         ),
                     )
                 }
@@ -228,8 +202,6 @@ object FolderDetailRepository {
             collectionTitle = collection.title,
             viewMode = collection.folderViewMode,
             tabs = tabs,
-            selectedTabIndex = 0,
-            isLoading = true,
             showAllTab = showAll,
         )
 
@@ -441,47 +413,7 @@ object FolderDetailRepository {
         current.copy(tabs = updatedTabs)
     }
 
-    fun getCatalogSectionsForRows(): List<HomeCatalogSection> {
-        val current = _uiState.value
-        val folder = current.folder ?: return emptyList()
-        val collectionId = activeCollectionId ?: return emptyList()
-
-        return current.tabs.filter { !it.isAllTab && it.items.isNotEmpty() }.mapNotNull { tab ->
-            val directSource = tab.source?.let { it.isTmdb || it.isTrakt } == true
-            val target = if (directSource) {
-                val sourceKey = tab.sourceKey ?: return@mapNotNull null
-                CatalogTarget.CollectionSource(
-                    collectionId = collectionId,
-                    folderId = folder.id,
-                    sourceKey = sourceKey,
-                    contentType = tab.type,
-                    supportsPagination = tab.supportsPagination,
-                )
-            } else {
-                val manifestUrl = tab.manifestUrl ?: return@mapNotNull null
-                CatalogTarget.Addon(
-                    manifestUrl = manifestUrl,
-                    contentType = tab.type,
-                    catalogId = tab.catalogId,
-                    genre = tab.genre,
-                    supportsPagination = tab.supportsPagination,
-                )
-            }
-            HomeCatalogSection(
-                key = "folder_${folder.id}_${tab.label}",
-                title = tab.label,
-                subtitle = tab.typeLabel,
-                addonName = "",
-                target = target,
-                items = tab.items,
-                availableItemCount = tab.items.size,
-                hasMore = tab.canLoadMore,
-            )
-        }
-    }
 }
-
-private fun Boolean?.orFalse(): Boolean = this == true
 
 private fun CatalogPage.withUnreleasedFilter(): CatalogPage {
     if (!HomeCatalogSettingsRepository.snapshot().hideUnreleasedContent) return this

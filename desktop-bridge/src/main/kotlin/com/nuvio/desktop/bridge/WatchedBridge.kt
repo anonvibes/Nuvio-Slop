@@ -132,7 +132,7 @@ object WatchedBridge {
         put("key", "watched:$contentType")
         put("total", total)
         put("hasMore", preview.size < total)
-        put("items", JsonArray(preview.map { entry -> mediaJson(entry.withSavedArtwork().toMetaPreview()) }))
+        put("items", JsonArray(preview.map { entry -> mediaJson(withSavedArtwork(entry.toMetaPreview())) }))
     }
 
     private fun requestArtwork(titles: List<Pair<String, String>>) {
@@ -179,16 +179,6 @@ object WatchedBridge {
         )
         artwork[key] = value
         store.putString(key, json.encodeToString(SavedArtwork.serializer(), value))
-    }
-
-    private fun LibraryWatchedEntry.withSavedArtwork(): LibraryWatchedEntry {
-        val art = saved(artworkKey(type, id)) ?: return this
-        return copy(
-            poster = poster ?: art.poster,
-            banner = banner ?: art.background,
-            logo = logo ?: art.logo,
-            releaseInfo = releaseInfo ?: art.releaseInfo,
-        )
     }
 
     /** The full-screen Watched list reuses the saved artwork, so its posters show at once too. */

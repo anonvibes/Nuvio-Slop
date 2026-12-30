@@ -26,7 +26,6 @@ def ktorVersion = extensions.getByName('versionCatalogs').named('libs').findVers
     dependencies.add('desktopMainImplementation', "io.ktor:ktor-server-${it}:${ktorVersion}")
 }
 dependencies.add('desktopMainImplementation', "io.ktor:ktor-serialization-kotlinx-json:${ktorVersion}")
-dependencies.add('desktopTestImplementation', "io.ktor:ktor-server-test-host:${ktorVersion}")
 
 // Compose asks for the graphics library of six platforms in one 45 MB file. Ship only this computer's.
 def graphicsPlatform = {
@@ -72,15 +71,6 @@ abstract class StageDesktopBridgeRuntime extends DefaultTask {
 }
 
 def mainCompilation = desktopKotlin.targets.getByName('desktop').compilations.getByName('main')
-tasks.register('runDesktopBridge', JavaExec) {
-    group = 'desktop UI'
-    description = "Run the Kotlin bridge; stdin's first line must contain the launch token."
-    dependsOn('desktopJar')
-    mainClass.set('com.nuvio.desktop.bridge.MainKt')
-    classpath(mainCompilation.output.allOutputs, mainCompilation.runtimeDependencyFiles)
-    standardInput = System.in
-    jvmArgs('-Dswing.defaultlaf=javax.swing.plaf.metal.MetalLookAndFeel')
-}
 tasks.register('stageBridgeRuntime', StageDesktopBridgeRuntime) {
     group = 'desktop UI'
     description = 'Stage the backend JARs for Tauri development without launching the application.'

@@ -45,9 +45,7 @@ object TraktCommentsRepository {
 
         if (forceRefresh) {
             cacheMutex.withLock { cache.remove(cacheKey) }
-        }
-
-        if (!forceRefresh) {
+        } else {
             cacheMutex.withLock {
                 val cached = cache[cacheKey]
                 if (
@@ -96,12 +94,8 @@ object TraktCommentsRepository {
         }
 
         val dtos = commentsJson.decodeFromString<List<TraktCommentDto>>(response.body)
-        val pageCount = response.headers["X-Pagination-Page-Count"]?.toIntOrNull()
-            ?: response.headers["x-pagination-page-count"]?.toIntOrNull()
-            ?: page
-        val itemCount = response.headers["X-Pagination-Item-Count"]?.toIntOrNull()
-            ?: response.headers["x-pagination-item-count"]?.toIntOrNull()
-            ?: dtos.size
+        val pageCount = response.headerInt("x-pagination-page-count") ?: page
+        val itemCount = response.headerInt("x-pagination-item-count") ?: dtos.size
         val selected = filterDisplayableComments(dtos).map(::toReviewModel)
 
         cacheMutex.withLock {
@@ -120,10 +114,6 @@ object TraktCommentsRepository {
             pageCount = pageCount,
             itemCount = itemCount,
         )
-    }
-
-    fun clearCache() {
-        cache.clear()
     }
 
     private suspend fun resolveCommentsTarget(meta: MetaDetails): ResolvedCommentsTarget? {
@@ -193,15 +183,6 @@ private data class ResolvedCommentsTarget(
     val type: TraktCommentsType,
     val pathId: String,
 )
-
-private fun TraktCommentsIdsDto.bestPathId(): String? {
-    return when {
-        !imdb.isNullOrBlank() -> imdb
-        trakt != null -> trakt.toString()
-        !slug.isNullOrBlank() -> slug
-        else -> null
-    }
-}
 
 private fun filterDisplayableComments(comments: List<TraktCommentDto>): List<TraktCommentDto> {
     return comments.filter { !it.comment.isNullOrBlank() }

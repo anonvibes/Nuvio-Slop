@@ -91,16 +91,6 @@ internal object SubtitleCharsetDetector {
         return repairDoubleEncodedUtf8IfNeeded(decoded, languageHint)
     }
 
-    fun normalizeToUtf8(
-        bytes: ByteArray,
-        offset: Int = 0,
-        length: Int = bytes.size - offset,
-        languageHint: String? = null
-    ): ByteArray {
-        val decoded = decode(bytes, offset, length, languageHint)
-        return decoded.encodeToByteArray()
-    }
-
     fun repairDoubleEncodedUtf8IfNeeded(text: String, languageHint: String? = null): String {
         if (text.isEmpty()) return text
 
@@ -125,18 +115,16 @@ internal object SubtitleCharsetDetector {
 
         val threshold = if (isHebrewHint) 5 else 10
         if (mojibakeWordsCount >= threshold && (mojibakeWordsCount * 2 >= words.size)) {
-            try {
-                // Ensure text can be encoded to Windows-1252 cleanly without unmappable replacement characters
-                val encoding = win1252Encoding
-                if (encoding.isEmpty() || text.any { it !in encoding }) return text
+            // Ensure text can be encoded to Windows-1252 cleanly without unmappable replacement characters
+            val encoding = win1252Encoding
+            if (text.any { it !in encoding }) return text
 
-                val win1252Bytes = ByteArray(text.length) { encoding.getValue(text[it]) }
-                val hebrewCandidate = decodeWith(win1252Bytes, 0, win1252Bytes.size, CHARSET_WIN1255)
-                val hebrewChars = hebrewCandidate.count { it in '\u0590'..'\u05FF' }
-                if (hebrewChars >= 10) {
-                    return hebrewCandidate
-                }
-            } catch (_: Exception) {}
+            val win1252Bytes = ByteArray(text.length) { encoding.getValue(text[it]) }
+            val hebrewCandidate = decodeWith(win1252Bytes, 0, win1252Bytes.size, CHARSET_WIN1255)
+            val hebrewChars = hebrewCandidate.count { it in '\u0590'..'\u05FF' }
+            if (hebrewChars >= 10) {
+                return hebrewCandidate
+            }
         }
 
         return text
@@ -335,19 +323,20 @@ internal object SubtitleCharsetDetector {
             return CHARSET_GB18030
         }
 
+        var turkishScore = 0
+        var ceScore = 0
+        var vietnameseScore = 0
+        for (i in sampleOffset until end) {
+            val b = bytes[i].toInt() and 0xFF
+            if (b == 0xCC || b == 0xD2) vietnameseScore++ // F2 and F5 are also ordinary Western letters
+            if (b == 0xF0 || b == 0xFE || b == 0xFD || b == 0xD0 || b == 0xDE || b == 0xDD) turkishScore++
+            // Only unambiguous Central European distinct characters (to avoid overlap with Italian/French accented letters)
+            if (b == 0xB9 || b == 0xB3 || b == 0x9C || b == 0x9F || b == 0x9A || b == 0x9E || b == 0x8C || b == 0x8F || b == 0x8A || b == 0x8E || b == 0x8D || b == 0x9D || b == 0xCF || b == 0xEF || b == 0xBE) ceScore++
+        }
+
         // If the file consists predominantly of Latin characters with standard accents (Portuguese, Spanish, French, German, Italian, etc.),
         // evaluate Western European, Turkish, Central European, Vietnamese without false positive non-Latin alphabet triggers.
         if (asciiLetters >= nonAscii || maxConsecutiveNonAscii <= 2) {
-            var turkishScore = 0
-            var ceScore = 0
-            var vietnameseScore = 0
-            for (i in sampleOffset until end) {
-                val b = bytes[i].toInt() and 0xFF
-                if (b == 0xCC || b == 0xD2) vietnameseScore++ // F2 and F5 are also ordinary Western letters
-                if (b == 0xF0 || b == 0xFE || b == 0xFD || b == 0xD0 || b == 0xDE || b == 0xDD) turkishScore++
-                // Only unambiguous Central European distinct characters (to avoid overlap with Italian/French accented letters)
-                if (b == 0xB9 || b == 0xB3 || b == 0x9C || b == 0x9F || b == 0x9A || b == 0x9E || b == 0x8C || b == 0x8F || b == 0x8A || b == 0x8E || b == 0x8D || b == 0x9D || b == 0xCF || b == 0xEF || b == 0xBE) ceScore++
-            }
             if (turkishScore >= 2 && turkishScore > ceScore) return CHARSET_WIN1254
             if (ceScore >= 2 && ceScore >= vietnameseScore) return CHARSET_WIN1250
             if (vietnameseScore >= 2) return CHARSET_WIN1258
@@ -355,7 +344,6 @@ internal object SubtitleCharsetDetector {
         }
 
         // Statistical evaluation for non-Latin single-byte alphabets (Hebrew, Arabic, Thai, Cyrillic, Greek)
-        var thaiConsonants = 0
         var hebrewLetters = 0
         var arabicAlCount = 0
         var russianVowels = 0
@@ -365,7 +353,6 @@ internal object SubtitleCharsetDetector {
 
         for (i in sampleOffset until end) {
             val b = bytes[i].toInt() and 0xFF
-            if (b in 0xA1..0xBF) thaiConsonants++
             if (b in 0xE0..0xFA) hebrewLetters++
             if (b in 0xC0..0xDF) bytes0xC0to0xDF++
             if (b == 0xEE || b == 0xE0 || b == 0xE5 || b == 0xE8 || b == 0xFF || b == 0xFB || b == 0xF3 || b == 0xFD || b == 0xFE) russianVowels++
@@ -377,11 +364,6 @@ internal object SubtitleCharsetDetector {
         // Hebrew check: consonants (0xE0..0xFA) make up all non-ASCII bytes in non-Latin script
         if (hebrewLetters == nonAscii && hebrewLetters >= 4 && bytes0xC0to0xDF == 0) {
             return CHARSET_WIN1255
-        }
-
-        // Thai check (0xA1..0xBF consonants)
-        if (thaiConsonants * 4 >= nonAscii && thaiConsonants >= 4) {
-            return CHARSET_WIN874
         }
 
         // Arabic check
@@ -403,15 +385,6 @@ internal object SubtitleCharsetDetector {
         }
 
         // Turkish / Central European / Vietnamese / Western European fallback
-        var turkishScore = 0
-        var ceScore = 0
-        var vietnameseScore = 0
-        for (i in sampleOffset until end) {
-            val b = bytes[i].toInt() and 0xFF
-            if (b == 0xCC || b == 0xD2) vietnameseScore++ // F2 and F5 are also ordinary Western letters
-            if (b == 0xF0 || b == 0xFE || b == 0xFD || b == 0xD0 || b == 0xDE || b == 0xDD) turkishScore++
-            if (b == 0xB9 || b == 0xB3 || b == 0x9C || b == 0x9F || b == 0x9A || b == 0x9E || b == 0x8C || b == 0x8F || b == 0x8A || b == 0x8E || b == 0x8D || b == 0x9D || b == 0xCF || b == 0xEF || b == 0xBE) ceScore++
-        }
         if (turkishScore > ceScore && turkishScore > 0) return CHARSET_WIN1254
         if (ceScore > 0 && ceScore >= vietnameseScore) return CHARSET_WIN1250
         if (vietnameseScore >= 2) return CHARSET_WIN1258

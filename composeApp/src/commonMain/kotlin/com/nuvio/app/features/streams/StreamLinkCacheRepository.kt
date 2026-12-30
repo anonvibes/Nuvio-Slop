@@ -1,5 +1,6 @@
 package com.nuvio.app.features.streams
 
+import com.nuvio.app.core.time.EpisodeReleaseDatePlatform
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -34,7 +35,7 @@ data class CachedStreamLink(
     val usenetEpisode: Int? = null,
 )
 
-internal expect fun epochMs(): Long
+internal fun epochMs(): Long = EpisodeReleaseDatePlatform.nowEpochMs()
 
 /** The saved link as a playable source; null for a Usenet release, which keeps no link. */
 internal fun CachedStreamLink.toStreamItem(): StreamItem? {

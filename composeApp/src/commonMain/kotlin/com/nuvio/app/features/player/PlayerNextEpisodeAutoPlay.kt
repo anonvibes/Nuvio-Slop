@@ -1,8 +1,6 @@
 package com.nuvio.app.features.player
 
 import com.nuvio.app.core.ui.NuvioToastController
-import com.nuvio.app.features.addons.AddonRepository
-import com.nuvio.app.features.addons.enabledAddons
 import com.nuvio.app.features.debrid.DebridSettingsRepository
 import com.nuvio.app.features.debrid.DirectDebridPlayableResult
 import com.nuvio.app.features.debrid.DirectDebridPlaybackResolver
@@ -189,38 +187,17 @@ internal fun CoroutineScope.launchPlayerNextEpisodeAutoPlay(
             return@launch
         }
 
-        val installedAddonNames = AddonRepository.uiState.value.addons
-            .enabledAddons()
-            .map { it.displayTitle }
-            .toSet()
+        val installedAddonNames = enabledAddonDisplayNames()
         val debridSettings = DebridSettingsRepository.snapshot()
         // Data Saver turns file sizes into bitrates with the episode's runtime.
         val runtimeSeconds = nextVideo.runtime?.takeIf { it > 0 }?.let { it * 60L }
             ?: DownloadRuntimeResolver.runtimeSeconds(MetaDetailsRepository.peek(type, parentMetaId), nextVideo.id)
 
         val timeoutSeconds = settings.streamAutoPlayTimeoutSeconds
-        var autoSelectTriggered = false
-        var selectedStream: StreamItem? = null
-        val autoSelectSettled = CompletableDeferred<Unit>()
+        // Completes with the picked stream, or null when nothing was picked.
+        val autoSelect = CompletableDeferred<StreamItem?>()
 
-        fun settleAutoSelect() {
-            if (!autoSelectSettled.isCompleted) {
-                autoSelectSettled.complete(Unit)
-            }
-        }
-
-        fun selectStream(stream: StreamItem) {
-            autoSelectTriggered = true
-            selectedStream = stream
-            settleAutoSelect()
-        }
-
-        fun finishWithoutSelection() {
-            autoSelectTriggered = true
-            settleAutoSelect()
-        }
-
-        fun trySelectStream(streams: List<StreamItem>): StreamItem? =
+        fun select(streams: List<StreamItem>, preferBingeGroup: Boolean, bingeGroupOnly: Boolean): StreamItem? =
             StreamAutoPlaySelector.selectAutoPlayStream(
                 streams = streams,
                 mode = effectiveMode,
@@ -230,8 +207,8 @@ internal fun CoroutineScope.launchPlayerNextEpisodeAutoPlay(
                 selectedAddons = effectiveSelectedAddons,
                 selectedPlugins = effectiveSelectedPlugins,
                 preferredBingeGroup = preferredBingeGroup,
-                preferBingeGroupInSelection = settings.streamAutoPlayPreferBingeGroup,
-                bingeGroupOnly = bingeGroupOnlyManualMode,
+                preferBingeGroupInSelection = preferBingeGroup,
+                bingeGroupOnly = bingeGroupOnly,
                 debridEnabled = debridSettings.canResolvePlayableLinks,
                 activeResolverProviderId = debridSettings.activeResolverProviderId,
                 contentTitle = contentTitle,
@@ -239,25 +216,12 @@ internal fun CoroutineScope.launchPlayerNextEpisodeAutoPlay(
                 runtimeSeconds = runtimeSeconds,
             )
 
+        fun trySelectStream(streams: List<StreamItem>): StreamItem? =
+            select(streams, settings.streamAutoPlayPreferBingeGroup, bingeGroupOnlyManualMode)
+
         fun tryBingeGroupOnly(streams: List<StreamItem>): StreamItem? {
             if (preferredBingeGroup == null || !settings.streamAutoPlayPreferBingeGroup) return null
-            return StreamAutoPlaySelector.selectAutoPlayStream(
-                streams = streams,
-                mode = effectiveMode,
-                regexPattern = effectiveRegex,
-                source = effectiveSource,
-                installedAddonNames = installedAddonNames,
-                selectedAddons = effectiveSelectedAddons,
-                selectedPlugins = effectiveSelectedPlugins,
-                preferredBingeGroup = preferredBingeGroup,
-                preferBingeGroupInSelection = true,
-                bingeGroupOnly = true,
-                debridEnabled = debridSettings.canResolvePlayableLinks,
-                activeResolverProviderId = debridSettings.activeResolverProviderId,
-                contentTitle = contentTitle,
-                preferMatchingReleaseTitles = debridSettings.streamPreferences.preferMatchingReleaseTitles,
-                runtimeSeconds = runtimeSeconds,
-            )
+            return select(streams, preferBingeGroup = true, bingeGroupOnly = true)
         }
 
         val selectionCoordinator = NextEpisodeStreamSelectionCoordinator(
@@ -266,10 +230,9 @@ internal fun CoroutineScope.launchPlayerNextEpisodeAutoPlay(
         )
 
         fun applySelectionDecision(decision: NextEpisodeStreamSelectionDecision) {
-            if (autoSelectTriggered) return
             when (decision) {
-                is NextEpisodeStreamSelectionDecision.Selected -> selectStream(decision.stream)
-                NextEpisodeStreamSelectionDecision.ManualSelection -> finishWithoutSelection()
+                is NextEpisodeStreamSelectionDecision.Selected -> autoSelect.complete(decision.stream)
+                NextEpisodeStreamSelectionDecision.ManualSelection -> autoSelect.complete(null)
                 NextEpisodeStreamSelectionDecision.Waiting -> Unit
             }
         }
@@ -284,22 +247,22 @@ internal fun CoroutineScope.launchPlayerNextEpisodeAutoPlay(
         val isBoundedTimeout = timeoutSeconds in 1..30
 
         if (isBoundedTimeout) {
-            withTimeoutOrNull(timeoutMs) { autoSelectSettled.await() }
+            withTimeoutOrNull(timeoutMs) { autoSelect.await() }
         }
         applySelectionDecision(
             selectionCoordinator.onSelectionDelayElapsed(PlayerStreamsRepository.episodeStreamsState.value),
         )
-        val completed = withTimeoutOrNull(NEXT_EPISODE_HARD_TIMEOUT_MS) { autoSelectSettled.await() }
+        withTimeoutOrNull(NEXT_EPISODE_HARD_TIMEOUT_MS) { autoSelect.await() }
         innerJob.cancel()
-        if (completed == null && !autoSelectTriggered) {
+        if (!autoSelect.isCompleted) {
             val allStreams = PlayerStreamsRepository.episodeStreamsState.value.groups.flatMap { it.streams }
-            trySelectStream(allStreams)?.let(::selectStream) ?: finishWithoutSelection()
+            autoSelect.complete(trySelectStream(allStreams))
         }
 
         // A debrid result that cannot be played (expired, no longer cached, a failed resolve) moves
         // on to the next source auto selection would pick when falling back is on, the way the
         // stream screen does. Only the last failure is shown.
-        val resolveRun = selectedStream?.let { stream ->
+        val resolveRun = autoSelect.await()?.let { stream ->
             resolveWithSourceFallback<StreamItem, DirectDebridPlayableResult>(
                 first = stream,
                 maxSources = if (settings.streamAutoPlayFallbackActive) settings.streamAutoPlayFallbackMaxSources else 0,

@@ -68,10 +68,6 @@ object DebridSettingsRepository {
         publish()
     }
 
-    fun setLinkResolvingEnabled(value: Boolean) {
-        setEnabled(value)
-    }
-
     fun setCloudLibraryEnabled(value: Boolean) = com.nuvio.app.features.profiles.ProfileRepository.settingsGuard.withLock { setCloudLibraryEnabledLocked(value) }
     private fun setCloudLibraryEnabledLocked(value: Boolean) {
         ensureLoaded()
@@ -196,21 +192,14 @@ object DebridSettingsRepository {
     }
 
     private fun hasCloudLibraryProvider(): Boolean =
-        DebridProviders.visible().any { provider ->
-            provider.supports(DebridProviderCapability.CloudLibrary) &&
-                providerApiKeys[provider.id].orEmpty().isNotBlank()
-        }
+        DebridProviders.configuredServices(DebridSettings(providerApiKeys = providerApiKeys))
+            .any { it.provider.supports(DebridProviderCapability.CloudLibrary) }
 
     private fun hasResolverProvider(): Boolean = connectedResolverProviderIds().isNotEmpty()
 
     private fun connectedResolverProviderIds(): List<String> =
-        DebridProviders.visible().filter { provider ->
-            (
-                provider.supports(DebridProviderCapability.ClientResolve) ||
-                    provider.supports(DebridProviderCapability.LocalTorrentResolve)
-                ) &&
-            providerApiKeys[provider.id].orEmpty().isNotBlank()
-        }.map { it.id }
+        DebridProviders.configuredResolverServices(DebridSettings(providerApiKeys = providerApiKeys))
+            .map { it.provider.id }
 
     // The fallback is never saved: the saved choice may belong to a key that has not arrived yet.
     private fun normalizePreferredResolverProviderId() {
@@ -350,29 +339,13 @@ internal fun DebridStreamPreferences.normalized(): DebridStreamPreferences =
         sizeMinGb = sizeMinGb.coerceIn(0, 100),
         sizeMaxGb = sizeMaxGb.coerceIn(0, 100),
         preferredResolutions = preferredResolutions.ifEmpty { DebridStreamResolution.defaultOrder },
-        requiredResolutions = requiredResolutions,
-        excludedResolutions = excludedResolutions,
         preferredQualities = preferredQualities.ifEmpty { DebridStreamQuality.defaultOrder },
-        requiredQualities = requiredQualities,
-        excludedQualities = excludedQualities,
         preferredVisualTags = preferredVisualTags.ifEmpty { DebridStreamVisualTag.defaultOrder },
-        requiredVisualTags = requiredVisualTags,
-        excludedVisualTags = excludedVisualTags,
         preferredAudioTags = preferredAudioTags.ifEmpty { DebridStreamAudioTag.defaultOrder },
-        requiredAudioTags = requiredAudioTags,
-        excludedAudioTags = excludedAudioTags,
         preferredAudioChannels = preferredAudioChannels.ifEmpty { DebridStreamAudioChannel.defaultOrder },
-        requiredAudioChannels = requiredAudioChannels,
-        excludedAudioChannels = excludedAudioChannels,
         preferredEncodes = preferredEncodes.ifEmpty { DebridStreamEncode.defaultOrder },
-        requiredEncodes = requiredEncodes,
-        excludedEncodes = excludedEncodes,
-        preferredLanguages = preferredLanguages,
-        requiredLanguages = requiredLanguages,
-        excludedLanguages = excludedLanguages,
         requiredReleaseGroups = requiredReleaseGroups.map { it.trim() }.filter { it.isNotBlank() }.distinct(),
         excludedReleaseGroups = excludedReleaseGroups.map { it.trim() }.filter { it.isNotBlank() }.distinct(),
-        sortCriteria = sortCriteria,
     )
 
 private fun legacyStreamPreferences(
@@ -388,44 +361,27 @@ private fun legacyStreamPreferences(
         sortCriteria = sortCriteriaForLegacyMode(sortMode),
         requiredResolutions = resolutionsForMinimumQuality(minimumQuality),
     )
-        .applyDolbyVisionFilter(dolbyVisionFilter)
-        .applyHdrFilter(hdrFilter)
+        .applyVisualTagFilter(dolbyVisionFilter, dolbyVisionTags)
+        .applyVisualTagFilter(hdrFilter, hdrTags)
         .applyCodecFilter(codecFilter)
         .normalized()
 
-private fun DebridStreamPreferences.applyDolbyVisionFilter(
+private fun DebridStreamPreferences.applyVisualTagFilter(
     filter: DebridStreamFeatureFilter,
+    tags: List<DebridStreamVisualTag>,
 ): DebridStreamPreferences =
     when (filter) {
         DebridStreamFeatureFilter.ANY -> copy(
-            requiredVisualTags = requiredVisualTags - dolbyVisionTags.toSet(),
-            excludedVisualTags = excludedVisualTags - dolbyVisionTags.toSet(),
+            requiredVisualTags = requiredVisualTags - tags.toSet(),
+            excludedVisualTags = excludedVisualTags - tags.toSet(),
         )
         DebridStreamFeatureFilter.EXCLUDE -> copy(
-            requiredVisualTags = requiredVisualTags - dolbyVisionTags.toSet(),
-            excludedVisualTags = (excludedVisualTags + dolbyVisionTags).distinct(),
+            requiredVisualTags = requiredVisualTags - tags.toSet(),
+            excludedVisualTags = (excludedVisualTags + tags).distinct(),
         )
         DebridStreamFeatureFilter.ONLY -> copy(
-            requiredVisualTags = (requiredVisualTags + dolbyVisionTags).distinct(),
-            excludedVisualTags = excludedVisualTags - dolbyVisionTags.toSet(),
-        )
-    }
-
-private fun DebridStreamPreferences.applyHdrFilter(
-    filter: DebridStreamFeatureFilter,
-): DebridStreamPreferences =
-    when (filter) {
-        DebridStreamFeatureFilter.ANY -> copy(
-            requiredVisualTags = requiredVisualTags - hdrTags.toSet(),
-            excludedVisualTags = excludedVisualTags - hdrTags.toSet(),
-        )
-        DebridStreamFeatureFilter.EXCLUDE -> copy(
-            requiredVisualTags = requiredVisualTags - hdrTags.toSet(),
-            excludedVisualTags = (excludedVisualTags + hdrTags).distinct(),
-        )
-        DebridStreamFeatureFilter.ONLY -> copy(
-            requiredVisualTags = (requiredVisualTags + hdrTags).distinct(),
-            excludedVisualTags = excludedVisualTags - hdrTags.toSet(),
+            requiredVisualTags = (requiredVisualTags + tags).distinct(),
+            excludedVisualTags = excludedVisualTags - tags.toSet(),
         )
     }
 
@@ -470,19 +426,13 @@ private fun sortCriteriaForLegacyMode(mode: DebridStreamSortMode): List<DebridSt
         DebridStreamSortMode.SIZE_ASC -> listOf(DebridStreamSortCriterion(DebridStreamSortKey.SIZE, DebridStreamSortDirection.ASC))
     }
 
-private fun legacyModeForSortCriteria(criteria: List<DebridStreamSortCriterion>): DebridStreamSortMode {
-    val normalized = criteria.map { it.key to it.direction }
-    val bestQuality = DebridStreamSortCriterion.defaultOrder.map { it.key to it.direction }
-    fun legacySignature(mode: DebridStreamSortMode) = sortCriteriaForLegacyMode(mode).map { it.key to it.direction }
-    return when {
-        normalized.isEmpty() -> DebridStreamSortMode.DEFAULT
-        normalized == bestQuality -> DebridStreamSortMode.QUALITY_DESC
-        normalized == legacySignature(DebridStreamSortMode.QUALITY_DESC) -> DebridStreamSortMode.QUALITY_DESC
-        normalized == legacySignature(DebridStreamSortMode.SIZE_DESC) -> DebridStreamSortMode.SIZE_DESC
-        normalized == legacySignature(DebridStreamSortMode.SIZE_ASC) -> DebridStreamSortMode.SIZE_ASC
-        else -> DebridStreamSortMode.DEFAULT
+private fun legacyModeForSortCriteria(criteria: List<DebridStreamSortCriterion>): DebridStreamSortMode =
+    if (criteria == DebridStreamSortCriterion.defaultOrder) {
+        DebridStreamSortMode.QUALITY_DESC
+    } else {
+        DebridStreamSortMode.entries.firstOrNull { sortCriteriaForLegacyMode(it) == criteria }
+            ?: DebridStreamSortMode.DEFAULT
     }
-}
 
 private val dolbyVisionTags = listOf(
     DebridStreamVisualTag.DV,

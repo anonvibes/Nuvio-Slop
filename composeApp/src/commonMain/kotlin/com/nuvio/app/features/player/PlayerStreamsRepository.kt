@@ -1,12 +1,9 @@
 package com.nuvio.app.features.player
 
-import co.touchlab.kermit.Logger
 import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.features.addons.AddonRepository
 import com.nuvio.app.features.addons.enabledAddons
 import com.nuvio.app.features.debrid.DebridSettingsRepository
-import com.nuvio.app.features.debrid.DebridStreamPresentation
-import com.nuvio.app.features.debrid.DirectDebridStreamPreparer
 import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.plugins.PluginRepository
 import com.nuvio.app.features.profiles.ProfileRepository
@@ -15,17 +12,19 @@ import com.nuvio.app.features.servers.ServerStreams
 import com.nuvio.app.features.streams.AddonStreamGroup
 import com.nuvio.app.features.streams.InstalledStreamAddonTarget
 import com.nuvio.app.features.streams.StreamAutoPlaySelector
-import com.nuvio.app.features.streams.StreamBadgePresentation
 import com.nuvio.app.features.streams.StreamBadgeSettingsRepository
 import com.nuvio.app.features.streams.StreamLoadCompletion
 import com.nuvio.app.features.streams.StreamSearchSessions
 import com.nuvio.app.features.streams.StreamSearchTargets
+import com.nuvio.app.features.streams.PluginResultMerger
+import com.nuvio.app.features.streams.embeddedStreamGroup
+import com.nuvio.app.features.streams.prepareDirectDebridStreams
+import com.nuvio.app.features.streams.presentStreamGroup
+import com.nuvio.app.features.streams.withGroupUpdated
 import com.nuvio.app.features.streams.withoutPendingGroups
 import com.nuvio.app.features.streams.StreamsUiState
-import com.nuvio.app.features.streams.sortedForGroupedDisplay
 import com.nuvio.app.features.streams.streamAddonInstanceId
 import com.nuvio.app.features.streams.supportsStream
-import com.nuvio.app.features.streams.toEmptyStateReason
 import com.nuvio.app.features.streams.toPluginProviderGroups
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,7 +42,6 @@ import kotlinx.coroutines.launch
  * Uses its own state so it doesn't interfere with the main [StreamsRepository].
  */
 object PlayerStreamsRepository {
-    private val log = Logger.withTag("PlayerStreamsRepo")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     // source panel
@@ -68,7 +66,6 @@ object PlayerStreamsRepository {
         parentMetaId: String? = null,
     ) {
         fetchStreams(
-            panelName = "sources",
             type = type,
             videoId = videoId,
             season = season,
@@ -94,7 +91,6 @@ object PlayerStreamsRepository {
         parentMetaId: String? = null,
     ) {
         fetchStreams(
-            panelName = "episodeStreams",
             type = type,
             videoId = videoId,
             season = season,
@@ -126,14 +122,7 @@ object PlayerStreamsRepository {
         job.cancel()
         sourceJob = null
         sourceRequestKey = null
-        _sourceState.update { current ->
-            current.copy(
-                isAnyLoading = false,
-                groups = current.groups.map { group ->
-                    if (group.isLoading) group.copy(isLoading = false) else group
-                },
-            )
-        }
+        _sourceState.update { it.withLoadingStopped() }
     }
 
     private fun cancelEpisodeStreamsJob() {
@@ -146,14 +135,7 @@ object PlayerStreamsRepository {
         val current = _episodeStreamsState.value
         if (current.isAnyLoading) {
             episodeStreamsRequestKey = null
-            _episodeStreamsState.update {
-                it.copy(
-                    isAnyLoading = false,
-                    groups = it.groups.map { group ->
-                        if (group.isLoading) group.copy(isLoading = false) else group
-                    },
-                )
-            }
+            _episodeStreamsState.update { it.withLoadingStopped() }
         }
     }
 
@@ -181,7 +163,6 @@ object PlayerStreamsRepository {
     }
 
     private fun fetchStreams(
-        panelName: String,
         type: String,
         videoId: String,
         season: Int?,
@@ -210,11 +191,9 @@ object PlayerStreamsRepository {
             cachedKey == requestKey &&
             (current.groups.isNotEmpty() || current.emptyStateReason != null || current.isAnyLoading)
         ) {
-            log.d { "skip $panelName request=$requestKey reason=already-active ${current.streamDiagnostics()}" }
             return
         }
 
-        log.d { "start $panelName request=$requestKey force=$forceRefresh previous=${current.streamDiagnostics()}" }
         setRequestKey(requestKey)
         jobHolder()?.cancel()
         stateFlow.value = StreamsUiState()
@@ -223,25 +202,17 @@ object PlayerStreamsRepository {
         val streamBadgeRules = StreamBadgeSettingsRepository.snapshot()
         val embeddedStreams = MetaDetailsRepository.findEmbeddedStreams(videoId)
         if (embeddedStreams.isNotEmpty()) {
-            log.d { "using embedded $panelName request=$requestKey streams=${embeddedStreams.size}" }
-            val group = AddonStreamGroup(
-                addonName = embeddedStreams.first().addonName,
-                addonId = "embedded",
-                streams = com.nuvio.app.features.streams.StreamTitlePreference.order(
-                    embeddedStreams, contentTitle, debridSettings.streamPreferences.preferMatchingReleaseTitles,
-                ),
-                isLoading = false,
+            val presentedGroup = embeddedStreamGroup(
+                embeddedStreams,
+                contentTitle,
+                debridSettings.streamPreferences.preferMatchingReleaseTitles,
+                streamBadgeRules,
             )
-            val presentedGroup = StreamBadgePresentation.apply(
-                groups = listOf(group),
-                rules = streamBadgeRules,
-            ).firstOrNull() ?: group
             stateFlow.value = StreamsUiState(
                 groups = listOf(presentedGroup),
                 activeAddonIds = setOf("embedded"),
                 isAnyLoading = false,
             )
-            log.d { "finish $panelName request=$requestKey reason=embedded ${stateFlow.value.streamDiagnostics()}" }
             return
         }
 
@@ -265,7 +236,6 @@ object PlayerStreamsRepository {
                 isAnyLoading = false,
                 emptyStateReason = com.nuvio.app.features.streams.StreamsEmptyStateReason.NoAddonsInstalled,
             )
-            log.d { "finish $panelName request=$requestKey reason=no-addons ${stateFlow.value.streamDiagnostics()}" }
             return
         }
 
@@ -287,10 +257,6 @@ object PlayerStreamsRepository {
                 isAnyLoading = false,
                 emptyStateReason = com.nuvio.app.features.streams.StreamsEmptyStateReason.NoCompatibleAddons,
             )
-            log.d {
-                "finish $panelName request=$requestKey reason=no-compatible-addons " +
-                    "installed=${installedAddons.size} ${stateFlow.value.streamDiagnostics()}"
-            }
             return
         }
 
@@ -305,10 +271,6 @@ object PlayerStreamsRepository {
         )
         // The same targets as the stream screen, so both share one search.
         val installedAddonOrder = streamAddons.map { it.addonName }
-        log.d {
-            "targets $panelName request=$requestKey installed=${installedAddons.size} " +
-                "compatible=${streamAddons.size} plugins=${pluginProviderGroups.size}"
-        }
         val initialGroups = StreamAutoPlaySelector.orderAddonStreams(streamAddons.map { addon ->
             AddonStreamGroup(
                 addonName = addon.addonName,
@@ -331,52 +293,17 @@ object PlayerStreamsRepository {
             activeAddonIds = initialGroups.map { it.addonId }.toSet(),
             isAnyLoading = isInitiallyLoading,
         )
-        log.d { "state $panelName request=$requestKey stage=initial ${stateFlow.value.streamDiagnostics()}" }
 
         val job = scope.launch {
             val installedAddonIds = streamAddons.map { it.addonId }.toSet()
             val installedAddonNames = installedAddonOrder.toSet()
-            val pluginRemainingByAddonId = pluginProviderGroups
-                .associate { it.addonId to it.scrapers.size }
-                .toMutableMap()
-            val pluginFirstErrorByAddonId = mutableMapOf<String, String>()
+            val pluginResults = PluginResultMerger(pluginProviderGroups)
 
-            fun presentStreamGroup(group: AddonStreamGroup): AddonStreamGroup {
-                val badgeGroup = StreamBadgePresentation.apply(
-                    groups = listOf(group),
-                    rules = streamBadgeRules,
-                ).firstOrNull() ?: group
-                return DebridStreamPresentation.apply(
-                    groups = listOf(badgeGroup),
-                    settings = debridSettings,
-                    contentTitle = contentTitle,
-                ).firstOrNull() ?: badgeGroup
-            }
+            fun presentGroup(group: AddonStreamGroup): AddonStreamGroup =
+                presentStreamGroup(group, streamBadgeRules, debridSettings, contentTitle)
 
-            fun publishStreamGroup(group: AddonStreamGroup) {
-                var nextState: StreamsUiState? = null
-                stateFlow.update { current ->
-                    val updated = StreamAutoPlaySelector.orderAddonStreams(
-                        groups = current.groups.map { currentGroup ->
-                            if (currentGroup.addonId == group.addonId) group else currentGroup
-                        },
-                        installedOrder = installedAddonOrder,
-                        preferredGroupIds = preferredGroupIds,
-                    )
-                    val anyLoading = updated.any { it.isLoading }
-                    current.copy(
-                        groups = updated,
-                        isAnyLoading = anyLoading,
-                        emptyStateReason = updated.toEmptyStateReason(anyLoading),
-                    ).also { nextState = it }
-                }
-                nextState?.let { state ->
-                    log.d {
-                        "state $panelName request=$requestKey stage=publish addon=${group.addonName} " +
-                            "streams=${group.streams.size} loading=${group.isLoading} " +
-                            "error=${!group.error.isNullOrBlank()} ${state.streamDiagnostics()}"
-                    }
-                }
+            fun publishGroup(addonId: String, transform: (AddonStreamGroup) -> AddonStreamGroup) {
+                stateFlow.update { it.withGroupUpdated(addonId, installedAddonOrder, preferredGroupIds, transform) }
             }
 
             StreamSearchSessions.search(
@@ -386,52 +313,13 @@ object PlayerStreamsRepository {
             ).collect { completion ->
                 when (completion) {
                     is StreamLoadCompletion.Addon -> {
-                        publishStreamGroup(presentStreamGroup(completion.group))
+                        val group = presentGroup(completion.group)
+                        publishGroup(group.addonId) { group }
                     }
 
                     is StreamLoadCompletion.PluginScraper -> {
-                        val remaining = (pluginRemainingByAddonId[completion.addonId] ?: 1) - 1
-                        pluginRemainingByAddonId[completion.addonId] = remaining.coerceAtLeast(0)
-                        if (!completion.error.isNullOrBlank() && pluginFirstErrorByAddonId[completion.addonId].isNullOrBlank()) {
-                            pluginFirstErrorByAddonId[completion.addonId] = completion.error
-                        }
-
-                        stateFlow.update { current ->
-                            val updated = StreamAutoPlaySelector.orderAddonStreams(
-                                groups = current.groups.map { group ->
-                                    if (group.addonId != completion.addonId) {
-                                        group
-                                    } else {
-                                        val mergedStreams = if (completion.streams.isEmpty()) {
-                                            group.streams
-                                        } else {
-                                            (group.streams + completion.streams).sortedForGroupedDisplay()
-                                        }
-                                        val stillLoading = remaining > 0
-                                        val finalError = if (mergedStreams.isEmpty() && !stillLoading) {
-                                            pluginFirstErrorByAddonId[completion.addonId]
-                                        } else {
-                                            null
-                                        }
-                                        presentStreamGroup(
-                                            group.copy(
-                                                streams = mergedStreams,
-                                                isLoading = stillLoading,
-                                                error = finalError,
-                                            ),
-                                        )
-                                    }
-                                },
-                                installedOrder = installedAddonOrder,
-                                preferredGroupIds = preferredGroupIds,
-                            )
-                            val anyLoading = updated.any { it.isLoading }
-                            current.copy(
-                                groups = updated,
-                                isAnyLoading = anyLoading,
-                                emptyStateReason = updated.toEmptyStateReason(anyLoading),
-                            )
-                        }
+                        val merge = pluginResults.merge(completion)
+                        publishGroup(completion.addonId) { presentGroup(merge(it)) }
                     }
                 }
             }
@@ -439,52 +327,14 @@ object PlayerStreamsRepository {
             // A search dropped before it finished leaves its remaining sources without a result.
             stateFlow.update { it.withoutPendingGroups() }
 
-            launch {
-                DirectDebridStreamPreparer.prepare(
-                    streams = stateFlow.value.groups
-                        .filter { it.addonId in installedAddonIds }
-                        .flatMap { it.streams },
-                    season = season,
-                    episode = episode,
-                    playerSettings = playerSettings,
-                    installedAddonNames = installedAddonNames,
-                ) { original, prepared ->
-                    stateFlow.update { current ->
-                        current.copy(
-                            groups = DirectDebridStreamPreparer.replacePreparedStream(
-                                groups = current.groups,
-                                original = original,
-                                prepared = prepared,
-                                eligibleGroupIds = installedAddonIds,
-                            ),
-                        )
-                    }
-                }
-            }
+            stateFlow.prepareDirectDebridStreams(installedAddonIds, season, episode, playerSettings, installedAddonNames)
         }
         setJob(job)
     }
 }
 
-private fun StreamsUiState.streamDiagnostics(): String {
-    val streamCount = groups.sumOf { it.streams.size }
-    val loadingCount = groups.count { it.isLoading }
-    val errorCount = groups.count { !it.error.isNullOrBlank() }
-    val sampleGroups = groups.take(4).joinToString(prefix = "[", postfix = "]") { group ->
-        buildString {
-            append(group.addonName)
-            append(':')
-            append(group.streams.size)
-            if (group.isLoading) append(":loading")
-            if (!group.error.isNullOrBlank()) append(":error")
-        }
-    }
-    val suffix = if (groups.size > 4) "+${groups.size - 4}" else ""
-    return "groups=${groups.size} streams=$streamCount isAnyLoading=$isAnyLoading " +
-        "loadingGroups=$loadingCount errorGroups=$errorCount empty=${emptyStateReason ?: "none"} " +
-        "sample=$sampleGroups$suffix"
-}
-
-private fun com.nuvio.app.features.addons.ManagedAddon.streamAddonInstanceId(manifestId: String): String =
-    "addon:$manifestId:$manifestUrl"
-
+private fun StreamsUiState.withLoadingStopped(): StreamsUiState =
+    copy(
+        isAnyLoading = false,
+        groups = groups.map { group -> if (group.isLoading) group.copy(isLoading = false) else group },
+    )

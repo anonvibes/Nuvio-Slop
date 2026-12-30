@@ -20,7 +20,6 @@ internal fun autoSyncNanoTime(): Long = autoSyncClockOrigin.elapsedNow().inWhole
  * from Media3 formats and from container indexes compare equally.
  */
 internal object AutoSyncTrackFlags {
-    const val SELECTION_FLAG_DEFAULT = 1
     const val SELECTION_FLAG_FORCED = 2
     const val ROLE_FLAG_COMMENTARY = 8
     const val ROLE_FLAG_SUBTITLE = 128
@@ -57,7 +56,7 @@ internal fun <K, V> MutableMap<K, V>.autoSyncPutIfAbsent(key: K, value: V): V? {
     return existing
 }
 
-/** Which HTTP client a request uses; Android keeps a dedicated client for container indexes. */
+/** Which HTTP client a request uses; container indexes have a dedicated client. */
 internal enum class AutoSyncHttpClientKind {
     /** Range requests into the video container: short timeouts, follows redirects. */
     CONTAINER_INDEX,

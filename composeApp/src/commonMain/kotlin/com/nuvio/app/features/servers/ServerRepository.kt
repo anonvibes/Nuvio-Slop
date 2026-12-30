@@ -7,7 +7,6 @@ import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,7 +18,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -105,11 +103,7 @@ object ServerRepository {
 
     fun session(connectionId: String): ServerSession? {
         val connection = connection(connectionId)?.takeIf { it.enabled } ?: return null
-        val token = synchronized(lock) {
-            tokens.getOrPut(connection.credentialRef) {
-                readCredential(connection.credentialRef) ?: return null
-            }
-        }
+        val token = token(connection.credentialRef) ?: return null
         return ServerSession(connection, token)
     }
 
@@ -123,14 +117,7 @@ object ServerRepository {
         val session = session(connectionId) ?: throw ServerException(ServerFailure.AUTH_REQUIRED)
         val provider = provider(session.connection) ?: throw ServerException(ServerFailure.UNSUPPORTED)
         return try {
-            val current = if (provider.renewalDue(session)) renewedAhead(provider, session) else session
-            try {
-                block(provider, current)
-            } catch (error: ServerException) {
-                if (error.failure != ServerFailure.AUTH_REQUIRED) throw error
-                val renewed = renewed(provider, current, error) ?: throw error
-                block(provider, renewed)
-            }.also {
+            runRenewing(provider, session, block).also {
                 if (startedGeneration != generation) throw CancellationException("Server scope changed")
                 setFailure(connectionId, null)
             }
@@ -154,6 +141,15 @@ object ServerRepository {
     ): T {
         val session = session(started.connection.id) ?: started
         val provider = provider(session.connection) ?: throw ServerException(ServerFailure.UNSUPPORTED)
+        return runRenewing(provider, session, block)
+    }
+
+    /** Renews ahead of time when due, and once more if the server still rejects the token. */
+    private suspend fun <T> runRenewing(
+        provider: ServerProvider,
+        session: ServerSession,
+        block: suspend (ServerProvider, ServerSession) -> T,
+    ): T {
         val current = if (provider.renewalDue(session)) renewedAhead(provider, session) else session
         return try {
             block(provider, current)
@@ -246,7 +242,6 @@ object ServerRepository {
         writeCredential(connection.credentialRef, token)
         saveConnections(
             _uiState.value.connections.filterNot { it.id == connection.id } + connection,
-            invalidate = true,
         )
         setFailure(connection.id, null)
     }
@@ -281,15 +276,13 @@ object ServerRepository {
     fun remove(connectionId: String) {
         val connection = connection(connectionId) ?: return
         val session = session(connectionId)
-        saveConnections(_uiState.value.connections.filterNot { it.id == connectionId }, invalidate = true)
+        saveConnections(_uiState.value.connections.filterNot { it.id == connectionId })
         deleteCredential(connection.credentialRef)
         setFailure(connectionId, null)
         if (session != null) {
             scope.launch {
-                withContext(NonCancellable) {
-                    withTimeoutOrNull(5_000L) {
-                        runCatching { provider(connection)?.signOut(session) }
-                    }
+                withTimeoutOrNull(5_000L) {
+                    runCatching { provider(connection)?.signOut(session) }
                 }
             }
         }
@@ -343,7 +336,7 @@ object ServerRepository {
             setFailure(removed.id, null)
         }
         syncState = ServerSyncState(pendingPush = false, syncedKeys = keys.toList())
-        if (changed || connections != current) saveConnections(connections, invalidate = true, local = false)
+        if (changed || connections != current) saveConnections(connections, local = false)
         persistSyncState()
         return true
     }
@@ -372,10 +365,10 @@ object ServerRepository {
     private fun updateConnection(connectionId: String, transform: (ServerConnection) -> ServerConnection) {
         ensureLoaded()
         val connections = _uiState.value.connections.map { if (it.id == connectionId) transform(it) else it }
-        saveConnections(connections, invalidate = true)
+        saveConnections(connections)
     }
 
-    private fun saveConnections(connections: List<ServerConnection>, invalidate: Boolean, local: Boolean = true) {
+    private fun saveConnections(connections: List<ServerConnection>, local: Boolean = true) {
         val profileId = loadedProfileId ?: return
         if (local) {
             syncState = syncState.copy(pendingPush = true)
@@ -388,9 +381,7 @@ object ServerRepository {
                 json.encodeToString(ListSerializer(ServerConnection.serializer()), connections),
             )
         }.onFailure { log.w(it) { "Unable to save server connections" } }
-        if (invalidate) {
-            generation++
-            }
+        generation++
         _uiState.update { it.copy(connections = connections, revision = it.revision + 1) }
         if (local) _localChanges.tryEmit(profileId)
     }

@@ -39,13 +39,6 @@ class CustomThemeColorsTest {
     }
 
     @Test
-    fun editingOneStopPreservesTheOtherStops() {
-        val colors = CustomThemeColors(0x112233, 0x445566, 0x778899)
-        assertEquals(CustomThemeColors(0x112233, 0xABCDEF, 0x778899), colors.withColor(1, 0xABCDEF))
-        assertEquals(colors, colors.withColor(3, 0xABCDEF))
-    }
-
-    @Test
     fun customPaletteUsesSavedStopsAndReadableForegrounds() {
         val palette = ThemeColors.getColorPalette(AppTheme.CUSTOM, CustomThemeColors(0xFF0000, 0xFFFFFF, 0x000000))
 

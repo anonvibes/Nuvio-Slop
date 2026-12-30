@@ -4,7 +4,6 @@ import com.nuvio.app.features.debrid.DebridStreamPresentation.isManagedDebridStr
 import com.nuvio.app.features.streams.StreamClientResolve
 import com.nuvio.app.features.streams.StreamClientResolveParsed
 import com.nuvio.app.features.streams.StreamDebridCacheState
-import com.nuvio.app.features.streams.StreamBadge
 import com.nuvio.app.features.streams.StreamItem
 
 class DebridStreamFormatter(
@@ -12,22 +11,15 @@ class DebridStreamFormatter(
 ) {
     private val whitespaceRegex = Regex("\\s+")
 
-    fun format(
-        stream: StreamItem,
-        settings: DebridSettings,
-    ): StreamItem = format(stream, settings, facts = null)
-
     /** [facts] are the ones computed while filtering; without them they are computed here. */
     internal fun format(
         stream: StreamItem,
         settings: DebridSettings,
-        facts: DebridStreamFacts?,
+        facts: DebridStreamFacts? = null,
     ): StreamItem {
         if (!stream.isManagedDebridStream) return stream
-        val matchedBadges = stream.badges
         val values = buildValues(
             stream = stream,
-            matchedBadges = matchedBadges,
             facts = facts ?: DebridStreamMetadata.facts(
                 stream = stream,
                 preferences = DebridStreamMetadata.effectivePreferences(settings),
@@ -48,13 +40,11 @@ class DebridStreamFormatter(
         return stream.copy(
             name = formattedName.ifBlank { stream.name ?: DebridProviders.displayName(serviceId(stream)) },
             description = formattedDescription.ifBlank { stream.description ?: stream.title },
-            badges = stream.badges,
         )
     }
 
     private fun buildValues(
         stream: StreamItem,
-        matchedBadges: List<StreamBadge>,
         facts: DebridStreamFacts,
     ): Map<String, Any?> {
         val resolve = stream.clientResolve
@@ -62,13 +52,13 @@ class DebridStreamFormatter(
         val parsed = raw?.parsed
         val seasons = parsed?.seasons.orEmpty()
         val episodes = parsed?.episodes.orEmpty()
-        val season = resolve?.season ?: seasons.singleOrFirstOrNull()
-        val episode = resolve?.episode ?: episodes.singleOrFirstOrNull()
+        val season = resolve?.season ?: seasons.firstOrNull()
+        val episode = resolve?.episode ?: episodes.firstOrNull()
         val visualTags = facts.visualTags.mapNotUnknown { it.label }
         val audioTags = facts.audioTags.mapNotUnknown { it.label }
         val audioChannels = facts.audioChannels.mapNotUnknown { it.label }
         val edition = parsed?.edition ?: buildEdition(parsed)
-        val matchedBadgeNames = matchedBadges.map { it.name }
+        val matchedBadgeNames = stream.badges.map { it.name }
 
         return linkedMapOf(
             "stream.title" to (parsed?.parsedTitle ?: resolve?.title ?: stream.title),
@@ -153,9 +143,6 @@ class DebridStreamFormatter(
 
     private fun formatSeasons(seasons: List<Int>): String =
         seasons.joinToString(" | ") { "S${it.twoDigits()}" }
-
-    private fun List<Int>.singleOrFirstOrNull(): Int? =
-        singleOrNull() ?: firstOrNull()
 
     private fun Int.twoDigits(): String = toString().padStart(2, '0')
 

@@ -50,7 +50,7 @@ Pop-Location
 
 The debug executable is `desktop-ui/src-tauri/target/debug/nuvio-desktop-shell.exe`. It embeds the frontend assets and reads the staged Kotlin JARs and native resources from `desktop-ui/src-tauri/resources/backend/`. Development resolves Java from `NUVIO_BRIDGE_JAVA`, a staged runtime, `JAVA_HOME`, or PATH. A future release must bundle a private Java runtime; release builds do not depend on the user's Java installation.
 
-Close the original Compose app before using the source preview: the two implementations share Kotlin storage and background services. Development keeps the separate preview Tauri identifier. Generated release configuration uses the original production identifier and Windows MSI upgrade identity. Generated JARs, native files, frontend output and Cargo output are ignored by Git. Release packages and updater signatures are produced in CI; local installer packaging is for testing only.
+Close the original Compose app before using the source preview: the two implementations share Kotlin storage and background services. Development keeps the separate preview Tauri identifier. The release configuration uses the original production identifier. Generated JARs, native files, frontend output and Cargo output are ignored by Git. Release packages and updater signatures are produced in CI; local installer packaging is for testing only.
 
 ## Windows player check
 

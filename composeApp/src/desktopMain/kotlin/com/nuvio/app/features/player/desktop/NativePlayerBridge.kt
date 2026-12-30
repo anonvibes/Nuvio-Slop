@@ -2,6 +2,7 @@ package com.nuvio.app.features.player.desktop
 
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.storage.DesktopCache
+import com.nuvio.app.features.p2p.DesktopEngineLibrary
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -96,12 +97,9 @@ internal object NativePlayerBridge {
     /** macOS only: title, episode line, and poster for the system now-playing widget (Control Center). */
     external fun setNowPlayingMetadata(handle: Long, title: String, subtitle: String, artworkUrl: String)
     external fun requestFocus(handle: Long)
-    external fun beginWindowDrag(handle: Long)
-    external fun setWindowResizable(windowHwnd: Long, enabled: Boolean)
     external fun setWindowAspectRatio(windowHwnd: Long, ratio: Float)
     /** Windows only: keep an internal AWT runtime host out of shell navigation. */
     external fun excludeWindowFromTaskSwitcher(windowHwnd: Long)
-    external fun layoutNativeSubviews(handle: Long)
     /** Windows PiP is created in the native container's DPI mode. */
     external fun enterPictureInPicture(handle: Long, title: String, aspectRatio: Float): Boolean
     external fun updatePictureInPicture(handle: Long, title: String, aspectRatio: Float)
@@ -114,9 +112,7 @@ internal object NativePlayerBridge {
     external fun seekTo(handle: Long, positionMs: Long)
     external fun seekBy(handle: Long, offsetMs: Long)
     external fun setSpeed(handle: Long, speed: Float)
-    external fun adjustVolume(handle: Long, delta: Float)
     external fun setVolume(handle: Long, level: Float)
-    external fun volume(handle: Long): Float
     external fun setResizeMode(handle: Long, mode: Int)
     external fun durationMs(handle: Long): Long
     external fun positionMs(handle: Long): Long
@@ -179,24 +175,18 @@ internal object NativePlayerBridge {
 
     val controlsPageUrl: String by lazy {
         ensureLoaded()
-        controlsPageAssets.url
+        controlsPageAssetsUrl
     }
-    private val controlsPageAssets: ControlsPageAssets by lazy { exportControlsPageAssets() }
+    private val controlsPageAssetsUrl: String by lazy { exportControlsPageAssets() }
 
     fun preloadAsync() {
         if (!preloadStarted.compareAndSet(false, true)) return
-        Thread {
-            val controlsPage = runCatching { controlsPageAssets }
-                .getOrNull()
-                ?: return@Thread
-            if (DesktopHostOs.current == DesktopHostOs.WINDOWS) {
-                runCatching { warmupWebView2(controlsPage.url) }
-                runCatching { shutdownWebView2Warmup() }
-            }
-        }.apply {
-            name = "nuvio-native-player-preload"
-            isDaemon = true
-            start()
+        val controlsPage = runCatching { controlsPageAssetsUrl }
+            .getOrNull()
+            ?: return
+        if (DesktopHostOs.current == DesktopHostOs.WINDOWS) {
+            runCatching { warmupWebView2(controlsPage) }
+            runCatching { shutdownWebView2Warmup() }
         }
     }
 
@@ -207,7 +197,7 @@ internal object NativePlayerBridge {
         }
 
         val libraryName = nativeLibraryName(platform)
-        val platformDir = nativeDirectoryName(platform)
+        val platformDir = DesktopEngineLibrary.directoryName(platform)
 
         findAppResourcesLibrary(platform, platformDir, libraryName)?.let { appResourceLibrary ->
             loadNativeRuntimeDependencies(platform, appResourceLibrary.parentFile)
@@ -300,13 +290,6 @@ internal object NativePlayerBridge {
             }
     }
 
-    private fun nativeDirectoryName(platform: DesktopHostOs): String =
-        when (platform) {
-            DesktopHostOs.MACOS -> "macos"
-            DesktopHostOs.WINDOWS -> "windows"
-            DesktopHostOs.LINUX, DesktopHostOs.UNKNOWN -> "unknown"
-        }
-
     private fun nativeLibraryName(platform: DesktopHostOs): String =
         when (platform) {
             DesktopHostOs.MACOS -> "libplayer_bridge.dylib"
@@ -314,7 +297,7 @@ internal object NativePlayerBridge {
             DesktopHostOs.LINUX, DesktopHostOs.UNKNOWN -> "player_bridge"
         }
 
-    private fun exportControlsPageAssets(): ControlsPageAssets {
+    private fun exportControlsPageAssets(): String {
         val files = linkedMapOf(
             "controls.html" to readResourceBytes("/player-ui/controls.html"),
             "controls.css" to readTextResource("/player-ui/controls.css")
@@ -338,9 +321,7 @@ internal object NativePlayerBridge {
             ),
         )
         val root = DesktopCache.installVersionedFiles("player-ui", files).toFile()
-        return ControlsPageAssets(
-            url = root.resolve("controls.html").toURI().toASCIIString(),
-        )
+        return root.resolve("controls.html").toURI().toASCIIString()
     }
 
     private fun nativePlayerFontFaces(): String =
@@ -372,23 +353,11 @@ internal object NativePlayerBridge {
         readResourceBytes(resource).toString(Charsets.UTF_8)
 
     private fun readResourceBytes(resource: String): ByteArray =
-        resourceBytesOrNull(resource) ?: error("Missing native player resource: $resource")
-
-    private fun resourceBytesOrNull(resource: String): ByteArray? =
         NativePlayerBridge::class.java.getResourceAsStream(resource)?.use { it.readBytes() }
-
-    private data class ControlsPageAssets(
-        val url: String,
-    )
+            ?: error("Missing native player resource: $resource")
 }
 
 internal fun preloadNativePlayerBridgeAsync() {
-    if (DesktopHostOs.current != DesktopHostOs.MACOS &&
-        DesktopHostOs.current != DesktopHostOs.WINDOWS
-    ) {
-        return
-    }
-
     // Merely referencing NativePlayerBridge triggers its `init` block, which extracts
     // and loads the native player libraries from disk — expensive I/O that must not
     // run on the caller's thread, since this is invoked from main() before the app

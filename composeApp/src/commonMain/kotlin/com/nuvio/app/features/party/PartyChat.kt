@@ -60,8 +60,6 @@ object PartyChat {
     private val _unread = MutableStateFlow(0)
     val unread: StateFlow<Int> = _unread.asStateFlow()
 
-    val draft = MutableStateFlow("")
-
     private var room: PartyChatRoom? = null
     private val ownMemberIds = mutableSetOf<String>()
     private var loaded = false
@@ -204,7 +202,6 @@ object PartyChat {
         room = null
         ownMemberIds.clear()
         loaded = false
-        draft.value = ""
         _messages.value = emptyList()
         _unread.value = 0
     }

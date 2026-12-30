@@ -213,18 +213,15 @@ internal class StreamStartupWarmupEngine(
         private val REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
 
         /** Start of the file, its end (where Matroska/MP4 indexes usually live) and the estimated resume area. */
-        fun warmRanges(sizeBytes: Long, resumeFraction: Double?): List<LongRange> {
+        fun warmRanges(sizeBytes: Long, resumeFraction: Double): List<LongRange> {
             if (sizeBytes <= 0L) return emptyList()
             val last = sizeBytes - 1
             val ranges = mutableListOf(0L..minOf(HEAD_BYTES - 1, last))
             if (sizeBytes > HEAD_BYTES) ranges += maxOf(HEAD_BYTES, sizeBytes - TAIL_BYTES)..last
-            val fraction = resumeFraction?.takeIf { it > 0.0 && it < 1.0 }
-            if (fraction != null) {
-                val offset = (sizeBytes * fraction).toLong()
-                val from = (offset - RESUME_BEFORE_BYTES).coerceIn(0L, last)
-                val to = (offset + RESUME_AFTER_BYTES - 1).coerceIn(from, last)
-                if (ranges.none { from >= it.first && to <= it.last }) ranges += from..to
-            }
+            val offset = (sizeBytes * resumeFraction).toLong()
+            val from = (offset - RESUME_BEFORE_BYTES).coerceIn(0L, last)
+            val to = (offset + RESUME_AFTER_BYTES - 1).coerceIn(from, last)
+            if (ranges.none { from >= it.first && to <= it.last }) ranges += from..to
             return ranges
         }
 

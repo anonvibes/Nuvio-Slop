@@ -37,19 +37,23 @@ internal fun SimklSyncSnapshot.toSimklWatchedProjection(): SimklWatchedProjectio
             ?: parseSimklUtcEpochMs(entry.addedToWatchlistAt)
             ?: 0L
 
+        fun watchedItem(watchedAt: Long, season: Int? = null, episode: Int? = null) = WatchedItem(
+            id = contentId,
+            type = contentType,
+            name = title,
+            poster = poster,
+            releaseInfo = media.year?.toString(),
+            season = season,
+            episode = episode,
+            trackingProviderId = TrackingProviderId.SIMKL.storageId,
+            trackingProviderItemId = trackingProviderItemId,
+            trackingSourceUrl = trackingSourceUrl,
+            markedAtEpochMs = watchedAt,
+        )
+
         if (entry.isMovieEntry()) {
             if (entry.lastWatchedAt != null || entry.status == SimklListStatus.COMPLETED) {
-                watchedItems += WatchedItem(
-                    id = contentId,
-                    type = contentType,
-                    name = title,
-                    poster = poster,
-                    releaseInfo = media.year?.toString(),
-                    trackingProviderId = TrackingProviderId.SIMKL.storageId,
-                    trackingProviderItemId = trackingProviderItemId,
-                    trackingSourceUrl = trackingSourceUrl,
-                    markedAtEpochMs = lastWatchedAt,
-                )
+                watchedItems += watchedItem(lastWatchedAt)
             }
             return@forEach
         }
@@ -61,36 +65,14 @@ internal fun SimklSyncSnapshot.toSimklWatchedProjection(): SimklWatchedProjectio
                 val episodeNumber = episode.tvdb?.episode ?: episode.number ?: return@episodeLoop
                 val watchedAt = parseSimklUtcEpochMs(episode.watchedAt) ?: return@episodeLoop
                 hasEpisodeHistory = true
-                watchedItems += WatchedItem(
-                    id = contentId,
-                    type = contentType,
-                    name = title,
-                    poster = poster,
-                    releaseInfo = media.year?.toString(),
-                    season = seasonNumber,
-                    episode = episodeNumber,
-                    trackingProviderId = TrackingProviderId.SIMKL.storageId,
-                    trackingProviderItemId = trackingProviderItemId,
-                    trackingSourceUrl = trackingSourceUrl,
-                    markedAtEpochMs = watchedAt,
-                )
+                watchedItems += watchedItem(watchedAt, seasonNumber, episodeNumber)
             }
         }
 
         if (entry.status == SimklListStatus.COMPLETED) {
             fullyWatched += watchedItemKey(contentType, contentId)
             if (!hasEpisodeHistory) {
-                watchedItems += WatchedItem(
-                    id = contentId,
-                    type = contentType,
-                    name = title,
-                    poster = poster,
-                    releaseInfo = media.year?.toString(),
-                    trackingProviderId = TrackingProviderId.SIMKL.storageId,
-                    trackingProviderItemId = trackingProviderItemId,
-                    trackingSourceUrl = trackingSourceUrl,
-                    markedAtEpochMs = lastWatchedAt,
-                )
+                watchedItems += watchedItem(lastWatchedAt)
             }
         }
     }
@@ -228,9 +210,7 @@ internal fun SimklSyncSnapshot.enrichMediaReference(reference: TrackingMediaRefe
     } ?: return reference
     val media = entry.media ?: return reference
     val kind = when {
-        entry.mediaType == SimklMediaType.MOVIES -> TrackingMediaKind.MOVIE
-        entry.mediaType == SimklMediaType.ANIME && entry.animeType == "movie" -> TrackingMediaKind.MOVIE
-        entry.mediaType == SimklMediaType.SHOWS -> TrackingMediaKind.SHOW
+        entry.isMovieEntry() -> TrackingMediaKind.MOVIE
         entry.mediaType == SimklMediaType.ANIME -> TrackingMediaKind.ANIME
         else -> TrackingMediaKind.SHOW
     }
@@ -264,47 +244,32 @@ internal fun SimklMedia.canonicalContentId(): String? =
  * - [SimklAnimeIdPreference.IMDB]: standard fallback (IMDB wins, seasons get grouped)
  * - [SimklAnimeIdPreference.MAL]: prefer MAL ID so each season is separate
  * - [SimklAnimeIdPreference.KITSU]: prefer Kitsu ID so each season is separate
- *
- * The function is also available without the preference parameter for call-sites that
- * don't have anime context (movies/shows always use the default chain).
  */
 internal fun SimklMedia.canonicalContentId(animeIdPreference: SimklAnimeIdPreference): String? {
-    val hasAnimeIds = !ids.idValue("mal").isNullOrBlank() ||
-        !ids.idValue("kitsu").isNullOrBlank() ||
-        !ids.idValue("anidb").isNullOrBlank()
+    val hasAnimeIds = listOf("mal", "kitsu", "anidb").any { ids.idValue(it) != null }
 
     if (hasAnimeIds) {
         when (animeIdPreference) {
-            SimklAnimeIdPreference.MAL -> {
-                ids.idValue("mal")?.takeIf(String::isNotBlank)?.let { return "mal:$it" }
-                ids.idValue("kitsu")?.takeIf(String::isNotBlank)?.let { return "kitsu:$it" }
-                ids.idValue("anidb")?.takeIf(String::isNotBlank)?.let { return "anidb:$it" }
-            }
-            SimklAnimeIdPreference.KITSU -> {
-                ids.idValue("kitsu")?.takeIf(String::isNotBlank)?.let { return "kitsu:$it" }
-                ids.idValue("mal")?.takeIf(String::isNotBlank)?.let { return "mal:$it" }
-                ids.idValue("anidb")?.takeIf(String::isNotBlank)?.let { return "anidb:$it" }
-            }
-            SimklAnimeIdPreference.TVDB -> {
-                ids.idValue("tvdb")?.takeIf(String::isNotBlank)?.let { return "tvdb:$it" }
-            }
+            SimklAnimeIdPreference.MAL ->
+                (prefixedId("mal") ?: prefixedId("kitsu") ?: prefixedId("anidb"))?.let { return it }
+            SimklAnimeIdPreference.KITSU ->
+                (prefixedId("kitsu") ?: prefixedId("mal") ?: prefixedId("anidb"))?.let { return it }
+            SimklAnimeIdPreference.TVDB -> prefixedId("tvdb")?.let { return it }
             SimklAnimeIdPreference.IMDB -> Unit
         }
     }
     // Standard fallback chain
-    return when {
-        !ids.idValue("imdb").isNullOrBlank() -> ids.idValue("imdb")
-        !ids.idValue("tmdb").isNullOrBlank() -> "tmdb:${ids.idValue("tmdb")}"
-        !ids.idValue("tvdb").isNullOrBlank() -> "tvdb:${ids.idValue("tvdb")}"
-        !ids.idValue("kitsu").isNullOrBlank() -> "kitsu:${ids.idValue("kitsu")}"
-        !ids.idValue("mal").isNullOrBlank() -> "mal:${ids.idValue("mal")}"
-        !ids.idValue("anidb").isNullOrBlank() -> "anidb:${ids.idValue("anidb")}"
-        !ids.idValue("anilist").isNullOrBlank() -> "anilist:${ids.idValue("anilist")}"
-        !ids.idValue("kitsu").isNullOrBlank() -> "kitsu:${ids.idValue("kitsu")}"
-        !ids.simklIdValue().isNullOrBlank() -> "simkl:${ids.simklIdValue()}"
-        else -> null
-    }
+    return ids.idValue("imdb")
+        ?: prefixedId("tmdb")
+        ?: prefixedId("tvdb")
+        ?: prefixedId("kitsu")
+        ?: prefixedId("mal")
+        ?: prefixedId("anidb")
+        ?: prefixedId("anilist")
+        ?: ids.simklIdValue()?.let { "simkl:$it" }
 }
+
+private fun SimklMedia.prefixedId(name: String): String? = ids.idValue(name)?.let { "$name:$it" }
 
 /**
  * Returns all content IDs (IMDB, MAL, AniDB, AniList, Kitsu, etc.) that this media entry
@@ -321,36 +286,18 @@ private fun SimklMedia.alternateContentIds(): Set<String> {
     } else {
         SimklAnimeIdPreference.IMDB
     }
+    fun allIds(): Set<String> = buildSet {
+        ids.idValue("imdb")?.let(::add)
+        listOf("tmdb", "tvdb", "mal", "anidb", "anilist", "kitsu").forEach { name -> prefixedId(name)?.let(::add) }
+        ids.simklIdValue()?.let { add("simkl:$it") }
+    }
     return when (preference) {
-        SimklAnimeIdPreference.IMDB -> buildSet {
-            ids.idValue("imdb")?.takeIf(String::isNotBlank)?.let(::add)
-            ids.idValue("tmdb")?.takeIf(String::isNotBlank)?.let { add("tmdb:$it") }
-            ids.idValue("tvdb")?.takeIf(String::isNotBlank)?.let { add("tvdb:$it") }
-            ids.idValue("mal")?.takeIf(String::isNotBlank)?.let { add("mal:$it") }
-            ids.idValue("anidb")?.takeIf(String::isNotBlank)?.let { add("anidb:$it") }
-            ids.idValue("anilist")?.takeIf(String::isNotBlank)?.let { add("anilist:$it") }
-            ids.idValue("kitsu")?.takeIf(String::isNotBlank)?.let { add("kitsu:$it") }
-            ids.simklIdValue()?.takeIf(String::isNotBlank)?.let { add("simkl:$it") }
-        }
-        SimklAnimeIdPreference.MAL -> buildSet {
-            ids.idValue("mal")?.takeIf(String::isNotBlank)?.let { add("mal:$it") }
-            ids.idValue("kitsu")?.takeIf(String::isNotBlank)?.let { add("kitsu:$it") }
-            ids.idValue("anidb")?.takeIf(String::isNotBlank)?.let { add("anidb:$it") }
-        }
-        SimklAnimeIdPreference.KITSU -> buildSet {
-            ids.idValue("kitsu")?.takeIf(String::isNotBlank)?.let { add("kitsu:$it") }
-            ids.idValue("mal")?.takeIf(String::isNotBlank)?.let { add("mal:$it") }
-            ids.idValue("anidb")?.takeIf(String::isNotBlank)?.let { add("anidb:$it") }
-        }
+        SimklAnimeIdPreference.IMDB -> allIds()
+        SimklAnimeIdPreference.MAL -> listOfNotNull(prefixedId("mal"), prefixedId("kitsu"), prefixedId("anidb")).toSet()
+        SimklAnimeIdPreference.KITSU -> listOfNotNull(prefixedId("kitsu"), prefixedId("mal"), prefixedId("anidb")).toSet()
         SimklAnimeIdPreference.TVDB -> buildSet {
-            ids.idValue("tvdb")?.takeIf(String::isNotBlank)?.let { add("tvdb:$it") }
-            ids.idValue("imdb")?.takeIf(String::isNotBlank)?.let(::add)
-            ids.idValue("tmdb")?.takeIf(String::isNotBlank)?.let { add("tmdb:$it") }
-            ids.idValue("mal")?.takeIf(String::isNotBlank)?.let { add("mal:$it") }
-            ids.idValue("anidb")?.takeIf(String::isNotBlank)?.let { add("anidb:$it") }
-            ids.idValue("anilist")?.takeIf(String::isNotBlank)?.let { add("anilist:$it") }
-            ids.idValue("kitsu")?.takeIf(String::isNotBlank)?.let { add("kitsu:$it") }
-            ids.simklIdValue()?.takeIf(String::isNotBlank)?.let { add("simkl:$it") }
+            prefixedId("tvdb")?.let(::add)
+            addAll(allIds())
         }
     }
 }
@@ -475,16 +422,7 @@ internal fun SimklMedia.simklTrackingProviderItemId(): String? =
 internal fun SimklLibraryEntry.matchesContentId(contentId: String): Boolean {
     val media = media ?: return false
     if (media.canonicalContentId().equals(contentId, ignoreCase = true)) return true
-    val parsed = parseTrackingExternalIds(contentId)
-    val candidateIds = media.toTrackingExternalIds()
-    return (parsed.simkl != null && parsed.simkl == candidateIds.simkl) ||
-        (!parsed.imdb.isNullOrBlank() && parsed.imdb.equals(candidateIds.imdb, ignoreCase = true)) ||
-        (parsed.tmdb != null && parsed.tmdb == candidateIds.tmdb) ||
-        (!parsed.tvdb.isNullOrBlank() && parsed.tvdb.equals(candidateIds.tvdb, ignoreCase = true)) ||
-        (parsed.mal != null && parsed.mal == candidateIds.mal) ||
-        (parsed.anidb != null && parsed.anidb == candidateIds.anidb) ||
-        (parsed.anilist != null && parsed.anilist == candidateIds.anilist) ||
-        (parsed.kitsu != null && parsed.kitsu == candidateIds.kitsu)
+    return parseTrackingExternalIds(contentId).sharesIdentityWith(media.toTrackingExternalIds())
 }
 
 private fun TrackingExternalIds.sharesIdentityWith(other: TrackingExternalIds): Boolean =
@@ -516,10 +454,9 @@ private fun daysInMonths(year: Int): IntArray = if (year.isLeapYear()) {
  * - episode number=7 (not 20)
  * - no season (flat/absolute numbering)
  *
- * Returns the reference unchanged if:
- * - Not anime
- * - No catalog videoId
- * - VideoId doesn't have an anime-tracker prefix with episode number
+ * A reference that is not anime is returned unchanged. Without a catalog videoId carrying an
+ * anime-tracker prefix and episode number, episode 1 is set when the reference has none, and
+ * anime-specific IDs are stripped when it uses season coordinates.
  */
 internal fun TrackingMediaReference.resolveAnimeEpisodeForSimkl(): TrackingMediaReference {
     if (kind != TrackingMediaKind.ANIME) return this
@@ -537,18 +474,7 @@ internal fun TrackingMediaReference.resolveAnimeEpisodeForSimkl(): TrackingMedia
     // Override IDs: use ONLY the anime-specific ID from videoId.
     // Clear all other IDs to prevent Simkl from matching a wrong entry
     // (e.g. shared anidb/anilist IDs from the enriched parent entry).
-    val videoIds = parseTrackingExternalIds("${parsed.prefix}:${parsed.id}")
-    val overriddenIds = TrackingExternalIds(
-        imdb = null,
-        tmdb = null,
-        tvdb = null,
-        trakt = null,
-        simkl = null,
-        mal = videoIds.mal,
-        anidb = videoIds.anidb,
-        anilist = videoIds.anilist,
-        kitsu = videoIds.kitsu,
-    )
+    val overriddenIds = parseTrackingExternalIds("${parsed.prefix}:${parsed.id}")
 
     // Override episode: use absolute number from videoId, drop season
     return copy(
@@ -595,7 +521,7 @@ internal fun isWatchedByAnimeVideoId(
     val parsedIds = parseTrackingExternalIds("${parsed.prefix}:${parsed.id}")
     val entry = snapshot.entries.firstOrNull { entry ->
         entry.mediaType == SimklMediaType.ANIME &&
-            entry.media?.toTrackingExternalIds()?.sharesAnimeIdentityWith(parsedIds) == true
+            entry.media?.toTrackingExternalIds()?.sharesIdentityWith(parsedIds) == true
     } ?: return false
 
     val targetEpisodeNumber = parsed.episodeNumber ?: episode
@@ -605,12 +531,6 @@ internal fun isWatchedByAnimeVideoId(
         }
     }
 }
-
-private fun TrackingExternalIds.sharesAnimeIdentityWith(other: TrackingExternalIds): Boolean =
-    (mal != null && mal == other.mal) ||
-        (anidb != null && anidb == other.anidb) ||
-        (anilist != null && anilist == other.anilist) ||
-        (kitsu != null && kitsu == other.kitsu)
 
 private val SIMKL_ANIME_VIDEO_ID_PREFIXES = setOf("mal", "anidb", "anilist", "kitsu")
 

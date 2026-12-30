@@ -25,15 +25,9 @@ object DebridStreamPresentation {
                 visibleStreams, contentTitle, settings.streamPreferences.preferMatchingReleaseTitles,
             ))
 
-            val shouldFormatStreams = settings.hasCustomStreamFormatting ||
-                debridStreams.any { stream -> stream.badges.isNotEmpty() }
             val presentedDebridStreams = applyPreferencesWithFacts(debridStreams, settings, contentTitle)
                 .map { (stream, facts) ->
-                    if (shouldFormatStreams) {
-                        formatter.format(stream, settings, facts)
-                    } else {
-                        stream
-                    }
+                    formatter.format(stream, settings, facts)
                 }
             val passthroughStreams = visibleStreams.filterNot { stream -> stream.isManagedDebridStream }
 
@@ -181,8 +175,6 @@ internal object DebridStreamMetadata {
         RegexOption.IGNORE_CASE,
     )
     private val notReleaseGroups = setOf("dl", "rip", "ray", "hd")
-    private val nonAlphanumericRegex = Regex("[^a-z0-9]")
-    private val nonAlphanumericOrPlusRegex = Regex("[^a-z0-9+]")
     private val resolutionTokens = listOf(
         resolutionRegex("2160p?") to DebridStreamResolution.P2160,
         resolutionRegex("1440p?") to DebridStreamResolution.P1440,
@@ -199,26 +191,6 @@ internal object DebridStreamMetadata {
         resolutionRegex("sd") to DebridStreamResolution.P480,
     )
 
-    // Words release names use for each language besides its code. Short words that are common in
-    // titles ("por", "chi", "fra") are left out so a title is not read as a language.
-    private val languageAliases = mapOf(
-        DebridStreamLanguage.EN to listOf("eng", "english"),
-        DebridStreamLanguage.HI to listOf("hin", "hindi"),
-        DebridStreamLanguage.IT to listOf("ita", "italian", "italiano"),
-        DebridStreamLanguage.ES to listOf("spa", "esp", "spanish", "espanol", "castellano"),
-        DebridStreamLanguage.FR to listOf("fre", "french", "truefrench"),
-        DebridStreamLanguage.DE to listOf("ger", "deu", "german", "deutsch"),
-        DebridStreamLanguage.PT to listOf("portuguese", "portugues"),
-        DebridStreamLanguage.PL to listOf("pol", "polish"),
-        DebridStreamLanguage.CS to listOf("cze", "czech"),
-        DebridStreamLanguage.LA to listOf("latino"),
-        DebridStreamLanguage.JA to listOf("jpn", "japanese"),
-        DebridStreamLanguage.KO to listOf("kor", "korean"),
-        DebridStreamLanguage.ZH to listOf("chinese"),
-    )
-    private val languageRegexes = DebridStreamLanguage.entries.map { language ->
-        language to languageRegex(listOf(language.code) + languageAliases[language].orEmpty())
-    }
     private val nonAlphanumericRunRegex = Regex("[^a-z0-9]+")
 
     fun effectivePreferences(settings: DebridSettings): DebridStreamPreferences {
@@ -404,8 +376,8 @@ internal object DebridStreamMetadata {
     private fun streamVisualTags(parsedHdr: List<String>, searchText: String): List<DebridStreamVisualTag> {
         val text = (parsedHdr + searchText).joinToString(" ").lowercase()
         val tags = mutableListOf<DebridStreamVisualTag>()
-        val hasDv = parsedHdr.any { it.isDolbyVisionToken() } || dolbyVisionRegex.containsMatchIn(searchText)
-        val hasHdr = parsedHdr.any { it.isHdrToken() } || hdrRegex.containsMatchIn(searchText)
+        val hasDv = dolbyVisionRegex.containsMatchIn(searchText)
+        val hasHdr = hdrRegex.containsMatchIn(searchText)
         if (hasDv && hasHdr) tags += DebridStreamVisualTag.HDR_DV
         if (hasDv && !hasHdr) tags += DebridStreamVisualTag.DV_ONLY
         if (hasHdr && !hasDv) tags += DebridStreamVisualTag.HDR_ONLY
@@ -484,9 +456,6 @@ internal object DebridStreamMetadata {
     private fun resolutionRegex(vararg tokens: String): Regex =
         Regex("(^|[^a-z0-9])(${tokens.joinToString("|")})([^a-z0-9]|\$)")
 
-    private fun languageRegex(tokens: List<String>): Regex =
-        Regex("(^|[^a-z0-9])(${tokens.joinToString("|") { Regex.escape(it) }})([^a-z0-9]|\$)")
-
     /** The receiver must already be lowercase: every caller builds its text with lowercase(). */
     private fun String.hasToken(token: String): Boolean {
         val regex = synchronized(tokenRegexLock) {
@@ -495,20 +464,6 @@ internal object DebridStreamMetadata {
             }
         }
         return regex.containsMatchIn(this)
-    }
-
-    private fun String.isDolbyVisionToken(): Boolean {
-        val normalized = lowercase().replace(nonAlphanumericRegex, "")
-        return normalized == "dv" || normalized == "dovi" || normalized == "dolbyvision"
-    }
-
-    private fun String.isHdrToken(): Boolean {
-        val normalized = lowercase().replace(nonAlphanumericOrPlusRegex, "")
-        return normalized == "hdr" ||
-            normalized == "hdr10" ||
-            normalized == "hdr10+" ||
-            normalized == "hdr10plus" ||
-            normalized == "hlg"
     }
 
     private fun streamSize(stream: StreamItem): Long? =

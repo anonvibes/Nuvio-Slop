@@ -80,17 +80,6 @@ actual suspend fun httpGetText(url: String): String =
         headers = mapOf("Accept" to "application/json"),
     )
 
-actual suspend fun httpPostJson(url: String, body: String): String =
-    executeTextRequest(
-        method = "POST",
-        url = url,
-        headers = mapOf(
-            "Accept" to "application/json",
-            "Content-Type" to "application/json",
-        ),
-        body = body,
-    )
-
 actual suspend fun httpGetTextWithHeaders(
     url: String,
     headers: Map<String, String>,
@@ -212,10 +201,7 @@ private fun buildDesktopRequest(
 }
 
 private fun requestAllowsBody(method: String): Boolean =
-    when (method.uppercase()) {
-        "POST", "PUT", "PATCH", "DELETE" -> true
-        else -> false
-    }
+    method in setOf("POST", "PUT", "PATCH", "DELETE")
 
 private fun Map<String, String>.withoutAcceptEncoding(): Map<String, String> =
     entries
@@ -256,21 +242,11 @@ private fun readResponseBodyLimited(body: ResponseBody?, maxBytes: Int): Pair<St
     val readResult = body.byteStream().use { stream ->
         readAtMostBytes(stream, maxBytes.coerceAtLeast(0))
     }
-    val decoded = runCatching {
-        String(readResult.bytes, charset)
-    }.getOrElse {
-        String(readResult.bytes, Charsets.UTF_8)
-    }
+    val decoded = String(readResult.bytes, charset)
     return (if (readResult.truncated) decoded + truncationSuffix else decoded) to readResult.bytes
 }
 
 private fun readResponseBody(body: ResponseBody?): String {
     if (body == null) return ""
-    val bytes = body.bytes()
-    return runCatching {
-        val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
-        String(bytes, charset)
-    }.getOrElse {
-        String(bytes, Charsets.UTF_8)
-    }
+    return String(body.bytes(), body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8)
 }

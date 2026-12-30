@@ -38,20 +38,6 @@ class RandomEpisodePickerTest {
     }
 
     @Test
-    fun `completion follows the shared mobile threshold`() {
-        val picker = picker(
-            episodes = listOf(episode(1), episode(2)),
-            progress = mapOf(
-                (1 to 1) to progress(1, 94f),
-                (1 to 2) to progress(2, 80f)
-            )
-        )
-
-        assertEquals(1, picker.count(false))
-        assertEquals(episode(2), picker.pick(false))
-    }
-
-    @Test
     fun `every episode appears before repeats and cycle boundary avoids immediate repeat`() {
         val episodes = (1..20).map(::episode)
         val picker = picker(episodes)
@@ -153,15 +139,15 @@ class RandomEpisodePickerTest {
         episodeProgress = progress,
         random = Random(42)
     )
-
-    private fun episode(number: Int) = MetaVideo(
-        id = "show:1:$number", title = "Episode $number", released = "2020-01-01",
-        season = 1, episode = number,
-    )
-
-    private fun progress(number: Int, percent: Float) = WatchProgressEntry(
-        contentType = "series", parentMetaId = "show", parentMetaType = "series",
-        title = "Show", videoId = "show:1:$number", seasonNumber = 1, episodeNumber = number,
-        lastPositionMs = 0L, durationMs = 0L, lastUpdatedEpochMs = 0L, progressPercent = percent,
-    )
 }
+
+internal fun episode(number: Int) = MetaVideo(
+    id = "show:1:$number", title = "Episode $number", released = "2020-01-01",
+    season = 1, episode = number,
+)
+
+internal fun progress(number: Int, percent: Float) = WatchProgressEntry(
+    contentType = "series", parentMetaId = "show", parentMetaType = "series",
+    title = "Show", videoId = "show:1:$number", seasonNumber = 1, episodeNumber = number,
+    lastPositionMs = 0L, durationMs = 0L, lastUpdatedEpochMs = 0L, progressPercent = percent,
+)

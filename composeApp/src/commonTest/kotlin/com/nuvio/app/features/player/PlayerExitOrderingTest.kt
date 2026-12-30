@@ -24,21 +24,7 @@ class PlayerExitOrderingTest {
         assertEquals(listOf("release-started", "navigate"), events)
     }
 
-    private fun testController(release: (() -> Unit) -> Unit) = object : PlayerEngineController {
-        override fun play() = Unit
-        override fun pause() = Unit
-        override fun seekTo(positionMs: Long) = Unit
-        override fun seekBy(offsetMs: Long) = Unit
-        override fun retry() = Unit
-        override fun setPlaybackSpeed(speed: Float) = Unit
-        override fun getAudioTracks() = emptyList<AudioTrack>()
-        override fun getSubtitleTracks() = emptyList<SubtitleTrack>()
-        override fun applyAudioLanguagePreferences(languages: List<String>) = Unit
-        override fun selectAudioTrack(index: Int) = Unit
-        override fun selectSubtitleTrack(index: Int) = Unit
-        override fun setSubtitleUri(url: String) = Unit
-        override fun clearExternalSubtitle() = Unit
-        override fun clearExternalSubtitleAndSelect(trackIndex: Int) = Unit
+    private fun testController(release: (() -> Unit) -> Unit) = object : RecordingController() {
         override fun releaseBeforeNavigation(
             onReleased: () -> Unit,
             onReleaseFailed: (String) -> Unit,

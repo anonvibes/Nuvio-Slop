@@ -78,13 +78,13 @@ object AddonRepository {
     private val pushJobsByProfile = mutableMapOf<Int, Job>()
 
     fun initialize() {
-        val effectiveProfileId = ProfileRepository.activeProfileId
+        val profileId = ProfileRepository.activeProfileId
         val shouldProceed = synchronized(stateLock) {
             if (initialized) {
                 false
             } else {
                 initialized = true
-                currentProfileId = effectiveProfileId
+                currentProfileId = profileId
                 true
             }
         }
@@ -123,23 +123,25 @@ object AddonRepository {
         )
         log.i { "initialize() - local=${storedUrls.size} cached=$seeded profile=$currentProfileId" }
 
-        storedUrls.forEach { manifestUrl ->
-            val addon = _uiState.value.addons.firstOrNull { it.manifestUrl == manifestUrl } ?: return@forEach
+        refreshAddonsNeedingManifest()
+    }
+
+    private fun refreshAddonsNeedingManifest() {
+        _uiState.value.addons.forEach { addon ->
             if (!addon.enabled) return@forEach
             val needsManifest = addon.needsInitialManifestFetch()
-            val needsRevalidate = addon.manifest != null && AddonManifestCache.isStale(manifestUrl)
-            if (needsManifest || needsRevalidate) refreshAddon(manifestUrl)
+            val needsRevalidate = addon.manifest != null && AddonManifestCache.isStale(addon.manifestUrl)
+            if (needsManifest || needsRevalidate) refreshAddon(addon.manifestUrl)
         }
     }
 
     fun onProfileChanged(profileId: Int) {
-        val effectiveProfileId = profileId
         val shouldReset = synchronized(stateLock) {
-            if (effectiveProfileId == currentProfileId && initialized) {
+            if (profileId == currentProfileId && initialized) {
                 false
             } else {
                 cancelActiveRefreshesLocked()
-                currentProfileId = effectiveProfileId
+                currentProfileId = profileId
                 initialized = false
                 true
             }
@@ -171,19 +173,18 @@ object AddonRepository {
     }
 
     suspend fun pullFromServer(profileId: Int) {
-        val effectiveProfileId = profileId
         val accountAtStart = AuthRepository.state.value
         // Guests have no cloud list, and a login that is not renewed cannot read it; asking
         // would replace the local add-ons with nothing.
         if (accountAtStart.isAnonymous || (accountAtStart as? AuthState.Authenticated)?.sessionPending == true) {
-            if (ProfileRepository.activeProfileId != effectiveProfileId) return
-            onProfileChanged(effectiveProfileId)
+            if (ProfileRepository.activeProfileId != profileId) return
+            onProfileChanged(profileId)
             initialize()
             return
         }
         val wasInitialized = synchronized(stateLock) {
-            if (ProfileRepository.activeProfileId != effectiveProfileId) return
-            currentProfileId = effectiveProfileId
+            if (ProfileRepository.activeProfileId != profileId) return
+            currentProfileId = profileId
             initialized
         }
         log.i { "pullFromServer() — profileId=$profileId, initialized=$wasInitialized" }
@@ -191,13 +192,13 @@ object AddonRepository {
             val rows = SupabaseProvider.client.postgrest
                 .from("addons")
                 .select {
-                    filter { eq("profile_id", addonSourceProfileId(effectiveProfileId)) }
+                    filter { eq("profile_id", addonSourceProfileId(profileId)) }
                     order("sort_order", Order.ASCENDING)
                 }
                 .decodeList<AddonRow>()
 
             val rowsByUrl = linkedMapOf<String, AddonRow>()
-            reconcileProfileAddons(rows, ProfileRepository.state.value.profiles.firstOrNull { it.profileIndex == effectiveProfileId }).forEach { row ->
+            reconcileProfileAddons(rows, ProfileRepository.state.value.profiles.firstOrNull { it.profileIndex == profileId }).forEach { row ->
                 val manifestUrl = ensureManifestSuffix(row.url)
                 if (!rowsByUrl.containsKey(manifestUrl)) {
                     rowsByUrl[manifestUrl] = row.copy(url = manifestUrl)
@@ -206,13 +207,12 @@ object AddonRepository {
 
             val urls = rowsByUrl.keys.toList()
             log.i { "pullFromServer() — server returned ${rows.size} addons" }
-            urls.forEachIndexed { i, u -> log.d { "  server[$i]: $u" } }
 
             synchronized(stateLock) {
                 // The rewrite can show cached profiles while this request is pending.
                 // Discard a response for an account/profile that is no longer active.
-                if (currentProfileId != effectiveProfileId ||
-                    ProfileRepository.activeProfileId != effectiveProfileId ||
+                if (currentProfileId != profileId ||
+                    ProfileRepository.activeProfileId != profileId ||
                     AuthRepository.state.value != accountAtStart
                 ) return@runCatching
                 val existingByUrl = _uiState.value.addons.associateBy(ManagedAddon::manifestUrl)
@@ -227,20 +227,14 @@ object AddonRepository {
                     },
                 )
                 persist()
-                urls.forEach { url ->
-                    val addon = _uiState.value.addons.firstOrNull { it.manifestUrl == url } ?: return@forEach
-                    if (!addon.enabled) return@forEach
-                    val needsManifest = addon.needsInitialManifestFetch()
-                    val needsRevalidate = addon.manifest != null && AddonManifestCache.isStale(url)
-                    if (needsManifest || needsRevalidate) refreshAddon(url)
-                }
+                refreshAddonsNeedingManifest()
                 initialized = true
                 log.i { "pullFromServer() — applied ${urls.size} addons to state" }
             }
         }.onFailure { e ->
             log.e(e) { "pullFromServer() — FAILED" }
             synchronized(stateLock) {
-                if (currentProfileId == effectiveProfileId && ProfileRepository.activeProfileId == effectiveProfileId && AuthRepository.state.value == accountAtStart) {
+                if (currentProfileId == profileId && ProfileRepository.activeProfileId == profileId && AuthRepository.state.value == accountAtStart) {
                     _uiState.update { it.copy(profileLoadPending = false, profileLoadError = "Could not load this profile's add-ons. Check your connection and try again.") }
                 }
             }
@@ -322,7 +316,6 @@ object AddonRepository {
         // Only act once the add-on list is settled: a slow or failed cloud pull
         // must not be mistaken for "this account has no add-ons".
         if (state.profileLoadPending) return
-        if (!AuthRepository.state.value.isAnonymous && state.profileLoadError != null) return
         AddonStorage.markAddonDefaultsSeeded(profileId)
         if (state.addons.any { !isManagedSubtitlesUrl(it.manifestUrl) }) return
         log.i { "seedDefaultAddonsIfEmpty() — installing ${DEFAULT_ADDON_URLS.size} default add-on(s) for profile $profileId" }
@@ -340,19 +333,7 @@ object AddonRepository {
         }
     }
 
-    private val _pendingTrackingConsent = MutableStateFlow<AddonManifest?>(null)
-    val pendingTrackingConsent: StateFlow<AddonManifest?> = _pendingTrackingConsent.asStateFlow()
-
-    fun requestTrackingConsent(manifest: AddonManifest) {
-        _pendingTrackingConsent.value = manifest
-    }
-
-    fun dismissTrackingConsent() {
-        _pendingTrackingConsent.value = null
-    }
-
     suspend fun installWithTrackingConsent(manifest: AddonManifest): AddAddonResult {
-        _pendingTrackingConsent.value = null
         if (_uiState.value.addons.any { it.manifestUrl == manifest.transportUrl }) {
             return AddAddonResult.Error(getString(Res.string.addon_already_installed))
         }
@@ -712,12 +693,7 @@ object AddonRepository {
                 })
                 initialized = true
             }
-            _uiState.value.addons.forEach { addon ->
-                if (!addon.enabled) return@forEach
-                val needsManifest = addon.needsInitialManifestFetch()
-                val needsRevalidate = addon.manifest != null && AddonManifestCache.isStale(addon.manifestUrl)
-                if (needsManifest || needsRevalidate) refreshAddon(addon.manifestUrl)
-            }
+            refreshAddonsNeedingManifest()
         }
     }
 
@@ -828,7 +804,7 @@ internal fun ManagedAddon?.toPendingAddon(
     )
 }
 
-private fun dedupeManifestUrls(urls: List<String>): List<String> =
+internal fun dedupeManifestUrls(urls: List<String>): List<String> =
     urls.map(::ensureManifestSuffix).distinct()
 
 internal fun ensureManifestSuffix(url: String): String {
@@ -849,15 +825,5 @@ private fun normalizeManifestUrl(rawUrl: String): String {
         else -> "https://$trimmed"
     }
 
-    val withoutFragment = normalizedScheme.substringBefore("#")
-    val query = withoutFragment.substringAfter("?", "")
-    val path = withoutFragment.substringBefore("?").trimEnd('/')
-    val manifestPath = if (path.endsWith("/manifest.json")) {
-        path
-    } else {
-        "$path/manifest.json"
-    }
-
-    val manifestUrl = if (query.isEmpty()) manifestPath else "$manifestPath?$query"
-    return manifestUrl.encodeUnsafeHttpUrlCharacters()
+    return ensureManifestSuffix(normalizedScheme.substringBefore("#"))
 }

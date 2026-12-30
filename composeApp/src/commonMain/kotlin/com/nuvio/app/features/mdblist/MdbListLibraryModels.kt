@@ -18,6 +18,18 @@ internal const val MDBLIST_LIKED_LIST_KEY_PREFIX = "mdblist:liked:"
 /** Bumped when list items are requested in a different order, so cached lists are downloaded again. */
 internal const val MDBLIST_ITEMS_ORDER = 1
 
+/** The tab of a list whose items cannot be added or removed. */
+private fun readOnlyTab(key: String, title: String, description: String?, mediaType: MdbListItemType?) =
+    TrackingLibraryTab(
+        key = key,
+        title = title,
+        kind = TrackingLibraryTabKind.EXTERNAL,
+        description = description,
+        providerId = TrackingProviderId.MDBLIST,
+        supportedContentTypes = mdbListSupportedContentTypes(mediaType),
+        isMembershipDestination = false
+    )
+
 /** A list Nuvio only reads, synced on its own so a failure keeps the cached copy. */
 interface MdbListReadOnlyList {
     val key: String
@@ -57,15 +69,7 @@ data class MdbListDynamicList(
     val key: String get() = "$MDBLIST_DYNAMIC_LIST_KEY_PREFIX$id"
 
     // Dynamic lists are filled by their filters on MDBList, so items cannot be added or removed.
-    fun tab() = TrackingLibraryTab(
-        key = key,
-        title = name,
-        kind = TrackingLibraryTabKind.EXTERNAL,
-        description = description,
-        providerId = TrackingProviderId.MDBLIST,
-        supportedContentTypes = mdbListSupportedContentTypes(mediaType),
-        isMembershipDestination = false
-    )
+    fun tab() = readOnlyTab(key, name, description, mediaType)
 }
 
 @Serializable
@@ -79,15 +83,7 @@ data class MdbListExternalList(
     override val key: String get() = "$MDBLIST_EXTERNAL_LIST_KEY_PREFIX$id"
 
     // External lists mirror another service, so MDBList only allows reading them.
-    fun tab() = TrackingLibraryTab(
-        key = key,
-        title = name,
-        kind = TrackingLibraryTabKind.EXTERNAL,
-        description = source,
-        providerId = TrackingProviderId.MDBLIST,
-        supportedContentTypes = mdbListSupportedContentTypes(mediaType),
-        isMembershipDestination = false
-    )
+    fun tab() = readOnlyTab(key, name, source, mediaType)
 }
 
 @Serializable
@@ -101,15 +97,7 @@ data class MdbListLikedList(
     override val key: String get() = "$MDBLIST_LIKED_LIST_KEY_PREFIX$id"
 
     // Liked lists belong to other users, so they can only be read.
-    fun tab() = TrackingLibraryTab(
-        key = key,
-        title = name,
-        kind = TrackingLibraryTabKind.EXTERNAL,
-        description = description,
-        providerId = TrackingProviderId.MDBLIST,
-        supportedContentTypes = mdbListSupportedContentTypes(mediaType),
-        isMembershipDestination = false
-    )
+    fun tab() = readOnlyTab(key, name, description, mediaType)
 }
 
 @Serializable

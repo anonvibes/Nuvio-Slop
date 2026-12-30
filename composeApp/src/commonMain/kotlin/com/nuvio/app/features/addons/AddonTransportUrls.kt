@@ -3,7 +3,6 @@ package com.nuvio.app.features.addons
 internal fun addonTransportBaseUrl(manifestUrl: String): String =
     manifestUrl.substringBefore("?")
         .removeSuffix("/manifest.json")
-        .encodeUnsafeHttpUrlCharacters()
 
 internal fun buildAddonResourceUrl(
     manifestUrl: String,
@@ -67,12 +66,9 @@ internal fun String.encodeUnsafeHttpUrlCharacters(): String =
                 '}' -> append("%7D")
                 else -> {
                     if (char.code <= 0x1F || char.code == 0x7F) {
-                        char.toString().encodeToByteArray().forEach { byte ->
-                            val value = byte.toInt() and 0xFF
-                            append('%')
-                            append(ADDON_URL_HEX[value shr 4])
-                            append(ADDON_URL_HEX[value and 0x0F])
-                        }
+                        append('%')
+                        append(ADDON_URL_HEX[char.code shr 4])
+                        append(ADDON_URL_HEX[char.code and 0x0F])
                     } else {
                         append(char)
                     }

@@ -35,21 +35,11 @@ internal fun parseTraktContentIds(contentId: String?): TraktExternalIds {
 }
 
 internal fun normalizeTraktContentId(ids: TraktExternalIds?, fallback: String? = null): String {
-    val imdb = ids?.imdb?.takeIf { it.isNotBlank() }
-    if (!imdb.isNullOrBlank()) return imdb
-
-    val tmdb = ids?.tmdb
-    if (tmdb != null) return "tmdb:$tmdb"
-
-    val trakt = ids?.trakt
-    if (trakt != null) return "trakt:$trakt"
+    ids?.imdb?.takeIf { it.isNotBlank() }?.let { return it }
+    ids?.tmdb?.let { return "tmdb:$it" }
+    ids?.trakt?.let { return "trakt:$it" }
 
     return fallback?.takeIf { it.isNotBlank() } ?: ""
-}
-
-internal fun extractTraktYear(value: String?): Int? {
-    if (value.isNullOrBlank()) return null
-    return Regex("(\\d{4})").find(value)?.groupValues?.getOrNull(1)?.toIntOrNull()
 }
 
 internal fun TraktExternalIds.hasAnyId(): Boolean =
@@ -70,8 +60,7 @@ internal fun isTraktCompatibleId(contentId: String?): Boolean {
     if (raw.startsWith("trakt:", ignoreCase = true)) return true
     // Pure numeric IDs are treated as Trakt IDs
     val beforeColon = raw.substringBefore(':')
-    if (beforeColon.toIntOrNull() != null) return true
-    return false
+    return beforeColon.toIntOrNull() != null
 }
 
 /**

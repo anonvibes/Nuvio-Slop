@@ -8,22 +8,18 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlin.time.TimeSource
 
 private const val BASE_URL = "https://api.trakt.tv"
 
 private val NON_ALPHANUMERIC = Regex("[^a-z0-9]+")
 private val COLLAPSED_SPACES = Regex("\\s+")
+private val GENERIC_EPISODE_TITLE = Regex("(episode|ep|e) \\d+")
 private val titleMutex = Mutex()
 private val normalizedTitleCache = mutableMapOf<String, String>()
 
@@ -46,80 +42,9 @@ object TraktEpisodeMappingService {
     private val addonEpisodesCache = mutableMapOf<String, List<EpisodeMappingEntry>>()
     private val traktEpisodesCache = mutableMapOf<String, List<EpisodeMappingEntry>>()
     // In-flight dedup: prevents multiple concurrent coroutines from fetching
-    // In-flight dedup: prevents multiple concurrent coroutines from fetching
     // the same show's addon episodes simultaneously.
     private val addonEpisodesInFlight = mutableMapOf<String, CompletableDeferred<List<EpisodeMappingEntry>>>()
     private val traktEpisodesInFlight = mutableMapOf<String, CompletableDeferred<List<EpisodeMappingEntry>>>()
-
-    var normalizeTitleCount = 0L
-    var normalizeTitleTimeNs = 0L
-    var resolveAddonCalls = 0L
-    var resolveAddonTimeMs = 0L
-    var resolveForwardCalls = 0L
-    var resolveForwardTimeMs = 0L
-    var getAddonCalls = 0L
-    var getAddonMisses = 0L
-    var getAddonTimeMs = 0L
-    var getTraktCalls = 0L
-    var getTraktMisses = 0L
-    var getTraktTimeMs = 0L
-
-    fun logAndResetStats() {
-        log.i {
-            """
-            [TraktMappingStats]
-            - resolveAddonEpisodeMapping: ${resolveAddonCalls} calls, ${resolveAddonTimeMs}ms total
-            - resolveEpisodeMapping: ${resolveForwardCalls} calls, ${resolveForwardTimeMs}ms total
-            - getAddonEpisodes: ${getAddonCalls} calls (${getAddonMisses} misses), ${getAddonTimeMs}ms total
-            - getTraktEpisodes: ${getTraktCalls} calls (${getTraktMisses} misses), ${getTraktTimeMs}ms total
-            - normalizeEpisodeTitle: ${normalizeTitleCount} calls, ${normalizeTitleTimeNs / 1_000_000.0}ms total
-            """.trimIndent()
-        }
-        normalizeTitleCount = 0L
-        normalizeTitleTimeNs = 0L
-        resolveAddonCalls = 0L
-        resolveAddonTimeMs = 0L
-        resolveForwardCalls = 0L
-        resolveForwardTimeMs = 0L
-        getAddonCalls = 0L
-        getAddonMisses = 0L
-        getAddonTimeMs = 0L
-        getTraktCalls = 0L
-        getTraktMisses = 0L
-        getTraktTimeMs = 0L
-    }
-
-    // ── Public API ────────────────────────────────────────────────────────
-
-    /**
-     * Pre-fetches both addon and Trakt episode data for [contentIds] in parallel so that
-     * subsequent mapping calls hit caches. Limits concurrency to [concurrency].
-     */
-    suspend fun prefetchEpisodes(
-        contentIds: List<String>,
-        concurrency: Int = 8
-    ) {
-        val unique = contentIds.distinct()
-        if (unique.isEmpty()) return
-        val semaphore = Semaphore(concurrency)
-        coroutineScope {
-            unique.forEach { contentId ->
-                launch {
-                    semaphore.withPermit {
-                        getAddonEpisodes(contentId, "series")
-                    }
-                }
-                val showLookupId = resolveShowLookupId(contentId, null)
-                if (showLookupId != null) {
-                    launch {
-                        semaphore.withPermit {
-                            getTraktEpisodes(showLookupId)
-                        }
-                    }
-                }
-            }
-        }
-    }
 
     /**
      * Resolves the Trakt-side season/episode for a given addon season/episode.
@@ -135,46 +60,40 @@ object TraktEpisodeMappingService {
         episode: Int?,
         episodeTitle: String? = null,
     ): EpisodeMappingEntry? {
-        val startTime = TimeSource.Monotonic.markNow()
-        resolveForwardCalls++
-        try {
-            val key = cacheKey(contentId, contentType, videoId, season, episode) ?: return null
-            cacheMutex.withLock {
-                mappingCache[key]?.let { return it }
-            }
-
-            val requestedSeason = season ?: return null
-            val requestedEpisode = episode ?: return null
-            val resolvedContentId = contentId?.takeIf { it.isNotBlank() } ?: return null
-            val resolvedContentType = contentType?.takeIf { it.isNotBlank() } ?: return null
-
-            val addonEpisodes = getAddonEpisodes(resolvedContentId, resolvedContentType)
-            if (addonEpisodes.isEmpty()) return null
-
-            val showLookupId = resolveShowLookupId(contentId = resolvedContentId, videoId = videoId) ?: return null
-            val traktEpisodes = getTraktEpisodes(showLookupId)
-            if (traktEpisodes.isEmpty()) return null
-
-            if (hasSameSeasonStructure(addonEpisodes, traktEpisodes)) {
-                return null
-            }
-
-            val mapped = remapEpisodeByTitleOrIndex(
-                requestedSeason = requestedSeason,
-                requestedEpisode = requestedEpisode,
-                requestedVideoId = videoId,
-                requestedTitle = episodeTitle,
-                addonEpisodes = addonEpisodes,
-                traktEpisodes = traktEpisodes,
-            ) ?: return null
-
-            cacheMutex.withLock {
-                mappingCache[key] = mapped
-            }
-            return mapped
-        } finally {
-            resolveForwardTimeMs += startTime.elapsedNow().inWholeMilliseconds
+        val key = cacheKey(contentId, contentType, videoId, season, episode) ?: return null
+        cacheMutex.withLock {
+            mappingCache[key]?.let { return it }
         }
+
+        val requestedSeason = season ?: return null
+        val requestedEpisode = episode ?: return null
+        val resolvedContentId = contentId?.takeIf { it.isNotBlank() } ?: return null
+        val resolvedContentType = contentType?.takeIf { it.isNotBlank() } ?: return null
+
+        val addonEpisodes = getAddonEpisodes(resolvedContentId, resolvedContentType)
+        if (addonEpisodes.isEmpty()) return null
+
+        val showLookupId = resolveShowLookupId(contentId = resolvedContentId, videoId = videoId) ?: return null
+        val traktEpisodes = getTraktEpisodes(showLookupId)
+        if (traktEpisodes.isEmpty()) return null
+
+        if (hasSameSeasonStructure(addonEpisodes, traktEpisodes)) {
+            return null
+        }
+
+        val mapped = remapEpisodeBetweenLists(
+            requestedSeason = requestedSeason,
+            requestedEpisode = requestedEpisode,
+            requestedVideoId = videoId,
+            requestedTitle = episodeTitle,
+            sourceEpisodes = addonEpisodes,
+            targetEpisodes = traktEpisodes,
+        ) ?: return null
+
+        cacheMutex.withLock {
+            mappingCache[key] = mapped
+        }
+        return mapped
     }
 
     /**
@@ -191,85 +110,50 @@ object TraktEpisodeMappingService {
         episode: Int?,
         episodeTitle: String? = null,
     ): EpisodeMappingEntry? {
-        val startTime = TimeSource.Monotonic.markNow()
-        resolveAddonCalls++
-        try {
-            val requestedSeason = season ?: return null
-            val requestedEpisode = episode ?: return null
-            val resolvedContentId = contentId?.takeIf { it.isNotBlank() } ?: return null
-            val resolvedContentType = contentType?.takeIf { it.isNotBlank() } ?: return null
+        val requestedSeason = season ?: return null
+        val requestedEpisode = episode ?: return null
+        val resolvedContentId = contentId?.takeIf { it.isNotBlank() } ?: return null
+        val resolvedContentType = contentType?.takeIf { it.isNotBlank() } ?: return null
 
-            val reverseKey = reverseCacheKey(
-                contentId = resolvedContentId,
-                contentType = resolvedContentType,
-                season = requestedSeason,
-                episode = requestedEpisode,
-                title = episodeTitle,
-            )
-            cacheMutex.withLock {
-                reverseMappingCache[reverseKey]?.let { return it }
-            }
-
-            val addonEpisodes = getAddonEpisodes(resolvedContentId, resolvedContentType)
-            if (addonEpisodes.isEmpty()) return null
-
-            val showLookupId = resolveShowLookupId(contentId = resolvedContentId, videoId = null) ?: return null
-            val traktEpisodes = getTraktEpisodes(showLookupId)
-            if (traktEpisodes.isEmpty()) return null
-
-            val addonHasEpisode = addonEpisodes.any {
-                it.season == requestedSeason && it.episode == requestedEpisode
-            }
-            if (addonHasEpisode && hasSameSeasonStructure(addonEpisodes, traktEpisodes)) {
-                return null
-            }
-
-            val mapped = reverseRemapEpisodeByTitleOrIndex(
-                requestedSeason = requestedSeason,
-                requestedEpisode = requestedEpisode,
-                requestedTitle = episodeTitle,
-                addonEpisodes = addonEpisodes,
-                traktEpisodes = traktEpisodes,
-            ) ?: return null
-
-            cacheMutex.withLock {
-                reverseMappingCache[reverseKey] = mapped
-            }
-            return mapped
-        } finally {
-            resolveAddonTimeMs += startTime.elapsedNow().inWholeMilliseconds
+        val reverseKey = reverseCacheKey(
+            contentId = resolvedContentId,
+            contentType = resolvedContentType,
+            season = requestedSeason,
+            episode = requestedEpisode,
+            title = episodeTitle,
+        )
+        cacheMutex.withLock {
+            reverseMappingCache[reverseKey]?.let { return it }
         }
-    }
 
-    suspend fun getCachedEpisodeMapping(
-        contentId: String?,
-        contentType: String?,
-        videoId: String?,
-        season: Int?,
-        episode: Int?,
-    ): EpisodeMappingEntry? {
-        val key = cacheKey(contentId, contentType, videoId, season, episode) ?: return null
-        return cacheMutex.withLock { mappingCache[key] }
-    }
+        val addonEpisodes = getAddonEpisodes(resolvedContentId, resolvedContentType)
+        if (addonEpisodes.isEmpty()) return null
 
-    suspend fun prefetchEpisodeMapping(
-        contentId: String?,
-        contentType: String?,
-        videoId: String?,
-        season: Int?,
-        episode: Int?,
-    ): EpisodeMappingEntry? {
-        return resolveEpisodeMapping(contentId, contentType, videoId, season, episode)
-    }
+        val showLookupId = resolveShowLookupId(contentId = resolvedContentId, videoId = null) ?: return null
+        val traktEpisodes = getTraktEpisodes(showLookupId)
+        if (traktEpisodes.isEmpty()) return null
 
-    fun clearCache() {
-        mappingCache.clear()
-        reverseMappingCache.clear()
-        addonEpisodesCache.clear()
-        traktEpisodesCache.clear()
-    }
+        val addonHasEpisode = addonEpisodes.any {
+            it.season == requestedSeason && it.episode == requestedEpisode
+        }
+        if (addonHasEpisode && hasSameSeasonStructure(addonEpisodes, traktEpisodes)) {
+            return null
+        }
 
-    // ── Season structure comparison ───────────────────────────────────────
+        val mapped = remapEpisodeBetweenLists(
+            requestedSeason = requestedSeason,
+            requestedEpisode = requestedEpisode,
+            requestedVideoId = null,
+            requestedTitle = episodeTitle,
+            sourceEpisodes = traktEpisodes,
+            targetEpisodes = addonEpisodes,
+        ) ?: return null
+
+        cacheMutex.withLock {
+            reverseMappingCache[reverseKey] = mapped
+        }
+        return mapped
+    }
 
     internal fun hasSameSeasonStructure(
         addonEpisodes: List<EpisodeMappingEntry>,
@@ -280,46 +164,7 @@ object TraktEpisodeMappingService {
         return addonPerSeason == traktPerSeason
     }
 
-    // ── Forward mapping: addon → Trakt ──────────────────────────────────
-
-    internal suspend fun remapEpisodeByTitleOrIndex(
-        requestedSeason: Int,
-        requestedEpisode: Int,
-        requestedVideoId: String?,
-        requestedTitle: String?,
-        addonEpisodes: List<EpisodeMappingEntry>,
-        traktEpisodes: List<EpisodeMappingEntry>,
-    ): EpisodeMappingEntry? {
-        return remapEpisodeBetweenLists(
-            requestedSeason = requestedSeason,
-            requestedEpisode = requestedEpisode,
-            requestedVideoId = requestedVideoId,
-            requestedTitle = requestedTitle,
-            sourceEpisodes = addonEpisodes,
-            targetEpisodes = traktEpisodes,
-        )
-    }
-
-    // ── Reverse mapping: Trakt → addon ──────────────────────────────────
-
-    internal suspend fun reverseRemapEpisodeByTitleOrIndex(
-        requestedSeason: Int,
-        requestedEpisode: Int,
-        requestedTitle: String?,
-        addonEpisodes: List<EpisodeMappingEntry>,
-        traktEpisodes: List<EpisodeMappingEntry>,
-    ): EpisodeMappingEntry? {
-        return remapEpisodeBetweenLists(
-            requestedSeason = requestedSeason,
-            requestedEpisode = requestedEpisode,
-            requestedVideoId = null,
-            requestedTitle = requestedTitle,
-            sourceEpisodes = traktEpisodes,
-            targetEpisodes = addonEpisodes,
-        )
-    }
-
-    private suspend fun remapEpisodeBetweenLists(
+    internal suspend fun remapEpisodeBetweenLists(
         requestedSeason: Int,
         requestedEpisode: Int,
         requestedVideoId: String?,
@@ -361,13 +206,10 @@ object TraktEpisodeMappingService {
         return orderedTargetEpisodes[sourceIndex]
     }
 
-    // ── Addon episodes fetching (with dedup) ───────────────────────────
-
     internal suspend fun getAddonEpisodes(
         contentId: String,
         contentType: String,
     ): List<EpisodeMappingEntry> {
-        getAddonCalls++
         val cacheKey = addonEpisodesCacheKey(contentId, contentType)
 
         // Fast path: cache hit
@@ -375,8 +217,6 @@ object TraktEpisodeMappingService {
             addonEpisodesCache[cacheKey]?.let { return it }
         }
 
-        getAddonMisses++
-        val startTime = TimeSource.Monotonic.markNow()
         // Dedup: if another coroutine is already fetching this show, await its result.
         val existingDeferred = cacheMutex.withLock { addonEpisodesInFlight[cacheKey] }
         if (existingDeferred != null) {
@@ -414,7 +254,6 @@ object TraktEpisodeMappingService {
             // Whoever is waiting must get an answer, also when this lookup is cancelled.
             deferred.complete(emptyList())
             withContext(NonCancellable) { cacheMutex.withLock { addonEpisodesInFlight.remove(cacheKey) } }
-            getAddonTimeMs += startTime.elapsedNow().inWholeMilliseconds
         }
     }
 
@@ -450,10 +289,7 @@ object TraktEpisodeMappingService {
         return emptyList()
     }
 
-    // ── Trakt episodes fetching ─────────────────────────────────────────
-
     private suspend fun getTraktEpisodes(showLookupId: String): List<EpisodeMappingEntry> {
-        getTraktCalls++
         cacheMutex.withLock {
             traktEpisodesCache[showLookupId]?.let { return it }
         }
@@ -478,8 +314,6 @@ object TraktEpisodeMappingService {
             return try { other?.await() ?: emptyList() } catch (_: Exception) { emptyList() }
         }
 
-        getTraktMisses++
-        val startTime = TimeSource.Monotonic.markNow()
         try {
             val headers = TraktAuthRepository.authorizedHeaders() ?: return emptyList()
 
@@ -502,7 +336,6 @@ object TraktEpisodeMappingService {
             // Whoever is waiting must get an answer, also when the request fails or is cancelled.
             deferred.complete(emptyList())
             withContext(NonCancellable) { cacheMutex.withLock { traktEpisodesInFlight.remove(showLookupId) } }
-            getTraktTimeMs += startTime.elapsedNow().inWholeMilliseconds
         }
     }
 
@@ -529,30 +362,18 @@ object TraktEpisodeMappingService {
             .toList()
     }
 
-    // ── Helpers ───────────────────────────────────────────────────────────
-
     private fun resolveShowLookupId(contentId: String?, videoId: String?): String? {
-        val contentIds = parseTraktContentIds(contentId)
-        if (contentIds.hasAnyId()) {
+        fun lookupId(value: String?): String? {
+            val ids = parseTraktContentIds(value)
             return when {
-                !contentIds.imdb.isNullOrBlank() -> contentIds.imdb
-                contentIds.trakt != null -> contentIds.trakt.toString()
-                !contentIds.slug.isNullOrBlank() -> contentIds.slug
+                !ids.imdb.isNullOrBlank() -> ids.imdb
+                ids.trakt != null -> ids.trakt.toString()
+                !ids.slug.isNullOrBlank() -> ids.slug
                 else -> null
             }
         }
-
-        val videoIds = parseTraktContentIds(videoId)
-        return when {
-            !videoIds.imdb.isNullOrBlank() -> videoIds.imdb
-            videoIds.trakt != null -> videoIds.trakt.toString()
-            !videoIds.slug.isNullOrBlank() -> videoIds.slug
-            else -> null
-        }
+        return lookupId(contentId) ?: lookupId(videoId)
     }
-
-    private fun TraktExternalIds.hasAnyId(): Boolean =
-        !imdb.isNullOrBlank() || trakt != null || !slug.isNullOrBlank()
 
     private fun cacheKey(
         contentId: String?,
@@ -603,33 +424,22 @@ object TraktEpisodeMappingService {
     }
 
     private suspend fun normalizeEpisodeTitle(title: String?): String {
-        val startTime = TimeSource.Monotonic.markNow()
-        normalizeTitleCount++
-        try {
-            if (title == null) return ""
-            return titleMutex.withLock {
-                normalizedTitleCache.getOrPut(title) {
-                    title.lowercase()
-                        .replace(NON_ALPHANUMERIC, " ")
-                        .trim()
-                        .replace(COLLAPSED_SPACES, " ")
-                }
+        if (title == null) return ""
+        return titleMutex.withLock {
+            normalizedTitleCache.getOrPut(title) {
+                title.lowercase()
+                    .replace(NON_ALPHANUMERIC, " ")
+                    .trim()
+                    .replace(COLLAPSED_SPACES, " ")
             }
-        } finally {
-            normalizeTitleTimeNs += startTime.elapsedNow().inWholeNanoseconds
         }
     }
 
     private fun isUsefulEpisodeTitle(normalizedTitle: String): Boolean {
         if (normalizedTitle.isBlank()) return false
-        if (normalizedTitle.matches(Regex("episode \\d+"))) return false
-        if (normalizedTitle.matches(Regex("ep \\d+"))) return false
-        if (normalizedTitle.matches(Regex("e \\d+"))) return false
-        return true
+        return !GENERIC_EPISODE_TITLE.matches(normalizedTitle)
     }
 }
-
-// ── Data classes ────────────────────────────────────────────────────────
 
 data class EpisodeMappingEntry(
     val season: Int,
@@ -637,8 +447,6 @@ data class EpisodeMappingEntry(
     val title: String? = null,
     val videoId: String? = null,
 )
-
-// ── Trakt API DTOs for seasons endpoint ─────────────────────────────────
 
 @Serializable
 private data class TraktSeasonDto(

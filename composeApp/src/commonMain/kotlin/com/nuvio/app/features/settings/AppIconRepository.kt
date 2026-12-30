@@ -61,12 +61,6 @@ internal object AppIconRepository {
         }
     }
 
-    fun clearFailure() {
-        val current = _state.value
-        if (!current.changeFailed) return
-        _state.value = current.copy(changeFailed = false)
-    }
-
     private suspend fun revertWhenEntitlementLost() {
         MemberAccessRepository.verifiedAccess.filterNotNull().collect { access ->
             if (isEntitled(access)) return@collect

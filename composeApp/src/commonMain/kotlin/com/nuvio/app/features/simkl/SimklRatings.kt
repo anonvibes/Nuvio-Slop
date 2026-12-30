@@ -6,7 +6,6 @@ import com.nuvio.app.features.tracking.TrackingMediaReference
 import com.nuvio.app.features.tracking.TrackingMutationResult
 import com.nuvio.app.features.tracking.TrackingProviderId
 import com.nuvio.app.features.tracking.TrackingRatingProvider
-import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -15,8 +14,6 @@ import kotlinx.serialization.json.put
 
 internal object SimklRatings : TrackingRatingProvider {
     override val providerId = TrackingProviderId.SIMKL
-    override val changes: Flow<Any?>
-        get() = SimklSyncRepository.state
 
     override fun supports(media: TrackingMediaReference): Boolean =
         media.episode == null && media.hasResolvableIdentity

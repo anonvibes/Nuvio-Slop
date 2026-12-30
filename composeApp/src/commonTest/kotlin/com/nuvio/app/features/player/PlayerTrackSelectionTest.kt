@@ -162,21 +162,6 @@ class PlayerTrackSelectionTest {
     }
 
     @Test
-    fun resolvesSelectedAudioLanguageFromTrackLabel() {
-        val target = resolveAudioTrackLanguageTarget(
-            AudioTrack(
-                index = 0,
-                id = "audio-0",
-                label = "English Original",
-                language = null,
-                isSelected = true,
-            ),
-        )
-
-        assertEquals("en", target)
-    }
-
-    @Test
     fun forcedSelectionMatchesSubtitleLanguageFromTrackLabel() {
         val selectedIndex = findPreferredSubtitleTrackIndex(
             tracks = listOf(
@@ -453,19 +438,6 @@ class PlayerTrackSelectionTest {
         isSelected = true,
     )
 
-    private fun subtitleTrack(
-        index: Int,
-        language: String?,
-        label: String = "Track $index",
-        isForced: Boolean,
-    ) = SubtitleTrack(
-        index = index,
-        id = "track-$index",
-        label = label,
-        language = language,
-        isForced = isForced,
-    )
-
     @Test
     fun persistedAddonSubtitleMatchesStableIdWhenUrlChanges() {
         val subtitles = listOf(
@@ -484,18 +456,6 @@ class PlayerTrackSelectionTest {
         assertEquals("pl-second", findPersistedAddonSubtitle(subtitles, preference)?.id)
     }
 
-    private fun addonSubtitle(
-        id: String,
-        language: String,
-        url: String = "https://example.com/$id.srt",
-    ) = AddonSubtitle(
-        id = id,
-        url = url,
-        language = language,
-        display = id,
-        addonName = "Addon",
-    )
-
     private fun addonSubtitlePreference(itemId: String?) = PersistedPlayerTrackPreference(
         subtitleType = PersistedSubtitleSelectionType.ADDON,
         addonSubtitleId = "episode-1",
@@ -503,3 +463,29 @@ class PlayerTrackSelectionTest {
         addonSubtitleItemId = itemId,
     )
 }
+
+internal fun subtitleTrack(
+    index: Int,
+    language: String?,
+    label: String = "Track $index",
+    isForced: Boolean = false,
+) = SubtitleTrack(
+    index = index,
+    id = "track-$index",
+    label = label,
+    language = language,
+    isForced = isForced,
+)
+
+internal fun addonSubtitle(
+    id: String,
+    language: String,
+    url: String = "https://example.com/$id.srt",
+    display: String = id,
+) = AddonSubtitle(
+    id = id,
+    url = url,
+    language = language,
+    display = display,
+    addonName = "Addon",
+)

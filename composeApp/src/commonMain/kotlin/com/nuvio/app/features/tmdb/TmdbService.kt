@@ -1,7 +1,6 @@
 package com.nuvio.app.features.tmdb
 
 import co.touchlab.kermit.Logger
-import com.nuvio.app.features.addons.httpGetText
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -9,18 +8,14 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 object TmdbService {
     private val log = Logger.withTag("TmdbService")
-    private val json = Json { ignoreUnknownKeys = true }
     private val imdbToTmdbCache = linkedMapOf<String, String>()
     private val tmdbToImdbCache = linkedMapOf<String, String>()
     private val cacheMutex = Mutex()
 
     suspend fun ensureTmdbId(videoId: String, mediaType: String, fallbackImdbId: String? = null): String? {
-        val apiKey = TmdbSettingsRepository.effectiveApiKey()
-
         val normalized = videoId
             .removePrefix("tmdb:")
             .removePrefix("movie:")
@@ -32,7 +27,7 @@ object TmdbService {
         if (normalized.isBlank()) return null
         if (normalized.all(Char::isDigit)) return normalized
         if (normalized.startsWith("tt", ignoreCase = true)) {
-            return imdbToTmdb(imdbId = normalized, mediaType = mediaType, apiKey = apiKey)
+            return imdbToTmdb(imdbId = normalized, mediaType = mediaType)
         }
 
         // Fallback: use the IMDB ID supplied by the addon's meta response
@@ -41,15 +36,13 @@ object TmdbService {
             ?.substringBefore(':')
             ?.takeIf { it.startsWith("tt", ignoreCase = true) }
         if (normalizedFallback != null) {
-            return imdbToTmdb(imdbId = normalizedFallback, mediaType = mediaType, apiKey = apiKey)
+            return imdbToTmdb(imdbId = normalizedFallback, mediaType = mediaType)
         }
 
         return null
     }
 
     suspend fun tmdbToImdb(tmdbId: Int, mediaType: String): String? {
-        val apiKey = TmdbSettingsRepository.effectiveApiKey()
-
         val cacheKey = "$tmdbId:${normalizeMediaType(mediaType)}"
         cacheMutex.withLock {
             tmdbToImdbCache[cacheKey]?.let { return it }
@@ -59,7 +52,7 @@ object TmdbService {
             "tv" -> "tv/$tmdbId/external_ids"
             else -> "movie/$tmdbId/external_ids"
         }
-        val body = fetch<TmdbExternalIdsResponse>(endpoint = endpoint, apiKey = apiKey) ?: return null
+        val body = TmdbMetadataService.fetch<TmdbExternalIdsResponse>(endpoint = endpoint) ?: return null
         val imdbId = body.imdbId?.trim()?.takeIf(String::isNotBlank) ?: return null
 
         cacheMutex.withLock {
@@ -69,16 +62,15 @@ object TmdbService {
         return imdbId
     }
 
-    private suspend fun imdbToTmdb(imdbId: String, mediaType: String, apiKey: String): String? {
+    private suspend fun imdbToTmdb(imdbId: String, mediaType: String): String? {
         val normalizedType = normalizeMediaType(mediaType)
         val cacheKey = "$imdbId:$normalizedType"
         cacheMutex.withLock {
             imdbToTmdbCache[cacheKey]?.let { return it }
         }
 
-        val body = fetch<TmdbFindResponse>(
+        val body = TmdbMetadataService.fetch<TmdbFindResponse>(
             endpoint = "find/$imdbId",
-            apiKey = apiKey,
             query = mapOf("external_source" to "imdb_id"),
         ) ?: return null
 
@@ -98,20 +90,6 @@ object TmdbService {
         }
 
         return resultId
-    }
-
-    private suspend inline fun <reified T> fetch(
-        endpoint: String,
-        apiKey: String,
-        query: Map<String, String> = emptyMap(),
-    ): T? {
-        return runCatching {
-            TmdbRequestLimiter.run {
-                json.decodeFromString<T>(TmdbTransport.get(endpoint, query, apiKey))
-            }
-        }.onFailure { error ->
-            log.w { "TMDB request failed for $endpoint: ${error.message}" }
-        }.getOrNull()
     }
 
     internal fun normalizeMediaType(mediaType: String): String =
@@ -142,10 +120,8 @@ internal fun buildTmdbUrl(
     return buildString {
         append("https://api.themoviedb.org/3/")
         append(endpoint.removePrefix("/"))
-        if (params.isNotEmpty()) {
-            append("?")
-            append(params.entries.joinToString("&") { (key, value) -> "$key=${value.encodeURLParameter()}" })
-        }
+        append("?")
+        append(params.entries.joinToString("&") { (key, value) -> "$key=${value.encodeURLParameter()}" })
     }
 }
 

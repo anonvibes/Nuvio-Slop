@@ -41,7 +41,4 @@ object StreamBadgePresentation {
         val seenKeys = existing.mapTo(mutableSetOf()) { it.dedupeKey() }
         return existing + matched.filter { badge -> seenKeys.add(badge.dedupeKey()) }
     }
-
-    private fun StreamBadge.dedupeKey(): String =
-        (imageURL.takeIf { it.isNotBlank() } ?: name).lowercase()
 }

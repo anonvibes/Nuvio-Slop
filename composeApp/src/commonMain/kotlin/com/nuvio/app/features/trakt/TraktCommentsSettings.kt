@@ -19,13 +19,6 @@ object TraktCommentsSettings {
         loadFromDisk()
     }
 
-    fun setEnabled(value: Boolean) {
-        ensureLoaded()
-        if (_enabled.value == value) return
-        _enabled.value = value
-        TraktCommentsStorage.saveEnabled(value)
-    }
-
     private fun loadFromDisk() {
         hasLoaded = true
         _enabled.value = TraktCommentsStorage.loadEnabled() ?: true

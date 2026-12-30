@@ -109,14 +109,6 @@ object TraktSettingsRepository {
         _uiState.value = nextState
     }
 
-    fun setContinueWatchingDaysCap(days: Int) {
-        ensureLoaded()
-        val normalized = normalizeTraktContinueWatchingDaysCap(days)
-        if (_uiState.value.continueWatchingDaysCap == normalized) return
-        _uiState.value = _uiState.value.copy(continueWatchingDaysCap = normalized)
-        persist()
-    }
-
     fun setLibrarySourceMode(mode: LibrarySourceMode) {
         ensureLoaded()
         if (_uiState.value.librarySourceMode == mode) return

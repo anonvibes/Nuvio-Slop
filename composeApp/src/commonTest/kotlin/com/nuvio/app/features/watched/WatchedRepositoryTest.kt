@@ -207,10 +207,7 @@ class WatchedRepositoryTest {
 
     @Test
     fun successfulTrackerPush_doesNotAcknowledgeFailedNuvioPush() {
-        val outcome = WatchedPushOutcome(
-            nuvioSyncSucceeded = false,
-            succeededTrackerProviderIds = setOf(TrackingProviderId.TRAKT),
-        )
+        val outcome = WatchedPushOutcome(nuvioSyncSucceeded = false)
 
         assertFalse(
             shouldAcknowledgeNuvioWatchedPush(
@@ -228,28 +225,6 @@ class WatchedRepositoryTest {
             shouldAcknowledgeNuvioWatchedPush(
                 source = WatchProgressSource.NUVIO_SYNC,
                 outcome = outcome,
-            ),
-        )
-    }
-
-    @Test
-    fun playbackCompletionWatchedMarks_doNotMirrorToTrackerHistory() {
-        assertFalse(
-            shouldMirrorWatchedMarkToTrackers(
-                sync = WatchedTrackerHistorySync.Skip,
-                hasConnectedTracker = true,
-            ),
-        )
-        assertTrue(
-            shouldMirrorWatchedMarkToTrackers(
-                sync = WatchedTrackerHistorySync.Mirror,
-                hasConnectedTracker = true,
-            ),
-        )
-        assertFalse(
-            shouldMirrorWatchedMarkToTrackers(
-                sync = WatchedTrackerHistorySync.Mirror,
-                hasConnectedTracker = false,
             ),
         )
     }
@@ -297,9 +272,7 @@ class WatchedRepositoryTest {
 
     @Test
     fun successfulTrackerPush_waitsForRemoteSnapshotAcknowledgement() {
-        val outcome = WatchedPushOutcome(
-            succeededTrackerProviderIds = setOf(TrackingProviderId.TRAKT),
-        )
+        val outcome = WatchedPushOutcome()
 
         assertFalse(shouldAcknowledgeNuvioWatchedPush(WatchProgressSource.TRAKT, outcome))
     }

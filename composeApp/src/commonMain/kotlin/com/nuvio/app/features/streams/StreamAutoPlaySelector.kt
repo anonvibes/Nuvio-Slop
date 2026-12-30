@@ -17,12 +17,7 @@ object StreamAutoPlaySelector {
             return preferred + orderAddonStreams(rest, installedOrder)
         }
 
-        val addonRankByName = HashMap<String, Int>(installedOrder.size)
-        installedOrder.forEachIndexed { index, addonName ->
-            if (addonName !in addonRankByName) {
-                addonRankByName[addonName] = index
-            }
-        }
+        val addonRankByName = installedOrder.distinct().withIndex().associate { (index, name) -> name to index }
 
         val (directDebridEntries, remainingEntries) = groups.partition { group ->
             group.addonId.startsWith("debrid:") ||
@@ -142,17 +137,7 @@ object StreamAutoPlaySelector {
                     },
             )
         }
-        if (mode == StreamAutoPlayMode.MANUAL) {
-            return StreamAutoPlayEvaluation()
-        }
-        val preferredStream = if (preferBingeGroupInSelection && targetBingeGroup.isNotEmpty()) {
-            candidateStreams.firstOrNull { stream ->
-                stream.behaviorHints.bingeGroup == targetBingeGroup &&
-                    stream.isAutoPlayable(debridEnabled, activeResolverProviderId)
-            }
-        } else {
-            null
-        }
+        val preferredStream = bingeGroupCandidates.firstOrNull { it.isAutoPlayable(debridEnabled, activeResolverProviderId) }
         val matchingStreams = when (mode) {
             StreamAutoPlayMode.MANUAL -> emptyList()
             StreamAutoPlayMode.FIRST_STREAM -> candidateStreams
@@ -216,17 +201,10 @@ object StreamAutoPlaySelector {
                 kept + rest
             }
         }
-        val selected = readyStreams.firstOrNull()
-        if (selected != null) {
-            return StreamAutoPlayEvaluation(
-                stream = selected,
-                readyStreams = readyStreams,
-            )
-        }
-
         return StreamAutoPlayEvaluation(
+            stream = readyStreams.firstOrNull(),
             readyStreams = readyStreams,
-            hasPendingDebridCandidate = matchingStreams.any {
+            hasPendingDebridCandidate = readyStreams.isEmpty() && matchingStreams.any {
                 it.isPendingDebridAutoPlay(debridEnabled, activeResolverProviderId)
             },
         )

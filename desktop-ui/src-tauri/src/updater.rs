@@ -69,16 +69,6 @@ pub async fn update_check(
         return info(&pending);
     }
     let builder = app.updater_builder().timeout(Duration::from_secs(60));
-    #[cfg(target_os = "linux")]
-    let builder = if matches!(env!("NUVIO_PACKAGE_FORMAT"), "deb" | "rpm") {
-        builder.target(format!(
-            "linux-{}-{}",
-            std::env::consts::ARCH,
-            env!("NUVIO_PACKAGE_FORMAT")
-        ))
-    } else {
-        builder
-    };
     pending.update = builder
         .build()
         .map_err(|e| e.to_string())?

@@ -15,9 +15,7 @@ data class TraktCommentReview(
     val rating: Int? = null,
     val createdAt: String? = null,
     val updatedAt: String? = null,
-) {
-    val hasSpoilerContent: Boolean get() = spoiler || containsInlineSpoilers
-}
+)
 
 data class TraktCommentsPage(
     val items: List<TraktCommentReview>,
@@ -58,20 +56,11 @@ internal data class TraktCommentUserStatsDto(
 @Serializable
 internal data class TraktCommentsSearchResultDto(
     @SerialName("type") val type: String? = null,
-    @SerialName("score") val score: Double? = null,
     @SerialName("movie") val movie: TraktCommentsSearchItemDto? = null,
     @SerialName("show") val show: TraktCommentsSearchItemDto? = null,
 )
 
 @Serializable
 internal data class TraktCommentsSearchItemDto(
-    @SerialName("ids") val ids: TraktCommentsIdsDto? = null,
-)
-
-@Serializable
-internal data class TraktCommentsIdsDto(
-    @SerialName("trakt") val trakt: Long? = null,
-    @SerialName("slug") val slug: String? = null,
-    @SerialName("imdb") val imdb: String? = null,
-    @SerialName("tmdb") val tmdb: Int? = null,
+    @SerialName("ids") val ids: TraktExternalIds? = null,
 )

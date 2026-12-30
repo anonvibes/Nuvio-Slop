@@ -12,7 +12,6 @@ import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.PosterShape
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -125,9 +124,6 @@ object TraktPublicListSourceResolver {
     suspend fun popularPublicLists(): List<TraktPublicListSearchResult> =
         loadProminentLists("lists/popular")
 
-    fun parseTraktListId(input: String): Long? =
-        parseTraktListPath(input)?.toLongOrNull()
-
     private suspend fun loadProminentLists(endpoint: String): List<TraktPublicListSearchResult> =
         withContext(Dispatchers.Default) {
             requestJson<List<PublicTraktProminentListDto>>(
@@ -175,18 +171,14 @@ object TraktPublicListSourceResolver {
         )
     }
 
-    private fun buildTraktUrl(endpoint: String, query: Map<String, String>): String {
+    internal fun buildTraktUrl(endpoint: String, query: Map<String, String>): String {
         val trimmedEndpoint = endpoint.trim().trim('/')
         val queryString = query.entries
             .filter { (_, value) -> value.isNotBlank() }
             .joinToString("&") { (key, value) ->
                 "${key.encodeURLParameter()}=${value.encodeURLParameter()}"
             }
-        return if (queryString.isBlank()) {
-            "$BASE_URL/$trimmedEndpoint"
-        } else {
-            "$BASE_URL/$trimmedEndpoint?$queryString"
-        }
+        return "$BASE_URL/$trimmedEndpoint?$queryString"
     }
 
     private fun PublicTraktListItemDto.toPreview(mediaType: TmdbCollectionMediaType): MetaPreview? {
@@ -198,11 +190,7 @@ object TraktPublicListSourceResolver {
 
     private fun PublicTraktMovieDto.toPreview(): MetaPreview? {
         val title = title?.takeIf { it.isNotBlank() } ?: return null
-        val fallback = when {
-            ids?.trakt != null -> "trakt:${ids.trakt}"
-            !ids?.slug.isNullOrBlank() -> "movie:${ids.slug}"
-            else -> null
-        }
+        val fallback = ids?.slug?.takeIf { it.isNotBlank() }?.let { "movie:$it" }
         val contentId = normalizeTraktContentId(ids, fallback)
         if (contentId.isBlank()) return null
         return MetaPreview(
@@ -223,11 +211,7 @@ object TraktPublicListSourceResolver {
 
     private fun PublicTraktShowDto.toPreview(): MetaPreview? {
         val title = title?.takeIf { it.isNotBlank() } ?: return null
-        val fallback = when {
-            ids?.trakt != null -> "trakt:${ids.trakt}"
-            !ids?.slug.isNullOrBlank() -> "series:${ids.slug}"
-            else -> null
-        }
+        val fallback = ids?.slug?.takeIf { it.isNotBlank() }?.let { "series:$it" }
         val contentId = normalizeTraktContentId(ids, fallback)
         if (contentId.isBlank()) return null
         return MetaPreview(
@@ -246,14 +230,14 @@ object TraktPublicListSourceResolver {
         )
     }
 
-    private fun PublicTraktSearchResultDto.toPublicListResult(): TraktPublicListSearchResult? {
+    private suspend fun PublicTraktSearchResultDto.toPublicListResult(): TraktPublicListSearchResult? {
         if (!type.equals("list", ignoreCase = true)) return null
         return list?.toPublicListResult()
     }
 
-    private fun PublicTraktListSummaryDto.toPublicListResult(likeCount: Int? = null): TraktPublicListSearchResult? {
+    private suspend fun PublicTraktListSummaryDto.toPublicListResult(likeCount: Int? = null): TraktPublicListSearchResult? {
         val id = ids?.trakt ?: return null
-        return runBlocking {
+        return run {
             val listTitle = name?.takeIf { it.isNotBlank() }
                 ?: getString(Res.string.collections_editor_trakt_fallback_title, id)
             val owner = user?.username?.takeIf { it.isNotBlank() }
@@ -274,28 +258,19 @@ object TraktPublicListSourceResolver {
         }
     }
 
-    private fun parseTraktListPath(input: String): String? {
+    internal fun parseTraktListPath(input: String): String? {
         val trimmed = input.trim()
         if (trimmed.isBlank()) return null
         trimmed.toLongOrNull()?.let { return it.toString() }
-        Regex("""[?&]id=([^&#/]+)""")
-            .find(trimmed)
-            ?.groupValues
-            ?.getOrNull(1)
-            ?.takeIf { it.isNotBlank() }
-            ?.let { return it }
-        Regex("""trakt\.tv/lists/([^/?#]+)""", RegexOption.IGNORE_CASE)
-            .find(trimmed)
-            ?.groupValues
-            ?.getOrNull(1)
-            ?.takeIf { it.isNotBlank() }
-            ?.let { return it }
-        Regex("""trakt\.tv/users/[^/]+/lists/([^/?#]+)""", RegexOption.IGNORE_CASE)
-            .find(trimmed)
-            ?.groupValues
-            ?.getOrNull(1)
-            ?.takeIf { it.isNotBlank() }
-            ?.let { return it }
+        val linkPatterns = listOf(
+            Regex("""[?&]id=([^&#/]+)"""),
+            Regex("""trakt\.tv/lists/([^/?#]+)""", RegexOption.IGNORE_CASE),
+            Regex("""trakt\.tv/users/[^/]+/lists/([^/?#]+)""", RegexOption.IGNORE_CASE),
+        )
+        for (pattern in linkPatterns) {
+            val match = pattern.find(trimmed)?.groupValues?.get(1)
+            if (!match.isNullOrBlank()) return match
+        }
         return trimmed.takeIf { it.matches(Regex("""[A-Za-z0-9_-]+""")) }
     }
 
@@ -305,20 +280,12 @@ object TraktPublicListSourceResolver {
             TmdbCollectionMediaType.TV -> "show"
         }
 
-    private fun RawHttpResponse.headerInt(name: String): Int? =
-        headers.entries.firstOrNull { (key, _) -> key.equals(name, ignoreCase = true) }
-            ?.value
-            ?.substringBefore(',')
-            ?.trim()
-            ?.toIntOrNull()
-
-    private fun errorMessageFor(code: Int, fallback: String): String = runBlocking {
+    private suspend fun errorMessageFor(code: Int, fallback: String): String =
         when (code) {
             401, 403, 404 -> getString(Res.string.collections_trakt_list_not_found_or_private)
             429 -> getString(Res.string.collections_trakt_rate_limit_reached)
             else -> getString(Res.string.collections_trakt_error_with_code, fallback, code)
         }
-    }
 }
 
 private fun Double.formatRating(): String =
@@ -339,7 +306,6 @@ private data class PublicTraktProminentListDto(
 @Serializable
 private data class PublicTraktListSummaryDto(
     val name: String? = null,
-    val description: String? = null,
     @SerialName("sort_by") val sortBy: String? = null,
     @SerialName("sort_how") val sortHow: String? = null,
     @SerialName("item_count") val itemCount: Int? = null,
@@ -357,7 +323,6 @@ private data class PublicTraktListImagesDto(
 @Serializable
 private data class PublicTraktListIdsDto(
     val trakt: Long? = null,
-    val slug: String? = null,
 )
 
 @Serializable
@@ -367,10 +332,6 @@ private data class PublicTraktUserDto(
 
 @Serializable
 private data class PublicTraktListItemDto(
-    val rank: Int? = null,
-    val id: Long? = null,
-    @SerialName("listed_at") val listedAt: String? = null,
-    val type: String? = null,
     val movie: PublicTraktMovieDto? = null,
     val show: PublicTraktShowDto? = null,
 )

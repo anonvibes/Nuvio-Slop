@@ -3,46 +3,15 @@ package com.nuvio.app.features.home
 import com.nuvio.app.features.catalog.CatalogPage
 import com.nuvio.app.features.catalog.mergeCatalogItems
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.channelFlow
-import kotlinx.coroutines.flow.flatMapMerge
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
-// Keep a fixed number of fetches running and consume completed results serially.
-// Unlike fixed batches, one slow catalog cannot prevent ready catalogs from loading.
-@OptIn(ExperimentalCoroutinesApi::class)
-internal suspend fun <T, R> forEachHomeCatalogResult(
-    requests: List<T>,
-    parallelism: Int,
-    fetch: suspend (T) -> R,
-    onResult: suspend (R) -> Unit,
-) {
-    forEachHomeCatalogUpdate(requests, parallelism, fetch = { request, publish ->
-        publish(fetch(request))
-    }, onResult = onResult)
-}
-
-/** Workers may publish a usable first page before finishing a larger preview. */
-@OptIn(ExperimentalCoroutinesApi::class)
-internal suspend fun <T, R> forEachHomeCatalogUpdate(
-    requests: List<T>,
-    parallelism: Int,
-    fetch: suspend (T, suspend (R) -> Unit) -> Unit,
-    onResult: suspend (R) -> Unit,
-) {
-    requests.asFlow()
-        .flatMapMerge(concurrency = parallelism) { request -> flow { fetch(request) { emit(it) } } }
-        .collect { onResult(it) }
-}
-
 /**
- * Like [forEachHomeCatalogUpdate], limited in total and per server. Every request is queued at once,
- * so one server's rows waiting their turn never hold back another server's.
+ * Workers may publish a usable first page before finishing a larger preview. Loads are limited in total and
+ * per server. Every request is queued at once, so one server's rows waiting their turn never hold back another server's.
  */
 internal suspend fun <T, R> forEachHomeCatalogUpdateByServer(
     requests: List<T>,

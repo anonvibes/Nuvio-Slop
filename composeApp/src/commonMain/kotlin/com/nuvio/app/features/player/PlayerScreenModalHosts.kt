@@ -20,14 +20,13 @@ internal fun PlayerScreenModalHosts(
     if (pendingP2pSwitch != null) {
         P2pConsentDialog(
             onEnableP2p = {
-                val pending = pendingP2pSwitch
                 onPendingP2pSwitchChanged(null)
                 P2pSettingsRepository.setP2pEnabled(true)
-                val episode = pending.episode
+                val episode = pendingP2pSwitch.episode
                 if (episode != null) {
-                    onP2pEpisodeStreamSelected(pending.stream, episode, pending.isAutoPlay)
+                    onP2pEpisodeStreamSelected(pendingP2pSwitch.stream, episode, pendingP2pSwitch.isAutoPlay)
                 } else {
-                    onP2pSourceStreamSelected(pending.stream)
+                    onP2pSourceStreamSelected(pendingP2pSwitch.stream)
                 }
             },
             onDismiss = {

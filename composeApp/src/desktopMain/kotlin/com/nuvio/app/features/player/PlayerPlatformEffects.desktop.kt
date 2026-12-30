@@ -23,9 +23,6 @@ actual fun FullscreenPlayerDialog(
 }
 
 @Composable
-actual fun HidePlayerSystemBars() = Unit
-
-@Composable
 actual fun EnterImmersivePlayerMode(keepScreenAwake: Boolean) {
     val keepAwakeController = remember { DesktopKeepAwakeController() }
 
@@ -69,8 +66,6 @@ actual fun togglePlayerPictureInPicture() {
     DesktopPlayerPictureInPicture.toggle()
 }
 
-@Composable
-internal actual fun rememberPlatformPlayerGestureController(): PlayerGestureController? = null
 
 private class DesktopKeepAwakeController : AutoCloseable {
     private var caffeinateProcess: Process? = null

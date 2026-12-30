@@ -85,15 +85,7 @@ internal object SkipIntroApi {
             )
             
             // 400 means Auth passed but payload was empty/invalid -> Key is Valid
-            if (response.status == 400) return true
-            
-            // 200/201 would also mean valid (though unexpected with empty body)
-            if (response.status == 200 || response.status == 201) return true
-            
-            // Explicitly handle auth failures
-            if (response.status == 401 || response.status == 403) return false
-            
-            false
+            response.status in setOf(200, 201, 400)
         } catch (_: Exception) {
             false
         }

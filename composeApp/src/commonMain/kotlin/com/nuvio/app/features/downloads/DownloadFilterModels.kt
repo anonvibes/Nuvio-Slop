@@ -174,15 +174,15 @@ data class DownloadFilterConfig(
         const val MIN_MAX_BITRATE_KBPS: Int = 1_000
         const val MAX_MAX_BITRATE_KBPS: Int = 20_000
 
+        /** The default (Balanced) limit for [tier]: the 1080p default scaled by [resolutionBitrateFactor]. */
+        fun defaultTierBitrateKbps(tier: StreamResolutionTier): Int =
+            (DEFAULT_MAX_BITRATE_KBPS * resolutionBitrateFactor(tier)).toInt()
+
         /**
          * How much of the 1080p ceiling each resolution tier gets. 4K gets 4.5x because 4K files are nearly always
          * HEVC, which then takes the codec cut: 6 Mbps x 4.5 x 0.6 is about 16 Mbps, Netflix's 4K level. (At 2.5x
          * a 4K HEVC file was held to 9 Mbps and real 4K web releases, typically 15-30 Mbps, never fit.)
          */
-        /** The default (Balanced) limit for [tier]: the 1080p default scaled by [resolutionBitrateFactor]. */
-        fun defaultTierBitrateKbps(tier: StreamResolutionTier): Int =
-            (DEFAULT_MAX_BITRATE_KBPS * resolutionBitrateFactor(tier)).toInt()
-
         fun resolutionBitrateFactor(tier: StreamResolutionTier): Double = when (tier) {
             StreamResolutionTier.SD -> 0.35
             StreamResolutionTier.HD_720 -> 0.4
@@ -329,9 +329,7 @@ object StreamQualityClassifier {
 data class DownloadFilterResult(
     val groups: List<AddonStreamGroup>,
     val hiddenCount: Int,
-) {
-    val hasHidden: Boolean get() = hiddenCount > 0
-}
+)
 
 /** Removes streams that fall outside the configured data-saver limits. */
 object DownloadStreamFilter {

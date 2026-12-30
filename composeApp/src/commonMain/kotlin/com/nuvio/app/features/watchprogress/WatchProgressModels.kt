@@ -127,18 +127,6 @@ data class WatchProgressEntry(
             )
         }
     }
-
-    fun resolveResumePosition(actualDurationMs: Long): Long {
-        if (actualDurationMs <= 0L) return lastPositionMs.coerceAtLeast(0L)
-        if (durationMs > 0L && lastPositionMs > 0L) {
-            return lastPositionMs.coerceIn(0L, actualDurationMs)
-        }
-        normalizedProgressPercent?.let { percent ->
-            val fraction = (percent / 100f).coerceIn(0f, 1f)
-            return (actualDurationMs * fraction).toLong()
-        }
-        return lastPositionMs.coerceAtLeast(0L)
-    }
 }
 
 data class WatchProgressUiState(
@@ -235,12 +223,6 @@ data class ContinueWatchingItem(
     val isWatched: Boolean = false,
 )
 
-internal fun continueWatchingItemKey(item: ContinueWatchingItem): String {
-    val season = item.seasonNumber ?: -1
-    val episode = item.episodeNumber ?: -1
-    return "${item.parentMetaId}:$season:$episode"
-}
-
 data class ContinueWatchingPreferencesUiState(
     val isVisible: Boolean = true,
     val style: ContinueWatchingSectionStyle = ContinueWatchingSectionStyle.Card,
@@ -289,16 +271,10 @@ internal fun WatchProgressEntry.toContinueWatchingItem(): ContinueWatchingItem {
         episodeTitle = normalizedEntry.episodeTitle.nonBlankOrNull(),
         episodeThumbnail = resolvedEpisodeThumbnail,
         pauseDescription = normalizedEntry.pauseDescription.nonBlankOrNull(),
-        released = null,
-        isNextUp = false,
-        nextUpSeedSeasonNumber = null,
-        nextUpSeedEpisodeNumber = null,
         resumePositionMs = if (explicitResumeProgressFraction != null) 0L else normalizedEntry.lastPositionMs,
         resumeProgressFraction = explicitResumeProgressFraction,
         durationMs = normalizedEntry.durationMs,
         progressFraction = normalizedEntry.progressFraction,
-        isReleaseAlert = false,
-        isNewSeasonRelease = false,
     )
 }
 
@@ -357,7 +333,6 @@ internal fun WatchProgressEntry.toUpNextContinueWatchingItem(
         nextUpSeedSeasonNumber = seasonNumber,
         nextUpSeedEpisodeNumber = episodeNumber,
         resumePositionMs = 0L,
-        resumeProgressFraction = null,
         durationMs = 0L,
         progressFraction = 0f,
         isReleaseAlert = alertState.isReleaseAlert,

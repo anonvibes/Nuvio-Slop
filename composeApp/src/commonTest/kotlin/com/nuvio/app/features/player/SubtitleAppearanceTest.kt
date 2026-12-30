@@ -10,15 +10,7 @@ class SubtitleAppearanceTest {
     @Test
     fun oldAndInvalidSettingsKeepExistingAppearance() {
         listOf(null, "", "{", "null").forEach { assertEquals(SubtitleAppearance(), decodeSubtitleAppearance(it)) }
-        assertFalse(SubtitleStyleState.DEFAULT.usesStyledOverlay)
         assertEquals(SubtitleAppearance(shadowEnabled = true), decodeSubtitleAppearance("""{"shadowEnabled":true,"future":1}"""))
-    }
-
-    @Test
-    fun customOutlineWidthUsesStyledOverlay() {
-        assertTrue(SubtitleStyleState(outlineWidth = 4).usesStyledOverlay)
-        assertFalse(SubtitleStyleState(outlineWidth = 4, outlineEnabled = false).usesStyledOverlay)
-        assertFalse(SubtitleStyleState(outlineWidth = SUBTITLE_OUTLINE_WIDTH_DEFAULT).usesStyledOverlay)
     }
 
     @Test
@@ -39,16 +31,6 @@ class SubtitleAppearanceTest {
         assertTrue(reset.stripSdh && reset.useForcedSubtitles && reset.showOnlyPreferredLanguages)
         assertEquals(SubtitleStyleState.DEFAULT.backgroundColor, reset.backgroundColor)
         assertEquals(SubtitleAppearance(), reset.appearance)
-    }
-
-    @Test
-    fun styledAndImageTracksStayWithTheirNativeRenderer() {
-        listOf("ass", "ssa", "hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "", "unknown").forEach {
-            assertFalse(SubtitleRendering.supportsTextOverlay(it), it)
-        }
-        listOf("subrip", "webvtt", "mov_text", "SRT").forEach {
-            assertTrue(SubtitleRendering.supportsTextOverlay(it), it)
-        }
     }
 
     @Test

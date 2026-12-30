@@ -193,14 +193,6 @@ class CloudLibraryStoreTest {
             PremiumizeCloudLibraryPosterUrl,
             cloudLibraryProviderPosterUrl("cloud:premiumize"),
         )
-        assertTrue(
-            cloudLibraryDisplayArtworkUrl(TorboxCloudLibraryPosterUrl)
-                ?.startsWith("data:image/svg+xml;base64,") == true,
-        )
-        assertEquals(
-            PremiumizeCloudLibraryPosterUrl,
-            cloudLibraryDisplayArtworkUrl(PremiumizeCloudLibraryPosterUrl),
-        )
     }
 }
 

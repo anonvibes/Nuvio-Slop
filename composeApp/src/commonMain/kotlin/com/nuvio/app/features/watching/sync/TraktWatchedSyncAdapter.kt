@@ -1,18 +1,21 @@
 package com.nuvio.app.features.watching.sync
 
 import co.touchlab.kermit.Logger
-import com.nuvio.app.features.addons.RawHttpResponse
 import com.nuvio.app.features.addons.httpRequestRaw
+import com.nuvio.app.features.simkl.epochMsToUtcIso
 import com.nuvio.app.features.tmdb.TmdbService
 import com.nuvio.app.features.tracking.TrackingProviderId
 import com.nuvio.app.features.tracking.TrackingWatchedProvider
+import com.nuvio.app.features.tracking.extractTrackingYear
 import com.nuvio.app.features.trakt.TraktAuthRepository
 import com.nuvio.app.features.trakt.TraktEpisodeMappingService
 import com.nuvio.app.features.trakt.TraktPlatformClock
-import com.nuvio.app.features.trakt.TraktWatchedHttpEngine
 import com.nuvio.app.features.trakt.TraktWatchedPageClient
 import com.nuvio.app.features.trakt.TraktWatchedShowSnapshotRepository
 import com.nuvio.app.features.trakt.TraktWatchedSnapshotIds
+import com.nuvio.app.features.trakt.TraktWatchedSnapshotMedia
+import com.nuvio.app.features.trakt.fetchTraktWatchedPages
+import com.nuvio.app.features.trakt.platformTraktWatchedHttpEngine
 import com.nuvio.app.features.watched.WatchedItem
 import com.nuvio.app.features.watched.normalizeWatchedMarkedAtEpochMs
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -28,18 +31,6 @@ import kotlinx.serialization.json.Json
 
 private const val BASE_URL = "https://api.trakt.tv"
 private const val WATCHED_PAGE_LIMIT = 250
-private const val WATCHED_MAX_PAGES = 1_000
-
-private val platformTraktWatchedHttpEngine = TraktWatchedHttpEngine { url, headers, maxResponseBodyBytes ->
-    httpRequestRaw(
-        method = "GET",
-        url = url,
-        headers = headers,
-        body = "",
-        maxResponseBodyBytes = maxResponseBodyBytes,
-    )
-}
-
 
 object TraktWatchedSyncAdapter : TrackingWatchedProvider {
     override val providerId: TrackingProviderId = TrackingProviderId.TRAKT
@@ -53,7 +44,6 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
     private val extraWatchedKeysLock = SynchronizedObject()
     private val extraWatchedKeysByProfile = mutableMapOf<Int, Set<String>>()
 
-    // ── pull ────────────────────────────────────────────────────────────
     override suspend fun pull(
         profileId: Int,
         pageSize: Int,
@@ -128,34 +118,15 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
 
     override fun observeExtraWatchedKeys(profileId: Int) = emptyFlow<Set<String>>()
 
-    private suspend fun fetchWatchedMoviePages(headers: Map<String, String>): List<TraktWatchedMovieDto> {
-        val items = mutableListOf<TraktWatchedMovieDto>()
-        var page = 1
-        while (page <= WATCHED_MAX_PAGES) {
-            val response = pageClient.get(
-                url = "$BASE_URL/sync/watched/movies?page=$page&limit=$WATCHED_PAGE_LIMIT",
-                headers = headers,
-            )
-            val pageItems = json.decodeFromString<List<TraktWatchedMovieDto>>(response.body)
-            val pageCount = response.headerInt("x-pagination-page-count")
-            if (pageItems.isEmpty()) break
-            items.addAll(pageItems)
-            if (pageCount != null && page >= pageCount) break
-            page += 1
-        }
-        if (page > WATCHED_MAX_PAGES) {
-            error("Trakt watched movies exceeded max pages")
-        }
-        return items
-    }
+    private suspend fun fetchWatchedMoviePages(headers: Map<String, String>): List<TraktWatchedMovieDto> =
+        fetchTraktWatchedPages(
+            pageClient = pageClient,
+            headers = headers,
+            url = { page -> "$BASE_URL/sync/watched/movies?page=$page&limit=$WATCHED_PAGE_LIMIT" },
+            label = "movies",
+            decode = { body -> json.decodeFromString<List<TraktWatchedMovieDto>>(body) },
+        )
 
-    private fun RawHttpResponse.headerInt(name: String): Int? =
-        headers[name.lowercase()]
-            ?.substringBefore(",")
-            ?.trim()
-            ?.toIntOrNull()
-
-    // ── push (add to history) ───────────────────────────────────────────
     override suspend fun push(
         profileId: Int,
         items: Collection<WatchedItem>,
@@ -175,54 +146,13 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
             if (normalizedType == "movie" || normalizedType == "film") {
                 movies += TraktHistoryMovieRequestDto(
                     title = item.name.takeIf { it.isNotBlank() },
-                    year = parseYear(item.releaseInfo),
+                    year = extractTrackingYear(item.releaseInfo),
                     ids = ids,
-                    watchedAt = if (item.markedAtEpochMs > 0) epochMsToIso(item.markedAtEpochMs) else null,
+                    watchedAt = item.watchedAtIso(),
                 )
             } else if (item.season != null && item.episode != null) {
                 // Episode-level mark → attach to show with specific season/episode
-                val existing = shows.firstOrNull { it.ids == ids }
-                if (existing != null) {
-                    // Append episode to existing show entry
-                    val seasonDto = existing.seasons?.firstOrNull { it.number == item.season }
-                    if (seasonDto != null) {
-                        (seasonDto.episodes as? MutableList)?.add(
-                            TraktHistoryEpisodeRequestDto(
-                                number = item.episode,
-                                watchedAt = if (item.markedAtEpochMs > 0) epochMsToIso(item.markedAtEpochMs) else null,
-                            ),
-                        )
-                    } else {
-                        (existing.seasons as? MutableList)?.add(
-                            TraktHistorySeasonRequestDto(
-                                number = item.season,
-                                episodes = mutableListOf(
-                                    TraktHistoryEpisodeRequestDto(
-                                        number = item.episode,
-                                        watchedAt = if (item.markedAtEpochMs > 0) epochMsToIso(item.markedAtEpochMs) else null,
-                                    ),
-                                ),
-                            ),
-                        )
-                    }
-                } else {
-                    shows += TraktHistoryShowRequestDto(
-                        title = item.name.takeIf { it.isNotBlank() },
-                        year = parseYear(item.releaseInfo),
-                        ids = ids,
-                        seasons = mutableListOf(
-                            TraktHistorySeasonRequestDto(
-                                number = item.season,
-                                episodes = mutableListOf(
-                                    TraktHistoryEpisodeRequestDto(
-                                        number = item.episode,
-                                        watchedAt = if (item.markedAtEpochMs > 0) epochMsToIso(item.markedAtEpochMs) else null,
-                                    ),
-                                ),
-                            ),
-                        ),
-                    )
-                }
+                shows.addWatchedEpisode(item, ids, season = item.season, number = item.episode)
             }
         }
 
@@ -289,47 +219,7 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
             if (mapped.season == season && mapped.episode == episode) continue
 
             val ids = resolveHistoryIds(item) ?: continue
-            val existing = remappedShows.firstOrNull { it.ids == ids }
-            if (existing != null) {
-                val seasonDto = existing.seasons?.firstOrNull { it.number == mapped.season }
-                if (seasonDto != null) {
-                    (seasonDto.episodes as? MutableList)?.add(
-                        TraktHistoryEpisodeRequestDto(
-                            number = mapped.episode,
-                            watchedAt = if (item.markedAtEpochMs > 0) epochMsToIso(item.markedAtEpochMs) else null,
-                        ),
-                    )
-                } else {
-                    (existing.seasons as? MutableList)?.add(
-                        TraktHistorySeasonRequestDto(
-                            number = mapped.season,
-                            episodes = mutableListOf(
-                                TraktHistoryEpisodeRequestDto(
-                                    number = mapped.episode,
-                                    watchedAt = if (item.markedAtEpochMs > 0) epochMsToIso(item.markedAtEpochMs) else null,
-                                ),
-                            ),
-                        ),
-                    )
-                }
-            } else {
-                remappedShows += TraktHistoryShowRequestDto(
-                    title = item.name.takeIf { it.isNotBlank() },
-                    year = parseYear(item.releaseInfo),
-                    ids = ids,
-                    seasons = mutableListOf(
-                        TraktHistorySeasonRequestDto(
-                            number = mapped.season,
-                            episodes = mutableListOf(
-                                TraktHistoryEpisodeRequestDto(
-                                    number = mapped.episode,
-                                    watchedAt = if (item.markedAtEpochMs > 0) epochMsToIso(item.markedAtEpochMs) else null,
-                                ),
-                            ),
-                        ),
-                    ),
-                )
-            }
+            remappedShows.addWatchedEpisode(item, ids, season = mapped.season, number = mapped.episode)
         }
 
         if (remappedShows.isEmpty()) return
@@ -354,7 +244,6 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
         }
     }
 
-    // ── delete (remove from history) ────────────────────────────────────
     override suspend fun delete(
         profileId: Int,
         items: Collection<WatchedItem>,
@@ -374,23 +263,11 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
             if (normalizedType == "movie" || normalizedType == "film") {
                 movies += TraktHistoryMovieRequestDto(
                     title = item.name.takeIf { it.isNotBlank() },
-                    year = parseYear(item.releaseInfo),
+                    year = extractTrackingYear(item.releaseInfo),
                     ids = ids,
                 )
             } else if (item.season != null && item.episode != null) {
-                shows += TraktHistoryShowRequestDto(
-                    title = item.name.takeIf { it.isNotBlank() },
-                    year = parseYear(item.releaseInfo),
-                    ids = ids,
-                    seasons = listOf(
-                        TraktHistorySeasonRequestDto(
-                            number = item.season,
-                            episodes = listOf(
-                                TraktHistoryEpisodeRequestDto(number = item.episode),
-                            ),
-                        ),
-                    ),
-                )
+                shows += showRequest(item, ids, item.season, TraktHistoryEpisodeRequestDto(number = item.episode))
             }
         }
 
@@ -455,19 +332,7 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
             if (mapped.season == season && mapped.episode == episode) continue
 
             val ids = resolveHistoryIds(item) ?: continue
-            remappedShowDtos += TraktHistoryShowRequestDto(
-                title = item.name.takeIf { it.isNotBlank() },
-                year = parseYear(item.releaseInfo),
-                ids = ids,
-                seasons = listOf(
-                    TraktHistorySeasonRequestDto(
-                        number = mapped.season,
-                        episodes = listOf(
-                            TraktHistoryEpisodeRequestDto(number = mapped.episode),
-                        ),
-                    ),
-                ),
-            )
+            remappedShowDtos += showRequest(item, ids, mapped.season, TraktHistoryEpisodeRequestDto(number = mapped.episode))
         }
 
         if (remappedShowDtos.isEmpty()) return
@@ -492,15 +357,45 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
         }
     }
 
-    // ── helpers ─────────────────────────────────────────────────────────
+    private fun WatchedItem.watchedAtIso(): String? =
+        if (markedAtEpochMs > 0) epochMsToIso(markedAtEpochMs) else null
 
-    private fun TraktSyncIdsDto?.watchedContentIds(): List<String> = traktWatchedContentIds(
-        imdb = this?.imdb,
-        tmdb = this?.tmdb,
-        tvdb = this?.tvdb,
-        trakt = this?.trakt,
-        slug = this?.slug,
+    private fun showRequest(
+        item: WatchedItem,
+        ids: TraktWatchedSnapshotIds,
+        season: Int,
+        episode: TraktHistoryEpisodeRequestDto,
+    ) = TraktHistoryShowRequestDto(
+        title = item.name.takeIf { it.isNotBlank() },
+        year = extractTrackingYear(item.releaseInfo),
+        ids = ids,
+        seasons = mutableListOf(
+            TraktHistorySeasonRequestDto(number = season, episodes = mutableListOf(episode)),
+        ),
     )
+
+    /** Adds one watched episode, grouped under its show and season. */
+    private fun MutableList<TraktHistoryShowRequestDto>.addWatchedEpisode(
+        item: WatchedItem,
+        ids: TraktWatchedSnapshotIds,
+        season: Int,
+        number: Int,
+    ) {
+        val episode = TraktHistoryEpisodeRequestDto(number = number, watchedAt = item.watchedAtIso())
+        val show = firstOrNull { it.ids == ids }
+        if (show == null) {
+            add(showRequest(item, ids, season, episode))
+            return
+        }
+        val seasonDto = show.seasons?.firstOrNull { it.number == season }
+        if (seasonDto != null) {
+            (seasonDto.episodes as? MutableList)?.add(episode)
+        } else {
+            (show.seasons as? MutableList)?.add(
+                TraktHistorySeasonRequestDto(number = season, episodes = mutableListOf(episode)),
+            )
+        }
+    }
 
     private fun TraktWatchedSnapshotIds?.watchedContentIds(): List<String> = traktWatchedContentIds(
         imdb = this?.imdb,
@@ -516,45 +411,45 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
         }
     }
 
-    private fun parseIds(rawId: String): TraktSyncIdsDto? {
+    private fun parseIds(rawId: String): TraktWatchedSnapshotIds? {
         val trimmed = rawId.trim()
         if (trimmed.isBlank()) return null
 
         if (trimmed.startsWith("tt")) {
-            return TraktSyncIdsDto(imdb = trimmed.substringBefore(':'))
+            return TraktWatchedSnapshotIds(imdb = trimmed.substringBefore(':'))
         }
         if (trimmed.startsWith("tmdb:", ignoreCase = true)) {
             val value = trimmed.substringAfter(':').toIntOrNull() ?: return null
-            return TraktSyncIdsDto(tmdb = value)
+            return TraktWatchedSnapshotIds(tmdb = value)
         }
         if (trimmed.startsWith("tvdb:", ignoreCase = true)) {
             val value = trimmed.substringAfter(':').toIntOrNull() ?: return null
-            return TraktSyncIdsDto(tvdb = value)
+            return TraktWatchedSnapshotIds(tvdb = value)
         }
         if (trimmed.startsWith("trakt:", ignoreCase = true)) {
             val value = trimmed.substringAfter(':').toIntOrNull() ?: return null
-            return TraktSyncIdsDto(trakt = value)
+            return TraktWatchedSnapshotIds(trakt = value)
         }
         val numeric = trimmed.substringBefore(':').toIntOrNull()
         if (numeric != null) {
-            return TraktSyncIdsDto(trakt = numeric)
+            return TraktWatchedSnapshotIds(trakt = numeric)
         }
         if (':' !in trimmed) {
-            return TraktSyncIdsDto(slug = trimmed)
+            return TraktWatchedSnapshotIds(slug = trimmed)
         }
 
         return null
     }
 
-    private suspend fun resolveHistoryIds(item: WatchedItem): TraktSyncIdsDto? {
+    private suspend fun resolveHistoryIds(item: WatchedItem): TraktWatchedSnapshotIds? {
         val ids = parseIds(item.id) ?: return null
         return enrichWithImdb(ids = ids, contentType = item.type)
     }
 
     private suspend fun enrichWithImdb(
-        ids: TraktSyncIdsDto,
+        ids: TraktWatchedSnapshotIds,
         contentType: String,
-    ): TraktSyncIdsDto {
+    ): TraktWatchedSnapshotIds {
         if (ids.tmdb == null || !ids.imdb.isNullOrBlank()) return ids
         val imdb = runCatching {
             TmdbService.tmdbToImdb(tmdbId = ids.tmdb, mediaType = contentType)
@@ -593,12 +488,6 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
             !notFound.episodes.isNullOrEmpty()
     }
 
-    private val yearRegex = Regex("(19|20)\\d{2}")
-    private fun parseYear(value: String?): Int? {
-        if (value.isNullOrBlank()) return null
-        return yearRegex.find(value)?.value?.toIntOrNull()
-    }
-
     private fun rankedTimestamp(isoDate: String?): Long {
         return isoDate
             ?.takeIf { it.isNotBlank() }
@@ -606,44 +495,10 @@ object TraktWatchedSyncAdapter : TrackingWatchedProvider {
             ?: 0L
     }
 
-    private fun epochMsToIso(epochMs: Long): String {
-        val normalizedEpochMs = normalizeWatchedMarkedAtEpochMs(epochMs)
-        if (normalizedEpochMs <= 0L) return "unknown"
-        if (normalizedEpochMs < 10_000_000_000L) return "unknown"
-        // Real epoch ms → simple ISO via arithmetic
-        val totalSeconds = normalizedEpochMs / 1000
-        val s = (totalSeconds % 60).toInt()
-        val m = ((totalSeconds / 60) % 60).toInt()
-        val h = ((totalSeconds / 3600) % 24).toInt()
-        var days = (totalSeconds / 86400).toInt()
-
-        // Simple Gregorian conversion
-        var year = 1970
-        while (true) {
-            val daysInYear = if (isLeapYear(year)) 366 else 365
-            if (days < daysInYear) break
-            days -= daysInYear
-            year++
-        }
-        val monthDays = if (isLeapYear(year)) {
-            intArrayOf(31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
-        } else {
-            intArrayOf(31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
-        }
-        var month = 0
-        while (month < 12 && days >= monthDays[month]) {
-            days -= monthDays[month]
-            month++
-        }
-        month += 1
-        val day = days + 1
-
-        return "${year.pad4()}-${month.pad2()}-${day.pad2()}T${h.pad2()}:${m.pad2()}:${s.pad2()}.000Z"
-    }
-
-    private fun isLeapYear(y: Int): Boolean = (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
-    private fun Int.pad2(): String = if (this < 10) "0$this" else "$this"
-    private fun Int.pad4(): String = "$this".padStart(4, '0')
+    private fun epochMsToIso(epochMs: Long): String =
+        normalizeWatchedMarkedAtEpochMs(epochMs).epochMsToUtcIso()
+            ?.removeSuffix("Z")?.plus(".000Z")
+            ?: "unknown"
 }
 
 internal fun WatchedItem.shouldSyncToTraktHistory(): Boolean {
@@ -653,32 +508,11 @@ internal fun WatchedItem.shouldSyncToTraktHistory(): Boolean {
         (season != null && episode != null)
 }
 
-// ── DTOs for pull (GET /sync/watched) ───────────────────────────────────
-
 @Serializable
 private data class TraktWatchedMovieDto(
-    @SerialName("plays") val plays: Int? = null,
     @SerialName("last_watched_at") val lastWatchedAt: String? = null,
-    @SerialName("movie") val movie: TraktSyncMediaDto? = null,
+    @SerialName("movie") val movie: TraktWatchedSnapshotMedia? = null,
 )
-
-@Serializable
-private data class TraktSyncMediaDto(
-    @SerialName("title") val title: String? = null,
-    @SerialName("year") val year: Int? = null,
-    @SerialName("ids") val ids: TraktSyncIdsDto? = null,
-)
-
-@Serializable
-private data class TraktSyncIdsDto(
-    @SerialName("trakt") val trakt: Int? = null,
-    @SerialName("slug") val slug: String? = null,
-    @SerialName("imdb") val imdb: String? = null,
-    @SerialName("tmdb") val tmdb: Int? = null,
-    @SerialName("tvdb") val tvdb: Int? = null,
-)
-
-// ── DTOs for push (POST /sync/history) ──────────────────────────────────
 
 @Serializable
 private data class TraktHistoryAddRequestDto(
@@ -708,8 +542,8 @@ private data class TraktHistoryMutationCountDto(
 
 @Serializable
 private data class TraktHistoryNotFoundDto(
-    @SerialName("movies") val movies: List<TraktSyncMediaDto>? = null,
-    @SerialName("shows") val shows: List<TraktSyncMediaDto>? = null,
+    @SerialName("movies") val movies: List<TraktWatchedSnapshotMedia>? = null,
+    @SerialName("shows") val shows: List<TraktWatchedSnapshotMedia>? = null,
     @SerialName("seasons") val seasons: List<TraktHistorySeasonRequestDto>? = null,
     @SerialName("episodes") val episodes: List<TraktSyncEpisodeDto>? = null,
 )
@@ -718,7 +552,7 @@ private data class TraktHistoryNotFoundDto(
 private data class TraktHistoryMovieRequestDto(
     @SerialName("title") val title: String? = null,
     @SerialName("year") val year: Int? = null,
-    @SerialName("ids") val ids: TraktSyncIdsDto,
+    @SerialName("ids") val ids: TraktWatchedSnapshotIds,
     @SerialName("watched_at") val watchedAt: String? = null,
 )
 
@@ -726,7 +560,7 @@ private data class TraktHistoryMovieRequestDto(
 private data class TraktHistoryShowRequestDto(
     @SerialName("title") val title: String? = null,
     @SerialName("year") val year: Int? = null,
-    @SerialName("ids") val ids: TraktSyncIdsDto,
+    @SerialName("ids") val ids: TraktWatchedSnapshotIds,
     @SerialName("seasons") val seasons: List<TraktHistorySeasonRequestDto>? = null,
 )
 
@@ -746,10 +580,8 @@ private data class TraktHistoryEpisodeRequestDto(
 private data class TraktSyncEpisodeDto(
     @SerialName("season") val season: Int? = null,
     @SerialName("number") val number: Int? = null,
-    @SerialName("ids") val ids: TraktSyncIdsDto? = null,
+    @SerialName("ids") val ids: TraktWatchedSnapshotIds? = null,
 )
-
-// ── DTOs for delete (POST /sync/history/remove) ─────────────────────────
 
 @Serializable
 private data class TraktHistoryRemoveRequestDto(

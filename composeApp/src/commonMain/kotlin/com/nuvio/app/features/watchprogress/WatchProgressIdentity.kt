@@ -36,22 +36,20 @@ internal fun WatchProgressEntry.withResolvedProgressKey(): WatchProgressEntry {
 }
 
 internal fun ProgressSyncRecord.resolvedProgressKey(): String =
-    progressKey.takeIf(String::isNotBlank) ?: run {
-        buildWatchProgressKey(
+    progressKey.takeIf(String::isNotBlank)
+        ?: buildWatchProgressKey(
             contentId = contentId,
             seasonNumber = season,
             episodeNumber = episode,
         )
-    }
 
 internal fun ProgressDeltaEvent.resolvedProgressKey(): String =
-    progressKey.takeIf(String::isNotBlank) ?: run {
-        buildWatchProgressKey(
+    progressKey.takeIf(String::isNotBlank)
+        ?: buildWatchProgressKey(
             contentId = contentId,
             seasonNumber = season,
             episodeNumber = episode,
         )
-    }
 
 internal val watchProgressEntryFreshnessComparator: Comparator<WatchProgressEntry> =
     compareBy<WatchProgressEntry> { entry -> entry.lastUpdatedEpochMs }

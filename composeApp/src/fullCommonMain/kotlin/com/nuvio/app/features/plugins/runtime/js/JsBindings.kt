@@ -20,9 +20,6 @@ internal object JsBindings {
             ${textEncoderPolyfill()}
             ${cheerioPolyfill()}
             ${requirePolyfill()}
-            ${arrayPolyfill()}
-            ${objectPolyfill()}
-            ${stringPolyfill()}
         """.trimIndent()
 
     val staticCallCode: String = """
@@ -553,17 +550,14 @@ internal object JsBindings {
         }
 
         function __nativeDigestBytes(hash, dataBytes) {
-            if (typeof __crypto_digest_hex_raw === 'undefined') throw new Error('Native digest bridge is unavailable');
             return __hexToBytes(__crypto_digest_hex_raw(__normalizeHashName(hash), __bytesToHex(dataBytes)));
         }
 
         function __nativeHmacBytes(hash, keyBytes, dataBytes) {
-            if (typeof __crypto_hmac_hex_raw === 'undefined') throw new Error('Native HMAC bridge is unavailable');
             return __hexToBytes(__crypto_hmac_hex_raw(__normalizeHashName(hash), __bytesToHex(keyBytes), __bytesToHex(dataBytes)));
         }
 
         function __nativePbkdf2Bytes(passwordBytes, saltBytes, iterations, keySizeBits, hash) {
-            if (typeof __crypto_pbkdf2_hex === 'undefined') throw new Error('Native PBKDF2 bridge is unavailable');
             return __hexToBytes(__crypto_pbkdf2_hex(__bytesToHex(passwordBytes), __bytesToHex(saltBytes), iterations, keySizeBits, __normalizeHashName(hash)));
         }
 
@@ -875,7 +869,6 @@ internal object JsBindings {
                         var hash = (algo && algo.hash) || (key.algorithm && key.algorithm.hash) || 'SHA-256';
                         return __bytesToArrayBuffer(__nativeHmacBytes(hash, __toUint8Array(key._raw), __toUint8Array(data)));
                     }
-                    if (typeof __crypto_sign_hex === 'undefined') throw new Error('Native signature bridge is unavailable');
                     var sigHex = __crypto_sign_hex(__signatureAlgorithmName(algo, key), __bytesToHex(key._raw), __bytesToHex(__toUint8Array(data)));
                     return __bytesToArrayBuffer(__hexToBytes(sigHex));
                 },
@@ -888,7 +881,6 @@ internal object JsBindings {
                         for (var i = 0; i < expected.length; i++) diff |= expected[i] ^ actual[i];
                         return diff === 0;
                     }
-                    if (typeof __crypto_verify_hex === 'undefined') throw new Error('Native signature bridge is unavailable');
                     return __crypto_verify_hex(__signatureAlgorithmName(algo, key), __bytesToHex(key._raw), __bytesToHex(__toUint8Array(sig)), __bytesToHex(__toUint8Array(data)));
                 }
             },
@@ -896,7 +888,6 @@ internal object JsBindings {
                 if (!arr) return arr;
                 var byteLength = arr.byteLength != undefined ? arr.byteLength : arr.length;
                 if (!byteLength) return arr;
-                if (typeof __crypto_get_random_values_hex === 'undefined') throw new Error('Native random bridge is unavailable');
                 var random = __hexToBytes(__crypto_get_random_values_hex(byteLength));
                 if (arr.buffer && arr.byteLength != undefined) {
                     new Uint8Array(arr.buffer, arr.byteOffset || 0, arr.byteLength).set(random);
@@ -957,13 +948,7 @@ internal object JsBindings {
                 var $ = function(selector, context) {
                     if (selector && selector._elementIds) return selector;
                     if (context && context._elementIds && context._elementIds.length > 0) {
-                        var allIds = [];
-                        for (var i = 0; i < context._elementIds.length; i++) {
-                            var childIdsJson = __cheerio_find(docId, context._elementIds[i], selector);
-                            var childIds = JSON.parse(childIdsJson);
-                            allIds = allIds.concat(childIds);
-                        }
-                        return createCheerioWrapperFromIds(docId, allIds);
+                        return createCheerioWrapperFromIds(docId, context._elementIds).find(selector);
                     }
                     return createCheerioWrapper(docId, selector);
                 };
@@ -1105,57 +1090,5 @@ internal object JsBindings {
             }
             throw new Error("Module '" + moduleName + "' is not available");
         };
-    """.trimIndent()
-
-    private fun arrayPolyfill() = """
-        if (!Array.prototype.flat) {
-            Array.prototype.flat = function(depth) {
-                depth = depth === undefined ? 1 : Math.floor(depth);
-                if (depth < 1) return Array.prototype.slice.call(this);
-                return (function flatten(arr, d) {
-                    return d > 0
-                        ? arr.reduce(function(acc, val) { return acc.concat(Array.isArray(val) ? flatten(val, d - 1) : val); }, [])
-                        : arr.slice();
-                })(this, depth);
-            };
-        }
-
-        if (!Array.prototype.flatMap) {
-            Array.prototype.flatMap = function(callback, thisArg) { return this.map(callback, thisArg).flat(); };
-        }
-    """.trimIndent()
-
-    private fun objectPolyfill() = """
-        if (!Object.entries) {
-            Object.entries = function(obj) {
-                var result = [];
-                for (var key in obj) {
-                    if (obj.hasOwnProperty(key)) result.push([key, obj[key]]);
-                }
-                return result;
-            };
-        }
-
-        if (!Object.fromEntries) {
-            Object.fromEntries = function(entries) {
-                var result = {};
-                for (var i = 0; i < entries.length; i++) {
-                    result[entries[i][0]] = entries[i][1];
-                }
-                return result;
-            };
-        }
-    """.trimIndent()
-
-    private fun stringPolyfill() = """
-        if (!String.prototype.replaceAll) {
-            String.prototype.replaceAll = function(search, replace) {
-                if (search instanceof RegExp) {
-                    if (!search.global) throw new TypeError('replaceAll must be called with a global RegExp');
-                    return this.replace(search, replace);
-                }
-                return this.split(search).join(replace);
-            };
-        }
     """.trimIndent()
 }

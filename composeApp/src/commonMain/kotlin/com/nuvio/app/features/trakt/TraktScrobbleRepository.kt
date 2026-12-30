@@ -174,25 +174,7 @@ internal object TraktScrobbleRepository : TrackingScrobbler {
             "Content-Type" to "application/json",
         ) + headers
 
-        log.d {
-            buildString {
-                append("Trakt scrobble ")
-                append(action)
-                append(" request")
-                append('\n')
-                append("url=")
-                append(url)
-                append('\n')
-                append("headers=")
-                append(requestHeaders.redactedForLogs().formatForLog())
-                append('\n')
-                append("body=")
-                append(requestBody.ifBlank { "<empty>" })
-            }
-        }
-
         val attempts = if (action == "stop") maxStopRetries + 1 else 1
-        var wasSent = false
         for (attempt in 1..attempts) {
             val response = runCatching {
                 httpRequestRaw(
@@ -216,30 +198,7 @@ internal object TraktScrobbleRepository : TrackingScrobbler {
                 return
             }
 
-            log.d {
-                buildString {
-                    append("Trakt scrobble ")
-                    append(action)
-                    append(" response")
-                    append('\n')
-                    append("status=")
-                    append(response.status)
-                    append(' ')
-                    append(response.statusText.ifBlank { "<no-status-text>" })
-                    append('\n')
-                    append("url=")
-                    append(response.url)
-                    append('\n')
-                    append("headers=")
-                    append(response.headers.formatForLog())
-                    append('\n')
-                    append("body=")
-                    append(response.body.ifBlank { "<empty>" })
-                }
-            }
-
             if (response.status in 200..299 || response.status == 409) {
-                wasSent = true
                 break
             }
 
@@ -254,8 +213,6 @@ internal object TraktScrobbleRepository : TrackingScrobbler {
             }
             return
         }
-
-        if (!wasSent) return
 
         lastScrobbleStamp = ScrobbleStamp(
             profileId = profileId,
@@ -280,7 +237,7 @@ internal object TraktScrobbleRepository : TrackingScrobbler {
     ): TraktScrobbleRequest {
         return when (item) {
             is TraktScrobbleItem.Movie -> TraktScrobbleRequest(
-                movie = TraktMovieBody(
+                movie = TraktMediaBody(
                     title = item.title,
                     year = item.year,
                     ids = item.ids.toRequestBodyOrNull(),
@@ -290,7 +247,7 @@ internal object TraktScrobbleRepository : TrackingScrobbler {
             )
 
             is TraktScrobbleItem.Episode -> TraktScrobbleRequest(
-                show = TraktShowBody(
+                show = TraktMediaBody(
                     title = item.showTitle,
                     year = item.showYear,
                     ids = item.showIds.toRequestBodyOrNull(),
@@ -314,69 +271,29 @@ internal object TraktScrobbleRepository : TrackingScrobbler {
         val isSameAction = last.action == action
         val isSameItem = last.itemKey == itemKey
         val isNearProgress = abs(last.progress - progress) <= progressWindow
-        if (action == "stop" && last.action == "start" && isSameItem && isSameProfile) {
-            return false
-        }
         return isSameWindow && isSameProfile && isSameAction && isSameItem && isNearProgress
     }
 
-    private fun Map<String, String>.redactedForLogs(): Map<String, String> =
-        entries.associate { (key, value) ->
-            key to when {
-                key.equals("authorization", ignoreCase = true) -> redactBearerValue(value)
-                key.equals("trakt-api-key", ignoreCase = true) -> "<redacted>"
-                else -> value
-            }
-        }
-
-    private fun Map<String, String>.formatForLog(): String =
-        entries
-            .sortedBy { it.key.lowercase() }
-            .joinToString(prefix = "{", postfix = "}") { (key, value) -> "$key=$value" }
-
-    private fun redactBearerValue(value: String): String {
-        val tokenPrefix = "Bearer "
-        if (!value.startsWith(tokenPrefix, ignoreCase = true)) return "<redacted>"
-        val token = value.removePrefix(tokenPrefix).trim()
-        if (token.isBlank()) return "Bearer <redacted>"
-        val prefix = token.take(6)
-        val suffix = token.takeLast(4)
-        return "Bearer ${prefix}...${suffix}"
-    }
-
-    private fun TraktExternalIds.toRequestBodyOrNull(): TraktIdsBody? {
-        if (trakt == null && imdb.isNullOrBlank() && tmdb == null) return null
-        return TraktIdsBody(
-            trakt = trakt,
-            imdb = imdb,
-            tmdb = tmdb,
-        )
-    }
+    private fun TraktExternalIds.toRequestBodyOrNull(): TraktExternalIds? =
+        takeUnless { trakt == null && imdb.isNullOrBlank() && tmdb == null }
 }
 
 private fun Long.toTraktIntOrNull(): Int? = takeIf { value -> value in 1L..Int.MAX_VALUE.toLong() }?.toInt()
 
 @Serializable
 private data class TraktScrobbleRequest(
-    @SerialName("movie") val movie: TraktMovieBody? = null,
-    @SerialName("show") val show: TraktShowBody? = null,
+    @SerialName("movie") val movie: TraktMediaBody? = null,
+    @SerialName("show") val show: TraktMediaBody? = null,
     @SerialName("episode") val episode: TraktEpisodeBody? = null,
     @SerialName("progress") val progress: Float,
     @SerialName("app_version") val appVersion: String? = null,
 )
 
 @Serializable
-private data class TraktMovieBody(
+private data class TraktMediaBody(
     @SerialName("title") val title: String? = null,
     @SerialName("year") val year: Int? = null,
-    @SerialName("ids") val ids: TraktIdsBody? = null,
-)
-
-@Serializable
-private data class TraktShowBody(
-    @SerialName("title") val title: String? = null,
-    @SerialName("year") val year: Int? = null,
-    @SerialName("ids") val ids: TraktIdsBody? = null,
+    @SerialName("ids") val ids: TraktExternalIds? = null,
 )
 
 @Serializable
@@ -384,11 +301,4 @@ private data class TraktEpisodeBody(
     @SerialName("title") val title: String? = null,
     @SerialName("season") val season: Int? = null,
     @SerialName("number") val number: Int? = null,
-)
-
-@Serializable
-private data class TraktIdsBody(
-    @SerialName("trakt") val trakt: Int? = null,
-    @SerialName("imdb") val imdb: String? = null,
-    @SerialName("tmdb") val tmdb: Int? = null,
 )

@@ -115,7 +115,6 @@ object DataSaverPlaybackRepository {
         return _uiState.value
     }
 
-    /** The bitrate auto-pick should aim for, or null while Data Saver is off. */
     /** The targets auto-pick should aim for, or null while Data Saver is off. */
     fun activeTargets(): DataSaverPlaybackConfig? = snapshot().takeIf { it.enabled }
 

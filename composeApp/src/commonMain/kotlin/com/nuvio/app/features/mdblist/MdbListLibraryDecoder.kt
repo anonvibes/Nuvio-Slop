@@ -22,9 +22,9 @@ internal fun decodeMdbListLibraryLists(body: String, accountId: Long): List<MdbL
             private = row.flag("private") ?: throw MdbListDecodingException(),
             description = row.text("description"),
             mediaType = mediaType,
-            updatedAt = row.text("last_updated_at", "updated_at", "updated")
+            updatedAt = row.updatedAt()
         )
-    }.also { lists -> if (lists.map { it.id }.toSet().size != lists.size) throw MdbListDecodingException() }
+    }.requireUniqueIds { it.id }
 }
 
 /** Owned lists filled by MDBList filters, read from the same response as the static lists. */
@@ -41,10 +41,15 @@ internal fun decodeMdbListDynamicLists(body: String, accountId: Long): List<MdbL
             name = row.text("name") ?: throw MdbListDecodingException(),
             description = row.text("description"),
             mediaType = mediaType,
-            updatedAt = row.text("last_updated_at", "updated_at", "updated")
+            updatedAt = row.updatedAt()
         )
-    }.also { lists -> if (lists.map { it.id }.toSet().size != lists.size) throw MdbListDecodingException() }
+    }.requireUniqueIds { it.id }
 }
+
+private fun JsonObject.updatedAt() = text("last_updated_at", "updated_at", "updated")
+
+private fun <T> List<T>.requireUniqueIds(id: (T) -> Any?): List<T> =
+    also { if (map(id).toSet().size != size) throw MdbListDecodingException() }
 
 private fun mdbListUserListId(row: JsonObject): Long {
     val id = row.number("id") ?: row.arrayValue("ids").singleOrNull()
@@ -66,7 +71,7 @@ internal fun decodeMdbListLikedLists(body: String, accountId: Long): MdbListPage
             name = row.text("name") ?: throw MdbListDecodingException(),
             description = row.text("description"),
             mediaType = mediaType,
-            updatedAt = row.text("last_updated_at", "updated_at", "updated")
+            updatedAt = row.updatedAt()
         )
     }
     return mdbListPage(value, lists)
@@ -83,9 +88,9 @@ internal fun decodeMdbListExternalLists(body: String): List<MdbListExternalList>
             name = row.text("name") ?: throw MdbListDecodingException(),
             source = row.text("source"),
             mediaType = mediaType,
-            updatedAt = row.text("last_updated_at", "updated_at", "updated")
+            updatedAt = row.updatedAt()
         )
-    }.also { lists -> if (lists.map { it.id }.toSet().size != lists.size) throw MdbListDecodingException() }
+    }.requireUniqueIds { it.id }
 }
 
 internal fun decodeMdbListLibraryPage(body: String): MdbListPage<MdbListLibraryItem> {

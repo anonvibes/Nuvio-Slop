@@ -50,7 +50,6 @@ object MetadataSettingsBridge {
             put("tabLayout", state.tabLayout)
             put("episodeCardStyle", MetaEpisodeCardStyle.persist(state.episodeCardStyle))
             put("blurUnwatchedEpisodes", state.blurUnwatchedEpisodes)
-            put("posterTransitionEnabled", state.posterTransitionEnabled)
             put("showOverallRatings", state.showOverallRatings)
             put("episodeRatingsVisibility", state.episodeRatingsVisibility.name.lowercase())
             put("episodeShuffleAvailable", EpisodeShuffleRepository.uiState.value.available)
@@ -76,10 +75,6 @@ object MetadataSettingsBridge {
                 else -> invalid(key)
             })
             "blurUnwatchedEpisodes" -> MetaScreenSettingsRepository.setBlurUnwatchedEpisodes(value.asBool(key))
-            "posterTransitionEnabled" -> {
-                if (value.asBool(key)) unavailable(key)
-                MetaScreenSettingsRepository.setPosterTransitionEnabled(false)
-            }
             "showOverallRatings" -> MetaScreenSettingsRepository.setShowOverallRatings(value.asBool(key))
             "episodeRatingsVisibility" -> MetaScreenSettingsRepository.setEpisodeRatingsVisibility(
                 enumValue<EpisodeRatingsVisibility>(value.asString(key)),
@@ -138,7 +133,6 @@ object MetadataSettingsBridge {
     private inline fun <reified T : Enum<T>> enumValue(value: String): T = enumValues<T>().firstOrNull { it.name.equals(value, true) }
         ?: throw BridgeFeatureException("INVALID_ARGUMENT", "Unknown ${T::class.simpleName}: $value")
     private fun invalid(key: String): Nothing = throw BridgeFeatureException("INVALID_ARGUMENT", "Invalid value for $key")
-    private fun unavailable(key: String): Nothing = throw BridgeFeatureException("CAPABILITY_UNAVAILABLE", "$key is unavailable in this app build")
     private fun JsonObject.str(key: String): String = this[key]?.jsonPrimitive?.contentOrNull ?: throw BridgeFeatureException("INVALID_ARGUMENT", "$key is required")
     private fun JsonObject.bool(key: String): Boolean = this[key]?.jsonPrimitive?.booleanOrNull ?: throw BridgeFeatureException("INVALID_ARGUMENT", "$key must be a boolean")
     private fun JsonElement.asString(key: String): String = jsonPrimitive.contentOrNull ?: throw BridgeFeatureException("INVALID_ARGUMENT", "$key must be a string")

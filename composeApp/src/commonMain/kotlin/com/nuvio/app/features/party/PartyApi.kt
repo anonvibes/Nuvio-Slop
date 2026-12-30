@@ -41,18 +41,6 @@ internal object PartyApi {
             putIdentity(identity)
         })
 
-    suspend fun linkProfile(deviceId: String, profileIndex: Int, memberId: String?): PartySnapshot =
-        call("watch_party_link_profile", buildJsonObject {
-            put("p_device_id", deviceId)
-            put("p_profile_index", profileIndex)
-            memberId?.let { put("p_member_id", it) }
-        })
-
-    suspend fun preview(code: String): PartyPreview {
-        val body = SupabaseProvider.client.postgrest.rpc("watch_party_preview", buildJsonObject { put("p_code", code) }).data
-        return json.decodeFromString(PartyPreview.serializer(), body)
-    }
-
     suspend fun heartbeat(partyId: String, deviceId: String): PartySnapshot =
         call("watch_party_heartbeat", buildJsonObject {
             put("p_party_id", partyId)

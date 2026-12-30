@@ -15,13 +15,11 @@ internal data class PlaybackCapabilitiesWire(
     val state: String = "",
     val allowed: Boolean = false,
     @SerialName("protocol_versions") val protocolVersions: List<Int> = emptyList(),
-    val features: List<String> = emptyList(),
-    val deliveries: List<String> = emptyList()
+    val features: List<String> = emptyList()
 )
 
 @Serializable
 internal data class WatchStateWire(
-    @SerialName("content_id") val contentId: String = "",
     val versions: List<WatchVersionWire> = emptyList(),
     @SerialName("user_data") val userData: WatchUserDataWire? = null
 )
@@ -34,13 +32,9 @@ internal data class WatchVersionWire(
     @SerialName("file_id") val fileId: String = "",
     val resolution: String = "",
     @SerialName("codec_video") val codecVideo: String = "",
-    @SerialName("codec_audio") val codecAudio: String = "",
     val container: String = "",
     val hdr: Boolean = false,
     @SerialName("file_size") val fileSize: Long? = null,
-    /** Kilobits per second. */
-    val bitrate: Long? = null,
-    @SerialName("duration_seconds") val durationSeconds: Long? = null,
     @SerialName("file_name") val fileName: String? = null,
     @SerialName("edition_raw") val editionRaw: String? = null,
     @SerialName("video_tracks") val videoTracks: List<VideoTrackWire> = emptyList(),
@@ -49,7 +43,6 @@ internal data class WatchVersionWire(
 
 @Serializable
 internal data class VideoTrackWire(
-    val codec: String? = null,
     @SerialName("video_range_type") val videoRangeType: String? = null,
     @SerialName("dv_profile") val dvProfile: Int? = null,
     @SerialName("dv_bl_compat_id") val dvBlCompatId: Int? = null
@@ -60,7 +53,6 @@ internal data class AudioTrackWire(
     val codec: String? = null,
     val profile: String? = null,
     val layout: String? = null,
-    val channels: Int? = null,
     val language: String? = null,
     val title: String? = null,
     val default: Boolean = false
@@ -76,9 +68,7 @@ internal data class DecisionWire(
 
 @Serializable
 internal data class TerminalWire(
-    val reason: String = "",
-    val message: String = "",
-    val retryable: Boolean = false
+    val reason: String = ""
 )
 
 @Serializable
@@ -119,13 +109,11 @@ internal data class PlanSubtitleWire(val inventory: List<SubtitleEntryWire> = em
 
 @Serializable
 internal data class SubtitleEntryWire(
-    @SerialName("track_id") val trackId: String = "",
     @SerialName("combined_index") val combinedIndex: Int = 0,
     val source: String = "",
     val codec: String? = null,
     val language: String? = null,
     val label: String? = null,
-    val forced: Boolean = false,
     val delivery: String = "",
     val url: String? = null,
     val unplayable: Boolean = false

@@ -128,8 +128,3 @@ internal class CryptoBridge : HostModule {
         }
     }
 }
-
-private fun ByteArray.toHexString(): String =
-    joinToString(separator = "") { byte ->
-        byte.toUByte().toString(16).padStart(2, '0')
-    }

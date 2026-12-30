@@ -2,7 +2,6 @@ package com.nuvio.desktop.bridge
 
 import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.details.MetaVideo
-import com.nuvio.app.features.home.HomeRepository
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.shuffle.EpisodeShuffleRepository
 import com.nuvio.app.features.shuffle.ShuffleSurface
@@ -16,8 +15,6 @@ import com.nuvio.app.features.watching.domain.isReleasedBy
 import com.nuvio.app.features.watchprogress.ContinueWatchingItem
 import com.nuvio.app.features.watchprogress.toContinueWatchingItem
 import com.nuvio.app.features.watchprogress.ContinueWatchingPreferencesRepository
-import com.nuvio.app.features.watchprogress.ContinueWatchingSectionStyle
-import com.nuvio.app.features.watchprogress.ContinueWatchingSortMode
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.features.watchprogress.ResumePromptRepository
@@ -29,7 +26,6 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -75,8 +71,8 @@ object HomeBridge {
         "home.continueWatching.remove" -> {
             WatchProgressRepository.removeProgress(
                 contentId = params.str("contentId"),
-                seasonNumber = params.intOrNull("seasonNumber"),
-                episodeNumber = params.intOrNull("episodeNumber"),
+                seasonNumber = params.optionalInt("seasonNumber"),
+                episodeNumber = params.optionalInt("episodeNumber"),
             )
             refreshSnapshot()
         }
@@ -101,8 +97,8 @@ object HomeBridge {
                     title = params.str("title"),
                     subtitle = "",
                     imageUrl = null,
-                    seasonNumber = params.intOrNull("seasonNumber"),
-                    episodeNumber = params.intOrNull("episodeNumber"),
+                    seasonNumber = params.optionalInt("seasonNumber"),
+                    episodeNumber = params.optionalInt("episodeNumber"),
                     episodeTitle = params["episodeTitle"]?.jsonPrimitive?.contentOrNull,
                     released = params["released"]?.jsonPrimitive?.contentOrNull,
                     isNextUp = true,
@@ -118,19 +114,6 @@ object HomeBridge {
             ContinueWatchingPreferencesRepository.addDismissedNextUpKey(params.str("contentId"))
             refreshSnapshot()
         }
-        "home.preferences.setVisible" -> { ContinueWatchingPreferencesRepository.setVisible(params.bool("enabled", true)); refreshSnapshot() }
-        "home.preferences.setStyle" -> {
-            ContinueWatchingPreferencesRepository.setStyle(enumValue<ContinueWatchingSectionStyle>(params.str("style")))
-            refreshSnapshot()
-        }
-        "home.preferences.setUpNextFromFurthestEpisode" -> { ContinueWatchingPreferencesRepository.setUpNextFromFurthestEpisode(params.bool("enabled", true)); refreshSnapshot() }
-        "home.preferences.setUseEpisodeThumbnails" -> { ContinueWatchingPreferencesRepository.setUseEpisodeThumbnails(params.bool("enabled", true)); refreshSnapshot() }
-        "home.preferences.setShowUnairedNextUp" -> { ContinueWatchingPreferencesRepository.setShowUnairedNextUp(params.bool("enabled", true)); refreshSnapshot() }
-        "home.preferences.setBlurNextUp" -> { ContinueWatchingPreferencesRepository.setBlurNextUp(params.bool("enabled", false)); refreshSnapshot() }
-        "home.preferences.setSortMode" -> {
-            ContinueWatchingPreferencesRepository.setSortMode(enumValue<ContinueWatchingSortMode>(params.str("sortMode")))
-            refreshSnapshot()
-        }
         else -> null
     }
 
@@ -144,10 +127,6 @@ object HomeBridge {
             .sortedByDescending(WatchProgressEntry::lastUpdatedEpochMs)
             .take(30)
         return buildJsonObject {
-            // ensureLoaded() synchronously reads this profile's saved progress.
-            // Remote sync enriches local data and may fail or remain offline;
-            // it must not prevent displaying entries or settling an empty profile.
-            put("loading", false)
             val (continueWatching, upNext) = applyEpisodeShuffle(
                 progress.map(::progressJson),
                 upcoming.state.value.filterNot { item ->
@@ -187,8 +166,6 @@ object HomeBridge {
         }
         return snapshot()
     }
-
-    fun snapshot(topic: String): JsonObject? = if (topic == "homeExtras") snapshot() else null
 
     /** Synced history can arrive after Home asked for Up Next, which then follows the wrong episodes. */
     suspend fun rebuildUpNextIfHistoryChanged() {
@@ -406,19 +383,5 @@ object HomeBridge {
     private fun episodeSubtitle(entry: WatchProgressEntry): String = when {
         entry.seasonNumber != null && entry.episodeNumber != null -> "S${entry.seasonNumber} · E${entry.episodeNumber}${entry.episodeTitle?.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()}"
         else -> entry.title
-    }
-
-    private inline fun <reified T : Enum<T>> enumValue(value: String): T =
-        enumValues<T>().firstOrNull { it.name.equals(value, ignoreCase = true) }
-            ?: error("Unknown ${T::class.simpleName}: $value")
-
-    private fun JsonObject.str(key: String): String = this[key]?.jsonPrimitive?.contentOrNull ?: error("$key is required")
-    private fun JsonObject.bool(key: String, default: Boolean): Boolean = this[key]?.jsonPrimitive?.booleanOrNull ?: default
-    private fun JsonObject.intOrNull(key: String): Int? = this[key]?.takeUnless { it == JsonNull }?.jsonPrimitive?.intOrNull
-    private fun kotlinx.serialization.json.JsonObjectBuilder.putNullable(key: String, value: String?) {
-        put(key, value?.let(::JsonPrimitive) ?: JsonNull)
-    }
-    private fun kotlinx.serialization.json.JsonObjectBuilder.putNullable(key: String, value: Int?) {
-        put(key, value?.let(::JsonPrimitive) ?: JsonNull)
     }
 }

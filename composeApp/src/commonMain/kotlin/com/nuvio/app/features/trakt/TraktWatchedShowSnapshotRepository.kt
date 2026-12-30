@@ -71,7 +71,7 @@ internal fun traktWatchedRetryDelayMs(attempt: Int, retryAfterSeconds: String?):
         ?.coerceAtMost(TRAKT_WATCHED_MAX_RETRY_DELAY_MS)
         ?: (1_000L shl attempt.coerceIn(0, 5)).coerceAtMost(TRAKT_WATCHED_MAX_RETRY_DELAY_MS)
 
-private val platformTraktWatchedHttpEngine = TraktWatchedHttpEngine { url, headers, maxResponseBodyBytes ->
+internal val platformTraktWatchedHttpEngine = TraktWatchedHttpEngine { url, headers, maxResponseBodyBytes ->
     httpRequestRaw(
         method = "GET",
         url = url,
@@ -79,6 +79,31 @@ private val platformTraktWatchedHttpEngine = TraktWatchedHttpEngine { url, heade
         body = "",
         maxResponseBodyBytes = maxResponseBodyBytes,
     )
+}
+
+/** Reads every page of a watched list, stopping at the page count Trakt reports or an empty page. */
+internal suspend fun <T> fetchTraktWatchedPages(
+    pageClient: TraktWatchedPageClient,
+    headers: Map<String, String>,
+    url: (page: Int) -> String,
+    label: String,
+    decode: (String) -> List<T>,
+): List<T> {
+    val items = mutableListOf<T>()
+    var page = 1
+    while (page <= WATCHED_MAX_PAGES) {
+        val response = pageClient.get(url = url(page), headers = headers)
+        val pageItems = decode(response.body)
+        val pageCount = response.headerInt("x-pagination-page-count")
+        if (pageItems.isEmpty()) break
+        items.addAll(pageItems)
+        if (pageCount != null && page >= pageCount) break
+        page += 1
+    }
+    if (page > WATCHED_MAX_PAGES) {
+        error("Trakt watched $label exceeded max pages")
+    }
+    return items
 }
 
 internal object TraktWatchedShowSnapshotRepository {
@@ -139,7 +164,13 @@ internal class TraktWatchedShowSnapshotStore(
         }
 
         return try {
-            val items = fetchPages(headers)
+            val items = fetchTraktWatchedPages(
+                pageClient = pageClient,
+                headers = headers,
+                url = { page -> "$TRAKT_BASE_URL/sync/watched/shows?page=$page&limit=$WATCHED_PAGE_LIMIT&extended=$WATCHED_SHOWS_EXTENDED" },
+                label = "shows",
+                decode = { body -> json.decodeFromString<List<TraktWatchedShowSnapshotItem>>(body) },
+            )
             synchronized(stateLock) {
                 if (lease.generation == generation) {
                     cachedSnapshot = CachedWatchedShowSnapshot(
@@ -173,40 +204,11 @@ internal class TraktWatchedShowSnapshotStore(
         }
     }
 
-    private suspend fun fetchPages(headers: Map<String, String>): List<TraktWatchedShowSnapshotItem> {
-        val items = mutableListOf<TraktWatchedShowSnapshotItem>()
-        var page = 1
-        while (page <= WATCHED_MAX_PAGES) {
-            val response = pageClient.get(
-                url = "$TRAKT_BASE_URL/sync/watched/shows?page=$page&limit=$WATCHED_PAGE_LIMIT&extended=$WATCHED_SHOWS_EXTENDED",
-                headers = headers,
-            )
-            val pageItems = json.decodeFromString<List<TraktWatchedShowSnapshotItem>>(response.body)
-            val pageCount = response.headerInt("x-pagination-page-count")
-            if (pageItems.isEmpty()) break
-            items.addAll(pageItems)
-            if (pageCount != null && page >= pageCount) break
-            page += 1
-        }
-        if (page > WATCHED_MAX_PAGES) {
-            error("Trakt watched shows exceeded max pages")
-        }
-        return items
-    }
-
     private fun credentialKey(headers: Map<String, String>): String =
         headers.entries
             .firstOrNull { (name, _) -> name.equals("authorization", ignoreCase = true) }
             ?.value
             ?: headers.hashCode().toString()
-
-    private fun RawHttpResponse.headerInt(name: String): Int? =
-        headers.entries
-            .firstOrNull { (headerName, _) -> headerName.equals(name, ignoreCase = true) }
-            ?.value
-            ?.substringBefore(",")
-            ?.trim()
-            ?.toIntOrNull()
 }
 
 private data class SnapshotFetchLease(
@@ -224,7 +226,6 @@ private data class CachedWatchedShowSnapshot(
 
 @Serializable
 internal data class TraktWatchedShowSnapshotItem(
-    @SerialName("plays") val plays: Int? = null,
     @SerialName("last_watched_at") val lastWatchedAt: String? = null,
     @SerialName("show") val show: TraktWatchedSnapshotMedia? = null,
     @SerialName("seasons") val seasons: List<TraktWatchedSnapshotSeason>? = null,
@@ -246,7 +247,6 @@ internal data class TraktWatchedSnapshotEpisode(
 @Serializable
 internal data class TraktWatchedSnapshotMedia(
     @SerialName("title") val title: String? = null,
-    @SerialName("year") val year: Int? = null,
     @SerialName("ids") val ids: TraktWatchedSnapshotIds? = null,
 )
 

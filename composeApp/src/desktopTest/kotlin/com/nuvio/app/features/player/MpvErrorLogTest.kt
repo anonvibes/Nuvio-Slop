@@ -65,9 +65,6 @@ class MpvErrorLogTest {
         log.onLog("vd", LEVEL_WARN, "Hardware decoding of hevc is not supported")
         log.onLog("cplayer", LEVEL_INFO, "VO: [gpu] 1920x1080 yuv420p")
         assertEquals("[vd] Hardware decoding of hevc is not supported\n[cplayer] VO: [gpu] 1920x1080 yuv420p", log.logLine())
-
-        log.clear()
-        assertNull(log.logLine())
     }
 
     @Test

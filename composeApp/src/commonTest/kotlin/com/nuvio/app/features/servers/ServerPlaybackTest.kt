@@ -52,20 +52,6 @@ class ServerPlaybackTest {
     }
 
     @Test
-    fun serverItemsAndMatchableCatalogTitlesArePlayable() {
-        val connection = installFakeServer()
-        assertTrue(ServerStreams.canServe("movie", ServerItemRef(connection.id, "42").encode()))
-        assertTrue(ServerStreams.canServe("movie", "tt0111161"))
-        assertTrue(ServerStreams.canServe("series", "tt0944947:1:1"))
-        assertFalse(ServerStreams.canServe("movie", "someaddon:1"))
-        assertFalse(ServerStreams.canServe("movie", ServerItemRef("cmissing", "42").encode()))
-
-        ServerRepository.setEnabled(connection.id, false)
-        assertFalse(ServerStreams.canServe("movie", ServerItemRef(connection.id, "42").encode()))
-        assertFalse(ServerStreams.canServe("movie", "tt0111161"))
-    }
-
-    @Test
     fun catalogDetailsSettingListsServerFilesFirst() = runTest {
         val connection = installFakeServer()
         assertFalse(ServerStreams.sources("movie", "tt0111161", null, null).single().preferred)

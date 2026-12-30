@@ -5,9 +5,7 @@ import com.nuvio.app.features.tracking.TrackingProgressProvider
 import com.nuvio.app.features.tracking.TrackingProgressSnapshot
 import com.nuvio.app.features.tracking.TrackingProviderId
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
-import com.nuvio.app.features.watchprogress.WatchProgressSourceTraktPlayback
 import com.nuvio.app.features.watchprogress.buildPlaybackVideoId
-import com.nuvio.app.features.watchprogress.shouldUseAsCompletedSeedForContinueWatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -20,23 +18,6 @@ object TraktTrackingProgressProvider : TrackingProgressProvider {
     override val providesCompleteMetadata: Boolean = true
     override val ownsCompletedHistoryProjection: Boolean = true
     override fun showIdSiblings() = TraktProgressRepository.getShowIdSiblings()
-
-    override fun continueWatchingCutoffEpochMs(daysCap: Int, nowEpochMs: Long): Long? {
-        val normalizedDaysCap = normalizeTraktContinueWatchingDaysCap(daysCap)
-        if (normalizedDaysCap == TRAKT_CONTINUE_WATCHING_DAYS_CAP_ALL) return null
-        return nowEpochMs - normalizedDaysCap.toLong() * MILLIS_PER_DAY
-    }
-
-    override fun shouldUseAsNextUpSeed(entry: WatchProgressEntry, nowEpochMs: Long): Boolean {
-        if (!entry.shouldUseAsCompletedSeedForContinueWatching()) return false
-        if (entry.source != WatchProgressSourceTraktPlayback) return true
-
-        val explicitPercent = entry.normalizedProgressPercent ?: return false
-        if (explicitPercent < TRAKT_PLAYBACK_NEXT_UP_SEED_PERCENT_THRESHOLD) return false
-
-        val ageMs = nowEpochMs - entry.lastUpdatedEpochMs
-        return ageMs in 0..OPTIMISTIC_NEXT_UP_SEED_WINDOW_MS
-    }
 
     override suspend fun prepareNextUpProgressEntries(
         entries: List<WatchProgressEntry>,
@@ -135,7 +116,3 @@ object TraktTrackingProgressProvider : TrackingProgressProvider {
     override fun isHiddenFromProgress(contentId: String): Boolean =
         TraktProgressRepository.isShowHiddenFromProgress(contentId)
 }
-
-private const val MILLIS_PER_DAY = 24L * 60L * 60L * 1_000L
-private const val OPTIMISTIC_NEXT_UP_SEED_WINDOW_MS = 3L * 60L * 1_000L
-private const val TRAKT_PLAYBACK_NEXT_UP_SEED_PERCENT_THRESHOLD = 95f

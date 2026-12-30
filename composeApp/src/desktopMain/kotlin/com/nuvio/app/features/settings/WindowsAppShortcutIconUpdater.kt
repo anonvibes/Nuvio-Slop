@@ -1,6 +1,5 @@
 package com.nuvio.app.features.settings
 
-import com.nuvio.app.features.player.desktop.DesktopHostOs
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -12,7 +11,6 @@ internal object WindowsAppShortcutIconUpdater {
     }
 
     private fun update(icon: AppIconOption) {
-        if (DesktopHostOs.current != DesktopHostOs.WINDOWS) return
         runCatching {
             val resource = "icons/app-icon-${icon.key}-transparent.ico"
             val localAppData = knownFolder("LocalApplicationData") ?: return@runCatching

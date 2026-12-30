@@ -381,20 +381,12 @@ class SimklSyncEngineTest {
 
     @Test
     fun `remote applies documented bootstrap delta and reconciliation parameters`() = runBlocking {
-        var now = 0L
         val urls = mutableListOf<String>()
         val engine = SimklHttpEngine { _, url, _, _ ->
             urls += url
             RawHttpResponse(200, "", url, "{}", emptyMap())
         }
-        val client = SimklApiClient(
-            engine = engine,
-            accessToken = { "token" },
-            onUnauthorized = {},
-            nowEpochMs = { now },
-            sleep = { duration -> now += duration },
-            retryJitterMs = { 0L },
-        )
+        val client = simklTestClient(engine)
         val remote = SimklApiSyncRemote(client)
 
         remote.fetchAllItems(SimklAllItemsRequest.Bootstrap(SimklMediaType.SHOWS))
@@ -420,14 +412,7 @@ class SimklSyncEngineTest {
             val engine = SimklHttpEngine { _, url, _, _ ->
                 RawHttpResponse(200, "", url, body, emptyMap())
             }
-            val client = SimklApiClient(
-                engine = engine,
-                accessToken = { "token" },
-                onUnauthorized = {},
-                nowEpochMs = { 0L },
-                sleep = {},
-                retryJitterMs = { 0L },
-            )
+            val client = simklTestClient(engine)
 
             val response = SimklApiSyncRemote(client).fetchAllItems(
                 SimklAllItemsRequest.Bootstrap(SimklMediaType.ANIME),

@@ -783,26 +783,17 @@ internal class SiloProvider(
         body: JsonObject,
         reply: DeserializationStrategy<T>?,
     ): T {
-        val response = try {
-            client.execute(method, session.address, path, authHeaders(session) + client.deviceHeaders, body = body.toString())
+        try {
+            return send(method, session.address, path, reply, JsonObject.serializer(), body, authHeaders(session) + client.deviceHeaders)
         } catch (error: ServerException) {
             if (error.siloCode == INSTALLATION_CHANGED) synchronized(lock) { installations.remove(cacheKey(session)) }
-            throw error.profileLocked()
+            throw error
         }
-        @Suppress("UNCHECKED_CAST")
-        if (reply == null) return Unit as T
-        return client.decode(reply, response.body)
     }
 
     /** A link from a playback plan: root-relative to the address Silo is used at, path prefix included. */
-    private fun playbackUrl(session: ServerSession, url: String?): String? {
-        val value = url?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return when {
-            value.startsWith("http://", ignoreCase = true) || value.startsWith("https://", ignoreCase = true) -> value
-            value.startsWith("/") -> session.address.trimEnd('/') + value
-            else -> null
-        }
-    }
+    private fun playbackUrl(session: ServerSession, url: String?): String? =
+        absoluteUrl(session.address.trimEnd('/'), url)
 
     private fun cacheKey(session: ServerSession): String = session.address + "|" + profileId(session)
 

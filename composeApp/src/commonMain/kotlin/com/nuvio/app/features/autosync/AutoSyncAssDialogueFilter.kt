@@ -51,22 +51,16 @@ internal object AutoSyncAssDialogueFilter {
      */
     fun dialogueEvents(events: List<Event>, styles: List<Style>): List<Event> {
         if (events.size < MIN_DIALOGUE_EVENTS) return events
-        val stylesByName = HashMap<String, Style>(styles.size * 2)
-        for (i in styles.indices) {
-            val s = styles[i]
-            stylesByName[s.name.lowercase()] = s
-        }
+        val stylesByName = styles.associateBy { it.name.lowercase() }
 
-        // Compute lowered style name and typeset flag ONCE per event instead of twice.
         val styleNames = arrayOfNulls<String>(events.size)
         val isTypeset = BooleanArray(events.size)
         val styleTotals = HashMap<String, Int>(16)
         val styleTypesetCounts = HashMap<String, Int>(16)
-        val styleNameCache = HashMap<String, String>(16)
 
         for (i in events.indices) {
             val ev = events[i]
-            val lowered = styleNameCache.getOrPut(ev.style) { ev.style.lowercase() }
+            val lowered = ev.style.lowercase()
             styleNames[i] = lowered
             val ts = hasTypesetTag(ev.rawText)
             isTypeset[i] = ts
@@ -107,14 +101,7 @@ internal object AutoSyncAssDialogueFilter {
         estimatedEndStartsMs: Set<Long>,
     ): List<SubtitleSyncCue> {
         if (cues.size < MIN_DIALOGUE_EVENTS) return cues
-        var alreadySorted = true
-        for (i in 1 until cues.size) {
-            if (cues[i].startTimeMs < cues[i - 1].startTimeMs) {
-                alreadySorted = false
-                break
-            }
-        }
-        val sorted = if (alreadySorted) cues else cues.sortedBy { it.startTimeMs }
+        val sorted = cues.sortedBy { it.startTimeMs }
         val n = sorted.size
         val dialogue = ArrayList<SubtitleSyncCue>(n)
         var left = 0

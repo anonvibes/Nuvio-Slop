@@ -1,5 +1,7 @@
 package com.nuvio.app.features.home
 
+import com.nuvio.app.core.json.array
+import com.nuvio.app.core.json.string
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -11,16 +13,6 @@ import kotlinx.serialization.json.jsonPrimitive
 internal object HomeCatalogParser {
     private val json = Json {
         ignoreUnknownKeys = true
-    }
-
-    fun parseCatalog(
-        payload: String,
-        maxItems: Int? = null,
-    ): List<MetaPreview> {
-        return parseCatalogResponse(
-            payload = payload,
-            maxItems = maxItems,
-        ).items
     }
 
     fun parseCatalogResponse(
@@ -73,20 +65,14 @@ internal object HomeCatalogParser {
             rawItemCount = metas.size,
         )
     }
-
-    private fun JsonObject.string(name: String): String? =
-        (this[name] as? JsonPrimitive)?.contentOrNull
-
-    private fun JsonObject.array(name: String): JsonArray =
-        this[name] as? JsonArray ?: JsonArray(emptyList())
-
-    private fun String?.toPosterShape(): PosterShape =
-        when (this?.lowercase()) {
-            "square" -> PosterShape.Square
-            "landscape" -> PosterShape.Landscape
-            else -> PosterShape.Poster
-        }
 }
+
+internal fun String?.toPosterShape(): PosterShape =
+    when (this?.lowercase()) {
+        "square" -> PosterShape.Square
+        "landscape" -> PosterShape.Landscape
+        else -> PosterShape.Poster
+    }
 
 data class ParsedCatalogResponse(
     val items: List<MetaPreview>,

@@ -1,6 +1,5 @@
 package com.nuvio.app.core.ui
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RippleConfiguration
@@ -26,7 +25,6 @@ import nuvio.composeapp.generated.resources.jetbrains_sans_regular
 import nuvio.composeapp.generated.resources.jetbrains_sans_semibold
 import org.jetbrains.compose.resources.Font
 
-val LocalAppTheme = staticCompositionLocalOf { AppTheme.WHITE }
 val LocalThemePalette = staticCompositionLocalOf { ThemeColors.White }
 
 val MaterialTheme.themePalette: ThemeColorPalette
@@ -37,11 +35,6 @@ val MaterialTheme.themePalette: ThemeColorPalette
 internal val LocalNuvioPlatformDensity = staticCompositionLocalOf<Density> {
     error("Platform density is unavailable outside NuvioTheme")
 }
-
-val MaterialTheme.appTheme: AppTheme
-    @Composable
-    @ReadOnlyComposable
-    get() = LocalAppTheme.current
 
 private fun contentColorFor(background: Color): Color =
     if (background.luminance() > 0.5f) Color(0xFF111111) else Color(0xFFF5F7F8)
@@ -131,12 +124,6 @@ private val NuvioTypography: Typography
 private val NuvioTypeTokens: NuvioTypeScale
     @Composable
     get() = NuvioTypeScale(
-        labelXs = TextStyle(
-            fontFamily = JetBrainsSans,
-            fontSize = NuvioTokens.Type.labelXs,
-            lineHeight = NuvioTokens.LineHeight.labelXs,
-            fontWeight = FontWeight.SemiBold,
-        ),
         labelSm = TextStyle(
             fontFamily = JetBrainsSans,
             fontSize = NuvioTokens.Type.labelSm,
@@ -160,18 +147,6 @@ private val NuvioTypeTokens: NuvioTypeScale
             fontSize = NuvioTokens.Type.bodyLg,
             lineHeight = NuvioTokens.LineHeight.bodyLg,
             fontWeight = FontWeight.Normal,
-        ),
-        titleSm = TextStyle(
-            fontFamily = JetBrainsSans,
-            fontSize = NuvioTokens.Type.titleSm,
-            lineHeight = NuvioTokens.LineHeight.titleSm,
-            fontWeight = FontWeight.SemiBold,
-        ),
-        titleMd = TextStyle(
-            fontFamily = JetBrainsSans,
-            fontSize = NuvioTokens.Type.titleMd,
-            lineHeight = NuvioTokens.LineHeight.titleMd,
-            fontWeight = FontWeight.SemiBold,
         ),
         titleLg = TextStyle(
             fontFamily = JetBrainsSans,
@@ -198,24 +173,11 @@ private val NuvioRippleConfiguration = RippleConfiguration(
 )
 
 private const val NuvioDesktopFontScale = 1.08f
-private const val NuvioDesktopBaseWidthDp = 1280f
-private const val NuvioDesktopBaseHeightDp = 820f
 private const val NuvioDesktopMinUiScale = 1f
 private const val NuvioDesktopMaxUiScale = 1.18f
 
-internal fun desktopUiScaleForWindow(widthDp: Float, heightDp: Float): Float {
-    if (!isDesktop || widthDp <= 0f || heightDp <= 0f) return NuvioDesktopMinUiScale
-
-    val rawScale = minOf(
-        widthDp / NuvioDesktopBaseWidthDp,
-        heightDp / NuvioDesktopBaseHeightDp,
-    )
-    return rawScale.coerceIn(NuvioDesktopMinUiScale, NuvioDesktopMaxUiScale)
-}
-
 @Composable
 fun NuvioTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
     appTheme: AppTheme = AppTheme.WHITE,
     amoled: Boolean = false,
     desktopUiScale: Float = NuvioDesktopMinUiScale,
@@ -243,7 +205,6 @@ fun NuvioTheme(
         LocalNuvioThemeTokens provides tokens,
         LocalNuvioTypeScale provides NuvioTypeTokens,
         LocalRippleConfiguration provides NuvioRippleConfiguration,
-        LocalAppTheme provides appTheme,
         LocalThemePalette provides palette,
     ) {
         MaterialTheme(

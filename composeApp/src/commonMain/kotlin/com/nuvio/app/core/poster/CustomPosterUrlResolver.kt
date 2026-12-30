@@ -166,7 +166,6 @@ object CustomPosterUrlResolver {
         type: String,
         shape: String,
     ): String? {
-        if (tokens.isEmpty()) return decoded
         val (rawId, rawIdType) = extractRawIdAndType(ids)
         val typedId = formatTypedId(rawId, rawIdType, type)
         val url = StringBuilder(decoded.length + 8)
@@ -259,10 +258,8 @@ object CustomPosterUrlResolver {
     }
 
     private fun parseToken(decoded: String, open: Int, close: Int): Token? {
-        val bodyEnd = close
-        if (bodyEnd <= open + 1) return null
-        val optional = decoded[bodyEnd - 1] == '?'
-        val nameEnd = if (optional) bodyEnd - 1 else bodyEnd
+        val optional = decoded[close - 1] == '?'
+        val nameEnd = if (optional) close - 1 else close
         if (nameEnd <= open + 1) return null
         val keys = ArrayList<String>(1)
         var partStart = open + 1
@@ -276,7 +273,6 @@ object CustomPosterUrlResolver {
                 partStart = cursor + 1
             }
         }
-        if (keys.isEmpty()) return null
         return Token(open, close + 1, optional, keys)
     }
 
@@ -285,8 +281,7 @@ object CustomPosterUrlResolver {
 
     /**
      * Extracts the raw ID (without namespace prefix) and the ID type string.
-     * For `{id}` placeholder we strip the prefix so that Nuvio-native URLs get a clean numeric ID,
-     * while `{id}` preserves the full string for backward compatibility.
+     * The stripped ID is what `{typed_id}` is built from; `{id}` keeps the full string.
      */
     private fun extractRawIdAndType(ids: ContentIds): Pair<String, String> {
         val metaId = ids.id

@@ -141,7 +141,6 @@ internal fun PlayerScreenRuntime.resetIdentityStateIfNeeded() {
     val sourceIdentity = sourcePlaybackKey
     if (lastResetSourcePlaybackIdentity != sourceIdentity) {
         lastResetSourcePlaybackIdentity = sourceIdentity
-        playbackEngineOverride = null
         autoFetchedAddonSubtitlesForKey = null
     }
 
@@ -157,15 +156,8 @@ internal fun PlayerScreenRuntime.resetIdentityStateIfNeeded() {
         lastProgressPersistEpochMs = 0L
         previousIsPlaying = false
         pendingSeekScrobbleRestart = false
-        resetTrackSelectionState()
-    }
-
-    val videoIdentity = "$identity:$activeVideoId:$activeSeasonNumber:$activeEpisodeNumber"
-    if (lastResetVideoIdentity != videoIdentity) {
-        lastResetVideoIdentity = videoIdentity
         hasRequestedScrobbleStartForCurrentItem = false
         scrobbleStartRequestGeneration = 0L
-        pendingSeekScrobbleRestart = false
         hasSentCompletionScrobbleForCurrentItem = false
         currentTrackingMedia = null
         resetTrackSelectionState()
@@ -196,11 +188,9 @@ internal fun PlayerScreenRuntime.resetAddonSubtitlesIfSourceChanged() {
     autoFetchedAddonSubtitlesForKey = null
 }
 
-internal fun PlayerScreenRuntime.currentPlaybackProgressPercent(
-    snapshot: PlayerPlaybackSnapshot = playbackSnapshot,
-): Float {
-    val duration = snapshot.durationMs.takeIf { it > 0L } ?: return 0f
-    return ((snapshot.positionMs.toFloat() / duration.toFloat()) * 100f)
+internal fun PlayerScreenRuntime.currentPlaybackProgressPercent(): Float {
+    val duration = playbackSnapshot.durationMs.takeIf { it > 0L } ?: return 0f
+    return ((playbackSnapshot.positionMs.toFloat() / duration.toFloat()) * 100f)
         .coerceIn(0f, 100f)
 }
 
@@ -275,10 +265,10 @@ internal fun PlayerScreenRuntime.emitTrackingScrobbleStart() {
     }
 }
 
-internal fun PlayerScreenRuntime.emitTrackingScrobblePause(progressPercent: Float? = null) {
+internal fun PlayerScreenRuntime.emitTrackingScrobblePause() {
     emitTrackingScrobbleTerminal(
         action = TrackingScrobbleAction.PAUSE,
-        progressPercent = progressPercent,
+        progressPercent = null,
     )
 }
 
@@ -294,10 +284,9 @@ private fun PlayerScreenRuntime.emitTrackingScrobbleTerminal(
     progressPercent: Float?,
 ) {
     if (isShortPlaceholderDuration(playbackSnapshot.durationMs)) return
-    val provided = progressPercent
-    if (!hasRequestedScrobbleStartForCurrentItem && (provided ?: 0f) < 80f) return
+    if (!hasRequestedScrobbleStartForCurrentItem && (progressPercent ?: 0f) < 80f) return
 
-    val percent = provided ?: currentPlaybackProgressPercent()
+    val percent = progressPercent ?: currentPlaybackProgressPercent()
     val mediaSnapshot = currentTrackingMedia
     val inputsSnapshot = snapshotTrackingScrobbleItemInputs()
     scope.launch(NonCancellable) {
@@ -321,15 +310,11 @@ internal fun PlayerScreenRuntime.emitStopScrobbleForCurrentProgress() {
     if (!shouldSendStopScrobble(hasRequestedScrobbleStartForCurrentItem, progressPercent)) {
         return
     }
-    if (progressPercent < 80f) {
-        emitTrackingScrobbleStop(progressPercent)
-        return
-    }
-
-    if (progressPercent >= 80f && !hasSentCompletionScrobbleForCurrentItem) {
+    if (progressPercent >= 80f) {
+        if (hasSentCompletionScrobbleForCurrentItem) return
         hasSentCompletionScrobbleForCurrentItem = true
-        emitTrackingScrobbleStop(progressPercent)
     }
+    emitTrackingScrobbleStop(progressPercent)
 }
 
 internal fun shouldSendStopScrobble(

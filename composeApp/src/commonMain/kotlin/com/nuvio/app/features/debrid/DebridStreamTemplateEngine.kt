@@ -295,7 +295,6 @@ class DebridStreamTemplateEngine {
             null -> false
             is String -> value.isNotBlank()
             is Iterable<*> -> value.any()
-            is Array<*> -> value.isNotEmpty()
             else -> true
         }
 
@@ -346,8 +345,6 @@ class DebridStreamTemplateEngine {
             is Iterable<*> -> value.mapNotNull { valueToText(it).takeIf { text -> text.isNotBlank() } }
                 .joinToString(", ")
             is DebridTemplateBytes -> formatBytes(value.value.toDouble())
-            is Double -> if (value % 1.0 == 0.0) value.toLong().toString() else value.toString()
-            is Float -> if (value % 1f == 0f) value.toLong().toString() else value.toString()
             else -> value.toString()
         }
 

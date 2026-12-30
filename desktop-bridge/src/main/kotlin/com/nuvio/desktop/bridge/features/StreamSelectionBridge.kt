@@ -1,6 +1,5 @@
 package com.nuvio.desktop.bridge.features
 
-import com.nuvio.app.features.downloads.DownloadStreamFilterMode
 import com.nuvio.app.features.debrid.DirectDebridPlaybackResolver
 import com.nuvio.app.features.streams.StreamBadgeSettingsRepository
 import com.nuvio.app.features.streams.StreamBadgePlacement
@@ -60,12 +59,7 @@ object StreamSelectionBridge {
             snapshot()
         }
         "streams.downloadFilter.set" -> {
-            val value = enumValue(params.str("mode"))
-            StreamsRepository.setDownloadFilterMode(value)
-            snapshot()
-        }
-        "streams.cancel" -> {
-            StreamsRepository.cancelLoading()
+            StreamsRepository.setDownloadFilterMode(bridgeEnum(params.str("mode")))
             snapshot()
         }
         "streams.autoplay.consume" -> {
@@ -75,10 +69,8 @@ object StreamSelectionBridge {
         "streams.autoplay.skip" -> {
             val id = params.str("streamId")
             val stream = resolveStream(id) ?: throw BridgeFeatureException("NOT_FOUND", "The selected stream is no longer available.")
-            buildJsonObject {
-                put("hasNext", StreamsRepository.skipAutoPlayStream(stream))
-                put("snapshot", snapshot())
-            }
+            StreamsRepository.skipAutoPlayStream(stream)
+            snapshot()
         }
         else -> null
     }
@@ -88,29 +80,9 @@ object StreamSelectionBridge {
         val state = StreamsRepository.uiState.value
         val badgeSettings = StreamBadgeSettingsRepository.uiState.value
         return buildJsonObject {
-            put("requestId", state.requestToken ?: "")
-            put("loading", state.isAnyLoading)
-            put("autoPlayDecided", state.autoPlayDecided)
             put("selectedAddonId", state.selectedFilter?.let(::JsonPrimitive) ?: JsonNull)
             put("downloadFilterMode", state.downloadFilterMode.name.lowercase())
-            put("emptyState", state.emptyStateReason?.name?.lowercase()?.let(::JsonPrimitive) ?: JsonNull)
-            put("autoPlay", buildJsonObject {
-                put("enabled", state.autoPlayStream != null || state.isDirectAutoPlayFlow)
-                put("hasSelectedStream", state.autoPlayStream != null)
-                put("candidateCount", state.autoPlayCandidates.size)
-                put("directFlow", state.isDirectAutoPlayFlow)
-                put("overlayVisible", state.showDirectAutoPlayOverlay)
-                put("message", state.overlayMessage?.let(::JsonPrimitive) ?: JsonNull)
-            })
-            put("providers", JsonArray(state.groups.map { group ->
-                buildJsonObject {
-                    put("id", group.addonId)
-                    put("name", group.addonName)
-                    put("loading", group.isLoading)
-                    put("error", group.error?.let { JsonPrimitive(safeText(it)) } ?: JsonNull)
-                    put("count", group.streams.size)
-                }
-            }))
+            put("autoPlay", buildJsonObject { put("overlayVisible", state.showDirectAutoPlayOverlay) })
             put("badges", buildJsonObject {
                 put("showFileSize", badgeSettings.showFileSizeBadges)
                 put("showAddonLogo", badgeSettings.showAddonLogo)
@@ -128,22 +100,9 @@ object StreamSelectionBridge {
         put("id", streamId)
         put("name", safeText(stream.streamLabel))
         put("description", stream.streamSubtitle?.let { JsonPrimitive(safeText(it)) } ?: JsonNull)
-        put("provider", safeText(stream.addonName))
-        put("providerId", safeText(stream.addonId))
         put("providerLogo", stream.addonLogo?.takeIf { it.startsWith("https://", true) }?.let(::JsonPrimitive) ?: JsonNull)
-        put("source", stream.sourceName?.let { JsonPrimitive(safeText(it)) } ?: JsonNull)
-        put("streamType", stream.streamType?.let { JsonPrimitive(safeText(it)) } ?: JsonNull)
-        put("playable", stream.hasPlayableSource)
-        put("direct", stream.playableDirectUrl != null)
-        put("external", stream.shouldOpenExternally)
-        put("torrent", stream.isTorrentStream)
-        put("cached", stream.isCachedDebridTorrentStream)
         put("resolvingDebrid", DirectDebridPlaybackResolver.shouldResolveToPlayableStream(stream))
-        put("fileName", stream.behaviorHints.filename?.let { JsonPrimitive(safeText(it)) } ?: JsonNull)
         put("fileSizeBytes", stream.behaviorHints.videoSize?.let(::JsonPrimitive) ?: JsonNull)
-        put("bingeGroup", stream.behaviorHints.bingeGroup?.let { JsonPrimitive(safeText(it)) } ?: JsonNull)
-        put("notWebReady", stream.behaviorHints.notWebReady)
-        put("cacheStatus", stream.debridCacheStatus?.state?.name?.lowercase()?.let(::JsonPrimitive) ?: JsonNull)
         put("badges", JsonArray(stream.badges.map { badge ->
             buildJsonObject {
                 put("name", safeText(badge.name))
@@ -162,7 +121,6 @@ object StreamSelectionBridge {
             put("hdr", JsonArray(parsed.hdr.map { JsonPrimitive(safeText(it)) }))
             put("audio", JsonArray(parsed.audio.map { JsonPrimitive(safeText(it)) }))
             put("channels", JsonArray(parsed.channels.map { JsonPrimitive(safeText(it)) }))
-            put("languages", JsonArray(parsed.languages.map { JsonPrimitive(safeText(it)) }))
             put("year", parsed.year?.let(::JsonPrimitive) ?: JsonNull)
         }) else put("metadata", JsonNull)
     }
@@ -192,10 +150,6 @@ private fun JsonElement.str(name: String): String =
 
 private fun JsonObject.bool(key: String): Boolean =
     this[key]?.jsonPrimitive?.booleanOrNull ?: throw BridgeFeatureException("INVALID_ARGUMENT", "$key must be a boolean")
-
-private fun enumValue(value: String): DownloadStreamFilterMode =
-    DownloadStreamFilterMode.entries.firstOrNull { it.name.equals(value, ignoreCase = true) }
-        ?: throw BridgeFeatureException("INVALID_ARGUMENT", "Unsupported stream filter mode.")
 
 private inline fun <reified T : Enum<T>> bridgeEnum(value: String): T =
     enumValues<T>().firstOrNull { it.name.equals(value, ignoreCase = true) }

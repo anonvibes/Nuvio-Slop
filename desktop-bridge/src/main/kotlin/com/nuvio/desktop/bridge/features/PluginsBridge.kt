@@ -77,11 +77,16 @@ object PluginsBridge {
         }
     }
 
-    private suspend fun scraperSettings(id: String): JsonObject {
+    private fun configurableScraper(id: String) = run {
         PluginRepository.initialize()
         val scraper = PluginRepository.uiState.value.scrapers.find { it.id == id }
             ?: throw BridgeFeatureException("PLUGIN_NOT_FOUND", "Plugin provider was not found")
         if (!scraper.hasSettings) throw BridgeFeatureException("CAPABILITY_UNAVAILABLE", "This provider has no configurable settings")
+        scraper
+    }
+
+    private suspend fun scraperSettings(id: String): JsonObject {
+        val scraper = configurableScraper(id)
         val layoutJson = PluginRuntime.getPluginSettingsLayout(scraper.code, scraper.id)
             ?: throw BridgeFeatureException("PLUGIN_SETTINGS_UNAVAILABLE", "Could not load this provider's settings")
         if (layoutJson.length > MAX_SETTINGS_LAYOUT_CHARS) throw BridgeFeatureException("PAYLOAD_TOO_LARGE", "Provider settings layout is too large")
@@ -97,10 +102,7 @@ object PluginsBridge {
 
     private fun saveScraperSettings(params: JsonObject): JsonObject {
         val id = params.str("id")
-        PluginRepository.initialize()
-        val scraper = PluginRepository.uiState.value.scrapers.find { it.id == id }
-            ?: throw BridgeFeatureException("PLUGIN_NOT_FOUND", "Plugin provider was not found")
-        if (!scraper.hasSettings) throw BridgeFeatureException("CAPABILITY_UNAVAILABLE", "This provider has no configurable settings")
+        val scraper = configurableScraper(id)
         val settings = params["settings"] as? JsonObject
             ?: throw BridgeFeatureException("INVALID_ARGUMENT", "settings must be a JSON object")
         val encoded = settings.toString()

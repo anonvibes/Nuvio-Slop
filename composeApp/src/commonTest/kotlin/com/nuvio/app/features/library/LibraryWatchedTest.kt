@@ -1,6 +1,5 @@
 package com.nuvio.app.features.library
 
-import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.watched.WatchedItem
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import kotlin.test.Test
@@ -129,25 +128,5 @@ class LibraryWatchedTest {
             LibraryWatchedSortOption.RECENTLY_WATCHED,
             decodeLibraryDisplaySettings("""{"layout_mode":"HORIZONTAL","sort_option":"DEFAULT"}""").watchedSortOption,
         )
-    }
-
-    @Test
-    fun `meta fills in a missing poster, backdrop and logo`() {
-        val finished = buildLibraryWatchedRows(
-            watchedItems = emptyList(),
-            progressEntries = listOf(progress("tt1", updatedAt = 1, completed = true)),
-            libraryItems = emptyList(),
-        ).movies.single()
-        assertTrue(finished.needsArtwork)
-
-        val resolved = finished.withMeta(
-            MetaDetails(id = "tt1", type = "movie", name = "M", poster = "meta-poster", background = "meta-backdrop", logo = "meta-logo"),
-        )
-        assertEquals("meta-poster", resolved.poster)
-        assertEquals("meta-backdrop", resolved.banner)
-        assertEquals("meta-logo", resolved.logo)
-        assertFalse(resolved.needsArtwork)
-
-        assertEquals(finished, finished.withMeta(null))
     }
 }

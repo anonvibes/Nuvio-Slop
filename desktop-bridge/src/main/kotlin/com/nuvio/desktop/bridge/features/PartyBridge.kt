@@ -24,11 +24,11 @@ object PartyBridge {
         "party.snapshot" -> snapshot()
         "party.join" -> {
             val code = normalizePartyCode(params["code"]?.jsonPrimitive?.contentOrNull.orEmpty())
-            withError(snapshot = join(code))
+            join(code)
         }
         "party.rejoin" -> {
             val code = saved.getString("code").orEmpty()
-            withError(snapshot = join(code))
+            join(code)
         }
         "party.leave" -> leaveParty(end = false)
         "party.end" -> leaveParty(end = true)
@@ -61,17 +61,15 @@ object PartyBridge {
 
     private fun forget() = saved.removeAll(listOf("code", "title"))
 
-    private suspend fun join(code: String): Pair<PartyError?, JsonObject> {
+    private suspend fun join(code: String): JsonObject {
         val error = if (isValidPartyCode(code)) PartyRepository.join(code) else PartyError.NotFound
         if (error == PartyError.NotFound || error == PartyError.Ended || error == PartyError.Removed) {
             if (saved.getString("code") == code) forget()
         }
-        return error to snapshot()
-    }
-
-    private fun withError(snapshot: Pair<PartyError?, JsonObject>): JsonObject = buildJsonObject {
-        snapshot.second.forEach { (key, value) -> put(key, value) }
-        put("error", snapshot.first?.name?.let(::JsonPrimitive) ?: JsonNull)
+        return buildJsonObject {
+            snapshot().forEach { (key, value) -> put(key, value) }
+            put("error", error?.name?.let(::JsonPrimitive) ?: JsonNull)
+        }
     }
 
     fun snapshot(): JsonObject {

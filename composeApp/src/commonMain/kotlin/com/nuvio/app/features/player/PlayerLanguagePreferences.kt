@@ -190,7 +190,6 @@ val AvailableLanguageOptions: List<LanguagePreferenceOption> = listOf(
 
 private val LanguageCodeAliases = mapOf(
     "pt-pt" to "pt",
-    "pt_br" to "pt-BR",
     "pt-br" to "pt-BR",
     "br" to "pt-BR",
     "pob" to "pt-BR",
@@ -198,8 +197,6 @@ private val LanguageCodeAliases = mapOf(
     "gb" to "en",
     "en-gb" to "en",
     "spa" to "es",
-    "es-419" to "es-419",
-    "es_419" to "es-419",
     "es-la" to "es-419",
     "es-lat" to "es-419",
     "fra" to "fr",
@@ -218,9 +215,7 @@ private val LanguageCodeAliases = mapOf(
     "chi-tw" to "zh-TW",
     "chi-cn" to "zh-CN",
     "zh-tw" to "zh-TW",
-    "zh_tw" to "zh-TW",
     "zh-cn" to "zh-CN",
-    "zh_cn" to "zh-CN",
     "ara" to "ar",
     "hin" to "hi",
     "nld" to "nl",
@@ -415,13 +410,7 @@ fun normalizeLanguageCode(language: String?): String? {
         values.any { value -> tokenized.contains(value) }
 
     if (containsAny("portuguese", "portugues")) {
-        return when {
-            containsAny("brazil", "brasil", "brazilian", "brasileiro", "pt br", "ptbr", "pob", "(br)") ->
-                "pt-br"
-            containsAny("portugal", "european", "europeu", "iberian", "pt pt", "ptpt") ->
-                "pt"
-            else -> "pt"
-        }
+        return if (containsAny("brazil", "brasil", "brazilian", "brasileiro", "pt br", "ptbr", "pob", "(br)")) "pt-br" else "pt"
     }
 
     if (containsAny("spanish", "espanol", "castellano")) {
@@ -493,38 +482,25 @@ internal fun languageLabelResForCode(code: String?): StringResource? {
         ?: LanguageLabelResByNormalizedCode[normalized.substringBefore('-')]
 }
 
-@Composable
-fun languageLabelForCode(code: String?): String = when {
+private fun languageLabelOrFallbackRes(code: String?): StringResource = when {
     code.isNullOrBlank() || code.equals(SubtitleLanguageOption.NONE, ignoreCase = true) ->
-        stringResource(Res.string.settings_playback_option_none)
+        Res.string.settings_playback_option_none
     code.equals(SubtitleLanguageOption.FORCED, ignoreCase = true) ->
-        stringResource(Res.string.settings_playback_option_forced)
+        Res.string.settings_playback_option_forced
     code.equals(AudioLanguageOption.DEFAULT, ignoreCase = true) ->
-        stringResource(Res.string.settings_playback_option_default)
+        Res.string.settings_playback_option_default
     code.equals(AudioLanguageOption.DEVICE, ignoreCase = true) ||
         code.equals(SubtitleLanguageOption.DEVICE, ignoreCase = true) ->
-        stringResource(Res.string.settings_playback_option_device_language)
+        Res.string.settings_playback_option_device_language
     code.equals(AudioLanguageOption.ORIGINAL, ignoreCase = true) ->
-        stringResource(Res.string.settings_playback_option_original)
-    else -> languageLabelResForCode(code)?.let { stringResource(it) }
-        ?: stringResource(Res.string.subtitle_language_unknown)
+        Res.string.settings_playback_option_original
+    else -> languageLabelResForCode(code) ?: Res.string.subtitle_language_unknown
 }
 
-suspend fun getLanguageLabelForCode(code: String?): String = when {
-    code.isNullOrBlank() || code.equals(SubtitleLanguageOption.NONE, ignoreCase = true) ->
-        getString(Res.string.settings_playback_option_none)
-    code.equals(SubtitleLanguageOption.FORCED, ignoreCase = true) ->
-        getString(Res.string.settings_playback_option_forced)
-    code.equals(AudioLanguageOption.DEFAULT, ignoreCase = true) ->
-        getString(Res.string.settings_playback_option_default)
-    code.equals(AudioLanguageOption.DEVICE, ignoreCase = true) ||
-        code.equals(SubtitleLanguageOption.DEVICE, ignoreCase = true) ->
-        getString(Res.string.settings_playback_option_device_language)
-    code.equals(AudioLanguageOption.ORIGINAL, ignoreCase = true) ->
-        getString(Res.string.settings_playback_option_original)
-    else -> languageLabelResForCode(code)?.let { getString(it) }
-        ?: getString(Res.string.subtitle_language_unknown)
-}
+@Composable
+fun languageLabelForCode(code: String?): String = stringResource(languageLabelOrFallbackRes(code))
+
+suspend fun getLanguageLabelForCode(code: String?): String = getString(languageLabelOrFallbackRes(code))
 
 fun resolvePreferredAudioLanguageTargets(
     preferredAudioLanguage: String,
@@ -560,17 +536,11 @@ fun resolvePreferredAudioLanguageTargets(
 
         AudioLanguageOption.ORIGINAL -> {
             val originalLang = contentOriginalLanguage?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
-            if (originalLang != null) {
-                listOfNotNull(
-                    originalLang,
-                    normalize(secondaryPreferredAudioLanguage),
+            // Fallback to device languages when original language is unknown
+            (
+                (originalLang?.let(::listOf) ?: deviceLanguages.mapNotNull(::normalize)) +
+                    listOfNotNull(normalize(secondaryPreferredAudioLanguage))
                 ).distinct()
-            } else {
-                // Fallback to device languages when original language is unknown
-                (deviceLanguages.mapNotNull(::normalize)
-                    + listOfNotNull(normalize(secondaryPreferredAudioLanguage))
-                ).distinct()
-            }
         }
 
         else -> listOfNotNull(

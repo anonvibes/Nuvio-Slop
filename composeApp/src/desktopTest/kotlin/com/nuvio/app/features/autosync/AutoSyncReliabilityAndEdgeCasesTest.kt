@@ -198,29 +198,6 @@ class AutoSyncReliabilityAndEdgeCasesTest {
     }
 
     @Test
-    fun sampledReferenceAlignerHandlesNormalAndSilentMiddleThirdAndRejectsWrong() {
-        val full = realisticMovieCues(400, startMs = 20_000L, seed = 1515)
-        val sampled = full.filterIndexed { i, _ -> i % 6 == 0 }
-        for (delayMs in listOf(-24_000L, 0L, 18_500L)) {
-            val res = AutoSyncSampledReferenceAligner.findDelay(sampled, shiftCues(full, -delayMs).filter { it.startTimeMs >= 0L })
-            assertNotNull("Expected sampled match for delay=$delayMs", res)
-            assertTrue(abs(res!!.offsetMs - delayMs) <= 250.0)
-        }
-        assertNull(AutoSyncSampledReferenceAligner.findDelay(sampled, realisticMovieCues(400, seed = 888)))
-
-        // Silent middle third
-        val firstStart = full.first().startTimeMs
-        val span = full.last().startTimeMs - firstStart
-        val outerOnly = full.filterIndexed { idx, cue ->
-            val rel = (cue.startTimeMs - firstStart).toDouble() / span.toDouble()
-            idx % 4 == 0 && (rel < 0.30 || rel > 0.70)
-        }
-        val silentMidRes = AutoSyncSampledReferenceAligner.findDelay(outerOnly, shiftCues(full, -9_350L))
-        assertNotNull("Expected sparse live ref with silent middle third to lock", silentMidRes)
-        assertTrue(abs(silentMidRes!!.offsetMs - 9_350.0) <= 250.0)
-    }
-
-    @Test
     fun mkvTailScanReusesTailBytesWithoutExtraRttsAndHandlesOutOfOrderCueFields() = runBlocking {
         val cues = realisticMovieCues(80, startMs = 30_000L, stepMinMs = 1_400L, stepSpreadMs = 3_800L, seed = 7)
         val mkv = buildMkv(

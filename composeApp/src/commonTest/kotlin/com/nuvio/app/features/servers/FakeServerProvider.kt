@@ -182,9 +182,10 @@ internal class FakeServerProvider(
 }
 
 internal fun installFakeServer(
-    provider: FakeServerProvider = FakeServerProvider(),
+    provider: ServerProvider = FakeServerProvider(),
     connectionId: String = "cfake",
-    libraries: List<ServerLibrary> = listOf(provider.movies, provider.shows),
+    libraries: List<ServerLibrary> = listOf(FakeServerProvider.MOVIE_LIBRARY, FakeServerProvider.SERIES_LIBRARY),
+    token: String = "token",
 ): ServerConnection {
     ServerProviders.registered.removeAll { it.id == provider.id }
     ServerProviders.registered += provider
@@ -199,7 +200,7 @@ internal fun installFakeServer(
         credentialRef = "k$connectionId",
         libraries = libraries,
     )
-    ServerRepository.store(connection, token = "token")
+    ServerRepository.store(connection, token = token)
     return connection
 }
 

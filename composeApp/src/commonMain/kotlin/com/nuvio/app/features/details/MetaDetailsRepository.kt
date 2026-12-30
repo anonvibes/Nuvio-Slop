@@ -26,6 +26,7 @@ import com.nuvio.app.features.trakt.TraktConnectionMode
 import com.nuvio.app.features.trakt.TraktRelatedRepository
 import com.nuvio.app.features.trakt.MoreLikeThisSourcePreference
 import com.nuvio.app.features.tracking.TrackingSettingsRepository
+import com.nuvio.app.features.tracking.parseTrackingExternalIds
 import com.nuvio.app.features.trakt.shouldUseTraktMoreLikeThis
 import com.nuvio.app.features.watchprogress.CurrentDateProvider
 import kotlinx.coroutines.CancellationException
@@ -134,42 +135,12 @@ object MetaDetailsRepository {
             val metaLookupId = resolveMetaLookupId(itemId = id, itemType = type)
             val manifests = findReadyMetaManifests(type = type, id = metaLookupId)
 
-            if (manifests.isEmpty()) {
-                val tmdbMeta = tryFetchTmdbFallbackMeta(type = type, id = id)
-                if (tmdbMeta != null) {
-                    publishLoadedMeta(
-                        requestKey = requestKey,
-                        meta = tmdbMeta,
-                        fallbackItemId = id,
-                        fallbackItemType = type,
-                        mdbListSettings = mdbListSettings,
-                        metaScreenSettingsFingerprint = metaScreenSettingsFingerprint,
-                    )
-                    return@launch
-                }
-
-                if (activeRequestKey != requestKey) return@launch
-                log.w { "No addon provides meta for type=$type id=$id" }
-                _uiState.value = MetaDetailsUiState(
-                    errorMessage = getString(Res.string.details_no_addon_meta),
-                )
-                activeRequestKey = null
-                return@launch
-            }
-
             val result = withContext(Dispatchers.Default) {
                 resolveMetaFromManifests(type, manifests) { manifest ->
-                    tryFetchMeta(
-                        manifest = manifest,
-                        type = type,
-                        id = metaLookupId,
-                        includeTmdb = false,
-                        includeMdbList = false,
-                    )
+                    tryFetchMeta(manifest = manifest, type = type, id = metaLookupId)
                 }
             }
             if (result != null) {
-                if (activeRequestKey != requestKey) return@launch
                 publishLoadedMeta(
                     requestKey = requestKey,
                     meta = result,
@@ -183,7 +154,6 @@ object MetaDetailsRepository {
 
             val tmdbMeta = tryFetchTmdbFallbackMeta(type = type, id = id)
             if (tmdbMeta != null) {
-                if (activeRequestKey != requestKey) return@launch
                 publishLoadedMeta(
                     requestKey = requestKey,
                     meta = tmdbMeta,
@@ -195,12 +165,17 @@ object MetaDetailsRepository {
                 return@launch
             }
 
-            if (activeRequestKey == requestKey) {
-                _uiState.value = MetaDetailsUiState(
-                    errorMessage = getString(Res.string.details_load_failed_all_addons),
-                )
-                activeRequestKey = null
+            if (activeRequestKey != requestKey) return@launch
+            val errorText = if (manifests.isEmpty()) {
+                log.w { "No addon provides meta for type=$type id=$id" }
+                Res.string.details_no_addon_meta
+            } else {
+                Res.string.details_load_failed_all_addons
             }
+            val errorMessage = getString(errorText)
+            if (activeRequestKey != requestKey) return@launch
+            _uiState.value = MetaDetailsUiState(errorMessage = errorMessage)
+            activeRequestKey = null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -260,13 +235,7 @@ object MetaDetailsRepository {
         // opened from Continue Watching without title details).
         val base = resolveMetaFromManifests(type, manifests) { manifest ->
             withTimeoutOrNull(FETCH_TIMEOUT_MS) {
-                tryFetchMeta(
-                    manifest = manifest,
-                    type = type,
-                    id = metaLookupId,
-                    includeTmdb = false,
-                    includeMdbList = false,
-                )
+                tryFetchMeta(manifest = manifest, type = type, id = metaLookupId)
             }
         }
         val enriched = base?.let { meta ->
@@ -351,7 +320,7 @@ object MetaDetailsRepository {
         val metaLookupId = resolveMetaLookupId(itemId = id, itemType = type)
         for (manifest in findReadyMetaManifests(type = type, id = metaLookupId)) {
             withTimeoutOrNull(FETCH_TIMEOUT_MS) {
-                tryFetchMeta(manifest = manifest, type = type, id = metaLookupId, includeTmdb = false, includeMdbList = false)
+                tryFetchMeta(manifest = manifest, type = type, id = metaLookupId)
             }?.let { return it }
         }
         return tryFetchTmdbFallbackMeta(type = type, id = id)
@@ -361,8 +330,6 @@ object MetaDetailsRepository {
         manifest: AddonManifest,
         type: String,
         id: String,
-        includeTmdb: Boolean,
-        includeMdbList: Boolean,
     ): MetaDetails? {
         val url = buildAddonResourceUrl(
             manifestUrl = manifest.transportUrl,
@@ -373,39 +340,7 @@ object MetaDetailsRepository {
 
         return try {
             TmdbSettingsRepository.ensureLoaded()
-            log.d { "Fetching meta from: $url" }
-            val payload = fetchAddonResponseText(url)
-            log.d { "Raw payload length=${payload.length}, first 500 chars: ${payload.take(500)}" }
-            val result = MetaDetailsParser.parse(payload)
-            val tmdbEnriched = if (includeTmdb) {
-                withTimeoutOrNull(TMDB_ENRICH_TIMEOUT_MS) {
-                    TmdbMetadataService.enrichMeta(
-                        meta = result,
-                        fallbackItemId = id,
-                        settings = TmdbSettingsRepository.snapshot(),
-                    )
-                } ?: result
-            } else {
-                result
-            }
-            val enriched = if (includeMdbList) {
-                MdbListSettingsRepository.ensureLoaded()
-                withTimeoutOrNull(MDBLIST_ENRICH_TIMEOUT_MS) {
-                    MdbListMetadataService.enrichMeta(
-                        meta = tmdbEnriched,
-                        fallbackItemId = id,
-                        settings = MdbListSettingsRepository.snapshot(),
-                    )
-                } ?: tmdbEnriched
-            } else {
-                tmdbEnriched
-            }
-            log.d { "Parsed meta: type=${enriched.type}, name=${enriched.name}, videos=${enriched.videos.size}" }
-            if (enriched.videos.isNotEmpty()) {
-                val first = enriched.videos.first()
-                log.d { "First video: id=${first.id} title=${first.title} s=${first.season} e=${first.episode} embeddedStreams=${first.streams.size}" }
-            }
-            enriched
+            MetaDetailsParser.parse(fetchAddonResponseText(url))
         } catch (e: Throwable) {
             if (e is CancellationException) throw e
             log.e(e) { "Failed to fetch/parse meta from $url (manifest=${manifest.transportUrl})" }
@@ -442,12 +377,7 @@ object MetaDetailsRepository {
         addons.enabledAddons().any { addon -> addon.manifest == null && addon.isRefreshing }
 
     private suspend fun resolveMetaLookupId(itemId: String, itemType: String): String {
-        val tmdbId = itemId
-            .takeIf { it.startsWith("tmdb:", ignoreCase = true) }
-            ?.substringAfter(':')
-            ?.substringBefore(':')
-            ?.toIntOrNull()
-            ?: return itemId
+        val tmdbId = parseTrackingExternalIds(itemId).tmdb?.toInt() ?: return itemId
 
         return withTimeoutOrNull(FETCH_TIMEOUT_MS) {
             TmdbService.tmdbToImdb(tmdbId = tmdbId, mediaType = itemType)
@@ -474,9 +404,7 @@ object MetaDetailsRepository {
         metaScreenSettingsFingerprint: String,
     ) {
         if (activeRequestKey != requestKey) return
-        val cachedEntry = CachedMetaEntry(baseMeta = meta)
-        cachedMetaByRequestKey[requestKey] = cachedEntry
-        activeRequestKey = requestKey
+        cachedMetaByRequestKey[requestKey] = CachedMetaEntry(baseMeta = meta)
 
         startBackgroundEnrichment(
             requestKey = requestKey,
@@ -550,12 +478,10 @@ object MetaDetailsRepository {
                 val enrichedMeta = if (shouldEnrichForMetaScreen(tmdbEnrichedMeta, fallbackItemId, mdbListSettings)) {
                     withContext(Dispatchers.Default) {
                         enrichForMetaScreen(
-                            requestKey = requestKey,
                             meta = tmdbEnrichedMeta,
                             fallbackItemId = fallbackItemId,
                             fallbackItemType = fallbackItemType,
                             settings = mdbListSettings,
-                            settingsFingerprint = metaScreenSettingsFingerprint,
                         )
                     }
                 } else {
@@ -591,7 +517,7 @@ object MetaDetailsRepository {
                     metaScreenMeta = episodeEnrichedMeta,
                     metaScreenSettingsFingerprint = metaScreenSettingsFingerprint.takeIf { tmdbAttempt != null },
                     incomplete = episodeAttempt == null || episodeEnrichedMeta.externalRatings.isEmpty() &&
-                        shouldFetchMdbListOnMetaScreen(episodeEnrichedMeta, fallbackItemId, mdbListSettings),
+                        MdbListMetadataService.shouldFetchForMeta(episodeEnrichedMeta, fallbackItemId, mdbListSettings),
                 )
                 if (episodeEnrichedMeta != enrichedMeta && activeRequestKey == requestKey) {
                     _uiState.value = MetaDetailsUiState(meta = episodeEnrichedMeta.withUnreleasedFilter())
@@ -623,12 +549,10 @@ object MetaDetailsRepository {
     }
 
     private suspend fun enrichForMetaScreen(
-        requestKey: String,
         meta: MetaDetails,
         fallbackItemId: String,
         fallbackItemType: String,
         settings: com.nuvio.app.features.mdblist.MdbListSettings,
-        settingsFingerprint: String,
     ): MetaDetails {
         val mdbListEnrichedMeta = withTimeoutOrNull(MDBLIST_ENRICH_TIMEOUT_MS) {
             MdbListMetadataService.enrichMeta(
@@ -637,26 +561,11 @@ object MetaDetailsRepository {
                 settings = settings,
             )
         } ?: meta
-        val enrichedMeta = applyMoreLikeThisSource(
+        return applyMoreLikeThisSource(
             meta = mdbListEnrichedMeta,
             fallbackItemId = fallbackItemId,
             fallbackItemType = fallbackItemType,
         )
-
-        cachedMetaByRequestKey[requestKey] = cachedMetaByRequestKey[requestKey]
-            ?.copy(
-                metaScreenMeta = enrichedMeta,
-                metaScreenSettingsFingerprint = settingsFingerprint,
-                incomplete = true,
-            )
-            ?: CachedMetaEntry(
-                baseMeta = meta,
-                metaScreenMeta = enrichedMeta,
-                metaScreenSettingsFingerprint = settingsFingerprint,
-                incomplete = true,
-            )
-
-        return enrichedMeta
     }
 
     private suspend fun applyMoreLikeThisSource(
@@ -733,22 +642,12 @@ object MetaDetailsRepository {
         )
     }
 
-    private fun shouldFetchMdbListOnMetaScreen(
-        meta: MetaDetails,
-        fallbackItemId: String,
-        settings: com.nuvio.app.features.mdblist.MdbListSettings,
-    ): Boolean = MdbListMetadataService.shouldFetchForMeta(
-        meta = meta,
-        fallbackItemId = fallbackItemId,
-        settings = settings,
-    )
-
     private fun shouldEnrichForMetaScreen(
         meta: MetaDetails,
         fallbackItemId: String,
         settings: com.nuvio.app.features.mdblist.MdbListSettings,
     ): Boolean {
-        if (shouldFetchMdbListOnMetaScreen(meta, fallbackItemId, settings)) return true
+        if (MdbListMetadataService.shouldFetchForMeta(meta, fallbackItemId, settings)) return true
         return shouldApplyMoreLikeThisSource(meta)
     }
 
@@ -872,15 +771,7 @@ object MetaDetailsRepository {
         val prefixMatch = videosWithStreams.firstOrNull { it.id.startsWith("$videoId:") }
         if (prefixMatch != null) return prefixMatch.streams
 
-        if (videoId == meta.id && videosWithStreams.size == 1) {
-            return videosWithStreams.first().streams
-        }
-
-        if (videoId == meta.id && videosWithStreams.isNotEmpty()) {
-            return videosWithStreams.flatMap { it.streams }
-        }
-
-        return emptyList()
+        return if (videoId == meta.id) videosWithStreams.flatMap { it.streams } else emptyList()
     }
 }
 

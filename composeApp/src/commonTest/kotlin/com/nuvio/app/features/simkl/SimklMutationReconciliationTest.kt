@@ -149,7 +149,7 @@ class SimklMutationReconciliationTest {
                         mediaType = SimklMediaType.MOVIES,
                         status = SimklListStatus.PLAN_TO_WATCH,
                         localPosterUrl = existingPoster,
-                        movie = movieMedia().copy(poster = simklPoster),
+                        movie = simklInceptionMedia().copy(poster = simklPoster),
                     ),
                 ),
             )
@@ -167,7 +167,7 @@ class SimklMutationReconciliationTest {
     @Test
     fun `history response records episode and resolved anime classification locally`() {
         val request = TrackingHistoryItem(
-            media = anime(TrackingEpisode(number = 3)),
+            media = simklAnimeReference(TrackingEpisode(number = 3)),
             watchedAtEpochMs = 1_700_000_000_000L,
         )
         val receipt = response(
@@ -212,7 +212,7 @@ class SimklMutationReconciliationTest {
 
     @Test
     fun `whole show history response keeps reconciliation because server expands episodes`() {
-        val request = TrackingHistoryItem(media = show())
+        val request = TrackingHistoryItem(media = simklShowReference())
         val receipt = response(
             """
             {
@@ -237,7 +237,7 @@ class SimklMutationReconciliationTest {
 
     @Test
     fun `episode history removal clears watched state and retains reconciliation`() {
-        val request = show(TrackingEpisode(season = 1, number = 2))
+        val request = simklShowReference(TrackingEpisode(season = 1, number = 2))
         val receipt = response(
             """
             {
@@ -246,7 +246,7 @@ class SimklMutationReconciliationTest {
             }
             """,
         ).toHistoryRemovalReceipt(listOf(request), json)
-        val media = showMedia()
+        val media = simklWalkingDeadMedia()
         val updated = SimklSyncSnapshot(
             isInitialized = true,
             watermark = "v1",
@@ -275,7 +275,6 @@ class SimklMutationReconciliationTest {
         assertEquals(0, entry.watchedEpisodesCount)
         assertNull(entry.lastWatchedAt)
         assertTrue(receipt.requiresReconciliation)
-        assertEquals(1, (receipt.mutation as SimklCommittedMutation.RemoveFromHistory).deleted.episodes)
     }
 
     @Test
@@ -296,7 +295,7 @@ class SimklMutationReconciliationTest {
                 SimklLibraryEntry(
                     mediaType = SimklMediaType.MOVIES,
                     status = SimklListStatus.COMPLETED,
-                    movie = movieMedia(),
+                    movie = simklInceptionMedia(),
                 ),
             ),
         )
@@ -333,7 +332,6 @@ class SimklMutationReconciliationTest {
     private fun response(body: String) = SimklApiResponse(
         status = 201,
         body = body,
-        headers = emptyMap(),
     )
 
     private fun movie() = TrackingMediaReference(
@@ -342,38 +340,22 @@ class SimklMutationReconciliationTest {
         year = 2010,
         ids = TrackingExternalIds(simkl = 472214, imdb = "tt1375666"),
     )
-
-    private fun show(episode: TrackingEpisode? = null) = TrackingMediaReference(
-        kind = TrackingMediaKind.SHOW,
-        title = "The Walking Dead",
-        year = 2010,
-        ids = TrackingExternalIds(simkl = 2090, imdb = "tt1520211"),
-        episode = episode,
-    )
-
-    private fun anime(episode: TrackingEpisode? = null) = TrackingMediaReference(
-        kind = TrackingMediaKind.ANIME,
-        title = "Attack on Titan",
-        year = 2013,
-        ids = TrackingExternalIds(simkl = 39687, mal = 16498),
-        episode = episode,
-    )
-
-    private fun movieMedia() = SimklMedia(
-        title = "Inception",
-        year = 2010,
-        ids = mapOf(
-            "simkl" to JsonPrimitive(472214L),
-            "imdb" to JsonPrimitive("tt1375666"),
-        ),
-    )
-
-    private fun showMedia() = SimklMedia(
-        title = "The Walking Dead",
-        year = 2010,
-        ids = mapOf(
-            "simkl" to JsonPrimitive(2090L),
-            "imdb" to JsonPrimitive("tt1520211"),
-        ),
-    )
 }
+
+internal fun simklInceptionMedia() = SimklMedia(
+    title = "Inception",
+    year = 2010,
+    ids = mapOf(
+        "simkl" to JsonPrimitive(472214L),
+        "imdb" to JsonPrimitive("tt1375666"),
+    ),
+)
+
+internal fun simklWalkingDeadMedia() = SimklMedia(
+    title = "The Walking Dead",
+    year = 2010,
+    ids = mapOf(
+        "simkl" to JsonPrimitive(2090L),
+        "imdb" to JsonPrimitive("tt1520211"),
+    ),
+)

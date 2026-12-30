@@ -32,9 +32,6 @@ object TrackingSettingsRepository {
     fun setWatchProgressSource(source: WatchProgressSource, profileId: Int) =
         TraktSettingsRepository.setWatchProgressSource(source, profileId)
 
-    fun setContinueWatchingDaysCap(days: Int) =
-        TraktSettingsRepository.setContinueWatchingDaysCap(days)
-
     fun setMoreLikeThisSource(source: MoreLikeThisSourcePreference) =
         TraktSettingsRepository.setMoreLikeThisSource(source)
 

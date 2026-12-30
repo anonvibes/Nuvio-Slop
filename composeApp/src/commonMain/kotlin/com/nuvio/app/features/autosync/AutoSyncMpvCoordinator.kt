@@ -36,7 +36,7 @@ internal interface AutoSyncMpvAudioFallback {
 }
 
 /**
- * AutoSync for one mpv source (Android libmpv, iOS MPVKit). mpv exposes no embedded subtitle
+ * AutoSync for one mpv source (desktop, Android libmpv, iOS MPVKit). mpv exposes no embedded subtitle
  * timing while it plays, so only the container's own subtitle index serves as the reference.
  * The original subtitle shows right away; a confident result replaces it with a copy whose
  * timestamps are rewritten.
@@ -227,11 +227,7 @@ internal class AutoSyncMpvCoordinator(
             AutoSyncSubtitleTextRetimer.retime(body, resolved.timeline)
         } ?: return null
         val prefix = "$LIBMPV_AUTOSYNC_FILE_PREFIX${subtitleUrl.hashCode().toHexString()}_"
-        val extension = when {
-            retimed.trimStart().startsWith("WEBVTT") -> "vtt"
-            retimed.contains("[Events]", ignoreCase = true) -> "ass"
-            else -> "srt"
-        }
+        val extension = retimedSubtitleExtension(retimed)
         return platform.writeSubtitleFile(
             fileName = "$prefix${retimed.hashCode().toHexString()}.$extension",
             stalePrefix = prefix,
@@ -302,4 +298,11 @@ internal open class AutoSyncMpvEngineController(
         coordinator.cancel(restoreAudioSyncOriginal = true)
         AutoSyncSyncedSubtitle.clear()
     }
+}
+
+/** File extension that matches a rewritten subtitle's format. */
+internal fun retimedSubtitleExtension(text: String): String = when {
+    text.trimStart().startsWith("WEBVTT") -> "vtt"
+    text.contains("[Events]", ignoreCase = true) -> "ass"
+    else -> "srt"
 }

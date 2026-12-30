@@ -6,13 +6,10 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.InetSocketAddress
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
 import kotlinx.coroutines.runBlocking
 import kotlin.test.assertTrue
 
@@ -72,40 +69,15 @@ class DesktopDownloadProgressTest {
 
         val fileName = "nuvio-progress-test-${System.nanoTime()}.mkv"
         val downloadsDir = DesktopStorage.rootDir.resolve("downloads").toFile()
-        val completed = CountDownLatch(1)
         val reported = mutableListOf<Long>()
-        var failureMessage: String? = null
 
         try {
-            DownloadsPlatformDownloader.start(
-                request = DownloadPlatformRequest(
-                    DownloadItem(
-                        id = "progress-test",
-                        contentType = "movie",
-                        parentMetaId = "tt0000000",
-                        parentMetaType = "movie",
-                        videoId = "tt0000000",
-                        title = "Progress test",
-                        streamTitle = "Progress test",
-                        providerName = "test",
-                        sourceUrl = "http://127.0.0.1:${server.address.port}/video.mkv",
-                        fileName = fileName,
-                        status = DownloadStatus.Downloading,
-                        createdAtEpochMs = 0L,
-                        updatedAtEpochMs = 0L,
-                    ),
-                ),
+            downloadToEnd(
+                downloadTestItem("http://127.0.0.1:${server.address.port}/video.mkv", fileName),
+                timeoutSeconds = 30,
                 onProgress = { bytes, _ -> synchronized(reported) { reported += bytes } },
-                onSuccess = { _, _ -> completed.countDown() },
-                onFailure = { message ->
-                    failureMessage = message
-                    completed.countDown()
-                },
-                onPaused = { completed.countDown() },
             )
 
-            assertTrue(completed.await(30, TimeUnit.SECONDS), "download did not finish")
-            assertNull(failureMessage)
             synchronized(reported) {
                 assertTrue(reported.size in 3..5, "expected a handful of progress reports, got ${reported.size}")
                 assertEquals(reported.sorted(), reported)

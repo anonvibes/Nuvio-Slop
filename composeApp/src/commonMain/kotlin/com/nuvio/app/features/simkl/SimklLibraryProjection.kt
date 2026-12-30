@@ -100,11 +100,7 @@ private fun SimklLibraryEntry.toLibraryItem(
     val media = media ?: return null
     val contentId = media.canonicalContentId() ?: return null
     val simklId = media.ids.simklIdValue()?.toLongOrNull()
-    val entryType = when (mediaType) {
-        SimklMediaType.MOVIES -> "movie"
-        SimklMediaType.ANIME -> if (animeType == "movie") "movie" else "series"
-        SimklMediaType.SHOWS -> "series"
-    }
+    val entryType = if (isMovieEntry()) "movie" else "series"
     return LibraryItem(
         id = contentId,
         type = entryType,

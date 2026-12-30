@@ -45,13 +45,13 @@ class TraktEpisodeMappingServiceTest {
             episode(1, 4),
         )
 
-        val mapped = TraktEpisodeMappingService.remapEpisodeByTitleOrIndex(
+        val mapped = TraktEpisodeMappingService.remapEpisodeBetweenLists(
             requestedSeason = 2,
             requestedEpisode = 1,
             requestedVideoId = null,
             requestedTitle = null,
-            addonEpisodes = addon,
-            traktEpisodes = trakt,
+            sourceEpisodes = addon,
+            targetEpisodes = trakt,
         )
 
         assertEquals(1, mapped?.season)
@@ -73,12 +73,13 @@ class TraktEpisodeMappingServiceTest {
             episode(1, 4),
         )
 
-        val mapped = TraktEpisodeMappingService.reverseRemapEpisodeByTitleOrIndex(
+        val mapped = TraktEpisodeMappingService.remapEpisodeBetweenLists(
             requestedSeason = 1,
             requestedEpisode = 3,
+            requestedVideoId = null,
             requestedTitle = null,
-            addonEpisodes = addon,
-            traktEpisodes = trakt,
+            sourceEpisodes = trakt,
+            targetEpisodes = addon,
         )
 
         assertEquals(2, mapped?.season)
@@ -96,13 +97,13 @@ class TraktEpisodeMappingServiceTest {
             episode(1, 2, title = "The Storm!"),
         )
 
-        val mapped = TraktEpisodeMappingService.remapEpisodeByTitleOrIndex(
+        val mapped = TraktEpisodeMappingService.remapEpisodeBetweenLists(
             requestedSeason = 1,
             requestedEpisode = 1,
             requestedVideoId = null,
             requestedTitle = null,
-            addonEpisodes = addon,
-            traktEpisodes = trakt,
+            sourceEpisodes = addon,
+            targetEpisodes = trakt,
         )
 
         assertEquals(1, mapped?.season)
@@ -120,13 +121,13 @@ class TraktEpisodeMappingServiceTest {
             episode(1, 2, title = "Episode 1"),
         )
 
-        val mapped = TraktEpisodeMappingService.remapEpisodeByTitleOrIndex(
+        val mapped = TraktEpisodeMappingService.remapEpisodeBetweenLists(
             requestedSeason = 1,
             requestedEpisode = 1,
             requestedVideoId = null,
             requestedTitle = null,
-            addonEpisodes = addon,
-            traktEpisodes = trakt,
+            sourceEpisodes = addon,
+            targetEpisodes = trakt,
         )
 
         assertEquals(1, mapped?.season)
@@ -144,13 +145,13 @@ class TraktEpisodeMappingServiceTest {
             episode(1, 2, title = "Pilot"),
         )
 
-        val mapped = TraktEpisodeMappingService.remapEpisodeByTitleOrIndex(
+        val mapped = TraktEpisodeMappingService.remapEpisodeBetweenLists(
             requestedSeason = 1,
             requestedEpisode = 1,
             requestedVideoId = null,
             requestedTitle = null,
-            addonEpisodes = addon,
-            traktEpisodes = trakt,
+            sourceEpisodes = addon,
+            targetEpisodes = trakt,
         )
 
         assertEquals(1, mapped?.season)
@@ -168,13 +169,13 @@ class TraktEpisodeMappingServiceTest {
             episode(1, 2),
         )
 
-        val mapped = TraktEpisodeMappingService.remapEpisodeByTitleOrIndex(
+        val mapped = TraktEpisodeMappingService.remapEpisodeBetweenLists(
             requestedSeason = 1,
             requestedEpisode = 1,
             requestedVideoId = "show:2:1",
             requestedTitle = null,
-            addonEpisodes = addon,
-            traktEpisodes = trakt,
+            sourceEpisodes = addon,
+            targetEpisodes = trakt,
         )
 
         assertEquals(1, mapped?.season)
@@ -189,13 +190,13 @@ class TraktEpisodeMappingServiceTest {
         )
         val trakt = listOf(episode(1, 1))
 
-        val mapped = TraktEpisodeMappingService.remapEpisodeByTitleOrIndex(
+        val mapped = TraktEpisodeMappingService.remapEpisodeBetweenLists(
             requestedSeason = 1,
             requestedEpisode = 2,
             requestedVideoId = null,
             requestedTitle = null,
-            addonEpisodes = addon,
-            traktEpisodes = trakt,
+            sourceEpisodes = addon,
+            targetEpisodes = trakt,
         )
 
         assertNull(mapped)

@@ -33,26 +33,6 @@ class SeriesSeasonSupportTest {
     }
 
     @Test
-    fun `preferred episode only applies to its season`() {
-        assertEquals(
-            5,
-            preferredEpisodeNumberForSeason(
-                displayedSeasonNumber = 1,
-                preferredSeasonNumber = 1,
-                preferredEpisodeNumber = 5,
-            ),
-        )
-        assertEquals(
-            null,
-            preferredEpisodeNumberForSeason(
-                displayedSeasonNumber = 2,
-                preferredSeasonNumber = 1,
-                preferredEpisodeNumber = 5,
-            ),
-        )
-    }
-
-    @Test
     fun `grouped episodes preserve a large absolute-numbered catalog`() {
         val episodeCount = 1_500
         val meta = MetaDetails(

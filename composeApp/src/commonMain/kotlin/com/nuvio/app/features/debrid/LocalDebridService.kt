@@ -32,13 +32,8 @@ internal object LocalDebridService {
         apiKey: String,
         hashes: List<String>,
     ): Map<String, LocalDebridCachedItem>? {
-        val normalizedHashes = hashes
-            .map { it.trim().lowercase() }
-            .filter { it.isNotBlank() }
-            .distinct()
-        if (normalizedHashes.isEmpty()) return emptyMap()
-        val cached = requestTorboxCached(apiKey, normalizedHashes) ?: return null
-        return resolveTorboxAliasMatches(cached, normalizedHashes) { hash ->
+        val cached = requestTorboxCached(apiKey, hashes) ?: return null
+        return resolveTorboxAliasMatches(cached, hashes) { hash ->
             requestTorboxCached(apiKey, listOf(hash))
         }
     }
@@ -69,18 +64,13 @@ internal object LocalDebridService {
         hashes: List<String>,
     ): Map<String, LocalDebridCachedItem>? =
         try {
-            val normalizedHashes = hashes
-                .map { it.trim().lowercase() }
-                .filter { it.isNotBlank() }
-                .distinct()
-            if (normalizedHashes.isEmpty()) return emptyMap()
-            val sources = normalizedHashes.map { hash -> "magnet:?xt=urn:btih:$hash" }
+            val sources = hashes.map { hash -> "magnet:?xt=urn:btih:$hash" }
             val response = PremiumizeApiClient.checkCache(apiKey = apiKey, items = sources)
             val body = response.body
             if (!response.isSuccessful || body?.status.equals("error", ignoreCase = true)) {
                 null
             } else {
-                normalizedHashes.mapIndexedNotNull { index, hash ->
+                hashes.mapIndexedNotNull { index, hash ->
                     if (body?.response?.getOrNull(index) != true) return@mapIndexedNotNull null
                     hash to LocalDebridCachedItem(
                         name = body.filename?.getOrNull(index),
@@ -94,10 +84,8 @@ internal object LocalDebridService {
         }
 }
 
-private fun kotlinx.serialization.json.JsonElement?.asLongOrNull(): Long? {
-    val primitive = this as? JsonPrimitive ?: return null
-    return primitive.longOrNull ?: primitive.content.toLongOrNull()
-}
+private fun kotlinx.serialization.json.JsonElement?.asLongOrNull(): Long? =
+    (this as? JsonPrimitive)?.longOrNull
 
 /**
  * TorBox matches hashes through its alternative-hash index and answers with the
@@ -120,14 +108,7 @@ internal suspend fun resolveTorboxAliasMatches(
             .filter { it !in resolved }
             .map { hash ->
                 async {
-                    val item = try {
-                        fetchCached(hash)?.values?.firstOrNull()
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (_: Exception) {
-                        null
-                    }
-                    hash to item
+                    hash to fetchCached(hash)?.values?.firstOrNull()
                 }
             }
             .awaitAll()

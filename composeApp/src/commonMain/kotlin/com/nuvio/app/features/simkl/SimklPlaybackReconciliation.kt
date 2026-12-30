@@ -1,6 +1,7 @@
 package com.nuvio.app.features.simkl
 
 import com.nuvio.app.features.tracking.TrackingSettingsRepository
+import com.nuvio.app.features.tracking.TrackingExternalIds
 import com.nuvio.app.features.tracking.parseTrackingExternalIds
 import com.nuvio.app.features.watched.WatchedItem
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
@@ -38,14 +39,7 @@ private fun SimklSyncSnapshot.hiddenContentIndex(): SimklHiddenContentIndex {
         val media = entry.media ?: return@forEach
         media.canonicalContentId(animeIdPreference)?.let(canonicalContentIds::add)
         val ids = media.toTrackingExternalIds()
-        ids.simkl?.let { externalIdentityKeys.add("simkl:$it") }
-        ids.imdb?.takeIf(String::isNotBlank)?.let { externalIdentityKeys.add("imdb:${it.caseInsensitiveIdentity()}") }
-        ids.tmdb?.let { externalIdentityKeys.add("tmdb:$it") }
-        ids.tvdb?.takeIf(String::isNotBlank)?.let { externalIdentityKeys.add("tvdb:${it.caseInsensitiveIdentity()}") }
-        ids.mal?.let { externalIdentityKeys.add("mal:$it") }
-        ids.anidb?.let { externalIdentityKeys.add("anidb:$it") }
-        ids.anilist?.let { externalIdentityKeys.add("anilist:$it") }
-        ids.kitsu?.let { externalIdentityKeys.add("kitsu:$it") }
+        externalIdentityKeys.addAll(ids.identityKeys())
     }
     return SimklHiddenContentIndex(
         snapshot = this,
@@ -65,21 +59,20 @@ private data class SimklHiddenContentIndex(
 ) {
     fun contains(contentId: String): Boolean {
         if (contentId.caseInsensitiveIdentity() in canonicalIdentityKeys) return true
-        val ids = parseTrackingExternalIds(contentId)
-        val key = when {
-            ids.simkl != null -> "simkl:${ids.simkl}"
-            !ids.imdb.isNullOrBlank() -> "imdb:${ids.imdb.caseInsensitiveIdentity()}"
-            ids.tmdb != null -> "tmdb:${ids.tmdb}"
-            !ids.tvdb.isNullOrBlank() -> "tvdb:${ids.tvdb.caseInsensitiveIdentity()}"
-            ids.mal != null -> "mal:${ids.mal}"
-            ids.anidb != null -> "anidb:${ids.anidb}"
-            ids.anilist != null -> "anilist:${ids.anilist}"
-            ids.kitsu != null -> "kitsu:${ids.kitsu}"
-            else -> return false
-        }
-        return key in externalIdentityKeys
+        return parseTrackingExternalIds(contentId).identityKeys().any { it in externalIdentityKeys }
     }
 }
+
+private fun TrackingExternalIds.identityKeys(): List<String> = listOfNotNull(
+    simkl?.let { "simkl:$it" },
+    imdb?.takeIf(String::isNotBlank)?.let { "imdb:${it.caseInsensitiveIdentity()}" },
+    tmdb?.let { "tmdb:$it" },
+    tvdb?.takeIf(String::isNotBlank)?.let { "tvdb:${it.caseInsensitiveIdentity()}" },
+    mal?.let { "mal:$it" },
+    anidb?.let { "anidb:$it" },
+    anilist?.let { "anilist:$it" },
+    kitsu?.let { "kitsu:$it" },
+)
 
 private fun String.caseInsensitiveIdentity(): String = buildString(length) {
     this@caseInsensitiveIdentity.forEach { character ->

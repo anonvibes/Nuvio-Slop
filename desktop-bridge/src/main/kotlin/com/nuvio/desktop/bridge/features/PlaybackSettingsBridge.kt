@@ -25,14 +25,10 @@ import com.nuvio.app.features.player.toStorageHexString
 import com.nuvio.app.features.player.skip.AutoSkipSegmentType
 import com.nuvio.app.features.player.skip.NextEpisodeThresholdMode
 import com.nuvio.app.features.player.skip.SkipIntroRepository
-import com.nuvio.app.isWindows
-import com.nuvio.app.features.p2p.P2pCacheSize
 import com.nuvio.app.features.p2p.P2pSettingsRepository
 import com.nuvio.app.features.p2p.P2pStreamingEngine
 import com.nuvio.app.features.p2p.P2pStreamingState
-import com.nuvio.app.features.p2p.P2pTorrentProfile
 import com.nuvio.app.features.streams.StreamAutoPlayPolicy
-import com.nuvio.app.features.streams.StreamAutoPlayMode
 import com.nuvio.app.features.streams.StreamAutoPlaySource
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
@@ -80,16 +76,11 @@ object PlaybackSettingsBridge {
         "p2p.setCacheSize" -> { ensureP2pAvailable(); P2pSettingsRepository.setCacheSize(enumValue(params.str("size"))); p2pSnapshot() }
         "p2p.clearCache" -> {
             ensureP2pAvailable()
-            val result = try { P2pStreamingEngine.clearCache() } catch (error: Throwable) {
+            try { P2pStreamingEngine.clearCache() } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 throw BridgeFeatureException("P2P_CACHE_CLEAR_FAILED", error.message ?: "Torrent cache could not be cleared")
             }
-            buildJsonObject {
-                put("snapshot", p2pSnapshot())
-                put("reclaimedBytes", result.reclaimedBytes)
-                put("remainingBytes", result.remainingBytes)
-                put("protectedBytes", result.protectedBytes)
-            }
+            p2pSnapshot()
         }
         else -> null
     }
@@ -146,10 +137,6 @@ object PlaybackSettingsBridge {
             put("streamAutoPlayFallbackOnFailure", state.streamAutoPlayFallbackOnFailure)
             put("streamAutoPlayFallbackMaxSources", state.streamAutoPlayFallbackMaxSources)
             put("streamAutoPlayFallbackStartupTimeoutSeconds", state.streamAutoPlayFallbackStartupTimeoutSeconds)
-            // The engine switch on error is Android-only; since upstream 0.1.39 desktop never locks
-            // source fallback behind it (PlaybackStreamSettings / PlayerScreenRuntimeSourceFallback).
-            // Kept in the snapshot for contract stability.
-            put("streamAutoPlayFallbackBlockedByEngineSwitch", false)
             put("audioSync", audioSyncSnapshot())
             put("subtitleAutoSync", buildJsonObject {
                 put("enabled", AutoSyncPreferencesRepository.preferredSubtitleAutoSyncOnStart.value)
@@ -197,8 +184,6 @@ object PlaybackSettingsBridge {
             put("skipIntroEnabled", state.skipIntroEnabled)
             put("autoSkipSegmentTypes", JsonArray(state.autoSkipSegmentTypes.map { JsonPrimitive(it.name) }.sortedBy { it.content }))
             put("animeSkipEnabled", state.animeSkipEnabled)
-            put("animeSkipClientIdConfigured", state.animeSkipClientId.isNotBlank())
-            put("introDbApiKeyConfigured", state.introDbApiKey.isNotBlank())
             // These two editable fields mirror the Kotlin settings rows/dialogs.
             put("animeSkipClientId", state.animeSkipClientId)
             put("introDbApiKey", state.introDbApiKey)
@@ -224,9 +209,6 @@ object PlaybackSettingsBridge {
                     put("supportsPlaybackOptions", player.supportsPlaybackOptions)
                 }
             }))
-            put("nvidiaRtxSuperResolutionEnabled", state.nvidiaRtxSuperResolutionEnabled)
-            put("nvidiaRtxHdrEnabled", state.nvidiaRtxHdrEnabled)
-            put("nvidiaRtxSuperResolutionSupported", isWindows)
         }
     }
 
@@ -344,13 +326,7 @@ object PlaybackSettingsBridge {
             "holdToSpeedEnabled" -> PlayerSettingsRepository.setHoldToSpeedEnabled(value.asBool(key))
             "holdToSpeedValue" -> PlayerSettingsRepository.setHoldToSpeedValue(value.asFloat(key).also { if (it !in 1f..4f || (it * 4f) % 1f != 0f) invalid(key) })
             "skipIntroEnabled" -> PlayerSettingsRepository.setSkipIntroEnabled(value.asBool(key))
-            "autoSkipSegmentTypes" -> {
-                val types = value.asStringSet(key).map { enumValue<AutoSkipSegmentType>(it) }.toSet()
-                AutoSkipSegmentType.entries.forEach { PlayerSettingsRepository.setAutoSkipSegmentTypeEnabled(it, it in types) }
-            }
             "animeSkipEnabled" -> PlayerSettingsRepository.setAnimeSkipEnabled(value.asBool(key))
-            "animeSkipClientId" -> PlayerSettingsRepository.setAnimeSkipClientId(value.asString(key))
-            "introDbApiKey" -> PlayerSettingsRepository.setIntroDbApiKey(value.asString(key))
             "introSubmitEnabled" -> PlayerSettingsRepository.setIntroSubmitEnabled(value.asBool(key))
             "streamAutoPlayNextEpisodeEnabled" -> PlayerSettingsRepository.setStreamAutoPlayNextEpisodeEnabled(value.asBool(key))
             "streamAutoPlayNextEpisodeFallbackEnabled" -> PlayerSettingsRepository.setStreamAutoPlayNextEpisodeFallbackEnabled(value.asBool(key))
@@ -372,8 +348,6 @@ object PlaybackSettingsBridge {
                 if (ExternalPlayerPlatform.availablePlayers().none { it.id == id }) invalid(key)
                 PlayerSettingsRepository.setExternalPlayerId(id)
             }
-            "nvidiaRtxSuperResolutionEnabled" -> PlayerSettingsRepository.setNvidiaRtxSuperResolutionEnabled(value.asBool(key))
-            "nvidiaRtxHdrEnabled" -> PlayerSettingsRepository.setNvidiaRtxHdrEnabled(value.asBool(key))
             else -> throw BridgeFeatureException("UNKNOWN_SETTING", "Unknown playback setting: $key")
         }
         // Without this marker an edit made offline is overwritten by the older cloud copy.

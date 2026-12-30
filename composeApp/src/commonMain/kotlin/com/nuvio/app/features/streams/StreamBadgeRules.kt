@@ -2,7 +2,6 @@ package com.nuvio.app.features.streams
 
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 
@@ -138,8 +137,6 @@ internal object StreamBadgeRulesParser {
     fun parse(sourceUrl: String, payload: String): StreamBadgeImport {
         val decoded = try {
             json.decodeFromString<StreamBadgePayload>(payload)
-        } catch (error: SerializationException) {
-            throw IllegalArgumentException("Invalid badge JSON: ${error.message.orEmpty()}")
         } catch (error: IllegalArgumentException) {
             throw IllegalArgumentException("Invalid badge JSON: ${error.message.orEmpty()}")
         }
@@ -198,7 +195,6 @@ object StreamBadgeMatcher {
                 }
                 val regex = runCatching { Regex(filter.pattern) }.getOrNull() ?: return@mapNotNull null
                 CompiledStreamBadgeFilter(
-                    name = filter.name,
                     badge = StreamBadge(
                         name = filter.name,
                         imageURL = filter.imageURL,
@@ -214,13 +210,6 @@ object StreamBadgeMatcher {
         }
     }
 
-    fun matchedNames(stream: StreamItem, rules: StreamBadgeRules): List<String> =
-        matchedNames(stream, compile(rules))
-
-    fun matchedNames(stream: StreamItem, filters: List<CompiledStreamBadgeFilter>): List<String> {
-        return matchedBadges(stream, filters).map { it.name }
-    }
-
     fun matchedBadges(stream: StreamItem, filters: List<CompiledStreamBadgeFilter>): List<StreamBadge> {
         if (filters.isEmpty()) return emptyList()
         return matchedBadges(badgeMatchCandidates(stream), filters)
@@ -230,14 +219,10 @@ object StreamBadgeMatcher {
         if (filters.isEmpty() || candidates.isEmpty()) return emptyList()
 
         val normalized = candidates.map { it.replace(WHITESPACE_PATTERN, " ") }
-        val matched = linkedMapOf<String, StreamBadge>()
-        filters.forEach { filter ->
-            if (normalized.any { candidate -> filter.regex.containsMatchIn(candidate) }) {
-                val key = filter.badge.dedupeKey()
-                if (key !in matched) matched[key] = filter.badge
-            }
-        }
-        return matched.values.toList()
+        return filters
+            .filter { filter -> normalized.any { candidate -> filter.regex.containsMatchIn(candidate) } }
+            .map { it.badge }
+            .distinctBy { it.dedupeKey() }
     }
 
     /**
@@ -255,17 +240,14 @@ object StreamBadgeMatcher {
         val playbackHits = filters.map { playback != null && it.regex.containsMatchIn(playback) }
         val coveredGroups = filters.filterIndexed { i, f -> playbackHits[i] && f.groupId.isNotBlank() }
             .mapTo(hashSetOf()) { it.groupId }
-        val matched = linkedMapOf<String, StreamBadge>()
-        filters.forEachIndexed { i, filter ->
-            val hit = playbackHits[i] ||
-                (filter.groupId.isBlank() || filter.groupId !in coveredGroups) &&
-                meta.any { filter.regex.containsMatchIn(it) }
-            if (hit) {
-                val key = filter.badge.dedupeKey()
-                if (key !in matched) matched[key] = filter.badge
+        return filters
+            .filterIndexed { i, filter ->
+                playbackHits[i] ||
+                    (filter.groupId.isBlank() || filter.groupId !in coveredGroups) &&
+                    meta.any { filter.regex.containsMatchIn(it) }
             }
-        }
-        return matched.values.toList()
+            .map { it.badge }
+            .distinctBy { it.dedupeKey() }
     }
 
     fun badgeMatchCandidates(stream: StreamItem): List<String> {
@@ -308,13 +290,12 @@ object StreamBadgeMatcher {
 }
 
 data class CompiledStreamBadgeFilter(
-    val name: String,
     val badge: StreamBadge,
     val regex: Regex,
     val groupId: String = "",
 )
 
-private fun StreamBadge.dedupeKey(): String =
+internal fun StreamBadge.dedupeKey(): String =
     (imageURL.takeIf { it.isNotBlank() } ?: name).lowercase()
 
 @Serializable

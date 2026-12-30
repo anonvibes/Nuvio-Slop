@@ -82,25 +82,17 @@ internal fun pluginAesEncrypt(
     key: ByteArray,
     iv: ByteArray,
     data: ByteArray,
-): ByteArray {
-    val normalizedMode = normalizeAesTransformation(mode)
-    requireValidAesKey(key)
-    if (!normalizedMode.contains("ECB")) {
-        require(iv.isNotEmpty()) { "AES mode $mode requires an IV" }
-    }
-    val cipher = Cipher.getInstance(normalizedMode)
-    val keySpec = SecretKeySpec(key, "AES")
-
-    when {
-        normalizedMode.contains("ECB") -> cipher.init(Cipher.ENCRYPT_MODE, keySpec)
-        normalizedMode.contains("GCM") -> cipher.init(Cipher.ENCRYPT_MODE, keySpec, GCMParameterSpec(128, iv))
-        else -> cipher.init(Cipher.ENCRYPT_MODE, keySpec, IvParameterSpec(iv))
-    }
-
-    return cipher.doFinal(data)
-}
+): ByteArray = pluginAes(Cipher.ENCRYPT_MODE, mode, key, iv, data)
 
 internal fun pluginAesDecrypt(
+    mode: String,
+    key: ByteArray,
+    iv: ByteArray,
+    data: ByteArray,
+): ByteArray = pluginAes(Cipher.DECRYPT_MODE, mode, key, iv, data)
+
+private fun pluginAes(
+    cipherMode: Int,
     mode: String,
     key: ByteArray,
     iv: ByteArray,
@@ -115,20 +107,16 @@ internal fun pluginAesDecrypt(
     val keySpec = SecretKeySpec(key, "AES")
 
     when {
-        normalizedMode.contains("ECB") -> cipher.init(Cipher.DECRYPT_MODE, keySpec)
-        normalizedMode.contains("GCM") -> cipher.init(Cipher.DECRYPT_MODE, keySpec, GCMParameterSpec(128, iv))
-        else -> cipher.init(Cipher.DECRYPT_MODE, keySpec, IvParameterSpec(iv))
+        normalizedMode.contains("ECB") -> cipher.init(cipherMode, keySpec)
+        normalizedMode.contains("GCM") -> cipher.init(cipherMode, keySpec, GCMParameterSpec(128, iv))
+        else -> cipher.init(cipherMode, keySpec, IvParameterSpec(iv))
     }
 
     return cipher.doFinal(data)
 }
 
 internal fun pluginSign(algorithm: String, privateKey: ByteArray, data: ByteArray): ByteArray {
-    val (keyAlgo, sigAlgo) = when (algorithm.uppercase()) {
-        "RSASSA-PKCS1-V1_5-SHA256", "RSASSA-PKCS1-V1_5" -> "RSA" to "SHA256withRSA"
-        "ECDSA-SHA256", "ECDSA" -> "EC" to "SHA256withECDSA"
-        else -> "RSA" to "SHA256withRSA"
-    }
+    val (keyAlgo, sigAlgo) = signatureAlgorithms(algorithm)
     val factory = KeyFactory.getInstance(keyAlgo)
     val privKey = factory.generatePrivate(PKCS8EncodedKeySpec(privateKey))
     val sig = Signature.getInstance(sigAlgo)
@@ -138,11 +126,7 @@ internal fun pluginSign(algorithm: String, privateKey: ByteArray, data: ByteArra
 }
 
 internal fun pluginVerify(algorithm: String, publicKey: ByteArray, signature: ByteArray, data: ByteArray): Boolean {
-    val (keyAlgo, sigAlgo) = when (algorithm.uppercase()) {
-        "RSASSA-PKCS1-V1_5-SHA256", "RSASSA-PKCS1-V1_5" -> "RSA" to "SHA256withRSA"
-        "ECDSA-SHA256", "ECDSA" -> "EC" to "SHA256withECDSA"
-        else -> "RSA" to "SHA256withRSA"
-    }
+    val (keyAlgo, sigAlgo) = signatureAlgorithms(algorithm)
     val factory = KeyFactory.getInstance(keyAlgo)
     val pubKey = factory.generatePublic(X509EncodedKeySpec(publicKey))
     val sig = Signature.getInstance(sigAlgo)
@@ -150,6 +134,13 @@ internal fun pluginVerify(algorithm: String, publicKey: ByteArray, signature: By
     sig.update(data)
     return sig.verify(signature)
 }
+
+private fun signatureAlgorithms(algorithm: String): Pair<String, String> =
+    when (algorithm.uppercase()) {
+        "RSASSA-PKCS1-V1_5-SHA256", "RSASSA-PKCS1-V1_5" -> "RSA" to "SHA256withRSA"
+        "ECDSA-SHA256", "ECDSA" -> "EC" to "SHA256withECDSA"
+        else -> "RSA" to "SHA256withRSA"
+    }
 
 internal fun pluginDigestHex(algorithm: String, data: String): String {
     val digest = pluginDigest(algorithm, data.encodeToByteArray())

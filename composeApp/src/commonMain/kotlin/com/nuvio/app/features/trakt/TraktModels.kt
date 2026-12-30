@@ -49,11 +49,6 @@ data class TraktAuthUiState(
     val errorMessage: String? = null,
 )
 
-enum class TraktBrandAsset {
-    Glyph,
-    Wordmark,
-}
-
 @Serializable
 enum class TraktListType {
     WATCHLIST,

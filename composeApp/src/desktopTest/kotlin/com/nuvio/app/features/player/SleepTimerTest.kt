@@ -363,41 +363,15 @@ class SleepTimerTest {
     }
 
     private fun player() = PlayerScreenRuntime(
-        PlayerScreenArgs(
-            profileId = 1,
+        testPlayerScreenArgs().copy(
             title = "Show",
-            sourceUrl = "https://example.com/video.mp4",
-            sourceAudioUrl = null,
-            sourceHeaders = emptyMap(),
-            sourceResponseHeaders = emptyMap(),
-            streamType = null,
-            providerName = "Provider",
-            streamTitle = "Source",
-            streamSubtitle = null,
-            initialBingeGroup = null,
-            pauseDescription = null,
-            onBack = {},
-            onOpenInExternalPlayer = null,
-            onOpenExternalUrl = null,
-            modifier = Modifier,
-            logo = null,
-            poster = null,
-            background = null,
             seasonNumber = 1,
             episodeNumber = 2,
             episodeTitle = "Current",
-            episodeThumbnail = null,
             contentType = "series",
             videoId = "tt123:1:2",
             parentMetaId = "tt123",
             parentMetaType = "series",
-            providerAddonId = null,
-            torrentInfoHash = null,
-            torrentFileIdx = null,
-            torrentFilename = null,
-            torrentTrackers = emptyList(),
-            initialPositionMs = 0L,
-            initialProgressFraction = null,
         ),
     )
 }

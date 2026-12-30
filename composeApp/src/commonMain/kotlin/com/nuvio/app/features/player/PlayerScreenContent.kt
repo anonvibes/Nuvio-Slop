@@ -4,10 +4,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.systemGestures
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
@@ -21,8 +18,6 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -117,9 +112,7 @@ internal fun PlayerScreenContent(args: PlayerScreenArgs) {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         if (event.type == PointerEventType.Press) {
-                            if (event.button == PointerButton.Back) {
-                                event.changes.forEach { it.consume() }
-                            } else if (event.button == PointerButton.Forward) {
+                            if (event.button == PointerButton.Back || event.button == PointerButton.Forward) {
                                 event.changes.forEach { it.consume() }
                             }
                         }
@@ -127,7 +120,6 @@ internal fun PlayerScreenContent(args: PlayerScreenArgs) {
                 }
             },
     ) {
-        val density = LocalDensity.current
         val horizontalSafePadding = playerHorizontalSafePadding()
         val isInPip = rememberIsInPictureInPicture()
         val dockPartyPanel = LocalFold.current == null && !isInPip && maxWidth > maxHeight
@@ -143,9 +135,6 @@ internal fun PlayerScreenContent(args: PlayerScreenArgs) {
 
         runtime.scope = rememberCoroutineScope()
         runtime.hapticFeedback = LocalHapticFeedback.current
-        runtime.gestureController = rememberPlayerGestureController(
-            restoreBrightness = playerSettingsUiState.touchGesturesEnabled,
-        )
         runtime.playerSettingsUiState = playerSettingsUiState
         runtime.p2pSettingsUiState = p2pSettingsUiState
         runtime.p2pStreamingState = p2pStreamingState
@@ -161,24 +150,7 @@ internal fun PlayerScreenContent(args: PlayerScreenArgs) {
         runtime.horizontalSafePadding = horizontalSafePadding
         runtime.metrics = metrics
         runtime.sliderEdgePadding = horizontalSafePadding + metrics.horizontalPadding
-        runtime.overlayBottomPadding = if (isDesktop || playerSettingsUiState.useLegacyPlayerLayout) {
-            sliderOverlayBottomPadding(metrics)
-        } else {
-            playerTimelineBottomInsets(metrics).asPaddingValues().calculateBottomPadding() +
-                72.dp + PlayerSliderOverlayGap
-        }
-        runtime.sideGestureSystemEdgeExclusionPx = with(density) {
-            PlayerSideGestureSystemEdgeExclusion.toPx()
-        }
-        // Left/right system gesture insets are only non-zero when the device uses
-        // gesture navigation, so this keeps the edge back swipe working there and
-        // changes nothing for 3-button navigation.
-        val systemGestureInsets = WindowInsets.systemGestures
-        val layoutDirection = LocalLayoutDirection.current
-        runtime.horizontalSeekSystemEdgeExclusionPx = maxOf(
-            systemGestureInsets.getLeft(density, layoutDirection),
-            systemGestureInsets.getRight(density, layoutDirection),
-        ).toFloat()
+        runtime.overlayBottomPadding = sliderOverlayBottomPadding(metrics)
         runtime.resizeModeFitLabel = stringResource(Res.string.compose_player_resize_fit)
         runtime.resizeModeFillLabel = stringResource(Res.string.compose_player_resize_fill)
         runtime.resizeModeZoomLabel = stringResource(Res.string.compose_player_resize_zoom)

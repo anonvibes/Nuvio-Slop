@@ -9,11 +9,11 @@ import kotlin.test.assertNull
 class TraktPublicListSourceResolverTest {
     @Test
     fun parsesNumericTraktListIdsFromInputs() {
-        assertEquals(123456L, TraktPublicListSourceResolver.parseTraktListId("123456"))
-        assertEquals(123456L, TraktPublicListSourceResolver.parseTraktListId("https://trakt.tv/lists/123456"))
-        assertEquals(123456L, TraktPublicListSourceResolver.parseTraktListId("https://trakt.tv/users/nuvio/lists/123456"))
-        assertEquals(123456L, TraktPublicListSourceResolver.parseTraktListId("https://example.com/import?id=123456"))
-        assertNull(TraktPublicListSourceResolver.parseTraktListId(""))
+        assertEquals("123456", TraktPublicListSourceResolver.parseTraktListPath("123456"))
+        assertEquals("123456", TraktPublicListSourceResolver.parseTraktListPath("https://trakt.tv/lists/123456"))
+        assertEquals("123456", TraktPublicListSourceResolver.parseTraktListPath("https://trakt.tv/users/nuvio/lists/123456"))
+        assertEquals("123456", TraktPublicListSourceResolver.parseTraktListPath("https://example.com/import?id=123456"))
+        assertNull(TraktPublicListSourceResolver.parseTraktListPath(""))
     }
 
     @Test

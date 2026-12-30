@@ -31,8 +31,6 @@ import okio.BufferedSource
 import okio.FileSystem
 import okio.Path
 
-internal actual val platformProvidesImageLoader: Boolean = false
-
 private val DesktopImageOkHttpClient: OkHttpClient by lazy {
     OkHttpClient.Builder()
         .apply { DesktopDnsSettings.resolver?.let { dns(it) } }

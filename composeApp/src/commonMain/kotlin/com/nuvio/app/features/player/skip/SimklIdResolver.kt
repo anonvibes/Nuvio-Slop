@@ -21,7 +21,6 @@ internal object SimklIdResolver {
         val type: String,
         val mal: String? = null,
         val anilist: String? = null,
-        val kitsu: String? = null,
         val imdb: String? = null,
         val tvdbSeason: Int? = null
     )
@@ -78,17 +77,7 @@ internal object SimklIdResolver {
 
             val detailsText = httpGetText("$SIMKL_API_BASE_URL/$mediaType/$simklId?extended=full&${commonParams()}")
             val details = json.parseToJsonElement(detailsText).jsonObject
-            val ids = details["ids"]?.jsonObject
-
-            ResolvedIds(
-                simklId = simklId,
-                type = mediaType,
-                mal = ids?.get("mal")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() },
-                anilist = ids?.get("anilist")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() },
-                kitsu = ids?.get("kitsu")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() },
-                imdb = ids?.get("imdb")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() },
-                tvdbSeason = details["season"]?.jsonPrimitive?.int?.takeIf { it > 0 }
-            ).also { idsCache[cacheKey] = it }
+            resolvedIds(details, simklId, mediaType).also { idsCache[cacheKey] = it }
         } catch (_: Exception) {
             null
         }
@@ -184,26 +173,22 @@ internal object SimklIdResolver {
         return try {
             val text = httpGetText("$SIMKL_API_BASE_URL/$type/$simklId?extended=full&${commonParams()}")
             val details = json.parseToJsonElement(text).jsonObject
-            val ids = details["ids"]?.jsonObject
-
-            ResolvedIds(
-                simklId = simklId,
-                type = type,
-                mal = ids?.get("mal")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() },
-                anilist = ids?.get("anilist")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() },
-                kitsu = ids?.get("kitsu")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() },
-                imdb = ids?.get("imdb")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() },
-                tvdbSeason = details["season"]?.jsonPrimitive?.int?.takeIf { it > 0 }
-            ).also { idsCache[cacheKey] = it }
+            resolvedIds(details, simklId, type).also { idsCache[cacheKey] = it }
         } catch (_: Exception) {
             null
         }
     }
 
-    fun clearCache() {
-        idsCache.clear()
-        episodeCache.clear()
-        animeSeasonCache.clear()
+    private fun resolvedIds(details: JsonObject, simklId: Long, type: String): ResolvedIds {
+        val ids = details["ids"]?.jsonObject
+        return ResolvedIds(
+            simklId = simklId,
+            type = type,
+            mal = ids?.get("mal")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() },
+            anilist = ids?.get("anilist")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() },
+            imdb = ids?.get("imdb")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() },
+            tvdbSeason = details["season"]?.jsonPrimitive?.int?.takeIf { it > 0 }
+        )
     }
 }
 

@@ -2,8 +2,6 @@ package com.nuvio.app.features.streams
 
 import coil3.ImageLoader
 import coil3.PlatformContext
-import coil3.request.CachePolicy
-import coil3.request.crossfade
 import com.nuvio.app.core.ui.addPlatformDecoders
 import kotlin.concurrent.Volatile
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -25,9 +23,6 @@ internal object BadgeImageLoader {
         synchronized(lock) {
             instance?.let { return it }
             val loader = ImageLoader.Builder(context)
-                .memoryCachePolicy(CachePolicy.ENABLED)
-                .diskCachePolicy(CachePolicy.ENABLED)
-                .crossfade(false)
                 .components { addPlatformDecoders() }
                 .build()
             instance = loader

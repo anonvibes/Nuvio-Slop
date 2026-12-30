@@ -3,7 +3,11 @@ package com.nuvio.app.features.streams
 import co.touchlab.kermit.Logger
 import com.nuvio.app.features.addons.buildAddonResourceUrl
 import com.nuvio.app.features.addons.fetchAddonResponseText
+import com.nuvio.app.features.debrid.DebridSettings
+import com.nuvio.app.features.debrid.DebridStreamPresentation
+import com.nuvio.app.features.debrid.DirectDebridStreamPreparer
 import com.nuvio.app.features.debrid.LocalDebridAvailabilityService
+import com.nuvio.app.features.player.PlayerSettingsUiState
 import com.nuvio.app.features.plugins.PluginRepository
 import com.nuvio.app.features.plugins.pluginContentId
 import com.nuvio.app.features.servers.ServerStreamSource
@@ -11,7 +15,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -25,7 +28,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.streams_failed_to_load_scraper
 import org.jetbrains.compose.resources.getString
@@ -176,7 +178,7 @@ internal object StreamSearchSessions {
                 created = session
             }
         }
-        withContext(NonCancellable) { created?.job?.start() }
+        created?.job?.start()
         return selected
     }
 
@@ -226,13 +228,7 @@ internal object StreamSearchSessions {
     }
 
     private fun trimLocked() {
-        while (sessions.size > MAX_SESSIONS) {
-            val oldest = sessions.entries.iterator()
-            if (!oldest.hasNext()) return
-            val session = oldest.next().value
-            oldest.remove()
-            session.cancel()
-        }
+        while (sessions.size > MAX_SESSIONS) sessions.remove(sessions.keys.first())?.cancel()
     }
 
     private fun Session.cancel() {
@@ -364,6 +360,115 @@ private suspend fun AddonStreamGroup.withDebridAvailability(): AddonStreamGroup 
                 }
             },
         )
+    }
+}
+
+// The steps the stream screen and the player's panels share.
+
+/** The one group shown for streams that come with the title's details. */
+internal fun embeddedStreamGroup(
+    streams: List<StreamItem>,
+    contentTitle: String?,
+    preferMatchingReleaseTitles: Boolean,
+    badgeRules: StreamBadgeRules,
+): AddonStreamGroup {
+    val group = AddonStreamGroup(
+        addonName = streams.first().addonName,
+        addonId = "embedded",
+        streams = StreamTitlePreference.order(streams, contentTitle, preferMatchingReleaseTitles),
+        isLoading = false,
+    )
+    return StreamBadgePresentation.apply(groups = listOf(group), rules = badgeRules).firstOrNull() ?: group
+}
+
+/** [group] with badges and debrid details, as it is shown. */
+internal fun presentStreamGroup(
+    group: AddonStreamGroup,
+    badgeRules: StreamBadgeRules,
+    debridSettings: DebridSettings,
+    contentTitle: String?,
+): AddonStreamGroup {
+    val badgeGroup = StreamBadgePresentation.apply(groups = listOf(group), rules = badgeRules).firstOrNull() ?: group
+    return DebridStreamPresentation.apply(
+        groups = listOf(badgeGroup),
+        settings = debridSettings,
+        contentTitle = contentTitle,
+    ).firstOrNull() ?: badgeGroup
+}
+
+/** Applies [transform] to the group of [addonId], then reorders the list and updates its loading state. */
+internal fun StreamsUiState.withGroupUpdated(
+    addonId: String,
+    installedOrder: List<String>,
+    preferredGroupIds: Set<String>,
+    transform: (AddonStreamGroup) -> AddonStreamGroup,
+): StreamsUiState {
+    val updated = StreamAutoPlaySelector.orderAddonStreams(
+        groups = groups.map { group -> if (group.addonId == addonId) transform(group) else group },
+        installedOrder = installedOrder,
+        preferredGroupIds = preferredGroupIds,
+    )
+    val anyLoading = updated.any { it.isLoading }
+    return copy(
+        groups = updated,
+        isAnyLoading = anyLoading,
+        emptyStateReason = updated.toEmptyStateReason(anyLoading),
+    )
+}
+
+/** Collects the results of each provider's plugin scrapers into its one group. */
+internal class PluginResultMerger(providerGroups: List<PluginProviderGroup>) {
+    private val remainingByAddonId = providerGroups.associate { it.addonId to it.scrapers.size }.toMutableMap()
+    private val firstErrorByAddonId = mutableMapOf<String, String>()
+
+    /** Counts [completion] and returns how it changes its provider's group. */
+    fun merge(completion: StreamLoadCompletion.PluginScraper): (AddonStreamGroup) -> AddonStreamGroup {
+        val remaining = (remainingByAddonId[completion.addonId] ?: 1) - 1
+        remainingByAddonId[completion.addonId] = remaining.coerceAtLeast(0)
+        if (!completion.error.isNullOrBlank() && firstErrorByAddonId[completion.addonId].isNullOrBlank()) {
+            firstErrorByAddonId[completion.addonId] = completion.error
+        }
+        return { group ->
+            val mergedStreams = if (completion.streams.isEmpty()) {
+                group.streams
+            } else {
+                (group.streams + completion.streams).sortedForGroupedDisplay()
+            }
+            val stillLoading = remaining > 0
+            group.copy(
+                streams = mergedStreams,
+                isLoading = stillLoading,
+                error = if (mergedStreams.isEmpty() && !stillLoading) firstErrorByAddonId[completion.addonId] else null,
+            )
+        }
+    }
+}
+
+/** Prepares the best debrid links of the [eligibleGroupIds] groups and swaps each into the list. */
+internal suspend fun MutableStateFlow<StreamsUiState>.prepareDirectDebridStreams(
+    eligibleGroupIds: Set<String>,
+    season: Int?,
+    episode: Int?,
+    playerSettings: PlayerSettingsUiState,
+    installedAddonNames: Set<String>,
+) {
+    DirectDebridStreamPreparer.prepare(
+        streams = value.groups.filter { it.addonId in eligibleGroupIds }.flatMap { it.streams },
+        season = season,
+        episode = episode,
+        playerSettings = playerSettings,
+        installedAddonNames = installedAddonNames,
+    ) { original, prepared ->
+        update { current ->
+            current.copy(
+                groups = DirectDebridStreamPreparer.replacePreparedStream(
+                    groups = current.groups,
+                    original = original,
+                    prepared = prepared,
+                    eligibleGroupIds = eligibleGroupIds,
+                ),
+            )
+        }
     }
 }
 

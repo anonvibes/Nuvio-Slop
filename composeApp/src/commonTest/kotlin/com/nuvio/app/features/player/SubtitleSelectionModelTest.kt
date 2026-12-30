@@ -270,27 +270,4 @@ class SubtitleSelectionModelTest {
         assertEquals(listOf(1, 2, 3), options.drop(1).map { ordinals[it.id] })
     }
 
-    private fun subtitleTrack(
-        index: Int,
-        language: String,
-        label: String = "Track $index",
-    ) = SubtitleTrack(
-        index = index,
-        id = "track-$index",
-        label = label,
-        language = language,
-    )
-
-    private fun addonSubtitle(
-        id: String,
-        language: String,
-        url: String = "https://example.com/$id.srt",
-        display: String = id,
-    ) = AddonSubtitle(
-        id = id,
-        url = url,
-        language = language,
-        display = display,
-        addonName = "Addon",
-    )
 }

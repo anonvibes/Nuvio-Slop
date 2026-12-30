@@ -51,10 +51,6 @@ internal fun TraktImagesDto?.traktBestBackdropUrl(): String? {
     return traktFanartUrl() ?: traktBannerUrl() ?: traktThumbUrl() ?: traktPosterUrl()
 }
 
-internal fun TraktImagesDto?.traktBestLandscapeUrl(): String? {
-    return traktThumbUrl() ?: traktFanartUrl() ?: traktBannerUrl() ?: traktPosterUrl()
-}
-
 internal fun TraktImagesDto?.traktBestLogoUrl(): String? {
     return traktLogoUrl() ?: traktClearartUrl()
 }

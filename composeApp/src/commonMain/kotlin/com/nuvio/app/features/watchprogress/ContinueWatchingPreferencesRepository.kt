@@ -53,28 +53,6 @@ object ContinueWatchingPreferencesRepository {
         _uiState.value = ContinueWatchingPreferencesUiState()
     }
 
-    internal fun applyFromSync(
-        isVisible: Boolean,
-        style: ContinueWatchingSectionStyle,
-        upNextFromFurthestEpisode: Boolean,
-        useEpisodeThumbnails: Boolean = true,
-        showUnairedNextUp: Boolean = true,
-        blurNextUp: Boolean = false,
-        dismissedNextUpKeys: Set<String>,
-    ) {
-        ensureLoaded()
-        _uiState.value = _uiState.value.copy(
-            isVisible = isVisible,
-            style = style,
-            upNextFromFurthestEpisode = upNextFromFurthestEpisode,
-            useEpisodeThumbnails = useEpisodeThumbnails,
-            showUnairedNextUp = showUnairedNextUp,
-            blurNextUp = blurNextUp,
-            dismissedNextUpKeys = normalizeDismissedNextUpKeys(dismissedNextUpKeys),
-        )
-        persist()
-    }
-
     private fun loadFromDisk() {
         hasLoaded = true
 
@@ -107,39 +85,27 @@ object ContinueWatchingPreferencesRepository {
     }
 
     fun setVisible(isVisible: Boolean) {
-        ensureLoaded()
-        _uiState.value = _uiState.value.copy(isVisible = isVisible)
-        persist()
+        update { it.copy(isVisible = isVisible) }
     }
 
     fun setStyle(style: ContinueWatchingSectionStyle) {
-        ensureLoaded()
-        _uiState.value = _uiState.value.copy(style = style)
-        persist()
+        update { it.copy(style = style) }
     }
 
     fun setUpNextFromFurthestEpisode(enabled: Boolean) {
-        ensureLoaded()
-        _uiState.value = _uiState.value.copy(upNextFromFurthestEpisode = enabled)
-        persist()
+        update { it.copy(upNextFromFurthestEpisode = enabled) }
     }
 
     fun setUseEpisodeThumbnails(enabled: Boolean) {
-        ensureLoaded()
-        _uiState.value = _uiState.value.copy(useEpisodeThumbnails = enabled)
-        persist()
+        update { it.copy(useEpisodeThumbnails = enabled) }
     }
 
     fun setShowUnairedNextUp(enabled: Boolean) {
-        ensureLoaded()
-        _uiState.value = _uiState.value.copy(showUnairedNextUp = enabled)
-        persist()
+        update { it.copy(showUnairedNextUp = enabled) }
     }
 
     fun setBlurNextUp(enabled: Boolean) {
-        ensureLoaded()
-        _uiState.value = _uiState.value.copy(blurNextUp = enabled)
-        persist()
+        update { it.copy(blurNextUp = enabled) }
     }
 
     fun addDismissedNextUpKey(key: String) {
@@ -153,35 +119,28 @@ object ContinueWatchingPreferencesRepository {
     }
 
     fun setShowResumePromptOnLaunch(enabled: Boolean) {
-        ensureLoaded()
-        _uiState.value = _uiState.value.copy(showResumePromptOnLaunch = enabled)
-        persist()
+        update { it.copy(showResumePromptOnLaunch = enabled) }
     }
 
     fun setSortMode(mode: ContinueWatchingSortMode) {
-        ensureLoaded()
-        if (_uiState.value.sortMode == mode) return
-        _uiState.value = _uiState.value.copy(sortMode = mode)
-        persist()
+        update { it.copy(sortMode = mode) }
     }
 
     fun setClickAction(action: ContinueWatchingClickAction) {
-        ensureLoaded()
-        if (_uiState.value.clickAction == action) return
-        _uiState.value = _uiState.value.copy(clickAction = action)
-        persist()
+        update { it.copy(clickAction = action) }
     }
 
     fun removeDismissedNextUpKeysForContent(contentId: String) {
-        ensureLoaded()
         val normalizedContentId = contentId.trim()
         if (normalizedContentId.isBlank()) return
-        val prefix = "$normalizedContentId|"
-        val filtered = _uiState.value.dismissedNextUpKeys.filterNot {
-            it == normalizedContentId || it.startsWith(prefix)
-        }.toSet()
-        if (filtered == _uiState.value.dismissedNextUpKeys) return
-        _uiState.value = _uiState.value.copy(dismissedNextUpKeys = filtered)
+        update { it.copy(dismissedNextUpKeys = it.dismissedNextUpKeys - normalizedContentId) }
+    }
+
+    private fun update(transform: (ContinueWatchingPreferencesUiState) -> ContinueWatchingPreferencesUiState) {
+        ensureLoaded()
+        val next = transform(_uiState.value)
+        if (_uiState.value == next) return
+        _uiState.value = next
         persist()
     }
 

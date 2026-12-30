@@ -306,8 +306,7 @@ internal object SubtitleLanguageMatching {
         if (normalizedTarget == "pt") return normalizedLanguage == "pt"
         if (normalizedTarget == "es") return normalizedLanguage == "es"
         return normalizedLanguage == normalizedTarget ||
-            normalizedLanguage.startsWith("$normalizedTarget-") ||
-            normalizedLanguage.startsWith("${normalizedTarget}_")
+            normalizedLanguage.startsWith("$normalizedTarget-")
     }
 
     fun detectTrackLanguageVariant(language: String?, name: String?, trackId: String?): String {

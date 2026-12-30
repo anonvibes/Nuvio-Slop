@@ -138,7 +138,6 @@ internal class PlayerScreenRuntime(
     var playerErrorClipMessage: String = ""
     var parentalGuideLabels: ParentalGuideLabels = ParentalGuideLabels("", "", "", "", "", "", "", "")
 
-    var gestureController: PlayerGestureController? = null
 
     var controlsVisible by mutableStateOf(false)
     var controlsActivityTick by mutableStateOf(0)
@@ -303,7 +302,6 @@ internal class PlayerScreenRuntime(
     var partyBehindMs by mutableStateOf<Long?>(null)
     var partyRateNudge: Float? = null
     var partyPreviousKey: String? = null
-    var partyAppInBackground = false
     var playbackSnapshotMark: TimeMark? = null
     var pendingSeekTarget: Pair<Long, TimeMark>? = null
     var streamMediaInfo by mutableStateOf(PlayerMediaInfo())

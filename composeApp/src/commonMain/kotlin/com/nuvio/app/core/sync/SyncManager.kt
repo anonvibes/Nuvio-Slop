@@ -94,16 +94,14 @@ internal data class ProfilePullFreshness(
         }
 }
 
-internal suspend fun runOrderedProfileSync(
-    profileId: Int,
-    pluginsEnabled: Boolean,
-    operations: ProfileSyncOperations,
-    onFailure: (ProfileSyncStep, Throwable) -> Unit = { _, _ -> },
-): ProfileSyncResult {
-    val failureLock = SynchronizedObject()
-    val failedSteps = mutableSetOf<ProfileSyncStep>()
+private class ProfileSyncSteps(
+    private val profileId: Int,
+    private val onFailure: (ProfileSyncStep, Throwable) -> Unit,
+) {
+    private val failureLock = SynchronizedObject()
+    private val failedSteps = mutableSetOf<ProfileSyncStep>()
 
-    suspend fun runStep(
+    suspend fun run(
         step: ProfileSyncStep,
         operation: suspend (Int) -> Unit,
     ) {
@@ -119,33 +117,44 @@ internal suspend fun runOrderedProfileSync(
         }
     }
 
-    runStep(ProfileSyncStep.ProfileSettings, operations.pullProfileSettings)
-    runStep(ProfileSyncStep.ProviderCredentials, operations.syncProviderCredentials)
-    runStep(ProfileSyncStep.Addons, operations.pullAddons)
+    fun result(): ProfileSyncResult = ProfileSyncResult(
+        failedSteps = synchronized(failureLock) { failedSteps.toSet() },
+    )
+}
+
+internal suspend fun runOrderedProfileSync(
+    profileId: Int,
+    pluginsEnabled: Boolean,
+    operations: ProfileSyncOperations,
+    onFailure: (ProfileSyncStep, Throwable) -> Unit = { _, _ -> },
+): ProfileSyncResult {
+    val steps = ProfileSyncSteps(profileId, onFailure)
+
+    steps.run(ProfileSyncStep.ProfileSettings, operations.pullProfileSettings)
+    steps.run(ProfileSyncStep.ProviderCredentials, operations.syncProviderCredentials)
+    steps.run(ProfileSyncStep.Addons, operations.pullAddons)
     if (pluginsEnabled) {
-        runStep(ProfileSyncStep.Plugins, operations.pullPlugins)
+        steps.run(ProfileSyncStep.Plugins, operations.pullPlugins)
     }
 
     coroutineScope {
         launch {
-            runStep(ProfileSyncStep.Library, operations.pullLibrary)
+            steps.run(ProfileSyncStep.Library, operations.pullLibrary)
         }
         launch {
-            runStep(ProfileSyncStep.ActiveWatchSource, operations.refreshActiveWatchSource)
+            steps.run(ProfileSyncStep.ActiveWatchSource, operations.refreshActiveWatchSource)
         }
         launch {
-            runStep(ProfileSyncStep.Collections, operations.pullCollections)
+            steps.run(ProfileSyncStep.Collections, operations.pullCollections)
         }
         launch {
-            runStep(ProfileSyncStep.HomeCatalogSettings, operations.pullHomeCatalogSettings)
+            steps.run(ProfileSyncStep.HomeCatalogSettings, operations.pullHomeCatalogSettings)
         }
         launch {
-            runStep(ProfileSyncStep.MediaServers, operations.syncMediaServers)
+            steps.run(ProfileSyncStep.MediaServers, operations.syncMediaServers)
         }
     }
-    return ProfileSyncResult(
-        failedSteps = synchronized(failureLock) { failedSteps.toSet() },
-    )
+    return steps.result()
 }
 
 internal suspend fun runActivityProfileSync(
@@ -155,40 +164,21 @@ internal suspend fun runActivityProfileSync(
     operations: ProfileActivitySyncOperations,
     onFailure: (ProfileSyncStep, Throwable) -> Unit = { _, _ -> },
 ): ProfileSyncResult {
-    val failureLock = SynchronizedObject()
-    val failedSteps = mutableSetOf<ProfileSyncStep>()
-
-    suspend fun runStep(
-        step: ProfileSyncStep,
-        operation: suspend (Int) -> Unit,
-    ) {
-        try {
-            operation(profileId)
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Throwable) {
-            synchronized(failureLock) {
-                failedSteps += step
-            }
-            onFailure(step, error)
-        }
-    }
+    val steps = ProfileSyncSteps(profileId, onFailure)
 
     coroutineScope {
         if (pullLibrary) {
             launch {
-                runStep(ProfileSyncStep.Library, operations.pullLibrary)
+                steps.run(ProfileSyncStep.Library, operations.pullLibrary)
             }
         }
         if (pullWatchActivity) {
             launch {
-                runStep(ProfileSyncStep.ActiveWatchSource, operations.pullWatchActivity)
+                steps.run(ProfileSyncStep.ActiveWatchSource, operations.pullWatchActivity)
             }
         }
     }
-    return ProfileSyncResult(
-        failedSteps = synchronized(failureLock) { failedSteps.toSet() },
-    )
+    return steps.result()
 }
 
 internal enum class ProfileSyncRequestResult {
@@ -309,10 +299,6 @@ object SyncManager {
         },
     )
 
-    fun pullAllForProfile(profileId: Int) {
-        startFullProfilePull(profileId = profileId, reason = "requested")
-    }
-
     internal fun cancelAccountSync() {
         syncRequestGate.cancel()
         val previousAccountJob = synchronized(accountScopeLock) {
@@ -338,18 +324,17 @@ object SyncManager {
         accountScope
     }
 
-    fun requestForegroundPull(profileId: Int, force: Boolean = false) {
+    fun requestForegroundPull(profileId: Int) {
         val authState = AuthRepository.state.value
         if (authState !is AuthState.Authenticated || authState.isAnonymous) return
 
-        if (!force && hasRecentActivityPull(profileId)) {
+        if (hasRecentActivityPull(profileId)) {
             return
         }
         lateinit var requestJob: Job
         var previousJob: Job? = null
         synchronized(pullStateLock) {
             if (
-                !force &&
                 foregroundPullJob?.isCompleted == false &&
                 foregroundPullProfileId == profileId
             ) {
@@ -359,10 +344,8 @@ object SyncManager {
             previousJob = foregroundPullJob
             requestJob = accountScopeSnapshot().launch(start = CoroutineStart.LAZY) {
                 try {
-                    if (!force) {
-                        delay(FOREGROUND_PULL_DELAY_MS)
-                    }
-                    if (!force && hasRecentActivityPull(profileId)) return@launch
+                    delay(FOREGROUND_PULL_DELAY_MS)
+                    if (hasRecentActivityPull(profileId)) return@launch
                     if (ProfileRepository.activeProfileId != profileId) return@launch
                     startActivityProfilePull(profileId = profileId, reason = "foreground")
                 } finally {
@@ -390,10 +373,7 @@ object SyncManager {
             )
         }
 
-    private fun startFullProfilePull(
-        profileId: Int,
-        reason: String,
-    ) {
+    fun pullAllForProfile(profileId: Int) {
         val authState = AuthRepository.state.value
         if (authState !is AuthState.Authenticated || authState.isAnonymous) return
         if (ProfileRepository.activeProfileId != profileId) return
@@ -408,7 +388,7 @@ object SyncManager {
             if (currentAuthState !is AuthState.Authenticated || currentAuthState.isAnonymous) return@launch
             if (ProfileRepository.activeProfileId != profileId) return@launch
 
-            log.i { "Full profile sync started profile=$profileId reason=$reason" }
+            log.i { "Full profile sync started profile=$profileId" }
             WatchProgressSourceCoordinator.pauseAutomaticTransitions()
             val syncResult = try {
                 runOrderedProfileSync(
@@ -436,20 +416,20 @@ object SyncManager {
             }
             if (!syncResult.succeeded) {
                 log.w {
-                    "Full profile sync incomplete profile=$profileId reason=$reason " +
+                    "Full profile sync incomplete profile=$profileId " +
                         "failedSteps=${syncResult.failedSteps}"
                 }
             }
-            log.i { "Full profile sync completed profile=$profileId reason=$reason" }
+            log.i { "Full profile sync completed profile=$profileId" }
         }
 
         when (result) {
             ProfileSyncRequestResult.Started -> Unit
             ProfileSyncRequestResult.Coalesced -> {
-                log.d { "Full profile sync coalesced profile=$profileId reason=$reason" }
+                log.d { "Full profile sync coalesced profile=$profileId" }
             }
             ProfileSyncRequestResult.Replaced -> {
-                log.d { "Full profile sync replaced stale profile request with profile=$profileId reason=$reason" }
+                log.d { "Full profile sync replaced stale profile request with profile=$profileId" }
             }
         }
     }

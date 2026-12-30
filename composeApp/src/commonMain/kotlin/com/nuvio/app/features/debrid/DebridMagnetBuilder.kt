@@ -6,17 +6,21 @@ internal object DebridMagnetBuilder {
     fun fromStream(stream: StreamItem): String? {
         stream.torrentMagnetUri?.takeIf { it.isNotBlank() }?.let { return it }
         val hash = stream.p2pInfoHash ?: return null
-        return buildString {
+        return build(hash, stream.sources, stream.behaviorHints.filename)
+    }
+
+    fun build(hash: String, sources: List<String>, filename: String? = null): String =
+        buildString {
             append("magnet:?xt=urn:btih:")
             append(hash)
-            stream.behaviorHints.filename
+            filename
                 ?.trim()
                 ?.takeIf { it.isNotBlank() }
                 ?.let { filename ->
                     append("&dn=")
                     append(encodePathSegment(filename))
                 }
-            stream.sources
+            sources
                 .mapNotNull(::trackerUrl)
                 .distinct()
                 .forEach { tracker ->
@@ -24,7 +28,6 @@ internal object DebridMagnetBuilder {
                     append(encodePathSegment(tracker))
                 }
         }
-    }
 
     private fun trackerUrl(source: String): String? {
         val value = source.trim()

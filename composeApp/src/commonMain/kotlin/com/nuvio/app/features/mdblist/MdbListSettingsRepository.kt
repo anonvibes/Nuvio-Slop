@@ -20,18 +20,6 @@ object MdbListSettingsRepository {
     private var hasLoaded = false
     private var loadedProfileId: Int? = null
 
-    private var enabled = false
-    private var apiKey = ""
-    private var useImdb = true
-    private var useTmdb = true
-    private var useTomatoes = true
-    private var useMetacritic = true
-    private var useTrakt = true
-    private var useLetterboxd = true
-    private var useAudience = true
-    private var useMal = true
-    private var showOnHero = false
-
     fun ensureLoaded() {
         MdbListTracker.ensureLoaded()
         if (hasLoaded && loadedProfileId == com.nuvio.app.features.profiles.ProfileRepository.activeProfileId) return
@@ -45,8 +33,6 @@ object MdbListSettingsRepository {
     fun clearLocalState() {
         hasLoaded = false
         loadedProfileId = null
-        enabled = false
-        apiKey = ""
         _uiState.value = MdbListSettings()
     }
 
@@ -58,108 +44,72 @@ object MdbListSettingsRepository {
     fun setEnabled(value: Boolean) = com.nuvio.app.features.profiles.ProfileRepository.settingsGuard.withLock { setEnabledLocked(value) }
     private fun setEnabledLocked(value: Boolean) {
         ensureLoaded()
-        if (enabled == value) return
-        enabled = value
+        val current = _uiState.value
+        if (current.enabled == value) return
         MdbListSettingsStorage.saveEnabled(value)
         com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
-        publish()
+        _uiState.value = current.copy(enabled = value)
     }
 
     fun setApiKey(value: String) = com.nuvio.app.features.profiles.ProfileRepository.settingsGuard.withLock { setApiKeyLocked(value) }
     private fun setApiKeyLocked(value: String) {
         ensureLoaded()
         val normalized = value.trim()
-        if (apiKey == normalized) return
+        val current = _uiState.value
+        if (current.apiKey == normalized) return
         com.nuvio.app.core.sync.ProviderCredentialSync.recordLocalEdit(com.nuvio.app.core.sync.ProviderCredentialIds.MDBLIST, normalized)
-        apiKey = normalized
         MdbListSettingsStorage.saveApiKey(normalized)
         com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
-        publish()
+        _uiState.value = current.copy(apiKey = normalized)
         MdbListMetadataService.clearCache()
     }
 
     fun setShowOnHero(value: Boolean) = com.nuvio.app.features.profiles.ProfileRepository.settingsGuard.withLock { setShowOnHeroLocked(value) }
     private fun setShowOnHeroLocked(value: Boolean) {
         ensureLoaded()
-        if (showOnHero == value) return
-        showOnHero = value
+        val current = _uiState.value
+        if (current.showOnHero == value) return
         MdbListSettingsStorage.saveShowOnHero(value)
         com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
-        publish()
+        _uiState.value = current.copy(showOnHero = value)
     }
 
     fun setProviderEnabled(providerId: String, value: Boolean) = com.nuvio.app.features.profiles.ProfileRepository.settingsGuard.withLock { setProviderEnabledLocked(providerId, value) }
     private fun setProviderEnabledLocked(providerId: String, value: Boolean) {
         ensureLoaded()
-        when (providerId) {
-            MdbListMetadataService.PROVIDER_IMDB -> if (useImdb != value) {
-                useImdb = value
-                MdbListSettingsStorage.saveUseImdb(value)
-            } else return
-            MdbListMetadataService.PROVIDER_TMDB -> if (useTmdb != value) {
-                useTmdb = value
-                MdbListSettingsStorage.saveUseTmdb(value)
-            } else return
-            MdbListMetadataService.PROVIDER_TOMATOES -> if (useTomatoes != value) {
-                useTomatoes = value
-                MdbListSettingsStorage.saveUseTomatoes(value)
-            } else return
-            MdbListMetadataService.PROVIDER_METACRITIC -> if (useMetacritic != value) {
-                useMetacritic = value
-                MdbListSettingsStorage.saveUseMetacritic(value)
-            } else return
-            MdbListMetadataService.PROVIDER_TRAKT -> if (useTrakt != value) {
-                useTrakt = value
-                MdbListSettingsStorage.saveUseTrakt(value)
-            } else return
-            MdbListMetadataService.PROVIDER_LETTERBOXD -> if (useLetterboxd != value) {
-                useLetterboxd = value
-                MdbListSettingsStorage.saveUseLetterboxd(value)
-            } else return
-            MdbListMetadataService.PROVIDER_AUDIENCE -> if (useAudience != value) {
-                useAudience = value
-                MdbListSettingsStorage.saveUseAudience(value)
-            } else return
-            MdbListMetadataService.PROVIDER_MAL -> if (useMal != value) {
-                useMal = value
-                MdbListSettingsStorage.saveUseMal(value)
-            } else return
+        val current = _uiState.value
+        val (updated, save) = when (providerId) {
+            MdbListMetadataService.PROVIDER_IMDB -> current.copy(useImdb = value) to MdbListSettingsStorage::saveUseImdb
+            MdbListMetadataService.PROVIDER_TMDB -> current.copy(useTmdb = value) to MdbListSettingsStorage::saveUseTmdb
+            MdbListMetadataService.PROVIDER_TOMATOES -> current.copy(useTomatoes = value) to MdbListSettingsStorage::saveUseTomatoes
+            MdbListMetadataService.PROVIDER_METACRITIC -> current.copy(useMetacritic = value) to MdbListSettingsStorage::saveUseMetacritic
+            MdbListMetadataService.PROVIDER_TRAKT -> current.copy(useTrakt = value) to MdbListSettingsStorage::saveUseTrakt
+            MdbListMetadataService.PROVIDER_LETTERBOXD -> current.copy(useLetterboxd = value) to MdbListSettingsStorage::saveUseLetterboxd
+            MdbListMetadataService.PROVIDER_AUDIENCE -> current.copy(useAudience = value) to MdbListSettingsStorage::saveUseAudience
+            MdbListMetadataService.PROVIDER_MAL -> current.copy(useMal = value) to MdbListSettingsStorage::saveUseMal
             else -> return
         }
+        if (updated == current) return
+        save(value)
         com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
-        publish()
+        _uiState.value = updated
     }
 
     private fun loadFromDisk() {
         hasLoaded = true
         loadedProfileId = com.nuvio.app.features.profiles.ProfileRepository.activeProfileId
-        apiKey = MdbListSettingsStorage.loadApiKey().orEmpty().trim()
-        enabled = MdbListSettingsStorage.loadEnabled() ?: false
-        useImdb = MdbListSettingsStorage.loadUseImdb() ?: true
-        useTmdb = MdbListSettingsStorage.loadUseTmdb() ?: true
-        useTomatoes = MdbListSettingsStorage.loadUseTomatoes() ?: true
-        useMetacritic = MdbListSettingsStorage.loadUseMetacritic() ?: true
-        useTrakt = MdbListSettingsStorage.loadUseTrakt() ?: true
-        useLetterboxd = MdbListSettingsStorage.loadUseLetterboxd() ?: true
-        useAudience = MdbListSettingsStorage.loadUseAudience() ?: true
-        useMal = MdbListSettingsStorage.loadUseMal() ?: true
-        showOnHero = MdbListSettingsStorage.loadShowOnHero() ?: false
-        publish()
-    }
-
-    private fun publish() {
         _uiState.value = MdbListSettings(
-            enabled = enabled,
-            apiKey = apiKey,
-            useImdb = useImdb,
-            useTmdb = useTmdb,
-            useTomatoes = useTomatoes,
-            useMetacritic = useMetacritic,
-            useTrakt = useTrakt,
-            useLetterboxd = useLetterboxd,
-            useAudience = useAudience,
-            useMal = useMal,
-            showOnHero = showOnHero,
+            enabled = MdbListSettingsStorage.loadEnabled() ?: false,
+            apiKey = MdbListSettingsStorage.loadApiKey().orEmpty().trim(),
+            useImdb = MdbListSettingsStorage.loadUseImdb() ?: true,
+            useTmdb = MdbListSettingsStorage.loadUseTmdb() ?: true,
+            useTomatoes = MdbListSettingsStorage.loadUseTomatoes() ?: true,
+            useMetacritic = MdbListSettingsStorage.loadUseMetacritic() ?: true,
+            useTrakt = MdbListSettingsStorage.loadUseTrakt() ?: true,
+            useLetterboxd = MdbListSettingsStorage.loadUseLetterboxd() ?: true,
+            useAudience = MdbListSettingsStorage.loadUseAudience() ?: true,
+            useMal = MdbListSettingsStorage.loadUseMal() ?: true,
+            showOnHero = MdbListSettingsStorage.loadShowOnHero() ?: false,
         )
     }
 }

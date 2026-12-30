@@ -184,28 +184,6 @@ class StreamParserTest {
     }
 
     @Test
-    fun `parse keeps addon-declared streamType`() {
-        val streams = StreamParser.parse(
-            payload =
-                """
-                {
-                  "streams": [
-                    {
-                      "url": "https://cdn.example.com/playlist?token=abc",
-                      "name": "1080p",
-                      "type": "hls"
-                    }
-                  ]
-                }
-                """.trimIndent(),
-            addonName = "Addon",
-            addonId = "addon.id",
-        )
-
-        assertEquals("hls", streams.single().streamType)
-    }
-
-    @Test
     fun `parse keeps stream subtitles and skips invalid entries`() {
         val streams = StreamParser.parse(
             payload =

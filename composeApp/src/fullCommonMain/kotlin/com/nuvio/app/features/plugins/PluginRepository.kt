@@ -2,10 +2,10 @@ package com.nuvio.app.features.plugins
 
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.network.SupabaseProvider
-import com.nuvio.app.features.addons.encodeUnsafeHttpUrlCharacters
+import com.nuvio.app.features.addons.dedupeManifestUrls
+import com.nuvio.app.features.addons.ensureManifestSuffix
 import com.nuvio.app.features.addons.httpGetText
 import com.nuvio.app.features.profiles.NuvioProfile
-import com.nuvio.app.features.profiles.ProfilePreload
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.tmdb.TmdbService
 import com.nuvio.app.features.plugins.runtime.PluginRuntime
@@ -46,9 +46,6 @@ import org.jetbrains.compose.resources.getString
 @Serializable
 private data class PluginRow(
     val url: String,
-    val name: String? = null,
-    val enabled: Boolean = true,
-    @SerialName("sort_order") val sortOrder: Int = 0,
 )
 
 @Serializable
@@ -81,8 +78,6 @@ actual object PluginRepository {
 
     private var initialized = false
     private var currentProfileId = 1
-    private val statePreload = ProfilePreload<LoadedPluginState>()
-    private var preloadedState: LoadedPluginState? = null
     private val activeRefreshJobs = mutableMapOf<String, Job>()
     private val persistenceGeneration = atomic(0L)
     private val persistenceRevision = atomic(0L)
@@ -104,22 +99,13 @@ actual object PluginRepository {
         }
     }
 
-    actual suspend fun preload(profileId: Int) {
-        val profile = ProfileRepository.state.value.profiles.firstOrNull { it.profileIndex == profileId }
-        val effectiveProfileId = effectiveProfileId(profile, profileId)
-        val loadedState = withContext(Dispatchers.Default) { loadStateAsUiState(effectiveProfileId) }
-        statePreload.put(effectiveProfileId, loadedState)
-    }
-
     actual fun onProfileChanged(profileId: Int) {
         val effectiveProfileId = resolveEffectiveProfileId(profileId)
-        val preloaded = statePreload.take(effectiveProfileId)
         if (effectiveProfileId == currentProfileId && initialized) return
 
         cancelActiveRefreshes()
         currentProfileId = effectiveProfileId
         initialized = false
-        preloadedState = preloaded
         _uiState.value = PluginsUiState()
     }
 
@@ -128,7 +114,6 @@ actual object PluginRepository {
         persistenceGeneration.incrementAndGet()
         currentProfileId = 1
         initialized = false
-        preloadedState = null
         _uiState.value = PluginsUiState()
     }
 
@@ -187,8 +172,6 @@ actual object PluginRepository {
             nextRepos.filter(PluginRepositoryItem::isRefreshing).forEach { repository ->
                 refreshRepository(repository.manifestUrl, pushAfterRefresh = false)
             }
-
-            initialized = true
         }.onFailure { error ->
             log.e(error) { "pullFromServer failed" }
         }
@@ -456,11 +439,7 @@ actual object PluginRepository {
                         if (!cached) {
                             log.w { "Failed to cache plugin scraper $scraperId" }
                         }
-                        val enabled = when {
-                            !info.enabled -> false
-                            previous != null -> previous.enabled
-                            else -> info.enabled
-                        }
+                        val enabled = info.enabled && (previous?.enabled ?: true)
 
                         PluginScraper(
                             id = scraperId,
@@ -620,10 +599,8 @@ actual object PluginRepository {
             cancelActiveRefreshes()
         }
 
-        val preloaded = preloadedState.takeIf { currentProfileId == profileId }
-        preloadedState = null
         currentProfileId = profileId
-        val loadedState = preloaded ?: loadStateAsUiState(profileId)
+        val loadedState = loadStateAsUiState(profileId)
         _uiState.value = loadedState.state
         initialized = true
         if (loadedState.requiresMigration) persist()
@@ -665,17 +642,6 @@ actual object PluginRepository {
         )
     }
 
-    private fun dedupeManifestUrls(urls: List<String>): List<String> =
-        urls.map(::ensureManifestSuffix).distinct()
-
-    private fun ensureManifestSuffix(url: String): String {
-        val path = url.substringBefore("?").trimEnd('/')
-        val query = url.substringAfter("?", "")
-        val withSuffix = if (path.endsWith("/manifest.json")) path else "$path/manifest.json"
-        val manifestUrl = if (query.isEmpty()) withSuffix else "$withSuffix?$query"
-        return manifestUrl.encodeUnsafeHttpUrlCharacters()
-    }
-
     private fun normalizeManifestUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim()
         require(trimmed.isNotEmpty()) { runBlocking { getString(Res.string.plugins_error_enter_repo_url) } }
@@ -685,12 +651,7 @@ actual object PluginRepository {
             else -> "https://$trimmed"
         }
 
-        val withoutFragment = normalizedScheme.substringBefore("#")
-        val query = withoutFragment.substringAfter("?", "")
-        val path = withoutFragment.substringBefore("?").trimEnd('/')
-        val manifestPath = if (path.endsWith("/manifest.json")) path else "$path/manifest.json"
-        val manifestUrl = if (query.isEmpty()) manifestPath else "$manifestPath?$query"
-        return manifestUrl.encodeUnsafeHttpUrlCharacters()
+        return ensureManifestSuffix(normalizedScheme.substringBefore("#"))
     }
 
     private fun resolveEffectiveProfileId(profileId: Int): Int =

@@ -1,8 +1,6 @@
 package com.nuvio.app.features.catalog
 
-import com.nuvio.app.features.library.LibrarySortOption
 import com.nuvio.app.features.library.LibraryWatchedSortOption
-import kotlinx.serialization.Serializable
 
 sealed interface CatalogTarget {
     val contentType: String
@@ -15,14 +13,6 @@ sealed interface CatalogTarget {
         val genre: String? = null,
         override val supportsPagination: Boolean = false,
     ) : CatalogTarget
-
-    data class Library(
-        override val contentType: String,
-        val sectionType: String,
-        val sortOption: LibrarySortOption = LibrarySortOption.DEFAULT,
-    ) : CatalogTarget {
-        override val supportsPagination: Boolean = false
-    }
 
     /** A Watched-tab row opened full screen: [contentType] is "movie" or "series". */
     data class Watched(
@@ -40,19 +30,4 @@ sealed interface CatalogTarget {
     ) : CatalogTarget {
         override val supportsPagination: Boolean = true
     }
-
-    data class CollectionSource(
-        val collectionId: String,
-        val folderId: String,
-        val sourceKey: String,
-        override val contentType: String,
-        override val supportsPagination: Boolean = false,
-    ) : CatalogTarget
-}
-
-@Serializable
-enum class CatalogTargetKind {
-    ADDON,
-    LIBRARY,
-    COLLECTION_SOURCE,
 }

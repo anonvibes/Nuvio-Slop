@@ -5,10 +5,8 @@ import com.nuvio.app.core.i18n.localizedP2pUnknownTorrentError
 import com.nuvio.app.core.storage.DesktopStorage
 import com.nuvio.engine.NuvioEngine
 import com.nuvio.engine.NuvioEngineRuntime
-import com.nuvio.engine.NuvioEngineStats
 import com.nuvio.engine.NuvioEventType
 import com.nuvio.engine.NuvioStream
-import com.nuvio.engine.NuvioStreamStats
 import com.sun.management.OperatingSystemMXBean
 import java.io.File
 import java.lang.management.ManagementFactory
@@ -119,11 +117,7 @@ actual object P2pStreamingEngine {
     private suspend fun startStreamLocked(request: P2pStreamRequest): String {
         val startedAtMs = nowMs()
         val phase = AtomicReference("stop_previous")
-        diagnostics.i {
-            "start phase=accepted hash=${diagnosticId(request.infoHash)} fileIndex=${request.fileIdx ?: -1} " +
-                "filenameHint=${!request.filename.isNullOrBlank()} requestTrackers=${request.trackers.size}"
-        }
-        stopStreamNow(shutdownEngine = false)
+        stopStreamNow()
         val generation = beginStreamGeneration()
 
         var activeEngine: NuvioEngine? = null
@@ -148,7 +142,6 @@ actual object P2pStreamingEngine {
                 resolvedEngine.addMagnet(magnetUri).also { knownTorrentIds += it }
             }
             ensureCurrentGeneration(generation)
-            logPhase(startedAtMs, phase.get(), "torrent=${diagnosticId(torrentId)} cached=$reusedTorrent")
 
             phase.set("prepare_stream")
             val stream = resolvedEngine.prepareStream(
@@ -157,11 +150,6 @@ actual object P2pStreamingEngine {
                 filenameHint = request.filename,
             )
             preparedStream = stream
-            logPhase(
-                startedAtMs,
-                phase.get(),
-                "stream=${diagnosticId(stream.id)} selectedFile=${stream.fileIndex} fileBytes=${stream.fileSize}",
-            )
             currentCoroutineContext().ensureActive()
 
             phase.set("attach_route")
@@ -177,7 +165,6 @@ actual object P2pStreamingEngine {
             val published = publishStreamingIfCurrent(
                 generation = generation,
                 state = P2pStreamingState.Streaming(
-                    localUrl = stream.url,
                     downloadSpeed = initial.downloadRateBytesPerSecond,
                     uploadSpeed = initial.uploadRateBytesPerSecond,
                     peers = initial.connectedPeers,
@@ -191,7 +178,6 @@ actual object P2pStreamingEngine {
             if (!published) {
                 throw CancellationException("P2P stream start was cancelled")
             }
-            logPhase(startedAtMs, "route_ready", "generation=$generation")
             stream.url
         } catch (cancellation: CancellationException) {
             diagnostics.w { "start phase=${phase.get()} cancelled elapsedMs=${elapsedSince(startedAtMs)}" }
@@ -223,32 +209,21 @@ actual object P2pStreamingEngine {
         }
     }
 
-    private suspend fun stopStreamNow(shutdownEngine: Boolean) {
+    private suspend fun stopStreamNow() {
         cleanupJob?.join()
-        cleanupDetachedStream(detachActiveStream(), shutdownEngine)
+        cleanupDetachedStream(detachActiveStream(), shutdownEngine = false)
     }
 
-    private fun detachActiveStream(): DetachedStream {
-        val detached: Pair<DetachedStream, Job?> = synchronized(lifecycleLock) {
-            streamGeneration += 1
-            val value = DetachedStream(engine = engine, streamId = currentStreamId)
-            val job = statsJob
-            currentTorrentId = null
-            currentStreamId = null
-            statsJob = null
-            _state.value = P2pStreamingState.Idle
-            value to job
-        }
-        detached.second?.cancel()
-        return detached.first
-    }
+    private fun detachActiveStream(): DetachedStream =
+        detachStream(expectedGeneration = null, terminalState = P2pStreamingState.Idle)!!
 
-    private fun detachGenerationIfCurrent(
-        generation: Long,
+    /** Detaches only while [expectedGeneration] is still current; null detaches whatever is active. */
+    private fun detachStream(
+        expectedGeneration: Long?,
         terminalState: P2pStreamingState,
     ): DetachedStream? {
         val detached: Pair<DetachedStream, Job?>? = synchronized(lifecycleLock) {
-            if (streamGeneration != generation) return@synchronized null
+            if (expectedGeneration != null && streamGeneration != expectedGeneration) return@synchronized null
             streamGeneration += 1
             val value = DetachedStream(engine = engine, streamId = currentStreamId)
             val job = statsJob
@@ -277,12 +252,12 @@ actual object P2pStreamingEngine {
         terminalState: P2pStreamingState,
     ) {
         if (attached) {
-            detachGenerationIfCurrent(generation, terminalState)?.let { detached ->
+            detachStream(generation, terminalState)?.let { detached ->
                 cleanupDetachedStream(detached, shutdownEngine = false)
             }
         } else {
             preparedStream?.let { stream -> stopPreparedStream(activeEngine, stream.id) }
-            detachGenerationIfCurrent(generation, terminalState)
+            detachStream(generation, terminalState)
         }
     }
 
@@ -429,7 +404,6 @@ actual object P2pStreamingEngine {
     ) {
         statsJob?.cancel()
         statsJob = scope.launch {
-            var nextSampleAtMs = 0L
             while (isActive) {
                 if (!isCurrentGeneration(generation)) return@launch
                 if (_state.value is P2pStreamingState.Streaming) {
@@ -442,14 +416,6 @@ actual object P2pStreamingEngine {
                         null
                     }
                     val aggregate = activeEngine.stats.value
-                    val now = nowMs()
-                    if (now >= nextSampleAtMs) {
-                        nextSampleAtMs = now + SAMPLE_INTERVAL_MS
-                        diagnostics.i {
-                            "sample stream=${diagnosticId(stream.id)} ${aggregate.diagnosticSummary()} " +
-                                route.diagnosticSummary()
-                        }
-                    }
                     updateStreamingIfCurrent(generation) { latest ->
                         latest.copy(
                             downloadSpeed = aggregate.downloadRateBytesPerSecond,
@@ -460,7 +426,6 @@ actual object P2pStreamingEngine {
                             totalProgress = route?.fileProgress ?: latest.totalProgress,
                             downloadedBytes = (aggregate.totalPayloadDownloadBytes - payloadDownloadBaseline)
                                 .coerceAtLeast(0L),
-                            verifiedBytes = route?.verifiedFileBytes ?: latest.verifiedBytes,
                             deliveredBytes = route?.deliveredBytes ?: latest.deliveredBytes,
                         )
                     }
@@ -487,7 +452,6 @@ actual object P2pStreamingEngine {
                     seeds = aggregate.connectedSeeds,
                 ),
             )
-            diagnostics.i { "startupSample phase=${phase.get()} ${aggregate.diagnosticSummary()}" }
             delay(SAMPLE_INTERVAL_MS)
         }
     }
@@ -551,10 +515,6 @@ actual object P2pStreamingEngine {
         }
     }
 
-    private fun logPhase(startedAtMs: Long, phase: String, detail: String) {
-        diagnostics.i { "start phase=$phase complete elapsedMs=${elapsedSince(startedAtMs)} $detail" }
-    }
-
     private fun nowMs(): Long = System.nanoTime() / 1_000_000L
 
     private fun elapsedSince(startedAtMs: Long): Long = (nowMs() - startedAtMs).coerceAtLeast(0L)
@@ -564,22 +524,6 @@ actual object P2pStreamingEngine {
 
     private fun diagnosticMessage(value: String?): String =
         value?.replace('\n', ' ')?.replace('\r', ' ')?.take(160) ?: "none"
-
-    private fun NuvioEngineStats.diagnosticSummary(): String =
-        "http=$activeHttpRequests pendingReads=$pendingPieceReads " +
-            "peers=$connectedPeers seeds=$connectedSeeds known=$knownPeers " +
-            "downloading=$downloadingPeers downBps=$downloadRateBytesPerSecond " +
-            "upBps=$uploadRateBytesPerSecond payloadDown=$totalPayloadDownloadBytes " +
-            "activeTorrents=$activeTorrents activeStreams=$activeStreams " +
-            "diskUsed=$diskCacheUsedBytes diskProtected=$diskCacheProtectedBytes"
-
-    private fun NuvioStreamStats?.diagnosticSummary(): String =
-        if (this == null) {
-            "route=none"
-        } else {
-            "contiguous=$contiguousReadyBytes verified=$verifiedFileBytes delivered=$deliveredBytes " +
-                "demands=$activeDemands scheduledPieces=$scheduledPieces blockingPieces=$blockingPieces"
-        }
 
     private val DEFAULT_TRACKERS = listOf(
         "udp://zer0day.ch:1337/announce",

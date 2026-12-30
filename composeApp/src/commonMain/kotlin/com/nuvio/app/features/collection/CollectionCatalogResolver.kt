@@ -105,18 +105,6 @@ private fun String.isGeneratedIdCode(): Boolean {
     return zipWithNext().count { (a, b) -> a.isDigit() != b.isDigit() } >= 2
 }
 
-internal fun List<AvailableCatalog>.findAvailableCatalog(
-    source: CollectionCatalogSource,
-): AvailableCatalog? {
-    val declaredCatalogs = filter { it.addonId == source.addonId }
-    return declaredCatalogs.findSourceCatalog(source)
-        ?: firstOrNull { it.catalogId == source.catalogId && it.type == source.type }
-}
-
 private fun List<AddonCatalog>.findSourceCatalog(source: CollectionCatalogSource): AddonCatalog? =
     find { it.id == source.catalogId && it.type == source.type }
         ?: find { it.id == source.catalogId.substringBefore(",") && it.type == source.type }
-
-private fun List<AvailableCatalog>.findSourceCatalog(source: CollectionCatalogSource): AvailableCatalog? =
-    find { it.catalogId == source.catalogId && it.type == source.type }
-        ?: find { it.catalogId == source.catalogId.substringBefore(",") && it.type == source.type }

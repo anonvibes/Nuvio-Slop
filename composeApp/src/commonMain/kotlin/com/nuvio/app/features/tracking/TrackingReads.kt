@@ -4,7 +4,6 @@ import com.nuvio.app.features.library.LibraryItem
 import com.nuvio.app.features.library.LibrarySection
 import com.nuvio.app.features.watching.sync.WatchedSyncAdapter
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
-import com.nuvio.app.features.watchprogress.shouldUseAsCompletedSeedForContinueWatching
 import kotlinx.coroutines.flow.Flow
 
 enum class TrackingLibraryTabKind {
@@ -33,27 +32,6 @@ fun TrackingLibraryTab.supportsContentType(contentType: String): Boolean =
 
 fun TrackingLibraryTab.membershipTitle(): String =
     providerId?.let { "${it.displayName} · $title" } ?: title
-
-internal fun trackingMembershipDestinations(
-    tabs: List<TrackingLibraryTab>,
-): List<TrackingLibraryTab> = tabs.filter(TrackingLibraryTab::isMembershipDestination)
-
-fun toggleTrackingLibraryMembership(
-    tabs: List<TrackingLibraryTab>,
-    membership: Map<String, Boolean>,
-    key: String,
-): Map<String, Boolean> {
-    val target = tabs.firstOrNull { tab -> tab.key == key } ?: return membership
-    val selecting = membership[key] != true
-    return membership.toMutableMap().apply {
-        if (selecting && target.selectionGroup != null) {
-            tabs.filter { tab ->
-                tab.providerId == target.providerId && tab.selectionGroup == target.selectionGroup
-            }.forEach { tab -> this[tab.key] = false }
-        }
-        this[key] = selecting
-    }
-}
 
 data class TrackingLibrarySnapshot(
     val items: List<LibraryItem> = emptyList(),
@@ -137,13 +115,6 @@ interface TrackingProgressProvider {
     /** True when completed progress is already reconciled into watched history by the provider. */
     val ownsCompletedHistoryProjection: Boolean
         get() = false
-
-    /** Optional age cutoff applied to continue-watching entries and completed next-up seeds. */
-    fun continueWatchingCutoffEpochMs(daysCap: Int, nowEpochMs: Long): Long? = null
-
-    /** Provider policy for deciding whether a progress row is a valid completed next-up seed. */
-    fun shouldUseAsNextUpSeed(entry: WatchProgressEntry, nowEpochMs: Long): Boolean =
-        entry.shouldUseAsCompletedSeedForContinueWatching()
 
     /** Maps provider episode numbering into the application's metadata numbering when needed. */
     suspend fun prepareNextUpProgressEntries(

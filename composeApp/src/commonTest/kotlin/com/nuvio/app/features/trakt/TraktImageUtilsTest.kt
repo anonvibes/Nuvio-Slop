@@ -32,7 +32,6 @@ class TraktImageUtilsTest {
 
         assertEquals("https://media.trakt.tv/images/movies/fanart.jpg.webp", images.traktBestPosterUrl())
         assertEquals("https://media.trakt.tv/images/movies/fanart.jpg.webp", images.traktBestBackdropUrl())
-        assertEquals("https://media.trakt.tv/images/movies/thumb.jpg.webp", images.traktBestLandscapeUrl())
         assertEquals("https://media.trakt.tv/images/movies/logo.png.webp", images.traktBestLogoUrl())
     }
 

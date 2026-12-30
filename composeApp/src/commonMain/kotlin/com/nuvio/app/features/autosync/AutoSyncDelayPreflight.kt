@@ -12,16 +12,12 @@ import com.nuvio.app.features.player.SubtitleSyncCue
 internal object AutoSyncDelayPreflight {
     // Scheduling threshold only. It never authorizes a subtitle by itself; authoritative V2
     // still has to pass its existing strong/exceptional gates before an early return.
-    private const val FAST_DELAY_MIN_SCORE = 0.90
-    private const val FAST_DELAY_MIN_MARGIN = 0.04
-    private const val FAST_DELAY_REQUIRED_SEGMENTS = 3
     private const val MIN_PROBED_BEFORE_FAST_STOP = 2
 
     internal data class Match(
         val referenceKey: String,
         val alignment: AutoSyncDelayOnlyAlignment,
     ) {
-        val offsetMs: Double get() = alignment.offsetMs
         val score: Double get() = alignment.score
         val margin: Double get() = alignment.margin
         val segmentsPassed: Int get() = alignment.segmentsPassed
@@ -41,16 +37,11 @@ internal object AutoSyncDelayPreflight {
         referenceTracks: List<ReferenceTrack>,
         target: List<SubtitleSyncCue>,
         referenceActivityCache: MutableMap<String, AutoSyncTimelineRetimer.PreparedActivity?>,
-        preparedTargetActivity: AutoSyncTimelineRetimer.PreparedActivity? = null,
+        preparedTargetActivity: AutoSyncTimelineRetimer.PreparedActivity,
         earlyStopFastDelay: Boolean = false,
         maxUnmatchedReferences: Int = Int.MAX_VALUE,
         cancellationCheck: (() -> Unit)? = null,
     ): Result {
-        val targetActivity =
-            preparedTargetActivity
-                ?: AutoSyncTimelineRetimer.prepareUnitActivity(target)
-                ?: return Result(best = null, evidenceByReferenceKey = emptyMap())
-
         var best: Match? = null
         var bestFastEligible = false
         val evidenceByReferenceKey = linkedMapOf<String, Evidence>()
@@ -66,7 +57,7 @@ internal object AutoSyncDelayPreflight {
             val searchEvidence =
                 AutoSyncTimelineRetimer.prepareDelayOnlySearchEvidence(
                     referenceActivity = preparedReference,
-                    targetActivity = targetActivity,
+                    targetActivity = preparedTargetActivity,
                     cancellationCheck = cancellationCheck,
                 ) ?: continue
             probedCount++
@@ -81,10 +72,10 @@ internal object AutoSyncDelayPreflight {
             val alignment =
                 AutoSyncTimelineRetimer.findDelayOnlyAlignmentPrepared(
                     referenceActivity = preparedReference,
-                    targetActivity = targetActivity,
+                    targetActivity = preparedTargetActivity,
                     targetSize = target.size,
                     allowAmbiguousMargin = relaxDelayMargin,
-                    precomputedEvidence = searchEvidence,
+                    seed = searchEvidence.seed,
                     cancellationCheck = cancellationCheck,
                 )
 
@@ -98,9 +89,9 @@ internal object AutoSyncDelayPreflight {
                     alignment = alignment,
                 )
                 val candidateFastEligible = !relaxDelayMargin &&
-                    alignment.score >= FAST_DELAY_MIN_SCORE &&
-                    alignment.margin >= FAST_DELAY_MIN_MARGIN &&
-                    alignment.segmentsPassed >= FAST_DELAY_REQUIRED_SEGMENTS
+                    alignment.score >= AutoSyncTimelineRetimer.DELAY_ONLY_FAST_PATH_MIN_SCORE &&
+                    alignment.margin >= AutoSyncTimelineRetimer.DELAY_ONLY_FAST_PATH_MIN_MARGIN &&
+                    alignment.segmentsPassed >= AutoSyncTimelineRetimer.DELAY_ONLY_FAST_PATH_REQUIRED_SEGMENTS
 
                 val currentBest = best
                 if (
@@ -134,20 +125,4 @@ internal object AutoSyncDelayPreflight {
             evidenceByReferenceKey = evidenceByReferenceKey,
         )
     }
-
-    internal fun bestMatch(
-        referenceTracks: List<ReferenceTrack>,
-        target: List<SubtitleSyncCue>,
-        referenceActivityCache: MutableMap<String, AutoSyncTimelineRetimer.PreparedActivity?>,
-        preparedTargetActivity: AutoSyncTimelineRetimer.PreparedActivity? = null,
-        cancellationCheck: (() -> Unit)? = null,
-    ): Match? =
-        evaluate(
-            referenceTracks = referenceTracks,
-            target = target,
-            referenceActivityCache = referenceActivityCache,
-            preparedTargetActivity = preparedTargetActivity,
-            cancellationCheck = cancellationCheck,
-        ).best
-
 }

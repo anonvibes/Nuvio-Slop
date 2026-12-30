@@ -45,8 +45,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import co.touchlab.kermit.Logger
 import com.nuvio.app.features.party.ActiveParty
 import com.nuvio.app.features.party.PartyAction
-import com.nuvio.app.core.sync.AppForegroundMonitor
-import com.nuvio.app.core.sync.AppVisibility
 import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.features.party.PartyChat
 import com.nuvio.app.features.party.PartyCorrection
@@ -103,20 +101,8 @@ internal fun PlayerScreenRuntime.partyBlocksControl(): Boolean {
 }
 
 internal fun PlayerScreenRuntime.showPartyMessage(message: String) {
-    if (isDesktop) {
-        partyMessage = message
-        partyMessageToken += 1L
-    } else {
-        showGestureMessage(message)
-    }
-}
-
-internal fun PlayerScreenRuntime.openPartyPanel() {
-    if (PartyChat.unread.value > 0) showPartyChat = true
-    showPartyPanel = true
-    if (!isDesktop) controlsVisible = false
-    partyPanelToken += 1L
-    controlsActivityTick += 1
+    partyMessage = message
+    partyMessageToken += 1L
 }
 
 internal fun PlayerScreenRuntime.switchPartyMedia() {
@@ -284,42 +270,11 @@ private fun PlayerScreenRuntime.handlePartyMediaChange(media: PartyMedia) {
 
 @Composable
 internal fun PlayerScreenRuntime.BindPartyEffects() {
-    // This binding belongs to the player session, including background PiP.
     val partyState by PartyRepository.state.collectAsState()
     val partyId = partyState.party?.id
     val key = partyKey
     val sharing = partyState.party?.let { it.isHost && it.sharing } == true
     val sharedStream = if (sharing) currentPartyStream() else null
-
-    DisposableEffect(playerController) {
-        val source = playerController as? PlayerSystemControlSource
-        // System controls follow the same party rules as the in-player controls.
-        source?.setSystemControlHandler(object : PlayerSystemControlHandler {
-            override fun handleSetPlaying(playing: Boolean): Boolean {
-                if (!isPartySynced) return false
-                setPlaybackPlaying(playing)
-                return true
-            }
-
-            override fun handleSeekTo(positionMs: Long): Boolean {
-                if (!isPartySynced) return false
-                val targetMs = if (isPartyControlLocked) ownSeekTarget(positionMs) else positionMs
-                if (targetMs != null) {
-                    playerController?.seekTo(targetMs)
-                    scheduleProgressSyncAfterSeek()
-                    publishPartyPlayback(positionMs = targetMs)
-                }
-                return true
-            }
-
-            override fun handleSeekBy(offsetMs: Long): Boolean {
-                if (!isPartySynced) return false
-                this@BindPartyEffects.seekBy(offsetMs)
-                return true
-            }
-        })
-        onDispose { source?.setSystemControlHandler(null) }
-    }
 
     LaunchedEffect(sharing, sharedStream) {
         if (sharing) PartyRepository.shareStream(sharedStream)
@@ -342,13 +297,6 @@ internal fun PlayerScreenRuntime.BindPartyEffects() {
         }
     }
 
-    LaunchedEffect(Unit) {
-        if (isDesktop) return@LaunchedEffect
-        AppForegroundMonitor.events().collect { visibility ->
-            partyAppInBackground = visibility == AppVisibility.Background
-        }
-    }
-
     LaunchedEffect(partyId) {
         if (partyId == null) {
             clearPartyNudge()
@@ -361,7 +309,6 @@ internal fun PlayerScreenRuntime.BindPartyEffects() {
         var lastCorrection: TimeMark? = null
         var lastSeq: Pair<Long, String?>? = null
         var lastStatus: Triple<PartyMemberStatus, String, Long?>? = null
-        var wasInBackground = false
         var publishedInitial = false
         var seekLeadMs = 0L
         var measureSeekLead = false
@@ -370,16 +317,11 @@ internal fun PlayerScreenRuntime.BindPartyEffects() {
             delay(PARTY_TICK)
             val party = PartyRepository.state.value.party ?: break
             val snapshot = playbackSnapshot
-            val awayFromPlayback = partyAppInBackground &&
-                (playerController as? PlayerSystemControlSource)?.keepsPlaybackInBackground != true
-            val resumedFromBackground = wasInBackground && !partyAppInBackground
-            wasInBackground = partyAppInBackground
-            if (resumedFromBackground) lastSeq = null
             val behindGap = PartyRepository.playback.value
                 ?.takeIf { partyBehind && party.media.key == partyKey }
                 ?.let { PartySync.expectedPositionMs(it, PartyRepository.nowMs(), snapshot.durationMs) - currentPlaybackPositionMs() }
             val status = when {
-                errorMessage != null || awayFromPlayback -> PartyMemberStatus.Browsing
+                errorMessage != null -> PartyMemberStatus.Browsing
                 behindGap != null -> PartyMemberStatus.Behind
                 !initialLoadCompleted -> PartyMemberStatus.Loading
                 snapshot.isLoading && !snapshot.isEnded -> {
@@ -402,7 +344,7 @@ internal fun PlayerScreenRuntime.BindPartyEffects() {
             }
 
             val controller = playerController
-            if (party.media.key != partyKey || controller == null || errorMessage != null || awayFromPlayback) {
+            if (party.media.key != partyKey || controller == null || errorMessage != null) {
                 clearPartyNudge()
                 continue
             }

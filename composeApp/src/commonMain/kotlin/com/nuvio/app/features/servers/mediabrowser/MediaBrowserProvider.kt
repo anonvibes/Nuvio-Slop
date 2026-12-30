@@ -634,7 +634,7 @@ internal abstract class MediaBrowserProvider(
         const val MAX_STREAMING_BITRATE = 1_000_000_000L
         const val TITLE_LOOKUP_LIMIT = 20
         const val LIST_FIELDS = "Overview,Genres,ProviderIds,PremiereDate"
-        const val DETAIL_FIELDS = "Overview,Genres,ProviderIds,People,Studios,PremiereDate,EndDate"
+        const val DETAIL_FIELDS = "Overview,Genres,ProviderIds,People,PremiereDate,EndDate"
         val TEXT_SUBTITLES = listOf("srt", "subrip", "ass", "ssa", "vtt", "webvtt")
         val IMAGE_SUBTITLES = listOf("pgssub", "dvdsub", "dvbsub")
         val EMBEDDED_SUBTITLES = TEXT_SUBTITLES + "mov_text" + IMAGE_SUBTITLES

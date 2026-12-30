@@ -4,9 +4,7 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.features.addons.AddonRepository
 import com.nuvio.app.features.addons.enabledAddons
-import com.nuvio.app.features.debrid.DirectDebridStreamPreparer
 import com.nuvio.app.features.debrid.DebridSettingsRepository
-import com.nuvio.app.features.debrid.DebridStreamPresentation
 import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.features.plugins.PluginRepository
@@ -33,7 +31,6 @@ object StreamsRepository {
     val uiState: StateFlow<StreamsUiState> = _uiState.asStateFlow()
 
     private var activeJob: Job? = null
-    private var activeRequestKey: String? = null
     /** The saved link offered to the current search, and the key it is saved under. */
     private var reusedLink: Pair<StreamItem, String>? = null
 
@@ -46,35 +43,8 @@ object StreamsRepository {
     ): String =
         "$type::$videoId::$season::$episode::$manualSelection"
 
-    fun load(type: String, videoId: String, parentMetaId: String? = null, season: Int? = null, episode: Int? = null, manualSelection: Boolean = false, contentTitle: String? = null) {
-        PluginRepository.setLocalPluginSearchPaused(false)
-        load(
-            type = type,
-            videoId = videoId,
-            parentMetaId = parentMetaId,
-            season = season,
-            episode = episode,
-            manualSelection = manualSelection,
-            contentTitle = contentTitle,
-            forceRefresh = false,
-        )
-    }
-
     fun reload(type: String, videoId: String, parentMetaId: String? = null, season: Int? = null, episode: Int? = null, manualSelection: Boolean = false, contentTitle: String? = null) {
         PluginRepository.setLocalPluginSearchPaused(false)
-        load(
-            type = type,
-            videoId = videoId,
-            parentMetaId = parentMetaId,
-            season = season,
-            episode = episode,
-            manualSelection = manualSelection,
-            contentTitle = contentTitle,
-            forceRefresh = true,
-        )
-    }
-
-    private fun load(type: String, videoId: String, parentMetaId: String?, season: Int?, episode: Int?, manualSelection: Boolean, contentTitle: String?, forceRefresh: Boolean) {
         val pluginUiState = if (AppFeaturePolicy.pluginsEnabled) {
             PluginRepository.initialize()
             PluginRepository.uiState.value
@@ -88,18 +58,6 @@ object StreamsRepository {
             episode = episode,
             manualSelection = manualSelection,
         )
-        val requestKey = "$requestToken::pluginsGrouped=${pluginUiState.groupStreamsByRepository}::title=$contentTitle::titlePreference=${DebridSettingsRepository.snapshot().streamPreferences.preferMatchingReleaseTitles}"
-        val currentState = _uiState.value
-        if (
-            !forceRefresh &&
-            activeRequestKey == requestKey &&
-            (currentState.groups.isNotEmpty() || currentState.emptyStateReason != null || currentState.isAnyLoading)
-        ) {
-            log.d { "Skipping stream reload for unchanged request type=$type id=$videoId" }
-            return
-        }
-
-        activeRequestKey = requestKey
         activeJob?.cancel()
         reusedLink = null
         _uiState.value = StreamsUiState(requestToken = requestToken, contentVideoId = videoId)
@@ -146,18 +104,12 @@ object StreamsRepository {
         val embeddedStreams = MetaDetailsRepository.findEmbeddedStreams(videoId)
         if (embeddedStreams.isNotEmpty()) {
             log.d { "Using ${embeddedStreams.size} embedded streams for type=$type id=$videoId" }
-            val group = AddonStreamGroup(
-                addonName = embeddedStreams.first().addonName,
-                addonId = "embedded",
-                streams = com.nuvio.app.features.streams.StreamTitlePreference.order(
-                    embeddedStreams, contentTitle, debridSettings.streamPreferences.preferMatchingReleaseTitles,
-                ),
-                isLoading = false,
+            val presentedGroup = embeddedStreamGroup(
+                embeddedStreams,
+                contentTitle,
+                debridSettings.streamPreferences.preferMatchingReleaseTitles,
+                streamBadgeRules,
             )
-            val presentedGroup = StreamBadgePresentation.apply(
-                groups = listOf(group),
-                rules = streamBadgeRules,
-            ).firstOrNull() ?: group
             _uiState.value = StreamsUiState(
                 requestToken = requestToken,
                 groups = listOf(presentedGroup),
@@ -169,7 +121,7 @@ object StreamsRepository {
         }
 
         val isNativeServerRequest = ServerStreams.isNativeRequest(videoId)
-        val serverSources = ServerStreams.sources(type, videoId, season, episode, forceRefresh)
+        val serverSources = ServerStreams.sources(type, videoId, season, episode, forceRefresh = true)
         val preferredGroupIds = serverSources.filter { it.preferred }.mapTo(mutableSetOf()) { it.addonId }
         val installedAddons = if (isNativeServerRequest) emptyList() else AddonRepository.uiState.value.addons.enabledAddons()
         val pluginScrapers = if (AppFeaturePolicy.pluginsEnabled && !isNativeServerRequest) {
@@ -217,7 +169,6 @@ object StreamsRepository {
             return
         }
 
-        // Initialise loading placeholders
         val searchTargets = StreamSearchTargets(
             type = type,
             videoId = videoId,
@@ -266,12 +217,9 @@ object StreamsRepository {
         )
 
         val searchStarted = TimeSource.Monotonic.markNow()
-        log.i { "Stream search started: type=$type video=$videoId sources=${initialGroups.size} fresh=$forceRefresh" }
+        log.i { "Stream search started: type=$type video=$videoId sources=${initialGroups.size} fresh=true" }
         val searchJob = scope.launch {
-            val pluginRemainingByAddonId = pluginProviderGroups
-                .associate { it.addonId to it.scrapers.size }
-                .toMutableMap()
-            val pluginFirstErrorByAddonId = mutableMapOf<String, String>()
+            val pluginResults = PluginResultMerger(pluginProviderGroups)
 
             val installedAddonNames = installedAddonOrder.toSet()
             // Data Saver turns file sizes into bitrates with the runtime, from the details already loaded.
@@ -335,14 +283,7 @@ object StreamsRepository {
                     )
                     // Filename match
                     if (persistedFilename != null) {
-                        val nextFilename = run {
-                            val extracted = FilenameEpisodeMatcher.extractSeasonEpisode(persistedFilename)
-                            if (extracted != null) {
-                                FilenameEpisodeMatcher.buildNextFilename(
-                                    persistedFilename, extracted.first, extracted.second, season, episode ?: 0
-                                ) ?: persistedFilename
-                            } else persistedFilename
-                        }
+                        val nextFilename = FilenameEpisodeMatcher.nextFilename(persistedFilename, season, episode ?: 0)
                         val bingeAndFilename = allStreams.firstOrNull { stream ->
                             stream.behaviorHints.bingeGroup == persistedBingeGroup &&
                                 FilenameEpisodeMatcher.matches(stream.behaviorHints.filename, nextFilename)
@@ -401,36 +342,14 @@ object StreamsRepository {
                 }
             }
 
-            fun presentStreamGroup(group: AddonStreamGroup): AddonStreamGroup {
+            fun presentGroup(group: AddonStreamGroup): AddonStreamGroup {
                 log.i { "Stream presentation started: video=$videoId source=${group.addonName} count=${group.streams.size}" }
-                val badgeGroup = StreamBadgePresentation.apply(
-                    groups = listOf(group),
-                    rules = streamBadgeRules,
-                ).firstOrNull() ?: group
-                return DebridStreamPresentation.apply(
-                    groups = listOf(badgeGroup),
-                    settings = debridSettings,
-                    contentTitle = contentTitle,
-                ).firstOrNull() ?: badgeGroup
+                return presentStreamGroup(group, streamBadgeRules, debridSettings, contentTitle)
             }
 
-            fun publishAddonGroup(group: AddonStreamGroup) {
-                log.i { "Stream results published: video=$videoId source=${group.addonName} count=${group.streams.size} loading=${group.isLoading} failed=${group.error != null} elapsedMs=${searchStarted.elapsedNow().inWholeMilliseconds}" }
-                _uiState.update { current ->
-                    val updated = StreamAutoPlaySelector.orderAddonStreams(
-                        groups = current.groups.map { currentGroup ->
-                            if (currentGroup.addonId == group.addonId) group else currentGroup
-                        },
-                        installedOrder = installedAddonOrder,
-                        preferredGroupIds = preferredGroupIds,
-                    )
-                    val anyLoading = updated.any { it.isLoading }
-                    current.copy(
-                        groups = updated,
-                        isAnyLoading = anyLoading,
-                        emptyStateReason = updated.toEmptyStateReason(anyLoading),
-                    )
-                }
+            // [transform] runs inside the update, so it always merges into the current group.
+            fun publishGroup(addonId: String, transform: (AddonStreamGroup) -> AddonStreamGroup) {
+                _uiState.update { it.withGroupUpdated(addonId, installedAddonOrder, preferredGroupIds, transform) }
                 updateAutoPlayAfterStreamsChanged()
             }
 
@@ -480,58 +399,19 @@ object StreamsRepository {
             StreamSearchSessions.search(
                 profileId = ProfileRepository.activeProfileId,
                 targets = searchTargets,
-                forceRefresh = forceRefresh,
+                forceRefresh = true,
             ).collect { completion ->
                 when (completion) {
                     is StreamLoadCompletion.Addon -> {
                         val result = completion.group
-                        publishAddonGroup(presentStreamGroup(result))
+                        val group = presentGroup(result)
+                        log.i { "Stream results published: video=$videoId source=${group.addonName} count=${group.streams.size} loading=${group.isLoading} failed=${group.error != null} elapsedMs=${searchStarted.elapsedNow().inWholeMilliseconds}" }
+                        publishGroup(group.addonId) { group }
                     }
 
                     is StreamLoadCompletion.PluginScraper -> {
-                        val remaining = (pluginRemainingByAddonId[completion.addonId] ?: 1) - 1
-                        pluginRemainingByAddonId[completion.addonId] = remaining.coerceAtLeast(0)
-                        if (!completion.error.isNullOrBlank() && pluginFirstErrorByAddonId[completion.addonId].isNullOrBlank()) {
-                            pluginFirstErrorByAddonId[completion.addonId] = completion.error
-                        }
-
-                        _uiState.update { current ->
-                            val updated = StreamAutoPlaySelector.orderAddonStreams(
-                                groups = current.groups.map { group ->
-                                    if (group.addonId != completion.addonId) {
-                                        group
-                                    } else {
-                                        val mergedStreams = if (completion.streams.isEmpty()) {
-                                            group.streams
-                                        } else {
-                                            (group.streams + completion.streams).sortedForGroupedDisplay()
-                                        }
-                                        val stillLoading = remaining > 0
-                                        val finalError = if (mergedStreams.isEmpty() && !stillLoading) {
-                                            pluginFirstErrorByAddonId[completion.addonId]
-                                        } else {
-                                            null
-                                        }
-                                        presentStreamGroup(
-                                            group.copy(
-                                                streams = mergedStreams,
-                                                isLoading = stillLoading,
-                                                error = finalError,
-                                            ),
-                                        )
-                                    }
-                                },
-                                installedOrder = installedAddonOrder,
-                                preferredGroupIds = preferredGroupIds,
-                            )
-                            val anyLoading = updated.any { it.isLoading }
-                            current.copy(
-                                groups = updated,
-                                isAnyLoading = anyLoading,
-                                emptyStateReason = updated.toEmptyStateReason(anyLoading),
-                            )
-                        }
-                        updateAutoPlayAfterStreamsChanged()
+                        val merge = pluginResults.merge(completion)
+                        publishGroup(completion.addonId) { presentGroup(merge(it)) }
                     }
 
                 }
@@ -541,27 +421,7 @@ object StreamsRepository {
             _uiState.update { it.withoutPendingGroups() }
 
             launch {
-                DirectDebridStreamPreparer.prepare(
-                    streams = _uiState.value.groups
-                        .filter { it.addonId in installedAddonIds }
-                        .flatMap { it.streams },
-                    season = season,
-                    episode = episode,
-                    playerSettings = playerSettings,
-                    installedAddonNames = installedAddonNames,
-                ) { original, prepared ->
-                    _uiState.update { current ->
-                        current.copy(
-                            groups = DirectDebridStreamPreparer.replacePreparedStream(
-                                groups = current.groups,
-                                original = original,
-                                prepared = prepared,
-                                eligibleGroupIds = installedAddonIds,
-                            ),
-                        )
-                    }
-                    updateAutoPlayAfterStreamsChanged()
-                }
+                _uiState.prepareDirectDebridStreams(installedAddonIds, season, episode, playerSettings, installedAddonNames)
             }
 
             if (isDirectAutoPlayFlow && !autoSelectTriggered) {
@@ -597,7 +457,6 @@ object StreamsRepository {
     }
 
     fun consumeAutoPlay() {
-        activeRequestKey = null
         _uiState.update {
             it.copy(
                 autoPlayStream = null,
@@ -637,36 +496,14 @@ object StreamsRepository {
         PluginRepository.setLocalPluginSearchPaused(true)
         activeJob?.cancel()
         activeJob = null
-        _uiState.update { current ->
-            if (!current.isAnyLoading && current.groups.none { it.isLoading }) {
-                current
-            } else {
-                val updatedGroups = current.groups.map { group ->
-                    if (group.isLoading) group.copy(isLoading = false) else group
-                }
-                current.copy(
-                    groups = updatedGroups,
-                    isAnyLoading = false,
-                    emptyStateReason = if (updatedGroups.isEmpty()) {
-                        current.emptyStateReason
-                    } else {
-                        updatedGroups.toEmptyStateReason(anyLoading = false)
-                    },
-                )
-            }
-        }
+        _uiState.update { it.withoutPendingGroups() }
     }
 
     fun clear() {
         PluginRepository.setLocalPluginSearchPaused(true)
         activeJob?.cancel()
         activeJob = null
-        activeRequestKey = null
         _uiState.value = StreamsUiState()
-    }
-
-    fun setOverlayVisible(visible: Boolean, message: String? = null) {
-        _uiState.update { it.copy(showDirectAutoPlayOverlay = visible, overlayMessage = message) }
     }
 }
 

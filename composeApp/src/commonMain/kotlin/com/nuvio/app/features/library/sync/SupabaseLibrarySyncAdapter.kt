@@ -3,6 +3,7 @@ package com.nuvio.app.features.library.sync
 import com.nuvio.app.core.network.SupabaseProvider
 import com.nuvio.app.core.sync.putSyncOriginClientId
 import com.nuvio.app.features.home.PosterShape
+import com.nuvio.app.features.home.toPosterShape
 import com.nuvio.app.features.library.LibraryItem
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.rpc
@@ -159,7 +160,7 @@ internal fun LibrarySyncFields.toLibraryItem(): LibraryItem =
         releaseInfo = releaseInfo,
         imdbRating = imdbRating?.toString(),
         genres = genres,
-        posterShape = posterShape.toPosterShape(),
+        posterShape = posterShape.trim().toPosterShape(),
         addonBaseUrl = addonBaseUrl,
         savedAtEpochMs = addedAt,
     )
@@ -180,13 +181,6 @@ internal fun LibraryItem.toSyncItem(): LibrarySyncItem =
         addonBaseUrl = addonBaseUrl,
         addedAt = savedAtEpochMs,
     )
-
-private fun String.toPosterShape(): PosterShape =
-    when (trim().uppercase()) {
-        "LANDSCAPE" -> PosterShape.Landscape
-        "SQUARE" -> PosterShape.Square
-        else -> PosterShape.Poster
-    }
 
 private fun PosterShape.toSyncName(): String =
     when (this) {

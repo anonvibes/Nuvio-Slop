@@ -20,11 +20,10 @@ internal fun calendarTargets(
     library: List<LibraryItem>,
     progress: List<WatchProgressEntry>,
     nowMs: Long,
-    isDropped: (String) -> Boolean = { false },
-    watched: List<WatchedItem> = emptyList(),
-    siblings: Map<String, Set<String>> = emptyMap(),
-    upcomingIds: Set<String> = emptySet(),
-    limit: Int = CALENDAR_MAX_TARGETS,
+    isDropped: (String) -> Boolean,
+    watched: List<WatchedItem>,
+    siblings: Map<String, Set<String>>,
+    upcomingIds: Set<String>,
 ): List<CalendarTarget> {
     val targets = ArrayList<CalendarTarget>()
     val followedIds = HashSet<String>()
@@ -76,13 +75,13 @@ internal fun calendarTargets(
     activeLibrary.forEach { follow(it.toCalendarTarget()) }
     history.forEach { (_, target) -> follow(target) }
     completedLibrary.forEach { follow(it.toCalendarTarget()) }
-    val upcomingPastLimit = targets.drop(limit).filter { target ->
+    val upcomingPastLimit = targets.drop(CALENDAR_MAX_TARGETS).filter { target ->
         siblings.validSiblingIds(target.contentId).any { it in upcomingIds }
     }
-    return targets.take(limit) + upcomingPastLimit
+    return targets.take(CALENDAR_MAX_TARGETS) + upcomingPastLimit
 }
 
-private fun LibraryItem.toCalendarTarget(): CalendarTarget = CalendarTarget(
+internal fun LibraryItem.toCalendarTarget(): CalendarTarget = CalendarTarget(
     contentId = id,
     contentType = type,
     name = name,

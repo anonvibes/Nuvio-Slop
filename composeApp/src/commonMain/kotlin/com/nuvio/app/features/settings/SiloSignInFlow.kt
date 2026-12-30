@@ -55,9 +55,7 @@ internal class SiloSignInFlow(
     private val provider: SiloProvider,
     private val scope: CoroutineScope,
     private val onConnected: (ServerConnection) -> Unit,
-    private val cleanup: CoroutineScope = CleanupScope,
     private val clock: () -> Long = { Clock.System.now().toEpochMilliseconds() },
-    private val pending: PendingSiloCode = PendingSiloCode(),
 ) {
     private val mutableState = MutableStateFlow(SiloSignInState())
     val state: StateFlow<SiloSignInState> = mutableState.asStateFlow()
@@ -65,6 +63,7 @@ internal class SiloSignInFlow(
     private var job: Job? = null
     private var codeJob: Job? = null
     private var tokens: SiloTokens? = null
+    private val pending = PendingSiloCode()
 
     /** Picks up a code that was still waiting for approval when the app was closed. */
     fun start() {
@@ -361,14 +360,14 @@ internal class SiloSignInFlow(
         if (state.codePhase != SiloCodePhase.WAITING) return
         pending.clear()
         mutableState.update { it.copy(code = null) }
-        cleanup.launch { provider.cancelCode(server, code) }
+        CleanupScope.launch { provider.cancelCode(server, code) }
     }
 
     private fun abandon() {
         val signedIn = tokens ?: return
         val server = mutableState.value.server ?: return
         tokens = null
-        cleanup.launch { provider.abandon(server, signedIn) }
+        CleanupScope.launch { provider.abandon(server, signedIn) }
     }
 
     private fun fail(error: Exception) {
@@ -389,10 +388,10 @@ internal class SiloSignInFlow(
 private val CleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
 /** A code still waiting for approval, kept so it survives the app being closed while the browser is open. */
-internal open class PendingSiloCode {
+internal class PendingSiloCode {
     class Saved(val address: String, val code: SiloCode)
 
-    open fun load(): Saved? = runCatching {
+    fun load(): Saved? = runCatching {
         ServerStorage.read(KEY)?.let { json.decodeFromString(Wire.serializer(), it) }?.let { wire ->
             Saved(
                 address = wire.address,
@@ -409,7 +408,7 @@ internal open class PendingSiloCode {
         }
     }.getOrNull()
 
-    open fun save(address: String, code: SiloCode) {
+    fun save(address: String, code: SiloCode) {
         val wire = Wire(
             address = address,
             deviceCode = code.deviceCode,
@@ -423,7 +422,7 @@ internal open class PendingSiloCode {
         runCatching { ServerStorage.write(KEY, json.encodeToString(Wire.serializer(), wire)) }
     }
 
-    open fun clear() {
+    fun clear() {
         runCatching { ServerStorage.write(KEY, null) }
     }
 

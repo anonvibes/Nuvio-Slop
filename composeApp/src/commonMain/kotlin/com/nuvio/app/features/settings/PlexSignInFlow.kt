@@ -61,7 +61,6 @@ internal class PlexSignInFlow(
     private val scope: CoroutineScope,
     private val onConnected: (ServerConnection) -> Unit,
     private val clock: () -> Long = { Clock.System.now().toEpochMilliseconds() },
-    private val pending: PendingPlexPin = PendingPlexPin(),
 ) {
     private val mutableState = MutableStateFlow(PlexSignInState())
     val state: StateFlow<PlexSignInState> = mutableState.asStateFlow()
@@ -71,7 +70,7 @@ internal class PlexSignInFlow(
 
     /** Picks up a browser sign-in that was still waiting when the app was closed, or starts a new one. */
     fun start() {
-        val saved = pending.load()?.takeIf { it.expiresAtMs > clock() }
+        val saved = PendingPlexPin.load()?.takeIf { it.expiresAtMs > clock() }
         if (saved == null) {
             newCode(PlexCodeMode.BROWSER)
             return
@@ -90,7 +89,7 @@ internal class PlexSignInFlow(
     fun newCode(mode: PlexCodeMode = mutableState.value.mode) {
         job?.cancel()
         owner = null
-        pending.clear()
+        PendingPlexPin.clear()
         mutableState.value = PlexSignInState(mode = mode)
         job = scope.launch { runCode(mode, first = null) }
     }
@@ -109,7 +108,7 @@ internal class PlexSignInFlow(
                 return
             }
             next = null
-            if (mode == PlexCodeMode.BROWSER) pending.save(pin)
+            if (mode == PlexCodeMode.BROWSER) PendingPlexPin.save(pin)
             mutableState.update {
                 it.copy(
                     pin = pin,
@@ -120,12 +119,12 @@ internal class PlexSignInFlow(
             }
             val token = awaitLink(pin)
             if (token != null) {
-                pending.clear()
+                PendingPlexPin.clear()
                 linked(token)
                 return
             }
         }
-        pending.clear()
+        PendingPlexPin.clear()
         mutableState.update { it.copy(codePhase = PlexCodePhase.EXPIRED) }
     }
 
@@ -267,27 +266,25 @@ internal class PlexSignInFlow(
 }
 
 /** The browser sign-in still waiting for approval, kept so it survives the app being closed while the browser is open. */
-internal open class PendingPlexPin {
-    open fun load(): PlexPin? = runCatching {
+private object PendingPlexPin {
+    private const val KEY = "plex.pending_sign_in"
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun load(): PlexPin? = runCatching {
         ServerStorage.read(KEY)?.let { json.decodeFromString(Saved.serializer(), it) }
             ?.let { PlexPin(it.id, it.code, it.expiresAtMs, strong = true) }
     }.getOrNull()
 
-    open fun save(pin: PlexPin) {
+    fun save(pin: PlexPin) {
         runCatching {
             ServerStorage.write(KEY, json.encodeToString(Saved.serializer(), Saved(pin.id, pin.code, pin.expiresAtMs)))
         }
     }
 
-    open fun clear() {
+    fun clear() {
         runCatching { ServerStorage.write(KEY, null) }
     }
 
     @Serializable
     private class Saved(val id: Long, val code: String, val expiresAtMs: Long)
-
-    private companion object {
-        const val KEY = "plex.pending_sign_in"
-        val json = Json { ignoreUnknownKeys = true }
-    }
 }

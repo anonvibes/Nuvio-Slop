@@ -90,10 +90,6 @@ object ProfileSettingsSync {
     @Volatile
     private var skipNextPushSignature: String? = null
 
-    /** Last TMDB preference payload written to (or read from) the kids profile's shared bucket. */
-    @Volatile
-    private var lastKidsTmdbSignature: Pair<Int, String>? = null
-
     private var observeJob: Job? = null
 
     private val profileSettingsPlatform: String
@@ -111,7 +107,6 @@ object ProfileSettingsSync {
         observeJob?.cancel()
         observeJob = null
         skipNextPushSignature = null
-        lastKidsTmdbSignature = null
         ProviderCredentialSync.clearAccountState()
         MediaServerSync.clearAccountState()
     }
@@ -119,7 +114,6 @@ object ProfileSettingsSync {
     fun onProfileChanged() {
         if (observeJob?.isActive != true) return
         skipNextPushSignature = currentObservedStateSignature()
-        lastKidsTmdbSignature = null
         ProviderCredentialSync.onProfileChanged()
     }
 
@@ -138,39 +132,26 @@ object ProfileSettingsSync {
                 val captured = ProfileRepository.settingsGuard.capture { exportSettingsBlob() }
                 if (captured.token.profileId != profileId) return@withLock false
                 val localBlob = captured.value
-                if (ProfileRepository.activeProfileId != profileId) return@withLock false
                 val localSignature = buildSignature(localBlob)
 
-                val directRemoteJson = fetchRemoteSettingsJson(profileId)
+                val remoteJson = fetchPlatformSettingsJson(profileId)
                 if (ProfileRepository.activeProfileId != profileId) return@withLock false
-                val inheritedFromPrimary = !com.nuvio.app.core.network.OFFICIAL_NUVIO_SERVER && directRemoteJson == null && profileId != PRIMARY_PROFILE_ID
-                val remoteJson = directRemoteJson ?: if (inheritedFromPrimary) {
-                    fetchRemoteSettingsJson(PRIMARY_PROFILE_ID)
-                } else {
-                    null
-                }
 
                 // A new platform may have no settings blob yet, while the profile's
                 // shared TMDB preferences already exist. Still pull those, preserving
                 // this device's other settings when there is no platform blob.
                 val baseJson = remoteJson ?: json.encodeToJsonElement(MobileProfileSettingsBlob.serializer(), localBlob).jsonObject
-                val effectiveRemoteJson = applyKidsTmdbShare(profileId, baseJson, inheritedFromPrimary)
 
                 isApplyingRemoteBlob = true
                 try {
                     val remoteBlob = runCatching {
-                        json.decodeFromJsonElement(MobileProfileSettingsBlob.serializer(), effectiveRemoteJson)
+                        json.decodeFromJsonElement(MobileProfileSettingsBlob.serializer(), baseJson)
                     }.getOrElse { error ->
                         log.e(error) { "pull(profileId=$profileId) — failed to decode remote settings blob" }
                         return@withLock false
                     }
                     val remoteSignature = buildSignature(remoteBlob)
                     if (remoteSignature == localSignature) {
-                        if (inheritedFromPrimary) {
-                            pushToRemoteLocked(profileId, remoteBlob)
-                            log.i { "pull(profileId=$profileId) — seeded matching settings from primary profile" }
-                            return@withLock true
-                        }
                         log.d { "pull(profileId=$profileId) — remote matches local" }
                         return@withLock false
                     }
@@ -185,20 +166,11 @@ object ProfileSettingsSync {
                         }
                     }
                     if (!applied) return@withLock false
-                    if (inheritedFromPrimary) {
-                        pushToRemoteLocked(profileId, remoteBlob)
-                    }
                 } finally {
                     isApplyingRemoteBlob = false
                 }
 
-                log.i {
-                    if (inheritedFromPrimary) {
-                        "pull(profileId=$profileId) — inherited and saved primary profile settings"
-                    } else {
-                        "pull(profileId=$profileId) — applied remote settings blob"
-                    }
-                }
+                log.i { "pull(profileId=$profileId) — applied remote settings blob" }
                 true
             } catch (error: Exception) {
                 log.e(error) { "pull(profileId=$profileId) — FAILED" }
@@ -217,35 +189,23 @@ object ProfileSettingsSync {
     }
 
     private suspend fun pushCurrentProfileToRemoteLocked(expectedProfileId: Int? = null): Boolean {
-        return run {
-            runCatching {
-                val captured = ProfileRepository.settingsGuard.capture {
-                    exportSettingsBlob() to TmdbSettingsStorage.loadPendingPreferences(ProfileRepository.activeProfileId)
-                }
-                val profileId = captured.token.profileId
-                if (expectedProfileId != null && profileId != expectedProfileId) return@runCatching false
-                val (blob, pending) = captured.value
-                // Capture the complete TMDB payload before the first suspension.
-                // A profile switch while the platform RPC is in flight must not
-                // publish the next profile's preferences into this profile's bucket.
-                uploadProfileSettingsSnapshot(
-                    profileId, blob,
-                    captureTmdb = { tmdbSettingsWithPreferences(
-                        blob.features.tmdbSettings,
-                        blob.features.tmdbSettings.decodeSyncBoolean("tmdb_enabled") ?: isKidsProfile(profileId),
-                        blob.features.tmdbSettings.decodeSyncBoolean("tmdb_use_credits") ?: !isKidsProfile(profileId),
-                    ) },
-                    pushSettings = ::pushToRemoteLocked,
-                    pushTmdb = ::publishKidsTmdbLocked,
-                )
-                ProfileRepository.settingsGuard.withLock {
-                    if (pending != null && TmdbSettingsStorage.loadPendingPreferences(profileId) == pending) TmdbSettingsStorage.savePendingPreferences(profileId, null)
-                }
-                true
-            }.onFailure { error ->
-                log.e(error) { "pushCurrentProfileToRemote() — FAILED" }
-            }.getOrDefault(false)
-        }
+        return runCatching {
+            val captured = ProfileRepository.settingsGuard.capture {
+                exportSettingsBlob() to TmdbSettingsStorage.loadPendingPreferences(ProfileRepository.activeProfileId)
+            }
+            val profileId = captured.token.profileId
+            if (expectedProfileId != null && profileId != expectedProfileId) return@runCatching false
+            // Blob and profile id were captured together, so a profile switch during the
+            // upload cannot publish the next profile's preferences under this one.
+            val (blob, pending) = captured.value
+            pushToRemoteLocked(profileId, blob)
+            ProfileRepository.settingsGuard.withLock {
+                if (pending != null && TmdbSettingsStorage.loadPendingPreferences(profileId) == pending) TmdbSettingsStorage.savePendingPreferences(profileId, null)
+            }
+            true
+        }.onFailure { error ->
+            log.e(error) { "pushCurrentProfileToRemote() — FAILED" }
+        }.getOrDefault(false)
     }
 
     /**
@@ -286,9 +246,9 @@ object ProfileSettingsSync {
             val blob = exportSettingsBlob()
             return blob.takeIf { ProfileRepository.activeProfileId == sourceProfileId }
         }
-        val direct = fetchRemoteSettingsJson(sourceProfileId)
+        val direct = fetchPlatformSettingsJson(sourceProfileId)
         val sourceJson = direct
-            ?: if (sourceProfileId != PRIMARY_PROFILE_ID) fetchRemoteSettingsJson(PRIMARY_PROFILE_ID) else null
+            ?: if (sourceProfileId != PRIMARY_PROFILE_ID) fetchPlatformSettingsJson(PRIMARY_PROFILE_ID) else null
         if (sourceJson == null) {
             log.i { "seedProfileFrom(source=$sourceProfileId) — no settings blob found" }
             return null
@@ -329,7 +289,6 @@ object ProfileSettingsSync {
                 pushSettingsBlob(profileId, withSharedTmdbSettings(otherBlob, shared), otherPlatform)
             }
             TmdbSettingsStorage.saveKidsProfileSettings(profileId, null, enabled, useCredits, useProductions, useNetworks)
-            rememberKidsTmdb(profileId, shared)
             if (active) TmdbSettingsRepository.onProfileChanged()
         }
     }
@@ -387,20 +346,10 @@ object ProfileSettingsSync {
     }
 
     private suspend fun pushToRemoteLocked(profileId: Int, blob: MobileProfileSettingsBlob) {
-        val params = buildJsonObject {
-            put("p_profile_id", profileId)
-            put("p_platform", profileSettingsPlatform)
-            put("p_settings_json", json.encodeToJsonElement(MobileProfileSettingsBlob.serializer(), blob))
-            putSyncOriginClientId()
-        }
-        SupabaseProvider.client.postgrest.rpc("sync_push_profile_settings_blob", params)
-        log.d { "pushToRemoteLocked(profileId=$profileId) — success" }
+        pushSettingsBlob(profileId, json.encodeToJsonElement(MobileProfileSettingsBlob.serializer(), blob).jsonObject, profileSettingsPlatform)
     }
 
-    private suspend fun fetchRemoteSettingsJson(profileId: Int): JsonObject? =
-        fetchPlatformSettingsJson(profileId, profileSettingsPlatform)
-
-    private suspend fun fetchPlatformSettingsJson(profileId: Int, platform: String): JsonObject? {
+    private suspend fun fetchPlatformSettingsJson(profileId: Int, platform: String = profileSettingsPlatform): JsonObject? {
         val params = buildJsonObject {
             put("p_profile_id", profileId)
             put("p_platform", platform)
@@ -411,10 +360,6 @@ object ProfileSettingsSync {
 
     private fun isKidsProfile(profileId: Int): Boolean =
         ProfileRepository.state.value.profiles.firstOrNull { it.profileIndex == profileId }?.kidsEnabled == true
-
-    private fun rememberKidsTmdb(profileId: Int, settings: JsonObject) {
-        lastKidsTmdbSignature = profileId to settings.toString()
-    }
 
     private suspend fun pushSettingsBlob(profileId: Int, blob: JsonObject, platform: String) {
         SupabaseProvider.client.postgrest.rpc("sync_push_profile_settings_blob", buildJsonObject {
@@ -427,52 +372,6 @@ object ProfileSettingsSync {
 
     private suspend fun writeSharedKidsTmdb(profileId: Int, settings: JsonObject) {
         pushSettingsBlob(profileId, sharedTmdbRecord(settings), KIDS_TMDB_SHARED_SYNC_PLATFORM)
-    }
-
-    /** Publish this profile's TMDB choices so a fresh device or platform agrees on its next pull. */
-    private suspend fun publishKidsTmdbLocked(profileId: Int, settings: JsonObject) {
-        if (com.nuvio.app.core.network.OFFICIAL_NUVIO_SERVER) return
-        if (profileId to settings.toString() == lastKidsTmdbSignature) return
-        writeSharedKidsTmdb(profileId, settings)
-        rememberKidsTmdb(profileId, settings)
-    }
-
-    /**
-     * Overlay shared TMDB preferences onto this platform's blob. Retain the existing bucket
-     * name for compatibility. When the shared bucket
-     * does not exist yet, migrate legacy platform blobs first: any explicit "on"/"casts off"
-     * wins over a copied default from the other platform, and missing preferences use the kids
-     * setup defaults (enrichment on, cast/credits off).
-     */
-    private suspend fun applyKidsTmdbShare(
-        profileId: Int,
-        remoteJson: JsonObject,
-        remoteIsInherited: Boolean,
-    ): JsonObject {
-        if (com.nuvio.app.core.network.OFFICIAL_NUVIO_SERVER) return remoteJson
-        return runCatching {
-            val shared = sharedTmdbSettings(fetchPlatformSettingsJson(profileId, KIDS_TMDB_SHARED_SYNC_PLATFORM))
-            if (shared != null) {
-                rememberKidsTmdb(profileId, shared)
-                return@runCatching withSharedTmdbSettings(remoteJson, shared)
-            }
-            val otherPlatform = if (profileSettingsPlatform == DESKTOP_SYNC_PLATFORM) MOBILE_SYNC_PLATFORM else DESKTOP_SYNC_PLATFORM
-            val platformBlobs = listOf(profileSettingsPlatform, otherPlatform).mapNotNull { platform ->
-                if (platform == profileSettingsPlatform) {
-                    remoteJson.takeUnless { remoteIsInherited }
-                } else {
-                    fetchPlatformSettingsJson(profileId, platform)
-                }
-            }
-            val migrated = migratedTmdbSettings(platformBlobs, isKidsProfile(profileId))
-            writeSharedKidsTmdb(profileId, migrated)
-            rememberKidsTmdb(profileId, migrated)
-            log.i { "pull(profileId=$profileId) — migrated TMDB preferences to the shared bucket" }
-            withSharedTmdbSettings(remoteJson, migrated)
-        }.getOrElse { error ->
-            log.w(error) { "pull(profileId=$profileId) — shared TMDB settings could not be applied" }
-            remoteJson
-        }
     }
 
     private fun exportSettingsBlob(): MobileProfileSettingsBlob = ProfileRepository.settingsGuard.withLock { exportSettingsBlobLocked() }

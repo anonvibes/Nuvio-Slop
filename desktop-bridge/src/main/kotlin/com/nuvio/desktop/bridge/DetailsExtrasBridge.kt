@@ -4,6 +4,7 @@ import com.nuvio.app.features.details.MetaCompany
 import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.details.MetaExternalRating
 import com.nuvio.app.features.details.releaseState
+import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.details.MetaLink
 import com.nuvio.app.features.details.MetaPerson
 import com.nuvio.app.features.details.MetaTrailer
@@ -18,7 +19,6 @@ import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.features.watchprogress.ContinueWatchingPreferencesRepository
 import com.nuvio.app.features.watching.domain.playLabel
 import com.nuvio.app.features.watching.domain.resumeLabel
-import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.core.poster.CustomPosterUrlRepository
 import com.nuvio.app.core.poster.CustomPosterScreen
 import com.nuvio.app.core.poster.withCustomPosterUrls
@@ -51,7 +51,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.put
 
 /** Bridge adapter for rich details metadata, TMDB entity/person browsing, and watched actions. */
@@ -68,14 +67,7 @@ object DetailsExtrasBridge {
             // A trailer the user picked from the list. Null sources let the UI open YouTube instead.
             val url = params.str("url")
             require(java.net.URI(url).host?.removePrefix("www.") in setOf("youtube.com", "youtu.be")) { "Not a YouTube address" }
-            val source = try {
-                TrailerPlaybackResolver.resolveWebPlayableFromYouTubeUrl(url)
-            } catch (cancelled: kotlin.coroutines.cancellation.CancellationException) { throw cancelled }
-            catch (_: Throwable) { null }
-            buildJsonObject {
-                putNullable("videoUrl", source?.videoUrl)
-                putNullable("audioUrl", source?.audioUrl)
-            }
+            playableSource(url)
         }
         "trailers.resolveHover" -> {
             // Same extraction path as Kotlin hover previews: cached meta,
@@ -85,13 +77,7 @@ object DetailsExtrasBridge {
             val meta = MetaDetailsRepository.peek(params.str("type"), params.str("id"))
                 ?: MetaDetailsRepository.fetch(params.str("type"), params.str("id"))
             val trailer = meta?.let { selectOriginalTrailer(it.trailers) }
-            val source = try {
-                trailer?.let { TrailerPlaybackResolver.resolveWebPlayableFromYouTubeUrl(it.youtubePlaybackUrl()) }
-            } catch (_: Throwable) { null }
-            buildJsonObject {
-                putNullable("videoUrl", source?.videoUrl)
-                putNullable("audioUrl", source?.audioUrl)
-            }
+            playableSource(trailer?.youtubePlaybackUrl())
         }
         "details.person" -> {
             val personId = params.int("personId")
@@ -127,7 +113,7 @@ object DetailsExtrasBridge {
                     put("currentPage", rail.currentPage)
                     put("hasMore", rail.hasMore)
                     put("loading", rail.isLoading)
-                    put("items", JsonArray(rail.items.map(::mediaJson)))
+                    put("items", JsonArray(rail.items.map(WatchedBridge::mediaJson)))
                 } }))
             }
         }
@@ -150,7 +136,7 @@ object DetailsExtrasBridge {
             buildJsonObject {
                 put("page", page)
                 put("hasMore", result.hasMore)
-                put("items", JsonArray(result.items.map(::mediaJson)))
+                put("items", JsonArray(result.items.map(WatchedBridge::mediaJson)))
             }
         }
         // Kotlin DetailRating / RatingSheet: the user's own rating, saved to the
@@ -192,10 +178,7 @@ object DetailsExtrasBridge {
         }
         "details.watched.toggleEpisode" -> {
             val meta = requireMeta(params.str("type"), params.str("id"))
-            val episode = meta.videos.firstOrNull { video ->
-                video.id == params.optionalStr("videoId") ||
-                    (video.season == params.optionalInt("season") && video.episode == params.optionalInt("episode"))
-            } ?: error("Episode details are unavailable")
+            val episode = findEpisode(meta, params)
             WatchedRepository.ensureLoaded()
             val currentlyWatched = WatchedRepository.isWatched(meta.id, meta.type, episode.season, episode.episode)
             WatchingActions.toggleEpisodeWatched(meta, episode, currentlyWatched)
@@ -203,10 +186,7 @@ object DetailsExtrasBridge {
         }
         "details.watched.togglePreviousEpisodes" -> {
             val meta = requireMeta(params.str("type"), params.str("id"))
-            val episode = meta.videos.firstOrNull { video ->
-                video.id == params.optionalStr("videoId") ||
-                    (video.season == params.optionalInt("season") && video.episode == params.optionalInt("episode"))
-            } ?: error("Episode details are unavailable")
+            val episode = findEpisode(meta, params)
             val previous = meta.previousReleasedEpisodesBefore(episode, CurrentDateProvider.todayIsoDate())
             require(previous.isNotEmpty()) { "No earlier released episodes are available" }
             WatchedRepository.ensureLoaded()
@@ -230,6 +210,23 @@ object DetailsExtrasBridge {
         }
         else -> null
     }
+
+    private suspend fun playableSource(url: String?): JsonObject {
+        val source = try {
+            url?.let { TrailerPlaybackResolver.resolveWebPlayableFromYouTubeUrl(it) }
+        } catch (cancelled: kotlin.coroutines.cancellation.CancellationException) { throw cancelled }
+        catch (_: Throwable) { null }
+        return buildJsonObject {
+            putNullable("videoUrl", source?.videoUrl)
+            putNullable("audioUrl", source?.audioUrl)
+        }
+    }
+
+    private fun findEpisode(meta: MetaDetails, params: JsonObject): MetaVideo =
+        meta.videos.firstOrNull { video ->
+            video.id == params.optionalStr("videoId") ||
+                (video.season == params.optionalInt("season") && video.episode == params.optionalInt("episode"))
+        } ?: error("Episode details are unavailable")
 
     private suspend fun ratingTarget(params: JsonObject): Pair<MetaDetails, MetaVideo?> {
         ensureTrackingProvidersRegistered()
@@ -298,7 +295,6 @@ object DetailsExtrasBridge {
                 put("watched", WatchedRepository.isWatched(id, type))
                 put("fullyWatched", WatchedRepository.isFullyWatchedSeries(id, type))
                 put("primaryAction", MetaDetailsRepository.peek(type, id)?.let(::primaryActionJson) ?: JsonNull)
-                put("seriesKey", watchedItemKey(type, id))
                 put("episodeProgress", buildJsonObject {
                     MetaDetailsRepository.peek(type, id)?.videos.orEmpty().forEach { video ->
                         val progress = WatchProgressRepository.progressForVideo(video.id, id, video.season, video.episode)
@@ -352,12 +348,10 @@ object DetailsExtrasBridge {
         putNullable("awards", meta.awards)
         putNullable("language", meta.language)
         putNullable("website", meta.website)
-        put("hasScheduledVideos", meta.hasScheduledVideos)
-        putNullable("defaultVideoId", meta.defaultVideoId)
-        put("moreLikeThis", JsonArray(meta.moreLikeThis.map(::mediaJson)))
+        put("moreLikeThis", JsonArray(meta.moreLikeThis.map(WatchedBridge::mediaJson)))
         putNullable("moreLikeThisSource", meta.moreLikeThisSource?.name?.lowercase())
         putNullable("collectionName", meta.collectionName)
-        put("collectionItems", JsonArray(meta.collectionItems.map(::mediaJson)))
+        put("collectionItems", JsonArray(meta.collectionItems.map(WatchedBridge::mediaJson)))
         put("trailers", JsonArray(meta.trailers.sortedWith(originalTrailerFirst).map(::trailerJson)))
         put("links", JsonArray(meta.links.map(::linkJson)))
         put("seasonPosters", buildJsonObject {
@@ -410,33 +404,19 @@ object DetailsExtrasBridge {
         putNullable("deathday", person.deathday)
         putNullable("placeOfBirth", person.placeOfBirth)
         putNullable("profilePhoto", person.profilePhoto)
-        putNullable("knownFor", person.knownFor)
-        put("movieCredits", JsonArray(person.movieCredits.map(::mediaJson)))
-        put("tvCredits", JsonArray(person.tvCredits.map(::mediaJson)))
-        put("popularCredits", JsonArray(credits.sortedByDescending { it.popularity ?: 0.0 }.map(::mediaJson)))
+        put("movieCredits", JsonArray(person.movieCredits.map(WatchedBridge::mediaJson)))
+        put("tvCredits", JsonArray(person.tvCredits.map(WatchedBridge::mediaJson)))
+        put("popularCredits", JsonArray(credits.sortedByDescending { it.popularity ?: 0.0 }.map(WatchedBridge::mediaJson)))
         put("latestCredits", JsonArray(credits.filter { it.rawReleaseDate?.let { date -> date <= today } == true }
-            .sortedByDescending { it.rawReleaseDate }.map(::mediaJson)))
+            .sortedByDescending { it.rawReleaseDate }.map(WatchedBridge::mediaJson)))
         put("upcomingCredits", JsonArray(credits.filter { it.rawReleaseDate?.let { date -> date > today } == true }
-            .sortedBy { it.rawReleaseDate }.map(::mediaJson)))
+            .sortedBy { it.rawReleaseDate }.map(WatchedBridge::mediaJson)))
         val firstYear = credits.mapNotNull { it.rawReleaseDate?.take(4)?.toIntOrNull() }.minOrNull()
         put("creditSummary", if (credits.isEmpty()) "" else buildString {
             append(credits.size)
             append(if (credits.size == 1) " title" else " titles")
             if (firstYear != null) append(" · since $firstYear")
         })
-    }
-
-    private fun mediaJson(item: MetaPreview) = buildJsonObject {
-        put("id", item.id)
-        put("type", item.type)
-        put("name", item.name)
-        putNullable("poster", item.poster); putNullable("rawPoster", item.rawPosterUrl)
-        putNullable("background", item.banner ?: item.landscapePoster)
-        putNullable("logo", item.logo)
-        putNullable("description", item.description)
-        putNullable("releaseInfo", item.releaseInfo)
-        putNullable("rating", item.imdbRating)
-        put("genres", JsonArray(item.genres.map(::JsonPrimitive)))
     }
 
     private fun externalRatingJson(rating: MetaExternalRating) = buildJsonObject {
@@ -466,10 +446,8 @@ object DetailsExtrasBridge {
         put("size", trailer.size?.let(::JsonPrimitive) ?: JsonNull)
         put("type", trailer.type)
         put("official", trailer.official)
-        putNullable("publishedAt", trailer.publishedAt)
         put("seasonNumber", trailer.seasonNumber?.let(::JsonPrimitive) ?: JsonNull)
         putNullable("displayName", trailer.displayName)
-        putNullable("iso6391", trailer.iso6391)
         put("youtubeUrl", trailer.key.takeIf { it.startsWith("http://") || it.startsWith("https://") }
             ?: "https://www.youtube.com/watch?v=${trailer.key}")
     }
@@ -526,35 +504,15 @@ object DetailsExtrasBridge {
         put("rating", video.rating?.let(::JsonPrimitive) ?: JsonNull)
     }
 
-    private fun JsonObject.str(key: String): String =
-        this[key]?.jsonPrimitive?.contentOrNull ?: error("$key is required")
-
-    private fun JsonObject.optionalStr(key: String): String? =
-        this[key]?.takeUnless { it == JsonNull }?.jsonPrimitive?.contentOrNull
-
-    private fun JsonObject.int(key: String): Int =
-        this[key]?.jsonPrimitive?.intOrNull ?: error("$key must be an integer")
-
     private fun JsonObject.int(key: String, default: Int): Int =
         this[key]?.jsonPrimitive?.intOrNull ?: default
 
     private fun JsonObject.bool(key: String, default: Boolean): Boolean =
         this[key]?.jsonPrimitive?.booleanOrNull ?: default
 
-    private fun JsonObject.optionalInt(key: String): Int? =
-        this[key]?.takeUnless { it == JsonNull }?.jsonPrimitive?.intOrNull
-
     private fun JsonObject.nullableBool(key: String): Boolean? =
         this[key]?.takeUnless { it == JsonNull }?.jsonPrimitive?.booleanOrNull
 
     private fun JsonObject.stringArray(key: String): List<String> =
         (this[key] as? JsonArray).orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull }
-
-    private fun JsonObjectBuilder.putNullable(key: String, value: String?) {
-        put(key, value?.let(::JsonPrimitive) ?: JsonNull)
-    }
-
-    private fun JsonObjectBuilder.putNullable(key: String, value: Int?) {
-        put(key, value?.let(::JsonPrimitive) ?: JsonNull)
-    }
 }

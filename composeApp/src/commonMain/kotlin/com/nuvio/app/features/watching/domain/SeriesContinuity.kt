@@ -266,7 +266,7 @@ fun decideSeriesPrimaryAction(
     return playbackEpisode?.let { episode ->
         WatchingSeriesPrimaryAction(
             label = if (nextEpisode != null) {
-                upNextLabel(episode.seasonNumber, episode.episodeNumber)
+                localizedUpNextLabel(seasonNumber = episode.seasonNumber, episodeNumber = episode.episodeNumber)
             } else {
                 playLabel(episode.seasonNumber, episode.episodeNumber)
             },
@@ -299,9 +299,6 @@ fun buildPlaybackVideoId(
 
 fun playLabel(seasonNumber: Int?, episodeNumber: Int?): String =
     localizedPlayLabel(seasonNumber = seasonNumber, episodeNumber = episodeNumber)
-
-fun upNextLabel(seasonNumber: Int?, episodeNumber: Int?): String =
-    localizedUpNextLabel(seasonNumber = seasonNumber, episodeNumber = episodeNumber)
 
 fun resumeLabel(seasonNumber: Int?, episodeNumber: Int?): String =
     localizedResumeLabel(seasonNumber = seasonNumber, episodeNumber = episodeNumber)

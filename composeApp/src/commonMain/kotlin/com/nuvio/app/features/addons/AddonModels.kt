@@ -92,19 +92,6 @@ data class AddonsUiState(
     val profileLoadError: String? = null,
 )
 
-data class AddonOverview(
-    val totalAddons: Int,
-    val activeAddons: Int,
-    val totalCatalogs: Int,
-)
-
-internal fun List<ManagedAddon>.toOverview(): AddonOverview =
-    AddonOverview(
-        totalAddons = size,
-        activeAddons = count { it.isActive },
-        totalCatalogs = filter { it.enabled }.sumOf { it.manifest?.catalogs?.size ?: 0 },
-    )
-
 internal fun List<ManagedAddon>.enabledAddons(): List<ManagedAddon> =
     filter { it.enabled }
 

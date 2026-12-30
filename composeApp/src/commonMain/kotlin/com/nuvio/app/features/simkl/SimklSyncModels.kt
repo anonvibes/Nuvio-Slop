@@ -37,16 +37,10 @@ data class SimklEpisodeMapping(
 )
 
 @Serializable
-data class SimklEpisodeIds(
-    @SerialName("tvdb_id") val tvdbId: Long? = null,
-)
-
-@Serializable
 data class SimklEpisode(
     val number: Int? = null,
     @SerialName("watched_at") val watchedAt: String? = null,
     val tvdb: SimklEpisodeMapping? = null,
-    val ids: SimklEpisodeIds? = null,
 )
 
 @Serializable
@@ -64,11 +58,7 @@ data class SimklLibraryEntry(
     @SerialName("user_rated_at") val userRatedAt: String? = null,
     @SerialName("user_rating") val userRating: Int? = null,
     val status: SimklListStatus? = null,
-    @SerialName("last_watched") val lastWatched: String? = null,
-    @SerialName("next_to_watch") val nextToWatch: String? = null,
     @SerialName("watched_episodes_count") val watchedEpisodesCount: Int = 0,
-    @SerialName("total_episodes_count") val totalEpisodesCount: Int = 0,
-    @SerialName("not_aired_episodes_count") val notAiredEpisodesCount: Int = 0,
     val show: SimklMedia? = null,
     val movie: SimklMedia? = null,
     @SerialName("anime_type") val animeType: String? = null,
@@ -173,7 +163,6 @@ data class SimklPlaybackSession(
 
 @Serializable
 data class SimklSyncSnapshot(
-    val schemaVersion: Int = 1,
     val isInitialized: Boolean = false,
     val watermark: String? = null,
     val activities: SimklActivities? = null,

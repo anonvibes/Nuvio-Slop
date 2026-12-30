@@ -1,6 +1,5 @@
 package com.nuvio.app.features.settings
 
-import com.nuvio.app.features.player.DeviceLanguagePreferences
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.lang_arabic
 import nuvio.composeapp.generated.resources.lang_bengali
@@ -71,11 +70,6 @@ enum class AppLanguage(
     CHINESE("zh", Res.string.lang_chinese),
     CHINESE_TRADITIONAL("zh-Hant", Res.string.lang_chinese_traditional),
     ;
-
-    fun isRightToLeft(): Boolean {
-        val languageCode = if (this == DEVICE) DeviceLanguagePreferences.preferredLanguageCodes().firstOrNull() else code
-        return languageCode?.substringBefore('-') in setOf(ARABIC.code, HEBREW.code, URDU.code)
-    }
 
     companion object {
         fun fromCode(code: String?): AppLanguage =

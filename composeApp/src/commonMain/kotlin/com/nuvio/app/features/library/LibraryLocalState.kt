@@ -95,21 +95,8 @@ internal class LibraryLocalState {
         isCurrentLocked(snapshot)
     }
 
-    fun isContentCurrent(snapshot: LibraryLocalSnapshot): Boolean = synchronized(lock) {
-        isContentCurrentLocked(snapshot)
-    }
-
     fun runIfCurrent(snapshot: LibraryLocalSnapshot, block: () -> Unit): Boolean = synchronized(lock) {
         if (!isCurrentLocked(snapshot)) {
-            false
-        } else {
-            block()
-            true
-        }
-    }
-
-    fun runIfContentCurrent(snapshot: LibraryLocalSnapshot, block: () -> Unit): Boolean = synchronized(lock) {
-        if (!isContentCurrentLocked(snapshot)) {
             false
         } else {
             block()
@@ -127,6 +114,10 @@ internal class LibraryLocalState {
     }
 
     fun beginProfileLoad(profileId: Int): LibraryStateTransition = synchronized(lock) {
+        clearForProfileLocked(profileId, loading = true)
+    }
+
+    private fun clearForProfileLocked(profileId: Int, loading: Boolean): LibraryStateTransition {
         val detachedPushJob = pushJob
         pushJob = null
         currentProfileId = profileId
@@ -134,13 +125,13 @@ internal class LibraryLocalState {
         revision += 1L
         contentRevision += 1L
         hasLoaded = false
-        isLoading = true
+        isLoading = loading
         itemsById = mutableMapOf()
         deltaCursorEventId = 0L
         deltaInitialized = false
         pendingUpsertKeysByKey = mutableMapOf()
         pendingDeleteKeysByKey = mutableMapOf()
-        LibraryStateTransition(
+        return LibraryStateTransition(
             snapshot = snapshotLocked(),
             detachedPushJob = detachedPushJob,
         )
@@ -176,23 +167,7 @@ internal class LibraryLocalState {
     }
 
     fun reset(): LibraryStateTransition = synchronized(lock) {
-        val detachedPushJob = pushJob
-        pushJob = null
-        currentProfileId = 1
-        profileGeneration += 1L
-        revision += 1L
-        contentRevision += 1L
-        hasLoaded = false
-        isLoading = false
-        itemsById = mutableMapOf()
-        deltaCursorEventId = 0L
-        deltaInitialized = false
-        pendingUpsertKeysByKey = mutableMapOf()
-        pendingDeleteKeysByKey = mutableMapOf()
-        LibraryStateTransition(
-            snapshot = snapshotLocked(),
-            detachedPushJob = detachedPushJob,
-        )
+        clearForProfileLocked(profileId = 1, loading = false)
     }
 
     fun markPullStarted(token: LibraryProfileToken): LibraryLocalSnapshot? = synchronized(lock) {
@@ -386,9 +361,6 @@ internal class LibraryLocalState {
 
     private fun isCurrentLocked(snapshot: LibraryLocalSnapshot): Boolean =
         isCurrentLocked(snapshot.token) && revision == snapshot.revision
-
-    private fun isContentCurrentLocked(snapshot: LibraryLocalSnapshot): Boolean =
-        isCurrentLocked(snapshot.token) && contentRevision == snapshot.contentRevision
 }
 
 private fun MutableMap<String, LibrarySyncKey>.filterToExistingItems(

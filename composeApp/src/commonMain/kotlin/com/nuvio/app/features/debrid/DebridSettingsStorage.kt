@@ -11,10 +11,6 @@ internal expect object DebridSettingsStorage {
     fun savePreferredResolverProviderId(providerId: String)
     fun loadProviderApiKey(providerId: String): String?
     fun saveProviderApiKey(providerId: String, apiKey: String)
-    fun loadTorboxApiKey(): String?
-    fun saveTorboxApiKey(apiKey: String)
-    fun loadRealDebridApiKey(): String?
-    fun saveRealDebridApiKey(apiKey: String)
     fun loadInstantPlaybackPreparationLimit(): Int?
     fun saveInstantPlaybackPreparationLimit(limit: Int)
     fun loadStreamMaxResults(): Int?

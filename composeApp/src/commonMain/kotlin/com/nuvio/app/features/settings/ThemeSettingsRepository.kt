@@ -124,13 +124,6 @@ object ThemeSettingsRepository {
         ThemeSettingsStorage.saveAmoledEnabled(enabled)
     }
 
-    fun setLiquidGlassNativeTabBar(enabled: Boolean) {
-        ensureLoaded()
-        if (_liquidGlassNativeTabBarEnabled.value == enabled) return
-        _liquidGlassNativeTabBarEnabled.value = enabled
-        ThemeSettingsStorage.saveLiquidGlassNativeTabBarEnabled(enabled)
-    }
-
     fun setDesktopNavigationLayout(layout: DesktopNavigationLayout) {
         ensureLoaded()
         if (_desktopNavigationLayout.value == layout) return

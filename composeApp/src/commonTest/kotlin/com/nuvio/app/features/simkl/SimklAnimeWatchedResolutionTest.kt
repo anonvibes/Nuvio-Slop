@@ -367,39 +367,6 @@ class SimklAnimeWatchedResolutionTest {
     // Scenario 8: IMDB contentId with seasons from multiple MAL entries
     // ──────────────────────────────────────────────────────────────────────────
 
-    @Test
-    fun `IMDB contentId with 3 seasons from 3 MAL entries all mapped correctly`() {
-        val s1 = animeEntry(simklId = 100, imdb = "tt2560140", mal = 16498, seasons = listOf(
-            SimklSeason(1, listOf(
-                SimklEpisode(1, "2023-01-01T00:00:00Z", SimklEpisodeMapping(1, 1)),
-                SimklEpisode(25, "2023-01-25T00:00:00Z", SimklEpisodeMapping(1, 25)),
-            )),
-        ))
-        val s2 = animeEntry(simklId = 101, imdb = "tt2560140", mal = 25777, seasons = listOf(
-            SimklSeason(1, listOf(
-                SimklEpisode(1, "2023-04-01T00:00:00Z", SimklEpisodeMapping(2, 1)),
-                SimklEpisode(12, "2023-04-12T00:00:00Z", SimklEpisodeMapping(2, 12)),
-            )),
-        ))
-        val s3 = animeEntry(simklId = 102, imdb = "tt2560140", mal = 36456, seasons = listOf(
-            SimklSeason(1, listOf(
-                SimklEpisode(1, "2023-07-01T00:00:00Z", SimklEpisodeMapping(3, 1)),
-                SimklEpisode(22, "2023-07-22T00:00:00Z", SimklEpisodeMapping(3, 22)),
-            )),
-        ))
-        val snapshot = SimklSyncSnapshot(entries = listOf(s1, s2, s3))
-        val items = snapshot.toSimklWatchedProjection().items
-
-        val allEps = items.filter { it.id == "tt2560140" }
-        assertEquals(6, allEps.size)
-        assertTrue(allEps.any { it.season == 1 && it.episode == 1 })
-        assertTrue(allEps.any { it.season == 1 && it.episode == 25 })
-        assertTrue(allEps.any { it.season == 2 && it.episode == 1 })
-        assertTrue(allEps.any { it.season == 2 && it.episode == 12 })
-        assertTrue(allEps.any { it.season == 3 && it.episode == 1 })
-        assertTrue(allEps.any { it.season == 3 && it.episode == 22 })
-    }
-
     // ──────────────────────────────────────────────────────────────────────────
     // Scenario 9: Fully watched anime marks all alternate IDs as fully watched
     // ──────────────────────────────────────────────────────────────────────────

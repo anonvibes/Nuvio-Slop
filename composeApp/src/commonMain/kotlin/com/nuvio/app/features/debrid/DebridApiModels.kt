@@ -16,17 +16,12 @@ internal data class TorboxEnvelopeDto<T>(
 internal data class TorboxCreateTorrentDataDto(
     @SerialName("torrent_id") val torrentId: Int? = null,
     val id: Int? = null,
-    val hash: String? = null,
-    @SerialName("auth_id") val authId: String? = null,
 ) {
     fun resolvedTorrentId(): Int? = torrentId ?: id
 }
 
 @Serializable
 internal data class TorboxTorrentDataDto(
-    val id: Int? = null,
-    val hash: String? = null,
-    val name: String? = null,
     val files: List<TorboxTorrentFileDto>? = null,
 )
 
@@ -94,14 +89,12 @@ internal data class TorboxDeviceTokenRequestDto(
 @Serializable
 internal data class TorboxDeviceTokenDto(
     @SerialName("access_token") val accessToken: String? = null,
-    @SerialName("token_type") val tokenType: String? = null,
 )
 
 @Serializable
 internal data class TorboxCachedItemDto(
     val name: String? = null,
     val size: Long? = null,
-    val hash: String? = null,
 )
 
 @Serializable
@@ -160,36 +153,19 @@ internal data class PremiumizeDeviceAuthorizationDto(
     @SerialName("verification_uri_complete") val verificationUriComplete: String? = null,
     @SerialName("expires_in") val expiresIn: Int? = null,
     val interval: Int? = null,
-    val error: String? = null,
-    @SerialName("error_description") val errorDescription: String? = null,
 )
 
 @Serializable
 internal data class PremiumizeDeviceTokenDto(
     @SerialName("access_token") val accessToken: String? = null,
     @SerialName("token_type") val tokenType: String? = null,
-    @SerialName("expires_in") val expiresIn: Int? = null,
-    val scope: String? = null,
     val error: String? = null,
     @SerialName("error_description") val errorDescription: String? = null,
 )
 
 @Serializable
-internal data class PremiumizeApiEnvelopeDto(
-    val status: String? = null,
-    val message: String? = null,
-    val code: String? = null,
-)
-
-@Serializable
 internal data class PremiumizeAccountInfoDto(
     val status: String? = null,
-    val message: String? = null,
-    val code: String? = null,
-    @SerialName("customer_id") val customerId: String? = null,
-    @SerialName("premium_until") val premiumUntil: Long? = null,
-    @SerialName("limit_used") val limitUsed: Double? = null,
-    @SerialName("booster_points") val boosterPoints: Int? = null,
 )
 
 @Serializable
@@ -210,8 +186,6 @@ internal data class PremiumizeDirectDownloadFileDto(
 @Serializable
 internal data class PremiumizeCacheCheckDto(
     val status: String? = null,
-    val message: String? = null,
-    val code: String? = null,
     val response: List<Boolean>? = null,
     val filename: List<String?>? = null,
     val filesize: List<JsonElement?>? = null,
@@ -230,9 +204,7 @@ internal data class PremiumizeCloudFileDto(
     val id: String? = null,
     val name: String? = null,
     val path: String? = null,
-    val type: String? = null,
     val size: Long? = null,
-    @SerialName("created_at") val createdAt: Long? = null,
     @SerialName("mime_type") val mimeType: String? = null,
     val link: String? = null,
 )
@@ -245,8 +217,5 @@ internal data class PremiumizeItemDetailsDto(
     val id: String? = null,
     val name: String? = null,
     val size: Long? = null,
-    @SerialName("created_at") val createdAt: Long? = null,
-    @SerialName("folder_id") val folderId: String? = null,
-    @SerialName("mime_type") val mimeType: String? = null,
     val link: String? = null,
 )

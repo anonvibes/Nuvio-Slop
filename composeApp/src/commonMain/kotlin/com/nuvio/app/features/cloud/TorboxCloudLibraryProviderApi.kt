@@ -23,8 +23,6 @@ internal class TorboxCloudLibraryProviderApi : CloudLibraryProviderApi {
         item: CloudLibraryItem,
         file: CloudLibraryFile,
     ): CloudLibraryPlaybackResult {
-        if (!file.playable) return CloudLibraryPlaybackResult.NotPlayable
-
         return try {
             val response = when (item.type) {
                 CloudLibraryItemType.Torrent -> TorboxApiClient.requestCloudTorrentDownloadLink(
@@ -163,14 +161,6 @@ private fun TorboxCloudFileDto.bestCloudFileName(parentName: String?): String? {
         candidate?.isUsableCloudFileName(parentName = parent, pathName = pathName) == true
     } ?: candidates.firstNonBlank()
 }
-
-internal fun torboxRequestIdParameterName(type: CloudLibraryItemType): String =
-    when (type) {
-        CloudLibraryItemType.Torrent -> "torrent_id"
-        CloudLibraryItemType.Usenet -> "usenet_id"
-        CloudLibraryItemType.WebDownload -> "web_id"
-        CloudLibraryItemType.File -> "file_id"
-    }
 
 private fun List<String?>.firstNonBlank(): String? =
     firstOrNull { !it.isNullOrBlank() }?.trim()

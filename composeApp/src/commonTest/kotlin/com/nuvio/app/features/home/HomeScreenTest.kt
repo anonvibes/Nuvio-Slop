@@ -1,26 +1,7 @@
 package com.nuvio.app.features.home
 
-import com.nuvio.app.features.cloud.CloudLibraryFile
-import com.nuvio.app.features.cloud.CloudLibraryItem
-import com.nuvio.app.features.cloud.CloudLibraryItemType
-import com.nuvio.app.features.cloud.CloudLibraryProviderState
-import com.nuvio.app.features.cloud.CloudLibraryUiState
-import com.nuvio.app.features.cloud.playbackVideoId
-import com.nuvio.app.features.debrid.DebridProviders
-import com.nuvio.app.features.watchprogress.CachedInProgressItem
-import com.nuvio.app.features.watchprogress.CachedNextUpItem
-import com.nuvio.app.features.watchprogress.ContinueWatchingClickAction
-import com.nuvio.app.features.watchprogress.ContinueWatchingItem
-import com.nuvio.app.features.watchprogress.ContinueWatchingSortMode
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
-import com.nuvio.app.features.watchprogress.WatchProgressSourceTraktHistory
-import com.nuvio.app.features.watchprogress.nextUpDismissKey
-import com.nuvio.app.features.watchprogress.parseReleaseDateToEpochMs
-import com.nuvio.app.features.watchprogress.resolvedProgressKey
 import com.nuvio.app.features.watchprogress.toContinueWatchingItem
-import com.nuvio.app.features.watched.WatchedItem
-import com.nuvio.app.features.watching.domain.WatchingContentRef
-import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -123,73 +104,4 @@ class HomeScreenTest {
             lastUpdatedEpochMs = lastUpdatedEpochMs,
             isCompleted = isCompleted,
         )
-
-    private fun continueWatchingItem(
-        videoId: String,
-        subtitle: String,
-        seasonNumber: Int? = 1,
-        episodeNumber: Int? = 4,
-        seedSeasonNumber: Int? = seasonNumber,
-        seedEpisodeNumber: Int? = episodeNumber,
-        imageUrl: String? = null,
-        logo: String? = null,
-        episodeThumbnail: String? = null,
-    ): ContinueWatchingItem =
-        ContinueWatchingItem(
-            parentMetaId = videoId.substringBefore(':'),
-            parentMetaType = "series",
-            videoId = videoId,
-            title = "Show",
-            subtitle = subtitle,
-            imageUrl = imageUrl,
-            logo = logo,
-            seasonNumber = seasonNumber,
-            episodeNumber = episodeNumber,
-            episodeTitle = subtitle.substringAfterLast(" • ", "Episode"),
-            episodeThumbnail = episodeThumbnail,
-            isNextUp = true,
-            nextUpSeedSeasonNumber = seedSeasonNumber,
-            nextUpSeedEpisodeNumber = seedEpisodeNumber,
-            resumePositionMs = 0L,
-            durationMs = 0L,
-            progressFraction = 0f,
-        )
-
-    private fun watchedItem(
-        id: String,
-        season: Int,
-        episode: Int,
-        markedAtEpochMs: Long,
-    ): WatchedItem =
-        WatchedItem(
-            id = id,
-            type = "series",
-            name = "Show",
-            season = season,
-            episode = episode,
-            markedAtEpochMs = markedAtEpochMs,
-        )
-
-    private fun cachedNextUpItem(
-        released: String?,
-        hasAired: Boolean,
-    ): CachedNextUpItem =
-        CachedNextUpItem(
-            contentId = "show",
-            contentType = "series",
-            name = "Show",
-            videoId = "show:1:2",
-            season = 1,
-            episode = 2,
-            released = released,
-            hasAired = hasAired,
-            lastWatched = 1_000L,
-            sortTimestamp = 1_000L,
-            seedSeason = 1,
-            seedEpisode = 1,
-        )
-
-    private companion object {
-        const val MILLIS_PER_DAY = 24L * 60L * 60L * 1000L
-    }
 }

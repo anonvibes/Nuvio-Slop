@@ -2,23 +2,30 @@ package com.nuvio.app.features.mdblist
 
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 internal data class MdbListHistoryChange(val target: MdbListMutationTarget, val watchedAt: String?)
 
-internal fun mdbListHistoryPayload(changes: List<MdbListHistoryChange>): String = buildJsonObject {
-    val groups = changes.groupBy { change ->
+internal fun mdbListHistoryPayload(changes: List<MdbListHistoryChange>): String =
+    mdbListSyncPayload(changes.map { it.target to it.watchedAt?.let(::JsonPrimitive) }, "watched_at")
+
+/** The movies / episodes / shows-seasons-episodes request body; [field] is added where its value is not null. */
+internal fun mdbListSyncPayload(
+    entries: List<Pair<MdbListMutationTarget, JsonPrimitive?>>,
+    field: String
+): String = buildJsonObject {
+    val groups = entries.groupBy { (target, _) ->
         when {
-            change.target.type == MdbListItemType.MOVIE -> "movies"
-            change.target.type == MdbListItemType.EPISODE &&
-                (change.target.episodeTmdbId != null || change.target.episodeTvdbId != null) -> "episodes"
+            target.type == MdbListItemType.MOVIE -> "movies"
+            target.type == MdbListItemType.EPISODE &&
+                (target.episodeTmdbId != null || target.episodeTvdbId != null) -> "episodes"
             else -> "shows"
         }
     }
     groups.forEach { (group, items) ->
-        put(group, JsonArray(items.map { change ->
-            val target = change.target
+        put(group, JsonArray(items.map { (target, value) ->
             buildJsonObject {
                 put("ids", if (group == "episodes") buildJsonObject {
                     target.episodeTmdbId?.let { put("tmdb", it) }
@@ -29,10 +36,10 @@ internal fun mdbListHistoryPayload(changes: List<MdbListHistoryChange>): String 
                         put("number", requireNotNull(target.season))
                         put("episodes", JsonArray(listOf(buildJsonObject {
                             put("number", requireNotNull(target.episode))
-                            change.watchedAt?.let { put("watched_at", it) }
+                            value?.let { put(field, it) }
                         })))
                     })))
-                } else change.watchedAt?.let { put("watched_at", it) }
+                } else value?.let { put(field, it) }
             }
         }))
     }

@@ -3,13 +3,6 @@ package com.nuvio.app.features.downloads
 import com.nuvio.app.features.player.SubtitleAddonRequest
 import com.nuvio.app.features.streams.StreamSubtitle
 import kotlinx.serialization.Serializable
-import kotlinx.coroutines.runBlocking
-import nuvio.composeapp.generated.resources.Res
-import nuvio.composeapp.generated.resources.downloads_enqueue_missing_url
-import nuvio.composeapp.generated.resources.downloads_enqueue_replaced
-import nuvio.composeapp.generated.resources.downloads_enqueue_started
-import nuvio.composeapp.generated.resources.downloads_enqueue_unsupported_format
-import org.jetbrains.compose.resources.getString
 
 @Serializable
 enum class DownloadStatus {
@@ -60,9 +53,6 @@ data class DownloadItem(
     val isPlayable: Boolean
         get() = status == DownloadStatus.Completed && !localFileUri.isNullOrBlank()
 
-    val displaySubtitle: String
-        get() = episodeTitle.orEmpty()
-
     val progressFraction: Float
         get() {
             val total = totalBytes?.takeIf { it > 0L } ?: return 0f
@@ -81,36 +71,11 @@ data class DownloadItem(
 
 data class DownloadsUiState(
     val items: List<DownloadItem> = emptyList(),
-) {
-    val activeItems: List<DownloadItem>
-        get() = items.filter { it.status != DownloadStatus.Completed }
-
-    val completedItems: List<DownloadItem>
-        get() = items.filter { it.status == DownloadStatus.Completed }
-}
+)
 
 enum class DownloadEnqueueResult {
     Started,
     Replaced,
     MissingUrl,
-    UnsupportedFormat;
-
-    fun toastMessage(): String = runBlocking {
-        when (this@DownloadEnqueueResult) {
-            Started -> getString(Res.string.downloads_enqueue_started)
-            Replaced -> getString(Res.string.downloads_enqueue_replaced)
-            MissingUrl -> getString(Res.string.downloads_enqueue_missing_url)
-            UnsupportedFormat -> getString(Res.string.downloads_enqueue_unsupported_format)
-        }
-    }
+    UnsupportedFormat,
 }
-
-internal fun List<DownloadItem>.sortedForSeriesDownloads(): List<DownloadItem> =
-    sortedWith(downloadSeriesEpisodeComparator)
-
-internal val downloadSeriesEpisodeComparator: Comparator<DownloadItem> =
-    compareBy<DownloadItem> { it.seasonNumber ?: Int.MAX_VALUE }
-        .thenBy { it.episodeNumber ?: Int.MAX_VALUE }
-        .thenBy { it.episodeTitle?.trim().orEmpty().lowercase() }
-        .thenBy { it.title.trim().lowercase() }
-        .thenBy { it.id }

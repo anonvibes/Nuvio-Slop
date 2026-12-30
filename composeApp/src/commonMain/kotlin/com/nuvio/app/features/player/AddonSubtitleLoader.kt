@@ -51,19 +51,12 @@ data class SubtitleRequestExtras(
     }.joinToString(separator = "&").ifBlank { null }
 
     companion object {
-        fun from(hints: StreamBehaviorHints): SubtitleRequestExtras? =
-            SubtitleRequestExtras(
-                filename = hints.filename,
-                videoSize = hints.videoSize,
-                videoHash = hints.videoHash,
-            ).takeIf { it.toPathSegment() != null }
-
         /**
          * Creates extras from stream behavior hints with a filename fallback
          * derived from the playback URL (same pattern as NuvioTV's
          * `streamFilenameFromUrl`).
          */
-        fun from(hints: StreamBehaviorHints, sourceUrl: String?): SubtitleRequestExtras? {
+        fun from(hints: StreamBehaviorHints, sourceUrl: String? = null): SubtitleRequestExtras? {
             val filename = hints.filename ?: sourceUrl?.let(::sourceFilenameFromUrl)
             return SubtitleRequestExtras(
                 filename = filename,

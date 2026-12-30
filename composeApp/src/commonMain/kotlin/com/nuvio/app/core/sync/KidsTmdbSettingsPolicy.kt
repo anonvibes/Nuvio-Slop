@@ -19,12 +19,10 @@ internal fun withKidsTmdbEnrichment(settings: JsonObject, enabled: Boolean, useC
 }
 
 internal fun kidsTmdbEnabledPreference(local: Boolean?, remote: JsonObject): Boolean =
-    local ?: ((remote["features"] as? JsonObject)?.get(PROFILE_TMDB_SETTINGS_FEATURE) as? JsonObject)
-        ?.decodeSyncBoolean("tmdb_enabled") ?: true
+    local ?: tmdbSettingsFromProfileBlob(remote).decodeSyncBoolean("tmdb_enabled") ?: true
 
 internal fun kidsTmdbCreditsPreference(local: Boolean?, remote: JsonObject): Boolean =
-    local ?: ((remote["features"] as? JsonObject)?.get(PROFILE_TMDB_SETTINGS_FEATURE) as? JsonObject)
-        ?.decodeSyncBoolean("tmdb_use_credits") ?: true
+    local ?: tmdbSettingsFromProfileBlob(remote).decodeSyncBoolean("tmdb_use_credits") ?: true
 
 /** Local or synced explicit production choices win; missing kids preferences default off. */
 internal fun kidsTmdbProductionPreference(local: Boolean?, remote: JsonObject, key: String): Boolean =

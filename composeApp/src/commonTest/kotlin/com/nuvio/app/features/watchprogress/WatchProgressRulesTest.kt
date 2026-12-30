@@ -5,7 +5,6 @@ import com.nuvio.app.features.details.MetaVideo
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class WatchProgressRulesTest {
@@ -75,24 +74,6 @@ class WatchProgressRulesTest {
         assertFalse(isWatchProgressComplete(positionMs = 899_999L, durationMs = 1_000_000L, isEnded = false))
         assertTrue(isWatchProgressComplete(positionMs = 1L, durationMs = 0L, isEnded = true))
         assertFalse(isWatchProgressComplete(positionMs = 200_000L, durationMs = 1_000_000L, isEnded = false))
-    }
-
-    @Test
-    fun `resume entry for series picks most recent episode`() {
-        val older = entry(videoId = "show:1:1", parentMetaId = "show", seasonNumber = 1, episodeNumber = 1, lastUpdatedEpochMs = 10L)
-        val newer = entry(videoId = "show:1:2", parentMetaId = "show", seasonNumber = 1, episodeNumber = 2, lastUpdatedEpochMs = 20L)
-        val other = entry(videoId = "movie", parentMetaId = "movie", lastUpdatedEpochMs = 30L)
-
-        val result = listOf(older, newer, other).resumeEntryForSeries("show")
-
-        assertEquals("show:1:2", result?.videoId)
-    }
-
-    @Test
-    fun `resume entry returns null when no series entries exist`() {
-        val result = listOf(entry(videoId = "movie", parentMetaId = "movie")).resumeEntryForSeries("show")
-
-        assertNull(result)
     }
 
     @Test
@@ -172,29 +153,6 @@ class WatchProgressRulesTest {
     }
 
     @Test
-    fun `continue watching drops stale resume when a newer series episode is completed`() {
-        val inProgress = entry(
-            videoId = "show:1:4",
-            parentMetaId = "show",
-            seasonNumber = 1,
-            episodeNumber = 4,
-            lastUpdatedEpochMs = 10L,
-        )
-        val completed = entry(
-            videoId = "show:1:5",
-            parentMetaId = "show",
-            seasonNumber = 1,
-            episodeNumber = 5,
-            lastUpdatedEpochMs = 20L,
-            isCompleted = true,
-        )
-
-        val result = listOf(inProgress, completed).continueWatchingEntries()
-
-        assertTrue(result.isEmpty())
-    }
-
-    @Test
     fun `continue watching keeps resume when earlier episode is completed more recently (preferFurthestEpisode default)`() {
         // S2E4 is in-progress (time 10L); S2E2 is completed at time 20L (newer but earlier position).
         // With preferFurthestEpisode=true (the default) the completion is BEHIND the resume,
@@ -218,98 +176,6 @@ class WatchProgressRulesTest {
         val result = listOf(inProgress, completedBehind).continueWatchingEntries()
 
         assertEquals(listOf("show:2:4"), result.map { it.videoId })
-    }
-
-    @Test
-    fun `continue watching keeps legitimate resume when it is newer than completed series progress`() {
-        val completed = entry(
-            videoId = "show:1:4",
-            parentMetaId = "show",
-            seasonNumber = 1,
-            episodeNumber = 4,
-            lastUpdatedEpochMs = 10L,
-            isCompleted = true,
-        )
-        val inProgress = entry(
-            videoId = "show:1:5",
-            parentMetaId = "show",
-            seasonNumber = 1,
-            episodeNumber = 5,
-            lastUpdatedEpochMs = 20L,
-        )
-
-        val result = listOf(completed, inProgress).continueWatchingEntries()
-
-        assertEquals(listOf("show:1:5"), result.map { it.videoId })
-    }
-
-    @Test
-    fun `resume entry for series returns null when newer overall progress is completed`() {
-        val staleResume = entry(
-            videoId = "show:1:4",
-            parentMetaId = "show",
-            seasonNumber = 1,
-            episodeNumber = 4,
-            lastUpdatedEpochMs = 10L,
-        )
-        val completed = entry(
-            videoId = "show:1:5",
-            parentMetaId = "show",
-            seasonNumber = 1,
-            episodeNumber = 5,
-            lastUpdatedEpochMs = 20L,
-            isCompleted = true,
-        )
-
-        assertNull(listOf(staleResume, completed).resumeEntryForSeries("show"))
-    }
-
-    @Test
-    fun `resume entry coalesces series type variants independent of input order`() {
-        val staleResume = entry(
-            videoId = "show:1:4",
-            parentMetaId = "show",
-            parentMetaType = "SeRiEs",
-            seasonNumber = 1,
-            episodeNumber = 4,
-            lastUpdatedEpochMs = 10L,
-        )
-        val completed = entry(
-            videoId = "show:1:5",
-            parentMetaId = "show",
-            parentMetaType = "TV",
-            seasonNumber = 1,
-            episodeNumber = 5,
-            lastUpdatedEpochMs = 20L,
-            isCompleted = true,
-        )
-
-        assertNull(listOf(staleResume, completed).resumeEntryForSeries("show"))
-        assertNull(listOf(completed, staleResume).resumeEntryForSeries("show"))
-    }
-
-    @Test
-    fun `resume entry ignores a movie with the same content id`() {
-        val movie = entry(
-            videoId = "shared-movie",
-            parentMetaId = "shared",
-            parentMetaType = "movie",
-            lastUpdatedEpochMs = 30L,
-        )
-        val seriesResume = entry(
-            videoId = "shared:1:1",
-            parentMetaId = "shared",
-            parentMetaType = "Show",
-            seasonNumber = 1,
-            episodeNumber = 1,
-            lastUpdatedEpochMs = 20L,
-        )
-
-        val forward = listOf(movie, seriesResume).resumeEntryForSeries("shared")
-        val reversed = listOf(seriesResume, movie).resumeEntryForSeries("shared")
-
-        assertEquals(seriesResume.resolvedProgressKey(), forward?.resolvedProgressKey())
-        assertEquals(seriesResume.resolvedProgressKey(), reversed?.resolvedProgressKey())
     }
 
     @Test

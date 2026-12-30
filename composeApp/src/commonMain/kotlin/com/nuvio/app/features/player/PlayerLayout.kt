@@ -22,7 +22,6 @@ import nuvio.composeapp.generated.resources.compose_player_resize_fit
 import nuvio.composeapp.generated.resources.compose_player_resize_stretch
 import nuvio.composeapp.generated.resources.compose_player_resize_zoom
 import org.jetbrains.compose.resources.StringResource
-import kotlin.math.max
 
 internal data class PlayerLayoutMetrics(
     val horizontalPadding: Dp,

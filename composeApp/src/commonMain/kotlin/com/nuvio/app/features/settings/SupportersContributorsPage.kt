@@ -1,86 +1,11 @@
 package com.nuvio.app.features.settings
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material3.Button
-import com.nuvio.app.core.ui.DialogButton
-import com.nuvio.app.core.ui.DialogButtons
-import com.nuvio.app.core.ui.DialogButtonStyle
-import com.nuvio.app.core.ui.DialogSurface
-import com.nuvio.app.core.ui.NuvioLoadingIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.nuvio.app.core.build.AppFeaturePolicy
-import com.nuvio.app.core.ui.NuvioAsyncImage as AsyncImage
 import com.nuvio.app.features.addons.httpRequestRaw
-import com.nuvio.app.features.membership.MembershipOverviewRepository
-import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
-import kotlin.math.roundToInt
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.getString
-import org.jetbrains.compose.resources.stringResource
-
-private enum class CommunityTab {
-    Contributors,
-    Supporters,
-}
-
-private const val PatreonMembershipUrl = "https://www.patreon.com/settings/memberships"
-
-private data class CommunityUiState(
-    val selectedTab: CommunityTab = CommunityTab.Contributors,
-    val isContributorsLoading: Boolean = false,
-    val hasLoadedContributors: Boolean = false,
-    val contributors: List<CommunityContributor> = emptyList(),
-    val contributorsErrorMessage: String? = null,
-    val donationProgress: DonationProgress? = null,
-    val isSupportersLoading: Boolean = false,
-    val hasLoadedSupporters: Boolean = false,
-    val supporters: List<CommunitySupporter> = emptyList(),
-    val supportersErrorMessage: String? = null,
-)
 
 @Serializable
 private data class ContributionsResponseDto(
@@ -93,17 +18,6 @@ private data class ContributionDto(
     val avatar: String? = null,
     val profile: String? = null,
     val total: Int? = null,
-)
-
-@Serializable
-private data class DonationsResponseDto(
-    val monthlyGoal: DonationMonthlyGoalDto? = null,
-)
-
-@Serializable
-private data class DonationMonthlyGoalDto(
-    val progressPercent: Double? = null,
-    val monthLabel: String? = null,
 )
 
 @Serializable
@@ -214,28 +128,9 @@ internal object SupportersContributorsRepository {
 
         SupportersResult(
             supporters = supporters,
-            progress = if (AppFeaturePolicy.donationProgressEnabled) getDonationProgress() else null,
+            progress = null,
         )
     }
-
-    private suspend fun getDonationProgress(): DonationProgress? = runCatching {
-        val baseUrl = CommunityConfig.DONATIONS_BASE_URL.trim().removeSuffix("/")
-        if (baseUrl.isBlank()) return@runCatching null
-
-        val response = httpRequestRaw(
-            method = "GET",
-            url = "$baseUrl/api/donations?view=recent",
-            headers = emptyMap(),
-            body = "",
-        )
-        if (response.status !in 200..299) return@runCatching null
-
-        json.decodeFromString<DonationsResponseDto>(response.body)
-            .monthlyGoal
-            ?.progressPercent
-            ?.toDonationProgressPercent()
-            ?.let { percent -> DonationProgress(progressPercent = percent) }
-    }.getOrNull()
 
     private fun normalizeContributor(dto: ContributionDto): CommunityContributor? {
         val login = dto.name?.trim().orEmpty()
@@ -249,14 +144,4 @@ internal object SupportersContributorsRepository {
             totalContributions = contributions,
         )
     }
-
-    private fun Double.toDonationProgressPercent(): Int? {
-        if (isNaN()) return null
-        return when {
-            this >= 100.0 -> 100
-            this <= 0.0 -> 0
-            else -> roundToInt().coerceIn(0, 99)
-        }
-    }
 }
-

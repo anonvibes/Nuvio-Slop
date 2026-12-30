@@ -50,11 +50,7 @@ internal val PlayerScreenRuntime.visibleAddonSubtitles: List<AddonSubtitle>
     }
 
 internal val PlayerScreenRuntime.selectedAddonSubtitle: AddonSubtitle?
-    get() {
-        val selectedId = selectedAddonSubtitleId ?: return null
-        return addonSubtitles.findSelectedAddon(selectedId)
-            ?: visibleAddonSubtitles.findSelectedAddon(selectedId)
-    }
+    get() = addonSubtitles.findSelectedAddon(selectedAddonSubtitleId)
 
 internal fun PlayerScreenRuntime.updateTrackPreference(
     update: (PersistedPlayerTrackPreference) -> PersistedPlayerTrackPreference,
@@ -377,21 +373,13 @@ private fun PlayerScreenRuntime.tryAutoSelectPreferredSubtitleFromAvailableTrack
     }
 
     val selectedAddon = selectedAddonSubtitle
-    val selectedAddonMatchesTarget = selectedAddon != null &&
+    if (selectedAddon != null &&
         (!subtitleStyle.useForcedSubtitles || !addonSubtitleIsForced(selectedAddon)) &&
-        selectionPlan.targets.any { target ->
-            SubtitleLanguageMatching.matchesLanguageCode(selectedAddon.language, target)
-        }
-    if (selectedAddonMatchesTarget && selectedAddon != null) {
-        val selectedMatchesPrimary = SubtitleLanguageMatching.matchesLanguageCode(
-            selectedAddon.language,
-            selectionPlan.targets.first(),
-        )
-        if (selectedMatchesPrimary) {
-            preferredSubtitleSelectionApplied = true
-            maybeAutoSyncPreferredSubtitleAtStart(selectedAddon) // AutoSync hook
-            return
-        }
+        SubtitleLanguageMatching.matchesLanguageCode(selectedAddon.language, selectionPlan.targets.first())
+    ) {
+        preferredSubtitleSelectionApplied = true
+        maybeAutoSyncPreferredSubtitleAtStart(selectedAddon) // AutoSync hook
+        return
     }
 
     if (!hasScannedTextTracksOnce) return

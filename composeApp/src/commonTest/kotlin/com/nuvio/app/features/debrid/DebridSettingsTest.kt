@@ -14,7 +14,7 @@ class DebridSettingsTest {
 
         assertEquals("tb_key", settings.apiKeyFor("TORBOX"))
         assertEquals("tb_key", settings.torboxApiKey)
-        assertEquals("", settings.realDebridApiKey)
+        assertEquals("", settings.apiKeyFor(DebridProviders.REAL_DEBRID_ID))
     }
 
     @Test
@@ -60,7 +60,7 @@ class DebridSettingsTest {
             providerApiKeys = mapOf(DebridProviders.TORBOX_ID to "tb_key"),
         )
 
-        assertTrue(settings.canUseCloudLibrary)
+        assertTrue(settings.cloudLibraryEnabled && settings.hasCloudLibraryProvider)
         assertFalse(settings.canResolvePlayableLinks)
     }
 }

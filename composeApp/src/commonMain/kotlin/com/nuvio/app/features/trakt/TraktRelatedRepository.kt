@@ -6,7 +6,6 @@ import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.PosterShape
 import com.nuvio.app.features.tmdb.TmdbService
-import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
@@ -14,7 +13,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlin.math.roundToInt
 
-private const val BASE_URL = "https://api.trakt.tv"
 private const val RELATED_LIMIT = 20
 private const val RELATED_CACHE_TTL_MS = 10 * 60_000L
 
@@ -28,7 +26,6 @@ object TraktRelatedRepository {
         meta: MetaDetails,
         fallbackItemId: String? = null,
         fallbackItemType: String? = null,
-        forceRefresh: Boolean = false,
     ): List<MetaPreview> {
         val headers = TraktAuthRepository.authorizedHeaders() ?: return emptyList()
         val target = resolveRelatedTarget(
@@ -39,16 +36,10 @@ object TraktRelatedRepository {
         ) ?: return emptyList()
         val cacheKey = "${target.type.apiValue}|${target.pathId}"
 
-        if (forceRefresh) {
-            cacheMutex.withLock { cache.remove(cacheKey) }
-        }
-
-        if (!forceRefresh) {
-            cacheMutex.withLock {
-                cache[cacheKey]?.let { cached ->
-                    if (TraktPlatformClock.nowEpochMs() - cached.updatedAtMs <= RELATED_CACHE_TTL_MS) {
-                        return cached.items
-                    }
+        cacheMutex.withLock {
+            cache[cacheKey]?.let { cached ->
+                if (TraktPlatformClock.nowEpochMs() - cached.updatedAtMs <= RELATED_CACHE_TTL_MS) {
+                    return cached.items
                 }
             }
         }
@@ -66,10 +57,6 @@ object TraktRelatedRepository {
         return items
     }
 
-    fun clearCache() {
-        cache.clear()
-    }
-
     private suspend fun fetchRelated(
         target: ResolvedRelatedTarget,
         headers: Map<String, String>,
@@ -80,7 +67,10 @@ object TraktRelatedRepository {
         }
         val response = httpRequestRaw(
             method = "GET",
-            url = buildTraktUrl("$endpoint/${target.pathId}/related", mapOf("extended" to "full,images")),
+            url = TraktPublicListSourceResolver.buildTraktUrl(
+                "$endpoint/${target.pathId}/related",
+                mapOf("extended" to "full,images", "page" to "1", "limit" to RELATED_LIMIT.toString()),
+            ),
             headers = jsonHeaders(headers),
             body = "",
         )
@@ -108,8 +98,8 @@ object TraktRelatedRepository {
         resolveDirectPathId(meta.id)?.let { return ResolvedRelatedTarget(type, it) }
         resolveDirectPathId(fallbackItemId)?.let { return ResolvedRelatedTarget(type, it) }
 
-        val tmdbId = resolveTmdbCandidate(meta.id)
-            ?: resolveTmdbCandidate(fallbackItemId)
+        val tmdbId = parseTraktContentIds(meta.id).tmdb
+            ?: parseTraktContentIds(fallbackItemId).tmdb
             ?: TmdbService.ensureTmdbId(meta.id, meta.type)?.toIntOrNull()
             ?: fallbackItemId?.let { TmdbService.ensureTmdbId(it, fallbackItemType ?: meta.type) }?.toIntOrNull()
             ?: return null
@@ -118,11 +108,7 @@ object TraktRelatedRepository {
     }
 
     private fun resolveRelatedType(meta: MetaDetails, fallbackItemType: String?): TraktRelatedType? {
-        return when (normalizeRelatedType(meta.type)) {
-            TraktRelatedType.MOVIE -> TraktRelatedType.MOVIE
-            TraktRelatedType.SHOW -> TraktRelatedType.SHOW
-            null -> normalizeRelatedType(fallbackItemType)
-        }
+        return normalizeRelatedType(meta.type) ?: normalizeRelatedType(fallbackItemType)
     }
 
     private fun normalizeRelatedType(value: String?): TraktRelatedType? =
@@ -142,9 +128,6 @@ object TraktRelatedRepository {
             ?.takeIf { it.all(Char::isDigit) }
     }
 
-    private fun resolveTmdbCandidate(value: String?): Int? =
-        parseTraktContentIds(value).tmdb ?: extractTmdbId(value)
-
     private suspend fun resolveViaTraktSearch(
         type: TraktRelatedType,
         tmdbId: Int,
@@ -153,9 +136,9 @@ object TraktRelatedRepository {
         val response = runCatching {
             httpRequestRaw(
                 method = "GET",
-                url = buildTraktUrl(
+                url = TraktPublicListSourceResolver.buildTraktUrl(
                     endpoint = "search/tmdb/$tmdbId",
-                    query = mapOf("type" to type.apiValue),
+                    query = mapOf("type" to type.apiValue, "page" to "1", "limit" to RELATED_LIMIT.toString()),
                 ),
                 headers = jsonHeaders(headers),
                 body = "",
@@ -179,16 +162,6 @@ object TraktRelatedRepository {
             TraktRelatedType.SHOW -> match?.show?.ids
         }
         return ids?.bestPathId()?.let { ResolvedRelatedTarget(type, it) }
-    }
-
-    private fun buildTraktUrl(endpoint: String, query: Map<String, String> = emptyMap()): String {
-        val queryString = (query + mapOf("page" to "1", "limit" to RELATED_LIMIT.toString()))
-            .entries
-            .filter { (_, value) -> value.isNotBlank() }
-            .joinToString("&") { (key, value) ->
-                "${key.encodeURLParameter()}=${value.encodeURLParameter()}"
-            }
-        return "$BASE_URL/${endpoint.trim('/')}" + if (queryString.isBlank()) "" else "?$queryString"
     }
 
     private fun jsonHeaders(headers: Map<String, String>): Map<String, String> =
@@ -298,7 +271,7 @@ private fun fallbackTraktContentId(ids: TraktExternalIds?, typePrefix: String): 
     ids?.slug?.takeIf { it.isNotBlank() }?.let { "$typePrefix:$it" }
         ?: ids?.trakt?.let { "trakt:$it" }
 
-private fun TraktExternalIds.bestPathId(): String? =
+internal fun TraktExternalIds.bestPathId(): String? =
     imdb?.takeIf { it.isNotBlank() }
         ?: trakt?.toString()
         ?: slug?.takeIf { it.isNotBlank() }
@@ -311,17 +284,6 @@ private fun extractImdbId(value: String?): String? =
         ?.split(':', '/', '?', '&')
         ?.firstOrNull { part -> part.startsWith("tt", ignoreCase = true) }
         ?.takeIf { it.length > 2 }
-
-private fun extractTmdbId(value: String?): Int? {
-    val trimmed = value?.trim().orEmpty()
-    if (trimmed.isBlank()) return null
-    return trimmed
-        .takeIf { it.startsWith("tmdb:", ignoreCase = true) }
-        ?.substringAfter(':')
-        ?.substringBefore(':')
-        ?.substringBefore('/')
-        ?.toIntOrNull()
-}
 
 private fun Double.formatTraktRating(): String =
     ((this * 10).roundToInt() / 10.0).toString()

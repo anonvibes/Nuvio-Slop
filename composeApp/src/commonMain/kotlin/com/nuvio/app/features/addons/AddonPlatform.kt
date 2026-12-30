@@ -33,8 +33,6 @@ class HttpStatusException(val status: Int, message: String) : IllegalStateExcept
 
 expect suspend fun httpGetText(url: String): String
 
-expect suspend fun httpPostJson(url: String, body: String): String
-
 expect suspend fun httpGetTextWithHeaders(
     url: String,
     headers: Map<String, String>,

@@ -24,16 +24,13 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlin.math.round
+import kotlin.time.Instant
 
 internal class SimklMutationService(
     private val client: SimklApiClient,
     private val onMutationCommitted: suspend (SimklMutationReceipt) -> Unit = {},
 ) {
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = false
-        explicitNulls = false
-    }
+    private val json = SimklMutationJson
 
     suspend fun moveToList(
         items: Collection<TrackingMediaReference>,
@@ -53,9 +50,6 @@ internal class SimklMutationService(
         onMutationCommitted(receipt)
         return receipt.result
     }
-
-    suspend fun removeFromList(items: Collection<TrackingMediaReference>): TrackingMutationResult =
-        removeFromHistory(items)
 
     suspend fun addToHistory(items: Collection<TrackingHistoryItem>): TrackingMutationResult {
         val candidates = items.toList().also { historyItems ->
@@ -164,7 +158,7 @@ object SimklMutationRepository : TrackingListWriter, TrackingHistoryWriter, Trac
         items: Collection<TrackingMediaReference>,
     ): TrackingMutationResult {
         if (!isActiveProfile(profileId)) return TrackingMutationResult(attemptedCount = 0)
-        return service().removeFromList(items)
+        return service().removeFromHistory(items)
     }
 
     override suspend fun addToHistory(
@@ -265,7 +259,6 @@ internal fun buildSimklScrobbleBody(
         },
         episode = event.media.episode?.toEpisodeDto(
             includeSeason = true,
-            includeWatchedAt = false,
             watchedAtEpochMs = null,
         ),
     )
@@ -279,10 +272,7 @@ private fun buildHistoryRequest(
     val movies = items
         .filter { item -> item.media.kind == TrackingMediaKind.MOVIE }
         .map { item ->
-            item.media.toHistoryItemDto(
-                watchedAtEpochMs = item.watchedAtEpochMs.takeIf { includeWatchedAt },
-                includeWatchedAt = includeWatchedAt,
-            )
+            item.media.toHistoryItemDto(watchedAtEpochMs = item.watchedAtEpochMs)
         }
     val shows = items
         .filter { item -> item.media.kind != TrackingMediaKind.MOVIE }
@@ -300,8 +290,7 @@ private fun buildShowHistoryItem(
     val parentMutation = items.lastOrNull { item -> item.media.episode == null }
     if (parentMutation != null) {
         return parentMutation.media.toHistoryItemDto(
-            watchedAtEpochMs = parentMutation.watchedAtEpochMs.takeIf { includeWatchedAt },
-            includeWatchedAt = includeWatchedAt,
+            watchedAtEpochMs = parentMutation.watchedAtEpochMs,
             status = if (includeWatchedAt) TrackingListStatus.COMPLETED.wireValue else null,
         )
     }
@@ -312,11 +301,7 @@ private fun buildShowHistoryItem(
     val flatEpisodes = episodeMutations
         .filter { (_, episode) -> episode.season == null }
         .map { (item, episode) ->
-            episode.toEpisodeDto(
-                includeSeason = false,
-                includeWatchedAt = includeWatchedAt,
-                watchedAtEpochMs = item.watchedAtEpochMs,
-            )
+            episode.toEpisodeDto(includeSeason = false, watchedAtEpochMs = item.watchedAtEpochMs)
         }
         .distinctBy(SimklEpisodeMutationDto::number)
     val seasons = episodeMutations
@@ -327,11 +312,7 @@ private fun buildShowHistoryItem(
                 number = season,
                 episodes = seasonItems
                     .map { (item, episode) ->
-                        episode.toEpisodeDto(
-                            includeSeason = false,
-                            includeWatchedAt = includeWatchedAt,
-                            watchedAtEpochMs = item.watchedAtEpochMs,
-                        )
+                        episode.toEpisodeDto(includeSeason = false, watchedAtEpochMs = item.watchedAtEpochMs)
                     }
                     .distinctBy(SimklEpisodeMutationDto::number),
             )
@@ -340,7 +321,6 @@ private fun buildShowHistoryItem(
 
     return first.media.toHistoryItemDto(
         watchedAtEpochMs = null,
-        includeWatchedAt = includeWatchedAt,
         episodes = flatEpisodes,
         seasons = seasons,
         useTvdbAnimeSeasons = first.media.kind == TrackingMediaKind.ANIME && seasons.isNotEmpty(),
@@ -349,7 +329,6 @@ private fun buildShowHistoryItem(
 
 private fun TrackingMediaReference.toHistoryItemDto(
     watchedAtEpochMs: Long?,
-    includeWatchedAt: Boolean,
     status: String? = null,
     episodes: List<SimklEpisodeMutationDto> = emptyList(),
     seasons: List<SimklSeasonMutationDto> = emptyList(),
@@ -358,7 +337,7 @@ private fun TrackingMediaReference.toHistoryItemDto(
     title = title.nonBlankOrNull(),
     year = year,
     ids = ids.toSimklJsonObjectOrNull(),
-    watchedAt = watchedAtEpochMs.takeIf { includeWatchedAt }?.epochMsToUtcIso(),
+    watchedAt = watchedAtEpochMs?.epochMsToUtcIso(),
     status = status,
     episodes = episodes,
     seasons = seasons,
@@ -374,12 +353,11 @@ private fun TrackingMediaReference.toScrobbleMediaDto(): SimklScrobbleMediaDto =
 
 private fun TrackingEpisode.toEpisodeDto(
     includeSeason: Boolean,
-    includeWatchedAt: Boolean,
     watchedAtEpochMs: Long?,
 ): SimklEpisodeMutationDto = SimklEpisodeMutationDto(
     season = season.takeIf { includeSeason },
     number = number,
-    watchedAt = watchedAtEpochMs.takeIf { includeWatchedAt }?.epochMsToUtcIso(),
+    watchedAt = watchedAtEpochMs?.epochMsToUtcIso(),
 )
 
 internal fun TrackingExternalIds.toSimklJsonObjectOrNull(): JsonObject? {
@@ -404,37 +382,11 @@ private fun String?.nonBlankOrNull(): String? = this?.trim()?.takeIf(String::isN
 
 internal fun Long.epochMsToUtcIso(): String? {
     if (this < 10_000_000_000L) return null
-    val totalSeconds = this / 1_000L
-    val second = (totalSeconds % 60L).toInt()
-    val minute = ((totalSeconds / 60L) % 60L).toInt()
-    val hour = ((totalSeconds / 3_600L) % 24L).toInt()
-    var days = totalSeconds / 86_400L
-    var year = 1970
-    while (true) {
-        val daysInYear = if (year.isLeapYear()) 366 else 365
-        if (days < daysInYear) break
-        days -= daysInYear
-        year += 1
-    }
-    val monthDays = if (year.isLeapYear()) {
-        intArrayOf(31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
-    } else {
-        intArrayOf(31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
-    }
-    var monthIndex = 0
-    while (monthIndex < monthDays.size && days >= monthDays[monthIndex]) {
-        days -= monthDays[monthIndex]
-        monthIndex += 1
-    }
-    val month = monthIndex + 1
-    val day = days.toInt() + 1
-    return "${year.pad(4)}-${month.pad(2)}-${day.pad(2)}T${hour.pad(2)}:${minute.pad(2)}:${second.pad(2)}Z"
+    return Instant.fromEpochSeconds(this / 1_000L).toString()
 }
 
-private fun Int.isLeapYear(): Boolean = (this % 4 == 0 && this % 100 != 0) || this % 400 == 0
-private fun Int.pad(length: Int): String = toString().padStart(length, '0')
-
 private val SimklMutationJson = Json {
+    ignoreUnknownKeys = true
     encodeDefaults = false
     explicitNulls = false
 }

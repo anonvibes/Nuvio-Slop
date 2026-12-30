@@ -16,13 +16,9 @@ import kotlinx.serialization.json.JsonObject
 internal class PartyChannel(
     private val partyId: String,
     private val memberId: String,
-    private val events: List<String> = PARTY_EVENTS,
 ) {
     private var channel: RealtimeChannel? = null
     private var jobs: List<Job> = emptyList()
-
-    val isConnected: Boolean
-        get() = channel?.status?.value == RealtimeChannel.Status.SUBSCRIBED
 
     suspend fun open(
         scope: CoroutineScope,
@@ -41,7 +37,7 @@ internal class PartyChannel(
             }
         }
         channel = created
-        jobs = events.map { event ->
+        jobs = PARTY_EVENTS.map { event ->
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 created.broadcastFlow<JsonObject>(event).collect { payload -> onMessage(event, payload) }
             }
@@ -80,6 +76,5 @@ internal class PartyChannel(
 
     companion object {
         val PARTY_EVENTS = listOf("state", "state_request", "status", "control", "member_joined", "member_left", "ended", "media", "stream", "chat")
-        val COMPANION_EVENTS = listOf("chat", "media", "member_left", "ended")
     }
 }

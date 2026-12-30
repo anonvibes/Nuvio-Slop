@@ -122,8 +122,9 @@ class MetaDetailsPosterNavigationTest {
             MetaDetails::class.java,
             MetaDetails::class.java,
             String::class.java,
+            java.lang.Boolean.TYPE,
         ).apply { isAccessible = true }
-            .newInstance(meta, meta.takeIf { enriched }, fingerprint.takeIf { enriched })
+            .newInstance(meta, meta.takeIf { enriched }, fingerprint.takeIf { enriched }, false)
         val cache = repositoryClass.getDeclaredField("cachedMetaByRequestKey")
             .apply { isAccessible = true }
             .get(MetaDetailsRepository) as MutableMap<String, Any>

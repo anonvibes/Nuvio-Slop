@@ -2,13 +2,8 @@ package com.nuvio.app.features.mdblist
 
 import com.nuvio.app.core.storage.DesktopStorage
 import com.nuvio.app.core.storage.ProfileScopedKey
-import com.nuvio.app.core.sync.decodeSyncBoolean
-import com.nuvio.app.core.sync.decodeSyncString
-import com.nuvio.app.core.sync.encodeSyncBoolean
-import com.nuvio.app.core.sync.encodeSyncString
+import com.nuvio.app.core.storage.SyncedSettings
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 
 internal actual object MdbListSettingsStorage {
     private const val enabledKey = "mdblist_enabled"
@@ -36,6 +31,7 @@ internal actual object MdbListSettingsStorage {
         showOnHeroKey,
     )
     private val store = DesktopStorage.store("nuvio_mdblist_settings")
+    private val synced = SyncedSettings(store, syncKeys, textKeys = setOf(apiKey))
 
     actual fun loadEnabled(): Boolean? = loadBoolean(enabledKey)
     actual fun saveEnabled(enabled: Boolean) = saveBoolean(enabledKey, enabled)
@@ -65,32 +61,9 @@ internal actual object MdbListSettingsStorage {
     private fun loadBoolean(key: String): Boolean? = store.getBoolean(ProfileScopedKey.of(key))
     private fun saveBoolean(key: String, value: Boolean) = store.putBoolean(ProfileScopedKey.of(key), value)
 
-    actual fun exportToSyncPayload(): JsonObject = buildJsonObject {
-        loadEnabled()?.let { put(enabledKey, encodeSyncBoolean(it)) }
-        loadApiKey()?.let { put(apiKey, encodeSyncString(it)) }
-        loadUseImdb()?.let { put(useImdbKey, encodeSyncBoolean(it)) }
-        loadUseTmdb()?.let { put(useTmdbKey, encodeSyncBoolean(it)) }
-        loadUseTomatoes()?.let { put(useTomatoesKey, encodeSyncBoolean(it)) }
-        loadUseMetacritic()?.let { put(useMetacriticKey, encodeSyncBoolean(it)) }
-        loadUseTrakt()?.let { put(useTraktKey, encodeSyncBoolean(it)) }
-        loadUseLetterboxd()?.let { put(useLetterboxdKey, encodeSyncBoolean(it)) }
-        loadUseAudience()?.let { put(useAudienceKey, encodeSyncBoolean(it)) }
-        loadUseMal()?.let { put(useMalKey, encodeSyncBoolean(it)) }
-        loadShowOnHero()?.let { put(showOnHeroKey, encodeSyncBoolean(it)) }
-    }
+    actual fun exportToSyncPayload(): JsonObject = synced.export()
 
     actual fun replaceFromSyncPayload(payload: JsonObject) = store.update {
-        store.removeAll(syncKeys.map(ProfileScopedKey::of))
-        payload.decodeSyncBoolean(enabledKey)?.let(::saveEnabled)
-        payload.decodeSyncString(apiKey)?.let(::saveApiKey)
-        payload.decodeSyncBoolean(useImdbKey)?.let(::saveUseImdb)
-        payload.decodeSyncBoolean(useTmdbKey)?.let(::saveUseTmdb)
-        payload.decodeSyncBoolean(useTomatoesKey)?.let(::saveUseTomatoes)
-        payload.decodeSyncBoolean(useMetacriticKey)?.let(::saveUseMetacritic)
-        payload.decodeSyncBoolean(useTraktKey)?.let(::saveUseTrakt)
-        payload.decodeSyncBoolean(useLetterboxdKey)?.let(::saveUseLetterboxd)
-        payload.decodeSyncBoolean(useAudienceKey)?.let(::saveUseAudience)
-        payload.decodeSyncBoolean(useMalKey)?.let(::saveUseMal)
-        payload.decodeSyncBoolean(showOnHeroKey)?.let(::saveShowOnHero)
+        synced.replaceFrom(payload)
     }
 }

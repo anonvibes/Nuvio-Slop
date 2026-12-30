@@ -29,7 +29,6 @@ internal sealed interface SimklCommittedMutation {
 
     data class RemoveFromHistory(
         val items: List<TrackingMediaReference>,
-        val deleted: SimklDeletedCounts,
     ) : SimklCommittedMutation
 }
 
@@ -46,12 +45,6 @@ internal data class SimklResolvedHistoryMutation(
     val status: SimklListStatus?,
     val mediaType: SimklMediaType?,
     val animeType: String?,
-)
-
-internal data class SimklDeletedCounts(
-    val movies: Int = 0,
-    val shows: Int = 0,
-    val episodes: Int = 0,
 )
 
 internal fun SimklApiResponse.toListMutationReceipt(
@@ -141,38 +134,26 @@ internal fun SimklApiResponse.toHistoryRemovalReceipt(
     val accepted = candidates.filterNot { candidate ->
         notFound.any { target -> target.matches(candidate) }
     }
-    val deleted = payload.objectValue("deleted")
     return SimklMutationReceipt(
         result = result,
-        mutation = SimklCommittedMutation.RemoveFromHistory(
-            items = accepted,
-            deleted = SimklDeletedCounts(
-                movies = deleted?.intValue("movies") ?: 0,
-                shows = deleted?.intValue("shows") ?: 0,
-                episodes = deleted?.intValue("episodes") ?: 0,
-            ),
-        ),
+        mutation = SimklCommittedMutation.RemoveFromHistory(accepted),
         requiresReconciliation = accepted.any { candidate ->
             candidate.kind != TrackingMediaKind.MOVIE && candidate.episode != null
         },
     )
 }
 
-private data class SimklResponseTarget(
-    val media: SimklMedia,
-) {
-    fun matches(reference: TrackingMediaReference): Boolean =
-        media.matchesTarget(reference.toSimklMedia())
-}
+private fun SimklMedia.matches(reference: TrackingMediaReference): Boolean =
+    matchesTarget(reference.toSimklMedia())
 
 private data class SimklHistoryStatus(
-    val target: SimklResponseTarget,
+    val target: SimklMedia,
     val status: SimklListStatus?,
     val mediaType: SimklMediaType?,
     val animeType: String?,
 )
 
-private fun SimklApiResponse.payload(json: Json): JsonObject =
+internal fun SimklApiResponse.payload(json: Json): JsonObject =
     body
         .takeIf(String::isNotBlank)
         ?.let { value -> runCatching { json.parseToJsonElement(value).jsonObject }.getOrNull() }
@@ -190,14 +171,13 @@ private fun JsonObject.toTrackingMutationResult(attemptedCount: Int): TrackingMu
     )
 }
 
-private fun JsonObject.notFoundTargets(): List<SimklResponseTarget> =
+private fun JsonObject.notFoundTargets(): List<SimklMedia> =
     objectValue("not_found")
         ?.values
         ?.flatMap { value ->
             (value as? JsonArray).orEmpty().mapNotNull { element ->
                 runCatching { element.jsonObject }.getOrNull()
                     ?.toResponseMedia()
-                    ?.let(::SimklResponseTarget)
             }
         }
         .orEmpty()
@@ -211,7 +191,7 @@ private fun JsonObject.historyStatuses(): List<SimklHistoryStatus> =
             val request = item.objectValue("request") ?: return@mapNotNull null
             val response = item.objectValue("response") ?: return@mapNotNull null
             SimklHistoryStatus(
-                target = SimklResponseTarget(request.toResponseMedia()),
+                target = request.toResponseMedia(),
                 status = response.stringValue("status")?.toSimklListStatus(),
                 mediaType = response.stringValue("simkl_type")?.toSimklMediaType(),
                 animeType = response.stringValue("anime_type"),
@@ -262,7 +242,7 @@ private fun JsonObject.toResponseMedia(): SimklMedia = SimklMedia(
 private fun JsonObject.objectValue(key: String): JsonObject? =
     runCatching { get(key)?.jsonObject }.getOrNull()
 
-private fun JsonObject.stringValue(key: String): String? =
+internal fun JsonObject.stringValue(key: String): String? =
     runCatching { get(key)?.jsonPrimitive }
         .getOrNull()
         ?.takeIf { primitive -> primitive !is kotlinx.serialization.json.JsonNull }
@@ -270,7 +250,7 @@ private fun JsonObject.stringValue(key: String): String? =
         ?.trim()
         ?.takeIf(String::isNotEmpty)
 
-private fun JsonObject.intValue(key: String): Int? = stringValue(key)?.toIntOrNull()
+internal fun JsonObject.intValue(key: String): Int? = stringValue(key)?.toIntOrNull()
 
 private fun String.toSimklListStatus(): SimklListStatus? =
     SimklListStatus.entries.firstOrNull { status -> status.apiValue == lowercase() }

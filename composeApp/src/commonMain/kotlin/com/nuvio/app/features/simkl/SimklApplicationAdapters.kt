@@ -79,16 +79,7 @@ object SimklWatchedSyncAdapter : TrackingWatchedProvider {
         val snapshot = SimklSyncRepository.state.value.snapshot
         val historyItems = pushableItems.map { item ->
             TrackingHistoryItem(
-                media = snapshot.mediaReference(
-                    contentId = item.id,
-                    contentType = item.type,
-                    title = item.name,
-                    releaseInfo = item.releaseInfo,
-                    season = item.season,
-                    episode = item.episode,
-                    videoId = item.videoId,
-                    posterUrl = item.poster,
-                ),
+                media = snapshot.watchedReference(item),
                 watchedAtEpochMs = item.markedAtEpochMs,
             )
         }
@@ -107,15 +98,7 @@ object SimklWatchedSyncAdapter : TrackingWatchedProvider {
         SimklSyncRepository.ensureLoaded()
         val snapshot = SimklSyncRepository.state.value.snapshot
         val media = removableItems.map { item ->
-            snapshot.mediaReference(
-                contentId = item.id,
-                contentType = item.type,
-                title = item.name,
-                releaseInfo = item.releaseInfo,
-                season = item.season,
-                episode = item.episode,
-                videoId = item.videoId,
-            ).let { ref ->
+            snapshot.watchedReference(item).let { ref ->
                 val enriched = snapshot.enrichMediaReference(ref)
                 enriched.resolveAnimeEpisodeForSimkl()
             }
@@ -126,6 +109,17 @@ object SimklWatchedSyncAdapter : TrackingWatchedProvider {
         }
     }
 }
+
+private fun SimklSyncSnapshot.watchedReference(item: WatchedItem) = mediaReference(
+    contentId = item.id,
+    contentType = item.type,
+    title = item.name,
+    releaseInfo = item.releaseInfo,
+    season = item.season,
+    episode = item.episode,
+    videoId = item.videoId,
+    posterUrl = item.poster,
+)
 
 data class SimklProgressUiState(
     val entries: List<WatchProgressEntry> = emptyList(),

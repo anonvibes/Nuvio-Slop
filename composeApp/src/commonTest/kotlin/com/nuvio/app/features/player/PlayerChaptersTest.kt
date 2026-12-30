@@ -2,7 +2,6 @@ package com.nuvio.app.features.player
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PlayerChaptersTest {
@@ -40,25 +39,4 @@ class PlayerChaptersTest {
         assertEquals(-1, PlayerChapters.indexAt(listOf(PlayerChapter(5_000L, null), PlayerChapter(9_000L, null)), 1_000L))
     }
 
-    @Test
-    fun nextGoesToTheFollowingChapterStart() {
-        assertEquals(90_000L, PlayerChapters.nextStartMs(chapters, 0L))
-        assertEquals(600_000L, PlayerChapters.nextStartMs(chapters, 90_000L))
-        assertNull(PlayerChapters.nextStartMs(chapters, 600_000L))
-    }
-
-    @Test
-    fun previousRestartsTheChapterWhenWellIntoIt() {
-        assertEquals(90_000L, PlayerChapters.previousStartMs(chapters, 200_000L))
-    }
-
-    @Test
-    fun previousGoesToTheChapterBeforeRightAfterAStart() {
-        assertEquals(0L, PlayerChapters.previousStartMs(chapters, 91_000L))
-    }
-
-    @Test
-    fun previousInTheFirstChapterRestartsIt() {
-        assertEquals(0L, PlayerChapters.previousStartMs(chapters, 1_000L))
-    }
 }

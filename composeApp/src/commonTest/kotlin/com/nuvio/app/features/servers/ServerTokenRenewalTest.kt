@@ -25,22 +25,8 @@ class ServerTokenRenewalTest {
         }
     }
 
-    private fun install(provider: ServerProvider, token: String = "token-1"): ServerConnection {
-        ServerProviders.registered.removeAll { it.id == provider.id }
-        ServerProviders.registered += provider
-        val connection = ServerConnection(
-            id = CONNECTION,
-            providerId = provider.id,
-            name = "Box",
-            address = "https://box.example",
-            remoteServerId = "server-1",
-            remoteUserId = "user-1",
-            userName = "viewer",
-            credentialRef = "k$CONNECTION",
-        )
-        ServerRepository.store(connection, token)
-        return connection
-    }
+    private fun install(provider: ServerProvider, token: String = "token-1") =
+        installFakeServer(provider, CONNECTION, libraries = emptyList(), token = token)
 
     @AfterTest
     fun tearDown() = removeFakeServer(CONNECTION)

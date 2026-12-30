@@ -24,7 +24,6 @@ internal class NativePlayerHost : Canvas() {
     var onCursorActivity: (() -> Unit)? = null
     private var firstPaintNotified = false
     private var firstFullSizePaintNotified = false
-    private var controlsVisible = true
     private var cursorVisible = true
 
     private companion object {
@@ -65,7 +64,6 @@ internal class NativePlayerHost : Canvas() {
     }
 
     fun setControlsVisible(visible: Boolean) {
-        controlsVisible = visible
         setCursorVisible(visible)
     }
 
@@ -74,7 +72,6 @@ internal class NativePlayerHost : Canvas() {
     }
 
     fun resetCursorVisibility() {
-        controlsVisible = true
         setCursorVisible(true)
     }
 
@@ -104,7 +101,6 @@ internal class NativePlayerHost : Canvas() {
     }
 
     override fun removeNotify() {
-        DesktopDiagnostics.record("bridge_player_host_peer_removed", "size=${width}x$height displayable=$isDisplayable")
         DesktopDiagnostics.record("player_host_remove_notify_started", "displayable=$isDisplayable")
         // Native mpv and WebView2 resources target this Canvas' HWND. They must
         // be released before super.removeNotify() destroys that peer.

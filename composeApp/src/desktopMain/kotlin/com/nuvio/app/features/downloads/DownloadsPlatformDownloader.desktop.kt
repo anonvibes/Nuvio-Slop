@@ -129,7 +129,7 @@ internal actual object DownloadsPlatformDownloader {
             // periodic disconnects and only fail after repeated attempts that receive nothing.
             var failedAttemptsWithoutProgress = 0
             while (true) {
-                val bytesBeforeAttempt = tempFile.partialLength()
+                val bytesBeforeAttempt = tempFile.length()
                 try {
                     val totalBytes = transferToTempFile(request, tempFile, onProgress)
                     ensureActive()
@@ -149,7 +149,7 @@ internal actual object DownloadsPlatformDownloader {
                     // Only the handle cancels, and whoever called it has already set the status.
                     throw error
                 } catch (error: IOException) {
-                    if (tempFile.partialLength() > bytesBeforeAttempt) {
+                    if (tempFile.length() > bytesBeforeAttempt) {
                         failedAttemptsWithoutProgress = 0
                     }
                     ensureActive()
@@ -220,7 +220,7 @@ internal actual object DownloadsPlatformDownloader {
         tempFile: File,
         onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit,
     ): Long? {
-        var resumeFromBytes = tempFile.partialLength()
+        var resumeFromBytes = tempFile.length()
         var response = sendDownloadRequest(request, resumeFromBytes.takeIf { it > 0L })
 
         if (resumeFromBytes > 0L && (response.statusCode() == 416 ||
@@ -251,9 +251,8 @@ internal actual object DownloadsPlatformDownloader {
         }
 
         val isPartialResume = statusCode == 206 && resumeFromBytes > 0L
-        val appendToTemp = isPartialResume
-        val startingBytes = if (appendToTemp) resumeFromBytes else 0L
-        if (!appendToTemp && tempFile.exists()) {
+        val startingBytes = if (isPartialResume) resumeFromBytes else 0L
+        if (!isPartialResume && tempFile.exists()) {
             tempFile.delete()
         }
 
@@ -263,11 +262,10 @@ internal actual object DownloadsPlatformDownloader {
             contentRangeHeader = response.headers().firstValue("Content-Range").orElse(null),
             contentLength = response.headers().firstValue("Content-Length").orElse(null)?.toLongOrNull(),
         )
-        var downloadedBytes = startingBytes
 
-        response.body().use { input ->
-            FileOutputStream(tempFile, appendToTemp).use { output ->
-                downloadedBytes = copyDesktopDownload(
+        val downloadedBytes = response.body().use { input ->
+            FileOutputStream(tempFile, isPartialResume).use { output ->
+                copyDesktopDownload(
                     input,
                     output,
                     startingBytes,
@@ -275,10 +273,8 @@ internal actual object DownloadsPlatformDownloader {
                     onProgress,
                     endExclusive = freshRangeEndExclusive,
                 )
-                output.flush()
             }
         }
-        onProgress(downloadedBytes, totalBytes)
 
         // A server that ends the stream early would otherwise leave a truncated file marked as completed.
         if (totalBytes != null && downloadedBytes < totalBytes) {
@@ -335,9 +331,6 @@ private const val MaxRetryDelayMs = 30_000L
 /** 2s, 4s, 8s, 16s, then capped at 30s. */
 private fun retryDelayMs(failedAttempts: Int): Long =
     (1_000L shl failedAttempts.coerceIn(1, 5)).coerceAtMost(MaxRetryDelayMs)
-
-private fun File.partialLength(): Long =
-    takeIf { it.exists() }?.length()?.coerceAtLeast(0L) ?: 0L
 
 private fun String.toLocalFileOrNull(): File? =
     runCatching {

@@ -131,7 +131,6 @@ internal data class MediaContainerWire(
     @SerialName("generalDecisionCode") val generalDecisionCode: Int? = null,
     @SerialName("generalDecisionText") val generalDecisionText: String? = null,
     @SerialName("transcodeDecisionText") val transcodeDecisionText: String? = null,
-    @SerialName("directPlayDecisionText") val directPlayDecisionText: String? = null,
     @SerialName("Directory") val directories: List<DirectoryWire> = emptyList(),
     @SerialName("Metadata") val metadata: List<MetadataWire> = emptyList(),
     @SerialName("Hub") val hubs: List<HubWire> = emptyList()
@@ -195,7 +194,6 @@ internal data class ImageWire(val type: String = "", val url: String = "")
 
 @Serializable
 internal data class MediaWire(
-    val id: Long = 0,
     val duration: Long? = null,
     @SerialName("videoResolution") val videoResolution: String? = null,
     @SerialName("videoCodec") val videoCodec: String? = null,

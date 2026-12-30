@@ -30,7 +30,6 @@ import com.nuvio.app.features.servers.ServerRepository
 import com.nuvio.app.features.settings.ThemeSettingsRepository
 import com.nuvio.app.features.streams.StreamContextStore
 import com.nuvio.app.features.streams.StreamBadgeSettingsRepository
-import com.nuvio.app.features.streams.StreamLaunchStore
 import com.nuvio.app.features.streams.StreamsRepository
 import com.nuvio.app.features.tmdb.TmdbSettingsRepository
 import com.nuvio.app.features.tracking.TrackingProviderRegistry
@@ -94,7 +93,6 @@ internal object LocalAccountDataCleaner {
         MetaDetailsRepository.clear()
         SearchRepository.reset()
         SubtitleRepository.clear()
-        StreamLaunchStore.clear()
         StreamContextStore.clear()
     }
 

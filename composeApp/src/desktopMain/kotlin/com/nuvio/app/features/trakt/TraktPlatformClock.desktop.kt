@@ -12,7 +12,4 @@ internal actual object TraktPlatformClock {
         } catch (_: DateTimeParseException) {
             null
         }
-
-    actual fun availableProcessors(): Int =
-        Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
 }

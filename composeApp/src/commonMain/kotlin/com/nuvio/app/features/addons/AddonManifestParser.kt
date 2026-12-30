@@ -1,8 +1,8 @@
 package com.nuvio.app.features.addons
 
+import com.nuvio.app.core.json.array
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -114,9 +114,6 @@ internal object AddonManifestParser {
         array(name).mapNotNull { element ->
             element.jsonPrimitive.contentOrNull?.takeIf { it.isNotBlank() }
         }
-
-    private fun JsonObject.array(name: String): JsonArray =
-        (this[name] as? JsonArray) ?: JsonArray(emptyList())
 
     private fun JsonObject.boolean(name: String): Boolean =
         this[name]?.jsonPrimitive?.booleanOrNull == true

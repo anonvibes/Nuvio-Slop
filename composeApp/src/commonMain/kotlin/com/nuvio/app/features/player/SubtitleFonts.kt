@@ -1,10 +1,7 @@
 package com.nuvio.app.features.player
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.produceState
 import androidx.compose.ui.text.font.FontFamily
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -62,22 +59,6 @@ internal fun isSupportedSubtitleFont(name: String, bytes: ByteArray): Boolean {
         val length = uint32(offset + 12)
         start <= bytes.size && length <= bytes.size - start
     }
-}
-
-@Composable
-internal fun rememberSubtitleFontFamily(id: String): FontFamily {
-    val family = produceState<FontFamily>(FontFamily.SansSerif, id) {
-        value = withContext(Dispatchers.Default) {
-            when (id) {
-                "serif" -> FontFamily.Serif
-                "mono" -> FontFamily.Monospace
-                "default" -> SubtitleFontStorage.defaultFamily()
-                "sans" -> FontFamily.SansSerif
-                else -> runCatching { SubtitleFontStorage.fontFamily(id) }.getOrNull() ?: SubtitleFontStorage.defaultFamily()
-            }
-        }
-    }
-    return family.value
 }
 
 internal expect object SubtitleFontStorage {

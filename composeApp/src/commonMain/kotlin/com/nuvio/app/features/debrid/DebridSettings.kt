@@ -21,17 +21,8 @@ data class DebridSettings(
     val torboxApiKey: String
         get() = apiKeyFor(DebridProviders.TORBOX_ID)
 
-    val realDebridApiKey: String
-        get() = apiKeyFor(DebridProviders.REAL_DEBRID_ID)
-
-    val premiumizeApiKey: String
-        get() = apiKeyFor(DebridProviders.PREMIUMIZE_ID)
-
     val hasAnyApiKey: Boolean
         get() = DebridProviders.configuredServices(this).isNotEmpty()
-
-    val resolverServices: List<DebridServiceCredential>
-        get() = DebridProviders.configuredResolverServices(this)
 
     val activeResolverCredential: DebridServiceCredential?
         get() = DebridProviders.preferredResolverService(this)
@@ -42,24 +33,12 @@ data class DebridSettings(
     val hasResolverProvider: Boolean
         get() = activeResolverCredential != null
 
-    val linkResolvingEnabled: Boolean
-        get() = enabled
-
     val canResolvePlayableLinks: Boolean
-        get() = linkResolvingEnabled && hasResolverProvider
+        get() = enabled && hasResolverProvider
 
     val hasCloudLibraryProvider: Boolean
         get() = DebridProviders.configuredServices(this)
             .any { credential -> credential.provider.supports(DebridProviderCapability.CloudLibrary) }
-
-    val canUseCloudLibrary: Boolean
-        get() = cloudLibraryEnabled && hasCloudLibraryProvider
-
-    val hasCustomStreamFormatting: Boolean
-        get() = DebridStreamFormatterDefaults.NAME_TEMPLATE.isNotBlank() ||
-            DebridStreamFormatterDefaults.DESCRIPTION_TEMPLATE.isNotBlank() ||
-            streamNameTemplate.isNotBlank() ||
-            streamDescriptionTemplate.isNotBlank()
 
     fun apiKeyFor(providerId: String?): String {
         val normalized = DebridProviders.byId(providerId)?.id

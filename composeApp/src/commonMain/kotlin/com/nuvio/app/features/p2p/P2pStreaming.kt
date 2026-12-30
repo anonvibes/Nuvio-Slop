@@ -1,6 +1,7 @@
 package com.nuvio.app.features.p2p
 
 import com.nuvio.app.core.build.AppFeaturePolicy
+import com.nuvio.app.features.addons.encodeAddonPathSegment
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,14 +30,6 @@ enum class P2pCacheSize(val bytes: Long) {
 
 private const val MiB = 1024L * 1024L
 internal const val MinP2pMemoryStorageBytes = 128L * MiB
-internal const val MaxP2pMemoryStorageBytes = 512L * MiB
-
-internal fun p2pMemoryStorageCapacityBytes(totalMemoryBytes: Long, lowRamDevice: Boolean): Long =
-    if (lowRamDevice) {
-        MinP2pMemoryStorageBytes
-    } else {
-        (totalMemoryBytes / 8).coerceIn(MinP2pMemoryStorageBytes, MaxP2pMemoryStorageBytes)
-    }
 
 data class P2pCacheUiState(
     val usedBytes: Long = 0L,
@@ -59,11 +52,6 @@ object P2pSettingsRepository {
         get() = AppFeaturePolicy.p2pEnabled
 
     private var hasLoaded = false
-    private var p2pEnabled = false
-    private var enableUpload = true
-    private var hideTorrentStats = false
-    private var torrentProfile = P2pTorrentProfile.BALANCED
-    private var cacheSize = P2pCacheSize.GB_2
 
     fun ensureLoaded() {
         if (hasLoaded) return
@@ -76,75 +64,56 @@ object P2pSettingsRepository {
 
     fun clearLocalState() {
         hasLoaded = false
-        p2pEnabled = false
-        enableUpload = true
-        hideTorrentStats = false
-        torrentProfile = P2pTorrentProfile.BALANCED
-        cacheSize = P2pCacheSize.GB_2
-        publish()
+        _uiState.value = P2pSettingsUiState()
     }
 
     fun setP2pEnabled(enabled: Boolean) {
         ensureLoaded()
-        if (p2pEnabled == enabled) return
-        p2pEnabled = enabled
+        if (_uiState.value.p2pEnabled == enabled) return
+        _uiState.value = _uiState.value.copy(p2pEnabled = enabled)
         P2pSettingsStorage.saveP2pEnabled(enabled)
-        publish()
     }
 
     fun setEnableUpload(enabled: Boolean) {
         ensureLoaded()
-        if (enableUpload == enabled) return
-        enableUpload = enabled
+        if (_uiState.value.enableUpload == enabled) return
+        _uiState.value = _uiState.value.copy(enableUpload = enabled)
         P2pSettingsStorage.saveEnableUpload(enabled)
-        publish()
     }
 
     fun setHideTorrentStats(enabled: Boolean) {
         ensureLoaded()
-        if (hideTorrentStats == enabled) return
-        hideTorrentStats = enabled
+        if (_uiState.value.hideTorrentStats == enabled) return
+        _uiState.value = _uiState.value.copy(hideTorrentStats = enabled)
         P2pSettingsStorage.saveHideTorrentStats(enabled)
-        publish()
     }
 
     fun setTorrentProfile(profile: P2pTorrentProfile) {
         ensureLoaded()
-        if (torrentProfile == profile) return
-        torrentProfile = profile
+        if (_uiState.value.torrentProfile == profile) return
+        _uiState.value = _uiState.value.copy(torrentProfile = profile)
         P2pSettingsStorage.saveTorrentProfile(profile.name)
-        publish()
     }
 
     fun setCacheSize(size: P2pCacheSize) {
         ensureLoaded()
-        if (cacheSize == size) return
-        cacheSize = size
+        if (_uiState.value.cacheSize == size) return
+        _uiState.value = _uiState.value.copy(cacheSize = size)
         P2pSettingsStorage.saveCacheSize(size.name)
-        publish()
     }
 
     private fun loadFromDisk() {
         hasLoaded = true
-        p2pEnabled = P2pSettingsStorage.loadP2pEnabled() ?: false
-        enableUpload = P2pSettingsStorage.loadEnableUpload() ?: true
-        hideTorrentStats = P2pSettingsStorage.loadHideTorrentStats() ?: false
-        torrentProfile = P2pSettingsStorage.loadTorrentProfile()
-            ?.let { stored -> P2pTorrentProfile.entries.firstOrNull { it.name == stored } }
-            ?: P2pTorrentProfile.BALANCED
-        cacheSize = P2pSettingsStorage.loadCacheSize()
-            ?.let { stored -> P2pCacheSize.entries.firstOrNull { it.name == stored } }
-            ?: P2pCacheSize.GB_2
-        publish()
-    }
-
-    private fun publish() {
         _uiState.value = P2pSettingsUiState(
-            p2pEnabled = p2pEnabled,
-            enableUpload = enableUpload,
-            hideTorrentStats = hideTorrentStats,
-            torrentProfile = torrentProfile,
-            cacheSize = cacheSize,
+            p2pEnabled = P2pSettingsStorage.loadP2pEnabled() ?: false,
+            enableUpload = P2pSettingsStorage.loadEnableUpload() ?: true,
+            hideTorrentStats = P2pSettingsStorage.loadHideTorrentStats() ?: false,
+            torrentProfile = P2pSettingsStorage.loadTorrentProfile()
+                ?.let { stored -> P2pTorrentProfile.entries.firstOrNull { it.name == stored } }
+                ?: P2pTorrentProfile.BALANCED,
+            cacheSize = P2pSettingsStorage.loadCacheSize()
+                ?.let { stored -> P2pCacheSize.entries.firstOrNull { it.name == stored } }
+                ?: P2pCacheSize.GB_2,
         )
     }
 }
@@ -186,28 +155,10 @@ internal fun buildP2pMagnetUri(infoHash: String, trackers: List<String>): String
         "urn:btmh:1220$canonicalHash"
     }
     val trackerParameters = trackers.filter(String::isNotBlank).distinct().joinToString("") { tracker ->
-        "&tr=${tracker.encodeP2pQueryValue()}"
+        "&tr=${tracker.encodeAddonPathSegment()}"
     }
     return "magnet:?xt=$topic$trackerParameters"
 }
-
-private fun String.encodeP2pQueryValue(): String = buildString {
-    for (byte in this@encodeP2pQueryValue.encodeToByteArray()) {
-        val value = byte.toInt() and 0xff
-        if ((value in 'a'.code..'z'.code) ||
-            (value in 'A'.code..'Z'.code) ||
-            (value in '0'.code..'9'.code) ||
-            value == '-'.code || value == '.'.code || value == '_'.code || value == '~'.code) {
-            append(value.toChar())
-        } else {
-            append('%')
-            append(HEX_DIGITS[value ushr 4])
-            append(HEX_DIGITS[value and 0x0f])
-        }
-    }
-}
-
-private const val HEX_DIGITS = "0123456789ABCDEF"
 
 sealed class P2pStreamingState {
     data object Idle : P2pStreamingState()
@@ -221,7 +172,6 @@ sealed class P2pStreamingState {
     ) : P2pStreamingState()
 
     data class Streaming(
-        val localUrl: String,
         val downloadSpeed: Long,
         val uploadSpeed: Long,
         val peers: Int,
@@ -229,7 +179,6 @@ sealed class P2pStreamingState {
         val bufferProgress: Float,
         val totalProgress: Float,
         val downloadedBytes: Long = 0L,
-        val verifiedBytes: Long = 0L,
         val deliveredBytes: Long = 0L,
     ) : P2pStreamingState()
 

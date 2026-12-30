@@ -3,6 +3,7 @@ package com.nuvio.app.features.library
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
+import com.nuvio.app.core.time.EpisodeReleaseDatePlatform
 import com.nuvio.app.core.tracking.ensureTrackingProvidersRegistered
 import com.nuvio.app.features.addons.ADDON_LIBRARY_RESOURCE
 import com.nuvio.app.features.addons.AddonEventDispatcher
@@ -13,7 +14,6 @@ import com.nuvio.app.features.library.sync.consumeCursorPages
 import com.nuvio.app.features.library.sync.libraryDeltaPageSize
 import com.nuvio.app.features.library.sync.librarySnapshotPageSize
 import com.nuvio.app.features.profiles.ProfileRepository
-import com.nuvio.app.core.poster.CustomPosterUrlRepository
 import com.nuvio.app.features.servers.ServerItemRef
 import com.nuvio.app.features.tracking.TrackingLibraryProvider
 import com.nuvio.app.features.tracking.TrackingLibraryTab
@@ -37,7 +37,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -104,15 +103,6 @@ object LibraryRepository {
                     }
                 }
             }
-        }
-        syncScope.launch {
-            kotlinx.coroutines.flow.combine(
-                CustomPosterUrlRepository.pattern,
-                CustomPosterUrlRepository.enabledScreens
-            ) { _, _ -> Unit }
-                .distinctUntilChanged()
-                .drop(1)
-                .collectLatest { publish() }
         }
     }
 
@@ -332,16 +322,9 @@ object LibraryRepository {
         return toggleLocalSavedInternal(item)
     }
 
-    fun toggleLocalSaved(item: LibraryItem) {
-        ensureLoaded()
-        withAddonLibraryEvent(item.id, item.type) {
-            toggleLocalSavedInternal(item)
-        }
-    }
-
     private fun toggleLocalSavedInternal(item: LibraryItem): TrackingMembershipApplyResult {
         val result = localState.toggle(
-            item.copy(savedAtEpochMs = LibraryClock.nowEpochMs()),
+            item.copy(savedAtEpochMs = EpisodeReleaseDatePlatform.nowEpochMs()),
         )
         if (result.isSaved) {
             log.i {
@@ -362,7 +345,7 @@ object LibraryRepository {
 
     fun save(item: LibraryItem) {
         ensureLoaded()
-        val snapshot = localState.upsert(item.copy(savedAtEpochMs = LibraryClock.nowEpochMs()))
+        val snapshot = localState.upsert(item.copy(savedAtEpochMs = EpisodeReleaseDatePlatform.nowEpochMs()))
         log.i {
             "Saving local library item item=${item.id} type=${item.type} profile=${snapshot.token.profileId}"
         }
@@ -537,40 +520,6 @@ object LibraryRepository {
         publish()
         firstFailure?.let { throw it }
         return TrackingMembershipApplyResult(resolutions = resolutions)
-    }
-
-    suspend fun removeFromList(
-        item: LibraryItem,
-        listKey: String,
-        confirmedRemovalProviders: Set<TrackingProviderId> = emptySet(),
-    ): TrackingMembershipApplyResult = withAddonLibraryEvent(item.id, item.type) {
-        removeFromListInternal(item, listKey, confirmedRemovalProviders)
-    }
-
-    private suspend fun removeFromListInternal(
-        item: LibraryItem,
-        listKey: String,
-        confirmedRemovalProviders: Set<TrackingProviderId>,
-    ): TrackingMembershipApplyResult {
-        ensureLoaded()
-        val targetProvider = TrackingProviderRegistry.connectedLibraryProviders()
-            .firstOrNull { provider -> provider.snapshot().tabs.any { tab -> tab.key == listKey } }
-        val currentMembership = if (listKey == LOCAL_LIBRARY_LIST_KEY) {
-            mapOf(LOCAL_LIBRARY_LIST_KEY to localState.contains(item.id, item.type))
-        } else {
-            targetProvider?.membership(item).orEmpty()
-        }
-        val desiredMembership = libraryMembershipWithRemovedList(
-            currentMembership = currentMembership,
-            listKey = listKey,
-        )
-        return applyMembershipChanges(
-            item = item,
-            desiredMembership = desiredMembership,
-            confirmedRemovalProviders = confirmedRemovalProviders,
-            targetProviderIds = targetProvider?.let { provider -> setOf(provider.providerId) }.orEmpty(),
-            updateLocal = listKey == LOCAL_LIBRARY_LIST_KEY,
-        )
     }
 
     private fun pushToServer(
@@ -768,14 +717,6 @@ internal fun libraryMembershipWithLocal(
 ): Map<String, Boolean> =
     linkedMapOf<String, Boolean>(LOCAL_LIBRARY_LIST_KEY to inLocal).apply {
         putAll(providerMembership)
-    }
-
-internal fun libraryMembershipWithRemovedList(
-    currentMembership: Map<String, Boolean>,
-    listKey: String,
-): Map<String, Boolean> =
-    currentMembership.toMutableMap().apply {
-        this[listKey] = false
     }
 
 internal fun String.toLibraryDisplayTitle(): String {

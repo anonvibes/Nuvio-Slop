@@ -34,13 +34,6 @@ internal class ServerStreamSource(
 internal object ServerStreams {
     fun isNativeRequest(videoId: String): Boolean = ServerItemRef.isServerId(videoId)
 
-    fun canServe(type: String, videoId: String): Boolean {
-        ServerItemRef.parse(videoId)?.let { ref -> return ServerRepository.connection(ref.connectionId)?.enabled == true }
-        val connections = ServerRepository.enabledConnections().ifEmpty { return false }
-        val request = ServerMatcher.shared.request(type, videoId, season = null, episode = null) ?: return false
-        return connections.any { ServerMatcher.shared.supports(it, request.kind) }
-    }
-
     fun isServerSourceId(addonId: String?): Boolean = addonId?.startsWith(GROUP_PREFIX) == true
 
     fun sources(

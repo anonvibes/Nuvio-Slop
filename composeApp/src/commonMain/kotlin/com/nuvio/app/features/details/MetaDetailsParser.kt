@@ -1,10 +1,15 @@
 package com.nuvio.app.features.details
 
+import com.nuvio.app.core.json.array
+import com.nuvio.app.core.json.boolean
+import com.nuvio.app.core.json.objectValue
+import com.nuvio.app.core.json.string
+import com.nuvio.app.core.json.stringList
 import com.nuvio.app.features.streams.StreamBehaviorHints
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.StreamParser
-import com.nuvio.app.features.streams.StreamProxyHeaders
 import com.nuvio.app.features.streams.normalizeStreamType
+import com.nuvio.app.features.streams.toProxyHeaders
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -12,7 +17,6 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
@@ -66,15 +70,6 @@ internal object MetaDetailsParser {
     private fun JsonObject.requiredString(name: String): String =
         string(name) ?: error("Missing required field '$name'")
 
-    private fun JsonObject.string(name: String): String? =
-        (this[name] as? JsonPrimitive)?.contentOrNull
-
-    private fun JsonObject.array(name: String): JsonArray =
-        this[name] as? JsonArray ?: JsonArray(emptyList())
-
-    private fun JsonObject.stringList(name: String): List<String> =
-        array(name).mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
-
     private fun JsonObject.stringListOrCsv(name: String): List<String> {
         val value = this[name] ?: return emptyList()
         return when (value) {
@@ -99,9 +94,6 @@ internal object MetaDetailsParser {
 
     private fun JsonObject.int(name: String): Int? =
         (this[name] as? JsonPrimitive)?.intOrNull
-
-    private fun JsonObject.boolean(name: String): Boolean? =
-        (this[name] as? JsonPrimitive)?.booleanOrNull
 
     private fun JsonObject.behaviorHints(): JsonObject =
         this["behaviorHints"] as? JsonObject ?: JsonObject(emptyMap())
@@ -135,20 +127,8 @@ internal object MetaDetailsParser {
             ?.joinToString(" / ")
     }
 
-    private fun JsonObject.directors(links: List<MetaLink>): List<String> {
-        val appExtras = this["app_extras"] as? JsonObject
-        val topLevel = stringListOrCsv("director")
-        val extraDirectors = appExtras.personNameList("directors")
-        val linkDirectors = links.filter { link ->
-            link.category.equals("director", ignoreCase = true) ||
-                link.category.equals("directors", ignoreCase = true)
-        }.map(MetaLink::name)
-
-        return (topLevel + extraDirectors + linkDirectors)
-            .map(String::trim)
-            .filter(String::isNotBlank)
-            .distinct()
-    }
+    private fun JsonObject.directors(links: List<MetaLink>): List<String> =
+        crewNames(links, field = "director", extrasKey = "directors", categories = listOf("director", "directors"))
 
     private fun JsonObject.cast(links: List<MetaLink>): List<MetaPerson> {
         val appExtras = this["app_extras"] as? JsonObject
@@ -167,17 +147,23 @@ internal object MetaDetailsParser {
         return mergePeople(appExtraCast, topLevelCast, linkedCast)
     }
 
-    private fun JsonObject.writers(links: List<MetaLink>): List<String> {
+    private fun JsonObject.writers(links: List<MetaLink>): List<String> =
+        crewNames(links, field = "writer", extrasKey = "writers", categories = listOf("writer", "writers", "screenplay"))
+
+    private fun JsonObject.crewNames(
+        links: List<MetaLink>,
+        field: String,
+        extrasKey: String,
+        categories: List<String>,
+    ): List<String> {
         val appExtras = this["app_extras"] as? JsonObject
-        val topLevel = stringListOrCsv("writer")
-        val extraWriters = appExtras.personNameList("writers")
-        val linkWriters = links.filter { link ->
-            link.category.equals("writer", ignoreCase = true) ||
-                link.category.equals("writers", ignoreCase = true) ||
-                link.category.equals("screenplay", ignoreCase = true)
+        val topLevel = stringListOrCsv(field)
+        val extraNames = appExtras.personNameList(extrasKey)
+        val linkNames = links.filter { link ->
+            categories.any { link.category.equals(it, ignoreCase = true) }
         }.map(MetaLink::name)
 
-        return (topLevel + extraWriters + linkWriters)
+        return (topLevel + extraNames + linkNames)
             .map(String::trim)
             .filter(String::isNotBlank)
             .distinct()
@@ -382,28 +368,6 @@ internal object MetaDetailsParser {
                 ),
             )
         }
-    }
-
-    private fun JsonObject.objectValue(name: String): JsonObject? =
-        this[name] as? JsonObject
-
-    private fun JsonObject.stringMap(): Map<String, String> =
-        entries.mapNotNull { (key, value) ->
-            (value as? JsonPrimitive)?.contentOrNull
-                ?.takeIf { it.isNotBlank() }
-                ?.let { key to it }
-        }.toMap()
-
-    private fun JsonObject.toProxyHeaders(): StreamProxyHeaders? {
-        val requestHeaders = objectValue("request")?.stringMap().orEmpty().takeIf { it.isNotEmpty() }
-        val responseHeaders = objectValue("response")?.stringMap().orEmpty().takeIf { it.isNotEmpty() }
-        if (requestHeaders == null && responseHeaders == null) {
-            return null
-        }
-        return StreamProxyHeaders(
-            request = requestHeaders,
-            response = responseHeaders,
-        )
     }
 
     private fun JsonObject.long(name: String): Long? =

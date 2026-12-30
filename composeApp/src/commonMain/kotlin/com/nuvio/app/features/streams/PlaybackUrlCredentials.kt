@@ -2,35 +2,22 @@ package com.nuvio.app.features.streams
 
 private val credentialQueryKeys = setOf(
     "accesskey",
-    "accesssignature",
     "accesssig",
-    "access_token",
-    "accesstoken",
     "auth",
     "authkey",
     "authsig",
-    "authsignature",
-    "auth_token",
-    "authtoken",
     "e",
     "exp",
     "expiration",
     "expire",
-    "expires",
-    "expiresat",
-    "expiresin",
-    "expires_in",
-    "expiry",
     "hmac",
     "jwt",
     "keypairid",
     "policy",
     "sig",
-    "signature",
     "signed",
     "st",
     "t",
-    "token",
 )
 
 private val credentialKeyFragments = listOf(
@@ -67,5 +54,3 @@ internal fun String.hasLikelyExpiringPlaybackCredentials(): Boolean {
                 }
         }
 }
-
-internal fun String.redactedForLogs(): String = substringBefore('?').substringBefore('#')

@@ -147,9 +147,6 @@ internal class SpotAudioSyncEngine(
     private var spotBytesUsed = 0L
 
     @Volatile
-    private var spotDeclined = false
-
-    @Volatile
     private var spotUnavailableReason: String? = null
 
     @Volatile
@@ -191,20 +188,12 @@ internal class SpotAudioSyncEngine(
 
     @Volatile
     var samplingMode: AudioSamplingMode = AudioSamplingMode.LOW
-        set(value) {
-            field = value
-            if (value != AudioSamplingMode.OFF && spotDeclined) {
-                spotDeclined = false
-                spotSamplingStarted.value = false
-            }
-        }
 
     @Volatile
     var audioLanguage: String? = null
         set(value) {
-            val changed = languageKey(value) != languageKey(field)
             field = value
-            if (changed) updateListening()
+            updateListening()
         }
 
     fun setSource(url: String, headers: Map<String, String>) {
@@ -212,17 +201,6 @@ internal class SpotAudioSyncEngine(
         sourceUrl = url
         sourceHeaders = headers
         spotUnavailableReason = if (isPlaylistUrl(url)) "not available for playlist streams" else null
-        timeline.clear()
-        asr.clear()
-        stopPool()
-        synchronized(poolLock) { switchedAway.clear() }
-        handover = null
-        spotSamplingStarted.value = false
-        spotBytesUsed = 0L
-        spotRestarts.value = 0
-        spotDeclined = false
-        model = null
-        estimated = false
     }
 
     fun currentModel(): SubtitleSyncModel? = model.takeIf { enabled && session != null }
@@ -265,7 +243,7 @@ internal class SpotAudioSyncEngine(
             if (sessionRequest.value != request || released) return@launch
             if (track.size < MIN_TRACK_CUES) {
                 log("subtitle $key has only ${track.size} dialogue cues; audio sync skipped")
-                notify(AudioSyncStatus.Failed)
+                onStatus(AudioSyncStatus.Failed)
                 return@launch
             }
             val started = Session(key, track, dialogue)
@@ -276,7 +254,6 @@ internal class SpotAudioSyncEngine(
                 adoptHandover(started, handedOver)
                 return@launch
             }
-            notify(AudioSyncStatus.Listening)
             startRecognition(started)
             startPool(started)
         }
@@ -599,7 +576,7 @@ internal class SpotAudioSyncEngine(
             model = winner.model
             estimated = false
             log("LOCK of the chosen subtitle through the recognised reference: ${winner.model}")
-            notify(
+            onStatus(
                 AudioSyncStatus.Synced(
                     offsetMs = winner.model.delayUsAt(playbackPositionMs * 1_000L) / 1_000L,
                     rateCorrected = winner.model.segments.first().scale != 1.0,
@@ -611,10 +588,7 @@ internal class SpotAudioSyncEngine(
         synchronized(poolLock) { switchedAway += current.key }
         stopPool()
         handover = Handover(winner.key, winner.model, winner.method)
-        try {
-            requestSwitch(winner.key)
-        } catch (_: Throwable) {
-        }
+        requestSwitch(winner.key)
     }
 
     private fun adoptHandover(current: Session, handedOver: Handover) {
@@ -622,7 +596,7 @@ internal class SpotAudioSyncEngine(
         model = handedOver.model
         estimated = false
         log("adopted mapping of switched-to subtitle ${handedOver.model}")
-        notify(
+        onStatus(
             AudioSyncStatus.Synced(
                 offsetMs = handedOver.model.delayUsAt(playbackPositionMs * 1_000L) / 1_000L,
                 rateCorrected = handedOver.model.segments.first().scale != 1.0,
@@ -670,24 +644,22 @@ internal class SpotAudioSyncEngine(
             if (session !== current) return
             when (outcome) {
                 is AudioSyncTracker.Outcome.Provisional -> {
-                    val first = model == null
                     model = outcome.model
                     estimated = true
                     log("provisional ${outcome.model}")
-                    if (first) notify(AudioSyncStatus.Estimated(offsetMs = outcome.model.delayUsAt(positionMs * 1_000L) / 1_000L))
                 }
                 is AudioSyncTracker.Outcome.Retracted -> {
                     model = null
                     estimated = false
                     log("early estimate withdrawn")
-                    notify(AudioSyncStatus.Withdrawn)
+                    onStatus(AudioSyncStatus.Withdrawn)
                 }
                 is AudioSyncTracker.Outcome.Locked -> {
                     stopPool()
                     model = outcome.model
                     estimated = false
                     log("LOCKED ${outcome.model}")
-                    notify(
+                    onStatus(
                         AudioSyncStatus.Synced(
                             offsetMs = outcome.model.delayUsAt(positionMs * 1_000L) / 1_000L,
                             rateCorrected = outcome.estimate.scale != 1.0,
@@ -701,7 +673,7 @@ internal class SpotAudioSyncEngine(
                 is AudioSyncTracker.Outcome.Jumped -> {
                     model = outcome.model
                     log("jump detected ${outcome.model}")
-                    notify(AudioSyncStatus.Adjusted(offsetMs = outcome.model.delayUsAt(positionMs * 1_000L) / 1_000L))
+                    onStatus(AudioSyncStatus.Adjusted(offsetMs = outcome.model.delayUsAt(positionMs * 1_000L) / 1_000L))
                 }
                 else -> Unit
             }
@@ -730,9 +702,9 @@ internal class SpotAudioSyncEngine(
         val previousOffsetMs = previous?.delayUsAt(position * 1_000L)?.div(1_000L)
         val moved = previousOffsetMs == null || abs(previousOffsetMs - offsetMs) >= NOTIFY_CHANGE_MS
         when {
-            result.final && wasFinal -> if (moved) notify(AudioSyncStatus.Adjusted(offsetMs = offsetMs))
-            result.final -> notify(AudioSyncStatus.Synced(offsetMs = offsetMs, rateCorrected = result.scale != 1.0))
-            moved -> notify(AudioSyncStatus.Estimated(offsetMs = offsetMs))
+            result.final && wasFinal -> if (moved) onStatus(AudioSyncStatus.Adjusted(offsetMs = offsetMs))
+            result.final -> onStatus(AudioSyncStatus.Synced(offsetMs = offsetMs, rateCorrected = result.scale != 1.0))
+            moved -> onStatus(AudioSyncStatus.Estimated(offsetMs = offsetMs))
         }
     }
 
@@ -745,11 +717,6 @@ internal class SpotAudioSyncEngine(
         if (!spotSamplingStarted.compareAndSet(expect = false, update = true)) return
         spotUnavailableReason?.let { reason ->
             log("audio sampling skipped: $reason")
-            return
-        }
-        if (samplingMode == AudioSamplingMode.OFF) {
-            log("audio sampling across the film is off")
-            spotDeclined = true
             return
         }
         val headers = sourceHeaders
@@ -836,13 +803,6 @@ internal class SpotAudioSyncEngine(
         }
     }
 
-    private fun notify(status: AudioSyncStatus) {
-        try {
-            onStatus(status)
-        } catch (_: Throwable) {
-        }
-    }
-
     companion object {
         private const val MIN_TRACK_CUES = 20
         private const val ALIGN_INTERVAL_MS = 8_000L
@@ -876,12 +836,6 @@ internal class SpotAudioSyncEngine(
             val value = language?.trim()?.lowercase() ?: return false
             return value == "en" || value == "eng" || value.startsWith("en-") || value.startsWith("en_") ||
                 value.contains("english")
-        }
-
-        fun languageKey(language: String?): String? {
-            val value = language?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it !in UNKNOWN_LANGUAGES }
-                ?: return null
-            return value.substringBefore('-').substringBefore('_')
         }
 
         fun dialogueOf(body: String, url: String): List<Triple<Long, Long, String>> =

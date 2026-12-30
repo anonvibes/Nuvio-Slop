@@ -28,7 +28,6 @@ import coil3.compose.AsyncImage
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
-import kotlin.math.roundToInt
 
 
 private fun formatResolution(width: Int, height: Int): String {
@@ -44,13 +43,6 @@ private fun formatResolution(width: Int, height: Int): String {
     return "$width × $height ($label)"
 }
 
-private fun formatBitrate(bitsPerSecond: Int): String =
-    when {
-        bitsPerSecond >= 1_000_000 -> "${formatDecimal(bitsPerSecond / 1_000_000.0, 1)} Mbps"
-        bitsPerSecond >= 1_000 -> "${(bitsPerSecond / 1_000.0).roundToInt()} kbps"
-        else -> "$bitsPerSecond bps"
-    }
-
 private fun formatChannelLayout(channels: Int): String =
     when (channels) {
         1 -> "Mono"
@@ -59,12 +51,6 @@ private fun formatChannelLayout(channels: Int): String =
         8 -> "7.1"
         else -> "${channels}ch"
     }
-
-private fun formatDecimal(value: Double, decimals: Int): String {
-    var factor = 1.0
-    repeat(decimals) { factor *= 10 }
-    return ((value * factor).roundToInt() / factor).toString().removeSuffix(".0")
-}
 
 @Composable
 internal fun rememberStreamInfoSections(
@@ -117,10 +103,10 @@ internal fun rememberStreamInfoSections(
                     } else null,
                 stringResource(Res.string.stream_info_frame_rate) to (
                     liveStats?.containerFps?.let(::formatLiveFps)
-                        ?: mediaInfo.videoFrameRate?.let { "${formatDecimal(it.toDouble(), 3)} fps" }
+                        ?: mediaInfo.videoFrameRate?.let { "${formatLiveDecimal(it.toDouble(), 3)} fps" }
                     ),
                 stringResource(Res.string.stream_info_bitrate) to (
-                    liveStats?.videoBitrate?.let(::formatLiveBitrate) ?: mediaInfo.videoBitrate?.let(::formatBitrate)
+                    liveStats?.videoBitrate?.let(::formatLiveBitrate) ?: mediaInfo.videoBitrate?.let { formatLiveBitrate(it.toLong()) }
                     ),
                 stringResource(Res.string.stream_info_decoder) to videoDecoderLabel(liveStats?.hwdecCurrent),
             ) + liveVideo,
@@ -134,7 +120,7 @@ internal fun rememberStreamInfoSections(
                 stringResource(Res.string.stream_info_codec) to mediaInfo.audioCodec,
                 stringResource(Res.string.stream_info_channels) to mediaInfo.audioChannels?.let(::formatChannelLayout),
                 stringResource(Res.string.stream_info_sample_rate) to
-                    mediaInfo.audioSampleRate?.let { "${formatDecimal(it / 1000.0, 1)} kHz" },
+                    mediaInfo.audioSampleRate?.let { "${formatLiveDecimal(it / 1000.0, 1)} kHz" },
                 stringResource(Res.string.stream_info_language) to
                     audioTrack?.language?.takeIf { it.isNotBlank() }?.let { languageLabelForCode(it) },
             ) + liveAudio,

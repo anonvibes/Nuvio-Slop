@@ -32,9 +32,6 @@ enum class NextEpisodeThresholdMode {
 
 @Serializable
 data class IntroDbSegmentsResponse(
-    @SerialName("imdb_id") val imdbId: String? = null,
-    @SerialName("season") val season: Int? = null,
-    @SerialName("episode") val episode: Int? = null,
     @SerialName("intro") val intro: IntroDbSegment? = null,
     @SerialName("recap") val recap: IntroDbSegment? = null,
     @SerialName("outro") val outro: IntroDbSegment? = null,
@@ -53,7 +50,7 @@ internal fun IntroDbSegmentsResponse.movieSkipIntervals(): List<SkipInterval> {
     return listOfNotNull(safeCredits, scene)
 }
 
-private fun IntroDbSegment?.movieIntervalOrNull(type: String): SkipInterval? {
+internal fun IntroDbSegment?.movieIntervalOrNull(type: String): SkipInterval? {
     if (this == null) return null
     val start = startSec ?: startMs?.let { it / 1000.0 } ?: return null
     val end = endSec ?: endMs?.let { it / 1000.0 } ?: return null
@@ -67,9 +64,6 @@ data class IntroDbSegment(
     @SerialName("end_sec") val endSec: Double? = null,
     @SerialName("start_ms") val startMs: Long? = null,
     @SerialName("end_ms") val endMs: Long? = null,
-    @SerialName("confidence") val confidence: Double? = null,
-    @SerialName("submission_count") val submissionCount: Int? = null,
-    @SerialName("updated_at") val updatedAt: String? = null,
 )
 
 @Serializable
@@ -96,7 +90,6 @@ data class AniSkipResponse(
 data class AniSkipResult(
     @SerialName("interval") val interval: AniSkipInterval,
     @SerialName("skipType") val skipType: String,
-    @SerialName("skipId") val skipId: String? = null,
 )
 
 @Serializable
@@ -125,7 +118,6 @@ data class AnimeSkipShow(
 
 @Serializable
 data class AnimeSkipEpisode(
-    @SerialName("season") val season: String? = null,
     @SerialName("number") val number: String? = null,
     @SerialName("baseDuration") val baseDuration: Double? = null,
     @SerialName("timestamps") val timestamps: List<AnimeSkipTimestamp>? = null,

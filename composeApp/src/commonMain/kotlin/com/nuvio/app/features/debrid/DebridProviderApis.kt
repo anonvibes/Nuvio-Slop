@@ -54,9 +54,7 @@ internal sealed interface DebridDeviceAuthorizationTokenResult {
     data class Failed(val message: String?) : DebridDeviceAuthorizationTokenResult
 }
 
-private class TorboxDebridProviderApi(
-    private val fileSelector: TorboxFileSelector = TorboxFileSelector(),
-) : DebridProviderApi {
+private class TorboxDebridProviderApi : DebridProviderApi {
     override val provider: DebridProvider = DebridProviders.Torbox
 
     override suspend fun validateApiKey(apiKey: String): Boolean =
@@ -99,45 +97,56 @@ private class TorboxDebridProviderApi(
             ?: buildMagnetUri(resolve)
             ?: return DirectDebridResolveResult.Stale
 
-        return try {
-            val create = TorboxApiClient.createTorrent(apiKey = apiKey, magnet = magnet)
-            val torrentId = create.body?.takeIf { it.success != false }?.data?.resolvedTorrentId()
-                ?: return create.toFailureForCreate()
+        return resolveTorboxTorrent(apiKey, magnet, resolve, season, episode)
+    }
+}
 
-            val torrent = TorboxApiClient.getTorrent(apiKey = apiKey, id = torrentId)
-            if (!torrent.isSuccessful) {
-                return DirectDebridResolveResult.Stale
-            }
-            val files = torrent.body?.data?.files.orEmpty()
-            val file = fileSelector.selectFile(files, resolve, season, episode)
-                ?: return DirectDebridResolveResult.Stale
-            val fileId = file.id ?: return DirectDebridResolveResult.Stale
+internal suspend fun resolveTorboxTorrent(
+    apiKey: String,
+    magnet: String,
+    resolve: StreamClientResolve,
+    season: Int?,
+    episode: Int?,
+    fallbackFilename: String? = null,
+    fallbackSize: Long? = null,
+): DirectDebridResolveResult {
+    return try {
+        val create = TorboxApiClient.createTorrent(apiKey = apiKey, magnet = magnet)
+        val torrentId = create.body?.takeIf { it.success != false }?.data?.resolvedTorrentId()
+            ?: return create.toFailureForCreate()
 
-            val link = TorboxApiClient.requestDownloadLink(
-                apiKey = apiKey,
-                torrentId = torrentId,
-                fileId = fileId,
-            )
-            if (!link.isSuccessful) {
-                return DirectDebridResolveResult.Stale
-            }
-            val url = link.body?.data?.takeIf { it.isNotBlank() }
-                ?: return DirectDebridResolveResult.Stale
-
-            DirectDebridResolveResult.Success(
-                url = url,
-                filename = file.displayName().takeIf { it.isNotBlank() },
-                videoSize = file.size,
-            )
-        } catch (error: Exception) {
-            if (error is CancellationException) throw error
-            DirectDebridResolveResult.Error
+        val torrent = TorboxApiClient.getTorrent(apiKey = apiKey, id = torrentId)
+        if (!torrent.isSuccessful) {
+            return DirectDebridResolveResult.Stale
         }
+        val files = torrent.body?.data?.files.orEmpty()
+        val file = TorboxFileSelector().selectFile(files, resolve, season, episode)
+            ?: return DirectDebridResolveResult.Stale
+        val fileId = file.id ?: return DirectDebridResolveResult.Stale
+
+        val link = TorboxApiClient.requestDownloadLink(
+            apiKey = apiKey,
+            torrentId = torrentId,
+            fileId = fileId,
+        )
+        if (!link.isSuccessful) {
+            return DirectDebridResolveResult.Stale
+        }
+        val url = link.body?.data?.takeIf { it.isNotBlank() }
+            ?: return DirectDebridResolveResult.Stale
+
+        DirectDebridResolveResult.Success(
+            url = url,
+            filename = file.displayName().takeIf { it.isNotBlank() } ?: fallbackFilename,
+            videoSize = file.size ?: fallbackSize,
+        )
+    } catch (error: Exception) {
+        if (error is CancellationException) throw error
+        DirectDebridResolveResult.Error
     }
 }
 
 internal class PremiumizeDebridProviderApi(
-    private val fileSelector: PremiumizeDirectDownloadFileSelector = PremiumizeDirectDownloadFileSelector(),
     private val clientIdProvider: () -> String = { PremiumizeConfig.CLIENT_ID },
 ) : DebridProviderApi {
     override val provider: DebridProvider = DebridProviders.Premiumize
@@ -181,28 +190,12 @@ internal class PremiumizeDebridProviderApi(
             episode = episode,
             fallbackFilename = stream.behaviorHints.filename,
             fallbackSize = stream.behaviorHints.videoSize,
-            fileSelector = fileSelector,
         )
     }
 
     private fun premiumizeClientIdOrThrow(): String =
         clientIdProvider().trim().takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("Premiumize sign-in is missing PREMIUMIZE_CLIENT_ID.")
-}
-
-private fun buildMagnetUri(resolve: StreamClientResolve): String? {
-    val hash = resolve.infoHash?.takeIf { it.isNotBlank() } ?: return null
-    return buildString {
-        append("magnet:?xt=urn:btih:")
-        append(hash)
-        resolve.sources
-            .mapNotNull { it.toTrackerUrlOrNull() }
-            .distinct()
-            .forEach { source ->
-                append("&tr=")
-                append(encodePathSegment(source))
-            }
-    }
 }
 
 internal fun premiumizeDeviceAuthorizationFromResponse(
@@ -287,7 +280,6 @@ internal suspend fun resolvePremiumizeDirectDownload(
     episode: Int?,
     fallbackFilename: String? = null,
     fallbackSize: Long? = null,
-    fileSelector: PremiumizeDirectDownloadFileSelector = PremiumizeDirectDownloadFileSelector(),
 ): DirectDebridResolveResult {
     val normalizedSource = source.trim().takeIf { it.isNotBlank() } ?: return DirectDebridResolveResult.Stale
     return try {
@@ -307,7 +299,7 @@ internal suspend fun resolvePremiumizeDirectDownload(
                 DirectDebridResolveResult.Stale
             }
         }
-        val file = fileSelector.selectFile(
+        val file = PremiumizeDirectDownloadFileSelector().selectFile(
             files = body.content.orEmpty(),
             resolve = resolve,
             season = season,
@@ -325,10 +317,9 @@ internal suspend fun resolvePremiumizeDirectDownload(
     }
 }
 
-private fun String.toTrackerUrlOrNull(): String? {
-    val value = trim()
-    if (value.isBlank() || value.startsWith("dht:", ignoreCase = true)) return null
-    return value.removePrefix("tracker:").trim().takeIf { it.isNotBlank() }
+private fun buildMagnetUri(resolve: StreamClientResolve): String? {
+    val hash = resolve.infoHash?.takeIf { it.isNotBlank() } ?: return null
+    return DebridMagnetBuilder.build(hash, resolve.sources)
 }
 
 private fun DebridApiResponse<TorboxEnvelopeDto<TorboxCreateTorrentDataDto>>.toFailureForCreate(): DirectDebridResolveResult =
@@ -337,14 +328,3 @@ private fun DebridApiResponse<TorboxEnvelopeDto<TorboxCreateTorrentDataDto>>.toF
         409 -> DirectDebridResolveResult.NotCached
         else -> DirectDebridResolveResult.Stale
     }
-
-private fun DebridApiResponse<RealDebridAddTorrentDto>.toFailureForAdd(): DirectDebridResolveResult =
-    when (status) {
-        401, 403 -> DirectDebridResolveResult.Error
-        else -> DirectDebridResolveResult.Stale
-    }
-
-private fun RealDebridTorrentInfoDto.firstDownloadLink(): String? {
-    if (!status.equals("downloaded", ignoreCase = true)) return null
-    return links.orEmpty().firstOrNull { it.isNotBlank() }
-}

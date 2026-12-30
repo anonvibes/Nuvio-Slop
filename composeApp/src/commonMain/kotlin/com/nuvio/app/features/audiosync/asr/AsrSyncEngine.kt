@@ -58,8 +58,6 @@ internal data class AsrLock(
     val scale: Double,
     val shiftMs: Double,
     val referenceKey: String,
-    val anchorScore: Double,
-    val fineTuned: Boolean,
     /** False while the frame rate is still assumed (short span, no bridge); an update may follow. */
     val final: Boolean,
     /**
@@ -82,8 +80,6 @@ internal class AsrSyncEngine(
     private val timeline: SpeechTimeline,
     private val onLock: (AsrLock) -> Unit,
     private val log: (String) -> Unit = {},
-    /** Runs on the worker thread before it starts (e.g. to lower its priority). */
-    private val workerSetup: () -> Unit = {},
 ) {
     /** [spread]: sampled away from the playhead, recognised first (see [nextSegment]). */
     private class Segment(val startFrame: Int, val samples: FloatArray, val spread: Boolean) {
@@ -103,9 +99,6 @@ internal class AsrSyncEngine(
     private val covered = ArrayList<IntRange>()
     private val heard = ArrayList<HeardWord>()
     private var segmentCounter = 0
-
-    /** Bumped when heard words are forgotten, so a recognition already running is discarded. */
-    private var heardGeneration = 0L
 
     @Volatile
     private var target: SubtitleSpeechTrack? = null
@@ -252,31 +245,6 @@ internal class AsrSyncEngine(
         }
     }
 
-    /** Another audio track: forget what was heard on the previous one, keeping any lock. */
-    fun forgetHeard() {
-        synchronized(lock) {
-            queue.clear()
-            queuedSamples = 0
-            covered.clear()
-            heard.clear()
-            heardGeneration++
-        }
-    }
-
-    /** New stream: forget everything that was heard. */
-    fun clear() {
-        synchronized(lock) {
-            queue.clear()
-            queuedSamples = 0
-            covered.clear()
-            heard.clear()
-            heardGeneration++
-            locked = false
-            provisional = null
-            pendingMove = null
-        }
-    }
-
     fun release() {
         synchronized(lock) {
             released = true
@@ -318,11 +286,8 @@ internal class AsrSyncEngine(
     }
 
     private fun runWorker() {
-        runCatching(workerSetup)
         while (true) {
-            var generation = 0L
             val next = synchronized(lock) {
-                generation = heardGeneration
                 if (released) return
                 // No reference to match words against: recognising is wasted work, unless one is
                 // still downloading (a translated subtitle's English references). Words heard
@@ -351,8 +316,6 @@ internal class AsrSyncEngine(
             }
             val startSec = segment.startFrame * SpeechTimeline.FRAME_DURATION_MS / 1_000.0
             synchronized(lock) {
-                // Heard on a track or stream that has since been forgotten.
-                if (heardGeneration != generation) return@synchronized
                 covered += segment.startFrame until segment.endFrame
                 val id = segmentCounter++
                 words.forEach { (offsetSec, text) -> heard += HeardWord(startSec + offsetSec, text, id) }
@@ -425,8 +388,6 @@ internal class AsrSyncEngine(
             scale = scale,
             shiftMs = segments.first().shiftMs,
             referenceKey = reference.key,
-            anchorScore = fit.score,
-            fineTuned = trustedFine != null,
             final = (rateKnown || locked) && corroborated,
             segments = segments,
         )

@@ -29,7 +29,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import com.nuvio.app.core.diagnostics.StreamLoadTimeline
 import com.nuvio.app.core.diagnostics.DesktopDiagnostics
 import com.nuvio.app.core.ui.AppPresenceState
 import com.nuvio.app.core.ui.LocalNuvioPlatformDensity
@@ -181,9 +180,6 @@ private fun NativePlayerSurface(
     val latestOnError = rememberUpdatedState(onError)
     val playerSettings by PlayerSettingsRepository.uiState.collectAsState()
     val decoderPriority = playerSettings.decoderPriority
-    // This fork has no NVIDIA settings. A value synced from another app must not switch them on.
-    val nvidiaRtxSuperResolutionEnabled = false
-    val nvidiaRtxHdrEnabled = false
     // The offscreen Compose window used by the Tauri shell intentionally keeps
     // its Swing host at 1dp. Once its peer exists, create mpv directly under the
     // real Tauri HWND instead of waiting for a full-size paint from this host.
@@ -257,8 +253,6 @@ private fun NativePlayerSurface(
         preferredSubtitleLanguages,
         subtitlesDisabledAtStartup,
         decoderPriority,
-        nvidiaRtxSuperResolutionEnabled,
-        nvidiaRtxHdrEnabled,
         playerSurfaceReady,
         initialPositionMs,
         initialPositionRequestKey,
@@ -268,7 +262,6 @@ private fun NativePlayerSurface(
             return@LaunchedEffect
         }
         delay(16L)
-        StreamLoadTimeline.mark("player screen ready (host painted) → attaching to mpv") // STREAM-LOAD-TIMELINE
         controller.attach(
             sourceUrl = sourceUrl,
             sourceHeaders = playbackHeaders,
@@ -282,10 +275,10 @@ private fun NativePlayerSurface(
             playWhenReady = playWhenReady,
             initialPositionMs = initialPositionMs,
             decoderPriority = decoderPriority,
-            nvidiaRtxSuperResolutionEnabled = nvidiaRtxSuperResolutionEnabled,
-            nvidiaRtxHdrEnabled = nvidiaRtxHdrEnabled,
+            // This fork has no NVIDIA settings. A value synced from another app must not switch them on.
+            nvidiaRtxSuperResolutionEnabled = false,
+            nvidiaRtxHdrEnabled = false,
             onError = { message ->
-                StreamLoadTimeline.fail("player error before playback: $message") // STREAM-LOAD-TIMELINE
                 latestOnError.value(message)
             },
         )
@@ -342,15 +335,14 @@ private fun NativePlayerSurface(
     }
 
     LaunchedEffect(controller) {
-        var firstFrameReported = false // STREAM-LOAD-TIMELINE
+        var firstFrameReported = false
         while (true) {
             if (controller.isReleasing) break
             val snapshot = withContext(Dispatchers.IO) { controller.snapshot() }
             onSnapshot(snapshot)
-            // STREAM-LOAD-TIMELINE: mpv reports it is no longer idle/buffering -> first frame is up.
+            // mpv reports it is no longer idle/buffering -> first frame is up.
             if (!firstFrameReported && !snapshot.isLoading && !snapshot.isEnded) {
                 firstFrameReported = true
-                StreamLoadTimeline.finish("playback started (first frame)")
             }
             delay(if (firstFrameReported) 250L else 100L)
         }

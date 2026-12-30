@@ -64,7 +64,6 @@ internal class AudioSyncTracker(
      * than the lock, but it must repeat on two consecutive runs before it is applied.
      */
     data class ProvisionalPolicy(
-        val enabled: Boolean = true,
         val minKnownSeconds: Double = 20.0,
         val minCues: Int = 8,
         val minSpeechSeconds: Double = 5.0,
@@ -73,11 +72,6 @@ internal class AudioSyncTracker(
         val minMovementMs: Double = 120.0,
         /** Consecutive runs that must agree before the estimate is applied. */
         val requiredRepeats: Int = 3,
-        /**
-         * Frame-rate mismatches are rare and easy to confuse on little evidence, so early estimates
-         * assume the normal rate; the confirmed lock still detects them.
-         */
-        val unitScaleOnly: Boolean = true,
         /**
          * Runs a few seconds apart share almost all their audio, so agreement alone proves little.
          * The agreeing streak must also span at least this much newly analysed audio.
@@ -93,11 +87,6 @@ internal class AudioSyncTracker(
         val nearMinProminence: Double = 0.08,
         val nearRequiredRepeats: Int = 2,
         val nearMinEvidenceGrowthSeconds: Double = 10.0,
-        /**
-         * An early estimate may use a frame-rate correction only when it beats the normal rate by
-         * this much correlation; negative disables it.
-         */
-        val nearRateMargin: Double = -1.0,
         /**
          * When the full search's best match uses another frame rate and beats the normal rate by
          * this much correlation, no normal-rate early estimate is shown: it would put most of the
@@ -191,7 +180,7 @@ internal class AudioSyncTracker(
         val segments = timeline.segments(maxFrames = MAX_ANALYSIS_FRAMES)
         val knownFrames = segments.sumOf { it.knownFrames }
         val provisionalFrames = (provisionalPolicy.minKnownSeconds * FRAMES_PER_SECOND).toInt()
-        val minFrames = if (provisionalPolicy.enabled) minOf(MIN_KNOWN_FRAMES, provisionalFrames) else MIN_KNOWN_FRAMES
+        val minFrames = minOf(MIN_KNOWN_FRAMES, provisionalFrames)
         if (knownFrames < minFrames) {
             waitingReason = "Collecting audio (need ${(minFrames / FRAMES_PER_SECOND).toInt()}s for a first estimate)"
             return Outcome.NotEnoughEvidence
@@ -232,28 +221,17 @@ internal class AudioSyncTracker(
         }
         localLock(timeline, segments, playbackPositionMs)?.let { return it }
         waitingReason = blocker
-        val candidate = if (!provisionalPolicy.unitScaleOnly || estimate.scale == 1.0) {
+        val candidate = if (estimate.scale == 1.0) {
             estimate
         } else {
             speech.estimate(track, doubleArrayOf(1.0)) ?: return Outcome.Searching(estimate)
         }
-        val nearUnit = speech.estimate(
+        val near = speech.estimate(
             track = track,
             scales = doubleArrayOf(1.0),
             minShiftMs = -provisionalPolicy.nearRangeMs,
             maxShiftMs = provisionalPolicy.nearRangeMs,
         )
-        val nearRated = if (provisionalPolicy.nearRateMargin >= 0 && nearUnit != null) {
-            speech.estimate(
-                track = track,
-                scales = NON_UNIT_SCALES,
-                minShiftMs = -provisionalPolicy.nearRangeMs,
-                maxShiftMs = provisionalPolicy.nearRangeMs,
-            )?.takeIf { !it.atSearchEdge && it.peak >= nearUnit.peak + provisionalPolicy.nearRateMargin }
-        } else {
-            null
-        }
-        val near = nearRated ?: nearUnit
         val useNear = near != null && !near.atSearchEdge &&
             (abs(candidate.shiftMs) <= provisionalPolicy.nearRangeMs || near.peak >= candidate.peak - NEAR_PEAK_TOLERANCE)
         val best = if (useNear) near!! else candidate
@@ -367,17 +345,11 @@ internal class AudioSyncTracker(
         val policy = provisionalPolicy
         val previous = previousCandidate
         previousCandidate = estimate
-        if (!policy.enabled) return null
         val minProminence = if (near) policy.nearMinProminence else policy.minProminence
-        val requiredProminence = if (isStandardRate(estimate.scale)) {
-            minProminence
-        } else {
-            minProminence + NON_STANDARD_RATE_PENALTY
-        }
         val credible = !estimate.atSearchEdge &&
             estimate.cueCount >= (if (near) policy.nearMinCues else policy.minCues) &&
             estimate.speechSeconds >= policy.minSpeechSeconds &&
-            estimate.prominence >= requiredProminence
+            estimate.prominence >= minProminence
         val agrees = previous != null && previous.scale == estimate.scale &&
             abs(previous.shiftMs - estimate.shiftMs) <= policy.agreementMs
         agreeingRuns = when {
@@ -772,8 +744,6 @@ internal class AudioSyncTracker(
             minCues: Int = MIN_CUES,
         ): Boolean = estimate.cueCount >= minCues && estimate.speechSeconds >= MIN_SPEECH_SECONDS
 
-        private fun isStandardRate(scale: Double): Boolean = abs(scale - 1.0) < 0.002
-
         /**
          * A chance alignment of unrelated subtitles rarely survives being checked on two disjoint halves
          * of the audio, while a real one shows up in both.
@@ -922,6 +892,5 @@ internal class AudioSyncTracker(
         private const val RETRACT_AFTER_CUES = 35
         private const val RETRACT_DISAGREEMENT_MS = 1_000.0
         private const val RETRACT_DISAGREEING_RUNS = 3
-        private val NON_UNIT_SCALES = SubtitleAudioAligner.CANDIDATE_SCALES.filter { it != 1.0 }.toDoubleArray()
     }
 }

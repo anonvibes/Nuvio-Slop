@@ -14,7 +14,6 @@ import com.nuvio.app.features.p2p.P2pSettingsRepository
 import com.nuvio.app.features.p2p.P2pStreamingEngine
 import com.nuvio.app.features.servers.ServerPlayback
 import com.nuvio.app.features.servers.serverPlaybackMessage
-import com.nuvio.app.features.streams.StreamBehaviorHints
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.StreamLinkCacheRepository
 import com.nuvio.app.features.streams.YouTubeStreamResolver
@@ -202,13 +201,7 @@ internal fun PlayerScreenRuntime.saveP2pStreamForReuse(
 ) {
     if (!playerSettingsUiState.streamReuseLastLinkEnabled || videoId == null) return
     val infoHash = stream.p2pInfoHash ?: return
-    val cacheKey = StreamLinkCacheRepository.contentKey(
-        type = contentType ?: parentMetaType,
-        videoId = videoId,
-        parentMetaId = parentMetaId,
-        season = season,
-        episode = episode,
-    )
+    val cacheKey = streamLinkContentKey(videoId, season, episode)
     StreamLinkCacheRepository.save(
         contentKey = cacheKey,
         url = "",
@@ -228,6 +221,15 @@ internal fun PlayerScreenRuntime.saveP2pStreamForReuse(
         streamDescription = stream.streamSubtitle,
     )
 }
+
+private fun PlayerScreenRuntime.streamLinkContentKey(videoId: String, season: Int?, episode: Int?): String =
+    StreamLinkCacheRepository.contentKey(
+        type = contentType ?: parentMetaType,
+        videoId = videoId,
+        parentMetaId = parentMetaId,
+        season = season,
+        episode = episode,
+    )
 
 // The desktop's dialogs live in the overlay; the Compose one is in an offscreen window.
 private fun PlayerScreenRuntime.requestP2pSwitchConsent(pending: PendingPlayerP2pSwitch) {
@@ -261,18 +263,9 @@ internal fun PlayerScreenRuntime.switchToP2pSourceStream(stream: StreamItem) {
     activeTorrentInfoHash = infoHash
     activeTorrentFileIdx = stream.p2pFileIdx
     activeTorrentFilename = stream.behaviorHints.filename
-    activeSourceFilename = stream.behaviorHints.filename
     activeTorrentTrackers = stream.p2pTrackers
-    activeSourceIdentityKey = stream.playerSourceIdentityKey()
-    activeStreamTitle = stream.streamLabel
-    activeStreamSubtitle = stream.streamSubtitle
-    activeProviderName = stream.addonName
-    activeProviderAddonId = stream.addonId
-    activeStream = stream
-    currentStreamBingeGroup = stream.behaviorHints.bingeGroup
+    applyStreamMetadata(stream)
     activeSubtitleExtras = SubtitleRequestExtras.from(stream.behaviorHints)
-    currentStreamFilename = stream.behaviorHints.filename
-    currentStreamInfoHash = stream.infoHash
     if (currentPositionMs != null) {
         activeInitialPositionMs = currentPositionMs
         activeInitialProgressFraction = null
@@ -298,11 +291,10 @@ internal fun PlayerScreenRuntime.switchToP2pEpisodeStream(
     resetEpisodePanelAndNextEpisodeState()
     flushWatchProgress()
     stopActiveP2pStream()
-    val epVideoId = episode.id
-    val resume = resolveEpisodeResume(epVideoId, episode)
+    val resume = resolveEpisodeResume(episode)
     saveP2pStreamForReuse(
         stream = stream,
-        videoId = epVideoId,
+        videoId = episode.id,
         season = episode.season,
         episode = episode.episode,
     )
@@ -361,9 +353,8 @@ internal fun PlayerScreenRuntime.switchToSource(
     }
     if (openExternalSourceUrl(stream)) return
     val url = stream.playableDirectUrl ?: return
-    val sourceIdentityKey = stream.playerSourceIdentityKey()
     if (url == activeSourceUrl) {
-        activeSourceIdentityKey = sourceIdentityKey ?: activeSourceIdentityKey
+        activeSourceIdentityKey = stream.playerSourceIdentityKey() ?: activeSourceIdentityKey
         return
     }
     // Before the first load the position is 0; the pending resume must be kept.
@@ -380,18 +371,9 @@ internal fun PlayerScreenRuntime.switchToSource(
     activeSourceHeaders = sanitizePlaybackHeaders(stream.behaviorHints.proxyHeaders?.request)
     activeSourceResponseHeaders = sanitizePlaybackResponseHeaders(stream.behaviorHints.proxyHeaders?.response)
     activeStreamType = stream.streamType
-    activeSourceIdentityKey = sourceIdentityKey
-    activeSourceFilename = stream.behaviorHints.filename
-    activeStreamTitle = stream.streamLabel
-    activeStreamSubtitle = stream.streamSubtitle
+    applyStreamMetadata(stream)
     activeStreamFilename = streamPlaybackFilename(stream, url)
-    activeProviderName = stream.addonName
-    activeProviderAddonId = stream.addonId
-    activeStream = stream
-    currentStreamBingeGroup = stream.behaviorHints.bingeGroup
     activeSubtitleExtras = SubtitleRequestExtras.from(stream.behaviorHints, url)
-    currentStreamFilename = stream.behaviorHints.filename
-    currentStreamInfoHash = stream.infoHash
     if (currentPositionMs != null) {
         activeInitialPositionMs = currentPositionMs
         activeInitialProgressFraction = null
@@ -468,10 +450,9 @@ internal fun PlayerScreenRuntime.switchToEpisodeStream(
     resetEpisodePanelAndNextEpisodeState()
     flushWatchProgress()
     stopActiveP2pStream()
-    val epVideoId = episode.id
-    val resume = serverResumeMs?.let { EpisodeResume(positionMs = it, fraction = null) } ?: resolveEpisodeResume(epVideoId, episode)
+    val resume = serverResumeMs?.let { EpisodeResume(positionMs = it, fraction = null) } ?: resolveEpisodeResume(episode)
     if (saveForReuse && playerSettingsUiState.streamReuseLastLinkEnabled) {
-        saveDirectStreamForReuse(stream, url, epVideoId, episode.season, episode.episode)
+        saveDirectStreamForReuse(stream, url, episode.id, episode.season, episode.episode)
     }
     externalSubtitles = stream.externalSubtitles
     activeSourceUrl = url
@@ -503,17 +484,7 @@ internal fun PlayerScreenRuntime.switchToDownloadedEpisode(
         fallbackVideoId = episode.id,
     )
     val resolvedVideoId = episode.id.takeIf { it.isNotBlank() } ?: fallbackVideoId
-    val epEntry = WatchProgressRepository.progressForVideo(
-        videoId = resolvedVideoId,
-        parentMetaId = parentMetaId,
-        seasonNumber = episode.season,
-        episodeNumber = episode.episode,
-    )
-        ?.takeIf { !it.isCompleted }
-    val epResumeFraction = epEntry?.progressPercent
-        ?.takeIf { it > 0f }
-        ?.let { (it / 100f).coerceIn(0f, 1f) }
-    val epResumePositionMs = epEntry?.lastPositionMs?.takeIf { it > 0L } ?: 0L
+    val resume = resolveEpisodeResume(episode)
 
     externalSubtitles = DownloadSubtitles.localSubtitles(localFileUri)
     activeSourceUrl = localFileUri
@@ -542,8 +513,8 @@ internal fun PlayerScreenRuntime.switchToDownloadedEpisode(
     activeEpisodeThumbnail = episode.thumbnail
     activePauseDescription = episode.overview
     activeVideoId = resolvedVideoId
-    activeInitialPositionMs = epResumePositionMs
-    activeInitialProgressFraction = epResumeFraction
+    activeInitialPositionMs = resume.positionMs
+    activeInitialProgressFraction = resume.fraction
     controlsVisible = true
 }
 
@@ -645,15 +616,15 @@ private fun PlayerScreenRuntime.resetEpisodePanelAndNextEpisodeState() {
     PlayerStreamsRepository.clearEpisodeStreams()
 }
 
-private fun PlayerScreenRuntime.episodeProgress(epVideoId: String, episode: MetaVideo): WatchProgressEntry? {
+private fun PlayerScreenRuntime.episodeProgress(episode: MetaVideo): WatchProgressEntry? {
     val epResumeVideoId = buildPlaybackVideoId(
         parentMetaId = parentMetaId,
         seasonNumber = episode.season,
         episodeNumber = episode.episode,
-        fallbackVideoId = epVideoId,
+        fallbackVideoId = episode.id,
     )
     return WatchProgressRepository.progressForVideo(
-        videoId = epVideoId.takeIf { it.isNotBlank() } ?: epResumeVideoId,
+        videoId = episode.id.takeIf { it.isNotBlank() } ?: epResumeVideoId,
         parentMetaId = parentMetaId,
         seasonNumber = episode.season,
         episodeNumber = episode.episode,
@@ -661,10 +632,10 @@ private fun PlayerScreenRuntime.episodeProgress(epVideoId: String, episode: Meta
 }
 
 private suspend fun PlayerScreenRuntime.newerServerResumeMs(stream: StreamItem, episode: MetaVideo): Long? =
-    ServerPlayback.newerResumePositionMs(stream.playableDirectUrl, episodeProgress(episode.id, episode)?.lastUpdatedEpochMs)
+    ServerPlayback.newerResumePositionMs(stream.playableDirectUrl, episodeProgress(episode)?.lastUpdatedEpochMs)
 
-private fun PlayerScreenRuntime.resolveEpisodeResume(epVideoId: String, episode: MetaVideo): EpisodeResume {
-    val epEntry = episodeProgress(epVideoId, episode)?.takeIf { !it.isCompleted }
+private fun PlayerScreenRuntime.resolveEpisodeResume(episode: MetaVideo): EpisodeResume {
+    val epEntry = episodeProgress(episode)?.takeIf { !it.isCompleted }
     val epResumeFraction = epEntry?.progressPercent
         ?.takeIf { it > 0f }
         ?.let { (it / 100f).coerceIn(0f, 1f) }
@@ -672,22 +643,27 @@ private fun PlayerScreenRuntime.resolveEpisodeResume(epVideoId: String, episode:
     return EpisodeResume(positionMs = epResumePositionMs, fraction = epResumeFraction)
 }
 
-private fun PlayerScreenRuntime.applyEpisodeStreamMetadata(
-    stream: StreamItem,
-    episode: MetaVideo,
-    resume: EpisodeResume,
-) {
+/** What the player shows and remembers about the stream it is now playing. */
+private fun PlayerScreenRuntime.applyStreamMetadata(stream: StreamItem) {
     activeSourceIdentityKey = stream.playerSourceIdentityKey()
     activeSourceFilename = stream.behaviorHints.filename
     activeStreamTitle = stream.streamLabel
     activeStreamSubtitle = stream.streamSubtitle
-    activeStreamFilename = streamPlaybackFilename(stream, stream.playableDirectUrl.orEmpty())
     activeProviderName = stream.addonName
     activeProviderAddonId = stream.addonId
     activeStream = stream
     currentStreamBingeGroup = stream.behaviorHints.bingeGroup
     currentStreamFilename = stream.behaviorHints.filename
     currentStreamInfoHash = stream.infoHash
+}
+
+private fun PlayerScreenRuntime.applyEpisodeStreamMetadata(
+    stream: StreamItem,
+    episode: MetaVideo,
+    resume: EpisodeResume,
+) {
+    applyStreamMetadata(stream)
+    activeStreamFilename = streamPlaybackFilename(stream, stream.playableDirectUrl.orEmpty())
     activeSeasonNumber = episode.season
     activeEpisodeNumber = episode.episode
     activeEpisodeTitle = episode.title
@@ -707,13 +683,7 @@ internal fun PlayerScreenRuntime.saveDirectStreamForReuse(
     episode: Int?,
 ) {
     if (stream.serverTarget != null) return
-    val cacheKey = StreamLinkCacheRepository.contentKey(
-        type = contentType ?: parentMetaType,
-        videoId = videoId,
-        parentMetaId = parentMetaId,
-        season = season,
-        episode = episode,
-    )
+    val cacheKey = streamLinkContentKey(videoId, season, episode)
     StreamLinkCacheRepository.save(
         contentKey = cacheKey,
         url = url,

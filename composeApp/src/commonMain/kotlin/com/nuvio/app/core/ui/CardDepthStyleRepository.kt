@@ -21,18 +21,6 @@ enum class NuvioCardDepthSurface {
 }
 
 @Serializable
-private data class StoredCardDepthStylePreferences(
-    val enabled: Boolean = false,
-    val edgeStrength: Int = DefaultCardDepthEdgeStrength,
-    val sheenStrength: Int = DefaultCardDepthSheenStrength,
-    val edgeCoverage: Int = DefaultCardDepthEdgeCoverage,
-    val postersEnabled: Boolean = true,
-    val continueWatchingEnabled: Boolean = true,
-    val episodeCardsEnabled: Boolean = true,
-    val castEnabled: Boolean = true,
-    val trailersEnabled: Boolean = true,
-)
-
 data class CardDepthStyleUiState(
     val enabled: Boolean = false,
     val edgeStrength: Int = DefaultCardDepthEdgeStrength,
@@ -43,19 +31,7 @@ data class CardDepthStyleUiState(
     val episodeCardsEnabled: Boolean = true,
     val castEnabled: Boolean = true,
     val trailersEnabled: Boolean = true,
-) {
-    fun isEnabledFor(surface: NuvioCardDepthSurface): Boolean =
-        enabled && isSurfaceEnabled(surface)
-
-    fun isSurfaceEnabled(surface: NuvioCardDepthSurface): Boolean =
-        when (surface) {
-            NuvioCardDepthSurface.Posters -> postersEnabled
-            NuvioCardDepthSurface.ContinueWatching -> continueWatchingEnabled
-            NuvioCardDepthSurface.EpisodeCards -> episodeCardsEnabled
-            NuvioCardDepthSurface.Cast -> castEnabled
-            NuvioCardDepthSurface.Trailers -> trailersEnabled
-        }
-}
+)
 
 object CardDepthStyleRepository {
     private val json = Json {
@@ -110,13 +86,6 @@ object CardDepthStyleRepository {
         }
     }
 
-    fun resetToDefaults() {
-        ensureLoaded()
-        if (_uiState.value == CardDepthStyleUiState()) return
-        _uiState.value = CardDepthStyleUiState()
-        persist()
-    }
-
     private fun update(transform: (CardDepthStyleUiState) -> CardDepthStyleUiState) {
         ensureLoaded()
         val next = transform(_uiState.value)
@@ -135,41 +104,19 @@ object CardDepthStyleRepository {
         }
 
         val stored = runCatching {
-            json.decodeFromString<StoredCardDepthStylePreferences>(payload)
+            json.decodeFromString<CardDepthStyleUiState>(payload)
         }.getOrNull()
 
-        _uiState.value = if (stored != null) {
-            CardDepthStyleUiState(
-                enabled = stored.enabled,
-                edgeStrength = stored.edgeStrength.coerceIn(0, 100),
-                sheenStrength = stored.sheenStrength.coerceIn(0, 100),
-                edgeCoverage = stored.edgeCoverage.coerceIn(0, 100),
-                postersEnabled = stored.postersEnabled,
-                continueWatchingEnabled = stored.continueWatchingEnabled,
-                episodeCardsEnabled = stored.episodeCardsEnabled,
-                castEnabled = stored.castEnabled,
-                trailersEnabled = stored.trailersEnabled,
+        _uiState.value = stored?.let {
+            it.copy(
+                edgeStrength = it.edgeStrength.coerceIn(0, 100),
+                sheenStrength = it.sheenStrength.coerceIn(0, 100),
+                edgeCoverage = it.edgeCoverage.coerceIn(0, 100),
             )
-        } else {
-            CardDepthStyleUiState()
-        }
+        } ?: CardDepthStyleUiState()
     }
 
     private fun persist() {
-        CardDepthStyleStorage.savePayload(
-            json.encodeToString(
-                StoredCardDepthStylePreferences(
-                    enabled = _uiState.value.enabled,
-                    edgeStrength = _uiState.value.edgeStrength,
-                    sheenStrength = _uiState.value.sheenStrength,
-                    edgeCoverage = _uiState.value.edgeCoverage,
-                    postersEnabled = _uiState.value.postersEnabled,
-                    continueWatchingEnabled = _uiState.value.continueWatchingEnabled,
-                    episodeCardsEnabled = _uiState.value.episodeCardsEnabled,
-                    castEnabled = _uiState.value.castEnabled,
-                    trailersEnabled = _uiState.value.trailersEnabled,
-                ),
-            ),
-        )
+        CardDepthStyleStorage.savePayload(json.encodeToString(_uiState.value))
     }
 }

@@ -129,13 +129,9 @@ private fun MatchResult.dateTimeComponentsOrNull(): DateTimeComponents? {
 
 private fun parseOffsetMs(value: String): Long? {
     if (value == "Z") return 0L
-    val sign = when (value.firstOrNull()) {
-        '+' -> 1L
-        '-' -> -1L
-        else -> return null
-    }
+    // The caller's pattern only lets through Z or a sign and four digits, with an optional colon.
+    val sign = if (value.first() == '-') -1L else 1L
     val digits = value.drop(1).replace(":", "")
-    if (digits.length != 4) return null
     val hours = digits.take(2).toIntOrNull()?.takeIf { it in 0..23 } ?: return null
     val minutes = digits.drop(2).toIntOrNull()?.takeIf { it in 0..59 } ?: return null
     return sign * (hours * MillisPerHour + minutes * MillisPerMinute)

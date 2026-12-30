@@ -16,7 +16,6 @@ interface PlayerEngineController {
     fun seekBy(offsetMs: Long)
     fun retry()
     fun setPlaybackSpeed(speed: Float)
-    fun setMuted(muted: Boolean) {}
     /** Adjusts output volume by [deltaFraction] on a 0..1 scale; true when the platform applied it. */
     fun adjustVolumeBy(deltaFraction: Float): Boolean = false
     /**
@@ -33,36 +32,14 @@ interface PlayerEngineController {
     fun clearExternalSubtitle()
     fun clearExternalSubtitleAndSelect(trackIndex: Int)
     fun applySubtitleStyle(style: SubtitleStyleState, useLibass: Boolean = false) {}
-    fun applySubtitlePreferences(
-        preferredLanguage: String,
-        secondaryPreferredLanguage: String? = null,
-        useForcedSubtitles: Boolean,
-        autoSelectionApplied: Boolean,
-        hasActiveSubtitle: Boolean,
-        useCustomSubtitles: Boolean = false,
-    ) {}
     fun setSubtitleVisible(visible: Boolean) {}
     fun setSubtitleDelayMs(delayMs: Int) {}
     val supportsAssStyleCustomization: Boolean get() = false
     val rendersAssNatively: Boolean get() = false
-    /** Whether [setAudioDelayMs] has an effect; the player hides the audio delay control otherwise. */
-    val supportsAudioDelay: Boolean get() = false
     /** Plays the audio [delayMs] later than the video; negative values play it earlier. */
     fun setAudioDelayMs(delayMs: Int) {}
-    /** Whether [setAudioAmplificationDb] has an effect; the player hides the amplification control otherwise. */
-    val supportsAudioAmplification: Boolean get() = false
-    /** Boosts the audio by [db] decibels, from 0 (off) to [AUDIO_AMPLIFICATION_MAX_DB]. */
-    fun setAudioAmplificationDb(db: Int) {}
-    /** Whether the audio playing now goes through a downmix whose center level [setCenterMixLevelDb] changes. */
-    fun isCenterMixActive(): Boolean = false
-    /** Center channel level in the downmix, from [CENTER_MIX_LEVEL_MIN_DB] to [CENTER_MIX_LEVEL_MAX_DB]. */
-    fun setCenterMixLevelDb(db: Int) {}
-    /** Whether [setNightMode] has an effect; the player hides the night mode control otherwise. */
-    val supportsNightMode: Boolean get() = false
     /** Lifts dialogue and quiet sounds by the [mode]'s level; [NightMode.OFF] leaves the audio as mixed. */
     fun setNightMode(mode: NightMode) {}
-    fun configureIosVideoOutput(settings: PlayerSettingsUiState) {}
-    fun updateNowPlayingMetadata(info: PlayerNowPlayingInfo) {}
     fun clearNowPlayingInfo() {}
 
     /** Optional barrier for platforms that must release native resources before their route is removed. */
@@ -482,20 +459,8 @@ data class PlayerControlSubtitleCueItem(
     val text: String = "",
 )
 
-internal fun sanitizePlaybackHeaders(headers: Map<String, String>?): Map<String, String> {
-    val rawHeaders = headers ?: return emptyMap()
-    if (rawHeaders.isEmpty()) return emptyMap()
-
-    val sanitized = LinkedHashMap<String, String>(rawHeaders.size)
-    rawHeaders.forEach { (rawKey, rawValue) ->
-        val key = rawKey.trim()
-        val value = rawValue.trim()
-        if (key.isEmpty() || value.isEmpty()) return@forEach
-        if (key.equals("Range", ignoreCase = true)) return@forEach
-        sanitized[key] = value
-    }
-    return sanitized
-}
+internal fun sanitizePlaybackHeaders(headers: Map<String, String>?): Map<String, String> =
+    sanitizePlaybackResponseHeaders(headers).filterKeys { !it.equals("Range", ignoreCase = true) }
 
 internal fun sanitizePlaybackResponseHeaders(headers: Map<String, String>?): Map<String, String> {
     val rawHeaders = headers ?: return emptyMap()

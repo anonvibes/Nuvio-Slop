@@ -10,13 +10,7 @@ internal suspend fun progressiveHomeVisibility(
     isCurrent: () -> Boolean,
     publish: suspend (JsonObject) -> Unit,
 ) {
-    val refs = linkedSetOf<KidsBridge.Ref>()
-    fun collect(node: JsonElement) { when (node) {
-        is JsonObject -> { KidsBridge.reference(node)?.let(refs::add); node.values.forEach(::collect) }
-        is JsonArray -> node.forEach(::collect)
-        else -> Unit
-    } }
-    collect(data)
+    val refs = KidsBridge.references(data)
     val missing = (refs - cachedAllowed).toList()
     val allowed = cachedAllowed.toMutableSet()
     val originallyLoading = data["loading"]?.jsonPrimitive?.booleanOrNull == true

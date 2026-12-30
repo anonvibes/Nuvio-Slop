@@ -66,16 +66,12 @@ internal object TrailerExtractionPlatform {
         .connectTimeout(TRAILER_REQUEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .readTimeout(TRAILER_REQUEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .writeTimeout(TRAILER_REQUEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
         .dns(playerAlignedDns)
         .build()
 
     private val probeClient = OkHttpClient.Builder()
         .connectTimeout(2, TimeUnit.SECONDS)
         .readTimeout(2, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
         .dns(playerAlignedDns)
         .build()
 
@@ -164,8 +160,6 @@ internal object TrailerExtractionPlatform {
 
         when (method.uppercase()) {
             "POST" -> requestBuilder.post((body ?: "").toRequestBody())
-            "PUT" -> requestBuilder.put((body ?: "").toRequestBody())
-            "DELETE" -> requestBuilder.delete()
             else -> requestBuilder.get()
         }
 

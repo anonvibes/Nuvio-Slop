@@ -15,7 +15,6 @@ import nuvio.composeapp.generated.resources.continue_watching_up_next
 import nuvio.composeapp.generated.resources.continue_watching_up_next_episode
 import nuvio.composeapp.generated.resources.media_anime
 import nuvio.composeapp.generated.resources.media_channels
-import nuvio.composeapp.generated.resources.media_movie
 import nuvio.composeapp.generated.resources.media_movies
 import nuvio.composeapp.generated.resources.media_series
 import nuvio.composeapp.generated.resources.media_tv
@@ -41,9 +40,6 @@ fun localizedMediaTypeLabel(type: String): String {
         else -> fallback
     }
 }
-
-fun localizedMovieTypeLabel(): String = resourceString("Movie") { getString(Res.string.media_movie) }
-
 
 private val genericEpisodeTitleRegex = Regex("""(?i)^Episode\s+(\d+)$""")
 

@@ -12,9 +12,6 @@ internal class PartyClock(
     private var anchorMark: TimeMark? = null
     private var bestRoundTripMs = Long.MAX_VALUE
 
-    val isSynced: Boolean
-        get() = anchorServerMs != null
-
     fun mark(): TimeMark = timeSource.markNow()
 
     fun nowMs(): Long {
