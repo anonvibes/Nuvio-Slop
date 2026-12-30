@@ -279,6 +279,8 @@ export function StreamsPage() {
     ? 'Resolving debrid stream'
     : playback.phase === 'buffering' ? 'Buffering…' : 'Building player…';
   const declineP2p = () => {
+    // A watch-party host's link stays selected after auto-play ends.
+    setFailedSharedId(consent);
     setConsent(null);
     void call('streams.autoplay.consume')
       .then(() => refreshFeature('streamSelection', 'streams.snapshot'))
