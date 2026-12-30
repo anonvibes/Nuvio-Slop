@@ -8,8 +8,8 @@ A personal, vibe-coded desktop media app: a fork of [Nuvio Desktop But Better](h
 
 - `desktop-ui/`: the React screens and the Rust/Tauri shell. This is the app.
 - `desktop-bridge/`: connects the screens to the Kotlin backend. Its contract is `desktop-bridge/contract/schema.json`.
-- `composeApp/`: the Kotlin backend and native video player. Kotlin owns sign-in, sync, storage, stream lookup and playback; do not duplicate that logic in React or Rust. The old Compose screens are no longer used.
-- `androidApp/`, `iosApp/`: not built or maintained here.
+- `composeApp/`: the Kotlin backend and native video player. Kotlin owns sign-in, sync, storage, stream lookup and playback; do not duplicate that logic in React or Rust.
+- Only Windows and Apple Silicon Mac are built. The Android, iOS and old Compose screen code has been removed; `iosApp/Configuration/Version.xcconfig` stays because every desktop build reads it.
 
 ## Working on it
 

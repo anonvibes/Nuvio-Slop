@@ -14,15 +14,9 @@ import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.Sync
 import org.gradle.api.tasks.TaskAction
-import org.gradle.jvm.tasks.Jar
 import org.gradle.language.jvm.tasks.ProcessResources
 import org.gradle.process.ExecOperations
-import org.jetbrains.compose.desktop.application.dsl.TargetFormat
-import org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask
-import org.gradle.process.CommandLineArgumentProvider
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
-import org.jetbrains.kotlin.gradle.plugin.mpp.TestExecutable
-import org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeSimulatorTest
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -253,120 +247,6 @@ abstract class GenerateRuntimeConfigsTask : DefaultTask() {
     }
 }
 
-abstract class NotarizeMacosDmgWithKeychainTask @Inject constructor(
-    private val execOperations: ExecOperations,
-) : DefaultTask() {
-    @get:InputDirectory
-    abstract val dmgDir: DirectoryProperty
-
-    @get:OutputDirectory
-    abstract val artifactDir: DirectoryProperty
-
-    @get:Input
-    abstract val finalDmgName: Property<String>
-
-    @get:Input
-    abstract val defaultDmgName: Property<String>
-
-    @get:Input
-    abstract val keychainProfile: Property<String>
-
-    @get:Optional
-    @get:Input
-    abstract val keychainPath: Property<String>
-
-    @get:Input
-    abstract val signingIdentity: Property<String>
-
-    init {
-        outputs.upToDateWhen { false }
-    }
-
-    @TaskAction
-    fun notarize() {
-        val profile = keychainProfile.get().trim()
-        require(profile.isNotEmpty()) {
-            "Set NUVIO_MACOS_NOTARY_PASSWORD=@keychain:<profile> or NUVIO_MACOS_NOTARY_KEYCHAIN_PROFILE=<profile>."
-        }
-        val identity = signingIdentity.get().trim()
-        require(identity.isNotEmpty()) {
-            "Set NUVIO_MACOS_SIGNING_IDENTITY to a Developer ID Application identity."
-        }
-
-        val dmg = ensureFinalDmg()
-        signDmg(dmg, identity)
-        val notaryCommand = mutableListOf(
-            "xcrun",
-            "notarytool",
-            "submit",
-            dmg.absolutePath,
-            "--wait",
-            "--keychain-profile",
-            profile,
-        )
-        keychainPath.orNull
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?.let { notaryCommand += listOf("--keychain", it) }
-        execOperations.exec {
-            commandLine(notaryCommand)
-        }
-        execOperations.exec {
-            commandLine("xcrun", "stapler", "staple", dmg.absolutePath)
-        }
-        publishDmg(dmg)
-        logger.lifecycle("Notarized and stapled macOS DMG: ${dmg.absolutePath}")
-    }
-
-    private fun signDmg(dmg: File, identity: String) {
-        execOperations.exec {
-            commandLine(
-                "codesign",
-                "--force",
-                "--sign",
-                identity,
-                "--timestamp",
-                dmg.absolutePath,
-            )
-        }
-        logger.lifecycle("Signed macOS DMG: ${dmg.absolutePath}")
-    }
-
-    private fun ensureFinalDmg(): File {
-        val outputDir = dmgDir.get().asFile
-        val finalDmg = outputDir.resolve(finalDmgName.get())
-        val defaultDmg = outputDir.resolve(defaultDmgName.get())
-        val sourceDmg = defaultDmg.takeIf { it.exists() }
-            ?: finalDmg.takeIf { it.exists() }
-            ?: error("Expected macOS DMG output in ${outputDir.absolutePath}")
-
-        if (sourceDmg != finalDmg) {
-            if (finalDmg.exists() && !finalDmg.delete()) {
-                error("Could not replace existing DMG: ${finalDmg.absolutePath}")
-            }
-            if (!sourceDmg.renameTo(finalDmg)) {
-                sourceDmg.copyTo(finalDmg, overwrite = true)
-                if (!sourceDmg.delete()) {
-                    logger.warn("Could not delete old DMG after copy: ${sourceDmg.absolutePath}")
-                }
-            }
-        }
-
-        logger.lifecycle("macOS DMG artifact: ${finalDmg.absolutePath}")
-        return finalDmg
-    }
-
-    private fun publishDmg(dmg: File) {
-        val publishedDir = artifactDir.get().asFile
-        publishedDir.mkdirs()
-        val publishedDmg = publishedDir.resolve(dmg.name)
-        if (dmg.canonicalFile != publishedDmg.canonicalFile) {
-            dmg.copyTo(publishedDmg, overwrite = true)
-        }
-        logger.lifecycle("Published macOS DMG artifact: ${publishedDmg.absolutePath}")
-    }
-}
-
 abstract class BuildWindowsPlayerBridgeTask @Inject constructor(
     private val execOperations: ExecOperations,
 ) : DefaultTask() {
@@ -429,7 +309,6 @@ fun newestDirectory(root: File): File? =
 
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
-    alias(libs.plugins.androidKotlinMultiplatformLibrary)
     alias(libs.plugins.composeMultiplatform)
     alias(libs.plugins.composeCompiler)
     alias(libs.plugins.kotlinxSerialization)
@@ -439,29 +318,6 @@ val supabaseProps = Properties().apply {
     val propsFile = rootProject.file("local.properties")
     if (propsFile.exists()) propsFile.inputStream().use { load(it) }
 }
-
-fun localOrEnvProperty(name: String): String? =
-    (
-        providers.gradleProperty(name).orNull
-            ?: System.getenv(name)
-            ?: supabaseProps.getProperty(name)
-        )
-        ?.trim()
-        ?.takeIf { it.isNotBlank() }
-
-val macosSigningIdentity = localOrEnvProperty("NUVIO_MACOS_SIGNING_IDENTITY")
-val macosNotaryAppleId = localOrEnvProperty("NUVIO_MACOS_NOTARY_APPLE_ID")
-val macosNotaryTeamId = localOrEnvProperty("NUVIO_MACOS_NOTARY_TEAM_ID")
-val macosNotaryPassword = localOrEnvProperty("NUVIO_MACOS_NOTARY_PASSWORD")
-val macosNotaryKeychainProfile = localOrEnvProperty("NUVIO_MACOS_NOTARY_KEYCHAIN_PROFILE")
-    ?: macosNotaryPassword
-        ?.takeIf { it.startsWith("@keychain:", ignoreCase = true) }
-        ?.substringAfter(':')
-        ?.trim()
-        ?.takeIf { it.isNotBlank() }
-val macosNotaryKeychainPath = localOrEnvProperty("NUVIO_MACOS_NOTARY_KEYCHAIN_PATH")
-val macosNotaryAppSpecificPassword = macosNotaryPassword
-    ?.takeUnless { it.startsWith("@keychain:", ignoreCase = true) }
 
 val appVersionConfigFile = rootProject.file("iosApp/Configuration/Version.xcconfig")
 val releaseAppVersionName = providers.gradleProperty("nuvio.app.versionName").orNull
@@ -495,67 +351,12 @@ val desktopReleaseVersionCode = (
     ?.takeIf { it.isNotBlank() }
     ?.toIntOrNull()
     ?: 1
-// Pinned Major.Minor + monotonic VERSION_CODE as Build: MSI's fixed UpgradeCode needs ProductVersion
-// to strictly increase every release, which a marketing-version-derived value can't guarantee across
-// upstream syncs (components reset on upstream's own bumps).
-val desktopReleasePackageVersion = "1.0.$desktopReleaseVersionCode"
-val windowsMsiUpgradeUuid = "395990ee-9b8a-3548-922c-e7a23a495b8d"
-val iosDistribution = (
-    providers.gradleProperty("nuvio.ios.distribution").orNull
-        ?: System.getenv("NUVIO_IOS_DISTRIBUTION")
-        ?: supabaseProps.getProperty("NUVIO_IOS_DISTRIBUTION")
-        ?: "appstore"
-    ).trim().lowercase()
-require(iosDistribution == "appstore" || iosDistribution == "full") {
-    "NUVIO_IOS_DISTRIBUTION must be 'appstore' or 'full'."
-}
-val iosDistributionSourceDir = if (iosDistribution == "full") {
-    "src/iosFull/kotlin"
-} else {
-    "src/iosAppStore/kotlin"
-}
-val iosFrameworkBundleId = "com.nuvio.media"
-val nuvioEngineAppleFramework = rootProject.file("../nuvio-engine/platform/apple/NuvioEngine.xcframework")
 val fullCommonSourceDir = project.file("src/fullCommonMain/kotlin")
 val fullPluginSourceDir = fullCommonSourceDir.resolve("com/nuvio/app/features/plugins")
 val fullTrailerSourceDir = fullCommonSourceDir.resolve("com/nuvio/app/features/trailer")
 val generatedRuntimeConfigDir = layout.buildDirectory.dir("generated/runtime-config/kotlin")
-val desktopSentryResourceDir = rootProject.layout.projectDirectory.dir("desktopSentry/build/generated/sentry")
 val requestedGradleTasks = gradle.startParameter.taskNames.map { taskName ->
     taskName.substringAfterLast(':').lowercase()
-}
-val requestedAndroidDistributions = requestedGradleTasks.mapNotNull { taskName ->
-    when {
-        "playstore" in taskName -> "playstore"
-        "full" in taskName -> "full"
-        else -> null
-    }
-}.toSet()
-require(requestedAndroidDistributions.size <= 1) {
-    "Build Android full and playstore distributions separately, or set -Pnuvio.android.distribution=full|playstore."
-}
-val configuredAndroidDistribution = providers.gradleProperty("nuvio.android.distribution").orNull
-    ?: supabaseProps.getProperty("NUVIO_ANDROID_DISTRIBUTION")
-val isAmbiguousAndroidPackageTask = requestedGradleTasks.any { taskName ->
-    taskName == "build" ||
-        taskName.startsWith("assemble") ||
-        taskName.startsWith("bundle")
-} && requestedAndroidDistributions.isEmpty()
-require(configuredAndroidDistribution != null || !isAmbiguousAndroidPackageTask) {
-    "Set -Pnuvio.android.distribution=full|playstore for aggregate Android assemble/bundle tasks."
-}
-val androidDistribution = (
-    configuredAndroidDistribution
-        ?: requestedAndroidDistributions.singleOrNull()
-        ?: "playstore"
-    ).trim().lowercase()
-require(androidDistribution == "playstore" || androidDistribution == "full") {
-    "nuvio.android.distribution must be 'playstore' or 'full'."
-}
-val androidDistributionSourceDir = if (androidDistribution == "full") {
-    "src/androidFull/kotlin"
-} else {
-    "src/androidPlaystore/kotlin"
 }
 val runtimeLocalProperties = Properties().apply {
     val file = rootProject.file("local.properties")
@@ -612,26 +413,9 @@ val macosHostJvmArch = normalizedMacosArch(System.getProperty("os.arch"))
 val requestedMacosArch = providers.gradleProperty("nuvio.macos.arch").orNull
     ?: System.getenv("NUVIO_MACOS_ARCH")
 val macosPlayerBridgeArch = requestedMacosArch?.let(::normalizedMacosArch) ?: macosHostJvmArch
-val isMacosDmgBuildRequested = requestedGradleTasks.any { taskName ->
-    taskName == "packagedmg" ||
-        taskName == "packagereleasedmg" ||
-        taskName == "notarizedmg" ||
-        taskName == "notarizereleasedmg" ||
-        taskName == "notarizereleasedmgwithkeychain"
-}
-if (isMacHost && isMacosDmgBuildRequested && macosPlayerBridgeArch != macosHostJvmArch) {
-    error(
-        "macOS DMG architecture '$macosPlayerBridgeArch' must match the Gradle JVM architecture '$macosHostJvmArch'. " +
-            "Run Gradle with a $macosPlayerBridgeArch JDK/Rosetta, then pass -Pnuvio.macos.arch=$macosPlayerBridgeArch."
-    )
-}
 val macosPlayerBridgeOutput = layout.buildDirectory.file("native/macos/$macosPlayerBridgeArch/libplayer_bridge.dylib")
 val macosPlayerRuntimeOutput = layout.buildDirectory.dir("native/macos-runtime/$macosPlayerBridgeArch")
 val macosPlayerAppResourcesRoot = layout.buildDirectory.dir("generated/macos-player-app-resources")
-val macosDmgArchName = macosPlayerBridgeArch
-val isMacosDmgNotarizationRequested = requestedGradleTasks.any { taskName ->
-    taskName == "notarizedmg" || taskName == "notarizereleasedmg"
-}
 val bundledMacosLibmpvRuntimeRoot = layout.projectDirectory.dir("src/desktopMain/native/macos/runtime").asFile
 val bundledMacosLibmpvRuntimeDir = File(bundledMacosLibmpvRuntimeRoot, macosPlayerBridgeArch)
 val bundledMacosLibmpvDylib = File(bundledMacosLibmpvRuntimeDir, "libmpv.2.dylib")
@@ -928,13 +712,6 @@ val prepareWindowsAppResources = tasks.register<Sync>("prepareWindowsAppResource
     }
 }
 
-// The compose plugin's own prepareAppResources task reads appResourcesRootDir without
-// declaring a dependency on whatever populates it, so this must be explicit or Gradle's
-// task-validation flags an implicit dependency.
-tasks.matching { it.name == "prepareAppResources" }.configureEach {
-    dependsOn(prepareWindowsAppResources)
-}
-
 abstract class GenerateNativeRuntimeIndexTask : DefaultTask() {
     @get:InputDirectory
     abstract val runtimeDir: DirectoryProperty
@@ -973,51 +750,6 @@ val prepareMacosPlayerAppResources = tasks.register<Sync>("prepareMacosPlayerApp
     into(macosPlayerAppResourcesRoot.map { it.dir("macos/native/macos") })
 }
 
-tasks.withType<Jar>().configureEach {
-    // Native player bridge + runtime libs are shipped as static jpackage app resources
-    // (see prepareWindowsAppResources / prepareMacosPlayerAppResources) instead of jar
-    // resources, so they never need to be extracted to disk at runtime.
-}
-
-tasks.matching { it.name == "prepareAppResources" }.configureEach {
-    if (isMacHost) {
-        dependsOn(prepareMacosPlayerAppResources)
-    }
-}
-
-if (isWindowsHost) {
-    val desktopNativePlayerTasks = setOf(
-        "run",
-        "runRelease",
-        "desktopRun",
-        "runDistributable",
-        "runReleaseDistributable",
-        "desktopRunHot",
-        "hotRunDesktop",
-        "hotRunDesktopAsync",
-        "hotDevDesktop",
-        "hotDevDesktopAsync",
-        "createDistributable",
-        "createReleaseDistributable",
-        "createRuntimeImage",
-        "package",
-        "packageDistributionForCurrentOS",
-        "packageMsi",
-        "packageUberJarForCurrentOS",
-        "packageReleaseDistributionForCurrentOS",
-        "packageReleaseMsi",
-        "packageReleaseUberJarForCurrentOS",
-    )
-    tasks.matching { it.name in desktopNativePlayerTasks }.configureEach {
-        dependsOn(
-            buildWindowsPlayerBridge,
-            prepareWindowsPlayerRuntime,
-            generateWindowsPlayerRuntimeIndex,
-            prepareWindowsAppResources,
-        )
-    }
-}
-
 tasks.withType<KotlinCompilationTask<*>>().configureEach {
     dependsOn(generateRuntimeConfigs)
 }
@@ -1039,10 +771,6 @@ abstract class DownloadAudioSyncRuntimeTask : DefaultTask() {
 
     @get:OutputFile
     abstract val outputFile: RegularFileProperty
-
-    init {
-        fileName.convention(version.map { "sherpa-onnx-$it.aar" })
-    }
 
     @TaskAction
     fun download() {
@@ -1082,14 +810,6 @@ tasks.withType<DownloadAudioSyncRuntimeTask>().configureEach {
 // Same pinned speech runtime as NuvioTV. Download only during a build, never at
 // configuration time, and verify the upstream release before adding it to the classpath.
 val sherpaOnnxVersion = "1.13.8"
-val sherpaOnnxSha256 = "633c24321e06b1fe79feafa03ea16cbc0f8a286641e2da3559bac91bdb13bd96"
-val sherpaOnnxAar = layout.buildDirectory.file("audio-sync/sherpa-onnx-$sherpaOnnxVersion.aar")
-val downloadAudioSyncRuntime = tasks.register<DownloadAudioSyncRuntimeTask>("downloadAudioSyncRuntime") {
-    version.set(sherpaOnnxVersion)
-    sha256.set(sherpaOnnxSha256)
-    outputFile.set(sherpaOnnxAar)
-}
-
 val sherpaOnnxDesktopJars = buildMap {
     put("sherpa-onnx-jvm-$sherpaOnnxVersion.jar", "77b7b047fade4eadada96b568eb92615049aaf1dc317c7244e46c1ea38b9a63b")
     when {
@@ -1097,13 +817,9 @@ val sherpaOnnxDesktopJars = buildMap {
             "sherpa-onnx-native-lib-win-x64-$sherpaOnnxVersion.jar",
             "33fbdbd5410e9ba9bdda94aa164ec8f7825bb49246420d8ce9bdd88219d97039",
         )
-        isMacHost && macosPlayerBridgeArch == "arm64" -> put(
+        isMacHost -> put(
             "sherpa-onnx-native-lib-osx-aarch64-$sherpaOnnxVersion.jar",
             "42e272180c8836127f024f3335d7afcdfb30fe0164b78330d5d449034e34ce34",
-        )
-        isMacHost -> put(
-            "sherpa-onnx-native-lib-osx-x64-$sherpaOnnxVersion.jar",
-            "9190c28951d85efdbd376bae6b6dff12993311ad605945289e8459bf9c886a96",
         )
     }
 }
@@ -1130,98 +846,9 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().matching { it.name == "deskt
 }
 
 kotlin {
-    android {
-        namespace = "com.nuvio.app"
-        compileSdk {
-            version = release(libs.versions.android.compileSdk.get().toInt()) {
-                minorApiLevel = libs.versions.android.compileSdkMinor.get().toInt()
-            }
-        }
-        minSdk = libs.versions.android.minSdk.get().toInt()
-        androidResources.enable = true
-        withHostTest { isIncludeAndroidResources = true }
-
-        compilerOptions {
-            jvmTarget.set(JvmTarget.JVM_11)
-        }
-    }
-
     jvm("desktop") {
         compilerOptions {
             jvmTarget.set(JvmTarget.JVM_11)
-        }
-    }
-    
-    val iosTargets = listOf(
-        iosArm64(),
-        iosSimulatorArm64()
-    )
-
-    iosTargets.forEach { iosTarget ->
-        val nuvioEngineSlice = if (iosTarget.name == "iosArm64") {
-            "ios-arm64"
-        } else {
-            "ios-arm64_x86_64-simulator"
-        }
-        val nuvioEngineSliceDirectory = nuvioEngineAppleFramework.resolve(nuvioEngineSlice)
-        iosTarget.compilations.getByName("main") {
-            cinterops {
-                create("commoncrypto") {
-                    defFile(project.file("src/nativeInterop/cinterop/commoncrypto.def"))
-                    compilerOpts("-I${project.projectDir}/src/nativeInterop/cinterop")
-                }
-                create("appicon") {
-                    defFile(project.file("src/nativeInterop/cinterop/appicon.def"))
-                    compilerOpts("-I${project.projectDir}/src/nativeInterop/cinterop")
-                }
-                if (iosDistribution == "full") {
-                    check(nuvioEngineSliceDirectory.resolve("libCNuvioEngine.a").isFile) {
-                        "Build the local Nuvio Engine Apple XCFramework before compiling iOS Full."
-                    }
-                    create("nuvioengine") {
-                        defFile(project.file("src/nativeInterop/cinterop/nuvioengine.def"))
-                        compilerOpts("-I${nuvioEngineSliceDirectory.resolve("Headers").absolutePath}")
-                        extraOpts("-libraryPath", nuvioEngineSliceDirectory.absolutePath)
-                    }
-                }
-                configureEach {
-                    extraOpts("-Xccall-mode", "direct")
-                }
-            }
-
-            if (iosDistribution == "full") {
-                defaultSourceSet.kotlin.srcDir(fullCommonSourceDir)
-            }
-            defaultSourceSet.kotlin.srcDir(project.file(iosDistributionSourceDir))
-            defaultSourceSet.dependencies {
-                implementation(libs.ktor.client.darwin)
-                if (iosDistribution == "full") {
-                    implementation(libs.quickjs.kt)
-                    implementation(libs.ksoup)
-                }
-            }
-        }
-
-        iosTarget.binaries.framework {
-            baseName = "ComposeApp"
-            isStatic = true
-            freeCompilerArgs += listOf("-Xbinary=bundleId=$iosFrameworkBundleId")
-            if (iosDistribution == "full") {
-                linkerOpts(
-                    "-lc++",
-                    "-framework", "Security",
-                    "-framework", "SystemConfiguration",
-                    "-framework", "CoreFoundation",
-                )
-            }
-        }
-
-        if (iosTarget.name == "iosSimulatorArm64") {
-            val testEntitlements = project.file("src/iosTest/resources/keychain-test.entitlements")
-            iosTarget.binaries.withType<TestExecutable>().configureEach {
-                linkerOpts("-sectcreate", "__TEXT", "__entitlements", testEntitlements.absolutePath)
-                linkTaskProvider.configure { inputs.file(testEntitlements) }
-            }
         }
     }
     
@@ -1229,56 +856,9 @@ kotlin {
         val commonMain by getting {
             kotlin.srcDir(generatedRuntimeConfigDir)
         }
-        androidMain {
-            kotlin.srcDir(project.file(androidDistributionSourceDir))
-            if (androidDistribution == "full") {
-                kotlin.srcDir(fullCommonSourceDir)
-            }
-
-            dependencies {
-                implementation(files(sherpaOnnxAar).builtBy(downloadAudioSyncRuntime))
-                implementation(libs.compose.uiToolingPreview)
-                implementation(libs.androidx.appcompat)
-                implementation(libs.androidx.activity.compose)
-                implementation(libs.androidx.core.splashscreen)
-                implementation(libs.androidx.work.runtime)
-                implementation(libs.coil.gif)
-                implementation("androidx.recyclerview:recyclerview:1.4.0")
-                implementation("com.squareup.okhttp3:okhttp:4.12.0")
-                // Bounded-time matching for the user-written rules of Usenet sorting profiles.
-                implementation("com.google.re2j:re2j:1.8")
-                implementation("com.google.code.gson:gson:2.11.0")
-                // libass - atlas-based subtitle rendering (from NuvioMedia/nuvio-libass)
-                implementation(files("libs/nuvio-libass-release.aar"))
-                implementation(libs.ktor.client.okhttp)
-                implementation(libs.sentry.android)
-                implementation(libs.androidx.media3.exoplayer.hls)
-                implementation(libs.androidx.media3.exoplayer.dash)
-                implementation(libs.androidx.media3.exoplayer.smoothstreaming)
-                implementation(libs.androidx.media3.exoplayer.rtsp)
-                implementation(libs.androidx.media3.datasource)
-                implementation(libs.androidx.media3.datasource.okhttp)
-                implementation(libs.androidx.media3.decoder)
-                implementation(libs.androidx.media3.session)
-                implementation(libs.androidx.media3.common)
-                implementation(libs.androidx.media3.container)
-                implementation(libs.androidx.media3.extractor)
-                implementation("com.google.guava:guava:33.3.1-android")
-                implementation("androidx.media3:media3-database:1.8.0")
-                implementation("androidx.media3:media3-effect:1.8.0")
-                implementation("androidx.annotation:annotation-experimental:1.3.1")
-                implementation(libs.mpv.android.lib)
-                implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("lib-*.aar"))))
-                if (androidDistribution == "full") {
-                    implementation(files("libs/quickjs-kt-android-1.0.5-nuvio.aar"))
-                    implementation(libs.ksoup)
-                }
-            }
-        }
         val desktopMain by getting {
             kotlin.srcDir(fullPluginSourceDir)
             kotlin.srcDir(fullTrailerSourceDir)
-            resources.srcDir(desktopSentryResourceDir)
             dependencies {
                 implementation(compose.desktop.currentOs)
                 implementation(libs.kotlinx.coroutines.swing)
@@ -1288,26 +868,12 @@ kotlin {
                 implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:5.3.2")
                 implementation(libs.quickjs.kt)
                 implementation(libs.ksoup)
-                implementation(libs.sentry.jvm)
                 implementation(libs.jna)
                 implementation(files("libs/nuvio-engine-jvm-0.1.7.jar"))
                 implementation(
                     files(downloadDesktopAudioSyncRuntime.map { task -> task.flatMap { it.outputFile } })
                         .builtBy(downloadDesktopAudioSyncRuntime),
                 )
-            }
-        }
-        val androidHostTest by getting {
-            dependencies {
-                implementation("org.robolectric:robolectric:4.16")
-                implementation("androidx.compose.ui:ui-test-junit4:${libs.versions.composeMultiplatform.get()}")
-                implementation("androidx.compose.ui:ui-test-manifest:${libs.versions.composeMultiplatform.get()}")
-                implementation("androidx.work:work-testing:${libs.versions.androidx.work.get()}")
-                implementation("com.squareup.okhttp3:mockwebserver:5.3.2")
-                implementation("io.mockk:mockk:1.13.12")
-            }
-            if (androidDistribution == "full") {
-                kotlin.srcDir(project.file("src/androidFullHostTest/kotlin"))
             }
         }
         commonMain.dependencies {
@@ -1327,12 +893,10 @@ kotlin {
             implementation(libs.compose.runtime)
             implementation(libs.compose.foundation)
             implementation(libs.compose.material3)
-            implementation(libs.compose.materialRipple)
             implementation(compose.materialIconsExtended)
             implementation(libs.compose.ui)
             implementation(libs.compose.components.resources)
             implementation(libs.compose.uiToolingPreview)
-            implementation(libs.androidx.lifecycle.viewmodelCompose)
             implementation(libs.androidx.lifecycle.runtimeCompose)
             implementation(libs.androidx.savedstate)
             implementation(libs.androidx.savedstate.compose)
@@ -1361,277 +925,6 @@ kotlin {
             implementation("io.ktor:ktor-client-mock:${libs.versions.ktor.get()}")
         }
     }
-}
-
-tasks.matching {
-    it.name == "desktopProcessResources" || it.name == "processDesktopMainResources"
-}.configureEach {
-    dependsOn(":desktopSentry:generateSentryDebugMetaPropertiesjava")
-}
-
-compose.desktop {
-    application {
-        mainClass = "com.nuvio.desktop.bridge.MainKt"
-        val smokePlayerUrl = providers.gradleProperty("nuvio.desktop.smokePlayerUrl").orNull
-            ?: System.getenv("NUVIO_DESKTOP_SMOKE_PLAYER_URL")
-        val imageTelemetryEnabled = providers.gradleProperty("nuvio.desktop.imageTelemetry").orNull
-            ?: System.getenv("NUVIO_DESKTOP_IMAGE_TELEMETRY")
-        val frameTelemetryEnabled = providers.gradleProperty("nuvio.desktop.frameTelemetry").orNull
-            ?: System.getenv("NUVIO_DESKTOP_FRAME_TELEMETRY")
-        jvmArgs += listOfNotNull(
-            "-Dapple.awt.application.appearance=NSAppearanceNameDarkAqua",
-            "--add-opens=java.desktop/java.awt=ALL-UNNAMED",
-            "--add-opens=java.desktop/java.awt.event=ALL-UNNAMED",
-            "--add-opens=java.desktop/sun.lwawt=ALL-UNNAMED",
-            "--add-opens=java.desktop/sun.lwawt.macosx=ALL-UNNAMED",
-            "--add-opens=java.desktop/sun.awt.windows=ALL-UNNAMED",
-            // The player bridge, JNA and Skiko load native libraries with System.load. JDK 25
-            // warns about it at startup and later JDKs will block it unless this is set.
-            "--enable-native-access=ALL-UNNAMED",
-            // Without these the JVM sizes the heap from the machine's RAM (about
-            // 1 GB initial and a quarter of RAM as maximum) and G1 keeps hundreds
-            // of MB committed for a live set of roughly 100 MB.
-            "-Xms256m",
-            "-Xmx2g",
-            "-XX:MinHeapFreeRatio=15",
-            "-XX:MaxHeapFreeRatio=50",
-            // Lets an idle app hand unused heap back to the system.
-            "-XX:G1PeriodicGCInterval=15000",
-            // Skiko's FrameWatcher calls System.gc() every 30 s while frames are
-            // being rendered; as a full collection that is a 40-50 ms pause.
-            "-XX:+ExplicitGCInvokesConcurrent",
-            smokePlayerUrl?.takeIf { it.isNotBlank() }?.let { "-Dnuvio.desktop.smokePlayerUrl=$it" },
-            imageTelemetryEnabled?.takeIf { it.isNotBlank() }?.let { "-Dnuvio.image.telemetry=$it" },
-            frameTelemetryEnabled?.takeIf { it.isNotBlank() }?.let { "-Dnuvio.frame.telemetry=$it" },
-        )
-
-        nativeDistributions {
-            targetFormats(TargetFormat.Dmg, TargetFormat.Msi)
-            packageName = "Nuvio"
-            packageVersion = desktopReleasePackageVersion
-            vendor = "Nuvio Media"
-            if (isWindowsHost) {
-                appResourcesRootDir.set(layout.buildDirectory.dir("appResources"))
-            } else if (isMacHost) {
-                appResourcesRootDir.set(macosPlayerAppResourcesRoot)
-            }
-            modules(
-                "java.instrument",
-                "java.management",
-                "java.net.http",
-                "jdk.accessibility",
-                "jdk.httpserver",
-                "jdk.management",
-                "jdk.net",
-                "jdk.security.auth",
-                "jdk.unsupported",
-            )
-            macOS {
-                bundleID = "com.nuvio.media.desktop"
-                iconFile.set(project.file("src/desktopMain/resources/icons/nuvio-app-icon-transparent.icns"))
-                infoPlist {
-                    extraKeysRawXml = """
-                        <key>CFBundleURLTypes</key>
-                        <array>
-                            <dict>
-                                <key>CFBundleURLName</key>
-                                <string>com.nuvio.media.desktop</string>
-                                <key>CFBundleURLSchemes</key>
-                                <array>
-                                    <string>nuvio</string>
-                                    <string>stremio</string>
-                                </array>
-                            </dict>
-                        </array>
-                    """.trimIndent()
-                }
-                if (macosSigningIdentity != null) {
-                    signing {
-                        sign.set(true)
-                        identity.set(macosSigningIdentity)
-                    }
-                }
-                if (
-                    macosNotaryAppleId != null &&
-                    macosNotaryTeamId != null &&
-                    macosNotaryAppSpecificPassword != null
-                ) {
-                    notarization {
-                        appleID.set(macosNotaryAppleId)
-                        teamID.set(macosNotaryTeamId)
-                        password.set(macosNotaryAppSpecificPassword)
-                    }
-                }
-            }
-            windows {
-                iconFile.set(project.file("src/desktopMain/resources/icons/nuvio-app-icon-transparent.ico"))
-                upgradeUuid = windowsMsiUpgradeUuid
-                shortcut = true
-                menu = true
-                menuGroup = "Nuvio"
-            }
-        }
-
-        buildTypes.release.proguard {
-            isEnabled.set(false)
-        }
-    }
-}
-
-tasks.withType<AbstractJPackageTask>()
-    .matching { it.name.endsWith("Msi") || it.name.endsWith("Exe") }
-    .configureEach {
-        freeArgs.add("--win-shortcut-prompt")
-    }
-
-fun renameMacosDmgOutput(release: Boolean) {
-    if (!isMacHost) return
-
-    val distributionName = if (release) "main-release" else "main"
-    val outputDir = layout.buildDirectory.dir("compose/binaries/$distributionName/dmg").get().asFile
-    val finalDmg = outputDir.resolve("Nuvio-macOS-$macosDmgArchName-$desktopReleaseVersionName.dmg")
-    val defaultDmg = outputDir.resolve("Nuvio-$desktopReleasePackageVersion.dmg")
-    val sourceDmg = defaultDmg.takeIf { it.exists() }
-        ?: finalDmg.takeIf { it.exists() }
-        ?: error("Expected macOS DMG output in ${outputDir.absolutePath}")
-
-    if (sourceDmg != finalDmg) {
-        if (finalDmg.exists() && !finalDmg.delete()) {
-            error("Could not replace existing DMG: ${finalDmg.absolutePath}")
-        }
-        if (!sourceDmg.renameTo(finalDmg)) {
-            sourceDmg.copyTo(finalDmg, overwrite = true)
-            if (!sourceDmg.delete()) {
-                logger.warn("Could not delete old DMG after copy: ${sourceDmg.absolutePath}")
-            }
-        }
-    }
-
-    logger.lifecycle("macOS DMG artifact: ${finalDmg.absolutePath}")
-    publishMacosDmgArtifact(finalDmg)
-}
-
-fun publishMacosDmgArtifact(dmg: File) {
-    val publishedDir = layout.buildDirectory.dir("compose/release-dmgs").get().asFile
-    publishedDir.mkdirs()
-    val publishedDmg = publishedDir.resolve(dmg.name)
-    if (dmg.canonicalFile != publishedDmg.canonicalFile) {
-        dmg.copyTo(publishedDmg, overwrite = true)
-    }
-    logger.lifecycle("Published macOS DMG artifact: ${publishedDmg.absolutePath}")
-}
-
-fun publishWindowsMsiOutput(release: Boolean) {
-    if (!isWindowsHost) return
-
-    val distributionName = if (release) "main-release" else "main"
-    val outputDir = layout.buildDirectory.dir("compose/binaries/$distributionName/msi").get().asFile
-    val finalMsi = outputDir.resolve("Nuvio-Windows-$windowsPlayerBridgeArch-$desktopReleaseVersionName.msi")
-    val defaultMsi = outputDir.resolve("Nuvio-$desktopReleasePackageVersion.msi")
-    val sourceMsi = defaultMsi.takeIf { it.exists() }
-        ?: finalMsi.takeIf { it.exists() }
-        ?: error("Expected Windows MSI output in ${outputDir.absolutePath}")
-
-    if (sourceMsi.canonicalFile != finalMsi.canonicalFile) {
-        sourceMsi.copyTo(finalMsi, overwrite = true)
-    }
-
-    logger.lifecycle("Windows MSI artifact: ${finalMsi.absolutePath}")
-    publishWindowsMsiArtifact(finalMsi)
-}
-
-fun publishWindowsMsiArtifact(msi: File) {
-    val publishedDir = layout.buildDirectory.dir("compose/release-msis").get().asFile
-    publishedDir.mkdirs()
-    val publishedMsi = publishedDir.resolve(msi.name)
-    if (msi.canonicalFile != publishedMsi.canonicalFile) {
-        msi.copyTo(publishedMsi, overwrite = true)
-    }
-    logger.lifecycle("Published Windows MSI artifact: ${publishedMsi.absolutePath}")
-}
-
-tasks.matching { it.name == "packageDmg" }.configureEach {
-    doLast {
-        if (!isMacosDmgNotarizationRequested) {
-            renameMacosDmgOutput(release = false)
-        }
-    }
-}
-
-tasks.matching { it.name == "packageReleaseDmg" }.configureEach {
-    doLast {
-        if (!isMacosDmgNotarizationRequested) {
-            renameMacosDmgOutput(release = true)
-        }
-    }
-}
-
-tasks.matching { it.name == "notarizeDmg" }.configureEach {
-    notCompatibleWithConfigurationCache("Compose Desktop notarization settings are not configuration-cache safe.")
-    doLast {
-        renameMacosDmgOutput(release = false)
-    }
-}
-
-tasks.matching { it.name == "notarizeReleaseDmg" }.configureEach {
-    notCompatibleWithConfigurationCache("Compose Desktop notarization settings are not configuration-cache safe.")
-    doLast {
-        renameMacosDmgOutput(release = true)
-    }
-}
-
-tasks.matching { it.name == "packageMsi" }.configureEach {
-    notCompatibleWithConfigurationCache("Windows MSI artifact publication uses script file operations.")
-    doLast {
-        publishWindowsMsiOutput(release = false)
-    }
-}
-
-tasks.matching { it.name == "packageReleaseMsi" }.configureEach {
-    notCompatibleWithConfigurationCache("Windows MSI artifact publication uses script file operations.")
-    doLast {
-        publishWindowsMsiOutput(release = true)
-    }
-}
-
-if (isMacHost) {
-    tasks.register<NotarizeMacosDmgWithKeychainTask>("notarizeReleaseDmgWithKeychain") {
-        group = "distribution"
-        description = "Packages, notarizes, and staples the release macOS DMG using a notarytool keychain profile."
-        dependsOn("packageReleaseDmg")
-        dmgDir.set(layout.buildDirectory.dir("compose/binaries/main-release/dmg"))
-        artifactDir.set(layout.buildDirectory.dir("compose/release-dmgs"))
-        finalDmgName.set("Nuvio-macOS-$macosDmgArchName-$desktopReleaseVersionName.dmg")
-        defaultDmgName.set("Nuvio-$desktopReleasePackageVersion.dmg")
-        keychainProfile.set(macosNotaryKeychainProfile.orEmpty())
-        keychainPath.set(macosNotaryKeychainPath.orEmpty())
-        signingIdentity.set(macosSigningIdentity.orEmpty())
-    }
-}
-val bootIosTestSimulator by tasks.registering(Exec::class) {
-    val device = tasks.named<KotlinNativeSimulatorTest>("iosSimulatorArm64Test").flatMap { it.device }
-    commandLine("xcrun", "simctl", "boot")
-    argumentProviders.add(CommandLineArgumentProvider { listOf(device.get()) })
-    isIgnoreExitValue = true
-}
-
-tasks.withType<KotlinNativeSimulatorTest>().configureEach {
-    standalone.set(false)
-    dependsOn(bootIosTestSimulator)
-}
-
-configurations.matching { it.name == "iosMainImplementation" }.configureEach {
-    project.dependencies.add(name, libs.ktor.client.darwin)
-}
-
-configurations.all {
-    exclude(group = "androidx.media3", module = "media3-exoplayer")
-    exclude(group = "androidx.media3", module = "media3-exoplayer-hls")
-    exclude(group = "androidx.media3", module = "media3-ui")
-    exclude(group = "androidx.media3", module = "media3-common")
-    exclude(group = "androidx.media3", module = "media3-datasource")
-    exclude(group = "androidx.media3", module = "media3-datasource-okhttp")
-    exclude(group = "androidx.media3", module = "media3-extractor")
 }
 
 composeCompiler {
