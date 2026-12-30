@@ -93,6 +93,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -327,6 +328,15 @@ class DesktopBridgeRuntime {
         later {
             val preferences = com.nuvio.app.features.autosync.AutoSyncPreferencesRepository
             kotlinx.coroutines.flow.combine(preferences.preferredSubtitleAutoSyncOnStart, preferences.aggressiveMode, preferences.syncToleranceMs) { _, _, _ -> Unit }
+                .collect { emit("playbackSettings", PlaybackSettingsBridge.snapshot()) }
+        }
+        later {
+            com.nuvio.app.features.audiosync.ensureAudioSyncInitialized()
+            val settings = com.nuvio.app.features.audiosync.AudioSyncSettings
+            // One update per percent of the speech model download is enough.
+            val model = com.nuvio.app.features.audiosync.SubtitleSyncStatus.speechModel
+                .distinctUntilChangedBy { it.copy(progress = (it.progress * 100).toInt().toFloat()) }
+            kotlinx.coroutines.flow.combine(settings.fallbackEnabled, settings.samplingMode, model) { _, _, _ -> Unit }
                 .collect { emit("playbackSettings", PlaybackSettingsBridge.snapshot()) }
         }
         later { com.nuvio.app.features.details.MetaScreenSettingsRepository.uiState.collect { emit("metadataSettings", MetadataSettingsBridge.snapshot()) } }

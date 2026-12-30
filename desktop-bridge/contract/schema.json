@@ -1169,7 +1169,8 @@
             "advanced.setDns",
             "homePreferences.setFollowAddonsOrder",
             "random.pick",
-            "playbackSettings.chooseExternalPlayer"
+            "playbackSettings.chooseExternalPlayer",
+            "playbackSettings.speechModel"
           ]
         },
         "params": {

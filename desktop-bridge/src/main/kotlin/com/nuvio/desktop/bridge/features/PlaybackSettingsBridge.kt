@@ -4,6 +4,10 @@ import androidx.compose.ui.graphics.Color
 import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.core.sync.ProfileSettingsSync
 import com.nuvio.app.features.addons.AddonRepository
+import com.nuvio.app.features.audiosync.AudioSamplingMode
+import com.nuvio.app.features.audiosync.AudioSyncSettings
+import com.nuvio.app.features.audiosync.SubtitleSyncStatus
+import com.nuvio.app.features.audiosync.ensureAudioSyncInitialized
 import com.nuvio.app.features.plugins.PluginRepository
 import com.nuvio.app.features.autosync.AutoSyncPreferencesRepository
 import com.nuvio.app.features.player.PlayerSettingsRepository
@@ -59,6 +63,7 @@ object PlaybackSettingsBridge {
             snapshot()
         }
         "playbackSettings.saveSkipCredential" -> saveSkipCredential(params)
+        "playbackSettings.speechModel" -> speechModel(params.str("action"))
         "p2p.snapshot" -> p2pSnapshot()
         "p2p.setEnabled" -> {
             ensureP2pAvailable()
@@ -98,6 +103,37 @@ object PlaybackSettingsBridge {
         return snapshot()
     }
 
+    private fun speechModel(action: String): JsonObject {
+        ensureAudioSyncInitialized()
+        val actions = SubtitleSyncStatus.modelActions
+            ?: throw BridgeFeatureException("CAPABILITY_UNAVAILABLE", "The speech model is unavailable on this computer")
+        when (action) {
+            "download" -> actions.download()
+            "cancel" -> actions.cancel()
+            "delete" -> actions.delete()
+            else -> throw BridgeFeatureException("INVALID_ARGUMENT", "Unknown speech model action")
+        }
+        return snapshot()
+    }
+
+    private fun audioSyncSnapshot(): JsonObject {
+        ensureAudioSyncInitialized()
+        val model = SubtitleSyncStatus.speechModel.value
+        return buildJsonObject {
+            put("enabled", AudioSyncSettings.fallbackEnabled.value)
+            // The desktop sync always samples ahead, so a stored "off" counts as low.
+            put("samplingMode", if (AudioSyncSettings.samplingMode.value == AudioSamplingMode.HIGH) "HIGH" else "LOW")
+            put("model", buildJsonObject {
+                put("supported", model.supported)
+                put("sizeMb", model.sizeMb)
+                put("downloaded", model.downloaded)
+                put("downloading", model.downloading)
+                put("percent", (model.progress * 100).toInt())
+                put("failed", model.error != null)
+            })
+        }
+    }
+
     fun snapshot(): JsonObject {
         PlayerSettingsRepository.ensureLoaded()
         val state = PlayerSettingsRepository.uiState.value
@@ -114,6 +150,7 @@ object PlaybackSettingsBridge {
             // source fallback behind it (PlaybackStreamSettings / PlayerScreenRuntimeSourceFallback).
             // Kept in the snapshot for contract stability.
             put("streamAutoPlayFallbackBlockedByEngineSwitch", false)
+            put("audioSync", audioSyncSnapshot())
             put("subtitleAutoSync", buildJsonObject {
                 put("enabled", AutoSyncPreferencesRepository.preferredSubtitleAutoSyncOnStart.value)
                 put("aggressiveMode", AutoSyncPreferencesRepository.aggressiveMode.value)
@@ -241,6 +278,16 @@ object PlaybackSettingsBridge {
                 val tolerance = value.asInt(key)
                 if (tolerance !in AutoSyncPreferencesRepository.syncToleranceOptionsMs) invalid(key)
                 AutoSyncPreferencesRepository.setSyncToleranceMs(tolerance)
+            }
+            "audioSyncEnabled" -> {
+                ensureAudioSyncInitialized()
+                AudioSyncSettings.setFallbackEnabled(value.asBool(key))
+            }
+            "audioSyncSamplingMode" -> {
+                val mode = value.asString(key)
+                if (mode != "LOW" && mode != "HIGH") invalid(key)
+                ensureAudioSyncInitialized()
+                AudioSyncSettings.setSamplingMode(AudioSamplingMode.valueOf(mode))
             }
             "showLoadingOverlay" -> PlayerSettingsRepository.setShowLoadingOverlay(value.asBool(key))
             "showPlayerLoadingStatus" -> PlayerSettingsRepository.setShowPlayerLoadingStatus(value.asBool(key))

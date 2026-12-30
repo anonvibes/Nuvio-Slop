@@ -1,5 +1,6 @@
 import type { SubtitleAutoSyncPreferences } from '../../generated/contract';
 import { SubtitleAutoSyncSettings } from './SubtitleAutoSyncSettings';
+import { AudioSyncSettings, type AudioSyncPreferences } from './AudioSyncSettings';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { ArrowLeft, Check, ChevronRight, Film, Gauge, HardDrive, LoaderCircle, Network, RotateCcw, Subtitles, Volume2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -16,7 +17,7 @@ import './choiceDialog.css';
 type PlaybackSnapshot = {
   showLoadingOverlay: boolean; showPlayerLoadingStatus: boolean; pauseOverlayEnabled: boolean; seekPreviewEnabled?: boolean; seekrApiKeyConfigured?: boolean; showParentalGuide: boolean;
   decoderPriority: number; chaptersEnabled: boolean; chapterTitleEnabled: boolean; rememberAudioDelayPerDevice: boolean;
-  streamAutoPlayFallbackOnFailure: boolean; streamAutoPlayFallbackMaxSources: number; streamAutoPlayFallbackStartupTimeoutSeconds: number; streamAutoPlayFallbackBlockedByEngineSwitch: boolean; subtitleAutoSync: SubtitleAutoSyncPreferences;
+  streamAutoPlayFallbackOnFailure: boolean; streamAutoPlayFallbackMaxSources: number; streamAutoPlayFallbackStartupTimeoutSeconds: number; streamAutoPlayFallbackBlockedByEngineSwitch: boolean; subtitleAutoSync: SubtitleAutoSyncPreferences; audioSync?: AudioSyncPreferences;
   availableLanguages: string[];
   preferredAudioLanguage: string; secondaryPreferredAudioLanguage: string | null; preferredSubtitleLanguage: string; secondaryPreferredSubtitleLanguage: string | null;
   subtitleStyle: { textColor: string; backgroundColor: string; outlineColor: string; outlineEnabled: boolean; outlineWidth: number; bold: boolean; fontSizeSp: number; bottomOffset: number; stripSdh: boolean; useForcedSubtitles: boolean; showOnlyPreferredLanguages: boolean; fontId?: string; backgroundRadius?: number; shadowEnabled?: boolean; shadowOpacity?: number; shadowSize?: number };
@@ -125,6 +126,7 @@ export function PlaybackSettingsPage() {
     </SettingCard>
     <SettingCard icon={Subtitles} title="Subtitle auto sync">
       <SubtitleAutoSyncSettings preferences={s.subtitleAutoSync} preferredLanguage={s.preferredSubtitleLanguage} onChange={set} />
+      {s.audioSync && <AudioSyncSettings preferences={s.audioSync} autoSyncEnabled={s.subtitleAutoSync.enabled} onChange={set} onModel={(action) => void run('playbackSettings.speechModel', { action }).catch(() => {})} />}
     </SettingCard>
     <SettingCard icon={Subtitles} title="Subtitle rendering">
       <Select title="Subtitle font" value={style.fontId ?? 'default'} values={['default', 'sans', 'serif', 'mono', ...(style.fontId?.startsWith('custom-') ? [style.fontId] : [])]} labels={['Default', 'Sans serif', 'Serif', 'Monospace', ...(style.fontId?.startsWith('custom-') ? ['Imported font'] : [])]} onChange={(value) => updateSubtitle({ fontId: value })} />
