@@ -48,6 +48,7 @@ object MetaDetailsRepository {
         val baseMeta: MetaDetails,
         val metaScreenMeta: MetaDetails? = null,
         val metaScreenSettingsFingerprint: String? = null,
+        val episodesPending: Boolean = false,
     )
 
     private val log = Logger.withTag("MetaDetailsRepo")
@@ -81,6 +82,7 @@ object MetaDetailsRepository {
         cachedMetaByRequestKey[requestKey]?.let { cachedEntry ->
             cachedEntry.metaScreenMeta
                 ?.takeIf { cachedEntry.metaScreenSettingsFingerprint == metaScreenSettingsFingerprint }
+                ?.takeIf { !cachedEntry.episodesPending || enrichmentJobsByRequestKey[requestKey]?.isActive == true }
                 ?.let { cachedMeta ->
                     _uiState.value = MetaDetailsUiState(meta = cachedMeta.withUnreleasedFilter())
                     activeRequestKey = requestKey
@@ -104,6 +106,7 @@ object MetaDetailsRepository {
                 requestKey, cachedBaseMeta, id, type, mdbListSettings, metaScreenSettingsFingerprint,
             )
             val visibleMeta = currentState.meta?.takeIf { it.id == id && it.type == type }
+                ?: cachedEntry.metaScreenMeta?.takeIf { cachedEntry.metaScreenSettingsFingerprint == metaScreenSettingsFingerprint }
             _uiState.value = MetaDetailsUiState(
                 meta = (visibleMeta ?: cachedBaseMeta).withUnreleasedFilter(),
                 loadingSections = loadingSectionsByRequestKey[requestKey].orEmpty(),
@@ -144,6 +147,7 @@ object MetaDetailsRepository {
                     return@launch
                 }
 
+                if (activeRequestKey != requestKey) return@launch
                 log.w { "No addon provides meta for type=$type id=$id" }
                 _uiState.value = MetaDetailsUiState(
                     errorMessage = getString(Res.string.details_no_addon_meta),
@@ -289,6 +293,9 @@ object MetaDetailsRepository {
 
     private fun loadServerMeta(requestKey: String, ref: ServerItemRef) {
         if (_uiState.value.isLoading && activeRequestKey == requestKey) return
+        activeLoadJob?.cancel()
+        activeLoadJob = null
+        cancelEnrichmentsExcept(requestKey)
         activeRequestKey = requestKey
         _uiState.value = MetaDetailsUiState(
             isLoading = true,
@@ -559,6 +566,7 @@ object MetaDetailsRepository {
                     baseMeta = meta,
                     metaScreenMeta = enrichedMeta,
                     metaScreenSettingsFingerprint = metaScreenSettingsFingerprint.takeIf { tmdbAttempt != null },
+                    episodesPending = true,
                 )
                 if (activeRequestKey == requestKey) {
                     _uiState.value = MetaDetailsUiState(meta = enrichedMeta.withUnreleasedFilter())
@@ -566,25 +574,25 @@ object MetaDetailsRepository {
 
                 // Episode metadata can require one request per season. Run it
                 // only after the core details and related titles are visible.
-                val episodeEnrichedMeta = withContext(Dispatchers.Default) {
+                val episodeAttempt = withContext(Dispatchers.Default) {
                     withTimeoutOrNull(TMDB_ENRICH_TIMEOUT_MS) {
                         TmdbMetadataService.enrichEpisodes(
                             meta = enrichedMeta,
                             fallbackItemId = fallbackItemId,
                             settings = tmdbSettings,
                         )
-                    } ?: enrichedMeta
+                    }
                 }
                 if (enrichmentTokensByRequestKey[requestKey] !== token) return@launch
-                if (episodeEnrichedMeta != enrichedMeta) {
-                    cachedMetaByRequestKey[requestKey] = CachedMetaEntry(
-                        baseMeta = meta,
-                        metaScreenMeta = episodeEnrichedMeta,
-                        metaScreenSettingsFingerprint = metaScreenSettingsFingerprint.takeIf { tmdbAttempt != null },
-                    )
-                    if (activeRequestKey == requestKey) {
-                        _uiState.value = MetaDetailsUiState(meta = episodeEnrichedMeta.withUnreleasedFilter())
-                    }
+                val episodeEnrichedMeta = episodeAttempt ?: enrichedMeta
+                cachedMetaByRequestKey[requestKey] = CachedMetaEntry(
+                    baseMeta = meta,
+                    metaScreenMeta = episodeEnrichedMeta,
+                    metaScreenSettingsFingerprint = metaScreenSettingsFingerprint.takeIf { tmdbAttempt != null },
+                    episodesPending = episodeAttempt == null,
+                )
+                if (episodeEnrichedMeta != enrichedMeta && activeRequestKey == requestKey) {
+                    _uiState.value = MetaDetailsUiState(meta = episodeEnrichedMeta.withUnreleasedFilter())
                 }
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
@@ -637,11 +645,13 @@ object MetaDetailsRepository {
             ?.copy(
                 metaScreenMeta = enrichedMeta,
                 metaScreenSettingsFingerprint = settingsFingerprint,
+                episodesPending = true,
             )
             ?: CachedMetaEntry(
                 baseMeta = meta,
                 metaScreenMeta = enrichedMeta,
                 metaScreenSettingsFingerprint = settingsFingerprint,
+                episodesPending = true,
             )
 
         return enrichedMeta
@@ -748,7 +758,7 @@ object MetaDetailsRepository {
         val trackingSettings = TrackingSettingsRepository.uiState.value
         val isTraktAuthenticated = TraktAuthRepository.uiState.value.mode == TraktConnectionMode.CONNECTED
         val tmdbSettings = TmdbSettingsRepository.snapshot()
-        return shouldUseTraktMoreLikeThis(
+        return shouldUseSimklMoreLikeThis(trackingSettings.moreLikeThisSource) || shouldUseTraktMoreLikeThis(
             isAuthenticated = isTraktAuthenticated,
             source = trackingSettings.moreLikeThisSource,
         ) || !tmdbSettings.enabled || !tmdbSettings.useMoreLikeThis || meta.moreLikeThisSource == null && meta.moreLikeThis.isNotEmpty()
