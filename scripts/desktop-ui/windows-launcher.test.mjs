@@ -12,8 +12,12 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const staged = path.join(root, 'desktop-ui/src-tauri/resources/backend/runtime');
 let temporary, classes, launcher;
 
+// The release build makes the launcher and then runs this file. Elsewhere, without a built launcher,
+// the tests that need it are skipped instead of failing.
+const unbuilt = windows && !process.env.CI && !existsSync(path.join(staged, 'bin/Nuvio.exe'));
+
 before(() => {
-  if (!windows) return;
+  if (!windows || unbuilt) return;
   temporary = mkdtempSync(path.join(tmpdir(), 'Nuvio launcher 日本語 '));
   classes = path.join(temporary, 'probe classes');
   mkdirSync(classes);
@@ -60,7 +64,7 @@ function run(input, extra = []) {
   });
 }
 
-test('JVM runs inside branded Nuvio.exe, without a Java child or console', { skip: !windows, timeout: 20000 }, async () => {
+test('JVM runs inside branded Nuvio.exe, without a Java child or console', { skip: !windows || unbuilt, timeout: 20000 }, async () => {
   const child = spawn(launcher, ['-cp', classes, 'Probe'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   const exited = once(child, 'exit');
   let errors = '';
@@ -81,7 +85,7 @@ test('JVM runs inside branded Nuvio.exe, without a Java child or console', { ski
   }
 });
 
-test('Unicode paths/options, pipes, non-daemon lifetime and shutdown hooks survive hosting', { skip: !windows }, () => {
+test('Unicode paths/options, pipes, non-daemon lifetime and shutdown hooks survive hosting', { skip: !windows || unbuilt }, () => {
   const result = run('hello\n');
   assert.equal(result.status, 0, result.error?.message ?? result.stderr);
   assert.match(result.stdout, /READY:日本語/);
@@ -89,21 +93,21 @@ test('Unicode paths/options, pipes, non-daemon lifetime and shutdown hooks survi
   assert.match(result.stderr, /SHUTDOWN/);
 });
 
-test('System.exit and uncaught Java exceptions preserve failure status', { skip: !windows }, () => {
+test('System.exit and uncaught Java exceptions preserve failure status', { skip: !windows || unbuilt }, () => {
   assert.equal(run('exit\n').status, 23);
   const failure = run('throw\n');
   assert.equal(failure.status, 1);
   assert.match(failure.stderr, /IllegalStateException: probe failure/);
 });
 
-test('invalid VM options and missing main classes fail rather than silently starting', { skip: !windows }, () => {
+test('invalid VM options and missing main classes fail rather than silently starting', { skip: !windows || unbuilt }, () => {
   assert.notEqual(run('', ['-XX:NotARealNuvioOption']).status, 0);
   const missing = spawnSync(launcher, ['-cp', classes, 'MissingClass'], { encoding: 'utf8', timeout: 10000, windowsHide: true });
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /NoClassDefFoundError/);
 });
 
-test('missing private JVM fails without falling back to installed Java', { skip: !windows }, () => {
+test('missing private JVM fails without falling back to installed Java', { skip: !windows || unbuilt }, () => {
   const isolated = path.join(temporary, 'isolated');
   mkdirSync(isolated);
   mkdirSync(path.join(isolated, 'server'));

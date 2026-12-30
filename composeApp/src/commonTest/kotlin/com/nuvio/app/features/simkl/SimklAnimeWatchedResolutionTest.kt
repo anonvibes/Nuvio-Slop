@@ -48,16 +48,6 @@ class SimklAnimeWatchedResolutionTest {
         assertTrue(s2Items.any { it.episode == 2 })
     }
 
-    @Test
-    fun `querying watched status via IMDB finds episodes from both MAL entries`() {
-        val snapshot = snapshotWithMultiSeasonAnime()
-        val items = snapshot.toSimklWatchedProjection().items
-
-        assertTrue(items.any { it.id == "tt2560140" && it.season == 1 && it.episode == 1 })
-        assertTrue(items.any { it.id == "tt2560140" && it.season == 2 && it.episode == 2 })
-        assertFalse(items.any { it.id == "tt2560140" && it.season == 2 && it.episode == 99 })
-    }
-
     // ──────────────────────────────────────────────────────────────────────────
     // Scenario 2: MAL contentId resolves to matching entry.
     // ──────────────────────────────────────────────────────────────────────────

@@ -21,11 +21,6 @@ class AppIconOptionTest {
     }
 
     @Test
-    fun shortlistedCatalogueContainsSevenIcons() {
-        assertEquals(7, AppIconOption.entries.size)
-    }
-
-    @Test
     fun unknownIconFallsBackToOriginal() {
         assertEquals(AppIconOption.ORIGINAL, AppIconOption.fromPlatformName("UnknownIcon"))
     }

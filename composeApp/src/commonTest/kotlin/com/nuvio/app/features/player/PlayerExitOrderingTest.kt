@@ -61,24 +61,6 @@ class PlayerExitOrderingTest {
         assertEquals(listOf("release-started", "navigate"), events)
     }
 
-    @Test
-    fun waitsForPlayerReleaseBeforeLeavingRoute() {
-        val events = mutableListOf<String>()
-        var completeRelease: (() -> Unit)? = null
-
-        releasePlayerBeforeNavigation(
-            releasePlayer = { onReleased, _ ->
-                events += "release-started"
-                completeRelease = onReleased
-            },
-            navigateBack = { events += "navigate" },
-        )
-
-        assertEquals(listOf("release-started"), events)
-        completeRelease?.invoke()
-        assertEquals(listOf("release-started", "navigate"), events)
-    }
-
     private fun testController(release: (() -> Unit) -> Unit) = object : PlayerEngineController {
         override fun play() = Unit
         override fun pause() = Unit

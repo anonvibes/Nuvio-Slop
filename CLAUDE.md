@@ -28,9 +28,12 @@ On a modest laptop a full Kotlin build takes about 10 minutes, and much longer w
 - In a new work folder, copy `local.properties` from the folder that built this code last (never commit it) and build once before changing any Kotlin. Gradle then fetches the stored result instead of compiling, and your own changes build quickly. With other settings it compiles everything.
 - Quick Kotlin builds can, rarely, report an error that is not there or accept code that a full build refuses. If an error makes no sense, or a release fails on code that built here, delete `composeApp/build/kotlin` and build with `--no-build-cache`.
 - Run long builds and CI waits once in the background and let the exit notice wake you. No sleep loops or repeated status checks.
+- Helpers inside a workflow are the exception. Ending their turn to wait ends them and stops what they started in the background. They run a long command as one ordinary call (not `run_in_background`) with `timeout` at about twice the time they expect, up to 3600000 (an hour); it returns the moment the command ends. To wait for someone else's job they use one such call with a loop that also ends on failure, such as `until grep -qsE 'BUILD (SUCCESSFUL|FAILED)' C:/full/path/build.log; do sleep 5; done`. Never one long `sleep`.
+- When you plan a workflow, give all builds and timed runs to one helper: this laptop does one at a time.
 - Some player files are thousands of lines. Search first, then read line ranges.
 - One thread per shipped item. Start a new one with a short handoff when the context gets large.
 - Use at most 3 or 4 helper agents, on a lighter model for searching and mechanical work.
+- Search text with the Grep tool and file names with Glob, several calls in one message. On the command line use `git grep`; `grep -r` takes several times as long. Grep skips what git ignores, such as build output and logs, and `git grep` also skips files not yet added: to search those, give Grep that file or folder as its path.
 - While iterating run only the affected tests; run the whole screen suite once at the end.
 
 ## Releases

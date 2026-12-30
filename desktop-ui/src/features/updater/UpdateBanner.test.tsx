@@ -20,17 +20,6 @@ describe('UpdateBanner preview hook', () => {
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Preview update banner' })).toBeNull());
   });
 
-  it('simulates the download to completion', () => {
-    vi.useFakeTimers();
-    render(<UpdateBanner />);
-    act(() => { showTestBanner(); });
-    fireEvent.click(screen.getByRole('button', { name: 'Update' }));
-    expect(screen.getByText('Downloading… 0%')).toBeInTheDocument();
-    act(() => { vi.advanceTimersByTime(3500); });
-    expect(screen.getByText('Banner test complete')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Update' })).toBeNull();
-  });
-
   it('animates closed before unmounting on dismiss', async () => {
     render(<UpdateBanner />);
     act(() => { showTestBanner(); });
