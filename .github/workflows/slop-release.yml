@@ -2,7 +2,7 @@ name: Nuvio-Slop release
 run-name: Nuvio-Slop release ${{ inputs.tag }}${{ inputs.dry_run && ' (test)' || '' }}
 
 # Builds unsigned downloads for Windows and macOS and publishes them as a GitHub release.
-# The NUVIO_LOCAL_PROPERTIES secret holds only the three Nuvio sign-in settings. Never add other keys:
+# The NUVIO_LOCAL_PROPERTIES secret holds the three Nuvio sign-in settings and the Simkl app ID and name. Never add other keys:
 # everything in it ends up inside the public download.
 
 on:
