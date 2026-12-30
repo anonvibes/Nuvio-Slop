@@ -1,0 +1,46 @@
+name: Retry missing machines
+
+# GitHub often has no Mac machine free. A job that never gets one is cancelled after about
+# 15 minutes without running a single step, and the release is left without its Mac download.
+# This asks again, for those jobs only, until a machine turns up or the limit is reached.
+# A job that started and then failed is left alone: that is a real error for a person to look at.
+# Stopping a run by hand ends it as "cancelled", not "failure", so it stays stopped.
+# Only runs from slop: releases, and test builds started there.
+on:
+  workflow_run:
+    workflows: [Nuvio-Slop release]
+    types: [completed]
+    branches: [slop]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    # One try is about 15 minutes of waiting, so 24 tries cover about 6 hours. GitHub allows 50.
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 24
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ask again for jobs that never got a machine
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          TITLE: ${{ github.event.workflow_run.display_title }}
+        run: |
+          # This job may have waited for a machine itself. Leave the run alone if it was asked again or stopped
+          # in the meantime, or if the same release was started again.
+          newest=$(gh run list --workflow slop-release.yml --branch slop --limit 50 \
+            --json databaseId,attempt,conclusion,displayTitle \
+            --jq 'map(select(.displayTitle == env.TITLE))[0] | "\(.databaseId) \(.attempt) \(.conclusion)"')
+          if [[ "$newest" != "$RUN_ID $ATTEMPT failure" ]]; then echo "Out of date. Newest run: $newest"; exit 0; fi
+
+          jobs="repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100"
+          never_started=$(gh api "$jobs" --jq '[.jobs[] | select(.conclusion == "cancelled" and .runner_id == 0)] | length')
+          broken=$(gh api "$jobs" --jq '[.jobs[] | select(.conclusion == "failure")] | length')
+          echo "Try $ATTEMPT: $never_started job(s) never got a machine, $broken job(s) failed for another reason."
+          if (( never_started > 0 && broken == 0 )); then
+            gh run rerun "$RUN_ID" --failed
+          fi

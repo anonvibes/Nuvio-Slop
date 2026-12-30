@@ -1,4 +1,5 @@
 name: Nuvio-Slop release
+run-name: Nuvio-Slop release ${{ inputs.tag }}${{ inputs.dry_run && ' (test)' || '' }}
 
 # Builds unsigned downloads for Windows and macOS and publishes them as a GitHub release.
 # The NUVIO_LOCAL_PROPERTIES secret holds only the three Nuvio sign-in settings. Never add other keys:
@@ -22,6 +23,12 @@ on:
 
 permissions:
   contents: write
+
+# Starting the same release again stops an older run that still waits for a Mac (retry-missing-machines.yml),
+# so its old build cannot replace the new one.
+concurrency:
+  group: ${{ github.ref }}-${{ inputs.tag }}-${{ inputs.dry_run }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -141,10 +148,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
-          # The first job to finish creates the release; the others find it there.
+          # The first job to finish creates the release; the others find it there. An automatic retry never
+          # creates it: a release that is gone by then was deleted on purpose.
           gh release view "$TAG" >/dev/null 2>&1 ||
-            gh release create "$TAG" --target "$GITHUB_SHA" --title "Nuvio-Slop $TAG" \
-              --notes-file docs/releases/slop.md --latest=false ||
+            { [[ "$GITHUB_TRIGGERING_ACTOR" != "github-actions[bot]" ]] &&
+              gh release create "$TAG" --target "$GITHUB_SHA" --title "Nuvio-Slop $TAG" \
+                --notes-file docs/releases/slop.md --latest=false; } ||
             gh release view "$TAG" >/dev/null
           # Old checksums would not match a replaced file; the checksums job writes new ones.
           gh release delete-asset "$TAG" SHA256SUMS.txt --yes 2>/dev/null || true
@@ -193,6 +202,7 @@ jobs:
     steps:
       - name: List checksums for everything that was published
         run: |
-          gh release download "$TAG" --pattern 'Nuvio-Slop-*' --dir downloads
-          (cd downloads && sha256sum Nuvio-Slop-* > SHA256SUMS.txt)
-          gh release upload "$TAG" --clobber downloads/SHA256SUMS.txt
+          # GitHub works out the checksum of every uploaded file, so nothing is downloaded again.
+          gh api "repos/$GH_REPO/releases/tags/$TAG" --jq '.assets | sort_by(.name)[] |
+            select(.name | startswith("Nuvio-Slop-")) | "\(.digest // error("no checksum yet") | ltrimstr("sha256:"))  \(.name)"' > SHA256SUMS.txt
+          gh release upload "$TAG" --clobber SHA256SUMS.txt
