@@ -85,7 +85,7 @@ class NativePlayback(
 
     private class Session(val window: ComposeWindow) {
         val resumePrompt = PlaybackResumePrompt()
-        val closed = CompletableDeferred<Unit>()
+        @Volatile var closed = CompletableDeferred<Unit>()
         var requestBack: (() -> Unit)? = null
     }
     private val mutex = Mutex()
@@ -523,6 +523,8 @@ class NativePlayback(
         val current = session ?: return
         playbackState = "stopping"
         playbackPhase = "stopping"
+        // A release that timed out fails `closed` for good; this attempt needs its own answer.
+        if (current.closed.isCancelled) current.closed = CompletableDeferred()
         withContext(Dispatchers.Swing) {
             val back = current.requestBack
             if (back != null) back() else {

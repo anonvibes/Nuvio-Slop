@@ -52,7 +52,8 @@ object StreamSelectionBridge {
         "streams.badges.rules.remove" -> { StreamBadgeSettingsRepository.deleteStreamBadgeRulesSource(params.str("url")); snapshot() }
         "streams.filter.set" -> {
             val addonId = params["addonId"]?.let { if (it == JsonNull) null else it.str("addonId") }
-            if (addonId != null && StreamsRepository.uiState.value.groups.none { it.addonId == addonId }) {
+            // "party-shared" is the host's link, which the runtime adds to the list itself.
+            if (addonId != null && addonId != "party-shared" && StreamsRepository.uiState.value.groups.none { it.addonId == addonId }) {
                 throw BridgeFeatureException("NOT_FOUND", "The selected stream provider is no longer available.")
             }
             StreamsRepository.selectFilter(addonId)
@@ -176,9 +177,10 @@ object StreamSelectionBridge {
         // the resulting invalid Unicode can reject the entire stream event in the shell.
         .dropLastWhile { it.isHighSurrogate() }
 
+    /** Badge sets write eight digits as AARRGGBB; CSS reads RRGGBBAA. */
     private fun safeColor(value: String): String = value.trim().takeIf {
         it.matches(Regex("#?(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})"))
-    }?.let { if (it.startsWith('#')) it else "#$it" } ?: ""
+    }?.removePrefix("#")?.let { if (it.length == 8) "#" + it.drop(2) + it.take(2) else "#$it" } ?: ""
 }
 
 private fun JsonObject.str(name: String): String =

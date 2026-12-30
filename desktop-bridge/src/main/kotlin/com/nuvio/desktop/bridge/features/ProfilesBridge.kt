@@ -220,11 +220,12 @@ object ProfilesBridge {
         val addons = params.optionalBool("usesPrimaryAddons") ?: profile.usesPrimaryAddons
         val plugins = params.optionalBool("usesPrimaryPlugins") ?: profile.usesPrimaryPlugins
         if (plugins != profile.usesPrimaryPlugins) ensurePluginsAllowed(plugins)
+        // Only what changes is checked: a saved member picture must not block other edits once access ends.
         validateCosmetics(
-            if (params.has("avatarId")) params.optionalStr("avatarId") else profile.avatarId,
-            if (params.has("avatarUrl")) params.optionalStr("avatarUrl") else profile.avatarUrl,
-            if (params.has("backgroundId")) params.optionalStr("backgroundId") else profile.profileBackgroundId,
-            if (params.has("backgroundUrl")) params.optionalStr("backgroundUrl") else profile.profileBackgroundUrl,
+            params.optionalStr("avatarId")?.takeIf { it != profile.avatarId },
+            params.optionalStr("avatarUrl")?.takeIf { it != profile.avatarUrl },
+            params.optionalStr("backgroundId")?.takeIf { it != profile.profileBackgroundId },
+            params.optionalStr("backgroundUrl")?.takeIf { it != profile.profileBackgroundUrl },
         )
         val saved = ProfileRepository.updateProfile(
             profileIndex = index,

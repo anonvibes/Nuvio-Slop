@@ -132,6 +132,7 @@ object KidsBridge {
             }
         }
         var policySaved = false
+        var tmdbSyncFailed = false
         var originalRows: List<AddonRow>? = null
         try {
             if (enabled) {
@@ -165,7 +166,7 @@ object KidsBridge {
                 try {
                     com.nuvio.app.core.sync.ProfileSettingsSync.syncKidsTmdbSettings(id)
                 } catch (error: CancellationException) { throw error } catch (_: Exception) {
-                    error("Kids profile saved, but TMDB enrichment setup could not be synced. Re-enter the key and save again to finish setup.")
+                    tmdbSyncFailed = true
                 }
             }
             if (profile.kidsConfigId != null && profile.kidsConfigId != configId) revoke(profile)
@@ -173,6 +174,7 @@ object KidsBridge {
             verdicts.clear()
             loadedPolicies.clear()
             runCatching { verdictStore.remove(storedPolicy(profile)) }
+            if (tmdbSyncFailed) throw BridgeFeatureException("KIDS_TMDB_SYNC_FAILED", "Kids profile saved, but TMDB setup did not sync")
             return ProfilesBridge.snapshot()
         } catch (error: Exception) {
             if (!policySaved) {
