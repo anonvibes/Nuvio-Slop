@@ -34,7 +34,7 @@ internal object DesktopStorage {
 
     /** Stores whose keys end in "_<profile>". */
     private val profileStores = listOf(
-        "episode_shuffle", "torrent_settings", "nuvio_addons", "nuvio_binge_group_cache", "nuvio_calendar",
+        "episode_shuffle", "torrent_settings", "nuvio_addons", "nuvio_autosync_settings", "nuvio_binge_group_cache", "nuvio_calendar",
         "nuvio_card_depth_style", "nuvio_collection_mobile_settings", "nuvio_collections",
         "nuvio_continue_watching_enrichment", "nuvio_continue_watching_preferences", "nuvio_custom_poster_url",
         "nuvio_data_saver_settings", "nuvio_debrid_settings", "nuvio_discover_selection",

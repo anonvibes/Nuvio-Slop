@@ -88,7 +88,7 @@ class DesktopStorageTest {
     }
 
     @Test fun aDeletedProfilesDataAndSignInsAreNotLeftForItsSlot() {
-        val names = listOf("nuvio_library", "nuvio_watch_progress", "nuvio_search_history", "nuvio_simkl_auth", "nuvio_mdblist_auth")
+        val names = listOf("nuvio_library", "nuvio_watch_progress", "nuvio_search_history", "nuvio_autosync_settings", "nuvio_simkl_auth", "nuvio_mdblist_auth")
         names.forEach { DesktopStorage.store(it).putStrings(mapOf("key_3" to "deleted", "key_2" to "kept")) }
         DesktopStorage.clearProfileData(3)
         names.forEach { name ->
