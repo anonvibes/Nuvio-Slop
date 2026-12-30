@@ -61,3 +61,20 @@ it('keeps live stats polling only while the Stream info panel is open', () => {
   vi.advanceTimersByTime(5000);
   expect(send.mock.calls.map(call => call[0])).toEqual(['streamInfoAlive', 'streamInfoAlive', 'streamInfoClosed']);
 });
+
+it('keeps the skip button up for 10 seconds when system animations are off', () => {
+  vi.useFakeTimers();
+  const source = slice('const startSkipPromptAutoHide =', 'const syncSkipPromptPlacement =');
+  const render = vi.fn();
+  new Function('window', 'renderNativePlaybackPrompts', `
+    const prefersReducedMotion = true;
+    const skipPromptProgress = { style: {} };
+    let skipPromptAutoHideActive = false, skipPromptAutoHidden = false, skipPromptAutoHideTimer = 0;
+    ${source}
+    startSkipPromptAutoHide();
+  `)(window, render);
+  vi.advanceTimersByTime(9999);
+  expect(render).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(render).toHaveBeenCalled();
+});
