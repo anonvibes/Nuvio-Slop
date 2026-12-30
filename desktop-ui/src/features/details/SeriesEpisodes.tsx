@@ -169,10 +169,7 @@ function EpisodeCollection({ episodes, season, cardStyle, fallbackImage, blurUnw
             onEpisodeLongPress(video);
           }, 520);
         }} onPointerUp={() => { if (episodeLongPressTimer.current != null) window.clearTimeout(episodeLongPressTimer.current); episodeLongPressTimer.current = null; }} onPointerLeave={() => { if (episodeLongPressTimer.current != null) window.clearTimeout(episodeLongPressTimer.current); episodeLongPressTimer.current = null; }} onPointerCancel={() => { if (episodeLongPressTimer.current != null) window.clearTimeout(episodeLongPressTimer.current); episodeLongPressTimer.current = null; longPressTriggered.current = false; }} onClick={(event) => {
-          const held = longPressTriggered.current;
-          longPressTriggered.current = false;
-          // detail 0 is Enter or controller A: never the release of a hold.
-          if (held && event.detail !== 0) { event.preventDefault(); event.stopPropagation(); return; }
+          if (longPressTriggered.current) { event.preventDefault(); event.stopPropagation(); longPressTriggered.current = false; return; }
           click();
         }} onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); if (episodeLongPressTimer.current != null) window.clearTimeout(episodeLongPressTimer.current); episodeLongPressTimer.current = null; longPressTriggered.current = true; onEpisodeLongPress(video); }} title={video.available ? 'Click to find streams · Right-click or hold for episode actions' : 'Right-click or hold for episode actions'}>
           <span className={`series-episode-art ${depthOn?'depth-frame':''}`}><FallbackImage sources={[video.thumbnail, fallbackImage]} style={{ filter: blurUnwatched && !watched ? 'blur(18px)' : undefined }} /><span className="series-episode-code">{episodeCode(video)}</span>{unavailable && <span className="series-episode-unavailable">{t("episodes_unavailable")}</span>}{watched && <span className="series-episode-watched"><Check size={14} /></span>}{!watched && Number.isFinite(progress) && progress > 0 && progress < 1 && <span className="series-episode-progress" role="progressbar" aria-label={`${video.title} playback progress`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)}><span style={{ width: `${progress * 100}%` }} /></span>}</span>

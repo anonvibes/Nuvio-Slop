@@ -73,6 +73,8 @@
 .streams-card-badges img{height:20px;max-width:92px;object-fit:contain;border-radius:4px;border:1px solid transparent}
 .streams-card-badges>span,.streams-card-badges>strong{display:inline-flex;align-items:center;min-height:20px;padding:2px 6px;border:1px solid #ffffff12;border-radius:5px;background:rgba(0,0,0,.18);color:#f0f1f3;font-size:11px;font-weight:700;line-height:16px}
 .streams-card-play,.streams-card-download{display:inline-grid;place-items:center;flex:0 0 auto;width:38px;border:0;background:transparent;color:#d2d5da}
+.streams-card-play{opacity:0;transition:opacity .15s ease}
+.streams-card:hover .streams-card-play,.streams-card-content:focus-visible .streams-card-play{opacity:1}
 .streams-card-download{width:42px;cursor:pointer}
 .streams-card-download:hover{color:#fff;background:#ffffff0c}
 .streams-loading-list{display:flex;flex-direction:column;gap:10px;width:100%;padding:8px 0 12px;color:#e4e6e9}
@@ -98,7 +100,7 @@
 .stream-context-menu button:disabled{opacity:.45;cursor:default}
 .streams-card-content{cursor:pointer}
 .streams-card-play{width:24px;justify-content:center}
-@media(max-width:767px){.streams-tablet-layout{grid-template-columns:1fr;grid-template-rows:minmax(170px,30vh) minmax(0,1fr)}.streams-title-panel{padding:14px}.streams-title-logo{width:min(78%,320px);max-height:100px}.streams-title-text{font-size:26px}.streams-episode-title{top:calc(30vh - 3px);left:8%;width:84%;font-size:14px}.streams-glass-panel{margin:8px 8px 8px;padding:12px;border-radius:18px}.streams-back{top:12px;left:12px}.streams-card-content{padding:11px}.streams-card-download{width:36px}}
+@media(max-width:767px){.streams-tablet-layout{grid-template-columns:1fr;grid-template-rows:minmax(170px,30vh) minmax(0,1fr)}.streams-title-panel{padding:14px}.streams-title-logo{width:min(78%,320px);max-height:100px}.streams-title-text{font-size:26px}.streams-episode-title{top:calc(30vh - 3px);left:8%;width:84%;font-size:14px}.streams-glass-panel{margin:8px 8px 8px;padding:12px;border-radius:18px}.streams-back{top:12px;left:12px}.streams-card-content{padding:11px}.streams-card-download{width:36px}.streams-card-play{opacity:.8}}
 @media(prefers-reduced-motion:reduce){.streams-backdrop-image,.streams-title-logo,.streams-title-text,.streams-glass-panel,.streams-active-scrapers span,.streams-group-heading span,.streams-loading-label,.streams-card-skeleton span{animation:none}}
 
 .streams-logo-slot{width:80%;height:120px;display:grid;place-items:center}

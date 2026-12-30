@@ -52,7 +52,7 @@
 .collection-editor-page .ce-folder-emoji{display:grid;place-items:center;flex:none;width:40px;height:40px;border-radius:8px;background:color-mix(in srgb,var(--app-accent) 12%,transparent);font-size:22px}
 .collection-editor-page .ce-folder-actions{display:flex;align-items:center;gap:4px;margin-top:8px}
 .collection-editor-page .ce-spacer{flex:1}
-.collection-editor-page .ce-folder .ce-icon{display:grid;place-items:center;width:36px;height:36px;min-width:36px;min-height:36px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--muted,#969ca3);cursor:pointer}
+.collection-editor-page .ce-folder .ce-icon{display:grid;place-items:center;width:36px;height:36px;min-width:36px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--muted,#969ca3);cursor:pointer}
 .collection-editor-page .ce-folder .ce-icon svg{width:20px;height:20px}
 .collection-editor-page .ce-folder .ce-icon:hover{background:#ffffff14}
 .collection-editor-page .collection-drag-handle{cursor:grab;touch-action:none}

@@ -120,8 +120,7 @@ type AboutLocale = { language?: string; languages?: Array<{ code: string; label:
 /** Current UI locale from the saved language (device → navigator), preloading its catalog. */
 export function useLocale(): { code: string; t: (key: string, params?: ReadonlyArray<string | number>) => string; tp: (key: string, count: number, params?: ReadonlyArray<string | number>) => string } {
   const about = useFeatureSnapshot<AboutLocale>('about');
-  // English until the table is in, so that its arrival changes `code` and redraws.
-  const [code, setCode] = useState(() => { const first = pickLocale(about?.language, navigator.languages ?? []); return loaded.has(first) ? first : 'en'; });
+  const [code, setCode] = useState(() => pickLocale(about?.language, navigator.languages ?? []));
   useEffect(() => {
     const next = pickLocale(about?.language, navigator.languages ?? []);
     let active = true;

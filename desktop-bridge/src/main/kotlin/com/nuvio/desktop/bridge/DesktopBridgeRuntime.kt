@@ -762,6 +762,7 @@ class DesktopBridgeRuntime {
         }
         "addons.snapshot" -> addonsJson()
         "addons.install" -> {
+            requireOwnAddons()
             val raw = params.str("url")
             val acceptTracking = params["acceptTracking"]?.jsonPrimitive?.booleanOrNull == true
             var consentNeeded: com.nuvio.app.features.addons.AddonManifest? = null
@@ -789,11 +790,11 @@ class DesktopBridgeRuntime {
                 }
             } ?: snapshot
         }
-        "addons.toggle" -> { AddonRepository.setAddonEnabled(params.str("id"), params.bool("enabled")); refreshHomeAfterAddonChange(); addonsJson() }
-        "addons.remove" -> { AddonRepository.removeAddon(params.str("id")); refreshHomeAfterAddonChange(); addonsJson() }
+        "addons.toggle" -> { requireOwnAddons(); AddonRepository.setAddonEnabled(params.str("id"), params.bool("enabled")); refreshHomeAfterAddonChange(); addonsJson() }
+        "addons.remove" -> { requireOwnAddons(); AddonRepository.removeAddon(params.str("id")); refreshHomeAfterAddonChange(); addonsJson() }
         "addons.refresh" -> { AddonRepository.refreshAddon(params.str("id"), forceRefresh = true); refreshHomeAfterAddonChange(); addonsJson() }
         "addons.refreshAll" -> { AddonRepository.refreshAll(); refreshHomeAfterAddonChange(); addonsJson() }
-        "addons.move" -> { AddonRepository.moveAddon(params.int("from"), params.int("to")); refreshHomeAfterAddonChange(); addonsJson() }
+        "addons.move" -> { requireOwnAddons(); AddonRepository.moveAddon(params.int("from"), params.int("to")); refreshHomeAfterAddonChange(); addonsJson() }
         "library.snapshot" -> libraryJson()
         "library.add" -> {
             val mediaId = params.str("id")
@@ -1393,6 +1394,9 @@ class DesktopBridgeRuntime {
         } }))
     }
 
+    private fun requireOwnAddons() = check(!AddonRepository.usesPrimaryProfileAddons()) {
+        "This profile uses the main profile's add-ons. Switch to the main profile to change them."
+    }
     private fun addonsJson() = buildJsonObject {
         put("items", JsonArray(AddonRepository.uiState.value.addons.map(::addonJson)))
     }

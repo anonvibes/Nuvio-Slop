@@ -683,7 +683,8 @@ object CollectionEditorRepository {
                     tmdbId = id,
                     mediaType = mediaType.name,
                     sortBy = state.tmdbSortBy,
-                    filters = state.tmdbFilters,
+                    // The filter boxes only show in Discover mode; do not carry them to other kinds.
+                    filters = if (sourceType == TmdbCollectionSourceType.DISCOVER) state.tmdbFilters else TmdbCollectionFilters(),
                 )
             }
             if (sourceType == TmdbCollectionSourceType.LIST || sourceType == TmdbCollectionSourceType.COLLECTION) {

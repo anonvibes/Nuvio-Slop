@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Toast } from '../components/Toast';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { useSelector } from '../bridge';
 import { mainScroller } from '../navigation/scrollStore';
 import { startGamepadPolling, type GamepadDirection, type GamepadEvent, type PadLayout } from './gamepadInput';
 import { CONTENT_ZONE, GAMEPAD_SKIP, NAVIGATION_ZONE, activeScope, adjustSlider, isAdjustable, focusElement, focusables, initialTarget, isFocusable, isTextEntry, moveFocus, visualElement } from './spatialNavigation';
@@ -69,9 +68,7 @@ export function GamepadNavigation() {
   const adjusting = useRef<HTMLElement | null>(null);
   const [adjustingSlider, setAdjustingSlider] = useState(false);
 
-  // The saved choice can only be read once the backend has connected.
-  const bridgeReady = useSelector(current => current.status === 'ready');
-  useEffect(() => { if (bridgeReady) void loadControllerSoundPreference(); }, [bridgeReady]);
+  useEffect(() => { void loadControllerSoundPreference(); }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -177,7 +174,7 @@ export function GamepadNavigation() {
           const groups = currentInScope?.closest(NAVIGATION_ZONE) ? [] : [...scope.querySelectorAll<HTMLElement>('[data-gamepad-tabs], [role="tablist"]')].filter(group => group.getClientRects().length > 0 && !group.closest(NAVIGATION_ZONE));
           const group = groups.find(item => currentInScope && item.contains(currentInScope)) ?? groups.find(item => item.matches('[data-gamepad-tabs]'));
           if (group) {
-            const tabs = focusables(group).filter(tab => !tab.matches('[data-gamepad-not-tab]'));
+            const tabs = focusables(group);
             const selected = tabs.findIndex(isSelected);
             const next = tabs[Math.max(0, Math.min(tabs.length - 1, (selected < 0 ? 0 : selected) + delta))];
             if (next && next !== tabs[selected]) { playControllerSound('navigate'); next.click(); if (wasActive) focusElement(next); }

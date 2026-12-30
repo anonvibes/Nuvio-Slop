@@ -36,7 +36,7 @@
 .settings-desktop .settings-control-row{padding:17.28px 21.6px;min-height:64px;gap:13px;border-bottom:1px solid #ffffff04}
 .settings-desktop .settings-control-copy{gap:4px}
 .settings-desktop .settings-icon{width:32px;height:32px}
-.settings-desktop .switch{width:56.16px;height:34.56px;min-height:0;flex:none}
+.settings-desktop .switch{width:56.16px;height:34.56px;flex:none}
 .settings-desktop .switch>span{inset:0;top:0;left:0;right:0;bottom:0;width:auto;height:auto;border-radius:30px;background:#5a5a60;border:0}
 .settings-desktop .switch>span::after{width:25.92px;height:25.92px;left:4.32px;top:4.32px;background:#ccc}
 .settings-desktop .switch input:checked+span{background:var(--app-accent)}
@@ -73,7 +73,7 @@ body:has(.settings-desktop:where([data-tab-active="true"])) .dialog-backdrop{bac
 
 .settings-desktop .switch input:not(:checked)+span{background:#22282a}.settings-desktop .switch input:not(:checked)+span::after{width:17.28px;height:17.28px;left:8.64px;top:8.64px;transform:none;background:#969ca1}.settings-desktop .settings-control-row:has(input:disabled){opacity:.5}.settings-desktop .settings-cache-action{background:none;border:0;border-radius:17px!important;min-height:76px;padding:17px 22px!important}.settings-desktop .settings-cache-action>span:last-child{display:none}.settings-desktop .settings-control-copy>small{font-size:16px;line-height:22px;color:#999;font-weight:400}.settings-desktop .license-attribution-row{width:100%;background:none;border:0;border-bottom:1px solid #ffffff04;text-align:left;color:inherit}.license-attribution-row>span{flex:1;display:grid;gap:8px}.license-attribution-row strong{font-size:18px;font-weight:600}.license-attribution-row small{font-size:16px;line-height:24px;color:#999}.license-attribution-row code{font-size:14px;color:#999;overflow-wrap:anywhere}.license-attribution-row>svg{flex:none;margin-top:2px}
 
-.shell:has(.settings-desktop:where([data-tab-active="true"])) .topbar{padding-top:10px}.shell:has(.settings-desktop:where([data-tab-active="true"])) .floating-nav{padding:3px;background:#24242480;border-color:transparent;box-shadow:none}.shell:has(.settings-desktop:where([data-tab-active="true"])) :where(.topbar) .nav-link{height:44px;padding-inline:20px;font-weight:400}.shell:has(.settings-desktop:where([data-tab-active="true"])) :where(.topbar) .nav-link span{font-size:16px;font-weight:400}.shell:has(.settings-desktop:where([data-tab-active="true"])) :where(.topbar) .nav-link.active{background:#ffffff20;color:white}
+.shell:has(.settings-desktop:where([data-tab-active="true"])) .topbar{padding-top:10px}.shell:has(.settings-desktop:where([data-tab-active="true"])) .floating-nav{padding:3px;background:#24242480;border-color:transparent;box-shadow:none}.shell:has(.settings-desktop:where([data-tab-active="true"])) .nav-link{height:44px;padding-inline:20px;font-weight:400}.shell:has(.settings-desktop:where([data-tab-active="true"])) .nav-link span{font-size:16px;font-weight:400}.shell:has(.settings-desktop:where([data-tab-active="true"])) .nav-link.active{background:#ffffff20;color:white}.shell:has(.settings-desktop:where([data-tab-active="true"])) .settings-profile-anchor .avatar.sm{background:transparent!important;border:2px solid #167ab2;color:#198cd4}
 
 .settings-desktop .addon-logo{display:grid;place-items:center;overflow:hidden}.settings-desktop .addon-logo img{display:block;width:100%;height:100%;object-fit:cover}
 
