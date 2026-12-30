@@ -4,7 +4,11 @@ import com.nuvio.app.core.storage.DesktopStorage
 import com.nuvio.app.core.network.DesktopIPv4FirstDns
 import com.nuvio.app.core.network.DesktopDnsSettings
 import okhttp3.Dns
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -20,8 +24,10 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.ResponseBody
 import org.jetbrains.compose.resources.getString
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal actual object AddonStorage {
     private val store = DesktopStorage.store("nuvio_addons")
@@ -113,6 +119,7 @@ actual suspend fun httpRequestRaw(
     followRedirects: Boolean,
     maxResponseBodyBytes: Int,
     bodyBytes: ByteArray?,
+    cancellable: Boolean,
 ): RawHttpResponse = withContext(Dispatchers.IO) {
     val client = if (followRedirects) {
         desktopHttpClient
@@ -124,20 +131,43 @@ actual suspend fun httpRequestRaw(
     }
     val request = buildDesktopRequest(method, url, headers, body, bodyBytes)
 
-    client.newCall(request).execute().use { response ->
-        val (text, bytes) = readResponseBodyLimited(response.body, maxResponseBodyBytes)
-        RawHttpResponse(
-            status = response.code,
-            statusText = response.message,
-            url = response.request.url.toString(),
-            body = text,
-            headers = response.headers.toMultimap().mapValues { (_, values) ->
-                values.joinToString(",")
-            }.mapKeys { (name, _) ->
-                name.lowercase()
-            },
-            bodyBytes = bytes,
-        )
+    val call = client.newCall(request)
+    val finished = AtomicBoolean(false)
+    // execute() blocks and ignores coroutine cancellation, so a sibling cancels the call.
+    val canceller = if (cancellable) {
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                if (!finished.get()) call.cancel()
+            }
+        }
+    } else {
+        null
+    }
+
+    try {
+        call.execute().use { response ->
+            val (text, bytes) = readResponseBodyLimited(response.body, maxResponseBodyBytes)
+            RawHttpResponse(
+                status = response.code,
+                statusText = response.message,
+                url = response.request.url.toString(),
+                body = text,
+                headers = response.headers.toMultimap().mapValues { (_, values) ->
+                    values.joinToString(",")
+                }.mapKeys { (name, _) ->
+                    name.lowercase()
+                },
+                bodyBytes = bytes,
+            )
+        }
+    } catch (error: IOException) {
+        ensureActive()
+        throw error
+    } finally {
+        finished.set(true)
+        canceller?.cancel()
     }
 }
 

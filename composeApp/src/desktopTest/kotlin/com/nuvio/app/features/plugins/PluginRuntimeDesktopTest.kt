@@ -1,11 +1,17 @@
 package com.nuvio.app.features.plugins
 
 import com.nuvio.app.features.plugins.runtime.PluginRuntime
+import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.net.InetSocketAddress
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -71,6 +77,51 @@ class PluginRuntimeDesktopTest {
         assertEquals(2, results.size)
         assertEquals("1 2 2 <a>one</a>", results.first().title)
         assertEquals("https://cdn.test/api?token=abc%3D%3D&id=5", results.first().url)
+    }
+
+    @Test
+    fun `aborting a fetch cancels the request`() = runBlocking {
+        val release = CountDownLatch(1)
+        val executor = Executors.newCachedThreadPool()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = executor
+        server.createContext("/") { exchange ->
+            release.await(30, TimeUnit.SECONDS)
+            exchange.close()
+        }
+        server.start()
+        try {
+            val address = "http://127.0.0.1:${server.address.port}/slow"
+            // The runtime only returns once its native requests have ended.
+            val results = withTimeout(15_000) {
+                PluginRuntime.executePlugin(
+                    code = """
+                        module.exports.getStreams = async function() {
+                            async function attempt(delay) {
+                                var controller = new AbortController();
+                                if (delay !== null) setTimeout(function() { controller.abort(); }, delay);
+                                var request = fetch('$address', { signal: controller.signal });
+                                if (delay === null) controller.abort();
+                                try { await request; return 'answered'; } catch (e) { return e.name; }
+                            }
+                            var names = [await attempt(200), await attempt(null)];
+                            return [{ title: names.join(' '), url: 'https://example.test/a.mp4' }];
+                        };
+                    """.trimIndent(),
+                    tmdbId = "603",
+                    mediaType = "movie",
+                    season = null,
+                    episode = null,
+                    scraperId = "desktop-runtime-abort",
+                )
+            }
+
+            assertEquals("AbortError AbortError", results.single().title)
+        } finally {
+            release.countDown()
+            server.stop(0)
+            executor.shutdown()
+        }
     }
 
     @Test

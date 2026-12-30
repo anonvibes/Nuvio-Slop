@@ -40,6 +40,7 @@ import nuvio.composeapp.generated.resources.plugins_error_enter_valid_url
 import nuvio.composeapp.generated.resources.plugins_error_provider_not_found
 import nuvio.composeapp.generated.resources.plugins_repository_already_installed
 import nuvio.composeapp.generated.resources.plugins_repository_install_failed
+import nuvio.composeapp.generated.resources.plugins_repository_providers_failed
 import nuvio.composeapp.generated.resources.plugins_repository_refresh_failed
 import org.jetbrains.compose.resources.getString
 
@@ -419,6 +420,7 @@ actual object PluginRepository {
 
             val supported = manifest.scrapers.filter { scraper -> scraper.isSupportedOnCurrentPlatform() }
             var downloadError: Throwable? = null
+            var failedDownloads = 0
             val scrapers = supported
                 .mapNotNull { info ->
                     val codeUrl = if (info.filename.startsWith("http://") || info.filename.startsWith("https://")) {
@@ -460,6 +462,7 @@ actual object PluginRepository {
                     }.getOrElse { error ->
                         log.w { "Could not download plugin scraper $scraperId: ${error.message}" }
                         downloadError = error
+                        failedDownloads++
                         // Keep the installed copy, including whether the user switched it off.
                         previous?.copy(manifestEnabled = info.enabled, enabled = info.enabled && previous.enabled)
                     }
@@ -472,9 +475,14 @@ actual object PluginRepository {
                 description = manifest.description,
                 version = manifest.version,
                 scraperCount = supported.size,
-                lastUpdated = currentEpochMillis(),
+                // A partly failed download stays due, so the next start or sync retries it.
+                lastUpdated = if (failedDownloads == 0) currentEpochMillis() else 0L,
                 isRefreshing = false,
-                errorMessage = null,
+                errorMessage = if (failedDownloads == 0) {
+                    null
+                } else {
+                    getString(Res.string.plugins_repository_providers_failed, failedDownloads, supported.size)
+                },
             )
             repo to scrapers
         }

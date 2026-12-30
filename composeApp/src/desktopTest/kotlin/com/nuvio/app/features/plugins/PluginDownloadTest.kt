@@ -8,7 +8,11 @@ import kotlinx.coroutines.withTimeout
 import java.net.InetSocketAddress
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PluginDownloadTest {
@@ -38,6 +42,33 @@ class PluginDownloadTest {
         val response = httpRequestRaw("GET", "$base/data.bin", emptyMap(), "")
 
         assertContentEquals(binary, response.bodyBytes)
+    }
+
+    @Test
+    fun `a partly failed add is reported and stays due for a retry`() = serve { base ->
+        files["/manifest.json"] =
+            """{"name":"Repo","version":"1","scrapers":[{"id":"a","name":"A","version":"1","filename":"a.js"},{"id":"b","name":"B","version":"1","filename":"b.js"}]}"""
+                .encodeToByteArray()
+        files["/a.js"] = "a".encodeToByteArray()
+        val url = "$base/manifest.json"
+        PluginRepository.clearLocalState()
+        try {
+            val added = assertIs<AddPluginRepositoryResult.Success>(PluginRepository.addRepository(url))
+            assertNotNull(added.repository.errorMessage)
+            assertEquals(0L, added.repository.lastUpdated)
+
+            files["/b.js"] = "b".encodeToByteArray()
+            PluginRepository.refreshRepository(url, pushAfterRefresh = false)
+            val state = withTimeout(10_000) {
+                PluginRepository.uiState.first { it.repositories.none(PluginRepositoryItem::isRefreshing) }
+            }
+
+            assertEquals(2, state.scrapers.size)
+            assertNull(state.repositories.single().errorMessage)
+            assertTrue(state.repositories.single().lastUpdated > 0L)
+        } finally {
+            PluginRepository.removeRepository(url)
+        }
     }
 
     @Test

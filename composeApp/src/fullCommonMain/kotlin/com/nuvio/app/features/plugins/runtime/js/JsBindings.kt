@@ -179,6 +179,8 @@ internal object JsBindings {
             return { kind: 'text', value: String(body) };
         }
 
+        var __fetch_request_id = 0;
+
         var fetch = async function(url, options) {
             options = options || {};
             var method = (options.method || 'GET').toUpperCase();
@@ -192,10 +194,14 @@ internal object JsBindings {
                 return error;
             };
             if (signal && signal.aborted) throw abortError();
-            var request = __native_fetch(url, method, JSON.stringify(headers), body.kind, body.value, followRedirects);
+            var requestId = String(++__fetch_request_id);
+            var request = __native_fetch(url, method, JSON.stringify(headers), body.kind, body.value, followRedirects, requestId);
             if (signal && signal.addEventListener) {
                 request = Promise.race([request, new Promise(function(_, reject) {
-                    signal.addEventListener('abort', function() { reject(abortError()); });
+                    signal.addEventListener('abort', function() {
+                        __native_abort_fetch(requestId);
+                        reject(abortError());
+                    });
                 })]);
             }
             var result = await request;

@@ -659,6 +659,7 @@
     <string name="plugins_repository_already_installed">That plugin repository is already installed.</string>
     <string name="plugins_repository_install_failed">Unable to install plugin repository</string>
     <string name="plugins_repository_refresh_failed">Unable to refresh repository</string>
+    <string name="plugins_repository_providers_failed">%1$d of %2$d providers could not be downloaded. Refresh to try again.</string>
     <string name="search_error_no_results_for_catalog">No search results returned for %1$s.</string>
     <string name="streams_plugin_repository_fallback">Plugin repository</string>
     <string name="submit_intro_action">Submit Intro</string>

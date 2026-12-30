@@ -3,10 +3,19 @@ package com.nuvio.app.features.plugins.runtime.network
 import co.touchlab.kermit.Logger
 import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.binding.asyncFunction
+import com.dokar.quickjs.binding.function
 import com.nuvio.app.core.build.AppVersionConfig
 import com.nuvio.app.features.addons.httpRequestRaw
 import com.nuvio.app.features.plugins.runtime.host.HostModule
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -22,7 +31,19 @@ internal class FetchBridge : HostModule {
     private val log = Logger.withTag("PluginRuntime")
     private val json = Json { ignoreUnknownKeys = true }
 
+    private val abortLock = SynchronizedObject()
+    private val aborts = mutableMapOf<String, CompletableDeferred<Unit>>()
+
+    // Either side may come first: a plugin can abort before the request has started.
+    private fun abortSignal(requestId: String): CompletableDeferred<Unit> =
+        synchronized(abortLock) { aborts.getOrPut(requestId) { CompletableDeferred() } }
+
     override fun register(runtime: QuickJs) {
+        runtime.function("__native_abort_fetch") { args ->
+            abortSignal(args.getOrNull(0)?.toString() ?: "").complete(Unit)
+            null
+        }
+
         runtime.asyncFunction("__native_fetch") { args ->
             val url = args.getOrNull(0)?.toString() ?: ""
             val method = args.getOrNull(1)?.toString() ?: "GET"
@@ -30,8 +51,11 @@ internal class FetchBridge : HostModule {
             val bodyKind = args.getOrNull(3)?.toString() ?: "none"
             val body = args.getOrNull(4)?.toString() ?: ""
             val followRedirects = args.getOrNull(5) as? Boolean ?: true
+            val abort = abortSignal(args.getOrNull(6)?.toString() ?: "")
             try {
-                performNativeFetch(url, method, headersJson, bodyKind, body, followRedirects)
+                abortable(abort) {
+                    performNativeFetch(url, method, headersJson, bodyKind, body, followRedirects)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (t: Throwable) {
@@ -48,6 +72,26 @@ internal class FetchBridge : HostModule {
                     ),
                 ).toString()
             }
+        }
+    }
+
+    private suspend fun abortable(
+        abort: CompletableDeferred<Unit>,
+        fetch: suspend () -> String,
+    ): String = coroutineScope {
+        val request = async { fetch() }
+        val watcher = launch {
+            abort.await()
+            request.cancel()
+        }
+        try {
+            request.await()
+        } catch (cancelled: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            // The plugin has already rejected its promise; this answer is ignored.
+            "{}"
+        } finally {
+            watcher.cancel()
         }
     }
 
@@ -72,6 +116,7 @@ internal class FetchBridge : HostModule {
             body = if (bodyKind == "text") body else "",
             followRedirects = followRedirects,
             bodyBytes = decodeBinaryBody(bodyKind, body),
+            cancellable = true,
         )
 
         val responseHeaders = response.headers.mapKeys { (key, _) -> key.lowercase() }
