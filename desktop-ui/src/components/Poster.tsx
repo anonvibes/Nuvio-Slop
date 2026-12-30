@@ -106,6 +106,7 @@ export const Poster = memo(function Poster({ item, compact = false, onClick, sho
   useEffect(() => { if (!hover) return; const close = () => setHover(false); window.addEventListener('scroll',close,true); return () => window.removeEventListener('scroll',close,true); }, [hover]);
   const open = onClick ?? (() => navigate(`/details/${encodeURIComponent(item.type)}/${encodeURIComponent(item.id)}`));
   const openActions = () => {
+    setError('');
     setSourceRect(rectOf(button.current?.querySelector<HTMLElement>('.poster-frame') ?? null));
     setMenu(true);
     setHover(false);
@@ -130,8 +131,10 @@ export const Poster = memo(function Poster({ item, compact = false, onClick, sho
     window.addEventListener('keydown', onEscape);
     return () => { window.removeEventListener('nuvio:preview-open', closeOthers); window.removeEventListener('keydown', onEscape); };
   }, [item.type, item.id]);
-  const markWatched = async () => { try { await call('details.watched.toggle', {id:item.id,type:item.type,name:item.name,poster:item.poster,background:item.background,logo:item.logo}); setError('');void refreshFeature('homeWatched','details.watched.snapshot');setMenu(false); } catch(cause){setError(cause instanceof Error?cause.message:String(cause));} };
-  const toggleSaved=async()=>{try{const operation=()=>saved?actions.removeFromLibrary(item.type,item.id):actions.addToLibrary(item.type,item.id);if(saved&&onRemoveAction){setMenu(false);onRemoveAction(item,operation);}else{await operation();setMenu(false);}}catch(cause){setError(String(cause));}};
+  // The menu and the preview may both be closed by now; the menu is where the message shows.
+  const showActionError = (cause: unknown) => { openActions(); setError(cause instanceof Error ? cause.message : String(cause)); };
+  const markWatched = async () => { try { await call('details.watched.toggle', {id:item.id,type:item.type,name:item.name,poster:item.poster,background:item.background,logo:item.logo}); setError('');void refreshFeature('homeWatched','details.watched.snapshot');setMenu(false); } catch(cause){showActionError(cause);} };
+  const toggleSaved=async()=>{try{const operation=()=>saved?actions.removeFromLibrary(item.type,item.id):actions.addToLibrary(item.type,item.id);if(saved&&onRemoveAction){setMenu(false);onRemoveAction(item,operation);}else{await operation();setMenu(false);}}catch(cause){setError(cause instanceof Error ? cause.message : String(cause));}};
   const hold=useCardHold(()=>{clearTimeout(timer.current);openActions();});
   const metrics = posterMetrics(cardStyle);
   const depthOn = depthActive(appearance?.cardDepth, 'posters');

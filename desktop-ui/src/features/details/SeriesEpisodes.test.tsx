@@ -157,6 +157,16 @@ describe('episode card actions', () => {
     expect(props.onEpisodeClick).not.toHaveBeenCalled();
   });
 
+  it('plays on Enter or controller A after the actions were opened', () => {
+    const props = renderEpisodes();
+    const card = document.querySelector('.series-episode-card')!;
+
+    fireEvent.contextMenu(card);
+    fireEvent.click(card);
+
+    expect(props.onEpisodeClick).toHaveBeenCalledWith(episode);
+  });
+
   it('opens the action menu on a long press and suppresses the follow-up click', () => {
     vi.useFakeTimers();
     const props = renderEpisodes();
@@ -165,7 +175,7 @@ describe('episode card actions', () => {
     fireEvent.pointerDown(card, { button: 0 });
     vi.advanceTimersByTime(520);
     fireEvent.pointerUp(card, { button: 0 });
-    fireEvent.click(card);
+    fireEvent.click(card, { detail: 1 });
 
     expect(props.onEpisodeLongPress).toHaveBeenCalledWith(episode);
     expect(props.onEpisodeClick).not.toHaveBeenCalled();

@@ -151,9 +151,9 @@ export function SearchPage({ focusRequested = false, onFocusHandled }: { focusRe
     await refreshFeature<Discover>('discover').catch(() => {});
   };
   const emptyMessage = (reason: string | null | undefined, failed: boolean) => {
-    if (failed || reason === 'RequestFailed') return ['Could not load results', 'Check your connection or try again.'];
-    if (reason === 'NoActiveAddons') return ['No active addons', 'Enable an addon that provides search or discovery catalogs.'];
-    if (reason === 'NoSearchCatalogs' || reason === 'NoDiscoverCatalogs') return ['No catalogs available', 'Addons with compatible catalogs will appear here.'];
+    if (failed || reason === 'requestFailed') return ['Could not load results', 'Check your connection or try again.'];
+    if (reason === 'noActiveAddons') return ['No active addons', 'Enable an addon that provides search or discovery catalogs.'];
+    if (reason === 'noSearchCatalogs' || reason === 'noDiscoverCatalogs') return ['No catalogs available', 'Addons with compatible catalogs will appear here.'];
     return ['No results found', 'Try another title or adjust your filters.'];
   };
   const searchEmpty = useMemo(() => emptyMessage(null, Boolean(search.error)), [search.error]);
@@ -226,9 +226,9 @@ function DiscoverEmpty({ discover }: { discover: Discover }) {
 }
 
 function emptyDiscoverMessage(reason: string | null | undefined, failed: boolean): [string, string] {
-  if (failed || reason === 'RequestFailed') return ['Could not load results', 'Check your connection or try again.'];
-  if (reason === 'NoActiveAddons') return ['No active addons', 'Enable an addon that provides discovery catalogs.'];
-  if (reason === 'NoDiscoverCatalogs') return ['No catalogs available', 'Addons with compatible discovery catalogs will appear here.'];
+  if (failed || reason === 'requestFailed') return ['Could not load results', 'Check your connection or try again.'];
+  if (reason === 'noActiveAddons') return ['No active addons', 'Enable an addon that provides discovery catalogs.'];
+  if (reason === 'noDiscoverCatalogs') return ['No catalogs available', 'Addons with compatible discovery catalogs will appear here.'];
   return ['No results found', 'Try another title or adjust your filters.'];
 }
 

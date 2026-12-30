@@ -48,7 +48,7 @@ export function DropdownChip({ label, selectedKey, options, enabled = true, aria
       if (!triggerRef.current?.contains(target) && !menuRef.current?.contains(target)) setOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpen(false); } };
-    const onScroll = () => setOpen(false);
+    const onScroll = (event: Event) => { if (!menuRef.current?.contains(event.target as Node)) setOpen(false); };
     document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
     window.addEventListener('resize', updatePosition);
