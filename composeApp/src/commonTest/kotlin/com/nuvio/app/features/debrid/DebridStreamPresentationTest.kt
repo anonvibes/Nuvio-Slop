@@ -18,7 +18,7 @@ import kotlin.test.assertFalse
 class DebridStreamPresentationTest {
     @Test
     fun `any minimum quality requires no resolution`() {
-        val preferences = DebridStreamPresentation.effectivePreferences(DebridSettings(streamMaxResults = 5))
+        val preferences = DebridStreamMetadata.effectivePreferences(DebridSettings(streamMaxResults = 5))
 
         assertEquals(emptyList(), preferences.requiredResolutions)
         val saved = DebridStreamPreferences(
