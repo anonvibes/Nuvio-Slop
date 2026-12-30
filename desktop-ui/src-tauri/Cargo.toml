@@ -25,3 +25,7 @@ tokio = { version = "1", features = ["io-util", "macros", "process", "rt-multi-t
 tokio-tungstenite = "0.26"
 tokio-util = { version = "0.7", features = ["rt"] }
 
+[profile.release]
+# Local rebuilds reuse the last one. On GitHub the step that installs Rust sets CARGO_INCREMENTAL=0, which wins over this.
+# If a local build misbehaves, delete target/release/incremental.
+incremental = true

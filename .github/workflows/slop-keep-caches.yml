@@ -1,0 +1,20 @@
+name: Nuvio-Slop keep caches warm
+
+# Twice a week: a dry run of the release build, which publishes nothing and is not given the sign-in
+# secret. It keeps the compiled libraries that releases reuse, which GitHub otherwise drops after a
+# week unused.
+# Kept apart from the release workflow on purpose: GitHub switches a scheduled workflow off after 60
+# days without activity in the repository, and that must not switch off releases.
+
+on:
+  schedule:
+    - cron: '17 3 * * 1,4'
+
+# The release workflow asks for this; a dry run publishes nothing with it.
+permissions:
+  contents: write
+
+jobs:
+  dry-run:
+    name: Dry run
+    uses: ./.github/workflows/slop-release.yml
