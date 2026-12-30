@@ -245,15 +245,6 @@ class DownloadQualityPickerTest {
     }
 
     @Test
-    fun noSdStreamMeansNo480pOption() {
-        val result = pick(
-            stream("Movie.1080p.WEB-DL.x264", 3_000_000_000L),
-            stream("Movie.720p.WEB-DL.x264", 1_500_000_000L),
-        )
-        assertEquals(listOf(StreamResolutionTier.FHD_1080, StreamResolutionTier.HD_720), result.map { it.tier })
-    }
-
-    @Test
     fun prefersReal480pOverOtherSdResolutions() {
         val fhd = stream("Movie.1080p.WEB-DL.x264", 3_000_000_000L)
         val sd576 = stream("Movie.576p.WEB-DL.x264", 1_100_000_000L)

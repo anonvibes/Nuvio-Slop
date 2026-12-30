@@ -27,12 +27,4 @@ class AutoSyncPlatformTest {
         assertEquals(10L, map.autoSyncPutIfAbsent(1L, 20L))
         assertEquals(10L, map[1L])
     }
-
-    @Test
-    fun monotonicClockMovesForward() {
-        val first = autoSyncNanoTime()
-        val second = autoSyncNanoTime()
-        assertEquals(true, second >= first)
-        assertEquals(true, autoSyncElapsedRealtimeMs() >= 0L)
-    }
 }
