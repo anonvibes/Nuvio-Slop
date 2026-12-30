@@ -44,6 +44,14 @@ object DebridSettingsRepository {
         loadFromDisk()
     }
 
+    fun clearLocalState() {
+        loadedProfileId = null
+        providerApiKeys = emptyMap()
+        preferredResolverProviderId = ""
+        enabled = false
+        _uiState.value = DebridSettings()
+    }
+
     fun snapshot(): DebridSettings {
         ensureLoaded()
         return _uiState.value

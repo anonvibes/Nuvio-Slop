@@ -39,6 +39,14 @@ object TmdbSettingsRepository {
         loadFromDisk()
     }
 
+    fun clearLocalState() {
+        hasLoaded = false
+        loadedProfileId = null
+        enabled = false
+        apiKey = ""
+        _uiState.value = TmdbSettings()
+    }
+
     fun snapshot(): TmdbSettings = ProfileRepository.settingsGuard.withLock {
         ensureLoaded()
         _uiState.value

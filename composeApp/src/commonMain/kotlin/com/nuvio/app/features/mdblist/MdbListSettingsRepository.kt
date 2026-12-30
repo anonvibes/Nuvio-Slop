@@ -42,6 +42,14 @@ object MdbListSettingsRepository {
         loadFromDisk()
     }
 
+    fun clearLocalState() {
+        hasLoaded = false
+        loadedProfileId = null
+        enabled = false
+        apiKey = ""
+        _uiState.value = MdbListSettings()
+    }
+
     fun snapshot(): MdbListSettings {
         ensureLoaded()
         return _uiState.value.withAccount(MdbListTracker.auth.state.value, ProfileRepository.activeProfileId)
