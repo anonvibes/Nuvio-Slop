@@ -188,7 +188,20 @@ internal object JsBindings {
             var headers = __normalize_fetch_headers(options.headers);
             var body = __normalize_fetch_body(options.body);
             var followRedirects = options.redirect !== 'manual';
-            var result = await __native_fetch(url, method, JSON.stringify(headers), body.kind, body.value, followRedirects);
+            var signal = options.signal;
+            var abortError = function() {
+                var error = new Error('The operation was aborted.');
+                error.name = 'AbortError';
+                return error;
+            };
+            if (signal && signal.aborted) throw abortError();
+            var request = __native_fetch(url, method, JSON.stringify(headers), body.kind, body.value, followRedirects);
+            if (signal && signal.addEventListener) {
+                request = Promise.race([request, new Promise(function(_, reject) {
+                    signal.addEventListener('abort', function() { reject(abortError()); });
+                })]);
+            }
+            var result = await request;
             var parsed = JSON.parse(result);
             var responseBytes = __fetch_base64_to_bytes(parsed.bodyBase64);
             return {
@@ -295,7 +308,9 @@ internal object JsBindings {
             var fullUrl = urlString;
             if (base && !/^https?:\/\//i.test(urlString)) {
                 var b = typeof base === 'string' ? base : base.href;
-                if (urlString.charAt(0) === '/') {
+                if (urlString.indexOf('//') === 0) {
+                    fullUrl = b.split('//')[0] + urlString;
+                } else if (urlString.charAt(0) === '/') {
                     var m = b.match(/^(https?:\/\/[^\/]+)/);
                     fullUrl = m ? m[1] + urlString : urlString;
                 } else {
@@ -304,7 +319,19 @@ internal object JsBindings {
             }
             var parsed = __native_parse_url(fullUrl);
             var data = JSON.parse(parsed);
-            this.href = fullUrl;
+            var self = this;
+            Object.defineProperty(this, 'href', {
+                enumerable: true,
+                get: function() {
+                    if (!self.searchParams._changed) return fullUrl;
+                    var query = self.searchParams.toString();
+                    return fullUrl.split('#')[0].split('?')[0] + (query ? '?' + query : '') + self.hash;
+                },
+                set: function(value) {
+                    fullUrl = String(value);
+                    self.searchParams._changed = false;
+                }
+            });
             this.protocol = data.protocol;
             this.host = data.host;
             this.hostname = data.hostname;
@@ -324,8 +351,10 @@ internal object JsBindings {
                 Object.keys(init).forEach(function(key) { self._params[key] = String(init[key]); });
             } else if (typeof init === 'string') {
                 init.replace(/^\?/, '').split('&').forEach(function(pair) {
-                    var parts = pair.split('=');
-                    if (parts[0]) self._params[decodeURIComponent(parts[0])] = decodeURIComponent(parts[1] || '');
+                    var equals = pair.indexOf('=');
+                    var name = equals < 0 ? pair : pair.slice(0, equals);
+                    var value = equals < 0 ? '' : pair.slice(equals + 1);
+                    if (name) self._params[decodeURIComponent(name.replace(/\+/g, ' '))] = decodeURIComponent(value.replace(/\+/g, ' '));
                 });
             }
         };
@@ -336,10 +365,10 @@ internal object JsBindings {
             }).join('&');
         };
         URLSearchParams.prototype.get = function(key) { return this._params.hasOwnProperty(key) ? this._params[key] : null; };
-        URLSearchParams.prototype.set = function(key, value) { this._params[key] = String(value); };
-        URLSearchParams.prototype.append = function(key, value) { this._params[key] = String(value); };
+        URLSearchParams.prototype.set = function(key, value) { this._params[key] = String(value); this._changed = true; };
+        URLSearchParams.prototype.append = function(key, value) { this._params[key] = String(value); this._changed = true; };
         URLSearchParams.prototype.has = function(key) { return this._params.hasOwnProperty(key); };
-        URLSearchParams.prototype.delete = function(key) { delete this._params[key]; };
+        URLSearchParams.prototype.delete = function(key) { delete this._params[key]; this._changed = true; };
         URLSearchParams.prototype.keys = function() { return Object.keys(this._params); };
         URLSearchParams.prototype.values = function() {
             var self = this;
@@ -361,6 +390,7 @@ internal object JsBindings {
             var self = this;
             Object.keys(this._params).sort().forEach(function(k) { sorted[k] = self._params[k]; });
             this._params = sorted;
+            this._changed = true;
         };
     """.trimIndent()
 
@@ -939,9 +969,9 @@ internal object JsBindings {
                 };
                 $.html = function(el) {
                     if (el && el._elementIds && el._elementIds.length > 0) {
-                        return __cheerio_html(docId, el._elementIds[0]);
+                        return __cheerio_outer_html(docId, el._elementIds[0]);
                     }
-                    return __cheerio_html(docId, '');
+                    return __cheerio_document_html(docId);
                 };
                 return $;
             }
@@ -1044,10 +1074,21 @@ internal object JsBindings {
                         }
                         return createCheerioWrapperFromIds(docId, filteredIds);
                     }
-                    return wrapper;
+                    return createCheerioWrapperFromIds(docId, ids.filter(function(id) {
+                        return __cheerio_matches(docId, id, selectorOrCallback);
+                    }));
                 },
-                children: function(sel) { return this.find(sel || '*'); },
-                parent: function() { return createCheerioWrapperFromIds(docId, []); },
+                children: function(sel) {
+                    var childIds = [];
+                    for (var i = 0; i < ids.length; i++) {
+                        childIds = childIds.concat(JSON.parse(__cheerio_children(docId, ids[i])));
+                    }
+                    var all = createCheerioWrapperFromIds(docId, childIds);
+                    return sel ? all.filter(sel) : all;
+                },
+                parent: function() {
+                    return createCheerioWrapperFromIds(docId, JSON.parse(__cheerio_parent(docId, ids.join(','))));
+                },
                 toArray: function() { return ids.map(function(id) { return createCheerioWrapperFromIds(docId, [id]); }); }
             };
             return wrapper;

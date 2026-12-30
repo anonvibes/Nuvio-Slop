@@ -42,6 +42,38 @@ class PluginRuntimeDesktopTest {
     }
 
     @Test
+    fun `standard page and address helpers behave like the real ones`() = runBlocking {
+        val results = PluginRuntime.executePlugin(
+            code = """
+                module.exports.getStreams = async function() {
+                    var $ = require('cheerio').load('<ul><li class="on"><a>one</a></li><li><a>two</a></li></ul>');
+                    var url = new URL('//cdn.test/api?token=abc==', 'https://base.test/x');
+                    url.searchParams.set('id', '5');
+                    var page = [
+                        $('li').filter('.on').length,
+                        $('ul').children().length,
+                        $('a').parent().length,
+                        $.html($('a').first())
+                    ].join(' ');
+                    return [
+                        { title: page, url: url.toString() },
+                        { title: 'odd', url: 'https://example.test/odd.mp4', size: { bytes: 1 } }
+                    ];
+                };
+            """.trimIndent(),
+            tmdbId = "603",
+            mediaType = "movie",
+            season = null,
+            episode = null,
+            scraperId = "desktop-runtime-helpers",
+        )
+
+        assertEquals(2, results.size)
+        assertEquals("1 2 2 <a>one</a>", results.first().title)
+        assertEquals("https://cdn.test/api?token=abc%3D%3D&id=5", results.first().url)
+    }
+
+    @Test
     fun `desktop runtime handles concurrent scraper executions`() = runBlocking {
         val results = coroutineScope {
             (0 until 32).map { index ->
