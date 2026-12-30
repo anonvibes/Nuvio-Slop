@@ -59,7 +59,7 @@ object DetailsExtrasBridge {
         "details.shuffle.snapshot", "details.shuffle.pick", "details.shuffle.save" -> shuffleSnapshot(method, params)
         "details.extras" -> metaDetailsJson(
             if (params.bool("refresh", false)) {
-                MetaDetailsRepository.fetch(params.str("type"), params.str("id"), fresh = true) ?: error("Title details are unavailable")
+                MetaDetailsRepository.reload(params.str("type"), params.str("id")) ?: error("Title details are unavailable")
             } else requireMeta(params.str("type"), params.str("id")),
         )
         "details.comments.page" -> commentsPage(params)

@@ -289,3 +289,22 @@ it('opens the Downloads page from an episode that is still downloading', async (
   expect(await screen.findByText('Downloads page')).toBeInTheDocument();
   expect(bridge.call).not.toHaveBeenCalledWith('downloads.qualityOptions', expect.anything());
 });
+
+it('drops the answer of a Refresh details that finishes after another title was opened', async () => {
+  let finish: (result: ExtrasMeta) => void = () => {};
+  bridge.call.mockImplementation(async (method: string, params: { id: string; refresh?: boolean }) => {
+    if (method !== 'details.extras') return { loaded: true };
+    if (params.refresh) return new Promise<ExtrasMeta>((resolve) => { finish = resolve; });
+    return { ...meta(params.id), runtime: params.id === 'movie' ? '90m' : '100m' };
+  });
+  const rendered = render(view());
+  fireEvent.click(await screen.findByRole('button', { name: /Refresh details/ }));
+  expect(screen.getByRole('button', { name: /Refresh details/ })).toBeDisabled();
+  expect(bridge.call).toHaveBeenCalledWith('details.extras', { type: 'movie', id: 'movie', refresh: true });
+
+  rendered.rerender(view('other'));
+  expect(await screen.findByText('1h 40m')).toBeInTheDocument();
+  await act(async () => finish({ ...meta(), runtime: '95m' }));
+  expect(screen.getByText('1h 40m')).toBeInTheDocument();
+  expect(screen.queryByText('1h 35m')).toBeNull();
+});

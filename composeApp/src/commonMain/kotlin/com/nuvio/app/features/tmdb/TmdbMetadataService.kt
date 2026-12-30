@@ -28,6 +28,10 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.getString
+import kotlin.concurrent.Volatile
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.currentCoroutineContext
 
 object TmdbMetadataService {
     internal val log = Logger.withTag("TmdbMetadata")
@@ -1109,6 +1113,15 @@ object TmdbMetadataService {
         merged
     }
 
+    /** Drops everything loaded for details pages, so a forced reload asks TMDB again. */
+    fun clearDetailsCaches() {
+        synchronized(enrichmentCacheLock) { enrichmentCache.clear() }
+        episodeCache.clear()
+        moreLikeThisCache.clear()
+        collectionCache.clear()
+        trailerCache.clear()
+    }
+
     internal suspend inline fun <reified T> fetch(
         endpoint: String,
         query: Map<String, String> = emptyMap(),
@@ -1119,6 +1132,7 @@ object TmdbMetadataService {
                 json.decodeFromString<T>(TmdbTransport.get(endpoint, query))
             }
         }.onFailure { error ->
+            currentCoroutineContext()[TmdbFailureTracker]?.failed = true
             log.w { "TMDB request failed for $endpoint: ${error.message}" }
         }.getOrNull()
     }
@@ -1348,6 +1362,14 @@ object TmdbMetadataService {
         val english = fetch<TmdbVideosResponse>(endpoint = endpoint, query = mapOf("language" to "en-US"))
         return localized + english?.results.orEmpty()
     }
+}
+
+/** Notes whether any TMDB request made under it failed, so a partly loaded title is asked for again. */
+internal class TmdbFailureTracker : AbstractCoroutineContextElement(Key) {
+    @Volatile
+    var failed = false
+
+    companion object Key : CoroutineContext.Key<TmdbFailureTracker>
 }
 
 internal data class TmdbEnrichment(

@@ -17,6 +17,7 @@ import com.nuvio.app.features.servers.ServerItemRef
 import com.nuvio.app.features.servers.ServerUserStateProjection
 import com.nuvio.app.features.servers.message
 import com.nuvio.app.features.servers.serverFailure
+import com.nuvio.app.features.tmdb.TmdbFailureTracker
 import com.nuvio.app.features.tmdb.TmdbMetadataService
 import com.nuvio.app.features.tmdb.TmdbService
 import com.nuvio.app.features.tmdb.TmdbSettings
@@ -216,9 +217,58 @@ object MetaDetailsRepository {
         _uiState.value = MetaDetailsUiState()
     }
 
-    suspend fun fetch(type: String, id: String, cacheResult: Boolean = true, fresh: Boolean = false): MetaDetails? {
+    /**
+     * Forced reload of an open title: the same steps as [load], with nothing taken from the
+     * caches. The page keeps what it shows until the new details are complete. Returns what is
+     * held when the work is done, or after [RELOAD_WAIT_MS] while it carries on, and null when
+     * no source answered.
+     */
+    suspend fun reload(type: String, id: String): MetaDetails? = withContext(Dispatchers.Main) {
         val requestKey = "$type:$id"
-        if (!fresh) cachedMetaByRequestKey[requestKey]?.let { return it.baseMeta }
+        ServerItemRef.parse(id)?.let { ref ->
+            val details = ServerCatalog.details(ref)
+            ServerUserStateProjection.apply(details)
+            cachedMetaByRequestKey[requestKey] = CachedMetaEntry(baseMeta = details.meta)
+            if (activeRequestKey == requestKey) _uiState.value = MetaDetailsUiState(meta = details.meta)
+            return@withContext details.meta
+        }
+
+        val metaLookupId = resolveMetaLookupId(itemId = id, itemType = type)
+        val manifests = findReadyMetaManifests(type = type, id = metaLookupId)
+        val addonMeta = withContext(Dispatchers.Default) {
+            resolveMetaFromManifests(type, manifests) { manifest ->
+                withTimeoutOrNull(FETCH_TIMEOUT_MS) {
+                    tryFetchMeta(manifest = manifest, type = type, id = metaLookupId)
+                }
+            }
+        }
+        // An add-on that did not answer must not swap the open page for TMDB's shorter version.
+        val meta = addonMeta
+            ?: (if (manifests.isEmpty()) tryFetchTmdbFallbackMeta(type = type, id = id) else null)
+            ?: return@withContext null
+
+        TmdbMetadataService.clearDetailsCaches()
+        MdbListMetadataService.clearCache()
+        enrichmentTokensByRequestKey.remove(requestKey)
+        enrichmentJobsByRequestKey.remove(requestKey)?.cancel()
+        cachedMetaByRequestKey[requestKey] = CachedMetaEntry(baseMeta = meta)
+        val mdbListSettings = MdbListSettingsRepository.snapshot()
+        startBackgroundEnrichment(
+            requestKey = requestKey,
+            meta = meta,
+            fallbackItemId = if (addonMeta != null) metaLookupId else id,
+            fallbackItemType = type,
+            mdbListSettings = mdbListSettings,
+            metaScreenSettingsFingerprint = buildMetaScreenSettingsFingerprint(mdbListSettings),
+            publishPartial = false,
+        )
+        enrichmentJobsByRequestKey[requestKey]?.let { job -> withTimeoutOrNull(RELOAD_WAIT_MS) { job.join() } }
+        peek(type, id)
+    }
+
+    suspend fun fetch(type: String, id: String, cacheResult: Boolean = true): MetaDetails? {
+        val requestKey = "$type:$id"
+        cachedMetaByRequestKey[requestKey]?.let { return it.baseMeta }
         ServerItemRef.parse(id)?.let { ref ->
             return runCatching { ServerCatalog.details(ref).meta }
                 .onFailure { if (it is CancellationException) throw it }
@@ -296,6 +346,8 @@ object MetaDetailsRepository {
     }
 
     private const val FETCH_TIMEOUT_MS = 5_000L
+    // The screen gives a request 30 s, and the add-on lookup comes before this wait.
+    private const val RELOAD_WAIT_MS = 20_000L
     // Fork: separate budget for TMDB enrichment in fetch(); slower enrichment keeps the add-on metadata.
     private const val FETCH_TMDB_ENRICH_TIMEOUT_MS = 8_000L
     private const val METADATA_PROVIDER_READY_TIMEOUT_MS = 10_000L
@@ -427,6 +479,8 @@ object MetaDetailsRepository {
         fallbackItemType: String,
         mdbListSettings: com.nuvio.app.features.mdblist.MdbListSettings,
         metaScreenSettingsFingerprint: String,
+        /** False for a reload: only the finished details replace what is on screen. */
+        publishPartial: Boolean = true,
     ) {
         if (enrichmentJobsByRequestKey[requestKey]?.isActive == true) return
 
@@ -441,7 +495,8 @@ object MetaDetailsRepository {
         enrichmentJobsByRequestKey[requestKey] = scope.launch {
             try {
                 var latestTmdbMeta = meta
-                val tmdbAttempt = withContext(Dispatchers.Default) {
+                val tmdbFailures = TmdbFailureTracker()
+                val tmdbAttempt = withContext(Dispatchers.Default + tmdbFailures) {
                     withTimeoutOrNull(TMDB_ENRICH_TIMEOUT_MS) {
                         TmdbMetadataService.enrichMeta(
                             meta = meta,
@@ -458,7 +513,7 @@ object MetaDetailsRepository {
                                         if (com.nuvio.app.features.tmdb.TmdbEnrichmentStage.COLLECTION in pending) add(MetaDetailsSection.COLLECTION)
                                     }
                                     loadingSectionsByRequestKey[requestKey] = remaining
-                                    if (activeRequestKey == requestKey) {
+                                    if (publishPartial && activeRequestKey == requestKey) {
                                         _uiState.value = MetaDetailsUiState(
                                             meta = partial.withUnreleasedFilter(), loadingSections = remaining,
                                         )
@@ -472,7 +527,7 @@ object MetaDetailsRepository {
                 loadingSectionsByRequestKey.remove(requestKey)
                 val tmdbEnrichedMeta = tmdbAttempt ?: latestTmdbMeta
                 cachedMetaByRequestKey[requestKey] = CachedMetaEntry(baseMeta = meta)
-                if (activeRequestKey == requestKey) {
+                if (publishPartial && activeRequestKey == requestKey) {
                     _uiState.value = MetaDetailsUiState(meta = tmdbEnrichedMeta.withUnreleasedFilter())
                 }
                 val enrichedMeta = if (shouldEnrichForMetaScreen(tmdbEnrichedMeta, fallbackItemId, mdbListSettings)) {
@@ -495,13 +550,13 @@ object MetaDetailsRepository {
                     metaScreenSettingsFingerprint = metaScreenSettingsFingerprint.takeIf { tmdbAttempt != null },
                     incomplete = true,
                 )
-                if (activeRequestKey == requestKey) {
+                if (publishPartial && activeRequestKey == requestKey) {
                     _uiState.value = MetaDetailsUiState(meta = enrichedMeta.withUnreleasedFilter())
                 }
 
                 // Episode metadata can require one request per season. Run it
                 // only after the core details and related titles are visible.
-                val episodeAttempt = withContext(Dispatchers.Default) {
+                val episodeAttempt = withContext(Dispatchers.Default + tmdbFailures) {
                     withTimeoutOrNull(TMDB_ENRICH_TIMEOUT_MS) {
                         TmdbMetadataService.enrichEpisodes(
                             meta = enrichedMeta,
@@ -516,10 +571,11 @@ object MetaDetailsRepository {
                     baseMeta = meta,
                     metaScreenMeta = episodeEnrichedMeta,
                     metaScreenSettingsFingerprint = metaScreenSettingsFingerprint.takeIf { tmdbAttempt != null },
-                    incomplete = episodeAttempt == null || episodeEnrichedMeta.externalRatings.isEmpty() &&
+                    incomplete = episodeAttempt == null || tmdbFailures.failed ||
+                        episodeEnrichedMeta.externalRatings.isEmpty() &&
                         MdbListMetadataService.shouldFetchForMeta(episodeEnrichedMeta, fallbackItemId, mdbListSettings),
                 )
-                if (episodeEnrichedMeta != enrichedMeta && activeRequestKey == requestKey) {
+                if ((!publishPartial || episodeEnrichedMeta != enrichedMeta) && activeRequestKey == requestKey) {
                     _uiState.value = MetaDetailsUiState(meta = episodeEnrichedMeta.withUnreleasedFilter())
                 }
             } catch (error: Throwable) {
