@@ -17,6 +17,7 @@ use parking_lot::Mutex;
 use crate::core::Core;
 
 pub mod controls_page;
+pub mod engine;
 pub mod errors;
 #[cfg(windows)]
 pub mod ffi;
@@ -28,6 +29,7 @@ pub mod user_agent;
 #[cfg(windows)]
 mod win32;
 
+pub use engine::PlayerEngineController;
 pub use host_window::{HostWindow, HostWindowEvent, HostWindowOptions};
 pub use player::{MpvSubtitleStyle, MpvTrack, ResizeMode};
 pub use session::{AttachRequest, Chapter, PlaybackSnapshot, PlayerEvent, PlayerEventSink, PlayerSession, Track};
@@ -493,7 +495,8 @@ pub fn register(app: &Arc<crate::app::App>, _bridge: &crate::bridge::Bridge) {
 
 // Kotlin names, so other areas can call this area by them (PORTING.md section 2).
 pub type NativePlayerController = PlayerSession;
-pub type PlayerPlaybackSnapshot = PlaybackSnapshot;
+/// The Kotlin type lives in player_runtime (PlayerModels.kt); `PlaybackSnapshot` converts into it with `.into()`.
+pub use crate::player_runtime::PlayerPlaybackSnapshot;
 pub type NativeMpvTrack = MpvTrack;
 pub use session::PlayerControlsAction;
 pub use user_agent as desktop_playback_user_agent;

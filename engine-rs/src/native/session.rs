@@ -96,6 +96,24 @@ pub struct PlaybackSnapshot {
     pub video_height: i32,
 }
 
+impl From<PlaybackSnapshot> for crate::player_runtime::PlayerPlaybackSnapshot {
+    fn from(s: PlaybackSnapshot) -> Self {
+        Self {
+            is_loading: s.is_loading,
+            // Kotlin default: isOpening = isLoading.
+            is_opening: s.is_loading,
+            is_playing: s.is_playing,
+            is_ended: s.is_ended,
+            duration_ms: s.duration_ms,
+            position_ms: s.position_ms,
+            buffered_position_ms: s.buffered_position_ms,
+            playback_speed: s.playback_speed,
+            video_width: s.video_width,
+            video_height: s.video_height,
+        }
+    }
+}
+
 /// AudioTrack / SubtitleTrack as the player screens use them.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

@@ -32,6 +32,12 @@ pub struct App {
     pub runtime: runtime::Service,
 }
 
+// Every Service lives in an Arc<App> shared across tokio threads: fail the build if one is not Send + Sync.
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<App>();
+};
+
 impl App {
     /// Builds every area. Must run inside a tokio runtime. Does not register bridge methods.
     pub fn new(core: Arc<Core>) -> Arc<Self> {

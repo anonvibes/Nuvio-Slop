@@ -227,3 +227,40 @@ official server address and the user's data folder. Only `NUVIO_ENGINE_REAL=1` t
 the saved sign-in (Windows registry) and the official server. Other switches: `NUVIO_ENGINE_DATA_DIR`,
 `NUVIO_ENGINE_CACHE_DIR`, `NUVIO_ENGINE_SUPABASE_URL`, `NUVIO_ENGINE_SUPABASE_ANON_KEY`.
 Area code never checks these itself and never opens the registry or the real folders directly: go through `core`.
+
+## 9. After the interface stage (shared types and fixed signatures)
+
+The crate checks clean with every interface in place. Signatures are now shared: change one only together
+with all its callers, and say so in your report.
+
+- **Player controller.** Kotlin `PlayerEngineController` is the trait `crate::native::PlayerEngineController`
+  (`native/engine.rs`, async-trait, `Send + Sync`, Kotlin default bodies kept). The desktop controller and
+  auto sync's wrapper (`AutoSyncMpvCoordinator::wrap`) implement it. `NativePlayerController` is still
+  `PlayerSession`.
+- **Playback snapshot.** Kotlin `PlayerPlaybackSnapshot` has one home: `crate::player_runtime::PlayerPlaybackSnapshot`
+  (`crate::native::PlayerPlaybackSnapshot` re-exports it). The native session's own `PlaybackSnapshot` is the raw
+  player reading; turn it into the Kotlin type with `.into()` (`is_opening = is_loading`, as Kotlin's default).
+- **mpv error log.** `MpvErrorLog`, `mpv_http_status_code` and `remember_mpv_error_log` exist once, already working,
+  in `native/errors.rs`; `crate::player_settings` re-exports them. `MpvErrorLog::on_log` takes `&self`.
+- **Player models** (`AudioTrack`, `SubtitleTrack`, `SubtitleStyleState`, `NightMode`, `SubtitleSyncCue`,
+  `PlayerMediaInfo`, `PlayerLiveStats`) live in `crate::player_settings`; `PlayerChapter`, `PlayerLaunch`,
+  `PlayerResizeMode` and the skip types in `crate::player_runtime`.
+- **Auto-sync audio fallback.** `AutoSyncMpvAudioFallback` (subsync_auto) takes `Option<&str>` in `set_content`
+  and `Option<AppliedListener>` (an `Arc`) in `set_applied_listener`.
+- **Enum spelling.** `LibrarySourceMode` variants are `Local`, `Simkl`, `Mdblist` (stored as `LOCAL` / `SIMKL` /
+  `MDBLIST`). `WatchProgressSource::default()` is `NuvioSync`.
+- **Serde.** `ServerPlaybackTarget` and `ServerItemRef` serialize camelCase (they ride inside `StreamItem`).
+  `ServerStreamSource` holds a loader closure: it compares by its data fields plus the same loader `Arc`, and its
+  `Debug` skips the loader.
+- **Send + Sync.** `app.rs` fails the build if `App` stops being `Send + Sync`. Keep shared state in
+  `parking_lot::Mutex` / `StateFlow`, closures as `Arc<dyn Fn .. + Send + Sync>`, and traits with `: Send + Sync`.
+- **Constructors.** `App::new` and `register_all` run in `tests/foundation.rs` (`test_app`): never put a `todo!()`
+  in a `Service::new` or a `register`.
+- **Bridge method names must be unique** or startup panics. Agreed owners: `playback.*` in player_runtime (not
+  runtime); `tmdb.*`, `mdblist.*` and `debrid.*` settings methods in tracking (IntegrationsBridge), so debrid and
+  metadata must not register them; `playbackSettings.*` in player_settings (not audiosync); `metadataSettings.*`
+  in metadata. Before registering, search the crate for the method name.
+- **Placeholders still empty** (fill from the Kotlin before relying on them): `SimklSyncSnapshot`,
+  `StoredWatchedPayload` / `StoredWatchedItemGroup` / `StoredWatchedAliasGroup`, `MdbListSyncSnapshot` fields,
+  `AudioSyncTracker`, `MpvSpotAudioSyncFallback`. Each area's own stage-1 report lists its other guesses
+  (e.g. `PlayerLiveStats` tail fields, account's `NavBarStyle` variants, `create_profile` parameters).
