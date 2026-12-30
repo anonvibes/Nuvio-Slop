@@ -683,7 +683,7 @@ class DesktopBridgeRuntime {
     private val epochChangingMethods = setOf("session.signIn", "session.signUp", "session.guest", "session.signOut", "profiles.select", "profiles.delete")
     /** Pure read-only methods that can take seconds (YouTube extraction) and therefore run outside rpcMutex. */
     private val unserializedMethods = setOf("trailers.resolveHover", "trailers.resolve", "playbackSettings.chooseExternalPlayer", "random.pick")
-    private val epochOptionalMethods = setOf("session.snapshot", "session.signIn", "session.signUp", "session.guest", "playback.hostFullscreenChanged")
+    private val epochOptionalMethods = setOf("session.snapshot", "session.signIn", "session.signUp", "session.guest", "playback.hostFullscreenChanged", "app.shutdown")
 
     private suspend fun dispatch(method: String, params: JsonObject, requestId: String): JsonElement = when (method) {
         "session.snapshot" -> sessionJson().also {
@@ -977,6 +977,8 @@ class DesktopBridgeRuntime {
         }
         "app.shutdown" -> {
             playbackAdapter?.shutdown()
+            // The shell kills this process as soon as it gets the answer, and waits 3 seconds for it.
+            withTimeoutOrNull(1_500) { WatchProgressRepository.awaitPendingWrites() }
             runtimeScope?.launch { kotlinx.coroutines.delay(100); stop() }
             JsonObject(emptyMap())
         }
