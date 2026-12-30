@@ -37,7 +37,7 @@ internal fun mpvMediaInfo(property: (String) -> String?): PlayerMediaInfo =
     )
 
 // "yuv420p10" and "p010" are 10-bit; "nv12" is a layout name, not 12-bit.
-private val HighBitDepthFormat = Regex("(?:p|p0|rgb)(10|12)")
+private val HighBitDepthFormat = Regex("(?:p|p0|p[24]|y[24]|rgb|bgr)(10|12)")
 
 private fun mpvBitDepth(pixelFormat: String): Int? =
     HighBitDepthFormat.find(pixelFormat)?.groupValues?.get(1)?.toInt()

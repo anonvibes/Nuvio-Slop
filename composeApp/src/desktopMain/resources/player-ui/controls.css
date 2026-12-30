@@ -759,6 +759,11 @@ button:disabled {
   align-items: center;
 }
 
+.next-episode-exit:focus-visible {
+  opacity: 1;
+  outline: 2px solid currentColor;
+}
+
 .next-episode-exit {
   margin-left: 6px;
   opacity: .72;

@@ -4455,6 +4455,20 @@ document.addEventListener("keydown", event => {
     return;
   }
 
+  // Still watching: left and right pick Play or Exit, so keyboard and controller can reach both.
+  if (!activeModal && state.nextEpisodeExitLabel && nextEpisodeCard.classList.contains("visible")) {
+    if (event.code === "ArrowLeft" || event.code === "ArrowRight") {
+      event.preventDefault();
+      (event.code === "ArrowLeft" ? nextEpisodeCard : nextEpisodeExit).focus();
+      return;
+    }
+    if (event.code === "Enter" && document.activeElement === nextEpisodeExit) {
+      event.preventDefault();
+      nextEpisodeExit.click();
+      return;
+    }
+  }
+
   if (activeModal) {
     return;
   }

@@ -9,7 +9,7 @@ internal actual object DownloadsStorage {
     actual fun loadPayload(): String? =
         store.getString(ProfileScopedKey.of("downloads"))
 
-    actual fun savePayload(payload: String) {
-        store.putString(ProfileScopedKey.of("downloads"), payload)
+    actual fun savePayload(profileId: Int, payload: String) {
+        store.putString(ProfileScopedKey.of("downloads", profileId), payload)
     }
 }

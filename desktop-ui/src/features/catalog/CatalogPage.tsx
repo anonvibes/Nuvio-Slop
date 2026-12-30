@@ -121,7 +121,7 @@ export function CatalogPage() {
   return <div className="page catalog-page">
     <BackButton className="catalog-back" onClick={() => navigate(-1)} />
     <PageHeader title={catalog.title || 'Catalog'} subtitle={catalog.subtitle || catalog.contentType} />
-    {catalog.error && <InlineError message={catalog.error} onRetry={gone ? undefined : () => void call('catalog.refresh', {}).catch(() => {})} />}
+    {catalog.error && (catalog.hasMore || catalog.items.length === 0) && <InlineError message={catalog.error} onRetry={gone ? undefined : () => void call('catalog.refresh', {}).catch(() => {})} />}
     {catalog.loading && catalog.items.length === 0 && <div className="loading-block"><LoaderCircle className="spin" size={22} /><span>Loading {catalog.title || 'catalog'}…</span></div>}
     {!catalog.loading && !catalog.error && catalog.items.length === 0 && <EmptyState title="No titles found" message="This catalog did not return any titles." icon={<Compass size={22} />} />}
     {catalog.items.length > 0 && <div className="catalog-grid" ref={grid}>{catalog.items.map((item, index) => <Poster key={itemKeys[index]} item={item} watched={source === 'watched'} onVisible={source === 'watched' && !item.poster ? requestWatchedArtwork : undefined} />)}</div>}

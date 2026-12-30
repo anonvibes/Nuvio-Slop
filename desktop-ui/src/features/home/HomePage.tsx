@@ -398,7 +398,15 @@ function useContinuePosters(item: ContinueItem, appearance: AppearanceSnapshot |
     if (!pattern) return;
     let active = true;
     const resolve = (shape: string) => call<{ url: string | null }>('posters.resolve', { id: item.parentMetaId, type: item.parentMetaType.toLowerCase() === 'movie' ? 'movie' : 'series', screen: 'continue_watching', shape });
-    void Promise.all([resolve('poster'), resolve('landscape')]).then(([poster, landscape]) => { if (active) setCustom({ poster: poster.url, background: landscape.url }); }).catch(() => {});
+    // A custom address that fails to load is dropped, so the original art stays.
+    const show = (shape: string, field: 'poster' | 'background') => resolve(shape).then(({ url }) => {
+      if (!active || !url) return;
+      const image = new Image();
+      image.onload = () => { if (active) setCustom((current) => ({ ...current, [field]: url })); };
+      image.src = url;
+    }).catch(() => {});
+    void show('poster', 'poster');
+    void show('landscape', 'background');
     return () => { active = false; };
   }, [pattern, item.parentMetaId, item.parentMetaType]);
   const poster = custom.poster || item.poster;

@@ -54,6 +54,7 @@ private const val WATCH_PROGRESS_METADATA_RESOLUTION_CONCURRENCY = 4
 private const val WATCH_PROGRESS_METADATA_RESOLUTION_LIMIT = 64
 private const val WATCH_PROGRESS_METADATA_FETCH_ATTEMPTS = 3
 private const val WATCH_PROGRESS_METADATA_ENRICHMENT_MAX_ATTEMPTS = 3
+private const val WATCH_PROGRESS_METADATA_ENRICHMENT_BACKOFF_MS = 10 * 60_000L
 private const val WATCH_PROGRESS_METADATA_RETRY_BASE_DELAY_MS = 750L
 // When a resolution pass finishes but some continue-watching entries still lack
 // metadata (e.g. a freshly-synced item whose live meta fetch failed transiently,
@@ -275,6 +276,7 @@ object WatchProgressRepository {
     private var incompleteMetadataRetryAttempt = 0
     private val metadataEnrichmentLock = SynchronizedObject()
     private val metadataEnrichmentAttempts = mutableMapOf<String, Int>()
+    private val metadataEnrichmentFailedAt = mutableMapOf<String, Long>()
     private val persistLock = SynchronizedObject()
     private var persistSequence = 0L
     private val persistedSequences = mutableMapOf<Int, Long>()
@@ -937,7 +939,14 @@ object WatchProgressRepository {
     private fun isMetadataEnrichmentBackedOff(entry: WatchProgressEntry): Boolean =
         synchronized(metadataEnrichmentLock) {
             val attempts = metadataEnrichmentAttempts[entry.videoId] ?: 0
-            attempts >= WATCH_PROGRESS_METADATA_ENRICHMENT_MAX_ATTEMPTS
+            // Old failures expire, so an add-on that has recovered is asked again.
+            val age = WatchProgressClock.nowEpochMs() - (metadataEnrichmentFailedAt[entry.videoId] ?: 0L)
+            if (age >= WATCH_PROGRESS_METADATA_ENRICHMENT_BACKOFF_MS) {
+                metadataEnrichmentAttempts.remove(entry.videoId)
+                false
+            } else {
+                attempts >= WATCH_PROGRESS_METADATA_ENRICHMENT_MAX_ATTEMPTS
+            }
         }
 
     private fun recordMetadataEnrichmentFailure(entries: List<WatchProgressEntry>) {
@@ -945,6 +954,7 @@ object WatchProgressRepository {
             entries.forEach { entry ->
                 val attempts = (metadataEnrichmentAttempts[entry.videoId] ?: 0) + 1
                 metadataEnrichmentAttempts[entry.videoId] = attempts
+                metadataEnrichmentFailedAt[entry.videoId] = WatchProgressClock.nowEpochMs()
             }
         }
     }

@@ -16,6 +16,7 @@ import org.jetbrains.skia.Image
 import org.jetbrains.skia.Rect
 import org.jetbrains.skia.Surface
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLEncoder
@@ -170,7 +171,10 @@ internal class SeekrSession(
             connection.readTimeout = 10_000
             connection.instanceFollowRedirects = key == null
             key?.let { connection.setRequestProperty("X-API-Key", it) }
-            if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
+            val status = connection.responseCode
+            // Busy or broken for now: thrown, so the lookup is tried again. Anything else means nothing here.
+            if (status == 429 || status in 500..599) throw IOException("Seekr HTTP $status")
+            if (status != HttpURLConnection.HTTP_OK) return null
             connection.inputStream.use { it.readNBytes(maxBytes + 1) }.takeIf { it.size <= maxBytes }
         } finally {
             connection.disconnect()

@@ -1,6 +1,7 @@
 package com.nuvio.app.features.downloads
 
 import com.nuvio.app.features.player.SubtitleRequestExtras
+import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.player.addonSubtitleRequests
 import com.nuvio.app.features.player.sanitizePlaybackHeaders
 import com.nuvio.app.features.streams.StreamItem
@@ -30,6 +31,8 @@ object DownloadsRepository {
     private val lock = SynchronizedObject()
     private val activeHandles = mutableMapOf<String, DownloadsTaskHandle>()
     private var hasLoaded = false
+    // The profile the list in memory belongs to; the active one changes before the list is reloaded.
+    private var loadedProfileId = 0
     private var nextDownloadOrdinal = 0L
 
     fun ensureLoaded() {
@@ -285,13 +288,15 @@ object DownloadsRepository {
     private fun loadFromDisk() {
         _hasUnseenCompleted.value = false
         hasLoaded = true
+        val profileId = ProfileRepository.activeProfileId
         val payload = DownloadsStorage.loadPayload().orEmpty().trim()
         if (payload.isEmpty()) {
             synchronized(lock) {
                 activeHandles.values.forEach(DownloadsTaskHandle::cancel)
                 activeHandles.clear()
+                loadedProfileId = profileId
+                _uiState.value = DownloadsUiState()
             }
-            _uiState.value = DownloadsUiState()
             notifyLiveStatusPlatform()
             return
         }
@@ -315,7 +320,10 @@ object DownloadsRepository {
                 localUriNormalized
             }
 
-        _uiState.value = DownloadsUiState(normalized)
+        synchronized(lock) {
+            loadedProfileId = profileId
+            _uiState.value = DownloadsUiState(normalized)
+        }
         notifyLiveStatusPlatform()
         if (shouldPersistNormalized) {
             persist()
@@ -448,6 +456,7 @@ object DownloadsRepository {
 
     private fun persist() {
         DownloadsStorage.savePayload(
+            loadedProfileId,
             DownloadsCodec.encodeItems(_uiState.value.items),
         )
     }

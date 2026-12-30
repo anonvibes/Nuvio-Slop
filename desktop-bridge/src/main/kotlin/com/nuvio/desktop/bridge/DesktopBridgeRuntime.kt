@@ -517,8 +517,8 @@ class DesktopBridgeRuntime {
                     val playbackStartJob = if (method == "playback.start") currentCoroutineContext()[Job] else null
                     if (playbackStartJob != null) requestJobs.put("playback", playbackStartJob)?.cancel()
                     val result = try { runCatching {
-                        if (method == "playback.stop") {
-                            // A stop must be able to cancel a start resolving under rpcMutex.
+                        if (method == "playback.stop" || method == "app.shutdown") {
+                            // A stop or shutdown must be able to cancel a start resolving under rpcMutex.
                             // This also cancels starts still queued behind another RPC.
                             requestJobs.remove("playback")?.cancel()
                             KidsBridge.authorize(method, params)
@@ -1367,8 +1367,14 @@ class DesktopBridgeRuntime {
         } }))
     }
 
-    private fun requireOwnAddons() = check(!AddonRepository.usesPrimaryProfileAddons()) {
-        "This profile uses the main profile's add-ons. Switch to the main profile to change them."
+    private fun requireOwnAddons() {
+        check(!AddonRepository.usesPrimaryProfileAddons()) {
+            "This profile uses the main profile's add-ons. Switch to the main profile to change them."
+        }
+        // An edit now would not be uploaded, and the next sync would undo it.
+        check((AuthRepository.state.value as? AuthState.Authenticated)?.sessionPending != true) {
+            "Your sign-in has not been renewed yet. Try changing add-ons again in a moment."
+        }
     }
     private fun addonsJson() = buildJsonObject {
         put("items", JsonArray(AddonRepository.uiState.value.addons.map(::addonJson)))
