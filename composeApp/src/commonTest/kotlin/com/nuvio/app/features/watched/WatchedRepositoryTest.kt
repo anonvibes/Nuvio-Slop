@@ -232,7 +232,7 @@ class WatchedRepositoryTest {
     @Test
     fun watchedItemsForSource_keepsProviderSnapshotsIsolated() {
         val nuvioItem = watchedItem(id = "nuvio", markedAtEpochMs = 1_000L)
-        val traktItem = watchedItem(id = "trakt", markedAtEpochMs = 2_000L)
+        val mdbListItem = watchedItem(id = "mdblist", markedAtEpochMs = 2_000L)
         val simklItem = watchedItem(id = "simkl", markedAtEpochMs = 3_000L)
 
         assertEquals(
@@ -241,18 +241,18 @@ class WatchedRepositoryTest {
                 source = WatchProgressSource.NUVIO_SYNC,
                 nuvioItems = listOf(nuvioItem),
                 providerItems = mapOf(
-                    TrackingProviderId.TRAKT to listOf(traktItem),
+                    TrackingProviderId.MDBLIST to listOf(mdbListItem),
                     TrackingProviderId.SIMKL to listOf(simklItem),
                 ),
             ),
         )
         assertEquals(
-            listOf(traktItem),
+            listOf(mdbListItem),
             watchedItemsForSource(
-                source = WatchProgressSource.TRAKT,
+                source = WatchProgressSource.MDBLIST,
                 nuvioItems = listOf(nuvioItem),
                 providerItems = mapOf(
-                    TrackingProviderId.TRAKT to listOf(traktItem),
+                    TrackingProviderId.MDBLIST to listOf(mdbListItem),
                     TrackingProviderId.SIMKL to listOf(simklItem),
                 ),
             ),
@@ -263,7 +263,7 @@ class WatchedRepositoryTest {
                 source = WatchProgressSource.SIMKL,
                 nuvioItems = listOf(nuvioItem),
                 providerItems = mapOf(
-                    TrackingProviderId.TRAKT to listOf(traktItem),
+                    TrackingProviderId.MDBLIST to listOf(mdbListItem),
                     TrackingProviderId.SIMKL to listOf(simklItem),
                 ),
             ),
@@ -274,7 +274,7 @@ class WatchedRepositoryTest {
     fun successfulTrackerPush_waitsForRemoteSnapshotAcknowledgement() {
         val outcome = WatchedPushOutcome()
 
-        assertFalse(shouldAcknowledgeNuvioWatchedPush(WatchProgressSource.TRAKT, outcome))
+        assertFalse(shouldAcknowledgeNuvioWatchedPush(WatchProgressSource.SIMKL, outcome))
     }
 
     @Test
@@ -301,11 +301,11 @@ class WatchedRepositoryTest {
         val refreshedTraktItem = watchedItem(id = "new-trakt", markedAtEpochMs = 3_000L)
         val nuvioItems = mutableMapOf("nuvio" to nuvioItem)
         val providerItems = mutableMapOf(
-            TrackingProviderId.TRAKT to mutableMapOf("old-trakt" to previousTraktItem),
+            TrackingProviderId.SIMKL to mutableMapOf("old-trakt" to previousTraktItem),
         )
 
         replaceWatchedItemsForSource(
-            source = WatchProgressSource.TRAKT,
+            source = WatchProgressSource.SIMKL,
             nuvioItems = nuvioItems,
             providerItems = providerItems,
             replacement = mapOf("new-trakt" to refreshedTraktItem),
@@ -314,24 +314,24 @@ class WatchedRepositoryTest {
         assertEquals(mapOf("nuvio" to nuvioItem), nuvioItems)
         assertEquals(
             mapOf("new-trakt" to refreshedTraktItem),
-            providerItems[TrackingProviderId.TRAKT].orEmpty(),
+            providerItems[TrackingProviderId.SIMKL].orEmpty(),
         )
     }
 
     @Test
-    fun effectiveWatchedSource_fallsBackToNuvioWhenTraktIsUnavailable() {
+    fun effectiveWatchedSource_fallsBackToNuvioWhenProviderIsUnavailable() {
         assertEquals(
             WatchProgressSource.NUVIO_SYNC,
             effectiveWatchedSource(
-                requestedSource = WatchProgressSource.TRAKT,
+                requestedSource = WatchProgressSource.SIMKL,
                 connectedProviderIds = emptySet(),
             ),
         )
         assertEquals(
-            WatchProgressSource.TRAKT,
+            WatchProgressSource.SIMKL,
             effectiveWatchedSource(
-                requestedSource = WatchProgressSource.TRAKT,
-                connectedProviderIds = setOf(TrackingProviderId.TRAKT),
+                requestedSource = WatchProgressSource.SIMKL,
+                connectedProviderIds = setOf(TrackingProviderId.SIMKL),
             ),
         )
     }
@@ -357,14 +357,14 @@ class WatchedRepositoryTest {
     @Test
     fun sourceOperationGuard_rejectsResultFromSourceActiveBeforeSwitch() {
         val traktOperation = WatchedSourceOperation(
-            source = WatchProgressSource.TRAKT,
+            source = WatchProgressSource.SIMKL,
             generation = 4L,
         )
 
         assertTrue(
             isWatchedSourceOperationCurrent(
                 operation = traktOperation,
-                activeSource = WatchProgressSource.TRAKT,
+                activeSource = WatchProgressSource.SIMKL,
                 activeGeneration = 4L,
             ),
         )
@@ -380,14 +380,14 @@ class WatchedRepositoryTest {
     @Test
     fun sourceOperationGuard_rejectsOlderRefreshAfterSwitchingAwayAndBack() {
         val firstTraktOperation = WatchedSourceOperation(
-            source = WatchProgressSource.TRAKT,
+            source = WatchProgressSource.SIMKL,
             generation = 7L,
         )
 
         assertFalse(
             isWatchedSourceOperationCurrent(
                 operation = firstTraktOperation,
-                activeSource = WatchProgressSource.TRAKT,
+                activeSource = WatchProgressSource.SIMKL,
                 activeGeneration = 9L,
             ),
         )

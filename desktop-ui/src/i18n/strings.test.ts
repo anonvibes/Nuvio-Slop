@@ -38,7 +38,7 @@ describe('locale resolution', () => {
 
 describe('pattern formatting', () => {
   it('substitutes positional placeholders and unescapes percent', () => {
-    expect(formatPattern('Connect %1$s first', ['Trakt'])).toBe('Connect Trakt first');
+    expect(formatPattern('Connect %1$s first', ['Simkl'])).toBe('Connect Simkl first');
     expect(formatPattern('%1$s is unavailable. Using %2$s until it reconnects.', ['A', 'B'])).toBe('A is unavailable. Using B until it reconnects.');
     expect(formatPattern('100%% ready')).toBe('100% ready');
   });

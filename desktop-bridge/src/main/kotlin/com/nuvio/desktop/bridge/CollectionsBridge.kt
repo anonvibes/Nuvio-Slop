@@ -15,7 +15,6 @@ import com.nuvio.app.features.collection.TmdbCollectionMediaType
 import com.nuvio.app.features.collection.TmdbCollectionSourceResolver
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.PosterShape
-import com.nuvio.app.features.trakt.TraktPublicListSearchResult
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -102,18 +101,6 @@ object CollectionsBridge {
                 val preset = TmdbCollectionSourceResolver.presets().getOrNull(params.int("index")) ?: error("Unknown preset")
                 CollectionEditorRepository.addTmdbPreset(preset.source); editorSnapshot()
             }
-            "collections.editor.showTraktPicker" -> { CollectionEditorRepository.showTraktSourcePicker(); editorSnapshot() }
-            "collections.editor.hideTraktPicker" -> { CollectionEditorRepository.hideTraktSourcePicker(); editorSnapshot() }
-            "collections.editor.editTraktSource" -> { CollectionEditorRepository.editTraktSource(params.int("index")); editorSnapshot() }
-            "collections.editor.trakt.setInput" -> { CollectionEditorRepository.setTraktInput(params.str("value")); editorSnapshot() }
-            "collections.editor.trakt.setTitle" -> { CollectionEditorRepository.setTraktTitleInput(params.str("value")); editorSnapshot() }
-            "collections.editor.trakt.setMediaType" -> { CollectionEditorRepository.setTraktMediaType(enumValue<TmdbCollectionMediaType>(params.str("value"))); editorSnapshot() }
-            "collections.editor.trakt.setMediaBoth" -> { CollectionEditorRepository.setTraktMediaBoth(params.bool("enabled")); editorSnapshot() }
-            "collections.editor.trakt.setSort" -> { CollectionEditorRepository.setTraktSortBy(params.str("value")); editorSnapshot() }
-            "collections.editor.trakt.setDirection" -> { CollectionEditorRepository.setTraktSortHow(params.str("value")); editorSnapshot() }
-            "collections.editor.trakt.search" -> { CollectionEditorRepository.searchTraktLists(); editorSnapshot() }
-            "collections.editor.trakt.addInput" -> { CollectionEditorRepository.addTraktSourceFromInput(); editorSnapshot() }
-            "collections.editor.trakt.addResult" -> { CollectionEditorRepository.addTraktSourceFromResult(traktResult(params.json("result"))); editorSnapshot() }
             "collections.folder.snapshot" -> folderSnapshot()
             "collections.folder.open" -> { FolderDetailRepository.initialize(params.str("collectionId"), params.str("folderId")); folderSnapshot() }
             "collections.folder.selectTab" -> { FolderDetailRepository.selectTab(params.int("index")); folderSnapshot() }
@@ -144,8 +131,7 @@ object CollectionsBridge {
         // mobileFocusGifEnabled is not part of the stored folder, so the editor needs it added.
         put("editingFolder", state.editingFolder?.let { JsonObject(encode(it).jsonObject + ("mobileFocusGifEnabled" to JsonPrimitive(it.mobileFocusGifEnabled))) } ?: JsonNull)
         put("showFolderEditor", state.showFolderEditor); put("showCatalogPicker", state.showCatalogPicker)
-        put("showTmdbSourcePicker", state.showTmdbSourcePicker); put("showTraktSourcePicker", state.showTraktSourcePicker)
-        put("editingTraktSourceIndex", state.editingTraktSourceIndex?.let(::JsonPrimitive) ?: JsonNull)
+        put("showTmdbSourcePicker", state.showTmdbSourcePicker)
         put("genrePickerSourceIndex", state.genrePickerSourceIndex?.let(::JsonPrimitive) ?: JsonNull)
         put("tmdbBuilderMode", state.tmdbBuilderMode.name); put("tmdbInput", state.tmdbInput); put("tmdbTitleInput", state.tmdbTitleInput)
         put("tmdbMediaType", state.tmdbMediaType.name); put("tmdbMediaBoth", state.tmdbMediaBoth); put("tmdbSortBy", state.tmdbSortBy)
@@ -158,12 +144,8 @@ object CollectionsBridge {
         put("tmdbCollectionResults", JsonArray(state.tmdbCollectionResults.map { buildJsonObject {
             put("id", it.id); putNullable("name", it.name); putNullable("posterPath", it.posterPath); putNullable("backdropPath", it.backdropPath)
         } }))
-        putNullable("tmdbSearchError", state.tmdbSearchError); put("traktInput", state.traktInput); put("traktTitleInput", state.traktTitleInput)
-        put("traktMediaType", state.traktMediaType.name); put("traktMediaBoth", state.traktMediaBoth); put("traktSortBy", state.traktSortBy); put("traktSortHow", state.traktSortHow)
-        put("traktSearchResults", JsonArray(state.traktSearchResults.map(::traktResultJson)))
-        put("traktTrendingResults", JsonArray(state.traktTrendingResults.map(::traktResultJson)))
-        put("traktPopularResults", JsonArray(state.traktPopularResults.map(::traktResultJson)))
-        putNullable("traktSearchError", state.traktSearchError); put("sourcePickerCompletionGeneration", state.sourcePickerCompletionGeneration)
+        putNullable("tmdbSearchError", state.tmdbSearchError)
+        put("sourcePickerCompletionGeneration", state.sourcePickerCompletionGeneration)
     }
 
     private fun folderSnapshot() = folderJson(FolderDetailRepository.uiState.value)
@@ -200,18 +182,9 @@ object CollectionsBridge {
     }
     private fun source(value: JsonObject): CollectionSource = json.decodeFromJsonElement(value)
     private fun filters(value: JsonObject): TmdbCollectionFilters = json.decodeFromJsonElement(value)
-    private fun traktResult(value: JsonObject) = TraktPublicListSearchResult(
-        traktListId = value["traktListId"]?.jsonPrimitive?.longOrNull ?: error("traktListId must be an integer"),
-        title = value.str("title"), subtitle = value.str("subtitle"), coverImageUrl = value.optionalStr("coverImageUrl"),
-        sortBy = value.optionalStr("sortBy"), sortHow = value.optionalStr("sortHow"),
-    )
     private fun catalogJson(c: AvailableCatalog) = buildJsonObject {
         put("addonId", c.addonId); put("addonName", c.addonName); put("type", c.type); put("catalogId", c.catalogId); put("catalogName", c.catalogName)
         put("genreOptions", JsonArray(c.genreOptions.map(::JsonPrimitive))); put("genreRequired", c.genreRequired); putNullable("defaultGenre", c.defaultGenre)
-    }
-    private fun traktResultJson(value: TraktPublicListSearchResult) = buildJsonObject {
-        put("traktListId", value.traktListId); put("title", value.title); put("subtitle", value.subtitle)
-        putNullable("coverImageUrl", value.coverImageUrl); putNullable("sortBy", value.sortBy); putNullable("sortHow", value.sortHow)
     }
     private fun encode(collection: Collection): JsonElement = json.encodeToJsonElement(Collection.serializer(), collection)
     private fun encode(folder: CollectionFolder): JsonElement = json.encodeToJsonElement(CollectionFolder.serializer(), folder)

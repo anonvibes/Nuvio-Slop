@@ -21,7 +21,6 @@ data class LibraryItem(
     val posterShape: PosterShape = PosterShape.Poster,
     val addonBaseUrl: String? = null,
     val listKeys: Set<String> = emptySet(),
-    val traktRank: Int? = null,
     val listRanks: Map<String, Int> = emptyMap(),
     val imdbId: String? = null,
     val tmdbId: Int? = null,
@@ -48,7 +47,6 @@ data class LibrarySection(
 
 enum class LibrarySourceMode {
     LOCAL,
-    TRAKT,
     SIMKL,
     MDBLIST,
 }

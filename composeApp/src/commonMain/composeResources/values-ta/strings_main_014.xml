@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="settings_trakt_failed_open_browser">உலாவியைத் திறக்க முடியவில்லை</string>
+    <string name="settings_tracking_failed_open_browser">உலாவியைத் திறக்க முடியவில்லை</string>
     <string name="settings_tracking_data_sources">ஆதாரங்கள்</string>
     <string name="settings_tracking_services">கணக்குகள்</string>
     <string name="settings_tracking_approval_redirect">அனுமதித்த பிறகு தானாகவே மீண்டும் இங்கே திருப்பப்படுவீர்கள்.</string>
@@ -14,7 +14,6 @@
     <string name="settings_tracking_nuvio_progress_description">Nuvio Sync சேமித்த முன்னேற்றத்திலிருந்து தொடரவும்.</string>
     <string name="settings_tracking_simkl_progress_description">Simkl-இன் பிளேபேக் முன்னேற்றத்திலிருந்து தொடரவும்.</string>
     <string name="settings_tracking_tmdb_recommendations_description">விவரப் பக்கங்களில் TMDB பரிந்துரைகளைப் பயன்படுத்தவும்.</string>
-    <string name="settings_tracking_trakt_recommendations_description">Trakt-இலிருந்து தனிப்பயனாக்கப்பட்ட தொடர்புடைய தலைப்புகளைப் பயன்படுத்தவும்.</string>
     <string name="settings_tracking_simkl_recommendations_description">Simkl-இலிருந்து ஒத்த தலைப்புகள் மற்றும் சமூகப் பரிந்துரைகளைப் பயன்படுத்தவும்.</string>
     <string name="settings_tracking_anime_id_title">Anime ID விருப்பம்</string>
     <string name="settings_tracking_anime_id_subtitle">Anime உருப்படிகளுக்கான முதன்மை அடையாளமாக எந்த வெளிப்புற ID பயன்படுத்தப்பட வேண்டும் என்பதைத் தேர்ந்தெடுக்கவும்.</string>
@@ -56,11 +55,11 @@
     <string name="settings_simkl_sync_info_docs">Simkl ஒத்திசைவு வழிகாட்டியைப் படிக்கவும்</string>
     <string name="settings_simkl_authorization_revoked">Simkl அனுமதி ரத்து செய்யப்பட்டது. மீண்டும் இணைக்கவும்.</string>
     <string name="tracking_watch_progress_dialog_subtitle">தொடர்வதற்கும் தொடர்ந்து பார்ப்பதற்கும் Nuvio எந்த சேவையிலிருந்து தரவைப் பெற வேண்டும் என்பதைத் தேர்ந்தெடுக்கவும். இணைக்கப்பட்ட அனைத்து சேவைகளிலும் scrobbling செயலில் இருக்கும்.</string>
-    <string name="trakt_library_source_title">நூலக ஆதாரம்</string>
-    <string name="trakt_library_source_subtitle">உங்கள் நூலகத்திற்கான தரவை Nuvio எந்த ஆதாரத்திலிருந்து பெற வேண்டும் என்பதைத் தேர்ந்தெடுக்கவும்</string>
-    <string name="trakt_library_source_dialog_title">நூலக ஆதாரம்</string>
-    <string name="trakt_library_source_dialog_subtitle">நூலகத்திற்கான தரவை Nuvio எந்த சேவையிலிருந்து பெற வேண்டும் என்பதைத் தேர்ந்தெடுக்கவும். பிளேபேக் அனைத்து இணைக்கப்பட்ட சேவைகளிலும் scrobble செய்யப்படும்.</string>
-    <string name="trakt_watch_progress_title">பார்வை முன்னேற்றம்</string>
-    <string name="trakt_watch_progress_subtitle">தொடர்வதற்கும் தொடர்ந்து பார்ப்பதற்கும் எந்த முன்னேற்ற ஆதாரம் பயன்படுத்தப்பட வேண்டும் என்பதைத் தேர்ந்தெடுக்கவும்</string>
-    <string name="trakt_watch_progress_dialog_title">பார்வை முன்னேற்றம்</string>
+    <string name="tracking_library_source_title">நூலக ஆதாரம்</string>
+    <string name="tracking_library_source_subtitle">உங்கள் நூலகத்திற்கான தரவை Nuvio எந்த ஆதாரத்திலிருந்து பெற வேண்டும் என்பதைத் தேர்ந்தெடுக்கவும்</string>
+    <string name="tracking_library_source_dialog_title">நூலக ஆதாரம்</string>
+    <string name="tracking_library_source_dialog_subtitle">நூலகத்திற்கான தரவை Nuvio எந்த சேவையிலிருந்து பெற வேண்டும் என்பதைத் தேர்ந்தெடுக்கவும். பிளேபேக் அனைத்து இணைக்கப்பட்ட சேவைகளிலும் scrobble செய்யப்படும்.</string>
+    <string name="tracking_watch_progress_title">பார்வை முன்னேற்றம்</string>
+    <string name="tracking_watch_progress_subtitle">தொடர்வதற்கும் தொடர்ந்து பார்ப்பதற்கும் எந்த முன்னேற்ற ஆதாரம் பயன்படுத்தப்பட வேண்டும் என்பதைத் தேர்ந்தெடுக்கவும்</string>
+    <string name="tracking_watch_progress_dialog_title">பார்வை முன்னேற்றம்</string>
 </resources>

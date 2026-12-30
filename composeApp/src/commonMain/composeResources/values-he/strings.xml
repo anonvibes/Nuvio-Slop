@@ -19,9 +19,6 @@ Therefore, duplicate the values-he directory as values-iw. Keep both directories
     <string name="action_switch">החלפה</string>
     <string name="addon_title">תוספים</string>
     <string name="addons_error_enter_url">יש להזין כתובת תוסף.</string>
-    <string name="collections_editor_trakt_load_failed">לא ניתן היה לטעון את רשימת ה-Trakt</string>
-    <string name="collections_editor_trakt_no_lists_found">לא נמצאו רשימות Trakt</string>
-    <string name="collections_editor_trakt_fallback_title">רשימת Trakt %1$d</string>
     <string name="collections_folder_count">%1$d תיקיות</string>
     <string name="collections_folder_empty_items">לא נמצאו פריטים</string>
     <string name="collections_folder_not_found">התיקייה לא נמצאה</string>
@@ -181,7 +178,6 @@ Therefore, duplicate the values-he directory as values-iw. Keep both directories
     <string name="settings_stream_badge_url_scheme_invalid">כתובת ה-URL של התג חייבת להתחיל ב-http:// או https://.</string>
     <string name="settings_stream_badge_import_limit">ניתן לייבא עד %1$d כתובות URL של תגים.</string>
     <string name="settings_meta_cast">שחקנים</string>
-    <string name="settings_meta_comments">תגובות</string>
     <string name="settings_meta_episodes">פרקים</string>
     <string name="settings_meta_trailers">טריילרים</string>
     <string name="settings_notifications_permission_disabled">התראות המערכת כבויות עבור Nuvio. יש להפעיל אותן כדי לקבל התראות והתראות בדיקה.</string>
@@ -196,7 +192,7 @@ Therefore, duplicate the values-he directory as values-iw. Keep both directories
     <string name="settings_playback_option_none">ללא</string>
     <string name="settings_playback_subtitle_background_color">צבע רקע</string>
     <string name="player_error_source_startup_timeout">המקור לא התחיל תוך %1$d שניות.</string>
-    <string name="settings_trakt_failed_open_browser">פתיחת הדפדפן נכשלה</string>
+    <string name="settings_tracking_failed_open_browser">פתיחת הדפדפן נכשלה</string>
     <string name="settings_tracking_data_sources">מקורות</string>
     <string name="settings_tracking_services">חשבונות</string>
     <string name="settings_tracking_approval_redirect">לאחר האישור, תוחזרו אוטומטית לאפליקציה.</string>
@@ -210,7 +206,6 @@ Therefore, duplicate the values-he directory as values-iw. Keep both directories
     <string name="settings_tracking_nuvio_progress_description">המשך עם התקדמות שנשמרה על ידי Nuvio Sync.</string>
     <string name="settings_tracking_simkl_progress_description">המשך עם התקדמות הפעלה מ-Simkl.</string>
     <string name="settings_tracking_tmdb_recommendations_description">שימוש בהמלצות TMDB בדפי הפרטים.</string>
-    <string name="settings_tracking_trakt_recommendations_description">שימוש בכותרות קשורות מותאמות אישית מ-Trakt.</string>
     <string name="settings_tracking_simkl_recommendations_description">שימוש בכותרות דומות ובהמלצות קהילה מ-Simkl.</string>
     <string name="settings_tracking_anime_id_title">העדפת מזהה אנימה</string>
     <string name="settings_tracking_anime_id_subtitle">בחירת המזהה החיצוני ששימש כמזהה הראשי של פריטי אנימה.</string>
@@ -256,17 +251,17 @@ Therefore, duplicate the values-he directory as values-iw. Keep both directories
     <string name="settings_simkl_sync_info_docs">מדריך הסנכרון של Simkl</string>
     <string name="settings_simkl_authorization_revoked">האישור ל-Simkl בוטל. יש להתחבר שוב.</string>
     <string name="tracking_watch_progress_dialog_subtitle">יש לבחור את השירות ש-Nuvio קוראת ממנו להמשך צפייה. הסקרובלינג נשאר פעיל עבור כל שירות מחובר.</string>
-    <string name="trakt_library_source_title">מקור ספרייה</string>
-    <string name="trakt_library_source_subtitle">בחירת הספרייה שתשמש לשמירה וצפייה באוסף שלך</string>
-    <string name="trakt_library_source_dialog_title">מקור ספרייה</string>
-    <string name="trakt_library_source_dialog_subtitle">יש לבחור את השירות ש-Nuvio קוראת ממנו את הספרייה שלך. הצפייה מסונכרנת לכל שירות מחובר.</string>
-    <string name="trakt_watch_progress_title">התקדמות צפייה</string>
-    <string name="trakt_watch_progress_subtitle">בחירת מקור ההתקדמות שמנהל את חידוש הצפייה ואת המשך הצפייה</string>
-    <string name="trakt_watch_progress_dialog_title">התקדמות צפייה</string>
-    <string name="trakt_more_like_this_source_title">מקור "עוד כמו זה"</string>
-    <string name="trakt_more_like_this_source_subtitle">בחירת מקור ההמלצות בדפי הפרטים</string>
-    <string name="trakt_more_like_this_source_dialog_title">מקור "עוד כמו זה"</string>
-    <string name="trakt_more_like_this_source_dialog_subtitle">בחירת המקור להמלצות המוצגות בדפי הפרטים.</string>
+    <string name="tracking_library_source_title">מקור ספרייה</string>
+    <string name="tracking_library_source_subtitle">בחירת הספרייה שתשמש לשמירה וצפייה באוסף שלך</string>
+    <string name="tracking_library_source_dialog_title">מקור ספרייה</string>
+    <string name="tracking_library_source_dialog_subtitle">יש לבחור את השירות ש-Nuvio קוראת ממנו את הספרייה שלך. הצפייה מסונכרנת לכל שירות מחובר.</string>
+    <string name="tracking_watch_progress_title">התקדמות צפייה</string>
+    <string name="tracking_watch_progress_subtitle">בחירת מקור ההתקדמות שמנהל את חידוש הצפייה ואת המשך הצפייה</string>
+    <string name="tracking_watch_progress_dialog_title">התקדמות צפייה</string>
+    <string name="tracking_more_like_this_source_title">מקור "עוד כמו זה"</string>
+    <string name="tracking_more_like_this_source_subtitle">בחירת מקור ההמלצות בדפי הפרטים</string>
+    <string name="tracking_more_like_this_source_dialog_title">מקור "עוד כמו זה"</string>
+    <string name="tracking_more_like_this_source_dialog_subtitle">בחירת המקור להמלצות המוצגות בדפי הפרטים.</string>
     <string name="subtitle_language_unknown">לא ידוע</string>
     <string name="player_next_episode">הפרק הבא</string>
     <string name="player_next_episode_finding_source">מחפש מקור…</string>
@@ -375,7 +370,6 @@ Therefore, duplicate the values-he directory as values-iw. Keep both directories
     <string name="meta_section_cast_description">רשימת השחקנים הראשיים.</string>
     <string name="meta_section_collection_description">שורת אוסף או זיכיון קשורים.</string>
     <string name="meta_section_collection_title">אוסף</string>
-    <string name="meta_section_comments_description">אזור התגובות של Trakt.</string>
     <string name="meta_section_details_description">משך, סטטוס, יציאה, שפה ומידע קשור.</string>
     <string name="meta_section_details_title">פרטים</string>
     <string name="meta_section_episodes_description">רשימת עונות ופרקים לסדרות.</string>
@@ -432,26 +426,6 @@ Therefore, duplicate the values-he directory as values-iw. Keep both directories
     <string name="profile_pin_set_requires_internet">יש להתחבר לאינטרנט כדי להגדיר PIN.</string>
     <string name="streams_failed_to_load_scraper">טעינת %1$s נכשלה</string>
     <string name="source_embedded">מוטמע</string>
-    <string name="trakt_authorization_denied">ההרשאה נדחתה</string>
-    <string name="trakt_authorization_expired_reconnect">ההרשאה שלך ב-Trakt אינה תקפה עוד. יש לחבר מחדש את חשבון Trakt.</string>
-    <string name="trakt_device_authorization_expired">ההרשאה של Trakt פגה. יש לנסות שוב.</string>
-    <string name="trakt_device_authorization_waiting">בהמתנה לאישור Trakt...</string>
-    <string name="trakt_library_load_failed">טעינת ספריית Trakt נכשלה</string>
-    <string name="trakt_list_fallback_title">רשימה %1$d</string>
-    <string name="trakt_progress_load_failed">טעינת ההתקדמות מ-Trakt נכשלה</string>
-    <string name="trakt_sign_in_complete_failed">השלמת ההתחברות ל-Trakt נכשלה</string>
-    <string name="trakt_user_fallback">משתמש Trakt</string>
-    <string name="trakt_watchlist">רשימת צפייה</string>
-    <!-- Trakt library sync errors -->
-    <string name="trakt_error_authorization_expired">ההרשאה של Trakt פגה</string>
-    <string name="trakt_error_list_not_found">רשימת Trakt לא נמצאה</string>
-    <string name="trakt_error_list_limit_reached">הושגה מגבלת הרשימות של Trakt</string>
-    <string name="trakt_error_rate_limit_reached">הגעת למגבלת הקצב של Trakt</string>
-    <string name="trakt_error_request_failed">בקשת Trakt נכשלה</string>
-    <string name="trakt_error_add_watchlist_failed">הוספה לרשימת הצפייה של Trakt נכשלה</string>
-    <string name="trakt_error_add_list_failed">הוספה לרשימת Trakt נכשלה</string>
-    <string name="trakt_error_missing_ids">חסרים מזהי Trakt תואמים</string>
-    <string name="trakt_error_empty_response">גוף תגובה ריק</string>
     <string name="generic_trailer">טריילר</string>
     <string name="generic_unknown">לא ידוע</string>
     <string name="generic_addon">תוסף</string>
@@ -465,11 +439,8 @@ Therefore, duplicate the values-he directory as values-iw. Keep both directories
     <string name="collections_import_error_folder_duplicate_id">מזהה התיקייה “%1$s” בשימוש יותר מפעם אחת ב-“%2$s”.</string>
     <string name="collections_import_error_folder_blank_title">לתיקייה “%1$s” ב-“%2$s” יש כותרת ריקה.</string>
     <string name="collections_import_error_source_blank_fields">במקור %1$d בתיקייה “%2$s” יש שדות ריקים.</string>
-    <string name="collections_import_error_trakt_list_id">במקור %1$d בתיקייה “%2$s” חסר מזהה רשימת Trakt.</string>
     <string name="collections_import_error_invalid_json">JSON לא תקין: %1$s</string>
     <string name="collections_folder_addon_not_found">התוסף לא נמצא: %1$s</string>
-    <string name="collections_folder_trakt_movie_list">רשימת סרטי Trakt</string>
-    <string name="collections_folder_trakt_series_list">רשימת סדרות Trakt</string>
     <string name="downloads_enqueue_missing_url">אין קישור ישיר לזרם</string>
     <string name="downloads_enqueue_replaced">ההורדה הקודמת הוחלפה</string>
     <string name="downloads_enqueue_started">ההורדה התחילה</string>
@@ -573,14 +544,10 @@ Therefore, duplicate the values-he directory as values-iw. Keep both directories
     <string name="submit_intro_segment_outro">סיום</string>
     <!-- iOS advanced playback -->
     <!-- Collection editor -->
-    <string name="collections_editor_resolved_trakt_list">רשימת Trakt שזוהתה</string>
     <string name="collections_editor_tmdb_discover">גילוי TMDB</string>
     <!-- Collection editor error messages -->
-    <string name="collections_editor_trakt_input_required">הזנת שם רשימת Trakt, כתובת URL, או מזהה</string>
     <string name="collections_editor_tmdb_invalid_id_error">יש להזין מזהה או כתובת תקינים של TMDB.</string>
     <string name="collections_editor_tmdb_load_error">לא ניתן לטעון את מקור TMDB.</string>
-    <string name="collections_editor_trakt_id_url_required">הזנת מזהה רשימת Trakt או כתובת URL</string>
-    <string name="collections_editor_trakt_load_error">לא ניתן היה לטעון את רשימת ה-Trakt</string>
     <!-- Collection editor TMDB country chips -->
     <!-- Collection editor media type suffixes (appended to source titles) -->
     <string name="collections_editor_media_movies_suffix">סרטים</string>
@@ -605,18 +572,6 @@ Therefore, duplicate the values-he directory as values-iw. Keep both directories
     <string name="collections_tmdb_network_not_found">רשת שידור לא נמצאה ב-TMDB</string>
     <string name="collections_tmdb_person_credits_not_found">קרדיטים של האדם ב-TMDB לא נמצאו</string>
     <string name="collections_tmdb_person_not_found">האדם לא נמצא ב-TMDB</string>
-    <string name="collections_trakt_credentials_missing">חסרים פרטי הזדהות של Trakt.</string>
-    <string name="collections_trakt_error_with_code">%1$s (%2$d)</string>
-    <string name="collections_trakt_invalid_list_id_or_url">יש להזין מזהה או כתובת תקינים של רשימת Trakt</string>
-    <string name="collections_trakt_list_items_count">%1$d פריטים</string>
-    <string name="collections_trakt_list_likes_count">%1$d לייקים</string>
-    <string name="collections_trakt_list_not_found_or_private">רשימת Trakt לא נמצאה או שאינה ציבורית</string>
-    <string name="collections_trakt_missing_list_id">חסר מזהה רשימת Trakt</string>
-    <string name="collections_trakt_missing_numeric_id">רשימת ה-Trakt לא כללה מזהה מספרי</string>
-    <string name="collections_trakt_public_list">רשימה ציבורית של Trakt</string>
-    <string name="collections_trakt_rate_limit_reached">הגעת למגבלת הקצב של Trakt</string>
-    <string name="collections_trakt_request_failed">בקשת Trakt נכשלה</string>
-    <string name="details_comments_trakt_load_failed_with_code">טעינת תגובות Trakt נכשלה (%1$d)</string>
     <string name="details_runtime_hours_minutes">%1$d ש׳ %2$d דק׳</string>
     <string name="details_runtime_hours_only">%1$d ש׳</string>
     <string name="details_runtime_minutes_only">%1$d דק׳</string>
@@ -643,8 +598,6 @@ Therefore, duplicate the values-he directory as values-iw. Keep both directories
     <string name="submit_intro_end_time_label">זמן סיום (MM:SS)</string>
     <string name="submit_intro_segment_type_label">סוג קטע</string>
     <string name="submit_intro_start_time_label">זמן התחלה (MM:SS)</string>
-    <string name="trakt_connected_status">מחובר ל-Trakt</string>
-    <string name="trakt_disconnected_status">מנותק מ-Trakt</string>
     <string name="updates_download_failed_http">ההורדה נכשלה עם HTTP %1$d</string>
     <string name="updates_downloaded_file_missing">קובץ העדכון שהורד חסר.</string>
     <string name="updates_empty_download_body">גוף ההורדה ריק</string>
@@ -659,7 +612,6 @@ Therefore, duplicate the values-he directory as values-iw. Keep both directories
         <item quantity="other">משודר בעוד %1$d ימים</item>
     </plurals>
     <!-- Pass 4 — platform stubs and dynamic title fallbacks -->
-    <string name="collections_editor_trakt_list_title_format">רשימת Trakt %1$s</string>
     <string name="p2p_consent_title">סטרימינג P2P</string>
     <string name="p2p_consent_body">זרם זה משתמש בטכנולוגיית עמית-לעמית (P2P). הפעלת P2P מהווה אישור והסכמה לכך ש:\n\n• כתובת ה-IP שלך תהיה גלויה לעמיתים אחרים ברשת\n• האחריות לתוכן הנצפה היא שלך בלבד\n• יש לך זכות חוקית להזרים תוכן זה באזור השיפוט שלך\n• Nuvio אינה מארחת, מפיצה או שולטת בתוכן P2P כלשהו\n• Nuvio אינה נושאת באחריות לכל השלכה משפטית הנובעת משימוש שלך בסטרימינג P2P\n\nהשימוש בתכונה זו הוא על אחריותך בלבד. ניתן להשבית את P2P בכל עת בהגדרות.</string>
     <string name="p2p_consent_enable">הפעלת P2P</string>

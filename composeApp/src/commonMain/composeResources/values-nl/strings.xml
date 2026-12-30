@@ -14,9 +14,6 @@
     <string name="action_switch">Wisselen</string>
     <string name="addon_title">Add-ons</string>
     <string name="addons_error_enter_url">Voer een add-on-URL in.</string>
-    <string name="collections_editor_trakt_load_failed">Kon Trakt-lijst niet laden</string>
-    <string name="collections_editor_trakt_no_lists_found">Geen Trakt-lijsten gevonden</string>
-    <string name="collections_editor_trakt_fallback_title">Trakt-lijst %1$d</string>
     <string name="collections_folder_count">%1$d map(pen)</string>
     <string name="collections_folder_empty_items">Geen items gevonden</string>
     <string name="collections_folder_not_found">Map niet gevonden</string>
@@ -150,7 +147,6 @@
     <string name="settings_stream_badge_url_scheme_invalid">Badge-URL moet beginnen met http:// of https://.</string>
     <string name="settings_stream_badge_import_limit">Je kunt tot %1$d badge-URL's importeren.</string>
     <string name="settings_meta_cast">Cast</string>
-    <string name="settings_meta_comments">Reacties</string>
     <string name="settings_meta_episodes">Afleveringen</string>
     <string name="settings_meta_trailers">Trailers</string>
     <string name="settings_notifications_permission_disabled">Systeemmeldingen zijn uitgeschakeld voor Nuvio. Schakel ze in om meldingen en testmeldingen te ontvangen.</string>
@@ -164,7 +160,7 @@
     <string name="settings_playback_option_forced">Geforceerd</string>
     <string name="settings_playback_option_none">Geen</string>
     <string name="settings_playback_subtitle_background_color">Achtergrondkleur</string>
-    <string name="settings_trakt_failed_open_browser">Kon browser niet openen</string>
+    <string name="settings_tracking_failed_open_browser">Kon browser niet openen</string>
     <string name="settings_tracking_data_sources">Bronnen</string>
     <string name="settings_tracking_services">Accounts</string>
     <string name="settings_tracking_approval_redirect">Na goedkeuring word je automatisch teruggeleid.</string>
@@ -178,7 +174,6 @@
     <string name="settings_tracking_nuvio_progress_description">Hervat met kijkvoortgang die door Nuvio Sync is opgeslagen.</string>
     <string name="settings_tracking_simkl_progress_description">Hervat met afspeelvoortgang van Simkl.</string>
     <string name="settings_tracking_tmdb_recommendations_description">Gebruik TMDB-aanbevelingen op detailpagina's.</string>
-    <string name="settings_tracking_trakt_recommendations_description">Gebruik gepersonaliseerde gerelateerde titels van Trakt.</string>
     <string name="settings_tracking_simkl_recommendations_description">Gebruik vergelijkbare titels en aanbevelingen van de Simkl-community.</string>
     <string name="settings_tracking_anime_id_title">Voorkeur voor anime-ID</string>
     <string name="settings_tracking_anime_id_subtitle">Kies welke externe ID als primaire identificatie voor anime-items wordt gebruikt.</string>
@@ -220,17 +215,17 @@
     <string name="settings_simkl_sync_info_docs">Simkl-synchronisatiehandleiding lezen</string>
     <string name="settings_simkl_authorization_revoked">Simkl-autorisatie is ingetrokken. Maak opnieuw verbinding.</string>
     <string name="tracking_watch_progress_dialog_subtitle">Kies de service die Nuvio uitleest voor hervatten en Verder kijken. Scrobbelen blijft actief voor elke verbonden service.</string>
-    <string name="trakt_library_source_title">Bibliotheekbron</string>
-    <string name="trakt_library_source_subtitle">Kies welke bron Nuvio uitleest voor je bibliotheek</string>
-    <string name="trakt_library_source_dialog_title">Bibliotheekbron</string>
-    <string name="trakt_library_source_dialog_subtitle">Kies de service die Nuvio uitleest voor je bibliotheek. Tijdens het afspelen wordt naar elke verbonden service gescrobbeld.</string>
-    <string name="trakt_watch_progress_title">Kijkvoortgang</string>
-    <string name="trakt_watch_progress_subtitle">Kies welke voortgangsbron hervatten en Verder kijken aanstuurt</string>
-    <string name="trakt_watch_progress_dialog_title">Kijkvoortgang</string>
-    <string name="trakt_more_like_this_source_title">Bron voor Meer zoals dit</string>
-    <string name="trakt_more_like_this_source_subtitle">Kies waar aanbevelingen op detailpagina's vandaan komen</string>
-    <string name="trakt_more_like_this_source_dialog_title">Bron voor Meer zoals dit</string>
-    <string name="trakt_more_like_this_source_dialog_subtitle">Selecteer de bron voor aanbevelingen die op detailpagina's worden getoond.</string>
+    <string name="tracking_library_source_title">Bibliotheekbron</string>
+    <string name="tracking_library_source_subtitle">Kies welke bron Nuvio uitleest voor je bibliotheek</string>
+    <string name="tracking_library_source_dialog_title">Bibliotheekbron</string>
+    <string name="tracking_library_source_dialog_subtitle">Kies de service die Nuvio uitleest voor je bibliotheek. Tijdens het afspelen wordt naar elke verbonden service gescrobbeld.</string>
+    <string name="tracking_watch_progress_title">Kijkvoortgang</string>
+    <string name="tracking_watch_progress_subtitle">Kies welke voortgangsbron hervatten en Verder kijken aanstuurt</string>
+    <string name="tracking_watch_progress_dialog_title">Kijkvoortgang</string>
+    <string name="tracking_more_like_this_source_title">Bron voor Meer zoals dit</string>
+    <string name="tracking_more_like_this_source_subtitle">Kies waar aanbevelingen op detailpagina's vandaan komen</string>
+    <string name="tracking_more_like_this_source_dialog_title">Bron voor Meer zoals dit</string>
+    <string name="tracking_more_like_this_source_dialog_subtitle">Selecteer de bron voor aanbevelingen die op detailpagina's worden getoond.</string>
     <string name="subtitle_language_unknown">Onbekend</string>
     <string name="player_next_episode">Volgende aflevering</string>
     <string name="player_next_episode_finding_source">Bron zoeken...</string>
@@ -339,7 +334,6 @@
     <string name="meta_section_cast_description">Lijst met hoofdrolspelers.</string>
     <string name="meta_section_collection_description">Rij met de gerelateerde collectie of franchise.</string>
     <string name="meta_section_collection_title">Collectie</string>
-    <string name="meta_section_comments_description">Sectie met Trakt-reacties.</string>
     <string name="meta_section_details_description">Speelduur, status, releasedatum, taal en gerelateerde info.</string>
     <string name="meta_section_details_title">Details</string>
     <string name="meta_section_episodes_description">Seizoenen en afleveringenlijst voor series.</string>
@@ -396,24 +390,6 @@
     <string name="profile_pin_set_requires_internet">Maak verbinding met internet om een pincode in te stellen.</string>
     <string name="streams_failed_to_load_scraper">Laden van %1$s mislukt</string>
     <string name="source_embedded">Ingesloten</string>
-    <string name="trakt_authorization_denied">Autorisatie geweigerd</string>
-    <string name="trakt_authorization_expired_reconnect">Je Trakt-autorisatie is niet meer geldig. Verbind je Trakt-account opnieuw.</string>
-    <string name="trakt_library_load_failed">Laden van Trakt-bibliotheek mislukt</string>
-    <string name="trakt_list_fallback_title">Lijst %1$d</string>
-    <string name="trakt_progress_load_failed">Laden van Trakt-voortgang mislukt</string>
-    <string name="trakt_sign_in_complete_failed">Voltooien van Trakt-inlog mislukt</string>
-    <string name="trakt_user_fallback">Trakt-gebruiker</string>
-    <string name="trakt_watchlist">Kijklijst</string>
-    <!-- Trakt library sync errors -->
-    <string name="trakt_error_authorization_expired">Trakt-autorisatie verlopen</string>
-    <string name="trakt_error_list_not_found">Trakt-lijst niet gevonden</string>
-    <string name="trakt_error_list_limit_reached">Trakt-lijstlimiet bereikt</string>
-    <string name="trakt_error_rate_limit_reached">Trakt-snelheidslimiet bereikt</string>
-    <string name="trakt_error_request_failed">Trakt-verzoek mislukt</string>
-    <string name="trakt_error_add_watchlist_failed">Toevoegen aan Trakt-kijklijst mislukt</string>
-    <string name="trakt_error_add_list_failed">Toevoegen aan Trakt-lijst mislukt</string>
-    <string name="trakt_error_missing_ids">Compatibele Trakt-ID's ontbreken</string>
-    <string name="trakt_error_empty_response">Lege responsebody</string>
     <string name="generic_trailer">Trailer</string>
     <string name="generic_unknown">Onbekend</string>
     <string name="generic_addon">Add-on</string>
@@ -427,11 +403,8 @@
     <string name="collections_import_error_folder_duplicate_id">Map-ID '%1$s' wordt meer dan één keer gebruikt in '%2$s'.</string>
     <string name="collections_import_error_folder_blank_title">Map '%1$s' in '%2$s' heeft een lege titel.</string>
     <string name="collections_import_error_source_blank_fields">Bron %1$d in map '%2$s' heeft lege velden.</string>
-    <string name="collections_import_error_trakt_list_id">Bron %1$d in map '%2$s' mist een Trakt-lijst-ID.</string>
     <string name="collections_import_error_invalid_json">Ongeldige JSON: %1$s</string>
     <string name="collections_folder_addon_not_found">Add-on niet gevonden: %1$s</string>
-    <string name="collections_folder_trakt_movie_list">Trakt-filmlijst</string>
-    <string name="collections_folder_trakt_series_list">Trakt-serielijst</string>
     <string name="downloads_enqueue_missing_url">Geen directe streamlink beschikbaar</string>
     <string name="downloads_enqueue_replaced">Vorige download vervangen</string>
     <string name="downloads_enqueue_started">Download gestart</string>
@@ -534,14 +507,10 @@
     <string name="submit_intro_segment_outro">Outro</string>
     <!-- iOS advanced playback -->
     <!-- Collection editor -->
-    <string name="collections_editor_resolved_trakt_list">Gevonden Trakt-lijst</string>
     <string name="collections_editor_tmdb_discover">TMDB Ontdekken</string>
     <!-- Collection editor error messages -->
-    <string name="collections_editor_trakt_input_required">Voer een Trakt-lijstnaam, URL of ID in</string>
     <string name="collections_editor_tmdb_invalid_id_error">Voer een geldige TMDB-ID of URL in.</string>
     <string name="collections_editor_tmdb_load_error">Kon TMDB-bron niet laden</string>
-    <string name="collections_editor_trakt_id_url_required">Voer een Trakt-lijst-ID of URL in</string>
-    <string name="collections_editor_trakt_load_error">Kon Trakt-lijst niet laden</string>
     <!-- Collection editor TMDB country chips -->
     <!-- Collection editor media type suffixes (appended to source titles) -->
     <string name="collections_editor_media_movies_suffix">Films</string>
@@ -566,18 +535,6 @@
     <string name="collections_tmdb_network_not_found">TMDB-netwerk niet gevonden</string>
     <string name="collections_tmdb_person_credits_not_found">TMDB-persoonscredits niet gevonden</string>
     <string name="collections_tmdb_person_not_found">TMDB-persoon niet gevonden</string>
-    <string name="collections_trakt_credentials_missing">Trakt-inloggegevens ontbreken.</string>
-    <string name="collections_trakt_error_with_code">%1$s (%2$d)</string>
-    <string name="collections_trakt_invalid_list_id_or_url">Voer een geldige Trakt-lijst-ID of URL in</string>
-    <string name="collections_trakt_list_items_count">%1$d items</string>
-    <string name="collections_trakt_list_likes_count">%1$d likes</string>
-    <string name="collections_trakt_list_not_found_or_private">Trakt-lijst niet gevonden of niet openbaar</string>
-    <string name="collections_trakt_missing_list_id">Trakt-lijst-ID ontbreekt</string>
-    <string name="collections_trakt_missing_numeric_id">Trakt-lijst bevatte geen numerieke ID</string>
-    <string name="collections_trakt_public_list">Openbare Trakt-lijst</string>
-    <string name="collections_trakt_rate_limit_reached">Trakt-snelheidslimiet bereikt</string>
-    <string name="collections_trakt_request_failed">Trakt-verzoek mislukt</string>
-    <string name="details_comments_trakt_load_failed_with_code">Laden van Trakt-reacties mislukt (%1$d)</string>
     <string name="details_runtime_hours_minutes">%1$du %2$dm</string>
     <string name="details_runtime_hours_only">%1$du</string>
     <string name="details_runtime_minutes_only">%1$dm</string>
@@ -604,8 +561,6 @@
     <string name="submit_intro_end_time_label">EINDTIJD (MM:SS)</string>
     <string name="submit_intro_segment_type_label">SEGMENTTYPE</string>
     <string name="submit_intro_start_time_label">STARTTIJD (MM:SS)</string>
-    <string name="trakt_connected_status">Verbonden met Trakt</string>
-    <string name="trakt_disconnected_status">Verbinding met Trakt verbroken</string>
     <string name="updates_download_failed_http">Download mislukt met HTTP %1$d</string>
     <string name="updates_downloaded_file_missing">Gedownload updatebestand ontbreekt.</string>
     <string name="updates_empty_download_body">Lege downloadbody</string>
@@ -619,7 +574,6 @@
         <item quantity="other">Wordt over %1$d dagen uitgezonden</item>
     </plurals>
     <!-- Pass 4 — platform stubs and dynamic title fallbacks -->
-    <string name="collections_editor_trakt_list_title_format">Trakt-lijst %1$s</string>
     <string name="p2p_consent_title">P2P-streaming</string>
     <string name="p2p_consent_body">Deze stream maakt gebruik van peer-to-peertechnologie (P2P). Door P2P in te schakelen, erken je en ga je ermee akkoord dat:\n\n• Je IP-adres zichtbaar is voor andere peers in het netwerk\n• Jij als enige verantwoordelijk bent voor de inhoud die je bekijkt\n• Je bevestigt dat je het wettelijke recht hebt om deze inhoud in jouw rechtsgebied te streamen\n• Nuvio geen P2P-inhoud host, verspreidt of controleert\n• Nuvio geen aansprakelijkheid draagt voor juridische gevolgen die voortvloeien uit je gebruik van P2P-streaming\n\nJe gebruikt deze functie volledig op eigen risico. P2P kan op elk moment worden uitgeschakeld in Instellingen.</string>
     <string name="p2p_consent_enable">P2P inschakelen</string>

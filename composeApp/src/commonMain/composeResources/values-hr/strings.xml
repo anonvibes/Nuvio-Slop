@@ -14,9 +14,6 @@
     <string name="action_switch">Prebaci</string>
     <string name="addon_title">Dodaci</string>
     <string name="addons_error_enter_url">Unesite URL dodatka.</string>
-    <string name="collections_editor_trakt_load_failed">Nije uspjelo učitavanje Trakt popisa</string>
-    <string name="collections_editor_trakt_no_lists_found">Nisu pronađeni Trakt popisi</string>
-    <string name="collections_editor_trakt_fallback_title">Trakt popis %1$d</string>
     <string name="collections_folder_count">%1$d mapa/e</string>
     <string name="collections_folder_empty_items">Nema pronađenih stavki</string>
     <string name="collections_folder_not_found">Mapa nije pronađena</string>
@@ -140,7 +137,6 @@
     <string name="settings_stream_badge_url_scheme_invalid">URL oznake mora počinjati s http:// ili https://.</string>
     <string name="settings_stream_badge_import_limit">Možete uvesti do %1$d URL-ova oznaka.</string>
     <string name="settings_meta_cast">Glumačka postava</string>
-    <string name="settings_meta_comments">Komentari</string>
     <string name="settings_meta_episodes">Epizode</string>
     <string name="settings_meta_trailers">Najave</string>
     <string name="settings_notifications_permission_disabled">Sustavne obavijesti su onemogućene za Nuvio. Omogućite ih za primanje upozorenja i probnih obavijesti.</string>
@@ -154,7 +150,7 @@
     <string name="settings_playback_option_forced">Prisilni</string>
     <string name="settings_playback_option_none">Ništa</string>
     <string name="settings_playback_subtitle_background_color">Boja pozadine</string>
-    <string name="settings_trakt_failed_open_browser">Nije uspjelo otvaranje preglednika</string>
+    <string name="settings_tracking_failed_open_browser">Nije uspjelo otvaranje preglednika</string>
     <string name="settings_tracking_data_sources">Izvori</string>
     <string name="settings_tracking_services">Računi</string>
     <string name="settings_tracking_approval_redirect">Nakon odobrenja automatski ćete biti preusmjereni natrag.</string>
@@ -168,7 +164,6 @@
     <string name="settings_tracking_nuvio_progress_description">Nastavite uz napredak pohranjen u Nuvio Syncu.</string>
     <string name="settings_tracking_simkl_progress_description">Nastavite s napretkom reprodukcije sa Simkla.</string>
     <string name="settings_tracking_tmdb_recommendations_description">Koristite TMDB preporuke na stranicama s pojedinostima.</string>
-    <string name="settings_tracking_trakt_recommendations_description">Koristite personalizirane povezane naslove s Trakta.</string>
     <string name="settings_tracking_simkl_recommendations_description">Koristite slične naslove i preporuke zajednice sa Simkla.</string>
     <string name="settings_tracking_anime_id_title">Prioritet Anime ID-a</string>
     <string name="settings_tracking_anime_id_subtitle">Odaberite koji se vanjski ID koristi kao primarni identifikator za anime unose.</string>
@@ -210,17 +205,17 @@
     <string name="settings_simkl_sync_info_docs">Pročitajte Simkl vodič za sinkronizaciju</string>
     <string name="settings_simkl_authorization_revoked">Simkl autorizacija je opozvana. Povežite se ponovno.</string>
     <string name="tracking_watch_progress_dialog_subtitle">Odaberite uslugu koju Nuvio čita za nastavak i Nastavi gledati. Scrobblanje ostaje aktivno za svaku povezanu uslugu.</string>
-    <string name="trakt_library_source_title">Izvor medijateke</string>
-    <string name="trakt_library_source_subtitle">Odaberite koji izvor Nuvio čita za vašu medijateku</string>
-    <string name="trakt_library_source_dialog_title">Izvor medijateke</string>
-    <string name="trakt_library_source_dialog_subtitle">Odaberite uslugu koju Nuvio čita za vašu medijateku. Reprodukcija se scrobbla na svaku povezanu uslugu.</string>
-    <string name="trakt_watch_progress_title">Napredak gledanja</string>
-    <string name="trakt_watch_progress_subtitle">Odaberite koji izvor napretka pokreće nastavak i Nastavi gledati</string>
-    <string name="trakt_watch_progress_dialog_title">Napredak gledanja</string>
-    <string name="trakt_more_like_this_source_title">Izvor za „Sličan sadržaj”</string>
-    <string name="trakt_more_like_this_source_subtitle">Odaberite odakle dolaze preporuke na stranicama s pojedinostima</string>
-    <string name="trakt_more_like_this_source_dialog_title">Izvor za „Sličan sadržaj”</string>
-    <string name="trakt_more_like_this_source_dialog_subtitle">Odaberite izvor za preporuke prikazane na stranicama s pojedinostima.</string>
+    <string name="tracking_library_source_title">Izvor medijateke</string>
+    <string name="tracking_library_source_subtitle">Odaberite koji izvor Nuvio čita za vašu medijateku</string>
+    <string name="tracking_library_source_dialog_title">Izvor medijateke</string>
+    <string name="tracking_library_source_dialog_subtitle">Odaberite uslugu koju Nuvio čita za vašu medijateku. Reprodukcija se scrobbla na svaku povezanu uslugu.</string>
+    <string name="tracking_watch_progress_title">Napredak gledanja</string>
+    <string name="tracking_watch_progress_subtitle">Odaberite koji izvor napretka pokreće nastavak i Nastavi gledati</string>
+    <string name="tracking_watch_progress_dialog_title">Napredak gledanja</string>
+    <string name="tracking_more_like_this_source_title">Izvor za „Sličan sadržaj”</string>
+    <string name="tracking_more_like_this_source_subtitle">Odaberite odakle dolaze preporuke na stranicama s pojedinostima</string>
+    <string name="tracking_more_like_this_source_dialog_title">Izvor za „Sličan sadržaj”</string>
+    <string name="tracking_more_like_this_source_dialog_subtitle">Odaberite izvor za preporuke prikazane na stranicama s pojedinostima.</string>
     <string name="subtitle_language_unknown">Nepoznato</string>
     <string name="player_next_episode">Sljedeća epizoda</string>
     <string name="player_next_episode_finding_source">Pronalaženje izvora…</string>
@@ -330,7 +325,6 @@
     <string name="meta_section_cast_description">Glavna glumačka postava.</string>
     <string name="meta_section_collection_description">Povezana zbirka ili franšiza.</string>
     <string name="meta_section_collection_title">Zbirka</string>
-    <string name="meta_section_comments_description">Odjeljak komentara s Trakta.</string>
     <string name="meta_section_details_description">Trajanje, status, izlazak, jezik i povezane informacije.</string>
     <string name="meta_section_details_title">Pojedinosti</string>
     <string name="meta_section_episodes_description">Sezone i popis epizoda za serije.</string>
@@ -386,24 +380,6 @@
     <string name="profile_pin_set_requires_internet">Povežite se s internetom za postavljanje PIN-a.</string>
     <string name="streams_failed_to_load_scraper">Nije uspjelo učitavanje %1$s</string>
     <string name="source_embedded">Ugrađeno</string>
-    <string name="trakt_authorization_denied">Autorizacija je odbijena</string>
-    <string name="trakt_authorization_expired_reconnect">Vaša Trakt autorizacija više nije valjana. Ponovno povežite svoj Trakt račun.</string>
-    <string name="trakt_library_load_failed">Nije uspjelo učitavanje Trakt medijateke</string>
-    <string name="trakt_list_fallback_title">Popis %1$d</string>
-    <string name="trakt_progress_load_failed">Nije uspjelo učitavanje Trakt napretka</string>
-    <string name="trakt_sign_in_complete_failed">Dovršavanje prijave na Trakt nije uspjelo</string>
-    <string name="trakt_user_fallback">Trakt korisnik</string>
-    <string name="trakt_watchlist">Popis za gledanje</string>
-    <!-- Pogreške sinkronizacije Trakt medijateke -->
-    <string name="trakt_error_authorization_expired">Trakt autorizacija je istekla</string>
-    <string name="trakt_error_list_not_found">Trakt popis nije pronađen</string>
-    <string name="trakt_error_list_limit_reached">Dosegnuto je ograničenje Trakt popisa</string>
-    <string name="trakt_error_rate_limit_reached">Dosegnuto je ograničenje učestalosti Trakt zahtjeva</string>
-    <string name="trakt_error_request_failed">Trakt zahtjev nije uspio</string>
-    <string name="trakt_error_add_watchlist_failed">Dodavanje na Trakt popis za gledanje nije uspjelo</string>
-    <string name="trakt_error_add_list_failed">Dodavanje na Trakt popis nije uspjelo</string>
-    <string name="trakt_error_missing_ids">Nedostaju kompatibilni Trakt ID-ovi</string>
-    <string name="trakt_error_empty_response">Prazno tijelo odgovora</string>
     <string name="generic_trailer">Najava</string>
     <string name="generic_unknown">Nepoznato</string>
     <string name="generic_addon">Dodatak</string>
@@ -417,11 +393,8 @@
     <string name="collections_import_error_folder_duplicate_id">ID mape „%1$s” koristi se više puta u „%2$s”.</string>
     <string name="collections_import_error_folder_blank_title">Mapa „%1$s” u „%2$s” ima prazan naslov.</string>
     <string name="collections_import_error_source_blank_fields">Izvor %1$d u mapi „%2$s” ima prazna polja.</string>
-    <string name="collections_import_error_trakt_list_id">Izvoru %1$d u mapi „%2$s” nedostaje ID Trakt popisa.</string>
     <string name="collections_import_error_invalid_json">Nevaljani JSON: %1$s</string>
     <string name="collections_folder_addon_not_found">Dodatak nije pronađen: %1$s</string>
-    <string name="collections_folder_trakt_movie_list">Trakt popis filmova</string>
-    <string name="collections_folder_trakt_series_list">Trakt popis serija</string>
     <string name="downloads_enqueue_missing_url">Nema dostupne izravne poveznice na stream</string>
     <string name="downloads_enqueue_replaced">Zamijenjeno prethodno preuzimanje</string>
     <string name="downloads_enqueue_started">Preuzimanje započeto</string>
@@ -524,14 +497,10 @@
     <string name="submit_intro_segment_outro">Odjava</string>
     <!-- iOS napredna reprodukcija -->
     <!-- Uređivač zbirki -->
-    <string name="collections_editor_resolved_trakt_list">Razriješeni Trakt popis</string>
     <string name="collections_editor_tmdb_discover">TMDB otkrivanje</string>
     <!-- Poruke o pogreškama u uređivaču zbirki -->
-    <string name="collections_editor_trakt_input_required">Unesite naziv Trakt popisa, URL ili ID</string>
     <string name="collections_editor_tmdb_invalid_id_error">Unesite valjani TMDB ID ili URL.</string>
     <string name="collections_editor_tmdb_load_error">Nije uspjelo učitavanje TMDB izvora</string>
-    <string name="collections_editor_trakt_id_url_required">Unesite ID Trakt popisa ili URL</string>
-    <string name="collections_editor_trakt_load_error">Nije uspjelo učitavanje Trakt popisa</string>
     <!-- TMDB oznake zemalja u uređivaču zbirki -->
     <!-- Sufiksi vrsta medija u uređivaču zbirki -->
     <string name="collections_editor_media_movies_suffix">Filmovi</string>
@@ -556,18 +525,6 @@
     <string name="collections_tmdb_network_not_found">TMDB mreža nije pronađena</string>
     <string name="collections_tmdb_person_credits_not_found">Zasluge TMDB osobe nisu pronađene</string>
     <string name="collections_tmdb_person_not_found">TMDB osoba nije pronađena</string>
-    <string name="collections_trakt_credentials_missing">Nedostaju Trakt vjerodajnice.</string>
-    <string name="collections_trakt_error_with_code">%1$s (%2$d)</string>
-    <string name="collections_trakt_invalid_list_id_or_url">Unesite valjani Trakt ID popisa ili URL</string>
-    <string name="collections_trakt_list_items_count">%1$d stavki</string>
-    <string name="collections_trakt_list_likes_count">%1$d sviđanja</string>
-    <string name="collections_trakt_list_not_found_or_private">Trakt popis nije pronađen ili je privatan</string>
-    <string name="collections_trakt_missing_list_id">Nedostaje ID Trakt popisa</string>
-    <string name="collections_trakt_missing_numeric_id">Trakt popis ne sadrži brojčani ID</string>
-    <string name="collections_trakt_public_list">Trakt javni popis</string>
-    <string name="collections_trakt_rate_limit_reached">Dosegnuto je ograničenje učestalosti Trakt zahtjeva</string>
-    <string name="collections_trakt_request_failed">Trakt zahtjev nije uspio</string>
-    <string name="details_comments_trakt_load_failed_with_code">Nije uspjelo učitavanje Trakt komentara (%1$d)</string>
     <string name="details_runtime_hours_minutes">%1$dh %2$dm</string>
     <string name="details_runtime_hours_only">%1$dh</string>
     <string name="details_runtime_minutes_only">%1$dm</string>
@@ -594,8 +551,6 @@
     <string name="submit_intro_end_time_label">ZAVRŠNO VRIJEME (MM:SS)</string>
     <string name="submit_intro_segment_type_label">VRSTA SEGMENTA</string>
     <string name="submit_intro_start_time_label">POČETNO VRIJEME (MM:SS)</string>
-    <string name="trakt_connected_status">Povezano s Traktom</string>
-    <string name="trakt_disconnected_status">Odspojeno s Trakta</string>
     <string name="updates_download_failed_http">Preuzimanje nije uspjelo s HTTP statusom %1$d</string>
     <string name="updates_downloaded_file_missing">Preuzeta datoteka ažuriranja nedostaje.</string>
     <string name="updates_empty_download_body">Prazno tijelo preuzimanja</string>
@@ -610,7 +565,6 @@
         <item quantity="other">Prikazuje se za %1$d dana</item>
     </plurals>
     <!-- 4. prolaz — platformski predlošci i dinamičke zamjene naslova -->
-    <string name="collections_editor_trakt_list_title_format">Trakt popis %1$s</string>
     <string name="p2p_consent_title">P2P streaming</string>
     <string name="p2p_consent_body">Ovaj stream koristi peer-to-peer (P2P) tehnologiju. Omogućavanjem P2P-a potvrđujete i prihvaćate da:\n\n• Vaša IP adresa bit će vidljiva drugim korisnicima u mreži\n• Isključivo ste sami odgovorni za sadržaj kojem pristupate\n• Potvrđujete da imate zakonsko pravo reproducirati ovaj sadržaj u svojoj jurisdikciji\n• Nuvio ne ugošćuje, ne distribuira niti kontrolira bilo kakav P2P sadržaj\n• Nuvio ne snosi odgovornost za pravne posljedice koje proizlaze iz vašeg korištenja P2P reprodukcije\n\nOvu značajku koristite isključivo na vlastitu odgovornost. P2P možete onemogućiti u bilo kojem trenutku u Postavkama.</string>
     <string name="p2p_consent_enable">Omogući P2P</string>

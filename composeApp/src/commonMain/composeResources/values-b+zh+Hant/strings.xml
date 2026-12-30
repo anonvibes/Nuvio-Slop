@@ -14,9 +14,6 @@
     <string name="action_switch">切換</string>
     <string name="addon_title">附加元件</string>
     <string name="addons_error_enter_url">請輸入附加元件 URL。</string>
-    <string name="collections_editor_trakt_load_failed">無法載入 Trakt 清單</string>
-    <string name="collections_editor_trakt_no_lists_found">找不到 Trakt 清單</string>
-    <string name="collections_editor_trakt_fallback_title">Trakt 清單 %1$d</string>
     <string name="collections_folder_count">%1$d 個資料夾</string>
     <string name="collections_folder_empty_items">找不到項目</string>
     <string name="collections_folder_not_found">找不到資料夾</string>
@@ -149,7 +146,6 @@
     <string name="settings_stream_badge_url_scheme_invalid">徽章 URL 必須以 http:// 或 https:// 開頭。</string>
     <string name="settings_stream_badge_import_limit">最多可匯入 %1$d 個徽章 URL。</string>
     <string name="settings_meta_cast">演員</string>
-    <string name="settings_meta_comments">評論</string>
     <string name="settings_meta_episodes">集數</string>
     <string name="settings_meta_trailers">預告片</string>
     <string name="settings_notifications_permission_disabled">Nuvio 的系統通知已停用。請啟用以接收提醒與測試通知。</string>
@@ -164,7 +160,7 @@
     <string name="settings_playback_option_none">無</string>
     <string name="settings_playback_subtitle_background_color">背景顏色</string>
     <string name="player_error_source_startup_timeout">來源未在 %1$d 秒內開始。</string>
-    <string name="settings_trakt_failed_open_browser">無法開啟瀏覽器</string>
+    <string name="settings_tracking_failed_open_browser">無法開啟瀏覽器</string>
     <string name="settings_tracking_data_sources">來源</string>
     <string name="settings_tracking_services">帳戶</string>
     <string name="settings_tracking_approval_redirect">核准後，你將自動被重新導向回來。</string>
@@ -178,7 +174,6 @@
     <string name="settings_tracking_nuvio_progress_description">使用 Nuvio Sync 儲存的進度繼續觀看。</string>
     <string name="settings_tracking_simkl_progress_description">使用 Simkl 的播放進度繼續觀看。</string>
     <string name="settings_tracking_tmdb_recommendations_description">在詳細資料頁面使用 TMDB 推薦。</string>
-    <string name="settings_tracking_trakt_recommendations_description">使用 Trakt 的個人化相關標題。</string>
     <string name="settings_tracking_simkl_recommendations_description">使用 Simkl 的相似標題與社群推薦。</string>
     <string name="settings_tracking_anime_id_title">動畫 ID 偏好</string>
     <string name="settings_tracking_anime_id_subtitle">選擇哪個外部 ID 作為動畫項目的主要識別碼。</string>
@@ -220,17 +215,17 @@
     <string name="settings_simkl_sync_info_docs">閱讀 Simkl 同步指南</string>
     <string name="settings_simkl_authorization_revoked">Simkl 授權已被撤銷。請重新連接。</string>
     <string name="tracking_watch_progress_dialog_subtitle">選擇 Nuvio 讀取續播與繼續觀看所用的服務。Scrobble 對所有已連接的服務仍保持啟用。</string>
-    <string name="trakt_library_source_title">媒體庫來源</string>
-    <string name="trakt_library_source_subtitle">選擇 Nuvio 讀取媒體庫所用的來源</string>
-    <string name="trakt_library_source_dialog_title">媒體庫來源</string>
-    <string name="trakt_library_source_dialog_subtitle">選擇 Nuvio 讀取媒體庫所用的服務。播放會 Scrobble 至所有已連接的服務。</string>
-    <string name="trakt_watch_progress_title">觀看進度</string>
-    <string name="trakt_watch_progress_subtitle">選擇哪個進度來源支援續播與繼續觀看</string>
-    <string name="trakt_watch_progress_dialog_title">觀看進度</string>
-    <string name="trakt_more_like_this_source_title">更多類似內容來源</string>
-    <string name="trakt_more_like_this_source_subtitle">選擇詳細資料頁面上推薦內容的來源</string>
-    <string name="trakt_more_like_this_source_dialog_title">更多類似內容來源</string>
-    <string name="trakt_more_like_this_source_dialog_subtitle">選擇詳細資料頁面上顯示的推薦內容來源。</string>
+    <string name="tracking_library_source_title">媒體庫來源</string>
+    <string name="tracking_library_source_subtitle">選擇 Nuvio 讀取媒體庫所用的來源</string>
+    <string name="tracking_library_source_dialog_title">媒體庫來源</string>
+    <string name="tracking_library_source_dialog_subtitle">選擇 Nuvio 讀取媒體庫所用的服務。播放會 Scrobble 至所有已連接的服務。</string>
+    <string name="tracking_watch_progress_title">觀看進度</string>
+    <string name="tracking_watch_progress_subtitle">選擇哪個進度來源支援續播與繼續觀看</string>
+    <string name="tracking_watch_progress_dialog_title">觀看進度</string>
+    <string name="tracking_more_like_this_source_title">更多類似內容來源</string>
+    <string name="tracking_more_like_this_source_subtitle">選擇詳細資料頁面上推薦內容的來源</string>
+    <string name="tracking_more_like_this_source_dialog_title">更多類似內容來源</string>
+    <string name="tracking_more_like_this_source_dialog_subtitle">選擇詳細資料頁面上顯示的推薦內容來源。</string>
     <string name="subtitle_language_unknown">未知</string>
     <string name="player_next_episode">下一集</string>
     <string name="player_next_episode_finding_source">正在尋找來源…</string>
@@ -339,7 +334,6 @@
     <string name="meta_section_cast_description">主要演員名單。</string>
     <string name="meta_section_collection_description">相關合集或系列列。</string>
     <string name="meta_section_collection_title">合集</string>
-    <string name="meta_section_comments_description">Trakt 評論區段。</string>
     <string name="meta_section_details_description">片長、狀態、上映日期、語言與相關資訊。</string>
     <string name="meta_section_details_title">詳細資料</string>
     <string name="meta_section_episodes_description">影集的季與集數清單。</string>
@@ -396,24 +390,6 @@
     <string name="profile_pin_set_requires_internet">請連接網際網路以設定 PIN。</string>
     <string name="streams_failed_to_load_scraper">無法載入 %1$s</string>
     <string name="source_embedded">內嵌</string>
-    <string name="trakt_authorization_denied">授權被拒絕</string>
-    <string name="trakt_authorization_expired_reconnect">你的 Trakt 授權已失效。請重新連接你的 Trakt 帳戶。</string>
-    <string name="trakt_library_load_failed">無法載入 Trakt 媒體庫</string>
-    <string name="trakt_list_fallback_title">清單 %1$d</string>
-    <string name="trakt_progress_load_failed">無法載入 Trakt 進度</string>
-    <string name="trakt_sign_in_complete_failed">無法完成 Trakt 登入</string>
-    <string name="trakt_user_fallback">Trakt 使用者</string>
-    <string name="trakt_watchlist">願望清單</string>
-    <!-- Trakt 媒體庫同步錯誤 -->
-    <string name="trakt_error_authorization_expired">Trakt 授權已過期</string>
-    <string name="trakt_error_list_not_found">找不到 Trakt 清單</string>
-    <string name="trakt_error_list_limit_reached">已達到 Trakt 清單上限</string>
-    <string name="trakt_error_rate_limit_reached">已達到 Trakt 速率限制</string>
-    <string name="trakt_error_request_failed">Trakt 請求失敗</string>
-    <string name="trakt_error_add_watchlist_failed">無法新增至 Trakt 願望清單</string>
-    <string name="trakt_error_add_list_failed">無法新增至 Trakt 清單</string>
-    <string name="trakt_error_missing_ids">缺少相容的 Trakt ID</string>
-    <string name="trakt_error_empty_response">空白回應內容</string>
     <string name="generic_trailer">預告片</string>
     <string name="generic_unknown">未知</string>
     <string name="generic_addon">附加元件</string>
@@ -427,11 +403,8 @@
     <string name="collections_import_error_folder_duplicate_id">資料夾 id '%1$s' 在 '%2$s' 中被使用多次。</string>
     <string name="collections_import_error_folder_blank_title">'%2$s' 中的資料夾 '%1$s' 標題為空白。</string>
     <string name="collections_import_error_source_blank_fields">資料夾 '%2$s' 中的來源 %1$d 有空白欄位。</string>
-    <string name="collections_import_error_trakt_list_id">資料夾 '%2$s' 中的來源 %1$d 缺少 Trakt 清單 ID。</string>
     <string name="collections_import_error_invalid_json">無效的 JSON：%1$s</string>
     <string name="collections_folder_addon_not_found">找不到附加元件：%1$s</string>
-    <string name="collections_folder_trakt_movie_list">Trakt 電影清單</string>
-    <string name="collections_folder_trakt_series_list">Trakt 影集清單</string>
     <string name="downloads_enqueue_missing_url">沒有可用的直接串流連結</string>
     <string name="downloads_enqueue_replaced">已取代先前的下載</string>
     <string name="downloads_enqueue_started">下載已開始</string>
@@ -534,14 +507,10 @@
     <string name="submit_intro_segment_outro">片尾</string>
     <!-- iOS 進階播放 -->
     <!-- 收藏編輯器 -->
-    <string name="collections_editor_resolved_trakt_list">已解析的 Trakt 清單</string>
     <string name="collections_editor_tmdb_discover">TMDB 探索</string>
     <!-- 收藏編輯器錯誤訊息 -->
-    <string name="collections_editor_trakt_input_required">請輸入 Trakt 清單名稱、URL 或 ID</string>
     <string name="collections_editor_tmdb_invalid_id_error">請輸入有效的 TMDB ID 或 URL。</string>
     <string name="collections_editor_tmdb_load_error">無法載入 TMDB 來源</string>
-    <string name="collections_editor_trakt_id_url_required">請輸入 Trakt 清單 ID 或 URL</string>
-    <string name="collections_editor_trakt_load_error">無法載入 Trakt 清單</string>
     <!-- 收藏編輯器 TMDB 國家標籤 -->
     <!-- 收藏編輯器媒體類型後綴（附加至來源標題） -->
     <string name="collections_editor_media_movies_suffix">電影</string>
@@ -566,18 +535,6 @@
     <string name="collections_tmdb_network_not_found">找不到 TMDB 串流媒體</string>
     <string name="collections_tmdb_person_credits_not_found">找不到 TMDB 人物作品</string>
     <string name="collections_tmdb_person_not_found">找不到 TMDB 人物</string>
-    <string name="collections_trakt_credentials_missing">缺少 Trakt 憑證。</string>
-    <string name="collections_trakt_error_with_code">%1$s（%2$d）</string>
-    <string name="collections_trakt_invalid_list_id_or_url">請輸入有效的 Trakt 清單 ID 或 URL</string>
-    <string name="collections_trakt_list_items_count">%1$d 個項目</string>
-    <string name="collections_trakt_list_likes_count">%1$d 個讚</string>
-    <string name="collections_trakt_list_not_found_or_private">找不到 Trakt 清單或清單非公開</string>
-    <string name="collections_trakt_missing_list_id">缺少 Trakt 清單 ID</string>
-    <string name="collections_trakt_missing_numeric_id">Trakt 清單未包含數字 ID</string>
-    <string name="collections_trakt_public_list">Trakt 公開清單</string>
-    <string name="collections_trakt_rate_limit_reached">已達到 Trakt 速率限制</string>
-    <string name="collections_trakt_request_failed">Trakt 請求失敗</string>
-    <string name="details_comments_trakt_load_failed_with_code">無法載入 Trakt 評論（%1$d）</string>
     <string name="details_runtime_hours_minutes">%1$dh %2$dm</string>
     <string name="details_runtime_hours_only">%1$dh</string>
     <string name="details_runtime_minutes_only">%1$dm</string>
@@ -604,8 +561,6 @@
     <string name="submit_intro_end_time_label">結束時間（MM:SS）</string>
     <string name="submit_intro_segment_type_label">區段類型</string>
     <string name="submit_intro_start_time_label">開始時間（MM:SS）</string>
-    <string name="trakt_connected_status">已連接至 Trakt</string>
-    <string name="trakt_disconnected_status">已中斷與 Trakt 的連接</string>
     <string name="updates_download_failed_http">下載失敗，HTTP %1$d</string>
     <string name="updates_downloaded_file_missing">找不到已下載的更新檔案。</string>
     <string name="updates_empty_download_body">空白下載內容</string>
@@ -619,7 +574,6 @@
         <item quantity="other">%1$d 天後播出</item>
     </plurals>
     <!-- Pass 4 — 平台預留位置與動態標題備援 -->
-    <string name="collections_editor_trakt_list_title_format">Trakt 清單 %1$s</string>
     <string name="p2p_consent_title">P2P 串流</string>
     <string name="p2p_consent_body">此串流使用點對點（P2P）技術。啟用 P2P 即表示你確認並同意：\n\n• 你的 IP 位址將對網路中的其他對等節點可見\n• 你對所存取的內容負全部責任\n• 你確認你在所在司法管轄區擁有串流此內容的合法權利\n• Nuvio 不主機、散布或控制任何 P2P 內容\n• Nuvio 對你使用 P2P 串流所產生的任何法律後果不承擔任何責任\n\n你使用此功能完全風險自負。P2P 可隨時在設定中停用。</string>
     <string name="p2p_consent_enable">啟用 P2P</string>

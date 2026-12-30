@@ -970,7 +970,7 @@ Details extras and watched snapshots now expose the primary playback action usin
 
 The series episode selector also defaults to the resolved playback action's season, including when progress arrives after episode metadata. Manual season choices take precedence for the current title. A title-specific component key resets the choice when navigating to another series; unavailable seasons fall back to the first regular season (or Specials when that is all the metadata contains).
 
-The bridge restores MainAppContent's cloud-sync lifecycle: authenticated account/profile activation starts `WatchProgressSourceCoordinator` and `SyncManager.pullAllForProfile`, and foreground/background changes start or stop the shared periodic pull and request the shared throttled foreground refresh. Previously only focus changes triggered pulls, so focus before authentication or a later profile selection could leave Continue Watching local-only. The shared coordinator preserves Nuvio Sync/Trakt/Simkl source selection and the existing cloud merge rules; repository updates already publish Home and Home Extras events. Profile activation remains nonblocking. Lifecycle tests cover focus before sign-in, account/profile changes, background polling, guest sessions, and shutdown.
+The bridge restores MainAppContent's cloud-sync lifecycle: authenticated account/profile activation starts `WatchProgressSourceCoordinator` and `SyncManager.pullAllForProfile`, and foreground/background changes start or stop the shared periodic pull and request the shared throttled foreground refresh. Previously only focus changes triggered pulls, so focus before authentication or a later profile selection could leave Continue Watching local-only. The shared coordinator preserves Nuvio Sync/Simkl source selection and the existing cloud merge rules; repository updates already publish Home and Home Extras events. Profile activation remains nonblocking. Lifecycle tests cover focus before sign-in, account/profile changes, background polling, guest sessions, and shutdown.
 
 The earlier optional `desktop-ui/src-tauri/tauri.windows-installer.conf.json` configuration produces a separate current-user NSIS preview installation. It has been superseded for migration/release use by the MSI path: `scripts/desktop-ui/package-windows-setup.ps1` validates a prepared backend's relative classpath and bundled Java, stages it, builds the production frontend and shell with the original MSI upgrade identity, and copies the installer to `Nuvio-Setup.msi`. Pass `-BackendDirectory` to use a prepared runtime elsewhere; the default is the portable build's `resources/backend`. Generated installers are ignored by Git. Local packaging is for installed-upgrade testing and does not publish a GitHub release.
 
@@ -1343,8 +1343,7 @@ Commits: `2e2059c5`, `7b11ff6a`.
   metadata then load in the background in stages, instead of blocking the screen. Navigating away cancels
   stale loads.
 - TMDB requests are capped at 3 concurrent.
-- "More like this" tops up TMDB recommendations with TMDB "similar" titles when there are fewer than 12. If
-  Trakt returns nothing, the TMDB recommendations are kept instead of clearing the section.
+- "More like this" tops up TMDB recommendations with TMDB "similar" titles when there are fewer than 12.
 
 **Scrolling:**
 - Custom desktop fling (`DesktopFlingBehavior.kt`): a lower-friction exponential decay keeps the real release
@@ -1376,7 +1375,6 @@ Commits: `2e2059c5`, `a858b642`.
 
 | Feature | Why | How |
 |---|---|---|
-| Trakt sync UI | No Trakt credentials are shipped | The Trakt provider card, the Trakt-only "Viewing & discovery" section, the Trakt options in library/watch-progress source pickers, and their settings-search entries are commented out. Client code is kept to ease merges. Release workflows no longer require `TRAKT_CLIENT_ID/SECRET` |
 | TV/device-link login ("six-character codes") | Backend RPCs (`start_device_login_session`, `poll_tv_login_session`) and the `tv-logins-exchange` function don't exist here | `ServerConfiguration` sets `tvLogin = false`. The RPCs are excluded from the contract check. Client code is kept |
 
 Commits: `aa65e2a1`, `e50b2d73`.
@@ -1416,7 +1414,7 @@ Commits: `2e2059c5`, `a858b642`, `93678608`, `d18426ff`.
 - `pr-template-check.yml` (upstream's PR-template/contribution-policy gate) is disabled on this fork with an
   `if: github.repository == 'NuvioMedia/NuvioDesktop'` guard, so it's skipped here but unchanged for upstream.
 - `update-store-source.yml` no longer runs on desktop releases: it always failed looking for an `.ipa`.
-- `scripts/linux/configure-desktop-runtime.sh` no longer requires Sentry/Trakt secrets.
+- `scripts/linux/configure-desktop-runtime.sh` no longer requires Sentry secrets.
 - `buildWindowsPlayerBridge` is a typed, configuration-cache-compatible task that rebuilds when its inputs
   change. Upstream used a plain `Exec` that only ran if the DLL was missing.
 - `jdk.management` is added to the bundled runtime modules (needed for physical-RAM cache sizing and startup
@@ -1438,7 +1436,7 @@ The React rewrite's Settings hold popup follows Kotlin `ProfilePopupContent`: re
   instrumentation (§11).
 - `PlayerControlsAction.KeyboardHoldSpeedStart/End` (and their mapping in `NativePlayerController`) are dead code
   since upstream's hold-to-speed replaced the fork's (§6). Remove them, or keep them to reduce merge friction.
-- Several fork changes deliberately comment code out instead of deleting it (Trakt UI, debrid "Sort results",
+- Several fork changes deliberately comment code out instead of deleting it (debrid "Sort results",
   TV login) to keep upstream merges simple.
 
 ### Rewrite Downloads header controls

@@ -14,9 +14,6 @@
     <string name="action_switch">تبدیل کریں</string>
     <string name="addon_title">Addons</string>
     <string name="addons_error_enter_url">Addon URL درج کریں۔</string>
-    <string name="collections_editor_trakt_load_failed">Trakt فہرست لوڈ نہیں ہو سکی</string>
-    <string name="collections_editor_trakt_no_lists_found">کوئی Trakt فہرست نہیں ملی</string>
-    <string name="collections_editor_trakt_fallback_title">Trakt فہرست %1$d</string>
     <string name="collections_folder_count">%1$d فولڈر</string>
     <string name="collections_folder_empty_items">کوئی آئٹم نہیں ملا</string>
     <string name="collections_folder_not_found">فولڈر نہیں ملا</string>
@@ -139,7 +136,6 @@
     <string name="settings_stream_badge_url_scheme_invalid">Badge URL کا آغاز http:// یا https:// سے ہونا چاہیے۔</string>
     <string name="settings_stream_badge_import_limit">آپ زیادہ سے زیادہ %1$d Badge URLs Import کر سکتے ہیں۔</string>
     <string name="settings_meta_cast">اداکار</string>
-    <string name="settings_meta_comments">تبصرے</string>
     <string name="settings_meta_episodes">اقساط</string>
     <string name="settings_meta_trailers">ٹریلرز</string>
     <string name="settings_notifications_permission_disabled">Nuvio کے لیے سسٹم نوٹیفکیشنز غیر فعال ہیں۔ الرٹس اور ٹیسٹ نوٹیفکیشنز وصول کرنے کے لیے انہیں فعال کریں۔</string>
@@ -153,7 +149,7 @@
     <string name="settings_playback_option_forced">Forced</string>
     <string name="settings_playback_option_none">کوئی نہیں</string>
     <string name="settings_playback_subtitle_background_color">پس منظر کا رنگ</string>
-    <string name="settings_trakt_failed_open_browser">Browser نہیں کھولا جا سکا</string>
+    <string name="settings_tracking_failed_open_browser">Browser نہیں کھولا جا سکا</string>
     <string name="settings_tracking_data_sources">ذرائع</string>
     <string name="settings_tracking_services">اکاؤنٹس</string>
     <string name="settings_tracking_approval_redirect">منظوری کے بعد آپ خودکار طور پر واپس آ جائیں گے۔</string>
@@ -167,7 +163,6 @@
     <string name="settings_tracking_nuvio_progress_description">Nuvio Sync میں محفوظ progress سے دوبارہ شروع کریں۔</string>
     <string name="settings_tracking_simkl_progress_description">Simkl کی playback progress سے دوبارہ شروع کریں۔</string>
     <string name="settings_tracking_tmdb_recommendations_description">Details صفحات پر TMDB recommendations استعمال کریں۔</string>
-    <string name="settings_tracking_trakt_recommendations_description">Trakt سے ذاتی نوعیت کی متعلقہ تجاویز استعمال کریں۔</string>
     <string name="settings_tracking_simkl_recommendations_description">تفصیلات کے صفحات پر Simkl سے ملتے جلتے عنوانات اور کمیونٹی کی سفارشات استعمال کریں۔</string>
     <string name="settings_tracking_anime_id_title">Anime ID ترجیح</string>
     <string name="settings_tracking_anime_id_subtitle">منتخب کریں کہ Anime entries کے لیے کون سی external ID بنیادی شناخت کے طور پر استعمال ہو۔</string>
@@ -205,17 +200,17 @@
     <string name="settings_simkl_sync_info_docs">Simkl Sync guide پڑھیں</string>
     <string name="settings_simkl_authorization_revoked">Simkl authorization منسوخ ہو گئی ہے۔ دوبارہ کنیکٹ کریں۔</string>
     <string name="tracking_watch_progress_dialog_subtitle">وہ سروس منتخب کریں جس سے Nuvio وہیں سے جاری رکھنے اور دیکھنا جاری رکھیں کے لیے معلومات پڑھتا ہے۔ Scrobbling ہر منسلک سروس کے لیے فعال رہے گی۔</string>
-    <string name="trakt_library_source_title">لائبریری کا ماخذ</string>
-    <string name="trakt_library_source_subtitle">منتخب کریں کہ Nuvio آپ کی لائبریری کے لیے کون سا ماخذ استعمال کرے</string>
-    <string name="trakt_library_source_dialog_title">لائبریری کا ماخذ</string>
-    <string name="trakt_library_source_dialog_subtitle">وہ سروس منتخب کریں جسے Nuvio آپ کی لائبریری کے لیے استعمال کرے۔ پلے بیک ہر منسلک سروس پر Scrobble ہوتا رہے گا۔</string>
-    <string name="trakt_watch_progress_title">دیکھنے کی پیش رفت</string>
-    <string name="trakt_watch_progress_subtitle">منتخب کریں کہ دوبارہ وہیں سے شروع کرنے اور دیکھنا جاری رکھنے کے لیے کون سا ماخذ استعمال ہو</string>
-    <string name="trakt_watch_progress_dialog_title">دیکھنے کی پیش رفت</string>
-    <string name="trakt_more_like_this_source_title">اسی جیسی مزید تجاویز کا ماخذ</string>
-    <string name="trakt_more_like_this_source_subtitle">منتخب کریں کہ تفصیلات کے صفحات پر تجاویز کہاں سے آئیں</string>
-    <string name="trakt_more_like_this_source_dialog_title">اسی جیسی مزید تجاویز کا ماخذ</string>
-    <string name="trakt_more_like_this_source_dialog_subtitle">تفصیلات کے صفحات پر دکھائی جانے والی تجاویز کا ماخذ منتخب کریں۔</string>
+    <string name="tracking_library_source_title">لائبریری کا ماخذ</string>
+    <string name="tracking_library_source_subtitle">منتخب کریں کہ Nuvio آپ کی لائبریری کے لیے کون سا ماخذ استعمال کرے</string>
+    <string name="tracking_library_source_dialog_title">لائبریری کا ماخذ</string>
+    <string name="tracking_library_source_dialog_subtitle">وہ سروس منتخب کریں جسے Nuvio آپ کی لائبریری کے لیے استعمال کرے۔ پلے بیک ہر منسلک سروس پر Scrobble ہوتا رہے گا۔</string>
+    <string name="tracking_watch_progress_title">دیکھنے کی پیش رفت</string>
+    <string name="tracking_watch_progress_subtitle">منتخب کریں کہ دوبارہ وہیں سے شروع کرنے اور دیکھنا جاری رکھنے کے لیے کون سا ماخذ استعمال ہو</string>
+    <string name="tracking_watch_progress_dialog_title">دیکھنے کی پیش رفت</string>
+    <string name="tracking_more_like_this_source_title">اسی جیسی مزید تجاویز کا ماخذ</string>
+    <string name="tracking_more_like_this_source_subtitle">منتخب کریں کہ تفصیلات کے صفحات پر تجاویز کہاں سے آئیں</string>
+    <string name="tracking_more_like_this_source_dialog_title">اسی جیسی مزید تجاویز کا ماخذ</string>
+    <string name="tracking_more_like_this_source_dialog_subtitle">تفصیلات کے صفحات پر دکھائی جانے والی تجاویز کا ماخذ منتخب کریں۔</string>
     <string name="subtitle_language_unknown">نامعلوم</string>
     <string name="player_next_episode">اگلی قسط</string>
     <string name="player_next_episode_finding_source">ماخذ تلاش کیا جا رہا ہے…</string>
@@ -316,7 +311,6 @@
     <string name="meta_section_cast_description">مرکزی اداکاروں کی فہرست۔</string>
     <string name="meta_section_collection_description">متعلقہ کلیکشن یا فرنچائز کی قطار۔</string>
     <string name="meta_section_collection_title">کلیکشن</string>
-    <string name="meta_section_comments_description">Trakt comments سیکشن۔</string>
     <string name="meta_section_details_description">دورانیہ، حالت، ریلیز، زبان اور متعلقہ معلومات۔</string>
     <string name="meta_section_details_title">تفصیلات</string>
     <string name="meta_section_episodes_description">سیریز کے سیزنز اور اقساط کی فہرست۔</string>
@@ -364,24 +358,6 @@
     <string name="profile_pin_set_requires_internet">PIN سیٹ کرنے کے لیے انٹرنیٹ سے کنیکٹ کریں۔</string>
     <string name="streams_failed_to_load_scraper">%1$s لوڈ نہیں ہو سکا</string>
     <string name="source_embedded">ایمبیڈڈ</string>
-    <string name="trakt_authorization_denied">اجازت مسترد کر دی گئی</string>
-    <string name="trakt_authorization_expired_reconnect">آپ کی Trakt اجازت اب درست نہیں رہی۔ اپنے Trakt اکاؤنٹ کو دوبارہ منسلک کریں۔</string>
-    <string name="trakt_library_load_failed">Trakt لائبریری لوڈ نہیں ہو سکی</string>
-    <string name="trakt_list_fallback_title">فہرست %1$d</string>
-    <string name="trakt_progress_load_failed">Trakt کی پیش رفت لوڈ نہیں ہو سکی</string>
-    <string name="trakt_sign_in_complete_failed">Trakt سائن اِن مکمل نہیں ہو سکا</string>
-    <string name="trakt_user_fallback">Trakt صارف</string>
-    <string name="trakt_watchlist">واچ لسٹ</string>
-    <!-- Trakt library sync errors -->
-    <string name="trakt_error_authorization_expired">Trakt اجازت کی مدت ختم ہو گئی</string>
-    <string name="trakt_error_list_not_found">Trakt فہرست نہیں ملی</string>
-    <string name="trakt_error_list_limit_reached">Trakt فہرستوں کی حد پوری ہو گئی</string>
-    <string name="trakt_error_rate_limit_reached">Trakt کی rate limit پوری ہو گئی</string>
-    <string name="trakt_error_request_failed">Trakt درخواست ناکام رہی</string>
-    <string name="trakt_error_add_watchlist_failed">Trakt واچ لسٹ میں شامل نہیں ہو سکا</string>
-    <string name="trakt_error_add_list_failed">Trakt فہرست میں شامل نہیں ہو سکا</string>
-    <string name="trakt_error_missing_ids">مطابقت رکھنے والی Trakt IDs موجود نہیں</string>
-    <string name="trakt_error_empty_response">Response body خالی ہے</string>
     <string name="generic_trailer">ٹریلر</string>
     <string name="generic_unknown">نامعلوم</string>
     <string name="generic_addon">Addon</string>
@@ -395,11 +371,8 @@
     <string name="collections_import_error_folder_duplicate_id">'%2$s' میں فولڈر ID '%1$s' ایک سے زیادہ بار استعمال ہوئی ہے۔</string>
     <string name="collections_import_error_folder_blank_title">'%2$s' میں فولڈر '%1$s' کا عنوان خالی ہے۔</string>
     <string name="collections_import_error_source_blank_fields">فولڈر '%2$s' میں ماخذ %1$d کے کچھ ضروری خانے خالی ہیں۔</string>
-    <string name="collections_import_error_trakt_list_id">فولڈر '%2$s' میں ماخذ %1$d کے لیے Trakt List ID موجود نہیں۔</string>
     <string name="collections_import_error_invalid_json">غلط JSON: %1$s</string>
     <string name="collections_folder_addon_not_found">Addon نہیں ملا: %1$s</string>
-    <string name="collections_folder_trakt_movie_list">Trakt فلموں کی فہرست</string>
-    <string name="collections_folder_trakt_series_list">Trakt سیریز کی فہرست</string>
     <string name="downloads_enqueue_missing_url">براہِ راست Stream link دستیاب نہیں</string>
     <string name="downloads_enqueue_replaced">پچھلا ڈاؤن لوڈ تبدیل کر دیا گیا</string>
     <string name="downloads_enqueue_started">ڈاؤن لوڈ شروع ہو گیا</string>
@@ -495,14 +468,10 @@
     <string name="submit_intro_segment_outro">اختتامی حصہ</string>
     <!-- iOS advanced playback -->
     <!-- Collection editor -->
-    <string name="collections_editor_resolved_trakt_list">شناخت شدہ Trakt فہرست</string>
     <string name="collections_editor_tmdb_discover">TMDB Discover</string>
     <!-- Collection editor error messages -->
-    <string name="collections_editor_trakt_input_required">Trakt فہرست کا نام، URL یا ID درج کریں</string>
     <string name="collections_editor_tmdb_invalid_id_error">درست TMDB ID یا URL درج کریں۔</string>
     <string name="collections_editor_tmdb_load_error">TMDB ماخذ لوڈ نہیں ہو سکا</string>
-    <string name="collections_editor_trakt_id_url_required">Trakt فہرست کا ID یا URL درج کریں</string>
-    <string name="collections_editor_trakt_load_error">Trakt فہرست لوڈ نہیں ہو سکی</string>
     <!-- Collection editor TMDB country chips -->
     <!-- Collection editor media type suffixes (appended to source titles) -->
     <string name="collections_editor_media_movies_suffix">فلمیں</string>
@@ -527,18 +496,6 @@
     <string name="collections_tmdb_network_not_found">TMDB نیٹ ورک نہیں ملا</string>
     <string name="collections_tmdb_person_credits_not_found">TMDB شخص کے credits نہیں ملے</string>
     <string name="collections_tmdb_person_not_found">TMDB شخص نہیں ملا</string>
-    <string name="collections_trakt_credentials_missing">Trakt credentials موجود نہیں۔</string>
-    <string name="collections_trakt_error_with_code">%1$s (%2$d)</string>
-    <string name="collections_trakt_invalid_list_id_or_url">درست Trakt List ID یا URL درج کریں</string>
-    <string name="collections_trakt_list_items_count">%1$d آئٹمز</string>
-    <string name="collections_trakt_list_likes_count">%1$d لائکس</string>
-    <string name="collections_trakt_list_not_found_or_private">Trakt فہرست نہیں ملی یا عوامی نہیں ہے</string>
-    <string name="collections_trakt_missing_list_id">Trakt List ID موجود نہیں</string>
-    <string name="collections_trakt_missing_numeric_id">Trakt فہرست میں عددی ID موجود نہیں</string>
-    <string name="collections_trakt_public_list">عوامی Trakt فہرست</string>
-    <string name="collections_trakt_rate_limit_reached">Trakt کی rate limit پوری ہو گئی</string>
-    <string name="collections_trakt_request_failed">Trakt درخواست ناکام رہی</string>
-    <string name="details_comments_trakt_load_failed_with_code">Trakt comments لوڈ نہیں ہو سکے (%1$d)</string>
     <string name="details_runtime_hours_minutes">%1$d گھنٹے %2$d منٹ</string>
     <string name="details_runtime_hours_only">%1$d گھنٹے</string>
     <string name="details_runtime_minutes_only">%1$d منٹ</string>
@@ -565,8 +522,6 @@
     <string name="submit_intro_end_time_label">اختتام کا وقت (MM:SS)</string>
     <string name="submit_intro_segment_type_label">حصے کی قسم</string>
     <string name="submit_intro_start_time_label">آغاز کا وقت (MM:SS)</string>
-    <string name="trakt_connected_status">Trakt سے منسلک ہے</string>
-    <string name="trakt_disconnected_status">Trakt سے منقطع ہے</string>
     <string name="updates_download_failed_http">ڈاؤن لوڈ ناکام ہو گیا: HTTP %1$d</string>
     <string name="updates_downloaded_file_missing">ڈاؤن لوڈ کی گئی اپ ڈیٹ فائل موجود نہیں ہے۔</string>
     <string name="updates_empty_download_body">ڈاؤن لوڈ کی Response body خالی ہے</string>
@@ -580,7 +535,6 @@
         <item quantity="other">Airs in %1$d Days</item>
     </plurals>
     <!-- Pass 4 — platform stubs and dynamic title fallbacks -->
-    <string name="collections_editor_trakt_list_title_format">Trakt فہرست %1$s</string>
     <string name="p2p_consent_title">P2P اسٹریمنگ</string>
     <string name="p2p_consent_body">یہ اسٹریم peer-to-peer (P2P) ٹیکنالوجی استعمال کرتی ہے۔ P2P فعال کرکے آپ تسلیم اور قبول کرتے ہیں کہ:\n\n• آپ کا IP address نیٹ ورک کے دوسرے peers کو نظر آئے گا\n• جس مواد تک آپ رسائی حاصل کرتے ہیں اس کی ذمہ داری صرف آپ پر ہے\n• آپ تصدیق کرتے ہیں کہ اپنے علاقے میں اس مواد کو stream کرنے کا قانونی حق رکھتے ہیں\n• Nuvio کسی P2P مواد کو host، distribute یا control نہیں کرتا\n• P2P streaming کے استعمال سے پیدا ہونے والے قانونی نتائج کی Nuvio کوئی ذمہ داری قبول نہیں کرتا\n\nآپ یہ feature مکمل طور پر اپنی ذمہ داری پر استعمال کرتے ہیں۔ P2P کو Settings میں کسی بھی وقت بند کیا جا سکتا ہے۔</string>
     <string name="p2p_consent_enable">P2P فعال کریں</string>

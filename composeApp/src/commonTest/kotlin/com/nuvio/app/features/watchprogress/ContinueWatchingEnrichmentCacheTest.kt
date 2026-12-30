@@ -9,18 +9,18 @@ class ContinueWatchingEnrichmentCacheTest {
 
     @Test
     fun `storage keys are scoped by profile and effective source`() {
-        val traktKey = ContinueWatchingEnrichmentCache.continueWatchingEnrichmentStorageKey(
+        val simklKey = ContinueWatchingEnrichmentCache.continueWatchingEnrichmentStorageKey(
             profileId = 2,
-            source = WatchProgressSource.TRAKT,
+            source = WatchProgressSource.SIMKL,
         )
         val nuvioKey = ContinueWatchingEnrichmentCache.continueWatchingEnrichmentStorageKey(
             profileId = 2,
             source = WatchProgressSource.NUVIO_SYNC,
         )
 
-        assertEquals("cw_enrichment_cache_trakt_2", traktKey)
+        assertEquals("cw_enrichment_cache_simkl_2", simklKey)
         assertEquals("cw_enrichment_cache_nuvio_sync_2", nuvioKey)
-        assertNotEquals(traktKey, nuvioKey)
+        assertNotEquals(simklKey, nuvioKey)
         assertEquals("cw_enrichment_cache_2", ContinueWatchingEnrichmentCache.legacyStorageKey(profileId = 2))
     }
 }

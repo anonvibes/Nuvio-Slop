@@ -17,7 +17,6 @@ enum class TrackingProviderId(
     val storageId: String,
     val displayName: String,
 ) {
-    TRAKT("trakt", "Trakt"),
     SIMKL("simkl", "Simkl"),
     MDBLIST("mdblist", "MDBList");
 
@@ -39,7 +38,6 @@ enum class TrackingCapability {
     PROGRESS_READ,
     PROGRESS_WRITE,
     SCROBBLE,
-    COMMENTS,
     RECOMMENDATIONS,
     RATINGS,
 }

@@ -18,8 +18,8 @@ The preview now exposes these repository-backed flows:
 
 - Sign-in/sign-up/guest, custom auth servers and capability-gated device login; profile chooser/editor, avatars/backgrounds, PINs and remember-profile settings.
 - Configurable sidebar/top navigation; home hero controls, full-width shelves, Continue Watching and Up Next; catalog paging, discovery filters and recent searches.
-- Rich details, watched title/season/episode actions, people/company/network browsing, trailers, gated comments, episode shuffle and provider-aware list membership.
-- Saved and provider cloud libraries; collection editor, folder browsing, add-on/TMDB/Trakt source pickers, presets, genres, import/export validation and replacement confirmation.
+- Rich details, watched title/season/episode actions, people/company/network browsing, trailers, episode shuffle and provider-aware list membership.
+- Saved and provider cloud libraries; collection editor, folder browsing, add-on/TMDB source pickers, presets, genres, import/export validation and replacement confirmation.
 - Stream providers, presentation badges, automatic selection with failure fallback, manual selection, data saver, P2P consent and download enqueue/replacement.
 - Downloads grouped by title with movie/series/search/status filters, pause/resume/retry/play/removal and persisted data saver rules.
 - Appearance, navigation, poster/depth/hover, home/CW, details, playback/audio/subtitles/autoplay, P2P, plugin, metadata/debrid/tracking integration and advanced settings; settings search, About and community pages.

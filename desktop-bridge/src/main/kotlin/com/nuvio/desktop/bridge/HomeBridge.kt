@@ -264,7 +264,7 @@ object HomeBridge {
         val progressSeeds = entries
             .filter { it.isEffectivelyCompleted && it.seasonNumber != null && it.episodeNumber != null && it.seasonNumber != 0 }
             .map { UpNextSeed(it.parentMetaId, it.parentMetaType, it.seasonNumber!!, it.episodeNumber!!, it.lastUpdatedEpochMs) }
-        // Trakt and MDBList send their own completed history with the progress entries.
+        // MDBList sends its own completed history with the progress entries.
         val watchedSeeds = if (providerOwnsCompletedHistory) emptyList() else watched
             .filter { it.season != null && it.episode != null && it.season != 0 }
             .map { UpNextSeed(it.id, it.type, it.season!!, it.episode!!, it.markedAtEpochMs) }

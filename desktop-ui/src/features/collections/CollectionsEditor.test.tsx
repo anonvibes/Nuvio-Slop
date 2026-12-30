@@ -42,7 +42,7 @@ describe('CollectionEditorPage folder reorder', () => {
   }
 
   it('commits one move on pointer drop and keeps keyboard reorder', async () => {
-    bridge.editor = { isNew: false, collectionId: '1', title: 'C', backdropImageUrl: null, pinToTop: false, viewMode: 'ROWS', showAllTab: false, folders, editingFolder: null, showFolderEditor: false, showCatalogPicker: false, showTmdbSourcePicker: false, showTraktSourcePicker: false, editingTraktSourceIndex: null, genrePickerSourceIndex: null, tmdbBuilderMode: 'PRESETS', tmdbInput: '', tmdbTitleInput: '', tmdbMediaType: 'MOVIE', tmdbMediaBoth: false, tmdbSortBy: 'original', tmdbFilters: {}, tmdbCompanyResults: [], tmdbCollectionResults: [], tmdbSearchError: null, traktInput: '', traktTitleInput: '', traktMediaType: 'MOVIE', traktMediaBoth: false, traktSortBy: 'rank', traktSortHow: 'asc', traktSearchResults: [], traktTrendingResults: [], traktPopularResults: [], traktSearchError: null, availableCatalogs: [] };
+    bridge.editor = { isNew: false, collectionId: '1', title: 'C', backdropImageUrl: null, pinToTop: false, viewMode: 'ROWS', showAllTab: false, folders, editingFolder: null, showFolderEditor: false, showCatalogPicker: false, showTmdbSourcePicker: false, genrePickerSourceIndex: null, tmdbBuilderMode: 'PRESETS', tmdbInput: '', tmdbTitleInput: '', tmdbMediaType: 'MOVIE', tmdbMediaBoth: false, tmdbSortBy: 'original', tmdbFilters: {}, tmdbCompanyResults: [], tmdbCollectionResults: [], tmdbSearchError: null, availableCatalogs: [] };
     bridge.call.mockClear();
     render(page());
     layoutRows();

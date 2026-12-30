@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="trakt_more_like_this_source_title">இதைப் போன்றவற்றுக்கான ஆதாரம்</string>
-    <string name="trakt_more_like_this_source_subtitle">விவரப் பக்கங்களில் பரிந்துரைகள் எங்கிருந்து வர வேண்டும் என்பதைத் தேர்ந்தெடுக்கவும்</string>
-    <string name="trakt_more_like_this_source_dialog_title">இதைப் போன்றவற்றுக்கான ஆதாரம்</string>
-    <string name="trakt_more_like_this_source_dialog_subtitle">விவரப் பக்கங்களில் காட்டப்படும் பரிந்துரைகளுக்கான ஆதாரத்தைத் தேர்ந்தெடுக்கவும்.</string>
+    <string name="tracking_more_like_this_source_title">இதைப் போன்றவற்றுக்கான ஆதாரம்</string>
+    <string name="tracking_more_like_this_source_subtitle">விவரப் பக்கங்களில் பரிந்துரைகள் எங்கிருந்து வர வேண்டும் என்பதைத் தேர்ந்தெடுக்கவும்</string>
+    <string name="tracking_more_like_this_source_dialog_title">இதைப் போன்றவற்றுக்கான ஆதாரம்</string>
+    <string name="tracking_more_like_this_source_dialog_subtitle">விவரப் பக்கங்களில் காட்டப்படும் பரிந்துரைகளுக்கான ஆதாரத்தைத் தேர்ந்தெடுக்கவும்.</string>
     <string name="subtitle_language_unknown">தெரியவில்லை</string>
     <string name="player_next_episode">அடுத்த எபிசோடு</string>
     <string name="player_next_episode_finding_source">ஆதாரத்தைத் தேடுகிறது…</string>

@@ -49,11 +49,12 @@ data class CollectionSource(
     val isTmdb: Boolean
         get() = provider.equals("tmdb", ignoreCase = true)
 
-    val isTrakt: Boolean
+    /** A list from a service this app no longer reads. Kept and synced as saved, never loaded. */
+    val isUnsupported: Boolean
         get() = provider.equals("trakt", ignoreCase = true)
 
     fun addonCatalogSource(): CollectionCatalogSource? {
-        if (isTmdb || isTrakt) return null
+        if (isTmdb || isUnsupported) return null
         val sourceAddonId = addonId?.takeIf { it.isNotBlank() } ?: return null
         val sourceType = type?.takeIf { it.isNotBlank() } ?: return null
         val sourceCatalogId = catalogId?.takeIf { it.isNotBlank() } ?: return null
@@ -72,17 +73,12 @@ internal fun CollectionSource.catalogRouteKey(): String =
             "tmdb_${tmdbSourceType}_${tmdbId}_${mediaType}_${sortBy}_${filters.hashCode()}"
         }
 
-        isTrakt -> {
-            "trakt_${traktListId}_${mediaType}_${TraktListSort.normalize(sortBy)}_${TraktSortHow.normalize(sortHow)}"
-        }
+        isUnsupported -> "${provider}_${traktListId}_${mediaType}_${sortBy}_${sortHow}"
 
         else -> {
             "addon_${addonId}_${type}_${catalogId}_${genre.orEmpty()}"
         }
     }
-
-internal fun CollectionSource.hasInvalidTraktListId(): Boolean =
-    isTrakt && (traktListId == null || traktListId <= 0L)
 
 @Serializable
 enum class TmdbCollectionSourceType {
@@ -116,36 +112,6 @@ enum class TmdbCollectionSort(val value: String) {
     VOTE_COUNT_DESC("vote_count.desc"),
     RELEASE_DATE_DESC("primary_release_date.desc"),
     FIRST_AIR_DATE_DESC("first_air_date.desc"),
-}
-
-enum class TraktListSort(val value: String) {
-    RANK("rank"),
-    ADDED("added"),
-    TITLE("title"),
-    RELEASED("released"),
-    RUNTIME("runtime"),
-    POPULARITY("popularity"),
-    PERCENTAGE("percentage"),
-    VOTES("votes");
-
-    companion object {
-        fun normalize(value: String?): String {
-            val raw = value?.trim()?.lowercase().orEmpty()
-            return entries.firstOrNull { it.value == raw }?.value ?: RANK.value
-        }
-    }
-}
-
-enum class TraktSortHow(val value: String) {
-    ASC("asc"),
-    DESC("desc");
-
-    companion object {
-        fun normalize(value: String?): String {
-            val raw = value?.trim()?.lowercase().orEmpty()
-            return entries.firstOrNull { it.value == raw }?.value ?: ASC.value
-        }
-    }
 }
 
 @Immutable

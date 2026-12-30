@@ -21,7 +21,7 @@ import com.nuvio.app.features.tracking.TrackingRatings
 import com.nuvio.app.features.tracking.WatchProgressSource
 import com.nuvio.app.features.tracking.effectiveLibrarySourceMode
 import com.nuvio.app.features.tracking.effectiveWatchProgressSource
-import com.nuvio.app.features.trakt.MoreLikeThisSourcePreference
+import com.nuvio.app.features.tracking.MoreLikeThisSourcePreference
 import com.nuvio.app.features.settings.effectiveTrackingRecommendationsSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
@@ -421,7 +421,7 @@ object IntegrationsBridge {
             (id == TrackingProviderId.SIMKL && simklConnected) || (id == TrackingProviderId.MDBLIST && mdbConnected)
         val effectiveLibrary = effectiveLibrarySourceMode(state.librarySourceMode, ::isConnected)
         val effectiveProgress = effectiveWatchProgressSource(state.watchProgressSource, ::isConnected)
-        val effectiveMoreLikeThis = effectiveTrackingRecommendationsSource(state.moreLikeThisSource, traktConnected = false)
+        val effectiveMoreLikeThis = effectiveTrackingRecommendationsSource(state.moreLikeThisSource)
         return buildJsonObject {
             put("librarySourceMode", state.librarySourceMode.name); put("effectiveLibrarySourceMode", effectiveLibrary.name)
             put("watchProgressSource", state.watchProgressSource.name); put("effectiveWatchProgressSource", effectiveProgress.name)
@@ -431,7 +431,7 @@ object IntegrationsBridge {
             // disconnected falls back to Off.
             put("ratingSource", state.ratingSource?.name ?: "OFF")
             put("effectiveRatingSource", state.ratingSource?.takeIf(::isConnected)?.name ?: "OFF")
-            put("simklConnected", simklConnected); put("mdblistConnected", mdbConnected); put("traktAvailable", false)
+            put("simklConnected", simklConnected); put("mdblistConnected", mdbConnected)
             val transition = WatchProgressSourceCoordinator.uiState.value
             put("isRefreshingProgress", transition.isRefreshing)
             put("lastProgressRefreshSucceeded", transition.lastRefreshSucceeded?.let(::JsonPrimitive) ?: JsonNull)
@@ -457,7 +457,6 @@ object IntegrationsBridge {
             }
             "moreLikeThisSource" -> {
                 val source = enumValue<MoreLikeThisSourcePreference>(value.asString(key))
-                if (source == MoreLikeThisSourcePreference.TRAKT) unsupported("Trakt recommendations are disabled in this app build")
                 if (source == MoreLikeThisSourcePreference.SIMKL && !simklConnected) throw BridgeFeatureException("ACCOUNT_REQUIRED", "Connect Simkl before choosing it as a recommendation source")
                 TrackingSettingsRepository.setMoreLikeThisSource(source)
             }
@@ -468,7 +467,6 @@ object IntegrationsBridge {
                     null -> Unit
                     TrackingProviderId.SIMKL -> if (!simklConnected) throw BridgeFeatureException("ACCOUNT_REQUIRED", "Connect Simkl before choosing it as the ratings source")
                     TrackingProviderId.MDBLIST -> if (!mdbConnected) throw BridgeFeatureException("ACCOUNT_REQUIRED", "Connect an MDBList account before choosing it as the ratings source")
-                    TrackingProviderId.TRAKT -> unsupported("Trakt ratings are disabled in this app build")
                 }
                 TrackingRatings.setSource(source)
             }
@@ -490,7 +488,6 @@ object IntegrationsBridge {
         when (name) {
             "SIMKL" -> if (!simklConnected) throw BridgeFeatureException("ACCOUNT_REQUIRED", "Connect Simkl before selecting it as a data source")
             "MDBLIST" -> if (!mdbConnected) throw BridgeFeatureException("ACCOUNT_REQUIRED", "Connect an MDBList account before selecting it as a data source")
-            "TRAKT" -> unsupported("Trakt tracking is disabled in this app build")
         }
     }
 

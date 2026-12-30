@@ -110,7 +110,7 @@ internal fun sortLibraryItems(
 ): List<LibraryItem> =
     when (effectiveLibrarySortOption(selected, sourceMode)) {
         LibrarySortOption.DEFAULT -> items.sortedWith(
-            compareBy<LibraryItem> { it.listRanks[listKey] ?: it.traktRank ?: Int.MAX_VALUE }
+            compareBy<LibraryItem> { it.listRanks[listKey] ?: Int.MAX_VALUE }
                 .thenByDescending { it.savedAtEpochMs }
                 .thenByTitle(),
         )

@@ -4,13 +4,9 @@
     <string name="submit_intro_segment_intro">Intro</string>
     <string name="submit_intro_segment_recap">Recap</string>
     <string name="submit_intro_segment_outro">Outro</string>
-    <string name="collections_editor_resolved_trakt_list">கண்டறியப்பட்ட Trakt பட்டியல்</string>
     <string name="collections_editor_tmdb_discover">TMDB கண்டறிதல்</string>
-    <string name="collections_editor_trakt_input_required">Trakt பட்டியல் பெயர், URL அல்லது ID-ஐ உள்ளிடவும்</string>
     <string name="collections_editor_tmdb_invalid_id_error">சரியான TMDB ID அல்லது URL-ஐ உள்ளிடவும்.</string>
     <string name="collections_editor_tmdb_load_error">TMDB ஆதாரத்தை ஏற்ற முடியவில்லை</string>
-    <string name="collections_editor_trakt_id_url_required">Trakt பட்டியல் ID அல்லது URL-ஐ உள்ளிடவும்</string>
-    <string name="collections_editor_trakt_load_error">Trakt பட்டியலை ஏற்ற முடியவில்லை</string>
     <string name="collections_editor_media_movies_suffix">திரைப்படங்கள்</string>
     <string name="collections_editor_media_series_suffix">தொடர்கள்</string>
     <string name="cloud_library_playback_disabled">கிளவுட் நூலகம் முடக்கப்பட்டுள்ளது.</string>

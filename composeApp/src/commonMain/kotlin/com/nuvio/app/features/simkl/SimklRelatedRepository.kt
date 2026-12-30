@@ -5,7 +5,7 @@ import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.PosterShape
 import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.player.skip.SimklIdResolver
-import com.nuvio.app.features.trakt.TraktSettingsRepository
+import com.nuvio.app.features.tracking.TrackingSettingsRepository
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -142,7 +142,7 @@ object SimklRelatedRepository {
     private fun resolveContentId(ids: SimklRelatedIdsDto?, type: String?): String? {
         if (ids == null) return null
         if (type?.trim()?.lowercase() == "anime") {
-            when (TraktSettingsRepository.uiState.value.simklAnimeIdPreference) {
+            when (TrackingSettingsRepository.uiState.value.simklAnimeIdPreference) {
                 SimklAnimeIdPreference.MAL -> {
                     ids.mal?.takeIf(String::isNotBlank)?.let { return "mal:$it" }
                     ids.kitsu?.takeIf(String::isNotBlank)?.let { return "kitsu:$it" }

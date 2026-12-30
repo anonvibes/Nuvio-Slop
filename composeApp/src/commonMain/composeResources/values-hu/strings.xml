@@ -14,9 +14,6 @@
     <string name="action_switch">Váltás</string>
     <string name="addon_title">Kiegészítők</string>
     <string name="addons_error_enter_url">Adj meg egy kiegészítő-URL-t.</string>
-    <string name="collections_editor_trakt_load_failed">Nem sikerült betölteni a Trakt-listát</string>
-    <string name="collections_editor_trakt_no_lists_found">Nem találhatók Trakt-listák</string>
-    <string name="collections_editor_trakt_fallback_title">Trakt-lista (%1$d)</string>
     <string name="collections_folder_count">%1$d mappa</string>
     <string name="collections_folder_empty_items">Nem találhatók elemek</string>
     <string name="collections_folder_not_found">A mappa nem található</string>
@@ -168,7 +165,6 @@
     <string name="settings_stream_badge_url_scheme_invalid">A jelvény URL-jének http:// vagy https:// sémával kell kezdődnie.</string>
     <string name="settings_stream_badge_import_limit">Legfeljebb %1$d jelvény-URL-t importálhatsz.</string>
     <string name="settings_meta_cast">Szereplők</string>
-    <string name="settings_meta_comments">Hozzászólások</string>
     <string name="settings_meta_episodes">Epizódok</string>
     <string name="settings_meta_trailers">Előzetesek</string>
     <string name="settings_notifications_permission_disabled">A rendszerértesítések le vannak tiltva a Nuvio számára. Engedélyezd őket az értesítések és a tesztértesítések fogadásához.</string>
@@ -187,7 +183,7 @@
     <string name="settings_playback_night_mode_light">Enyhe</string>
     <string name="settings_playback_night_mode_medium">Közepes</string>
     <string name="settings_playback_night_mode_strong">Erős</string>
-    <string name="settings_trakt_failed_open_browser">Nem sikerült megnyitni a böngészőt</string>
+    <string name="settings_tracking_failed_open_browser">Nem sikerült megnyitni a böngészőt</string>
     <string name="settings_tracking_data_sources">Források</string>
     <string name="settings_tracking_services">Fiókok</string>
     <string name="settings_tracking_approval_redirect">Jóváhagyás után automatikusan visszairányítunk az alkalmazásba.</string>
@@ -201,7 +197,6 @@
     <string name="settings_tracking_nuvio_progress_description">Folytatás a Nuvio Sync által tárolt előrehaladással.</string>
     <string name="settings_tracking_simkl_progress_description">Folytatás a Simklből származó lejátszási előrehaladással.</string>
     <string name="settings_tracking_tmdb_recommendations_description">TMDB-ajánlások használata az adatlapon.</string>
-    <string name="settings_tracking_trakt_recommendations_description">Személyre szabott kapcsolódó címek használata a Traktból.</string>
     <string name="settings_tracking_simkl_recommendations_description">Hasonló címek és közösségi ajánlások használata a Simklről.</string>
     <string name="settings_tracking_anime_id_title">Előnyben részesített animeazonosító</string>
     <string name="settings_tracking_anime_id_subtitle">Válaszd ki, melyik külső azonosító legyen az animék elsődleges azonosítója.</string>
@@ -243,17 +238,17 @@
     <string name="settings_simkl_sync_info_docs">Olvasd el a Simkl-szinkronizálási útmutatót</string>
     <string name="settings_simkl_authorization_revoked">A Simkl visszavonta az engedélyt. Csatlakoztasd újra.</string>
     <string name="tracking_watch_progress_dialog_subtitle">Válaszd ki, melyik szolgáltatás alapján tudja a Nuvio, hol hagytad abba a lejátszást, és mi kerüljön a Nézés folytatása sorba. A lejátszási adatokat minden csatlakoztatott szolgáltatás megkapja (scrobbling).</string>
-    <string name="trakt_library_source_title">Könyvtár forrása</string>
-    <string name="trakt_library_source_subtitle">Válaszd ki, melyik forrásból olvassa a Nuvio a Könyvtáradat</string>
-    <string name="trakt_library_source_dialog_title">Könyvtár forrása</string>
-    <string name="trakt_library_source_dialog_subtitle">Válaszd ki, melyik szolgáltatásból olvassa a Nuvio a Könyvtáradat. A lejátszási adatokat minden csatlakoztatott szolgáltatás megkapja (scrobbling).</string>
-    <string name="trakt_watch_progress_title">Megtekintési előrehaladás</string>
-    <string name="trakt_watch_progress_subtitle">Válaszd ki, melyik forrás vezérelje a lejátszás folytatását és a Nézés folytatása sort</string>
-    <string name="trakt_watch_progress_dialog_title">Megtekintési előrehaladás</string>
-    <string name="trakt_more_like_this_source_title">„Hasonló tartalmak” forrása</string>
-    <string name="trakt_more_like_this_source_subtitle">Válaszd ki, honnan származzanak az ajánlások az adatlapokon</string>
-    <string name="trakt_more_like_this_source_dialog_title">„Hasonló tartalmak” forrása</string>
-    <string name="trakt_more_like_this_source_dialog_subtitle">Válaszd ki az adatlapokon megjelenő ajánlások forrását.</string>
+    <string name="tracking_library_source_title">Könyvtár forrása</string>
+    <string name="tracking_library_source_subtitle">Válaszd ki, melyik forrásból olvassa a Nuvio a Könyvtáradat</string>
+    <string name="tracking_library_source_dialog_title">Könyvtár forrása</string>
+    <string name="tracking_library_source_dialog_subtitle">Válaszd ki, melyik szolgáltatásból olvassa a Nuvio a Könyvtáradat. A lejátszási adatokat minden csatlakoztatott szolgáltatás megkapja (scrobbling).</string>
+    <string name="tracking_watch_progress_title">Megtekintési előrehaladás</string>
+    <string name="tracking_watch_progress_subtitle">Válaszd ki, melyik forrás vezérelje a lejátszás folytatását és a Nézés folytatása sort</string>
+    <string name="tracking_watch_progress_dialog_title">Megtekintési előrehaladás</string>
+    <string name="tracking_more_like_this_source_title">„Hasonló tartalmak” forrása</string>
+    <string name="tracking_more_like_this_source_subtitle">Válaszd ki, honnan származzanak az ajánlások az adatlapokon</string>
+    <string name="tracking_more_like_this_source_dialog_title">„Hasonló tartalmak” forrása</string>
+    <string name="tracking_more_like_this_source_dialog_subtitle">Válaszd ki az adatlapokon megjelenő ajánlások forrását.</string>
     <string name="subtitle_language_unknown">Ismeretlen</string>
     <string name="player_next_episode">Következő epizód</string>
     <string name="player_next_episode_finding_source">Forrás keresése...</string>
@@ -362,7 +357,6 @@
     <string name="meta_section_cast_description">Főbb szereplők listája.</string>
     <string name="meta_section_collection_description">Kapcsolódó gyűjtemények vagy franchise-ok sora.</string>
     <string name="meta_section_collection_title">Gyűjtemény</string>
-    <string name="meta_section_comments_description">Trakt-hozzászólások.</string>
     <string name="meta_section_details_description">Játékidő, állapot, megjelenés, nyelv és kapcsolódó információk.</string>
     <string name="meta_section_details_title">Részletek</string>
     <string name="meta_section_episodes_description">Évadok és epizódok listája a sorozatoknál.</string>
@@ -419,24 +413,6 @@
     <string name="profile_pin_set_requires_internet">Csatlakozz az internetre a PIN-kód beállításához.</string>
     <string name="streams_failed_to_load_scraper">Nem sikerült betölteni: %1$s</string>
     <string name="source_embedded">Beágyazott</string>
-    <string name="trakt_authorization_denied">Engedélyezés megtagadva</string>
-    <string name="trakt_authorization_expired_reconnect">A Trakt-engedélyed már nem érvényes. Csatlakoztasd újra a Trakt-fiókodat.</string>
-    <string name="trakt_library_load_failed">Nem sikerült betölteni a Trakt-könyvtárat</string>
-    <string name="trakt_list_fallback_title">Lista (%1$d)</string>
-    <string name="trakt_progress_load_failed">Nem sikerült betölteni a Trakt-előrehaladást</string>
-    <string name="trakt_sign_in_complete_failed">Nem sikerült befejezni a Trakt-bejelentkezést</string>
-    <string name="trakt_user_fallback">Trakt-felhasználó</string>
-    <string name="trakt_watchlist">Megnézendők</string>
-    <!-- Trakt library sync errors -->
-    <string name="trakt_error_authorization_expired">A Trakt-engedélyezés lejárt</string>
-    <string name="trakt_error_list_not_found">A Trakt-lista nem található</string>
-    <string name="trakt_error_list_limit_reached">Elérted a Trakt-listák maximális számát</string>
-    <string name="trakt_error_rate_limit_reached">A Trakt lekérdezési korlátja kimerült</string>
-    <string name="trakt_error_request_failed">A Trakt-kérés meghiúsult</string>
-    <string name="trakt_error_add_watchlist_failed">Nem sikerült hozzáadni a Trakt-megnézendők listájához</string>
-    <string name="trakt_error_add_list_failed">Nem sikerült hozzáadni a Trakt-listához</string>
-    <string name="trakt_error_missing_ids">Hiányzó kompatibilis Trakt-azonosítók</string>
-    <string name="trakt_error_empty_response">Üres választörzs (body)</string>
     <string name="generic_trailer">Előzetes</string>
     <string name="generic_unknown">Ismeretlen</string>
     <string name="generic_addon">Kiegészítő</string>
@@ -450,11 +426,8 @@
     <string name="collections_import_error_folder_duplicate_id">A(z) „%1$s” mappaazonosító többször szerepel a(z) „%2$s” gyűjteményben.</string>
     <string name="collections_import_error_folder_blank_title">A(z) „%2$s” gyűjteményben a(z) „%1$s” mappa címe üres.</string>
     <string name="collections_import_error_source_blank_fields">A(z) „%2$s” mappa %1$d. forrásának egyes mezői üresek.</string>
-    <string name="collections_import_error_trakt_list_id">A(z) „%2$s” mappa %1$d. forrásából hiányzik a Trakt-lista-azonosító.</string>
     <string name="collections_import_error_invalid_json">Érvénytelen JSON: %1$s</string>
     <string name="collections_folder_addon_not_found">A kiegészítő nem található: %1$s</string>
-    <string name="collections_folder_trakt_movie_list">Trakt-filmlista</string>
-    <string name="collections_folder_trakt_series_list">Trakt-sorozatlista</string>
     <string name="downloads_enqueue_missing_url">Nem érhető el közvetlen streamlink</string>
     <string name="downloads_enqueue_replaced">Az előző letöltés lecserélve</string>
     <string name="downloads_enqueue_started">Letöltés elindítva</string>
@@ -557,14 +530,10 @@
     <string name="submit_intro_segment_outro">Outró (stáblista)</string>
     <!-- iOS advanced playback -->
     <!-- Collection editor -->
-    <string name="collections_editor_resolved_trakt_list">Megtalált Trakt-lista</string>
     <string name="collections_editor_tmdb_discover">TMDB-felfedezés</string>
     <!-- Collection editor error messages -->
-    <string name="collections_editor_trakt_input_required">Adj meg egy Trakt-lista-nevet, URL-t vagy azonosítót (ID)</string>
     <string name="collections_editor_tmdb_invalid_id_error">Adj meg egy érvényes TMDB-azonosítót (ID) vagy URL-t.</string>
     <string name="collections_editor_tmdb_load_error">Nem sikerült betölteni a TMDB-forrást</string>
-    <string name="collections_editor_trakt_id_url_required">Adj meg egy Trakt-lista-azonosítót (ID) vagy URL-t</string>
-    <string name="collections_editor_trakt_load_error">Nem sikerült betölteni a Trakt-listát</string>
     <!-- Collection editor TMDB country chips -->
     <!-- Collection editor media type suffixes (appended to source titles) -->
     <string name="collections_editor_media_movies_suffix">Filmek</string>
@@ -589,18 +558,6 @@
     <string name="collections_tmdb_network_not_found">A TMDB-tévéhálózat nem található</string>
     <string name="collections_tmdb_person_credits_not_found">A TMDB-személy közreműködései nem találhatók</string>
     <string name="collections_tmdb_person_not_found">A TMDB-személy nem található</string>
-    <string name="collections_trakt_credentials_missing">Hiányzó Trakt-hitelesítési adatok.</string>
-    <string name="collections_trakt_error_with_code">%1$s (%2$d)</string>
-    <string name="collections_trakt_invalid_list_id_or_url">Adj meg egy érvényes Trakt-lista-azonosítót (ID) vagy URL-t</string>
-    <string name="collections_trakt_list_items_count">%1$d elem</string>
-    <string name="collections_trakt_list_likes_count">%1$d kedvelés</string>
-    <string name="collections_trakt_list_not_found_or_private">A Trakt-lista nem található vagy nem nyilvános</string>
-    <string name="collections_trakt_missing_list_id">Hiányzó Trakt-lista-azonosító (ID)</string>
-    <string name="collections_trakt_missing_numeric_id">A Trakt-lista nem tartalmazott numerikus azonosítót</string>
-    <string name="collections_trakt_public_list">Nyilvános Trakt-lista</string>
-    <string name="collections_trakt_rate_limit_reached">A Trakt lekérdezési korlátja kimerült</string>
-    <string name="collections_trakt_request_failed">A Trakt-kérés meghiúsult</string>
-    <string name="details_comments_trakt_load_failed_with_code">Nem sikerült betölteni a Trakt-hozzászólásokat (%1$d)</string>
     <string name="details_runtime_hours_minutes">%1$d óra %2$d perc</string>
     <string name="details_runtime_hours_only">%1$d óra</string>
     <string name="details_runtime_minutes_only">%1$d perc</string>
@@ -627,8 +584,6 @@
     <string name="submit_intro_end_time_label">BEFEJEZÉS IDEJE (MM:SS)</string>
     <string name="submit_intro_segment_type_label">SZAKASZ TÍPUSA</string>
     <string name="submit_intro_start_time_label">KEZDÉS IDEJE (MM:SS)</string>
-    <string name="trakt_connected_status">Csatlakozva a Trakthoz</string>
-    <string name="trakt_disconnected_status">Leválasztva a Trakttól</string>
     <string name="updates_download_failed_http">A letöltés meghiúsult: HTTP %1$d</string>
     <string name="updates_downloaded_file_missing">A letöltött frissítési fájl nem található.</string>
     <string name="updates_empty_download_body">Üres letöltési törzs (body)</string>
@@ -642,7 +597,6 @@
         <item quantity="other">%1$d nap múlva kerül adásba</item>
     </plurals>
     <!-- Pass 4 — platform stubs and dynamic title fallbacks -->
-    <string name="collections_editor_trakt_list_title_format">Trakt-lista (%1$s)</string>
     <string name="p2p_consent_title">P2P-streamelés</string>
     <string name="p2p_consent_body">Ez a stream peer-to-peer (P2P) technológiát használ. A P2P engedélyezésével tudomásul veszed és elfogadod az alábbiakat:\n\n• Az IP-címed látható lesz a hálózat többi tagja (peer) számára\n• Kizárólag te felelsz az általad elért tartalmakért\n• Megerősíted, hogy a helyi jogszabályok szerint jogosult vagy a tartalom streamelésére\n• A Nuvio nem tárol, nem terjeszt és nem ellenőriz semmilyen P2P-tartalmat\n• A Nuvio nem vállal felelősséget a P2P-streamelés használatából eredő esetleges jogi következményekért\n\nEzt a funkciót teljesen a saját felelősségedre használod. A P2P-funkció bármikor kikapcsolható a Beállításokban.</string>
     <string name="p2p_consent_enable">P2P engedélyezése</string>

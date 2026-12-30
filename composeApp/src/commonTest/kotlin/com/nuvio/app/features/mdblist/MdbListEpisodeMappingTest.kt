@@ -6,7 +6,6 @@ import com.nuvio.app.features.tracking.TrackingExternalIds
 import com.nuvio.app.features.tracking.TrackingHistoryItem
 import com.nuvio.app.features.tracking.TrackingMediaKind
 import com.nuvio.app.features.tracking.TrackingMediaReference
-import com.nuvio.app.features.trakt.EpisodeMappingEntry
 import com.nuvio.app.features.watched.watchedItemKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.test.runTest

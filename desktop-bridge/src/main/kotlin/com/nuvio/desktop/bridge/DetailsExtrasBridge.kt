@@ -34,10 +34,6 @@ import com.nuvio.app.features.watched.previousReleasedEpisodesBefore
 import com.nuvio.app.features.watched.watchedItemKey
 import com.nuvio.app.features.watching.application.WatchingActions
 import com.nuvio.app.features.watchprogress.CurrentDateProvider
-import com.nuvio.app.features.trakt.TraktAuthRepository
-import com.nuvio.app.features.trakt.TraktCommentsRepository
-import com.nuvio.app.features.trakt.TraktCommentsSettings
-import com.nuvio.app.features.trakt.TraktConnectionMode
 import com.nuvio.app.core.tracking.ensureTrackingProvidersRegistered
 import com.nuvio.app.features.details.components.ratingReference
 import com.nuvio.app.features.tracking.TrackingRatings
@@ -62,7 +58,6 @@ object DetailsExtrasBridge {
                 MetaDetailsRepository.reload(params.str("type"), params.str("id")) ?: error("Title details are unavailable")
             } else requireMeta(params.str("type"), params.str("id")),
         )
-        "details.comments.page" -> commentsPage(params)
         "trailers.resolve" -> {
             // A trailer the user picked from the list. Null sources let the UI open YouTube instead.
             val url = params.str("url")
@@ -254,34 +249,6 @@ object DetailsExtrasBridge {
     private suspend fun requireMeta(type: String, id: String): MetaDetails {
         MetaDetailsRepository.peek(type, id)?.let { return it }
         return MetaDetailsRepository.fetch(type, id) ?: error("Title details are unavailable")
-    }
-
-    private suspend fun commentsPage(params: JsonObject): JsonObject {
-        TraktCommentsSettings.ensureLoaded()
-        val enabled = TraktCommentsSettings.enabled.value &&
-            TraktAuthRepository.uiState.value.mode == TraktConnectionMode.CONNECTED
-        if (!enabled) return buildJsonObject {
-            put("enabled", false); put("items", JsonArray(emptyList()))
-            put("currentPage", 0); put("pageCount", 0); put("itemCount", 0)
-        }
-        val meta = requireMeta(params.str("type"), params.str("id"))
-        val result = TraktCommentsRepository.getCommentsPage(
-            meta = meta,
-            page = params.int("page", 1).coerceAtLeast(1),
-            forceRefresh = params.bool("forceRefresh", false),
-        )
-        return buildJsonObject {
-            put("enabled", true); put("currentPage", result.currentPage)
-            put("pageCount", result.pageCount); put("itemCount", result.itemCount)
-            put("items", JsonArray(result.items.map { comment -> buildJsonObject {
-                put("id", comment.id); put("authorDisplayName", comment.authorDisplayName)
-                putNullable("authorUsername", comment.authorUsername); put("comment", comment.comment)
-                put("spoiler", comment.spoiler); put("containsInlineSpoilers", comment.containsInlineSpoilers)
-                put("review", comment.review); put("likes", comment.likes)
-                putNullable("rating", comment.rating); putNullable("createdAt", comment.createdAt)
-                putNullable("updatedAt", comment.updatedAt)
-            } }))
-        }
     }
 
     internal fun watchedSnapshot(type: String?, id: String?): JsonObject {

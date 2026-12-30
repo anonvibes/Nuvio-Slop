@@ -19,6 +19,7 @@ enum class MetaScreenSectionKey {
     OVERVIEW,
     PRODUCTION,
     CAST,
+    /** No longer shown. Its saved entry is kept so other apps sharing the record keep it. */
     COMMENTS,
     TRAILERS,
     EPISODES,
@@ -144,8 +145,8 @@ private data class StoredMetaScreenSettingsPayload(
 
 private data class MetaScreenSectionDefinition(
     val key: MetaScreenSectionKey,
-    val titleRes: StringResource,
-    val descriptionRes: StringResource,
+    val titleRes: StringResource?,
+    val descriptionRes: StringResource?,
 )
 
 object MetaScreenSettingsRepository {
@@ -182,8 +183,8 @@ object MetaScreenSettingsRepository {
         ),
         MetaScreenSectionDefinition(
             key = MetaScreenSectionKey.COMMENTS,
-            titleRes = Res.string.settings_meta_comments,
-            descriptionRes = Res.string.meta_section_comments_description,
+            titleRes = null,
+            descriptionRes = null,
         ),
         MetaScreenSectionDefinition(
             key = MetaScreenSectionKey.TRAILERS,
@@ -322,7 +323,7 @@ object MetaScreenSettingsRepository {
         if (!key.canBeTabbed) return
         if (groupId != null) {
             // Enforce max 3 sections per group
-            val currentGroupCount = preferences.count { it.value.tabGroup == groupId && it.key != key }
+            val currentGroupCount = preferences.count { it.value.tabGroup == groupId && it.key != key && it.key != MetaScreenSectionKey.COMMENTS }
             if (currentGroupCount >= 3) return
         }
         updatePreference(key) { preference ->
@@ -412,12 +413,14 @@ object MetaScreenSettingsRepository {
         _uiState.value = MetaScreenSettingsUiState(
             items = definitions
                 .sortedBy { definition -> preferences[definition.key]?.order ?: Int.MAX_VALUE }
-                .map { definition ->
+                .mapNotNull { definition ->
+                    val titleRes = definition.titleRes ?: return@mapNotNull null
+                    val descriptionRes = definition.descriptionRes ?: return@mapNotNull null
                     val preference = preferences[definition.key]
                     MetaScreenSectionItem(
                         key = definition.key,
-                        title = localizedString(definition.titleRes),
-                        description = localizedString(definition.descriptionRes),
+                        title = localizedString(titleRes),
+                        description = localizedString(descriptionRes),
                         enabled = preference?.enabled ?: true,
                         order = preference?.order ?: 0,
                         tabGroup = preference?.tabGroup,

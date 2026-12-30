@@ -13,9 +13,6 @@
     <string name="action_save">Uložiť</string>
     <string name="addon_title">Doplnky</string>
     <string name="addons_error_enter_url">Zadajte URL doplnku.</string>
-    <string name="collections_editor_trakt_load_failed">Nepodarilo sa načítať zoznam Trakt</string>
-    <string name="collections_editor_trakt_no_lists_found">Nenašli sa žiadne zoznamy Trakt</string>
-    <string name="collections_editor_trakt_fallback_title">Zoznam Trakt %1$d</string>
     <string name="collections_folder_count">%1$d priečinkov</string>
     <string name="collections_folder_empty_items">Nenašli sa žiadne položky</string>
     <string name="collections_folder_not_found">Priečinok sa nenašiel</string>
@@ -130,7 +127,6 @@
     <string name="settings_stream_badge_url_scheme_invalid">URL odznaku musí začínať http:// alebo https://.</string>
     <string name="settings_stream_badge_import_limit">Môžete importovať až %1$d URL odznakov.</string>
     <string name="settings_meta_cast">Obsadenie</string>
-    <string name="settings_meta_comments">Komentáre</string>
     <string name="settings_meta_episodes">Epizódy</string>
     <string name="settings_meta_trailers">Trailery</string>
     <string name="settings_notifications_permission_disabled">Systémové oznámenia sú pre Nuvio vypnuté. Povoľte ich, aby ste dostávali upozornenia a testovacie oznámenia.</string>
@@ -143,18 +139,18 @@
     <string name="settings_playback_option_forced">Vynútené</string>
     <string name="settings_playback_option_none">Žiadne</string>
     <string name="settings_playback_subtitle_background_color">Farba pozadia</string>
-    <string name="settings_trakt_failed_open_browser">Nepodarilo sa otvoriť prehliadač</string>
-    <string name="trakt_library_source_title">Zdroj knižnice</string>
-    <string name="trakt_library_source_subtitle">Vyberte, ktorú knižnicu použiť na ukladanie a zobrazovanie vašej kolekcie</string>
-    <string name="trakt_library_source_dialog_title">Zdroj knižnice</string>
-    <string name="trakt_library_source_dialog_subtitle">Vyberte, kde ukladať a spravovať položky knižnice</string>
-    <string name="trakt_watch_progress_title">Postup sledovania</string>
-    <string name="trakt_watch_progress_subtitle">Vyberte, ktorý zdroj postupu sledovania riadi pokračovanie a obnovenie</string>
-    <string name="trakt_watch_progress_dialog_title">Postup sledovania</string>
-    <string name="trakt_more_like_this_source_title">Zdroj Podobné tituly</string>
-    <string name="trakt_more_like_this_source_subtitle">Vyberte, odkiaľ pochádzajú odporúčania na stránkach detailov</string>
-    <string name="trakt_more_like_this_source_dialog_title">Zdroj Podobné tituly</string>
-    <string name="trakt_more_like_this_source_dialog_subtitle">Vyberte zdroj odporúčaní zobrazených na stránkach detailov.</string>
+    <string name="settings_tracking_failed_open_browser">Nepodarilo sa otvoriť prehliadač</string>
+    <string name="tracking_library_source_title">Zdroj knižnice</string>
+    <string name="tracking_library_source_subtitle">Vyberte, ktorú knižnicu použiť na ukladanie a zobrazovanie vašej kolekcie</string>
+    <string name="tracking_library_source_dialog_title">Zdroj knižnice</string>
+    <string name="tracking_library_source_dialog_subtitle">Vyberte, kde ukladať a spravovať položky knižnice</string>
+    <string name="tracking_watch_progress_title">Postup sledovania</string>
+    <string name="tracking_watch_progress_subtitle">Vyberte, ktorý zdroj postupu sledovania riadi pokračovanie a obnovenie</string>
+    <string name="tracking_watch_progress_dialog_title">Postup sledovania</string>
+    <string name="tracking_more_like_this_source_title">Zdroj Podobné tituly</string>
+    <string name="tracking_more_like_this_source_subtitle">Vyberte, odkiaľ pochádzajú odporúčania na stránkach detailov</string>
+    <string name="tracking_more_like_this_source_dialog_title">Zdroj Podobné tituly</string>
+    <string name="tracking_more_like_this_source_dialog_subtitle">Vyberte zdroj odporúčaní zobrazených na stránkach detailov.</string>
     <string name="subtitle_language_unknown">Neznámy</string>
     <string name="player_next_episode">Ďalšia epizóda</string>
     <string name="player_next_episode_finding_source">Hľadanie zdroja…</string>
@@ -255,7 +251,6 @@
     <string name="meta_section_cast_description">Zoznam hlavného obsadenia.</string>
     <string name="meta_section_collection_description">Súvisiaca kolekcia alebo franšíza.</string>
     <string name="meta_section_collection_title">Kolekcia</string>
-    <string name="meta_section_comments_description">Sekcia komentárov Trakt.</string>
     <string name="meta_section_details_description">Dĺžka, stav, vydanie, jazyk a súvisiace informácie.</string>
     <string name="meta_section_details_title">Podrobnosti</string>
     <string name="meta_section_episodes_description">Série a zoznam epizód pre seriály.</string>
@@ -305,23 +300,6 @@
     <string name="profile_pin_set_requires_internet">Pripojte sa na internet, aby ste nastavili PIN.</string>
     <string name="streams_failed_to_load_scraper">Nepodarilo sa načítať %1$s</string>
     <string name="source_embedded">Vložené</string>
-    <string name="trakt_authorization_denied">Autorizácia zamietnutá</string>
-    <string name="trakt_library_load_failed">Nepodarilo sa načítať knižnicu Trakt</string>
-    <string name="trakt_list_fallback_title">Zoznam %1$d</string>
-    <string name="trakt_progress_load_failed">Nepodarilo sa načítať postup Trakt</string>
-    <string name="trakt_sign_in_complete_failed">Nepodarilo sa dokončiť prihlásenie do Trakt</string>
-    <string name="trakt_user_fallback">Používateľ Trakt</string>
-    <string name="trakt_watchlist">Zoznam sledovania</string>
-    <!-- Trakt library sync errors -->
-    <string name="trakt_error_authorization_expired">Platnosť autorizácie Trakt vypršala</string>
-    <string name="trakt_error_list_not_found">Zoznam Trakt sa nenašiel</string>
-    <string name="trakt_error_list_limit_reached">Dosiahnutý limit zoznamu Trakt</string>
-    <string name="trakt_error_rate_limit_reached">Bol dosiahnutý limit požiadaviek Trakt</string>
-    <string name="trakt_error_request_failed">Požiadavka Trakt zlyhala</string>
-    <string name="trakt_error_add_watchlist_failed">Nepodarilo sa pridať do zoznamu sledovania Trakt</string>
-    <string name="trakt_error_add_list_failed">Nepodarilo sa pridať do zoznamu Trakt</string>
-    <string name="trakt_error_missing_ids">Chýbajúce kompatibilné ID Trakt</string>
-    <string name="trakt_error_empty_response">Prázdne telo odpovede</string>
     <string name="generic_trailer">Trailer</string>
     <string name="generic_unknown">Neznáme</string>
     <string name="generic_addon">Doplnok</string>
@@ -333,11 +311,8 @@
     <string name="collections_import_error_folder_blank_id">Priečinok %1$d v „%2$s" má prázdne ID.</string>
     <string name="collections_import_error_folder_blank_title">Priečinok „%1$s" v „%2$s" má prázdny názov.</string>
     <string name="collections_import_error_source_blank_fields">Zdroj %1$d v priečinku „%2$s" má prázdne polia.</string>
-    <string name="collections_import_error_trakt_list_id">Zdroju %1$d v priečinku „%2$s" chýba ID zoznamu Trakt.</string>
     <string name="collections_import_error_invalid_json">Neplatný JSON: %1$s</string>
     <string name="collections_folder_addon_not_found">Doplnok sa nenašiel: %1$s</string>
-    <string name="collections_folder_trakt_movie_list">Filmový zoznam Trakt</string>
-    <string name="collections_folder_trakt_series_list">Seriálový zoznam Trakt</string>
     <string name="downloads_enqueue_missing_url">Žiadny priamy odkaz na stream nie je dostupný</string>
     <string name="downloads_enqueue_replaced">Predchádzajúce sťahovanie nahradené</string>
     <string name="downloads_enqueue_started">Sťahovanie spustené</string>
@@ -421,14 +396,10 @@
     <string name="submit_intro_segment_outro">Outro</string>
     <!-- iOS advanced playback -->
     <!-- Collection editor -->
-    <string name="collections_editor_resolved_trakt_list">Vyriešený Trakt zoznam</string>
     <string name="collections_editor_tmdb_discover">TMDB Objavovanie</string>
     <!-- Collection editor error messages -->
-    <string name="collections_editor_trakt_input_required">Zadajte názov, URL alebo ID Trakt zoznamu</string>
     <string name="collections_editor_tmdb_invalid_id_error">Zadajte platné TMDB ID alebo URL.</string>
     <string name="collections_editor_tmdb_load_error">Nepodarilo sa načítať TMDB zdroj</string>
-    <string name="collections_editor_trakt_id_url_required">Zadajte ID alebo URL Trakt zoznamu</string>
-    <string name="collections_editor_trakt_load_error">Nepodarilo sa načítať Trakt zoznam</string>
     <!-- Collection editor TMDB country chips -->
     <!-- Collection editor media type suffixes (appended to source titles) -->
     <string name="collections_editor_media_movies_suffix">Filmy</string>
@@ -453,18 +424,6 @@
     <string name="collections_tmdb_network_not_found">TMDB sieť nebola nájdená</string>
     <string name="collections_tmdb_person_credits_not_found">TMDB kredity osoby neboli nájdené</string>
     <string name="collections_tmdb_person_not_found">TMDB osoba nebola nájdená</string>
-    <string name="collections_trakt_credentials_missing">Chýbajú Trakt prihlasovacie údaje.</string>
-    <string name="collections_trakt_error_with_code">%1$s (%2$d)</string>
-    <string name="collections_trakt_invalid_list_id_or_url">Zadajte platné ID alebo URL Trakt zoznamu</string>
-    <string name="collections_trakt_list_items_count">%1$d položiek</string>
-    <string name="collections_trakt_list_likes_count">%1$d páči sa mi</string>
-    <string name="collections_trakt_list_not_found_or_private">Trakt zoznam nebol nájdený alebo nie je verejný</string>
-    <string name="collections_trakt_missing_list_id">Chýba ID Trakt zoznamu</string>
-    <string name="collections_trakt_missing_numeric_id">Trakt zoznam neobsahoval číselné ID</string>
-    <string name="collections_trakt_public_list">Trakt verejný zoznam</string>
-    <string name="collections_trakt_rate_limit_reached">Dosiahnutý limit Trakt požiadaviek</string>
-    <string name="collections_trakt_request_failed">Trakt požiadavka zlyhala</string>
-    <string name="details_comments_trakt_load_failed_with_code">Nepodarilo sa načítať Trakt komentáre (%1$d)</string>
     <string name="details_runtime_hours_minutes">%1$dh %2$dm</string>
     <string name="details_runtime_hours_only">%1$dh</string>
     <string name="details_runtime_minutes_only">%1$dm</string>
@@ -491,8 +450,6 @@
     <string name="submit_intro_end_time_label">KONCOVÝ ČAS (MM:SS)</string>
     <string name="submit_intro_segment_type_label">TYP SEGMENTU</string>
     <string name="submit_intro_start_time_label">ZAČIATOČNÝ ČAS (MM:SS)</string>
-    <string name="trakt_connected_status">Pripojené k Trakt</string>
-    <string name="trakt_disconnected_status">Odpojené od Trakt</string>
     <string name="updates_download_failed_http">Stiahnutie zlyhalo s HTTP %1$d</string>
     <string name="updates_downloaded_file_missing">Stiahnutý aktualizačný súbor chýba.</string>
     <string name="updates_empty_download_body">Prázdne telo stiahnutia</string>
@@ -508,7 +465,6 @@
         <item quantity="other">Vysiela sa o %1$d dní</item>
     </plurals>
     <!-- Pass 4 — platform stubs and dynamic title fallbacks -->
-    <string name="collections_editor_trakt_list_title_format">Trakt Zoznam %1$s</string>
     <string name="p2p_consent_title">P2P streamovanie</string>
     <string name="p2p_consent_body">Tento stream používa peer-to-peer (P2P) technológiu. Povolením P2P beriete na vedomie a súhlasíte s tým, že:\n\n\u2022 Vaša IP adresa bude viditeľná pre ostatných účastníkov siete\n\u2022 Ste výhradne zodpovední za obsah, ku ktorému pristupujete\n\u2022 Potvrdzujete, že máte zákonné právo streamovať tento obsah vo vašej jurisdikcii\n\u2022 Nuvio nehostuje, nedistribuuje ani nekontroluje žiadny P2P obsah\n\u2022 Nuvio nenesie žiadnu zodpovednosť za právne dôsledky vyplývajúce z vášho používania P2P streamovania\n\nTúto funkciu používate výhradne na vlastné riziko. P2P je možné kedykoľvek zakázať v Nastaveniach.</string>
     <string name="p2p_consent_enable">Povoliť P2P</string>
@@ -529,7 +485,6 @@
     <string name="settings_nav_bar_style_expanded">Vždy rozbalený</string>
     <string name="settings_nav_bar_style_compact">Vždy kompaktný</string>
     <string name="settings_nav_bar_style_classic">Klasický</string>
-    <string name="trakt_authorization_expired_reconnect">Vaša autorizácia v službe Trakt vypršala. Znova pripojte svoj účet Trakt.</string>
     <string name="collections_import_error_collection_duplicate_id">ID zbierky „%1$s“ sa používa viac ako raz.</string>
     <string name="collections_import_error_folder_duplicate_id">ID priečinka „%1$s“ sa v „%2$s“ používajú viac ako raz.</string>
     <string name="library_filter_all_types">Všetky typy</string>
@@ -562,7 +517,6 @@
     <string name="settings_tracking_nuvio_progress_description">Pokračovať s priebehom uloženým pomocou Nuvio Sync.</string>
     <string name="settings_tracking_simkl_progress_description">Pokračovať s priebehom prehrávania zo služby Simkl.</string>
     <string name="settings_tracking_tmdb_recommendations_description">Používať odporúčania TMDB na stránkach detailov.</string>
-    <string name="settings_tracking_trakt_recommendations_description">Používať prispôsobené súvisiace tituly zo služby Trakt.</string>
     <string name="settings_tracking_anime_id_title">Preferencia ID pre anime</string>
     <string name="settings_tracking_anime_id_subtitle">Vyberte, ktoré externé ID sa použije ako hlavný identifikátor pre anime položky.</string>
     <string name="settings_tracking_anime_id_dialog_title">Preferencia ID pre anime</string>

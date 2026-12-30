@@ -14,9 +14,6 @@
     <string name="action_switch">Перемкнути</string>
     <string name="addon_title">Аддони</string>
     <string name="addons_error_enter_url">Введіть URL-адресу аддона.</string>
-    <string name="collections_editor_trakt_load_failed">Не вдалося завантажити список Trakt</string>
-    <string name="collections_editor_trakt_no_lists_found">Списків Trakt не знайдено</string>
-    <string name="collections_editor_trakt_fallback_title">Список Trakt %1$d</string>
     <string name="collections_folder_count">Папок: %1$d</string>
     <string name="collections_folder_empty_items">Елементів не знайдено</string>
     <string name="collections_folder_not_found">Папку не знайдено</string>
@@ -149,7 +146,6 @@
     <string name="settings_stream_badge_url_scheme_invalid">URL значків має починатися з http:// або https://.</string>
     <string name="settings_stream_badge_import_limit">Можна імпортувати щонайбільше %1$d URL-адрес значків.</string>
     <string name="settings_meta_cast">Актори</string>
-    <string name="settings_meta_comments">Коментарі</string>
     <string name="settings_meta_episodes">Серії</string>
     <string name="settings_meta_trailers">Трейлери</string>
     <string name="settings_notifications_permission_disabled">Системні сповіщення для Nuvio вимкнено. Увімкніть їх, щоб отримувати нагадування та тестові сповіщення.</string>
@@ -164,7 +160,7 @@
     <string name="settings_playback_option_none">Немає</string>
     <string name="settings_playback_subtitle_background_color">Колір фону</string>
     <string name="player_error_source_startup_timeout">Джерело не запустилося протягом %1$d с.</string>
-    <string name="settings_trakt_failed_open_browser">Не вдалося відкрити браузер</string>
+    <string name="settings_tracking_failed_open_browser">Не вдалося відкрити браузер</string>
     <string name="settings_tracking_data_sources">Джерела</string>
     <string name="settings_tracking_services">Облікові записи</string>
     <string name="settings_tracking_approval_redirect">Після підтвердження вас буде автоматично перенаправлено назад.</string>
@@ -178,7 +174,6 @@
     <string name="settings_tracking_nuvio_progress_description">Продовжувати перегляд із прогресом, збереженим у Nuvio Sync.</string>
     <string name="settings_tracking_simkl_progress_description">Продовжувати перегляд із прогресом із Simkl.</string>
     <string name="settings_tracking_tmdb_recommendations_description">Використовувати рекомендації TMDB на сторінках опису.</string>
-    <string name="settings_tracking_trakt_recommendations_description">Використовувати персоналізовані рекомендації схожих тайтлів із Trakt.</string>
     <string name="settings_tracking_simkl_recommendations_description">Використовувати схожі тайтли та рекомендації спільноти з Simkl.</string>
     <string name="settings_tracking_anime_id_title">Пріоритет ID для аніме</string>
     <string name="settings_tracking_anime_id_subtitle">Виберіть, який зовнішній ID використовувати як основний ідентифікатор для аніме.</string>
@@ -220,17 +215,17 @@
     <string name="settings_simkl_sync_info_docs">Прочитати посібник із синхронізації Simkl</string>
     <string name="settings_simkl_authorization_revoked">Авторизацію Simkl відкликано. Підключіться знову.</string>
     <string name="tracking_watch_progress_dialog_subtitle">Виберіть сервіс, із якого Nuvio братиме прогрес для відновлення та розділу «Продовжити перегляд». Скроблінг залишається активним для всіх підключених сервісів.</string>
-    <string name="trakt_library_source_title">Джерело медіатеки</string>
-    <string name="trakt_library_source_subtitle">Виберіть джерело даних для вашої медіатеки в Nuvio</string>
-    <string name="trakt_library_source_dialog_title">Джерело медіатеки</string>
-    <string name="trakt_library_source_dialog_subtitle">Виберіть сервіс, із якого Nuvio зчитуватиме вашу медіатеку. Перегляди скробляться в усі підключені сервіси.</string>
-    <string name="trakt_watch_progress_title">Прогрес перегляду</string>
-    <string name="trakt_watch_progress_subtitle">Виберіть джерело прогресу для відновлення та розділу «Продовжити перегляд»</string>
-    <string name="trakt_watch_progress_dialog_title">Прогрес перегляду</string>
-    <string name="trakt_more_like_this_source_title">Джерело блоку «Схоже»</string>
-    <string name="trakt_more_like_this_source_subtitle">Виберіть, звідки брати рекомендації на сторінках опису</string>
-    <string name="trakt_more_like_this_source_dialog_title">Джерело блоку «Схоже»</string>
-    <string name="trakt_more_like_this_source_dialog_subtitle">Виберіть джерело рекомендацій, що показуються на сторінках опису.</string>
+    <string name="tracking_library_source_title">Джерело медіатеки</string>
+    <string name="tracking_library_source_subtitle">Виберіть джерело даних для вашої медіатеки в Nuvio</string>
+    <string name="tracking_library_source_dialog_title">Джерело медіатеки</string>
+    <string name="tracking_library_source_dialog_subtitle">Виберіть сервіс, із якого Nuvio зчитуватиме вашу медіатеку. Перегляди скробляться в усі підключені сервіси.</string>
+    <string name="tracking_watch_progress_title">Прогрес перегляду</string>
+    <string name="tracking_watch_progress_subtitle">Виберіть джерело прогресу для відновлення та розділу «Продовжити перегляд»</string>
+    <string name="tracking_watch_progress_dialog_title">Прогрес перегляду</string>
+    <string name="tracking_more_like_this_source_title">Джерело блоку «Схоже»</string>
+    <string name="tracking_more_like_this_source_subtitle">Виберіть, звідки брати рекомендації на сторінках опису</string>
+    <string name="tracking_more_like_this_source_dialog_title">Джерело блоку «Схоже»</string>
+    <string name="tracking_more_like_this_source_dialog_subtitle">Виберіть джерело рекомендацій, що показуються на сторінках опису.</string>
     <string name="subtitle_language_unknown">Невідома</string>
     <string name="player_next_episode">Наступна серія</string>
     <string name="player_next_episode_finding_source">Пошук джерела…</string>
@@ -341,7 +336,6 @@
     <string name="meta_section_cast_description">Основний акторський склад.</string>
     <string name="meta_section_collection_description">Рядок пов’язаної колекції чи франшизи.</string>
     <string name="meta_section_collection_title">Колекція</string>
-    <string name="meta_section_comments_description">Розділ коментарів Trakt.</string>
     <string name="meta_section_details_description">Тривалість, статус, дата виходу, мова та супутня інформація.</string>
     <string name="meta_section_details_title">Деталі</string>
     <string name="meta_section_episodes_description">Сезони та список серій для серіалів.</string>
@@ -400,24 +394,6 @@
     <string name="profile_pin_set_requires_internet">Підключіться до інтернету, щоб встановити PIN-код.</string>
     <string name="streams_failed_to_load_scraper">Не вдалося завантажити %1$s</string>
     <string name="source_embedded">Вбудований</string>
-    <string name="trakt_authorization_denied">Авторизацію відхилено</string>
-    <string name="trakt_authorization_expired_reconnect">Ваша авторизація Trakt більше не дійсна. Підключіть обліковий запис Trakt повторно.</string>
-    <string name="trakt_library_load_failed">Не вдалося завантажити медіатеку Trakt</string>
-    <string name="trakt_list_fallback_title">Список %1$d</string>
-    <string name="trakt_progress_load_failed">Не вдалося завантажити прогрес Trakt</string>
-    <string name="trakt_sign_in_complete_failed">Не вдалося завершити вхід у Trakt</string>
-    <string name="trakt_user_fallback">Користувач Trakt</string>
-    <string name="trakt_watchlist">Список перегляду</string>
-    <!-- Trakt library sync errors -->
-    <string name="trakt_error_authorization_expired">Термін дії авторизації Trakt минув</string>
-    <string name="trakt_error_list_not_found">Список Trakt не знайдено</string>
-    <string name="trakt_error_list_limit_reached">Досягнуто ліміт списків Trakt</string>
-    <string name="trakt_error_rate_limit_reached">Досягнуто ліміт запитів Trakt</string>
-    <string name="trakt_error_request_failed">Помилка запиту до Trakt</string>
-    <string name="trakt_error_add_watchlist_failed">Не вдалося додати до списку перегляду Trakt</string>
-    <string name="trakt_error_add_list_failed">Не вдалося додати до списку Trakt</string>
-    <string name="trakt_error_missing_ids">Відсутні сумісні ID Trakt</string>
-    <string name="trakt_error_empty_response">Порожнє тіло відповіді</string>
     <string name="generic_trailer">Трейлер</string>
     <string name="generic_unknown">Невідомо</string>
     <string name="generic_addon">Аддон</string>
@@ -431,11 +407,8 @@
     <string name="collections_import_error_folder_duplicate_id">ID папки &apos;%1$s&apos; використовується більше одного разу в &apos;%2$s&apos;.</string>
     <string name="collections_import_error_folder_blank_title">Папка &apos;%1$s&apos; у &apos;%2$s&apos; має порожню назву.</string>
     <string name="collections_import_error_source_blank_fields">Джерело %1$d у папці &apos;%2$s&apos; має порожні поля.</string>
-    <string name="collections_import_error_trakt_list_id">У джерелі %1$d в папці &apos;%2$s&apos; відсутній ID списку Trakt.</string>
     <string name="collections_import_error_invalid_json">Недійсний JSON: %1$s</string>
     <string name="collections_folder_addon_not_found">Аддон не знайдено: %1$s</string>
-    <string name="collections_folder_trakt_movie_list">Список фільмів Trakt</string>
-    <string name="collections_folder_trakt_series_list">Список серіалів Trakt</string>
     <string name="downloads_enqueue_missing_url">Пряме посилання на потік недоступне</string>
     <string name="downloads_enqueue_replaced">Попереднє завантаження замінено</string>
     <string name="downloads_enqueue_started">Завантаження розпочато</string>
@@ -538,14 +511,10 @@
     <string name="submit_intro_segment_outro">Титри</string>
     <!-- iOS advanced playback -->
     <!-- Collection editor -->
-    <string name="collections_editor_resolved_trakt_list">Знайдений список Trakt</string>
     <string name="collections_editor_tmdb_discover">TMDB Discover</string>
     <!-- Collection editor error messages -->
-    <string name="collections_editor_trakt_input_required">Введіть назву, URL або ID списку Trakt</string>
     <string name="collections_editor_tmdb_invalid_id_error">Введіть дійсний ID або URL TMDB.</string>
     <string name="collections_editor_tmdb_load_error">Не вдалося завантажити джерело TMDB</string>
-    <string name="collections_editor_trakt_id_url_required">Введіть ID або URL списку Trakt</string>
-    <string name="collections_editor_trakt_load_error">Не вдалося завантажити список Trakt</string>
     <!-- Collection editor TMDB country chips -->
     <!-- Collection editor media type suffixes (appended to source titles) -->
     <string name="collections_editor_media_movies_suffix">Фільми</string>
@@ -570,18 +539,6 @@
     <string name="collections_tmdb_network_not_found">Телемережу TMDB не знайдено</string>
     <string name="collections_tmdb_person_credits_not_found">Фільмографію персони TMDB не знайдено</string>
     <string name="collections_tmdb_person_not_found">Персону TMDB не знайдено</string>
-    <string name="collections_trakt_credentials_missing">Відсутні облікові дані Trakt.</string>
-    <string name="collections_trakt_error_with_code">%1$s (%2$d)</string>
-    <string name="collections_trakt_invalid_list_id_or_url">Введіть дійсний ID або URL списку Trakt</string>
-    <string name="collections_trakt_list_items_count">Елементів: %1$d</string>
-    <string name="collections_trakt_list_likes_count">Вподобань: %1$d</string>
-    <string name="collections_trakt_list_not_found_or_private">Список Trakt не знайдено або він не публічний</string>
-    <string name="collections_trakt_missing_list_id">Відсутній ID списку Trakt</string>
-    <string name="collections_trakt_missing_numeric_id">Список Trakt не містить числового ID</string>
-    <string name="collections_trakt_public_list">Публічний список Trakt</string>
-    <string name="collections_trakt_rate_limit_reached">Досягнуто ліміт запитів Trakt</string>
-    <string name="collections_trakt_request_failed">Помилка запиту до Trakt</string>
-    <string name="details_comments_trakt_load_failed_with_code">Не вдалося завантажити коментарі Trakt (%1$d)</string>
     <string name="details_runtime_hours_minutes">%1$dh %2$dm</string>
     <string name="details_runtime_hours_only">%1$dh</string>
     <string name="details_runtime_minutes_only">%1$dm</string>
@@ -608,8 +565,6 @@
     <string name="submit_intro_end_time_label">ЧАС ЗАВЕРШЕННЯ (ХВ:СС)</string>
     <string name="submit_intro_segment_type_label">ТИП СЕГМЕНТА</string>
     <string name="submit_intro_start_time_label">ЧАС ПОЧАТКУ (ХВ:СС)</string>
-    <string name="trakt_connected_status">Підключено до Trakt</string>
-    <string name="trakt_disconnected_status">Відключено від Trakt</string>
     <string name="updates_download_failed_http">Помилка завантаження HTTP %1$d</string>
     <string name="updates_downloaded_file_missing">Завантажений файл оновлення відсутній.</string>
     <string name="updates_empty_download_body">Порожній файл завантаження</string>
@@ -625,7 +580,6 @@
         <item quantity="other">Вийде через %1$d дня</item>
     </plurals>
     <!-- Pass 4 — platform stubs and dynamic title fallbacks -->
-    <string name="collections_editor_trakt_list_title_format">Список Trakt %1$s</string>
     <string name="p2p_consent_title">P2P-трансляція</string>
     <string name="p2p_consent_body">Цей потік використовує пірингову технологію (P2P). Вмикаючи P2P, ви підтверджуєте та погоджуєтеся з тим, що:\n\n• Ваша IP-адреса буде видимою для інших учасників мережі\n• Ви несете повну відповідальність за контент, до якого отримуєте доступ\n• Ви підтверджуєте, що маєте законне право переглядати цей контент у вашій юрисдикції\n• Nuvio не розміщує, не поширює та не контролює жодного P2P-контенту\n• Nuvio не несе жодної відповідальності за будь-які правові наслідки використання вами P2P-трансляції\n\nВи використовуєте цю функцію виключно на власний ризик. P2P можна вимкнути будь-коли в налаштуваннях.</string>
     <string name="p2p_consent_enable">Увімкнути P2P</string>

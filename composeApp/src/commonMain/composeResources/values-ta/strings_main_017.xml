@@ -5,7 +5,6 @@
     <string name="meta_section_cast_description">முக்கிய நடிகர்கள் பட்டியல்.</string>
     <string name="meta_section_collection_description">தொடர்புடைய தொகுப்பு அல்லது திரைப்படத் தொடரின் வரிசை.</string>
     <string name="meta_section_collection_title">தொகுப்பு</string>
-    <string name="meta_section_comments_description">Trakt கருத்துகள் பகுதி.</string>
     <string name="meta_section_details_description">இயங்கும் நேரம், நிலை, வெளியீடு, மொழி மற்றும் தொடர்புடைய தகவல்கள்.</string>
     <string name="meta_section_details_title">விவரங்கள்</string>
     <string name="meta_section_episodes_description">தொடர்களுக்கான சீசன்கள் மற்றும் எபிசோடு பட்டியல்.</string>

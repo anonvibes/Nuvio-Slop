@@ -787,7 +787,7 @@ object TmdbMetadataService {
             com.nuvio.app.features.tracking.TrackingSettingsRepository.ensureLoaded()
             val tmdbIsPreferredSource =
                 com.nuvio.app.features.tracking.TrackingSettingsRepository.uiState.value.moreLikeThisSource ==
-                    com.nuvio.app.features.trakt.MoreLikeThisSourcePreference.TMDB
+                    com.nuvio.app.features.tracking.MoreLikeThisSourcePreference.TMDB
             if (tmdbIsPreferredSource || updated.moreLikeThis.isEmpty()) {
                 updated = updated.copy(
                     moreLikeThis = enrichment.moreLikeThis,

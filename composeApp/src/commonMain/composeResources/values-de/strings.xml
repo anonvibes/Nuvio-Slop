@@ -110,7 +110,6 @@
     <string name="settings_homescreen_reorder">Neu anordnen</string>
     <string name="settings_homescreen_visible">Sichtbar</string>
     <string name="settings_meta_cast">Besetzung</string>
-    <string name="settings_meta_comments">Kommentare</string>
     <string name="settings_meta_episodes">Episoden</string>
     <string name="settings_meta_trailers">Trailer</string>
     <string name="settings_notifications_permission_disabled">System-Benachrichtigungen sind für Nuvio deaktiviert. Aktiviere sie, um Benachrichtigungen und Tests zu erhalten.</string>
@@ -122,7 +121,7 @@
     <string name="settings_playback_option_device_language">Gerätesprache</string>
     <string name="settings_playback_option_forced">Erzwungen</string>
     <string name="settings_playback_option_none">Keine</string>
-    <string name="settings_trakt_failed_open_browser">Browser konnte nicht geöffnet werden</string>
+    <string name="settings_tracking_failed_open_browser">Browser konnte nicht geöffnet werden</string>
     <string name="subtitle_language_unknown">Unbekannt</string>
     <string name="player_next_episode">Nächste Episode</string>
     <string name="player_next_episode_finding_source">Quelle wird gesucht…</string>
@@ -221,7 +220,6 @@
     <string name="meta_section_cast_description">Hauptbesetzungsliste.</string>
     <string name="meta_section_collection_description">Reihe für verwandte Sammlung oder Franchise.</string>
     <string name="meta_section_collection_title">Sammlung</string>
-    <string name="meta_section_comments_description">Trakt-Kommentar-Bereich.</string>
     <string name="meta_section_details_description">Laufzeit, Status, Veröffentlichung, Sprache und verwandte Infos.</string>
     <string name="meta_section_details_title">Details</string>
     <string name="meta_section_episodes_description">Staffeln und Episodenliste für Serien.</string>
@@ -267,13 +265,6 @@
     <string name="profile_pin_set_requires_internet">Verbinde dich mit dem Internet, um eine PIN festzulegen.</string>
     <string name="streams_failed_to_load_scraper">%1$s konnte nicht geladen werden</string>
     <string name="source_embedded">Eingebettet</string>
-    <string name="trakt_authorization_denied">Autorisierung verweigert</string>
-    <string name="trakt_library_load_failed">Trakt-Bibliothek konnte nicht geladen werden</string>
-    <string name="trakt_list_fallback_title">Liste %1$d</string>
-    <string name="trakt_progress_load_failed">Trakt-Fortschritt konnte nicht geladen werden</string>
-    <string name="trakt_sign_in_complete_failed">Trakt-Anmeldung konnte nicht abgeschlossen werden</string>
-    <string name="trakt_user_fallback">Trakt-Benutzer</string>
-    <string name="trakt_watchlist">Watchlist</string>
     <string name="generic_trailer">Trailer</string>
     <string name="generic_unknown">Unbekannt</string>
     <string name="generic_addon">Addon</string>
@@ -285,7 +276,6 @@
     <string name="collections_import_error_folder_blank_id">Ordner %1$d in &apos;%2$s&apos; hat eine leere ID.</string>
     <string name="collections_import_error_folder_blank_title">Ordner &apos;%1$s&apos; in &apos;%2$s&apos; hat einen leeren Titel.</string>
     <string name="collections_import_error_source_blank_fields">Quelle %1$d in Ordner &apos;%2$s&apos; hat leere Felder.</string>
-    <string name="collections_import_error_trakt_list_id">Quelle %1$d in Ordner &apos;%2$s&apos; fehlt eine Trakt-Listen-ID.</string>
     <string name="collections_import_error_invalid_json">Ungültiges JSON: %1$s</string>
     <string name="collections_folder_addon_not_found">Addon nicht gefunden: %1$s</string>
     <string name="downloads_enqueue_missing_url">Kein direkter Stream-Link verfügbar</string>

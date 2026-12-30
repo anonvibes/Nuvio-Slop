@@ -75,7 +75,7 @@ class LibraryRepositoryTest {
         val traktTab = TrackingLibraryTab(
             key = "trakt:watchlist",
             title = "Watchlist",
-            providerId = TrackingProviderId.TRAKT,
+            providerId = TrackingProviderId.SIMKL,
             kind = TrackingLibraryTabKind.WATCHLIST,
         )
 

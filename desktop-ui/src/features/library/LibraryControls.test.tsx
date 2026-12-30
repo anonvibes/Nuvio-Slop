@@ -70,7 +70,7 @@ it('shows the Kotlin sort chip with the selected label and reports the choice', 
 
 it('shows the tracker list chip for remote sources in grid mode only', () => {
   bridge.items = [media('one', 'movie', 'One')];
-  bridge.extras = extras({ source: 'trakt', sections: [{ type: 'movies', title: 'Movies', items: ['movie|one'] }], items: [{ id: 'one', type: 'movie', category: 'movie', savedAt: 1, listKeys: [] }], orderedKeys: ['movie|one'] });
+  bridge.extras = extras({ source: 'simkl', sections: [{ type: 'movies', title: 'Movies', items: ['movie|one'] }], items: [{ id: 'one', type: 'movie', category: 'movie', savedAt: 1, listKeys: [] }], orderedKeys: ['movie|one'] });
   renderPage();
   expect(screen.getByRole('button', { name: 'Select List' })).toHaveTextContent('Movies');
 });

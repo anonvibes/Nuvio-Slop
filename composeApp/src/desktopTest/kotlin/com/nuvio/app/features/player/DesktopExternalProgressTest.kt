@@ -9,6 +9,7 @@ import com.nuvio.app.features.tracking.TrackingProviderRegistry
 import com.nuvio.app.features.tracking.TrackingScrobbleAction
 import com.nuvio.app.features.tracking.TrackingScrobbleEvent
 import com.nuvio.app.features.tracking.TrackingScrobbler
+import com.nuvio.app.features.tracking.TrackingSeekScrobblePolicy
 import com.nuvio.app.features.watched.WatchedItem
 import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watching.sync.ProgressSyncAdapter
@@ -85,7 +86,7 @@ class DesktopExternalProgressTest {
 
     @Test
     fun episodeSeekUsesTheConnectedProvidersPolicy() = runBlocking {
-        ProgressFixture("tt9010126", TrackingProviderId.SIMKL).use { fixture ->
+        ProgressFixture("tt9010126", TrackingSeekScrobblePolicy.NONE).use { fixture ->
             val series = fixture.session.copy(
                 contentType = "series",
                 parentMetaType = "series",
@@ -172,10 +173,12 @@ class DesktopExternalProgressTest {
 
 internal class ProgressFixture(
     id: String,
-    private val provider: TrackingProviderId = TrackingProviderId.TRAKT,
+    // The default is MDBList's: a seek closes the scrobble and opens a new one.
+    private val policy: TrackingSeekScrobblePolicy = TrackingSeekScrobblePolicy.STOP_AND_RESTART,
 ) : AutoCloseable {
     private val sync = WatchProgressRepository.syncAdapter
     private val watched = WatchedRepository.syncAdapter
+    private val provider = TrackingProviderId.SIMKL
     private val auth = requireNotNull(TrackingProviderRegistry.authProvider(provider))
     private val scrobbler = requireNotNull(TrackingProviderRegistry.scrobbler(provider))
     val session = WatchProgressPlaybackSession(
@@ -219,7 +222,7 @@ internal class ProgressFixture(
         })
         TrackingProviderRegistry.registerScrobbler(object : TrackingScrobbler {
             override val providerId = provider
-            override val seekScrobblePolicy = scrobbler.seekScrobblePolicy
+            override val seekScrobblePolicy = policy
             override suspend fun scrobble(profileId: Int, action: TrackingScrobbleAction, event: TrackingScrobbleEvent) {
                 beforeScrobble()
                 actions.add(action.wireValue)

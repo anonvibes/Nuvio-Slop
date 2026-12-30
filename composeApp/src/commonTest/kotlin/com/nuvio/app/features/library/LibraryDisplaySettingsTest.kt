@@ -13,10 +13,6 @@ class LibraryDisplaySettingsTest {
         )
         assertEquals(
             LibrarySortOption.DEFAULT,
-            effectiveLibrarySortOption(LibrarySortOption.DEFAULT, LibrarySourceMode.TRAKT),
-        )
-        assertEquals(
-            LibrarySortOption.DEFAULT,
             effectiveLibrarySortOption(LibrarySortOption.DEFAULT, LibrarySourceMode.SIMKL),
         )
         assertEquals(
@@ -25,14 +21,14 @@ class LibraryDisplaySettingsTest {
         )
 
         val input = listOf(
-            item("ranked-second", savedAt = 3L, traktRank = 2),
+            item("ranked-second", savedAt = 3L, listRanks = mapOf("list" to 2)),
             item("unranked", savedAt = 4L),
-            item("ranked-first", savedAt = 1L, traktRank = 1),
-            item("ranked-first-newer", savedAt = 2L, traktRank = 1),
+            item("ranked-first", savedAt = 1L, listRanks = mapOf("list" to 1)),
+            item("ranked-first-newer", savedAt = 2L, listRanks = mapOf("list" to 1)),
         )
         assertEquals(
             listOf("ranked-first-newer", "ranked-first", "ranked-second", "unranked"),
-            sortLibraryItems(input, LibrarySortOption.DEFAULT, LibrarySourceMode.TRAKT).map { it.id },
+            sortLibraryItems(input, LibrarySortOption.DEFAULT, LibrarySourceMode.SIMKL, listKey = "list").map { it.id },
         )
         assertEquals(
             listOf("unranked", "ranked-second", "ranked-first-newer", "ranked-first"),
@@ -84,7 +80,7 @@ class LibraryDisplaySettingsTest {
     fun `release sorts are offered only for MDBList and fall back elsewhere`() {
         val released = setOf(LibrarySortOption.RELEASED_DESC, LibrarySortOption.RELEASED_ASC)
         assertEquals(released, availableLibrarySortOptions(LibrarySourceMode.MDBLIST).toSet() intersect released)
-        for (source in listOf(LibrarySourceMode.LOCAL, LibrarySourceMode.TRAKT, LibrarySourceMode.SIMKL)) {
+        for (source in listOf(LibrarySourceMode.LOCAL, LibrarySourceMode.SIMKL)) {
             assertEquals(emptySet(), availableLibrarySortOptions(source).toSet() intersect released)
         }
         assertEquals(
@@ -93,7 +89,7 @@ class LibraryDisplaySettingsTest {
         )
         assertEquals(
             LibrarySortOption.DEFAULT,
-            effectiveLibrarySortOption(LibrarySortOption.RELEASED_DESC, LibrarySourceMode.TRAKT),
+            effectiveLibrarySortOption(LibrarySortOption.RELEASED_DESC, LibrarySourceMode.SIMKL),
         )
         assertEquals(
             LibrarySortOption.ADDED_DESC,
@@ -115,7 +111,7 @@ class LibraryDisplaySettingsTest {
         )
         assertEquals(
             listOf("oldest", "middle", "newest"),
-            sortLibraryItems(input, LibrarySortOption.ADDED_ASC, LibrarySourceMode.TRAKT).map { it.id },
+            sortLibraryItems(input, LibrarySortOption.ADDED_ASC, LibrarySourceMode.SIMKL).map { it.id },
         )
     }
 
@@ -178,7 +174,7 @@ class LibraryDisplaySettingsTest {
         type: String = "movie",
         name: String = id,
         savedAt: Long = 0L,
-        traktRank: Int? = null,
+        listRanks: Map<String, Int> = emptyMap(),
         releaseInfo: String? = null,
     ): LibraryItem =
         LibraryItem(
@@ -187,6 +183,6 @@ class LibraryDisplaySettingsTest {
             name = name,
             releaseInfo = releaseInfo,
             savedAtEpochMs = savedAt,
-            traktRank = traktRank,
+            listRanks = listRanks,
         )
 }

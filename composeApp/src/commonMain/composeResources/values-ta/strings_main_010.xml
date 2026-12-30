@@ -5,7 +5,6 @@
     <string name="settings_stream_badge_url_scheme_invalid">பேட்ஜ் URL http:// அல்லது https:// என்று தொடங்க வேண்டும்.</string>
     <string name="settings_stream_badge_import_limit">%1$d பேட்ஜ் URL-கள் வரை இறக்குமதி செய்யலாம்.</string>
     <string name="settings_meta_cast">நடிகர்கள்</string>
-    <string name="settings_meta_comments">கருத்துகள்</string>
     <string name="settings_meta_episodes">எபிசோடுகள்</string>
     <string name="settings_meta_trailers">டிரெய்லர்கள்</string>
 </resources>

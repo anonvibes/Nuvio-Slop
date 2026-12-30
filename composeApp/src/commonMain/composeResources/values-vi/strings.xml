@@ -14,9 +14,6 @@
     <string name="action_switch">Chuyển</string>
     <string name="addon_title">Tiện ích</string>
     <string name="addons_error_enter_url">Nhập URL tiện ích</string>
-    <string name="collections_editor_trakt_load_failed">Không thể tải danh sách Trakt</string>
-    <string name="collections_editor_trakt_no_lists_found">Không tìm thấy danh sách Trakt</string>
-    <string name="collections_editor_trakt_fallback_title">Danh sách Trakt %1$d</string>
     <string name="collections_folder_count">%1$d thư mục</string>
     <string name="collections_folder_empty_items">Không tìm thấy mục nào</string>
     <string name="collections_folder_not_found">Không tìm thấy thư mục nào</string>
@@ -167,7 +164,6 @@
     <string name="settings_stream_badge_url_scheme_invalid">URL nhãn phải bắt đầu bằng http:// hoặc https://.</string>
     <string name="settings_stream_badge_import_limit">Có thể thêm tối đa %1$d URL nhãn</string>
     <string name="settings_meta_cast">Diễn viên</string>
-    <string name="settings_meta_comments">Bình luận</string>
     <string name="settings_meta_episodes">Tập phim</string>
     <string name="settings_meta_trailers">Trailer</string>
     <string name="settings_notifications_permission_disabled">Thông báo cho Nuvio hiện đang bị tắt. Vui lòng bật thông báo để nhận các cảnh báo và gửi thông báo kiểm tra</string>
@@ -186,7 +182,7 @@
     <string name="settings_playback_night_mode_light">Nhẹ</string>
     <string name="settings_playback_night_mode_medium">Trung bình</string>
     <string name="settings_playback_night_mode_strong">Mạnh</string>
-    <string name="settings_trakt_failed_open_browser">Không thể mở trình duyệt</string>
+    <string name="settings_tracking_failed_open_browser">Không thể mở trình duyệt</string>
     <string name="settings_tracking_data_sources">Nguồn</string>
     <string name="settings_tracking_services">Tài khoản</string>
     <string name="settings_tracking_approval_redirect">Sau khi được phê duyệt, bạn sẽ được tự động chuyển hướng trở lại.</string>
@@ -200,7 +196,6 @@
     <string name="settings_tracking_nuvio_progress_description">Xem tiếp với tiến trình được lưu bởi Đồng bộ Nuvio.</string>
     <string name="settings_tracking_simkl_progress_description">Xem tiếp với tiến trình phát lại từ Simkl</string>
     <string name="settings_tracking_tmdb_recommendations_description">Sử dụng đề xuất của TMDB trên trang chi tiết.</string>
-    <string name="settings_tracking_trakt_recommendations_description">Sử dụng các nội dung liên quan được cá nhân hóa từ Trakt.</string>
     <string name="settings_tracking_simkl_recommendations_description">Sử dụng các nội dung tương tự và đề xuất từ cộng đồng của Simkl.</string>
     <string name="settings_tracking_anime_id_title">Tùy chọn anime ID</string>
     <string name="settings_tracking_anime_id_subtitle">Chọn ID bên ngoài nào sẽ được dùng làm định danh chính cho các mục anime.</string>
@@ -242,17 +237,17 @@
     <string name="settings_simkl_sync_info_docs">Đọc hướng dẫn đồng bộ Simkl</string>
     <string name="settings_simkl_authorization_revoked">Ủy quyền Simkl đã bị thu hồi. Vui lòng kết nối lại.</string>
     <string name="tracking_watch_progress_dialog_subtitle">Chọn dịch vụ mà Nuvio dùng để đọc cho việc tiếp tục phát và mục Tiếp tục xem. Ghi nhật ký phát lại vẫn hoạt động trên tất cả dịch vụ liên kết.</string>
-    <string name="trakt_library_source_title">Nguồn thư viện</string>
-    <string name="trakt_library_source_subtitle">Chọn thư viện để lưu và quản lý bộ sưu tập</string>
-    <string name="trakt_library_source_dialog_title">Nguồn thư viện</string>
-    <string name="trakt_library_source_dialog_subtitle">Chọn dịch vụ mà Nuvio dùng để xem Thư viện của bạn. Nhật ký phát lại vẫn hoạt động trên tất cả dịch vụ liên kết.</string>
-    <string name="trakt_watch_progress_title">Tiến trình xem</string>
-    <string name="trakt_watch_progress_subtitle">Chọn nguồn tiến trình dùng để tiếp tục xem</string>
-    <string name="trakt_watch_progress_dialog_title">Tiến trình xem</string>
-    <string name="trakt_more_like_this_source_title">Nguồn Nội dung tương tự</string>
-    <string name="trakt_more_like_this_source_subtitle">Chọn nguồn gợi ý được lấy từ đâu trên trang chi tiết.</string>
-    <string name="trakt_more_like_this_source_dialog_title">Nguồn Nội dung tương tự</string>
-    <string name="trakt_more_like_this_source_dialog_subtitle">Chọn nguồn hiển thị nội dung gợi ý trên trang chi tiết</string>
+    <string name="tracking_library_source_title">Nguồn thư viện</string>
+    <string name="tracking_library_source_subtitle">Chọn thư viện để lưu và quản lý bộ sưu tập</string>
+    <string name="tracking_library_source_dialog_title">Nguồn thư viện</string>
+    <string name="tracking_library_source_dialog_subtitle">Chọn dịch vụ mà Nuvio dùng để xem Thư viện của bạn. Nhật ký phát lại vẫn hoạt động trên tất cả dịch vụ liên kết.</string>
+    <string name="tracking_watch_progress_title">Tiến trình xem</string>
+    <string name="tracking_watch_progress_subtitle">Chọn nguồn tiến trình dùng để tiếp tục xem</string>
+    <string name="tracking_watch_progress_dialog_title">Tiến trình xem</string>
+    <string name="tracking_more_like_this_source_title">Nguồn Nội dung tương tự</string>
+    <string name="tracking_more_like_this_source_subtitle">Chọn nguồn gợi ý được lấy từ đâu trên trang chi tiết.</string>
+    <string name="tracking_more_like_this_source_dialog_title">Nguồn Nội dung tương tự</string>
+    <string name="tracking_more_like_this_source_dialog_subtitle">Chọn nguồn hiển thị nội dung gợi ý trên trang chi tiết</string>
     <string name="subtitle_language_unknown">Không xác định</string>
     <string name="player_next_episode">Tập tiếp theo</string>
     <string name="player_next_episode_finding_source">Đang tìm nguồn…</string>
@@ -361,7 +356,6 @@
     <string name="meta_section_cast_description">Danh sách diễn viên chính</string>
     <string name="meta_section_collection_description">Bộ sưu tập hoặc nội dung liên quan</string>
     <string name="meta_section_collection_title">Bộ sưu tập</string>
-    <string name="meta_section_comments_description">Bình luận từ Trakt</string>
     <string name="meta_section_details_description">Thời lượng, trạng thái, ngày phát hành, ngôn ngữ và thông tin liên quan</string>
     <string name="meta_section_details_title">Chi tiết</string>
     <string name="meta_section_episodes_description">Danh sách mùa và tập phim của loạt phim</string>
@@ -418,24 +412,6 @@
     <string name="profile_pin_set_requires_internet">Vui lòng kết nối Internet để đặt mã PIN</string>
     <string name="streams_failed_to_load_scraper">Không thể tải %1$s</string>
     <string name="source_embedded">Nhúng</string>
-    <string name="trakt_authorization_denied">Quyền truy cập bị từ chối</string>
-    <string name="trakt_authorization_expired_reconnect">Quyền truy cập Trakt của bạn không còn hợp lệ. Vui lòng kết nối lại tài khoản Trakt của bạn.</string>
-    <string name="trakt_library_load_failed">Không thể tải thư viện Trakt</string>
-    <string name="trakt_list_fallback_title">Danh sách %1$d</string>
-    <string name="trakt_progress_load_failed">Không thể tải tiến trình xem từ Trakt</string>
-    <string name="trakt_sign_in_complete_failed">Không thể hoàn tất đăng nhập Trakt</string>
-    <string name="trakt_user_fallback">Người dùng Trakt</string>
-    <string name="trakt_watchlist">Danh sách theo dõi</string>
-    <!-- Trakt library sync errors -->
-    <string name="trakt_error_authorization_expired">Quyền truy cập Trakt đã hết hạn</string>
-    <string name="trakt_error_list_not_found">Không tìm thấy danh sách Trakt</string>
-    <string name="trakt_error_list_limit_reached">Đã đạt giới hạn danh sách Trakt</string>
-    <string name="trakt_error_rate_limit_reached">Đã đạt giới hạn tần suất yêu cầu của Trakt</string>
-    <string name="trakt_error_request_failed">Yêu cầu tới Trakt thất bại</string>
-    <string name="trakt_error_add_watchlist_failed">Không thể thêm vào Danh sách theo dõi</string>
-    <string name="trakt_error_add_list_failed">Không thể thêm vào danh sách Trakt</string>
-    <string name="trakt_error_missing_ids">Thiếu ID tương thích với Trakt</string>
-    <string name="trakt_error_empty_response">Nội dung phản hồi trống</string>
     <string name="generic_trailer">Trailer</string>
     <string name="generic_unknown">Không xác định</string>
     <string name="generic_addon">Tiện ích</string>
@@ -449,11 +425,8 @@
     <string name="collections_import_error_folder_duplicate_id">ID thư mục "%1$s" được sử dụng nhiều hơn một lần trong "%2$s"</string>
     <string name="collections_import_error_folder_blank_title">Thư mục "%1$s" trong "%2$s" không có tên</string>
     <string name="collections_import_error_source_blank_fields">Nguồn %1$d trong thư mục "%2$s" có các trường thông tin bị bỏ trống</string>
-    <string name="collections_import_error_trakt_list_id">Nguồn %1$d trong thư mục "%2$s" thiếu ID danh sách Trakt</string>
     <string name="collections_import_error_invalid_json">JSON không hợp lệ: %1$s</string>
     <string name="collections_folder_addon_not_found">Không tìm thấy tiện ích: %1$s</string>
-    <string name="collections_folder_trakt_movie_list">Danh sách phim Trakt</string>
-    <string name="collections_folder_trakt_series_list">Danh sách loạt phim Trakt</string>
     <string name="downloads_enqueue_missing_url">Không có sẵn liên kết phát trực tiếp</string>
     <string name="downloads_enqueue_replaced">Đã thay thế lượt tải trước</string>
     <string name="downloads_enqueue_started">Đã bắt đầu tải xuống</string>
@@ -556,14 +529,10 @@
     <string name="submit_intro_segment_outro">Đoạn kết</string>
     <!-- iOS advanced playback -->
     <!-- Collection editor -->
-    <string name="collections_editor_resolved_trakt_list">Danh sách Trakt đã xác thực</string>
     <string name="collections_editor_tmdb_discover">Khám phá TMDB</string>
     <!-- Collection editor error messages -->
-    <string name="collections_editor_trakt_input_required">Nhập tên, URL hoặc ID danh sách Trakt</string>
     <string name="collections_editor_tmdb_invalid_id_error">Nhập ID hoặc URL TMDB hợp lệ</string>
     <string name="collections_editor_tmdb_load_error">Không thể tải nguồn TMDB</string>
-    <string name="collections_editor_trakt_id_url_required">Nhập ID hoặc URL danh sách Trakt</string>
-    <string name="collections_editor_trakt_load_error">Không thể tải danh sách Trakt</string>
     <!-- Collection editor TMDB country chips -->
     <!-- Collection editor media type suffixes (appended to source titles) -->
     <string name="collections_editor_media_movies_suffix">Phim</string>
@@ -588,18 +557,6 @@
     <string name="collections_tmdb_network_not_found">Không tìm thấy đơn vị phát sóng trên TMDB</string>
     <string name="collections_tmdb_person_credits_not_found">Không có danh sách tham gia của người này trên TMDB</string>
     <string name="collections_tmdb_person_not_found">Không tìm thấy hồ sơ trên TMDB</string>
-    <string name="collections_trakt_credentials_missing">Thiếu thông tin xác thực Trakt</string>
-    <string name="collections_trakt_error_with_code">%1$s (%2$d)</string>
-    <string name="collections_trakt_invalid_list_id_or_url">Nhập ID hoặc URL danh sách Trakt hợp lệ</string>
-    <string name="collections_trakt_list_items_count">%1$d mục</string>
-    <string name="collections_trakt_list_likes_count">%1$d lượt thích</string>
-    <string name="collections_trakt_list_not_found_or_private">Không tìm thấy danh sách Trakt hoặc danh sách không công khai</string>
-    <string name="collections_trakt_missing_list_id">Thiếu ID danh sách Trakt</string>
-    <string name="collections_trakt_missing_numeric_id">Danh sách Trakt không bao gồm ID dạng số</string>
-    <string name="collections_trakt_public_list">Danh sách công khai Trakt</string>
-    <string name="collections_trakt_rate_limit_reached">Đã đạt giới hạn tần suất yêu cầu của Trakt</string>
-    <string name="collections_trakt_request_failed">Yêu cầu tới Trakt thất bại</string>
-    <string name="details_comments_trakt_load_failed_with_code">Không thể tải bình luận Trakt (%1$d)</string>
     <string name="details_runtime_hours_minutes">%1$dg %2$dph</string>
     <string name="details_runtime_hours_only">%1$dg</string>
     <string name="details_runtime_minutes_only">%1$dph</string>
@@ -626,8 +583,6 @@
     <string name="submit_intro_end_time_label">THỜI ĐIỂM KẾT THÚC (MM:SS)</string>
     <string name="submit_intro_segment_type_label">LOẠI PHÂN ĐOẠN</string>
     <string name="submit_intro_start_time_label">THỜI ĐIỂM BẮT ĐẦU (MM:SS)</string>
-    <string name="trakt_connected_status">Đã kết nối với Trakt</string>
-    <string name="trakt_disconnected_status">Đã ngắt kết nối từ Trakt</string>
     <string name="updates_download_failed_http">Tải xuống thất bại (HTTP %1$d)</string>
     <string name="updates_downloaded_file_missing">Không tìm thấy tệp cập nhật đã tải xuống</string>
     <string name="updates_empty_download_body">Dữ liệu tải về trống</string>
@@ -641,7 +596,6 @@
         <item quantity="other">Phát sóng sau %1$d ngày</item>
     </plurals>
     <!-- Pass 4 — platform stubs and dynamic title fallbacks -->
-    <string name="collections_editor_trakt_list_title_format">Danh sách Trakt %1$s</string>
     <string name="p2p_consent_title">Phát luồng P2P</string>
     <string name="p2p_consent_body">Nguồn phát này sử dụng công nghệ ngang hàng (P2P)\n\nKhi bật P2P, bạn xác nhận và đồng ý rằng:\n\n• Địa chỉ IP của bạn sẽ hiển thị với các peer khác trong mạng.\n• Bạn tự chịu trách nhiệm về nội dung mình truy cập.\n• Bạn xác nhận mình có quyền hợp pháp để phát nội dung này tại khu vực của mình.\n• Nuvio không lưu trữ, phân phối hoặc kiểm soát bất kỳ nội dung P2P nào.\n• Nuvio không chịu trách nhiệm cho bất kỳ hậu quả pháp lý nào phát sinh từ việc sử dụng P2P.\n\nBạn tự chịu mọi rủi ro khi sử dụng tính năng này. Có thể tắt P2P bất cứ lúc nào trong phần Cài đặt</string>
     <string name="p2p_consent_enable">Bật P2P</string>

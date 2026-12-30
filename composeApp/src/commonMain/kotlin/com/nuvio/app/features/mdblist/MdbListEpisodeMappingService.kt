@@ -8,8 +8,6 @@ import com.nuvio.app.features.tmdb.buildTmdbUrl
 import com.nuvio.app.features.tracking.TrackingMediaKind
 import com.nuvio.app.features.tracking.TrackingMediaReference
 import com.nuvio.app.features.tracking.parseTrackingExternalIds
-import com.nuvio.app.features.trakt.EpisodeMappingEntry
-import com.nuvio.app.features.trakt.TraktEpisodeMappingService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -34,14 +32,14 @@ import kotlinx.serialization.json.Json
  *
  * Anime is often split into seasons differently on TMDB and in the metadata an addon serves, so
  * TMDB S1E35 can be S2E11 for the addon. When the two sides have different seasons, episodes are
- * matched by title and otherwise by their position in the whole episode list, the same way Trakt
- * numbering is remapped. Shows with the same seasons keep their numbers, so a few merged
+ * matched by title and otherwise by their position in the whole episode list, so
+ * anime numbering survives. Shows with the same seasons keep their numbers, so a few merged
  * two-parters do not shift every later season.
  */
 class MdbListEpisodeMappingService internal constructor(
     private val coroutineScope: CoroutineScope,
     private val addonEpisodes: suspend (contentId: String) -> List<EpisodeMappingEntry> = { contentId ->
-        TraktEpisodeMappingService.getAddonEpisodes(contentId, "series")
+        AddonEpisodeList.get(contentId, "series")
     },
     private val tmdb: MdbListTmdbEpisodes = TmdbMdbListEpisodes,
 ) {

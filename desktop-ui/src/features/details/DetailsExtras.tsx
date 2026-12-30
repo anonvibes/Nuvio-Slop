@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from 'react';
-import { CheckCircle, ChevronLeft, ChevronRight, CircleCheck, Download, LoaderCircle, ListChecks, Play, RotateCw, Star } from 'lucide-react';
+import { CheckCircle, CircleCheck, Download, LoaderCircle, ListChecks, Play, RotateCw, Star } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { call, refreshFeature, useFeatureSnapshot, useSelector } from '../../bridge';
 import type { Media } from '../../generated/contract';
@@ -43,8 +43,6 @@ export type ExtrasMeta = {
 };
 export type DetailsPrimaryAction = { label: string; videoId: string; seasonNumber: number | null; episodeNumber: number | null; episodeTitle: string | null; episodeThumbnail: string | null; resumePositionMs: number | null; durationMs?: number | null };
 type WatchedSnapshot = { loaded: boolean; episodeProgress?: Record<string, number>; watchedKeys: string[]; watched?: boolean; fullyWatched?: boolean; episodes?: Array<{ season: number | null; episode: number | null; videoId: string | null; key: string }> };
-type DetailComment = { id: number; authorDisplayName: string; authorUsername: string | null; comment: string; spoiler: boolean; containsInlineSpoilers: boolean; review: boolean; likes: number; rating: number | null; createdAt: string | null; updatedAt: string | null };
-type CommentsPage = { enabled: boolean; items: DetailComment[]; currentPage: number; pageCount: number; itemCount: number };
 type MetadataSettings = {
   items: Array<{ key: string; title: string; enabled: boolean; order: number; tabGroup: number | null }>;
   tabLayout: boolean; episodeCardStyle: 'horizontal' | 'list'; blurUnwatchedEpisodes: boolean;
@@ -88,13 +86,6 @@ export function DetailsExtras({ type, id, primaryAction, onMetaLoaded }: { type:
   const [error, setError] = useState<string | null>(null);
   const [trailerError, setTrailerError] = useState<string | null>(null);
   const [playingTrailer, setPlayingTrailer] = useState<Trailer | null>(null);
-  const [comments, setComments] = useState<DetailComment[]>([]);
-  const [commentsPage, setCommentsPage] = useState(0);
-  const [commentsPageCount, setCommentsPageCount] = useState(0);
-  const [commentsLoading, setCommentsLoading] = useState(false);
-  const [commentsError, setCommentsError] = useState<string | null>(null);
-  const [revealedSpoilers, setRevealedSpoilers] = useState<Set<number>>(new Set());
-  const [selectedComment, setSelectedComment] = useState<number | null>(null);
   const [selectedTrailerCategory, setSelectedTrailerCategory] = useState('Trailer');
   const [selectedEpisode, setSelectedEpisode] = useState<Video | null>(null);
   const [downloadEpisode, setDownloadEpisode] = useState<Video | null>(null);
@@ -113,7 +104,6 @@ export function DetailsExtras({ type, id, primaryAction, onMetaLoaded }: { type:
   // later (progressive enrichment) and expands open instead of popping in.
   const initialSections = useRef<{ title: string; keys: Set<string> } | null>(null);
 
-  const commentsSettingEnabled = !!settings?.items.some((item) => item.key === 'COMMENTS' && item.enabled);
   useEffect(() => {
     const generation = ++loadGeneration.current;
     const titleKey = `${type}:${id}`;
@@ -188,18 +178,6 @@ export function DetailsExtras({ type, id, primaryAction, onMetaLoaded }: { type:
     }
     visibleAnchors.current = [];
   }, [detailsUpdate, meta, skeletonSections]);
-  useEffect(() => {
-    const generation = loadGeneration.current;
-    setComments([]); setCommentsPage(0); setCommentsPageCount(0); setCommentsError(null);
-    if (!meta || !commentsSettingEnabled) return;
-    setCommentsLoading(true);
-    void call<CommentsPage>('details.comments.page', { type: meta.type, id: meta.id, page: 1 }).then((page) => {
-      if (loadGeneration.current !== generation) return;
-      setComments(page.enabled ? page.items : []); setCommentsPage(page.currentPage); setCommentsPageCount(page.pageCount);
-    }).catch((cause) => {
-      if (loadGeneration.current === generation) setCommentsError(cause instanceof Error ? cause.message : String(cause));
-    }).finally(() => { if (loadGeneration.current === generation) setCommentsLoading(false); });
-  }, [meta, commentsSettingEnabled]);
 
   const openPerson = (personId: number, personName: string, role: string | null, source: HTMLElement | null) => {
     const bounds = source?.getBoundingClientRect();
@@ -236,18 +214,6 @@ export function DetailsExtras({ type, id, primaryAction, onMetaLoaded }: { type:
     setTrailerError(null);
     try { await call('app.openExternal', { url }); }
     catch (cause) { setTrailerError(cause instanceof Error ? cause.message : 'Could not open trailer'); }
-  };
-  const loadMoreComments = async (forceRefresh = false) => {
-    if (!meta || commentsLoading) return;
-    const generation = loadGeneration.current;
-    setCommentsLoading(true); setCommentsError(null);
-    try {
-      const result = await call<CommentsPage>('details.comments.page', { type: meta.type, id: meta.id, page: forceRefresh ? 1 : commentsPage + 1, forceRefresh });
-      if (loadGeneration.current !== generation) return;
-      setComments((previous) => forceRefresh ? result.items : [...previous, ...result.items.filter((item) => !previous.some((old) => old.id === item.id))]);
-      setCommentsPage(result.currentPage); setCommentsPageCount(result.pageCount);
-    } catch (cause) { if (loadGeneration.current === generation) setCommentsError(cause instanceof Error ? cause.message : String(cause)); }
-    finally { if (loadGeneration.current === generation) setCommentsLoading(false); }
   };
 
   if (loading && !meta) return <section style={sectionStyle}><div className="loading-block"><LoaderCircle className="spin" size={20} /><span>Loading cast, episodes, and related details…</span></div></section>;
@@ -325,15 +291,6 @@ export function DetailsExtras({ type, id, primaryAction, onMetaLoaded }: { type:
       onToggleSeason={(season) => void toggleSeason(season)}
       mutationBusy={mutationBusy}
     /> : null,
-    COMMENTS: (comments.length > 0 || commentsLoading || commentsError) ? <section style={sectionStyle}><div style={headingStyle}><h2>Comments & reviews</h2><button className="text-button" disabled={commentsLoading} onClick={() => void loadMoreComments(true)}><RotateCw size={13} /> Refresh</button></div>
-      {commentsError && <InlineError message={commentsError} onRetry={() => void loadMoreComments(true)} />}{commentsLoading && comments.length === 0 && <div className="loading-block"><LoaderCircle className="spin" size={18} /><span>Loading comments…</span></div>}
-      <div className="details-extras-comments">{comments.map((comment, index) => { const isSpoiler = comment.spoiler || comment.containsInlineSpoilers; const revealed = revealedSpoilers.has(comment.id); return <article className={`details-extras-comment ${isSpoiler && !revealed ? 'spoiler-hidden' : ''}`} key={comment.id}>
-        <header><strong>{comment.authorDisplayName}</strong><span>{comment.review ? 'Review' : 'Comment'}{comment.rating != null ? ` · ${comment.rating}/10` : ''}{comment.likes ? ` · ${comment.likes} likes` : ''}</span>{comment.createdAt && <time>{comment.createdAt.slice(0, 10)}</time>}<button className="text-button" type="button" onClick={() => setSelectedComment(index)}>Details</button></header>
-        {isSpoiler && !revealed ? <button className="text-button" onClick={() => setRevealedSpoilers((previous) => new Set(previous).add(comment.id))}>Reveal spoiler</button> : <p>{comment.comment.replace(/\[\/?spoiler\]/gi, '')}</p>}
-      </article>; })}</div>
-      {selectedComment != null && comments[selectedComment] && <CommentDetailSheet comment={comments[selectedComment]} position={selectedComment} total={comments.length} revealed={revealedSpoilers.has(comments[selectedComment].id)} onReveal={() => setRevealedSpoilers((previous) => new Set(previous).add(comments[selectedComment].id))} onPrevious={() => setSelectedComment((current) => current != null && current > 0 ? current - 1 : current)} onNext={() => setSelectedComment((current) => current != null && current < comments.length - 1 ? current + 1 : current)} onClose={() => setSelectedComment(null)} />}
-      {commentsPage < commentsPageCount && <button className="button secondary" disabled={commentsLoading} onClick={() => void loadMoreComments()}>{commentsLoading ? <LoaderCircle className="spin" size={14} /> : null}Load more</button>}
-    </section> : null,
     COLLECTION: meta.videos.length === 0 && meta.collectionItems.length > 0
       ? renderMediaRail(meta.collectionName ?? 'Collection', meta.collectionItems)
       : meta.videos.length === 0 && skeletonSections.has('COLLECTION') ? renderMediaSkeleton('Collection', 'COLLECTION') : null,
@@ -347,10 +304,9 @@ export function DetailsExtras({ type, id, primaryAction, onMetaLoaded }: { type:
     { key: 'PRODUCTION', title: 'Production', enabled: true, order: 1, tabGroup: null },
     { key: 'CAST', title: 'Cast', enabled: true, order: 2, tabGroup: null },
     { key: 'TRAILERS', title: 'Trailers & videos', enabled: true, order: 3, tabGroup: null },
-    { key: 'COMMENTS', title: 'Comments', enabled: true, order: 4, tabGroup: null },
-    { key: 'DETAILS', title: 'Details', enabled: true, order: 5, tabGroup: null },
-    { key: 'COLLECTION', title: 'Collection', enabled: true, order: 6, tabGroup: null },
-    { key: 'MORE_LIKE_THIS', title: 'More like this', enabled: true, order: 7, tabGroup: null },
+    { key: 'DETAILS', title: 'Details', enabled: true, order: 4, tabGroup: null },
+    { key: 'COLLECTION', title: 'Collection', enabled: true, order: 5, tabGroup: null },
+    { key: 'MORE_LIKE_THIS', title: 'More like this', enabled: true, order: 6, tabGroup: null },
   ]).filter((item) => item.enabled && sectionContents[item.key]).sort((a, b) => a.order - b.order);
 
   if (initialSections.current?.title !== `${type}:${id}`) {
@@ -400,32 +356,6 @@ function downloadActionLabel(status: string | undefined) {
   if (status === 'completed') return 'Download again';
   if (status === 'downloading' || status === 'paused') return 'View in Downloads';
   return 'Download';
-}
-
-export function CommentDetailSheet({ comment, position, total, revealed, onReveal, onPrevious, onNext, onClose }: {
-  comment: DetailComment; position: number; total: number; revealed: boolean;
-  onReveal: () => void; onPrevious: () => void; onNext: () => void; onClose: () => void;
-}) {
-  const isSpoiler = comment.spoiler || comment.containsInlineSpoilers;
-  const hidden = isSpoiler && !revealed;
-  return <BottomSheetPresence>
-    <Dialog label={`Comment by ${comment.authorDisplayName}`} onClose={onClose} className="comment-detail-dialog">
-      <div className="comment-detail-head">
-        <div><strong>{comment.authorDisplayName}</strong>{comment.authorUsername && <small>@{comment.authorUsername}</small>}</div>
-        <div className="comment-detail-pager">
-          <button className="icon-button" type="button" aria-label="Previous comment" disabled={position <= 0} onClick={onPrevious}><ChevronLeft size={20} /></button>
-          <span>{position + 1} / {total}</span>
-          <button className="icon-button" type="button" aria-label="Next comment" disabled={position >= total - 1} onClick={onNext}><ChevronRight size={20} /></button>
-        </div>
-      </div>
-      {comment.review && <p className="comment-detail-badge">Review{comment.rating != null ? ` · ${comment.rating}/10` : ''}</p>}
-      {!comment.review && <p className="muted">{[comment.rating != null ? `${comment.rating}/10` : '', comment.likes ? `${comment.likes} likes` : '', comment.createdAt?.slice(0, 10)].filter(Boolean).join(' · ')}</p>}
-      {hidden
-        ? <button className="text-button" type="button" onClick={onReveal}>Reveal spoiler</button>
-        : <p className="comment-detail-body">{comment.comment.replace(/\[\/?spoiler\]/gi, '')}</p>}
-      <div className="dialog-actions"><button className="button secondary" type="button" onClick={onClose}>Close</button></div>
-    </Dialog>
-  </BottomSheetPresence>;
 }
 
 function actionEpisodeCode(video: Video) {

@@ -32,7 +32,7 @@ internal object DesktopStorage {
         stores.getOrPut(name) { Store(rootDir.resolve("$name.properties")) }
     }
 
-    /** Stores whose keys end in "_<profile>". */
+    /** Stores whose keys end in "_<profile>". The Trakt ones stay so old tokens and caches are still wiped. */
     private val profileStores = listOf(
         "episode_shuffle", "torrent_settings", "nuvio_addons", "nuvio_autosync_settings", "nuvio_binge_group_cache", "nuvio_calendar",
         "nuvio_card_depth_style", "nuvio_collection_mobile_settings", "nuvio_collections",

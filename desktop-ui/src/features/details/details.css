@@ -71,12 +71,6 @@
 /* Tabbed-section crossfade: keying the panel restarts the fade, so rapid
    tab switches and reduced motion stay interruption-safe. */
 .details-tab-panel{animation:detail-logo-reveal 200ms ease-out}
-.comment-detail-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
-.comment-detail-head>div:first-child{display:grid;gap:2px}
-.comment-detail-head small{color:var(--muted,#989da2)}
-.comment-detail-pager{display:flex;align-items:center;gap:8px}
-.comment-detail-badge{display:inline-block;padding:4px 10px;border-radius:999px;background:var(--app-accent);color:var(--app-on-accent,#111);font-size:12px;font-weight:700}
-.comment-detail-body{white-space:pre-wrap;line-height:1.6}
 @media (prefers-reduced-motion: reduce){.details-tab-panel{animation:none}}
 .detail-hero{position:relative;display:flex;align-items:flex-end;justify-content:flex-start;height:544px!important;min-height:544px!important;margin:0;padding:80px 27px 27px;overflow:hidden;background-color:transparent;background-position:center 38%;background-size:cover;background-repeat:no-repeat}
 .detail-back{position:absolute;z-index:2;top:16px;left:20px}

@@ -14,9 +14,6 @@
     <string name="action_switch">Switch</string>
     <string name="addon_title">Addons</string>
     <string name="addons_error_enter_url">Enter an addon URL.</string>
-    <string name="collections_editor_trakt_load_failed">Could not load Trakt list</string>
-    <string name="collections_editor_trakt_no_lists_found">No Trakt lists found</string>
-    <string name="collections_editor_trakt_fallback_title">Trakt List %1$d</string>
     <string name="collections_folder_count">%1$d folder(s)</string>
     <string name="collections_folder_empty_items">No items found</string>
     <string name="collections_folder_not_found">Folder not found</string>
@@ -180,7 +177,6 @@
     <string name="settings_stream_badge_url_scheme_invalid">Badge URL must start with http:// or https://.</string>
     <string name="settings_stream_badge_import_limit">You can import up to %1$d badge URLs.</string>
     <string name="settings_meta_cast">Cast</string>
-    <string name="settings_meta_comments">Comments</string>
     <string name="settings_meta_episodes">Episodes</string>
     <string name="settings_meta_trailers">Trailers</string>
     <string name="settings_notifications_permission_disabled">System notifications are disabled for Nuvio. Enable them to receive alerts and test notifications.</string>
@@ -200,7 +196,7 @@
     <string name="settings_playback_night_mode_light">Light</string>
     <string name="settings_playback_night_mode_medium">Medium</string>
     <string name="settings_playback_night_mode_strong">Strong</string>
-    <string name="settings_trakt_failed_open_browser">Failed to open browser</string>
+    <string name="settings_tracking_failed_open_browser">Failed to open browser</string>
     <string name="settings_tracking_data_sources">Sources</string>
     <string name="settings_tracking_services">Accounts</string>
     <string name="settings_tracking_approval_redirect">After approval, you will be redirected back automatically.</string>
@@ -214,7 +210,6 @@
     <string name="settings_tracking_nuvio_progress_description">Resume with progress stored by Nuvio Sync.</string>
     <string name="settings_tracking_simkl_progress_description">Resume with playback progress from Simkl.</string>
     <string name="settings_tracking_tmdb_recommendations_description">Use TMDB recommendations on details pages.</string>
-    <string name="settings_tracking_trakt_recommendations_description">Use personalized related titles from Trakt.</string>
     <string name="settings_tracking_simkl_recommendations_description">Use similar titles and community recommendations from Simkl.</string>
     <string name="settings_tracking_anime_id_title">Anime ID preference</string>
     <string name="settings_tracking_anime_id_subtitle">Choose which external ID is used as the primary identifier for anime entries.</string>
@@ -260,17 +255,17 @@
     <string name="settings_simkl_sync_info_docs">Read the Simkl sync guide</string>
     <string name="settings_simkl_authorization_revoked">Simkl authorization was revoked. Connect again.</string>
     <string name="tracking_watch_progress_dialog_subtitle">Choose the service Nuvio reads for resume and Continue Watching. Scrobbling remains active for every connected service.</string>
-    <string name="trakt_library_source_title">Library Source</string>
-    <string name="trakt_library_source_subtitle">Choose which source Nuvio reads for your Library</string>
-    <string name="trakt_library_source_dialog_title">Library Source</string>
-    <string name="trakt_library_source_dialog_subtitle">Choose the service Nuvio reads for your Library. Playback scrobbles to every connected service.</string>
-    <string name="trakt_watch_progress_title">Watch Progress</string>
-    <string name="trakt_watch_progress_subtitle">Choose which progress source powers resume and continue watching</string>
-    <string name="trakt_watch_progress_dialog_title">Watch Progress</string>
-    <string name="trakt_more_like_this_source_title">More Like This source</string>
-    <string name="trakt_more_like_this_source_subtitle">Choose where recommendations come from on detail pages</string>
-    <string name="trakt_more_like_this_source_dialog_title">More Like This source</string>
-    <string name="trakt_more_like_this_source_dialog_subtitle">Select the source for recommendations shown on detail pages.</string>
+    <string name="tracking_library_source_title">Library Source</string>
+    <string name="tracking_library_source_subtitle">Choose which source Nuvio reads for your Library</string>
+    <string name="tracking_library_source_dialog_title">Library Source</string>
+    <string name="tracking_library_source_dialog_subtitle">Choose the service Nuvio reads for your Library. Playback scrobbles to every connected service.</string>
+    <string name="tracking_watch_progress_title">Watch Progress</string>
+    <string name="tracking_watch_progress_subtitle">Choose which progress source powers resume and continue watching</string>
+    <string name="tracking_watch_progress_dialog_title">Watch Progress</string>
+    <string name="tracking_more_like_this_source_title">More Like This source</string>
+    <string name="tracking_more_like_this_source_subtitle">Choose where recommendations come from on detail pages</string>
+    <string name="tracking_more_like_this_source_dialog_title">More Like This source</string>
+    <string name="tracking_more_like_this_source_dialog_subtitle">Select the source for recommendations shown on detail pages.</string>
     <string name="subtitle_language_unknown">Unknown</string>
     <string name="player_next_episode">Next Episode</string>
     <string name="player_next_episode_finding_source">Finding source…</string>
@@ -382,7 +377,6 @@
     <string name="meta_section_cast_description">Principal cast list.</string>
     <string name="meta_section_collection_description">Related collection or franchise rail.</string>
     <string name="meta_section_collection_title">Collection</string>
-    <string name="meta_section_comments_description">Trakt comments section.</string>
     <string name="meta_section_details_description">Runtime, status, release, language, and related info.</string>
     <string name="meta_section_details_title">Details</string>
     <string name="meta_section_episodes_description">Seasons and episode list for series.</string>
@@ -440,26 +434,6 @@
     <string name="profile_pin_set_requires_internet">Connect to the internet to set a PIN.</string>
     <string name="streams_failed_to_load_scraper">Failed to load %1$s</string>
     <string name="source_embedded">Embedded</string>
-    <string name="trakt_authorization_denied">Authorization denied</string>
-    <string name="trakt_authorization_expired_reconnect">Your Trakt authorization is no longer valid. Reconnect your Trakt account.</string>
-    <string name="trakt_device_authorization_expired">Trakt authorization expired. Try again.</string>
-    <string name="trakt_device_authorization_waiting">Waiting for Trakt approval...</string>
-    <string name="trakt_library_load_failed">Failed to load Trakt library</string>
-    <string name="trakt_list_fallback_title">List %1$d</string>
-    <string name="trakt_progress_load_failed">Failed to load Trakt progress</string>
-    <string name="trakt_sign_in_complete_failed">Failed to complete Trakt sign in</string>
-    <string name="trakt_user_fallback">Trakt user</string>
-    <string name="trakt_watchlist">Watchlist</string>
-    <!-- Trakt library sync errors -->
-    <string name="trakt_error_authorization_expired">Trakt authorization expired</string>
-    <string name="trakt_error_list_not_found">Trakt list not found</string>
-    <string name="trakt_error_list_limit_reached">Trakt list limit reached</string>
-    <string name="trakt_error_rate_limit_reached">Trakt rate limit reached</string>
-    <string name="trakt_error_request_failed">Trakt request failed</string>
-    <string name="trakt_error_add_watchlist_failed">Failed to add to Trakt watchlist</string>
-    <string name="trakt_error_add_list_failed">Failed to add to Trakt list</string>
-    <string name="trakt_error_missing_ids">Missing compatible Trakt IDs</string>
-    <string name="trakt_error_empty_response">Empty response body</string>
     <string name="generic_trailer">Trailer</string>
     <string name="generic_unknown">Unknown</string>
     <string name="generic_addon">Addon</string>
@@ -473,11 +447,8 @@
     <string name="collections_import_error_folder_duplicate_id">Folder id '%1$s' is used more than once in '%2$s'.</string>
     <string name="collections_import_error_folder_blank_title">Folder '%1$s' in '%2$s' has blank title.</string>
     <string name="collections_import_error_source_blank_fields">Source %1$d in folder '%2$s' has blank fields.</string>
-    <string name="collections_import_error_trakt_list_id">Source %1$d in folder '%2$s' is missing a Trakt list ID.</string>
     <string name="collections_import_error_invalid_json">Invalid JSON: %1$s</string>
     <string name="collections_folder_addon_not_found">Addon not found: %1$s</string>
-    <string name="collections_folder_trakt_movie_list">Trakt Movie List</string>
-    <string name="collections_folder_trakt_series_list">Trakt Series List</string>
     <string name="downloads_enqueue_missing_url">No direct stream link available</string>
     <string name="downloads_enqueue_replaced">Replaced previous download</string>
     <string name="downloads_enqueue_started">Download started</string>
@@ -597,14 +568,10 @@
     <string name="submit_intro_segment_outro">Outro</string>
     <!-- iOS advanced playback -->
     <!-- Collection editor -->
-    <string name="collections_editor_resolved_trakt_list">Resolved Trakt list</string>
     <string name="collections_editor_tmdb_discover">TMDB Discover</string>
     <!-- Collection editor error messages -->
-    <string name="collections_editor_trakt_input_required">Enter a Trakt list name, URL, or ID</string>
     <string name="collections_editor_tmdb_invalid_id_error">Enter a valid TMDB ID or URL.</string>
     <string name="collections_editor_tmdb_load_error">Could not load TMDB source</string>
-    <string name="collections_editor_trakt_id_url_required">Enter a Trakt list ID or URL</string>
-    <string name="collections_editor_trakt_load_error">Could not load Trakt list</string>
     <!-- Collection editor TMDB country chips -->
     <!-- Collection editor media type suffixes (appended to source titles) -->
     <string name="collections_editor_media_movies_suffix">Movies</string>
@@ -629,18 +596,6 @@
     <string name="collections_tmdb_network_not_found">TMDB network not found</string>
     <string name="collections_tmdb_person_credits_not_found">TMDB person credits not found</string>
     <string name="collections_tmdb_person_not_found">TMDB person not found</string>
-    <string name="collections_trakt_credentials_missing">Missing Trakt credentials.</string>
-    <string name="collections_trakt_error_with_code">%1$s (%2$d)</string>
-    <string name="collections_trakt_invalid_list_id_or_url">Enter a valid Trakt list ID or URL</string>
-    <string name="collections_trakt_list_items_count">%1$d items</string>
-    <string name="collections_trakt_list_likes_count">%1$d likes</string>
-    <string name="collections_trakt_list_not_found_or_private">Trakt list not found or not public</string>
-    <string name="collections_trakt_missing_list_id">Missing Trakt list ID</string>
-    <string name="collections_trakt_missing_numeric_id">Trakt list did not include a numeric ID</string>
-    <string name="collections_trakt_public_list">Trakt public list</string>
-    <string name="collections_trakt_rate_limit_reached">Trakt rate limit reached</string>
-    <string name="collections_trakt_request_failed">Trakt request failed</string>
-    <string name="details_comments_trakt_load_failed_with_code">Failed to load Trakt comments (%1$d)</string>
     <string name="details_runtime_hours_minutes">%1$dh %2$dm</string>
     <string name="details_runtime_hours_only">%1$dh</string>
     <string name="details_runtime_minutes_only">%1$dm</string>
@@ -668,8 +623,6 @@
     <string name="submit_intro_end_time_label">END TIME (MM:SS)</string>
     <string name="submit_intro_segment_type_label">SEGMENT TYPE</string>
     <string name="submit_intro_start_time_label">START TIME (MM:SS)</string>
-    <string name="trakt_connected_status">Connected to Trakt</string>
-    <string name="trakt_disconnected_status">Disconnected from Trakt</string>
     <string name="updates_download_failed_http">Download failed with HTTP %1$d</string>
     <string name="updates_downloaded_file_missing">Downloaded update file is missing.</string>
     <string name="updates_empty_download_body">Empty download body</string>
@@ -683,7 +636,6 @@
         <item quantity="other">Airs in %1$d Days</item>
     </plurals>
     <!-- Pass 4 — platform stubs and dynamic title fallbacks -->
-    <string name="collections_editor_trakt_list_title_format">Trakt List %1$s</string>
     <string name="p2p_consent_title">P2P Streaming</string>
     <string name="p2p_consent_body">This stream uses peer-to-peer (P2P) technology. By enabling P2P, you acknowledge and agree that:\n\n• Your IP address will be visible to other peers in the network\n• You are solely responsible for the content you access\n• You confirm you have the legal right to stream this content in your jurisdiction\n• Nuvio does not host, distribute, or control any P2P content\n• Nuvio bears no liability for any legal consequences arising from your use of P2P streaming\n\nYou use this feature entirely at your own risk. P2P can be disabled anytime in Settings.</string>
     <string name="p2p_consent_enable">Enable P2P</string>

@@ -2,23 +2,6 @@
 <resources>
     <string name="streams_failed_to_load_scraper">%1$s-ஐ ஏற்ற முடியவில்லை</string>
     <string name="source_embedded">உட்பொதிக்கப்பட்டது</string>
-    <string name="trakt_authorization_denied">அங்கீகாரம் மறுக்கப்பட்டது</string>
-    <string name="trakt_authorization_expired_reconnect">உங்கள் Trakt அங்கீகாரம் இனி செல்லுபடியாகாது. உங்கள் Trakt கணக்கை மீண்டும் இணைக்கவும்.</string>
-    <string name="trakt_library_load_failed">Trakt நூலகத்தை ஏற்ற முடியவில்லை</string>
-    <string name="trakt_list_fallback_title">பட்டியல் %1$d</string>
-    <string name="trakt_progress_load_failed">Trakt முன்னேற்றத்தை ஏற்ற முடியவில்லை</string>
-    <string name="trakt_sign_in_complete_failed">Trakt உள்நுழைவை நிறைவு செய்ய முடியவில்லை</string>
-    <string name="trakt_user_fallback">Trakt பயனர்</string>
-    <string name="trakt_watchlist">பார்க்கும் பட்டியல்</string>
-    <string name="trakt_error_authorization_expired">Trakt அங்கீகாரம் காலாவதியானது</string>
-    <string name="trakt_error_list_not_found">Trakt பட்டியல் கிடைக்கவில்லை</string>
-    <string name="trakt_error_list_limit_reached">Trakt பட்டியல் வரம்பை எட்டியது</string>
-    <string name="trakt_error_rate_limit_reached">Trakt கோரிக்கை வரம்பை எட்டியது</string>
-    <string name="trakt_error_request_failed">Trakt கோரிக்கை தோல்வியடைந்தது</string>
-    <string name="trakt_error_add_watchlist_failed">Trakt பார்க்கும் பட்டியலில் சேர்க்க முடியவில்லை</string>
-    <string name="trakt_error_add_list_failed">Trakt பட்டியலில் சேர்க்க முடியவில்லை</string>
-    <string name="trakt_error_missing_ids">பொருந்தக்கூடிய Trakt ID-கள் இல்லை</string>
-    <string name="trakt_error_empty_response">பதில் உள்ளடக்கம் காலியாக உள்ளது</string>
     <string name="generic_trailer">டிரெய்லர்</string>
     <string name="generic_unknown">தெரியவில்லை</string>
     <string name="generic_addon">துணைநிரல்</string>
@@ -32,9 +15,6 @@
     <string name="collections_import_error_folder_duplicate_id">‘%2$s’-இல் ‘%1$s’ கோப்புறை ID ஒன்றுக்கு மேற்பட்ட முறை பயன்படுத்தப்பட்டுள்ளது.</string>
     <string name="collections_import_error_folder_blank_title">‘%2$s’-இல் உள்ள ‘%1$s’ கோப்புறையின் தலைப்பு காலியாக உள்ளது.</string>
     <string name="collections_import_error_source_blank_fields">‘%2$s’ கோப்புறையில் உள்ள ஆதாரம் %1$d-இன் புலங்கள் காலியாக உள்ளன.</string>
-    <string name="collections_import_error_trakt_list_id">‘%2$s’ கோப்புறையில் உள்ள ஆதாரம் %1$d-க்கு Trakt பட்டியல் ID இல்லை.</string>
     <string name="collections_import_error_invalid_json">தவறான JSON: %1$s</string>
     <string name="collections_folder_addon_not_found">துணைநிரல் கிடைக்கவில்லை: %1$s</string>
-    <string name="collections_folder_trakt_movie_list">Trakt திரைப்படப் பட்டியல்</string>
-    <string name="collections_folder_trakt_series_list">Trakt தொடர் பட்டியல்</string>
 </resources>

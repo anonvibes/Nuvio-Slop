@@ -14,9 +14,6 @@
     <string name="action_switch">Mudar</string>
     <string name="addon_title">Extensões</string>
     <string name="addons_error_enter_url">Introduz um URL de extensão.</string>
-    <string name="collections_editor_trakt_load_failed">Não foi possível carregar a lista do Trakt</string>
-    <string name="collections_editor_trakt_no_lists_found">Nenhuma lista do Trakt encontrada</string>
-    <string name="collections_editor_trakt_fallback_title">Lista do Trakt %1$d</string>
     <string name="collections_folder_count">%1$d pasta(s)</string>
     <string name="collections_folder_empty_items">Nenhum item encontrado</string>
     <string name="collections_folder_not_found">Pasta não encontrada</string>
@@ -151,7 +148,6 @@
     <string name="settings_stream_badge_url_scheme_invalid">O URL do distintivo tem de começar por http:// ou https://.</string>
     <string name="settings_stream_badge_import_limit">Podes importar até %1$d URLs de distintivos.</string>
     <string name="settings_meta_cast">Elenco</string>
-    <string name="settings_meta_comments">Comentários</string>
     <string name="settings_meta_episodes">Episódios</string>
     <string name="settings_meta_trailers">Trailers</string>
     <string name="settings_notifications_permission_disabled">As notificações do sistema estão desativadas para o Nuvio. Ativa-as para receber alertas e notificações de teste.</string>
@@ -170,7 +166,7 @@
     <string name="settings_playback_night_mode_light">Leve</string>
     <string name="settings_playback_night_mode_medium">Médio</string>
     <string name="settings_playback_night_mode_strong">Forte</string>
-    <string name="settings_trakt_failed_open_browser">Falha ao abrir o navegador</string>
+    <string name="settings_tracking_failed_open_browser">Falha ao abrir o navegador</string>
     <string name="settings_tracking_data_sources">Fontes</string>
     <string name="settings_tracking_services">Contas</string>
     <string name="settings_tracking_approval_redirect">Após a aprovação, serás redirecionado automaticamente.</string>
@@ -184,7 +180,6 @@
     <string name="settings_tracking_nuvio_progress_description">Retomar com o progresso guardado pelo Nuvio Sync.</string>
     <string name="settings_tracking_simkl_progress_description">Retomar com o progresso de reprodução do Simkl.</string>
     <string name="settings_tracking_tmdb_recommendations_description">Utilizar recomendações do TMDB nas páginas de detalhes.</string>
-    <string name="settings_tracking_trakt_recommendations_description">Utilizar títulos relacionados personalizados do Trakt.</string>
     <string name="settings_tracking_simkl_recommendations_description">Utilizar títulos semelhantes e recomendações da comunidade do Simkl.</string>
     <string name="settings_tracking_anime_id_title">Preferência de ID de anime</string>
     <string name="settings_tracking_anime_id_subtitle">Escolher qual o ID externo utilizado como identificador principal para entradas de anime.</string>
@@ -226,17 +221,17 @@
     <string name="settings_simkl_sync_info_docs">Ler o guia de sincronização do Simkl</string>
     <string name="settings_simkl_authorization_revoked">A autorização do Simkl foi revogada. Liga novamente.</string>
     <string name="tracking_watch_progress_dialog_subtitle">Escolhe o serviço que o Nuvio lê para retomar e Continuar a ver. O registo (scrobbling) permanece ativo para todos os serviços ligados.</string>
-    <string name="trakt_library_source_title">Fonte da biblioteca</string>
-    <string name="trakt_library_source_subtitle">Escolhe qual a fonte que o Nuvio lê para a tua Biblioteca</string>
-    <string name="trakt_library_source_dialog_title">Fonte da biblioteca</string>
-    <string name="trakt_library_source_dialog_subtitle">Escolhe o serviço que o Nuvio lê para a tua Biblioteca. A reprodução regista (scrobbles) em todos os serviços ligados.</string>
-    <string name="trakt_watch_progress_title">Progresso de visualização</string>
-    <string name="trakt_watch_progress_subtitle">Escolhe qual a fonte de progresso que alimenta a retoma e o continuar a ver</string>
-    <string name="trakt_watch_progress_dialog_title">Progresso de visualização</string>
-    <string name="trakt_more_like_this_source_title">Fonte de \"Mais semelhante a isto\"</string>
-    <string name="trakt_more_like_this_source_subtitle">Escolher de onde vêm as recomendações nas páginas de detalhes</string>
-    <string name="trakt_more_like_this_source_dialog_title">Fonte de \"Mais semelhante a isto\"</string>
-    <string name="trakt_more_like_this_source_dialog_subtitle">Seleciona a fonte para as recomendações mostradas nas páginas de detalhes.</string>
+    <string name="tracking_library_source_title">Fonte da biblioteca</string>
+    <string name="tracking_library_source_subtitle">Escolhe qual a fonte que o Nuvio lê para a tua Biblioteca</string>
+    <string name="tracking_library_source_dialog_title">Fonte da biblioteca</string>
+    <string name="tracking_library_source_dialog_subtitle">Escolhe o serviço que o Nuvio lê para a tua Biblioteca. A reprodução regista (scrobbles) em todos os serviços ligados.</string>
+    <string name="tracking_watch_progress_title">Progresso de visualização</string>
+    <string name="tracking_watch_progress_subtitle">Escolhe qual a fonte de progresso que alimenta a retoma e o continuar a ver</string>
+    <string name="tracking_watch_progress_dialog_title">Progresso de visualização</string>
+    <string name="tracking_more_like_this_source_title">Fonte de \"Mais semelhante a isto\"</string>
+    <string name="tracking_more_like_this_source_subtitle">Escolher de onde vêm as recomendações nas páginas de detalhes</string>
+    <string name="tracking_more_like_this_source_dialog_title">Fonte de \"Mais semelhante a isto\"</string>
+    <string name="tracking_more_like_this_source_dialog_subtitle">Seleciona a fonte para as recomendações mostradas nas páginas de detalhes.</string>
     <string name="subtitle_language_unknown">Desconhecido</string>
     <string name="player_next_episode">Episódio seguinte</string>
     <string name="player_next_episode_finding_source">A procurar fonte…</string>
@@ -345,7 +340,6 @@
     <string name="meta_section_cast_description">Lista de principal elenco.</string>
     <string name="meta_section_collection_description">Fila de coleção relacionada ou franquia.</string>
     <string name="meta_section_collection_title">Coleção</string>
-    <string name="meta_section_comments_description">Secção de comentários do Trakt.</string>
     <string name="meta_section_details_description">Duração, estado, lançamento, idioma e informações relacionadas.</string>
     <string name="meta_section_details_title">Detalhes</string>
     <string name="meta_section_episodes_description">Lista de temporadas e episódios para séries.</string>
@@ -402,24 +396,6 @@
     <string name="profile_pin_set_requires_internet">Liga-te à Internet para definir um PIN.</string>
     <string name="streams_failed_to_load_scraper">Falha ao carregar %1$s</string>
     <string name="source_embedded">Incorporado</string>
-    <string name="trakt_authorization_denied">Autorização negada</string>
-    <string name="trakt_authorization_expired_reconnect">A tua autorização do Trakt já não é válida. Volta a ligar a tua conta do Trakt.</string>
-    <string name="trakt_library_load_failed">Falha ao carregar a biblioteca do Trakt</string>
-    <string name="trakt_list_fallback_title">Lista %1$d</string>
-    <string name="trakt_progress_load_failed">Falha ao carregar o progresso do Trakt</string>
-    <string name="trakt_sign_in_complete_failed">Falha ao concluir o início de sessão no Trakt</string>
-    <string name="trakt_user_fallback">Utilizador do Trakt</string>
-    <string name="trakt_watchlist">Lista de interesses</string>
-    <!-- Trakt library sync errors -->
-    <string name="trakt_error_authorization_expired">A autorização do Trakt expirou</string>
-    <string name="trakt_error_list_not_found">Lista do Trakt não encontrada</string>
-    <string name="trakt_error_list_limit_reached">Limite de listas do Trakt atingido</string>
-    <string name="trakt_error_rate_limit_reached">Limite de taxa do Trakt atingido</string>
-    <string name="trakt_error_request_failed">O pedido ao Trakt falhou</string>
-    <string name="trakt_error_add_watchlist_failed">Falha ao adicionar à lista de interesses do Trakt</string>
-    <string name="trakt_error_add_list_failed">Falha ao adicionar à lista do Trakt</string>
-    <string name="trakt_error_missing_ids">Faltam IDs do Trakt compatíveis</string>
-    <string name="trakt_error_empty_response">Corpo de resposta vazio</string>
     <string name="generic_trailer">Trailer</string>
     <string name="generic_unknown">Desconhecido</string>
     <string name="generic_addon">Extensão</string>
@@ -433,11 +409,8 @@
     <string name="collections_import_error_folder_duplicate_id">O ID de pasta \"%1$s\" é utilizado mais do que uma vez em \"%2$s\".</string>
     <string name="collections_import_error_folder_blank_title">A pasta \"%1$s\" em \"%2$s\" tem um título em branco.</string>
     <string name="collections_import_error_source_blank_fields">A fonte %1$d na pasta \"%2$s\" tem campos em branco.</string>
-    <string name="collections_import_error_trakt_list_id">A fonte %1$d na pasta \"%2$s\" não tem um ID de lista do Trakt.</string>
     <string name="collections_import_error_invalid_json">JSON inválido: %1$s</string>
     <string name="collections_folder_addon_not_found">Extensão não encontrada: %1$s</string>
-    <string name="collections_folder_trakt_movie_list">Lista de filmes do Trakt</string>
-    <string name="collections_folder_trakt_series_list">Lista de séries do Trakt</string>
     <string name="downloads_enqueue_missing_url">Nenhuma hiperligação de fonte direta disponível</string>
     <string name="downloads_enqueue_replaced">Transferência anterior substituída</string>
     <string name="downloads_enqueue_started">Transferência iniciada</string>
@@ -540,14 +513,10 @@
     <string name="submit_intro_segment_outro">Fim</string>
     <!-- iOS advanced playback -->
     <!-- Collection editor -->
-    <string name="collections_editor_resolved_trakt_list">Lista do Trakt resolvida</string>
     <string name="collections_editor_tmdb_discover">Descoberta TMDB</string>
     <!-- Collection editor error messages -->
-    <string name="collections_editor_trakt_input_required">Introduz um nome, URL ou ID de lista do Trakt</string>
     <string name="collections_editor_tmdb_invalid_id_error">Introduz um ID ou URL do TMDB válido.</string>
     <string name="collections_editor_tmdb_load_error">Não foi possível carregar a fonte TMDB</string>
-    <string name="collections_editor_trakt_id_url_required">Introduz um ID ou URL de lista do Trakt</string>
-    <string name="collections_editor_trakt_load_error">Não foi possível carregar a lista do Trakt</string>
     <!-- Collection editor TMDB country chips -->
     <!-- Collection editor media type suffixes (appended to source titles) -->
     <string name="collections_editor_media_movies_suffix">Filmes</string>
@@ -572,18 +541,6 @@
     <string name="collections_tmdb_network_not_found">Canal TMDB não encontrado</string>
     <string name="collections_tmdb_person_credits_not_found">Créditos de pessoa TMDB não encontrados</string>
     <string name="collections_tmdb_person_not_found">Pessoa TMDB não encontrada</string>
-    <string name="collections_trakt_credentials_missing">Faltam as credenciais do Trakt.</string>
-    <string name="collections_trakt_error_with_code">%1$s (%2$d)</string>
-    <string name="collections_trakt_invalid_list_id_or_url">Introduz um ID ou URL de lista do Trakt válido</string>
-    <string name="collections_trakt_list_items_count">%1$d itens</string>
-    <string name="collections_trakt_list_likes_count">%1$d gostos</string>
-    <string name="collections_trakt_list_not_found_or_private">Lista do Trakt não encontrada ou não pública</string>
-    <string name="collections_trakt_missing_list_id">Falta o ID da lista do Trakt</string>
-    <string name="collections_trakt_missing_numeric_id">A lista do Trakt não incluiu um ID numérico</string>
-    <string name="collections_trakt_public_list">Lista pública do Trakt</string>
-    <string name="collections_trakt_rate_limit_reached">Limite de taxa do Trakt atingido</string>
-    <string name="collections_trakt_request_failed">O pedido ao Trakt falhou</string>
-    <string name="details_comments_trakt_load_failed_with_code">Falha ao carregar os comentários do Trakt (%1$d)</string>
     <string name="details_runtime_hours_minutes">%1$dh %2$dm</string>
     <string name="details_runtime_hours_only">%1$dh</string>
     <string name="details_runtime_minutes_only">%1$dm</string>
@@ -610,8 +567,6 @@
     <string name="submit_intro_end_time_label">HORA DE FIM (MM:SS)</string>
     <string name="submit_intro_segment_type_label">TIPO DE SEGMENTO</string>
     <string name="submit_intro_start_time_label">HORA DE INÍCIO (MM:SS)</string>
-    <string name="trakt_connected_status">Ligado ao Trakt</string>
-    <string name="trakt_disconnected_status">Desligado do Trakt</string>
     <string name="updates_download_failed_http">A transferência falhou com o código HTTP %1$d</string>
     <string name="updates_downloaded_file_missing">Falta o ficheiro de atualização transferido.</string>
     <string name="updates_empty_download_body">Corpo de transferência vazio</string>
@@ -625,7 +580,6 @@
         <item quantity="other">Emite daqui a %1$d dias</item>
     </plurals>
     <!-- Pass 4 — platform stubs and dynamic title fallbacks -->
-    <string name="collections_editor_trakt_list_title_format">Lista do Trakt %1$s</string>
     <string name="p2p_consent_title">Transmissão P2P</string>
     <string name="p2p_consent_body">Esta fonte utiliza tecnologia ponto a ponto (P2P). Ao ativar o P2P, reconheces e concordas que:\n\n• O teu endereço IP ficará visível para outros pares na rede\n• És o único responsável pelo conteúdo a que acedes\n• Confirmas que tens o direito legal de transmitir este conteúdo na tua jurisdição\n• O Nuvio não aloja, distribui ou controla nenhum conteúdo P2P\n• O Nuvio não assume qualquer responsabilidade por quaisquer consequências legais decorrentes da tua utilização da transmissão P2P\n\nUtiliza esta funcionalidade inteiramente por tua conta e risco. O P2P pode ser desativado a qualquer momento nas Definições.</string>
     <string name="p2p_consent_enable">Ativar P2P</string>

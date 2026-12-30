@@ -226,7 +226,7 @@ object KidsBridge {
     /** Feature access is unrestricted; title operations retain their rating check. */
     internal suspend fun authorizeContent(method: String, params: JsonObject, requireTitle: suspend (String?, String?) -> Unit) {
         if (method == "streams.load") { requireTitle(params["type"]?.jsonPrimitive?.content, params["parentMetaId"]?.jsonPrimitive?.contentOrNull ?: params["videoId"]?.jsonPrimitive?.contentOrNull); return }
-        if (method.startsWith("details.") && method !in setOf("details.person", "details.entity", "details.entity.page", "details.comments.page")) {
+        if (method.startsWith("details.") && method !in setOf("details.person", "details.entity", "details.entity.page")) {
             requireTitle(params["type"]?.jsonPrimitive?.content, params["id"]?.jsonPrimitive?.content); return
         }
         if (method in setOf("library.add", "library.remove")) {

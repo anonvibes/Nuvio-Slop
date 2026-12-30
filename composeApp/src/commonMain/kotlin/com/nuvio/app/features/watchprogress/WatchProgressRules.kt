@@ -142,12 +142,8 @@ internal fun WatchProgressEntry.shouldTreatAsInProgressForContinueWatching(): Bo
     val entry = normalizedCompletion()
     if (entry.isEffectivelyCompleted) return false
 
-    val hasStartedPlayback = entry.lastPositionMs > 0L ||
+    return entry.lastPositionMs > 0L ||
         entry.normalizedProgressPercent?.let { it > 0f } == true
-    if (!hasStartedPlayback) return false
-
-    return entry.source != WatchProgressSourceTraktHistory &&
-        entry.source != WatchProgressSourceTraktShowProgress
 }
 
 internal fun WatchProgressEntry.shouldUseAsCompletedSeedForContinueWatching(): Boolean {

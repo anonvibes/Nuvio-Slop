@@ -2,8 +2,6 @@
 <resources>
     <string name="submit_intro_segment_type_label">பகுதி வகை</string>
     <string name="submit_intro_start_time_label">தொடக்க நேரம் (MM:SS)</string>
-    <string name="trakt_connected_status">Trakt-உடன் இணைக்கப்பட்டது</string>
-    <string name="trakt_disconnected_status">Trakt இணைப்பு துண்டிக்கப்பட்டது</string>
     <string name="updates_download_failed_http">HTTP %1$d காரணமாக பதிவிறக்கம் தோல்வியடைந்தது</string>
     <string name="updates_downloaded_file_missing">பதிவிறக்கிய புதுப்பிப்பு கோப்பு இல்லை.</string>
     <string name="updates_empty_download_body">பதிவிறக்க உள்ளடக்கம் காலியாக உள்ளது</string>
@@ -15,7 +13,6 @@
         <item quantity="one">%1$d நாளில் ஒளிபரப்பாகும்</item>
         <item quantity="other">%1$d நாட்களில் ஒளிபரப்பாகும்</item>
     </plurals>
-    <string name="collections_editor_trakt_list_title_format">Trakt பட்டியல் %1$s</string>
     <string name="p2p_consent_title">P2P ஸ்ட்ரீமிங்</string>
     <string name="p2p_consent_body">இந்த ஸ்ட்ரீம் peer-to-peer (P2P) தொழில்நுட்பத்தைப் பயன்படுத்துகிறது. P2P-ஐ இயக்குவதன் மூலம், நீங்கள் பின்வருவனவற்றை ஏற்றுக்கொள்கிறீர்கள்:
 
