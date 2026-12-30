@@ -23,4 +23,11 @@ actual object CollectionStorage {
             ?.putString(ProfileScopedKey.of(payloadKey), payload)
             ?.apply()
     }
+
+    actual fun loadUnsent(): Boolean =
+        preferences?.getBoolean(ProfileScopedKey.of("collections_unsent"), false) == true
+
+    actual fun saveUnsent(unsent: Boolean) {
+        preferences?.edit()?.putBoolean(ProfileScopedKey.of("collections_unsent"), unsent)?.apply()
+    }
 }

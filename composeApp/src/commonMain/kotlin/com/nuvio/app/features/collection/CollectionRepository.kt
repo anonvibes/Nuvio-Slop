@@ -1,6 +1,8 @@
 package com.nuvio.app.features.collection
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.core.auth.AuthRepository
+import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.features.addons.AddonRepository
 import com.nuvio.app.features.addons.ManagedAddon
 import com.nuvio.app.features.addons.enabledAddons
@@ -242,6 +244,9 @@ object CollectionRepository {
         runCatching {
             CollectionStorage.savePayload(mergedCollectionsJson().toString())
             if (sync) {
+                // Only an account's edits are owed to the server; a guest's must not replace it at sign-in.
+                val auth = AuthRepository.state.value
+                if (auth is AuthState.Authenticated && !auth.isAnonymous) CollectionStorage.saveUnsent(true)
                 _localChangeEvents.tryEmit(Unit)
             }
         }.onFailure { e ->

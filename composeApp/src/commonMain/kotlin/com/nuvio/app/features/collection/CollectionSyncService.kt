@@ -55,6 +55,12 @@ object CollectionSyncService {
             val blobs = result.decodeList<SupabaseCollectionBlob>()
             val blob = blobs.firstOrNull()
 
+            // An edit that never uploaded, or was made during this download, wins over the server copy.
+            if (CollectionStorage.loadUnsent()) {
+                pushToRemote(profileId)
+                return
+            }
+
             if (blob == null) {
                 log.i { "pullFromServer — no remote collections found" }
                 return
@@ -121,6 +127,9 @@ object CollectionSyncService {
                 putSyncOriginClientId()
             }
             SupabaseProvider.client.postgrest.rpc("sync_push_collections", params)
+            if (ProfileRepository.activeProfileId == profileId && CollectionRepository.exportToJson() == collectionsJson) {
+                CollectionStorage.saveUnsent(false)
+            }
             log.d { "pushToRemote — success" }
         }.onFailure { e ->
             log.e(e) { "pushToRemote — FAILED" }
