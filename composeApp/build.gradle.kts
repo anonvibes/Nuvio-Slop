@@ -709,8 +709,6 @@ val buildMacosPlayerBridge = tasks.register<Exec>("buildMacosPlayerBridge") {
     commandLine(macosPlayerBridgeCommand)
 }
 
-val isLinuxHost = System.getProperty("os.name").contains("linux", ignoreCase = true)
-
 val windowsPlayerBridgeArch = when (System.getProperty("os.arch").lowercase()) {
     "aarch64", "arm64" -> "arm64"
     "x86" -> "x86"
@@ -1095,10 +1093,6 @@ val downloadAudioSyncRuntime = tasks.register<DownloadAudioSyncRuntimeTask>("dow
 val sherpaOnnxDesktopJars = buildMap {
     put("sherpa-onnx-jvm-$sherpaOnnxVersion.jar", "77b7b047fade4eadada96b568eb92615049aaf1dc317c7244e46c1ea38b9a63b")
     when {
-        isLinuxHost -> put(
-            "sherpa-onnx-native-lib-linux-x64-$sherpaOnnxVersion.jar",
-            "30c93b59381113f9c20aedbbf9fc1ad399158f6bc03dddc0f8934a6e28e069ba",
-        )
         isWindowsHost -> put(
             "sherpa-onnx-native-lib-win-x64-$sherpaOnnxVersion.jar",
             "33fbdbd5410e9ba9bdda94aa164ec8f7825bb49246420d8ce9bdd88219d97039",
@@ -1125,7 +1119,7 @@ val downloadDesktopAudioSyncRuntime = sherpaOnnxDesktopJars.map { (jarName, jarS
 tasks.withType<org.gradle.api.tasks.testing.Test>().matching { it.name == "desktopTest" }.configureEach {
     jvmArgs("--add-opens=java.desktop/java.awt.event=ALL-UNNAMED")
     // Keep tests out of the developer's real Nuvio settings and caches (DesktopStorage / DesktopCachePaths
-    // resolve these on Windows and Linux): saved state such as Data Saver being on changed test results,
+    // resolve these on Windows): saved state such as Data Saver being on changed test results,
     // and tests wrote into the real folders. A fresh folder per run keeps results independent of the machine.
     val isolatedHome = layout.buildDirectory.dir("desktop-test-home")
     doFirst { isolatedHome.get().asFile.let { it.deleteRecursively(); it.mkdirs() } }
@@ -1284,19 +1278,9 @@ kotlin {
         val desktopMain by getting {
             kotlin.srcDir(fullPluginSourceDir)
             kotlin.srcDir(fullTrailerSourceDir)
-            kotlin.srcDir(
-                if (isWindowsHost) {
-                    "src/windowsDesktopMain/kotlin"
-                } else {
-                    "src/nonWindowsDesktopMain/kotlin"
-                },
-            )
             resources.srcDir(desktopSentryResourceDir)
             dependencies {
                 implementation(compose.desktop.currentOs)
-                if (!isWindowsHost) {
-                    implementation(project(":composeMediaPlayer"))
-                }
                 implementation(libs.kotlinx.coroutines.swing)
                 implementation(libs.ktor.client.cio)
                 implementation(libs.ktor.client.okhttp)
@@ -1395,15 +1379,11 @@ compose.desktop {
             ?: System.getenv("NUVIO_DESKTOP_FRAME_TELEMETRY")
         jvmArgs += listOfNotNull(
             "-Dapple.awt.application.appearance=NSAppearanceNameDarkAqua",
-            // Keep AWT from loading its own GTK (Swing L&F/file dialogs): the
-            // bridge owns the process's GTK via initGtkEarly (skoruppa's fix).
-            "-Djdk.gtk.version=0",
             "--add-opens=java.desktop/java.awt=ALL-UNNAMED",
             "--add-opens=java.desktop/java.awt.event=ALL-UNNAMED",
             "--add-opens=java.desktop/sun.lwawt=ALL-UNNAMED",
             "--add-opens=java.desktop/sun.lwawt.macosx=ALL-UNNAMED",
             "--add-opens=java.desktop/sun.awt.windows=ALL-UNNAMED",
-            "--add-opens=java.desktop/sun.awt.X11=ALL-UNNAMED",
             // The player bridge, JNA and Skiko load native libraries with System.load. JDK 25
             // warns about it at startup and later JDKs will block it unless this is set.
             "--enable-native-access=ALL-UNNAMED",
@@ -1425,7 +1405,7 @@ compose.desktop {
         )
 
         nativeDistributions {
-            targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb, TargetFormat.Rpm, TargetFormat.AppImage)
+            targetFormats(TargetFormat.Dmg, TargetFormat.Msi)
             packageName = "Nuvio"
             packageVersion = desktopReleasePackageVersion
             vendor = "Nuvio Media"
@@ -1489,14 +1469,6 @@ compose.desktop {
                 menu = true
                 menuGroup = "Nuvio"
             }
-            linux {
-                iconFile.set(project.file("src/desktopMain/resources/icons/nuvio-app-icon-transparent.png"))
-                debMaintainer = "contact@nuvio.tv"
-                appRelease = "1"
-                shortcut = true
-                menuGroup = "Nuvio"
-                appCategory = "AudioVideo"
-            }
         }
 
         buildTypes.release.proguard {
@@ -1509,20 +1481,6 @@ tasks.withType<AbstractJPackageTask>()
     .matching { it.name.endsWith("Msi") || it.name.endsWith("Exe") }
     .configureEach {
         freeArgs.add("--win-shortcut-prompt")
-    }
-
-val prepareLinuxJpackageResources = tasks.register<Sync>("prepareLinuxJpackageResources") {
-    from("src/desktopMain/resources/icons/nuvio-app-icon-transparent.png")
-    rename { "Nuvio.png" }
-    into(layout.buildDirectory.dir("generated/linux-jpackage-resources"))
-}
-
-tasks.withType<AbstractJPackageTask>()
-    .matching { it.name.endsWith("Deb") || it.name.endsWith("Rpm") }
-    .configureEach {
-        dependsOn(prepareLinuxJpackageResources)
-        freeArgs.add("--resource-dir")
-        freeArgs.add(prepareLinuxJpackageResources.map { it.destinationDir.absolutePath })
     }
 
 fun renameMacosDmgOutput(release: Boolean) {
@@ -1591,23 +1549,6 @@ fun publishWindowsMsiArtifact(msi: File) {
     logger.lifecycle("Published Windows MSI artifact: ${publishedMsi.absolutePath}")
 }
 
-fun normalizedLinuxArch(value: String): String =
-    when (value.lowercase()) {
-        "amd64", "x64", "x86_64" -> "x86_64"
-        "aarch64", "arm64" -> "aarch64"
-        else -> value.lowercase()
-    }
-
-val linuxAppImageArch = normalizedLinuxArch(System.getProperty("os.arch"))
-
-fun findExecutableOnPath(name: String): File? =
-    System.getenv("PATH")
-        ?.split(File.pathSeparatorChar)
-        ?.asSequence()
-        ?.map(::File)
-        ?.map { it.resolve(name) }
-        ?.firstOrNull { it.isFile && it.canExecute() }
-
 tasks.matching { it.name == "packageDmg" }.configureEach {
     doLast {
         if (!isMacosDmgNotarizationRequested) {
@@ -1650,186 +1591,6 @@ tasks.matching { it.name == "packageReleaseMsi" }.configureEach {
     doLast {
         publishWindowsMsiOutput(release = true)
     }
-}
-
-if (isLinuxHost) {
-    val linuxDebPatchScript = rootProject.layout.projectDirectory.file("scripts/linux/patch-linux-deb.sh")
-    val linuxDebVerifyScript = rootProject.layout.projectDirectory.file("scripts/linux/verify-linux-deb.sh")
-    val linuxRpmPatchScript = rootProject.layout.projectDirectory.file("scripts/linux/patch-linux-rpm.sh")
-    val linuxRpmVerifyScript = rootProject.layout.projectDirectory.file("scripts/linux/verify-linux-rpm.sh")
-    val linuxAppImageBuildScript = rootProject.layout.projectDirectory.file("scripts/linux/build-appimage.sh")
-
-    fun tailLines(text: String, maxLines: Int = 120): String {
-        val lines = text.lines()
-        if (lines.size <= maxLines) {
-            return text.trimEnd()
-        }
-        return lines.takeLast(maxLines).joinToString("\n").trimEnd()
-    }
-
-    fun runLinuxPackagingScript(command: List<String>, artifactLabel: String) {
-        val process = ProcessBuilder(command)
-            .redirectErrorStream(true)
-            .start()
-        val output = process.inputStream.bufferedReader().use { it.readText() }
-        val exitCode = process.waitFor()
-        if (output.isNotBlank()) {
-            logger.lifecycle(output.trimEnd())
-        }
-        check(exitCode == 0) {
-            buildString {
-                appendLine("Linux $artifactLabel command failed with exit code $exitCode: ${command.joinToString(" ")}")
-                val trimmed = output.trim()
-                if (trimmed.isNotEmpty()) {
-                    appendLine("--- command output (tail) ---")
-                    appendLine(tailLines(trimmed))
-                } else {
-                    appendLine("--- command output ---")
-                    appendLine("<empty>")
-                }
-            }
-        }
-    }
-
-    fun publishLinuxAppImageOutput(
-        task: AbstractJPackageTask,
-        release: Boolean,
-        appImageBuildScript: File,
-    ) {
-        val outputDir = task.destinationDir.get().asFile
-        val effectivePackageName = task.packageName.get().toString()
-        val appRootCandidates = listOf(
-            outputDir.resolve(effectivePackageName),
-            outputDir.resolve(effectivePackageName.lowercase()),
-        )
-        val appRoot = appRootCandidates.firstOrNull(File::isDirectory)
-            ?: error("Expected Linux app-image directory in ${outputDir.absolutePath} for ${task.name}.")
-
-        val appImageTool = providers.gradleProperty("nuvio.appimagetool.path").orNull
-            ?.takeIf { it.isNotBlank() }
-            ?.let(::File)
-            ?: System.getenv("APPIMAGETOOL")
-                ?.takeIf { it.isNotBlank() }
-                ?.let(::File)
-            ?: findExecutableOnPath("appimagetool")
-            ?: error(
-                "AppImage packaging requires appimagetool. Install it on PATH, set APPIMAGETOOL, " +
-                    "or pass -Pnuvio.appimagetool.path=/path/to/appimagetool."
-            )
-
-        val updateInformation = providers.gradleProperty("nuvio.appimage.updateInformation").orNull
-            ?.takeIf { it.isNotBlank() }
-            ?: System.getenv("APPIMAGE_UPDATE_INFORMATION")?.takeIf { it.isNotBlank() }
-            ?: System.getenv("UPDATE_INFORMATION")?.takeIf { it.isNotBlank() }
-        val websiteUrl = providers.gradleProperty("nuvio.appimage.websiteUrl").orNull
-            ?.takeIf { it.isNotBlank() }
-            ?: System.getenv("APPIMAGE_WEBSITE_URL")?.takeIf { it.isNotBlank() }
-
-        val distributionName = if (release) "main-release" else "main"
-        val appImageName = "Nuvio-Linux-$linuxAppImageArch-$desktopReleaseVersionName.AppImage"
-        val outputAppImage = layout.buildDirectory
-            .dir("compose/binaries/$distributionName/app")
-            .get()
-            .asFile
-            .resolve(appImageName)
-
-        runLinuxPackagingScript(
-            buildList {
-                add("bash")
-                add(appImageBuildScript.absolutePath)
-                add(appRoot.absolutePath)
-                add(outputAppImage.absolutePath)
-                add(appImageTool.absolutePath)
-                if (updateInformation != null) {
-                    add("--update-information")
-                    add(updateInformation)
-                }
-                if (websiteUrl != null) {
-                    add("--website-url")
-                    add(websiteUrl)
-                }
-            },
-            "AppImage",
-        )
-
-        val publishedDir = layout.buildDirectory.dir("compose/release-appimages").get().asFile
-        publishedDir.mkdirs()
-        val publishedAppImage = publishedDir.resolve(appImageName)
-        if (outputAppImage.canonicalFile != publishedAppImage.canonicalFile) {
-            outputAppImage.copyTo(publishedAppImage, overwrite = true)
-        }
-        logger.lifecycle("Published Linux AppImage artifact: ${publishedAppImage.absolutePath}")
-    }
-
-    tasks.withType<AbstractJPackageTask>()
-        .matching { it.name == "packageDeb" || it.name == "packageReleaseDeb" }
-        .configureEach {
-            doLast {
-                val effectiveLinuxPackageName = linuxPackageName.orNull ?: packageName.get().lowercase()
-                val effectiveLinuxAppRelease = linuxAppRelease.orNull ?: "1"
-                val artifactPrefix =
-                    "${effectiveLinuxPackageName}_${packageVersion.get()}-${effectiveLinuxAppRelease}_"
-                // Some jpackage versions omit the "-<release>" segment from DEB file names.
-                val artifactPrefixWithoutRelease = "${effectiveLinuxPackageName}_${packageVersion.get()}_"
-                val debs = destinationDir.get().asFile
-                    .listFiles { file ->
-                        file.isFile &&
-                            file.extension == "deb" &&
-                            (file.name.startsWith(artifactPrefix) || file.name.startsWith(artifactPrefixWithoutRelease))
-                    }
-                    ?.sortedBy { it.name }
-                    .orEmpty()
-                require(debs.size == 1) {
-                    "Expected exactly one current Linux DEB matching $artifactPrefix in " +
-                        "${destinationDir.get().asFile.absolutePath}, found ${debs.size}."
-                }
-                val deb = debs.single()
-                listOf(linuxDebPatchScript, linuxDebVerifyScript).forEach { script ->
-                    val command = listOf("bash", script.asFile.absolutePath, deb.absolutePath)
-                    runLinuxPackagingScript(command, "DEB")
-                }
-            }
-        }
-
-    tasks.withType<AbstractJPackageTask>()
-        .matching { it.name == "packageRpm" || it.name == "packageReleaseRpm" }
-        .configureEach {
-            doLast {
-                val effectiveLinuxPackageName = linuxPackageName.orNull ?: packageName.get().lowercase()
-                val effectiveLinuxAppRelease = linuxAppRelease.orNull ?: "1"
-                val artifactPrefix =
-                    "${effectiveLinuxPackageName}-${packageVersion.get()}-${effectiveLinuxAppRelease}."
-                val rpms = destinationDir.get().asFile
-                    .listFiles { file ->
-                        file.isFile && file.name.startsWith(artifactPrefix) && file.extension == "rpm"
-                    }
-                    ?.sortedBy { it.name }
-                    .orEmpty()
-                require(rpms.size == 1) {
-                    "Expected exactly one current Linux RPM matching $artifactPrefix in " +
-                        "${destinationDir.get().asFile.absolutePath}, found ${rpms.size}."
-                }
-                val rpm = rpms.single()
-                listOf(linuxRpmPatchScript, linuxRpmVerifyScript).forEach { script ->
-                    val command = listOf("bash", script.asFile.absolutePath, rpm.absolutePath)
-                    runLinuxPackagingScript(command, "RPM")
-                }
-            }
-        }
-
-    tasks.withType<AbstractJPackageTask>()
-        .matching { it.name == "packageAppImage" || it.name == "packageReleaseAppImage" }
-        .configureEach {
-            notCompatibleWithConfigurationCache("Linux AppImage artifact publication uses script file operations.")
-            doLast {
-                val packageTask = this as AbstractJPackageTask
-                publishLinuxAppImageOutput(
-                    task = packageTask,
-                    release = packageTask.name == "packageReleaseAppImage",
-                    appImageBuildScript = linuxAppImageBuildScript.asFile,
-                )
-            }
-        }
 }
 
 if (isMacHost) {
