@@ -173,6 +173,13 @@ object AddonRepository {
     suspend fun pullFromServer(profileId: Int) {
         val effectiveProfileId = profileId
         val accountAtStart = AuthRepository.state.value
+        // Guests have no cloud list; asking for one would replace their local add-ons with nothing.
+        if (accountAtStart.isAnonymous) {
+            if (ProfileRepository.activeProfileId != effectiveProfileId) return
+            onProfileChanged(effectiveProfileId)
+            initialize()
+            return
+        }
         val wasInitialized = synchronized(stateLock) {
             if (ProfileRepository.activeProfileId != effectiveProfileId) return
             currentProfileId = effectiveProfileId
