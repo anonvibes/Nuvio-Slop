@@ -35,7 +35,7 @@ internal object ServerPlayback {
             Triple(provider, provider.preparePlayback(session, ServerPlaybackRequest(target, capabilities())), session)
         }
         val orphans = synchronized(lock) {
-            val unstarted = active.filterValues { !it.started }.keys.toList()
+            val unstarted = active.filterValues { !it.started }.keys.filter { it != playback.url }
             active[playback.url] = ActivePlayback(provider, session, playback)
             unstarted.mapNotNull(active::remove)
         }
