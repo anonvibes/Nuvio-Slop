@@ -24,6 +24,7 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.io.path.createDirectories
 
@@ -38,6 +39,7 @@ internal suspend fun copyDesktopDownload(
     stallTimeoutMs: Long = StallTimeoutMs,
 ): Long = coroutineScope {
     val reads = AtomicLong()
+    val stalled = AtomicBoolean()
     // input.read() has no time limit and ignores cancellation; closing the stream ends it,
     // both when the connection has gone silent and when the download is paused or cancelled.
     val watchdog = launch(Dispatchers.IO, CoroutineStart.UNDISPATCHED) {
@@ -46,6 +48,7 @@ internal suspend fun copyDesktopDownload(
                 val seen = reads.get()
                 delay(stallTimeoutMs)
             } while (reads.get() != seen)
+            stalled.set(true)
         } finally {
             runCatching { input.close() }
         }
@@ -79,6 +82,8 @@ internal suspend fun copyDesktopDownload(
         }
     }
     if (transferred != reported) onProgress(transferred, totalBytes)
+    // A closed stream can also just report its end, which must not pass for a finished download.
+    if (stalled.get()) throw IOException("Connection lost")
     watchdog.cancel()
     transferred
 }
