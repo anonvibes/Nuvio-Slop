@@ -3,6 +3,7 @@ package com.nuvio.app.features.tmdb
 import com.nuvio.app.isDesktop
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.features.addons.HttpStatusException
 import com.nuvio.app.core.time.parseEpisodeReleaseEpochMs
 import com.nuvio.app.features.details.MetaCompany
 import com.nuvio.app.features.details.MetaDetails
@@ -1088,6 +1089,8 @@ object TmdbMetadataService {
                     val details = fetch<TmdbSeasonDetailsResponse>(
                         endpoint = "tv/$numericId/season/$season",
                         query = mapOf("language" to normalizedLanguage),
+                        // A season the add-on numbers and TMDB does not.
+                        missing = TmdbSeasonDetailsResponse(),
                     ) ?: return@async null
 
                     details.episodes
@@ -1125,16 +1128,21 @@ object TmdbMetadataService {
     internal suspend inline fun <reified T> fetch(
         endpoint: String,
         query: Map<String, String> = emptyMap(),
+        /** The answer to give when TMDB has no such record. */
+        missing: T? = null,
     ): T? {
         if (!TmdbTransport.hasAccess()) return null
         return runCatching {
             TmdbRequestLimiter.run {
                 json.decodeFromString<T>(TmdbTransport.get(endpoint, query))
             }
-        }.onFailure { error ->
-            currentCoroutineContext()[TmdbFailureTracker]?.failed = true
+        }.getOrElse { error ->
+            // "No such record" is an answer: asking again would not change it.
+            val notFound = (error as? HttpStatusException)?.status == 404
+            if (!notFound) currentCoroutineContext()[TmdbFailureTracker]?.failed = true
             log.w { "TMDB request failed for $endpoint: ${error.message}" }
-        }.getOrNull()
+            if (notFound) missing else null
+        }
     }
 
     private suspend fun fetchMoreLikeThis(

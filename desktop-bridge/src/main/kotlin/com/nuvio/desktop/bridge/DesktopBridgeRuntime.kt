@@ -526,7 +526,7 @@ class DesktopBridgeRuntime {
                             requestJobs.remove("playback")?.cancel()
                             KidsBridge.authorize(method, params)
                             dispatch(method, params, id)
-                        } else if (method in unserializedMethods) {
+                        } else if (runsBesideOtherCalls(method, params)) {
                             // Slow, read-only lookups must not hold every other RPC
                             // (details loading, navigation) behind rpcMutex.
                             KidsBridge.authorize(method, params)
@@ -694,6 +694,10 @@ class DesktopBridgeRuntime {
     private val epochChangingMethods = setOf("session.signIn", "session.signUp", "session.guest", "session.signOut", "profiles.select", "profiles.delete")
     /** Lookups that can take seconds (YouTube extraction, add-on searches) and therefore run outside rpcMutex. */
     private val unserializedMethods = setOf("trailers.resolveHover", "trailers.resolve", "playbackSettings.chooseExternalPlayer", "random.pick", "downloads.qualityOptions")
+    private fun runsBesideOtherCalls(method: String, params: JsonObject): Boolean =
+        method in unserializedMethods ||
+            // Refresh details waits on add-ons and TMDB; a plain read of the page does not.
+            (method == "details.extras" && (params["refresh"] as? JsonPrimitive)?.booleanOrNull == true)
     private val epochOptionalMethods = setOf("session.snapshot", "session.signIn", "session.signUp", "session.guest", "playback.hostFullscreenChanged", "app.visibility", "app.shutdown")
 
     private suspend fun dispatch(method: String, params: JsonObject, requestId: String): JsonElement = when (method) {
@@ -1085,7 +1089,7 @@ class DesktopBridgeRuntime {
             ?: StreamSelectionBridge.dispatch(method, params) { id -> synchronized(streamRegistry) { streamRegistry[id]?.stream } }
             ?: return null
         // Slow lookups run beside profile switches, so a changed profile there was not their doing.
-        if (method !in unserializedMethods && previousProfile != ProfileRepository.activeProfileId) {
+        if (!runsBesideOtherCalls(method, params) && previousProfile != ProfileRepository.activeProfileId) {
             updateProfileSync()
             advanceEpoch()
             HomeRepository.clear()

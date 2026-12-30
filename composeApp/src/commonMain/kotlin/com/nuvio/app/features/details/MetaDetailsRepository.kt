@@ -30,6 +30,7 @@ import com.nuvio.app.features.tracking.TrackingSettingsRepository
 import com.nuvio.app.features.tracking.parseTrackingExternalIds
 import com.nuvio.app.features.trakt.shouldUseTraktMoreLikeThis
 import com.nuvio.app.features.watchprogress.CurrentDateProvider
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -64,6 +65,8 @@ object MetaDetailsRepository {
     private val enrichmentJobsByRequestKey = mutableMapOf<String, Job>()
     private val enrichmentTokensByRequestKey = mutableMapOf<String, Any>()
     private val loadingSectionsByRequestKey = mutableMapOf<String, Set<MetaDetailsSection>>()
+    /** Titles whose page came from TMDB because no add-on had them. */
+    private val tmdbBuiltRequestKeys = mutableSetOf<String>()
 
     fun load(type: String, id: String) {
         log.d { "load() called — type=$type id=$id" }
@@ -142,6 +145,7 @@ object MetaDetailsRepository {
                 }
             }
             if (result != null) {
+                tmdbBuiltRequestKeys.remove(requestKey)
                 publishLoadedMeta(
                     requestKey = requestKey,
                     meta = result,
@@ -155,6 +159,7 @@ object MetaDetailsRepository {
 
             val tmdbMeta = tryFetchTmdbFallbackMeta(type = type, id = id)
             if (tmdbMeta != null) {
+                tmdbBuiltRequestKeys.add(requestKey)
                 publishLoadedMeta(
                     requestKey = requestKey,
                     meta = tmdbMeta,
@@ -214,14 +219,15 @@ object MetaDetailsRepository {
         enrichmentTokensByRequestKey.clear()
         loadingSectionsByRequestKey.clear()
         cachedMetaByRequestKey.clear()
+        tmdbBuiltRequestKeys.clear()
         _uiState.value = MetaDetailsUiState()
     }
 
     /**
      * Forced reload of an open title: the same steps as [load], with nothing taken from the
      * caches. The page keeps what it shows until the new details are complete. Returns what is
-     * held when the work is done, or after [RELOAD_WAIT_MS] while it carries on, and null when
-     * no source answered.
+     * held when the work is done, or after [RELOAD_BUDGET_MS] while it carries on, and null when
+     * no source answered in that time.
      */
     suspend fun reload(type: String, id: String): MetaDetails? = withContext(Dispatchers.Main) {
         val requestKey = "$type:$id"
@@ -233,19 +239,28 @@ object MetaDetailsRepository {
             return@withContext details.meta
         }
 
-        val metaLookupId = resolveMetaLookupId(itemId = id, itemType = type)
-        val manifests = findReadyMetaManifests(type = type, id = metaLookupId)
-        val addonMeta = withContext(Dispatchers.Default) {
-            resolveMetaFromManifests(type, manifests) { manifest ->
-                withTimeoutOrNull(FETCH_TIMEOUT_MS) {
-                    tryFetchMeta(manifest = manifest, type = type, id = metaLookupId)
+        val started = TimeSource.Monotonic.markNow()
+        var metaLookupId = id
+        var addonMeta: MetaDetails? = null
+        val meta = withTimeoutOrNull(RELOAD_BUDGET_MS) {
+            metaLookupId = resolveMetaLookupId(itemId = id, itemType = type)
+            val manifests = findReadyMetaManifests(type = type, id = metaLookupId)
+            addonMeta = withContext(Dispatchers.Default) {
+                resolveMetaFromManifests(type, manifests) { manifest ->
+                    withTimeoutOrNull(FETCH_TIMEOUT_MS) {
+                        tryFetchMeta(manifest = manifest, type = type, id = metaLookupId)
+                    }
                 }
             }
-        }
-        // An add-on that did not answer must not swap the open page for TMDB's shorter version.
-        val meta = addonMeta
-            ?: (if (manifests.isEmpty()) tryFetchTmdbFallbackMeta(type = type, id = id) else null)
-            ?: return@withContext null
+            // An add-on that did not answer must not swap its page for TMDB's shorter version.
+            // A page TMDB already built has nothing to lose.
+            addonMeta ?: if (manifests.isEmpty() || requestKey in tmdbBuiltRequestKeys) {
+                tryFetchTmdbFallbackMeta(type = type, id = id)
+            } else {
+                null
+            }
+        } ?: return@withContext null
+        if (addonMeta != null) tmdbBuiltRequestKeys.remove(requestKey) else tmdbBuiltRequestKeys.add(requestKey)
 
         TmdbMetadataService.clearDetailsCaches()
         MdbListMetadataService.clearCache()
@@ -262,7 +277,9 @@ object MetaDetailsRepository {
             metaScreenSettingsFingerprint = buildMetaScreenSettingsFingerprint(mdbListSettings),
             publishPartial = false,
         )
-        enrichmentJobsByRequestKey[requestKey]?.let { job -> withTimeoutOrNull(RELOAD_WAIT_MS) { job.join() } }
+        enrichmentJobsByRequestKey[requestKey]?.let { job ->
+            withTimeoutOrNull(RELOAD_BUDGET_MS - started.elapsedNow().inWholeMilliseconds) { job.join() }
+        }
         peek(type, id)
     }
 
@@ -304,7 +321,7 @@ object MetaDetailsRepository {
             }
         }
 
-        return (enriched ?: tryFetchTmdbFallbackMeta(type = type, id = id))?.also { result ->
+        return (enriched ?: tryFetchTmdbFallbackMeta(type = type, id = id)?.also { tmdbBuiltRequestKeys.add(requestKey) })?.also { result ->
             if (cacheResult) {
                 cachedMetaByRequestKey[requestKey] = CachedMetaEntry(baseMeta = result)
             }
@@ -346,8 +363,8 @@ object MetaDetailsRepository {
     }
 
     private const val FETCH_TIMEOUT_MS = 5_000L
-    // The screen gives a request 30 s, and the add-on lookup comes before this wait.
-    private const val RELOAD_WAIT_MS = 20_000L
+    // The screen gives a request 30 s; this covers the whole reload, lookups included.
+    private const val RELOAD_BUDGET_MS = 20_000L
     // Fork: separate budget for TMDB enrichment in fetch(); slower enrichment keeps the add-on metadata.
     private const val FETCH_TMDB_ENRICH_TIMEOUT_MS = 8_000L
     private const val METADATA_PROVIDER_READY_TIMEOUT_MS = 10_000L
