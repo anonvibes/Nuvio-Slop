@@ -44,6 +44,7 @@ import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.autosync_label_synced
 import nuvio.composeapp.generated.resources.autosync_status_failed
 import nuvio.composeapp.generated.resources.autosync_status_in_progress
+import nuvio.composeapp.generated.resources.autosync_status_no_audio
 import nuvio.composeapp.generated.resources.autosync_status_no_fit
 import nuvio.composeapp.generated.resources.autosync_status_no_reference
 import nuvio.composeapp.generated.resources.autosync_status_not_needed
@@ -51,7 +52,7 @@ import nuvio.composeapp.generated.resources.autosync_status_synced
 import nuvio.composeapp.generated.resources.autosync_status_title
 import org.jetbrains.compose.resources.stringResource
 
-internal enum class AutoSyncState { IN_PROGRESS, SYNCED, NOT_NEEDED, NO_FIT, NO_REFERENCE, FAILED }
+internal enum class AutoSyncState { IN_PROGRESS, SYNCED, NOT_NEEDED, NO_FIT, NO_REFERENCE, NO_AUDIO, FAILED }
 
 internal fun AutoSyncAnalysisOutcome?.toFailureState(): AutoSyncState =
     when (this) {
@@ -154,6 +155,11 @@ internal fun AutoSyncStatusIndicator(subtitleUrl: String?, modifier: Modifier = 
             Icons.Rounded.Remove,
             colors.textSecondary,
             Res.string.autosync_status_no_reference,
+        )
+        AutoSyncState.NO_AUDIO -> Triple(
+            Icons.Rounded.Remove,
+            colors.textSecondary,
+            Res.string.autosync_status_no_audio,
         )
         AutoSyncState.FAILED -> Triple(Icons.Rounded.Close, colors.danger, Res.string.autosync_status_failed)
     }

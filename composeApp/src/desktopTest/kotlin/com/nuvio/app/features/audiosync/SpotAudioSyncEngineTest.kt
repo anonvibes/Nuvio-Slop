@@ -62,10 +62,15 @@ class SpotAudioSyncEngineTest {
             setSource("https://example.com/film.mkv", mapOf("Referer" to "https://example.com"))
         }
 
-    private fun drive(engine: SpotAudioSyncEngine, timeoutMs: Long = 10_000L, until: () -> Boolean): Boolean = runBlocking {
+    private fun drive(
+        engine: SpotAudioSyncEngine,
+        timeoutMs: Long = 10_000L,
+        durationMs: Long = 45 * 60_000L,
+        until: () -> Boolean,
+    ): Boolean = runBlocking {
         withTimeoutOrNull(timeoutMs) {
             while (!until()) {
-                engine.onPlaybackPosition(positionMs = 5_000L, durationMs = 45 * 60_000L)
+                engine.onPlaybackPosition(positionMs = 5_000L, durationMs = durationMs)
                 delay(50L)
             }
             true
@@ -123,39 +128,59 @@ class SpotAudioSyncEngineTest {
     }
 
     @Test
-    fun playlistStreamsSkipSpotSamplingWhileDirectMp4Samples() {
-        val playlistReader = RecordingReader(unmetered = true)
-        val playlistEngine = SpotAudioSyncEngine(
-            playlistReader,
-            NoRecognizers(),
-            log = { synchronized(logLock) { logs += it } },
-            onStatus = {},
-        )
+    fun tooShortVideosSayAtOnceThatTheAudioCannotBeUsed() {
+        val reader = RecordingReader(unmetered = false)
+        var unavailable = false
+        val engine = SpotAudioSyncEngine(reader, NoRecognizers(), log = {}, onStatus = {
+            if (it == AudioSyncStatus.Unavailable) unavailable = true
+        })
         try {
-            playlistEngine.samplingMode = AudioSamplingMode.LOW
-            playlistEngine.setSource("https://example.com/live/master.m3u8?token=abc", emptyMap())
-            playlistEngine.startSession("https://example.com/subtitle.srt", dialogue())
-            assertTrue(drive(playlistEngine) { logs().contains("playlist streams") }, logs())
-            assertTrue(playlistReader.requests().isEmpty(), logs())
+            engine.setSource("https://example.com/clip.mp4", emptyMap())
+            engine.startSession("https://example.com/subtitle.srt", dialogue())
+            assertTrue(drive(engine, durationMs = 45_000L) { unavailable })
+            assertTrue(reader.requests().isEmpty())
         } finally {
-            playlistEngine.release()
+            engine.release()
         }
+    }
 
-        val mp4Reader = RecordingReader(unmetered = true)
-        val mp4Engine = SpotAudioSyncEngine(
-            mp4Reader,
-            NoRecognizers(),
-            log = { synchronized(logLock) { logs += it } },
-            onStatus = {},
-        )
+    @Test
+    fun aStreamTheReaderCannotReadIsReported() {
+        val reader = object : AudioSyncSpotReader {
+            override fun isUnmetered(): Boolean = true
+
+            override fun read(request: AudioSyncSpotRequest, sink: AudioSyncSpotSink): AudioSyncSpotResult =
+                AudioSyncSpotResult(0, 0, "live streams cannot be sampled")
+        }
+        var unavailable = false
+        val engine = SpotAudioSyncEngine(reader, NoRecognizers(), log = {}, onStatus = {
+            if (it == AudioSyncStatus.Unavailable) unavailable = true
+        })
         try {
-            mp4Engine.samplingMode = AudioSamplingMode.LOW
-            mp4Engine.setSource("https://example.com/film.mp4?fallback=master.m3u8", emptyMap())
-            mp4Engine.startSession("https://example.com/subtitle.srt", dialogue())
-            assertTrue(drive(mp4Engine) { mp4Reader.requests().isNotEmpty() }, logs())
-            assertEquals("https://example.com/film.mp4?fallback=master.m3u8", mp4Reader.requests().single().url)
+            engine.setSource("https://example.com/live/master.m3u8", emptyMap())
+            engine.startSession("https://example.com/subtitle.srt", dialogue())
+            assertTrue(drive(engine) { unavailable })
         } finally {
-            mp4Engine.release()
+            engine.release()
+        }
+    }
+
+    @Test
+    fun shortPlaylistVideosAreSampled() {
+        val reader = RecordingReader(unmetered = false)
+        val engine = SpotAudioSyncEngine(reader, NoRecognizers(), log = {}, onStatus = {})
+        try {
+            engine.setSource("https://example.com/episode/master.m3u8", emptyMap())
+            engine.startSession("https://example.com/subtitle.srt", dialogue())
+            assertTrue(drive(engine, durationMs = 8 * 60_000L) { reader.requests().isNotEmpty() })
+            val request = reader.requests().single()
+            assertEquals(30_000L, request.spotMs)
+            assertEquals(3, request.spotsMs.size)
+            val sorted = request.spotsMs.sorted()
+            assertTrue(sorted.first() >= 0L && sorted.last() + request.spotMs <= 8 * 60_000L, "spots $sorted")
+            assertTrue(sorted.zipWithNext().all { (a, b) -> b - a >= request.spotMs }, "spots $sorted")
+        } finally {
+            engine.release()
         }
     }
 

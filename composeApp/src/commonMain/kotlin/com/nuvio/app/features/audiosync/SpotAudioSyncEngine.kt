@@ -200,7 +200,7 @@ internal class SpotAudioSyncEngine(
         if (url == sourceUrl) return
         sourceUrl = url
         sourceHeaders = headers
-        spotUnavailableReason = if (isPlaylistUrl(url)) "not available for playlist streams" else null
+        spotUnavailableReason = null
     }
 
     fun currentModel(): SubtitleSyncModel? = model.takeIf { enabled && session != null }
@@ -254,6 +254,7 @@ internal class SpotAudioSyncEngine(
                 adoptHandover(started, handedOver)
                 return@launch
             }
+            reportIfNothingToHear()
             startRecognition(started)
             startPool(started)
         }
@@ -713,20 +714,39 @@ internal class SpotAudioSyncEngine(
         val url = sourceUrl ?: return
         val current = session ?: return
         if (!enabled || released || (model != null && !estimated)) return
-        if (mediaDurationMs < MIN_SAMPLED_FILM_MS) return
+        if (mediaDurationMs <= 0L) return
         if (!spotSamplingStarted.compareAndSet(expect = false, update = true)) return
         spotUnavailableReason?.let { reason ->
             log("audio sampling skipped: $reason")
             return
         }
+        if (mediaDurationMs < MIN_SYNC_MS) return giveUp("the video is too short")
         val headers = sourceHeaders
-        scope.launch(Dispatchers.IO) { sampleSpots(url, headers, current) }
+        scope.launch(Dispatchers.IO) {
+            if (!sampleSpots(url, headers, current)) return@launch
+            // Nothing more will be heard: say so once what was heard has been worked through.
+            delay(SETTLE_MS)
+            if (session === current && model == null && enabled && !released) onStatus(AudioSyncStatus.Failed)
+        }
     }
 
-    private fun sampleSpots(url: String, headers: Map<String, String>, current: Session) {
+    /** Sampling cannot work for this video, so its audio will never be heard. */
+    private fun giveUp(reason: String) {
+        spotUnavailableReason = reason
+        log("audio sampling not possible: $reason")
+        reportIfNothingToHear()
+    }
+
+    private fun reportIfNothingToHear() {
+        if (spotUnavailableReason == null || session == null || model != null) return
+        if (enabled && !released && timeline.knownFrameCount() == 0) onStatus(AudioSyncStatus.Unavailable)
+    }
+
+    /** True when every planned spot was read for [current]. */
+    private fun sampleSpots(url: String, headers: Map<String, String>, current: Session): Boolean {
         val weights = runCatching { SileroVadBundle.load() }.getOrNull() ?: run {
-            log("audio sampling skipped: speech detector weights unavailable")
-            return
+            giveUp("speech detector weights unavailable")
+            return false
         }
         val high = samplingMode == AudioSamplingMode.HIGH && reader.isUnmetered()
         val spotCount = if (high) SPOT_COUNT else LOW_SPOT_COUNT
@@ -734,13 +754,14 @@ internal class SpotAudioSyncEngine(
         val maxBytes = (if (high) MAX_SPOT_BYTES else LOW_SPOT_BYTES) - spotBytesUsed
         if (targetBytes < MIN_RESUMED_SPOT_BYTES) {
             log("audio sampling budget for this stream is spent")
-            return
+            return false
         }
         val analyzer = SpeechAnalyzer(SileroVad(weights), timeline)
         val segmenter = SpeechSegmenter { startFrame, samples -> asr.offerSegment(startFrame, samples, spread = true) }
         analyzer.chunkListener = segmenter
         var planned = 0
         var sampled = 0
+        var failure: String? = null
         try {
             val referenceTracks = synchronized(referenceLock) {
                 englishCandidates().mapNotNull { parsedReferences[it.url]?.takeIf { cues -> cues.isNotEmpty() } }
@@ -748,24 +769,29 @@ internal class SpotAudioSyncEngine(
             val tracks = listOf(current.track) + referenceTracks
             val coveredMs = timeline.segments(fromFrame = SpeechTimeline.frameForTimeUs(playbackPositionMs * 1_000L))
                 .firstOrNull()?.let { (it.toFrame * SpeechTimeline.FRAME_DURATION_MS).toLong() } ?: 0L
-            val notBeforeMs = if (playbackPositionMs < RESUME_THRESHOLD_MS) coveredMs + SPOT_MS else 0L
-            val spots = DialogueSpotPlanner.plan(tracks, mediaDurationMs, spotCount, SPOT_MS, notBeforeMs)
+            val durationMs = mediaDurationMs
+            val spotLengthMs = DialogueSpotPlanner.spotLengthMs(durationMs, SPOT_MS)
+            // A short video has no room to skip past audio that was never heard.
+            val skipAhead = playbackPositionMs < RESUME_THRESHOLD_MS &&
+                (coveredMs > 0L || durationMs >= 2 * RESUME_THRESHOLD_MS)
+            val notBeforeMs = if (skipAhead) coveredMs + spotLengthMs else 0L
+            val spots = DialogueSpotPlanner.plan(tracks, durationMs, spotCount, spotLengthMs, notBeforeMs)
                 .filterNot { spotMs ->
                     val from = SpeechTimeline.frameForTimeUs(spotMs * 1_000L)
-                    val to = SpeechTimeline.frameForTimeUs((spotMs + SPOT_MS) * 1_000L)
+                    val to = SpeechTimeline.frameForTimeUs((spotMs + spotLengthMs) * 1_000L)
                     timeline.knownFramesIn(from, to) * 2 >= to - from
                 }
             planned = spots.size
             if (spots.isEmpty()) {
-                log("audio sampling skipped: no suitable dialogue spots")
-                return
+                giveUp("no suitable dialogue spots")
+                return false
             }
             log("sampling audio at ${spots.map { it / 1_000 }}s")
             val request = AudioSyncSpotRequest(
                 url = url,
                 headers = headers,
                 spotsMs = spots,
-                spotMs = SPOT_MS,
+                spotMs = spotLengthMs,
                 targetBytes = targetBytes,
                 maxBytes = maxBytes,
                 minSpotMs = MIN_SPOT_AUDIO_MS,
@@ -787,6 +813,7 @@ internal class SpotAudioSyncEngine(
                 },
             )
             sampled = result.sampled
+            failure = result.failure
             spotBytesUsed += result.bytes
             log("sampled ${result.sampled} spots, ${result.bytes / 1_000_000} MB, failure=${result.failure}")
             segmenter.flush()
@@ -794,6 +821,12 @@ internal class SpotAudioSyncEngine(
             throw cancel
         } catch (error: Throwable) {
             log("audio sampling failed: ${error.message}")
+            failure = error.message
+        }
+        val stopped = released || !enabled || sourceUrl != url || session == null || (model != null && !estimated)
+        if (!stopped && sampled == 0) {
+            giveUp(failure ?: "no audio could be read")
+            return false
         }
         val cutShort = sampled < planned && session !== current && sourceUrl == url &&
             !released && enabled && (model == null || estimated)
@@ -801,6 +834,7 @@ internal class SpotAudioSyncEngine(
             log("audio sampling cut short by a subtitle change ($sampled of $planned spots); resuming for the next subtitle")
             spotSamplingStarted.value = false
         }
+        return !stopped && sampled >= planned && session === current
     }
 
     companion object {
@@ -823,7 +857,8 @@ internal class SpotAudioSyncEngine(
         private const val MIN_RESUMED_SPOT_BYTES = 10L * 1_000_000L
         private const val MAX_SPOT_RESTARTS = 2
         private const val MIN_SPOT_AUDIO_MS = 8_000L
-        private const val MIN_SAMPLED_FILM_MS = 20 * 60_000L
+        private const val MIN_SYNC_MS = 60_000L
+        private const val SETTLE_MS = 60_000L
         private const val RESUME_THRESHOLD_MS = 10 * 60_000L
         private const val NOTIFY_CHANGE_MS = 1_000L
         private const val OPEN_SUBTITLES_FALLBACK = "https://opensubtitles-v3.strem.io"
@@ -845,20 +880,6 @@ internal class SpotAudioSyncEngine(
             val words = dialogue.asSequence().flatMap { WordAnchorMatcher.tokenize(it.third) }.take(2_000).toList()
             if (words.size < 50) return false
             return words.count { it in englishStopWords } >= words.size * 0.15
-        }
-
-        private fun isPlaylistUrl(url: String): Boolean {
-            val path = urlPath(url)
-            return path.endsWith(".m3u8") || path.endsWith(".mpd")
-        }
-
-        private fun urlPath(url: String): String {
-            val afterScheme = url.indexOf("://").let { if (it >= 0) url.substring(it + 3) else url }
-            val pathStart = afterScheme.indexOf('/')
-            if (pathStart < 0) return ""
-            val pathWithQuery = afterScheme.substring(pathStart)
-            val end = pathWithQuery.indexOfFirst { it == '?' || it == '#' }
-            return (if (end >= 0) pathWithQuery.substring(0, end) else pathWithQuery).lowercase()
         }
     }
 }

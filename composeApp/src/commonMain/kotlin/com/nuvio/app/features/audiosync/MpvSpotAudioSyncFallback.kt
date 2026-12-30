@@ -294,6 +294,12 @@ internal class MpvSpotAudioSyncFallback(
                                 AutoSyncSyncedSubtitle.mark(current.url, AutoSyncState.FAILED)
                             }
                         }
+                        AudioSyncStatus.Unavailable -> {
+                            if (engine.currentModel() == null) {
+                                unmatchedReported = true
+                                AutoSyncSyncedSubtitle.mark(current.url, AutoSyncState.NO_AUDIO)
+                            }
+                        }
                         else -> Unit
                     }
                 }
@@ -374,7 +380,8 @@ internal class MpvSpotAudioSyncFallback(
 
     private fun onStatus(status: AudioSyncStatus) {
         if (status !is AudioSyncStatus.Synced && status !is AudioSyncStatus.Adjusted &&
-            status != AudioSyncStatus.Withdrawn && status != AudioSyncStatus.Failed
+            status != AudioSyncStatus.Withdrawn && status != AudioSyncStatus.Failed &&
+            status != AudioSyncStatus.Unavailable
         ) return
         val current = target ?: return
         scope.launch {

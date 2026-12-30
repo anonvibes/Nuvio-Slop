@@ -1522,6 +1522,7 @@ private fun autoSyncStatusLabel(state: AutoSyncState): StringResource = when (st
     AutoSyncState.IN_PROGRESS -> Res.string.autosync_status_in_progress
     AutoSyncState.NO_FIT -> Res.string.autosync_status_no_fit
     AutoSyncState.NO_REFERENCE -> Res.string.autosync_status_no_reference
+    AutoSyncState.NO_AUDIO -> Res.string.autosync_status_no_audio
     AutoSyncState.FAILED -> Res.string.autosync_status_failed
 }
 

@@ -1596,6 +1596,7 @@ const subtitleSyncStatusIcons = {
   in_progress: "icon-sync",
   no_fit: "icon-sync-status-priority",
   no_reference: "icon-sync-status-minus",
+  no_audio: "icon-sync-status-minus",
   failed: "icon-sync-status-close",
 };
 
