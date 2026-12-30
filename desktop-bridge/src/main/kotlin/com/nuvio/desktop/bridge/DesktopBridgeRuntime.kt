@@ -268,6 +268,8 @@ class DesktopBridgeRuntime {
         AddonRepository.initialize()
         CollectionRepository.initialize()
         if (AppFeaturePolicy.pluginsEnabled) PluginRepository.initialize()
+        // Once, before any thread asks: a second caller does not wait for the first to finish loading.
+        com.nuvio.app.features.audiosync.ensureAudioSyncInitialized()
         StartupMarks.mark("repositories-loaded")
 
         // These only keep other pages up to date. Starting them before the screens have their session
@@ -331,7 +333,6 @@ class DesktopBridgeRuntime {
                 .collect { emit("playbackSettings", PlaybackSettingsBridge.snapshot()) }
         }
         later {
-            com.nuvio.app.features.audiosync.ensureAudioSyncInitialized()
             val settings = com.nuvio.app.features.audiosync.AudioSyncSettings
             // One update per percent of the speech model download is enough.
             val model = com.nuvio.app.features.audiosync.SubtitleSyncStatus.speechModel

@@ -28,7 +28,9 @@ internal object DesktopAsrModel {
         SubtitleSyncStatus.modelActions = object : SpeechModelActions {
             override fun download() {
                 // Marked as downloading here, so a cancel that follows at once is not lost.
-                if (isReady() || !downloading.compareAndSet(false, true)) return publish()
+                if (isReady()) return publish()
+                // A second click leaves the running download and its progress alone.
+                if (!downloading.compareAndSet(false, true)) return
                 cancelRequested.set(false)
                 publish()
                 startAudioSyncThread("NuvioAsrModelDownload") { downloadModel() }
