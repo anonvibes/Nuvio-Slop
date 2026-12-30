@@ -632,6 +632,7 @@ object PlayerSettingsRepository {
     fun setResizeMode(mode: PlayerResizeMode) {
         ensureLoaded()
         if (resizeMode == mode) return
+        com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         resizeMode = mode
         publish()
         PlayerSettingsStorage.saveResizeMode(mode.name)
@@ -772,6 +773,7 @@ object PlayerSettingsRepository {
             appearance = style.appearance.normalized(),
         )
         if (subtitleStyle == normalized) return
+        com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         subtitleStyle = normalized
         publish()
         PlayerSettingsStorage.saveSubtitleTextColor(normalized.textColor.toStorageHexString())
@@ -918,6 +920,7 @@ object PlayerSettingsRepository {
     fun setPersistAudioAmplification(enabled: Boolean) {
         ensureLoaded()
         if (persistAudioAmplification == enabled) return
+        com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         persistAudioAmplification = enabled
         publish()
         PlayerSettingsStorage.savePersistAudioAmplification(enabled)
@@ -927,6 +930,7 @@ object PlayerSettingsRepository {
         ensureLoaded()
         val clamped = db.coerceIn(AUDIO_AMPLIFICATION_MIN_DB, AUDIO_AMPLIFICATION_MAX_DB)
         if (audioAmplificationDb == clamped) return
+        com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         audioAmplificationDb = clamped
         publish()
         PlayerSettingsStorage.saveAudioAmplificationDb(clamped)
@@ -960,6 +964,7 @@ object PlayerSettingsRepository {
         ensureLoaded()
         val clamped = db.coerceIn(CENTER_MIX_LEVEL_MIN_DB, CENTER_MIX_LEVEL_MAX_DB)
         if (centerMixLevelDb == clamped) return
+        com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         centerMixLevelDb = clamped
         publish()
         PlayerSettingsStorage.saveCenterMixLevelDb(clamped)
@@ -968,6 +973,7 @@ object PlayerSettingsRepository {
     fun setNightMode(mode: NightMode) {
         ensureLoaded()
         if (nightMode == mode) return
+        com.nuvio.app.core.sync.ProfileSettingsSync.markIntegrationPreferencesChanged()
         nightMode = mode
         publish()
         PlayerSettingsStorage.saveNightMode(mode.settingValue)
