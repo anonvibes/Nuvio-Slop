@@ -1317,18 +1317,20 @@ object TmdbMetadataService {
         val cacheKey = "$tmdbId:$mediaType:$language:recommendations"
         moreLikeThisCache[cacheKey]?.let { return it }
 
-        val recommendations = fetch<TmdbRecommendationResponse>(
+        val recommendationResponse = fetch<TmdbRecommendationResponse>(
             endpoint = "$mediaType/$tmdbId/recommendations",
             query = mapOf("language" to language),
-        )?.results.orEmpty()
-        val similar = if (recommendations.size < MORE_LIKE_THIS_LIMIT) {
+        )
+        val recommendations = recommendationResponse?.results.orEmpty()
+        val similarResponse = if (recommendations.size < MORE_LIKE_THIS_LIMIT) {
             fetch<TmdbRecommendationResponse>(
                 endpoint = "$mediaType/$tmdbId/similar",
                 query = mapOf("language" to language),
-            )?.results.orEmpty()
+            )
         } else {
-            emptyList()
+            null
         }
+        val similar = similarResponse?.results.orEmpty()
 
         val items = (recommendations + similar)
             .filter { it.id > 0 }
@@ -1363,7 +1365,10 @@ object TmdbMetadataService {
             }
             .take(MORE_LIKE_THIS_LIMIT)
 
-        moreLikeThisCache[cacheKey] = items
+        // A failed or cancelled request must be asked again next time.
+        if (recommendationResponse != null && (recommendations.size >= MORE_LIKE_THIS_LIMIT || similarResponse != null)) {
+            moreLikeThisCache[cacheKey] = items
+        }
         log.d {
             "Loaded related titles for $mediaType/$tmdbId: " +
                 "recommendations=${recommendations.size}, similar=${similar.size}, usable=${items.size}"
