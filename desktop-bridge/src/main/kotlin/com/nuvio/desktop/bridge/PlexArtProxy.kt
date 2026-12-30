@@ -1,6 +1,7 @@
 package com.nuvio.desktop.bridge
 
 import com.nuvio.app.features.servers.plex.PlexArtwork
+import com.nuvio.app.features.servers.silo.SiloScreenArtwork
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -10,6 +11,7 @@ import io.ktor.server.application.ApplicationCall
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
+import io.ktor.server.response.respondRedirect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -25,13 +27,14 @@ import java.time.Duration
 import java.util.UUID
 
 /**
- * Plex pictures need the server token, which the app's links do not carry. The screens get an address on this
- * backend instead, and it is turned back into the plain link when they send it here, so neither the token nor
- * this run's address is saved or synced.
+ * Plex pictures need the server token, which the app's links do not carry, and Silo's signed picture links run
+ * out after a few hours. The screens get an address on this backend instead, and it is turned back into the plain
+ * link when they send it here, so neither the token nor this run's address is saved or synced.
  */
 internal class PlexArtProxy(port: Int) {
     private val key = UUID.randomUUID().toString()
     private val prefix = "http://127.0.0.1:$port/plex-art?key=$key&url="
+    private val siloPrefix = "http://127.0.0.1:$port/silo-art?key=$key&url="
     private val client by lazy {
         HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
@@ -40,12 +43,29 @@ internal class PlexArtProxy(port: Int) {
     }
 
     fun forScreens(value: JsonElement): JsonElement = value.mapStrings {
-        if (PlexArtwork.needsToken(it)) prefix + it.encodeURLParameter() else it
+        when {
+            PlexArtwork.needsToken(it) -> prefix + it.encodeURLParameter()
+            SiloScreenArtwork.isExpired(it) -> siloPrefix + it.encodeURLParameter()
+            else -> it
+        }
     }
 
     fun fromScreens(value: JsonObject): JsonObject = value.mapStrings {
-        if (it.startsWith(prefix)) it.removePrefix(prefix).decodeURLQueryComponent() else it
+        when {
+            it.startsWith(prefix) -> it.removePrefix(prefix).decodeURLQueryComponent()
+            it.startsWith(siloPrefix) -> it.removePrefix(siloPrefix).decodeURLQueryComponent()
+            else -> it
+        }
     } as JsonObject
+
+    /** Sends the screen on to a fresh Silo link, or to the old one when there is none. */
+    suspend fun serveSilo(call: ApplicationCall) {
+        if (call.request.queryParameters["key"] != key) return call.respond(HttpStatusCode.Forbidden)
+        val stale = call.request.queryParameters["url"]?.takeIf(SiloScreenArtwork::isExpired)
+            ?: return call.respond(HttpStatusCode.NotFound)
+        call.response.header(HttpHeaders.AccessControlAllowOrigin, "*")
+        call.respondRedirect(SiloScreenArtwork.freshLink(stale))
+    }
 
     suspend fun serve(call: ApplicationCall) {
         if (call.request.queryParameters["key"] != key) return call.respond(HttpStatusCode.Forbidden)

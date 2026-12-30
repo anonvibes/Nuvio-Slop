@@ -158,7 +158,9 @@ object AppearanceBridge {
         put("appIcon", buildJsonObject {
             put("selected", AppIconRepository.state.value.selected.key)
             put("changeFailed", AppIconRepository.state.value.changeFailed)
-            put("options", JsonArray(AppIconOption.entries.map { JsonPrimitive(it.key) }))
+            // A Mac cannot change its icon from here (the signed app bundle holds it), so none is offered.
+            val icons = if (System.getProperty("os.name").orEmpty().startsWith("Mac")) emptyList() else AppIconOption.entries
+            put("options", JsonArray(icons.map { JsonPrimitive(it.key) }))
         })
     }
 

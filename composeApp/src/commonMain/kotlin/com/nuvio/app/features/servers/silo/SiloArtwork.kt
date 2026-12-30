@@ -147,6 +147,23 @@ internal class SiloArtworkRefresher(
     }
 }
 
+/** For the desktop backend: its screens download pictures themselves, so expired links are swapped there. */
+object SiloScreenArtwork {
+    private val refresher = SiloArtworkRefresher()
+
+    fun isExpired(url: String): Boolean {
+        if (SiloArtworkLink.parse(url) == null) return false
+        val expiresAt = SiloArtworkLink.expiresAt(url) ?: return false
+        return expiresAt <= Clock.System.now().epochSeconds + 60
+    }
+
+    /** A current link to the same picture, or [url] itself when the server gives none. */
+    suspend fun freshLink(url: String): String {
+        val mark = SiloArtworkLink.parse(url) ?: return url
+        return SiloArtworkLink.withoutMark(refresher.fresh(mark, url) ?: url)
+    }
+}
+
 private suspend fun fetchFromServer(mark: SiloArtworkMark): Map<SiloArtworkKind, String>? =
     ServerRepository.call(mark.connectionId) { provider, session ->
         (provider as? SiloProvider)?.freshArtwork(session, mark.contentId)
