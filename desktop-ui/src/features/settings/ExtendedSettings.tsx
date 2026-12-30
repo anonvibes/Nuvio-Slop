@@ -74,7 +74,7 @@ const NumberField = SteppedSlider;
 function LanguageField({ title, value, choices, onSave }: { title: string; value: string | null; choices: Array<string | null>; onSave: (value: string | null) => void }) {
   const [open, setOpen] = useState(false);
   const displayName = (code: string) => {
-    if (!code) return 'None';
+    if (!code || code === 'none') return 'None';
     if (code === 'default') return 'Default';
     if (code === 'device') return 'Device language';
     if (code === 'original') return 'Original';
@@ -137,7 +137,7 @@ export function PlaybackSettingsPage() {
       <NumberField title="Vertical offset" value={style.bottomOffset} min={0} max={200} step={5} onSave={(value) => updateSubtitle({ bottomOffset: value })} suffix="dp" />
       <Toggle title="Bold subtitles" checked={style.bold} onChange={(value) => updateSubtitle({ bold: value })} />
       <Toggle title="Subtitle outline" checked={style.outlineEnabled} onChange={(value) => updateSubtitle({ outlineEnabled: value })} />
-      {style.outlineEnabled && <><ColorSetting title="Outline color" value={style.outlineColor} kind="text" onChange={(value) => updateSubtitle({ outlineColor: value })} /><NumberField title="Outline width" value={style.outlineWidth} min={0} max={10} onSave={(value) => updateSubtitle({ outlineWidth: value })} /></>}
+      {style.outlineEnabled && <><ColorSetting title="Outline color" value={style.outlineColor} kind="text" onChange={(value) => updateSubtitle({ outlineColor: value })} /><NumberField title="Outline width" value={style.outlineWidth} min={1} max={5} onSave={(value) => updateSubtitle({ outlineWidth: value })} /></>}
       <Toggle title="Use libass for ASS/SSA subtitles" description="Experimental: advanced ASS/SSA rendering (styles, positioning, animations)." checked={s.useLibass} onChange={(value) => set('useLibass', value)} />
     </SettingCard>
     <SettingCard icon={Gauge} title="Stream selection">
@@ -314,7 +314,7 @@ export function P2PSettingsPage() {
       </SettingCard>
       <SettingCard icon={Gauge} title="Current stream" description="Live peer and buffer status reported by the bridge.">
         <div className={`p2p-stream-state ${stream.state}`}><span className="p2p-state-dot" /><strong>{stream.state === 'idle' ? 'No active peer stream' : stream.state[0].toUpperCase() + stream.state.slice(1)}</strong>{stream.errorMessage && <small>{stream.errorMessage}</small>}</div>
-        <div className="p2p-stats-grid"><Stat label="Download" value={formatRate(stream.downloadSpeed)} /><Stat label="Upload" value={formatRate(stream.uploadSpeed)} /><Stat label="Peers" value={`${stream.peers}`} /><Stat label="Seeds" value={`${stream.seeds}`} /><Stat label="Buffer" value={`${Math.round(stream.bufferProgress)}%`} /><Stat label="Progress" value={`${Math.round(stream.totalProgress)}%`} /></div>
+        <div className="p2p-stats-grid"><Stat label="Download" value={formatRate(stream.downloadSpeed)} /><Stat label="Upload" value={formatRate(stream.uploadSpeed)} /><Stat label="Peers" value={`${stream.peers ?? '—'}`} /><Stat label="Seeds" value={`${stream.seeds ?? '—'}`} /><Stat label="Buffer" value={stream.bufferProgress == null ? '—' : `${Math.round(stream.bufferProgress)}%`} /><Stat label="Progress" value={stream.totalProgress == null ? '—' : `${Math.round(stream.totalProgress)}%`} /></div>
       </SettingCard>
     </>}
     {showConsent && <div className="consent-backdrop"><div className="consent-card" role="dialog" aria-modal="true" aria-labelledby="p2p-consent-title"><div className="dialog-head"><strong id="p2p-consent-title">Enable peer-to-peer streaming?</strong></div><p className="muted">Peer-to-peer connections share your public IP address with other peers and may upload data if uploads are enabled. Continue only if you understand and accept this behavior.</p><div className="dialog-actions"><button className="button secondary" onClick={() => setShowConsent(false)}>Cancel</button><button className="button primary" onClick={() => void confirmConsent()}>I understand and enable</button></div></div></div>}

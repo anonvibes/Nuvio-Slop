@@ -623,6 +623,25 @@ object CollectionEditorRepository {
         addTmdbSources(listOf(source))
     }
 
+    /** A company or collection picked from search: the typed title and "both types" apply to it. */
+    fun addTmdbSearchResult(source: CollectionSource) {
+        val state = _uiState.value
+        val mediaTypes = selectedMediaTypes(state, source.tmdbType())
+        scope.launch {
+            val moviesSuffix = getString(Res.string.collections_editor_media_movies_suffix)
+            val seriesSuffix = getString(Res.string.collections_editor_media_series_suffix)
+            val baseTitle = state.tmdbTitleInput.ifBlank { source.title.orEmpty() }
+            addTmdbSourcesFromPicker(
+                mediaTypes.map { mediaType ->
+                    source.copy(
+                        title = titleForMedia(baseTitle, mediaType, mediaTypes.size > 1, moviesSuffix, seriesSuffix),
+                        mediaType = mediaType.name,
+                    )
+                },
+            )
+        }
+    }
+
     fun addTmdbSourcesFromPicker(sources: List<CollectionSource>) {
         val metadataSource = sources.firstOrNull {
             it.tmdbId != null && it.tmdbType() in coverMetadataSourceTypes

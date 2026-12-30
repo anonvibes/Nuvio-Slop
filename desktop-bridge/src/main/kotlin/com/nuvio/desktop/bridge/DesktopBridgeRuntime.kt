@@ -317,10 +317,10 @@ class DesktopBridgeRuntime {
         scope.launch { com.nuvio.app.features.details.MetaScreenSettingsRepository.uiState.collect { emit("home", homeJson()) } }
 
         scope.launch { WatchProgressRepository.uiState.collect { emit("home", homeJson()) } }
-        later { WatchProgressRepository.uiState.collect { emit("homeExtras", HomeBridge.snapshot()) } }
+        later { WatchProgressRepository.uiState.collect { HomeBridge.rebuildUpNextIfHistoryChanged(); emit("homeExtras", HomeBridge.snapshot()) } }
         later { HomeBridge.updates.collect { emit("homeExtras", HomeBridge.snapshot()) } }
         later { com.nuvio.app.features.watchprogress.ContinueWatchingPreferencesRepository.uiState.collect { emit("homeExtras", HomeBridge.snapshot()) } }
-        later { com.nuvio.app.features.watched.WatchedRepository.uiState.collect { emit("homeExtras", HomeBridge.snapshot()) } }
+        later { com.nuvio.app.features.watched.WatchedRepository.uiState.collect { HomeBridge.rebuildUpNextIfHistoryChanged(); emit("homeExtras", HomeBridge.snapshot()) } }
         // Poster ticks: follow changes made on any page.
         later { com.nuvio.app.features.watched.WatchedRepository.uiState.collect { emit("homeWatched", DetailsExtrasBridge.watchedSnapshot(null, null)) } }
         later { com.nuvio.app.features.player.PlayerSettingsRepository.uiState.collect { emit("playbackSettings", PlaybackSettingsBridge.snapshot()) } }
@@ -691,7 +691,7 @@ class DesktopBridgeRuntime {
     private val epochChangingMethods = setOf("session.signIn", "session.signUp", "session.guest", "session.signOut", "profiles.select", "profiles.delete")
     /** Lookups that can take seconds (YouTube extraction, add-on searches) and therefore run outside rpcMutex. */
     private val unserializedMethods = setOf("trailers.resolveHover", "trailers.resolve", "playbackSettings.chooseExternalPlayer", "random.pick", "downloads.qualityOptions")
-    private val epochOptionalMethods = setOf("session.snapshot", "session.signIn", "session.signUp", "session.guest", "playback.hostFullscreenChanged", "app.shutdown")
+    private val epochOptionalMethods = setOf("session.snapshot", "session.signIn", "session.signUp", "session.guest", "playback.hostFullscreenChanged", "app.visibility", "app.shutdown")
 
     private suspend fun dispatch(method: String, params: JsonObject, requestId: String): JsonElement = when (method) {
         "session.snapshot" -> sessionJson().also {
@@ -808,8 +808,10 @@ class DesktopBridgeRuntime {
         }
         "library.remove" -> {
             val mediaId = params.str("id")
-            val item = LibraryRepository.uiState.value.items.firstOrNull { it.id == mediaId }
-            if (item == null) LibraryRepository.remove(mediaId) else {
+            val mediaType = params.str("type")
+            val matches = LibraryRepository.uiState.value.items.filter { it.id == mediaId }
+            val item = matches.firstOrNull { it.type == mediaType } ?: matches.singleOrNull()
+            if (matches.isEmpty()) LibraryRepository.remove(mediaId) else if (item != null) {
                 val result = LibraryRepository.toggleSaved(item)
                 if (result.requiresRemovalConfirmation) error("This item requires removal confirmation")
             }
@@ -1100,7 +1102,8 @@ class DesktopBridgeRuntime {
             ?: AboutBridge.dispatch(method, params)
             ?: StreamSelectionBridge.dispatch(method, params) { id -> synchronized(streamRegistry) { streamRegistry[id]?.stream } }
             ?: return null
-        if (previousProfile != ProfileRepository.activeProfileId) {
+        // Slow lookups run beside profile switches, so a changed profile there was not their doing.
+        if (method !in unserializedMethods && previousProfile != ProfileRepository.activeProfileId) {
             updateProfileSync()
             advanceEpoch()
             HomeRepository.clear()

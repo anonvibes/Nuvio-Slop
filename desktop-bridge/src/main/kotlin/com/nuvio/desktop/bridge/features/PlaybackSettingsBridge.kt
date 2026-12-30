@@ -26,6 +26,7 @@ import com.nuvio.app.features.p2p.P2pSettingsRepository
 import com.nuvio.app.features.p2p.P2pStreamingEngine
 import com.nuvio.app.features.p2p.P2pStreamingState
 import com.nuvio.app.features.p2p.P2pTorrentProfile
+import com.nuvio.app.features.streams.StreamAutoPlayPolicy
 import com.nuvio.app.features.streams.StreamAutoPlayMode
 import com.nuvio.app.features.streams.StreamAutoPlaySource
 import kotlinx.coroutines.CancellationException
@@ -147,6 +148,7 @@ object PlaybackSettingsBridge {
             put("streamAutoPlaySelectedAddons", JsonArray(state.streamAutoPlaySelectedAddons.sorted().map(::JsonPrimitive)))
             put("streamAutoPlaySelectedPlugins", JsonArray(state.streamAutoPlaySelectedPlugins.sorted().map(::JsonPrimitive)))
             put("streamAutoPlayRegex", state.streamAutoPlayRegex)
+            put("streamAutoPlayRegexUsable", StreamAutoPlayPolicy.isRegexSelectionConfigured(state.streamAutoPlayRegex))
             put("streamAutoPlayTimeoutSeconds", state.streamAutoPlayTimeoutSeconds)
             put("decoderPriority", state.decoderPriority)
             put("holdToSpeedEnabled", state.holdToSpeedEnabled)
@@ -260,16 +262,21 @@ object PlaybackSettingsBridge {
             }
             "streamAutoPlaySelectedAddons" -> {
                 val selected = value.asStringSet(key)
-                val available = AddonRepository.uiState.value.addons.filter { it.isActive }.map { it.displayTitle }.toSet()
-                if (!available.containsAll(selected)) throw BridgeFeatureException("INVALID_ARGUMENT", "Selected add-ons must be installed and active")
-                PlayerSettingsRepository.setStreamAutoPlaySelectedAddons(selected)
+                val addons = AddonRepository.uiState.value.addons
+                // Only new picks must be active; earlier picks since turned off or removed must not block a change.
+                val added = selected - PlayerSettingsRepository.uiState.value.streamAutoPlaySelectedAddons
+                if (!addons.filter { it.isActive }.map { it.displayTitle }.containsAll(added)) throw BridgeFeatureException("INVALID_ARGUMENT", "Selected add-ons must be installed and active")
+                val installed = addons.map { it.displayTitle }.toSet()
+                PlayerSettingsRepository.setStreamAutoPlaySelectedAddons(selected.filterTo(mutableSetOf()) { it in installed })
             }
             "streamAutoPlaySelectedPlugins" -> {
                 val selected = value.asStringSet(key)
                 if (!AppFeaturePolicy.pluginsEnabled && selected.isNotEmpty()) throw BridgeFeatureException("CAPABILITY_UNAVAILABLE", "Plugins are unavailable in this app build")
-                val available = PluginRepository.uiState.value.scrapers.filter { it.enabled }.map { it.name }.toSet()
-                if (!available.containsAll(selected)) throw BridgeFeatureException("INVALID_ARGUMENT", "Selected plugins must be installed and enabled")
-                PlayerSettingsRepository.setStreamAutoPlaySelectedPlugins(selected)
+                val scrapers = PluginRepository.uiState.value.scrapers
+                val added = selected - PlayerSettingsRepository.uiState.value.streamAutoPlaySelectedPlugins
+                if (!scrapers.filter { it.enabled }.map { it.name }.containsAll(added)) throw BridgeFeatureException("INVALID_ARGUMENT", "Selected plugins must be installed and enabled")
+                val installed = scrapers.map { it.name }.toSet()
+                PlayerSettingsRepository.setStreamAutoPlaySelectedPlugins(selected.filterTo(mutableSetOf()) { it in installed })
             }
             "streamAutoPlayRegex" -> PlayerSettingsRepository.setStreamAutoPlayRegex(value.asString(key))
             "streamAutoPlayTimeoutSeconds" -> {
@@ -332,7 +339,7 @@ object PlaybackSettingsBridge {
         val fontSize = int("fontSizeSp", defaults.fontSizeSp)
         val outlineWidth = int("outlineWidth", defaults.outlineWidth)
         val bottomOffset = int("bottomOffset", defaults.bottomOffset)
-        if (fontSize !in 6..40 || outlineWidth !in 0..10 || bottomOffset !in 0..200) throw BridgeFeatureException("INVALID_ARGUMENT", "Subtitle style values are out of range")
+        if (fontSize !in 6..40 || outlineWidth !in 1..5 || bottomOffset !in 0..200) throw BridgeFeatureException("INVALID_ARGUMENT", "Subtitle style values are out of range")
         val fontId = json["fontId"]?.asString("fontId") ?: defaults.appearance.fontId
         val radius = int("backgroundRadius", defaults.appearance.backgroundRadius)
         val opacity = int("shadowOpacity", defaults.appearance.shadowOpacity)

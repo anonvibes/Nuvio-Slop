@@ -142,6 +142,8 @@ export function CatalogPage() {
     {catalog.items.length > 0 && <div className="catalog-grid" ref={grid}>{catalog.items.map((item, index) => <Poster key={itemKeys[index]} item={item} watched={source === 'watched'} onVisible={source === 'watched' && !item.poster ? requestWatchedArtwork : undefined} />)}</div>}
     <div ref={sentinel} className="catalog-sentinel" />
     {(catalog.loading || loadingMore) && catalog.items.length > 0 && <div className="loading-block"><LoaderCircle className="spin" size={20} /><span>Loading more…</span></div>}
-    {!catalog.hasMore && catalog.items.length > 0 && !catalog.loading && <div className="discover-end">You’re all caught up</div>}
+    {!catalog.hasMore && catalog.items.length > 0 && !catalog.loading && (catalog.error
+      ? <InlineError message={catalog.error} onRetry={gone ? undefined : () => void call('catalog.refresh', {}).catch(() => {})} />
+      : <div className="discover-end">You’re all caught up</div>)}
   </div>;
 }

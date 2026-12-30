@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type HTMLAttributes } from 'react';
 
 /** Pointer capture works in WebView2 as well as on touch; no HTML drag service is needed. */
-export function usePointerSettingsReorder<T extends { key: string; isPinnedToTop?: boolean }>(items: T[], onCommit: (key: string, targetKey: string) => Promise<void>, busy = false) {
+export function usePointerSettingsReorder<T extends { key: string; isPinnedToTop?: boolean; canReorder?: boolean }>(items: T[], onCommit: (key: string, targetKey: string) => Promise<void>, busy = false) {
   const [preview, setPreview] = useState<string[] | null>(null);
   const [active, setActive] = useState<string | null>(null);
   const [offset, setOffset] = useState(0);
@@ -101,7 +101,7 @@ export function usePointerSettingsReorder<T extends { key: string; isPinnedToTop
       style: active === item.key ? { transform: `translateY(${offset}px)` } : undefined,
       handle: {
         onPointerDown: event => {
-          if (event.button !== 0 || item.isPinnedToTop || input.current.busy || saving) return;
+          if (event.button !== 0 || item.isPinnedToTop || item.canReorder === false || input.current.busy || saving) return;
           const row = event.currentTarget.closest<HTMLElement>('[data-settings-row-key]');
           const list = row?.closest<HTMLElement>('.settings-reorder-list');
           if (!row || !list) return;

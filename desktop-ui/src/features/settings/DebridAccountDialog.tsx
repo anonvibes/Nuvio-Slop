@@ -123,7 +123,7 @@ export function DebridAccountDialog({ provider, onClose, replaceKey = false }: {
     <div className="debrid-auth-actions">
       <button type="button" className="button secondary" onClick={onClose}>Cancel</button>
       {connected ? <button type="button" className="button danger" disabled={saving} onClick={() => void disconnect()}>Disconnect</button>
-        : !starting && !session && deviceCode ? <button type="button" className="button secondary" onClick={() => setAttempt(value => value + 1)}>Retry</button>
+        : !starting && !session && deviceCode && !provider.configured ? <button type="button" className="button secondary" onClick={() => setAttempt(value => value + 1)}>Retry</button>
         : session && <button type="button" className="button primary" onClick={() => void call('app.openExternal', { url: session.verificationUrl }).catch(() => setError(failed))}>Open link</button>}
     </div>
   </Dialog>;

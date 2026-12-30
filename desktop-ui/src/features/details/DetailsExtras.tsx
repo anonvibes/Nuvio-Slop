@@ -272,7 +272,7 @@ export function DetailsExtras({ type, id, primaryAction, onMetaLoaded }: { type:
   };
 
   if (loading && !meta) return <section style={sectionStyle}><div className="loading-block"><LoaderCircle className="spin" size={20} /><span>Loading cast, episodes, and related details…</span></div></section>;
-  if (error && !meta) return <section style={sectionStyle}><InlineError message={error} onRetry={() => { setError(null); setLoading(true); void call<ExtrasMeta>('details.extras', { type, id }).then(setMeta).catch((cause) => setError(cause instanceof Error ? cause.message : String(cause))).finally(() => setLoading(false)); }} /></section>;
+  if (error && !meta) return <section style={sectionStyle}><InlineError message={error} onRetry={() => { setError(null); setLoading(true); void call<ExtrasMeta>('details.extras', { type, id }).then((result) => { setMeta(result); onMetaLoaded?.(result); }).catch((cause) => setError(cause instanceof Error ? cause.message : String(cause))).finally(() => setLoading(false)); }} /></section>;
   if (!meta) return null;
 
   const watchedVideo = (video: Video) => watched?.episodes?.some((item) => item.season === video.season && item.episode === video.episode) ?? false;
@@ -378,7 +378,7 @@ export function DetailsExtras({ type, id, primaryAction, onMetaLoaded }: { type:
     initialSections.current = { title: `${type}:${id}`, keys: new Set(configuredSections.map((item) => item.key)) };
   }
 
-  const isReleased = (date: string | null) => !date || date.slice(0, 10) <= new Date().toISOString().slice(0, 10);
+  const isReleased = (date: string | null) => !date || !(Date.parse(date) > Date.now());
   const selectedSeasonEpisodes = selectedEpisode ? meta.videos.filter((video) => video.season === selectedEpisode.season && video.available && isReleased(video.released)) : [];
   const releasedEpisodes = meta.videos.filter((video) => video.available && isReleased(video.released)).sort(compareEpisodes);
   const selectedEpisodeIndex = selectedEpisode ? releasedEpisodes.findIndex((video) => video.id === selectedEpisode.id) : -1;
@@ -392,7 +392,7 @@ export function DetailsExtras({ type, id, primaryAction, onMetaLoaded }: { type:
     {error && <InlineError message={error} />}
     <ConfiguredSections items={configuredSections} contents={sectionContents} initialKeys={initialSections.current!.keys} allowArrive={visibleAnchors.current.length === 0} tabLayout={settings?.tabLayout ?? false} episodeList={(settings?.episodeCardStyle ?? 'list') === 'list'} />
 
-    <button className="text-button details-extras-retry" data-details-anchor="RETRY" type="button" onClick={() => { setLoading(true); void call<ExtrasMeta>('details.extras', { type, id }).then((result) => { captureAnchors(); setMeta((previous) => mergeExtras(previous, result)); setSkeletonSections(new Set(loadingSectionsRef.current)); onMetaLoaded?.(result); }).catch((cause) => setError(cause instanceof Error ? cause.message : String(cause))).finally(() => setLoading(false)); }}><RotateCw size={14} /> Refresh details</button>
+    <button className="text-button details-extras-retry" data-details-anchor="RETRY" type="button" onClick={() => { setLoading(true); setError(null); void call<ExtrasMeta>('details.extras', { type, id, refresh: true }).then((result) => { captureAnchors(); setMeta((previous) => mergeExtras(previous, result)); setSkeletonSections(new Set(loadingSectionsRef.current)); onMetaLoaded?.(result); }).catch((cause) => setError(cause instanceof Error ? cause.message : String(cause))).finally(() => setLoading(false)); }}><RotateCw size={14} /> Refresh details</button>
     <BottomSheetPresence onExitComplete={() => { const action = afterSheetExit.current; afterSheetExit.current = null; action?.(); }}>
     {selectedEpisode && <Dialog label={`Actions for ${selectedEpisode.title}`} onClose={() => setSelectedEpisode(null)} className="episode-actions-dialog">
       <div className="episode-actions-sheet">
@@ -502,12 +502,18 @@ function initials(name: string) {
   return name.trim().split(/\s+/).slice(0, 2).map((part) => part[0] ?? '').join('').toUpperCase();
 }
 
-function formatRuntime(raw: string) {
-  const minutes = Number.parseInt(raw.replace(/[^\d]/g, ''), 10);
+export function formatRuntime(raw: string) {
+  const value = raw.trim();
+  const hourMatch = value.match(/(\d+)\s*(?:h|hr|hour)s?/i);
+  const minuteMatch = value.match(/(\d+)\s*(?:m|min|minute)s?/i);
+  const hasExplicitUnit = hourMatch !== null || minuteMatch !== null;
+  const minutes = hasExplicitUnit
+    ? Number(hourMatch?.[1] ?? 0) * 60 + Number(minuteMatch?.[1] ?? 0)
+    : Number.parseInt(value.replace(/\D/g, ''), 10);
   if (!Number.isFinite(minutes) || minutes <= 0) return raw;
   const hours = Math.floor(minutes / 60);
-  const remaining = minutes % 60;
-  return [hours ? `${hours}h` : '', remaining ? `${remaining}m` : ''].filter(Boolean).join(' ') || `${minutes}m`;
+  const remainder = minutes % 60;
+  return [hours ? `${hours}h` : '', remainder ? `${remainder}m` : ''].filter(Boolean).join(' ') || `${minutes}m`;
 }
 
 /** Merge a progressive enrichment payload without blanking already-visible content. */

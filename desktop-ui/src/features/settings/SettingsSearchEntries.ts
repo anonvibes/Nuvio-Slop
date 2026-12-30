@@ -18,7 +18,7 @@ export type SettingsSearchEntry = {
 
 /** Require every meaningful query word, then rank specific controls over page matches. */
 export function searchSettings(query: string, entries = settingsSearchEntries): SettingsSearchEntry[] {
-  return entries.filter(entry => !['account-delete', 'tunneled-playback', 'dv7-hevc', 'libass-render'].includes(entry.key))
+  return entries.filter(entry => !['account-delete', 'meta-poster-transition', 'tunneled-playback', 'dv7-hevc', 'libass-render'].includes(entry.key))
     .map((entry, index) => ({ entry, index, score: settingsMatchScore(query, [
       [entry.title, 50], [entry.keywords ?? '', 35], [entry.description, 20],
       [entry.page, 10], [entry.section, 10], [entry.category, 5], [entry.route, 3],
@@ -39,7 +39,7 @@ const page = (key: string, title: string, description: string, route: string, ca
 const row = (key: string, title: string, description: string, pageTitle: string, section: string, route: string, category: SettingsSearchEntry['category'] = 'general') => ({ key, title, description, page: pageTitle, section, category, route });
 
 /** Entries reflect controls/pages implemented in the desktop Settings UI. */
-export const settingsSearchEntries: SettingsSearchEntry[] = [
+const entries: SettingsSearchEntry[] = [
   { key: 'switch-profile', title: 'Switch Profile', description: 'Change to a different profile.', page: 'Account', section: 'Account', category: 'account', route: '/profiles/choose' },
   page('account', 'Account', 'Account and sync status', '/settings/account', 'account'),
   row('account-status', 'Account status', '', 'Account', 'Account', '/settings/account', 'account'),
@@ -218,3 +218,57 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
   row('sentry-crash-reports', 'Sentry Crash Reports', 'Choose whether to send safe diagnostic crash reports.', 'Advanced', 'Diagnostics', '/settings/advanced', 'advanced'),
   row('clear-cw-cache', 'Clear Continue Watching Cache', 'Remove cached Continue Watching data and refresh watch progress.', 'Advanced', 'Cache', '/settings/advanced', 'advanced'),
 ];
+
+/** On-screen label to highlight, where it differs from the search title. */
+const targets: Record<string, string> = {
+  'account-status': 'Account',
+  'theme': 'THEME',
+  'loading-overlay': 'Loading Overlay',
+  'player-loading-status': 'Show loading status',
+  'parental-guide': 'Content Warnings',
+  'secondary-audio': 'Secondary Audio Language',
+  'subtitle-language': 'Preferred Language',
+  'secondary-subtitles': 'Secondary Preferred Language',
+  'subtitle-style': 'Subtitle rendering',
+  'subtitle-sync-tolerance': 'Auto Sync Tolerance:',
+  'reuse-last-link': 'Reuse the last stream link',
+  'last-link-cache': 'Remember link for',
+  'stream-mode': 'Auto-play mode',
+  'regex-pattern': 'Match pattern',
+  'stream-timeout': 'Stream wait timeout',
+  'source-scope': 'Stream sources',
+  'allowed-addons': 'Stream sources',
+  'allowed-plugins': 'Stream sources',
+  'libass': 'Use libass for ASS/SSA subtitles',
+  'anime-skip': 'Anime Skip',
+  'anime-skip-client': 'AnimeSkip Client ID',
+  'intro-submit': 'Enable Intro Submission',
+  'prefer-binge': 'Prefer Binge Group (Next Episode)',
+  'threshold-percent': 'Play next at',
+  'threshold-minutes': 'Play next before end',
+  'stream-prefer-matching-titles': 'Prefer matching release titles',
+  'stream-addon-logo': 'Add-on logo',
+  'stream-size-badges': 'File size badges',
+  'tmdb-language': 'Language',
+  'mdb-api-key': 'API Key',
+  'episode-thumbnails': 'Prefer Episode Thumbnails in Continue Watching',
+  'up-next': 'NEXT UP BEHAVIOR',
+  'unaired-next-up': 'Show Unaired Next Up Episodes',
+  'blur-next-up': 'Blur Unwatched in Continue Watching',
+  'resume-prompt': 'Resume prompt on launch',
+  'poster-width': 'Width ·',
+  'poster-radius': 'Corner radius ·',
+  'poster-card-depth': 'CARD DEPTH',
+  'home-hero': 'Show Hero Section',
+  'home-catalog-type': 'Show Catalog Type',
+  'home-hide-unreleased': 'Hide Unreleased Content',
+  'home-hero-sources': 'HERO CATALOGS',
+  'meta-background-mode': 'Background mode',
+  'meta-tabs': 'Tab layout',
+  'meta-overall-ratings': 'Show overall ratings',
+  'nuvio-license': 'Nuvio',
+  'tmdb-attribution': 'The Movie Database (TMDB)',
+  'imdb-datasets': 'IMDb Non-Commercial Datasets',
+  'player-license': 'mpv / libmpv',
+};
+export const settingsSearchEntries: SettingsSearchEntry[] = entries.map(entry => ({ ...entry, target: targets[entry.key] }));

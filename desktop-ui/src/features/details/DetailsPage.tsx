@@ -12,24 +12,25 @@ import { cachedDominantColor, fetchDominantColor } from './dominantColor';
 import { InlineError } from '../../components/Status';
 import { Toast } from '../../components/Toast';
 import { useRetainedDecodedImage } from '../../components/useRetainedDecodedImage';
-import { DetailsExtras, type ExtrasMeta, type DetailsPrimaryAction } from './DetailsExtras';
+import { DetailsExtras, formatRuntime, type ExtrasMeta, type DetailsPrimaryAction } from './DetailsExtras';
 import { DetailsTitle } from './DetailsTitle';
 import { DetailsHeroTrailer } from './DetailsHeroTrailer';
 import type { TrailerUiState } from './useTrailerImmersion';
 import { DockedTitle } from './DockedTitle';
 import { ResumeBadge } from '../../components/ResumeBadge';
 import { DetailsRatings } from './DetailsRatings';
+import { EpisodeShuffle } from './EpisodeShuffle';
 import { RatingChip, RatingSheet, useUserRating } from './UserRating';
 import './details.css';
 
-/** "42 min left" / "1 h 5 min left"; null when there is nothing meaningful to show. */
+/** "42m left" / "1h 5m left"; null when there is nothing meaningful to show. */
 function formatTimeLeft(positionMs?: number | null, durationMs?: number | null): string | null {
   if (!positionMs || !durationMs || positionMs <= 0 || durationMs <= positionMs) return null;
-  const minutes = Math.max(1, Math.round((durationMs - positionMs) / 60_000));
-  if (minutes < 60) return `${minutes} min left`;
+  const minutes = Math.max(1, Math.ceil((durationMs - positionMs) / 60_000));
+  if (minutes < 60) return `${minutes}m left`;
   const hours = Math.floor(minutes / 60);
   const rest = minutes % 60;
-  return rest === 0 ? `${hours} h left` : `${hours} h ${rest} min left`;
+  return `${hours}h ${rest}m left`;
 }
 
 const RELEASE_STATE_LABELS = { unreleased: 'UNRELEASED', in_cinemas: 'IN CINEMAS', released: 'RELEASED' } as const;
@@ -271,6 +272,7 @@ export function DetailsPage() {
               <span className="detail-inline-action-slot"><button className={`detail-inline-action ${saved ? 'active' : ''}`} type="button" aria-label={saved ? 'Remove from library' : 'Add to library'} title={saved ? 'Remove from library' : 'Add to library'} disabled={savedBusy} onClick={() => void toggleSaved()}>{saved ? <Check size={21} /> : <Plus size={21} />}</button></span>
               <button className="detail-more" type="button" aria-label="More title actions" aria-expanded={actionsOpen} onClick={() => setActionsOpen((open) => !open)}><MoreHorizontal size={22} /></button>
             </div>
+            {type !== 'movie' && <EpisodeShuffle type={type} id={id} />}
             {type === 'movie' && <QualityDownloadButton type={type} id={id} onBrowseStreams={() => openStreams(true)} onOpenDownloads={() => navigate('/library/downloads')} />}
           </div>
           {actionError && <p className="detail-action-error" role="alert">{actionError}</p>}
@@ -282,16 +284,3 @@ export function DetailsPage() {
   </>;
 }
 
-function formatRuntime(raw: string) {
-  const value = raw.trim();
-  const hourMatch = value.match(/(\d+)\s*(?:h|hr|hour)s?/i);
-  const minuteMatch = value.match(/(\d+)\s*(?:m|min|minute)s?/i);
-  const hasExplicitUnit = hourMatch !== null || minuteMatch !== null;
-  const minutes = hasExplicitUnit
-    ? Number(hourMatch?.[1] ?? 0) * 60 + Number(minuteMatch?.[1] ?? 0)
-    : Number.parseInt(value.replace(/\D/g, ''), 10);
-  if (!Number.isFinite(minutes) || minutes <= 0) return raw;
-  const hours = Math.floor(minutes / 60);
-  const remainder = minutes % 60;
-  return [hours ? `${hours}h` : '', remainder ? `${remainder}m` : ''].filter(Boolean).join(' ') || `${minutes}m`;
-}
