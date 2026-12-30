@@ -1,9 +1,5 @@
 <resources>
-    <string name="rating_rate">評分</string>
     <string name="rating_your_rating">你的評分</string>
-    <string name="rating_rate_episode">為單集評分</string>
-    <string name="rating_rated">已評分 %1$s/10</string>
-    <string name="rating_value">%1$s 分（滿分 10 分）</string>
     <string name="rating_syncs_to">同步至 %1$s</string>
     <string name="rating_saved">已儲存評分</string>
     <string name="rating_removed">已移除評分</string>

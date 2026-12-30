@@ -39,17 +39,12 @@
     <string name="party_removed">Você foi removido da sessão em grupo</string>
     <string name="party_ended">A sessão em grupo foi encerrada</string>
     <string name="party_media_changed">A sessão agora está assistindo a %1$s</string>
-    <string name="party_join_title">Entrar em uma sessão em grupo</string>
-    <string name="party_join_description">Insira o código de 6 caracteres que seu amigo compartilhou.</string>
-    <string name="party_join_action">Entrar</string>
     <string name="party_error_not_found">Nenhuma sessão em grupo encontrada com esse código.</string>
     <string name="party_error_full">Esta sessão em grupo está cheia.</string>
     <string name="party_error_removed">Você não pode entrar nesta sessão em grupo.</string>
     <string name="party_error_ended">Esta sessão em grupo foi encerrada.</string>
     <string name="party_error_rate_limited">Muitas tentativas. Tente novamente em alguns minutos.</string>
     <string name="party_error_network">Não foi possível conectar à sessão em grupo. Verifique sua conexão.</string>
-    <string name="party_settings_description">Junte-se a amigos com um código da sessão</string>
-    <string name="party_source">Fonte da sessão</string>
     <string name="party_episode_format">T%1$d E%2$d</string>
     <string name="party_host_only_title">Apenas eu posso controlar a reprodução</string>
     <string name="party_host_only_description">Outros ainda podem pausar ou retroceder para si mesmos.</string>
@@ -65,14 +60,10 @@
     <string name="party_action_resumed">%1$s retomou</string>
     <string name="party_action_seeked">%1$s pulou para %2$s</string>
     <string name="party_action_speed">%1$s alterou a velocidade para %2$s</string>
-    <string name="party_joined_title">Você entrou</string>
-    <string name="party_hosted_by">Organizado por %1$s</string>
     <string name="party_open_seat">Convidar um amigo</string>
-    <string name="party_host_hint">Para ser o anfitrião, inicie uma sessão pelo player.</string>
     <string name="party_share_title">Compartilhar minha stream</string>
     <string name="party_share_description">Amigos podem reproduzir seu link em vez de escolher o deles. Pode incluir sua chave Debrid.</string>
     <string name="party_share_unavailable">Esta stream não pode ser compartilhada.</string>
-    <string name="party_shared_by">Compartilhado por %1$s</string>
     <string name="party_tab_party">Sessão</string>
     <string name="party_tab_chat">Chat</string>
     <string name="party_chat_empty_title">Nenhuma mensagem ainda</string>
@@ -81,6 +72,4 @@
     <string name="party_chat_send">Enviar</string>
     <string name="party_chat_not_sent">Não enviada. Toque para tentar novamente</string>
     <string name="party_chat_new_messages">Novas mensagens</string>
-    <string name="party_companion_chatting_as">Conversando como %1$s</string>
-    <string name="party_companion_seat_left">Seu outro dispositivo saiu da sessão.</string>
 </resources>

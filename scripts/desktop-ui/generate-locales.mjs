@@ -10,8 +10,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const resDir = path.join(root, 'composeApp/src/commonMain/composeResources');
 const outDir = path.join(root, 'desktop-ui/src/generated/locales');
 
-// iw is the legacy code for Hebrew (upstream ships values-iw beside values-he).
-const RTL = new Set(['ar', 'he', 'iw', 'ur']);
+const RTL = new Set(['ar', 'he', 'ur']);
 
 function unescapeXml(value) {
   return value

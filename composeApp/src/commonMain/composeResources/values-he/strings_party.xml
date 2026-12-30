@@ -44,17 +44,12 @@ Therefore, duplicate the values-he directory as values-iw. Keep both directories
     <string name="party_removed">הוסרת ממסיבת הצפייה</string>
     <string name="party_ended">מסיבת הצפייה הסתיימה</string>
     <string name="party_media_changed">המסיבה צופה כעת ב-%1$s</string>
-    <string name="party_join_title">הצטרפות למסיבת צפייה</string>
-    <string name="party_join_description">יש להזין את הקוד בן 6 התווים ששותף איתך.</string>
-    <string name="party_join_action">הצטרפות</string>
     <string name="party_error_not_found">לא נמצאה מסיבת צפייה עם הקוד הזה.</string>
     <string name="party_error_full">מסיבת הצפייה הזו מלאה.</string>
     <string name="party_error_removed">לא ניתן להצטרף למסיבת צפייה זו.</string>
     <string name="party_error_ended">מסיבת הצפייה הזו הסתיימה.</string>
     <string name="party_error_rate_limited">יותר מדי ניסיונות. יש לנסות שוב בעוד כמה דקות.</string>
     <string name="party_error_network">לא ניתן להתחבר למסיבת הצפייה. יש לבדוק את החיבור לאינטרנט.</string>
-    <string name="party_settings_description">הצטרפות לחברים באמצעות קוד מסיבה</string>
-    <string name="party_source">המקור של המסיבה</string>
     <string name="party_episode_format">S%1$d E%2$d</string>
     <string name="party_host_only_title">שליטה בהפעלה למארח בלבד</string>
     <string name="party_host_only_description">אחרים עדיין יכולים להשהות או להריץ אחורה עבור עצמם.</string>
@@ -70,14 +65,10 @@ Therefore, duplicate the values-he directory as values-iw. Keep both directories
     <string name="party_action_resumed">ההפעלה חודשה על ידי %1$s</string>
     <string name="party_action_seeked">דילוג אל %2$s על ידי %1$s</string>
     <string name="party_action_speed">המהירות שונתה ל-%2$s על ידי %1$s</string>
-    <string name="party_joined_title">הצטרפות הושלמה</string>
-    <string name="party_hosted_by">המארח: %1$s</string>
     <string name="party_open_seat">הזמנת חבר</string>
-    <string name="party_host_hint">כדי לארח, יש לפתוח מסיבה מתוך הנגן.</string>
     <string name="party_share_title">שיתוף הזרם שלי</string>
     <string name="party_share_description">חברים יכולים להפעיל את הקישור שלך במקום לבחור בעצמם. הוא עשוי לכלול את מפתח ה-debrid שלך.</string>
     <string name="party_share_unavailable">לא ניתן לשתף זרם זה.</string>
-    <string name="party_shared_by">שותף על ידי %1$s</string>
     <string name="party_tab_party">מסיבה</string>
     <string name="party_tab_chat">צ׳אט</string>
     <string name="party_chat_empty_title">אין הודעות עדיין</string>
@@ -86,6 +77,4 @@ Therefore, duplicate the values-he directory as values-iw. Keep both directories
     <string name="party_chat_send">שליחה</string>
     <string name="party_chat_not_sent">לא נשלח. יש להקיש לניסיון חוזר</string>
     <string name="party_chat_new_messages">הודעות חדשות</string>
-    <string name="party_companion_chatting_as">שיחה בשם %1$s</string>
-    <string name="party_companion_seat_left">המכשיר האחר שלך עזב את מסיבת הצפייה.</string>
 </resources>

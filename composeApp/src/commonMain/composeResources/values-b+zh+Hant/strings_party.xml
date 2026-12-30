@@ -39,17 +39,12 @@
     <string name="party_removed">你已被移出同樂派對</string>
     <string name="party_ended">同樂派對已結束</string>
     <string name="party_media_changed">派對目前正在觀看《%1$s》</string>
-    <string name="party_join_title">加入同樂派對</string>
-    <string name="party_join_description">請輸入好友分享的 6 位數代碼。</string>
-    <string name="party_join_action">加入</string>
     <string name="party_error_not_found">找不到該代碼對應的同樂派對。</string>
     <string name="party_error_full">此同樂派對人數已滿。</string>
     <string name="party_error_removed">你無法加入此同樂派對。</string>
     <string name="party_error_ended">此同樂派對已結束。</string>
     <string name="party_error_rate_limited">嘗試次數過多，請過幾分鐘後再試。</string>
     <string name="party_error_network">無法連線至同樂派對，請檢查你的網路連線。</string>
-    <string name="party_settings_description">透過派對代碼與好友一同觀看</string>
-    <string name="party_source">派對片源</string>
     <string name="party_episode_format">第 %1$d 季 第 %2$d 集</string>
     <string name="party_host_only_title">僅限我控制播放</string>
     <string name="party_host_only_description">其他人仍可自行暫停或倒轉自己的畫面。</string>
@@ -65,14 +60,10 @@
     <string name="party_action_resumed">%1$s 繼續了播放</string>
     <string name="party_action_seeked">%1$s 跳轉至 %2$s</string>
     <string name="party_action_speed">%1$s 將播放速度調整為 %2$s</string>
-    <string name="party_joined_title">已加入派對</string>
-    <string name="party_hosted_by">由 %1$s 主持</string>
     <string name="party_open_seat">邀請好友</string>
-    <string name="party_host_hint">若要擔任主持人，請從播放器內建立派對。</string>
     <string name="party_share_title">分享我的串流</string>
     <string name="party_share_description">好友可直接播放你的連結，無需自行挑選片源。這可能會包含你的 Debrid 金鑰。</string>
     <string name="party_share_unavailable">無法分享此串流。</string>
-    <string name="party_shared_by">由 %1$s 分享</string>
     <string name="party_tab_party">派對</string>
     <string name="party_tab_chat">聊天室</string>
     <string name="party_chat_empty_title">尚無訊息</string>
@@ -81,6 +72,4 @@
     <string name="party_chat_send">傳送</string>
     <string name="party_chat_not_sent">傳送失敗，點擊重試</string>
     <string name="party_chat_new_messages">新訊息</string>
-    <string name="party_companion_chatting_as">以 %1$s 的身分聊天</string>
-    <string name="party_companion_seat_left">你的另一台裝置已離開同樂派對。</string>
 </resources>
