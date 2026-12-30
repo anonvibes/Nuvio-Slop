@@ -1,8 +1,13 @@
 package com.nuvio.app.features.search
 
+import com.nuvio.app.features.addons.AddonCatalog
+import com.nuvio.app.features.addons.AddonExtraProperty
 import com.nuvio.app.features.addons.AddonManifest
 import com.nuvio.app.features.addons.AddonResource
 import com.nuvio.app.features.addons.ManagedAddon
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -145,6 +150,38 @@ class SearchRequestStateTest {
                 DiscoverEmptyStateReason.NoDiscoverCatalogs,
                 SearchRepository.discoverUiState.value.emptyStateReason,
             )
+        } finally {
+            SearchRepository.reset()
+        }
+    }
+
+    @Test
+    fun `retrying a failed search asks again`() = runBlocking {
+        val addon = ManagedAddon(
+            manifestUrl = "http://127.0.0.1:1/manifest.json",
+            manifest = AddonManifest(
+                id = "offline",
+                name = "Offline",
+                description = "",
+                version = "1.0.0",
+                resources = listOf(AddonResource(name = "catalog", types = listOf("movie"))),
+                types = listOf("movie"),
+                catalogs = listOf(
+                    AddonCatalog(type = "movie", id = "top", name = "Top", extra = listOf(AddonExtraProperty(name = "search"))),
+                ),
+                transportUrl = "http://127.0.0.1:1/manifest.json",
+            ),
+        )
+
+        try {
+            SearchRepository.reset()
+            SearchRepository.search(query = "movie", addons = listOf(addon))
+            val failed = withTimeout(30_000) { SearchRepository.uiState.first { !it.isLoading } }
+            assertEquals(SearchEmptyStateReason.RequestFailed, failed.emptyStateReason)
+
+            SearchRepository.search(query = "movie", addons = listOf(addon))
+
+            assertTrue(SearchRepository.uiState.value.isLoading)
         } finally {
             SearchRepository.reset()
         }

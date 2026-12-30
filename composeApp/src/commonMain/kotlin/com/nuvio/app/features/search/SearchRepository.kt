@@ -209,6 +209,8 @@ object SearchRepository {
             val sections = results.orderedSections()
             val firstFailure = completedResults.firstNotNullOfOrNull { result -> result.error?.let { it.serverMessage() ?: it.message } }
             val allFailed = completedResults.isNotEmpty() && completedResults.all { it.error != null }
+            // A failed search is not a result to reuse: Retry must ask again.
+            if (allFailed) lastRequestKey = null
 
             _uiState.value = SearchUiState(
                 isLoading = sections.isEmpty() && hasPendingAddonManifests,
