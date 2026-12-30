@@ -1050,9 +1050,9 @@ Commits: `2e2059c5`, `a9d38dad`, `4602eddb`, `31d82522`, `fb4d0cef`, `329be165`,
 
 ## 2. Updates come from this fork
 
-- The desktop in-app updater (`AppUpdaterPlatform.desktop.kt`) checks `MichaelCommitsAt3AM/NuvioDesktopButBetter`
-  releases instead of upstream's. The Android full flavor and iOS updater configs point here too, with
-  pre-releases included.
+- The desktop release source (`AppUpdaterPlatform.desktop.kt`, used by About > Releases) is
+  `anonvibes/Nuvio-Slop`. The unbuilt Android and iOS configs
+  still name `MichaelCommitsAt3AM/NuvioDesktopButBetter`.
 - **Silent Windows MSI upgrade:** for an `.msi` update, the app writes a small detached script and exits. The
   script waits for the process to release its file locks, runs `msiexec` silently and relaunches the app.
   Previously the app force-exited and left the interactive installer wizard to be finished (or abandoned) by

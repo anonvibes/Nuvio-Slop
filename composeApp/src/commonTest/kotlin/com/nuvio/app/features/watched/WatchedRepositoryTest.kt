@@ -192,6 +192,20 @@ class WatchedRepositoryTest {
     }
 
     @Test
+    fun successfulPush_keepsServerTitlesUnsent() {
+        val serverItem = watchedItem(id = "srv1:private", markedAtEpochMs = 1_000L)
+        val key = watchedItemKey(serverItem.type, serverItem.id)
+
+        val remainingDirtyKeys = acknowledgeSuccessfulWatchedPush(
+            currentItems = mapOf(key to serverItem),
+            dirtyKeys = setOf(key),
+            pushedItems = listOf(serverItem),
+        )
+
+        assertEquals(setOf(key), remainingDirtyKeys)
+    }
+
+    @Test
     fun successfulTrackerPush_doesNotAcknowledgeFailedNuvioPush() {
         val outcome = WatchedPushOutcome(
             nuvioSyncSucceeded = false,
