@@ -119,6 +119,8 @@ enum BridgeTopic {
     #[serde(rename = "streamSelection")]
     StreamSelection,
     Servers,
+    #[serde(rename = "homeWatched")]
+    HomeWatched,
 }
 
 #[derive(Clone, Debug)]
