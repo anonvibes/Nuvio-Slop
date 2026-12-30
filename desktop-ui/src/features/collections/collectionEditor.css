@@ -6,7 +6,6 @@
 
 /* Sticky header covering the scroller's top padding, as on the Collections page. */
 .collection-editor-page .ce-header{position:sticky;top:-96px;z-index:3;display:flex;align-items:center;gap:2px;min-height:52px;margin:-106px 0 12px;padding:106px 0 4px;box-sizing:content-box;background:var(--app-bg)}
-.collection-editor-page .ce-header h1{flex:1;margin:0 0 0 10px;font-size:38px;line-height:42px;letter-spacing:-1.2px;font-weight:700}
 .collection-editor-page .ce-back{display:grid;place-items:center;flex:none;width:48px;height:48px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--text,#f2f2f2);cursor:pointer}
 .collection-editor-page .ce-back svg{width:24px;height:24px}
 .collection-editor-page .ce-back:hover{background:#ffffff14}
@@ -55,7 +54,6 @@
 .collection-editor-page .ce-folder .ce-icon{display:grid;place-items:center;width:36px;height:36px;min-width:36px;min-height:36px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--muted,#969ca3);cursor:pointer}
 .collection-editor-page .ce-folder .ce-icon svg{width:20px;height:20px}
 .collection-editor-page .ce-folder .ce-icon:hover{background:#ffffff14}
-.collection-editor-page .collection-drag-handle{cursor:grab;touch-action:none}
 .collection-editor-page .ce-folder .ce-edit{color:var(--app-accent)}
 .collection-editor-page .ce-folder .ce-delete{color:var(--danger,#ffb4ab)}
 /* Keyboard reorder stays available but only shows while focused. */

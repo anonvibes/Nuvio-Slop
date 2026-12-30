@@ -4,7 +4,6 @@ import enTables from '../generated/locales/en.json';
 import manifest from '../generated/locales/manifest.json';
 
 export type LocaleTables = { strings: Record<string, string>; plurals: Record<string, Record<string, string>> };
-export type LocaleCode = string;
 
 const loaded = new Map<string, LocaleTables>([['en', enTables as LocaleTables]]);
 const pending = new Map<string, Promise<LocaleTables>>();
@@ -82,13 +81,9 @@ export function formatPattern(pattern: string, params: ReadonlyArray<string | nu
   }).replace(/%%/g, '%');
 }
 
-function lookup(tables: LocaleTables | undefined, key: string): string | undefined {
-  return tables?.strings[key];
-}
-
 /** Typed lookup with visible English fallback for missing keys. */
 export function translate(locale: string, key: string, params: ReadonlyArray<string | number> = []): string {
-  const pattern = lookup(loaded.get(locale), key) ?? lookup(loaded.get('en'), key) ?? key;
+  const pattern = loaded.get(locale)?.strings[key] ?? loaded.get('en')?.strings[key] ?? key;
   return formatPattern(pattern, params);
 }
 
@@ -98,13 +93,7 @@ export function translatePlural(locale: string, key: string, count: number, para
   const quantities = tables?.plurals[key];
   let pattern: string | undefined;
   if (quantities) {
-    let category = 'other';
-    try {
-      category = new Intl.PluralRules(locale).select(count);
-    } catch {
-      category = 'other';
-    }
-    pattern = quantities[category] ?? quantities.other;
+    pattern = quantities[new Intl.PluralRules(locale).select(count)] ?? quantities.other;
   }
   pattern ??= loaded.get('en')?.plurals[key]?.other ?? loaded.get('en')?.plurals[key]?.one ?? key;
   return formatPattern(pattern, [count, ...params]);
@@ -134,36 +123,4 @@ export function useLocale(): { code: string; t: (key: string, params?: ReadonlyA
     t: (key, params) => translate(code, key, params),
     tp: (key, count, params) => translatePlural(code, key, count, params),
   };
-}
-
-/** Locale-aware number, file-size, date, and duration rendering. */
-export function formatCount(locale: string, value: number): string {
-  try {
-    return new Intl.NumberFormat(locale).format(value);
-  } catch {
-    return String(value);
-  }
-}
-
-export function formatBytes(locale: string, bytes: number): string {
-  const gb = bytes / 1024 ** 3;
-  const amount = gb >= 1 ? gb.toFixed(1) : String(Math.round(bytes / 1024 ** 2));
-  const unit = gb >= 1 ? 'GB' : 'MB';
-  try {
-    const formatted = new Intl.NumberFormat(locale, { minimumFractionDigits: gb >= 1 ? 1 : 0, maximumFractionDigits: gb >= 1 ? 1 : 0 }).format(gb >= 1 ? gb : Math.round(bytes / 1024 ** 2));
-    return `${formatted} ${unit}`;
-  } catch {
-    return `${amount} ${unit}`;
-  }
-}
-
-export function formatDate(locale: string, iso: string | null | undefined): string {
-  if (!iso) return '';
-  const date = new Date(iso.length <= 10 ? `${iso}T00:00:00` : iso);
-  if (Number.isNaN(date.getTime())) return iso.slice(0, 10);
-  try {
-    return new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', year: 'numeric' }).format(date);
-  } catch {
-    return iso.slice(0, 10);
-  }
 }

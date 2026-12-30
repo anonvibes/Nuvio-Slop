@@ -150,13 +150,6 @@ export function SearchPage({ focusRequested = false, onFocusHandled }: { focusRe
     await call(method, params);
     await refreshFeature<Discover>('discover').catch(() => {});
   };
-  const emptyMessage = (reason: string | null | undefined, failed: boolean) => {
-    if (failed || reason === 'requestFailed') return ['Could not load results', 'Check your connection or try again.'];
-    if (reason === 'noActiveAddons') return ['No active addons', 'Enable an addon that provides search or discovery catalogs.'];
-    if (reason === 'noSearchCatalogs' || reason === 'noDiscoverCatalogs') return ['No catalogs available', 'Addons with compatible catalogs will appear here.'];
-    return ['No results found', 'Try another title or adjust your filters.'];
-  };
-  const searchEmpty = useMemo(() => emptyMessage(null, Boolean(search.error)), [search.error]);
 
   return <div className="page search-page" data-tab-active={active ? 'true' : undefined}>
     <FullscreenButton />
@@ -204,7 +197,7 @@ export function SearchPage({ focusRequested = false, onFocusHandled }: { focusRe
         {search.shelves.map((shelf) => <Shelf key={shelf.key} shelf={shelf} source="search" />)}
         {search.loading && <SearchLoadingSkeleton rows={search.shelves.length ? 1 : 3} />}
         {search.error && <InlineError message={search.error} onRetry={() => void actions.searchStart(query.trim())} />}
-        {!search.loading && !search.error && !search.shelves.length && <EmptyState title={searchEmpty[0]} message={searchEmpty[1]} icon={<span>⌕</span>} />}
+        {!search.loading && !search.error && !search.shelves.length && <EmptyState title="No results found" message="Try another title or adjust your filters." icon={<span>⌕</span>} />}
       </>}
     </section>}
   </div>;

@@ -18,7 +18,7 @@ type Selection = {
   selectedAddonId: string | null;
   downloadFilterMode: string;
   autoPlayStreamId: string | null;
-  autoPlay: { enabled: boolean; overlayVisible: boolean; message: string | null };
+  autoPlay: { overlayVisible: boolean };
   badges: { showFileSize: boolean; showAddonLogo: boolean; placement?: string; backgroundMode?: string };
 };
 type PlaybackSettings = { showPlayerLoadingStatus: boolean; streamAutoPlayMode?: string; streamAutoPlayRegexUsable?: boolean };
@@ -37,12 +37,7 @@ type Presentation = {
   resolvingDebrid?: boolean;
   providerLogo?: string | null;
   fileSizeBytes?: number | null;
-  torrent?: boolean;
-  cached?: boolean;
-  playable?: boolean;
-  external?: boolean;
-  fileName?: string | null;
-  metadata?: { resolution?: string | null; quality?: string | null; codec?: string | null; hdr?: string[]; audio?: string[]; channels?: string[]; languages?: string[]; year?: number | null } | null;
+  metadata?: { resolution?: string | null; quality?: string | null; codec?: string | null; hdr?: string[]; audio?: string[]; channels?: string[]; year?: number | null } | null;
   badges?: { name: string; imageUrl: string; tagColor: string; tagStyle?: string; textColor?: string; borderColor?: string }[];
 };
 
@@ -251,8 +246,7 @@ export function StreamsPage() {
     finally { setBusy(''); }
   };
   const groups = streams.groups
-    .filter(group => provider === 'all' || group.id === provider)
-    .map(group => ({ ...group }));
+    .filter(group => provider === 'all' || group.id === provider);
   const groupsWithItems = groups.filter(group => group.streams.length || group.loading);
   // Header chips list every provider, not just the selected one, so another
   // provider can be picked without going back through All.

@@ -84,17 +84,7 @@ export function LibraryPage() {
   useEffect(() => { if (mode === 'cloud') { setSelectedCloudItem(null); void refreshFeature('cloud').catch(cause => setError(cause instanceof Error ? cause.message : String(cause))); } }, [mode]);
   useEffect(() => { if (mode === 'watched') void refreshFeature('watched').catch(cause => setError(cause instanceof Error ? cause.message : String(cause))); }, [mode]);
   const run = async (method: string, params: Record<string, unknown>, topic = 'libraryExtras') => { setError(''); try { await call(method, params); await refreshFeature(topic, topic === 'libraryExtras' ? 'library.extras' : `${topic}.snapshot`); } catch(cause) { setError(cause instanceof Error ? cause.message : String(cause)); } };
-  const flatItems = useMemo(() => {
-    const result = [...library.items];
-    if (extras?.orderedKeys) return projectLibraryItems(result, extras.orderedKeys);
-    const sort = extras?.sort ?? 'added_desc';
-    if (sort.startsWith('title')) result.sort((a,b) => a.name.localeCompare(b.name) * (sort === 'title_desc' ? -1 : 1));
-    else if (sort.startsWith('added')) {
-      const savedAt = new Map((extras?.items ?? []).map(record => [`${record.type}|${record.id}`, record.savedAt]));
-      result.sort((a,b) => ((savedAt.get(`${a.type}|${a.id}`) ?? 0) - (savedAt.get(`${b.type}|${b.id}`) ?? 0)) * (sort === 'added_desc' ? -1 : 1));
-    }
-    return result;
-  }, [library.items, extras]);
+  const flatItems = useMemo(() => extras?.orderedKeys ? projectLibraryItems(library.items, extras.orderedKeys) : library.items, [library.items, extras]);
   const vertical = useMemo(() => projectLibraryVertical({
     items: library.items,
     extraItems: extras?.items ?? [],

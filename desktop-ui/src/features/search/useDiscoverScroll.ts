@@ -37,8 +37,6 @@ export function useDiscoverScroll(profileId: number | null, catalog: string | nu
     }
     const main = document.querySelector<HTMLElement>('.main-area');
     if (!main) return;
-    save.current = () => {};
-    restoring.current = false;
     if (searching) {
       mayRestore.current = false;
       main.scrollTop = 0;
@@ -59,7 +57,6 @@ export function useDiscoverScroll(profileId: number | null, catalog: string | nu
     save.current = remember;
     restoring.current = target > 0;
     let frame = 0;
-    let cancelled = false;
     let observer: ResizeObserver | undefined;
     const deadline = performance.now() + 2000;
     const finish = () => {
@@ -68,7 +65,7 @@ export function useDiscoverScroll(profileId: number | null, catalog: string | nu
       observer?.disconnect();
     };
     const restore = () => {
-      if (cancelled || !restoring.current) return;
+      if (!restoring.current) return;
       main.scrollTop = target;
       positionCallback.current(main.scrollTop);
       if (main.scrollTop >= target - 1 || performance.now() >= deadline) finish();
@@ -96,7 +93,6 @@ export function useDiscoverScroll(profileId: number | null, catalog: string | nu
     main.addEventListener('pointerdown', interrupt, { passive: true });
     main.addEventListener('keydown', interruptKey);
     return () => {
-      cancelled = true;
       finish();
       save.current = () => {};
       main.removeEventListener('scroll', remember);

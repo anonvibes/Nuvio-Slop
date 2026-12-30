@@ -63,13 +63,12 @@ await mkdir(outDir, { recursive: true });
 const manifest = { locales: Object.keys(locales).sort(), rtl: [...RTL].filter((code) => locales[code]), fallback: 'en' };
 const serialize = (code) => JSON.stringify(locales[code]);
 if (process.argv.includes('--check')) {
-  const { readFile: read } = await import('node:fs/promises');
-  const current = JSON.parse(await read(path.join(outDir, 'manifest.json'), 'utf8').catch(() => '{}'));
+  const current = JSON.parse(await readFile(path.join(outDir, 'manifest.json'), 'utf8').catch(() => '{}'));
   if (JSON.stringify(current) !== JSON.stringify(manifest)) {
     throw new Error('Locale manifest is stale. Run node scripts/desktop-ui/generate-locales.mjs.');
   }
   for (const code of manifest.locales) {
-    const onDisk = await read(path.join(outDir, `${code}.json`), 'utf8').catch(() => '');
+    const onDisk = await readFile(path.join(outDir, `${code}.json`), 'utf8').catch(() => '');
     if (onDisk !== serialize(code)) throw new Error(`Locale ${code} is stale. Run node scripts/desktop-ui/generate-locales.mjs.`);
   }
 } else {

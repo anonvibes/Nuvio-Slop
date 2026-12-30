@@ -101,8 +101,7 @@ export function DetailsPage() {
     if (details.requestedType !== type || details.requestedId !== id || !resolved || media) return;
     navigate(`/details/${encodeURIComponent(resolved.type)}/${encodeURIComponent(resolved.id)}`, { replace: true });
   }, [details, type, id, media, navigate]);
-  const artworkOwner = `${profileId}:${type}:${id}`;
-  const backdrop = useRetainedDecodedImage(media?.background, artworkOwner);
+  const backdrop = useRetainedDecodedImage(media?.background, actionOwner);
   // Returning from streams/person/entity restores the details offset once
   // content is present; a new title starts at the top via the shell reset.
   useListScrollRestore(scrollKey(profileId, `/details/${type}/${id}`, ''), navigationType, !!media);
@@ -199,9 +198,7 @@ export function DetailsPage() {
   };
 
   // Kotlin default is DominantColor; Normal shows no backdrop, Cinematic the
-  // artwork backdrop, DominantColor a dominant wash (Phase 8 completes real
-  // dominant-color extraction; until then it falls back to the artwork
-  // backdrop so the mode switch still has an observable effect).
+  // artwork backdrop, DominantColor a dominant wash .
   const backgroundMode = (metadataSettings?.backgroundMode ?? 'dominant_color').toLowerCase();
   const showBackdrop = backgroundMode !== 'normal';
   // Default on until the Kotlin snapshot says otherwise.
@@ -212,12 +209,11 @@ export function DetailsPage() {
   const [dominant, setDominant] = useState<string | null>(null);
   useEffect(() => {
     const token = { cancelled: false };
-    const url = backdrop;
-    if (backgroundMode !== 'dominant_color' || !url) { setDominant(null); return; }
-    const known = cachedDominantColor(url);
+    if (backgroundMode !== 'dominant_color' || !backdrop) { setDominant(null); return; }
+    const known = cachedDominantColor(backdrop);
     if (known !== undefined) { setDominant(known); return; }
     setDominant(null);
-    void fetchDominantColor(url, token).then((color) => { if (!token.cancelled) setDominant(color); });
+    void fetchDominantColor(backdrop, token).then((color) => { if (!token.cancelled) setDominant(color); });
     return () => { token.cancelled = true; };
   }, [backdrop, backgroundMode, type, id]);
   const backdropImage = backdrop
@@ -250,7 +246,7 @@ export function DetailsPage() {
     {media && <div className="detail-content-arrive" key={`${type}:${id}`}>
       <section className="detail-hero">
         <div className="detail-main">
-          <DetailsTitle url={media.logo} name={media.name} owner={artworkOwner} loading={details.loading} />
+          <DetailsTitle url={media.logo} name={media.name} owner={actionOwner} loading={details.loading} />
           <div className="detail-meta-line">
             {(extraMeta?.releaseInfo ?? media.releaseInfo) && <strong>{(extraMeta?.releaseInfo ?? media.releaseInfo)!.slice(0, 4)}</strong>}
             {extraMeta?.runtime && <strong>{formatRuntime(extraMeta.runtime)}</strong>}

@@ -143,15 +143,12 @@ export function reportPlaybackDiagnostic(message: string) {
   reportDiagnostic(`playback-layout: ${message}`);
 }
 
-function eventPayload<T>(event: Event): T {
-  return event.data as T;
-}
 function acceptEvent(event: Event) {
   if (activeEpoch !== undefined && event.epoch !== activeEpoch) return;
   const revKey = `${event.epoch}:${event.topic}`;
   if ((revisions.get(revKey) ?? -1) >= event.revision) return;
   revisions.set(revKey, event.revision);
-  const data = eventPayload<unknown>(event);
+  const data: unknown = event.data;
   switch (event.topic) {
     case 'session':
       update((current) => ({ ...current, session: data as unknown as Session }));
@@ -173,7 +170,6 @@ function acceptEvent(event: Event) {
       update((current) => (data as Search).requestId === current.search.requestId ? { ...current, search: data as Search } : current);
       break;
     case 'details':
-      reportDiagnostic(`Received details event (incomingRequest=${(data as Details).requestId}, currentRequest=${state.details.requestId}, requestMatch=${(data as Details).requestId === state.details.requestId}, loading=${Boolean((data as Details).loading)}, media=${Boolean((data as Details).media)}, error=${Boolean((data as Details).error)})`);
       update((current) => (data as Details).requestId === current.details.requestId ? { ...current, details: { ...data as Details, requestedType: current.details.requestedType, requestedId: current.details.requestedId } } : current);
       break;
     case 'streams':
@@ -187,14 +183,9 @@ function acceptEvent(event: Event) {
       // pending request to every later reader of the playback snapshot.
       {
         const { toggleHostFullscreen: _dropped, openParty, ...fields } = data as Partial<PlaybackState> & { toggleHostFullscreen?: unknown; openParty?: unknown };
-        void _dropped;
         // One-off request from the player's "Watch with the party"; the app shell navigates.
         if (openParty) window.dispatchEvent(new CustomEvent('nuvio:open-party', { detail: openParty }));
-        update((current) => {
-          const merged = { ...current.playback, ...fields };
-          delete (merged as Record<string, unknown>).toggleHostFullscreen;
-          return { ...current, playback: merged };
-        });
+        update((current) => ({ ...current, playback: { ...current.playback, ...fields } }));
       }
       break;
     case 'catalog': update(current => ({ ...current, catalog: data as Catalog })); break;
@@ -355,10 +346,6 @@ async function reconcile() {
   }
 }
 
-export async function resyncSession() {
-  await reconcile();
-}
-
 async function snapshot(method: string, key: 'home' | 'library' | 'settings' | 'addons', generation = reconcileGeneration) {
   const requestedEpoch = activeEpoch;
   const topic = key;
@@ -423,7 +410,7 @@ export const actions = {
       // The backend clears the local session even when remote sign-out fails
       // (e.g. offline). Resync to backend truth instead of keeping the stale
       // signed-in session so logout still lands on the login screen.
-      await resyncSession().catch(() => {});
+      await reconcile().catch(() => {});
       if (getSnapshot().session.status === 'signedOut') return;
       throw error;
     }
@@ -507,13 +494,11 @@ export const actions = {
   async playback(streamId: string, type: string, id: string, title: string, extras: Record<string, unknown> = {}) {
     return call<{ started: boolean; host?: string }>('playback.start', { streamId, type, id, title, ...extras });
   },
-  stopPlayback() { return call('playback.stop'); },
   addToLibrary(type: string, id: string) { return call('library.add', { type, id }); },
   removeFromLibrary(type: string, id: string) { return call('library.remove', { type, id }); },
   installAddon(manifestUrl: string, acceptTracking = false) { return call('addons.install', acceptTracking ? { url: manifestUrl, acceptTracking: true } : { url: manifestUrl }); },
   toggleAddon(id: string, enabled: boolean) { return call('addons.toggle', { id, enabled }); },
   removeAddon(id: string) { return call('addons.remove', { id }); },
-  setTheme(theme: string) { return call('settings.setTheme', { theme }); },
 };
 
 export function useAppState() {

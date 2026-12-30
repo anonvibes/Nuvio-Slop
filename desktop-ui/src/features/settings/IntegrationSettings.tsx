@@ -10,7 +10,7 @@ import { useActiveProfileId } from '../../navigation/scrollStore';
 import { InlineError } from '../../components/Status';
 import { PageHeader } from '../../components/ui';
 
-type Domain = 'integrations' | 'tmdb' | 'mdblist' | 'debrid' | 'simkl' | 'trackingSettings';
+type Domain = 'tmdb' | 'mdblist' | 'debrid' | 'trackingSettings';
 function useDomain<T>(topic: Domain) {
   const snapshot = useFeatureSnapshot<T>(topic);
   const [loading, setLoading] = useState(!snapshot);
@@ -36,9 +36,7 @@ function SettingsError({ error, refresh }: { error: string; refresh: () => void 
 function Loading({ title }: { title: string }) { return <SubPage title={title}><div className="loading-block"><LoaderCircle size={17} className="spin" /> Loading settings…</div></SubPage>; }
 
 export function IntegrationsLanding() {
-  const { snapshot: _snapshot, loading, error, refresh } = useDomain<{ tmdb: { enabled: boolean; hasApiKey: boolean }; mdblist: { isActive: boolean; hasAccount: boolean }; debrid: { enabled: boolean; hasAnyApiKey: boolean } }>('integrations');
-  if (loading && !_snapshot) return <div className="page settings-page"><Link to="/settings" className="back-button settings-page-back" aria-label="Settings"><ArrowLeft size={15} /></Link><PageHeader title="Integrations" /><div className="loading-block"><LoaderCircle size={17} className="spin" /> Loading integrations…</div></div>;
-  return <div className="page settings-page"><Link to="/settings" className="back-button settings-page-back" aria-label="Settings"><ArrowLeft size={15} /></Link><PageHeader title="Integrations" />{error && <SettingsError error={error} refresh={refresh} />}<h2 className="settings-group-title">INTEGRATIONS</h2><div className="settings-nav-card">
+  return <div className="page settings-page"><Link to="/settings" className="back-button settings-page-back" aria-label="Settings"><ArrowLeft size={15} /></Link><PageHeader title="Integrations" /><h2 className="settings-group-title">INTEGRATIONS</h2><div className="settings-nav-card">
     <IntegrationLink to="servers" title="Media servers" detail="Connect Jellyfin or Emby libraries" />
     <IntegrationLink to="tmdb" logoSrc="/images/attributions/tmdb.png" icon={<Film size={18} />} title="TMDB Enrichment" detail="Metadata enrichment controls" />
     <IntegrationLink to="mdblist" logoSrc="/images/attributions/mdblist.svg" icon={<Link2 size={18} />} title="MDBList Ratings" detail="External ratings providers" />
@@ -367,15 +365,3 @@ function preferenceChoiceLabel(value: string) {
   const special: Record<string, string> = { P2160: '2160p', P1440: '1440p', P1080: '1080p', P720: '720p', P576: '576p', P480: '480p', P360: '360p', UNKNOWN: 'Unknown', BLURAY_REMUX: 'BluRay REMUX', BLURAY: 'BluRay', WEB_DL: 'WEB-DL', WEBRIP: 'WEBRip', HDRIP: 'HDRip', HD_RIP: 'HC HD-Rip', DVDRIP: 'DVDRip', HDTV: 'HDTV', HDR_DV: 'HDR+DV', DV_ONLY: 'DV Only', HDR_ONLY: 'HDR Only', HDR10_PLUS: 'HDR10+', HDR10: 'HDR10', DV: 'DV', HDR: 'HDR', HLG: 'HLG', TEN_BIT: '10bit', THREE_D: '3D', IMAX: 'IMAX', AI: 'AI', SDR: 'SDR', H_OU: 'H-OU', H_SBS: 'H-SBS', ATMOS: 'Atmos', DD_PLUS: 'DD+', DD: 'DD', DTS_X: 'DTS:X', DTS_HD_MA: 'DTS-HD MA', DTS_HD: 'DTS-HD', DTS_ES: 'DTS-ES', DTS: 'DTS', TRUEHD: 'TrueHD', OPUS: 'OPUS', FLAC: 'FLAC', AAC: 'AAC', CH_7_1: '7.1', CH_6_1: '6.1', CH_5_1: '5.1', CH_2_0: '2.0', AV1: 'AV1', HEVC: 'HEVC', AVC: 'AVC', XVID: 'XviD', DIVX: 'DivX', EN: 'English', HI: 'Hindi', IT: 'Italian', ES: 'Spanish', FR: 'French', DE: 'German', PT: 'Portuguese', PL: 'Polish', CS: 'Czech', LA: 'Latino', JA: 'Japanese', KO: 'Korean', ZH: 'Chinese', HU: 'Hungarian', HE: 'Hebrew', RU: 'Russian', UK: 'Ukrainian', AR: 'Arabic', TR: 'Turkish', TA: 'Tamil', TE: 'Telugu', ML: 'Malayalam', KN: 'Kannada', NL: 'Dutch', SV: 'Swedish', NO: 'Norwegian', DA: 'Danish', FI: 'Finnish', EL: 'Greek', RO: 'Romanian', TH: 'Thai', VI: 'Vietnamese', ID: 'Indonesian', MULTI: 'Multi' };
   return special[value] ?? value;
 }
-
-type Simkl = { mode: string; connected: boolean; credentialsConfigured: boolean; isLoading: boolean; usesPinFlow: boolean; username: string | null; accountId: string | null; pendingPinUserCode: string | null; pendingPinVerificationUrl: string | null; pendingPinExpiresAtEpochMs: number | null; error: string | null };
-export function SimklSettingsPage() {
-  const [busy, setBusy] = useState(false);
-  const { snapshot: s, loading, error, refresh, run } = useDomain<Simkl>('simkl');
-  if (loading && !s) return <Loading title="Simkl" />;
-  if (!s) return <SubPage title="Simkl"><SettingsError error={error} refresh={refresh} /></SubPage>;
-  async function connect() { setBusy(true); try { const result = await run('simkl.connect') as { authorizationUrl?: string | null }; if (result.authorizationUrl) await call('app.openExternal', { url: result.authorizationUrl }); } catch { /* error shown inline */ } finally { setBusy(false); } }
-  return <SubPage title="Simkl">{error && <SettingsError error={error} refresh={refresh} />}<section className="settings-section"><div className="settings-section-heading"><span className="settings-icon"><img src="/images/attributions/simkl.svg" alt="" className="integration-brand-logo" /></span><div><h2>Simkl account</h2><p>Use Simkl for watch progress, library, and recommendations.</p></div></div><div className="settings-row-card"><span className="settings-row-copy"><strong>{s.connected ? `Connected${s.username ? ` as ${s.username}` : ''}` : s.mode === 'connecting' ? 'Waiting for authorization' : 'Not connected'}</strong><span>{s.credentialsConfigured ? 'Client credentials are configured.' : 'The built-in desktop authorization is available.'}</span></span>{s.connected ? <button className="button secondary" onClick={() => void run('simkl.disconnect')}>Disconnect</button> : <button className="button primary" onClick={() => void connect()} disabled={busy || s.isLoading}>{busy || s.isLoading ? 'Connecting…' : 'Connect Simkl'}</button>}</div>{s.pendingPinUserCode && <div className="device-auth-card"><strong>Approve Simkl sign-in</strong><p>Enter this code in the Simkl device authorization page.</p><code className="auth-device-code">{s.pendingPinUserCode}</code>{s.pendingPinVerificationUrl && <button className="button secondary" onClick={() => void call('app.openExternal', { url: s.pendingPinVerificationUrl }).catch(() => {})}>Open approval page</button>}</div>}{s.error && <p className="form-error">Connection status: {s.error}</p>}</section></SubPage>;
-}
-
-export { TrackingSettingsPage } from './TrackingSettings';

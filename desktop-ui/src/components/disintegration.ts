@@ -7,10 +7,6 @@ import { useLayoutEffect, useRef, useState } from 'react';
  * so neighbors settle once. Failure restores the card and rethrows for the
  * caller's error path. Reduced motion collapses to a short fade.
  */
-export function removalDurationMs(): number {
-  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 160 : 550;
-}
-
 export function useDisintegratingRemoval<T>(items: readonly T[], keyOf: (item: T) => string, scope?: string | number | null, durationMs?: number) {
   const [extra, setExtra] = useState<ReadonlyMap<string, T>>(new Map());
   const [bursting, setBursting] = useState<ReadonlySet<string>>(new Set());
@@ -43,23 +39,21 @@ export function useDisintegratingRemoval<T>(items: readonly T[], keyOf: (item: T
     slots.current.set(key, visible.findIndex((entry) => keyOf(entry) === key));
     setExtra((current) => new Map(current).set(key, item));
     setBursting((current) => new Set(current).add(key));
+    const release = () => {
+      removing.current.delete(key);
+      slots.current.delete(key);
+      setExtra((current) => { const next = new Map(current); next.delete(key); return next; });
+      setBursting((current) => { const next = new Set(current); next.delete(key); return next; });
+    };
     try {
       await operation();
     } catch (cause) {
       if (generation.current !== ticket) throw cause;
-      removing.current.delete(key);
-      slots.current.delete(key);
-      setExtra((current) => { const next = new Map(current); next.delete(key); return next; });
-      setBursting((current) => { const next = new Set(current); next.delete(key); return next; });
+      release();
       throw cause;
     }
     if (generation.current !== ticket) return;
-    timers.current.push(window.setTimeout(() => {
-      removing.current.delete(key);
-      slots.current.delete(key);
-      setExtra((current) => { const next = new Map(current); next.delete(key); return next; });
-      setBursting((current) => { const next = new Set(current); next.delete(key); return next; });
-    }, window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 160 : durationMs ?? removalDurationMs()));
+    timers.current.push(window.setTimeout(release, window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 160 : durationMs ?? 550));
   };
 
   return { visible, bursting: currentScope.current === scope ? bursting : new Set<string>(), remove };

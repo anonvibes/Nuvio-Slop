@@ -5,8 +5,6 @@
  * is open. Touch users get the collapsed icon rail (tappable without hover)
  * plus the existing hold-to-open profile gesture.
  */
-export type NavBarStyle = 'adaptive' | 'expanded' | 'compact' | 'classic';
-
 export function sidebarExpanded(style: string, hover: boolean, profileOpen: boolean): boolean {
   switch (style) {
     case 'expanded':

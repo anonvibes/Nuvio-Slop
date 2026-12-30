@@ -1,23 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowUpRight, ExternalLink, RefreshCw, ShieldCheck, Star, Users } from 'lucide-react';
+import { ArrowLeft, ExternalLink, RefreshCw } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { call, refreshFeature, useFeatureSnapshot, useSelector } from '../../bridge';
+import { call, refreshFeature, useFeatureSnapshot } from '../../bridge';
 import { Dialog } from '../../components/Dialog';
 import { InlineError } from '../../components/Status';
 import { PageHeader } from '../../components/ui';
-import { useLocale } from '../../i18n/strings';
 import './aboutSettings.css';
 
 type AboutSnapshot = {
-  account: { status: 'loading' | 'signedOut' | 'signedIn' | 'guest'; email: string | null; anonymous: boolean };
-  language: string;
-  languages: Array<{ code: string; label: string }>;
-  membership: { loading: boolean; refreshing: boolean; error: string | null; status?: string; tier?: string | null; active?: boolean; providerConnected?: boolean; hasSubscription?: boolean; subscriptionActive?: boolean; subscriptionStatus?: string | null; billingProvider?: string | null; supporterSince?: string | null; currentPeriodEnd?: string | null; cancelsAtPeriodEnd?: boolean; hasActiveGrant?: boolean; grantIsLifetime?: boolean; grantExpiresAt?: string | null; grantKind?: string | null; grantTier?: string | null; grantSource?: string | null };
-  community: { supportersEnabled: boolean; donationActionsEnabled: boolean; donationProgressEnabled: boolean; donateUrl: string; membershipUrl: string; donationsConfigured: boolean; contributorsConfigured?: boolean };
-  updater: { supported: boolean; currentVersion: string; channel: string; singleChannel: boolean; releaseUrl: string; installSupportedInThisUi: boolean };
+  membership: { loading: boolean; refreshing: boolean; error: string | null; status?: string; tier?: string | null; active?: boolean; providerConnected?: boolean; subscriptionActive?: boolean; supporterSince?: string | null; hasActiveGrant?: boolean; grantKind?: string | null; grantTier?: string | null };
+  community: { supportersEnabled: boolean; donationActionsEnabled: boolean; donateUrl: string; membershipUrl: string; donationsConfigured: boolean; contributorsConfigured?: boolean };
 };
 type CommunityItem = { login?: string; name?: string; key?: string; avatarUrl?: string | null; profileUrl?: string | null; totalContributions?: number; membershipLevel?: string; supporterSince?: string | null };
-type DonationProgress = { progressPercent: number };
 
 function useAbout() {
   const snapshot = useFeatureSnapshot<AboutSnapshot>('about');
@@ -29,20 +23,6 @@ function useAbout() {
 }
 
 function SubPage({ title, children, className = '' }: { title: string; children: React.ReactNode; className?: string }) { return <div className={`page settings-page about-settings-page ${className}`}><Link to="/settings?category=about" className="back-button settings-page-back"><ArrowLeft size={15} /> Settings</Link><PageHeader title={title} />{children}</div>; }
-function AboutError({ message, retry }: { message: string; retry: () => void }) { return message ? <InlineError message={message} onRetry={() => void retry()} /> : null; }
-
-export function AboutSettingsPage() {
-  const { snapshot, loading, error, refresh } = useAbout();
-  if (loading && !snapshot) return <SubPage title="About"><div className="loading-block"><span className="spin" /> Loading About…</div></SubPage>;
-  return <SubPage title="About">{error && <AboutError message={error} retry={refresh} />}<div className="settings-nav-card about-nav">
-    <Link className="settings-nav-row" to="/settings/community"><span className="settings-nav-icon"><Users size={17} /></span><span className="settings-nav-copy"><strong>Supporters &amp; Contributors</strong><span>View the people who support and build Nuvio.</span></span><ArrowUpRight size={15} /></Link>
-    <Link className="settings-nav-row" to="/settings/licenses"><span className="settings-nav-icon"><ShieldCheck size={17} /></span><span className="settings-nav-copy"><strong>Licenses &amp; Attribution</strong><span>Review open-source software and data sources.</span></span><ArrowUpRight size={15} /></Link>
-    <Link className="settings-nav-row" to="/settings/advanced"><span className="settings-nav-icon"><Star size={17} /></span><span className="settings-nav-copy"><strong>Advanced</strong><span>Diagnostics, cache, graphics, and updates.</span></span><ArrowUpRight size={15} /></Link>
-  </div>
-  <section className="settings-section about-version-section"><div className="settings-section-heading"><span className="settings-icon"><ShieldCheck size={18} /></span><div><h2>Nuvio-Slop</h2><p>Version {snapshot?.updater.currentVersion ?? '—'}</p></div></div><p className="muted">This desktop interface is built for the Nuvio account and media services.</p><button className="button secondary" onClick={() => void call('app.openExternal', { url: snapshot?.updater.releaseUrl ?? 'https://github.com/anonvibes/Nuvio-Slop/releases' }).catch(() => {})}><ExternalLink size={14} /> Releases</button></section>
-  </SubPage>;
-}
-
 export function CommunitySettingsPage() {
   const { snapshot, loading: aboutLoading, error: aboutError, refresh: refreshAbout } = useAbout();
   const [chosenTab, setTab] = useState<'contributors' | 'supporters'>('contributors');
@@ -50,7 +30,6 @@ export function CommunitySettingsPage() {
   const hasContributors = snapshot?.community.contributorsConfigured !== false;
   const tab = hasContributors ? chosenTab : 'supporters';
   const [itemsByKind, setItemsByKind] = useState<Record<string, CommunityItem[]>>({});
-  const [progressByKind, setProgressByKind] = useState<Record<string, DonationProgress | null>>({});
   const [selectedItem, setSelectedItem] = useState<CommunityItem | null>(null);
   const [selectedKind, setSelectedKind] = useState<'contributors' | 'supporters'>('contributors');
   const [membershipActionError, setMembershipActionError] = useState('');
@@ -62,13 +41,11 @@ export function CommunitySettingsPage() {
     if (loadingKinds[kind] || (loaded[kind] && !force)) return;
     setLoadingKinds((value) => ({ ...value, [kind]: true })); setErrors((value) => ({ ...value, [kind]: '' }));
     try {
-      const result = await call<{ items: CommunityItem[]; donationProgress?: DonationProgress | null }>('about.refreshCommunity', { kind });
+      const result = await call<{ items: CommunityItem[] }>('about.refreshCommunity', { kind });
       setItemsByKind((value) => ({ ...value, [kind]: result.items ?? [] }));
-      if (kind === 'supporters') setProgressByKind((value) => ({ ...value, supporters: result.donationProgress ?? null }));
       setLoaded((value) => ({ ...value, [kind]: true }));
     } catch (cause) {
       setItemsByKind((value) => ({ ...value, [kind]: [] }));
-      if (kind === 'supporters') setProgressByKind((value) => ({ ...value, supporters: null }));
       setErrors((value) => ({ ...value, [kind]: cause instanceof Error ? cause.message : `Could not load ${kind}.` }));
     } finally { setLoadingKinds((value) => ({ ...value, [kind]: false })); }
   }, [loadingKinds, loaded]);
@@ -79,9 +56,8 @@ export function CommunitySettingsPage() {
   const items = itemsByKind[tab] ?? [];
   const loading = loadingKinds[tab] ?? false;
   const error = errors[tab] ?? '';
-  const donationProgress = progressByKind.supporters ?? null;
   if (aboutLoading && !snapshot) return <SubPage title="Supporters & Contributors"><div className="loading-block"><span className="spin" /> Loading…</div></SubPage>;
-  return <SubPage title="Supporters & Contributors">{aboutError && <AboutError message={aboutError} retry={refreshAbout} />}
+  return <SubPage title="Supporters & Contributors">{aboutError && <InlineError message={aboutError} onRetry={() => void refreshAbout()} />}
     {community?.supportersEnabled && <>
       <section className="supporter-membership-card">
         <div className="supporter-membership-main">
@@ -93,7 +69,6 @@ export function CommunitySettingsPage() {
           {community?.donationActionsEnabled && membershipActionUrl && <button className="button primary" onClick={() => void call('app.openExternal', { url: membershipActionUrl }).catch(() => {})}>{membership?.subscriptionActive ? 'Manage membership' : 'View supporter membership'} <ExternalLink size={14} /></button>}
         </div>
       </section>
-      {community?.donationProgressEnabled && <section className="donation-progress-card">{community.donationsConfigured ? <><div className="donation-progress-heading"><strong>This month's server &amp; maintenance</strong>{donationProgress && !errors.supporters && <strong>{donationProgress.progressPercent}%</strong>}</div>{donationProgress && !errors.supporters ? <progress max={100} value={donationProgress.progressPercent} /> : loading && tab === 'supporters' && !errors.supporters ? <progress /> : null}<small>{errors.supporters || (loading && tab === 'supporters' && !donationProgress ? 'Loading funding progress…' : donationProgress?.progressPercent === 100 ? 'Covered. Additional support now goes to development.' : 'After 100%, additional support goes to development.')}</small></> : <p className="supporter-membership-error">Supporters API is not configured. Add DONATIONS_BASE_URL to local.properties.</p>}</section>}
       <section className="community-tabs-card"><div className="community-tabs">{hasContributors && <button className={tab === 'contributors' ? 'selected' : ''} onClick={() => setTab('contributors')}>Contributors</button>}<button className={tab === 'supporters' ? 'selected' : ''} onClick={() => setTab('supporters')}>Supporters</button></div></section>
       <section className="community-results-card">
         {loading ? <div className="loading-block"><span className="spin" /> Loading {tab}...</div> : error ? <div className="community-load-error"><h2>{tab === 'contributors' ? 'Couldn’t load contributors' : 'Couldn’t load supporters'}</h2><InlineError message={error} onRetry={() => void load(tab, true)} /></div> : !items.length ? <p className="community-empty">{tab === 'contributors' ? 'No contributors found.' : 'No supporters found.'}</p> : <div className="community-list">{items.map((item) => { const title = item.login ?? item.name ?? 'Community member'; return <button className="community-row" key={item.key ?? item.login ?? title} onClick={() => { setSelectedItem(item); setSelectedKind(tab); }}><span className="community-avatar" style={{ width: 54, height: 54 }}>{item.avatarUrl ? <img src={item.avatarUrl} alt="" /> : title.slice(0, 1).toUpperCase()}</span><span><strong>{title}</strong>{tab === 'supporters' && <><small>{formatMembershipTier(item.membershipLevel)}</small>{item.supporterSince && <small>{formatCommunityDate(item.supporterSince)}</small>}</>}</span><ExternalLink size={14} /></button>; })}</div>}
@@ -127,7 +102,6 @@ function formatCommunityDate(rawDate: string) {
 
 function formatMembershipTier(value?: string | null) {
   if (!value) return 'Supporter';
-  if (value.toUpperCase() === 'SUPPORTER_PLUS') return 'Supporter Plus';
   return value.toLowerCase().split(/[_\s]+/).filter(Boolean).map((part) => part[0].toUpperCase() + part.slice(1)).join(' ');
 }
 
@@ -146,15 +120,4 @@ export function LicensesSettingsPage() {
     { group: 'UI LIBRARIES', title: 'Haze 1.7.2', body: 'Used for background blur effects. Created by Chris Banes.\nLicensed under the Apache License, Version 2.0.', url: 'https://github.com/chrisbanes/haze/blob/1.7.2/LICENSE' },
   ];
   return <SubPage title="Licenses & Attribution" className="licenses-page">{['APP LICENSE', 'DATA & SERVICES', 'PLAYBACK LICENSE', 'UI LIBRARIES'].map((group) => <section className="license-group" key={group}><h2 className="license-group-heading">{group}</h2>{links.filter((item) => item.group === group).map((item) => <button className="license-attribution-row" key={item.title} onClick={() => void call('app.openExternal', { url: item.url }).catch(() => {})}>{'logo' in item && item.logo && <img src={item.logo} alt="" width="52" height="52" />}<span><strong>{item.title}</strong><small>{item.body}</small><small className="license-attribution-url">{item.url}</small></span><ExternalLink size={15} /></button>)}</section>)}</SubPage>;
-}
-
-export function LanguageSettingsControl() {
-  const { t } = useLocale();
-  const snapshot = useFeatureSnapshot<AboutSnapshot>('about');
-  const current = useSelector((state) => state.settings);
-  const language = snapshot?.language ?? 'device';
-  const languages = snapshot?.languages ?? [{ code: 'device', label: 'Device language' }];
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  return <div className="app-language-control"><label><span><strong>{t('settings_appearance_app_language')}</strong><small>{languages.find((option) => option.code === language)?.label ?? ''}</small></span><select value={language} onChange={(event) => { setBusy(true); setError(''); void call('about.setLanguage', { language: event.target.value }).then(() => refreshFeature<AboutSnapshot>('about')).catch((cause) => setError(cause instanceof Error ? cause.message : 'Could not save language.')).finally(() => setBusy(false)); }} disabled={busy}>{languages.map((option) => <option key={option.code} value={option.code}>{option.label}</option>)}</select></label>{error && <small className="form-error">{error}</small>}{!snapshot && !current.themes.length && <small className="muted">Language choices load from the desktop service.</small>}</div>;
 }

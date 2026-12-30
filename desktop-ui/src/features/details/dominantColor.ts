@@ -34,43 +34,37 @@ export async function fetchDominantColor(url: string, token: CancelToken = { can
 
 function extract(url: string): Promise<string | null> {
   return new Promise((resolve) => {
-    const done = (color: string | null) => resolve(color);
-    const timeout = window.setTimeout(() => done(null), 8000);
-    try {
-      const image = new Image();
-      image.crossOrigin = 'anonymous';
-      image.decoding = 'async';
-      image.onload = () => {
-        window.clearTimeout(timeout);
-        try {
-          const size = 24;
-          const canvas = document.createElement('canvas');
-          canvas.width = size;
-          canvas.height = size;
-          const context = canvas.getContext('2d', { willReadFrequently: true } as CanvasRenderingContext2DSettings);
-          if (!context) { done(null); return; }
-          // Center-crop cover into the sample square.
-          const scale = Math.max(size / image.naturalWidth, size / image.naturalHeight);
-          const width = image.naturalWidth * scale;
-          const height = image.naturalHeight * scale;
-          context.drawImage(image, (size - width) / 2, (size - height) / 2, width, height);
-          const data = context.getImageData(0, 0, size, size).data;
-          let r = 0, g = 0, b = 0, count = 0;
-          for (let index = 0; index < data.length; index += 4) {
-            if (data[index + 3] < 128) continue;
-            r += data[index]; g += data[index + 1]; b += data[index + 2]; count += 1;
-          }
-          done(count ? toHex(r / count, g / count, b / count) : null);
-        } catch {
-          // Tainted canvas (no CORS headers) or missing 2d support.
-          done(null);
-        }
-      };
-      image.onerror = () => { window.clearTimeout(timeout); done(null); };
-      image.src = url;
-    } catch {
+    const timeout = window.setTimeout(() => resolve(null), 8000);
+    const image = new Image();
+    image.crossOrigin = 'anonymous';
+    image.decoding = 'async';
+    image.onload = () => {
       window.clearTimeout(timeout);
-      done(null);
-    }
+      try {
+        const size = 24;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const context = canvas.getContext('2d', { willReadFrequently: true } as CanvasRenderingContext2DSettings);
+        if (!context) { resolve(null); return; }
+        // Center-crop cover into the sample square.
+        const scale = Math.max(size / image.naturalWidth, size / image.naturalHeight);
+        const width = image.naturalWidth * scale;
+        const height = image.naturalHeight * scale;
+        context.drawImage(image, (size - width) / 2, (size - height) / 2, width, height);
+        const data = context.getImageData(0, 0, size, size).data;
+        let r = 0, g = 0, b = 0, count = 0;
+        for (let index = 0; index < data.length; index += 4) {
+          if (data[index + 3] < 128) continue;
+          r += data[index]; g += data[index + 1]; b += data[index + 2]; count += 1;
+        }
+        resolve(count ? toHex(r / count, g / count, b / count) : null);
+      } catch {
+        // Tainted canvas (no CORS headers) or missing 2d support.
+        resolve(null);
+      }
+    };
+    image.onerror = () => { window.clearTimeout(timeout); resolve(null); };
+    image.src = url;
   });
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Volume2, VolumeX } from 'lucide-react'; // add Pause, Play back when restoring the pause button
+import { Volume2, VolumeX } from 'lucide-react';
 import { useTrailerImmersion, type TrailerUiState } from './useTrailerImmersion';
 import { call } from '../../bridge';
 import { HoverTrailer, type TrailerSource } from '../../components/HoverTrailer';
@@ -111,8 +111,6 @@ export function DetailsHeroTrailer({ type, id, enabled, visible = true, onUiStat
   const [paused, setPaused] = useState(false);
   // Window deactivated or minimized: pause and fade back to the artwork, resume on return.
   const [focused, setFocused] = useState(appIsFocused);
-  // The pause button: freezes the current frame (no fade) until pressed again.
-  const [userPaused, setUserPaused] = useState(false);
   const [muted, setMuted] = useState(readMuted);
 
   useEffect(() => {
@@ -133,7 +131,6 @@ export function DetailsHeroTrailer({ type, id, enabled, visible = true, onUiStat
     setDone(false);
     setReady(false);
     setEnding(false);
-    setUserPaused(false);
     if (!enabled) return;
     if (finished.has(`${type}:${id}`)) { setDone(true); return; }
     let active = true;
@@ -176,7 +173,7 @@ export function DetailsHeroTrailer({ type, id, enabled, visible = true, onUiStat
   };
 
   // The text fades only while the trailer is genuinely on screen and moving.
-  const immersion = useTrailerImmersion(playing && ready && !paused && focused && !ending && !userPaused);
+  const immersion = useTrailerImmersion(playing && ready && !paused && focused && !ending);
   useEffect(() => {
     if (!ending) return;
     const timer = window.setTimeout(() => { finished.add(`${type}:${id}`); setDone(true); }, END_FADE_MS);
@@ -197,7 +194,7 @@ export function DetailsHeroTrailer({ type, id, enabled, visible = true, onUiStat
         prefetched={source}
         soundEnabled={!muted}
         startSeconds={0}
-        paused={paused || !focused || userPaused}
+        paused={paused || !focused}
         holdWhenHidden
         onReady={() => setReady(true)}
         onDone={() => setEnding(true)}
@@ -207,10 +204,6 @@ export function DetailsHeroTrailer({ type, id, enabled, visible = true, onUiStat
       <button type="button" className="detail-trailer-mute" aria-label={muted ? 'Unmute trailer' : 'Mute trailer'} aria-pressed={muted} title={muted ? 'Unmute trailer' : 'Mute trailer'} onClick={toggleMuted}>
         {muted ? <VolumeX size={22} /> : <Volume2 size={22} />}
       </button>
-      {/* Manual pause button, disabled for now. To restore: uncomment this block and the Pause/Play import above.
-      <button type="button" className="detail-trailer-pause" aria-label={userPaused ? 'Play trailer' : 'Pause trailer'} aria-pressed={userPaused} title={userPaused ? 'Play trailer' : 'Pause trailer'} onClick={() => setUserPaused((current) => !current)}>
-        {userPaused ? <Play size={22} /> : <Pause size={22} />}
-      </button> */}
     </>}
   </>, document.body);
 }

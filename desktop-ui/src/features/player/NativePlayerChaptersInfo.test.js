@@ -13,7 +13,7 @@ function panels() {
     const { ${names.join(', ')} } = nodes;
     let state = {};
     const closePlayerModal = () => {};
-    const formatChapterClock = value => String(value);
+    const formatTime = value => String(value);
     ${source}
     return snapshot => { state = snapshot; renderChaptersModal(); renderStreamInfoModal(); };
   `);

@@ -5,8 +5,7 @@
 .profile-editor-page{--profile-scale:1.08;max-width:none;width:100%;padding:10px calc(16px * var(--profile-scale)) 18px}
 .profile-screen-header{position:sticky;z-index:10;top:-1px;display:flex;align-items:center;gap:calc(8px * var(--profile-scale));padding:0 0 calc(4px * var(--profile-scale));background:var(--app-bg,#0d0d0d)}
 .profile-screen-header h1{margin:0;color:var(--text,#fff);font-size:calc(38px * var(--profile-scale));line-height:calc(42px * var(--profile-scale));font-weight:700;letter-spacing:-1.2px}
-.profile-screen-back,.profile-screen-fullscreen{display:grid;place-items:center;width:calc(48px * var(--profile-scale));height:calc(48px * var(--profile-scale));flex:none;border:0;border-radius:50%;background:transparent;color:var(--text,#fff)}
-.profile-screen-fullscreen{margin-left:auto;cursor:pointer}
+.profile-screen-back{display:grid;place-items:center;width:calc(48px * var(--profile-scale));height:calc(48px * var(--profile-scale));flex:none;border:0;border-radius:50%;background:transparent;color:var(--text,#fff)}
 .profile-screen-back:hover{background:#ffffff0d}
 .profile-editor-page .profile-editor-form{display:grid;gap:calc(12px * var(--profile-scale));margin-top:calc(12px * var(--profile-scale))}
 .profile-editor-page .profile-editor-form>.settings-section{display:flex;flex-direction:column;gap:calc(14px * var(--profile-scale));margin:0;padding:calc(18px * var(--profile-scale));border:0;border-radius:calc(24px * var(--profile-scale));background:var(--settings-surface,#1a1a1a);box-shadow:none}
@@ -48,10 +47,6 @@
 .profile-editor-page .profile-editor-footer.is-editing .button{width:auto;min-width:calc(150px * var(--profile-scale))}
 .profile-editor-page .profile-editor-footer.is-editing .primary{margin-left:auto}
 .profile-editor-page .profile-editor-footer.is-editing .destructive{order:-1}
-.profile-kids-key-saved{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 20px;border-radius:18px;background:var(--app-surface,#222);flex-wrap:wrap}
-.profile-kids-key-saved>span{display:flex;align-items:center;gap:12px;color:var(--text)}
-.profile-kids-key-saved>span svg{color:#4caf70;flex:none}
-.profile-kids-key-saved .button{border:1px solid var(--muted,#777);border-radius:999px;background:transparent}
 .profile-kids-key-editor{display:grid;gap:10px}
 .profile-kids-key-editor>.button{justify-self:start}
 @media(max-width:600px){.profile-editor-page{--profile-scale:1}.profile-screen-header h1{font-size:32px}.profile-identity-summary{gap:12px}}

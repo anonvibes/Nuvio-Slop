@@ -28,7 +28,6 @@ html[data-person-avatar-returning] .person-avatar-return-target{visibility:hidde
 .person-rail h2{margin:0 0 3px;font-size:22px;font-weight:700;line-height:28px}
 .person-rail .horizontal-rail{margin-inline:0}
 .person-rail .shelf-track{margin-inline:0;padding-left:0;padding-right:40px;scroll-padding-inline:0 40px;overflow-y:hidden}
-.person-rail .poster-overflow-button{display:none}
 .person-page .horizontal-rail .rail-arrow:disabled{visibility:hidden;pointer-events:none}
 .person-heading-skeleton{display:block;width:120px;height:18px;margin-bottom:15px;border-radius:4px;background:#ffffff10;animation:person-shimmer 1.8s ease-in-out infinite}
 .person-skeleton span{display:block;height:14px;width:88%;border-radius:4px;background:#ffffff10;animation:person-shimmer 1.8s ease-in-out infinite}

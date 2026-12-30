@@ -55,21 +55,13 @@ function usePreloadedImage(src: string | null): boolean {
     const probe = new Image();
     probe.decoding = 'async';
     probe.onload = () => {
-      if (typeof probe.decode === 'function') {
-        probe.decode().then(
-          () => { if (!cancelled) setReady(true); },
-          () => { if (!cancelled) setReady(true); },
-        );
-      } else if (!cancelled) {
-        setReady(true);
-      }
+      const show = () => { if (!cancelled) setReady(true); };
+      probe.decode().then(show, show);
     };
-    probe.onerror = () => { if (!cancelled) setReady(false); };
     probe.src = src;
     return () => {
       cancelled = true;
       probe.onload = null;
-      probe.onerror = null;
     };
   }, [src]);
   return ready;

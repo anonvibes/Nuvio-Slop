@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, copyFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, mkdirSync, copyFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -8,7 +8,6 @@ const backend = path.join(root, 'desktop-ui/src-tauri/resources/backend');
 const runtime = path.join(backend, 'runtime');
 const jars = readdirSync(path.join(backend, 'lib')).filter(name => name.endsWith('.jar'));
 if (!jars.length) throw new Error('Stage the Kotlin bridge before bundling Java.');
-writeFileSync(path.join(backend, 'classpath.txt'), jars.map(name => 'lib/' + name).join(path.delimiter));
 // The classes Java loads at startup. The app turns this list into a class data sharing archive on the
 // user's computer (cds.rs); Java 17 will not accept one that was built in another folder.
 copyFileSync(path.join(root, 'scripts/desktop-ui/cds-classes.lst'), path.join(backend, 'cds-classes.lst'));

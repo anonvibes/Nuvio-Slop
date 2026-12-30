@@ -266,7 +266,6 @@ it('opens the quality sheet from the download control on an episode card', async
   const episode = { id: 'show:1:1', title: 'Pilot', season: 1, episode: 1, released: '2020-01-01', thumbnail: null, overview: null, available: true, runtime: null, rating: null, seasonPoster: null };
   bridge.details = { media: { id: 'show', type: 'series' } };
   bridge.settings = { items: [{ key: 'EPISODES', enabled: true, order: 0, tabGroup: null }] };
-  bridge.downloads = { items: [{ parentMetaType: 'series', parentMetaId: 'show', videoId: 'show:1:1', status: 'paused', progress: 0.5 }] };
   bridge.call.mockImplementation(async (method: string) => method === 'details.extras' ? { ...meta('show'), type: 'series', videos: [episode] }
     : method === 'downloads.qualityOptions' ? { loadedStreams: 0, runtimeKnown: true, options: [] } : {});
   bridge.downloads = { items: [{ parentMetaType: 'series', parentMetaId: 'show', videoId: 'show:1:1', status: 'failed', progress: 0.5 }] };

@@ -18,8 +18,7 @@ export type SettingsSearchEntry = {
 
 /** Require every meaningful query word, then rank specific controls over page matches. */
 export function searchSettings(query: string, entries = settingsSearchEntries): SettingsSearchEntry[] {
-  return entries.filter(entry => !['account-delete', 'meta-poster-transition', 'tunneled-playback', 'dv7-hevc', 'libass-render'].includes(entry.key))
-    .map((entry, index) => ({ entry, index, score: settingsMatchScore(query, [
+  return entries.map((entry, index) => ({ entry, index, score: settingsMatchScore(query, [
       [entry.title, 50], [entry.keywords ?? '', 35], [entry.description, 20],
       [entry.page, 10], [entry.section, 10], [entry.category, 5], [entry.route, 3],
     ]) })).filter(result => result.score > 0)
@@ -44,10 +43,8 @@ const entries: SettingsSearchEntry[] = [
   page('account', 'Account', 'Account and sync status', '/settings/account', 'account'),
   row('account-status', 'Account status', '', 'Account', 'Account', '/settings/account', 'account'),
   row('account-sign-out', 'Sign out', '', 'Account', 'Account', '/settings/account', 'account'),
-  row('account-delete', 'Delete account', 'Permanently delete your account and associated data.', 'Account', 'Account', '/settings/account', 'account'),
   page('tracking', 'Tracking', 'Connect tracking providers and choose which one powers your Library and Continue Watching.', '/settings/integrations/tracking', 'account'),
   row('simkl-authentication', 'Simkl', 'Connect or disconnect your Simkl account.', 'Tracking', 'Tracking providers', '/settings/integrations/tracking', 'account'),
-  row('mdblist-authentication', 'MDBList', 'Connect or disconnect your MDBList account.', 'Tracking', 'Tracking providers', '/settings/integrations/tracking', 'account'),
   page('layout', 'Layout', 'Home, streams, collections, and detail pages', '/settings/appearance'),
   row('theme', 'Theme', 'Choose the application color theme.', 'Layout', 'Theme', '/settings/appearance'),
   row('interface-size', 'Interface size', 'Make everything bigger or smaller. Ctrl +, Ctrl - and Ctrl 0.', 'Layout', 'Display', '/settings/appearance'),
@@ -85,10 +82,7 @@ const entries: SettingsSearchEntry[] = [
   row('allowed-addons', 'Allowed addons', 'Choose addons used for automatic selection.', 'Playback', 'Stream Auto-play', '/settings/playback'),
   row('allowed-plugins', 'Allowed plugins', 'Choose plugins used for automatic selection.', 'Playback', 'Stream Auto-play', '/settings/playback'),
   row('decoder-priority', 'Decoder priority', 'Choose the preferred video decoder.', 'Playback', 'Decoder', '/settings/playback'),
-  row('dv7-hevc', 'Map Dolby Vision 7 to HEVC', 'Use HEVC compatibility mapping for Dolby Vision profile 7.', 'Playback', 'Decoder', '/settings/playback'),
-  row('tunneled-playback', 'Tunneled playback', 'Use tunneled playback where supported.', 'Playback', 'Decoder', '/settings/playback'),
   row('libass', 'Enable libass', 'Use libass for subtitle rendering.', 'Playback', 'Subtitle Rendering', '/settings/playback'),
-  row('libass-render', 'Subtitle render type', 'Choose the subtitle render type.', 'Playback', 'Subtitle Rendering', '/settings/playback'),
   row('skip-intro', 'Skip intro', 'Automatically skip detected intro segments.', 'Playback', 'Skip Segments', '/settings/playback'),
   row('anime-skip', 'Anime skip segments', 'Use Anime Skip to detect opening and ending segments.', 'Playback', 'Skip Segments', '/settings/playback'),
   row('anime-skip-client', 'Anime Skip client ID', 'Configure the Anime Skip client identifier.', 'Playback', 'Skip Segments', '/settings/playback'),
@@ -187,7 +181,6 @@ const entries: SettingsSearchEntry[] = [
   row('home-hero-sources', 'Hero sources', 'Choose which sources can supply hero items.', 'Home Layout', 'Hero', '/settings/appearance/home'),
   row('home-catalogs', 'Home catalogs', 'Choose and order home catalogs.', 'Home Layout', 'Catalogs', '/settings/appearance/home'),
   page('detail-page', 'Details Page', 'Configure the metadata details page.', '/settings/details'),
-  row('meta-poster-transition', 'Poster transition', 'Configure the transition used when opening details.', 'Details Page', 'Layout', '/settings/details'),
   row('meta-background-mode', 'Details background mode', 'Choose the details page background style.', 'Details Page', 'Appearance', '/settings/details'),
   row('meta-tabs', 'Details tab layout', 'Choose how detail page sections are organized.', 'Details Page', 'Appearance', '/settings/details'),
   row('meta-overall-ratings', 'Overall ratings', 'Show or hide overall ratings.', 'Details Page', 'Appearance', '/settings/details'),

@@ -43,6 +43,3 @@
   z-index: 1;
   background: linear-gradient(to bottom, var(--depth-sheen, rgba(255, 255, 255, 0.045)), transparent);
 }
-@media (prefers-reduced-motion: reduce) {
-  /* Static effect; nothing to disable. Kept for explicitness. */
-}

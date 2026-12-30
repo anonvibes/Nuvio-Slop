@@ -61,7 +61,6 @@ export async function captureArtwork(node: HTMLElement): Promise<HTMLCanvasEleme
     return loadImage(artworkUrl!);
   }) : Promise.resolve(null);
   const [overlay, background] = await Promise.all([overlayPromise, backgroundPromise]);
-  context.save();
   const radius = parseFloat(getComputedStyle(node).borderTopLeftRadius) || 0;
   context.beginPath(); context.roundRect(0, 0, width, height, radius); context.clip();
   if (background) {
@@ -72,7 +71,6 @@ export async function captureArtwork(node: HTMLElement): Promise<HTMLCanvasEleme
     context.filter = 'none';
   }
   context.drawImage(overlay, 0, 0, width, height);
-  context.restore();
   return bitmap;
 }
 

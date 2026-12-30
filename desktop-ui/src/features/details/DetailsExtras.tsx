@@ -12,6 +12,7 @@ import { HorizontalRail } from '../../components/HorizontalRail';
 import { DropdownChip } from '../../components/DropdownChip';
 import { SeriesEpisodes } from './SeriesEpisodes';
 import { TrailerOverlay } from './TrailerOverlay';
+import { initials } from './personShared';
 import { RatingSheet, formatRating, useUserRating } from './UserRating';
 import { Toast } from '../../components/Toast';
 import { QualityDownloadSheet } from '../downloads/QualityDownloadButton';
@@ -59,10 +60,9 @@ export function DetailsExtras({ type, id, primaryAction, onMetaLoaded }: { type:
   const profileId = useActiveProfileId();
   const detailsUpdate = useSelector((state) => state.details);
   const loadingSections = useMemo(() => {
-    const state = detailsUpdate;
     // Ignore a stale event for another title; its skeleton must not leak here.
-    if (state?.media && (state.media.id !== id || state.media.type !== type)) return new Set<string>();
-    return new Set<string>(state?.loadingSections ?? []);
+    if (detailsUpdate?.media && (detailsUpdate.media.id !== id || detailsUpdate.media.type !== type)) return new Set<string>();
+    return new Set<string>(detailsUpdate?.loadingSections ?? []);
   }, [detailsUpdate, id, type]);
   // Keep skeletons until the matching extras payload lands, so removing a
   // placeholder and inserting the real section happen in one paint.
@@ -201,18 +201,6 @@ export function DetailsExtras({ type, id, primaryAction, onMetaLoaded }: { type:
     }).finally(() => { if (loadGeneration.current === generation) setCommentsLoading(false); });
   }, [meta, commentsSettingEnabled]);
 
-  const groupedVideos = useMemo(() => {
-    const groups = new Map<number, Video[]>();
-    meta?.videos.forEach((video) => {
-      const season = video.season ?? 0;
-      const existing = groups.get(season) ?? [];
-      existing.push(video);
-      groups.set(season, existing);
-    });
-    return [...groups.entries()].map(([season, videos]) => [season, [...videos].sort((a, b) => (a.episode ?? 0) - (b.episode ?? 0))] as [number, Video[]]).sort(([a], [b]) => a - b);
-  }, [meta?.videos]);
-
-  const openMedia = (item: Media) => navigate(`/details/${encodeURIComponent(item.type)}/${encodeURIComponent(item.id)}`);
   const openPerson = (personId: number, personName: string, role: string | null, source: HTMLElement | null) => {
     const bounds = source?.getBoundingClientRect();
     navigate(`/person/${personId}`, { state: { name: personName, photo: source instanceof HTMLImageElement ? source.currentSrc || source.src : undefined, role, sourceRailScrollLeft: source?.closest<HTMLElement>('.details-extras-people')?.scrollLeft, sourceKey: source?.closest<HTMLElement>('[data-person-avatar-key]')?.dataset.personAvatarKey, sourceRect: bounds ? { x: bounds.left, y: bounds.top, width: bounds.width, height: bounds.height } : null, origin: location.pathname + location.search } });
@@ -224,34 +212,25 @@ export function DetailsExtras({ type, id, primaryAction, onMetaLoaded }: { type:
     params.set('sourceType', sourceType);
     navigate(`/entity/${kind}/${company.tmdbId}?${params}`, { state: { name: company.name, sourceType, origin: location.pathname + location.search } });
   };
-  const toggleEpisode = async (video: Video) => {
+  const setWatchedBy = async (method: string, params: Record<string, unknown>) => {
     if (!meta) return;
-    setSelectedEpisode(null);
     setMutationBusy(true);
     try {
-      const result = await call<WatchedSnapshot>('details.watched.toggleEpisode', { type: meta.type, id: meta.id, videoId: video.id, season: video.season, episode: video.episode });
+      const result = await call<WatchedSnapshot>(method, { type: meta.type, id: meta.id, ...params });
       setWatched(result);
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setMutationBusy(false); }
   };
-  const toggleSeason = async (season: number) => {
-    if (!meta) return;
-    setMutationBusy(true);
-    try {
-      const result = await call<WatchedSnapshot>('details.watched.toggleSeason', { type: meta.type, id: meta.id, season });
-      setWatched(result);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
-    finally { setMutationBusy(false); }
-  };
-  const togglePreviousEpisodes = async (video: Video) => {
+  const toggleEpisode = (video: Video) => {
     if (!meta) return;
     setSelectedEpisode(null);
-    setMutationBusy(true);
-    try {
-      const result = await call<WatchedSnapshot>('details.watched.togglePreviousEpisodes', { type: meta.type, id: meta.id, videoId: video.id, season: video.season, episode: video.episode });
-      setWatched(result);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
-    finally { setMutationBusy(false); }
+    return setWatchedBy('details.watched.toggleEpisode', { videoId: video.id, season: video.season, episode: video.episode });
+  };
+  const toggleSeason = (season: number) => setWatchedBy('details.watched.toggleSeason', { season });
+  const togglePreviousEpisodes = (video: Video) => {
+    if (!meta) return;
+    setSelectedEpisode(null);
+    return setWatchedBy('details.watched.togglePreviousEpisodes', { videoId: video.id, season: video.season, episode: video.episode });
   };
   const openTrailer = async (url: string) => {
     setTrailerError(null);
@@ -278,7 +257,7 @@ export function DetailsExtras({ type, id, primaryAction, onMetaLoaded }: { type:
   const watchedVideo = (video: Video) => watched?.episodes?.some((item) => item.season === video.season && item.episode === video.episode) ?? false;
   const renderMediaRail = (title: string, items: Media[], subtitle?: string) => items.length > 0 && <section style={sectionStyle} key={title}>
     <div className="details-media-heading" style={headingStyle}><div><h2>{title}</h2>{subtitle && <p className="muted">{subtitle}</p>}</div></div>
-    <HorizontalRail label={title}>{stableKeys(items, (item) => mediaKey(item.type, item.id)).map((itemKey, index) => <Poster key={itemKey} item={items[index]} onClick={() => openMedia(items[index])} />)}</HorizontalRail>
+    <HorizontalRail label={title}>{stableKeys(items, (item) => mediaKey(item.type, item.id)).map((itemKey, index) => <Poster key={itemKey} item={items[index]} />)}</HorizontalRail>
   </section>;
   const renderMediaSkeleton = (title: string, section: string) => <section style={sectionStyle} key={`loading-${section}`} data-loading-section={section} aria-busy="true">
     <div style={headingStyle}><h2>{title}</h2></div>
@@ -325,7 +304,7 @@ export function DetailsExtras({ type, id, primaryAction, onMetaLoaded }: { type:
     })() : null,
     CAST: meta.cast.length > 0 ? <section style={sectionStyle}><div style={headingStyle}><h2>Cast</h2></div><HorizontalRail label="Cast" className="details-extras-people">{meta.cast.map((member, index) => <button className="details-extras-person" key={`${member.name}:${member.tmdbId ?? index}`} type="button" disabled={member.tmdbId == null} onClick={(event) => { if (member.tmdbId != null) openPerson(member.tmdbId, member.name, member.role, event.currentTarget.querySelector('img') ?? event.currentTarget); }}><span data-person-avatar-key={`${profileId}:${location.pathname}:${member.tmdbId}:${index}`} className={`details-extras-person-art ${isReturningPersonAvatar(`${profileId}:${location.pathname}:${member.tmdbId}:${index}`) ? 'person-avatar-return-target' : ''} ${castDepthOn?'has-card-depth depth-frame':''}`} style={castDepthOn ? depthStyle : undefined}>{member.photo ? <FadeImage src={member.photo} /> : <span className="details-extras-placeholder">{initials(member.name)}</span>}</span><span><strong>{member.name}</strong>{member.role && member.role.toLowerCase() !== 'cast' && <small>{member.role}</small>}</span></button>)}</HorizontalRail></section> : skeletonSections.has('CAST') ? <section style={sectionStyle} data-loading-section="CAST" aria-busy="true"><div style={headingStyle}><h2>Cast</h2></div><HorizontalRail label="Cast" className="details-extras-people">{Array.from({ length: 7 }, (_, index) => <CastLoadingCard key={index} />)}</HorizontalRail></section> : null,
     TRAILERS: meta.trailers.length > 0 ? <section style={sectionStyle} className="details-extras-trailer-section"><div style={headingStyle}><h2>Trailers</h2><DropdownChip className="details-trailer-category" menuClassName="details-trailer-category-menu" ariaLabel="Trailer category" label={selectedTrailerCategory} selectedKey={selectedTrailerCategory} options={[...new Set(meta.trailers.map((trailer) => trailer.type || 'Trailer'))].map((category) => ({ key: category, label: `${category} (${meta.trailers.filter((trailer) => (trailer.type || 'Trailer') === category).length})` }))} onSelect={(option) => setSelectedTrailerCategory(option.key)} /></div><HorizontalRail label="Trailers" className="details-extras-trailers">{meta.trailers.filter((trailer) => (trailer.type || 'Trailer') === selectedTrailerCategory).map((trailer) => <button className="details-extras-trailer" type="button" key={trailer.id} onClick={() => { setTrailerError(null); setPlayingTrailer(trailer); }}><span className={`details-extras-trailer-image ${trailersDepthOn?'has-card-depth depth-frame':''}`} style={trailersDepthOn ? depthStyle : undefined}><FadeImage src={`https://img.youtube.com/vi/${trailer.key}/hqdefault.jpg`} onError={(event) => { event.currentTarget.style.display = 'none'; }} /><Play size={22} fill="currentColor" /></span><span><strong>{trailer.displayName ?? trailer.name}</strong></span></button>)}</HorizontalRail>{trailerError && <InlineError message={trailerError} />}{playingTrailer && <TrailerOverlay url={playingTrailer.youtubeUrl} title={playingTrailer.displayName ?? playingTrailer.name} onClose={() => setPlayingTrailer(null)} onUnplayable={() => { setPlayingTrailer(null); void openTrailer(playingTrailer.youtubeUrl); }} />}</section> : skeletonSections.has('TRAILERS') ? <section style={sectionStyle} className="details-extras-trailer-section" data-loading-section="TRAILERS" aria-busy="true"><div style={headingStyle}><h2>Trailers</h2></div><HorizontalRail label="Trailers" className="details-extras-trailers"><TrailerLoadingCard /></HorizontalRail></section> : null,
-    EPISODES: groupedVideos.length > 0 ? <SeriesEpisodes
+    EPISODES: meta.videos.length > 0 ? <SeriesEpisodes
       key={`${meta.type}:${meta.id}`}
       rememberKey={`${profileId}:${meta.type}:${meta.id}`}
       preferredSeason={(primaryAction ?? meta.primaryAction)?.seasonNumber}
@@ -355,9 +334,9 @@ export function DetailsExtras({ type, id, primaryAction, onMetaLoaded }: { type:
       {selectedComment != null && comments[selectedComment] && <CommentDetailSheet comment={comments[selectedComment]} position={selectedComment} total={comments.length} revealed={revealedSpoilers.has(comments[selectedComment].id)} onReveal={() => setRevealedSpoilers((previous) => new Set(previous).add(comments[selectedComment].id))} onPrevious={() => setSelectedComment((current) => current != null && current > 0 ? current - 1 : current)} onNext={() => setSelectedComment((current) => current != null && current < comments.length - 1 ? current + 1 : current)} onClose={() => setSelectedComment(null)} />}
       {commentsPage < commentsPageCount && <button className="button secondary" disabled={commentsLoading} onClick={() => void loadMoreComments()}>{commentsLoading ? <LoaderCircle className="spin" size={14} /> : null}Load more</button>}
     </section> : null,
-    COLLECTION: groupedVideos.length === 0 && meta.collectionItems.length > 0
+    COLLECTION: meta.videos.length === 0 && meta.collectionItems.length > 0
       ? renderMediaRail(meta.collectionName ?? 'Collection', meta.collectionItems)
-      : groupedVideos.length === 0 && skeletonSections.has('COLLECTION') ? renderMediaSkeleton('Collection', 'COLLECTION') : null,
+      : meta.videos.length === 0 && skeletonSections.has('COLLECTION') ? renderMediaSkeleton('Collection', 'COLLECTION') : null,
     MORE_LIKE_THIS: meta.moreLikeThis.length > 0
       ? renderMediaRail('More like this', meta.moreLikeThis, meta.moreLikeThisSource ? `From ${meta.moreLikeThisSource}` : undefined)
       : skeletonSections.has('MORE_LIKE_THIS') ? renderMediaSkeleton('More like this', 'MORE_LIKE_THIS') : null,
@@ -496,10 +475,6 @@ function FadeImage({ src, onError }: { src: string; onError?: (event: SyntheticE
     onLoad={() => setLoaded(true)}
     onError={onError}
   />;
-}
-
-function initials(name: string) {
-  return name.trim().split(/\s+/).slice(0, 2).map((part) => part[0] ?? '').join('').toUpperCase();
 }
 
 export function formatRuntime(raw: string) {

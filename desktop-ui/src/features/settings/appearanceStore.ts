@@ -3,7 +3,6 @@ import { call, refreshFeature, useFeatureSnapshot } from '../../bridge';
 
 export type AppearanceSnapshot = {
   theme: string;
-  themes?: Array<{ id: string; label: string; background: string; accent: string; surface: string }>;
   customThemeColors: string[];
   customThemeGradientEnabled: boolean;
   trailerPlaybackMode?: string;
@@ -11,9 +10,9 @@ export type AppearanceSnapshot = {
   navigationLayout: 'sidebar' | 'topbar';
   navBarStyle: 'adaptive' | 'expanded' | 'compact' | 'classic';
   navBarGlowEnabled: boolean;
-  posters: { pattern: string; enabledScreens: string[]; activeScreens: string[] };
+  posters: { pattern: string; activeScreens: string[] };
   home: { heroEnabled: boolean; showCatalogType: boolean; hideUnreleasedContent: boolean; followAddonsOrder?: boolean; heroSourceSelectionLimit?: number; isCatalogLoading?: boolean; catalogErrorMessage?: string | null; items: HomeSetting[] };
-  continueWatching: { visible: boolean; style: 'card' | 'wide' | 'poster'; upNextFromFurthestEpisode: boolean; useEpisodeThumbnails: boolean; showUnairedNextUp: boolean; blurNextUp: boolean; showResumePromptOnLaunch: boolean; sortMode: 'default' | 'streaming_style' | 'split_upcoming'; clickAction?: 'stream' | 'details' | 'details_for_upcoming'; dismissedNextUpKeys: string[] };
+  continueWatching: { visible: boolean; style: 'card' | 'wide' | 'poster'; upNextFromFurthestEpisode: boolean; useEpisodeThumbnails: boolean; showUnairedNextUp: boolean; blurNextUp: boolean; showResumePromptOnLaunch: boolean; sortMode: 'default' | 'streaming_style' | 'split_upcoming'; clickAction?: 'stream' | 'details' | 'details_for_upcoming' };
   cardStyle: { animatedArtworkMode?: 'Off' | 'OnHover' | 'Always'; widthDp: number; heightDp: number; cornerRadiusDp: number; catalogLandscapeModeEnabled: boolean; hideLabelsEnabled: boolean; showLibraryBadge?: boolean; hoverPreviewEnabled: boolean; hoverPreviewOpenDelayMillis: number; hoverPreviewTrailerEnabled: boolean; hoverPreviewTrailerSoundEnabled: boolean; hoverPreviewTrailerStartSeconds: number; alwaysShowLandscapeClearlogo: boolean };
   cardDepth: { enabled: boolean; edgeStrength: number; sheenStrength: number; edgeCoverage: number; postersEnabled: boolean; continueWatchingEnabled: boolean; episodeCardsEnabled: boolean; castEnabled: boolean; trailersEnabled: boolean };
   appIcon?: { selected: string; changeFailed: boolean; options: string[] };
@@ -35,8 +34,7 @@ export function useAppearance() {
     setError('');
     try {
       await call(method, params);
-      const next = await refreshFeature<AppearanceSnapshot>('appearance');
-      return next;
+      return await refreshFeature<AppearanceSnapshot>('appearance');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not save this setting.');
       throw cause;

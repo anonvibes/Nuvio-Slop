@@ -56,7 +56,6 @@ html[data-input="gamepad"] .sidebar-layout .main-area * { scroll-margin-top: 40p
 .controller-glyph-b { color: #ff3b30; }
 .controller-glyph-x { color: #2899ff; }
 .controller-glyph-y { color: #ffc800; }
-.controller-glyph-menu { color: #fff; }
 /* PlayStation symbol colours: Circle red, Square pink, Triangle green. */
 .controller-glyph-ps-circle { color: #ff6b6b; }
 .controller-glyph-ps-square { color: #e599c6; }

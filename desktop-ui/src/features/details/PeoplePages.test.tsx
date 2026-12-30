@@ -15,7 +15,7 @@ class VisibleObserver {
 }
 
 const media = (id: string) => ({ id, type: 'movie', name: `Title ${id}`, poster: null, background: null, logo: null, description: null, releaseInfo: null, rating: null, genres: [] });
-const person = { tmdbId: 7, name: 'Ada Actor', biography: 'A life on screen.', birthday: '1970-01-01', deathday: null, placeOfBirth: 'Lagos', profilePhoto: null, knownFor: 'Acting', movieCredits: [media('m1')], tvCredits: [media('t1')], popularCredits: [media('m1'), media('t1')], latestCredits: [media('m1')], upcomingCredits: [media('t1')], creditSummary: '2 titles · since 2001' };
+const person = { tmdbId: 7, name: 'Ada Actor', biography: 'A life on screen.', birthday: '1970-01-01', deathday: null, placeOfBirth: 'Lagos', profilePhoto: null, movieCredits: [media('m1')], tvCredits: [media('t1')], popularCredits: [media('m1'), media('t1')], latestCredits: [media('m1')], upcomingCredits: [media('t1')], creditSummary: '2 titles · since 2001' };
 const entity = { header: { id: 3, kind: 'company', name: 'Studio One', logo: null, originCountry: 'US', secondaryLabel: null, description: 'Makes films.' }, rails: [{ mediaType: 'movie', railType: 'popular', currentPage: 1, hasMore: true, loading: false, items: [media('e1')] }] };
 
 const bridge = vi.hoisted(() => ({ person: null as unknown, entity: null as unknown, page: null as unknown, call: vi.fn() }));

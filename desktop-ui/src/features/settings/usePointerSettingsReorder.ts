@@ -116,11 +116,6 @@ export function usePointerSettingsReorder<T extends { key: string; isPinnedToTop
           window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', cancel);
           detach.current = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', cancel); };
         },
-        onPointerMove: event => { if (session.current?.pointerId !== event.pointerId) return; session.current.y = event.clientY; position(); },
-        onPointerUp: event => { if (session.current?.pointerId === event.pointerId) stop(false); },
-        onPointerCancel: () => stop(true),
-        // Moving the dragged row in the DOM releases capture; the window listeners keep the drag going.
-        onLostPointerCapture: () => {},
       },
     };
   }

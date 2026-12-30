@@ -42,10 +42,10 @@ describe('Kotlin DesktopControllerInput parity', () => {
     expect([...stickDirections(0.6, 0.7, new Set())]).toEqual(['Down']);
   });
 
-  it('emits right-stick scrolling and a final stop', () => {
+  it('emits right-stick scrolling only while the stick is pushed', () => {
     const state = new GamepadState();
     expect(state.update([pad({ axes: [0, 0, 0, 0.8] }) as unknown as Gamepad], 0)).toEqual([{ type: 'scroll', dx: 0, dy: 0.8 }]);
-    expect(state.update([pad({ axes: [0, 0, 0, 0.1] }) as unknown as Gamepad], 16)).toEqual([{ type: 'scroll', dx: 0, dy: 0 }]);
+    expect(state.update([pad({ axes: [0, 0, 0, 0.1] }) as unknown as Gamepad], 16)).toEqual([]);
     expect(state.update([pad() as unknown as Gamepad], 32)).toEqual([]);
   });
 });

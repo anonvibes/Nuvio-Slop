@@ -121,7 +121,6 @@ describe('DetailsHeroTrailer', () => {
     await waitFor(() => expect(play).toHaveBeenCalled());
     await waitFor(() => expect(document.querySelector('.detail-hero-trailer')).not.toHaveClass('is-paused'));
   });
-  // The pause button is commented out in DetailsHeroTrailer.tsx; re-enable this with it.
   it('fades back to the artwork when the trailer ends, then removes the player', async () => {
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     const onUiState = vi.fn();
@@ -136,13 +135,6 @@ describe('DetailsHeroTrailer', () => {
     expect(screen.queryByRole('button', { name: 'Mute trailer' })).toBeNull();
     await waitFor(() => expect(document.querySelector('video')).toBeNull(), { timeout: 2000 });
     expect(onUiState).toHaveBeenLastCalledWith('shown');
-  });
-  it('marks the layer paused so CSS can fade back to the artwork', async () => {
-    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
-    bridge.call.mockResolvedValue({ videoUrl: 'https://v/4.mp4', audioUrl: null });
-    render(<DetailsHeroTrailer type="movie" id="tt-layer" enabled />);
-    await waitFor(() => expect(document.querySelector('.detail-hero-trailer')).not.toBeNull());
-    expect(document.querySelector('.detail-hero-trailer')).not.toHaveClass('is-paused');
   });
   it('keeps the mute choice for the next title and after the app is reopened', async () => {
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);

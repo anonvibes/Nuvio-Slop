@@ -3,7 +3,7 @@ import { Compass, LoaderCircle } from 'lucide-react';
 import { BackButton } from '../../components/BackButton';
 import { useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { call, refreshFeature, useSelector } from '../../bridge';
-import type { Media } from '../../generated/contract';
+import type { Catalog } from '../../generated/contract';
 import { mediaKey, stableKeys } from '../../components/keys';
 import { EmptyState } from '../../components/EmptyState';
 import { InlineError } from '../../components/Status';
@@ -16,23 +16,10 @@ import { useLocale } from '../../i18n/strings';
 import { watchedRowTitle } from '../library/libraryLabels';
 import { requestWatchedArtwork } from '../library/watchedArtwork';
 
-type CatalogState = {
-  key: string | null;
-  source: string | null;
-  title: string;
-  subtitle: string;
-  contentType: string;
-  loading: boolean;
-  hasMore: boolean;
-  error: string | null;
-  items: Media[];
-  firstVisibleItemIndex: number;
-  firstVisibleItemScrollOffset: number;
-};
-const emptyCatalog: CatalogState = { key: null, source: null, title: 'Catalog', subtitle: '', contentType: '', loading: false, hasMore: false, error: null, items: [], firstVisibleItemIndex: 0, firstVisibleItemScrollOffset: 0 };
+const emptyCatalog: Catalog = { key: null, source: null, title: 'Catalog', subtitle: '', contentType: '', loading: false, hasMore: false, error: null, items: [] };
 
 export function CatalogPage() {
-  const snapshot = (useSelector((current) => current.catalog) as CatalogState | null) ?? emptyCatalog;
+  const snapshot = useSelector((current) => current.catalog) ?? emptyCatalog;
   const location = useLocation();
   const navigate = useNavigate();
   const { t } = useLocale();
@@ -92,9 +79,7 @@ export function CatalogPage() {
     const scroller = document.querySelector<HTMLElement>('.main-area');
     const node = grid.current;
     if (!scroller || !node) return;
-    const saved = navigationType === 'POP' ? readCatalogAnchor(context) ?? {
-      itemKey: null, index: catalog.firstVisibleItemIndex, offset: catalog.firstVisibleItemScrollOffset,
-    } : { itemKey: null, index: 0, offset: 0 };
+    const saved = navigationType === 'POP' ? readCatalogAnchor(context) ?? { itemKey: null, index: 0, offset: 0 } : { itemKey: null, index: 0, offset: 0 };
     restoring.current = true;
     let frame = 0;
     let done = false;

@@ -72,12 +72,11 @@ export function restoreMainScroll(
     if (done) return;
     done = true;
     cancelAnimationFrame(frame);
-    scroller.removeEventListener('wheel', interrupt);
-    scroller.removeEventListener('touchmove', interrupt);
-    scroller.removeEventListener('pointerdown', interrupt);
+    scroller.removeEventListener('wheel', finish);
+    scroller.removeEventListener('touchmove', finish);
+    scroller.removeEventListener('pointerdown', finish);
     scroller.removeEventListener('keydown', interruptKey);
   };
-  const interrupt = () => { finish(); };
   const interruptKey = (event: KeyboardEvent) => {
     if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) finish();
   };
@@ -87,9 +86,9 @@ export function restoreMainScroll(
     if (scroller.scrollTop >= target - 1 || performance.now() >= deadline) finish();
     else frame = requestAnimationFrame(tick);
   };
-  scroller.addEventListener('wheel', interrupt, { passive: true });
-  scroller.addEventListener('touchmove', interrupt, { passive: true });
-  scroller.addEventListener('pointerdown', interrupt, { passive: true });
+  scroller.addEventListener('wheel', finish, { passive: true });
+  scroller.addEventListener('touchmove', finish, { passive: true });
+  scroller.addEventListener('pointerdown', finish, { passive: true });
   scroller.addEventListener('keydown', interruptKey);
   frame = requestAnimationFrame(tick);
   return finish;

@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useSelector } from '../bridge';
 import { mainScroller } from '../navigation/scrollStore';
 import { startGamepadPolling, type GamepadDirection, type GamepadEvent, type PadLayout } from './gamepadInput';
-import { CONTENT_ZONE, GAMEPAD_SKIP, NAVIGATION_ZONE, activeScope, adjustSlider, isAdjustable, focusElement, focusables, initialTarget, isFocusable, isTextEntry, moveFocus, visualElement } from './spatialNavigation';
+import { CONTENT_ZONE, GAMEPAD_SKIP, NAVIGATION_ZONE, activeScope, adjustSlider, isAdjustable, focusElement, focusables, initialTarget, isFocusable, isTextEntry, keyEvent, moveFocus, visualElement } from './spatialNavigation';
 import { ControllerHintToolbar, hintsFor, type FocusKind } from './ControllerHintToolbar';
 import { loadControllerSoundPreference, playControllerSound } from './controllerSounds';
 import { GAMEPAD_SEARCH_EVENT, MAIN_TAB_EVENT } from './mainTabEvent';
@@ -16,12 +16,6 @@ const POINTER_GUARD_MS = 180;
 const ANALOG_SCROLL_SPEED = 22;
 const MAIN_TABS = ['/', '/search', '/library', '/calendar', '/settings'];
 
-
-function keyEvent(target: EventTarget, key: string): KeyboardEvent {
-  const event = new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true });
-  target.dispatchEvent(event);
-  return event;
-}
 
 function focused(): HTMLElement | null {
   const element = document.activeElement;
@@ -64,7 +58,6 @@ export function GamepadNavigation() {
   const lastInput = useRef(0);
   const lastContentFocus = useRef<HTMLElement | null>(null);
   const pressTarget = useRef<HTMLElement | null>(null);
-  const heldTarget = useRef<HTMLElement | null>(null);
   /** The slider A grabbed: Left/Right change it until B or A lets go. */
   const adjusting = useRef<HTMLElement | null>(null);
   const [adjustingSlider, setAdjustingSlider] = useState(false);
@@ -123,13 +116,11 @@ export function GamepadNavigation() {
         pressTarget.current = null;
         if (!target || !target.isConnected) return;
         if (event.type === 'hold') {
-          pressTarget.current = null;
-          heldTarget.current = target;
           playControllerSound('select');
           longPress(target);
           return;
         }
-        if (event.held || heldTarget.current === target) { heldTarget.current = null; return; }
+        if (event.held) return;
         playControllerSound('select');
         if (isAdjustable(target)) { setAdjusting(adjusting.current === target ? null : target); return; }
         if (target instanceof HTMLSelectElement) { try { target.showPicker(); } catch { target.click(); } return; }
@@ -140,7 +131,6 @@ export function GamepadNavigation() {
 
       switch (event.button) {
         case 'A': {
-          heldTarget.current = null;
           if (!currentInScope) { pressTarget.current = null; const first = initialTarget(scope); if (first) { focusElement(first); playControllerSound('navigate'); } return; }
           pressTarget.current = currentInScope;
           return;
@@ -201,7 +191,6 @@ export function GamepadNavigation() {
           if (currentInScope?.closest(NAVIGATION_ZONE)) focusContent(); else focusNavigation();
           return;
         }
-        default:
       }
     };
 

@@ -1,18 +1,8 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useRetainedDecodedImage } from './useRetainedDecodedImage';
+import { FakeImage, images } from '../testImages';
 
-const images: FakeImage[] = [];
-class FakeImage {
-  onload: (() => void) | null = null;
-  onerror: (() => void) | null = null;
-  src = '';
-  decoding = '';
-  complete = false;
-  naturalWidth = 0;
-  decode = vi.fn(async () => {});
-  constructor() { images.push(this); }
-}
 beforeEach(() => { images.length = 0; vi.stubGlobal('Image', FakeImage); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 async function loaded(image: FakeImage) { await act(async () => { image.onload?.(); }); }

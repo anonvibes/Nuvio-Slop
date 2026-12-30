@@ -33,7 +33,6 @@ import './home.css';
 import './homeParity.css';
 
 type HomeExtras = {
-  loading: boolean;
   source: string;
   continueWatching: ContinueItem[];
   upcoming: ContinueItem[];
@@ -58,7 +57,6 @@ const isCloudItem = (item: { parentMetaType: string }) => item.parentMetaType.to
 const homeViewPositions=new Map<string,{scrollTop:number;heroIndex:number}>();
 const consumedHomeScrollResets=new Set<string>();
 // Mirrors HOME_HERO_ITEM_LIMIT in HomeRepository.
-const MAX_HERO_ITEMS = 8;
 export function HomePage() {
   const home = useSelector((current) => current.home);
   const addons = useSelector((current) => current.addons) ?? [];
@@ -85,7 +83,7 @@ export function HomePage() {
     const retained = first && items.find(item => item.type === first.type && item.id === first.id);
     setFeaturedSnapshot({ profileId, source: home.hero, items: retained ? [retained, ...items.filter(item => item !== retained)] : items });
   }
-  const heroItems = (featuredSnapshot.profileId === profileId ? featuredSnapshot.items : []).slice(0, MAX_HERO_ITEMS);
+  const heroItems = (featuredSnapshot.profileId === profileId ? featuredSnapshot.items : []);
   const viewKey=String(profileId??'default');
   const [heroIndex, setHeroIndex] = useState(()=>homeViewPositions.get(viewKey)?.heroIndex??0);
   const heroIndexRef=useRef(heroIndex);heroIndexRef.current=heroIndex;
@@ -94,7 +92,6 @@ export function HomePage() {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [extrasSnapshotState, setExtrasSnapshotState] = useState<{ profileId: number | null; settled: boolean }>({ profileId: null, settled: false });
   const generation = useRef(0);
-  const swipeStart = useRef<number | null>(null);
   const heroDrag = useRef<{ startX: number; dx: number; dragging: boolean; prevX: number; prevT: number; lastX: number; lastT: number } | null>(null);
   const heroBgRef = useRef<HTMLDivElement>(null);
   const heroCopyRef = useRef<HTMLDivElement>(null);
@@ -247,10 +244,10 @@ export function HomePage() {
     <HomeActivity viewKey={viewKey} locationKey={location.key} resetScroll={resetHomeScroll} heroIndexRef={heroIndexRef} heroIndex={heroIndex} heroKey={heroKey} settledHero={settledHero} heroActive={heroActive} heroDragging={heroDragging||heroTrailerOn} heroCount={heroItems.length} setHeroIndex={setHeroIndex} onError={setActionError} />
     {hero && appearance?.home.heroEnabled!==false && <section ref={heroElement} className="home-hero" tabIndex={0} aria-label="Featured titles" aria-roledescription="carousel" onKeyDown={event=>{if(event.key==='ArrowRight'){event.preventDefault();moveHero(1);}if(event.key==='ArrowLeft'){event.preventDefault();moveHero(-1);}}}
       onClickCapture={event=>{if(heroSuppressedClick.current){heroSuppressedClick.current=false;event.preventDefault();event.stopPropagation();}}}
-      onPointerDown={event=>{heroSuppressedClick.current=false;if(event.button!==0||(event.target as HTMLElement).closest('button'))return;const now=performance.now();heroDrag.current={startX:event.clientX,dx:0,dragging:false,prevX:event.clientX,prevT:now,lastX:event.clientX,lastT:now};swipeStart.current=event.clientX;setHeroDragging(true);try{event.currentTarget.setPointerCapture(event.pointerId);}catch{/* noop */}}}
+      onPointerDown={event=>{heroSuppressedClick.current=false;if(event.button!==0||(event.target as HTMLElement).closest('button'))return;const now=performance.now();heroDrag.current={startX:event.clientX,dx:0,dragging:false,prevX:event.clientX,prevT:now,lastX:event.clientX,lastT:now};setHeroDragging(true);try{event.currentTarget.setPointerCapture(event.pointerId);}catch{/* noop */}}}
       onPointerMove={event=>{const drag=heroDrag.current;if(!drag)return;const now=performance.now();drag.dx=event.clientX-drag.startX;drag.prevX=drag.lastX;drag.prevT=drag.lastT;drag.lastX=event.clientX;drag.lastT=now;if(!drag.dragging&&Math.abs(drag.dx)>8)drag.dragging=true;if(drag.dragging)applyHeroDrag(drag.dx,false);}}
-      onPointerUp={event=>{const drag=heroDrag.current;heroDrag.current=null;swipeStart.current=null;setHeroDragging(false);if(!drag||!drag.dragging){applyHeroDrag(0,true);return;}const width=event.currentTarget.clientWidth||1;const dt=Math.max(1,performance.now()-drag.prevT);const velocity=(event.clientX-drag.prevX)/dt;const fling=Math.abs(drag.dx)<24?0:velocity<-0.5?1:velocity>0.5?-1:0;const advance=drag.dx<-Math.max(60,width*0.15)||fling===1?1:drag.dx>Math.max(60,width*0.15)||fling===-1?-1:0;if(advance!==0){heroSuppressedClick.current=true;applyHeroDrag(0,true);moveHero(advance);}else applyHeroDrag(0,true);}}
-      onPointerCancel={()=>{heroDrag.current=null;swipeStart.current=null;setHeroDragging(false);applyHeroDrag(0,true);}}>
+      onPointerUp={event=>{const drag=heroDrag.current;heroDrag.current=null;setHeroDragging(false);if(!drag||!drag.dragging){applyHeroDrag(0,true);return;}const width=event.currentTarget.clientWidth||1;const dt=Math.max(1,performance.now()-drag.prevT);const velocity=(event.clientX-drag.prevX)/dt;const fling=Math.abs(drag.dx)<24?0:velocity<-0.5?1:velocity>0.5?-1:0;const advance=drag.dx<-Math.max(60,width*0.15)||fling===1?1:drag.dx>Math.max(60,width*0.15)||fling===-1?-1:0;if(advance!==0){heroSuppressedClick.current=true;applyHeroDrag(0,true);moveHero(advance);}else applyHeroDrag(0,true);}}
+      onPointerCancel={()=>{heroDrag.current=null;setHeroDragging(false);applyHeroDrag(0,true);}}>
       <HeroBackdrop key={`${hero.type}:${hero.id}`} elementRef={heroBgRef} url={hero.background} onSettled={onHeroSettled} />
       <HeroTrailer key={`trailer:${hero.type}:${hero.id}`} host={heroElement} type={hero.type} id={hero.id} blocked={heroDragging||!heroActive} onActiveChange={setHeroTrailerOn} />
       <div className="home-hero-top-fade"/><div className="home-hero-side-fade"/><div className="home-hero-bottom-fade"/>
@@ -316,7 +313,6 @@ function HeroTrailer({ host, type, id, blocked, onActiveChange }: { host: RefObj
   return <div className="home-hero-trailer"><HoverTrailer ownerId={`hero:${type}:${id}`} type={type} id={id} soundEnabled={card.hoverPreviewTrailerSoundEnabled} startSeconds={card.hoverPreviewTrailerStartSeconds} onReady={() => {}} onDone={() => setPlaying(false)} /></div>;
 }
 
-/** Visibility changes only update lifecycle work, not the retained Home content. */
 // Resize only this small controller, not the retained Home content tree.
 function HomeViewportMetrics({ host }: { host: RefObject<HTMLDivElement | null> }) {
   const active = useContext(HomeVisibility);
@@ -344,6 +340,7 @@ function applyHomeViewportMetrics(element: HTMLDivElement, width: number, height
   }
 }
 
+/** Visibility changes only update lifecycle work, not the retained Home content. */
 function HomeActivity({ viewKey, locationKey, resetScroll, heroIndexRef, heroIndex, heroKey, settledHero, heroActive, heroDragging, heroCount, setHeroIndex, onError }: {
   viewKey: string; locationKey: string; resetScroll: boolean; heroIndexRef: RefObject<number>;
   heroIndex: number; heroKey: string; settledHero: string | null; heroActive: boolean; heroDragging: boolean; heroCount: number;

@@ -17,11 +17,12 @@ export function useDraftController() { return useContext(DraftContext); }
 type DraftInputProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'defaultValue' | 'onChange'> & {
   value: string;
   onCommit: (value: string) => void | Promise<void>;
-  commitDelay?: number;
 };
 
+const COMMIT_DELAY_MS = 500;
+
 /** Local typing with serialized, awaitable commits. Failed text remains available for retry. */
-export function DraftInput({ value, onCommit, commitDelay = 500, onBlur, onKeyDown, ...rest }: DraftInputProps) {
+export function DraftInput({ value, onCommit, onBlur, onKeyDown, ...rest }: DraftInputProps) {
   const controller = useDraftController();
   const [draft, setDraft] = useState(value);
   const [error, setError] = useState('');
@@ -73,7 +74,7 @@ export function DraftInput({ value, onCommit, commitDelay = 500, onBlur, onKeyDo
   }, [value]);
   const schedule = () => {
     clearTimer();
-    timer.current = window.setTimeout(() => { void flushRef.current().catch(() => {}); }, commitDelay);
+    timer.current = window.setTimeout(() => { void flushRef.current().catch(() => {}); }, COMMIT_DELAY_MS);
   };
   return <><input {...rest} value={draft} aria-invalid={error ? true : rest['aria-invalid']}
     onCompositionStart={() => { composing.current = true; clearTimer(); }}

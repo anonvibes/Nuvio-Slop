@@ -95,8 +95,6 @@ export const Poster = memo(function Poster({ item, compact = false, onClick, sho
   const posterLoaded = normalizedPoster !== null && posterLoadedUrl === normalizedPoster;
   useEffect(() => {
     let active = true;
-    const fallbackPoster = item.rawPoster ?? item.poster;
-  const initialPoster = (shouldResolve ? resolvedPosterUrls.get(posterResolveKey) : undefined) ?? (shouldResolve ? item.poster : fallbackPoster);
     setPoster(initialPoster);
     setPosterLoadedUrl(initialPoster && loadedPosterUrls.has(normalizePosterUrl(initialPoster)) ? normalizePosterUrl(initialPoster) : null);
     if (shouldResolve) void call<{url:string|null}>('posters.resolve', {id:item.id,type:item.type,screen,shape:landscape?'landscape':'poster'}).then(result => { if(active && result.url){rememberResolvedPoster(posterResolveKey,result.url);const resolved=normalizePosterUrl(result.url);setPoster(result.url);setPosterLoadedUrl(loadedPosterUrls.has(resolved)?resolved:null);} }).catch(() => {});

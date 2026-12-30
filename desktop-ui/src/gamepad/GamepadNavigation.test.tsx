@@ -72,7 +72,7 @@ describe('gamepad navigation in the React shell', () => {
     expect(document.activeElement).toBe(screen.getByRole('link', { name: 'Home' }));
   });
 
-  it('activates with A and leaves controller mode on real mouse movement', () => {
+  it('activates with A and stays in controller mode on untrusted mouse movement', () => {
     mount();
     const one = screen.getByRole('button', { name: 'One' });
     const click = vi.fn(); one.addEventListener('click', click);

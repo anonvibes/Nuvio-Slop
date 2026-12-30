@@ -34,10 +34,9 @@ async function commitEditorDraft(method: string, params: Record<string, unknown>
   await featureAction(method, params, 'collectionEditor');
 }
 
-async function featureAction<T>(method: string, params: Record<string, unknown>, topic: string): Promise<T | undefined> {
-  const result = await call<T>(method, params);
-  await refreshFeature(topic, topic === 'collectionEditor' ? 'collections.editor.snapshot' : topic === 'folderDetail' ? 'collections.folder.snapshot' : 'collections.snapshot');
-  return result;
+async function featureAction(method: string, params: Record<string, unknown>, topic: 'collectionEditor' | 'folderDetail') {
+  await call(method, params);
+  await refreshFeature(topic, topic === 'collectionEditor' ? 'collections.editor.snapshot' : 'collections.folder.snapshot');
 }
 function sourceName(source: Source) {
   if (source.provider === 'tmdb') return `TMDB · ${source.title || source.tmdbSourceType || 'Collection'}`;
@@ -119,12 +118,9 @@ function CollectionEditorContent() {
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const editor = useFeatureSnapshot<Editor>('collectionEditor');
   const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
-  const openKey = useRef('');
   useEffect(() => {
     const key = collectionId === 'new' ? null : collectionId;
-    if (openKey.current === (key ?? 'new')) return; openKey.current = key ?? 'new';
     void featureAction('collections.editor.open', { collectionId: key }, 'collectionEditor').catch((e) => setError(e instanceof Error ? e.message : String(e)));
-    return () => { openKey.current = ''; };
   }, [collectionId]);
   const act = async (method: string, params: Record<string, unknown> = {}) => { setError(''); try {
     if (method.endsWith('.cancel') || method.endsWith('.cancelFolder')) drafts.cancel();
@@ -151,50 +147,40 @@ function CollectionEditorContent() {
     setFolderDrag({ id, from: index, startY: event.clientY, dy: 0, over: index });
     const handle = event.currentTarget;
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    // Where the dragged row would land; unchanged while the list is not mounted.
+    const dropIndexAt = (from: number, pointerY: number) => {
+      const list = folderListRef.current;
+      if (!list) return from;
+      const midpoints = [...list.querySelectorAll<HTMLElement>('.editor-folder-row')].map((row) => {
+        const bounds = row.getBoundingClientRect();
+        return bounds.top + bounds.height / 2;
+      });
+      const index = folderDropIndex(midpoints, pointerY);
+      // Dropping below the dragged row counts its own slot; adjust.
+      return index > from ? index - 1 : index;
+    };
+    const stop = () => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', up);
+      handle.removeEventListener('pointercancel', cancel);
+      folderDragRef.current = null;
+      setFolderDrag(null);
+    };
     const move = (moveEvent: PointerEvent) => {
       const drag = folderDragRef.current;
       if (!drag) return;
       const dy = moveEvent.clientY - drag.startY;
-      const list = folderListRef.current;
-      let over = drag.from;
-      if (list) {
-        const midpoints = [...list.querySelectorAll<HTMLElement>('.editor-folder-row')].map((row) => {
-          const bounds = row.getBoundingClientRect();
-          return bounds.top + bounds.height / 2;
-        });
-        over = folderDropIndex(midpoints, moveEvent.clientY);
-        if (over > drag.from) over -= 1;
-      }
+      const over = dropIndexAt(drag.from, moveEvent.clientY);
       setFolderDrag({ ...drag, dy: reduced ? 0 : dy, over });
     };
     const up = (upEvent: PointerEvent) => {
-      handle.removeEventListener('pointermove', move);
-      handle.removeEventListener('pointerup', up);
-      handle.removeEventListener('pointercancel', cancel);
       const drag = folderDragRef.current;
-      folderDragRef.current = null;
-      setFolderDrag(null);
+      stop();
       if (!drag) return;
-      const list = folderListRef.current;
-      let to = drag.from;
-      if (list) {
-        const midpoints = [...list.querySelectorAll<HTMLElement>('.editor-folder-row')].map((row) => {
-          const bounds = row.getBoundingClientRect();
-          return bounds.top + bounds.height / 2;
-        });
-        to = folderDropIndex(midpoints, upEvent.clientY);
-        // Dropping below the dragged row counts its own slot; adjust.
-        if (to > drag.from) to -= 1;
-      }
+      const to = dropIndexAt(drag.from, upEvent.clientY);
       if (to !== drag.from) void act('collections.editor.moveFolder', { from: drag.from, to });
     };
-    const cancel = () => {
-      handle.removeEventListener('pointermove', move);
-      handle.removeEventListener('pointerup', up);
-      handle.removeEventListener('pointercancel', cancel);
-      folderDragRef.current = null;
-      setFolderDrag(null);
-    };
+    const cancel = () => stop();
     handle.addEventListener('pointermove', move);
     handle.addEventListener('pointerup', up);
     handle.addEventListener('pointercancel', cancel);

@@ -66,8 +66,7 @@ export function ProfilePinManager({ profile, action, passwordRecovery = false, o
   profile: { id: number; name: string; locked?: boolean }; action: 'set' | 'clear'; passwordRecovery?: boolean;
   onClose: () => void; onDone: () => void | Promise<void>;
 }) {
-  const [step, setStep] = useState(passwordRecovery ? 'password' : action === 'set' && profile.locked ? 'current' : action);
-  const [currentPin, setCurrentPin] = useState<string | undefined>();
+  const [step, setStep] = useState(passwordRecovery ? 'password' : action);
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -80,10 +79,7 @@ export function ProfilePinManager({ profile, action, passwordRecovery = false, o
     finally { setBusy(false); }
   }
   if (step === 'password') return <Dialog label="Remove PIN with account password" className="profile-pin-dialog" onClose={() => { if (!busy) onClose(); }}><form onSubmit={(event) => void recover(event)}><h2>Forgot PIN?</h2><p className="muted">Enter your account password to remove the PIN for {profile.name}.</p><label>Account password<input autoFocus type="password" autoComplete="current-password" value={password} disabled={busy} onChange={(event) => setPassword(event.target.value)} /></label>{error && <p className="form-error" role="alert">{error}</p>}<div className="dialog-actions"><button type="button" className="button secondary" disabled={busy} onClick={onClose}>Cancel</button><button className="button primary" disabled={busy || !password}>{busy ? 'Removing…' : 'Remove PIN'}</button></div></form></Dialog>;
-  return <PinEntryDialog key={step} profileName={step === 'current' || step === 'clear' ? 'Enter current PIN' : 'Enter new PIN'} onClose={onClose} onForgotPin={step !== 'set' ? () => setStep('password') : undefined} onVerify={pin => call<PinResult>(`profiles.pin.${step === 'current' ? 'verify' : step}`, { id: profile.id, ...(step === 'clear' ? { currentPin: pin } : { pin, ...(currentPin ? { currentPin } : {}) }) })} onVerified={async pin => {
-    if (step === 'current') { setCurrentPin(pin); setStep('set'); }
-    else await completed();
-  }} />;
+  return <PinEntryDialog key={step} profileName={step === 'clear' ? 'Enter current PIN' : 'Enter new PIN'} onClose={onClose} onForgotPin={step !== 'set' ? () => setStep('password') : undefined} onVerify={pin => call<PinResult>(`profiles.pin.${step}`, { id: profile.id, ...(step === 'clear' ? { currentPin: pin } : { pin }) })} onVerified={completed} />;
 }
 
 export function ProfileUnlockDialog({ profile, onSelected, onClose }: {

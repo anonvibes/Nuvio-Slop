@@ -9,12 +9,4 @@ describe('stable list keys', () => {
   it('disambiguates only true duplicates', () => {
     expect(stableKeys(['a', 'a', 'b', 'a'], (i) => i)).toEqual(['a', 'a#2', 'b', 'a#3']);
   });
-
-  it('keeps keys stable under reorder', () => {
-    const keyOf = (i: { t: string; id: string }) => mediaKey(i.t, i.id);
-    const before = stableKeys([{ t: 'm', id: '1' }, { t: 'm', id: '2' }], keyOf);
-    const after = stableKeys([{ t: 'm', id: '2' }, { t: 'm', id: '1' }], keyOf);
-    expect([...after].sort()).toEqual([...before].sort());
-    expect(after).toContain('m:1');
-  });
 });

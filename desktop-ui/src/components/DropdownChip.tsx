@@ -77,7 +77,3 @@ export function DropdownChip({ label, selectedKey, options, enabled = true, aria
     )}
   </div>;
 }
-
-export function dropdownChipOptions(options: Array<[string, string]>): DropdownChipOption[] {
-  return options.map(([key, label]) => ({ key, label }));
-}

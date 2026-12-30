@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useNavigationType, useParams } from 'react-router-dom';
 import { BackButton } from '../../components/BackButton';
+import { PersonFact, initials } from './personShared';
 import { FullscreenButton } from '../../components/FullscreenButton';
 import { Poster } from '../../components/Poster';
 import { PosterLoadingCard } from '../../components/PosterLoadingCard';
@@ -19,7 +20,7 @@ import './person.css';
 type PersonDetail = {
   tmdbId: number; name: string; biography: string | null; birthday: string | null;
   deathday: string | null; placeOfBirth: string | null; profilePhoto: string | null;
-  knownFor: string | null; movieCredits: Media[]; tvCredits: Media[];
+  movieCredits: Media[]; tvCredits: Media[];
   popularCredits: Media[]; latestCredits: Media[]; upcomingCredits: Media[]; creditSummary: string;
 };
 
@@ -122,7 +123,6 @@ export function PersonPage() {
     const finish = () => { if (window.history.length > 1) navigate(-1); else navigate(state?.origin ?? '/'); };
     returnPersonAvatar(photoRef.current, state?.sourceKey, finish, state?.sourceRailScrollLeft);
   };
-  const openMedia = (item: Media) => navigate(`/details/${encodeURIComponent(item.type)}/${encodeURIComponent(item.id)}`);
 
   return <div ref={pageRef} className="person-page" onScroll={(event) => {
     const progress = Math.min(1, event.currentTarget.scrollTop / 220);
@@ -133,7 +133,7 @@ export function PersonPage() {
     {error && !person ? <div className="person-error"><h1>Something went wrong</h1><InlineError message={error} onRetry={() => setRetry((value) => value + 1)} /></div> : <div className="person-columns" aria-busy={loading}>
       <aside ref={sidebarRef} className="person-identity" aria-label="Personal information">
         <div className="person-avatar-halo"><div ref={photoRef} className="person-avatar" style={{ transformOrigin: 'top left' }}>
-          {photo && !photoFailed ? <img src={photo} alt={name} onError={() => setPhotoFailed(true)} /> : <span aria-hidden="true">{initials(name)}</span>}
+          {photo && !photoFailed ? <img src={photo} alt={name} onError={() => setPhotoFailed(true)} /> : <span aria-hidden="true">{initials(name) || '?'}</span>}
         </div></div>
         {name && <h1>{name}</h1>}
         {loading ? <div className="person-facts person-skeleton" role="status" aria-label="Loading person details"><span /><span /><span /><span /><span /></div> : person && <>
@@ -149,9 +149,9 @@ export function PersonPage() {
       </aside>
       <div ref={creditsRef} className="person-credits" aria-label="Filmography">
         {loading ? <div className="person-loading-rails" aria-hidden="true">{[0, 1, 2].map((row) => <section className="person-rail" key={row}><span className="person-heading-skeleton" /><div className="shelf-track">{[0, 1, 2, 3, 4].map((card) => <PosterLoadingCard key={card} />)}</div></section>)}</div> : person && <div className="person-credits-arrive">
-          <PersonRail title="Popular" items={person.popularCredits ?? []} onOpen={openMedia} />
-          <PersonRail title="Latest" items={person.latestCredits ?? []} onOpen={openMedia} />
-          <PersonRail title="Upcoming" items={person.upcomingCredits ?? []} onOpen={openMedia} />
+          <PersonRail title="Popular" items={person.popularCredits ?? []} />
+          <PersonRail title="Latest" items={person.latestCredits ?? []} />
+          <PersonRail title="Upcoming" items={person.upcomingCredits ?? []} />
           {!person.movieCredits.length && !person.tvCredits.length && <EmptyState title="No credits found" message="No movie or TV credits were returned for this person." icon={<UserRound size={22} />} />}
         </div>}
       </div>
@@ -159,15 +159,11 @@ export function PersonPage() {
   </div>;
 }
 
-function PersonRail({ title, items, onOpen }: { title: string; items: Media[]; onOpen: (item: Media) => void }) {
+function PersonRail({ title, items }: { title: string; items: Media[] }) {
   if (!items.length) return null;
-  return <section className="person-rail"><h2>{title}</h2><HorizontalRail label={title}>{items.map((item) => <Poster key={`${item.type}:${item.id}`} item={item} onClick={() => onOpen(item)} />)}</HorizontalRail></section>;
+  return <section className="person-rail"><h2>{title}</h2><HorizontalRail label={title}>{items.map((item) => <Poster key={`${item.type}:${item.id}`} item={item} />)}</HorizontalRail></section>;
 }
 
-function PersonFact({ label, value }: { label: string; value: string }) {
-  return <div className="person-fact"><h2>{label}</h2><p>{value}</p></div>;
-}
-function initials(name: string) { return name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase() || '?'; }
 function birthLine(birthday: string, deathday: string | null) {
   const birth = new Date(`${birthday}T00:00:00`);
   if (!Number.isFinite(birth.getTime())) return birthday;

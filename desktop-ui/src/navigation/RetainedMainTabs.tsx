@@ -14,9 +14,9 @@ export type RootTab = 'home' | 'search' | 'library' | 'settings';
 const TAB_ORDER: readonly RootTab[] = ['home', 'search', 'library', 'settings'];
 
 /**
- * The four real main tabs. Sub-pages such as Downloads, details, streams and
- * playback are not retained: only the screens the top-bar pill switches
- * between keep their component tree and effects.
+ * The four retained main tabs. Only these keep their component tree and
+ * effects; Calendar and sub-pages such as Downloads, details, streams and
+ * playback do not.
  */
 export function rootTabForPath(pathname: string): RootTab | null {
   if (pathname === '/') return 'home';
@@ -95,15 +95,13 @@ function RetainedTab({ tab, active, children }: { tab: RootTab; active: boolean;
 export function RetainedMainTabs({ focusRequested, onFocusHandled }: { focusRequested: boolean; onFocusHandled: () => void }) {
   const location = useLocation();
   const active = rootTabForPath(location.pathname);
-  const visited = useRef<Set<RootTab>>(new Set());
   const locations = useRef<Partial<Record<RootTab, Location>>>({});
   if (active) {
-    visited.current.add(active);
     locations.current[active] = location;
   }
   return <>{TAB_ORDER.map(tab => {
     const cached = locations.current[tab];
-    if (!cached || !visited.current.has(tab)) return null;
+    if (!cached) return null;
     return <RetainedTab key={tab} tab={tab} active={active === tab}>
       <TabScreen
         tab={tab}

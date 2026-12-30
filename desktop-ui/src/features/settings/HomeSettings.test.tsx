@@ -57,18 +57,13 @@ describe('Kotlin Home Layout parity', () => {
     await waitFor(() => expect(state.update).toHaveBeenCalledWith('homePreferences.setHeroSourceEnabled', { key: 'Popular movies', enabled: false }));
   });
   it('moves by stable keys and blocks movement into pinned collections', async () => {
-    page(); fireEvent.keyDown(screen.getByLabelText('Reorder Popular movies'), { key: 'ArrowUp' });
+    page();
+    // Native HTML drag would fire pointercancel and end the pointer reorder.
+    expect(screen.getByLabelText('Reorder Popular movies')).toHaveAttribute('draggable', 'false');
+    fireEvent.keyDown(screen.getByLabelText('Reorder Popular movies'), { key: 'ArrowUp' });
     expect(state.update).not.toHaveBeenCalled();
     fireEvent.keyDown(screen.getByLabelText('Reorder Popular movies'), { key: 'ArrowDown' });
     await waitFor(() => expect(state.update).toHaveBeenCalledWith('homePreferences.move', { key: 'Popular movies', targetKey: 'Popular series' }));
-  });
-  it('moves catalogs through Kotlin without exposing internal keys and never starts a native drag', async () => {
-    page();
-    const handle = screen.getByLabelText('Reorder Popular movies');
-    // Native HTML drag would fire pointercancel and end the pointer reorder.
-    expect(handle).toHaveAttribute('draggable', 'false');
-    fireEvent.keyDown(handle, { key: 'ArrowDown' });
-    await waitFor(() => expect(state.update).toHaveBeenCalledWith('homePreferences.move', expect.objectContaining({ key: 'Popular movies' })));
   });
   it('shows the native pinned explanation and keeps collection names read-only', () => {
     page(); fireEvent.click(screen.getByLabelText('Pinned Pinned collection'));

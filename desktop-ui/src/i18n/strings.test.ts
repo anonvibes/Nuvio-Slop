@@ -3,7 +3,7 @@ import { cleanup } from '@testing-library/react';
 import arTables from '../generated/locales/ar.json';
 import manifest from '../generated/locales/manifest.json';
 import {
-  formatBytes, formatCount, formatDate, formatPattern, isRtl, loadLocale, pickLocale, translate, translatePlural,
+  formatPattern, isRtl, loadLocale, pickLocale, translate, translatePlural,
 } from './strings';
 
 afterEach(cleanup);
@@ -51,19 +51,11 @@ describe('pattern formatting', () => {
   });
 });
 
-describe('plurals and locale-aware values', () => {
+describe('plurals and catalog', () => {
   it('selects quantity forms with English fallback', () => {
     expect(translatePlural('en', 'details_season_count', 1)).toContain('1');
     expect(translatePlural('en', 'details_season_count', 5)).toContain('5');
     expect(translatePlural('en', 'missing_plural_xyz', 3)).toBe('missing_plural_xyz');
-  });
-
-  it('formats numbers, sizes, and dates per locale', () => {
-    expect(formatCount('en', 1234567)).toBe('1,234,567');
-    expect(formatBytes('en', 2 * 1024 ** 3)).toBe('2.0 GB');
-    expect(formatBytes('en', 512 * 1024 ** 2)).toBe('512 MB');
-    expect(formatDate('en', '2026-03-04')).toContain('2026');
-    expect(formatDate('en', null)).toBe('');
   });
 
   it('generates the catalog from canonical Kotlin resources', () => {

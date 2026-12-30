@@ -101,7 +101,6 @@ export function readPads(pads: ReadonlyArray<PadLike | null>, held: ReadonlySet<
 export class GamepadState {
   private buttons = new Map<GamepadButton, { since: number; held: boolean }>();
   private held = new Map<GamepadDirection, number>();
-  private scrolling = false;
 
   get heldDirections(): ReadonlySet<GamepadDirection> { return new Set(this.held.keys()); }
 
@@ -126,17 +125,11 @@ export class GamepadState {
         events.push({ type: 'navigate', direction, repeat: true });
       }
     }
-    if (frame.scrollX !== 0 || frame.scrollY !== 0) {
-      this.scrolling = true;
-      events.push({ type: 'scroll', dx: frame.scrollX, dy: frame.scrollY });
-    } else if (this.scrolling) {
-      this.scrolling = false;
-      events.push({ type: 'scroll', dx: 0, dy: 0 });
-    }
+    if (frame.scrollX !== 0 || frame.scrollY !== 0) events.push({ type: 'scroll', dx: frame.scrollX, dy: frame.scrollY });
     return events;
   }
 
-  reset() { this.buttons.clear(); this.held.clear(); this.scrolling = false; }
+  reset() { this.buttons.clear(); this.held.clear(); }
 }
 
 /**

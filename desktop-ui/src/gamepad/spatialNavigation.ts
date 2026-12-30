@@ -180,6 +180,12 @@ export function isAdjustable(element: Element | null): boolean {
 
 const valueSetter = typeof HTMLInputElement !== 'undefined' ? Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set : undefined;
 
+export function keyEvent(target: EventTarget, key: string): KeyboardEvent {
+  const event = new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true });
+  target.dispatchEvent(event);
+  return event;
+}
+
 /**
  * Moves a grabbed slider one step. A range input gets its value set natively (so React's
  * onChange sees it) and a key-up, which is when the settings sliders save, like the keyboard.
@@ -188,9 +194,7 @@ const valueSetter = typeof HTMLInputElement !== 'undefined' ? Object.getOwnPrope
 export function adjustSlider(element: HTMLElement, direction: 'Left' | 'Right'): boolean {
   const key = `Arrow${direction}`;
   if (!(element instanceof HTMLInputElement)) {
-    const event = new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true });
-    element.dispatchEvent(event);
-    return event.defaultPrevented;
+    return keyEvent(element, key).defaultPrevented;
   }
   const step = Number(element.step) || 1;
   const min = element.min === '' ? 0 : Number(element.min);

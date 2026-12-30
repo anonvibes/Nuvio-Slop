@@ -21,8 +21,6 @@ type T = ReturnType<typeof useLocale>['t'];
 
 export const DOWNLOADS_PATH = '/library/downloads';
 const BULK = '__bulk__';
-const WATCHED_KEY = 'episodes_cd_watched';
-const DETAILS_KEY = 'cw_action_go_to_details';
 export const downloadsShowPath = (showId: string) => `${DOWNLOADS_PATH}/show/${encodeURIComponent(showId)}`;
 
 /** "1.2 GB" / "340.5 MB" / "12 B", truncated to one decimal like the Kotlin screen. */
@@ -81,7 +79,6 @@ function displaySubtitle(item: DownloadItem, t: T) {
   const title = displayTitle(item);
   return [
     t('compose_player_episode_code_full', [item.seasonNumber!, item.episodeNumber!]),
-    item.episodeTitle?.trim() && item.episodeTitle.trim() !== title ? item.episodeTitle.trim() : null,
     item.title.trim() && item.title.trim() !== title ? item.title.trim() : null,
   ].filter(Boolean).join(' • ');
 }
@@ -224,11 +221,11 @@ function DownloadRow({ item, inShow, busy, t, onPlay, onPause, onResume, onRetry
       <div className="downloads-row-copy">
         <strong>{title}</strong>
         {subtitle && <small>{subtitle}</small>}
-        <span className={`downloads-row-status ${item.status === 'failed' ? 'failed' : ''}`.trim()}>{statusText(item, t)}{item.status === 'completed' && item.watched ? `${SEPARATOR}${t(WATCHED_KEY)}` : ''}</span>
+        <span className={`downloads-row-status ${item.status === 'failed' ? 'failed' : ''}`.trim()}>{statusText(item, t)}{item.status === 'completed' && item.watched ? `${SEPARATOR}${t('episodes_cd_watched')}` : ''}</span>
       </div>
       <div className="downloads-row-actions" onClick={event => event.stopPropagation()}>
         <button className="icon-button" type="button" aria-label={action.label} title={action.label} disabled={busy || (action.run === onPlay && !item.playable)} onClick={action.run}>{action.icon}</button>
-        <button className="icon-button" type="button" aria-label={`${t(DETAILS_KEY)} ${title}`} title={t(DETAILS_KEY)} onClick={onDetails}><Info size={20} /></button>
+        <button className="icon-button" type="button" aria-label={`${t('cw_action_go_to_details')} ${title}`} title={t('cw_action_go_to_details')} onClick={onDetails}><Info size={20} /></button>
         <button className="icon-button" type="button" aria-label={`${t('action_delete')} ${title}`} title={t('action_delete')} disabled={busy} onClick={onDelete}><Trash2 size={20} /></button>
       </div>
     </div>

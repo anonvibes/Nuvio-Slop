@@ -5,6 +5,19 @@ let returningAvatarKey: string | null = null;
 let cancelReturn: (() => void) | null = null;
 export function isReturningPersonAvatar(key: string) { return returningAvatarKey === key; }
 
+/** A copy of the node, fixed over the page at the given bounds. */
+function fixedClone(node: HTMLElement, bounds: DOMRect): HTMLElement {
+  const overlay = node.cloneNode(true) as HTMLElement;
+  overlay.setAttribute('aria-hidden', 'true');
+  Object.assign(overlay.style, {
+    position: 'fixed', left: `${bounds.left}px`, top: `${bounds.top}px`,
+    width: `${bounds.width}px`, height: `${bounds.height}px`, margin: '0',
+    zIndex: '1000', pointerEvents: 'none', transformOrigin: 'top left',
+  });
+  document.body.appendChild(overlay);
+  return overlay;
+}
+
 /** Navigate first, then land on the restored cast element's live bounds. */
 export function returnPersonAvatar(node: HTMLElement | null, key: string | undefined, navigateBack: () => void, railScrollLeft?: number) {
   cancelReturn?.();
@@ -12,10 +25,7 @@ export function returnPersonAvatar(node: HTMLElement | null, key: string | undef
   activeMotions.get(node)?.();
   const start = node.getBoundingClientRect();
   if (start.width <= 0 || start.height <= 0) { navigateBack(); return; }
-  const overlay = node.cloneNode(true) as HTMLElement;
-  overlay.setAttribute('aria-hidden', 'true');
-  Object.assign(overlay.style, { position: 'fixed', left: `${start.left}px`, top: `${start.top}px`, width: `${start.width}px`, height: `${start.height}px`, margin: '0', zIndex: '1000', pointerEvents: 'none', transformOrigin: 'top left' });
-  document.body.appendChild(overlay);
+  const overlay = fixedClone(node, start);
   node.style.visibility = 'hidden';
   returningAvatarKey = key;
   document.documentElement.setAttribute('data-person-avatar-returning', '');
@@ -67,7 +77,7 @@ export function returnPersonAvatar(node: HTMLElement | null, key: string | undef
 }
 
 /** Compose shared-element bounds use a critically damped, medium-low spring. */
-export function animatePersonAvatar(node: HTMLElement, source: SourceRect, returning = false): Animation | null {
+export function animatePersonAvatar(node: HTMLElement, source: SourceRect): Animation | null {
   activeMotions.get(node)?.();
   if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || !node.animate) return null;
   const target = node.getBoundingClientRect();
@@ -85,21 +95,13 @@ export function animatePersonAvatar(node: HTMLElement, source: SourceRect, retur
     const offset = index / (frames.length - 1);
     const time = offset * duration;
     const remainder = offset === 1 ? 0 : (1 + omega * time) * Math.exp(-omega * time);
-    const amount = returning ? 1 - remainder : remainder;
-    return { offset, transform: `translate(${dx * amount}px, ${dy * amount}px) scale(${1 + (sx - 1) * amount}, ${1 + (sy - 1) * amount})` };
+    return { offset, transform: `translate(${dx * remainder}px, ${dy * remainder}px) scale(${1 + (sx - 1) * remainder}, ${1 + (sy - 1) * remainder})` };
   });
   // Shared artwork must travel above both independently clipped scroll panes.
-  const overlay = node.cloneNode(true) as HTMLElement;
-  overlay.setAttribute('aria-hidden', 'true');
-  Object.assign(overlay.style, {
-    position: 'fixed', left: `${target.left}px`, top: `${target.top}px`,
-    width: `${target.width}px`, height: `${target.height}px`, margin: '0',
-    zIndex: '1000', pointerEvents: 'none', transformOrigin: 'top left',
-  });
-  document.body.appendChild(overlay);
+  const overlay = fixedClone(node, target);
   const visibility = node.style.visibility;
   node.style.visibility = 'hidden';
-  const animation = node.animate.call(overlay, keyframes, { duration: duration * 1000, easing: 'linear', fill: returning ? 'forwards' : 'none' });
+  const animation = node.animate.call(overlay, keyframes, { duration: duration * 1000, easing: 'linear', fill: 'none' });
   let cleaned = false;
   const cleanup = () => {
     if (cleaned) return;

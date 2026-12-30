@@ -25,12 +25,6 @@
   .sidebar-layout.nav-style-compact .side-nav:not(.is-expanded) .nav-link span:not(.avatar) {
     display: none;
   }
-  .sidebar-layout.nav-style-adaptive .side-nav:not(.is-expanded) .mini-brand img,
-  .sidebar-layout.nav-style-compact .side-nav:not(.is-expanded) .mini-brand img {
-    width: calc(82px * var(--ui-scale, 1));
-    object-fit: contain;
-    object-position: left;
-  }
   .sidebar-layout.nav-style-adaptive .side-nav:not(.is-expanded) ~ .main-area,
   .sidebar-layout.nav-style-compact .side-nav:not(.is-expanded) ~ .main-area {
     margin-left: calc(76px * var(--ui-scale, 1));

@@ -6,8 +6,8 @@ export type HintGlyph = 'B' | 'X' | 'Y' | 'LB/RB' | 'Menu';
 export type Hint = { glyph: HintGlyph; label: string };
 export type FocusKind = 'content' | 'navigation' | 'text' | 'adjust';
 
-const isDetails = (path: string) => /^\/(details\/[^/]+\/[^/]+|person\/[^/]+|entity\/[^/]+\/[^/]+)$/.test(path);
-const isStreams = (path: string) => /^\/details\/[^/]+\/[^/]+\/streams\/[^/]+$/.test(path);
+export const isDetails = (path: string) => /^\/(details\/[^/]+\/[^/]+|person\/[^/]+|entity\/[^/]+\/[^/]+)$/.test(path);
+export const isStreams = (path: string) => /^\/details\/[^/]+\/[^/]+\/streams\/[^/]+$/.test(path);
 
 /** Kotlin buildContextHints, keyed by route instead of a registered screen context. */
 export function hintsFor(pathname: string, dialog: boolean, focus: FocusKind = 'content'): Hint[] {

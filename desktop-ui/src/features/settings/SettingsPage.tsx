@@ -11,8 +11,9 @@ import { InlineError } from '../../components/Status';
 import { useAppearance, type AppearanceSnapshot } from './appearanceStore';
 import { MetadataSettingsPage, P2PSettingsPage, PlaybackSettingsPage } from './ExtendedSettings';
 import { PluginsSettingsPage } from './PluginsSettings';
-import { DebridSettingsPage, IntegrationsLanding, MdbListSettingsPage, SimklSettingsPage, TmdbSettingsPage, TrackingSettingsPage } from './IntegrationSettings';
-import { AboutSettingsPage, CommunitySettingsPage, LicensesSettingsPage, LanguageSettingsControl } from './AboutSettings';
+import { DebridSettingsPage, IntegrationsLanding, MdbListSettingsPage, TmdbSettingsPage } from './IntegrationSettings';
+import { TrackingSettingsPage } from './TrackingSettings';
+import { CommunitySettingsPage, LicensesSettingsPage } from './AboutSettings';
 import { AdvancedSettingsPage } from './AdvancedSettings';
 import { Dialog } from '../../components/Dialog';
 import { DownloadFiltersPage } from '../downloads/DownloadFilters';
@@ -25,10 +26,7 @@ import { SettingsSearchTarget } from './SettingsSearchTarget';
 import { SteppedSlider } from './SteppedSlider';
 import './choiceDialog.css';
 
-const posterScreens = ['home', 'continue_watching', 'collections', 'library', 'search', 'details'];
 const screenNames: Record<string, string> = { home: 'Home', continue_watching: 'Continue Watching', collections: 'Collections', library: 'Library', search: 'Search', details: 'Details Screen' };
-
-function SettingsRoot() { return <SettingsLanding />; }
 
 function SettingsSubPage({ title, back = '/settings', children }: { title: string; back?: string; children: ReactNode }) {
   return <div className="page settings-page"><Link to={back} className="back-button settings-page-back" aria-label="Settings"><ArrowLeft size={15} /></Link><PageHeader title={title} />{children}</div>;
@@ -116,8 +114,8 @@ function CustomThemeColors({ snapshot, onSaveColors, editing, onEditingChange }:
     setError('');
   }, [initial.join('|'), snapshot?.customThemeGradientEnabled, editing]);
   const color = colors[gradient ? selected : 1] ?? colors[1];
-  const updateColor = (value: string, index = gradient ? selected : 1) => {
-    if (!/^#[\da-f]{6}$/i.test(value)) { setHex(value); return; }
+  const updateColor = (value: string) => {
+    const index = gradient ? selected : 1;
     setHex(value.toUpperCase());
     setError('');
     setColors((current) => current.map((item, position) => position === index ? value.toUpperCase() : item));
@@ -226,7 +224,7 @@ function PostersSettings() {
       <p className="muted">Provide a poster URL pattern from an external service. If a placeholder has no value for a title, the original poster is used instead.</p>
       <label className="poster-pattern-field">Poster URL pattern<textarea value={pattern} onChange={(event) => setPattern(event.target.value)} placeholder="https://example.com/posters/{id}.jpg" rows={3} /></label>
       <button className="button primary" onClick={() => void run('posters.setPattern', { pattern })} disabled={!pattern.trim() || pattern === snapshot?.posters.pattern}>Save</button>
-      {snapshot?.posters.pattern && <><p className="poster-active-state">✓ Custom poster URLs are active</p><strong>Apply to</strong><div className="poster-screen-list">{posterScreens.map((screen) => <ControlRow key={screen} title={screenNames[screen]} checked={snapshot.posters.activeScreens.includes(screen)} onChange={(enabled) => run('posters.setScreenEnabled', { screen, enabled })} />)}</div></>}
+      {snapshot?.posters.pattern && <><p className="poster-active-state">✓ Custom poster URLs are active</p><strong>Apply to</strong><div className="poster-screen-list">{Object.keys(screenNames).map((screen) => <ControlRow key={screen} title={screenNames[screen]} checked={snapshot.posters.activeScreens.includes(screen)} onChange={(enabled) => run('posters.setScreenEnabled', { screen, enabled })} />)}</div></>}
     </section>
     <h2 className="settings-group-title poster-section-title">CARD DEPTH<button className="button secondary" onClick={() => void resetDepth()}>Reset</button></h2><section className="settings-section poster-depth-panel">
       <p className="muted">Add dimensional light to the surfaces you choose.</p>
@@ -388,10 +386,9 @@ export function AddonsSettings() {
 
 export function AddonRow({addon,index,count}:{addon:Addon;index?:number;count?:number}) {
  const [pending,setPending]=useState(false);const [error,setError]=useState('');const [removing,setRemoving]=useState(false);
- const metadata=addon as Addon & {version?:string;resources?:Array<{name:string;types:string[];idPrefixes:string[]}>;catalogCount?:number;types?:string[];idRuleCount?:number};
  async function run(action:()=>Promise<unknown>){setPending(true);setError('');try{await action();setRemoving(false);}catch(cause){setError(cause instanceof Error?cause.message:'Addon action failed.');}finally{setPending(false);}}
  const configure=()=>{const url=new URL(addon.manifestUrl);url.pathname=url.pathname.replace(/\/manifest\.json$/,'').replace(/\/$/,'')+'/configure';void run(()=>call('app.openExternal',{url:url.toString()}));};
- return <article className="settings-section addon-native-card"><div className="addon-native-heading"><span className="addon-logo"><AddonLogo addon={addon}/></span><div><h2>{addon.name}</h2>{metadata.version&&<p>Version {metadata.version}</p>}</div><label className="switch" aria-label={`Enable ${addon.name}`}><input type="checkbox" checked={addon.enabled} disabled={pending} onChange={event=>void run(()=>actions.toggleAddon(addon.id,event.target.checked))}/><span/></label></div><div className="addon-row-actions">{index!=null&&index>0&&<button className="icon-button" aria-label={`Move ${addon.name} up`} disabled={pending} onClick={()=>void run(()=>call('addons.move',{from:index,to:index-1}))}>↑</button>}{index!=null&&index<(count??0)-1&&<button className="icon-button" aria-label={`Move ${addon.name} down`} disabled={pending} onClick={()=>void run(()=>call('addons.move',{from:index,to:index+1}))}>↓</button>}<button className="icon-button" aria-label={`Refresh ${addon.name}`} disabled={pending||addon.refreshing} onClick={()=>void run(()=>call('addons.refresh',{id:addon.id}))}><RefreshCw size={23}/></button>{addon.configurable&&<button className="icon-button" aria-label={`Configure ${addon.name}`} disabled={pending} onClick={configure}><Settings size={23}/></button>}<button className="icon-button danger" aria-label={`Remove ${addon.name}`} disabled={pending} onClick={()=>setRemoving(true)}><Trash2 size={23}/></button></div><div className="addon-native-details"><div className="addon-native-badges"><span>{addon.refreshing?'Refreshing':addon.enabled?'Active':'Disabled'}</span>{metadata.resources&&<span>{metadata.resources.length} resources</span>}{metadata.catalogCount!=null&&<span>{metadata.catalogCount} catalogs</span>}{addon.configurable&&<span>Configurable</span>}</div>{addon.description&&<p>{addon.description}</p>}{metadata.types&&<p>{metadata.types.map(type=>type==='movie'?'Movie':type==='series'?'Series':type).join(' / ')} • {metadata.resources?.map(item=>item.name).join(', ')}{metadata.idRuleCount?` • ${metadata.idRuleCount} id rules`:''}</p>}{(error||addon.error)&&<InlineError message={error||addon.error||''}/>}</div>{removing&&<Dialog label="Delete Addon?" onClose={()=>setRemoving(false)}><h2>Delete Addon?</h2><p>Are you sure you want to delete {addon.name}?</p><div className="dialog-actions"><button className="button secondary" onClick={()=>setRemoving(false)}>No</button><button className="button primary" disabled={pending} onClick={()=>void run(()=>actions.removeAddon(addon.id))}>Yes</button></div></Dialog>}</article>;
+ return <article className="settings-section addon-native-card"><div className="addon-native-heading"><span className="addon-logo"><AddonLogo addon={addon}/></span><div><h2>{addon.name}</h2>{addon.version&&<p>Version {addon.version}</p>}</div><label className="switch" aria-label={`Enable ${addon.name}`}><input type="checkbox" checked={addon.enabled} disabled={pending} onChange={event=>void run(()=>actions.toggleAddon(addon.id,event.target.checked))}/><span/></label></div><div className="addon-row-actions">{index!=null&&index>0&&<button className="icon-button" aria-label={`Move ${addon.name} up`} disabled={pending} onClick={()=>void run(()=>call('addons.move',{from:index,to:index-1}))}>↑</button>}{index!=null&&index<(count??0)-1&&<button className="icon-button" aria-label={`Move ${addon.name} down`} disabled={pending} onClick={()=>void run(()=>call('addons.move',{from:index,to:index+1}))}>↓</button>}<button className="icon-button" aria-label={`Refresh ${addon.name}`} disabled={pending||addon.refreshing} onClick={()=>void run(()=>call('addons.refresh',{id:addon.id}))}><RefreshCw size={23}/></button>{addon.configurable&&<button className="icon-button" aria-label={`Configure ${addon.name}`} disabled={pending} onClick={configure}><Settings size={23}/></button>}<button className="icon-button danger" aria-label={`Remove ${addon.name}`} disabled={pending} onClick={()=>setRemoving(true)}><Trash2 size={23}/></button></div><div className="addon-native-details"><div className="addon-native-badges"><span>{addon.refreshing?'Refreshing':addon.enabled?'Active':'Disabled'}</span>{addon.resources&&<span>{addon.resources.length} resources</span>}{addon.catalogCount!=null&&<span>{addon.catalogCount} catalogs</span>}{addon.configurable&&<span>Configurable</span>}</div>{addon.description&&<p>{addon.description}</p>}{addon.types&&<p>{addon.types.map(type=>type==='movie'?'Movie':type==='series'?'Series':type).join(' / ')} • {addon.resources?.map(item=>item.name).join(', ')}</p>}{(error||addon.error)&&<InlineError message={error||addon.error||''}/>}</div>{removing&&<Dialog label="Delete Addon?" onClose={()=>setRemoving(false)}><h2>Delete Addon?</h2><p>Are you sure you want to delete {addon.name}?</p><div className="dialog-actions"><button className="button secondary" onClick={()=>setRemoving(false)}>No</button><button className="button primary" disabled={pending} onClick={()=>void run(()=>actions.removeAddon(addon.id))}>Yes</button></div></Dialog>}</article>;
 }
 
 function AddonLogo({addon}:{addon:Addon}) {
@@ -415,7 +412,7 @@ function ControlRow({ title, description, checked, onChange, icon: Icon, disable
 function SettingsContent() {
   const location = useLocation();
   const path = location.pathname.replace(/^\/settings\/?/, '').replace(/\/$/, '');
-  if (!path) return <SettingsRoot />;
+  if (!path) return <SettingsLanding />;
   if (path === 'appearance') return <AppearancePage />;
   if (path === 'appearance/navigation') return <NavigationSettings />;
   if (path === 'appearance/hover-preview') return <HoverPreviewSettings />;
@@ -436,15 +433,12 @@ function SettingsContent() {
   if (path === 'integrations/tmdb') return <TmdbSettingsPage />;
   if (path === 'integrations/mdblist') return <MdbListSettingsPage />;
   if (path === 'integrations/debrid') return <DebridSettingsPage />;
-  if (path === 'integrations/simkl') return <SimklSettingsPage />;
   if (path === 'integrations/tracking') return <TrackingSettingsPage />;
   if (path === 'account') return <AccountSettings />;
-  if (path === 'about') return <AboutSettingsPage />;
   if (path === 'advanced') return <AdvancedSettingsPage />;
   if (path === 'community') return <CommunitySettingsPage />;
   if (path === 'licenses') return <LicensesSettingsPage />;
-  if (path === 'language') return <SettingsSubPage title="Language"><LanguageSettingsControl /></SettingsSubPage>;
-  return <SettingsRoot />;
+  return <SettingsLanding />;
 }
 
 export function SettingsPage() { return <SettingsLayout><SettingsContent /><SettingsSearchTarget /></SettingsLayout>; }

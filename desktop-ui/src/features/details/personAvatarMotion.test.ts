@@ -46,18 +46,6 @@ it('moves circular artwork from the source bounds to its final bounds without fa
   expect(options.easing).toBe('linear');
 });
 
-it('returns artwork to the cast bounds and retains the final frame until navigation', () => {
-  const node = document.createElement('div');
-  vi.spyOn(node, 'getBoundingClientRect').mockReturnValue({ left: 47, top: 113, width: 148, height: 148 } as DOMRect);
-  const animate = vi.fn();
-  node.animate = animate;
-  animatePersonAvatar(node, { x: 240, y: 600, width: 83, height: 83 }, true);
-  const [frames, options] = animate.mock.calls[0];
-  expect(frames[0].transform).toBe('translate(0px, 0px) scale(1, 1)');
-  expect(frames.at(-1).transform).toContain('translate(193px, 487px)');
-  expect(options.fill).toBe('forwards');
-});
-
 it('skips motion for reduced-motion preferences and elements without measurable bounds', () => {
   const node = document.createElement('div');
   node.animate = vi.fn();

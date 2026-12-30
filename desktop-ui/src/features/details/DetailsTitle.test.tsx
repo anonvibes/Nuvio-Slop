@@ -1,18 +1,8 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DetailsTitle } from './DetailsTitle';
+import { FakeImage, images } from '../../testImages';
 
-const images: FakeImage[] = [];
-class FakeImage {
-  onload: (() => void) | null = null;
-  onerror: (() => void) | null = null;
-  src = '';
-  decoding = '';
-  complete = false;
-  naturalWidth = 0;
-  decode = vi.fn(async () => {});
-  constructor() { images.push(this); }
-}
 beforeEach(() => { images.length = 0; vi.stubGlobal('Image', FakeImage); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const title = (url: string | null, owner = 'profile:movie:1', loading = false) => <DetailsTitle url={url} name="Movie title" owner={owner} loading={loading} />;
