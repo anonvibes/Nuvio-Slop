@@ -32,13 +32,27 @@ internal object DesktopStorage {
         stores.getOrPut(name) { Store(rootDir.resolve("$name.properties")) }
     }
 
-    /** A deleted profile index can be reused; never leave its saved secrets behind. */
-    fun clearProfileCredentials(profileId: Int) {
+    /** Stores whose keys end in "_<profile>". */
+    private val profileStores = listOf(
+        "episode_shuffle", "torrent_settings", "nuvio_addons", "nuvio_binge_group_cache", "nuvio_calendar",
+        "nuvio_card_depth_style", "nuvio_collection_mobile_settings", "nuvio_collections",
+        "nuvio_continue_watching_enrichment", "nuvio_continue_watching_preferences", "nuvio_custom_poster_url",
+        "nuvio_data_saver_settings", "nuvio_debrid_settings", "nuvio_discover_selection",
+        "nuvio_download_filter_settings", "nuvio_downloads", "nuvio_episode_release_notifications",
+        "nuvio_home_catalog_settings", "nuvio_library", "nuvio_library_display_settings", "nuvio_mdblist_auth",
+        "nuvio_mdblist_settings", "nuvio_mdblist_sync", "nuvio_meta_screen_settings",
+        "nuvio_pending_provider_credentials", "nuvio_player_settings", "nuvio_player_track_preferences",
+        "nuvio_plugins", "nuvio_poster_card_style", "nuvio_profile_pin_cache", "nuvio_search_history",
+        "nuvio_season_view_mode", "nuvio_simkl_auth", "nuvio_simkl_sync", "nuvio_stream_badge_settings",
+        "nuvio_stream_link_cache", "nuvio_theme_settings", "nuvio_tmdb_settings", "nuvio_trakt_auth",
+        "nuvio_trakt_comments", "nuvio_trakt_library", "nuvio_trakt_settings", "nuvio_watch_progress",
+        "nuvio_watched",
+    )
+
+    /** A deleted profile index can be reused; never leave its saved data or secrets behind. */
+    fun clearProfileData(profileId: Int) {
         val suffix = "_$profileId"
-        listOf(
-            "nuvio_debrid_settings", "nuvio_tmdb_settings", "nuvio_mdblist_settings", "nuvio_pending_provider_credentials",
-            "nuvio_player_settings", "nuvio_trakt_auth", "nuvio_simkl_sync", "nuvio_mdblist_sync",
-        ).forEach { name -> store(name).removeProfileKeys(suffix) }
+        profileStores.forEach { name -> store(name).removeProfileKeys(suffix) }
     }
 
     fun wipe() {

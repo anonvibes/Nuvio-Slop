@@ -282,7 +282,7 @@ object ProfilesBridge {
         if (ProfileRepository.state.value.profiles.any { it.profileIndex == index }) {
             throw BridgeFeatureException("PROFILE_DELETE_FAILED", "Profile could not be deleted")
         }
-        com.nuvio.app.core.storage.DesktopStorage.clearProfileCredentials(index)
+        com.nuvio.app.core.storage.DesktopStorage.clearProfileData(index)
         if (wasActive) ProfileRepository.switchToProfile(ProfileRepository.activeProfileId)
         return snapshot()
     }

@@ -87,6 +87,16 @@ class DesktopStorageTest {
         assertSame(before, DesktopStorage.store("nuvio_wipe_test"))
     }
 
+    @Test fun aDeletedProfilesDataAndSignInsAreNotLeftForItsSlot() {
+        val names = listOf("nuvio_library", "nuvio_watch_progress", "nuvio_search_history", "nuvio_simkl_auth", "nuvio_mdblist_auth")
+        names.forEach { DesktopStorage.store(it).putStrings(mapOf("key_3" to "deleted", "key_2" to "kept")) }
+        DesktopStorage.clearProfileData(3)
+        names.forEach { name ->
+            assertEquals(null, DesktopStorage.store(name).getString("key_3"), name)
+            assertEquals("kept", DesktopStorage.store(name).getString("key_2"), name)
+        }
+    }
+
     @Test fun deletingAProfileDoesNotClearAnotherProfileOrAccountSettings() {
         val directory = Files.createTempDirectory("desktop-profile-removal")
         val file = directory.resolve("preferences.properties")
