@@ -21,6 +21,15 @@ class AddonManifestParserCatalogTest {
         ).catalogs
 
     @Test
+    fun `a site-root logo resolves against the host, not the config path`() {
+        val manifest = AddonManifestParser.parse(
+            manifestUrl = "https://example.test/config/manifest.json",
+            payload = """{"id":"a","name":"A","version":"1","resources":[],"types":[],"catalogs":[],"logo":"/logo.png"}""",
+        )
+        assertEquals("https://example.test/logo.png", manifest.logoUrl)
+    }
+
+    @Test
     fun `parses showInHome extraRequired and extra defaults`() {
         val catalogs = parseCatalogs(
             """

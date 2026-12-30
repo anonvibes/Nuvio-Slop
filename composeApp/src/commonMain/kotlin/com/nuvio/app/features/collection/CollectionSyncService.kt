@@ -16,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -140,9 +141,10 @@ object CollectionSyncService {
     private fun observeLocalChangesAndPush() {
         observeJob = scope.launch {
             CollectionRepository.localChangeEvents
+                // The profile that made the edit; after a switch its unsent flag uploads it next time.
+                .map { ProfileRepository.activeProfileId }
                 .debounce(PUSH_DEBOUNCE_MS)
-                .collect {
-                    val profileId = ProfileRepository.activeProfileId
+                .collect { profileId ->
                     if (isSyncingFromRemote) return@collect
                     val authState = AuthRepository.state.value
                     if (authState !is AuthState.Authenticated || authState.isAnonymous) return@collect

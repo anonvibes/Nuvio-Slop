@@ -2731,14 +2731,15 @@ internal object AutoSyncTimelineRetimer {
             }
         }
 
-        val unique = mutableListOf<Double>()
+        // 1.0 first, so a span ratio just under it cannot crowd out a plain constant delay.
+        val unique = mutableListOf(1.0)
         candidates
             .filter { it.isFinite() && it in ACTIVITY_MIN_SCALE..ACTIVITY_MAX_SCALE }
             .sorted()
             .forEach { candidate ->
                 if (unique.none { abs(it - candidate) < ACTIVITY_SCALE_DEDUP }) unique += candidate
             }
-        return unique
+        return unique.sorted()
     }
 
     /**

@@ -129,9 +129,16 @@ object CloudLibraryRepository {
             )
         }
         scope.launch {
+            val requestedKeys = connectedCloudConnectionKeys()
             val refreshed = store.refresh()
-            loadedConnectionKeys = connectedCloudConnectionKeys()
+            if (!DebridSettingsRepository.snapshot().cloudLibraryEnabled) {
+                ensureLoaded()
+                return@launch
+            }
+            loadedConnectionKeys = requestedKeys
             _uiState.value = refreshed
+            // The profile or keys changed while loading: what arrived belongs to the old ones.
+            if (connectedCloudConnectionKeys() != requestedKeys) refresh()
         }
     }
 

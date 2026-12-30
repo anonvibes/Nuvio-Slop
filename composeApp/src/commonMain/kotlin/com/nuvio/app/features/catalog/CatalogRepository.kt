@@ -144,7 +144,7 @@ object CatalogRepository {
 
     private fun observeWatched(request: CatalogRequest) {
         activeJob?.cancel()
-        _uiState.value = _uiState.value.copy(isLoading = true, errorMessage = null)
+        _uiState.value = CatalogUiState(isLoading = true)
 
         activeJob = scope.launch {
             val target = request.target as CatalogTarget.Watched

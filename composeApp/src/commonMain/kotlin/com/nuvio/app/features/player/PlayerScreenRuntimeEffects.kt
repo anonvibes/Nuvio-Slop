@@ -54,6 +54,8 @@ import com.nuvio.app.features.watchprogress.buildPlaybackVideoId
 import com.nuvio.app.features.watching.application.WatchingState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import nuvio.composeapp.generated.resources.*
@@ -90,6 +92,16 @@ private fun rememberNetworkCondition(): NetworkCondition {
 internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
     val networkCondition = rememberNetworkCondition()
     val currentFeedback = liveGestureFeedback ?: gestureFeedback
+    // The app's toast host is not part of the desktop player, so show its messages here.
+    LaunchedEffect(Unit) {
+        if (!isDesktop) return@LaunchedEffect
+        NuvioToastController.currentToast.drop(1).filterNotNull().collect {
+            playerNotificationMessage = it.message
+            playerNotificationToken += 1L
+            NuvioToastController.dismiss(it.id)
+        }
+    }
+
     LaunchedEffect(currentFeedback) {
         if (currentFeedback != null) {
             renderedGestureFeedback = currentFeedback

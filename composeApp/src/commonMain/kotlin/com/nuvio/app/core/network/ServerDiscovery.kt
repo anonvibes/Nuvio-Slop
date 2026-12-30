@@ -4,6 +4,7 @@ import com.nuvio.app.core.build.AppVersionConfig
 import com.nuvio.app.features.addons.httpRequestRaw
 import io.ktor.http.Url
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -166,6 +167,8 @@ object ServerDiscoveryService {
                     maxResponseBodyBytes = maxDocumentBytes + 1,
                 )
             }
+        } catch (error: TimeoutCancellationException) {
+            throw ServerDiscoveryException(ServerDiscoveryFailure.ConnectionFailed, cause = error)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
