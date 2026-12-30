@@ -4056,6 +4056,8 @@ const finishNextEpisodeCardDrag = event => {
 
 // A click, not pointerup: it also comes from Enter and the controller, and never from a swipe.
 nextEpisodeCard.addEventListener("click", event => {
+  // A hidden card can still hold the focus, and Enter or A would reach it.
+  if (!nextEpisodeCard.classList.contains("visible")) return;
   if (nextEpisodeCardWasDragged && event.detail !== 0) return;
   if (state.nextEpisodeExitLabel && event.target.closest("#nextEpisodeExit")) {
     send("exitStillWatching", 0);
