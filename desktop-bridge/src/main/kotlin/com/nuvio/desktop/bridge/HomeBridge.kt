@@ -8,6 +8,7 @@ import com.nuvio.app.features.shuffle.EpisodeShuffleRepository
 import com.nuvio.app.features.shuffle.ShuffleSurface
 import com.nuvio.app.features.shuffle.shuffleEpisodeProgress
 import com.nuvio.app.features.shuffle.watchedShuffleEpisodes
+import com.nuvio.app.features.watched.WatchedItem
 import com.nuvio.app.features.watched.WatchedRepository
 import com.nuvio.app.features.watching.application.WatchingActions
 import com.nuvio.app.features.watching.application.canMarkWatched
@@ -113,8 +114,7 @@ object HomeBridge {
             refreshSnapshot()
         }
         "home.continueWatching.dismissUpNext" -> {
-            val key = "${params.str("contentId").trim()}|${params.intOrNull("seasonNumber") ?: -1}|${params.intOrNull("episodeNumber") ?: -1}"
-            ContinueWatchingPreferencesRepository.addDismissedNextUpKey(key)
+            ContinueWatchingPreferencesRepository.addDismissedNextUpKey(params.str("contentId"))
             refreshSnapshot()
         }
         "home.preferences.setVisible" -> { ContinueWatchingPreferencesRepository.setVisible(params.bool("enabled", true)); refreshSnapshot() }
@@ -139,7 +139,7 @@ object HomeBridge {
         ContinueWatchingPreferencesRepository.ensureLoaded()
         val prefs = ContinueWatchingPreferencesRepository.uiState.value
         val progress = WatchProgressRepository.continueWatching()
-            .filterNot { it.parentMetaId in WatchProgressRepository.uiState.value.hiddenContentIds }
+            .filterNot { isHidden(it.parentMetaId) }
             .sortedByDescending(WatchProgressEntry::lastUpdatedEpochMs)
             .take(30)
         return buildJsonObject {
@@ -151,9 +151,7 @@ object HomeBridge {
                 progress.map(::progressJson),
                 upcoming.state.value.filterNot { item ->
                     val id = item["parentMetaId"]?.jsonPrimitive?.contentOrNull ?: return@filterNot false
-                    val season = item["nextUpSeedSeasonNumber"]?.jsonPrimitive?.intOrNull ?: -1
-                    val episode = item["nextUpSeedEpisodeNumber"]?.jsonPrimitive?.intOrNull ?: -1
-                    "$id|$season|$episode" in prefs.dismissedNextUpKeys
+                    id.trim() in prefs.dismissedNextUpKeys || isHidden(id)
                 },
             )
             put("continueWatching", JsonArray(continueWatching))
@@ -179,7 +177,6 @@ object HomeBridge {
         ContinueWatchingPreferencesRepository.ensureLoaded()
         val prefs = ContinueWatchingPreferencesRepository.uiState.value
         val entries = WatchProgressRepository.uiState.value.entries
-            .filterNot { it.parentMetaId in WatchProgressRepository.uiState.value.hiddenContentIds }
         // dispatch runs under the runtime RPC mutex. Return local progress now;
         // cold Next Up metadata may need many remote requests and must not block
         // addon lifecycle observers, profile selection or other snapshots.
@@ -197,21 +194,13 @@ object HomeBridge {
         showUnaired: Boolean,
         preferFurthest: Boolean,
     ): List<JsonObject> {
-        data class Seed(val id: String, val type: String, val season: Int, val episode: Int, val updated: Long)
-        val progressSeeds = entries.asSequence()
-            .filter { it.isEffectivelyCompleted && it.seasonNumber != null && it.episodeNumber != null && it.seasonNumber != 0 }
-            .map { Seed(it.parentMetaId, it.parentMetaType, it.seasonNumber!!, it.episodeNumber!!, it.lastUpdatedEpochMs) }
-        val watchedSeeds = WatchedRepository.uiState.value.items.asSequence()
-            .filter { it.season != null && it.episode != null && it.season != 0 }
-            .map { item -> Seed(item.id, item.type, item.season!!, item.episode!!, item.markedAtEpochMs) }
-        val seeds = (progressSeeds + watchedSeeds)
-            .groupBy(Seed::id)
-            .values.mapNotNull { rows ->
-                if (preferFurthest) rows.maxWithOrNull(compareBy<Seed> { it.season }.thenBy { it.episode }.thenBy { it.updated })
-                else rows.maxByOrNull(Seed::updated)
-            }
-            .sortedByDescending(Seed::updated)
-            .take(16)
+        val seeds = upNextSeeds(
+            entries = entries,
+            watched = WatchedRepository.uiState.value.items,
+            providerOwnsCompletedHistory = WatchProgressRepository.activeProviderOwnsCompletedHistoryProjection(),
+            preferFurthest = preferFurthest,
+            isExcluded = { it.trim() in dismissed || isHidden(it) },
+        )
         val now = LocalDate.now().toString()
         EpisodeShuffleRepository.ensureLoaded()
         val shuffleProfile = EpisodeShuffleRepository.uiState.value
@@ -228,8 +217,6 @@ object HomeBridge {
                 ?: meta.videos.firstOrNull { it.season != null && it.episode != null }
                     ?.takeIf { shuffleProfile.settings(seed.id, seed.type).enabled }
                 ?: return@mapNotNull null
-            val key = "${seed.id}|${seed.season}|${seed.episode}"
-            if (key in dismissed) return@mapNotNull null
             // Kotlin CachedNextUpItem.toContinueWatchingItem: an episode that aired after the
             // seed was watched (within 60 days) is a "New Episode"/"New Season" alert and sorts
             // by its release time. The shuffle placeholder is never an alert.
@@ -257,6 +244,7 @@ object HomeBridge {
                 putNullable("pauseDescription", next.overview); putNullable("released", next.released)
                 put("isNextUp", true); put("nextUpSeedSeasonNumber", seed.season)
                 put("nextUpSeedEpisodeNumber", seed.episode)
+                put("nextUpSeedUpdatedEpochMs", seed.updated)
                 put("lastUpdatedEpochMs", if (isReleaseAlert) releaseEpochMs ?: seed.updated else seed.updated)
                 put("resumePositionMs", 0); put("durationMs", 0); put("progressFraction", 0)
                 put("isReleaseAlert", isReleaseAlert); put("isNewSeasonRelease", isReleaseAlert && alert?.isNewSeasonRelease == true)
@@ -264,6 +252,38 @@ object HomeBridge {
             }
         }
     }
+
+    internal data class UpNextSeed(val id: String, val type: String, val season: Int, val episode: Int, val updated: Long)
+
+    /** The finished episode each show's Up Next card follows, newest first. */
+    internal fun upNextSeeds(
+        entries: List<WatchProgressEntry>,
+        watched: List<WatchedItem>,
+        providerOwnsCompletedHistory: Boolean,
+        preferFurthest: Boolean,
+        isExcluded: (String) -> Boolean,
+    ): List<UpNextSeed> {
+        val progressSeeds = entries
+            .filter { it.isEffectivelyCompleted && it.seasonNumber != null && it.episodeNumber != null && it.seasonNumber != 0 }
+            .map { UpNextSeed(it.parentMetaId, it.parentMetaType, it.seasonNumber!!, it.episodeNumber!!, it.lastUpdatedEpochMs) }
+        // Trakt and MDBList send their own completed history with the progress entries.
+        val watchedSeeds = if (providerOwnsCompletedHistory) emptyList() else watched
+            .filter { it.season != null && it.episode != null && it.season != 0 }
+            .map { UpNextSeed(it.id, it.type, it.season!!, it.episode!!, it.markedAtEpochMs) }
+        return (progressSeeds + watchedSeeds)
+            .filterNot { isExcluded(it.id) }
+            .groupBy(UpNextSeed::id)
+            .values.mapNotNull { rows ->
+                if (preferFurthest) rows.maxWithOrNull(compareBy<UpNextSeed> { it.season }.thenBy { it.episode }.thenBy { it.updated })
+                else rows.maxByOrNull(UpNextSeed::updated)
+            }
+            .sortedByDescending(UpNextSeed::updated)
+            .take(16)
+    }
+
+    private fun isHidden(contentId: String): Boolean =
+        contentId in WatchProgressRepository.uiState.value.hiddenContentIds ||
+            WatchProgressRepository.isDroppedShow(contentId)
 
     /**
      * Kotlin's applyHomeShuffle for the bridge's JSON rows: a shuffle-enabled series keeps only its
