@@ -1,6 +1,7 @@
 package com.nuvio.desktop.bridge
 
 import com.nuvio.desktop.bridge.features.KidsBridge
+import com.nuvio.app.features.discordrpc.DiscordPresenceManager
 import com.nuvio.app.features.profiles.forKidsCatalogs
 
 import androidx.compose.ui.graphics.toArgb
@@ -257,6 +258,7 @@ class DesktopBridgeRuntime {
         ProfileRepository.loadCachedProfiles()
         com.nuvio.app.features.autosync.AutoSyncPreferencesDesktop.initialize()
         ThemeSettingsRepository.ensureLoaded()
+        DiscordPresenceManager.start()
         SearchHistoryRepository.ensureLoaded()
         DownloadsRepository.ensureLoaded()
         LibraryRepository.ensureLoaded()
@@ -1513,8 +1515,9 @@ class DesktopBridgeRuntime {
     }
 
     private fun streamSelectionJson(): JsonObject {
-        val meta = lastDetails
-        val sharedItem = partySharedStreamFor(meta?.id, loadedVideoId)?.second
+        // The streams page's own title: it can be opened without loading details first.
+        val (meta, videoId) = latestRequest["streams"]?.let(streamContext::get) ?: (lastDetails to loadedVideoId)
+        val sharedItem = partySharedStreamFor(meta?.id, videoId)?.second
         val candidate = sharedItem ?: StreamsRepository.uiState.value.autoPlayStream
         val id = synchronized(streamRegistry) { streamRegistry.entries.firstOrNull { it.value.stream == candidate }?.key }
         return JsonObject(StreamSelectionBridge.snapshot() + ("autoPlayStreamId" to (id?.let(::JsonPrimitive) ?: JsonNull)))

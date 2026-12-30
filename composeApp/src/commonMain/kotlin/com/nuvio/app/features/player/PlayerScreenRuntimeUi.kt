@@ -109,6 +109,10 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
         )
     }
 
+    DisposableEffect(Unit) {
+        onDispose { AppPresenceState.publish(null) }
+    }
+
     val currentGestureFeedback = liveGestureFeedback ?: gestureFeedback
     val isP2pPlaybackActive = activeTorrentInfoHash != null
     val p2pConnecting = p2pStreamingState as? P2pStreamingState.Connecting
