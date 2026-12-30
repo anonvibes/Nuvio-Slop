@@ -312,60 +312,28 @@ impl BridgeManager {
         self.emit_status(BridgeStatus::Starting, None);
         self.log_diagnostic("startup", "bridge startup requested");
 
-        let (java, classpath) = match self.resolve_runtime() {
-            Ok(runtime) => runtime,
-            Err(error) => {
-                self.log_diagnostic("startup", &format!("runtime resolution failed: {error}"));
-                return Err(error);
-            }
-        };
-        self.log_diagnostic(
-            "startup",
-            &format!("launching Kotlin bridge using {}", java.display()),
-        );
+        // Opt-in while the Rust engine replaces the Kotlin one: the path of nuvio-backend.
+        let rust_engine = env::var_os("NUVIO_BRIDGE_RUST_BACKEND").map(PathBuf::from);
         let token = new_token();
-        let compose_resources = dunce::canonicalize(&self.runtime_dir)
-            .unwrap_or_else(|_| self.runtime_dir.clone())
-            .join("native");
-        // Local data: the archive is large, rebuildable and only good on this computer.
-        let archive = self.app.path().app_local_data_dir().ok().and_then(|data| {
-            cds::Archive::new(&self.runtime_dir, &java, &classpath, &data.join("cds"))
-        });
-        let cds_options = archive.as_ref().map(cds::Archive::options).unwrap_or_default();
-        let used_archive = !cds_options.is_empty();
+        let (mut command, archive) = match &rust_engine {
+            Some(engine) => {
+                self.log_diagnostic(
+                    "startup",
+                    &format!("launching Rust engine {}", engine.display()),
+                );
+                let mut command = Command::new(engine);
+                command.env("NUVIO_PLAYER_BRIDGE_DIR", self.runtime_dir.join("native"));
+                (command, None)
+            }
+            None => self.kotlin_command()?,
+        };
+        let used_archive = archive.as_ref().is_some_and(|a| !a.options().is_empty());
         let discard_archive =
             || used_archive && archive.as_ref().is_some_and(cds::Archive::discard);
-        let mut command = Command::new(&java);
         // Preserve piped handshake/logging without opening a Windows console.
         #[cfg(windows)]
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
         let mut child = match command
-            .args(cds_options)
-            // Keep the backend's AWT access consistent with the upstream Compose
-            // Desktop launcher. Native playback resolves the AWT peer/HWND through
-            // reflection (java.awt.Component.peer and sun.awt.windows.WComponentPeer).
-            // Without these module opens, the native player attach fails before JNI.
-            .arg("--add-opens=java.desktop/java.awt=ALL-UNNAMED")
-            .arg("--add-opens=java.desktop/sun.lwawt=ALL-UNNAMED")
-            .arg("--add-opens=java.desktop/sun.lwawt.macosx=ALL-UNNAMED")
-            .arg("--add-opens=java.desktop/sun.awt.windows=ALL-UNNAMED")
-            .arg(format!(
-                "-Dcompose.application.resources.dir={}",
-                compose_resources.to_string_lossy()
-            ))
-            // Same memory limits as the upstream Compose launcher. Without them Java may grow
-            // to a quarter of the PC's RAM and keep what it no longer uses.
-            .arg("-Xmx2g")
-            .arg("-XX:MinHeapFreeRatio=15")
-            .arg("-XX:MaxHeapFreeRatio=50")
-            .arg("-XX:G1PeriodicGCInterval=15000")
-            .arg("-Dswing.defaultlaf=javax.swing.plaf.metal.MetalLookAndFeel")
-            .arg("-Dfile.encoding=UTF-8")
-            .arg("-Dstdout.encoding=UTF-8")
-            .arg("-Dstderr.encoding=UTF-8")
-            .arg("-cp")
-            .arg(classpath)
-            .arg("com.nuvio.desktop.bridge.MainKt")
             .current_dir(&self.work_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -382,7 +350,7 @@ impl BridgeManager {
         };
         self.log_diagnostic(
             "startup",
-            &format!("Kotlin bridge process started (pid={:?})", child.id()),
+            &format!("backend process started (pid={:?})", child.id()),
         );
 
         let mut stdin = child
@@ -508,6 +476,57 @@ impl BridgeManager {
         } else {
             Err("desktop bridge exited during startup".into())
         }
+    }
+
+    fn kotlin_command(&self) -> Result<(Command, Option<cds::Archive>), String> {
+        let (java, classpath) = match self.resolve_runtime() {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                self.log_diagnostic("startup", &format!("runtime resolution failed: {error}"));
+                return Err(error);
+            }
+        };
+        self.log_diagnostic(
+            "startup",
+            &format!("launching Kotlin bridge using {}", java.display()),
+        );
+        let compose_resources = dunce::canonicalize(&self.runtime_dir)
+            .unwrap_or_else(|_| self.runtime_dir.clone())
+            .join("native");
+        // Local data: the archive is large, rebuildable and only good on this computer.
+        let archive = self.app.path().app_local_data_dir().ok().and_then(|data| {
+            cds::Archive::new(&self.runtime_dir, &java, &classpath, &data.join("cds"))
+        });
+        let cds_options = archive.as_ref().map(cds::Archive::options).unwrap_or_default();
+        let mut command = Command::new(&java);
+        command
+            .args(cds_options)
+            // Keep the backend's AWT access consistent with the upstream Compose
+            // Desktop launcher. Native playback resolves the AWT peer/HWND through
+            // reflection (java.awt.Component.peer and sun.awt.windows.WComponentPeer).
+            // Without these module opens, the native player attach fails before JNI.
+            .arg("--add-opens=java.desktop/java.awt=ALL-UNNAMED")
+            .arg("--add-opens=java.desktop/sun.lwawt=ALL-UNNAMED")
+            .arg("--add-opens=java.desktop/sun.lwawt.macosx=ALL-UNNAMED")
+            .arg("--add-opens=java.desktop/sun.awt.windows=ALL-UNNAMED")
+            .arg(format!(
+                "-Dcompose.application.resources.dir={}",
+                compose_resources.to_string_lossy()
+            ))
+            // Same memory limits as the upstream Compose launcher. Without them Java may grow
+            // to a quarter of the PC's RAM and keep what it no longer uses.
+            .arg("-Xmx2g")
+            .arg("-XX:MinHeapFreeRatio=15")
+            .arg("-XX:MaxHeapFreeRatio=50")
+            .arg("-XX:G1PeriodicGCInterval=15000")
+            .arg("-Dswing.defaultlaf=javax.swing.plaf.metal.MetalLookAndFeel")
+            .arg("-Dfile.encoding=UTF-8")
+            .arg("-Dstdout.encoding=UTF-8")
+            .arg("-Dstderr.encoding=UTF-8")
+            .arg("-cp")
+            .arg(classpath)
+            .arg("com.nuvio.desktop.bridge.MainKt");
+        Ok((command, archive))
     }
 
     fn resolve_runtime(&self) -> Result<(PathBuf, PathBuf), String> {
