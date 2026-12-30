@@ -2,10 +2,6 @@ package com.nuvio.app.features.settings
 
 import com.nuvio.app.core.storage.DesktopStorage
 import com.nuvio.app.features.player.desktop.DesktopHostOs
-import java.nio.file.Files
-import java.nio.file.Path
-import java.nio.file.Paths
-import kotlin.system.exitProcess
 
 internal actual object AppIconPlatform {
     actual val isSupported: Boolean = true
@@ -25,9 +21,9 @@ internal actual object AppIconPlatform {
         store.putString(selectedIconKey, name)
         when (DesktopHostOs.current) {
             DesktopHostOs.WINDOWS -> {
-                WindowsAppShortcutIconUpdater.updateAsync(AppIconOption.fromPlatformName(name)) {
-                    restartWindowsApp()
-                }
+                // Only the shortcuts change. No restart: a second copy just focuses the running
+                // one, and ending this process would leave the app without its backend.
+                WindowsAppShortcutIconUpdater.updateAsync(AppIconOption.fromPlatformName(name))
             }
             DesktopHostOs.MACOS -> {
                 MacAppIconUpdater.updateAsync(AppIconOption.fromPlatformName(name)) {
@@ -37,24 +33,5 @@ internal actual object AppIconPlatform {
             else -> Unit
         }
         return true
-    }
-
-    private fun restartWindowsApp() {
-        Thread({
-            runCatching {
-                Thread.sleep(900)
-                val appHome = System.getProperty("compose.application.home")?.let { Paths.get(it) }
-                val installedLauncher = appHome?.parent?.resolve("Nuvio.exe")
-                val parentLauncher = ProcessHandle.current().parent().orElse(null)?.info()?.command()?.orElse(null)?.let { Paths.get(it) }
-                val currentLauncher = ProcessHandle.current().info().command().orElse(null)?.let { Paths.get(it) }
-                val launcher = sequenceOf(installedLauncher, parentLauncher, currentLauncher).filterNotNull().firstOrNull(Files::isRegularFile)
-                    ?: return@runCatching
-                ProcessBuilder(launcher.toString()).start()
-                exitProcess(0)
-            }
-        }, "Nuvio Windows app restart").apply {
-            isDaemon = false
-            start()
-        }
     }
 }

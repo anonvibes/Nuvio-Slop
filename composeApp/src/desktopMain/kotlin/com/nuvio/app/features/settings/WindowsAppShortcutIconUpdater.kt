@@ -7,14 +7,8 @@ import java.nio.file.StandardCopyOption
 import java.util.concurrent.TimeUnit
 
 internal object WindowsAppShortcutIconUpdater {
-    fun updateAsync(icon: AppIconOption, onComplete: () -> Unit) {
-        Thread({
-            try {
-                update(icon)
-            } finally {
-                onComplete()
-            }
-        }, "Nuvio Windows app icon updater").apply { isDaemon = false }.start()
+    fun updateAsync(icon: AppIconOption) {
+        Thread({ update(icon) }, "Nuvio Windows app icon updater").apply { isDaemon = false }.start()
     }
 
     private fun update(icon: AppIconOption) {
