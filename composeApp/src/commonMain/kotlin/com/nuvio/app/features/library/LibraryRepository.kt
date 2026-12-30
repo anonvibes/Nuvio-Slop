@@ -216,6 +216,7 @@ object LibraryRepository {
             )
             if (!isActiveOperation(operationToken)) return
             publish()
+            pushToServer(localState.snapshot(), delayMs = 0L)
             return
         }
 
@@ -251,6 +252,8 @@ object LibraryRepository {
                 log.e(error) { "Failed to pull library from server" }
             }
         }
+        // Changes made offline, or cut off by closing the app, have no other retry.
+        if (isActiveOperation(operationToken)) pushToServer(localState.snapshot(), delayMs = 0L)
     }
 
     private suspend fun pullLibraryDelta(
