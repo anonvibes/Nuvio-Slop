@@ -36,6 +36,31 @@ data class CachedStreamLink(
 
 internal expect fun epochMs(): Long
 
+/** The saved link as a playable source; null for a Usenet release, which keeps no link. */
+internal fun CachedStreamLink.toStreamItem(): StreamItem? {
+    if (url.isBlank() && infoHash.isNullOrBlank()) return null
+    return StreamItem(
+        name = streamName,
+        description = streamDescription,
+        url = url.ifBlank { null },
+        infoHash = infoHash,
+        fileIdx = fileIdx,
+        sources = sources,
+        addonName = addonName,
+        addonId = addonId,
+        addonLogo = addonLogo,
+        streamType = streamType,
+        behaviorHints = StreamBehaviorHints(
+            filename = filename,
+            videoHash = videoHash,
+            videoSize = videoSize,
+            bingeGroup = bingeGroup,
+            clearKeys = clearKeys,
+            proxyHeaders = StreamProxyHeaders(requestHeaders, responseHeaders),
+        ),
+    )
+}
+
 object StreamLinkCacheRepository {
     private val json = Json { ignoreUnknownKeys = true }
 

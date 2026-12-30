@@ -38,6 +38,8 @@ object StreamsRepository {
 
     private var activeJob: Job? = null
     private var activeRequestKey: String? = null
+    /** The saved link offered to the current search, and the key it is saved under. */
+    private var reusedLink: Pair<StreamItem, String>? = null
 
     init {
         // A release that just failed for good, or played, is relabelled and moved in the list on screen.
@@ -115,6 +117,7 @@ object StreamsRepository {
 
         activeRequestKey = requestKey
         activeJob?.cancel()
+        reusedLink = null
         _uiState.value = StreamsUiState(requestToken = requestToken, contentVideoId = videoId)
 
         PlayerSettingsRepository.ensureLoaded()
@@ -267,15 +270,24 @@ object StreamsRepository {
         } + serverSources.map { it.loadingGroup() } + listOfNotNull(usenetSource?.loadingGroup()),
             installedAddonOrder, preferredGroupIds)
         val isInitiallyLoading = initialGroups.any { it.isLoading }
+        // A saved link plays at once; the search still runs so the list is there if it fails.
+        if (!manualSelection && playerSettings.streamReuseLastLinkEnabled) {
+            val key = StreamLinkCacheRepository.contentKey(type, videoId, parentMetaId, season, episode)
+            val maxAgeMs = playerSettings.streamReuseLastLinkCacheHours * 60L * 60L * 1000L
+            reusedLink = StreamLinkCacheRepository.getValid(key, maxAgeMs)?.toStreamItem()?.let { it to key }
+        }
+        val reused = reusedLink?.first
         _uiState.value = StreamsUiState(
             requestToken = requestToken,
             groups = initialGroups,
             activeAddonIds = initialGroups.map { it.addonId }.toSet(),
             isAnyLoading = isInitiallyLoading,
             emptyStateReason = null,
-            isDirectAutoPlayFlow = isDirectAutoPlayFlow,
+            isDirectAutoPlayFlow = isDirectAutoPlayFlow || reused != null,
             autoPlayDecided = true,
-            showDirectAutoPlayOverlay = isDirectAutoPlayFlow,
+            showDirectAutoPlayOverlay = isDirectAutoPlayFlow || reused != null,
+            autoPlayStream = reused,
+            autoPlayCandidates = listOfNotNull(reused),
         )
 
         val searchStarted = TimeSource.Monotonic.markNow()
@@ -292,7 +304,7 @@ object StreamsRepository {
                 ?.let { meta -> com.nuvio.app.features.downloads.DownloadRuntimeResolver.runtimeSeconds(meta, videoId) }
             val installedAddonIds = streamAddons.map { it.addonId }.toSet()
             val autoPlayAddonIds = installedAddonIds + listOfNotNull(usenetSource?.addonId)
-            var autoSelectTriggered = false
+            var autoSelectTriggered = reused != null
             var timeoutElapsed = false
             // Started once some add-on has a playable stream while another is still loading (see below).
             var stragglerJob: Job? = null
@@ -618,7 +630,11 @@ object StreamsRepository {
         }
     }
 
+    fun isReusedLink(stream: StreamItem): Boolean = reusedLink?.first == stream
+
     fun skipAutoPlayStream(stream: StreamItem): Boolean {
+        // A saved link that cannot start is forgotten, so the next play searches as usual.
+        reusedLink?.takeIf { it.first == stream }?.let { StreamLinkCacheRepository.remove(it.second) }
         var hasNext = false
         _uiState.update { current ->
             val failedIndex = current.autoPlayCandidates.indexOf(stream)

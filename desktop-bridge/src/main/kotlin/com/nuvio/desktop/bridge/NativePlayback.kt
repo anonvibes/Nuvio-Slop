@@ -43,6 +43,7 @@ import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.features.settings.ThemeSettingsRepository
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.StreamLinkCacheRepository
+import com.nuvio.app.features.streams.StreamsRepository
 import com.nuvio.app.features.player.sanitizePlaybackHeaders
 import com.nuvio.app.features.player.sanitizePlaybackResponseHeaders
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
@@ -121,6 +122,9 @@ class NativePlayback(
         playbackPhase = if (DirectDebridPlaybackResolver.shouldResolveToPlayableStream(stream)) "resolving" else "preparing"
         playbackError = null
         publishState()
+        // Read before anything consumes auto-play: the player falls back from, and re-fetches, its own picks.
+        val autoSelected = StreamsRepository.uiState.value.autoPlayStream == stream
+        val fromLinkCache = StreamsRepository.isReusedLink(stream)
         try {
         if (meta == null) throw BridgeFeatureException("DETAILS_UNAVAILABLE", "Load matching title details before starting playback.")
         val selectedStream = com.nuvio.app.features.streams.YouTubeStreamResolver.Default.resolve(stream)
@@ -196,7 +200,8 @@ class NativePlayback(
                 stopLocked()
                 val playbackVideoId = videoId ?: meta.defaultVideoId ?: meta.id
                 val progress = WatchProgressRepository.progressForVideo(playbackVideoId, meta.id, episode?.season, episode?.episode)
-                cacheForReuseIfEnabled(playable, meta, playbackVideoId, episode?.season, episode?.episode)
+                // A reused link keeps the time it was first saved.
+                if (!fromLinkCache) cacheForReuseIfEnabled(playable, meta, playbackVideoId, episode?.season, episode?.episode)
                 val presented = CompletableDeferred<Unit>()
                 withContext(Dispatchers.Swing) {
                     val current = Session(window)
@@ -346,6 +351,8 @@ class NativePlayback(
                                             { message -> current.closed.completeExceptionally(IllegalStateException(message)) },
                                         )
                                     },
+                                    sourceFromLinkCache = fromLinkCache,
+                                    sourceAutoSelected = autoSelected,
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
@@ -539,7 +546,8 @@ class NativePlayback(
         episode: Int?,
     ) {
         PlayerSettingsRepository.ensureLoaded()
-        if (!PlayerSettingsRepository.uiState.value.streamReuseLastLinkEnabled) return
+        // A media server's link ends with its session.
+        if (!PlayerSettingsRepository.uiState.value.streamReuseLastLinkEnabled || stream.serverTarget != null) return
         val directUrl = stream.playableDirectUrl
         val infoHash = stream.p2pInfoHash
         if (directUrl == null && infoHash == null) return
@@ -566,6 +574,7 @@ class NativePlayback(
             bingeGroup = stream.behaviorHints.bingeGroup,
             streamType = stream.streamType,
             contentLanguage = meta.language,
+            clearKeys = stream.behaviorHints.clearKeys,
         )
     }
 
