@@ -21,5 +21,8 @@ A personal, vibe-coded desktop media app: Nuvio-Slop with its engine rewritten i
 ## Working on it
 
 - Engine tests: `cargo test` in `engine-rs`. Screen tests: `npx vitest run` in `desktop-ui`.
+- Run a long build or test in the background and wait for it in one call. Never poll it in a loop of short waits.
+- Search files with the Grep tool, not `grep -r`.
+- While working, test one area: `cargo test --lib <name>`. Run everything before committing. One builder at a time.
 - Publish or release only when the owner asks.
 - Plain language for anything a user reads.

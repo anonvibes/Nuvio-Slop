@@ -2,7 +2,7 @@
 
 One cargo package: library `nuvio_engine` + binary `nuvio-backend`. The foundation (`src/core`, `src/bridge`,
 `src/app.rs`, `src/testing.rs`, `src/lib.rs`, `src/main.rs`, `Cargo.toml`, `build.rs`) is finished. You port ONE
-area and edit ONLY files inside `src/<your_area>/` (plus tests in `tests/<your_area>_*.rs`).
+area and edit ONLY files inside `src/<your_area>/` (plus tests in `tests/all/<your_area>_*.rs`).
 Do not edit the foundation, another area's folder, or `Cargo.toml` (every likely dependency is already there;
 if one is truly missing, say so in your report instead of adding it).
 
@@ -215,8 +215,8 @@ Redirects are NOT followed, 30 s request / 15 s connect timeout, as in `ApiHttpC
   default, so a test can replace it with `server.url`.
 - Test handlers through `app.core.bridge.call("method", json!({..})).await` and compare whole JSON values with
   what the Kotlin bridge produces. Test storage by writing with the store and reading the `.properties` back.
-- Unit tests go in `#[cfg(test)] mod tests` in the file; cross-file tests in `tests/<area>_*.rs`.
-- Prefer in-file unit tests; every extra `tests/*.rs` file is another slow link.
+- Unit tests go in `#[cfg(test)] mod tests` in the file; cross-file tests in `tests/all/<area>_*.rs` (add a `mod` line to `tests/all/main.rs`).
+- Prefer in-file unit tests; a new file directly in `tests/` is another slow link.
 - Check with `cargo check` (warnings in your area fixed) and `cargo test <area>::`; builds are slow, compile once per batch of edits.
 - It is one crate: another area that is mid-edit can break your build. Look only at errors under `src/<your_area>/`,
   wait and retry for the others, and never fix another folder.
@@ -255,7 +255,7 @@ with all its callers, and say so in your report.
   `Debug` skips the loader.
 - **Send + Sync.** `app.rs` fails the build if `App` stops being `Send + Sync`. Keep shared state in
   `parking_lot::Mutex` / `StateFlow`, closures as `Arc<dyn Fn .. + Send + Sync>`, and traits with `: Send + Sync`.
-- **Constructors.** `App::new` and `register_all` run in `tests/foundation.rs` (`test_app`): never put a `todo!()`
+- **Constructors.** `App::new` and `register_all` run in `tests/all/foundation.rs` (`test_app`): never put a `todo!()`
   in a `Service::new` or a `register`.
 - **Bridge method names must be unique** or startup panics. Agreed owners: `playback.*` in player_runtime (not
   runtime); `tmdb.*`, `mdblist.*` and `debrid.*` settings methods in tracking (IntegrationsBridge), so debrid and

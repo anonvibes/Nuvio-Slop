@@ -7,10 +7,12 @@ build = "build.rs"
 [lib]
 name = "nuvio_engine"
 path = "src/lib.rs"
+doctest = false
 
 [[bin]]
 name = "nuvio-backend"
 path = "src/main.rs"
+test = false
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }
