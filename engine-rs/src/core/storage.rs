@@ -127,6 +127,10 @@ impl Storage {
         if let Ok(entries) = fs::read_dir(&self.root) {
             for entry in entries.flatten() {
                 let path = entry.path();
+                // Practice mode's own marker: without it the folder is refused after the next sign-in.
+                if entry.file_name() == "engine_test_folder" {
+                    continue;
+                }
                 let _ = if path.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
             }
         }

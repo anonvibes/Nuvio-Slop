@@ -252,6 +252,8 @@ mod tests {
         assert!(Core::new(options()).is_err());
         std::fs::write(folder.path().join(TEST_FOLDER_MARKER), "").unwrap();
         assert!(Core::new(options()).is_ok());
+        Core::new(options()).unwrap().storage.wipe();
+        assert!(folder.path().join(TEST_FOLDER_MARKER).exists());
     }
 
     #[test]
