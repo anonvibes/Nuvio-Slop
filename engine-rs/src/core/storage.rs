@@ -5,6 +5,7 @@ pub mod cache;
 pub mod local_account_data_cleaner;
 pub mod synced_settings;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -101,6 +102,8 @@ pub struct Storage {
     root: PathBuf,
     cache: PathBuf,
     stores: Mutex<HashMap<String, Arc<Store>>>,
+    /// Set once the folder turns out to be another account's: nothing more is written to it.
+    frozen: Arc<AtomicBool>,
     _temp: Option<tempfile::TempDir>,
 }
 
@@ -111,7 +114,7 @@ impl Storage {
         fs::create_dir_all(&root)?;
         let cache = cache.unwrap_or_else(|| root.join("_cache"));
         fs::create_dir_all(&cache)?;
-        Ok(Self { root, cache, stores: Mutex::new(HashMap::new()), _temp: None })
+        Ok(Self { root, cache, stores: Mutex::new(HashMap::new()), frozen: Default::default(), _temp: None })
     }
 
     /// A throwaway folder deleted when the Storage is dropped. The default outside real mode, and for tests.
@@ -137,8 +140,16 @@ impl Storage {
         self.stores
             .lock()
             .entry(name.to_string())
-            .or_insert_with(|| Arc::new(Store::new(self.root.join(format!("{name}.properties")))))
+            .or_insert_with(|| {
+                let file = self.root.join(format!("{name}.properties"));
+                Arc::new(Store { frozen: self.frozen.clone(), ..Store::new(file) })
+            })
             .clone()
+    }
+
+    /// Until the app restarts: settings changes stay in memory and nothing is deleted.
+    pub fn freeze(&self) {
+        self.frozen.store(true, Ordering::SeqCst);
     }
 
     /// A deleted profile index can be reused; never leave its saved data or secrets behind.
@@ -151,6 +162,9 @@ impl Storage {
 
     /// Kotlin `DesktopStorage.wipe()`: forgets everything in memory and deletes everything under the root.
     pub fn wipe(&self) {
+        if self.frozen.load(Ordering::SeqCst) {
+            return;
+        }
         for store in self.stores.lock().values() {
             store.clear_in_memory();
         }
@@ -182,6 +196,7 @@ struct StoreState {
 pub struct Store {
     file: PathBuf,
     state: Mutex<StoreState>,
+    frozen: Arc<AtomicBool>,
 }
 
 /// The view handed to `Store::update`: edits are held in memory and saved together.
@@ -228,7 +243,7 @@ impl StoreEdit<'_> {
 
 impl Store {
     pub fn new(file: PathBuf) -> Self {
-        Self { file, state: Mutex::new(StoreState::default()) }
+        Self { file, state: Mutex::new(StoreState::default()), frozen: Default::default() }
     }
 
     fn locked(&self) -> parking_lot::MutexGuard<'_, StoreState> {
@@ -250,6 +265,9 @@ impl Store {
     }
 
     fn write_file(&self, state: &StoreState) -> bool {
+        if self.frozen.load(Ordering::SeqCst) {
+            return true;
+        }
         let Some(parent) = self.file.parent() else { return false };
         let _ = fs::create_dir_all(parent);
         let name = self.file.file_name().and_then(|n| n.to_str()).unwrap_or("store");

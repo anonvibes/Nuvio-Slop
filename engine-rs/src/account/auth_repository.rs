@@ -14,6 +14,7 @@ const KEY_LAST_ACCOUNT_USER_ID: &str = "last_account_user_id";
 /// The server that id belongs to: the same person has another id on another server.
 const KEY_LAST_ACCOUNT_SERVER: &str = "last_account_server";
 const SIGNED_OUT_NOTICE: &str = "You have been signed out of Nuvio. Please sign in again.";
+const OTHER_ACCOUNT_NOTICE: &str = "Your other Nuvio app is signed in to a different account. Close and reopen Nuvio.";
 
 #[derive(Default)]
 struct Inner {
@@ -21,6 +22,8 @@ struct Inner {
     job: Option<tokio::task::JoinHandle<()>>,
     validated_remote_user_id: Option<String>,
     saw_session: bool,
+    /// Another account owns the shared folder now; nothing more is done until a restart.
+    detached: bool,
 }
 
 pub struct AuthRepository {
@@ -100,7 +103,7 @@ impl AuthRepository {
 
     /// One value of Kotlin's `sessionStatus` collector.
     fn on_session(&self, session: Option<Session>) {
-        if self.anonymous_user_id().is_some() {
+        if self.inner.lock().detached || self.anonymous_user_id().is_some() {
             return;
         }
         let Some(session) = session else {
@@ -168,6 +171,9 @@ impl AuthRepository {
     }
 
     pub fn sign_in_anonymously(&self) {
+        if self.refuse_if_detached() {
+            return;
+        }
         self.error.set(None);
         let user_id = uuid::Uuid::new_v4().to_string();
         self.store().put_string(KEY_ANONYMOUS_USER_ID, Some(&user_id));
@@ -175,6 +181,7 @@ impl AuthRepository {
     }
 
     pub async fn sign_up_with_email(&self, email: &str, password: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.refuse_if_detached(), OTHER_ACCOUNT_NOTICE);
         self.error.set(None);
         match self.core.supabase.sign_up(email, password, None).await {
             Ok(_) => Ok(()),
@@ -187,6 +194,7 @@ impl AuthRepository {
     }
 
     pub async fn sign_in_with_email(&self, email: &str, password: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.refuse_if_detached(), OTHER_ACCOUNT_NOTICE);
         self.error.set(None);
         match self.core.supabase.sign_in_with_password(email, password).await {
             Ok(_) => Ok(()),
@@ -201,6 +209,11 @@ impl AuthRepository {
     pub async fn sign_out(&self) -> anyhow::Result<()> {
         self.error.set(None);
         let was_anonymous = self.anonymous_user_id().is_some();
+        // The shared folder is someone else's by now: signing out here must not wipe it.
+        if !was_anonymous && (self.inner.lock().detached || self.core.supabase.other_saved_account().is_some()) {
+            self.detach();
+            return Ok(());
+        }
         self.store().remove(KEY_ANONYMOUS_USER_ID);
         self.save_flag(KEY_HAD_ACCOUNT_SESSION, false);
         self.save_flag(KEY_SIGNED_OUT_NOTICE, false);
@@ -270,16 +283,38 @@ impl AuthRepository {
     fn clear_local_session_after_remote_invalidation(&self) {
         // Cleared first, so the session collector does not reset a second time.
         self.save_flag(KEY_HAD_ACCOUNT_SESSION, false);
-        let other = self.core.supabase.other_saved_account();
-        self.core.supabase.clear_session();
-        if let Some(other) = other {
+        if self.core.supabase.other_saved_account().is_some() {
             // The Kotlin app has signed someone else in: the shared folder is theirs now, so keep it.
-            self.remember_account(&other);
-            self.inner.lock().validated_remote_user_id = None;
-            self.state.set(AuthState::Unauthenticated);
+            self.detach();
             return;
         }
+        self.core.supabase.clear_session();
         self.reset_after_lost_session();
+    }
+
+    /// Leaves the shared folder alone until a restart. This run still holds the old account's data in
+    /// memory, so it must not write it back or send it to the account that signs in next.
+    fn detach(&self) {
+        // Without the record, the next start keeps the folder for whoever is signed in then.
+        self.store().remove(KEY_LAST_ACCOUNT_USER_ID);
+        self.core.app().account.sync_manager.cancel_account_sync();
+        self.core.app().core.storage.freeze();
+        {
+            let mut inner = self.inner.lock();
+            inner.detached = true;
+            inner.validated_remote_user_id = None;
+        }
+        self.core.supabase.clear_session();
+        self.error.set(Some(OTHER_ACCOUNT_NOTICE.into()));
+        self.state.set(AuthState::Unauthenticated);
+    }
+
+    fn refuse_if_detached(&self) -> bool {
+        let detached = self.inner.lock().detached;
+        if detached {
+            self.error.set(Some(OTHER_ACCOUNT_NOTICE.into()));
+        }
+        detached
     }
 
     fn reset_after_lost_session(&self) {
@@ -450,8 +485,15 @@ mod account_switch_tests {
         assert_eq!(kept().as_deref(), Some("second's data"));
         assert_eq!(app.core.supabase.saved_user_id().as_deref(), Some("second"));
         assert_eq!(auth.state.value(), AuthState::Unauthenticated);
-        assert_eq!(auth.error.value(), None);
+        assert_eq!(auth.error.value().as_deref(), Some(OTHER_ACCOUNT_NOTICE));
+        // Nothing more happens in this run: the old account's data in memory must not reach the new one.
         auth.on_session(Some(session("second")));
-        assert_eq!(kept().as_deref(), Some("second's data"));
+        assert_eq!(auth.state.value(), AuthState::Unauthenticated);
+        app.core.storage.store("nuvio_switch_test").put_string("key", Some("first's data"));
+        let file = app.core.storage.root_dir().join("nuvio_switch_test.properties");
+        let saved = crate::core::storage::parse_properties(&std::fs::read(file).expect("file"));
+        assert_eq!(saved.get("key").map(String::as_str), Some("second's data"));
+        app.core.storage.wipe();
+        assert!(app.core.storage.root_dir().join("nuvio_switch_test.properties").exists());
     }
 }
