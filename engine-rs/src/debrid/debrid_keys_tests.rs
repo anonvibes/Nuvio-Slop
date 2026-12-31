@@ -1,5 +1,4 @@
 //! Kotlin DebridKeysAfterSettingsTest (desktop).
-use super::*;
 use crate::testing::test_app;
 
 #[tokio::test]

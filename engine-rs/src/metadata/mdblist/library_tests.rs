@@ -22,7 +22,7 @@ use crate::tracking::{
     TrackingProviderId, TrackingRefreshIntent, TrackingScrobbleAction, TrackingScrobbleEvent,
     TrackingSeekScrobblePolicy, WatchProgressSource,
 };
-use crate::watch::{watched_item_key, WatchedSyncAdapter};
+use crate::watch::{watched_item_key};
 
 const EMPTY_LIKED: &str = r#"{"lists":[],"pagination":{"page":1,"limit":100,"offset":0,"total":0,"has_more":false}}"#;
 const EMPTY_PAGE: &str = r#"{"movies":[],"shows":[],"pagination":{"offset":0,"limit":1000,"total":0,"has_more":false}}"#;
