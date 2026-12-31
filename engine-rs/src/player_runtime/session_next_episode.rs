@@ -166,7 +166,8 @@ fn flatten(state: &StreamsUiState) -> (Vec<StreamItem>, bool) {
 }
 
 fn offline(app: &Arc<App>) -> bool {
-    app.core.network_status.ui_state.value().is_offline_like()
+    // Kotlin stops only without internet; Nuvio being unreachable does not stop add-on streams.
+    app.core.network_status.ui_state.value().condition == crate::core::network::status::NetworkCondition::NoInternet
 }
 
 impl PlaybackSession {

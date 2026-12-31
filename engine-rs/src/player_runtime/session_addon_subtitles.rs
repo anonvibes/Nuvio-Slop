@@ -39,7 +39,7 @@ impl PlaybackSession {
         if self.tracks.lock().fetched_subtitle_key.as_deref() == Some(key.as_str()) {
             return;
         }
-        if app.core.network_status.ui_state.value().is_offline_like() {
+        if app.core.network_status.ui_state.value().condition == crate::core::network::status::NetworkCondition::NoInternet {
             return;
         }
         self.tracks.lock().fetched_subtitle_key = Some(key);

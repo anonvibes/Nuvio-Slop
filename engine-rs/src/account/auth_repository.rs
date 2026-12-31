@@ -10,6 +10,7 @@ use super::AuthState;
 const KEY_HAD_ACCOUNT_SESSION: &str = "had_account_session";
 const KEY_SIGNED_OUT_NOTICE: &str = "signed_out_notice";
 const KEY_ANONYMOUS_USER_ID: &str = "anonymous_user_id";
+const KEY_LAST_ACCOUNT_USER_ID: &str = "last_account_user_id";
 const SIGNED_OUT_NOTICE: &str = "You have been signed out of Nuvio. Please sign in again.";
 
 #[derive(Default)]
@@ -95,6 +96,18 @@ impl AuthRepository {
         self.inner.lock().saw_session = true;
         let user_id = session.user_id().unwrap_or_default().to_string();
         let email = session.email().map(str::to_string);
+        // The wipe for a lost sign-in is skipped when this run never saw it (above). Saved data must
+        // still not pass to another account, so wipe it here when a different one signs in.
+        let previous = self.store().get_string(KEY_LAST_ACCOUNT_USER_ID);
+        if !user_id.is_empty() && previous.is_some_and(|previous| previous != user_id) {
+            self.inner.lock().validated_remote_user_id = None;
+            local_account_data_cleaner::wipe(&self.core.app());
+            // The wipe also removes a sign-in kept in the data folder.
+            self.core.supabase.import_session(session.clone());
+        }
+        if !user_id.is_empty() {
+            self.store().put_string(KEY_LAST_ACCOUNT_USER_ID, Some(&user_id));
+        }
         // An expired login that cannot be renewed yet still opens the account.
         let session_pending = session
             .expires_at_millis()
@@ -326,4 +339,28 @@ fn is_deleted_account_error(error: &anyhow::Error) -> bool {
     });
     pattern.is_match(&messages)
         || (messages.contains("foreign key") && (messages.contains("auth.users") || messages.contains("user_id")))
+}
+
+#[cfg(test)]
+mod account_switch_tests {
+    use crate::core::Session;
+
+    fn session(user: &str) -> Session {
+        let text = crate::testing::fake_session_json(user, "someone@example.invalid").to_string();
+        Session::from_json(&text).expect("session")
+    }
+
+    #[tokio::test]
+    async fn saved_data_does_not_pass_to_another_account() {
+        let app = crate::testing::test_app(None);
+        let auth = &app.account.auth_repository;
+        let kept = || app.core.storage.store("nuvio_switch_test").get_string("key");
+        auth.on_session(Some(session("first")));
+        app.core.storage.store("nuvio_switch_test").put_string("key", Some("first's data"));
+        auth.on_session(Some(session("first")));
+        assert_eq!(kept().as_deref(), Some("first's data"));
+        // A new run finds no sign-in, keeps the data, then someone else signs in.
+        auth.on_session(Some(session("second")));
+        assert_eq!(kept(), None);
+    }
 }

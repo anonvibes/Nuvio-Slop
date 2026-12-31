@@ -308,7 +308,7 @@ impl PlaybackSession {
             return;
         }
         // Offline the download would only hang.
-        if app.core.network_status.ui_state.value().is_offline_like() {
+        if app.core.network_status.ui_state.value().condition == crate::core::network::status::NetworkCondition::NoInternet {
             return;
         }
         {

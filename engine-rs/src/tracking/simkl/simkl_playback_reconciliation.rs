@@ -123,3 +123,261 @@ fn hides_playback(entry: &SimklLibraryEntry, progress: &WatchProgressEntry, pref
         false
     }
 }
+
+/// SimklPlaybackReconciliationTest.kt.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Map};
+
+    const BEFORE: &str = "2024-04-30T22:13:00Z";
+    const AFTER: &str = "2024-04-30T22:14:00Z";
+
+    fn media(id: i64, imdb: Option<&str>, tvdb: Option<&str>) -> SimklMedia {
+        let mut ids = Map::new();
+        ids.insert("simkl".into(), json!(id));
+        if let Some(imdb) = imdb {
+            ids.insert("imdb".into(), json!(imdb));
+        }
+        if let Some(tvdb) = tvdb {
+            ids.insert("tvdb".into(), json!(tvdb));
+        }
+        SimklMedia { title: Some(format!("Title {id}")), runtime: Some(50), ids, ..Default::default() }
+    }
+
+    fn show() -> SimklMedia {
+        media(39687, Some("tt4574334"), None)
+    }
+
+    fn watched_episode_entry(media: SimklMedia, season: i32, episode: i32, watched_at: &str) -> SimklLibraryEntry {
+        SimklLibraryEntry {
+            media_type: SimklMediaType::Shows,
+            status: Some(SimklListStatus::Watching),
+            show: Some(media),
+            seasons: vec![SimklSeason {
+                number: Some(season),
+                episodes: vec![SimklEpisode {
+                    number: Some(episode),
+                    watched_at: Some(watched_at.to_string()),
+                    ..Default::default()
+                }],
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn episode_playback(playback_media: SimklMedia, season: i32, episode: i32, paused_at: &str) -> SimklPlaybackSession {
+        SimklPlaybackSession {
+            id: Some(12345),
+            progress: 62.5,
+            paused_at: Some(paused_at.to_string()),
+            r#type: Some("episode".to_string()),
+            episode: Some(SimklPlaybackEpisode { season: Some(season), number: Some(episode), ..Default::default() }),
+            show: Some(playback_media),
+            ..Default::default()
+        }
+    }
+
+    fn snapshot(entries: Vec<SimklLibraryEntry>, playback: Vec<SimklPlaybackSession>) -> SimklSyncSnapshot {
+        SimklSyncSnapshot { entries, playback, ..Default::default() }
+    }
+
+    fn reconcile(snapshot: &SimklSyncSnapshot) -> SimklSyncSnapshot {
+        reconcile_watched_playback(SimklAnimeIdPreference::Imdb, snapshot.clone())
+    }
+
+    fn episode_snapshot(watched_at: &str, paused_at: &str) -> SimklSyncSnapshot {
+        snapshot(
+            vec![watched_episode_entry(show(), 1, 5, watched_at)],
+            vec![episode_playback(show(), 1, 5, paused_at)],
+        )
+    }
+
+    #[test]
+    fn newer_watched_episode_discards_stale_playback() {
+        assert!(reconcile(&episode_snapshot(AFTER, BEFORE)).playback.is_empty());
+    }
+
+    #[test]
+    fn equal_watched_timestamp_discards_playback() {
+        assert!(reconcile(&episode_snapshot(BEFORE, BEFORE)).playback.is_empty());
+    }
+
+    #[test]
+    fn newer_playback_remains_as_a_rewatch() {
+        let snapshot = episode_snapshot(BEFORE, AFTER);
+
+        assert_eq!(snapshot.playback, reconcile(&snapshot).playback);
+    }
+
+    #[test]
+    fn watched_episode_does_not_discard_another_episode() {
+        let snapshot = snapshot(
+            vec![watched_episode_entry(show(), 1, 5, AFTER)],
+            vec![episode_playback(show(), 1, 4, BEFORE)],
+        );
+
+        assert_eq!(snapshot.playback, reconcile(&snapshot).playback);
+    }
+
+    #[test]
+    fn provider_identity_reconciles_different_canonical_ids() {
+        let snapshot = snapshot(
+            vec![watched_episode_entry(show(), 1, 5, AFTER)],
+            vec![episode_playback(media(39687, None, Some("305288")), 1, 5, BEFORE)],
+        );
+        let progress = to_watch_progress_entry(&snapshot.playback[0], &[], SimklAnimeIdPreference::Imdb);
+
+        assert_eq!(progress.map(|entry| entry.parent_meta_id), Some("tvdb:305288".to_string()));
+        assert!(reconcile(&snapshot).playback.is_empty());
+    }
+
+    #[test]
+    fn mapped_anime_coordinates_reconcile_the_same_episode() {
+        let anime_media = media(439744, Some("tt2560140"), None);
+        let snapshot = snapshot(
+            vec![SimklLibraryEntry {
+                media_type: SimklMediaType::Anime,
+                status: Some(SimklListStatus::Watching),
+                show: Some(anime_media.clone()),
+                seasons: vec![SimklSeason {
+                    number: Some(1),
+                    episodes: vec![SimklEpisode {
+                        number: Some(4),
+                        watched_at: Some(AFTER.to_string()),
+                        tvdb: Some(SimklEpisodeMapping { season: Some(2), episode: Some(4) }),
+                    }],
+                }],
+                ..Default::default()
+            }],
+            vec![SimklPlaybackSession {
+                id: Some(12345),
+                progress: 62.5,
+                paused_at: Some(BEFORE.to_string()),
+                r#type: Some("episode".to_string()),
+                episode: Some(SimklPlaybackEpisode {
+                    season: Some(1),
+                    number: Some(4),
+                    tvdb_season: Some(2),
+                    tvdb_number: Some(4),
+                    ..Default::default()
+                }),
+                anime: Some(anime_media),
+                ..Default::default()
+            }],
+        );
+
+        assert!(reconcile(&snapshot).playback.is_empty());
+    }
+
+    fn movie_snapshot(watched_at: &str, paused_at: &str) -> SimklSyncSnapshot {
+        let movie = media(53536, Some("tt0181852"), None);
+        snapshot(
+            vec![SimklLibraryEntry {
+                media_type: SimklMediaType::Movies,
+                status: Some(SimklListStatus::Completed),
+                last_watched_at: Some(watched_at.to_string()),
+                movie: Some(movie.clone()),
+                ..Default::default()
+            }],
+            vec![SimklPlaybackSession {
+                id: Some(12345),
+                progress: 62.5,
+                paused_at: Some(paused_at.to_string()),
+                r#type: Some("movie".to_string()),
+                movie: Some(movie),
+                ..Default::default()
+            }],
+        )
+    }
+
+    #[test]
+    fn newer_watched_movie_discards_stale_playback() {
+        assert!(reconcile(&movie_snapshot(AFTER, BEFORE)).playback.is_empty());
+    }
+
+    #[test]
+    fn newer_movie_playback_remains_as_a_rewatch() {
+        let snapshot = movie_snapshot(BEFORE, AFTER);
+
+        assert_eq!(snapshot.playback, reconcile(&snapshot).playback);
+    }
+
+    fn completed_series_snapshot(watched_at: &str, paused_at: &str) -> SimklSyncSnapshot {
+        snapshot(
+            vec![SimklLibraryEntry {
+                media_type: SimklMediaType::Shows,
+                status: Some(SimklListStatus::Completed),
+                last_watched_at: Some(watched_at.to_string()),
+                show: Some(show()),
+                ..Default::default()
+            }],
+            vec![episode_playback(show(), 1, 5, paused_at)],
+        )
+    }
+
+    #[test]
+    fn newer_completed_series_summary_discards_stale_episode_playback() {
+        assert!(reconcile(&completed_series_snapshot(AFTER, BEFORE)).playback.is_empty());
+    }
+
+    #[test]
+    fn newer_episode_playback_remains_after_completed_series_summary() {
+        let snapshot = completed_series_snapshot(BEFORE, AFTER);
+
+        assert_eq!(snapshot.playback, reconcile(&snapshot).playback);
+    }
+
+    fn hidden_series_snapshot(
+        status: SimklListStatus,
+        entry_media: SimklMedia,
+        playback_media: SimklMedia,
+    ) -> SimklSyncSnapshot {
+        snapshot(
+            vec![SimklLibraryEntry {
+                media_type: SimklMediaType::Shows,
+                status: Some(status),
+                show: Some(entry_media),
+                ..Default::default()
+            }],
+            vec![episode_playback(playback_media, 1, 5, AFTER)],
+        )
+    }
+
+    fn assert_hidden_series_discards(status: SimklListStatus) {
+        let snapshot = hidden_series_snapshot(status, show(), media(39687, None, Some("305288")));
+        let index = SimklHiddenContentIndex::build(&snapshot, SimklAnimeIdPreference::Imdb);
+
+        assert!(reconcile(&snapshot).playback.is_empty());
+        assert!(index.contains("tt4574334"));
+        assert_eq!(index.canonical_content_ids, HashSet::from(["tt4574334".to_string()]));
+    }
+
+    #[test]
+    fn dropped_series_discards_playback_using_provider_identity() {
+        assert_hidden_series_discards(SimklListStatus::Dropped);
+    }
+
+    #[test]
+    fn on_hold_series_discards_playback_using_provider_identity() {
+        assert_hidden_series_discards(SimklListStatus::OnHold);
+    }
+
+    #[test]
+    fn different_dropped_series_does_not_discard_playback() {
+        let snapshot =
+            hidden_series_snapshot(SimklListStatus::Dropped, media(11111, Some("tt1111111"), None), show());
+        let index = SimklHiddenContentIndex::build(&snapshot, SimklAnimeIdPreference::Imdb);
+
+        assert_eq!(snapshot.playback, reconcile(&snapshot).playback);
+        assert!(!index.contains("tt4574334"));
+        assert_eq!(index.canonical_content_ids, HashSet::from(["tt1111111".to_string()]));
+    }
+
+    #[test]
+    fn snapshot_without_a_conflict_is_returned_unchanged() {
+        let snapshot = snapshot(Vec::new(), vec![episode_playback(show(), 1, 5, BEFORE)]);
+
+        assert_eq!(snapshot, reconcile(&snapshot));
+    }
+}

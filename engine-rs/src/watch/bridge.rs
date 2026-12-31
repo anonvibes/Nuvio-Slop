@@ -304,7 +304,29 @@ pub struct OfflinePlaybackSyncContext { pub online: bool, pub account_id: Option
 /// reconnection/startup and retain failures for later attempts. The Kotlin push lambdas are the two repositories'
 /// `pushPendingToCloud`; failures are logged (Kotlin onFailure).
 pub fn start_offline_playback_sync(app: &Arc<App>, contexts: StateFlow<OfflinePlaybackSyncContext>, retry_delay_ms: u64) -> tokio::task::JoinHandle<()> {
-    let app = app.clone();
+    let progress_app = app.clone();
+    let push_progress: PushPending = Arc::new(move |profile_id: i32, account_id: String| -> PushFuture {
+        let app = progress_app.clone();
+        Box::pin(async move { app.watch.watch_progress_repository.push_pending_to_cloud(profile_id, &account_id).await })
+    });
+    let watched_app = app.clone();
+    let push_watched: PushPending = Arc::new(move |profile_id: i32, account_id: String| -> PushFuture {
+        let app = watched_app.clone();
+        Box::pin(async move { app.watch.watched_repository.push_pending_to_cloud(profile_id, &account_id).await })
+    });
+    run_offline_playback_sync(contexts, retry_delay_ms, push_progress, push_watched)
+}
+
+type PushFuture = futures::future::BoxFuture<'static, ()>;
+/// Uploads one repository's saved changes for (profile, account).
+type PushPending = Arc<dyn Fn(i32, String) -> PushFuture + Send + Sync>;
+
+fn run_offline_playback_sync(
+    contexts: StateFlow<OfflinePlaybackSyncContext>,
+    retry_delay_ms: u64,
+    push_progress: PushPending,
+    push_watched: PushPending,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         // collectLatest over distinctUntilChanged: a new context cancels the running loop.
         let mut current: Option<tokio::task::JoinHandle<()>> = None;
@@ -318,13 +340,14 @@ pub fn start_offline_playback_sync(app: &Arc<App>, contexts: StateFlow<OfflinePl
                     h.abort();
                 }
                 if let (Some(account_id), true) = (context.account_id.clone(), context.online) {
-                    let app = app.clone();
+                    let push_progress = push_progress.clone();
+                    let push_watched = push_watched.clone();
                     let profile_ids = context.profile_ids.clone();
                     current = Some(tokio::spawn(async move {
                         loop {
                             for profile_id in &profile_ids {
-                                let p = app.watch.watch_progress_repository.push_pending_to_cloud(*profile_id, &account_id);
-                                let w = app.watch.watched_repository.push_pending_to_cloud(*profile_id, &account_id);
+                                let p = push_progress(*profile_id, account_id.clone());
+                                let w = push_watched(*profile_id, account_id.clone());
                                 tokio::join!(p, w);
                             }
                             tokio::time::sleep(std::time::Duration::from_millis(retry_delay_ms)).await;
@@ -349,4 +372,168 @@ impl PlaybackResumePrompt {
     pub fn enter(&self, app: &Arc<App>, video_id: &str) { app.watch.resume_prompt_repository.mark_player_entered(video_id) }
     pub fn preserve_for_shutdown(&self) { self.preserve_on_exit.store(true, std::sync::atomic::Ordering::SeqCst) }
     pub fn exit(&self, app: &Arc<App>) { if !self.preserve_on_exit.load(std::sync::atomic::Ordering::SeqCst) { app.watch.resume_prompt_repository.mark_player_exited_normally() } }
+}
+
+/// OfflinePlaybackSyncTest.kt. Kotlin steps a virtual clock; here the retry delay is real and short.
+#[cfg(test)]
+mod offline_playback_sync_tests {
+    use std::collections::BTreeSet;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use parking_lot::Mutex;
+
+    use super::*;
+
+    const RETRY_MS: u64 = 500;
+    /// Long enough for two retries to have happened if the loop were still running.
+    const TWO_RETRIES: Duration = Duration::from_millis(1_200);
+
+    fn context(online: bool, account_id: Option<&str>, profile_ids: &[i32]) -> OfflinePlaybackSyncContext {
+        OfflinePlaybackSyncContext {
+            online,
+            account_id: account_id.map(str::to_string),
+            profile_ids: profile_ids.to_vec(),
+        }
+    }
+
+    fn push(work: impl Fn(i32, String) -> PushFuture + Send + Sync + 'static) -> PushPending {
+        Arc::new(work)
+    }
+
+    async fn settle() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    async fn wait_until(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[derive(Default)]
+    struct Uploads {
+        pending_progress: BTreeSet<i32>,
+        pending_watched: BTreeSet<i32>,
+        fail: bool,
+        failures: usize,
+        progress: Vec<i32>,
+        watched: Vec<i32>,
+    }
+
+    #[tokio::test]
+    async fn retries_partial_progress_and_watched_independently_across_all_profiles() {
+        let contexts = StateFlow::new(context(false, Some("account"), &[1, 2]));
+        let state = Arc::new(Mutex::new(Uploads {
+            pending_progress: BTreeSet::from([1, 2]),
+            pending_watched: BTreeSet::from([1, 2]),
+            fail: true,
+            ..Default::default()
+        }));
+        let progress_state = state.clone();
+        let push_progress = push(move |profile, _| {
+            let state = progress_state.clone();
+            Box::pin(async move {
+                let mut state = state.lock();
+                if !state.pending_progress.contains(&profile) {
+                    return;
+                }
+                if state.fail {
+                    // The upload failed: the change stays pending.
+                    state.failures += 1;
+                    return;
+                }
+                state.progress.push(profile);
+                state.pending_progress.remove(&profile);
+            })
+        });
+        let watched_state = state.clone();
+        let push_watched = push(move |profile, _| {
+            let state = watched_state.clone();
+            Box::pin(async move {
+                let mut state = state.lock();
+                if state.pending_watched.remove(&profile) {
+                    state.watched.push(profile);
+                }
+            })
+        });
+        let job = run_offline_playback_sync(contexts.clone(), RETRY_MS, push_progress, push_watched);
+
+        settle().await;
+        assert!(state.lock().watched.is_empty());
+        contexts.set(context(true, Some("account"), &[1, 2]));
+        wait_until("the first round", || state.lock().failures >= 2).await;
+        {
+            let mut state = state.lock();
+            assert_eq!(state.watched, [1, 2]);
+            assert_eq!(state.pending_progress, BTreeSet::from([1, 2]));
+            assert_eq!(state.failures, 2);
+            state.fail = false;
+        }
+        wait_until("the retry", || state.lock().progress.len() >= 2).await;
+        assert_eq!(state.lock().progress, [1, 2]);
+        assert!(state.lock().pending_progress.is_empty());
+        tokio::time::sleep(TWO_RETRIES).await;
+        assert_eq!(state.lock().progress, [1, 2]);
+        assert_eq!(state.lock().watched, [1, 2]);
+        job.abort();
+    }
+
+    #[tokio::test]
+    async fn startup_online_flushes_saved_changes_and_account_change_cancels_old_uploads() {
+        let contexts = StateFlow::new(context(true, Some("old"), &[1]));
+        let uploads = Arc::new(Mutex::new(Vec::<String>::new()));
+        let old_acknowledged = Arc::new(AtomicBool::new(false));
+        let seen = uploads.clone();
+        let acknowledged = old_acknowledged.clone();
+        let push_progress = push(move |_, account| {
+            let seen = seen.clone();
+            let acknowledged = acknowledged.clone();
+            Box::pin(async move {
+                seen.lock().push(account.clone());
+                if account == "old" {
+                    // Never answers.
+                    std::future::pending::<()>().await;
+                    acknowledged.store(true, Ordering::SeqCst);
+                }
+            })
+        });
+        let push_watched = push(|_, _| Box::pin(async {}));
+        let job = run_offline_playback_sync(contexts.clone(), RETRY_MS, push_progress, push_watched);
+
+        wait_until("the first upload", || !uploads.lock().is_empty()).await;
+        assert_eq!(*uploads.lock(), ["old"]);
+        contexts.set(context(true, Some("new"), &[1]));
+        wait_until("the new account", || uploads.lock().len() >= 2).await;
+        assert_eq!(*uploads.lock(), ["old", "new"]);
+        assert!(!old_acknowledged.load(Ordering::SeqCst));
+        contexts.set(context(true, None, &[1]));
+        tokio::time::sleep(TWO_RETRIES).await;
+        assert_eq!(*uploads.lock(), ["old", "new"]);
+        job.abort();
+    }
+
+    #[tokio::test]
+    async fn offline_and_unauthenticated_states_never_upload() {
+        let contexts = StateFlow::new(context(true, None, &[1]));
+        let uploads = Arc::new(AtomicUsize::new(0));
+        let counter = || {
+            let uploads = uploads.clone();
+            push(move |_, _| {
+                let uploads = uploads.clone();
+                Box::pin(async move {
+                    uploads.fetch_add(1, Ordering::SeqCst);
+                })
+            })
+        };
+        let job = run_offline_playback_sync(contexts.clone(), RETRY_MS, counter(), counter());
+
+        settle().await;
+        contexts.set(context(false, Some("account"), &[1]));
+        tokio::time::sleep(TWO_RETRIES).await;
+        assert_eq!(uploads.load(Ordering::SeqCst), 0);
+        job.abort();
+    }
 }

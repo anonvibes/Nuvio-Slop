@@ -251,3 +251,35 @@ impl DeviceSessionRegistration {
         }
     }
 }
+
+/// DeviceSessionRegistrationTest.kt: what the server is told about this computer.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{FakeServer, Recorded};
+
+    #[tokio::test]
+    async fn builds_official_client_registration_payload() {
+        let server = FakeServer::start(|_: &Recorded| (200, Value::Null)).await;
+        let app = App::new(Core::for_tests(Some(&server.url)));
+        app.account.auth_repository.state.set(AuthState::Authenticated {
+            user_id: "user-1".to_string(),
+            email: Some("user@example.test".to_string()),
+            is_anonymous: false,
+            session_pending: false,
+        });
+
+        assert!(app.account.device_session_registration.register_if_authenticated(true).await);
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].path, "/rest/v1/rpc/register_current_device");
+        let params = requests[0].json();
+        assert_eq!(params["p_installation_id"], app.account.sync_client_identity.current_client_id().as_str());
+        assert_eq!(params["p_client_name"], "Nuvio Desktop");
+        assert_eq!(params["p_client_version"], crate::core::config::VERSION_NAME);
+        let platform = params["p_platform"].as_str().expect("platform");
+        assert!(["Windows", "Mac OS X", "Desktop"].iter().any(|os| platform.starts_with(os)), "{platform}");
+        assert!(params["p_device_name"].as_str().is_some_and(|name| !name.trim().is_empty()));
+    }
+}

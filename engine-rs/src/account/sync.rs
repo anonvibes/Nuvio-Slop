@@ -2149,3 +2149,346 @@ mod tests {
         assert_eq!(local.merge_remote(&[], true).unwrap(), local);
     }
 }
+
+/// Ports of SyncManagerTest, ProfileSettingsUploadTest, the snapshot cases of
+/// ProviderCredentialModelsTest and the pending-key cases of DesktopIntegrationPreferencesTest.
+/// Every request goes to a FakeServer on this machine.
+#[cfg(test)]
+mod manager_tests {
+    use std::sync::OnceLock;
+
+    use tokio::sync::oneshot;
+
+    use super::*;
+    use crate::app::App;
+    use crate::core::storage::Store;
+    use crate::testing::{FakeServer, Recorded};
+
+    /// Signed in, without `register_all`: no observer runs, so only the test causes requests.
+    fn signed_in_app(url: &str) -> Arc<App> {
+        let app = App::new(Core::for_tests(Some(url)));
+        app.account.auth_repository.state.set(AuthState::Authenticated {
+            user_id: "user-1".to_string(),
+            email: Some("user@example.test".to_string()),
+            is_anonymous: false,
+            session_pending: false,
+        });
+        app
+    }
+
+    /// An account with nothing saved.
+    fn empty_account(request: &Recorded) -> (u16, Value) {
+        if request.path.ends_with("_delta_cursor") {
+            (200, json!(0))
+        } else {
+            (200, json!([]))
+        }
+    }
+
+    fn paths(server: &FakeServer) -> Vec<String> {
+        server.requests().into_iter().map(|request| request.path).collect()
+    }
+
+    // --- SyncManagerTest ---
+
+    #[tokio::test]
+    async fn source_prerequisites_finish_before_source_dependent_pulls() {
+        let server = FakeServer::start(empty_account).await;
+        let app = signed_in_app(&server.url);
+
+        run_ordered_profile_sync(&app, 1).await;
+
+        let paths = paths(&server);
+        let first = |needle: &str| {
+            paths.iter().position(|p| p.contains(needle)).unwrap_or_else(|| panic!("no {needle} in {paths:?}"))
+        };
+        let settings_done = paths
+            .iter()
+            .rposition(|p| p.contains("_profile_settings_blob"))
+            .unwrap_or_else(|| panic!("no settings request in {paths:?}"));
+        for needle in ["sync_pull_provider_credentials", "/addons", "/plugins", "library", "watch_progress"] {
+            assert!(first(needle) > settings_done, "{needle} ran before the settings: {paths:?}");
+        }
+        let credentials = first("sync_pull_provider_credentials");
+        assert!(first("library") > credentials, "{paths:?}");
+        assert!(first("watch_progress") > credentials, "{paths:?}");
+        let watch_pulls = paths.iter().filter(|p| p.ends_with("/sync_pull_watch_progress")).count();
+        assert_eq!(watch_pulls, 1, "{paths:?}");
+    }
+
+    #[tokio::test]
+    async fn duplicate_active_request_for_one_profile_is_coalesced() {
+        let manager = SyncManager::new(Core::for_tests(None));
+        let mut run_count = 0;
+
+        manager.launch(4, ProfileSyncRequestKind::Full, || {
+            run_count += 1;
+            tokio::spawn(std::future::pending::<()>())
+        });
+        manager.launch(4, ProfileSyncRequestKind::Full, || {
+            run_count += 1;
+            tokio::spawn(std::future::pending::<()>())
+        });
+
+        assert_eq!(run_count, 1);
+    }
+
+    /// The first request never finishes; its receiver errors once the request is cancelled.
+    async fn assert_replaced(first: (i32, ProfileSyncRequestKind), second: (i32, ProfileSyncRequestKind)) {
+        let manager = SyncManager::new(Core::for_tests(None));
+        let (held, cancelled) = oneshot::channel::<()>();
+        let (done, completed) = oneshot::channel::<()>();
+
+        manager.launch(first.0, first.1, move || {
+            tokio::spawn(async move {
+                let _held = held;
+                std::future::pending::<()>().await
+            })
+        });
+        tokio::task::yield_now().await;
+        manager.launch(second.0, second.1, move || {
+            tokio::spawn(async move {
+                let _ = done.send(());
+            })
+        });
+
+        assert!(cancelled.await.is_err());
+        assert!(completed.await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn new_profile_replaces_stale_in_flight_request() {
+        assert_replaced((1, ProfileSyncRequestKind::Full), (2, ProfileSyncRequestKind::Full)).await;
+    }
+
+    #[tokio::test]
+    async fn full_request_replaces_activity_request_for_the_same_profile() {
+        assert_replaced((1, ProfileSyncRequestKind::Activity), (1, ProfileSyncRequestKind::Full)).await;
+    }
+
+    async fn activity_paths(pull_library: bool, pull_watch_activity: bool) -> Vec<String> {
+        let server = FakeServer::start(empty_account).await;
+        let app = signed_in_app(&server.url);
+        let result = run_activity_profile_sync(&app, 1, pull_library, pull_watch_activity).await;
+        assert!(result.succeeded(), "{result:?}");
+        paths(&server)
+    }
+
+    #[tokio::test]
+    async fn activity_sync_runs_only_requested_domains() {
+        let library_only = activity_paths(true, false).await;
+        assert!(library_only.iter().any(|p| p.contains("library")), "{library_only:?}");
+        assert!(!library_only.iter().any(|p| p.contains("watch")), "{library_only:?}");
+
+        let watch_only = activity_paths(false, true).await;
+        assert!(watch_only.iter().any(|p| p.contains("watch")), "{watch_only:?}");
+        assert!(!watch_only.iter().any(|p| p.contains("library")), "{watch_only:?}");
+    }
+
+    #[tokio::test]
+    async fn failed_step_is_reported_by_ordered_sync_result() {
+        let server = FakeServer::start(|request: &Recorded| {
+            if request.path.ends_with("/sync_pull_watch_progress") {
+                (400, json!({ "message": "source refresh failed" }))
+            } else {
+                empty_account(request)
+            }
+        })
+        .await;
+        let app = signed_in_app(&server.url);
+
+        let result = run_ordered_profile_sync(&app, 1).await;
+
+        assert!(!result.succeeded());
+        assert_eq!(result.failed_steps, BTreeSet::from([ProfileSyncStep::WatchSource]));
+    }
+
+    #[test]
+    fn failed_profile_sync_does_not_advance_foreground_freshness() {
+        let previous = ProfilePullFreshness { profile_id: Some(3), completed_at_ms: 1_000 };
+        let failure = ProfileSyncResult { failed_steps: BTreeSet::from([ProfileSyncStep::WatchSource]) };
+
+        let mut failed = previous;
+        failed.record_if_successful(3, &failure);
+        let mut succeeded = previous;
+        succeeded.record_if_successful(3, &ProfileSyncResult::default());
+        let mut never_synced = ProfilePullFreshness::default();
+        never_synced.record_if_successful(3, &failure);
+
+        assert_eq!(failed.profile_id, Some(3));
+        assert_eq!(failed.completed_at_ms, 1_000);
+        assert!(succeeded.completed_at_ms > 1_000);
+        assert!(succeeded.is_recent(3, 60_000));
+        assert!(!never_synced.is_recent(3, 60_000));
+    }
+
+    // --- ProfileSettingsUploadTest ---
+
+    fn switch_to_profile(app: &App, index: i32) {
+        let payload = json!({
+            "userId": "user-1",
+            "activeProfileIndex": index,
+            "profiles": [{ "profile_index": 1, "name": "One" }, { "profile_index": 2, "name": "Two" }],
+        });
+        app.core.storage.store("nuvio_profiles").put_string("profiles", Some(&payload.to_string()));
+        app.account.profile_repository.load_cached_profiles();
+    }
+
+    #[tokio::test]
+    async fn switching_profiles_during_platform_upload_cannot_disable_the_original_profile() {
+        let slot: Arc<OnceLock<Arc<App>>> = Arc::new(OnceLock::new());
+        let switcher = slot.clone();
+        let server = FakeServer::start(move |request: &Recorded| {
+            // The person changes profile while the upload is still on its way.
+            if request.path.ends_with("/sync_push_profile_settings_blob") {
+                switch_to_profile(switcher.get().expect("app"), 2);
+            }
+            (200, Value::Null)
+        })
+        .await;
+        let app = signed_in_app(&server.url);
+        let _ = slot.set(app.clone());
+        switch_to_profile(&app, 1);
+        let tmdb_storage = &app.metadata.tmdb_settings_storage;
+        tmdb_storage.save_kids_profile_settings(1, None, Some(true), None, None, None);
+        tmdb_storage.save_kids_profile_settings(2, None, Some(false), None, None, None);
+
+        assert!(app.account.profile_settings_sync.push_current_profile_to_remote_locked(1).await);
+
+        let pushes: Vec<Recorded> = server
+            .requests()
+            .into_iter()
+            .filter(|r| r.path.ends_with("/sync_push_profile_settings_blob"))
+            .collect();
+        assert_eq!(pushes.len(), 1);
+        let body = pushes[0].json();
+        assert_eq!(body["p_profile_id"], 1);
+        assert_eq!(body["p_platform"], "desktop");
+        let tmdb = body["p_settings_json"]["features"]["tmdb_settings"].as_object().expect("tmdb settings");
+        assert_eq!(decode_sync_boolean(tmdb, "tmdb_enabled"), Some(true));
+        assert_eq!(app.account.profile_repository.active_profile_id(), 2);
+        let saved = tmdb_storage.load_synced_settings(1).expect("recorded for the uploaded profile");
+        assert!(saved.starts_with("user-1\n"));
+        assert!(tmdb_storage.load_synced_settings(2).is_none());
+    }
+
+    // --- ProviderCredentialModelsTest ---
+
+    fn snapshot_with_tmdb(sync: &ProviderCredentialSync, key: &str) -> ProviderCredentialSnapshot {
+        sync.build_snapshot(1, &Default::default(), key, "", &Default::default())
+    }
+
+    fn tmdb_value(snapshot: &ProviderCredentialSnapshot) -> Option<&str> {
+        snapshot.values.iter().find(|v| v.provider == "tmdb").map(|v| v.value.as_str())
+    }
+
+    /// Uploads a snapshot and returns the profile and the TMDB credential the server received.
+    async fn uploaded_tmdb_credential(key: &str) -> (Value, Value) {
+        let server = FakeServer::start(|_: &Recorded| (200, Value::Null)).await;
+        let app = signed_in_app(&server.url);
+        let sync = &app.account.provider_credential_sync;
+        sync.push_snapshot(&snapshot_with_tmdb(sync, key)).await.expect("upload");
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        let body = requests[0].json();
+        let credentials = body["p_credentials"].as_array().expect("credentials");
+        let tmdb: Vec<&Value> = credentials.iter().filter(|c| c["provider"] == "tmdb").collect();
+        assert_eq!(tmdb.len(), 1);
+        (body["p_profile_id"].clone(), tmdb[0]["credential_json"].clone())
+    }
+
+    #[tokio::test]
+    async fn tmdb_credential_snapshot_contains_the_personal_override() {
+        let (profile_id, credential) = uploaded_tmdb_credential(" personal-key ").await;
+
+        assert_eq!(profile_id, 1);
+        assert_eq!(credential, json!({ "api_key": "personal-key" }));
+    }
+
+    #[tokio::test]
+    async fn empty_tmdb_override_syncs_a_clear_tombstone_instead_of_the_bundled_key() {
+        let (_, credential) = uploaded_tmdb_credential("").await;
+
+        assert_eq!(credential, json!({ "api_key": "" }));
+    }
+
+    #[test]
+    fn remote_tmdb_override_can_be_replaced_and_cleared() {
+        let sync = ProviderCredentialSync::new(Core::for_tests(None));
+        let local = snapshot_with_tmdb(&sync, "local-key");
+        let remote = [SupabaseProviderCredential {
+            provider: "tmdb".to_string(),
+            credential_json: json!({ "api_key": "remote-key" }).as_object().cloned().expect("object"),
+        }];
+
+        let merged = local.merge_remote(&remote, false).expect("merge");
+        assert_eq!(tmdb_value(&merged), Some("remote-key"));
+        let cleared = merged.merge_remote(&[], false).expect("merge");
+        assert_eq!(tmdb_value(&cleared), Some(""));
+    }
+
+    // --- DesktopIntegrationPreferencesTest: unsent keys ---
+
+    /// A second reader of the same file stands for the next start of the app.
+    fn reloaded(app: &App, store: &str) -> Store {
+        Store::new(app.core.storage.root_dir().join(format!("{store}.properties")))
+    }
+
+    #[tokio::test]
+    async fn pending_tmdb_key_survives_reload_and_only_matching_acknowledgement_clears_it() {
+        let app = App::new(Core::for_tests(None));
+        let repository = &app.metadata.tmdb_settings_repository;
+        let storage = &app.metadata.tmdb_settings_storage;
+        let on_disk = || reloaded(&app, "nuvio_tmdb_settings").get_string("tmdb_pending_api_key_1");
+
+        repository.set_api_key("first-key");
+        assert_eq!(on_disk().as_deref(), Some("first-key"));
+        repository.set_api_key("second-key");
+        storage.clear_pending_api_key(1, "first-key");
+        assert_eq!(storage.load_pending_api_key(1).as_deref(), Some("second-key"));
+        storage.clear_pending_api_key(1, "second-key");
+        assert_eq!(storage.load_pending_api_key(1), None);
+        repository.set_api_key("");
+        assert_eq!(on_disk().as_deref(), Some(""));
+        repository.set_api_key_from_sync("remote-key");
+        assert_eq!(storage.load_pending_api_key(1).as_deref(), Some(""));
+    }
+
+    #[tokio::test]
+    async fn provider_key_edits_survive_reload_and_stale_acknowledgements() {
+        let app = App::new(Core::for_tests(None));
+        let mdb_list = &app.metadata.mdb_list_settings_repository;
+        let debrid = &app.debrid.debrid_settings_repository;
+        let player = &app.player_settings.player_settings_repository;
+        let sync = &app.account.provider_credential_sync;
+
+        mdb_list.set_api_key("mdb-key");
+        debrid.set_provider_api_key("torbox", "torbox-key");
+        debrid.set_provider_api_key("premiumize", "premiumize-key");
+        debrid.set_provider_api_key("realdebrid", "real-key");
+        player.set_anime_skip_client_id("anime-key".to_string());
+        player.set_intro_db_api_key("intro-key".to_string());
+
+        let saved = reloaded(&app, PENDING_PROVIDER_CREDENTIALS_STORE);
+        for (provider, value) in [
+            ("mdblist", "mdb-key"),
+            ("debrid:torbox", "torbox-key"),
+            ("debrid:premiumize", "premiumize-key"),
+            ("debrid:realdebrid", "real-key"),
+            ("animeskip", "anime-key"),
+            ("introdb", "intro-key"),
+        ] {
+            let pending = saved.get_string(&pending_credential_key(1, provider));
+            assert_eq!(pending.as_deref(), Some(value), "{provider}");
+        }
+
+        mdb_list.set_api_key("new-mdb-key");
+        sync.pending_clear_if_matches(1, "mdblist", "mdb-key");
+        assert_eq!(sync.pending_get(1, "mdblist").as_deref(), Some("new-mdb-key"));
+        mdb_list.set_api_key("");
+        let pending = reloaded(&app, PENDING_PROVIDER_CREDENTIALS_STORE)
+            .get_string(&pending_credential_key(1, "mdblist"));
+        assert_eq!(pending.as_deref(), Some(""));
+    }
+}

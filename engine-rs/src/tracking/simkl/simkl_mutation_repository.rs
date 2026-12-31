@@ -371,3 +371,312 @@ pub fn to_simkl_json_object(ids: &TrackingExternalIds) -> Option<Map<String, Val
 pub fn epoch_ms_to_utc_iso(epoch_ms: i64) -> Option<String> {
     (epoch_ms >= 10_000_000_000).then(|| crate::core::time::millis_to_iso(epoch_ms / 1_000 * 1_000))
 }
+
+/// SimklMutationRepositoryTest.kt. A fake engine answers, so nothing leaves the machine.
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+
+    use parking_lot::Mutex;
+
+    use super::super::simkl_api_client::{SimklApiException, SimklHttpEngine, SimklRawResponse};
+    use super::super::simkl_platform::SimklAuthStorage;
+    use super::super::simkl_scrobble_result::SimklScrobbleOutcome;
+    use super::*;
+    use crate::app::App;
+
+    struct RecordingEngine {
+        responses: Mutex<VecDeque<(u16, &'static str)>>,
+        paths: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl SimklHttpEngine for RecordingEngine {
+        async fn execute(
+            &self,
+            _method: &str,
+            url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> anyhow::Result<SimklRawResponse> {
+            self.paths.lock().push(reqwest::Url::parse(url)?.path().to_string());
+            let next = self.responses.lock().pop_front();
+            let (status, body) = next.ok_or_else(|| anyhow::anyhow!("no response left"))?;
+            Ok(SimklRawResponse { status, headers: Vec::new(), body: body.to_string() })
+        }
+    }
+
+    /// The app is returned because the core only holds it weakly.
+    fn test_client(responses: &[(u16, &'static str)]) -> (Arc<App>, SimklApiClient, Arc<RecordingEngine>) {
+        let core = Core::for_tests(None);
+        let app = App::new(core.clone());
+        SimklAuthStorage::save_access_token(&core, Some("simkl-test-access-token"));
+        let engine = Arc::new(RecordingEngine {
+            responses: Mutex::new(responses.iter().copied().collect()),
+            paths: Mutex::new(Vec::new()),
+        });
+        let client = SimklApiClient::new(core);
+        let replacement: Arc<dyn SimklHttpEngine> = engine.clone();
+        *client.engine.write() = replacement;
+        (app, client, engine)
+    }
+
+    fn reference(
+        kind: TrackingMediaKind,
+        title: &str,
+        year: i32,
+        ids: TrackingExternalIds,
+        episode: Option<TrackingEpisode>,
+    ) -> TrackingMediaReference {
+        TrackingMediaReference {
+            kind,
+            title: Some(title.to_string()),
+            year: Some(year),
+            ids,
+            episode,
+            catalog: None,
+            poster_url: None,
+        }
+    }
+
+    fn movie() -> TrackingMediaReference {
+        let ids = TrackingExternalIds {
+            simkl: Some(53536),
+            imdb: Some("tt0181852".into()),
+            tmdb: Some(296),
+            trakt: Some(123),
+            ..Default::default()
+        };
+        reference(TrackingMediaKind::Movie, "Terminator 3: Rise of the Machines", 2003, ids, None)
+    }
+
+    fn show_reference(episode: Option<TrackingEpisode>) -> TrackingMediaReference {
+        let ids = TrackingExternalIds {
+            simkl: Some(2090),
+            imdb: Some("tt1520211".into()),
+            tvdb: Some("153021".into()),
+            ..Default::default()
+        };
+        reference(TrackingMediaKind::Show, "The Walking Dead", 2010, ids, episode)
+    }
+
+    fn anime_reference(episode: Option<TrackingEpisode>) -> TrackingMediaReference {
+        let ids =
+            TrackingExternalIds { simkl: Some(39687), mal: Some(16498), anidb: Some(9541), ..Default::default() };
+        reference(TrackingMediaKind::Anime, "Attack on Titan", 2013, ids, episode)
+    }
+
+    fn episode(season: Option<i32>, number: i32) -> TrackingEpisode {
+        TrackingEpisode { season, number, title: None, tmdb_id: None, tvdb_id: None, uses_tvdb_season_mapping: false }
+    }
+
+    fn watched(media: TrackingMediaReference, at: i64) -> TrackingHistoryItem {
+        TrackingHistoryItem { media, watched_at_epoch_ms: Some(at) }
+    }
+
+    fn event(media: TrackingMediaReference, progress_percent: f64) -> TrackingScrobbleEvent {
+        TrackingScrobbleEvent { media, progress_percent }
+    }
+
+    fn parse(body: String) -> Value {
+        serde_json::from_str(&body).expect("body is JSON")
+    }
+
+    /// Kotlin `jsonArray.single()`.
+    fn single(value: &Value) -> &Value {
+        let list = value.as_array().expect("an array");
+        assert_eq!(list.len(), 1);
+        &list[0]
+    }
+
+    #[test]
+    fn list_mutation_batches_types_and_puts_destination_on_every_item() {
+        let mut with_poster = movie();
+        with_poster.poster_url = Some("https://catalog.example/poster.webp".into());
+        let body = parse(build_simkl_list_mutation_body(
+            &[with_poster, anime_reference(None)],
+            TrackingListStatus::PlanToWatch,
+        ));
+
+        assert!(body.get("to").is_none());
+        let movie = single(&body["movies"]);
+        let anime = single(&body["shows"]);
+        assert_eq!(movie["to"], "plantowatch");
+        assert_eq!(anime["to"], "plantowatch");
+        assert_eq!(movie["ids"]["simkl"].as_i64(), Some(53536));
+        assert_eq!(movie["ids"]["imdb"], "tt0181852");
+        assert!(movie["ids"].get("trakt").is_none());
+        assert!(movie.get("poster").is_none());
+        assert!(movie.get("posterUrl").is_none());
+        assert_eq!(anime["ids"]["mal"].as_i64(), Some(16498));
+    }
+
+    #[test]
+    fn history_mutation_groups_show_episodes_and_keeps_timestamps_at_event_granularity() {
+        let body = parse(build_simkl_history_mutation_body(&[
+            watched(show_reference(Some(episode(Some(1), 1))), 1_700_000_000_000),
+            watched(show_reference(Some(episode(Some(1), 2))), 1_700_003_600_000),
+            watched(movie(), 1_700_000_000_000),
+        ]));
+
+        let season = single(&single(&body["shows"])["seasons"]);
+        let episodes = season["episodes"].as_array().expect("episodes");
+        assert_eq!(episodes.len(), 2);
+        assert!(episodes[0].get("season").is_none());
+        assert_eq!(episodes[0]["watched_at"], "2023-11-14T22:13:20Z");
+        assert_eq!(episodes[1]["watched_at"], "2023-11-14T23:13:20Z");
+        assert_eq!(single(&body["movies"])["watched_at"], "2023-11-14T22:13:20Z");
+    }
+
+    #[test]
+    fn anime_history_uses_tvdb_mapping_flag_only_for_seasonal_coordinates() {
+        let history = |media: TrackingMediaReference| {
+            parse(build_simkl_history_mutation_body(&[watched(media, 1_700_000_000_000)]))
+        };
+        let seasonal = history(anime_reference(Some(episode(Some(2), 4))));
+        assert_eq!(single(&seasonal["shows"])["use_tvdb_anime_seasons"], true);
+
+        let flat = history(anime_reference(Some(episode(None, 4))));
+        assert!(single(&flat["shows"]).get("use_tvdb_anime_seasons").is_none());
+
+        let show = history(show_reference(Some(episode(Some(2), 4))));
+        assert!(single(&show["shows"]).get("use_tvdb_anime_seasons").is_none());
+    }
+
+    #[test]
+    fn anime_removal_uses_shows_array_and_contains_no_response_only_or_watch_fields() {
+        let body = parse(build_simkl_history_removal_body(&[anime_reference(Some(episode(None, 4)))]));
+
+        assert!(body.get("anime").is_none());
+        let item = single(&body["shows"]);
+        assert!(item.get("watched_at").is_none());
+        assert!(item.get("status").is_none());
+        assert_eq!(single(&item["episodes"])["number"].as_i64(), Some(4));
+
+        let seasonal = parse(build_simkl_history_removal_body(&[anime_reference(Some(episode(Some(2), 4)))]));
+        assert_eq!(single(&seasonal["shows"])["use_tvdb_anime_seasons"], true);
+    }
+
+    #[test]
+    fn scrobble_payload_clamps_progress_and_uses_type_specific_wrappers() {
+        let movie_body = parse(build_simkl_scrobble_body(&event(movie(), 105.129)));
+        assert_eq!(movie_body["progress"].as_f64(), Some(100.0));
+        assert!(movie_body.get("movie").is_some());
+        assert!(movie_body.get("show").is_none());
+
+        let seasonal = anime_reference(Some(episode(Some(2), 4)));
+        let tv_style = parse(build_simkl_scrobble_body(&event(seasonal, 42.236)));
+        assert_eq!(tv_style["progress"].as_f64(), Some(42.24));
+        assert!(tv_style.get("show").is_some());
+        assert!(tv_style.get("anime").is_none());
+        assert_eq!(tv_style["episode"]["season"].as_i64(), Some(2));
+        assert_eq!(tv_style["episode"]["number"].as_i64(), Some(4));
+
+        let flat = anime_reference(Some(episode(None, 4)));
+        let native = parse(build_simkl_scrobble_body(&event(flat, 42.236)));
+        assert!(native.get("anime").is_some());
+        assert!(native.get("show").is_none());
+        assert!(native["episode"].get("season").is_none());
+    }
+
+    /// Kotlin counts `onMutationCommitted`; here the service hands the receipt to its caller.
+    #[tokio::test]
+    async fn service_reports_partial_not_found_and_returns_duplicate_stop_as_scrobbled() {
+        let (_app, client, engine) = test_client(&[
+            (201, r#"{"added":{"movies":[{"to":"completed"}]},"not_found":{"movies":[{"title":"Missing"}],"shows":[]}}"#),
+            (409, r#"{"watched_at":"2026-05-14T23:46:29Z","expires_at":"2026-05-15T00:46:29Z"}"#),
+        ]);
+        let service = SimklMutationService { client: &client };
+        let mut missing = movie();
+        missing.title = Some("Missing".into());
+        missing.ids = TrackingExternalIds::default();
+
+        let receipt = service
+            .move_to_list(&[movie(), missing], TrackingListStatus::PlanToWatch)
+            .await
+            .expect("the list write succeeds")
+            .expect("the list write is committed");
+        let scrobble = service
+            .scrobble(TrackingScrobbleAction::Stop, &event(movie(), 90.0))
+            .await
+            .expect("a duplicate stop is a success");
+
+        assert_eq!(receipt.result.attempted_count, 2);
+        assert_eq!(receipt.result.not_found_count, 1);
+        assert_eq!(receipt.result.resolved_list_statuses(), vec![TrackingListStatus::Completed]);
+        assert!(!receipt.result.is_complete());
+        assert_eq!(*engine.paths.lock(), ["/sync/add-to-list", "/scrobble/stop"]);
+        assert_eq!(scrobble.outcome, SimklScrobbleOutcome::Scrobble);
+        assert_eq!(scrobble.watched_at.as_deref(), Some("2026-05-14T23:46:29Z"));
+    }
+
+    #[tokio::test]
+    async fn history_response_exposes_resolved_status_catalog_and_anime_subtype() {
+        let (_app, client, _engine) = test_client(&[(
+            201,
+            r#"{"added":{"movies":0,"shows":1,"episodes":1,"statuses":[{"request":{"title":"Attack on Titan","type":"show"},"response":{"status":"watching","simkl_type":"anime","anime_type":"tv"}}]},"not_found":{"movies":[],"shows":[],"episodes":[]}}"#,
+        )]);
+        let service = SimklMutationService { client: &client };
+
+        let receipt = service
+            .add_to_history(&[watched(anime_reference(Some(episode(None, 1))), 1_700_000_000_000)])
+            .await
+            .expect("the history write succeeds")
+            .expect("the history write is committed");
+
+        assert_eq!(receipt.result.resolved_list_statuses(), vec![TrackingListStatus::Watching]);
+        assert_eq!(receipt.result.resolutions.len(), 1);
+        assert_eq!(receipt.result.resolutions[0].media_kind, Some(TrackingMediaKind::Anime));
+        assert_eq!(receipt.result.resolutions[0].provider_subtype.as_deref(), Some("tv"));
+    }
+
+    #[tokio::test]
+    async fn service_leaves_failed_scrobble_retry_to_the_next_player_event() {
+        let (_app, client, engine) = test_client(&[(503, ""), (200, "")]);
+        let service = SimklMutationService { client: &client };
+
+        let result = service.scrobble(TrackingScrobbleAction::Pause, &event(movie(), 45.0)).await;
+
+        let error = result.err().expect("a 503 fails the scrobble");
+        assert!(error.downcast_ref::<SimklApiException>().is_some());
+        assert_eq!(*engine.paths.lock(), ["/scrobble/pause"]);
+    }
+
+    #[tokio::test]
+    async fn successful_pause_returns_local_reconciliation_data() {
+        let (_app, client, engine) = test_client(&[(
+            201,
+            r#"{"id":42,"action":"pause","progress":45,"movie":{"title":"Terminator 3: Rise of the Machines","year":2003,"ids":{"simkl":53536}}}"#,
+        )]);
+        let service = SimklMutationService { client: &client };
+
+        let result = service
+            .scrobble(TrackingScrobbleAction::Pause, &event(movie(), 45.0))
+            .await
+            .expect("the pause succeeds");
+
+        assert_eq!(*engine.paths.lock(), ["/scrobble/pause"]);
+        assert_eq!(result.outcome, SimklScrobbleOutcome::Pause);
+        assert_eq!(result.playback_id, Some(42));
+        assert_eq!(result.progress, 45.0);
+    }
+
+    #[tokio::test]
+    async fn low_progress_stop_returns_a_paused_playback() {
+        let (_app, client, engine) = test_client(&[(
+            201,
+            r#"{"id":42,"action":"pause","progress":30,"movie":{"title":"Terminator 3: Rise of the Machines","year":2003,"ids":{"simkl":53536}}}"#,
+        )]);
+        let service = SimklMutationService { client: &client };
+
+        let result = service
+            .scrobble(TrackingScrobbleAction::Stop, &event(movie(), 30.0))
+            .await
+            .expect("the stop succeeds");
+
+        assert_eq!(*engine.paths.lock(), ["/scrobble/stop"]);
+        assert_eq!(result.outcome, SimklScrobbleOutcome::Pause);
+        assert_eq!(result.playback_id, Some(42));
+        assert_eq!(result.progress, 30.0);
+    }
+}
