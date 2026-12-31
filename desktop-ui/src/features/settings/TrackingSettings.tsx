@@ -1,5 +1,5 @@
 import './trackingSettings.css';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, LoaderCircle, RefreshCw } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { call, refreshFeature, useFeatureSnapshot, useSelector } from '../../bridge';
@@ -125,12 +125,22 @@ function ProviderCard({ provider }: { provider: 'simkl' | 'mdblist' }) {
   const loading = busy || (provider === 'simkl' ? simkl?.isLoading : mdb?.account.isBusy);
   const isSyncing = syncing || state?.isSyncing;
   async function open(url?: string | null) { if (url) await call('app.openExternal', { url }); }
+  // Simkl fetches its sign-in address after Connect has already returned, so open the page when it arrives.
+  const openWhenReady = useRef(false);
+  const pinUrl = simkl?.pendingPinVerificationUrl;
+  useEffect(() => {
+    if (provider !== 'simkl' || !openWhenReady.current || !pinUrl) return;
+    openWhenReady.current = false;
+    void open(pinUrl).catch(() => setError(t('settings_tracking_failed_open_browser')));
+  }, [provider, pinUrl]);
   async function action(name: 'connect' | 'resume' | 'cancel' | 'disconnect' | 'sync') {
     if (name === 'sync') setSyncing(true); else setBusy(true);
     setError('');
     try {
       const result = await call<{ authorizationUrl?: string | null; verificationUrl?: string | null; success?: boolean }>(provider + '.' + name);
       if (name === 'connect' || name === 'resume') await open(result.authorizationUrl ?? result.verificationUrl);
+      if (name === 'connect') openWhenReady.current = !(result.authorizationUrl ?? result.verificationUrl);
+      else openWhenReady.current = false;
       await refresh();
       if (name === 'sync' && result.success === false) setError(provider === 'mdblist' ? t('settings_mdblist_unavailable') : 'Simkl could not refresh all tracking data.');
     } catch (cause) { setError(message(cause)); }

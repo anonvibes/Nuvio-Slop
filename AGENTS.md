@@ -42,7 +42,7 @@ On a modest laptop a full Kotlin build takes about 10 minutes, and much longer w
 
 ## Releases
 
-`.github/workflows/slop-release.yml`, run by hand with a tag. It builds Windows and macOS downloads from the `slop` branch using the `NUVIO_LOCAL_PROPERTIES` secret, which holds only the Nuvio sign-in settings. Never add other keys to it or commit `local.properties`: they would be published. Release notes are in `docs/releases/slop.md`.
+`.github/workflows/slop-release.yml`, run by hand with a tag. It builds Windows and macOS downloads from the `slop` branch using the `NUVIO_LOCAL_PROPERTIES` secret, which holds only the Nuvio sign-in settings and the Simkl app ID and name (the owner chose to publish them, 2026-12-30). Never add other keys to it or commit `local.properties`: they would be published. Release notes are in `docs/releases/slop.md`.
 
 If GitHub has no Mac free, `retry-missing-machines.yml` asks again by itself for about 6 hours. Do not start the run again by hand; cancel it to stop the asking.
 

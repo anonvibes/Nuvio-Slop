@@ -59,6 +59,14 @@ describe('Kotlin Tracking settings parity', () => {
     await waitFor(() => expect(bridge.call).toHaveBeenCalledWith('app.openExternal', { url: 'https://simkl.com/pin' }));
     expect(bridge.refresh).toHaveBeenCalledWith('simkl');
   });
+  it('opens the Simkl page once when its address arrives after Connect', async () => {
+    const view = render(page()); fireEvent.click(screen.getByRole('button', { name: 'Connect Simkl' }));
+    await waitFor(() => expect(bridge.refresh).toHaveBeenCalledWith('trackingSettings'));
+    bridge.snapshots.simkl = { ...bridge.snapshots.simkl, mode: 'awaiting_approval', pendingPinUserCode: 'ABCD', pendingPinVerificationUrl: 'https://simkl.com/pin' };
+    view.rerender(page()); view.rerender(page());
+    await waitFor(() => expect(bridge.call).toHaveBeenCalledWith('app.openExternal', { url: 'https://simkl.com/pin' }));
+    expect(bridge.call.mock.calls.filter(([method]) => method === 'app.openExternal')).toHaveLength(1);
+  });
   it('resumes pending authorization, copies the code and cancels without disconnecting', async () => {
     Object.assign(bridge.snapshots.simkl, { mode: 'awaiting_approval', pendingPinUserCode: 'ABCD', pendingPinVerificationUrl: 'https://simkl.com/pin' });
     const copy = vi.fn().mockResolvedValue(undefined);
