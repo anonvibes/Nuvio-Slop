@@ -1277,6 +1277,19 @@ async fn an_expired_token_is_renewed_and_the_call_repeated() {
 }
 
 #[tokio::test]
+async fn a_renewed_token_that_cannot_be_saved_is_not_used() {
+    let world = world().await;
+    world.renewal(Fake { due: true, ..renewing() }, "token-1");
+    let file = world.app.core.storage.root_dir().join("server_credentials.properties");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir_all(file.join("in-the-way")).unwrap();
+    let (token, save_failed) = crate::core::storage::watch_writes(world.call_token()).await;
+    assert_eq!(token.unwrap(), "token-1");
+    assert_eq!(world.token(RENEW).as_deref(), Some("token-1"));
+    assert!(!save_failed);
+}
+
+#[tokio::test]
 async fn a_token_running_out_is_renewed_before_the_call() {
     let world = world().await;
     world.renewal(Fake { due: true, ..renewing() }, "token-1");

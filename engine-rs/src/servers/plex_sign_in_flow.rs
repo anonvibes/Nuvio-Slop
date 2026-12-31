@@ -431,11 +431,11 @@ impl PlexFlow {
     fn save_pin(&self, pin: &PlexPin) {
         let saved = SavedPin { id: pin.id, code: pin.code.clone(), expires_at_ms: pin.expires_at_ms };
         if let Ok(text) = serde_json::to_string(&saved) {
-            self.core.app().servers.server_storage.write(PENDING_KEY, Some(&text));
+            self.core.app().servers.server_storage.try_write(PENDING_KEY, Some(&text));
         }
     }
 
     fn clear_pin(&self) {
-        self.core.app().servers.server_storage.write(PENDING_KEY, None);
+        self.core.app().servers.server_storage.try_write(PENDING_KEY, None);
     }
 }

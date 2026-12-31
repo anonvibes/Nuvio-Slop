@@ -1815,13 +1815,13 @@ fn streams_json(app: &App, request_id: Option<&str>) -> Value {
                     let stream_id = stream_record_id(request_id, stream, epoch);
                     registry.insert(stream_id.clone(), record(stream));
                     let debrid = app.debrid.direct_debrid_playback_resolver.should_resolve_to_playable_stream(stream);
+                    let (playable, downloadable) = stream_row_actions(stream, debrid);
                     json!({
                         "id": stream_id, "name": stream.stream_label(),
                         "description": stream.description.clone().unwrap_or_default(),
                         "url": Value::Null, "source": stream.addon_name, "headers": {},
-                        "playable": stream.playable_direct_url().is_some() || debrid
-                            || stream.you_tube_id_to_resolve().is_some() || stream.should_open_externally(),
-                        "downloadable": stream.p2p_info_hash().is_none() || debrid,
+                        "playable": playable,
+                        "downloadable": downloadable,
                         "infoHash": stream.p2p_info_hash(), "fileIndex": stream.p2p_file_idx(),
                         "presentation": crate::streams::present_stream(app, &stream_id, stream),
                     })
@@ -1835,6 +1835,15 @@ fn streams_json(app: &App, request_id: Option<&str>) -> Value {
         "requestId": request_id.map(str::to_string).unwrap_or_else(|| format!("idle-{epoch}")),
         "loading": state.is_any_loading, "error": Value::Null, "groups": groups,
     })
+}
+
+/// Whether a row offers Play and Download. A media server row has no link until it is played, so it
+/// can be played but not downloaded.
+fn stream_row_actions(stream: &crate::streams::StreamItem, debrid: bool) -> (bool, bool) {
+    let playable = stream.playable_direct_url().is_some() || debrid || stream.server_target.is_some()
+        || stream.you_tube_id_to_resolve().is_some() || stream.should_open_externally();
+    let downloadable = (stream.p2p_info_hash().is_none() || debrid) && !stream.needs_server_preparation();
+    (playable, downloadable)
 }
 
 /// Kotlin `streamSelectionJson()`.
@@ -2149,5 +2158,27 @@ mod home_up_next_tests {
     #[test]
     fn watched_list_is_ignored_when_the_tracker_owns_history() {
         assert_eq!(seeds(true, ""), vec![("tt1".to_string(), 1)]);
+    }
+}
+
+#[cfg(test)]
+mod stream_row_tests {
+    use serde_json::json;
+
+    use super::stream_row_actions;
+    use crate::streams::StreamItem;
+
+    #[test]
+    fn media_server_rows_can_be_played_but_not_downloaded() {
+        let server: StreamItem = serde_json::from_value(json!({
+            "addonName": "Jellyfin", "addonId": "server:1",
+            "serverTarget": { "item": { "connectionId": "c1", "itemId": "42" }, "mediaSourceId": null },
+        }))
+        .unwrap();
+        assert_eq!(stream_row_actions(&server, false), (true, false));
+        let direct = StreamItem { url: Some("https://cdn.example/film.mkv".into()), server_target: None, ..server.clone() };
+        assert_eq!(stream_row_actions(&direct, false), (true, true));
+        let empty = StreamItem { server_target: None, ..server };
+        assert!(!stream_row_actions(&empty, false).0);
     }
 }

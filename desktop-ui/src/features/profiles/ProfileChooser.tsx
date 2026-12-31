@@ -57,7 +57,7 @@ export function ProfileChooser({ onSelected, onBack, saved }: { onSelected?:()=>
           onClick={()=>editing?navigate(`/profiles/${profile.id}/edit`):profile.locked?(setLockedProfile(profile),setError('')):void choose(profile)}>
           <span className="profile-picker-avatar"><Avatar profile={profile} size="lg"/>{editing?<span className="profile-picker-badge edit"><Pencil size={17}/></span>:profile.locked&&<span className="profile-picker-badge"><LockKeyhole size={15}/></span>}</span><strong>{profile.name}</strong>
         </button>;
-      })}{editing&&profiles.length<6&&<Link className="profile-picker-card profile-picker-add" to="/profiles/new"><span className="profile-picker-avatar"><span className="add-avatar"><Plus size={43}/></span></span><strong>Add Profile</strong></Link>}</div>
+      })}{(editing||(session.status==='signedIn'&&!profiles.length))&&profiles.length<6&&<Link className="profile-picker-card profile-picker-add" to="/profiles/new"><span className="profile-picker-avatar"><span className="add-avatar"><Plus size={43}/></span></span><strong>Add Profile</strong></Link>}</div>
       {!profiles.length&&<p className="muted">There are no profiles yet.</p>}
       {error&&!lockedProfile&&<p className="form-error" role="alert">{error}</p>}
       <button className={`profile-picker-manage ${editing?'editing':''}`} disabled={busy||!live} onClick={()=>setEditing(value=>!value)}>{editing?'Done':'Manage Profiles'}</button>

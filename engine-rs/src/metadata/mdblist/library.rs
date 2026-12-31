@@ -867,6 +867,17 @@ struct LibraryLoadState {
     attempted_at: i64,
 }
 
+/// Clears "refreshing" when the refresh ends without having set a result (Kotlin's `finally`).
+struct ClearRefreshing<'a>(&'a MdbListLibraryService, MdbListAuthScope);
+
+impl Drop for ClearRefreshing<'_> {
+    fn drop(&mut self) {
+        if self.0.load_state_for(self.1).is_some_and(|s| s.refreshing) {
+            self.0.set_load_state(LibraryLoadState { scope: Some(self.1), ..Default::default() });
+        }
+    }
+}
+
 pub struct MdbListLibraryService {
     core: Arc<Core>,
     gate: TrackingRefreshGate,
@@ -1061,6 +1072,8 @@ impl MdbListLibraryService {
                         return Ok(());
                     }
                     self.set_load_state(LibraryLoadState { scope: Some(scope), refreshing: true, error: None, attempted_at: now_millis() });
+                    // A refresh dropped half-way must not leave the library "loading".
+                    let _clear = ClearRefreshing(self, scope);
                     let core = self.core.clone();
                     sync.mutate(scope, |previous| async move {
                         let mut next = (*previous).clone();

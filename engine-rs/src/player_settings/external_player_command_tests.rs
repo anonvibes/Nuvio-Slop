@@ -359,3 +359,20 @@ mod custom_player {
         assert_eq!(command(&app.id), None);
     }
 }
+
+/// The cause of the one-off "core.app() used before App::new finished": tests run side by side and, while the
+/// platform held one shared Core, another test's half-built app could be picked up here.
+#[tokio::test]
+async fn another_threads_half_built_app_is_not_seen_by_this_thread() {
+    let _app = crate::testing::test_app(None);
+    let runtime = tokio::runtime::Handle::current();
+    // Only the player settings service is built, as in the middle of App::new: its Core has no App yet.
+    let half_built = std::thread::spawn(move || {
+        let _guard = runtime.enter();
+        crate::player_settings::Service::new(crate::core::Core::for_tests(None))
+    })
+    .join()
+    .unwrap();
+    crate::player_settings::ExternalPlayerPlatform::available_players();
+    drop(half_built);
+}

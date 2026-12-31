@@ -623,11 +623,11 @@ impl SiloFlow {
             poll_every_ms: code.poll_every_ms,
         };
         if let Ok(text) = serde_json::to_string(&saved) {
-            self.core.app().servers.server_storage.write(PENDING_KEY, Some(&text));
+            self.core.app().servers.server_storage.try_write(PENDING_KEY, Some(&text));
         }
     }
 
     fn clear_code(&self) {
-        self.core.app().servers.server_storage.write(PENDING_KEY, None);
+        self.core.app().servers.server_storage.try_write(PENDING_KEY, None);
     }
 }

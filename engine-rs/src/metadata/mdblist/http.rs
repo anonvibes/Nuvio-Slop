@@ -6,6 +6,7 @@ use async_trait::async_trait;
 
 use super::auth::{MdbListAuthError, MdbListAuthException, MdbListAuthScope, MdbListUser};
 use crate::core::config::VERSION_NAME;
+use crate::core::network::{read_bounded_response_body, API_RESPONSE_MAX_BYTES};
 use crate::core::time::now_millis;
 use crate::core::Core;
 
@@ -139,16 +140,23 @@ impl MdbListHttpEngine for MdbListNetworkEngine {
                 None => builder.header("Content-Type", "application/json").body(request.body.clone()),
             };
         }
-        let response = self.core.http.send(builder).await.map_err(|_| MdbListTransportError)?;
-        let mut headers: HashMap<String, String> = HashMap::new();
-        for (name, value) in response.headers.iter() {
-            let value = String::from_utf8_lossy(value.as_bytes());
-            headers.entry(name.as_str().to_string())
-                .and_modify(|held| { held.push(','); held.push_str(&value); })
-                .or_insert_with(|| value.into_owned());
-        }
-        Ok(MdbListHttpResponse { status: response.status, body: response.text(), headers })
+        let response = builder.send().await.map_err(|_| MdbListTransportError)?;
+        read_response(response, API_RESPONSE_MAX_BYTES).await
     }
+}
+
+/// Refuses an answer larger than `max_bytes` instead of holding all of it in memory.
+async fn read_response(response: reqwest::Response, max_bytes: usize) -> Result<MdbListHttpResponse, MdbListTransportError> {
+    let status = response.status().as_u16();
+    let mut headers: HashMap<String, String> = HashMap::new();
+    for (name, value) in response.headers().iter() {
+        let value = String::from_utf8_lossy(value.as_bytes());
+        headers.entry(name.as_str().to_string())
+            .and_modify(|held| { held.push(','); held.push_str(&value); })
+            .or_insert_with(|| value.into_owned());
+    }
+    let body = read_bounded_response_body(response, max_bytes).await.map_err(|_| MdbListTransportError)?;
+    Ok(MdbListHttpResponse { status, body, headers })
 }
 
 // ---- MdbListHttpClient.kt ----
@@ -334,5 +342,19 @@ impl MdbListApiClient {
             }
         }
         Err(MdbListAuthException(MdbListAuthError::AuthorizationRevoked).into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_answer_over_the_size_limit_is_refused() {
+        let server = crate::testing::FakeServer::start(|_| (200, serde_json::Value::String("x".repeat(64)))).await;
+        let answer = reqwest::get(&server.url).await.unwrap();
+        assert!(read_response(answer, 63).await.is_err());
+        let answer = reqwest::get(&server.url).await.unwrap();
+        assert_eq!(read_response(answer, 64).await.ok().map(|a| (a.status, a.body.len())), Some((200, 64)));
     }
 }

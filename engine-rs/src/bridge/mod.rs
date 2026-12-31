@@ -355,7 +355,9 @@ impl Bridge {
             Value::Null => Params(Map::new()),
             _ => return Err(BridgeError::new("invalid_request", "params must be a JSON object")),
         };
-        handler(params, CallContext { id: "internal".into(), method: method.to_string(), epoch: self.epoch() }).await
+        let context = CallContext { id: "internal".into(), method: method.to_string(), epoch: self.epoch() };
+        let (result, save_failed) = crate::core::storage::watch_writes(handler(params, context)).await;
+        saved_or_failed(result, save_failed)
     }
 
     fn lookup(&self, method: &str) -> Option<(Handler, MethodOptions)> {
@@ -482,7 +484,8 @@ async fn rpc(State(bridge): State<Bridge>, headers: HeaderMap, body: Bytes) -> R
     let runner = bridge.clone();
     let method_name = method.clone();
     // A task of its own, so a panic in a handler becomes an error reply instead of a dropped connection.
-    let outcome = tokio::spawn(async move {
+    // Writes that fail while this call runs turn its answer into an error.
+    let work = async move {
         let Some((handler, _)) = found else {
             return Err(BridgeError::failed(format!("Unknown method: {method_name}")));
         };
@@ -514,7 +517,11 @@ async fn rpc(State(bridge): State<Bridge>, headers: HeaderMap, body: Bytes) -> R
         if let Some(filters) = &filters {
             filters.after_call(&method_name, beside, before).await;
         }
-        Ok(result)
+        Ok::<Value, BridgeError>(result)
+    };
+    let outcome = tokio::spawn(async move {
+        let (result, save_failed) = crate::core::storage::watch_writes(work).await;
+        saved_or_failed(result, save_failed)
     })
     .await
     .unwrap_or_else(|_| Err(BridgeError::failed("Operation failed")));
@@ -546,6 +553,14 @@ async fn rpc(State(bridge): State<Bridge>, headers: HeaderMap, body: Bytes) -> R
                 reply(StatusCode::OK, error_body(Some(&id), epoch(), &error.code, &safe_message(&error.message)))
             }
         }
+    }
+}
+
+/// Kotlin's storage throws on a failed write, so a call that "worked" but could not save is an error.
+fn saved_or_failed(result: BridgeResult, save_failed: bool) -> BridgeResult {
+    match result {
+        Ok(_) if save_failed => Err(BridgeError::failed(crate::core::storage::SAVE_FAILED_MESSAGE)),
+        other => other,
     }
 }
 

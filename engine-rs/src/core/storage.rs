@@ -5,14 +5,44 @@ pub mod cache;
 pub mod local_account_data_cleaner;
 pub mod synced_settings;
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::future::Future;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
 use serde::{de::DeserializeOwned, Serialize};
+
+tokio::task_local! {
+    /// Set while a bridge call runs: did one of its writes not reach the disk?
+    static SAVE_FAILED: Cell<bool>;
+}
+
+/// What a bridge call answers when something it saved did not reach the disk (Kotlin throws there).
+pub const SAVE_FAILED_MESSAGE: &str = "Could not save on this computer";
+
+/// Runs `work` and says whether a write it made (not one made by a task it spawned) failed.
+pub async fn watch_writes<F: Future>(work: F) -> (F::Output, bool) {
+    SAVE_FAILED
+        .scope(Cell::new(false), async move {
+            let output = work.await;
+            (output, SAVE_FAILED.with(Cell::get))
+        })
+        .await
+}
+
+/// For writes Kotlin wraps in `runCatching`: a failure inside `work` is logged, not reported to the screens.
+pub fn quietly<R>(work: impl FnOnce() -> R) -> R {
+    let before = SAVE_FAILED.try_with(Cell::get).ok();
+    let result = work();
+    if let Some(before) = before {
+        let _ = SAVE_FAILED.try_with(|failed| failed.set(before));
+    }
+    result
+}
 
 /// Stores whose keys end in "_<profile>" (same list as Kotlin, Trakt names kept only so old data is wiped).
 pub const PROFILE_STORES: &[&str] = &[
@@ -210,8 +240,17 @@ impl Store {
         state
     }
 
-    fn persist(&self, state: &StoreState) {
-        let Some(parent) = self.file.parent() else { return };
+    /// Saves the file; a failure is also noted on the running bridge call.
+    fn persist(&self, state: &StoreState) -> bool {
+        let saved = self.write_file(state);
+        if !saved {
+            let _ = SAVE_FAILED.try_with(|failed| failed.set(true));
+        }
+        saved
+    }
+
+    fn write_file(&self, state: &StoreState) -> bool {
+        let Some(parent) = self.file.parent() else { return false };
         let _ = fs::create_dir_all(parent);
         let name = self.file.file_name().and_then(|n| n.to_str()).unwrap_or("store");
         let pending = parent.join(format!("{name}{:016x}.tmp", rand::random::<u64>()));
@@ -225,16 +264,18 @@ impl Store {
             let _ = fs::remove_file(&pending);
             crate::core::log::line("Storage", "could not save a settings file");
         }
+        written.is_ok()
     }
 
-    /// Commit a complete settings replacement as one file write. If `block` returns Err nothing changes.
+    /// Commit a complete settings replacement as one file write. If `block` returns Err nothing changes,
+    /// and nothing changes either if the file cannot be saved.
     pub fn update<R, E>(&self, block: impl FnOnce(&mut StoreEdit<'_>) -> Result<R, E>) -> Result<R, E> {
         let mut state = self.locked();
         let previous = state.properties.clone();
         match block(&mut StoreEdit { properties: &mut state.properties }) {
             Ok(result) => {
-                if state.properties != previous {
-                    self.persist(&state);
+                if state.properties != previous && !self.persist(&state) {
+                    state.properties = previous;
                 }
                 Ok(result)
             }
@@ -267,6 +308,27 @@ impl Store {
         if changed {
             self.persist(&state);
         }
+    }
+
+    /// `put_string` for callers that handle a failed save themselves: false, with the old value kept.
+    pub fn try_put_string(&self, key: &str, value: Option<&str>) -> bool {
+        let mut state = self.locked();
+        let previous = state.properties.get(key).cloned();
+        if previous.as_deref() == value {
+            return true;
+        }
+        match value {
+            Some(value) => state.properties.insert(key.to_string(), value.to_string()),
+            None => state.properties.remove(key),
+        };
+        let saved = self.write_file(&state);
+        if !saved {
+            match previous {
+                Some(previous) => state.properties.insert(key.to_string(), previous),
+                None => state.properties.remove(key),
+            };
+        }
+        saved
     }
 
     /// Several keys in one file write (`None` removes).
@@ -634,6 +696,72 @@ mod tests {
             next.put_string("new_option_from_updated_app", Some(&format!("version-{version}")));
         }
         assert_eq!(fs::read_dir(storage.root_dir()).unwrap().count(), 1);
+    }
+
+    /// A folder where the file belongs makes every later save fail.
+    fn block_saves(file: &Path) {
+        let _ = fs::remove_file(file);
+        fs::create_dir_all(file.join("in-the-way")).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_save_is_noted_and_an_update_is_taken_back() {
+        let storage = Storage::temporary().unwrap();
+        let store = storage.store("s");
+        store.put_string("key", Some("old"));
+        block_saves(&storage.root_dir().join("s.properties"));
+
+        let (result, failed) = watch_writes(async {
+            store.update(|edit| {
+                edit.put_string("key", Some("new"));
+                Ok::<_, ()>(())
+            })
+        })
+        .await;
+        assert_eq!((result, failed), (Ok(()), true));
+        assert_eq!(store.get_string("key").as_deref(), Some("old"));
+
+        let (_, failed) = watch_writes(async { store.put_string("other", Some("x")) }).await;
+        assert!(failed);
+
+        // Handled failures report nothing to the bridge call.
+        let (saved, failed) = watch_writes(async { store.try_put_string("key", Some("new")) }).await;
+        assert_eq!((saved, failed), (false, false));
+        assert_eq!(store.get_string("key").as_deref(), Some("old"));
+        let (_, failed) = watch_writes(async { quietly(|| store.remove("key")) }).await;
+        assert!(!failed);
+    }
+
+    #[tokio::test]
+    async fn a_bridge_call_that_could_not_save_answers_with_an_error() {
+        let storage = Arc::new(Storage::temporary().unwrap());
+        block_saves(&storage.root_dir().join("s.properties"));
+        let bridge = crate::bridge::Bridge::new();
+        let held = storage.clone();
+        bridge.register("test.save", crate::bridge::MethodOptions::SERIAL, move |_, context| {
+            let storage = held.clone();
+            async move {
+                // A new value each time: writing the same one again would not touch the disk.
+                storage.store("s").put_string("key", Some(&context.id));
+                Ok(serde_json::json!({}))
+            }
+        });
+        let error = bridge.call("test.save", serde_json::json!({})).await.unwrap_err();
+        assert_eq!((error.code.as_str(), error.message.as_str()), ("operation_failed", SAVE_FAILED_MESSAGE));
+
+        let token = "0123456789abcdef0123456789abcdef";
+        let port = bridge.start(token).await.unwrap();
+        let answer: serde_json::Value = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/rpc"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "id": "1", "method": "test.save", "params": {}, "epoch": bridge.epoch() }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(answer["error"]["message"], SAVE_FAILED_MESSAGE);
     }
 
     #[test]

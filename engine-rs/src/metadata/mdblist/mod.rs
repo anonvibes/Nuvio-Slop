@@ -53,3 +53,5 @@ impl MdbListAuthError {
 }
 #[cfg(test)]
 mod network_tests;
+#[cfg(test)]
+mod library_tests;

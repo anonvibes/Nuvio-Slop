@@ -115,8 +115,9 @@ impl ServerRepository {
         self.core.app().servers.server_storage.read(key)
     }
 
-    fn write_key(&self, key: &str, value: Option<&str>) {
-        self.core.app().servers.server_storage.write(key, value);
+    /// A failed save is only logged (Kotlin `runCatching`); false then.
+    fn write_key(&self, key: &str, value: Option<&str>) -> bool {
+        self.core.app().servers.server_storage.try_write(key, value)
     }
 
     pub fn remove_profile(&self, profile_id: i32) {
@@ -283,10 +284,13 @@ impl ServerRepository {
             if inner.loaded_profile_id != Some(profile_id) || current.as_deref() != Some(previous) {
                 return false;
             }
+            log::add_secret(token);
+            // Memory changes only once the new token is on disk.
+            if !self.write_key(&credential_key(&connection.credential_ref), Some(token)) {
+                return false;
+            }
             inner.tokens.insert(connection.credential_ref.clone(), token.to_string());
         }
-        log::add_secret(token);
-        self.write_key(&credential_key(&connection.credential_ref), Some(token));
         if self.provider(connection).map_or(true, |p| p.renewal_changes_account(previous, token)) {
             {
                 let mut inner = self.inner.lock();
@@ -550,7 +554,9 @@ impl ServerRepository {
             self.persist_sync_state();
         }
         match serde_json::to_string(&connections) {
-            Ok(text) => self.write_key(&connections_key(profile_id), Some(&text)),
+            Ok(text) => {
+                self.write_key(&connections_key(profile_id), Some(&text));
+            }
             Err(_) => log::line("ServerRepository", "Unable to save server connections"),
         }
         self.generation.fetch_add(1, Ordering::SeqCst);
@@ -619,7 +625,8 @@ impl ServerRepository {
 
     fn write_credential(&self, reference: &str, token: &str) {
         log::add_secret(token);
-        self.write_key(&credential_key(reference), Some(token));
+        // Unlike the rest, a sign-in that cannot save its key is reported to the screen.
+        self.core.app().servers.server_storage.write(&credential_key(reference), Some(token));
         self.inner.lock().tokens.insert(reference.to_string(), token.to_string());
     }
 

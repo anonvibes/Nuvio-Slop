@@ -123,9 +123,10 @@ impl EpisodeShuffleStorage {
         let key = crate::core::storage::profile_key("episode_shuffle", profile_id);
         self.core.storage.store("episode_shuffle").get_string(&key)
     }
-    pub fn save(&self, profile_id: i32, payload: &str) {
+    /// False when it did not reach the disk.
+    pub fn save(&self, profile_id: i32, payload: &str) -> bool {
         let key = crate::core::storage::profile_key("episode_shuffle", profile_id);
-        self.core.storage.store("episode_shuffle").put_string(&key, Some(payload));
+        self.core.storage.store("episode_shuffle").try_put_string(&key, Some(payload))
     }
 }
 
@@ -190,7 +191,9 @@ impl EpisodeShuffleRepository {
 
     fn persist(&self, profile: EpisodeShuffleProfile, profile_id: i32) -> bool {
         let Ok(payload) = serde_json::to_string(&profile) else { return false };
-        self.core.app().content.episode_shuffle_storage.save(profile_id, &payload);
+        if !self.core.app().content.episode_shuffle_storage.save(profile_id, &payload) {
+            return false;
+        }
         if profile_id == self.active_profile_id() {
             *self.loaded_profile_id.lock() = Some(profile_id);
             self.ui_state.set(profile);
@@ -403,6 +406,20 @@ mod storage_tests {
         assert!(shuffle.read_profile(profile(&app) + 1).shows["show"].include_watched);
         shuffle.save("show", settings(false, true), profile(&app) + 1);
         assert!(shown(&app).enabled);
+    }
+
+    #[tokio::test]
+    async fn a_save_that_fails_says_so_and_changes_nothing() {
+        let app = crate::testing::test_app(None);
+        let shuffle = repository(&app);
+        shuffle.set_available(true);
+        assert!(shuffle.save("show", settings(true, false), profile(&app)));
+        let file = app.core.storage.root_dir().join("episode_shuffle.properties");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("in-the-way")).unwrap();
+        assert!(!shuffle.save("show", settings(true, true), profile(&app)));
+        assert_eq!(shown(&app), settings(true, false));
+        assert_eq!(shuffle.read_profile(profile(&app)).settings("show", "series"), settings(true, false));
     }
 
     #[tokio::test]

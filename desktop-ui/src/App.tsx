@@ -142,8 +142,9 @@ function AppContent() {
   useFullscreenEscape(() => { if ((window.history.state?.idx ?? 0) > 0) navigate(-1); });
   const [launchPicker,setLaunchPicker]=useState<boolean|null>(null);
   const [offlineStartup, setOfflineStartup] = useState<boolean | null>(null);
-  const [savedProfiles] = useState(loadSavedProfiles);
-  useEffect(() => { if (state.session.status === 'signedOut') clearSavedProfiles(); }, [state.session.status]);
+  const [savedProfiles, setSavedProfiles] = useState(loadSavedProfiles);
+  // Also forget the copy already read, or the next account would be shown the last one's profiles.
+  useEffect(() => { if (state.session.status === 'signedOut') { clearSavedProfiles(); setSavedProfiles(null); } }, [state.session.status]);
   const browserOfflineAtLaunch = useRef(navigator.onLine === false);
   useEffect(() => {
     if (offlineStartup !== null || state.status !== 'ready') return;

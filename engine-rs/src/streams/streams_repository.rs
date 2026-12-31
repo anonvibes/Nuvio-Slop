@@ -996,9 +996,16 @@ impl StreamsRepository {
                 }
             }
 
-            let mut results = app.streams.stream_search_sessions.search(
-                app.account.profile_repository.active_profile_id(), targets, true,
-            );
+            // Held so that a newer load cannot start its search first and then be replaced by this one.
+            let mut results = {
+                let active = auto.active.lock();
+                if active.generation != generation {
+                    return;
+                }
+                app.streams.stream_search_sessions.search(
+                    app.account.profile_repository.active_profile_id(), targets, true,
+                )
+            };
             loop {
                 tokio::select! {
                     completion = results.recv() => {

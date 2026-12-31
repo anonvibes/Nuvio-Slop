@@ -196,6 +196,9 @@ impl AuthRepository {
         self.error.set(None);
         self.store().remove(KEY_ANONYMOUS_USER_ID);
         self.save_flag(KEY_HAD_ACCOUNT_SESSION, false);
+        // An account on another server has another id: that is not "a different person signed in",
+        // so it must not wipe the saved data (Kotlin keeps it across a server switch).
+        self.store().remove(KEY_LAST_ACCOUNT_USER_ID);
         self.inner.lock().validated_remote_user_id = None;
         self.core.supabase.clear_session();
         self.state.set(AuthState::Unauthenticated);
