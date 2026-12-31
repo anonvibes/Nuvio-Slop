@@ -168,3 +168,36 @@ pub fn routes(app: &Arc<App>) -> axum::Router {
 pub fn register(app: &Arc<App>, bridge: &Bridge) {
     bridge.add_routes(routes(app));
 }
+
+/// Port of PlexArtProxyTest.
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn screens_get_local_addresses_and_send_the_plain_links_back() {
+        let proxy = PlexArtProxy::default();
+        let plex = "http://192.168.1.20:32400/photo/:/transcode?width=400&url=%2Fa%2Fthumb#nuvio-plex=c1";
+        let original = json!({
+            "poster": plex,
+            "background": "https://image.tmdb.org/a.jpg",
+            "year": 2001,
+            "more": [plex],
+            "profile": "nuvio-profile-background:3:aurora",
+            "expired": "https://silo.example/a.jpg?exp=1#nuvio-silo=c1.movie-1.poster",
+            "current": "https://silo.example/b.jpg?exp=99999999999#nuvio-silo=c1.movie-2.poster",
+        });
+        let shown = proxy.for_screens(4321, original.clone());
+        let starts = |key: &str, route: &str| {
+            shown[key].as_str().is_some_and(|v| v.starts_with(&format!("http://127.0.0.1:4321/{route}?key=")))
+        };
+        assert!(starts("poster", "plex-art"));
+        assert!(starts("profile", "profile-background"));
+        assert!(starts("expired", "silo-art"));
+        assert_eq!(shown["background"], original["background"]);
+        assert_eq!(shown["current"], original["current"]);
+        assert_eq!(proxy.from_screens(4321, shown), original);
+    }
+}

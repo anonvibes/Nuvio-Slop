@@ -535,3 +535,21 @@ fn live_label(key: StreamInfoLiveKey) -> &'static str {
         K::Chapter => "Chapter",
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! The parental guide case of PlayerScreenRuntimeStateTest.kt.
+    use super::*;
+    use crate::player_runtime::session::PlaybackArgs;
+
+    #[tokio::test]
+    async fn the_parental_guide_does_not_reveal_the_controls() {
+        let app = crate::testing::test_app(None);
+        let session = PlaybackSession::new(&app, PlaybackArgs::default());
+        session.info.lock().warnings =
+            vec![ParentalWarning { label: "Violence".to_string(), severity: "Mild".to_string() }];
+        session.tick_info(true);
+        assert_eq!(session.control_scalar("showParentalGuide"), Some(json!(true)));
+        assert!(!session.controls_visible());
+    }
+}

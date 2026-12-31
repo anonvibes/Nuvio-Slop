@@ -224,3 +224,110 @@ pub fn to_connection(server: &SyncedServer, id: &str, credential_ref: &str) -> S
         import_watch_state: server.import_watch_state.unwrap_or(false),
     }
 }
+
+/// Port of RefusedServerTypesTest.
+#[cfg(test)]
+mod refused_tests {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::sync::Arc;
+
+    use parking_lot::Mutex;
+
+    use super::*;
+
+    fn server(provider: &str, id: &str) -> SyncedServer {
+        SyncedServer {
+            id: id.into(),
+            provider_id: provider.into(),
+            name: "Box".into(),
+            address: format!("https://{id}.example"),
+            remote_server_id: format!("server-{id}"),
+            remote_user_id: "user".into(),
+            user_name: "viewer".into(),
+            token: format!("token-{id}"),
+            libraries: Vec::new(),
+            enabled: true,
+            use_catalog_metadata: false,
+            import_watch_state: None,
+        }
+    }
+
+    fn snapshot(providers: &[(&str, &str)]) -> ServerSyncSnapshot {
+        ServerSyncSnapshot {
+            profile_id: 2,
+            version: 7,
+            servers: providers.iter().map(|(p, id)| server(p, id)).collect(),
+            pending_push: true,
+            synced_keys: None,
+        }
+    }
+
+    type Sent = Arc<Mutex<Vec<Vec<String>>>>;
+
+    fn providers(snapshot: &ServerSyncSnapshot) -> Vec<String> {
+        snapshot.servers.iter().map(|s| s.provider_id.clone()).collect()
+    }
+
+    async fn send(
+        refused: &RefusedServerTypes,
+        list: ServerSyncSnapshot,
+        backend_refuses: &'static [&'static str],
+        sent: &Sent,
+    ) -> anyhow::Result<ServerSyncSnapshot> {
+        let sent = sent.clone();
+        refused
+            .upload(list, move |upload| {
+                sent.lock().push(providers(&upload));
+                let answer = match upload.servers.iter().find(|s| backend_refuses.contains(&s.provider_id.as_str())) {
+                    Some(s) => Err(anyhow::anyhow!("Unsupported media server provider: {}\nURL: https://api.example", s.provider_id)),
+                    None => Ok(()),
+                };
+                std::future::ready(answer)
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_refused_type_is_left_out_and_retried_after_a_day() {
+        let clock = Arc::new(AtomicI64::new(1_000));
+        let time = clock.clone();
+        let refused = RefusedServerTypes::new(Box::new(move || time.load(Ordering::SeqCst)));
+        let sent = Sent::default();
+        let all = [("jellyfin", "a"), ("plex", "b"), ("silo", "c")];
+
+        let uploaded = send(&refused, snapshot(&all), &["plex", "silo"], &sent).await.unwrap();
+        assert_eq!(providers(&uploaded), ["jellyfin"]);
+        assert_eq!((uploaded.profile_id, uploaded.version), (2, 7));
+        assert_eq!(sent.lock().len(), 3);
+
+        sent.lock().clear();
+        clock.fetch_add(23 * 3_600_000, Ordering::SeqCst);
+        assert!(refused.is_refused("plex"));
+        send(&refused, snapshot(&all[..2]), &["plex"], &sent).await.unwrap();
+        assert_eq!(*sent.lock(), vec![vec!["jellyfin".to_string()]]);
+
+        sent.lock().clear();
+        clock.fetch_add(2 * 3_600_000, Ordering::SeqCst);
+        assert!(!refused.is_refused("plex"));
+        send(&refused, snapshot(&all[..2]), &[], &sent).await.unwrap();
+        assert_eq!(*sent.lock(), vec![vec!["jellyfin".to_string(), "plex".to_string()]]);
+    }
+
+    #[tokio::test]
+    async fn other_failures_are_left_for_the_caller() {
+        let refused = RefusedServerTypes::new(Box::new(|| 0));
+        let too_many = refused
+            .upload(snapshot(&[("plex", "b")]), |_| std::future::ready(Err(anyhow::anyhow!("Too many media servers"))))
+            .await;
+        assert_eq!(too_many.unwrap_err().to_string(), "Too many media servers");
+        assert!(!refused.is_refused("plex"));
+
+        // A refusal naming a type that was not sent is not swallowed.
+        let unknown = refused
+            .upload(snapshot(&[("jellyfin", "a")]), |_| {
+                std::future::ready(Err(anyhow::anyhow!("Unsupported media server provider: plex")))
+            })
+            .await;
+        assert!(unknown.is_err());
+    }
+}

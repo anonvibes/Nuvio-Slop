@@ -499,3 +499,74 @@ pub(crate) fn primitive(value: &Value) -> Option<String> {
         _ => None,
     }
 }
+
+/// Ports of HomeCatalogParserTest and ReleaseInfoUtilsTest.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys(items: &[MetaPreview]) -> Vec<String> {
+        items.iter().map(MetaPreview::stable_key).collect()
+    }
+
+    #[test]
+    fn repeated_metas_are_dropped_but_still_counted() {
+        let payload = r#"{"metas":[
+            {"id":"mal:62516","type":"series","name":"A"},
+            {"id":"mal:62516","type":"series","name":"A duplicate"},
+            {"id":"mal:1","type":"movie","name":"B"}]}"#;
+        let result = HomeCatalogParser::parse_catalog_response(payload, None).unwrap();
+        assert_eq!(result.raw_item_count, 3);
+        assert_eq!(keys(&result.items), ["series:mal:62516", "movie:mal:1"]);
+        assert_eq!(result.items[0].name, "A");
+    }
+
+    #[test]
+    fn the_item_cap_keeps_the_raw_count() {
+        let payload = r#"{"metas":[
+            {"id":"tt1","type":"movie","name":"One"},
+            {"id":"tt1","type":"movie","name":"One duplicate"},
+            {"id":"tt2","type":"movie","name":"Two"},
+            {"id":"tt3","type":"movie","name":"Three"}]}"#;
+        let result = HomeCatalogParser::parse_catalog_response(payload, Some(2)).unwrap();
+        assert_eq!(result.raw_item_count, 4);
+        assert_eq!(keys(&result.items), ["movie:tt1", "movie:tt2"]);
+    }
+
+    #[test]
+    fn release_date_and_addon_landscape_poster_are_kept() {
+        let payload = r#"{"metas":[{"id":"tt1","type":"movie","name":"Future Movie","releaseInfo":"2027",
+            "released":"2027-05-12T00:00:00.000Z","landscapePoster":"https://img/landscape-1.jpg"}]}"#;
+        let item = HomeCatalogParser::parse_catalog_response(payload, None).unwrap().items.remove(0);
+        assert_eq!(item.release_info.as_deref(), Some("2027"));
+        assert_eq!(item.raw_release_date.as_deref(), Some("2027-05-12T00:00:00.000Z"));
+        assert_eq!(item.landscape_poster.as_deref(), Some("https://img/landscape-1.jpg"));
+    }
+
+    fn preview(id: &str, released: Option<&str>, info: Option<&str>) -> MetaPreview {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "type": "movie", "name": id, "rawReleaseDate": released, "releaseInfo": info,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn only_titles_dated_after_today_are_unreleased() {
+        let today = "2026-05-06";
+        let now = parse_release_epoch_ms("2026-05-06T12:00:00Z").unwrap();
+        let future = [
+            preview("a", Some("2026-06-15T00:00:00.000Z"), Some("2026")),
+            preview("b", None, Some("2026-06-15")),
+            preview("c", None, Some("Coming in 2027")),
+        ];
+        for item in &future {
+            assert!(is_unreleased(item, today, now), "{}", item.id);
+        }
+        let kept = [
+            preview("d", Some("2026-05-06"), Some("2026")),
+            preview("e", Some("2026-05-05"), Some("2026")),
+            preview("f", None, None),
+        ];
+        assert_eq!(filter_released_items(&kept, today, now).len(), 3);
+    }
+}

@@ -189,3 +189,50 @@ pub fn build_tracking_media_reference(
         poster_url: None,
     }
 }
+
+/// Kotlin `TrackingMediaTest`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(value: &str) -> TrackingExternalIds { parse_tracking_external_ids(Some(value)) }
+
+    #[test]
+    fn addon_ids_parse_without_guessing_a_simkl_id() {
+        assert_eq!(parse("tt1520211:1:2").imdb.as_deref(), Some("tt1520211"));
+        assert_eq!(parse("tmdb:1399:1:2").tmdb, Some(1399));
+        assert_eq!(parse("tvdb:153021").tvdb.as_deref(), Some("153021"));
+        assert_eq!(parse("simkl:2090").simkl, Some(2090));
+        assert_eq!(parse("mal:16498").mal, Some(16498));
+        let numeric = parse("42");
+        assert_eq!((numeric.trakt, numeric.simkl), (Some(42), None));
+    }
+
+    #[test]
+    fn ids_merge_and_anime_is_told_from_them() {
+        let ids = TrackingExternalIds { imdb: Some("tt2560140".into()), ..Default::default() }
+            .merge_missing(&TrackingExternalIds { tmdb: Some(1429), mal: Some(16498), ..Default::default() });
+        assert_eq!(ids.imdb.as_deref(), Some("tt2560140"));
+        assert_eq!((ids.tmdb, ids.mal), (Some(1429), Some(16498)));
+        assert!(ids.has_any());
+        assert_eq!(tracking_media_kind("series", &ids), TrackingMediaKind::Anime);
+        assert_eq!(tracking_media_kind("film", &TrackingExternalIds::default()), TrackingMediaKind::Movie);
+        assert!(!TrackingExternalIds::default().has_any());
+    }
+
+    #[test]
+    fn playback_media_falls_back_to_the_video_id() {
+        let media = build_tracking_media_reference(
+            "series", "addon_specific_identifier", Some("tt4574334:2:7"), Some("Stranger Things"),
+            Some("2016\u{2013}"), Some(2), Some(7), Some("The Lost Sister"),
+        );
+        assert_eq!(media.ids.imdb.as_deref(), Some("tt4574334"));
+        assert_eq!(media.kind, TrackingMediaKind::Show);
+        assert_eq!(media.year, Some(2016));
+        assert_eq!(media.episode.as_ref().map(|e| (e.season, e.number)), Some((Some(2), 7)));
+        let catalog = media.catalog.expect("catalog");
+        assert_eq!(catalog.content_id, "addon_specific_identifier");
+        assert_eq!(catalog.content_type, "series");
+        assert_eq!(catalog.video_id.as_deref(), Some("tt4574334:2:7"));
+    }
+}

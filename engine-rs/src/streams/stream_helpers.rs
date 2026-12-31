@@ -441,3 +441,136 @@ impl YouTubeStreamResolver {
     }
     pub fn watch_url(video_id: &str) -> String { format!("https://www.youtube.com/watch?v={video_id}") }
 }
+
+/// Kotlin `PlaybackUrlCredentialsTest`.
+#[cfg(test)]
+mod credential_tests {
+    use super::has_likely_expiring_playback_credentials as expiring;
+
+    #[test]
+    fn expiring_credentials_are_told_from_format_hints() {
+        assert!(expiring("https://example.invalid/playlist/1234.m3u8?token=abc&expires=1234"));
+        assert!(expiring("https://example.invalid/proxy?ext=m3u8&t=abc"));
+        assert!(expiring("https://example.invalid/video.mp4?expiresIn=300&signature=sig"));
+        assert!(!expiring("https://example.invalid/proxy?ext=m3u8"));
+        assert!(!expiring("https://example.invalid/video.mp4?quality=1080p&format=mp4"));
+        assert!(!expiring("https://example.invalid/video.mkv?api_key=static"));
+    }
+}
+
+/// Kotlin `StreamParserTest`.
+#[cfg(test)]
+mod parser_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn parse(streams: serde_json::Value) -> Vec<StreamItem> {
+        StreamParser::parse(&json!({ "streams": streams }).to_string(), "Addon", "addon.id", None).expect("streams")
+    }
+    fn one(stream: serde_json::Value) -> StreamItem {
+        let mut parsed = parse(json!([stream]));
+        assert_eq!(parsed.len(), 1);
+        parsed.remove(0)
+    }
+
+    #[test]
+    fn one_odd_field_does_not_drop_the_addons_streams() {
+        let parsed = parse(json!([
+            {"url": "https://example.invalid/a.mp4", "title": ["x"]},
+            {"url": "https://example.invalid/b.mp4", "name": "ok"},
+        ]));
+        assert_eq!(parsed.len(), 2);
+    }
+
+    #[test]
+    fn binge_group_and_not_web_ready_follow_the_hints_and_headers() {
+        let stream = one(json!({"url": "https://example.invalid/video.mp4", "name": "1080p",
+            "behaviorHints": {"bingeGroup": "addon-1080p", "notWebReady": true}}));
+        assert_eq!(stream.behavior_hints.binge_group.as_deref(), Some("addon-1080p"));
+        assert!(stream.behavior_hints.not_web_ready);
+
+        let stream = one(json!({"url": "https://example.invalid/video.m3u8", "name": "Proxy stream",
+            "behaviorHints": {"proxyHeaders": {"request": {"User-Agent": "Stremio"}}}}));
+        assert!(stream.behavior_hints.not_web_ready);
+        let request = stream.behavior_hints.proxy_headers.and_then(|h| h.request).expect("request headers");
+        assert_eq!(request["User-Agent"], "Stremio");
+
+        assert!(!one(json!({"url": "https://example.invalid/video.mp4", "name": "Direct"})).behavior_hints.not_web_ready);
+
+        let stream = one(json!({"url": "https://example.invalid/video.mp4",
+            "behaviorHints": {"proxyHeaders": {"response": {"content-type": "video/mp4", "x-test": "ok"}}}}));
+        let response = stream.behavior_hints.proxy_headers.and_then(|h| h.response).expect("response headers");
+        assert_eq!(response["content-type"], "video/mp4");
+        assert_eq!(response["x-test"], "ok");
+    }
+
+    #[test]
+    fn client_resolve_metadata_is_kept_without_a_direct_url() {
+        let stream = one(json!({"name": "Instant", "clientResolve": {
+            "type": "debrid", "infoHash": "abc123", "fileIdx": 4, "sources": ["udp://tracker.invalid"],
+            "torrentName": "Movie Pack", "filename": "Movie.2024.2160p.mkv", "service": "torbox", "isCached": true,
+            "stream": {"raw": {"size": 1610612736, "indexer": "Indexer", "parsed": {
+                "parsed_title": "Movie", "year": 2024, "resolution": "2160p", "hdr": ["DV"], "audio": ["Atmos"],
+                "episodes": [1, 2], "bit_depth": "10bit"}}}}}));
+        assert!(stream.is_direct_debrid_stream());
+        assert!(!stream.is_torrent_stream());
+        let resolve = stream.client_resolve.expect("client resolve");
+        assert_eq!(resolve.info_hash.as_deref(), Some("abc123"));
+        assert_eq!(resolve.file_idx, Some(4));
+        assert_eq!(resolve.sources, ["udp://tracker.invalid"]);
+        let parsed = resolve.stream.and_then(|s| s.raw).and_then(|r| r.parsed).expect("parsed");
+        assert_eq!(parsed.resolution.as_deref(), Some("2160p"));
+        assert_eq!(parsed.episodes, [1, 2]);
+    }
+
+    #[test]
+    fn subtitles_are_kept_and_invalid_entries_skipped() {
+        let parsed = parse(json!([
+            {"url": "https://example.invalid/video.m3u8", "subtitles": [
+                {"url": "https://example.invalid/episode.srt", "lang": "eng", "label": "Synced English"},
+                null, {"url": {}}, {"url": " "}, {"url": "https://example.invalid/unknown.vtt"}]},
+            {"url": "https://example.invalid/another-video.mp4"},
+        ]));
+        let subtitles: Vec<_> = parsed[0]
+            .external_subtitles
+            .iter()
+            .map(|s| (s.url.as_str(), s.language.as_str(), s.name.as_deref()))
+            .collect();
+        assert_eq!(subtitles, [
+            ("https://example.invalid/episode.srt", "eng", Some("Synced English")),
+            ("https://example.invalid/unknown.vtt", "und", None),
+        ]);
+        assert!(parsed[1].external_subtitles.is_empty());
+    }
+
+    #[test]
+    fn stream_type_is_normalized() {
+        let typed = one(json!({"url": "https://cdn.example.invalid/playlist?token=abc", "type": " HLS "}));
+        assert_eq!(typed.stream_type.as_deref(), Some("hls"));
+        assert_eq!(one(json!({"url": "https://example.invalid/video.mp4"})).stream_type, None);
+        let normalize = normalize_stream_type;
+        assert_eq!(normalize(Some(" Hls ")).as_deref(), Some("hls"));
+        assert_eq!(normalize(Some("DASH")).as_deref(), Some("dash"));
+        for blank in [Some("   "), Some(""), None] {
+            assert_eq!(normalize(blank), None);
+        }
+    }
+
+    #[test]
+    fn youtube_only_streams_are_kept_and_blank_ids_dropped() {
+        let stream = one(json!({"ytId": "dQw4w9WgXcQ", "name": "YouTube"}));
+        assert_eq!(stream.yt_id.as_deref(), Some("dQw4w9WgXcQ"));
+        assert_eq!(stream.you_tube_id_to_resolve().as_deref(), Some("dQw4w9WgXcQ"));
+        assert_eq!(stream.name.as_deref(), Some("YouTube"));
+        assert_eq!(stream.url, None);
+        assert!(stream.is_selectable_for_playback(false));
+
+        let parsed = parse(json!([{"ytId": "  dQw4w9WgXcQ "}, {"ytId": "   "}, {"ytId": ""}]));
+        assert_eq!(parsed.iter().map(|s| s.yt_id.as_deref()).collect::<Vec<_>>(), [Some("dQw4w9WgXcQ")]);
+
+        let stream = one(json!({"url": "https://example.invalid/video.mp4", "ytId": "dQw4w9WgXcQ"}));
+        assert_eq!(stream.yt_id.as_deref(), Some("dQw4w9WgXcQ"));
+        assert_eq!(stream.you_tube_id_to_resolve(), None);
+        assert_eq!(stream.playable_direct_url().as_deref(), Some("https://example.invalid/video.mp4"));
+    }
+}

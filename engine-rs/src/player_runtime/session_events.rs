@@ -283,3 +283,49 @@ impl PlaybackSession {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! The scrobble cases of PlayerScreenRuntimeStateTest.kt.
+    use super::*;
+    use crate::player_runtime::session::PlaybackArgs;
+    use crate::player_runtime::PlayerPlaybackSnapshot;
+
+    #[test]
+    fn a_seek_update_needs_active_incomplete_playback() {
+        assert!(should_update_tracking_scrobble_after_seek(true, 50.0));
+        assert!(!should_update_tracking_scrobble_after_seek(false, 50.0));
+        assert!(!should_update_tracking_scrobble_after_seek(true, 80.0));
+    }
+
+    #[test]
+    fn a_stop_closes_an_active_scrobble_or_records_a_completion() {
+        assert!(should_send_stop_scrobble(true, 0.0));
+        assert!(should_send_stop_scrobble(true, 0.5));
+        assert!(!should_send_stop_scrobble(false, 0.5));
+        assert!(!should_send_stop_scrobble(false, 79.99));
+        assert!(should_send_stop_scrobble(false, 80.0));
+        assert!(should_send_stop_scrobble(false, 100.0));
+    }
+
+    #[tokio::test]
+    async fn short_error_clips_do_not_start_or_complete_a_scrobble() {
+        let app = crate::testing::test_app(None);
+        let session = PlaybackSession::new(&app, PlaybackArgs::default());
+        session.set_snapshot_for_test(PlayerPlaybackSnapshot {
+            is_loading: false,
+            is_playing: true,
+            position_ms: 29_000,
+            duration_ms: 30_000,
+            ..Default::default()
+        });
+        session.emit_scrobble_start();
+        assert!(!session.events.lock().start_requested);
+        session.emit_stop_scrobble_for_current_progress();
+        assert!(!session.events.lock().sent_completion);
+        session.events.lock().start_requested = true;
+        session.emit_scrobble_terminal(TrackingScrobbleAction::Pause, None);
+        session.emit_scrobble_terminal(TrackingScrobbleAction::Stop, None);
+        assert!(session.events.lock().start_requested);
+    }
+}

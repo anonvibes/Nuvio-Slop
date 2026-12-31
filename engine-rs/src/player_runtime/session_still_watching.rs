@@ -140,3 +140,70 @@ impl PlaybackSession {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! The still-watching cases of PlayerScreenRuntimeStateTest.kt.
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use crate::app::App;
+    use crate::player_runtime::session::{PlaybackArgs, ReleaseFn};
+
+    fn session() -> (Arc<App>, Arc<PlaybackSession>) {
+        let app = crate::testing::test_app(None);
+        let session = PlaybackSession::new(&app, PlaybackArgs::default());
+        (app, session)
+    }
+
+    #[tokio::test]
+    async fn the_prompt_pauses_like_a_manual_pause() {
+        let (_app, session) = session();
+        session.enter_still_watching_prompt();
+        assert!(!session.should_play_now());
+        assert_eq!(session.still_watching_countdown(), Some(STILL_WATCHING_COUNTDOWN_SECONDS));
+        // The snapshot taken before the pause took hold does not answer it.
+        session.on_still_watching_playback_changed(true);
+        assert_eq!(session.still_watching_countdown(), Some(STILL_WATCHING_COUNTDOWN_SECONDS));
+        session.cancel_still_watching_prompt();
+    }
+
+    #[tokio::test]
+    async fn resuming_playback_answers_the_prompt() {
+        let (_app, session) = session();
+        for _ in 0..3 {
+            session.count_episode_switch(true);
+        }
+        session.enter_still_watching_prompt();
+        session.on_still_watching_playback_changed(false);
+        session.on_still_watching_playback_changed(true);
+        assert_eq!(session.still_watching_countdown(), None);
+        assert_eq!(session.consecutive_auto_play_count(), 0);
+        assert!(session.should_play_now());
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_prompt_closes_the_player() {
+        let (_app, session) = session();
+        let closed = Arc::new(AtomicBool::new(false));
+        let flag = closed.clone();
+        session.set_on_back(Arc::new(move |_release: ReleaseFn| flag.store(true, Ordering::SeqCst)));
+        session.count_episode_switch(true);
+        session.enter_still_watching_prompt();
+        // What the end of the countdown runs.
+        session.exit_from_still_watching();
+        assert!(closed.load(Ordering::SeqCst));
+        assert_eq!(session.still_watching_countdown(), None);
+        assert_eq!(session.consecutive_auto_play_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn only_auto_played_switches_count() {
+        let (_app, session) = session();
+        session.count_episode_switch(true);
+        session.count_episode_switch(true);
+        assert_eq!(session.consecutive_auto_play_count(), 2);
+        session.count_episode_switch(false);
+        assert_eq!(session.consecutive_auto_play_count(), 0);
+    }
+}

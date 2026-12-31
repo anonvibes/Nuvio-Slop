@@ -285,3 +285,193 @@ pub fn format_sleep_timer_clock(remaining_ms: i64) -> String {
         format!("{minute_text}:{second_text}")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! The sleep timer rules of SleepTimerTest.kt (the runtime half is in session.rs).
+    use super::*;
+
+    const DURATION: i64 = 1_000_000;
+
+    fn armed(option: SleepTimerOption, now: i64) -> SleepTimerState {
+        SleepTimerState::default().select_option(option, now)
+    }
+
+    #[test]
+    fn a_fifteen_minute_timer_fades_then_pauses_and_saves() {
+        let now = 1_700_000_000_000;
+        let state = armed(SleepTimerOption::Minutes15, now);
+        assert_eq!(state.phase, SleepTimerPhase::Armed);
+        assert_eq!(state.deadline_epoch_ms, Some(now + 15 * 60_000));
+        assert!(!state.blocks_automatic_next_episode());
+
+        let early = state.step(now + 1_000, 120_000, DURATION, true, false);
+        assert_eq!(early.remaining_ms, Some(15 * 60_000 - 1_000));
+        assert!(!early.pause && !early.save_progress);
+        assert_eq!(early.volume_fraction, None);
+
+        let fade_start = now + 15 * 60_000 - SLEEP_TIMER_FADE_DURATION_MS;
+        let entered = state.step(fade_start, 120_000, DURATION, true, false);
+        assert_eq!(entered.state.phase, SleepTimerPhase::Fading);
+        assert_eq!(entered.volume_fraction, Some(1.0));
+        assert!(!entered.pause && !entered.save_progress);
+        assert!(entered.state.blocks_automatic_next_episode());
+
+        let midway = entered.state.step(fade_start + 5_000, 120_000, DURATION, true, false);
+        assert_eq!(midway.volume_fraction, Some(0.5));
+        assert_eq!(midway.remaining_ms, Some(5_000));
+        assert!(!midway.pause);
+
+        let done = entered.state.step(fade_start + SLEEP_TIMER_FADE_DURATION_MS, 120_000, DURATION, true, false);
+        assert!(done.pause && done.save_progress);
+        assert_eq!(done.volume_fraction, Some(1.0));
+        assert_eq!(done.remaining_ms, Some(0));
+        assert_eq!(done.state.phase, SleepTimerPhase::Stopped);
+        assert_eq!(done.state.option, SleepTimerOption::Off);
+        assert!(done.state.blocks_automatic_next_episode());
+    }
+
+    #[test]
+    fn a_due_or_paused_timer_stops_without_a_fade() {
+        let state = armed(SleepTimerOption::Minutes15, 5_000);
+        let deadline = 5_000 + 15 * 60_000;
+        let late = state.step(deadline + 1, 40_000, DURATION, true, false);
+        assert!(late.pause && late.save_progress);
+        assert_eq!(late.state.phase, SleepTimerPhase::Stopped);
+        let paused = state.step(deadline - 5_000, 40_000, DURATION, false, false);
+        assert!(paused.pause && paused.save_progress);
+        assert_eq!(paused.volume_fraction, Some(1.0));
+    }
+
+    #[test]
+    fn end_of_episode_fades_across_the_time_that_is_left() {
+        let now = 20_000;
+        let state = armed(SleepTimerOption::EndOfEpisode, now);
+        assert!(state.blocks_automatic_next_episode());
+
+        let early = state.step(now, 100_000, DURATION, true, false);
+        assert_eq!(early.remaining_ms, Some(900_000));
+        assert_eq!(early.state.phase, SleepTimerPhase::Armed);
+        assert!(!early.pause);
+
+        let entered = state.step(now, DURATION - 8_000, DURATION, true, false);
+        assert_eq!(entered.state.phase, SleepTimerPhase::Fading);
+        assert_eq!(entered.state.fade_duration_ms, 8_000);
+        assert_eq!(entered.volume_fraction, Some(1.0));
+        assert!(!entered.save_progress);
+
+        let ended = entered.state.step(now + 1_000, DURATION - 1_000, DURATION, true, true);
+        assert!(ended.pause && ended.save_progress);
+        assert_eq!(ended.state.phase, SleepTimerPhase::Stopped);
+        assert_eq!(ended.volume_fraction, Some(1.0));
+    }
+
+    #[test]
+    fn the_same_choice_turns_the_timer_off_and_a_fade_can_be_replaced() {
+        let now = 1_000;
+        let state = armed(SleepTimerOption::Minutes30, now);
+        let off = state.select_option(SleepTimerOption::Minutes30, now + 10);
+        assert_eq!(off.option, SleepTimerOption::Off);
+        assert_eq!(off.phase, SleepTimerPhase::Idle);
+
+        let fading = state.step(now + 30 * 60_000 - 4_000, 10_000, DURATION, true, false);
+        assert_eq!(fading.state.phase, SleepTimerPhase::Fading);
+        let cancelled = fading.state.select_option(SleepTimerOption::Off, now);
+        assert_eq!(cancelled.phase, SleepTimerPhase::Idle);
+        assert!(!cancelled.blocks_automatic_next_episode());
+
+        let switched = fading.state.select_option(SleepTimerOption::Minutes15, now);
+        assert_eq!(switched.option, SleepTimerOption::Minutes15);
+        assert_eq!(switched.phase, SleepTimerPhase::Armed);
+        assert_eq!(switched.deadline_epoch_ms, Some(now + 15 * 60_000));
+    }
+
+    #[test]
+    fn seeking_backward_during_an_end_of_episode_fade_keeps_playing() {
+        let now = 50_000;
+        let duration = 20 * 60_000;
+        let state = armed(SleepTimerOption::EndOfEpisode, now);
+        let entered = state.step(now, duration - 8_000, duration, true, false);
+        assert_eq!(entered.state.phase, SleepTimerPhase::Fading);
+        assert_eq!(entered.state.fade_duration_ms, 8_000);
+
+        let position = duration - 8_000 - 5 * 60_000;
+        let back = entered.state.step(now + 8_000, position, duration, true, false);
+        assert!(!back.pause && !back.save_progress);
+        assert_eq!(back.state.phase, SleepTimerPhase::Armed);
+        assert_eq!(back.state.option, SleepTimerOption::EndOfEpisode);
+        assert_eq!(back.volume_fraction, Some(1.0));
+
+        let later = back.state.step(now + 16_000, position, duration, true, false);
+        assert!(!later.pause);
+        assert_eq!(later.state.phase, SleepTimerPhase::Armed);
+    }
+
+    #[test]
+    fn an_end_of_episode_fade_follows_playback_time_when_the_picture_stalls() {
+        let now = 50_000;
+        let duration = 20 * 60_000;
+        let state = armed(SleepTimerOption::EndOfEpisode, now);
+        let entered = state.step(now, duration - 8_000, duration, true, false);
+        assert_eq!(entered.state.phase, SleepTimerPhase::Fading);
+
+        let stalled = entered.state.step(now + 30_000, duration - 8_000, duration, true, false);
+        assert!(!stalled.pause && !stalled.save_progress);
+        assert_eq!(stalled.state.phase, SleepTimerPhase::Fading);
+        assert_eq!(stalled.volume_fraction, Some(1.0));
+        assert_eq!(stalled.remaining_ms, Some(8_000));
+
+        let slow = stalled.state.step(now + 38_000, duration - 5_000, duration, true, false);
+        assert!(!slow.pause);
+        assert_eq!(slow.volume_fraction, Some(0.625));
+        assert_eq!(slow.remaining_ms, Some(5_000));
+
+        let finished = slow.state.step(now + 39_000, duration, duration, true, false);
+        assert!(finished.pause && finished.save_progress);
+        assert_eq!(finished.state.phase, SleepTimerPhase::Stopped);
+    }
+
+    #[test]
+    fn stop_after_this_episode_applies_once_and_a_minute_timer_survives() {
+        let stop_after = SleepTimerState { stop_after_episode: true, ..Default::default() };
+        assert!(stop_after.blocks_automatic_next_episode());
+        let cleared = stop_after.on_episode_changed();
+        assert!(!cleared.stop_after_episode);
+        assert!(!cleared.blocks_automatic_next_episode());
+
+        let minutes = armed(SleepTimerOption::Minutes45, 0);
+        let kept = SleepTimerState { stop_after_episode: true, ..minutes.clone() }.on_episode_changed();
+        assert_eq!(kept.option, SleepTimerOption::Minutes45);
+        assert_eq!(kept.deadline_epoch_ms, minutes.deadline_epoch_ms);
+        assert!(!kept.stop_after_episode);
+        assert!(!kept.blocks_automatic_next_episode());
+
+        let fading = SleepTimerState {
+            option: SleepTimerOption::EndOfEpisode,
+            phase: SleepTimerPhase::Fading,
+            ..Default::default()
+        };
+        let reset = fading.on_episode_changed();
+        assert_eq!(reset.option, SleepTimerOption::Off);
+        assert_eq!(reset.phase, SleepTimerPhase::Idle);
+        assert!(!reset.blocks_automatic_next_episode());
+    }
+
+    #[test]
+    fn the_quiet_clock_uses_hours_only_when_needed() {
+        assert_eq!(format_sleep_timer_clock(15 * 60_000), "15:00");
+        assert_eq!(format_sleep_timer_clock(65_000), "1:05");
+        assert_eq!(format_sleep_timer_clock(500), "0:01");
+        assert_eq!(format_sleep_timer_clock(90 * 60_000), "1:30:00");
+        assert_eq!(format_sleep_timer_clock(61 * 60_000), "1:01:00");
+    }
+
+    #[test]
+    fn control_values_map_onto_the_choices() {
+        assert_eq!(sleep_timer_option_from_control(0.0), Some(SleepTimerOption::Off));
+        assert_eq!(sleep_timer_option_from_control(15.0), Some(SleepTimerOption::Minutes15));
+        assert_eq!(sleep_timer_option_from_control(90.0), Some(SleepTimerOption::Minutes90));
+        assert_eq!(sleep_timer_option_from_control(-1.0), Some(SleepTimerOption::EndOfEpisode));
+        assert_eq!(sleep_timer_option_from_control(12.0), None);
+    }
+}

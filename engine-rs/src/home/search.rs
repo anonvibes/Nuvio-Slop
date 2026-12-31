@@ -491,7 +491,9 @@ impl SearchRepository {
                 loaders.push(
                     async move {
                         let result = app.servers.server_catalog.search_section(target, query).await;
-                        (offset + index, result.map_err(|e| error_text(e.into())))
+                        // Empty text: the server list changed under the request, which is not a failure.
+                        let result = result.map_err(|e| if e.is_scope_changed() { String::new() } else { error_text(e.into()) });
+                        (offset + index, result)
                     }
                     .boxed(),
                 );
@@ -513,7 +515,7 @@ impl SearchRepository {
                 }
             }
             let sections = ordered(&results);
-            let first_failure = results.iter().filter_map(|r| r.as_ref()?.as_ref().err()).next().cloned();
+            let first_failure = results.iter().filter_map(|r| r.as_ref()?.as_ref().err()).find(|e| !e.is_empty()).cloned();
             // With nothing to show, a catalog that failed matters more than the ones that had no match.
             let failed = sections.is_empty() && first_failure.is_some();
             let mut jobs = repository.jobs.lock();
@@ -823,5 +825,35 @@ impl SearchRepository {
                 }
             }
         }));
+    }
+}
+
+/// Port of SearchRequestStateTest (which saved Discover catalog comes back).
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn catalog(key: &str) -> DiscoverCatalogOption {
+        DiscoverCatalogOption {
+            key: key.into(),
+            addon_name: "Addon".into(),
+            manifest_url: "https://addon.example/manifest.json".into(),
+            r#type: "movie".into(),
+            catalog_id: key.into(),
+            catalog_name: key.into(),
+            genre_options: Vec::new(),
+            genre_required: false,
+            supports_pagination: false,
+            server: None,
+        }
+    }
+
+    #[test]
+    fn the_preferred_discover_catalog_wins_then_the_current_one() {
+        let sources = [catalog("first"), catalog("current"), catalog("preferred")];
+        let key = |preferred, current| resolve_discover_catalog(&sources, preferred, current).map(|c| c.key.as_str());
+        assert_eq!(key(Some("preferred"), Some("current")), Some("preferred"));
+        assert_eq!(key(Some("unavailable"), Some("current")), Some("current"));
+        assert_eq!(key(None, None), Some("first"));
     }
 }

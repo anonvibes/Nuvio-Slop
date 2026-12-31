@@ -395,3 +395,30 @@ impl AppPresenceState {
 impl Default for AppPresenceState {
     fn default() -> Self { Self::new() }
 }
+
+/// Port of the storage half of CustomThemeColorsTest.
+#[cfg(test)]
+mod custom_theme_tests {
+    use super::*;
+
+    #[test]
+    fn saved_colours_use_the_tv_format_and_bad_ones_fall_back() {
+        assert_eq!(CustomThemeColors::default().encode(), "#B75AFF,#EC70A9,#FFB37A");
+        let colors = CustomThemeColors { first: 0x000001, second: 0x123ABC, third: 0xFFFFFF };
+        assert_eq!(colors.encode(), "#000001,#123ABC,#FFFFFF");
+        assert_eq!(CustomThemeColors::decode(Some("000001, #123abc ,ffffff")), colors);
+        for bad in ["", "#123456", "#123456,#654321", "#123456,invalid,#FFFFFF", "1,2,3", "#000000,#111111,#222222,#333333"] {
+            assert_eq!(CustomThemeColors::decode(Some(bad)), CustomThemeColors::default(), "{bad}");
+        }
+        assert_eq!(CustomThemeColors::decode(None), CustomThemeColors::default());
+    }
+
+    #[test]
+    fn hex_input_takes_only_six_digits() {
+        assert_eq!(parse_hex_color(" #abcdef "), Some(0xABCDEF));
+        assert_eq!(parse_hex_color("000000"), Some(0));
+        for bad in ["#FFF", "#FF000000", "GG0000", "12345", "1234567", "##123456", "-12345", ""] {
+            assert_eq!(parse_hex_color(bad), None, "{bad}");
+        }
+    }
+}

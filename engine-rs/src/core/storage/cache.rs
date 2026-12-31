@@ -119,4 +119,19 @@ mod tests {
         assert_ne!(storage.install_versioned_files("ui", &[("a/b.txt", b"2")]).unwrap(), first);
         assert!(storage.install_versioned_files("ui", &[("../x", b"1")]).is_err());
     }
+
+    #[test]
+    fn file_resources_are_installed_once_per_version() {
+        let storage = Storage::temporary().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let source = work.path().join("lib.bin");
+        fs::write(&source, [9u8, 8, 7]).unwrap();
+        let first = storage.install_versioned_resources("res", &[("lib.bin", source.as_path())]).unwrap();
+        assert_eq!(fs::read(first.join("lib.bin")).unwrap(), [9u8, 8, 7]);
+        assert_eq!(storage.install_versioned_resources("res", &[("lib.bin", source.as_path())]).unwrap(), first);
+        fs::write(&source, [4u8, 5, 6, 7]).unwrap();
+        let second = storage.install_versioned_resources("res", &[("lib.bin", source.as_path())]).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(fs::read(second.join("lib.bin")).unwrap(), [4u8, 5, 6, 7]);
+    }
 }

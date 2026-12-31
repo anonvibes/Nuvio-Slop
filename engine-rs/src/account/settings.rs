@@ -670,3 +670,25 @@ mod tests {
         assert_eq!(supporters[0].membership_level, "SUPPORTER");
     }
 }
+
+/// Port of AppIconOptionTest, and the Kotlin spelling of the navigation layout.
+#[cfg(test)]
+mod option_tests {
+    use super::*;
+
+    #[test]
+    fn icon_names_round_trip_and_the_original_has_none() {
+        assert_eq!(AppIconOption::ORIGINAL.platform_name(), None);
+        for icon in AppIconOption::ALL.into_iter().skip(1) {
+            let found = AppIconOption::ALL.into_iter().find(|o| o.platform_name() == icon.platform_name());
+            assert_eq!(found, Some(icon));
+        }
+    }
+
+    #[test]
+    fn navigation_layout_reads_the_kotlin_names() {
+        assert_eq!(DesktopNavigationLayout::from_name(Some("TopBar")), DesktopNavigationLayout::TopBar);
+        assert_eq!(DesktopNavigationLayout::from_name(Some("sidebar")), DesktopNavigationLayout::Sidebar);
+        assert_eq!(DesktopNavigationLayout::from_name(Some("unknown")), DesktopNavigationLayout::TopBar);
+    }
+}

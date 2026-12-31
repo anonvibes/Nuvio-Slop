@@ -72,3 +72,12 @@ impl Service {
 pub fn register(app: &Arc<App>, bridge: &Bridge) {
     playback_settings_bridge::register(app, bridge);
 }
+
+#[cfg(test)]
+mod tests_live_stats;
+#[cfg(test)]
+mod tests_panel;
+#[cfg(test)]
+mod tests_selection;
+#[cfg(test)]
+mod tests_bridge;

@@ -402,3 +402,225 @@ fn to_resume_action(r: &WatchingProgressRecord) -> WatchingSeriesPrimaryAction {
         resume_position_ms: Some(r.last_position_ms),
     }
 }
+
+/// Kotlin `SeriesContinuityTest` and `WatchingPoliciesTest`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn content(r#type: &str, id: &str) -> WatchingContentRef {
+        WatchingContentRef { r#type: r#type.to_string(), id: id.to_string() }
+    }
+    fn show() -> WatchingContentRef { content("series", "show") }
+    fn episode(video_id: &str, season: i32, number: i32, date: Option<&str>, available: bool) -> WatchingReleasedEpisode {
+        WatchingReleasedEpisode {
+            video_id: video_id.to_string(),
+            season_number: Some(season),
+            episode_number: Some(number),
+            title: Some(video_id.to_string()),
+            thumbnail: None,
+            released_date: date.map(str::to_string),
+            available,
+        }
+    }
+    fn episodes() -> Vec<WatchingReleasedEpisode> {
+        vec![
+            episode("ep1", 1, 1, Some("2026-03-01"), true),
+            episode("ep2", 1, 2, Some("2026-03-08"), true),
+            episode("ep3", 1, 3, Some("2026-03-15"), true),
+        ]
+    }
+    fn progress(content: &WatchingContentRef, video_id: &str, numbers: Option<(i32, i32)>, updated: i64, position: i64, completed: bool) -> WatchingProgressRecord {
+        WatchingProgressRecord {
+            content: content.clone(),
+            video_id: video_id.to_string(),
+            season_number: numbers.map(|n| n.0),
+            episode_number: numbers.map(|n| n.1),
+            last_updated_epoch_ms: updated,
+            last_position_ms: position,
+            is_completed: completed,
+            episode_title: None,
+            episode_thumbnail: None,
+            identity_key: video_id.to_string(),
+        }
+    }
+    fn watched(season: i32, number: i32, marked: i64) -> WatchingWatchedRecord {
+        WatchingWatchedRecord { content: show(), season_number: Some(season), episode_number: Some(number), marked_at_epoch_ms: marked }
+    }
+    fn action(episodes: &[WatchingReleasedEpisode], progress: &[WatchingProgressRecord], watched: &[WatchingWatchedRecord], today: &str, allow_rewatch: bool) -> Option<WatchingSeriesPrimaryAction> {
+        decide_series_primary_action(&show(), episodes, progress, watched, today, true, false, None, allow_rewatch)
+    }
+    fn ids(records: &[WatchingProgressRecord]) -> Vec<&str> { records.iter().map(|r| r.video_id.as_str()).collect() }
+
+    #[test]
+    fn series_like_types_include_anime_only_when_requested() {
+        assert!(is_series_like_watching_content_type(Some(" TvShow "), false));
+        assert!(!is_series_like_watching_content_type(Some("anime"), false));
+        assert!(is_series_like_watching_content_type(Some(" ANIME "), true));
+    }
+
+    #[test]
+    fn primary_action_after_the_final_episode() {
+        let done = [progress(&show(), "show:1:3", Some((1, 3)), 100, 0, true)];
+        let restart = decide_series_primary_action(&show(), &episodes(), &done, &[], "2026-03-30", true, false, Some("ep2"), true).expect("rewatch");
+        assert_eq!(restart.video_id, "show:1:1");
+        assert_eq!(restart.label, "Play S1 E1");
+        assert_eq!(restart.resume_position_ms, None);
+        assert_eq!(action(&episodes(), &[], &[watched(1, 3, 100)], "2026-03-30", false), None);
+        let unavailable: Vec<_> = episodes().into_iter().map(|e| WatchingReleasedEpisode { available: false, released_date: None, ..e }).collect();
+        assert_eq!(action(&unavailable, &[], &[watched(1, 3, 100)], "2026-03-30", true), None);
+    }
+
+    #[test]
+    fn primary_action_resume_specials_and_rewatch() {
+        let resume = [progress(&show(), "show:1:2", Some((1, 2)), 300, 1_500, false)];
+        let found = action(&episodes(), &resume, &[watched(1, 1, 200)], "2026-03-30", true).expect("resume");
+        assert_eq!(found.label, "Resume S1 E2");
+        assert_eq!(found.video_id, "show:1:2");
+        assert_eq!(found.resume_position_ms, Some(1_500));
+
+        let with_specials = [
+            episode("sp1", 0, 1, Some("2026-01-01"), true),
+            episode("ep1", 1, 1, Some("2026-01-15"), true),
+            episode("ep3", 2, 1, Some("2026-03-01"), true),
+        ];
+        let first = action(&with_specials, &[], &[], "2026-03-30", false).expect("first");
+        assert_eq!((first.label.as_str(), first.video_id.as_str()), ("Play S1 E1", "show:1:1"));
+
+        let specials_only = [episode("sp1", 0, 1, Some("2026-01-01"), true), episode("sp2", 0, 2, Some("2026-01-15"), true)];
+        assert_eq!(action(&specials_only, &[], &[], "2026-03-30", false).expect("special").label, "Play S0 E1");
+
+        let two_seasons = [
+            episode("ep1", 1, 1, Some("2026-01-01"), true),
+            episode("ep2", 1, 2, Some("2026-01-08"), true),
+            episode("ep3", 1, 3, Some("2026-01-15"), true),
+            episode("ep4", 2, 1, Some("2026-03-01"), true),
+            episode("ep5", 2, 2, Some("2026-03-08"), true),
+        ];
+        let rows: Vec<_> = [((1, 1), 100), ((1, 2), 200), ((1, 3), 300), ((2, 1), 400), ((1, 1), 900)]
+            .into_iter()
+            .map(|((s, e), at)| progress(&show(), &format!("show:{s}:{e}"), Some((s, e)), at, 0, true))
+            .collect();
+        let next = action(&two_seasons, &rows, &[], "2026-03-30", false).expect("next up");
+        assert_eq!(next.label, "Next Up \u{2022} S2 E2");
+        assert_eq!(next.video_id, "show:2:2");
+    }
+
+    #[test]
+    fn continue_watching_drops_stale_resumes_and_keeps_movies() {
+        let stale = [
+            progress(&show(), "show:1:4", Some((1, 4)), 100, 10_000, false),
+            progress(&show(), "show:1:5", Some((1, 5)), 200, 0, true),
+        ];
+        assert!(continue_watching_progress_entries(&stale, 20, true).is_empty());
+
+        let mixed = [
+            progress(&show(), "show:1:4", Some((1, 4)), 100, 0, true),
+            progress(&show(), "show:1:5", Some((1, 5)), 400, 10_000, false),
+            progress(&content("movie", "movie-a"), "movie-a", None, 300, 10_000, false),
+            progress(&content("movie", "movie-b"), "movie-b", None, 200, 10_000, false),
+        ];
+        assert_eq!(ids(&continue_watching_progress_entries(&mixed, 20, true)), ["show:1:5", "movie-a", "movie-b"]);
+
+        let behind = [
+            progress(&show(), "show:2:4", Some((2, 4)), 100, 15_000, false),
+            progress(&show(), "show:2:2", Some((2, 2)), 200, 0, true),
+        ];
+        assert_eq!(ids(&continue_watching_progress_entries(&behind, 20, true)), ["show:2:4"]);
+        assert!(continue_watching_progress_entries(&behind, 20, false).is_empty());
+
+        let same = [
+            progress(&show(), "show:2:4", Some((2, 4)), 100, 15_000, false),
+            progress(&show(), "show:2:4", Some((2, 4)), 200, 0, true),
+        ];
+        assert!(continue_watching_progress_entries(&same, 20, true).is_empty());
+        assert!(continue_watching_progress_entries(&same, 20, false).is_empty());
+    }
+
+    #[test]
+    fn resume_for_series_matches_type_variants_but_not_movie_casing() {
+        let stale = progress(&content("SeRiEs", "show"), "show:1:4", Some((1, 4)), 100, 10_000, false);
+        let done = progress(&content("tV", "show"), "show:1:5", Some((1, 5)), 200, 0, true);
+        for requested in ["series", "TV", "Show", "TvShow"] {
+            let wanted = content(requested, "show");
+            assert_eq!(resume_progress_for_series(&wanted, &[stale.clone(), done.clone()]), None);
+            assert_eq!(resume_progress_for_series(&wanted, &[done.clone(), stale.clone()]), None);
+        }
+        let movie = progress(&content("movie", "shared"), "shared", None, 100, 10_000, false);
+        let other_case = progress(&content("Movie", "shared"), "shared", None, 200, 10_000, true);
+        assert_eq!(resume_progress_for_series(&content("movie", "shared"), &[other_case, movie.clone()]), Some(movie));
+    }
+
+    #[test]
+    fn prefer_resume_looks_at_episode_position_and_time() {
+        let resume = progress(&show(), "show:2:4", Some((2, 4)), 100, 15_000, false);
+        let completed = |season, number, at| WatchingCompletedEpisode { season_number: season, episode_number: number, marked_at_epoch_ms: at };
+        assert!(should_prefer_resume(Some(&resume), Some(&completed(2, 2, 300)), true));
+        assert!(!should_prefer_resume(Some(&resume), Some(&completed(2, 2, 300)), false));
+        assert!(!should_prefer_resume(Some(&resume), Some(&completed(2, 4, 200)), true));
+        assert!(!should_prefer_resume(Some(&resume), Some(&completed(2, 5, 200)), true));
+        assert!(!should_prefer_resume(Some(&resume), Some(&completed(2, 5, 200)), false));
+        let newer = progress(&show(), "show:2:4", Some((2, 4)), 300, 15_000, false);
+        assert!(should_prefer_resume(Some(&newer), Some(&completed(3, 1, 100)), true));
+    }
+
+    #[test]
+    fn next_released_episode_rules() {
+        let split = [
+            episode("sp1", 0, 1, Some("2026-01-01"), true),
+            episode("s1e1", 1, 1, Some("2026-01-08"), true),
+            episode("s1e2", 1, 2, Some("2026-01-15"), true),
+            episode("s2e1", 2, 1, Some("2026-01-22"), true),
+            episode("s2e2", 2, 2, Some("2026-01-29"), true),
+        ];
+        let found = next_released_episode_after(&show(), &split, Some(1), Some(3), "2026-02-01", false).expect("global index");
+        assert_eq!(found.video_id, "s2e2");
+
+        let phantom = [episode("s1e1", 1, 1, Some("2026-01-01"), true), episode("s3e1", 3, 1, None, false)];
+        assert_eq!(next_released_episode_after(&show(), &phantom, Some(1), Some(1), "2026-07-05", true), None);
+
+        for (date, today) in [("2026-07-12", "2026-07-05"), ("2026-07-12T20:00:00", "2026-07-12")] {
+            let dated = [episode("s1e1", 1, 1, Some("2026-07-01"), true), episode("s1e2", 1, 2, Some(date), false)];
+            let next = next_released_episode_after(&show(), &dated, Some(1), Some(1), today, true).expect("upcoming");
+            assert_eq!(next.video_id, "s1e2");
+        }
+    }
+
+    #[test]
+    fn release_checks_use_the_exact_instant() {
+        let exact = 1_768_489_200_000_i64;
+        assert!(!is_released_by("2026-01-15", Some("2026-01-15T15:00:00Z"), true, exact - 1));
+        assert!(is_released_by("2026-01-15", Some("2026-01-15T15:00:00Z"), true, exact));
+        let midnight = 1_768_435_200_000_i64;
+        assert!(!is_released_by("2026-01-14", Some("2026-01-15"), true, midnight - 1));
+        assert!(is_released_by("2026-01-14", Some("2026-01-15"), true, midnight));
+        assert!(should_surface_next_episode(Some(1), Some(1), "2026-07-05", Some("2026-07-12"), true, false, 0));
+        assert!(!should_surface_next_episode(Some(1), Some(1), "2026-07-05", Some("2026-07-12"), false, false, 0));
+    }
+
+    #[test]
+    fn latest_completed_episode_prefers_the_furthest_one() {
+        let latest = |progress_rows: &[WatchingProgressRecord], watched_rows: &[WatchingWatchedRecord]| {
+            latest_completed_series_episode(&show(), progress_rows, watched_rows, true)
+                .map(|e| (e.season_number, e.episode_number, e.marked_at_epoch_ms))
+        };
+        let row = |season, number, at| progress(&show(), "v", Some((season, number)), at, 0, true);
+        assert_eq!(latest(&[row(1, 2, 100)], &[watched(1, 3, 200)]), Some((1, 3, 200)));
+        assert_eq!(latest(&[row(1, 3, 300)], &[watched(1, 2, 200)]), Some((1, 3, 300)));
+        assert_eq!(latest(&[row(1, 5, 100), row(1, 1, 600)], &[]), Some((1, 5, 100)));
+        assert_eq!(latest(&[row(2, 3, 200)], &[watched(1, 1, 500)]), Some((2, 3, 200)));
+    }
+
+    #[test]
+    fn release_day_arithmetic() {
+        assert_eq!(days_until_explicit_release("2026-05-23", Some("2026-05-23")), Some(0));
+        assert_eq!(days_until_explicit_release("2026-05-23", Some("2026-05-30")), Some(7));
+        assert_eq!(days_until_explicit_release("2026-05-23", Some("2026-05-20")), Some(-3));
+        assert_eq!(days_until_explicit_release("invalid", Some("2026-05-23")), None);
+        assert_eq!(days_until_explicit_release("2026-05-23", None), None);
+        assert_eq!(iso_epoch_day("1970-01-01"), 0);
+        assert_eq!(iso_epoch_day("2026-05-23"), 20596);
+        assert_eq!(iso_epoch_day("2024-02-29"), 19782);
+        assert_eq!(iso_epoch_day("2023-03-01"), 19417);
+    }
+}

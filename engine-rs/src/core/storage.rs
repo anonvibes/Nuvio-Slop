@@ -571,6 +571,68 @@ mod tests {
     }
 
     #[test]
+    fn a_replacement_never_shows_the_cleared_file_and_rolls_back() {
+        let storage = Storage::temporary().unwrap();
+        let file = storage.root_dir().join("preferences.properties");
+        let store = Store::new(file.clone());
+        store.put_strings(&[("enabled_1", Some("true")), ("api_key_1", Some("saved"))]);
+        let replaced: Result<(), ()> = store.update(|edit| {
+            edit.remove("enabled_1");
+            edit.remove("api_key_1");
+            // Until the whole replacement is committed the file keeps the old values.
+            assert_eq!(Store::new(file.clone()).get_string("api_key_1").as_deref(), Some("saved"));
+            edit.put_string("enabled_1", Some("false"));
+            edit.put_string("api_key_1", Some("saved"));
+            Ok(())
+        });
+        assert!(replaced.is_ok());
+        assert_eq!(Store::new(file.clone()).get_boolean("enabled_1"), Some(false));
+        let failed: Result<(), &str> = store.update(|edit| {
+            edit.remove("api_key_1");
+            Err("Interrupted replacement")
+        });
+        assert!(failed.is_err());
+        assert_eq!(store.get_string("api_key_1").as_deref(), Some("saved"));
+        assert_eq!(Store::new(file).get_string("api_key_1").as_deref(), Some("saved"));
+    }
+
+    #[test]
+    fn integration_keys_and_switches_survive_profile_round_trips_and_fresh_instances() {
+        let storage = Storage::temporary().unwrap();
+        let file = storage.root_dir().join("preferences.properties");
+        let credentials = [
+            "tmdb_api_key", "mdblist_api_key", "debrid_torbox_api_key", "debrid_premiumize_api_key",
+            "debrid_real_debrid_api_key", "animeskip_client_id", "introdb_api_key",
+        ];
+        let switches = [
+            "tmdb_enabled", "tmdb_use_credits", "mdblist_enabled", "mdblist_use_tomatoes", "debrid_enabled",
+            "debrid_cloud_library_enabled", "animeskip_enabled", "skip_intro_enabled",
+        ];
+        let first = Store::new(file.clone());
+        for key in credentials {
+            first.put_string(&profile_key(key, 1), Some(&format!("profile-1-{key}")));
+        }
+        for key in switches {
+            first.put_boolean(&profile_key(key, 1), true);
+            // Profile 2 has no keys and explicitly disabled switches.
+            first.put_boolean(&profile_key(key, 2), false);
+        }
+        for version in 0..3 {
+            let next = Store::new(file.clone());
+            for key in credentials {
+                assert_eq!(next.get_string(&profile_key(key, 1)), Some(format!("profile-1-{key}")));
+                assert_eq!(next.get_string(&profile_key(key, 2)), None);
+            }
+            for key in switches {
+                assert_eq!(next.get_boolean(&profile_key(key, 1)), Some(true));
+                assert_eq!(next.get_boolean(&profile_key(key, 2)), Some(false));
+            }
+            next.put_string("new_option_from_updated_app", Some(&format!("version-{version}")));
+        }
+        assert_eq!(fs::read_dir(storage.root_dir()).unwrap().count(), 1);
+    }
+
+    #[test]
     fn unchanged_operations_do_not_rewrite_the_store() {
         let storage = Storage::temporary().unwrap();
         let store = storage.store("s");
@@ -588,7 +650,11 @@ mod tests {
     #[test]
     fn profile_removal_keeps_other_profiles_and_wipe_keeps_one_store_per_file() {
         let storage = Storage::temporary().unwrap();
-        for name in ["nuvio_library", "nuvio_search_history", "nuvio_simkl_auth", "nuvio_mdblist_auth"] {
+        let names = [
+            "nuvio_library", "nuvio_watch_progress", "nuvio_search_history", "nuvio_autosync_settings", "nuvio_simkl_auth",
+            "nuvio_mdblist_auth",
+        ];
+        for name in names {
             storage.store(name).put_strings(&[("key_3", Some("deleted")), ("key_2", Some("kept")), ("key_13", Some("kept"))]);
             storage.clear_profile_data(3);
             assert_eq!(storage.store(name).get_string("key_3"), None);

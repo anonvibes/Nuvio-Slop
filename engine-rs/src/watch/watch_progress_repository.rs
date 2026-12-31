@@ -1969,3 +1969,320 @@ async fn run_metadata_resolution(
         repo.schedule_incomplete_metadata_retry(profile_id, generation);
     }
 }
+
+/// Kotlin `WatchProgressRulesTest`.
+#[cfg(test)]
+mod rules_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn cloud_items_get_the_provider_poster_and_up_next_takes_the_episode_id() {
+        let cloud = WatchProgressEntry {
+            content_type: "cloud".into(),
+            parent_meta_id: "torbox:Torrent:29773238".into(),
+            ..entry("torbox:Torrent:29773238:8", None, 1)
+        };
+        let item = cloud.to_continue_watching_item();
+        assert_eq!(item.poster.as_deref(), Some(crate::library::TorboxCloudLibraryPosterUrl));
+        assert_eq!(item.image_url.as_deref(), Some(crate::library::TorboxCloudLibraryPosterUrl));
+
+        let next: crate::content::MetaVideo =
+            serde_json::from_value(json!({"id": "kitsu:244:2", "title": "Episode 2", "season": 1, "episode": 2})).expect("video");
+        assert_eq!(entry("kitsu:244:1", Some((1, 1)), 1).to_up_next_continue_watching_item(&next).video_id, "kitsu:244:2");
+    }
+
+    #[test]
+    fn episode_release_dates_keep_only_full_calendar_days() {
+        let parse = crate::watch::release_date::parse_episode_release_local_date;
+        for raw in ["2026-05-23T12:00:00Z", " 2026-05-23 "] {
+            assert_eq!(parse(Some(raw)).as_deref(), Some("2026-05-23"), "{raw}");
+        }
+        for raw in [Some("2026-5-23"), Some("2026-5-9"), Some("2026-05"), Some("invalid"), None] {
+            assert_eq!(parse(raw), None, "{raw:?}");
+        }
+    }
+
+    fn entry(video_id: &str, numbers: Option<(i32, i32)>, updated: i64) -> WatchProgressEntry {
+        let kind = if numbers.is_some() { "series" } else { "movie" };
+        serde_json::from_value(json!({
+            "contentType": kind, "parentMetaId": video_id.split(':').next(), "parentMetaType": kind,
+            "videoId": video_id, "title": "Title",
+            "seasonNumber": numbers.map(|n| n.0), "episodeNumber": numbers.map(|n| n.1),
+            "lastPositionMs": 120_000, "durationMs": 1_000_000, "lastUpdatedEpochMs": updated,
+        }))
+        .expect("entry")
+    }
+    fn ids(entries: &[WatchProgressEntry]) -> Vec<&str> { entries.iter().map(|e| e.video_id.as_str()).collect() }
+
+    #[test]
+    fn codec_orders_entries_and_drops_orphan_dirty_keys() {
+        let payload = WatchProgressCodec::encode_entries(&[entry("movie-1", None, 100), entry("movie-2", None, 200)]);
+        assert_eq!(ids(&WatchProgressCodec::decode_entries(&payload)), ["movie-2", "movie-1"]);
+
+        let keyed = WatchProgressEntry { progress_key: Some("opaque-key".into()), ..entry("show:1:2", None, 1) };
+        let payload = WatchProgressCodec::encode_payload(&StoredWatchProgressPayload {
+            entries: vec![keyed],
+            dirty_progress_keys: BTreeSet::from(["opaque-key".to_string(), "missing-key".to_string()]),
+            ..Default::default()
+        });
+        assert_eq!(WatchProgressCodec::decode_payload(&payload).dirty_progress_keys, BTreeSet::from(["opaque-key".to_string()]));
+        assert!(WatchProgressCodec::decode_entries("{not json").is_empty());
+
+        let by_percent = WatchProgressEntry { last_position_ms: 0, duration_ms: 0, progress_percent: Some(100.0), ..entry("movie-complete", None, 1) };
+        let decoded = WatchProgressCodec::decode_entries(&WatchProgressCodec::encode_entries(&[by_percent]));
+        assert_eq!(decoded.len(), 1);
+        assert!(decoded[0].is_completed);
+    }
+
+    #[test]
+    fn store_and_completion_thresholds() {
+        assert!(!should_store_watch_progress(999, 600_000));
+        assert!(should_store_watch_progress(1_000, 600_000));
+        assert!(should_store_watch_progress(1_000, 0));
+        for duration in [8_000_i64, 30_000, 120_999] {
+            for position in [1_000, duration * 9 / 10, duration] {
+                assert!(!should_store_watch_progress(position, duration));
+                assert!(!is_watch_progress_complete(position, duration, false));
+                assert!(!is_watch_progress_complete(position, duration, true));
+            }
+        }
+        assert!(should_store_watch_progress(1_000, 121_000));
+        assert!(!is_watch_progress_complete(108_899, 121_000, false));
+        assert!(is_watch_progress_complete(108_900, 121_000, false));
+        assert!(is_watch_progress_complete(900_000, 1_000_000, false));
+        assert!(!is_watch_progress_complete(899_999, 1_000_000, false));
+        assert!(is_watch_progress_complete(1, 0, true));
+    }
+
+    #[test]
+    fn continue_watching_is_sorted_capped_and_one_per_series() {
+        let many: Vec<_> = (1..=25).map(|i| entry(&format!("video-{i}"), None, i)).collect();
+        let result = continue_watching_entries(&many, CONTINUE_WATCHING_LIMIT);
+        assert_eq!(result.len(), 20);
+        assert_eq!(result[0].video_id, "video-25");
+        assert_eq!(result[19].video_id, "video-6");
+
+        let series = [entry("show:1:1", Some((1, 1)), 10), entry("show:1:2", Some((1, 2)), 20), entry("movie-1", None, 15)];
+        assert_eq!(ids(&continue_watching_entries(&series, 20)), ["show:1:2", "movie-1"]);
+
+        let behind = [
+            entry("show:2:4", Some((2, 4)), 10),
+            WatchProgressEntry { is_completed: true, ..entry("show:2:2", Some((2, 2)), 20) },
+        ];
+        assert_eq!(ids(&continue_watching_entries(&behind, 20)), ["show:2:4"]);
+
+        let by_percent = WatchProgressEntry { last_position_ms: 0, duration_ms: 0, progress_percent: Some(100.0), ..entry("movie-complete", None, 20) };
+        let part = WatchProgressEntry { progress_percent: Some(12.0), ..entry("movie-progress", None, 10) };
+        assert_eq!(ids(&continue_watching_entries(&[by_percent, part], 20)), ["movie-progress"]);
+    }
+
+    #[test]
+    fn history_cascade_and_playback_ids() {
+        let done = WatchProgressEntry { is_completed: true, ..entry("movie-complete", None, 1) };
+        assert!(!should_cascade_completed_progress_to_watched_history(&done, true));
+        assert!(should_cascade_completed_progress_to_watched_history(&done, false));
+        assert!(!should_cascade_completed_progress_to_watched_history(&entry("movie-complete", None, 1), false));
+
+        use super::super::watch_progress_models::build_playback_video_id;
+        assert_eq!(build_playback_video_id("show", Some(1), Some(2), Some("fallback")), "show:1:2");
+        assert_eq!(build_playback_video_id("movie", None, None, Some("fallback")), "fallback");
+        assert_eq!(build_playback_video_id("movie", None, None, None), "movie");
+    }
+}
+
+/// Kotlin `WatchProgressIdentityTest`.
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn entry(parent: &str, video_id: &str, key: Option<&str>, updated: i64, position: i64) -> WatchProgressEntry {
+        serde_json::from_value(json!({
+            "contentType": "series", "parentMetaId": parent, "parentMetaType": "series", "videoId": video_id,
+            "title": "Show", "seasonNumber": 1, "episodeNumber": 2,
+            "lastPositionMs": position, "durationMs": 1_000, "lastUpdatedEpochMs": updated, "progressKey": key,
+        }))
+        .expect("entry")
+    }
+    fn keyed(key: &str, updated: i64, position: i64) -> WatchProgressEntry { entry("show", "show:1:2", Some(key), updated, position) }
+    fn record(content_id: &str, key: &str, video_id: &str, last_watched: i64, position: i64) -> ProgressSyncRecord {
+        ProgressSyncRecord {
+            content_id: content_id.into(), content_type: "series".into(), video_id: video_id.into(),
+            season: Some(1), episode: Some(2), position, duration: 1_000, last_watched, progress_key: key.into(),
+        }
+    }
+    fn event(operation: &str, last_watched: i64, position: i64) -> ProgressDeltaEvent {
+        ProgressDeltaEvent {
+            event_id: 1, operation: operation.into(), progress_key: "opaque".into(), content_id: "show".into(),
+            content_type: "series".into(), video_id: "show:1:2".into(), season: Some(1), episode: Some(2),
+            position, duration: 1_000, last_watched,
+        }
+    }
+    fn inner(current: WatchProgressEntry, dirty: bool) -> Inner {
+        let mut inner = Inner::default();
+        inner.upsert_entry(&current);
+        if dirty { inner.dirty_keys.insert("opaque".into()); }
+        inner
+    }
+    fn merge(server: &[ProgressSyncRecord], local: &[WatchProgressEntry], dirty: &[&str]) -> BTreeMap<String, WatchProgressEntry> {
+        merge_watch_progress_entries_preserving_unsynced(server, local, &dirty.iter().map(|k| k.to_string()).collect())
+    }
+
+    #[test]
+    fn provider_change_during_metadata_batch_schedules_one_follow_up() {
+        let mut c = MetadataRetryCoordinator::default();
+        assert!(c.request_for_providers("provider-a"));
+        let first = c.begin_resolution(Some("provider-a".into()));
+        assert!(!c.request_for_providers("provider-b"));
+        assert!(c.finish_resolution(first, Some("provider-b".into())));
+        assert!(!c.request_for_providers("provider-b"));
+        let follow_up = c.begin_resolution(Some("provider-b".into()));
+        assert!(!c.finish_resolution(follow_up, Some("provider-b".into())));
+    }
+
+    #[test]
+    fn provider_observed_before_fetch_and_replaced_batches_schedule_nothing() {
+        let mut c = MetadataRetryCoordinator::default();
+        let resolution = c.begin_resolution(None);
+        assert!(!c.request_for_providers("provider-a"));
+        c.providers_observed_before_fetch(resolution, "provider-a");
+        assert!(!c.finish_resolution(resolution, Some("provider-a".into())));
+        assert!(!c.request_for_providers("provider-a"));
+
+        let mut c = MetadataRetryCoordinator::default();
+        let replaced = c.begin_resolution(Some("provider-a".into()));
+        let active = c.begin_resolution(Some("provider-b".into()));
+        assert!(!c.finish_resolution(replaced, Some("provider-c".into())));
+        assert!(!c.finish_resolution(active, Some("provider-b".into())));
+    }
+
+    #[test]
+    fn codec_keeps_opaque_keys_and_derives_legacy_ones() {
+        let legacy = r#"{"entries":[{"contentType":"series","parentMetaId":"show","parentMetaType":"series","videoId":"show:1:2",
+            "title":"Show","seasonNumber":1,"episodeNumber":2,"lastPositionMs":2820000,"durationMs":3000000,"lastUpdatedEpochMs":100}]}"#;
+        let decoded = WatchProgressCodec::decode_entries(legacy);
+        assert_eq!(decoded[0].progress_key.as_deref(), Some("show_s1e2"));
+        assert_eq!(decoded[0].last_position_ms, 2_820_000);
+        assert!(decoded[0].is_completed);
+
+        let custom = "  Remote/KEY:S1E2  ";
+        let decoded = WatchProgressCodec::decode_entries(&WatchProgressCodec::encode_entries(&[keyed(custom, 10, 100)]));
+        assert_eq!(decoded[0].progress_key.as_deref(), Some(custom));
+        assert_eq!(resolved_progress_key(&decoded[0]), custom);
+
+        let delete = ProgressDeltaEvent { operation: "delete".into(), progress_key: "  Remote/Delete-Key  ".into(), ..Default::default() };
+        assert_eq!(delta_resolved_progress_key(&delete), "  Remote/Delete-Key  ");
+
+        let older = entry("show-a", "shared-video", Some("opaque-a"), 10, 100);
+        let newer = entry("show-a", "shared-video", Some("opaque-a"), 20, 200);
+        let other = entry("show-b", "shared-video", Some("opaque-b"), 15, 100);
+        let decoded = WatchProgressCodec::decode_entries(&WatchProgressCodec::encode_entries(&[older, other, newer]));
+        assert_eq!(decoded.len(), 2);
+        assert_eq!(newest_by_progress_key(&decoded)["opaque-a"].last_position_ms, 200);
+        assert!(newest_by_progress_key(&decoded).contains_key("opaque-b"));
+    }
+
+    #[test]
+    fn same_key_completion_tie_is_independent_of_input_order() {
+        let incomplete = keyed("opaque", 100, 900);
+        let completed = WatchProgressEntry { is_completed: true, ..incomplete.clone() };
+        let forward = newest_by_progress_key(&[incomplete.clone(), completed.clone()])["opaque"].clone();
+        let reversed = newest_by_progress_key(&[completed, incomplete])["opaque"].clone();
+        assert!(forward.is_completed);
+        assert_eq!(forward, reversed);
+    }
+
+    #[test]
+    fn enrichment_keeps_existing_artwork_and_placeholder_titles_still_ask() {
+        let current = WatchProgressEntry {
+            title: "Existing title".into(), logo: Some("existing-logo".into()), poster: Some("existing-poster".into()),
+            background: None, ..entry("show", "show:1:2", None, 10, 100)
+        };
+        let meta: crate::content::MetaDetails = serde_json::from_value(json!({
+            "id": "show", "type": "series", "name": "", "poster": "", "background": "new-background",
+        }))
+        .expect("meta");
+        let enriched = enrich_watch_progress_entry(&current, &meta);
+        assert_eq!(enriched.title, "Existing title");
+        assert_eq!(enriched.logo.as_deref(), Some("existing-logo"));
+        assert_eq!(enriched.poster.as_deref(), Some("existing-poster"));
+        assert_eq!(enriched.background.as_deref(), Some("new-background"));
+
+        let placeholder = WatchProgressEntry { title: "show".into(), poster: Some("poster".into()), background: Some("background".into()), ..current };
+        assert!(needs_remote_metadata_enrichment(&placeholder));
+        assert!(!needs_remote_metadata_enrichment(&WatchProgressEntry { title: "Resolved Show".into(), ..placeholder }));
+    }
+
+    #[test]
+    fn video_lookup_rejects_ambiguous_aliases_and_resolves_them_with_context() {
+        let state = crate::watch::WatchProgressUiState {
+            entries: vec![entry("show-a", "shared-video", Some("opaque-a"), 10, 100), entry("show-b", "shared-video", Some("opaque-b"), 20, 100)],
+            ..Default::default()
+        };
+        assert!(!state.by_video_id().contains_key("shared-video"));
+        let found = state.progress_for_video("shared-video", Some("show-a"), None, None).expect("context");
+        assert_eq!(resolved_progress_key(&found), "opaque-a");
+        assert_eq!(state.by_progress_key().len(), 2);
+
+        let one = WatchProgressEntry { episode_number: Some(1), ..entry("show", "shared-video", Some("episode-one"), 10, 100) };
+        let two = WatchProgressEntry { episode_number: Some(2), progress_key: Some("episode-two".into()), last_updated_epoch_ms: 20, ..one.clone() };
+        let state = crate::watch::WatchProgressUiState { entries: vec![one, two], ..Default::default() };
+        assert_eq!(state.progress_for_video("shared-video", Some("show"), None, None), None);
+        assert_eq!(state.progress_for_video("shared-video", Some("show"), Some(1), None), None);
+        let found = state.progress_for_video("shared-video", Some("show"), Some(1), Some(2)).expect("episode");
+        assert_eq!(resolved_progress_key(&found), "episode-two");
+    }
+
+    #[test]
+    fn optimistic_update_reuses_the_exact_key_before_a_fresher_alias() {
+        let exact = entry("show", "provider-video-a", Some("remote-exact-key"), 10, 100);
+        let other = entry("show", "provider-video-b", Some("remote-other-key"), 20, 100);
+        let candidate = WatchProgressEntry { progress_key: None, last_updated_epoch_ms: 30, ..exact.clone() };
+        let resolved = resolve_identity_for_upsert(&[other, exact], &candidate);
+        assert_eq!(resolved.progress_key.as_deref(), Some("remote-exact-key"));
+    }
+
+    #[test]
+    fn snapshot_merge_follows_keys_and_unsynced_rows() {
+        let merged = merge(&[record("show-a", "opaque-a", "shared-video", 10, 100), record("show-b", "opaque-b", "shared-video", 20, 100)], &[], &[]);
+        assert_eq!(merged.len(), 2);
+        assert!(merged.values().all(|e| e.video_id == "shared-video"));
+
+        let older = record("show", "opaque", "older-video", 10, 100);
+        let newer = record("show", "opaque", "newer-video", 20, 200);
+        let forward = merge(&[older.clone(), newer.clone()], &[], &[])["opaque"].clone();
+        let reversed = merge(&[newer, older], &[], &[])["opaque"].clone();
+        assert_eq!(forward.video_id, "newer-video");
+        assert_eq!(forward, reversed);
+
+        let tied = merge(&[record("show", "opaque", "shared-video", 100, 100)], &[keyed("opaque", 100, 200)], &["opaque"]);
+        assert_eq!(tied["opaque"].last_position_ms, 200);
+
+        assert!(merge(&[], &[keyed("opaque", 10, 100)], &[]).is_empty());
+
+        let migrated = merge(&[record("show", "server/opaque", "shared-video", 10, 100)], &[keyed("show_s1e2", 20, 100)], &["show_s1e2"]);
+        assert_eq!(migrated.keys().collect::<Vec<_>>(), ["server/opaque"]);
+        assert_eq!(migrated["server/opaque"].last_updated_epoch_ms, 20);
+    }
+
+    #[test]
+    fn delta_events_respect_local_changes() {
+        let mut state = inner(keyed("opaque", 100, 100), false);
+        assert!(apply_delta_events(&mut state, &[event("upsert", 100, 200)]));
+        assert_eq!(state.entries["opaque"].last_position_ms, 200);
+
+        let mut state = inner(keyed("opaque", 300, 100), true);
+        apply_delta_events(&mut state, &[event("delete", 0, 0)]);
+        assert!(state.entries.contains_key("opaque"));
+
+        let mut state = inner(keyed("opaque", 100, 100), false);
+        assert!(apply_delta_events(&mut state, &[event("delete", 0, 0)]));
+        assert!(state.entries.is_empty());
+
+        // A newer server change may rewind a clean entry.
+        let mut state = inner(keyed("opaque", 200, 800), false);
+        assert!(apply_delta_events(&mut state, &[event("upsert", 100, 100)]));
+        assert_eq!(state.entries["opaque"].last_position_ms, 100);
+    }
+}

@@ -115,3 +115,20 @@ impl ServerConfigurationRepository {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Port of the first case of `UpstreamServiceGatesTest.kt`.
+    #[test]
+    fn undeployed_services_are_off_by_default_and_watch_party_is_on_for_this_backend() {
+        let defaults = ServerCapabilities::default();
+        let official = official_configuration().capabilities;
+        assert!(!defaults.watch_party);
+        assert!(!defaults.media_server_sync);
+        assert!(official.watch_party);
+        assert!(!official.media_server_sync);
+        assert!(!official.tv_login);
+    }
+}

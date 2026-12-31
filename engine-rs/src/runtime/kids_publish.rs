@@ -147,3 +147,86 @@ pub fn publish_details(app: &App, data: &Value, is_current: &dyn Fn() -> bool, p
         publish(render());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Port of `ProgressiveHomeVisibilityTest.kt`, with a local fake server as the KidsScreen service.
+    use std::cell::{Cell, RefCell};
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::account::ProfileState;
+    use crate::core::Core;
+    use crate::testing::FakeServer;
+
+    /// Allows every title but tt3.
+    async fn kids_service() -> FakeServer {
+        FakeServer::start(|request| {
+            let body = request.json();
+            let rows: Vec<Value> = body["items"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|item| json!({ "type": item["type"], "id": item["id"], "allowed": item["id"] != "tt3" }))
+                .collect();
+            (200, json!({ "items": rows }))
+        })
+        .await
+    }
+
+    /// An App with no observers, on a kids profile. `config` must be unique: verdicts are kept per process.
+    fn kids_app(service: &str, config: &str) -> Arc<App> {
+        let app = App::new(Core::for_tests(None));
+        let profile = NuvioProfile {
+            user_id: "kids-user".into(),
+            kids_enabled: true,
+            kids_service_url: Some(service.to_string()),
+            kids_config_id: Some(config.to_string()),
+            ..NuvioProfile::default()
+        };
+        app.account.profile_repository.state.set(ProfileState { active_profile: Some(profile), ..ProfileState::default() });
+        app
+    }
+
+    fn home() -> Value {
+        let hero: Vec<Value> = (1..=40).map(|n| json!({ "id": format!("tt{n}"), "type": "movie", "poster": null })).collect();
+        json!({ "loading": false, "hero": hero })
+    }
+
+    fn hero_count(view: &Value) -> usize {
+        view["hero"].as_array().map_or(0, Vec::len)
+    }
+
+    // The checks block the calling thread, which needs the multi-threaded runtime.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn verified_first_titles_appear_before_the_rest_and_unchecked_titles_stay_hidden() {
+        let service = kids_service().await;
+        let app = kids_app(&service.url, "progressive-first");
+        let published = RefCell::new(Vec::<Value>::new());
+        publish_home(&app, &home(), &|| true, &mut |view| published.borrow_mut().push(view));
+        let published = published.into_inner();
+        assert_eq!(published.len(), 3);
+        assert_eq!(hero_count(&published[0]), 0);
+        assert_eq!(hero_count(&published[1]), 23);
+        assert_eq!(published[1]["loading"], true);
+        let early = published[1].to_string();
+        assert!(!early.contains("tt25"));
+        assert!(!early.contains("\"tt3\""));
+        assert_eq!(hero_count(&published[2]), 39);
+        assert_eq!(published[2]["loading"], false);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_superseded_profile_or_snapshot_stops_before_checking_another_batch() {
+        let service = kids_service().await;
+        let app = kids_app(&service.url, "progressive-superseded");
+        let current = Cell::new(true);
+        publish_home(&app, &home(), &|| current.get(), &mut |view| {
+            if hero_count(&view) > 0 {
+                current.set(false);
+            }
+        });
+        assert_eq!(service.requests().len(), 1);
+    }
+}

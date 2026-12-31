@@ -327,3 +327,74 @@ pub fn merge_party_chat(
     }
     PartyChatMerge { messages, added }
 }
+
+/// Port of PartyChatTest (the row grouping is the screens').
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(key: String, id: Option<i64>, member: &str, mine: bool, client: Option<&str>) -> PartyChatMessage {
+        PartyChatMessage {
+            key,
+            id,
+            member_id: member.into(),
+            name: member.into(),
+            avatar_url: None,
+            avatar_color: None,
+            body: "text".into(),
+            sent_at: 0,
+            mine,
+            client_id: client.map(str::to_string),
+            status: PartyChatStatus::Sent,
+        }
+    }
+
+    fn sent(id: i64) -> PartyChatMessage {
+        message(format!("id:{id}"), Some(id), "b", false, None)
+    }
+
+    fn pending(client: &str, status: PartyChatStatus) -> PartyChatMessage {
+        PartyChatMessage { status, ..message(client.into(), None, "a", true, Some(client)) }
+    }
+
+    fn keys(messages: &[PartyChatMessage]) -> Vec<&str> {
+        messages.iter().map(|m| m.key.as_str()).collect()
+    }
+
+    #[test]
+    fn new_messages_are_added_in_id_order_without_duplicates() {
+        let result = merge_party_chat(&[sent(1)], &[sent(3), sent(2), sent(1)], false, 200);
+        assert_eq!(keys(&result.messages), ["id:1", "id:2", "id:3"]);
+        assert_eq!(keys(&result.added), ["id:2", "id:3"]);
+    }
+
+    #[test]
+    fn only_my_own_confirmation_replaces_a_pending_message() {
+        let current = [sent(1), pending("localAAAA0001", PartyChatStatus::Sending)];
+        let mine = message("id:2".into(), Some(2), "a", true, Some("localAAAA0001"));
+        let result = merge_party_chat(&current, &[mine], false, 200);
+        assert_eq!(keys(&result.messages), ["id:1", "localAAAA0001"]);
+        assert_eq!(result.messages[1].status, PartyChatStatus::Sent);
+        assert!(result.added.is_empty());
+
+        let spoof = message("id:5".into(), Some(5), "b", false, Some("localAAAA0001"));
+        let result = merge_party_chat(&current[1..], &[spoof], false, 200);
+        assert_eq!(keys(&result.messages), ["id:5", "localAAAA0001"]);
+        assert_eq!(result.messages[1].status, PartyChatStatus::Sending);
+        assert_eq!(keys(&result.added), ["id:5"]);
+    }
+
+    #[test]
+    fn a_full_catch_up_page_drops_older_messages_and_the_limit_drops_the_oldest() {
+        let current = [sent(1), sent(2), pending("localAAAA0001", PartyChatStatus::Failed)];
+        let page: Vec<_> = (50..150).map(sent).collect();
+        let result = merge_party_chat(&current, &page, true, 200);
+        assert_eq!(result.messages.len(), 101);
+        assert_eq!(result.messages[0].id, Some(50));
+        assert_eq!(result.messages[100].key, "localAAAA0001");
+
+        let current: Vec<_> = (1..=5).map(sent).collect();
+        let result = merge_party_chat(&current, &[sent(6)], false, 4);
+        assert_eq!(keys(&result.messages), ["id:3", "id:4", "id:5", "id:6"]);
+    }
+}

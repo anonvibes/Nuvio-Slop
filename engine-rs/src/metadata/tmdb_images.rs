@@ -60,3 +60,53 @@ pub(crate) fn select_best_localized_image_path(images: &[TmdbImage], normalized_
     });
     usable.first().and_then(|i| i.file_path.as_deref()).map(|p| p.trim().to_string())
 }
+
+/// Kotlin `TmdbImagesTest`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn images(value: serde_json::Value) -> Vec<TmdbImage> { serde_json::from_value(value).expect("images") }
+    fn best(list: &[TmdbImage], language: &str) -> Option<String> { select_best_localized_image_path(list, language) }
+
+    #[test]
+    fn localized_artwork_wins_with_fallbacks() {
+        let regional = images(json!([
+            {"file_path": "/brazil.jpg", "iso_639_1": "pt", "iso_3166_1": "BR"},
+            {"file_path": "/portuguese.jpg", "iso_639_1": "pt"},
+            {"file_path": "/portugal.jpg", "iso_639_1": "pt", "iso_3166_1": "PT"},
+        ]));
+        assert_eq!(best(&regional, "pt-PT").as_deref(), Some("/portugal.jpg"));
+        assert_eq!(best(&regional, "pt-BR").as_deref(), Some("/brazil.jpg"));
+        assert_eq!(best(&regional, "pt").as_deref(), Some("/portugal.jpg"));
+
+        let fallback = images(json!([
+            {"file_path": "/textless.jpg"},
+            {"file_path": "/english.jpg", "iso_639_1": "en"},
+            {"file_path": "/brazil.jpg", "iso_639_1": "pt", "iso_3166_1": "BR"},
+            {"file_path": "/portuguese.jpg", "iso_639_1": "pt"},
+        ]));
+        assert_eq!(best(&fallback, "pt-PT").as_deref(), Some("/portuguese.jpg"));
+        assert_eq!(best(&fallback[..3], "pt-PT").as_deref(), Some("/brazil.jpg"));
+        assert_eq!(best(&fallback[..2], "pt-PT").as_deref(), Some("/english.jpg"));
+        assert_eq!(best(&fallback[..1], "pt-PT").as_deref(), Some("/textless.jpg"));
+
+        let unusable = images(json!([
+            {"file_path": " ", "iso_639_1": "ml"},
+            {"iso_639_1": "ml"},
+            {"file_path": "/english.jpg", "iso_639_1": "en"},
+        ]));
+        assert_eq!(best(&unusable, "ml").as_deref(), Some("/english.jpg"));
+        assert_eq!(best(&[], "ml"), None);
+        assert_eq!(best(&unusable[..2], "ml"), None);
+    }
+
+    #[test]
+    fn the_image_language_query_includes_fallbacks() {
+        assert_eq!(tmdb_image_languages("ml"), "ml,en,null");
+        assert_eq!(tmdb_image_languages("pt_BR"), "pt,pt-BR,en,null");
+        assert_eq!(tmdb_image_languages("es-419"), "es,es-MX,en,null");
+        assert_eq!(tmdb_image_languages("en"), "en,null");
+    }
+}

@@ -775,3 +775,43 @@ fn validate_addon_profile_link(
     }
     Ok(())
 }
+
+/// Port of ProfileAddonLinksTest.
+#[cfg(test)]
+mod addon_link_tests {
+    use super::*;
+
+    fn profile(index: i32, source: Option<i32>) -> NuvioProfile {
+        let mut profile: NuvioProfile = serde_json::from_value(serde_json::json!({ "profile_index": index })).unwrap();
+        assert_eq!(profile.addon_sync_profile_id, None);
+        profile.addon_sync_profile_id = source;
+        profile
+    }
+
+    fn profiles() -> Vec<NuvioProfile> {
+        vec![profile(1, None), profile(2, Some(1)), profile(3, Some(2)), profile(4, None)]
+    }
+
+    #[test]
+    fn a_linked_group_is_reached_from_either_side() {
+        let all = profiles();
+        assert_eq!(addon_group_members(&all, 1), [1, 2, 3]);
+        assert_eq!(addon_group_members(&all, 3), [1, 2, 3]);
+        assert_eq!(addon_group_members(&all, 4), [4]);
+        let mut unlinked = profiles();
+        unlinked[1].addon_sync_profile_id = None;
+        assert_eq!(addon_group_members(&unlinked, 1), [1]);
+        assert_eq!(addon_group_members(&unlinked, 2), [2, 3]);
+        assert_eq!(addon_group_members(&all[1..], 2), [2, 3]);
+    }
+
+    #[test]
+    fn self_links_missing_sources_and_cycles_are_refused() {
+        let all = profiles();
+        for (target, source) in [(Some(2), 2), (Some(1), 3), (Some(2), 3), (None, 6)] {
+            assert!(validate_addon_profile_link(&all, target, Some(source)).is_err(), "{target:?} {source}");
+        }
+        assert!(validate_addon_profile_link(&all, None, Some(3)).is_ok());
+        assert!(validate_addon_profile_link(&all, Some(4), Some(2)).is_ok());
+    }
+}

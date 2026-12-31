@@ -521,3 +521,180 @@ pub fn reconcile_library_delta(
         cursor_event_id: events.iter().map(|e| e.event_id).max().map_or(current_cursor_event_id, |m| m.max(current_cursor_event_id)),
     }
 }
+
+/// Kotlin `LibrarySyncReconcilerTest`.
+#[cfg(test)]
+mod reconciler_tests {
+    use super::*;
+
+    fn item(id: &str, saved_at: i64) -> LibraryItem {
+        serde_json::from_value(serde_json::json!({"id": id, "type": "movie", "name": id, "savedAtEpochMs": saved_at}))
+            .expect("item")
+    }
+    fn items(list: &[LibraryItem]) -> OrderedMap<LibraryItem> {
+        let mut map = OrderedMap::default();
+        for entry in list {
+            map.insert(library_item_key(&entry.id, &entry.r#type), entry.clone());
+        }
+        map
+    }
+    fn keys(list: &[&LibraryItem]) -> OrderedMap<LibrarySyncKey> {
+        let mut map = OrderedMap::default();
+        for entry in list {
+            let key = LibrarySyncKey { content_id: entry.id.clone(), content_type: entry.r#type.clone() };
+            map.insert(library_item_key(&entry.id, &entry.r#type), key);
+        }
+        map
+    }
+    fn ids(map: &OrderedMap<LibraryItem>) -> Vec<String> {
+        let mut ids: Vec<String> = map.values().into_iter().map(|i| i.id).collect();
+        ids.sort();
+        ids
+    }
+    fn event(event_id: i64, operation: &str, item: &LibraryItem) -> LibraryDeltaEvent {
+        LibraryDeltaEvent { event_id, operation: operation.to_string(), item: item.clone() }
+    }
+
+    #[test]
+    fn an_empty_snapshot_removes_cached_items_without_queuing_uploads() {
+        let none = keys(&[]);
+        let result = reconcile_library_snapshot(Vec::new(), &items(&[item("local", 1)]), &none, &none);
+        assert!(result.items_by_key.is_empty());
+        assert!(result.pending_upserts.is_empty());
+        assert!(result.pending_deletes.is_empty());
+        assert!(!result.preserved_local_items);
+    }
+
+    #[test]
+    fn pending_changes_win_over_the_snapshot() {
+        let local = item("changed", 30);
+        let deleted = item("deleted", 15);
+        let server = vec![item("changed", 10), item("kept", 20), deleted.clone()];
+        let result = reconcile_library_snapshot(server, &items(std::slice::from_ref(&local)), &keys(&[&local]), &keys(&[&deleted]));
+        assert_eq!(ids(&result.items_by_key), ["changed", "kept"]);
+        assert_eq!(result.items_by_key.get(&library_item_key("changed", "movie")).map(|i| i.saved_at_epoch_ms), Some(30));
+        assert!(result.preserved_local_items);
+    }
+
+    #[test]
+    fn delta_events_apply_in_order_and_skip_pending_items() {
+        let existing = item("existing", 1);
+        let added = item("added", 2);
+        let none = keys(&[]);
+        let result = reconcile_library_delta(
+            &[event(6, "delete", &existing), event(7, "upsert", &added)],
+            &items(std::slice::from_ref(&existing)),
+            &none,
+            &none,
+            5,
+        );
+        assert_eq!(ids(&result.items_by_key), ["added"]);
+        assert_eq!(result.cursor_event_id, 7);
+        assert!(result.changed);
+
+        let local = item("local", 20);
+        let remote = item("deleted-locally", 30);
+        let result = reconcile_library_delta(
+            &[event(11, "delete", &local), event(12, "upsert", &remote)],
+            &items(std::slice::from_ref(&local)),
+            &keys(&[&local]),
+            &keys(&[&remote]),
+            10,
+        );
+        assert_eq!(ids(&result.items_by_key), ["local"]);
+        assert_eq!(result.cursor_event_id, 12);
+        assert!(!result.changed);
+    }
+}
+
+/// Kotlin `LibraryDeltaStateTest`.
+#[cfg(test)]
+mod delta_state_tests {
+    use super::*;
+
+    fn item(id: &str) -> LibraryItem {
+        serde_json::from_value(serde_json::json!({"id": id, "type": "movie", "name": id, "savedAtEpochMs": 1}))
+            .expect("item")
+    }
+    fn loaded(items: Vec<LibraryItem>) -> LibraryLocalState {
+        let state = LibraryLocalState::default();
+        let token = state.begin_profile_load(1).snapshot.token;
+        state.complete_profile_load(token, 1, StoredLibraryPayload { items, ..Default::default() }).expect("load");
+        state
+    }
+    fn ids(keys: &[LibrarySyncKey]) -> Vec<&str> {
+        keys.iter().map(|k| k.content_id.as_str()).collect()
+    }
+
+    #[test]
+    fn removing_the_final_item_records_an_explicit_delete() {
+        let state = loaded(vec![item("item")]);
+        let (snapshot, count) = state.remove("item", "movie");
+        assert_eq!(count, 1);
+        assert!(snapshot.items.is_empty());
+        assert!(snapshot.pending_upsert_keys.is_empty());
+        assert_eq!(ids(&snapshot.pending_delete_keys), ["item"]);
+    }
+
+    #[test]
+    fn a_finished_push_clears_only_the_current_mutation_snapshot() {
+        let state = loaded(Vec::new());
+        let pushed = state.upsert(item("first"));
+        state.upsert(item("second"));
+        assert!(state.mark_push_completed(&pushed).is_none());
+        let mut pending: Vec<String> = state.snapshot().pending_upsert_keys.into_iter().map(|k| k.content_id).collect();
+        pending.sort();
+        assert_eq!(pending, ["first", "second"]);
+    }
+
+    #[test]
+    fn a_delta_deletion_clears_the_final_item() {
+        let state = loaded(vec![item("item")]);
+        let (bootstrap, _) = state.apply_server_items(&state.snapshot(), vec![item("item")], 20).expect("bootstrap");
+        let updated = state
+            .apply_delta_events(bootstrap.token, &[LibraryDeltaEvent { event_id: 21, operation: "delete".into(), item: item("item") }])
+            .expect("delta");
+        assert!(updated.items.is_empty());
+        assert_eq!(updated.delta_cursor_event_id, 21);
+        assert!(updated.delta_initialized);
+    }
+
+    #[test]
+    fn the_stored_payload_keeps_cursor_and_pending_deletes_across_reload() {
+        let state = loaded(vec![item("item")]);
+        state.apply_server_items(&state.snapshot(), vec![item("item")], 42).expect("bootstrap");
+        let (removed, _) = state.remove("item", "movie");
+        let stored = decode_library_payload(&encode_library_payload(&removed));
+        let reloaded = LibraryLocalState::default();
+        let token = reloaded.begin_profile_load(1).snapshot.token;
+        let snapshot = reloaded.complete_profile_load(token, 1, stored).expect("reload");
+        assert_eq!(snapshot.delta_cursor_event_id, 42);
+        assert!(snapshot.delta_initialized);
+        assert_eq!(ids(&snapshot.pending_delete_keys), ["item"]);
+    }
+
+    #[test]
+    fn a_legacy_payload_decodes_with_delta_sync_off() {
+        let stored = decode_library_payload(r#"{"items":[{"id":"legacy","type":"movie","name":"Legacy","savedAtEpochMs":1}]}"#);
+        assert_eq!(stored.items.len(), 1);
+        assert_eq!(stored.items[0].id, "legacy");
+        assert_eq!(stored.delta_cursor_event_id, 0);
+        assert!(!stored.delta_initialized);
+        assert!(stored.pending_upsert_keys.is_empty() && stored.pending_delete_keys.is_empty());
+    }
+
+    #[test]
+    fn a_reloaded_pending_delete_keeps_the_item_removed() {
+        let state = LibraryLocalState::default();
+        let token = state.begin_profile_load(1).snapshot.token;
+        let payload = StoredLibraryPayload {
+            items: vec![item("item")],
+            delta_initialized: true,
+            pending_delete_keys: vec![LibrarySyncKey { content_id: "item".into(), content_type: "movie".into() }],
+            ..Default::default()
+        };
+        let snapshot = state.complete_profile_load(token, 1, payload).expect("load");
+        assert!(snapshot.items.is_empty());
+        assert_eq!(ids(&snapshot.pending_delete_keys), ["item"]);
+    }
+}

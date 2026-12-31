@@ -138,7 +138,11 @@ impl InstalledPlayer {
         let source = encode_illegal_url_characters(request.source_url.trim());
         let uri = url::Url::parse(&source).ok()?;
         let media = match uri.scheme() {
-            "http" | "https" => uri.host_str().map(|_| source.clone())?,
+            // The URL parser reads "http:///name" as a host; players do not.
+            "http" | "https" => {
+                let no_host = source.split_once("://").map_or(true, |(_, rest)| rest.starts_with('/'));
+                uri.host_str().filter(|_| !no_host).map(|_| source.clone())?
+            }
             "file" => local_path(&source)?,
             _ => return None,
         };
@@ -724,3 +728,7 @@ mod tests {
         assert_eq!(encode_illegal_url_characters("http://[::1]"), "http://[::1]");
     }
 }
+
+#[cfg(test)]
+#[path = "external_player_command_tests.rs"]
+mod command_tests;

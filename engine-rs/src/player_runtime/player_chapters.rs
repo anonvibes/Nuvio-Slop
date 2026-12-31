@@ -43,3 +43,36 @@ pub fn mpv_chapters(property: &dyn Fn(&str) -> Option<String>) -> Vec<PlayerChap
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    //! PlayerChaptersTest.kt
+    use super::*;
+
+    fn chapter(start_ms: i64, title: &str) -> PlayerChapter {
+        PlayerChapter { start_ms, title: Some(title.to_string()) }
+    }
+
+    #[test]
+    fn a_lone_chapter_is_no_chapters() {
+        assert!(normalize_chapters(&[chapter(0, "Chapter 1")]).is_empty());
+    }
+
+    #[test]
+    fn normalizing_sorts_and_drops_repeated_starts() {
+        let normalized = normalize_chapters(&[chapter(600_000, "C"), chapter(0, "A"), chapter(0, "dup"), chapter(90_000, "B")]);
+        let starts: Vec<i64> = normalized.iter().map(|it| it.start_ms).collect();
+        assert_eq!(starts, vec![0, 90_000, 600_000]);
+        assert_eq!(normalized[0].title.as_deref(), Some("A"));
+    }
+
+    #[test]
+    fn the_index_is_the_chapter_playing_at_the_position() {
+        let chapters = [chapter(0, "Intro"), chapter(90_000, "Part 1"), chapter(600_000, "Credits")];
+        assert_eq!(chapter_index_at(&chapters, 0), 0);
+        assert_eq!(chapter_index_at(&chapters, 90_000), 1);
+        assert_eq!(chapter_index_at(&chapters, 599_999), 1);
+        assert_eq!(chapter_index_at(&chapters, 700_000), 2);
+        assert_eq!(chapter_index_at(&[chapter(5_000, "A"), chapter(9_000, "B")], 1_000), -1);
+    }
+}

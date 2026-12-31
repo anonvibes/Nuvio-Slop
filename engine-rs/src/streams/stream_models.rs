@@ -353,3 +353,77 @@ pub fn stream_addon_instance_id(addon: &crate::content::ManagedAddon, manifest_i
     format!("addon:{manifest_id}:{}", addon.manifest_url)
 }
 pub fn epoch_ms() -> i64 { crate::core::time::now_millis() }
+
+/// Kotlin `StreamModelsTest`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HASH: &str = "0123456789abcdef0123456789abcdef01234567";
+    const BASE32: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+    fn stream(url: Option<&str>, external: Option<&str>) -> StreamItem {
+        serde_json::from_value(serde_json::json!({
+            "url": url, "externalUrl": external, "addonName": "TestAddon", "addonId": "test.addon",
+        }))
+        .expect("stream")
+    }
+    fn url(value: String) -> StreamItem { stream(Some(&value), None) }
+
+    #[test]
+    fn torrent_and_magnet_links_are_never_playable_urls() {
+        for value in [
+            format!("torrent://{HASH}"),
+            format!("torrent://{HASH}/0"),
+            format!("TORRENT://{HASH}"),
+            format!("  torrent://{HASH}"),
+            format!("\nmagnet:?xt=urn:btih:{HASH}"),
+            "torrent://null".to_string(),
+        ] {
+            let item = url(value.clone());
+            assert!(item.is_torrent_stream(), "{value}");
+            assert_eq!(item.playable_direct_url(), None, "{value}");
+        }
+        assert!(stream(None, Some(&format!("torrent://{HASH}"))).is_torrent_stream());
+        for plain in ["https://cdn.example.invalid/video.mp4", "https://cdn.example.invalid/torrent/download.mp4"] {
+            let item = stream(Some(plain), None);
+            assert!(!item.is_torrent_stream());
+            assert_eq!(item.playable_direct_url().as_deref(), Some(plain));
+        }
+    }
+
+    #[test]
+    fn external_links_only_open_externally() {
+        let page = "https://example.invalid/watch";
+        let item = stream(None, Some(page));
+        assert_eq!(item.playable_direct_url(), None);
+        assert_eq!(item.external_open_url().as_deref(), Some(page));
+        assert!(item.should_open_externally());
+        assert!(item.is_selectable_for_playback(false));
+        let both = stream(Some(&format!("torrent://{HASH}")), Some(page));
+        assert_eq!(both.playable_direct_url(), None);
+        assert_eq!(both.external_open_url().as_deref(), Some(page));
+        assert!(!both.should_open_externally());
+    }
+
+    #[test]
+    fn info_hash_and_file_index_are_read_from_links() {
+        assert_eq!(url(format!("torrent://{HASH}")).p2p_info_hash().as_deref(), Some(HASH));
+        assert_eq!(url(format!("torrent://{BASE32}")).p2p_info_hash().as_deref(), Some(BASE32));
+        assert_eq!(url(format!("torrent://{HASH}/3")).p2p_info_hash().as_deref(), Some(HASH));
+        assert_eq!(url(format!("torrent://{HASH}?index=2")).p2p_info_hash().as_deref(), Some(HASH));
+        assert_eq!(url(format!("magnet:?xt=urn:btih:{HASH}&dn=Test")).p2p_info_hash().as_deref(), Some(HASH));
+        assert_eq!(url(format!("magnet:?xt=urn:btih:{BASE32}&dn=Test")).p2p_info_hash().as_deref(), Some(BASE32));
+        let other = "fedcba9876543210fedcba9876543210fedcba98";
+        let dedicated = StreamItem { info_hash: Some(other.into()), ..url(format!("torrent://{HASH}")) };
+        assert_eq!(dedicated.p2p_info_hash().as_deref(), Some(other));
+        assert_eq!(url("torrent://null".into()).p2p_info_hash(), None);
+        assert_eq!(url("torrent://abcdef123456".into()).p2p_info_hash(), None);
+
+        assert_eq!(url(format!("torrent://{HASH}/3")).p2p_file_idx(), Some(3));
+        assert_eq!(url(format!("torrent://{HASH}/2?foo=bar")).p2p_file_idx(), Some(2));
+        assert_eq!(StreamItem { file_idx: Some(7), ..url(format!("torrent://{HASH}/3")) }.p2p_file_idx(), Some(7));
+        assert_eq!(url(format!("torrent://{HASH}")).p2p_file_idx(), None);
+        assert_eq!(url(format!("torrent://{HASH}/name.mkv")).p2p_file_idx(), None);
+    }
+}

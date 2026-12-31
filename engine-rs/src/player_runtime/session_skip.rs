@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
@@ -36,7 +36,12 @@ pub(crate) struct SkipState {
     looked_up: bool,
     /// The last seek the user made, so what it jumped into is not skipped for them.
     last_manual_seek: Option<(i64, i64)>,
+    /// Where the last button or key seek aimed, and when.
+    pending_seek: Option<(i64, Instant)>,
 }
+
+/// Button or key seeks this close together add up.
+const PENDING_SEEK_WINDOW: Duration = Duration::from_millis(1_500);
 
 fn playback_time(position_ms: i64) -> String {
     let total = (position_ms / 1000).max(0);
@@ -96,6 +101,24 @@ impl PlaybackSession {
     pub(super) fn note_manual_skip_seek(&self, to_ms: i64) {
         let from_ms = self.snapshot().position_ms;
         self.skip.lock().last_manual_seek = Some((from_ms, to_ms));
+    }
+
+    /// `rememberManualSeek`: a button or key seek. The player has not reported the last one yet when
+    /// presses follow quickly, so they count from its target. Returns the position aimed at.
+    pub(super) fn note_manual_relative_seek(&self, offset_ms: i64) -> i64 {
+        let snapshot = self.snapshot();
+        let mut skip = self.skip.lock();
+        let from_ms = skip
+            .pending_seek
+            .filter(|(_, at)| at.elapsed() < PENDING_SEEK_WINDOW)
+            .map_or(snapshot.position_ms, |(target_ms, _)| target_ms);
+        let mut target_ms = from_ms.saturating_add(offset_ms).max(0);
+        if snapshot.duration_ms > 0 {
+            target_ms = target_ms.min(snapshot.duration_ms);
+        }
+        skip.last_manual_seek = Some((from_ms, target_ms));
+        skip.pending_seek = Some((target_ms, Instant::now()));
+        target_ms
     }
 
     /// Called by the chapter loader with the normalized chapter list.

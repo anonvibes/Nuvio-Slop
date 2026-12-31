@@ -354,6 +354,9 @@ impl CatalogRepository {
                     .page(&request.target, requested_skip, SERVER_CATALOG_PAGE_SIZE)
                     .await
                     .map_err(|e| {
+                        if e.is_scope_changed() {
+                            return e.message;
+                        }
                         let error = anyhow::Error::from(e);
                         server_message(&error).unwrap_or_else(|| error.to_string())
                     }),
@@ -396,7 +399,8 @@ impl CatalogRepository {
                     items: if reset { Vec::new() } else { current.items.clone() },
                     is_loading: false,
                     next_skip: None,
-                    error_message: Some(message),
+                    // A changed server list is Kotlin's cancellation: nothing to report.
+                    error_message: Some(message).filter(|m| m != crate::servers::ServerException::SCOPE_CHANGED),
                     ..current.clone()
                 }),
             }
@@ -420,4 +424,36 @@ pub fn watched_catalog_state(
     let entries = if content_type == "movie" { rows.movies } else { rows.series };
     let items: Vec<MetaPreview> = entries.iter().map(|e| e.to_meta_preview()).collect();
     CatalogUiState { items: dedupe_catalog_items(&items), is_loading: !watched.is_loaded, ..Default::default() }
+}
+
+/// Port of CatalogPaginationStateTest.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(raw_item_count: i32, next_skip: Option<i32>) -> CatalogPage {
+        CatalogPage { items: Vec::new(), raw_item_count, next_skip }
+    }
+
+    #[test]
+    fn pagination_advances_and_stops_after_repeated_duplicate_pages() {
+        let state = next_catalog_pagination_state(true, 11, &page(17, Some(28)), true, 0);
+        assert_eq!((state.next_skip, state.consecutive_duplicate_pages), (Some(28), 0));
+        let state = next_catalog_pagination_state(true, 45, &page(18, Some(63)), false, 0);
+        assert_eq!((state.next_skip, state.consecutive_duplicate_pages), (Some(63), 1));
+        let state = next_catalog_pagination_state(true, 81, &page(18, Some(99)), false, 2);
+        assert_eq!((state.next_skip, state.consecutive_duplicate_pages), (None, 3));
+    }
+
+    #[test]
+    fn pagination_support_reads_both_forms_of_the_skip_extra() {
+        let mut catalog: AddonCatalog =
+            serde_json::from_value(serde_json::json!({"type": "movie", "id": "popular", "name": "Popular"})).unwrap();
+        assert!(!supports_pagination(&catalog));
+        catalog.extra = vec![serde_json::from_value(serde_json::json!({"name": "Skip"})).unwrap()];
+        assert!(supports_pagination(&catalog));
+        catalog.extra = Vec::new();
+        catalog.extra_required = vec![" skip ".into()];
+        assert!(supports_pagination(&catalog));
+    }
 }

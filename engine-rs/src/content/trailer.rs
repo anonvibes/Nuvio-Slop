@@ -1046,3 +1046,114 @@ pub fn absolute_hls_uri(master_url: &str, uri: &str) -> String {
     let base = without_query.rsplit_once('/').map_or(without_query, |(base, _)| base);
     format!("{base}/{uri}")
 }
+
+/// Kotlin `HlsSlimMasterTest` and `TrailerResolveGuardTest`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::sync::Arc;
+
+    const MASTER_URL: &str = "https://video.invalid/api/manifest/hls_variant/id/abc/file/index.m3u8";
+
+    #[test]
+    fn slim_master_keeps_the_best_variant_its_audio_and_all_subtitles() {
+        let master = [
+            "#EXTM3U",
+            "#EXT-X-INDEPENDENT-SEGMENTS",
+            "#EXT-X-MEDIA:URI=\"https://video.invalid/a233.m3u8\",TYPE=AUDIO,GROUP-ID=\"233\",NAME=\"Default\"",
+            "#EXT-X-MEDIA:URI=\"https://video.invalid/a234.m3u8\",TYPE=AUDIO,GROUP-ID=\"234\",NAME=\"Default\"",
+            "#EXT-X-MEDIA:URI=\"https://subs.invalid/en\",TYPE=SUBTITLES,GROUP-ID=\"vtt\",LANGUAGE=\"en\",NAME=\"English\"",
+            "#EXT-X-MEDIA:URI=\"https://subs.invalid/hi\",TYPE=SUBTITLES,GROUP-ID=\"vtt\",LANGUAGE=\"hi\",NAME=\"Hindi\"",
+            "#EXT-X-STREAM-INF:BANDWIDTH=316961,RESOLUTION=426x240,AUDIO=\"233\",SUBTITLES=\"vtt\"",
+            "https://video.invalid/v240.m3u8",
+            "#EXT-X-STREAM-INF:BANDWIDTH=19032781,RESOLUTION=3840x2160,AUDIO=\"234\",SUBTITLES=\"vtt\"",
+            "https://video.invalid/v2160.m3u8",
+            "#EXT-X-STREAM-INF:BANDWIDTH=3174494,RESOLUTION=1920x1080,AUDIO=\"234\",SUBTITLES=\"vtt\"",
+            "https://video.invalid/v1080.m3u8",
+        ]
+        .join("\n");
+        let slim = slim_hls_master(&master, MASTER_URL).expect("slim");
+        let lines: Vec<&str> = slim.lines().filter(|l| !l.is_empty()).collect();
+        assert_eq!(lines.iter().filter(|l| l.starts_with("https://")).copied().collect::<Vec<_>>(), ["https://video.invalid/v2160.m3u8"]);
+        assert_eq!(lines.iter().filter(|l| l.starts_with("#EXT-X-STREAM-INF:")).count(), 1);
+        let audio: Vec<_> = lines.iter().filter(|l| l.contains("TYPE=AUDIO")).collect();
+        assert_eq!(audio.len(), 1);
+        assert!(audio[0].contains("GROUP-ID=\"234\""));
+        assert_eq!(lines.iter().filter(|l| l.contains("TYPE=SUBTITLES")).count(), 2);
+        assert_eq!(&lines[..2], ["#EXTM3U", "#EXT-X-INDEPENDENT-SEGMENTS"]);
+    }
+
+    #[test]
+    fn slim_master_ties_relative_uris_and_media_playlists() {
+        let tied = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=1280x720\nhttps://h/720.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=1920x1080\nhttps://h/1080.m3u8";
+        let slim = slim_hls_master(tied, MASTER_URL).expect("tie");
+        assert!(slim.contains("https://h/1080.m3u8") && !slim.contains("https://h/720.m3u8"));
+
+        let relative = "#EXTM3U\n#EXT-X-MEDIA:URI=\"audio/a.m3u8\",TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"x\"\n#EXT-X-STREAM-INF:BANDWIDTH=1000,AUDIO=\"a\"\nvideo/v.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=500,AUDIO=\"a\"\n/root/low.m3u8";
+        let slim = slim_hls_master(relative, "https://cdn.invalid/path/master.m3u8?token=1").expect("relative");
+        assert!(slim.contains("URI=\"https://cdn.invalid/path/audio/a.m3u8\""));
+        assert!(slim.lines().any(|l| l == "https://cdn.invalid/path/video/v.m3u8"));
+        assert!(!slim.contains("low.m3u8"));
+
+        let media = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:5.0,\nhttps://h/seg1.ts";
+        assert!(slim_hls_master(media, MASTER_URL).is_none());
+    }
+
+    #[test]
+    fn only_slim_master_files_get_the_network_whitelist() {
+        assert_eq!(
+            slim_master_lavf_options("file:/C:/x/youtube-hls/nuvio-youtube-hls-326953ec-1796711837141.m3u8").as_deref(),
+            Some("protocol_whitelist=%35%file,http,https,tls,tcp,crypto,data")
+        );
+        assert_eq!(slim_master_lavf_options("file:/C:/Downloads/movie.m3u8"), None);
+        assert_eq!(slim_master_lavf_options("file:/C:/Downloads/nuvio-youtube-hls-1.mkv"), None);
+        assert_eq!(slim_master_lavf_options("https://h/nuvio-youtube-hls-1.m3u8"), None);
+    }
+
+    fn guard() -> (Arc<AtomicI64>, TrailerResolveGuard) {
+        let clock = Arc::new(AtomicI64::new(0));
+        let read = clock.clone();
+        (clock, TrailerResolveGuard::new(Box::new(move || read.load(Ordering::SeqCst))))
+    }
+
+    #[test]
+    fn a_failed_title_is_skipped_until_its_failure_expires() {
+        let (clock, guard) = guard();
+        assert!(!guard.should_skip("a"));
+        guard.record_failure("a");
+        assert!(guard.should_skip("a"));
+        assert!(!guard.should_skip("b"));
+        clock.store(FAILURE_TTL_MS, Ordering::SeqCst);
+        assert!(!guard.should_skip("a"));
+    }
+
+    #[test]
+    fn repeated_failures_hold_every_title_and_success_resets_them() {
+        let (clock, guard) = self::guard();
+        guard.record_failure("a");
+        guard.record_degraded();
+        assert!(!guard.should_skip("fresh"));
+        guard.record_failure("b");
+        assert!(guard.should_skip("fresh"));
+        clock.store(COOLDOWN_MS - 1, Ordering::SeqCst);
+        assert!(guard.should_skip("fresh"));
+        clock.store(COOLDOWN_MS, Ordering::SeqCst);
+        assert!(!guard.should_skip("fresh"));
+
+        let (_, other) = self::guard();
+        other.record_failure("a");
+        other.record_failure("b");
+        other.record_success();
+        other.record_failure("c");
+        assert!(!other.should_skip("fresh"));
+    }
+
+    #[test]
+    fn only_a_stream_without_separate_audio_is_degraded() {
+        let combined = TrailerPlaybackSource { video_url: "https://v/360.mp4".into(), audio_url: None };
+        assert!(is_degraded_web_source(&combined));
+        let split = TrailerPlaybackSource { video_url: "https://v/1080.mp4".into(), audio_url: Some("https://v/a.m4a".into()) };
+        assert!(!is_degraded_web_source(&split));
+    }
+}

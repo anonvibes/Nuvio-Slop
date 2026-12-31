@@ -219,3 +219,7 @@ pub fn warm_ranges(size_bytes: i64, resume_fraction: f64) -> Vec<(i64, i64)> {
     }
     ranges
 }
+
+#[cfg(test)]
+#[path = "stream_startup_warmup_tests.rs"]
+mod tests;

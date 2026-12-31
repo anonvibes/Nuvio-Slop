@@ -238,3 +238,42 @@ impl ServerWatched {
 fn report_failure() {
     log::line("ServerWatched", "Could not update watched state on the server.");
 }
+
+/// Port of ServerWatchedTest.writesMoviesAndEpisodesButNotWholeSeries.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn watched(id: String, kind: &str, episode: Option<i32>, video_id: Option<String>) -> WatchedItem {
+        WatchedItem {
+            id,
+            r#type: kind.into(),
+            name: String::new(),
+            poster: None,
+            release_info: None,
+            season: episode.map(|_| 1),
+            episode,
+            video_id,
+            tracking_provider_id: None,
+            tracking_provider_item_id: None,
+            tracking_source_url: None,
+            marked_at_epoch_ms: 0,
+        }
+    }
+
+    fn encoded(item_id: &str) -> String {
+        ServerItemRef { connection_id: "cfake".into(), item_id: item_id.into() }.encode()
+    }
+
+    #[test]
+    fn writes_movies_and_episodes_but_not_whole_series() {
+        let items = [
+            watched(encoded("7"), "movie", None, None),
+            watched(encoded("show"), "series", None, None),
+            watched(encoded("show"), "series", Some(1), Some(encoded("ep1"))),
+            watched("tt0111161".into(), "movie", None, None),
+        ];
+        let ids: Vec<String> = targets(&items).into_iter().map(|(reference, _)| reference.item_id).collect();
+        assert_eq!(ids, ["7", "ep1"]);
+    }
+}

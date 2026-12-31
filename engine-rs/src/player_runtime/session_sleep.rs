@@ -163,3 +163,57 @@ impl PlaybackSession {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! The runtime cases of SleepTimerTest.kt (the rules are tested in sleep_timer.rs).
+    use super::*;
+    use crate::app::App;
+    use crate::player_runtime::session::PlaybackArgs;
+    use crate::player_runtime::{PlayerPlaybackSnapshot, SleepTimerState};
+
+    fn session() -> (Arc<App>, Arc<PlaybackSession>) {
+        let app = crate::testing::test_app(None);
+        let session = PlaybackSession::new(
+            &app,
+            PlaybackArgs {
+                title: "Show".to_string(),
+                parent_meta_id: "tt123".to_string(),
+                parent_meta_type: "series".to_string(),
+                video_id: "tt123:1:2".to_string(),
+                season_number: Some(1),
+                episode_number: Some(2),
+                ..Default::default()
+            },
+        );
+        (app, session)
+    }
+
+    #[tokio::test]
+    async fn choosing_a_timer_arms_it_without_pausing() {
+        let (_app, session) = session();
+        session.set_snapshot_for_test(PlayerPlaybackSnapshot {
+            is_loading: false,
+            is_playing: true,
+            duration_ms: 1_000_000,
+            position_ms: 10_000,
+            ..Default::default()
+        });
+        assert!(session.handle_sleep_timer_control("sleepTimerOption", 15.0));
+        assert_eq!(session.sleep_timer.lock().phase, SleepTimerPhase::Armed);
+        assert_eq!(session.control_scalar("sleepTimerRemainingLabel"), Some(json!("15:00")));
+        assert!(session.should_play_now());
+    }
+
+    #[tokio::test]
+    async fn the_first_episode_leaves_an_armed_timer_alone() {
+        let (_app, session) = session();
+        *session.sleep_timer.lock() = SleepTimerState { stop_after_episode: true, ..Default::default() };
+        session.note_sleep_timer_episode();
+        session.note_sleep_timer_episode();
+        assert!(session.sleep_timer.lock().stop_after_episode);
+        session.active.lock().video_id = "tt123:1:3".to_string();
+        session.note_sleep_timer_episode();
+        assert!(!session.sleep_timer.lock().stop_after_episode);
+    }
+}

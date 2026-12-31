@@ -1014,6 +1014,10 @@ mod tests {
         assert_eq!(coerce_volume(3.0), 2.0);
         assert_eq!(sleep_timer_fade_output_level(0.0, 0.5), 0.0);
         assert_eq!(sleep_timer_fade_output_level(1.0, 0.5), 0.5);
+        assert_eq!(sleep_timer_fade_output_level(0.4, 1.0), 0.4);
+        assert_eq!(sleep_timer_fade_output_level(1.5, 0.5), 0.75);
+        assert_eq!(coerce_volume(-0.1), 0.0);
+        assert_eq!(coerce_volume(1.5), 1.5);
     }
 }
 

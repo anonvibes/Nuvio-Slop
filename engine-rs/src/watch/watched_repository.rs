@@ -1288,3 +1288,95 @@ impl WatchedRepository {
         Ok(())
     }
 }
+
+/// Kotlin `WatchedRepositoryTest` (the provider-selection helpers are inlined in this port).
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn item(id: &str, marked_at: i64) -> WatchedItem {
+        serde_json::from_value(json!({"id": id, "type": "movie", "name": id, "markedAtEpochMs": marked_at})).expect("item")
+    }
+    fn keys(items: &[&WatchedItem]) -> BTreeSet<String> {
+        items.iter().map(|i| key_of(i)).collect()
+    }
+
+    #[test]
+    fn item_keys_are_type_aware_trimmed_and_carry_the_episode() {
+        assert_eq!(watched_item_key("movie", "tt1", None, None), "movie:tt1:-1:-1");
+        assert_eq!(watched_item_key(" series ", " abc ", None, None), "series:abc:-1:-1");
+        assert_eq!(watched_item_key("series", "show", Some(2), Some(5)), "series:show:2:5");
+    }
+
+    #[test]
+    fn oversized_stored_payload_limit_is_four_mebibytes() {
+        assert_eq!(MAX_RESTORABLE_WATCHED_PAYLOAD_CHARS, 4 * 1024 * 1024);
+    }
+
+    #[test]
+    fn snapshot_drops_clean_local_rows_and_keeps_pending_ones() {
+        let local = item("pending", 1_000);
+        let (merged, dirty) = merge_watched_snapshot(&[], std::slice::from_ref(&local), &BTreeSet::new(), false);
+        assert!(merged.values().is_empty());
+        assert!(dirty.is_empty());
+
+        let (merged, dirty) = merge_watched_snapshot(&[], std::slice::from_ref(&local), &keys(&[&local]), false);
+        assert_eq!(merged.values(), vec![local.clone()]);
+        assert_eq!(dirty, keys(&[&local]));
+    }
+
+    #[test]
+    fn snapshot_acknowledges_only_equal_or_newer_remote_rows() {
+        let acknowledged = item("acknowledged", 1_000);
+        let pending = item("still-pending", 2_000);
+        let remote = WatchedItem { name: "server copy".into(), ..acknowledged.clone() };
+        let (merged, dirty) = merge_watched_snapshot(
+            std::slice::from_ref(&remote),
+            &[acknowledged.clone(), pending.clone()],
+            &keys(&[&acknowledged, &pending]),
+            false,
+        );
+        assert_eq!(merged.get(&key_of(&acknowledged)), Some(&remote));
+        assert_eq!(merged.get(&key_of(&pending)), Some(&pending));
+        assert_eq!(dirty, keys(&[&pending]));
+    }
+
+    #[test]
+    fn provider_snapshot_acknowledges_a_pending_mark_by_presence() {
+        let local = item("pending", 1_999);
+        let remote = WatchedItem { marked_at_epoch_ms: 1_000, ..local.clone() };
+        let (merged, dirty) =
+            merge_watched_snapshot(std::slice::from_ref(&remote), std::slice::from_ref(&local), &keys(&[&local]), true);
+        assert_eq!(merged.values(), vec![remote.normalized_marked_at()]);
+        assert!(dirty.is_empty());
+    }
+
+    #[test]
+    fn a_push_acknowledges_only_what_it_sent_and_never_server_titles() {
+        let pushed = item("pushed", 1_000);
+        let pending = item("pending", 2_000);
+        let current = OrderedItems::from_items([pushed.clone(), pending.clone()]);
+        let remaining =
+            acknowledge_successful_watched_push(&current, &keys(&[&pushed, &pending]), std::slice::from_ref(&pushed));
+        assert_eq!(remaining, keys(&[&pending]));
+
+        let server = item("srv1:private", 1_000);
+        let current = OrderedItems::from_items([server.clone()]);
+        let remaining = acknowledge_successful_watched_push(&current, &keys(&[&server]), std::slice::from_ref(&server));
+        assert_eq!(remaining, keys(&[&server]));
+    }
+
+    #[test]
+    fn a_series_is_fully_watched_without_specials_or_unavailable_episodes() {
+        let meta: MetaDetails = serde_json::from_value(json!({"id": "show", "type": "series", "name": "Show", "videos": [
+            {"id": "special", "title": "Special", "season": 0, "episode": 1, "released": "2026-03-01"},
+            {"id": "s1e1", "title": "Episode 1", "season": 1, "episode": 1, "released": "2026-03-08"},
+            {"id": "s3e1", "title": "Episode 1", "season": 3, "episode": 1, "available": false},
+        ]}))
+        .expect("meta");
+        let released = crate::watch::meta_released_main_season_episodes(&meta, "2026-07-05");
+        assert_eq!(released.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["s1e1"]);
+        assert!(crate::watch::meta_has_watched_all_main_season_episodes(&meta, "2026-07-05", &|v| v.id == "s1e1"));
+    }
+}

@@ -591,3 +591,19 @@ pub fn is_placeholder_download(finished_bytes: i64, expected_bytes: Option<i64>)
     }
     finished_bytes < 20 * 1024 * 1024 && finished_bytes * 100 < expected
 }
+
+/// Kotlin `PlaceholderDownloadTest`.
+#[cfg(test)]
+mod placeholder_tests {
+    use super::is_placeholder_download;
+
+    #[test]
+    fn only_a_near_empty_result_of_a_large_file_is_a_placeholder() {
+        const MB: i64 = 1024 * 1024;
+        assert!(is_placeholder_download(18_408, Some(3_113_851_290)));
+        assert!(!is_placeholder_download(3_000 * MB, Some(3_113_851_290)));
+        assert!(!is_placeholder_download(18_408, None));
+        assert!(!is_placeholder_download(2 * MB, Some(50 * MB)));
+        assert!(!is_placeholder_download(400 * MB, Some(3_000 * MB)));
+    }
+}

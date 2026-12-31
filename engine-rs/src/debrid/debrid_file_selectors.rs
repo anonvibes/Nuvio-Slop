@@ -218,3 +218,117 @@ fn build_episode_pattern(season: Option<i32>, episode: Option<i32>) -> Option<Re
     // Kotlin uses lookarounds; only "is there a match" is asked, so consuming the neighbours is the same.
     Regex::new(&format!("(?i)(?:^|[^a-z0-9])(?:s0*{season}e0*{episode}|0*{season}x0*{episode})(?:[^0-9]|$)")).ok()
 }
+
+/// Kotlin `DebridFileSelectorTest`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(id: i32, name: &str, size: i64) -> TorboxTorrentFileDto {
+        TorboxTorrentFileDto { id: Some(id), name: Some(name.to_string()), size: Some(size), ..Default::default() }
+    }
+    fn resolve() -> StreamClientResolve {
+        StreamClientResolve {
+            type_: Some("debrid".into()),
+            service: Some("torbox".into()),
+            is_cached: Some(true),
+            info_hash: Some("hash".into()),
+            ..Default::default()
+        }
+    }
+    fn named(filename: &str) -> StreamClientResolve { StreamClientResolve { filename: Some(filename.into()), ..resolve() } }
+    fn at(index: i32) -> StreamClientResolve { StreamClientResolve { file_idx: Some(index), ..resolve() } }
+    fn pick(files: &[TorboxTorrentFileDto], resolve: &StreamClientResolve, season: Option<i32>, episode: Option<i32>) -> Option<i32> {
+        TorboxFileSelector.select_file(files, resolve, season, episode).and_then(|f| f.id)
+    }
+
+    #[test]
+    fn index_is_the_source_list_position_not_the_provider_id() {
+        assert_eq!(pick(&[file(1, "small.mkv", 1), file(8, "target.mkv", 2)], &at(8), None, None), None);
+        let files = [file(0, "Read Me.txt", 1), file(85, "Show.S01E01.mkv", 500), file(1, "Show.S08E13.mkv", 900)];
+        assert_eq!(pick(&files, &at(1), None, None), Some(85));
+        let two = [file(5, "first.mkv", 100), file(9, "second.mkv", 200)];
+        assert_eq!(pick(&two, &at(2), None, None), None);
+        assert_eq!(pick(&two, &at(-1), None, None), None);
+        assert_eq!(pick(&two, &at(0), None, None), Some(5));
+    }
+
+    #[test]
+    fn filename_hints_win_over_index_and_size() {
+        let files = [file(4, "Show.S01E01.mkv", 200), file(8, "Show.S01E02.mkv", 100)];
+        let mut both = named("Show.S01E02.mkv");
+        both.stream = Some(crate::streams::StreamClientResolveStream {
+            raw: Some(crate::streams::StreamClientResolveRaw { filename: Some("Show.S01E01.mkv".into()), ..Default::default() }),
+        });
+        assert_eq!(pick(&files, &both, Some(1), Some(1)), Some(8));
+        both.filename = None;
+        assert_eq!(pick(&files, &both, None, None), Some(4));
+
+        let unicode = [
+            file(1, "\u{4f5c}\u{54c1}\u{4e00}.mkv", 300),
+            file(3, "\u{4f5c}\u{54c1}\u{4e8c}.mkv", 100),
+            file(4, "Show.S01E02.mkv", 400),
+            file(5, "Show-S01E02.mkv", 100),
+        ];
+        assert_eq!(pick(&unicode, &named("\u{4f5c}\u{54c1}\u{4e8c}.mkv"), None, None), Some(3));
+        assert_eq!(pick(&unicode, &named("Show-S01E02.mkv"), None, None), Some(5));
+        assert_eq!(pick(&[file(0, "Film and More.mkv", 1)], &named("Film & More.mkv"), None, None), Some(0));
+
+        let seasons = [file(1, "Show/Season 1/Episode 02.mkv", 200), file(2, "Show/Season 2/Episode 02.mkv", 100)];
+        assert_eq!(pick(&seasons, &named("Season 2\\Episode 02.mkv"), None, None), Some(2));
+        assert_eq!(pick(&seasons, &named("Season 2/Episode 02"), None, None), Some(2));
+        assert_eq!(pick(&seasons, &named("Episode 02.mkv"), None, None), None);
+
+        let cased = [file(1, "Season 4/Attack on Titan - 02.mkv", 200), file(2, "Season 1/Attack On Titan - 02.mkv", 100)];
+        assert_eq!(pick(&cased, &named("Attack On Titan - 02.mkv"), None, None), Some(2));
+        assert_eq!(pick(&cased, &named("ATTACK ON TITAN - 02.MKV"), None, None), None);
+        assert_eq!(pick(&cased[1..], &named("ATTACK ON TITAN - 02.MKV"), None, None), Some(2));
+    }
+
+    #[test]
+    fn release_names_without_an_extension_match_but_never_a_lone_sample() {
+        let release = "Movie.2026.2160p.WEB-DL.DDP5.1.H.265-GRP";
+        let files = [file(0, &format!("{release}/Sample/{release}.sample.mkv"), 50), file(1, &format!("{release}/{release}.mkv"), 19_000)];
+        assert_eq!(pick(&files, &named(release), None, None), Some(1));
+        let archive = [file(0, "Movie.2026/Movie.2026.rar", 19_000), file(1, "Movie.2026/Sample/Movie.2026.sample.mkv", 50)];
+        assert_eq!(pick(&archive, &named("Movie.2026.mkv"), None, None), None);
+        assert_eq!(pick(&[file(0, "Show.S01E04.mkv", 900)], &named("Show.S01E05.mkv"), None, Some(5)), None);
+    }
+
+    #[test]
+    fn episode_patterns_are_strict_and_the_largest_video_is_the_last_resort() {
+        let files = [
+            file(1, "Show.S01E02/Show.S01E20.mkv", 900),
+            file(2, "Show.1x20.mkv", 800),
+            file(3, "Show.1x02.mkv", 100),
+        ];
+        assert_eq!(pick(&files, &resolve(), Some(1), Some(2)), Some(3));
+        assert_eq!(pick(&files[..2], &at(0), Some(1), Some(2)), None);
+        let twice = [file(1, "Show.S01E01.mkv", 900), file(2, "Show.S01E02.720p.mkv", 200), file(3, "Show.S01E02.1080p.mkv", 400)];
+        assert_eq!(pick(&twice, &resolve(), Some(1), Some(3)), None);
+        assert_eq!(pick(&twice, &resolve(), Some(1), Some(2)), None);
+        let plain = [file(1, "sample.txt", 999), file(2, "episode.mkv", 200), file(3, "episode-1080p.mp4", 500)];
+        assert_eq!(pick(&plain, &resolve(), None, None), Some(3));
+    }
+
+    #[test]
+    fn the_other_services_pick_by_episode_then_size() {
+        let rd = |id, path: &str, bytes| RealDebridTorrentFileDto { id: Some(id), path: Some(path.into()), bytes: Some(bytes), selected: None };
+        let files = [rd(1, "/Show.S01E01.mkv", 1_000), rd(2, "/Show.S01E02.mkv", 2_000)];
+        let wanted = StreamClientResolve { season: Some(1), episode: Some(1), ..resolve() };
+        assert_eq!(RealDebridFileSelector.select_file(&files, &wanted, None, None).and_then(|f| f.id), Some(1));
+
+        let pm = |path: &str, size, link: Option<&str>| PremiumizeDirectDownloadFileDto {
+            path: Some(path.into()),
+            size: Some(size),
+            link: link.map(str::to_string),
+        };
+        let files = [
+            pm("small.mp4", 1_000, Some("https://pm.invalid/small")),
+            pm("large.mkv", 3_000, Some("https://pm.invalid/large")),
+            pm("large-without-link.mkv", 9_000, None),
+        ];
+        let found = PremiumizeDirectDownloadFileSelector.select_file(&files, &resolve(), None, None);
+        assert_eq!(found.and_then(|f| f.path.as_deref()), Some("large.mkv"));
+    }
+}

@@ -220,3 +220,21 @@ pub fn should_run_simkl_refresh(intent: TrackingRefreshIntent, last_checked_at_e
     let elapsed = now_epoch_ms - last;
     elapsed < 0 || elapsed >= SIMKL_AUTOMATIC_REFRESH_INTERVAL_MS
 }
+
+/// Kotlin `SimklPkceTest`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pkce_material_has_a_url_safe_verifier_and_s256_challenge() {
+        let verifier_entropy: Vec<u8> = (0..32).collect();
+        let state_entropy: Vec<u8> = (32..64).collect();
+        let material = create_simkl_pkce_material(&verifier_entropy, &state_entropy).expect("material");
+        assert_eq!(material.verifier, "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8");
+        assert_eq!(material.challenge, "6oZqdX5MOLq_qBJ8vppAnT4fk6AP8UiP9zX8-Rev_9A");
+        assert_eq!(material.verifier.len(), 43);
+        assert_eq!(material.challenge.len(), 43);
+        assert!(material.state.len() >= 22);
+    }
+}

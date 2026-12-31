@@ -837,3 +837,26 @@ fn server_json(server: &ServerConfiguration) -> Value {
         "deviceLogin": server.capabilities.tv_login,
     })
 }
+
+/// The review found these methods unregistered, and the top bar impossible to pick again.
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn the_account_methods_answer_and_the_layout_can_go_back_to_the_top_bar() {
+        let app = crate::testing::test_app(None);
+        let bridge = &app.core.bridge;
+
+        for method in ["profiles.snapshot", "authOptions.snapshot", "about.snapshot", "advanced.snapshot"] {
+            assert!(bridge.call(method, json!({})).await.is_ok(), "{method}");
+        }
+        let missing = bridge.call("profiles.delete", json!({ "id": 5 })).await.unwrap_err();
+        assert_eq!(missing.code, "PROFILE_NOT_FOUND");
+
+        for layout in ["sidebar", "topbar"] {
+            let answer = bridge.call("appearance.setNavigationLayout", json!({ "layout": layout })).await.unwrap();
+            assert_eq!(answer["navigationLayout"], layout);
+        }
+    }
+}

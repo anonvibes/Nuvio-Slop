@@ -59,3 +59,31 @@ pub fn effective_library_source_mode(
         _ => LibrarySourceMode::Local,
     }
 }
+
+/// Kotlin `TrackingSourcesTest`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removed_or_unset_choices_fall_back_to_the_defaults() {
+        for saved in [Some("TRAKT"), None, Some(""), Some("not-a-source")] {
+            assert_eq!(WatchProgressSource::from_storage(saved), WatchProgressSource::NuvioSync);
+            assert_eq!(library_source_mode_from_storage(saved), LibrarySourceMode::Local);
+        }
+        assert_eq!(WatchProgressSource::from_storage(Some("SIMKL")), WatchProgressSource::Simkl);
+        assert_eq!(WatchProgressSource::from_storage(Some("NUVIO_SYNC")), WatchProgressSource::NuvioSync);
+        assert_eq!(library_source_mode_from_storage(Some("SIMKL")), LibrarySourceMode::Simkl);
+    }
+
+    #[test]
+    fn a_disconnected_provider_falls_back_to_the_local_source() {
+        let connected = |id: TrackingProviderId| id == TrackingProviderId::Simkl;
+        assert_eq!(effective_watch_progress_source(WatchProgressSource::Simkl, |_| false), WatchProgressSource::NuvioSync);
+        assert_eq!(effective_watch_progress_source(WatchProgressSource::Simkl, connected), WatchProgressSource::Simkl);
+        assert_eq!(effective_library_source_mode(LibrarySourceMode::Simkl, |_| false), LibrarySourceMode::Local);
+        assert_eq!(effective_library_source_mode(LibrarySourceMode::Simkl, connected), LibrarySourceMode::Simkl);
+        assert_eq!(WatchProgressSource::NuvioSync.provider_id(), None);
+        assert_eq!(library_source_mode_provider_id(LibrarySourceMode::Local), None);
+    }
+}

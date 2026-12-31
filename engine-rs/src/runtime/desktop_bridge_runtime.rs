@@ -13,6 +13,7 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 
+use super::bridge_sync_lifecycle::{BridgeSyncLifecycle, SyncAction};
 use super::{bridge_params, feature_publish, kids_publish, startup_marks};
 use crate::account::{AuthState, KidsBridge, NuvioProfile};
 use crate::app::App;
@@ -103,12 +104,10 @@ pub struct DesktopBridgeRuntime {
     /// Kotlin `streamContext` / `streamAuthorized`.
     pub stream_context: Mutex<HashMap<String, (Option<crate::content::MetaDetails>, Option<String>)>>,
     pub stream_authorized: Mutex<HashMap<String, (String, String)>>,
-    /// Kotlin `NetworkStatusRepository.uiState.value.condition.name`, kept by the network observer.
-    pub network_condition: Mutex<String>,
     /// Kotlin `playbackAdapter` (NativePlayback); installed at startup.
     pub playback_adapter: Mutex<Option<Arc<dyn BridgePlaybackAdapter>>>,
-    /// Kotlin `BridgeSyncLifecycle.active`.
-    sync_active: Mutex<Option<(String, i32)>>,
+    /// Kotlin `syncLifecycle`; the lock is held while its steps run, like Kotlin's @Synchronized.
+    sync_lifecycle: Mutex<BridgeSyncLifecycle>,
     /// Kotlin `screensHaveSession` (CompletableDeferred).
     screens_have_session: StateFlow<bool>,
     /// Kotlin `homeEmissions` (Channel.CONFLATED).
@@ -132,9 +131,8 @@ impl DesktopBridgeRuntime {
             latest_request: Mutex::new(HashMap::new()),
             stream_context: Mutex::new(HashMap::new()),
             stream_authorized: Mutex::new(HashMap::new()),
-            network_condition: Mutex::new("Unknown".to_string()),
             playback_adapter: Mutex::new(None),
-            sync_active: Mutex::new(None),
+            sync_lifecycle: Mutex::new(BridgeSyncLifecycle::default()),
             screens_have_session: StateFlow::new(false),
             home_queue: StateFlow::new(None),
         }
@@ -180,32 +178,18 @@ impl DesktopBridgeRuntime {
 
     /// Kotlin `BridgeSyncLifecycle.update(userId, profileId, visible)` with the runtime's callbacks.
     fn sync_lifecycle_update(&self, app: &Arc<App>, user_id: Option<String>, profile_id: Option<i32>, visible: bool) {
-        let mut active = self.sync_active.lock();
-        let next = match (user_id, profile_id) {
-            (Some(user), Some(profile)) => Some((user, profile)),
-            _ => None,
-        };
-        if next != *active {
-            stop_periodic(app);
-            *active = next.clone();
-            if let Some((_, profile)) = &next {
-                app.watch.watch_progress_source_coordinator.ensure_started();
-                app.account.sync_manager.pull_all_for_profile(*profile);
-            }
-        }
-        match &next {
-            Some((_, profile)) if visible => {
-                app.account.sync_manager.start_periodic_nuvio_sync_pull(*profile);
-                app.account.sync_manager.request_foreground_pull(*profile);
-            }
-            _ => stop_periodic(app),
+        let mut lifecycle = self.sync_lifecycle.lock();
+        for action in lifecycle.update(user_id, profile_id, visible) {
+            run_sync_action(app, action);
         }
     }
 
     /// Kotlin `BridgeSyncLifecycle.stop()`.
     fn sync_lifecycle_stop(&self, app: &Arc<App>) {
-        *self.sync_active.lock() = None;
-        stop_periodic(app);
+        let mut lifecycle = self.sync_lifecycle.lock();
+        for action in lifecycle.stop() {
+            run_sync_action(app, action);
+        }
     }
 
     /// Kotlin `sessionJson()`: the `session` topic / `session.snapshot` result.
@@ -232,7 +216,8 @@ impl DesktopBridgeRuntime {
             "profiles": profile.profiles.iter().map(profile_json).collect::<Vec<_>>(),
             "capabilities": ["auth", "profiles", "home", "library", "addons", "settings", "search", "details", "streams"],
             "error": error,
-            "networkCondition": self.network_condition.lock().clone(),
+            // The variant names are Kotlin's `NetworkCondition.name`.
+            "networkCondition": format!("{:?}", app.core.network_status.ui_state.value().condition),
         })
     }
 
@@ -376,8 +361,15 @@ impl DesktopBridgeRuntime {
     }
 }
 
-fn stop_periodic(app: &Arc<App>) {
-    app.account.sync_manager.stop_periodic_nuvio_sync_pull();
+/// The callbacks Kotlin hands `BridgeSyncLifecycle`.
+fn run_sync_action(app: &Arc<App>, action: SyncAction) {
+    match action {
+        SyncAction::StopPeriodic => app.account.sync_manager.stop_periodic_nuvio_sync_pull(),
+        SyncAction::StartWatchSource => app.watch.watch_progress_source_coordinator.ensure_started(),
+        SyncAction::PullProfile(profile) => app.account.sync_manager.pull_all_for_profile(profile),
+        SyncAction::StartPeriodic(profile) => app.account.sync_manager.start_periodic_nuvio_sync_pull(profile),
+        SyncAction::PullForeground(profile) => app.account.sync_manager.request_foreground_pull(profile),
+    }
 }
 
 fn safe_message(error: &anyhow::Error) -> String {
@@ -1320,8 +1312,10 @@ fn start_network_status(app: &Arc<App>) {
     };
     let network = publish.clone();
     observe(app, &app.core.network_status.ui_state, move |app, state| {
+        if !matches!(state.condition, NetworkCondition::Unknown | NetworkCondition::Checking) {
+            startup_marks::once("network-checked");
+        }
         let runtime = &app.runtime.desktop_bridge_runtime;
-        *runtime.network_condition.lock() = format!("{:?}", state.condition);
         runtime.emit(&app, "session", runtime.session_json(&app));
         network(&app);
     });
@@ -1910,10 +1904,12 @@ async fn downloads_quality_options(app: Arc<App>, params: Params, _ctx: CallCont
     let video_id = params.opt_str("videoId").unwrap_or_else(|| id.clone());
     require_media(&app, &type_, &id)?;
     let start_epoch = app.core.bridge.epoch();
-    // Kotlin takes over the shared search under rpcMutex; here only the epoch is checked.
     let guard = app.clone();
     let loaded = crate::library::load_quality_download_options(&app, &type_, &id, &video_id, move |search| {
         Box::pin(async move {
+            // The wait for add-ons runs beside other calls (Kotlin outside rpcMutex); taking over the
+            // shared search does not.
+            let _calls = guard.core.bridge.lock_calls().await;
             if start_epoch != guard.core.bridge.epoch() {
                 anyhow::bail!(BridgeError::stale());
             }
@@ -2044,4 +2040,107 @@ async fn cloud_play(app: Arc<App>, params: Params, _ctx: CallContext) -> BridgeR
         )
         .await?;
     Ok(result)
+}
+
+/// Kotlin `BridgeHomeLoadingStateTest`: the rules behind this runtime's `home` loading flag and error.
+#[cfg(test)]
+mod home_loading_tests {
+    use crate::content::{AddonsUiState, ManagedAddon};
+    use crate::home::bridge::{home_content_error, is_home_content_loading};
+
+    fn addon(url: &str) -> ManagedAddon {
+        ManagedAddon {
+            manifest_url: url.to_string(),
+            manifest: None,
+            user_set_name: None,
+            enabled: true,
+            is_refreshing: false,
+            error_message: None,
+        }
+    }
+
+    fn loading(catalogs_loading: bool, addons: Vec<ManagedAddon>) -> bool {
+        let state = AddonsUiState { addons, ..Default::default() };
+        is_home_content_loading(catalogs_loading, &state, &state.addons)
+    }
+
+    fn error(state: AddonsUiState) -> Option<String> {
+        home_content_error(None, &state, &state.addons, false)
+    }
+
+    #[test]
+    fn empty_local_snapshot_waits_for_profile_inventory() {
+        let pending = AddonsUiState { profile_load_pending: true, ..Default::default() };
+        assert!(is_home_content_loading(false, &pending, &pending.addons));
+        assert!(!loading(false, Vec::new()));
+    }
+
+    #[test]
+    fn a_loaded_stream_provider_does_not_settle_another_pending_catalog() {
+        let manifest = serde_json::from_value(serde_json::json!({
+            "id": "stream", "name": "Streams", "description": "", "version": "1",
+            "resources": [], "types": ["movie"], "transportUrl": "https://stream/manifest.json",
+        }))
+        .unwrap();
+        let stream = ManagedAddon { manifest: Some(manifest), ..addon("https://stream/manifest.json") };
+        let pending = ManagedAddon { is_refreshing: true, ..addon("https://catalog/manifest.json") };
+        let failed = ManagedAddon { is_refreshing: false, error_message: Some("Unavailable".into()), ..pending.clone() };
+        let disabled = ManagedAddon { enabled: false, ..pending.clone() };
+        assert!(loading(false, vec![stream.clone(), pending]));
+        assert!(!loading(false, vec![stream.clone(), failed]));
+        assert!(!loading(false, vec![stream, disabled]));
+    }
+
+    #[test]
+    fn catalog_requests_keep_loading_after_manifests_settle() {
+        assert!(loading(true, Vec::new()));
+        let failed = AddonsUiState { profile_load_error: Some("Unavailable".into()), ..Default::default() };
+        assert!(!is_home_content_loading(false, &failed, &failed.addons));
+    }
+
+    #[test]
+    fn source_failures_report_an_error_rather_than_an_install_addons_empty_state() {
+        let failed = ManagedAddon { error_message: Some("Manifest unavailable".into()), ..addon("https://failed/manifest.json") };
+        assert_eq!(error(AddonsUiState { addons: vec![failed], ..Default::default() }).as_deref(), Some("Manifest unavailable"));
+        let profile = AddonsUiState { profile_load_error: Some("Profile unavailable".into()), ..Default::default() };
+        assert_eq!(error(profile).as_deref(), Some("Profile unavailable"));
+        assert_eq!(error(AddonsUiState::default()), None);
+    }
+}
+
+/// Kotlin `HomeBridgeUpNextTest`: which finished episode seeds each Up Next card on the `home` topic.
+#[cfg(test)]
+mod home_up_next_tests {
+    use serde_json::json;
+
+    use crate::home::bridge::up_next_seeds;
+    use crate::watch::{WatchProgressEntry, WatchedItem};
+
+    fn seeds(provider_owns_history: bool, excluded: &str) -> Vec<(String, i32)> {
+        let finished: WatchProgressEntry = serde_json::from_value(json!({
+            "contentType": "series", "parentMetaId": "tt1", "parentMetaType": "series", "videoId": "tt1:1:1",
+            "title": "Show", "seasonNumber": 1, "episodeNumber": 1, "lastPositionMs": 100, "durationMs": 100,
+            "lastUpdatedEpochMs": 10, "isCompleted": true,
+        }))
+        .unwrap();
+        let watched: Vec<WatchedItem> = serde_json::from_value(json!([
+            { "id": "tt1", "type": "series", "name": "Show", "season": 2, "episode": 1, "markedAtEpochMs": 20 },
+            { "id": "tt2", "type": "series", "name": "Dropped", "season": 1, "episode": 1, "markedAtEpochMs": 30 },
+        ]))
+        .unwrap();
+        up_next_seeds(&[finished], &watched, provider_owns_history, true, &|id| id == excluded)
+            .into_iter()
+            .map(|seed| (seed.id, seed.season))
+            .collect()
+    }
+
+    #[test]
+    fn excluded_shows_seed_nothing() {
+        assert_eq!(seeds(false, "tt2"), vec![("tt1".to_string(), 2)]);
+    }
+
+    #[test]
+    fn watched_list_is_ignored_when_the_tracker_owns_history() {
+        assert_eq!(seeds(true, ""), vec![("tt1".to_string(), 1)]);
+    }
 }

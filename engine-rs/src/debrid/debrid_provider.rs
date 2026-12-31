@@ -123,3 +123,28 @@ fn fallback_display_name(id: Option<&str>) -> String {
         .join(" ");
     if name.trim().is_empty() { "Debrid".to_string() } else { name }
 }
+
+/// Kotlin `DebridProviderTest`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use DebridProviderCapability::*;
+
+    #[test]
+    fn each_service_exposes_its_capabilities() {
+        for provider in [DebridProviders::torbox(), DebridProviders::premiumize()] {
+            assert!(provider.visible_in_ui);
+            assert_eq!(provider.auth_method, DebridProviderAuthMethod::DeviceCode);
+            for capability in [ClientResolve, LocalTorrentCacheCheck, LocalTorrentResolve, CloudLibrary] {
+                assert!(provider.supports(capability), "{}", provider.id);
+            }
+        }
+        let real = DebridProviders::real_debrid();
+        assert_eq!(real.auth_method, DebridProviderAuthMethod::ApiKey);
+        assert!(!real.visible_in_ui);
+        assert!(real.supports(ClientResolve));
+        assert!(!real.supports(LocalTorrentCacheCheck));
+        assert!(!real.supports(LocalTorrentResolve));
+        assert!(!real.supports(CloudLibrary));
+    }
+}

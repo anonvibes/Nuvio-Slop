@@ -402,4 +402,70 @@ mod tests {
         assert_eq!((cues[0].start_time_ms, cues[0].end_time_ms, cues[0].text.as_str()), (1_200, 2_500, "a\nb"));
         let _unused: Option<AutoSyncRetimedCue> = None;
     }
+
+    #[test]
+    fn times_without_a_nearby_cue_use_the_whole_film_transform() {
+        let timeline = AutoSyncTimelineRetimeResult {
+            cues: vec![AutoSyncRetimedCue {
+                original_start_time_ms: 1_000,
+                original_end_time_ms: 2_000,
+                start_time_ms: 1_000,
+                end_time_ms: 2_000,
+            }],
+            groups: Vec::new(),
+            target_coverage: 1.0,
+            reference_coverage: 1.0,
+            skipped_target_cues: 0,
+            skipped_reference_cues: 0,
+            longest_target_skip_run: 0,
+            average_group_cost: 0.0,
+            one_to_one_groups: 1,
+            one_to_two_groups: 0,
+            two_to_one_groups: 0,
+            one_to_three_groups: 0,
+            three_to_one_groups: 0,
+            two_to_two_groups: 0,
+            confident: true,
+            alignment_source: "provided".to_string(),
+            alignment_scale: 1.001,
+            alignment_intercept_ms: -400.0,
+            activity_score: 0.0,
+            activity_margin: 0.0,
+            coverage_segments_passed: 0,
+            simple_group_ratio: 0.0,
+            localized_mismatch_ignored: false,
+            median_group_residual_ms: 0.0,
+            reject_reason: None,
+        };
+        let body = "1\n00:10:00,000 --> 00:10:01,000\nOnly cue the matcher dropped";
+        assert_eq!(
+            AutoSyncSubtitleTextRetimer::retime_timeline(body, &timeline).unwrap(),
+            "1\n00:10:00,200 --> 00:10:01,201\nOnly cue the matcher dropped"
+        );
+    }
+
+    #[test]
+    fn indented_events_after_embedded_fonts_parse_and_retime() {
+        let ass = "[Script Info]\nScriptType: v4.00+\n[Fonts]\nfontname: embedded.ttf\n!!%[not-a-header]abcdef1234567890\n  [Events]\n\
+            Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
+            Dialogue: 0,0:00:05.00,0:00:07.50,Default,,0,0,0,,Hello world\n\
+            Dialogue: 0,0:00:10.00,0:00:12.00,Default,,0,0,0,,Second line\n";
+        let starts = |text: &str| -> Vec<i64> {
+            Parser::parse(text, None, None).unwrap().iter().map(|c| c.start_time_ms).collect()
+        };
+        assert_eq!(starts(ass), [5_000, 10_000]);
+        let retimed = retime(ass, 1_500).unwrap();
+        assert!(retimed.contains("fontname: embedded.ttf"));
+        assert_eq!(starts(&retimed), [6_500, 11_500]);
+    }
+
+    #[test]
+    fn legacy_matroska_ass_codec_ids_are_ass() {
+        use crate::subsync_load::EmbeddedSubtitleTimelineLoader as Loader;
+        for id in ["S_TEXT/ASS", "S_TEXT/SSA", "S_ASS", "S_SSA", "s_ass"] {
+            assert!(Loader::is_matroska_ass_codec(Some(id)), "{id}");
+        }
+        assert!(!Loader::is_matroska_ass_codec(Some("S_TEXT/UTF8")));
+        assert!(!Loader::is_matroska_ass_codec(None));
+    }
 }

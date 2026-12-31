@@ -258,3 +258,34 @@ pub fn plugin_content_id(video_id: &str, season: Option<i32>, episode: Option<i3
     let head = without_suffix.split('/').next().unwrap_or("");
     if head.trim().is_empty() { trimmed.to_string() } else { head.to_string() }
 }
+
+/// Kotlin `PluginContentIdsTest` and `PluginMediaTypeTest`.
+#[cfg(test)]
+mod id_and_type_tests {
+    use super::*;
+
+    #[test]
+    fn playback_ids_lose_their_prefix_and_episode_suffix() {
+        assert_eq!(plugin_content_id("tt2575988:5:8", Some(5), Some(8)), "tt2575988");
+        assert_eq!(plugin_content_id("tmdb:12345:2:6", Some(2), Some(6)), "12345");
+        assert_eq!(plugin_content_id("tt0133093", None, None), "tt0133093");
+        assert_eq!(plugin_content_id("tmdb/999/1/2", Some(1), Some(2)), "999");
+    }
+
+    #[test]
+    fn episodic_tv_uses_the_declared_series_type() {
+        let types = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let tv = normalize_plugin_type("series");
+        assert_eq!(tv, "tv");
+        assert_eq!(js_plugin_media_type(&tv, &types(&["series"]), Some(1), Some(1)), "series");
+        assert_eq!(js_plugin_media_type(&tv, &types(&["tv"]), Some(1), Some(1)), "tv");
+        assert_eq!(js_plugin_media_type("TV", &types(&["SERIES", "tv"]), Some(0), Some(1)), "series");
+        assert_eq!(js_plugin_media_type("tv", &types(&["movie", "tv"]), Some(1), Some(1)), "tv");
+        assert_eq!(js_plugin_media_type("tv", &[], Some(1), Some(1)), "tv");
+        assert_eq!(js_plugin_media_type("tv", &types(&["series"]), Some(1), None), "tv");
+        assert_eq!(js_plugin_media_type("tv", &types(&["series"]), None, Some(1)), "tv");
+        for kind in ["movie", "series", "anime", "channel", "custom"] {
+            assert_eq!(js_plugin_media_type(kind, &types(&["series", kind]), Some(1), Some(1)), kind);
+        }
+    }
+}

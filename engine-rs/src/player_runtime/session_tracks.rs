@@ -1013,18 +1013,9 @@ impl PlaybackSession {
                 is_selected: t.selected,
             })
             .collect();
-        let persisted = app
-            .player_settings
-            .player_track_preference_storage
-            .load(&self.args.parent_meta_id)
-            .map(|p| ps::find_persisted_audio_track_index(&tracks, &p))
-            .filter(|i| *i >= 0);
-        let index = persisted.or_else(|| {
-            self.preferred_audio_targets(app)
-                .iter()
-                .find_map(|target| tracks.iter().find(|t| ps::audio_track_matches_language(t, target)).map(|t| t.index))
-        });
-        let Some(index) = index else { return };
+        let preference = app.player_settings.player_track_preference_storage.load(&self.args.parent_meta_id);
+        let targets = self.preferred_audio_targets(app);
+        let Some(index) = preferred_server_audio_index(&tracks, preference.as_ref(), &targets) else { return };
         if tracks.iter().any(|t| t.is_selected && t.index == index) {
             return;
         }
@@ -1066,5 +1057,66 @@ impl PlaybackSession {
             me.restart_player(&url);
         });
         self.tracks.lock().server_switch_job = Some(job);
+    }
+}
+
+/// Kotlin `preferredServerAudioIndex`: the track remembered for the title, else the first preferred language.
+/// None keeps the server's own choice.
+fn preferred_server_audio_index(
+    tracks: &[AudioTrack],
+    preference: Option<&PersistedPlayerTrackPreference>,
+    targets: &[String],
+) -> Option<i32> {
+    preference
+        .map(|preference| ps::find_persisted_audio_track_index(tracks, preference))
+        .filter(|index| *index >= 0)
+        .or_else(|| {
+            targets
+                .iter()
+                .find_map(|target| tracks.iter().find(|t| ps::audio_track_matches_language(t, target)).map(|t| t.index))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    //! PlayerServerAudioTest.kt
+    use super::*;
+
+    fn tracks() -> Vec<AudioTrack> {
+        let track = |index: i32, label: &str, language: &str, is_selected: bool| AudioTrack {
+            index,
+            id: index.to_string(),
+            label: label.to_string(),
+            language: Some(language.to_string()),
+            is_selected,
+        };
+        vec![
+            track(1, "English - AC3 - 5.1 - Default", "eng", true),
+            track(2, "Japanese - AAC - Stereo", "jpn", false),
+        ]
+    }
+
+    fn languages(values: &[&str]) -> Vec<String> {
+        values.iter().map(|it| it.to_string()).collect()
+    }
+
+    #[test]
+    fn the_title_preference_wins_over_language_settings() {
+        let preference = PersistedPlayerTrackPreference {
+            audio_language: Some("jpn".to_string()),
+            audio_name: Some("Japanese - AAC - Stereo".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(preferred_server_audio_index(&tracks(), Some(&preference), &languages(&["en"])), Some(2));
+    }
+
+    #[test]
+    fn falls_back_to_the_preferred_languages() {
+        assert_eq!(preferred_server_audio_index(&tracks(), None, &languages(&["fr", "ja", "en"])), Some(2));
+    }
+
+    #[test]
+    fn keeps_the_server_default_without_a_match() {
+        assert_eq!(preferred_server_audio_index(&tracks(), None, &languages(&["fr"])), None);
     }
 }

@@ -89,3 +89,44 @@ pub struct PlexArtworkAccess {
     pub address: String,
     pub token: String,
 }
+
+/// Port of PlexArtworkTest.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn link() -> String {
+        PlexArtworkLink::picture("http://192.168.1.20:32400", "c1", "/library/metadata/1/thumb/2", 400, 600).unwrap()
+    }
+
+    fn query(url: &Url, name: &str) -> Option<String> {
+        url.query_pairs().find(|(k, _)| k.as_ref() == name).map(|(_, v)| v.into_owned())
+    }
+
+    #[test]
+    fn links_name_the_connection_but_carry_no_token() {
+        let link = link();
+        assert!(link.starts_with("http://192.168.1.20:32400/photo/:/transcode?width=400&height=600"));
+        assert!(link.ends_with("#nuvio-plex=c1"));
+        assert_eq!(PlexArtworkLink::connection_id(&link).as_deref(), Some("c1"));
+        let remote = PlexArtworkLink::picture("https://media.example", "c1", "https://image.tmdb.org/a.jpg", 1, 1);
+        assert_eq!(remote.as_deref(), Some("https://image.tmdb.org/a.jpg"));
+        assert_eq!(PlexArtworkLink::picture("https://media.example", "c1", "relative/path", 1, 1), None);
+        assert_eq!(PlexArtworkLink::connection_id("https://image.tmdb.org/a.jpg"), None);
+    }
+
+    #[test]
+    fn signing_adds_the_token_and_follows_the_current_address() {
+        let address = "https://203-0-113-5.abc.plex.direct:32400";
+        let signed = Url::parse(&PlexArtworkLink::signed(&link(), address, "server-token").unwrap()).unwrap();
+        assert_eq!(signed.host_str(), Some("203-0-113-5.abc.plex.direct"));
+        assert_eq!(signed.port(), Some(32400));
+        assert_eq!(signed.path(), "/photo/:/transcode");
+        assert_eq!(signed.fragment(), None);
+        assert_eq!(query(&signed, "width").as_deref(), Some("400"));
+        assert_eq!(query(&signed, "url").as_deref(), Some("/library/metadata/1/thumb/2"));
+        assert_eq!(query(&signed, TOKEN_HEADER).as_deref(), Some("server-token"));
+        let file = "http://192.168.1.20:32400/library/parts/5/file.mkv#nuvio-plex=c1";
+        assert_eq!(PlexArtworkLink::signed(file, "http://x", "t"), None);
+    }
+}

@@ -383,3 +383,100 @@ mod pattern_tests {
         assert!(PatternRegex::new(r"(?<=x", false).is_none());
     }
 }
+
+/// Kotlin `StreamAutoPlaySelectorTest`.
+#[cfg(test)]
+mod selector_tests {
+    use super::*;
+    use serde_json::json;
+    use StreamAutoPlayMode::{FIRST_STREAM, MANUAL, REGEX_MATCH};
+    use StreamAutoPlaySource::{ALL_SOURCES, ENABLED_PLUGINS_ONLY};
+
+    fn stream(addon: &str, url: Option<&str>, group: Option<&str>) -> StreamItem {
+        serde_json::from_value(json!({
+            "url": url, "name": "1080p", "addonName": addon, "addonId": format!("addon:{addon}"),
+            "behaviorHints": {"bingeGroup": group},
+        }))
+        .expect("stream")
+    }
+    fn debrid(addon: &str, service: &str) -> StreamItem {
+        serde_json::from_value(json!({
+            "name": "TB Instant", "addonName": addon, "addonId": format!("addon:{addon}"),
+            "clientResolve": {"type": "debrid", "service": service, "isCached": true, "infoHash": "hash"},
+        }))
+        .expect("debrid stream")
+    }
+    fn checking() -> StreamItem {
+        serde_json::from_value(json!({
+            "name": "The Show 1080p", "infoHash": "hash-pending", "addonName": "Torrentio", "addonId": "addon:Torrentio",
+            "debridCacheStatus": {"providerId": "premiumize", "providerName": "Premiumize", "state": "CHECKING"},
+        }))
+        .expect("pending stream")
+    }
+    fn names(list: &[&str]) -> BTreeSet<String> { list.iter().map(|s| s.to_string()).collect() }
+    #[allow(clippy::too_many_arguments)]
+    fn select(streams: &[StreamItem], mode: StreamAutoPlayMode, pattern: &str, source: StreamAutoPlaySource, installed: &[&str], plugins: &[&str], group: Option<&str>) -> Option<StreamItem> {
+        StreamAutoPlaySelector::select_auto_play_stream(
+            streams, mode, pattern, source, &names(installed), &BTreeSet::new(), &names(plugins),
+            group, group.is_some(), false, true, None, None,
+        )
+    }
+    fn evaluate(streams: &[StreamItem], mode: StreamAutoPlayMode, pattern: &str, installed: &[&str]) -> StreamAutoPlayEvaluation {
+        StreamAutoPlaySelector::evaluate_auto_play_stream(
+            streams, mode, pattern, ALL_SOURCES, &names(installed), &BTreeSet::new(), &BTreeSet::new(),
+            None, false, false, true, Some("premiumize"), None, false, None, None,
+        )
+    }
+
+    #[test]
+    fn a_matching_binge_group_comes_first_otherwise_the_mode_decides() {
+        let first = stream("AddonA", Some("https://example.invalid/first.m3u8"), Some("group-a"));
+        let second = stream("AddonB", Some("https://example.invalid/second.m3u8"), Some("group-b"));
+        let both = [first.clone(), second.clone()];
+        let installed = ["AddonA", "AddonB"];
+        for (group, expected) in [("group-b", &second), ("missing-group", &first), ("   ", &first)] {
+            assert_eq!(select(&both, FIRST_STREAM, "", ALL_SOURCES, &installed, &[], Some(group)).as_ref(), Some(expected), "{group}");
+        }
+        assert_eq!(select(&both, MANUAL, "", ALL_SOURCES, &installed, &[], Some("group-a")), None);
+
+        let filtered = stream("AddonFilteredOut", Some("https://example.invalid/a.m3u8"), Some("same"));
+        let plugin = stream("PluginAllowed", Some("https://example.invalid/p.m3u8"), Some("same"));
+        let picked = select(&[filtered, plugin.clone()], FIRST_STREAM, "", ENABLED_PLUGINS_ONLY, &["AddonFilteredOut"], &["PluginAllowed"], Some("same"));
+        assert_eq!(picked, Some(plugin));
+    }
+
+    #[test]
+    fn browser_links_are_skipped_and_unresolved_debrid_is_allowed() {
+        let instant = debrid("Torbox Instant", "torbox");
+        assert_eq!(select(std::slice::from_ref(&instant), FIRST_STREAM, "", ALL_SOURCES, &[], &[], None), Some(instant));
+        let external: StreamItem = serde_json::from_value(json!({
+            "externalUrl": "https://example.invalid/watch", "addonName": "External Addon", "addonId": "addon:ext",
+        }))
+        .expect("external");
+        assert_eq!(select(&[external], FIRST_STREAM, "", ALL_SOURCES, &["External Addon"], &[], None), None);
+    }
+
+    #[test]
+    fn a_pending_debrid_check_keeps_the_search_open_only_without_a_direct_link() {
+        let waiting = evaluate(&[checking()], REGEX_MATCH, "1080p", &["Torrentio"]);
+        assert_eq!(waiting.stream, None);
+        assert!(waiting.has_pending_debrid_candidate);
+
+        let direct = stream("Direct Addon", Some("https://example.invalid/video.mp4"), None);
+        let found = evaluate(&[checking(), direct.clone()], REGEX_MATCH, "1080p", &["Torrentio", "Direct Addon"]);
+        assert_eq!(found.stream, Some(direct));
+        assert!(!found.has_pending_debrid_candidate);
+
+        let other_service = evaluate(&[debrid("Comet", "torbox")], FIRST_STREAM, "", &["Comet"]);
+        assert_eq!(other_service.stream, None);
+        assert!(!other_service.has_pending_debrid_candidate);
+    }
+
+    #[test]
+    fn nested_exclusions_still_select() {
+        let web = stream("Direct Addon", Some("https://example.invalid/video.mp4"), None);
+        let web = StreamItem { name: Some("Movie 1080p WEB".into()), ..web };
+        let pattern = r"^(?!.*\b(CAM(?!RIP)|TS)\b).*1080p";
+        assert_eq!(select(std::slice::from_ref(&web), REGEX_MATCH, pattern, ALL_SOURCES, &["Direct Addon"], &[], None), Some(web));
+    }
+}

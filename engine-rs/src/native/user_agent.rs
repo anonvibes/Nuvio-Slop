@@ -131,3 +131,7 @@ mod tests {
         assert!(retry_headers(Some(404), &requested, &requested, false, false).is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "user_agent_tests.rs"]
+mod ported_tests;

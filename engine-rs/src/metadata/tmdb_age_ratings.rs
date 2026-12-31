@@ -28,3 +28,27 @@ pub fn preferred_age_rating_regions(normalized_language: &str) -> Vec<String> {
     }
     out
 }
+
+/// Kotlin `TmdbAgeRatingsTest`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn regions_follow_the_language() {
+        for (language, expected) in [
+            ("fr", vec!["FR", "US", "GB"]),
+            ("de", vec!["DE", "US", "GB"]),
+            ("pt", vec!["PT", "US", "GB"]),
+            ("nb", vec!["NO", "US", "GB"]),
+            ("fr-CA", vec!["CA", "US", "GB"]),
+            ("pt-BR", vec!["BR", "US", "GB"]),
+            ("en-GB", vec!["GB", "US"]),
+            ("en-US", vec!["US", "GB"]),
+            ("xx", vec!["US", "GB"]),
+            ("", vec!["US", "GB"]),
+        ] {
+            assert_eq!(preferred_age_rating_regions(language), expected, "{language}");
+        }
+    }
+}

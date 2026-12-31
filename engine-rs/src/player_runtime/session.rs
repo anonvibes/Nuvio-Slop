@@ -186,7 +186,7 @@ impl PlaybackSession {
                 seek_progress_sync_job: None,
                 initial_load_completed: false,
                 initial_seek_applied,
-                controls_visible: true,
+                controls_visible: false,
                 disposed: false,
             }),
             player: Mutex::new(None),
@@ -382,6 +382,12 @@ impl PlaybackSession {
         self.state.lock().error_message.clone()
     }
 
+    /// Lets the tests of the other session modules put the player somewhere in a file.
+    #[cfg(test)]
+    pub(super) fn set_snapshot_for_test(&self, snapshot: PlayerPlaybackSnapshot) {
+        self.state.lock().snapshot = snapshot;
+    }
+
     /// Kotlin `DesktopPlayerPictureInPicture.isEnabled` for the player of this session.
     pub fn is_in_picture_in_picture(&self) -> bool {
         self.player.lock().as_ref().is_some_and(|p| p.is_picture_in_picture_active())
@@ -430,7 +436,7 @@ impl PlaybackSession {
         let artwork = |link: Option<String>| -> String {
             let Some(link) = link else { return String::new() };
             if crate::servers::PlexArtwork::needs_token(&link) {
-                crate::servers::PlexArtwork::signed_url(&app.core, &link).unwrap_or_default()
+                crate::servers::PlexArtwork::signed_url(&app.core, &link).unwrap_or(link)
             } else {
                 link
             }
@@ -660,6 +666,7 @@ impl PlaybackSession {
         self.reset_next_episode_state();
         self.reset_info_state();
         self.reset_scrobble_state();
+        self.remember_binge_group();
         self.note_sleep_timer_episode();
         self.publish_metadata();
         self.refresh_sources_panel();
@@ -673,6 +680,22 @@ impl PlaybackSession {
         self.start_parental_guide_lookup();
         self.start_startup_timeout(generation);
         self.apply_subtitle_style_to_player(true);
+    }
+
+    /// Keeps the release group of what is playing, so later episodes can be matched to it.
+    fn remember_binge_group(&self) {
+        let Some(app) = self.app() else { return };
+        let active = self.active();
+        let Some(group) = active.binge_group.as_deref() else { return };
+        if self.args.parent_meta_id.trim().is_empty() {
+            return;
+        }
+        app.streams.binge_group_cache_repository.save(
+            &self.args.parent_meta_id,
+            group,
+            active.filename.as_deref(),
+            active.info_hash.as_deref(),
+        );
     }
 
     /// Resets the per-source playback flags before the player is pointed at a new source.
@@ -888,6 +911,15 @@ impl PlaybackSession {
         }
     }
 
+    /// `finishTimelineScrub`: the target stays on the timeline only while the player is still loading.
+    fn finish_timeline_scrub(&self, target_ms: i64) {
+        self.note_manual_skip_seek(target_ms);
+        let mut state = self.state.lock();
+        state.is_scrubbing_timeline = false;
+        let is_loading = state.snapshot.is_loading;
+        state.scrubbing_position_ms = Some(target_ms).filter(|_| is_loading);
+    }
+
     async fn on_player_event(self: &Arc<Self>, event: PlayerEvent) {
         match event {
             PlayerEvent::Presented => {
@@ -911,13 +943,8 @@ impl PlaybackSession {
                 self.push_controls();
             }
             PlayerEvent::ScrubFinish(position_ms) => {
-                // finishTimelineSeek: seek, keep the target until the player reaches it.
-                self.note_manual_skip_seek(position_ms);
-                {
-                    let mut state = self.state.lock();
-                    state.is_scrubbing_timeline = false;
-                    state.scrubbing_position_ms = Some(position_ms);
-                }
+                // finishTimelineSeek
+                self.finish_timeline_scrub(position_ms);
                 if !self.party_seek(position_ms) {
                     if let Some(player) = self.player() {
                         player.seek_to(position_ms);
@@ -1027,10 +1054,10 @@ impl PlaybackSession {
         }
     }
 
-    /// `seekBy`: the player seeks relative to its own position.
+    /// `seekBy`: the player seeks relative to its own position; a party is given the position aimed at.
     fn seek_by(self: &Arc<Self>, offset_ms: i64, reveal_controls: bool) {
-        let snapshot = self.snapshot();
-        if !self.party_seek((snapshot.position_ms + offset_ms).max(0)) {
+        let target_ms = self.note_manual_relative_seek(offset_ms);
+        if !self.party_seek(target_ms) {
             if let Some(player) = self.player() {
                 player.seek_by(offset_ms);
             }
@@ -1162,5 +1189,128 @@ impl PlaybackSession {
             app.servers.server_playback.stop(Some(url.as_str()));
             app.player_runtime.player_streams_repository.clear_all();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The snapshot, scrub and seek cases of PlayerScreenRuntimeStateTest.kt.
+    use super::*;
+
+    fn session() -> (Arc<App>, Arc<PlaybackSession>) {
+        let app = crate::testing::test_app(None);
+        // No source URL: nothing here is about the source, and a short clip is then not an error video.
+        let session = PlaybackSession::new(
+            &app,
+            PlaybackArgs {
+                title: "Title".to_string(),
+                parent_meta_id: "tt1234567".to_string(),
+                parent_meta_type: "movie".to_string(),
+                video_id: "tt1234567".to_string(),
+                ..Default::default()
+            },
+        );
+        (app, session)
+    }
+
+    fn buffering(position_ms: i64) -> PlayerPlaybackSnapshot {
+        PlayerPlaybackSnapshot { position_ms, duration_ms: 120_000, ..Default::default() }
+    }
+
+    fn scrub_target(session: &PlaybackSession) -> Option<i64> {
+        session.state.lock().scrubbing_position_ms
+    }
+
+    fn start_scrub(session: &PlaybackSession, position_ms: i64) {
+        let mut state = session.state.lock();
+        state.is_scrubbing_timeline = true;
+        state.scrubbing_position_ms = Some(position_ms);
+    }
+
+    #[tokio::test]
+    async fn controls_start_hidden() {
+        let (_app, session) = session();
+        assert!(!session.controls_visible());
+    }
+
+    #[tokio::test]
+    async fn an_ended_snapshot_keeps_the_duration_only_for_the_same_playback() {
+        let (_app, session) = session();
+        let ended = PlayerPlaybackSnapshot { is_loading: false, is_ended: true, ..Default::default() };
+        session.update_playback_snapshot(PlayerPlaybackSnapshot { duration_ms: 30_000, ..Default::default() });
+        session.update_playback_snapshot(ended.clone());
+        assert_eq!(session.snapshot().duration_ms, 30_000);
+        session.reset_playback_flags();
+        session.update_playback_snapshot(PlayerPlaybackSnapshot::default());
+        assert_eq!(session.snapshot().duration_ms, 0);
+    }
+
+    #[tokio::test]
+    async fn a_buffered_scrub_keeps_the_target_until_the_player_reaches_it() {
+        let (_app, session) = session();
+        session.set_snapshot_for_test(buffering(30_000));
+        start_scrub(&session, 80_000);
+        session.finish_timeline_scrub(80_000);
+        assert!(!session.is_scrubbing_timeline());
+        assert_eq!(scrub_target(&session), Some(80_000));
+        session.update_playback_snapshot(buffering(30_000));
+        session.update_playback_snapshot(buffering(30_250));
+        assert_eq!(scrub_target(&session), Some(80_000));
+        session.update_playback_snapshot(buffering(80_000));
+        assert_eq!(scrub_target(&session), None);
+        assert_eq!(session.snapshot().position_ms, 80_000);
+    }
+
+    #[tokio::test]
+    async fn a_backward_scrub_also_keeps_the_target_while_buffering() {
+        let (_app, session) = session();
+        session.set_snapshot_for_test(buffering(90_000));
+        session.finish_timeline_scrub(20_000);
+        session.update_playback_snapshot(buffering(90_000));
+        assert_eq!(scrub_target(&session), Some(20_000));
+        session.update_playback_snapshot(buffering(20_100));
+        assert_eq!(scrub_target(&session), None);
+    }
+
+    #[tokio::test]
+    async fn the_end_of_buffering_releases_the_preview_on_any_keyframe() {
+        let (_app, session) = session();
+        session.set_snapshot_for_test(buffering(30_000));
+        session.finish_timeline_scrub(80_000);
+        session.update_playback_snapshot(PlayerPlaybackSnapshot { is_loading: false, ..buffering(78_000) });
+        assert_eq!(scrub_target(&session), None);
+        assert_eq!(session.snapshot().position_ms, 78_000);
+    }
+
+    #[tokio::test]
+    async fn a_scrub_during_playback_releases_at_once() {
+        let (_app, session) = session();
+        session.set_snapshot_for_test(PlayerPlaybackSnapshot { is_loading: false, is_playing: true, ..buffering(30_000) });
+        start_scrub(&session, 80_000);
+        session.finish_timeline_scrub(80_000);
+        assert!(!session.is_scrubbing_timeline());
+        assert_eq!(scrub_target(&session), None);
+    }
+
+    #[tokio::test]
+    async fn old_seek_updates_do_not_override_a_newer_scrub() {
+        let (_app, session) = session();
+        session.set_snapshot_for_test(buffering(30_000));
+        session.finish_timeline_scrub(80_000);
+        start_scrub(&session, 100_000);
+        session.update_playback_snapshot(PlayerPlaybackSnapshot { is_loading: false, ..buffering(80_000) });
+        assert!(session.is_scrubbing_timeline());
+        assert_eq!(scrub_target(&session), Some(100_000));
+    }
+
+    #[tokio::test]
+    async fn button_seeks_in_quick_succession_add_up() {
+        let (_app, session) = session();
+        session.set_snapshot_for_test(buffering(100_000));
+        assert_eq!(session.note_manual_relative_seek(10_000), 110_000);
+        assert_eq!(session.note_manual_relative_seek(10_000), 120_000);
+        // Never past the end.
+        assert_eq!(session.note_manual_relative_seek(10_000), 120_000);
+        assert_eq!(session.note_manual_relative_seek(-200_000), 0);
     }
 }

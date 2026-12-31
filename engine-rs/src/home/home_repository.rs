@@ -517,6 +517,8 @@ async fn load_rows(
                     data.cached_section_timestamps.remove(&cache_key);
                 }
             }
+            // The server list changed under the request (Kotlin cancels): the reload that follows reports.
+            Err(message) if message == crate::servers::ServerException::SCOPE_CHANGED => {}
             Err(message) => {
                 first_error.get_or_insert(message);
             }
@@ -855,4 +857,61 @@ async fn fetch_ratings(
         .await
         .map(|m| m.external_ratings)
         .unwrap_or_default()
+}
+
+/// Port of HomeCatalogLoadingTest (the single-shelf preview; the per-server ordering is in `load_sections`).
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn title(id: String) -> MetaPreview {
+        serde_json::from_value(serde_json::json!({"id": id, "type": "movie", "name": "Title"})).unwrap()
+    }
+
+    #[tokio::test]
+    async fn preview_honors_the_page_limit_and_non_paginated_catalogs() {
+        for (paginates, expected) in [(true, 4), (false, 1)] {
+            let mut fetched = 0_i32;
+            let result = load_home_catalog_preview(
+                paginates,
+                64,
+                4,
+                |_, _| {
+                    fetched += 1;
+                    let page = CatalogPage { items: vec![title(fetched.to_string())], raw_item_count: 1, next_skip: Some(fetched) };
+                    std::future::ready(Ok(page))
+                },
+                |_| {},
+            )
+            .await
+            .unwrap();
+            assert_eq!(fetched, expected);
+            assert_eq!(result.items.len(), expected as usize);
+            assert_eq!(result.next_skip, Some(expected));
+        }
+    }
+
+    #[tokio::test]
+    async fn preview_caps_items_and_asks_only_for_the_remaining_room() {
+        let mut capacities = Vec::new();
+        let mut previews = 0;
+        let result = load_home_catalog_preview(
+            true,
+            3,
+            4,
+            |skip, remaining| {
+                capacities.push(remaining);
+                let start = skip.unwrap_or(0);
+                let items = vec![title(start.to_string()), title((start + 1).to_string())];
+                std::future::ready(Ok(CatalogPage { items, raw_item_count: 2, next_skip: Some(start + 2) }))
+            },
+            |_| previews += 1,
+        )
+        .await
+        .unwrap();
+        assert_eq!(capacities, [3, 1]);
+        assert_eq!(result.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["0", "1", "2"]);
+        assert_eq!(result.next_skip, Some(4));
+        assert_eq!(previews, 1);
+    }
 }

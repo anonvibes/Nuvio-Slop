@@ -11,6 +11,7 @@ use crate::core::Core;
 pub mod app_navigation_support;
 pub mod bridge_background_value;
 pub mod bridge_params;
+pub mod bridge_sync_lifecycle;
 pub mod desktop_bridge_runtime;
 mod feature_publish;
 mod kids_publish;

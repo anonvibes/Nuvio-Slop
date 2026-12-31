@@ -601,3 +601,36 @@ pub fn resolve_app_theme(selected: Option<AppTheme>, access: &MemberAccess) -> A
 pub fn resolve_custom_theme_colors(colors: &CustomThemeColors, tier: Option<MemberTier>) -> CustomThemeColors {
     if tier.is_none() { CustomThemeColors::solid(colors.second) } else { *colors }
 }
+
+/// Port of ThemeAccessTest.
+#[cfg(test)]
+mod theme_access_tests {
+    use super::*;
+
+    fn access(tier: Option<MemberTier>, values: &[CosmeticEntitlement]) -> MemberAccess {
+        MemberAccess { tier, entitlements: CosmeticEntitlements { values: values.iter().copied().collect() } }
+    }
+
+    #[test]
+    fn themes_follow_the_entitlements() {
+        let none = access(None, &[]);
+        let gold = access(None, &[CosmeticEntitlement::GOLD_THEME]);
+        assert_eq!(resolve_app_theme(None, &gold), AppTheme::GOLD);
+        assert_eq!(resolve_app_theme(None, &none), AppTheme::WHITE);
+        assert_eq!(resolve_app_theme(Some(AppTheme::JADE), &none), AppTheme::WHITE);
+        assert_eq!(resolve_app_theme(Some(AppTheme::CUSTOM), &none), AppTheme::CUSTOM);
+        assert_eq!(available_app_themes(&none)[0], AppTheme::CUSTOM);
+        assert_eq!(available_app_themes(&gold)[..3], [AppTheme::GOLD, AppTheme::CUSTOM, AppTheme::WHITE]);
+        let rose = available_app_themes(&access(None, &[CosmeticEntitlement::ROSE_GOLD_THEME]));
+        assert_eq!(rose[0], AppTheme::ROSE_GOLD);
+        assert!(rose.contains(&AppTheme::CRIMSON) && !rose.contains(&AppTheme::GOLD));
+    }
+
+    #[test]
+    fn a_saved_gradient_shows_its_main_colour_without_membership() {
+        let saved = CustomThemeColors { first: 0x112233, second: 0x445566, third: 0x778899 };
+        assert_eq!(resolve_custom_theme_colors(&saved, None), CustomThemeColors::solid(0x445566));
+        assert_eq!(resolve_custom_theme_colors(&saved, Some(MemberTier::SUPPORTER)), saved);
+        assert_eq!(resolve_custom_theme_colors(&saved, Some(MemberTier::SUPPORTER_PLUS)), saved);
+    }
+}

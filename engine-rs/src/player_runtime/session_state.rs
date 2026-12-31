@@ -235,3 +235,57 @@ impl PlaybackSession {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! PlayerSourceIdentityTest.kt and the subtitle extras case of PlayerScreenRuntimeStateTest.kt.
+    use super::*;
+    use serde_json::{json, Value};
+
+    fn stream(fields: Value) -> StreamItem {
+        let mut value = json!({ "name": "1080p", "addonName": "Provider", "addonId": "provider" });
+        for (key, field) in fields.as_object().expect("object") {
+            value[key.as_str()] = field.clone();
+        }
+        serde_json::from_value(value).expect("stream")
+    }
+
+    fn active(stream: Option<StreamItem>, url: &str) -> ActiveSource {
+        ActiveSource::from_args(&PlaybackArgs { stream, source_url: url.to_string(), ..Default::default() })
+    }
+
+    #[test]
+    fn a_resolved_debrid_source_keeps_its_original_identity() {
+        let debrid = |filename: &str| stream(json!({ "clientResolve": { "service": "debrid", "filename": filename } }));
+        let selected = debrid("selected.mkv");
+        let key = active(Some(selected.clone()), "https://cdn.example/resolved").identity_key;
+        assert_eq!(key, player_source_identity_key(&selected));
+        assert_ne!(key, player_source_identity_key(&debrid("other.mkv")));
+    }
+
+    #[test]
+    fn direct_streams_match_their_entry_in_a_reloaded_list() {
+        let direct = |hash: &str| {
+            stream(json!({ "url": "https://example/movie", "behaviorHints": { "videoHash": hash, "filename": "movie.mkv" } }))
+        };
+        let key = active(Some(direct("video-hash")), "https://example/movie").identity_key;
+        assert_eq!(key, player_source_identity_key(&direct("video-hash")));
+        assert_ne!(key, player_source_identity_key(&direct("other-hash")));
+    }
+
+    #[test]
+    fn a_source_without_a_stream_is_known_by_its_url() {
+        assert_eq!(active(None, "https://example/movie").identity_key.as_deref(), Some("url:https://example/movie"));
+    }
+
+    #[test]
+    fn the_subtitle_request_extras_come_from_the_picked_stream() {
+        let picked = stream(json!({ "behaviorHints": { "filename": "Movie.2024.mkv", "videoSize": 42 } }));
+        let extras = active(Some(picked), "https://example/movie").subtitle_extras;
+        assert_eq!(
+            extras,
+            Some(SubtitleRequestExtras { filename: Some("Movie.2024.mkv".to_string()), video_size: Some(42), video_hash: None })
+        );
+        assert_eq!(active(None, "https://example/movie").subtitle_extras, None);
+    }
+}

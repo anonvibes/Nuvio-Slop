@@ -205,3 +205,66 @@ pub struct ImdbApiSeverityBreakdown {
     #[serde(rename = "voteCount", default)]
     pub vote_count: i32,
 }
+
+#[cfg(test)]
+mod tests {
+    //! ParentalGuideRepositoryTest.kt
+    use super::*;
+
+    fn category(votes: &[(&str, i32)]) -> ImdbApiParentsGuideCategory {
+        ImdbApiParentsGuideCategory {
+            category: "VIOLENCE".to_string(),
+            severity_breakdowns: Some(
+                votes
+                    .iter()
+                    .map(|(level, count)| ImdbApiSeverityBreakdown { severity_level: level.to_string(), vote_count: *count })
+                    .collect(),
+            ),
+        }
+    }
+
+    #[test]
+    fn none_outvoting_the_rest_means_no_severity() {
+        assert_eq!(resolve_parental_guide_severity(Some(&category(&[("none", 12), ("mild", 7), ("moderate", 3)]))), None);
+    }
+
+    #[test]
+    fn the_highest_voted_severity_wins() {
+        let found = resolve_parental_guide_severity(Some(&category(&[("none", 2), ("mild", 5), ("severe", 9)])));
+        assert_eq!(found.as_deref(), Some("severe"));
+    }
+
+    #[test]
+    fn warnings_are_sorted_by_severity_and_labelled() {
+        let guide = ParentalGuideResult {
+            nudity: Some("mild".to_string()),
+            violence: Some("severe".to_string()),
+            profanity: Some("moderate".to_string()),
+            alcohol: None,
+            frightening: None,
+        };
+        let labels = ParentalGuideLabels {
+            nudity: "Nudity".to_string(),
+            violence: "Violence".to_string(),
+            profanity: "Profanity".to_string(),
+            alcohol: "Alcohol/Drugs".to_string(),
+            frightening: "Frightening".to_string(),
+            severe: "Severe".to_string(),
+            moderate: "Moderate".to_string(),
+            mild: "Mild".to_string(),
+        };
+        let warnings = build_parental_warnings(&guide, &labels);
+        let names: Vec<&str> = warnings.iter().map(|it| it.label.as_str()).collect();
+        let severities: Vec<&str> = warnings.iter().map(|it| it.severity.as_str()).collect();
+        assert_eq!(names, vec!["Violence", "Profanity", "Nudity"]);
+        assert_eq!(severities, vec!["Severe", "Moderate", "Mild"]);
+    }
+
+    #[test]
+    fn ids_are_extracted_from_common_player_id_shapes() {
+        assert_eq!(extract_parental_guide_imdb_id(Some("tt15398776:1:2")).as_deref(), Some("tt15398776"));
+        assert_eq!(extract_parental_guide_imdb_id(Some("series:tt15398776:1:2")).as_deref(), Some("tt15398776"));
+        assert_eq!(extract_parental_guide_tmdb_id(Some("tmdb:12345")), Some(12345));
+        assert_eq!(extract_parental_guide_tmdb_id(Some("series:tmdb:12345")), Some(12345));
+    }
+}

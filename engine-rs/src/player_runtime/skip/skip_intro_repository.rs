@@ -587,3 +587,123 @@ pub fn segment_category(r#type: &str) -> Option<String> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! SkipIntervalCacheTest.kt and AnimeSkipIntervalsTest.kt
+    use super::*;
+    use crate::player_runtime::skip::AnimeSkipTimestampType;
+
+    fn interval(start_time: f64, end_time: f64, r#type: &str, provider: &str) -> SkipInterval {
+        SkipInterval { start_time, end_time, r#type: r#type.to_string(), provider: provider.to_string() }
+    }
+
+    /// Asks twice for the same key and counts how often the providers were asked.
+    async fn look_ups(result: Vec<SkipInterval>, fails: bool) -> i32 {
+        let mut cache = SkipIntervalCache::new();
+        let mut count = 0;
+        for _ in 0..2 {
+            let answer = result.clone();
+            let found = cache
+                .get_or_look_up("key", |on_failure| {
+                    count += 1;
+                    async move {
+                        if fails {
+                            on_failure();
+                        }
+                        answer
+                    }
+                })
+                .await;
+            assert_eq!(found, result);
+        }
+        count
+    }
+
+    #[tokio::test]
+    async fn only_a_complete_answer_is_remembered() {
+        let outro = vec![interval(1300.0, 1390.0, "ed", "aniskip")];
+        assert_eq!(look_ups(outro.clone(), false).await, 1);
+        assert_eq!(look_ups(outro, true).await, 2);
+        assert_eq!(look_ups(Vec::new(), false).await, 2);
+    }
+
+    #[test]
+    fn switching_anime_skip_on_changes_the_key() {
+        assert_ne!(skip_cache_key("tt1:1:1", ""), skip_cache_key("tt1:1:1", "client"));
+    }
+
+    fn ts(at: f64, name: &str) -> AnimeSkipTimestamp {
+        AnimeSkipTimestamp { at, r#type: AnimeSkipTimestampType { name: name.to_string() } }
+    }
+
+    fn anime(start_time: f64, end_time: f64, r#type: &str) -> SkipInterval {
+        interval(start_time, end_time, r#type, "animeskip")
+    }
+
+    #[test]
+    fn a_lone_opening_or_recap_without_an_end_is_dropped() {
+        assert!(to_anime_skip_intervals(&[ts(22.0, "Intro")], Some(1430.0)).is_empty());
+        assert!(to_anime_skip_intervals(&[ts(0.0, "Recap")], Some(1430.0)).is_empty());
+    }
+
+    #[test]
+    fn trailing_credits_run_to_the_end_only_late_in_the_episode() {
+        let full = to_anime_skip_intervals(&[ts(0.0, "Intro"), ts(90.0, "Canon"), ts(1300.0, "Credits")], Some(1430.0));
+        assert_eq!(full, vec![anime(0.0, 90.0, "op"), anime(1300.0, f64::MAX, "ed")]);
+        assert_eq!(
+            to_anime_skip_intervals(&[ts(1300.0, "Mixed Credits")], Some(1430.0)),
+            vec![anime(1300.0, f64::MAX, "mixed-ed")]
+        );
+        assert!(to_anime_skip_intervals(&[ts(22.0, "Credits")], Some(1430.0)).is_empty());
+        assert_eq!(to_anime_skip_intervals(&[ts(1300.0, "Credits")], None), vec![anime(1300.0, f64::MAX, "ed")]);
+    }
+
+    #[test]
+    fn segments_end_where_the_next_marker_starts() {
+        let markers = [ts(1300.0, "Credits"), ts(90.0, "Canon"), ts(1390.0, "Preview"), ts(0.0, "Recap"), ts(30.0, "New Intro")];
+        assert_eq!(
+            to_anime_skip_intervals(&markers, Some(1430.0)),
+            vec![anime(0.0, 30.0, "recap"), anime(30.0, 90.0, "op"), anime(1300.0, 1390.0, "ed")]
+        );
+        let duplicated = [ts(10.0, "Intro"), ts(10.0, "Canon"), ts(100.0, "Credits"), ts(200.0, "Canon")];
+        assert_eq!(to_anime_skip_intervals(&duplicated, Some(1430.0)), vec![anime(100.0, 200.0, "ed")]);
+    }
+
+    fn episode(timestamps: &[AnimeSkipTimestamp]) -> AnimeSkipEpisode {
+        AnimeSkipEpisode { number: Some("1042".to_string()), base_duration: Some(1430.0), timestamps: Some(timestamps.to_vec()) }
+    }
+
+    #[test]
+    fn the_entry_covering_the_most_categories_wins() {
+        let best = best_anime_skip_intervals(&[
+            episode(&[ts(974.0, "Intro")]),
+            episode(&[ts(13.0, "Intro"), ts(130.0, "Canon")]),
+            episode(&[
+                ts(0.0, "Intro"),
+                ts(130.0, "Recap"),
+                ts(300.0, "Canon"),
+                ts(1300.0, "Credits"),
+                ts(1395.0, "Preview"),
+            ]),
+        ]);
+        let types: Vec<&str> = best.iter().map(|it| it.r#type.as_str()).collect();
+        assert_eq!(types, vec!["op", "recap", "ed"]);
+    }
+
+    #[test]
+    fn more_segments_break_a_tie_and_the_earlier_entry_wins_a_full_tie() {
+        let two = episode(&[ts(0.0, "Intro"), ts(30.0, "Canon"), ts(600.0, "Mixed Intro"), ts(650.0, "Canon")]);
+        let one = episode(&[ts(10.0, "Intro"), ts(100.0, "Canon")]);
+        let other = episode(&[ts(20.0, "Intro"), ts(110.0, "Canon")]);
+        assert_eq!(best_anime_skip_intervals(&[one.clone(), two]).len(), 2);
+        let best = best_anime_skip_intervals(&[one, other]);
+        assert_eq!(best.len(), 1);
+        assert_eq!(best[0].start_time, 10.0);
+    }
+
+    #[test]
+    fn no_usable_entry_gives_no_segments() {
+        assert!(best_anime_skip_intervals(&[episode(&[ts(22.0, "Intro")]), episode(&[])]).is_empty());
+    }
+}

@@ -344,3 +344,98 @@ impl DataSaverDesktopAccess {
         bitrate_choices_kbps(tier)
     }
 }
+
+/// Ports of DataSaverStreamRankingTest and the playback half of DataUsePresetTest.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn balanced() -> DataSaverPlaybackConfig {
+        DataSaverPlaybackConfig { enabled: true, ..Default::default() }.with_data_use(DataUsePreset::BALANCED)
+    }
+
+    /// A stream whose file averages `mbps` over an hour.
+    fn stream(title: &str, mbps: f64) -> StreamItem {
+        let party: crate::social::PartyStream = serde_json::from_value(serde_json::json!({
+            "media_key": "movie|tt1||",
+            "url": format!("https://example.com/{title}.mkv"),
+            "name": title,
+            "addon_name": "Test",
+            "addon_id": "test",
+            "video_size": (mbps * 1_000_000.0 / 8.0 * 3_600.0) as i64,
+        }))
+        .unwrap();
+        party.to_stream_item()
+    }
+
+    fn order(streams: &[StreamItem], max: StreamResolutionTier) -> Vec<Option<String>> {
+        let targets = balanced();
+        data_saver_stream_ranking::order(streams.to_vec(), &|tier| targets.target_for(tier), Some(3_600), max)
+            .into_iter()
+            .map(|s| s.name)
+            .collect()
+    }
+
+    fn names(streams: &[&StreamItem]) -> Vec<Option<String>> {
+        streams.iter().map(|s| s.name.clone()).collect()
+    }
+
+    #[test]
+    fn a_level_scales_every_resolution_and_is_recognised_again() {
+        let defaults = DataSaverPlaybackConfig::default();
+        assert_eq!(defaults.data_use_preset(), DataUsePreset::LOW);
+        assert_eq!(defaults.with_data_use(DataUsePreset::LOW), defaults);
+        assert_eq!(defaults.target_for(StreamResolutionTier::FHD_1080), 4_000);
+        assert_eq!(defaults.target_for(StreamResolutionTier::HD_720), 2_000);
+        let edited = defaults.with_target(StreamResolutionTier::HD_720, 4_000);
+        assert_eq!(edited.data_use_preset(), DataUsePreset::CUSTOM);
+        assert_eq!(edited.with_data_use(DataUsePreset::CUSTOM).target_for(StreamResolutionTier::HD_720), 4_000);
+        let custom = defaults.with_data_use(DataUsePreset::CUSTOM);
+        assert_eq!(custom.target_for(StreamResolutionTier::FHD_1080), 6_000);
+        assert_eq!(custom.target_for(StreamResolutionTier::HD_720), 3_000);
+        // The 480p value has no setting, so it never makes a level Custom.
+        assert_eq!(balanced().with_target(StreamResolutionTier::SD, 4_000).data_use_preset(), DataUsePreset::BALANCED);
+    }
+
+    #[test]
+    fn the_list_hides_files_well_over_their_target() {
+        let rules = balanced().list_filter(DownloadFilterConfig { bitrate_limit_enabled: false, ..Default::default() });
+        assert!(rules.bitrate_limit_enabled);
+        assert_eq!(rules.tier_bitrate_kbps(StreamResolutionTier::FHD_1080), 9_000);
+        assert_eq!(rules.tier_bitrate_kbps(StreamResolutionTier::HD_720), 4_500);
+    }
+
+    #[test]
+    fn picks_the_file_closest_to_the_target() {
+        let max = StreamResolutionTier::FHD_1080;
+        let remux = stream("Movie.1080p.BluRay.REMUX.x264", 30.0);
+        let near = stream("Movie.1080p.WEB-DL.x264", 6.5);
+        let small = stream("Movie.1080p.WEB-DL.x264.Small", 2.0);
+        assert_eq!(order(&[remux.clone(), near.clone(), small.clone()], max), names(&[&near, &small, &remux]));
+        // HEVC is held to a lower target than H.264.
+        let hevc = stream("Movie.1080p.WEB-DL.x265", 3.6);
+        let hevc_big = stream("Movie.1080p.WEB-DL.x265.Big", 6.0);
+        assert_eq!(order(&[hevc_big.clone(), hevc.clone()], max), names(&[&hevc, &hevc_big]));
+    }
+
+    #[test]
+    fn prefers_the_maximum_resolution_and_leaves_out_higher_and_untagged_files() {
+        let uhd = stream("Movie.2160p.WEB-DL.x265", 6.0);
+        let untagged = stream("Movie.WEB-DL.x264", 6.0);
+        let sd = stream("Movie.480p.WEB-DL.x264", 2.0);
+        let hd = stream("Movie.720p.WEB-DL.x264", 6.0);
+        let fhd = stream("Movie.1080p.WEB-DL.x264", 12.0);
+        let all = [uhd, untagged, sd.clone(), hd.clone(), fhd.clone()];
+        assert_eq!(order(&all, StreamResolutionTier::FHD_1080), names(&[&fhd, &hd, &sd]));
+        assert_eq!(order(&all, StreamResolutionTier::HD_720), names(&[&hd, &sd]));
+    }
+
+    #[test]
+    fn files_without_a_size_come_after_sized_ones() {
+        let mut unsized_stream = stream("Movie.1080p.WEB-DL", 1.0);
+        unsized_stream.behavior_hints.video_size = None;
+        let sized = stream("Movie.1080p.WEB-DL.x264", 20.0);
+        let out = order(&[unsized_stream.clone(), sized.clone()], StreamResolutionTier::FHD_1080);
+        assert_eq!(out, names(&[&sized, &unsized_stream]));
+    }
+}

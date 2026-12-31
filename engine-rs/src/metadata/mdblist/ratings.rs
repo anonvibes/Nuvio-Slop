@@ -369,3 +369,60 @@ impl MdbListMetadataService {
         self.repository.clear_cache();
     }
 }
+
+/// Kotlin `MdbListRatingsDecoderTest`.
+#[cfg(test)]
+mod decoder_tests {
+    use super::*;
+
+    fn ratings(list: &[(&str, f64)]) -> Vec<MetaExternalRating> {
+        list.iter().map(|(source, value)| MetaExternalRating { source: (*source).into(), value: *value, is_certified: false }).collect()
+    }
+
+    #[test]
+    fn invalid_values_and_unknown_sources_are_skipped() {
+        let parsed = parse_mdb_list_ratings(r#"{"ratings":[
+            {"source":"imdb","value":null},{"source":"imdb","value":11},{"source":"imdb","value":0,"score":99},
+            {"source":"tmdb","value":101},{"source":"tmdb","value":76,"score":90},
+            {"source":"trakt","value":-1},{"source":"trakt","value":80},
+            {"source":"letterboxd","value":5.1},{"source":"letterboxd","value":-1,"score":82},{"source":"letterboxd","value":4.1,"score":82},
+            {"source":"myanimelist","value":10.1},{"source":"myanimelist","value":8.3},
+            {"source":"metacritic","score":75},{"source":"metacriticuser","value":8.5}]}"#)
+        .expect("ratings");
+        assert_eq!(parsed, ratings(&[("imdb", 0.0), ("tmdb", 76.0), ("trakt", 80.0), ("letterboxd", 4.1), ("mal", 8.3)]));
+    }
+
+    #[test]
+    fn batch_ids_come_in_current_and_legacy_forms() {
+        let parsed = parse_mdb_list_ratings_batch(r#"[
+            {"imdb_id":"tt1","ratings":[{"source":"imdb","value":1}]},
+            {"imdbid":"tt2","ratings":[{"source":"imdb","value":2}]},
+            {"ids":{"imdb":"tt3","tmdb":3,"mal":null},"ratings":[{"source":"imdb","value":3}]},
+            {"id":4,"ratings":[{"source":"imdb","value":4}]}]"#)
+        .expect("batch");
+        assert_eq!(parsed.len(), 3);
+        for (id, value) in [("tt1", 1.0), ("tt2", 2.0), ("tt3", 3.0)] {
+            assert_eq!(parsed[id], ratings(&[("imdb", value)]));
+        }
+    }
+
+    #[test]
+    fn source_aliases_do_not_duplicate() {
+        let parsed = parse_mdb_list_ratings(r#"{"ratings":[{"source":"popcorn","value":81},{"source":"tomatoesaudience","value":81},
+            {"source":"audience","value":81},{"source":"mal","value":8.0},{"source":"myanimelist","value":8.0}]}"#)
+        .expect("ratings");
+        assert_eq!(parsed, ratings(&[("audience", 81.0), ("mal", 8.0)]));
+    }
+
+    #[test]
+    fn letterboxd_uses_its_five_point_scale() {
+        for (value, score, expected) in [(8.0, 80, 4.0), (2.4, 24, 1.2), (4.0, 80, 4.0)] {
+            let body = format!(r#"{{"ratings":[{{"source":"letterboxd","value":{value},"score":{score}}}]}}"#);
+            assert_eq!(parse_mdb_list_ratings(&body).expect("ratings"), ratings(&[("letterboxd", expected)]));
+        }
+        let single = parse_mdb_list_ratings(r#"{"ids":{"imdb":"tt0073195"},"ratings":[{"source":"letterboxd","value":3.9,"score":78}]}"#).expect("single");
+        let batch = parse_mdb_list_ratings_batch(r#"[{"ids":{"imdb":"tt0073195"},"ratings":[{"source":"letterboxd","value":7.8,"score":78}]}]"#).expect("batch");
+        assert_eq!(single, ratings(&[("letterboxd", 3.9)]));
+        assert_eq!(batch["tt0073195"], single);
+    }
+}

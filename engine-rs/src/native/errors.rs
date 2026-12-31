@@ -5,6 +5,8 @@ use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use regex::{Regex, RegexBuilder};
 
+use crate::player_settings::{http_status_explanation, mpv_error_message};
+
 const MPV_ERROR_LOG_LINES: usize = 6;
 const MPV_LOG_LEVEL_ERROR: i32 = 20;
 const MPV_LOG_LEVEL_WARN: i32 = 30;
@@ -268,11 +270,15 @@ fn prepend_status_explanation(status_explanation: &str, technical: &str, fallbac
 /// English fallback for Res.string.player_unable_to_play_stream. The player runtime may localize.
 pub const UNABLE_TO_PLAY_STREAM: &str = "Unable to play this stream.";
 
-/// mpvEndFileErrorMessage without the localized explanations (the player runtime owns strings): the
-/// technical text the error screen shows under them.
+/// mpvEndFileErrorMessage with mpvErrorMessage folded in (no codec context on desktop): the reason
+/// for the HTTP status or for the failure kind, in English, above mpv's technical text.
 pub fn mpv_end_file_error_message(error_code: i32, log_line: Option<&str>) -> String {
     let file_error = mpv_error_text(error_code);
-    mpv_direct_error_message(Some(&file_error), log_line, UNABLE_TO_PLAY_STREAM, "", "")
+    let (http, status) = match mpv_http_status_code(log_line) {
+        Some(code) => (http_status_explanation(code).unwrap_or_default().to_string(), String::new()),
+        None => (String::new(), mpv_error_message(Some(&file_error), log_line)),
+    };
+    mpv_direct_error_message(Some(&file_error), log_line, UNABLE_TO_PLAY_STREAM, &http, &status)
 }
 
 /// mpvDiagnosticLogLine: warnings and errors for the log, URLs hidden.
@@ -308,7 +314,10 @@ mod tests {
         log.on_log("ffmpeg", 20, "HTTP error 403 Forbidden https://x.example/a");
         assert_eq!(mpv_http_status_code(log.log_line().as_deref()), Some(403));
         let message = mpv_end_file_error_message(-13, log.log_line().as_deref());
-        assert!(message.starts_with("HTTP 403 Forbidden [loading failed]"), "{message}");
+        assert_eq!(
+            message,
+            "The stream source is blocked or restricted. Try a different source.\n\nHTTP 403 Forbidden [loading failed]"
+        );
     }
 
     #[test]
@@ -317,3 +326,7 @@ mod tests {
         assert!(message.contains("unrecognized file format"), "{message}");
     }
 }
+
+#[cfg(test)]
+#[path = "errors_tests.rs"]
+mod ported_tests;

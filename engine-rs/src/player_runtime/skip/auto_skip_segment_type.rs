@@ -112,3 +112,63 @@ pub fn intervals_at_seek_positions(intervals: &[SkipInterval], from_ms: i64, to_
         .cloned()
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    //! AutoSkipSegmentTypeTest.kt
+    use super::*;
+    use crate::player_runtime::skip::{internal_skip_action, InternalSkipAction};
+
+    fn interval(start_time: f64, end_time: f64, r#type: &str) -> SkipInterval {
+        SkipInterval { start_time, end_time, r#type: r#type.to_string(), provider: "introdb".to_string() }
+    }
+
+    #[test]
+    fn maps_supported_interval_aliases() {
+        use AutoSkipSegmentType as T;
+        assert_eq!(T::from_skip_interval_type("opening"), Some(T::Intro));
+        assert_eq!(T::from_skip_interval_type("mixed-op"), Some(T::Intro));
+        assert_eq!(T::from_skip_interval_type("recap"), Some(T::Recap));
+        assert_eq!(T::from_skip_interval_type("ending"), Some(T::Outro));
+        assert_eq!(T::from_skip_interval_type("credits"), Some(T::Outro));
+        assert_eq!(T::from_skip_interval_type("preview"), None);
+    }
+
+    #[test]
+    fn the_interval_key_holds_provider_type_and_bounds() {
+        assert_eq!(auto_skip_key(&interval(12.5, 96.0, "intro")), "introdb:intro:12.5:96.0");
+    }
+
+    #[test]
+    fn resumed_playback_consumes_only_intervals_already_passed() {
+        let intro = interval(0.0, 90.0, "intro");
+        let outro = interval(1_200.0, 1_260.0, "outro");
+        let completed = auto_skip_keys_completed_by(&[intro.clone(), outro], 600_000);
+        assert_eq!(completed, HashSet::from([auto_skip_key(&intro)]));
+        assert!(auto_skip_keys_completed_by(&[intro], 0).is_empty());
+    }
+
+    #[test]
+    fn movie_credits_skip_to_the_post_credits_scene() {
+        let credits = interval(900.0, 960.0, "movie-credits");
+        let scene = interval(970.0, 1_000.0, "post-credits");
+        let both = [credits.clone(), scene.clone()];
+        assert!(should_auto_skip(&credits, &HashSet::from([AutoSkipSegmentType::MovieCredits])));
+        assert!(!should_auto_skip(&credits, &HashSet::from([AutoSkipSegmentType::Outro])));
+        assert_eq!(
+            internal_skip_action(&credits, &both, 1_020_000),
+            Some(InternalSkipAction { target_ms: 970_000, skips_to_post_credits: true })
+        );
+        assert_eq!(internal_skip_action(&scene, &both, 1_020_000), None);
+        let every: HashSet<AutoSkipSegmentType> = AutoSkipSegmentType::ENTRIES.into_iter().collect();
+        assert!(!should_auto_skip(&scene, &every));
+    }
+
+    #[test]
+    fn seeking_back_into_credits_consumes_the_interval() {
+        let credits = interval(900.0, 960.0, "movie-credits");
+        let both = [credits.clone(), interval(970.0, 1_000.0, "post-credits")];
+        assert_eq!(intervals_at_seek_positions(&both, 980_000, 930_000), vec![credits]);
+        assert!(intervals_at_seek_positions(&both, 980_000, 990_000).is_empty());
+    }
+}

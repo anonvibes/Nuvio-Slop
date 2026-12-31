@@ -224,3 +224,70 @@ pub fn expand_extra_watched_keys(groups: &[StoredWatchedAliasGroup]) -> BTreeSet
     }
     out
 }
+
+/// Kotlin `StoredWatchedPayloadTest`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(season: i32, episode: i32, marked: i64) -> WatchedItem {
+        WatchedItem {
+            id: "tt1234567".into(),
+            r#type: "series".into(),
+            name: "Show".into(),
+            poster: Some("poster".into()),
+            release_info: Some("2026".into()),
+            season: Some(season),
+            episode: Some(episode),
+            video_id: Some(format!("video-{episode}")),
+            tracking_provider_id: Some("simkl".into()),
+            tracking_provider_item_id: Some("123".into()),
+            tracking_source_url: Some("https://simkl.invalid/tv/123".into()),
+            marked_at_epoch_ms: marked,
+        }
+    }
+
+    #[test]
+    fn a_legacy_payload_has_no_provider_snapshots() {
+        let restored: StoredWatchedPayload = serde_json::from_str("{\"items\":[]}").expect("legacy");
+        assert!(restored.provider_payloads.is_empty());
+    }
+
+    #[test]
+    fn provider_snapshots_round_trip() {
+        let provider = StoredProviderWatchedPayload {
+            items: vec![item(1, 1, 1_000)],
+            fully_watched_series_keys: BTreeSet::from(["series:tt7654321:-1:-1".to_string()]),
+            extra_watched_keys: BTreeSet::from(["movie:tmdb:123:-1:-1".to_string()]),
+            dirty_watched_keys: BTreeSet::from(["movie:tt1234567:-1:-1".to_string()]),
+            ..Default::default()
+        };
+        let payload = StoredWatchedPayload {
+            provider_payloads: BTreeMap::from([("simkl".to_string(), provider.clone())]),
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&payload).expect("encode");
+        let restored: StoredWatchedPayload = serde_json::from_str(&text).expect("decode");
+        assert_eq!(restored.provider_payloads.get("simkl"), Some(&provider));
+    }
+
+    #[test]
+    fn compact_items_keep_all_metadata() {
+        let items = vec![item(1, 1, 1_000), item(1, 2, 2_000)];
+        let groups = compact_provider_watched_items(&items);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(expand_provider_watched_items(&groups), items);
+    }
+
+    #[test]
+    fn compact_extra_keys_round_trip_ids_with_colons() {
+        let keys = vec![
+            watched_item_key("series", "tmdb:123", Some(1), Some(1)),
+            watched_item_key("series", "tmdb:123", Some(1), Some(2)),
+            watched_item_key("series", "simkl:456", Some(1), Some(1)),
+            watched_item_key("movie", "tmdb:789", None, None),
+        ];
+        let restored = expand_extra_watched_keys(&compact_extra_watched_keys(&keys));
+        assert_eq!(restored, keys.into_iter().collect::<BTreeSet<_>>());
+    }
+}

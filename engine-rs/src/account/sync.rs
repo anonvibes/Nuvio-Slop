@@ -1973,3 +1973,179 @@ impl MediaServerSync {
             && app.account.profile_repository.active_profile_id() == profile_id
     }
 }
+
+/// Ports of ProfileSettingsGuardTest, ProfileSettingsCredentialPolicyTest, UnsentSettingsPolicyTest and
+/// ProviderCredentialModelsTest (the parts that need no server).
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn map(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().expect("object")
+    }
+
+    #[test]
+    fn guard_refuses_an_old_answer_after_leaving_and_returning_to_a_profile() {
+        let profile = Cell::new(1);
+        let guard = ProfileSettingsGuard::new();
+        let (token, _) = guard.capture(|| profile.get(), || "profile-1-settings");
+        guard.switching(|| profile.set(2));
+        guard.switching(|| profile.set(1));
+        assert!(guard.run_if_current(token, || profile.get(), || ()).is_none());
+    }
+
+    #[test]
+    fn guard_commits_only_the_current_profile() {
+        let profile = Cell::new(1);
+        let guard = ProfileSettingsGuard::new();
+        let (old, _) = guard.capture(|| profile.get(), || "A");
+        guard.switching(|| profile.set(2));
+        assert!(guard.run_if_current(old, || profile.get(), || ()).is_none());
+        let (current, value) = guard.capture(|| profile.get(), || "B");
+        assert_eq!(guard.run_if_current(current, || profile.get(), || value), Some("B"));
+    }
+
+    #[test]
+    fn older_blobs_keep_configured_switches_but_explicit_false_wins() {
+        for (feature, enabled, module) in [
+            (TMDB_FEATURE, "tmdb_enabled", "tmdb_use_credits"),
+            (MDBLIST_FEATURE, "mdblist_enabled", "mdblist_use_tomatoes"),
+            (DEBRID_FEATURE, "debrid_enabled", "debrid_cloud_library_enabled"),
+            (PLAYER_FEATURE, "animeskip_enabled", "skip_intro_enabled"),
+        ] {
+            let local = map(json!({ enabled: encode_sync_boolean(true), module: encode_sync_boolean(false) }));
+            assert_eq!(preserving_local_profile_credentials(feature, Map::new(), local.clone()), local, "{feature}");
+            let remote = map(json!({ enabled: encode_sync_boolean(false) }));
+            let merged = preserving_local_profile_credentials(feature, remote, local);
+            assert_eq!(decode_sync_boolean(&merged, enabled), Some(false), "{feature}");
+            assert_eq!(decode_sync_boolean(&merged, module), Some(false), "{feature}");
+        }
+    }
+
+    #[test]
+    fn credentials_never_travel_with_profile_settings() {
+        let payload = map(json!({
+            "debrid_enabled": true, "debrid_torbox_api_key": "secret", "debrid_premiumize_api_key": "secret",
+        }));
+        assert_eq!(without_profile_credentials(DEBRID_FEATURE, payload), map(json!({ "debrid_enabled": true })));
+
+        let remote = map(json!({ "mdblist_enabled": true, "mdblist_api_key": "remote" }));
+        let merged = preserving_local_profile_credentials(MDBLIST_FEATURE, remote, map(json!({ "mdblist_api_key": "local" })));
+        assert_eq!(merged.get("mdblist_api_key"), Some(&json!("local")));
+        assert_eq!(merged.get("mdblist_enabled"), Some(&json!(true)));
+
+        let remote = map(json!({ "tmdb_enabled": true, "tmdb_api_key": "remote" }));
+        let local = map(json!({ "tmdb_api_key": "local" }));
+        let merged = preserving_local_profile_credentials(TMDB_FEATURE, remote, local.clone());
+        assert!(!merged.contains_key("tmdb_api_key"));
+        assert_eq!(merged.get("tmdb_enabled"), Some(&json!(true)));
+        assert!(!without_profile_credentials(TMDB_FEATURE, local).contains_key("tmdb_api_key"));
+    }
+
+    fn edited_at() -> i64 {
+        iso_to_millis("2026-01-02T12:00:00Z").unwrap()
+    }
+
+    #[test]
+    fn the_newer_settings_change_wins() {
+        let edited = Some(edited_at());
+        assert!(keep_unsent_settings(edited, Some("2026-01-02T11:00:00.123456+00:00"), true));
+        assert!(!keep_unsent_settings(edited, Some("2026-01-02T13:00:00.123456+00:00"), true));
+        assert!(keep_unsent_settings(edited, None, true));
+        assert!(keep_unsent_settings(edited, Some("not a time"), true));
+        assert!(keep_unsent_settings(None, None, true));
+        assert!(!keep_unsent_settings(None, Some("2026-01-02T13:00:00Z"), true));
+        assert!(keep_unsent_settings(None, Some("2026-01-02T13:00:00Z"), false));
+        assert!(keep_unsent_settings(edited, Some("2026-01-02T13:00:00Z"), false));
+        assert_eq!(pending_settings_edited_at(Some("1234:-99")), Some(1234));
+        assert_eq!(pending_settings_edited_at(None), None);
+    }
+
+    #[test]
+    fn each_setting_keeps_the_side_that_changed_it() {
+        let base = json!({"theme": {"name": "a", "amoled": false}, "layout": "x", "old": 1});
+        let local = json!({"theme": {"name": "b", "amoled": false}, "layout": "x", "old": 1});
+        let remote = json!({"theme": {"name": "a", "amoled": true}, "layout": "y", "new": 2});
+        assert_eq!(
+            merge_settings(&base, &local, &remote, false),
+            json!({"theme": {"name": "b", "amoled": true}, "layout": "y", "new": 2})
+        );
+
+        let base = json!({"layout": "x"});
+        let local = json!({"layout": "mine"});
+        let remote = json!({"layout": "theirs"});
+        assert_eq!(merge_settings(&base, &local, &remote, true), local);
+        assert_eq!(merge_settings(&base, &local, &remote, false), remote);
+        assert_eq!(reconcile_settings(None, &local, &remote, true), remote);
+    }
+
+    fn group(text: &str) -> Value {
+        json!({ "payload": text })
+    }
+
+    fn parsed(value: &Value) -> Value {
+        serde_json::from_str(value["payload"].as_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn options_saved_together_as_text_are_merged_one_by_one() {
+        let base = group(r#"{"visible":true,"style":"wide","sort":"a"}"#);
+        let local = group(r#"{"visible":false,"style":"wide","sort":"mine"}"#);
+        let remote = group(r#"{"visible":true,"style":"poster","sort":"theirs"}"#);
+        assert_eq!(
+            parsed(&merge_settings(&base, &local, &remote, true)),
+            json!({"visible": false, "style": "poster", "sort": "mine"})
+        );
+        assert_eq!(
+            parsed(&merge_settings(&base, &local, &remote, false)),
+            json!({"visible": false, "style": "poster", "sort": "theirs"})
+        );
+        // Text that is not a group of options is one setting.
+        let base = group("");
+        let local = group(r#"{"sort":"mine"}"#);
+        let remote = group(r#"{"sort":"theirs"}"#);
+        assert_eq!(merge_settings(&base, &local, &remote, true), local);
+        assert_eq!(merge_settings(&base, &local, &remote, false), remote);
+    }
+
+    fn credentials(values: &[(&str, &'static str, &str)]) -> ProviderCredentialSnapshot {
+        ProviderCredentialSnapshot {
+            profile_id: 2,
+            values: values
+                .iter()
+                .map(|(provider, field, value)| ProviderCredentialValue {
+                    provider: provider.to_string(),
+                    field: *field,
+                    value: value.to_string(),
+                })
+                .collect(),
+        }
+    }
+
+    fn row(provider: &str, json: Value) -> SupabaseProviderCredential {
+        SupabaseProviderCredential { provider: provider.to_string(), credential_json: map(json) }
+    }
+
+    fn values(snapshot: &ProviderCredentialSnapshot) -> Vec<&str> {
+        snapshot.values.iter().map(|v| v.value.as_str()).collect()
+    }
+
+    #[test]
+    fn remote_credentials_replace_the_cached_ones() {
+        let local = credentials(&[("debrid:torbox", "api_key", "local-torbox"), ("animeskip", "client_id", "local-anime")]);
+        let rows = [
+            row("DEBRID:TORBOX", json!({"api_key": "remote"})),
+            row("animeskip", json!({"client_id": "remote"})),
+            row("unsupported", json!({"api_key": "ignored"})),
+        ];
+        assert_eq!(values(&local.merge_remote(&rows, false).unwrap()), ["remote", "remote"]);
+        assert_eq!(values(&local.merge_remote(&rows[..1], false).unwrap()), ["remote", ""]);
+        assert_eq!(values(&local.merge_remote(&[], false).unwrap()), ["", ""]);
+        // A blank remote value is a clear tombstone.
+        let cleared = [row("debrid:torbox", json!({"api_key": ""}))];
+        assert_eq!(values(&local.merge_remote(&cleared, true).unwrap()), ["", "local-anime"]);
+        // Desktop keeps saved keys when the cloud has no row at all.
+        assert_eq!(local.merge_remote(&[], true).unwrap(), local);
+    }
+}

@@ -33,7 +33,15 @@ pub mod subtitle_speech_track;
 pub mod subtitle_sync_status;
 
 #[cfg(test)]
+pub(crate) mod test_random;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_asr;
+#[cfg(test)]
+mod tests_engine;
+#[cfg(test)]
+mod tests_lock;
 
 pub use audio_sync_platform::{
     audio_sync_iso3_language, ensure_audio_sync_initialized, AUDIO_SYNC_SETTINGS_STORE,

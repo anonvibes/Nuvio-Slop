@@ -34,3 +34,39 @@ pub fn resolve_skip_interval_lookup(video_id: Option<&str>, season: Option<i32>,
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    //! SkipIntervalLookupTest.kt
+    use super::*;
+
+    #[test]
+    fn resolves_imdb_episode_from_player_metadata() {
+        assert_eq!(
+            resolve_skip_interval_lookup(Some("tt1234567:2:4"), Some(2), Some(4)),
+            Some(SkipIntervalLookup::Imdb { imdb_id: "tt1234567".to_string(), season: 2, episode: 4 })
+        );
+    }
+
+    #[test]
+    fn resolves_mal_and_kitsu_episodes() {
+        assert_eq!(
+            resolve_skip_interval_lookup(Some("mal:62322:4"), Some(1), None),
+            Some(SkipIntervalLookup::Mal { mal_id: "62322".to_string(), episode: 4 })
+        );
+        assert_eq!(
+            resolve_skip_interval_lookup(Some("mal:63375:1:5"), Some(1), Some(5)),
+            Some(SkipIntervalLookup::Mal { mal_id: "63375".to_string(), episode: 5 })
+        );
+        assert_eq!(
+            resolve_skip_interval_lookup(Some("kitsu:12345:8"), None, None),
+            Some(SkipIntervalLookup::Kitsu { kitsu_id: "12345".to_string(), episode: 8 })
+        );
+    }
+
+    #[test]
+    fn rejects_unsupported_or_incomplete_ids() {
+        assert_eq!(resolve_skip_interval_lookup(Some("tmdb:123"), Some(1), Some(2)), None);
+        assert_eq!(resolve_skip_interval_lookup(Some("mal:62322"), Some(1), None), None);
+    }
+}

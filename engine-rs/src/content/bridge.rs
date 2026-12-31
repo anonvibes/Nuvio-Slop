@@ -237,9 +237,8 @@ async fn dispatch(app: &Arc<App>, method: &str, params: Params) -> Reply {
         }
         "calendar.snapshot" => {
             app.content.calendar_repository.open();
-            let snapshot = calendar_snapshot(app);
-            app.core.bridge.emit("calendar", snapshot.clone());
-            Ok(snapshot)
+            // The runtime publishes the "calendar" topic after the call, as for every feature method.
+            Ok(calendar_snapshot(app))
         }
         _ => Err(BridgeError::failed(format!("Unknown method: {method}"))),
     }

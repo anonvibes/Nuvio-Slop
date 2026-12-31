@@ -1433,3 +1433,30 @@ impl ServerProvider for MediaBrowserProvider {
         Ok(())
     }
 }
+
+/// Port of the address half of MediaBrowserConnectionTest.
+#[cfg(test)]
+mod address_tests {
+    use super::normalize_server_address;
+
+    #[test]
+    fn addresses_are_normalized_and_bad_ones_refused() {
+        let plain = |input: &str| normalize_server_address(input, "");
+        assert_eq!(plain("192.168.1.10:8096").as_deref(), Some("http://192.168.1.10:8096"));
+        assert_eq!(plain(" https://media.example.com/jellyfin/ ").as_deref(), Some("https://media.example.com/jellyfin"));
+        assert_eq!(
+            plain("https://media.example.com/jellyfin/web/index.html").as_deref(),
+            Some("https://media.example.com/jellyfin")
+        );
+        assert_eq!(plain("http://host:8096/web/?x=1#/home").as_deref(), Some("http://host:8096"));
+        assert_eq!(plain("https://media.example.com/emby").as_deref(), Some("https://media.example.com/emby"));
+        assert_eq!(
+            normalize_server_address("https://media.example.com/emby/web/index.html", "/emby").as_deref(),
+            Some("https://media.example.com")
+        );
+        assert_eq!(normalize_server_address("http://host:8096/EMBY/", "/emby").as_deref(), Some("http://host:8096"));
+        for bad in ["", "ftp://host", "https://user:secret@host"] {
+            assert_eq!(plain(bad), None, "{bad}");
+        }
+    }
+}

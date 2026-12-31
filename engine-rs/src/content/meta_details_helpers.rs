@@ -837,3 +837,222 @@ pub fn parse_runtime_minutes(raw_runtime: Option<&str>) -> Option<i32> {
     }
     DIGITS.captures(value).and_then(|m| m[1].parse::<i32>().ok())
 }
+
+/// Kotlin `MetaDetailsParserTest`.
+#[cfg(test)]
+mod parser_tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    fn parse(payload: Value) -> MetaDetails {
+        MetaDetailsParser::parse(&payload.to_string()).expect("meta")
+    }
+    fn show(extra: Value) -> MetaDetails {
+        let mut meta = json!({"id": "show", "type": "series", "name": "Show"});
+        for (key, value) in extra.as_object().expect("object") {
+            meta[key.as_str()] = value.clone();
+        }
+        parse(json!({ "meta": meta }))
+    }
+
+    #[test]
+    fn episode_imdb_numbering_is_read_in_any_form() {
+        let result = show(json!({"videos": [
+            {"id": "kitsu:1:1", "title": "1", "season": 1, "episode": 1, "imdb_id": "tt123", "imdbSeason": 2, "imdbEpisode": 1},
+            {"id": "kitsu:1:2", "title": "2", "season": 1, "episode": 2, "imdb_id": " tt123 ", "imdbSeason": "2", "imdbEpisode": "2"},
+            {"id": "kitsu:1:3", "title": "3", "season": 1, "episode": 3, "imdb_id": 123, "imdbSeason": {"n": 2}, "imdbEpisode": 2.5},
+            {"id": "kitsu:1:4", "title": "4", "season": 1, "episode": 4, "imdb_id": "nm123", "imdbSeason": "S2", "imdbEpisode": -1},
+            {"id": "kitsu:1:5", "title": "5", "season": 1, "episode": 5},
+        ]}));
+        let ids: Vec<_> = result.videos.iter().map(|v| v.imdb_id.as_deref()).collect();
+        assert_eq!(ids, [Some("tt123"), Some("tt123"), None, None, None]);
+        assert_eq!(result.videos.iter().map(|v| v.imdb_season).collect::<Vec<_>>(), [Some(2), Some(2), None, None, None]);
+        assert_eq!(result.videos.iter().map(|v| v.imdb_episode).collect::<Vec<_>>(), [Some(1), Some(2), None, None, None]);
+    }
+
+    #[test]
+    fn null_meta_fails_and_a_bare_object_is_accepted() {
+        assert!(MetaDetailsParser::parse(r#"{"meta":null}"#).is_err());
+        let result = parse(json!({"id": "mal:62516", "type": "series", "name": "The Fragrant Flower Blooms with Dignity"}));
+        assert_eq!(result.id, "mal:62516");
+        assert_eq!(result.type_, "series");
+        assert_eq!(result.name, "The Fragrant Flower Blooms with Dignity");
+    }
+
+    #[test]
+    fn availability_and_default_video_are_read() {
+        let result = show(json!({"videos": [
+            {"id": "show:3:1", "title": "Episode 1", "season": 3, "episode": 1, "released": null, "available": false},
+            {"id": "show:1:1", "title": "Episode 1", "season": 1, "episode": 1},
+        ]}));
+        let availability = |id: &str| result.videos.iter().find(|v| v.id == id).map(|v| v.available);
+        assert_eq!(availability("show:3:1"), Some(false));
+        assert_eq!(availability("show:1:1"), Some(true));
+        let result = show(json!({"behaviorHints": {"defaultVideoId": "show:1:2"}}));
+        assert_eq!(result.default_video_id.as_deref(), Some("show:1:2"));
+    }
+
+    #[test]
+    fn episode_runtimes_become_minutes_and_bad_ones_keep_the_episode() {
+        let episode = |runtime: Value| {
+            let result = show(json!({"videos": [{"id": "show:1:1", "title": "Episode 1", "runtime": runtime}]}));
+            assert_eq!(result.videos.len(), 1);
+            result.videos[0].runtime
+        };
+        for (runtime, minutes) in [
+            (json!(45), 45), (json!("45"), 45), (json!(" 45 min "), 45), (json!("45 minutes"), 45), (json!("2h 5m"), 125),
+            (json!("1 hr 30 min"), 90), (json!("1 hour 30 minutes"), 90), (json!("2 HOURS"), 120), (json!("1:30"), 90),
+        ] {
+            assert_eq!(episode(runtime.clone()), Some(minutes), "{runtime}");
+        }
+        for runtime in [json!(null), json!(""), json!(" "), json!("unknown"), json!(true), json!({}), json!([])] {
+            assert_eq!(episode(runtime.clone()), None, "{runtime}");
+        }
+    }
+
+    #[test]
+    fn season_posters_map_specials_to_season_zero() {
+        let posters = |list: Value, videos: Value| {
+            show(json!({"app_extras": {"seasonPosters": list}, "videos": videos})).season_posters.into_iter().collect::<Vec<_>>()
+        };
+        let (one, three) = ("https://example.invalid/season-1.jpg", "https://example.invalid/season-3.jpg");
+        let specials = "https://example.invalid/specials.jpg";
+        let videos = json!([
+            {"id": "show:0:1", "title": "Special 1", "season": 0, "episode": 1},
+            {"id": "show:1:1", "title": "Episode 1", "season": 1, "episode": 1},
+        ]);
+        assert_eq!(posters(json!([one, null, three]), json!([])), [(1, one.to_string()), (3, three.to_string())]);
+        assert_eq!(posters(json!([specials, one]), videos.clone()), [(0, specials.to_string()), (1, one.to_string())]);
+        assert_eq!(posters(json!([one]), videos), [(1, one.to_string())]);
+    }
+
+    #[test]
+    fn certifications_are_deduplicated_and_fall_back() {
+        for (raw, expected) in [
+            ("PG / PG / PG / PG / PG", "PG"), ("PG / pg / PG-13 / PG / PG-13", "PG / PG-13"),
+            ("TV-Y7-FV / TV-Y7-FV", "TV-Y7-FV"), ("N/A", "N/A"),
+        ] {
+            assert_eq!(show(json!({"ageRating": raw})).age_rating.as_deref(), Some(expected), "{raw}");
+        }
+        for (extras, expected) in [
+            (json!({"certificationLocal": " PG / PG "}), "PG"),
+            (json!({"certificationLocal": " 16 ", "certification": "TV-MA"}), "16"),
+            (json!({"certificationLocal": " ", "certification": "PG-13"}), "PG-13"),
+        ] {
+            assert_eq!(show(json!({"app_extras": extras})).age_rating.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn a_landscape_poster_stands_in_for_a_missing_background() {
+        let result = show(json!({"landscapePoster": "https://img.invalid/landscape.jpg"}));
+        assert_eq!(result.background.as_deref(), Some("https://img.invalid/landscape.jpg"));
+    }
+}
+
+/// Kotlin `SeriesPlaybackResolverTest` (the explicit-content overload is not ported).
+#[cfg(test)]
+mod series_resolver_tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    const TODAY: &str = "2026-03-30";
+
+    fn video(id: &str, season: i32, episode: i32, released: &str) -> Value {
+        json!({"id": id, "title": id, "season": season, "episode": episode, "released": released})
+    }
+    fn show(videos: Vec<Value>, default_video_id: Option<&str>) -> MetaDetails {
+        serde_json::from_value(json!({"id": "show", "type": "series", "name": "Show", "videos": videos,
+            "defaultVideoId": default_video_id}))
+        .expect("meta")
+    }
+    fn progress(video_id: &str, season: i32, episode: i32, position: i64, duration: i64) -> WatchProgressEntry {
+        serde_json::from_value(json!({"contentType": "series", "parentMetaId": "show", "parentMetaType": "series",
+            "videoId": video_id, "title": "Show", "seasonNumber": season, "episodeNumber": episode,
+            "lastPositionMs": position, "durationMs": duration, "lastUpdatedEpochMs": 100}))
+        .expect("entry")
+    }
+    fn watched(season: i32, episode: i32, at: i64) -> WatchedItem {
+        serde_json::from_value(json!({"id": "show", "type": "series", "name": "Show", "season": season,
+            "episode": episode, "markedAtEpochMs": at}))
+        .expect("watched")
+    }
+    fn action(meta: &MetaDetails, entries: &[WatchProgressEntry], items: &[WatchedItem], furthest: bool, rewatch: bool)
+        -> (String, String, Option<i64>) {
+        let action = meta
+            .series_primary_action(entries, items, TODAY, furthest, false, &BTreeSet::new(), rewatch)
+            .expect("action");
+        (action.label, action.video_id, action.resume_position_ms)
+    }
+    fn expect(label: &str, video_id: &str, resume: Option<i64>) -> (String, String, Option<i64>) {
+        (label.to_string(), video_id.to_string(), resume)
+    }
+    fn three() -> Vec<Value> {
+        vec![video("ep1", 1, 1, "2026-03-01"), video("ep2", 1, 2, "2026-03-08"), video("ep3", 1, 3, "2026-03-15")]
+    }
+
+    #[test]
+    fn a_watched_series_restarts_at_the_first_episode() {
+        let meta = show(vec![
+            video("show:0:1", 0, 1, "2026-02-01"),
+            video("show:1:1", 1, 1, "2026-03-01"),
+            video("show:1:2", 1, 2, "2026-03-08"),
+        ], None);
+        let series: WatchedItem = serde_json::from_value(json!({"id": "show", "type": "series", "name": "Show", "markedAtEpochMs": 200})).expect("series");
+        let items = [series, watched(1, 1, 200), watched(1, 2, 200)];
+        assert_eq!(action(&meta, &[], &items, true, true), expect("Play S1 E1", "show:1:1", None));
+    }
+
+    #[test]
+    fn a_manual_mark_leads_to_the_next_episode() {
+        let meta = show(three(), None);
+        assert_eq!(action(&meta, &[], &[watched(1, 2, 123)], true, false), expect("Next Up • S1 E3", "show:1:3", None));
+        let resume = [progress("show:1:2", 1, 2, 1_000, 10_000)];
+        assert_eq!(action(&meta, &resume, &[watched(1, 2, 200)], true, true), expect("Next Up • S1 E3", "show:1:3", None));
+    }
+
+    #[test]
+    fn the_default_video_counts_only_when_nothing_was_watched() {
+        let meta = show(vec![
+            video("show:1:1", 1, 1, "2026-03-01"),
+            video("show:1:2", 1, 2, "2026-03-08"),
+            video("show:1:3", 1, 3, "2026-03-15"),
+        ], Some("show:1:2"));
+        assert_eq!(action(&meta, &[], &[], true, true), expect("Play S1 E2", "show:1:2", None));
+        let resume = [progress("show:1:1", 1, 1, 1_000, 10_000)];
+        let (label, video_id, _) = action(&meta, &resume, &[], true, false);
+        assert_eq!((label.as_str(), video_id.as_str()), ("Resume S1 E1", "show:1:1"));
+    }
+
+    #[test]
+    fn the_index_fallback_ignores_specials_and_unavailable_seasons_are_hidden() {
+        let meta = show(vec![
+            video("sp1", 0, 1, "2026-01-01"),
+            video("s1e1", 1, 1, "2026-01-08"),
+            video("s1e2", 1, 2, "2026-01-15"),
+            video("s2e1", 2, 1, "2026-01-22"),
+            video("s2e2", 2, 2, "2026-01-29"),
+        ], None);
+        let next = meta.next_released_episode_after(Some(1), Some(3), "2026-02-01").expect("next");
+        assert_eq!((next.id.as_str(), next.season, next.episode), ("s2e2", Some(2), Some(2)));
+
+        let meta = show(vec![
+            video("s1e1", 1, 1, "2026-01-01"),
+            json!({"id": "s3e1", "title": "Episode 1", "season": 3, "episode": 1, "available": false}),
+        ], None);
+        let filtered = filter_unavailable_future_seasons(&meta.videos, "2026-07-05");
+        assert_eq!(filtered.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["s1e1"]);
+    }
+
+    #[test]
+    fn an_older_episode_mark_only_drops_resume_in_recency_mode() {
+        let meta = show(
+            (1..=5).map(|e| video(&format!("s2e{e}"), 2, e, &format!("2026-02-{:02}", 1 + 7 * (e - 1).min(3)))).collect(),
+            None,
+        );
+        let resume = [progress("show:2:4", 2, 4, 15_000, 2_400_000)];
+        let marks = [watched(2, 2, 300)];
+        assert_eq!(action(&meta, &resume, &marks, true, false), expect("Resume S2 E4", "show:2:4", Some(15_000)));
+        assert_eq!(action(&meta, &resume, &marks, false, false), expect("Next Up • S2 E3", "show:2:3", None));
+    }
+}

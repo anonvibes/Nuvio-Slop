@@ -664,3 +664,16 @@ fn new_id(prefix: &str) -> String {
     }
     id
 }
+
+/// Port of ServerProfileDeviceIdTest.
+#[cfg(test)]
+mod device_id_tests {
+    use super::profile_scoped_device_id;
+
+    #[test]
+    fn only_secondary_profiles_get_their_own_device_id() {
+        assert_eq!(profile_scoped_device_id("device-1", 1), "device-1");
+        assert_eq!(profile_scoped_device_id("device-1", 2), "device-1-p2");
+        assert_eq!(profile_scoped_device_id("device-1", 3), "device-1-p3");
+    }
+}

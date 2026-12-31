@@ -652,3 +652,123 @@ impl<T: Clone> MdbListRemapCache<T> {
         value
     }
 }
+
+/// Kotlin `MdbListProgressProjectionTest`.
+#[cfg(test)]
+mod projection_tests {
+    use super::*;
+    use crate::metadata::mdblist::writes::mutation_target;
+    use crate::tracking::tracking_media::TrackingExternalIds;
+
+    const AT: &str = "2026-09-06T00:00:00Z";
+
+    fn movie() -> MdbListWatchedRecord {
+        let ids = MdbListIds { imdb: Some("tt1".into()), tmdb: Some(1), ..Default::default() };
+        MdbListWatchedRecord {
+            r#type: MdbListItemType::Movie,
+            media: MdbListMedia { title: Some("Movie 1".into()), ..MdbListMedia::of(ids) },
+            watched_at: AT.into(),
+            season: None,
+            episode: None,
+            episode_title: None,
+            episode_tmdb_id: None,
+            episode_tvdb_id: None,
+        }
+    }
+    fn episode(season: i32, number: i32) -> MdbListWatchedRecord {
+        MdbListWatchedRecord { r#type: MdbListItemType::Episode, season: Some(season), episode: Some(number), ..movie() }
+    }
+    fn playback(progress: f32, updated_at: &str) -> MdbListPlayback {
+        MdbListPlayback {
+            id: Some(7),
+            r#type: MdbListItemType::Movie,
+            media: movie().media,
+            progress,
+            updated_at: updated_at.into(),
+            season: None,
+            episode: None,
+            episode_title: None,
+            episode_tmdb_id: None,
+            episode_tvdb_id: None,
+            runtime_minutes: None,
+        }
+    }
+    fn snapshot(watched: Vec<MdbListWatchedRecord>, playback: Vec<MdbListPlayback>) -> MdbListSyncSnapshot {
+        MdbListSyncSnapshot { watched, playback, ..MdbListSyncSnapshot::new(42) }
+    }
+    fn dropped(season: Option<i32>) -> Vec<MdbListDroppedRecord> {
+        vec![MdbListDroppedRecord { ids: MdbListIds { tmdb: Some(1), ..Default::default() }, season }]
+    }
+
+    #[test]
+    fn playback_uses_runtime_and_stops_at_the_completion_threshold() {
+        let mut row = playback(79.99, AT);
+        row.media.runtime_minutes = Some(100);
+        let projection = MdbListProgressProjection::new(&snapshot(Vec::new(), vec![row.clone()]));
+        assert_eq!(projection.progress.len(), 1);
+        let entry = &projection.progress[0];
+        assert_eq!(entry.duration_ms, 6_000_000);
+        assert_eq!(entry.last_position_ms, (6_000_000.0 * f64::from(79.99f32) / 100.0) as i64);
+        assert!(!entry.is_effectively_completed());
+        assert_eq!(entry.source, "mdblist_playback");
+        row.progress = 80.0;
+        assert!(MdbListProgressProjection::new(&snapshot(Vec::new(), vec![row])).progress.is_empty());
+    }
+
+    #[test]
+    fn completed_episodes_provide_aliases_and_next_up_seeds() {
+        let projection = MdbListProgressProjection::new(&snapshot(vec![episode(2, 4)], Vec::new()));
+        assert!(projection.watched_keys.contains(&crate::watch::watched_item_key("series", "tmdb:1", Some(2), Some(4))));
+        assert!(!projection.watched_keys.contains(&crate::watch::watched_item_key("series", "tt1", Some(2), Some(5))));
+        assert_eq!(projection.watched_items.len(), 1);
+        assert_eq!(projection.watched_items[0].video_id.as_deref(), Some("tt1:2:4"));
+        assert_eq!(projection.next_up_seeds.len(), 1);
+        assert!(projection.next_up_seeds[0].is_effectively_completed());
+        assert_eq!(projection.next_up_seeds[0].season_number, Some(2));
+    }
+
+    #[test]
+    fn dropped_shows_and_seasons_hide_only_matching_progress() {
+        let row = MdbListPlayback { r#type: MdbListItemType::Episode, season: Some(2), episode: Some(4), ..playback(40.0, AT) };
+        let mut base = snapshot(vec![episode(1, 1)], vec![row]);
+        base.dropped = dropped(Some(2));
+        let projection = MdbListProgressProjection::new(&base);
+        assert!(projection.progress.is_empty());
+        assert!(!projection.next_up_seeds.is_empty());
+        assert!(projection.is_hidden("tt1", Some(2)));
+        assert!(!projection.is_hidden("tt1", Some(1)));
+        base.dropped = dropped(None);
+        let projection = MdbListProgressProjection::new(&base);
+        assert!(projection.next_up_seeds.is_empty());
+        assert!(projection.hidden_content_ids.contains("tt1"));
+    }
+
+    #[test]
+    fn a_newer_rewatch_keeps_resume_but_stale_playback_does_not() {
+        let stale = snapshot(vec![movie()], vec![playback(40.0, AT)]);
+        assert!(MdbListProgressProjection::new(&stale).progress.is_empty());
+        let newer = snapshot(vec![movie()], vec![playback(40.0, "2026-09-06T01:00:00Z")]);
+        assert_eq!(MdbListProgressProjection::new(&newer).progress.len(), 1);
+    }
+
+    #[test]
+    fn percent_truncation_keeps_every_hundredth_and_never_crosses_completion() {
+        let reference = TrackingMediaReference {
+            kind: TrackingMediaKind::Movie,
+            title: None,
+            year: None,
+            ids: TrackingExternalIds { tmdb: Some(1), ..Default::default() },
+            episode: None,
+            catalog: None,
+            poster_url: None,
+        };
+        let target = mutation_target(&MdbListSyncSnapshot::new(42), &reference).expect("target");
+        let sent = |value: f64| target.scrobble_body(Some(value)).expect("body")["progress"].as_f64();
+        for hundredths in 0..=10_000 {
+            let value = f64::from(hundredths) / 100.0;
+            assert_eq!(sent(value), Some(value));
+        }
+        assert_eq!(sent(79.999999), Some(79.99));
+        assert_eq!(sent(0.00001), Some(0.0));
+    }
+}

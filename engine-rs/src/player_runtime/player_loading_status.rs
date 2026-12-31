@@ -20,3 +20,37 @@ pub fn player_loading_status_message(show_status: bool, controller_ready: bool, 
     };
     Some(text.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    //! PlayerLoadingStatusTest.kt
+    use super::*;
+
+    fn snapshot(is_opening: bool) -> PlayerPlaybackSnapshot {
+        PlayerPlaybackSnapshot { is_loading: true, is_opening, ..Default::default() }
+    }
+
+    #[test]
+    fn loading_status_defaults_on_like_tv() {
+        assert!(crate::player_settings::PlayerSettingsUiState::default().show_player_loading_status);
+    }
+
+    #[test]
+    fn a_disabled_status_hides_every_step() {
+        for controller_ready in [false, true] {
+            for state in [PlayerPlaybackSnapshot::default(), snapshot(true), snapshot(false)] {
+                assert_eq!(player_loading_status_message(false, controller_ready, &state), None);
+            }
+        }
+    }
+
+    #[test]
+    fn the_status_follows_the_start_up_steps() {
+        let message = |ready: bool, state: PlayerPlaybackSnapshot| player_loading_status_message(true, ready, &state);
+        assert_eq!(message(false, snapshot(true)).as_deref(), Some(PLAYER_LOADING_BUILDING));
+        assert_eq!(message(true, snapshot(true)).as_deref(), Some(PLAYER_LOADING_STARTING));
+        assert_eq!(message(true, snapshot(false)).as_deref(), Some(PLAYER_LOADING_BUFFERING));
+        // A fresh snapshot is still opening the stream.
+        assert_eq!(message(true, PlayerPlaybackSnapshot::default()).as_deref(), Some(PLAYER_LOADING_STARTING));
+    }
+}

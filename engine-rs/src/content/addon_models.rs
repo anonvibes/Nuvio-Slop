@@ -328,3 +328,24 @@ pub fn is_kids_conflicting_addon(row: &AddonRow) -> bool {
 pub fn reconcile_profile_addons(rows: &[AddonRow], profile: Option<&crate::account::NuvioProfile>) -> Vec<AddonRow> {
     with_recommended_subtitles(&reconcile_managed_profile_addons(rows, profile))
 }
+
+/// Kotlin `AddonTransportUrlsTest`.
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+
+    #[test]
+    fn unsafe_characters_are_encoded_once() {
+        let manifest = "https://addon.invalid/realdebrid=abc|premiumize=xyz/manifest.json";
+        assert_eq!(
+            build_addon_resource_url(manifest, "stream", "movie", "tt0111161", None),
+            "https://addon.invalid/realdebrid=abc%7Cpremiumize=xyz/stream/movie/tt0111161.json"
+        );
+        let escaped = "https://addon.invalid/realdebrid=abc%7Cpremiumize=xyz/manifest.json";
+        assert_eq!(encode_unsafe_http_url_characters(escaped), escaped);
+        assert_eq!(
+            build_addon_resource_url("https://addon.invalid/addon/manifest.json?config=one|two", "catalog", "movie", "popular", Some("skip=0")),
+            "https://addon.invalid/addon/catalog/movie/popular/skip=0.json?config=one%7Ctwo"
+        );
+    }
+}

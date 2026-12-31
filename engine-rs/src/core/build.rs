@@ -19,7 +19,8 @@ impl AppFeaturePolicy {
     pub const DONATION_PROGRESS_ENABLED: bool = false;
     pub const ACCOUNT_DELETION_ENABLED: bool = false;
     pub const PERSONAL_MEDIA_ADDON_COPY_ENABLED: bool = false;
-    pub const P2P_ENABLED: bool = true;
+    /// Kotlin has it on; torrent playback was removed from this engine on purpose.
+    pub const P2P_ENABLED: bool = false;
     /// Built-in Usenet sources need the Usenet engine, which runs only on Android.
     pub const USENET_ENABLED: bool = false;
     pub const EXTERNAL_PLAYER_SUPPORTED: bool = true;

@@ -65,3 +65,25 @@ pub fn wipe_platform_storage(app: &App, wipe_storage: impl FnOnce()) {
     wipe_storage();
     app.watch.continue_watching_enrichment_cache.clear_local_state();
 }
+
+#[cfg(test)]
+mod tests {
+    //! Port of `LocalAccountWipeTest.kt`.
+    use crate::debrid::DebridProviders;
+
+    #[tokio::test]
+    async fn signing_out_forgets_the_accounts_service_keys() {
+        let app = crate::testing::test_app(None);
+        app.debrid.debrid_settings_repository.set_provider_api_key(DebridProviders::TORBOX_ID, "old-debrid");
+        app.metadata.tmdb_settings_repository.set_api_key("old-tmdb");
+        app.metadata.mdb_list_settings_repository.set_api_key("old-mdblist");
+        assert_eq!(app.metadata.tmdb_settings_repository.snapshot().api_key, "old-tmdb");
+
+        super::wipe(&app);
+
+        let debrid = app.debrid.debrid_settings_repository.snapshot();
+        assert_eq!(debrid.api_key_for(Some(DebridProviders::TORBOX_ID)), "");
+        assert_eq!(app.metadata.tmdb_settings_repository.snapshot().api_key, "");
+        assert_eq!(app.metadata.mdb_list_settings_repository.snapshot().api_key, "");
+    }
+}

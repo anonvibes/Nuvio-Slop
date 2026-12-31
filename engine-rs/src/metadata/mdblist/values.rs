@@ -801,3 +801,124 @@ fn rating_record(r#type: MdbListItemType, row: &Map<String, Value>) -> Decoded<M
         episode_tvdb_id: ids.and_then(|i| number(i, &["tvdb", "tvdbid"])),
     })
 }
+
+/// Kotlin `MdbListSyncDecoderTest`.
+#[cfg(test)]
+mod decoder_tests {
+    use super::*;
+
+    const AT: &str = "2026-09-01T12:00:00Z";
+
+    #[test]
+    fn watched_episodes_keep_show_identity_and_separate_episode_ids() {
+        let result = decode_watched(r#"{"episodes":[{"last_watched_at":"2026-09-01T12:00:00Z","episode":{
+            "season":2,"number":3,"name":"Third","ids":{"tmdb":500,"tvdb":600},
+            "show":{"title":"Series","ids":{"imdb":"tt1234","tmdb":50,"mdblist":"abc"}}}}],
+            "pagination":{"next_cursor":"opaque+/="}}"#)
+        .expect("watched");
+        assert_eq!(result.items.len(), 1);
+        let episode = &result.items[0];
+        assert_eq!(episode.media.ids.tmdb, Some(50));
+        assert_eq!(episode.media.ids.content_id(), "tt1234");
+        assert_eq!((episode.episode_tmdb_id, episode.episode_tvdb_id), (Some(500), Some(600)));
+        assert_eq!((episode.season, episode.episode), (Some(2), Some(3)));
+        assert_eq!(result.next_cursor.as_deref(), Some("opaque+/="));
+    }
+
+    #[test]
+    fn all_watched_types_decode_without_inventing_history() {
+        let result = decode_watched(r#"{
+            "movies":[{"watched_at":"2026-09-01T12:00:00+00:00","movie":{"ids":{"tmdb":1}}}],
+            "shows":[{"watched_at":"2026-09-01T12:00:00Z","show":{"ids":{"tmdb":2},"total_aired_episodes":100},
+              "seasons":[{"number":1,"episodes":[{"number":4,"watched_at":"2026-09-01T12:00:00Z"},{"number":5}]}]}],
+            "seasons":[{"watched_at":"2026-09-01T12:00:00Z","season":{"number":2,"ids":{"tmdb":200},"show":{"ids":{"tmdb":2}}}}]}"#)
+        .expect("watched");
+        assert_eq!(result.items.len(), 4);
+        let episodes: Vec<_> = result.items.iter().filter(|i| i.r#type == MdbListItemType::Episode).map(|i| i.episode).collect();
+        assert_eq!(episodes, [Some(4)]);
+        let season = result.items.iter().find(|i| i.r#type == MdbListItemType::Season).expect("season");
+        assert_eq!(season.media.ids.tmdb, Some(2));
+    }
+
+    #[test]
+    fn incomplete_identity_coordinates_or_dates_fail() {
+        for body in [
+            "{}", "[]", "{broken}",
+            r#"{"movies":[{"watched_at":"today","movie":{"ids":{"tmdb":1}}}]}"#,
+            r#"{"movies":[{"watched_at":"2026-09-01T12:00:00Z","movie":{"ids":{"tmdb":0}}}]}"#,
+            r#"{"episodes":[{"watched_at":"2026-09-01T12:00:00Z","episode":{"number":1,"ids":{"tmdb":500},"show":{"ids":{"tmdb":5}}}}]}"#,
+        ] {
+            assert!(decode_watched(body).is_err(), "{body}");
+        }
+    }
+
+    #[test]
+    fn playback_accepts_legacy_id_names_and_rejects_bad_values() {
+        let result = decode_playback(r#"[{"id":7,"type":"episode","progress":42.25,"runtime":0,"updated_at":"2026-09-01T12:00:00Z",
+            "show":{"title":"Series","ids":{"imdbid":"tt1234","tmdbid":50}},
+            "episode":{"season":0,"number":1,"title":"Special","ids":{"tmdbid":500}}}]"#)
+        .expect("playback");
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].progress, 42.25);
+        assert_eq!(result[0].media.ids.tmdb, Some(50));
+        assert_eq!(result[0].episode_tmdb_id, Some(500));
+        assert_eq!(result[0].season, Some(0));
+        assert_eq!(result[0].runtime_minutes, None);
+
+        for progress in ["NaN", "Infinity", "-1", "101"] {
+            let body = format!(r#"[{{"id":1,"type":"movie","progress":"{progress}","paused_at":"{AT}","movie":{{"ids":{{"tmdb":1}}}}}}]"#);
+            assert!(decode_playback(&body).is_err(), "{progress}");
+        }
+        assert!(decode_playback(r#"[{"id":1,"type":"episode","progress":10,"paused_at":"2026-09-01T12:00:00Z","show":{"ids":{"tmdb":1}},"episode":{"number":1}}]"#).is_err());
+    }
+
+    #[test]
+    fn dropped_seasons_use_parent_ids_and_keep_season_zero() {
+        let show = decode_dropped(r#"{"shows":[{"show":{"ids":{"tmdb":5}}}]}"#, false).expect("shows");
+        let season = decode_dropped(r#"{"seasons":[{"season":{"number":0,"ids":{"tmdb":500},"show":{"ids":{"tmdb":5}}}}]}"#, true).expect("seasons");
+        assert_eq!((show.items[0].ids.tmdb, show.items[0].season), (Some(5), None));
+        assert_eq!((season.items[0].ids.tmdb, season.items[0].season), (Some(5), Some(0)));
+    }
+
+    #[test]
+    fn the_journal_separates_action_from_watch_time_and_ignores_ratings() {
+        let result = decode_journal(r#"{"journal":[
+            {"category":"rated"},
+            {"category":"watched","item_type":"episode","ids":{"mdblist":"abc","tmdb":5},"status":"added","action_at":"2026-09-01T12:00:00Z","value_at":"2020-01-01T00:00:00Z","season":1,"episode":3,"episode_tmdb_id":500},
+            {"category":"watched","item_type":"movie","ids":{"tmdb":6},"status":"removed","action_at":"2026-09-01T12:00:01Z","value_at":null}
+            ],"server_time":"2026-09-01T12:00:02Z","pagination":{"has_more":false}}"#)
+        .expect("journal");
+        assert_eq!(result.items.len(), 2);
+        assert_eq!(result.items[0].watched_at.as_deref(), Some("2020-01-01T00:00:00Z"));
+        assert_eq!(result.items[0].ids.tmdb, Some(5));
+        assert_eq!(result.items[0].episode_tmdb_id, Some(500));
+        assert!(result.items[1].removed);
+
+        let page = decode_journal(r#"{"journal":[{"category":"rated"}],"pagination":{"has_more":true,"next_cursor":"next"}}"#).expect("page");
+        assert!(page.items.is_empty());
+        assert_eq!(page.next_cursor.as_deref(), Some("next"));
+        assert!(decode_journal(r#"{"requires_full_sync":true,"reason":"sync_window_expired"}"#).expect("expired").requires_full_sync);
+        for body in ["{}", r#"{"journal":null}"#, r#"{"journal":[],"pagination":{"has_more":true}}"#] {
+            assert!(decode_journal(body).is_err(), "{body}");
+        }
+    }
+
+    #[test]
+    fn activity_comparison_includes_removals_and_ignores_other_fields() {
+        let previous = decode_activities(r#"{"server_time":"2026-09-01T12:00:00Z","watched_at":null,"journal_at":null,"paused_at":null,"dropped_at":null,"version":2}"#).expect("previous");
+        let next = decode_activities(r#"{"server_time":"2026-09-01T12:00:10Z","watched_at":null,"journal_at":"2026-09-01T12:00:05Z","paused_at":null,"dropped_at":null,"version":3}"#).expect("next");
+        assert!(next.watched_changed(&previous));
+        assert!(!next.playback_changed(&previous));
+        assert!(!next.dropped_changed(&previous));
+        assert!(!next.values.contains_key("version"));
+    }
+
+    #[test]
+    fn offset_pagination_continues_by_total_and_a_cursor_takes_priority() {
+        let offset = decode_watched(r#"{"movies":[],"pagination":{"total":3000,"offset":0,"limit":1000}}"#).expect("offset");
+        let cursor = decode_watched(r#"{"movies":[],"pagination":{"total":3000,"offset":0,"limit":1000,"next_cursor":"next"}}"#).expect("cursor");
+        assert_eq!(offset.next_offset, Some(1000));
+        assert_eq!(cursor.next_offset, None);
+        assert_eq!(cursor.next_cursor.as_deref(), Some("next"));
+    }
+}

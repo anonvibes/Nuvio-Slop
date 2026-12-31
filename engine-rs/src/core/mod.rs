@@ -109,6 +109,10 @@ impl Core {
 
     pub fn new(options: CoreOptions) -> anyhow::Result<Arc<Self>> {
         let real = options.real;
+        // A server override gets an in-memory sign-in, which must never be paired with the real data folder.
+        if real && options.supabase_url.is_some() {
+            anyhow::bail!("{}=1 cannot be combined with {}", config::ENV_REAL, config::ENV_SUPABASE_URL);
+        }
         // Outside real mode the user's own folders are off limits even when asked for by path.
         if !real {
             for dir in [&options.data_dir, &options.cache_dir].into_iter().flatten() {

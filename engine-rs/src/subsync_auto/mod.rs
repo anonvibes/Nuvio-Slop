@@ -65,3 +65,6 @@ impl Service {
 /// Called once at startup. This area has no bridge methods or topics of its own (the player
 /// runtime and the playback settings bridge drive it).
 pub fn register(_app: &Arc<App>, _bridge: &Bridge) {}
+
+#[cfg(test)]
+mod tests;

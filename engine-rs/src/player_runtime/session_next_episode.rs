@@ -844,3 +844,183 @@ async fn pick_next_episode_stream(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! PlayerNextEpisodeStreamSelectionTest.kt, the next-episode cases of PlayerScreenRuntimeStateTest.kt and
+    //! SleepTimerTest.kt's automatic play cases.
+    use super::*;
+    use crate::player_runtime::session::PlaybackArgs;
+    use crate::player_runtime::{
+        PlayerPlaybackSnapshot, SleepTimerOption, SleepTimerPhase, SleepTimerState, STILL_WATCHING_COUNTDOWN_SECONDS,
+    };
+    use serde_json::json;
+
+    fn stream(name: &str, addon_id: &str, binge_group: &str) -> StreamItem {
+        serde_json::from_value(json!({
+            "name": name,
+            "url": format!("https://example.com/{addon_id}.mp4"),
+            "addonName": name,
+            "addonId": addon_id,
+            "behaviorHints": { "bingeGroup": binge_group }
+        }))
+        .expect("stream")
+    }
+
+    fn current_group(streams: &[StreamItem]) -> Option<StreamItem> {
+        streams.iter().find(|s| s.behavior_hints.binge_group.as_deref() == Some("current")).cloned()
+    }
+
+    #[test]
+    fn the_selection_keeps_waiting_while_the_matching_source_loads() {
+        let unrelated = stream("Fast", "fast", "other");
+        let matching = stream("Current", "current", "current");
+        let mut coordinator = NextEpisodeStreamSelectionCoordinator::new(current_group, current_group);
+        let partial = [unrelated.clone()];
+        assert_eq!(coordinator.on_streams_changed(&partial, true), NextEpisodeStreamSelectionDecision::Waiting);
+        assert_eq!(coordinator.on_selection_delay_elapsed(&partial, true), NextEpisodeStreamSelectionDecision::Waiting);
+        assert_eq!(
+            coordinator.on_streams_changed(&[unrelated, matching.clone()], false),
+            NextEpisodeStreamSelectionDecision::Selected(matching)
+        );
+    }
+
+    #[test]
+    fn after_the_delay_an_available_match_is_used_at_once() {
+        let matching = stream("Current", "current", "current");
+        let mut coordinator = NextEpisodeStreamSelectionCoordinator::new(current_group, current_group);
+        assert_eq!(
+            coordinator.on_selection_delay_elapsed(&[matching.clone()], true),
+            NextEpisodeStreamSelectionDecision::Selected(matching)
+        );
+    }
+
+    #[test]
+    fn a_finished_search_without_a_match_asks_the_user() {
+        let mut coordinator = NextEpisodeStreamSelectionCoordinator::new(current_group, current_group);
+        assert_eq!(
+            coordinator.on_streams_changed(&[stream("Fast", "fast", "other")], false),
+            NextEpisodeStreamSelectionDecision::ManualSelection
+        );
+    }
+
+    fn video(id: &str, episode: i32) -> MetaVideo {
+        serde_json::from_value(json!({
+            "id": id, "title": "Next", "season": 1, "episode": episode, "released": "2001-01-01"
+        }))
+        .expect("video")
+    }
+
+    fn session() -> (Arc<App>, Arc<PlaybackSession>) {
+        let app = crate::testing::test_app(None);
+        let session = PlaybackSession::new(
+            &app,
+            PlaybackArgs {
+                title: "Show".to_string(),
+                source_url: "https://example.com/video.mp4".to_string(),
+                parent_meta_id: "tt123".to_string(),
+                parent_meta_type: "series".to_string(),
+                video_id: "tt123:1:2".to_string(),
+                season_number: Some(1),
+                episode_number: Some(2),
+                ..Default::default()
+            },
+        );
+        (app, session)
+    }
+
+    fn near_the_end() -> (Arc<App>, Arc<PlaybackSession>) {
+        let (app, session) = session();
+        app.player_settings.player_settings_repository.set_stream_auto_play_next_episode_enabled(true);
+        session.set_snapshot_for_test(PlayerPlaybackSnapshot {
+            is_loading: false,
+            is_playing: true,
+            duration_ms: 1_000_000,
+            position_ms: 995_000,
+            ..Default::default()
+        });
+        session.next_episode.lock().info = Some(NextEpisodeCardInfo::from_video(video("tt123:1:3", 3)));
+        (app, session)
+    }
+
+    #[tokio::test]
+    async fn a_sleep_timer_shows_up_next_without_starting_it() {
+        let timers = [
+            SleepTimerState { stop_after_episode: true, ..Default::default() },
+            SleepTimerState {
+                option: SleepTimerOption::EndOfEpisode,
+                phase: SleepTimerPhase::Armed,
+                ..Default::default()
+            },
+            SleepTimerState { phase: SleepTimerPhase::Fading, ..Default::default() },
+            SleepTimerState { phase: SleepTimerPhase::Stopped, ..Default::default() },
+        ];
+        for timer in timers {
+            let (app, session) = near_the_end();
+            app.player_settings.player_settings_repository.set_still_watching_enabled(true);
+            for _ in 0..3 {
+                session.count_episode_switch(true);
+            }
+            *session.sleep_timer.lock() = timer;
+            session.next_episode.lock().automatic = true;
+            session.on_next_episode_threshold_changed(&[]);
+            session.play_next_episode(true);
+            let state = session.next_episode.lock();
+            assert!(state.card_visible);
+            assert!(!state.automatic && !state.searching && state.job.is_none());
+            drop(state);
+            assert_eq!(session.still_watching_countdown(), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn enough_auto_played_episodes_ask_if_you_are_still_watching() {
+        let (app, session) = near_the_end();
+        app.player_settings.player_settings_repository.set_still_watching_enabled(true);
+        for _ in 0..3 {
+            session.count_episode_switch(true);
+        }
+        session.on_next_episode_threshold_changed(&[]);
+        assert!(session.next_episode.lock().card_visible);
+        assert_eq!(session.still_watching_countdown(), Some(STILL_WATCHING_COUNTDOWN_SECONDS));
+        assert!(!session.should_play_now());
+        assert!(session.next_episode.lock().job.is_none());
+        session.cancel_still_watching_prompt();
+    }
+
+    #[tokio::test]
+    async fn tapping_next_episode_again_keeps_the_running_search() {
+        let (_app, session) = near_the_end();
+        {
+            let mut state = session.next_episode.lock();
+            state.searching = true;
+            state.job = Some(tokio::spawn(std::future::pending::<()>()));
+        }
+        session.play_next_episode(false);
+        {
+            let mut state = session.next_episode.lock();
+            state.searching = false;
+            state.countdown = Some(2);
+        }
+        session.play_next_episode(false);
+        assert!(session.next_episode.lock().job.as_ref().is_some_and(|job| !job.is_finished()));
+        session.cancel_next_episode_auto_play();
+    }
+
+    #[tokio::test]
+    async fn picking_an_episode_replaces_a_pending_auto_play() {
+        let (app, session) = near_the_end();
+        app.player_settings.player_settings_repository.set_stream_auto_play_mode(StreamAutoPlayMode::FIRST_STREAM);
+        session.next_episode.lock().countdown = Some(2);
+        session.play_selected_episode(video("tt123:3:8", 8));
+        {
+            let state = session.next_episode.lock();
+            assert!(state.searching);
+            assert_eq!(state.selected.as_ref().map(|v| v.id.as_str()), Some("tt123:3:8"));
+            assert_eq!(state.countdown, None);
+        }
+        assert_eq!(session.control_scalar("closeModalsToken"), Some(json!(1)));
+        session.cancel_next_episode_auto_play();
+        assert!(session.next_episode.lock().selected.is_none());
+    }
+}

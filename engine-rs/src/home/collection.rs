@@ -2592,3 +2592,44 @@ impl TmdbCollectionSourceResolver {
         ]
     }
 }
+
+/// Ports of FolderCatalogTabLabelTest and the import checks of CollectionRepositoryTest.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_type_follows_a_dash_only_when_show_catalog_type_is_on() {
+        let with_type = |name: &str, kind: &str| format!("{name} - {kind}");
+        assert_eq!(folder_catalog_tab_label("Popular", "Movies", None, true, with_type), "Popular - Movies");
+        assert_eq!(folder_catalog_tab_label("Popular", "Movies", None, false, with_type), "Popular");
+        assert_eq!(folder_catalog_tab_label("Popular", "Series", Some("Drama"), true, with_type), "Popular \u{b7} Drama - Series");
+        assert_eq!(folder_catalog_tab_label("Popular", "Series", Some("Drama"), false, with_type), "Popular \u{b7} Drama");
+        assert_eq!(folder_catalog_tab_label("Popular", "", None, true, with_type), "Popular");
+    }
+
+    #[test]
+    fn duplicate_collection_ids_keep_the_last_write_in_first_seen_order() {
+        let collections: Vec<Collection> = serde_json::from_value(serde_json::json!([
+            {"id": "a", "title": "Old"}, {"id": "b", "title": "B"}, {"id": "a", "title": "New"}
+        ]))
+        .unwrap();
+        let out = deduplicated_by_id(collections);
+        let titles: Vec<&str> = out.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["New", "B"]);
+    }
+
+    #[test]
+    fn imports_with_blank_or_repeated_ids_are_refused() {
+        let check = |value: serde_json::Value| {
+            validate_import_model(&serde_json::from_value::<Vec<Collection>>(value).unwrap())
+        };
+        assert_eq!(check(serde_json::json!([{"id": "a", "title": "A"}])), None);
+        assert_eq!(check(serde_json::json!([{"id": " ", "title": "A"}])).as_deref(), Some("Collection 1 has blank id."));
+        assert_eq!(
+            check(serde_json::json!([{"id": "a", "title": "A"}, {"id": "a", "title": "B"}])).as_deref(),
+            Some("Collection id 'a' is used more than once.")
+        );
+        assert_eq!(check(serde_json::json!([{"id": "a", "title": ""}])).as_deref(), Some("Collection 'a' has blank title."));
+    }
+}

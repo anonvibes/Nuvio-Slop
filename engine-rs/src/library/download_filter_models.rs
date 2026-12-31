@@ -640,3 +640,268 @@ pub const PREVIEW_RESOLUTIONS: [StreamResolutionTier; 2] = [StreamResolutionTier
 pub fn release_bands_kbps(tier: StreamResolutionTier) -> [i32; 4] {
     if tier == StreamResolutionTier::UHD_4K { [10_000, 30_000, 50_000, 90_000] } else { [4_000, 10_000, 20_000, 40_000] }
 }
+
+/// Kotlin `DataUsePresetHighTest` and `StreamTextSizeTest`.
+#[cfg(test)]
+mod preset_and_size_tests {
+    use super::*;
+    use crate::library::is_legacy_high;
+
+    #[test]
+    fn high_doubles_balanced_and_old_high_limits_are_recognised() {
+        let defaults = DownloadFilterConfig::default();
+        let high = defaults.with_data_use(DataUsePreset::HIGH);
+        assert_eq!(high.tier_bitrate_kbps(StreamResolutionTier::FHD_1080), 12_000);
+        assert_eq!(high.tier_bitrate_kbps(StreamResolutionTier::UHD_4K), 54_000);
+        assert_eq!(high.data_use_preset(), DataUsePreset::HIGH);
+
+        let old_high = DownloadFilterConfig {
+            data_use: DataUsePreset::HIGH,
+            max_bitrate_kbps: 8_400,
+            bitrate_overrides_kbps: BTreeMap::from([
+                (StreamResolutionTier::UHD_4K, 37_800),
+                (StreamResolutionTier::HD_720, 3_400),
+                (StreamResolutionTier::SD, 2_900),
+            ]),
+            ..defaults.clone()
+        };
+        let legacy = |config: &DownloadFilterConfig| {
+            is_legacy_high(config.data_use, |t| config.tier_bitrate_kbps(t), DownloadFilterConfig::default_tier_bitrate_kbps)
+        };
+        assert!(legacy(&old_high));
+        assert_eq!(old_high.with_data_use(DataUsePreset::HIGH).tier_bitrate_kbps(StreamResolutionTier::FHD_1080), 12_000);
+        assert!(!legacy(&high));
+        assert!(!legacy(&DownloadFilterConfig { data_use: DataUsePreset::CUSTOM, max_bitrate_kbps: 8_400, ..defaults }));
+    }
+
+    #[test]
+    fn sizes_written_into_stream_text_are_read() {
+        const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+        let size = stream_quality_classifier::size_in_text;
+        assert_eq!(size("Film 2160p\n\u{1F464} 4 \u{1F4BE} 24.3 GB"), Some((24.3 * GIB) as i64));
+        assert_eq!(size("rip 1.5 gb extra \u{1F4BE} 700 MB"), Some(700 * 1024 * 1024));
+        assert_eq!(size("WEB-DL HEVC 1,66 GB group"), Some((1.66 * GIB) as i64));
+        assert_eq!(size("DD+ 5.1 Atmos 15 mbps"), None);
+        assert_eq!(size("Film 2025 1080p"), None);
+    }
+}
+
+/// Kotlin `DownloadFilterBitrateTest` and `DownloadQualityPickerTest`.
+#[cfg(test)]
+mod bitrate_and_picker_tests {
+    use super::*;
+    use super::download_quality_picker::pick;
+    use super::stream_quality_classifier as classify;
+    use super::StreamResolutionTier::{FHD_1080, HD_720, SD, UHD_4K};
+    use serde_json::json;
+
+    const GB: i64 = 1_000_000_000;
+    const MINUTES_90: i64 = 90 * 60;
+
+    fn config() -> DownloadFilterConfig { DownloadFilterConfig::default() }
+    fn stream(title: &str, size: i64) -> StreamItem { sized(title, Some(size)) }
+    fn sized(title: &str, size: Option<i64>) -> StreamItem {
+        serde_json::from_value(json!({"name": title, "url": "https://example.invalid/a.mkv", "addonName": "Test",
+            "addonId": "test", "behaviorHints": {"videoSize": size}}))
+        .expect("stream")
+    }
+    fn allows(title: &str, size: i64, runtime: i64) -> bool { config().allows(&stream(title, size), Some(runtime)) }
+    fn picked(streams: &[StreamItem], config: &DownloadFilterConfig, runtime: Option<i64>) -> Vec<QualityDownloadOption> {
+        pick(streams, config, runtime, &|_| true)
+    }
+    fn offer(streams: &[StreamItem]) -> Vec<QualityDownloadOption> { picked(streams, &config(), Some(MINUTES_90)) }
+    fn tiers(options: &[QualityDownloadOption]) -> Vec<StreamResolutionTier> { options.iter().map(|o| o.tier).collect() }
+    fn only(options: Vec<QualityDownloadOption>) -> QualityDownloadOption {
+        assert_eq!(options.len(), 1);
+        options.into_iter().next().expect("option")
+    }
+    fn name(option: &QualityDownloadOption) -> &str { option.stream.name.as_deref().unwrap_or("") }
+
+    #[test]
+    fn bitrate_limits_follow_length_codec_and_resolution() {
+        let huge = stream("Movie.2023.1080p.WEB-DL.H264-GRP", 7_900_000_000);
+        let no_limit = DownloadFilterConfig { bitrate_limit_enabled: false, ..config() };
+        assert!(no_limit.allows(&huge, Some(MINUTES_90)));
+        assert!(!config().allows(&huge, Some(MINUTES_90)));
+        assert!(config().allows(&huge, None));
+        assert!(config().allows(&huge, Some(0)));
+        assert!(!allows("Movie.1080p.WEB-DL.x264", 17 * GB, 0));
+
+        assert!(allows("Movie.1080p.WEB-DL.x264", 3 * GB, MINUTES_90));
+        assert!(allows("Epic.1080p.WEB-DL.x264", 6_500_000_000, 3 * 3600));
+        assert!(!allows("Short.1080p.WEB-DL.x264", 6_500_000_000, MINUTES_90));
+
+        assert!(!allows("Movie.1080p.WEB-DL.x265.HEVC", 3 * GB, MINUTES_90));
+        let unscaled = DownloadFilterConfig { scale_bitrate_by_codec: false, ..config() };
+        assert!(unscaled.allows(&stream("Movie.1080p.WEB-DL.x265.HEVC", 3 * GB), Some(MINUTES_90)));
+
+        assert!(allows("Movie.720p.WEB-DL.x264", 1_500_000_000, MINUTES_90));
+        assert!(!allows("Movie.720p.WEB-DL.x264", 2 * GB, MINUTES_90));
+        assert!((config().bitrate_ceiling_kbps(UHD_4K, StreamCodec::HEVC) - 16_200.0).abs() < 0.001);
+        assert!((classify::bitrate_kbps(5_400_000_000, MINUTES_90) - 8_000.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn per_resolution_limits_scale_until_set() {
+        assert_eq!(config().tier_bitrate_kbps(FHD_1080), 6_000);
+        assert_eq!(config().tier_bitrate_kbps(HD_720), 2_400);
+        assert_eq!(config().tier_bitrate_kbps(UHD_4K), 27_000);
+        let custom = DownloadFilterConfig { bitrate_overrides_kbps: BTreeMap::from([(HD_720, 4_000)]), ..config() };
+        assert_eq!(custom.tier_bitrate_kbps(HD_720), 4_000);
+        assert_eq!(custom.tier_bitrate_kbps(UHD_4K), 27_000);
+        let hd = stream("Movie.720p.WEB-DL.x264", 1_575_000_000);
+        assert!(!config().allows(&hd, Some(3_600)));
+        assert!(custom.allows(&hd, Some(3_600)));
+    }
+
+    #[test]
+    fn filtering_counts_hidden_streams() {
+        let group: AddonStreamGroup = serde_json::from_value(json!({"addonName": "Test", "addonId": "test", "streams": [
+            stream("Movie.1080p.WEB-DL.x264", 3 * GB), stream("Movie.1080p.WEB-DL.x264.Bloated", 7_900_000_000),
+        ]}))
+        .expect("group");
+        let result = download_stream_filter::apply(&[group], &config(), Some(MINUTES_90));
+        assert_eq!(result.groups[0].streams.len(), 1);
+        assert_eq!(result.hidden_count, 1);
+    }
+
+    #[test]
+    fn text_is_read_for_codec_hdr_and_sd_height() {
+        for (text, codec) in [
+            ("movie.1080p.web-dl.x265-grp", StreamCodec::HEVC), ("movie 1080p h.265", StreamCodec::HEVC),
+            ("movie 1080p hevc", StreamCodec::HEVC), ("movie 1080p av1 opus", StreamCodec::AV1),
+            ("movie 1080p x264", StreamCodec::AVC), ("movie 1080p h264", StreamCodec::AVC),
+            ("movie 1080p web-dl", StreamCodec::UNKNOWN),
+        ] {
+            assert_eq!(classify::codec_of_text(text), codec, "{text}");
+        }
+        for format in ["hdr", "hdr10", "hdr10+", "dolby vision", "dolby.vision", "dv", "hlg"] {
+            assert!(classify::is_hdr_text(&format!("movie 2160p {format}")), "{format}");
+        }
+        for text in ["movie 2160p web-dl x265", "movie 1080p hdrip", "movie 1080p dvd"] {
+            assert!(!classify::is_hdr_text(text), "{text}");
+        }
+        for (text, height) in [("movie 480p web-dl", Some(480)), ("movie 576p", Some(576)), ("movie 360p", Some(360)),
+            ("movie dvdrip", None), ("movie 2160p", None)] {
+            assert_eq!(classify::sd_height_of_text(text), height, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_runtime_comes_from_the_episode_then_the_title() {
+        let meta: MetaDetails = serde_json::from_value(json!({"id": "tt1", "type": "series", "name": "Show", "runtime": "45 min",
+            "videos": [{"id": "tt1:1:1", "title": "One", "runtime": 52}, {"id": "tt1:1:2", "title": "Two"}]}))
+        .expect("meta");
+        let runtime = download_runtime_resolver::runtime_seconds;
+        assert_eq!(runtime(Some(&meta), Some("tt1:1:1")), Some(52 * 60));
+        assert_eq!(runtime(Some(&meta), Some("tt1:1:2")), Some(45 * 60));
+        assert_eq!(runtime(Some(&meta), None), Some(45 * 60));
+        assert_eq!(runtime(None, None), None);
+        assert_eq!(runtime(Some(&MetaDetails { runtime: None, ..meta.clone() }), Some("tt1:1:2")), None);
+    }
+
+    #[test]
+    fn tiers_are_offered_highest_first_and_bloated_streams_skipped() {
+        let fhd = stream("Movie.1080p.WEB-DL.x264", 3 * GB);
+        let hd = stream("Movie.720p.WEB-DL.x264", 1_500_000_000);
+        let uhd = stream("Movie.2160p.WEB-DL.x265", 6 * GB);
+        assert_eq!(tiers(&offer(&[fhd.clone(), hd.clone()])), [FHD_1080, HD_720]);
+        assert_eq!(tiers(&offer(&[hd, uhd, fhd])), [UHD_4K, FHD_1080, HD_720]);
+        let options = offer(&[stream("Movie.1080p.WEB-DL.x264.Bloated", 7_900_000_000), stream("Movie.1080p.WEB-DL.x264.Lean", 3 * GB)]);
+        assert_eq!(name(&only(options)), "Movie.1080p.WEB-DL.x264.Lean");
+        assert!(offer(&[stream("Movie.1080p.BluRay.Remux.x264", 25 * GB)]).is_empty());
+        assert_eq!(offer(&[stream("Old.Movie.720p.BluRay.x264", 700_000_000)]).len(), 1);
+        let options = offer(&[stream("Movie.1080p.WEB-DL.x264", 3 * GB), stream("Movie.1080p.WEB-DL.x265", 2_200_000_000)]);
+        assert_eq!(name(&only(options)), "Movie.1080p.WEB-DL.x265");
+        assert_eq!(offer(&[stream("Movie.1080p.BluRay.x264", 3 * GB)]).len(), 1);
+        assert!(offer(&[stream("Movie.1080p.HDCAM.x264", GB)]).is_empty());
+        assert!(pick(&[stream("Movie.1080p.WEB-DL.x264", 3 * GB)], &config(), Some(MINUTES_90), &|_| false).is_empty());
+    }
+
+    #[test]
+    fn four_k_keeps_the_size_cap_and_drops_implausible_files() {
+        let big = only(offer(&[stream("Movie.2160p.ATVP.WEB-DL.DV.x265", 18 * GB)]));
+        assert!(!big.over_budget);
+        assert!(offer(&[stream("Movie.2160p.BluRay.Remux.x265", 45 * GB)]).is_empty());
+
+        let mut copies: Vec<StreamItem> =
+            (0..10).map(|i| stream(&format!("Show.S01E01.2160p.ATVP.WEB-DL.DV.x265.{i}"), 11 * GB + i * 50_000_000)).collect();
+        copies.push(stream("Show.S01E01.2160p.WEB-DL.x265.Tiny", 2_400_000_000));
+        assert_eq!(name(&only(picked(&copies, &config(), Some(58 * 60)))), "Show.S01E01.2160p.ATVP.WEB-DL.DV.x265.0");
+
+        let fake = stream("Lucky.S01E01.2160p.WEB-DL.x265.Small", 1_600_000_000);
+        let lean = stream("Lucky.S01E01.2160p.ATVP.WEB-DL.DV.x265.A", 9_550_000_000);
+        let larger = stream("Lucky.S01E01.2160p.ATVP.WEB-DL.DV.x265.B", 9_880_000_000);
+        let runtime = Some(47 * 60 + 30);
+        let option = only(picked(&[fake.clone(), larger, lean], &config(), runtime));
+        assert_eq!(name(&option), "Lucky.S01E01.2160p.ATVP.WEB-DL.DV.x265.A");
+        assert!(picked(&[fake], &config(), runtime).is_empty());
+
+        assert_eq!(offer(&[stream("Movie.2160p.WEB-DL.x265", 6 * GB)]).len(), 1);
+        assert!(offer(&[stream("Movie.2160p.WEB-DL.x264", 6 * GB)]).is_empty());
+        assert_eq!(offer(&[stream("Movie.2160p.WEB-DL", 6 * GB)]).len(), 1);
+        let roomy = DownloadFilterConfig { max_bitrate_kbps: 10_000, ..config() };
+        let options = picked(&[stream("Movie.2160p.WEB-DL.x265", 6 * GB), stream("Movie.1080p.BluRay.x264", 6_500_000_000)],
+            &roomy, Some(MINUTES_90));
+        assert_eq!(tiers(&options), [FHD_1080]);
+    }
+
+    #[test]
+    fn options_report_size_bitrate_codec_and_over_budget() {
+        let smaller = stream("Movie.1080p.WEB-DL.x264.A", 6_500_000_000);
+        let option = only(offer(&[stream("Movie.1080p.WEB-DL.x264.B", 7_500_000_000), smaller]));
+        assert_eq!(name(&option), "Movie.1080p.WEB-DL.x264.A");
+        assert!(option.over_budget);
+
+        assert!(offer(&[sized("Movie.1080p.WEB-DL.x264", None)]).is_empty());
+        let allow_unknown = DownloadFilterConfig { show_unknown_size_streams: true, ..config() };
+        assert_eq!(picked(&[sized("Movie.1080p.WEB-DL.x264", None)], &allow_unknown, Some(MINUTES_90)).len(), 1);
+        let assumed = only(picked(&[stream("Movie.1080p.WEB-DL.x264", 3 * GB)], &config(), None));
+        assert_eq!(assumed.bitrate_kbps, Some(4_000));
+
+        let option = only(offer(&[stream("Movie.1080p.WEB-DL.x265", 2_400_000_000)]));
+        assert_eq!(option.size_bytes, Some(2_400_000_000));
+        assert_eq!(option.bitrate_kbps, Some(3_555));
+        assert_eq!(option.codec, StreamCodec::HEVC);
+        assert_eq!(option.source, StreamSourceType::WEBDL);
+        assert!(only(offer(&[stream("Movie.2160p.WEB-DL.HDR10.x265", 6 * GB)])).hdr);
+        assert!(!only(offer(&[stream("Movie.1080p.HDRip.x264", 3 * GB)])).hdr);
+
+        assert!(only(offer(&[stream("Movie.1080p.WEB-DL.x265", 2_700_000_000)])).over_budget);
+        let unscaled = DownloadFilterConfig { scale_bitrate_by_codec: false, ..config() };
+        let option = only(picked(&[stream("Movie.1080p.WEB-DL.x265", 2_700_000_000)], &unscaled, Some(MINUTES_90)));
+        assert_eq!(option.bitrate_kbps, Some(4_000));
+    }
+
+    #[test]
+    fn a_480p_option_appears_only_under_1080p_and_only_when_smaller() {
+        let uhd = stream("Movie.2160p.WEB-DL.x265", 6 * GB);
+        let fhd = stream("Movie.1080p.WEB-DL.x264", 3 * GB);
+        let hd = stream("Movie.720p.WEB-DL.x264", 1_500_000_000);
+        let sd = stream("Movie.480p.WEB-DL.x264", 700_000_000);
+        assert_eq!(tiers(&offer(&[fhd.clone(), hd.clone(), sd.clone()])), [FHD_1080, HD_720, SD]);
+        assert_eq!(tiers(&offer(&[uhd.clone(), fhd.clone(), hd.clone(), sd.clone()])), [UHD_4K, FHD_1080, HD_720]);
+        assert_eq!(tiers(&offer(&[hd.clone(), sd.clone()])), [HD_720]);
+        assert!(offer(std::slice::from_ref(&sd)).is_empty());
+        let roomy = DownloadFilterConfig { max_bitrate_kbps: 10_000, ..config() };
+        let options = picked(&[uhd, stream("Movie.1080p.BluRay.x264", 6_500_000_000), sd.clone()], &roomy, Some(MINUTES_90));
+        assert_eq!(tiers(&options), [FHD_1080, SD]);
+        let bloated = stream("Movie.480p.WEB-DL.x264", 2 * GB);
+        assert_eq!(tiers(&offer(&[fhd.clone(), hd, bloated.clone()])), [FHD_1080, HD_720]);
+
+        let last = |streams: &[StreamItem]| offer(streams).pop().expect("option");
+        let sd576 = stream("Movie.576p.WEB-DL.x264", 1_100_000_000);
+        let sd360 = stream("Movie.360p.WEB-DL.x264", 400_000_000);
+        let untagged = stream("Movie.DVDRip.x264", 800_000_000);
+        assert_eq!(name(&last(&[fhd.clone(), sd576.clone(), sd360.clone(), untagged.clone(), sd.clone()])), "Movie.480p.WEB-DL.x264");
+        assert_eq!(name(&last(&[fhd.clone(), sd576.clone(), untagged.clone(), sd360.clone()])), "Movie.360p.WEB-DL.x264");
+        assert_eq!(name(&last(&[fhd.clone(), sd576.clone(), untagged])), "Movie.DVDRip.x264");
+        assert_eq!(name(&last(&[fhd.clone(), sd576])), "Movie.576p.WEB-DL.x264");
+
+        let lean360 = stream("Movie.360p.WEB-DL.x264", 500_000_000);
+        let option = last(&[fhd.clone(), bloated.clone(), lean360]);
+        assert_eq!(name(&option), "Movie.360p.WEB-DL.x264");
+        assert!(!option.over_budget);
+        assert!(last(&[fhd, bloated]).over_budget);
+    }
+}

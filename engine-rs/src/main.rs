@@ -2,9 +2,10 @@
 
 use std::io::BufRead;
 
-use nuvio_engine::{app::App, core};
+use nuvio_engine::{app::App, core, runtime::startup_marks};
 
 fn main() {
+    startup_marks::mark("main");
     let mut token = String::new();
     let _ = std::io::stdin().lock().read_line(&mut token);
     let token = token.trim().to_string();
@@ -30,6 +31,7 @@ fn main() {
         app.register_all();
         match core.bridge.start(&token).await {
             Ok(port) => {
+                startup_marks::mark("ready");
                 // Field order matches the Kotlin handshake.
                 println!("NUVIO_BRIDGE_READY {{\"protocol\":1,\"port\":{port},\"token\":\"{token}\"}}");
                 use std::io::Write;
@@ -40,17 +42,30 @@ fn main() {
                 std::process::exit(2);
             }
         }
-        // Ctrl+C stands in for Kotlin's shutdown hook; "app.shutdown" stops the runtime itself.
-        let interrupted = async {
-            if tokio::signal::ctrl_c().await.is_err() {
-                std::future::pending::<()>().await;
-            }
-        };
+        // Stands in for Kotlin's shutdown hook; "app.shutdown" stops the runtime itself.
         tokio::select! {
             _ = core.bridge.wait_for_shutdown() => {}
-            _ = interrupted => app.runtime.desktop_bridge_runtime.stop(&app).await,
+            _ = terminated() => app.runtime.desktop_bridge_runtime.stop(&app).await,
         }
         core.bridge.stop().await;
     });
     std::process::exit(0);
+}
+
+/// Returns when the process is asked to end: Ctrl+C, or SIGTERM on macOS.
+async fn terminated() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = terminate.recv() => {}
+            }
+            return;
+        }
+    }
+    if tokio::signal::ctrl_c().await.is_err() {
+        std::future::pending::<()>().await;
+    }
 }

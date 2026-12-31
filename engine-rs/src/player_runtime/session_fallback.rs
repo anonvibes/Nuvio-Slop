@@ -151,17 +151,16 @@ pub fn looks_like_error_clip(duration_ms: i64, source_url: &str, advertised_size
 
 /// `findCredentialRefreshCandidate`
 fn find_credential_refresh_candidate(
-    app: &Arc<App>,
     streams: &[StreamItem],
     failed_url: &str,
     expected: &ExpectedSource,
+    can_resolve: impl Fn(&StreamItem) -> bool,
 ) -> Option<StreamItem> {
-    let resolver = &app.debrid.direct_debrid_playback_resolver;
     let mut best: Option<(i32, &StreamItem)> = None;
     for stream in streams {
         let url = stream.playable_direct_url();
         let has_fresh_url = url.as_deref().is_some_and(|u| !u.trim().is_empty() && u != failed_url);
-        if !has_fresh_url && !stream.debrid_resolved && !resolver.should_resolve_to_playable_stream(stream) {
+        if !has_fresh_url && !stream.debrid_resolved && !can_resolve(stream) {
             continue;
         }
         let provider_matches = match expected.addon_id.as_deref().filter(|id| !id.trim().is_empty()) {
@@ -590,7 +589,9 @@ impl PlaybackSession {
             while polls < CREDENTIAL_REFRESH_POLL_COUNT && found.is_none() {
                 let state = repository.source_state.value().clone();
                 let streams: Vec<StreamItem> = state.groups.iter().flat_map(|g| g.streams.iter().cloned()).collect();
-                found = find_credential_refresh_candidate(&app, &streams, &failed_url, &expected);
+                found = find_credential_refresh_candidate(&streams, &failed_url, &expected, |stream| {
+                    app.debrid.direct_debrid_playback_resolver.should_resolve_to_playable_stream(stream)
+                });
                 if found.is_some()
                     || state.empty_state_reason.is_some()
                     || (!state.is_any_loading && !state.groups.is_empty())
@@ -675,5 +676,210 @@ impl PlaybackSession {
         });
         self.fallback.lock().refresh_job = Some(job);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! CachedSourceRefreshCandidateTest.kt, the pure cases of PlayerErrorClipFallbackTest.kt and the two
+    //! refresh/fallback cases of PlayerScreenRuntimeStateTest.kt.
+    use super::*;
+    use serde_json::json;
+
+    const FAILED_URL: &str = "https://cdn.example.com/dld/old?token=expired";
+
+    fn stream(value: serde_json::Value) -> StreamItem {
+        serde_json::from_value(value).expect("stream")
+    }
+
+    fn torrents(mut value: serde_json::Value) -> StreamItem {
+        value["addonName"] = json!("Torrents");
+        value["addonId"] = json!("addon:torrents");
+        stream(value)
+    }
+
+    fn find(streams: &[StreamItem], can_resolve: bool, info_hash: Option<&str>, filename: Option<&str>) -> Option<StreamItem> {
+        let expected = ExpectedSource {
+            addon_id: Some("addon:torrents".to_string()),
+            provider_name: "Torrents".to_string(),
+            stream_title: "4K".to_string(),
+            binge_group: None,
+            info_hash: info_hash.map(str::to_string),
+            filename: filename.map(str::to_string),
+        };
+        find_credential_refresh_candidate(streams, FAILED_URL, &expected, |_| can_resolve)
+    }
+
+    #[test]
+    fn an_unresolved_debrid_stream_of_the_same_addon_is_a_candidate() {
+        let debrid = torrents(json!({ "name": "4K", "infoHash": "abc" }));
+        assert_eq!(find(&[debrid.clone()], true, None, None), Some(debrid.clone()));
+        // Without a way to resolve it, a stream with no URL is skipped.
+        assert_eq!(find(&[debrid], false, None, None), None);
+    }
+
+    #[test]
+    fn a_prepared_debrid_stream_with_the_failed_url_is_still_a_candidate() {
+        let prepared = torrents(json!({ "name": "4K", "url": FAILED_URL, "debridResolved": true }));
+        assert_eq!(find(&[prepared.clone()], false, None, None), Some(prepared));
+    }
+
+    #[test]
+    fn the_same_torrent_wins_over_another_stream_with_the_same_name() {
+        let other = torrents(json!({ "name": "4K", "infoHash": "other" }));
+        let same = torrents(json!({ "name": "4K HDR", "infoHash": "abc", "behaviorHints": { "filename": "Movie.mkv" } }));
+        assert_eq!(find(&[other, same.clone()], true, Some("abc"), Some("Movie.mkv")), Some(same));
+    }
+
+    #[test]
+    fn another_addon_is_never_a_candidate() {
+        let other = stream(json!({
+            "name": "4K", "url": "https://other.example/new.mkv", "addonName": "Other", "addonId": "addon:other"
+        }));
+        assert_eq!(find(&[other], true, None, None), None);
+    }
+
+    #[test]
+    fn short_remote_clips_look_like_error_videos() {
+        let url = "https://cdn.example.com/error.mp4?token=secret";
+        assert!(looks_like_error_clip(30_000, url, Some(4 << 30), false));
+        assert!(looks_like_error_clip(30_000, url, None, false));
+        // Real titles, small advertised files, YouTube, local servers and unknown durations are left alone.
+        assert!(!looks_like_error_clip(5_400_000, url, Some(4 << 30), false));
+        assert!(!looks_like_error_clip(30_000, url, Some(20 << 20), false));
+        assert!(!looks_like_error_clip(30_000, url, None, true));
+        assert!(!looks_like_error_clip(30_000, "http://127.0.0.1:8090/stream/file.mkv", None, false));
+        assert!(!looks_like_error_clip(30_000, "http://localhost:8090/play", None, false));
+        assert!(!looks_like_error_clip(30_000, "file:///C:/Downloads/movie.mkv", None, false));
+        assert!(!looks_like_error_clip(0, url, None, false));
+    }
+
+    #[test]
+    fn logs_show_only_the_source_host() {
+        assert_eq!(source_host("https://user:pw@cdn.example.com:8443/a/b.mkv?token=secret"), "cdn.example.com");
+        assert_eq!(source_host("https://cdn.example.com?token=secret"), "cdn.example.com");
+        assert_eq!(source_host("http://[::1]:8090/x"), "[::1]");
+        assert_eq!(source_host("not a url"), "");
+    }
+
+    fn failed_source_session(auto_selected: bool) -> (Arc<App>, Arc<PlaybackSession>) {
+        let app = crate::testing::test_app(None);
+        let repository = &app.player_settings.player_settings_repository;
+        repository.set_stream_auto_play_mode(StreamAutoPlayMode::FIRST_STREAM);
+        repository.set_stream_auto_play_fallback_on_failure(true);
+        repository.set_stream_reuse_last_link_enabled(false);
+        let url = "https://example.com/failed.mkv";
+        let session = PlaybackSession::new(
+            &app,
+            PlaybackArgs {
+                title: "Movie".to_string(),
+                source_url: url.to_string(),
+                provider_name: Some("Test".to_string()),
+                provider_addon_id: Some("test".to_string()),
+                stream_title: Some("Failed".to_string()),
+                video_id: "tt2026".to_string(),
+                parent_meta_id: "tt2026".to_string(),
+                parent_meta_type: "movie".to_string(),
+                stream: Some(stream(json!({ "name": "Failed", "url": url, "addonName": "Test", "addonId": "test" }))),
+                source_auto_selected: auto_selected,
+                ..Default::default()
+            },
+        );
+        (app, session)
+    }
+
+    fn report_duration(session: &PlaybackSession, duration_ms: i64) {
+        session.set_snapshot_for_test(crate::player_runtime::PlayerPlaybackSnapshot {
+            is_loading: false,
+            duration_ms,
+            ..Default::default()
+        });
+    }
+
+    #[tokio::test]
+    async fn an_error_clip_from_a_picked_source_is_caught_even_with_fallback_off() {
+        let (app, session) = failed_source_session(false);
+        let repository = &app.player_settings.player_settings_repository;
+        repository.set_stream_auto_play_fallback_on_failure(false);
+        repository.set_stream_auto_play_fallback_max_sources(2);
+        // No further source allowed: the clip is stopped and the error shown instead.
+        session.fallback.lock().attempts = 2;
+        report_duration(&session, 30_000);
+        assert!(session.try_fallback_after_error_clip());
+        assert_eq!(session.error_message().as_deref(), Some(ERROR_CLIP_MESSAGE));
+        assert!(!session.should_play_now());
+        // Checked once per source.
+        assert!(!session.try_fallback_after_error_clip());
+    }
+
+    #[tokio::test]
+    async fn a_real_length_source_is_not_an_error_clip() {
+        let (_app, session) = failed_source_session(true);
+        report_duration(&session, 5_400_000);
+        assert!(!session.try_fallback_after_error_clip());
+        assert_eq!(session.error_message(), None);
+        assert!(session.should_play_now());
+    }
+
+    #[tokio::test]
+    async fn the_clip_check_waits_for_a_known_duration() {
+        let (app, session) = failed_source_session(true);
+        report_duration(&session, 0);
+        assert!(!session.try_fallback_after_error_clip());
+        let max = app.player_settings.player_settings_repository.ui_state.value().stream_auto_play_fallback_max_sources;
+        session.fallback.lock().attempts = max;
+        report_duration(&session, 30_000);
+        assert!(session.try_fallback_after_error_clip());
+    }
+
+    fn auto_selected_session() -> (Arc<App>, Arc<PlaybackSession>) {
+        let app = crate::testing::test_app(None);
+        let repository = &app.player_settings.player_settings_repository;
+        repository.set_stream_auto_play_mode(StreamAutoPlayMode::FIRST_STREAM);
+        repository.set_stream_auto_play_fallback_on_failure(true);
+        let session = PlaybackSession::new(
+            &app,
+            PlaybackArgs {
+                title: "Title".to_string(),
+                source_url: "https://example.com/video.mp4?token=expired".to_string(),
+                source_auto_selected: true,
+                parent_meta_id: "tt1234567".to_string(),
+                parent_meta_type: "movie".to_string(),
+                video_id: "tt1234567".to_string(),
+                ..Default::default()
+            },
+        );
+        (app, session)
+    }
+
+    fn running(job: &Option<JoinHandle<()>>) -> bool {
+        job.as_ref().is_some_and(|job| !job.is_finished())
+    }
+
+    #[tokio::test]
+    async fn a_startup_timeout_leaves_an_expired_link_refresh_in_charge() {
+        let (_app, session) = auto_selected_session();
+        assert!(session.try_refresh_expired_link("expired"));
+        assert!(session.try_fallback_to_next_source(Some("timeout".to_string())));
+        assert!(session.fallback.lock().fallback_job.is_none());
+        assert!(running(&session.fallback.lock().refresh_job));
+        session.cancel_fallback_jobs();
+        session.show_error_unless_fallback(Some("expired".to_string()));
+        assert!(running(&session.fallback.lock().fallback_job));
+        session.cancel_fallback_jobs();
+    }
+
+    #[tokio::test]
+    async fn a_late_playback_error_does_not_refresh_a_link_during_fallback() {
+        let (_app, session) = auto_selected_session();
+        assert!(session.try_fallback_to_next_source(Some("timeout".to_string())));
+        assert!(session.try_refresh_expired_link("expired"));
+        {
+            let fallback = session.fallback.lock();
+            assert!(fallback.refresh_job.is_none());
+            assert_eq!(fallback.refresh_attempted_url, None);
+            assert!(running(&fallback.fallback_job));
+        }
+        session.cancel_fallback_jobs();
     }
 }

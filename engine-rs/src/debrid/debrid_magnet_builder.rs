@@ -39,3 +39,30 @@ fn tracker_url(source: &str) -> Option<String> {
     let value = value.strip_prefix("tracker:").unwrap_or(value).trim();
     (!value.is_empty()).then(|| value.to_string())
 }
+
+/// Kotlin `DebridMagnetBuilderTest`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const HASH: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn from(url: Option<String>, info_hash: Option<&str>) -> Option<String> {
+        let stream: StreamItem = serde_json::from_value(
+            json!({"url": url, "infoHash": info_hash, "addonName": "TestAddon", "addonId": "test.addon"}),
+        )
+        .expect("stream");
+        DebridMagnetBuilder::from_stream(&stream)
+    }
+
+    #[test]
+    fn magnets_come_from_hashes_and_magnet_links_only() {
+        let magnet = format!("magnet:?xt=urn:btih:{HASH}");
+        assert_eq!(from(Some(format!("torrent://{HASH}")), None), Some(magnet.clone()));
+        assert_eq!(from(None, Some(HASH)), Some(magnet.clone()));
+        assert_eq!(from(Some(format!("{magnet}&dn=Test")), None), Some(format!("{magnet}&dn=Test")));
+        assert_eq!(from(Some("torrent://null".into()), None), None);
+        assert_eq!(from(Some("https://cdn.example.invalid/video.mp4".into()), None), None);
+    }
+}

@@ -336,3 +336,39 @@ impl ServerException {
         Self { failure, message, silo_code: None }
     }
 }
+
+/// Port of ServerItemRefTest.
+#[cfg(test)]
+mod item_ref_tests {
+    use super::*;
+
+    fn item(connection: &str, id: &str) -> ServerItemRef {
+        ServerItemRef { connection_id: connection.into(), item_id: id.into() }
+    }
+
+    #[test]
+    fn opaque_ids_round_trip() {
+        for id in ["5f1c0d2e9a8b4c3d", "12345", "a:b%c", "movie/42"] {
+            let reference = item("c1a2b3", id);
+            assert_eq!(ServerItemRef::parse(Some(&reference.encode())), Some(reference));
+        }
+        assert_ne!(item("c111", "42").encode(), item("c222", "42").encode());
+    }
+
+    #[test]
+    fn non_server_ids_are_ignored() {
+        for id in ["tt0111161", "tmdb:550", "srv1:", "srv1:c1:"] {
+            assert_eq!(ServerItemRef::parse(Some(id)), None, "{id}");
+        }
+        assert!(!ServerItemRef::is_server_id(Some("tt0111161")));
+        assert!(ServerItemRef::is_server_id(Some(&item("c1", "x").encode())));
+    }
+
+    #[test]
+    fn encoded_ids_carry_no_external_identity() {
+        assert!(!crate::tracking::tracking_media::parse_tracking_external_ids(Some(&item("c1", "12345").encode())).has_any());
+        let encoded = item("c9f", "7").encode();
+        let parts: Vec<&str> = encoded.split(':').collect();
+        assert!(parts[parts.len() - 2].parse::<i32>().is_err());
+    }
+}

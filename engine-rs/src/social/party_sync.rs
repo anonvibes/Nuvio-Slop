@@ -170,3 +170,119 @@ impl PartyClock {
         *self = Self::default();
     }
 }
+
+/// Port of PartySyncTest.
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::party_sync::*;
+    use super::*;
+
+    fn playback(seq: i64, member: &str, paused: bool, position_ms: i64, rate: f32, at: i64) -> PartyPlayback {
+        PartyPlayback { seq, member_id: Some(member.into()), paused, position_ms, rate, at, media_key: None, waiting: false }
+    }
+
+    fn playing() -> PartyPlayback {
+        playback(1, "a", false, 10_000, 1.0, 1_000_000)
+    }
+
+    fn party(member: &str, host: &str, online: &[&str]) -> ActiveParty {
+        ActiveParty {
+            id: "party".into(),
+            code: "CODE".into(),
+            member_id: member.into(),
+            host_member_id: Some(host.into()),
+            members: ["a", "b", "c"]
+                .iter()
+                .map(|id| PartyMember { id: id.to_string(), display_name: id.to_string(), avatar_url: None, avatar_color: None })
+                .collect(),
+            presence: online
+                .iter()
+                .map(|id| {
+                    let presence = PartyPresence {
+                        member_id: id.to_string(),
+                        status: PartyMemberStatus::Ready,
+                        media_key: None,
+                        behind_ms: None,
+                    };
+                    (id.to_string(), presence)
+                })
+                .collect::<HashMap<_, _>>(),
+            media: serde_json::from_value(serde_json::json!({"type": "movie", "meta_id": "tt1", "meta_type": "movie"})).unwrap(),
+            max_members: 3,
+            connected: true,
+            host_only: false,
+            sharing: false,
+        }
+    }
+
+    #[test]
+    fn the_timeline_advances_with_rate_unless_paused() {
+        let fast = playback(1, "a", false, 10_000, 1.5, 1_000_000);
+        assert_eq!(expected_position_ms(&fast, 1_002_000, 0), 13_000);
+        let paused = playback(1, "a", true, 10_000, 1.0, 1_000_000);
+        assert_eq!(expected_position_ms(&paused, 1_500_000, 0), 10_000);
+        let near_end = playback(1, "a", false, 99_000, 1.0, 1_000_000);
+        assert_eq!(expected_position_ms(&near_end, 1_010_000, 100_000), 100_000);
+        // Clock skew before the anchor does not rewind.
+        assert_eq!(expected_position_ms(&playing(), 999_000, 0), 10_000);
+    }
+
+    #[test]
+    fn the_higher_sequence_wins_and_ties_break_on_member() {
+        let at = |seq, member: &str| playback(seq, member, false, 10_000, 1.0, 1_000_000);
+        assert!(is_newer(&at(3, "a"), Some(&at(2, "a"))));
+        assert!(!is_newer(&at(2, "a"), Some(&at(3, "a"))));
+        assert!(is_newer(&at(1, "a"), None));
+        assert!(is_newer(&at(4, "bbb"), Some(&at(4, "aaa"))));
+        assert!(!is_newer(&at(4, "aaa"), Some(&at(4, "bbb"))));
+        assert!(!is_newer(&at(4, "aaa"), Some(&at(4, "aaa"))));
+    }
+
+    #[test]
+    fn drift_is_left_alone_nudged_or_sought() {
+        let state = playing();
+        assert_eq!(correction(10_200, 10_000, &state, false), PartyCorrection::InSync);
+        assert!(matches!(correction(10_600, 10_000, &state, false), PartyCorrection::Nudge { rate } if rate < 1.0));
+        assert!(matches!(correction(9_400, 10_000, &state, false), PartyCorrection::Nudge { rate } if rate > 1.0));
+        assert!(matches!(correction(10_150, 10_000, &state, true), PartyCorrection::Nudge { .. }));
+        assert_eq!(correction(10_050, 10_000, &state, true), PartyCorrection::InSync);
+        assert_eq!(correction(4_000, 10_000, &state, false), PartyCorrection::Seek { position_ms: 10_000 });
+        let paused = playback(1, "a", true, 10_000, 1.0, 1_000_000);
+        assert_eq!(correction(10_300, 10_000, &paused, false), PartyCorrection::InSync);
+        assert_eq!(correction(12_000, 10_000, &paused, false), PartyCorrection::Seek { position_ms: 10_000 });
+    }
+
+    #[test]
+    fn coordination_follows_the_host_then_the_oldest_online_member() {
+        assert_eq!(coordinator_id(&party("b", "a", &["a", "b"])).as_deref(), Some("a"));
+        assert_eq!(coordinator_id(&party("c", "a", &["b", "c"])).as_deref(), Some("b"));
+        let mut host_only = party("c", "a", &["b", "c"]);
+        host_only.host_only = true;
+        assert_eq!(coordinator_id(&host_only).as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn only_the_host_controls_a_host_only_party() {
+        let mut guest = party("b", "a", &["a", "b"]);
+        assert!(guest.can_control());
+        guest.host_only = true;
+        assert!(!guest.can_control());
+        guest.member_id = "a".into();
+        assert!(guest.can_control());
+    }
+
+    #[test]
+    fn actions_are_pause_resume_seek_and_speed_but_not_drift() {
+        let first = playing();
+        let paused = playback(2, "a", true, 12_000, 1.0, 1_002_000);
+        assert_eq!(action_of(Some(&first), &paused), Some(PartyAction::Paused));
+        let mut resumed = paused.clone();
+        resumed.paused = false;
+        assert_eq!(action_of(Some(&paused), &resumed), Some(PartyAction::Resumed));
+        assert_eq!(action_of(Some(&first), &playback(2, "a", false, 12_400, 1.0, 1_002_000)), None);
+        assert_eq!(action_of(Some(&first), &playback(2, "a", false, 22_000, 1.0, 1_002_000)), Some(PartyAction::Seeked));
+        assert_eq!(action_of(Some(&first), &playback(2, "a", false, 10_000, 1.5, 1_000_500)), Some(PartyAction::Speed));
+    }
+}

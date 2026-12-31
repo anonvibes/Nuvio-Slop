@@ -372,3 +372,42 @@ impl TrackingProgressProvider for SimklTrackingProgressProvider {
             .unwrap_or_else(|| parent_content_id.to_string())
     }
 }
+
+/// Kotlin `SimklHistoryPushGuardTest`: nothing but a film leaves without episode coordinates.
+#[cfg(test)]
+mod history_push_guard_tests {
+    use super::*;
+
+    fn mark(kind: &str, season: Option<i32>, episode: Option<i32>) -> WatchedItem {
+        serde_json::from_value(serde_json::json!({
+            "id": "tt2861424", "type": kind, "name": "Rick and Morty", "season": season, "episode": episode,
+            "markedAtEpochMs": 1_700_000_000_000_i64,
+        }))
+        .expect("mark")
+    }
+
+    #[test]
+    fn a_series_without_an_episode_is_never_pushed_or_removed() {
+        for kind in ["series", "show", "tv", "anime", "documentary-series"] {
+            assert!(simkl_history_push_items(&[mark(kind, None, None)]).is_empty(), "{kind}");
+        }
+        assert!(simkl_history_removal_items(&[mark("series", None, None), mark("series", Some(1), None)]).is_empty());
+    }
+
+    #[test]
+    fn films_and_episodes_travel() {
+        for kind in ["movie", "film", "Movie"] {
+            assert_eq!(simkl_history_push_items(&[mark(kind, None, None)]).len(), 1, "{kind}");
+        }
+        assert_eq!(simkl_history_removal_items(&[mark("movie", None, None)]).len(), 1);
+        assert_eq!(simkl_history_removal_items(&[mark("series", Some(1), Some(1))]).len(), 1);
+        let pushed = simkl_history_push_items(&[
+            mark("series", None, None),
+            mark("series", Some(1), Some(1)),
+            mark("series", Some(9), Some(10)),
+            mark("movie", None, None),
+        ]);
+        let numbers: Vec<_> = pushed.iter().map(|i| (i.season, i.episode)).collect();
+        assert_eq!(numbers, [(Some(1), Some(1)), (Some(9), Some(10)), (None, None)]);
+    }
+}
