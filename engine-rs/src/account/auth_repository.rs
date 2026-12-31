@@ -413,6 +413,7 @@ mod account_switch_tests {
     use crate::account::AuthState;
     use crate::core::config::ServerEndpoint;
     use crate::core::Session;
+    use super::OTHER_ACCOUNT_NOTICE;
 
     fn session(user: &str) -> Session {
         let text = crate::testing::fake_session_json(user, "someone@example.invalid").to_string();

@@ -265,3 +265,10 @@ with all its callers, and say so in your report.
   `StoredWatchedPayload` / `StoredWatchedItemGroup` / `StoredWatchedAliasGroup`, `MdbListSyncSnapshot` fields,
   `AudioSyncTracker`, `MpvSpotAudioSyncFallback`. Each area's own stage-1 report lists its other guesses
   (e.g. `PlayerLiveStats` tail fields, account's `NavBarStyle` variants, `create_profile` parameters).
+
+## Sharing the folder with the Kotlin app
+
+- When the Kotlin app has signed a different account in, this engine stops writing to the folder until it is restarted.
+- Not covered: Kotlin switching server and back and then signing in another account can still make the next
+  start here treat it as a new person and clear the folder. An install from before the server was recorded
+  keeps the old data for the first different account.
