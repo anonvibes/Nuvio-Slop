@@ -274,14 +274,23 @@ impl AvatarRepository {
     fn publish_catalog(&self) {
         let catalog = {
             let inner = self.inner.lock();
-            let mut list = inner.standard.clone();
-            if inner.has_member_access {
-                list.extend(inner.member.iter().cloned());
-            }
-            list
+            available_avatar_catalog(&inner.standard, &inner.member, inner.has_member_access)
         };
         self.avatars.set(catalog);
     }
+}
+
+/// Kotlin `availableAvatarCatalog`.
+fn available_avatar_catalog(
+    standard: &[AvatarCatalogItem],
+    member: &[AvatarCatalogItem],
+    has_member_access: bool,
+) -> Vec<AvatarCatalogItem> {
+    let mut list = standard.to_vec();
+    if has_member_access {
+        list.extend(member.iter().cloned());
+    }
+    list
 }
 
 fn sort_catalog(items: &mut [AvatarCatalogItem]) {
@@ -345,4 +354,38 @@ pub fn normalized_avatar_url(url: Option<&str>) -> Option<String> {
         && !value.chars().any(char::is_whitespace)
         && (value.starts_with("https://") || value.starts_with("http://"));
     valid.then(|| value.to_string())
+}
+
+/// Kotlin `AvatarAccessTest`.
+#[cfg(test)]
+mod avatar_access_tests {
+    use super::*;
+
+    fn avatar(id: &str, storage_path: &str, local: Option<&str>, member_only: bool) -> AvatarCatalogItem {
+        serde_json::from_value::<AvatarCatalogItem>(serde_json::json!({"id": id, "storage_path": storage_path}))
+            .map(|item| AvatarCatalogItem { local_image_url: local.map(str::to_string), member_only, ..item })
+            .expect("avatar")
+    }
+
+    #[test]
+    fn supporter_avatars_are_only_published_with_access() {
+        let standard = avatar("standard", "standard.png", None, false);
+        let supporter = avatar("supporter-gold", "gold.png", Some("file:///cache/supporter-gold.png"), true);
+        let (standard_list, member_list) = ([standard.clone()], [supporter.clone()]);
+        assert_eq!(available_avatar_catalog(&standard_list, &member_list, false), [standard.clone()]);
+        assert_eq!(available_avatar_catalog(&standard_list, &member_list, true), [standard, supporter]);
+    }
+
+    #[test]
+    fn supporter_avatar_uses_authenticated_local_asset() {
+        let supporter = avatar("supporter-gold", "private/gold.png", Some("file:///cache/supporter-gold.png"), true);
+        assert_eq!(
+            avatar_image_url(&supporter, "https://backend.example").as_deref(),
+            Some("file:///cache/supporter-gold.png")
+        );
+        assert_eq!(
+            avatar_image_url(&AvatarCatalogItem { local_image_url: None, ..supporter }, "https://backend.example"),
+            None
+        );
+    }
 }

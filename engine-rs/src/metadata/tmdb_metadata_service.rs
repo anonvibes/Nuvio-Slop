@@ -439,16 +439,11 @@ impl TmdbMetadataService {
         let total_pages = response.as_ref().and_then(|r| r.total_pages).unwrap_or(page);
         let results = response.map(|r| r.results).unwrap_or_default();
 
-        let need_english = language != "en"
-            && !is_cjk_language(language)
-            && results.iter().any(|r| r.title.as_deref().or(r.name.as_deref()).is_some_and(contains_cjk_or_hangul));
+        let need_english = language != "en" && !is_cjk_language(language) && discover_results_contain_cjk_titles(&results);
         let mut english_titles = HashMap::new();
         if need_english {
             let english = self.load_discover(entity_kind, entity_id, media_type, rail_type, "en", page).await;
-            for r in english.map(|r| r.results).unwrap_or_default() {
-                let Some(text) = trimmed(r.title.as_deref()).or_else(|| trimmed(r.name.as_deref())) else { continue };
-                if !contains_cjk_or_hangul(&text) { english_titles.entry(r.id).or_insert(text); }
-            }
+            english_titles = english_discover_titles_by_id(&english.map(|r| r.results).unwrap_or_default());
         }
 
         let items: Vec<MetaPreview> = results
@@ -1211,6 +1206,19 @@ fn map_entity_discover_result(r: &TmdbDiscoverResult, media_type: TmdbEntityMedi
     Some(item)
 }
 
+fn discover_results_contain_cjk_titles(results: &[TmdbDiscoverResult]) -> bool {
+    results.iter().any(|r| r.title.as_deref().or(r.name.as_deref()).is_some_and(contains_cjk_or_hangul))
+}
+
+fn english_discover_titles_by_id(results: &[TmdbDiscoverResult]) -> HashMap<i32, String> {
+    let mut titles = HashMap::new();
+    for r in results {
+        let Some(text) = trimmed(r.title.as_deref()).or_else(|| trimmed(r.name.as_deref())) else { continue };
+        if !contains_cjk_or_hangul(&text) { titles.entry(r.id).or_insert(text); }
+    }
+    titles
+}
+
 fn person_credits_contain_cjk_titles(credits: Option<&TmdbPersonCombinedCreditsResponse>) -> bool {
     credits.is_some_and(|c| {
         c.cast.iter().chain(&c.crew).any(|x| x.title.as_deref().or(x.name.as_deref()).is_some_and(contains_cjk_or_hangul))
@@ -1571,5 +1579,291 @@ mod release_window_tests {
         let window = select_release_window(&countries, "en-US");
         assert_eq!(window.theatrical.as_deref(), Some("2026-10-29T00:00:00.000Z"));
         assert_eq!(window.digital, None);
+    }
+}
+
+/// TmdbMetadataServiceTest.kt
+#[cfg(test)]
+mod service_tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    fn meta(value: Value) -> MetaDetails {
+        serde_json::from_value(value).expect("meta")
+    }
+    fn person(name: &str, role: Option<&str>) -> MetaPerson {
+        serde_json::from_value(json!({"name": name, "role": role})).expect("person")
+    }
+    fn company(name: &str) -> MetaCompany {
+        serde_json::from_value(json!({"name": name})).expect("company")
+    }
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|v| v.to_string()).collect()
+    }
+    fn some(value: &str) -> Option<String> {
+        Some(value.to_string())
+    }
+    fn enabled() -> TmdbSettings {
+        TmdbSettings { enabled: true, ..Default::default() }
+    }
+    fn service() -> TmdbMetadataService {
+        TmdbMetadataService::new(crate::testing::test_app(None).core.clone())
+    }
+    fn apply(
+        meta: MetaDetails,
+        enrichment: Option<&TmdbEnrichment>,
+        episodes: &EpisodeMap,
+        settings: &TmdbSettings,
+    ) -> MetaDetails {
+        service().apply_enrichment(meta, enrichment, episodes, settings)
+    }
+    fn one_episode(episode: TmdbEpisodeEnrichment) -> EpisodeMap {
+        [((1, 1), episode)].into_iter().collect()
+    }
+
+    #[tokio::test]
+    async fn disabled_enrichment_leaves_addon_metadata_unchanged() {
+        let base = meta(json!({"id": "tmdb:862", "type": "movie", "name": "Addon title", "description": "Addon details"}));
+        let settings = TmdbSettings { enabled: false, use_trailers: true, ..Default::default() };
+        let id = base.id.clone();
+        assert_eq!(service().enrich_meta(base.clone(), &id, &settings, true, None).await, base);
+    }
+
+    #[tokio::test]
+    async fn a_standalone_meta_maps_the_enrichment() {
+        let enrichment = TmdbEnrichment {
+            localized_title: some("TMDB Movie"),
+            description: some("TMDB description"),
+            genres: strings(&["Adventure"]),
+            backdrop: some("backdrop"),
+            logo: some("logo"),
+            poster: some("poster"),
+            people: vec![person("Cast Member", Some("Hero"))],
+            director: strings(&["Director"]),
+            writer: strings(&["Writer"]),
+            release_info: some("2026-01-01"),
+            rating: Some(8.4),
+            runtime_minutes: Some(105),
+            age_rating: some("PG-13"),
+            status: some("Released"),
+            countries: strings(&["US", "GB"]),
+            language: some("en"),
+            production_companies: vec![company("Studio")],
+            ..Default::default()
+        };
+        let result = service().build_standalone_meta("movie", "tmdb:123", 123, enrichment);
+        assert_eq!((result.id.as_str(), result.type_.as_str()), ("tmdb:123", "movie"));
+        assert_eq!(result.name, "TMDB Movie");
+        assert_eq!(result.description, some("TMDB description"));
+        assert_eq!(result.imdb_rating, some("8.4"));
+        assert_eq!(result.runtime, some("105m"));
+        assert_eq!(result.country, some("US, GB"));
+        assert_eq!(result.cast.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Cast Member"]);
+        assert_eq!(result.production_companies, vec![company("Studio")]);
+    }
+
+    #[tokio::test]
+    async fn enrichment_replaces_the_enabled_groups() {
+        let base = meta(json!({"id": "tt1234567", "type": "series", "name": "Original", "description": "Addon description",
+            "videos": [{"id": "ep1", "title": "Episode 1", "released": "2023-12-31T19:00:00Z", "season": 1, "episode": 1}]}));
+        let enrichment = TmdbEnrichment {
+            localized_title: some("Localized"),
+            description: some("TMDB description"),
+            genres: strings(&["Drama", "Mystery"]),
+            backdrop: some("https://example.com/backdrop.jpg"),
+            logo: some("https://example.com/logo.png"),
+            poster: some("https://example.com/poster.jpg"),
+            people: vec![person("Person", Some("Creator"))],
+            director: strings(&["Director Name"]),
+            release_info: some("2024-01-01"),
+            rating: Some(8.4),
+            runtime_minutes: Some(52),
+            age_rating: some("TV-MA"),
+            status: some("Returning Series"),
+            countries: strings(&["US"]),
+            language: some("en"),
+            production_companies: vec![company("A24")],
+            networks: vec![company("HBO")],
+            ..Default::default()
+        };
+        let episodes = one_episode(TmdbEpisodeEnrichment {
+            title: some("Pilot"),
+            overview: some("Episode overview"),
+            thumbnail: some("https://example.com/thumb.jpg"),
+            season_poster: None,
+            runtime_minutes: Some(58),
+        });
+        let result = apply(base, Some(&enrichment), &episodes, &enabled());
+        assert_eq!(result.name, "Localized");
+        assert_eq!(result.description, some("TMDB description"));
+        assert_eq!(result.genres, strings(&["Drama", "Mystery"]));
+        assert_eq!(result.imdb_rating, some("8.4"));
+        assert_eq!(result.age_rating, some("TV-MA"));
+        assert_eq!(result.runtime, some("52m"));
+        assert_eq!(result.director, strings(&["Director Name"]));
+        assert_eq!(result.production_companies, vec![company("A24")]);
+        assert_eq!(result.networks, vec![company("HBO")]);
+        assert_eq!(result.videos[0].title, "Pilot");
+        assert_eq!(result.videos[0].runtime, Some(58));
+        assert_eq!(result.videos[0].released, some("2023-12-31T19:00:00Z"));
+    }
+
+    #[tokio::test]
+    async fn episode_release_dates_are_never_replaced() {
+        let base = meta(json!({"id": "tt1234567", "type": "series", "name": "Original",
+            "videos": [{"id": "ep1", "title": "Episode 1", "released": "2023-12-31T19:00:00Z", "season": 1, "episode": 1}]}));
+        let episodes = one_episode(TmdbEpisodeEnrichment {
+            title: None,
+            overview: None,
+            thumbnail: None,
+            season_poster: None,
+            runtime_minutes: None,
+        });
+        let result = apply(base, None, &episodes, &enabled());
+        assert_eq!(result.videos[0].released, some("2023-12-31T19:00:00Z"));
+    }
+
+    #[tokio::test]
+    async fn top_level_release_dates_are_never_replaced() {
+        let base = meta(json!({"id": "tt1234567", "type": "series", "name": "Original",
+            "releaseInfo": "2023-12-31T19:00:00Z", "lastAirDate": "2023-12-31T20:00:00Z"}));
+        let enrichment = TmdbEnrichment {
+            release_info: some("2024-01-01"),
+            last_air_date: some("2024-12-31"),
+            ..Default::default()
+        };
+        let result = apply(base.clone(), Some(&enrichment), &EpisodeMap::new(), &enabled());
+        assert_eq!(result.release_info, base.release_info);
+        assert_eq!(result.last_air_date, base.last_air_date);
+    }
+
+    #[tokio::test]
+    async fn disabled_groups_are_preserved() {
+        let base = meta(json!({"id": "tt7654321", "type": "movie", "name": "Original",
+            "description": "Original description", "videos": [{"id": "movie", "title": "Original title"}]}));
+        let enrichment = TmdbEnrichment {
+            localized_title: some("Localized"),
+            description: some("TMDB description"),
+            genres: strings(&["Sci-Fi"]),
+            people: vec![person("Cast Member", None)],
+            director: strings(&["Director"]),
+            writer: strings(&["Writer"]),
+            production_companies: vec![company("Studio")],
+            ..Default::default()
+        };
+        let settings = TmdbSettings {
+            use_artwork: false,
+            use_basic_info: false,
+            use_details: false,
+            use_credits: false,
+            use_productions: false,
+            use_networks: false,
+            use_episodes: false,
+            ..enabled()
+        };
+        let result = apply(base.clone(), Some(&enrichment), &EpisodeMap::new(), &settings);
+        assert_eq!(result.name, base.name);
+        assert_eq!(result.description, base.description);
+        assert_eq!(result.genres, base.genres);
+        assert_eq!(result.director, base.director);
+        assert_eq!(result.cast, base.cast);
+        assert_eq!(result.production_companies, base.production_companies);
+    }
+
+    #[test]
+    fn japanese_chinese_and_korean_scripts_are_detected() {
+        for name in ["\u{7530}\u{4e2d}\u{6566}\u{5b50}", "\u{6210}\u{9f99}", "\u{ae40}\u{c218}\u{d604}"] {
+            assert!(contains_cjk_or_hangul(name), "{name}");
+        }
+        assert!(!contains_cjk_or_hangul("Atsuko Tanaka"));
+        assert!(!contains_cjk_or_hangul("Scarlett Johansson"));
+    }
+
+    #[test]
+    fn talk_show_guests_are_skipped_but_hosts_and_other_series_kept() {
+        for (genres, character, guest) in [
+            (&[10767, 35][..], Some("Self - Guest"), true),
+            (&[10767], Some("Self"), true),
+            (&[10767], None, true),
+            (&[10767], Some("Self - Host"), false),
+            (&[10767], Some("Co-Host"), false),
+            (&[18, 80], Some("Self"), false),
+            (&[], Some("Detective Ghost"), false),
+            (&[10767], Some("Ghost"), true),
+        ] {
+            assert_eq!(is_talk_show_guest_appearance(genres, character), guest, "{genres:?} {character:?}");
+        }
+    }
+
+    fn name(localized: Option<&str>, original: Option<&str>, english: Option<&str>, language: &str) -> Option<String> {
+        resolve_person_name(localized, original, english, language)
+    }
+
+    const TANAKA: &str = "\u{7530}\u{4e2d}\u{6566}\u{5b50}";
+    const KIM: &str = "\u{ae40}\u{c218}\u{d604}";
+    const CHAN: &str = "\u{6210}\u{9f99}";
+    const GHOST: &str = "\u{653b}\u{6bbb}\u{6a5f}\u{52d5}\u{968a} STAND ALONE COMPLEX";
+    const GHOST_EN: &str = "Ghost in the Shell: Stand Alone Complex";
+
+    #[test]
+    fn japanese_names_fall_back_to_romaji_except_in_japanese() {
+        assert_eq!(name(Some(TANAKA), Some("Atsuko Tanaka"), None, "tr-TR"), some("Atsuko Tanaka"));
+        assert_eq!(name(Some(TANAKA), Some(TANAKA), Some("Atsuko Tanaka"), "de-DE"), some("Atsuko Tanaka"));
+        assert_eq!(name(Some(TANAKA), Some("Atsuko Tanaka"), Some("Atsuko Tanaka"), "ja-JP"), some(TANAKA));
+    }
+
+    #[test]
+    fn hangul_names_fall_back_to_latin_except_in_korean() {
+        assert_eq!(name(Some(KIM), Some("Kim Soo-hyun"), None, "de-DE"), some("Kim Soo-hyun"));
+        assert_eq!(name(Some(KIM), Some(KIM), Some("Kim Soo-hyun"), "fr-FR"), some("Kim Soo-hyun"));
+        assert_eq!(name(Some(KIM), Some("Kim Soo-hyun"), Some("Kim Soo-hyun"), "ko-KR"), some(KIM));
+    }
+
+    #[test]
+    fn chinese_names_fall_back_to_the_stage_name_except_in_chinese() {
+        assert_eq!(name(Some(CHAN), Some("Jackie Chan"), None, "es-ES"), some("Jackie Chan"));
+        assert_eq!(name(Some(CHAN), Some(CHAN), Some("Jackie Chan"), "en-US"), some("Jackie Chan"));
+        assert_eq!(name(Some(CHAN), Some("Jackie Chan"), Some("Jackie Chan"), "zh-CN"), some(CHAN));
+    }
+
+    #[test]
+    fn latin_names_are_unchanged_and_missing_ones_are_handled() {
+        let scarlett = "Scarlett Johansson";
+        assert_eq!(name(Some(scarlett), Some(scarlett), None, "tr-TR"), some(scarlett));
+        assert_eq!(name(Some("Tom Hanks"), Some("Tom Hanks"), None, "ja-JP"), some("Tom Hanks"));
+        assert_eq!(name(None, Some("Takuya Kimura"), None, "tr-TR"), some("Takuya Kimura"));
+        assert_eq!(name(Some(scarlett), None, None, "tr-TR"), some(scarlett));
+        assert_eq!(name(None, None, None, "tr-TR"), None);
+        let kimura = "  \u{6728}\u{6751}\u{62d3}\u{54c9}  ";
+        assert_eq!(name(Some(kimura), Some("Takuya Kimura"), None, "fr-FR"), some("Takuya Kimura"));
+    }
+
+    #[test]
+    fn filmography_titles_fall_back_to_english_except_in_japanese() {
+        assert_eq!(name(Some(GHOST), Some(GHOST), Some(GHOST_EN), "pl-PL"), some(GHOST_EN));
+        assert_eq!(name(Some("Make My Day"), Some("Make My Day"), None, "pl-PL"), some("Make My Day"));
+        assert_eq!(name(Some(GHOST), Some(GHOST), Some(GHOST_EN), "ja-JP"), some(GHOST));
+    }
+
+    #[test]
+    fn network_browse_titles_fall_back_to_english() {
+        let results = |value: Value| -> Vec<TmdbDiscoverResult> { serde_json::from_value(value).expect("results") };
+        let maruko = "\u{3061}\u{3073}\u{307e}\u{308b}\u{5b50}\u{3061}\u{3083}\u{3093}";
+        let localized = results(json!([
+            {"id": 57775, "name": maruko, "original_name": maruko, "poster_path": "/maruko.jpg", "first_air_date": "1990-01-07"},
+            {"id": 37854, "name": "One Piece", "original_name": "\u{30ef}\u{30f3}\u{30d4}\u{30fc}\u{30b9}",
+             "poster_path": "/op.jpg", "first_air_date": "1999-10-20"},
+        ]));
+        let english = results(json!([
+            {"id": 57775, "name": "Chibi Maruko-chan", "original_name": maruko, "poster_path": "/maruko.jpg"},
+        ]));
+        assert!(discover_results_contain_cjk_titles(&localized));
+        let by_id = english_discover_titles_by_id(&english);
+        let titles: Vec<String> = localized
+            .iter()
+            .filter_map(|r| map_entity_discover_result(r, TmdbEntityMediaType::Tv, "tr-TR", &by_id))
+            .map(|item| item.name)
+            .collect();
+        assert_eq!(titles, ["Chibi Maruko-chan", "One Piece"]);
     }
 }

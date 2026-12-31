@@ -409,3 +409,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<PartyStream>(&wire).unwrap(), shared);
     }
 }
+
+#[cfg(test)]
+#[path = "party_models_tests.rs"]
+mod ported_tests;

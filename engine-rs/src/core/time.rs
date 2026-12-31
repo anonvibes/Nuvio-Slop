@@ -6,7 +6,21 @@ use chrono::{DateTime, SecondsFormat, Utc};
 
 /// Kotlin `Clock.System.now().toEpochMilliseconds()` / `System.currentTimeMillis()`.
 pub fn now_millis() -> i64 {
+    #[cfg(test)]
+    if let Some(now) = test_clock::get() {
+        return now;
+    }
     Utc::now().timestamp_millis()
+}
+
+/// A frozen clock for one test thread.
+#[cfg(test)]
+pub(crate) mod test_clock {
+    use std::cell::Cell;
+    thread_local! { static NOW: Cell<Option<i64>> = const { Cell::new(None) }; }
+    pub fn get() -> Option<i64> { NOW.with(Cell::get) }
+    pub fn set(now: Option<i64>) { NOW.with(|n| n.set(now)) }
+    pub fn advance(millis: i64) { NOW.with(|n| n.set(n.get().map(|v| v + millis))) }
 }
 
 pub fn now_seconds() -> i64 {

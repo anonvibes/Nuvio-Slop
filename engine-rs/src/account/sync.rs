@@ -352,6 +352,11 @@ fn tmdb_settings_from_profile_blob(blob: &Value) -> Map<String, Value> {
     without_profile_credentials(TMDB_FEATURE, object(blob.get("features").and_then(|f| f.get(TMDB_FEATURE))))
 }
 
+/// The local choice wins, then the synced one, then the kids setup default.
+fn kids_tmdb_preference(local: Option<bool>, remote: &Map<String, Value>, key: &str, default: bool) -> bool {
+    local.or_else(|| decode_sync_boolean(remote, key)).unwrap_or(default)
+}
+
 fn tmdb_settings_with_preferences(settings: Map<String, Value>, preferences: [(&str, bool); 4]) -> Map<String, Value> {
     let mut updated = without_profile_credentials(TMDB_FEATURE, settings);
     for (key, value) in preferences {
@@ -372,6 +377,13 @@ fn with_shared_tmdb_settings(blob: &Value, shared: &Map<String, Value>) -> Value
     features.insert(TMDB_FEATURE.to_string(), Value::Object(merged));
     root.insert("features".to_string(), Value::Object(features));
     Value::Object(root)
+}
+
+/// The first row of a table answer, as Kotlin's `decodeList` reads it: anything that is not a list of rows is
+/// a failed download. Reading it as "nothing saved" would upload this device's copy over the account's.
+fn first_row(response: &Value) -> anyhow::Result<Option<&Map<String, Value>>> {
+    let Value::Array(rows) = response else { anyhow::bail!("unreadable answer: not a list") };
+    rows.first().map(|row| row.as_object().ok_or_else(|| anyhow::anyhow!("unreadable answer: not a row"))).transpose()
 }
 
 struct SettingsRow {
@@ -662,7 +674,7 @@ impl ProfileSettingsSync {
         let original = own_blob.clone().unwrap_or_else(|| Value::Object(Map::new()));
         let remote = tmdb_settings_from_profile_blob(&original);
         let storage = &app.metadata.tmdb_settings_storage;
-        let choose = |local: Option<bool>, key: &str, default: bool| local.or_else(|| decode_sync_boolean(&remote, key)).unwrap_or(default);
+        let choose = |local: Option<bool>, key: &str, default: bool| kids_tmdb_preference(local, &remote, key, default);
         let enabled = choose(storage.load_enabled_for_profile(profile_id), "tmdb_enabled", true);
         let use_credits = choose(storage.load_use_credits_for_profile(profile_id), "tmdb_use_credits", true);
         let use_productions = choose(storage.load_use_productions_for_profile(profile_id), "tmdb_use_productions", false);
@@ -833,8 +845,14 @@ impl ProfileSettingsSync {
             .supabase
             .rpc("sync_pull_profile_settings_blob", json!({ "p_profile_id": profile_id, "p_platform": platform }))
             .await?;
-        Ok(response.as_array().and_then(|rows| rows.first()).map(|row| SettingsRow {
-            settings_json: row.get("settings_json").filter(|v| v.is_object()).cloned(),
+        let Some(row) = first_row(&response)? else { return Ok(None) };
+        let settings_json = match row.get("settings_json") {
+            None | Some(Value::Null) => None,
+            Some(settings) if settings.is_object() => Some(settings.clone()),
+            Some(_) => anyhow::bail!("unreadable profile settings answer"),
+        };
+        Ok(Some(SettingsRow {
+            settings_json,
             updated_at: row.get("updated_at").and_then(Value::as_str).map(str::to_string),
         }))
     }
@@ -1936,7 +1954,7 @@ impl MediaServerSync {
             .supabase
             .rpc("sync_pull_media_servers", json!({ "p_profile_id": profile_id }))
             .await?;
-        let Some(row) = response.as_array().and_then(|rows| rows.first()) else { return Ok(None) };
+        let Some(row) = first_row(&response)? else { return Ok(None) };
         match row.get("servers_json") {
             None => Ok(Some(Vec::new())),
             Some(servers) => Ok(Some(serde_json::from_value(servers.clone())?)),
@@ -2189,6 +2207,63 @@ mod manager_tests {
         server.requests().into_iter().map(|request| request.path).collect()
     }
 
+    #[tokio::test]
+    async fn an_unreadable_settings_download_is_a_failure_and_not_an_empty_account() {
+        for answer in [Value::Null, json!({}), json!(["x"]), json!([{ "settings_json": "{}" }])] {
+            let reply = answer.clone();
+            let server = FakeServer::start(move |_: &Recorded| (200, reply.clone())).await;
+            let app = signed_in_app(&server.url);
+            let sync = &app.account.profile_settings_sync;
+            assert!(sync.fetch_platform_settings_row(1, "desktop").await.is_err(), "settings: {answer}");
+            assert!(!sync.seed_profile_from(3, 2).await);
+            assert!(paths(&server).iter().all(|path| !path.contains("sync_push")), "{answer}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_media_server_download_is_a_failure_and_not_an_empty_account() {
+        for answer in [Value::Null, json!({}), json!(["x"])] {
+            let reply = answer.clone();
+            let server = FakeServer::start(move |_: &Recorded| (200, reply.clone())).await;
+            let app = signed_in_app(&server.url);
+            assert!(app.account.media_server_sync.pull(1).await.is_err(), "{answer}");
+        }
+    }
+
+    /// The "last synced" record the Kotlin app left behind must compare equal to the same untouched
+    /// settings, or they are taken for unsent edits and uploaded over the cloud.
+    #[tokio::test]
+    async fn a_record_written_by_kotlin_matches_the_same_untouched_settings() {
+        let app = signed_in_app("http://127.0.0.1:1");
+        let player = &app.player_settings.player_settings_storage;
+        player.save_float("hold_to_speed_value", 1.1);
+        player.save_float("next_episode_threshold_percent_v2", 99.0);
+        player.save_int("subtitle_font_size_sp", 24);
+        // Kotlin's own text: every field, in its order, with a Float written in its shortest form.
+        let record = concat!(
+            "user-1\n",
+            r#"{"version":4,"features":{"theme_settings":{},"poster_card_style_settings_payload":"","#,
+            r#""custom_poster_url_pattern":"","custom_poster_enabled_screens":"","card_depth_style_settings_payload":"","#,
+            r#""player_settings":{"hold_to_speed_value":{"type":"float","value":1.1},"#,
+            r#""subtitle_font_size_sp":{"type":"int","value":24},"#,
+            r#""next_episode_threshold_percent_v2":{"type":"float","value":99.0}},"stream_badge_settings":{},"#,
+            r#""p2p_settings":{"p2p_enabled":false,"enable_upload":true,"hide_torrent_stats":false},"#,
+            r#""debrid_settings":{},"tmdb_settings":{},"mdblist_settings":{},"meta_screen_settings_payload":"","#,
+            r#""collection_mobile_settings_payload":"","continue_watching_settings_payload":"","#,
+            r#""trakt_settings_payload":"","trakt_comments_settings":{},"#,
+            r#""notifications_settings":{"episode_release_alerts_enabled":false}}}"#,
+        );
+        app.metadata.tmdb_settings_storage.save_synced_settings(1, Some(record));
+        let sync = &app.account.profile_settings_sync;
+        let synced = sync.load_synced_signature(1, Some("user-1")).expect("a readable record");
+        let local = sync.export_settings_blob();
+        for key in ["hold_to_speed_value", "next_episode_threshold_percent_v2", "subtitle_font_size_sp"] {
+            assert_eq!(synced["features"]["player_settings"][key], local["features"]["player_settings"][key], "{key}");
+        }
+        assert_eq!(synced["features"]["p2p_settings"], local["features"]["p2p_settings"]);
+        assert_eq!(synced["features"]["notifications_settings"], local["features"]["notifications_settings"]);
+    }
+
     // --- SyncManagerTest ---
 
     #[tokio::test]
@@ -2428,6 +2503,96 @@ mod manager_tests {
         assert_eq!(tmdb_value(&cleared), Some(""));
     }
 
+    // --- DesktopIntegrationPreferencesTest: two profiles ---
+
+    fn reload_integrations(app: &App) {
+        app.metadata.tmdb_settings_repository.on_profile_changed();
+        app.metadata.mdb_list_settings_repository.on_profile_changed();
+        app.debrid.debrid_settings_repository.on_profile_changed();
+        app.player_settings.player_settings_repository.on_profile_changed();
+    }
+
+    #[tokio::test]
+    async fn two_configured_tmdb_profiles_keep_different_keys_and_module_choices() {
+        let app = App::new(Core::for_tests(None));
+        let repository = &app.metadata.tmdb_settings_repository;
+        for profile in [1, 2] {
+            switch_to_profile(&app, profile);
+            repository.on_profile_changed();
+            repository.set_api_key(&format!("profile-{profile}-key"));
+            repository.set_enabled(true);
+            repository.set_use_artwork(profile == 1);
+            repository.set_use_credits(profile == 2);
+        }
+        for _ in 0..3 {
+            for profile in [1, 2] {
+                switch_to_profile(&app, profile);
+                repository.on_profile_changed();
+                let settings = repository.snapshot();
+                assert!(settings.enabled);
+                assert_eq!(settings.api_key, format!("profile-{profile}-key"));
+                assert_eq!(settings.use_artwork, profile == 1);
+                assert_eq!(settings.use_credits, profile == 2);
+                let on_disk = reloaded(&app, "nuvio_tmdb_settings");
+                assert!(on_disk.get_string(&format!("tmdb_pending_preferences_{profile}")).is_some());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn configured_and_unconfigured_profiles_keep_their_keys_and_enablement() {
+        let app = App::new(Core::for_tests(None));
+        let tmdb = &app.metadata.tmdb_settings_repository;
+        let mdb = &app.metadata.mdb_list_settings_repository;
+        let debrid = &app.debrid.debrid_settings_repository;
+        let player = &app.player_settings.player_settings_repository;
+        switch_to_profile(&app, 1);
+        reload_integrations(&app);
+        tmdb.set_api_key("tmdb-test");
+        tmdb.set_enabled(true);
+        tmdb.set_use_credits(false);
+        mdb.set_api_key("mdb-test");
+        mdb.set_enabled(true);
+        mdb.set_show_on_hero(true);
+        debrid.set_torbox_api_key("torbox-test");
+        debrid.set_enabled(true);
+        player.set_anime_skip_client_id("anime-test".to_string());
+        player.set_anime_skip_enabled(true);
+        player.set_intro_db_api_key("intro-test".to_string());
+        player.set_intro_submit_enabled(true);
+        player.set_skip_intro_enabled(true);
+
+        for _ in 0..3 {
+            switch_to_profile(&app, 2);
+            // Snapshots can be asked for before the explicit reload hooks run.
+            assert!(!tmdb.snapshot().enabled);
+            assert_eq!(tmdb.snapshot().api_key, "");
+            assert!(!mdb.snapshot().enabled);
+            assert_eq!(mdb.snapshot().api_key, "");
+            assert!(!debrid.snapshot().enabled);
+            player.ensure_loaded();
+            assert!(!player.ui_state.value().anime_skip_enabled);
+            assert_eq!(player.ui_state.value().intro_db_api_key, "");
+
+            switch_to_profile(&app, 1);
+            reload_integrations(&app);
+            assert!(tmdb.snapshot().enabled);
+            assert_eq!(tmdb.snapshot().api_key, "tmdb-test");
+            assert!(!tmdb.snapshot().use_credits);
+            assert!(mdb.snapshot().enabled);
+            assert_eq!(mdb.snapshot().api_key, "mdb-test");
+            assert!(mdb.snapshot().show_on_hero);
+            assert!(debrid.snapshot().enabled);
+            assert_eq!(debrid.snapshot().torbox_api_key(), "torbox-test");
+            let settings = player.ui_state.value();
+            assert!(settings.anime_skip_enabled);
+            assert_eq!(settings.anime_skip_client_id, "anime-test");
+            assert!(settings.intro_submit_enabled);
+            assert_eq!(settings.intro_db_api_key, "intro-test");
+            assert!(settings.skip_intro_enabled);
+        }
+    }
+
     // --- DesktopIntegrationPreferencesTest: unsent keys ---
 
     /// A second reader of the same file stands for the next start of the app.
@@ -2490,5 +2655,348 @@ mod manager_tests {
         let pending = reloaded(&app, PENDING_PROVIDER_CREDENTIALS_STORE)
             .get_string(&pending_credential_key(1, "mdblist"));
         assert_eq!(pending.as_deref(), Some(""));
+    }
+}
+
+/// Ports of OfflineSyncRetryTest: changes made while the account cannot be reached must be sent
+/// later and must not be undone. "Offline" is the fake server refusing the upload.
+#[cfg(test)]
+mod offline_retry_tests {
+    use std::sync::atomic::AtomicBool;
+
+    use super::*;
+    use crate::app::App;
+    use crate::library::library_models::blank_library_item;
+    use crate::player_runtime::PlayerPlaybackSnapshot;
+    use crate::testing::{FakeServer, Recorded};
+    use crate::tracking::TrackingRefreshIntent;
+    use crate::watch::{WatchProgressPlaybackSession, WatchedItem};
+
+    const USER: &str = "offline-sync-user";
+
+    /// Signed in with loaded profiles and no observers, so only the test causes requests.
+    fn signed_in_app(url: &str) -> Arc<App> {
+        let app = App::new(Core::for_tests(Some(url)));
+        app.account.auth_repository.state.set(AuthState::Authenticated {
+            user_id: USER.to_string(),
+            email: None,
+            is_anonymous: false,
+            session_pending: false,
+        });
+        app.account.profile_repository.ensure_loaded(USER);
+        app.account.profile_repository.state.modify(|state| state.is_loaded = true);
+        app
+    }
+
+    /// Calls to `rpc` are refused until `online`; accepted bodies are collected.
+    async fn server(
+        rpc: &'static str,
+        online: Arc<AtomicBool>,
+        accepted: Arc<parking_lot::Mutex<Vec<String>>>,
+        pulled: Value,
+        pull_rpc: &'static str,
+    ) -> FakeServer {
+        FakeServer::start(move |request: &Recorded| {
+            let body = String::from_utf8_lossy(&request.body).to_string();
+            if request.path.ends_with(rpc) {
+                if !online.load(Ordering::SeqCst) {
+                    return (500, json!({ "message": "offline" }));
+                }
+                accepted.lock().push(body);
+                (200, json!([]))
+            } else if request.path.ends_with("_delta_cursor") {
+                (200, json!(0))
+            } else if request.path.ends_with(pull_rpc) {
+                (200, pulled.clone())
+            } else {
+                (200, json!([]))
+            }
+        })
+        .await
+    }
+
+    fn bodies(server: &FakeServer, rpc: &str) -> Vec<String> {
+        server
+            .requests()
+            .into_iter()
+            .filter(|r| r.path.ends_with(rpc))
+            .map(|r| String::from_utf8_lossy(&r.body).to_string())
+            .collect()
+    }
+
+    async fn wait_for(what: &str, done: impl Fn() -> bool) {
+        for _ in 0..250 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    #[tokio::test]
+    async fn watched_unmark_survives_a_failed_delete_and_server_titles_stay_local() {
+        let online = Arc::new(AtomicBool::new(false));
+        let accepted = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let pulled = json!([{ "content_id": "tt-offline-watched", "content_type": "movie", "title": "Movie", "watched_at": 1 }]);
+        let server = server("/sync_delete_watched_items", online.clone(), accepted.clone(), pulled, "/sync_pull_watched_items").await;
+        let app = signed_in_app(&server.url);
+        let repo = &app.watch.watched_repository;
+        let movie = WatchedItem {
+            id: "tt-offline-watched".to_string(),
+            r#type: "movie".to_string(),
+            name: "Movie".to_string(),
+            poster: None,
+            release_info: None,
+            season: None,
+            episode: None,
+            video_id: None,
+            tracking_provider_id: None,
+            tracking_provider_item_id: None,
+            tracking_source_url: None,
+            marked_at_epoch_ms: 1,
+        };
+
+        repo.mark_watched_locally(vec![movie.clone(), WatchedItem { id: "srv1:private".to_string(), ..movie.clone() }]);
+        let marked: Vec<i64> = repo
+            .ui_state
+            .value()
+            .items
+            .iter()
+            .filter(|i| i.id == movie.id || i.id == "srv1:private")
+            .map(|i| i.marked_at_epoch_ms)
+            .collect();
+        assert_eq!(marked, vec![1, 1]);
+        repo.push_pending_to_cloud(1, USER).await;
+        let pushed = bodies(&server, "/sync_push_watched_items").join("\n");
+        assert!(!pushed.contains("srv1:private"), "{pushed}");
+        assert!(pushed.contains(&movie.id), "{pushed}");
+
+        repo.unmark_watched(movie.clone());
+        wait_for("the refused delete", || !bodies(&server, "/sync_delete_watched_items").is_empty()).await;
+        repo.force_snapshot_refresh_from_server(1).await;
+        assert!(!bodies(&server, "/sync_pull_watched_items").is_empty());
+        assert!(!repo.is_watched(&movie.id, &movie.r#type, None, None));
+
+        online.store(true, Ordering::SeqCst);
+        repo.push_pending_to_cloud(1, USER).await;
+        assert!(accepted.lock().iter().any(|body| body.contains(&movie.id)));
+    }
+
+    #[tokio::test]
+    async fn progress_removal_survives_a_failed_delete_and_server_titles_stay_local() {
+        const ID: &str = "tt-offline-progress";
+        let online = Arc::new(AtomicBool::new(false));
+        let accepted = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let pulled = json!([{
+            "content_id": ID, "content_type": "movie", "video_id": ID,
+            "position": 600_000, "duration": 6_000_000, "last_watched": 1
+        }]);
+        let server = server("/sync_delete_watch_progress", online.clone(), accepted.clone(), pulled, "/sync_pull_watch_progress").await;
+        let app = signed_in_app(&server.url);
+        let repo = &app.watch.watch_progress_repository;
+
+        for content_id in [ID, "srv1:private"] {
+            let session: WatchProgressPlaybackSession = serde_json::from_value(json!({
+                "profileId": 1, "contentType": "movie", "parentMetaId": content_id,
+                "parentMetaType": "movie", "videoId": content_id, "title": "Movie"
+            }))
+            .expect("session");
+            let snapshot = PlayerPlaybackSnapshot { position_ms: 600_000, duration_ms: 6_000_000, ..Default::default() };
+            repo.upsert_playback_progress(&session, &snapshot, false);
+        }
+        repo.push_pending_to_cloud(1, USER).await;
+        let pushed = bodies(&server, "/sync_push_watch_progress").join("\n");
+        assert!(!pushed.contains("srv1:private"), "{pushed}");
+        assert!(pushed.contains(ID), "{pushed}");
+
+        repo.remove_progress(ID, None, None);
+        wait_for("the refused delete", || !bodies(&server, "/sync_delete_watch_progress").is_empty()).await;
+        repo.force_snapshot_refresh_from_server(1).await;
+        assert!(!bodies(&server, "/sync_pull_watch_progress").is_empty());
+        assert!(!repo.ui_state.value().entries.iter().any(|e| e.parent_meta_id == ID));
+
+        online.store(true, Ordering::SeqCst);
+        repo.push_pending_to_cloud(1, USER).await;
+        assert!(accepted.lock().iter().any(|body| body.contains(ID)));
+    }
+
+    #[tokio::test]
+    async fn a_library_save_that_failed_to_upload_is_sent_after_the_next_pull() {
+        let online = Arc::new(AtomicBool::new(false));
+        let accepted = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let server = server("/sync_push_library_items", online.clone(), accepted.clone(), json!([]), "/sync_pull_library").await;
+        let app = signed_in_app(&server.url);
+        let repo = &app.library.library_repository;
+
+        repo.save(blank_library_item("tt-offline-library", "movie", "Movie", 1));
+        wait_for("the refused upload", || !bodies(&server, "/sync_push_library_items").is_empty()).await;
+
+        online.store(true, Ordering::SeqCst);
+        repo.pull_from_server(1, TrackingRefreshIntent::Automatic).await;
+        wait_for("the retried upload", || accepted.lock().iter().any(|body| body.contains("tt-offline-library"))).await;
+    }
+
+    #[tokio::test]
+    async fn a_collection_edit_is_marked_unsent_until_uploaded() {
+        let app = signed_in_app("http://127.0.0.1:9");
+        let collections = &app.home.collection_repository;
+        collections.storage.save_unsent(false);
+        collections.add_collection(
+            serde_json::from_value(json!({ "id": "offline-collection", "title": "Offline" })).expect("collection"),
+        );
+        assert!(collections.storage.load_unsent());
+    }
+}
+
+/// Ports of KidsTmdbSettingsPolicyTest, except the cases of the old shared-bucket migration, which
+/// has no Rust counterpart (that bucket belongs to the parent fork's server).
+#[cfg(test)]
+mod kids_tmdb_policy_tests {
+    use super::*;
+
+    /// Kotlin `withKidsTmdbEnrichment`: merge the given choices into the blob.
+    fn with_enrichment(
+        blob: &Value,
+        enabled: bool,
+        use_credits: Option<bool>,
+        use_productions: Option<bool>,
+        use_networks: Option<bool>,
+    ) -> Value {
+        let given = [
+            ("tmdb_enabled", Some(enabled)),
+            ("tmdb_use_credits", use_credits),
+            ("tmdb_use_productions", use_productions),
+            ("tmdb_use_networks", use_networks),
+        ];
+        let choices: Map<String, Value> = given
+            .into_iter()
+            .filter_map(|(key, value)| value.map(|v| (key.to_string(), encode_sync_boolean(v))))
+            .collect();
+        with_shared_tmdb_settings(blob, &choices)
+    }
+
+    fn enriched(enabled: bool, use_credits: Option<bool>) -> Value {
+        with_enrichment(&json!({}), enabled, use_credits, None, None)
+    }
+
+    fn preference(local: Option<bool>, blob: &Value, key: &str, default: bool) -> bool {
+        kids_tmdb_preference(local, &tmdb_settings_from_profile_blob(blob), key, default)
+    }
+
+    #[test]
+    fn production_defaults_override_copied_settings_and_preserve_later_opt_ins() {
+        let copied = with_enrichment(&json!({}), true, None, Some(true), Some(true));
+        let child = with_enrichment(&copied, true, None, Some(false), Some(false));
+        for key in ["tmdb_use_productions", "tmdb_use_networks"] {
+            assert!(!preference(None, &child, key, false));
+            assert!(!preference(Some(false), &copied, key, false));
+            assert!(preference(Some(true), &child, key, false));
+            assert!(!preference(None, &json!({}), key, false));
+        }
+        let opted_in: Map<String, Value> = ["tmdb_use_productions", "tmdb_use_networks"]
+            .into_iter()
+            .map(|key| (key.to_string(), encode_sync_boolean(true)))
+            .collect();
+        let mut shared = tmdb_settings_from_profile_blob(&child);
+        shared.extend(opted_in);
+        let on_another_device = with_shared_tmdb_settings(&child, &shared);
+        assert!(preference(None, &on_another_device, "tmdb_use_productions", false));
+        assert!(preference(None, &on_another_device, "tmdb_use_networks", false));
+        let edited = with_enrichment(&on_another_device, true, None, None, None);
+        assert!(preference(None, &edited, "tmdb_use_productions", false));
+        assert!(preference(None, &edited, "tmdb_use_networks", false));
+    }
+
+    #[test]
+    fn setup_enables_enrichment_without_replacing_other_preferences_or_uploading_keys() {
+        let original = json!({
+            "version": 4,
+            "futureRoot": "keep",
+            "features": {
+                "player_settings": { "keep": "player" },
+                "futureFeature": "keep",
+                "tmdb_settings": {
+                    "tmdb_enabled": encode_sync_boolean(false),
+                    "tmdb_api_key": encode_sync_string("must-not-upload"),
+                    "tmdb_language": encode_sync_string("fr"),
+                    "tmdb_use_trailers": encode_sync_boolean(false),
+                    "tmdb_use_credits": encode_sync_boolean(true),
+                }
+            }
+        });
+        let updated = with_enrichment(&original, true, Some(false), None, None);
+        let tmdb = updated["features"]["tmdb_settings"].as_object().expect("tmdb");
+        assert_eq!(decode_sync_boolean(tmdb, "tmdb_enabled"), Some(true));
+        assert_eq!(decode_sync_boolean(tmdb, "tmdb_use_credits"), Some(false));
+        assert_eq!(decode_sync_boolean(tmdb, "tmdb_use_trailers"), Some(false));
+        assert_eq!(decode_sync_string(tmdb, "tmdb_language").as_deref(), Some("fr"));
+        assert!(!tmdb.contains_key("tmdb_api_key"));
+        assert_eq!(updated["futureRoot"], original["futureRoot"]);
+        assert_eq!(updated["features"]["player_settings"], original["features"]["player_settings"]);
+        assert_eq!(updated["features"]["futureFeature"], original["features"]["futureFeature"]);
+    }
+
+    #[test]
+    fn cast_default_overrides_the_copied_setting_and_later_edits_preserve_the_choice() {
+        let copied = enriched(true, Some(true));
+        let child = with_enrichment(&copied, true, Some(false), None, None);
+        assert!(!preference(None, &child, "tmdb_use_credits", true));
+        assert!(!preference(Some(false), &copied, "tmdb_use_credits", true));
+        assert!(preference(Some(true), &child, "tmdb_use_credits", true));
+        let disabled = with_enrichment(&child, false, None, None, None);
+        let tmdb = tmdb_settings_from_profile_blob(&disabled);
+        assert_eq!(decode_sync_boolean(&tmdb, "tmdb_use_credits"), Some(false));
+        assert!(preference(None, &json!({}), "tmdb_use_credits", true));
+    }
+
+    #[test]
+    fn later_key_changes_preserve_the_local_opt_out_and_fresh_devices_respect_synced_opt_out() {
+        let remote_enabled = enriched(true, None);
+        let remote_disabled = enriched(false, None);
+        assert!(!preference(Some(false), &remote_enabled, "tmdb_enabled", true));
+        assert!(!preference(None, &remote_disabled, "tmdb_enabled", true));
+        assert!(preference(Some(true), &remote_disabled, "tmdb_enabled", true));
+        assert!(preference(None, &json!({}), "tmdb_enabled", true));
+    }
+
+    #[test]
+    fn shared_preferences_carry_no_keys_and_preserve_platform_specific_settings() {
+        let platform = json!({
+            "version": 4,
+            "features": {
+                "player_settings": { "keep": "player" },
+                "theme_settings": { "keep": "theme" },
+                "tmdb_settings": {
+                    "tmdb_enabled": encode_sync_boolean(false),
+                    "tmdb_api_key": encode_sync_string("local-secret"),
+                    "tmdb_language": encode_sync_string("de"),
+                    "tmdb_use_trailers": encode_sync_boolean(false),
+                    "tmdb_use_credits": encode_sync_boolean(true),
+                }
+            }
+        });
+        let shared = tmdb_settings_with_preferences(
+            tmdb_settings_from_profile_blob(&platform),
+            [
+                ("tmdb_enabled", true),
+                ("tmdb_use_credits", false),
+                ("tmdb_use_productions", false),
+                ("tmdb_use_networks", false),
+            ],
+        );
+        let text = Value::Object(shared.clone()).to_string();
+        assert!(!text.contains("local-secret"));
+        assert!(!text.contains("tmdb_api_key"));
+        let merged = with_shared_tmdb_settings(&platform, &shared);
+        let tmdb = merged["features"]["tmdb_settings"].as_object().expect("tmdb");
+        assert_eq!(decode_sync_boolean(tmdb, "tmdb_enabled"), Some(true));
+        assert_eq!(decode_sync_boolean(tmdb, "tmdb_use_credits"), Some(false));
+        assert_eq!(decode_sync_string(tmdb, "tmdb_language").as_deref(), Some("de"));
+        assert_eq!(decode_sync_boolean(tmdb, "tmdb_use_trailers"), Some(false));
+        assert!(!tmdb.contains_key("tmdb_api_key"));
+        assert_eq!(merged["features"]["player_settings"], platform["features"]["player_settings"]);
+        assert_eq!(merged["features"]["theme_settings"], platform["features"]["theme_settings"]);
+        assert_eq!(merged["version"], platform["version"]);
     }
 }

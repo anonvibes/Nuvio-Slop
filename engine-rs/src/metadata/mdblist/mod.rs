@@ -11,6 +11,20 @@ pub mod sync;
 pub mod tracker;
 pub mod values;
 pub mod writes;
+#[cfg(test)]
+pub(crate) mod test_support;
+#[cfg(test)]
+mod auth_tests;
+#[cfg(test)]
+mod http_tests;
+#[cfg(test)]
+mod sync_tests;
+#[cfg(test)]
+mod api_tests;
+#[cfg(test)]
+mod writes_tests;
+#[cfg(test)]
+mod library_writer_tests;
 
 pub use account::{MdbListAccountController, MdbListAccountStatus};
 pub use auth::{
@@ -37,3 +51,5 @@ impl MdbListAuthError {
         }
     }
 }
+#[cfg(test)]
+mod network_tests;

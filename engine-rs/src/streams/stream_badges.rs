@@ -596,3 +596,7 @@ fn parse_stored_rules(value: Option<&str>) -> Option<StreamBadgeRules> {
         .map(|i| StreamBadgeRules { imports: vec![StreamBadgeImport { is_active: true, ..i }] }.normalized());
     legacy.filter(StreamBadgeRules::has_import).or(decoded)
 }
+
+#[cfg(test)]
+#[path = "stream_background_tests.rs"]
+mod stream_background_tests;

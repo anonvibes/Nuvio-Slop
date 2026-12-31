@@ -747,3 +747,165 @@ pub fn library_tabs_with_local(provider_tabs: Vec<TrackingLibraryTab>) -> Vec<Tr
     tabs.extend(provider_tabs);
     tabs
 }
+
+/// Kotlin `LibraryRepositoryTest`.
+#[cfg(test)]
+mod repository_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn item(id: &str, saved_at: i64) -> LibraryItem {
+        blank_library_item(id, "movie", id, saved_at)
+    }
+    fn loaded(items: Vec<LibraryItem>) -> LibraryLocalState {
+        let state = LibraryLocalState::default();
+        let token = state.begin_profile_load(1).snapshot.token;
+        state.complete_profile_load(token, 1, StoredLibraryPayload { items, ..Default::default() }).expect("load");
+        state
+    }
+    fn ids(items: &[LibraryItem]) -> Vec<&str> {
+        items.iter().map(|i| i.id.as_str()).collect()
+    }
+    fn sorted_ids(items: &[LibraryItem]) -> Vec<&str> {
+        let mut all = ids(items);
+        all.sort_unstable();
+        all
+    }
+
+    #[test]
+    fn display_title_uses_exact_type_formatting() {
+        assert_eq!(to_library_display_title("movie"), "Movie");
+        assert_eq!(to_library_display_title("anime-series"), "Anime Series");
+        assert_eq!(to_library_display_title("tv"), "Tv");
+        assert_eq!(to_library_display_title(""), "Other");
+    }
+
+    #[test]
+    fn meta_preview_mapping_preserves_exact_type_and_poster_shape() {
+        let item = LibraryItem { banner: Some("banner".to_string()), ..blank_library_item("tt1", "anime-series", "Title", 1) };
+        let preview = item.to_meta_preview();
+        assert_eq!(preview.r#type, "anime-series");
+        assert_eq!(preview.poster_shape, crate::home::PosterShape::Poster);
+        assert_eq!(preview.banner.as_deref(), Some("banner"));
+    }
+
+    #[test]
+    fn metadata_mappings_keep_imdb_ids() {
+        let preview = meta_preview_to_library_item(&blank_meta_preview("tt1234567", "movie", "Movie"), 1);
+        let details: crate::content::MetaDetails =
+            serde_json::from_value(json!({"id": "tt7654321", "type": "series", "name": "Show"})).expect("details");
+        let tmdb_only = meta_preview_to_library_item(&blank_meta_preview("tmdb:42", "movie", "TMDB"), 3);
+        assert_eq!(preview.imdb_id.as_deref(), Some("tt1234567"));
+        assert_eq!(meta_details_to_library_item(&details, 2).imdb_id.as_deref(), Some("tt7654321"));
+        assert_eq!(tmdb_only.imdb_id, None);
+    }
+
+    #[test]
+    fn library_tabs_include_the_local_library_before_provider_tabs() {
+        let provider_tab = TrackingLibraryTab {
+            key: "trakt:watchlist".to_string(),
+            title: "Watchlist".to_string(),
+            provider_id: Some(TrackingProviderId::Simkl),
+            ..local_library_list_tab()
+        };
+        let tabs = library_tabs_with_local(vec![provider_tab]);
+        assert_eq!(tabs.iter().map(|t| t.key.as_str()).collect::<Vec<_>>(), ["local", "trakt:watchlist"]);
+        assert_eq!(tabs[0].title, "Nuvio Library");
+    }
+
+    #[test]
+    fn library_membership_always_includes_local_state_before_provider_membership() {
+        let membership = library_membership_with_local(true, BTreeMap::from([("trakt:watchlist".to_string(), false)]));
+        assert_eq!(
+            membership,
+            BTreeMap::from([("local".to_string(), true), ("trakt:watchlist".to_string(), false)])
+        );
+    }
+
+    #[test]
+    fn local_snapshot_remains_attached_to_its_profile_after_replacement() {
+        let state = LibraryLocalState::default();
+        let load = state.begin_profile_load(1).snapshot;
+        assert!(!load.has_loaded);
+        assert!(load.is_loading);
+        let payload = |id: &str, at| StoredLibraryPayload { items: vec![item(id, at)], ..Default::default() };
+        let one = state.complete_profile_load(load.token, 1, payload("profile-one", 1)).expect("one");
+        assert!(one.has_loaded);
+        assert!(!one.is_loading);
+        let token_two = state.begin_profile_load(2).snapshot.token;
+        state.complete_profile_load(token_two, 2, payload("profile-two", 2)).expect("two");
+        let two = state.snapshot();
+        assert_eq!(one.token.profile_id, 1);
+        assert_eq!(ids(&one.items), ["profile-one"]);
+        assert_eq!(two.token.profile_id, 2);
+        assert_eq!(ids(&two.items), ["profile-two"]);
+    }
+
+    #[test]
+    fn stale_profile_load_cannot_replace_current_profile_items() {
+        let state = LibraryLocalState::default();
+        let payload = |id: &str, at| StoredLibraryPayload { items: vec![item(id, at)], ..Default::default() };
+        let stale = state.begin_profile_load(1).snapshot.token;
+        state.complete_profile_load(stale, 1, payload("old", 1)).expect("old");
+        let current = state.begin_profile_load(2).snapshot.token;
+        state.complete_profile_load(current, 2, payload("current", 2)).expect("current");
+        assert!(state.complete_profile_load(stale, 1, payload("stale", 3)).is_none());
+        assert_eq!(state.snapshot().token.profile_id, 2);
+        assert_eq!(ids(&state.snapshot().items), ["current"]);
+    }
+
+    #[test]
+    fn stale_publication_revision_is_rejected_after_same_profile_mutation() {
+        let state = loaded(vec![item("first", 1)]);
+        let stale = state.snapshot();
+        state.upsert(item("second", 2));
+        let mut committed = false;
+        assert!(!state.run_if_current(&stale, || committed = true));
+        assert!(!committed);
+        assert_eq!(sorted_ids(&state.snapshot().items), ["first", "second"]);
+    }
+
+    #[test]
+    fn pull_lifecycle_does_not_invalidate_pending_local_push() {
+        let state = loaded(Vec::new());
+        let token = state.snapshot().token;
+        let local = state.upsert(item("local", 1));
+        state.mark_pull_started(token);
+        // Kotlin `isCurrent(snapshot)`.
+        assert!(state.run_if_current(&local, || {}));
+    }
+
+    #[test]
+    fn server_pull_preserves_local_items_awaiting_push() {
+        let state = loaded(vec![item("remote-old", 1)]);
+        let token = state.snapshot().token;
+        state.upsert(item("local-new", 2));
+        let pull = state.mark_pull_started(token).expect("pull");
+        let (snapshot, preserved) = state.apply_server_items(&pull, vec![item("remote-old", 1)], 0).expect("apply");
+        assert!(preserved);
+        assert_eq!(sorted_ids(&snapshot.items), ["local-new", "remote-old"]);
+    }
+
+    #[test]
+    fn server_pull_preserves_a_local_mutation_made_while_pulling() {
+        let state = loaded(vec![item("remote-old", 1)]);
+        let token = state.snapshot().token;
+        let pull = state.mark_pull_started(token).expect("pull");
+        state.upsert(item("local-new", 2));
+        let (snapshot, preserved) = state.apply_server_items(&pull, vec![item("remote-old", 1)], 0).expect("apply");
+        assert!(preserved);
+        assert_eq!(sorted_ids(&snapshot.items), ["local-new", "remote-old"]);
+    }
+
+    #[test]
+    fn server_pull_applies_after_local_push_completes() {
+        let state = loaded(vec![item("remote-old", 1)]);
+        let token = state.snapshot().token;
+        let local = state.upsert(item("local-new", 2));
+        state.mark_push_completed(&local);
+        let pull = state.mark_pull_started(token).expect("pull");
+        let (snapshot, preserved) = state.apply_server_items(&pull, vec![item("remote-new", 3)], 0).expect("apply");
+        assert!(!preserved);
+        assert_eq!(ids(&snapshot.items), ["remote-new"]);
+    }
+}

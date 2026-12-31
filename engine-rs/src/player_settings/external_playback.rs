@@ -128,7 +128,26 @@ struct Tracker {
 }
 
 impl Tracker {
+    /// The tracker and the task that sends its events in order, one at a time.
+    fn new(app: Arc<App>, session: WatchProgressPlaybackSession) -> (Self, tokio::task::JoinHandle<()>) {
+        let (events, mut queue) = unbounded_channel::<QueuedEvent>();
+        let sender_app = app.clone();
+        let sender_session = session.clone();
+        let sender = tokio::spawn(async move {
+            while let Some(event) = queue.recv().await {
+                send_external_playback_event(&sender_app, &sender_session, event.action, event.position_ms, event.duration_ms, event.seek).await;
+            }
+        });
+        let tracker =
+            Tracker { app, session, last: None, sampled_at: Instant::now(), saved_at: None, seek_due: None, events };
+        (tracker, sender)
+    }
+
     fn update(&mut self, sample: ExternalPlaybackSample) {
+        self.update_at(sample, Instant::now());
+    }
+
+    fn update_at(&mut self, sample: ExternalPlaybackSample, now: Instant) {
         if sample.duration_ms <= 0 || is_short_placeholder_duration(sample.duration_ms) {
             return;
         }
@@ -139,7 +158,6 @@ impl Tracker {
         if previous.is_none() && !sample.ended && (!sample.playing || sample.position_ms == 0) {
             return;
         }
-        let now = Instant::now();
         let elapsed = now.saturating_duration_since(self.sampled_at).as_millis() as i64;
         let position = if sample.ended { sample.duration_ms } else { sample.position_ms.min(sample.duration_ms) };
         let current = ExternalPlaybackSample { position_ms: position, ..sample };
@@ -192,28 +210,32 @@ impl Tracker {
             seek,
         });
     }
+
+    /// Kotlin `ExternalPlaybackTracker.finish`: none when nothing was played.
+    async fn finish(mut self, sender: tokio::task::JoinHandle<()>) -> Option<ExternalPlaybackResult> {
+        self.seek_due = None;
+        let sample = self.last.take()?;
+        // Kept even if the last tracker event is still on its way.
+        self.save(sample, false);
+        let Tracker { app, session, events, .. } = self;
+        drop(events);
+        let _ = sender.await;
+        if sample.position_ms == 0 {
+            send_external_playback_event(&app, &session, TrackingScrobbleAction::Stop, 0, sample.duration_ms, false).await;
+        }
+        Some(ExternalPlaybackResult {
+            position_ms: sample.position_ms,
+            duration_ms: Some(sample.duration_ms),
+            ended_by_user: !sample.ended,
+            playback_session: Some(session),
+            callback_id: None,
+        })
+    }
 }
 
 /// `ExternalPlaybackTracker` over the monitor's samples, then `finish()` and the recorded result.
 async fn track(app: Arc<App>, session: WatchProgressPlaybackSession, mut samples: UnboundedReceiver<ExternalPlaybackSample>) {
-    let (events, mut queue) = unbounded_channel::<QueuedEvent>();
-    let sender_app = app.clone();
-    let sender_session = session.clone();
-    // Events leave in order, one at a time.
-    let sender = tokio::spawn(async move {
-        while let Some(event) = queue.recv().await {
-            send_external_playback_event(&sender_app, &sender_session, event.action, event.position_ms, event.duration_ms, event.seek).await;
-        }
-    });
-    let mut tracker = Tracker {
-        app: app.clone(),
-        session: session.clone(),
-        last: None,
-        sampled_at: Instant::now(),
-        saved_at: None,
-        seek_due: None,
-        events,
-    };
+    let (mut tracker, sender) = Tracker::new(app.clone(), session);
     loop {
         let due = tracker.seek_due;
         tokio::select! {
@@ -226,23 +248,9 @@ async fn track(app: Arc<App>, session: WatchProgressPlaybackSession, mut samples
             }
         }
     }
-    tracker.seek_due = None;
-    let Some(sample) = tracker.last.take() else { return };
-    // Kept even if the last tracker event is still on its way.
-    tracker.save(sample, false);
-    drop(tracker);
-    let _ = sender.await;
-    if sample.position_ms == 0 {
-        send_external_playback_event(&app, &session, TrackingScrobbleAction::Stop, 0, sample.duration_ms, false).await;
+    if let Some(result) = tracker.finish(sender).await {
+        record_external_playback_progress(&app, &result, None).await;
     }
-    let result = ExternalPlaybackResult {
-        position_ms: sample.position_ms,
-        duration_ms: Some(sample.duration_ms),
-        ended_by_user: !sample.ended,
-        playback_session: Some(session),
-        callback_id: None,
-    };
-    record_external_playback_progress(&app, &result, None).await;
 }
 
 /// MpvPlaybackMonitor.kt `MpvEvents`: mpv's JSON IPC property changes to samples.
@@ -737,3 +745,7 @@ pub(crate) fn launch_external_player(
     }
     true
 }
+
+#[cfg(test)]
+#[path = "external_progress_tests.rs"]
+mod external_progress_tests;

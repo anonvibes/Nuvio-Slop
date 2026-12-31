@@ -657,3 +657,43 @@ fn legacy_mode_for_sort_criteria(criteria: &[DebridStreamSortCriterion]) -> Debr
         .find(|m| sort_criteria_for_legacy_mode(*m) == criteria)
         .unwrap_or(M::DEFAULT)
 }
+
+/// DesktopDebridProfileStorageTest.kt
+#[cfg(test)]
+mod profile_storage_tests {
+    use super::*;
+    use crate::core::storage::Storage;
+
+    #[test]
+    fn provider_keys_and_pending_sign_ins_survive_restart_independently() {
+        let directory = tempfile::tempdir().expect("folder");
+        let open = || Storage::at(directory.path(), None).expect("storage").store("debrid");
+        let keys = [
+            provider_api_key_key("torbox"),
+            provider_api_key_key("premiumize"),
+            provider_api_key_key("realdebrid"),
+            pending_device_authorization_key("torbox"),
+        ];
+        let store = open();
+        for key in &keys {
+            store.put_string(&profile_key(key, 1), Some(&format!("A-{key}")));
+            store.put_string(&profile_key(key, 2), Some(&format!("B-{key}")));
+        }
+        let restarted = open();
+        for key in &keys {
+            assert_eq!(restarted.get_string(&profile_key(key, 1)), Some(format!("A-{key}")));
+            assert_eq!(restarted.get_string(&profile_key(key, 2)), Some(format!("B-{key}")));
+            assert_eq!(restarted.get_string(&profile_key(key, 3)), None);
+            restarted.remove(&profile_key(key, 2));
+        }
+        let after_disconnect = open();
+        for key in &keys {
+            assert_eq!(after_disconnect.get_string(&profile_key(key, 1)), Some(format!("A-{key}")));
+            assert_eq!(after_disconnect.get_string(&profile_key(key, 2)), None);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "debrid_keys_tests.rs"]
+mod debrid_keys_tests;

@@ -575,3 +575,7 @@ pub fn parse_plugin_manifest(payload: &str) -> anyhow::Result<PluginManifest> {
     anyhow::ensure!(!manifest.scrapers.is_empty(), "Manifest has no providers.");
     Ok(manifest)
 }
+
+#[cfg(test)]
+#[path = "plugin_tests.rs"]
+mod plugin_tests;

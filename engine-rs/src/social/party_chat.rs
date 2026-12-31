@@ -398,3 +398,7 @@ mod tests {
         assert_eq!(keys(&result.messages), ["id:3", "id:4", "id:5", "id:6"]);
     }
 }
+
+#[cfg(test)]
+#[path = "party_chat_tests.rs"]
+mod ported_tests;

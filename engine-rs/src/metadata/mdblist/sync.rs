@@ -293,6 +293,15 @@ pub(crate) fn apply_journal(
 
 // ---- MdbListSyncRepository.kt ----
 
+struct ClearLoading(StateFlow<MdbListSyncState>);
+impl Drop for ClearLoading {
+    fn drop(&mut self) {
+        if self.0.with(|s| s.is_loading) {
+            self.0.modify(|s| s.is_loading = false);
+        }
+    }
+}
+
 #[derive(Clone)]
 struct ProgressState {
     scope: Option<MdbListAuthScope>,
@@ -423,8 +432,16 @@ impl MdbListSyncRepository {
                         });
                         let ratings_enabled = app.tracking.tracking_settings_repository.ui_state.with(|s| s.rating_source)
                             == Some(TrackingProviderId::Mdblist);
+                        // A dropped refresh must not leave the loading state behind.
+                        let _loading = ClearLoading(self.state.clone());
                         let remote = MdbListHttpSyncRemote { core: self.core.clone(), scope };
-                        let result = synchronize(&remote, &snapshot, ratings_enabled).await?;
+                        #[cfg(test)]
+                        let remote = super::test_support::sync_remote(remote);
+                        #[cfg(not(test))]
+                        let remote = &remote;
+                        #[cfg(test)]
+                        let remote = remote.as_ref();
+                        let result = synchronize(remote, &snapshot, ratings_enabled).await?;
                         self.commit(scope, result)?;
                         self.state.modify(|s| s.attempted_at_epoch_ms = Some(attempted_at));
                         Ok(())

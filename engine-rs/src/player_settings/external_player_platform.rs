@@ -522,12 +522,32 @@ fn registered_video_players() -> Vec<VideoHandler> {
     Vec::new()
 }
 
+#[cfg(not(test))]
 static CORE: Mutex<Option<Weak<Core>>> = Mutex::new(None);
+// Tests each build their own app and run side by side, so each test thread keeps its own.
+#[cfg(test)]
+thread_local! {
+    static CORE: std::cell::RefCell<Option<Weak<Core>>> = const { std::cell::RefCell::new(None) };
+}
 static HANDLERS: Mutex<Option<Vec<VideoHandler>>> = Mutex::new(None);
 
 /// Gives the platform object the settings storage (for the program the user picked). Called by `Service::new`.
 pub(crate) fn attach(core: &Arc<Core>) {
-    *CORE.lock() = Some(Arc::downgrade(core));
+    #[cfg(not(test))]
+    {
+        *CORE.lock() = Some(Arc::downgrade(core));
+    }
+    #[cfg(test)]
+    CORE.with(|held| *held.borrow_mut() = Some(Arc::downgrade(core)));
+}
+
+fn attached_core() -> Option<Arc<Core>> {
+    #[cfg(not(test))]
+    {
+        CORE.lock().as_ref().and_then(Weak::upgrade)
+    }
+    #[cfg(test)]
+    CORE.with(|held| held.borrow().as_ref().and_then(Weak::upgrade))
 }
 
 fn custom_player(file: &Path) -> Option<InstalledPlayer> {
@@ -539,10 +559,7 @@ fn custom_player(file: &Path) -> Option<InstalledPlayer> {
 fn players() -> Vec<InstalledPlayer> {
     let handlers = HANDLERS.lock().get_or_insert_with(registered_video_players).clone();
     let mut installed = installed_players(&handlers);
-    let custom = CORE
-        .lock()
-        .as_ref()
-        .and_then(Weak::upgrade)
+    let custom = attached_core()
         .and_then(|core| PlayerSettingsStorage::new(core).load_custom_player_path())
         .and_then(|path| custom_player(Path::new(&path)));
     if let Some(custom) = custom {
@@ -575,7 +592,7 @@ impl ExternalPlayerPlatform {
             return ExternalPlayerOpenResult::NotConfigured;
         };
         let Some(command) = player.command(request) else { return ExternalPlayerOpenResult::Failed };
-        let app = CORE.lock().as_ref().and_then(Weak::upgrade).map(|core| core.app());
+        let app = attached_core().map(|core| core.app());
         if super::external_playback::launch_external_player(command, player.protocol.as_deref(), request, app) {
             ExternalPlayerOpenResult::Opened
         } else {
@@ -586,14 +603,17 @@ impl ExternalPlayerPlatform {
     /// Kotlin `chooseCustomPlayer`: blocks on the system file dialog. `Ok(None)` when cancelled.
     pub fn choose_custom_player(title: &str) -> Result<Option<ExternalPlayerApp>, String> {
         let Some(file) = choose_program_file(title) else { return Ok(None) };
-        let not_a_player = || "That file is not a video player.".to_string();
-        let player = custom_player(&file).ok_or_else(not_a_player)?;
+        Self::select_custom_player(&file).map(Some).ok_or_else(|| "That file is not a video player.".to_string())
+    }
+
+    /// Kotlin `selectCustomPlayer`: none when the file is not a program that can be started.
+    pub(crate) fn select_custom_player(file: &Path) -> Option<ExternalPlayerApp> {
+        let player = custom_player(file)?;
         if let Some(existing) = players().into_iter().find(|p| p.executable == player.executable) {
-            return Ok(Some(existing.app));
+            return Some(existing.app);
         }
-        let core = CORE.lock().as_ref().and_then(Weak::upgrade).ok_or_else(not_a_player)?;
-        PlayerSettingsStorage::new(core).save_custom_player_path(Some(&file.to_string_lossy()));
-        Ok(Some(player.app))
+        PlayerSettingsStorage::new(attached_core()?).save_custom_player_path(Some(&file.to_string_lossy()));
+        Some(player.app)
     }
 }
 

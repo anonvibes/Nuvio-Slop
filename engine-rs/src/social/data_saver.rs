@@ -439,3 +439,7 @@ mod tests {
         assert_eq!(out, names(&[&sized, &unsized_stream]));
     }
 }
+
+#[cfg(test)]
+#[path = "data_saver_tests.rs"]
+mod ported_tests;

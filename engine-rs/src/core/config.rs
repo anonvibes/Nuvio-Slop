@@ -15,6 +15,7 @@ pub const VERSION_CODE: &str = env!("NUVIO_CFG_VERSION_CODE");
 
 /// Environment switches read by `Core::from_env`.
 pub const ENV_REAL: &str = "NUVIO_ENGINE_REAL";
+pub const ENV_TEST_ACCOUNT: &str = "NUVIO_ENGINE_TEST_ACCOUNT";
 pub const ENV_DATA_DIR: &str = "NUVIO_ENGINE_DATA_DIR";
 pub const ENV_CACHE_DIR: &str = "NUVIO_ENGINE_CACHE_DIR";
 pub const ENV_SUPABASE_URL: &str = "NUVIO_ENGINE_SUPABASE_URL";

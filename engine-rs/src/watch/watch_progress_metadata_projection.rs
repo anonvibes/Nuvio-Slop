@@ -98,3 +98,63 @@ impl ProviderProgressMetadataOverlay {
             .collect()
     }
 }
+
+/// Kotlin `WatchProgressMetadataProjectionTest`.
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::watch::watch_progress_models::WATCH_PROGRESS_SOURCE_SIMKL_PLAYBACK;
+
+    fn entry() -> WatchProgressEntry {
+        serde_json::from_value(json!({
+            "contentType": "series", "parentMetaId": "tt1234567", "parentMetaType": "series", "videoId": "tt1234567:1:2",
+            "title": "Simkl title", "poster": "simkl-poster", "seasonNumber": 1, "episodeNumber": 2,
+            "lastPositionMs": 40000, "durationMs": 100000, "lastUpdatedEpochMs": 500, "progressPercent": 40.0,
+            "source": WATCH_PROGRESS_SOURCE_SIMKL_PLAYBACK, "progressKey": "simkl-playback:10"
+        }))
+        .expect("entry")
+    }
+    fn metadata() -> MetaDetails {
+        serde_json::from_value(json!({
+            "id": "tt1234567", "type": "series", "name": "Addon title", "poster": "addon-poster",
+            "background": "addon-background", "logo": "addon-logo", "description": "Show overview",
+            "videos": [{"id": "tt1234567:1:2", "title": "Episode title", "thumbnail": "episode-thumbnail",
+                "season": 1, "episode": 2, "overview": "Episode overview"}]
+        }))
+        .expect("meta")
+    }
+
+    #[test]
+    fn provider_metadata_enriches_display_fields_without_replacing_progress_ownership() {
+        let raw = entry();
+        let overlay = ProviderProgressMetadataOverlay::default();
+        overlay.put(WatchProgressSource::Simkl, metadata_key(&raw), metadata());
+        let projected = overlay.project(WatchProgressSource::Simkl, vec![raw.clone()]);
+        assert_eq!(projected.len(), 1);
+        let enriched = &projected[0];
+        assert_eq!(enriched.title, "Addon title");
+        assert_eq!(enriched.poster.as_deref(), Some("addon-poster"));
+        assert_eq!(enriched.background.as_deref(), Some("addon-background"));
+        assert_eq!(enriched.logo.as_deref(), Some("addon-logo"));
+        assert_eq!(enriched.episode_title.as_deref(), Some("Episode title"));
+        assert_eq!(enriched.episode_thumbnail.as_deref(), Some("episode-thumbnail"));
+        assert_eq!(enriched.pause_description.as_deref(), Some("Episode overview"));
+        assert_eq!(enriched.progress_key, raw.progress_key);
+        assert_eq!(enriched.progress_percent, raw.progress_percent);
+        assert_eq!(enriched.last_position_ms, raw.last_position_ms);
+        assert_eq!(enriched.source, raw.source);
+    }
+
+    #[test]
+    fn provider_metadata_never_crosses_source_boundaries() {
+        let raw = entry();
+        let overlay = ProviderProgressMetadataOverlay::default();
+        overlay.put(WatchProgressSource::Mdblist, metadata_key(&raw), metadata());
+        let projected = overlay.project(WatchProgressSource::Simkl, vec![raw.clone()]);
+        assert_eq!(projected, [raw]);
+        assert_eq!(projected[0].background, None);
+        assert_eq!(projected[0].episode_thumbnail, None);
+    }
+}

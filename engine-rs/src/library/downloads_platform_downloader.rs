@@ -296,7 +296,17 @@ async fn transfer(
         .truncate(!partial)
         .open(temp)
         .map_err(disk)?;
-    let downloaded = copy_download(response.bytes_stream(), &mut output, starting, total, on_progress, fresh_range_end).await?;
+    let downloaded = copy_download(
+        response.bytes_stream(),
+        &mut output,
+        starting,
+        total,
+        on_progress,
+        fresh_range_end,
+        &mut Instant::now,
+        STALL_TIMEOUT,
+    )
+    .await?;
 
     // A server that ends the stream early would otherwise leave a truncated file marked as completed.
     if let Some(total) = total.filter(|t| downloaded < *t) {
@@ -313,6 +323,8 @@ async fn copy_download<S, B, E>(
     total: Option<i64>,
     on_progress: &(dyn Fn(i64, Option<i64>) + Send + Sync),
     end_exclusive: Option<i64>,
+    now: &mut (dyn FnMut() -> Instant + Send),
+    stall_timeout: Duration,
 ) -> Result<i64, TransferError>
 where
     S: futures::Stream<Item = Result<B, E>> + Unpin,
@@ -320,10 +332,10 @@ where
 {
     let mut transferred = starting;
     let mut reported = starting;
-    let mut last_report = Instant::now();
+    let mut last_report = now();
     on_progress(transferred, total);
     loop {
-        let chunk = match tokio::time::timeout(STALL_TIMEOUT, input.next()).await {
+        let chunk = match tokio::time::timeout(stall_timeout, input.next()).await {
             Err(_) | Ok(Some(Err(_))) => return Err(lost()),
             Ok(None) => break,
             Ok(Some(Ok(chunk))) => chunk,
@@ -334,10 +346,11 @@ where
         }
         output.write_all(bytes).map_err(disk)?;
         transferred += bytes.len() as i64;
-        if last_report.elapsed() >= PROGRESS_INTERVAL {
+        let time = now();
+        if time.duration_since(last_report) >= PROGRESS_INTERVAL {
             on_progress(transferred, total);
             reported = transferred;
-            last_report = Instant::now();
+            last_report = time;
         }
     }
     if transferred != reported {
@@ -449,4 +462,351 @@ pub fn open_downloads_directory(downloads_dir: &Path) -> bool {
         "xdg-open"
     };
     std::process::Command::new(command).arg(downloads_dir).spawn().is_ok()
+}
+
+/// Kotlin `DesktopDownloadProgressTest` and `DesktopDownloadResumeTest`.
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+
+    type Updates = Arc<Mutex<Vec<(i64, Option<i64>)>>>;
+
+    fn folder() -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "nuvio-download-test-{}-{nanos}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&dir).expect("folder");
+        dir
+    }
+
+    fn payload(size: usize) -> Vec<u8> {
+        (0..size).map(|i| (i % 251) as u8).collect()
+    }
+
+    /// One answer of the little HTTP server below.
+    #[derive(Default)]
+    struct Reply {
+        status: u16,
+        content_range: Option<String>,
+        /// The whole body; Content-Length is its size.
+        body: Vec<u8>,
+        /// Stop after this many bytes and close, like a dropped connection.
+        cut_after: Option<usize>,
+        /// Send the body in pieces of this size with a pause after each.
+        slow: Option<(usize, Duration)>,
+        /// Keep the connection open after what was sent.
+        hold: bool,
+    }
+
+    /// Answers each request from `respond(request number, Range header)` and records the Range headers.
+    async fn serve(
+        respond: impl Fn(usize, Option<&str>) -> Reply + Send + Sync + 'static,
+    ) -> (String, Arc<Mutex<Vec<Option<String>>>>) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+        let url = format!("http://127.0.0.1:{}/video.mkv", listener.local_addr().expect("address").port());
+        let ranges: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+        let seen = ranges.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 1024];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match socket.read(&mut buffer).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => request.extend_from_slice(&buffer[..n]),
+                    }
+                }
+                let range = String::from_utf8_lossy(&request).lines().find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("range").then(|| value.trim().to_string())
+                });
+                let index = {
+                    let mut seen = seen.lock();
+                    seen.push(range.clone());
+                    seen.len() - 1
+                };
+                let reply = respond(index, range.as_deref());
+                tokio::spawn(async move {
+                    let mut head = format!(
+                        "HTTP/1.1 {} X\r\nContent-Length: {}\r\nConnection: close\r\n",
+                        reply.status,
+                        reply.body.len()
+                    );
+                    if let Some(value) = &reply.content_range {
+                        head.push_str(&format!("Content-Range: {value}\r\n"));
+                    }
+                    head.push_str("\r\n");
+                    if socket.write_all(head.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    let sent = &reply.body[..reply.cut_after.unwrap_or(reply.body.len()).min(reply.body.len())];
+                    let (piece, pause) = reply.slow.unwrap_or((sent.len().max(1), Duration::ZERO));
+                    for part in sent.chunks(piece) {
+                        if socket.write_all(part).await.is_err() || socket.flush().await.is_err() {
+                            return;
+                        }
+                        tokio::time::sleep(pause).await;
+                    }
+                    if reply.hold {
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                    }
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        (url, ranges)
+    }
+
+    fn range_start(range: Option<&str>) -> usize {
+        range
+            .and_then(|r| r.strip_prefix("bytes="))
+            .and_then(|r| r.split('-').next())
+            .and_then(|r| r.parse().ok())
+            .unwrap_or(0)
+    }
+
+    struct Callbacks {
+        updates: Updates,
+        done: tokio::sync::mpsc::UnboundedSender<Result<String, String>>,
+    }
+    impl DownloadCallbacks for Callbacks {
+        fn on_progress(&self, downloaded_bytes: i64, total_bytes: Option<i64>) {
+            self.updates.lock().push((downloaded_bytes, total_bytes));
+        }
+        fn on_success(&self, local_file_uri: String, _total_bytes: Option<i64>) {
+            let _ = self.done.send(Ok(local_file_uri));
+        }
+        fn on_failure(&self, message: String) {
+            let _ = self.done.send(Err(message));
+        }
+    }
+
+    fn begin(
+        dir: &Path,
+        url: &str,
+    ) -> (DownloadsTaskHandle, Updates, tokio::sync::mpsc::UnboundedReceiver<Result<String, String>>) {
+        let updates = Updates::default();
+        let (done, finished) = tokio::sync::mpsc::unbounded_channel();
+        let callbacks = Arc::new(Callbacks { updates: updates.clone(), done });
+        let handle = start(dir.to_path_buf(), url.to_string(), BTreeMap::new(), "video.mkv".to_string(), callbacks);
+        (handle, updates, finished)
+    }
+
+    /// Runs one download to its end and returns the saved file's URI and the progress reports.
+    async fn download_to_end(dir: &Path, url: &str) -> (String, Vec<(i64, Option<i64>)>) {
+        let (_handle, updates, mut finished) = begin(dir, url);
+        let result = tokio::time::timeout(Duration::from_secs(60), finished.recv())
+            .await
+            .expect("download did not finish")
+            .expect("result");
+        let reported = updates.lock().clone();
+        (result.expect("download failed"), reported)
+    }
+
+    async fn copy(chunks: Vec<Vec<u8>>, starting: i64, total: Option<i64>, step: Duration) -> (Vec<u8>, Vec<(i64, Option<i64>)>) {
+        let dir = folder();
+        let path = dir.join("out");
+        let mut output = std::fs::File::create(&path).expect("file");
+        let updates = Updates::default();
+        let seen = updates.clone();
+        let base = Instant::now();
+        let mut calls = 0u32;
+        let mut clock = move || {
+            let time = base + step * calls;
+            calls += 1;
+            time
+        };
+        let input = futures::stream::iter(chunks.into_iter().map(Ok::<_, std::io::Error>));
+        let result = copy_download(
+            input,
+            &mut output,
+            starting,
+            total,
+            &move |bytes, total| seen.lock().push((bytes, total)),
+            None,
+            &mut clock,
+            STALL_TIMEOUT,
+        )
+        .await;
+        assert!(result.is_ok());
+        drop(output);
+        let written = std::fs::read(&path).expect("read");
+        let _ = std::fs::remove_dir_all(dir);
+        let reported = updates.lock().clone();
+        (written, reported)
+    }
+
+    #[tokio::test]
+    async fn fast_transfer_coalesces_writes_and_reports_exact_resumed_byte_count() {
+        let bytes = payload(2 * 1024 * 1024);
+        let resume = 10_000i64;
+        let total = resume + bytes.len() as i64;
+        // 4 ms per read: 256 reads span about 1 s, so one timed update lands between start and final.
+        let chunks = bytes.chunks(8 * 1024).map(<[u8]>::to_vec).collect();
+        let (written, updates) = copy(chunks, resume, Some(total), Duration::from_millis(4)).await;
+        assert!(written == bytes);
+        assert_eq!(updates.first(), Some(&(resume, Some(total))));
+        assert_eq!(updates.last(), Some(&(total, Some(total))));
+        assert_eq!(updates.len(), 3, "256 chunks should produce only start, timed, and final updates");
+        assert!(updates.windows(2).all(|w| w[1].0 > w[0].0));
+    }
+
+    #[tokio::test]
+    async fn unknown_length_short_transfer_still_reports_final_progress() {
+        let (_, updates) = copy(vec![vec![0u8; 100]], 0, None, Duration::ZERO).await;
+        assert_eq!(updates, [(0, None), (100, None)]);
+    }
+
+    #[tokio::test]
+    async fn slow_download_reports_progress_about_once_per_second_not_per_chunk() {
+        const CHUNK: usize = 64 * 1024;
+        let body = payload(CHUNK * 10);
+        let sent = body.clone();
+        let (url, _) = serve(move |_, _| Reply {
+            status: 200,
+            body: sent.clone(),
+            slow: Some((CHUNK, Duration::from_millis(250))),
+            ..Default::default()
+        })
+        .await;
+        let dir = folder();
+        let (_, updates) = download_to_end(&dir, &url).await;
+        assert!((3..=5).contains(&updates.len()), "expected a handful of progress reports, got {}", updates.len());
+        assert!(updates.windows(2).all(|w| w[0].0 <= w[1].0));
+        assert_eq!(updates.last().map(|u| u.0), Some(body.len() as i64));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn dropped_connections_resume_from_the_partial_file_instead_of_failing() {
+        let body = payload(3 * 1024 * 1024);
+        let sent = body.clone();
+        let (url, ranges) = serve(move |index, range| {
+            let from = range_start(range);
+            Reply {
+                status: if from > 0 { 206 } else { 200 },
+                content_range: (from > 0).then(|| format!("bytes {from}-{}/{}", sent.len() - 1, sent.len())),
+                body: sent[from..].to_vec(),
+                cut_after: (index < 2).then_some(512 * 1024),
+                ..Default::default()
+            }
+        })
+        .await;
+        let dir = folder();
+        let (uri, _) = download_to_end(&dir, &url).await;
+        let saved = std::fs::read(to_local_file(&uri).expect("file")).expect("read");
+        assert!(saved == body);
+        let ranges = ranges.lock().clone();
+        assert_eq!(ranges.len(), 3);
+        assert_eq!(ranges[0], None);
+        assert!(ranges[1..].iter().all(|r| r.as_deref().is_some_and(|r| r.starts_with("bytes=") && r != "bytes=0-")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn resumes_only_when_the_response_starts_at_the_requested_byte() {
+        let body = b"complete video".to_vec();
+        let sent = body.clone();
+        let (url, ranges) = serve(move |_, range| Reply {
+            status: if range.is_some() { 206 } else { 200 },
+            content_range: range.map(|_| format!("bytes 0-{}/{}", sent.len() - 1, sent.len())),
+            body: sent.clone(),
+            ..Default::default()
+        })
+        .await;
+        let dir = folder();
+        std::fs::write(dir.join("video.mkv.part"), &body[..4]).expect("partial");
+        download_to_end(&dir, &url).await;
+        assert_eq!(std::fs::read(dir.join("video.mkv")).expect("read"), body);
+        assert_eq!(*ranges.lock(), [Some("bytes=4-".to_string()), None]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    async fn download_from_zero_based_partial_response(first_response_limit: usize) {
+        let body = b"complete video".to_vec();
+        let first_end = first_response_limit.min(body.len());
+        let sent = body.clone();
+        let (url, ranges) = serve(move |_, range| {
+            let from = range_start(range);
+            let end = if range.is_none() { first_end } else { sent.len() };
+            Reply {
+                status: 206,
+                content_range: Some(format!("bytes {from}-{}/{}", end - 1, sent.len())),
+                body: sent[from..end].to_vec(),
+                ..Default::default()
+            }
+        })
+        .await;
+        let dir = folder();
+        download_to_end(&dir, &url).await;
+        assert_eq!(std::fs::read(dir.join("video.mkv")).expect("read"), body);
+        let mut expected = vec![None];
+        if first_end != body.len() {
+            expected.push(Some(format!("bytes={first_end}-")));
+        }
+        assert_eq!(*ranges.lock(), expected);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn complete_zero_based_partial_response_can_satisfy_a_full_request() {
+        download_from_zero_based_partial_response(usize::MAX).await;
+    }
+
+    #[tokio::test]
+    async fn short_zero_based_partial_response_resumes_at_the_next_byte() {
+        download_from_zero_based_partial_response(4).await;
+    }
+
+    #[tokio::test]
+    async fn a_silent_connection_times_out_instead_of_hanging() {
+        let dir = folder();
+        let mut output = std::fs::File::create(dir.join("out")).expect("file");
+        let input = futures::stream::pending::<Result<Vec<u8>, std::io::Error>>();
+        let result = tokio::time::timeout(
+            Duration::from_secs(10),
+            copy_download(input, &mut output, 0, None, &|_, _| {}, None, &mut Instant::now, Duration::from_millis(200)),
+        )
+        .await
+        .expect("hung");
+        assert!(matches!(result, Err(TransferError::Retry(_))));
+        drop(output);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    async fn wait_until(condition: impl Fn() -> bool) {
+        for _ in 0..500 {
+            if condition() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("timed out");
+    }
+
+    #[tokio::test]
+    async fn removing_a_running_download_deletes_its_partial_file() {
+        let (url, _) = serve(|_, _| Reply {
+            status: 200,
+            body: vec![0u8; 1_000_000],
+            cut_after: Some(64 * 1024),
+            hold: true,
+            ..Default::default()
+        })
+        .await;
+        let dir = folder();
+        let partial = dir.join("video.mkv.part");
+        let (handle, _, _finished) = begin(&dir, &url);
+        wait_until(|| file_len(&partial) > 0).await;
+        handle.cancel();
+        remove_partial_file(&dir, "video.mkv");
+        wait_until(|| !partial.exists()).await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

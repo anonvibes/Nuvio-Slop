@@ -132,3 +132,131 @@ pub fn simkl_not_found_count(body: &str) -> usize {
         .and_then(|v| v.get("not_found").and_then(Value::as_object).cloned())
         .map_or(0, |o| o.values().map(|v| v.as_array().map_or(0, Vec::len)).sum())
 }
+
+/// SimklRatingsTest.kt.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tracking::tracking_media::{TrackingCatalogReference, TrackingEpisode, TrackingExternalIds};
+
+    use super::super::simkl_sync_models::SimklMedia;
+
+    fn preference() -> SimklAnimeIdPreference {
+        SimklAnimeIdPreference::from_storage(None)
+    }
+
+    fn movie() -> TrackingMediaReference {
+        TrackingMediaReference {
+            kind: TrackingMediaKind::Movie,
+            title: Some("Movie".to_string()),
+            year: Some(2024),
+            ids: TrackingExternalIds { imdb: Some("tt1".to_string()), ..Default::default() },
+            episode: None,
+            catalog: Some(TrackingCatalogReference {
+                content_id: "tt1".to_string(),
+                content_type: "movie".to_string(),
+                video_id: None,
+            }),
+            poster_url: None,
+        }
+    }
+
+    fn anime() -> TrackingMediaReference {
+        TrackingMediaReference {
+            kind: TrackingMediaKind::Anime,
+            title: None,
+            year: None,
+            ids: TrackingExternalIds { mal: Some(5114), ..Default::default() },
+            episode: None,
+            catalog: None,
+            poster_url: None,
+        }
+    }
+
+    fn media(title: &str, imdb: &str) -> SimklMedia {
+        SimklMedia {
+            title: Some(title.to_string()),
+            ids: json!({ "imdb": imdb }).as_object().cloned().expect("ids"),
+            ..Default::default()
+        }
+    }
+
+    fn movie_entry() -> SimklLibraryEntry {
+        SimklLibraryEntry {
+            media_type: SimklMediaType::Movies,
+            movie: Some(SimklMedia { year: Some(2024), ..media("Movie", "tt1") }),
+            ..Default::default()
+        }
+    }
+
+    fn show_entry(media_type: SimklMediaType) -> SimklLibraryEntry {
+        SimklLibraryEntry { media_type, show: Some(media("Show", "tt2")), ..Default::default() }
+    }
+
+    fn body(value: String) -> Value {
+        serde_json::from_str(&value).expect("body")
+    }
+
+    fn rating_of(snapshot: &SimklSyncSnapshot) -> Option<i32> {
+        rating_entry_index(snapshot, &movie(), preference()).and_then(|i| snapshot.entries[i].user_rating)
+    }
+
+    #[test]
+    fn rating_body_puts_each_kind_in_its_own_bucket() {
+        let rated = body(build_simkl_rating_body(&movie(), None, Some(8)));
+        let item = &rated["movies"][0];
+        assert_eq!(item["rating"], json!(8));
+        assert_eq!(item["ids"]["imdb"], json!("tt1"));
+        assert_eq!(item["title"], json!("Movie"));
+        assert_eq!(rated["movies"].as_array().map(Vec::len), Some(1));
+
+        assert!(body(build_simkl_rating_body(&anime(), None, Some(9))).get("anime").is_some());
+        let removal = body(build_simkl_rating_body(&anime(), None, None));
+        assert_eq!(removal["shows"].as_array().map(Vec::len), Some(1));
+        assert!(removal["shows"][0].get("rating").is_none());
+
+        let show = TrackingMediaReference { kind: TrackingMediaKind::Show, ..movie() };
+        assert!(body(build_simkl_rating_body(&show, None, Some(7))).get("shows").is_some());
+        let entry = show_entry(SimklMediaType::Anime);
+        assert!(body(build_simkl_rating_body(&show, Some(&entry), Some(7))).get("anime").is_some());
+    }
+
+    #[test]
+    fn rating_is_read_from_and_written_to_the_matching_library_entry() {
+        let snapshot = SimklSyncSnapshot {
+            entries: vec![
+                SimklLibraryEntry { user_rating: Some(6), ..movie_entry() },
+                show_entry(SimklMediaType::Shows),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(rating_of(&snapshot), Some(6));
+        let other = TrackingMediaReference { kind: TrackingMediaKind::Show, catalog: None, ..movie() };
+        assert_eq!(rating_entry_index(&snapshot, &other, preference()), None);
+
+        let updated = with_rating(&snapshot, &movie(), Some(9), Some("2026-11-06T10:00:00Z".to_string()), preference())
+            .expect("updated");
+        assert_eq!(rating_of(&updated), Some(9));
+        let index = rating_entry_index(&updated, &movie(), preference()).expect("entry");
+        assert_eq!(updated.entries[index].user_rated_at.as_deref(), Some("2026-11-06T10:00:00Z"));
+        let cleared = with_rating(&updated, &movie(), None, Some("x".to_string()), preference()).expect("cleared");
+        assert_eq!(rating_of(&cleared), None);
+        assert!(with_rating(&SimklSyncSnapshot::default(), &movie(), Some(9), None, preference()).is_none());
+    }
+
+    #[test]
+    fn episodes_are_left_to_other_trackers() {
+        let ratings = SimklRatingsPort::new(Core::for_tests(None));
+        let episode: TrackingEpisode =
+            serde_json::from_value(json!({ "season": 1, "number": 1 })).expect("episode");
+        assert!(!ratings.supports(&TrackingMediaReference { episode: Some(episode), ..movie() }));
+        assert!(ratings.supports(&movie()));
+    }
+
+    #[test]
+    fn not_found_items_count_as_failures() {
+        assert_eq!(simkl_not_found_count(r#"{"added":{"movies":1},"not_found":{"movies":[],"shows":[]}}"#), 0);
+        assert_eq!(simkl_not_found_count(r#"{"added":{"movies":0},"not_found":{"movies":[{"rating":11}]}}"#), 1);
+        assert_eq!(simkl_not_found_count(""), 0);
+    }
+}

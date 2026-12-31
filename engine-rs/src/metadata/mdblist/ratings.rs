@@ -36,6 +36,10 @@ impl MdbListRatingsClient {
             MdbListRatingsCredential::ApiKey(key) => {
                 let encoded: String = url::form_urlencoded::byte_serialize(key.as_bytes()).collect();
                 let url = format!("https://api.mdblist.com/imdb/{media_type}/{imdb_id}/?apikey={encoded}&append_to_response=keyword");
+                #[cfg(test)]
+                if true {
+                    return super::test_support::key_request(url, None).await;
+                }
                 Ok(self.core.http.get_text(&url, &[]).await?)
             }
             MdbListRatingsCredential::Account(scope) => {
@@ -51,6 +55,10 @@ impl MdbListRatingsClient {
             MdbListRatingsCredential::ApiKey(key) => {
                 let encoded: String = url::form_urlencoded::byte_serialize(key.as_bytes()).collect();
                 let url = format!("https://api.mdblist.com/imdb/{media_type}/?apikey={encoded}");
+                #[cfg(test)]
+                if true {
+                    return super::test_support::key_request(url, Some(body.to_string())).await;
+                }
                 let response = self.core.http.post_json(&url, &[], &body).await?;
                 anyhow::ensure!(response.is_success(), "HTTP {}", response.status);
                 Ok(response.text())
@@ -62,6 +70,10 @@ impl MdbListRatingsClient {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "ratings_tests.rs"]
+mod ratings_tests;
 
 // ---- MdbListRatingsDecoder.kt ----
 

@@ -70,6 +70,11 @@ mod tests {
         for saved in [Some("TRAKT"), None, Some(""), Some("not-a-source")] {
             assert_eq!(WatchProgressSource::from_storage(saved), WatchProgressSource::NuvioSync);
             assert_eq!(library_source_mode_from_storage(saved), LibrarySourceMode::Local);
+            assert_eq!(
+                crate::tracking::MoreLikeThisSourcePreference::from_storage(saved),
+                crate::tracking::MoreLikeThisSourcePreference::Tmdb
+            );
+            assert_eq!(TrackingProviderId::from_storage(Some("trakt")), None);
         }
         assert_eq!(WatchProgressSource::from_storage(Some("SIMKL")), WatchProgressSource::Simkl);
         assert_eq!(WatchProgressSource::from_storage(Some("NUVIO_SYNC")), WatchProgressSource::NuvioSync);

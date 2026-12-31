@@ -594,11 +594,14 @@ impl PlaybackSession {
             .content
             .meta_details_repository
             .peek(&self.args.parent_meta_type, &self.args.parent_meta_id);
-        let content_language = crate::player_settings::resolve_content_language(
+        // Kotlin `contentLanguage`: the title's language, then the launch language, then the country.
+        let content_language = crate::player_settings::normalize_language_code(
             cached_meta.as_ref().and_then(|m| m.language.as_deref()),
-            cached_meta.as_ref().and_then(|m| m.country.as_deref()),
         )
-        .or_else(|| self.args.content_language.clone());
+        .or_else(|| crate::player_settings::normalize_language_code(self.args.content_language.as_deref()))
+        .or_else(|| {
+            crate::player_settings::country_to_language_code(cached_meta.as_ref().and_then(|m| m.country.as_deref()))
+        });
         crate::player_settings::resolve_preferred_audio_language_targets(
             &settings.preferred_audio_language,
             settings.secondary_preferred_audio_language.as_deref(),
@@ -1358,6 +1361,7 @@ mod tests {
         session.finish_timeline_scrub(80_000);
         assert!(!session.is_scrubbing_timeline());
         assert_eq!(scrub_target(&session), None);
+        assert_eq!(session.manual_seek_record().0, Some((30_000, 80_000)));
     }
 
     #[tokio::test]

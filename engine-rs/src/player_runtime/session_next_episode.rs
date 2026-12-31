@@ -20,8 +20,10 @@ use crate::streams::{StreamAutoPlayMode, StreamAutoPlaySource, StreamItem, Strea
 use crate::watch::is_short_placeholder_duration;
 
 use super::session::PlaybackSession;
-use super::session_fallback::{enabled_addon_display_names, next_source_fallback_candidate, FallbackTried};
-use super::session_state::player_source_identity_key;
+use super::session_fallback::{
+    enabled_addon_display_names, next_source_fallback_candidate, resolve_with_source_fallback, FallbackTried,
+    SourceResolveAttempt,
+};
 
 /// PlayerNextEpisodeAutoPlay.kt
 const NEXT_EPISODE_HARD_TIMEOUT_MS: u64 = 120_000;
@@ -583,46 +585,48 @@ impl PlaybackSession {
             } else {
                 0
             };
-            let mut tried_keys: HashSet<String> = HashSet::new();
-            let mut attempts = 0;
+            let mut tried = FallbackTried::default();
             let mut resolved: Option<StreamItem> = None;
             let mut failure_message: Option<Option<String>> = None;
-            let mut candidate = stream;
-            while let Some(current) = candidate.take() {
-                let result = app
-                    .debrid
-                    .direct_debrid_playback_resolver
-                    .resolve_to_playable_stream(&current, video.season, video.episode, false)
-                    .await;
-                if let Some(identity) = player_source_identity_key(&current) {
-                    tried_keys.insert(identity);
-                }
-                match result {
-                    crate::debrid::DirectDebridPlayableResult::Success(stream) => resolved = Some(stream),
-                    other => {
-                        if attempts < max_sources {
-                            let streams =
-                                flatten(&app.player_runtime.player_streams_repository.episode_streams_state.value()).0;
-                            let info_hash = current.p2p_info_hash();
-                            candidate = next_source_fallback_candidate(
-                                &app,
-                                &streams,
-                                &settings,
-                                settings.stream_auto_play_mode,
-                                &tried_keys,
-                                Some(current.addon_id.as_str()),
-                                info_hash.as_deref(),
-                                &title,
-                                runtime_seconds,
-                            );
+            if let Some(first) = stream {
+                let (app_ref, video_ref) = (&app, &video);
+                let run = resolve_with_source_fallback(
+                    first,
+                    max_sources,
+                    move |current: StreamItem| async move {
+                        let result = app_ref
+                            .debrid
+                            .direct_debrid_playback_resolver
+                            .resolve_to_playable_stream(&current, video_ref.season, video_ref.episode, false)
+                            .await;
+                        match result {
+                            crate::debrid::DirectDebridPlayableResult::Success(stream) => {
+                                SourceResolveAttempt::Resolved(stream)
+                            }
+                            other => SourceResolveAttempt::Failed(other),
                         }
-                        if candidate.is_some() {
-                            attempts += 1;
-                        } else {
-                            failure_message = Some(other.toast_message());
-                        }
-                    }
-                }
+                    },
+                    |failed: &StreamItem, tried_keys: &HashSet<String>| {
+                        let streams =
+                            flatten(&app.player_runtime.player_streams_repository.episode_streams_state.value()).0;
+                        let info_hash = failed.p2p_info_hash();
+                        next_source_fallback_candidate(
+                            &app,
+                            &streams,
+                            &settings,
+                            settings.stream_auto_play_mode,
+                            tried_keys,
+                            Some(failed.addon_id.as_str()),
+                            info_hash.as_deref(),
+                            &title,
+                            runtime_seconds,
+                        )
+                    },
+                )
+                .await;
+                tried = run.tried;
+                resolved = run.resolved;
+                failure_message = run.failure.map(|failure| failure.toast_message());
             }
 
             let Some(me) = weak.upgrade() else { return };
@@ -658,7 +662,7 @@ impl PlaybackSession {
             if me.is_current_request(&key, &video.id, explicit, automatic) {
                 // Hidden until the new episode takes over, so the tick does not ask again meanwhile.
                 me.next_episode.lock().card_dismissed = true;
-                me.switch_to_episode_stream(stream, video, automatic, Some(FallbackTried { keys: tried_keys, attempts }));
+                me.switch_to_episode_stream(stream, video, automatic, Some(tried));
             }
             {
                 let mut state = me.next_episode.lock();
@@ -1006,6 +1010,47 @@ mod tests {
         session.play_next_episode(false);
         assert!(session.next_episode.lock().job.as_ref().is_some_and(|job| !job.is_finished()));
         session.cancel_next_episode_auto_play();
+    }
+
+    /// The threshold half of PlayerScreenRuntimeStateTest's ended-snapshot case.
+    #[tokio::test]
+    async fn an_ended_snapshot_reaches_the_next_episode_threshold_only_with_a_real_duration() {
+        let (_app, session) = session();
+        for (duration_ms, reached) in [(30_000, false), (121_000, true)] {
+            session.set_snapshot_for_test(PlayerPlaybackSnapshot {
+                is_loading: false,
+                is_ended: true,
+                duration_ms,
+                ..Default::default()
+            });
+            assert_eq!(session.is_at_next_episode_threshold(&[]), reached, "{duration_ms}");
+        }
+    }
+
+    #[tokio::test]
+    async fn picking_an_episode_with_regex_auto_play_cancels_the_running_search() {
+        let (app, session) = near_the_end();
+        app.player_settings.player_settings_repository.set_stream_auto_play_mode(StreamAutoPlayMode::REGEX_MATCH);
+        let old = tokio::spawn(std::future::pending::<()>());
+        let old_task = old.abort_handle();
+        {
+            let mut state = session.next_episode.lock();
+            state.countdown = Some(2);
+            state.job = Some(old);
+        }
+        session.play_selected_episode(video("tt123:3:8", 8));
+        {
+            let state = session.next_episode.lock();
+            assert!(state.searching);
+            assert_eq!(state.selected.as_ref().map(|v| v.id.as_str()), Some("tt123:3:8"));
+            assert_eq!(state.countdown, None);
+        }
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        assert!(old_task.is_finished());
+        session.cancel_next_episode_auto_play();
+        assert!(session.next_episode.lock().selected.is_none());
     }
 
     #[tokio::test]

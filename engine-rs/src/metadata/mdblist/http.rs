@@ -111,6 +111,11 @@ pub fn request_url(base_url: &str, request: &MdbListHttpRequest) -> Option<url::
 #[async_trait]
 impl MdbListHttpEngine for MdbListNetworkEngine {
     async fn execute(&self, request: &MdbListHttpRequest) -> Result<MdbListHttpResponse, MdbListTransportError> {
+        // Tests never reach the real service: the thread's fake engine answers.
+        #[cfg(test)]
+        if true {
+            return super::test_support::execute(request).await;
+        }
         let url = request_url(BASE_URL, request).ok_or(MdbListTransportError)?;
         let method = match request.method {
             MdbListHttpMethod::Get => reqwest::Method::GET,
@@ -147,6 +152,14 @@ impl MdbListHttpEngine for MdbListNetworkEngine {
 }
 
 // ---- MdbListHttpClient.kt ----
+
+pub(crate) async fn pause(millis: u64) {
+    #[cfg(test)]
+    if super::test_support::record_sleep(millis) {
+        return;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(millis)).await;
+}
 
 pub fn retry_after_epoch_ms(value: &str, now: i64) -> Option<i64> {
     if let Ok(seconds) = value.trim().parse::<i64>() {
@@ -199,7 +212,7 @@ impl MdbListHttpClient {
                     if attempt == attempts - 1 {
                         return Err(MdbListApiException::code("transport_failure").into());
                     }
-                    tokio::time::sleep(std::time::Duration::from_millis(1000 << attempt)).await;
+                    pause(1000 << attempt).await;
                     continue;
                 }
             };
@@ -224,7 +237,7 @@ impl MdbListHttpClient {
                 if wait > 5000 {
                     return Err(MdbListApiException::new(Some(response.status), None, retry_at).into());
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(wait as u64)).await;
+                pause(wait as u64).await;
             } else {
                 return Ok(response);
             }

@@ -256,52 +256,94 @@ impl WatchProgressSourceCoordinator {
         force_snapshot: bool,
         generation: u64,
     ) -> WatchProgressSourceTransitionResult {
-        let app = self.core.app();
-        let previous = self.inner.lock().last_applied_context;
-        let applied = app.watch.watch_progress_repository.active_source_state.value();
-        let source_changed = applied != context.effective_source
-            || previous.is_some_and(|p| {
-                p.profile_id != context.profile_id || p.effective_source != context.effective_source
-            });
-        if source_changed {
-            app.watch
-                .continue_watching_enrichment_cache
-                .invalidate(context.profile_id, Some(&context.effective_source));
-        }
-        app.watch.watched_repository.activate_source(context.effective_source);
-        app.watch.watch_progress_repository.activate_source(context.effective_source);
+        let effects = AppEffects(self.core.app());
+        transition_sources(&self.inner, &effects, context, refresh_if_unchanged, force_snapshot, generation).await
+    }
+}
 
-        if !refresh_if_unchanged && !source_changed && previous == Some(context) {
-            return WatchProgressSourceTransitionResult {
-                requested_source: context.requested_source,
-                effective_source: context.effective_source,
-                progress_refreshed: true,
-                watched_history_refreshed: true,
-            };
-        }
+/// What the Kotlin runner is constructed with.
+#[async_trait::async_trait]
+trait TransitionEffects: Send + Sync {
+    fn current_applied_source(&self) -> Option<WatchProgressSource>;
+    fn invalidate_cache(&self, profile_id: i32, source: WatchProgressSource);
+    fn activate_progress_source(&self, source: WatchProgressSource);
+    fn activate_watched_source(&self, source: WatchProgressSource);
+    async fn refresh_progress(&self, profile_id: i32, source: WatchProgressSource, source_changed: bool, force: bool) -> bool;
+    async fn refresh_watched(&self, profile_id: i32, source: WatchProgressSource, force: bool) -> bool;
+}
 
-        let (progress_refreshed, watched_history_refreshed) = tokio::join!(
-            app.watch.watch_progress_repository.refresh_for_source_changed(
-                context.effective_source,
-                context.profile_id,
-                source_changed,
-                force_snapshot,
-            ),
-            app.watch.watched_repository.refresh_for_source(context.effective_source, context.profile_id, force_snapshot),
-        );
+struct AppEffects(Arc<crate::app::App>);
 
-        {
-            let mut inner = self.inner.lock();
-            if inner.lifecycle_generation == generation && progress_refreshed && watched_history_refreshed {
-                inner.last_applied_context = Some(context);
-            }
-        }
-        WatchProgressSourceTransitionResult {
+#[async_trait::async_trait]
+impl TransitionEffects for AppEffects {
+    fn current_applied_source(&self) -> Option<WatchProgressSource> {
+        Some(self.0.watch.watch_progress_repository.active_source_state.value())
+    }
+    fn invalidate_cache(&self, profile_id: i32, source: WatchProgressSource) {
+        self.0.watch.continue_watching_enrichment_cache.invalidate(profile_id, Some(&source));
+    }
+    fn activate_progress_source(&self, source: WatchProgressSource) {
+        self.0.watch.watch_progress_repository.activate_source(source);
+    }
+    fn activate_watched_source(&self, source: WatchProgressSource) {
+        self.0.watch.watched_repository.activate_source(source);
+    }
+    async fn refresh_progress(&self, profile_id: i32, source: WatchProgressSource, source_changed: bool, force: bool) -> bool {
+        self.0.watch.watch_progress_repository.refresh_for_source_changed(source, profile_id, source_changed, force).await
+    }
+    async fn refresh_watched(&self, profile_id: i32, source: WatchProgressSource, force: bool) -> bool {
+        self.0.watch.watched_repository.refresh_for_source(source, profile_id, force).await
+    }
+}
+
+async fn transition_sources(
+    inner: &parking_lot::Mutex<Inner>,
+    effects: &dyn TransitionEffects,
+    context: SourceContext,
+    refresh_if_unchanged: bool,
+    force_snapshot: bool,
+    generation: u64,
+) -> WatchProgressSourceTransitionResult {
+    let previous = inner.lock().last_applied_context;
+    let source_changed = effects.current_applied_source().is_some_and(|applied| applied != context.effective_source)
+        || previous.is_some_and(|p| {
+            p.profile_id != context.profile_id || p.effective_source != context.effective_source
+        });
+    if source_changed {
+        effects.invalidate_cache(context.profile_id, context.effective_source);
+    }
+    effects.activate_watched_source(context.effective_source);
+    effects.activate_progress_source(context.effective_source);
+
+    if !refresh_if_unchanged && !source_changed && previous == Some(context) {
+        return WatchProgressSourceTransitionResult {
             requested_source: context.requested_source,
             effective_source: context.effective_source,
-            progress_refreshed,
-            watched_history_refreshed,
+            progress_refreshed: true,
+            watched_history_refreshed: true,
+        };
+    }
+
+    let (progress_refreshed, watched_history_refreshed) = tokio::join!(
+        effects.refresh_progress(context.profile_id, context.effective_source, source_changed, force_snapshot),
+        effects.refresh_watched(context.profile_id, context.effective_source, force_snapshot),
+    );
+
+    {
+        let mut inner = inner.lock();
+        // An account reset while refreshing: nothing of this run counts.
+        if inner.lifecycle_generation != generation {
+            return cancelled(&context);
         }
+        if progress_refreshed && watched_history_refreshed {
+            inner.last_applied_context = Some(context);
+        }
+    }
+    WatchProgressSourceTransitionResult {
+        requested_source: context.requested_source,
+        effective_source: context.effective_source,
+        progress_refreshed,
+        watched_history_refreshed,
     }
 }
 
@@ -344,5 +386,219 @@ async fn observe_sources(core: Arc<Core>) {
         if changed.is_err() {
             break;
         }
+    }
+}
+
+/// Kotlin `WatchProgressSourceCoordinatorTest`.
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use parking_lot::Mutex;
+
+    use super::*;
+    use WatchProgressSource::{NuvioSync, Simkl};
+
+    type Call = (i32, WatchProgressSource, bool, bool);
+
+    #[derive(Default)]
+    struct Fake {
+        /// None = the Kotlin runner's default `currentAppliedSource`.
+        applied: Mutex<Option<WatchProgressSource>>,
+        follows_applied: bool,
+        invalidations: Mutex<Vec<(i32, WatchProgressSource)>>,
+        activated_progress: Mutex<Vec<WatchProgressSource>>,
+        activated_watched: Mutex<Vec<WatchProgressSource>>,
+        progress_refreshes: Mutex<Vec<Call>>,
+        watched_refreshes: Mutex<Vec<Call>>,
+        refreshed_sources: Mutex<Vec<WatchProgressSource>>,
+        watched_failures: AtomicUsize,
+        fail_simkl_watched: AtomicBool,
+        watched_attempts: AtomicUsize,
+        block_progress: AtomicBool,
+        started: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl TransitionEffects for Fake {
+        fn current_applied_source(&self) -> Option<WatchProgressSource> {
+            *self.applied.lock()
+        }
+        fn invalidate_cache(&self, profile_id: i32, source: WatchProgressSource) {
+            self.invalidations.lock().push((profile_id, source));
+        }
+        fn activate_progress_source(&self, source: WatchProgressSource) {
+            if self.follows_applied {
+                *self.applied.lock() = Some(source);
+            }
+            self.activated_progress.lock().push(source);
+        }
+        fn activate_watched_source(&self, source: WatchProgressSource) {
+            self.activated_watched.lock().push(source);
+        }
+        async fn refresh_progress(&self, profile_id: i32, source: WatchProgressSource, source_changed: bool, force: bool) -> bool {
+            self.progress_refreshes.lock().push((profile_id, source, source_changed, force));
+            self.refreshed_sources.lock().push(source);
+            if self.block_progress.swap(false, Ordering::SeqCst) {
+                self.started.notify_one();
+                self.release.notified().await;
+            }
+            true
+        }
+        async fn refresh_watched(&self, profile_id: i32, source: WatchProgressSource, force: bool) -> bool {
+            self.watched_refreshes.lock().push((profile_id, source, false, force));
+            self.refreshed_sources.lock().push(source);
+            self.watched_attempts.fetch_add(1, Ordering::SeqCst);
+            if source == Simkl && self.fail_simkl_watched.load(Ordering::SeqCst) {
+                return false;
+            }
+            self.watched_failures.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_err()
+        }
+    }
+
+    fn context(source: WatchProgressSource, authenticated: bool) -> SourceContext {
+        SourceContext { profile_id: 1, requested_source: source, effective_source: source, is_nuvio_authenticated: authenticated }
+    }
+
+    async fn run(
+        inner: &Mutex<Inner>,
+        fake: &Fake,
+        context: SourceContext,
+        refresh_if_unchanged: bool,
+        force_snapshot: bool,
+    ) -> WatchProgressSourceTransitionResult {
+        let generation = inner.lock().lifecycle_generation;
+        transition_sources(inner, fake, context, refresh_if_unchanged, force_snapshot, generation).await
+    }
+
+    fn refresh_count(fake: &Fake) -> usize {
+        fake.progress_refreshes.lock().len() + fake.watched_refreshes.lock().len()
+    }
+
+    #[tokio::test]
+    async fn serialized_transition_uses_latest_source_for_the_same_profile() {
+        // Kotlin `resolveSerializedWatchProgressContext`: `run_transition` re-reads the context and drops
+        // the queued one when the profile no longer matches.
+        let app = crate::testing::test_app(None);
+        let coordinator = &app.watch.watch_progress_source_coordinator;
+        let profile = coordinator.active_profile_id();
+        let current = coordinator.current_context(profile);
+        let other_source = if current.effective_source == Simkl { NuvioSync } else { Simkl };
+        let queued = SourceContext { requested_source: other_source, effective_source: other_source, ..current };
+        let latest = coordinator.run_transition(queued, true, false, None).await;
+        assert_eq!(latest.effective_source, current.effective_source);
+        assert_eq!(latest.requested_source, current.requested_source);
+        let stale = SourceContext { profile_id: profile + 1, ..queued };
+        let dropped = coordinator.run_transition(stale, true, false, None).await;
+        assert!(!dropped.succeeded());
+        assert_eq!(dropped.effective_source, other_source);
+    }
+
+    #[tokio::test]
+    async fn source_transition_invalidates_target_cache_and_refreshes_both_read_models() {
+        let (inner, fake) = (Mutex::new(Inner::default()), Fake::default());
+        run(&inner, &fake, context(NuvioSync, true), false, false).await;
+        fake.invalidations.lock().clear();
+        fake.activated_progress.lock().clear();
+        fake.activated_watched.lock().clear();
+        fake.progress_refreshes.lock().clear();
+        fake.watched_refreshes.lock().clear();
+
+        let result = run(&inner, &fake, context(Simkl, true), true, true).await;
+
+        assert!(result.succeeded());
+        assert_eq!(*fake.invalidations.lock(), [(1, Simkl)]);
+        assert_eq!(*fake.activated_progress.lock(), [Simkl]);
+        assert_eq!(*fake.activated_watched.lock(), [Simkl]);
+        assert_eq!(*fake.progress_refreshes.lock(), [(1, Simkl, true, true)]);
+        assert_eq!(*fake.watched_refreshes.lock(), [(1, Simkl, false, true)]);
+    }
+
+    #[tokio::test]
+    async fn first_coordinated_transition_detects_a_different_already_applied_source() {
+        let (inner, fake) = (Mutex::new(Inner::default()), Fake::default());
+        *fake.applied.lock() = Some(NuvioSync);
+        run(&inner, &fake, context(Simkl, true), false, true).await;
+        assert!(fake.progress_refreshes.lock()[0].2);
+        assert_eq!(*fake.invalidations.lock(), [(1, Simkl)]);
+    }
+
+    #[tokio::test]
+    async fn same_observed_context_does_not_refetch_without_force() {
+        let (inner, fake) = (Mutex::new(Inner::default()), Fake::default());
+        run(&inner, &fake, context(NuvioSync, true), false, false).await;
+        run(&inner, &fake, context(NuvioSync, true), false, false).await;
+        assert_eq!(refresh_count(&fake), 2, "the initial transition refreshes progress and watched once");
+        assert!(fake.invalidations.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn authentication_change_refreshes_same_effective_source_without_invalidating_it() {
+        let (inner, fake) = (Mutex::new(Inner::default()), Fake::default());
+        run(&inner, &fake, context(NuvioSync, false), false, false).await;
+        run(&inner, &fake, context(NuvioSync, true), false, false).await;
+        assert_eq!(refresh_count(&fake), 4);
+        assert!(fake.invalidations.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn partial_backend_failure_is_surfaced() {
+        let (inner, fake) = (Mutex::new(Inner::default()), Fake::default());
+        fake.watched_failures.store(1, Ordering::SeqCst);
+        let result = run(&inner, &fake, context(Simkl, true), true, true).await;
+        assert!(result.progress_refreshed);
+        assert!(!result.watched_history_refreshed);
+        assert!(!result.succeeded());
+    }
+
+    #[tokio::test]
+    async fn failed_transition_retries_the_same_observed_context() {
+        let (inner, fake) = (Mutex::new(Inner::default()), Fake::default());
+        fake.watched_failures.store(1, Ordering::SeqCst);
+        let first = run(&inner, &fake, context(Simkl, true), false, true).await;
+        let retry = run(&inner, &fake, context(Simkl, true), false, true).await;
+        assert!(!first.succeeded());
+        assert!(retry.succeeded());
+        assert_eq!(fake.watched_attempts.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn reverting_after_a_failed_source_switch_reactivates_and_refreshes_the_last_successful_source() {
+        let inner = Mutex::new(Inner::default());
+        let fake = Fake { applied: Mutex::new(Some(NuvioSync)), follows_applied: true, ..Default::default() };
+        fake.fail_simkl_watched.store(true, Ordering::SeqCst);
+        assert!(run(&inner, &fake, context(NuvioSync, true), true, true).await.succeeded());
+        assert!(!run(&inner, &fake, context(Simkl, true), false, true).await.succeeded());
+        fake.fail_simkl_watched.store(false, Ordering::SeqCst);
+        let reverted = run(&inner, &fake, context(NuvioSync, true), false, true).await;
+        assert!(reverted.succeeded());
+        assert_eq!(*fake.applied.lock(), Some(NuvioSync));
+        assert_eq!(*fake.invalidations.lock(), [(1, Simkl), (1, NuvioSync)]);
+        assert_eq!(*fake.refreshed_sources.lock(), [NuvioSync, NuvioSync, Simkl, Simkl, NuvioSync, NuvioSync]);
+    }
+
+    #[tokio::test]
+    async fn account_reset_rejects_an_in_flight_transition_and_forgets_its_context() {
+        let inner = Arc::new(Mutex::new(Inner::default()));
+        let fake = Arc::new(Fake::default());
+        fake.block_progress.store(true, Ordering::SeqCst);
+        let stale = tokio::spawn({
+            let (inner, fake) = (inner.clone(), fake.clone());
+            async move { run(&inner, &fake, context(Simkl, true), false, true).await }
+        });
+        fake.started.notified().await;
+        {
+            // What `clear_local_state` does.
+            let mut inner = inner.lock();
+            inner.lifecycle_generation += 1;
+            inner.last_applied_context = None;
+        }
+        fake.release.notify_one();
+        assert!(!stale.await.expect("task").succeeded());
+        assert!(inner.lock().last_applied_context.is_none());
+
+        run(&inner, &fake, context(Simkl, true), false, true).await;
+        assert_eq!(fake.progress_refreshes.lock().len(), 2);
     }
 }

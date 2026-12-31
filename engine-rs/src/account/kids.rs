@@ -762,24 +762,306 @@ pub(crate) async fn configure(app: &App, params: &Value) -> Result<(), BridgeErr
     result
 }
 
+/// Kotlin `KidsConfigurationTest` and `KidsProfileManagementTest`.
 #[cfg(test)]
 mod configure_tests {
     use super::*;
+    use crate::testing::FakeServer;
+
+    const BASE: &str = "https://kids.example";
+    const TRUSTED: &str = "https://kids-screen.vercel.app";
+
+    fn profile() -> NuvioProfile {
+        NuvioProfile {
+            kids_enabled: true,
+            kids_config_id: Some("a".repeat(43)),
+            kids_service_url: Some(BASE.into()),
+            kids_max_rating: "G".into(),
+            ..Default::default()
+        }
+    }
+    fn request(path: String, body: Value, token: Option<&str>) -> Provision {
+        Provision::Request { path, body, token: token.map(str::to_string) }
+    }
+    fn none() -> Option<String> {
+        None
+    }
+    fn unused() -> Option<String> {
+        panic!("unused")
+    }
 
     #[test]
-    fn configuration_plan_follows_what_changed() {
-        let profile = NuvioProfile {
-            kids_enabled: true,
-            kids_config_id: Some("c".into()),
-            kids_service_url: Some("https://kids.example".into()),
-            ..Default::default()
-        };
-        let none = || None;
-        assert_eq!(plan_configuration(&profile, "G", "https://kids.example", "", none, none).unwrap(), Provision::Unchanged);
-        let owned = plan_configuration(&profile, "PG", "https://kids.example", "", none, || Some("session".into())).unwrap();
-        assert!(matches!(owned, Provision::Request { path, .. } if path == "/v1/configurations/c/clone-owned"));
-        assert!(plan_configuration(&profile, "PG", "https://other.example", "", none, none).is_err());
+    fn rating_edit_on_a_second_device_uses_account_ownership_without_the_old_management_token() {
+        let plan = plan_configuration(&profile(), "PG", BASE, "", none, || Some("verified-account-session".into())).unwrap();
+        let path = format!("/v1/configurations/{}/clone-owned", "a".repeat(43));
+        assert_eq!(plan, request(path, json!({ "maxRating": "PG" }), Some("verified-account-session")));
+    }
+
+    #[test]
+    fn rating_edit_reuses_server_key_with_management_authorization() {
+        let plan =
+            plan_configuration(&profile(), "PG", BASE, "", || Some("private-management-token".into()), unused).unwrap();
+        let path = format!("/v1/configurations/{}/clone", "a".repeat(43));
+        assert_eq!(plan, request(path, json!({ "maxRating": "PG" }), Some("private-management-token")));
+    }
+
+    #[test]
+    fn unchanged_policy_keeps_configuration_without_key_or_management_request() {
+        assert_eq!(plan_configuration(&profile(), "G", BASE, "", unused, unused).unwrap(), Provision::Unchanged);
+    }
+
+    #[test]
+    fn replacement_key_creates_a_new_configuration_without_using_the_old_token() {
+        let plan = plan_configuration(&profile(), "PG", BASE, "replacement-key", unused, unused).unwrap();
+        let body = json!({ "apiKey": "replacement-key", "maxRating": "PG" });
+        assert_eq!(plan, request("/v1/configurations".into(), body, None));
+    }
+
+    #[test]
+    fn missing_management_access_does_not_treat_placeholder_dots_as_a_key() {
+        let error = plan_configuration(&profile(), "PG", BASE, "", none, none).unwrap_err();
+        assert_eq!(error.code, "KIDS_CONFIGURATION_ACCESS_REQUIRED");
+    }
+
+    #[test]
+    fn new_profiles_and_service_moves_still_require_their_own_key() {
+        for target in [
+            NuvioProfile { kids_enabled: false, ..profile() },
+            NuvioProfile { kids_config_id: None, ..profile() },
+            NuvioProfile { kids_service_url: Some("https://other.example".into()), ..profile() },
+        ] {
+            let error =
+                plan_configuration(&target, "PG", BASE, "", || Some("must-not-send-to-another-service".into()), none)
+                    .unwrap_err();
+            assert_eq!(error.code, "TMDB_KEY_REQUIRED");
+        }
+    }
+
+    #[tokio::test]
+    async fn provisioning_failure_is_returned_instead_of_silently_keeping_the_old_rating() {
+        let server = FakeServer::start(|_| (500, Value::Null)).await;
+        let result =
+            service_request(&server.url, "/v1/configurations/c/clone", Some(json!({ "maxRating": "PG" })), Some("token"), false)
+                .await;
+        assert_eq!(result.unwrap_err().code, "KIDSSCREEN_REQUEST_FAILED");
+    }
+
+    #[test]
+    fn a_signed_in_second_device_can_authorize_management_for_the_trusted_configuration() {
+        let trusted = NuvioProfile { kids_service_url: Some(TRUSTED.into()), ..profile() };
+        assert_eq!(kids_owner_session_token(&trusted, TRUSTED, Some("session-token")).as_deref(), Some("session-token"));
+        assert_eq!(kids_owner_session_token(&trusted, TRUSTED, None), None);
+        assert_eq!(kids_owner_session_token(&trusted, TRUSTED, Some(" ")), None);
+        let disabled = NuvioProfile { kids_enabled: false, ..trusted };
+        assert_eq!(kids_owner_session_token(&disabled, TRUSTED, Some("session-token")), None);
+    }
+
+    #[test]
+    fn custom_or_changed_servers_never_receive_the_nuvio_session() {
+        let trusted = NuvioProfile { kids_service_url: Some(TRUSTED.into()), ..profile() };
+        let other_path = format!("{TRUSTED}/other");
+        for url in [
+            "https://custom.example",
+            "http://kids-screen.vercel.app",
+            "https://kids-screen.vercel.app:444",
+            "https://kids-screen.vercel.app.evil.example",
+            other_path.as_str(),
+        ] {
+            let custom = NuvioProfile { kids_service_url: Some(url.into()), ..trusted.clone() };
+            assert_eq!(kids_owner_session_token(&custom, url, Some("secret-session")), None, "{url}");
+            assert_eq!(kids_owner_session_token(&trusted, url, Some("secret-session")), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_service_address_needs_https_or_localhost() {
         assert!(service_base("http://kids.example").is_err());
         assert_eq!(service_base("http://localhost:3000/").unwrap(), "http://localhost:3000");
+    }
+}
+
+/// Kotlin `KidsBridgeTest`. Its progressive details case belongs to `runtime::kids_publish`.
+#[cfg(test)]
+mod kids_bridge_tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::account::ProfileState;
+    use crate::content::ManagedAddon;
+    use crate::testing::{test_app, FakeServer};
+
+    fn movie(id: &str) -> Ref {
+        ("movie".to_string(), id.to_string())
+    }
+    fn profile(service: &str, config: &str) -> NuvioProfile {
+        NuvioProfile {
+            user_id: "kids-bridge-user".into(),
+            kids_enabled: true,
+            kids_service_url: Some(service.to_string()),
+            kids_config_id: Some(config.to_string()),
+            ..Default::default()
+        }
+    }
+    /// What a restart does to one policy's verdicts.
+    fn forget_in_memory(profile: &NuvioProfile) {
+        let policy = policy_key(profile);
+        let prefix = format!("{policy}|");
+        let mut cache = CACHE.lock();
+        cache.verdicts.retain(|key, _| !key.starts_with(&prefix));
+        cache.loaded_policies.remove(&policy);
+    }
+    fn saved(app: &App, profile: &NuvioProfile) -> String {
+        app.core.storage.store(VERDICT_STORE).get_string(&stored_policy(profile)).expect("saved verdicts")
+    }
+    async fn verdict_server(items: Value) -> FakeServer {
+        FakeServer::start(move |_| (200, json!({ "items": items }))).await
+    }
+    fn activate(app: &App, profile: &NuvioProfile) {
+        app.account.profile_repository.state.set(ProfileState { active_profile: Some(profile.clone()), ..Default::default() });
+    }
+
+    #[test]
+    fn kids_catalog_inputs_exclude_other_addons_and_missing_configuration() {
+        let addon = |url: &str| ManagedAddon {
+            manifest_url: url.to_string(),
+            manifest: None,
+            user_set_name: None,
+            enabled: true,
+            is_refreshing: false,
+            error_message: None,
+        };
+        let managed = addon("http://127.0.0.1:7879/config/manifest.json");
+        let addons = [managed.clone(), addon("https://other.example/manifest.json")];
+        let profile = profile("http://127.0.0.1:7879", "config");
+        assert_eq!(for_kids_catalogs(&addons, Some(&profile)), [managed]);
+        let unconfigured = NuvioProfile { kids_config_id: None, ..profile.clone() };
+        assert!(for_kids_catalogs(&addons, Some(&unconfigured)).is_empty());
+        let adult = NuvioProfile { kids_enabled: false, ..profile };
+        assert_eq!(for_kids_catalogs(&addons, Some(&adult)), addons);
+    }
+
+    #[test]
+    fn filters_hero_shelves_related_and_continue_watching_before_serialization() {
+        let source = json!({
+            "hero": [{"type": "movie", "id": "tt1", "name": "Allowed", "poster": null},
+                     {"type": "movie", "id": "tt2", "name": "Blocked", "poster": null}],
+            "shelves": [{"items": [{"type": "movie", "id": "tt2", "name": "Blocked", "poster": null}]}],
+            "related": [{"type": "series", "id": "tt3", "name": "Unrated", "poster": null}],
+            "continueWatching": [{"parentMetaType": "movie", "parentMetaId": "tt2", "title": "Blocked"}]
+        });
+        let filtered = filter(source, &HashSet::from([movie("tt1")])).expect("filtered");
+        assert_eq!(filtered["hero"].as_array().map(Vec::len), Some(1));
+        assert!(!filtered.to_string().contains("Blocked"));
+        assert!(!filtered.to_string().contains("Unrated"));
+    }
+
+    #[tokio::test]
+    async fn kids_profiles_can_use_features_without_a_parent_profile_gate() {
+        let app = test_app(None);
+        // No service behind this profile: any title check would refuse.
+        activate(&app, &profile("http://127.0.0.1:1", "features"));
+        for method in [
+            "appearance.setAmoled", "appearance.setAppIcon", "posters.setPattern",
+            "homePreferences.setEnabled", "continueWatching.setStyle",
+            "search.historyEnabled", "metadataSettings.set", "playbackSettings.set", "p2p.setEnabled",
+            "about.setLanguage", "advanced.setSentry", "downloads.filter.reset",
+            "streams.badges.setPlacement", "streams.filter.set", "tmdb.set", "mdblist.set", "debrid.set",
+            "simkl.connect", "trackingSettings.set", "plugins.addRepository", "addons.install",
+            "profiles.rememberLast.set", "session.signOut", "app.openExternal",
+            "profiles.create", "profiles.delete", "profiles.kids.configure", "profiles.pin.set",
+            "downloads.snapshot", "downloads.enqueue", "cloud.refresh", "collections.editor.save",
+        ] {
+            assert!(KidsBridge::authorize(&app, method, &json!({})).is_ok(), "{method} should not require a title");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn title_operations_still_require_the_rating_check() {
+        let server = verdict_server(json!([{"type": "movie", "id": "tt1234567", "allowed": false}])).await;
+        let app = test_app(None);
+        let params = json!({"type": "movie", "id": "tt1234567", "parentMetaId": "tt1234567"});
+        for method in ["details.load", "details.watched.toggle", "streams.load", "library.add", "library.remove"] {
+            // Its own configuration, so each method has to ask.
+            activate(&app, &profile(&server.url, method));
+            let before = server.requests().len();
+            let error = KidsBridge::authorize(&app, method, &params).expect_err(method);
+            assert_eq!(error.code, "KIDS_TITLE_BLOCKED", "{method}");
+            let requests = server.requests();
+            assert_eq!(requests.len(), before + 1, "{method}");
+            assert_eq!(requests[before].json()["items"], json!([{"type": "movie", "id": "tt1234567"}]), "{method}");
+        }
+    }
+
+    #[test]
+    fn download_snapshots_only_expose_verified_titles() {
+        let source = json!({"items": [
+            {"id": "download-1", "parentMetaType": "movie", "parentMetaId": "tt1", "title": "Allowed"},
+            {"id": "download-2", "parentMetaType": "movie", "parentMetaId": "tt2", "title": "Blocked"}
+        ]});
+        let filtered = filter(source, &HashSet::from([movie("tt1")])).expect("filtered");
+        assert_eq!(filtered["items"].as_array().map(Vec::len), Some(1));
+        assert!(!filtered.to_string().contains("Blocked"));
+    }
+
+    #[test]
+    fn service_address_requires_https_except_on_loopback() {
+        assert_eq!(normalize_service("http://127.0.0.1:7879/").as_deref(), Some("http://127.0.0.1:7879"));
+        assert_eq!(normalize_service("https://kids.example").as_deref(), Some("https://kids.example"));
+        for url in ["http://kids.example", "file:///etc/passwd", "https://key@kids.example", "https://kids.example?key=secret"] {
+            assert_eq!(normalize_service(url), None, "{url}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn decided_verdicts_survive_a_restart_without_another_request() {
+        let server = verdict_server(json!([
+            {"type": "movie", "id": "tmdb:11", "allowed": true},
+            {"type": "movie", "id": "tmdb:12", "allowed": false}
+        ]))
+        .await;
+        let app: Arc<App> = test_app(None);
+        let config = "c".repeat(43);
+        let profile = profile(&server.url, &config);
+        let refs = [movie("tmdb:11"), movie("tmdb:12")];
+        assert_eq!(check(&app, &profile, &refs).allowed, HashSet::from([movie("tmdb:11")]));
+        assert!(!saved(&app, &profile).contains(&config), "the configuration id is not written into the verdict cache");
+        forget_in_memory(&profile);
+        assert_eq!(check(&app, &profile, &refs).allowed, HashSet::from([movie("tmdb:11")]));
+        assert_eq!(server.requests().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn service_outages_are_reported_apart_from_blocks_and_never_saved() {
+        let server = verdict_server(json!([
+            {"type": "movie", "id": "tmdb:21", "allowed": false, "unavailable": true},
+            {"type": "movie", "id": "tmdb:22", "allowed": false}
+        ]))
+        .await;
+        let app = test_app(None);
+        let profile = profile(&server.url, &"d".repeat(43));
+        let result = check(&app, &profile, &[movie("tmdb:21"), movie("tmdb:22")]);
+        assert!(result.allowed.is_empty());
+        assert_eq!(result.unavailable, HashSet::from([movie("tmdb:21")]));
+        let stored = saved(&app, &profile);
+        assert!(stored.contains("tmdb:22"));
+        assert!(!stored.contains("tmdb:21"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn checks_local_addon_and_fails_closed_on_missing_or_failed_verdicts() {
+        let server = verdict_server(json!([
+            {"type": "movie", "id": "tmdb:1", "allowed": true},
+            {"type": "movie", "id": "tmdb:2", "allowed": false}
+        ]))
+        .await;
+        let app = test_app(None);
+        let working = profile(&server.url, &"a".repeat(43));
+        let refs = [movie("tmdb:1"), movie("tmdb:2"), movie("tmdb:3")];
+        assert_eq!(check(&app, &working, &refs).allowed, HashSet::from([movie("tmdb:1")]));
+        assert!(!server.requests()[0].json()["items"].as_array().expect("items").is_empty());
+        // A port nothing listens on.
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind").local_addr().expect("address").port();
+        let gone = profile(&format!("http://127.0.0.1:{port}"), &"b".repeat(43));
+        assert!(check(&app, &gone, &refs).allowed.is_empty());
     }
 }

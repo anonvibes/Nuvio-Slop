@@ -1,6 +1,6 @@
 //! The Nuvio server client: what supabase-kt (Auth, Postgrest, Functions, Storage) is used for.
 //! Realtime is in `core::realtime`. Requests follow `SupabaseProvider`: 10 s timeout, one retry for reads,
-//! the fallback address and the rate-limit cooldown. All calls refuse the official server unless the engine runs in real mode.
+//! the fallback address and the rate-limit cooldown. All calls refuse the official server unless the engine runs in real or test account mode.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,7 +19,7 @@ pub enum SupabaseError {
     /// No server address is set (the default outside real mode until a test sets one).
     #[error("The server is not configured")]
     NotConfigured,
-    /// The official server was asked for without NUVIO_ENGINE_REAL=1.
+    /// The official server was asked for without NUVIO_ENGINE_REAL=1 or NUVIO_ENGINE_TEST_ACCOUNT=1.
     #[error("The official server is not allowed outside real mode")]
     Refused,
     #[error("Not signed in")]
@@ -290,6 +290,11 @@ impl SessionStore for RegistrySessionStore {
     }
 }
 
+/// Under a minute of life left.
+fn expires_soon(session: &Session) -> bool {
+    session.expires_at_millis().is_some_and(|at| at - time::now_millis() < 60_000)
+}
+
 /// supabase-kt's request timeout, and the Storage plugin's transfer timeout.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
@@ -493,9 +498,38 @@ impl SupabaseClient {
                 super::log::add_secret(session.refresh_token());
                 self.session_store().save(&session.to_json());
             }
-            None => self.session_store().clear(),
+            // Never delete another account's sign-in, saved by the Kotlin app since this one was loaded.
+            None => {
+                let current = self.current_user_id();
+                let other = self.saved_session().is_some_and(|saved| current.is_some() && saved.user_id() != current.as_deref());
+                if !other {
+                    self.session_store().clear();
+                }
+            }
         }
         self.inner.session.force_set(session);
+    }
+
+    fn saved_session(&self) -> Option<Session> {
+        self.session_store().load().and_then(|text| Session::from_json(&text))
+    }
+
+    /// Takes over the saved sign-in when the Kotlin app (which shares it) has renewed it since this one
+    /// was loaded. A refresh token works once, so using the old one again would sign both apps out.
+    fn adopt_renewed(&self, used: &str) -> Option<Session> {
+        let saved = self.saved_session()?;
+        let current = self.current_session()?;
+        let renewed = saved.user_id() == current.user_id()
+            && !saved.refresh_token().is_empty()
+            && saved.refresh_token() != used
+            && saved.expires_at_millis()? > current.expires_at_millis().unwrap_or(0);
+        if !renewed {
+            return None;
+        }
+        super::log::add_secret(saved.access_token());
+        super::log::add_secret(saved.refresh_token());
+        self.inner.session.force_set(Some(saved.clone()));
+        Some(saved)
     }
 
     /// Kotlin `auth.importSession(session)`.
@@ -511,8 +545,7 @@ impl SupabaseClient {
     /// A valid access token, refreshed first when it expires within 60 s. None when signed out.
     pub async fn access_token(&self) -> SupabaseResult<Option<String>> {
         let Some(session) = self.current_session() else { return Ok(None) };
-        let expiring = session.expires_at_millis().map(|at| at - time::now_millis() < 60_000).unwrap_or(false);
-        if !expiring {
+        if !expires_soon(&session) {
             return Ok(Some(session.access_token().to_string()));
         }
         let _guard = self.inner.refresh_lock.lock().await;
@@ -531,11 +564,16 @@ impl SupabaseClient {
     }
 
     async fn token_request(&self, path_and_query: &str, body: Value) -> SupabaseResult<Session> {
-        let answer = self.request(reqwest::Method::POST, &format!("/auth/v1/{path_and_query}"), &[], Some(body), &[], AuthMode::KeyOnly).await?;
-        let Value::Object(map) = answer else { return Err(SupabaseError::Decode("auth answer".into())) };
-        let session = Session::from_server(map).ok_or_else(|| SupabaseError::Decode("auth answer has no session".into()))?;
+        let session = self.token_answer(path_and_query, body).await?;
         self.store_session(Some(session.clone()));
         Ok(session)
+    }
+
+    /// The session a token call answers with, not yet saved.
+    async fn token_answer(&self, path_and_query: &str, body: Value) -> SupabaseResult<Session> {
+        let answer = self.request(reqwest::Method::POST, &format!("/auth/v1/{path_and_query}"), &[], Some(body), &[], AuthMode::KeyOnly).await?;
+        let Value::Object(map) = answer else { return Err(SupabaseError::Decode("auth answer".into())) };
+        Session::from_server(map).ok_or_else(|| SupabaseError::Decode("auth answer has no session".into()))
     }
 
     /// Kotlin `auth.signInWith(Email) { email; password }`.
@@ -570,7 +608,29 @@ impl SupabaseClient {
     }
 
     async fn refresh_with(&self, refresh_token: &str) -> SupabaseResult<Session> {
-        self.token_request("token?grant_type=refresh_token", json!({ "refresh_token": refresh_token })).await
+        let mut token = refresh_token.to_string();
+        if let Some(renewed) = self.adopt_renewed(&token) {
+            if !expires_soon(&renewed) {
+                return Ok(renewed);
+            }
+            token = renewed.refresh_token().to_string();
+        }
+        let answer = self.token_answer("token?grant_type=refresh_token", json!({ "refresh_token": token })).await;
+        // Signed out, switched or renewed while the server was answering: the answer is out of date.
+        match self.current_session() {
+            Some(current) if current.refresh_token() == token => {}
+            current => return current.ok_or(SupabaseError::NoSession),
+        }
+        match answer {
+            Ok(session) => {
+                self.store_session(Some(session.clone()));
+                Ok(session)
+            }
+            Err(error) => match self.adopt_renewed(&token) {
+                Some(renewed) => Ok(renewed),
+                None => Err(error),
+            },
+        }
     }
 
     /// Kotlin `auth.signOut()`: tells the server (best effort) and always forgets the session locally.
@@ -969,6 +1029,73 @@ mod tests {
         assert!(saved.get("expires_at").is_none() && saved.get("weak_password").is_none());
         assert_eq!(saved["user"], json!({ "id": "u", "aud": "x", "identities": [{ "id": "i" }] }));
         assert_eq!(saved["type"], "");
+    }
+
+    /// One saved sign-in read by two apps.
+    struct SharedSessionStore(Arc<MemorySessionStore>);
+    impl SessionStore for SharedSessionStore {
+        fn load(&self) -> Option<String> {
+            self.0.load()
+        }
+        fn save(&self, session_json: &str) {
+            self.0.save(session_json)
+        }
+        fn clear(&self) {
+            self.0.clear()
+        }
+    }
+
+    fn saved_session(user: &str, token: &str, expires_at_seconds: i64) -> String {
+        json!({ "access_token": format!("access-{token}"), "refresh_token": format!("refresh-{token}"),
+            "expires_in": 3600, "expires_at": expires_at_seconds, "token_type": "bearer", "user": { "id": user } })
+        .to_string()
+    }
+
+    fn shared_client(server_url: &str) -> (SupabaseClient, Arc<MemorySessionStore>) {
+        let shared = Arc::new(MemorySessionStore::default());
+        // Not yet due for renewal, so the automatic refresh stays out of the way.
+        shared.save(&saved_session("u", "old", time::now_millis() / 1000 + 600));
+        let client = SupabaseClient::new(false, Some(ServerEndpoint::new(server_url, "k")), Box::new(SharedSessionStore(shared.clone()))).unwrap();
+        (client, shared)
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_renewed_by_the_other_app_is_used_instead_of_the_old_refresh_token() {
+        let server = crate::testing::FakeServer::start(|_| (400, json!({ "error": "invalid_grant" }))).await;
+        let (client, shared) = shared_client(&server.url);
+        let renewed = saved_session("u", "new", time::now_millis() / 1000 + 3600);
+        shared.save(&renewed);
+        assert_eq!(client.refresh_session().await.unwrap().refresh_token(), "refresh-new");
+        assert_eq!(client.access_token().await.unwrap().as_deref(), Some("access-new"));
+        assert!(server.requests().is_empty());
+        assert_eq!(shared.load(), Some(renewed));
+    }
+
+    #[tokio::test]
+    async fn a_refresh_answered_after_signing_out_does_not_sign_in_again() {
+        let slot: Arc<std::sync::OnceLock<SupabaseClient>> = Arc::default();
+        let signing_out = slot.clone();
+        let server = crate::testing::FakeServer::start(move |_| {
+            signing_out.get().expect("client").clear_session();
+            (200, crate::testing::fake_session_json("u", "u@example.test"))
+        })
+        .await;
+        let (client, shared) = shared_client(&server.url);
+        let _ = slot.set(client.clone());
+        assert!(client.refresh_session().await.is_err());
+        assert!(client.current_session().is_none());
+        assert!(shared.load().is_none());
+    }
+
+    #[tokio::test]
+    async fn forgetting_a_sign_in_never_deletes_another_accounts() {
+        let server = crate::testing::FakeServer::start(|_| (200, json!({}))).await;
+        let (client, shared) = shared_client(&server.url);
+        let other = saved_session("someone-else", "other", time::now_millis() / 1000 + 3600);
+        shared.save(&other);
+        client.clear_session();
+        assert!(client.current_session().is_none());
+        assert_eq!(shared.load(), Some(other));
     }
 
     #[tokio::test]

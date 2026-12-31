@@ -217,3 +217,7 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
         }
     });
 }
+
+#[cfg(test)]
+#[path = "metadata_settings_bridge_tests.rs"]
+mod metadata_settings_bridge_tests;

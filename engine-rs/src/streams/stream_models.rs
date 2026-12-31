@@ -393,6 +393,13 @@ mod tests {
     }
 
     #[test]
+    fn the_null_sentinel_and_upper_case_schemes_are_still_torrents() {
+        assert!(url("torrent://null".into()).is_torrent_stream());
+        let upper = HASH.to_uppercase();
+        assert_eq!(url(format!("TORRENT://{upper}")).p2p_info_hash().as_deref(), Some(upper.as_str()));
+    }
+
+    #[test]
     fn external_links_only_open_externally() {
         let page = "https://example.invalid/watch";
         let item = stream(None, Some(page));

@@ -199,3 +199,180 @@ impl LibrarySyncAdapter for SupabaseLibrarySyncAdapter {
         self.mutate("sync_delete_library_items", "p_keys", profile_id, keys).await
     }
 }
+
+/// Kotlin `LibrarySyncPagingTest`.
+#[cfg(test)]
+mod paging_tests {
+    use super::*;
+    use crate::testing::{test_app, FakeServer};
+
+    async fn snapshot_pages(count: i32) -> (Vec<i32>, Vec<i32>) {
+        let source: Vec<i32> = (1..=count).collect();
+        let mut offsets = Vec::new();
+        let result = collect_offset_pages(super::super::library_models::LIBRARY_SNAPSHOT_PAGE_SIZE, |limit, offset| {
+            offsets.push(offset);
+            let page: Vec<i32> = source.iter().skip(offset as usize).take(limit as usize).copied().collect();
+            async move { Ok(page) }
+        })
+        .await
+        .expect("pages");
+        (result, offsets)
+    }
+
+    async fn delta_pages(count: i64) -> (i64, Vec<i64>) {
+        let events: Vec<i64> = (1..=count).collect();
+        let mut cursors = Vec::new();
+        let cursor = consume_cursor_pages(
+            0,
+            super::super::library_models::LIBRARY_DELTA_PAGE_SIZE,
+            |current, limit| {
+                cursors.push(current);
+                let page: Vec<i64> = events.iter().filter(|e| **e > current).take(limit as usize).copied().collect();
+                async move { Ok(page) }
+            },
+            |page: Vec<i64>, _| page.last().copied(),
+        )
+        .await
+        .expect("pages");
+        (cursor, cursors)
+    }
+
+    #[tokio::test]
+    async fn snapshot_paging_collects_more_than_two_full_pages() {
+        let (result, offsets) = snapshot_pages(1_201).await;
+        assert_eq!(result, (1..=1_201).collect::<Vec<i32>>());
+        assert_eq!(offsets, [0, 500, 1_000]);
+    }
+
+    #[tokio::test]
+    async fn snapshot_paging_terminates_after_an_exact_page_multiple() {
+        let (result, offsets) = snapshot_pages(1_000).await;
+        assert_eq!(result, (1..=1_000).collect::<Vec<i32>>());
+        assert_eq!(offsets, [0, 500, 1_000]);
+    }
+
+    #[tokio::test]
+    async fn delta_paging_consumes_every_page_and_advances_the_cursor() {
+        let (cursor, cursors) = delta_pages(1_201).await;
+        assert_eq!(cursor, 1_201);
+        assert_eq!(cursors, [0, 500, 1_000]);
+    }
+
+    #[tokio::test]
+    async fn delta_paging_terminates_after_an_exact_page_multiple() {
+        let (cursor, cursors) = delta_pages(1_000).await;
+        assert_eq!(cursor, 1_000);
+        assert_eq!(cursors, [0, 500, 1_000]);
+    }
+
+    #[tokio::test]
+    async fn mutation_batching_preserves_long_upsert_and_delete_sets() {
+        let server = FakeServer::start(|_| (200, serde_json::Value::Null)).await;
+        let app = test_app(Some(&server.url));
+        let adapter = SupabaseLibrarySyncAdapter::new(app.core.clone());
+        let upserts: Vec<LibraryItem> = (1..=1_201).map(|i| blank_library_item(&i.to_string(), "movie", "n", 1)).collect();
+        let deletes: Vec<LibrarySyncKey> =
+            (1..=1_001).map(|i| LibrarySyncKey { content_id: i.to_string(), content_type: "movie".to_string() }).collect();
+        adapter.push_items(1, &upserts).await.expect("push");
+        adapter.delete_items(1, &deletes).await.expect("delete");
+
+        let sent = |function: &str, key: &str| -> Vec<Vec<String>> {
+            server
+                .requests()
+                .iter()
+                .filter(|r| r.path == format!("/rest/v1/rpc/{function}"))
+                .map(|r| {
+                    let body = r.json();
+                    body[key].as_array().expect("batch").iter().map(|v| v["content_id"].as_str().expect("id").to_string()).collect()
+                })
+                .collect()
+        };
+        for (batches, sizes, total) in [
+            (sent("sync_push_library_items", "p_items"), [500, 500, 201], 1_201),
+            (sent("sync_delete_library_items", "p_keys"), [500, 500, 1], 1_001),
+        ] {
+            assert_eq!(batches.iter().map(Vec::len).collect::<Vec<_>>(), sizes);
+            assert_eq!(batches.concat(), (1..=total).map(|i: i32| i.to_string()).collect::<Vec<_>>());
+        }
+    }
+}
+
+/// Kotlin `SupabaseLibrarySyncAdapterTest`.
+#[cfg(test)]
+mod adapter_tests {
+    use super::super::library_local_state::{decode_library_payload, encode_library_payload, LibraryLocalState, StoredLibraryPayload};
+    use super::*;
+
+    const LOGO: &str = "https://example.com/logo.png";
+
+    fn sync_item(value: Value) -> LibraryItem {
+        to_library_item(serde_json::from_value(value).expect("sync item"))
+    }
+    fn delta_item(value: Value) -> LibraryDeltaSyncItem {
+        serde_json::from_value(value).expect("delta item")
+    }
+    fn loaded(items: Vec<LibraryItem>) -> LibraryLocalState {
+        let state = LibraryLocalState::default();
+        let token = state.begin_profile_load(1).snapshot.token;
+        state.complete_profile_load(token, 1, StoredLibraryPayload { items, ..Default::default() }).expect("load");
+        state
+    }
+
+    #[test]
+    fn library_push_includes_the_saved_logo() {
+        let item = LibraryItem { logo: Some(LOGO.to_string()), ..blank_library_item("tt123", "movie", "Title", 1) };
+        let payload = serde_json::to_value(to_sync_item(&item)).expect("json");
+        assert_eq!(payload["logo"], json!(LOGO));
+        assert_eq!(sync_item(payload), item);
+    }
+
+    #[test]
+    fn snapshot_logo_survives_local_storage_and_reload() {
+        let remote = sync_item(json!({"content_id": "tt123", "content_type": "movie", "logo": LOGO}));
+        let state = loaded(Vec::new());
+        let (synced, _) = state.apply_server_items(&state.snapshot(), vec![remote.clone()], 1).expect("apply");
+        let stored = decode_library_payload(&encode_library_payload(&synced));
+        let reloaded = loaded(stored.items);
+        let items = reloaded.snapshot().items;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].to_meta_preview().logo, remote.logo);
+        assert_eq!(remote.logo.as_deref(), Some(LOGO));
+    }
+
+    #[test]
+    fn delta_logo_survives_local_storage_and_reload() {
+        let logo = "https://example.com/new-logo.png";
+        let event = delta_item(
+            json!({"event_id": 2, "operation": "upsert", "content_id": "tt123", "content_type": "movie", "logo": logo}),
+        );
+        let state = loaded(Vec::new());
+        let synced = state
+            .apply_delta_events(
+                state.snapshot().token,
+                &[LibraryDeltaEvent { event_id: event.event_id, operation: event.operation, item: to_library_item(event.item) }],
+            )
+            .expect("delta");
+        let stored = decode_library_payload(&encode_library_payload(&synced));
+        assert_eq!(stored.delta_cursor_event_id, 2);
+        let reloaded = loaded(stored.items);
+        let items = reloaded.snapshot().items;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].to_meta_preview().logo.as_deref(), Some(logo));
+    }
+
+    #[test]
+    fn older_snapshot_and_delta_payloads_without_logos_still_decode() {
+        let snapshot = sync_item(json!({"content_id": "tt123", "content_type": "movie"}));
+        let delta = delta_item(json!({"event_id": 1, "operation": "upsert", "content_id": "tt123", "content_type": "movie"}));
+        assert_eq!(snapshot.logo, None);
+        assert_eq!(to_library_item(delta.item).logo, None);
+    }
+
+    #[test]
+    fn nullable_server_logos_retain_the_title_fallback() {
+        let preview =
+            sync_item(json!({"content_id": "tt123", "content_type": "movie", "name": "Title", "logo": null})).to_meta_preview();
+        assert_eq!(preview.logo, None);
+        assert_eq!(preview.name, "Title");
+    }
+}

@@ -256,6 +256,10 @@ impl State {
     }
 }
 
+fn extra_watched_keys_changed(previous: Option<&BTreeSet<String>>, current: &BTreeSet<String>) -> bool {
+    previous.map_or(!current.is_empty(), |previous| previous != current)
+}
+
 fn delete_types_compatible(remote_type: &str, local_type: &str) -> bool {
     remote_type.to_lowercase() == local_type.to_lowercase()
         || (is_series_like_watching_content_type(Some(remote_type), false)
@@ -1136,7 +1140,7 @@ impl WatchedRepository {
                 let extra_keys = rx.borrow_and_update().clone();
                 let (changed, profile_id) = {
                     let s = repo.state();
-                    let changed = s.provider_extra_keys.get(&provider_id).cloned().unwrap_or_default() != extra_keys;
+                    let changed = extra_watched_keys_changed(s.provider_extra_keys.get(&provider_id), &extra_keys);
                     (changed, s.current_profile_id)
                 };
                 if changed {
@@ -1378,5 +1382,147 @@ mod merge_tests {
         let released = crate::watch::meta_released_main_season_episodes(&meta, "2026-07-05");
         assert_eq!(released.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["s1e1"]);
         assert!(crate::watch::meta_has_watched_all_main_season_episodes(&meta, "2026-07-05", &|v| v.id == "s1e1"));
+    }
+}
+
+/// Kotlin `WatchedRepositoryTest`: the cases about provider sources, pushes and source switches.
+#[cfg(test)]
+mod source_tests {
+    use super::*;
+    use crate::testing::{test_app, FakeServer, Recorded};
+    use async_trait::async_trait;
+    use serde_json::{json, Value};
+
+    fn item(id: &str, marked_at: i64) -> WatchedItem {
+        serde_json::from_value(json!({"id": id, "type": "movie", "name": id, "markedAtEpochMs": marked_at})).expect("item")
+    }
+    fn set(keys: &[&str]) -> BTreeSet<String> {
+        keys.iter().map(|k| k.to_string()).collect()
+    }
+    fn ids(items: &[WatchedItem]) -> Vec<String> {
+        items.iter().map(|i| i.id.clone()).collect()
+    }
+
+    struct Adapter(Option<Vec<WatchedItem>>);
+
+    #[async_trait]
+    impl WatchedSyncAdapter for Adapter {
+        async fn pull(&self, _profile_id: i32, _page_size: i32) -> anyhow::Result<Vec<WatchedItem>> {
+            self.0.clone().ok_or_else(|| anyhow::anyhow!("rate limited"))
+        }
+        async fn push(&self, _profile_id: i32, _items: &[WatchedItem]) -> anyhow::Result<()> { Ok(()) }
+        async fn delete(&self, _profile_id: i32, _items: &[WatchedItem]) -> anyhow::Result<()> { Ok(()) }
+    }
+
+    #[test]
+    fn provider_extra_keys_trigger_a_refresh_only_when_they_differ() {
+        assert!(!extra_watched_keys_changed(None, &set(&[])));
+        assert!(extra_watched_keys_changed(None, &set(&["series:tt1:-1:-1"])));
+        assert!(extra_watched_keys_changed(Some(&set(&["series:tt1:-1:-1"])), &set(&["series:tt2:-1:-1"])));
+    }
+
+    #[test]
+    fn a_result_from_before_a_source_switch_is_rejected() {
+        let operation = RefreshOperation {
+            profile_id: 1,
+            profile_generation: 0,
+            source: WatchProgressSource::Simkl,
+            source_generation: 4,
+        };
+        let mut state =
+            State { current_profile_id: 1, active_source: WatchProgressSource::Simkl, source_generation: 4, ..State::default() };
+        assert!(state.is_active(&operation, 1));
+        state.active_source = WatchProgressSource::NuvioSync;
+        state.source_generation = 5;
+        assert!(!state.is_active(&operation, 1));
+        // Switched away and back again.
+        state.active_source = WatchProgressSource::Simkl;
+        state.source_generation = 6;
+        assert!(!state.is_active(&operation, 1));
+    }
+
+    #[tokio::test]
+    async fn an_oversized_stored_payload_is_not_restored() {
+        let app = test_app(None);
+        let repo = &app.watch.watched_repository;
+        let store = app.core.storage.store(WATCHED_STORE);
+        let oversized = "x".repeat(MAX_RESTORABLE_WATCHED_PAYLOAD_CHARS + 1);
+        store.put_string("watched_1", Some(&oversized));
+        assert!(repo.read_stored_payload(1).expect("reset payload").items.is_empty());
+        assert_eq!(store.get_string("watched_1").unwrap_or_default(), "");
+    }
+
+    #[tokio::test]
+    async fn a_provider_snapshot_never_replaces_the_nuvio_one() {
+        let app = test_app(Some("http://127.0.0.1:1"));
+        let repo = &app.watch.watched_repository;
+        let profile = repo.active_profile_id();
+        repo.load_from_disk(profile);
+        repo.state().nuvio_items = OrderedItems::from_items([item("nuvio", 1_000)]);
+        repo.activate_effective_source(WatchProgressSource::Simkl);
+        repo.state()
+            .provider_items
+            .insert(TrackingProviderId::Simkl, OrderedItems::from_items([item("old-simkl", 2_000)]));
+
+        let op = repo.new_refresh_operation(profile).expect("operation");
+        let adapter = Adapter(Some(vec![item("new-simkl", 3_000)]));
+        assert!(repo.pull_snapshot_from_adapter(&adapter, op, true).await.expect("pull"));
+        assert_eq!(ids(&repo.ui_state.value().items), ["new-simkl"]);
+        assert_eq!(ids(&repo.state().nuvio_items.values()), ["nuvio"]);
+
+        repo.activate_effective_source(WatchProgressSource::NuvioSync);
+        assert_eq!(ids(&repo.ui_state.value().items), ["nuvio"]);
+        repo.state()
+            .provider_items
+            .insert(TrackingProviderId::Mdblist, OrderedItems::from_items([item("mdblist", 4_000)]));
+        repo.activate_effective_source(WatchProgressSource::Mdblist);
+        assert_eq!(ids(&repo.ui_state.value().items), ["mdblist"]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_provider_pull_leaves_the_state_alone() {
+        let app = test_app(Some("http://127.0.0.1:1"));
+        let repo = &app.watch.watched_repository;
+        let profile = repo.active_profile_id();
+        repo.load_from_disk(profile);
+        repo.activate_effective_source(WatchProgressSource::Simkl);
+        repo.state()
+            .provider_items
+            .insert(TrackingProviderId::Simkl, OrderedItems::from_items([item("kept", 2_000)]));
+
+        let op = repo.new_refresh_operation(profile).expect("operation");
+        assert!(repo.pull_snapshot_from_adapter(&Adapter(None), op, true).await.is_err());
+        let kept = repo.state().provider_items.get(&TrackingProviderId::Simkl).map(OrderedItems::values);
+        assert_eq!(ids(&kept.unwrap_or_default()), ["kept"]);
+    }
+
+    #[tokio::test]
+    async fn only_a_successful_nuvio_push_counts_as_acknowledged() {
+        let online = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let answering = online.clone();
+        let server = FakeServer::start(move |_: &Recorded| {
+            if answering.load(std::sync::atomic::Ordering::SeqCst) {
+                (200, json!([]))
+            } else {
+                (500, Value::Null)
+            }
+        })
+        .await;
+        let app = test_app(Some(&server.url));
+        app.account.auth_repository.state.set(AuthState::Authenticated {
+            user_id: "watched-push-user".to_string(),
+            email: None,
+            is_anonymous: false,
+            session_pending: false,
+        });
+        let repo = &app.watch.watched_repository;
+        let items = [item("tt1", 1_000)];
+        let nuvio = WatchProgressSource::NuvioSync;
+
+        assert!(!repo.push_to_targets(1, &items, false, nuvio).await.expect("push"));
+        online.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(repo.push_to_targets(1, &items, false, nuvio).await.expect("push"));
+        // A tracker push waits for the provider's snapshot instead.
+        assert!(!repo.push_to_targets(1, &items, false, WatchProgressSource::Simkl).await.expect("push"));
     }
 }

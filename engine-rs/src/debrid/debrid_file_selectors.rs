@@ -331,4 +331,50 @@ mod tests {
         let found = PremiumizeDirectDownloadFileSelector.select_file(&files, &resolve(), None, None);
         assert_eq!(found.and_then(|f| f.path.as_deref()), Some("large.mkv"));
     }
+
+    #[test]
+    fn episode_pattern_beats_the_title_and_extensionless_hints_stay_strict() {
+        let office = [file(1, "The.Office.US.S08E13.Jury.Duty.mkv", 900), file(85, "The.Office.US.S01E01.Pilot.mkv", 500)];
+        let titled = StreamClientResolve { title: Some("The Office".into()), season: Some(1), episode: Some(1), ..resolve() };
+        assert_eq!(pick(&office, &titled, Some(1), Some(1)), Some(85));
+
+        let release = "Movie 2026 4K 2160p WEB DL DUAL DDP5.1 H 265-GRP";
+        let mut nested = file(0, &format!("{release}/{release}.mkv"), 19_000);
+        nested.mime_type = Some("video/x-matroska".into());
+        assert_eq!(pick(&[nested], &named(release), None, None), Some(0));
+
+        let two = [file(0, "Rel/Rel.mkv", 900), file(1, "Rel/Sample/Rel.mkv", 50)];
+        let mut both = named("Rel");
+        both.stream = Some(crate::streams::StreamClientResolveStream {
+            raw: Some(crate::streams::StreamClientResolveRaw { filename: Some("Rel/Rel.mkv".into()), ..Default::default() }),
+        });
+        assert_eq!(pick(&two, &both, None, None), Some(0));
+
+        let renamed = [file(0, "Tom and Jerry 2021 1080p/Tom and Jerry 2021 1080p.mkv", 900)];
+        assert_eq!(pick(&renamed, &named("Tom & Jerry 2021 1080p"), None, None), Some(0));
+
+        let token = "Movie.2026.720p.HD.TS";
+        assert_eq!(pick(&[file(0, &format!("{token}/{token}.mkv"), 900)], &named(token), None, None), Some(0));
+
+        let mut sample = file(0, "Movie.2026.1080p.Sample", 50);
+        sample.mime_type = Some("video/x-matroska".into());
+        let pack = [sample, file(1, "Pack/Movie.2026.1080p.mkv", 900)];
+        assert_eq!(pick(&pack, &named("Movie.2026.1080p"), None, None), Some(1));
+    }
+
+    #[test]
+    fn a_real_addon_filename_wins_over_the_index() {
+        let files = [
+            file(0, "Request High Bitrate Stuff in Here.txt", 1),
+            file(85, "The Office US S01-S09/The.Office.US.S01E01.Pilot.1080p.BluRay.Remux.mkv", 5_303_936_915),
+            file(1, "The Office US S01-S09/The.Office.US.S08E13.Jury.Duty.1080p.BluRay.Remux.mkv", 5_859_312_140),
+        ];
+        let wanted = StreamClientResolve {
+            season: Some(1),
+            episode: Some(1),
+            file_idx: Some(1),
+            ..named("The.Office.US.S01E01.Pilot.1080p.BluRay.Remux.mkv")
+        };
+        assert_eq!(pick(&files, &wanted, Some(1), Some(1)), Some(85));
+    }
 }

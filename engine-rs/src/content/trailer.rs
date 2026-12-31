@@ -416,6 +416,11 @@ struct ManifestCandidate {
     master_text: String,
 }
 
+/// Kotlin `selectSingleUrlManifest`: the master playlist, never the variant picked for separate playback.
+fn select_single_url_manifest(best_manifest: Option<&ManifestCandidate>) -> Option<&ManifestCandidate> {
+    best_manifest.filter(|m| !m.manifest_url.trim().is_empty())
+}
+
 struct RequestResponse {
     ok: bool,
     status: u16,
@@ -822,7 +827,7 @@ impl InAppYouTubeExtractor {
             return Ok(self.build_playback_source(None, best_progressive, videos.first().copied(), audio).await);
         }
         if single_url {
-            if let Some(manifest) = best_manifest.as_ref().filter(|m| !m.manifest_url.trim().is_empty()) {
+            if let Some(manifest) = select_single_url_manifest(best_manifest.as_ref()) {
                 let playable = single_url_manifest(&self.core, &manifest.manifest_url, &manifest.master_text);
                 return Ok(Some(TrailerPlaybackSource { video_url: playable, audio_url: None }));
             }
@@ -1155,5 +1160,41 @@ mod tests {
         assert!(is_degraded_web_source(&combined));
         let split = TrailerPlaybackSource { video_url: "https://v/1080.mp4".into(), audio_url: Some("https://v/a.m4a".into()) };
         assert!(!is_degraded_web_source(&split));
+    }
+}
+
+/// InAppYouTubeExtractorSingleUrlTest.kt
+#[cfg(test)]
+mod single_url_tests {
+    use super::*;
+    use crate::testing::{test_app, FakeServer, Recorded};
+
+    fn manifest(url: &str) -> ManifestCandidate {
+        ManifestCandidate { manifest_url: url.to_string(), height: 1080, bandwidth: 4_000_000, master_text: String::new() }
+    }
+
+    #[test]
+    fn single_url_mode_uses_the_master_playlist() {
+        let master = manifest("https://manifest.invalid/api/manifest/hls_variant/index.m3u8");
+        let picked = select_single_url_manifest(Some(&master)).expect("manifest");
+        assert_eq!(picked.manifest_url, master.manifest_url);
+    }
+
+    #[test]
+    fn single_url_mode_has_no_manifest_when_there_is_none_or_it_is_blank() {
+        assert!(select_single_url_manifest(None).is_none());
+        assert!(select_single_url_manifest(Some(&manifest("  "))).is_none());
+    }
+
+    #[tokio::test]
+    async fn blank_input_resolves_to_nothing_without_a_network_call() {
+        let server = FakeServer::start(|_: &Recorded| (200, serde_json::Value::Null)).await;
+        let app = test_app(None);
+        let mut extractor = InAppYouTubeExtractor::new(app.core.clone());
+        extractor.base_url = server.url.clone();
+        assert_eq!(extractor.extract_single_url("").await, None);
+        assert_eq!(extractor.extract_single_url("   ").await, None);
+        assert_eq!(TrailerPlaybackResolver::new(app.core.clone()).resolve_single_url_from_you_tube_url("").await, None);
+        assert!(server.requests().is_empty());
     }
 }

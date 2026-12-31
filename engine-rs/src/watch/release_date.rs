@@ -51,12 +51,17 @@ fn find_embedded_iso_date(value: &str) -> Option<&str> {
 }
 
 pub fn parse_episode_release_local_date(raw: Option<&str>) -> Option<String> {
+    release_local_date(raw, &local_iso_date_at_epoch_ms)
+}
+
+/// `local_date_at` is the viewer's zone, a parameter so tests can fix it.
+fn release_local_date(raw: Option<&str>, local_date_at: &dyn Fn(i64) -> Option<String>) -> Option<String> {
     let value = raw.map(str::trim).filter(|v| !v.is_empty())?;
     if let Some(d) = parse_iso_calendar_date(Some(value)) {
         return Some(d);
     }
     if let Some(epoch_ms) = parse_zoned_iso_date_time_to_epoch_ms(value) {
-        return local_iso_date_at_epoch_ms(epoch_ms);
+        return local_date_at(epoch_ms);
     }
     if parse_local_iso_date_time_to_epoch_ms(value).is_some() {
         return parse_iso_calendar_date(Some(&value[..10.min(value.len())]));
@@ -81,8 +86,16 @@ pub fn is_episode_release_aired(raw: Option<&str>, now_epoch_ms: i64) -> Option<
 }
 
 pub fn days_until_episode_release(today_iso_date: &str, released_date: Option<&str>) -> Option<i32> {
+    days_until_release(today_iso_date, released_date, &local_iso_date_at_epoch_ms)
+}
+
+fn days_until_release(
+    today_iso_date: &str,
+    released_date: Option<&str>,
+    local_date_at: &dyn Fn(i64) -> Option<String>,
+) -> Option<i32> {
     let start = parse_iso_calendar_date(Some(today_iso_date.trim()))?;
-    let target = parse_episode_release_local_date(released_date)?;
+    let target = release_local_date(released_date, local_date_at)?;
     Some((iso_epoch_day(&target) - iso_epoch_day(&start)) as i32)
 }
 
@@ -232,5 +245,46 @@ pub fn localized_episode_title(episode_title: Option<&str>, episode_number: Opti
     match n {
         Some(n) => Some(format!("Episode {n}")),
         None => Some(title.to_string()),
+    }
+}
+
+/// Kotlin `EpisodeReleaseDateParserTest`.
+#[cfg(test)]
+mod parser_tests {
+    use super::*;
+
+    fn a_day_behind(_epoch_ms: i64) -> Option<String> {
+        Some("2026-07-15".to_string())
+    }
+
+    #[test]
+    fn zoned_timestamps_use_the_viewers_local_date() {
+        let date = release_local_date(Some("2026-07-16T00:00:00.000Z"), &a_day_behind);
+        assert_eq!(date.as_deref(), Some("2026-07-15"));
+    }
+
+    #[test]
+    fn a_plain_date_is_not_converted() {
+        let date = release_local_date(Some("2026-07-16"), &|_| Some("should-not-be-used".to_string()));
+        assert_eq!(date.as_deref(), Some("2026-07-16"));
+    }
+
+    #[test]
+    fn an_offset_timestamp_is_the_same_instant() {
+        let utc = parse_episode_release_epoch_ms(Some("2026-07-15T23:00:00Z"));
+        assert!(utc.is_some());
+        assert_eq!(utc, parse_episode_release_epoch_ms(Some("2026-07-16T01:00:00+02:00")));
+    }
+
+    #[test]
+    fn invalid_and_missing_values_stay_unknown() {
+        assert_eq!(parse_episode_release_local_date(Some("not-a-date")), None);
+        assert_eq!(parse_episode_release_epoch_ms(None), None);
+        assert_eq!(is_episode_release_aired(Some("not-a-date"), now_epoch_ms()), None);
+    }
+
+    #[test]
+    fn the_countdown_uses_the_viewers_local_date() {
+        assert_eq!(days_until_release("2026-07-15", Some("2026-07-16T00:00:00Z"), &a_day_behind), Some(0));
     }
 }

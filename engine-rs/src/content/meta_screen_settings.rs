@@ -441,3 +441,7 @@ impl MetaScreenSettingsRepository {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "meta_screen_ratings_tests.rs"]
+mod meta_screen_ratings_tests;

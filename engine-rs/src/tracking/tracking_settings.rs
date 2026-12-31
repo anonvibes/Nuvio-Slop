@@ -239,3 +239,32 @@ impl TrackingSettingsStorage {
         profile_key(TRACKING_SETTINGS_KEY, core.app().account.profile_repository.active_profile_id())
     }
 }
+
+/// Port of RetiredTrackingSourceTest.
+#[cfg(test)]
+mod retired_source_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_saved_trakt_choice_reads_as_the_default_and_is_kept_until_that_setting_changes() {
+        let app = crate::testing::test_app(None);
+        TrackingSettingsStorage::save_payload(
+            &app.core,
+            r#"{"watchProgressSource":"TRAKT","librarySourceMode":"TRAKT","moreLikeThisSource":"TRAKT"}"#,
+        );
+        let repository = &app.tracking.tracking_settings_repository;
+        repository.on_profile_changed();
+
+        let state = repository.ui_state.value();
+        assert_eq!(state.watch_progress_source.name(), "NUVIO_SYNC");
+        assert!(state.library_source_mode == LibrarySourceMode::Local);
+        assert!(state.more_like_this_source == MoreLikeThisSourcePreference::Tmdb);
+
+        repository.set_more_like_this_source(MoreLikeThisSourcePreference::Simkl);
+
+        let saved = TrackingSettingsStorage::load_payload(&app.core).unwrap_or_default();
+        assert!(saved.contains(r#""watchProgressSource":"TRAKT""#), "{saved}");
+        assert!(saved.contains(r#""librarySourceMode":"TRAKT""#), "{saved}");
+        assert!(saved.contains(r#""moreLikeThisSource":"SIMKL""#), "{saved}");
+    }
+}

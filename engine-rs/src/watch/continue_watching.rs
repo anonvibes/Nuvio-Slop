@@ -448,3 +448,86 @@ where
     }
     refresh_active_read_models().await
 }
+
+/// Kotlin `ContinueWatchingEnrichmentCacheTest` and `TrackingProviderRefreshCoordinatorTest`.
+#[cfg(test)]
+mod cache_and_refresh_tests {
+    use std::cell::{Cell, RefCell};
+
+    use super::*;
+    use crate::tracking::TrackingProviderId::{Mdblist, Simkl};
+
+    #[test]
+    fn storage_keys_are_scoped_by_profile_and_effective_source() {
+        let key = |source| ContinueWatchingEnrichmentCache::continue_watching_enrichment_storage_key(2, &source);
+        let simkl = key(WatchProgressSource::Simkl);
+        let nuvio = key(WatchProgressSource::NuvioSync);
+        assert_eq!(simkl, "cw_enrichment_cache_simkl_2");
+        assert_eq!(nuvio, "cw_enrichment_cache_nuvio_sync_2");
+        assert_ne!(simkl, nuvio);
+        assert_eq!(ContinueWatchingEnrichmentCache::legacy_storage_key(2), "cw_enrichment_cache_2");
+    }
+
+    #[tokio::test]
+    async fn successful_active_provider_refresh_republishes_read_models_in_order() {
+        let events = RefCell::new(Vec::new());
+        let result = coordinate_tracking_provider_refresh(
+            Simkl,
+            async {
+                events.borrow_mut().push("provider");
+                true
+            },
+            || {
+                events.borrow_mut().push("source");
+                Some(Simkl)
+            },
+            || async {
+                events.borrow_mut().push("read-models");
+                true
+            },
+        )
+        .await;
+        assert!(result);
+        assert_eq!(*events.borrow(), ["provider", "source", "read-models"]);
+    }
+
+    #[tokio::test]
+    async fn inactive_provider_refresh_does_not_refresh_another_source() {
+        let refreshes = Cell::new(0);
+        let result = coordinate_tracking_provider_refresh(Simkl, async { true }, || Some(Mdblist), || async {
+            refreshes.set(refreshes.get() + 1);
+            true
+        })
+        .await;
+        assert!(result);
+        assert_eq!(refreshes.get(), 0);
+    }
+
+    #[tokio::test]
+    async fn failed_provider_refresh_does_not_publish_read_models() {
+        let source_reads = Cell::new(0);
+        let refreshes = Cell::new(0);
+        let result = coordinate_tracking_provider_refresh(
+            Simkl,
+            async { false },
+            || {
+                source_reads.set(source_reads.get() + 1);
+                Some(Simkl)
+            },
+            || async {
+                refreshes.set(refreshes.get() + 1);
+                true
+            },
+        )
+        .await;
+        assert!(!result);
+        assert_eq!(source_reads.get(), 0);
+        assert_eq!(refreshes.get(), 0);
+    }
+
+    #[tokio::test]
+    async fn read_model_refresh_failure_is_surfaced() {
+        let result = coordinate_tracking_provider_refresh(Simkl, async { true }, || Some(Simkl), || async { false }).await;
+        assert!(!result);
+    }
+}

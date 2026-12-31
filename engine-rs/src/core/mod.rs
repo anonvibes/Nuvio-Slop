@@ -15,6 +15,7 @@ pub mod realtime;
 pub mod state;
 pub mod storage;
 pub mod supabase;
+pub mod test_account;
 pub mod time;
 
 use std::path::PathBuf;
@@ -32,6 +33,8 @@ pub use supabase::{Session, SupabaseClient, SupabaseError};
 pub struct CoreOptions {
     /// Real mode: the user's data folder, saved sign-in and the official server. Only from NUVIO_ENGINE_REAL=1.
     pub real: bool,
+    /// A throwaway account on the official server, only from NUVIO_ENGINE_TEST_ACCOUNT=1. See `test_account`.
+    pub test_account: bool,
     pub data_dir: Option<PathBuf>,
     pub cache_dir: Option<PathBuf>,
     /// Server address and key overrides (tests point these at a local fake server).
@@ -42,6 +45,7 @@ pub struct CoreOptions {
 pub struct Core {
     /// True only with NUVIO_ENGINE_REAL=1.
     pub real: bool,
+    test_account: bool,
     pub storage: Storage,
     pub http: HttpClient,
     pub supabase: SupabaseClient,
@@ -57,14 +61,6 @@ pub struct Core {
     /// running player shows them; the screens have no topic for them.
     pub toasts: tokio::sync::broadcast::Sender<String>,
     app: OnceLock<Weak<crate::app::App>>,
-}
-
-fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
-    let norm = |p: &std::path::Path| {
-        std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()).to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase()
-    };
-    let (a, b) = (norm(a), norm(b));
-    a == b || a.starts_with(&format!("{b}\\"))
 }
 
 impl Core {
@@ -86,12 +82,13 @@ impl Core {
         let _ = self.app.set(app);
     }
 
-    /// Reads NUVIO_ENGINE_REAL, NUVIO_ENGINE_DATA_DIR, NUVIO_ENGINE_CACHE_DIR, NUVIO_ENGINE_SUPABASE_URL
-    /// and NUVIO_ENGINE_SUPABASE_ANON_KEY. This is what the binary uses.
+    /// Reads NUVIO_ENGINE_REAL, NUVIO_ENGINE_TEST_ACCOUNT, NUVIO_ENGINE_DATA_DIR, NUVIO_ENGINE_CACHE_DIR,
+    /// NUVIO_ENGINE_SUPABASE_URL and NUVIO_ENGINE_SUPABASE_ANON_KEY. This is what the binary uses.
     pub fn from_env() -> anyhow::Result<Arc<Self>> {
         let var = |name: &str| std::env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
         Self::new(CoreOptions {
             real: var(config::ENV_REAL).as_deref() == Some("1"),
+            test_account: var(config::ENV_TEST_ACCOUNT).as_deref() == Some("1"),
             data_dir: var(config::ENV_DATA_DIR).map(PathBuf::from),
             cache_dir: var(config::ENV_CACHE_DIR).map(PathBuf::from),
             supabase_url: var(config::ENV_SUPABASE_URL),
@@ -112,6 +109,10 @@ impl Core {
 
     pub fn new(options: CoreOptions) -> anyhow::Result<Arc<Self>> {
         let real = options.real;
+        let test_account = options.test_account;
+        if test_account {
+            test_account::check(&options)?;
+        }
         // A server override gets an in-memory sign-in, which must never be paired with the real data folder.
         if real && options.supabase_url.is_some() {
             anyhow::bail!("{}=1 cannot be combined with {}", config::ENV_REAL, config::ENV_SUPABASE_URL);
@@ -119,9 +120,7 @@ impl Core {
         // Outside real mode the user's own folders are off limits even when asked for by path.
         if !real {
             for dir in [&options.data_dir, &options.cache_dir].into_iter().flatten() {
-                if same_path(dir, &storage::real_data_dir()) || same_path(dir, &storage::real_cache_dir()) {
-                    anyhow::bail!("The real Nuvio data folder is not allowed without {}=1", config::ENV_REAL);
-                }
+                test_account::refuse_owner_folder(dir)?;
             }
         }
         let storage = match (&options.data_dir, real) {
@@ -135,6 +134,11 @@ impl Core {
 
         let server_configuration =
             network::server_configuration::ServerConfigurationRepository::new(storage.store("server_configuration"));
+        // A server picked earlier in this folder would be a server override: this mode starts on the official one.
+        if test_account {
+            server_configuration.use_official();
+            test_account::keep_web_view_in(storage.cache_dir());
+        }
         let custom = Some(server_configuration.active.value()).filter(|c| c.is_custom);
         let endpoint = match (&options.supabase_url, real) {
             (Some(url), _) => Some(ServerEndpoint::new(
@@ -142,7 +146,7 @@ impl Core {
                 options.supabase_key.as_deref().unwrap_or(if real { config::SUPABASE_ANON_KEY } else { "" }),
             )),
             (None, true) if custom.is_some() => custom.as_ref().map(|c| ServerEndpoint::new(&c.backend_url, &c.publishable_key)),
-            (None, true) if !config::SUPABASE_URL.trim().is_empty() => {
+            (None, _) if (real || test_account) && !config::SUPABASE_URL.trim().is_empty() => {
                 Some(ServerEndpoint::new(config::SUPABASE_URL, options.supabase_key.as_deref().unwrap_or(config::SUPABASE_ANON_KEY)))
             }
             _ => None,
@@ -150,18 +154,23 @@ impl Core {
         if let Some(endpoint) = &endpoint {
             log::add_secret(&endpoint.key);
         }
-        let store: Box<dyn supabase::SessionStore> = if real && options.supabase_url.is_none() {
-            real_session_store(&storage, endpoint.as_ref().map(|e| e.url.as_str()).unwrap_or(config::SUPABASE_URL))
+        let server_url = endpoint.as_ref().map(|e| e.url.as_str()).unwrap_or(config::SUPABASE_URL);
+        let store: Box<dyn supabase::SessionStore> = if test_account {
+            test_account::session_store(&storage, server_url)
+        } else if real && options.supabase_url.is_none() {
+            real_session_store(&storage, server_url)
         } else {
             Box::<supabase::MemorySessionStore>::default()
         };
-        let supabase = SupabaseClient::new(real, endpoint, store).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        // The client's flag only decides whether the official address is allowed.
+        let supabase = SupabaseClient::new(real || test_account, endpoint, store).map_err(|e| anyhow::anyhow!(e.to_string()))?;
         let dns_settings = network::dns::DesktopDnsSettings::new(storage.store("nuvio_desktop_dns"));
         let http = HttpClient::with_resolver(dns_settings.resolver());
         let network_status = network::status::NetworkStatusRepository::new(real, http.clone(), supabase.clone());
         diagnostics::set_root_dir(storage.root_dir());
         Ok(Arc::new(Self {
             real,
+            test_account,
             storage,
             http,
             supabase,
@@ -180,7 +189,11 @@ impl Core {
     /// to move the server client (and the saved sign-in) over to the chosen server.
     pub fn apply_server_configuration(&self) -> Result<(), SupabaseError> {
         let active = self.server_configuration.active.value();
-        let store = self.real.then(|| real_session_store(&self.storage, &active.backend_url));
+        let store = if self.test_account {
+            Some(test_account::session_store(&self.storage, &active.backend_url))
+        } else {
+            self.real.then(|| real_session_store(&self.storage, &active.backend_url))
+        };
         self.supabase.reset(Some(ServerEndpoint::new(&active.backend_url, &active.publishable_key)), store)
     }
 }
@@ -262,7 +275,7 @@ mod tests {
         let _guard = runtime.enter();
         let core = Core::new(CoreOptions::default()).unwrap();
         assert!(!core.real);
-        assert!(!same_path(core.storage.root_dir(), &storage::real_data_dir()));
+        assert!(!test_account::overlaps(core.storage.root_dir(), &storage::real_data_dir()));
         assert!(matches!(core.supabase.endpoint(), Err(SupabaseError::NotConfigured)));
         let refused = Core::new(CoreOptions { data_dir: Some(storage::real_data_dir()), ..CoreOptions::default() });
         assert!(refused.is_err());

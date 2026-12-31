@@ -537,3 +537,48 @@ mod offline_playback_sync_tests {
         job.abort();
     }
 }
+
+/// PlaybackResumePromptTest.kt.
+#[cfg(test)]
+mod playback_resume_prompt_tests {
+    use super::*;
+    use crate::testing::test_app;
+
+    fn saved(app: &Arc<App>) -> Option<String> {
+        app.core.storage.store("nuvio_resume_prompt").get_string("last_player_video_id")
+    }
+
+    #[tokio::test]
+    async fn normal_player_exit_clears_the_saved_video() {
+        let app = test_app(None);
+        let prompt = PlaybackResumePrompt::default();
+        prompt.enter(&app, "episode-2");
+        assert_eq!(saved(&app).as_deref(), Some("episode-2"));
+        prompt.exit(&app);
+        assert_eq!(saved(&app), None);
+    }
+
+    #[tokio::test]
+    async fn shutting_down_keeps_the_video_through_release_and_repeated_cleanup() {
+        let app = test_app(None);
+        let prompt = PlaybackResumePrompt::default();
+        prompt.enter(&app, "episode-2");
+        prompt.preserve_for_shutdown();
+        prompt.exit(&app);
+        prompt.exit(&app);
+        assert_eq!(saved(&app).as_deref(), Some("episode-2"));
+    }
+
+    #[tokio::test]
+    async fn a_new_player_session_clears_normally_after_an_earlier_shutdown() {
+        let app = test_app(None);
+        let first = PlaybackResumePrompt::default();
+        first.enter(&app, "episode-2");
+        first.preserve_for_shutdown();
+        first.exit(&app);
+        let next = PlaybackResumePrompt::default();
+        next.enter(&app, "episode-3");
+        next.exit(&app);
+        assert_eq!(saved(&app), None);
+    }
+}

@@ -183,9 +183,9 @@ impl PlaybackSession {
                 if language_changed {
                     me.tracks.lock().preferred_subtitle_applied = false;
                 }
-                let (settled, audio_applied, explicit_subtitle) = {
+                let (settled, explicit_subtitle) = {
                     let t = me.tracks.lock();
-                    (t.settled(), t.preferred_audio_applied, t.user_explicit_subtitle)
+                    (t.settled(), t.user_explicit_subtitle)
                 };
                 // Embedded tracks may only show up after playback started.
                 let discovery = since_load < Duration::from_secs(10)
@@ -193,7 +193,7 @@ impl PlaybackSession {
                     && last_scan.elapsed() >= Duration::from_millis(500);
                 let retry = !forced_settled && !settled;
                 let results_arrived = subtitles_changed && !subtitles.1 && !subtitles.0.is_empty() && !explicit_subtitle;
-                if !audio_applied || retry || discovery || results_arrived || language_changed || me.tracks_changed() {
+                if retry || discovery || results_arrived || language_changed || me.audio_tracks_need_refresh() {
                     last_scan = Instant::now();
                     me.refresh_tracks();
                 } else if subtitles_changed || sync_changed {
@@ -231,7 +231,12 @@ impl PlaybackSession {
         (audio, subtitle, addon)
     }
 
-    /// `refreshAudioTracksIfChanged`
+    /// `refreshAudioTracksIfChanged`: an audio preference still to land, or new tracks.
+    fn audio_tracks_need_refresh(&self) -> bool {
+        let applied = self.tracks.lock().preferred_audio_applied;
+        !applied || self.tracks_changed()
+    }
+
     fn tracks_changed(&self) -> bool {
         let Some(engine) = self.engine() else { return false };
         let audio = engine.get_audio_tracks();
@@ -1307,3 +1312,7 @@ mod built_in_subtitle_selection_tests {
         assert_eq!(*recorder.urls.lock(), vec![english.url.clone()]);
     }
 }
+
+#[cfg(test)]
+#[path = "session_tracks_audio_tests.rs"]
+mod original_audio_tests;

@@ -192,19 +192,99 @@ fn format_device_link_code(value: &str) -> String {
 
 /// Kotlin `currentDeviceClientMetadata`: (client name, device name, platform).
 fn current_device_metadata() -> (&'static str, String, String) {
-    let os_name = match std::env::consts::OS {
-        "windows" => "Windows",
-        "macos" => "Mac OS X",
-        _ => "Desktop",
-    };
+    let (os_name, os_version) = os_name_and_version();
     let device_name = ["COMPUTERNAME", "HOSTNAME"]
         .iter()
         .filter_map(|name| std::env::var(name).ok())
         .map(|v| v.trim().to_string())
         .find(|v| !v.is_empty())
         .unwrap_or_else(|| format!("{os_name} device"));
-    // Java's os.version is not available without a platform call; the name alone is sent.
-    ("Nuvio Desktop", device_name, os_name.to_string())
+    ("Nuvio Desktop", device_name, device_platform(&os_name, &os_version))
+}
+
+/// Kotlin joins `os.name` and `os.version`, leaving out whichever is blank.
+fn device_platform(os_name: &str, os_version: &str) -> String {
+    [os_name.trim(), os_version.trim()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// Java's `os.name` and `os.version` on Windows.
+#[cfg(any(windows, test))]
+fn java_windows_os(major: u32, minor: u32, build: u32, workstation: bool) -> (String, String) {
+    let name = match (major, minor) {
+        (10, _) if workstation => if build >= 22000 { "Windows 11" } else { "Windows 10" },
+        (10, _) => match build {
+            26040.. => "Windows Server 2025",
+            20348.. => "Windows Server 2022",
+            17763.. => "Windows Server 2019",
+            _ => "Windows Server 2016",
+        },
+        (6, 3) => "Windows 8.1",
+        _ => "Windows",
+    };
+    (name.to_string(), format!("{major}.{minor}"))
+}
+
+#[cfg(windows)]
+fn os_name_and_version() -> (String, String) {
+    /// `OSVERSIONINFOEXW`.
+    #[repr(C)]
+    struct VersionInfo {
+        size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        platform_id: u32,
+        service_pack: [u16; 128],
+        service_pack_major: u16,
+        service_pack_minor: u16,
+        suite_mask: u16,
+        product_type: u8,
+        reserved: u8,
+    }
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn RtlGetVersion(info: *mut VersionInfo) -> i32;
+    }
+    // SAFETY: an all-zero value is valid for this plain C struct.
+    let mut info: VersionInfo = unsafe { std::mem::zeroed() };
+    info.size = std::mem::size_of::<VersionInfo>() as u32;
+    // SAFETY: `info` is writable and `size` says how large it is.
+    if unsafe { RtlGetVersion(&mut info) } != 0 {
+        return ("Windows".to_string(), String::new());
+    }
+    // VER_NT_WORKSTATION is 1.
+    java_windows_os(info.major, info.minor, info.build, info.product_type == 1)
+}
+
+#[cfg(target_os = "macos")]
+fn os_name_and_version() -> (String, String) {
+    let version = std::process::Command::new("/usr/bin/sw_vers")
+        .arg("-productVersion")
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .unwrap_or_default();
+    ("Mac OS X".to_string(), version.trim().to_string())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn os_name_and_version() -> (String, String) {
+    ("Desktop".to_string(), String::new())
+}
+
+/// Kotlin `buildDeviceRegistrationParams`; the last argument is (client name, device name, platform).
+fn device_registration_params(
+    installation_id: &str,
+    client_version: &str,
+    (client_name, device_name, platform): (&str, String, String),
+) -> Value {
+    json!({
+        "p_installation_id": installation_id,
+        "p_client_name": client_name,
+        "p_client_version": client_version,
+        "p_platform": platform,
+        "p_device_name": device_name,
+    })
 }
 
 pub struct DeviceSessionRegistration {
@@ -231,14 +311,11 @@ impl DeviceSessionRegistration {
         if !force && last.is_some_and(|at| at.elapsed() < REGISTRATION_INTERVAL) {
             return true;
         }
-        let (client_name, device_name, platform) = current_device_metadata();
-        let params = json!({
-            "p_installation_id": app.account.sync_client_identity.current_client_id(),
-            "p_client_name": client_name,
-            "p_client_version": crate::core::config::VERSION_NAME,
-            "p_platform": platform,
-            "p_device_name": device_name,
-        });
+        let params = device_registration_params(
+            &app.account.sync_client_identity.current_client_id(),
+            crate::core::config::VERSION_NAME,
+            current_device_metadata(),
+        );
         match self.core.supabase.rpc("register_current_device", params).await {
             Ok(_) => {
                 *last = Some(Instant::now());
@@ -257,6 +334,20 @@ impl DeviceSessionRegistration {
 mod tests {
     use super::*;
     use crate::testing::{FakeServer, Recorded};
+
+    #[test]
+    fn registration_params_carry_every_value_unchanged() {
+        let params = device_registration_params(
+            "nuvio-desktop-installation",
+            "1.2.3",
+            ("Nuvio Desktop", "Nayif MacBook Pro".to_string(), "macOS 15.5".to_string()),
+        );
+        assert_eq!(params["p_installation_id"], "nuvio-desktop-installation");
+        assert_eq!(params["p_client_name"], "Nuvio Desktop");
+        assert_eq!(params["p_client_version"], "1.2.3");
+        assert_eq!(params["p_platform"], "macOS 15.5");
+        assert_eq!(params["p_device_name"], "Nayif MacBook Pro");
+    }
 
     #[tokio::test]
     async fn builds_official_client_registration_payload() {
@@ -279,7 +370,25 @@ mod tests {
         assert_eq!(params["p_client_name"], "Nuvio Desktop");
         assert_eq!(params["p_client_version"], crate::core::config::VERSION_NAME);
         let platform = params["p_platform"].as_str().expect("platform");
-        assert!(["Windows", "Mac OS X", "Desktop"].iter().any(|os| platform.starts_with(os)), "{platform}");
+        let (os_name, os_version) = os_name_and_version();
+        assert_eq!(platform, device_platform(&os_name, &os_version));
+        if cfg!(windows) {
+            assert!(platform.starts_with("Windows ") && platform.ends_with(".0"), "{platform}");
+        }
         assert!(params["p_device_name"].as_str().is_some_and(|name| !name.trim().is_empty()));
+    }
+}
+
+#[cfg(test)]
+mod platform_tests {
+    use super::*;
+
+    #[test]
+    fn platform_is_the_java_os_name_and_version() {
+        assert_eq!(java_windows_os(10, 0, 26300, true), ("Windows 11".to_string(), "10.0".to_string()));
+        assert_eq!(java_windows_os(10, 0, 19045, true).0, "Windows 10");
+        assert_eq!(java_windows_os(10, 0, 20348, false).0, "Windows Server 2022");
+        assert_eq!(device_platform("Mac OS X", "15.5"), "Mac OS X 15.5");
+        assert_eq!(device_platform("Desktop", " "), "Desktop");
     }
 }

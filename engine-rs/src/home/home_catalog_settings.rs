@@ -1036,3 +1036,7 @@ impl HomeCatalogSettingsSyncService {
         false
     }
 }
+
+#[cfg(test)]
+#[path = "home_catalog_settings_tests.rs"]
+mod tests;

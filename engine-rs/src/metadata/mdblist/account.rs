@@ -92,7 +92,7 @@ impl MdbListAccountController {
                     while tracker.store.is_current(scope) {
                         let Some(current) = tracker.auth.state.with(|s| s.session.clone()) else { break };
                         let wait = (current.next_poll_at_epoch_ms - now_millis()).max(250);
-                        tokio::time::sleep(std::time::Duration::from_millis(wait as u64)).await;
+                        super::http::pause(wait as u64).await;
                         match tracker.auth.poll_device_authorization(scope).await? {
                             MdbListDevicePollResult::Pending => {}
                             MdbListDevicePollResult::Authorized => {

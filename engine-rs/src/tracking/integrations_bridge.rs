@@ -763,3 +763,16 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
     observe(&app.metadata.mdb_list_tracker.sync.state, app, bridge);
     observe(&app.watch.watch_progress_source_coordinator.ui_state, app, bridge);
 }
+
+/// Port of TrackingSettingsPresentationTest.
+#[cfg(test)]
+mod presentation_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn tmdb_recommendations_are_shown_as_saved() {
+        let app = crate::testing::test_app(None);
+        let snapshot = tracking_snapshot(&app);
+        assert_eq!(snapshot["effectiveMoreLikeThisSource"], MoreLikeThisSourcePreference::Tmdb.name());
+    }
+}

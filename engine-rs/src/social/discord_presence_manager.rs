@@ -498,3 +498,7 @@ mod tests {
         assert_eq!(seen[1], json!({ "type": 3, "details": "Browsing Nuvio" }));
     }
 }
+
+#[cfg(test)]
+#[path = "discord_presence_manager_tests.rs"]
+mod ported_tests;

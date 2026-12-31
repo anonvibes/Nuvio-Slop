@@ -840,3 +840,30 @@ async fn run_refresh(core: &Core, state: &StateFlow<AddonsUiState>, manifest_url
         tokio::time::sleep(Duration::from_millis(refresh_backoff_ms(attempt))).await;
     }
 }
+
+#[cfg(test)]
+#[path = "addon_manifest_cache_tests.rs"]
+mod manifest_cache_tests;
+
+/// GuestAddonsTest.kt
+#[cfg(test)]
+mod guest_addons_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_guests_addons_are_read_from_this_computer() {
+        let app = crate::testing::test_app(None);
+        let profile_id = app.account.profile_repository.active_profile_id();
+        let url = "http://127.0.0.1:1/manifest.json".to_string();
+        let repository = &app.content.addon_repository;
+        repository.clear_local_state();
+        AddonStorage::save_installed_addon_urls(&app.core, profile_id, std::slice::from_ref(&url));
+        app.account.auth_repository.sign_in_anonymously();
+
+        repository.pull_from_server(profile_id).await.expect("pull");
+
+        let state = repository.ui_state.value();
+        assert_eq!(state.addons.iter().map(|a| a.manifest_url.clone()).collect::<Vec<_>>(), [url]);
+        assert_eq!(state.profile_load_error, None);
+    }
+}

@@ -67,6 +67,56 @@ pub(super) fn enabled_addon_display_names(app: &Arc<App>) -> BTreeSet<String> {
     crate::content::enabled_addons(&state.addons).into_iter().map(|a| a.display_title()).collect()
 }
 
+/// What resolving one auto-selected source gave.
+pub(super) enum SourceResolveAttempt<T, F> {
+    Resolved(T),
+    Failed(F),
+}
+
+pub(super) struct SourceFallbackRun<T, F> {
+    /// What the source that resolved gave, or none when none did.
+    pub resolved: Option<T>,
+    /// The failure of the last source tried, to show when none resolved.
+    pub failure: Option<F>,
+    /// The sources tried, the one that resolved included.
+    pub tried: FallbackTried,
+}
+
+/// Kotlin `resolveWithSourceFallback`: resolves `first` and, while a source cannot be played, the one
+/// `next_candidate` picks next, up to `max_sources` further ones.
+pub(super) async fn resolve_with_source_fallback<T, F, R, Fut, N>(
+    first: StreamItem,
+    max_sources: i32,
+    mut resolve: R,
+    mut next_candidate: N,
+) -> SourceFallbackRun<T, F>
+where
+    R: FnMut(StreamItem) -> Fut,
+    Fut: std::future::Future<Output = SourceResolveAttempt<T, F>>,
+    N: FnMut(&StreamItem, &HashSet<String>) -> Option<StreamItem>,
+{
+    let mut tried = FallbackTried::default();
+    let mut candidate = first;
+    loop {
+        let attempt = resolve(candidate.clone()).await;
+        if let Some(key) = player_source_identity_key(&candidate) {
+            tried.keys.insert(key);
+        }
+        let failure = match attempt {
+            SourceResolveAttempt::Resolved(value) => {
+                return SourceFallbackRun { resolved: Some(value), failure: None, tried };
+            }
+            SourceResolveAttempt::Failed(failure) => failure,
+        };
+        let next = if tried.attempts < max_sources { next_candidate(&candidate, &tried.keys) } else { None };
+        let Some(next) = next else {
+            return SourceFallbackRun { resolved: None, failure: Some(failure), tried };
+        };
+        tried.attempts += 1;
+        candidate = next;
+    }
+}
+
 /// The best stream auto source selection would pick from `streams`, leaving out the sources already tried
 /// and other copies of the torrent that failed.
 pub(super) fn next_source_fallback_candidate(
@@ -881,5 +931,84 @@ mod tests {
             assert!(running(&fallback.fallback_job));
         }
         session.cancel_fallback_jobs();
+    }
+}
+
+/// PlayerSourceFallbackRunTest.kt
+#[cfg(test)]
+mod source_fallback_run_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn source(index: usize) -> StreamItem {
+        serde_json::from_value(json!({
+            "name": format!("Source {index}"),
+            "url": format!("https://example.com/source-{index}.mkv"),
+            "addonName": "Test",
+            "addonId": "test",
+        }))
+        .expect("stream")
+    }
+
+    fn key(index: usize) -> String {
+        player_source_identity_key(&source(index)).expect("key")
+    }
+
+    /// Picks the first untried source, like the auto selection in first-stream mode. `outcomes` has one
+    /// entry per source that may be tried: its name to play it, or why it cannot be played.
+    async fn run(outcomes: &[Result<&str, &str>], max_sources: i32) -> SourceFallbackRun<String, String> {
+        let sources: Vec<StreamItem> = (1..=4).map(source).collect();
+        resolve_with_source_fallback(
+            sources[0].clone(),
+            max_sources,
+            |stream: StreamItem| {
+                let index = (1..=4).position(|i| source(i).url == stream.url).expect("source");
+                let outcome = *outcomes.get(index).expect("was not expected to be tried");
+                async move {
+                    match outcome {
+                        Ok(name) => SourceResolveAttempt::Resolved(name.to_string()),
+                        Err(why) => SourceResolveAttempt::Failed(why.to_string()),
+                    }
+                }
+            },
+            |_: &StreamItem, tried: &HashSet<String>| {
+                sources.iter().find(|s| !player_source_identity_key(s).is_some_and(|k| tried.contains(&k))).cloned()
+            },
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_source_that_resolves_plays_without_a_fallback() {
+        let run = run(&[Ok("Source 1")], 3).await;
+        assert_eq!(run.resolved.as_deref(), Some("Source 1"));
+        assert_eq!(run.tried.attempts, 0);
+        assert_eq!(run.tried.keys, HashSet::from([key(1)]));
+    }
+
+    #[tokio::test]
+    async fn an_expired_debrid_result_falls_back_to_the_next_source() {
+        let run = run(&[Err("expired"), Ok("Source 2")], 3).await;
+        assert_eq!(run.resolved.as_deref(), Some("Source 2"));
+        assert!(run.failure.is_none());
+        // The source that plays counts, the way the player counts the ones it falls back to.
+        assert_eq!(run.tried.attempts, 1);
+        assert_eq!(run.tried.keys, HashSet::from([key(1), key(2)]));
+    }
+
+    #[tokio::test]
+    async fn the_configured_number_of_further_sources_is_the_limit() {
+        let run = run(&[Err("expired"); 4], 2).await;
+        assert!(run.resolved.is_none());
+        assert_eq!(run.failure.as_deref(), Some("expired"));
+        assert_eq!(run.tried.attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn with_the_fallback_off_only_the_first_source_is_tried() {
+        let run = run(&[Err("not cached")], 0).await;
+        assert!(run.resolved.is_none());
+        assert_eq!(run.failure.as_deref(), Some("not cached"));
+        assert_eq!(run.tried.attempts, 0);
     }
 }

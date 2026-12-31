@@ -174,3 +174,7 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
         }
     });
 }
+
+#[cfg(test)]
+#[path = "servers_bridge_tests.rs"]
+mod tests;

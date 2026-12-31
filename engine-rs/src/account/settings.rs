@@ -692,3 +692,26 @@ mod option_tests {
         assert_eq!(DesktopNavigationLayout::from_name(Some("unknown")), DesktopNavigationLayout::TopBar);
     }
 }
+
+/// AppIconOptionTest: an unknown saved name.
+#[cfg(test)]
+mod app_icon_fallback_tests {
+    use super::*;
+
+    /// What is selected when only the platform's icon name was saved.
+    fn loaded(platform_name: Option<&str>) -> AppIconOption {
+        let core = Core::for_tests(None);
+        core.storage.store("nuvio_app_icon").put_string("selected_icon", platform_name);
+        let repository = AppIconRepository::new(core);
+        repository.ensure_loaded();
+        repository.selected.value()
+    }
+
+    #[test]
+    fn unknown_icon_falls_back_to_original() {
+        let alternate = AppIconOption::ALL[1];
+        assert_eq!(loaded(alternate.platform_name()), alternate);
+        assert_eq!(loaded(None), AppIconOption::ORIGINAL);
+        assert_eq!(loaded(Some("UnknownIcon")), AppIconOption::ORIGINAL);
+    }
+}

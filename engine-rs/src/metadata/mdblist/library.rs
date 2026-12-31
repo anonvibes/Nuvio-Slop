@@ -468,6 +468,35 @@ pub fn verify_membership_response(body: &str, r#type: MdbListItemType, adding: b
     Ok(())
 }
 
+async fn invalidate_library(core: &Arc<Core>, scope: MdbListAuthScope) {
+    let app = core.app();
+    let _ = app.metadata.mdb_list_tracker.sync.mutate(scope, |previous| async move {
+        let mut next = (*previous).clone();
+        if let Some(library) = next.library.as_mut() {
+            library.invalidated = true;
+        }
+        Ok((next, ()))
+    })
+    .await;
+}
+
+struct InvalidateIfDropped {
+    core: Arc<Core>,
+    scope: MdbListAuthScope,
+    armed: bool,
+}
+impl Drop for InvalidateIfDropped {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let (core, scope) = (self.core.clone(), self.scope);
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move { invalidate_library(&core, scope).await });
+        }
+    }
+}
+
 // ---- MdbListLibraryProjection.kt ----
 
 pub struct MdbListLibraryProjection {
@@ -941,7 +970,10 @@ impl MdbListLibraryService {
         self.refresh(TrackingRefreshIntent::Automatic).await?;
         let supplied = to_mdb_list_library_item(input).ok();
         let input_type = library_type(&input.r#type);
-        for (key, &desired) in changes {
+        // Kotlin writes in the order of the tabs: the watchlist first.
+        let mut ordered: Vec<(&String, &bool)> = changes.iter().collect();
+        ordered.sort_by_key(|(key, _)| key.as_str() != WATCHLIST_KEY);
+        for (key, &desired) in ordered {
             if is_read_only_list_key(key) {
                 continue;
             }
@@ -1093,6 +1125,8 @@ impl MdbListLibraryService {
         let app = self.core.app();
         let sync = &app.metadata.mdb_list_tracker.sync;
         let core = self.core.clone();
+        // A dropped write is uncertain too, so it also marks the library for a reload.
+        let mut abandoned = InvalidateIfDropped { core: self.core.clone(), scope, armed: true };
         let result = sync.mutate(scope, |previous| async move {
             let mut next = (*previous).clone();
             let library = match previous.library.clone() {
@@ -1103,15 +1137,9 @@ impl MdbListLibraryService {
             Ok((next, ()))
         })
         .await;
+        abandoned.armed = false;
         if result.is_err() {
-            let _ = sync.mutate(scope, |previous| async move {
-                let mut next = (*previous).clone();
-                if let Some(library) = next.library.as_mut() {
-                    library.invalidated = true;
-                }
-                Ok((next, ()))
-            })
-            .await;
+            invalidate_library(&self.core, scope).await;
         }
         result
     }

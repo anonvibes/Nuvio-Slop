@@ -314,6 +314,40 @@ mod refused_tests {
     }
 
     #[tokio::test]
+    async fn an_accepted_list_is_sent_once() {
+        let refused = RefusedServerTypes::new(Box::new(|| 1_000));
+        let sent = Sent::default();
+        let list = snapshot(&[("jellyfin", "a"), ("plex", "b")]);
+
+        let uploaded = send(&refused, list.clone(), &[], &sent).await.unwrap();
+
+        assert_eq!(*sent.lock(), vec![vec!["jellyfin".to_string(), "plex".to_string()]]);
+        assert_eq!(uploaded.servers, list.servers);
+    }
+
+    #[tokio::test]
+    async fn finds_the_name_in_a_cause() {
+        let refused = RefusedServerTypes::new(Box::new(|| 1_000));
+        let sent = Sent::default();
+        let record = sent.clone();
+
+        refused
+            .upload(snapshot(&[("jellyfin", "a"), ("plex", "b")]), move |upload| {
+                record.lock().push(providers(&upload));
+                let answer = if upload.servers.iter().any(|s| s.provider_id == "plex") {
+                    Err(anyhow::anyhow!("Unsupported media server provider: plex").context("Request failed"))
+                } else {
+                    Ok(())
+                };
+                std::future::ready(answer)
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(*sent.lock(), vec![vec!["jellyfin".to_string(), "plex".to_string()], vec!["jellyfin".to_string()]]);
+    }
+
+    #[tokio::test]
     async fn other_failures_are_left_for_the_caller() {
         let refused = RefusedServerTypes::new(Box::new(|| 0));
         let too_many = refused

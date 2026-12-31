@@ -45,3 +45,7 @@ impl ControllerSoundSettings {
         self.core.storage.store(CONTROLLER_SOUND_STORE).put_boolean(ENABLED_KEY, enabled);
     }
 }
+
+#[cfg(test)]
+#[path = "controller_sound_tests.rs"]
+mod ported_tests;

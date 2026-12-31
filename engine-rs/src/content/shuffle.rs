@@ -356,3 +356,64 @@ impl RandomEpisodePicker {
         Some(picked)
     }
 }
+
+/// EpisodeShuffleStorageTest.kt
+#[cfg(test)]
+mod storage_tests {
+    use super::*;
+    use crate::app::App;
+    use std::sync::Arc;
+
+    fn settings(enabled: bool, include_watched: bool) -> EpisodeShuffleSettings {
+        EpisodeShuffleSettings { enabled, include_watched }
+    }
+    fn repository(app: &Arc<App>) -> &EpisodeShuffleRepository {
+        &app.content.episode_shuffle_repository
+    }
+    fn profile(app: &Arc<App>) -> i32 {
+        app.account.profile_repository.active_profile_id()
+    }
+    fn shown(app: &Arc<App>) -> EpisodeShuffleSettings {
+        repository(app).ui_state.value().settings("show", "series")
+    }
+
+    #[tokio::test]
+    async fn settings_survive_reload_and_global_pause() {
+        let app = crate::testing::test_app(None);
+        let shuffle = repository(&app);
+        assert!(shuffle.set_available(true));
+        assert!(shuffle.save("show", settings(true, true), profile(&app)));
+        shuffle.clear_local_state();
+        shuffle.ensure_loaded();
+        assert!(shown(&app).enabled);
+        assert!(shuffle.set_available(false));
+        assert!(!shown(&app).enabled);
+        shuffle.set_available(true);
+        assert_eq!(shown(&app), settings(true, true));
+    }
+
+    #[tokio::test]
+    async fn saving_another_profile_does_not_change_the_active_settings() {
+        let app = crate::testing::test_app(None);
+        let shuffle = repository(&app);
+        shuffle.set_available(true);
+        shuffle.save("show", settings(true, false), profile(&app));
+        shuffle.save("show", settings(true, true), profile(&app) + 1);
+        assert!(!shuffle.ui_state.value().shows["show"].include_watched);
+        assert!(shuffle.read_profile(profile(&app) + 1).shows["show"].include_watched);
+        shuffle.save("show", settings(false, true), profile(&app) + 1);
+        assert!(shown(&app).enabled);
+    }
+
+    #[tokio::test]
+    async fn an_account_wipe_removes_stored_shuffle_settings() {
+        let app = crate::testing::test_app(None);
+        let shuffle = repository(&app);
+        shuffle.set_available(true);
+        shuffle.save("show", settings(true, true), profile(&app));
+        app.core.storage.wipe();
+        shuffle.clear_local_state();
+        shuffle.ensure_loaded();
+        assert_eq!(shuffle.ui_state.value(), EpisodeShuffleProfile::default());
+    }
+}

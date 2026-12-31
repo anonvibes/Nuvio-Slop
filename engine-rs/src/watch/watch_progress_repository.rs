@@ -1852,12 +1852,7 @@ impl WatchProgressRepository {
             let inner = self.inner.lock();
             (inner.active_source, inner.has_loaded_nuvio_remote_progress)
         };
-        self.ui_state.set(super::watch_progress_models::WatchProgressUiState {
-            source,
-            entries,
-            has_loaded_remote_progress: snapshot.as_ref().map(|s| s.has_loaded_remote_progress).unwrap_or(loaded_nuvio),
-            hidden_content_ids: snapshot.map(|s| s.hidden_content_ids.into_iter().collect()).unwrap_or_default(),
-        });
+        self.ui_state.set(project_watch_progress_ui_state(source, entries, snapshot, loaded_nuvio));
     }
 
     fn current_entries(&self) -> Vec<WatchProgressEntry> {
@@ -1894,6 +1889,23 @@ impl WatchProgressRepository {
             Some(provider) => provider.prepare_next_up_progress_entries(entries, content_id).await,
             None => entries,
         }
+    }
+}
+
+fn project_watch_progress_ui_state(
+    source: WatchProgressSource,
+    entries: Vec<WatchProgressEntry>,
+    snapshot: Option<crate::tracking::TrackingProgressSnapshot>,
+    has_loaded_nuvio_remote_progress: bool,
+) -> super::watch_progress_models::WatchProgressUiState {
+    super::watch_progress_models::WatchProgressUiState {
+        source,
+        entries,
+        has_loaded_remote_progress: snapshot
+            .as_ref()
+            .map(|s| s.has_loaded_remote_progress)
+            .unwrap_or(has_loaded_nuvio_remote_progress),
+        hidden_content_ids: snapshot.map(|s| s.hidden_content_ids.into_iter().collect()).unwrap_or_default(),
     }
 }
 
@@ -2075,6 +2087,27 @@ mod rules_tests {
         let by_percent = WatchProgressEntry { last_position_ms: 0, duration_ms: 0, progress_percent: Some(100.0), ..entry("movie-complete", None, 20) };
         let part = WatchProgressEntry { progress_percent: Some(12.0), ..entry("movie-progress", None, 10) };
         assert_eq!(ids(&continue_watching_entries(&[by_percent, part], 20)), ["movie-progress"]);
+    }
+
+    #[test]
+    fn continue_watching_keeps_every_movie_and_never_crosses_shared_video_ids() {
+        let movies = [entry("movie-a", None, 10), entry("movie-b", None, 20)];
+        assert_eq!(continue_watching_entries(&movies, 20).len(), 2);
+
+        let row = |parent: &str, video_id: &str, number: i32, updated: i64, completed: bool| WatchProgressEntry {
+            parent_meta_id: parent.to_string(),
+            video_id: video_id.to_string(),
+            progress_key: Some(format!("{parent}_s1e{number}")),
+            is_completed: completed,
+            ..entry(video_id, Some((1, number)), updated)
+        };
+        let rows = [
+            row("completed-show", "shared-video", 1, 10, false),
+            row("active-show", "shared-video", 1, 30, false),
+            row("completed-show", "completed-show:1:2", 2, 20, true),
+        ];
+        let result = continue_watching_entries(&rows, 20);
+        assert_eq!(result.iter().map(resolved_progress_key).collect::<Vec<_>>(), ["active-show_s1e1"]);
     }
 
     #[test]
@@ -2320,5 +2353,32 @@ mod remote_write_dedup_tests {
         let mut inner = Inner::default();
         assert!(inner.should_send(1, &entry(30_000, 1_000), 1_000));
         assert!(inner.should_send(1, &entry(30_000, 6_000), 6_000));
+    }
+}
+
+/// Kotlin `WatchProgressIdentityTest`: hidden content shows in the UI state.
+#[cfg(test)]
+mod hidden_content_tests {
+    use super::*;
+    use crate::tracking::TrackingProgressSnapshot;
+
+    #[test]
+    fn provider_hidden_content_changes_the_ui_state_without_changing_entries() {
+        let entry: WatchProgressEntry = serde_json::from_value(serde_json::json!({
+            "contentType": "series", "parentMetaId": "show", "parentMetaType": "series", "videoId": "show:1:2",
+            "title": "Show", "seasonNumber": 1, "episodeNumber": 2, "lastPositionMs": 100, "durationMs": 1000,
+            "lastUpdatedEpochMs": 10, "progressKey": "show-episode",
+        }))
+        .expect("entry");
+        let state = |snapshot| {
+            project_watch_progress_ui_state(WatchProgressSource::Simkl, vec![entry.clone()], Some(snapshot), false)
+        };
+        let visible = state(TrackingProgressSnapshot::default());
+        let hidden = state(TrackingProgressSnapshot {
+            hidden_content_ids: ["show".to_string()].into_iter().collect(),
+            ..Default::default()
+        });
+        assert_eq!(visible.entries, hidden.entries);
+        assert_ne!(visible, hidden);
     }
 }

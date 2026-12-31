@@ -623,3 +623,443 @@ pub fn with_resolved_playback_url(
     }
     next
 }
+
+/// Kotlin `CloudLibraryStoreTest`, `PremiumizeCloudLibraryProviderApiTest` and `TorboxCloudLibraryProviderApiTest`.
+#[cfg(test)]
+mod cloud_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::debrid::DebridProviderAuthMethod;
+
+    /// Kotlin `TorboxCloudLibraryFixtures`.
+    const TORBOX_MYLIST: &str = r##"
+        {
+            "success": true,
+            "error": null,
+            "detail": "Torrent list retrieved successfully.",
+            "data": [
+                {
+                    "id": 123456,
+                    "auth_id": "user-uuid",
+                    "server": 7,
+                    "hash": "2c229180e129280a36ba7f3a22e2f5135a02a766",
+                    "name": "Show.S01.1080p.WEB-DL",
+                    "magnet": "magnet:?xt=urn:btih:2c229180e129280a36ba7f3a22e2f5135a02a766",
+                    "size": 4294967296,
+                    "active": false,
+                    "created_at": "2026-03-08T21:21:28Z",
+                    "updated_at": "2026-03-08T21:21:41Z",
+                    "download_state": "completed",
+                    "seeds": 12,
+                    "peers": 3,
+                    "ratio": 1.5,
+                    "progress": 1,
+                    "download_speed": 0,
+                    "upload_speed": 0,
+                    "eta": 0,
+                    "torrent_file": true,
+                    "expires_at": "2026-04-07T21:21:41Z",
+                    "download_present": true,
+                    "files": [
+                        {
+                            "id": 0,
+                            "md5": null,
+                            "hash": "2c229180e129280a36ba7f3a22e2f5135a02a766",
+                            "name": "Show.S01.1080p.WEB-DL/Show.S01E01.1080p.WEB-DL.mkv",
+                            "size": 2147483648,
+                            "zipped": false,
+                            "s3_path": "buckets/123456/Show.S01E01.1080p.WEB-DL.mkv",
+                            "infected": false,
+                            "mimetype": "video/x-matroska",
+                            "short_name": "Show.S01E01.1080p.WEB-DL.mkv",
+                            "absolute_path": "/completed/Show.S01.1080p.WEB-DL/Show.S01E01.1080p.WEB-DL.mkv",
+                            "opensubtitles_hash": "abc"
+                        },
+                        {
+                            "id": 1,
+                            "md5": null,
+                            "hash": "2c229180e129280a36ba7f3a22e2f5135a02a766",
+                            "name": "Show.S01.1080p.WEB-DL/sample.txt",
+                            "size": 1024,
+                            "zipped": false,
+                            "s3_path": "buckets/123456/sample.txt",
+                            "infected": false,
+                            "mimetype": "text/plain",
+                            "short_name": "sample.txt",
+                            "absolute_path": "/completed/Show.S01.1080p.WEB-DL/sample.txt",
+                            "opensubtitles_hash": null
+                        }
+                    ],
+                    "download_path": "123456",
+                    "availability": 1,
+                    "download_finished": true,
+                    "tracker": null,
+                    "total_uploaded": 0,
+                    "total_downloaded": 4294967296,
+                    "cached": true,
+                    "owner": "user-uuid",
+                    "seed_torrent": false,
+                    "allow_zipped": true,
+                    "long_term_seeding": false,
+                    "tracker_message": null,
+                    "cached_at": "2026-04-07T21:21:41Z",
+                    "private": false,
+                    "alternative_hashes": [],
+                    "tags": []
+                }
+            ]
+        }
+    "##;
+
+    struct FakeApi {
+        provider: DebridProvider,
+        items: Vec<CloudLibraryItem>,
+        resolve_calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl CloudLibraryProviderApi for FakeApi {
+        fn provider(&self) -> DebridProvider {
+            self.provider.clone()
+        }
+        async fn list_items(&self, _api_key: &str) -> Result<Vec<CloudLibraryItem>, String> {
+            Ok(self.items.clone())
+        }
+        async fn resolve_playback(&self, _api_key: &str, item: &CloudLibraryItem, file: &CloudLibraryFile) -> CloudLibraryPlaybackResult {
+            self.resolve_calls.fetch_add(1, Ordering::SeqCst);
+            CloudLibraryPlaybackResult::Success {
+                url: format!("https://example.test/{}/{}", item.id, file.stable_key()),
+                filename: None,
+                video_size_bytes: None,
+            }
+        }
+    }
+
+    fn provider(id: &str, name: &str, capability: DebridProviderCapability) -> DebridProvider {
+        DebridProvider {
+            id: id.to_string(),
+            display_name: name.to_string(),
+            short_name: name.chars().take(1).collect(),
+            visible_in_ui: true,
+            auth_method: DebridProviderAuthMethod::ApiKey,
+            capabilities: vec![capability],
+        }
+    }
+    fn cloud_provider(id: &str, name: &str) -> DebridProvider {
+        provider(id, name, DebridProviderCapability::CloudLibrary)
+    }
+    fn cloud_item(provider: &DebridProvider, id: &str) -> CloudLibraryItem {
+        CloudLibraryItem {
+            provider_id: provider.id.clone(),
+            provider_name: provider.display_name.clone(),
+            id: id.to_string(),
+            r#type: CloudLibraryItemType::Torrent,
+            name: id.to_string(),
+            status: None,
+            size_bytes: None,
+            progress_fraction: None,
+            files: vec![playable(&format!("file-{id}"), &format!("{id}.mkv"))],
+        }
+    }
+    fn playable(id: &str, name: &str) -> CloudLibraryFile {
+        CloudLibraryFile {
+            id: Some(id.to_string()),
+            name: name.to_string(),
+            size_bytes: None,
+            mime_type: None,
+            playable: true,
+            playback_url: None,
+        }
+    }
+    fn store(credentials: Vec<(DebridProvider, &str)>, apis: Vec<Arc<FakeApi>>) -> CloudLibraryStore {
+        let credentials: Vec<DebridServiceCredential> = credentials
+            .into_iter()
+            .map(|(provider, key)| DebridServiceCredential { provider, api_key: key.to_string() })
+            .collect();
+        CloudLibraryStore::new(
+            Box::new(move || {
+                let credentials = credentials.clone();
+                async move { credentials }.boxed()
+            }),
+            apis.into_iter().map(|api| api as Arc<dyn CloudLibraryProviderApi>).collect(),
+        )
+    }
+    fn api(provider: &DebridProvider, items: Vec<CloudLibraryItem>) -> Arc<FakeApi> {
+        Arc::new(FakeApi { provider: provider.clone(), items, resolve_calls: Arc::default() })
+    }
+    fn state_with(provider: &DebridProvider, item: &CloudLibraryItem) -> CloudLibraryUiState {
+        CloudLibraryUiState {
+            is_loaded: true,
+            providers: vec![CloudLibraryProviderState {
+                provider: provider.clone(),
+                is_loading: false,
+                error_message: None,
+                items: vec![item.clone()],
+            }],
+            ..Default::default()
+        }
+    }
+    fn provider_ids(state: &CloudLibraryUiState) -> Vec<String> {
+        state.providers.iter().map(|p| p.provider_id()).collect()
+    }
+    fn item_ids(state: &CloudLibraryUiState) -> Vec<String> {
+        state.items().into_iter().map(|i| i.id).collect()
+    }
+
+    #[tokio::test]
+    async fn refresh_aggregates_multiple_providers_without_provider_specific_assumptions() {
+        let alpha = cloud_provider("alpha", "Alpha");
+        let beta = cloud_provider("beta", "Beta");
+        let store = store(
+            vec![(alpha.clone(), "alpha-token"), (beta.clone(), "beta-token")],
+            vec![api(&alpha, vec![cloud_item(&alpha, "one")]), api(&beta, vec![cloud_item(&beta, "two")])],
+        );
+        let state = store.refresh().await;
+        assert!(state.is_loaded);
+        assert_eq!(provider_ids(&state), ["alpha", "beta"]);
+        assert_eq!(item_ids(&state), ["one", "two"]);
+    }
+
+    #[tokio::test]
+    async fn refresh_ignores_connected_providers_without_cloud_library_capability() {
+        let cloud = cloud_provider("cloud", "Cloud");
+        let plain = provider("plain", "Plain", DebridProviderCapability::ClientResolve);
+        let store = store(
+            vec![(cloud.clone(), "cloud-token"), (plain, "plain-token")],
+            vec![api(&cloud, vec![cloud_item(&cloud, "cloud-item")])],
+        );
+        let state = store.refresh().await;
+        assert_eq!(provider_ids(&state), ["cloud"]);
+        assert_eq!(item_ids(&state), ["cloud-item"]);
+    }
+
+    #[test]
+    fn playback_target_lookup_matches_cloud_watch_progress_video_id() {
+        let torbox = cloud_provider("torbox", "TorBox");
+        let item = CloudLibraryItem {
+            name: "Torrent".to_string(),
+            files: vec![playable("7", "sample.mkv"), playable("8", "movie.mkv")],
+            ..cloud_item(&torbox, "29773238")
+        };
+        let target = find_playback_target_for_progress(
+            &state_with(&torbox, &item),
+            "torbox:Torrent:29773238",
+            "torbox:Torrent:29773238:8",
+        )
+        .expect("target");
+        assert_eq!(target.item, item);
+        assert_eq!(target.file.id.as_deref(), Some("8"));
+    }
+
+    #[test]
+    fn playback_target_lookup_falls_back_to_single_playable_file() {
+        let torbox = cloud_provider("torbox", "TorBox");
+        let item = cloud_item(&torbox, "29773238");
+        let key = item.stable_key();
+        let target = find_playback_target_for_progress(&state_with(&torbox, &item), &key, &key).expect("target");
+        assert_eq!(target.item, item);
+        assert_eq!(vec![target.file], item.playable_files());
+    }
+
+    #[tokio::test]
+    async fn resolve_playback_reuses_already_resolved_file_url() {
+        let premiumize = cloud_provider("premiumize", "Premiumize");
+        let fake = api(&premiumize, Vec::new());
+        let store = store(vec![(premiumize.clone(), "token")], vec![fake.clone()]);
+        let item = cloud_item(&premiumize, "ready");
+        let file = CloudLibraryFile {
+            playback_url: Some("https://cached.example/video.mkv".to_string()),
+            ..item.playable_files()[0].clone()
+        };
+        match store.resolve_playback(&item, &file).await {
+            CloudLibraryPlaybackResult::Success { url, .. } => assert_eq!(url, "https://cached.example/video.mkv"),
+            other => panic!("not resolved: {other:?}"),
+        }
+        assert_eq!(fake.resolve_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn resolved_playback_url_is_remembered_in_cloud_library_state() {
+        let torbox = cloud_provider("torbox", "TorBox");
+        let item = cloud_item(&torbox, "29773238");
+        let file = item.playable_files()[0].clone();
+        let updated = with_resolved_playback_url(&state_with(&torbox, &item), &item, &file, "https://resolved.example/movie.mkv");
+        let target = find_playback_target_for_progress(&updated, &item.stable_key(), &item.playback_video_id(&file))
+            .expect("target");
+        assert_eq!(target.file.playback_url.as_deref(), Some("https://resolved.example/movie.mkv"));
+    }
+
+    #[test]
+    fn provider_poster_urls_are_mapped_for_cloud_services() {
+        assert_eq!(
+            cloud_library_provider_poster_url(Some("torbox:Torrent:29773238")).as_deref(),
+            Some(TorboxCloudLibraryPosterUrl)
+        );
+        assert_eq!(
+            cloud_library_provider_poster_url(Some("cloud:premiumize")).as_deref(),
+            Some(PremiumizeCloudLibraryPosterUrl)
+        );
+    }
+
+    fn premiumize_items(files: Value) -> Vec<CloudLibraryItem> {
+        let files: Vec<PremiumizeCloudFileDto> = serde_json::from_value(files).expect("files");
+        premiumize_cloud_items_from_files(files, DebridProviders::PREMIUMIZE_ID, "Premiumize")
+    }
+    fn names(files: &[CloudLibraryFile]) -> Vec<&str> {
+        files.iter().map(|f| f.name.as_str()).collect()
+    }
+
+    #[test]
+    fn premiumize_groups_nested_files_by_top_level_folder_and_keeps_root_files_standalone() {
+        let items = premiumize_items(json!([
+            {"id": "e01", "name": "Show.S01E01.mkv", "path": "Show/Season 01/Show.S01E01.mkv", "size": 1000, "mime_type": "video/x-matroska", "link": "https://pm/e01"},
+            {"id": "e02", "name": "Show.S01E02.mkv", "path": "Show/Season 01/Show.S01E02.mkv", "size": 2000, "mime_type": "video/x-matroska", "link": "https://pm/e02"},
+            {"id": "movie", "name": "Movie.mp4", "path": "Movie.mp4", "size": 3000, "mime_type": "video/mp4", "link": "https://pm/movie"}
+        ]));
+        assert_eq!(items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["Movie.mp4", "Show"]);
+        assert_eq!(items[0].r#type, CloudLibraryItemType::File);
+        assert_eq!(names(&items[1].files), ["Show.S01E01.mkv", "Show.S01E02.mkv"]);
+        assert_eq!(items[1].files[0].playback_url.as_deref(), Some("https://pm/e01"));
+    }
+
+    #[test]
+    fn premiumize_marks_non_video_and_missing_fields_as_non_playable_without_dropping_valid_files() {
+        let items = premiumize_items(json!([
+            {"id": "notes", "name": "notes.txt", "path": "Pack/notes.txt", "size": 100},
+            {"id": "video", "name": "video.avi", "path": "Pack/video.avi", "size": 200},
+            {"id": "missing", "size": 300}
+        ]));
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].files.len(), 2);
+        let file = |name: &str| items[0].files.iter().find(|f| f.name == name).expect("file");
+        assert!(!file("notes.txt").playable);
+        assert!(file("video.avi").playable);
+    }
+
+    fn map_torbox(dto: Value, r#type: CloudLibraryItemType) -> Option<CloudLibraryItem> {
+        torbox_item(serde_json::from_value(dto).expect("dto"), "torbox", "Torbox", r#type)
+    }
+
+    #[test]
+    fn torbox_maps_torrent_dto_with_status_progress_size_and_playable_files() {
+        let item = map_torbox(
+            json!({"id": 42, "name": "Movie Pack", "status": "completed", "progress": 75.0, "size": 1024,
+                "files": [{"id": 8, "name": "movie.mkv", "mimetype": "video/x-matroska", "size": 512}]}),
+            CloudLibraryItemType::Torrent,
+        )
+        .expect("item");
+        assert_eq!(item.id, "42");
+        assert_eq!(item.r#type, CloudLibraryItemType::Torrent);
+        assert_eq!(item.status.as_deref(), Some("completed"));
+        assert_eq!(item.progress_fraction, Some(0.75));
+        assert_eq!(item.size_bytes, Some(1024));
+        assert_eq!(item.files.iter().map(|f| f.id.as_deref()).collect::<Vec<_>>(), [Some("8")]);
+        assert!(item.files[0].playable);
+    }
+
+    #[test]
+    fn torbox_mapping_falls_back_to_hash_and_file_absolute_path() {
+        let item = map_torbox(
+            json!({"hash": "abc123", "files": [{"id": "file-1", "absolute_path": "/downloads/show.mp4", "size": 256}]}),
+            CloudLibraryItemType::Usenet,
+        )
+        .expect("item");
+        assert_eq!(item.id, "abc123");
+        assert_eq!(item.name, "abc123");
+        assert_eq!(names(&item.files), ["show.mp4"]);
+        assert!(item.files[0].playable);
+    }
+
+    #[test]
+    fn torbox_mapping_prefers_absolute_path_basename_when_file_name_repeats_pack_name() {
+        let item = map_torbox(
+            json!({"id": 44, "name": "The Rookie S01", "files": [
+                {"id": 1, "name": "The Rookie S01", "absolute_path": "/The Rookie S01/The.Rookie.S01E01.1080p.WEB-DL.mkv", "mimetype": "video/x-matroska"},
+                {"id": 2, "short_name": "The Rookie S01", "absolute_path": "/The Rookie S01/The.Rookie.S01E02.1080p.WEB-DL.mkv", "mimetype": "video/x-matroska"}
+            ]}),
+            CloudLibraryItemType::Torrent,
+        )
+        .expect("item");
+        assert_eq!(
+            names(&item.playable_files()),
+            ["The.Rookie.S01E01.1080p.WEB-DL.mkv", "The.Rookie.S01E02.1080p.WEB-DL.mkv"]
+        );
+    }
+
+    #[test]
+    fn torbox_mapping_prefers_short_name_when_file_name_is_a_relative_pack_path() {
+        let pack = "From.The.Earth.To.The.Moon.1998.S01.2160p.MAX.WEB-DL.x265.10bit.HDR.TrueHD.7.1.Atmos-FLUX[rartv]";
+        let folder = "From.The.Earth.To.The.Moon.S01.2160p.MAX.WEB-DL.x265.10bit.HDR.TrueHD.7.1.Atmos-FLUX[rartv]";
+        let episode = "From.The.Earth.To.The.Moon.S01E01.2160p.MAX.WEB-DL.TrueHD.Atmos.7.1.HDR.DV.HEVC-FLUX.mkv";
+        let item = map_torbox(
+            json!({"id": 29556645, "name": pack, "files": [{
+                "id": 1,
+                "name": format!("{folder}/{episode}"),
+                "short_name": episode,
+                "absolute_path": format!("/completed/2c229180e129280a36ba7f3a22e2f5135a02a766/{pack}/{episode}"),
+                "mimetype": "video/x-matroska"
+            }]}),
+            CloudLibraryItemType::Torrent,
+        )
+        .expect("item");
+        assert_eq!(names(&item.playable_files()), [episode]);
+    }
+
+    #[test]
+    fn torbox_mapping_handles_missing_item_ids_and_empty_file_lists() {
+        assert!(map_torbox(json!({"name": "No ID"}), CloudLibraryItemType::WebDownload).is_none());
+        let item =
+            map_torbox(json!({"id": 7, "name": "Empty", "files": []}), CloudLibraryItemType::WebDownload).expect("item");
+        assert!(item.files.is_empty());
+        assert!(item.playable_files().is_empty());
+    }
+
+    #[test]
+    fn torbox_mapping_keeps_non_playable_files_but_excludes_them_from_playable_files() {
+        let item = map_torbox(
+            json!({"id": 9, "name": "Mixed", "files": [
+                {"id": 1, "name": "readme.txt", "mimetype": "text/plain"},
+                {"name": "missing-id.mkv", "mimetype": "video/x-matroska"}
+            ]}),
+            CloudLibraryItemType::Torrent,
+        )
+        .expect("item");
+        assert_eq!(item.files.len(), 2);
+        assert!(!item.files[0].playable);
+        assert!(!item.files[1].playable);
+        assert!(item.playable_files().is_empty());
+    }
+
+    fn mylist(status: u16, raw: &str) -> Result<Vec<CloudLibraryItem>, String> {
+        let response = DebridApiResponse::new(status, serde_json::from_str(raw).ok(), raw.to_string());
+        to_cloud_library_items(response, "torbox", "Torbox", CloudLibraryItemType::Torrent)
+    }
+
+    #[test]
+    fn torbox_decodes_real_mylist_payload_and_maps_playable_items() {
+        let items = mylist(200, TORBOX_MYLIST).expect("items");
+        assert_eq!(items.len(), 1);
+        let item = &items[0];
+        assert_eq!(item.id, "123456");
+        assert_eq!(item.name, "Show.S01.1080p.WEB-DL");
+        assert_eq!(item.status.as_deref(), Some("completed"));
+        assert_eq!(item.progress_fraction, Some(1.0));
+        assert_eq!(names(&item.playable_files()), ["Show.S01E01.1080p.WEB-DL.mkv"]);
+    }
+
+    #[test]
+    fn torbox_truncated_mylist_payload_surfaces_an_error_instead_of_an_empty_library() {
+        let truncated = format!("{}\n...[truncated]", &TORBOX_MYLIST[..TORBOX_MYLIST.len() / 2]);
+        assert!(serde_json::from_str::<Value>(&truncated).is_err());
+        assert!(mylist(200, &truncated).is_err());
+    }
+
+    #[test]
+    fn torbox_error_envelope_surfaces_detail_message() {
+        let payload = r#"{"success":false,"error":"BAD_TOKEN","detail":"Your token is invalid or has expired.","data":null}"#;
+        assert_eq!(mylist(403, payload), Err("Your token is invalid or has expired.".to_string()));
+    }
+}

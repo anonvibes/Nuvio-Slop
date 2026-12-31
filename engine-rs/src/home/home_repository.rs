@@ -448,6 +448,45 @@ impl HomeRepository {
     }
 }
 
+/// Kotlin `forEachHomeCatalogUpdateByServer`: at most `total_limit` requests at once and
+/// `per_server` of one server. Every request is queued at once, in order; dropping this future drops them all.
+pub(crate) async fn for_each_update_by_server<R, U, F: Future<Output = ()>>(
+    requests: Vec<R>,
+    total_limit: usize,
+    per_server: usize,
+    server_of: impl Fn(&R) -> String,
+    fetch: impl Fn(R, mpsc::UnboundedSender<U>) -> F,
+    mut on_update: impl FnMut(U),
+) {
+    let total = Arc::new(Semaphore::new(total_limit));
+    let mut servers: HashMap<String, Arc<Semaphore>> = HashMap::new();
+    let (sender, mut updates) = mpsc::unbounded_channel::<U>();
+    let mut workers = FuturesUnordered::new();
+    for request in requests {
+        let server = servers.entry(server_of(&request)).or_insert_with(|| Arc::new(Semaphore::new(per_server))).clone();
+        let (total, work) = (total.clone(), fetch(request, sender.clone()));
+        workers.push(async move {
+            // The server's slot first: a row waiting for its server must not occupy a shared one.
+            let Ok(_server) = server.acquire_owned().await else { return };
+            let Ok(_slot) = total.acquire_owned().await else { return };
+            work.await;
+        });
+    }
+    drop(sender);
+
+    loop {
+        let update = tokio::select! {
+            biased;
+            update = updates.recv() => update,
+            Some(()) = workers.next() => continue,
+        };
+        let Some(update) = update else { break };
+        on_update(update);
+    }
+    // A fetch that let go of its sender early still has to run to the end.
+    while workers.next().await.is_some() {}
+}
+
 async fn load_rows(
     app: Arc<App>,
     retry: Arc<HomeFetchRetry>,
@@ -468,73 +507,64 @@ async fn load_rows(
     let mut previewed: HashSet<String> = HashSet::new();
     let mut first_error: Option<String> = None;
 
-    let total = Arc::new(Semaphore::new(HOME_CATALOG_FETCH_TOTAL));
-    let mut servers: HashMap<String, Arc<Semaphore>> = HashMap::new();
-    let (sender, mut updates) = mpsc::unbounded_channel::<HomeCatalogUpdate>();
-    // Every request is queued at once, in order (top rows first). Dropping this future drops them all.
-    let mut workers = FuturesUnordered::new();
-    for request in requests {
-        let server_key = request.server_connection_id.clone().unwrap_or_else(|| server_of_url(&request.manifest_url));
-        let server = servers.entry(server_key).or_insert_with(|| Arc::new(Semaphore::new(HOME_CATALOG_FETCH_PER_SERVER))).clone();
-        let (total, sender, app, retry) = (total.clone(), sender.clone(), app.clone(), retry.clone());
-        workers.push(async move {
-            // The server's slot first: a row waiting for its server must not occupy a shared one.
-            let Ok(_server) = server.acquire_owned().await else { return };
-            let Ok(_slot) = total.acquire_owned().await else { return };
-            let result = to_section(&app, &retry, &request, force, |preview| {
-                let _ = sender.send(HomeCatalogUpdate { request: request.clone(), result: Ok(preview), complete: false });
-            })
-            .await
-            .map_err(|e| e.to_string());
-            let _ = sender.send(HomeCatalogUpdate { request: request.clone(), result, complete: true });
-        });
-    }
-    drop(sender);
-
-    loop {
-        let update = tokio::select! {
-            biased;
-            update = updates.recv() => update,
-            Some(()) = workers.next() => continue,
-        };
-        let Some(HomeCatalogUpdate { request, result, complete }) = update else { break };
-        let repository = &app.home.home_repository;
-        let mut data = repository.data.lock();
-        if data.active_request_key.as_ref() != Some(&request_key) {
-            continue;
-        }
-        let cache_key = request.cache_key();
-        let mut has_items = false;
-        match result {
-            Ok(section) => {
-                has_items = !section.items.is_empty();
-                loaded.insert(cache_key.clone(), section);
-                // Only a completed preview is fresh. A cancelled/failed continuation keeps its
-                // first page visible but retryable.
-                if complete {
-                    data.cached_section_timestamps.insert(cache_key.clone(), now_millis());
-                } else {
-                    data.cached_section_timestamps.remove(&cache_key);
+    for_each_update_by_server(
+        requests,
+        HOME_CATALOG_FETCH_TOTAL,
+        HOME_CATALOG_FETCH_PER_SERVER,
+        |request: &HomeCatalogDefinition| {
+            request.server_connection_id.clone().unwrap_or_else(|| server_of_url(&request.manifest_url))
+        },
+        |request: HomeCatalogDefinition, sender: mpsc::UnboundedSender<HomeCatalogUpdate>| {
+            let (app, retry) = (app.clone(), retry.clone());
+            async move {
+                let result = to_section(&app, &retry, &request, force, |preview| {
+                    let _ = sender.send(HomeCatalogUpdate { request: request.clone(), result: Ok(preview), complete: false });
+                })
+                .await
+                .map_err(|e| e.to_string());
+                let _ = sender.send(HomeCatalogUpdate { request: request.clone(), result, complete: true });
+            }
+        },
+        |HomeCatalogUpdate { request, result, complete }| {
+            let repository = &app.home.home_repository;
+            let mut data = repository.data.lock();
+            if data.active_request_key.as_ref() != Some(&request_key) {
+                return;
+            }
+            let cache_key = request.cache_key();
+            let mut has_items = false;
+            match result {
+                Ok(section) => {
+                    has_items = !section.items.is_empty();
+                    loaded.insert(cache_key.clone(), section);
+                    // Only a completed preview is fresh. A cancelled/failed continuation keeps its
+                    // first page visible but retryable.
+                    if complete {
+                        data.cached_section_timestamps.insert(cache_key.clone(), now_millis());
+                    } else {
+                        data.cached_section_timestamps.remove(&cache_key);
+                    }
+                }
+                // The server list changed under the request (Kotlin cancels): the reload that follows reports.
+                Err(message) if message == crate::servers::ServerException::SCOPE_CHANGED => {}
+                Err(message) => {
+                    first_error.get_or_insert(message);
                 }
             }
-            // The server list changed under the request (Kotlin cancels): the reload that follows reports.
-            Err(message) if message == crate::servers::ServerException::SCOPE_CHANGED => {}
-            Err(message) => {
-                first_error.get_or_insert(message);
+            // A hero source counts as resolved once its full fetch finished or its first page has items.
+            if complete {
+                attempted.insert(cache_key.clone());
             }
-        }
-        // A hero source counts as resolved once its full fetch finished or its first page has items.
-        if complete {
-            attempted.insert(cache_key.clone());
-        }
-        if has_items {
-            previewed.insert(cache_key);
-        }
-        let resolved = hero_keys.iter().all(|k| attempted.contains(k) || previewed.contains(k));
-        data.cached_sections = loaded.clone();
-        data.last_error_message = first_error.clone();
-        repository.publish(&app, &mut data, true, Some(&request_key), resolved, true);
-    }
+            if has_items {
+                previewed.insert(cache_key);
+            }
+            let resolved = hero_keys.iter().all(|k| attempted.contains(k) || previewed.contains(k));
+            data.cached_sections = loaded.clone();
+            data.last_error_message = first_error.clone();
+            repository.publish(&app, &mut data, true, Some(&request_key), resolved, true);
+        },
+    )
+    .await;
 
     let repository = &app.home.home_repository;
     let mut data = repository.data.lock();
@@ -935,3 +965,7 @@ mod tests {
         assert_eq!(previews, 1);
     }
 }
+
+#[cfg(test)]
+#[path = "home_repository_tests.rs"]
+mod ported_tests;

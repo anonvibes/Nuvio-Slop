@@ -634,3 +634,23 @@ mod theme_access_tests {
         assert_eq!(resolve_custom_theme_colors(&saved, Some(MemberTier::SUPPORTER_PLUS)), saved);
     }
 }
+
+/// The rest of ThemeAccessTest.
+#[cfg(test)]
+mod theme_access_rest_tests {
+    use super::*;
+
+    #[test]
+    fn solid_colours_stay_the_same_and_no_theme_is_listed_twice() {
+        let solid = CustomThemeColors::solid(0x123456);
+        for tier in [None, Some(MemberTier::SUPPORTER), Some(MemberTier::SUPPORTER_PLUS)] {
+            assert_eq!(resolve_custom_theme_colors(&solid, tier), solid);
+        }
+        let gold = MemberAccess {
+            tier: None,
+            entitlements: CosmeticEntitlements { values: [CosmeticEntitlement::GOLD_THEME].into_iter().collect() },
+        };
+        let themes = available_app_themes(&gold);
+        assert!(themes.iter().enumerate().all(|(i, theme)| !themes[..i].contains(theme)));
+    }
+}

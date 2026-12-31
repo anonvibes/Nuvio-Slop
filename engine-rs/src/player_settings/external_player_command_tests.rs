@@ -235,3 +235,127 @@ async fn web_subtitles_become_local_files_and_failed_ones_are_left_out() {
     let file = url::Url::parse(&cached[0].url).unwrap().to_file_path().unwrap();
     assert_eq!(std::fs::read_to_string(file).unwrap(), "1");
 }
+
+/// DesktopCustomPlayerTest.kt
+mod custom_player {
+    use super::*;
+    use crate::app::App;
+    use crate::core::Core;
+
+    struct Setup {
+        app: Arc<App>,
+        folder: tempfile::TempDir,
+    }
+
+    impl Setup {
+        fn new() -> Self {
+            let folder = tempfile::Builder::new().prefix("Player path ").tempdir().unwrap();
+            Self { app: App::new(Core::for_tests(None)), folder }
+        }
+
+        fn binary(&self, name: &str) -> PathBuf {
+            let name = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+            let file = self.folder.path().join(name);
+            std::fs::write(&file, b"").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            file
+        }
+
+        fn storage(&self) -> PlayerSettingsStorage {
+            PlayerSettingsStorage::new(self.app.core.clone())
+        }
+
+        fn stored_path(&self) -> Option<String> {
+            self.storage().load_custom_player_path()
+        }
+    }
+
+    fn custom_request() -> ExternalPlayerPlaybackRequest {
+        ExternalPlayerPlaybackRequest {
+            source_url: "https://example.invalid/video%20clip?quality=hd&name=two".to_string(),
+            title: "A series".to_string(),
+            resume_position_ms: 12_500,
+            ..Default::default()
+        }
+    }
+
+    /// None when no player with this id is configured.
+    fn command(id: &str) -> Option<Vec<String>> {
+        let player = players().into_iter().find(|p| p.app.id == id)?;
+        Some(player.command(&custom_request()).expect("command"))
+    }
+
+    fn text(path: &Path) -> String {
+        path.to_string_lossy().into_owned()
+    }
+
+    #[tokio::test]
+    async fn custom_player_survives_reload_and_stays_on_this_device() {
+        let setup = Setup::new();
+        let repository = &setup.app.player_settings.player_settings_repository;
+        let player = setup.binary("My player");
+        let app = ExternalPlayerPlatform::select_custom_player(&player).expect("app");
+        assert_eq!(app.name, "My player");
+        assert!(!app.supports_playback_options());
+
+        repository.set_external_player_id(Some(app.id.clone()));
+        repository.set_external_player_enabled(true);
+        repository.set_external_player_forward_subtitles(true);
+        let payload = setup.storage().export_to_sync_payload();
+        assert!(payload
+            .keys()
+            .all(|k| !k.starts_with("desktop_external_player") && k != "desktop_custom_player_path"));
+        assert!(!serde_json::Value::Object(payload.clone()).to_string().contains(&text(&player).replace('\\', "\\\\")));
+
+        let mut incoming = payload;
+        incoming.insert("desktop_custom_player_path".into(), text(&setup.folder.path().join("other")).into());
+        incoming.insert("desktop_external_player_id".into(), "other".into());
+        incoming.insert("desktop_external_player_enabled".into(), false.into());
+        setup.storage().replace_from_sync_payload(&incoming);
+        repository.on_profile_changed();
+
+        let state = repository.ui_state.value();
+        assert!(state.external_player_enabled);
+        assert!(!state.external_player_forward_subtitles);
+        assert!(state.can_open_externally(Some(&HashMap::new())));
+        assert!(state.can_open_externally(Some(&map(&[("Range", "bytes=0-")]))));
+        assert!(!state.can_open_externally(Some(&map(&[("Referer", "https://example.invalid/")]))));
+        assert_eq!(state.external_player_id.as_ref(), Some(&app.id));
+        assert_eq!(setup.stored_path(), Some(text(&player)));
+        assert_eq!(command(&app.id), Some(vec![text(&player), custom_request().source_url]));
+        assert_eq!(ExternalPlayerPlatform::select_custom_player(&player), Some(app.clone()));
+        assert_eq!(ExternalPlayerPlatform::available_players().iter().filter(|p| p.id == app.id).count(), 1);
+
+        std::fs::remove_file(&player).unwrap();
+        assert_eq!(command(&app.id), None);
+        repository.on_profile_changed();
+        assert!(!repository.ui_state.value().external_player_enabled);
+    }
+
+    #[tokio::test]
+    async fn choosing_a_binary_outside_search_paths_keeps_its_own_player_options() {
+        let setup = Setup::new();
+        let mpv = setup.binary("mpv");
+        let app = ExternalPlayerPlatform::select_custom_player(&mpv).expect("app");
+        assert!(app.supports_playback_options());
+        let folder = setup.folder.path().file_name().unwrap().to_string_lossy().into_owned();
+        assert!(app.name.contains(&folder));
+        let started = command(&app.id).expect("command");
+        assert_eq!(started[0], text(&mpv));
+        assert!(has(&started, "--start=12.5"));
+
+        assert_eq!(ExternalPlayerPlatform::select_custom_player(setup.folder.path()), None);
+        assert_eq!(ExternalPlayerPlatform::select_custom_player(&setup.folder.path().join("missing")), None);
+        assert_eq!(ExternalPlayerPlatform::select_custom_player(Path::new("relative")), None);
+        assert_eq!(setup.stored_path(), Some(text(&mpv)));
+
+        let other = setup.binary("Other & viewer");
+        let replacement = ExternalPlayerPlatform::select_custom_player(&other).expect("app");
+        assert_eq!(command(&replacement.id), Some(vec![text(&other), custom_request().source_url]));
+        assert_eq!(command(&app.id), None);
+    }
+}

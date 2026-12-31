@@ -2633,3 +2633,7 @@ mod tests {
         assert_eq!(check(serde_json::json!([{"id": "a", "title": ""}])).as_deref(), Some("Collection 'a' has blank title."));
     }
 }
+
+#[cfg(test)]
+#[path = "collection_tests.rs"]
+mod ported_tests;

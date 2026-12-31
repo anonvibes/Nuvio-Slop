@@ -617,3 +617,18 @@ fn with_resolved_debrid_url(stream: &StreamItem, result: &DirectDebridResolveRes
     }
     out
 }
+
+/// PremiumizeDeviceAuthTest.kt: the missing client id case.
+#[cfg(test)]
+mod premiumize_client_id_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_missing_client_id_fails_before_the_device_flow_starts() {
+        let app = crate::testing::test_app(None);
+        let mut apis = DebridProviderApis::new(app.core.clone());
+        apis.premiumize_client_id = String::new();
+        let failed = apis.start_device_authorization("premiumize", "Nuvio").await;
+        assert!(failed.is_err_and(|e| e.to_string().contains("PREMIUMIZE_CLIENT_ID")));
+    }
+}

@@ -518,3 +518,7 @@ pub fn person_detail_with_custom_poster_urls(person: &PersonDetail, pattern: &st
         ..person.clone()
     }
 }
+
+#[cfg(test)]
+#[path = "poster_tests.rs"]
+mod tests;

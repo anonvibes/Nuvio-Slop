@@ -708,3 +708,7 @@ impl ServerProvider for PlexProvider {
         result
     }
 }
+
+#[cfg(test)]
+#[path = "plex_provider_tests.rs"]
+mod tests;

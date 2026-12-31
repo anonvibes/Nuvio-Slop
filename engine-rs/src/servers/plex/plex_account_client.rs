@@ -25,7 +25,8 @@ const PINS_PATH: &str = "/api/v2/pins";
 const USER_PATH: &str = "/api/v2/user";
 const RESOURCES_PATH: &str = "/api/v2/resources";
 const HOME_USERS_PATH: &str = "/api/v2/home/users";
-const REACH_TIMEOUT_MS: u64 = 8_000;
+/// Short in tests, which have no paused clock.
+const REACH_TIMEOUT_MS: u64 = if cfg!(test) { 500 } else { 8_000 };
 const MAX_PROBES: usize = 5;
 const MIN_PIN_SECONDS: i64 = 60;
 const NO_HOME: [u16; 2] = [400, 404];
@@ -37,6 +38,9 @@ pub struct PlexAccountClient {
     pub clients_url: String,
     pub auth_url: String,
     probes: tokio::sync::Semaphore,
+    /// Tests set the time here; None is the real clock.
+    #[cfg(test)]
+    pub(crate) test_now: parking_lot::Mutex<Option<i64>>,
 }
 
 fn failed() -> ServerException {
@@ -79,11 +83,21 @@ impl PlexAccountClient {
             clients_url: PLEX_CLIENTS_URL.to_string(),
             auth_url: PLEX_APP_URL.to_string(),
             probes: tokio::sync::Semaphore::new(MAX_PROBES),
+            #[cfg(test)]
+            test_now: Default::default(),
         }
     }
 
+    fn now(&self) -> i64 {
+        #[cfg(test)]
+        if let Some(now) = *self.test_now.lock() {
+            return now;
+        }
+        now_millis()
+    }
+
     pub async fn start_pin(&self, strong: bool) -> ServerResult<PlexPin> {
-        let started_at = now_millis();
+        let started_at = self.now();
         let query = [("strong", Some(strong.to_string()))];
         let reply: PinWire = self.send(Method::POST, &self.base_url, PINS_PATH, None, &query).await?;
         if reply.id <= 0 || reply.code.trim().is_empty() {
@@ -110,7 +124,7 @@ impl PlexAccountClient {
     /// plex.tv can answer a fresh code with 404 for a moment; that counts as waiting until the code runs out.
     pub async fn check_pin(&self, pin: &PlexPin) -> ServerResult<PlexPinStatus> {
         let expired_or_waiting = || {
-            if now_millis() >= pin.expires_at_ms {
+            if self.now() >= pin.expires_at_ms {
                 PlexPinStatus::Expired
             } else {
                 PlexPinStatus::Waiting
@@ -299,3 +313,7 @@ impl PlexAccountClient {
         Ok(Some(parse(&response.body)?))
     }
 }
+
+#[cfg(test)]
+#[path = "plex_account_client_tests.rs"]
+mod tests;

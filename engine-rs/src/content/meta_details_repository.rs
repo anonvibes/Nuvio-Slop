@@ -275,6 +275,13 @@ impl MetaDetailsRepository {
         Some(self.with_unreleased_filter(meta))
     }
 
+    /// Stands in for metadata the player fetched itself.
+    #[cfg(test)]
+    pub(crate) fn cache_for_test(&self, meta: MetaDetails) {
+        let key = format!("{}:{}", meta.type_, meta.id);
+        self.state.lock().cache.insert(key, CachedMetaEntry::base(meta));
+    }
+
     pub fn clear(&self) {
         let mut state = self.state.lock();
         state.cancel_active_load();
@@ -1028,4 +1035,179 @@ pub fn pending_tmdb_sections(
         sections.insert(MetaDetailsSection::MoreLikeThis);
     }
     sections
+}
+
+/// MetaDetailsRepositoryTest.kt
+#[cfg(test)]
+mod manifest_resolution_tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    fn meta(value: Value) -> MetaDetails {
+        serde_json::from_value(value).expect("meta")
+    }
+    fn preferred() -> Value {
+        json!({"id": "id", "type": "series", "name": "Localized", "poster": "poster", "description": "Localized description"})
+    }
+    fn with(mut base: Value, extra: Value) -> Value {
+        for (key, value) in extra.as_object().expect("object") {
+            base[key.as_str()] = value.clone();
+        }
+        base
+    }
+    fn episode() -> Value {
+        json!({"id": "episode", "title": "Pilot", "season": 1, "episode": 1})
+    }
+    fn source() -> MetaDetails {
+        meta(with(preferred(), json!({"name": "Original", "poster": "other", "description": "Original description",
+            "background": "background", "seasonPosters": {"1": "season poster"}, "videos": [episode()]})))
+    }
+    async fn resolve(requested: &str, answers: Vec<Option<MetaDetails>>) -> Option<MetaDetails> {
+        let indexes: Vec<usize> = (0..answers.len()).collect();
+        resolve_meta_from_manifests(requested, &indexes, |i| {
+            let answer = answers[i].clone();
+            async move { answer }
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn missing_episodes_are_filled_and_the_preferred_metadata_kept() {
+        for videos in [json!([]), json!([{"id": "extra", "title": "Extra"}])] {
+            let first = meta(with(preferred(), json!({ "videos": videos })));
+            let result = resolve("series", vec![None, Some(first), Some(source())]).await.expect("meta");
+            let grouped = result.grouped_episodes_for_display();
+            assert_eq!(grouped.keys().copied().collect::<Vec<_>>(), [1]);
+            assert_eq!(grouped[&1], source().videos);
+            let mut expected = meta(preferred());
+            expected.videos = source().videos;
+            expected.season_posters = source().season_posters;
+            expected.background = source().background;
+            assert_eq!(result, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_first_usable_response_stops_the_search() {
+        for first in [source(), meta(with(preferred(), json!({"type": "movie"})))] {
+            let calls = std::sync::atomic::AtomicUsize::new(0);
+            let result = resolve_meta_from_manifests(&first.type_, &[1, 2], |manifest: i32| {
+                assert_eq!(manifest, 1);
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let answer = first.clone();
+                async move { Some(answer) }
+            })
+            .await;
+            assert_eq!(result.as_ref(), Some(&first));
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_first_response_is_returned_when_no_episodes_exist() {
+        let other = meta(with(preferred(), json!({"name": "Other"})));
+        let result = resolve("series", vec![Some(meta(preferred())), Some(other)]).await;
+        assert_eq!(result, Some(meta(preferred())));
+        assert_eq!(resolve("series", vec![None, None]).await, None);
+    }
+}
+
+/// MetaDetailsPosterNavigationTest.kt
+#[cfg(test)]
+mod poster_navigation_tests {
+    use super::*;
+    use crate::testing::{test_app, FakeServer, Recorded};
+    use serde_json::{json, Value};
+
+    const CUSTOM_POSTER: &str = "https://posters.example/tt1000002.jpg";
+    const ORIGINAL_POSTER: &str = "https://original.example/tt1000002.jpg";
+
+    fn parent() -> MetaDetails {
+        let mut meta: MetaDetails =
+            serde_json::from_value(json!({"id": "tt1000001", "type": "movie", "name": "Parent title"})).expect("meta");
+        meta.more_like_this = vec![serde_json::from_value(
+            json!({"id": "tt1000002", "type": "movie", "name": "Recommended title", "poster": ORIGINAL_POSTER}),
+        )
+        .expect("preview")];
+        meta.more_like_this_source = Some(MoreLikeThisSource::Tmdb);
+        meta
+    }
+
+    fn child() -> MetaDetails {
+        serde_json::from_value(json!({"id": "tt1000002", "type": "movie", "name": "Recommended title"})).expect("meta")
+    }
+
+    async fn setup() -> (Arc<App>, FakeServer) {
+        let server = FakeServer::start(|_: &Recorded| (404, Value::Null)).await;
+        let app = test_app(None);
+        // Enrichment may ask TMDB: never the real one.
+        *app.metadata.tmdb_transport.base_url.write() = server.url.clone();
+        app.home.custom_poster_url_repository.set_pattern("https://posters.example/{imdb_id}.jpg");
+        app.metadata.tmdb_settings_repository.set_enabled(true);
+        app.tracking.tracking_settings_repository.set_more_like_this_source(MoreLikeThisSourcePreference::Tmdb);
+        app.home.home_catalog_settings_repository.set_hide_unreleased_content(false);
+        (app, server)
+    }
+
+    fn cache(app: &Arc<App>, meta: MetaDetails, enriched: bool) {
+        let repository = &app.content.meta_details_repository;
+        let fingerprint = repository.fingerprint(&app.metadata.mdb_list_settings_repository.snapshot());
+        let key = format!("{}:{}", meta.type_, meta.id);
+        let mut entry = CachedMetaEntry::base(meta.clone());
+        if enriched {
+            entry.meta_screen_meta = Some(meta);
+            entry.fingerprint = Some(fingerprint);
+        }
+        repository.state.lock().cache.insert(key, entry);
+    }
+
+    fn open_parent_then_recommendation(app: &Arc<App>, enriched: bool) {
+        let repository = &app.content.meta_details_repository;
+        cache(app, parent(), enriched);
+        cache(app, child(), false);
+        repository.load("movie", "tt1000001");
+        assert_custom_poster(&repository.ui_state.value().meta.expect("parent"));
+        repository.load("movie", "tt1000002");
+        assert_eq!(repository.ui_state.value().meta.map(|m| m.id).as_deref(), Some("tt1000002"));
+    }
+
+    fn assert_custom_poster(meta: &MetaDetails) {
+        assert_eq!(meta.more_like_this.len(), 1);
+        assert_eq!(meta.more_like_this[0].poster.as_deref(), Some(CUSTOM_POSTER));
+        assert_eq!(meta.more_like_this[0].raw_poster_url.as_deref(), Some(ORIGINAL_POSTER));
+    }
+
+    fn assert_parent_keeps_custom_poster(app: &Arc<App>) {
+        assert_custom_poster(&app.content.meta_details_repository.peek("movie", "tt1000001").expect("parent"));
+    }
+
+    #[tokio::test]
+    async fn active_details_keep_custom_recommendation_posters() {
+        let (app, _server) = setup().await;
+        cache(&app, parent(), false);
+        app.content.meta_details_repository.load("movie", "tt1000001");
+        assert_parent_keeps_custom_poster(&app);
+    }
+
+    #[tokio::test]
+    async fn cached_base_details_keep_custom_posters_after_opening_recommendation() {
+        let (app, _server) = setup().await;
+        open_parent_then_recommendation(&app, false);
+        assert_parent_keeps_custom_poster(&app);
+    }
+
+    #[tokio::test]
+    async fn cached_enriched_details_keep_custom_posters_after_opening_recommendation() {
+        let (app, _server) = setup().await;
+        open_parent_then_recommendation(&app, true);
+        assert_parent_keeps_custom_poster(&app);
+    }
+
+    #[tokio::test]
+    async fn reloading_parent_details_keeps_custom_recommendation_posters() {
+        let (app, _server) = setup().await;
+        open_parent_then_recommendation(&app, false);
+        app.content.meta_details_repository.load("movie", "tt1000001");
+        assert_parent_keeps_custom_poster(&app);
+    }
 }

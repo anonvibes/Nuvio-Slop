@@ -544,6 +544,22 @@ mod parser_tests {
     }
 
     #[test]
+    fn parsed_torrent_and_external_streams_are_classified() {
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        let torrent = one(json!({"url": format!("torrent://{hash}"), "name": "1080p"}));
+        assert!(torrent.is_torrent_stream());
+        assert_eq!(torrent.playable_direct_url(), None);
+        assert_eq!(torrent.p2p_info_hash().as_deref(), Some(hash));
+
+        let page = "https://megogo.net/ua/search-extended?query=Barbie";
+        let external = one(json!({"externalUrl": page, "name": "Watch on Megogo"}));
+        assert_eq!(external.playable_direct_url(), None);
+        assert_eq!(external.external_open_url().as_deref(), Some(page));
+        assert!(external.should_open_externally());
+        assert!(external.is_selectable_for_playback(false));
+    }
+
+    #[test]
     fn stream_type_is_normalized() {
         let typed = one(json!({"url": "https://cdn.example.invalid/playlist?token=abc", "type": " HLS "}));
         assert_eq!(typed.stream_type.as_deref(), Some("hls"));

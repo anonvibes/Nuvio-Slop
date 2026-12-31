@@ -372,3 +372,67 @@ pub fn register_bridges(app: &Arc<App>, bridge: &Bridge) {
         });
     }
 }
+
+/// StreamSelectionBridgeTest.kt and StreamUnicodeProjectionTest.kt
+#[cfg(test)]
+mod selection_bridge_tests {
+    use super::*;
+    use crate::library::DownloadStreamFilterMode;
+    use crate::testing::test_app;
+
+    #[tokio::test]
+    async fn switching_quality_reads_the_mode_field_and_returns_the_updated_snapshot() {
+        let app = test_app(None);
+        for (mode, expected) in [
+            ("data_saver", DownloadStreamFilterMode::DATA_SAVER),
+            ("best_quality", DownloadStreamFilterMode::BEST_QUALITY),
+            ("DATA_SAVER", DownloadStreamFilterMode::DATA_SAVER),
+        ] {
+            let result = app.core.bridge.call("streams.downloadFilter.set", json!({"mode": mode})).await.expect("set");
+            assert_eq!(result["downloadFilterMode"], json!(mode.to_lowercase()));
+            assert!(app.streams.streams_repository.ui_state.with(|s| s.download_filter_mode) == expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_modes_are_rejected_without_changing_selection() {
+        let app = test_app(None);
+        let original = app.streams.streams_repository.ui_state.with(|s| s.download_filter_mode);
+        for payload in [json!({}), json!({"mode": null}), json!({"mode": 3}), json!({"mode": {}}), json!({"mode": "invalid"})] {
+            let error = app.core.bridge.call("streams.downloadFilter.set", payload).await.expect_err("rejected");
+            assert_eq!(error.code, "INVALID_ARGUMENT");
+            assert!(app.streams.streams_repository.ui_state.with(|s| s.download_filter_mode) == original);
+        }
+    }
+
+    #[tokio::test]
+    async fn null_addon_filter_still_selects_all_providers() {
+        let app = test_app(None);
+        let result = app.core.bridge.call("streams.filter.set", json!({"addonId": null})).await.expect("set");
+        assert_eq!(result.get("selectedAddonId"), Some(&Value::Null));
+    }
+
+    fn described(description: String) -> StreamItem {
+        serde_json::from_value(json!({
+            "addonName": "Test", "addonId": "addon:test",
+            "description": description, "url": "https://example.test/video",
+        }))
+        .expect("stream")
+    }
+
+    /// Rust strings cannot hold half a surrogate pair, so the Kotlin encoding checks have nothing to add.
+    #[tokio::test]
+    async fn description_truncation_cannot_cut_an_emoji_in_half() {
+        let app = test_app(None);
+        let stream = described(format!("{}\u{1F3A4} more", "x".repeat(239)));
+        assert_eq!(present_stream(&app, "test", &stream)["description"], json!("x".repeat(239)));
+    }
+
+    #[tokio::test]
+    async fn complete_emoji_at_the_length_boundary_is_preserved() {
+        let app = test_app(None);
+        let description = format!("{}\u{1F3A4}", "x".repeat(238));
+        let stream = described(format!("{description} more"));
+        assert_eq!(present_stream(&app, "test", &stream)["description"], json!(description));
+    }
+}

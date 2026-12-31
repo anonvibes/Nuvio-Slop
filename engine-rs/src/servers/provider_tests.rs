@@ -1,5 +1,5 @@
 //! Ports of the Kotlin server tests that use FakeServerProvider.kt: ServerCatalog, ServerMatcher, ServerPlayback,
-//! ServerSync, ServerTitleLookup (the cases that need no injected clock or metadata), ServerTokenRenewal,
+//! ServerSync, ServerTitleLookup, ServerTokenRenewal,
 //! ServerUserStateProjection and ServerWatched. Nothing leaves this machine: the provider is in memory and TMDB is
 //! pointed at a FakeServer.
 
@@ -35,6 +35,8 @@ struct Fake {
     index_requests: AtomicUsize,
     title_lookup: Option<TitleLookup>,
     slow_library: Option<&'static str>,
+    /// Kotlin's titleLookup answering null: without a name the title can't be looked up.
+    lookup_needs_name: bool,
     lookup_delay_ms: u64,
     title_queries: Mutex<Vec<ServerTitleQuery>>,
     episodes: HashMap<(i32, i32), ServerEpisode>,
@@ -271,6 +273,9 @@ impl ServerProvider for Fake {
     ) -> ServerResult<Option<Vec<ServerIndexEntry>>> {
         let Some(lookup) = &self.title_lookup else { return Ok(None) };
         self.title_queries.lock().push(query.clone());
+        if self.lookup_needs_name && query.name.is_none() {
+            return Ok(None);
+        }
         if self.slow_library == Some(library.id.as_str()) {
             tokio::time::sleep(Duration::from_secs(20)).await;
         }
@@ -1516,4 +1521,217 @@ async fn stops_writing_after_a_failed_batch() {
     assert_eq!(failed_ids, ["ep1", "ep7", "ep8"]);
     let written: BTreeSet<String> = provider.played_changes.lock().iter().map(|(id, _)| id.clone()).collect();
     assert_eq!(written, (1..=6).map(|i| format!("ep{i}")).collect::<BTreeSet<_>>());
+}
+
+// ServerTitleLookupTest, the cases with an injected clock or injected metadata.
+
+fn below() -> MetaDetails {
+    let mut meta: MetaDetails =
+        serde_json::from_value(json!({ "id": "tt0078788", "type": "series", "name": "Below" })).unwrap();
+    meta.release_info = Some("2025".into());
+    meta
+}
+
+fn name_provider() -> Arc<Fake> {
+    Arc::new(Fake {
+        indexed_ids: indexed(&[(SHOW_ID, wanted())]),
+        episodes: HashMap::from([
+            ((1, 3), ServerEpisode { item_id: "ep3".into(), premiere_date: None }),
+            ((1, 4), ServerEpisode { item_id: "ep4".into(), premiere_date: None }),
+        ]),
+        title_lookup: lookup(|_| vec![found(SHOW_ID, wanted(), Some(2025))]),
+        lookup_needs_name: true,
+        ..Default::default()
+    })
+}
+
+fn cached(world: &World, meta: &Arc<Mutex<Option<MetaDetails>>>) {
+    let meta = meta.clone();
+    world.app.servers.server_matcher.test_seams.lock().cached_meta = Some(Arc::new(move || meta.lock().clone()));
+}
+
+fn fetching(world: &World, delay: Duration, answer: Option<MetaDetails>) -> Arc<Mutex<Vec<(String, String)>>> {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    world.app.servers.server_matcher.test_seams.lock().fetch_meta = Some(Arc::new(move |kind: String, id: String| -> futures::future::BoxFuture<'static, Option<MetaDetails>> {
+        seen.lock().push((kind, id));
+        let answer = answer.clone();
+        Box::pin(async move {
+            tokio::time::sleep(delay).await;
+            answer
+        })
+    }));
+    asked
+}
+
+fn advance(world: &World, by: i64) {
+    world.app.servers.server_matcher.test_seams.lock().clock_offset_ms += by;
+}
+
+fn episode_request(world: &World, video_id: &str) -> MatchRequest {
+    let request = world.app.servers.server_matcher.request("series", video_id, None, None).expect("request");
+    MatchRequest { ids: wanted(), ..request }
+}
+
+#[tokio::test]
+async fn cached_lookups_expire_after_ten_minutes() {
+    let world = world().await;
+    let provider = Arc::new(Fake { title_lookup: lookup(|_| vec![found("42", wanted(), None)]), ..Default::default() });
+    let connection = world.fake(&provider);
+    let matcher = &world.app.servers.server_matcher;
+    let movie = movie_request(wanted(), None);
+    matcher.match_items(&connection, &movie, false).await.unwrap();
+    matcher.match_items(&connection, &movie, false).await.unwrap();
+    assert_eq!(provider.title_queries.lock().len(), 1);
+    advance(&world, 600_001);
+    matcher.match_items(&connection, &movie, false).await.unwrap();
+    assert_eq!(provider.title_queries.lock().len(), 2);
+}
+
+#[tokio::test]
+async fn remembers_the_show_after_cached_details_disappear() {
+    let world = world().await;
+    let meta = Arc::new(Mutex::new(Some(below())));
+    cached(&world, &meta);
+    let asked = fetching(&world, Duration::ZERO, None);
+    let provider = name_provider();
+    let connection = world.fake(&provider);
+    let matcher = &world.app.servers.server_matcher;
+
+    let third = episode_request(&world, "tt0078788:1:3");
+    assert_eq!(matcher.match_items(&connection, &third, false).await.unwrap(), vec![item_ref(FAKE, "ep3")]);
+    *meta.lock() = None;
+    let fourth = episode_request(&world, "tt0078788:1:4");
+    assert_eq!(fourth.name.as_deref(), Some("Below"));
+    assert_eq!(fourth.year, Some(2025));
+    assert_eq!(matcher.match_items(&connection, &fourth, false).await.unwrap(), vec![item_ref(FAKE, "ep4")]);
+    assert_eq!(provider.title_queries.lock().len(), 1);
+    advance(&world, 600_001);
+    matcher.match_items(&connection, &fourth, false).await.unwrap();
+    assert_eq!(provider.title_queries.lock().len(), 2);
+    assert_eq!(provider.index_requests.load(Ordering::SeqCst), 0);
+    assert!(asked.lock().is_empty(), "Name should be remembered");
+}
+
+#[tokio::test]
+async fn fetches_missing_details_and_reuses_the_name_for_later_episodes() {
+    let world = world().await;
+    cached(&world, &Arc::new(Mutex::new(None)));
+    let asked = fetching(&world, Duration::ZERO, Some(below()));
+    let provider = name_provider();
+    let connection = world.fake(&provider);
+    let matcher = &world.app.servers.server_matcher;
+
+    let third = episode_request(&world, "tt0078788:1:3");
+    assert_eq!(third.name, None);
+    assert_eq!(matcher.match_items(&connection, &third, false).await.unwrap(), vec![item_ref(FAKE, "ep3")]);
+    let fourth = episode_request(&world, "tt0078788:1:4");
+    assert_eq!(fourth.name.as_deref(), Some("Below"));
+    assert_eq!(matcher.match_items(&connection, &fourth, false).await.unwrap(), vec![item_ref(FAKE, "ep4")]);
+    assert_eq!(*asked.lock(), vec![("series".to_string(), "tt0078788".to_string())]);
+    assert_eq!(provider.title_queries.lock().len(), 2);
+    assert_eq!(provider.index_requests.load(Ordering::SeqCst), 0);
+}
+
+fn fourth_episode() -> MatchRequest {
+    MatchRequest {
+        kind: ServerMediaKind::Series,
+        season: Some(1),
+        episode: Some(4),
+        ..movie_request(wanted(), None)
+    }
+}
+
+#[tokio::test]
+async fn slow_metadata_falls_back_after_three_seconds() {
+    let world = world().await;
+    cached(&world, &Arc::new(Mutex::new(None)));
+    fetching(&world, Duration::from_secs(20), Some(below()));
+    let provider = name_provider();
+    let connection = world.fake(&provider);
+
+    let started = std::time::Instant::now();
+    let matched = world.app.servers.server_matcher.match_items(&connection, &fourth_episode(), false).await.unwrap();
+
+    assert_eq!(matched, vec![item_ref(FAKE, "ep4")]);
+    assert!(started.elapsed() >= Duration::from_secs(3) && started.elapsed() < Duration::from_secs(10));
+    assert_eq!(provider.index_requests.load(Ordering::SeqCst), 1);
+}
+
+/// Kotlin cancellationDoesNotStartAnIndex: here a cancelled caller is a dropped future.
+#[tokio::test]
+async fn cancellation_does_not_start_an_index() {
+    let world = world().await;
+    cached(&world, &Arc::new(Mutex::new(None)));
+    let asked = fetching(&world, Duration::from_secs(20), Some(below()));
+    let provider = name_provider();
+    let connection = world.fake(&provider);
+    let request = fourth_episode();
+
+    tokio::select! {
+        _ = world.app.servers.server_matcher.match_items(&connection, &request, false) => panic!("finished without details"),
+        _ = async {
+            while asked.lock().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        } => {}
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    assert_eq!(provider.index_requests.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn missing_or_failed_metadata_uses_the_index() {
+    let world = world().await;
+    cached(&world, &Arc::new(Mutex::new(None)));
+    let provider = name_provider();
+    let connection = world.fake(&provider);
+    let matcher = &world.app.servers.server_matcher;
+    let blank = MetaDetails { name: " ".into(), ..below() };
+    // A failed fetch is None here.
+    for answer in [None, Some(blank)] {
+        matcher.clear();
+        fetching(&world, Duration::ZERO, answer);
+        let matched = matcher.match_items(&connection, &fourth_episode(), false).await.unwrap();
+        assert_eq!(matched, vec![item_ref(FAKE, "ep4")]);
+    }
+    assert_eq!(provider.index_requests.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn passes_the_cached_original_title_to_the_provider() {
+    let world = world().await;
+    world.app.servers.server_matcher.test_seams.lock().original_title = Some(Arc::new(|id: i64, kind: ServerMediaKind| {
+        assert_eq!(id, 28);
+        assert_eq!(kind, ServerMediaKind::Movie);
+        Some("Original".into())
+    }));
+    let provider = Arc::new(Fake { title_lookup: lookup(|_| Vec::new()), ..Default::default() });
+    let connection = world.fake(&provider);
+    let request = movie_request(both("tt0078788", 28), Some("Localized"));
+
+    world.app.servers.server_matcher.match_items(&connection, &request, false).await.unwrap();
+
+    let queries = provider.title_queries.lock();
+    assert_eq!(queries.len(), 1);
+    assert_eq!(queries[0].original_name.as_deref(), Some("Original"));
+    assert_eq!(provider.index_requests.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn clear_discards_remembered_names_and_lookups() {
+    let world = world().await;
+    let meta = Arc::new(Mutex::new(Some(below())));
+    cached(&world, &meta);
+    let provider = name_provider();
+    let connection = world.fake(&provider);
+    let matcher = &world.app.servers.server_matcher;
+    let request = episode_request(&world, "tt0078788:1:4");
+    matcher.match_items(&connection, &request, false).await.unwrap();
+    *meta.lock() = None;
+    matcher.clear();
+    assert_eq!(episode_request(&world, "tt0078788:1:4").name, None);
+    matcher.match_items(&connection, &request, false).await.unwrap();
+    assert_eq!(provider.title_queries.lock().len(), 2);
 }

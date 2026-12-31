@@ -12,7 +12,7 @@ use tokio::sync::watch;
 use crate::app::App;
 use crate::bridge::{BridgeError, Params};
 use crate::core::{Core, StateFlow};
-use crate::tracking::TrackingProviderId;
+use crate::tracking::{TrackingLibrarySorter, TrackingProviderId};
 
 use super::cloud_library_models::{CloudLibraryFile, CloudLibraryItem, CloudLibraryPlaybackTargetLookupResult};
 use super::library_display_settings::{
@@ -215,6 +215,11 @@ fn order_receivers(app: &App, (source, types, sort): &OrderQuery) -> Vec<OrderRe
     let Some(sorter) = app.tracking.tracking_provider_registry.library_provider(provider).and_then(|p| p.list_sorter()) else {
         return Vec::new();
     };
+    sorter_receivers(&*sorter, types, *sort)
+}
+
+/// Kotlin `observeLibraryProviderOrders`: one order flow per list, none for sorts done on this device.
+fn sorter_receivers(sorter: &dyn TrackingLibrarySorter, types: &[String], sort: LibrarySortOption) -> Vec<OrderReceiver> {
     let mut receivers: Vec<OrderReceiver> = Vec::new();
     for key in types {
         if receivers.iter().any(|(k, _)| k == key) {
@@ -222,16 +227,27 @@ fn order_receivers(app: &App, (source, types, sort): &OrderQuery) -> Vec<OrderRe
         }
         let flow = match sort {
             LibrarySortOption::ADDED_DESC | LibrarySortOption::ADDED_ASC => {
-                sorter.observe_added_order(key, *sort == LibrarySortOption::ADDED_DESC)
+                sorter.observe_added_order(key, sort == LibrarySortOption::ADDED_DESC)
             }
             LibrarySortOption::RELEASED_DESC | LibrarySortOption::RELEASED_ASC => {
-                sorter.observe_release_order(key, *sort == LibrarySortOption::RELEASED_DESC)
+                sorter.observe_release_order(key, sort == LibrarySortOption::RELEASED_DESC)
             }
             _ => return Vec::new(),
         };
         receivers.push((key.clone(), flow.subscribe()));
     }
     receivers
+}
+
+/// The ranks of the orders received so far.
+fn ranks_from(receivers: &mut [OrderReceiver]) -> ProviderOrders {
+    receivers
+        .iter_mut()
+        .filter_map(|(key, rx)| {
+            let keys = rx.borrow_and_update().clone()?;
+            Some((key.clone(), keys.into_iter().enumerate().map(|(index, item)| (item, index as i32)).collect()))
+        })
+        .collect()
 }
 
 /// The sorter's failure flag, for queries that use a provider order.
@@ -265,13 +281,7 @@ async fn run_order_observer(app: Arc<App>) {
             if app.library.library_extras_bridge.orders_failed.swap(failed, Ordering::SeqCst) != failed {
                 app.library.library_extras_bridge.changes.modify(|n| *n += 1);
             }
-            let orders: ProviderOrders = receivers
-                .iter_mut()
-                .filter_map(|(key, rx)| {
-                    let keys = rx.borrow_and_update().clone()?;
-                    Some((key.clone(), keys.into_iter().enumerate().map(|(index, item)| (item, index as i32)).collect()))
-                })
-                .collect();
+            let orders = ranks_from(&mut receivers);
             if published.as_ref() != Some(&orders) {
                 published = Some(orders.clone());
                 let bridge = &app.library.library_extras_bridge;
@@ -306,5 +316,114 @@ async fn run_order_observer(app: Arc<App>) {
                 break;
             }
         }
+    }
+}
+
+/// Kotlin `LibraryProviderOrdersTest`. Its last two cases (a failing flow, cancelling on a sort change) are
+/// properties of Kotlin flows: here the sorter raises `order_failure` and the receivers are simply dropped.
+#[cfg(test)]
+mod provider_order_tests {
+    use super::*;
+    use crate::library::library_models::{LibraryItem, LibrarySection};
+
+    const FIRST: &str = "mdblist:list:7";
+    const SECOND: &str = "mdblist:list:8";
+
+    type Order = Option<Vec<String>>;
+
+    #[derive(Default)]
+    struct Sorter {
+        added: Mutex<HashMap<String, StateFlow<Order>>>,
+        release: Mutex<HashMap<bool, Vec<String>>>,
+        requested: Mutex<Vec<(String, bool)>>,
+    }
+
+    impl TrackingLibrarySorter for Sorter {
+        fn observe_added_order(&self, list_key: &str, descending: bool) -> StateFlow<Order> {
+            self.requested.lock().push((list_key.to_string(), descending));
+            self.added.lock().get(list_key).expect("Unexpected request").clone()
+        }
+        fn observe_release_order(&self, list_key: &str, descending: bool) -> StateFlow<Order> {
+            self.requested.lock().push((list_key.to_string(), descending));
+            StateFlow::new(Some(self.release.lock().get(&descending).expect("Unexpected request").clone()))
+        }
+    }
+
+    fn items() -> Vec<LibraryItem> {
+        [("1", "movie", "Zulu"), ("1", "series", "Alpha"), ("2", "movie", "Bravo")]
+            .into_iter()
+            .map(|(id, kind, name)| {
+                serde_json::from_value(json!({"id": id, "type": kind, "name": name, "savedAtEpochMs": 0})).expect("item")
+            })
+            .collect()
+    }
+    fn keys() -> Vec<String> {
+        items().iter().map(crate::library::library_display_settings::library_display_item_key).collect()
+    }
+    fn reversed() -> Vec<String> {
+        keys().into_iter().rev().collect()
+    }
+    fn section(key: &str) -> LibrarySection {
+        LibrarySection { r#type: key.to_string(), display_title: key.to_string(), items: items() }
+    }
+    fn names(section: &LibrarySection) -> Vec<&str> {
+        section.items.iter().map(|i| i.name.as_str()).collect()
+    }
+
+    #[test]
+    fn title_and_provider_sorts_do_not_request_remote_added_orders() {
+        let sorter = Sorter::default();
+        let lists = vec![FIRST.to_string()];
+        for option in [LibrarySortOption::DEFAULT, LibrarySortOption::TITLE_ASC, LibrarySortOption::TITLE_DESC] {
+            assert!(ranks_from(&mut sorter_receivers(&sorter, &lists, option)).is_empty());
+        }
+        assert!(ranks_from(&mut sorter_receivers(&sorter, &[], LibrarySortOption::ADDED_DESC)).is_empty());
+        assert!(sorter.requested.lock().is_empty());
+    }
+
+    #[test]
+    fn release_sorts_use_the_provider_release_order_in_both_directions() {
+        let sorter = Sorter::default();
+        sorter.release.lock().extend([(true, reversed()), (false, keys())]);
+        let sections = vec![section(FIRST)];
+        for (option, expected) in [
+            (LibrarySortOption::RELEASED_DESC, ["Bravo", "Alpha", "Zulu"]),
+            (LibrarySortOption::RELEASED_ASC, ["Zulu", "Alpha", "Bravo"]),
+        ] {
+            let orders = ranks_from(&mut sorter_receivers(&sorter, &[FIRST.to_string()], option));
+            let sorted = sort_library_sections(&sections, option, LibrarySourceMode::Mdblist, &orders);
+            assert_eq!(names(&sorted[0]), expected);
+        }
+        let directions: Vec<bool> = sorter.requested.lock().iter().map(|(_, d)| *d).collect();
+        assert_eq!(directions, [true, false]);
+    }
+
+    #[test]
+    fn horizontal_lists_each_use_their_own_server_order_without_added_timestamps() {
+        let sorter = Sorter::default();
+        sorter.added.lock().insert(FIRST.to_string(), StateFlow::new(Some(keys())));
+        sorter.added.lock().insert(SECOND.to_string(), StateFlow::new(Some(reversed())));
+        let lists = [FIRST.to_string(), SECOND.to_string()];
+        let orders = ranks_from(&mut sorter_receivers(&sorter, &lists, LibrarySortOption::ADDED_DESC));
+        assert_eq!(orders.len(), 2);
+        let sections = vec![section(FIRST), section(SECOND)];
+        let sorted = sort_library_sections(&sections, LibrarySortOption::ADDED_DESC, LibrarySourceMode::Mdblist, &orders);
+        assert_eq!(names(&sorted[0]), ["Zulu", "Alpha", "Bravo"]);
+        assert_eq!(names(&sorted[1]), ["Bravo", "Alpha", "Zulu"]);
+        assert_eq!(*sorter.requested.lock(), [(FIRST.to_string(), true), (SECOND.to_string(), true)]);
+    }
+
+    #[test]
+    fn active_orders_update_when_the_provider_refreshes_its_cache() {
+        let sorter = Sorter::default();
+        let flow = StateFlow::new(Some(keys()));
+        sorter.added.lock().insert(FIRST.to_string(), flow.clone());
+        let mut receivers = sorter_receivers(&sorter, &[FIRST.to_string()], LibrarySortOption::ADDED_ASC);
+        let first_key = keys()[0].clone();
+        assert_eq!(ranks_from(&mut receivers)[FIRST].get(&first_key), Some(&0));
+        flow.set(Some(reversed()));
+        assert_eq!(ranks_from(&mut receivers)[FIRST].get(&first_key), Some(&2));
+        flow.set(None);
+        assert!(ranks_from(&mut receivers).is_empty());
     }
 }

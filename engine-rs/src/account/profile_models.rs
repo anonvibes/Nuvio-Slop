@@ -107,3 +107,15 @@ pub fn parse_hex_color(hex: &str) -> u32 {
     };
     parsed.map(|v| v as u32).unwrap_or(DEFAULT)
 }
+
+/// ProfileAddonLinksTest: old profile caches decode without a link.
+#[cfg(test)]
+mod old_cache_tests {
+    use super::*;
+
+    #[test]
+    fn old_profile_caches_decode_without_a_link() {
+        let decoded: NuvioProfile = serde_json::from_str(r#"{"profile_index":2}"#).expect("profile");
+        assert_eq!(decoded.addon_sync_profile_id, None);
+    }
+}

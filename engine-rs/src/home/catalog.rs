@@ -467,3 +467,7 @@ mod tests {
         assert!(supports_pagination(&catalog));
     }
 }
+
+#[cfg(test)]
+#[path = "catalog_tests.rs"]
+mod ported_tests;

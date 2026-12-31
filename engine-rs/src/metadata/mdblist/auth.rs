@@ -13,6 +13,10 @@ pub const AUTH_STORE: &str = "nuvio_mdblist_auth";
 
 /// Kotlin `MdbListConfig.CLIENT_ID` (local.properties `MDBLIST_CLIENT_ID`). Empty when local.properties has no such key.
 pub fn client_id() -> &'static str {
+    #[cfg(test)]
+    if let Some(id) = super::test_support::client_id() {
+        return id;
+    }
     option_env!("NUVIO_CFG_MDBLIST_CLIENT_ID").unwrap_or("")
 }
 

@@ -489,3 +489,46 @@ pub fn kids_tmdb_proxy_url(profile: Option<&NuvioProfile>) -> Option<String> {
 pub fn normalize_language(value: Option<&str>) -> String {
     value.map(|v| v.trim().replace('_', "-")).unwrap_or_default()
 }
+
+/// TmdbTransportTest.kt
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_pinned_https_kids_screen_origin_gets_a_proxy_url() {
+        let id = "A".repeat(43);
+        let profile = |enabled: bool, service: Option<&str>, config: Option<&str>| NuvioProfile {
+            profile_index: 2,
+            kids_enabled: enabled,
+            kids_service_url: service.map(str::to_string),
+            kids_config_id: config.map(str::to_string),
+            ..Default::default()
+        };
+        let url = |p: NuvioProfile| kids_tmdb_proxy_url(Some(&p));
+        let origin = Some("https://kids-screen.vercel.app");
+        assert_eq!(
+            url(profile(true, origin, Some(&id))),
+            Some(format!("https://kids-screen.vercel.app/v1/configurations/{id}/tmdb"))
+        );
+        // A synced custom service address must never receive a Nuvio session token.
+        for service in [
+            Some("https://evil.example"),
+            Some("https://kids-screen.vercel.app.evil.example"),
+            Some("http://kids-screen.vercel.app"),
+            Some("https://kids-screen.vercel.app/path"),
+            Some("https://kids-screen.vercel.app?next=https://evil.example"),
+            Some("https://user:pass@kids-screen.vercel.app"),
+            Some("https://kids-screen.vercel.app:8443"),
+            None,
+        ] {
+            assert_eq!(url(profile(true, service, Some(&id))), None, "{service:?}");
+        }
+        assert_eq!(url(profile(false, origin, Some(&id))), None);
+        let bad = "!".repeat(43);
+        for config in [None, Some("short"), Some(bad.as_str())] {
+            assert_eq!(url(profile(true, origin, config)), None);
+        }
+        assert_eq!(kids_tmdb_proxy_url(None), None);
+    }
+}

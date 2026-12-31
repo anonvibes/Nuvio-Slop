@@ -232,6 +232,12 @@ async fn prepare_addon_copy(
             Some(target) => require_profile(app, target)?.kids_enabled,
             None => false,
         };
+    rows = select_copied_addons(rows, &urls, kids)?;
+    Ok(Some(rows))
+}
+
+/// Kotlin `ProfilesBridge.selectCopiedAddons`.
+fn select_copied_addons(mut rows: Vec<AddonRow>, urls: &[String], kids: bool) -> Result<Vec<AddonRow>, BridgeError> {
     if urls.iter().any(|url| !rows.iter().any(|row| &row.url == url)) {
         return Err(invalid("Source add-ons changed. Reload the selection and try again"));
     }
@@ -242,7 +248,7 @@ async fn prepare_addon_copy(
             && (!kids || !crate::content::is_kids_conflicting_addon(row))
             && seen.insert(row.url.clone())
     });
-    Ok(Some(rows))
+    Ok(rows)
 }
 
 async fn create(app: &Arc<App>, params: &Params) -> BridgeResult {
@@ -858,5 +864,53 @@ mod tests {
             let answer = bridge.call("appearance.setNavigationLayout", json!({ "layout": layout })).await.unwrap();
             assert_eq!(answer["navigationLayout"], layout);
         }
+    }
+}
+
+/// Kotlin `ProfileAddonCopyTest`.
+#[cfg(test)]
+mod addon_copy_tests {
+    use super::*;
+
+    fn row(url: &str, name: &str, enabled: bool, sort_order: i32) -> AddonRow {
+        AddonRow { url: url.to_string(), name: Some(name.to_string()), enabled, sort_order }
+    }
+    fn rows() -> Vec<AddonRow> {
+        vec![
+            row("https://second/manifest.json", "Second", false, 2),
+            row("https://first/manifest.json", "First", true, 0),
+            row("https://omit/manifest.json", "Omit", true, 1),
+        ]
+    }
+    fn urls(rows: &[AddonRow]) -> Vec<String> {
+        rows.iter().map(|r| r.url.clone()).collect()
+    }
+
+    #[test]
+    fn selection_preserves_source_order_configuration_and_enabled_state() {
+        let all = rows();
+        let wanted = urls(&[all[0].clone(), all[1].clone(), all[0].clone()]);
+        let selected = select_copied_addons(all.clone(), &wanted, false).expect("selection");
+        assert_eq!(selected, [all[1].clone(), all[0].clone()]);
+    }
+
+    #[test]
+    fn empty_selection_copies_nothing_rather_than_everything() {
+        assert!(select_copied_addons(rows(), &[], false).expect("selection").is_empty());
+    }
+
+    #[test]
+    fn rejects_removed_or_unrecognized_addon_urls() {
+        assert!(select_copied_addons(rows(), &["https://missing/manifest.json".to_string()], false).is_err());
+    }
+
+    #[test]
+    fn kids_copies_reject_conflicting_catalogs_even_when_requested() {
+        let mut all = rows();
+        all.push(row("https://v3-cinemeta.strem.io/manifest.json", "Cinemeta", true, 0));
+        all.push(row("https://aiometadata.elfhosted.com/stremio/config/manifest.json", "AIOMetadata", true, 0));
+        let mut expected = rows();
+        expected.sort_by_key(|r| r.sort_order);
+        assert_eq!(select_copied_addons(all.clone(), &urls(&all), true).expect("selection"), expected);
     }
 }

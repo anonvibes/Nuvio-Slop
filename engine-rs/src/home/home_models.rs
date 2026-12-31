@@ -570,3 +570,7 @@ mod tests {
         assert_eq!(filter_released_items(&kept, today, now).len(), 3);
     }
 }
+
+#[cfg(test)]
+#[path = "home_models_tests.rs"]
+mod ported_tests;

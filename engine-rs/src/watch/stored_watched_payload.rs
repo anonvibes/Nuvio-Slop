@@ -8,10 +8,10 @@ use super::watched_models::{watched_item_key, WatchedItem};
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredWatchedItemEntry {
-    #[serde(default)] pub season: Option<i32>,
-    #[serde(default)] pub episode: Option<i32>,
-    #[serde(default)] pub video_id: Option<String>,
-    #[serde(default)] pub marked_at_epoch_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub season: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub episode: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub video_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero")] pub marked_at_epoch_ms: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -20,46 +20,51 @@ pub struct StoredWatchedItemGroup {
     pub id: String,
     #[serde(rename = "type")] pub r#type: String,
     pub name: String,
-    #[serde(default)] pub poster: Option<String>,
-    #[serde(default)] pub release_info: Option<String>,
-    #[serde(default)] pub tracking_provider_id: Option<String>,
-    #[serde(default)] pub tracking_provider_item_id: Option<String>,
-    #[serde(default)] pub tracking_source_url: Option<String>,
-    #[serde(default)] pub entries: Vec<StoredWatchedItemEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub poster: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub release_info: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub tracking_provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub tracking_provider_item_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub tracking_source_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub entries: Vec<StoredWatchedItemEntry>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredWatchedAliasGroup {
     #[serde(rename = "type")] pub r#type: String,
-    #[serde(default)] pub ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub ids: Vec<String>,
     /// Kotlin `Map<Int, List<Int>>` (JSON object with string keys).
-    #[serde(default)] pub seasons: BTreeMap<i32, Vec<i32>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")] pub seasons: BTreeMap<i32, Vec<i32>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredProviderWatchedPayload {
-    #[serde(default)] pub items: Vec<WatchedItem>,
-    #[serde(default)] pub item_groups: Vec<StoredWatchedItemGroup>,
-    #[serde(default)] pub fully_watched_series_keys: BTreeSet<String>,
-    #[serde(default)] pub extra_watched_keys: BTreeSet<String>,
-    #[serde(default)] pub extra_watched_key_groups: Vec<StoredWatchedAliasGroup>,
-    #[serde(default)] pub dirty_watched_keys: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub items: Vec<WatchedItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub item_groups: Vec<StoredWatchedItemGroup>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")] pub fully_watched_series_keys: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")] pub extra_watched_keys: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub extra_watched_key_groups: Vec<StoredWatchedAliasGroup>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")] pub dirty_watched_keys: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredWatchedPayload {
-    #[serde(default)] pub items: Vec<WatchedItem>,
-    #[serde(default)] pub fully_watched_series_keys: BTreeSet<String>,
-    #[serde(default)] pub expanded_sibling_keys: BTreeSet<String>,
-    #[serde(default)] pub last_successful_push_epoch_ms: i64,
-    #[serde(default)] pub delta_cursor_event_id: i64,
-    #[serde(default)] pub delta_initialized: bool,
-    #[serde(default)] pub dirty_watched_keys: BTreeSet<String>,
-    #[serde(default)] pub pending_deletes: Vec<WatchedItem>,
-    #[serde(default)] pub provider_payloads: BTreeMap<String, StoredProviderWatchedPayload>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub items: Vec<WatchedItem>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")] pub fully_watched_series_keys: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")] pub expanded_sibling_keys: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "is_zero")] pub last_successful_push_epoch_ms: i64,
+    #[serde(default, skip_serializing_if = "is_zero")] pub delta_cursor_event_id: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub delta_initialized: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")] pub dirty_watched_keys: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub pending_deletes: Vec<WatchedItem>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")] pub provider_payloads: BTreeMap<String, StoredProviderWatchedPayload>,
+}
+
+/// Kotlin saves with `encodeDefaults = false`, which keeps the payload under the restore limit.
+fn is_zero(value: &i64) -> bool {
+    *value == 0
 }
 
 pub fn compact_provider_watched_items(items: &[WatchedItem]) -> Vec<StoredWatchedItemGroup> {
@@ -290,4 +295,66 @@ mod tests {
         let restored = expand_extra_watched_keys(&compact_extra_watched_keys(&keys));
         assert_eq!(restored, keys.into_iter().collect::<BTreeSet<_>>());
     }
+
+    #[test]
+    fn compact_snapshots_avoid_the_growth_of_expanded_aliases() {
+        let mut items = Vec::new();
+        for show in 0..10 {
+            for season in 1..=10 {
+                for episode in 1..=10 {
+                    items.push(WatchedItem {
+                        id: format!("tt{show:07}"),
+                        r#type: "series".into(),
+                        name: format!("Show {show}"),
+                        poster: None,
+                        release_info: None,
+                        season: Some(season),
+                        episode: Some(episode),
+                        video_id: None,
+                        tracking_provider_id: None,
+                        tracking_provider_item_id: None,
+                        tracking_source_url: None,
+                        marked_at_epoch_ms: 1_000 + i64::from(episode - 1),
+                    });
+                }
+            }
+        }
+        let mut extra = BTreeSet::new();
+        for item in &items {
+            let show: i32 = item.id.trim_start_matches("tt").parse().expect("index");
+            let ids = [
+                item.id.clone(),
+                format!("tmdb:{}", show + 100),
+                format!("tvdb:{}", show + 200),
+                format!("trakt:{}", show + 300),
+                format!("show-{show}"),
+            ];
+            let stored = watched_item_key(&item.r#type, &item.id, item.season, item.episode);
+            for r#type in crate::watch::watched_item_type_aliases(&item.r#type) {
+                for id in &ids {
+                    let key = watched_item_key(&r#type, id, item.season, item.episode);
+                    if key != stored {
+                        extra.insert(key);
+                    }
+                }
+            }
+        }
+        let keys: Vec<String> = extra.iter().cloned().collect();
+        let legacy =
+            StoredProviderWatchedPayload { items: items.clone(), extra_watched_keys: extra.clone(), ..Default::default() };
+        let compact = StoredProviderWatchedPayload {
+            item_groups: compact_provider_watched_items(&items),
+            extra_watched_key_groups: compact_extra_watched_keys(&keys),
+            ..Default::default()
+        };
+        let legacy_size = serde_json::to_string(&legacy).expect("encode").len();
+        let compact_size = serde_json::to_string(&compact).expect("encode").len();
+
+        let restored = expand_provider_watched_items(&compact.item_groups);
+        assert_eq!(restored.len(), items.len());
+        assert!(items.iter().all(|item| restored.contains(item)));
+        assert_eq!(expand_extra_watched_keys(&compact.extra_watched_key_groups), extra);
+        assert!(compact_size * 8 < legacy_size, "compact={compact_size} legacy={legacy_size}");
+    }
+
 }

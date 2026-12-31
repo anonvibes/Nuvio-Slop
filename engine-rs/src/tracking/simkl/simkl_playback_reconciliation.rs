@@ -47,7 +47,7 @@ impl SimklHiddenContentIndex {
         Self {
             source: snapshot.entries.clone(),
             preference,
-            canonical_identity_keys: canonical.iter().map(|c| c.to_lowercase()).collect(),
+            canonical_identity_keys: canonical.iter().map(|c| fold_ignore_case(c)).collect(),
             canonical_content_ids: canonical,
             external_identity_keys: external,
         }
@@ -58,7 +58,7 @@ impl SimklHiddenContentIndex {
     }
 
     pub fn contains(&self, content_id: &str) -> bool {
-        self.canonical_identity_keys.contains(&content_id.to_lowercase())
+        self.canonical_identity_keys.contains(&fold_ignore_case(content_id))
             || identity_keys(&parse_tracking_external_ids(Some(content_id)))
                 .iter()
                 .any(|k| self.external_identity_keys.contains(k))
@@ -67,7 +67,7 @@ impl SimklHiddenContentIndex {
 
 fn identity_keys(ids: &TrackingExternalIds) -> Vec<String> {
     let text = |prefix: &str, v: &Option<String>| {
-        v.as_ref().filter(|s| !s.trim().is_empty()).map(|s| format!("{prefix}:{}", s.to_lowercase()))
+        v.as_ref().filter(|s| !s.trim().is_empty()).map(|s| format!("{prefix}:{}", fold_ignore_case(s)))
     };
     let number = |prefix: &str, v: Option<i64>| v.map(|v| format!("{prefix}:{v}"));
     [
@@ -379,5 +379,121 @@ mod tests {
         let snapshot = snapshot(Vec::new(), vec![episode_playback(show(), 1, 5, BEFORE)]);
 
         assert_eq!(snapshot, reconcile(&snapshot));
+    }
+}
+
+/// SimklHiddenContentIndexTest.kt, without the case that counts how often the list is read.
+#[cfg(test)]
+mod hidden_index_tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    fn preference() -> SimklAnimeIdPreference {
+        SimklAnimeIdPreference::from_storage(None)
+    }
+
+    fn media(ids: Value) -> SimklMedia {
+        SimklMedia { ids: ids.as_object().cloned().expect("ids"), ..Default::default() }
+    }
+
+    fn entry(status: Option<SimklListStatus>, ids: Value) -> SimklLibraryEntry {
+        SimklLibraryEntry { status, show: Some(media(ids)), ..Default::default() }
+    }
+
+    fn snapshot(entries: Vec<SimklLibraryEntry>) -> SimklSyncSnapshot {
+        SimklSyncSnapshot { entries, ..Default::default() }
+    }
+
+    fn index(snapshot: &SimklSyncSnapshot) -> SimklHiddenContentIndex {
+        SimklHiddenContentIndex::build(snapshot, preference())
+    }
+
+    fn scanned(snapshot: &SimklSyncSnapshot, content_id: &str) -> bool {
+        snapshot
+            .entries
+            .iter()
+            .any(|e| hides_continue_watching(e.status) && matches_content_id(e, content_id, preference()))
+    }
+
+    #[test]
+    fn hidden_index_preserves_scan_matching_for_every_status_and_external_id_alias() {
+        let ids = json!({
+            "imdb": "tt1234567", "tmdb": "00123", "tvdb": "00SeriesI", "simkl_id": "00456",
+            "mal": "00789", "anidb": "00101", "anilist": "00202", "kitsu": "00303"
+        });
+        let matching = [
+            "tt1234567", "TT1234567", " tt1234567:1:2 ", "IMDB:TT1234567:1:2",
+            "tmdb:123", "TMDB:000123:1:2", "tmdb:+123",
+            "tvdb:00SeriesI", "TVDB:00seriesı:1:2", "tvdb:00seriesİ",
+            "simkl:456", "SIMKL:000456:1:2", "simkl:+456",
+            "mal:789", "MAL:000789:3", "anidb:101", "ANIDB:00101:3",
+            "anilist:202", "ANILIST:00202:3", "kitsu:303", "KITSU:00303:3",
+        ];
+        let unmatched = [
+            "", "123", "456", "trakt:456", "tt7654321", "imdb:1234567",
+            "tmdb:456", "tvdb:SeriesI", "mal:303", "kitsu:789", "simkl:invalid",
+        ];
+        let mut statuses: Vec<Option<SimklListStatus>> = SimklListStatus::ENTRIES.into_iter().map(Some).collect();
+        statuses.push(None);
+        for status in statuses {
+            let mut anime = entry(status, ids.clone());
+            anime.media_type = SimklMediaType::Anime;
+            let library = snapshot(vec![
+                anime,
+                SimklLibraryEntry { status: Some(SimklListStatus::Dropped), ..Default::default() },
+            ]);
+            let built = index(&library);
+            let hidden = matches!(status, Some(SimklListStatus::OnHold) | Some(SimklListStatus::Dropped));
+            for id in matching.iter().chain(unmatched.iter()) {
+                assert_eq!(built.contains(id), scanned(&library, id), "{status:?}: {id}");
+            }
+            for id in matching {
+                assert_eq!(built.contains(id), hidden, "{status:?}: {id}");
+            }
+            for id in unmatched {
+                assert!(!built.contains(id), "{status:?}: {id}");
+            }
+        }
+    }
+
+    #[test]
+    fn canonical_ids_retain_exact_matching_when_their_external_value_cannot_be_parsed() {
+        let library = snapshot(vec![
+            entry(Some(SimklListStatus::Dropped), json!({ "tmdb": "invalid-id" })),
+            entry(Some(SimklListStatus::OnHold), json!({ "imdb": "tt7654321:custom" })),
+        ]);
+        let built = index(&library);
+        for id in [
+            "tmdb:invalid-id", "TMDB:INVALID-ID", "tmdb:invalid-id:1:2", " tmdb:invalid-id ",
+            "tt7654321:custom", "TT7654321:CUSTOM", "imdb:tt7654321:custom", "tt7654321",
+        ] {
+            assert_eq!(built.contains(id), scanned(&library, id), "{id}");
+        }
+        assert!(built.contains("TMDB:INVALID-ID"));
+        assert!(!built.contains("imdb:tt7654321:custom"));
+    }
+
+    #[test]
+    fn new_snapshots_replace_hidden_status_and_profile_identities() {
+        let hidden = |id: &str| entry(Some(SimklListStatus::Dropped), json!({ "imdb": id }));
+        let dropped = snapshot(vec![hidden("tt1234567")]);
+        let built = index(&dropped);
+        assert!(built.contains("tt1234567"));
+        assert!(built.is_current(&dropped, preference()));
+
+        let mut watching = dropped.clone();
+        watching.entries[0].status = Some(SimklListStatus::Watching);
+        assert!(!built.is_current(&watching, preference()));
+        assert!(!index(&watching).contains("tt1234567"));
+        assert!(index(&watching).canonical_content_ids.is_empty());
+
+        let mut on_hold = watching.clone();
+        on_hold.entries[0].status = Some(SimklListStatus::OnHold);
+        assert!(index(&on_hold).contains("tt1234567"));
+
+        let other_profile = snapshot(vec![hidden("tt7654321")]);
+        assert!(!index(&other_profile).contains("tt1234567"));
+        assert!(index(&other_profile).contains("tt7654321"));
+        assert!(!index(&SimklSyncSnapshot::default()).contains("tt7654321"));
     }
 }

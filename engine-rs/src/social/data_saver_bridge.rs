@@ -162,3 +162,7 @@ pub fn snapshot(app: &Arc<App>) -> Value {
         "showUnknownSizeStreams": rules.show_unknown_size_streams,
     })
 }
+
+#[cfg(test)]
+#[path = "data_saver_bridge_tests.rs"]
+mod tests;

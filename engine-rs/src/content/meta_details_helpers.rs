@@ -541,7 +541,6 @@ impl MetaDetails {
         watched_keys: &BTreeSet<String>,
         allow_rewatch: bool,
     ) -> Option<SeriesPrimaryAction> {
-        let content = self.content_ref();
         let mut effective: Vec<WatchedItem> = watched_items
             .iter()
             .filter(|w| w.r#type.eq_ignore_ascii_case(&self.type_) && w.id.eq_ignore_ascii_case(&self.id))
@@ -576,6 +575,30 @@ impl MetaDetails {
                 }
             }
         }
+        self.series_primary_action_for(
+            self.content_ref(),
+            entries,
+            &effective,
+            today_iso_date,
+            prefer_furthest_episode,
+            show_unaired_next_up,
+            allow_rewatch,
+        )
+    }
+
+    /// The overload that is told which content the entries belong to (an add-on may know the show under
+    /// another id).
+    #[allow(clippy::too_many_arguments)]
+    fn series_primary_action_for(
+        &self,
+        content: WatchingContentRef,
+        entries: &[WatchProgressEntry],
+        effective: &[WatchedItem],
+        today_iso_date: &str,
+        prefer_furthest_episode: bool,
+        show_unaired_next_up: bool,
+        allow_rewatch: bool,
+    ) -> Option<SeriesPrimaryAction> {
         let episodes: Vec<_> = self
             .videos
             .iter()
@@ -625,15 +648,15 @@ impl MetaDetails {
         )
     }
 
-    pub fn grouped_episodes_for_display(&self) -> BTreeMap<i32, Vec<MetaVideo>> {
+    pub fn grouped_episodes_for_display(&self) -> GroupedEpisodes {
         let numbered = self.sorted_playable_episodes();
-        let mut out: BTreeMap<i32, Vec<MetaVideo>> = BTreeMap::new();
+        let mut out = GroupedEpisodes::default();
         if !numbered.is_empty() {
             for video in numbered {
-                out.entry(normalize_season_number(video.season)).or_default().push(video);
+                out.push(normalize_season_number(video.season), video);
             }
         } else if self.type_ != "series" && !self.videos.is_empty() {
-            out.insert(normalize_season_number(None), self.videos.clone());
+            out.0.push((normalize_season_number(None), self.videos.clone()));
         }
         out
     }
@@ -927,6 +950,33 @@ mod parser_tests {
     }
 
     #[test]
+    fn a_null_placeholder_in_the_poster_list_is_read_by_the_episode_seasons() {
+        let posters = |list: &[Option<&str>], seasons: &[i32]| {
+            let videos: Vec<Value> = seasons
+                .iter()
+                .enumerate()
+                .map(|(index, season)| {
+                    json!({"id": format!("show:{season}:{index}"), "title": "Episode", "season": season, "episode": index})
+                })
+                .collect();
+            show(json!({"app_extras": {"seasonPosters": list}, "videos": videos}))
+                .season_posters
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        let expect = |seasons: &[i32]| -> Vec<(i32, String)> {
+            seasons.iter().map(|s| (*s, format!("season-{s}.jpg"))).collect()
+        };
+        let (one, two, three) = (Some("season-1.jpg"), Some("season-2.jpg"), Some("season-3.jpg"));
+        assert_eq!(posters(&[None, one, two, three], &[1, 2, 3]), expect(&[1, 2, 3]));
+        assert_eq!(posters(&[None, one, None, three], &[1, 2, 3]), expect(&[1, 3]));
+        assert_eq!(posters(&[None, two, three], &[1, 2, 3]), expect(&[2, 3]));
+        assert_eq!(posters(&[None, two], &[]), expect(&[2]));
+        assert_eq!(posters(&[one, three], &[3, 1, 3]), expect(&[1, 3]));
+        assert_eq!(posters(&[one, two, three], &[1, 2]), expect(&[1, 2, 3]));
+    }
+
+    #[test]
     fn certifications_are_deduplicated_and_fall_back() {
         for (raw, expected) in [
             ("PG / PG / PG / PG / PG", "PG"), ("PG / pg / PG-13 / PG / PG-13", "PG / PG-13"),
@@ -950,7 +1000,7 @@ mod parser_tests {
     }
 }
 
-/// Kotlin `SeriesPlaybackResolverTest` (the explicit-content overload is not ported).
+/// Kotlin `SeriesPlaybackResolverTest`.
 #[cfg(test)]
 mod series_resolver_tests {
     use super::*;
@@ -1004,6 +1054,23 @@ mod series_resolver_tests {
     }
 
     #[test]
+    fn explicit_content_is_used_when_the_meta_id_is_an_alias() {
+        let meta = show(
+            vec![video("s4e14", 4, 14, "2026-03-01"), video("s4e15", 4, 15, "2026-03-08")],
+            None,
+        );
+        let mut entry = progress("tmdb:98765:4:14", 4, 14, 10_000, 10_000);
+        entry.parent_meta_id = "tmdb:98765".to_string();
+        entry.is_completed = true;
+        entry.last_updated_epoch_ms = 100;
+        let content = WatchingContentRef { r#type: "series".to_string(), id: "tmdb:98765".to_string() };
+        let action = meta.series_primary_action_for(content, &[entry], &[], TODAY, true, false, false).expect("action");
+        assert_eq!(action.label, "Next Up • S4 E15");
+        assert_eq!(action.video_id, "tmdb:98765:4:15");
+        assert_eq!((action.season_number, action.episode_number), (Some(4), Some(15)));
+    }
+
+    #[test]
     fn a_manual_mark_leads_to_the_next_episode() {
         let meta = show(three(), None);
         assert_eq!(action(&meta, &[], &[watched(1, 2, 123)], true, false), expect("Next Up • S1 E3", "show:1:3", None));
@@ -1054,5 +1121,53 @@ mod series_resolver_tests {
         let marks = [watched(2, 2, 300)];
         assert_eq!(action(&meta, &resume, &marks, true, false), expect("Resume S2 E4", "show:2:4", Some(15_000)));
         assert_eq!(action(&meta, &resume, &marks, false, false), expect("Next Up • S2 E3", "show:2:3", None));
+    }
+}
+
+/// Seasons in the order they are first seen (Kotlin's `groupBy` map): viewing order, specials last.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GroupedEpisodes(Vec<(i32, Vec<MetaVideo>)>);
+
+impl GroupedEpisodes {
+    fn push(&mut self, season: i32, video: MetaVideo) {
+        match self.0.iter_mut().find(|(s, _)| *s == season) {
+            Some((_, videos)) => videos.push(video),
+            None => self.0.push((season, vec![video])),
+        }
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &i32> {
+        self.0.iter().map(|(season, _)| season)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl std::ops::Index<&i32> for GroupedEpisodes {
+    type Output = Vec<MetaVideo>;
+
+    fn index(&self, season: &i32) -> &Vec<MetaVideo> {
+        &self.0.iter().find(|(s, _)| s == season).expect("no such season").1
+    }
+}
+
+#[cfg(test)]
+mod grouped_episodes_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn specials_are_listed_after_the_numbered_seasons() {
+        let meta: MetaDetails = serde_json::from_value(json!({ "id": "show", "type": "series", "name": "Show", "videos": [
+            { "id": "special", "title": "Special", "season": 0, "episode": 1 },
+            { "id": "s2", "title": "Two", "season": 2, "episode": 1 },
+            { "id": "s1", "title": "One", "season": 1, "episode": 1 },
+        ] }))
+        .expect("meta");
+        let grouped = meta.grouped_episodes_for_display();
+        assert_eq!(grouped.keys().copied().collect::<Vec<_>>(), vec![1, 2, SPECIALS_SEASON_NUMBER]);
+        assert_eq!(grouped[&SPECIALS_SEASON_NUMBER][0].id, "special");
     }
 }

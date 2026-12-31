@@ -110,6 +110,9 @@ pub struct SiloProvider {
     client: SiloClient,
     state: Mutex<State>,
     pub(crate) artwork: SiloArtworkRefresher,
+    /// Tests set the time here; None is the real clock.
+    #[cfg(test)]
+    pub(crate) test_now: Mutex<Option<i64>>,
 }
 
 fn failed() -> ServerException {
@@ -201,7 +204,21 @@ fn needs_seekable_route(plan: &PlanWire) -> bool {
 
 impl SiloProvider {
     pub fn new(core: Arc<Core>) -> Self {
-        Self { client: SiloClient::new(core), state: Default::default(), artwork: Default::default() }
+        Self {
+            client: SiloClient::new(core),
+            state: Default::default(),
+            artwork: Default::default(),
+            #[cfg(test)]
+            test_now: Default::default(),
+        }
+    }
+
+    fn now(&self) -> i64 {
+        #[cfg(test)]
+        if let Some(now) = *self.test_now.lock() {
+            return now;
+        }
+        now_millis()
     }
 
     // Sign-in
@@ -231,7 +248,7 @@ impl SiloProvider {
     }
 
     pub async fn start_code(&self, server: &SiloServer) -> ServerResult<SiloCode> {
-        let started_at = now_millis();
+        let started_at = self.now();
         let name: String = self.client.device_name().chars().take(DEVICE_NAME_MAX).collect();
         let body = json!({ "device_name": name, "device_platform": self.client.platform() });
         let reply: DeviceStartWire =
@@ -272,7 +289,7 @@ impl SiloProvider {
                 poll_after_ms,
             }),
             "approved" => match reply.tokens {
-                Some(tokens) => Ok(SiloCodeStatus::Approved { tokens: to_tokens(tokens)? }),
+                Some(tokens) => Ok(SiloCodeStatus::Approved { tokens: to_tokens(tokens, self.now())? }),
                 None => ended(SiloCodeEnd::Used),
             },
             "denied" => ended(SiloCodeEnd::Denied),
@@ -296,7 +313,7 @@ impl SiloProvider {
         let body = json!({ "username": username.trim(), "password": password });
         let reply: TokenPairWire =
             self.send_for(Method::POST, &server.address, LOGIN_PATH, Some(&body), Vec::new()).await?;
-        let tokens = to_tokens(reply)?;
+        let tokens = to_tokens(reply, self.now())?;
         self.check_usable(server, &tokens).await?;
         Ok(tokens)
     }
@@ -737,12 +754,11 @@ fn moved_expiry(code: &SiloCode, server_expires_at: Option<&str>) -> i64 {
     }
 }
 
-fn to_tokens(reply: TokenPairWire) -> ServerResult<SiloTokens> {
+fn to_tokens(reply: TokenPairWire, issued_at: i64) -> ServerResult<SiloTokens> {
     if reply.access_token.trim().is_empty() || reply.refresh_token.trim().is_empty() {
         return Err(failed());
     }
     let account = reply.user.ok_or_else(failed)?;
-    let issued_at = now_millis();
     log::add_secret(&reply.access_token);
     log::add_secret(&reply.refresh_token);
     Ok(SiloTokens {
@@ -1209,7 +1225,7 @@ impl ServerProvider for SiloProvider {
         } else {
             RENEW_BEFORE_MS
         };
-        now_millis() >= credential.access_expires_at_ms - half_life.max(RENEW_BEFORE_MS)
+        self.now() >= credential.access_expires_at_ms - half_life.max(RENEW_BEFORE_MS)
     }
 
     /// A new token pair, unless the server ended the sign-in or wants a PIN profile checked again: renewing can't fix
@@ -1223,7 +1239,7 @@ impl ServerProvider for SiloProvider {
             return Ok(None);
         }
         let Some(credential) = credential_or_none(&session.token) else { return Ok(None) };
-        let started_at = now_millis();
+        let started_at = self.now();
         let body = json!({ "refresh_token": credential.refresh });
         let address = &session.connection.address;
         let reply: TokenPairWire =
@@ -1286,3 +1302,7 @@ impl ServerProvider for SiloProvider {
         credential_or_none(previous).map(|c| c.synced_at_ms) != credential_or_none(renewed).map(|c| c.synced_at_ms)
     }
 }
+
+#[cfg(test)]
+#[path = "silo_provider_tests.rs"]
+mod tests;

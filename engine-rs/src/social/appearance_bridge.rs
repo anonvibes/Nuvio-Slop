@@ -548,3 +548,7 @@ fn parse_color(value: &Value) -> Result<i32, BridgeError> {
     }
     i32::from_str_radix(hex, 16).map_err(|_| invalid("Color must be a six digit hexadecimal string"))
 }
+
+#[cfg(test)]
+#[path = "appearance_bridge_tests.rs"]
+mod tests;

@@ -217,6 +217,24 @@ mod tests {
         assert_eq!(published[2]["loading"], false);
     }
 
+    /// Port of KidsBridgeTest.detailsShowTheVerifiedTitleBeforeRelatedTitlesAreChecked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn details_show_the_verified_title_before_related_titles_are_checked() {
+        let service = kids_service().await;
+        let app = kids_app(&service.url, "details-first");
+        let details = json!({
+            "media": { "type": "movie", "id": "tmdb:31", "name": "Main", "poster": null },
+            "related": [{ "type": "movie", "id": "tmdb:32", "name": "Related", "poster": null }],
+        });
+        let published = RefCell::new(Vec::<Value>::new());
+        publish_details(&app, &details, &|| true, &mut |view| published.borrow_mut().push(view));
+        let published = published.into_inner();
+        assert_eq!(published.len(), 2);
+        assert_eq!(published[0]["media"]["name"], "Main");
+        assert_eq!(published[0]["related"].as_array().map(Vec::len), Some(0), "an unchecked related title is never shown");
+        assert_eq!(published[1]["related"].as_array().map(Vec::len), Some(1));
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_superseded_profile_or_snapshot_stops_before_checking_another_batch() {
         let service = kids_service().await;

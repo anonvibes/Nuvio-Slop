@@ -186,18 +186,76 @@ struct State {
     tasks: Vec<tokio::task::AbortHandle>,
 }
 
+/// What Kotlin passes to the matcher's constructor, for tests to replace.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct TestSeams {
+    pub cached_meta: Option<Arc<dyn Fn() -> Option<MetaDetails> + Send + Sync>>,
+    pub fetch_meta:
+        Option<Arc<dyn Fn(String, String) -> futures::future::BoxFuture<'static, Option<MetaDetails>> + Send + Sync>>,
+    pub original_title: Option<Arc<dyn Fn(i64, ServerMediaKind) -> Option<String> + Send + Sync>>,
+    pub clock_offset_ms: i64,
+}
+
 /// Kotlin `ServerMatcher.shared` is this instance (`app.servers.server_matcher`).
 pub struct ServerMatcher {
     core: Arc<Core>,
     state: Mutex<State>,
+    #[cfg(test)]
+    pub(crate) test_seams: Mutex<TestSeams>,
 }
 
 impl ServerMatcher {
     pub fn new(core: Arc<Core>) -> Self {
-        Self { core, state: Mutex::new(State::default()) }
+        Self {
+            core,
+            state: Mutex::new(State::default()),
+            #[cfg(test)]
+            test_seams: Default::default(),
+        }
+    }
+
+    fn now(&self) -> i64 {
+        let now = now_millis();
+        #[cfg(test)]
+        let now = now + self.test_seams.lock().clock_offset_ms;
+        now
+    }
+
+    fn cached_original_title(&self, tmdb_id: i64, kind: ServerMediaKind) -> Option<String> {
+        #[cfg(test)]
+        {
+            let seam = self.test_seams.lock().original_title.clone();
+            if let Some(seam) = seam {
+                return seam(tmdb_id, kind);
+            }
+        }
+        self.core
+            .app()
+            .metadata
+            .tmdb_metadata_service
+            .cached_original_title(&tmdb_id.to_string(), kind.content_type())
+    }
+
+    async fn fetch_meta(&self, kind: &str, id: &str) -> Option<MetaDetails> {
+        #[cfg(test)]
+        {
+            let seam = self.test_seams.lock().fetch_meta.clone();
+            if let Some(seam) = seam {
+                return seam(kind.to_string(), id.to_string()).await;
+            }
+        }
+        self.core.app().content.meta_details_repository.fetch(kind, id, true).await
     }
 
     fn cached_meta(&self, kind: &str, id: &str) -> Option<MetaDetails> {
+        #[cfg(test)]
+        {
+            let seam = self.test_seams.lock().cached_meta.clone();
+            if let Some(seam) = seam {
+                return seam();
+            }
+        }
         self.core.app().content.meta_details_repository.peek(kind, id)
     }
 
@@ -307,13 +365,7 @@ impl ServerMatcher {
         let libraries = connection.selected_libraries(request.kind);
         let original = ids
             .tmdb
-            .and_then(|id| {
-                self.core
-                    .app()
-                    .metadata
-                    .tmdb_metadata_service
-                    .cached_original_title(&id.to_string(), request.kind.content_type())
-            })
+            .and_then(|id| self.cached_original_title(id, request.kind))
             .filter(|t| !t.trim().is_empty());
         let query = ServerTitleQuery {
             ids: ids.clone(),
@@ -355,7 +407,7 @@ impl ServerMatcher {
     ) -> ServerResult<Option<Vec<String>>> {
         let key = LookupKey { connection_id: connection.id.clone(), kind, query: query.clone() };
         let revision = self.revision();
-        let now = now_millis();
+        let now = self.now();
         let lookup = {
             let mut state = self.state.lock();
             let cached = remove_entry(&mut state.lookups, &key).filter(|l| {
@@ -390,10 +442,9 @@ impl ServerMatcher {
     }
 
     async fn fetch_title_name(&self, request: &MatchRequest) -> Option<TitleName> {
-        let app = self.core.app();
         let meta = tokio::time::timeout(
             Duration::from_millis(META_WAIT_MS),
-            app.content.meta_details_repository.fetch(request.kind.content_type(), &request.parent_id, true),
+            self.fetch_meta(request.kind.content_type(), &request.parent_id),
         )
         .await
         .ok()??;
@@ -445,7 +496,7 @@ impl ServerMatcher {
     ) -> watch::Receiver<Outcome<Arc<LibraryIndex>>> {
         let key = format!("{}:{}", connection.id, library.id);
         let revision = self.revision();
-        let now = now_millis();
+        let now = self.now();
         let mut state = self.state.lock();
         if let Some(existing) = state.indexes.get(&key) {
             if !force_refresh

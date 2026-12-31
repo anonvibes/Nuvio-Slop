@@ -240,6 +240,11 @@ impl SearchHistoryRepository {
     }
 }
 
+/// Kotlin `canReuseRequestState`: the state on screen already answers this request.
+fn can_reuse_request_state(force_refresh: bool, key: &str, cached_key: Option<&str>) -> bool {
+    !force_refresh && cached_key == Some(key)
+}
+
 pub(crate) fn apply_search_history_entry(current: &[String], query: &str, limit: usize) -> Vec<String> {
     let mut out = vec![query.to_string()];
     for existing in current {
@@ -470,7 +475,7 @@ impl SearchRepository {
                 target.connection.selected_libraries(target.kind).iter().map(|l| l.id.clone()).collect();
             key.push_str(&format!("|server:{}:{}:{}", target.connection.id, target.kind.content_type(), libraries.join(",")));
         }
-        if !force_refresh && jobs.last_request_key.as_ref() == Some(&key) {
+        if can_reuse_request_state(force_refresh, &key, jobs.last_request_key.as_deref()) {
             return;
         }
         jobs.last_request_key = Some(key.clone());
@@ -857,3 +862,7 @@ mod tests {
         assert_eq!(key(None, None), Some("first"));
     }
 }
+
+#[cfg(test)]
+#[path = "search_tests.rs"]
+mod ported_tests;

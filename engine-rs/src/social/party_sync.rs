@@ -151,19 +151,28 @@ pub struct PartyClock {
 
 impl PartyClock {
     pub fn now_ms(&self) -> i64 {
+        self.now_ms_at(Instant::now())
+    }
+
+    fn now_ms_at(&self, now: Instant) -> i64 {
         match self.anchor {
-            Some((server, mark)) => server + mark.elapsed().as_millis() as i64,
+            Some((server, mark)) => server + now.duration_since(mark).as_millis() as i64,
             None => crate::core::time::now_millis(),
         }
     }
 
     pub fn add_sample(&mut self, server_ms: i64, sent_at: Instant) {
-        let round_trip = sent_at.elapsed().as_millis() as i64;
+        self.add_sample_at(server_ms, sent_at, Instant::now());
+    }
+
+    /// `add_sample` with the time of the reply given (tests).
+    fn add_sample_at(&mut self, server_ms: i64, sent_at: Instant, now: Instant) {
+        let round_trip = now.duration_since(sent_at).as_millis() as i64;
         if self.best_round_trip_ms.is_some_and(|best| round_trip > best) {
             return;
         }
         self.best_round_trip_ms = Some(round_trip);
-        self.anchor = Some((server_ms + round_trip / 2, Instant::now()));
+        self.anchor = Some((server_ms + round_trip / 2, now));
     }
 
     pub fn reset(&mut self) {
@@ -286,3 +295,7 @@ mod tests {
         assert_eq!(action_of(Some(&first), &playback(2, "a", false, 10_000, 1.5, 1_000_500)), Some(PartyAction::Speed));
     }
 }
+
+#[cfg(test)]
+#[path = "party_sync_tests.rs"]
+mod ported_tests;

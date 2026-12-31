@@ -1148,3 +1148,70 @@ impl StreamsRepository {
         self.ui_state.set(Self::fresh_state(&app));
     }
 }
+
+/// StreamSearchSessionsRaceTest.kt. Its other case, a cancelled request reaching the session lock late,
+/// cannot happen here: `search` is not a suspension point, so a cancelled caller never calls it.
+#[cfg(test)]
+mod search_race_tests {
+    use super::*;
+    use crate::servers::{ServerStreamSource, StreamLoader};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    use tokio::sync::watch;
+
+    fn targets(loads: Arc<AtomicUsize>, gate: watch::Receiver<bool>) -> StreamSearchTargets {
+        let loader: StreamLoader = Arc::new(move || {
+            let (loads, mut gate) = (loads.clone(), gate.clone());
+            Box::pin(async move {
+                loads.fetch_add(1, Ordering::SeqCst);
+                gate.wait_for(|open| *open).await?;
+                let stream: StreamItem = serde_json::from_value(serde_json::json!({
+                    "name": "1080p", "url": "https://example.com/s4e5.mkv",
+                    "addonName": "Server", "addonId": "server:test",
+                }))?;
+                Ok(vec![stream])
+            })
+        });
+        StreamSearchTargets {
+            type_: "series".into(),
+            video_id: "tt3596174:4:5".into(),
+            season: Some(4),
+            episode: Some(5),
+            stream_addons: Vec::new(),
+            server_sources: vec![ServerStreamSource::new("server:test".into(), "Server".into(), false, loader)],
+            plugin_provider_groups: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_search_replaced_before_any_result_follows_its_replacement() {
+        let app = crate::testing::test_app(None);
+        let sessions = &app.streams.stream_search_sessions;
+        let loads = Arc::new(AtomicUsize::new(0));
+        let (first_gate, first) = watch::channel(false);
+        let (_open_gate, open) = watch::channel(true);
+
+        let mut viewer = sessions.search(1, targets(loads.clone(), first), true);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while loads.load(Ordering::SeqCst) < 1 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("first search started");
+        // Another screen refreshes the same title: the first search is dropped.
+        let refreshed = sessions.search(1, targets(loads.clone(), open), true).recv().await.expect("refreshed");
+
+        let results = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut results = Vec::new();
+            while let Some(completion) = viewer.recv().await {
+                results.push(completion);
+            }
+            results
+        })
+        .await
+        .expect("viewer finished");
+        assert_eq!(results, [refreshed]);
+        let _ = first_gate.send(true);
+    }
+}

@@ -53,6 +53,7 @@ impl Resolution {
 struct Entry {
     source_url: String,
     started: Instant,
+    budget: Duration,
     resolution: Arc<Resolution>,
     task: tokio::task::AbortHandle,
     consumed: bool,
@@ -72,8 +73,9 @@ pub fn start(core: Arc<Core>, source_url: &str, has_request_headers: bool, resum
     let started = Instant::now();
     let resolution = Arc::new(Resolution::default());
     let target = resolution.clone();
+    let budget = resolve_budget();
     let task = tokio::spawn(async move {
-        let resolved = resolve(&core, url, started).await;
+        let resolved = resolve(&core, url, started, budget).await;
         target.complete(resolved.as_ref().map(|(url, _)| url.to_string()));
         let Some((url, size)) = resolved else {
             crate::core::log::line("DesktopDiagnostics", "stream_warmup_unresolved");
@@ -84,6 +86,7 @@ pub fn start(core: Arc<Core>, source_url: &str, has_request_headers: bool, resum
     *CURRENT.lock() = Some(Entry {
         source_url: source_url.to_string(),
         started,
+        budget,
         resolution,
         task: task.abort_handle(),
         consumed: false,
@@ -99,16 +102,16 @@ pub fn source_for_player(source_url: &str) -> String {
             Some(entry) if entry.source_url == source_url && !entry.consumed => {
                 // Single use: a later reload of the same source goes through the add-on as before.
                 entry.consumed = true;
-                Some((entry.started, entry.resolution.clone()))
+                Some((entry.started, entry.budget, entry.resolution.clone()))
             }
             _ => None,
         }
     };
-    let Some((started, resolution)) = found else { return source_url.to_string() };
+    let Some((started, budget, resolution)) = found else { return source_url.to_string() };
     if started.elapsed() > ENTRY_LIFETIME {
         return source_url.to_string();
     }
-    match resolution.wait_until(started + RESOLVE_BUDGET) {
+    match resolution.wait_until(started + budget) {
         Some(resolved) if resolved != source_url => {
             crate::core::log::line("DesktopDiagnostics", "stream_warmup_used");
             resolved
@@ -123,6 +126,27 @@ pub fn cancel() {
     previous.resolution.complete(None);
 }
 
+/// Tests serve from this computer and shorten the wait; the app never does either.
+#[cfg(not(test))]
+fn loopback_allowed() -> bool {
+    false
+}
+
+#[cfg(not(test))]
+fn resolve_budget() -> Duration {
+    RESOLVE_BUDGET
+}
+
+#[cfg(test)]
+fn loopback_allowed() -> bool {
+    tests::ALLOW_LOOPBACK.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn resolve_budget() -> Duration {
+    tests::BUDGET.with(std::cell::Cell::get).unwrap_or(RESOLVE_BUDGET)
+}
+
 fn eligible_url(value: &str) -> Option<url::Url> {
     let url = url::Url::parse(value).ok()?;
     let host = url.host_str()?.to_lowercase();
@@ -133,14 +157,14 @@ fn eligible_url(value: &str) -> Option<url::Url> {
         || host.starts_with("127.")
         || host == "0.0.0.0";
     let web = matches!(url.scheme(), "http" | "https");
-    (web && !loopback && url.username().is_empty() && url.password().is_none()).then_some(url)
+    (web && (!loopback || loopback_allowed()) && url.username().is_empty() && url.password().is_none()).then_some(url)
 }
 
 /// Follows redirects with a one-byte range request; returns the final address and the file size.
-async fn resolve(core: &Core, start: url::Url, started: Instant) -> Option<(url::Url, Option<i64>)> {
+async fn resolve(core: &Core, start: url::Url, started: Instant, budget: Duration) -> Option<(url::Url, Option<i64>)> {
     let mut url = start;
     for _ in 0..=MAX_REDIRECTS {
-        let remaining = RESOLVE_BUDGET.checked_sub(started.elapsed()).filter(|d| !d.is_zero())?;
+        let remaining = budget.checked_sub(started.elapsed()).filter(|d| !d.is_zero())?;
         let response = core
             .http
             .raw()
