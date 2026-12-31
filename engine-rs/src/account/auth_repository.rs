@@ -11,6 +11,8 @@ const KEY_HAD_ACCOUNT_SESSION: &str = "had_account_session";
 const KEY_SIGNED_OUT_NOTICE: &str = "signed_out_notice";
 const KEY_ANONYMOUS_USER_ID: &str = "anonymous_user_id";
 const KEY_LAST_ACCOUNT_USER_ID: &str = "last_account_user_id";
+/// The server that id belongs to: the same person has another id on another server.
+const KEY_LAST_ACCOUNT_SERVER: &str = "last_account_server";
 const SIGNED_OUT_NOTICE: &str = "You have been signed out of Nuvio. Please sign in again.";
 
 #[derive(Default)]
@@ -56,6 +58,24 @@ impl AuthRepository {
         self.store().get_string(KEY_ANONYMOUS_USER_ID)
     }
 
+    fn server_url(&self) -> String {
+        self.core.supabase.endpoint().map(|endpoint| endpoint.url).unwrap_or_default()
+    }
+
+    /// The last account signed in on the current server. None when nothing was saved yet, or the saved
+    /// id is from another server (the Kotlin app, which shares the folder, may have switched).
+    fn last_account_here(&self) -> Option<String> {
+        if self.store().get_string(KEY_LAST_ACCOUNT_SERVER) != Some(self.server_url()) {
+            return None;
+        }
+        self.store().get_string(KEY_LAST_ACCOUNT_USER_ID)
+    }
+
+    fn remember_account(&self, user_id: &str) {
+        self.store().put_string(KEY_LAST_ACCOUNT_USER_ID, Some(user_id));
+        self.store().put_string(KEY_LAST_ACCOUNT_SERVER, Some(&self.server_url()));
+    }
+
     pub fn initialize(&self) {
         {
             let mut inner = self.inner.lock();
@@ -98,7 +118,8 @@ impl AuthRepository {
         let email = session.email().map(str::to_string);
         // The wipe for a lost sign-in is skipped when this run never saw it (above). Saved data must
         // still not pass to another account, so wipe it here when a different one signs in.
-        let previous = self.store().get_string(KEY_LAST_ACCOUNT_USER_ID);
+        // With nothing saved for this server the data is kept: it may be what the Kotlin app made.
+        let previous = self.last_account_here();
         if !user_id.is_empty() && previous.is_some_and(|previous| previous != user_id) {
             self.inner.lock().validated_remote_user_id = None;
             local_account_data_cleaner::wipe(&self.core.app());
@@ -106,7 +127,7 @@ impl AuthRepository {
             self.core.supabase.import_session(session.clone());
         }
         if !user_id.is_empty() {
-            self.store().put_string(KEY_LAST_ACCOUNT_USER_ID, Some(&user_id));
+            self.remember_account(&user_id);
         }
         // An expired login that cannot be renewed yet still opens the account.
         let session_pending = session
@@ -253,7 +274,7 @@ impl AuthRepository {
         self.core.supabase.clear_session();
         if let Some(other) = other {
             // The Kotlin app has signed someone else in: the shared folder is theirs now, so keep it.
-            self.store().put_string(KEY_LAST_ACCOUNT_USER_ID, Some(&other));
+            self.remember_account(&other);
             self.inner.lock().validated_remote_user_id = None;
             self.state.set(AuthState::Unauthenticated);
             return;
@@ -354,6 +375,8 @@ fn is_deleted_account_error(error: &anyhow::Error) -> bool {
 
 #[cfg(test)]
 mod account_switch_tests {
+    use crate::account::AuthState;
+    use crate::core::config::ServerEndpoint;
     use crate::core::Session;
 
     fn session(user: &str) -> Session {
@@ -386,5 +409,49 @@ mod account_switch_tests {
         // A new run finds no sign-in, keeps the data, then someone else signs in.
         auth.on_session(Some(session("second")));
         assert_eq!(kept(), None);
+    }
+
+    #[tokio::test]
+    async fn saved_data_is_kept_at_the_first_recorded_sign_in() {
+        let app = crate::testing::test_app(None);
+        let kept = || app.core.storage.store("nuvio_switch_test").get_string("key");
+        app.core.storage.store("nuvio_switch_test").put_string("key", Some("the old app's data"));
+        app.account.auth_repository.on_session(Some(session("first")));
+        assert_eq!(kept().as_deref(), Some("the old app's data"));
+    }
+
+    #[tokio::test]
+    async fn saved_data_is_kept_when_the_other_app_switched_server() {
+        let app = crate::testing::test_app(Some("http://127.0.0.1:1"));
+        let auth = &app.account.auth_repository;
+        let kept = || app.core.storage.store("nuvio_switch_test").get_string("key");
+        auth.on_session(Some(session("first")));
+        app.core.storage.store("nuvio_switch_test").put_string("key", Some("first's data"));
+        // This engine never saw the switch: it just starts on the other server.
+        app.core.supabase.set_endpoint(Some(ServerEndpoint::new("http://127.0.0.1:2", "test-key"))).expect("endpoint");
+        auth.on_session(Some(session("first-on-other-server")));
+        assert_eq!(kept().as_deref(), Some("first's data"));
+        // On that same server a different account is someone else.
+        auth.on_session(Some(session("second")));
+        assert_eq!(kept(), None);
+    }
+
+    #[tokio::test]
+    async fn another_accounts_saved_sign_in_and_data_survive_a_rejected_one() {
+        let app = crate::testing::test_app(None);
+        let auth = &app.account.auth_repository;
+        let kept = || app.core.storage.store("nuvio_switch_test").get_string("key");
+        app.core.supabase.import_session(session("first"));
+        auth.on_session(Some(session("first")));
+        app.core.storage.store("nuvio_switch_test").put_string("key", Some("second's data"));
+        // The Kotlin app signs someone else in, then this app's sign-in is rejected.
+        app.core.supabase.save_session_elsewhere(&session("second"));
+        auth.clear_local_session_after_remote_invalidation();
+        assert_eq!(kept().as_deref(), Some("second's data"));
+        assert_eq!(app.core.supabase.saved_user_id().as_deref(), Some("second"));
+        assert_eq!(auth.state.value(), AuthState::Unauthenticated);
+        assert_eq!(auth.error.value(), None);
+        auth.on_session(Some(session("second")));
+        assert_eq!(kept().as_deref(), Some("second's data"));
     }
 }

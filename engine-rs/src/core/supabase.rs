@@ -514,6 +514,17 @@ impl SupabaseClient {
         self.session_store().load().and_then(|text| Session::from_json(&text))
     }
 
+    /// Test hook: what the Kotlin app does when it signs in, writing the store without this one loading it.
+    #[cfg(test)]
+    pub(crate) fn save_session_elsewhere(&self, session: &Session) {
+        self.session_store().save(&session.to_json());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn saved_user_id(&self) -> Option<String> {
+        self.saved_session()?.user_id().map(str::to_string)
+    }
+
     /// The other account whose sign-in is saved now, when the Kotlin app has replaced this one's.
     pub fn other_saved_account(&self) -> Option<String> {
         let current = self.current_user_id()?;
