@@ -1756,8 +1756,4 @@ impl AutomaticSubtitleSync {
     ) -> anyhow::Result<String> {
         download_body(&self.inner.core, url, headers, language_hint).await
     }
-
-    pub fn is_sdh_reference_track(&self, track: &ReferenceTrack) -> bool {
-        is_sdh_reference_track_impl(track)
-    }
 }

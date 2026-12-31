@@ -374,9 +374,6 @@ impl MetaScreenSettingsRepository {
     pub fn set_episode_ratings_visibility(&self, visibility: EpisodeRatingsVisibility) {
         self.change(|f| { f.values.episode_ratings_visibility = visibility; true });
     }
-    pub fn set_poster_transition_enabled(&self, enabled: bool) {
-        self.change(|f| { f.values.poster_transition_enabled = enabled; true });
-    }
 
     pub fn set_tab_group(&self, key: MetaScreenSectionKey, group_id: Option<i32>) {
         self.ensure_loaded();

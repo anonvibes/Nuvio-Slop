@@ -117,13 +117,9 @@ impl DebridSettingsStorage {
     pub fn load_stream_sort_mode(&self) -> Option<String> { self.load_string(STREAM_SORT_MODE_KEY) }
     pub fn save_stream_sort_mode(&self, mode: &str) { self.save_string(STREAM_SORT_MODE_KEY, mode) }
     pub fn load_stream_minimum_quality(&self) -> Option<String> { self.load_string(STREAM_MINIMUM_QUALITY_KEY) }
-    pub fn save_stream_minimum_quality(&self, quality: &str) { self.save_string(STREAM_MINIMUM_QUALITY_KEY, quality) }
     pub fn load_stream_dolby_vision_filter(&self) -> Option<String> { self.load_string(STREAM_DOLBY_VISION_FILTER_KEY) }
-    pub fn save_stream_dolby_vision_filter(&self, filter: &str) { self.save_string(STREAM_DOLBY_VISION_FILTER_KEY, filter) }
     pub fn load_stream_hdr_filter(&self) -> Option<String> { self.load_string(STREAM_HDR_FILTER_KEY) }
-    pub fn save_stream_hdr_filter(&self, filter: &str) { self.save_string(STREAM_HDR_FILTER_KEY, filter) }
     pub fn load_stream_codec_filter(&self) -> Option<String> { self.load_string(STREAM_CODEC_FILTER_KEY) }
-    pub fn save_stream_codec_filter(&self, filter: &str) { self.save_string(STREAM_CODEC_FILTER_KEY, filter) }
     pub fn load_stream_preferences(&self) -> Option<String> { self.load_string(STREAM_PREFERENCES_KEY) }
     pub fn save_stream_preferences(&self, preferences: &str) { self.save_string(STREAM_PREFERENCES_KEY, preferences) }
     pub fn load_stream_name_template(&self) -> Option<String> { self.load_string(STREAM_NAME_TEMPLATE_KEY) }
@@ -318,8 +314,6 @@ impl DebridSettingsRepository {
     }
 
     pub fn set_torbox_api_key(&self, value: &str) { self.set_provider_api_key(DebridProviders::TORBOX_ID, value) }
-    pub fn set_real_debrid_api_key(&self, value: &str) { self.set_provider_api_key(DebridProviders::REAL_DEBRID_ID, value) }
-    pub fn set_premiumize_api_key(&self, value: &str) { self.set_provider_api_key(DebridProviders::PREMIUMIZE_ID, value) }
 
     pub fn set_preferred_resolver_provider_id(&self, provider_id: &str) {
         self.ensure_loaded();

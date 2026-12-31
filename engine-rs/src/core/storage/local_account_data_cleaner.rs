@@ -57,7 +57,6 @@ pub fn wipe(app: &App) {
     app.content.meta_details_repository.clear();
     app.home.search_repository.reset();
     app.player_settings.subtitle_repository.clear();
-    app.streams.stream_context_store.clear();
 }
 
 /// The enrichment cache is cleared even when wiping the files fails.

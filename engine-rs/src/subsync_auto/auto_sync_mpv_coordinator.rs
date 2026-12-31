@@ -163,16 +163,8 @@ impl AutoSyncMpvCoordinator {
         }
     }
 
-    /// Wraps `controller` so subtitle calls go through auto sync (Kotlin `AutoSyncMpvEngineController`).
-    pub fn wrap(
-        self: &Arc<Self>,
-        controller: Arc<dyn PlayerEngineController>,
-        replace_external_subtitle: ReplaceExternalSubtitle,
-    ) -> Arc<dyn PlayerEngineController> {
-        Arc::new(AutoSyncMpvEngineController { base: controller, coordinator: self.clone(), replace_external_subtitle })
-    }
-
-    /// The wrapper as its auto sync capability (Kotlin casts the wrapped controller to `AutoSyncPlayerController`).
+    /// Wraps `controller` so subtitle calls go through auto sync (Kotlin `AutoSyncMpvEngineController`), returned
+    /// as its auto sync capability (Kotlin casts the wrapped controller to `AutoSyncPlayerController`).
     pub fn wrap_auto_sync(
         self: &Arc<Self>,
         controller: Arc<dyn PlayerEngineController>,

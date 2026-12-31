@@ -299,7 +299,6 @@ impl ContinueWatchingEnrichmentCache {
     fn storage_key(&self, key: &str) -> String { self.core.profile_scoped_key(&format!("continue_watching_enrichment_{key}")) }
     fn store(&self) -> Arc<crate::core::storage::Store> { self.core.storage.store("nuvio_continue_watching_enrichment") }
     fn load_raw(&self, key: &str) -> Option<String> { self.store().get_string(&self.storage_key(key)) }
-    fn save_raw(&self, key: &str, payload: &str) { self.store().put_string(&self.storage_key(key), Some(payload)) }
     fn remove_raw(&self, key: &str) { self.store().remove(&self.storage_key(key)); }
 
     pub fn warm(&self, profile_id: i32) {
@@ -309,29 +308,6 @@ impl ContinueWatchingEnrichmentCache {
     }
     pub fn get_next_up_snapshot(&self, profile_id: i32, source: &WatchProgressSource) -> Vec<CachedNextUpItem> {
         self.load_payload(profile_id, source).map(|p| p.next_up).unwrap_or_default()
-    }
-    pub fn get_in_progress_snapshot(&self, profile_id: i32, source: &WatchProgressSource) -> Vec<CachedInProgressItem> {
-        self.load_payload(profile_id, source).map(|p| p.in_progress).unwrap_or_default()
-    }
-    pub fn get_snapshots(&self, profile_id: i32, source: &WatchProgressSource) -> (Vec<CachedNextUpItem>, Vec<CachedInProgressItem>) {
-        let p = self.load_payload(profile_id, source).unwrap_or_default();
-        (p.next_up, p.in_progress)
-    }
-    pub fn save_snapshots(&self, profile_id: i32, source: &WatchProgressSource, generation: i32, next_up: Vec<CachedNextUpItem>, in_progress: Vec<CachedInProgressItem>, force: bool) -> bool {
-        let mut st = self.state.lock();
-        if generation != self.generation.value() {
-            return false;
-        }
-        let payload = CachedEnrichmentPayload { next_up, in_progress };
-        let scope = (profile_id, *source);
-        if !force && st.cached_payloads.get(&scope) == Some(&Some(payload.clone())) {
-            return true;
-        }
-        self.remove_legacy_payload_once(&mut st, profile_id);
-        let Ok(encoded) = serde_json::to_string(&payload) else { return false };
-        self.save_raw(&Self::continue_watching_enrichment_storage_key(profile_id, source), &encoded);
-        st.cached_payloads.insert(scope, Some(payload));
-        true
     }
     pub fn invalidate(&self, profile_id: i32, source: Option<&WatchProgressSource>) {
         let mut st = self.state.lock();
@@ -428,34 +404,10 @@ impl WatchProgressClock { pub fn now_epoch_ms() -> i64 { crate::core::time::now_
 pub struct CurrentDateProvider;
 impl CurrentDateProvider { pub fn today_iso_date() -> String { chrono::Local::now().format("%Y-%m-%d").to_string() } }
 
-/// TrackingProviderRefreshCoordinator.kt `coordinateTrackingProviderRefresh`.
-pub async fn coordinate_tracking_provider_refresh<R, A, F>(
-    provider_id: crate::tracking::TrackingProviderId,
-    refresh_provider: R,
-    active_provider_id: impl Fn() -> Option<crate::tracking::TrackingProviderId>,
-    refresh_active_read_models: A,
-) -> bool
-where
-    R: std::future::Future<Output = bool>,
-    A: FnOnce() -> F,
-    F: std::future::Future<Output = bool>,
-{
-    if !refresh_provider.await {
-        return false;
-    }
-    if active_provider_id() != Some(provider_id) {
-        return true;
-    }
-    refresh_active_read_models().await
-}
-
-/// Kotlin `ContinueWatchingEnrichmentCacheTest` and `TrackingProviderRefreshCoordinatorTest`.
+/// Kotlin `ContinueWatchingEnrichmentCacheTest`.
 #[cfg(test)]
-mod cache_and_refresh_tests {
-    use std::cell::{Cell, RefCell};
-
+mod cache_tests {
     use super::*;
-    use crate::tracking::TrackingProviderId::{Mdblist, Simkl};
 
     #[test]
     fn storage_keys_are_scoped_by_profile_and_effective_source() {
@@ -466,68 +418,5 @@ mod cache_and_refresh_tests {
         assert_eq!(nuvio, "cw_enrichment_cache_nuvio_sync_2");
         assert_ne!(simkl, nuvio);
         assert_eq!(ContinueWatchingEnrichmentCache::legacy_storage_key(2), "cw_enrichment_cache_2");
-    }
-
-    #[tokio::test]
-    async fn successful_active_provider_refresh_republishes_read_models_in_order() {
-        let events = RefCell::new(Vec::new());
-        let result = coordinate_tracking_provider_refresh(
-            Simkl,
-            async {
-                events.borrow_mut().push("provider");
-                true
-            },
-            || {
-                events.borrow_mut().push("source");
-                Some(Simkl)
-            },
-            || async {
-                events.borrow_mut().push("read-models");
-                true
-            },
-        )
-        .await;
-        assert!(result);
-        assert_eq!(*events.borrow(), ["provider", "source", "read-models"]);
-    }
-
-    #[tokio::test]
-    async fn inactive_provider_refresh_does_not_refresh_another_source() {
-        let refreshes = Cell::new(0);
-        let result = coordinate_tracking_provider_refresh(Simkl, async { true }, || Some(Mdblist), || async {
-            refreshes.set(refreshes.get() + 1);
-            true
-        })
-        .await;
-        assert!(result);
-        assert_eq!(refreshes.get(), 0);
-    }
-
-    #[tokio::test]
-    async fn failed_provider_refresh_does_not_publish_read_models() {
-        let source_reads = Cell::new(0);
-        let refreshes = Cell::new(0);
-        let result = coordinate_tracking_provider_refresh(
-            Simkl,
-            async { false },
-            || {
-                source_reads.set(source_reads.get() + 1);
-                Some(Simkl)
-            },
-            || async {
-                refreshes.set(refreshes.get() + 1);
-                true
-            },
-        )
-        .await;
-        assert!(!result);
-        assert_eq!(source_reads.get(), 0);
-        assert_eq!(refreshes.get(), 0);
-    }
-
-    #[tokio::test]
-    async fn read_model_refresh_failure_is_surfaced() {
-        let result = coordinate_tracking_provider_refresh(Simkl, async { true }, || Some(Simkl), || async { false }).await;
-        assert!(!result);
     }
 }

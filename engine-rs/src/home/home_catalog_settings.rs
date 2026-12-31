@@ -563,41 +563,6 @@ impl HomeCatalogSettingsRepository {
         });
     }
 
-    pub fn move_up(&self, key: &str) {
-        self.move_key(key, -1);
-    }
-    pub fn move_down(&self, key: &str) {
-        self.move_key(key, 1);
-    }
-
-    fn move_key(&self, key: &str, direction: i32) {
-        self.change_flag(|state| {
-            let mut keys = state.effective_ordered_keys();
-            if keys.is_empty() {
-                return false;
-            }
-            if state.follow_addons_order {
-                let owners = state.owners();
-                match move_collection_across_addon_block(&keys, key, direction, &state.collection_keys(), &state.pinned_keys(), &|k| {
-                    owners.get(k).cloned()
-                }) {
-                    Some(moved) => keys = moved,
-                    None => return false,
-                }
-            } else {
-                let Some(current) = keys.iter().position(|k| k == key) else { return false };
-                let target = current as i64 + direction as i64;
-                if target < 0 || target >= keys.len() as i64 {
-                    return false;
-                }
-                let item = keys.remove(current);
-                keys.insert(target as usize, item);
-            }
-            state.apply_order(&keys);
-            true
-        });
-    }
-
     pub fn move_by_index(&self, from_index: i32, to_index: i32) {
         self.change_flag(|state| {
             let mut keys = state.effective_ordered_keys();

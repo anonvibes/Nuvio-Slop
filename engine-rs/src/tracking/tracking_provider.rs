@@ -1,4 +1,4 @@
-//! Port of features/tracking/TrackingProvider.kt (interfaces only).
+//! Port of features/tracking/TrackingProvider.kt.
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -9,7 +9,7 @@ use crate::core::StateFlow;
 
 use super::tracking_reads::{TrackingLibraryProvider, TrackingProgressProvider, TrackingWatchedProvider};
 use super::tracking_ratings::TrackingRatingProvider;
-use super::tracking_writes::{TrackingHistoryWriter, TrackingListWriter, TrackingScrobbler};
+use super::tracking_writes::TrackingScrobbler;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -67,8 +67,6 @@ struct RegistryInner {
     auth_providers: Vec<Arc<dyn TrackingAuthProvider>>,
     auth_observations: HashMap<TrackingProviderId, tokio::task::JoinHandle<()>>,
     profile_stores: Vec<Arc<dyn TrackingProfileStore>>,
-    list_writers: BTreeMap<TrackingProviderId, Arc<dyn TrackingListWriter>>,
-    history_writers: BTreeMap<TrackingProviderId, Arc<dyn TrackingHistoryWriter>>,
     scrobblers: BTreeMap<TrackingProviderId, Arc<dyn TrackingScrobbler>>,
     library_providers: BTreeMap<TrackingProviderId, Arc<dyn TrackingLibraryProvider>>,
     watched_providers: BTreeMap<TrackingProviderId, Arc<dyn TrackingWatchedProvider>>,
@@ -129,12 +127,6 @@ impl TrackingProviderRegistry {
         }
     }
 
-    pub fn register_list_writer(&self, writer: Arc<dyn TrackingListWriter>) {
-        self.inner.lock().list_writers.insert(writer.provider_id(), writer);
-    }
-    pub fn register_history_writer(&self, writer: Arc<dyn TrackingHistoryWriter>) {
-        self.inner.lock().history_writers.insert(writer.provider_id(), writer);
-    }
     pub fn register_scrobbler(&self, scrobbler: Arc<dyn TrackingScrobbler>) {
         self.inner.lock().scrobblers.insert(scrobbler.provider_id(), scrobbler);
     }
@@ -184,12 +176,6 @@ impl TrackingProviderRegistry {
     }
     pub fn rating_provider(&self, id: TrackingProviderId) -> Option<Arc<dyn TrackingRatingProvider>> {
         self.inner.lock().rating_providers.get(&id).cloned()
-    }
-    pub fn list_writer(&self, id: TrackingProviderId) -> Option<Arc<dyn TrackingListWriter>> {
-        self.inner.lock().list_writers.get(&id).cloned()
-    }
-    pub fn history_writer(&self, id: TrackingProviderId) -> Option<Arc<dyn TrackingHistoryWriter>> {
-        self.inner.lock().history_writers.get(&id).cloned()
     }
     pub fn connected_scrobblers(&self) -> Vec<Arc<dyn TrackingScrobbler>> {
         let candidates: Vec<_> = self.inner.lock().scrobblers.clone().into_iter().collect();

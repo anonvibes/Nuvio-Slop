@@ -194,9 +194,6 @@ pub struct StreamBadge {
     #[serde(default)] pub text_color: String,
     #[serde(default)] pub border_color: String,
 }
-impl StreamBadge {
-    pub fn is_label_badge(&self) -> bool { self.image_url.trim().is_empty() && self.tag_style == LABEL_BADGE_STYLE }
-}
 
 pub fn normalize_stream_type(raw: Option<&str>) -> Option<String> {
     raw.map(|r| r.trim().to_lowercase()).filter(|r| !r.is_empty())

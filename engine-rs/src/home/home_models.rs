@@ -103,34 +103,7 @@ pub struct HomeUiState {
     pub error_message: Option<String>,
 }
 
-pub fn should_show_initial_home_loading(
-    has_renderable_home_rows: bool,
-    addon_manifests_loading: bool,
-    home_catalog_loading: bool,
-) -> bool {
-    !has_renderable_home_rows && (addon_manifests_loading || home_catalog_loading)
-}
-
-pub fn should_show_home_hero_slot(
-    hero_enabled: bool,
-    has_hero_items: bool,
-    is_resolving_hero_sources: bool,
-    has_renderable_home_rows: bool,
-) -> bool {
-    hero_enabled && (has_hero_items || is_resolving_hero_sources || has_renderable_home_rows)
-}
-
 // ReleaseInfoUtils.kt
-
-/// Kotlin `HomeCatalogSection.filterReleasedItems(todayIsoDate, nowEpochMs)`.
-pub fn filter_released_section(section: &HomeCatalogSection, today_iso_date: &str, now_epoch_ms: i64) -> HomeCatalogSection {
-    let items = filter_released_items(&section.items, today_iso_date, now_epoch_ms);
-    if items.len() == section.items.len() {
-        section.clone()
-    } else {
-        HomeCatalogSection { items, ..section.clone() }
-    }
-}
 
 /// Kotlin `List<MetaPreview>.filterReleasedItems(todayIsoDate, nowEpochMs)`.
 pub fn filter_released_items(items: &[MetaPreview], today_iso_date: &str, now_epoch_ms: i64) -> Vec<MetaPreview> {

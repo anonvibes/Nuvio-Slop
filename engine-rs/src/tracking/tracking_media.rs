@@ -1,4 +1,4 @@
-//! Port of features/tracking/TrackingMedia.kt (interfaces only).
+//! Port of features/tracking/TrackingMedia.kt.
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

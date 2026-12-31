@@ -129,16 +129,6 @@ impl PlayerStreamsRepository {
         }
     }
 
-    pub fn select_source_filter(&self, addon_id: Option<&str>) {
-        let addon_id = addon_id.map(str::to_string);
-        self.source_state.modify(|s| s.selected_filter = addon_id);
-    }
-
-    pub fn select_episode_streams_filter(&self, addon_id: Option<&str>) {
-        let addon_id = addon_id.map(str::to_string);
-        self.episode_streams_state.modify(|s| s.selected_filter = addon_id);
-    }
-
     pub fn clear_episode_streams(&self) {
         self.core.app().streams.plugin_repository.set_local_plugin_search_paused(true);
         // Kotlin cancels the job but keeps the (cancelled) reference.

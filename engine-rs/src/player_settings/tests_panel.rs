@@ -140,15 +140,6 @@ fn structure_key_ignores_selection() {
 }
 
 #[test]
-fn empty_rail_content() {
-    use SubtitleOptionsRailEmptyContent as E;
-    let off = SUBTITLE_OFF_LANGUAGE_KEY;
-    assert_eq!(subtitle_options_rail_empty_content(off, false, false), E::NoSubtitles);
-    assert_eq!(subtitle_options_rail_empty_content(off, false, true), E::Loading);
-    assert_eq!(subtitle_options_rail_empty_content(off, true, false), E::None);
-}
-
-#[test]
 fn explicit_off_wins_over_stale_selected_track() {
     let stale = [SubtitleTrack { is_selected: true, ..track(1, "en") }];
     assert_eq!(selected_subtitle_language_key(&stale, -1, None), "en");

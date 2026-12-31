@@ -8,11 +8,6 @@ use once_cell::sync::Lazy;
 
 static AUTO_SYNC_CLOCK_ORIGIN: Lazy<Instant> = Lazy::new(Instant::now);
 
-/// Milliseconds since an arbitrary process-wide origin (monotonic).
-pub fn auto_sync_elapsed_realtime_ms() -> i64 {
-    AUTO_SYNC_CLOCK_ORIGIN.elapsed().as_millis() as i64
-}
-
 /// Nanoseconds since an arbitrary process-wide origin (monotonic).
 pub fn auto_sync_nano_time() -> i64 {
     AUTO_SYNC_CLOCK_ORIGIN.elapsed().as_nanos() as i64
@@ -24,10 +19,8 @@ pub struct AutoSyncTrackFlags;
 impl AutoSyncTrackFlags {
     pub const SELECTION_FLAG_FORCED: i32 = 2;
     pub const ROLE_FLAG_COMMENTARY: i32 = 8;
-    pub const ROLE_FLAG_SUBTITLE: i32 = 128;
     pub const ROLE_FLAG_DESCRIBES_VIDEO: i32 = 512;
     pub const ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND: i32 = 1024;
-    pub const ROLE_FLAG_TRANSCRIBES_DIALOG: i32 = 4096;
 }
 
 /// Small access-ordered LRU map. Not thread-safe: callers hold their own lock.

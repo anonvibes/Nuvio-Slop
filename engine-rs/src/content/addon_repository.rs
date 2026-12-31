@@ -349,18 +349,6 @@ impl AddonRepository {
         Ok(())
     }
 
-    pub async fn await_manifests_loaded(&self) {
-        if self.ui_state.with(|s| s.addons.is_empty()) {
-            return;
-        }
-        let mut rx = self.ui_state.subscribe();
-        let _ = rx
-            .wait_for(|s| {
-                s.addons.is_empty() || s.addons.iter().any(|a| a.manifest.is_some()) || !s.addons.iter().any(|a| a.is_refreshing)
-            })
-            .await;
-    }
-
     /// Warms the manifest cache for other profiles. Best effort; never touches the live state.
     pub async fn prefetch_manifests(&self, profile_ids: &[i32]) {
         let app = self.core.app();

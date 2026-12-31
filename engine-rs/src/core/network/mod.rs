@@ -12,9 +12,6 @@ pub mod supabase_endpoint;
 /// profile, managed subtitles add-on, default add-on for an empty profile) stay switched off.
 pub const OFFICIAL_NUVIO_SERVER: bool = true;
 
-/// The home row layout is pulled from the account but never pushed back.
-pub const OFFICIAL_SERVER_HOME_LAYOUT_READ_ONLY: bool = true;
-
 /// Kotlin `API_RESPONSE_MAX_BYTES`.
 pub const API_RESPONSE_MAX_BYTES: usize = 16 * 1024 * 1024;
 

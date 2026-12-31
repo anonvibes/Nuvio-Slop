@@ -11,7 +11,7 @@ use parking_lot::Mutex;
 use regex::Regex;
 
 use crate::core::Core;
-use crate::player_runtime::{PlayerLaunch, SkipInterval};
+use crate::player_runtime::PlayerLaunch;
 use crate::watch::WatchProgressPlaybackSession;
 
 use super::player_settings_storage::PlayerSettingsStorage;
@@ -705,21 +705,6 @@ pub fn external_playback_session(launch: &PlayerLaunch) -> WatchProgressPlayback
         last_source_url: Some(launch.source_url.clone()),
     }
 }
-
-/// Kotlin `List<SkipInterval>.toSkipSegmentsJson()`.
-pub fn to_skip_segments_json(intervals: &[SkipInterval]) -> String {
-    let entries: Vec<serde_json::Value> = intervals
-        .iter()
-        .map(|interval| {
-            let kind = if interval.r#type == "movie-credits" { "end-credits" } else { interval.r#type.as_str() };
-            serde_json::json!({ "type": kind, "start": interval.start_time, "end": interval.end_time })
-        })
-        .collect();
-    serde_json::Value::Array(entries).to_string()
-}
-
-/// Kotlin `object ExternalPlayerLaunchCoordinator`.
-pub struct ExternalPlayerLaunchCoordinator;
 
 #[cfg(test)]
 mod tests {

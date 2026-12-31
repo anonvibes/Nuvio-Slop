@@ -9,7 +9,6 @@ use crate::core::Core;
 
 pub mod integrations_bridge;
 pub mod simkl;
-pub mod tracking_attribution;
 pub mod tracking_library_membership;
 pub mod tracking_library_sorter;
 pub mod tracking_list_manager;
@@ -25,7 +24,6 @@ pub mod tracking_sources;
 pub mod tracking_writes;
 
 pub use simkl::*;
-pub use tracking_attribution::*;
 pub use tracking_library_membership::*;
 pub use tracking_library_sorter::*;
 pub use tracking_list_manager::*;

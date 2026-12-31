@@ -1,10 +1,9 @@
 //! Stateless helpers: StreamParser, StreamTitlePreference, StreamClearKeys, PlaybackUrlCredentials,
-//! PlaybackAvailability, FilenameEpisodeMatcher, StreamContextStore, YouTubeStreamResolver.
-use std::collections::{BTreeMap, HashMap};
+//! PlaybackAvailability, FilenameEpisodeMatcher, YouTubeStreamResolver.
+use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use once_cell::sync::Lazy;
-use parking_lot::Mutex;
 use regex::Regex;
 use serde_json::{Map, Value};
 
@@ -393,40 +392,12 @@ impl FilenameEpisodeMatcher {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct StreamContext { pub pause_description: Option<String> }
-
-/// Kotlin `object StreamContextStore`.
-pub struct StreamContextStore { inner: Mutex<(i64, HashMap<i64, StreamContext>)> }
-impl Default for StreamContextStore { fn default() -> Self { Self { inner: Mutex::new((1, HashMap::new())) } } }
-impl StreamContextStore {
-    pub fn put(&self, context: StreamContext) -> i64 {
-        let mut inner = self.inner.lock();
-        let id = inner.0;
-        inner.0 += 1;
-        inner.1.insert(id, context);
-        id
-    }
-    pub fn get(&self, context_id: i64) -> Option<StreamContext> { self.inner.lock().1.get(&context_id).cloned() }
-    pub fn remove(&self, context_id: i64) { self.inner.lock().1.remove(&context_id); }
-    pub fn clear(&self) { *self.inner.lock() = (1, HashMap::new()); }
-}
-
 pub type ExtractSingleUrl = std::sync::Arc<dyn Fn(String) -> futures::future::BoxFuture<'static, Option<String>> + Send + Sync>;
 
 /// Kotlin `class YouTubeStreamResolver(inAppPlaybackEnabled, extractSingleUrl)`.
 pub struct YouTubeStreamResolver { pub in_app_playback_enabled: bool, pub extract_single_url: ExtractSingleUrl }
 impl YouTubeStreamResolver {
     pub fn new(in_app_playback_enabled: bool, extract_single_url: ExtractSingleUrl) -> Self { Self { in_app_playback_enabled, extract_single_url } }
-
-    /// Kotlin `YouTubeStreamResolver.Default`.
-    pub fn default_for(app: &std::sync::Arc<crate::app::App>) -> Self {
-        let app = app.clone();
-        Self::new(IN_APP_TRAILER_PLAYBACK, std::sync::Arc::new(move |url: String| {
-            let app = app.clone();
-            Box::pin(async move { app.content.trailer_playback_resolver.resolve_single_url_from_you_tube_url(&url).await })
-        }))
-    }
 
     pub async fn resolve(&self, stream: &StreamItem) -> Option<StreamItem> {
         let Some(video_id) = stream.you_tube_id_to_resolve() else { return Some(stream.clone()) };

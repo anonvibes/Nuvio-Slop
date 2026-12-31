@@ -1,9 +1,6 @@
-//! SimklPlatform(.desktop).kt, SimklApiMetadata.kt, SimklPkce.kt, SimklPinAuthorization.kt,
+//! SimklPlatform(.desktop).kt, SimklApiMetadata.kt, SimklPinAuthorization.kt,
 //! SimklRefreshPolicy.kt and the generated SimklConfig.
-use base64::Engine;
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::core::storage::profile_key;
 use crate::core::Core;
@@ -16,7 +13,6 @@ pub const SIMKL_API_BASE_URL: &str = "https://api.simkl.com";
 pub struct SimklConfig;
 impl SimklConfig {
     pub fn client_id() -> String { option_env!("NUVIO_CFG_SIMKL_CLIENT_ID").unwrap_or("").to_string() }
-    pub fn client_secret() -> String { String::new() }
     pub fn app_name() -> String { option_env!("NUVIO_CFG_SIMKL_APP_NAME").filter(|v| !v.is_empty()).unwrap_or("nuvio").to_string() }
 }
 
@@ -68,36 +64,6 @@ pub fn simkl_request_headers(access_token: Option<&str>, content_type_json: bool
 
 pub fn simkl_now_epoch_ms() -> i64 { crate::core::time::now_millis() }
 
-// ---- SimklPkce.kt ----
-
-pub struct SimklPkceMaterial {
-    pub verifier: String,
-    pub challenge: String,
-    pub state: String,
-}
-
-pub fn generate_simkl_pkce_material() -> anyhow::Result<SimklPkceMaterial> {
-    let mut verifier = [0u8; 32];
-    let mut state = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut verifier);
-    rand::rngs::OsRng.fill_bytes(&mut state);
-    create_simkl_pkce_material(&verifier, &state)
-}
-
-fn base64_url_without_padding(bytes: &[u8]) -> String {
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-}
-
-pub fn create_simkl_pkce_material(verifier_entropy: &[u8], state_entropy: &[u8]) -> anyhow::Result<SimklPkceMaterial> {
-    anyhow::ensure!(verifier_entropy.len() >= 32, "PKCE verifier entropy must be at least 32 bytes");
-    anyhow::ensure!(state_entropy.len() >= 16, "OAuth state entropy must be at least 16 bytes");
-    let encode = base64_url_without_padding;
-    let verifier = encode(verifier_entropy);
-    anyhow::ensure!((43..=128).contains(&verifier.len()), "PKCE verifier must be 43-128 characters");
-    let challenge = encode(&Sha256::digest(verifier.as_bytes()));
-    Ok(SimklPkceMaterial { verifier, challenge, state: encode(state_entropy) })
-}
-
 // ---- SimklAuthStorage (desktop) ----
 
 const AUTH_STORE: &str = "nuvio_simkl_auth";
@@ -120,7 +86,6 @@ impl SimklAuthStorage {
     pub fn save_metadata_payload(core: &Core, payload: &str) { Self::save(core, METADATA_KEY, Some(payload)) }
     pub fn load_access_token(core: &Core) -> Option<String> { Self::load(core, ACCESS_TOKEN_KEY) }
     pub fn save_access_token(core: &Core, value: Option<&str>) { Self::save(core, ACCESS_TOKEN_KEY, value) }
-    pub fn load_code_verifier(core: &Core) -> Option<String> { Self::load(core, CODE_VERIFIER_KEY) }
     pub fn save_code_verifier(core: &Core, value: Option<&str>) { Self::save(core, CODE_VERIFIER_KEY, value) }
     pub fn remove_profile(core: &Core, profile_id: i32) {
         let keys = [METADATA_KEY, ACCESS_TOKEN_KEY, CODE_VERIFIER_KEY].map(|k| profile_key(k, profile_id));
@@ -223,31 +188,6 @@ pub fn should_run_simkl_refresh(intent: TrackingRefreshIntent, last_checked_at_e
     let Some(last) = last_checked_at_epoch_ms else { return true };
     let elapsed = now_epoch_ms - last;
     elapsed < 0 || elapsed >= SIMKL_AUTOMATIC_REFRESH_INTERVAL_MS
-}
-
-/// Kotlin `SimklPkceTest`.
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn base64_url_encoding_is_unpadded_and_url_safe() {
-        for (input, expected) in [(&b""[..], ""), (b"f", "Zg"), (b"fo", "Zm8"), (b"foo", "Zm9v"), (&[0xfb, 0xff], "-_8")] {
-            assert_eq!(base64_url_without_padding(input), expected);
-        }
-    }
-
-    #[test]
-    fn pkce_material_has_a_url_safe_verifier_and_s256_challenge() {
-        let verifier_entropy: Vec<u8> = (0..32).collect();
-        let state_entropy: Vec<u8> = (32..64).collect();
-        let material = create_simkl_pkce_material(&verifier_entropy, &state_entropy).expect("material");
-        assert_eq!(material.verifier, "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8");
-        assert_eq!(material.challenge, "6oZqdX5MOLq_qBJ8vppAnT4fk6AP8UiP9zX8-Rev_9A");
-        assert_eq!(material.verifier.len(), 43);
-        assert_eq!(material.challenge.len(), 43);
-        assert!(material.state.len() >= 22);
-    }
 }
 
 /// SimklPinAuthorizationTest.kt.

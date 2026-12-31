@@ -911,27 +911,6 @@ impl WatchedRepository {
         self.persist(&s);
     }
 
-    pub fn set_expanded_fully_watched_series_keys(&self, keys: BTreeSet<String>) {
-        let mut s = self.state();
-        if s.expanded_sibling_keys == keys {
-            return;
-        }
-        s.expanded_sibling_keys = keys;
-        self.publish(&s);
-        self.persist(&s);
-    }
-
-    pub fn current_expanded_sibling_keys(&self) -> BTreeSet<String> {
-        self.state().expanded_sibling_keys.clone()
-    }
-
-    /// Base fully-watched keys of the active source, without sibling expansion.
-    pub fn base_fully_watched_series_keys(&self) -> BTreeSet<String> {
-        let s = self.state();
-        let source = s.active_source;
-        s.fully_watched_for(source)
-    }
-
     fn push_marks_to_server(&self, items: Vec<WatchedItem>, mirror: bool, source: WatchProgressSource) {
         let (profile_id, generation) = {
             let s = self.state();

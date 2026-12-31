@@ -127,9 +127,7 @@ const SYNC_KEYS: &[(&str, Kind)] = &[
     ("nvidia_rtx_hdr_enabled", Kind::Bool),
 ];
 
-const PENDING_EXTERNAL_PLAYBACK_KEY: &str = "pending_external_playback";
 const CUSTOM_PLAYER_PATH_KEY: &str = "desktop_custom_player_path";
-const ADDON_SUBTITLE_STARTUP_MODE_KEY: &str = "addon_subtitle_startup_mode";
 
 pub struct PlayerSettingsStorage {
     core: Arc<Core>,
@@ -153,24 +151,11 @@ impl PlayerSettingsStorage {
         profile_key(key, self.profile_id())
     }
 
-    /// Not profile scoped.
-    pub fn load_pending_external_playback(&self) -> Option<String> {
-        self.store().get_string(PENDING_EXTERNAL_PLAYBACK_KEY)
-    }
-    pub fn save_pending_external_playback(&self, value: Option<&str>) {
-        self.store().put_string(PENDING_EXTERNAL_PLAYBACK_KEY, value);
-    }
     pub fn load_custom_player_path(&self) -> Option<String> {
         self.load_string(CUSTOM_PLAYER_PATH_KEY)
     }
     pub fn save_custom_player_path(&self, path: Option<&str>) {
         self.save_string(CUSTOM_PLAYER_PATH_KEY, path.filter(|p| !p.trim().is_empty()));
-    }
-    pub fn load_addon_subtitle_startup_mode(&self) -> Option<String> {
-        self.load_string(ADDON_SUBTITLE_STARTUP_MODE_KEY)
-    }
-    pub fn save_addon_subtitle_startup_mode(&self, mode: &str) {
-        self.save_string(ADDON_SUBTITLE_STARTUP_MODE_KEY, Some(mode));
     }
     /// Every other Kotlin `loadX(): Boolean?` / `saveX(Boolean)`, by Kotlin key base name.
     pub fn load_bool(&self, key: &str) -> Option<bool> {

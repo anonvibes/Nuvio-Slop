@@ -524,13 +524,13 @@ async fn collection_cards_open_their_contents_as_a_catalog() {
     assert!(catalog.title_libraries().iter().all(|r| r.library.kind != ServerMediaKind::Collection));
     assert!(world.app.servers.server_matcher.supports(&connection, ServerMediaKind::Movie));
 
-    let card = preview(item_ref(FAKE, "c-popular").encode(), "collection", "Popular");
-    let target = catalog.collection_target(&card).expect("target");
-    assert!(matches!(&target, CatalogTarget::Server { collection_id: Some(id), .. } if id == "c-popular"));
+    let target = CatalogTarget::Server {
+        connection_id: FAKE.into(),
+        library_id: None,
+        content_type: "collection".into(),
+        collection_id: Some("c-popular".into()),
+    };
     assert_eq!(catalog.source_label(&target), "Fake \u{b7} Box");
-    let mut movie_card = card.clone();
-    movie_card.r#type = "movie".into();
-    assert_eq!(catalog.collection_target(&movie_card), None);
 
     let page = catalog.page(&target, 0, SERVER_CATALOG_PAGE_SIZE).await.unwrap();
     assert_eq!(page.items.iter().map(|i| i.r#type.as_str()).collect::<Vec<_>>(), ["movie", "series"]);
@@ -756,33 +756,6 @@ async fn switches_transcode_audio_by_restarting_the_session() {
 }
 
 #[tokio::test]
-async fn burns_in_subtitles_by_restarting_the_transcode() {
-    let world = world().await;
-    let provider = Arc::new(Fake { transcodes: true, ..Default::default() });
-    world.fake(&provider);
-    let url = world.prepared_url(FAKE, "42").await;
-    let player = &world.app.servers.server_playback;
-    let last = || provider.playback_requests.lock().last().cloned().unwrap();
-    let japanese = player.switch_audio(&url, 2).await.expect("audio");
-
-    let burned = player.switch_subtitle(&japanese.url, Some(3)).await.expect("subtitle");
-    assert_eq!(last().subtitle_stream_index, Some(3));
-    assert_eq!(last().audio_stream_index, Some(2));
-    assert!(!last().capabilities.allow_direct_play);
-    let chosen: Vec<i32> =
-        player.burn_in_subtitles(Some(&burned.url)).iter().filter(|t| t.selected).map(|t| t.index).collect();
-    assert_eq!(chosen, [3]);
-
-    let english = player.switch_audio(&burned.url, 1).await.expect("english");
-    assert_eq!(last().subtitle_stream_index, Some(3));
-
-    let cleared = player.switch_subtitle(&english.url, None).await.expect("cleared");
-    assert_eq!(last().subtitle_stream_index, None);
-    assert!(player.burn_in_subtitles(Some(&cleared.url)).iter().all(|t| !t.selected));
-    player.stop(Some(&cleared.url));
-}
-
-#[tokio::test]
 async fn resumes_from_the_server_only_when_it_watched_more_recently() {
     let world = world().await;
     let state = ServerUserState {
@@ -817,7 +790,6 @@ async fn direct_play_leaves_tracks_to_the_player() {
     assert!(player.audio_tracks(Some(&url)).is_empty());
     assert!(player.burn_in_subtitles(Some(&url)).is_empty());
     assert_eq!(player.switch_audio(&url, 2).await, None);
-    assert_eq!(player.switch_subtitle(&url, Some(3)).await, None);
     assert!(player.is_server_source(Some(&url)));
     player.stop(Some(&url));
 }

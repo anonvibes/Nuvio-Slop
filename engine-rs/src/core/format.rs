@@ -27,12 +27,6 @@ fn local(epoch_ms: i64) -> chrono::DateTime<Local> {
     Local.timestamp_millis_opt(epoch_ms).single().unwrap_or_default()
 }
 
-/// Kotlin `formatLocalDateTime` (`FormatStyle.SHORT`).
-pub fn format_local_date_time(epoch_ms: i64) -> String {
-    let pattern = if us_locale() { "%-m/%-d/%y, %-I:%M\u{202f}%p" } else { "%d/%m/%Y, %H:%M" };
-    local(epoch_ms).format(pattern).to_string()
-}
-
 /// Kotlin `formatLocalTime` (`FormatStyle.SHORT`).
 pub fn format_local_time(epoch_ms: i64) -> String {
     let pattern = if us_locale() { "%-I:%M\u{202f}%p" } else { "%H:%M" };

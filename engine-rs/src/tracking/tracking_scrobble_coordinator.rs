@@ -1,4 +1,4 @@
-//! Port of features/tracking/TrackingScrobbleCoordinator.kt (interfaces only).
+//! Port of features/tracking/TrackingScrobbleCoordinator.kt.
 use std::sync::Arc;
 
 use crate::core::Core;
@@ -14,7 +14,6 @@ pub struct TrackingScrobbleFailure {
 
 /// Kotlin `object TrackingScrobbleCoordinator`; `app.tracking.tracking_scrobble_coordinator`.
 pub struct TrackingScrobbleCoordinator {
-    #[allow(dead_code)]
     core: Arc<Core>,
 }
 impl TrackingScrobbleCoordinator {

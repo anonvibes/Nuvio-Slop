@@ -1,4 +1,4 @@
-//! Port of `BridgeParams.kt`: request parameter readers and nullable JSON writers.
+//! Port of `BridgeParams.kt`: request parameter readers.
 //! Bridge handlers normally use `crate::bridge::Params`; these helpers serve code that holds a raw JSON map.
 
 use serde_json::{Map, Value};
@@ -45,11 +45,6 @@ pub fn optional_int(params: &Map<String, Value>, key: &str) -> Option<i32> {
     params.get(key).filter(|v| !v.is_null()).and_then(int_or_null)
 }
 
-/// Kotlin `putNullable(key, String?)` / `putNullable(key, Int?)`: writes JSON null for None.
-pub fn put_nullable<V: Into<Value>>(target: &mut Map<String, Value>, key: &str, value: Option<V>) {
-    target.insert(key.to_string(), value.map(Into::into).unwrap_or(Value::Null));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,9 +65,5 @@ mod tests {
         assert_eq!(int(&p, "s").unwrap(), 7);
         assert_eq!(int(&p, "big").unwrap_err().message, "big must be an integer");
         assert_eq!(optional_int(&p, "n"), Some(5));
-        let mut out = Map::new();
-        put_nullable::<String>(&mut out, "k", None);
-        put_nullable(&mut out, "i", Some(3));
-        assert_eq!(Value::Object(out), json!({"k": null, "i": 3}));
     }
 }

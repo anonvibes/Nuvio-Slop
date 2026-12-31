@@ -144,22 +144,6 @@ pub struct TorboxCachedItemDto {
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct RealDebridTorrentFileDto {
-    pub id: Option<i32>,
-    pub path: Option<String>,
-    pub bytes: Option<i64>,
-    pub selected: Option<i32>,
-}
-impl RealDebridTorrentFileDto {
-    pub fn display_name(&self) -> String {
-        let path = self.path.clone().unwrap_or_default();
-        let name = path.rsplit('/').next().unwrap_or("");
-        if name.trim().is_empty() { path.clone() } else { name.to_string() }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default)]
 pub struct PremiumizeDeviceAuthorizationDto {
     #[serde(rename = "device_code")] pub device_code: Option<String>,
     #[serde(rename = "user_code")] pub user_code: Option<String>,

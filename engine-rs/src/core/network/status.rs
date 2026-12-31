@@ -74,11 +74,6 @@ impl NetworkStatusRepository {
         }
     }
 
-    /// Tests point the internet check at a local fake server.
-    pub fn set_public_probes(&self, urls: Vec<String>) {
-        *self.inner.public_probes.lock() = urls;
-    }
-
     pub fn ensure_started(&self) {
         {
             let mut flags = self.inner.flags.lock();

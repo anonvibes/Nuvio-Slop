@@ -1,4 +1,4 @@
-//! Port of features/tracking/TrackingReads.kt (interfaces only).
+//! Port of features/tracking/TrackingReads.kt.
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -38,12 +38,6 @@ impl TrackingLibraryTab {
         self.supported_content_types
             .as_ref()
             .is_none_or(|types| types.iter().any(|t| t.to_lowercase() == content_type.to_lowercase()))
-    }
-    pub fn membership_title(&self) -> String {
-        match self.provider_id {
-            Some(id) => format!("{} \u{b7} {}", id.display_name(), self.title),
-            None => self.title.clone(),
-        }
     }
 }
 

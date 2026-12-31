@@ -5,13 +5,10 @@
 pub const SUPABASE_URL: &str = env!("NUVIO_CFG_NUVIO_SUPABASE_URL");
 pub const SUPABASE_ANON_KEY: &str = env!("NUVIO_CFG_NUVIO_SUPABASE_ANON_KEY");
 pub const SUPABASE_FALLBACK_URL: &str = env!("NUVIO_CFG_NUVIO_SUPABASE_FALLBACK_URL");
-pub const SENTRY_DSN: &str = env!("NUVIO_CFG_SENTRY_DSN");
-pub const SENTRY_DESKTOP_DSN: &str = env!("NUVIO_CFG_SENTRY_DESKTOP_DSN");
 /// Kotlin `TmdbConfig.API_KEY`.
 pub const TMDB_API_KEY: &str = env!("NUVIO_CFG_TMDB_API_KEY");
 /// Kotlin `AppVersionConfig.VERSION_NAME` (MARKETING_VERSION in iosApp/Configuration/Version.xcconfig).
 pub const VERSION_NAME: &str = env!("NUVIO_CFG_VERSION_NAME");
-pub const VERSION_CODE: &str = env!("NUVIO_CFG_VERSION_CODE");
 
 /// Environment switches read by `Core::from_env`.
 pub const ENV_REAL: &str = "NUVIO_ENGINE_REAL";

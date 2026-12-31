@@ -11,7 +11,7 @@ use parking_lot::Mutex;
 use serde::Serialize;
 
 use super::errors::{self, MpvErrorLog};
-use super::player::{self, CreateOptions, MpvSubtitleStyle, MpvTrack, NativePlayer, RawPlayerEvent, ResizeMode};
+use super::player::{self, CreateOptions, MpvSubtitleStyle, NativePlayer, RawPlayerEvent, ResizeMode};
 use super::seekr::{SeekrFirstSource, SeekrLookup, SeekrSession};
 use super::thumbnails::{self, SeekPreviewThumbnailer};
 use super::user_agent::{self, Headers};
@@ -752,16 +752,6 @@ impl PlayerSession {
         self.set_picture_in_picture_active(false);
     }
 
-    /// Moves the video surface under another window.
-    pub fn reparent_surface(&self, host_hwnd: isize) -> bool {
-        host_hwnd != 0 && self.player().map(|p| p.reparent_surface(host_hwnd)).unwrap_or(false)
-    }
-
-    /// Back to the window the player was attached to.
-    pub fn restore_surface(&self) -> bool {
-        self.reparent_surface(self.inner.host_hwnd)
-    }
-
     pub fn host_hwnd(&self) -> isize {
         self.inner.host_hwnd
     }
@@ -808,10 +798,6 @@ impl PlayerSession {
                 codec: t.codec,
             })
             .collect()
-    }
-
-    pub fn raw_subtitle_tracks(&self) -> Vec<MpvTrack> {
-        self.player().map(|p| p.subtitle_tracks()).unwrap_or_default()
     }
 
     fn external_subtitle_track_ids(&self) -> std::collections::HashSet<String> {

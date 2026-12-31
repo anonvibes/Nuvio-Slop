@@ -170,16 +170,15 @@ Redirects are NOT followed, 30 s request / 15 s connect timeout, as in `ApiHttpC
 - Session: `session() -> &StateFlow<Option<Session>>`, `current_session()`, `current_user_id()`,
   `sign_in_with_password(email, password).await`, `sign_up(email, password, data).await -> Option<Session>`,
   `sign_in_anonymously().await`, `refresh_session().await`, `sign_out().await`, `retrieve_user().await`,
-  `import_session(Session)`, `clear_session()`, `access_token().await -> Option<String>` (refreshes when near expiry),
-  `auth_request(method, path, body).await`.
+  `import_session(Session)`, `clear_session()`, `access_token().await -> Option<String>` (refreshes when near expiry).
   `Session`: `access_token()`, `refresh_token()`, `user()`, `user_id()`, `email()`, `is_anonymous()`, `expires_at_millis()`.
 - Tables: `core.supabase.from("table").select("a,b").eq("col", v).order("col", true).limit(n).execute().await -> Result<Value, SupabaseError>`;
-  also `.insert(json)`, `.upsert(json, Some("a,b"))`, `.update(json)`, `.delete()`, `.neq/.gt/.gte/.lt/.lte/.is_in/.is/.filter(col, op, value)`,
-  `.offset`, `.param`, `.header`, `.decode_list::<T>().await`, `.decode_single_or_none::<T>().await`.
+  also `.insert(json)`, `.upsert(json, Some("a,b"))`, `.update(json)`, `.delete()`, `.neq/.gt/.gte/.lt/.lte/.is/.filter(col, op, value)`,
+  `.offset`, `.param`, `.header`, `.decode_list::<T>().await`.
   After `insert/upsert/update/delete`, chain `.select("*")` to get the rows back.
 - `rpc("name", json!({..})).await -> Value`, `invoke_function("name", body).await -> Value`,
-  `storage_upload(bucket, path, bytes, content_type, upsert).await`, `storage_download(bucket, path).await -> Bytes`,
-  `storage_delete(bucket, &paths).await`, `storage_public_url(bucket, path)`, `raw_request(method, path, &query, body, &headers).await`.
+  `storage_download(bucket, path).await -> Bytes`,
+  `raw_request(method, path, &query, body, &headers).await`.
 - `SupabaseError`: `NotConfigured`, `Refused`, `NoSession`, `Http { status, code, message, body }`, `Network`, `Decode`; `.status()`.
 - Not ported in core: Realtime, the fallback-address retry and the rate-limit cooldown of `SupabaseProvider`
   (the owning area adds them around its calls if the screens depend on them).
@@ -236,7 +235,7 @@ with all its callers, and say so in your report.
 
 - **Player controller.** Kotlin `PlayerEngineController` is the trait `crate::native::PlayerEngineController`
   (`native/engine.rs`, async-trait, `Send + Sync`, Kotlin default bodies kept). The desktop controller and
-  auto sync's wrapper (`AutoSyncMpvCoordinator::wrap`) implement it. `NativePlayerController` is still
+  auto sync's wrapper (`AutoSyncMpvCoordinator::wrap_auto_sync`) implement it. `NativePlayerController` is still
   `PlayerSession`.
 - **Playback snapshot.** Kotlin `PlayerPlaybackSnapshot` has one home: `crate::player_runtime::PlayerPlaybackSnapshot`
   (`crate::native::PlayerPlaybackSnapshot` re-exports it). The native session's own `PlaybackSnapshot` is the raw

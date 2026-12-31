@@ -48,9 +48,6 @@ impl CustomThemeColors {
     pub fn colors(&self) -> [i32; 3] {
         [self.first, self.second, self.third]
     }
-    pub fn is_solid(&self) -> bool {
-        self.first == self.second && self.second == self.third
-    }
     pub fn encode(&self) -> String {
         self.colors().iter().map(|c| format_hex_color(*c)).collect::<Vec<_>>().join(",")
     }

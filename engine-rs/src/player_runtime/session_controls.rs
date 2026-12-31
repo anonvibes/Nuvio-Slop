@@ -2,7 +2,7 @@
 //! (NativePlayerController.kt), PlayerControlParty.kt and the parts of PlayerScreenRuntimeUi.kt that fill it from
 //! the playback the engine knows. Key set and order follow toControlsJson: scalar fields, then the arrays, then
 //! "party". Fields the screen runtime fills from parts not ported yet (sources, episodes, subtitles panels, skip
-//! prompts, chapters, stream info, theme colours) keep the Kotlin defaults.
+//! prompts, chapters, stream info) keep the Kotlin defaults.
 
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -41,6 +41,55 @@ pub fn subtitle_style_json(style: &crate::player_settings::SubtitleStyleState) -
         "shadowOpacity": style.appearance.shadow_opacity,
         "shadowSize": style.appearance.shadow_size,
     })
+}
+
+/// Color.toCssColorString(). Compose keeps sRGB alpha in 8 bits, so 0.24 reads back as 0.239.
+fn css_color(rgb: u32, alpha: f32) -> String {
+    let stored = (alpha.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+    let rounded = (stored as f32 / 255.0 * 1000.0).round() / 1000.0;
+    let text = format!("{rounded:?}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    let text = if text.is_empty() { "0" } else { text };
+    format!("rgba({}, {}, {}, {text})", (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF)
+}
+
+/// The theme fields of PlayerScreenRuntimeUi.kt (colour tokens of Tokens.kt): the scalar fields and the
+/// accent gradient, which is empty for a single-colour theme.
+pub fn theme_controls(
+    theme: crate::social::AppTheme,
+    custom: &crate::social::CustomThemeColors,
+) -> (Vec<(&'static str, String)>, Vec<String>) {
+    let palette = crate::runtime::desktop_bridge_runtime::color_palette(theme, custom);
+    let solid = |rgb: u32| css_color(rgb, 1.0);
+    let accent = palette.secondary;
+    let scalars = vec![
+        ("themeAccentColor", solid(accent)),
+        ("themeAccentStrongColor", solid(palette.secondary_variant)),
+        ("themeOnAccentColor", solid(palette.on_secondary)),
+        ("themeFocusColor", solid(palette.focus_ring)),
+        ("themeSelectedSurfaceColor", css_color(accent, 0.24)),
+        ("themeSelectedSurfaceHoverColor", css_color(accent, 0.34)),
+        ("themeSelectedRingColor", css_color(accent, 0.35)),
+        ("themeTimelineFillColor", solid(accent)),
+        ("themeTimelineTrackColor", css_color(0xFFFFFF, 0.30)),
+        ("themeBufferingColor", solid(accent)),
+        ("themeBufferingTrackColor", css_color(accent, 0.35)),
+        ("themeControlForegroundColor", solid(0xFFFFFF)),
+        ("themeSurfaceElevatedColor", solid(palette.background_elevated)),
+        ("themeSurfaceCardColor", solid(palette.background_card)),
+        ("themeSurfacePopoverColor", solid(palette.background_card)),
+        ("themeTextPrimaryColor", solid(0xF5F7F8)),
+        ("themeTextSecondaryColor", solid(0xB8BEC5)),
+        ("themeTextMutedColor", solid(0x969CA3)),
+        ("themeBorderDefaultColor", solid(0x252A2A)),
+        ("themeDangerColor", solid(0xE36A8A)),
+    ];
+    let gradient = if palette.accent_gradient.len() > 1 {
+        palette.accent_gradient.iter().map(|c| solid(*c)).collect()
+    } else {
+        Vec::new()
+    };
+    (scalars, gradient)
 }
 
 /// PlayerControlParty.kt
@@ -167,14 +216,14 @@ pub fn controls_defaults() -> Map<String, Value> {
     m.insert("pauseLabel".into(), json!("Pause"));
     m.insert("closeLabel".into(), json!("Close player"));
     m.insert("appLanguage".into(), json!(app_language()));
-    m.insert("mutedLabel".into(), json!(""));
+    m.insert("mutedLabel".into(), json!("Muted"));
     m.insert("muteLabel".into(), json!("Mute"));
     m.insert("unmuteLabel".into(), json!("Unmute"));
     m.insert("showRemainingTimeLabel".into(), json!("Show remaining time"));
     m.insert("showElapsedTimeLabel".into(), json!("Show elapsed time"));
     m.insert("showEndTimeLabel".into(), json!("Show end time"));
     m.insert("timeEndsAtTemplate".into(), json!("Ends {time}"));
-    m.insert("volumeLevelLabelFormat".into(), json!(""));
+    m.insert("volumeLevelLabelFormat".into(), json!("Volume %s"));
     m.insert("submitIntroLabel".into(), json!("Submit Intro"));
     m.insert("videoSettingsLabel".into(), json!("Video settings"));
     m.insert("playbackErrorTitle".into(), json!("Playback error"));
@@ -204,7 +253,7 @@ pub fn controls_defaults() -> Map<String, Value> {
     m.insert("p2pConsentBody".into(), json!(""));
     m.insert("p2pConsentEnableLabel".into(), json!("Enable P2P"));
     m.insert("p2pConsentCancelLabel".into(), json!("Cancel"));
-    m.insert("speedPanelTitle".into(), json!("Playback Speed"));
+    m.insert("speedPanelTitle".into(), json!("Playback speed"));
     m.insert("audioTracksPanelTitle".into(), json!("Audio Tracks"));
     m.insert("noAudioTracksLabel".into(), json!("No audio tracks available"));
     m.insert("subtitlesPanelTitle".into(), json!("Subtitles"));
@@ -231,8 +280,8 @@ pub fn controls_defaults() -> Map<String, Value> {
     m.insert("backgroundColorLabel".into(), json!("Background Color"));
     m.insert("backgroundOpacityLabel".into(), json!("Background opacity"));
     m.insert("fontImportLabel".into(), json!("Import font"));
-    m.insert("fontImportHint".into(), json!(""));
-    m.insert("fontImportError".into(), json!(""));
+    m.insert("fontImportHint".into(), json!("Choose a .ttf or .otf file, up to 10 MB. Imported fonts stay on this device."));
+    m.insert("fontImportError".into(), json!("Could not import this font. Choose a valid .ttf or .otf file under 10 MB."));
     m.insert("doneLabel".into(), json!("Done"));
     m.insert("fontRemoveLabel".into(), json!("Remove {name}"));
     m.insert("subtitleFontImportFailed".into(), json!(false));
@@ -240,7 +289,7 @@ pub fn controls_defaults() -> Map<String, Value> {
     m.insert("shadowOpacityLabel".into(), json!("Shadow opacity"));
     m.insert("shadowSizeLabel".into(), json!("Shadow size"));
     m.insert("noSubtitleLinesFoundLabel".into(), json!("No subtitle lines found"));
-    m.insert("resetDefaultsLabel".into(), json!("Reset Defaults"));
+    m.insert("resetDefaultsLabel".into(), json!("Reset appearance"));
     m.insert("onLabel".into(), json!("On"));
     m.insert("offLabel".into(), json!("Off"));
     m.insert("themeAccentColor".into(), json!("#2f6fed"));
@@ -265,7 +314,7 @@ pub fn controls_defaults() -> Map<String, Value> {
     m.insert("themeDangerColor".into(), json!("#e5484d"));
     m.insert("isPlaying".into(), json!(false));
     m.insert("isLoading".into(), json!(false));
-    m.insert("pipLabel".into(), json!(""));
+    m.insert("pipLabel".into(), json!("Picture in picture"));
     m.insert("lockLabel".into(), json!("Lock player controls"));
     m.insert("unlockLabel".into(), json!("Unlock player controls"));
     m.insert("isInPip".into(), json!(false));
@@ -399,4 +448,27 @@ pub fn format_playback_speed_label(speed: f32) -> String {
     let text = format!("{speed:?}");
     let normalized = text.trim_end_matches('0').trim_end_matches('.');
     format!("{normalized}x")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_player_takes_the_colours_of_the_theme() {
+        let (scalars, gradient) = theme_controls(crate::social::AppTheme::JADE, &Default::default());
+        let get = |key: &str| scalars.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone()).unwrap_or_default();
+        assert_eq!(get("themeAccentColor"), "rgba(34, 211, 124, 1)");
+        assert_eq!(get("themeSelectedSurfaceColor"), "rgba(34, 211, 124, 0.239)");
+        assert_eq!(gradient.len(), 3);
+        assert!(theme_controls(crate::social::AppTheme::CRIMSON, &Default::default()).1.is_empty());
+    }
+
+    #[test]
+    fn labels_the_controls_page_needs_are_filled() {
+        let defaults = controls_defaults();
+        for key in ["pipLabel", "mutedLabel", "volumeLevelLabelFormat", "fontImportHint", "fontImportError"] {
+            assert!(defaults[key].as_str().is_some_and(|v| !v.is_empty()), "{key}");
+        }
+    }
 }

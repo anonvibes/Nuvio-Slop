@@ -170,10 +170,6 @@ pub struct PersonDetail {
 }
 
 impl EpisodeRatingsVisibility {
-    pub fn show_ratings(self) -> bool {
-        self != Self::HideEpisodes
-    }
-
     pub fn show_rating(self, is_watched: bool) -> bool {
         match self {
             Self::ShowAll => true,

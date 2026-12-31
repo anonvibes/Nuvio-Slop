@@ -147,11 +147,6 @@ pub async fn http_get_text_with_headers(core: &Core, url: &str, headers: &BTreeM
     execute_text_request(core, "GET", url, &with_defaults(&[("Accept", "application/json")], headers), "").await
 }
 
-pub async fn http_post_json_with_headers(core: &Core, url: &str, body: &str, headers: &BTreeMap<String, String>) -> anyhow::Result<String> {
-    let headers = with_defaults(&[("Accept", "application/json"), ("Content-Type", "application/json")], headers);
-    execute_text_request(core, "POST", url, &headers, body).await
-}
-
 /// Cancellable by dropping the future (Kotlin's `cancellable` flag): writes that must finish
 /// should be spawned by the caller.
 #[allow(clippy::too_many_arguments)]

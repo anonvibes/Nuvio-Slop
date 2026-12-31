@@ -573,52 +573,6 @@ impl PlayerSettingsRepository {
         self.storage().save_bool("remember_audio_delay_per_device", value);
     }
 
-    pub fn set_persist_audio_amplification(&self, value: bool) {
-        let mut inner = self.loaded();
-        if inner.values.persist_audio_amplification == value {
-            return;
-        }
-        self.mark_integration_preferences_changed();
-        inner.values.persist_audio_amplification = value;
-        self.publish(&inner);
-        self.storage().save_bool("persist_audio_amplification", value);
-    }
-
-    pub fn set_audio_amplification_db(&self, value: i32) {
-        let mut inner = self.loaded();
-        let value = value.clamp(AUDIO_AMPLIFICATION_MIN_DB, AUDIO_AMPLIFICATION_MAX_DB);
-        if inner.values.audio_amplification_db == value {
-            return;
-        }
-        self.mark_integration_preferences_changed();
-        inner.values.audio_amplification_db = value;
-        self.publish(&inner);
-        self.storage().save_int("audio_amplification_db", value);
-    }
-
-    pub fn set_center_mix_level_db(&self, value: i32) {
-        let mut inner = self.loaded();
-        let value = value.clamp(CENTER_MIX_LEVEL_MIN_DB, CENTER_MIX_LEVEL_MAX_DB);
-        if inner.values.center_mix_level_db == value {
-            return;
-        }
-        self.mark_integration_preferences_changed();
-        inner.values.center_mix_level_db = value;
-        self.publish(&inner);
-        self.storage().save_int("center_mix_level_db", value);
-    }
-
-    pub fn set_night_mode(&self, value: NightMode) {
-        let mut inner = self.loaded();
-        if inner.values.night_mode == value {
-            return;
-        }
-        self.mark_integration_preferences_changed();
-        inner.values.night_mode = value;
-        self.publish(&inner);
-        self.storage().save_string("night_mode", Some(value.setting_value()));
-    }
-
     pub fn set_decoder_priority(&self, value: i32) {
         let mut inner = self.loaded();
         if inner.values.decoder_priority == value {
@@ -771,26 +725,6 @@ impl PlayerSettingsRepository {
         inner.values.use_libass = value;
         self.publish(&inner);
         self.storage().save_bool("use_libass", value);
-    }
-
-    pub fn set_nvidia_rtx_super_resolution_enabled(&self, value: bool) {
-        let mut inner = self.loaded();
-        if inner.values.nvidia_rtx_super_resolution_enabled == value {
-            return;
-        }
-        inner.values.nvidia_rtx_super_resolution_enabled = value;
-        self.publish(&inner);
-        self.storage().save_bool("nvidia_rtx_super_resolution_enabled", value);
-    }
-
-    pub fn set_nvidia_rtx_hdr_enabled(&self, value: bool) {
-        let mut inner = self.loaded();
-        if inner.values.nvidia_rtx_hdr_enabled == value {
-            return;
-        }
-        inner.values.nvidia_rtx_hdr_enabled = value;
-        self.publish(&inner);
-        self.storage().save_bool("nvidia_rtx_hdr_enabled", value);
     }
 
     pub fn set_skip_intro_enabled(&self, value: bool) {

@@ -25,18 +25,6 @@ pub fn rest_endpoint_urls(primary: &str, fallback: &str) -> Vec<String> {
     urls
 }
 
-pub fn realtime_url(backend_url: &str) -> String {
-    let base = normalized(backend_url);
-    let socket = if starts_with_ignore_case(base, "https://") {
-        format!("wss://{}", &base[8..])
-    } else if starts_with_ignore_case(base, "http://") {
-        format!("ws://{}", &base[7..])
-    } else {
-        base.to_string()
-    };
-    format!("{socket}/realtime/v1?nuvio_realtime=1")
-}
-
 pub fn fallback_url_for(primary: &str, fallback: &str, request_url: &str) -> Option<String> {
     let primary = normalized(primary);
     if !has_fallback(primary, fallback) || primary.is_empty() {
@@ -83,6 +71,5 @@ mod tests {
         assert_eq!(url.as_deref(), Some("https://b.example/rest/v1/x?y=1"));
         assert_eq!(fallback_url_for("https://a.example", "https://A.example/", "https://a.example/x"), None);
         assert_eq!(fallback_url_for("https://a.example", "https://b.example", "https://c.example/x"), None);
-        assert_eq!(realtime_url("http://a.example/"), "ws://a.example/realtime/v1?nuvio_realtime=1");
     }
 }

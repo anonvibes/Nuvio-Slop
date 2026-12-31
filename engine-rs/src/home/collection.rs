@@ -1504,21 +1504,6 @@ impl CollectionEditorRepository {
             s.tmdb_search_error = None;
         });
     }
-    pub fn show_genre_picker(&self, index: i32) {
-        let Some(folder) = self.editing() else { return };
-        let sources = folder.resolved_sources();
-        if usize::try_from(index).ok().and_then(|i| sources.get(i)).and_then(|s| s.addon_catalog_source()).is_none() {
-            return;
-        }
-        self.edit(|s| {
-            s.genre_picker_source_index = Some(index);
-            s.show_catalog_picker = false;
-            s.show_tmdb_source_picker = false;
-        });
-    }
-    pub fn hide_genre_picker(&self) {
-        self.edit(|s| s.genre_picker_source_index = None);
-    }
     pub fn save_folder_edit(&self) {
         let Some(folder) = self.editing() else { return };
         let normalized = with_sources(&folder, folder.resolved_sources());

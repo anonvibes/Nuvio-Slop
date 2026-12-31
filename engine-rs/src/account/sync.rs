@@ -475,11 +475,6 @@ impl ProfileSettingsSync {
 
     pub async fn pull(&self, profile_id: i32) -> bool { self.sync(profile_id, false).await }
 
-    pub async fn push_current(&self) -> bool {
-        let profile_id = self.active_profile_id();
-        self.sync(profile_id, true).await
-    }
-
     /// Brings this device and the cloud into line. An edited setting is uploaded this way too, so
     /// an upload never replaces the cloud copy without reading it first.
     async fn sync(&self, profile_id: i32, edited: bool) -> bool {
@@ -1296,10 +1291,6 @@ impl SyncManager {
                 state.full_freshness.record_if_successful(profile_id, &result);
             })
         });
-    }
-
-    pub fn pull_activity_for_profile(&self, profile_id: i32) {
-        self.start_activity_profile_pull(profile_id, true, true);
     }
 
     fn start_activity_profile_pull(&self, profile_id: i32, pull_library: bool, pull_watch_activity: bool) {

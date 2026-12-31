@@ -1,4 +1,4 @@
-//! Port of features/tracking/TrackingRefreshGate.kt (interfaces only).
+//! Port of features/tracking/TrackingRefreshGate.kt.
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -7,9 +7,7 @@ pub enum TrackingRefreshGateOutcome { Coalesced, Executed, FreshnessSkipped }
 
 #[derive(Default)]
 pub struct TrackingRefreshGate {
-    #[allow(dead_code)]
     mutex: tokio::sync::Mutex<Option<i64>>,
-    #[allow(dead_code)]
     completion_sequence: std::sync::atomic::AtomicU64,
 }
 impl TrackingRefreshGate {

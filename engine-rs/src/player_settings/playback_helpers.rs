@@ -1,7 +1,4 @@
-//! Port of ClearKeyLavfOptions.kt, MpvErrorLog.kt, PlaybackErrorExplanations.kt, PlaybackBufferSettings.kt,
-//! VodCacheSizing.kt, SubtitleStylePanel.kt (swatches).
-
-use super::subtitle_audio_models::Color;
+//! Port of ClearKeyLavfOptions.kt, MpvErrorLog.kt and PlaybackErrorExplanations.kt.
 
 /// `clear_keys` is comma-separated "kid:key" pairs.
 pub fn clear_key_lavf_options(clear_keys: &str) -> String {
@@ -60,47 +57,6 @@ pub fn http_status_explanation(code: i32) -> Option<&'static str> {
         400..=499 => Some("The stream source is blocked or restricted. Try a different source."),
         _ => None,
     }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct PlaybackBufferSettings {
-    pub enabled: bool,
-    pub min_buffer_ms: i32,
-    pub max_buffer_ms: i32,
-    pub buffer_for_playback_ms: i32,
-    pub buffer_for_playback_after_rebuffer_ms: i32,
-    pub back_buffer_duration_ms: i32,
-    pub target_buffer_size_mb: i32,
-}
-
-impl Default for PlaybackBufferSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            min_buffer_ms: 15_000,
-            max_buffer_ms: 45_000,
-            buffer_for_playback_ms: 5_000,
-            buffer_for_playback_after_rebuffer_ms: 3_000,
-            back_buffer_duration_ms: 10_000,
-            target_buffer_size_mb: 100,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "UPPERCASE")]
-pub enum VodCacheSizeMode { Auto, Manual }
-
-pub struct VodCacheSizing;
-
-impl VodCacheSizing {
-    pub const MIN_SIZE_MB: i32 = 100;
-    pub const MAX_SIZE_MB: i32 = 65_536;
-    pub const DEFAULT_SIZE_MB: i32 = 500;
-}
-
-pub fn subtitle_outline_color_swatches() -> Vec<Color> {
-    vec![Color(0xFF00_0000), Color(0xFFFF_FFFF), Color(0xFF00_E5FF), Color(0xFFFF_5C5C)]
 }
 
 #[cfg(test)]

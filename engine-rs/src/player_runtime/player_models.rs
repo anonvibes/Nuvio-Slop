@@ -61,14 +61,6 @@ pub enum PlayerResizeMode {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct PlaybackKey {
-    pub source_identity: String,
-    pub video_id: Option<String>,
-    pub season_number: Option<i32>,
-    pub episode_number: Option<i32>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct PlayerPlaybackSnapshot {
     pub is_loading: bool,
     /// The engine is still opening the source and has not read its tracks yet.

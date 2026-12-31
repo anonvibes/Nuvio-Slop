@@ -42,7 +42,6 @@ pub struct Service {
     pub stream_badge_settings_repository: StreamBadgeSettingsRepository,
     pub stream_link_cache_repository: StreamLinkCacheRepository,
     pub binge_group_cache_repository: BingeGroupCacheRepository,
-    pub stream_context_store: StreamContextStore,
 }
 
 impl Service {
@@ -54,13 +53,10 @@ impl Service {
             stream_badge_settings_repository: StreamBadgeSettingsRepository::new(core.clone()),
             stream_link_cache_repository: StreamLinkCacheRepository::new(core.clone()),
             binge_group_cache_repository: BingeGroupCacheRepository::new(core.clone()),
-            stream_context_store: StreamContextStore::default(),
             core,
         }
     }
 
-    /// PluginsBridge snapshot (topic "plugins"); stage 2.
-    pub fn plugins_snapshot_json(&self) -> serde_json::Value { plugins_snapshot(&self.plugin_repository.ui_state.value()) }
     /// StreamSelectionBridge snapshot (topic "streams"); stage 2.
     pub fn streams_snapshot_json(&self) -> serde_json::Value { selection_snapshot(&self.core.app()) }
 }

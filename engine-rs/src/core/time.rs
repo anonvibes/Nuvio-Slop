@@ -23,10 +23,6 @@ pub(crate) mod test_clock {
     pub fn advance(millis: i64) { NOW.with(|n| n.set(n.get().map(|v| v + millis))) }
 }
 
-pub fn now_seconds() -> i64 {
-    Utc::now().timestamp()
-}
-
 /// Kotlin `Clock.System.now().toString()` style: ISO-8601 UTC, e.g. `2026-12-30T10:00:00.123Z`.
 pub fn now_iso() -> String {
     millis_to_iso(now_millis())

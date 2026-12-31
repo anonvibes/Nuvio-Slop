@@ -22,8 +22,6 @@ pub fn ensure_tracking_providers_registered(app: &App) {
     registry.register(Arc::new(SimklAuthProviderPort::new(core.clone())));
     registry.register_profile_store(Arc::new(SimklProfileStorePort::new(core.clone())));
     let writer = Arc::new(SimklMutationPort::new(core.clone()));
-    registry.register_list_writer(writer.clone());
-    registry.register_history_writer(writer.clone());
     registry.register_scrobbler(writer);
     app.tracking.simkl_progress_repository.start_observing();
     app.tracking.simkl_library_repository.start_observing();

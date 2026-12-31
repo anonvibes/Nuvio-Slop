@@ -84,11 +84,6 @@ impl LibraryItem {
 }
 
 /// Kotlin `MetaDetails.toLibraryItem(savedAtEpochMs)`.
-/// Kotlin `MetaDetails.toLibraryItem(savedAtEpochMs)`.
-pub fn to_library_item(meta: &MetaDetails, saved_at_epoch_ms: i64) -> LibraryItem {
-    meta_details_to_library_item(meta, saved_at_epoch_ms)
-}
-
 pub fn meta_details_to_library_item(meta: &MetaDetails, saved_at_epoch_ms: i64) -> LibraryItem {
     LibraryItem {
         poster: meta.poster.clone(),
@@ -101,22 +96,6 @@ pub fn meta_details_to_library_item(meta: &MetaDetails, saved_at_epoch_ms: i64) 
         poster_shape: PosterShape::Poster,
         imdb_id: meta.id.starts_with("tt").then(|| meta.id.clone()),
         ..blank_library_item(&meta.id, &meta.type_, &meta.name, saved_at_epoch_ms)
-    }
-}
-
-/// Kotlin `MetaPreview.toLibraryItem(savedAtEpochMs)`.
-pub fn meta_preview_to_library_item(meta: &MetaPreview, saved_at_epoch_ms: i64) -> LibraryItem {
-    LibraryItem {
-        poster: meta.poster.clone(),
-        banner: meta.banner.clone(),
-        logo: meta.logo.clone(),
-        description: meta.description.clone(),
-        release_info: meta.release_info.clone(),
-        imdb_rating: meta.imdb_rating.clone(),
-        genres: meta.genres.clone(),
-        poster_shape: meta.poster_shape,
-        imdb_id: meta.id.starts_with("tt").then(|| meta.id.clone()),
-        ..blank_library_item(&meta.id, &meta.r#type, &meta.name, saved_at_epoch_ms)
     }
 }
 

@@ -206,7 +206,6 @@ async fn unsupported_description_privacy_and_ordering_cannot_silently_discard_us
     }
     assert!(writer.create_list("List", Some("Description"), LibraryListPrivacy::Private).await.is_err());
     assert!(writer.create_list(" ", None, LibraryListPrivacy::Private).await.is_err());
-    assert!(writer.reorder_lists(&[LIST_KEY.to_string()]).await.is_err());
     assert_eq!(0, s.h.engine.count());
 }
 

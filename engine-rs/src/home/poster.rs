@@ -4,7 +4,6 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use crate::content::{MetaDetails, PersonDetail};
 use crate::core::storage::profile_key;
 use crate::core::{Core, StateFlow};
 use crate::home::{MetaPreview, PosterShape};
@@ -491,32 +490,6 @@ pub fn continue_watching_with_custom_poster_url(item: &ContinueWatchingItem, pat
     out.poster = poster.or_else(|| item.poster.clone());
     out.background = landscape.or_else(|| item.background.clone());
     out
-}
-
-pub fn continue_watching_with_custom_poster_urls(items: &[ContinueWatchingItem], pattern: &str) -> Vec<ContinueWatchingItem> {
-    items.iter().map(|i| continue_watching_with_custom_poster_url(i, pattern)).collect()
-}
-
-pub fn meta_details_with_custom_poster_urls(details: &MetaDetails, pattern: &str) -> MetaDetails {
-    if pattern.trim().is_empty() {
-        return details.clone();
-    }
-    MetaDetails {
-        more_like_this: with_custom_poster_urls(&details.more_like_this, pattern),
-        collection_items: with_custom_poster_urls(&details.collection_items, pattern),
-        ..details.clone()
-    }
-}
-
-pub fn person_detail_with_custom_poster_urls(person: &PersonDetail, pattern: &str) -> PersonDetail {
-    if pattern.trim().is_empty() {
-        return person.clone();
-    }
-    PersonDetail {
-        movie_credits: with_custom_poster_urls(&person.movie_credits, pattern),
-        tv_credits: with_custom_poster_urls(&person.tv_credits, pattern),
-        ..person.clone()
-    }
 }
 
 #[cfg(test)]

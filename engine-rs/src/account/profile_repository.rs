@@ -224,10 +224,6 @@ impl ProfileRepository {
         }
     }
 
-    pub async fn refresh_profiles(&self) {
-        self.pull_profiles().await;
-    }
-
     /// Stores a fresh list, keeping the active profile (or the first one).
     fn apply_profile_list(&self, profiles: Vec<NuvioProfile>) {
         let index = self.active_profile_id();

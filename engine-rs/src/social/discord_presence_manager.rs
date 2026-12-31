@@ -381,10 +381,6 @@ impl DiscordPresenceManager {
         }
     }
 
-    pub async fn shutdown(&self) {
-        self.stop_sync().await;
-    }
-
     fn start_sync(&self) {
         let core = self.core.clone();
         let client = self.client.clone();

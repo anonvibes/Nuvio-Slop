@@ -362,18 +362,18 @@ fn cue_tuples(cues: &[SubtitleSyncCue]) -> Vec<(i64, i64, &str)> {
 fn subtitle_cue_parsing() {
     let srt = "1\n00:00:01,000 --> 00:00:04,500\nHello world!\nSecond line\n\n2\n00:00:05,000 --> 00:00:08,000\nTesting sub";
     assert_eq!(
-        cue_tuples(&PlayerSubtitleCueParser::parse_from_text(srt, "sub.srt")),
+        cue_tuples(&PlayerSubtitleCueParser::parse(srt, Some("sub.srt"))),
         [(1000, 4500, "Hello world!\nSecond line"), (5000, 8000, "Testing sub")]
     );
 
     let vtt = "WEBVTT\n\nSTYLE\n::cue {\n  color: yellow;\n}\n\nNOTE This is a comment\n\n00:01.000 --> 00:04.000\nVTT Cue Text";
     assert_eq!(
-        cue_tuples(&PlayerSubtitleCueParser::parse_from_text(vtt, "sub.vtt")),
+        cue_tuples(&PlayerSubtitleCueParser::parse(vtt, Some("sub.vtt"))),
         [(1000, 4000, "VTT Cue Text")]
     );
 
     let zero = "1\n00:00:01,000 --> 00:00:01,000\nZero duration cue\n\n2\n00:00:02,000 --> 00:00:05,000\nValid cue";
-    assert_eq!(cue_tuples(&PlayerSubtitleCueParser::parse_from_text(zero, "test.srt")), [(2000, 5000, "Valid cue")]);
+    assert_eq!(cue_tuples(&PlayerSubtitleCueParser::parse(zero, Some("test.srt"))),[(2000, 5000, "Valid cue")]);
 
     let ttml = "<tt>\n  <body>\n    <div>\n      <p begin=\"00:00:01.000\" end=\"00:00:04.500\">\n        Hello<br/>world\n      </p>\n    </div>\n  </body>\n</tt>";
     assert_eq!(

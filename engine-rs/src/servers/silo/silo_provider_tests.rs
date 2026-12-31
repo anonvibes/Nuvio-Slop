@@ -220,7 +220,6 @@ async fn a_code_moves_its_deadline_while_someone_has_it_open() {
 
     let started = s.single("/api/v2/auth/device/start").json();
     assert!(["windows", "macos"].contains(&started["device_platform"].as_str().unwrap()));
-    assert_eq!(code.shown_code(), "4821 7730");
     let SiloCodeStatus::Waiting { opened, expires_at_ms, poll_after_ms } = status else { panic!("waiting") };
     assert_eq!(expires_at_ms, s.clock() + 900_000 + 300_000);
     assert!(opened);

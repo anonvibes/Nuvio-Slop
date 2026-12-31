@@ -84,12 +84,6 @@ impl PlexArtworkLink {
     }
 }
 
-#[derive(Clone, PartialEq)]
-pub struct PlexArtworkAccess {
-    pub address: String,
-    pub token: String,
-}
-
 /// Port of PlexArtworkTest.
 #[cfg(test)]
 mod tests {

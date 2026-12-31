@@ -14,18 +14,6 @@ pub enum P2pTorrentProfile { SOFT, BALANCED, FAST }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum P2pCacheSize { MEMORY_ONLY, NONE, GB_2, GB_5, GB_10 }
-impl P2pCacheSize {
-    pub fn bytes(&self) -> i64 {
-        const GIB: i64 = 1024 * 1024 * 1024;
-        match self {
-            Self::MEMORY_ONLY | Self::NONE => 0,
-            Self::GB_2 => 2 * GIB,
-            Self::GB_5 => 5 * GIB,
-            Self::GB_10 => 10 * GIB,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct P2pSettingsUiState {
     pub p2p_enabled: bool,
@@ -46,9 +34,6 @@ impl P2pSettingsRepository {
     pub fn new(core: Arc<Core>) -> Self {
         Self { core, ui_state: StateFlow::new(P2pSettingsUiState::default()), has_loaded: Mutex::new(false) }
     }
-
-    /// Kotlin `isVisible` = `AppFeaturePolicy.p2pEnabled`, true on desktop.
-    pub fn is_visible(&self) -> bool { true }
 
     fn key(&self, key: &str) -> String {
         profile_key(key, self.core.app().account.profile_repository.active_profile_id())

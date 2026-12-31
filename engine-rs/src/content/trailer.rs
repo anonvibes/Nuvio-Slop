@@ -82,25 +82,6 @@ impl TrailerPlaybackResolver {
         InAppYouTubeExtractor::new(self.core.clone())
     }
 
-    pub async fn resolve_from_you_tube_url(&self, youtube_url: &str) -> Option<TrailerPlaybackSource> {
-        if youtube_url.trim().is_empty() {
-            return None;
-        }
-        {
-            let mut cache = self.cache.lock();
-            cache.retain(|_, entry| entry.cached_at.elapsed() < PLAYBACK_CACHE_TTL);
-            if let Some(cached) = cache.get(youtube_url) {
-                diagnostic("cache hit");
-                return Some(cached.source.clone());
-            }
-        }
-        let source = self.extractor().extract_playback_source(youtube_url).await;
-        if let Some(source) = &source {
-            self.put(youtube_url.to_string(), source.clone(), PLAYBACK_CACHE_TTL);
-        }
-        source
-    }
-
     fn put(&self, key: String, source: TrailerPlaybackSource, ttl: Duration) {
         self.cache.lock().insert(key, CachedSource { source, cached_at: Instant::now(), ttl });
     }
@@ -582,10 +563,6 @@ impl InAppYouTubeExtractor {
     pub fn new(core: Arc<Core>) -> Self {
         let http = build_http_client(&core);
         Self { core, http, base_url: "https://www.youtube.com".to_string() }
-    }
-
-    pub async fn extract_playback_source(&self, youtube_url: &str) -> Option<TrailerPlaybackSource> {
-        self.extract(youtube_url, false, false).await
     }
 
     pub async fn extract_single_url(&self, youtube_url: &str) -> Option<String> {

@@ -195,17 +195,6 @@ impl ServerRepository {
         }
     }
 
-    /// For a play already running (by connection id): renews like `call`, leaves the failure state alone.
-    pub async fn call_for_playback<T, F, Fut>(&self, connection_id: &str, block: F) -> ServerResult<T>
-    where
-        F: Fn(Arc<dyn ServerProvider>, ServerSession) -> Fut + Send + Sync,
-        Fut: Future<Output = ServerResult<T>> + Send,
-        T: Send,
-    {
-        let session = self.session(connection_id).ok_or_else(|| ServerException::new(ServerFailure::NotFound, None))?;
-        self.call_started(&session, block).await
-    }
-
     /// Kotlin `callForPlayback(started, block)`: carries on when the server list changes and uses `started`
     /// when its connection is gone.
     pub async fn call_started<T, F, Fut>(&self, started: &ServerSession, block: F) -> ServerResult<T>

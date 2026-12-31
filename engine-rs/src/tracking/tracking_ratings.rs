@@ -1,4 +1,4 @@
-//! Port of features/tracking/TrackingRatings.kt (interfaces only).
+//! Port of features/tracking/TrackingRatings.kt.
 use std::collections::HashMap;
 use std::sync::Arc;
 

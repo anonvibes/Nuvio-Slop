@@ -12,7 +12,7 @@ use super::audio_sync_tracker::{
 use super::dialogue_spot_planner;
 use super::silero_vad::{self, SileroVad};
 use super::speech_analyzer::SpeechAnalyzer;
-use super::speech_timeline::{SpeechTimeline, DEFAULT_JOIN_GAP_FRAMES, FRAME_DURATION_MS, FRAME_DURATION_US};
+use super::speech_timeline::{SpeechTimeline, DEFAULT_JOIN_GAP_FRAMES, FRAME_DURATION_MS};
 use super::subtitle_audio_aligner::{self, CANDIDATE_SCALES, DETECTOR_BIAS_MS};
 use super::subtitle_candidate_pool::{language_key, SubtitleCandidatePool, Winner};
 use super::subtitle_speech_track::{Cue, SubtitleSpeechTrack};
@@ -279,18 +279,12 @@ fn short_playback_buffers_build_evidence_when_capture_has_none() {
         let timeline = Arc::new(SpeechTimeline::new());
         let mut analyzer = analyzer(timeline.clone());
         let samples = vec![0.0f32; frames];
-        let duration_us = frames as i64 * 1_000_000 / rate as i64;
         for index in 0..(6 * rate as usize / frames) {
             let time_us = 240_000_000 + index as i64 * frames as i64 * 1_000_000 / rate as i64;
-            if timeline.needs_analysis(time_us, duration_us) {
-                analyzer.accept(&samples, rate, time_us);
-            }
+            analyzer.accept(&samples, rate, time_us);
         }
         assert_eq!(1, analyzer.starts, "{frames}-frame buffers at {rate} Hz");
         assert!(timeline.diagnostics().analysed_seconds > 5.7, "short PCM never got past warm-up at {rate} Hz");
-        let known = timeline.known_range().unwrap();
-        assert!(!timeline.needs_analysis(known.0 as i64 * FRAME_DURATION_US, 20_000));
-        assert!(timeline.needs_analysis(known.1 as i64 * FRAME_DURATION_US, 40_000));
     }
 }
 

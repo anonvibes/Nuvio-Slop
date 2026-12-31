@@ -15,21 +15,17 @@ pub mod bridge_sync_lifecycle;
 pub mod desktop_bridge_runtime;
 mod feature_publish;
 mod kids_publish;
-pub mod main;
 pub mod platform;
 pub mod startup_marks;
 
 pub use app_navigation_support::to_external_player_playback_request;
 pub use bridge_background_value::BridgeBackgroundValue;
-pub use bridge_params::{int, optional_int, optional_str, put_nullable, str};
+pub use bridge_params::{int, optional_int, optional_str, str};
 pub use desktop_bridge_runtime::{
     BridgePlaybackAdapter, DesktopBridgeRuntime, SessionStatus, StreamRecord, ADDON_MANIFEST_PREFETCH_DELAY_MS,
     HOME_EVENT_INTERVAL_MS,
 };
-pub use platform::{
-    get_platform, is_desktop, is_ios, is_windows, Platform, IS_DESKTOP, IS_IOS, IS_WINDOWS,
-    SUPPORTS_POSTER_NAVIGATION_MOTION,
-};
+pub use platform::{get_platform, Platform};
 
 pub struct Service {
     #[allow(dead_code)]

@@ -23,13 +23,6 @@ pub struct SubtitleLanguageItem {
     pub count: i32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SubtitleOptionsRailEmptyContent {
-    None,
-    Loading,
-    NoSubtitles,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum SubtitleSelectionOption {
     BuiltIn(SubtitleTrack),
@@ -627,23 +620,6 @@ pub fn subtitle_tracks_structure_key(tracks: &[SubtitleTrack]) -> String {
         .join("\u{1}")
 }
 
-pub fn addon_subtitles_structure_key(subtitles: &[AddonSubtitle]) -> String {
-    subtitles
-        .iter()
-        .map(|s| {
-            format!(
-                "{}\0{}\0{}\0{}\0{}",
-                s.id,
-                addon_selection_key(s),
-                s.language,
-                s.addon_name.as_deref().unwrap_or("null"),
-                s.display
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\u{1}")
-}
-
 pub fn build_subtitle_language_items(
     subtitle_tracks: &[SubtitleTrack],
     addon_subtitles: &[AddonSubtitle],
@@ -724,20 +700,6 @@ pub fn subtitle_option_ordinals(options: &[SubtitleSelectionOption]) -> HashMap<
         .filter(|group| group.len() > 1)
         .flat_map(|group| group.into_iter().enumerate().map(|(i, id)| (id, i as i32 + 1)))
         .collect()
-}
-
-pub fn subtitle_options_rail_empty_content(
-    selected_language_key: &str,
-    has_available_languages: bool,
-    is_loading_addon_subtitles: bool,
-) -> SubtitleOptionsRailEmptyContent {
-    if selected_language_key == SUBTITLE_OFF_LANGUAGE_KEY && has_available_languages {
-        SubtitleOptionsRailEmptyContent::None
-    } else if is_loading_addon_subtitles {
-        SubtitleOptionsRailEmptyContent::Loading
-    } else {
-        SubtitleOptionsRailEmptyContent::NoSubtitles
-    }
 }
 
 fn selected_track(tracks: &[SubtitleTrack], selected_index: i32) -> Option<&SubtitleTrack> {

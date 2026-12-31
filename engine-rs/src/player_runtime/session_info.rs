@@ -11,14 +11,16 @@ use crate::app::App;
 use crate::core::network::status::NetworkCondition;
 use crate::native::PlayerEngineController;
 use crate::player_runtime::{
-    build_parental_warnings, extract_parental_guide_imdb_id, extract_parental_guide_tmdb_id, ParentalGuideLabels,
-    ParentalWarning,
+    build_parental_warnings, extract_parental_guide_imdb_id, extract_parental_guide_tmdb_id, playback_match_text,
+    refine_playback_text, ParentalGuideLabels, ParentalWarning,
 };
 use crate::player_settings::{
-    format_live_bitrate, format_live_decimal, format_live_fps, next_stream_info_live_keys, stream_info_live_rows,
+    format_live_bitrate, format_live_decimal, format_live_fps, language_label_res_for_code, next_stream_info_live_keys,
+    stream_info_live_rows,
     PlayerLiveStats, PlayerMediaInfo, StreamInfoLiveKey, StreamInfoLiveLease, StreamInfoLiveSection, StreamInfoLiveWord,
     STREAM_INFO_LIVE_POLL_INTERVAL,
 };
+use crate::streams::{StreamBadgeMatcher, StreamBadgeSettingsUiState};
 
 use super::session::PlaybackSession;
 
@@ -28,6 +30,8 @@ pub struct InfoState {
     warnings: Vec<ParentalWarning>,
     guide_shown: bool,
     media_info: PlayerMediaInfo,
+    /// What the player's badges were last worked out from.
+    badge_key: Option<BadgeKey>,
     live_stats: Option<PlayerLiveStats>,
     live_keys: HashSet<StreamInfoLiveKey>,
     lease: StreamInfoLiveLease,
@@ -37,6 +41,32 @@ pub struct InfoState {
     intro_start: f64,
     intro_end: f64,
     submitting: bool,
+}
+
+/// Generation, audio track, controls visible and the badge settings.
+type BadgeKey = (u64, i32, bool, StreamBadgeSettingsUiState);
+
+/// PlayerBadges.kt `rememberPlayerBadges`: the badges of what the decoder is playing and of the source's names.
+fn player_badges(
+    settings: &StreamBadgeSettingsUiState,
+    media: &PlayerMediaInfo,
+    languages: &[String],
+    names: &[Option<String>],
+) -> Vec<Value> {
+    let names: Vec<String> =
+        names.iter().flatten().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
+    let text = refine_playback_text(&playback_match_text(media, languages), &names);
+    let filters = StreamBadgeMatcher::compile(&settings.rules.for_player(&settings.player_badge_source));
+    StreamBadgeMatcher::matched_player_badges(Some(text.as_str()).filter(|t| !t.trim().is_empty()), &names, &filters)
+        .into_iter()
+        .filter(|b| !b.image_url.trim().is_empty())
+        .map(|b| {
+            json!({
+                "name": b.name, "imageUrl": b.image_url, "tagColor": b.tag_color,
+                "tagStyle": b.tag_style, "borderColor": b.border_color,
+            })
+        })
+        .collect()
 }
 
 /// `formatPlayerControlsSeconds`
@@ -94,10 +124,12 @@ impl PlaybackSession {
         {
             let mut info = self.info.lock();
             info.media_info = PlayerMediaInfo::default();
+            info.badge_key = None;
             info.live_stats = None;
             info.live_keys.clear();
         }
         self.set_control_array("streamInfoSections", json!([]));
+        self.set_control_array("badges", json!([]));
         self.publish_submit_intro_fields();
     }
 
@@ -227,6 +259,56 @@ impl PlaybackSession {
         };
         self.set_control_array("parentalWarnings", json!(warnings));
         self.set_control_scalar("showParentalGuide", json!(true));
+    }
+
+    /// The snapshot tick: the badges are worked out again when what they are read from changes.
+    pub(super) fn tick_badges(self: &Arc<Self>) {
+        let Some(app) = self.app() else { return };
+        // The decoder has nothing to say until the file has loaded.
+        if self.snapshot().is_loading {
+            self.info.lock().badge_key = None;
+            return;
+        }
+        let repository = &app.streams.stream_badge_settings_repository;
+        repository.ensure_loaded();
+        let audio_index = self.selected_track_summary().0.map_or(-1, |a| a.index);
+        let generation = self.generation();
+        let controls_visible = self.controls_visible();
+        let settings = {
+            let mut info = self.info.lock();
+            let settings = repository.ui_state.with(|s| {
+                let same = info.badge_key.as_ref().is_some_and(|k| {
+                    (k.0, k.1, k.2) == (generation, audio_index, controls_visible) && k.3 == *s
+                });
+                (!same).then(|| s.clone())
+            });
+            let Some(settings) = settings else { return };
+            info.badge_key = Some((generation, audio_index, controls_visible, settings.clone()));
+            settings
+        };
+        if !settings.show_in_player {
+            self.set_control_array("badges", json!([]));
+            return;
+        }
+        let Some(engine) = self.engine() else {
+            self.info.lock().badge_key = None;
+            return;
+        };
+        let weak = Arc::downgrade(self);
+        self.spawn_item_task(async move {
+            let media = engine.get_media_info().await;
+            let Some(me) = weak.upgrade() else { return };
+            if me.generation() != generation {
+                return;
+            }
+            let language = me.selected_track_summary().0.and_then(|a| a.language);
+            let label = language_label_res_for_code(language.as_deref()).map(str::to_string);
+            let languages: Vec<String> = language.into_iter().chain(label).collect();
+            let active = me.active();
+            let badges = player_badges(&settings, &media, &languages, &[active.filename, active.stream_title]);
+            me.set_control_array("badges", json!(badges));
+            me.push_controls_now();
+        });
     }
 
     /// `refreshStreamInfo`
@@ -552,5 +634,31 @@ mod tests {
         session.tick_info(true);
         assert_eq!(session.control_scalar("showParentalGuide"), Some(json!(true)));
         assert!(!session.controls_visible());
+    }
+
+    #[test]
+    fn player_badges_come_from_the_source_name() {
+        use crate::streams::{StreamBadgeFilter, StreamBadgeImport, StreamBadgeRules};
+        let filter = StreamBadgeFilter {
+            name: "Atmos".to_string(),
+            pattern: "(?i)atmos".to_string(),
+            image_url: "https://example.com/atmos.png".to_string(),
+            is_enabled: true,
+            ..Default::default()
+        };
+        let import = StreamBadgeImport {
+            source_url: "https://example.com/badges.json".to_string(),
+            filters: vec![filter],
+            groups: Vec::new(),
+            is_active: true,
+        };
+        let settings = StreamBadgeSettingsUiState {
+            rules: StreamBadgeRules { imports: vec![import] },
+            ..Default::default()
+        };
+        let names = [Some("Movie.Atmos.mkv".to_string()), None];
+        let badges = player_badges(&settings, &PlayerMediaInfo::default(), &[], &names);
+        assert_eq!(badges.len(), 1);
+        assert_eq!(badges[0]["imageUrl"], "https://example.com/atmos.png");
     }
 }

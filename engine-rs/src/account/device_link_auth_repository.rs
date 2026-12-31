@@ -297,10 +297,6 @@ impl DeviceSessionRegistration {
         Self { core, last_registration: tokio::sync::Mutex::new(None) }
     }
 
-    pub async fn register_current_session(&self) {
-        self.register_if_authenticated(false).await;
-    }
-
     pub async fn register_if_authenticated(&self, force: bool) -> bool {
         let app: Arc<App> = self.core.app();
         match app.account.auth_repository.state.value() {

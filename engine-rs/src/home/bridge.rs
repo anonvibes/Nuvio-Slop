@@ -3,8 +3,6 @@
 //! Bridge methods are registered in `home::register`; these are the parts other areas call.
 
 use std::collections::{HashMap, HashSet};
-use std::future::Future;
-use std::hash::Hash;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
@@ -1224,57 +1222,6 @@ pub(crate) fn home_content_error(
             crate::content::first_enabled_manifest_error(for_kids)
         }
     })
-}
-
-// features/ProgressiveHomeVisibility.kt. The reference type and filter are KidsBridge's (account area).
-
-/// Publish verified visible titles first; never expose an unchecked title.
-pub async fn progressive_home_visibility<R, Filter, Check, CheckFuture, Current, Publish, PublishFuture>(
-    data: &Value,
-    refs: Vec<R>,
-    cached_allowed: &HashSet<R>,
-    filter: Filter,
-    check: Check,
-    is_current: Current,
-    publish: Publish,
-) where
-    R: Clone + Eq + Hash,
-    Filter: Fn(&Value, &HashSet<R>) -> Value,
-    Check: Fn(HashSet<R>) -> CheckFuture,
-    CheckFuture: Future<Output = HashSet<R>>,
-    Current: Fn() -> bool,
-    Publish: Fn(Value) -> PublishFuture,
-    PublishFuture: Future<Output = ()>,
-{
-    let mut seen = HashSet::new();
-    let missing: Vec<R> =
-        refs.into_iter().filter(|r| !cached_allowed.contains(r) && seen.insert(r.clone())).collect();
-    let mut allowed = cached_allowed.clone();
-    let originally_loading = data.get("loading").and_then(Value::as_bool) == Some(true);
-    let message = |allowed: &HashSet<R>, pending: bool| {
-        let mut filtered = filter(data, allowed);
-        if !filtered.is_object() {
-            filtered = json!({});
-        }
-        filtered["loading"] = Value::Bool(originally_loading || pending);
-        filtered
-    };
-    if is_current() {
-        publish(message(&allowed, !missing.is_empty())).await;
-    }
-    let split = missing.len().min(24);
-    let (first, rest) = missing.split_at(split);
-    let batches: Vec<&[R]> = std::iter::once(first).filter(|b| !b.is_empty()).chain(rest.chunks(200)).collect();
-    for (index, batch) in batches.iter().enumerate() {
-        if !is_current() {
-            return;
-        }
-        let checked = check(batch.iter().cloned().collect()).await;
-        allowed.extend(checked);
-        if is_current() {
-            publish(message(&allowed, index + 1 < batches.len())).await;
-        }
-    }
 }
 
 /// Port of BridgeHomeCatalogLifecycleTest.

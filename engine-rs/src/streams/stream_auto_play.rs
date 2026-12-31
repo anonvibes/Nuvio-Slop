@@ -92,15 +92,6 @@ impl PatternRegex {
 /// Kotlin `object StreamAutoPlayPolicy`.
 pub struct StreamAutoPlayPolicy;
 impl StreamAutoPlayPolicy {
-    pub fn is_effectively_enabled(settings: &crate::player_settings::PlayerSettingsUiState) -> bool {
-        if settings.stream_reuse_last_link_enabled { return true; }
-        if settings.stream_auto_play_reuse_binge_group && settings.stream_auto_play_prefer_binge_group { return true; }
-        match settings.stream_auto_play_mode {
-            StreamAutoPlayMode::MANUAL => false,
-            StreamAutoPlayMode::FIRST_STREAM => true,
-            StreamAutoPlayMode::REGEX_MATCH => Self::is_regex_selection_configured(&settings.stream_auto_play_regex),
-        }
-    }
     pub fn is_regex_selection_configured(regex_pattern: &str) -> bool {
         let pattern = regex_pattern.trim();
         if pattern.is_empty() || !pattern.chars().any(char::is_alphanumeric) { return false; }

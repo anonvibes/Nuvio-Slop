@@ -273,15 +273,6 @@ impl ServerPlayback {
         self.restart(url, &current, Some(audio_stream_index), subtitle).await
     }
 
-    pub async fn switch_subtitle(&self, url: &str, subtitle_stream_index: Option<i32>) -> Option<ServerPlaybackSession> {
-        let current = self.current(url)?;
-        if current.playback.play_method == ServerPlayMethod::DirectPlay {
-            return None;
-        }
-        let audio = selected_index(&current.playback.audio_tracks);
-        self.restart(url, &current, audio, subtitle_stream_index).await
-    }
-
     pub fn audio_tracks(&self, url: Option<&str>) -> Vec<ServerTrack> {
         match self.session(url) {
             Some(p) if p.play_method != ServerPlayMethod::DirectPlay && p.audio_tracks.len() >= 2 => p.audio_tracks,

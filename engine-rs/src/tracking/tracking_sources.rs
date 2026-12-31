@@ -1,4 +1,4 @@
-//! Port of features/tracking/TrackingSources.kt (interfaces only).
+//! Port of features/tracking/TrackingSources.kt.
 use serde::{Deserialize, Serialize};
 
 use crate::library::LibrarySourceMode;

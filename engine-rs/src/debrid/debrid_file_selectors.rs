@@ -1,7 +1,7 @@
 //! Port of DebridFileSelectors.kt.
 use regex::Regex;
 
-use super::{PremiumizeDirectDownloadFileDto, RealDebridTorrentFileDto, TorboxTorrentFileDto};
+use super::{PremiumizeDirectDownloadFileDto, TorboxTorrentFileDto};
 use crate::streams::StreamClientResolve;
 
 pub struct TorboxFileSelector;
@@ -12,18 +12,6 @@ impl TorboxFileSelector {
             |f| f.display_name(),
             |f| f.mime_type.as_deref().unwrap_or("").to_lowercase().starts_with("video/") || has_video_extension(&f.display_name()),
             |f| f.size.unwrap_or(0),
-        )
-    }
-}
-
-pub struct RealDebridFileSelector;
-impl RealDebridFileSelector {
-    pub fn select_file<'a>(&self, files: &'a [RealDebridTorrentFileDto], resolve: &StreamClientResolve, season: Option<i32>, episode: Option<i32>) -> Option<&'a RealDebridTorrentFileDto> {
-        select_debrid_file(
-            files, resolve, season, episode,
-            |f| f.path.clone().unwrap_or_default(),
-            |f| has_video_extension(&f.display_name()),
-            |f| f.bytes.unwrap_or(0),
         )
     }
 }
@@ -313,11 +301,6 @@ mod tests {
 
     #[test]
     fn the_other_services_pick_by_episode_then_size() {
-        let rd = |id, path: &str, bytes| RealDebridTorrentFileDto { id: Some(id), path: Some(path.into()), bytes: Some(bytes), selected: None };
-        let files = [rd(1, "/Show.S01E01.mkv", 1_000), rd(2, "/Show.S01E02.mkv", 2_000)];
-        let wanted = StreamClientResolve { season: Some(1), episode: Some(1), ..resolve() };
-        assert_eq!(RealDebridFileSelector.select_file(&files, &wanted, None, None).and_then(|f| f.id), Some(1));
-
         let pm = |path: &str, size, link: Option<&str>| PremiumizeDirectDownloadFileDto {
             path: Some(path.into()),
             size: Some(size),

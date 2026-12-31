@@ -306,10 +306,6 @@ impl WordAnchorMatcher {
     }
 
     /// Confident fits of the words heard within each window of the film, at `scale`, sorted by anchor.
-    pub fn local_fits(&self, heard: &[HeardWord], scale: f64) -> Vec<AnchorFit> {
-        self.local_fits_votes(&self.votes(heard), scale)
-    }
-
     pub fn local_fits_votes(&self, votes: &Votes, scale: f64) -> Vec<AnchorFit> {
         let mut regions: Vec<(i64, Vec<usize>)> = Vec::new();
         for (a, vote) in votes.all.iter().enumerate() {
@@ -328,10 +324,6 @@ impl WordAnchorMatcher {
     }
 
     /// The confident fit at `scale` with places counted, not words.
-    pub fn fit_by_place(&self, heard: &[HeardWord], scale: f64) -> Option<AnchorFit> {
-        self.fit_by_place_votes(&self.votes(heard), scale)
-    }
-
     pub fn fit_by_place_votes(&self, votes: &Votes, scale: f64) -> Option<AnchorFit> {
         if votes.all.is_empty() {
             return None;

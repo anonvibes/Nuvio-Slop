@@ -313,11 +313,6 @@ mod imp {
             self.with_handle((), |h| unsafe { (self.library.fns.layout_native_subviews)(h) })
         }
 
-        /// Moves the video surface under another HWND (PiP window, or back to the main host).
-        pub fn reparent_surface(&self, host_hwnd: isize) -> bool {
-            self.with_handle(false, |h| unsafe { (self.library.fns.reparent_surface)(h, host_hwnd as i64) != 0 })
-        }
-
         pub fn set_paused(&self, paused: bool) {
             self.with_handle((), |h| unsafe { (self.library.fns.set_paused)(h, paused as c_int) })
         }
@@ -496,7 +491,6 @@ mod imp {
         pub fn update_picture_in_picture(&self, title: &str, aspect_ratio: f32) {}
         pub fn close_picture_in_picture(&self) {}
         pub fn layout_native_subviews(&self) {}
-        pub fn reparent_surface(&self, host_hwnd: isize) -> bool { false }
         pub fn set_paused(&self, paused: bool) {}
         pub fn seek_to(&self, position_ms: i64) {}
         pub fn seek_by(&self, offset_ms: i64) {}

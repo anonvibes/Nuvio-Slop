@@ -18,7 +18,7 @@ use crate::content::MetaDetails;
 use crate::library::{LibraryItem, LibrarySection, LibrarySortOption, LibrarySourceMode};
 use crate::tracking::{
     effective_library_source_mode, effective_watch_progress_source, TrackingEpisode, TrackingExternalIds,
-    TrackingLibrarySorter, TrackingLibraryTab, TrackingLibraryTabKind, TrackingMediaKind, TrackingMediaReference,
+    TrackingLibrarySorter, TrackingLibraryTabKind, TrackingMediaKind, TrackingMediaReference,
     TrackingProviderId, TrackingRefreshIntent, TrackingScrobbleAction, TrackingScrobbleEvent,
     TrackingSeekScrobblePolicy, WatchProgressSource,
 };
@@ -920,29 +920,11 @@ fn library_ranks_are_specific_to_each_list() {
 }
 
 #[test]
-fn sources_remain_independent_and_same_named_destinations_identify_the_provider() {
+fn sources_remain_independent() {
     let mdblist = |id: TrackingProviderId| id == TrackingProviderId::Mdblist;
     assert_eq!(LibrarySourceMode::Mdblist, effective_library_source_mode(LibrarySourceMode::Mdblist, mdblist));
     assert_eq!(WatchProgressSource::NuvioSync, effective_watch_progress_source(WatchProgressSource::Mdblist, |_| false));
     assert_eq!(WatchProgressSource::Mdblist, effective_watch_progress_source(WatchProgressSource::Mdblist, mdblist));
-    let names: Vec<String> = [TrackingProviderId::Simkl, TrackingProviderId::Mdblist]
-        .into_iter()
-        .map(|id| {
-            TrackingLibraryTab {
-                key: "watchlist".into(),
-                title: "Watchlist".into(),
-                provider_id: Some(id),
-                kind: TrackingLibraryTabKind::Watchlist,
-                selection_group: None,
-                supported_content_types: None,
-                is_membership_destination: true,
-                description: None,
-                privacy: None,
-            }
-            .membership_title()
-        })
-        .collect();
-    assert_eq!(vec!["Simkl \u{b7} Watchlist", "MDBList \u{b7} Watchlist"], names);
 }
 
 #[test]

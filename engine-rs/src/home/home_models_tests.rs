@@ -5,7 +5,6 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::content::{AddonExtraProperty, AddonResource};
-use crate::home::CatalogTarget;
 
 fn definition() -> HomeCatalogDefinition {
     HomeCatalogDefinition {
@@ -318,7 +317,7 @@ fn parse_catalog_response_ignores_non_text_values() {
 // ReleaseInfoUtilsTest
 
 #[test]
-fn catalog_section_filters_unreleased_items() {
+fn unreleased_items_are_filtered_out() {
     let now = parse_release_epoch_ms("2026-05-06T12:00:00Z").unwrap();
     let preview = |id: &str, released: &str| -> MetaPreview {
         serde_json::from_value(json!({
@@ -326,44 +325,9 @@ fn catalog_section_filters_unreleased_items() {
         }))
         .unwrap()
     };
-    let section = HomeCatalogSection {
-        key: "addon:movie:popular".into(),
-        title: "Popular".into(),
-        subtitle: "Addon".into(),
-        addon_name: "Addon".into(),
-        target: CatalogTarget::Addon {
-            manifest_url: "https://example.com/manifest.json".into(),
-            content_type: "movie".into(),
-            catalog_id: "popular".into(),
-            genre: None,
-            supports_pagination: false,
-        },
-        items: vec![preview("released", "2026-05-01"), preview("future", "2026-07-01")],
-        available_item_count: 2,
-        has_more: false,
-    };
+    let items = [preview("released", "2026-05-01"), preview("future", "2026-07-01")];
 
-    let result = filter_released_section(&section, "2026-05-06", now);
+    let result = filter_released_items(&items, "2026-05-06", now);
 
-    assert_eq!(result.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["released"]);
-    assert_eq!(result.available_item_count, 2);
-}
-
-// HomeScreenTest
-
-#[test]
-fn home_remains_loading_while_initial_addon_manifests_are_pending() {
-    assert!(should_show_initial_home_loading(false, true, false));
-}
-
-#[test]
-fn home_does_not_show_loading_over_rows_or_a_terminal_empty_state() {
-    assert!(!should_show_initial_home_loading(true, true, true));
-    assert!(!should_show_initial_home_loading(false, false, false));
-}
-
-#[test]
-fn home_collapses_hero_space_for_terminal_empty_content() {
-    assert!(!should_show_home_hero_slot(true, false, false, false));
-    assert!(should_show_home_hero_slot(true, false, true, false));
+    assert_eq!(result.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["released"]);
 }

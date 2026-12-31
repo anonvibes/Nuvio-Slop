@@ -131,7 +131,6 @@ impl MdbListTracker {
         let registry = &app.tracking.tracking_provider_registry;
         registry.register(Arc::new(AuthAdapter { core: core.clone() }));
         let writes = Arc::new(WritesAdapter { core: core.clone() });
-        registry.register_history_writer(writes.clone());
         registry.register_scrobbler(writes);
         registry.register_progress_provider(Arc::new(ProgressAdapter { core: core.clone(), entries: Default::default() }));
         registry.register_watched_provider(Arc::new(WatchedAdapter {

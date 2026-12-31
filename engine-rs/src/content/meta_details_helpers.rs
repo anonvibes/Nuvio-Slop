@@ -807,18 +807,7 @@ fn playable_candidates(trailers: &[MetaTrailer]) -> Vec<&MetaTrailer> {
     trailers.iter().filter(|t| is_playable_youtube(t) && seen.insert(t.key.as_str())).collect()
 }
 
-pub fn select_hero_trailer(trailers: &[MetaTrailer]) -> Option<MetaTrailer> {
-    let rank = |t: &MetaTrailer| {
-        (hero_trailer_priority(t), t.published_at.clone().unwrap_or_default(), t.size.unwrap_or(0), t.name.clone())
-    };
-    // The first of equal maxima wins (Kotlin maxWithOrNull).
-    playable_candidates(trailers)
-        .into_iter()
-        .reduce(|best, next| if rank(next) > rank(best) { next } else { best })
-        .cloned()
-}
-
-/// Same candidates as the hero trailer, but the earliest-published one wins a tie.
+/// The earliest-published trailer wins a tie.
 pub fn select_original_trailer(trailers: &[MetaTrailer]) -> Option<MetaTrailer> {
     let mut candidates = playable_candidates(trailers);
     candidates.sort_by(|a, b| {

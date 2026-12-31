@@ -108,11 +108,10 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
         async move { Some(app.social.party_snapshot_json()) }
     });
 
-    // Kotlin starts these in DesktopBridgeRuntime; spawned so startup never waits on another area.
+    // Kotlin starts this in DesktopBridgeRuntime; spawned so startup never waits on another area.
     let a = app.clone();
     tokio::spawn(async move {
         a.social.party_repository.start_observing();
-        a.social.discord_presence_manager.start();
     });
     start_observers(app);
 }

@@ -303,21 +303,9 @@ impl DesktopBridgeRuntime {
         true
     }
 
-    /// Registers a stream the screens may later play; returns its bridge id.
-    pub fn register_stream(&self, record: StreamRecord) -> String {
-        let id = stream_record_id(None, &record.stream, self.epoch());
-        self.stream_registry.lock().insert(id.clone(), record);
-        id
-    }
-
     /// Looks up a stream registered by `streams.load`.
     pub fn stream(&self, id: &str) -> Option<StreamRecord> {
         self.stream_registry.lock().get(id).cloned()
-    }
-
-    /// Kotlin `appVisible`.
-    pub fn is_app_visible(&self) -> bool {
-        *self.app_visible.lock()
     }
 
     /// Kotlin `clearStreamRequest()`.
@@ -551,21 +539,21 @@ pub fn addons_json(app: &App) -> Value {
 }
 
 /// Kotlin `ThemeColorPalette` (core/ui/ThemeColors.kt), colours as 0xRRGGBB.
-struct Palette {
-    secondary: u32,
-    secondary_variant: u32,
-    accent_gradient: Vec<u32>,
+pub(crate) struct Palette {
+    pub(crate) secondary: u32,
+    pub(crate) secondary_variant: u32,
+    pub(crate) accent_gradient: Vec<u32>,
     native_accent: String,
-    on_secondary: u32,
+    pub(crate) on_secondary: u32,
     on_secondary_variant: u32,
-    focus_ring: u32,
+    pub(crate) focus_ring: u32,
     focus_background: u32,
     background: u32,
-    background_elevated: u32,
-    background_card: u32,
+    pub(crate) background_elevated: u32,
+    pub(crate) background_card: u32,
 }
 
-fn color_palette(theme: crate::social::AppTheme, custom: &crate::social::CustomThemeColors) -> Palette {
+pub(crate) fn color_palette(theme: crate::social::AppTheme, custom: &crate::social::CustomThemeColors) -> Palette {
     use crate::social::AppTheme as T;
     match theme {
         T::CUSTOM => custom_palette(custom),

@@ -48,10 +48,6 @@ impl DebridStreamPresentation {
             .collect()
     }
 
-    pub fn is_managed_debrid_stream(stream: &StreamItem) -> bool {
-        is_managed(stream)
-    }
-
     pub fn apply_preferences(streams: &[StreamItem], settings: &DebridSettings, content_title: Option<&str>) -> Vec<StreamItem> {
         Self::apply_preferences_with_facts(streams, settings, content_title).into_iter().map(|p| p.0).collect()
     }

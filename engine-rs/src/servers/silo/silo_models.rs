@@ -23,17 +23,6 @@ pub struct SiloCode {
     pub poll_every_ms: i64,
 }
 
-impl SiloCode {
-    pub fn shown_code(&self) -> String {
-        let digits: String = self.user_code.chars().filter(char::is_ascii_digit).collect();
-        if digits.len() == 8 {
-            format!("{} {}", &digits[..4], &digits[4..])
-        } else {
-            self.user_code.clone()
-        }
-    }
-}
-
 impl std::fmt::Debug for SiloCode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "SiloCode(expiresAtMs={})", self.expires_at_ms)

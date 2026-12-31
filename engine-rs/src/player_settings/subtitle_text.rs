@@ -311,15 +311,6 @@ impl PlayerSubtitleCueParser {
         }
     }
 
-    pub fn parse_from_text(raw_text: &str, source_url: &str) -> Vec<SubtitleSyncCue> {
-        let cleaned = clean_text(raw_text);
-        match detect_subtitle_format(Some(source_url), &cleaned) {
-            SubtitleFormatHint::WebVtt => parse_vtt(&cleaned),
-            SubtitleFormatHint::Srt => parse_srt(&cleaned),
-            SubtitleFormatHint::Ass | SubtitleFormatHint::Ttml => Vec::new(),
-        }
-    }
-
     pub fn file_extension(text: &str, source_url: &str) -> &'static str {
         match detect_subtitle_format(Some(source_url), &clean_text(text)) {
             SubtitleFormatHint::Srt => "srt",

@@ -59,8 +59,6 @@ fn sorted_freshest_first(mut entries: Vec<WatchProgressEntry>) -> Vec<WatchProgr
     entries
 }
 
-const WATCH_PROGRESS_SNAPSHOT_CONFLICT_TOLERANCE_MS: i64 = 1_000;
-
 // WatchProgressRules.kt
 pub fn should_store_watch_progress(position_ms: i64, duration_ms: i64) -> bool {
     super::watching_domain::should_store_progress(position_ms, duration_ms)
@@ -117,38 +115,8 @@ pub fn should_treat_as_in_progress_for_continue_watching(entry: &WatchProgressEn
     }
     e.last_position_ms > 0 || e.normalized_progress_percent().map(|p| p > 0.0) == Some(true)
 }
-pub fn should_use_as_completed_seed_for_continue_watching(entry: &WatchProgressEntry) -> bool {
-    let e = entry.normalized_completion();
-    if is_malformed_next_up_seed_content_id(Some(&e.parent_meta_id)) {
-        return false;
-    }
-    e.is_effectively_completed()
-}
-pub fn should_replace_progress_snapshot_entry(existing: &WatchProgressEntry, candidate: &WatchProgressEntry) -> bool {
-    let ne = existing.normalized_completion();
-    let nc = candidate.normalized_completion();
-    let existing_in_progress = should_treat_as_in_progress_for_continue_watching(&ne);
-    let candidate_in_progress = should_treat_as_in_progress_for_continue_watching(&nc);
-    if existing_in_progress != candidate_in_progress {
-        let (in_progress, completed) = if candidate_in_progress { (&nc, &ne) } else { (&ne, &nc) };
-        let current_enough =
-            in_progress.last_updated_epoch_ms >= completed.last_updated_epoch_ms - WATCH_PROGRESS_SNAPSHOT_CONFLICT_TOLERANCE_MS;
-        return if candidate_in_progress { current_enough } else { !current_enough };
-    }
-    nc.last_updated_epoch_ms > ne.last_updated_epoch_ms
-}
 pub fn should_cascade_completed_progress_to_watched_history(entry: &WatchProgressEntry, provider_owns_completed_history: bool) -> bool {
     !provider_owns_completed_history && entry.normalized_completion().is_completed
-}
-pub fn is_series_type_for_continue_watching(r#type: Option<&str>) -> bool {
-    matches!(r#type, Some(t) if t.eq_ignore_ascii_case("series") || t.eq_ignore_ascii_case("tv"))
-}
-pub fn is_malformed_next_up_seed_content_id(content_id: Option<&str>) -> bool {
-    let trimmed = content_id.map(str::trim).unwrap_or("");
-    if trimmed.is_empty() {
-        return true;
-    }
-    matches!(trimmed.to_lowercase().as_str(), "tmdb" | "imdb" | "trakt" | "tmdb:" | "imdb:" | "trakt:")
 }
 fn to_domain_progress_record(entry: &WatchProgressEntry) -> super::watching_domain::WatchingProgressRecord {
     let e = entry.normalized_completion();
@@ -852,6 +820,16 @@ impl WatchProgressRepository {
             inner.pending_deletes.clear();
             inner.recent_writes.clear();
         }
+        {
+            // Saves still queued belong to the signed-out account: they must not be written.
+            let mut st = self.persist_state.lock();
+            let sequence = st.sequence;
+            let profiles: Vec<i32> = st.pending.keys().copied().collect();
+            st.pending.clear();
+            for profile_id in profiles {
+                st.persisted.insert(profile_id, sequence);
+            }
+        }
         self.update_active_source(WatchProgressSource::NuvioSync);
         self.provider_metadata_overlay.clear();
         for provider in self.progress_providers() {
@@ -1493,7 +1471,13 @@ impl WatchProgressRepository {
     }
 
     fn upsert_stored_profile_progress(&self, profile_id: i32, entry: &WatchProgressEntry) -> WatchProgressEntry {
-        let mut stored = self.read_stored_payload(profile_id).unwrap_or_default();
+        // Takes its place in the save order, so an older queued save cannot land on top of it.
+        let mut st = self.persist_state.lock();
+        let queued = st.pending.remove(&profile_id).map(|(_, p)| p);
+        st.sequence += 1;
+        let sequence = st.sequence;
+        st.persisted.insert(profile_id, sequence);
+        let mut stored = queued.or_else(|| self.read_stored_payload(profile_id)).unwrap_or_default();
         let resolved = resolve_identity_for_upsert(&stored.entries, entry);
         let key = resolved_progress_key(&resolved);
         stored.entries.retain(|e| resolved_progress_key(e) != key);
@@ -1979,6 +1963,30 @@ async fn run_metadata_resolution(
         repo.resolve_remote_metadata();
     } else {
         repo.schedule_incomplete_metadata_retry(profile_id, generation);
+    }
+}
+
+#[cfg(test)]
+mod save_order_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_queued_save_does_not_survive_sign_out() {
+        let app = crate::testing::test_app(None);
+        let repo = &app.watch.watch_progress_repository;
+        let entry: WatchProgressEntry = serde_json::from_value(serde_json::json!({
+            "contentType": "movie", "parentMetaId": "tt1", "parentMetaType": "movie", "videoId": "tt1",
+            "title": "Title", "lastPositionMs": 120_000, "durationMs": 1_000_000, "lastUpdatedEpochMs": 10,
+        }))
+        .expect("entry");
+        repo.inner.lock().upsert_entry(&entry);
+        repo.persist();
+        repo.clear_local_state();
+        assert!(repo.persist_state.lock().pending.is_empty());
+        for _ in 0..5 {
+            tokio::task::yield_now().await;
+        }
+        assert!(repo.load_stored(1).is_none());
     }
 }
 

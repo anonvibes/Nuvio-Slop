@@ -1,8 +1,7 @@
 //! DebridFileSelectorReleaseTest.kt (the recorded releases are copied from the Kotlin file).
 
 use nuvio_engine::debrid::{
-    PremiumizeDirectDownloadFileDto, PremiumizeDirectDownloadFileSelector, RealDebridFileSelector,
-    RealDebridTorrentFileDto, TorboxFileSelector, TorboxTorrentFileDto,
+    PremiumizeDirectDownloadFileDto, PremiumizeDirectDownloadFileSelector, TorboxFileSelector, TorboxTorrentFileDto,
 };
 use nuvio_engine::streams::StreamClientResolve;
 
@@ -120,13 +119,6 @@ fn recorded_releases_select_the_requested_file_across_providers_and_file_orders(
                 .map(|f| TorboxTorrentFileDto { id: Some(f.0), name: Some(f.1.to_string()), size: Some(f.2), ..Default::default() })
                 .collect();
             let selected = TorboxFileSelector.select_file(&torbox, &resolve, season, episode);
-            assert_eq!(selected.and_then(|f| f.id), Some(expected.0), "{}", release.title);
-
-            let real_debrid: Vec<RealDebridTorrentFileDto> = files
-                .iter()
-                .map(|f| RealDebridTorrentFileDto { id: Some(f.0), path: Some(f.1.to_string()), bytes: Some(f.2), ..Default::default() })
-                .collect();
-            let selected = RealDebridFileSelector.select_file(&real_debrid, &resolve, season, episode);
             assert_eq!(selected.and_then(|f| f.id), Some(expected.0), "{}", release.title);
 
             let premiumize: Vec<PremiumizeDirectDownloadFileDto> = files

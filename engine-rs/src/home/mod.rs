@@ -43,14 +43,12 @@ pub use home_catalog_settings::{
 };
 pub use home_models::{
     build_addon_catalog_refresh_signature, build_home_catalog_definitions, filter_released_items,
-    filter_released_section, should_show_home_hero_slot, should_show_initial_home_loading, to_poster_shape,
-    with_hero_meta, HomeCatalogDefinition, HomeCatalogParser, HomeCatalogSection, HomeHeroMeta, HomeUiState,
+    to_poster_shape, with_hero_meta, HomeCatalogDefinition, HomeCatalogParser, HomeCatalogSection, HomeHeroMeta, HomeUiState,
     MetaPreview, ParsedCatalogResponse, PosterShape,
 };
 pub use home_repository::{HomeHeroMetaRepository, HomeRepository};
 pub use poster::{
-    continue_watching_with_custom_poster_url, continue_watching_with_custom_poster_urls,
-    meta_details_with_custom_poster_urls, person_detail_with_custom_poster_urls, reapply_custom_poster_url,
+    continue_watching_with_custom_poster_url, reapply_custom_poster_url,
     reapply_custom_poster_urls, with_custom_poster_url, with_custom_poster_urls, ContentIds, CustomPosterScreen,
     CustomPosterUrlRepository, CustomPosterUrlResolver, CustomPosterUrlStorage,
 };

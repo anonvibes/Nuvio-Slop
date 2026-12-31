@@ -601,12 +601,6 @@ pub fn simkl_library_status_definition_for_key(key: &str) -> Option<SimklLibrary
     simkl_library_status_definitions().into_iter().find(|d| d.key == key)
 }
 
-pub fn simkl_library_status_definition_for_status(
-    status: crate::tracking::tracking_writes::TrackingListStatus,
-) -> Option<SimklLibraryStatusDefinition> {
-    simkl_library_status_definitions().into_iter().find(|d| d.tracking_status == status)
-}
-
 fn to_library_item(
     entry: &SimklLibraryEntry,
     list_key: &str,

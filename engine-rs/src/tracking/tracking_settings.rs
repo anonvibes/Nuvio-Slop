@@ -1,4 +1,4 @@
-//! Port of features/tracking/TrackingSettings.kt + TrackingSettingsStorage(.desktop).kt (interfaces only).
+//! Port of features/tracking/TrackingSettings.kt + TrackingSettingsStorage(.desktop).kt.
 //! Store "nuvio_trakt_settings", key profile_key("trakt_settings", profile) (names predate the Trakt removal).
 use std::sync::Arc;
 

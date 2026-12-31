@@ -455,22 +455,6 @@ impl SkipIntervalCache {
             self.entries.insert(key.to_string(), result.to_vec());
         }
     }
-
-    /// `look_up` gets an `on_failure` callback it calls when the provider could not answer.
-    pub async fn get_or_look_up<F, Fut>(&mut self, key: &str, look_up: F) -> Vec<SkipInterval>
-    where
-        F: FnOnce(Arc<dyn Fn() + Send + Sync>) -> Fut,
-        Fut: Future<Output = Vec<SkipInterval>>,
-    {
-        if let Some(hit) = self.get(key) {
-            return hit;
-        }
-        let failed = Arc::new(AtomicBool::new(false));
-        let flag = failed.clone();
-        let result = look_up(Arc::new(move || flag.store(true, Ordering::SeqCst))).await;
-        self.remember(key, &result, failed.load(Ordering::SeqCst));
-        result
-    }
 }
 
 static IMDB_PATTERN: Lazy<Regex> = Lazy::new(|| Regex::new(r"^tt[0-9]+$").expect("regex"));
@@ -598,34 +582,16 @@ mod tests {
         SkipInterval { start_time, end_time, r#type: r#type.to_string(), provider: provider.to_string() }
     }
 
-    /// Asks twice for the same key and counts how often the providers were asked.
-    async fn look_ups(result: Vec<SkipInterval>, fails: bool) -> i32 {
-        let mut cache = SkipIntervalCache::new();
-        let mut count = 0;
-        for _ in 0..2 {
-            let answer = result.clone();
-            let found = cache
-                .get_or_look_up("key", |on_failure| {
-                    count += 1;
-                    async move {
-                        if fails {
-                            on_failure();
-                        }
-                        answer
-                    }
-                })
-                .await;
-            assert_eq!(found, result);
-        }
-        count
-    }
-
-    #[tokio::test]
-    async fn only_a_complete_answer_is_remembered() {
+    #[test]
+    fn only_a_complete_answer_is_remembered() {
         let outro = vec![interval(1300.0, 1390.0, "ed", "aniskip")];
-        assert_eq!(look_ups(outro.clone(), false).await, 1);
-        assert_eq!(look_ups(outro, true).await, 2);
-        assert_eq!(look_ups(Vec::new(), false).await, 2);
+        let mut cache = SkipIntervalCache::new();
+        cache.remember("failed", &outro, true);
+        cache.remember("empty", &[], false);
+        cache.remember("complete", &outro, false);
+        assert_eq!(cache.get("failed"), None);
+        assert_eq!(cache.get("empty"), None);
+        assert_eq!(cache.get("complete"), Some(outro));
     }
 
     #[test]

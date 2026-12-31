@@ -50,10 +50,6 @@ pub struct StreamSearchTargets {
 }
 
 impl StreamSearchTargets {
-    pub fn total_tasks(&self) -> usize {
-        self.stream_addons.len() + self.server_sources.len()
-            + self.plugin_provider_groups.iter().map(|g| g.scrapers.len()).sum::<usize>()
-    }
     /// Changes whenever the queried sources or the debrid account change.
     fn source_configuration(&self, debrid_configuration: &str) -> String {
         let mut parts: Vec<String> = Vec::new();
@@ -447,12 +443,6 @@ impl StreamSearchSessions {
             }
         });
         rx
-    }
-
-    /// Drops every held search, for example after the source setup or the profile changed.
-    pub async fn clear(&self) {
-        let mut sessions = self.sessions.lock();
-        remove_where(&mut sessions, |_, _| true);
     }
 
     fn acquire(&self, app: Arc<App>, key: &StreamSearchKey, targets: StreamSearchTargets, force_refresh: bool) -> Arc<Session> {
@@ -1140,12 +1130,6 @@ impl StreamsRepository {
             current.overlay_message = None;
         });
         has_next
-    }
-
-    pub fn cancel_loading(&self) {
-        self.core.app().streams.plugin_repository.set_local_plugin_search_paused(true);
-        self.cancel_active();
-        self.ui_state.update(without_pending_groups);
     }
 
     pub fn clear(&self) {

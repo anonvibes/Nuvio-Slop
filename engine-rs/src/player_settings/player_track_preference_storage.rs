@@ -7,9 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::storage::{profile_key, Store};
 use crate::core::Core;
 
-use super::subtitle_audio_models::{
-    AUDIO_DELAY_MAX_MS, AUDIO_DELAY_MIN_MS, SUBTITLE_DELAY_MAX_MS, SUBTITLE_DELAY_MIN_MS,
-};
+use super::subtitle_audio_models::{SUBTITLE_DELAY_MAX_MS, SUBTITLE_DELAY_MIN_MS};
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -125,17 +123,6 @@ impl PlayerTrackPreferenceStorage {
         let Some(id) = storage_id(video_id) else { return };
         let value = delay_ms.clamp(SUBTITLE_DELAY_MIN_MS, SUBTITLE_DELAY_MAX_MS);
         self.store().put_int(&self.scoped_key("subtitle_delay_ms", id), value);
-    }
-
-    pub fn load_audio_delay_ms(&self, audio_output_key: &str) -> Option<i32> {
-        let id = storage_id(audio_output_key)?;
-        self.store().get_int(&self.scoped_key("audio_delay_ms", id))
-    }
-
-    pub fn save_audio_delay_ms(&self, audio_output_key: &str, delay_ms: i32) {
-        let Some(id) = storage_id(audio_output_key) else { return };
-        let value = delay_ms.clamp(AUDIO_DELAY_MIN_MS, AUDIO_DELAY_MAX_MS);
-        self.store().put_int(&self.scoped_key("audio_delay_ms", id), value);
     }
 }
 

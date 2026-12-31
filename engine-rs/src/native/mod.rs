@@ -9,6 +9,7 @@
 //! UI thread); call them from `spawn_blocking`. Never call them on the thread that pumps the host
 //! window's messages (the Tauri main thread for an embedded player).
 
+#[cfg(not(windows))]
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -104,8 +105,6 @@ pub struct Service {
     embedded: Mutex<EmbeddedHost>,
     current: Mutex<Option<Current>>,
     resize_mode: Mutex<ResizeMode>,
-    /// Extra folders to look for player_bridge.dll in (e.g. the app's resources folder).
-    library_directories: Mutex<Vec<PathBuf>>,
 }
 
 impl Service {
@@ -117,7 +116,6 @@ impl Service {
             embedded: Mutex::new(EmbeddedHost::default()),
             current: Mutex::new(None),
             resize_mode: Mutex::new(ResizeMode::Fit),
-            library_directories: Mutex::new(Vec::new()),
         }
     }
 
@@ -126,16 +124,11 @@ impl Service {
         cfg!(windows)
     }
 
-    /// Adds a folder to search for player_bridge.dll before the defaults. Call before the first load.
-    pub fn add_library_directory(&self, directory: PathBuf) {
-        self.library_directories.lock().push(directory);
-    }
-
     /// Loads player_bridge.dll once; later calls return the same result (NativePlayerBridge.ensureLoaded).
     pub fn library(&self) -> Result<Arc<Library>, NativeError> {
         let mut slot = self.library.lock();
         if slot.is_none() {
-            let loaded = Library::load(&self.library_directories.lock()).map(Arc::new);
+            let loaded = Library::load(&[]).map(Arc::new);
             if let Err(error) = &loaded {
                 crate::core::log::line("NativePlayer", &format!("native player library failed to load: {error}"));
             }
@@ -201,10 +194,6 @@ impl Service {
     /// The shell owns its window; closing playback keeps its mode.
     pub fn clear_embedded_host(&self) {
         *self.embedded.lock() = EmbeddedHost::default();
-    }
-
-    pub fn is_embedded(&self) -> bool {
-        self.embedded.lock().hwnd.is_some()
     }
 
     /// The shell reports its fullscreen state; the controls page is told.
@@ -366,29 +355,6 @@ impl Service {
         }
     }
 
-    /// Toggles fullscreen for the current player: the shell's toggle when embedded, otherwise our window.
-    pub fn toggle_fullscreen(&self) {
-        let embedded_toggle = {
-            let embedded = self.embedded.lock();
-            embedded.hwnd.and(embedded.toggle_fullscreen.clone())
-        };
-        if let Some(toggle) = embedded_toggle {
-            toggle();
-            return;
-        }
-        let state = self.current.lock().as_ref().and_then(|c| match &c.host {
-            Host::Own { window, fullscreen } => Some((window.hwnd(), fullscreen.clone(), c.session.clone())),
-            Host::Embedded => None,
-        });
-        if let (Some((hwnd, fullscreen, session)), Ok(library)) = (state, self.library()) {
-            let next = !*fullscreen.lock();
-            if set_borderless_fullscreen(&library, hwnd, next) {
-                *fullscreen.lock() = next;
-                session.notify_fullscreen_changed(next);
-            }
-        }
-    }
-
     // ---- remembered volume (DesktopPlayerVolumeStorage) ----
 
     pub fn remembered_volume(&self) -> f32 {
@@ -406,57 +372,6 @@ impl Service {
     }
 
     // ---- window helpers (also used by the shell-facing code) ----
-
-    /// applyNativeDesktopWindowChrome: dark title bar and colours; erase to black.
-    pub fn apply_window_chrome(&self, hwnd: isize, dark_mode: bool, caption_rgb: i32, border_rgb: i32, text_rgb: i32) -> Result<(), NativeError> {
-        #[cfg(windows)]
-        {
-            let library = self.library()?;
-            unsafe { (library.fns.apply_window_chrome)(hwnd as i64, dark_mode as i32, caption_rgb, border_rgb, text_rgb) };
-            Ok(())
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (hwnd, dark_mode, caption_rgb, border_rgb, text_rgb);
-            Err(NativeError::Unsupported)
-        }
-    }
-
-    /// Keeps a helper window out of Alt+Tab (excludeEmbeddedPlaybackWindowFromTaskSwitcher).
-    pub fn exclude_window_from_task_switcher(&self, hwnd: isize) -> Result<(), NativeError> {
-        #[cfg(windows)]
-        {
-            let library = self.library()?;
-            unsafe { (library.fns.exclude_window_from_task_switcher)(hwnd as i64) };
-            Ok(())
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = hwnd;
-            Err(NativeError::Unsupported)
-        }
-    }
-
-    /// Borderless fullscreen on the window's monitor, or back to its earlier placement.
-    pub fn set_window_borderless_fullscreen(&self, hwnd: isize, fullscreen: bool) -> Result<bool, NativeError> {
-        let library = self.library()?;
-        Ok(set_borderless_fullscreen(&library, hwnd, fullscreen))
-    }
-
-    /// The PiP window keeps this aspect ratio while resized.
-    pub fn set_window_aspect_ratio(&self, hwnd: isize, ratio: f32) -> Result<(), NativeError> {
-        #[cfg(windows)]
-        {
-            let library = self.library()?;
-            unsafe { (library.fns.set_window_aspect_ratio)(hwnd as i64, ratio) };
-            Ok(())
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (hwnd, ratio);
-            Err(NativeError::Unsupported)
-        }
-    }
 
     /// Keeps the display awake during playback.
     pub fn set_display_sleep_inhibited(&self, inhibited: bool) -> Result<bool, NativeError> {
@@ -483,17 +398,6 @@ fn set_borderless_fullscreen(_: &Library, _: isize, _: bool) -> bool {
     false
 }
 
-/// desktopPipBoundsForAspectRatio: (x, y, width, height) of a PiP window at the top right of `bounds`.
-pub fn pip_bounds_for_aspect_ratio(bounds: (i32, i32, i32, i32), ratio: f32) -> Option<(i32, i32, i32, i32)> {
-    if !ratio.is_finite() || ratio <= 0.0 {
-        return None;
-    }
-    let (x, y, w, _) = bounds;
-    let width = w.max(320).max((180.0 * ratio as f64).ceil() as i32);
-    let height = ((width as f32 / ratio).round() as i32).max(180);
-    Some((x + w - width, y, width, height))
-}
-
 /// Called once at startup. The native area registers no bridge methods of its own: the player runtime
 /// (`playback.*`) drives it through `app.native`. Warms the player early, as the Kotlin bridge did at start
 /// (real app only; tests never load the DLL from here).
@@ -508,7 +412,4 @@ pub fn register(app: &Arc<crate::app::App>, _bridge: &crate::bridge::Bridge) {
 pub type NativePlayerController = PlayerSession;
 /// The Kotlin type lives in player_runtime (PlayerModels.kt); `PlaybackSnapshot` converts into it with `.into()`.
 pub use crate::player_runtime::PlayerPlaybackSnapshot;
-pub type NativeMpvTrack = MpvTrack;
 pub use session::PlayerControlsAction;
-pub use user_agent as desktop_playback_user_agent;
-pub use thumbnails::SeekPreviewThumbnailer;

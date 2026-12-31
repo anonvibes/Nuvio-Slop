@@ -1,7 +1,6 @@
 //! Desktop storage, file-compatible with Kotlin `DesktopStorage`:
 //! `<root>/<name>.properties` in java.util.Properties format, profile data in keys ending `_<profileId>`.
 
-pub mod cache;
 pub mod local_account_data_cleaner;
 pub mod synced_settings;
 
@@ -227,9 +226,6 @@ impl StoreEdit<'_> {
     pub fn put_int(&mut self, key: &str, value: i32) {
         self.put_string(key, Some(&value.to_string()));
     }
-    pub fn put_long(&mut self, key: &str, value: i64) {
-        self.put_string(key, Some(&value.to_string()));
-    }
     pub fn put_float(&mut self, key: &str, value: f32) {
         self.put_string(key, Some(&kotlin_float_to_string(value)));
     }
@@ -380,12 +376,6 @@ impl Store {
         self.get_string(key)?.parse().ok()
     }
     pub fn put_int(&self, key: &str, value: i32) {
-        self.put_string(key, Some(&value.to_string()));
-    }
-    pub fn get_long(&self, key: &str) -> Option<i64> {
-        self.get_string(key)?.parse().ok()
-    }
-    pub fn put_long(&self, key: &str, value: i64) {
         self.put_string(key, Some(&value.to_string()));
     }
     pub fn get_float(&self, key: &str) -> Option<f32> {

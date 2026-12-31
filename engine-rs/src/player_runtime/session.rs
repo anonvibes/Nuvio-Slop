@@ -421,7 +421,22 @@ impl PlaybackSession {
         );
         self.set_control_scalar("subtitleStyle", super::session_controls::subtitle_style_json(&settings.subtitle_style));
         self.publish_resize_label(settings.resize_mode);
+        self.publish_theme(app);
         self.publish_metadata();
+    }
+
+    /// The player takes the app's theme colours.
+    fn publish_theme(&self, app: &Arc<App>) {
+        let repository = &app.account.theme_settings_repository;
+        repository.ensure_loaded();
+        let (scalars, gradient) = super::session_controls::theme_controls(
+            repository.selected_theme.value(),
+            &repository.custom_theme_colors.value(),
+        );
+        for (key, value) in scalars {
+            self.set_control_scalar(key, json!(value));
+        }
+        self.set_control_array("themeAccentGradientColors", json!(gradient));
     }
 
     /// The controls fields that describe what is playing (they change with a switch).
@@ -926,6 +941,7 @@ impl PlaybackSession {
         let skip_intervals = self.current_skip_intervals();
         self.on_next_episode_threshold_changed(&skip_intervals);
         self.tick_info(reported.is_playing);
+        self.tick_badges();
         self.tick_presence(reported.is_playing);
         self.push_controls();
     }

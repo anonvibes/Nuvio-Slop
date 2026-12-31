@@ -118,11 +118,9 @@ pub struct AddonSubtitle {
 
 pub const SUBTITLE_DELAY_MIN_MS: i32 = -60_000;
 pub const SUBTITLE_DELAY_MAX_MS: i32 = 60_000;
-pub const SUBTITLE_DELAY_STEP_MS: i32 = 100;
 pub const SUBTITLE_AUTO_SYNC_REACTION_COMPENSATION_MS: i64 = 300;
 pub const AUDIO_DELAY_MIN_MS: i32 = -60_000;
 pub const AUDIO_DELAY_MAX_MS: i32 = 60_000;
-pub const AUDIO_DELAY_STEP_MS: i32 = 25;
 pub const AUDIO_AMPLIFICATION_MIN_DB: i32 = 0;
 pub const AUDIO_AMPLIFICATION_MAX_DB: i32 = 10;
 pub const CENTER_MIX_LEVEL_MIN_DB: i32 = -10;
@@ -249,27 +247,12 @@ impl Default for SubtitleStyleState {
     }
 }
 
-impl SubtitleStyleState {
-    /// Kotlin `SubtitleStyleState.DEFAULT`.
-    pub fn default_style() -> Self {
-        Self::default()
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubtitleSyncCue {
     pub start_time_ms: i64,
     pub end_time_ms: i64,
     pub text: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct SubtitleAutoSyncUiState {
-    pub captured_position_ms: Option<i64>,
-    pub cues: Vec<SubtitleSyncCue>,
-    pub is_loading: bool,
-    pub error_message: Option<String>,
 }
 
 /// Kotlin `SubtitleColorSwatches`.

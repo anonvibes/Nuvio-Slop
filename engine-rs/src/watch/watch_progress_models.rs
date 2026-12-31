@@ -216,20 +216,6 @@ impl WatchProgressUiState {
             })
             .collect()
     }
-    pub fn by_video_id_for_content(&self, parent_meta_id: &str) -> HashMap<String, WatchProgressEntry> {
-        let mut out: HashMap<String, WatchProgressEntry> = HashMap::new();
-        for e in self.entries.iter().filter(|e| e.parent_meta_id == parent_meta_id) {
-            match out.get(&e.video_id) {
-                Some(existing)
-                    if super::watch_progress_repository::watch_progress_entry_freshness_cmp(e, existing)
-                        != std::cmp::Ordering::Greater => {}
-                _ => {
-                    out.insert(e.video_id.clone(), e.clone());
-                }
-            }
-        }
-        out
-    }
     pub fn progress_for_video(&self, video_id: &str, parent_meta_id: Option<&str>, season_number: Option<i32>, episode_number: Option<i32>) -> Option<WatchProgressEntry> {
         super::watch_progress_repository::resolve_progress_for_video(&self.entries, video_id, parent_meta_id, season_number, episode_number)
     }
@@ -346,7 +332,6 @@ impl Default for ContinueWatchingPreferencesUiState {
     }
 }
 
-pub fn next_up_dismiss_key(content_id: &str, _season_number: Option<i32>, _episode_number: Option<i32>) -> String { content_id.trim().to_string() }
 pub fn build_continue_watching_episode_subtitle(season_number: Option<i32>, episode_number: Option<i32>, episode_title: Option<&str>) -> String {
     let code = super::release_date::localized_season_episode_code(season_number, episode_number);
     let title = super::release_date::localized_episode_title(episode_title, episode_number);

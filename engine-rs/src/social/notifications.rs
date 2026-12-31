@@ -1,4 +1,4 @@
-//! Kotlin features/notifications/* (models, repository, storage, desktop platform) and core/deeplink.
+//! Kotlin features/notifications/* (models, repository, storage, desktop platform).
 //! The desktop notification platform schedules nothing (every call is a no-op), so none is ported.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,13 +15,6 @@ const PAYLOAD_KEY: &str = "episode_release_notifications";
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EpisodeReleaseNotificationsUiState {
     pub is_enabled: bool,
-    pub is_loading: bool,
-    pub permission_granted: bool,
-    pub scheduled_count: i32,
-    pub test_target_title: Option<String>,
-    pub is_sending_test: bool,
-    pub status_message: Option<String>,
-    pub error_message: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -75,13 +68,7 @@ impl EpisodeReleaseNotificationsRepository {
         if self.ui_state.value().is_enabled == enabled {
             return;
         }
-        self.ui_state.modify(|s| {
-            s.is_enabled = enabled;
-            s.is_loading = false;
-            s.is_sending_test = false;
-            s.status_message = None;
-            s.error_message = None;
-        });
+        self.ui_state.modify(|s| s.is_enabled = enabled);
         self.persist();
     }
 
@@ -95,7 +82,6 @@ impl EpisodeReleaseNotificationsRepository {
         let stored = serde_json::from_str::<StoredEpisodeReleaseNotificationsPayload>(payload.trim()).ok();
         self.ui_state.set(EpisodeReleaseNotificationsUiState {
             is_enabled: stored.map(|s| s.enabled).unwrap_or(false),
-            ..Default::default()
         });
     }
 
@@ -108,10 +94,6 @@ impl EpisodeReleaseNotificationsRepository {
     }
 }
 
-pub fn build_tracked_show_key(r#type: &str, id: &str) -> String {
-    format!("{}:{}", normalize_series_type(r#type), id.trim())
-}
-
 pub fn normalize_series_type(r#type: &str) -> String {
     let lower = r#type.trim().to_lowercase();
     match lower.as_str() {
@@ -122,20 +104,4 @@ pub fn normalize_series_type(r#type: &str) -> String {
 
 pub fn is_series_library_type(r#type: &str) -> bool {
     normalize_series_type(r#type) == "series"
-}
-
-/// Kotlin `buildMetaDeepLinkUrl` (Ktor `encodeURLParameter`: only unreserved characters stay).
-pub fn build_meta_deep_link_url(r#type: &str, id: &str) -> String {
-    fn encode(value: &str) -> String {
-        let mut out = String::new();
-        for byte in value.bytes() {
-            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-                out.push(byte as char);
-            } else {
-                out.push_str(&format!("%{byte:02X}"));
-            }
-        }
-        out
-    }
-    format!("nuvio://meta?type={}&id={}", encode(r#type.trim()), encode(id.trim()))
 }

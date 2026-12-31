@@ -156,16 +156,6 @@ impl SpeechTimeline {
         self.inner.lock().known_frames
     }
 
-    /// Even PCM shorter than one VAD frame must be fed while any of its audio is unknown.
-    pub fn needs_analysis(&self, time_us: i64, duration_us: i64) -> bool {
-        if duration_us <= 0 {
-            return false;
-        }
-        let from = frame_for_time_us(time_us);
-        let to = frame_for_time_us(time_us + duration_us - 1) + 1;
-        self.known_frames_in(from, to) < to - from
-    }
-
     /// Probabilities for [from_frame, to_frame); unknown frames are NaN.
     pub fn snapshot(&self, from_frame: i32, to_frame: i32) -> Vec<f32> {
         let mut out = vec![f32::NAN; to_frame.saturating_sub(from_frame).max(0) as usize];

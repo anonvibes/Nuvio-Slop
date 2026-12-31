@@ -1,6 +1,6 @@
 //! Kotlin `interface PlayerEngineController` (features/player/PlayerEngine.kt): what the playback screen
 //! and auto sync call on the player. The desktop implementation wraps a `PlayerSession`; auto sync wraps
-//! another controller (`AutoSyncMpvCoordinator::wrap`). Kotlin default bodies are kept as default methods.
+//! another controller (`AutoSyncMpvCoordinator::wrap_auto_sync`). Kotlin default bodies are kept as default methods.
 //! Android-only `playbackEngine` is dropped.
 
 use async_trait::async_trait;

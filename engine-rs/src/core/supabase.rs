@@ -1,5 +1,5 @@
 //! The Nuvio server client: what supabase-kt (Auth, Postgrest, Functions, Storage) is used for.
-//! Realtime is in `core::realtime`. Requests follow `SupabaseProvider`: 10 s timeout, one retry for reads,
+//! Requests follow `SupabaseProvider`: 10 s timeout, one retry for reads,
 //! the fallback address and the rate-limit cooldown. All calls refuse the official server unless the engine runs in real or test account mode.
 
 use std::sync::Arc;
@@ -435,10 +435,6 @@ impl SupabaseClient {
         self.inner.fallback.read().clone()
     }
 
-    pub fn set_fallback_url(&self, url: Option<&str>) {
-        *self.inner.fallback.write() = url.map(str::to_string);
-    }
-
     /// Kotlin `SupabaseProvider.reset()` after the server changed: forget the cooldown, point at `endpoint`
     /// and load the session saved for it.
     pub fn reset(&self, endpoint: Option<ServerEndpoint>, store: Option<Box<dyn SessionStore>>) -> SupabaseResult<()> {
@@ -677,11 +673,6 @@ impl SupabaseClient {
         self.finish(request).await.and_then(decode)
     }
 
-    /// Any other auth endpoint (`PUT user`, `recover`, `otp`, ...): path below /auth/v1/.
-    pub async fn auth_request(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> SupabaseResult<Value> {
-        self.request(method, &format!("/auth/v1/{}", path.trim_start_matches('/')), &[], body, &[], AuthMode::UserOrKey).await
-    }
-
     // ---- PostgREST, RPC, functions, storage ------------------------------------------------
 
     /// Kotlin `client.postgrest.from("table")` / `client.from("table")`.
@@ -708,37 +699,12 @@ impl SupabaseClient {
         self.request(reqwest::Method::POST, &format!("/functions/v1/{function}"), &[], Some(body), &[], AuthMode::UserOrKey).await
     }
 
-    /// Kotlin `storage.from(bucket).upload(path, bytes) { upsert = .. }`.
-    pub async fn storage_upload(&self, bucket: &str, path: &str, bytes: Vec<u8>, content_type: &str, upsert: bool) -> SupabaseResult<Value> {
-        let endpoint = self.endpoint()?;
-        let url = format!("{}/storage/v1/object/{bucket}/{}", endpoint.url, path.trim_start_matches('/'));
-        let request = self
-            .inner
-            .http
-            .post(url)
-            .header("Content-Type", content_type)
-            .header("x-upsert", if upsert { "true" } else { "false" })
-            .timeout(TRANSFER_TIMEOUT)
-            .body(bytes);
-        self.finish(self.authorise(request, &endpoint, AuthMode::UserOrKey).await?).await.and_then(decode)
-    }
-
     /// Kotlin `storage.from(bucket).downloadAuthenticated(path)`.
     pub async fn storage_download(&self, bucket: &str, path: &str) -> SupabaseResult<bytes::Bytes> {
         let endpoint = self.endpoint()?;
         let url = format!("{}/storage/v1/object/{bucket}/{}", endpoint.url, path.trim_start_matches('/'));
         let request = self.inner.http.get(url).timeout(TRANSFER_TIMEOUT);
         self.finish(self.authorise(request, &endpoint, AuthMode::UserOrKey).await?).await
-    }
-
-    /// Kotlin `storage.from(bucket).delete(paths)`.
-    pub async fn storage_delete(&self, bucket: &str, paths: &[String]) -> SupabaseResult<Value> {
-        self.request(reqwest::Method::DELETE, &format!("/storage/v1/object/{bucket}"), &[], Some(json!({ "prefixes": paths })), &[], AuthMode::UserOrKey).await
-    }
-
-    /// Kotlin `storage.from(bucket).publicUrl(path)`.
-    pub fn storage_public_url(&self, bucket: &str, path: &str) -> SupabaseResult<String> {
-        Ok(format!("{}/storage/v1/object/public/{bucket}/{}", self.endpoint()?.url, path.trim_start_matches('/')))
     }
 
     /// Any request to the server: `path` starts with '/', e.g. "/rest/v1/table". JSON in, JSON out (Null when empty).
@@ -947,11 +913,6 @@ impl PostgrestQuery {
         let value = value.to_string();
         self.filter(column, "lte", &value)
     }
-    /// Kotlin `isIn(column, values)`.
-    pub fn is_in(self, column: &str, values: &[String]) -> Self {
-        let list = values.iter().map(|v| format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""))).collect::<Vec<_>>().join(",");
-        self.filter(column, "in", &format!("({list})"))
-    }
     /// `is("col", "null")`, `is("col", "true")`.
     pub fn is(self, column: &str, value: &str) -> Self {
         self.filter(column, "is", value)
@@ -1000,10 +961,6 @@ impl PostgrestQuery {
             Value::Null => Ok(Vec::new()),
             value => serde_json::from_value(value).map_err(|e| SupabaseError::Decode(e.to_string())),
         }
-    }
-    /// Kotlin `.decodeSingleOrNull<T>()`: the first row, if any.
-    pub async fn decode_single_or_none<T: serde::de::DeserializeOwned>(self) -> SupabaseResult<Option<T>> {
-        Ok(self.decode_list::<T>().await?.into_iter().next())
     }
 }
 
@@ -1121,7 +1078,7 @@ mod tests {
         let primary = crate::testing::FakeServer::start(|_| (502, json!({}))).await;
         let fallback = crate::testing::FakeServer::start(|_| (200, json!([1]))).await;
         let client = SupabaseClient::new(false, Some(ServerEndpoint::new(&primary.url, "k")), Box::<MemorySessionStore>::default()).unwrap();
-        client.set_fallback_url(Some(&fallback.url));
+        *client.inner.fallback.write() = Some(fallback.url.clone());
         assert_eq!(client.from("t").select("*").execute().await.unwrap(), json!([1]));
         assert_eq!(client.rpc("sync_push_x", json!({})).await.unwrap_err().status(), Some(502));
         assert_eq!(primary.requests().len(), 2);

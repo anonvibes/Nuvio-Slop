@@ -121,19 +121,6 @@ impl ServerCatalog {
             .collect()
     }
 
-    pub fn collection_target(&self, meta: &MetaPreview) -> Option<CatalogTarget> {
-        if meta.r#type != ServerMediaKind::Collection.content_type() {
-            return None;
-        }
-        let r = ServerItemRef::parse(Some(&meta.id))?;
-        Some(CatalogTarget::Server {
-            connection_id: r.connection_id,
-            library_id: None,
-            content_type: meta.r#type.clone(),
-            collection_id: Some(r.item_id),
-        })
-    }
-
     pub fn source_label(&self, target: &CatalogTarget) -> String {
         let CatalogTarget::Server { connection_id, .. } = target else { return String::new() };
         let app = self.core.app();
@@ -282,22 +269,6 @@ impl ServerCatalog {
             raw_item_count: size,
             next_skip: has_more.then_some(loaded),
         }
-    }
-
-    pub async fn library_section(&self, r: &ServerLibraryRef, limit: i32) -> ServerResult<HomeCatalogSection> {
-        let target = r.target();
-        let page = self.page(&target, 0, limit).await?;
-        let label = self.core.app().servers.server_repository.source_label(&r.connection);
-        Ok(HomeCatalogSection {
-            key: home_key(&r.connection.id, &r.library.id),
-            title: r.title(),
-            subtitle: label.clone(),
-            addon_name: label,
-            target,
-            items: page.items,
-            available_item_count: page.raw_item_count,
-            has_more: page.next_skip.is_some(),
-        })
     }
 
     pub async fn search(&self, r: &ServerSearchRef, query: &str) -> ServerResult<Vec<MetaPreview>> {

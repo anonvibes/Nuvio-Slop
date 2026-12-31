@@ -170,8 +170,6 @@ fn votes_built_once_give_the_same_fits_as_the_words() {
     let fit = matcher.fit_votes(&votes, MAX_SHIFT_SEC).expect("a fit");
     assert!(fit.is_confident() && (fit.shift_sec + 4.1).abs() < 0.3, "{fit:?}");
     assert_eq!(matcher.fit(&heard), Some(fit));
-    assert_eq!(matcher.local_fits(&heard, fit.scale), matcher.local_fits_votes(&votes, fit.scale));
-    assert_eq!(matcher.fit_by_place(&heard, fit.scale), matcher.fit_by_place_votes(&votes, fit.scale));
 }
 
 #[test]

@@ -328,14 +328,6 @@ fn extract_imdb_id(value: Option<&str>) -> Option<String> {
 }
 
 impl MdbListMetadataService {
-    pub const PROVIDER_IMDB: &'static str = "imdb";
-    pub const PROVIDER_TMDB: &'static str = "tmdb";
-    pub const PROVIDER_TOMATOES: &'static str = "tomatoes";
-    pub const PROVIDER_METACRITIC: &'static str = "metacritic";
-    pub const PROVIDER_TRAKT: &'static str = "trakt";
-    pub const PROVIDER_LETTERBOXD: &'static str = "letterboxd";
-    pub const PROVIDER_AUDIENCE: &'static str = "audience";
-    pub const PROVIDER_MAL: &'static str = "mal";
     pub const PROVIDER_PRIORITY_ORDER: [&'static str; 8] =
         ["imdb", "tmdb", "tomatoes", "metacritic", "trakt", "letterboxd", "audience", "mal"];
 

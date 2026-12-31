@@ -425,22 +425,6 @@ impl LibraryRepository {
             .collect()
     }
 
-    pub async fn get_membership_snapshot(&self, item: &LibraryItem) -> BTreeMap<String, bool> {
-        self.ensure_loaded();
-        let in_local = self.local_state.contains(&item.id, &item.r#type);
-        let mut memberships = BTreeMap::new();
-        if !ServerItemRef::is_server_id(Some(&item.id)) {
-            for provider in self.app().tracking.tracking_provider_registry.connected_library_providers() {
-                // Kotlin lets a failure throw; this signature cannot, so that provider is left out.
-                match provider.membership(item).await {
-                    Ok(m) => memberships.extend(m),
-                    Err(error) => log::line("LibraryRepository", &format!("Membership lookup failed: {error}")),
-                }
-            }
-        }
-        library_membership_with_local(in_local, memberships)
-    }
-
     pub async fn apply_membership_changes(
         &self,
         item: LibraryItem,
@@ -791,13 +775,11 @@ mod repository_tests {
 
     #[test]
     fn metadata_mappings_keep_imdb_ids() {
-        let preview = meta_preview_to_library_item(&blank_meta_preview("tt1234567", "movie", "Movie"), 1);
-        let details: crate::content::MetaDetails =
-            serde_json::from_value(json!({"id": "tt7654321", "type": "series", "name": "Show"})).expect("details");
-        let tmdb_only = meta_preview_to_library_item(&blank_meta_preview("tmdb:42", "movie", "TMDB"), 3);
-        assert_eq!(preview.imdb_id.as_deref(), Some("tt1234567"));
-        assert_eq!(meta_details_to_library_item(&details, 2).imdb_id.as_deref(), Some("tt7654321"));
-        assert_eq!(tmdb_only.imdb_id, None);
+        let details = |id: &str| -> crate::content::MetaDetails {
+            serde_json::from_value(json!({"id": id, "type": "series", "name": "Show"})).expect("details")
+        };
+        assert_eq!(meta_details_to_library_item(&details("tt7654321"), 2).imdb_id.as_deref(), Some("tt7654321"));
+        assert_eq!(meta_details_to_library_item(&details("tmdb:42"), 3).imdb_id, None);
     }
 
     #[test]

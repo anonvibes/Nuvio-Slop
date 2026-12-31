@@ -2,34 +2,15 @@
 
 use super::config;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TrailerPlaybackMode {
-    InApp,
-    External,
-}
-
 pub struct AppFeaturePolicy;
 
 impl AppFeaturePolicy {
     pub const PLUGINS_ENABLED: bool = true;
-    pub const DOWNLOADS_ENABLED: bool = true;
-    pub const NOTIFICATIONS_ENABLED: bool = false;
     pub const SUPPORTERS_CONTRIBUTORS_PAGE_ENABLED: bool = true;
     pub const DONATION_ACTIONS_ENABLED: bool = true;
     pub const DONATION_PROGRESS_ENABLED: bool = false;
-    pub const ACCOUNT_DELETION_ENABLED: bool = false;
-    pub const PERSONAL_MEDIA_ADDON_COPY_ENABLED: bool = false;
     /// Kotlin has it on; torrent playback was removed from this engine on purpose.
     pub const P2P_ENABLED: bool = false;
-    /// Built-in Usenet sources need the Usenet engine, which runs only on Android.
-    pub const USENET_ENABLED: bool = false;
-    pub const EXTERNAL_PLAYER_SUPPORTED: bool = true;
-    pub const TRAILER_PLAYBACK_MODE: TrailerPlaybackMode = TrailerPlaybackMode::InApp;
-    pub const HERO_TRAILER_PLAYBACK_SUPPORTED: bool = true;
-    pub const IN_APP_UPDATER_ENABLED: bool = true;
-    pub const IMDB_RATING_LOGO_ENABLED: bool = true;
-    pub const MEDIA_PLAYBACK_FOREGROUND_SERVICE_ENABLED: bool = false;
-    pub const DOWNLOAD_FOREGROUND_SERVICE_ENABLED: bool = false;
     pub const CUSTOM_SERVER_CONNECTIONS_ENABLED: bool = true;
 }
 
