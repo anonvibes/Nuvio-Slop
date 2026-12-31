@@ -63,8 +63,9 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_
 [lints.cargo]
 unused_dependencies = "allow"
 
+# No debug data: test builds of this one large crate are much quicker without it.
 [profile.dev]
-debug = 1
+debug = 0
 
 [profile.release]
 opt-level = 3

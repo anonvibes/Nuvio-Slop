@@ -249,7 +249,15 @@ impl AuthRepository {
     fn clear_local_session_after_remote_invalidation(&self) {
         // Cleared first, so the session collector does not reset a second time.
         self.save_flag(KEY_HAD_ACCOUNT_SESSION, false);
+        let other = self.core.supabase.other_saved_account();
         self.core.supabase.clear_session();
+        if let Some(other) = other {
+            // The Kotlin app has signed someone else in: the shared folder is theirs now, so keep it.
+            self.store().put_string(KEY_LAST_ACCOUNT_USER_ID, Some(&other));
+            self.inner.lock().validated_remote_user_id = None;
+            self.state.set(AuthState::Unauthenticated);
+            return;
+        }
         self.reset_after_lost_session();
     }
 
@@ -351,6 +359,19 @@ mod account_switch_tests {
     fn session(user: &str) -> Session {
         let text = crate::testing::fake_session_json(user, "someone@example.invalid").to_string();
         Session::from_json(&text).expect("session")
+    }
+
+    #[tokio::test]
+    async fn saved_data_is_kept_across_a_server_switch() {
+        let app = crate::testing::test_app(None);
+        let auth = &app.account.auth_repository;
+        let kept = || app.core.storage.store("nuvio_switch_test").get_string("key");
+        auth.on_session(Some(session("first")));
+        app.core.storage.store("nuvio_switch_test").put_string("key", Some("first's data"));
+        auth.prepare_for_server_switch().await.expect("switch");
+        // The same person has another id on the other server.
+        auth.on_session(Some(session("first-on-other-server")));
+        assert_eq!(kept().as_deref(), Some("first's data"));
     }
 
     #[tokio::test]

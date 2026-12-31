@@ -145,6 +145,7 @@ Same files as the Kotlin app: `<root>/<name>.properties` in java.util.Properties
   `get_float/put_float` (f32), `get_string_set(key) -> Option<Vec<String>>`, `put_string_set(key, &[String])`,
   `get_json::<T>(key) -> Option<T>`, `put_json(key, &T)`, `contains`, `keys`, `remove`, `remove_all`,
   `remove_profile_keys(suffix)`, `update(|edit| { edit.put_string(..); Ok::<_, E>(()) })` (one file write; Err rolls back).
+- A failed write during a bridge call turns its answer into "Could not save on this computer". `try_put_string` returns whether it saved; `quietly` marks writes whose failure stays silent.
 - Profile scoping: Kotlin keys ending in `_<profileId>` -> `core::storage::profile_key("items", profile_id)` gives `"items_3"`.
   Where Kotlin builds the key differently, copy Kotlin. `core.storage.clear_profile_data(profile_id)`, `core.storage.wipe()`.
 - `core.storage.root_dir()`, `core.storage.cache_dir()` for files Kotlin keeps outside the stores

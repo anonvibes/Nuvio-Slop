@@ -514,6 +514,13 @@ impl SupabaseClient {
         self.session_store().load().and_then(|text| Session::from_json(&text))
     }
 
+    /// The other account whose sign-in is saved now, when the Kotlin app has replaced this one's.
+    pub fn other_saved_account(&self) -> Option<String> {
+        let current = self.current_user_id()?;
+        let saved = self.saved_session()?.user_id()?.to_string();
+        (saved != current).then_some(saved)
+    }
+
     /// Takes over the saved sign-in when the Kotlin app (which shares it) has renewed it since this one
     /// was loaded. A refresh token works once, so using the old one again would sign both apps out.
     fn adopt_renewed(&self, used: &str) -> Option<Session> {
