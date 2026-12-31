@@ -282,10 +282,14 @@ fn recognition_stops_when_expected_references_never_arrive() {
     assert_eq!(0, recognised.load(Ordering::SeqCst), "recognised although no reference is coming");
     engine.expect_references(60_000);
     engine.expect_references(0);
+    // The worker may have taken the queued stretch before the expectation was withdrawn.
+    pause(300);
+    let before = recognised.load(Ordering::SeqCst);
+    assert!(before <= 1);
     engine.offer_segment(200, segment(200), false);
     pause(300);
     engine.release();
-    assert_eq!(0, recognised.load(Ordering::SeqCst));
+    assert_eq!(before, recognised.load(Ordering::SeqCst), "recognised after the expectation was withdrawn");
 }
 
 #[test]

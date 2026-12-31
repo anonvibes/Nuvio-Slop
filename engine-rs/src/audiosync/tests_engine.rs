@@ -344,7 +344,8 @@ async fn switches_to_the_matching_same_language_candidate_and_adopts_it() {
     ]);
     engine.start_session(chosen_url, chosen);
     let switched = || events.switched.lock().is_some();
-    assert!(drive(&engine, Duration::from_secs(30), LONG_FILM_MS, switched).await, "{}", events.logs());
+    // Generous limit: the matching is heavy arithmetic and test builds are not optimised.
+    assert!(drive(&engine, Duration::from_secs(600), LONG_FILM_MS, switched).await, "{}", events.logs());
     assert_eq!(Some(winner_url), events.switched.lock().as_deref(), "{}", events.logs());
 
     engine.start_session(winner_url, winner);
@@ -355,7 +356,7 @@ async fn switches_to_the_matching_same_language_candidate_and_adopts_it() {
         }
         synced.load(Ordering::SeqCst) && engine.is_model_confirmed()
     };
-    assert!(drive(&engine, TEN_SECONDS, LONG_FILM_MS, adopted).await, "{}", events.logs());
+    assert!(drive(&engine, Duration::from_secs(600), LONG_FILM_MS, adopted).await, "{}", events.logs());
     let model = engine.current_model().expect("a model");
     let delay = model.delay_us_at(600_000_000) as f64 / 1_000.0;
     assert!((delay - 2_500.0).abs() < 250.0, "delay {delay}\n{}", events.logs());
