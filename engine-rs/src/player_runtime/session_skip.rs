@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
+use crate::core::network::status::NetworkCondition;
 use crate::player_runtime::{
     auto_skip_key, auto_skip_keys_completed_by, from_chapters, internal_skip_action, intervals_at_seek_positions,
     merge_skip_intervals, resolve_skip_interval_lookup, segment_category, should_auto_skip, AutoSkipSegmentType,
@@ -34,6 +35,8 @@ pub(crate) struct SkipState {
     /// The item the intervals belong to; a source switch of the same item keeps them.
     item_key: Option<(String, Option<i32>, Option<i32>)>,
     looked_up: bool,
+    /// Counts the lookups started: a restarted one replaces the one before it.
+    lookup_seq: u64,
     /// The last seek the user made, so what it jumped into is not skipped for them.
     last_manual_seek: Option<(i64, i64)>,
     /// Where the last button or key seek aimed, and when.
@@ -103,12 +106,13 @@ impl PlaybackSession {
         self.skip.lock().last_manual_seek = Some((from_ms, to_ms));
     }
 
-    /// `rememberManualSeek`: a button or key seek. The player has not reported the last one yet when
-    /// presses follow quickly, so they count from its target. Returns the position aimed at.
-    pub(super) fn note_manual_relative_seek(&self, offset_ms: i64) -> i64 {
+    /// Where a button or key seek starts from and aims at. The player has not reported the last one yet
+    /// when presses follow quickly, so they count from its target. Records nothing.
+    pub(super) fn manual_relative_seek_request(&self, offset_ms: i64) -> (i64, i64) {
         let snapshot = self.snapshot();
-        let mut skip = self.skip.lock();
-        let from_ms = skip
+        let from_ms = self
+            .skip
+            .lock()
             .pending_seek
             .filter(|(_, at)| at.elapsed() < PENDING_SEEK_WINDOW)
             .map_or(snapshot.position_ms, |(target_ms, _)| target_ms);
@@ -116,9 +120,20 @@ impl PlaybackSession {
         if snapshot.duration_ms > 0 {
             target_ms = target_ms.min(snapshot.duration_ms);
         }
+        (from_ms, target_ms)
+    }
+
+    /// `rememberManualSeek`: a button or key seek that is going ahead.
+    pub(super) fn record_manual_relative_seek(&self, from_ms: i64, target_ms: i64) {
+        let mut skip = self.skip.lock();
         skip.last_manual_seek = Some((from_ms, target_ms));
         skip.pending_seek = Some((target_ms, Instant::now()));
-        target_ms
+    }
+
+    #[cfg(test)]
+    pub(super) fn manual_seek_record(&self) -> (Option<(i64, i64)>, Option<i64>) {
+        let skip = self.skip.lock();
+        (skip.last_manual_seek, skip.pending_seek.map(|(target_ms, _)| target_ms))
     }
 
     /// Called by the chapter loader with the normalized chapter list.
@@ -278,18 +293,20 @@ impl PlaybackSession {
     /// The `skipInterval` control: seek past the active interval and hide the prompt.
     pub(super) fn skip_active_interval(self: &Arc<Self>) {
         let snapshot = self.snapshot();
-        let target = {
-            let mut skip = self.skip.lock();
+        let requested = {
+            let skip = self.skip.lock();
             let Some(active) = skip.active.clone() else { return };
             let Some(action) = internal_skip_action(&active, &skip.intervals, snapshot.duration_ms) else { return };
-            skip.dismissed = true;
             if snapshot.duration_ms > 0 {
                 action.target_ms.min(snapshot.duration_ms - 1)
             } else {
                 action.target_ms
             }
         };
-        if !self.party_seek(target) {
+        // A refused skip leaves the prompt up.
+        let Some(target) = self.party_seek_target(requested) else { return };
+        self.skip.lock().dismissed = true;
+        if !self.party_seek_to(target) {
             if let Some(player) = self.player() {
                 player.seek_to(target);
             }
@@ -305,16 +322,33 @@ impl PlaybackSession {
         if !app.player_settings.player_settings_repository.ui_state.value().skip_intro_enabled {
             return;
         }
-        if self.skip.lock().looked_up {
-            return;
-        }
+        let seq = {
+            let mut skip = self.skip.lock();
+            if skip.looked_up {
+                return;
+            }
+            skip.lookup_seq += 1;
+            skip.lookup_seq
+        };
         let generation = self.generation();
         let weak = Arc::downgrade(self);
-        self.spawn_item_task(async move { load_skip_intervals(weak, generation).await });
+        self.spawn_item_task(async move { load_skip_intervals(weak, generation, seq).await });
+    }
+
+    /// The network changed: Kotlin restarts the lookup then. What was already found is kept.
+    pub(super) fn retry_skip_interval_lookup(self: &Arc<Self>) {
+        {
+            let mut skip = self.skip.lock();
+            if !skip.api_intervals.is_empty() {
+                return;
+            }
+            skip.looked_up = false;
+        }
+        self.start_skip_interval_lookup();
     }
 }
 
-async fn load_skip_intervals(session: Weak<PlaybackSession>, generation: u64) {
+async fn load_skip_intervals(session: Weak<PlaybackSession>, generation: u64, seq: u64) {
     let Some(me) = session.upgrade() else { return };
     let Some(app) = me.app() else { return };
     let active = me.active();
@@ -328,7 +362,8 @@ async fn load_skip_intervals(session: Weak<PlaybackSession>, generation: u64) {
     } else {
         let lookup = resolve_skip_interval_lookup(Some(active.video_id.as_str()), active.season, active.episode);
         let Some(lookup) = lookup else { return };
-        if app.core.network_status.ui_state.value().is_offline_like() {
+        // Kotlin `isNetworkOffline`: only no internet at all stops it.
+        if app.core.network_status.ui_state.value().condition == NetworkCondition::NoInternet {
             return;
         }
         let imdb_from_content = Some(parent_meta_id.clone()).filter(|id| id.starts_with("tt")).or_else(|| {
@@ -378,9 +413,54 @@ async fn load_skip_intervals(session: Weak<PlaybackSession>, generation: u64) {
     }
     {
         let mut skip = me.skip.lock();
+        if skip.lookup_seq != seq {
+            return;
+        }
         skip.looked_up = true;
         skip.api_intervals = intervals;
     }
     let intervals = me.current_skip_intervals();
     me.on_next_episode_threshold_changed(&intervals);
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+    use crate::core::network::status::NetworkStatusUiState;
+    use crate::player_runtime::session::PlaybackArgs;
+
+    async fn settle() {
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn the_network_returning_looks_again_only_while_nothing_was_found() {
+        let app = crate::testing::test_app(None);
+        // A series without an episode id: the lookup ends before any request is made.
+        let args = PlaybackArgs { parent_meta_type: "series".to_string(), ..Default::default() };
+        let session = PlaybackSession::new(&app, args);
+        // The app's own startup check reports once; let it finish before pretending things change.
+        settle().await;
+        session.start_network_watch();
+        let set = |condition| app.core.network_status.ui_state.set(NetworkStatusUiState { condition });
+        session.skip.lock().looked_up = true;
+
+        set(NetworkCondition::NoInternet);
+        settle().await;
+        assert_eq!(session.skip.lock().lookup_seq, 0);
+
+        set(NetworkCondition::Online);
+        settle().await;
+        assert_eq!(session.skip.lock().lookup_seq, 1);
+
+        session.skip.lock().api_intervals =
+            vec![SkipInterval { start_time: 0.0, end_time: 90.0, r#type: "intro".into(), provider: "test".into() }];
+        set(NetworkCondition::NoInternet);
+        settle().await;
+        set(NetworkCondition::Online);
+        settle().await;
+        assert_eq!(session.skip.lock().lookup_seq, 1);
+    }
 }

@@ -869,6 +869,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn nothing_is_retried_without_internet() {
+        use crate::core::network::status::{NetworkCondition, NetworkStatusUiState};
+        let core = Core::for_tests(None);
+        core.network_status.ui_state.set(NetworkStatusUiState { condition: NetworkCondition::NoInternet });
+        let retry = HomeFetchRetry { core: Some(core), ..Default::default() };
+        let attempts = std::cell::Cell::new(0);
+
+        let result: anyhow::Result<()> = retry
+            .retry_quick_failures("https://addon.test/manifest.json", || {
+                attempts.set(attempts.get() + 1);
+                let error = crate::home::catalog::FetchError { message: "offline".into(), status: None, network: true };
+                std::future::ready(Err(anyhow::Error::from(error)))
+            })
+            .await;
+
+        assert!(result.is_err());
+        assert_eq!(attempts.get(), 1);
+    }
+
+    #[tokio::test]
     async fn preview_honors_the_page_limit_and_non_paginated_catalogs() {
         for (paginates, expected) in [(true, 4), (false, 1)] {
             let mut fetched = 0_i32;

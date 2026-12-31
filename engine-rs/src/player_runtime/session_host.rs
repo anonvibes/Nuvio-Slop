@@ -118,6 +118,13 @@ impl NativePlayback {
         app.core.bridge.emit("playback", Value::Object(data));
     }
 
+    /// Aborts the running start, if any. Its `StartGuard` reports and tears down what it began.
+    pub fn cancel_pending_start(&self) {
+        if let Some((_, running)) = self.starting.lock().take() {
+            running.abort();
+        }
+    }
+
     /// Kotlin `start(...)`. Runs as its own task so `stop` can cancel it like the Kotlin job.
     pub async fn start(
         self: &Arc<Self>,
@@ -129,6 +136,7 @@ impl NativePlayback {
         native_host_window: Option<i64>,
         native_host_fullscreen: bool,
     ) -> anyhow::Result<Value> {
+        let epoch = app.core.bridge.epoch();
         let me = self.clone();
         let app2 = app.clone();
         let id = self.start_sequence.fetch_add(1, Ordering::AcqRel) + 1;
@@ -164,6 +172,10 @@ impl NativePlayback {
         if let Some((_, previous)) = self.starting.lock().replace((id, task.abort_handle())) {
             // Kotlin: requestJobs.put("playback", job)?.cancel() — a newer start replaces an older one.
             previous.abort();
+        }
+        // The account or profile may have changed before the start was there to be cancelled.
+        if app.core.bridge.epoch() != epoch {
+            self.cancel_pending_start();
         }
         let outcome = task.await;
         {
@@ -605,6 +617,9 @@ impl crate::runtime::BridgePlaybackAdapter for AppPlayback {
         let app = self.app.upgrade().ok_or_else(|| anyhow::anyhow!("Native playback is unavailable"))?;
         playback_host().shutdown(&app).await
     }
+    fn cancel_pending_start(&self) {
+        playback_host().cancel_pending_start();
+    }
 }
 
 /// `BridgePlaybackAdapter` view of the host for an App (the trait has no app parameter).
@@ -829,7 +844,7 @@ pub fn open_external_url(raw_url: &str) {
 /// Registers every `playback.*` method (DesktopBridgeRuntime.kt dispatch).
 pub fn register(app: &Arc<App>, bridge: &Bridge) {
     let a = app.clone();
-    bridge.register("playback.start", MethodOptions::SERIAL, move |params: Params, _ctx: CallContext| {
+    bridge.register("playback.start", MethodOptions::SERIAL, move |params: Params, ctx: CallContext| {
         let app = a.clone();
         async move {
             let stream_id = params.str("streamId")?;
@@ -856,6 +871,10 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
                     None => None,
                 },
             };
+            // The details lookup can outlive the account or profile that asked.
+            if app.core.bridge.epoch() != ctx.epoch {
+                return Err(BridgeError::new("CANCELLED", "Playback start was cancelled"));
+            }
             let result = playback_host()
                 .start(
                     &app,
@@ -920,4 +939,21 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
 
     // Kotlin sendInitialSnapshots: "playback" to {"playing": false}.
     bridge.register_snapshot("playback", || async { Some(json!({ "playing": false })) });
+}
+
+#[cfg(test)]
+mod cancel_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_account_change_cancels_the_start_still_running() {
+        let host = NativePlayback::new();
+        let task = tokio::spawn(std::future::pending::<()>());
+        *host.starting.lock() = Some((1, task.abort_handle()));
+
+        host.cancel_pending_start();
+
+        assert!(task.await.is_err_and(|error| error.is_cancelled()));
+        assert!(host.starting.lock().is_none());
+    }
 }

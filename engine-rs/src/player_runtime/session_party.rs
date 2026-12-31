@@ -338,26 +338,40 @@ impl PlaybackSession {
         }
     }
 
-    /// A manual or automatic seek. True when the party rules handled it (the caller must not seek).
+    /// Kotlin's `if (isPartyControlLocked) ownSeekTarget(ms) else ms`: where a seek may go. None means the
+    /// party refused it, and the caller records and does nothing. Ask once per seek: it changes state.
+    pub(super) fn party_seek_target(&self, target_ms: i64) -> Option<i64> {
+        if !self.is_party_control_locked() {
+            return Some(target_ms);
+        }
+        let target = self.own_seek_target(target_ms);
+        if target.is_none() {
+            self.clear_scrubbing();
+        }
+        target
+    }
+
+    /// Seeks a party playback to an allowed target and tells the party. False outside a party (the caller
+    /// seeks the player itself).
+    pub(super) fn party_seek_to(&self, target_ms: i64) -> bool {
+        if !self.is_party_synced() {
+            return false;
+        }
+        if let Some(player) = self.player() {
+            player.seek_to(target_ms);
+        }
+        self.publish_party_playback(!self.should_play_now(), target_ms, None);
+        true
+    }
+
+    /// An automatic seek that records nothing. True when the party rules handled it (the caller must not seek).
     pub(super) fn party_seek(&self, target_ms: i64) -> bool {
         if !self.is_party_synced() {
             return false;
         }
-        let target = if self.is_party_control_locked() {
-            match self.own_seek_target(target_ms) {
-                Some(target) => target,
-                None => {
-                    self.clear_scrubbing();
-                    return true;
-                }
-            }
-        } else {
-            target_ms
-        };
-        if let Some(player) = self.player() {
-            player.seek_to(target);
+        if let Some(target) = self.party_seek_target(target_ms) {
+            self.party_seek_to(target);
         }
-        self.publish_party_playback(!self.should_play_now(), target, None);
         true
     }
 

@@ -8,6 +8,7 @@ use std::sync::{Arc, Weak};
 use serde_json::{json, Value};
 
 use crate::app::App;
+use crate::core::network::status::NetworkCondition;
 use crate::native::PlayerEngineController;
 use crate::player_runtime::{
     build_parental_warnings, extract_parental_guide_imdb_id, extract_parental_guide_tmdb_id, ParentalGuideLabels,
@@ -192,7 +193,7 @@ impl PlaybackSession {
         let Some(app) = self.app() else { return };
         if !app.player_settings.player_settings_repository.ui_state.value().show_parental_guide
             || !self.info.lock().warnings.is_empty()
-            || app.core.network_status.ui_state.value().is_offline_like()
+            || app.core.network_status.ui_state.value().condition != NetworkCondition::Online
         {
             return;
         }

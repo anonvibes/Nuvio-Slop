@@ -426,3 +426,33 @@ mod decoder_tests {
         assert_eq!(batch["tt0073195"], single);
     }
 }
+
+#[cfg(test)]
+mod rotten_tomatoes_tests {
+    //! RottenTomatoesRatingTest.kt
+    use super::{parse_mdb_list_ratings, MetaExternalRating};
+
+    fn audience(value: f64, is_certified: bool) -> MetaExternalRating {
+        MetaExternalRating { source: "audience".to_string(), value, is_certified }
+    }
+
+    #[test]
+    fn missing_and_invalid_scores_are_skipped_but_zero_is_kept() {
+        let parsed = parse_mdb_list_ratings(
+            r#"{"ratings":[{"source":"tomatoes","value":null},{"source":"tomatoes"},{"source":"tomatoes","value":-1},
+                {"source":"popcorn","value":101},{"source":"popcorn","value":0}],"keywords":null}"#,
+        )
+        .expect("ratings");
+        assert_eq!(parsed, vec![audience(0.0, false)]);
+        assert!(parse_mdb_list_ratings("{}").expect("empty").is_empty());
+        assert!(parse_mdb_list_ratings(r#"{"ratings":null}"#).expect("null").is_empty());
+    }
+
+    #[test]
+    fn audience_aliases_and_string_keywords_are_accepted() {
+        for source in ["audience", "tomatoesaudience"] {
+            let payload = format!(r#"{{"ratings":[{{"source":"{source}","value":91}}],"keywords":["certified-hot"]}}"#);
+            assert_eq!(parse_mdb_list_ratings(&payload).expect("ratings"), vec![audience(91.0, true)]);
+        }
+    }
+}

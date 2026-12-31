@@ -1276,3 +1276,87 @@ pub async fn progressive_home_visibility<R, Filter, Check, CheckFuture, Current,
         }
     }
 }
+
+/// Port of BridgeHomeCatalogLifecycleTest.
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+
+    const URL: &str = "https://example.test/manifest.json";
+
+    fn pending() -> ManagedAddon {
+        ManagedAddon {
+            manifest_url: URL.into(),
+            manifest: None,
+            user_set_name: None,
+            enabled: true,
+            is_refreshing: true,
+            error_message: None,
+        }
+    }
+
+    fn loaded() -> ManagedAddon {
+        let manifest = serde_json::from_value(json!({
+            "id": "addon", "name": "Addon", "description": "", "version": "1", "resources": [], "types": ["movie"],
+            "catalogs": [{"type": "movie", "id": "popular", "name": "Popular"}], "transportUrl": URL,
+        }))
+        .expect("manifest");
+        ManagedAddon { manifest: Some(manifest), is_refreshing: false, ..pending() }
+    }
+
+    /// `update` without the repositories: (add-ons, collections) it would have handed on, None when skipped.
+    fn update(
+        lifecycle: &mut BridgeHomeCatalogLifecycle,
+        generation: u64,
+        addons: &[ManagedAddon],
+        collections: &[Collection],
+        server_revision: i32,
+    ) -> Option<(usize, usize)> {
+        let enabled = crate::content::enabled_addons(addons);
+        let input = lifecycle.plan(generation, &enabled, collections, server_revision)?;
+        lifecycle.last_input = Some(input);
+        Some((enabled.len(), collections.len()))
+    }
+
+    #[test]
+    fn server_changes_refresh_home_without_addon_changes() {
+        let mut lifecycle = BridgeHomeCatalogLifecycle::default();
+        update(&mut lifecycle, 1, &[loaded()], &[], 1);
+        assert_eq!(update(&mut lifecycle, 1, &[loaded()], &[], 2), Some((1, 0)));
+        assert_eq!(update(&mut lifecycle, 1, &[loaded()], &[], 2), None);
+    }
+
+    #[test]
+    fn late_manifests_populate_settings_before_refreshing_home() {
+        let mut lifecycle = BridgeHomeCatalogLifecycle::default();
+        assert_eq!(update(&mut lifecycle, 1, &[pending()], &[], 0), None);
+        assert_eq!(update(&mut lifecycle, 1, &[loaded()], &[], 0), Some((1, 0)));
+    }
+
+    #[test]
+    fn addon_and_collection_cloud_changes_refresh_without_an_rpc() {
+        let mut lifecycle = BridgeHomeCatalogLifecycle::default();
+        let saved: Collection =
+            serde_json::from_value(json!({"id": "saved", "title": "Saved", "pinToTop": true})).expect("collection");
+        update(&mut lifecycle, 1, &[loaded()], &[], 0);
+        assert_eq!(update(&mut lifecycle, 1, &[loaded()], &[saved], 0), Some((1, 1)));
+        let disabled = ManagedAddon { enabled: false, ..loaded() };
+        assert_eq!(update(&mut lifecycle, 1, &[disabled], &[], 0), Some((0, 0)));
+    }
+
+    #[test]
+    fn unchanged_inputs_are_skipped_but_new_profiles_resynchronize() {
+        let mut lifecycle = BridgeHomeCatalogLifecycle::default();
+        update(&mut lifecycle, 1, &[loaded()], &[], 0);
+        assert_eq!(update(&mut lifecycle, 1, &[loaded()], &[], 0), None);
+        assert_eq!(update(&mut lifecycle, 2, &[loaded()], &[], 0), Some((1, 0)));
+    }
+
+    #[test]
+    fn a_failed_first_manifest_settles_and_a_successful_retry_repopulates() {
+        let mut lifecycle = BridgeHomeCatalogLifecycle::default();
+        let failed = ManagedAddon { is_refreshing: false, error_message: Some("Unavailable".into()), ..pending() };
+        assert_eq!(update(&mut lifecycle, 1, &[failed], &[], 0), Some((1, 0)));
+        assert_eq!(update(&mut lifecycle, 1, &[loaded()], &[], 0), Some((1, 0)));
+    }
+}

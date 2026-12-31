@@ -53,6 +53,9 @@ pub struct Core {
     pub dns_settings: network::dns::DesktopDnsSettings,
     /// Where areas register methods and publish topic events.
     pub bridge: Bridge,
+    /// Kotlin `NuvioToastController`: pop-up messages raised anywhere. As on the Kotlin desktop, only a
+    /// running player shows them; the screens have no topic for them.
+    pub toasts: tokio::sync::broadcast::Sender<String>,
     app: OnceLock<Weak<crate::app::App>>,
 }
 
@@ -166,6 +169,7 @@ impl Core {
             network_status,
             dns_settings,
             bridge: Bridge::new(),
+            toasts: tokio::sync::broadcast::channel(8).0,
             app: OnceLock::new(),
         }))
     }

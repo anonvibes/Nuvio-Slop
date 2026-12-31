@@ -2286,3 +2286,39 @@ mod identity_tests {
         assert_eq!(state.entries["opaque"].last_position_ms, 100);
     }
 }
+
+#[cfg(test)]
+mod remote_write_dedup_tests {
+    //! RemoteProgressWriteDeduplicatorTest.kt
+    use super::{Inner, WatchProgressEntry};
+
+    fn entry(position_ms: i64, updated_at: i64) -> WatchProgressEntry {
+        serde_json::from_value(serde_json::json!({
+            "contentType": "series", "parentMetaId": "tt123", "parentMetaType": "series", "videoId": "tt123:1:1",
+            "title": "Episode", "seasonNumber": 1, "episodeNumber": 1, "lastPositionMs": position_ms,
+            "durationMs": 60_000, "lastUpdatedEpochMs": updated_at,
+        }))
+        .expect("entry")
+    }
+
+    #[test]
+    fn identical_progress_is_suppressed_inside_the_window() {
+        let mut inner = Inner::default();
+        assert!(inner.should_send(1, &entry(30_000, 1_000), 1_000));
+        assert!(!inner.should_send(1, &entry(30_000, 1_100), 1_100));
+    }
+
+    #[test]
+    fn changed_progress_is_sent_inside_the_window() {
+        let mut inner = Inner::default();
+        assert!(inner.should_send(1, &entry(30_000, 1_000), 1_000));
+        assert!(inner.should_send(1, &entry(31_000, 1_100), 1_100));
+    }
+
+    #[test]
+    fn identical_progress_is_sent_after_the_window() {
+        let mut inner = Inner::default();
+        assert!(inner.should_send(1, &entry(30_000, 1_000), 1_000));
+        assert!(inner.should_send(1, &entry(30_000, 6_000), 6_000));
+    }
+}

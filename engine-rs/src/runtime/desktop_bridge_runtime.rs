@@ -47,6 +47,8 @@ pub trait BridgePlaybackAdapter: Send + Sync {
     async fn shutdown(&self) -> anyhow::Result<()> {
         self.stop().await
     }
+    /// Cancels a start still running; a playback already on screen is left alone.
+    fn cancel_pending_start(&self) {}
 }
 
 /// Kotlin private `StreamRecord`: a stream the screens may play, keyed by its bridge id.
@@ -333,6 +335,11 @@ impl DesktopBridgeRuntime {
         self.stream_context.lock().clear();
         self.stream_authorized.lock().clear();
         self.stream_registry.lock().clear();
+        // Kotlin cancels every request job here, a playback still starting included.
+        let adapter = self.playback_adapter.lock().clone();
+        if let Some(adapter) = adapter {
+            adapter.cancel_pending_start();
+        }
         app.home.catalog_bridge.reset();
         app.home.home_bridge.reset();
         crate::tracking::integrations_bridge::reset(app);

@@ -1460,3 +1460,7 @@ mod address_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "media_browser_tests.rs"]
+mod protocol_tests;

@@ -651,6 +651,49 @@ impl PlaybackSession {
         self.start_panel_watchers();
         self.start_meta_lookup();
         self.start_party_watch();
+        self.start_toast_watch();
+        self.start_network_watch();
+    }
+
+    /// Kotlin keys the skip interval and parental guide effects on the network condition, so both run
+    /// again when the network returns.
+    pub(super) fn start_network_watch(self: &Arc<Self>) {
+        let Some(app) = self.app() else { return };
+        let mut network = app.core.network_status.ui_state.subscribe();
+        network.borrow_and_update();
+        let weak = Arc::downgrade(self);
+        self.spawn_session_task(async move {
+            while network.changed().await.is_ok() {
+                let condition = network.borrow_and_update().condition;
+                if condition == crate::core::network::status::NetworkCondition::NoInternet {
+                    continue;
+                }
+                let Some(me) = weak.upgrade() else { return };
+                me.retry_skip_interval_lookup();
+                me.start_parental_guide_lookup();
+            }
+        });
+    }
+
+    /// Kotlin collects `NuvioToastController.currentToast` on the player: pop-up messages raised
+    /// elsewhere in the app. Only new ones.
+    fn start_toast_watch(self: &Arc<Self>) {
+        let Some(app) = self.app() else { return };
+        let mut toasts = app.core.toasts.subscribe();
+        let weak = Arc::downgrade(self);
+        self.spawn_session_task(async move {
+            use tokio::sync::broadcast::error::RecvError;
+            loop {
+                match toasts.recv().await {
+                    Ok(message) => {
+                        let Some(me) = weak.upgrade() else { return };
+                        me.notify(&message);
+                    }
+                    Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => return,
+                }
+            }
+        });
     }
 
     /// Everything the Kotlin runtime restarts when the active source changes. The active source is already
@@ -911,6 +954,21 @@ impl PlaybackSession {
         }
     }
 
+    /// `finishTimelineSeek`: a drag the party refuses is not recorded and moves nothing.
+    fn finish_timeline_seek(self: &Arc<Self>, position_ms: i64) {
+        let Some(target_ms) = self.party_seek_target(position_ms) else {
+            self.push_controls();
+            return;
+        };
+        self.finish_timeline_scrub(target_ms);
+        if !self.party_seek_to(target_ms) {
+            if let Some(player) = self.player() {
+                player.seek_to(target_ms);
+            }
+        }
+        self.schedule_progress_sync_after_seek();
+    }
+
     /// `finishTimelineScrub`: the target stays on the timeline only while the player is still loading.
     fn finish_timeline_scrub(&self, target_ms: i64) {
         self.note_manual_skip_seek(target_ms);
@@ -942,16 +1000,7 @@ impl PlaybackSession {
                 }
                 self.push_controls();
             }
-            PlayerEvent::ScrubFinish(position_ms) => {
-                // finishTimelineSeek
-                self.finish_timeline_scrub(position_ms);
-                if !self.party_seek(position_ms) {
-                    if let Some(player) = self.player() {
-                        player.seek_to(position_ms);
-                    }
-                }
-                self.schedule_progress_sync_after_seek();
-            }
+            PlayerEvent::ScrubFinish(position_ms) => self.finish_timeline_seek(position_ms),
             PlayerEvent::SetPlaybackSpeed(speed) => self.select_playback_speed(speed),
             PlayerEvent::Error(message) => {
                 crate::core::log::line("PlayerRuntime", "playback error reported by the native player");
@@ -1055,9 +1104,12 @@ impl PlaybackSession {
     }
 
     /// `seekBy`: the player seeks relative to its own position; a party is given the position aimed at.
+    /// A seek the party refuses is not recorded and changes nothing.
     fn seek_by(self: &Arc<Self>, offset_ms: i64, reveal_controls: bool) {
-        let target_ms = self.note_manual_relative_seek(offset_ms);
-        if !self.party_seek(target_ms) {
+        let (from_ms, requested_ms) = self.manual_relative_seek_request(offset_ms);
+        let Some(target_ms) = self.party_seek_target(requested_ms) else { return };
+        self.record_manual_relative_seek(from_ms, target_ms);
+        if !self.party_seek_to(target_ms) {
             if let Some(player) = self.player() {
                 player.seek_by(offset_ms);
             }
@@ -1228,6 +1280,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_pop_up_raised_elsewhere_reaches_the_player() {
+        let (app, session) = session();
+        session.start_toast_watch();
+        let message = "Could not update watched state on the server.";
+        let shown = Some(serde_json::json!(message));
+        app.core.toasts.send(message.to_string()).expect("a listener");
+        for _ in 0..100 {
+            if session.control_scalar("notificationMessage") == shown {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(session.control_scalar("notificationMessage"), shown);
+    }
+
+    #[tokio::test]
     async fn controls_start_hidden() {
         let (_app, session) = session();
         assert!(!session.controls_visible());
@@ -1307,10 +1375,107 @@ mod tests {
     async fn button_seeks_in_quick_succession_add_up() {
         let (_app, session) = session();
         session.set_snapshot_for_test(buffering(100_000));
-        assert_eq!(session.note_manual_relative_seek(10_000), 110_000);
-        assert_eq!(session.note_manual_relative_seek(10_000), 120_000);
+        let press = |offset_ms: i64| {
+            let (from_ms, target_ms) = session.manual_relative_seek_request(offset_ms);
+            session.record_manual_relative_seek(from_ms, target_ms);
+            target_ms
+        };
+        assert_eq!(press(10_000), 110_000);
+        assert_eq!(press(10_000), 120_000);
         // Never past the end.
-        assert_eq!(session.note_manual_relative_seek(10_000), 120_000);
-        assert_eq!(session.note_manual_relative_seek(-200_000), 0);
+        assert_eq!(press(10_000), 120_000);
+        assert_eq!(press(-200_000), 0);
+    }
+
+    /// A party for this title where only the host has control, paused at `position_ms`.
+    fn join_as_locked_guest(app: &Arc<App>, position_ms: i64) {
+        let media: crate::social::PartyMedia = serde_json::from_value(serde_json::json!({
+            "type": "movie", "meta_id": "tt1234567", "meta_type": "movie", "title": "Title"
+        }))
+        .unwrap();
+        let repository = &app.social.party_repository;
+        repository.state.set(crate::social::PartyUiState {
+            party: Some(crate::social::ActiveParty {
+                id: "party".to_string(),
+                code: "ABCDEF".to_string(),
+                member_id: "guest".to_string(),
+                host_member_id: Some("host".to_string()),
+                members: Vec::new(),
+                presence: Default::default(),
+                media,
+                max_members: 4,
+                connected: true,
+                host_only: true,
+                sharing: false,
+            }),
+            busy: false,
+        });
+        repository.playback.set(Some(crate::social::PartyPlayback {
+            seq: 1,
+            member_id: Some("host".to_string()),
+            paused: true,
+            position_ms,
+            rate: 1.0,
+            at: 0,
+            media_key: None,
+            waiting: false,
+        }));
+    }
+
+    #[tokio::test]
+    async fn a_seek_or_drag_the_party_refuses_is_not_recorded() {
+        let (app, session) = session();
+        join_as_locked_guest(&app, 60_000);
+        session.set_snapshot_for_test(buffering(60_000));
+        session.seek_by(10_000, true);
+        start_scrub(&session, 90_000);
+        session.finish_timeline_seek(90_000);
+        assert_eq!(session.manual_seek_record(), (None, None));
+        assert!(!session.is_scrubbing_timeline());
+        assert_eq!(scrub_target(&session), None);
+        assert!(!session.controls_visible());
+        // So going back counts from the real position, not from the refused one.
+        session.seek_by(-10_000, false);
+        assert_eq!(session.manual_seek_record(), (Some((60_000, 50_000)), Some(50_000)));
+    }
+}
+
+#[cfg(test)]
+mod exit_ordering_tests {
+    //! PlayerExitOrderingTest.kt: the host may only leave the screen once the player is released.
+    use std::sync::Arc;
+
+    use parking_lot::Mutex;
+
+    use super::{PlaybackArgs, PlaybackSession, ReleaseFn};
+
+    #[tokio::test]
+    async fn back_navigates_only_after_the_release() {
+        let app = crate::testing::test_app(None);
+        let session = PlaybackSession::new(&app, PlaybackArgs::default());
+        let held: Arc<Mutex<Option<ReleaseFn>>> = Arc::new(Mutex::new(None));
+        let events: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+        let keep = held.clone();
+        let started = events.clone();
+        session.set_on_back(Arc::new(move |release: ReleaseFn| {
+            started.lock().push("release-started");
+            *keep.lock() = Some(release);
+        }));
+
+        session.request_back();
+        assert_eq!(*events.lock(), vec!["release-started"]);
+
+        let release = held.lock().take().expect("release");
+        let (done, navigated) = tokio::sync::oneshot::channel::<()>();
+        let after = events.clone();
+        release(
+            Box::new(move || {
+                after.lock().push("navigate");
+                let _ = done.send(());
+            }),
+            Box::new(|_| {}),
+        );
+        navigated.await.expect("released");
+        assert_eq!(*events.lock(), vec!["release-started", "navigate"]);
     }
 }

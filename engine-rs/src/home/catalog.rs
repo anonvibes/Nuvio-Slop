@@ -353,13 +353,7 @@ impl CatalogRepository {
                     .server_catalog
                     .page(&request.target, requested_skip, SERVER_CATALOG_PAGE_SIZE)
                     .await
-                    .map_err(|e| {
-                        if e.is_scope_changed() {
-                            return e.message;
-                        }
-                        let error = anyhow::Error::from(e);
-                        server_message(&error).unwrap_or_else(|| error.to_string())
-                    }),
+                    .map_err(server_page_error),
                 CatalogTarget::Watched { .. } => Err("Unable to load catalog items.".to_string()),
             };
             let repository = &app.home.catalog_repository;
@@ -399,14 +393,23 @@ impl CatalogRepository {
                     items: if reset { Vec::new() } else { current.items.clone() },
                     is_loading: false,
                     next_skip: None,
-                    // A changed server list is Kotlin's cancellation: nothing to report.
-                    error_message: Some(message).filter(|m| m != crate::servers::ServerException::SCOPE_CHANGED),
+                    error_message: Some(message),
                     ..current.clone()
                 }),
             }
             drop(jobs);
         }));
     }
+}
+
+/// Kotlin `error.serverMessage() ?: error.message` for a server catalog page. Unlike the Home rows and the
+/// search, this page also says so when the server list changed under it.
+fn server_page_error(error: crate::servers::ServerException) -> String {
+    if error.is_scope_changed() {
+        return error.message;
+    }
+    let error = anyhow::Error::from(error);
+    server_message(&error).unwrap_or_else(|| error.to_string())
 }
 
 // WatchedCatalogState.kt
@@ -433,6 +436,13 @@ mod tests {
 
     fn page(raw_item_count: i32, next_skip: Option<i32>) -> CatalogPage {
         CatalogPage { items: Vec::new(), raw_item_count, next_skip }
+    }
+
+    #[test]
+    fn a_catalog_page_says_that_the_server_list_changed() {
+        use crate::servers::{ServerException, ServerFailure};
+        let changed = ServerException::new(ServerFailure::Failed, Some(ServerException::SCOPE_CHANGED.to_string()));
+        assert_eq!(server_page_error(changed), "Server scope changed");
     }
 
     #[test]

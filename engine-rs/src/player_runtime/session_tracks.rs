@@ -1120,3 +1120,190 @@ mod tests {
         assert_eq!(preferred_server_audio_index(&tracks(), None, &languages(&["fr"])), None);
     }
 }
+
+#[cfg(test)]
+mod built_in_subtitle_selection_tests {
+    //! PlayerBuiltInSubtitleSelectionTest.kt, with a recording controller behind the real auto sync wrapper.
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use parking_lot::Mutex;
+
+    use crate::app::App;
+    use crate::native::PlayerEngineController;
+    use crate::player_runtime::session::{PlaybackArgs, PlaybackSession};
+    use crate::player_runtime::session_engine::SourceEngine;
+    use crate::player_runtime::PlayerPlaybackSnapshot;
+    use crate::player_settings::{addon_selection_key, AddonSubtitle, AudioTrack, SubtitleTrack};
+    use crate::subsync_auto::{AutoSyncMpvCoordinator, AutoSyncMpvPlatform};
+
+    #[derive(Default)]
+    struct RecordingController {
+        subtitles: Mutex<Vec<SubtitleTrack>>,
+        selections: Mutex<Vec<i32>>,
+        urls: Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl PlayerEngineController for RecordingController {
+        fn play(&self) {}
+        fn pause(&self) {}
+        fn seek_to(&self, _position_ms: i64) {}
+        fn seek_by(&self, _offset_ms: i64) {}
+        fn retry(&self) {}
+        fn set_playback_speed(&self, _speed: f32) {}
+        fn get_audio_tracks(&self) -> Vec<AudioTrack> {
+            Vec::new()
+        }
+        fn get_subtitle_tracks(&self) -> Vec<SubtitleTrack> {
+            self.subtitles.lock().clone()
+        }
+        fn apply_audio_language_preferences(&self, _languages: &[String]) {}
+        fn select_audio_track(&self, _index: i32) {}
+        fn select_subtitle_track(&self, index: i32) {
+            self.selections.lock().push(index);
+            for track in self.subtitles.lock().iter_mut() {
+                track.is_selected = track.index == index;
+            }
+        }
+        fn set_subtitle_uri(&self, url: &str) {
+            self.urls.lock().push(url.to_string());
+        }
+        fn clear_external_subtitle(&self) {}
+        fn clear_external_subtitle_and_select(&self, _track_index: i32) {}
+    }
+
+    fn track(index: i32, language: &str, is_selected: bool) -> SubtitleTrack {
+        SubtitleTrack {
+            index,
+            id: language.to_string(),
+            label: language.to_string(),
+            language: Some(language.to_string()),
+            is_selected,
+            ..Default::default()
+        }
+    }
+
+    fn addon(language: &str) -> AddonSubtitle {
+        AddonSubtitle {
+            id: format!("addon-{language}"),
+            url: format!("https://example.com/episode-1-{language}.srt"),
+            language: language.to_string(),
+            display: language.to_string(),
+            addon_name: Some("Test".to_string()),
+            ..Default::default()
+        }
+    }
+
+    fn setup(
+        tracks: Vec<SubtitleTrack>,
+        addons: Vec<AddonSubtitle>,
+    ) -> (Arc<App>, Arc<PlaybackSession>, Arc<RecordingController>) {
+        let app = crate::testing::test_app(None);
+        let repository = &app.player_settings.player_settings_repository;
+        // Normal-language selection; forced-only needs an audio track.
+        repository.set_preferred_subtitle_language("en".to_string());
+        let mut style = repository.ui_state.value().subtitle_style.clone();
+        style.use_forced_subtitles = false;
+        repository.set_subtitle_style(style);
+        app.player_settings.subtitle_repository.addon_subtitles.set(addons);
+
+        let session = PlaybackSession::new(
+            &app,
+            PlaybackArgs {
+                title: "Series".to_string(),
+                source_url: "https://example.com/episode-1.mp4".to_string(),
+                provider_name: Some("Test".to_string()),
+                provider_addon_id: Some("test".to_string()),
+                stream_title: Some("Episode 1".to_string()),
+                season_number: Some(1),
+                episode_number: Some(1),
+                content_type: "series".to_string(),
+                video_id: "tt2026:1:1".to_string(),
+                parent_meta_id: "tt2026".to_string(),
+                parent_meta_type: "series".to_string(),
+                ..Default::default()
+            },
+        );
+        session.set_snapshot_for_test(PlayerPlaybackSnapshot { is_loading: false, ..Default::default() });
+
+        let recorder = Arc::new(RecordingController::default());
+        *recorder.subtitles.lock() = tracks;
+        let platform: Arc<dyn AutoSyncMpvPlatform> = app.subsync_auto.desktop_auto_sync_mpv_platform.clone();
+        // A file source: auto sync attaches the original and stops there.
+        let coordinator = AutoSyncMpvCoordinator::new(
+            "file:///episode-1.mp4".to_string(),
+            HashMap::new(),
+            Arc::new(|_: &str| HashMap::new()),
+            Arc::new(|| None),
+            platform,
+            None,
+        );
+        let raw: Arc<dyn PlayerEngineController> = recorder.clone();
+        let controller = coordinator.wrap_auto_sync(raw, Arc::new(|_: &str, _: &str| {}));
+        *session.engine.lock() = Some(SourceEngine { controller, coordinator });
+        (app, session, recorder)
+    }
+
+    fn settle(session: &PlaybackSession) {
+        let mut tracks = session.tracks.lock();
+        tracks.preference_restore_applied = true;
+        tracks.preferred_subtitle_applied = true;
+    }
+
+    #[tokio::test]
+    async fn a_built_in_subtitle_picked_from_the_controls_survives_the_next_track_refresh() {
+        let (_app, session, recorder) =
+            setup(vec![track(0, "en", true), track(1, "es", false)], vec![addon("en")]);
+        settle(&session);
+        session.tracks.lock().has_scanned_text_tracks = true;
+
+        assert!(session.handle_track_control("selectBuiltInSubtitleTrack", 1.0));
+        session.refresh_tracks();
+
+        assert_eq!(session.tracks.lock().selected_subtitle_index, 1);
+        assert!(session.tracks.lock().user_explicit_subtitle);
+        assert_eq!(*recorder.selections.lock(), vec![1]);
+        assert!(recorder.urls.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_addon_subtitle_picked_from_the_controls_survives_the_next_refresh() {
+        let french = addon("fr");
+        let (_app, session, recorder) = setup(Vec::new(), vec![addon("en"), french.clone()]);
+        settle(&session);
+        session.tracks.lock().has_scanned_text_tracks = true;
+
+        let index = session.visible_addon_subtitles().iter().position(|s| s.url == french.url).expect("french");
+        assert!(session.handle_track_control("selectAddonSubtitle", index as f64));
+        session.refresh_tracks();
+
+        assert_eq!(session.tracks.lock().selected_addon_id, Some(addon_selection_key(&french)));
+        assert!(session.tracks.lock().user_explicit_subtitle);
+        assert_eq!(*recorder.urls.lock(), vec![french.url.clone()]);
+    }
+
+    #[tokio::test]
+    async fn a_late_english_track_replaces_an_automatic_german_selection() {
+        let (_app, session, recorder) = setup(vec![track(0, "de", true), track(1, "en", false)], Vec::new());
+        settle(&session);
+        session.tracks.lock().selected_subtitle_index = 0;
+
+        session.refresh_tracks();
+
+        assert_eq!(session.tracks.lock().selected_subtitle_index, 1);
+        assert_eq!(*recorder.selections.lock(), vec![1]);
+    }
+
+    #[tokio::test]
+    async fn a_late_english_addon_replaces_an_automatic_none() {
+        let english = addon("en");
+        let (_app, session, recorder) = setup(Vec::new(), vec![english.clone()]);
+        settle(&session);
+
+        session.refresh_tracks();
+
+        assert_eq!(session.tracks.lock().selected_addon_id, Some(addon_selection_key(&english)));
+        assert_eq!(*recorder.urls.lock(), vec![english.url.clone()]);
+    }
+}

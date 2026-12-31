@@ -1518,3 +1518,58 @@ impl TmdbAggregateCreditsResponse {
         TmdbCreditsResponse { cast, crew }
     }
 }
+
+#[cfg(test)]
+mod release_window_tests {
+    //! TmdbReleaseWindowTest.kt
+    use super::{select_release_window, TmdbMovieReleaseDateCountry, TmdbReleaseDate};
+    use crate::content::{MetaDetails, MetaReleaseState};
+
+    fn country(code: &str, kind: i32, date: &str) -> TmdbMovieReleaseDateCountry {
+        TmdbMovieReleaseDateCountry {
+            iso_3166_1: Some(code.to_string()),
+            release_dates: vec![TmdbReleaseDate {
+                certification: None,
+                type_: Some(kind),
+                release_date: Some(date.to_string()),
+            }],
+        }
+    }
+
+    // The Mongoose (TMDB 1294189): US lists only a cinema date, several countries released it digitally.
+    fn mongoose() -> Vec<TmdbMovieReleaseDateCountry> {
+        vec![
+            country("AE", 3, "2026-10-29T00:00:00.000Z"),
+            country("DE", 4, "2026-11-04T00:00:00.000Z"),
+            country("BR", 4, "2026-11-04T00:00:00.000Z"),
+            country("US", 3, "2026-10-30T00:00:00.000Z"),
+        ]
+    }
+
+    #[test]
+    fn cinema_date_is_from_the_preferred_region_and_digital_from_any() {
+        let window = select_release_window(&mongoose(), "en-US");
+        assert_eq!(window.theatrical.as_deref(), Some("2026-10-30T00:00:00.000Z"));
+        assert_eq!(window.digital.as_deref(), Some("2026-11-04T00:00:00.000Z"));
+    }
+
+    #[test]
+    fn a_digital_release_abroad_makes_the_title_released() {
+        let mut meta: MetaDetails = serde_json::from_value(serde_json::json!({
+            "id": "tt1", "type": "movie", "name": "The Mongoose", "releaseInfo": "2026",
+        }))
+        .expect("meta");
+        meta.tmdb_release_window = Some(select_release_window(&mongoose(), "en-US"));
+        // 2026-11-19T12:00:00Z
+        assert_eq!(meta.release_state("2026-11-19", 1_795_089_600_000), Some(MetaReleaseState::Released));
+    }
+
+    #[test]
+    fn cinema_date_falls_back_to_the_earliest_anywhere() {
+        let countries =
+            vec![country("AE", 3, "2026-10-29T00:00:00.000Z"), country("TW", 3, "2026-10-30T00:00:00.000Z")];
+        let window = select_release_window(&countries, "en-US");
+        assert_eq!(window.theatrical.as_deref(), Some("2026-10-29T00:00:00.000Z"));
+        assert_eq!(window.digital, None);
+    }
+}

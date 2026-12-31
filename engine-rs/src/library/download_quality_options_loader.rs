@@ -81,3 +81,32 @@ pub async fn load_quality_download_options(
     );
     Ok(QualityDownloadOptions { options, loaded_streams: count_sources(&streams), runtime_known: runtime.is_some(), meta })
 }
+
+#[cfg(test)]
+mod source_count_tests {
+    //! DownloadSourceCountTest.kt
+    use super::count_sources;
+    use crate::streams::StreamParser;
+
+    // The shape AIOStreams sends its notices and errors in: a card that only links to a web page.
+    const NOTICE: &str = r#"{"name":"📅 Digital Release Filter","description":"⚠️ no digital release data",
+        "externalUrl":"https://github.com/Viren070/AIOStreams","streamData":{"type":"statistic"}}"#;
+
+    fn count(streams: &str) -> usize {
+        let payload = format!(r#"{{"streams":[{streams}]}}"#);
+        count_sources(&StreamParser::parse(&payload, "Test", "test", None).expect("streams"))
+    }
+
+    #[test]
+    fn notices_alone_count_as_no_streams() {
+        assert_eq!(count(NOTICE), 0);
+        assert_eq!(count(""), 0);
+    }
+
+    #[test]
+    fn files_and_torrents_count_beside_any_notice() {
+        let file = r#"{"name":"1080p","url":"https://example.com/a.mkv"}"#;
+        let torrent = r#"{"name":"720p","infoHash":"0123456789012345678901234567890123456789"}"#;
+        assert_eq!(count(&format!("{NOTICE},{file},{torrent}")), 2);
+    }
+}

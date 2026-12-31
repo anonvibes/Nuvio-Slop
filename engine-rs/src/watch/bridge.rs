@@ -271,12 +271,14 @@ pub fn register_methods(app: &Arc<App>, bridge: &Bridge) {
     });
 }
 
-/// Runs `then` on every change after the current value.
+/// Runs `then` on every change after the current value, once the screens have their session (Kotlin
+/// `later`); changes made while waiting are sent afterwards.
 fn on_change<T: Clone + Send + Sync + 'static>(app: &Arc<App>, flow: &StateFlow<T>, then: fn(&Arc<App>)) {
     let mut rx = flow.subscribe();
     let app = app.clone();
     rx.borrow_and_update();
     tokio::spawn(async move {
+        app.runtime.desktop_bridge_runtime.wait_for_screens().await;
         while rx.changed().await.is_ok() {
             rx.borrow_and_update();
             then(&app);

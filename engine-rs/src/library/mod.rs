@@ -165,12 +165,14 @@ fn emit_downloads_if_any(app: &Arc<App>) {
     }
 }
 
-/// Runs `emit` on every change after the current value.
+/// Runs `emit` on every change after the current value. Kotlin `later`: these only keep other pages up
+/// to date, so they stay out of the way of the launch; changes made while waiting are sent afterwards.
 fn on_change<T: Clone + Send + Sync + 'static>(app: &Arc<App>, flow: &StateFlow<T>, emit: fn(&Arc<App>)) {
     let mut rx = flow.subscribe();
     let app = app.clone();
     rx.borrow_and_update();
     tokio::spawn(async move {
+        app.runtime.desktop_bridge_runtime.wait_for_screens().await;
         while rx.changed().await.is_ok() {
             rx.borrow_and_update();
             emit(&app);

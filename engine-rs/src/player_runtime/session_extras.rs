@@ -56,8 +56,9 @@ impl PlaybackSession {
             .control_array("chapters")
             .and_then(|chapters| chapters.get(index as usize).and_then(|c| c.get("startMs")).and_then(|v| v.as_i64()));
         let Some(start_ms) = start_ms else { return };
+        let Some(start_ms) = self.party_seek_target(start_ms) else { return };
         self.note_manual_skip_seek(start_ms);
-        if !self.party_seek(start_ms) {
+        if !self.party_seek_to(start_ms) {
             if let Some(player) = self.player() {
                 player.seek_to(start_ms);
             }

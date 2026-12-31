@@ -110,3 +110,6 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
     servers_bridge::register(app, bridge);
     plex_art_proxy::register(app, bridge);
 }
+
+#[cfg(test)]
+mod provider_tests;

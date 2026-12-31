@@ -58,7 +58,7 @@ impl ServerWatched {
             return Ok(());
         }
         log::line("ServerWatched", &format!("Could not mark {} of {count} server items played={played}", failed.len()));
-        report_failure();
+        report_failure(&self.core);
         let app = self.core.app();
         let watched = &app.watch.watched_repository;
         if played {
@@ -142,7 +142,7 @@ impl ServerWatched {
                     "ServerWatched",
                     &format!("Skipped mirroring played={played} after {lookup_failures} failed lookups"),
                 );
-                report_failure();
+                report_failure(&app.core);
                 return;
             }
             let count = found.len();
@@ -152,7 +152,7 @@ impl ServerWatched {
                     "ServerWatched",
                     &format!("Could not mirror played={played} to {} of {count} server items", failed.len()),
                 );
-                report_failure();
+                report_failure(&app.core);
                 return;
             }
             log::line("ServerWatched", &format!("Mirrored played={played} to {count} server items"));
@@ -234,9 +234,12 @@ impl ServerWatched {
     }
 }
 
-/// Kotlin shows a toast here; the desktop screens have no toast from the engine, so it is only logged.
-fn report_failure() {
-    log::line("ServerWatched", "Could not update watched state on the server.");
+/// Kotlin `servers_watched_failed`, shown as a pop-up when a player is open.
+fn report_failure(core: &Core) {
+    const MESSAGE: &str = "Could not update watched state on the server.";
+    log::line("ServerWatched", MESSAGE);
+    // An error only means that no player is listening.
+    let _ = core.toasts.send(MESSAGE.to_string());
 }
 
 /// Port of ServerWatchedTest.writesMoviesAndEpisodesButNotWholeSeries.
