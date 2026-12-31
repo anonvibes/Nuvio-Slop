@@ -144,11 +144,22 @@ impl NativePlayback {
         let guard_flag = cancelled.clone();
         let task = tokio::spawn(async move {
             let _lock = me.lock.lock().await;
-            let mut guard = StartGuard { host: me.clone(), app: app2.clone(), cancelled: guard_flag, finished: false, attached: None };
+            let mut guard = StartGuard {
+                host: me.clone(),
+                app: app2.clone(),
+                cancelled: guard_flag,
+                finished: false,
+                attached: None,
+                server_url: None,
+            };
             let result = me
                 .start_locked(&app2, &mut guard, stream, meta, video_id, start_from_beginning, native_host_window, native_host_fullscreen)
                 .await;
             guard.finished = true;
+            if result.is_ok() {
+                // The player owns the media server's session from here; it closes it when it ends.
+                guard.server_url = None;
+            }
             if let Err(error) = &result {
                 // Kotlin catch: cancel the warm-up, record the failure.
                 crate::native::stream_startup_warmup::cancel();
@@ -166,6 +177,7 @@ impl NativePlayback {
                 if let Some(runtime) = guard.attached.take() {
                     me.discard(&app2, runtime).await;
                 }
+                guard.close_server_session();
             }
             result
         });
@@ -266,6 +278,9 @@ impl NativePlayback {
 
         // resolve
         let playable = resolve_playable(app, &selected_stream, season, episode_number).await?;
+        if selected_stream.needs_server_preparation() {
+            guard.server_url = playable.playable_direct_url();
+        }
         if self.status.lock().phase == "resolving" {
             self.set_status(None, Some("preparing"));
             self.publish_state(app);
@@ -641,6 +656,16 @@ struct StartGuard {
     cancelled: Arc<AtomicBool>,
     finished: bool,
     attached: Option<Arc<PlaybackSession>>,
+    /// The media server session opened for this start.
+    server_url: Option<String>,
+}
+
+impl StartGuard {
+    fn close_server_session(&mut self) {
+        if let Some(url) = self.server_url.take() {
+            self.app.servers.server_playback.stop(Some(url.as_str()));
+        }
+    }
 }
 
 impl Drop for StartGuard {
@@ -650,6 +675,7 @@ impl Drop for StartGuard {
         }
         self.cancelled.store(true, Ordering::Release);
         crate::native::stream_startup_warmup::cancel();
+        self.close_server_session();
         {
             let mut status = self.host.status.lock();
             status.state = "cancelled".into();
@@ -711,7 +737,9 @@ async fn forwarded_subtitles(
 async fn resolve_playable(app: &Arc<App>, selected: &StreamItem, season: Option<i32>, episode: Option<i32>) -> anyhow::Result<StreamItem> {
     use crate::debrid::DirectDebridPlayableResult as R;
     if selected.needs_server_preparation() {
-        return app.servers.server_playback.prepare(selected.clone()).await;
+        return app.servers.server_playback.prepare(selected.clone()).await.map_err(|error| {
+            BridgeError::failed(crate::servers::server_playback_message(&error)).into()
+        });
     }
     let resolver = &app.debrid.direct_debrid_playback_resolver;
     if !resolver.should_resolve_to_playable_stream(selected) {
@@ -944,6 +972,21 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
 #[cfg(test)]
 mod cancel_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_media_server_failure_is_told_in_plain_words() {
+        let app = crate::testing::test_app(None);
+        let stream: StreamItem = serde_json::from_value(json!({
+            "addonName": "Server", "addonId": "server",
+            "serverTarget": { "item": { "connectionId": "gone", "itemId": "1" }, "mediaSourceId": null },
+        }))
+        .expect("stream");
+        assert!(stream.needs_server_preparation());
+        let error = resolve_playable(&app, &stream, None, None).await.unwrap_err();
+        let shown = error.downcast_ref::<BridgeError>().map(|e| e.message.clone()).expect("a message for the screen");
+        let raw = app.servers.server_playback.prepare(stream).await.unwrap_err();
+        assert_eq!(shown, crate::servers::server_playback_message(&raw));
+    }
 
     #[tokio::test]
     async fn an_account_change_cancels_the_start_still_running() {

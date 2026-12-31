@@ -49,9 +49,36 @@ pub struct MpvTrack {
     pub forced: bool,
 }
 
-/// resolveTrackId: the mpv id of the track at list position `index`.
+/// resolveTrackId: the mpv id of the track numbered `index`; when no number matches, of the track at that
+/// place in the list.
 pub fn resolve_track_id(index: i32, tracks: &[MpvTrack]) -> Option<i32> {
-    tracks.iter().find(|track| track.index == index).and_then(|track| track.id.parse().ok())
+    tracks
+        .iter()
+        .filter(|track| track.index == index)
+        .find_map(|track| track.id.parse().ok())
+        .or_else(|| tracks.get(usize::try_from(index).ok()?)?.id.parse().ok())
+}
+
+#[cfg(test)]
+mod track_id_tests {
+    use super::*;
+
+    fn track(index: i32, id: &str) -> MpvTrack {
+        MpvTrack { index, id: id.to_string(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_track_number_without_a_match_falls_back_to_the_place_in_the_list() {
+        let tracks = [track(1, "4"), track(2, "7")];
+        // The number matches.
+        assert_eq!(resolve_track_id(2, &tracks), Some(7));
+        // No track is numbered 0: the first one in the list.
+        assert_eq!(resolve_track_id(0, &tracks), Some(4));
+        // An unreadable id under the right number: the track at that place.
+        assert_eq!(resolve_track_id(1, &[track(1, "x"), track(5, "9")]), Some(9));
+        assert_eq!(resolve_track_id(-1, &tracks), None);
+        assert_eq!(resolve_track_id(9, &tracks), None);
+    }
 }
 
 pub fn decode_tracks(json: &str) -> Vec<MpvTrack> {

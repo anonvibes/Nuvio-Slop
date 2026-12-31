@@ -559,3 +559,34 @@ async fn a_matching_forced_track_is_kept_while_addon_subtitles_load() {
     let runtime = forced("eng");
     assert_eq!(runtime.with_tracks(|t| t.selected_subtitle_index), 1);
 }
+
+#[tokio::test]
+async fn playback_starts_paused_until_the_track_choice_is_made() {
+    let runtime = Runtime::new(audio_tracks(), None);
+    runtime.publish_original_meta();
+    let session = &runtime.session;
+    let generation = session.generation();
+    // "Original" audio is a choice to wait for; no subtitles are wanted.
+    assert!(!session.attach_request(&runtime.app).play_when_ready);
+    assert_eq!(session.startup_hold(), Some(StartupHold { audio: true, subtitle: false }));
+    session.release_startup_hold(generation, None, Duration::ZERO);
+    assert!(session.startup_hold().is_some());
+
+    runtime.refresh();
+    runtime.poll();
+    session.release_startup_hold(generation, None, Duration::ZERO);
+    assert_eq!(session.startup_hold(), None);
+}
+
+#[tokio::test]
+async fn a_choice_that_never_lands_does_not_keep_playback_paused() {
+    let runtime = Runtime::new(audio_tracks(), None);
+    let session = &runtime.session;
+    let generation = session.generation();
+    for (loaded_for, waited) in [(Some(Duration::from_secs(3)), Duration::ZERO), (None, Duration::from_secs(30))] {
+        session.attach_request(&runtime.app);
+        assert!(session.startup_hold().is_some());
+        session.release_startup_hold(generation, loaded_for, waited);
+        assert_eq!(session.startup_hold(), None);
+    }
+}

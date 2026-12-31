@@ -23,7 +23,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::app::App;
-use crate::native::{AttachRequest, PlayerEvent, PlayerEventSink, PlayerSession};
+use crate::native::seekr::{http_fetch, seekr_query, SeekrLookup};
+use crate::native::{AttachRequest, PlayerEvent, PlayerEventSink, PlayerSession, SeekPreview};
 use crate::player_runtime::PlayerPlaybackSnapshot;
 use crate::tracking::TrackingScrobbleAction;
 use crate::watch::is_short_placeholder_duration;
@@ -112,6 +113,8 @@ struct RuntimeState {
     initial_seek_applied: bool,
     controls_visible: bool,
     disposed: bool,
+    /// Set while playback waits, paused, for the first audio / subtitle choice (session_tracks.rs).
+    startup_hold: Option<super::session_tracks::StartupHold>,
 }
 
 /// PlayerScreenRuntime for one playback.
@@ -188,6 +191,7 @@ impl PlaybackSession {
                 initial_seek_applied,
                 controls_visible: false,
                 disposed: false,
+                startup_hold: None,
             }),
             player: Mutex::new(None),
             engine: Mutex::new(None),
@@ -305,6 +309,14 @@ impl PlaybackSession {
 
     pub(super) fn set_should_play(&self, should_play: bool) {
         self.state.lock().should_play = should_play;
+    }
+
+    pub(super) fn startup_hold(&self) -> Option<super::session_tracks::StartupHold> {
+        self.state.lock().startup_hold
+    }
+
+    pub(super) fn end_startup_hold(&self) {
+        self.state.lock().startup_hold = None;
     }
 
     pub(super) fn set_controls_visible(&self, visible: bool) {
@@ -467,6 +479,15 @@ impl PlaybackSession {
         let app = self.app();
         let settings = app.as_ref().map(|a| a.player_settings.player_settings_repository.ui_state.value());
         let snapshot = self.snapshot();
+        let seek_previews = match app.as_ref() {
+            Some(app) => {
+                // The setting can change on the settings screen while this plays.
+                self.sync_resize_mode(app);
+                player.set_seek_preview(self.seek_preview_config(app));
+                player.seek_preview_available()
+            }
+            None => false,
+        };
         let (should_play, error, controls_visible, load_completed, scrubbing) = {
             let state = self.state.lock();
             (
@@ -495,6 +516,7 @@ impl PlaybackSession {
             m.insert("volumeLevel".into(), super::session_controls::float_field("volumeLevel", Some(player.volume())));
             m.insert("isFullscreen".into(), json!(is_fullscreen));
             m.insert("isInPip".into(), json!(player.is_picture_in_picture_active()));
+            m.insert("seekPreviewThumbnails".into(), json!(seek_previews));
             m.insert("controlsVisible".into(), json!(controls_visible));
             m.insert("showOpeningOverlay".into(), json!(show_opening));
             m.insert("openingMessage".into(), json!(opening_message));
@@ -527,11 +549,63 @@ impl PlaybackSession {
         player.update_controls(&payload);
     }
 
-    /// PlayerScreenRuntimeUi.kt startup language hints + PlayerEngine.desktop.kt attach request.
+    /// PlayerScreenRuntimeUi.kt `seekPreview`, with the Seekr lookup of NativePlayerController.kt.
+    pub(super) fn seek_preview_config(&self, app: &Arc<App>) -> SeekPreview {
+        let thumbnails = app.player_settings.player_settings_repository.ui_state.value().seek_preview_enabled;
+        let active = self.active();
+        let content_type = Some(self.args.content_type.as_str())
+            .filter(|t| !t.is_empty())
+            .unwrap_or(self.args.parent_meta_type.as_str());
+        // The user's own key; without it Seekr is never contacted.
+        let api_key = app.core.storage.store("nuvio_player_settings").get_string("seekr_api_key").unwrap_or_default();
+        let seekr = (!api_key.is_empty())
+            .then(|| seekr_query(&self.args.parent_meta_id, content_type, active.season, active.episode))
+            .flatten()
+            .and_then(|query| {
+                let runtime = tokio::runtime::Handle::try_current().ok()?;
+                let fetch = http_fetch(app.core.clone(), runtime);
+                Some(SeekrLookup::new(api_key, query, self.snapshot().duration_ms, fetch))
+            });
+        SeekPreview { thumbnails, seekr }
+    }
+
+    /// The first guess of the title's languages for "original" (PlayerScreenRuntimeUi.kt): the title's
+    /// language, then its country, then the launch language. `preferred_audio_targets`, used once playing,
+    /// puts the launch language before the country, as Kotlin does.
+    fn startup_audio_targets(&self, app: &Arc<App>) -> Vec<String> {
+        let settings = app.player_settings.player_settings_repository.ui_state.value();
+        let cached_meta = app
+            .content
+            .meta_details_repository
+            .peek(&self.args.parent_meta_type, &self.args.parent_meta_id);
+        let original = crate::player_settings::resolve_content_language(
+            cached_meta.as_ref().and_then(|m| m.language.as_deref()),
+            cached_meta.as_ref().and_then(|m| m.country.as_deref()),
+        )
+        .or_else(|| self.args.content_language.clone());
+        crate::player_settings::resolve_preferred_audio_language_targets(
+            &settings.preferred_audio_language,
+            settings.secondary_preferred_audio_language.as_deref(),
+            &crate::player_settings::DeviceLanguagePreferences::preferred_language_codes(),
+            original.as_deref(),
+        )
+    }
+
+    /// PlayerScreenRuntimeUi.kt startup language hints + PlayerEngine.desktop.kt attach request. Also decides
+    /// whether this source starts held until its tracks are chosen.
     pub fn attach_request(&self, app: &Arc<App>) -> AttachRequest {
         let settings = app.player_settings.player_settings_repository.ui_state.value();
         let active = self.active();
         let persisted = app.player_settings.player_track_preference_storage.load(&self.args.parent_meta_id);
+        // startupAudioSelectionRequired
+        let present = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
+        let audio_required = persisted
+            .as_ref()
+            .is_some_and(|p| present(&p.audio_track_id) || present(&p.audio_language) || present(&p.audio_name))
+            || crate::player_settings::normalize_language_code(Some(settings.preferred_audio_language.as_str()))
+                .as_deref()
+                != Some(crate::player_settings::AudioLanguageOption::DEFAULT)
+            || present(&settings.secondary_preferred_audio_language);
         let persisted_audio = persisted
             .as_ref()
             .and_then(|p| p.audio_language.clone())
@@ -539,7 +613,7 @@ impl PlaybackSession {
         let device_languages = crate::player_settings::DeviceLanguagePreferences::preferred_language_codes();
         let audio_targets = match persisted_audio {
             Some(language) => vec![language],
-            None => self.preferred_audio_targets(app),
+            None => self.startup_audio_targets(app),
         };
         let preferred_audio_languages = crate::player_settings::expand_audio_language_targets_for_mpv(&audio_targets);
         let persisted_type = persisted.as_ref().and_then(|p| p.subtitle_type.clone());
@@ -570,6 +644,16 @@ impl PlaybackSession {
         .filter(|o| !o.is_empty())
         .collect::<Vec<_>>()
         .join(",");
+        // startupSubtitleSelectionRequired
+        let subtitle_required = persisted_type.is_some() || !preferred_subtitle_languages.is_empty();
+        let play_when_ready = {
+            let mut state = self.state.lock();
+            state.startup_hold = (audio_required || subtitle_required).then_some(super::session_tracks::StartupHold {
+                audio: audio_required,
+                subtitle: subtitle_required,
+            });
+            state.should_play && state.startup_hold.is_none()
+        };
         AttachRequest {
             source_url: active.url.clone(),
             headers: active.headers.clone(),
@@ -577,13 +661,14 @@ impl PlaybackSession {
             preferred_audio_languages,
             preferred_subtitle_languages,
             subtitles_disabled_at_startup,
-            play_when_ready: self.state.lock().should_play,
+            play_when_ready,
             initial_position_ms: active.initial_position_ms.max(0),
             decoder_priority: settings.decoder_priority,
             // This fork has no NVIDIA settings. A value synced from another app must not switch them on.
             nvidia_rtx_super_resolution_enabled: false,
             nvidia_rtx_hdr_enabled: false,
-            local_seek_thumbnails: false,
+            // Kotlin keeps the second decoder away from torrents only, and there are none here.
+            local_seek_thumbnails: true,
         }
     }
 
@@ -625,6 +710,8 @@ impl PlaybackSession {
             }
         });
         self.tasks.lock().push(events);
+        // The new player starts with the saved picture size.
+        self.sync_resize_mode(app);
         let native = app.native.clone();
         let title = self.args.title.clone();
         let attached = tokio::task::spawn_blocking(move || {
@@ -1083,6 +1170,7 @@ impl PlaybackSession {
                 player.seek_to(0);
             }
             self.set_should_play(true);
+            self.end_startup_hold();
             player.play();
         }
         if reveal_controls {
@@ -1097,6 +1185,9 @@ impl PlaybackSession {
             return;
         }
         self.set_should_play(play);
+        if play {
+            self.end_startup_hold();
+        }
         if let Some(player) = self.player() {
             if play {
                 player.play();
@@ -1146,7 +1237,7 @@ impl PlaybackSession {
 
     fn publish_resize_label(&self, mode: crate::player_runtime::PlayerResizeMode) {
         use crate::player_runtime::PlayerResizeMode as M;
-        let label = match mode {
+        let label = match supported_resize_mode(mode) {
             M::Fit => "Fit",
             M::Fill => "Fill",
             M::Zoom => "Zoom",
@@ -1155,25 +1246,28 @@ impl PlaybackSession {
         self.set_control_scalar("resizeModeLabel", json!(label));
     }
 
+    /// Gives the player the saved picture size (the resize effects of PlayerScreenContent.kt).
+    fn sync_resize_mode(&self, app: &Arc<App>) {
+        let mode = app.player_settings.player_settings_repository.ui_state.value().resize_mode;
+        let wanted = native_resize_mode(mode);
+        if app.native.resize_mode() != wanted {
+            app.native.set_resize_mode(wanted);
+        }
+        self.publish_resize_label(mode);
+    }
+
     /// `cycleResizeMode`
     fn cycle_resize_mode(&self) {
-        use crate::native::ResizeMode as N;
         use crate::player_runtime::PlayerResizeMode as M;
         let Some(app) = self.app() else { return };
         let settings = &app.player_settings.player_settings_repository;
-        let next = match settings.ui_state.value().resize_mode {
-            M::Fit => M::Fill,
-            M::Fill => M::Zoom,
-            M::Zoom => M::Stretch,
+        let next = match supported_resize_mode(settings.ui_state.value().resize_mode) {
+            M::Fit => M::Zoom,
+            M::Fill | M::Zoom => M::Stretch,
             M::Stretch => M::Fit,
         };
         settings.set_resize_mode(next);
-        app.native.set_resize_mode(match next {
-            M::Fit => N::Fit,
-            M::Fill => N::Fill,
-            M::Zoom => N::Zoom,
-            M::Stretch => N::Stretch,
-        });
+        app.native.set_resize_mode(native_resize_mode(next));
         self.publish_resize_label(next);
         let label = self.control_scalar("resizeModeLabel").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
         self.notify(&label);
@@ -1244,6 +1338,88 @@ impl PlaybackSession {
             app.servers.server_playback.stop(Some(url.as_str()));
             app.player_runtime.player_streams_repository.clear_all();
         }
+    }
+}
+
+/// `supportedOnCurrentPlatform`: the desktop has no Fill; a saved one is Zoom.
+fn supported_resize_mode(mode: crate::player_runtime::PlayerResizeMode) -> crate::player_runtime::PlayerResizeMode {
+    use crate::player_runtime::PlayerResizeMode as M;
+    match mode {
+        M::Fill => M::Zoom,
+        other => other,
+    }
+}
+
+fn native_resize_mode(mode: crate::player_runtime::PlayerResizeMode) -> crate::native::ResizeMode {
+    use crate::native::ResizeMode as N;
+    use crate::player_runtime::PlayerResizeMode as M;
+    match supported_resize_mode(mode) {
+        M::Fit => N::Fit,
+        M::Fill => N::Fill,
+        M::Zoom => N::Zoom,
+        M::Stretch => N::Stretch,
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+    use crate::player_runtime::PlayerResizeMode;
+
+    fn session(content_language: Option<&str>) -> (Arc<App>, Arc<PlaybackSession>) {
+        let app = crate::testing::test_app(None);
+        let session = PlaybackSession::new(
+            &app,
+            PlaybackArgs {
+                title: "Test movie".to_string(),
+                source_url: "https://example.com/video.mkv".to_string(),
+                video_id: "tt0000001".to_string(),
+                parent_meta_id: "tt0000001".to_string(),
+                parent_meta_type: "movie".to_string(),
+                content_type: "movie".to_string(),
+                content_language: content_language.map(str::to_string),
+                ..Default::default()
+            },
+        );
+        (app, session)
+    }
+
+    #[tokio::test]
+    async fn the_saved_picture_size_reaches_the_player_before_it_starts() {
+        let (app, session) = session(None);
+        app.player_settings.player_settings_repository.set_resize_mode(PlayerResizeMode::Stretch);
+        session.sync_resize_mode(&app);
+        assert_eq!(app.native.resize_mode(), crate::native::ResizeMode::Stretch);
+        // The desktop shows a saved Fill as Zoom.
+        app.player_settings.player_settings_repository.set_resize_mode(PlayerResizeMode::Fill);
+        session.sync_resize_mode(&app);
+        assert_eq!(app.native.resize_mode(), crate::native::ResizeMode::Zoom);
+        assert_eq!(session.control_scalar("resizeModeLabel"), Some(json!("Zoom")));
+    }
+
+    #[tokio::test]
+    async fn the_first_original_language_guess_prefers_the_country_to_the_launch_language() {
+        let (app, session) = session(Some("ko"));
+        app.player_settings.player_settings_repository.set_preferred_audio_language("original".to_string());
+        let meta = serde_json::from_value(json!({ "id": "tt0000001", "type": "movie", "name": "T", "country": "JP" }))
+            .expect("meta");
+        app.content.meta_details_repository.cache_for_test(meta);
+        let first = session.attach_request(&app).preferred_audio_languages;
+        assert_eq!(first.first().map(String::as_str), Some("ja"), "{first:?}");
+        assert_eq!(session.preferred_audio_targets(&app).first().map(String::as_str), Some("ko"));
+    }
+
+    #[tokio::test]
+    async fn seek_previews_follow_the_setting_and_seekr_needs_a_key() {
+        let (app, session) = session(None);
+        assert!(session.attach_request(&app).local_seek_thumbnails);
+        let preview = session.seek_preview_config(&app);
+        assert!(preview.thumbnails && preview.seekr.is_none());
+        app.core.storage.store("nuvio_player_settings").put_string("seekr_api_key", Some("key"));
+        let preview = session.seek_preview_config(&app);
+        assert_eq!(preview.seekr.as_ref().map(|s| s.query()), Some("imdb_id=tt0000001"));
+        app.player_settings.player_settings_repository.set_seek_preview_enabled(false);
+        assert!(!session.seek_preview_config(&app).thumbnails);
     }
 }
 

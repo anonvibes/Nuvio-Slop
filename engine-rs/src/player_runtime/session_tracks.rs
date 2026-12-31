@@ -22,6 +22,19 @@ use super::session::PlaybackSession;
 
 type Matching = ps::SubtitleLanguageMatching;
 
+/// What playback waits for, paused, before it first starts (`startupAudioSelectionRequired` and
+/// `startupSubtitleSelectionRequired` in PlayerScreenRuntimeUi.kt).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct StartupHold {
+    pub(super) audio: bool,
+    pub(super) subtitle: bool,
+}
+
+/// After loading, a choice that has not landed is no longer waited for (Kotlin: 10 tries, 300 ms apart).
+const STARTUP_SELECTION_BUDGET: Duration = Duration::from_secs(3);
+/// And nothing is waited for longer than this, whatever the player reports.
+const STARTUP_HOLD_LIMIT: Duration = Duration::from_secs(30);
+
 /// Per-source track state (the track fields of PlayerScreenRuntimeState.kt).
 pub struct TrackState {
     audio_tracks: Vec<AudioTrack>,
@@ -99,6 +112,27 @@ impl TrackState {
 }
 
 impl PlaybackSession {
+    /// Starts playback once the choices it was held for are made, or are not coming. Only once per source: a
+    /// later re-selection never pauses again.
+    fn release_startup_hold(&self, generation: u64, loaded_for: Option<Duration>, waited: Duration) {
+        let Some(hold) = self.startup_hold() else { return };
+        let chosen = {
+            let t = self.tracks.lock();
+            (!hold.audio || t.preferred_audio_applied) && (!hold.subtitle || t.preferred_subtitle_applied)
+        };
+        let given_up = loaded_for.is_some_and(|d| d >= STARTUP_SELECTION_BUDGET) || waited >= STARTUP_HOLD_LIMIT;
+        if !(chosen || given_up) || self.generation() != generation {
+            return;
+        }
+        self.end_startup_hold();
+        // Not if something paused it in the meantime.
+        if self.should_play_now() {
+            if let Some(player) = self.player() {
+                player.play();
+            }
+        }
+    }
+
     /// `resetTrackSelectionState`
     pub(super) fn reset_track_state(&self) {
         let mut tracks = self.tracks.lock();
@@ -131,6 +165,8 @@ impl PlaybackSession {
             let mut last_subtitles: (Vec<AddonSubtitle>, bool) = (Vec::new(), false);
             let mut last_language_key: Option<String> = None;
             let mut last_sync_state = None;
+            let started = Instant::now();
+            let mut ready_at: Option<Instant> = None;
             loop {
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 let Some(me) = weak.upgrade() else { return };
@@ -138,6 +174,10 @@ impl PlaybackSession {
                     return;
                 }
                 let Some(app) = me.app() else { return };
+                if !me.snapshot().is_loading {
+                    ready_at.get_or_insert_with(Instant::now);
+                }
+                me.release_startup_hold(generation, ready_at.map(|at| at.elapsed()), started.elapsed());
                 me.maybe_fetch_addon_subtitles(&app);
 
                 let subtitles = (
@@ -209,6 +249,7 @@ impl PlaybackSession {
                 }
                 me.refresh_server_tracks(&app);
                 me.apply_preferred_server_audio_track(&app);
+                me.release_startup_hold(generation, ready_at.map(|at| at.elapsed()), started.elapsed());
             }
         });
     }

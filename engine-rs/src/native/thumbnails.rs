@@ -1,7 +1,7 @@
 //! Seek-bar thumbnails: SeekPreviewThumbnailer.kt. Hover-only: the stream is opened by the first request,
 //! only the latest requested position is decoded, the connection closes after 20 s idle and on dispose,
-//! and it gives up after a few failures without a first frame. Seekr (SeekrPreviews.kt) is not ported here;
-//! the player runtime can pass its own `FrameSource`.
+//! and it gives up after a few failures without a first frame. Seekr pictures (seekr.rs) come first where the
+//! user has a Seekr key.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -21,12 +21,19 @@ pub trait FrameSource: Send + Sync {
     /// Writes a JPEG to `output`; returns the frame position (ms), `UNAVAILABLE` or `RETRY_LATER`.
     fn frame(&self, position_ms: i64, output: &Path, timeout_ms: i64) -> i64;
     fn close(&self);
+    /// A controls-page script that shows the picture for `position_ms` itself, when the source has one.
+    /// Asked before `frame`.
+    fn page_script(&self, _position_ms: i64) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct Thumbnail {
     pub bucket_ms: i64,
+    /// Empty when `script` shows the picture.
     pub jpeg: Vec<u8>,
+    pub script: Option<String>,
 }
 
 impl Thumbnail {
@@ -36,6 +43,9 @@ impl Thumbnail {
 
     /// The script the controls page expects for a thumbnail.
     pub fn controls_script(&self) -> String {
+        if let Some(script) = &self.script {
+            return script.clone();
+        }
         format!(
             "window.seekPreviewFrame&&window.seekPreviewFrame({{bucketMs:{},src:\"{}\"}})",
             self.bucket_ms,
@@ -157,6 +167,15 @@ impl SeekPreviewThumbnailer {
                     work_directory = tempfile::Builder::new().prefix("nuvio-seek-thumbs").tempdir().ok();
                 }
                 let Some(directory) = work_directory.as_ref() else { break };
+                if let Some(script) = active.page_script(position) {
+                    if worker.disposed.load(Ordering::Acquire) {
+                        break;
+                    }
+                    has_succeeded = true;
+                    release_at = Some(Instant::now() + idle_release);
+                    on_thumbnail(Thumbnail { bucket_ms: position, jpeg: Vec::new(), script: Some(script) });
+                    continue;
+                }
                 let output = directory.path().join("frame.jpg");
                 let result = active.frame(position, &output, frame_timeout_ms);
                 let jpeg = if result >= 0 { std::fs::read(&output).ok() } else { None };
@@ -168,7 +187,7 @@ impl SeekPreviewThumbnailer {
                 match jpeg.filter(|bytes| !bytes.is_empty()) {
                     Some(jpeg) => {
                         has_succeeded = true;
-                        on_thumbnail(Thumbnail { bucket_ms: position, jpeg });
+                        on_thumbnail(Thumbnail { bucket_ms: position, jpeg, script: None });
                     }
                     None => {
                         if result != RETRY_LATER && !has_succeeded {

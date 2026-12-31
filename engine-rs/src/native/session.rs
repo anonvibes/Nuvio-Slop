@@ -12,6 +12,7 @@ use serde::Serialize;
 
 use super::errors::{self, MpvErrorLog};
 use super::player::{self, CreateOptions, MpvSubtitleStyle, MpvTrack, NativePlayer, RawPlayerEvent, ResizeMode};
+use super::seekr::{SeekrFirstSource, SeekrLookup, SeekrSession};
 use super::thumbnails::{self, SeekPreviewThumbnailer};
 use super::user_agent::{self, Headers};
 use super::{Library, NativeError};
@@ -46,8 +47,69 @@ pub struct AttachRequest {
     pub decoder_priority: i32,
     pub nvidia_rtx_super_resolution_enabled: bool,
     pub nvidia_rtx_hdr_enabled: bool,
-    /// Ask for seek-bar thumbnails from a second decoder (controlsState.seekPreview.localDecoder && thumbnails).
+    /// A second decoder may open this source for seek-bar thumbnails (controlsState.seekPreview.localDecoder).
+    /// Whether they are wanted at all is `SeekPreview::thumbnails`.
     pub local_seek_thumbnails: bool,
+}
+
+/// controlsState.seekPreview: what the player runtime wants of the seek bar, and can change while playing.
+#[derive(Clone, Default)]
+pub struct SeekPreview {
+    /// The "seek previews" setting.
+    pub thumbnails: bool,
+    /// Present when the user has a Seekr key and Seekr can identify the title.
+    pub seekr: Option<SeekrLookup>,
+}
+
+/// What the local decoder may open, if anything. Sources with demuxer options (ClearKey) get no thumbnails:
+/// the second decoder is not given them.
+fn local_seek_preview_allowed(request: &AttachRequest) -> bool {
+    request.local_seek_thumbnails
+        && request.lavf_options.trim().is_empty()
+        && thumbnails::seek_preview_source_allowed(&request.source_url)
+}
+
+/// seekPreviewThumbnailsAvailable, with the setting: what the controls page is told.
+pub fn seek_preview_available(preview: &SeekPreview, request: Option<&AttachRequest>) -> bool {
+    preview.thumbnails && (preview.seekr.is_some() || request.is_some_and(local_seek_preview_allowed))
+}
+
+/// The running player's thumbnailer (HandleThumbnailer).
+struct HandleThumbnailer {
+    handle: i64,
+    seekr_query: Option<String>,
+    thumbnailer: SeekPreviewThumbnailer,
+    seekr: Option<Arc<SeekrSession>>,
+}
+
+impl HandleThumbnailer {
+    fn dispose(self) {
+        if let Some(seekr) = &self.seekr {
+            seekr.close();
+        }
+        self.thumbnailer.dispose();
+    }
+}
+
+#[cfg(test)]
+mod seek_preview_tests {
+    use super::*;
+
+    fn request(url: &str) -> AttachRequest {
+        AttachRequest { source_url: url.to_string(), local_seek_thumbnails: true, ..Default::default() }
+    }
+
+    #[test]
+    fn previews_are_offered_only_where_something_can_make_them() {
+        let on = SeekPreview { thumbnails: true, seekr: None };
+        assert!(seek_preview_available(&on, Some(&request("https://cdn.example/video.mkv"))));
+        assert!(!seek_preview_available(&on, Some(&request("http://127.0.0.1:9/video.mkv"))));
+        let keyed = AttachRequest { lavf_options: "decryption_key=1".into(), ..request("https://cdn.example/a.mpd") };
+        assert!(!seek_preview_available(&on, Some(&keyed)));
+        assert!(!seek_preview_available(&on, None));
+        let off = SeekPreview::default();
+        assert!(!seek_preview_available(&off, Some(&request("https://cdn.example/video.mkv"))));
+    }
 }
 
 /// What the session tells the player runtime. Delivered on the session's own event thread, in order.
@@ -166,7 +228,10 @@ struct Inner {
     subtitle_delay_ms: Mutex<Option<i32>>,
     subtitle_style: Mutex<Option<MpvSubtitleStyle>>,
     subtitle_request: AtomicI64,
-    thumbnailer: Mutex<Option<(i64, SeekPreviewThumbnailer)>>,
+    thumbnailer: Mutex<Option<HandleThumbnailer>>,
+    seek_preview: Mutex<SeekPreview>,
+    /// The last play or pause asked for since the source was set, so a recreated player keeps it.
+    play_intent: Mutex<Option<bool>>,
     remember_fallback_host: Mutex<Option<String>>,
     fullscreen_handler: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     on_volume_saved: Box<dyn Fn(f32) + Send + Sync>,
@@ -232,6 +297,8 @@ impl PlayerSession {
             subtitle_style: Mutex::new(None),
             subtitle_request: AtomicI64::new(0),
             thumbnailer: Mutex::new(None),
+            seek_preview: Mutex::new(SeekPreview::default()),
+            play_intent: Mutex::new(None),
             remember_fallback_host: Mutex::new(None),
             fullscreen_handler: Mutex::new(None),
             on_volume_saved,
@@ -301,7 +368,7 @@ impl PlayerSession {
             preferred_audio_languages: source.request.preferred_audio_languages.clone(),
             preferred_subtitle_languages: source.request.preferred_subtitle_languages.clone(),
             subtitles_disabled_at_startup: source.request.subtitles_disabled_at_startup,
-            play_when_ready: source.request.play_when_ready,
+            play_when_ready: self.inner.play_intent.lock().unwrap_or(source.request.play_when_ready),
             initial_position_ms: source.initial_position_ms,
             controls_page_url: self.inner.controls_page_url.clone(),
             decoder_priority: source.request.decoder_priority,
@@ -316,6 +383,10 @@ impl PlayerSession {
         }
         let created = Arc::new(created);
         *self.inner.player.lock() = Some(created.clone());
+        // Play or pause may have been asked for while the player was being built.
+        if let Some(play) = *self.inner.play_intent.lock() {
+            created.set_paused(!play);
+        }
         // Same order as the Kotlin create callback.
         self.apply_remembered_volume();
         self.apply_resize_mode();
@@ -361,8 +432,8 @@ impl PlayerSession {
             "cursorActivity" => sink(PlayerEvent::CursorActivity),
             "seekPreviewRequest" => self.request_seek_preview(value as i64),
             "seekPreviewEnd" => {
-                if let Some((_, thumbnailer)) = self.inner.thumbnailer.lock().as_ref() {
-                    thumbnailer.cancel_request();
+                if let Some(entry) = self.inner.thumbnailer.lock().as_ref() {
+                    entry.thumbnailer.cancel_request();
                 }
             }
             "scrubChange" => sink(PlayerEvent::ScrubChange(value as i64)),
@@ -414,6 +485,8 @@ impl PlayerSession {
             initial_position_ms: request.initial_position_ms.max(0),
             request,
         };
+        // A new request says itself whether it starts playing.
+        *self.inner.play_intent.lock() = None;
         let session = self.clone();
         let _ = std::thread::Builder::new().name("nuvio-player-create".into()).spawn(move || {
             let old = session.inner.player.lock().take();
@@ -474,7 +547,8 @@ impl PlayerSession {
     /// NativePlayerController.retry: opens the current source again.
     pub fn retry(&self) {
         let request = self.inner.source.lock().as_ref().map(|s| s.request.clone());
-        if let Some(request) = request {
+        if let Some(mut request) = request {
+            request.play_when_ready = self.inner.play_intent.lock().unwrap_or(request.play_when_ready);
             self.replace_source(request);
         }
     }
@@ -513,12 +587,14 @@ impl PlayerSession {
     // ---- transport ----
 
     pub fn play(&self) {
+        *self.inner.play_intent.lock() = Some(true);
         if let Some(p) = self.player() {
             p.set_paused(false);
         }
     }
 
     pub fn pause(&self) {
+        *self.inner.play_intent.lock() = Some(false);
         if let Some(p) = self.player() {
             p.set_paused(true);
         }
@@ -851,40 +927,65 @@ impl PlayerSession {
 
     // ---- seek-bar thumbnails ----
 
+    /// Turning the setting off releases the thumbnail connection right away.
+    pub fn set_seek_preview(&self, preview: SeekPreview) {
+        let off = !preview.thumbnails;
+        *self.inner.seek_preview.lock() = preview;
+        if off {
+            self.dispose_thumbnailer();
+        }
+    }
+
+    /// Whether the controls page should ask for pictures on the running source.
+    pub fn seek_preview_available(&self) -> bool {
+        let preview = self.inner.seek_preview.lock().clone();
+        let source = self.inner.source.lock();
+        seek_preview_available(&preview, source.as_ref().map(|s| &s.request))
+    }
+
     fn request_seek_preview(&self, position_ms: i64) {
         let Some(p) = self.player() else { return };
         let handle = p.handle();
+        let preview = self.inner.seek_preview.lock().clone();
+        let Some(source) = self.inner.source.lock().clone() else { return };
+        if !seek_preview_available(&preview, Some(&source.request)) {
+            return;
+        }
+        let query = preview.seekr.as_ref().map(|s| s.query().to_string());
         let mut slot = self.inner.thumbnailer.lock();
-        if slot.as_ref().map(|(h, _)| *h != handle).unwrap_or(false) {
-            if let Some((_, old)) = slot.take() {
+        if slot.as_ref().is_some_and(|entry| entry.handle != handle || entry.seekr_query != query) {
+            if let Some(old) = slot.take() {
                 old.dispose();
             }
         }
-        if slot.is_none() {
-            let Some(source) = self.inner.source.lock().clone() else { return };
-            // Sources with demuxer options (ClearKey) get no thumbnails: the second decoder is not given them.
-            if !source.request.local_seek_thumbnails
-                || !source.request.lavf_options.trim().is_empty()
-                || !thumbnails::seek_preview_source_allowed(&source.request.source_url)
-            {
-                return;
-            }
-            let library = self.inner.library.clone();
-            let url = resolve_file_url(&source.request.source_url);
-            let headers = source.header_lines.clone();
+        let entry = slot.get_or_insert_with(|| {
+            let seekr = preview.seekr.as_ref().map(|lookup| Arc::new(SeekrSession::new(lookup.clone())));
+            let local = local_seek_preview_allowed(&source.request).then(|| {
+                let library = self.inner.library.clone();
+                let url = resolve_file_url(&source.request.source_url);
+                let headers = source.header_lines.clone();
+                Arc::new(move || open_native_frame_source(&library, &url, &headers))
+            });
+            // Without a local decoder, one miss means there is nothing to show.
+            let max_failures = if local.is_none() { 1 } else { 3 };
+            let shared_seekr = seekr.clone();
+            let open: thumbnails::OpenSource = Box::new(move || {
+                let open_local: Option<thumbnails::OpenSource> = local.clone().map(|open| {
+                    Box::new(move || open()) as thumbnails::OpenSource
+                });
+                Some(Arc::new(SeekrFirstSource::new(shared_seekr.clone(), open_local)) as Arc<dyn thumbnails::FrameSource>)
+            });
             let deliver = self.clone();
             let unavailable = self.clone();
-            let created = SeekPreviewThumbnailer::new(
-                Box::new(move || open_native_frame_source(&library, &url, &headers)),
+            let thumbnailer = SeekPreviewThumbnailer::new(
+                open,
                 Box::new(move |thumbnail| deliver.deliver_seek_preview_script(handle, &thumbnail.controls_script())),
                 Box::new(move || unavailable.deliver_seek_preview_script(handle, thumbnails::UNAVAILABLE_SCRIPT)),
-                3,
+                max_failures,
             );
-            *slot = Some((handle, created));
-        }
-        if let Some((_, thumbnailer)) = slot.as_ref() {
-            thumbnailer.request(position_ms);
-        }
+            HandleThumbnailer { handle, seekr_query: query, thumbnailer, seekr }
+        });
+        entry.thumbnailer.request(position_ms);
     }
 
     fn deliver_seek_preview_script(&self, owner_handle: i64, script: &str) {
@@ -896,8 +997,8 @@ impl PlayerSession {
 
     fn dispose_thumbnailer(&self) {
         let thumbnailer = self.inner.thumbnailer.lock().take();
-        if let Some((_, thumbnailer)) = thumbnailer {
-            thumbnailer.dispose();
+        if let Some(entry) = thumbnailer {
+            entry.dispose();
         }
     }
 

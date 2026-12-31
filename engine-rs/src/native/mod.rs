@@ -24,6 +24,7 @@ pub mod errors;
 pub mod ffi;
 pub mod host_window;
 pub mod player;
+pub mod seekr;
 pub mod session;
 pub mod stream_startup_warmup;
 pub mod thumbnails;
@@ -35,7 +36,9 @@ pub use desktop_controller::DesktopEngineController;
 pub use engine::PlayerEngineController;
 pub use host_window::{HostWindow, HostWindowEvent, HostWindowOptions};
 pub use player::{MpvSubtitleStyle, MpvTrack, ResizeMode};
-pub use session::{AttachRequest, Chapter, PlaybackSnapshot, PlayerEvent, PlayerEventSink, PlayerSession, Track};
+pub use session::{
+    AttachRequest, Chapter, PlaybackSnapshot, PlayerEvent, PlayerEventSink, PlayerSession, SeekPreview, Track,
+};
 
 #[cfg(windows)]
 pub use ffi::Library;
@@ -348,6 +351,11 @@ impl Service {
                 window.close();
             }
         }
+    }
+
+    /// The picture size the next player starts with.
+    pub fn resize_mode(&self) -> ResizeMode {
+        *self.resize_mode.lock()
     }
 
     /// The resize mode used for the next players too (rememberedResizeMode).

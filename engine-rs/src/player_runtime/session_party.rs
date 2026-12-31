@@ -794,7 +794,8 @@ impl PlaybackSession {
             return;
         }
 
-        if snapshot.is_loading || self.is_scrubbing_timeline() || snapshot.is_ended {
+        // A start held for its track choice is paused on purpose, not by someone at the player.
+        if snapshot.is_loading || self.is_scrubbing_timeline() || snapshot.is_ended || self.startup_hold().is_some() {
             sync.mismatch_since = None;
             return;
         }
