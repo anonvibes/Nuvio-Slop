@@ -1,0 +1,63 @@
+namespace nuvio.tracking
+
+fn parse_ids(value: str) -> TrackingExternalIds {
+    let raw: Option<str> = .Some(value.clone())
+    parse_tracking_external_ids(raw)
+}
+
+test "addon ids parse without guessing a simkl id" {
+    assert parse_ids("tt1520211:1:2").imdb == .Some("tt1520211")
+    assert parse_ids("tmdb:1399:1:2").tmdb == .Some(1399)
+    assert parse_ids("tvdb:153021").tvdb == .Some("153021")
+    assert parse_ids("simkl:2090").simkl == .Some(2090)
+    assert parse_ids("mal:16498").mal == .Some(16498)
+    let numeric = parse_ids("42")
+    assert numeric.trakt == .Some(42)
+    assert numeric.simkl == .None
+}
+
+test "ids merge and anime is told from them" {
+    let first = TrackingExternalIds { imdb: .Some("tt2560140") }
+    let ids = first.merge_missing(TrackingExternalIds { tmdb: .Some(1429), mal: .Some(16498) })
+    assert ids.imdb == .Some("tt2560140")
+    assert ids.tmdb == .Some(1429)
+    assert ids.mal == .Some(16498)
+    assert ids.has_any()
+    assert tracking_media_kind("series", ids) == TrackingMediaKind.Anime
+    assert tracking_media_kind("film", TrackingExternalIds {}) == TrackingMediaKind.Movie
+    let none = TrackingExternalIds {}
+    assert !none.has_any()
+}
+
+test "playback media falls back to the video id" {
+    let video: Option<str> = .Some("tt4574334:2:7")
+    let title: Option<str> = .Some("Stranger Things")
+    let release: Option<str> = .Some("2016–")
+    let episode_title: Option<str> = .Some("The Lost Sister")
+    let media = build_tracking_media_reference("series", "addon_specific_identifier", video, title, release, .Some(2), .Some(7), episode_title)
+    assert media.ids.imdb == .Some("tt4574334")
+    assert media.kind == TrackingMediaKind.Show
+    assert media.year == .Some(2016)
+    let .Some(episode) = media.episode else {
+        assert false
+        return
+    }
+    assert episode.season == .Some(2)
+    assert episode.number == 7
+    let .Some(catalog) = media.catalog else {
+        assert false
+        return
+    }
+    assert catalog.content_id == "addon_specific_identifier"
+    assert catalog.content_type == "series"
+    assert catalog.video_id == .Some("tt4574334:2:7")
+}
+
+test "media reference json matches serde" {
+    let ids = TrackingExternalIds { simkl: .Some(5) }
+    let media = TrackingMediaReference { kind: .Movie, ids }
+    assert std.json.encode(media) == r#"{"kind":"MOVIE","title":null,"year":null,"ids":{"imdb":null,"tmdb":null,"tvdb":null,"trakt":null,"simkl":5,"mal":null,"anidb":null,"anilist":null,"kitsu":null,"mdblist":null},"episode":null,"catalog":null,"posterUrl":null}"#
+    assert media.stable_key() == "movie:simkl:5"
+    let untitled = TrackingMediaReference { kind: .Show, title: .Some("  The Show "), year: .Some(2001) }
+    assert untitled.stable_key() == "show:title:the show:2001"
+}

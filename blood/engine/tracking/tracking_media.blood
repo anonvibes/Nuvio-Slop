@@ -1,0 +1,234 @@
+namespace nuvio.tracking
+
+// Port of engine-rs/src/tracking/tracking_media.rs.
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum TrackingMediaKind {
+    @std.Json(rename: "MOVIE")
+    Movie,
+    @std.Json(rename: "SHOW")
+    Show,
+    @std.Json(rename: "ANIME")
+    Anime,
+}
+
+@derive(std.Eq, std.Json)
+pub struct TrackingExternalIds {
+    pub imdb: Option<str> = .None,
+    pub tmdb: Option<i64> = .None,
+    pub tvdb: Option<str> = .None,
+    pub trakt: Option<i64> = .None,
+    pub simkl: Option<i64> = .None,
+    pub mal: Option<i64> = .None,
+    pub anidb: Option<i64> = .None,
+    pub anilist: Option<i64> = .None,
+    pub kitsu: Option<i64> = .None,
+    pub mdblist: Option<str> = .None,
+}
+
+fn filled(v: Option<str>) -> bool {
+    if v is .Some(s) { !s.trim().is_empty() } else { false }
+}
+
+fn keep_filled(v: Option<str>, other: Option<str>) -> Option<str> {
+    if filled(v) { v.clone() } else { other.clone() }
+}
+
+pub fn TrackingExternalIds.has_any(ids: TrackingExternalIds) -> bool {
+    filled(ids.imdb) || ids.tmdb.is_some() || filled(ids.tvdb) || ids.trakt.is_some() || ids.simkl.is_some() || ids.mal.is_some() || ids.anidb.is_some() || ids.anilist.is_some() || ids.kitsu.is_some() || filled(ids.mdblist)
+}
+
+pub fn TrackingExternalIds.merge_missing(ids: TrackingExternalIds, other: TrackingExternalIds) -> TrackingExternalIds {
+    TrackingExternalIds {
+        imdb: keep_filled(ids.imdb, other.imdb),
+        tmdb: first_i64(ids.tmdb, other.tmdb),
+        tvdb: keep_filled(ids.tvdb, other.tvdb),
+        trakt: first_i64(ids.trakt, other.trakt),
+        simkl: first_i64(ids.simkl, other.simkl),
+        mal: first_i64(ids.mal, other.mal),
+        anidb: first_i64(ids.anidb, other.anidb),
+        anilist: first_i64(ids.anilist, other.anilist),
+        kitsu: first_i64(ids.kitsu, other.kitsu),
+        mdblist: if ids.mdblist.is_some() { ids.mdblist.clone() } else { other.mdblist.clone() },
+    }
+}
+
+priv fn first_i64(v: Option<i64>, other: Option<i64>) -> Option<i64> {
+    if v.is_some() { v } else { other }
+}
+
+@derive(std.Eq, std.Json)
+pub struct TrackingEpisode {
+    pub season: Option<i32> = .None,
+    pub number: i32,
+    pub title: Option<str> = .None,
+    @std.Json(rename: "tmdbId")
+    pub tmdb_id: Option<i64> = .None,
+    @std.Json(rename: "tvdbId")
+    pub tvdb_id: Option<i64> = .None,
+    @std.Json(rename: "usesTvdbSeasonMapping")
+    pub uses_tvdb_season_mapping: bool = false,
+}
+
+@derive(std.Eq, std.Json)
+pub struct TrackingCatalogReference {
+    @std.Json(rename: "contentId")
+    pub content_id: str,
+    @std.Json(rename: "contentType")
+    pub content_type: str,
+    @std.Json(rename: "videoId")
+    pub video_id: Option<str> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct TrackingMediaReference {
+    pub kind: TrackingMediaKind,
+    pub title: Option<str> = .None,
+    pub year: Option<i32> = .None,
+    pub ids: TrackingExternalIds = TrackingExternalIds {},
+    pub episode: Option<TrackingEpisode> = .None,
+    pub catalog: Option<TrackingCatalogReference> = .None,
+    @std.Json(rename: "posterUrl")
+    pub poster_url: Option<str> = .None,
+}
+
+pub fn TrackingMediaReference.has_resolvable_identity(m: TrackingMediaReference) -> bool {
+    m.ids.has_any() || filled(m.title)
+}
+
+fn stable_id(m: TrackingMediaReference) -> str {
+    if m.ids.simkl is .Some(v) { return "simkl:$v" }
+    if m.ids.imdb is .Some(v) { return "imdb:$v" }
+    if m.ids.tmdb is .Some(v) { return "tmdb:$v" }
+    if m.ids.tvdb is .Some(v) { return "tvdb:$v" }
+    if m.ids.trakt is .Some(v) { return "trakt:$v" }
+    if m.ids.mal is .Some(v) { return "mal:$v" }
+    if m.ids.anidb is .Some(v) { return "anidb:$v" }
+    if m.ids.anilist is .Some(v) { return "anilist:$v" }
+    if m.ids.kitsu is .Some(v) { return "kitsu:$v" }
+    if m.ids.mdblist is .Some(v) { return "mdblist:$v" }
+    let title = if m.title is .Some(t) { std.text.lower(t.trim()) } else { "" }
+    let year = m.year ?? 0i32
+    "title:$title:$year"
+}
+
+pub fn TrackingMediaReference.stable_key(m: TrackingMediaReference) -> str {
+    let kind = match m.kind {
+        .Movie => "movie",
+        .Show => "show",
+        .Anime => "anime",
+    }
+    let id = stable_id(m)
+    "$kind:$id"
+}
+
+fn before_colon(text: str) -> str {
+    let parts = std.text.splitn(text, ":", 2)
+    if parts.len() > 0 { parts[0].clone() } else { "" }
+}
+
+fn parsed_number(value: str) -> Option<i64> {
+    try std.num.parse_i64(value)
+}
+
+fn non_empty(value: str) -> Option<str> {
+    if value.is_empty() { .None } else { .Some(value.clone()) }
+}
+
+/// Parses the canonical IDs Nuvio receives from addons and tracker-backed lists.
+/// An unprefixed number retains its legacy Trakt meaning; it is never guessed to be a Simkl ID.
+pub fn parse_tracking_external_ids(raw_value: Option<str>) -> TrackingExternalIds {
+    let ids = TrackingExternalIds {}
+    let .Some(raw) = raw_value else { return ids }
+    if raw.trim().is_empty() { return ids }
+    let full = raw.trim()
+    if full.len() >= 2 && std.text.ascii_lower(full.byte(0)) == 't' && std.text.ascii_lower(full.byte(1)) == 't' {
+        ids.imdb = .Some(before_colon(full))
+        return ids
+    }
+    let parts = std.text.splitn(full, ":", 2)
+    let prefix = std.text.lower(parts[0])
+    let rest = if parts.len() > 1 { parts[1].clone() } else { "" }
+    let head = before_colon(rest)
+    let value = head.trim()
+    match prefix {
+        "imdb" => { ids.imdb = non_empty(value) }
+        "tmdb" => { ids.tmdb = parsed_number(value) }
+        "tvdb" => { ids.tvdb = non_empty(value) }
+        "trakt" => { ids.trakt = parsed_number(value) }
+        "simkl" => { ids.simkl = parsed_number(value) }
+        "mal" => { ids.mal = parsed_number(value) }
+        "anidb" => { ids.anidb = parsed_number(value) }
+        "anilist" => { ids.anilist = parsed_number(value) }
+        "kitsu" => { ids.kitsu = parsed_number(value) }
+        "mdblist" => { ids.mdblist = non_empty(value) }
+        _ => { ids.trakt = parsed_number(full) }
+    }
+    ids
+}
+
+pub fn tracking_media_kind(content_type: str, ids: TrackingExternalIds) -> TrackingMediaKind {
+    let normalized = std.text.lower(content_type.trim())
+    let has_anime_ids = ids.mal.is_some() || ids.anidb.is_some() || ids.anilist.is_some() || ids.kitsu.is_some()
+    if has_anime_ids || normalized == "anime" {
+        .Anime
+    } else if normalized == "movie" || normalized == "film" {
+        .Movie
+    } else {
+        .Show
+    }
+}
+
+fn is_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+/// Kotlin `Regex("(19|20)\\d{2}")`, first match.
+pub fn extract_tracking_year(value: Option<str>) -> Option<i32> {
+    let .Some(text) = value else { return .None }
+    let i: u64 = 0
+    while i + 4 <= text.len() {
+        let a = text.byte(i)
+        let b = text.byte(i + 1)
+        if is_digit(a) && is_digit(b) && is_digit(text.byte(i + 2)) && is_digit(text.byte(i + 3)) && ((a == '1' && b == '9') || (a == '2' && b == '0')) {
+            let year: i32 = 0
+            for j in 0..4u64 {
+                year = year * 10 + (text.byte(i + j) - '0').to_i32()
+            }
+            return .Some(year)
+        }
+        i += 1
+    }
+    .None
+}
+
+fn trimmed_non_empty(value: Option<str>) -> Option<str> {
+    let .Some(v) = value else { return .None }
+    let t = v.trim()
+    non_empty(t)
+}
+
+/// Mirrors Kotlin `buildTrackingMediaReference` (parameter order kept).
+pub fn build_tracking_media_reference(content_type: str, parent_meta_id: str, video_id: Option<str>, title: Option<str>, release_info: Option<str>, season_number: Option<i32>, episode_number: Option<i32>, episode_title: Option<str>) -> TrackingMediaReference {
+    let parent: Option<str> = .Some(parent_meta_id.clone())
+    let from_parent = parse_tracking_external_ids(parent)
+    let ids = from_parent.merge_missing(parse_tracking_external_ids(video_id))
+    let episode: Option<TrackingEpisode> = if episode_number is .Some(number) {
+        .Some(TrackingEpisode { season: season_number, number, title: episode_title.clone() })
+    } else {
+        .None
+    }
+    let kind = tracking_media_kind(content_type, ids)
+    TrackingMediaReference {
+        kind,
+        title: trimmed_non_empty(title),
+        year: extract_tracking_year(release_info),
+        ids,
+        episode,
+        catalog: .Some(TrackingCatalogReference {
+            content_id: parent_meta_id.trim().clone(),
+            content_type: content_type.trim().clone(),
+            video_id: trimmed_non_empty(video_id),
+        }),
+    }
+}
