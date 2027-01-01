@@ -422,7 +422,7 @@ pub fn SiloMapper.user_state(m: SiloMapper, item: CatalogItemWire) -> Option<nuv
         .None => 0,
     }
     let last_played: Option<i64> = match item.progress_updated_at {
-        .Some(at) => nuvio.servers.iso_millis(at),
+        .Some(at) => nuvio.core.iso_to_millis(at),
         .None => .None,
     }
     .Some(nuvio.servers.ServerUserState {
