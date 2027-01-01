@@ -1,0 +1,73 @@
+namespace nuvio.native
+
+// Ports of the tests in native/session.rs and native/player.rs.
+
+fn numbered(index: i32, id: str) -> MpvTrack { MpvTrack { index, id: id.clone() } }
+
+test "a track number without a match falls back to the place in the list" {
+    let tracks: Vec<MpvTrack> = [numbered(1i32, "4"), numbered(2i32, "7")]
+    // The number matches.
+    assert resolve_track_id(2i32, tracks) == .Some(7i32)
+    // No track is numbered 0: the first one in the list.
+    assert resolve_track_id(0i32, tracks) == .Some(4i32)
+    // An unreadable id under the right number: the track at that place.
+    let odd: Vec<MpvTrack> = [numbered(1i32, "x"), numbered(5i32, "9")]
+    assert resolve_track_id(1i32, odd) == .Some(9i32)
+    assert resolve_track_id(-1i32, tracks).is_none()
+    assert resolve_track_id(9i32, tracks).is_none()
+}
+
+test "track lists are read and bad ones are empty" {
+    let tracks = decode_tracks("[{\"index\":0,\"id\":\"2\",\"language\":\"en\",\"selected\":true,\"extra\":1}]")
+    assert tracks.len() == 1
+    assert tracks[0].id == "2" && tracks[0].language == "en" && tracks[0].selected && !tracks[0].forced
+    assert decode_tracks("[{\"index\":\"0\"}]").is_empty()
+    assert decode_tracks("[{\"selected\":1}]").is_empty()
+    assert decode_tracks("nonsense").is_empty()
+    assert decode_tracks("[]").is_empty()
+}
+
+test "the video size comes from the first complete pair" {
+    let size = mpv_video_size { name => if name == "video-params/dw" { "1920" } else if name == "video-params/dh" { "800" } else if name == "video-out-params/dw" { "640" } else { "" } }
+    assert size.0 == 1920i32 && size.1 == 800i32
+}
+
+test "volume and fade" {
+    assert coerce_volume(3.0f32) == 2.0f32
+    assert sleep_timer_fade_output_level(0.0f32, 0.5f32) == 0.0f32
+    assert sleep_timer_fade_output_level(1.0f32, 0.5f32) == 0.5f32
+    assert sleep_timer_fade_output_level(0.4f32, 0.5f32) == 0.2f32
+    assert sleep_timer_fade_output_level(0.4f32, 1.0f32) == 0.4f32
+    assert sleep_timer_fade_output_level(1.5f32, 0.5f32) == 0.75f32
+    assert coerce_volume(-0.1f32) == 0.0f32
+    assert coerce_volume(1.5f32) == 1.5f32
+}
+
+test "file urls become paths" {
+    assert resolve_file_url("https://a/b") == "https://a/b"
+    assert resolve_file_url("file:///C:/Videos/My%20Film.mkv") == "C:\\Videos\\My Film.mkv"
+    assert resolve_file_url("file://nas/share/a.mkv") == "\\\\nas\\share\\a.mkv"
+    assert resolve_file_url("file://localhost/C:/a.mkv") == "C:\\a.mkv"
+}
+
+test "subtitle style conversion" {
+    let off = subtitle_shadow(true, 2i32, "#FF000000", false, 0.0f32, 50i32, 3i32)
+    assert off.color == "#00000000" && off.outline_size == 2.0f32
+    let outlined = subtitle_shadow(true, 2i32, "#FF000000", true, 0.0f32, 100i32, 3i32)
+    // 255 * 0.47 = 119.85
+    assert outlined.color == "#78000000" && outlined.blur == 2.5f32
+    let guard = subtitle_shadow(false, 2i32, "#FF000000", true, 0.0f32, 100i32, 20i32)
+    assert guard.color == "#FF000000" && guard.outline_color == "#00000000" && guard.outline_size == 1.0f32 && guard.blur == 4.0f32
+    let boxed = subtitle_shadow(false, 2i32, "#FF000000", true, 0.5f32, 40i32, 1i32)
+    assert boxed.color == "#66000000" && boxed.blur == 0.0f32
+    assert subtitle_font_size(18.0f32) == 54.0f32
+    assert subtitle_font_size(1.0f32) == 18.0f32
+    assert subtitle_position(20i32) == 90i32
+    assert subtitle_position(-200i32) == 150i32
+}
+
+test "controls page actions" {
+    assert PlayerControlsAction.from_event("pip") == .Some(PlayerControlsAction.PictureInPicture)
+    assert PlayerControlsAction.from_event("resize") == .Some(PlayerControlsAction.Resize)
+    assert PlayerControlsAction.from_event("nextEpisode").is_none()
+}

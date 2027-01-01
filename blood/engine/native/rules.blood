@@ -1,0 +1,239 @@
+namespace nuvio.native
+
+// The plain half of native/session.rs: volume, sources, events, subtitle style conversion.
+
+pub const MAX_VOLUME_LEVEL: f32 = 2.0f32
+
+pub fn coerce_volume(level: f32) -> f32 {
+    // NaN is the one value that differs from itself.
+    if level != level { return 0.0f32 }
+    if level < 0.0f32 { return 0.0f32 }
+    if level > MAX_VOLUME_LEVEL { return MAX_VOLUME_LEVEL }
+    level
+}
+
+/// Sleep-timer fade: scales the level heard now; a mute stays silent.
+pub fn sleep_timer_fade_output_level(audible_level: f32, fraction: f32) -> f32 {
+    let f: f32 = if fraction < 0.0f32 { 0.0f32 } else if fraction > 1.0f32 { 1.0f32 } else { fraction }
+    coerce_volume(audible_level * f)
+}
+
+/// What the player runtime asks to open.
+pub struct AttachRequest {
+    pub source_url: str = ""
+    pub headers: Vec<Header> = []
+    pub lavf_options: str = ""
+    pub preferred_audio_languages: Vec<str> = []
+    pub preferred_subtitle_languages: Vec<str> = []
+    pub subtitles_disabled_at_startup: bool = false
+    pub play_when_ready: bool = false
+    pub initial_position_ms: i64 = 0i64
+    pub decoder_priority: i32 = 0i32
+}
+
+fn copy_strings(items: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in items { out.push(i.clone()) }
+    out
+}
+
+pub fn AttachRequest.duplicate(r: AttachRequest) -> AttachRequest {
+    AttachRequest {
+        source_url: r.source_url.clone(),
+        headers: copy_headers(r.headers),
+        lavf_options: r.lavf_options.clone(),
+        preferred_audio_languages: copy_strings(r.preferred_audio_languages),
+        preferred_subtitle_languages: copy_strings(r.preferred_subtitle_languages),
+        subtitles_disabled_at_startup: r.subtitles_disabled_at_startup,
+        play_when_ready: r.play_when_ready,
+        initial_position_ms: r.initial_position_ms,
+        decoder_priority: r.decoder_priority,
+    }
+}
+
+/// What the session tells the player runtime, in order.
+pub enum PlayerEvent {
+    /// The native player exists and plays into the host.
+    Attached
+    /// The controls page is showing.
+    Presented
+    /// The controls page could not be shown.
+    PresentationFailed
+    ControlsReady
+    CursorActivity
+    ScrubChange { position_ms: i64 }
+    ScrubFinish { position_ms: i64 }
+    /// The video moved into or out of its small window.
+    PictureInPictureChanged
+    /// F11, double click or the controls' fullscreen button.
+    ToggleFullscreen
+    /// The controls' volume slider moved; already applied. `remember` false = temporary.
+    VolumeChanged { level: f32, remember: bool }
+    SetPlaybackSpeed { speed: f32 }
+    /// Any other control event, by its controls-page name. "back" is passed once per playback.
+    Control { kind: str, value: f64 }
+    /// Playback failed; the text for the error screen.
+    Error { message: str }
+    /// Retrying with another User-Agent after an HTTP rejection.
+    RetryingWithOtherUserAgent
+    /// The session's own host window was closed by the user.
+    HostCloseRequested
+}
+
+/// AudioTrack / SubtitleTrack as the player screens use them.
+pub struct Track {
+    pub index: i32
+    pub id: str
+    pub label: str
+    pub language: Option<str>
+    pub is_selected: bool
+    pub is_forced: bool
+    pub codec: str
+}
+
+/// PlayerControlsAction: the controls-page event names that are actions.
+@derive(std.Eq, Copy)
+pub enum PlayerControlsAction {
+    Back,
+    SeekBack,
+    KeyboardSeekBack,
+    SeekForward,
+    KeyboardSeekForward,
+    PictureInPicture,
+    Resize,
+}
+
+pub fn PlayerControlsAction.from_event(kind: str) -> Option<PlayerControlsAction> {
+    match kind {
+        "back" => .Some(PlayerControlsAction.Back),
+        "seekBack" => .Some(PlayerControlsAction.SeekBack),
+        "keyboardSeekBack" => .Some(PlayerControlsAction.KeyboardSeekBack),
+        "seekForward" => .Some(PlayerControlsAction.SeekForward),
+        "keyboardSeekForward" => .Some(PlayerControlsAction.KeyboardSeekForward),
+        "pictureInPicture" | "pip" => .Some(PlayerControlsAction.PictureInPicture),
+        "resize" => .Some(PlayerControlsAction.Resize),
+        _ => .None,
+    }
+}
+
+fn hex_digit(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10u8) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10u8) }
+    .None
+}
+
+/// `%XX` decoded; None when the result is not UTF-8.
+fn percent_decode(text: str) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == '%' && i + 2 < text.len() {
+            if hex_digit(text.byte(i + 1)) is .Some(high) && hex_digit(text.byte(i + 2)) is .Some(low) {
+                out.push_byte(high * 16u8 + low)
+                i += 3
+                continue
+            }
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    let decoded: Option<str> = try out.to_str()
+    match decoded {
+        .Some(s) => .Some(s.clone()),
+        .None => .None,
+    }
+}
+
+/// `file:` URLs become plain Windows paths for mpv.
+pub fn resolve_file_url(source: str) -> str {
+    if !std.text.ascii_lower_str(source).starts_with("file:") { return source.clone() }
+    let rest: str = source[5..source.len()].clone()
+    let slashes: u64 = 0
+    while slashes < rest.len() && rest.byte(slashes) == '/' { slashes += 1 }
+    let tail: str = rest[slashes..rest.len()].clone()
+    // file:///C:/x is a drive path; file://server/share is a network one.
+    let path: str = if slashes == 2 && !tail.is_empty() && !std.text.ascii_lower_str(tail).starts_with("localhost/") {
+        "//$tail"
+    } else if slashes == 2 && std.text.ascii_lower_str(tail).starts_with("localhost/") {
+        tail[10..tail.len()].clone()
+    } else {
+        tail.clone()
+    }
+    match percent_decode(path) {
+        .Some(decoded) => {
+            let drive = decoded.len() >= 2 && decoded.byte(1) == ':'
+            if drive || decoded.starts_with("//") { decoded.replace("/", "\\") } else { decoded.clone() }
+        },
+        .None => path.clone(),
+    }
+}
+
+// ---- subtitle style ------------------------------------------------------------------------
+
+const OUTLINED_SHADOW_OPACITY_SCALE: f32 = 0.47f32
+
+pub struct SubtitleShadow {
+    pub color: str
+    pub offset: f32
+    pub blur: f32
+    pub outline_color: str
+    pub outline_size: f32
+}
+
+fn hex2(value: u8) -> str {
+    let digits = "0123456789ABCDEF"
+    let out = std.bytes.Bytes.new()
+    out.push_byte(digits.byte((value >> 4u8).to_u64()))
+    out.push_byte(digits.byte((value & 15u8).to_u64()))
+    out.to_str() catch { _ => "00" }
+}
+
+/// `background_alpha` 0..1; `shadow_opacity` 0..100.
+pub fn subtitle_shadow(
+    outline_enabled: bool,
+    outline_width: i32,
+    outline_color_hex: str,
+    shadow_enabled: bool,
+    background_alpha: f32,
+    shadow_opacity: i32,
+    shadow_size: i32,
+) -> SubtitleShadow {
+    let outline_size: f32 = if outline_enabled { outline_width.to_f32() } else { 0.0f32 }
+    if !shadow_enabled {
+        return SubtitleShadow {
+            color: "#00000000",
+            offset: 0.0f32,
+            blur: 0.0f32,
+            outline_color: outline_color_hex.clone(),
+            outline_size,
+        }
+    }
+    let softened = background_alpha == 0.0f32
+    let needs_glyph_guard = softened && outline_size == 0.0f32
+    let scale: f32 = if softened && !needs_glyph_guard { OUTLINED_SHADOW_OPACITY_SCALE } else { 1.0f32 }
+    let raw: f32 = (shadow_opacity * 255 / 100).to_f32() * scale
+    let alpha: u8 = if raw <= 0.0f32 { 0u8 } else if raw >= 255.0f32 { 255u8 } else { (raw + 0.5f32).to_u8() }
+    let size: f32 = shadow_size.to_f32()
+    let soft: f32 = size * 0.5f32 + 1.0f32
+    let blur: f32 = if !softened { 0.0f32 } else if soft < 1.5f32 { 1.5f32 } else if soft > 4.0f32 { 4.0f32 } else { soft }
+    let shade = hex2(alpha)
+    SubtitleShadow {
+        color: "#${shade}000000",
+        offset: size,
+        blur,
+        outline_color: if needs_glyph_guard { "#00000000" } else { outline_color_hex.clone() },
+        outline_size: if needs_glyph_guard { 1.0f32 } else { outline_size },
+    }
+}
+
+pub fn subtitle_font_size(font_size_sp: f32) -> f32 {
+    let size = font_size_sp * 3.0f32
+    if size < 18.0f32 { 18.0f32 } else if size > 120.0f32 { 120.0f32 } else { size }
+}
+
+pub fn subtitle_position(bottom_offset: i32) -> i32 {
+    let position = 100i32 - bottom_offset / 2i32
+    if position < 0i32 { 0i32 } else if position > 150i32 { 150i32 } else { position }
+}

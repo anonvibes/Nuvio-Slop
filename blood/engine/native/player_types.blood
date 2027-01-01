@@ -1,0 +1,166 @@
+namespace nuvio.native
+
+// The plain half of native/player.rs: what goes to and comes from the native player.
+
+/// What the native side reports. `Event` values are the strings the controls page and bridge send
+/// (`nativeControlsPresented`, `toggleFullscreen`, `scrubFinish`, `mpvEndFileError`, ...).
+pub enum RawPlayerEvent {
+    Event { kind: str, value: f64 }
+    Log { prefix: str, level: i32, text: str }
+}
+
+/// Arguments of the native player's create, minus the host window.
+pub struct CreateOptions {
+    pub source_url: str = ""
+    pub header_lines: Vec<str> = []
+    /// libmpv `demuxer-lavf-o` (ClearKey keys), empty for clear streams. Never logged.
+    pub lavf_options: str = ""
+    pub preferred_audio_languages: Vec<str> = []
+    pub preferred_subtitle_languages: Vec<str> = []
+    pub subtitles_disabled_at_startup: bool = false
+    pub play_when_ready: bool = false
+    pub initial_position_ms: i64 = 0i64
+    pub controls_page_url: str = ""
+    pub decoder_priority: i32 = 0i32
+}
+
+/// One entry of audioTracksJson / subtitleTracksJson.
+pub struct MpvTrack {
+    pub index: i32 = 0i32
+    pub id: str = ""
+    pub label: str = ""
+    pub language: str = ""
+    pub codec: str = ""
+    pub selected: bool = false
+    pub forced: bool = false
+}
+
+fn parse_id(id: str) -> Option<i32> {
+    let parsed: Option<i64> = try std.num.parse_i64(id)
+    let .Some(n) = parsed else { return .None }
+    if n < -2147483648i64 || n > 2147483647i64 { return .None }
+    .Some(n.to_i32())
+}
+
+/// The mpv id of the track numbered `index`; when no number matches, of the track at that place in the list.
+pub fn resolve_track_id(index: i32, tracks: Vec<MpvTrack>) -> Option<i32> {
+    for track in tracks {
+        if track.index == index && parse_id(track.id) is .Some(id) { return .Some(id) }
+    }
+    if index < 0i32 { return .None }
+    let place = index.to_u64()
+    if place >= tracks.len() { return .None }
+    parse_id(tracks[place].id)
+}
+
+/// A missing field keeps its default; a field of the wrong type refuses the whole list.
+fn text_field(entry: std.json.Value, key: str, mut ok: bool) -> str {
+    let .Some(found) = entry.get_view(key) else { return "" }
+    if !found.is_str() {
+        ok = false
+        return ""
+    }
+    (found.as_str() ?? "").clone()
+}
+
+fn bool_field(entry: std.json.Value, key: str, mut ok: bool) -> bool {
+    let .Some(found) = entry.get_view(key) else { return false }
+    let text = std.json.Value.encode(found.to_owned())
+    if text == "true" { return true }
+    if text != "false" { ok = false }
+    false
+}
+
+pub fn decode_tracks(json: str) -> Vec<MpvTrack> {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(json)
+    let out: Vec<MpvTrack> = []
+    let .Some(value) = parsed else { return out }
+    let ok = true
+    match value {
+        .List { items } => {
+            for i in 0..items.len() {
+                let entry: std.json.Value = items[i].clone()
+                if !entry.is_object() { return [] }
+                let index: i64 = 0i64
+                if entry.get_view("index") is .Some(found) {
+                    match found.as_i64() {
+                        .Some(n) => index = n,
+                        .None => ok = false,
+                    }
+                }
+                if index < -2147483648i64 || index > 2147483647i64 { return [] }
+                out.push(MpvTrack {
+                    index: index.to_i32(),
+                    id: text_field(entry, "id", mut ok),
+                    label: text_field(entry, "label", mut ok),
+                    language: text_field(entry, "language", mut ok),
+                    codec: text_field(entry, "codec", mut ok),
+                    selected: bool_field(entry, "selected", mut ok),
+                    forced: bool_field(entry, "forced", mut ok),
+                })
+            }
+        },
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .Object { .. } => return [],
+    }
+    if !ok { return [] }
+    out
+}
+
+fn video_dimension(text: str) -> i64 {
+    let parsed: Option<i64> = try std.num.parse_i64(text.trim())
+    let n = parsed ?? 0i64
+    if n > 2147483647i64 { 0i64 } else { n }
+}
+
+/// mpv `video-out-params`/`video-params` display size. `property` reads an mpv property ("" when unset).
+pub fn mpv_video_size(property: str -> str) -> (i32, i32) {
+    for prefix in ["video-out-params", "video-params"] {
+        let width = video_dimension(property("$prefix/dw"))
+        if width <= 0 { continue }
+        let height = video_dimension(property("$prefix/dh"))
+        if height <= 0 { continue }
+        return (width.to_i32(), height.to_i32())
+    }
+    (0i32, 0i32)
+}
+
+/// Resize modes as the native side numbers them.
+@derive(std.Eq, Copy)
+pub enum ResizeMode {
+    Fit,
+    Fill,
+    Zoom,
+    Stretch,
+}
+
+pub fn ResizeMode.native_value(m: ResizeMode) -> i32 {
+    match m {
+        .Fit => 0i32,
+        .Fill => 1i32,
+        .Zoom => 2i32,
+        .Stretch => 3i32,
+    }
+}
+
+/// PiP always fits.
+pub fn ResizeMode.effective(m: ResizeMode, in_picture_in_picture: bool) -> ResizeMode {
+    if in_picture_in_picture { .Fit } else { m }
+}
+
+/// Subtitle style as passed to the native player (already converted to mpv values).
+pub struct MpvSubtitleStyle {
+    pub text_color: str = ""
+    pub background_color: str = ""
+    pub outline_color: str = ""
+    pub outline_size: f32 = 0.0f32
+    pub bold: bool = false
+    pub font_size: f32 = 0.0f32
+    pub sub_pos: i32 = 0i32
+    pub use_libass: bool = false
+    pub strip_sdh: bool = false
+    pub font: str = ""
+    pub fonts_dir: str = ""
+    pub shadow_color: str = ""
+    pub shadow_offset: f32 = 0.0f32
+    pub shadow_blur: f32 = 0.0f32
+}
