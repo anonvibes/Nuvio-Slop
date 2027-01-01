@@ -25,6 +25,7 @@ import { GAMEPAD_SEARCH_EVENT } from './gamepad/mainTabEvent';
 import { ProfileEditorPage } from './features/profiles/ProfileEditorPage';
 import { ProfileChooser } from './features/profiles/ProfileChooser';
 import { ProfileLoadingScreen } from './features/profiles/ProfileLoadingScreen';
+import { LAUNCH_ICON_KEY, LaunchAnimation } from './components/LaunchAnimation';
 import { CatalogPage } from './features/catalog/CatalogPage';
 import { CalendarPage } from './features/calendar/CalendarPage';
 import { DownloadsPage } from './features/downloads/DownloadsPage';
@@ -184,7 +185,10 @@ function AppContent() {
     })();
     return ()=>{active=false;};
   },[state.session.status,launchPicker,offlineDownloads]);
-  const appearance = useFeatureSnapshot<{ theme?: string; customThemeColors?: string[]; amoledEnabled?: boolean; cardStyle?: Parameters<typeof posterMetrics>[0] }>('appearance');
+  const appearance = useFeatureSnapshot<{ theme?: string; customThemeColors?: string[]; amoledEnabled?: boolean; cardStyle?: Parameters<typeof posterMetrics>[0]; appIcon?: { selected: string } }>('appearance');
+  // Remembered for the next launch, which animates before any settings have loaded.
+  const appIcon = appearance?.appIcon?.selected;
+  useEffect(() => { if (appIcon) localStorage.setItem(LAUNCH_ICON_KEY, appIcon); }, [appIcon]);
   useEffect(() => { void initialize(); }, []);
   // Saved language drives translated chrome. Kotlin only answers once there is a session,
   // and a profile or account change drops the snapshot again.
@@ -227,6 +231,7 @@ function AppContent() {
   }}>
     {state.status === 'disconnected' && <ConnectionNotice status="disconnected" />}
     {state.status === 'starting' && import.meta.env.DEV && <ConnectionNotice status="starting" />}
+    {import.meta.env.MODE !== 'test' && <LaunchAnimation ready={!startupLoading || showSavedPicker || offlineDownloads || state.status === 'disconnected'} />}
     <UpdateBanner />
     <GamepadNavigation />
     <DownloadNotifications key={state.session.activeProfile} />

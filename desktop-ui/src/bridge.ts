@@ -465,14 +465,19 @@ export const actions = {
     const rid = requestId();
     reportDiagnostic(`Details screen requested a title (request=${rid})`);
     const pending: State['details'] = { requestId: rid, requestedType: type, requestedId: id, loading: true, error: null, media: null, episodes: [], cast: [], related: [], loadingSections: [] };
-    update((current) => ({ ...current, details: pending }));
+    // A title that is already held (Back from an actor) stays on screen while it is refreshed.
+    update((current) => {
+      const held = current.details.media;
+      if (held?.type === type && held.id === id) Object.assign(pending, current.details, { requestId: rid, requestedType: type, requestedId: id, loading: true, error: null });
+      return { ...current, details: pending };
+    });
     try {
       // Cached details can be returned synchronously by Kotlin before the
       // request-scoped event collector has activated this request ID. Apply
       // the RPC snapshot unless an event already supplied newer details.
       const details = await call<Details>('details.load', { type, id }, true, rid);
       reportDiagnostic(`details.load response received (request=${rid}, loading=${details.loading}, media=${Boolean(details.media)}, error=${Boolean(details.error)})`);
-      update((current) => current.details === pending ? { ...current, details: { ...details, requestedType: type, requestedId: id } } : current);
+      update((current) => current.details !== pending || (details.loading && !details.media && pending.media) ? current : { ...current, details: { ...details, requestedType: type, requestedId: id } });
     }
     catch (error) {
       reportDiagnostic(`details.load failed (request=${rid}): ${errorMessage(error)}`);

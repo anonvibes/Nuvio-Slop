@@ -21,6 +21,7 @@ import { ResumeBadge } from '../../components/ResumeBadge';
 import { DetailsRatings } from './DetailsRatings';
 import { EpisodeShuffle } from './EpisodeShuffle';
 import { RatingChip, RatingSheet, useUserRating } from './UserRating';
+import { titleHint } from './titleHints';
 import './details.css';
 
 /** "42m left" / "1h 5m left"; null when there is nothing meaningful to show. */
@@ -89,6 +90,7 @@ export function DetailsPage() {
   useEffect(() => { setActionsOpen(false); setRatingOpen(false); setSavedOverride(null); setActionError(''); setNotice(null); setWatchBusy(false); setSavedBusy(false); }, [type, id, profileId]);
   useEffect(() => () => { if (playHoldTimer.current !== null) window.clearTimeout(playHoldTimer.current); }, []);
   const media = details.media?.id === id && details.media.type === type ? details.media : null;
+  const hint = titleHint(type, id);
   const ageRating = (extraMeta?.id === id && extraMeta.type === type ? extraMeta.ageRating?.trim() : '') || media?.ageRating?.trim();
   // Kotlin's release state from TMDB release data; absent when TMDB enrichment is off.
   const releaseState = extraMeta?.id === id && extraMeta.type === type ? extraMeta.releaseState : undefined;
@@ -235,8 +237,9 @@ export function DetailsPage() {
     {details.error && <InlineError message={details.error} onRetry={() => void actions.loadDetails(type, id)} />}
     {!media && !details.media && !details.loading && !details.error && details.requestedType === type && details.requestedId === id && <InlineError message="No details were returned for this title." onRetry={() => void actions.loadDetails(type, id)} />}
     {!media && details.loading && <section className="detail-hero detail-loading-hero" role="status" aria-label="Loading title details" aria-busy="true">
+      {showBackdrop && hint?.background && <img className="detail-loading-backdrop" src={hint.background} alt="" />}
       <div className="detail-loading-placeholder">
-        <span className="detail-skeleton-title" />
+        {hint ? <DetailsTitle url={hint.logo} name={hint.name} owner={actionOwner} /> : <span className="detail-skeleton-title" />}
         <span className="detail-skeleton-meta" />
         <span className="detail-skeleton-copy" />
         <span className="detail-skeleton-copy short" />

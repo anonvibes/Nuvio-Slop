@@ -153,3 +153,6 @@
 .detail-page .details-media-heading p{margin:3px 0 0;font-size:13px;line-height:1.35}
 .detail-page .details-configured-sections,.detail-page .details-configured-sections>div{min-width:0}
 .detail-page .details-tab-group .horizontal-rail{margin-inline:0}
+
+.detail-loading-backdrop{position:fixed;z-index:-1;inset:0;width:100%;height:100%;object-fit:cover;opacity:.35;pointer-events:none;animation:detail-backdrop-reveal 300ms ease-out both}
+.detail-loading-placeholder>.detail-logo,.detail-loading-placeholder>h1{margin-bottom:15px}

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { LoaderCircle, X } from 'lucide-react';
+import { isTauri } from '@tauri-apps/api/core';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { call } from '../../bridge';
 import { Dialog } from '../../components/Dialog';
 import { HoverTrailer, type TrailerSource } from '../../components/HoverTrailer';
@@ -24,6 +26,15 @@ export function TrailerOverlay({ url, title, onClose, onUnplayable }: {
   unplayableRef.current = onUnplayable;
 
   useEffect(() => holdBannerTrailer(), []);
+  // The screen goes full screen with the trailer and returns to how it was on close.
+  useEffect(() => {
+    if (!isTauri()) return;
+    const appWindow = getCurrentWindow();
+    const entered = appWindow.isFullscreen()
+      .then(async (already) => { if (!already) await appWindow.setFullscreen(true); return !already; })
+      .catch(() => false);
+    return () => { void entered.then((changed) => { if (changed) return appWindow.setFullscreen(false); }).catch(() => {}); };
+  }, []);
   // A minimised window pauses the video; stay paused so one click resumes it.
   useEffect(() => {
     const hidden = () => { if (document.visibilityState === 'hidden') setPaused(true); };
