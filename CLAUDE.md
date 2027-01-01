@@ -8,7 +8,8 @@ A personal, vibe-coded desktop media app: Nuvio-Slop with its engine rewritten i
 
 - `desktop-ui/`: the React screens and the Rust/Tauri shell.
 - `engine-rs/`: the new Rust engine (sign-in, sync, storage, stream lookup, playback control). Read `engine-rs/PORTING.md`. The native video player is C++ (`player_bridge.dll`).
-- `composeApp/`, `desktop-bridge/`: the old Kotlin engine, still the reference for behaviour. Do not delete it without the owner's yes. The screen contract is `contract/schema.json`.
+- `player/`: the C++ video player, its on-screen controls, fonts and icons. `contract/schema.json`: what the screens and the engine agree on. `locales/`: the screen text and its translations. `version/`: the app version.
+- The old Kotlin engine was removed on 2027-01-01 (the owner's call). To see how it behaved, read it from the git tag `kotlin-final`, e.g. `git show kotlin-final:composeApp/...`.
 - The shell uses the Rust engine when `NUVIO_BRIDGE_RUST_BACKEND` is set.
 
 ## Safety

@@ -39,7 +39,7 @@ This is an unofficial project. It is not affiliated with or endorsed by NuvioMed
 
 ## How well it has been checked
 
-The screen tests pass. Much of the above has **not** been tried by hand, and the Kotlin tests have not been run for these changes. It has only been used by hand on one Windows laptop. macOS and Linux have not been tried.
+The screen tests pass. Much of the above has **not** been tried by hand,. It has only been used by hand on one Windows laptop. macOS and Linux have not been tried.
 
 ## Download
 

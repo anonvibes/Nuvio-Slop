@@ -1,5 +1,7 @@
 # Porting the Kotlin engine to engine-rs
 
+The Kotlin code was removed on 2027-01-01. Paths to Kotlin files below refer to the git tag `kotlin-final`.
+
 One cargo package: library `nuvio_engine` + binary `nuvio-backend`. The foundation (`src/core`, `src/bridge`,
 `src/app.rs`, `src/testing.rs`, `src/lib.rs`, `src/main.rs`, `Cargo.toml`, `build.rs`) is finished. You port ONE
 area and edit ONLY files inside `src/<your_area>/` (plus tests in `tests/all/<your_area>_*.rs`).
