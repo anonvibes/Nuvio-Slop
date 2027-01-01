@@ -1,0 +1,60 @@
+namespace nuvio.metadata
+
+fn images_from(json: str) -> Vec<TmdbImage> fails { std.json.Bad } {
+    std.json.decode<TmdbImagesResponse>(json)?.logos.clone()
+}
+
+fn check_best(list: [TmdbImage], language: str, expected: str) needs { std.test.Asserts } {
+    let got = select_best_localized_image_path(list, language) ?? "<none>"
+    std.test.assert_eq(language, got, expected)
+}
+
+test "localized artwork wins with fallbacks" {
+    let regional = images_from("""
+        {"logos":[
+        {"file_path": "/brazil.jpg", "iso_639_1": "pt", "iso_3166_1": "BR"},
+        {"file_path": "/portuguese.jpg", "iso_639_1": "pt"},
+        {"file_path": "/portugal.jpg", "iso_639_1": "pt", "iso_3166_1": "PT"}
+        ]}
+        """)?
+    check_best(regional.view_of(), "pt-PT", "/portugal.jpg")
+    check_best(regional.view_of(), "pt-BR", "/brazil.jpg")
+    check_best(regional.view_of(), "pt", "/portugal.jpg")
+
+    let fallback = images_from("""
+        {"logos":[
+        {"file_path": "/textless.jpg"},
+        {"file_path": "/english.jpg", "iso_639_1": "en"},
+        {"file_path": "/brazil.jpg", "iso_639_1": "pt", "iso_3166_1": "BR"},
+        {"file_path": "/portuguese.jpg", "iso_639_1": "pt"}
+        ]}
+        """)?
+    check_best(fallback.view_of(), "pt-PT", "/portuguese.jpg")
+    check_best(fallback.view_of()[0..3], "pt-PT", "/brazil.jpg")
+    check_best(fallback.view_of()[0..2], "pt-PT", "/english.jpg")
+    check_best(fallback.view_of()[0..1], "pt-PT", "/textless.jpg")
+
+    let unusable = images_from("""
+        {"logos":[
+        {"file_path": " ", "iso_639_1": "ml"},
+        {"iso_639_1": "ml"},
+        {"file_path": "/english.jpg", "iso_639_1": "en"}
+        ]}
+        """)?
+    check_best(unusable.view_of(), "ml", "/english.jpg")
+    check_best(unusable.view_of()[0..0], "ml", "<none>")
+    check_best(unusable.view_of()[0..2], "ml", "<none>")
+}
+
+test "the image language query includes fallbacks" {
+    assert tmdb_image_languages("ml") == "ml,en,null"
+    assert tmdb_image_languages("pt_BR") == "pt,pt-BR,en,null"
+    assert tmdb_image_languages("es-419") == "es,es-MX,en,null"
+    assert tmdb_image_languages("en") == "en,null"
+}
+
+test "image urls are built from trimmed paths" {
+    assert (build_image_url(.Some(" /a.jpg "), "w500") ?? "") == "https://image.tmdb.org/t/p/w500/a.jpg"
+    assert build_image_url(.Some("  "), "w500").is_none()
+    assert build_image_url(.None, "w500").is_none()
+}

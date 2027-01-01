@@ -17,3 +17,37 @@ pub fn two_letter_upper(area: str) -> Option<str> {
     let upper = std.text.upper(area)
     if std.text.char_count(upper) == 2 { .Some(upper) } else { .None }
 }
+
+// Rust `str::trim` removes Unicode white space; `std.text.trim` only removes the ASCII kind.
+pub fn unicode_trim(s: str) -> str {
+    let start = loop (at: u64 = 0) {
+        if at >= s.len() { break at }
+        let d = std.text.decode_char(s, at)
+        if !std.text.is_whitespace(d.c) { break at }
+        continue(at + d.len)
+    }
+    let end = loop (at: u64 = s.len()) {
+        if at <= start { break at }
+        let before = std.text.char_start_before(s, at)
+        if !std.text.is_whitespace(std.text.decode_char(s, before).c) { break at }
+        continue(before)
+    }
+    s[start..end].clone()
+}
+
+// Rust `trimmed`: the trimmed text, or nothing when that is empty.
+pub fn trimmed(value: Option<str>) -> Option<str> {
+    let .Some(v) = value else { return .None }
+    let clean = unicode_trim(v)
+    if clean.is_empty() { .None } else { .Some(clean) }
+}
+
+// Rust `not_blank`: the text as it is, unless it is only white space.
+pub fn not_blank(value: Option<str>) -> Option<str> {
+    let .Some(v) = value else { return .None }
+    if unicode_trim(v).is_empty() { .None } else { .Some(v.clone()) }
+}
+
+pub fn first_part(text: str, separator: str) -> str {
+    std.text.splitn(text, separator, 2).get_cloned(0) ?? ""
+}

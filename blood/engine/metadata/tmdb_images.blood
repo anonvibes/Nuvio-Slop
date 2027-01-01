@@ -1,0 +1,81 @@
+namespace nuvio.metadata
+
+// TmdbImages.kt and `buildImageUrl` of TmdbMetadataService.kt.
+
+pub fn build_image_url(path: Option<str>, size: str) -> Option<str> {
+    let .Some(clean) = trimmed(path) else { return .None }
+    .Some("https://image.tmdb.org/t/p/$size$clean")
+}
+
+pub fn tmdb_image_languages(language: str) -> str {
+    let normalized = normalize_tmdb_language(.Some(language.clone()))
+    let wanted: Vec<str> = [first_part(normalized, "-"), normalized.clone(), "en", "null"]
+    let out: Vec<str> = []
+    for value in wanted {
+        if !out.contains(value) {
+            out.push(value.clone())
+        }
+    }
+    std.text.join(out, ",")
+}
+
+@derive(std.Json)
+pub struct TmdbImagesResponse {
+    pub logos: Vec<TmdbImage> = []
+}
+
+@derive(std.Json)
+pub struct TmdbImage {
+    pub file_path: Option<str> = .None
+    @std.Json(rename: "iso_639_1")
+    pub iso6391: Option<str> = .None
+    @std.Json(rename: "iso_3166_1")
+    pub iso31661: Option<str> = .None
+}
+
+fn image_rank(image: TmdbImage, language: str, area: Option<str>) -> u64 {
+    let lang = image.iso6391 ?? ""
+    let same = image.iso6391.is_some() && lang == language
+    let country = image.iso31661 ?? ""
+    let same_area = match area {
+        .Some(wanted) => image.iso31661.is_some() && country == wanted,
+        .None => image.iso31661.is_none(),
+    }
+    let score: u64 = 0
+    if same && same_area { score += 16 }
+    if same && image.iso31661.is_none() { score += 8 }
+    if same { score += 4 }
+    if image.iso6391.is_some() && lang == "en" { score += 2 }
+    if image.iso6391.is_none() { score += 1 }
+    score
+}
+
+// The first of the best ranked images, which is what Rust's stable sort and `first` give.
+pub fn select_best_localized_image_path(images: [TmdbImage], normalized_language: str) -> Option<str> {
+    let parts = split_language(normalized_language)
+    let language = parts.code.clone()
+    let named: Option<str> = match parts.rest {
+        .Some(r) => two_letter_upper(r),
+        .None => .None,
+    }
+    let area: Option<str> = match named {
+        .Some(r) => .Some(r.clone()),
+        .None => match language {
+            "pt" => .Some("PT"),
+            "es" => .Some("ES"),
+            _ => .None,
+        },
+    }
+    let best: Option<str> = .None
+    let best_rank: u64 = 0
+    for image in images {
+        if trimmed(image.file_path).is_some() {
+            let rank = image_rank(image, language, area)
+            if best.is_none() || rank > best_rank {
+                best = trimmed(image.file_path)
+                best_rank = rank
+            }
+        }
+    }
+    best
+}

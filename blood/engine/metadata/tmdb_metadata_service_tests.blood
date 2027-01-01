@@ -1,0 +1,92 @@
+namespace nuvio.metadata
+
+test "japanese chinese and korean scripts are detected" {
+    assert contains_cjk_or_hangul("\u{7530}\u{4e2d}\u{6566}\u{5b50}")
+    assert contains_cjk_or_hangul("\u{6210}\u{9f99}")
+    assert contains_cjk_or_hangul("\u{ae40}\u{c218}\u{d604}")
+    assert !contains_cjk_or_hangul("Atsuko Tanaka")
+    assert !contains_cjk_or_hangul("Scarlett Johansson")
+}
+
+fn check_guest(genres: [i32], character: Option<str>, guest: bool) needs { std.test.Asserts } {
+    let label = character ?? "<none>"
+    std.test.assert_eq(label, is_talk_show_guest_appearance(genres, character), guest)
+}
+
+test "talk show guests are skipped but hosts and other series kept" {
+    let talk: Vec<i32> = [10767]
+    let talk_comedy: Vec<i32> = [10767, 35]
+    let drama: Vec<i32> = [18, 80]
+    let none: Vec<i32> = []
+    check_guest(talk_comedy.view_of(), .Some("Self - Guest"), true)
+    check_guest(talk.view_of(), .Some("Self"), true)
+    check_guest(talk.view_of(), .None, true)
+    check_guest(talk.view_of(), .Some("Self - Host"), false)
+    check_guest(talk.view_of(), .Some("Co-Host"), false)
+    check_guest(drama.view_of(), .Some("Self"), false)
+    check_guest(none.view_of(), .Some("Detective Ghost"), false)
+    check_guest(talk.view_of(), .Some("Ghost"), true)
+    check_guest(talk.view_of(), .Some("Cohost"), false)
+    check_guest(talk.view_of(), .Some("HOSTESS"), false)
+    check_guest(talk.view_of(), .Some("Hosts"), false)
+    check_guest(talk.view_of(), .Some("Hosting"), true)
+    check_guest(talk.view_of(), .Some("Ghost Host"), false)
+    check_guest(talk.view_of(), .Some("Scohost"), true)
+}
+
+fn check_name(localized: Option<str>, original: Option<str>, english: Option<str>, language: str, expected: str) needs { std.test.Asserts } {
+    let got = resolve_person_name(localized, original, english, language) ?? "<none>"
+    std.test.assert_eq(language, got, expected)
+}
+
+test "japanese names fall back to romaji except in japanese" {
+    let tanaka = "\u{7530}\u{4e2d}\u{6566}\u{5b50}"
+    check_name(.Some(tanaka.clone()), .Some("Atsuko Tanaka"), .None, "tr-TR", "Atsuko Tanaka")
+    check_name(.Some(tanaka.clone()), .Some(tanaka.clone()), .Some("Atsuko Tanaka"), "de-DE", "Atsuko Tanaka")
+    check_name(.Some(tanaka.clone()), .Some("Atsuko Tanaka"), .Some("Atsuko Tanaka"), "ja-JP", tanaka)
+}
+
+test "hangul names fall back to latin except in korean" {
+    let kim = "\u{ae40}\u{c218}\u{d604}"
+    check_name(.Some(kim.clone()), .Some("Kim Soo-hyun"), .None, "de-DE", "Kim Soo-hyun")
+    check_name(.Some(kim.clone()), .Some(kim.clone()), .Some("Kim Soo-hyun"), "fr-FR", "Kim Soo-hyun")
+    check_name(.Some(kim.clone()), .Some("Kim Soo-hyun"), .Some("Kim Soo-hyun"), "ko-KR", kim)
+}
+
+test "chinese names fall back to the stage name except in chinese" {
+    let chan = "\u{6210}\u{9f99}"
+    check_name(.Some(chan.clone()), .Some("Jackie Chan"), .None, "es-ES", "Jackie Chan")
+    check_name(.Some(chan.clone()), .Some(chan.clone()), .Some("Jackie Chan"), "en-US", "Jackie Chan")
+    check_name(.Some(chan.clone()), .Some("Jackie Chan"), .Some("Jackie Chan"), "zh-CN", chan)
+}
+
+test "latin names are unchanged and missing ones are handled" {
+    let scarlett = "Scarlett Johansson"
+    check_name(.Some(scarlett.clone()), .Some(scarlett.clone()), .None, "tr-TR", scarlett)
+    check_name(.Some("Tom Hanks"), .Some("Tom Hanks"), .None, "ja-JP", "Tom Hanks")
+    check_name(.None, .Some("Takuya Kimura"), .None, "tr-TR", "Takuya Kimura")
+    check_name(.Some(scarlett.clone()), .None, .None, "tr-TR", scarlett)
+    check_name(.None, .None, .None, "tr-TR", "<none>")
+    check_name(.Some("  \u{6728}\u{6751}\u{62d3}\u{54c9}  "), .Some("Takuya Kimura"), .None, "fr-FR", "Takuya Kimura")
+}
+
+test "filmography titles fall back to english except in japanese" {
+    let ghost = "\u{653b}\u{6bbb}\u{6a5f}\u{52d5}\u{968a} STAND ALONE COMPLEX"
+    let ghost_en = "Ghost in the Shell: Stand Alone Complex"
+    check_name(.Some(ghost.clone()), .Some(ghost.clone()), .Some(ghost_en.clone()), "pl-PL", ghost_en)
+    check_name(.Some("Make My Day"), .Some("Make My Day"), .None, "pl-PL", "Make My Day")
+    check_name(.Some(ghost.clone()), .Some(ghost.clone()), .Some(ghost_en.clone()), "ja-JP", ghost)
+}
+
+test "languages and types are normalized" {
+    assert normalize_tmdb_language(.None) == "en"
+    assert normalize_tmdb_language(.Some("  ")) == "en"
+    assert normalize_tmdb_language(.Some("PT_br")) == "pt-BR"
+    assert normalize_tmdb_language(.Some("ES-419")) == "es-MX"
+    assert normalize_tmdb_language(.Some("zh-Hant-TW")) == "zh-hant-tw"
+    assert normalize_meta_type(" TvShow ") == "tv"
+    assert normalize_meta_type("film") == "movie"
+    assert (take4(.Some("2026-01-02")) ?? "") == "2026"
+    assert (take4(.Some("26")) ?? "") == "26"
+    assert format_runtime(105) == "105m"
+}

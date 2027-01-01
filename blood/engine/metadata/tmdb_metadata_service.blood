@@ -1,0 +1,147 @@
+namespace nuvio.metadata
+
+// TmdbMetadataService.kt: the parts that need neither the network nor the content types.
+
+pub const MORE_LIKE_THIS_LIMIT: u64 = 12
+pub const ENTITY_RAIL_MAX_ITEMS: u64 = 20
+pub const ENTITY_TOP_RATED_VOTE_FLOOR: i32 = 200
+pub const TMDB_TALK_GENRE_ID: i32 = 10767
+
+pub fn normalize_meta_type(kind: str) -> str {
+    match std.text.lower(unicode_trim(kind)) {
+        "series" | "tv" | "show" | "tvshow" => "tv",
+        _ => "movie",
+    }
+}
+
+pub fn normalize_tmdb_language(language: Option<str>) -> str {
+    let .Some(text) = trimmed(language) else { return "en" }
+    let raw = text.replace("_", "-")
+    let parts = raw.split("-")
+    let normalized = if parts.len() == 2 {
+        let code = std.text.lower(parts.get_cloned(0) ?? "")
+        let area = std.text.upper(parts.get_cloned(1) ?? "")
+        "$code-$area"
+    } else {
+        std.text.lower(raw)
+    }
+    if normalized == "es-419" { "es-MX" } else { normalized }
+}
+
+pub fn is_cjk_language(language: str) -> bool {
+    language.starts_with("ja") || language.starts_with("ko") || language.starts_with("zh")
+}
+
+fn is_cjk_or_hangul(c: u32) -> bool {
+    (c >= 0x3040 && c <= 0x30FF) || (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF)
+        || (c >= 0xAC00 && c <= 0xD7AF) || (c >= 0x1100 && c <= 0x11FF) || (c >= 0x3130 && c <= 0x318F)
+}
+
+pub fn contains_cjk_or_hangul(text: str) -> bool {
+    loop (at: u64 = 0) {
+        if at >= text.len() { break false }
+        let d = std.text.decode_char(text, at)
+        if is_cjk_or_hangul(d.c) { break true }
+        continue(at + d.len)
+    }
+}
+
+fn is_latin(value: Option<str>) -> bool {
+    match value {
+        .Some(v) => !contains_cjk_or_hangul(v),
+        .None => false,
+    }
+}
+
+pub fn resolve_person_name(localized: Option<str>, original: Option<str>, fallback_english: Option<str>, preferred_language: str) -> Option<str> {
+    let first = trimmed(localized)
+    let native = trimmed(original)
+    let fallback = trimmed(fallback_english)
+    let .Some(name) = first else {
+        return if native.is_some() { native.clone() } else { fallback.clone() }
+    }
+    if is_cjk_language(std.text.lower(preferred_language)) { return .Some(name.clone()) }
+    if !contains_cjk_or_hangul(name) { return .Some(name.clone()) }
+    if is_latin(native) { return native.clone() }
+    if is_latin(fallback) { return fallback.clone() }
+    if fallback.is_some() { return fallback.clone() }
+    if native.is_some() { return native.clone() }
+    .Some(name.clone())
+}
+
+pub fn person_name_needs_english_fallback(name: Option<str>, original: Option<str>) -> bool {
+    let .Some(n) = name else { return false }
+    if unicode_trim(n).is_empty() || !contains_cjk_or_hangul(n) { return false }
+    match original {
+        .Some(o) => unicode_trim(o).is_empty() || contains_cjk_or_hangul(o),
+        .None => true,
+    }
+}
+
+fn is_word_char(c: std.text.Char) -> bool {
+    let code: u32 = c
+    code == 95 || std.text.is_alphanumeric(c)
+}
+
+fn word_ends_at(text: str, at: u64) -> bool {
+    at >= text.len() || !is_word_char(std.text.decode_char(text, at).c)
+}
+
+fn word_starts_at(text: str, at: u64) -> bool {
+    at == 0 || !is_word_char(std.text.decode_char(text, std.text.char_start_before(text, at)).c)
+}
+
+// Kotlin TALK_SHOW_HOST_CHARACTER_REGEX, `\b(co-?)?host(s|ess)?\b`, ignoring case.
+// (`co-host` needs no own case: the hyphen already starts a new word.)
+fn names_a_host(character: str) -> bool {
+    let text = std.text.ascii_lower_str(character)
+    loop (from: u64 = 0) {
+        let at = text.find_from("host", from) catch { NotFound => break false }
+        let starts = word_starts_at(text, at)
+            || (at >= 2 && text.byte(at - 2) == 99 && text.byte(at - 1) == 111 && word_starts_at(text, at - 2))
+        let end = at + 4
+        let tail = text[end..text.len()]
+        let ends = word_ends_at(text, end)
+            || (tail.starts_with("s") && word_ends_at(text, end + 1))
+            || (tail.starts_with("ess") && word_ends_at(text, end + 3))
+        if starts && ends { break true }
+        continue(at + 1)
+    }
+}
+
+pub fn is_talk_show_guest_appearance(genre_ids: [i32], character: Option<str>) -> bool {
+    let talk = loop (i: u64 = 0) {
+        if i >= genre_ids.len() { break false }
+        if genre_ids[i] == TMDB_TALK_GENRE_ID { break true }
+        continue(i + 1)
+    }
+    if !talk { return false }
+    match character {
+        .Some(c) => !names_a_host(c),
+        .None => true,
+    }
+}
+
+// The first four characters, which is the year of a TMDB date.
+pub fn take4(value: Option<str>) -> Option<str> {
+    let .Some(v) = value else { return .None }
+    let end = loop (at: u64 = 0, count: u64 = 0) {
+        if at >= v.len() || count == 4 { break at }
+        continue(at + std.text.decode_char(v, at).len, count + 1)
+    }
+    .Some(v[0..end].clone())
+}
+
+// Values in their first-seen order, without repeats.
+pub fn distinct(values: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for value in values {
+        if seen.insert(value.clone()) {
+            out.push(value.clone())
+        }
+    }
+    out
+}
+
+pub fn format_runtime(value: i32) -> str { "${value}m" }
