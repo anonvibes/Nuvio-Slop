@@ -1,0 +1,122 @@
+namespace nuvio.servers.plex
+
+fn test_account() -> PlexAccountClient {
+    PlexAccountClient.new(PlexClient { client_id: "device-1", version: "1.0" })
+}
+
+fn owner() -> PlexAccount {
+    PlexAccount { token: "account-token", id: "1", uuid: "uuid-owner", name: "Paul" }
+}
+
+fn answering(status: u16, body: str) -> http.ClientStubConfig {
+    http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status, body: std.bytes.of_str(body) })
+}
+
+fn spot(uri: str, local: bool, relay: bool) -> PlexAddress {
+    PlexAddress { uri: uri.clone(), local, relay }
+}
+
+fn sample_server() -> PlexServer {
+    PlexServer {
+        machine_id: "m1",
+        name: "Home",
+        owned: true,
+        access_token: "token",
+        addresses: [
+            spot("https://203-0-113-5.abc.plex.direct:32400", false, false),
+            spot("http://192.168.1.20:32400", true, false),
+            spot("https://relay.plex.direct:8443", false, true),
+            spot("http://203.0.113.5:32400", false, false),
+        ],
+        reach: .Offline,
+        address: .None,
+    }
+}
+
+test "a new code carries when it runs out" {
+    let config = answering(201u16, r#"{"id":42,"code":"ABCD","expiresIn":900}"#)
+    provide { http.Client.Stub(move config), std.sys.Clock.Fixed } {
+        let before = nuvio.core.now_millis()
+        let pin = test_account().start_pin(false)?
+        assert pin.code == "ABCD"
+        assert pin.expires_at_ms == before + 900000i64
+        assert test_account().check_pin(pin)? is .Waiting
+    }
+}
+
+test "the browser sign-in page carries the code and this device" {
+    let pin = PlexPin { id: 42i64, code: "long-code-123", expires_at_ms: 0i64 }
+    assert test_account().auth_page(pin) == "https://app.plex.tv/auth#?clientID=device-1&code=long-code-123&context%5Bdevice%5D%5Bproduct%5D=Nuvio"
+}
+
+test "a linked code gives the account token" {
+    let config = answering(200u16, r#"{"id":42,"code":"ABCD","authToken":"account-token"}"#)
+    provide { http.Client.Stub(move config), std.sys.Clock.Fixed } {
+        let status = test_account().check_pin(PlexPin { id: 42i64, code: "ABCD", expires_at_ms: 0i64 })?
+        match status {
+            .Linked { account_token } => assert account_token == "account-token",
+            .Waiting | .Expired => assert false,
+        }
+    }
+}
+
+test "a missing code counts as waiting until it runs out" {
+    let config = answering(404u16, "")
+    provide { http.Client.Stub(move config), std.sys.Clock.Fixed } {
+        let now = nuvio.core.now_millis()
+        assert test_account().check_pin(PlexPin { id: 42i64, code: "ABCD", expires_at_ms: now + 1000i64 })? is .Waiting
+        assert test_account().check_pin(PlexPin { id: 42i64, code: "ABCD", expires_at_ms: now })? is .Expired
+    }
+}
+
+test "lists servers with the token each one takes" {
+    let body = r#"[{"name":"Home","provides":"server","clientIdentifier":"m1","owned":true,"connections":[{"address":"192.168.1.20","port":32400,"uri":"https://192-168-1-20.abc.plex.direct:32400","local":true},{"address":"203.0.113.5","port":32400,"uri":"https://203-0-113-5.abc.plex.direct:32400","local":false}]},{"name":"Friend","provides":"server","clientIdentifier":"m2","owned":false,"accessToken":"friend-token","connections":[]},{"name":"No token","provides":"server","clientIdentifier":"m3","owned":false,"connections":[]},{"name":"Phone","provides":"player","clientIdentifier":"p1","owned":true}]"#
+    let servers = servers_from(body, "account-token")?
+    assert servers.len() == 2
+    assert servers[0].machine_id == "m1" && servers[1].machine_id == "m2"
+    assert servers[0].access_token == "account-token" && servers[1].access_token == "friend-token"
+    assert servers[0].addresses.len() == 3
+    assert servers[0].addresses[0].uri == "https://192-168-1-20.abc.plex.direct:32400"
+    assert servers[0].addresses[1].uri == "http://192.168.1.20:32400"
+    assert servers[0].addresses[2].uri == "https://203-0-113-5.abc.plex.direct:32400"
+}
+
+test "an account without plex home is its only user" {
+    let config = answering(404u16, "")
+    provide { http.Client.Stub(move config) } {
+        let users = test_account().home_users(owner())?
+        assert users.len() == 1
+        assert users[0].uuid == "uuid-owner" && users[0].admin
+    }
+}
+
+test "a wrong pin gives no user" {
+    let config = answering(403u16, "")
+    provide { http.Client.Stub(move config) } {
+        let kid = PlexHomeUser { id: "2", uuid: "uuid-kid", name: "Kid", has_pin: true, admin: false, restricted: true }
+        let switched = test_account().switch_user(owner(), kid, .Some("1234"))?
+        assert switched.is_none()
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "the owner without pin needs no switch" {
+    let config = answering(500u16, "")
+    provide { http.Client.Stub(move config) } {
+        let this = PlexHomeUser { id: "1", uuid: "uuid-owner", name: "Paul", has_pin: false, admin: true, restricted: false }
+        let switched = test_account().switch_user(owner(), this, .None)?
+        assert switched.is_some()
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "prefers the internet then the home network then relay, never plain away from home" {
+    let order = probe_order(sample_server())
+    assert order.len() == 3
+    assert order[0].uri == "https://203-0-113-5.abc.plex.direct:32400"
+    assert order[1].uri == "http://192.168.1.20:32400"
+    assert order[2].uri == "https://relay.plex.direct:8443"
+    assert reached_at(sample_server(), .Some(order[2].clone())).reach == .Relay
+    assert reached_at(sample_server(), .Some(order[1].clone())).reach == .Local
+    assert reached_at(sample_server(), .None).reach == .Offline
+}

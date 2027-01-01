@@ -1,0 +1,192 @@
+namespace nuvio.servers.plex
+
+const DECISION: str = "/video/:/transcode/universal/decision"
+
+fn test_provider() -> PlexProvider {
+    PlexProvider { account: test_account() }
+}
+
+fn movies() -> nuvio.servers.ServerLibrary {
+    nuvio.servers.ServerLibrary { id: "1", name: "Movies", kind: .Movie }
+}
+
+fn shows() -> nuvio.servers.ServerLibrary {
+    nuvio.servers.ServerLibrary { id: "2", name: "TV Shows", kind: .Series }
+}
+
+fn plex_session() -> nuvio.servers.ServerSession {
+    nuvio.servers.ServerSession {
+        connection: nuvio.servers.ServerConnection { id: "c1", provider_id: "plex", name: "Home", address: "http://plex.test", remote_server_id: "machine-1", remote_user_id: "1", user_name: "viewer", credential_ref: "k1", libraries: [movies(), shows()] },
+        token: "server-token",
+    }
+}
+
+const MOVIE: str = r#"{"MediaContainer":{"Metadata":[{"ratingKey":"10","key":"/library/metadata/10","type":"movie","title":"Heat","duration":600000,"Media":[{"id":1,"videoResolution":"4k","videoCodec":"hevc","audioCodec":"truehd","audioChannels":8,"container":"mkv","Part":[{"id":5,"key":"/library/parts/5/123/file.mkv","file":"/media/Heat.mkv","size":1000,"Stream":[{"id":100,"streamType":2,"codec":"truehd","languageCode":"eng","displayTitle":"English (TRUEHD 7.1)","selected":true},{"id":101,"streamType":3,"codec":"srt","key":"/library/streams/101","languageCode":"eng","displayTitle":"English (SRT External)"},{"id":102,"streamType":3,"codec":"pgs","languageCode":"fre","displayTitle":"French (PGS)"}]}]}]}]}}"#
+
+fn reply(status: u16, body: str) -> http.StubReply {
+    http.StubReply.Ok { status, body: std.bytes.of_str(body) }
+}
+
+fn always(status: u16, body: str) -> http.ClientStubConfig {
+    http.ClientStubConfig.empty().with_default_reply(reply(status, body))
+}
+
+fn wanted(direct: bool, subtitle: Option<i32>) -> nuvio.servers.ServerPlaybackRequest {
+    nuvio.servers.ServerPlaybackRequest {
+        target: nuvio.servers.ServerPlaybackTarget { item: nuvio.servers.ServerItemRef { connection_id: "c1", item_id: "10" }, media_source_id: .Some("5") },
+        capabilities: nuvio.servers.ServerPlayerCapabilities { allow_direct_play: direct },
+        audio_stream_index: .None,
+        subtitle_stream_index: subtitle,
+    }
+}
+
+fn at(kind: nuvio.servers.ServerPlaybackEventType, position_ms: i64) -> nuvio.servers.ServerPlaybackEvent {
+    nuvio.servers.ServerPlaybackEvent { kind, position_ms, is_paused: false }
+}
+
+test "lists movie and show libraries only" {
+    let config = always(200u16, r#"{"MediaContainer":{"Directory":[{"key":"1","title":"Movies","type":"movie"},{"key":"2","title":"TV Shows","type":"show"},{"key":"3","title":"Music","type":"artist"}]}}"#)
+    provide { http.Client.Stub(move config) } {
+        let libraries = test_provider().libraries(plex_session())?
+        assert libraries.len() == 2
+        assert libraries[0].id == "1" && libraries[0].kind == .Movie
+        assert libraries[1].id == "2" && libraries[1].kind == .Series
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "reads library pages with numeric tag ids and unsigned artwork" {
+    let config = always(200u16, r#"{"MediaContainer":{"totalSize":120,"Metadata":[{"ratingKey":"10","type":"movie","title":"The Matrix","year":1999,"thumb":"/library/metadata/10/thumb/1","audienceRating":8.66,"Genre":[{"id":7,"tag":"Action"}],"Guid":[{"id":"tmdb://603"}]}]}}"#)
+    provide { http.Client.Stub(move config) } {
+        let page = test_provider().library_page(plex_session(), movies(), 50, 50)?
+        assert page.items.len() == 1 && page.total_count == .Some(120)
+        assert page.items[0].preview.id == "srv1:c1:10"
+        assert page.items[0].external_ids.tmdb == .Some(603)
+        let poster = nuvio.servers.text_or_empty(page.items[0].preview.poster)
+        assert poster.starts_with("http://plex.test/photo/:/transcode?")
+        assert poster.ends_with("#nuvio-plex=c1")
+        assert !poster.contains("server-token")
+    }
+}
+
+test "the resume row shows started items from chosen libraries" {
+    let config = always(200u16, r#"{"MediaContainer":{"Metadata":[{"ratingKey":"31","type":"episode","title":"Pilot","grandparentRatingKey":"30","grandparentTitle":"Lost","viewOffset":5000,"librarySectionID":2},{"ratingKey":"40","type":"movie","title":"Heat","viewOffset":0,"librarySectionID":1},{"ratingKey":"50","type":"movie","title":"Other","viewOffset":9000,"librarySectionID":9}]}}"#)
+    provide { http.Client.Stub(move config) } {
+        let resume = test_provider().resume_items(plex_session(), 10)?
+        assert resume.len() == 1
+        assert resume[0].preview.id == "srv1:c1:30" && resume[0].preview.name == "Lost"
+    }
+}
+
+test "finds a title by name and checks its ids" {
+    let config = always(200u16, r#"{"MediaContainer":{"Metadata":[{"ratingKey":"10","type":"movie","title":"The Matrix","year":1999,"Guid":[{"id":"tmdb://603"}]},{"ratingKey":"11","type":"movie","title":"The Matrix Reloaded","year":2003,"Guid":[{"id":"tmdb://604"}]}]}}"#)
+    provide { http.Client.Stub(move config) } {
+        let query = nuvio.servers.ServerTitleQuery { ids: nuvio.tracking.TrackingExternalIds { tmdb: .Some(603) }, name: .Some("The Matrix"), year: .Some(1999), original_name: .None }
+        let found = test_provider().lookup_title(plex_session(), movies(), query)?
+        let .Some(entries) = found else {
+            assert false
+            return
+        }
+        assert entries.len() == 2 && entries[0].item_id == "10"
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "finds an episode by its numbers and keeps the list" {
+    let config = always(200u16, r#"{"MediaContainer":{"Metadata":[{"ratingKey":"21","type":"episode","parentIndex":1,"index":1,"originallyAvailableAt":"2022-02-18"},{"ratingKey":"22","type":"episode","parentIndex":1,"index":2}]}}"#)
+    provide { http.Client.Stub(move config), std.sys.Clock.Fixed } {
+        let memory = PlexMemory.new()
+        let first = test_provider().find_episode(mut memory, plex_session(), "20", 1, 1)?
+        let .Some(episode) = first else {
+            assert false
+            return
+        }
+        assert episode.item_id == "21" && episode.premiere_date == .Some("2022-02-18")
+        let missing = test_provider().find_episode(mut memory, plex_session(), "20", 2, 1)?
+        assert missing.is_none()
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "describes each version" {
+    let config = always(200u16, MOVIE)
+    provide { http.Client.Stub(move config), std.sys.Clock.Fixed } {
+        let memory = PlexMemory.new()
+        let candidates = test_provider().candidates(mut memory, plex_session(), "10")?
+        assert candidates.len() == 1
+        assert candidates[0].title == "4K"
+        assert candidates[0].filename == .Some("Heat.mkv")
+    }
+}
+
+test "direct play streams the part with the token in headers" {
+    let config = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, http.StubMatch.Exact { path: "/library/parts/5/123/file.mkv" }, 206u16, "x")).with_default_reply(reply(200u16, MOVIE))
+    provide { http.Client.Stub(move config), std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let memory = PlexMemory.new()
+        let playback = test_provider().prepare_playback(mut memory, plex_session(), wanted(true, .None))?
+        assert playback.play_method == .DirectPlay
+        assert playback.url.starts_with("http://plex.test/library/parts/5/123/file.mkv?X-Plex-Session-Identifier=")
+        assert nuvio.servers.text_or_empty(playback.play_session_id).len() == 32
+        assert !playback.url.contains("server-token")
+        assert playback.subtitles.len() == 1
+        assert playback.subtitles[0].url == "http://plex.test/library/streams/101"
+        assert playback.subtitles[0].language == "eng"
+        assert memory.plays.len() == 1
+    }
+}
+
+test "a refused file means plex blocks playing away from home" {
+    let config = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, http.StubMatch.Exact { path: "/library/parts/5/123/file.mkv" }, 403u16, "")).with_default_reply(reply(200u16, MOVIE))
+    provide { http.Client.Stub(move config), std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let memory = PlexMemory.new()
+        let failed = try test_provider().prepare_playback(mut memory, plex_session(), wanted(true, .None))
+        match failed {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.failure == .RemotePlaybackBlocked,
+        }
+    }
+}
+
+test "a conversion burns the chosen subtitle and is stopped at the end" {
+    let config = always(200u16, MOVIE)
+    provide { http.Client.Stub(move config), std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let memory = PlexMemory.new()
+        let provider = test_provider()
+        let playback = provider.prepare_playback(mut memory, plex_session(), wanted(false, .Some(102)))?
+        assert playback.play_method == .Transcode
+        assert playback.url.starts_with("http://plex.test/video/:/transcode/universal/start.m3u8?")
+        assert playback.burn_in_subtitles.len() == 2
+        assert !playback.burn_in_subtitles[0].selected && playback.burn_in_subtitles[1].selected
+        provider.report(mut memory, plex_session(), playback, at(.Start, 60000i64))?
+        let before = http.ClientStubCtrl.request_count()
+        provider.report(mut memory, plex_session(), playback, at(.Stop, 120000i64))?
+        assert http.ClientStubCtrl.request_count() == before + 2
+        assert memory.plays.len() == 0
+    }
+}
+
+test "a play that never started leaves the resume point alone" {
+    let config = always(200u16, MOVIE)
+    provide { http.Client.Stub(move config), std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let memory = PlexMemory.new()
+        let provider = test_provider()
+        let playback = provider.prepare_playback(mut memory, plex_session(), wanted(false, .None))?
+        let before = http.ClientStubCtrl.request_count()
+        provider.report(mut memory, plex_session(), playback, at(.Stop, 0i64))?
+        // Only the conversion is stopped; no timeline.
+        assert http.ClientStubCtrl.request_count() == before + 1
+    }
+}
+
+test "a refused conversion fails" {
+    let refused = r#"{"MediaContainer":{"generalDecisionCode":2000,"generalDecisionText":"Not allowed"}}"#
+    let config = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, http.StubMatch.Exact { path: DECISION.clone() }, 200u16, refused)).with_default_reply(reply(200u16, MOVIE))
+    provide { http.Client.Stub(move config), std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let memory = PlexMemory.new()
+        let failed = try test_provider().prepare_playback(mut memory, plex_session(), wanted(false, .None))
+        match failed {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.failure == .Unsupported,
+        }
+    }
+}

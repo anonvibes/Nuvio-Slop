@@ -1,0 +1,814 @@
+namespace nuvio.servers.plex
+
+// Port of plex_provider.rs. Sign-in goes through plex.tv (see `account`), then a server and a Plex Home user are
+// chosen; the saved token is the one plex.tv hands out for that server and user.
+// Differences: library searches run one after another; the play list and the short caches are a PlexMemory the
+// caller keeps (Rust keeps them inside the provider).
+
+pub const PLEX_PROVIDER_ID: str = "plex"
+
+const IDENTITY_PATH: str = "/identity"
+const SECTIONS_PATH: str = "/library/sections"
+const METADATA_PATH: str = "/library/metadata"
+const PARTS_PATH: str = "/library/parts"
+const CONTINUE_WATCHING_PATH: str = "/hubs/continueWatching/items"
+const ON_DECK_PATH: str = "/library/onDeck"
+const SCROBBLE_PATH: str = "/:/scrobble"
+const UNSCROBBLE_PATH: str = "/:/unscrobble"
+const TIMELINE_PATH: str = "/:/timeline"
+const TRANSCODE_DECISION_PATH: str = "/video/:/transcode/universal/decision"
+const TRANSCODE_START_PATH: str = "/video/:/transcode/universal/start.m3u8"
+const TRANSCODE_STOP_PATH: str = "/video/:/transcode/universal/stop"
+const LIBRARY_IDENTIFIER: str = "com.plexapp.plugins.library"
+const SESSION_HEADER: str = "X-Plex-Session-Identifier"
+const PROFILE_EXTRA_HEADER: str = "X-Plex-Client-Profile-Extra"
+/// What the player takes from a Plex conversion: HLS in MPEG-TS with H.264 or HEVC, and the common audio codecs.
+const PROFILE_EXTRA: str = "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts&videoCodec=h264,hevc&audioCodec=aac,ac3,eac3,mp3&replace=true)+add-transcode-target-audio-codec(type=videoProfile&context=streaming&protocol=hls&audioCodec=ac3,eac3)+add-direct-play-profile(type=videoProfile&container=mkv,mp4,mov,ts,avi,webm&videoCodec=*&audioCodec=*)"
+const DECISION_FAILED_FROM: i32 = 2000
+const PLAY_EXPIRY_MS: i64 = 21600000
+const ITEM_TTL_MS: i64 = 30000
+const LEAVES_TTL_MS: i64 = 60000
+const MAX_CACHED: u64 = 32
+const TITLE_LOOKUP_LIMIT: i32 = 50
+const LEAVES_EXCLUDED: str = "Media,Genre,Country,Director,Writer,Role,Producer,Similar,Collection,Field,Mood,Style,Rating"
+
+pub struct PlexPlay {
+    pub session_id: str,
+    pub rating_key: str,
+    pub key: str,
+    pub duration_ms: i64,
+    pub transcoded: bool,
+    pub prepared_at_ms: i64,
+    pub playing: bool,
+}
+
+pub struct CachedItem {
+    pub key: str,
+    pub at: i64,
+    pub item: MetadataWire,
+}
+
+pub struct CachedLeaves {
+    pub key: str,
+    pub at: i64,
+    pub episodes: Vec<MetadataWire>,
+}
+
+/// What the provider has learnt while running.
+pub struct PlexMemory {
+    pub plays: Vec<PlexPlay>,
+    pub items: Vec<CachedItem>,
+    pub leaves: Vec<CachedLeaves>,
+}
+
+pub fn PlexMemory.new() -> PlexMemory {
+    PlexMemory { plays: [], items: [], leaves: [] }
+}
+
+pub struct PlexProvider {
+    pub account: PlexAccountClient,
+}
+
+pub fn PlexProvider.id(p: PlexProvider) -> str {
+    PLEX_PROVIDER_ID.clone()
+}
+
+pub fn PlexProvider.display_name(p: PlexProvider) -> str {
+    "Plex"
+}
+
+fn not_found() -> nuvio.servers.ServerException {
+    nuvio.servers.ServerException.new(.NotFound, .None)
+}
+
+fn stream_label(stream: StreamWire) -> str {
+    for name in [nuvio.servers.text_or_empty(stream.extended_display_title), nuvio.servers.text_or_empty(stream.display_title), nuvio.servers.text_or_empty(stream.title), nuvio.servers.text_or_empty(stream.language)] {
+        if !nuvio.content.is_blank(name) {
+            return name.clone()
+        }
+    }
+    if stream.codec is .Some(codec) {
+        return std.text.upper(codec)
+    }
+    let id = stream.id
+    "$id"
+}
+
+fn section_path(library: nuvio.servers.ServerLibrary) -> str {
+    let id = nuvio.servers.path_segment(library.id)
+    "$SECTIONS_PATH/$id/all"
+}
+
+fn section_query(library: nuvio.servers.ServerLibrary) -> Vec<nuvio.servers.QueryPair> {
+    [
+        nuvio.servers.optional_pair("type", plex_type_number(library.kind)),
+        nuvio.servers.query_pair("includeGuids", "1"),
+    ]
+}
+
+fn add_page(mut query: Vec<nuvio.servers.QueryPair>, start: i32, size: i32) {
+    let from = std.num.max(start, 0i32)
+    let count = std.num.max(size, 1i32)
+    query.push(nuvio.servers.query_pair("X-Plex-Container-Start", "$from"))
+    query.push(nuvio.servers.query_pair("X-Plex-Container-Size", "$count"))
+}
+
+fn mapper(session: nuvio.servers.ServerSession) -> PlexMapper {
+    PlexMapper { address: session.connection.address.clone(), connection_id: session.connection.id.clone() }
+}
+
+fn container(body: str) -> Option<MediaContainerWire> {
+    let read = try container_reply(body)
+    match read {
+        .Ok(found) => match found {
+            .Some(c) => .Some(c.clone()),
+            .None => .Some(MediaContainerWire {}),
+        },
+        .Err(_) => .None,
+    }
+}
+
+fn transcode_query(item: MetadataWire, media_index: u64, play_session: str, burn_subtitles: bool) -> Vec<nuvio.servers.QueryPair> {
+    let rating_key = item.rating_key.clone()
+    let path = if nuvio.content.is_blank(item.key) { "$METADATA_PATH/$rating_key" } else { item.key.clone() }
+    let subtitles = if burn_subtitles { "burn" } else { "none" }
+    [
+        nuvio.servers.query_pair("path", path),
+        nuvio.servers.query_pair("mediaIndex", "$media_index"),
+        nuvio.servers.query_pair("partIndex", "0"),
+        nuvio.servers.query_pair("protocol", "hls"),
+        nuvio.servers.query_pair("fastSeek", "1"),
+        nuvio.servers.query_pair("directPlay", "0"),
+        nuvio.servers.query_pair("directStream", "1"),
+        nuvio.servers.query_pair("directStreamAudio", "1"),
+        nuvio.servers.query_pair("subtitleSize", "100"),
+        nuvio.servers.query_pair("audioBoost", "100"),
+        nuvio.servers.query_pair("subtitles", subtitles),
+        nuvio.servers.query_pair("session", play_session),
+        nuvio.servers.query_pair(SESSION_HEADER, play_session),
+        nuvio.servers.query_pair("copyts", "1"),
+        nuvio.servers.query_pair("hasMDE", "1"),
+    ]
+}
+
+/// The server's own id at `address`; None when nothing that answers as Plex is there.
+pub fn PlexProvider.machine_id(p: PlexProvider, address: str) -> Option<str> needs { http.Client } {
+    let asked = try p.account.client.execute(.Get, address, IDENTITY_PATH, PlexRequest {})
+    let body = match asked {
+        .Ok(response) => response.body.clone(),
+        .Err(_) => return .None,
+    }
+    let .Some(found) = container(body) else {
+        return .None
+    }
+    let id = nuvio.servers.text_or_empty(found.machine_identifier)
+    if nuvio.content.is_blank(id) { .None } else { .Some(id.clone()) }
+}
+
+/// Tries the addresses of `server`, best first, and keeps the first that answers as that server.
+pub fn PlexProvider.reach(p: PlexProvider, server: PlexServer) -> PlexServer needs { http.Client } {
+    for address in probe_order(server) {
+        if p.machine_id(address.uri) is .Some(id) {
+            if id == server.machine_id {
+                return reached_at(server, .Some(address.clone()))
+            }
+        }
+    }
+    reached_at(server, .None)
+}
+
+/// The connection for `user` on a reached `server`.
+pub fn PlexProvider.sign_in_checked(p: PlexProvider, server: PlexServer, user: PlexAccount) -> nuvio.servers.ServerSignIn fails { nuvio.servers.ServerException } {
+    let address = nuvio.servers.text_or_empty(server.address)
+    if server.address.is_none() {
+        fail nuvio.servers.ServerException.new(.Unreachable, .None)
+    }
+    nuvio.servers.ServerSignIn {
+        address: address.clone(),
+        server_name: server.name.clone(),
+        server_id: server.machine_id.clone(),
+        user_id: user.id.clone(),
+        user_name: user.name.clone(),
+        token: server.access_token.clone(),
+    }
+}
+
+/// `server` as the Plex Home `user` sees it, with that user's own token; keeps the address found for `owner`.
+pub fn PlexProvider.server_for(p: PlexProvider, user: PlexAccount, owner: PlexAccount, server: PlexServer) -> PlexServer needs { http.Client } fails { nuvio.servers.ServerException } {
+    if user.uuid == owner.uuid {
+        return server.reached(server.reach, server.address)
+    }
+    for s in p.account.servers(user.token)? {
+        if s.machine_id == server.machine_id {
+            return s.reached(server.reach, server.address)
+        }
+    }
+    fail nuvio.servers.ServerException.new(.Forbidden, .None)
+}
+
+fn request(p: PlexProvider, method: http.Method, session: nuvio.servers.ServerSession, path: str, move query: Vec<nuvio.servers.QueryPair>, move extra_headers: Vec<nuvio.servers.Header>) -> str needs { http.Client } fails { nuvio.servers.ServerException } {
+    let options = PlexRequest { token: .Some(session.token.clone()), query: move query, extra_headers: move extra_headers }
+    let response = p.account.client.execute(method, session.connection.address, path, move options)?
+    response.body.clone()
+}
+
+fn fetch(p: PlexProvider, session: nuvio.servers.ServerSession, path: str, move query: Vec<nuvio.servers.QueryPair>) -> MediaContainerWire needs { http.Client } fails { nuvio.servers.ServerException } {
+    let body = request(p, .Get, session, path, move query, [])?
+    let .Some(found) = container(body) else {
+        fail nuvio.servers.ServerException.new(.Failed, .None)
+    }
+    found.clone()
+}
+
+fn cache_key(session: nuvio.servers.ServerSession, id: str) -> str {
+    let connection = session.connection.id.clone()
+    "$connection|$id"
+}
+
+fn item_of(p: PlexProvider, mut memory: PlexMemory, session: nuvio.servers.ServerSession, rating_key: str, fresh: bool) -> MetadataWire needs { http.Client, std.sys.Clock } fails { nuvio.servers.ServerException } {
+    let key = cache_key(session, rating_key)
+    if !fresh {
+        let now = nuvio.core.now_millis()
+        for cached in memory.items {
+            if cached.key == key && now - cached.at < ITEM_TTL_MS {
+                return cached.item.clone()
+            }
+        }
+    }
+    let query: Vec<nuvio.servers.QueryPair> = [
+        nuvio.servers.query_pair("includeGuids", "1"),
+        nuvio.servers.query_pair("includeExtras", "0"),
+    ]
+    let id = nuvio.servers.path_segment(rating_key)
+    let reply = fetch(p, session, "$METADATA_PATH/$id", move query)?
+    if reply.metadata.len() == 0 {
+        fail not_found()
+    }
+    let item = reply.metadata[0].clone()
+    let kept: Vec<CachedItem> = []
+    if memory.items.len() < MAX_CACHED {
+        for cached in memory.items {
+            if cached.key != key {
+                kept.push(cached.clone())
+            }
+        }
+    }
+    kept.push(CachedItem { key: key.clone(), at: nuvio.core.now_millis(), item: item.clone() })
+    memory.items = move kept
+    item.clone()
+}
+
+/// Every episode of a show in one call, kept briefly for the next-episode and matching lookups around a play.
+fn all_leaves(p: PlexProvider, mut memory: PlexMemory, session: nuvio.servers.ServerSession, show_key: str, fresh: bool) -> Vec<MetadataWire> needs { http.Client, std.sys.Clock } fails { nuvio.servers.ServerException } {
+    let key = cache_key(session, show_key)
+    if !fresh {
+        let now = nuvio.core.now_millis()
+        for cached in memory.leaves {
+            if cached.key == key && now - cached.at < LEAVES_TTL_MS {
+                return cached.episodes.clone()
+            }
+        }
+    }
+    let query: Vec<nuvio.servers.QueryPair> = [
+        nuvio.servers.query_pair("excludeElements", LEAVES_EXCLUDED),
+        nuvio.servers.query_pair("excludeFields", "tagline"),
+    ]
+    let id = nuvio.servers.path_segment(show_key)
+    let reply = fetch(p, session, "$METADATA_PATH/$id/allLeaves", move query)?
+    let episodes: Vec<MetadataWire> = []
+    for m in reply.metadata {
+        if !nuvio.content.is_blank(m.rating_key) {
+            episodes.push(m.clone())
+        }
+    }
+    let kept: Vec<CachedLeaves> = []
+    if memory.leaves.len() < MAX_CACHED {
+        for cached in memory.leaves {
+            if cached.key != key {
+                kept.push(cached.clone())
+            }
+        }
+    }
+    kept.push(CachedLeaves { key: key.clone(), at: nuvio.core.now_millis(), episodes: episodes.clone() })
+    memory.leaves = move kept
+    episodes
+}
+
+fn forget(mut memory: PlexMemory, session: nuvio.servers.ServerSession) {
+    let prefix = cache_key(session, "")
+    let items: Vec<CachedItem> = []
+    for cached in memory.items {
+        if !cached.key.starts_with(prefix) {
+            items.push(cached.clone())
+        }
+    }
+    let leaves: Vec<CachedLeaves> = []
+    for cached in memory.leaves {
+        if !cached.key.starts_with(prefix) {
+            leaves.push(cached.clone())
+        }
+    }
+    memory.items = move items
+    memory.leaves = move leaves
+}
+
+/// Plex refuses the file itself, not the browsing, when it blocks playback away from home without a pass.
+fn check_readable(p: PlexProvider, session: nuvio.servers.ServerSession, path: str) needs { http.Client } fails { nuvio.servers.ServerException } {
+    let options = PlexRequest { token: .Some(session.token.clone()), first_byte_only: true }
+    try {
+        let _ = p.account.client.execute(.Get, session.connection.address, path, move options)?
+    } catch {
+        e => {
+            if e.failure == .Forbidden {
+                fail nuvio.servers.ServerException.new(.RemotePlaybackBlocked, .None)
+            }
+        }
+    }
+}
+
+fn decide(p: PlexProvider, session: nuvio.servers.ServerSession, move query: Vec<nuvio.servers.QueryPair>) -> MediaContainerWire needs { http.Client } fails { nuvio.servers.ServerException } {
+    let extra: Vec<nuvio.servers.Header> = [nuvio.servers.header(PROFILE_EXTRA_HEADER, PROFILE_EXTRA)]
+    let body = try {
+        request(p, .Get, session, TRANSCODE_DECISION_PATH, move query, move extra)?
+    } catch {
+        e => {
+            if e.failure == .Forbidden {
+                fail nuvio.servers.ServerException.new(.RemotePlaybackBlocked, .None)
+            }
+            fail e
+        }
+    }
+    let .Some(reply) = container(body) else {
+        return MediaContainerWire {}
+    }
+    if (reply.general_decision_code ?? 0i32) >= DECISION_FAILED_FROM {
+        fail nuvio.servers.ServerException.new(.Unsupported, reply.general_decision_text)
+    }
+    reply.clone()
+}
+
+/// Plex keeps the chosen audio and subtitle on the file for the user, so both are set before asking for a stream.
+fn choose_streams(p: PlexProvider, session: nuvio.servers.ServerSession, part_id: i64, audio: Option<i32>, subtitle: Option<i32>) needs { http.Client } fails { nuvio.servers.ServerException } {
+    let query: Vec<nuvio.servers.QueryPair> = []
+    if audio is .Some(v) {
+        query.push(nuvio.servers.query_pair("audioStreamID", "$v"))
+    }
+    if subtitle is .Some(v) {
+        query.push(nuvio.servers.query_pair("subtitleStreamID", "$v"))
+    }
+    query.push(nuvio.servers.query_pair("allParts", "1"))
+    let _ = request(p, .Put, session, "$PARTS_PATH/$part_id", move query, [])?
+}
+
+fn is_text_codec(codec: str) -> bool {
+    match std.text.lower(codec) {
+        "srt" | "ass" | "ssa" | "vtt" | "webvtt" | "smi" => true,
+        _ => false,
+    }
+}
+
+fn external_subtitles(session: nuvio.servers.ServerSession, part: PartWire) -> Vec<nuvio.streams.StreamSubtitle> fails { nuvio.servers.ServerException } {
+    let result: Vec<nuvio.streams.StreamSubtitle> = []
+    for stream in part.streams {
+        let key = nuvio.servers.text_or_empty(stream.key)
+        if !key.starts_with("/") || stream.stream_type != STREAM_SUBTITLE || !is_text_codec(nuvio.servers.text_or_empty(stream.codec)) {
+            continue
+        }
+        let language = nuvio.servers.text_or_empty(stream.language_code)
+        if nuvio.content.is_blank(language) {
+            language = "und"
+        }
+        let headers: std.BTreeMap<str, str> = std.BTreeMap.new()
+        headers.insert(TOKEN_HEADER.clone(), session.token.clone())
+        let none: Vec<nuvio.servers.QueryPair> = []
+        result.push(nuvio.streams.StreamSubtitle {
+            url: nuvio.servers.build_url(session.connection.address, key, none)?,
+            language: language.clone(),
+            name: .Some(stream_label(stream)),
+            headers: .Some(move headers),
+        })
+    }
+    result
+}
+
+pub fn PlexProvider.libraries(p: PlexProvider, session: nuvio.servers.ServerSession) -> Vec<nuvio.servers.ServerLibrary> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let none: Vec<nuvio.servers.QueryPair> = []
+    let reply = fetch(p, session, SECTIONS_PATH, move none)?
+    let out: Vec<nuvio.servers.ServerLibrary> = []
+    for section in reply.directories {
+        let .Some(kind) = plex_kind(section.kind) else {
+            continue
+        }
+        if nuvio.content.is_blank(section.key) {
+            continue
+        }
+        let name = if nuvio.content.is_blank(section.title) { section.key.clone() } else { section.title.clone() }
+        out.push(nuvio.servers.ServerLibrary { id: section.key.clone(), name, kind })
+    }
+    out
+}
+
+pub fn PlexProvider.library_page(p: PlexProvider, session: nuvio.servers.ServerSession, library: nuvio.servers.ServerLibrary, start: i32, limit: i32) -> nuvio.servers.ServerPage<nuvio.servers.ServerTitle> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let query = section_query(library)
+    add_page(mut query, start, limit)
+    query.push(nuvio.servers.query_pair("sort", "addedAt:desc"))
+    let reply = fetch(p, session, section_path(library), move query)?
+    let map = mapper(session)
+    let items: Vec<nuvio.servers.ServerTitle> = []
+    for m in reply.metadata {
+        if map.title(m) is .Some(title) {
+            items.push(title.clone())
+        }
+    }
+    nuvio.servers.ServerPage { items, total_count: reply.total_size }
+}
+
+pub fn PlexProvider.search(p: PlexProvider, session: nuvio.servers.ServerSession, kind: nuvio.servers.ServerMediaKind, libraries: Vec<nuvio.servers.ServerLibrary>, text: str, limit: i32) -> Vec<nuvio.servers.ServerTitle> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let map = mapper(session)
+    let seen: Set<str> = Set.new()
+    let out: Vec<nuvio.servers.ServerTitle> = []
+    for library in libraries {
+        if !library.holds(kind) {
+            continue
+        }
+        let query = section_query(library)
+        add_page(mut query, 0, limit)
+        query.push(nuvio.servers.query_pair("title", text.trim()))
+        let reply = fetch(p, session, section_path(library), move query)?
+        for m in reply.metadata {
+            if map.title(m) is .Some(title) {
+                if seen.insert(title.preview.id.clone()) && out.len() < std.num.max(limit, 0i32).to_u64() {
+                    out.push(title.clone())
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn PlexProvider.details(p: PlexProvider, mut memory: PlexMemory, session: nuvio.servers.ServerSession, item_id: str) -> nuvio.servers.ServerItemDetails needs { http.Client, std.sys.Clock } fails { nuvio.servers.ServerException } {
+    let item = item_of(p, mut memory, session, item_id, true)?
+    let show = item.kind == "show"
+    let episodes: Vec<MetadataWire> = []
+    if show {
+        episodes = all_leaves(p, mut memory, session, item_id, true)?
+    }
+    let map = mapper(session)
+    let states: Vec<nuvio.servers.ServerUserState> = []
+    if show {
+        for m in episodes {
+            states.push(map.user_state(m))
+        }
+    } else {
+        states.push(map.user_state(item))
+    }
+    nuvio.servers.ServerItemDetails { meta: map.details(item, episodes), external_ids: external_ids(item), user_states: move states }
+}
+
+/// Items started and not finished. Plex's On Deck also lists the next unwatched episode.
+pub fn PlexProvider.resume_items(p: PlexProvider, session: nuvio.servers.ServerSession, limit: i32) -> Vec<nuvio.servers.ServerTitle> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let query: Vec<nuvio.servers.QueryPair> = []
+    add_page(mut query, 0, limit * 2)
+    query.push(nuvio.servers.query_pair("includeGuids", "1"))
+    let reply = try {
+        fetch(p, session, CONTINUE_WATCHING_PATH, query.clone())?
+    } catch {
+        e => {
+            if e.failure != .NotFound {
+                fail e
+            }
+            fetch(p, session, ON_DECK_PATH, query.clone())?
+        }
+    }
+    let sections: Set<str> = Set.new()
+    for l in session.connection.selected_libraries_all() {
+        let _ = sections.insert(l.id.clone())
+    }
+    let items: Vec<MetadataWire> = []
+    if reply.metadata.len() == 0 {
+        for hub in reply.hubs {
+            for m in hub.metadata {
+                items.push(m.clone())
+            }
+        }
+    } else {
+        items = reply.metadata.clone()
+    }
+    let map = mapper(session)
+    let seen: Set<str> = Set.new()
+    let out: Vec<nuvio.servers.ServerTitle> = []
+    for m in items {
+        if (m.view_offset ?? 0i64) <= 0i64 {
+            continue
+        }
+        if m.library_section_id is .Some(id) {
+            if !sections.contains("$id") {
+                continue
+            }
+        }
+        if map.resume_title(m) is .Some(title) {
+            if seen.insert(title.preview.id.clone()) && out.len() < std.num.max(limit, 0i32).to_u64() {
+                out.push(title.clone())
+            }
+        }
+    }
+    out
+}
+
+pub fn PlexProvider.set_played(p: PlexProvider, mut memory: PlexMemory, session: nuvio.servers.ServerSession, item_id: str, played: bool) needs { http.Client } fails { nuvio.servers.ServerException } {
+    let query: Vec<nuvio.servers.QueryPair> = [
+        nuvio.servers.query_pair("key", item_id),
+        nuvio.servers.query_pair("identifier", LIBRARY_IDENTIFIER),
+    ]
+    let path = if played { SCROBBLE_PATH } else { UNSCROBBLE_PATH }
+    let _ = request(p, .Get, session, path, move query, [])?
+    forget(mut memory, session)
+}
+
+pub fn PlexProvider.external_id_index(p: PlexProvider, session: nuvio.servers.ServerSession, library: nuvio.servers.ServerLibrary, start: i32, limit: i32) -> nuvio.servers.ServerPage<nuvio.servers.ServerIndexEntry> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let query = section_query(library)
+    add_page(mut query, start, limit)
+    query.push(nuvio.servers.query_pair("sort", "titleSort"))
+    let reply = fetch(p, session, section_path(library), move query)?
+    let map = mapper(session)
+    let items: Vec<nuvio.servers.ServerIndexEntry> = []
+    for m in reply.metadata {
+        items.push(map.index_entry(m))
+    }
+    nuvio.servers.ServerPage { items, total_count: reply.total_size }
+}
+
+/// A title search in `library`, by name and year first; the matcher compares the ids of what comes back.
+pub fn PlexProvider.lookup_title(p: PlexProvider, session: nuvio.servers.ServerSession, library: nuvio.servers.ServerLibrary, query: nuvio.servers.ServerTitleQuery) -> Option<Vec<nuvio.servers.ServerIndexEntry>> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let seen: Set<str> = Set.new()
+    let names: Vec<str> = []
+    for raw in [nuvio.servers.text_or_empty(query.name), nuvio.servers.text_or_empty(query.original_name)] {
+        let name = nuvio.content.uni_trim(raw)
+        if !name.is_empty() && seen.insert(name.clone()) {
+            names.push(name.clone())
+        }
+    }
+    if names.len() == 0 {
+        return .None
+    }
+    let years: Vec<str> = []
+    if query.year is .Some(y) {
+        years.push("$y")
+    }
+    years.push("")
+    let map = mapper(session)
+    let found: Vec<nuvio.servers.ServerIndexEntry> = []
+    let ids: Set<str> = Set.new()
+    for name in names {
+        for year in years {
+            let params = section_query(library)
+            add_page(mut params, 0, TITLE_LOOKUP_LIMIT)
+            params.push(nuvio.servers.query_pair("title", name))
+            if !year.is_empty() {
+                params.push(nuvio.servers.query_pair("year", year))
+            }
+            let reply = fetch(p, session, section_path(library), move params)?
+            for item in reply.metadata {
+                if plex_kind(item.kind) is .Some(kind) {
+                    if kind == library.kind {
+                        let entry = map.index_entry(item)
+                        if ids.insert(entry.item_id.clone()) {
+                            found.push(entry.clone())
+                        }
+                    }
+                }
+            }
+            if nuvio.servers.verified_title_matches(found, query).len() > 0 {
+                return .Some(found.clone())
+            }
+        }
+    }
+    .Some(move found)
+}
+
+pub fn PlexProvider.find_episode(p: PlexProvider, mut memory: PlexMemory, session: nuvio.servers.ServerSession, series_item_id: str, season: i32, episode: i32) -> Option<nuvio.servers.ServerEpisode> needs { http.Client, std.sys.Clock } fails { nuvio.servers.ServerException } {
+    let episodes = all_leaves(p, mut memory, session, series_item_id, false)?
+    let found: Vec<nuvio.servers.ServerEpisode> = []
+    for m in episodes {
+        if (m.parent_index ?? -1i32) == season && (m.index ?? -1i32) == episode && m.parent_index.is_some() && m.index.is_some() {
+            let premiere: Option<str> = match m.originally_available_at {
+                .Some(d) => .Some(d.clone()),
+                .None => .None,
+            }
+            found.push(nuvio.servers.ServerEpisode { item_id: m.rating_key.clone(), premiere_date: move premiere })
+        }
+    }
+    if found.len() == 1 { .Some(found[0].clone()) } else { .None }
+}
+
+pub fn PlexProvider.candidates(p: PlexProvider, mut memory: PlexMemory, session: nuvio.servers.ServerSession, item_id: str) -> Vec<nuvio.servers.ServerCandidate> needs { http.Client, std.sys.Clock } fails { nuvio.servers.ServerException } {
+    let item = item_of(p, mut memory, session, item_id, false)?
+    mapper(session).candidates(item)
+}
+
+fn track(s: StreamWire, selected: bool) -> nuvio.servers.ServerTrack {
+    let language: Option<str> = match s.language_code {
+        .Some(l) => .Some(l.clone()),
+        .None => .None,
+    }
+    nuvio.servers.ServerTrack { index: s.id.to_i32(), label: stream_label(s), language: move language, selected }
+}
+
+fn hex32() -> str needs { std.sys.Random } fails { nuvio.servers.ServerException } {
+    let digits = "0123456789abcdef"
+    try {
+        let seed = std.sys.Random.bytes(16u64)?
+        let out = std.bytes.Bytes.with_capacity(32u64)
+        for i in 0..16u64 {
+            let b = seed[i]
+            out.push_byte(digits.byte((b / 16).to_u64()))
+            out.push_byte(digits.byte((b % 16).to_u64()))
+        }
+        out.to_str() catch { std.Malformed { .. } => "" }
+    } catch {
+        _ => fail nuvio.servers.ServerException.new(.Failed, .None)
+    }
+}
+
+pub fn PlexProvider.prepare_playback(p: PlexProvider, mut memory: PlexMemory, session: nuvio.servers.ServerSession, wanted: nuvio.servers.ServerPlaybackRequest) -> nuvio.servers.ServerPlaybackSession needs { http.Client, std.sys.Clock, std.sys.Random } fails { nuvio.servers.ServerException } {
+    let rating_key = wanted.target.item.item_id.clone()
+    let item = item_of(p, mut memory, session, rating_key, false)?
+    let source = nuvio.servers.text_or_empty(wanted.target.media_source_id)
+    let media_index = 0u64
+    let chosen = false
+    for i in 0..item.media.len() {
+        for part in item.media[i].parts {
+            let id = part.id
+            if !chosen && "$id" == source {
+                media_index = i
+                chosen = true
+            }
+        }
+    }
+    if media_index >= item.media.len() || item.media[media_index].parts.len() == 0 {
+        fail not_found()
+    }
+    let media = item.media[media_index].clone()
+    let part = media.parts[0].clone()
+    if wanted.audio_stream_index.is_some() || wanted.subtitle_stream_index.is_some() {
+        choose_streams(p, session, part.id, wanted.audio_stream_index, wanted.subtitle_stream_index)?
+    }
+    let play_session = hex32()?
+    let headers: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for h in p.account.client.headers() {
+        headers.insert(h.name.clone(), h.value.clone())
+    }
+    headers.insert(TOKEN_HEADER.clone(), session.token.clone())
+    headers.insert(SESSION_HEADER.clone(), play_session.clone())
+    let audio_tracks: Vec<nuvio.servers.ServerTrack> = []
+    for s in part.streams {
+        if s.stream_type == STREAM_AUDIO {
+            let selected = match wanted.audio_stream_index {
+                .Some(a) => a.to_i64() == s.id,
+                .None => s.selected,
+            }
+            audio_tracks.push(track(s, selected))
+        }
+    }
+    let part_id = part.id
+    let target = nuvio.servers.ServerPlaybackTarget {
+        item: nuvio.servers.ServerItemRef { connection_id: wanted.target.item.connection_id.clone(), item_id: rating_key.clone() },
+        media_source_id: .Some("$part_id"),
+    }
+    let url = ""
+    let method: nuvio.servers.ServerPlayMethod = .DirectPlay
+    let burn_in: Vec<nuvio.servers.ServerTrack> = []
+    let reasons: Vec<str> = []
+    if wanted.capabilities.allow_direct_play {
+        let path = if part.key.starts_with("/") { part.key.clone() } else { "$PARTS_PATH/$part_id/file" }
+        check_readable(p, session, path)?
+        let query: Vec<nuvio.servers.QueryPair> = [nuvio.servers.query_pair(SESSION_HEADER, play_session)]
+        url = nuvio.servers.build_url(session.connection.address, path, query)?
+    } else {
+        let query = transcode_query(item, media_index, play_session, wanted.subtitle_stream_index.is_some())
+        let decision = decide(p, session, query.clone())?
+        let videos: u64 = 0
+        let copied: u64 = 0
+        if decision.metadata.len() > 0 && decision.metadata[0].media.len() > 0 && decision.metadata[0].media[0].parts.len() > 0 {
+            for s in decision.metadata[0].media[0].parts[0].streams {
+                if s.stream_type == STREAM_VIDEO {
+                    videos += 1
+                    if nuvio.servers.text_or_empty(s.decision) == "copy" {
+                        copied += 1
+                    }
+                }
+            }
+        }
+        method = if videos > 0 && videos == copied { .DirectStream } else { .Transcode }
+        headers.insert(PROFILE_EXTRA_HEADER.clone(), PROFILE_EXTRA.clone())
+        url = nuvio.servers.build_url(session.connection.address, TRANSCODE_START_PATH, query.clone())?
+        for s in part.streams {
+            if s.stream_type == STREAM_SUBTITLE {
+                let selected = match wanted.subtitle_stream_index {
+                    .Some(i) => i.to_i64() == s.id,
+                    .None => false,
+                }
+                burn_in.push(track(s, selected))
+            }
+        }
+        if method != .DirectStream {
+            let reason = nuvio.servers.text_or_empty(decision.transcode_decision_text)
+            if !nuvio.content.is_blank(reason) {
+                reasons.push(reason.clone())
+            }
+        }
+    }
+    let playback = nuvio.servers.ServerPlaybackSession {
+        target: move target,
+        media_source_id: "$part_id",
+        url: url.clone(),
+        headers: move headers,
+        subtitles: external_subtitles(session, part)?,
+        play_session_id: .Some(play_session.clone()),
+        play_method: method,
+        audio_tracks: move audio_tracks,
+        burn_in_subtitles: move burn_in,
+        transcode_reasons: move reasons,
+    }
+    let now = nuvio.core.now_millis()
+    let plays: Vec<PlexPlay> = []
+    for entry in memory.plays {
+        if now - entry.prepared_at_ms <= PLAY_EXPIRY_MS {
+            plays.push(entry.clone())
+        }
+    }
+    let key = if nuvio.content.is_blank(item.key) { "$METADATA_PATH/$rating_key" } else { item.key.clone() }
+    plays.push(PlexPlay {
+        session_id: play_session.clone(),
+        rating_key: rating_key.clone(),
+        key,
+        duration_ms: item.duration ?? media.duration ?? 0i64,
+        transcoded: method != .DirectPlay,
+        prepared_at_ms: now,
+        playing: false,
+    })
+    memory.plays = move plays
+    playback
+}
+
+pub fn PlexProvider.report(p: PlexProvider, mut memory: PlexMemory, session: nuvio.servers.ServerSession, playback: nuvio.servers.ServerPlaybackSession, event: nuvio.servers.ServerPlaybackEvent) needs { http.Client } fails { nuvio.servers.ServerException } {
+    let play_session = nuvio.servers.text_or_empty(playback.play_session_id)
+    if playback.play_session_id.is_none() {
+        return
+    }
+    let stop = event.kind == .Stop
+    let state = if stop { "stopped" } else if event.is_paused || event.kind == .Pause { "paused" } else { "playing" }
+    // A play that never got going has no position worth keeping; a stop at 0 would clear the resume point.
+    let query: Vec<nuvio.servers.QueryPair> = []
+    let known = false
+    let sends_timeline = false
+    let transcoded = false
+    let kept: Vec<PlexPlay> = []
+    for entry in memory.plays {
+        if entry.session_id != play_session {
+            kept.push(entry.clone())
+            continue
+        }
+        known = true
+        sends_timeline = !stop || entry.playing
+        transcoded = entry.transcoded
+        let position = std.num.max(event.position_ms, 0i64)
+        query.push(nuvio.servers.query_pair("ratingKey", entry.rating_key))
+        query.push(nuvio.servers.query_pair("key", entry.key))
+        query.push(nuvio.servers.query_pair("state", state))
+        query.push(nuvio.servers.query_pair("time", "$position"))
+        if entry.duration_ms > 0i64 {
+            let duration = entry.duration_ms
+            query.push(nuvio.servers.query_pair("duration", "$duration"))
+        }
+        query.push(nuvio.servers.query_pair("hasMDE", "1"))
+        if !stop {
+            let playing = entry.clone()
+            playing.playing = true
+            kept.push(move playing)
+        }
+    }
+    if !known {
+        return
+    }
+    memory.plays = move kept
+    let header: Vec<nuvio.servers.Header> = [nuvio.servers.header(SESSION_HEADER, play_session)]
+    let failure: Option<nuvio.servers.ServerException> = .None
+    if sends_timeline {
+        try {
+            let _ = request(p, .Get, session, TIMELINE_PATH, move query, header.clone())?
+        } catch {
+            e => failure = .Some(e)
+        }
+    }
+    if stop {
+        forget(mut memory, session)
+        if transcoded {
+            let stop_query: Vec<nuvio.servers.QueryPair> = [nuvio.servers.query_pair("session", play_session)]
+            let _ = try request(p, .Get, session, TRANSCODE_STOP_PATH, move stop_query, header.clone())
+        }
+    }
+    if failure is .Some(e) {
+        fail e.clone()
+    }
+}

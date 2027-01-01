@@ -1,0 +1,307 @@
+namespace nuvio.servers.plex
+
+// Port of plex_account_client.rs. Base URLs are fields so tests can point them elsewhere.
+// Differences: reaching a server tries the addresses one at a time, best first, instead of all at once;
+// tokens are not registered with the log redactor (there is none for secrets yet).
+
+pub const PLEX_TV_URL: str = "https://plex.tv"
+pub const PLEX_CLIENTS_URL: str = "https://clients.plex.tv"
+pub const PLEX_APP_URL: str = "https://app.plex.tv"
+
+const PINS_PATH: str = "/api/v2/pins"
+const USER_PATH: str = "/api/v2/user"
+const RESOURCES_PATH: str = "/api/v2/resources"
+const HOME_USERS_PATH: str = "/api/v2/home/users"
+const MIN_PIN_SECONDS: i64 = 60
+
+pub struct PlexAccountClient {
+    pub client: PlexClient,
+    pub base_url: str,
+    pub clients_url: str,
+}
+
+pub fn PlexAccountClient.new(move client: PlexClient) -> PlexAccountClient {
+    PlexAccountClient { client, base_url: PLEX_TV_URL.clone(), clients_url: PLEX_CLIENTS_URL.clone() }
+}
+
+fn failed() -> nuvio.servers.ServerException {
+    nuvio.servers.ServerException.new(.Failed, .None)
+}
+
+pub fn is_web_address(value: str) -> bool {
+    let lower = std.text.lower(value)
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return false
+    }
+    match nuvio.servers.web_url(value) {
+        .Some(u) => u.host.len() > 0,
+        .None => false,
+    }
+}
+
+/// A connection as plex.tv lists it, plus the plain IP address for a home one (many routers refuse to resolve the
+/// *.plex.direct names of home addresses).
+fn addresses(connection: ConnectionWire) -> Vec<PlexAddress> {
+    let result: Vec<PlexAddress> = []
+    let listed = nuvio.servers.trim_trailing_slashes(connection.uri)
+    if is_web_address(listed) {
+        result.push(PlexAddress { uri: listed.clone(), local: connection.local, relay: connection.relay })
+    }
+    if connection.local && !connection.relay && !nuvio.content.is_blank(connection.address) && connection.port > 0i32 {
+        let ip = connection.address.clone()
+        let host = if connection.ipv6 || ip.contains(":") { "[$ip]" } else { ip.clone() }
+        let port = connection.port
+        let plain = "http://$host:$port"
+        if is_web_address(plain) {
+            result.push(PlexAddress { uri: plain.clone(), local: true, relay: false })
+        }
+    }
+    result
+}
+
+fn code_wait(now_ms: i64, pin: PlexPin) -> PlexPinStatus {
+    if now_ms >= pin.expires_at_ms { .Expired } else { .Waiting }
+}
+
+/// None when plex.tv answered with one of the `accepted` error statuses.
+fn send_or_none(c: PlexAccountClient, method: http.Method, base: str, path: str, token: Option<str>, move query: Vec<nuvio.servers.QueryPair>, move accepted: Vec<u16>) -> Option<str> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let copy: Option<str> = match token {
+        .Some(t) => .Some(t.clone()),
+        .None => .None,
+    }
+    let statuses = accepted.clone()
+    let response = c.client.execute(method, base, path, PlexRequest { token: move copy, query: move query, accepted: move accepted })?
+    if statuses.contains(response.status) {
+        return .None
+    }
+    .Some(response.body.clone())
+}
+
+fn send(c: PlexAccountClient, method: http.Method, base: str, path: str, token: Option<str>, move query: Vec<nuvio.servers.QueryPair>) -> str needs { http.Client } fails { nuvio.servers.ServerException } {
+    let none: Vec<u16> = []
+    let .Some(body) = send_or_none(c, method, base, path, token, move query, move none)? else {
+        fail failed()
+    }
+    body.clone()
+}
+
+pub fn PlexAccountClient.start_pin(c: PlexAccountClient, strong: bool) -> PlexPin needs { http.Client, std.sys.Clock } fails { nuvio.servers.ServerException } {
+    let started_at = nuvio.core.now_millis()
+    let query: Vec<nuvio.servers.QueryPair> = [nuvio.servers.query_pair("strong", "$strong")]
+    let reply = pin_wire(reply_object(send(c, .Post, c.base_url, PINS_PATH, .None, move query)?)?)
+    if reply.id <= 0i64 || nuvio.content.is_blank(reply.code) {
+        fail failed()
+    }
+    let expires_at_ms = started_at + std.num.max(reply.expires_in, MIN_PIN_SECONDS) * 1000i64
+    PlexPin { id: reply.id, code: reply.code.clone(), expires_at_ms }
+}
+
+/// Plex's own sign-in page with `pin` filled in; approving there links the pin to the account.
+pub fn PlexAccountClient.auth_page(c: PlexAccountClient, pin: PlexPin) -> str {
+    let id_name = nuvio.servers.encode_parameter("clientID")
+    let id = nuvio.servers.encode_parameter(c.client.client_id)
+    let code = nuvio.servers.encode_parameter(pin.code)
+    let product_name = nuvio.servers.encode_parameter("context[device][product]")
+    let product = nuvio.servers.encode_parameter(PRODUCT)
+    "$PLEX_APP_URL/auth#?$id_name=$id&code=$code&$product_name=$product"
+}
+
+/// plex.tv can answer a fresh code with 404 for a moment; that counts as waiting until the code runs out.
+pub fn PlexAccountClient.check_pin(c: PlexAccountClient, pin: PlexPin) -> PlexPinStatus needs { http.Client, std.sys.Clock } fails { nuvio.servers.ServerException } {
+    let id = pin.id
+    let none: Vec<nuvio.servers.QueryPair> = []
+    let body = try {
+        send(c, .Get, c.base_url, "$PINS_PATH/$id", .None, move none)?
+    } catch {
+        e => {
+            if e.failure == .NotFound {
+                return code_wait(nuvio.core.now_millis(), pin)
+            }
+            fail e
+        }
+    }
+    let reply = pin_wire(reply_object(body)?)
+    match reply.auth_token {
+        .Some(token) => {
+            if !nuvio.content.is_blank(token) {
+                return .Linked { account_token: token.clone() }
+            }
+        },
+        .None => {},
+    }
+    code_wait(nuvio.core.now_millis(), pin)
+}
+
+pub fn PlexAccountClient.account(c: PlexAccountClient, token: str) -> PlexAccount needs { http.Client } fails { nuvio.servers.ServerException } {
+    let none: Vec<nuvio.servers.QueryPair> = []
+    let reply = account_wire(reply_object(send(c, .Get, c.base_url, USER_PATH, .Some(token.clone()), move none)?)?)
+    if reply.id <= 0i64 {
+        fail failed()
+    }
+    let name = if nuvio.content.is_blank(reply.title) { reply.username.clone() } else { reply.title.clone() }
+    let id = reply.id
+    PlexAccount { token: token.clone(), id: "$id", uuid: reply.uuid.clone(), name }
+}
+
+fn first_eight(text: str) -> str {
+    let end = std.num.min(text.len(), 8u64)
+    while end < text.len() && !text.is_char_boundary(end) {
+        end += 1
+    }
+    text[0..end].clone()
+}
+
+fn provides_server(provides: str) -> bool {
+    for part in provides.split(",") {
+        if part.trim() == "server" {
+            return true
+        }
+    }
+    false
+}
+
+/// The resources that are servers this token can use.
+pub fn servers_from(body: str, token: str) -> Vec<PlexServer> fails { nuvio.servers.ServerException } {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(body)
+    let .Some(value) = parsed else {
+        fail nuvio.servers.ServerException.new(.Failed, .Some("Unexpected answer"))
+    }
+    let items: Vec<std.json.Value> = []
+    match value {
+        .List { items: list } => {
+            for i in 0..list.len() {
+                if !list.get(i).is_object() {
+                    fail nuvio.servers.ServerException.new(.Failed, .Some("Unexpected answer"))
+                }
+                items.push(list.get(i).clone())
+            }
+        },
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .Object { .. } => {
+            fail nuvio.servers.ServerException.new(.Failed, .Some("Unexpected answer"))
+        },
+    }
+    let out: Vec<PlexServer> = []
+    for item in items {
+        let resource = resource_wire(item)?
+        if !provides_server(resource.provides) || nuvio.content.is_blank(resource.client_identifier) {
+            continue
+        }
+        let server_token = nuvio.servers.text_or_empty(resource.access_token)
+        if nuvio.content.is_blank(server_token) {
+            if !resource.owned {
+                continue
+            }
+            server_token = token.clone()
+        }
+        let seen: Set<str> = Set.new()
+        let found: Vec<PlexAddress> = []
+        for connection in resource.connections {
+            for address in addresses(connection) {
+                if seen.insert(address.uri.clone()) {
+                    found.push(address.clone())
+                }
+            }
+        }
+        let name = if nuvio.content.is_blank(resource.name) { first_eight(resource.client_identifier) } else { resource.name.clone() }
+        out.push(PlexServer {
+            machine_id: resource.client_identifier.clone(),
+            name,
+            owned: resource.owned,
+            access_token: server_token.clone(),
+            addresses: move found,
+            reach: .Offline,
+            address: .None,
+        })
+    }
+    out
+}
+
+/// The Plex Media Servers `token` can use, each with the token it takes.
+pub fn PlexAccountClient.servers(c: PlexAccountClient, token: str) -> Vec<PlexServer> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let query: Vec<nuvio.servers.QueryPair> = [
+        nuvio.servers.query_pair("includeHttps", "1"),
+        nuvio.servers.query_pair("includeRelay", "1"),
+        nuvio.servers.query_pair("includeIPv6", "1"),
+    ]
+    let body = send(c, .Get, c.clients_url, RESOURCES_PATH, .Some(token.clone()), move query)?
+    servers_from(body, token)?
+}
+
+/// The account's Plex Home users; just the account itself when it has no Plex Home.
+pub fn PlexAccountClient.home_users(c: PlexAccountClient, account: PlexAccount) -> Vec<PlexHomeUser> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let none: Vec<nuvio.servers.QueryPair> = []
+    let no_home: Vec<u16> = [400u16, 404u16]
+    let reply = send_or_none(c, .Get, c.clients_url, HOME_USERS_PATH, .Some(account.token.clone()), move none, move no_home)?
+    let home: Vec<PlexHomeUser> = []
+    if reply is .Some(body) {
+        for user in home_users_wire(reply_object(body)?)? {
+            if nuvio.content.is_blank(user.uuid) {
+                continue
+            }
+            let name = if nuvio.content.is_blank(user.title) { nuvio.servers.text_or_empty(user.username) } else { user.title.clone() }
+            let id = user.id
+            home.push(PlexHomeUser { id: "$id", uuid: user.uuid.clone(), name, has_pin: user.protected, admin: user.admin, restricted: user.restricted })
+        }
+    }
+    if home.len() == 0 {
+        home.push(PlexHomeUser { id: account.id.clone(), uuid: account.uuid.clone(), name: account.name.clone(), has_pin: false, admin: true, restricted: false })
+    }
+    home
+}
+
+/// `user`'s own account, or None when the PIN is wrong.
+pub fn PlexAccountClient.switch_user(c: PlexAccountClient, account: PlexAccount, user: PlexHomeUser, pin: Option<str>) -> Option<PlexAccount> needs { http.Client } fails { nuvio.servers.ServerException } {
+    if user.uuid == account.uuid && !user.has_pin {
+        return .Some(PlexAccount { token: account.token.clone(), id: account.id.clone(), uuid: account.uuid.clone(), name: account.name.clone() })
+    }
+    let segment = nuvio.servers.path_segment(user.uuid)
+    let query: Vec<nuvio.servers.QueryPair> = []
+    if pin is .Some(p) {
+        if !nuvio.content.is_blank(p) {
+            query.push(nuvio.servers.query_pair("pin", p.trim()))
+        }
+    }
+    let wrong_pin: Vec<u16> = [403u16, 422u16]
+    let reply = send_or_none(c, .Post, c.clients_url, "$HOME_USERS_PATH/$segment/switch", .Some(account.token.clone()), move query, move wrong_pin)?
+    let .Some(body) = reply else {
+        return .None
+    }
+    let wire = account_wire(reply_object(body)?)
+    let token = nuvio.servers.text_or_empty(wire.auth_token)
+    if nuvio.content.is_blank(token) {
+        fail failed()
+    }
+    .Some(PlexAccount { token: token.clone(), id: user.id.clone(), uuid: user.uuid.clone(), name: user.name.clone() })
+}
+
+fn is_secure(address: PlexAddress) -> bool {
+    std.text.lower(address.uri).starts_with("https://")
+}
+
+/// The addresses worth trying, best first: the internet address, then the home network, then Plex Relay, and
+/// encrypted before plain. Unencrypted addresses are only used at home.
+pub fn probe_order(server: PlexServer) -> Vec<PlexAddress> {
+    let out: Vec<PlexAddress> = []
+    for rank in 0..3 {
+        for secure in [true, false] {
+            for a in server.addresses {
+                let r = if a.relay { 2 } else if a.local { 1 } else { 0 }
+                if r == rank && is_secure(a) == secure && (secure || a.local) {
+                    out.push(a.clone())
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `server` as reached at `best`, or offline without one.
+pub fn reached_at(server: PlexServer, best: Option<PlexAddress>) -> PlexServer {
+    match best {
+        .Some(a) => {
+            let reach: PlexReach = if a.relay { .Relay } else if a.local { .Local } else { .Remote }
+            server.reached(reach, .Some(a.uri.clone()))
+        },
+        .None => server.reached(.Offline, .None),
+    }
+}

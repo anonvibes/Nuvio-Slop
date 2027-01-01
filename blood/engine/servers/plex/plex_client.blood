@@ -1,0 +1,68 @@
+namespace nuvio.servers.plex
+
+// Port of plex_client.rs: requests to plex.tv and to Plex Media Server with the X-Plex-* headers both expect.
+
+pub const PRODUCT: str = "Nuvio"
+const MAX_HEADER: u64 = 64
+
+pub struct PlexResponse {
+    pub status: u16,
+    pub body: str,
+}
+
+pub struct PlexRequest {
+    pub token: Option<str> = .None,
+    pub query: Vec<nuvio.servers.QueryPair> = [],
+    pub extra_headers: Vec<nuvio.servers.Header> = [],
+    /// Ask for the first byte only; the body is not used.
+    pub first_byte_only: bool = false,
+    pub accepted: Vec<u16> = [],
+}
+
+/// This computer as Plex knows it: the account sync device id and the app version.
+pub struct PlexClient {
+    pub client_id: str,
+    pub version: str,
+}
+
+pub fn PlexClient.headers(c: PlexClient) -> Vec<nuvio.servers.Header> {
+    let platform = "Windows"
+    let end = std.num.min(c.version.len(), MAX_HEADER)
+    let version = if c.version.is_char_boundary(end) { c.version[0..end].clone() } else { c.version.clone() }
+    [
+        nuvio.servers.header("X-Plex-Product", PRODUCT),
+        nuvio.servers.header("X-Plex-Version", version),
+        nuvio.servers.header("X-Plex-Client-Identifier", c.client_id),
+        nuvio.servers.header("X-Plex-Platform", platform),
+        nuvio.servers.header("X-Plex-Device", platform),
+        nuvio.servers.header("X-Plex-Device-Name", "$PRODUCT on $platform"),
+        nuvio.servers.header("X-Plex-Provides", "player"),
+    ]
+}
+
+pub fn PlexClient.execute(c: PlexClient, method: http.Method, base_url: str, path: str, move options: PlexRequest) -> PlexResponse needs { http.Client } fails { nuvio.servers.ServerException } {
+    let url = try {
+        nuvio.servers.build_url(base_url, path, options.query.clone())?
+    } catch {
+        _ => fail nuvio.servers.ServerException.new(.NotFound, .None)
+    }
+    let headers: Vec<nuvio.servers.Header> = [nuvio.servers.header("Accept", "application/json")]
+    for h in c.headers() {
+        headers.push(nuvio.servers.header(h.name, nuvio.servers.header_value(h.value)))
+    }
+    for h in options.extra_headers {
+        headers.push(nuvio.servers.header(h.name, nuvio.servers.header_value(h.value)))
+    }
+    if options.token is .Some(token) {
+        headers.push(nuvio.servers.header(TOKEN_HEADER, nuvio.servers.header_value(token)))
+    }
+    if options.first_byte_only {
+        headers.push(nuvio.servers.header("Range", "bytes=0-0"))
+    }
+    let response = nuvio.servers.send_request(method, url, headers, .None)?
+    let status = response.status
+    if (status >= 200 && status < 300) || options.accepted.contains(status) {
+        return PlexResponse { status, body: response.body.clone() }
+    }
+    fail nuvio.servers.ServerException.new(nuvio.servers.mediabrowser.server_failure_for(status), .Some("HTTP $status"))
+}
