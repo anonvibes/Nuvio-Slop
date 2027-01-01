@@ -1,0 +1,27 @@
+namespace nuvio.home
+
+// Port of CatalogPaginationStateTest.
+
+test "pagination advances and stops after repeated duplicate pages" {
+    let a = next_catalog_pagination_state(true, 11, CatalogPage { raw_item_count: 17, next_skip: .Some(28) }, true, 0)
+    assert a == CatalogPaginationState { next_skip: .Some(28), consecutive_duplicate_pages: 0 }
+    let b = next_catalog_pagination_state(true, 45, CatalogPage { raw_item_count: 18, next_skip: .Some(63) }, false, 0)
+    assert b == CatalogPaginationState { next_skip: .Some(63), consecutive_duplicate_pages: 1 }
+    let c = next_catalog_pagination_state(true, 81, CatalogPage { raw_item_count: 18, next_skip: .Some(99) }, false, 2)
+    assert c == CatalogPaginationState { next_skip: .None, consecutive_duplicate_pages: 3 }
+}
+
+test "pagination support reads both forms of the skip extra" {
+    let catalog = std.json.decode<nuvio.content.AddonCatalog>("{\"type\":\"movie\",\"id\":\"popular\",\"name\":\"Popular\"}")?
+    assert !supports_pagination(catalog)
+    catalog.extra = [std.json.decode<nuvio.content.AddonExtraProperty>("{\"name\":\"Skip\"}")?]
+    assert supports_pagination(catalog)
+    catalog.extra = []
+    catalog.extra_required = [" skip "]
+    assert supports_pagination(catalog)
+}
+
+test "catalog urls carry search genre and skip" {
+    assert build_catalog_url("https://a.invalid/manifest.json", "movie", "top", .Some("Sci Fi"), .None, .Some(100)) == "https://a.invalid/catalog/movie/top/genre=Sci%20Fi&skip=100.json"
+    assert build_catalog_url("https://a.invalid/manifest.json", "movie", "top", .None, .None, .Some(0)) == "https://a.invalid/catalog/movie/top.json"
+}

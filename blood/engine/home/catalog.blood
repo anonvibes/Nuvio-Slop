@@ -1,0 +1,128 @@
+namespace nuvio.home
+
+// features/catalog: CatalogTarget.kt, CatalogData.kt, CatalogModels.kt, CatalogRepository.kt (pure parts).
+
+pub const CATALOG_PAGE_SIZE: i32 = 100
+const DUPLICATE_CATALOG_PAGE_ADVANCE_LIMIT: i32 = 3
+
+@derive(std.Eq)
+pub enum CatalogTarget {
+    Addon { manifest_url: str, content_type: str, catalog_id: str, genre: Option<str>, paginates: bool },
+    /// A Watched-tab row opened full screen: content_type is "movie" or "series".
+    /// `sort_option` holds the `LibraryWatchedSortOption` name until the library area has the type.
+    Watched { content_type: str, sort_option: str },
+    Server { connection_id: str, library_id: Option<str>, content_type: str, collection_id: Option<str> },
+}
+
+pub fn CatalogTarget.content_type(t: CatalogTarget) -> str {
+    match t {
+        .Addon { content_type, .. } => content_type.clone(),
+        .Watched { content_type, .. } => content_type.clone(),
+        .Server { content_type, .. } => content_type.clone(),
+    }
+}
+
+pub fn CatalogTarget.supports_pagination(t: CatalogTarget) -> bool {
+    match t {
+        .Addon { paginates, .. } => paginates,
+        .Watched { .. } => false,
+        .Server { .. } => true,
+    }
+}
+
+@derive(std.Eq)
+pub struct CatalogPage {
+    pub items: Vec<MetaPreview> = []
+    pub raw_item_count: i32
+    pub next_skip: Option<i32>
+}
+
+@derive(std.Eq)
+pub struct CatalogPaginationState {
+    pub next_skip: Option<i32>
+    pub consecutive_duplicate_pages: i32
+}
+
+@derive(std.Eq)
+pub struct CatalogUiState {
+    pub items: Vec<MetaPreview> = []
+    pub is_loading: bool = false
+    pub next_skip: Option<i32> = .None
+    pub consecutive_duplicate_pages: i32 = 0
+    pub error_message: Option<str> = .None
+}
+
+pub fn CatalogUiState.can_load_more(s: CatalogUiState) -> bool {
+    s.next_skip.is_some()
+}
+
+pub fn build_catalog_url(manifest_url: str, type_: str, catalog_id: str, genre: Option<str>, search: Option<str>, skip: Option<i32>) -> str {
+    let parts: Vec<str> = []
+    if search is .Some(v) && !nuvio.content.is_blank(v) {
+        parts.push("search=${nuvio.content.encode_addon_path_segment(v)}")
+    }
+    if genre is .Some(v) && !nuvio.content.is_blank(v) {
+        parts.push("genre=${nuvio.content.encode_addon_path_segment(v)}")
+    }
+    if skip is .Some(n) && n > 0 { parts.push("skip=$n") }
+    let extra = std.text.join(parts, "&")
+    let segment: Option<str> = if extra.is_empty() { .None } else { .Some(extra.clone()) }
+    nuvio.content.build_addon_resource_url(manifest_url, "catalog", type_, catalog_id, segment)
+}
+
+/// Kotlin `AddonCatalog.supportsPagination()`.
+pub fn supports_pagination(catalog: nuvio.content.AddonCatalog) -> bool {
+    for p in catalog.extra {
+        if std.text.eq_ignore_ascii_case(nuvio.content.uni_trim(p.name), "skip") { return true }
+    }
+    for n in catalog.extra_required {
+        if std.text.eq_ignore_ascii_case(nuvio.content.uni_trim(n), "skip") { return true }
+    }
+    false
+}
+
+fn add_saturating(a: i32, b: i32) -> i32 {
+    let sum = a.to_i64() + b.to_i64()
+    if sum > 2147483647 { 2147483647 } else if sum < -2147483648 { -2147483648 } else { sum.to_i32() }
+}
+
+pub fn next_catalog_pagination_state(
+    paginates: bool,
+    requested_skip: i32,
+    page: CatalogPage,
+    loaded_new_items: bool,
+    consecutive_duplicate_pages: i32,
+) -> CatalogPaginationState {
+    let stop = CatalogPaginationState { next_skip: .None, consecutive_duplicate_pages: 0 }
+    if !paginates || page.raw_item_count <= 0 { return stop }
+    let .Some(next_skip) = page.next_skip else { return stop }
+    if loaded_new_items {
+        return CatalogPaginationState { next_skip: .Some(next_skip), consecutive_duplicate_pages: 0 }
+    }
+    let duplicates = consecutive_duplicate_pages + 1
+    let step: i32 = if page.raw_item_count > 1 { page.raw_item_count } else { 1 }
+    let advanced: i32 = if next_skip > requested_skip { next_skip } else { add_saturating(requested_skip, step) }
+    if duplicates < DUPLICATE_CATALOG_PAGE_ADVANCE_LIMIT && advanced > requested_skip {
+        CatalogPaginationState { next_skip: .Some(advanced), consecutive_duplicate_pages: duplicates }
+    } else {
+        CatalogPaginationState { next_skip: .None, consecutive_duplicate_pages: duplicates }
+    }
+}
+
+pub fn merge_catalog_items(existing: [MetaPreview], incoming: [MetaPreview]) -> Vec<MetaPreview> {
+    let out: Vec<MetaPreview> = []
+    let seen: Set<str> = []
+    for item in existing {
+        out.push(item.clone())
+        seen.insert(item.stable_key())
+    }
+    for item in incoming {
+        if seen.insert(item.stable_key()) { out.push(item.clone()) }
+    }
+    out
+}
+
+pub fn dedupe_catalog_items(items: [MetaPreview]) -> Vec<MetaPreview> {
+    let none: Vec<MetaPreview> = []
+    merge_catalog_items(none, items)
+}

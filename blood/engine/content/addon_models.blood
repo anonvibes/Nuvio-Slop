@@ -142,34 +142,6 @@ pub struct ManagedAddon {
     pub error_message: Option<str> = .None
 }
 
-pub fn ManagedAddon.clone_addon(a: ManagedAddon) -> ManagedAddon {
-    let manifest: Option<AddonManifest> = match a.manifest {
-        .Some(m) => .Some(clone_manifest(m)),
-        .None => .None,
-    }
-    ManagedAddon {
-        manifest_url: a.manifest_url.clone(),
-        manifest,
-        user_set_name: a.user_set_name.clone(),
-        enabled: a.enabled,
-        is_refreshing: a.is_refreshing,
-        error_message: a.error_message.clone(),
-    }
-}
-
-/// A deep copy by way of the JSON form, which carries every field.
-pub fn clone_manifest(m: AddonManifest) -> AddonManifest {
-    let r = try std.json.decode<AddonManifest>(std.json.encode(m))
-    match move r {
-        .Ok(v) => v,
-        .Err(_) => empty_manifest(),
-    }
-}
-
-fn empty_manifest() -> AddonManifest {
-    AddonManifest { id: "", name: "", description: "", version: "", logo_url: .None, resources: [], types: [], transport_url: "" }
-}
-
 pub fn ManagedAddon.is_active(a: ManagedAddon) -> bool {
     a.enabled && a.manifest.is_some()
 }
@@ -221,14 +193,10 @@ pub struct AddonRow {
     pub sort_order: i32 = 0
 }
 
-pub fn AddonRow.clone_row(r: AddonRow) -> AddonRow {
-    AddonRow { url: r.url.clone(), name: r.name.clone(), enabled: r.enabled, sort_order: r.sort_order }
-}
-
 pub fn enabled_addons(addons: [ManagedAddon]) -> Vec<ManagedAddon> {
     let out: Vec<ManagedAddon> = []
     for a in addons {
-        if a.enabled { out.push(a.clone_addon()) }
+        if a.enabled { out.push(a.clone()) }
     }
     out
 }

@@ -1,0 +1,182 @@
+namespace nuvio.content
+
+// MetaDetailsModels.kt, PersonDetail.kt, EpisodeRatingsVisibility.kt.
+
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "SCREAMING_SNAKE_CASE")
+pub enum MoreLikeThisSource { Tmdb, Simkl }
+
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "camelCase")
+pub struct MetaExternalRating {
+    pub source: str
+    pub value: f64
+    pub is_certified: bool = false
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "camelCase")
+pub struct MetaTrailer {
+    pub id: str
+    pub key: str
+    pub name: str
+    pub site: str
+    pub size: Option<i32>
+    @std.Json(rename: "type")
+    pub type_: str = "Trailer"
+    pub official: bool = false
+    pub published_at: Option<str>
+    pub season_number: Option<i32>
+    pub display_name: Option<str>
+    @std.Json(rename: "iso6391")
+    pub iso6391: Option<str>
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "camelCase")
+pub struct MetaPerson {
+    pub name: str
+    pub role: Option<str>
+    pub photo: Option<str>
+    pub tmdb_id: Option<i32>
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "camelCase")
+pub struct MetaCompany {
+    pub name: str
+    pub logo: Option<str>
+    pub tmdb_id: Option<i32>
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "camelCase")
+pub struct MetaLink {
+    pub name: str
+    pub category: str
+    pub url: str
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "camelCase")
+pub struct MetaVideo {
+    pub id: str
+    pub title: str
+    pub released: Option<str>
+    pub available: bool = true
+    pub thumbnail: Option<str>
+    pub season_poster: Option<str>
+    pub season: Option<i32>
+    pub episode: Option<i32>
+    pub overview: Option<str>
+    pub runtime: Option<i32>
+    pub rating: Option<f64>
+    /// `Vec<StreamItem>` in Rust; kept as read until the streams area has the type.
+    pub streams: Vec<std.json.Value> = []
+    pub imdb_id: Option<str>
+    pub imdb_season: Option<i32>
+    pub imdb_episode: Option<i32>
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "camelCase")
+pub struct MetaReleaseWindow {
+    pub theatrical: Option<str>
+    pub digital: Option<str>
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "camelCase")
+pub struct MetaDetails {
+    pub id: str
+    @std.Json(rename: "type")
+    pub type_: str
+    pub name: str
+    pub imdb_id: Option<str> = .None
+    pub poster: Option<str> = .None
+    pub background: Option<str> = .None
+    pub logo: Option<str> = .None
+    pub description: Option<str> = .None
+    pub release_info: Option<str> = .None
+    pub last_air_date: Option<str> = .None
+    pub released: Option<str> = .None
+    pub tmdb_release_window: Option<MetaReleaseWindow> = .None
+    pub status: Option<str> = .None
+    pub imdb_rating: Option<str> = .None
+    pub age_rating: Option<str> = .None
+    pub runtime: Option<str> = .None
+    pub external_ratings: Vec<MetaExternalRating> = []
+    pub genres: Vec<str> = []
+    pub director: Vec<str> = []
+    pub writer: Vec<str> = []
+    pub cast: Vec<MetaPerson> = []
+    pub production_companies: Vec<MetaCompany> = []
+    pub networks: Vec<MetaCompany> = []
+    pub country: Option<str> = .None
+    pub awards: Option<str> = .None
+    pub language: Option<str> = .None
+    pub website: Option<str> = .None
+    pub has_scheduled_videos: bool = false
+    pub default_video_id: Option<str> = .None
+    pub more_like_this: Vec<nuvio.home.MetaPreview> = []
+    pub more_like_this_source: Option<MoreLikeThisSource> = .None
+    pub collection_name: Option<str> = .None
+    pub collection_items: Vec<nuvio.home.MetaPreview> = []
+    pub trailers: Vec<MetaTrailer> = []
+    pub links: Vec<MetaLink> = []
+    /// `BTreeMap<i32, String>` in Rust: whoever fills it inserts in season order.
+    pub season_posters: Map<str, str> = []
+    pub videos: Vec<MetaVideo> = []
+}
+
+@derive(std.Json, std.Eq, Copy)
+@std.Json(rename_all: "SCREAMING_SNAKE_CASE")
+pub enum MetaDetailsSection { Details, Production, Cast, Trailers, Collection, MoreLikeThis }
+
+@derive(std.Eq)
+pub struct MetaDetailsUiState {
+    pub is_loading: bool = false
+    pub meta: Option<MetaDetails> = .None
+    pub error_message: Option<str> = .None
+    /// `BTreeSet` in Rust: kept in the enum's order by whoever fills it.
+    pub loading_sections: Vec<MetaDetailsSection> = []
+}
+
+@derive(std.Json, std.Eq, Copy)
+@std.Json(rename_all: "SCREAMING_SNAKE_CASE")
+pub enum MetaReleaseState { Unreleased, InCinemas, Released }
+
+@derive(std.Json, std.Eq, Copy)
+@std.Json(rename_all: "SCREAMING_SNAKE_CASE")
+pub enum EpisodeRatingsVisibility { ShowAll, HideEpisodes, HideUnwatchedEpisodes }
+
+pub fn EpisodeRatingsVisibility.name(v: EpisodeRatingsVisibility) -> str {
+    match v {
+        .ShowAll => "SHOW_ALL",
+        .HideEpisodes => "HIDE_EPISODES",
+        .HideUnwatchedEpisodes => "HIDE_UNWATCHED_EPISODES",
+    }
+}
+
+pub fn EpisodeRatingsVisibility.parse(value: str) -> EpisodeRatingsVisibility {
+    match value {
+        "HIDE_EPISODES" => .HideEpisodes,
+        "HIDE_UNWATCHED_EPISODES" => .HideUnwatchedEpisodes,
+        _ => .ShowAll,
+    }
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "camelCase")
+pub struct PersonDetail {
+    pub tmdb_id: i32
+    pub name: str
+    pub biography: Option<str>
+    pub birthday: Option<str>
+    pub deathday: Option<str>
+    pub place_of_birth: Option<str>
+    pub profile_photo: Option<str>
+    pub known_for: Option<str>
+    pub movie_credits: Vec<nuvio.home.MetaPreview>
+    pub tv_credits: Vec<nuvio.home.MetaPreview>
+}

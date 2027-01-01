@@ -1,0 +1,78 @@
+namespace nuvio.home
+
+// Ports of HomeCatalogParserTest (the parts that need no clock) and of the hero/catalog helpers.
+
+fn preview_keys(items: [MetaPreview]) -> str {
+    let keys: Vec<str> = []
+    for i in items {
+        keys.push(i.stable_key())
+    }
+    std.text.join(keys, ",")
+}
+
+test "repeated metas are dropped but still counted" {
+    let payload = "{\"metas\":[{\"id\":\"mal:62516\",\"type\":\"series\",\"name\":\"A\"},{\"id\":\"mal:62516\",\"type\":\"series\",\"name\":\"A duplicate\"},{\"id\":\"mal:1\",\"type\":\"movie\",\"name\":\"B\"}]}"
+    let result = parse_catalog_response(payload, .None)?
+    assert result.raw_item_count == 3
+    assert preview_keys(result.items) == "series:mal:62516,movie:mal:1"
+    assert result.items[0].name == "A"
+}
+
+test "the item cap keeps the raw count" {
+    let payload = "{\"metas\":[{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"One\"},{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"One duplicate\"},{\"id\":\"tt2\",\"type\":\"movie\",\"name\":\"Two\"},{\"id\":\"tt3\",\"type\":\"movie\",\"name\":\"Three\"}]}"
+    let result = parse_catalog_response(payload, .Some(2))?
+    assert result.raw_item_count == 4
+    assert preview_keys(result.items) == "movie:tt1,movie:tt2"
+}
+
+test "release date and addon landscape poster are kept" {
+    let payload = "{\"metas\":[{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"Future Movie\",\"releaseInfo\":\"2027\",\"released\":\"2027-05-12T00:00:00.000Z\",\"landscapePoster\":\"https://img/landscape-1.jpg\"}]}"
+    let result = parse_catalog_response(payload, .None)?
+    let item = result.items[0].clone()
+    assert item.release_info == .Some("2027")
+    assert item.raw_release_date == .Some("2027-05-12T00:00:00.000Z")
+    assert item.landscape_poster == .Some("https://img/landscape-1.jpg")
+    assert item.banner == .Some("https://img/landscape-1.jpg")
+}
+
+test "a preview writes the same json as the rust engine" {
+    let item = MetaPreview { id: "tt1", type_: "movie", name: "One" }
+    assert std.json.encode(item) == "{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"One\",\"poster\":null,\"banner\":null,\"logo\":null,\"posterShape\":\"Poster\",\"description\":null,\"releaseInfo\":null,\"rawReleaseDate\":null,\"popularity\":null,\"voteCount\":null,\"imdbRating\":null,\"genres\":[],\"rawPosterUrl\":null,\"landscapePoster\":null,\"rawLandscapePosterUrl\":null,\"runtime\":null,\"status\":null,\"ageRating\":null,\"language\":null,\"externalRatings\":[]}"
+    let back = std.json.decode<MetaPreview>("{\"id\":\"a\",\"type\":\"tv\",\"name\":\"n\"}")?
+    assert back.poster_shape == .Poster
+}
+
+test "meta details round trip" {
+    let d = std.json.decode<nuvio.content.MetaDetails>("{\"id\":\"tt1\",\"type\":\"series\",\"name\":\"S\",\"seasonPosters\":{\"2\":\"b\",\"10\":\"j\"},\"moreLikeThisSource\":\"SIMKL\",\"videos\":[{\"id\":\"v\",\"title\":\"E\",\"streams\":[{\"url\":\"u\"}]}]}")?
+    let text = std.json.encode(d)
+    assert text.contains("\"seasonPosters\":{\"2\":\"b\",\"10\":\"j\"}")
+    assert text.contains("\"moreLikeThisSource\":\"SIMKL\"")
+    assert text.contains("\"streams\":[{\"url\":\"u\"}]")
+    let hero = HomeHeroMeta { details: .Some(d.clone()) }
+    let item = MetaPreview { id: "tt1", type_: "series", name: "S", runtime: .Some("1h") }
+    assert with_hero_meta(item, hero).runtime == .Some("1h")
+}
+
+test "media type labels" {
+    assert media_type_label(" Movie ") == "Movies"
+    assert media_type_label("éxtra") == "Éxtra"
+    assert media_type_label("") == ""
+}
+
+test "catalog definitions and their signature" {
+    let manifest = std.json.decode<nuvio.content.AddonManifest>("{\"id\":\"a\",\"name\":\"A\",\"description\":\"\",\"version\":\"1\",\"resources\":[],\"types\":[\"movie\"],\"catalogs\":[{\"type\":\"movie\",\"id\":\"top\",\"name\":\"Top\"},{\"type\":\"movie\",\"id\":\"find\",\"name\":\"Find\",\"extraRequired\":[\"search\"]}],\"transportUrl\":\"u\"}")?
+    let addons: Vec<nuvio.content.ManagedAddon> = [nuvio.content.ManagedAddon { manifest_url: "u", manifest: .Some(move manifest) }]
+    let rows = build_home_catalog_definitions(addons)
+    assert rows.len() == 1
+    assert rows[0].key == "a:movie:top"
+    assert rows[0].default_title == "Top - Movies"
+    assert rows[0].title_for(false) == "Top"
+    assert build_addon_catalog_refresh_signature(addons).len() == 1
+}
+
+test "the signature hash matches an independent calculation" {
+    let h: i64 = SIGNATURE_SEED
+    signature_text(mut h, "a\u{1F600}é")
+    signature_number(mut h, .None)
+    assert signature_value(h) == "bff229d5c27dae3a"
+}

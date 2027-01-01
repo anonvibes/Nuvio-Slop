@@ -1,0 +1,390 @@
+namespace nuvio.home
+
+// HomeModels.kt, ReleaseInfoUtils.kt, HomeCatalogParser.kt, HomeCatalogDefinitions.kt,
+// HomeHeroMetaRepository.kt models.
+
+@derive(std.Json, std.Eq, Copy)
+pub enum PosterShape { Poster, Square, Landscape }
+
+/// Kotlin `String?.toPosterShape()`.
+pub fn to_poster_shape(value: Option<str>) -> PosterShape {
+    let .Some(v) = value else { return .Poster }
+    let low = v.lower()
+    if low == "square" { .Square } else if low == "landscape" { .Landscape } else { .Poster }
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "camelCase")
+pub struct MetaPreview {
+    pub id: str
+    @std.Json(rename: "type")
+    pub type_: str
+    pub name: str
+    pub poster: Option<str> = .None
+    pub banner: Option<str> = .None
+    pub logo: Option<str> = .None
+    pub poster_shape: PosterShape = .Poster
+    pub description: Option<str> = .None
+    pub release_info: Option<str> = .None
+    pub raw_release_date: Option<str> = .None
+    pub popularity: Option<f64> = .None
+    pub vote_count: Option<i32> = .None
+    pub imdb_rating: Option<str> = .None
+    pub genres: Vec<str> = []
+    pub raw_poster_url: Option<str> = .None
+    pub landscape_poster: Option<str> = .None
+    pub raw_landscape_poster_url: Option<str> = .None
+    pub runtime: Option<str> = .None
+    pub status: Option<str> = .None
+    pub age_rating: Option<str> = .None
+    pub language: Option<str> = .None
+    pub external_ratings: Vec<nuvio.content.MetaExternalRating> = []
+}
+
+/// Kotlin `MetaPreview.stableKey()`.
+pub fn MetaPreview.stable_key(m: MetaPreview) -> str {
+    "${m.type_}:${m.id}"
+}
+
+@derive(std.Eq)
+pub struct HomeCatalogSection {
+    pub key: str
+    pub title: str
+    pub subtitle: str
+    pub addon_name: str
+    pub target: CatalogTarget
+    pub items: Vec<MetaPreview>
+    pub available_item_count: i32
+    pub has_more: bool
+}
+
+@derive(std.Eq)
+pub struct HomeUiState {
+    pub is_loading: bool = false
+    pub hero_items: Vec<MetaPreview> = []
+    pub sections: Vec<HomeCatalogSection> = []
+    pub error_message: Option<str> = .None
+}
+
+// HomeCatalogParser.kt
+
+@derive(std.Eq)
+pub struct ParsedCatalogResponse {
+    pub items: Vec<MetaPreview>
+    pub raw_item_count: i32
+}
+
+pub struct CatalogParseError {
+    pub message: str
+}
+
+fn catalog_text(meta: std.json.Value, name: str) -> Option<str> {
+    nuvio.content.json_string(meta, name)
+}
+
+fn catalog_filled(meta: std.json.Value, name: str) -> Option<str> {
+    let .Some(v) = catalog_text(meta, name) else { return .None }
+    if nuvio.content.is_blank(v) { return .None }
+    .Some(v.clone())
+}
+
+fn catalog_trimmed(meta: std.json.Value, name: str) -> Option<str> {
+    let .Some(v) = catalog_text(meta, name) else { return .None }
+    let t = nuvio.content.uni_trim(v)
+    if t.is_empty() { return .None }
+    .Some(t.clone())
+}
+
+pub fn parse_catalog_response(payload: str, max_items: Option<i32>) -> ParsedCatalogResponse fails { CatalogParseError } {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(payload)
+    let .Some(root) = parsed else { fail CatalogParseError { message: "Catalog response is not valid JSON" } }
+    if !root.is_object() { fail CatalogParseError { message: "Catalog response is not an object" } }
+    let metas = nuvio.content.json_array(root, "metas")
+    let items: Vec<MetaPreview> = []
+    let seen: Set<str> = []
+    for meta in metas {
+        if max_items is .Some(max) && items.len().to_i64() >= max.to_i64() { break }
+        if !meta.is_object() { continue }
+        let .Some(id) = catalog_filled(meta, "id") else { continue }
+        let .Some(type_) = catalog_filled(meta, "type") else { continue }
+        let .Some(name) = catalog_filled(meta, "name") else { continue }
+        let landscape_poster = catalog_filled(meta, "landscapePoster")
+        let banner = catalog_text(meta, "banner")
+        if banner.is_none() { banner = catalog_text(meta, "background") }
+        if banner.is_none() { banner = landscape_poster.clone() }
+        let genres: Vec<str> = []
+        for g in nuvio.content.json_array(meta, "genres") {
+            if nuvio.content.content(g) is .Some(v) && !nuvio.content.is_blank(v) { genres.push(v.clone()) }
+        }
+        let item = MetaPreview {
+            id: id.clone(),
+            type_: type_.clone(),
+            name: name.clone(),
+            poster: catalog_text(meta, "poster"),
+            banner: banner.clone(),
+            logo: catalog_text(meta, "logo"),
+            poster_shape: to_poster_shape(catalog_text(meta, "posterShape")),
+            description: catalog_text(meta, "description"),
+            release_info: catalog_text(meta, "releaseInfo"),
+            raw_release_date: catalog_text(meta, "released"),
+            imdb_rating: catalog_text(meta, "imdbRating"),
+            genres: genres.clone(),
+            landscape_poster: landscape_poster.clone(),
+            runtime: catalog_trimmed(meta, "runtime"),
+            status: catalog_trimmed(meta, "status"),
+        }
+        if seen.insert(item.stable_key()) { items.push(item.clone()) }
+    }
+    ParsedCatalogResponse { items: items.clone(), raw_item_count: metas.len().to_i64().to_i32() }
+}
+
+// HomeCatalogDefinitions.kt
+
+@derive(std.Eq)
+pub struct HomeCatalogDefinition {
+    pub key: str
+    pub default_title: str
+    pub catalog_name: str
+    pub addon_name: str
+    pub manifest_url: str
+    pub type_: str
+    pub catalog_id: str
+    pub supports_pagination: bool
+    pub descriptor_signature: str
+    pub server_connection_id: Option<str> = .None
+    pub genre: Option<str> = .None
+}
+
+pub fn HomeCatalogDefinition.cache_key(d: HomeCatalogDefinition) -> str {
+    "${d.key}|${d.descriptor_signature}"
+}
+
+pub fn HomeCatalogDefinition.title_for(d: HomeCatalogDefinition, show_catalog_type: bool) -> str {
+    if show_catalog_type { d.default_title.clone() } else { d.catalog_name.clone() }
+}
+
+pub fn build_addon_catalog_refresh_signature(addons: [nuvio.content.ManagedAddon]) -> Vec<str> {
+    let out: Vec<str> = []
+    for addon in addons {
+        if !addon.enabled { continue }
+        let h: i64 = SIGNATURE_SEED
+        signature_addon(mut h, addon)
+        if addon.manifest is .Some(manifest) {
+            signature_manifest(mut h, manifest)
+            for c in manifest.catalogs {
+                signature_catalog(mut h, c)
+            }
+        }
+        out.push(signature_value(h))
+    }
+    out.sort()
+    out
+}
+
+/// Add-on catalogs only; the media servers' rows are appended by whoever has them.
+pub fn build_home_catalog_definitions(addons: [nuvio.content.ManagedAddon]) -> Vec<HomeCatalogDefinition> {
+    let seen: Set<str> = []
+    let out: Vec<HomeCatalogDefinition> = []
+    for addon in addons {
+        if !addon.enabled { continue }
+        let .Some(manifest) = addon.manifest else { continue }
+        for catalog in manifest.catalogs {
+            if !should_show_on_home(catalog) { continue }
+            let key = "${manifest.id}:${catalog.type_}:${catalog.id}"
+            if !seen.insert(key.clone()) { continue }
+            let h: i64 = SIGNATURE_SEED
+            // Only what changes the fetched rows belongs here (not the display name or refresh state).
+            signature_text(mut h, addon.manifest_url)
+            signature_manifest(mut h, manifest)
+            signature_catalog(mut h, catalog)
+            out.push(HomeCatalogDefinition {
+                key: key.clone(),
+                default_title: "${catalog.name} - ${media_type_label(catalog.type_)}",
+                catalog_name: catalog.name.clone(),
+                addon_name: addon.display_title(),
+                manifest_url: addon.manifest_url.clone(),
+                type_: catalog.type_.clone(),
+                catalog_id: catalog.id.clone(),
+                supports_pagination: supports_pagination(catalog),
+                descriptor_signature: signature_value(h),
+                genre: catalog.required_genre_default(),
+            })
+        }
+    }
+    out
+}
+
+/// Kotlin `AddonCatalog.shouldShowOnHome()` (HomeCatalogEligibility.kt).
+pub fn should_show_on_home(catalog: nuvio.content.AddonCatalog) -> bool {
+    if catalog.is_search_only_catalog() { return false }
+    match catalog.show_in_home {
+        .Some(v) => v,
+        .None => catalog.can_be_requested_with(catalog.required_genre_default()),
+    }
+}
+
+pub fn media_type_label(value: str) -> str {
+    let low = nuvio.content.uni_trim(value).lower()
+    match low {
+        "movie" => "Movies",
+        "series" => "Series",
+        "anime" => "Anime",
+        "channel" => "Channels",
+        "tv" => "TV",
+        _ => capitalized(value),
+    }
+}
+
+fn capitalized(value: str) -> str {
+    for c in value.chars() {
+        let u: u32 = c
+        let width: u64 = if u < 128 { 1 } else if u < 2048 { 2 } else if u < 65536 { 3 } else { 4 }
+        let head = value[0..width].upper()
+        head.push(value[width..value.len()])
+        return head.clone()
+    }
+    ""
+}
+
+// FNV-1a over UTF-16 units, as in Kotlin's CatalogDescriptorSignature.
+
+const SIGNATURE_SEED: i64 = -3750763034362895579
+
+fn signature_mix(mut h: i64, value: i64) {
+    h = (h ^ value).wrapping_mul(1099511628211)
+}
+
+fn signature_text(mut h: i64, text: str) {
+    let units: Vec<u32> = []
+    for c in text.chars() {
+        let u: u32 = c
+        if u < 65536 {
+            units.push(u)
+        } else {
+            let v = u - 65536
+            units.push(55296 + v / 1024)
+            units.push(56320 + v % 1024)
+        }
+    }
+    signature_mix(mut h, units.len().to_i64())
+    for unit in units {
+        signature_mix(mut h, unit.to_u64().to_i64())
+    }
+}
+
+fn signature_optional(mut h: i64, value: Option<str>) {
+    match value {
+        .Some(v) => signature_text(mut h, v),
+        .None => signature_text(mut h, ""),
+    }
+}
+
+fn signature_texts(mut h: i64, values: [str]) {
+    for v in values {
+        signature_text(mut h, v)
+    }
+}
+
+fn signature_flag(mut h: i64, value: bool) {
+    let n: i64 = if value { 1 } else { 0 }
+    signature_mix(mut h, n)
+}
+
+fn signature_number(mut h: i64, value: Option<i32>) {
+    let n: i64 = match value {
+        .Some(v) => v.to_i64(),
+        .None => -2147483648,
+    }
+    signature_mix(mut h, n)
+}
+
+fn signature_addon(mut h: i64, addon: nuvio.content.ManagedAddon) {
+    signature_flag(mut h, addon.enabled)
+    signature_text(mut h, addon.manifest_url)
+}
+
+fn signature_manifest(mut h: i64, manifest: nuvio.content.AddonManifest) {
+    signature_text(mut h, manifest.id)
+    signature_text(mut h, manifest.name)
+    signature_text(mut h, manifest.version)
+    signature_text(mut h, manifest.description)
+    signature_optional(mut h, manifest.logo_url)
+    signature_text(mut h, manifest.transport_url)
+    signature_texts(mut h, manifest.types)
+    signature_texts(mut h, manifest.id_prefixes)
+    for resource in manifest.resources {
+        signature_text(mut h, resource.name)
+        signature_texts(mut h, resource.types)
+        signature_texts(mut h, resource.id_prefixes)
+    }
+    signature_flag(mut h, manifest.behavior_hints.configurable)
+    signature_flag(mut h, manifest.behavior_hints.configuration_required)
+    signature_flag(mut h, manifest.behavior_hints.adult)
+    signature_flag(mut h, manifest.behavior_hints.p2p)
+}
+
+fn signature_catalog(mut h: i64, catalog: nuvio.content.AddonCatalog) {
+    signature_text(mut h, catalog.type_)
+    signature_text(mut h, catalog.id)
+    signature_text(mut h, catalog.name)
+    signature_flag(mut h, supports_pagination(catalog))
+    for extra in catalog.extra {
+        signature_text(mut h, extra.name)
+        signature_flag(mut h, extra.is_required)
+        signature_texts(mut h, extra.options)
+        signature_number(mut h, extra.options_limit)
+        signature_optional(mut h, extra.default_value)
+    }
+    signature_texts(mut h, catalog.extra_required)
+    let shown: Option<i32> = match catalog.show_in_home {
+        .Some(v) => {
+            let n: i32 = if v { 1 } else { 0 }
+            .Some(n)
+        },
+        .None => .None,
+    }
+    signature_number(mut h, shown)
+}
+
+fn signature_value(h: i64) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let started = false
+    let last: i64 = 15
+    for i in 0..last + 1 {
+        let d = ((h >> (60 - i * 4)) & 15).to_u64()
+        if d != 0 || started || i == last {
+            started = true
+            out.push(digits[d..d + 1])
+        }
+    }
+    out
+}
+
+// HomeHeroMetaRepository.kt
+
+@derive(std.Eq)
+pub struct HomeHeroMeta {
+    pub details: Option<nuvio.content.MetaDetails> = .None
+    pub ratings: Vec<nuvio.content.MetaExternalRating> = []
+}
+
+fn hero_text(value: Option<str>, fallback: Option<str>) -> Option<str> {
+    if value is .Some(v) && !nuvio.content.is_blank(v) { return .Some(v.clone()) }
+    fallback.clone()
+}
+
+/// Kotlin `MetaPreview.withHeroMeta(meta)`.
+pub fn with_hero_meta(item: MetaPreview, meta: HomeHeroMeta) -> MetaPreview {
+    let out = item.clone()
+    if meta.details is .Some(d) {
+        if !d.genres.is_empty() { out.genres = d.genres.clone() }
+        out.imdb_rating = hero_text(d.imdb_rating, item.imdb_rating)
+        out.runtime = hero_text(d.runtime, item.runtime)
+        out.status = hero_text(d.status, item.status)
+        out.age_rating = hero_text(d.age_rating, item.age_rating)
+        out.language = hero_text(d.language, item.language)
+    }
+    out.external_ratings = meta.ratings.clone()
+    out
+}
