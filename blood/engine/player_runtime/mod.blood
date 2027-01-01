@@ -2,7 +2,7 @@ namespace nuvio.player_runtime
 
 // Port of mod.rs and the shared types of session.rs. Calls into the native player go through the
 // `Player` service; the native area provides the layer (over `nuvio.native.PlayerSession`). The player's
-// snapshot is `PlayerPlaybackSnapshot` (player_models), its events `nuvio.native.PlayerEvent`.
+// snapshot is `nuvio.native.PlaybackSnapshot`, its events `nuvio.native.PlayerEvent`.
 
 /// PlayerScreenSupport.kt
 pub const PLAYBACK_PROGRESS_PERSIST_INTERVAL_MS: i64 = 60000

@@ -2,12 +2,12 @@ namespace nuvio.player_runtime
 
 // The snapshot, scrub, seek-resume, picture size and startup language cases of session.rs.
 
-fn buffering(position_ms: i64) -> PlayerPlaybackSnapshot {
-    PlayerPlaybackSnapshot { position_ms: position_ms, duration_ms: 120000i64 }
+fn buffering(position_ms: i64) -> nuvio.native.PlaybackSnapshot {
+    nuvio.native.PlaybackSnapshot { position_ms: position_ms, duration_ms: 120000i64 }
 }
 
-fn playing_at(position_ms: i64, loading: bool) -> PlayerPlaybackSnapshot {
-    PlayerPlaybackSnapshot { position_ms: position_ms, duration_ms: 120000i64, is_loading: loading, is_playing: !loading }
+fn playing_at(position_ms: i64, loading: bool) -> nuvio.native.PlaybackSnapshot {
+    nuvio.native.PlaybackSnapshot { position_ms: position_ms, duration_ms: 120000i64, is_loading: loading, is_playing: !loading }
 }
 
 fn fresh_state() -> RuntimeState {
@@ -21,11 +21,11 @@ test "controls start hidden and playback starts wanted" {
 
 test "an ended snapshot keeps the duration only for the same playback" {
     let s = fresh_state()
-    let _ = s.take_snapshot(PlayerPlaybackSnapshot { duration_ms: 30000i64 })
-    let _ = s.take_snapshot(PlayerPlaybackSnapshot { is_loading: false, is_ended: true })
+    let _ = s.take_snapshot(nuvio.native.PlaybackSnapshot { duration_ms: 30000i64 })
+    let _ = s.take_snapshot(nuvio.native.PlaybackSnapshot { is_loading: false, is_ended: true })
     assert s.snapshot.duration_ms == 30000i64
     s.reset_playback_flags(ActiveSource {})
-    let _ = s.take_snapshot(PlayerPlaybackSnapshot {})
+    let _ = s.take_snapshot(nuvio.native.PlaybackSnapshot {})
     assert s.snapshot.duration_ms == 0i64
 }
 
@@ -80,7 +80,7 @@ test "old seek updates do not override a newer scrub" {
 test "a saved percentage seeks once the duration is known" {
     let s = RuntimeState.new(PlaybackArgs { initial_progress_fraction: .Some(0.5f32) })
     let active = ActiveSource { initial_progress_fraction: .Some(0.5f32) }
-    let _ = s.take_snapshot(PlayerPlaybackSnapshot { is_loading: false })
+    let _ = s.take_snapshot(nuvio.native.PlaybackSnapshot { is_loading: false })
     assert s.apply_initial_seek(active, false) == .None && !s.initial_seek_applied
     let _ = s.take_snapshot(playing_at(0i64, false))
     assert s.apply_initial_seek(active, false) == .Some(60000i64)
@@ -92,10 +92,10 @@ test "pause and end are flushed, and progress is saved once a minute" {
     let _ = s.take_snapshot(playing_at(1000i64, false))
     let first = s.on_signals_changed()
     assert !first.flush_pause && first.persist_tick && !first.previous_is_playing
-    let _ = s.take_snapshot(PlayerPlaybackSnapshot { is_loading: false, duration_ms: 120000i64 })
+    let _ = s.take_snapshot(nuvio.native.PlaybackSnapshot { is_loading: false, duration_ms: 120000i64 })
     let paused = s.on_signals_changed()
     assert paused.flush_pause && s.controls_visible
-    let _ = s.take_snapshot(PlayerPlaybackSnapshot { is_loading: false, is_ended: true })
+    let _ = s.take_snapshot(nuvio.native.PlaybackSnapshot { is_loading: false, is_ended: true })
     assert s.on_signals_changed().ended
     assert s.progress_persist_due(100000i64)
     assert !s.progress_persist_due(159999i64)
