@@ -1,0 +1,41 @@
+namespace nuvio.player_settings
+
+// Rust has no tests for this file; these pin the checks, the storage and the family name.
+
+/// A minimal font: one `name` table holding the Windows family name "Ab".
+priv fn tiny_font() -> Vec<u8> {
+    [
+        0u8, 1u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        110u8, 97u8, 109u8, 101u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 28u8, 0u8, 0u8, 0u8, 22u8,
+        0u8, 0u8, 0u8, 1u8, 0u8, 18u8,
+        0u8, 3u8, 0u8, 1u8, 4u8, 9u8, 0u8, 1u8, 0u8, 4u8, 0u8, 0u8,
+        0u8, 65u8, 0u8, 98u8,
+    ]
+}
+
+test "only_real_font_files_are_accepted" {
+    let font = tiny_font()
+    assert is_supported_subtitle_font("A.TTF", font.view_of())
+    assert !is_supported_subtitle_font("a.woff", font.view_of())
+    assert !is_supported_subtitle_font("a.ttf", font[0..11])
+    let family: str = subtitle_font_family_name(font.view_of()) ?? ""
+    assert family == "Ab"
+}
+
+test "fonts_are_imported_once_activated_and_removed" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Stdio.Null } {
+        let font = import_subtitle_font("/data", "My Font.ttf", tiny_font())?
+        assert font.name == "My Font"
+        assert font.id.starts_with("custom-")
+        let again = import_subtitle_font("/data", "other.ttf", tiny_font())?
+        assert again.id == font.id
+        assert installed_subtitle_fonts("/data").len() == 1
+        assert mpv_subtitle_font_name("/data", "/cache", font.id) == "Ab"
+        assert subtitle_fonts_dir("/cache") == "/cache/subtitle-font-active"
+        assert mpv_subtitle_font_name("/data", "/cache", "mono") == "monospace"
+        let label = subtitle_font_label(font.id, .Some(installed_subtitle_fonts("/data")))
+        assert label == "My Font"
+        remove_subtitle_font("/data", font.id)
+        assert installed_subtitle_fonts("/data").is_empty()
+    }
+}
