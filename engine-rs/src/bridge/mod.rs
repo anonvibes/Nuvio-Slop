@@ -494,8 +494,7 @@ async fn rpc(State(bridge): State<Bridge>, headers: HeaderMap, body: Bytes) -> R
             Some(filters) => filters.request(&context.method, Params(params)),
             None => Ok(Params(params)),
         };
-        // Kotlin runs details.extras beside other calls only for a refresh.
-        let beside = options.concurrent && (method_name != "details.extras" || params.get("refresh").is_some_and(|v| v == true || v == "true"));
+        let beside = options.concurrent;
         let _guard = if beside {
             None
         } else {

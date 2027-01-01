@@ -186,3 +186,17 @@ async fn areas_reach_each_other_through_core_app() {
     let app = test_app(None);
     assert!(std::sync::Arc::ptr_eq(&app, &app.core.app()));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn title_pages_do_not_wait_behind_other_calls() {
+    let app = test_app(None);
+    let port = app.core.bridge.start(TOKEN).await.unwrap();
+    // Stands in for a slow call that is holding the queue.
+    let _queue = app.core.bridge.lock_calls().await;
+    let epoch = app.core.bridge.epoch();
+    for method in ["details.load", "details.extras", "details.person", "details.entity", "details.entity.page", "details.rating.snapshot"] {
+        let call = rpc(port, TOKEN, json!({ "id": method, "method": method, "params": {}, "epoch": epoch }));
+        let answered = tokio::time::timeout(std::time::Duration::from_secs(5), call).await;
+        assert!(answered.is_ok(), "{method} waited for the queue");
+    }
+}
