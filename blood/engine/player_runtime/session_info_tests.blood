@@ -1,0 +1,42 @@
+namespace nuvio.player_runtime
+
+test "resolution channels and times read as on screen" {
+    assert format_resolution(1920, 800) == "1920 × 800 (1080p)"
+    assert format_resolution(640, 360) == "640 × 360 (360p)"
+    assert format_channel_layout(6) == "5.1"
+    assert format_channel_layout(3) == "3ch"
+    assert format_controls_seconds(75.9) == "01:15"
+}
+
+test "a submission needs an id, an episode and ordered times" {
+    let s = InfoState {}
+    let controls = ControlFields.new("en")
+    assert s.begin_submission(mut controls, .Some("tt1"), .Some(1), .Some(2)).is_none()
+    assert (controls.scalar("submitIntroStatusMessage") ?? "") == "\"Check the start and end times.\""
+    assert s.handle_intro_control(mut controls, "submitIntroStart", 5.0)
+    assert s.handle_intro_control(mut controls, "submitIntroEnd", 90.0)
+    assert s.handle_intro_control(mut controls, "submitIntroSegment", 2.0)
+    assert s.begin_submission(mut controls, .Some("tt1"), .Some(1), .Some(2)).is_some()
+    assert s.submitting
+    assert s.begin_submission(mut controls, .Some("tt1"), .Some(1), .Some(2)).is_none()
+    s.finish_submission(mut controls, true)
+    assert s.intro_end == 0.0
+    assert (controls.scalar("submitIntroSuccessToken") ?? "") == "1"
+}
+
+test "the imdb id comes from the video id first" {
+    assert (submit_intro_imdb_id("tt9:1:2", "tt1", .None) ?? "") == "tt9"
+    assert (submit_intro_imdb_id("kitsu:1", "kitsu", .Some("tt5")) ?? "") == "tt5"
+    assert submit_intro_imdb_id("kitsu:1", "kitsu", .None).is_none()
+}
+
+test "the guide shows once and stream info starts with the source" {
+    let s = InfoState {}
+    let controls = ControlFields.new("en")
+    s.warnings.push(ParentalWarning { label: "Violence", severity: "Mild" })
+    s.show_guide_when_playing(mut controls, true, true)
+    assert (controls.arrays.lookup("parentalWarnings") ?? "") == "[{\"label\":\"Violence\",\"severity\":\"Mild\"}]"
+    s.publish_stream_info(mut controls, StreamInfoSource { provider_name: "Addon", stream_title: "1080p" })
+    let json = controls.arrays.lookup("streamInfoSections") ?? ""
+    assert json == "[{\"title\":\"SOURCE\",\"logo\":\"\",\"name\":\"Addon\",\"subtitle\":\"1080p\",\"description\":\"\",\"items\":[]}]"
+}

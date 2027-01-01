@@ -1,0 +1,385 @@
+namespace nuvio.player_runtime
+
+// Port of session_info.rs: parental guide, intro submission, player badges and the Stream info panel. The host
+// reads the decoder, polls the live values and sends the submission.
+
+pub struct InfoState {
+    pub warnings: Vec<ParentalWarning> = []
+    pub guide_shown: bool = false
+    pub media_info: nuvio.player_settings.PlayerMediaInfo = nuvio.player_settings.PlayerMediaInfo {}
+    pub live_stats: Option<nuvio.player_settings.PlayerLiveStats> = .None
+    pub live_keys: Vec<nuvio.player_settings.StreamInfoLiveKey> = []
+    pub lease: nuvio.player_settings.StreamInfoLiveLease = nuvio.player_settings.StreamInfoLiveLease {}
+    pub polling: bool = false
+    /// Empty means "intro".
+    pub intro_type: str = ""
+    pub intro_start: f64 = 0.0
+    pub intro_end: f64 = 0.0
+    pub submitting: bool = false
+}
+
+pub fn format_controls_seconds(seconds: f64) -> str {
+    let total = seconds.to_i64()
+    let m = total / 60
+    let s = total % 60
+    let mm = if m < 10 { "0$m" } else { "$m" }
+    let ss = if s < 10 { "0$s" } else { "$s" }
+    "$mm:$ss"
+}
+
+/// The fields of the intro form. False when `kind` is not one of them.
+pub fn InfoState.handle_intro_control(mut s: InfoState, mut controls: ControlFields, kind: str, value: f64) -> bool {
+    let seconds: f64 = if std.f64.is_finite(value) && value >= 0.0 { value } else { 0.0 }
+    match kind {
+        "submitIntroSegment" => {
+            let segment: str = if value >= 1.0 && value < 2.0 { "recap" }
+                else if value >= 2.0 && value < 3.0 { "outro" } else { "intro" }
+            s.intro_type = segment.clone()
+            controls.set_text("submitIntroSegmentType", segment)
+        }
+        "submitIntroStart" => {
+            s.intro_start = seconds
+            controls.set_text("submitIntroStartTime", format_controls_seconds(seconds))
+        }
+        "submitIntroEnd" => {
+            s.intro_end = seconds
+            controls.set_text("submitIntroEndTime", format_controls_seconds(seconds))
+        }
+        _ => return false,
+    }
+    controls.set_text("submitIntroStatusMessage", "")
+    true
+}
+
+/// The IMDb id an intro is submitted for: from the video id, the parent id, then the title's details.
+pub fn submit_intro_imdb_id(video_id: str, parent_meta_id: str, meta_id: Option<str>) -> Option<str> {
+    let end: u64 = 0
+    while end < video_id.len() && video_id.byte(end) != ':' { end += 1 }
+    let head = video_id[0..end].clone()
+    if head.starts_with("tt") { return .Some(head) }
+    if parent_meta_id.starts_with("tt") { return .Some(parent_meta_id.clone()) }
+    if meta_id is .Some(id) && id.starts_with("tt") { return .Some(id.clone()) }
+    .None
+}
+
+pub fn publish_submit_intro_fields(mut controls: ControlFields, is_series: bool, submit_enabled: bool, api_key: str,
+    imdb_id: Option<str>, season: Option<i32>, episode: Option<i32>) {
+    let show = is_series && submit_enabled && !api_key.trim().is_empty() && imdb_id.is_some()
+    let season_text: str = match season { .Some(v) => "$v", .None => "null" }
+    let episode_text: str = match episode { .Some(v) => "$v", .None => "null" }
+    let key: str = match imdb_id {
+        .Some(id) => "$id:$season_text:$episode_text",
+        .None => "",
+    }
+    controls.set_bool("showSubmitIntro", show)
+    controls.set_text("submitIntroContentKey", key)
+}
+
+pub struct IntroSubmission {
+    pub imdb_id: str
+    pub season: i32
+    pub episode: i32
+    pub start_sec: f64
+    pub end_sec: f64
+    pub segment_type: str
+}
+
+/// `submitIntroCommit`: what to send, or None (already sending, or the times are wrong).
+pub fn InfoState.begin_submission(mut s: InfoState, mut controls: ControlFields, imdb_id: Option<str>,
+    season: Option<i32>, episode: Option<i32>) -> Option<IntroSubmission> {
+    if s.submitting { return .None }
+    let wrong = "Check the start and end times."
+    let .Some(id) = imdb_id else {
+        controls.set_text("submitIntroStatusMessage", wrong)
+        return .None
+    }
+    let .Some(season_number) = season else {
+        controls.set_text("submitIntroStatusMessage", wrong)
+        return .None
+    }
+    let .Some(episode_number) = episode else {
+        controls.set_text("submitIntroStatusMessage", wrong)
+        return .None
+    }
+    if !(s.intro_end > s.intro_start) {
+        controls.set_text("submitIntroStatusMessage", wrong)
+        return .None
+    }
+    s.submitting = true
+    controls.set_bool("isSubmitIntroSubmitting", true)
+    controls.set_text("submitIntroStatusMessage", "")
+    .Some(IntroSubmission {
+        imdb_id: id.clone(), season: season_number, episode: episode_number,
+        start_sec: s.intro_start, end_sec: s.intro_end,
+        segment_type: if s.intro_type.is_empty() { "intro" } else { s.intro_type.clone() },
+    })
+}
+
+pub fn InfoState.finish_submission(mut s: InfoState, mut controls: ControlFields, sent: bool) {
+    s.submitting = false
+    controls.set_bool("isSubmitIntroSubmitting", false)
+    if !sent {
+        controls.set_text("submitIntroStatusMessage", "Unable to submit timestamps.")
+        return
+    }
+    s.intro_start = 0.0
+    s.intro_end = 0.0
+    s.intro_type = ""
+    controls.set_text("submitIntroStartTime", "00:00")
+    controls.set_text("submitIntroEndTime", "00:00")
+    controls.set_text("submitIntroSegmentType", "intro")
+    controls.set_text("submitIntroStatusMessage", "")
+    controls.bump_token("closeModalsToken")
+    controls.bump_token("submitIntroSuccessToken")
+}
+
+pub fn parental_guide_labels() -> ParentalGuideLabels {
+    ParentalGuideLabels {
+        nudity: "Nudity", violence: "Violence", profanity: "Profanity", alcohol: "Alcohol/Drugs",
+        frightening: "Frightening", severe: "Severe", moderate: "Moderate", mild: "Mild",
+    }
+}
+
+/// The snapshot tick: the guide shows once, when playback starts.
+pub fn InfoState.show_guide_when_playing(mut s: InfoState, mut controls: ControlFields, is_playing: bool,
+    setting_enabled: bool) {
+    if !is_playing || s.guide_shown || s.warnings.len() == 0 || !setting_enabled { return }
+    s.guide_shown = true
+    let parts: Vec<str> = []
+    for i in 0..s.warnings.len() {
+        parts.push("{\"label\":${json_text(s.warnings[i].label)},\"severity\":${json_text(s.warnings[i].severity)}}")
+    }
+    controls.set_array("parentalWarnings", json_array(parts))
+    controls.set_bool("showParentalGuide", true)
+}
+
+/// A new source: what was read about the old file is forgotten.
+pub fn InfoState.reset_for_source(mut s: InfoState, mut controls: ControlFields) {
+    s.media_info = nuvio.player_settings.PlayerMediaInfo {}
+    s.live_stats = .None
+    s.live_keys = []
+    controls.set_array("streamInfoSections", "[]")
+    controls.set_array("badges", "[]")
+}
+
+/// `rememberPlayerBadges`: the badges of what the decoder is playing and of the source's names, as JSON.
+pub fn player_badges_json(settings: nuvio.streams.StreamBadgeSettingsUiState,
+    media: nuvio.player_settings.PlayerMediaInfo, languages: [str], names: [str]) -> str {
+    let trimmed: Vec<str> = []
+    for i in 0..names.len() {
+        let name = names[i].trim().clone()
+        if !name.is_empty() { trimmed.push(name) }
+    }
+    let text = refine_playback_text(playback_match_text(media, languages), trimmed)
+    let filters = nuvio.streams.compile_badge_filters(settings.rules.for_player(settings.player_badge_source))
+    let candidate: Option<str> = if text.trim().is_empty() { .None } else { .Some(text.clone()) }
+    let badges = nuvio.streams.matched_player_badges(candidate, trimmed, filters)
+    let parts: Vec<str> = []
+    for i in 0..badges.len() {
+        if badges[i].image_url.trim().is_empty() { continue }
+        let row = "{\"name\":${json_text(badges[i].name)},\"imageUrl\":${json_text(badges[i].image_url)}"
+        row.push(",\"tagColor\":${json_text(badges[i].tag_color)},\"tagStyle\":${json_text(badges[i].tag_style)}")
+        row.push(",\"borderColor\":${json_text(badges[i].border_color)}}")
+        parts.push(row)
+    }
+    json_array(parts)
+}
+
+pub fn format_resolution(width: i32, height: i32) -> str {
+    let d = std.num.max(width, height)
+    let label: str = if d >= 3600 { "4K" }
+        else if d >= 2400 { "1440p" }
+        else if d >= 1800 { "1080p" }
+        else if d >= 1200 { "720p" }
+        else if d >= 800 { "480p" }
+        else { "${std.num.min(width, height)}p" }
+    "$width × $height ($label)"
+}
+
+pub fn format_channel_layout(channels: i32) -> str {
+    match channels {
+        1 => "Mono",
+        2 => "Stereo",
+        6 => "5.1",
+        8 => "7.1",
+        _ => "${channels}ch",
+    }
+}
+
+pub fn live_label(key: nuvio.player_settings.StreamInfoLiveKey) -> str {
+    match key {
+        .OutputFrameRate => "Output Frame Rate",
+        .DisplayRefresh => "Display Refresh",
+        .Renderer => "Renderer",
+        .PixelFormat => "Pixel Format",
+        .Colour => "Color",
+        .ColourRange => "Color Range",
+        .OutputColour => "Output Color",
+        .MasteringLuminance => "Mastering Luminance",
+        .ContentLight => "MaxCLL / MaxFALL",
+        .SignalPeak => "Signal Peak",
+        .DecoderDrops => "Decoder Drops",
+        .OutputDrops => "Output Drops",
+        .DelayedFrames => "Delayed Frames",
+        .AvSync => "A/V Sync",
+        .AudioBitrate => "Bitrate",
+        .AudioOutput => "Output",
+        .AudioOutputFormat => "Output Format",
+        .BufferAhead => "Buffer Ahead",
+        .CacheSize => "Cache Size",
+        .DownloadSpeed => "Download Speed",
+        .Container => "Container",
+        .FileSize => "File Size",
+        .Chapter => "Chapter",
+    }
+}
+
+pub struct StreamInfoSubtitle {
+    /// The add-on subtitle's or the track's display name.
+    pub name: Option<str> = .None
+    pub language: Option<str> = .None
+    pub from_addon: bool = false
+}
+
+/// What the panel says about the source and the selected tracks.
+pub struct StreamInfoSource {
+    pub provider_name: str = ""
+    pub addon_logo: str = ""
+    pub stream_title: str = ""
+    pub stream_subtitle: Option<str> = .None
+    /// The media server's play method line, when the source is a server's.
+    pub server_summary: Option<str> = .None
+    pub audio_language: Option<str> = .None
+    pub subtitle: Option<StreamInfoSubtitle> = .None
+}
+
+/// "Direct Play", or "Transcode · reason, reason".
+pub fn server_summary(method_label: str, readable_reasons: [str]) -> str {
+    let reasons = std.text.join(readable_reasons.to_vec(), ", ")
+    if reasons.is_empty() { method_label.clone() } else { "$method_label · $reasons" }
+}
+
+fn info_item(label: str, value: str) -> str { "{\"label\":${json_text(label)},\"value\":${json_text(value)}}" }
+
+fn info_section(title: str, logo: str, name: str, subtitle: str, description: str, items: [str]) -> str {
+    let text = "{\"title\":${json_text(title)},\"logo\":${json_text(logo)},\"name\":${json_text(name)}"
+    text.push(",\"subtitle\":${json_text(subtitle)},\"description\":${json_text(description)},\"items\":${json_array(items)}}")
+    text
+}
+
+fn live_items(rows: [nuvio.player_settings.StreamInfoLiveRow], wanted: nuvio.player_settings.StreamInfoLiveSection)
+    -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..rows.len() {
+        if rows[i].key.section() != wanted { continue }
+        let value: str = match rows[i].word {
+            .Some(word) => if word == .LevelsLimited { "Limited" } else { "Full" },
+            .None => rows[i].value.clone(),
+        }
+        out.push(info_item(live_label(rows[i].key), value))
+    }
+    out
+}
+
+fn present_text(value: Option<str>) -> Option<str> {
+    let .Some(text) = value else { return .None }
+    if text.trim().is_empty() { .None } else { .Some(text.clone()) }
+}
+
+/// The panel's sections.
+pub fn InfoState.publish_stream_info(s: InfoState, mut controls: ControlFields, source: StreamInfoSource) {
+    let rows: Vec<nuvio.player_settings.StreamInfoLiveRow> = []
+    if s.live_stats is .Some(stats) { rows = nuvio.player_settings.stream_info_live_rows(stats, s.live_keys) }
+    let sections: Vec<str> = []
+
+    let shown_subtitle: str = if !source.stream_title.trim().is_empty() && source.stream_title != source.provider_name {
+        source.stream_title.clone()
+    } else {
+        ""
+    }
+    let description: str = match present_text(source.stream_subtitle) {
+        .Some(d) => d.replace("\n", " · "),
+        .None => "",
+    }
+    let source_items: Vec<str> = []
+    if source.server_summary is .Some(summary) { source_items.push(info_item("Server", summary)) }
+    sections.push(info_section("SOURCE", source.addon_logo, source.provider_name, shown_subtitle, description, source_items))
+
+    let live_video = live_items(rows, .Video)
+    if s.media_info.video_codec.is_some() || s.media_info.video_width.is_some()
+        || s.media_info.video_frame_rate.is_some() || live_video.len() > 0 {
+        let items: Vec<str> = []
+        if s.media_info.video_codec is .Some(codec) { items.push(info_item("Codec", codec)) }
+        if s.media_info.video_width is .Some(width) {
+            if s.media_info.video_height is .Some(height) {
+                items.push(info_item("Resolution", format_resolution(width, height)))
+            }
+        }
+        let container_fps: Option<f64> = match s.live_stats { .Some(stats) => stats.container_fps, .None => .None }
+        let frame_rate: Option<str> = match container_fps {
+            .Some(fps) => .Some(nuvio.player_settings.format_live_fps(fps)),
+            .None => match s.media_info.video_frame_rate {
+                .Some(fps) => .Some("${nuvio.player_settings.format_live_decimal(fps.to_f64(), 3)} fps"),
+                .None => .None,
+            },
+        }
+        if frame_rate is .Some(text) { items.push(info_item("Frame Rate", text)) }
+        let live_bitrate: Option<i64> = match s.live_stats { .Some(stats) => stats.video_bitrate, .None => .None }
+        let bitrate: Option<i64> = match live_bitrate {
+            .Some(b) => .Some(b),
+            .None => match s.media_info.video_bitrate { .Some(b) => .Some(b.to_i64()), .None => .None },
+        }
+        if bitrate is .Some(b) { items.push(info_item("Bitrate", nuvio.player_settings.format_live_bitrate(b))) }
+        if s.live_stats is .Some(stats) {
+            if stats.hwdec_current is .Some(decoder) {
+                let label: str = if std.text.lower(decoder) == "no" { "Software (CPU)" } else { "Hardware ($decoder)" }
+                items.push(info_item("Decoder", label))
+            }
+        }
+        for item in live_video { items.push(item.clone()) }
+        sections.push(info_section("VIDEO", "", "", "", "", items))
+    }
+
+    let live_audio = live_items(rows, .Audio)
+    let audio_language = present_text(source.audio_language)
+    if s.media_info.audio_codec.is_some() || s.media_info.audio_channels.is_some() || audio_language.is_some()
+        || live_audio.len() > 0 {
+        let items: Vec<str> = []
+        if s.media_info.audio_codec is .Some(codec) { items.push(info_item("Codec", codec)) }
+        if s.media_info.audio_channels is .Some(channels) {
+            items.push(info_item("Channels", format_channel_layout(channels)))
+        }
+        if s.media_info.audio_sample_rate is .Some(rate) {
+            items.push(info_item("Sample Rate",
+                "${nuvio.player_settings.format_live_decimal(rate.to_f64() / 1000.0, 1)} kHz"))
+        }
+        if audio_language is .Some(language) {
+            items.push(info_item("Language", nuvio.player_settings.language_label_for_code(.Some(language.clone()))))
+        }
+        for item in live_audio { items.push(item.clone()) }
+        sections.push(info_section("AUDIO", "", "", "", "", items))
+    }
+
+    if source.subtitle is .Some(subtitle) {
+        let items: Vec<str> = []
+        if subtitle.name is .Some(name) { items.push(info_item("Name", name)) }
+        if present_text(subtitle.language) is .Some(language) {
+            items.push(info_item("Language", nuvio.player_settings.language_label_for_code(.Some(language.clone()))))
+        }
+        items.push(info_item("Source", if subtitle.from_addon { "Addon" } else { "Embedded" }))
+        sections.push(info_section("SUBTITLE", "", "", "", "", items))
+    }
+
+    let network = live_items(rows, .Network)
+    if network.len() > 0 { sections.push(info_section("NETWORK", "", "", "", "", network)) }
+    let file = live_items(rows, .File)
+    if file.len() > 0 { sections.push(info_section("FILE", "", "", "", "", file)) }
+    controls.set_array("streamInfoSections", json_array(sections))
+}
+
+/// One read of the live values.
+pub fn InfoState.take_live_stats(mut s: InfoState, stats: nuvio.player_settings.PlayerLiveStats) {
+    let kept = stats.keeping_last_known(s.live_stats)
+    s.live_keys = nuvio.player_settings.next_stream_info_live_keys(kept, s.live_keys)
+    s.live_stats = .Some(kept.clone())
+}
