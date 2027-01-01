@@ -1,0 +1,351 @@
+namespace nuvio.audiosync
+
+// Ports of audiosync/tests_engine.rs. The harness plays the part of the reader, the downloader and
+// the clock: it performs the engine's queued effects.
+
+const SPOT_FILM: str = "https://example.com/film.mkv"
+const SPOT_SUBTITLE: str = "https://example.com/subtitle.srt"
+const LONG_FILM_MS: i64 = 2_700_000
+
+enum TestReader {
+    Recording,
+    LiveStream,
+    Speech { spoken: Vec<(i64, i64, str)> },
+}
+
+struct Harness {
+    engine: SpotAudioSyncEngine
+    reader: TestReader
+    unmetered: bool
+    bodies: Vec<(str, str)>
+    requests: Vec<AudioSyncSpotRequest>
+    logs: str
+    statuses: Vec<AudioSyncStatus>
+    switched: Option<str>
+    now_ms: i64
+}
+
+fn harness(move reader: TestReader, unmetered: bool, move bodies: Vec<(str, str)>) -> Harness needs { std.sys.Fs } fails { std.sys.IoError } {
+    let weights: Vec<u8> = std.sys.Fs.read("../engine-rs/src/audiosync/silero_vad_v5_16k.bin")?
+    let engine = SpotAudioSyncEngine.new("", true, move weights)
+    engine.unmetered = unmetered
+    let requests: Vec<AudioSyncSpotRequest> = Vec.new()
+    let statuses: Vec<AudioSyncStatus> = Vec.new()
+    Harness { engine: move engine, reader, unmetered, bodies, requests: move requests, logs: "".clone(), statuses: move statuses, switched: .None, now_ms: 0 }
+}
+
+fn synthetic_voice() -> Vec<f32> {
+    let state: i64 = 12_345
+    let two_pi = 2.0 * std.f64.PI
+    let voice: Vec<f32> = Vec.new()
+    for n in 0..16_000 {
+        state = (state * 1_103_515_245 + 12_345) % 2_147_483_648i64
+        let noise = state.to_f64() / 2_147_483_648.0 - 0.5
+        let envelope = 0.5 + 0.5 * std.f64.sin(two_pi * 3.0 * n.to_f64() / 16_000.0)
+        let t = two_pi * n.to_f64() / 16_000.0
+        let tone = std.f64.sin(180.0 * t) + 0.5 * std.f64.sin(360.0 * t) + 0.25 * std.f64.sin(540.0 * t)
+        voice.push((0.25 * envelope * tone + 0.02 * noise).to_f32())
+    }
+    voice
+}
+
+fn silent_chunk() -> Vec<f32> {
+    let chunk: Vec<f32> = Vec.new()
+    for _ in 0..1_600 { chunk.push(0.0f32) }
+    chunk
+}
+
+fn read_spots(mut engine: SpotAudioSyncEngine, reader: TestReader, request: AudioSyncSpotRequest) -> AudioSyncSpotResult {
+    match reader {
+        .LiveStream => AudioSyncSpotResult { sampled: 0, bytes: 0, failure: .Some("live streams cannot be sampled".clone()) },
+        .Recording => {
+            let silence = silent_chunk()
+            for i in 0..request.spots_ms.len() {
+                if engine.spot_cancelled() { break }
+                engine.on_spot_pcm(silence, 16_000, request.spots_ms[i] * 1_000)
+                engine.on_spot_end()
+            }
+            AudioSyncSpotResult { sampled: request.spots_ms.len(), bytes: 1_000, failure: .None }
+        },
+        .Speech { spoken } => {
+            let voice = synthetic_voice()
+            let chunk = silent_chunk()
+            let sampled: u64 = 0
+            for s in 0..request.spots_ms.len() {
+                let spot = request.spots_ms[s]
+                if engine.spot_cancelled() { break }
+                let end = spot + request.spot_ms
+                let overlapping: Vec<(i64, i64)> = Vec.new()
+                for c in 0..spoken.len() {
+                    if spoken[c].1 > spot && spoken[c].0 < end { overlapping.push((spoken[c].0, spoken[c].1)) }
+                }
+                let offset: i64 = 0
+                while offset < request.spot_ms && !engine.spot_cancelled() {
+                    let start = spot + offset
+                    for i in 0..chunk.len() { chunk[i] = 0.0f32 }
+                    for cue in overlapping {
+                        let from = std.num.max(cue.0, start)
+                        let to = std.num.min(cue.1, start + 100)
+                        if to > from {
+                            let a = std.num.clamp((from - start) * 16, 0i64, 1_600i64)
+                            let b = std.num.clamp((to - start) * 16, a, 1_600i64)
+                            for i in a.to_u64()..b.to_u64() {
+                                chunk[i] = voice[((start * 16 + i.to_i64()) % voice.len().to_i64()).to_u64()]
+                            }
+                        }
+                    }
+                    engine.on_spot_pcm(chunk, 16_000, start * 1_000)
+                    offset += 100
+                }
+                engine.on_spot_end()
+                sampled += 1
+            }
+            AudioSyncSpotResult { sampled, bytes: 4_000_000, failure: .None }
+        },
+    }
+}
+
+fn Harness.body_of(h: Harness, url: str) -> Option<str> {
+    for i in 0..h.bodies.len() {
+        if h.bodies[i].0 == url { return .Some(h.bodies[i].1.clone()) }
+    }
+    .None
+}
+
+/// Performs queued effects until there are none left.
+fn Harness.run(mut h: Harness) {
+    loop (turn: u64 = 0) {
+        let effects = h.engine.take_effects()
+        if effects.is_empty() { break }
+        for i in 0..effects.len() {
+            match effects[i] {
+                .Log { message } => {
+                    h.logs.push(message)
+                    h.logs.push("\n")
+                },
+                .Status { status } => h.statuses.push(status),
+                .RequestSwitch { url } => { h.switched = .Some(url.clone()) },
+                .Download { reference, .. } => {
+                    match h.body_of(reference.url) {
+                        .Some(body) => h.engine.reference_downloaded(h.now_ms, reference.url, body, .None),
+                        .None => h.engine.reference_downloaded(h.now_ms, reference.url, "", .Some("no such subtitle".clone())),
+                    }
+                },
+                .DownloadListing { key, video_id, .. } => h.engine.listing_downloaded(h.now_ms, key, video_id, "", .Some("no listing".clone())),
+                .LoadRecognizer => h.engine.recognizer_loaded(false),
+                .ReadSpots { request } => {
+                    let result = read_spots(mut h.engine, h.reader, request)
+                    h.requests.push(AudioSyncSpotRequest {
+                        url: request.url.clone(),
+                        headers: request.headers.clone(),
+                        spots_ms: request.spots_ms.clone(),
+                        spot_ms: request.spot_ms,
+                        target_bytes: request.target_bytes,
+                        max_bytes: request.max_bytes,
+                        min_spot_ms: request.min_spot_ms,
+                        audio_language: .None,
+                    })
+                    h.engine.spot_read_done(result)
+                },
+                _ => {},
+            }
+        }
+        continue(turn + 1)
+    }
+}
+
+/// One report of the playhead, half a second after the last.
+fn Harness.step(mut h: Harness, duration_ms: i64) {
+    h.now_ms += 500
+    h.engine.on_playback_position(h.now_ms, 5_000, duration_ms)
+    h.run()
+}
+
+fn Harness.drive(mut h: Harness, duration_ms: i64) {
+    for _ in 0..40 { h.step(duration_ms) }
+}
+
+fn Harness.saw(h: Harness, wanted: AudioSyncStatus) -> bool {
+    for s in h.statuses {
+        if s == wanted { return true }
+    }
+    false
+}
+
+fn spot_dialogue(count: i64) -> Vec<(i64, i64, str)> {
+    let cues: Vec<(i64, i64, str)> = Vec.new()
+    for i in 0..count {
+        let start = 60_000 + i * 7_000
+        cues.push((start, start + 2_500, "Line number ${i} of the dialogue"))
+    }
+    cues
+}
+
+fn no_bodies() -> Vec<(str, str)> {
+    let bodies: Vec<(str, str)> = Vec.new()
+    bodies
+}
+
+fn referer() -> Vec<(str, str)> { [("Referer".clone(), "https://example.com".clone())] }
+
+fn no_headers() -> Vec<(str, str)> {
+    let headers: Vec<(str, str)> = Vec.new()
+    headers
+}
+
+fn first_request(unmetered: bool, mode: AudioSamplingMode) -> AudioSyncSpotRequest needs { std.sys.Fs } fails { std.sys.IoError } {
+    let h = harness(TestReader.Recording, unmetered, no_bodies())?
+    h.engine.set_sampling_mode(mode)
+    h.engine.set_source(SPOT_FILM, referer())
+    h.engine.start_session(0, SPOT_SUBTITLE, spot_dialogue(300))
+    h.drive(LONG_FILM_MS)
+    h.engine.release()
+    assert(h.requests.len() == 1)
+    let r = h.requests[0]
+    AudioSyncSpotRequest {
+        url: r.url.clone(),
+        headers: r.headers.clone(),
+        spots_ms: r.spots_ms.clone(),
+        spot_ms: r.spot_ms,
+        target_bytes: r.target_bytes,
+        max_bytes: r.max_bytes,
+        min_spot_ms: r.min_spot_ms,
+        audio_language: .None,
+    }
+}
+
+test "samples planned dialogue spots once a session starts" {
+    provide { std.sys.Host } {
+        let request = first_request(false, AudioSamplingMode.Low)?
+        assert(request.url == SPOT_FILM)
+        assert(request.headers.len() == 1 && request.headers[0].1 == "https://example.com")
+        assert(request.spot_ms == 30_000)
+        assert(request.target_bytes == 75_000_000)
+        assert(!request.spots_ms.is_empty() && request.spots_ms.len() <= 3)
+        for s in request.spots_ms { assert(s >= 0 && s < LONG_FILM_MS) }
+    }
+}
+
+test "high sampling on unmetered networks uses the larger budget" {
+    provide { std.sys.Host } {
+        let request = first_request(true, AudioSamplingMode.High)?
+        assert(request.target_bytes == 150_000_000)
+    }
+}
+
+test "short subtitles do not start a session" {
+    provide { std.sys.Host } {
+        let h = harness(TestReader.Recording, false, no_bodies())?
+        h.engine.set_source(SPOT_FILM, no_headers())
+        h.engine.start_session(0, SPOT_SUBTITLE, spot_dialogue(5))
+        h.drive(LONG_FILM_MS)
+        assert(h.saw(AudioSyncStatus.Failed))
+        assert(h.requests.is_empty())
+        assert(h.engine.current_model() is .None)
+    }
+}
+
+test "too short videos say at once that the audio cannot be used" {
+    provide { std.sys.Host } {
+        let h = harness(TestReader.Recording, false, no_bodies())?
+        h.engine.set_source("https://example.com/clip.mp4", no_headers())
+        h.engine.start_session(0, SPOT_SUBTITLE, spot_dialogue(300))
+        h.drive(45_000)
+        assert(h.saw(AudioSyncStatus.Unavailable))
+        assert(h.requests.is_empty())
+    }
+}
+
+test "a stream the reader cannot read is reported" {
+    provide { std.sys.Host } {
+        let h = harness(TestReader.LiveStream, true, no_bodies())?
+        h.engine.set_source("https://example.com/live/master.m3u8", no_headers())
+        h.engine.start_session(0, SPOT_SUBTITLE, spot_dialogue(300))
+        h.drive(LONG_FILM_MS)
+        assert(h.saw(AudioSyncStatus.Unavailable))
+    }
+}
+
+test "short playlist videos are sampled" {
+    provide { std.sys.Host } {
+        let h = harness(TestReader.Recording, false, no_bodies())?
+        h.engine.set_source("https://example.com/episode/master.m3u8", no_headers())
+        h.engine.start_session(0, SPOT_SUBTITLE, spot_dialogue(300))
+        h.drive(480_000)
+        assert(h.requests.len() == 1)
+        assert(h.requests[0].spot_ms == 30_000)
+        let spots = h.requests[0].spots_ms.clone()
+        std.slice.sort_by(mut spots, { a, b => if a < b { Ordering.Less } else if a > b { Ordering.Greater } else { Ordering.Equal } })
+        assert(spots.len() == 3)
+        assert(spots[0] >= 0 && spots[2] + 30_000 <= 480_000)
+        assert(spots[1] - spots[0] >= 30_000 && spots[2] - spots[1] >= 30_000)
+    }
+}
+
+fn synthetic_cues(seed: i32) -> Vec<(i64, i64, str)> {
+    let cues = film_cues(seed, LONG_FILM_MS)
+    for i in 0..cues.len() { cues[i] = (cues[i].0, cues[i].1, "Line ${i} of dialogue") }
+    cues
+}
+
+fn two(n: i64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+
+fn srt_time(ms: i64) -> str {
+    let t = std.num.max(ms, 0i64)
+    let millis = t % 1_000
+    let padded: str = if millis < 10 { "00${millis}" } else if millis < 100 { "0${millis}" } else { "${millis}" }
+    let hours = two(t / 3_600_000)
+    let minutes = two(t / 60_000 % 60)
+    let seconds = two(t / 1_000 % 60)
+    "${hours}:${minutes}:${seconds},${padded}"
+}
+
+fn srt(cues: [(i64, i64, str)]) -> str {
+    let out: str = "".clone()
+    for i in 0..cues.len() {
+        let from = srt_time(cues[i].0)
+        let to = srt_time(cues[i].1)
+        let number = i + 1
+        out.push("${number}\n${from} --> ${to}\n${cues[i].2}\n\n")
+    }
+    out
+}
+
+fn reference(url: str, language: str) -> AudioSyncReference {
+    AudioSyncReference { url: url.clone(), language: language.clone(), headers: no_headers() }
+}
+
+test "switches to the matching same language candidate and adopts it" {
+    provide { std.sys.Host } {
+        let chosen_url = "https://example.com/chosen.srt"
+        let decoy_url = "https://example.com/decoy.srt"
+        let winner_url = "https://example.com/winner.srt"
+        let winner = moved_cues(synthetic_cues(202), -2_500)
+        let decoy = synthetic_cues(303)
+        let bodies: Vec<(str, str)> = [(decoy_url.clone(), srt(decoy)), (winner_url.clone(), srt(winner))]
+        let h = harness(TestReader.Speech { spoken: synthetic_cues(202) }, true, move bodies)?
+        h.engine.set_sampling_mode(AudioSamplingMode.High)
+        h.engine.set_source(SPOT_FILM, no_headers())
+        h.engine.set_reference_subtitles(0, [reference(chosen_url, "ro"), reference(decoy_url, "Romanian"), reference(winner_url, "rum")])
+        h.engine.start_session(0, chosen_url, synthetic_cues(101))
+        for _ in 0..200 {
+            if h.switched is .Some(_) { break }
+            h.step(LONG_FILM_MS)
+        }
+        let switched: str = match h.switched {
+            .Some(u) => u.clone(),
+            .None => "".clone(),
+        }
+        assert(switched == winner_url)
+
+        h.engine.start_session(h.now_ms, winner_url, move winner)
+        h.run()
+        for _ in 0..40 { h.step(LONG_FILM_MS) }
+        assert(h.engine.is_model_confirmed())
+        let delay: f64 = match h.engine.current_model() {
+            .Some(m) => m.delay_us_at(600_000_000).to_f64() / 1_000.0,
+            .None => 0.0,
+        }
+        assert(std.f64.abs(delay - 2_500.0) < 250.0)
+    }
+}

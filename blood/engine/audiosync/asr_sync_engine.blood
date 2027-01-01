@@ -767,3 +767,12 @@ fn agrees_at(media_sec: f64, scale: f64, shift_ms: f64, other_scale: f64, other_
     let target_ms = (media_sec * 1_000.0 - shift_ms) / scale
     std.f64.abs(target_ms * other_scale + other_shift_ms - media_sec * 1_000.0) <= BRIDGE_AGREE_MS
 }
+
+/// Every word heard so far, in time order.
+pub fn AsrSyncEngine.heard_words(e: AsrSyncEngine) -> Vec<HeardWord> {
+    let out: Vec<HeardWord> = Vec.new()
+    for i in 0..e.heard.len() {
+        out.push(HeardWord { time_sec: e.heard[i].time_sec, segment: e.heard[i].segment, key: e.heard[i].key.clone() })
+    }
+    out
+}

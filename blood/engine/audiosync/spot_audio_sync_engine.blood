@@ -1,0 +1,1242 @@
+namespace nuvio.audiosync
+
+// Port of spot_audio_sync_engine.rs: decides when to download references, sample audio, align and
+// switch subtitles. Rust runs these as async tasks around reader/recogniser/download callbacks.
+// Here the engine is event driven: every method only updates state, and the work to be done is
+// queued as `SpotEffect`s. The owner drains them (`take_effects`), performs them and reports back
+// (`reference_downloaded`, `listing_downloaded`, `on_spot_pcm`/`spot_read_done`, `recognizer_loaded`,
+// `add_words`, `settled`). `now_ms` is a monotonic clock supplied by the owner.
+
+const MIN_TRACK_CUES: u64 = 20
+const ALIGN_INTERVAL_MS: i64 = 8_000
+const SEARCH_INTERVAL_MS: i64 = 3_000
+const RECOGNIZER_REFRESH_MS: i64 = 1_000
+const MAX_REFERENCES: u64 = 4
+const MAX_ALTERNATIVES: u64 = 12
+const REFERENCE_WAIT_MS: i64 = 30_000
+const MAX_FALLBACK_REFERENCES: u64 = 6
+const DOWNLOAD_RETRIES: u64 = 3
+const DOWNLOAD_RETRY_DELAY_MS: u64 = 1_500
+const SPOT_COUNT: i32 = 4
+const LOW_SPOT_COUNT: i32 = 3
+const SPOT_MS: i64 = 30_000
+const TARGET_SPOT_BYTES: i64 = 150_000_000
+const MAX_SPOT_BYTES: i64 = 400_000_000
+const LOW_SPOT_BYTES: i64 = 75_000_000
+const MIN_RESUMED_SPOT_BYTES: i64 = 10_000_000
+const MAX_SPOT_RESTARTS: u32 = 2
+const MIN_SPOT_AUDIO_MS: i64 = 8_000
+const MIN_SYNC_MS: i64 = 60_000
+const SETTLE_MS: u64 = 60_000
+const RESUME_THRESHOLD_MS: i64 = 600_000
+const NOTIFY_CHANGE_MS: i64 = 1_000
+pub const OPEN_SUBTITLES_FALLBACK: str = "https://opensubtitles-v3.strem.io"
+const UNKNOWN_LANGUAGES: str = " und mul zxx mis unknown "
+const ENGLISH_STOP_WORDS: str = " the and you to is it that of what this don't we your are have "
+
+pub struct AudioSyncReference {
+    pub url: str
+    pub language: str
+    pub headers: Vec<(str, str)>
+}
+
+pub fn AudioSyncReference.duplicate(r: AudioSyncReference) -> AudioSyncReference {
+    AudioSyncReference { url: r.url.clone(), language: r.language.clone(), headers: r.headers.clone() }
+}
+
+pub struct AudioSyncSpotRequest {
+    pub url: str
+    pub headers: Vec<(str, str)>
+    pub spots_ms: Vec<i64>
+    pub spot_ms: i64
+    pub target_bytes: i64
+    pub max_bytes: i64
+    pub min_spot_ms: i64
+    pub audio_language: Option<str>
+}
+
+pub struct AudioSyncSpotResult {
+    pub sampled: u64
+    pub bytes: i64
+    pub failure: Option<str>
+}
+
+pub enum SpotEffect {
+    Log { message: str },
+    Status { status: AudioSyncStatus },
+    RequestSwitch { url: str },
+    /// Download a reference or alternative subtitle after `delay_ms`; answer `reference_downloaded`.
+    Download { reference: AudioSyncReference, delay_ms: u64 },
+    /// Download the list of English subtitles; answer `listing_downloaded` with the same key.
+    DownloadListing { url: str, key: str, video_id: str },
+    /// Load the speech recogniser; answer `recognizer_loaded`.
+    LoadRecognizer,
+    ReleaseRecognizer,
+    /// Read these spots, feeding `on_spot_pcm`/`on_spot_end`, then call `spot_read_done`.
+    ReadSpots { request: AudioSyncSpotRequest },
+    /// Call `settled` with this session after `delay_ms`.
+    SettleAfter { session: u64, delay_ms: u64 },
+}
+
+pub fn is_english(language: Option<str>) -> bool {
+    let given: str = match language {
+        .Some(l) => l.clone(),
+        .None => return false,
+    }
+    let value = std.text.lower(nuvio.content.uni_trim(given))
+    value == "en" || value == "eng" || value.starts_with("en-") || value.starts_with("en_") || value.contains("english")
+}
+
+fn english_name(language: str) -> bool { is_english(.Some(language.clone())) }
+
+pub fn dialogue_of(body: str, url: str) -> Vec<(i64, i64, str)> fails { regex.Refused } {
+    let out: Vec<(i64, i64, str)> = Vec.new()
+    for c in nuvio.subsync_load.parse_subtitle_cues(body, .Some(url.clone()))? {
+        out.push((c.start_time_ms, c.end_time_ms, c.text.clone()))
+    }
+    out
+}
+
+fn looks_english(dialogue: [(i64, i64, str)]) -> bool {
+    let words: u64 = 0
+    let stops: u64 = 0
+    for i in 0..dialogue.len() {
+        for word in tokenize_words(dialogue[i].2) {
+            if words >= 2_000 { break }
+            words += 1
+            let padded = " ${word} "
+            if ENGLISH_STOP_WORDS.contains(padded) { stops += 1 }
+        }
+    }
+    words >= 50 && stops.to_f64() >= words.to_f64() * 0.15
+}
+
+fn offset_ms(model: SubtitleSyncModel, position_ms: i64) -> i64 {
+    model.delay_us_at(position_ms * 1_000) / 1_000
+}
+
+fn rate_corrected(model: SubtitleSyncModel) -> bool {
+    !model.segments.is_empty() && model.segments[0].scale != 1.0
+}
+
+pub enum ListingError {
+    Invalid { message: str },
+}
+
+fn invalid_listing(message: str) -> ListingError { ListingError.Invalid { message: message.clone() } }
+
+/// The text of a JSON primitive, as kotlinx's `jsonPrimitive.content`.
+fn json_content(value: std.json.Value) -> str fails { ListingError } {
+    match value {
+        .Str { value: s } => s.clone(),
+        .List { .. } | .Object { .. } => fail invalid_listing("not a JSON primitive"),
+        _ => std.json.Value.encode(value),
+    }
+}
+
+fn english_listing(body: str) -> Vec<AudioSyncReference> fails { ListingError } {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(body)
+    let json = match parsed {
+        .Some(v) => v,
+        .None => fail invalid_listing("invalid JSON"),
+    }
+    match json {
+        .Object { .. } => {},
+        _ => fail invalid_listing("not a JSON object"),
+    }
+    let found: Vec<AudioSyncReference> = Vec.new()
+    let listed: Option<std.json.Value> = try std.json.Value.get(json, "subtitles")
+    let array = match listed {
+        .Some(v) => v,
+        .None => return found,
+    }
+    match array {
+        .List { items } => {
+            for i in 0..items.len() {
+                if found.len() >= MAX_FALLBACK_REFERENCES { break }
+                match items[i] {
+                    .Object { .. } => {},
+                    _ => continue,
+                }
+                let link: Option<std.json.Value> = try std.json.Value.get(items[i], "url")
+                let url: str = match link {
+                    .Some(v) => json_content(v)?,
+                    .None => continue,
+                }
+                if nuvio.content.is_blank(url) { continue }
+                let lang: Option<std.json.Value> = try std.json.Value.get(items[i], "lang")
+                let language: str = match lang {
+                    .Some(v) => json_content(v)?,
+                    .None => "".clone(),
+                }
+                if english_name(language) {
+                    let headers: Vec<(str, str)> = Vec.new()
+                    found.push(AudioSyncReference { url: move url, language: move language, headers: move headers })
+                }
+            }
+        },
+        _ => fail invalid_listing("not a JSON array"),
+    }
+    found
+}
+
+struct Session {
+    id: u64
+    key: str
+    track: SubtitleSpeechTrack
+    dialogue: Vec<(i64, i64, str)>
+    tracker: AudioSyncTracker
+    maintained_by_recognition: bool
+}
+
+struct Handover {
+    key: str
+    model: SubtitleSyncModel
+}
+
+@derive(std.Eq)
+enum FallbackState {
+    Idle,
+    Loading,
+    Done,
+}
+
+/// What to do with a subtitle once it is downloaded.
+enum Listener {
+    Bridge { session: u64 },
+    Candidate { pool: u64 },
+    PoolReference { pool: u64 },
+}
+
+struct Fetch {
+    reference: AudioSyncReference
+    listeners: Vec<Listener>
+    attempt: u64
+    done: bool
+    dialogue: Vec<(i64, i64, str)>
+}
+
+struct Bridging {
+    session: u64
+    matched: u64
+    finished: u64
+    total: u64
+}
+
+struct Sampling {
+    url: str
+    session: u64
+    planned: u64
+    analyzer: SpeechAnalyzer
+    segmenter: SpeechSegmenter
+    /// The reader was told to stop, if only for the moment a subtitle change takes.
+    interrupted: bool
+}
+
+pub struct SpotAudioSyncEngine {
+    priv fallback_base_url: str
+    priv has_recognizers: bool
+    /// The speech model is downloaded.
+    pub model_downloaded: bool
+    pub unmetered: bool
+    priv vad_weights: Vec<u8>
+    priv timeline: SpeechTimeline
+    priv asr: AsrSyncEngine
+    priv effects: Vec<SpotEffect>
+    priv next_id: u64
+    priv spot_sampling_started: bool
+    priv spot_restarts: u32
+    priv fetches: Vec<Fetch>
+    /// Sessions waiting for the fallback listing before recognition can start.
+    priv fallback_waiting: Vec<u64>
+    priv bridging: Vec<Bridging>
+    priv pool: Vec<SubtitleCandidatePool>
+    priv pool_id: u64
+    priv pool_session: u64
+    priv candidates_requested: Set<str>
+    priv references_requested: Set<str>
+    priv switched_away: Set<str>
+    priv pool_version: i64
+    priv session: Vec<Session>
+    priv model: Option<SubtitleSyncModel>
+    priv estimated: bool
+    priv handover: Option<Handover>
+    priv source_url: Option<str>
+    priv source_headers: Vec<(str, str)>
+    priv spot_unavailable_reason: Option<str>
+    priv candidates: Vec<AudioSyncReference>
+    priv fallback_candidates: Vec<AudioSyncReference>
+    priv fallback_state: FallbackState
+    priv content_key: Option<str>
+    priv has_recognizer: bool
+    priv recognizer_loading: bool
+    priv recognizer_failed: bool
+    priv recognizer_unavailable: bool
+    priv no_usable_reference: bool
+    priv audio_language: Option<str>
+    priv aligned_session: u64
+    priv aligned_version: i64
+    priv aligned_pool_version: i64
+    priv aligned_at_ms: i64
+    priv recognizer_refresh_at_ms: i64
+    priv released: bool
+    priv enabled: bool
+    priv high_sampling: bool
+    priv media_duration_ms: i64
+    priv playback_position_ms: i64
+    priv spot_bytes_used: i64
+    priv sampling: Vec<Sampling>
+}
+
+/// `has_recognizers` is false when the platform has no speech recognition; `vad_weights` is the
+/// content of silero_vad_v5_16k.bin.
+pub fn SpotAudioSyncEngine.new(fallback_base_url: str, has_recognizers: bool, move vad_weights: Vec<u8>) -> SpotAudioSyncEngine {
+    let effects: Vec<SpotEffect> = Vec.new()
+    let fetches: Vec<Fetch> = Vec.new()
+    let fallback_waiting: Vec<u64> = Vec.new()
+    let bridging: Vec<Bridging> = Vec.new()
+    let pool: Vec<SubtitleCandidatePool> = Vec.new()
+    let candidates_requested: Set<str> = Set.new()
+    let references_requested: Set<str> = Set.new()
+    let switched_away: Set<str> = Set.new()
+    let session: Vec<Session> = Vec.new()
+    let source_headers: Vec<(str, str)> = Vec.new()
+    let candidates: Vec<AudioSyncReference> = Vec.new()
+    let fallback_candidates: Vec<AudioSyncReference> = Vec.new()
+    let sampling: Vec<Sampling> = Vec.new()
+    SpotAudioSyncEngine {
+        fallback_base_url: fallback_base_url.clone(),
+        has_recognizers,
+        model_downloaded: false,
+        unmetered: false,
+        vad_weights,
+        timeline: SpeechTimeline.new(),
+        asr: AsrSyncEngine.new(),
+        effects: move effects,
+        next_id: 0,
+        spot_sampling_started: false,
+        spot_restarts: 0,
+        fetches: move fetches,
+        fallback_waiting: move fallback_waiting,
+        bridging: move bridging,
+        pool: move pool,
+        pool_id: 0,
+        pool_session: 0,
+        candidates_requested: move candidates_requested,
+        references_requested: move references_requested,
+        switched_away: move switched_away,
+        pool_version: 0,
+        session: move session,
+        model: .None,
+        estimated: false,
+        handover: .None,
+        source_url: .None,
+        source_headers: move source_headers,
+        spot_unavailable_reason: .None,
+        candidates: move candidates,
+        fallback_candidates: move fallback_candidates,
+        fallback_state: FallbackState.Idle,
+        content_key: .None,
+        has_recognizer: false,
+        recognizer_loading: false,
+        recognizer_failed: false,
+        recognizer_unavailable: false,
+        no_usable_reference: false,
+        audio_language: .None,
+        aligned_session: 0,
+        aligned_version: -1,
+        aligned_pool_version: -1,
+        aligned_at_ms: 0,
+        recognizer_refresh_at_ms: 0,
+        released: false,
+        enabled: true,
+        high_sampling: false,
+        media_duration_ms: 0,
+        playback_position_ms: 0,
+        spot_bytes_used: 0,
+        sampling: move sampling,
+    }
+}
+
+/// The work queued since the last call, in order.
+pub fn SpotAudioSyncEngine.take_effects(mut e: SpotAudioSyncEngine) -> Vec<SpotEffect> {
+    let empty: Vec<SpotEffect> = Vec.new()
+    std.mem.replace(mut e.effects, move empty)
+}
+
+fn SpotAudioSyncEngine.log(mut e: SpotAudioSyncEngine, message: str) {
+    e.effects.push(SpotEffect.Log { message: message.clone() })
+}
+
+fn SpotAudioSyncEngine.status(mut e: SpotAudioSyncEngine, move status: AudioSyncStatus) {
+    e.effects.push(SpotEffect.Status { status })
+}
+
+/// Moves the log lines of the parts into the effect queue.
+fn SpotAudioSyncEngine.collect_logs(mut e: SpotAudioSyncEngine) {
+    for line in e.asr.logs { e.effects.push(SpotEffect.Log { message: line.clone() }) }
+    e.asr.logs.truncate(0)
+    if !e.pool.is_empty() {
+        for line in e.pool[0].logs { e.effects.push(SpotEffect.Log { message: line.clone() }) }
+        e.pool[0].logs.truncate(0)
+    }
+}
+
+pub fn SpotAudioSyncEngine.set_enabled(mut e: SpotAudioSyncEngine, value: bool) {
+    e.enabled = value
+    if !value { e.model = .None }
+}
+
+pub fn SpotAudioSyncEngine.set_sampling_mode(mut e: SpotAudioSyncEngine, mode: AudioSamplingMode) {
+    e.high_sampling = mode == AudioSamplingMode.High
+}
+
+pub fn SpotAudioSyncEngine.set_audio_language(mut e: SpotAudioSyncEngine, language: Option<str>) {
+    e.audio_language = match language {
+        .Some(l) => .Some(l.clone()),
+        .None => .None,
+    }
+    e.update_listening()
+}
+
+fn SpotAudioSyncEngine.session_id(e: SpotAudioSyncEngine) -> u64 {
+    if e.session.is_empty() { 0u64 } else { e.session[0].id }
+}
+
+fn SpotAudioSyncEngine.needs_model(e: SpotAudioSyncEngine) -> bool {
+    e.model is .None || e.estimated
+}
+
+fn SpotAudioSyncEngine.model_ready(e: SpotAudioSyncEngine) -> bool {
+    e.has_recognizers && e.model_downloaded
+}
+
+pub fn SpotAudioSyncEngine.set_source(mut e: SpotAudioSyncEngine, url: str, headers: [(str, str)]) {
+    if e.source_url is .Some(current) {
+        if current == url { return }
+    }
+    e.source_url = .Some(url.clone())
+    e.source_headers = headers.to_vec()
+    e.spot_unavailable_reason = .None
+}
+
+pub fn SpotAudioSyncEngine.current_model(e: SpotAudioSyncEngine) -> Option<SubtitleSyncModel> {
+    if !e.enabled || e.session.is_empty() { return .None }
+    match e.model {
+        .Some(m) => .Some(m.duplicate()),
+        .None => .None,
+    }
+}
+
+/// True when `current_model` is confirmed rather than an early provisional estimate.
+pub fn SpotAudioSyncEngine.is_model_confirmed(e: SpotAudioSyncEngine) -> bool {
+    e.enabled && !e.session.is_empty() && e.model is .Some(_) && !e.estimated
+}
+
+pub fn SpotAudioSyncEngine.set_reference_subtitles(mut e: SpotAudioSyncEngine, now_ms: i64, move list: Vec<AudioSyncReference>) {
+    let any = !list.is_empty()
+    e.candidates = list
+    if any { e.prepare_recognizer() }
+    e.prefetch_references(now_ms)
+    if !e.session.is_empty() && e.needs_model() { e.start_pool(now_ms) }
+}
+
+pub fn SpotAudioSyncEngine.set_content(mut e: SpotAudioSyncEngine, content_type: Option<str>, video_id: Option<str>) {
+    let kind: str = match content_type {
+        .Some(t) => t.clone(),
+        .None => "".clone(),
+    }
+    let video: str = match video_id {
+        .Some(v) => v.clone(),
+        .None => "".clone(),
+    }
+    let given = !nuvio.content.is_blank(kind) && !nuvio.content.is_blank(video)
+    let key: str = if given { "${kind}|${video}" } else { "".clone() }
+    let same: bool = match e.content_key {
+        .Some(k) => given && k == key,
+        .None => !given,
+    }
+    if same { return }
+    e.content_key = if given { .Some(key.clone()) } else { .None }
+    e.fallback_candidates.truncate(0)
+    e.fallback_state = FallbackState.Idle
+    e.fallback_waiting.truncate(0)
+    if given && e.enabled {
+        e.fallback_state = FallbackState.Loading
+        let canonical: str = if std.text.eq_ignore_ascii_case(kind, "tv") { "series".clone() } else { std.text.lower(kind) }
+        e.effects.push(SpotEffect.DownloadListing {
+            url: "${e.fallback_base_url}/subtitles/${canonical}/${video}.json",
+            key: move key,
+            video_id: move video,
+        })
+    }
+}
+
+/// The answer to `DownloadListing`; `error` is set when the download failed.
+pub fn SpotAudioSyncEngine.listing_downloaded(mut e: SpotAudioSyncEngine, now_ms: i64, key: str, video_id: str, body: str, error: Option<str>) {
+    let found: Vec<AudioSyncReference> = Vec.new()
+    match error {
+        .Some(why) => e.log("English reference lookup failed for ${video_id}: ${why}"),
+        .None => match try english_listing(body) {
+            .Ok(list) => { found = list },
+            .Err(_) => e.log("English reference lookup failed for ${video_id}: not a subtitle list"),
+        },
+    }
+    match e.content_key {
+        .Some(current) => { if current != key { return } },
+        .None => return,
+    }
+    e.log("English reference lookup for ${video_id} found ${found.len()}")
+    e.fallback_candidates = move found
+    e.fallback_state = FallbackState.Done
+    e.prefetch_references(now_ms)
+    if !e.session.is_empty() && e.needs_model() { e.start_pool(now_ms) }
+    let none: Vec<u64> = Vec.new()
+    let waiting = std.mem.replace(mut e.fallback_waiting, move none)
+    for id in waiting {
+        if e.session_id() == id { e.bridge_references(now_ms) }
+    }
+    e.collect_logs()
+}
+
+pub fn SpotAudioSyncEngine.prepare_recognizer(mut e: SpotAudioSyncEngine) {
+    if e.enabled && !e.released && !e.audio_is_foreign() && e.model_ready() { e.ensure_recognizer() }
+}
+
+pub fn SpotAudioSyncEngine.start_session(mut e: SpotAudioSyncEngine, now_ms: i64, key: str, move dialogue: Vec<(i64, i64, str)>) {
+    e.prepare_recognizer()
+    e.session.truncate(0)
+    e.stop_pool()
+    let handed_over: Option<SubtitleSyncModel> = match e.handover {
+        .Some(h) => if h.key == key { .Some(h.model.duplicate()) } else { .None },
+        .None => .None,
+    }
+    e.handover = .None
+    e.model = .None
+    e.estimated = false
+    e.begin_session(now_ms, key, move dialogue, handed_over)
+    e.collect_logs()
+}
+
+fn SpotAudioSyncEngine.begin_session(mut e: SpotAudioSyncEngine, now_ms: i64, key: str, move dialogue: Vec<(i64, i64, str)>, handed_over: Option<SubtitleSyncModel>) {
+    let track = SubtitleSpeechTrack.from_cues(dialogue)
+    if e.released { return }
+    if track.size() < MIN_TRACK_CUES {
+        e.log("subtitle ${key} has only ${track.size()} dialogue cues; audio sync skipped")
+        e.status(AudioSyncStatus.Failed)
+        return
+    }
+    let count = track.size()
+    e.next_id += 1
+    e.session.push(Session {
+        id: e.next_id,
+        key: key.clone(),
+        tracker: AudioSyncTracker.new(track_of(track.starts_ms.clone(), track.ends_ms.clone())),
+        track: move track,
+        dialogue,
+        maintained_by_recognition: false,
+    })
+    e.log("sync session started for ${key} with ${count} dialogue cues")
+    if !e.enabled { return }
+    if handed_over is .Some(model) {
+        let message = "adopted mapping of switched-to subtitle ${model.text()}"
+        e.adopt_handover(model.duplicate(), message)
+        return
+    }
+    e.report_if_nothing_to_hear()
+    e.start_recognition(now_ms)
+    e.start_pool(now_ms)
+}
+
+pub fn SpotAudioSyncEngine.stop_session(mut e: SpotAudioSyncEngine) {
+    e.stop_pool()
+    e.asr.stop_session()
+    e.session.truncate(0)
+    e.model = .None
+}
+
+pub fn SpotAudioSyncEngine.on_playback_position(mut e: SpotAudioSyncEngine, now_ms: i64, position_ms: i64, duration_ms: i64) {
+    let position = std.num.max(position_ms, 0i64)
+    e.playback_position_ms = position
+    if duration_ms > 0 {
+        e.media_duration_ms = duration_ms
+        if !e.pool.is_empty() { e.pool[0].media_duration_ms = duration_ms }
+    }
+    e.asr.on_playhead(position)
+    e.align_if_due(now_ms)
+    e.maybe_sample_spots()
+    if now_ms - e.recognizer_refresh_at_ms >= RECOGNIZER_REFRESH_MS {
+        e.recognizer_refresh_at_ms = now_ms
+        let missing = !e.session.is_empty() && !e.has_recognizer
+        if missing && e.enabled && !e.released && e.model_ready() && !e.audio_is_foreign() { e.ensure_recognizer() }
+    }
+    e.collect_logs()
+}
+
+pub fn SpotAudioSyncEngine.release(mut e: SpotAudioSyncEngine) {
+    e.released = true
+    e.session.truncate(0)
+    e.stop_pool()
+    e.model = .None
+    e.asr.release()
+    if e.has_recognizer {
+        e.has_recognizer = false
+        e.effects.push(SpotEffect.ReleaseRecognizer)
+    }
+}
+
+fn SpotAudioSyncEngine.audio_is_foreign(e: SpotAudioSyncEngine) -> bool {
+    let given: str = match e.audio_language {
+        .Some(l) => l.clone(),
+        .None => return false,
+    }
+    let language = std.text.lower(nuvio.content.uni_trim(given))
+    let padded = " ${language} "
+    !language.is_empty() && !UNKNOWN_LANGUAGES.contains(padded) && !english_name(language)
+}
+
+fn SpotAudioSyncEngine.update_listening(mut e: SpotAudioSyncEngine) {
+    let foreign = e.audio_is_foreign()
+    e.asr.set_listening(!e.recognizer_unavailable && !e.no_usable_reference && !foreign)
+}
+
+fn SpotAudioSyncEngine.set_recognizer_unavailable(mut e: SpotAudioSyncEngine, failed: bool) {
+    e.recognizer_failed = e.recognizer_failed || failed
+    e.recognizer_unavailable = true
+    e.update_listening()
+}
+
+fn SpotAudioSyncEngine.ensure_recognizer(mut e: SpotAudioSyncEngine) {
+    if !e.has_recognizers || e.has_recognizer || e.released || e.recognizer_failed || e.recognizer_loading { return }
+    e.recognizer_unavailable = false
+    e.update_listening()
+    if !e.model_downloaded {
+        e.log("speech model not downloaded; using speech detection only")
+        e.set_recognizer_unavailable(false)
+        return
+    }
+    e.recognizer_loading = true
+    e.effects.push(SpotEffect.LoadRecognizer)
+}
+
+/// The answer to `LoadRecognizer`.
+pub fn SpotAudioSyncEngine.recognizer_loaded(mut e: SpotAudioSyncEngine, loaded: bool) {
+    e.recognizer_loading = false
+    if !loaded {
+        e.log("speech recognizer unavailable")
+        e.set_recognizer_unavailable(true)
+        return
+    }
+    if e.released || !e.enabled {
+        e.effects.push(SpotEffect.ReleaseRecognizer)
+        return
+    }
+    e.has_recognizer = true
+    e.log("speech recognizer ready")
+}
+
+/// The next stretch for the recogniser, once it is loaded.
+pub fn SpotAudioSyncEngine.take_speech(mut e: SpotAudioSyncEngine, now_ms: i64) -> Option<AsrSegment> {
+    if !e.has_recognizer { return .None }
+    e.asr.take_segment(now_ms * 1_000_000)
+}
+
+pub fn SpotAudioSyncEngine.add_words(mut e: SpotAudioSyncEngine, segment: AsrSegment, words: [(f64, str)]) {
+    let lock = e.asr.add_words(e.timeline, segment, words)
+    e.on_asr_lock(lock)
+    e.collect_logs()
+}
+
+fn SpotAudioSyncEngine.start_recognition(mut e: SpotAudioSyncEngine, now_ms: i64) {
+    e.no_usable_reference = false
+    e.update_listening()
+    if !e.audio_is_foreign() { e.ensure_recognizer() }
+    let key: str = e.session[0].key.clone()
+    let language: str = "".clone()
+    for c in e.candidates {
+        if c.url == key {
+            language = c.language.clone()
+            break
+        }
+    }
+    let own = english_name(language) || looks_english(e.session[0].dialogue)
+    let references: Vec<ReferenceSubtitle> = Vec.new()
+    if own { references.push(ReferenceSubtitle.new(key, e.session[0].dialogue, .None)) }
+    let target = track_of(e.session[0].track.starts_ms.clone(), e.session[0].track.ends_ms.clone())
+    let lock = e.asr.start_session(e.timeline, move target, move references)
+    e.on_asr_lock(lock)
+    if own { return }
+    if e.english_candidates().is_empty() {
+        if e.fallback_state == FallbackState.Loading {
+            e.asr.expect_references(now_ms * 1_000_000, REFERENCE_WAIT_MS)
+            e.fallback_waiting.push(e.session_id())
+            return
+        }
+        e.log("no English reference subtitle available; recognition idle")
+        e.no_usable_reference = true
+        e.update_listening()
+        return
+    }
+    e.bridge_references(now_ms)
+}
+
+fn SpotAudioSyncEngine.bridge_references(mut e: SpotAudioSyncEngine, now_ms: i64) {
+    let references = e.english_candidates()
+    if references.len() > MAX_REFERENCES { references.truncate(MAX_REFERENCES) }
+    if references.is_empty() {
+        e.asr.expect_references(now_ms * 1_000_000, 0)
+        e.no_usable_reference = true
+        e.update_listening()
+        return
+    }
+    let id = e.session_id()
+    e.bridging.push(Bridging { session: id, matched: 0, finished: 0, total: references.len() })
+    e.asr.expect_references(now_ms * 1_000_000, REFERENCE_WAIT_MS)
+    for i in 0..references.len() {
+        e.fetch_reference(now_ms, references[i], .Some(Listener.Bridge { session: id }))
+    }
+}
+
+/// The English candidates and fallbacks, one per address.
+fn SpotAudioSyncEngine.english_candidates(e: SpotAudioSyncEngine) -> Vec<AudioSyncReference> {
+    let seen: Set<str> = Set.new()
+    let out: Vec<AudioSyncReference> = Vec.new()
+    for c in e.candidates {
+        if english_name(c.language) && !seen.contains(c.url) {
+            let _ = seen.insert(c.url.clone())
+            out.push(c.duplicate())
+        }
+    }
+    for c in e.fallback_candidates {
+        if !seen.contains(c.url) {
+            let _ = seen.insert(c.url.clone())
+            out.push(c.duplicate())
+        }
+    }
+    out
+}
+
+fn SpotAudioSyncEngine.prefetch_references(mut e: SpotAudioSyncEngine, now_ms: i64) {
+    if !e.model_ready() { return }
+    let list = e.english_candidates()
+    for i in 0..std.num.min(list.len(), MAX_REFERENCES) {
+        e.fetch_reference(now_ms, list[i], .None)
+    }
+}
+
+fn SpotAudioSyncEngine.fetch_index(e: SpotAudioSyncEngine, url: str) -> Option<u64> {
+    for i in 0..e.fetches.len() {
+        if e.fetches[i].reference.url == url { return .Some(i) }
+    }
+    .None
+}
+
+fn SpotAudioSyncEngine.fetch_reference(mut e: SpotAudioSyncEngine, now_ms: i64, candidate: AudioSyncReference, move listener: Option<Listener>) {
+    if e.fetch_index(candidate.url) is .Some(at) {
+        if listener is .Some(l) {
+            if e.fetches[at].done {
+                e.deliver(now_ms, l, at)
+            } else {
+                e.fetches[at].listeners.push(l)
+            }
+        }
+        return
+    }
+    let listeners: Vec<Listener> = Vec.new()
+    if listener is .Some(l) { listeners.push(l) }
+    let dialogue: Vec<(i64, i64, str)> = Vec.new()
+    e.fetches.push(Fetch {
+        reference: candidate.duplicate(),
+        listeners: move listeners,
+        attempt: 0,
+        done: false,
+        dialogue: move dialogue,
+    })
+    e.effects.push(SpotEffect.Download { reference: candidate.duplicate(), delay_ms: 0 })
+}
+
+/// The answer to `Download`: `body`, or `error` when it failed.
+pub fn SpotAudioSyncEngine.reference_downloaded(mut e: SpotAudioSyncEngine, now_ms: i64, url: str, body: str, error: Option<str>) {
+    let at = match e.fetch_index(url) {
+        .Some(i) => i,
+        .None => return,
+    }
+    if e.fetches[at].done { return }
+    let failure: str = match error {
+        .Some(why) => why.clone(),
+        .None => "".clone(),
+    }
+    if error is .None {
+        match try dialogue_of(body, url) {
+            .Ok(cues) => { e.fetches[at].dialogue = cues },
+            .Err(_) => { failure = "unreadable subtitle".clone() },
+        }
+    }
+    if !failure.is_empty() {
+        let throttled = failure.contains("429")
+        if throttled { e.fetches[at].attempt += 1 }
+        if throttled && e.fetches[at].attempt <= DOWNLOAD_RETRIES && !e.released {
+            e.effects.push(SpotEffect.Download {
+                reference: e.fetches[at].reference.duplicate(),
+                delay_ms: DOWNLOAD_RETRY_DELAY_MS * e.fetches[at].attempt,
+            })
+            return
+        }
+        e.log("reference download failed for ${url}: ${failure}")
+    }
+    e.fetches[at].done = true
+    let none: Vec<Listener> = Vec.new()
+    let listeners = std.mem.replace(mut e.fetches[at].listeners, move none)
+    for i in 0..listeners.len() { e.deliver(now_ms, listeners[i], at) }
+    e.collect_logs()
+}
+
+fn SpotAudioSyncEngine.deliver(mut e: SpotAudioSyncEngine, now_ms: i64, listener: Listener, at: u64) {
+    match listener {
+        .Bridge { session } => e.deliver_bridge(now_ms, session, at),
+        .Candidate { pool } => {
+            if !e.pool.is_empty() && e.pool_id == pool {
+                if e.pool[0].add_candidate(e.fetches[at].reference.url, e.fetches[at].dialogue) { e.pool_version += 1 }
+            }
+        },
+        .PoolReference { pool } => {
+            if !e.pool.is_empty() && e.pool_id == pool && !e.fetches[at].dialogue.is_empty() {
+                e.pool[0].add_reference(e.fetches[at].reference.url, e.fetches[at].dialogue)
+                e.pool_version += 1
+            }
+        },
+    }
+}
+
+fn SpotAudioSyncEngine.deliver_bridge(mut e: SpotAudioSyncEngine, now_ms: i64, session: u64, at: u64) {
+    if e.session_id() != session { return }
+    let url: str = e.fetches[at].reference.url.clone()
+    let bridge = bridge_align(e.session[0].track, SubtitleSpeechTrack.from_cues(e.fetches[at].dialogue))
+    match bridge {
+        .Some(b) => e.log("reference ${url}: bridge scale=${b.scale} shift=${b.shift_sec}s peak=${b.peak}"),
+        .None => e.log("reference ${url}: no bridge"),
+    }
+    if !e.fetches[at].dialogue.is_empty() && !e.pool.is_empty() {
+        e.pool[0].add_reference(url, e.fetches[at].dialogue)
+        e.pool_version += 1
+    }
+    let matched = false
+    if bridge is .Some(b) {
+        matched = true
+        let reference = ReferenceSubtitle.new(url, e.fetches[at].dialogue, .Some(b))
+        let lock = e.asr.add_reference(e.timeline, move reference)
+        e.on_asr_lock(lock)
+        if e.no_usable_reference {
+            e.no_usable_reference = false
+            e.update_listening()
+        }
+    }
+    let exhausted = false
+    for i in 0..e.bridging.len() {
+        if e.bridging[i].session != session { continue }
+        if matched { e.bridging[i].matched += 1 }
+        e.bridging[i].finished += 1
+        if e.bridging[i].finished == e.bridging[i].total && e.bridging[i].matched == 0 { exhausted = true }
+    }
+    if exhausted {
+        e.asr.expect_references(now_ms * 1_000_000, 0)
+        e.no_usable_reference = true
+        e.update_listening()
+    }
+}
+
+fn SpotAudioSyncEngine.start_pool(mut e: SpotAudioSyncEngine, now_ms: i64) {
+    if !e.enabled || e.released || e.session.is_empty() { return }
+    let key: str = e.session[0].key.clone()
+    if e.switched_away.contains(key) { return }
+    let own: Option<str> = .None
+    for c in e.candidates {
+        if c.url == key {
+            own = language_key(.Some(c.language.clone()))
+            break
+        }
+    }
+    let language: str = match own {
+        .Some(l) => l.clone(),
+        .None => return,
+    }
+    let seen: Set<str> = Set.new()
+    let alternatives: Vec<AudioSyncReference> = Vec.new()
+    for c in e.candidates {
+        if alternatives.len() >= MAX_ALTERNATIVES { break }
+        if c.url == key || seen.contains(c.url) { continue }
+        match language_key(.Some(c.language.clone())) {
+            .Some(other) => { if other != language { continue } },
+            .None => continue,
+        }
+        let _ = seen.insert(c.url.clone())
+        alternatives.push(c.duplicate())
+    }
+    if alternatives.is_empty() { return }
+    if e.pool.is_empty() || e.pool_session != e.session_id() {
+        e.clear_requested()
+        e.pool_session = e.session_id()
+        e.next_id += 1
+        e.pool_id = e.next_id
+        e.pool.truncate(0)
+        let pool = SubtitleCandidatePool.new(track_of(e.session[0].track.starts_ms.clone(), e.session[0].track.ends_ms.clone()))
+        pool.media_duration_ms = e.media_duration_ms
+        e.pool.push(move pool)
+        e.log("testing ${alternatives.len()} other ${language} subtitles against the audio")
+    }
+    let id = e.pool_id
+    for i in 0..alternatives.len() {
+        if e.candidates_requested.contains(alternatives[i].url) { continue }
+        let _ = e.candidates_requested.insert(alternatives[i].url.clone())
+        e.fetch_reference(now_ms, alternatives[i], .Some(Listener.Candidate { pool: id }))
+    }
+    if !e.model_ready() { return }
+    let references = e.english_candidates()
+    for i in 0..std.num.min(references.len(), MAX_REFERENCES) {
+        if references[i].url == key || e.references_requested.contains(references[i].url) { continue }
+        let _ = e.references_requested.insert(references[i].url.clone())
+        e.fetch_reference(now_ms, references[i], .Some(Listener.PoolReference { pool: id }))
+    }
+}
+
+fn SpotAudioSyncEngine.clear_requested(mut e: SpotAudioSyncEngine) {
+    let candidates: Set<str> = Set.new()
+    let references: Set<str> = Set.new()
+    e.candidates_requested = move candidates
+    e.references_requested = move references
+}
+
+fn SpotAudioSyncEngine.stop_pool(mut e: SpotAudioSyncEngine) {
+    e.collect_logs()
+    e.pool.truncate(0)
+    e.pool_session = 0
+    e.clear_requested()
+}
+
+fn SpotAudioSyncEngine.update_pool(mut e: SpotAudioSyncEngine, now_ms: i64) {
+    if e.pool.is_empty() || e.session.is_empty() { return }
+    if e.model is .Some(_) && !e.estimated { return }
+    let words = e.asr.heard_words()
+    let winner = match e.pool[0].update(e.timeline, words, now_ms) {
+        .Some(w) => w,
+        .None => return,
+    }
+    e.collect_logs()
+    if !e.enabled || e.released { return }
+    if winner.chosen {
+        e.stop_pool()
+        let message = "LOCK of the chosen subtitle through the recognised reference: ${winner.model.text()}"
+        e.adopt_handover(winner.model.duplicate(), message)
+        return
+    }
+    let key: str = e.session[0].key.clone()
+    e.log("SWITCHING subtitle ${key} -> ${winner.key} via ${winner.method}: ${winner.model.text()}")
+    let _ = e.switched_away.insert(move key)
+    e.stop_pool()
+    e.handover = .Some(Handover { key: winner.key.clone(), model: winner.model.duplicate() })
+    e.effects.push(SpotEffect.RequestSwitch { url: winner.key.clone() })
+}
+
+fn SpotAudioSyncEngine.adopt_handover(mut e: SpotAudioSyncEngine, move model: SubtitleSyncModel, message: str) {
+    e.session[0].tracker.adopt(model.duplicate())
+    let offset = offset_ms(model, e.playback_position_ms)
+    let corrected = rate_corrected(model)
+    e.model = .Some(move model)
+    e.estimated = false
+    e.log(message)
+    e.status(AudioSyncStatus.Synced { offset_ms: offset, rate_corrected: corrected })
+}
+
+fn SpotAudioSyncEngine.align_if_due(mut e: SpotAudioSyncEngine, now_ms: i64) {
+    if e.session.is_empty() || !e.enabled || e.released { return }
+    let id = e.session_id()
+    let version = e.timeline.version()
+    let word_count = e.asr.heard_word_count()
+    let pool_version = e.pool_version
+    let has_pool_work = !e.pool.is_empty() && e.pool[0].has_pending_work(version, word_count)
+    let interval = if e.session[0].tracker.model is .None { SEARCH_INTERVAL_MS } else { ALIGN_INTERVAL_MS }
+    let timeline_due = e.aligned_session != id || (version != e.aligned_version && now_ms - e.aligned_at_ms >= interval)
+    let pool_due = has_pool_work
+        && ((pool_version != e.aligned_pool_version && now_ms - e.aligned_at_ms >= SEARCH_INTERVAL_MS)
+            || now_ms - e.aligned_at_ms >= ALIGN_INTERVAL_MS)
+    if !timeline_due && !pool_due { return }
+    e.aligned_session = id
+    if timeline_due { e.aligned_version = version }
+    e.aligned_pool_version = pool_version
+    e.aligned_at_ms = now_ms
+    e.align(now_ms, timeline_due)
+}
+
+fn SpotAudioSyncEngine.align(mut e: SpotAudioSyncEngine, now_ms: i64, run_tracker: bool) {
+    let position_ms = e.playback_position_ms
+    if run_tracker && !e.session[0].maintained_by_recognition {
+        match e.session[0].tracker.update(e.timeline, position_ms) {
+            .Provisional { model, .. } => {
+                let text = model.text()
+                e.model = .Some(model.duplicate())
+                e.estimated = true
+                e.log("provisional ${text}")
+            },
+            .Retracted { .. } => {
+                e.model = .None
+                e.estimated = false
+                e.log("early estimate withdrawn")
+                e.status(AudioSyncStatus.Withdrawn)
+            },
+            .Locked { model, estimate } => {
+                e.stop_pool()
+                let text = model.text()
+                let offset = offset_ms(model, position_ms)
+                e.model = .Some(model.duplicate())
+                e.estimated = false
+                e.log("LOCKED ${text}")
+                e.status(AudioSyncStatus.Synced { offset_ms: offset, rate_corrected: estimate.scale != 1.0 })
+            },
+            .Refined { model, .. } => {
+                let text = model.text()
+                e.model = .Some(model.duplicate())
+                e.log("refined ${text}")
+            },
+            .Jumped { model, .. } => {
+                let text = model.text()
+                let offset = offset_ms(model, position_ms)
+                e.model = .Some(model.duplicate())
+                e.log("jump detected ${text}")
+                e.status(AudioSyncStatus.Adjusted { offset_ms: offset })
+            },
+            _ => {},
+        }
+    }
+    if e.needs_model() { e.update_pool(now_ms) }
+}
+
+fn SpotAudioSyncEngine.on_asr_lock(mut e: SpotAudioSyncEngine, lock: Option<AsrLock>) {
+    let result: AsrLock = match lock {
+        .Some(l) => l.duplicate(),
+        .None => return,
+    }
+    if e.session.is_empty() || !e.enabled || e.released { return }
+    if !result.is_final && e.model is .Some(_) && !e.estimated { return }
+    let position = e.playback_position_ms
+    let previous: Option<i64> = match e.model {
+        .Some(m) => .Some(offset_ms(m, position)),
+        .None => .None,
+    }
+    let adopted = SubtitleSyncModel.new(result.segments.clone())
+    let was_final = e.session[0].maintained_by_recognition
+    e.session[0].tracker.adopt(adopted.duplicate())
+    if result.is_final {
+        e.stop_pool()
+        e.session[0].maintained_by_recognition = true
+    }
+    let offset = offset_ms(adopted, position)
+    let text = adopted.text()
+    e.model = .Some(move adopted)
+    e.estimated = !result.is_final
+    e.log("RECOGNITION LOCK ${text} via ${result.reference_key} final=${result.is_final}")
+    let moved = true
+    if previous is .Some(p) { moved = std.i64.abs(p - offset) >= NOTIFY_CHANGE_MS }
+    if result.is_final && was_final {
+        if moved { e.status(AudioSyncStatus.Adjusted { offset_ms: offset }) }
+    } else if result.is_final {
+        e.status(AudioSyncStatus.Synced { offset_ms: offset, rate_corrected: result.scale != 1.0 })
+    } else if moved {
+        e.status(AudioSyncStatus.Estimated { offset_ms: offset })
+    }
+}
+
+fn SpotAudioSyncEngine.maybe_sample_spots(mut e: SpotAudioSyncEngine) {
+    if e.spot_sampling_started { return }
+    let url: str = match e.source_url {
+        .Some(u) => u.clone(),
+        .None => return,
+    }
+    if e.session.is_empty() { return }
+    if !e.enabled || e.released || (e.model is .Some(_) && !e.estimated) { return }
+    let duration = e.media_duration_ms
+    if duration <= 0 { return }
+    e.spot_sampling_started = true
+    if e.spot_unavailable_reason is .Some(why) {
+        e.log("audio sampling skipped: ${why}")
+        return
+    }
+    if duration < MIN_SYNC_MS {
+        e.give_up("the video is too short")
+        return
+    }
+    e.sample_spots(url)
+}
+
+/// Sampling cannot work for this video, so its audio will never be heard.
+fn SpotAudioSyncEngine.give_up(mut e: SpotAudioSyncEngine, why: str) {
+    e.spot_unavailable_reason = .Some(why.clone())
+    e.log("audio sampling not possible: ${why}")
+    e.report_if_nothing_to_hear()
+}
+
+fn SpotAudioSyncEngine.report_if_nothing_to_hear(mut e: SpotAudioSyncEngine) {
+    if e.spot_unavailable_reason is .None || e.session.is_empty() || e.model is .Some(_) { return }
+    if e.enabled && !e.released && e.timeline.known_frame_count() == 0 { e.status(AudioSyncStatus.Unavailable) }
+}
+
+fn SpotAudioSyncEngine.source_is(e: SpotAudioSyncEngine, url: str) -> bool {
+    match e.source_url {
+        .Some(u) => u == url,
+        .None => false,
+    }
+}
+
+fn SpotAudioSyncEngine.sampling_stopped(e: SpotAudioSyncEngine, url: str) -> bool {
+    e.released || !e.enabled || !e.source_is(url) || e.session.is_empty() || (e.model is .Some(_) && !e.estimated)
+}
+
+fn SpotAudioSyncEngine.sample_spots(mut e: SpotAudioSyncEngine, url: str) {
+    let weights = match try SileroVadWeights.read(e.vad_weights) {
+        .Ok(w) => w,
+        .Err(_) => {
+            e.give_up("speech detector weights unavailable")
+            return
+        },
+    }
+    let high = e.high_sampling && e.unmetered
+    let spot_count = if high { SPOT_COUNT } else { LOW_SPOT_COUNT }
+    let used = e.spot_bytes_used
+    let target_bytes = (if high { TARGET_SPOT_BYTES } else { LOW_SPOT_BYTES }) - used
+    let max_bytes = (if high { MAX_SPOT_BYTES } else { LOW_SPOT_BYTES }) - used
+    if target_bytes < MIN_RESUMED_SPOT_BYTES {
+        e.log("audio sampling budget for this stream is spent")
+        return
+    }
+
+    let english = e.english_candidates()
+    let tracks: Vec<SubtitleSpeechTrack> = [track_of(e.session[0].track.starts_ms.clone(), e.session[0].track.ends_ms.clone())]
+    for c in english {
+        if e.fetch_index(c.url) is .Some(at) {
+            if !e.fetches[at].dialogue.is_empty() { tracks.push(SubtitleSpeechTrack.from_cues(e.fetches[at].dialogue)) }
+        }
+    }
+    let position = e.playback_position_ms
+    let ahead = e.timeline.segments(frame_for_time_us(position * 1_000), std.i32.MAX, DEFAULT_JOIN_GAP_FRAMES, std.i32.MAX)
+    let covered_ms: i64 = if ahead.is_empty() { 0 } else { (ahead[0].to_frame().to_f64() * FRAME_DURATION_MS).to_i64() }
+    let duration_ms = e.media_duration_ms
+    let length_ms = spot_length_ms(duration_ms, SPOT_MS)
+    // A short video has no room to skip past audio that was never heard.
+    let skip_ahead = position < RESUME_THRESHOLD_MS && (covered_ms > 0 || duration_ms >= 2 * RESUME_THRESHOLD_MS)
+    let not_before_ms: i64 = if skip_ahead { covered_ms + length_ms } else { 0 }
+    let spots: Vec<i64> = Vec.new()
+    for spot_ms in plan_spots(tracks, duration_ms, spot_count, length_ms, not_before_ms) {
+        let from = frame_for_time_us(spot_ms * 1_000)
+        let to = frame_for_time_us((spot_ms + length_ms) * 1_000)
+        if e.timeline.known_frames_in(from, to) * 2 < to - from { spots.push(spot_ms) }
+    }
+    if spots.is_empty() {
+        e.give_up("no suitable dialogue spots")
+        return
+    }
+    let listed: str = "".clone()
+    for i in 0..spots.len() {
+        if i > 0 { listed.push(", ") }
+        let second = spots[i] / 1_000
+        listed.push("${second}")
+    }
+    e.log("sampling audio at [${listed}]s")
+    e.sampling.truncate(0)
+    e.sampling.push(Sampling {
+        url: url.clone(),
+        session: e.session_id(),
+        planned: spots.len(),
+        analyzer: SpeechAnalyzer.new(SileroVad.new(move weights)),
+        segmenter: SpeechSegmenter.new(),
+        interrupted: false,
+    })
+    let language: Option<str> = match e.audio_language {
+        .Some(l) => .Some(l.clone()),
+        .None => .None,
+    }
+    e.effects.push(SpotEffect.ReadSpots {
+        request: AudioSyncSpotRequest {
+            url: url.clone(),
+            headers: e.source_headers.clone(),
+            spots_ms: move spots,
+            spot_ms: length_ms,
+            target_bytes,
+            max_bytes,
+            min_spot_ms: MIN_SPOT_AUDIO_MS,
+            audio_language: move language,
+        },
+    })
+}
+
+/// The reader asks this between blocks.
+pub fn SpotAudioSyncEngine.spot_cancelled(mut e: SpotAudioSyncEngine) -> bool {
+    if e.sampling.is_empty() { return true }
+    let url: str = e.sampling[0].url.clone()
+    let cancelled = e.sampling_stopped(url)
+    if cancelled { e.sampling[0].interrupted = true }
+    cancelled
+}
+
+fn SpotAudioSyncEngine.offer_spoken(mut e: SpotAudioSyncEngine) {
+    let spoken = e.sampling[0].segmenter.drain()
+    for i in 0..spoken.len() {
+        e.asr.offer_segment(spoken[i].start_frame, spoken[i].samples.clone(), true)
+    }
+}
+
+pub fn SpotAudioSyncEngine.on_spot_pcm(mut e: SpotAudioSyncEngine, samples: [f32], sample_rate: i32, time_us: i64) {
+    if e.sampling.is_empty() { return }
+    e.sampling[0].analyzer.accept(samples, sample_rate, time_us, mut e.timeline, mut e.sampling[0].segmenter)
+    e.offer_spoken()
+}
+
+pub fn SpotAudioSyncEngine.on_spot_end(mut e: SpotAudioSyncEngine) {
+    if e.sampling.is_empty() { return }
+    e.sampling[0].segmenter.flush()
+    e.offer_spoken()
+}
+
+/// The reader has returned.
+pub fn SpotAudioSyncEngine.spot_read_done(mut e: SpotAudioSyncEngine, result: AudioSyncSpotResult) {
+    if e.sampling.is_empty() { return }
+    e.spot_bytes_used += result.bytes
+    let failure: str = match result.failure {
+        .Some(f) => f.clone(),
+        .None => "".clone(),
+    }
+    e.log("sampled ${result.sampled} spots, ${result.bytes / 1_000_000} MB, failure=${failure}")
+    e.on_spot_end()
+    let url: str = e.sampling[0].url.clone()
+    let session = e.sampling[0].session
+    let planned = e.sampling[0].planned
+    let interrupted = e.sampling[0].interrupted
+    e.sampling.truncate(0)
+    let stopped = e.sampling_stopped(url)
+    if !stopped && !interrupted && result.sampled == 0 {
+        e.give_up(if failure.is_empty() { "no audio could be read" } else { failure })
+        return
+    }
+    let cut_short = result.sampled < planned
+        && (e.session_id() != session || interrupted)
+        && e.source_is(url)
+        && !e.released
+        && e.enabled
+        && e.needs_model()
+    if cut_short {
+        e.spot_restarts += 1
+        if e.spot_restarts <= MAX_SPOT_RESTARTS {
+            e.log("audio sampling cut short by a subtitle change (${result.sampled} of ${planned} spots); resuming for the next subtitle")
+            e.spot_sampling_started = false
+        }
+    }
+    // Nothing more will be heard: say so once what was heard has been worked through.
+    if !stopped && result.sampled >= planned && e.session_id() == session {
+        e.effects.push(SpotEffect.SettleAfter { session, delay_ms: SETTLE_MS })
+    }
+}
+
+/// The answer to `SettleAfter`.
+pub fn SpotAudioSyncEngine.settled(mut e: SpotAudioSyncEngine, session: u64) {
+    if e.session_id() == session && e.model is .None && e.enabled && !e.released {
+        e.status(AudioSyncStatus.Failed)
+    }
+}
