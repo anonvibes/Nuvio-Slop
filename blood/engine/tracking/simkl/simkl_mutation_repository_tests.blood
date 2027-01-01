@@ -1,0 +1,70 @@
+namespace nuvio.tracking.simkl
+
+fn reference_of(text: str) -> nuvio.tracking.TrackingMediaReference {
+    std.json.decode<nuvio.tracking.TrackingMediaReference>(text) ?? nuvio.tracking.TrackingMediaReference { kind: .Movie }
+}
+
+fn terminator() -> nuvio.tracking.TrackingMediaReference {
+    reference_of(r#"{"kind":"MOVIE","title":"Terminator 3","year":2003,"ids":{"simkl":53536,"imdb":"tt0181852","tmdb":296,"trakt":123},"posterUrl":"https://catalog.example/p.webp"}"#)
+}
+
+fn titan(episode: str) -> nuvio.tracking.TrackingMediaReference {
+    let text = "{\"kind\":\"ANIME\",\"title\":\"Attack on Titan\",\"year\":2013,\"ids\":{\"simkl\":39687,\"mal\":16498},\"episode\":$episode}"
+    reference_of(text)
+}
+
+fn dead(number: i32) -> nuvio.tracking.TrackingMediaReference {
+    let text = "{\"kind\":\"SHOW\",\"title\":\"The Walking Dead\",\"year\":2010,\"ids\":{\"simkl\":2090,\"tvdb\":\"153021\"},\"episode\":{\"season\":1,\"number\":$number}}"
+    reference_of(text)
+}
+
+const TITAN_IDS: str = r#""title":"Attack on Titan","year":2013,"ids":{"simkl":39687,"mal":16498}"#
+
+test "list mutation batches types and puts destination on every item" {
+    let body = build_simkl_list_mutation_body([terminator(), titan("null")], .PlanToWatch)
+    let movie = r#"{"to":"plantowatch","title":"Terminator 3","year":2003,"ids":{"simkl":53536,"imdb":"tt0181852","tmdb":296}}"#
+    let show = "{\"to\":\"plantowatch\",$TITAN_IDS}"
+    assert body == "{\"movies\":[$movie],\"shows\":[$show]}"
+}
+
+test "history mutation groups show episodes and keeps timestamps" {
+    let items: Vec<nuvio.tracking.TrackingHistoryItem> = [
+        nuvio.tracking.TrackingHistoryItem { media: dead(1), watched_at_epoch_ms: .Some(1700000000000) },
+        nuvio.tracking.TrackingHistoryItem { media: dead(2), watched_at_epoch_ms: .Some(1700003600000) },
+        nuvio.tracking.TrackingHistoryItem { media: terminator(), watched_at_epoch_ms: .Some(1700000000000) },
+    ]
+    let body = build_simkl_history_mutation_body(items)
+    assert body == r#"{"movies":[{"title":"Terminator 3","year":2003,"ids":{"simkl":53536,"imdb":"tt0181852","tmdb":296},"watched_at":"2023-11-14T22:13:20Z"}],"shows":[{"title":"The Walking Dead","year":2010,"ids":{"simkl":2090,"tvdb":153021},"seasons":[{"number":1,"episodes":[{"number":1,"watched_at":"2023-11-14T22:13:20Z"},{"number":2,"watched_at":"2023-11-14T23:13:20Z"}]}]}]}"#
+}
+
+test "anime removal uses shows and flags only seasonal coordinates" {
+    let flat = build_simkl_history_removal_body([titan(r#"{"number":4}"#)])
+    let expected = "{\"shows\":[{$TITAN_IDS,\"episodes\":[{\"number\":4}]}]}"
+    assert flat == expected
+    let seasonal = build_simkl_history_removal_body([titan(r#"{"season":2,"number":4}"#)])
+    assert seasonal.contains(r#""use_tvdb_anime_seasons":true"#)
+}
+
+test "a whole show mark is sent as completed" {
+    let whole = dead(1)
+    whole.episode = .None
+    let body = build_simkl_history_mutation_body([nuvio.tracking.TrackingHistoryItem { media: whole }])
+    assert body == r#"{"shows":[{"title":"The Walking Dead","year":2010,"ids":{"simkl":2090,"tvdb":153021},"status":"completed"}]}"#
+}
+
+test "scrobble payload clamps progress and uses type specific wrappers" {
+    let movie = build_simkl_scrobble_body(nuvio.tracking.TrackingScrobbleEvent { media: terminator(), progress_percent: 105.129 })
+    assert movie.starts_with(r#"{"progress":100.0,"movie":{"#)
+    let seasonal = build_simkl_scrobble_body(nuvio.tracking.TrackingScrobbleEvent { media: titan(r#"{"season":2,"number":4}"#), progress_percent: 42.236 })
+    assert seasonal == "{\"progress\":42.24,\"show\":{$TITAN_IDS},\"episode\":{\"season\":2,\"number\":4}}"
+    let native = build_simkl_scrobble_body(nuvio.tracking.TrackingScrobbleEvent { media: titan(r#"{"number":4}"#), progress_percent: 42.236 })
+    assert native == "{\"progress\":42.24,\"anime\":{$TITAN_IDS},\"episode\":{\"number\":4}}"
+}
+
+test "writes that cannot be matched are refused" {
+    let nameless = reference_of(r#"{"kind":"SHOW"}"#)
+    assert simkl_mutation_refusal([nameless.clone()]).is_some()
+    assert simkl_mutation_refusal([terminator()]).is_none()
+    let event = nuvio.tracking.TrackingScrobbleEvent { media: titan("null"), progress_percent: 1.0 }
+    assert simkl_scrobble_refusal(event) == .Some("Simkl series scrobble requires an episode")
+}

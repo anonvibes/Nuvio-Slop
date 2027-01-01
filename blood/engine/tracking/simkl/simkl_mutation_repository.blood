@@ -1,12 +1,7 @@
 namespace nuvio.tracking.simkl
 
-// Port of the pure helpers in engine-rs/src/tracking/simkl/simkl_mutation_repository.rs.
+// Port of the request bodies and pure helpers in engine-rs/src/tracking/simkl/simkl_mutation_repository.rs.
 // The repository itself is a service: see blood/status/tracking.md.
-
-fn non_blank(value: Option<str>) -> Option<str> {
-    let .Some(v) = value else { return .None }
-    if v.trim().is_empty() { .None } else { .Some(v.clone()) }
-}
 
 fn put_value(mut keys: buf<str>, mut values: buf<std.json.Value>, key: str, move value: std.json.Value) {
     keys.push(key.clone())
@@ -21,9 +16,9 @@ pub fn to_simkl_json_object(ids: nuvio.tracking.TrackingExternalIds) -> Option<s
     let keys = std.buf.new<str>()
     let values = std.buf.new<std.json.Value>()
     put_number(mut keys, mut values, "simkl", ids.simkl)
-    if non_blank(ids.imdb) is .Some(v) { put_value(mut keys, mut values, "imdb", .Str { value: v.clone() }) }
+    if trimmed(ids.imdb) is .Some(v) { put_value(mut keys, mut values, "imdb", .Str { value: v.clone() }) }
     put_number(mut keys, mut values, "tmdb", ids.tmdb)
-    if non_blank(ids.tvdb) is .Some(v) {
+    if trimmed(ids.tvdb) is .Some(v) {
         let number: Option<i64> = try std.num.parse_i64(v)
         if number is .Some(n) {
             put_value(mut keys, mut values, "tvdb", std.json.Value.from_i64(n))
@@ -75,4 +70,249 @@ pub fn epoch_ms_to_utc_iso(epoch_ms: i64) -> Option<str> {
     push_padded(mut out, rest % 60, 2)
     out.push("Z")
     .Some(out)
+}
+
+/// Used where the Rust code keeps the untrimmed text of a value that is not blank.
+fn non_blank(value: Option<str>) -> Option<str> {
+    let .Some(v) = value else { return .None }
+    if v.trim().is_empty() { .None } else { .Some(v.clone()) }
+}
+
+struct JsonFields {
+    keys: buf<str>,
+    values: buf<std.json.Value>,
+}
+
+fn new_fields() -> JsonFields {
+    JsonFields { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() }
+}
+
+fn set_field(mut fields: JsonFields, key: str, move value: std.json.Value) {
+    fields.keys.push(key.clone())
+    fields.values.push(value)
+}
+
+fn set_text(mut fields: JsonFields, key: str, value: str) {
+    set_field(mut fields, key, .Str { value: value.clone() })
+}
+
+fn set_int(mut fields: JsonFields, key: str, value: i64) {
+    set_field(mut fields, key, std.json.Value.from_i64(value))
+}
+
+fn to_object(move fields: JsonFields) -> std.json.Value {
+    .Object { keys: fields.keys.clone(), values: fields.values.clone() }
+}
+
+fn to_list(values: Vec<std.json.Value>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for value in values {
+        items.push(value.clone())
+    }
+    .List { items }
+}
+
+/// `{title?, year?, ids?}` in Kotlin's key order; absent values are left out.
+fn media_fields(mut object: JsonFields, media: nuvio.tracking.TrackingMediaReference) {
+    if trimmed(media.title) is .Some(title) { set_text(mut object, "title", title) }
+    if media.year is .Some(year) { set_int(mut object, "year", year.to_i64()) }
+    if to_simkl_json_object(media.ids) is .Some(ids) { set_field(mut object, "ids", ids.clone()) }
+}
+
+/// `movies` and `shows`, each left out when empty (`encodeDefaults = false`).
+fn non_empty_lists(movies: Vec<std.json.Value>, shows: Vec<std.json.Value>) -> std.json.Value {
+    let object = new_fields()
+    if !movies.is_empty() { set_field(mut object, "movies", to_list(movies)) }
+    if !shows.is_empty() { set_field(mut object, "shows", to_list(shows)) }
+    to_object(move object)
+}
+
+fn list_bucket(items: Vec<nuvio.tracking.TrackingMediaReference>, destination: nuvio.tracking.TrackingListStatus, movies: bool) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for item in items {
+        if (item.kind == nuvio.tracking.TrackingMediaKind.Movie) != movies { continue }
+        let object = new_fields()
+        set_text(mut object, "to", destination.wire_value())
+        media_fields(mut object, item)
+        out.push(to_object(move object))
+    }
+    out
+}
+
+pub fn build_simkl_list_mutation_body(items: Vec<nuvio.tracking.TrackingMediaReference>, destination: nuvio.tracking.TrackingListStatus) -> str {
+    let body = non_empty_lists(list_bucket(items, destination, true), list_bucket(items, destination, false))
+    body.encode()
+}
+
+fn set_watched_at(mut object: JsonFields, watched_at_epoch_ms: Option<i64>) {
+    let .Some(ms) = watched_at_epoch_ms else { return }
+    if epoch_ms_to_utc_iso(ms) is .Some(at) { set_text(mut object, "watched_at", at) }
+}
+
+fn episode_dto(episode: nuvio.tracking.TrackingEpisode, include_season: bool, watched_at_epoch_ms: Option<i64>) -> std.json.Value {
+    let object = new_fields()
+    if include_season {
+        if episode.season is .Some(season) { set_int(mut object, "season", season.to_i64()) }
+    }
+    set_int(mut object, "number", episode.number.to_i64())
+    set_watched_at(mut object, watched_at_epoch_ms)
+    to_object(move object)
+}
+
+fn history_fields(media: nuvio.tracking.TrackingMediaReference, watched_at_epoch_ms: Option<i64>, status: Option<str>) -> JsonFields {
+    let object = new_fields()
+    media_fields(mut object, media)
+    set_watched_at(mut object, watched_at_epoch_ms)
+    if status is .Some(s) { set_text(mut object, "status", s) }
+    object
+}
+
+struct SeasonGroup {
+    number: i32,
+    episode_numbers: Vec<i32>,
+    episodes: Vec<std.json.Value>,
+}
+
+fn compare_seasons(a: SeasonGroup, b: SeasonGroup) -> Ordering {
+    a.number.cmp(b.number)
+}
+
+fn build_show_history_item(items: Vec<nuvio.tracking.TrackingHistoryItem>, include_watched_at: bool) -> std.json.Value {
+    if items.is_empty() { return .Null }
+    let parent: Option<u64> = .None
+    for i in 0..items.len() {
+        if items[i].media.episode.is_none() { parent = .Some(i) }
+    }
+    if parent is .Some(i) {
+        let status: Option<str> = if include_watched_at {
+            let completed = nuvio.tracking.TrackingListStatus.Completed
+            .Some(completed.wire_value())
+        } else {
+            .None
+        }
+        let object = history_fields(items[i].media, items[i].watched_at_epoch_ms, status)
+        return to_object(move object)
+    }
+    let flat: Vec<std.json.Value> = []
+    let flat_numbers: Vec<i32> = []
+    // Seasons and their episodes in first-seen order.
+    let seasons: Vec<SeasonGroup> = []
+    for item in items {
+        let .Some(episode) = item.media.episode else { continue }
+        let dto = episode_dto(episode, false, item.watched_at_epoch_ms)
+        let .Some(season) = episode.season else {
+            if !flat_numbers.contains(episode.number) {
+                flat_numbers.push(episode.number)
+                flat.push(move dto)
+            }
+            continue
+        }
+        let index: Option<u64> = .None
+        for i in 0..seasons.len() {
+            if seasons[i].number == season { index = .Some(i) }
+        }
+        let at: u64 = if index is .Some(i) {
+            i
+        } else {
+            let numbers: Vec<i32> = []
+            let episodes: Vec<std.json.Value> = []
+            seasons.push(SeasonGroup { number: season, episode_numbers: numbers, episodes })
+            seasons.len() - 1
+        }
+        if !seasons[at].episode_numbers.contains(episode.number) {
+            seasons[at].episode_numbers.push(episode.number)
+            seasons[at].episodes.push(move dto)
+        }
+    }
+    seasons.sort_by { (a: SeasonGroup, b: SeasonGroup) -> Ordering => compare_seasons(a, b) }
+    let use_tvdb_anime_seasons = items[0].media.kind == nuvio.tracking.TrackingMediaKind.Anime && !seasons.is_empty()
+    let object = history_fields(items[0].media, .None, .None)
+    if !flat.is_empty() { set_field(mut object, "episodes", to_list(flat)) }
+    if !seasons.is_empty() {
+        let listed: Vec<std.json.Value> = []
+        for season in seasons {
+            let group = new_fields()
+            set_int(mut group, "number", season.number.to_i64())
+            set_field(mut group, "episodes", to_list(season.episodes))
+            listed.push(to_object(move group))
+        }
+        set_field(mut object, "seasons", to_list(listed))
+    }
+    if use_tvdb_anime_seasons { set_field(mut object, "use_tvdb_anime_seasons", .Bool { value: true }) }
+    to_object(move object)
+}
+
+fn build_history_request(items: Vec<nuvio.tracking.TrackingHistoryItem>, include_watched_at: bool) -> std.json.Value {
+    let movies: Vec<std.json.Value> = []
+    let keys: Vec<str> = []
+    for item in items {
+        if item.media.kind == nuvio.tracking.TrackingMediaKind.Movie {
+            let object = history_fields(item.media, item.watched_at_epoch_ms, .None)
+            movies.push(to_object(move object))
+        } else {
+            let key = item.media.stable_key()
+            if !keys.contains(key) { keys.push(key.clone()) }
+        }
+    }
+    let shows: Vec<std.json.Value> = []
+    for key in keys {
+        let group: Vec<nuvio.tracking.TrackingHistoryItem> = []
+        for item in items {
+            if item.media.kind == nuvio.tracking.TrackingMediaKind.Movie { continue }
+            if item.media.stable_key() == key { group.push(item.clone()) }
+        }
+        shows.push(build_show_history_item(group, include_watched_at))
+    }
+    non_empty_lists(movies, shows)
+}
+
+pub fn build_simkl_history_mutation_body(items: Vec<nuvio.tracking.TrackingHistoryItem>) -> str {
+    let body = build_history_request(items, true)
+    body.encode()
+}
+
+pub fn build_simkl_history_removal_body(items: Vec<nuvio.tracking.TrackingMediaReference>) -> str {
+    let history: Vec<nuvio.tracking.TrackingHistoryItem> = []
+    for media in items {
+        history.push(nuvio.tracking.TrackingHistoryItem { media: media.clone() })
+    }
+    let body = build_history_request(history, false)
+    body.encode()
+}
+
+pub fn build_simkl_scrobble_body(event: nuvio.tracking.TrackingScrobbleEvent) -> str {
+    let media = new_fields()
+    media_fields(mut media, event.media)
+    let kind = event.media.kind
+    let seasoned: bool = if event.media.episode is .Some(e) { e.season.is_some() } else { false }
+    let tv_style_anime = kind == nuvio.tracking.TrackingMediaKind.Anime && seasoned
+    let request = new_fields()
+    let clamped = std.num.clamp(event.progress_percent, 0.0f64, 100.0f64)
+    let rounded = std.f64.round_ties_even(clamped * 100.0) / 100.0
+    set_field(mut request, "progress", std.json.Value.from_f64(rounded))
+    let key: str = match kind {
+        .Movie => "movie",
+        .Show => "show",
+        .Anime => if tv_style_anime { "show" } else { "anime" },
+    }
+    set_field(mut request, key, to_object(move media))
+    if event.media.episode is .Some(episode) { set_field(mut request, "episode", episode_dto(episode, true, .None)) }
+    let body = to_object(move request)
+    body.encode()
+}
+
+/// Why a write is refused before anything is sent.
+pub fn simkl_mutation_refusal(items: Vec<nuvio.tracking.TrackingMediaReference>) -> Option<str> {
+    for item in items {
+        if !item.has_resolvable_identity() { return .Some("Simkl mutation requires a media ID or title for every item") }
+    }
+    .None
+}
+
+pub fn simkl_scrobble_refusal(event: nuvio.tracking.TrackingScrobbleEvent) -> Option<str> {
+    if !event.media.has_resolvable_identity() { return .Some("Simkl scrobble requires a media ID or title") }
+    if event.media.kind != nuvio.tracking.TrackingMediaKind.Movie && event.media.episode.is_none() {
+        return .Some("Simkl series scrobble requires an episode")
+    }
+    .None
 }
