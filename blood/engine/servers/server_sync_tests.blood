@@ -1,0 +1,69 @@
+namespace nuvio.servers
+
+fn synced(provider: str, id: str) -> SyncedServer {
+    SyncedServer { id: id.clone(), provider_id: provider.clone(), name: "Box", address: "https://$id.example", remote_server_id: "server-$id", remote_user_id: "user", user_name: "viewer", token: "token-$id" }
+}
+
+fn three() -> ServerSyncSnapshot {
+    ServerSyncSnapshot { profile_id: 2, version: 7i64, servers: [synced("jellyfin", "a"), synced("plex", "b"), synced("silo", "c")], pending_push: true, synced_keys: .None }
+}
+
+test "a refused type is left out and retried after a day" {
+    let refused = RefusedServerTypes.new()
+    let first = refused.retry_without_refused(three(), "Unsupported media server provider: plex\nURL: x", 1000i64)
+    let .Some(second) = first else {
+        assert false
+        return
+    }
+    assert second.servers.len() == 2 && second.profile_id == 2 && second.version == 7i64
+    let third = refused.retry_without_refused(second, "Unsupported media server provider: silo", 1000i64)
+    let .Some(last) = third else {
+        assert false
+        return
+    }
+    assert last.servers.len() == 1 && last.servers[0].provider_id == "jellyfin"
+    assert refused.is_refused("plex", 1000i64 + 82800000i64)
+    assert !refused.is_refused("plex", 1000i64 + 90000000i64)
+    assert refused.accepted(three(), 1000i64 + 90000000i64).servers.len() == 3
+}
+
+test "other failures are left for the caller" {
+    let refused = RefusedServerTypes.new()
+    let too_many = refused.retry_without_refused(three(), "Too many media servers", 0i64)
+    assert too_many.is_none()
+    let unsent = refused.retry_without_refused(three(), "Unsupported media server provider: emby", 0i64)
+    assert unsent.is_none()
+    assert !refused.is_refused("emby", 0i64)
+}
+
+test "a merge keeps local ids, adds new local servers and drops removed ones" {
+    let mine = synced("plex", "b")
+    mine.id = "local-b"
+    mine.import_watch_state = .Some(true)
+    let merged = merge_synced_servers([mine.clone(), synced("silo", "c"), synced("emby", "d")], [synced("plex", "b")], .Some([synced("silo", "c").key()]))
+    assert merged.len() == 2
+    assert merged[0].id == "local-b" && merged[0].import_watch_state == .Some(true)
+    assert merged[1].provider_id == "emby"
+}
+
+test "a synced server reads and writes the same shape" {
+    let connection = ServerConnection { id: "c1", provider_id: "plex", name: "Home", address: "http://h", remote_server_id: "m", remote_user_id: "1", user_name: "v", credential_ref: "k", libraries: [ServerLibrary { id: "1", name: "Films", kind: .Movie }] }
+    let payload = to_sync_payload([to_synced(connection, "t")])
+    assert payload == r#"[{"id":"c1","provider_id":"plex","name":"Home","address":"http://h","remote_server_id":"m","remote_user_id":"1","user_name":"v","token":"t","libraries":[{"id":"1","name":"Films","kind":"movie","selected":true}],"enabled":true,"use_catalog_metadata":false,"import_watch_state":false}]"#
+    let back = std.json.decode<Vec<SyncedServer>>(payload)?
+    assert to_connection(back[0], "c2", "k2").libraries.len() == 1
+}
+
+test "server values are kept with an index and cleared together" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        write_server_value(core.storage, "a", "1")
+        assert try_write_server_value(core.storage, "b", .Some("2"))
+        assert read_server_value(core.storage, "a") == .Some("1")
+        assert try_write_server_value(core.storage, "a", .None)
+        assert read_server_value(core.storage, "a") == .None
+        clear_server_values(core.storage)
+        assert read_server_value(core.storage, "b") == .None
+        nuvio.core.Core.close(move core)
+    }
+}

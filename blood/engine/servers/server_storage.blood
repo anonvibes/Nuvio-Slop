@@ -1,0 +1,52 @@
+namespace nuvio.servers
+
+// Port of server_storage.rs (store "server_credentials", index key "__keys").
+
+pub const STORE_NAME: str = "server_credentials"
+pub const INDEX_KEY: str = "__keys"
+
+fn index_of(storage: nuvio.core.Storage) -> Vec<str> needs { std.sys.Fs } {
+    storage.get_string_set(STORE_NAME, INDEX_KEY) ?? []
+}
+
+pub fn read_server_value(storage: nuvio.core.Storage, key: str) -> Option<str> needs { std.sys.Fs } {
+    storage.get_string(STORE_NAME, key)
+}
+
+pub fn write_server_value(storage: nuvio.core.Storage, key: str, value: str) needs { std.sys.Fs, std.sys.Clock } {
+    let keys = index_of(storage)
+    storage.put_string(STORE_NAME, key, .Some(value.clone()))
+    if !keys.contains(key) {
+        keys.push(key.clone())
+    }
+    storage.put_string_set(STORE_NAME, INDEX_KEY, keys)
+}
+
+/// `write_server_value` for callers that carry on when the disk refuses (Kotlin `runCatching`): false then.
+pub fn try_write_server_value(storage: nuvio.core.Storage, key: str, value: Option<str>) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if !storage.try_put_string(STORE_NAME, key, value) {
+        return false
+    }
+    let keys: Vec<str> = []
+    let listed = false
+    for k in index_of(storage) {
+        if k == key {
+            listed = true
+            if value.is_none() {
+                continue
+            }
+        }
+        keys.push(k.clone())
+    }
+    if !listed && value.is_some() {
+        keys.push(key.clone())
+    }
+    storage.try_put_string(STORE_NAME, INDEX_KEY, .Some(std.json.encode(keys)))
+}
+
+pub fn clear_server_values(storage: nuvio.core.Storage) needs { std.sys.Fs, std.sys.Clock } {
+    for key in index_of(storage) {
+        storage.remove(STORE_NAME, key)
+    }
+    storage.remove(STORE_NAME, INDEX_KEY)
+}

@@ -1,0 +1,213 @@
+namespace nuvio.servers
+
+// Port of server_sync.rs.
+// Difference: Rust's `upload` drives the sending itself; here the caller sends and asks `retry_without_refused`
+// what to send next.
+
+// Holds a token: never derive Show.
+@derive(std.Json)
+pub struct SyncedServer {
+    pub id: str,
+    pub provider_id: str,
+    pub name: str,
+    pub address: str,
+    pub remote_server_id: str,
+    pub remote_user_id: str,
+    pub user_name: str,
+    pub token: str,
+    pub libraries: Vec<SyncedLibrary> = [],
+    pub enabled: bool = true,
+    pub use_catalog_metadata: bool = false,
+    pub import_watch_state: Option<bool> = .None,
+}
+
+pub fn SyncedServer.key(s: SyncedServer) -> str {
+    server_key(s.provider_id, s.remote_server_id, s.remote_user_id)
+}
+
+pub fn SyncedServer.describe(s: SyncedServer) -> str {
+    "SyncedServer(id=${s.id}, provider=${s.provider_id})"
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SyncedLibrary {
+    pub id: str,
+    pub name: str,
+    pub kind: str,
+    pub selected: bool,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ServerSyncState {
+    pub pending_push: bool = false,
+    pub synced_keys: Option<Vec<str>> = .None,
+}
+
+pub struct ServerSyncSnapshot {
+    pub profile_id: i32,
+    pub version: i64,
+    pub servers: Vec<SyncedServer>,
+    pub pending_push: bool,
+    pub synced_keys: Option<Vec<str>>,
+}
+
+const RETRY_AFTER_MS: i64 = 86400000
+const REFUSED_PREFIX: str = "Unsupported media server provider: "
+
+/// Kotlin `RefusedServerTypes`: provider ids the account backend refused, left out for a while.
+pub struct RefusedServerTypes {
+    pub refused_at: Map<str, i64>,
+}
+
+pub fn RefusedServerTypes.new() -> RefusedServerTypes {
+    RefusedServerTypes { refused_at: Map.new() }
+}
+
+pub fn RefusedServerTypes.is_refused(r: RefusedServerTypes, provider_id: str, now_ms: i64) -> bool {
+    match r.refused_at.lookup(provider_id) {
+        .Some(at) => now_ms - at < RETRY_AFTER_MS,
+        .None => false,
+    }
+}
+
+/// `snapshot` without any refused type: what to send first.
+pub fn RefusedServerTypes.accepted(r: RefusedServerTypes, snapshot: ServerSyncSnapshot, now_ms: i64) -> ServerSyncSnapshot {
+    let kept: Vec<SyncedServer> = []
+    for s in snapshot.servers {
+        if !r.is_refused(s.provider_id, now_ms) {
+            kept.push(s.clone())
+        }
+    }
+    let out = snapshot.clone()
+    out.servers = move kept
+    out
+}
+
+fn refused_provider(error: str) -> Option<str> {
+    let .Some(rest) = after(error, REFUSED_PREFIX) else {
+        return .None
+    }
+    let source = std.bytes.of_str(rest)
+    let end: u64 = 0
+    while end < source.len() {
+        let b = source[end]
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-') {
+            break
+        }
+        end += 1
+    }
+    if end == 0 { .None } else { .Some(rest[0..end].clone()) }
+}
+
+/// After `sent` failed with `error`: what to send instead, or None when the failure is the caller's to handle.
+pub fn RefusedServerTypes.retry_without_refused(mut r: RefusedServerTypes, sent: ServerSyncSnapshot, error: str, now_ms: i64) -> Option<ServerSyncSnapshot> {
+    let .Some(provider) = refused_provider(error) else {
+        return .None
+    }
+    let was_sent = false
+    for s in sent.servers {
+        if s.provider_id == provider {
+            was_sent = true
+        }
+    }
+    if !was_sent {
+        return .None
+    }
+    r.refused_at.insert(provider.clone(), now_ms)
+    .Some(r.accepted(sent, now_ms))
+}
+
+pub fn to_sync_payload(servers: Vec<SyncedServer>) -> str {
+    std.json.encode(servers)
+}
+
+pub fn server_key(provider_id: str, remote_server_id: str, remote_user_id: str) -> str {
+    "$provider_id|$remote_server_id|$remote_user_id"
+}
+
+pub fn merge_synced_servers(local: Vec<SyncedServer>, remote: Vec<SyncedServer>, synced_keys: Option<Vec<str>>) -> Vec<SyncedServer> {
+    let remote_keys: Set<str> = Set.new()
+    let result: Vec<SyncedServer> = []
+    for server in remote {
+        let key = server.key()
+        let _ = remote_keys.insert(key.clone())
+        let merged = server.clone()
+        for mine in local {
+            if mine.key() == key {
+                merged.id = mine.id.clone()
+                if server.import_watch_state.is_none() {
+                    merged.import_watch_state = mine.import_watch_state
+                } else {
+                    merged.import_watch_state = server.import_watch_state
+                }
+            }
+        }
+        result.push(move merged)
+    }
+    for mine in local {
+        let key = mine.key()
+        let uploaded = match synced_keys {
+            .Some(keys) => keys.contains(key),
+            .None => false,
+        }
+        if !remote_keys.contains(key) && !uploaded {
+            result.push(mine.clone())
+        }
+    }
+    result
+}
+
+pub fn to_synced(connection: ServerConnection, token: str) -> SyncedServer {
+    let libraries: Vec<SyncedLibrary> = []
+    for l in connection.libraries {
+        libraries.push(SyncedLibrary { id: l.id.clone(), name: l.name.clone(), kind: l.kind.content_type(), selected: l.selected })
+    }
+    SyncedServer {
+        id: connection.id.clone(),
+        provider_id: connection.provider_id.clone(),
+        name: connection.name.clone(),
+        address: connection.address.clone(),
+        remote_server_id: connection.remote_server_id.clone(),
+        remote_user_id: connection.remote_user_id.clone(),
+        user_name: connection.user_name.clone(),
+        token: token.clone(),
+        libraries: move libraries,
+        enabled: connection.enabled,
+        use_catalog_metadata: connection.use_catalog_metadata,
+        import_watch_state: .Some(connection.import_watch_state),
+    }
+}
+
+fn kind_named(name: str) -> Option<ServerMediaKind> {
+    match name {
+        "movie" => .Some(.Movie),
+        "series" => .Some(.Series),
+        "collection" => .Some(.Collection),
+        "mixed" => .Some(.Mixed),
+        _ => .None,
+    }
+}
+
+pub fn to_connection(server: SyncedServer, id: str, credential_ref: str) -> ServerConnection {
+    let libraries: Vec<ServerLibrary> = []
+    for library in server.libraries {
+        if kind_named(library.kind) is .Some(kind) {
+            libraries.push(ServerLibrary { id: library.id.clone(), name: library.name.clone(), kind, selected: library.selected })
+        }
+    }
+    ServerConnection {
+        id: id.clone(),
+        provider_id: server.provider_id.clone(),
+        name: server.name.clone(),
+        address: server.address.clone(),
+        remote_server_id: server.remote_server_id.clone(),
+        remote_user_id: server.remote_user_id.clone(),
+        user_name: server.user_name.clone(),
+        credential_ref: credential_ref.clone(),
+        libraries: move libraries,
+        enabled: server.enabled,
+        use_catalog_metadata: server.use_catalog_metadata,
+        import_watch_state: server.import_watch_state ?? false,
+    }
+}
