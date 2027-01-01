@@ -1,0 +1,197 @@
+namespace nuvio.account
+
+const TEST_BASE: str = "https://kids.example"
+
+fn repeated(letter: str) -> str {
+    let out = ""
+    for i in 0..43 {
+        out.push(letter)
+    }
+    out
+}
+
+fn kids_test_profile(service: str, config: str) -> NuvioProfile {
+    let p = default_profile()
+    p.user_id = "kids-bridge-user"
+    p.kids_enabled = true
+    p.kids_service_url = .Some(service.clone())
+    p.kids_config_id = .Some(config.clone())
+    p
+}
+
+fn configure_profile() -> NuvioProfile {
+    kids_test_profile(TEST_BASE, repeated("a"))
+}
+
+fn movie(id: str) -> KidsRef {
+    .{ kind: "movie", id: id.clone() }
+}
+
+fn only(id: str) -> std.Set<KidsRef> {
+    let set = std.Set.new<KidsRef>()
+    set.insert(movie(id))
+    set
+}
+
+fn plan_error(profile: NuvioProfile, manager: Option<str>) -> str {
+    let result = try plan_configuration(profile, "PG", TEST_BASE, "", manager, .None)
+    match result {
+        .Ok(_) => "",
+        .Err(e) => e.code.clone(),
+    }
+}
+
+test "a rating edit on a second device uses account ownership" {
+    let plan = plan_configuration(configure_profile(), "PG", TEST_BASE, "", .None, .Some("verified-account-session"))?
+    let id = repeated("a")
+    assert plan == Provision.Request { path: "/v1/configurations/$id/clone-owned", body: "{\"maxRating\":\"PG\"}", token: .Some("verified-account-session") }
+}
+
+test "a rating edit reuses the server key with management authorization" {
+    let plan = plan_configuration(configure_profile(), "PG", TEST_BASE, "", .Some("private-management-token"), .None)?
+    let id = repeated("a")
+    assert plan == Provision.Request { path: "/v1/configurations/$id/clone", body: "{\"maxRating\":\"PG\"}", token: .Some("private-management-token") }
+}
+
+test "an unchanged policy needs no request and a new key makes a new configuration" {
+    assert plan_configuration(configure_profile(), "G", TEST_BASE, "", .None, .None)? == Provision.Unchanged
+    let plan = plan_configuration(configure_profile(), "PG", TEST_BASE, "replacement-key", .None, .None)?
+    assert plan == Provision.Request { path: "/v1/configurations", body: "{\"apiKey\":\"replacement-key\",\"maxRating\":\"PG\"}", token: .None }
+}
+
+test "missing management access is not papered over" {
+    assert plan_error(configure_profile(), .None) == "KIDS_CONFIGURATION_ACCESS_REQUIRED"
+    assert plan_error(configure_profile(), .Some("  ")) == "KIDS_CONFIGURATION_ACCESS_REQUIRED"
+}
+
+test "new profiles and service moves need their own key" {
+    let off = configure_profile()
+    off.kids_enabled = false
+    let fresh = configure_profile()
+    fresh.kids_config_id = .None
+    let moved = configure_profile()
+    moved.kids_service_url = .Some("https://other.example")
+    assert plan_error(off, .Some("must-not-send")) == "TMDB_KEY_REQUIRED"
+    assert plan_error(fresh, .Some("must-not-send")) == "TMDB_KEY_REQUIRED"
+    assert plan_error(moved, .Some("must-not-send")) == "TMDB_KEY_REQUIRED"
+}
+
+test "only the trusted service receives the Nuvio session" {
+    let trusted = kids_test_profile(DEFAULT_SERVICE, repeated("a"))
+    assert kids_owner_session_token(trusted, DEFAULT_SERVICE, .Some("session-token")) == .Some("session-token")
+    assert kids_owner_session_token(trusted, DEFAULT_SERVICE, .None) is .None
+    assert kids_owner_session_token(trusted, DEFAULT_SERVICE, .Some(" ")) is .None
+    let disabled = kids_test_profile(DEFAULT_SERVICE, repeated("a"))
+    disabled.kids_enabled = false
+    assert kids_owner_session_token(disabled, DEFAULT_SERVICE, .Some("session-token")) is .None
+    for url in [
+        "https://custom.example", "http://kids-screen.vercel.app", "https://kids-screen.vercel.app:444",
+        "https://kids-screen.vercel.app.evil.example", "https://kids-screen.vercel.app/other",
+    ] {
+        let custom = kids_test_profile(url, repeated("a"))
+        assert kids_owner_session_token(custom, url, .Some("secret-session")) is .None
+        assert kids_owner_session_token(trusted, url, .Some("secret-session")) is .None
+    }
+}
+
+test "kids catalog inputs exclude other add-ons and missing configuration" {
+    let profile = kids_test_profile("http://127.0.0.1:7879", "config")
+    let managed = for_kids_catalogs(move two_addons(), .Some(profile))
+    assert managed.len() == 1
+    assert managed[0].manifest_url == "http://127.0.0.1:7879/config/manifest.json"
+    let unconfigured = kids_test_profile("http://127.0.0.1:7879", "config")
+    unconfigured.kids_config_id = .None
+    assert for_kids_catalogs(move two_addons(), .Some(unconfigured)).len() == 0
+    let adult = kids_test_profile("http://127.0.0.1:7879", "config")
+    adult.kids_enabled = false
+    assert for_kids_catalogs(move two_addons(), .Some(adult)).len() == 2
+    assert for_kids_catalogs(move two_addons(), .None).len() == 2
+}
+
+test "blocked titles leave every list before it is written" {
+    let source = json_object("{\"hero\":[{\"type\":\"movie\",\"id\":\"tt1\",\"poster\":null},{\"type\":\"movie\",\"id\":\"tt2\",\"poster\":null}],\"related\":[{\"type\":\"series\",\"id\":\"tt3\",\"poster\":null}],\"continueWatching\":[{\"parentMetaType\":\"movie\",\"parentMetaId\":\"tt2\"}],\"n\":1.5}")?
+    assert kids_references(source).len() == 3
+    let filtered = filter_titles(source, only("tt1")) ?? ""
+    assert filtered == "{\"hero\":[{\"type\":\"movie\",\"id\":\"tt1\",\"poster\":null}],\"related\":[],\"continueWatching\":[],\"n\":1.5}"
+}
+
+test "a blocked details title also loses its episodes" {
+    let source = json_object("{\"media\":{\"type\":\"movie\",\"id\":\"tt2\",\"genres\":[]},\"episodes\":[1]}")?
+    assert sanitize_value(source, only("tt1")) == "{\"media\":null,\"episodes\":[]}"
+    let root = json_object("{\"type\":\"movie\",\"id\":\"tt2\",\"genres\":[]}")?
+    assert sanitize_value(root, only("tt1")) == "null"
+    assert filtered_topic("meta", root, only("tt1")) == "{}"
+    let cloud = json_object("{\"files\":[1,2],\"loading\":false}")?
+    assert filtered_topic("cloud", cloud, only("tt1")) == "{\"files\":[],\"loading\":false}"
+}
+
+test "the home screen stays loading while a title is undecided" {
+    let profile = configure_profile()
+    let data = json_object("{\"items\":[{\"parentMetaType\":\"movie\",\"parentMetaId\":\"tt1\"}],\"loading\":false}")?
+    let cache = std.Map.new<str, Verdict>()
+    assert cached_home(cache, profile, data, 0) == "{\"items\":[],\"loading\":true}"
+    cache.insert(verdict_key(profile, movie("tt1")), Verdict { allowed: true, expires: 10, unavailable: false })
+    assert cached_home(cache, profile, data, 0) == "{\"items\":[{\"parentMetaType\":\"movie\",\"parentMetaId\":\"tt1\"}],\"loading\":false}"
+}
+
+test "service addresses need https except on this computer" {
+    assert service_base("http://127.0.0.1:7879/")? == "http://127.0.0.1:7879"
+    assert service_base("http://localhost:3000/")? == "http://localhost:3000"
+    assert service_base("https://kids.example")? == "https://kids.example"
+    for url in ["http://kids.example", "file:///etc/passwd", "https://key@kids.example", "https://kids.example?key=secret", "https://kids.example/path"] {
+        let bad = try service_base(url)
+        assert bad.is_err()
+    }
+}
+
+test "only title operations need the rating check" {
+    let params = json_object("{\"type\":\"movie\",\"id\":\"tt1\",\"parentMetaId\":\"tt1\"}")?
+    for method in ["details.load", "details.watched.toggle", "library.add", "library.remove"] {
+        assert rating_check_id_key(method, params) == .Some("id")
+    }
+    assert rating_check_id_key("streams.load", params) == .Some("parentMetaId")
+    for method in ["appearance.setAmoled", "details.person", "details.entity.page", "profiles.create", "downloads.enqueue"] {
+        assert rating_check_id_key(method, params) is .None
+    }
+}
+
+test "checks fail closed and outages are told apart from blocks" {
+    let profile = kids_test_profile("http://127.0.0.1:7879", repeated("d"))
+    let refs: Vec<KidsRef> = [movie("tmdb:21"), movie("tmdb:22"), movie("tmdb:23")]
+    let cache = std.Map.new<str, Verdict>()
+    assert missing_refs(cache, profile, refs, 100).len() == 3
+    assert check_request_body([movie("a")]) == "{\"items\":[{\"type\":\"movie\",\"id\":\"a\"}]}"
+    let rows = verdict_rows(json_object("{\"items\":[{\"type\":\"movie\",\"id\":\"tmdb:21\",\"allowed\":false,\"unavailable\":true},{\"type\":\"movie\",\"id\":\"tmdb:22\",\"allowed\":false},{\"type\":\"movie\",\"id\":\"tmdb:23\",\"allowed\":true}]}")?)
+    assert record_verdicts(mut cache, profile, refs, .Some(move rows), 100)
+    let result = check_result(cache, profile, refs, 100)
+    assert result.allowed.len() == 1
+    assert result.unavailable.len() == 1
+    assert title_refusal(.Some(movie("tmdb:23")), result) is .None
+    let outage = title_refusal(.Some(movie("tmdb:21")), result)
+    let blocked = title_refusal(.Some(movie("tmdb:22")), result)
+    assert outage.is_some() && blocked.is_some() && outage != blocked
+    assert check_result(cache, profile, refs, 100 + ALLOWED_TTL_MS).allowed.len() == 0
+}
+
+test "decided verdicts survive a restart and outages are not saved" {
+    let profile = kids_test_profile("http://127.0.0.1:7879", repeated("c"))
+    let cache = std.Map.new<str, Verdict>()
+    cache.insert(verdict_key(profile, movie("1")), Verdict { allowed: false, expires: 50, unavailable: false })
+    cache.insert(verdict_key(profile, movie("2")), Verdict { allowed: true, expires: 90, unavailable: false })
+    cache.insert(verdict_key(profile, movie("3")), Verdict { allowed: false, expires: 90, unavailable: true })
+    let saved = verdicts_to_json(cache, profile, 10)
+    assert saved == "{\"movie|2\":[true,90],\"movie|1\":[false,50]}"
+    let restored = std.Map.new<str, Verdict>()
+    restore_verdicts(mut restored, profile, saved, 60)
+    assert restored.len() == 1
+    assert check_result(restored, profile, [movie("2")], 60).allowed.len() == 1
+    assert stored_policy(profile).len() == 64
+    assert !stored_policy(profile).contains(repeated("c"))
+}
+
+fn two_addons() -> Vec<nuvio.content.ManagedAddon> {
+    [
+        nuvio.content.ManagedAddon { manifest_url: "http://127.0.0.1:7879/config/manifest.json" },
+        nuvio.content.ManagedAddon { manifest_url: "https://other.example/manifest.json" },
+    ]
+}

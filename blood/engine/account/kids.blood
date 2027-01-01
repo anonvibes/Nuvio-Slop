@@ -1,0 +1,636 @@
+namespace nuvio.account
+
+// Port of engine-rs/src/account/kids.rs: rating rules, filtering and setup planning.
+// The parts that talk to the service or to storage are not here yet.
+
+// An error the screens know by its code (the Rust engine's BridgeError).
+@derive(Eq, Show)
+pub struct AccountError {
+    pub code: str,
+    pub message: str,
+}
+
+fn account_error(code: str, message: str) -> AccountError {
+    .{ code: code.clone(), message: message.clone() }
+}
+
+fn trim_slashes_end(value: str) -> str {
+    let end = value.len()
+    while (end > 0 && value.byte(end - 1) == '/') {
+        end -= 1
+    }
+    value[0..end].clone()
+}
+
+pub fn kids_manifest_url(profile: NuvioProfile) -> Option<str> {
+    if !profile.kids_enabled {
+        return .None
+    }
+    let .Some(service) = profile.kids_service_url else { return .None }
+    let .Some(config) = profile.kids_config_id else { return .None }
+    let base = trim_slashes_end(service)
+    .Some("$base/$config/manifest.json")
+}
+
+// A configuration id or manager token: 43 base64url characters.
+pub fn is_capability(value: str) -> bool {
+    if value.len() != 43 {
+        return false
+    }
+    let i: u64 = 0
+    while (i < value.len()) {
+        let b = value.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+        if !ok {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+// Session credentials go only to the trusted service used for enrichment.
+pub fn kids_owner_session_token(profile: NuvioProfile, service_url: str, session_token: Option<str>) -> Option<str> {
+    let .Some(token) = session_token else { return .None }
+    if token.trim().is_empty() {
+        return .None
+    }
+    if nuvio.metadata.kids_tmdb_proxy_url(profile.kids_enabled, profile.kids_config_id, profile.kids_service_url) is .None {
+        return .None
+    }
+    let .Some(own) = profile.kids_service_url else { return .None }
+    if trim_slashes_end(own) != trim_slashes_end(service_url) {
+        return .None
+    }
+    .Some(token.clone())
+}
+
+// The add-ons a profile may build catalogues from: a kids profile gets only its managed one.
+pub fn for_kids_catalogs(move addons: Vec<nuvio.content.ManagedAddon>, profile: Option<NuvioProfile>) -> Vec<nuvio.content.ManagedAddon> {
+    let kids: Option<str> = match profile {
+        .Some(p) => if p.kids_enabled { .Some(kids_manifest_url(p) ?? "") } else { .None },
+        .None => .None,
+    }
+    let out: Vec<nuvio.content.ManagedAddon> = []
+    for addon in move addons {
+        let wanted = match kids {
+            .Some(manifest) => addon.manifest_url == manifest,
+            .None => true,
+        }
+        if wanted {
+            out.push(move addon)
+        }
+    }
+    out
+}
+
+pub const ALLOWED_TTL_MS: i64 = 43200000
+pub const DENIED_TTL_MS: i64 = 600000
+pub const UNAVAILABLE_TTL_MS: i64 = 5000
+pub const MAX_VERDICTS: u64 = 4000
+pub const VERDICT_STORE: str = "kidsscreen_verdicts"
+// Manager tokens of the configurations this device created, keyed by configuration id.
+pub const MANAGEMENT_STORE: str = "kidsscreen_management"
+pub const DEFAULT_SERVICE: str = "https://kids-screen.vercel.app"
+
+// One title: its type ("movie" or "series") and id.
+@derive(Eq, Hash, Show)
+pub struct KidsRef {
+    pub kind: str,
+    pub id: str,
+}
+
+fn copy_ref(r: KidsRef) -> KidsRef {
+    .{ kind: r.kind.clone(), id: r.id.clone() }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Verdict {
+    pub allowed: bool,
+    pub expires: i64,
+    // A failed check: hides the title briefly but is never treated as a rating decision.
+    pub unavailable: bool,
+}
+
+pub fn policy_key(profile: NuvioProfile) -> str {
+    let service = profile.kids_service_url ?? "null"
+    let config = profile.kids_config_id ?? "null"
+    let user = profile.user_id.clone()
+    let rating = profile.kids_max_rating.clone()
+    "$user|$service|$config|$rating"
+}
+
+pub fn verdict_key(profile: NuvioProfile, r: KidsRef) -> str {
+    let policy = policy_key(profile)
+    "$policy|${r.kind}|${r.id}"
+}
+
+// The disk copy is keyed by a hash so the configuration id (a capability) is not written in another file.
+pub fn stored_policy(profile: NuvioProfile) -> str {
+    let key = policy_key(profile)
+    let digest = std.crypto.sha256(std.bytes.of_str(key))
+    std.enc.hex_str(digest)
+}
+
+pub fn media_ref(kind: Option<str>, id: Option<str>) -> Option<KidsRef> {
+    let .Some(k) = kind else { return .None }
+    if k != "movie" && k != "series" {
+        return .None
+    }
+    let .Some(i) = id else { return .None }
+    if i.trim().is_empty() {
+        return .None
+    }
+    .Some(.{ kind: k.clone(), id: i.clone() })
+}
+
+fn text_of(object: std.json.Value, key: str) -> Option<str> {
+    let .Some(v) = field_of(object, key) else { return .None }
+    let .Some(s) = v.as_str() else { return .None }
+    .Some(s.clone())
+}
+
+// The title an object stands for, if it stands for one.
+pub fn kids_reference(value: std.json.Value) -> Option<KidsRef> {
+    if text_of(value, "parentMetaId") is .Some(parent) {
+        if text_of(value, "parentMetaType") is .Some(parent_kind) {
+            return .Some(.{ kind: parent_kind.clone(), id: parent.clone() })
+        }
+    }
+    let shaped = field_of(value, "poster") is .Some(_)
+        || field_of(value, "background") is .Some(_)
+        || field_of(value, "genres") is .Some(_)
+    if !shaped {
+        return .None
+    }
+    let .Some(id) = text_of(value, "id") else { return .None }
+    let .Some(kind) = text_of(value, "type") else { return .None }
+    .Some(.{ kind: kind, id: id })
+}
+
+fn collect_references(node: std.json.Value, mut seen: std.Set<KidsRef>, mut out: Vec<KidsRef>) {
+    match node {
+        .Object { keys, values } => {
+            if kids_reference(node) is .Some(r) {
+                if seen.insert(copy_ref(r)) {
+                    out.push(copy_ref(r))
+                }
+            }
+            for i in 0..values.len() {
+                collect_references(values[i], mut seen, mut out)
+            }
+        },
+        .List { items } => {
+            for i in 0..items.len() {
+                collect_references(items[i], mut seen, mut out)
+            }
+        },
+        _ => {},
+    }
+}
+
+// Every title referenced anywhere in `data`, in the order found.
+pub fn kids_references(data: std.json.Value) -> Vec<KidsRef> {
+    let seen = std.Set.new<KidsRef>()
+    let out: Vec<KidsRef> = []
+    collect_references(data, mut seen, mut out)
+    out
+}
+
+// `data` without blocked titles, as JSON text. A blocked root is None; blocked list entries
+// disappear without placeholders; a blocked value inside an object becomes null.
+pub fn filter_titles(value: std.json.Value, allowed: std.Set<KidsRef>) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    if !write_filtered(value, allowed, mut out) {
+        return .None
+    }
+    .Some(out.to_str() catch { _ => "null" })
+}
+
+fn write_filtered(value: std.json.Value, allowed: std.Set<KidsRef>, mut out: std.bytes.Bytes) -> bool {
+    match value {
+        .List { items } => {
+            out.push_str("[")
+            let first = true
+            for i in 0..items.len() {
+                if filter_titles(items[i], allowed) is .Some(text) {
+                    if !first {
+                        out.push_str(",")
+                    }
+                    first = false
+                    out.push_str(text)
+                }
+            }
+            out.push_str("]")
+        },
+        .Object { keys, values } => {
+            if kids_reference(value) is .Some(r) {
+                if !allowed.contains(r) {
+                    return false
+                }
+            }
+            out.push_str("{")
+            for i in 0..keys.len() {
+                if i > 0 {
+                    out.push_str(",")
+                }
+                std.json.push_str(mut out, keys[i])
+                out.push_str(":")
+                out.push_str(filter_titles(values[i], allowed) ?? "null")
+            }
+            out.push_str("}")
+        },
+        _ => out.push_str(value.encode()),
+    }
+    true
+}
+
+// The object with `key` set to the JSON `text`: replaced where it is, or added at the end.
+fn object_with(object: std.json.Value, key: str, text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let found = false
+    match object {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                put_key(mut out, keys[i])
+                if keys[i] == key {
+                    found = true
+                    out.push_str(text)
+                } else {
+                    out.push_str(values[i].encode())
+                }
+            }
+        },
+        _ => {},
+    }
+    if !found {
+        put_key(mut out, key)
+        out.push_str(text)
+    }
+    finish_object(move out)
+}
+
+// A details reply whose title was blocked also loses its episodes.
+pub fn sanitize_details(filtered: Option<str>) -> str {
+    let .Some(text) = filtered else { return "null" }
+    let value = json_object(text) catch { _ => return "null" }
+    if field_of(value, "media") is .Some(media) {
+        if media.is_null() {
+            return object_with(value, "episodes", "[]")
+        }
+    }
+    text.clone()
+}
+
+pub fn sanitize_value(value: std.json.Value, allowed: std.Set<KidsRef>) -> str {
+    sanitize_details(filter_titles(value, allowed))
+}
+
+fn empty_arrays(data: std.json.Value) -> std.json.Value {
+    let out = std.bytes.Bytes.new()
+    match data {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                put_key(mut out, keys[i])
+                if values[i].is_array() {
+                    out.push_str("[]")
+                } else {
+                    out.push_str(values[i].encode())
+                }
+            }
+        },
+        _ => return std.json.Value.Null,
+    }
+    json_object(finish_object(move out)) catch { _ => std.json.Value.Null }
+}
+
+// An event or snapshot: cloud and search history lists are emptied, and the result is an object.
+pub fn filtered_topic(topic: str, data: std.json.Value, allowed: std.Set<KidsRef>) -> str {
+    let text = if (topic == "cloud" || topic == "searchHistory") && data.is_object() {
+        sanitize_value(empty_arrays(data), allowed)
+    } else {
+        sanitize_value(data, allowed)
+    }
+    if !text.starts_with("{") {
+        return "{}"
+    }
+    text
+}
+
+// The home screen shows what is already decided and stays "loading" while anything is not.
+pub fn cached_home(cache: std.Map<str, Verdict>, profile: NuvioProfile, data: std.json.Value, now: i64) -> str {
+    let allowed = std.Set.new<KidsRef>()
+    let pending = false
+    for r in kids_references(data) {
+        match cache.lookup(verdict_key(profile, r)) {
+            .Some(v) => {
+                if v.expires <= now {
+                    pending = true
+                } else if v.allowed {
+                    allowed.insert(copy_ref(r))
+                }
+            },
+            .None => pending = true,
+        }
+    }
+    let was_loading = match field_of(data, "loading") {
+        .Some(v) => v.as_bool() ?? false,
+        .None => false,
+    }
+    let loading = if pending || was_loading { "true" } else { "false" }
+    let filtered = filter_titles(data, allowed) ?? "{}"
+    let value = json_object(if filtered.starts_with("{") { filtered } else { "{}" }) catch { _ => std.json.Value.Null }
+    object_with(value, "loading", loading)
+}
+
+// The titles that need asking about: movies and series with no live verdict.
+pub fn missing_refs(cache: std.Map<str, Verdict>, profile: NuvioProfile, refs: Vec<KidsRef>, now: i64) -> Vec<KidsRef> {
+    let out: Vec<KidsRef> = []
+    for r in refs {
+        if r.kind != "movie" && r.kind != "series" {
+            continue
+        }
+        let live = match cache.lookup(verdict_key(profile, r)) {
+            .Some(v) => v.expires > now,
+            .None => false,
+        }
+        if !live {
+            out.push(copy_ref(r))
+        }
+    }
+    out
+}
+
+pub fn check_request_body(batch: Vec<KidsRef>) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"items\":[")
+    for i in 0..batch.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        let item = std.bytes.Bytes.new()
+        put_str(mut item, "type", batch[i].kind)
+        put_str(mut item, "id", batch[i].id)
+        out.push_str(finish_object(move item))
+    }
+    out.push_str("]}")
+    out.to_str() catch { _ => "{\"items\":[]}" }
+}
+
+// Allowed or denied per title from the service's answer, leaving out titles it could not decide.
+pub fn verdict_rows(result: std.json.Value) -> std.Map<KidsRef, bool> {
+    let out = std.Map.new<KidsRef, bool>()
+    let .Some(rows) = field_of(result, "items") else { return out }
+    if !rows.is_array() {
+        return out
+    }
+    for i in 0..rows.len() {
+        let row = rows.at(i) catch { _ => continue }
+        let .Some(r) = media_ref(text_of(row, "type"), text_of(row, "id")) else { continue }
+        let unavailable = match field_of(row, "unavailable") {
+            .Some(v) => v.as_bool() ?? false,
+            .None => false,
+        }
+        if unavailable {
+            continue
+        }
+        let allowed = match field_of(row, "allowed") {
+            .Some(v) => v.as_bool() ?? false,
+            .None => false,
+        }
+        out.insert(copy_ref(r), allowed)
+    }
+    out
+}
+
+// Notes the answer for one batch (None: the request failed). True if anything was decided.
+pub fn record_verdicts(
+    mut cache: std.Map<str, Verdict>,
+    profile: NuvioProfile,
+    batch: Vec<KidsRef>,
+    rows: Option<std.Map<KidsRef, bool>>,
+    at: i64,
+) -> bool {
+    let decided = false
+    for r in batch {
+        let answer: Option<bool> = match rows {
+            .Some(found) => found.lookup(r),
+            .None => .None,
+        }
+        let verdict = match answer {
+            .Some(allowed) => {
+                decided = true
+                let ttl = if allowed { ALLOWED_TTL_MS } else { DENIED_TTL_MS }
+                Verdict { allowed: allowed, expires: at + ttl, unavailable: false }
+            },
+            .None => Verdict { allowed: false, expires: at + UNAVAILABLE_TTL_MS, unavailable: true },
+        }
+        cache.insert(verdict_key(profile, r), verdict)
+    }
+    decided
+}
+
+@derive(Eq, Show)
+pub struct CheckResult {
+    pub allowed: Vec<KidsRef>,
+    pub unavailable: Vec<KidsRef>,
+}
+
+// Fails closed: only titles the service explicitly allowed are returned as allowed.
+pub fn check_result(cache: std.Map<str, Verdict>, profile: NuvioProfile, refs: Vec<KidsRef>, now: i64) -> CheckResult {
+    let result = CheckResult { allowed: [], unavailable: [] }
+    for r in refs {
+        let .Some(v) = cache.lookup(verdict_key(profile, r)) else { continue }
+        if v.expires <= now {
+            continue
+        }
+        if v.allowed {
+            result.allowed.push(copy_ref(r))
+        }
+        if v.unavailable {
+            result.unavailable.push(copy_ref(r))
+        }
+    }
+    result
+}
+
+// What one policy saves: its decided, live verdicts, latest expiry first, at most MAX_VERDICTS.
+pub fn verdicts_to_json(cache: std.Map<str, Verdict>, profile: NuvioProfile, now: i64) -> str {
+    let prefix = "${policy_key(profile)}|"
+    let entries: Vec<(str, Verdict)> = []
+    for key in cache.keys_view() {
+        if !key.starts_with(prefix) {
+            continue
+        }
+        let .Some(v) = cache.lookup(key) else { continue }
+        if !v.unavailable && v.expires > now {
+            entries.push((key[prefix.len()..key.len()].clone(), v))
+        }
+    }
+    entries.sort_by { a, b => b.1.expires.cmp(a.1.expires) }
+    let out = std.bytes.Bytes.new()
+    let count: u64 = 0
+    for (key, v) in entries {
+        if count == MAX_VERDICTS {
+            break
+        }
+        count += 1
+        put_key(mut out, key)
+        out.push_str(if v.allowed { "[true," } else { "[false," })
+        out.push_i64(v.expires)
+        out.push_str("]")
+    }
+    finish_object(move out)
+}
+
+fn saved_verdict(value: std.json.Value, now: i64) -> Option<Verdict> {
+    let first = value.at(0) catch { _ => return .None }
+    let second = value.at(1) catch { _ => return .None }
+    let .Some(allowed) = first.as_bool() else { return .None }
+    if !second.is_number() {
+        return .None
+    }
+    let expires = std.json.decode<i64>(second.encode()) catch { _ => return .None }
+    if expires <= now {
+        return .None
+    }
+    .Some(.{ allowed: allowed, expires: expires, unavailable: false })
+}
+
+// Puts one policy's saved verdicts into memory, without replacing newer ones.
+pub fn restore_verdicts(mut cache: std.Map<str, Verdict>, profile: NuvioProfile, text: str, now: i64) {
+    let saved = json_object(text) catch { _ => return }
+    match saved {
+        .Object { keys, values } => {
+            let policy = policy_key(profile)
+            for i in 0..keys.len() {
+                if saved_verdict(values[i], now) is .Some(verdict) {
+                    let key = "$policy|${keys[i]}"
+                    if !cache.contains(key) {
+                        cache.insert(key, verdict)
+                    }
+                }
+            }
+        },
+        _ => {},
+    }
+}
+
+// Which parameter of a bridge call names the title that must pass the rating check, if any.
+pub fn rating_check_id_key(method: str, params: std.json.Value) -> Option<str> {
+    if method == "streams.load" {
+        if text_of(params, "parentMetaId") is .Some(_) {
+            return .Some("parentMetaId")
+        }
+        return .Some("videoId")
+    }
+    let details = method.starts_with("details.")
+        && method != "details.person" && method != "details.entity" && method != "details.entity.page"
+    if details || method == "library.add" || method == "library.remove" {
+        return .Some("id")
+    }
+    .None
+}
+
+fn result_has(list: Vec<KidsRef>, r: KidsRef) -> bool {
+    for entry in list {
+        if entry == r {
+            return true
+        }
+    }
+    false
+}
+
+// The refusal for a title after its check, if it is refused.
+pub fn title_refusal(title: Option<KidsRef>, result: CheckResult) -> Option<AccountError> {
+    let .Some(r) = title else {
+        return .Some(account_error("KIDS_TITLE_BLOCKED", "This title is unavailable in this kids profile"))
+    }
+    if result_has(result.allowed, r) {
+        return .None
+    }
+    if result_has(result.unavailable, r) {
+        return .Some(account_error("KIDSSCREEN_UNAVAILABLE", "KidsScreen could not check this title right now. Try again in a moment"))
+    }
+    .Some(account_error("KIDS_TITLE_BLOCKED", "This title could not be verified for this kids profile"))
+}
+
+// The server address without its trailing slash: HTTPS, or HTTP on this computer, and no path.
+pub fn service_base(raw: str) -> str fails { AccountError } {
+    let text = trim_slashes_end(raw.trim())
+    let parsed = try std.url.parse(text)
+    let url = match move parsed {
+        .Ok(u) => u,
+        .Err(_) => fail account_error("INVALID_KIDS_SERVER", "Enter a valid KidsScreen server address"),
+    }
+    let local = url.host == "localhost" || url.host == "127.0.0.1" || url.host == "[::1]" || url.host == "::1"
+    let secure = url.scheme == "https" || (url.scheme == "http" && local)
+    if url.host.is_empty() || !secure || !url.userinfo.is_empty() || (url.query is .Some(_)) || (url.fragment is .Some(_)) {
+        fail account_error("operation_failed", "KidsScreen needs HTTPS, or localhost for development")
+    }
+    if url.path != "" && url.path != "/" {
+        fail account_error("operation_failed", "Use the KidsScreen server address without a path")
+    }
+    text
+}
+
+@derive(Eq, Show)
+pub enum Provision {
+    Unchanged,
+    Request { path: str, body: str, token: Option<str> },
+}
+
+// Reuses the server-held key without downloading it or changing the live policy before commit.
+// `manager_token` is the one saved on this device, `owner_session_token` the signed-in account's.
+pub fn plan_configuration(
+    profile: NuvioProfile,
+    rating: str,
+    base: str,
+    api_key: str,
+    manager_token: Option<str>,
+    owner_session_token: Option<str>,
+) -> Provision fails { AccountError } {
+    let same_service = match profile.kids_service_url {
+        .Some(service) => service == base,
+        .None => false,
+    }
+    let has_config = profile.kids_config_id is .Some(_)
+    if profile.kids_enabled && has_config && profile.kids_max_rating == rating && same_service && api_key.is_empty() {
+        return .Unchanged
+    }
+    if !api_key.is_empty() {
+        let body = std.bytes.Bytes.new()
+        put_str(mut body, "apiKey", api_key)
+        put_str(mut body, "maxRating", rating)
+        return .Request { path: "/v1/configurations", body: finish_object(move body), token: .None }
+    }
+    if profile.kids_config_id is .Some(config) {
+        if profile.kids_enabled && same_service {
+            let manager: Option<str> = match manager_token {
+                .Some(t) => if t.trim().is_empty() { .None } else { .Some(t.clone()) },
+                .None => .None,
+            }
+            let action = if manager is .Some(_) { "clone" } else { "clone-owned" }
+            let token: Option<str> = match manager {
+                .Some(t) => .Some(t.clone()),
+                .None => match owner_session_token {
+                    .Some(t) => if t.trim().is_empty() { .None } else { .Some(t.clone()) },
+                    .None => .None,
+                },
+            }
+            if token is .None {
+                fail account_error("KIDS_CONFIGURATION_ACCESS_REQUIRED", "This device is missing access to manage the saved KidsScreen configuration. Reconnect it with your TMDB key once")
+            }
+            let body = std.bytes.Bytes.new()
+            put_str(mut body, "maxRating", rating)
+            return .Request { path: "/v1/configurations/$config/$action", body: finish_object(move body), token: move token }
+        }
+    }
+    fail account_error("TMDB_KEY_REQUIRED", "Enter your TMDB API key to set up this kids profile")
+}
+
+pub fn managed_url(profile: NuvioProfile) -> Option<str> {
+    let .Some(config) = profile.kids_config_id else { return .None }
+    let service = profile.kids_service_url ?? "null"
+    .Some("$service/$config/manifest.json")
+}
