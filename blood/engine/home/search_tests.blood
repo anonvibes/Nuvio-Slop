@@ -1,0 +1,88 @@
+namespace nuvio.home
+
+// Ports of SearchHistoryRepositoryTest.kt, SearchHistoryPreferencesTest.kt and SearchRequestStateTest.kt.
+
+fn words(a: str, b: str, c: str) -> Vec<str> { [a.clone(), b.clone(), c.clone()] }
+
+fn joined(v: Vec<str>) -> str { std.text.join(v, ",") }
+
+test "a repeated search moves to the front and the list stays short" {
+    assert joined(apply_search_history_entry(words("batman", "dune", "silo"), "dune", 10)) == "dune,batman,silo"
+    assert joined(apply_search_history_entry(words("a", "b", "c"), "d", 3)) == "d,a,b"
+}
+
+test "a request is reused unless it changed or a reload was asked" {
+    assert can_reuse_request_state(false, "q", .Some("q"))
+    assert !can_reuse_request_state(false, "new", .Some("old"))
+    assert !can_reuse_request_state(true, "same", .Some("same"))
+}
+
+fn option(key: str) -> DiscoverCatalogOption {
+    DiscoverCatalogOption {
+        key: key.clone(),
+        addon_name: "Addon",
+        manifest_url: "https://addon.example/manifest.json",
+        type_: "movie",
+        catalog_id: key.clone(),
+        catalog_name: key.clone(),
+    }
+}
+
+fn picked(preferred: Option<str>, current: Option<str>) -> str {
+    let sources: Vec<DiscoverCatalogOption> = [option("first"), option("current"), option("preferred")]
+    match resolve_discover_catalog(sources, preferred, current) {
+        .Some(c) => c.key.clone(),
+        .None => "none",
+    }
+}
+
+test "the preferred discover catalog wins then the current one" {
+    assert picked(.Some("preferred"), .Some("current")) == "preferred"
+    assert picked(.Some("unavailable"), .Some("current")) == "current"
+    assert picked(.None, .None) == "first"
+}
+
+test "genres and catalog capability" {
+    let choice = option("a")
+    assert resolve_genre_selection(choice, .Some("Drama")) == .None
+    choice.genre_options = ["Action", "Drama"]
+    assert resolve_genre_selection(choice, .Some("Drama")) == .Some("Drama")
+    assert resolve_genre_selection(choice, .Some("Nope")) == .None
+    choice.genre_required = true
+    assert resolve_genre_selection(choice, .None) == .Some("Action")
+
+    let catalog = nuvio.content.AddonCatalog { type_: "movie", id: "top", name: "Top", show_in_home: .None }
+    assert supports_discover_catalog(catalog)
+    assert !supports_search_catalog(catalog)
+    catalog.extra = [nuvio.content.AddonExtraProperty { name: "search", is_required: true, options_limit: .None, default_value: .None }]
+    assert supports_search_catalog(catalog)
+    assert !supports_discover_catalog(catalog)
+    catalog.extra = [nuvio.content.AddonExtraProperty { name: "genre", is_required: true, options_limit: .None, default_value: .None }]
+    assert !supports_discover_catalog(catalog)
+}
+
+test "search history is saved per profile and can be switched off" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        core.storage.put_string(SEARCH_HISTORY_STORE, nuvio.core.profile_key("search_history", 1), .Some("[\"dune\",\"silo\"]"))
+        core.storage.put_boolean(SEARCH_HISTORY_STORE, nuvio.core.profile_key("recent_searches_enabled", 99), false)
+        let history = SearchHistory { profile_id: 1 }
+        history.on_profile_changed(core.storage, 1)
+        assert history.enabled
+        assert joined(history.visible()) == "dune,silo"
+
+        history.set_enabled(core.storage, false)
+        assert history.visible().is_empty()
+        history.record_search(core.storage, "arrival")
+        history.set_enabled(core.storage, true)
+        history.on_profile_changed(core.storage, 1)
+        assert joined(history.visible()) == "dune,silo"
+        history.record_search(core.storage, " arrival ")
+        history.record_search(core.storage, "a")
+        history.remove_search(core.storage, "dune")
+        history.on_profile_changed(core.storage, 1)
+        assert joined(history.visible()) == "arrival,silo"
+        assert core.storage.get_boolean(SEARCH_HISTORY_STORE, nuvio.core.profile_key("recent_searches_enabled", 99)) == .Some(false)
+        nuvio.core.Core.close(move core)
+    }
+}

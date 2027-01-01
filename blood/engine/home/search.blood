@@ -1,0 +1,299 @@
+namespace nuvio.home
+
+// features/search: SearchModels, the catalog selection rules, the saved Discover catalog and the search
+// history. The loading itself (SearchRepository) is not ported yet.
+
+@derive(std.Eq, Copy)
+pub enum SearchEmptyStateReason { NoActiveAddons, NoSearchCatalogs, NoResults, RequestFailed }
+
+@derive(std.Eq)
+pub struct SearchUiState {
+    pub is_loading: bool = false
+    pub sections: Vec<HomeCatalogSection> = []
+    pub empty_state_reason: Option<SearchEmptyStateReason> = .None
+    pub error_message: Option<str> = .None
+}
+
+@derive(std.Eq, Copy)
+pub enum DiscoverEmptyStateReason { NoActiveAddons, NoDiscoverCatalogs, NoResults, RequestFailed }
+
+@derive(std.Eq)
+pub struct DiscoverCatalogOption {
+    pub key: str
+    pub addon_name: str
+    pub manifest_url: str
+    pub type_: str
+    pub catalog_id: str
+    pub catalog_name: str
+    pub genre_options: Vec<str> = []
+    pub genre_required: bool = false
+    pub supports_pagination: bool = false
+    /// Always `CatalogTarget.Server` when set.
+    pub server: Option<CatalogTarget> = .None
+}
+
+@derive(std.Eq)
+pub struct DiscoverUiState {
+    pub type_options: Vec<str> = []
+    pub selected_type: Option<str> = .None
+    pub catalog_options: Vec<DiscoverCatalogOption> = []
+    pub selected_catalog_key: Option<str> = .None
+    pub selected_genre: Option<str> = .None
+    pub items: Vec<MetaPreview> = []
+    pub is_loading: bool = false
+    pub next_skip: Option<i32> = .None
+    pub consecutive_duplicate_pages: i32 = 0
+    pub empty_state_reason: Option<DiscoverEmptyStateReason> = .None
+    pub error_message: Option<str> = .None
+}
+
+pub fn DiscoverUiState.selected_catalog(s: DiscoverUiState) -> Option<DiscoverCatalogOption> {
+    let .Some(key) = s.selected_catalog_key else { return .None }
+    for c in s.catalog_options {
+        if c.key == key { return .Some(c.clone()) }
+    }
+    .None
+}
+
+pub fn DiscoverUiState.genre_options(s: DiscoverUiState) -> Vec<str> {
+    match s.selected_catalog() {
+        .Some(c) => c.genre_options.clone(),
+        .None => [],
+    }
+}
+
+pub fn DiscoverUiState.can_load_more(s: DiscoverUiState) -> bool { s.next_skip.is_some() }
+
+pub const SEARCH_HISTORY_STORE: str = "nuvio_search_history"
+pub const DISCOVER_SELECTION_STORE: str = "nuvio_discover_selection"
+
+pub fn load_discover_catalog_key(storage: nuvio.core.Storage, profile_id: i32) -> Option<str> needs { std.sys.Fs } {
+    storage.get_string(DISCOVER_SELECTION_STORE, nuvio.core.profile_key("discover_catalog_key", profile_id))
+}
+
+pub fn save_discover_catalog_key(storage: nuvio.core.Storage, profile_id: i32, catalog_key: str) needs { std.sys.Fs, std.sys.Clock } {
+    let key = nuvio.core.profile_key("discover_catalog_key", profile_id)
+    storage.put_string(DISCOVER_SELECTION_STORE, key, .Some(catalog_key.clone()))
+}
+
+const MAX_RECENT_SEARCHES: u64 = 10
+
+pub fn apply_search_history_entry(current: [str], query: str, limit: u64) -> Vec<str> {
+    let out: Vec<str> = [query.clone()]
+    for existing in current {
+        if existing != query && out.len() < limit { out.push(existing.clone()) }
+    }
+    out
+}
+
+// Kotlin counts UTF-16 units: a character outside the BMP (a 4-byte one) counts twice.
+fn utf16_len(text: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b >= 0xF0u8 {
+            n += 2
+        } else if b < 0x80u8 || b >= 0xC0u8 {
+            n += 1
+        }
+    }
+    n
+}
+
+// A saved list with anything but texts in it counts as empty, as in serde.
+fn stored_searches(payload: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(nuvio.content.uni_trim(payload))
+    let .Some(value) = parsed else { return out }
+    let .List { items } = value else { return out }
+    for i in 0..items.len() {
+        let .Str { value: text } = items.get(i) else { return [] }
+        let query = nuvio.content.uni_trim(text)
+        if utf16_len(query) >= 2 && out.len() < MAX_RECENT_SEARCHES && !out.contains(query) { out.push(query.clone()) }
+    }
+    out
+}
+
+/// SearchHistoryRepository. `recent` is what is saved; `visible()` is what the screen shows.
+pub struct SearchHistory {
+    pub profile_id: i32
+    pub has_loaded: bool = false
+    pub enabled: bool = true
+    pub recent: Vec<str> = []
+}
+
+pub fn SearchHistory.visible(h: SearchHistory) -> Vec<str> {
+    if h.enabled { h.recent.clone() } else { [] }
+}
+
+pub fn SearchHistory.load(mut h: SearchHistory, storage: nuvio.core.Storage) needs { std.sys.Fs } {
+    h.has_loaded = true
+    h.enabled = storage.get_boolean(SEARCH_HISTORY_STORE, nuvio.core.profile_key("recent_searches_enabled", h.profile_id)) ?? true
+    let payload: str = storage.get_string(SEARCH_HISTORY_STORE, nuvio.core.profile_key("search_history", h.profile_id)) ?? ""
+    h.recent = stored_searches(payload)
+}
+
+pub fn SearchHistory.ensure_loaded(mut h: SearchHistory, storage: nuvio.core.Storage) needs { std.sys.Fs } {
+    if !h.has_loaded { h.load(storage) }
+}
+
+pub fn SearchHistory.on_profile_changed(mut h: SearchHistory, storage: nuvio.core.Storage, profile_id: i32) needs { std.sys.Fs } {
+    h.profile_id = profile_id
+    h.load(storage)
+}
+
+pub fn SearchHistory.set_enabled(mut h: SearchHistory, storage: nuvio.core.Storage, enabled: bool) needs { std.sys.Fs, std.sys.Clock } {
+    h.ensure_loaded(storage)
+    if h.enabled == enabled { return }
+    h.enabled = enabled
+    storage.put_boolean(SEARCH_HISTORY_STORE, nuvio.core.profile_key("recent_searches_enabled", h.profile_id), enabled)
+}
+
+fn SearchHistory.persist(h: SearchHistory, storage: nuvio.core.Storage) needs { std.sys.Fs, std.sys.Clock } {
+    let items: Vec<str> = []
+    for q in h.recent {
+        items.push(std.json.Value.Str { value: q.clone() }.encode())
+    }
+    let joined = std.text.join(items, ",")
+    let payload = "[$joined]"
+    storage.put_string(SEARCH_HISTORY_STORE, nuvio.core.profile_key("search_history", h.profile_id), .Some(move payload))
+}
+
+pub fn SearchHistory.record_search(mut h: SearchHistory, storage: nuvio.core.Storage, query: str) needs { std.sys.Fs, std.sys.Clock } {
+    h.ensure_loaded(storage)
+    if !h.enabled { return }
+    let trimmed = nuvio.content.uni_trim(query)
+    if utf16_len(trimmed) < 2 { return }
+    let updated = apply_search_history_entry(h.recent, trimmed, MAX_RECENT_SEARCHES)
+    if std.text.join(updated, "\n") == std.text.join(h.recent, "\n") && updated.len() == h.recent.len() { return }
+    h.recent = move updated
+    h.persist(storage)
+}
+
+pub fn SearchHistory.remove_search(mut h: SearchHistory, storage: nuvio.core.Storage, query: str) needs { std.sys.Fs, std.sys.Clock } {
+    h.ensure_loaded(storage)
+    let kept: Vec<str> = []
+    for q in h.recent {
+        if q != query { kept.push(q.clone()) }
+    }
+    if kept.len() == h.recent.len() { return }
+    h.recent = move kept
+    h.persist(storage)
+}
+
+/// Kotlin `canReuseRequestState`: the state on screen already answers this request.
+pub fn can_reuse_request_state(force_refresh: bool, key: str, cached_key: Option<str>) -> bool {
+    if force_refresh { return false }
+    let .Some(cached) = cached_key else { return false }
+    cached == key
+}
+
+fn catalog_with_key(sources: [DiscoverCatalogOption], key: Option<str>) -> Option<DiscoverCatalogOption> {
+    let .Some(wanted) = key else { return .None }
+    for s in sources {
+        if s.key == wanted { return .Some(s.clone()) }
+    }
+    .None
+}
+
+/// The saved catalog, else the one already on screen, else the first.
+pub fn resolve_discover_catalog(
+    sources: [DiscoverCatalogOption],
+    preferred: Option<str>,
+    current: Option<str>,
+) -> Option<DiscoverCatalogOption> {
+    if catalog_with_key(sources, preferred) is .Some(found) { return .Some(found.clone()) }
+    if catalog_with_key(sources, current) is .Some(found) { return .Some(found.clone()) }
+    if sources.is_empty() { return .None }
+    .Some(sources[0].clone())
+}
+
+pub fn supports_search_catalog(catalog: nuvio.content.AddonCatalog) -> bool {
+    let has_search = false
+    for p in catalog.extra {
+        if p.name == "search" {
+            has_search = true
+        } else if p.is_required {
+            return false
+        }
+    }
+    has_search
+}
+
+pub fn supports_discover_catalog(catalog: nuvio.content.AddonCatalog) -> bool {
+    for p in catalog.extra {
+        if !p.is_required { continue }
+        if p.name == "search" { return false }
+        if p.name == "genre" {
+            if p.options.is_empty() { return false }
+        } else if p.name != "skip" {
+            return false
+        }
+    }
+    true
+}
+
+pub fn resolve_genre_selection(option: DiscoverCatalogOption, requested: Option<str>) -> Option<str> {
+    if option.genre_options.is_empty() { return .None }
+    if requested is .Some(genre) && option.genre_options.contains(genre) { return .Some(genre.clone()) }
+    if option.genre_required { return .Some(option.genre_options[0].clone()) }
+    .None
+}
+
+/// The Discover choices the add-ons offer (media server libraries are added by the repository).
+pub fn discover_sources(addons: [nuvio.content.ManagedAddon]) -> Vec<DiscoverCatalogOption> {
+    let out: Vec<DiscoverCatalogOption> = []
+    for addon in addons {
+        let .Some(manifest) = addon.manifest else { continue }
+        for catalog in manifest.catalogs {
+            if !supports_discover_catalog(catalog) { continue }
+            let genre_options: Vec<str> = []
+            let genre_required = false
+            for p in catalog.extra {
+                if p.name == "genre" {
+                    genre_options = p.options.clone()
+                    genre_required = p.is_required
+                    break
+                }
+            }
+            out.push(DiscoverCatalogOption {
+                key: "${manifest.id}:${catalog.type_}:${catalog.id}",
+                addon_name: addon.display_title(),
+                manifest_url: addon.manifest_url.clone(),
+                type_: catalog.type_.clone(),
+                catalog_id: catalog.id.clone(),
+                catalog_name: catalog.name.clone(),
+                genre_options: move genre_options,
+                genre_required,
+                supports_pagination: supports_pagination(catalog),
+            })
+        }
+    }
+    out
+}
+
+pub struct SearchRequest {
+    pub addon: nuvio.content.ManagedAddon
+    pub catalog_id: str
+    pub catalog_name: str
+    pub type_: str
+    pub supports_pagination: bool
+}
+
+pub fn search_requests(addons: [nuvio.content.ManagedAddon]) -> Vec<SearchRequest> {
+    let out: Vec<SearchRequest> = []
+    for addon in addons {
+        let .Some(manifest) = addon.manifest else { continue }
+        for catalog in manifest.catalogs {
+            if !supports_search_catalog(catalog) { continue }
+            out.push(SearchRequest {
+                addon: addon.clone(),
+                catalog_id: catalog.id.clone(),
+                catalog_name: catalog.name.clone(),
+                type_: catalog.type_.clone(),
+                supports_pagination: supports_pagination(catalog),
+            })
+        }
+    }
+    out
+}
