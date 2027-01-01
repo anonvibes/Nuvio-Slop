@@ -14,10 +14,10 @@ Evidence: `blood test engine/streams` from `blood/` (native), all pass; `blood c
 | stream_background_tests.rs | streams/stream_badge_settings.blood | 2 (Rust 4, grouped) | done; profile number is a parameter |
 | streams_repository.rs | - | 0 | not ported |
 | stream_bridges.rs, mod.rs | - | 0 | not ported |
-| plugin_repository.rs | - | 0 | not ported |
+| plugin_repository.rs | streams/plugin_repository.blood | 3 | done except: downloads run in the caller (no background jobs, no pause), running a scraper (needs the runtime), and the server calls (push body and pull merge are there) |
 | plugin_dom.rs | - | 0 | not ported |
 | plugin_runtime.rs, js/ | - | 0 | not ported |
-| plugin_tests.rs | - | 0 | not ported |
+| plugin_tests.rs | streams/plugin_*_tests.blood | - | repository cases partly ported; runtime cases not |
 
 Notes
 - JavaScript plugin runtime: Blood has no JavaScript engine, so the choice is to call the QuickJS C library through Blood FFI (`guide/ffi.md`). Not started; no QuickJS build is set up.

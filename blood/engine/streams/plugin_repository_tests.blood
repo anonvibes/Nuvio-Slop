@@ -1,0 +1,87 @@
+namespace nuvio.streams
+
+const PLUGIN_BASE: str = "https://p.example.invalid"
+
+fn plugin_manifest_text() -> str {
+    r#"{"name":"Repo","version":"1","scrapers":[{"id":"a","name":"A","version":"1","filename":"a.js"},{"id":"b","name":"B","version":"1","filename":"/b.js"},{"id":"c","name":"C","version":"1","filename":"c.js","disabledPlatforms":["Windows"]}]}"#
+}
+
+fn plugin_server(with_b: bool) -> http.ClientStubConfig {
+    let config = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url("$PLUGIN_BASE/manifest.json"), 200, plugin_manifest_text()))
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url("$PLUGIN_BASE/a.js"), 200, "a"))
+    let b_status: u16 = if with_b { 200u16 } else { 404u16 }
+    config.with_route(http.StubRoute.text(.Get, http.StubMatch.Url("$PLUGIN_BASE/b.js"), b_status, "b"))
+}
+
+test "a manifest needs a name, a version and providers" {
+    assert parse_plugin_manifest(plugin_manifest_text()) is .Ok(_)
+    assert parse_plugin_manifest(r#"{"name":" ","version":"1","scrapers":[]}"#) is .Err(_)
+    assert parse_plugin_manifest(r#"{"name":"R","version":"1"}"#) is .Err(_)
+    assert parse_plugin_manifest("nope") is .Err(_)
+    assert scraper_code_key(1, "r/a") == "scraper_code_1_69654f1e086647c1338e00a68d69c26e0c3bdf0e8710ba80810b94b2a31c1033"
+}
+
+test "a partly failed add is reported and retried, and a switched off provider stays off" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Clock.Test.advance(std.time.millis(1000))
+        let opened: Option<nuvio.core.Core> = try nuvio.core.Core.for_tests(.None)
+        let .Some(core) = move opened else {
+            assert false
+            return
+        }
+        defer nuvio.core.Core.close(move core)
+        let url = "$PLUGIN_BASE/manifest.json"
+        let id = "$url:b"
+        provide { http.Client.Stub(plugin_server(false)) } {
+            let added = add_plugin_repository(core, 1, "p.example.invalid#x")
+            let .Success { repository } = added else {
+                assert false
+                return
+            }
+            assert repository.error_message.is_some() && repository.last_updated == 0
+            assert repository.scraper_count == 2
+            assert add_plugin_repository(core, 1, url) is .Error { .. }
+        }
+        provide { http.Client.Stub(plugin_server(true)) } {
+            let state = refresh_plugin_repository(core, 1, url)
+            assert state.scrapers.len() == 2 && state.repositories.len() == 1
+            assert state.repositories[0].error_message.is_none() && state.repositories[0].last_updated > 0
+        }
+        toggle_plugin_scraper(core, 1, id, false)
+        provide { http.Client.Stub(plugin_server(false)) } {
+            let state = refresh_plugin_repository(core, 1, url)
+            assert state.scrapers.len() == 2
+            for s in state.scrapers {
+                if s.id == id { assert !s.enabled && s.code == "b" }
+            }
+        }
+        let loaded = load_plugins_state(core, 1)
+        assert loaded.scrapers.len() == 2
+        assert enabled_scrapers_for_type(loaded, "series").len() == 1
+        assert load_plugins_state(core, 2).repositories.is_empty()
+        remove_plugin_repository(core, 1, url)
+        assert load_plugins_state(core, 1).scrapers.is_empty()
+    }
+}
+
+test "the server list replaces the saved one and a damaged list is not uploaded" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let opened: Option<nuvio.core.Core> = try nuvio.core.Core.for_tests(.None)
+        let .Some(core) = move opened else {
+            assert false
+            return
+        }
+        defer nuvio.core.Core.close(move core)
+        let urls: Vec<str> = ["https://a.example.invalid/x/manifest.json"]
+        let state = apply_server_plugin_urls(core, 1, urls)
+        assert state.repositories.len() == 1 && state.repositories[0].is_refreshing
+        assert state.repositories[0].name == "manifest.json"
+        assert (plugin_push_params(core, 1) ?? "") == r#"{"p_profile_id":1,"p_plugins":[{"url":"https://a.example.invalid/x/manifest.json","name":"manifest.json","enabled":true,"sort_order":0}]}"#
+        core.storage.put_string(PLUGIN_STORE, "plugins_state_1", .Some("{broken"))
+        assert plugin_push_params(core, 1).is_none()
+        let none: Vec<str> = []
+        assert apply_server_plugin_urls(core, 1, none).repositories.is_empty()
+        assert plugin_push_params(core, 1).is_some()
+    }
+}

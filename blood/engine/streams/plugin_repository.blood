@@ -1,0 +1,413 @@
+namespace nuvio.streams
+
+// Port of plugin_repository.rs (PluginRepository.kt, PluginManifestParser, PluginStorage).
+//
+// Each call reads the saved list, changes it and saves it; the profile number is a parameter.
+// Downloads run in the caller (the Rust engine starts them in the background). The account service
+// is not in the Blood engine yet, so `plugin_push_params` and `apply_server_plugin_urls` are the two
+// halves of sync without the calls themselves. Running a plugin needs the JavaScript runtime, which
+// is not ported.
+
+pub const PLUGIN_STORE: str = "nuvio_plugins"
+
+priv fn plugin_state_key(profile_id: i32) -> str { "plugins_state_$profile_id" }
+
+/// Set while a list that could not be read waits for the server's copy, also across a restart.
+priv fn plugin_waiting_key(profile_id: i32) -> str { "plugins_wait_for_server_$profile_id" }
+
+pub fn scraper_code_key(profile_id: i32, scraper_id: str) -> str {
+    let digest = plugin_digest_hex("SHA256", scraper_id) catch { _ => scraper_id.clone() }
+    "scraper_code_${profile_id}_$digest"
+}
+
+pub fn load_plugins_state(core: nuvio.core.Core, profile_id: i32) -> PluginsUiState needs { std.sys.Fs, std.sys.Clock } {
+    let key = plugin_state_key(profile_id)
+    let raw = core.storage.get_string(PLUGIN_STORE, key) ?? ""
+    if nuvio.content.is_blank(raw) { return PluginsUiState {} }
+    let read: Option<StoredPluginsState> = try std.json.decode<StoredPluginsState>(nuvio.content.uni_trim(raw))
+    let .Some(stored) = read else {
+        core.storage.keep_unreadable(PLUGIN_STORE, key, raw)
+        core.storage.put_boolean(PLUGIN_STORE, plugin_waiting_key(profile_id), true)
+        return PluginsUiState {}
+    }
+    let migrate = false
+    let scrapers: Vec<PluginScraper> = []
+    for saved in stored.scrapers {
+        let cached = core.storage.get_string(PLUGIN_STORE, scraper_code_key(profile_id, saved.id))
+        if saved.restore(cached) is .Some(found) {
+            if found.migrate_code { migrate = true }
+            scrapers.push(found.scraper.clone())
+        }
+    }
+    let repositories: Vec<PluginRepositoryItem> = []
+    for r in stored.repositories {
+        repositories.push(PluginRepositoryItem {
+            manifest_url: r.manifest_url.clone(),
+            name: r.name.clone(),
+            description: r.description.clone(),
+            version: r.version.clone(),
+            scraper_count: r.scraper_count,
+            last_updated: r.last_updated,
+        })
+    }
+    let state = PluginsUiState {
+        plugins_enabled: stored.plugins_enabled,
+        group_streams_by_repository: stored.group_streams_by_repository,
+        repositories,
+        scrapers,
+    }
+    if migrate { save_plugins_state(core, profile_id, state) }
+    state
+}
+
+pub fn save_plugins_state(core: nuvio.core.Core, profile_id: i32, state: PluginsUiState)
+    needs { std.sys.Fs, std.sys.Clock }
+{
+    for scraper in state.scrapers {
+        let key = scraper_code_key(profile_id, scraper.id)
+        if !core.storage.contains(PLUGIN_STORE, key) {
+            core.storage.put_string(PLUGIN_STORE, key, .Some(scraper.code.clone()))
+        }
+    }
+    core.storage.put_string(PLUGIN_STORE, plugin_state_key(profile_id), .Some(std.json.encode(state.to_stored())))
+}
+
+/// The saved list is not complete and must not replace the server's copy.
+pub fn plugin_list_is_incomplete(core: nuvio.core.Core, profile_id: i32) -> bool needs { std.sys.Fs } {
+    core.storage.get_boolean(PLUGIN_STORE, plugin_waiting_key(profile_id)) == .Some(true)
+}
+
+pub fn parse_plugin_manifest(payload: str) -> Result<PluginManifest, str> {
+    let manifest = match try std.json.decode<PluginManifest>(payload) {
+        .Ok(m) => m,
+        .Err(e) => return .Err(e.format()),
+    }
+    if nuvio.content.is_blank(manifest.name) { return .Err("Manifest name is missing.") }
+    if nuvio.content.is_blank(manifest.version) { return .Err("Manifest version is missing.") }
+    if manifest.scrapers.is_empty() { return .Err("Manifest has no providers.") }
+    .Ok(manifest)
+}
+
+priv fn names_this_computer(list: Option<Vec<str>>) -> bool {
+    let .Some(values) = list else { return false }
+    for v in values {
+        let lower = std.text.lower(v)
+        if lower == "desktop" || lower == "jvm" || lower == "windows" { return true }
+    }
+    false
+}
+
+pub fn plugin_supports_this_platform(scraper: PluginManifestScraper) -> bool {
+    let limited = false
+    if scraper.supported_platforms is .Some(list) { limited = !list.is_empty() }
+    if limited && !names_this_computer(scraper.supported_platforms) { return false }
+    !names_this_computer(scraper.disabled_platforms)
+}
+
+pub struct FetchedPluginRepository {
+    pub repository: PluginRepositoryItem,
+    pub scrapers: Vec<PluginScraper>,
+}
+
+priv fn installed_scraper(previous: [PluginScraper], id: str) -> Option<PluginScraper> {
+    for i in 0..previous.len() {
+        if previous[i].id == id { return .Some(previous[i].clone()) }
+    }
+    .None
+}
+
+priv fn fetch_plugin_repository(core: nuvio.core.Core, profile_id: i32, manifest_url: str, previous: [PluginScraper])
+    -> Result<FetchedPluginRepository, str> needs { http.Client, std.sys.Fs, std.sys.Clock }
+{
+    let payload = match try nuvio.core.get_text(manifest_url, []) {
+        .Ok(text) => text,
+        .Err(e) => return .Err(e.message()),
+    }
+    let manifest = match move parse_plugin_manifest(payload) {
+        .Ok(m) => m,
+        .Err(message) => return .Err(message),
+    }
+    let base: str = manifest_url[0..byte_index(manifest_url, '?', 0)].clone()
+    if base.ends_with("/manifest.json") { base = base[0..base.len() - 14].clone() }
+
+    let download_error: Option<str> = .None
+    let total: i32 = 0
+    let failed: i32 = 0
+    let scrapers: Vec<PluginScraper> = []
+    for info in manifest.scrapers {
+        if !plugin_supports_this_platform(info) { continue }
+        total += 1
+        let code_url: str = if info.filename.starts_with("http://") || info.filename.starts_with("https://") {
+            info.filename.clone()
+        } else {
+            let path: str = info.filename.clone()
+            while path.starts_with("/") { path = path[1..path.len()].clone() }
+            "$base/$path"
+        }
+        let id = "${std.text.lower(manifest_url)}:${info.id}"
+        let before = installed_scraper(previous, id)
+        match try nuvio.core.get_text(code_url, []) {
+            .Ok(code) => {
+                core.storage.put_string(PLUGIN_STORE, scraper_code_key(profile_id, id), .Some(code.clone()))
+                let enabled = info.enabled
+                if before is .Some(p) { enabled = info.enabled && p.enabled }
+                let formats: Option<Vec<str>> = if info.formats.is_some() { info.formats.clone() } else { info.supported_formats.clone() }
+                scrapers.push(PluginScraper {
+                    enabled,
+                    id: id.clone(),
+                    repository_url: manifest_url.clone(),
+                    name: info.name.clone(),
+                    description: info.description.clone() ?? "",
+                    version: info.version.clone(),
+                    filename: info.filename.clone(),
+                    supported_types: info.supported_types.clone(),
+                    manifest_enabled: info.enabled,
+                    has_settings: info.has_settings,
+                    logo: info.logo.clone(),
+                    content_language: info.content_language.clone() ?? [],
+                    formats,
+                    code: code.clone(),
+                })
+            },
+            .Err(e) => {
+                download_error = .Some(e.message())
+                failed += 1
+                // Keep the installed copy, including whether the user switched it off.
+                if before is .Some(p) {
+                    let kept = p.clone()
+                    kept.manifest_enabled = info.enabled
+                    kept.enabled = info.enabled && p.enabled
+                    scrapers.push(kept)
+                }
+            },
+        }
+    }
+    if scrapers.is_empty() && download_error is .Some(message) { return .Err(message.clone()) }
+    // A partly failed download stays due, so the next start or sync retries it.
+    let last_updated: i64 = if failed == 0 { nuvio.core.now_millis() } else { 0 }
+    let error_message: Option<str> = .None
+    if failed != 0 {
+        error_message = .Some("$failed of $total providers could not be downloaded. Refresh to try again.")
+    }
+    .Ok(FetchedPluginRepository {
+        repository: PluginRepositoryItem {
+            manifest_url: manifest_url.clone(),
+            name: manifest.name.clone(),
+            description: manifest.description.clone(),
+            version: .Some(manifest.version.clone()),
+            scraper_count: total,
+            last_updated,
+            error_message,
+        },
+        scrapers,
+    })
+}
+
+/// The state with one repository's entry and providers replaced (or added).
+priv fn with_repository(state: PluginsUiState, repository: PluginRepositoryItem, scrapers: [PluginScraper]) -> PluginsUiState {
+    let repositories: Vec<PluginRepositoryItem> = []
+    let found = false
+    for r in state.repositories {
+        if r.manifest_url == repository.manifest_url {
+            repositories.push(repository.clone())
+            found = true
+        } else {
+            repositories.push(r.clone())
+        }
+    }
+    if !found { repositories.push(repository.clone()) }
+    let kept: Vec<PluginScraper> = []
+    for s in state.scrapers {
+        if s.repository_url != repository.manifest_url { kept.push(s.clone()) }
+    }
+    for i in 0..scrapers.len() {
+        kept.push(scrapers[i].clone())
+    }
+    let next = state.clone()
+    next.repositories = repositories
+    next.scrapers = kept
+    next
+}
+
+pub fn add_plugin_repository(core: nuvio.core.Core, profile_id: i32, raw_url: str) -> AddPluginRepositoryResult
+    needs { http.Client, std.sys.Fs, std.sys.Clock }
+{
+    let trimmed = nuvio.content.uni_trim(raw_url)
+    if trimmed.is_empty() { return .Error { message: "Enter a plugin repository URL." } }
+    let with_scheme: str = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.clone()
+    } else {
+        "https://$trimmed"
+    }
+    let without_fragment = with_scheme[0..byte_index(with_scheme, '#', 0)].clone()
+    let manifest_url = nuvio.content.ensure_manifest_suffix(without_fragment)
+    let state = load_plugins_state(core, profile_id)
+    for r in state.repositories {
+        if r.manifest_url == manifest_url { return .Error { message: "That plugin repository is already installed." } }
+    }
+    match move fetch_plugin_repository(core, profile_id, manifest_url, state.scrapers) {
+        .Err(message) => .Error { message },
+        .Ok(fetched) => {
+            let next = with_repository(state, fetched.repository, fetched.scrapers)
+            save_plugins_state(core, profile_id, next)
+            .Success { repository: fetched.repository.clone() }
+        },
+    }
+}
+
+/// Downloads an installed repository again; a failure is reported on its entry.
+pub fn refresh_plugin_repository(core: nuvio.core.Core, profile_id: i32, manifest_url: str) -> PluginsUiState
+    needs { http.Client, std.sys.Fs, std.sys.Clock }
+{
+    let state = load_plugins_state(core, profile_id)
+    let installed = false
+    for r in state.repositories {
+        if r.manifest_url == manifest_url { installed = true }
+    }
+    if !installed { return state }
+    match move fetch_plugin_repository(core, profile_id, manifest_url, state.scrapers) {
+        .Ok(fetched) => {
+            let next = with_repository(state, fetched.repository, fetched.scrapers)
+            save_plugins_state(core, profile_id, next)
+            next
+        },
+        .Err(message) => {
+            for i in 0..state.repositories.len() {
+                if state.repositories[i].manifest_url == manifest_url {
+                    state.repositories[i].error_message = .Some(message.clone())
+                }
+            }
+            state
+        },
+    }
+}
+
+/// A repository is downloaded again when it is old or some of its providers are missing.
+pub fn should_refresh_repository(repository: PluginRepositoryItem, scrapers: [PluginScraper], now: i64) -> bool {
+    if is_plugin_repository_refresh_due(repository.last_updated, now) { return true }
+    let have: i32 = 0
+    for i in 0..scrapers.len() {
+        if scrapers[i].repository_url == repository.manifest_url { have += 1 }
+    }
+    have < repository.scraper_count
+}
+
+pub fn remove_plugin_repository(core: nuvio.core.Core, profile_id: i32, manifest_url: str)
+    needs { std.sys.Fs, std.sys.Clock }
+{
+    let state = load_plugins_state(core, profile_id)
+    let repositories: Vec<PluginRepositoryItem> = []
+    for r in state.repositories {
+        if r.manifest_url != manifest_url { repositories.push(r.clone()) }
+    }
+    let scrapers: Vec<PluginScraper> = []
+    for s in state.scrapers {
+        if s.repository_url != manifest_url { scrapers.push(s.clone()) }
+    }
+    state.repositories = repositories
+    state.scrapers = scrapers
+    save_plugins_state(core, profile_id, state)
+}
+
+pub fn toggle_plugin_scraper(core: nuvio.core.Core, profile_id: i32, scraper_id: str, enabled: bool)
+    needs { std.sys.Fs, std.sys.Clock }
+{
+    let state = load_plugins_state(core, profile_id)
+    for i in 0..state.scrapers.len() {
+        if state.scrapers[i].id == scraper_id {
+            state.scrapers[i].enabled = state.scrapers[i].manifest_enabled && enabled
+        }
+    }
+    save_plugins_state(core, profile_id, state)
+}
+
+pub fn set_plugins_enabled(core: nuvio.core.Core, profile_id: i32, enabled: bool) needs { std.sys.Fs, std.sys.Clock } {
+    let state = load_plugins_state(core, profile_id)
+    state.plugins_enabled = enabled
+    save_plugins_state(core, profile_id, state)
+}
+
+pub fn set_group_streams_by_repository(core: nuvio.core.Core, profile_id: i32, enabled: bool)
+    needs { std.sys.Fs, std.sys.Clock }
+{
+    let state = load_plugins_state(core, profile_id)
+    state.group_streams_by_repository = enabled
+    save_plugins_state(core, profile_id, state)
+}
+
+pub fn enabled_scrapers_for_type(state: PluginsUiState, kind: str) -> Vec<PluginScraper> {
+    let out: Vec<PluginScraper> = []
+    if !state.plugins_enabled { return out }
+    for s in state.scrapers {
+        if s.enabled && s.supports_type(kind) { out.push(s.clone()) }
+    }
+    out
+}
+
+pub fn load_scraper_settings(core: nuvio.core.Core, scraper_id: str) -> Option<str> needs { std.sys.Fs } {
+    core.storage.get_string(PLUGIN_STORE, "settings_$scraper_id")
+}
+
+pub fn save_scraper_settings(core: nuvio.core.Core, scraper_id: str, payload: str) needs { std.sys.Fs, std.sys.Clock } {
+    core.storage.put_string(PLUGIN_STORE, "settings_$scraper_id", .Some(payload.clone()))
+}
+
+/// The body of `sync_push_plugins`; `.None` while the saved list is incomplete.
+pub fn plugin_push_params(core: nuvio.core.Core, profile_id: i32) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
+    let state = load_plugins_state(core, profile_id)
+    if plugin_list_is_incomplete(core, profile_id) { return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"p_profile_id\":$profile_id,\"p_plugins\":[")
+    for i in 0..state.repositories.len() {
+        if i > 0 { out.push_byte(',') }
+        out.push_str("{\"url\":${std.json.encode(state.repositories[i].manifest_url)},\"name\":${std.json.encode(state.repositories[i].name)},\"enabled\":true,\"sort_order\":$i}")
+    }
+    out.push_str("]}")
+    .Some(out.to_str() ?? "")
+}
+
+/// Takes over the server's list of repository addresses. Entries that still have to be downloaded
+/// come back with `is_refreshing` set; the caller refreshes them.
+pub fn apply_server_plugin_urls(core: nuvio.core.Core, profile_id: i32, urls: [str]) -> PluginsUiState
+    needs { std.sys.Fs, std.sys.Clock }
+{
+    let wanted = nuvio.content.dedupe_manifest_urls(urls)
+    let existing = load_plugins_state(core, profile_id)
+    let now = nuvio.core.now_millis()
+    let repositories: Vec<PluginRepositoryItem> = []
+    let scrapers: Vec<PluginScraper> = []
+    for url in wanted {
+        let found = false
+        for r in existing.repositories {
+            if r.manifest_url == url {
+                let next = r.clone()
+                next.is_refreshing = should_refresh_repository(r, existing.scrapers, now)
+                repositories.push(next)
+                found = true
+                break
+            }
+        }
+        if !found {
+            let path = url[0..byte_index(url, '?', 0)].clone()
+            let name = ""
+            for part in path.split("/") {
+                name = part.clone()
+            }
+            repositories.push(PluginRepositoryItem { manifest_url: url.clone(), name, is_refreshing: true })
+        }
+    }
+    for s in existing.scrapers {
+        for url in wanted {
+            if s.repository_url == url {
+                scrapers.push(s.clone())
+                break
+            }
+        }
+    }
+    let next = existing.clone()
+    next.repositories = repositories
+    next.scrapers = scrapers
+    save_plugins_state(core, profile_id, next)
+    core.storage.remove(PLUGIN_STORE, plugin_waiting_key(profile_id))
+    next
+}
