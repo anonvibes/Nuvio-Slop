@@ -1,6 +1,6 @@
 # subsync_load
 
-Evidence: `blood check` clean; `blood test engine/subsync_load/*_tests.blood` 33/33 (native).
+Evidence: `blood check` clean; `blood test engine/subsync_load/*_tests.blood` 33 of the 67 shared auto-sync tests, all passing (native).
 
 | Rust file | Blood file | Tests | State |
 |---|---|---|---|

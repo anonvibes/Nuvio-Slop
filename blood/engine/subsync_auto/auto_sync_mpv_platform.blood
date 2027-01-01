@@ -1,0 +1,69 @@
+namespace nuvio.subsync_auto
+
+// The file half of auto_sync_mpv_coordinator.rs: writing the retimed copy into `<cache>/subtitles`.
+
+pub const LIBMPV_AUTOSYNC_FILE_PREFIX: str = "autosync_"
+
+/// File extension for a retimed subtitle text ("ass", "vtt" or "srt", as Kotlin decides).
+pub fn retimed_subtitle_extension(text: str) -> str {
+    let trimmed = nuvio.content.uni_trim(text)
+    if nuvio.subsync_load.starts_with_ignore_case(trimmed, "WEBVTT") && trimmed[0..6] == "WEBVTT" { return "vtt" }
+    let lower = std.text.lower(text)
+    if (lower.find_from("[events]", 0) ?? lower.len()) < lower.len() { return "ass" }
+    "srt"
+}
+
+// Rust's `{:x}` of a Java string hash: the 32 bits in lower-case hex, no padding.
+fn hash_hex(value: str) -> str {
+    let bits = nuvio.debrid.java_string_hash(value).to_u32()
+    let digits = "0123456789abcdef"
+    let out = ""
+    let shift: u32 = 28
+    let started = false
+    loop {
+        let d = ((bits >> shift) & 0xFu32).to_u64()
+        if d != 0 || started || shift == 0 {
+            started = true
+            out = "$out${digits[d..d + 1]}"
+        }
+        if shift == 0 { break }
+        shift -= 4u32
+    }
+    out
+}
+
+/// Writes `content` to `<cache_dir>/subtitles/<file_name>` and deletes other files there starting with
+/// `stale_prefix`. The written path, or None.
+pub fn write_subtitle_file(cache_dir: str, file_name: str, stale_prefix: str, content: str) -> Option<str> needs { std.sys.Fs } {
+    let folder = "$cache_dir/subtitles"
+    try { std.sys.Fs.make_dir_all(folder)? } catch { std.sys.IoError { .. } => {} }
+    let stale: Vec<str> = []
+    try {
+        let found = std.sys.Fs.list(folder)?
+        for i in 0..found.len() {
+            let name = found[i].name.clone()
+            if name != file_name && name.len() >= stale_prefix.len() && name[0..stale_prefix.len()] == stale_prefix {
+                stale.push(name)
+            }
+        }
+    } catch { std.sys.IoError { .. } => {} }
+    for name in stale {
+        try { std.sys.Fs.remove("$folder/$name")? } catch { std.sys.IoError { .. } => {} }
+    }
+    let path = "$folder/$file_name"
+    try {
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(content).view_of())?
+    } catch {
+        std.sys.IoError { .. } => return .None
+    }
+    .Some(path)
+}
+
+/// Writes the retimed copy of the subtitle at `subtitle_url`; its path, or None when it cannot be
+/// retimed or written.
+pub fn write_retimed_subtitle(cache_dir: str, resolved: AutoSyncResolvedTimeline) -> Option<str> needs { std.sys.Fs } fails { regex.Refused } {
+    let .Some(retimed) = nuvio.subsync_load.retime_subtitle_timeline(resolved.subtitle_body, resolved.timeline)? else { return .None }
+    let prefix = "$LIBMPV_AUTOSYNC_FILE_PREFIX${hash_hex(resolved.subtitle_url)}_"
+    let extension = retimed_subtitle_extension(retimed)
+    write_subtitle_file(cache_dir, "$prefix${hash_hex(retimed)}.$extension", prefix, retimed)
+}

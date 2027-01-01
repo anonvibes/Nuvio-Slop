@@ -1,0 +1,22 @@
+namespace nuvio.subsync_auto
+
+test "retimed files are named by kind and replace older copies" {
+    assert retimed_subtitle_extension("  WEBVTT\n") == "vtt"
+    assert retimed_subtitle_extension("[Script Info]\n[Events]\n") == "ass"
+    assert retimed_subtitle_extension("1\n00:00:01,000 --> 00:00:02,000\n") == "srt"
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/c")?
+        let first = write_subtitle_file("/c", "autosync_a_1.srt", "autosync_a_", "one").get()?
+        let second = write_subtitle_file("/c", "autosync_a_2.srt", "autosync_a_", "two").get()?
+        assert !std.sys.Fs.exists(first)?
+        assert std.sys.Fs.read_text(second)? == "two"
+    }
+}
+
+test "the run policy searches others only after a restored selection that does not fit" {
+    let restored = AutoSyncCandidateScope.SelectedThenSearch
+    assert restored.search_after_selected_failed(.Some(AutoSyncAnalysisOutcome.NoFit))
+    assert !restored.search_after_selected_failed(.Some(AutoSyncAnalysisOutcome.NoUsableReference))
+    assert !AutoSyncCandidateScope.SelectedOnly.search_after_selected_failed(.Some(AutoSyncAnalysisOutcome.NoFit))
+    assert AutoSyncCandidateScope.StartupSearch.uses_alternative_provider()
+}
