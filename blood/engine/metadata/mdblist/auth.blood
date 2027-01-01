@@ -1,0 +1,208 @@
+namespace nuvio.metadata.mdblist
+
+// MdbListAuthStore (with the desktop persistence). Storage and the profile are passed in by the caller.
+// The secrets are not registered with a log redactor (core has no such list); nothing here logs them.
+
+pub struct MdbListAuthSlot {
+    pub loaded: bool = false,
+    pub profile_id: i32 = 1,
+    pub generation: i64 = 0,
+    pub stored: MdbListStoredAuth = MdbListStoredAuth {},
+    pub error: Option<MdbListAuthError> = .None,
+}
+
+pub struct MdbListAuthStore {
+    pub inner: std.sync.Mutex<MdbListAuthSlot>,
+}
+
+pub struct MdbListAuthState {
+    pub scope: MdbListAuthScope,
+    pub is_authenticated: bool,
+    pub user: Option<MdbListUser> = .None,
+    pub session: Option<MdbListDeviceSession> = .None,
+    pub error: Option<MdbListAuthError> = .None,
+}
+
+pub struct MdbListAuthorization {
+    pub scope: MdbListAuthScope,
+    pub tokens: MdbListTokens,
+}
+
+pub fn MdbListAuthStore.new() -> MdbListAuthStore { MdbListAuthStore { inner: std.sync.Mutex.new(MdbListAuthSlot {}) } }
+
+pub fn MdbListAuthStore.close(move store: MdbListAuthStore) {
+    let MdbListAuthStore { inner } = move store
+    let _ = std.sync.Mutex.into_inner(move inner)
+}
+
+fn auth_key(profile_id: i32) -> str { "mdblist_auth_payload_$profile_id" }
+
+fn read_stored(storage: nuvio.core.Storage, profile_id: i32) -> MdbListStoredAuth needs { std.sys.Fs } {
+    let .Some(text) = storage.get_string(AUTH_STORE, auth_key(profile_id)) else { return MdbListStoredAuth {} }
+    let decoded: Option<MdbListStoredAuth> = try std.json.decode<MdbListStoredAuth>(text)
+    let .Some(value) = decoded else { return MdbListStoredAuth {} }
+    if value.tokens is .Some(t) {
+        if nuvio.metadata.unicode_trim(t.access_token).is_empty() || nuvio.metadata.unicode_trim(t.refresh_token).is_empty() {
+            return MdbListStoredAuth {}
+        }
+    }
+    value.clone()
+}
+
+/// Loads the profile's saved sign-in on first use.
+pub fn MdbListAuthStore.ensure(store: MdbListAuthStore, storage: nuvio.core.Storage, active_profile: i32) needs { std.sys.Fs } {
+    let loaded = store.inner.with { mut s => s.loaded }
+    if loaded { return }
+    let value = read_stored(storage, active_profile)
+    store.inner.with { mut s =>
+        if !s.loaded {
+            s.loaded = true
+            s.profile_id = active_profile
+            s.stored = value.clone()
+        }
+    }
+}
+
+pub fn MdbListAuthStore.scope(store: MdbListAuthStore) -> MdbListAuthScope {
+    store.inner.with { mut s => MdbListAuthScope { profile_id: s.profile_id, generation: s.generation } }
+}
+
+pub fn MdbListAuthStore.is_current(store: MdbListAuthStore, scope: MdbListAuthScope) -> bool {
+    store.scope() == scope
+}
+
+pub fn MdbListAuthStore.state(store: MdbListAuthStore) -> MdbListAuthState {
+    store.inner.with { mut s =>
+        MdbListAuthState {
+            scope: MdbListAuthScope { profile_id: s.profile_id, generation: s.generation },
+            is_authenticated: s.stored.tokens.is_some(),
+            user: s.stored.user.clone(),
+            session: s.stored.session.clone(),
+            error: s.error,
+        }
+    }
+}
+
+pub fn MdbListAuthStore.authorization(store: MdbListAuthStore) -> Option<MdbListAuthorization> {
+    store.inner.with { mut s =>
+        let out: Option<MdbListAuthorization> = .None
+        if s.stored.tokens is .Some(t) {
+            out = .Some(MdbListAuthorization {
+                scope: MdbListAuthScope { profile_id: s.profile_id, generation: s.generation },
+                tokens: t.clone(),
+            })
+        }
+        out
+    }
+}
+
+pub fn MdbListAuthStore.device_code(store: MdbListAuthStore, scope: MdbListAuthScope) -> Option<str> {
+    store.inner.with { mut s =>
+        let out: Option<str> = .None
+        if s.profile_id == scope.profile_id && s.generation == scope.generation {
+            if s.stored.device_code is .Some(c) { out = .Some(c.clone()) }
+        }
+        out
+    }
+}
+
+pub fn MdbListAuthStore.select_profile(store: MdbListAuthStore, storage: nuvio.core.Storage, profile_id: i32) needs { std.sys.Fs } {
+    store.ensure(storage, profile_id)
+    if store.scope().profile_id == profile_id { return }
+    let value = read_stored(storage, profile_id)
+    store.inner.with { mut s =>
+        if s.profile_id != profile_id {
+            s.profile_id = profile_id
+            s.generation += 1
+            s.stored = value.clone()
+            s.error = .None
+        }
+    }
+}
+
+pub enum MdbListAuthChange {
+    SaveSession { session: MdbListDeviceSession, device_code: str },
+    UpdateSession { session: MdbListDeviceSession },
+    CancelSession { error: Option<MdbListAuthError> },
+    Authorize { tokens: MdbListTokens },
+    Refresh { tokens: MdbListTokens },
+    SaveUser { user: MdbListUser },
+    Clear { error: Option<MdbListAuthError> },
+}
+
+/// Applies one change if the account is still `scope` (and, when given, still holds `expected_token`),
+/// and saves it. False when it is not.
+pub fn MdbListAuthStore.apply(store: MdbListAuthStore, storage: nuvio.core.Storage, scope: MdbListAuthScope,
+    change: MdbListAuthChange, expected_token: Option<str>) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let current = store.inner.with { mut s =>
+        let matches = s.profile_id == scope.profile_id && s.generation == scope.generation
+        if expected_token is .Some(expected) {
+            let held = ""
+            if s.stored.tokens is .Some(t) { held = t.access_token.clone() }
+            if held != expected { matches = false }
+        }
+        let found: Option<MdbListStoredAuth> = .None
+        if matches { found = .Some(s.stored.clone()) }
+        found
+    }
+    let .Some(before) = current else { return false }
+    let value = before.clone()
+    let advance = false
+    let error: Option<MdbListAuthError> = .None
+    match change {
+        .SaveSession { session, device_code } => {
+            value.session = .Some(session.clone())
+            value.device_code = .Some(device_code.clone())
+            advance = true
+        },
+        .UpdateSession { session } => { value.session = .Some(session.clone()) },
+        .CancelSession { error: why } => {
+            value.session = .None
+            value.device_code = .None
+            advance = true
+            error = why
+        },
+        .Authorize { tokens } => {
+            value = MdbListStoredAuth { tokens: .Some(tokens.clone()) }
+            advance = true
+        },
+        .Refresh { tokens } => { value.tokens = .Some(tokens.clone()) },
+        .SaveUser { user } => { value.user = .Some(user.clone()) },
+        .Clear { error: why } => {
+            value = MdbListStoredAuth {}
+            advance = true
+            error = why
+        },
+    }
+    storage.put_string(AUTH_STORE, auth_key(scope.profile_id), .Some(std.json.encode<MdbListStoredAuth>(value)))
+    store.inner.with { mut s =>
+        s.stored = value.clone()
+        if advance { s.generation += 1 }
+        s.error = error
+    }
+    true
+}
+
+pub fn MdbListAuthStore.remove_profile(store: MdbListAuthStore, storage: nuvio.core.Storage, profile_id: i32)
+    needs { std.sys.Fs, std.sys.Clock } {
+    storage.put_string(AUTH_STORE, auth_key(profile_id), .None)
+    store.inner.with { mut s =>
+        if s.profile_id == profile_id {
+            s.generation += 1
+            s.stored = MdbListStoredAuth {}
+            s.error = .None
+        }
+    }
+}
+
+pub fn MdbListAuthStore.clear_all_profiles(store: MdbListAuthStore, storage: nuvio.core.Storage)
+    needs { std.sys.Fs, std.sys.Clock } {
+    for id in 1..=nuvio.account.MAX_PROFILES {
+        storage.put_string(AUTH_STORE, auth_key(id), .None)
+    }
+    store.inner.with { mut s =>
+        s.generation += 1
+        s.stored = MdbListStoredAuth {}
+        s.error = .None
+    }
+}

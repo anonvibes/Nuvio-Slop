@@ -1,0 +1,438 @@
+namespace nuvio.metadata.mdblist
+
+// MdbListNetworkEngine, MdbListHttpClient, MdbListAuthRepository and MdbListApiClient: sending, the retry
+// loop, the device sign-in and token refresh.
+// Rust holds a lock across each request so that requests and refreshes run one at a time; here only the
+// saved values are locked, so two calls at the same moment can both ask.
+
+pub enum MdbListCallError {
+    /// The service could not be used. `status` None: no answer.
+    Api { status: Option<i32>, retry_at: Option<i64> },
+    Auth { error: MdbListAuthError },
+    /// "MDBList account changed": never recorded as a failure.
+    Cancelled,
+}
+
+pub fn MdbListCallError.message(e: MdbListCallError) -> str {
+    match e {
+        .Api { status, .. } => if status is .Some(s) { "MDBList request failed (HTTP $s)" } else { "MDBList request failed" },
+        .Auth { error } => error.code(),
+        .Cancelled => "MDBList account changed",
+    }
+}
+
+pub fn MdbListAuthError.code(e: MdbListAuthError) -> str {
+    match e {
+        .MissingClientId => "MISSING_CLIENT_ID",
+        .InvalidResponse => "INVALID_RESPONSE",
+        .InsufficientScope => "INSUFFICIENT_SCOPE",
+        .CodeExpired => "CODE_EXPIRED",
+        .AccessDenied => "ACCESS_DENIED",
+        .AuthorizationRevoked => "AUTHORIZATION_REVOKED",
+    }
+}
+
+pub struct MdbListClient {
+    /// `MDBLIST_BASE_URL`, unless a test replaces it.
+    pub base_url: str,
+    /// Kotlin `MdbListConfig.CLIENT_ID`; empty when the build has none.
+    pub client_id: str,
+    /// Whether retries wait. Tests switch it off and read `waits`.
+    pub sleeps: bool = true,
+    pub store: MdbListAuthStore,
+    /// Until when each limit key must not be asked again.
+    pub blocked: std.sync.Mutex<Map<str, i64>>,
+    pub waits: std.sync.Mutex<Vec<i64>>,
+}
+
+pub fn MdbListClient.new(client_id: str) -> MdbListClient {
+    MdbListClient {
+        base_url: MDBLIST_BASE_URL.clone(),
+        client_id: client_id.clone(),
+        store: MdbListAuthStore.new(),
+        blocked: std.sync.Mutex.new(Map.new()),
+        waits: std.sync.Mutex.new([]),
+    }
+}
+
+pub fn MdbListClient.close(move c: MdbListClient) {
+    let MdbListClient { base_url, client_id, sleeps, store, blocked, waits } = move c
+    MdbListAuthStore.close(move store)
+    let _ = std.sync.Mutex.into_inner(move blocked)
+    let _ = std.sync.Mutex.into_inner(move waits)
+}
+
+fn MdbListClient.check_scope(c: MdbListClient, scope: Option<MdbListAuthScope>) fails { MdbListCallError } {
+    if scope is .Some(s) {
+        if !c.store.is_current(s) { fail MdbListCallError.Cancelled }
+    }
+}
+
+fn MdbListClient.pause(c: MdbListClient, millis: i64) needs { std.sys.Clock } {
+    c.waits.with { mut w => w.push(millis) }
+    if c.sleeps { std.time.sleep(std.time.millis(millis)) }
+}
+
+// One request on the wire. None: no answer.
+fn MdbListClient.send_once(c: MdbListClient, r: MdbListHttpRequest) -> Option<MdbListHttpResponse> needs { http.Client } {
+    let .Some(url) = request_url(c.base_url, r) else { return .None }
+    let version: str = nuvio.core.VERSION_NAME
+    let headers: Vec<(str, str)> = [("Accept", "application/json"), ("User-Agent", "Nuvio/$version")]
+    if r.access_token is .Some(token) { headers.push(("Authorization", "Bearer $token")) }
+    let post = r.method == MdbListHttpMethod.Post
+    let body = ""
+    if post {
+        if r.form is .Some(form) {
+            headers.push(("Content-Type", "application/x-www-form-urlencoded"))
+            body = form_pairs(form.view_of())
+        } else {
+            headers.push(("Content-Type", "application/json"))
+            body = r.body.clone()
+        }
+    }
+    let request = if post { http.ClientRequest.post(url) } else { http.ClientRequest.get(url) }
+    let built = request.with_timeout(http.ClientTimeout { connect_ms: nuvio.core.CONNECT_TIMEOUT_MS,
+        headers_ms: nuvio.core.REQUEST_TIMEOUT_MS, total_ms: nuvio.core.REQUEST_TIMEOUT_MS })
+    for i in 0..headers.len() {
+        let (name, value) = headers[i].clone()
+        let next = try built.clone().with_header(name, value)
+        if next is .Ok(ready) { built = ready.clone() } else { return .None }
+    }
+    if post { built = built.clone().with_text_body(body) }
+    let reply = try nuvio.core.send(move built)
+    let .Ok(response) = reply else { return .None }
+    let received: Vec<nuvio.metadata.QueryParam> = []
+    for name in ["Retry-After", "X-RateLimit-Remaining", "X-RateLimit-Reset"] {
+        if response.header(name) is .Some(value) {
+            received.push(nuvio.metadata.QueryParam { name: name.clone(), value: value.clone() })
+        }
+    }
+    .Some(MdbListHttpResponse { status: response.status.to_i32(), body: response.text(), headers: move received })
+}
+
+/// Sends with the rate-limit and retry rules. `scope`: stop if the account changes meanwhile.
+pub fn MdbListClient.execute(c: MdbListClient, r: MdbListHttpRequest, scope: Option<MdbListAuthScope>) -> MdbListHttpResponse
+    needs { http.Client, std.sys.Clock } fails { MdbListCallError } {
+    let attempts: u32 = if r.retry_safe { 3u32 } else { 1u32 }
+    for attempt in 0u32..attempts {
+        c.check_scope(scope)?
+        let now = nuvio.core.now_millis()
+        let held: Option<i64> = c.blocked.with { mut b => b.lookup(r.limit_key) }
+        if held is .Some(until) {
+            if until > now { fail MdbListCallError.Api { status: .Some(429i32), retry_at: .Some(until) } }
+        }
+        let answer = c.send_once(r)
+        c.check_scope(scope)?
+        let .Some(response) = answer else {
+            if attempt == attempts - 1 { fail MdbListCallError.Api { status: .None, retry_at: .None } }
+            c.pause(if attempt == 0 { 1000i64 } else { 2000i64 })
+            continue
+        }
+        let received = nuvio.core.now_millis()
+        let retry_at: Option<i64> = .None
+        if response.header("Retry-After") is .Some(v) { retry_at = retry_after_epoch_ms(v, received) }
+        let until = blocked_until_ms(response, received)
+        if until is .Some(u) {
+            c.blocked.with { mut b => b.insert(r.limit_key.clone(), u) }
+        }
+        if response.status == 429 { fail MdbListCallError.Api { status: .Some(429i32), retry_at: until } }
+        if r.retry_safe && is_retried_status(response.status) && attempt < attempts - 1 {
+            let .Some(wait) = server_retry_wait_ms(attempt, retry_at, nuvio.core.now_millis()) else {
+                fail MdbListCallError.Api { status: .Some(response.status), retry_at: retry_at }
+            }
+            c.pause(wait)
+        } else {
+            return response
+        }
+    }
+    fail MdbListCallError.Api { status: .None, retry_at: .None }
+}
+
+/// A limit found before the account was known moves to the account's key.
+pub fn MdbListClient.associate_account_limit(c: MdbListClient, previous_key: str, account_key: str) {
+    c.blocked.with { mut b =>
+        if b.lookup(previous_key) is .Some(until) {
+            let merged = until
+            if b.lookup(account_key) is .Some(other) { if other > merged { merged = other } }
+            let _ = b.remove(previous_key)
+            b.insert(account_key.clone(), merged)
+        }
+    }
+}
+
+// ---- device sign-in ----
+
+@derive(std.Json)
+struct DeviceResponse {
+    device_code: Option<str> = .None
+    user_code: Option<str> = .None
+    verification_uri: Option<str> = .None
+    verification_uri_complete: Option<str> = .None
+    expires_in: Option<i64> = .None
+    interval: i32 = 5i32
+}
+
+@derive(std.Json)
+struct TokenResponse {
+    access_token: Option<str> = .None
+    refresh_token: Option<str> = .None
+    token_type: Option<str> = .None
+    expires_in: Option<i64> = .None
+    scope: Option<str> = .None
+}
+
+// Only an https address on mdblist.com without a sign-in part may be shown to the user.
+pub fn verification_url(value: Option<str>) -> Option<str> {
+    let .Some(text) = value else { return .None }
+    let parsed: Option<std.url.Url> = try std.url.parse(text)
+    let .Some(u) = parsed else { return .None }
+    if std.text.ascii_lower_str(u.scheme) != "https" || std.text.ascii_lower_str(u.host) != "mdblist.com" { return .None }
+    if text.contains("@") { return .None }
+    let rest = text["https://".len()..text.len()]
+    let end: u64 = rest.len()
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b == 47 || b == 63 || b == 35 { end = i; break }
+    }
+    let authority = rest[0..end].clone()
+    if !std.text.eq_ignore_ascii_case(authority, "mdblist.com") && !std.text.eq_ignore_ascii_case(authority, "mdblist.com:443") { return .None }
+    .Some(text.clone())
+}
+
+fn expires_at(seconds: Option<i64>, now: i64) -> Option<i64> {
+    let .Some(s) = seconds else { return .None }
+    if s <= 0 || s > (std.i64.MAX - now) / 1000 { return .None }
+    .Some(now + s * 1000)
+}
+
+fn param(name: str, value: str) -> nuvio.metadata.QueryParam {
+    nuvio.metadata.QueryParam { name: name.clone(), value: value.clone() }
+}
+
+fn MdbListClient.oauth(c: MdbListClient, path: str, move form: Vec<nuvio.metadata.QueryParam>, scope: MdbListAuthScope)
+    -> MdbListHttpResponse needs { http.Client, std.sys.Clock } fails { MdbListCallError } {
+    form.push(param("client_id", c.client_id))
+    let request = new_http_request(.Post, path)
+    request.form = .Some(move form)
+    request.limit_key = "oauth:${scope.profile_id}"
+    c.execute(request, .Some(scope))?
+}
+
+fn invalid() -> MdbListCallError { .Auth { error: .InvalidResponse } }
+
+fn MdbListClient.tokens_from(c: MdbListClient, response: MdbListHttpResponse, previous_refresh: Option<str>) -> MdbListTokens
+    needs { std.sys.Clock } fails { MdbListCallError } {
+    let decoded: Option<TokenResponse> = try std.json.decode<TokenResponse>(response.body)
+    let .Some(payload) = decoded else { fail invalid() }
+    let .Some(access) = nuvio.metadata.not_blank(payload.access_token) else { fail invalid() }
+    let refresh = nuvio.metadata.not_blank(payload.refresh_token)
+    if refresh.is_none() {
+        if previous_refresh is .Some(p) { refresh = .Some(p.clone()) }
+    }
+    let .Some(refresh_token) = refresh else { fail invalid() }
+    if !std.text.eq_ignore_ascii_case(payload.token_type ?? "", "Bearer") { fail invalid() }
+    if payload.scope is .Some(granted) {
+        let writes = false
+        for word in std.text.split_whitespace(granted) { if word == "write" { writes = true } }
+        if !writes { fail MdbListCallError.Auth { error: .InsufficientScope } }
+    }
+    let .Some(expires) = expires_at(payload.expires_in, nuvio.core.now_millis()) else { fail invalid() }
+    MdbListTokens { access_token: access.clone(), refresh_token: refresh_token.clone(), expires_at_epoch_ms: expires }
+}
+
+pub fn MdbListClient.start_device_authorization(c: MdbListClient, storage: nuvio.core.Storage, scope: MdbListAuthScope)
+    -> MdbListDeviceSession needs { http.Client, std.sys.Clock, std.sys.Fs } fails { MdbListCallError } {
+    c.check_scope(.Some(scope))?
+    if nuvio.metadata.unicode_trim(c.client_id).is_empty() { fail MdbListCallError.Auth { error: .MissingClientId } }
+    if c.store.state().is_authenticated { fail MdbListCallError.Cancelled }
+    let form: Vec<nuvio.metadata.QueryParam> = [param("scope", "write")]
+    let response = c.oauth("/oauth/device-authorization/", move form, scope)?
+    if response.status < 200 || response.status >= 300 { fail MdbListCallError.Api { status: .Some(response.status), retry_at: .None } }
+    let decoded: Option<DeviceResponse> = try std.json.decode<DeviceResponse>(response.body)
+    let .Some(payload) = decoded else { fail invalid() }
+    let .Some(device_code) = nuvio.metadata.not_blank(payload.device_code) else { fail invalid() }
+    let .Some(user_code) = nuvio.metadata.not_blank(payload.user_code) else { fail invalid() }
+    let .Some(uri) = verification_url(payload.verification_uri) else { fail invalid() }
+    let complete = ""
+    if payload.verification_uri_complete is .Some(given) {
+        let .Some(checked) = verification_url(.Some(given.clone())) else { fail invalid() }
+        complete = checked.clone()
+    } else {
+        let pair: Vec<nuvio.metadata.QueryParam> = [param("user_code", user_code)]
+        let query = form_pairs(pair.view_of())
+        let joiner = if uri.contains("?") { "&" } else { "?" }
+        complete = "$uri$joiner$query"
+    }
+    if payload.interval < 1 || payload.interval > 3600 { fail invalid() }
+    let now = nuvio.core.now_millis()
+    let .Some(expires) = expires_at(payload.expires_in, now) else { fail invalid() }
+    let session = MdbListDeviceSession {
+        user_code: user_code.clone(),
+        verification_uri: uri.clone(),
+        verification_uri_complete: move complete,
+        expires_at_epoch_ms: expires,
+        interval_seconds: payload.interval,
+        next_poll_at_epoch_ms: now + payload.interval.to_i64() * 1000,
+    }
+    let change = MdbListAuthChange.SaveSession { session: session.clone(), device_code: device_code.clone() }
+    if !c.store.apply(storage, scope, change, .None) { fail MdbListCallError.Cancelled }
+    session
+}
+
+pub fn MdbListClient.poll_device_authorization(c: MdbListClient, storage: nuvio.core.Storage, scope: MdbListAuthScope)
+    -> MdbListDevicePollResult needs { http.Client, std.sys.Clock, std.sys.Fs } fails { MdbListCallError } {
+    c.check_scope(.Some(scope))?
+    let state = c.store.state()
+    let .Some(session) = state.session else { fail MdbListCallError.Cancelled }
+    let now = nuvio.core.now_millis()
+    if now >= session.expires_at_epoch_ms {
+        let _ = c.store.apply(storage, scope, .CancelSession { error: .Some(.CodeExpired) }, .None)
+        return .Expired
+    }
+    if now < session.next_poll_at_epoch_ms { return .Pending }
+    let .Some(device_code) = c.store.device_code(scope) else { fail MdbListCallError.Cancelled }
+    let next = session.clone()
+    next.next_poll_at_epoch_ms = now + session.interval_seconds.to_i64() * 1000
+    if !c.store.apply(storage, scope, .UpdateSession { session: move next }, .None) { fail MdbListCallError.Cancelled }
+    let form: Vec<nuvio.metadata.QueryParam> = [
+        param("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+        param("device_code", device_code),
+        param("scope", "write"),
+    ]
+    let response = c.oauth("/oauth/token/", move form, scope)?
+    if response.status >= 200 && response.status < 300 {
+        let tokens = c.tokens_from(response, .None)?
+        if !c.store.apply(storage, scope, .Authorize { tokens: move tokens }, .None) { fail MdbListCallError.Cancelled }
+        return .Authorized
+    }
+    let code = response.error_code() ?? ""
+    match code {
+        "authorization_pending" => .Pending,
+        "slow_down" => {
+            let slower = session.clone()
+            let seconds = session.interval_seconds + 5i32
+            slower.interval_seconds = if seconds > 3600i32 { 3600i32 } else { seconds }
+            slower.next_poll_at_epoch_ms = nuvio.core.now_millis() + slower.interval_seconds.to_i64() * 1000
+            let _ = c.store.apply(storage, scope, .UpdateSession { session: move slower }, .None)
+            .Pending
+        },
+        "access_denied" => {
+            let _ = c.store.apply(storage, scope, .CancelSession { error: .Some(.AccessDenied) }, .None)
+            .Denied
+        },
+        "expired_token" => {
+            let _ = c.store.apply(storage, scope, .CancelSession { error: .Some(.CodeExpired) }, .None)
+            .Expired
+        },
+        _ => fail MdbListCallError.Api { status: .Some(response.status), retry_at: .None },
+    }
+}
+
+pub fn MdbListClient.cancel_device_authorization(c: MdbListClient, storage: nuvio.core.Storage) needs { std.sys.Fs, std.sys.Clock } {
+    let _ = c.store.apply(storage, c.store.scope(), .CancelSession { error: .None }, .None)
+}
+
+/// Valid tokens for `scope`: refreshed when nearly out of date, or when `rejected` is the one held.
+pub fn MdbListClient.authorization(c: MdbListClient, storage: nuvio.core.Storage, scope: MdbListAuthScope, rejected: Option<str>)
+    -> MdbListAuthorization needs { http.Client, std.sys.Clock, std.sys.Fs } fails { MdbListCallError } {
+    c.check_scope(.Some(scope))?
+    let .Some(current) = c.store.authorization() else { fail MdbListCallError.Auth { error: .AuthorizationRevoked } }
+    if rejected is .Some(bad) {
+        if current.tokens.access_token != bad { return current.clone() }
+    } else if current.tokens.expires_at_epoch_ms - nuvio.core.now_millis() > 60000 {
+        return current.clone()
+    }
+    let form: Vec<nuvio.metadata.QueryParam> = [
+        param("grant_type", "refresh_token"),
+        param("refresh_token", current.tokens.refresh_token),
+    ]
+    let response = c.oauth("/oauth/token/", move form, scope)?
+    let held: Option<str> = .Some(current.tokens.access_token.clone())
+    if response.status < 200 || response.status >= 300 {
+        let code = response.error_code() ?? ""
+        if code == "invalid_grant" || code == "invalid_token" {
+            let _ = c.store.apply(storage, scope, .Clear { error: .Some(.AuthorizationRevoked) }, held)
+            fail MdbListCallError.Auth { error: .AuthorizationRevoked }
+        }
+        fail MdbListCallError.Api { status: .Some(response.status), retry_at: .None }
+    }
+    let tokens = c.tokens_from(response, .Some(current.tokens.refresh_token.clone()))?
+    if !c.store.apply(storage, scope, .Refresh { tokens: tokens.clone() }, held) { fail MdbListCallError.Cancelled }
+    MdbListAuthorization { scope: scope, tokens: move tokens }
+}
+
+/// False: signed out here, but the service did not confirm.
+pub fn MdbListClient.disconnect(c: MdbListClient, storage: nuvio.core.Storage, scope: MdbListAuthScope) -> bool
+    needs { http.Client, std.sys.Clock, std.sys.Fs } fails { MdbListCallError } {
+    c.check_scope(.Some(scope))?
+    let current = c.store.authorization()
+    if !c.store.apply(storage, scope, .Clear { error: .None }, .None) { fail MdbListCallError.Cancelled }
+    let .Some(held) = current else { return true }
+    let request = new_http_request(.Post, "/oauth/revoke_token/")
+    let form: Vec<nuvio.metadata.QueryParam> = [
+        param("client_id", c.client_id),
+        param("token", held.tokens.refresh_token),
+        param("token_type_hint", "refresh_token"),
+    ]
+    request.form = .Some(move form)
+    match try c.execute(request, .None) {
+        .Ok(response) => response.status >= 200 && response.status < 300,
+        .Err(_) => false,
+    }
+}
+
+// ---- signed calls ----
+
+fn MdbListClient.limit_key(c: MdbListClient, scope: MdbListAuthScope) -> str {
+    let user = c.store.state().user
+    if user is .Some(u) {
+        if u.id is .Some(id) { return "user:$id" }
+    }
+    "profile:${scope.profile_id}:${scope.generation}"
+}
+
+/// A signed request; one refused token is refreshed and tried again. Statuses outside 2xx fail unless
+/// listed in `accepted`.
+pub fn MdbListClient.call(c: MdbListClient, storage: nuvio.core.Storage, method: MdbListHttpMethod, path: str,
+    query: [nuvio.metadata.QueryParam], body: str, scope: MdbListAuthScope, accepted: [i32])
+    -> MdbListHttpResponse needs { http.Client, std.sys.Clock, std.sys.Fs } fails { MdbListCallError } {
+    let authorization = c.authorization(storage, scope, .None)?
+    for attempt in 0..2 {
+        let request = new_http_request(method, path)
+        request.query = query.to_vec()
+        request.body = body.clone()
+        request.access_token = .Some(authorization.tokens.access_token.clone())
+        request.limit_key = c.limit_key(scope)
+        let response = c.execute(request, .Some(scope))?
+        if response.status == 401 {
+            let held: Option<str> = .Some(authorization.tokens.access_token.clone())
+            if attempt == 1 {
+                let _ = c.store.apply(storage, scope, .Clear { error: .Some(.AuthorizationRevoked) }, held)
+                fail MdbListCallError.Auth { error: .AuthorizationRevoked }
+            }
+            authorization = c.authorization(storage, scope, held)?
+        } else {
+            let ok = response.status >= 200 && response.status < 300
+            for status in accepted { if status == response.status { ok = true } }
+            if !ok { fail MdbListCallError.Api { status: .Some(response.status), retry_at: .None } }
+            return response
+        }
+    }
+    fail MdbListCallError.Auth { error: .AuthorizationRevoked }
+}
+
+pub fn MdbListClient.refresh_user(c: MdbListClient, storage: nuvio.core.Storage, scope: MdbListAuthScope) -> MdbListUser
+    needs { http.Client, std.sys.Clock, std.sys.Fs } fails { MdbListCallError } {
+    let previous_key = c.limit_key(scope)
+    let none: Vec<nuvio.metadata.QueryParam> = []
+    let accepted: Vec<i32> = []
+    let response = c.call(storage, .Get, "/user", none.view_of(), "", scope, accepted.view_of())?
+    let decoded: Option<MdbListUser> = try std.json.decode<MdbListUser>(response.body)
+    let .Some(user) = decoded else { fail invalid() }
+    let id = user.id ?? 0
+    if id <= 0 { fail invalid() }
+    if !c.store.apply(storage, scope, .SaveUser { user: user.clone() }, .None) { c.check_scope(.Some(scope))? }
+    c.associate_account_limit(previous_key, "user:$id")
+    c.check_scope(.Some(scope))?
+    user.clone()
+}

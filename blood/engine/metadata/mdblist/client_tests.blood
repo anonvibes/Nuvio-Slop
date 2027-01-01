@@ -1,0 +1,81 @@
+namespace nuvio.metadata.mdblist
+
+// Against a stand-in server.
+
+fn answers(status: u16, body: str) -> http.ClientStubConfig {
+    http.ClientStubConfig.empty().with_default_reply(
+        http.StubReply.Ok { status: status, body: std.bytes.of_str(body) })
+}
+
+fn test_client() -> MdbListClient {
+    let c = MdbListClient.new("client")
+    c.sleeps = false
+    c
+}
+
+test "a failing read is tried three times with growing waits" {
+    let c = test_client()
+    defer MdbListClient.close(move c)
+    provide { http.Client.Stub(answers(503u16, "{}")), std.sys.Clock.Fixed } {
+        let reply = try c.execute(new_http_request(.Get, "/user"), .None)
+        match reply {
+            .Ok(r) => assert r.status == 503,
+            .Err(_) => assert false,
+        }
+        let waits: Vec<i64> = c.waits.with { mut w => w.clone() }
+        assert waits.len() == 2
+        assert waits[0] == 1000
+        assert waits[1] == 2000
+    }
+}
+
+test "a used up allowance blocks the next call" {
+    let c = test_client()
+    defer MdbListClient.close(move c)
+    provide { http.Client.Stub(answers(429u16, "{}")), std.sys.Clock.Fixed } {
+        let first = try c.execute(new_http_request(.Get, "/user"), .None)
+        assert first.is_err()
+        let second = try c.execute(new_http_request(.Get, "/user"), .None)
+        match second {
+            .Err(e) => assert e.message() == "MDBList request failed (HTTP 429)",
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "device sign in saves a session, then tokens, then the user" {
+    let c = test_client()
+    defer MdbListClient.close(move c)
+    let code = "{\"device_code\":\"d\",\"user_code\":\"AB\",\"verification_uri\":\"https://mdblist.com/device\",\"expires_in\":600,\"interval\":1}"
+    let tokens = "{\"access_token\":\"a\",\"refresh_token\":\"r\",\"token_type\":\"bearer\",\"expires_in\":3600,\"scope\":\"write\",\"user_id\":7}"
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let storage = nuvio.core.Storage.at("/data", "/cache")?
+        defer nuvio.core.Storage.close(move storage)
+        c.store.ensure(storage, 1i32)
+        provide { http.Client.Stub(answers(200u16, code)) } {
+            let session = c.start_device_authorization(storage, c.store.scope())?
+            assert session.verification_uri_complete == "https://mdblist.com/device?user_code=AB"
+            assert c.poll_device_authorization(storage, c.store.scope())? == .Pending
+        }
+        provide { http.Client.Stub(answers(200u16, tokens)) } {
+            let session = c.store.state().session
+            if session is .Some(s) {
+                let ready = s.clone()
+                ready.next_poll_at_epoch_ms = 0
+                assert c.store.apply(storage, c.store.scope(), .UpdateSession { session: move ready }, .None)
+            }
+            assert c.poll_device_authorization(storage, c.store.scope())? == .Authorized
+            assert c.store.state().is_authenticated
+            let user = c.refresh_user(storage, c.store.scope())?
+            assert (user.id ?? 0) == 7
+        }
+        assert storage.get_string(AUTH_STORE, "mdblist_auth_payload_1").is_some()
+    }
+}
+
+test "only mdblist pages are offered for sign in" {
+    assert verification_url(.Some("https://mdblist.com/device")).is_some()
+    assert verification_url(.Some("http://mdblist.com/device")).is_none()
+    assert verification_url(.Some("https://mdblist.com.example.org/")).is_none()
+    assert verification_url(.Some("https://a@mdblist.com/")).is_none()
+}
