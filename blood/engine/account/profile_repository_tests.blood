@@ -106,3 +106,65 @@ test "a PIN is checked offline against what was verified" {
     }
 }
 
+
+fn server_answering(body: str) -> http.ClientStubConfig {
+    http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 200u16, body: std.bytes.of_str(body) })
+}
+
+fn test_server() -> nuvio.core.Supabase needs { std.sys.Fs } fails { nuvio.core.SupabaseError } {
+    nuvio.core.Supabase.new(nuvio.core.SupabaseOptions { endpoint: .Some(nuvio.core.ServerEndpoint.of("http://127.0.0.1:1", "k")) })?
+}
+
+fn account() -> AuthState {
+    .Authenticated { user_id: "u1", email: .None, is_anonymous: false, session_pending: false }
+}
+
+fn guest() -> AuthState {
+    .Authenticated { user_id: "g", email: .None, is_anonymous: true, session_pending: false }
+}
+
+test "the account's profiles are pulled, ordered and saved" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null, http.Client.Stub(server_answering("[{\"profile_index\":2,\"name\":\"B\"},{\"profile_index\":1,\"name\":\"A\"}]")) } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        defer nuvio.core.Core.close(move core)
+        let server = test_server()?
+        defer nuvio.core.Supabase.close(move server)
+        let repo = ProfileRepository.new()
+        assert pull_profiles(mut repo, core, server, account())
+        assert repo.state.profiles[0].name == "A"
+        assert repo.active_profile_index == 1
+        assert (core.storage.get_string(PROFILE_STORE, "profiles") ?? "").contains("\"userId\":\"u1\"")
+    }
+}
+
+test "a correct PIN from the server is remembered for offline use" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null, http.Client.Stub(server_answering("[{\"unlocked\":true}]")) } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        defer nuvio.core.Core.close(move core)
+        let server = test_server()?
+        defer nuvio.core.Supabase.close(move server)
+        core.storage.put_string(PROFILE_STORE, "profiles", .Some(two_profiles_json()))
+        let repo = ProfileRepository.new()
+        assert load_cached_profiles(mut repo, core)
+        assert verify_pin(mut repo, core, server, account(), 2, "1234").unlocked
+        assert core.storage.get_string(PROFILE_PIN_STORE, "profile_pin_2").is_some()
+        assert verify_pin(mut repo, core, server, account(), 2, "12").message == .Some(PIN_FORMAT_MESSAGE.clone())
+        assert set_pin(mut repo, core, server, .Unauthenticated, 2, "1234", .None).message == .Some("Connect to the internet to set a PIN.")
+        assert clear_pin(mut repo, core, server, account(), 2, .Some("1234")).unlocked
+        assert core.storage.get_string(PROFILE_PIN_STORE, "profile_pin_2") is .None
+    }
+}
+
+test "a guest's profile edits stay on this computer" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        defer nuvio.core.Core.close(move core)
+        let repo = ProfileRepository.new()
+        let payload = to_push_payload(default_profile())
+        payload.name = "Me"
+        assert push_profiles_params([to_push_payload(default_profile())], "c").starts_with("{\"p_client_max_profiles\":6,\"p_profiles\":[{\"profile_index\":1,")
+        apply_payloads_locally(mut repo, core, guest(), [payload])
+        assert repo.state.profiles[0].name == "Me" && repo.state.profiles[0].user_id == "g"
+        assert repo.state.active_profile.is_some()
+    }
+}

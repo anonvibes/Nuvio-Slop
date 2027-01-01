@@ -55,3 +55,17 @@ test "supporter files and saved verdicts round trip" {
         assert restored.len() == 1
     }
 }
+
+test "server access answers are read and cached per account" {
+    assert member_access_from_answer(json_object("[]")?) == .Some(no_member_access())
+    assert member_access_from_answer(json_object("{}")?) is .None
+    let access = member_access_from_answer(json_object("[{\"tier\":\"SUPPORTER_PLUS\",\"entitlements\":[\"JADE_THEME\"]}]")?) ?? no_member_access()
+    assert access_includes(access, CosmeticEntitlement.JADE_THEME)
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        defer nuvio.core.Core.close(move core)
+        save_member_access(core, "u", access)
+        assert cached_member_access(core, "u") == access
+        assert cached_member_access(core, "v") == no_member_access()
+    }
+}

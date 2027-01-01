@@ -330,3 +330,96 @@ pub fn save_profile_avatar(core: nuvio.core.Core, cache_key: str, move bytes: Ve
     needs { std.sys.Fs } fails { std.sys.IoError } {
     save_file(avatar_file(core, cache_key), move bytes)?
 }
+
+// ---- The account's server ------------------------------------------------------------------------
+
+pub fn retry_delays_ms() -> Vec<i64> {
+    [1000, 2000, 4000]
+}
+
+// The first row of the answer; no rows means no access. None when the answer is not those rows.
+pub fn member_access_from_answer(value: std.json.Value) -> Option<MemberAccess> {
+    if !value.is_array() {
+        return .None
+    }
+    if value.len() == 0 {
+        return .Some(no_member_access())
+    }
+    let row = value.at(0) catch { _ => return .None }
+    let parsed = try required_str_field(row, "tier")
+    let tier = match move parsed {
+        .Ok(t) => t,
+        .Err(_) => return .None,
+    }
+    let listed = try opt_str_list_field(row, "entitlements")
+    match move listed {
+        .Ok(found) => match move found {
+            .Some(list) => .Some(member_access_from(.Some(tier.clone()), list)),
+            .None => .None,
+        },
+        .Err(_) => .None,
+    }
+}
+
+// Asks once and again after each delay. None keeps whatever access is cached.
+pub fn fetch_member_access(server: nuvio.core.Supabase) -> Option<MemberAccess>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let delays = retry_delays_ms()
+    for attempt in 0..=delays.len() {
+        let called = try server.rpc("get_my_member_access", "{}")
+        match move called {
+            .Ok(value) => {
+                if member_access_from_answer(value) is .Some(access) {
+                    return .Some(no_clone(access))
+                }
+            },
+            .Err(_) => {},
+        }
+        if attempt < delays.len() {
+            std.time.sleep(std.time.millis(delays[attempt]))
+        }
+    }
+    nuvio.core.log_line("MemberAccessRepository", "Unable to verify supporter access; retaining cached access")
+    .None
+}
+
+fn no_clone(access: MemberAccess) -> MemberAccess {
+    .{ tier: access.tier, entitlements: access.entitlements.clone() }
+}
+
+// The saved access of this account, if it is this account's.
+pub fn cached_member_access(core: nuvio.core.Core, user_id: str) -> MemberAccess needs { std.sys.Fs } {
+    let .Some(payload) = load_access_payload(core) else { return no_member_access() }
+    let stored = stored_access_from_json(payload.trim().clone()) catch { _ => return no_member_access() }
+    if stored.user_id != user_id {
+        return no_member_access()
+    }
+    member_access_from(stored.tier, stored.entitlements)
+}
+
+pub fn save_member_access(core: nuvio.core.Core, user_id: str, access: MemberAccess) needs { std.sys.Fs, std.sys.Clock } {
+    let tier: Option<str> = match access.tier {
+        .Some(t) => match t {
+            .SUPPORTER => .Some("SUPPORTER"),
+            .SUPPORTER_PLUS => .Some("SUPPORTER_PLUS"),
+        },
+        .None => .None,
+    }
+    let stored = StoredMemberAccess { user_id: user_id.clone(), tier: tier, entitlements: entitlement_names(access) }
+    save_access_payload(core, .Some(stored_access_to_json(stored)))
+}
+
+pub fn fetch_membership_overview(server: nuvio.core.Supabase) -> Option<MembershipOverview>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let called = try server.rpc("get_my_membership_overview", "{}")
+    let value = match move called {
+        .Ok(v) => v,
+        .Err(_) => return .None,
+    }
+    let row = if value.is_array() && value.len() > 0 {
+        value.at(0) catch { _ => std.json.Value.Null }
+    } else {
+        std.json.Value.Null
+    }
+    .Some(overview_from_row(row))
+}
