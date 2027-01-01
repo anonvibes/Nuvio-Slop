@@ -340,6 +340,36 @@ async fn automatic_refresh_does_not_upload_plugins() {
 }
 
 #[tokio::test]
+async fn a_damaged_plugin_list_is_not_uploaded_until_the_server_copy_is_back() {
+    let (server, answers) = sync_server().await;
+    let app = test_app(Some(&server.url));
+    let repository = &app.streams.plugin_repository;
+    let uploads = || server.requests().iter().filter(|r| r.path.ends_with("/sync_push_plugins")).count();
+    let store = app.core.storage.store(STORE);
+    store.put_string(&format!("{STATE_KEY}_1"), Some("{damaged"));
+    repository.clear_local_state();
+    repository.remove_repository("http://127.0.0.1:1/any/manifest.json");
+    // Also after a restart, when the damaged record has been replaced by the short list.
+    repository.clear_local_state();
+    repository.remove_repository("http://127.0.0.1:1/any/manifest.json");
+    // And while the server does not answer.
+    respond(&answers, 403, json!({ "message": "Forbidden" }));
+    repository.pull_from_server(1).await.unwrap();
+    repository.remove_repository("http://127.0.0.1:1/any/manifest.json");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(0, uploads());
+    assert_eq!(Some("{damaged"), store.get_string(&format!("unreadable_{STATE_KEY}_1")).as_deref());
+
+    respond(&answers, 200, json!([{ "url": "http://127.0.0.1:1/good/manifest.json" }]));
+    repository.pull_from_server(1).await.unwrap();
+    assert_eq!(vec!["http://127.0.0.1:1/good/manifest.json"], urls_of(&app));
+    respond(&answers, 200, json!({}));
+    repository.remove_repository("http://127.0.0.1:1/good/manifest.json");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(1, uploads());
+}
+
+#[tokio::test]
 async fn explicit_removal_still_uploads_the_updated_plugins() {
     let (server, answers) = sync_server().await;
     let app = test_app(Some(&server.url));

@@ -22,6 +22,8 @@ const STATE_KEY: &str = "plugins_state";
 struct Inner {
     initialized: bool,
     current_profile_id: i32,
+    /// The saved list could not be read: this one is incomplete and must not replace the server's.
+    incomplete: bool,
     /// Manifest URL -> (job number, job).
     refresh_jobs: HashMap<String, (u64, AbortHandle)>,
     job_counter: u64,
@@ -148,6 +150,8 @@ impl PluginRepository {
             scrapers,
         });
         self.persist();
+        self.inner.lock().incomplete = false;
+        self.core.storage.store(STORE).remove(&waiting_key(profile));
         for repo in repositories.iter().filter(|r| r.is_refreshing) {
             self.refresh_repository(&repo.manifest_url);
         }
@@ -420,13 +424,17 @@ impl PluginRepository {
     }
 
     fn push_to_server(&self) {
+        if self.inner.lock().incomplete {
+            line("PluginRepository", "not uploaded: the saved plugin list could not be read");
+            return;
+        }
+        // Read before the task starts: a profile switch must not send another profile's list.
+        let plugins: Vec<Value> = self.ui_state.value().repositories.iter().enumerate()
+            .map(|(index, r)| json!({"url": r.manifest_url, "name": r.name, "enabled": true, "sort_order": index}))
+            .collect();
+        let params = json!({"p_profile_id": self.current_profile(), "p_plugins": plugins});
         let app = self.core.app();
         tokio::spawn(async move {
-            let repository = &app.streams.plugin_repository;
-            let plugins: Vec<Value> = repository.ui_state.value().repositories.iter().enumerate()
-                .map(|(index, r)| json!({"url": r.manifest_url, "name": r.name, "enabled": true, "sort_order": index}))
-                .collect();
-            let params = json!({"p_profile_id": repository.current_profile(), "p_plugins": plugins});
             if app.core.supabase.rpc("sync_push_plugins", params).await.is_err() {
                 line("PluginRepository", "pushToServer failed");
             }
@@ -481,6 +489,8 @@ impl PluginRepository {
         if changed { self.cancel_refreshes(); }
         self.inner.lock().current_profile_id = profile_id;
         let (state, migrate) = self.load_state(profile_id);
+        let store = self.core.storage.store(STORE);
+        self.inner.lock().incomplete = !store.is_readable() || store.get_boolean(&waiting_key(profile_id)) == Some(true);
         self.ui_state.set(state);
         self.inner.lock().initialized = true;
         if migrate { self.persist(); }
@@ -488,10 +498,15 @@ impl PluginRepository {
 
     fn load_state(&self, profile_id: i32) -> (PluginsUiState, bool) {
         let store = self.core.storage.store(STORE);
-        let stored: Option<StoredPluginsState> = store.get_string(&format!("{STATE_KEY}_{profile_id}"))
-            .filter(|raw| !raw.trim().is_empty())
-            .and_then(|raw| serde_json::from_str(raw.trim()).ok());
-        let Some(stored) = stored else { return (PluginsUiState::default(), false) };
+        let key = format!("{STATE_KEY}_{profile_id}");
+        let Some(raw) = store.get_string(&key).filter(|raw| !raw.trim().is_empty()) else {
+            return (PluginsUiState::default(), false);
+        };
+        let Ok(stored) = serde_json::from_str::<StoredPluginsState>(raw.trim()) else {
+            store.keep_unreadable(&key, &raw);
+            crate::core::storage::quietly(|| store.put_boolean(&waiting_key(profile_id), true));
+            return (PluginsUiState::default(), false);
+        };
         let mut migrate = false;
         let scrapers = stored.scrapers.iter().filter_map(|s| {
             let (scraper, legacy) = s.restore(|id| store.get_string(&scraper_code_key(profile_id, id)))?;
@@ -525,6 +540,11 @@ impl PluginRepository {
         });
         if primary { 1 } else { profile_id }
     }
+}
+
+/// Set while a list that could not be read waits for the server's copy, also across a restart.
+fn waiting_key(profile_id: i32) -> String {
+    format!("plugins_wait_for_server_{profile_id}")
 }
 
 fn scraper_code_key(profile_id: i32, scraper_id: &str) -> String {

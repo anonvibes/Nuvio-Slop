@@ -41,7 +41,7 @@ export function LaunchResumePrompt() {
       return;
     }
     dismiss();
-    navigate(playbackRoute(item, 'resume', item.resumeProgressFraction));
+    navigate(playbackRoute(item, 'resume'));
   };
   return <Dialog label="Continue watching?" onClose={dismiss} className="launch-resume-dialog">
     {(item.poster || item.imageUrl) && <img className="launch-resume-poster" src={item.poster || item.imageUrl || undefined} alt="" />}

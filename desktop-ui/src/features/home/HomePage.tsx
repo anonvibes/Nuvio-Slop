@@ -51,7 +51,7 @@ type ContinueItem = {
   episodeThumbnail?: string | null; pauseDescription?: string | null; isNextUp?: boolean; shufflePlayback?: boolean;
   isReleaseAlert?: boolean; isNewSeasonRelease?: boolean;
   nextUpSeedSeasonNumber?: number | null; nextUpSeedEpisodeNumber?: number | null; nextUpSeedUpdatedEpochMs?: number;
-  resumePositionMs: number; durationMs: number; progressFraction: number; progressPercent?: number;
+  resumePositionMs: number; resumeProgressFraction?: number | null; durationMs: number; progressFraction: number; progressPercent?: number;
   released?: string | null; canMarkWatched?: boolean; lastUpdatedEpochMs?: number;
 };
 

@@ -289,6 +289,17 @@ describe('Continue Watching snapshot loading', () => {
     expect(screen.queryByRole('button', { name: 'Go to details' })).toBeNull();
   });
 
+  it('passes on a resume point that is only known as a percentage', async () => {
+    const Address = () => <output aria-label="address">{useLocation().search}</output>;
+    render(<MemoryRouter><HomePage /><Address /></MemoryRouter>);
+    await act(async () => {
+      bridge.extras = snapshot([{ ...item, resumePositionMs: 0, durationMs: 0, resumeProgressFraction: .42 } as typeof item]);
+      resolveSnapshot(bridge.extras);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Resume Saved movie' }));
+    expect(screen.getByLabelText('address').textContent).toContain('resumeProgress=0.42');
+  });
+
   it('offers mark as watched only when Kotlin allows it and calls the bridge', async () => {
     const { call } = await import('../../bridge');
     render(<MemoryRouter><HomePage /></MemoryRouter>);
