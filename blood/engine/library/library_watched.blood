@@ -1,0 +1,166 @@
+namespace nuvio.library
+
+// Port of engine-rs/src/library/library_watched.rs.
+
+@derive(Eq, Show)
+pub struct LibraryWatchedEntry {
+    pub id: str,
+    pub type_: str,
+    pub name: str,
+    pub poster: Option<str> = .None,
+    pub banner: Option<str> = .None,
+    pub logo: Option<str> = .None,
+    pub release_info: Option<str> = .None,
+    pub last_watched_epoch_ms: i64 = 0,
+}
+
+pub fn LibraryWatchedEntry.is_movie(e: LibraryWatchedEntry) -> bool {
+    e.type_ == "movie"
+}
+
+pub fn LibraryWatchedEntry.to_meta_preview(e: LibraryWatchedEntry) -> nuvio.home.MetaPreview {
+    nuvio.home.MetaPreview {
+        id: e.id.clone(),
+        type_: e.type_.clone(),
+        name: e.name.clone(),
+        poster: e.poster.clone(),
+        banner: e.banner.clone(),
+        logo: e.logo.clone(),
+        release_info: e.release_info.clone(),
+    }
+}
+
+@derive(Eq, Show)
+pub struct LibraryWatchedRows {
+    pub movies: Vec<LibraryWatchedEntry> = [],
+    pub series: Vec<LibraryWatchedEntry> = [],
+}
+
+// The value, unless an earlier one was found or it is blank.
+fn first_filled(found: Option<str>, value: Option<str>) -> Option<str> {
+    if found.is_some() {
+        return found.clone()
+    }
+    nuvio.watch.non_blank(value)
+}
+
+fn title_key(entry: LibraryWatchedEntry) -> str {
+    let name = if nuvio.content.is_blank(entry.name) { entry.id.clone() } else { entry.name.clone() }
+    let lower = std.text.lower(nuvio.content.uni_trim(name))
+    strip_leading_article(lower)
+}
+
+fn watched_entry_cmp(a: LibraryWatchedEntry, b: LibraryWatchedEntry, sort_option: LibraryWatchedSortOption) -> Ordering {
+    match sort_option {
+        .RECENTLY_WATCHED => b.last_watched_epoch_ms.cmp(a.last_watched_epoch_ms).then(title_key(a).cmp(title_key(b))),
+        .OLDEST_WATCHED => a.last_watched_epoch_ms.cmp(b.last_watched_epoch_ms).then(title_key(a).cmp(title_key(b))),
+        .TITLE_ASC => title_key(a).cmp(title_key(b)).then(b.last_watched_epoch_ms.cmp(a.last_watched_epoch_ms)),
+    }
+}
+
+// The positions of the rows sharing an id.
+fn group_add(mut groups: Map<str, Vec<u64>>, id: str, at: u64) {
+    let rows: Vec<u64> = groups.lookup(id) ?? []
+    rows.push(at)
+    groups.insert(id.clone(), move rows)
+}
+
+pub fn build_library_watched_rows(
+    watched_items: [nuvio.watch.WatchedItem],
+    progress_entries: [nuvio.watch.WatchProgressEntry],
+    library_items: [LibraryItem],
+    sort_option: LibraryWatchedSortOption,
+) -> LibraryWatchedRows {
+    let library_by_id: Map<str, u64> = Map.new()
+    for i in 0..library_items.len() {
+        if !library_by_id.contains(library_items[i].id) {
+            library_by_id.insert(library_items[i].id.clone(), i)
+        }
+        if library_items[i].imdb_id is .Some(imdb) {
+            if !library_by_id.contains(imdb) {
+                library_by_id.insert(imdb.clone(), i)
+            }
+        }
+    }
+    let progress_by_id: Map<str, Vec<u64>> = Map.new()
+    for i in 0..progress_entries.len() {
+        group_add(mut progress_by_id, progress_entries[i].parent_meta_id, i)
+    }
+    // Keyed by content id: the history mixes series summaries and single episodes.
+    let watched_by_id: Map<str, Vec<u64>> = Map.new()
+    let ids: Vec<str> = []
+    let seen: Set<str> = []
+    for i in 0..watched_items.len() {
+        group_add(mut watched_by_id, watched_items[i].id, i)
+        if seen.insert(watched_items[i].id.clone()) {
+            ids.push(watched_items[i].id.clone())
+        }
+    }
+    for e in progress_entries {
+        if e.is_effectively_completed() && seen.insert(e.parent_meta_id.clone()) {
+            ids.push(e.parent_meta_id.clone())
+        }
+    }
+
+    let entries: Vec<LibraryWatchedEntry> = []
+    for id in ids {
+        let watched: Vec<u64> = watched_by_id.lookup(id) ?? []
+        let progress: Vec<u64> = progress_by_id.lookup(id) ?? []
+        let library = library_by_id.lookup(id)
+        let entry = LibraryWatchedEntry { id: id.clone(), type_: "", name: "" }
+        if library is .Some(l) {
+            entry.type_ = library_items[l].type_.clone()
+            entry.name = library_items[l].name.clone()
+            entry.poster = nuvio.watch.non_blank(library_items[l].poster)
+            entry.banner = nuvio.watch.non_blank(library_items[l].banner)
+            entry.logo = nuvio.watch.non_blank(library_items[l].logo)
+            entry.release_info = library_items[l].release_info.clone()
+        } else if !watched.is_empty() {
+            let w = watched[0]
+            entry.type_ = watched_items[w].type_.clone()
+            entry.name = watched_items[w].name.clone()
+        } else if !progress.is_empty() {
+            let p = progress[0]
+            entry.type_ = progress_entries[p].parent_meta_type.clone()
+            entry.name = progress_entries[p].title.clone()
+        } else {
+            continue
+        }
+        if entry.release_info.is_none() && !watched.is_empty() {
+            let w = watched[0]
+            entry.release_info = watched_items[w].release_info.clone()
+        }
+        let latest: i64 = 0
+        let first_watched_mark = true
+        for w in watched {
+            entry.poster = first_filled(entry.poster, watched_items[w].poster)
+            if first_watched_mark || watched_items[w].marked_at_epoch_ms > latest {
+                latest = watched_items[w].marked_at_epoch_ms
+                first_watched_mark = false
+            }
+        }
+        let updated: i64 = 0
+        let first_update = true
+        for p in progress {
+            entry.poster = first_filled(entry.poster, progress_entries[p].poster)
+            entry.banner = first_filled(entry.banner, progress_entries[p].background)
+            entry.logo = first_filled(entry.logo, progress_entries[p].logo)
+            if first_update || progress_entries[p].last_updated_epoch_ms > updated {
+                updated = progress_entries[p].last_updated_epoch_ms
+                first_update = false
+            }
+        }
+        entry.last_watched_epoch_ms = std.num.max(latest, updated)
+        entries.push(move entry)
+    }
+    entries.sort_by { a, b => watched_entry_cmp(a, b, sort_option) }
+    let rows = LibraryWatchedRows {}
+    for e in entries {
+        if e.is_movie() {
+            rows.movies.push(e.clone())
+        } else {
+            rows.series.push(e.clone())
+        }
+    }
+    rows
+}

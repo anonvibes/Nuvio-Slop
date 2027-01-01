@@ -1,0 +1,118 @@
+namespace nuvio.library
+
+// Port of engine-rs/src/library/library_models.rs.
+
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct LibraryItem {
+    pub id: str,
+    @std.Json(rename: "type")
+    pub type_: str,
+    pub name: str,
+    pub poster: Option<str> = .None,
+    pub banner: Option<str> = .None,
+    pub logo: Option<str> = .None,
+    pub description: Option<str> = .None,
+    pub release_info: Option<str> = .None,
+    pub imdb_rating: Option<str> = .None,
+    pub genres: Vec<str> = [],
+    pub poster_shape: nuvio.home.PosterShape = .Poster,
+    pub addon_base_url: Option<str> = .None,
+    // A sorted set.
+    pub list_keys: Vec<str> = [],
+    pub list_ranks: std.BTreeMap<str, i32> = std.BTreeMap.new(),
+    pub imdb_id: Option<str> = .None,
+    pub tmdb_id: Option<i32> = .None,
+    pub trakt_id: Option<i32> = .None,
+    pub media_category: Option<str> = .None,
+    pub raw_poster_url: Option<str> = .None,
+    pub landscape_poster: Option<str> = .None,
+    pub tracking_provider_id: Option<str> = .None,
+    pub tracking_provider_item_id: Option<str> = .None,
+    pub tracking_source_url: Option<str> = .None,
+    pub saved_at_epoch_ms: i64,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct LibrarySyncKey {
+    pub content_id: str,
+    pub content_type: str,
+}
+
+pub fn LibraryItem.to_meta_preview(i: LibraryItem) -> nuvio.home.MetaPreview {
+    nuvio.home.MetaPreview {
+        id: i.id.clone(),
+        type_: i.type_.clone(),
+        name: i.name.clone(),
+        poster: i.poster.clone(),
+        banner: i.banner.clone(),
+        logo: i.logo.clone(),
+        poster_shape: i.poster_shape,
+        description: i.description.clone(),
+        release_info: i.release_info.clone(),
+        imdb_rating: i.imdb_rating.clone(),
+        genres: i.genres.clone(),
+        raw_poster_url: i.raw_poster_url.clone(),
+        landscape_poster: i.landscape_poster.clone(),
+    }
+}
+
+pub fn LibraryItem.to_library_sync_key(i: LibraryItem) -> LibrarySyncKey {
+    .{ content_id: i.id.clone(), content_type: i.type_.clone() }
+}
+
+pub fn meta_details_to_library_item(meta: nuvio.content.MetaDetails, saved_at_epoch_ms: i64) -> LibraryItem {
+    let imdb: Option<str> = .None
+    if meta.id.starts_with("tt") {
+        imdb = .Some(meta.id.clone())
+    }
+    .{
+        id: meta.id.clone(),
+        type_: meta.type_.clone(),
+        name: meta.name.clone(),
+        poster: meta.poster.clone(),
+        banner: meta.background.clone(),
+        logo: meta.logo.clone(),
+        description: meta.description.clone(),
+        release_info: meta.release_info.clone(),
+        imdb_rating: meta.imdb_rating.clone(),
+        genres: meta.genres.clone(),
+        imdb_id: imdb,
+        saved_at_epoch_ms,
+    }
+}
+
+@derive(Eq)
+pub struct LibrarySection {
+    pub type_: str,
+    pub display_title: str,
+    pub items: Vec<LibraryItem>,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "SCREAMING_SNAKE_CASE")
+pub enum LibrarySourceMode {
+    Local,
+    Simkl,
+    Mdblist,
+}
+
+@derive(Eq)
+pub struct LibraryUiState {
+    pub source_mode: LibrarySourceMode = .Local,
+    pub items: Vec<LibraryItem> = [],
+    pub sections: Vec<LibrarySection> = [],
+    pub is_loading: bool = false,
+    pub error_message: Option<str> = .None,
+}
+
+@derive(Eq)
+pub struct LibraryDeltaEvent {
+    pub event_id: i64,
+    pub operation: str,
+    pub item: LibraryItem,
+}
+
+pub const LIBRARY_SNAPSHOT_PAGE_SIZE: i32 = 500
+pub const LIBRARY_DELTA_PAGE_SIZE: i32 = 500
+pub const LIBRARY_MUTATION_BATCH_SIZE: i32 = 500

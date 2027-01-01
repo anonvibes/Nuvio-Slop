@@ -1,0 +1,296 @@
+namespace nuvio.library
+
+// Port of the sorting and the saved form in engine-rs/src/library/library_display_settings.rs.
+// The repository service is not ported yet.
+
+@derive(Copy, Eq, Show)
+pub enum LibraryLayoutMode {
+    HORIZONTAL,
+    VERTICAL,
+}
+
+@derive(Copy, Eq, Show)
+pub enum LibrarySortOption {
+    DEFAULT,
+    ADDED_DESC,
+    ADDED_ASC,
+    RELEASED_DESC,
+    RELEASED_ASC,
+    TITLE_ASC,
+    TITLE_DESC,
+}
+
+@derive(Copy, Eq, Show)
+pub enum LibraryWatchedSortOption {
+    RECENTLY_WATCHED,
+    OLDEST_WATCHED,
+    TITLE_ASC,
+}
+
+pub fn LibraryLayoutMode.name(m: LibraryLayoutMode) -> str {
+    match m {
+        .HORIZONTAL => "HORIZONTAL",
+        .VERTICAL => "VERTICAL",
+    }
+}
+
+pub fn LibrarySortOption.name(o: LibrarySortOption) -> str {
+    match o {
+        .DEFAULT => "DEFAULT",
+        .ADDED_DESC => "ADDED_DESC",
+        .ADDED_ASC => "ADDED_ASC",
+        .RELEASED_DESC => "RELEASED_DESC",
+        .RELEASED_ASC => "RELEASED_ASC",
+        .TITLE_ASC => "TITLE_ASC",
+        .TITLE_DESC => "TITLE_DESC",
+    }
+}
+
+pub fn LibraryWatchedSortOption.name(o: LibraryWatchedSortOption) -> str {
+    match o {
+        .RECENTLY_WATCHED => "RECENTLY_WATCHED",
+        .OLDEST_WATCHED => "OLDEST_WATCHED",
+        .TITLE_ASC => "TITLE_ASC",
+    }
+}
+
+@derive(Eq, Show)
+pub struct LibraryDisplaySettingsUiState {
+    pub layout_mode: LibraryLayoutMode = .HORIZONTAL,
+    pub sort_option: LibrarySortOption = .DEFAULT,
+    pub watched_sort_option: LibraryWatchedSortOption = .RECENTLY_WATCHED,
+}
+
+pub fn library_sort_option_entries() -> Vec<LibrarySortOption> {
+    [.DEFAULT, .ADDED_DESC, .ADDED_ASC, .RELEASED_DESC, .RELEASED_ASC, .TITLE_ASC, .TITLE_DESC]
+}
+
+fn is_release_sort(option: LibrarySortOption) -> bool {
+    option == .RELEASED_DESC || option == .RELEASED_ASC
+}
+
+pub fn available_library_sort_options(source_mode: LibrarySourceMode) -> Vec<LibrarySortOption> {
+    let out: Vec<LibrarySortOption> = []
+    let entries = library_sort_option_entries()
+    for option in entries {
+        let offered = match source_mode {
+            .Mdblist => true,
+            .Local => option != .DEFAULT && !is_release_sort(option),
+            .Simkl => !is_release_sort(option),
+        }
+        if offered {
+            out.push(option)
+        }
+    }
+    out
+}
+
+// The sort option is shared by all sources, so one a source does not offer falls back to its default.
+pub fn effective_library_sort_option(selected: LibrarySortOption, source_mode: LibrarySourceMode) -> LibrarySortOption {
+    let offered = available_library_sort_options(source_mode)
+    if offered.contains(selected) {
+        selected
+    } else if source_mode != .Local {
+        .DEFAULT
+    } else {
+        .ADDED_DESC
+    }
+}
+
+// Leading "The", "A" and "An" are ignored.
+pub fn strip_leading_article(title: str) -> str {
+    try {
+        let article = regex.Matcher.compile(r"(?i)^(the|an|a)\s+", .{})?
+        if article.captures(title) is .Some(found) {
+            if found.text(title, 0) is .Some(head) {
+                return title[head.len()..title.len()].clone()
+            }
+        }
+        title.clone()
+    } catch {
+        _ => title.clone(),
+    }
+}
+
+fn title_tie_break_key(item: LibraryItem) -> str {
+    if nuvio.content.is_blank(item.name) { std.text.lower(item.id) } else { std.text.lower(item.name) }
+}
+
+fn title_sort_key(item: LibraryItem) -> str {
+    let key = title_tie_break_key(item)
+    strip_leading_article(nuvio.content.uni_trim(key))
+}
+
+// The first run of four digits in the release text.
+fn release_year(item: LibraryItem) -> Option<i32> {
+    let .Some(info) = item.release_info else {
+        return .None
+    }
+    let run: i32 = 0
+    let digits: u64 = 0
+    for c in info.chars() {
+        let u: u32 = c
+        if u >= 48 && u <= 57 {
+            run = run * 10 + (u - 48).to_i32()
+            digits += 1
+            if digits == 4 {
+                return .Some(run)
+            }
+        } else {
+            run = 0
+            digits = 0
+        }
+    }
+    .None
+}
+
+pub fn library_display_item_key(item: LibraryItem) -> str {
+    let kind = std.text.lower(nuvio.content.uni_trim(item.type_))
+    "$kind:${nuvio.content.uni_trim(item.id)}"
+}
+
+fn rank_in(ranks: Map<str, i32>, item: LibraryItem) -> i32 {
+    ranks.lookup(library_display_item_key(item)) ?? 2147483647
+}
+
+fn list_rank(item: LibraryItem, list_key: Option<str>) -> i32 {
+    if list_key is .Some(k) {
+        return item.list_ranks.get_cloned(k) ?? 2147483647
+    }
+    2147483647
+}
+
+fn by_title(a: LibraryItem, b: LibraryItem) -> Ordering {
+    title_tie_break_key(a).cmp(title_tie_break_key(b)).then(a.id.cmp(b.id))
+}
+
+// A missing year counts as the oldest.
+fn year_rank(item: LibraryItem) -> i32 {
+    release_year(item) ?? -1
+}
+
+fn library_item_cmp(
+    a: LibraryItem,
+    b: LibraryItem,
+    option: LibrarySortOption,
+    list_key: Option<str>,
+    provider_order: Option<Map<str, i32>>,
+) -> Ordering {
+    if option == .DEFAULT {
+        return list_rank(a, list_key).cmp(list_rank(b, list_key))
+            .then(b.saved_at_epoch_ms.cmp(a.saved_at_epoch_ms))
+            .then(by_title(a, b))
+    }
+    if option == .TITLE_ASC {
+        return title_sort_key(a).cmp(title_sort_key(b)).then(a.id.cmp(b.id))
+    }
+    if option == .TITLE_DESC {
+        return title_sort_key(b).cmp(title_sort_key(a)).then(a.id.cmp(b.id))
+    }
+    if provider_order is .Some(ranks) {
+        return rank_in(ranks, a).cmp(rank_in(ranks, b)).then(a.id.cmp(b.id))
+    }
+    match option {
+        .ADDED_DESC => b.saved_at_epoch_ms.cmp(a.saved_at_epoch_ms).then(by_title(a, b)),
+        .ADDED_ASC => a.saved_at_epoch_ms.cmp(b.saved_at_epoch_ms).then(by_title(a, b)),
+        .RELEASED_DESC => year_rank(b).cmp(year_rank(a)).then(by_title(a, b)),
+        _ => {
+            // Oldest first, with unknown years last.
+            let left: i32 = release_year(a) ?? 2147483647
+            let right: i32 = release_year(b) ?? 2147483647
+            left.cmp(right).then(by_title(a, b))
+        },
+    }
+}
+
+pub fn sort_library_items_with_order(
+    items: [LibraryItem],
+    selected: LibrarySortOption,
+    source_mode: LibrarySourceMode,
+    list_key: Option<str>,
+    provider_order: Option<Map<str, i32>>,
+) -> Vec<LibraryItem> {
+    let option = effective_library_sort_option(selected, source_mode)
+    let sorted: Vec<LibraryItem> = []
+    for i in items {
+        sorted.push(i.clone())
+    }
+    sorted.sort_by { a, b => library_item_cmp(a, b, option, list_key, provider_order) }
+    sorted
+}
+
+pub fn sort_library_items(
+    items: [LibraryItem],
+    selected: LibrarySortOption,
+    source_mode: LibrarySourceMode,
+    list_key: Option<str>,
+) -> Vec<LibraryItem> {
+    sort_library_items_with_order(items, selected, source_mode, list_key, .None)
+}
+
+pub fn sort_library_sections(
+    sections: [LibrarySection],
+    selected: LibrarySortOption,
+    source_mode: LibrarySourceMode,
+    provider_orders: Map<str, Map<str, i32>>,
+) -> Vec<LibrarySection> {
+    let out: Vec<LibrarySection> = []
+    for section in sections {
+        let items = sort_library_items_with_order(
+            section.items, selected, source_mode, .Some(section.type_.clone()), provider_orders.lookup(section.type_))
+        out.push(.{ type_: section.type_.clone(), display_title: section.display_title.clone(), items })
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct StoredLibraryDisplaySettings {
+    layout_mode: Option<str> = .None,
+    sort_option: Option<str> = .None,
+    watched_sort_option: Option<str> = .None,
+}
+
+pub fn encode_library_display_settings(state: LibraryDisplaySettingsUiState) -> str {
+    std.json.encode(StoredLibraryDisplaySettings {
+        layout_mode: .Some(state.layout_mode.name()),
+        sort_option: .Some(state.sort_option.name()),
+        watched_sort_option: .Some(state.watched_sort_option.name()),
+    })
+}
+
+// A missing or unknown field gets its default; text that does not parse gives all defaults.
+pub fn decode_library_display_settings(payload: Option<str>) -> LibraryDisplaySettingsUiState {
+    let state = LibraryDisplaySettingsUiState {}
+    let .Some(text) = payload else {
+        return state
+    }
+    let decoded: Option<StoredLibraryDisplaySettings> = try std.json.decode<StoredLibraryDisplaySettings>(text)
+    let .Some(stored) = decoded else {
+        return state
+    }
+    if stored.layout_mode is .Some(v) {
+        if v == "VERTICAL" {
+            state.layout_mode = .VERTICAL
+        }
+    }
+    if stored.sort_option is .Some(v) {
+        let entries = library_sort_option_entries()
+        for o in entries {
+            if o.name() == v {
+                state.sort_option = o
+            }
+        }
+    }
+    if stored.watched_sort_option is .Some(v) {
+        match v {
+            "OLDEST_WATCHED" => {
+                state.watched_sort_option = .OLDEST_WATCHED
+            },
+            "TITLE_ASC" => {
+                state.watched_sort_option = .TITLE_ASC
+            },
+            _ => {},
+        }
+    }
+    state
+}

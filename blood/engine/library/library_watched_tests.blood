@@ -1,0 +1,145 @@
+namespace nuvio.library
+
+fn saved(id: str) -> LibraryItem {
+    .{
+        id: id.clone(),
+        type_: "movie",
+        name: "lib-$id",
+        poster: .Some("poster-$id"),
+        banner: .Some("banner-$id"),
+        logo: .Some("logo-$id"),
+        saved_at_epoch_ms: 0,
+    }
+}
+
+fn seen_movie(id: str, name: str, at: i64) -> nuvio.watch.WatchedItem {
+    .{ id: id.clone(), type_: "movie", name: name.clone(), marked_at_epoch_ms: at }
+}
+
+fn with_poster(id: str, kind: str, at: i64) -> nuvio.watch.WatchedItem {
+    .{ id: id.clone(), type_: kind.clone(), name: id.clone(), poster: .Some("hist-poster-$id"), marked_at_epoch_ms: at }
+}
+
+fn seen_episode(id: str, name: str, at: i64) -> nuvio.watch.WatchedItem {
+    .{ id: id.clone(), type_: "series", name: name.clone(), season: .Some(1), episode: .Some(1), marked_at_epoch_ms: at }
+}
+
+fn played(id: str, kind: str, at: i64, completed: bool) -> nuvio.watch.WatchProgressEntry {
+    .{
+        content_type: kind.clone(),
+        parent_meta_id: id.clone(),
+        parent_meta_type: kind.clone(),
+        video_id: "$id:v",
+        title: id.clone(),
+        last_position_ms: 1,
+        duration_ms: 1,
+        last_updated_epoch_ms: at,
+        is_completed: completed,
+    }
+}
+
+fn row_ids(entries: [LibraryWatchedEntry]) -> str {
+    let out = ""
+    for e in entries {
+        out.push(e.id)
+        out.push(" ")
+    }
+    out
+}
+
+test "unsaved watched movies are included newest first" {
+    let rows = build_library_watched_rows(
+        [with_poster("tt-saved", "movie", 100), with_poster("tt-unsaved", "movie", 500)],
+        [played("tt-finished", "movie", 300, true)],
+        [saved("tt-saved")],
+        .RECENTLY_WATCHED,
+    )
+    assert row_ids(rows.movies) == "tt-unsaved tt-finished tt-saved "
+    assert rows.series.is_empty()
+    assert rows.movies[2].poster == .Some("poster-tt-saved")
+    assert rows.movies[2].banner == .Some("banner-tt-saved")
+    assert rows.movies[2].logo == .Some("logo-tt-saved")
+    assert rows.movies[0].poster == .Some("hist-poster-tt-unsaved")
+    assert rows.movies[0].banner.is_none()
+    assert rows.movies[1].poster.is_none()
+}
+
+test "a series is one card for the whole show" {
+    let latest = played("tt9", "series", 300, false)
+    latest.background = .Some("show-backdrop")
+    let rows = build_library_watched_rows(
+        [with_poster("tt9", "series", 100), with_poster("tt9", "series", 300), with_poster("tt1", "movie", 200)],
+        [latest],
+        [],
+        .RECENTLY_WATCHED,
+    )
+    assert row_ids(rows.movies) == "tt1 "
+    assert row_ids(rows.series) == "tt9 "
+    assert rows.series[0].poster == .Some("hist-poster-tt9")
+    assert rows.series[0].banner == .Some("show-backdrop")
+    assert rows.series[0].last_watched_epoch_ms == 300
+}
+
+fn shelf(option: LibraryWatchedSortOption) -> LibraryWatchedRows {
+    build_library_watched_rows(
+        [
+            seen_movie("a", "The Zebra", 300),
+            seen_movie("b", "Apple", 100),
+            seen_movie("c", "Mango", 200),
+            seen_episode("s1", "Show B", 50),
+            seen_episode("s2", "Show A", 60),
+        ],
+        [],
+        [],
+        option,
+    )
+}
+
+test "each row follows the chosen sort and the choice is saved" {
+    assert row_ids(shelf(.RECENTLY_WATCHED).movies) == "a c b "
+    assert row_ids(shelf(.OLDEST_WATCHED).movies) == "b c a "
+    assert row_ids(shelf(.TITLE_ASC).movies) == "b c a "
+    assert row_ids(shelf(.TITLE_ASC).series) == "s2 s1 "
+    assert row_ids(shelf(.OLDEST_WATCHED).series) == "s1 s2 "
+
+    let state = LibraryDisplaySettingsUiState { watched_sort_option: .TITLE_ASC }
+    let text = encode_library_display_settings(state)
+    assert text == r#"{"layout_mode":"HORIZONTAL","sort_option":"DEFAULT","watched_sort_option":"TITLE_ASC"}"#
+    assert decode_library_display_settings(.Some(text)).watched_sort_option == .TITLE_ASC
+    let old = decode_library_display_settings(.Some(r#"{"layout_mode":"HORIZONTAL","sort_option":"DEFAULT"}"#))
+    assert old.watched_sort_option == .RECENTLY_WATCHED
+    assert decode_library_display_settings(.Some("nonsense")) == LibraryDisplaySettingsUiState {}
+}
+
+fn titled(id: str, name: str, year: str, at: i64) -> LibraryItem {
+    .{ id: id.clone(), type_: "movie", name: name.clone(), release_info: .Some(year.clone()), saved_at_epoch_ms: at }
+}
+
+fn item_ids(items: [LibraryItem]) -> str {
+    let out = ""
+    for i in items {
+        out.push(i.id)
+    }
+    out
+}
+
+test "library sorting" {
+    let items = [titled("a", "The Zebra", "2001", 1), titled("b", "apple", "", 3), titled("c", "An Mango", "1999-2003", 2)]
+    assert item_ids(sort_library_items(items, .DEFAULT, .Local, .None)) == "bca"
+    assert item_ids(sort_library_items(items, .TITLE_ASC, .Local, .None)) == "bca"
+    assert item_ids(sort_library_items(items, .TITLE_DESC, .Local, .None)) == "acb"
+    assert item_ids(sort_library_items(items, .RELEASED_ASC, .Mdblist, .None)) == "cab"
+    assert item_ids(sort_library_items(items, .RELEASED_DESC, .Mdblist, .None)) == "acb"
+    assert item_ids(sort_library_items(items, .ADDED_ASC, .Simkl, .None)) == "acb"
+    assert effective_library_sort_option(.RELEASED_DESC, .Local) == .ADDED_DESC
+    assert effective_library_sort_option(.RELEASED_DESC, .Simkl) == .DEFAULT
+}
+
+test "library item json" {
+    let item = titled("tt1", "One", "2001", 7)
+    item.list_ranks.insert("b", 2)
+    item.list_ranks.insert("a", 1)
+    let text = std.json.encode(item.clone())
+    assert text == r#"{"id":"tt1","type":"movie","name":"One","poster":null,"banner":null,"logo":null,"description":null,"releaseInfo":"2001","imdbRating":null,"genres":[],"posterShape":"Poster","addonBaseUrl":null,"listKeys":[],"listRanks":{"a":1,"b":2},"imdbId":null,"tmdbId":null,"traktId":null,"mediaCategory":null,"rawPosterUrl":null,"landscapePoster":null,"trackingProviderId":null,"trackingProviderItemId":null,"trackingSourceUrl":null,"savedAtEpochMs":7}"#
+    assert std.json.decode<LibraryItem>(text)? == item
+}
