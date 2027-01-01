@@ -1,0 +1,158 @@
+namespace nuvio.debrid
+
+fn torbox_file(id: i32, name: str, size: i64) -> TorboxTorrentFileDto {
+    TorboxTorrentFileDto { id: .Some(id), name: .Some(name.clone()), size: .Some(size) }
+}
+
+fn torbox_resolve() -> nuvio.streams.StreamClientResolve {
+    nuvio.streams.StreamClientResolve { type_: .Some("debrid"), service: .Some("torbox"), is_cached: .Some(true), info_hash: .Some("hash") }
+}
+
+fn named_resolve(filename: str) -> nuvio.streams.StreamClientResolve {
+    let r = torbox_resolve()
+    r.filename = .Some(filename.clone())
+    r
+}
+
+fn indexed_resolve(index: i32) -> nuvio.streams.StreamClientResolve {
+    let r = torbox_resolve()
+    r.file_idx = .Some(index)
+    r
+}
+
+fn raw_named(filename: str) -> Option<nuvio.streams.StreamClientResolveStream> {
+    .Some(nuvio.streams.StreamClientResolveStream { raw: .Some(nuvio.streams.StreamClientResolveRaw { filename: .Some(filename.clone()) }) })
+}
+
+fn pick_file(files: [TorboxTorrentFileDto], resolve: nuvio.streams.StreamClientResolve, season: Option<i32>, episode: Option<i32>) -> Option<i32> {
+    match select_torbox_file(files, resolve, season, episode) {
+        .Some(f) => f.id,
+        .None => .None,
+    }
+}
+
+test "index_is_the_source_list_position_not_the_provider_id" {
+    assert pick_file([torbox_file(1, "small.mkv", 1), torbox_file(8, "target.mkv", 2)], indexed_resolve(8), .None, .None) == .None
+    let files = [torbox_file(0, "Read Me.txt", 1), torbox_file(85, "Show.S01E01.mkv", 500), torbox_file(1, "Show.S08E13.mkv", 900)]
+    assert pick_file(files, indexed_resolve(1), .None, .None) == .Some(85)
+    let two = [torbox_file(5, "first.mkv", 100), torbox_file(9, "second.mkv", 200)]
+    assert pick_file(two, indexed_resolve(2), .None, .None) == .None
+    assert pick_file(two, indexed_resolve(-1), .None, .None) == .None
+    assert pick_file(two, indexed_resolve(0), .None, .None) == .Some(5)
+}
+
+test "filename_hints_win_over_index_and_size" {
+    let files = [torbox_file(4, "Show.S01E01.mkv", 200), torbox_file(8, "Show.S01E02.mkv", 100)]
+    let both = named_resolve("Show.S01E02.mkv")
+    both.stream = raw_named("Show.S01E01.mkv")
+    assert pick_file(files, both, .Some(1), .Some(1)) == .Some(8)
+    both.filename = .None
+    assert pick_file(files, both, .None, .None) == .Some(4)
+
+    let unicode = [
+        torbox_file(1, "作品一.mkv", 300),
+        torbox_file(3, "作品二.mkv", 100),
+        torbox_file(4, "Show.S01E02.mkv", 400),
+        torbox_file(5, "Show-S01E02.mkv", 100),
+    ]
+    assert pick_file(unicode, named_resolve("作品二.mkv"), .None, .None) == .Some(3)
+    assert pick_file(unicode, named_resolve("Show-S01E02.mkv"), .None, .None) == .Some(5)
+    assert pick_file([torbox_file(0, "Film and More.mkv", 1)], named_resolve("Film & More.mkv"), .None, .None) == .Some(0)
+
+    let seasons = [torbox_file(1, "Show/Season 1/Episode 02.mkv", 200), torbox_file(2, "Show/Season 2/Episode 02.mkv", 100)]
+    assert pick_file(seasons, named_resolve("Season 2\\Episode 02.mkv"), .None, .None) == .Some(2)
+    assert pick_file(seasons, named_resolve("Season 2/Episode 02"), .None, .None) == .Some(2)
+    assert pick_file(seasons, named_resolve("Episode 02.mkv"), .None, .None) == .None
+
+    let cased = [torbox_file(1, "Season 4/Attack on Titan - 02.mkv", 200), torbox_file(2, "Season 1/Attack On Titan - 02.mkv", 100)]
+    assert pick_file(cased, named_resolve("Attack On Titan - 02.mkv"), .None, .None) == .Some(2)
+    assert pick_file(cased, named_resolve("ATTACK ON TITAN - 02.MKV"), .None, .None) == .None
+    let second = [torbox_file(2, "Season 1/Attack On Titan - 02.mkv", 100)]
+    assert pick_file(second, named_resolve("ATTACK ON TITAN - 02.MKV"), .None, .None) == .Some(2)
+}
+
+test "release_names_without_an_extension_match_but_never_a_lone_sample" {
+    let release = "Movie.2026.2160p.WEB-DL.DDP5.1.H.265-GRP"
+    let files = [torbox_file(0, "$release/Sample/$release.sample.mkv", 50), torbox_file(1, "$release/$release.mkv", 19000)]
+    assert pick_file(files, named_resolve(release), .None, .None) == .Some(1)
+    let archive = [torbox_file(0, "Movie.2026/Movie.2026.rar", 19000), torbox_file(1, "Movie.2026/Sample/Movie.2026.sample.mkv", 50)]
+    assert pick_file(archive, named_resolve("Movie.2026.mkv"), .None, .None) == .None
+    assert pick_file([torbox_file(0, "Show.S01E04.mkv", 900)], named_resolve("Show.S01E05.mkv"), .None, .Some(5)) == .None
+}
+
+test "episode_patterns_are_strict_and_the_largest_video_is_the_last_resort" {
+    let files = [
+        torbox_file(1, "Show.S01E02/Show.S01E20.mkv", 900),
+        torbox_file(2, "Show.1x20.mkv", 800),
+        torbox_file(3, "Show.1x02.mkv", 100),
+    ]
+    assert pick_file(files, torbox_resolve(), .Some(1), .Some(2)) == .Some(3)
+    let first_two = [torbox_file(1, "Show.S01E02/Show.S01E20.mkv", 900), torbox_file(2, "Show.1x20.mkv", 800)]
+    assert pick_file(first_two, indexed_resolve(0), .Some(1), .Some(2)) == .None
+    let twice = [torbox_file(1, "Show.S01E01.mkv", 900), torbox_file(2, "Show.S01E02.720p.mkv", 200), torbox_file(3, "Show.S01E02.1080p.mkv", 400)]
+    assert pick_file(twice, torbox_resolve(), .Some(1), .Some(3)) == .None
+    assert pick_file(twice, torbox_resolve(), .Some(1), .Some(2)) == .None
+    let plain = [torbox_file(1, "sample.txt", 999), torbox_file(2, "episode.mkv", 200), torbox_file(3, "episode-1080p.mp4", 500)]
+    assert pick_file(plain, torbox_resolve(), .None, .None) == .Some(3)
+}
+
+fn pm_file(path: str, size: i64, link: Option<str>) -> PremiumizeDirectDownloadFileDto {
+    PremiumizeDirectDownloadFileDto { path: .Some(path.clone()), size: .Some(size), link: link.clone() }
+}
+
+test "the_other_services_pick_by_episode_then_size" {
+    let files = [
+        pm_file("small.mp4", 1000, .Some("https://pm.invalid/small")),
+        pm_file("large.mkv", 3000, .Some("https://pm.invalid/large")),
+        pm_file("large-without-link.mkv", 9000, .None),
+    ]
+    let found = select_premiumize_file(files, torbox_resolve(), .None, .None)
+    let path: Option<str> = match found {
+        .Some(f) => f.path.clone(),
+        .None => .None,
+    }
+    assert path == .Some("large.mkv")
+}
+
+test "episode_pattern_beats_the_title_and_extensionless_hints_stay_strict" {
+    let office = [torbox_file(1, "The.Office.US.S08E13.Jury.Duty.mkv", 900), torbox_file(85, "The.Office.US.S01E01.Pilot.mkv", 500)]
+    let titled = torbox_resolve()
+    titled.title = .Some("The Office")
+    titled.season = .Some(1)
+    titled.episode = .Some(1)
+    assert pick_file(office, titled, .Some(1), .Some(1)) == .Some(85)
+
+    let release = "Movie 2026 4K 2160p WEB DL DUAL DDP5.1 H 265-GRP"
+    let nested = torbox_file(0, "$release/$release.mkv", 19000)
+    nested.mime_type = .Some("video/x-matroska")
+    assert pick_file([nested.clone()], named_resolve(release), .None, .None) == .Some(0)
+
+    let two = [torbox_file(0, "Rel/Rel.mkv", 900), torbox_file(1, "Rel/Sample/Rel.mkv", 50)]
+    let both = named_resolve("Rel")
+    both.stream = raw_named("Rel/Rel.mkv")
+    assert pick_file(two, both, .None, .None) == .Some(0)
+
+    let renamed = [torbox_file(0, "Tom and Jerry 2021 1080p/Tom and Jerry 2021 1080p.mkv", 900)]
+    assert pick_file(renamed, named_resolve("Tom & Jerry 2021 1080p"), .None, .None) == .Some(0)
+
+    let token = "Movie.2026.720p.HD.TS"
+    assert pick_file([torbox_file(0, "$token/$token.mkv", 900)], named_resolve(token), .None, .None) == .Some(0)
+
+    let sample = torbox_file(0, "Movie.2026.1080p.Sample", 50)
+    sample.mime_type = .Some("video/x-matroska")
+    let pack = [sample.clone(), torbox_file(1, "Pack/Movie.2026.1080p.mkv", 900)]
+    assert pick_file(pack, named_resolve("Movie.2026.1080p"), .None, .None) == .Some(1)
+}
+
+test "a_real_addon_filename_wins_over_the_index" {
+    let files = [
+        torbox_file(0, "Request High Bitrate Stuff in Here.txt", 1),
+        torbox_file(85, "The Office US S01-S09/The.Office.US.S01E01.Pilot.1080p.BluRay.Remux.mkv", 5303936915),
+        torbox_file(1, "The Office US S01-S09/The.Office.US.S08E13.Jury.Duty.1080p.BluRay.Remux.mkv", 5859312140),
+    ]
+    let wanted = named_resolve("The.Office.US.S01E01.Pilot.1080p.BluRay.Remux.mkv")
+    wanted.season = .Some(1)
+    wanted.episode = .Some(1)
+    wanted.file_idx = .Some(1)
+    assert pick_file(files, wanted, .Some(1), .Some(1)) == .Some(85)
+}

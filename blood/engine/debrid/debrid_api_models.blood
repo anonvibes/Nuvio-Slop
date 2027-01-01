@@ -1,0 +1,180 @@
+namespace nuvio.debrid
+
+// Port of debrid_api_models.rs: what Torbox and Premiumize answer with.
+
+@derive(std.Eq, std.Json)
+pub struct TorboxCloudItemDto {
+    pub id: Option<std.json.Value> = .None,
+    pub hash: Option<str> = .None,
+    pub name: Option<str> = .None,
+    pub status: Option<str> = .None,
+    pub state: Option<str> = .None,
+    pub download_state: Option<str> = .None,
+    pub progress: Option<f64> = .None,
+    pub download_progress: Option<f64> = .None,
+    pub size: Option<i64> = .None,
+    pub total_size: Option<i64> = .None,
+    pub files: Option<Vec<TorboxCloudFileDto>> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct TorboxCloudFileDto {
+    pub id: Option<std.json.Value> = .None,
+    pub name: Option<str> = .None,
+    pub short_name: Option<str> = .None,
+    pub absolute_path: Option<str> = .None,
+    @std.Json(rename: "mimetype")
+    pub mime_type: Option<str> = .None,
+    @std.Json(rename: "mime_type")
+    pub mime_type_alt: Option<str> = .None,
+    pub size: Option<i64> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct PremiumizeItemListAllDto {
+    pub status: Option<str> = .None,
+    pub message: Option<str> = .None,
+    pub code: Option<str> = .None,
+    pub files: Option<Vec<PremiumizeCloudFileDto>> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct PremiumizeCloudFileDto {
+    pub id: Option<str> = .None,
+    pub name: Option<str> = .None,
+    pub path: Option<str> = .None,
+    pub size: Option<i64> = .None,
+    pub mime_type: Option<str> = .None,
+    pub link: Option<str> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct PremiumizeItemDetailsDto {
+    pub status: Option<str> = .None,
+    pub message: Option<str> = .None,
+    pub code: Option<str> = .None,
+    pub id: Option<str> = .None,
+    pub name: Option<str> = .None,
+    pub size: Option<i64> = .None,
+    pub link: Option<str> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct TorboxCreateTorrentDataDto {
+    pub torrent_id: Option<i32> = .None,
+    pub id: Option<i32> = .None,
+}
+
+pub fn TorboxCreateTorrentDataDto.resolved_torrent_id(d: TorboxCreateTorrentDataDto) -> Option<i32> {
+    match d.torrent_id {
+        .Some(v) => .Some(v),
+        .None => d.id,
+    }
+}
+
+@derive(std.Eq, std.Json)
+pub struct TorboxTorrentDataDto {
+    pub files: Option<Vec<TorboxTorrentFileDto>> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct TorboxTorrentFileDto {
+    pub id: Option<i32> = .None,
+    pub name: Option<str> = .None,
+    pub short_name: Option<str> = .None,
+    pub absolute_path: Option<str> = .None,
+    @std.Json(rename: "mimetype")
+    pub mime_type: Option<str> = .None,
+    pub size: Option<i64> = .None,
+}
+
+pub fn TorboxTorrentFileDto.display_name(f: TorboxTorrentFileDto) -> str {
+    for value in [f.name.clone(), f.short_name.clone(), f.absolute_path.clone()] {
+        if value is .Some(v) && !nuvio.content.is_blank(v) { return v.clone() }
+    }
+    ""
+}
+
+@derive(std.Eq, std.Json)
+pub struct TorboxCheckCachedRequestDto {
+    pub hashes: Vec<str>,
+}
+
+@derive(std.Eq, std.Json)
+pub struct TorboxDeviceAuthorizationDto {
+    pub device_code: Option<str> = .None,
+    pub code: Option<str> = .None,
+    pub verification_url: Option<str> = .None,
+    pub friendly_verification_url: Option<str> = .None,
+    pub interval: Option<i32> = .None,
+    pub expires_at: Option<str> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct TorboxDeviceTokenRequestDto {
+    pub device_code: str,
+}
+
+@derive(std.Eq, std.Json)
+pub struct TorboxDeviceTokenDto {
+    pub access_token: Option<str> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct TorboxCachedItemDto {
+    pub name: Option<str> = .None,
+    pub size: Option<i64> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct PremiumizeDeviceAuthorizationDto {
+    pub device_code: Option<str> = .None,
+    pub user_code: Option<str> = .None,
+    pub verification_uri: Option<str> = .None,
+    pub verification_uri_complete: Option<str> = .None,
+    pub expires_in: Option<i32> = .None,
+    pub interval: Option<i32> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct PremiumizeDeviceTokenDto {
+    pub access_token: Option<str> = .None,
+    pub error: Option<str> = .None,
+    pub error_description: Option<str> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct PremiumizeAccountInfoDto {
+    pub status: Option<str> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct PremiumizeDirectDownloadDto {
+    pub status: Option<str> = .None,
+    pub message: Option<str> = .None,
+    pub code: Option<str> = .None,
+    pub content: Option<Vec<PremiumizeDirectDownloadFileDto>> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct PremiumizeDirectDownloadFileDto {
+    pub path: Option<str> = .None,
+    pub size: Option<i64> = .None,
+    pub link: Option<str> = .None,
+}
+
+pub fn PremiumizeDirectDownloadFileDto.display_name(f: PremiumizeDirectDownloadFileDto) -> str {
+    let path: str = f.path.clone() ?? ""
+    let slashed = path.replace("\\", "/")
+    let parts = slashed.split("/")
+    let name: str = if parts.is_empty() { "" } else { parts[parts.len() - 1].clone() }
+    if nuvio.content.is_blank(name) { path.clone() } else { name }
+}
+
+@derive(std.Eq, std.Json)
+pub struct PremiumizeCacheCheckDto {
+    pub status: Option<str> = .None,
+    pub response: Option<Vec<bool>> = .None,
+    pub filename: Option<Vec<Option<str>>> = .None,
+    pub filesize: Option<Vec<std.json.Value>> = .None,
+}

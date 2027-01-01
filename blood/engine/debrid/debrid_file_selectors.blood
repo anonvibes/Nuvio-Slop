@@ -1,0 +1,207 @@
+namespace nuvio.debrid
+
+// Port of debrid_file_selectors.rs. A selector returns the position of the chosen file.
+
+/// What selection needs to know about one file of a service's list.
+struct SelectorFile {
+    path: str,
+    playable: bool,
+    size: i64,
+}
+
+pub fn select_torbox_file(files: [TorboxTorrentFileDto], resolve: nuvio.streams.StreamClientResolve, season: Option<i32>, episode: Option<i32>) -> Option<TorboxTorrentFileDto> {
+    let list: Vec<SelectorFile> = []
+    for i in 0..files.len() {
+        let name = files[i].display_name()
+        let mime: str = files[i].mime_type.clone() ?? ""
+        let playable = std.text.lower(mime).starts_with("video/") || has_video_extension(name)
+        list.push(SelectorFile { path: name, playable: playable, size: files[i].size ?? 0 })
+    }
+    let .Some(at) = select_debrid_file(list, resolve, season, episode) else { return .None }
+    .Some(files[at].clone())
+}
+
+pub fn select_premiumize_file(files: [PremiumizeDirectDownloadFileDto], resolve: nuvio.streams.StreamClientResolve, season: Option<i32>, episode: Option<i32>) -> Option<PremiumizeDirectDownloadFileDto> {
+    let list: Vec<SelectorFile> = []
+    for i in 0..files.len() {
+        let link: str = files[i].link.clone() ?? ""
+        let playable = !nuvio.content.is_blank(link) && has_video_extension(files[i].display_name())
+        list.push(SelectorFile { path: files[i].path.clone() ?? "", playable: playable, size: files[i].size ?? 0 })
+    }
+    let .Some(at) = select_debrid_file(list, resolve, season, episode) else { return .None }
+    .Some(files[at].clone())
+}
+
+/// `matches.singleOrNull()`.
+priv fn single_match(matches: Vec<u64>) -> Option<u64> {
+    if matches.len() == 1 { .Some(matches[0]) } else { .None }
+}
+
+priv fn select_debrid_file(files: [SelectorFile], resolve: nuvio.streams.StreamClientResolve, season: Option<i32>, episode: Option<i32>) -> Option<u64> {
+    let playable: Vec<u64> = []
+    for i in 0..files.len() {
+        if files[i].playable { playable.push(i) }
+    }
+    if playable.is_empty() { return .None }
+
+    let raw_filename: Option<str> = match resolve.stream {
+        .Some(s) => match s.raw {
+            .Some(r) => r.filename.clone(),
+            .None => .None,
+        },
+        .None => .None,
+    }
+    let names: Vec<str> = []
+    for candidate in [resolve.filename.clone(), raw_filename] {
+        let .Some(found) = candidate else { continue }
+        let name = normalized_path(found)
+        if !nuvio.content.is_blank(name) && !names.contains(name) { names.push(name.clone()) }
+    }
+    for name in names {
+        let matches = matching_files(files, playable, name)
+        if !matches.is_empty() { return single_match(matches) }
+    }
+    // Some addons send the release/folder name without an extension; try only after every strict match.
+    for name in names {
+        let matches = matching_release_name(files, playable, name)
+        if !matches.is_empty() { return single_match(matches) }
+    }
+
+    let wanted_season: Option<i32> = match season {
+        .Some(v) => .Some(v),
+        .None => resolve.season,
+    }
+    let wanted_episode: Option<i32> = match episode {
+        .Some(v) => .Some(v),
+        .None => resolve.episode,
+    }
+    let has_pattern = false
+    if wanted_season is .Some(s) && wanted_episode is .Some(e) {
+        // Kotlin uses lookarounds; only "is there a match" is asked, so consuming the neighbours is the same.
+        let compiled = try nuvio.streams.unicode_regex("(?i)(?:^|[^a-z0-9])(?:s0*${s}e0*$e|0*${s}x0*$e)(?:[^0-9]|$$)")
+        if move compiled is .Ok(pattern) {
+            has_pattern = true
+            let matches: Vec<u64> = []
+            for i in playable {
+                if regex.is_match(pattern, after_slash(normalized_path(files[i].path))) { matches.push(i) }
+            }
+            if !matches.is_empty() { return single_match(matches) }
+        }
+    }
+
+    if !names.is_empty() || has_pattern { return .None }
+
+    if resolve.file_idx is .Some(index) {
+        if index < 0 { return .None }
+        let at = index.to_u64()
+        if at >= files.len() || !files[at].playable { return .None }
+        return .Some(at)
+    }
+
+    // maxByOrNull keeps the first of equal sizes.
+    let best = playable[0]
+    for i in playable {
+        if files[i].size > files[best].size { best = i }
+    }
+    .Some(best)
+}
+
+priv fn after_slash(value: str) -> str {
+    let found: Option<u64> = try std.text.rfind(value, "/")
+    match found {
+        .Some(at) => value[at + 1..value.len()].clone(),
+        .None => value.clone(),
+    }
+}
+
+priv fn normalized_path(value: str) -> str {
+    let trimmed = nuvio.content.uni_trim(value).replace("\\", "/")
+    if trimmed.starts_with("/") { trimmed[1..trimmed.len()].clone() } else { trimmed }
+}
+
+priv fn same_name(a: str, b: str, ignore_case: bool) -> bool {
+    if ignore_case { std.text.lower(a) == std.text.lower(b) } else { a == b }
+}
+
+priv fn ends_with_name(a: str, b: str, ignore_case: bool) -> bool {
+    if ignore_case { std.text.lower(a).ends_with(std.text.lower(b)) } else { a.ends_with(b) }
+}
+
+/// The two spellings Kotlin compares: as written, and with " & " read as " and ".
+priv fn normalize_name(value: str, spelled_out: bool) -> str {
+    if spelled_out { value.replace(" & ", " and ") } else { value.clone() }
+}
+
+priv fn matching_files(files: [SelectorFile], playable: [u64], name: str) -> Vec<u64> {
+    for spelled_out in [false, true] {
+        let wanted = normalize_name(name, spelled_out)
+        for ignore_case in [false, true] {
+            let matches: Vec<u64> = []
+            for n in 0..playable.len() {
+                let i = playable[n]
+                let file_path = normalize_name(normalized_path(files[i].path), spelled_out)
+                if same_name(file_path, wanted, ignore_case)
+                    || (wanted.contains("/") && ends_with_name(file_path, "/$wanted", ignore_case)) {
+                    matches.push(i)
+                }
+            }
+            if !matches.is_empty() { return matches }
+        }
+        let basename = after_slash(wanted)
+        for ignore_case in [false, true] {
+            let matches: Vec<u64> = []
+            for n in 0..playable.len() {
+                let i = playable[n]
+                let file_name = normalize_name(after_slash(normalized_path(files[i].path)), spelled_out)
+                if same_name(file_name, basename, ignore_case) { matches.push(i) }
+            }
+            if !matches.is_empty() { return matches }
+        }
+    }
+    []
+}
+
+priv fn matching_release_name(files: [SelectorFile], playable: [u64], name: str) -> Vec<u64> {
+    for spelled_out in [false, true] {
+        let release = normalize_name(name, spelled_out)
+        for ignore_case in [false, true] {
+            let matches: Vec<u64> = []
+            for n in 0..playable.len() {
+                let i = playable[n]
+                let file = normalize_name(remove_video_extension(normalized_path(files[i].path)), spelled_out)
+                let found = if release.contains("/") {
+                    same_name(file, release, ignore_case) || ends_with_name(file, "/$release", ignore_case)
+                } else {
+                    same_name(after_slash(file), release, ignore_case)
+                }
+                if found { matches.push(i) }
+            }
+            if !matches.is_empty() { return matches }
+        }
+    }
+    []
+}
+
+priv fn video_extensions() -> Vec<str> {
+    [".mp4", ".mkv", ".webm", ".avi", ".mov", ".m4v", ".ts", ".m2ts", ".wmv", ".flv"]
+}
+
+/// The length of the video extension the text ends with, 0 for none.
+priv fn video_extension_length(value: str) -> u64 {
+    for extension in video_extensions() {
+        if value.len() < extension.len() { continue }
+        let at = value.len() - extension.len()
+        let same = true
+        for i in 0..extension.len() {
+            if std.text.ascii_lower(value.byte(at + i)) != extension.byte(i) { same = false }
+        }
+        if same { return extension.len() }
+    }
+    0
+}
+
+priv fn remove_video_extension(value: str) -> str {
+    value[0..value.len() - video_extension_length(value)].clone()
+}
+
+priv fn has_video_extension(value: str) -> bool { video_extension_length(value) > 0 }
