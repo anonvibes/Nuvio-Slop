@@ -1,0 +1,19 @@
+namespace nuvio.metadata
+
+// Shared pieces of the Rust `splitn(2, '-')` handling of language codes.
+
+pub struct LanguageParts {
+    pub code: str
+    pub rest: Option<str>
+}
+
+pub fn split_language(language: str) -> LanguageParts {
+    let parts = std.text.splitn(language, "-", 2)
+    LanguageParts { code: parts.get_cloned(0) ?? "", rest: parts.get_cloned(1) }
+}
+
+// The upper-cased region, when it is exactly two characters long.
+pub fn two_letter_upper(area: str) -> Option<str> {
+    let upper = std.text.upper(area)
+    if std.text.char_count(upper) == 2 { .Some(upper) } else { .None }
+}

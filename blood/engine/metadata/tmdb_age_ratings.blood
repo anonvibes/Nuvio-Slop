@@ -1,0 +1,71 @@
+namespace nuvio.metadata
+
+// TmdbAgeRatings.kt
+
+fn language_default_region(code: str) -> Option<str> {
+    match code {
+        "ar" => .Some("SA"),
+        "bg" => .Some("BG"),
+        "bs" => .Some("BA"),
+        "cs" => .Some("CZ"),
+        "da" => .Some("DK"),
+        "de" => .Some("DE"),
+        "el" => .Some("GR"),
+        "es" => .Some("ES"),
+        "et" => .Some("EE"),
+        "fi" => .Some("FI"),
+        "fr" => .Some("FR"),
+        "he" => .Some("IL"),
+        "hi" => .Some("IN"),
+        "hr" => .Some("HR"),
+        "hu" => .Some("HU"),
+        "id" => .Some("ID"),
+        "it" => .Some("IT"),
+        "ja" => .Some("JP"),
+        "ko" => .Some("KR"),
+        "lt" => .Some("LT"),
+        "lv" => .Some("LV"),
+        "nb" => .Some("NO"),
+        "nl" => .Some("NL"),
+        "no" => .Some("NO"),
+        "pl" => .Some("PL"),
+        "pt" => .Some("PT"),
+        "ro" => .Some("RO"),
+        "ru" => .Some("RU"),
+        "sk" => .Some("SK"),
+        "sl" => .Some("SI"),
+        "sr" => .Some("RS"),
+        "sv" => .Some("SE"),
+        "th" => .Some("TH"),
+        "tr" => .Some("TR"),
+        "uk" => .Some("UA"),
+        "ur" => .Some("PK"),
+        "vi" => .Some("VN"),
+        "zh" => .Some("CN"),
+        _ => .None,
+    }
+}
+
+pub fn preferred_age_rating_regions(normalized_language: str) -> Vec<str> {
+    let parts = split_language(normalized_language)
+    let code = std.text.ascii_lower_str(parts.code)
+    let area: Option<str> = match parts.rest {
+        .Some(r) => two_letter_upper(r),
+        .None => .None,
+    }
+    let chosen: Option<str> = match area {
+        .Some(r) => .Some(r.clone()),
+        .None => language_default_region(code),
+    }
+    let out: Vec<str> = []
+    if chosen is .Some(r) {
+        out.push(r.clone())
+    }
+    if !out.contains("US") {
+        out.push("US")
+    }
+    if !out.contains("GB") {
+        out.push("GB")
+    }
+    out
+}

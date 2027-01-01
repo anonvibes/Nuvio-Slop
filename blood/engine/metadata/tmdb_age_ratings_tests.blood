@@ -1,0 +1,19 @@
+namespace nuvio.metadata
+
+fn check_regions(language: str, expected: str) needs { std.test.Asserts } {
+    let got = std.text.join(preferred_age_rating_regions(language), ",")
+    std.test.assert_eq(language, got, expected)
+}
+
+test "regions follow the language" {
+    check_regions("fr", "FR,US,GB")
+    check_regions("de", "DE,US,GB")
+    check_regions("pt", "PT,US,GB")
+    check_regions("nb", "NO,US,GB")
+    check_regions("fr-CA", "CA,US,GB")
+    check_regions("pt-BR", "BR,US,GB")
+    check_regions("en-GB", "GB,US")
+    check_regions("en-US", "US,GB")
+    check_regions("xx", "US,GB")
+    check_regions("", "US,GB")
+}
