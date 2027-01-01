@@ -130,6 +130,22 @@ priv fn with_loading(view: str, loading: bool) -> str {
     object_with(value, "loading", text)
 }
 
+/// The view with the source's "loading", which the Home rules add even where there was none.
+priv fn as_loaded(view: str, loading: Option<bool>) -> str {
+    if loading is .Some(flag) { return with_loading(view, flag) }
+    let value = parsed_json(view)
+    let parts: Vec<str> = []
+    match value {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys[i] != "loading" { parts.push("${std.json.encode(keys[i].clone())}:${std.json.encode(values[i])}") }
+            }
+        },
+        _ => { return view.clone() },
+    }
+    "{${std.text.join(parts, ",")}}"
+}
+
 /// A screen update for a kids profile. Home and details show the titles already verified at once and
 /// the rest as they are checked; nothing unchecked is sent. `send` may be called more than once.
 pub fn kids_publish(app: nuvio.App, topic: str, data: str, epoch: u64, send: str -> ())
@@ -148,16 +164,16 @@ pub fn kids_publish(app: nuvio.App, topic: str, data: str, epoch: u64, send: str
                 let _ = decide(app, profile, [copy_ref(main)])
             }
         }
-        let loading = field_of(value, "loading")
-        let first = sanitize_details(.Some(home_view(app, profile, value)))
-        let finished = match loading {
-            .Some(v) => v.as_bool() ?? false,
-            .None => false,
+        // "loading" stays as it came, and is left out when there was none.
+        let finished: Option<bool> = match field_of(value, "loading") {
+            .Some(v) => v.as_bool(),
+            .None => .None,
         }
-        if same_profile(app, profile, epoch) { send(with_loading(first, finished)) }
+        let first = sanitize_details(.Some(home_view(app, profile, value)))
+        if same_profile(app, profile, epoch) { send(as_loaded(first, finished)) }
         let result = decide(app, profile, kids_references(value))
         if same_profile(app, profile, epoch) {
-            send(with_loading(sanitize_value(value, set_of(result.allowed)), finished))
+            send(as_loaded(sanitize_value(value, set_of(result.allowed)), finished))
         }
         return
     }

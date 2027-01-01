@@ -27,3 +27,33 @@ test "kids_titles_are_hidden_and_refused_when_they_cannot_be_checked" {
         assert free is .Ok(_)
     }
 }
+
+priv fn rating_service() -> http.ClientStubConfig {
+    let body = "{\"items\":[{\"type\":\"movie\",\"id\":\"tt1\",\"allowed\":true},{\"type\":\"movie\",\"id\":\"tt3\",\"allowed\":false}]}"
+    http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 200u16, body: std.bytes.of_str(body) })
+}
+
+test "kids_profile_keeps_allowed_titles_and_drops_denied_ones" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(rating_service()) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        put_on_kids_profile(app)
+        let hero = "{\"loading\":false,\"hero\":[{\"id\":\"tt1\",\"type\":\"movie\",\"poster\":null},{\"id\":\"tt3\",\"type\":\"movie\",\"poster\":null}]}"
+        let shown: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+        kids_publish(app, "home", hero.clone(), app.bridge.epoch(), { view => shown.with { mut all => all.push(view.clone()) } })
+        let views: Vec<str> = shown.with { mut all => all.clone() }
+        let _ = std.sync.Mutex.into_inner(move shown)
+        // Nothing unchecked first, then what the service allowed.
+        assert views.len() == 2
+        assert !views[0].contains("tt1") && views[0].contains("\"loading\":true")
+        assert views[1].contains("tt1") && !views[1].contains("tt3") && views[1].contains("\"loading\":false")
+        let reply = kids_sanitize_reply(app, "library.snapshot", hero.clone())
+        assert reply.contains("tt1") && !reply.contains("tt3")
+        let denied = std.json.Value.parse("{\"id\":\"tt3\",\"type\":\"movie\"}")?
+        let refused = try kids_authorize(app, "library.add", denied)
+        assert refused is .Err(_)
+        let allowed = std.json.Value.parse("{\"id\":\"tt1\",\"type\":\"movie\"}")?
+        let passed = try kids_authorize(app, "library.add", allowed)
+        assert passed is .Ok(_)
+    }
+}

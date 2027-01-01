@@ -39,11 +39,13 @@ const profileRow = (index, name, extra = {}) => ({
 function standIn() {
   const profiles = [profileRow(1, "Main"), profileRow(2, "Locked", { pin_enabled: true })];
   const unhandled = new Set();
+  const kids = { on: false };
   const user = { id: "user-1", email: "a@example.test", aud: "authenticated", role: "authenticated" };
   const session = () => ({
     access_token: "stand-in-access", refresh_token: "stand-in-refresh", token_type: "bearer",
     expires_in: 3600, user,
   });
+  let origin = "";
   const server = createServer((req, res) => {
     let body = "";
     req.on("data", (d) => (body += d));
@@ -57,6 +59,10 @@ function standIn() {
         res.end(text);
       };
       const path = url.pathname;
+      if (path.startsWith("/kids-config/")) {
+        const items = (input.items ?? []).map((i) => ({ type: i.type, id: i.id, allowed: i.id !== "tt3" }));
+        return send(200, { items });
+      }
       if (path === "/auth/v1/token" || path === "/auth/v1/signup") {
         if (input.password === "wrong") return send(400, { error: "invalid_grant", error_description: "Invalid login credentials" });
         return send(200, session());
@@ -65,7 +71,12 @@ function standIn() {
       if (path === "/auth/v1/logout") return send(204);
       const rpc = path.match(/^\/rest\/v1\/rpc\/(.+)$/)?.[1];
       switch (rpc) {
-        case "sync_pull_profiles": return send(200, profiles);
+        case "sync_pull_profiles":
+          // Profile 2 doubles as a Kids profile once the scenario asks for it.
+          if (kids.on) Object.assign(profiles.find((p) => p.profile_index === 2), {
+            kids_enabled: true, kids_max_rating: "PG", kids_service_url: origin, kids_config_id: "kids-config", pin_enabled: false,
+          });
+          return send(200, profiles);
         case "sync_push_profiles": {
           const next = input.p_profiles.map((p) => {
             const old = profiles.find((o) => o.profile_index === p.profile_index);
@@ -96,7 +107,10 @@ function standIn() {
       }
     });
   });
-  return new Promise((done) => server.listen(0, "127.0.0.1", () => done({ server, unhandled, port: server.address().port })));
+  return new Promise((done) => server.listen(0, "127.0.0.1", () => {
+    origin = `http://127.0.0.1:${server.address().port}`;
+    done({ server, unhandled, kids, port: server.address().port });
+  }));
 }
 
 // ---- one engine -------------------------------------------------------------------------------
@@ -192,6 +206,8 @@ const core = (reply) => ({ status: reply.status, result: reply.body.result, erro
 const bytes = (reply) => reply.text.replace(/"id":"c\d+"/, '"id":""').replace(/"epoch":\d+/, '"epoch":0');
 
 const results = [];
+const eventNotes = new Map();
+const missingReply = (reply) => /^Unknown method:/.test(reply.body.error?.message ?? "");
 function judge(label, method, rust, blood) {
   const found = differences(core(rust), core(blood));
   const missing = /^Unknown method:/.test(blood.body.error?.message ?? "");
@@ -219,7 +235,7 @@ const steps = [
   ["profiles.update", { id: 3, avatarId: "nope" }],
   ["profiles.pin.verify", { id: 2, pin: "1234" }], ["profiles.pin.verify", { id: 2, pin: "9999" }],
   ["profiles.pin.verify", { id: 2, pin: "12" }], ["profiles.delete", { id: 3 }], ["profiles.delete", { id: 6 }],
-  ["advanced.setDiscordPresence", { enabled: true }], ["advanced.setControllerSounds", { enabled: false }],
+  ["advanced.setDiscordPresence", { enabled: false }], ["advanced.setControllerSounds", { enabled: false }],
   ["about.setLanguage", { language: "fr" }], ["about.setLanguage", { language: "xx" }],
   ["about.refreshMembership"], ["about.refreshCommunity", { kind: "nonsense" }],
   ["authOptions.resetDiscovery"], ["authOptions.discoverServer", {}],
@@ -227,7 +243,48 @@ const steps = [
   ["session.signOut"], ["session.snapshot"],
   ["session.guest"], { settle: "signedIn" }, ["session.snapshot"],
   ["profiles.create", { name: "Guest one" }], ["profiles.select", { id: 1 }], ["profiles.snapshot"],
-  ["playbackSettings.snapshot"], ["nonsense.method"],
+  ["playbackSettings.snapshot"],
+  // Everything else that is wired, including the refusals.
+  ["settings.snapshot"], ["appearance.snapshot"],
+  ["appearance.setTheme", { theme: "ocean" }], ["appearance.setTheme", { theme: "nope" }], ["appearance.setTheme", {}],
+  ["appearance.setCustomTheme", { colors: ["#112233", "#AABBCC", "#FF8800"] }], ["appearance.setCustomTheme", { colors: ["x"] }],
+  ["appearance.setAmoled", { enabled: false }], ["appearance.setAmoled", { enabled: "maybe" }],
+  ["appearance.setNavigationLayout", { layout: "Sidebar" }], ["appearance.setNavigationLayout", { layout: "Left" }],
+  ["appearance.setNavBarStyle", { style: "compact" }], ["appearance.setNavBarStyle", { style: "round" }],
+  ["appearance.setNavBarGlow", { enabled: false }], ["appearance.setAppIcon", { icon: "emerald" }], ["appearance.setAppIcon", { icon: "pink" }],
+  ["posters.setPattern", { pattern: "  https://example.test/{imdb}  " }], ["posters.clearPattern"],
+  ["posters.setScreenEnabled", { screen: "home", enabled: false }], ["posters.setScreenEnabled", { screen: "attic", enabled: false }],
+  ["posters.setCardStyle", { widthDp: 150, hideLabelsEnabled: true }], ["posters.setCardStyle", { animatedArtworkMode: "Sometimes" }],
+  ["posters.setCardDepth", { enabled: true, edgeStrength: 500 }],
+  ["homePreferences.setHeroEnabled", { enabled: false }], ["homePreferences.setShowCatalogType", { enabled: false }],
+  ["homePreferences.setHideUnreleasedContent", { enabled: true }], ["homePreferences.setFollowAddonsOrder", { enabled: true }],
+  ["homePreferences.reset"],
+  ["continueWatching.setVisible", { enabled: false }], ["continueWatching.setStyle", { style: "wide" }],
+  ["continueWatching.setSortMode", { sortMode: "split_upcoming" }], ["continueWatching.setClickAction", { clickAction: "details" }],
+  ["continueWatching.setClickAction", { clickAction: "explode" }], ["continueWatching.setBlurNextUp", { enabled: true }],
+  ["dataSaver.snapshot"], ["dataSaver.setEnabled", { enabled: true }], ["dataSaver.setDataUse", { preset: "high" }],
+  ["dataSaver.setTargetKbps", { tier: "uhd_4k", kbps: 999999 }], ["dataSaver.setTargetKbps", { tier: "sd", kbps: 5 }],
+  ["dataSaver.setMaxResolution", { tier: "hd_720" }], ["dataSaver.setSourceAllowed", { source: "bluray", allowed: true }],
+  ["dataSaver.setMaxSizeBytes", { bytes: 5 }], ["dataSaver.setShowUnknownSize", { enabled: true }], ["dataSaver.reset"],
+  ["search.historySnapshot"], ["search.historyRecord", { query: "dune" }], ["search.historyUse", { query: " arrival " }],
+  ["search.historyRemove", { query: "dune" }], ["search.historyEnabled", { enabled: false }], ["search.historyRecord", {}],
+  ["library.snapshot"], ["library.extras"], ["library.setSort", { sort: "nope" }], ["library.remove", {}],
+  ["watched.snapshot"], ["watched.setSort", { sort: "title_asc" }], ["watched.loadMore"],
+  ["downloads.snapshot"], ["downloads.pause", { id: "none" }], ["downloads.filter.setMaxSizeBytes", { bytes: -1 }],
+  ["downloads.filter.setDataUse", { preset: "low" }], ["downloads.filter.reset"],
+  ["addons.snapshot"], ["addons.toggle", {}], ["home.snapshot"],
+  ["tmdb.snapshot"], ["debrid.snapshot"], ["simkl.snapshot"], ["trackingSettings.snapshot"], ["trackingSettings.set", {}],
+  // A setting changed on one profile must not follow to another.
+  ["profiles.select", { id: 2, pin: "1234" }], ["continueWatching.setStyle", { style: "poster" }], ["appearance.setTheme", { theme: "rose" }],
+  ["profiles.select", { id: 1 }], ["appearance.snapshot"], ["settings.snapshot"], ["library.snapshot"],
+  // The same profile as a Kids profile.
+  ["session.signOut"], { kids: true },
+  ["session.signIn", { email: "a@example.test", password: "right" }, "quiet"], { settle: "signedIn" },
+  ["profiles.select", { id: 2, pin: "1234" }], { wait: 1500 },
+  ["home.snapshot"], ["library.snapshot"], ["search.historySnapshot"],
+  ["details.load", { type: "movie", id: "tt3" }], ["library.remove", { type: "movie", id: "tt3" }],
+  ["details.load", { type: "movie" }],
+  ["nonsense.method"],
 ];
 
 /** Every method name the Rust engine registers, read from its source. */
@@ -257,16 +314,30 @@ try {
   await pause(1500);
   const firstTopics = engines.map((e) => Object.fromEntries(e.events.slice().reverse().map((x) => [x.topic, x.data])));
   for (const step of steps) {
+    if (step.kids) { for (const engine of engines) engine.stub.kids.on = true; continue; }
+    if (step.wait) { await pause(step.wait); continue; }
     if (!Array.isArray(step)) {
       for (const engine of engines) await settle(engine, typeof step.settle === "string" ? step.settle : undefined);
       continue;
     }
     const [method, params, quiet] = step;
+    const marks = engines.map((e) => e.events.length);
     const a = await rpc(rust, method, params);
     const b = await rpc(blood, method, params);
     // "quiet": the reply is taken mid-way through background work, so only note a missing method.
     if (!quiet) judge(`${method} ${JSON.stringify(params ?? {})}`, method, a, b);
-    await pause(150);
+    await pause(250);
+    // The last data each topic was sent after this step.
+    if (!quiet && !missingReply(b)) {
+      const [sentRust, sentBlood] = engines.map((e, i) => Object.fromEntries(e.events.slice(marks[i]).map((x) => [x.topic, x.data])));
+      for (const topic of new Set([...Object.keys(sentRust), ...Object.keys(sentBlood)])) {
+        const kind = sentBlood[topic] === undefined ? "not sent by blood" : sentRust[topic] === undefined ? "only blood"
+          : differences(sentRust[topic], sentBlood[topic]).length ? "different" : "";
+        if (!kind) continue;
+        const key = `${topic}: ${kind}`;
+        if (!eventNotes.has(key)) eventNotes.set(key, { after: method, found: kind === "different" ? differences(sentRust[topic], sentBlood[topic]).slice(0, 3) : [] });
+      }
+    }
   }
 
   console.log("== Calls ==");
@@ -286,17 +357,31 @@ try {
     if (verdict === "DIFFERENT") for (const line of differences(a, b)) console.log(`              ${line}`);
   }
 
-  // Which of the Rust engine's methods the Blood engine knows at all: an empty call, on a fresh pair.
-  const known = [], unknown = [];
-  for (const method of rustMethods()) {
-    if (method.startsWith("playback.") || method === "app.shutdown" || method === "app.openExternal" || method === "session.signOut") {
-      // Not called: they act on the machine or end the session.
-      continue;
-    }
-    const reply = await rpc(blood, method, {});
-    (/^Unknown method:/.test(reply.body.error?.message ?? "") ? unknown : known).push(method);
+  console.log("\n== Updates sent after calls (first time each kind of difference appears) ==");
+  for (const [key, note] of eventNotes) {
+    console.log(`${key}  (after ${note.after})`);
+    for (const line of note.found) console.log(`              ${line}`);
   }
-  console.log(`\n== Methods == Blood answers ${known.length} of ${known.length + unknown.length} Rust method names`);
+
+  // Which of the Rust method names the Blood sources know at all. Read, never called.
+  const bloodNames = new Set();
+  const scan = (dir) => {
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) scan(path);
+      else if (name.endsWith(".blood") && !name.includes("_tests")) {
+        for (const m of readFileSync(path, "utf8").matchAll(/"([a-zA-Z]+(?:\.[a-zA-Z]+)+)"/g)) bloodNames.add(m[1]);
+      }
+    }
+  };
+  scan(join(root, "blood", "engine"));
+  const notMethods = new Set(["catalog.nuvio.tv", "party.css", "party.js", "search.history"]);
+  const names = rustMethods().filter((m) => !notMethods.has(m));
+  const unknown = names.filter((m) => !bloodNames.has(m));
+  const compared = new Set(results.filter((r) => r.verdict !== "missing").map((r) => r.method));
+  const uncompared = names.filter((m) => bloodNames.has(m) && !compared.has(m));
+  console.log(`\n== Methods == Blood has ${names.length - unknown.length} of ${names.length} Rust method names; ${compared.size} compared above`);
+  console.log("has, not compared:", uncompared.join(" "));
   console.log("missing:", unknown.join(" "));
   const count = (v) => results.filter((r) => r.verdict === v).length;
   console.log(`\ncalls: ${count("same bytes")} same bytes, ${count("same values")} same values, ${count("DIFFERENT")} different, ${count("missing")} missing`);
