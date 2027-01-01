@@ -1,0 +1,150 @@
+namespace nuvio.player_runtime
+
+// The snapshot, scrub, seek-resume, picture size and startup language cases of session.rs.
+
+fn buffering(position_ms: i64) -> nuvio.native.PlaybackSnapshot {
+    nuvio.native.PlaybackSnapshot { position_ms: position_ms, duration_ms: 120000i64 }
+}
+
+fn playing_at(position_ms: i64, loading: bool) -> nuvio.native.PlaybackSnapshot {
+    nuvio.native.PlaybackSnapshot { position_ms: position_ms, duration_ms: 120000i64, is_loading: loading, is_playing: !loading }
+}
+
+fn fresh_state() -> RuntimeState {
+    RuntimeState.new(PlaybackArgs {})
+}
+
+test "controls start hidden and playback starts wanted" {
+    let s = fresh_state()
+    assert !s.controls_visible && s.should_play && s.initial_seek_applied
+}
+
+test "an ended snapshot keeps the duration only for the same playback" {
+    let s = fresh_state()
+    let _ = s.take_snapshot(nuvio.native.PlaybackSnapshot { duration_ms: 30000i64 })
+    let _ = s.take_snapshot(nuvio.native.PlaybackSnapshot { is_loading: false, is_ended: true })
+    assert s.snapshot.duration_ms == 30000i64
+    s.reset_playback_flags(ActiveSource {})
+    let _ = s.take_snapshot(nuvio.native.PlaybackSnapshot {})
+    assert s.snapshot.duration_ms == 0i64
+}
+
+test "a buffered scrub keeps the target until the player reaches it" {
+    let s = fresh_state()
+    let _ = s.take_snapshot(buffering(30000i64))
+    s.scrub_to(80000i64)
+    s.finish_scrub(80000i64)
+    assert !s.is_scrubbing_timeline && s.scrubbing_position_ms == .Some(80000i64)
+    let _ = s.take_snapshot(buffering(30000i64))
+    let _ = s.take_snapshot(buffering(30250i64))
+    assert s.scrubbing_position_ms == .Some(80000i64)
+    let _ = s.take_snapshot(buffering(80000i64))
+    assert s.scrubbing_position_ms == .None && s.snapshot.position_ms == 80000i64
+}
+
+test "a backward scrub also keeps the target while buffering" {
+    let s = fresh_state()
+    let _ = s.take_snapshot(buffering(90000i64))
+    s.finish_scrub(20000i64)
+    let _ = s.take_snapshot(buffering(90000i64))
+    assert s.scrubbing_position_ms == .Some(20000i64)
+    let _ = s.take_snapshot(buffering(20100i64))
+    assert s.scrubbing_position_ms == .None
+}
+
+test "the end of buffering releases the preview on any keyframe" {
+    let s = fresh_state()
+    let _ = s.take_snapshot(buffering(30000i64))
+    s.finish_scrub(80000i64)
+    let _ = s.take_snapshot(playing_at(78000i64, false))
+    assert s.scrubbing_position_ms == .None && s.snapshot.position_ms == 78000i64
+}
+
+test "a scrub during playback releases at once" {
+    let s = fresh_state()
+    let _ = s.take_snapshot(playing_at(30000i64, false))
+    s.scrub_to(80000i64)
+    s.finish_scrub(80000i64)
+    assert !s.is_scrubbing_timeline && s.scrubbing_position_ms == .None
+}
+
+test "old seek updates do not override a newer scrub" {
+    let s = fresh_state()
+    let _ = s.take_snapshot(buffering(30000i64))
+    s.finish_scrub(80000i64)
+    s.scrub_to(100000i64)
+    let _ = s.take_snapshot(playing_at(80000i64, false))
+    assert s.is_scrubbing_timeline && s.scrubbing_position_ms == .Some(100000i64)
+}
+
+test "a saved percentage seeks once the duration is known" {
+    let s = RuntimeState.new(PlaybackArgs { initial_progress_fraction: .Some(0.5f32) })
+    let active = ActiveSource { initial_progress_fraction: .Some(0.5f32) }
+    let _ = s.take_snapshot(nuvio.native.PlaybackSnapshot { is_loading: false })
+    assert s.apply_initial_seek(active, false) == .None && !s.initial_seek_applied
+    let _ = s.take_snapshot(playing_at(0i64, false))
+    assert s.apply_initial_seek(active, false) == .Some(60000i64)
+    assert s.apply_initial_seek(active, false) == .None
+}
+
+test "pause and end are flushed, and progress is saved once a minute" {
+    let s = fresh_state()
+    let _ = s.take_snapshot(playing_at(1000i64, false))
+    let first = s.on_signals_changed()
+    assert !first.flush_pause && first.persist_tick && !first.previous_is_playing
+    let _ = s.take_snapshot(nuvio.native.PlaybackSnapshot { is_loading: false, duration_ms: 120000i64 })
+    let paused = s.on_signals_changed()
+    assert paused.flush_pause && s.controls_visible
+    let _ = s.take_snapshot(nuvio.native.PlaybackSnapshot { is_loading: false, is_ended: true })
+    assert s.on_signals_changed().ended
+    assert s.progress_persist_due(100000i64)
+    assert !s.progress_persist_due(159999i64)
+    assert s.progress_persist_due(160000i64)
+}
+
+test "the desktop shows a saved fill as zoom" {
+    assert native_resize_mode(.Fill) is .Zoom
+    assert native_resize_mode(.Stretch) is .Stretch
+    assert resize_mode_label(next_resize_mode(.Fit)) == "Zoom"
+    assert resize_mode_label(next_resize_mode(.Fill)) == "Stretch"
+    assert resize_mode_label(next_resize_mode(.Stretch)) == "Fit"
+}
+
+test "the first original language guess prefers the country to the launch language" {
+    let settings = nuvio.player_settings.PlayerSettingsUiState { preferred_audio_language: "original" }
+    let device: Vec<str> = ["en"]
+    let first = startup_audio_targets(settings, TitleLanguage { country: .Some("JP"), launch_language: .Some("ko") }, device)
+    assert !first.is_empty() && first[0] == "ja"
+    let later = preferred_audio_targets(settings, TitleLanguage { country: .Some("JP"), launch_language: .Some("ko") }, device)
+    assert !later.is_empty() && later[0] == "ko"
+}
+
+test "a source waits for its audio choice before it starts" {
+    let settings = nuvio.player_settings.PlayerSettingsUiState { preferred_audio_language: "original" }
+    let (request, hold) = build_attach_request(settings, ActiveSource { url: "https://a/v.mkv" }, .None,
+        TitleLanguage {}, ["en"], .None, true)
+    assert hold == .Some(StartupHold { audio: true, subtitle: false })
+    assert !request.play_when_ready && request.source_url == "https://a/v.mkv"
+}
+
+test "the controls are sent again only when something but the position changed" {
+    let c = ControlFields.new("en-US")
+    let s = fresh_state()
+    let _ = s.take_snapshot(playing_at(1000i64, false))
+    let first = controls_payload(mut c, s, ControlsEnvironment { volume: 1.0f32 })
+    assert (first ?? "").contains("\"positionMs\":1000,")
+    let _ = s.take_snapshot(playing_at(2000i64, false))
+    assert controls_payload(mut c, s, ControlsEnvironment { volume: 1.0f32 }).is_none()
+    s.set_playing_intent(false)
+    let paused = controls_payload(mut c, s, ControlsEnvironment { volume: 1.0f32 })
+    assert (paused ?? "").contains("\"isPlaying\":false,")
+}
+
+test "the metadata names the episode" {
+    let c = ControlFields.new("en-US")
+    let a = ActiveSource { season: .Some(1i32), episode: .Some(2i32), episode_title: .Some("Two"), video_id: "x:1:2" }
+    publish_metadata(mut c, PlaybackArgs { title: "Show", parent_meta_type: "series" }, a, true, "", "")
+    assert c.scalar("episodeText") == .Some("\"S1 E2 • Two\"")
+    assert c.scalar("pauseOverlayEpisodeInfo") == .Some("\"S1 E2\"")
+    assert c.scalar("showEpisodes") == .Some("true")
+}

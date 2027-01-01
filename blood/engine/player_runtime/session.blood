@@ -1,0 +1,424 @@
+namespace nuvio.player_runtime
+
+// Port of session.rs: the state of one playback and the rules that move it. The host reads the player,
+// calls these, and does what they answer (save progress, seek, resend the controls).
+
+/// Set while playback waits, paused, for the first audio / subtitle choice.
+@derive(Copy, std.Eq)
+pub struct StartupHold {
+    pub audio: bool
+    pub subtitle: bool
+}
+
+@derive(Copy, std.Eq)
+pub struct SnapshotSignals {
+    pub is_playing: bool
+    pub is_loading: bool
+    pub is_ended: bool
+    pub duration_ms: i64
+    pub position_seconds: i64
+}
+
+pub struct RuntimeState {
+    pub snapshot: nuvio.native.PlaybackSnapshot = nuvio.native.PlaybackSnapshot {}
+    pub signals: Option<SnapshotSignals> = .None
+    pub previous_is_playing: bool = false
+    pub last_progress_persist_epoch_ms: i64 = 0i64
+    pub should_play: bool = true
+    pub error_message: Option<str> = .None
+    pub scrubbing_position_ms: Option<i64> = .None
+    pub is_scrubbing_timeline: bool = false
+    pub initial_load_completed: bool = false
+    pub initial_seek_applied: bool = false
+    pub controls_visible: bool = false
+    pub disposed: bool = false
+    pub startup_hold: Option<StartupHold> = .None
+}
+
+fn seek_already_done(initial_position_ms: i64, fraction: Option<f32>) -> bool {
+    initial_position_ms <= 0i64 && !((fraction ?? 0.0f32) > 0.0f32)
+}
+
+pub fn RuntimeState.new(args: PlaybackArgs) -> RuntimeState {
+    RuntimeState { initial_seek_applied: seek_already_done(args.initial_position_ms, args.initial_progress_fraction) }
+}
+
+/// Resets the per-source playback flags before the player is pointed at a new source.
+pub fn RuntimeState.reset_playback_flags(mut s: RuntimeState, active: ActiveSource) {
+    s.snapshot = nuvio.native.PlaybackSnapshot {}
+    s.signals = .None
+    s.previous_is_playing = false
+    s.last_progress_persist_epoch_ms = 0i64
+    s.should_play = true
+    s.error_message = .None
+    s.scrubbing_position_ms = .None
+    s.is_scrubbing_timeline = false
+    s.initial_load_completed = false
+    s.initial_seek_applied = seek_already_done(active.initial_position_ms, active.initial_progress_fraction)
+}
+
+pub fn RuntimeState.set_error(mut s: RuntimeState, message: Option<str>) {
+    if message.is_some() {
+        s.scrubbing_position_ms = .None
+        s.is_scrubbing_timeline = false
+        s.controls_visible = true
+    }
+    s.error_message = message.clone()
+}
+
+pub fn snapshot_copy(v: nuvio.native.PlaybackSnapshot) -> nuvio.native.PlaybackSnapshot {
+    nuvio.native.PlaybackSnapshot {
+        is_loading: v.is_loading, is_opening: v.is_opening, is_playing: v.is_playing, is_ended: v.is_ended,
+        duration_ms: v.duration_ms, position_ms: v.position_ms, buffered_position_ms: v.buffered_position_ms,
+        playback_speed: v.playback_speed,
+    }
+}
+
+/// First half of `updatePlaybackSnapshot`: stores the report (a report without a duration keeps the known
+/// one) and drops a reached scrub preview. True when the signals the effects are keyed on changed.
+pub fn RuntimeState.take_snapshot(mut s: RuntimeState, reported: nuvio.native.PlaybackSnapshot) -> bool {
+    let next = snapshot_copy(reported)
+    if next.duration_ms <= 0i64 { next.duration_ms = s.snapshot.duration_ms }
+    let signals = SnapshotSignals {
+        is_playing: next.is_playing, is_loading: next.is_loading, is_ended: next.is_ended,
+        duration_ms: next.duration_ms, position_seconds: next.position_ms / 1000i64,
+    }
+    s.snapshot = next
+    if s.scrubbing_position_ms is .Some(target) {
+        let gap = reported.position_ms - target
+        let close = gap <= 1000i64 && gap >= -1000i64
+        if !s.is_scrubbing_timeline && (!reported.is_loading || reported.is_ended || close) {
+            s.scrubbing_position_ms = .None
+        }
+    }
+    let changed = match s.signals {
+        .Some(old) => old != signals,
+        .None => true,
+    }
+    s.signals = .Some(signals)
+    changed
+}
+
+/// Second half, after the error-clip check did not take the source away.
+pub fn RuntimeState.mark_load_and_end(mut s: RuntimeState, reported: nuvio.native.PlaybackSnapshot) {
+    if !reported.is_loading { s.initial_load_completed = true }
+    if reported.is_ended {
+        s.should_play = false
+        s.controls_visible = true
+    }
+}
+
+/// The initial seek effect. A saved position in milliseconds is handled by the player itself on desktop; a
+/// saved percentage waits for the duration. Answers where to seek, once.
+pub fn RuntimeState.apply_initial_seek(mut s: RuntimeState, active: ActiveSource, party_owns_position: bool) -> Option<i64> {
+    if s.initial_seek_applied || s.snapshot.is_loading { return .None }
+    if party_owns_position {
+        s.initial_seek_applied = true
+        return .None
+    }
+    let target: i64 = 0i64
+    if active.initial_position_ms <= 0i64 {
+        if active.initial_progress_fraction is .Some(f) {
+            if f > 0.0f32 {
+                if s.snapshot.duration_ms <= 0i64 { return .None }
+                let clamped: f32 = if f > 1.0f32 { 1.0f32 } else { f }
+                target = (s.snapshot.duration_ms.to_f64() * clamped.to_f64()).to_i64()
+            }
+        }
+    }
+    s.initial_seek_applied = true
+    if target > 0i64 { .Some(target) } else { .None }
+}
+
+/// What the progress effect asks for after the signals changed, in this order: `ended` alone, or else
+/// `flush_pause`, then the playing-changed events (`previous_is_playing` to now), then `persist_tick`.
+pub struct ProgressEffects {
+    /// Flush watch progress with a stop and drop a pending seek scrobble.
+    pub ended: bool = false
+    /// Flush watch progress with a pause and drop a pending seek scrobble.
+    pub flush_pause: bool = false
+    pub previous_is_playing: bool = false
+    pub persist_tick: bool = false
+}
+
+/// BindPlayerUiVisibilityEffects' progress effect. A paused player also keeps its controls up (desktop).
+pub fn RuntimeState.on_signals_changed(mut s: RuntimeState) -> ProgressEffects {
+    if !s.snapshot.is_playing && !s.snapshot.is_loading { s.controls_visible = true }
+    if s.snapshot.is_ended {
+        s.previous_is_playing = false
+        return ProgressEffects { ended: true }
+    }
+    let previous = s.previous_is_playing
+    let pause = previous && !s.snapshot.is_playing && !s.snapshot.is_loading
+    if !s.snapshot.is_loading { s.previous_is_playing = s.snapshot.is_playing }
+    ProgressEffects { flush_pause: pause, previous_is_playing: previous, persist_tick: s.snapshot.is_playing }
+}
+
+/// `persistPlaybackProgressTick`: true once a minute.
+pub fn RuntimeState.progress_persist_due(mut s: RuntimeState, now_ms: i64) -> bool {
+    if now_ms - s.last_progress_persist_epoch_ms < PLAYBACK_PROGRESS_PERSIST_INTERVAL_MS { return false }
+    s.last_progress_persist_epoch_ms = now_ms
+    true
+}
+
+pub fn RuntimeState.scrub_to(mut s: RuntimeState, position_ms: i64) {
+    s.is_scrubbing_timeline = true
+    s.scrubbing_position_ms = .Some(position_ms)
+}
+
+pub fn RuntimeState.clear_scrubbing(mut s: RuntimeState) {
+    s.is_scrubbing_timeline = false
+    s.scrubbing_position_ms = .None
+}
+
+/// `finishTimelineScrub`: the target stays on the timeline only while the player is still loading.
+pub fn RuntimeState.finish_scrub(mut s: RuntimeState, target_ms: i64) {
+    s.is_scrubbing_timeline = false
+    s.scrubbing_position_ms = if s.snapshot.is_loading { .Some(target_ms) } else { .None }
+}
+
+/// `applyNativePlaybackState`, without a party: the caller then plays or pauses the player.
+pub fn RuntimeState.set_playing_intent(mut s: RuntimeState, play: bool) {
+    s.should_play = play
+    if play { s.startup_hold = .None }
+}
+
+/// The player-control events that move the player (`handlePlayerControlsAction`): the offset in
+/// milliseconds and whether the controls are brought up.
+pub fn control_seek_offset(action: nuvio.native.PlayerControlsAction) -> Option<(i64, bool)> {
+    match action {
+        .SeekBack => .Some((-10000i64, true)),
+        .KeyboardSeekBack => .Some((-10000i64, false)),
+        .SeekForward => .Some((10000i64, true)),
+        .KeyboardSeekForward => .Some((10000i64, false)),
+        .Back | .PictureInPicture | .Resize => .None,
+    }
+}
+
+/// `supportedOnCurrentPlatform`: the desktop has no Fill; a saved one is Zoom.
+pub fn supported_resize_mode(mode: nuvio.player_settings.PlayerResizeMode) -> nuvio.player_settings.PlayerResizeMode {
+    match mode {
+        .Fill => .Zoom,
+        .Fit => .Fit,
+        .Zoom => .Zoom,
+        .Stretch => .Stretch,
+    }
+}
+
+pub fn native_resize_mode(mode: nuvio.player_settings.PlayerResizeMode) -> nuvio.native.ResizeMode {
+    match supported_resize_mode(mode) {
+        .Fit => .Fit,
+        .Fill => .Fill,
+        .Zoom => .Zoom,
+        .Stretch => .Stretch,
+    }
+}
+
+/// `cycleResizeMode`
+pub fn next_resize_mode(mode: nuvio.player_settings.PlayerResizeMode) -> nuvio.player_settings.PlayerResizeMode {
+    match supported_resize_mode(mode) {
+        .Fit => .Zoom,
+        .Fill | .Zoom => .Stretch,
+        .Stretch => .Fit,
+    }
+}
+
+pub fn resize_mode_label(mode: nuvio.player_settings.PlayerResizeMode) -> str {
+    match supported_resize_mode(mode) {
+        .Fit => "Fit",
+        .Fill => "Fill",
+        .Zoom => "Zoom",
+        .Stretch => "Stretch",
+    }
+}
+
+fn present(value: Option<str>) -> bool {
+    if value is .Some(v) { return !nuvio.content.is_blank(v) }
+    false
+}
+
+/// What the title says about its language.
+pub struct TitleLanguage {
+    pub language: Option<str> = .None
+    pub country: Option<str> = .None
+    /// The launch's `content_language`.
+    pub launch_language: Option<str> = .None
+}
+
+/// The first guess of the title's languages for "original": the title's language, then its country, then
+/// the launch language.
+pub fn startup_audio_targets(settings: nuvio.player_settings.PlayerSettingsUiState, title: TitleLanguage,
+    device_languages: [str]) -> Vec<str> {
+    let original: Option<str> = nuvio.player_settings.resolve_content_language(title.language.clone(), title.country.clone())
+    if original.is_none() { original = title.launch_language.clone() }
+    nuvio.player_settings.resolve_preferred_audio_language_targets(settings.preferred_audio_language,
+        settings.secondary_preferred_audio_language.clone(), device_languages, original)
+}
+
+/// `preferredAudioLanguageTargets`, used once playing: the title's language, then the launch language, then
+/// the country, as Kotlin does.
+pub fn preferred_audio_targets(settings: nuvio.player_settings.PlayerSettingsUiState, title: TitleLanguage,
+    device_languages: [str]) -> Vec<str> {
+    let original: Option<str> = nuvio.player_settings.normalize_language_code(title.language.clone())
+    if original.is_none() { original = nuvio.player_settings.normalize_language_code(title.launch_language.clone()) }
+    if original.is_none() { original = nuvio.player_settings.country_to_language_code(title.country.clone()) }
+    nuvio.player_settings.resolve_preferred_audio_language_targets(settings.preferred_audio_language,
+        settings.secondary_preferred_audio_language.clone(), device_languages, original)
+}
+
+/// PlayerScreenRuntimeUi.kt startup language hints + PlayerEngine.desktop.kt attach request. Also whether
+/// this source starts held until its tracks are chosen. `slim_master_options` is the trailer rule's answer
+/// for this URL.
+pub fn build_attach_request(
+    settings: nuvio.player_settings.PlayerSettingsUiState,
+    active: ActiveSource,
+    persisted: Option<nuvio.player_settings.PersistedPlayerTrackPreference>,
+    title: TitleLanguage,
+    device_languages: [str],
+    slim_master_options: Option<str>,
+    should_play: bool,
+) -> (nuvio.native.AttachRequest, Option<StartupHold>) {
+    let saved_audio = false
+    let persisted_audio: Option<str> = .None
+    let persisted_type: Option<str> = .None
+    let persisted_subtitle: Option<str> = .None
+    if persisted is .Some(p) {
+        saved_audio = present(p.audio_track_id.clone()) || present(p.audio_language.clone()) || present(p.audio_name.clone())
+        if present(p.audio_language.clone()) { persisted_audio = p.audio_language.clone() }
+        persisted_type = p.subtitle_type.clone()
+        if present(p.subtitle_language.clone()) { persisted_subtitle = p.subtitle_language.clone() }
+    }
+    let normalized_audio: Option<str> = nuvio.player_settings.normalize_language_code(.Some(settings.preferred_audio_language.clone()))
+    let audio_required = saved_audio
+        || normalized_audio != .Some(nuvio.player_settings.AUDIO_LANGUAGE_DEFAULT.clone())
+        || present(settings.secondary_preferred_audio_language.clone())
+    let audio_targets: Vec<str> = match persisted_audio {
+        .Some(language) => [language.clone()],
+        .None => startup_audio_targets(settings, title, device_languages),
+    }
+    let audio_languages = nuvio.player_settings.expand_audio_language_targets_for_mpv(audio_targets)
+    let subtitle_targets: Vec<str> = []
+    if persisted_type is .Some(t) {
+        if t == nuvio.player_settings.SUBTITLE_SELECTION_INTERNAL && persisted_subtitle.is_some() {
+            subtitle_targets.push(persisted_subtitle.clone() ?? "")
+        }
+    } else if !settings.subtitle_style.use_forced_subtitles {
+        subtitle_targets = nuvio.player_settings.resolve_preferred_subtitle_language_targets(
+            settings.preferred_subtitle_language, settings.secondary_preferred_subtitle_language.clone(), device_languages)
+    }
+    let subtitle_languages = nuvio.player_settings.expand_audio_language_targets_for_mpv(subtitle_targets)
+    let disabled = persisted_type == .Some(nuvio.player_settings.SUBTITLE_SELECTION_DISABLED.clone())
+    let lavf: Vec<str> = []
+    if active.clear_keys is .Some(keys) {
+        let options = nuvio.player_settings.clear_key_lavf_options(keys)
+        if !options.is_empty() { lavf.push(move options) }
+    }
+    if slim_master_options is .Some(options) {
+        if !options.is_empty() { lavf.push(options.clone()) }
+    }
+    let subtitle_required = persisted_type.is_some() || !subtitle_languages.is_empty()
+    let hold: Option<StartupHold> = if audio_required || subtitle_required {
+        .Some(StartupHold { audio: audio_required, subtitle: subtitle_required })
+    } else {
+        .None
+    }
+    let headers: Vec<nuvio.native.Header> = []
+    for i in 0..active.headers.len() {
+        let (name, value) = (active.headers[i].0.clone(), active.headers[i].1.clone())
+        headers.push(nuvio.native.Header { name: move name, value: move value })
+    }
+    let request = nuvio.native.AttachRequest {
+        source_url: active.url.clone(),
+        headers: move headers,
+        lavf_options: std.text.join(lavf, ","),
+        preferred_audio_languages: move audio_languages,
+        preferred_subtitle_languages: move subtitle_languages,
+        subtitles_disabled_at_startup: disabled,
+        play_when_ready: should_play && hold.is_none(),
+        initial_position_ms: if active.initial_position_ms > 0i64 { active.initial_position_ms } else { 0i64 },
+        decoder_priority: settings.decoder_priority,
+    }
+    (move request, hold)
+}
+
+fn episode_tag(season: Option<i32>, episode: Option<i32>) -> Option<str> {
+    let .Some(s) = season else { return .None }
+    let .Some(e) = episode else { return .None }
+    .Some("S$s E$e")
+}
+
+/// The controls fields that describe what is playing (they change with a switch). `opening_artwork` and
+/// `logo` already carry the media server's token where one is needed.
+pub fn publish_metadata(mut c: ControlFields, args: PlaybackArgs, a: ActiveSource, pause_overlay_enabled: bool,
+    opening_artwork: str, logo: str) {
+    let tag = episode_tag(a.season, a.episode)
+    let episode_title: str = a.episode_title.clone() ?? ""
+    let episode_text = ""
+    if tag is .Some(t) {
+        if !nuvio.content.is_blank(episode_title) { episode_text = "$t • $episode_title" }
+    }
+    let provider: str = a.provider_name.clone() ?? ""
+    let episode_info: str = tag ?? provider.clone()
+    let description: str = if a.pause_description.is_empty() { a.stream_subtitle.clone() ?? "" } else { a.pause_description.clone() }
+    c.set_text("title", args.title)
+    c.set_text("episodeText", episode_text)
+    c.set_text("streamTitle", a.stream_title.clone() ?? "")
+    c.set_text("providerName", provider)
+    c.set_bool("pauseOverlayEnabled", pause_overlay_enabled)
+    c.set_text("pauseOverlayLogo", logo)
+    c.set_text("pauseOverlayEpisodeInfo", episode_info)
+    c.set_text("pauseOverlayEpisodeTitle", episode_title)
+    c.set_text("pauseOverlayDescription", description)
+    c.set_text("openingArtwork", opening_artwork)
+    c.set_text("openingLogo", logo)
+    c.set_text("openingTitle", args.title)
+    c.set_bool("showSources", !nuvio.content.is_blank(a.video_id))
+    c.set_bool("showEpisodes", args.is_series())
+}
+
+/// What only the player and the app window know when the controls are sent.
+pub struct ControlsEnvironment {
+    pub volume: f32
+    pub is_fullscreen: bool = false
+    pub is_in_pip: bool = false
+    pub seek_previews: bool = false
+    pub show_loading_overlay: bool = false
+    /// The loading status line, empty when it is not shown.
+    pub opening_message: str = ""
+}
+
+/// NativePlayerController.updateControls: the payload to send, or nothing when only the playback position
+/// changed since the last one.
+pub fn controls_payload(mut c: ControlFields, state: RuntimeState, env: ControlsEnvironment) -> Option<str> {
+    let snapshot = snapshot_copy(state.snapshot)
+    let displayed: i64 = state.scrubbing_position_ms ?? snapshot.position_ms
+    let show_opening = env.show_loading_overlay && !state.initial_load_completed && state.error_message.is_none()
+    c.set_text("playbackSpeedLabel", format_playback_speed_label(snapshot.playback_speed))
+    c.set_text("playbackErrorMessage", state.error_message.clone() ?? "")
+    c.set("volumeLevel", float_field("volumeLevel", .Some(env.volume)))
+    c.set_bool("isFullscreen", env.is_fullscreen)
+    c.set_bool("isInPip", env.is_in_pip)
+    c.set_bool("seekPreviewThumbnails", env.seek_previews)
+    c.set_bool("controlsVisible", state.controls_visible)
+    c.set_bool("showOpeningOverlay", show_opening)
+    c.set_text("openingMessage", env.opening_message)
+    // Structure key: the playback fields are zeroed (nativeControlsStructureKey).
+    c.set_bool("isPlaying", false)
+    c.set_bool("isLoading", false)
+    for key in ["durationMs", "positionMs", "bufferedPositionMs"] { c.set_int(key, 0i64) }
+    let key = c.to_json()
+    // Play state changes must reach the overlay even though the payload carries them zeroed in the key.
+    key.push(if state.should_play { "|play" } else { "|pause" })
+    if snapshot.is_loading { key.push("|loading") }
+    key.push("|${snapshot.duration_ms}")
+    if c.last_sent_key is .Some(last) {
+        if last == key { return .None }
+    }
+    c.last_sent_key = .Some(move key)
+    c.set_bool("isPlaying", state.should_play)
+    c.set_bool("isLoading", snapshot.is_loading)
+    c.set_int("durationMs", snapshot.duration_ms)
+    c.set_int("positionMs", displayed)
+    c.set_int("bufferedPositionMs", if snapshot.buffered_position_ms > 0i64 { snapshot.buffered_position_ms } else { 0i64 })
+    .Some(c.to_json())
+}
