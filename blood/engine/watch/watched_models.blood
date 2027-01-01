@@ -1,0 +1,152 @@
+namespace nuvio.watch
+
+// Port of engine-rs/src/watch/watched_models.rs. The released-episode lists need core's release
+// dates and content's episode ordering.
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct WatchedItem {
+    pub id: str,
+    @std.Json(rename: "type")
+    pub type_: str,
+    pub name: str,
+    pub poster: Option<str> = .None,
+    pub release_info: Option<str> = .None,
+    pub season: Option<i32> = .None,
+    pub episode: Option<i32> = .None,
+    pub video_id: Option<str> = .None,
+    pub tracking_provider_id: Option<str> = .None,
+    pub tracking_provider_item_id: Option<str> = .None,
+    pub tracking_source_url: Option<str> = .None,
+    pub marked_at_epoch_ms: i64,
+}
+
+pub fn WatchedItem.is_episode(i: WatchedItem) -> bool {
+    i.season.is_some() && i.episode.is_some()
+}
+
+pub fn WatchedItem.normalized_marked_at(i: WatchedItem) -> WatchedItem {
+    let out = i.clone()
+    out.marked_at_epoch_ms = normalize_watched_marked_at_epoch_ms(i.marked_at_epoch_ms)
+    out
+}
+
+@derive(Eq, Show)
+pub struct WatchedUiState {
+    pub items: Vec<WatchedItem> = [],
+    // A sorted set.
+    pub watched_keys: Vec<str> = [],
+    pub is_loaded: bool = false,
+    pub has_loaded_remote_items: bool = false,
+}
+
+pub fn to_watched_item(preview: nuvio.home.MetaPreview, marked_at_epoch_ms: i64) -> WatchedItem {
+    .{
+        id: preview.id.clone(),
+        type_: preview.type_.clone(),
+        name: preview.name.clone(),
+        poster: preview.poster.clone(),
+        release_info: preview.release_info.clone(),
+        marked_at_epoch_ms,
+    }
+}
+
+priv const COMPACT_WATCHED_TIMESTAMP_MIN: i64 = 19000101000000
+priv const COMPACT_WATCHED_TIMESTAMP_MAX: i64 = 29991231235959
+
+// Some servers send yyyyMMddHHmmss instead of milliseconds.
+pub fn normalize_watched_marked_at_epoch_ms(value: i64) -> i64 {
+    if value < COMPACT_WATCHED_TIMESTAMP_MIN || value > COMPACT_WATCHED_TIMESTAMP_MAX {
+        return value
+    }
+    let hour = value / 10000 % 100
+    let minute = value / 100 % 100
+    let second = value % 100
+    if hour > 23 || minute > 59 || second > 59 {
+        return value
+    }
+    let raw = "$value"
+    let iso = "${raw[0..4]}-${raw[4..6]}-${raw[6..8]}"
+    let parsed: Option<std.time.Date> = try std.time.parse_date(iso)
+    let .Some(date) = parsed else {
+        return value
+    }
+    (std.time.days_from_civil(date) * 86400 + hour * 3600 + minute * 60 + second) * 1000
+}
+
+pub fn watched_item_key(content_type: str, id: str, season: Option<i32>, episode: Option<i32>) -> str {
+    let s: i32 = season ?? -1
+    let e: i32 = episode ?? -1
+    "${nuvio.content.uni_trim(content_type)}:${nuvio.content.uni_trim(id)}:$s:$e"
+}
+
+// Insertion-ordered, as in Kotlin.
+fn type_aliases_ordered(content_type: str) -> Vec<str> {
+    let trimmed = nuvio.content.uni_trim(content_type)
+    let lower = std.text.lower(trimmed)
+    match lower {
+        "movie" | "film" => ["movie", "film"],
+        "series" | "show" | "tv" | "tvshow" | "anime" => ["series", "show", "tv", "tvshow", "anime"],
+        _ => [trimmed.clone()],
+    }
+}
+
+// A sorted set.
+pub fn watched_item_type_aliases(content_type: str) -> Vec<str> {
+    let out = type_aliases_ordered(content_type)
+    out.sort()
+    out
+}
+
+pub fn watched_item_keys(content_type: str, id: str, season: Option<i32>, episode: Option<i32>) -> Vec<str> {
+    let out: Vec<str> = []
+    let aliases = type_aliases_ordered(content_type)
+    for alias in aliases {
+        let k = watched_item_key(alias, id, season, episode)
+        if !out.contains(k) {
+            out.push(move k)
+        }
+    }
+    out
+}
+
+pub fn to_series_watched_item(meta: nuvio.content.MetaDetails, marked_at_epoch_ms: i64) -> WatchedItem {
+    .{
+        id: meta.id.clone(),
+        type_: meta.type_.clone(),
+        name: meta.name.clone(),
+        poster: meta.poster.clone(),
+        release_info: meta.release_info.clone(),
+        marked_at_epoch_ms,
+    }
+}
+
+pub fn to_episode_watched_item(
+    meta: nuvio.content.MetaDetails,
+    video: nuvio.content.MetaVideo,
+    marked_at_epoch_ms: i64,
+) -> WatchedItem {
+    let name = if nuvio.content.is_blank(video.title) { meta.name.clone() } else { video.title.clone() }
+    let poster = video.thumbnail.clone()
+    if poster.is_none() {
+        poster = meta.background.clone()
+    }
+    if poster.is_none() {
+        poster = meta.poster.clone()
+    }
+    .{
+        id: meta.id.clone(),
+        type_: meta.type_.clone(),
+        name,
+        poster,
+        release_info: meta.release_info.clone(),
+        season: video.season,
+        episode: video.episode,
+        video_id: .Some(video.id.clone()),
+        marked_at_epoch_ms,
+    }
+}
+
+pub fn episode_playback_id(meta: nuvio.content.MetaDetails, video: nuvio.content.MetaVideo) -> str {
+    build_playback_video_id(meta.id, video.season, video.episode, .Some(video.id.clone()))
+}

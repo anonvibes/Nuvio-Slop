@@ -1,0 +1,22 @@
+namespace nuvio.watch
+
+test "enrichment keeps existing artwork and placeholder titles still ask" {
+    let current = show_row("show:1:2", 1, 2, 10)
+    current.title = "Existing title"
+    current.logo = .Some("existing-logo")
+    current.poster = .Some("existing-poster")
+    let meta = std.json.decode<nuvio.content.MetaDetails>(r#"{"id":"show","type":"series","name":"","poster":"","background":"new-background"}"#)?
+    let enriched = enrich_watch_progress_entry(current, meta)
+    assert enriched.title == "Existing title"
+    assert enriched.logo == .Some("existing-logo")
+    assert enriched.poster == .Some("existing-poster")
+    assert enriched.background == .Some("new-background")
+
+    let placeholder = current.clone()
+    placeholder.title = "show"
+    placeholder.poster = .Some("poster")
+    placeholder.background = .Some("background")
+    assert needs_remote_metadata_enrichment(placeholder)
+    placeholder.title = "Resolved Show"
+    assert !needs_remote_metadata_enrichment(placeholder)
+}

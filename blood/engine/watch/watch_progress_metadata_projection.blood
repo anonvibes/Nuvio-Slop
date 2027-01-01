@@ -1,0 +1,73 @@
+namespace nuvio.watch
+
+// Port of engine-rs/src/watch/watch_progress_metadata_projection.rs (the pure rules).
+// The provider overlay is not ported yet.
+
+@derive(Eq, Show)
+pub struct WatchProgressMetadataKey {
+    pub meta_id: str,
+    pub meta_type: str,
+}
+
+pub fn metadata_key(entry: WatchProgressEntry) -> WatchProgressMetadataKey {
+    let meta_type = if nuvio.content.is_blank(entry.parent_meta_type) {
+        entry.content_type.clone()
+    } else {
+        entry.parent_meta_type.clone()
+    }
+    .{ meta_id: entry.parent_meta_id.clone(), meta_type }
+}
+
+// `value` when it is not blank, otherwise `fallback`.
+fn filled_or(value: Option<str>, fallback: Option<str>) -> Option<str> {
+    if value is .Some(v) {
+        if !nuvio.content.is_blank(v) {
+            return .Some(v.clone())
+        }
+    }
+    fallback.clone()
+}
+
+pub fn enrich_watch_progress_entry(current: WatchProgressEntry, meta: nuvio.content.MetaDetails) -> WatchProgressEntry {
+    let at: Option<u64> = .None
+    if current.season_number.is_some() && current.episode_number.is_some() {
+        for i in 0..meta.videos.len() {
+            if meta.videos[i].season == current.season_number && meta.videos[i].episode == current.episode_number {
+                at = .Some(i)
+                break
+            }
+        }
+    }
+    let out = current.clone()
+    if !nuvio.content.is_blank(meta.name) {
+        out.title = meta.name.clone()
+    }
+    out.poster = filled_or(meta.poster, current.poster)
+    out.background = filled_or(meta.background, current.background)
+    out.logo = filled_or(meta.logo, current.logo)
+    let pause = filled_or(meta.description, current.pause_description)
+    if at is .Some(i) {
+        if current.source != WATCH_PROGRESS_SOURCE_LOCAL && !nuvio.content.is_blank(meta.videos[i].id) {
+            out.video_id = meta.videos[i].id.clone()
+        }
+        out.episode_title = filled_or(.Some(meta.videos[i].title.clone()), current.episode_title)
+        out.episode_thumbnail = filled_or(meta.videos[i].thumbnail, current.episode_thumbnail)
+        pause = filled_or(meta.videos[i].overview, pause)
+    }
+    out.pause_description = move pause
+    out
+}
+
+fn blank_or_missing(value: Option<str>) -> bool {
+    if value is .Some(v) {
+        return nuvio.content.is_blank(v)
+    }
+    true
+}
+
+pub fn needs_remote_metadata_enrichment(entry: WatchProgressEntry) -> bool {
+    nuvio.content.is_blank(entry.title)
+        || std.text.lower(entry.title) == std.text.lower(entry.parent_meta_id)
+        || blank_or_missing(entry.poster)
+        || blank_or_missing(entry.background)
+}

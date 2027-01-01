@@ -1,0 +1,358 @@
+namespace nuvio.watch
+
+// Port of engine-rs/src/watch/stored_watched_payload.rs: the compact storage format.
+// Empty values are left out of the JSON, so zero and false are stored as .None.
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StoredWatchedItemEntry {
+    @std.Json(omit_empty)
+    pub season: Option<i32> = .None,
+    @std.Json(omit_empty)
+    pub episode: Option<i32> = .None,
+    @std.Json(omit_empty)
+    pub video_id: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub marked_at_epoch_ms: Option<i64> = .None,
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StoredWatchedItemGroup {
+    pub id: str,
+    @std.Json(rename: "type")
+    pub type_: str,
+    pub name: str,
+    @std.Json(omit_empty)
+    pub poster: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub release_info: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub tracking_provider_id: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub tracking_provider_item_id: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub tracking_source_url: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub entries: Vec<StoredWatchedItemEntry> = [],
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StoredWatchedAliasGroup {
+    @std.Json(rename: "type")
+    pub type_: str,
+    @std.Json(omit_empty)
+    pub ids: Vec<str> = [],
+    // Season number -> episodes, inserted in season order.
+    @std.Json(omit_empty)
+    pub seasons: Map<str, Vec<i32>> = [],
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StoredProviderWatchedPayload {
+    @std.Json(omit_empty)
+    pub items: Vec<WatchedItem> = [],
+    @std.Json(omit_empty)
+    pub item_groups: Vec<StoredWatchedItemGroup> = [],
+    // The key lists are sorted sets.
+    @std.Json(omit_empty)
+    pub fully_watched_series_keys: Vec<str> = [],
+    @std.Json(omit_empty)
+    pub extra_watched_keys: Vec<str> = [],
+    @std.Json(omit_empty)
+    pub extra_watched_key_groups: Vec<StoredWatchedAliasGroup> = [],
+    @std.Json(omit_empty)
+    pub dirty_watched_keys: Vec<str> = [],
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StoredWatchedPayload {
+    @std.Json(omit_empty)
+    pub items: Vec<WatchedItem> = [],
+    @std.Json(omit_empty)
+    pub fully_watched_series_keys: Vec<str> = [],
+    @std.Json(omit_empty)
+    pub expanded_sibling_keys: Vec<str> = [],
+    @std.Json(omit_empty)
+    pub last_successful_push_epoch_ms: Option<i64> = .None,
+    @std.Json(omit_empty)
+    pub delta_cursor_event_id: Option<i64> = .None,
+    @std.Json(omit_empty)
+    pub delta_initialized: Option<bool> = .None,
+    @std.Json(omit_empty)
+    pub dirty_watched_keys: Vec<str> = [],
+    @std.Json(omit_empty)
+    pub pending_deletes: Vec<WatchedItem> = [],
+    @std.Json(omit_empty)
+    pub provider_payloads: std.BTreeMap<str, StoredProviderWatchedPayload> = std.BTreeMap.new(),
+}
+
+pub fn stored_number(value: i64) -> Option<i64> {
+    if value == 0 { .None } else { .Some(value) }
+}
+
+fn entry_cmp(a: StoredWatchedItemEntry, b: StoredWatchedItemEntry) -> Ordering {
+    let as_: i32 = a.season ?? -1
+    let bs: i32 = b.season ?? -1
+    let ae: i32 = a.episode ?? -1
+    let be: i32 = b.episode ?? -1
+    let av: str = ""
+    if a.video_id is .Some(v) {
+        av = v.clone()
+    }
+    let bv: str = ""
+    if b.video_id is .Some(v) {
+        bv = v.clone()
+    }
+    as_.cmp(bs)
+        .then(ae.cmp(be))
+        .then(av.cmp(bv))
+        .then((a.marked_at_epoch_ms ?? 0).cmp(b.marked_at_epoch_ms ?? 0))
+}
+
+fn same_group(g: StoredWatchedItemGroup, item: WatchedItem) -> bool {
+    g.id == item.id
+        && g.type_ == item.type_
+        && g.name == item.name
+        && g.poster == item.poster
+        && g.release_info == item.release_info
+        && g.tracking_provider_id == item.tracking_provider_id
+        && g.tracking_provider_item_id == item.tracking_provider_item_id
+        && g.tracking_source_url == item.tracking_source_url
+}
+
+pub fn compact_provider_watched_items(items: [WatchedItem]) -> Vec<StoredWatchedItemGroup> {
+    let groups: Vec<StoredWatchedItemGroup> = []
+    for item in items {
+        let found: Option<u64> = .None
+        for i in 0..groups.len() {
+            if same_group(groups[i], item) {
+                found = .Some(i)
+                break
+            }
+        }
+        let entry = StoredWatchedItemEntry {
+            season: item.season,
+            episode: item.episode,
+            video_id: item.video_id.clone(),
+            marked_at_epoch_ms: stored_number(item.marked_at_epoch_ms),
+        }
+        if found is .Some(i) {
+            groups[i].entries.push(move entry)
+        } else {
+            groups.push(.{
+                id: item.id.clone(),
+                type_: item.type_.clone(),
+                name: item.name.clone(),
+                poster: item.poster.clone(),
+                release_info: item.release_info.clone(),
+                tracking_provider_id: item.tracking_provider_id.clone(),
+                tracking_provider_item_id: item.tracking_provider_item_id.clone(),
+                tracking_source_url: item.tracking_source_url.clone(),
+                entries: [move entry],
+            })
+        }
+    }
+    for i in 0..groups.len() {
+        groups[i].entries.sort_by { a, b => entry_cmp(a, b) }
+    }
+    groups.sort_by { a, b => a.type_.cmp(b.type_).then(a.id.cmp(b.id)).then(a.name.cmp(b.name)) }
+    groups
+}
+
+pub fn expand_provider_watched_items(groups: [StoredWatchedItemGroup]) -> Vec<WatchedItem> {
+    let out: Vec<WatchedItem> = []
+    for g in groups {
+        for e in g.entries {
+            out.push(.{
+                id: g.id.clone(),
+                type_: g.type_.clone(),
+                name: g.name.clone(),
+                poster: g.poster.clone(),
+                release_info: g.release_info.clone(),
+                season: e.season,
+                episode: e.episode,
+                video_id: e.video_id.clone(),
+                tracking_provider_id: g.tracking_provider_id.clone(),
+                tracking_provider_item_id: g.tracking_provider_item_id.clone(),
+                tracking_source_url: g.tracking_source_url.clone(),
+                marked_at_epoch_ms: e.marked_at_epoch_ms ?? 0,
+            })
+        }
+    }
+    out
+}
+
+priv struct ParsedKey {
+    content_type: str,
+    id: str,
+    season: i32,
+    episode: i32,
+}
+
+fn parse_i32(text: str) -> Option<i32> {
+    let parsed: Option<i64> = try std.num.parse_i64(text)
+    let .Some(n) = parsed else {
+        return .None
+    }
+    if n < -2147483648 || n > 2147483647 {
+        return .None
+    }
+    .Some(n.to_i32())
+}
+
+// "type:id:season:episode", where the id may itself hold colons.
+fn parse_stored_watched_key(key: str) -> Option<ParsedKey> {
+    let parts = key.split(":")
+    let n = parts.len()
+    if n < 4 || parts[0].is_empty() {
+        return .None
+    }
+    let id = parts[1].clone()
+    for i in 2..n - 2 {
+        id.push(":")
+        id.push(parts[i])
+    }
+    let .Some(season) = parse_i32(parts[n - 2]) else {
+        return .None
+    }
+    let .Some(episode) = parse_i32(parts[n - 1]) else {
+        return .None
+    }
+    if nuvio.content.is_blank(id) {
+        return .None
+    }
+    .Some(.{ content_type: parts[0].clone(), id, season, episode })
+}
+
+priv struct ContentSeasons {
+    content_type: str,
+    id: str,
+    // Parallel lists: a season and its episodes.
+    seasons: Vec<i32>,
+    episodes: Vec<Vec<i32>>,
+}
+
+priv struct SeasonsSignature {
+    group: StoredWatchedAliasGroup,
+    // The seasons map written out, for comparing.
+    shape: str,
+}
+
+fn first_id(g: StoredWatchedAliasGroup) -> str {
+    if g.ids.is_empty() { "" } else { g.ids[0].clone() }
+}
+
+pub fn compact_extra_watched_keys(keys: [str]) -> Vec<StoredWatchedAliasGroup> {
+    let contents: Vec<ContentSeasons> = []
+    for key in keys {
+        let .Some(p) = parse_stored_watched_key(key) else {
+            continue
+        }
+        let at: Option<u64> = .None
+        for i in 0..contents.len() {
+            if contents[i].content_type == p.content_type && contents[i].id == p.id {
+                at = .Some(i)
+                break
+            }
+        }
+        if at.is_none() {
+            at = .Some(contents.len())
+            contents.push(.{ content_type: p.content_type.clone(), id: p.id.clone(), seasons: [], episodes: [] })
+        }
+        let c = at ?? 0
+        let season_at: Option<u64> = .None
+        for i in 0..contents[c].seasons.len() {
+            if contents[c].seasons[i] == p.season {
+                season_at = .Some(i)
+                break
+            }
+        }
+        if season_at.is_none() {
+            season_at = .Some(contents[c].seasons.len())
+            contents[c].seasons.push(p.season)
+            contents[c].episodes.push([])
+        }
+        let s = season_at ?? 0
+        if !contents[c].episodes[s].contains(p.episode) {
+            contents[c].episodes[s].push(p.episode)
+        }
+    }
+    let found: Vec<SeasonsSignature> = []
+    for c in 0..contents.len() {
+        let order: Vec<i32> = contents[c].seasons.clone()
+        order.sort()
+        let seasons: Map<str, Vec<i32>> = Map.new()
+        let shape = ""
+        for season in order {
+            for i in 0..contents[c].seasons.len() {
+                if contents[c].seasons[i] == season {
+                    let episodes: Vec<i32> = contents[c].episodes[i].clone()
+                    episodes.sort()
+                    shape.push("$season=")
+                    for e in episodes {
+                        shape.push("$e,")
+                    }
+                    shape.push(";")
+                    seasons.insert("$season", move episodes)
+                }
+            }
+        }
+        let known = false
+        for i in 0..found.len() {
+            if found[i].group.type_ == contents[c].content_type && found[i].shape == shape {
+                if !found[i].group.ids.contains(contents[c].id) {
+                    found[i].group.ids.push(contents[c].id.clone())
+                }
+                known = true
+                break
+            }
+        }
+        if !known {
+            found.push(.{
+                group: .{ type_: contents[c].content_type.clone(), ids: [contents[c].id.clone()], seasons: move seasons },
+                shape: move shape,
+            })
+        }
+    }
+    let out: Vec<StoredWatchedAliasGroup> = []
+    for f in found {
+        let group = f.group.clone()
+        group.ids.sort()
+        out.push(move group)
+    }
+    out.sort_by { a, b => a.type_.cmp(b.type_).then(first_id(a).cmp(first_id(b))) }
+    out
+}
+
+// A sorted set of watched keys.
+pub fn expand_extra_watched_keys(groups: [StoredWatchedAliasGroup]) -> Vec<str> {
+    let seen: Set<str> = []
+    let out: Vec<str> = []
+    for g in groups {
+        for id in g.ids {
+            let names = g.seasons.keys_view()
+            for name in names {
+                let .Some(season) = parse_i32(name) else {
+                    continue
+                }
+                let .Some(episodes) = g.seasons.lookup(name) else {
+                    continue
+                }
+                for episode in episodes {
+                    let s: Option<i32> = if season == -1 { .None } else { .Some(season) }
+                    let e: Option<i32> = if episode == -1 { .None } else { .Some(episode) }
+                    let key = watched_item_key(g.type_, id, s, e)
+                    if seen.insert(key.clone()) {
+                        out.push(move key)
+                    }
+                }
+            }
+        }
+    }
+    out.sort()
+    out
+}

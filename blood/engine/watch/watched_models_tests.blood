@@ -1,0 +1,101 @@
+namespace nuvio.watch
+
+fn stored_item(season: i32, episode: i32, marked: i64) -> WatchedItem {
+    .{
+        id: "tt1234567",
+        type_: "series",
+        name: "Show",
+        poster: .Some("poster"),
+        release_info: .Some("2026"),
+        season: .Some(season),
+        episode: .Some(episode),
+        video_id: .Some("video-$episode"),
+        tracking_provider_id: .Some("simkl"),
+        tracking_provider_item_id: .Some("123"),
+        tracking_source_url: .Some("https://simkl.invalid/tv/123"),
+        marked_at_epoch_ms: marked,
+    }
+}
+
+test "compact timestamps become milliseconds" {
+    assert normalize_watched_marked_at_epoch_ms(1700000000000) == 1700000000000
+    assert normalize_watched_marked_at_epoch_ms(20260115150000) == 1768489200000
+    assert normalize_watched_marked_at_epoch_ms(20261315150000) == 20261315150000
+    assert normalize_watched_marked_at_epoch_ms(20260115150060) == 20260115150060
+}
+
+test "watched keys cover the type aliases" {
+    assert watched_item_key(" movie ", " tt1 ", .None, .None) == "movie:tt1:-1:-1"
+    let keys = watched_item_keys("TV", "x", .Some(1), .Some(2))
+    assert keys.len() == 5
+    assert keys[0] == "series:x:1:2"
+    assert watched_item_type_aliases("film")[0] == "film"
+}
+
+test "watched item json" {
+    let item = WatchedItem { id: "a", type_: "movie", name: "n", marked_at_epoch_ms: 3 }
+    assert std.json.encode(item) == r#"{"id":"a","type":"movie","name":"n","poster":null,"releaseInfo":null,"season":null,"episode":null,"videoId":null,"trackingProviderId":null,"trackingProviderItemId":null,"trackingSourceUrl":null,"markedAtEpochMs":3}"#
+}
+
+test "a legacy payload has no provider snapshots and empty fields are left out" {
+    let restored = std.json.decode<StoredWatchedPayload>(r#"{"items":[]}"#)?
+    assert restored.provider_payloads.len() == 0
+    assert std.json.encode(StoredWatchedPayload {}) == "{}"
+    let entry = StoredWatchedItemEntry { marked_at_epoch_ms: stored_number(0) }
+    assert std.json.encode(entry) == "{}"
+}
+
+test "provider snapshots round trip" {
+    let provider = StoredProviderWatchedPayload {
+        items: [stored_item(1, 1, 1000)],
+        fully_watched_series_keys: ["series:tt7654321:-1:-1"],
+        extra_watched_keys: ["movie:tmdb:123:-1:-1"],
+    }
+    let payload = StoredWatchedPayload {}
+    payload.provider_payloads.insert("simkl", provider.clone())
+    let restored = std.json.decode<StoredWatchedPayload>(std.json.encode(move_of(payload)))?
+    assert restored.provider_payloads.get_cloned("simkl") == .Some(provider)
+}
+
+fn move_of(payload: StoredWatchedPayload) -> StoredWatchedPayload {
+    payload.clone()
+}
+
+test "compact items keep all metadata" {
+    let items = [stored_item(1, 1, 1000), stored_item(1, 2, 2000)]
+    let groups = compact_provider_watched_items(items)
+    assert groups.len() == 1
+    let back = expand_provider_watched_items(groups)
+    assert back.len() == 2
+    assert back[0] == items[0]
+    assert back[1] == items[1]
+}
+
+test "compact extra keys round trip ids with colons" {
+    let keys = [
+        watched_item_key("series", "tmdb:123", .Some(1), .Some(1)),
+        watched_item_key("series", "tmdb:123", .Some(1), .Some(2)),
+        watched_item_key("series", "simkl:456", .Some(1), .Some(1)),
+        watched_item_key("movie", "tmdb:789", .None, .None),
+    ]
+    let restored = expand_extra_watched_keys(compact_extra_watched_keys(keys))
+    keys.sort()
+    assert restored.len() == 4
+    for i in 0..4 {
+        assert restored[i] == keys[i]
+    }
+}
+
+test "seasons are written in number order" {
+    let keys = [
+        watched_item_key("series", "a", .Some(10), .Some(2)),
+        watched_item_key("series", "a", .Some(2), .Some(5)),
+        watched_item_key("series", "a", .Some(10), .Some(1)),
+        watched_item_key("series", "b", .Some(2), .Some(5)),
+        watched_item_key("series", "b", .Some(10), .Some(1)),
+        watched_item_key("series", "b", .Some(10), .Some(2)),
+    ]
+    let groups = compact_extra_watched_keys(keys)
+    assert groups.len() == 1
+    assert std.json.encode(groups[0].clone()) == r#"{"type":"series","ids":["a","b"],"seasons":{"2":[5],"10":[1,2]}}"#
+}
