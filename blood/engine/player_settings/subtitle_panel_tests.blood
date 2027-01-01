@@ -1,0 +1,185 @@
+namespace nuvio.player_settings
+
+// Port of tests_panel.rs (the request-extras cases; some are also in subtitle_repository_tests).
+
+priv fn panel_track(index: i32, language: str) -> SubtitleTrack {
+    SubtitleTrack { index: index, id: "track-$index", label: "Track $index", language: .Some(language.clone()) }
+}
+
+priv fn labelled_track(index: i32, language: str, label: str) -> SubtitleTrack {
+    SubtitleTrack { index: index, id: "track-$index", label: label.clone(), language: .Some(language.clone()) }
+}
+
+priv fn panel_keys(tracks: [SubtitleTrack], preferred: [str], only_preferred: bool, selected: str) -> str {
+    let items = build_subtitle_language_items(tracks, [], preferred, only_preferred, selected)
+    let keys: Vec<str> = []
+    for i in 0..items.len() {
+        keys.push(items[i].key.clone())
+    }
+    std.text.join(keys, ",")
+}
+
+priv fn badge(names: [Option<str>]) -> str {
+    match subtitle_format_badge_from_name(names) {
+        .Some(found) => std.json.encode(found),
+        .None => "none",
+    }
+}
+
+test "format_badge_from_codec_or_name" {
+    assert subtitle_format_badge_for_codec(.Some("hdmv_pgs_subtitle")) == .Some(SubtitleFormatBadge.Pgs)
+    assert badge([.Some("English PGS")]) == "\"PGS\""
+    assert badge([.None, .Some("English (pgs)")]) == "\"PGS\""
+    assert badge([.Some("Signs & Songs [SSA]")]) == "\"ASS\""
+    assert subtitle_format_badge_from_name([.Some("English VobSub")]) == .Some(SubtitleFormatBadge.VobSub)
+    assert badge([.Some("Superman Returns"), .Some("Assassins"), .Some("English SDH")]) == "none"
+    assert badge([.None]) == "none"
+}
+
+test "languages_are_grouped_with_preferred_first" {
+    let tracks: Vec<SubtitleTrack> = [panel_track(0, "fr"), panel_track(1, "en")]
+    let addons: Vec<AddonSubtitle> = [test_addon("es", "es"), test_addon("en", "en")]
+    let preferred: Vec<str> = ["en", "fr"]
+    let items = build_subtitle_language_items(tracks, addons, preferred, false, "en")
+    assert items.len() == 4
+    assert items[0].key == SUBTITLE_OFF_LANGUAGE_KEY
+    assert items[1].key == "en"
+    assert items[1].count == 2
+    assert items[2].key == "fr"
+    assert items[3].key == "es"
+}
+
+test "preferred_only_mode_keeps_selected_unknown_and_device_languages" {
+    assert panel_keys([panel_track(0, "en"), panel_track(1, "ja")], ["en"], true, "ja") == "__off__,en,ja"
+    assert panel_keys([panel_track(0, "en"), panel_track(1, "ja"), panel_track(2, "und")], ["en"], true, "__off__")
+        == "__off__,en,__unknown__"
+    let device = resolve_preferred_subtitle_language_targets("device", .Some("pl"), ["en-US"])
+    assert panel_keys([panel_track(0, "en"), panel_track(1, "ja"), panel_track(2, "pl")], device, true, "__off__")
+        == "__off__,en,pl"
+}
+
+test "regional_variants_come_from_track_labels" {
+    let found = panel_keys([labelled_track(0, "por", "Portuguese (Brazilian)"), labelled_track(1, "spa", "Español Latino")], [], false, "__off__")
+    assert found.contains("pt-br")
+    assert found.contains("es-419")
+    assert found.contains("__off__")
+    assert found.len() == "__off__,pt-br,es-419".len()
+}
+
+test "options_combine_tracks_and_distinct_addons" {
+    let main = test_addon("main", "en")
+    let options = build_subtitle_selection_options("en", [panel_track(2, "en")], [main.clone(), main.clone()])
+    assert options.len() == 2
+    match options[0] {
+        .BuiltIn(_) => {},
+        .Addon(_) => { assert false },
+    }
+
+    let first = test_addon_url("en", "en", "https://example.com/en-a.srt", "English")
+    let second = test_addon_url("en", "en", "https://example.com/en-b.srt", "English")
+    let both: Vec<AddonSubtitle> = [first.clone(), second.clone()]
+    let two = build_subtitle_selection_options("en", [], both)
+    assert two.len() == 2
+    assert two[0].id() != two[1].id()
+    let key = addon_selection_key(second)
+    let by_key = find_selected_addon(both, .Some(key))
+    let by_url = find_selected_addon(both, .Some(second.url.clone()))
+    assert by_key.is_some() && by_url.is_some()
+    if by_key is .Some(found) { assert found.url == second.url }
+    if by_url is .Some(found) { assert found.url == second.url }
+}
+
+test "structure_key_ignores_selection_and_explicit_off_wins" {
+    let unselected = labelled_track(0, "en", "English")
+    let selected = unselected.clone()
+    selected.is_selected = true
+    assert subtitle_tracks_structure_key([unselected]) == subtitle_tracks_structure_key([selected])
+
+    let stale_track = panel_track(1, "en")
+    stale_track.is_selected = true
+    let stale: Vec<SubtitleTrack> = [stale_track.clone()]
+    assert selected_subtitle_language_key(stale, -1, .None) == "en"
+    assert effective_subtitle_language_key(stale, -1, .None, true) == SUBTITLE_OFF_LANGUAGE_KEY
+    assert effective_subtitle_option_id(stale, -1, .None, true).is_none()
+
+    let tracks: Vec<SubtitleTrack> = [panel_track(0, "fr"), stale_track.clone()]
+    assert effective_subtitle_language_key(tracks, -1, .None, false) == selected_subtitle_language_key(tracks, -1, .None)
+    let effective: str = effective_subtitle_option_id(tracks, -1, .None, false) ?? "none"
+    let chosen: str = selected_subtitle_option_id(tracks, -1, .None) ?? "none"
+    assert effective == chosen
+}
+
+test "only_identical_looking_options_are_numbered" {
+    let options = build_subtitle_selection_options("en", [panel_track(0, "en")],
+        [test_addon("a", "en"), test_addon("b", "eng"), test_addon("c", "en")])
+    let ordinals = subtitle_option_ordinals(options)
+    assert ordinals.lookup(options[0].id()).is_none()
+    for i in 1..options.len() {
+        let number: i32 = match ordinals.lookup(options[i].id()) {
+            .Some(n) => n,
+            .None => 0,
+        }
+        assert number.to_i64() == i.to_i64()
+    }
+}
+
+priv fn segment(filename: Option<str>, video_size: Option<i64>, video_hash: Option<str>) -> str {
+    (SubtitleRequestExtras { filename: filename.clone(), video_size: video_size, video_hash: video_hash.clone() }).to_path_segment() ?? "none"
+}
+
+test "extras_path_segment" {
+    assert segment(.Some("John.Wick.Chapter.4.2023.720p.WEBRip.x264.AAC-[YTS.MX].mp4"), .Some(1632335363i64), .Some("9d8c1e6c3d434f50"))
+        == "videoHash=9d8c1e6c3d434f50&videoSize=1632335363&filename=John.Wick.Chapter.4.2023.720p.WEBRip.x264.AAC-%5BYTS.MX%5D.mp4"
+    assert segment(.Some("Movie.2024.1080p.mkv"), .None, .None) == "filename=Movie.2024.1080p.mkv"
+    assert segment(.None, .Some(1632335363i64), .None) == "videoSize=1632335363"
+    assert segment(.None, .None, .Some("9d8c1e6c3d434f50")) == "videoHash=9d8c1e6c3d434f50"
+    assert segment(.None, .None, .None) == "none"
+    assert segment(.Some("   "), .None, .Some("")) == "none"
+    assert segment(.None, .Some(0i64), .None) == "none"
+    assert segment(.Some(" "), .Some(1i64), .None) == "videoSize=1"
+}
+
+priv fn from_hints_segment(hints: nuvio.streams.StreamBehaviorHints, url: Option<str>) -> str {
+    match SubtitleRequestExtras.from_hints(hints, url) {
+        .Some(e) => e.to_path_segment() ?? "none",
+        .None => "none",
+    }
+}
+
+test "extras_from_behavior_hints_and_url" {
+    assert from_hints_segment(nuvio.streams.StreamBehaviorHints { filename: .Some("Movie.2024.mkv"), video_size: .Some(42i64), video_hash: .Some("abc123") }, .None)
+        == "videoHash=abc123&videoSize=42&filename=Movie.2024.mkv"
+    assert from_hints_segment(nuvio.streams.StreamBehaviorHints {}, .None) == "none"
+    assert from_hints_segment(nuvio.streams.StreamBehaviorHints { filename: .Some("  "), video_size: .Some(0i64), video_hash: .Some("") }, .None) == "none"
+    assert from_hints_segment(nuvio.streams.StreamBehaviorHints { video_size: .Some(100i64), video_hash: .Some("prehashed") }, .None)
+        == "videoHash=prehashed&videoSize=100"
+    assert from_hints_segment(nuvio.streams.StreamBehaviorHints { video_size: .Some(42i64) }, .Some("https://cdn.example.com/files/Movie.2024.mkv"))
+        == "videoSize=42&filename=Movie.2024.mkv"
+    assert from_hints_segment(nuvio.streams.StreamBehaviorHints { filename: .Some("RealName.mkv"), video_size: .Some(10i64) }, .Some("https://cdn.example.com/files/hash123.mp4"))
+        == "videoSize=10&filename=RealName.mkv"
+    assert from_hints_segment(nuvio.streams.StreamBehaviorHints {}, .Some("https://cdn.example.com/")) == "none"
+    assert from_hints_segment(nuvio.streams.StreamBehaviorHints {}, .Some("https://cdn.example.com/Episode.S01E05.720p.mkv"))
+        == "filename=Episode.S01E05.720p.mkv"
+}
+
+test "subtitle_request_urls" {
+    let manifest = "https://addon.example.com/manifest.json"
+    assert build_subtitle_request_url(manifest, "tv", "tt37532893:1:5",
+        .Some(SubtitleRequestExtras { filename: .Some("Episode Five.mkv"), video_size: .Some(123i64), video_hash: .Some("deadbeef") }))
+        == "https://addon.example.com/subtitles/series/tt37532893%3A1%3A5/videoHash=deadbeef&videoSize=123&filename=Episode%20Five.mkv.json"
+    assert build_subtitle_request_url(manifest, "series", "tt37532893:1:5", .Some(SubtitleRequestExtras { filename: .Some("  ") }))
+        == "https://addon.example.com/subtitles/series/tt37532893%3A1%3A5.json"
+    assert build_subtitle_request_url(manifest, "movie", "tt1234567", .None) == "https://addon.example.com/subtitles/movie/tt1234567.json"
+    assert build_subtitle_request_url("https://addon.example.com/manifest.json?key=val", "movie", "tt1234567",
+        .Some(SubtitleRequestExtras { video_hash: .Some("abc") }))
+        == "https://addon.example.com/subtitles/movie/tt1234567/videoHash=abc.json?key=val"
+}
+
+test "local_subtitle_uris" {
+    for uri in ["file:///storage/emulated/0/Movie.en.srt", "content://downloads/captions.vtt",
+        "android.resource://com.nuvio.app/raw/sample", "/storage/emulated/0/Movie.en.srt"] {
+        assert is_local_subtitle_uri(uri)
+    }
+    assert !is_local_subtitle_uri("https://opensubtitles.example/download/12345")
+    assert !is_local_subtitle_uri("http://example.com/sub.srt")
+}
