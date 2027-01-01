@@ -1,0 +1,372 @@
+namespace nuvio.watch
+
+// The service part of engine-rs/src/watch/watched_repository.rs: load, publish, mark, unmark, pull
+// and push. The caller passes the profile and emits the "watched" event. Server calls happen on the
+// calling thread (Rust starts them in the background).
+
+pub const WATCHED_STORE: str = "nuvio_watched"
+pub const WATCHED_ITEMS_PAGE_SIZE: i32 = 900
+priv const LOG_TAG: str = "WatchedRepository"
+
+pub struct WatchedState {
+    pub has_loaded: bool = false,
+    pub profile_id: i32 = 1,
+    pub generation: i64 = 0,
+    pub delta: WatchedDeltaState = WatchedDeltaState {},
+    pub fully_watched: Vec<str> = [],
+    pub expanded_sibling_keys: Vec<str> = [],
+    pub provider_payloads: std.BTreeMap<str, StoredProviderWatchedPayload> = std.BTreeMap.new(),
+    pub has_loaded_remote: bool = false,
+    pub last_successful_push_epoch_ms: i64 = 0,
+    pub delta_cursor_event_id: i64 = 0,
+    pub delta_initialized: bool = false,
+}
+
+pub struct WatchedService {
+    pub state: std.sync.Mutex<WatchedState>,
+}
+
+pub fn WatchedService.new() -> WatchedService { WatchedService { state: std.sync.Mutex.new(WatchedState {}) } }
+
+pub fn WatchedService.close(move s: WatchedService) {
+    let WatchedService { state } = move s
+    let _ = std.sync.Mutex.into_inner(move state)
+}
+
+fn watched_store_key(profile_id: i32) -> str { "watched_$profile_id" }
+
+// The saved payload; an unreadable one is kept aside and reads as empty.
+fn read_watched_payload(storage: nuvio.core.Storage, profile_id: i32) -> Option<StoredWatchedPayload>
+    needs { std.sys.Fs, std.sys.Clock } {
+    let key = watched_store_key(profile_id)
+    let raw: str = storage.get_string(WATCHED_STORE, key) ?? ""
+    let text: str = raw.trim().clone()
+    if text.is_empty() { return .None }
+    try { .Some(std.json.decode<StoredWatchedPayload>(text)?) } catch {
+        std.json.Bad { .. } => {
+            storage.keep_unreadable(WATCHED_STORE, key, raw)
+            .Some(StoredWatchedPayload {})
+        }
+    }
+}
+
+fn save_watched_payload(storage: nuvio.core.Storage, profile_id: i32, payload: StoredWatchedPayload)
+    needs { std.sys.Fs, std.sys.Clock } {
+    storage.put_string(WATCHED_STORE, watched_store_key(profile_id), .Some(std.json.encode(payload)))
+}
+
+fn watched_state_from(storage: nuvio.core.Storage, profile_id: i32, generation: i64) -> WatchedState
+    needs { std.sys.Fs, std.sys.Clock } {
+    let s = WatchedState { has_loaded: true, profile_id, generation }
+    let .Some(stored) = read_watched_payload(storage, profile_id) else { return s }
+    for item in stored.pending_deletes {
+        s.delta.pending_deletes.insert(watched_key_of(item), item.clone())
+    }
+    s.last_successful_push_epoch_ms = stored.last_successful_push_epoch_ms ?? 0
+    s.delta_cursor_event_id = stored.delta_cursor_event_id ?? 0
+    s.delta_initialized = stored.delta_initialized ?? false
+    s.delta.items = ordered_watched_items(stored.items)
+    for k in stored.dirty_watched_keys {
+        if s.delta.items.contains(k) { s.delta.dirty_keys.push(k.clone()) }
+    }
+    s.fully_watched = stored.fully_watched_series_keys.clone()
+    s.expanded_sibling_keys = stored.expanded_sibling_keys.clone()
+    s.provider_payloads = stored.provider_payloads.clone()
+    s
+}
+
+fn newest_first(items: Map<str, WatchedItem>) -> Vec<WatchedItem> {
+    let out = watched_item_list(items)
+    std.sort.sort_by_key(mut out) { i => -i.marked_at_epoch_ms }
+    out
+}
+
+fn payload_of(s: WatchedState) -> StoredWatchedPayload {
+    StoredWatchedPayload {
+        items: newest_first(s.delta.items),
+        fully_watched_series_keys: s.fully_watched.clone(),
+        expanded_sibling_keys: s.expanded_sibling_keys.clone(),
+        last_successful_push_epoch_ms: stored_number(s.last_successful_push_epoch_ms),
+        delta_cursor_event_id: stored_number(s.delta_cursor_event_id),
+        delta_initialized: if s.delta_initialized { .Some(true) } else { .None },
+        dirty_watched_keys: sorted_unique(s.delta.dirty_keys),
+        pending_deletes: watched_item_list(s.delta.pending_deletes),
+        provider_payloads: s.provider_payloads.clone(),
+    }
+}
+
+// Loads the profile's history from disk unless it is the one held.
+pub fn WatchedService.ensure_loaded(w: WatchedService, core: nuvio.core.Core, profile_id: i32)
+    needs { std.sys.Fs, std.sys.Clock } {
+    w.state.with { mut s =>
+        if !s.has_loaded || s.profile_id != profile_id {
+            let next = watched_state_from(core.storage, profile_id, s.generation + 1)
+            let _ = std.mem.replace(mut s, move next)
+        }
+    }
+}
+
+pub fn WatchedService.clear_local_state(w: WatchedService) {
+    w.state.with { mut s =>
+        let next = s.generation + 1
+        let _ = std.mem.replace(mut s, WatchedState { generation: next })
+    }
+}
+
+pub fn WatchedService.ui_state(w: WatchedService) -> WatchedUiState {
+    w.state.with { mut s =>
+        let items = newest_first(s.delta.items)
+        let keys: Vec<str> = []
+        for i in items { keys.push(watched_key_of(i)) }
+        WatchedUiState {
+            items: move items,
+            watched_keys: sorted_unique(keys),
+            is_loaded: s.has_loaded,
+            has_loaded_remote_items: s.has_loaded_remote,
+        }
+    }
+}
+
+// A sorted set: the series with a saved marker plus their expanded siblings.
+pub fn WatchedService.fully_watched_series_keys(w: WatchedService) -> Vec<str> {
+    w.state.with { mut s =>
+        let all = s.fully_watched.clone()
+        for k in s.expanded_sibling_keys { all.push(k.clone()) }
+        sorted_unique(all)
+    }
+}
+
+pub fn WatchedService.is_watched(w: WatchedService, id: str, content_type: str, season: Option<i32>, episode: Option<i32>) -> bool {
+    let keys = watched_item_keys(content_type, id, season, episode)
+    w.state.with { mut s =>
+        let found = false
+        for k in keys { if s.delta.items.contains(k) { found = true } }
+        found
+    }
+}
+
+pub fn WatchedService.is_fully_watched_series(w: WatchedService, id: str, content_type: str) -> bool {
+    let all = w.fully_watched_series_keys()
+    let keys = watched_item_keys(content_type, id, .None, .None)
+    for k in keys { if all.contains(k) { return true } }
+    false
+}
+
+// Marks on this computer. Answers the stored rows, to be sent with `push_marks`.
+// `keep_dates`: keep a positive date already on the item.
+pub fn WatchedService.mark_local(w: WatchedService, core: nuvio.core.Core, profile_id: i32, items: [WatchedItem], keep_dates: bool) -> Vec<WatchedItem>
+    needs { std.sys.Fs, std.sys.Clock } {
+    w.ensure_loaded(core, profile_id)
+    let stamped: Vec<WatchedItem> = []
+    if items.len() == 0 { return stamped }
+    let now = nuvio.core.now_millis()
+    for item in items {
+        let copy = item.clone()
+        if !(keep_dates && copy.marked_at_epoch_ms > 0) { copy.marked_at_epoch_ms = now }
+        stamped.push(move copy)
+    }
+    w.state.with { mut s =>
+        for item in stamped {
+            let key = watched_key_of(item)
+            s.delta.items.insert(key.clone(), item.clone())
+            if !s.delta.dirty_keys.contains(key) { s.delta.dirty_keys.push(key.clone()) }
+            let _ = s.delta.pending_deletes.shift_remove(key)
+        }
+        save_watched_payload(core.storage, s.profile_id, payload_of(s))
+    }
+    stamped
+}
+
+// Unmarks on this computer. Answers the removed rows; `remember` also queues them for the server.
+pub fn WatchedService.unmark_local(w: WatchedService, core: nuvio.core.Core, profile_id: i32, items: [WatchedItem], remember: bool) -> Vec<WatchedItem>
+    needs { std.sys.Fs, std.sys.Clock } {
+    w.ensure_loaded(core, profile_id)
+    let now = nuvio.core.now_millis()
+    w.state.with { mut s =>
+        let removed: Vec<WatchedItem> = []
+        for item in items {
+            let keys = watched_item_keys(item.type_, item.id, item.season, item.episode)
+            for key in keys {
+                if !s.delta.items.contains(key) { continue }
+                if s.delta.items.shift_remove(key.clone()) is .Some(stored) {
+                    let row = stored.clone()
+                    if row.video_id.is_none() { row.video_id = item.video_id.clone() }
+                    removed.push(move row)
+                    let gone: str = key.clone()
+                    s.delta.dirty_keys.retain { k => k != gone }
+                }
+                break
+            }
+        }
+        if !removed.is_empty() {
+            if remember {
+                for item in removed {
+                    let row = item.clone()
+                    row.marked_at_epoch_ms = now
+                    s.delta.pending_deletes.insert(watched_key_of(item), move row)
+                }
+            }
+            save_watched_payload(core.storage, s.profile_id, payload_of(s))
+        }
+        removed
+    }
+}
+
+fn not_server_items(items: [WatchedItem]) -> Vec<WatchedItem> {
+    let out: Vec<WatchedItem> = []
+    for i in items {
+        if !nuvio.servers.ServerItemRef.is_server_id(.Some(i.id.clone())) { out.push(i.clone()) }
+    }
+    out
+}
+
+fn WatchedService.record_successful_push(w: WatchedService, core: nuvio.core.Core, profile_id: i32, items: [WatchedItem])
+    needs { std.sys.Fs, std.sys.Clock } {
+    let latest: i64 = 0
+    for i in items { latest = std.num.max(latest, normalize_watched_marked_at_epoch_ms(i.marked_at_epoch_ms)) }
+    w.state.with { mut s =>
+        if s.profile_id != profile_id || items.len() == 0 { return }
+        let acknowledged = acknowledge_successful_watched_push(s.delta.items, s.delta.dirty_keys, items)
+        s.delta.dirty_keys = move acknowledged
+        s.last_successful_push_epoch_ms = std.num.max(s.last_successful_push_epoch_ms, latest)
+        save_watched_payload(core.storage, s.profile_id, payload_of(s))
+    }
+}
+
+// Sends marks to Nuvio Sync; a failure leaves them queued.
+pub fn WatchedService.push_marks(w: WatchedService, core: nuvio.core.Core, bridge: nuvio.bridge.Hub, profile_id: i32, items: [WatchedItem])
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let mine = not_server_items(items)
+    if mine.is_empty() || signed_in_user(core).is_none() { return }
+    try {
+        watched_push(core, profile_id, mine)?
+        w.record_successful_push(core, profile_id, mine)
+    } catch {
+        SyncError { message } => bridge.log(LOG_TAG, "Failed to push watched items to Nuvio Sync: $message")
+    }
+}
+
+fn WatchedService.settle_pending_deletes(w: WatchedService, core: nuvio.core.Core, profile_id: i32, items: [WatchedItem])
+    needs { std.sys.Fs, std.sys.Clock } {
+    w.state.with { mut s =>
+        if s.profile_id != profile_id { return }
+        for item in items { let _ = s.delta.pending_deletes.shift_remove(watched_key_of(item)) }
+        save_watched_payload(core.storage, s.profile_id, payload_of(s))
+    }
+}
+
+pub fn WatchedService.push_deletes(w: WatchedService, core: nuvio.core.Core, bridge: nuvio.bridge.Hub, profile_id: i32, items: [WatchedItem])
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let mine = not_server_items(items)
+    if mine.is_empty() || signed_in_user(core).is_none() { return }
+    try {
+        watched_delete(core, profile_id, mine)?
+        w.settle_pending_deletes(core, profile_id, mine)
+    } catch {
+        SyncError { message } => bridge.log(LOG_TAG, "Failed to push watched item delete: $message")
+    }
+}
+
+// Retries what an earlier push or delete could not send.
+pub fn WatchedService.push_pending(w: WatchedService, core: nuvio.core.Core, bridge: nuvio.bridge.Hub, profile_id: i32)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    w.ensure_loaded(core, profile_id)
+    if signed_in_user(core).is_none() { return }
+    let deletes: Vec<WatchedItem> = w.state.with { mut s => watched_item_list(s.delta.pending_deletes) }
+    w.push_deletes(core, bridge, profile_id, deletes)
+    let pending: Vec<WatchedItem> = w.state.with { mut s =>
+        let out: Vec<WatchedItem> = []
+        let keys = s.delta.items.keys_view()
+        for k in keys {
+            if s.delta.dirty_keys.contains(k) && s.delta.items.lookup(k) is .Some(item) { out.push(item.clone()) }
+        }
+        out
+    }
+    w.push_marks(core, bridge, profile_id, pending)
+}
+
+fn WatchedService.is_current(w: WatchedService, generation: i64) -> bool {
+    w.state.with { mut s => s.generation == generation }
+}
+
+// The whole history from the server, merged with unsent marks. False: the profile changed meanwhile.
+fn WatchedService.pull_snapshot(w: WatchedService, core: nuvio.core.Core, profile_id: i32, generation: i64, reset_delta: bool) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SyncError } {
+    let server = watched_pull(core, profile_id, WATCHED_ITEMS_PAGE_SIZE)?
+    w.state.with { mut s =>
+        if s.generation != generation { return false }
+        let remote: Vec<WatchedItem> = []
+        for item in server {
+            if !s.delta.is_pending_delete(watched_key_of(item), item.marked_at_epoch_ms) { remote.push(item.clone()) }
+        }
+        let local = watched_item_list(s.delta.items)
+        let merged = merge_watched_snapshot(remote, local, s.delta.dirty_keys, false)
+        s.delta.items = merged.items.clone()
+        s.delta.dirty_keys = merged.dirty_keys.clone()
+        s.has_loaded_remote = true
+        if reset_delta {
+            s.delta_cursor_event_id = 0
+            s.delta_initialized = false
+        }
+        save_watched_payload(core.storage, s.profile_id, payload_of(s))
+        true
+    }
+}
+
+fn WatchedService.refresh_snapshot(w: WatchedService, core: nuvio.core.Core, profile_id: i32, generation: i64) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SyncError } {
+    let cursor: Option<i64> = try { .Some(watched_delta_cursor(core, profile_id)?) } catch { SyncError { .. } => .None }
+    if !w.is_current(generation) { return false }
+    if !w.pull_snapshot(core, profile_id, generation, cursor.is_none())? || !w.is_current(generation) { return false }
+    if cursor is .Some(c) {
+        w.state.with { mut s =>
+            s.delta_cursor_event_id = c
+            s.delta_initialized = true
+            save_watched_payload(core.storage, s.profile_id, payload_of(s))
+        }
+    }
+    true
+}
+
+fn WatchedService.pull_delta(w: WatchedService, core: nuvio.core.Core, profile_id: i32, generation: i64) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SyncError } {
+    let (initialized, cursor) = w.state.with { mut s => (s.delta_initialized, s.delta_cursor_event_id) }
+    if !initialized { return w.refresh_snapshot(core, profile_id, generation)? }
+    let at: i64 = cursor
+    while (true) {
+        let events = watched_pull_delta(core, profile_id, at, WATCHED_ITEMS_PAGE_SIZE)?
+        if !w.is_current(generation) { return false }
+        if events.is_empty() { break }
+        for e in events { at = std.num.max(at, e.event_id) }
+        let reached = at
+        w.state.with { mut s =>
+            s.delta.apply_delta_events(events)
+            s.delta_cursor_event_id = reached
+            s.delta_initialized = true
+            save_watched_payload(core.storage, s.profile_id, payload_of(s))
+        }
+        if events.len() < WATCHED_ITEMS_PAGE_SIZE.to_u64() { break }
+    }
+    w.state.with { mut s => s.has_loaded_remote = true }
+    true
+}
+
+// Brings the history up to date from Nuvio Sync. `force` pulls everything again.
+pub fn WatchedService.refresh(w: WatchedService, core: nuvio.core.Core, bridge: nuvio.bridge.Hub, profile_id: i32, force: bool) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    w.ensure_loaded(core, profile_id)
+    // Without a Nuvio account the local history is the truth.
+    if signed_in_user(core).is_none() {
+        w.state.with { mut s => s.has_loaded_remote = true }
+        return true
+    }
+    let generation = w.state.with { mut s => s.generation }
+    try {
+        if force { w.refresh_snapshot(core, profile_id, generation)? } else { w.pull_delta(core, profile_id, generation)? }
+    } catch {
+        SyncError { message } => {
+            bridge.log(LOG_TAG, "Failed to refresh watched items from NUVIO_SYNC: $message")
+            false
+        }
+    }
+}

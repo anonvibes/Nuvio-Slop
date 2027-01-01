@@ -1,0 +1,161 @@
+namespace nuvio.watch
+
+// The Nuvio Sync calls of engine-rs/src/watch/sync.rs.
+
+@derive(std.Json)
+struct WatchedSyncItem {
+    content_id: str,
+    content_type: str,
+    title: str = "",
+    season: Option<i32> = .None,
+    episode: Option<i32> = .None,
+    watched_at: i64 = 0,
+}
+
+@derive(std.Json)
+struct WatchedDeleteKey {
+    content_id: str,
+    season: Option<i32> = .None,
+    episode: Option<i32> = .None,
+}
+
+pub struct SyncError { pub message: str }
+
+fn bad_answer() -> SyncError { SyncError { message: "the server answer could not be read" } }
+
+// Signed in with a real account (not anonymous).
+pub fn signed_in_user(core: nuvio.core.Core) -> Option<str> {
+    let .Some(session) = core.supabase.current_session() else { return .None }
+    let .Some(user) = session.user_json() else { return .None }
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(user)
+    let .Some(value) = parsed else { return .None }
+    if value.get_view("is_anonymous") is .Some(flag) && (flag.as_bool() ?? false) { return .None }
+    session.user_id()
+}
+
+pub fn sync_rpc(core: nuvio.core.Core, function: str, params: str) -> std.json.Value
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SyncError } {
+    match try core.supabase.rpc(function, params) {
+        .Ok(value) => value,
+        .Err(e) => fail SyncError { message: e.message() },
+    }
+}
+
+// `{"p_profile_id":N<extra>}`; `extra` starts with a comma when not empty.
+pub fn profile_params(profile_id: i32, extra: str) -> str { "{\"p_profile_id\":$profile_id$extra}" }
+
+// Adds the id of this installation, as every push and delete does.
+pub fn with_origin(core: nuvio.core.Core, params: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let .Some(id) = nuvio.account.current_client_id(core) else { return params.clone() }
+    let quoted = std.json.encode(id)
+    "${params[0..params.len() - 1]},\"${nuvio.account.ORIGIN_CLIENT_ID_PARAM}\":$quoted}"
+}
+
+// The RPC answers a bare number (or the number as text).
+pub fn decode_long(value: std.json.Value) -> i64 fails { SyncError } {
+    if value.as_i64() is .Some(n) { return n }
+    let text: str = (value.as_str() ?? "").trim().clone()
+    let parsed: Option<i64> = try std.text.parse_i64(text)
+    let .Some(n) = move parsed else { fail SyncError { message: "unexpected delta cursor answer" } }
+    n
+}
+
+pub fn watched_delta_cursor(core: nuvio.core.Core, profile_id: i32) -> i64
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SyncError } {
+    decode_long(sync_rpc(core, "sync_get_watched_items_delta_cursor", profile_params(profile_id, ""))?)?
+}
+
+pub fn watched_pull_delta(core: nuvio.core.Core, profile_id: i32, since: i64, limit: i32) -> Vec<WatchedDeltaEvent>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SyncError } {
+    let value = sync_rpc(core, "sync_pull_watched_items_delta",
+        profile_params(profile_id, ",\"p_since_event_id\":$since,\"p_limit\":$limit"))?
+    let text = value.encode()
+    try { std.json.decode<Vec<WatchedDeltaEvent>>(text)? } catch { std.json.Bad { .. } => fail bad_answer() }
+}
+
+pub fn watched_pull(core: nuvio.core.Core, profile_id: i32, page_size: i32) -> Vec<WatchedItem>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SyncError } {
+    let out: Vec<WatchedItem> = []
+    let page: i32 = 1
+    while (true) {
+        let value = sync_rpc(core, "sync_pull_watched_items",
+            profile_params(profile_id, ",\"p_page\":$page,\"p_page_size\":$page_size"))?
+        let text = value.encode()
+        let rows: Vec<WatchedSyncItem> = try { std.json.decode<Vec<WatchedSyncItem>>(text)? } catch {
+            std.json.Bad { .. } => fail bad_answer()
+        }
+        for s in rows {
+            out.push(WatchedItem {
+                id: s.content_id.clone(),
+                type_: s.content_type.clone(),
+                name: s.title.clone(),
+                season: s.season,
+                episode: s.episode,
+                marked_at_epoch_ms: normalize_watched_marked_at_epoch_ms(s.watched_at),
+            })
+        }
+        if rows.len() < page_size.to_u64() { break }
+        page += 1
+    }
+    out
+}
+
+pub fn watched_push_params(profile_id: i32, items: [WatchedItem]) -> str {
+    let rows: Vec<WatchedSyncItem> = []
+    for i in items {
+        rows.push(WatchedSyncItem {
+            content_id: i.id.clone(),
+            content_type: i.type_.clone(),
+            title: i.name.clone(),
+            season: i.season,
+            episode: i.episode,
+            watched_at: normalize_watched_marked_at_epoch_ms(i.marked_at_epoch_ms),
+        })
+    }
+    profile_params(profile_id, ",\"p_items\":${std.json.encode(rows)}")
+}
+
+pub fn watched_delete_params(profile_id: i32, items: [WatchedItem]) -> str {
+    let keys: Vec<WatchedDeleteKey> = []
+    for i in items {
+        keys.push(WatchedDeleteKey { content_id: i.id.clone(), season: i.season, episode: i.episode })
+    }
+    profile_params(profile_id, ",\"p_keys\":${std.json.encode(keys)}")
+}
+
+pub fn watched_push(core: nuvio.core.Core, profile_id: i32, items: [WatchedItem])
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SyncError } {
+    let params = with_origin(core, watched_push_params(profile_id, items))
+    let _ = sync_rpc(core, "sync_push_watched_items", params)?
+}
+
+pub fn watched_delete(core: nuvio.core.Core, profile_id: i32, items: [WatchedItem])
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SyncError } {
+    let params = with_origin(core, watched_delete_params(profile_id, items))
+    let _ = sync_rpc(core, "sync_delete_watched_items", params)?
+}
+
+// ---- Watch progress --------------------------------------------------------------------------
+
+pub fn progress_delta_cursor(core: nuvio.core.Core, profile_id: i32) -> i64
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SyncError } {
+    decode_long(sync_rpc(core, "sync_get_watch_progress_delta_cursor", profile_params(profile_id, ""))?)?
+}
+
+pub fn progress_pull_delta(core: nuvio.core.Core, profile_id: i32, since: i64, limit: i32) -> Vec<ProgressDeltaEvent>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SyncError } {
+    let value = sync_rpc(core, "sync_pull_watch_progress_delta",
+        profile_params(profile_id, ",\"p_since_event_id\":$since,\"p_limit\":$limit"))?
+    let text = value.encode()
+    try { std.json.decode<Vec<ProgressDeltaEvent>>(text)? } catch { std.json.Bad { .. } => fail bad_answer() }
+}
+
+pub fn progress_pull(core: nuvio.core.Core, profile_id: i32, since: Option<i64>, limit: Option<i32>) -> Vec<ProgressSyncRecord>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { SyncError } {
+    let extra: str = ""
+    if since is .Some(s) { extra = ",\"p_since_last_watched\":$s" }
+    if limit is .Some(l) { extra = "$extra,\"p_limit\":$l" }
+    let value = sync_rpc(core, "sync_pull_watch_progress", profile_params(profile_id, extra))?
+    let text = value.encode()
+    try { std.json.decode<Vec<ProgressSyncRecord>>(text)? } catch { std.json.Bad { .. } => fail bad_answer() }
+}
