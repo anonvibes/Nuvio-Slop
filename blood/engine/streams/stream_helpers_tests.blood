@@ -1,0 +1,211 @@
+namespace nuvio.streams
+
+fn parsed_from(streams: str) -> Vec<StreamItem> {
+    let payload = "{\"streams\":$streams}"
+    let r: Option<Vec<StreamItem>> = try parse_streams(payload, "Addon", "addon.id", .None)
+    let empty: Vec<StreamItem> = []
+    r ?? empty
+}
+
+fn parsed_one(stream: str) -> StreamItem {
+    let all = parsed_from("[$stream]")
+    assert all.len() == 1
+    all[0].clone()
+}
+
+fn helper_text_is(value: Option<str>, want: str) -> bool {
+    match value {
+        .Some(v) => v == want,
+        .None => false,
+    }
+}
+
+fn header_of(map: Option<std.BTreeMap<str, str>>, name: str) -> str {
+    match map {
+        .Some(m) => m.get_cloned(name) ?? "",
+        .None => "",
+    }
+}
+
+fn expiring_url(url: str) -> bool { has_likely_expiring_playback_credentials(url) }
+
+test "expiring credentials are told from format hints" {
+    assert expiring_url("https://example.invalid/playlist/1234.m3u8?token=abc&expires=1234")
+    assert expiring_url("https://example.invalid/proxy?ext=m3u8&t=abc")
+    assert expiring_url("https://example.invalid/video.mp4?expiresIn=300&signature=sig")
+    assert !expiring_url("https://example.invalid/proxy?ext=m3u8")
+    assert !expiring_url("https://example.invalid/video.mp4?quality=1080p&format=mp4")
+    assert !expiring_url("https://example.invalid/video.mkv?api_key=static")
+}
+
+test "one odd field does not drop the addons streams" {
+    let parsed = parsed_from(r#"[{"url":"https://example.invalid/a.mp4","title":["x"]},{"url":"https://example.invalid/b.mp4","name":"ok"}]"#)
+    assert parsed.len() == 2
+}
+
+test "binge group and not web ready follow the hints and headers" {
+    let hinted = parsed_one(r#"{"url":"https://example.invalid/video.mp4","name":"1080p","behaviorHints":{"bingeGroup":"addon-1080p","notWebReady":true}}"#)
+    assert helper_text_is(hinted.behavior_hints.binge_group, "addon-1080p")
+    assert hinted.behavior_hints.not_web_ready
+
+    let proxied = parsed_one(r#"{"url":"https://example.invalid/video.m3u8","name":"Proxy stream","behaviorHints":{"proxyHeaders":{"request":{"User-Agent":"Stremio"}}}}"#)
+    assert proxied.behavior_hints.not_web_ready
+    let request: Option<std.BTreeMap<str, str>> = match proxied.behavior_hints.proxy_headers {
+        .Some(h) => h.request.clone(),
+        .None => .None,
+    }
+    assert header_of(request, "User-Agent") == "Stremio"
+
+    assert !parsed_one(r#"{"url":"https://example.invalid/video.mp4","name":"Direct"}"#).behavior_hints.not_web_ready
+
+    let answered = parsed_one(r#"{"url":"https://example.invalid/video.mp4","behaviorHints":{"proxyHeaders":{"response":{"content-type":"video/mp4","x-test":"ok"}}}}"#)
+    let response: Option<std.BTreeMap<str, str>> = match answered.behavior_hints.proxy_headers {
+        .Some(h) => h.response.clone(),
+        .None => .None,
+    }
+    assert header_of(response, "content-type") == "video/mp4"
+    assert header_of(response, "x-test") == "ok"
+}
+
+test "client resolve metadata is kept without a direct url" {
+    let stream = parsed_one(r#"{"name":"Instant","clientResolve":{"type":"debrid","infoHash":"abc123","fileIdx":4,"sources":["udp://tracker.invalid"],"torrentName":"Movie Pack","filename":"Movie.2024.2160p.mkv","service":"torbox","isCached":true,"stream":{"raw":{"size":1610612736,"indexer":"Indexer","parsed":{"parsed_title":"Movie","year":2024,"resolution":"2160p","hdr":["DV"],"audio":["Atmos"],"episodes":[1,2],"bit_depth":"10bit"}}}}}"#)
+    assert stream.is_direct_debrid_stream()
+    assert !stream.is_torrent_stream()
+    let .Some(resolve) = stream.client_resolve else {
+        assert false
+        return
+    }
+    assert helper_text_is(resolve.info_hash, "abc123")
+    assert resolve.file_idx == .Some(4)
+    assert resolve.sources.len() == 1 && resolve.sources[0] == "udp://tracker.invalid"
+    let .Some(inner) = resolve.stream else {
+        assert false
+        return
+    }
+    let .Some(raw) = inner.raw else {
+        assert false
+        return
+    }
+    assert raw.size == .Some(1610612736)
+    let .Some(parsed) = raw.parsed else {
+        assert false
+        return
+    }
+    assert helper_text_is(parsed.resolution, "2160p")
+    assert parsed.episodes.len() == 2 && parsed.episodes[0] == 1 && parsed.episodes[1] == 2
+}
+
+test "subtitles are kept and invalid entries skipped" {
+    let parsed = parsed_from(r#"[{"url":"https://example.invalid/video.m3u8","subtitles":[{"url":"https://example.invalid/episode.srt","lang":"eng","label":"Synced English"},null,{"url":{}},{"url":" "},{"url":"https://example.invalid/unknown.vtt"}]},{"url":"https://example.invalid/another-video.mp4"}]"#)
+    let subtitles = parsed[0].external_subtitles.clone()
+    assert subtitles.len() == 2
+    assert subtitles[0].url == "https://example.invalid/episode.srt" && subtitles[0].language == "eng"
+    assert helper_text_is(subtitles[0].name, "Synced English")
+    assert subtitles[1].url == "https://example.invalid/unknown.vtt" && subtitles[1].language == "und"
+    assert subtitles[1].name.is_none()
+    assert parsed[1].external_subtitles.is_empty()
+}
+
+test "parsed torrent and external streams are classified" {
+    let hash = "0123456789abcdef0123456789abcdef01234567"
+    let torrent = parsed_one("{\"url\":\"torrent://$hash\",\"name\":\"1080p\"}")
+    assert torrent.is_torrent_stream()
+    assert torrent.playable_direct_url().is_none()
+    assert helper_text_is(torrent.p2p_info_hash(), hash)
+
+    let page = "https://megogo.net/ua/search-extended?query=Barbie"
+    let external = parsed_one("{\"externalUrl\":\"$page\",\"name\":\"Watch on Megogo\"}")
+    assert external.playable_direct_url().is_none()
+    assert helper_text_is(external.external_open_url(), page)
+    assert external.should_open_externally()
+    assert external.is_selectable_for_playback(false)
+}
+
+test "stream type is normalized" {
+    let typed = parsed_one(r#"{"url":"https://cdn.example.invalid/playlist?token=abc","type":" HLS "}"#)
+    assert helper_text_is(typed.stream_type, "hls")
+    assert parsed_one(r#"{"url":"https://example.invalid/video.mp4"}"#).stream_type.is_none()
+    assert helper_text_is(normalize_stream_type(.Some(" Hls ")), "hls")
+    assert helper_text_is(normalize_stream_type(.Some("DASH")), "dash")
+    assert normalize_stream_type(.Some("   ")).is_none()
+    assert normalize_stream_type(.Some("")).is_none()
+    assert normalize_stream_type(.None).is_none()
+}
+
+test "youtube only streams are kept and blank ids dropped" {
+    let stream = parsed_one(r#"{"ytId":"dQw4w9WgXcQ","name":"YouTube"}"#)
+    assert helper_text_is(stream.yt_id, "dQw4w9WgXcQ")
+    assert helper_text_is(stream.you_tube_id_to_resolve(), "dQw4w9WgXcQ")
+    assert helper_text_is(stream.name, "YouTube")
+    assert stream.url.is_none()
+    assert stream.is_selectable_for_playback(false)
+
+    let parsed = parsed_from(r#"[{"ytId":"  dQw4w9WgXcQ "},{"ytId":"   "},{"ytId":""}]"#)
+    assert parsed.len() == 1 && helper_text_is(parsed[0].yt_id, "dQw4w9WgXcQ")
+
+    let direct = parsed_one(r#"{"url":"https://example.invalid/video.mp4","ytId":"dQw4w9WgXcQ"}"#)
+    assert helper_text_is(direct.yt_id, "dQw4w9WgXcQ")
+    assert direct.you_tube_id_to_resolve().is_none()
+    assert helper_text_is(direct.playable_direct_url(), "https://example.invalid/video.mp4")
+}
+
+// The tests below cover behaviour the Rust file has no test of its own for.
+
+test "a payload that is not an object is refused" {
+    let r: Option<Vec<StreamItem>> = try parse_streams("[]", "a", "b", .None)
+    assert r.is_none()
+}
+
+test "clear keys are read from every shape and written as hex" {
+    let hex = "00112233445566778899aabbccddeeff"
+    let keyed = parsed_one(r#"{"url":"https://example.invalid/a.mpd","behaviorHints":{"clearKeys":{"00112233-4455-6677-8899-aabbccddeeff":"ABEiM0RVZneImaq7zN3u_w"}}}"#)
+    assert helper_text_is(keyed.behavior_hints.clear_keys, "$hex:$hex")
+    let listed = parsed_one(r#"{"url":"https://example.invalid/a.mpd","behaviorHints":{"clearKeys":[{"kid":"ABEiM0RVZneImaq7zN3u/w==","k":"00112233445566778899AABBCCDDEEFF"}]}}"#)
+    assert helper_text_is(listed.behavior_hints.clear_keys, "$hex:$hex")
+    let joined = parsed_one("{\"url\":\"u\",\"behaviorHints\":{\"clearKeys\":\"$hex:$hex;bad;$hex:$hex\"}}")
+    assert helper_text_is(joined.behavior_hints.clear_keys, "$hex:$hex")
+    assert parsed_one(r#"{"url":"u","behaviorHints":{"clearKeys":"nonsense"}}"#).behavior_hints.clear_keys.is_none()
+}
+
+fn titled(title: str) -> StreamItem {
+    StreamItem { title: .Some(title.clone()), addon_name: "a", addon_id: "b" }
+}
+
+test "streams for another title go last" {
+    let other: StreamItem = titled("Breaking.Point.2020.1080p.WEB-DL")
+    let wanted = titled("The.Big.Show.S01E02.2160p")
+    let list: Vec<StreamItem> = [other.clone(), wanted.clone()]
+    let ordered = order_by_title(list, .Some("The Big Show"), true)
+    assert ordered.len() == 2 && ordered[0] == wanted && ordered[1] == other
+    assert is_title_deprioritized(other, list, .Some("The Big Show"), true)
+    assert !is_title_deprioritized(wanted, list, .Some("The Big Show"), true)
+    let untouched = order_by_title(list, .Some("The Big Show"), false)
+    assert untouched[0] == other
+}
+
+test "the next episode keeps the release name" {
+    assert next_filename("Show.S01E09.1080p.mkv", .None, 10) == "Show.S01E10.1080p.mkv"
+    assert next_filename("Show.S01E09.mkv", .Some(2), 1) == "Show.S02E01.mkv"
+    assert next_filename("Show 1x09.mkv", .None, 10) == "Show 1x10.mkv"
+    assert next_filename("Show EP 009.mkv", .None, 10) == "Show EP 010.mkv"
+    assert next_filename("Movie.mkv", .None, 2) == "Movie.mkv"
+    assert filename_matches(.Some("A.MKV"), .Some("a.mkv"))
+    assert !filename_matches(.Some(" "), .Some(" "))
+}
+
+test "a youtube stream gets a watch page or the extracted address" {
+    let stream = parsed_one(r#"{"ytId":"abc"}"#)
+    let outside = resolve_youtube_stream(stream, false) { u => .None }
+    let .Some(page) = outside else {
+        assert false
+        return
+    }
+    assert helper_text_is(page.external_url, "https://www.youtube.com/watch?v=abc")
+    let inside = resolve_youtube_stream(stream, true) { u => .Some(" https://cdn.example.invalid/v ") }
+    let .Some(direct) = inside else {
+        assert false
+        return
+    }
+    assert helper_text_is(direct.url, "https://cdn.example.invalid/v")
+    assert resolve_youtube_stream(stream, true) { u => .Some("  ") }.is_none()
+}

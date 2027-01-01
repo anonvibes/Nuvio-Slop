@@ -1,0 +1,656 @@
+namespace nuvio.streams
+
+// Port of stream_helpers.rs: StreamParser, StreamTitlePreference, StreamClearKeys,
+// PlaybackUrlCredentials, FilenameEpisodeMatcher, YouTubeStreamResolver.
+
+pub struct NotAnObject {}
+
+priv fn field_int_list(obj: std.json.Value, name: str) -> Vec<i32> {
+    let out: Vec<i32> = []
+    for element in nuvio.content.json_array(obj, name) {
+        if nuvio.content.content(element) is .Some(text) {
+            if nuvio.content.parse_i32(text) is .Some(n) { out.push(n) }
+        }
+    }
+    out
+}
+
+/// A string field that is a real JSON string with something in it.
+priv fn string_only(obj: std.json.Value, name: str) -> Option<str> {
+    let .Some(found) = obj.get_view(name) else { return .None }
+    match found {
+        .Str { value } => {
+            let t = nuvio.content.uni_trim(value)
+            if t.is_empty() { .None } else { .Some(t.clone()) }
+        },
+        .Null | .Bool { .. } | .Number { .. } | .List { .. } | .Object { .. } => .None,
+    }
+}
+
+priv fn trimmed_field(obj: std.json.Value, name: str) -> Option<str> {
+    trimmed_opt(nuvio.content.json_string(obj, name))
+}
+
+/// Kotlin `object StreamParser`.
+pub fn parse_streams(payload: str, addon_name: str, addon_id: str, addon_logo: Option<str>) -> Vec<StreamItem>
+    fails { std.json.Bad, NotAnObject }
+{
+    let root = std.json.decode<std.json.Value>(payload)?
+    if !root.is_object() { fail NotAnObject {} }
+    let out: Vec<StreamItem> = []
+    for element in nuvio.content.json_array(root, "streams") {
+        if parse_stream(element, addon_name, addon_id, addon_logo) is .Some(item) { out.push(item.clone()) }
+    }
+    out
+}
+
+priv fn parse_stream(obj: std.json.Value, addon_name: str, addon_id: str, addon_logo: Option<str>) -> Option<StreamItem> {
+    if !obj.is_object() { return .None }
+    let url = nuvio.content.json_string(obj, "url")
+    let info_hash = nuvio.content.json_string(obj, "infoHash")
+    let external_url = nuvio.content.json_string(obj, "externalUrl")
+    let yt_id = trimmed_field(obj, "ytId")
+    let client_resolve: Option<StreamClientResolve> = match object_field(obj, "clientResolve") {
+        .Some(o) => .Some(to_client_resolve(o)),
+        .None => .None,
+    }
+    let nzb_url = trimmed_field(obj, "nzbUrl")
+    if url.is_none() && info_hash.is_none() && external_url.is_none() && yt_id.is_none()
+        && client_resolve.is_none() && nzb_url.is_none()
+    {
+        return .None
+    }
+    let empty = std.json.Value.Null
+    let hints: std.json.Value = object_field(obj, "behaviorHints") ?? empty
+    let proxy_headers: Option<StreamProxyHeaders> = match object_field(hints, "proxyHeaders") {
+        .Some(o) => to_proxy_headers(o),
+        .None => .None,
+    }
+    let not_web_ready: bool = (nuvio.content.json_boolean(hints, "notWebReady") ?? false) || proxy_headers.is_some()
+    let clear_keys: Option<str> = match hints.get_view("clearKeys") {
+        .Some(v) => to_stream_clear_keys(v),
+        .None => .None,
+    }
+    let description = nuvio.content.json_string(obj, "description")
+    let title = nuvio.content.json_string(obj, "title")
+    let shown: Option<str> = if description.is_some() { description.clone() } else { title.clone() }
+    .Some(StreamItem {
+        name: nuvio.content.json_string(obj, "name"),
+        title,
+        description: shown,
+        url,
+        info_hash,
+        file_idx: nuvio.content.json_int(obj, "fileIdx"),
+        external_url,
+        yt_id,
+        sources: nuvio.content.json_string_list(obj, "sources"),
+        addon_name: addon_name.clone(),
+        addon_id: addon_id.clone(),
+        addon_logo: addon_logo.clone(),
+        stream_type: normalize_stream_type(nuvio.content.json_string(obj, "type")),
+        behavior_hints: StreamBehaviorHints {
+            binge_group: nuvio.content.json_string(hints, "bingeGroup"),
+            not_web_ready,
+            video_hash: nuvio.content.json_string(hints, "videoHash"),
+            video_size: nuvio.content.json_long(hints, "videoSize"),
+            filename: nuvio.content.json_string(hints, "filename"),
+            proxy_headers,
+            clear_keys,
+        },
+        client_resolve,
+        external_subtitles: stream_subtitles(obj),
+        nzb_url,
+        file_must_include: nuvio.content.json_string(obj, "fileMustInclude"),
+    })
+}
+
+/// Kotlin `JsonObject.subtitles()`.
+pub fn stream_subtitles(obj: std.json.Value) -> Vec<StreamSubtitle> {
+    let out: Vec<StreamSubtitle> = []
+    for sub in nuvio.content.json_array(obj, "subtitles") {
+        if !sub.is_object() { continue }
+        let .Some(url) = string_only(sub, "url") else { continue }
+        let language: str = string_only(sub, "lang") ?? (string_only(sub, "language") ?? "und")
+        let label = string_only(sub, "label")
+        let name: Option<str> = if label.is_some() { label.clone() } else { string_only(sub, "name") }
+        out.push(StreamSubtitle { url: url.clone(), language, name })
+    }
+    out
+}
+
+priv fn to_client_resolve(o: std.json.Value) -> StreamClientResolve {
+    let stream: Option<StreamClientResolveStream> = match object_field(o, "stream") {
+        .Some(s) => {
+            let raw: Option<StreamClientResolveRaw> = match object_field(s, "raw") {
+                .Some(r) => .Some(to_resolve_raw(r)),
+                .None => .None,
+            }
+            .Some(StreamClientResolveStream { raw })
+        },
+        .None => .None,
+    }
+    StreamClientResolve {
+        type_: nuvio.content.json_string(o, "type"),
+        info_hash: nuvio.content.json_string(o, "infoHash"),
+        file_idx: nuvio.content.json_int(o, "fileIdx"),
+        magnet_uri: nuvio.content.json_string(o, "magnetUri"),
+        sources: nuvio.content.json_string_list(o, "sources"),
+        torrent_name: nuvio.content.json_string(o, "torrentName"),
+        filename: nuvio.content.json_string(o, "filename"),
+        media_type: nuvio.content.json_string(o, "mediaType"),
+        media_id: nuvio.content.json_string(o, "mediaId"),
+        media_only_id: nuvio.content.json_string(o, "mediaOnlyId"),
+        title: nuvio.content.json_string(o, "title"),
+        season: nuvio.content.json_int(o, "season"),
+        episode: nuvio.content.json_int(o, "episode"),
+        service: nuvio.content.json_string(o, "service"),
+        service_index: nuvio.content.json_int(o, "serviceIndex"),
+        service_extension: nuvio.content.json_string(o, "serviceExtension"),
+        is_cached: nuvio.content.json_boolean(o, "isCached"),
+        stream,
+    }
+}
+
+priv fn to_resolve_raw(o: std.json.Value) -> StreamClientResolveRaw {
+    let parsed: Option<StreamClientResolveParsed> = match object_field(o, "parsed") {
+        .Some(p) => .Some(to_resolve_parsed(p)),
+        .None => .None,
+    }
+    StreamClientResolveRaw {
+        torrent_name: nuvio.content.json_string(o, "torrentName"),
+        filename: nuvio.content.json_string(o, "filename"),
+        size: nuvio.content.json_long(o, "size"),
+        folder_size: nuvio.content.json_long(o, "folderSize"),
+        tracker: nuvio.content.json_string(o, "tracker"),
+        indexer: nuvio.content.json_string(o, "indexer"),
+        network: nuvio.content.json_string(o, "network"),
+        parsed,
+    }
+}
+
+priv fn to_resolve_parsed(o: std.json.Value) -> StreamClientResolveParsed {
+    StreamClientResolveParsed {
+        raw_title: nuvio.content.json_string(o, "raw_title"),
+        parsed_title: nuvio.content.json_string(o, "parsed_title"),
+        year: nuvio.content.json_int(o, "year"),
+        resolution: nuvio.content.json_string(o, "resolution"),
+        seasons: field_int_list(o, "seasons"),
+        episodes: field_int_list(o, "episodes"),
+        quality: nuvio.content.json_string(o, "quality"),
+        hdr: nuvio.content.json_string_list(o, "hdr"),
+        codec: nuvio.content.json_string(o, "codec"),
+        audio: nuvio.content.json_string_list(o, "audio"),
+        channels: nuvio.content.json_string_list(o, "channels"),
+        languages: nuvio.content.json_string_list(o, "languages"),
+        group: nuvio.content.json_string(o, "group"),
+        network: nuvio.content.json_string(o, "network"),
+        edition: nuvio.content.json_string(o, "edition"),
+        duration: nuvio.content.json_long(o, "duration"),
+        bit_depth: nuvio.content.json_string(o, "bit_depth"),
+        extended: nuvio.content.json_boolean(o, "extended"),
+        theatrical: nuvio.content.json_boolean(o, "theatrical"),
+        remastered: nuvio.content.json_boolean(o, "remastered"),
+        unrated: nuvio.content.json_boolean(o, "unrated"),
+    }
+}
+
+priv fn header_map(obj: std.json.Value, name: str) -> Option<std.BTreeMap<str, str>> {
+    let .Some(found) = object_field(obj, name) else { return .None }
+    let out: std.BTreeMap<str, str> = std.BTreeMap.new()
+    match found {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if nuvio.content.content(values.get(i)) is .Some(s) && !nuvio.content.is_blank(s) {
+                    out.insert(keys.get(i).clone(), s.clone())
+                }
+            }
+        },
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .List { .. } => {},
+    }
+    if out.is_empty() { return .None }
+    .Some(out)
+}
+
+/// Kotlin `JsonObject.toProxyHeaders()`.
+pub fn to_proxy_headers(obj: std.json.Value) -> Option<StreamProxyHeaders> {
+    let request = header_map(obj, "request")
+    let response = header_map(obj, "response")
+    if request.is_none() && response.is_none() { return .None }
+    .Some(StreamProxyHeaders { request, response })
+}
+
+/// Kotlin `JsonElement?.toStreamClearKeys()`. The keys are secret: never log them.
+pub fn to_stream_clear_keys(element: std.json.Value) -> Option<str> {
+    let out: Vec<str> = []
+    match element {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let key: str = nuvio.content.content(values.get(i)) ?? ""
+                push_clear_key(mut out, keys.get(i), key)
+            }
+        },
+        .List { items } => {
+            for i in 0..items.len() {
+                let o = items.get(i)
+                if !o.is_object() { continue }
+                let kid: str = nuvio.content.json_string(o, "kid") ?? ""
+                let key: str = nuvio.content.json_string(o, "k") ?? ""
+                push_clear_key(mut out, kid, key)
+            }
+        },
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } => {
+            let text: str = nuvio.content.content(element) ?? ""
+            for chunk in text.split(",") {
+                for part in chunk.split(";") {
+                    let colon = byte_index(part, ':', 0)
+                    if colon == part.len() { continue }
+                    push_clear_key(mut out, part[0..colon], part[colon + 1..part.len()])
+                }
+            }
+        },
+    }
+    if out.is_empty() { return .None }
+    .Some(std.text.join(out, ","))
+}
+
+priv fn push_clear_key(mut out: Vec<str>, kid: str, key: str) {
+    let .Some(k) = clear_key_hex(kid) else { return }
+    let .Some(v) = clear_key_hex(key) else { return }
+    let pair = "$k:$v"
+    if !out.contains(pair) { out.push(pair) }
+}
+
+priv fn base64url_value(b: u8) -> Option<u64> {
+    if b >= 'A' && b <= 'Z' { return .Some((b - 'A').to_u64()) }
+    if b >= 'a' && b <= 'z' { return .Some((b - 'a').to_u64() + 26) }
+    if b >= '0' && b <= '9' { return .Some((b - '0').to_u64() + 52) }
+    if b == '-' || b == '+' { return .Some(62) }
+    if b == '_' || b == '/' { return .Some(63) }
+    .None
+}
+
+/// A 16 byte key written as 32 hex digits (dashes allowed) or as base64, returned as lower case hex.
+priv fn clear_key_hex(value: str) -> Option<str> {
+    let text = nuvio.content.uni_trim(value)
+    let hex_text = text.replace("-", "")
+    if hex_text.len() == 32 {
+        let all = true
+        for i in 0..hex_text.len() {
+            if !std.text.is_ascii_hexdigit(hex_text.byte(i)) { all = false }
+        }
+        if all { return .Some(std.text.ascii_lower_str(hex_text)) }
+    }
+    // 16 bytes are 22 base64 characters, with no padding or exactly "==".
+    if text.len() != 22 && !(text.len() == 24 && text.ends_with("==")) { return .None }
+    let digits = "0123456789abcdef"
+    let out = ""
+    let bits: u64 = 0
+    let count: u64 = 0
+    for i in 0..22u64 {
+        let .Some(v) = base64url_value(text.byte(i)) else { return .None }
+        bits = (bits << 6 | v) & 0xFFFFFF
+        count += 6
+        if count >= 8 {
+            count -= 8
+            let byte = (bits >> count) & 255
+            let high = byte >> 4
+            let low = byte & 15
+            out.push(digits[high..high + 1])
+            out.push(digits[low..low + 1])
+        }
+    }
+    // The spare bits of the last character must be zero.
+    if bits & 15 != 0 { return .None }
+    .Some(out)
+}
+
+priv fn is_credential_key(key: str) -> bool {
+    match key {
+        "accesskey" | "accesssig" | "auth" | "authkey" | "authsig" | "e" | "exp" | "expiration" | "expire"
+            | "hmac" | "jwt" | "keypairid" | "policy" | "sig" | "signed" | "st" | "t" => true,
+        _ => false,
+    }
+}
+
+priv fn has_credential_fragment(key: str) -> bool {
+    key.contains("token") || key.contains("signature") || key.contains("expires") || key.contains("expiry")
+}
+
+/// Kotlin `String.hasLikelyExpiringPlaybackCredentials()`.
+pub fn has_likely_expiring_playback_credentials(url: str) -> bool {
+    let mark = byte_index(url, '?', 0)
+    if mark == url.len() { return false }
+    let rest = url[mark + 1..url.len()]
+    let query = rest[0..byte_index(rest, '#', 0)].clone()
+    if nuvio.content.is_blank(query) { return false }
+    for chunk in query.split("&") {
+        for parameter in chunk.split(";") {
+            let equals = byte_index(parameter, '=', 0)
+            if equals == parameter.len() { continue }
+            let raw = std.text.lower(nuvio.content.uni_trim(parameter[0..equals]))
+            if raw.is_empty() { continue }
+            let compact = raw.replace("-", "").replace("_", "").replace(".", "")
+            if is_credential_key(raw) || is_credential_key(compact)
+                || has_credential_fragment(raw) || has_credential_fragment(compact)
+            {
+                return true
+            }
+        }
+    }
+    false
+}
+
+@derive(Copy, Eq)
+pub enum TitleMatch { Matching, Unknown, Mismatch }
+
+/// The patterns of title matching, compiled once per ordering.
+pub struct TitleRules {
+    release_suffix: regex.Matcher,
+    year: regex.Matcher,
+    marks: regex.Matcher,
+    not_word: regex.Matcher,
+}
+
+/// A pattern with Rust `regex` meaning: `\d`, `\w` and `\b` are Unicode aware.
+pub fn unicode_regex(pattern: str) -> regex.Matcher fails { regex.Refused } {
+    regex.Matcher.compile(pattern, regex.CompileOptions { ucp: true, budget: .Runtime })?
+}
+
+pub fn title_rules() -> TitleRules fails { regex.Refused } {
+    TitleRules {
+        release_suffix: unicode_regex(r"(?i)\b(?:s\d{1,3}(?:e\d{1,3})?|e\d{1,3}|\d{1,2}x\d{1,3}|season\s+\d{1,3}|(?:480|576|720|1080|2160)p|4k|bluray|blu[ -]ray|web[ -]?(?:dl|rip)|hdtv|dvdrip|remux|[xh][ .-]?26[45]|hevc|avc|aac)\b.*")?,
+        year: unicode_regex(r"\b(?:19|20)\d{2}\b")?,
+        marks: unicode_regex(r"\p{M}+")?,
+        not_word: unicode_regex(r"[^\p{L}\p{N}]+")?,
+    }
+}
+
+/// `replace_all` with a plain replacement text.
+priv fn replace_matches(m: regex.Matcher, text: str, with: str) -> str {
+    let out = ""
+    let done: u64 = 0
+    let spans = regex.find_all(m, text)
+    for i in 0..spans.len() {
+        let span = spans.get(i)
+        out.push(text[done..span.lo])
+        out.push(with)
+        done = span.hi
+    }
+    out.push(text[done..text.len()])
+    out
+}
+
+priv fn fold_accents(value: str) -> str {
+    let out = ""
+    for c in std.text.lower(value).chars() {
+        let u: u32 = c
+        if (u >= 0xE0 && u <= 0xE5) || u == 0x101 {
+            out.push("a")
+        } else if (u >= 0xE8 && u <= 0xEB) || u == 0x113 {
+            out.push("e")
+        } else if (u >= 0xEC && u <= 0xEF) || u == 0x12B {
+            out.push("i")
+        } else if (u >= 0xF2 && u <= 0xF6) || u == 0x14D {
+            out.push("o")
+        } else if (u >= 0xF9 && u <= 0xFC) || u == 0x16B {
+            out.push("u")
+        } else if u == 0xE7 {
+            out.push("c")
+        } else if u == 0xF1 {
+            out.push("n")
+        } else {
+            std.text.push_char(mut out, c)
+        }
+    }
+    out
+}
+
+priv fn is_ignored_token(t: str) -> bool {
+    match t {
+        "the" | "a" | "an" | "of" | "and" | "in" | "on" | "to" => true,
+        _ => false,
+    }
+}
+
+priv fn has_letter(text: str) -> bool {
+    for c in text.chars() {
+        if std.text.is_alphabetic(c) { return true }
+    }
+    false
+}
+
+priv fn char_count(text: str) -> u64 {
+    let n: u64 = 0
+    for c in text.chars() {
+        n += 1
+    }
+    n
+}
+
+/// Distinct title words in their order (Kotlin's set keeps insertion order).
+priv fn title_tokens(rules: TitleRules, value: str, release: bool) -> Vec<str> {
+    let folded = fold_accents(value)
+    let normalized = replace_matches(rules.marks, folded, "").replace(".", " ").replace("_", " ")
+    let trimmed: str = if release { replace_matches(rules.release_suffix, normalized, " ") } else { normalized.clone() }
+    let cleaned = replace_matches(rules.year, trimmed, " ")
+    let separated = replace_matches(rules.not_word, cleaned, " ")
+    let out: Vec<str> = []
+    for t in separated.split(" ") {
+        if !nuvio.content.is_blank(t) && !is_ignored_token(t) && has_letter(t) && !out.contains(t) {
+            out.push(t.clone())
+        }
+    }
+    out
+}
+
+priv fn weak_title(expected: Vec<str>) -> bool {
+    expected.is_empty() || (expected.len() == 1 && char_count(expected[0]) < 4)
+}
+
+priv fn present_text(value: Option<str>) -> Option<str> {
+    if is_blank_opt(value) { return .None }
+    value.clone()
+}
+
+priv fn first_line(text: Option<str>, prefix: str) -> Option<str> {
+    let .Some(t) = text else { return .None }
+    for line in t.lines() {
+        if !nuvio.content.is_blank(line) && nuvio.content.uni_trim(line).starts_with(prefix) {
+            return .Some(line.clone())
+        }
+    }
+    .None
+}
+
+/// The name a stream gives its release, from the most to the least reliable field.
+priv fn release_name(stream: StreamItem) -> Option<str> {
+    if stream.client_resolve is .Some(resolve) {
+        if resolve.stream is .Some(inner) {
+            if inner.raw is .Some(raw) {
+                if raw.parsed is .Some(parsed) {
+                    if present_text(parsed.parsed_title) is .Some(t) { return .Some(t.clone()) }
+                }
+                if present_text(raw.torrent_name) is .Some(t) { return .Some(t.clone()) }
+            }
+        }
+        if present_text(resolve.torrent_name) is .Some(t) { return .Some(t.clone()) }
+        if resolve.stream is .Some(inner) {
+            if inner.raw is .Some(raw) {
+                if present_text(raw.filename) is .Some(t) { return .Some(t.clone()) }
+            }
+        }
+        if present_text(resolve.filename) is .Some(t) { return .Some(t.clone()) }
+    }
+    if present_text(stream.behavior_hints.filename) is .Some(t) { return .Some(t.clone()) }
+    if first_line(stream.title, "") is .Some(t) { return .Some(t.clone()) }
+    first_line(stream.description, "📁")
+}
+
+priv fn after_last(text: str, needle: u8) -> str {
+    let start: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == needle { start = i + 1 }
+    }
+    text[start..text.len()].clone()
+}
+
+priv fn title_score(rules: TitleRules, stream: StreamItem, expected: Vec<str>) -> TitleMatch {
+    let .Some(release) = release_name(stream) else { return .Unknown }
+    let name = after_last(after_last(release, '/'), '\\')
+    let actual = title_tokens(rules, name, true)
+    if actual.is_empty() { return .Unknown }
+    let compact = std.text.join(expected, "")
+    if char_count(compact) >= 4 && std.text.join(actual, "").contains(compact) { return .Matching }
+    let found: u64 = 0
+    for t in expected {
+        if actual.contains(t) { found += 1 }
+    }
+    // overlap >= 0.75 and overlap <= 0.25 in whole numbers.
+    if found * 4 >= expected.len() * 3 {
+        .Matching
+    } else if found * 4 <= expected.len() {
+        .Mismatch
+    } else {
+        .Unknown
+    }
+}
+
+/// Kotlin `StreamTitlePreference.order`: streams for another title go last.
+pub fn order_by_title(streams: [StreamItem], content_title: Option<str>, enabled: bool) -> Vec<StreamItem> {
+    if !enabled { return copy_streams(streams) }
+    let r = try title_rules()
+    let .Ok(rules) = move r else { return copy_streams(streams) }
+    let title: str = content_title.clone() ?? ""
+    let expected = title_tokens(rules, title, false)
+    if weak_title(expected) { return copy_streams(streams) }
+    let scores: Vec<TitleMatch> = []
+    for i in 0..streams.len() {
+        scores.push(title_score(rules, streams[i], expected))
+    }
+    if !scores.contains(.Matching) { return copy_streams(streams) }
+    let out: Vec<StreamItem> = []
+    for i in 0..streams.len() {
+        if scores[i] != .Mismatch { out.push(streams[i].clone()) }
+    }
+    for i in 0..streams.len() {
+        if scores[i] == .Mismatch { out.push(streams[i].clone()) }
+    }
+    out
+}
+
+/// Kotlin `StreamTitlePreference.isDeprioritized`.
+pub fn is_title_deprioritized(stream: StreamItem, streams: [StreamItem], content_title: Option<str>, enabled: bool) -> bool {
+    if !enabled { return false }
+    let r = try title_rules()
+    let .Ok(rules) = move r else { return false }
+    let title: str = content_title.clone() ?? ""
+    let expected = title_tokens(rules, title, false)
+    if weak_title(expected) { return false }
+    if title_score(rules, stream, expected) != .Mismatch { return false }
+    for i in 0..streams.len() {
+        if title_score(rules, streams[i], expected) == .Matching { return true }
+    }
+    false
+}
+
+pub fn copy_streams(streams: [StreamItem]) -> Vec<StreamItem> {
+    let out: Vec<StreamItem> = []
+    for i in 0..streams.len() {
+        out.push(streams[i].clone())
+    }
+    out
+}
+
+/// Kotlin `FilenameEpisodeMatcher.matches`.
+pub fn filename_matches(candidate: Option<str>, expected: Option<str>) -> bool {
+    let .Some(c) = candidate else { return false }
+    let .Some(e) = expected else { return false }
+    !nuvio.content.is_blank(c) && !nuvio.content.is_blank(e) && std.text.lower(c) == std.text.lower(e)
+}
+
+priv fn pad_number(value: i64, width: u64) -> str {
+    let digits = "$value"
+    let out = ""
+    let have = digits.len()
+    while have < width {
+        out.push("0")
+        have += 1
+    }
+    out.push(digits)
+    out
+}
+
+priv fn group_text(c: regex.Captures, text: str, index: u64) -> str {
+    c.text(text, index) ?? ""
+}
+
+/// Kotlin `FilenameEpisodeMatcher.nextFilename`: the same release name, one episode on.
+pub fn next_filename(filename: str, next_season: Option<i32>, next_episode: i32) -> str {
+    let episode = next_episode.to_i64()
+    let r = try unicode_regex(r"(?i)(S)\s*(\d{1,3})\s*(E)\s*(\d{1,4})")
+    if move r is .Ok(sxey) {
+        if sxey.captures(filename) is .Some(c) {
+            if c.get(0) is .Some(whole) {
+                let season = group_text(c, filename, 2)
+                let number = group_text(c, filename, 4)
+                let with = "${group_text(c, filename, 1)}${pad_number(season_value(next_season, season), season.len())}${group_text(c, filename, 3)}${pad_number(episode, number.len())}"
+                return "${filename[0..whole.lo]}$with${filename[whole.hi..filename.len()]}"
+            }
+        }
+    }
+    // Kotlin uses a lookbehind `(?<!\d)`; the preceding character is matched here instead.
+    let s = try unicode_regex(r"(?:^|\D)(\d{1,2})([xX])(\d{1,4})")
+    if move s is .Ok(season_x) {
+        if season_x.captures(filename) is .Some(c) {
+            if c.get(1) is .Some(first) && c.get(3) is .Some(last) {
+                let season = group_text(c, filename, 1)
+                let number = group_text(c, filename, 3)
+                let with = "${pad_number(season_value(next_season, season), season.len())}${group_text(c, filename, 2)}${pad_number(episode, number.len())}"
+                return "${filename[0..first.lo]}$with${filename[last.hi..filename.len()]}"
+            }
+        }
+    }
+    let t = try unicode_regex(r"(?i)\b(E[Pp]?)([.\s]?)(\d{1,4})\b")
+    if move t is .Ok(episode_only) {
+        if episode_only.captures(filename) is .Some(c) {
+            if c.get(0) is .Some(whole) {
+                let number = group_text(c, filename, 3)
+                let with = "${group_text(c, filename, 1)}${group_text(c, filename, 2)}${pad_number(episode, number.len())}"
+                return "${filename[0..whole.lo]}$with${filename[whole.hi..filename.len()]}"
+            }
+        }
+    }
+    filename.clone()
+}
+
+priv fn season_value(next_season: Option<i32>, text: str) -> i64 {
+    match next_season {
+        .Some(n) => n.to_i64(),
+        .None => std.num.parse_i64(text) ?? 0,
+    }
+}
+
+pub fn youtube_watch_url(video_id: str) -> str { "https://www.youtube.com/watch?v=$video_id" }
+
+/// Kotlin `class YouTubeStreamResolver`: `extract` turns a watch page address into a playable one.
+pub fn resolve_youtube_stream(stream: StreamItem, in_app_playback_enabled: bool, extract: str -> Option<str>) -> Option<StreamItem> {
+    let .Some(video_id) = stream.you_tube_id_to_resolve() else { return .Some(stream.clone()) }
+    let watch_url = youtube_watch_url(video_id)
+    let out = stream.clone()
+    if !in_app_playback_enabled {
+        out.external_url = .Some(watch_url)
+        return .Some(out)
+    }
+    let .Some(found) = extract(watch_url) else { return .None }
+    let url = nuvio.content.uni_trim(found)
+    if url.is_empty() { return .None }
+    out.url = .Some(url.clone())
+    .Some(out)
+}
+
+/// The value of `obj[name]` when it is an object. (`nuvio.content.json_object` does not compile yet.)
+priv fn object_field(obj: std.json.Value, name: str) -> Option<std.json.Value> {
+    let .Some(found) = obj.get_view(name) else { return .None }
+    if !found.is_object() { return .None }
+    .Some(found.to_owned())
+}
