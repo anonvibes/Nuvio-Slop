@@ -4,8 +4,8 @@ Done: `home_models` (models, catalog parser, catalog definitions, hero merge, un
 (pure parts), `poster` (rules and saved settings), `search` (models, catalog rules, search history).
 
 Left out, and why:
-- `all_home_catalog_definitions` (needs the media servers service).
-- `catalog`: fetching, the repository and `watched_catalog_state` (need core, library and watch).
+- `all_home_catalog_definitions` (needs the media servers service); Home uses the add-on rows only.
+- `catalog`: the repository and `watched_catalog_state` (need core, library and watch).
 - `CatalogTarget.Watched.sort_option` is the option's name as text until the library area has the type;
   `CatalogTarget.Addon.supports_pagination` is called `paginates`.
 
@@ -20,4 +20,12 @@ caller passes row definitions in and stores what `persist` returns.
 
 `poster`: the repository's refresh of Home after a change is left out (needs the home repository).
 `search`: `SearchRepository` (loading search and Discover) is left out, as are the server library choices.
-`home_repository`, `bridge` and `mod` are not started.
+Also done (2027-01-02, against a stand-in server): `home_repository` (rows, order, hidden and renamed
+rows, banner and banner details) with `home.snapshot` and `home.refresh`.
+
+Left out of those:
+- Rows load one at a time, with no quick retries; Home is only reloaded by `home.refresh` (not after add-on,
+  profile or settings changes).
+- No collection rows or collection banner fallback, server rows or MDBList banner ratings. Row settings are
+  read but never saved back.
+- The rest of bridge.rs (continue-watching actions, home extras, resume prompt) and catalog screens.

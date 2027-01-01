@@ -1,0 +1,810 @@
+namespace nuvio.content
+
+// TrailerPlaybackResolver, InAppYouTubeExtractor, TrailerResolveGuard and HlsSlimMaster. Diagnostics never
+// carry URLs. Differences from Rust are listed in status/content.md (probes one at a time, no slim master
+// file written, no IPv6-first lookup).
+
+const YT_REQUEST_MS: u64 = 20000
+const YT_PROBE_MS: u64 = 2000
+const WEB_PLAYABLE_MAX_HEIGHT: f64 = 1080.0
+const PLAYBACK_CACHE_TTL_MS: i64 = 600000
+// A degraded source still plays, but is retried soon so quality recovers once YouTube relaxes.
+const DEGRADED_CACHE_TTL_MS: i64 = 120000
+const FAILURE_TTL_MS: i64 = 180000
+const STRIKE_LIMIT: i32 = 3
+const COOLDOWN_MS: i64 = 90000
+const YT_ACCEPT_LANGUAGE: str = "en-US,en;q=0.9"
+const YT_USER_AGENT: str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+const YT_BASE_URL: str = "https://www.youtube.com"
+const YT_LOG_TAG: str = "InAppYouTubeExtractor"
+
+@derive(std.Eq)
+pub struct TrailerPlaybackSource {
+    pub video_url: str,
+    pub audio_url: Option<str>,
+}
+
+fn copy_source(s: TrailerPlaybackSource) -> TrailerPlaybackSource {
+    let audio: Option<str> = .None
+    if s.audio_url is .Some(a) { audio = .Some(a.clone()) }
+    TrailerPlaybackSource { video_url: s.video_url.clone(), audio_url: move audio }
+}
+
+/// Only the combined stream was reachable; separate video and audio mean the good path worked.
+pub fn is_degraded_web_source(source: TrailerPlaybackSource) -> bool {
+    if source.audio_url is .Some(u) { return is_blank(u) }
+    true
+}
+
+/// Keeps extraction from hammering YouTube: a title that failed waits 3 minutes, and after 3 failed or
+/// degraded results in a row every title is held for 90 seconds.
+pub struct TrailerResolveGuard {
+    pub failed_at: Map<str, i64> = Map.new(),
+    pub strikes: i32 = 0,
+    pub cooldown_until: Option<i64> = .None,
+}
+
+pub fn TrailerResolveGuard.should_skip(g: TrailerResolveGuard, key: str, now: i64) -> bool {
+    if g.cooldown_until is .Some(until) { if now < until { return true } }
+    if g.failed_at.lookup(key) is .Some(failed) { return now - failed < FAILURE_TTL_MS }
+    false
+}
+
+pub fn TrailerResolveGuard.record_success(mut g: TrailerResolveGuard) { g.strikes = 0 }
+
+pub fn TrailerResolveGuard.record_failure(mut g: TrailerResolveGuard, key: str, now: i64) {
+    g.failed_at.insert(key.clone(), now)
+    g.record_degraded(now)
+}
+
+pub fn TrailerResolveGuard.record_degraded(mut g: TrailerResolveGuard, now: i64) {
+    g.strikes += 1
+    if g.strikes >= STRIKE_LIMIT {
+        g.cooldown_until = .Some(now + COOLDOWN_MS)
+        g.strikes = 0
+    }
+}
+
+pub struct CachedSource {
+    pub source: TrailerPlaybackSource,
+    pub expires_at: i64,
+}
+
+pub struct TrailerState {
+    pub cache: Map<str, CachedSource> = Map.new(),
+    pub guard: TrailerResolveGuard = TrailerResolveGuard {},
+}
+
+pub struct TrailerPlaybackResolver {
+    pub state: std.sync.Mutex<TrailerState>,
+}
+
+pub fn TrailerPlaybackResolver.new() -> TrailerPlaybackResolver {
+    TrailerPlaybackResolver { state: std.sync.Mutex.new(TrailerState {}) }
+}
+
+pub fn TrailerPlaybackResolver.close(move r: TrailerPlaybackResolver) {
+    let TrailerPlaybackResolver { state } = move r
+    let _ = std.sync.Mutex.into_inner(move state)
+}
+
+/// A source the desktop UI's `<video>` can play (no HLS or AV1).
+pub fn TrailerPlaybackResolver.resolve_web_playable(r: TrailerPlaybackResolver, youtube_url: str,
+    bridge: nuvio.bridge.Hub) -> Option<TrailerPlaybackSource> needs { http.Client, std.sys.Clock } {
+    if is_blank(youtube_url) { return .None }
+    let key = "web:$youtube_url"
+    let now = nuvio.core.now_millis()
+    let held: (bool, Option<TrailerPlaybackSource>) = r.state.with { mut s =>
+        let found: Option<TrailerPlaybackSource> = .None
+        if s.cache.lookup(key) is .Some(c) { if now < c.expires_at { found = .Some(copy_source(c.source)) } }
+        let skip = found.is_none() && s.guard.should_skip(key, now)
+        (skip, found)
+    }
+    let (skip, cached) = move held
+    if cached.is_some() || skip { return cached }
+    let source = extract_trailer(youtube_url, true, bridge)
+    let done = nuvio.core.now_millis()
+    r.state.with { mut s =>
+        if source is .Some(found) {
+            let ttl = PLAYBACK_CACHE_TTL_MS
+            if is_degraded_web_source(found) {
+                s.guard.record_degraded(done)
+                ttl = DEGRADED_CACHE_TTL_MS
+            } else {
+                s.guard.record_success()
+            }
+            s.cache.insert(key.clone(), CachedSource { source: copy_source(found), expires_at: done + ttl })
+        } else {
+            s.guard.record_failure(key, done)
+        }
+    }
+    source
+}
+
+/// One address for the native player (an HLS master when YouTube offers one).
+pub fn TrailerPlaybackResolver.resolve_single_url(r: TrailerPlaybackResolver, youtube_url: str,
+    bridge: nuvio.bridge.Hub) -> Option<str> needs { http.Client, std.sys.Clock } {
+    if is_blank(youtube_url) { return .None }
+    if extract_trailer(youtube_url, false, bridge) is .Some(s) { return .Some(s.video_url.clone()) }
+    .None
+}
+
+// ---- the extractor ----
+
+struct YouTubeClient {
+    key: str,
+    id: str,
+    version: str,
+    user_agent: str,
+    priority: i32,
+    context: str,
+}
+
+fn youtube_clients() -> Vec<YouTubeClient> {
+    let out: Vec<YouTubeClient> = []
+    out.push(YouTubeClient { key: "visionos", id: "101", version: "1.02", priority: 0,
+        user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+        context: "{\"clientName\":\"VISIONOS\",\"clientVersion\":\"1.02\",\"deviceMake\":\"Apple\",\"deviceModel\":\"RealityDevice17,1\",\"osName\":\"visionOS\",\"osVersion\":\"26.5.23O471\",\"hl\":\"en\",\"gl\":\"US\"}" })
+    out.push(YouTubeClient { key: "android", id: "3", version: "20.10.35", priority: 1,
+        user_agent: "com.google.android.youtube/20.10.35 (Linux; U; Android 14; en_US) gzip",
+        context: "{\"clientName\":\"ANDROID\",\"clientVersion\":\"20.10.35\",\"osName\":\"Android\",\"osVersion\":\"14\",\"platform\":\"MOBILE\",\"androidSdkVersion\":34,\"hl\":\"en\",\"gl\":\"US\"}" })
+    out.push(YouTubeClient { key: "ios", id: "5", version: "20.10.1", priority: 2,
+        user_agent: "com.google.ios.youtube/20.10.1 (iPhone16,2; U; CPU iOS 17_4 like Mac OS X)",
+        context: "{\"clientName\":\"IOS\",\"clientVersion\":\"20.10.1\",\"deviceModel\":\"iPhone16,2\",\"osName\":\"iPhone\",\"osVersion\":\"17.4.0.21E219\",\"platform\":\"MOBILE\",\"hl\":\"en\",\"gl\":\"US\"}" })
+    out
+}
+
+struct StreamCandidate {
+    priority: i32,
+    url: str,
+    score: f64,
+    bitrate: f64,
+    mime_type: str,
+    has_n: bool,
+    height: f64,
+    ext: str,
+    is_default_audio_track: bool,
+}
+
+fn copy_candidate(c: StreamCandidate) -> StreamCandidate {
+    StreamCandidate { priority: c.priority, url: c.url.clone(), score: c.score, bitrate: c.bitrate,
+        mime_type: c.mime_type.clone(), has_n: c.has_n, height: c.height, ext: c.ext.clone(),
+        is_default_audio_track: c.is_default_audio_track }
+}
+
+// The host and path segments of an address typed with or without a scheme.
+fn host_and_segments(input: str) -> (str, Vec<str>) {
+    let trimmed: str = input.trim().clone()
+    let bare = trimmed.clone()
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        let halves = trimmed.split("://")
+        if halves.len() > 1 { bare = halves[1].clone() }
+    }
+    let no_fragment: str = bare.split("#")[0].clone()
+    let path: str = no_fragment.split("?")[0].clone()
+    let parts = path.split("/")
+    let host = std.text.lower(parts[0])
+    let segments: Vec<str> = []
+    for i in 1..parts.len() { if !is_blank(parts[i]) { segments.push(parts[i].clone()) } }
+    (move host, move segments)
+}
+
+fn query_param(url: str, name: str) -> Option<str> {
+    let no_fragment: str = url.split("#")[0].clone()
+    let halves = no_fragment.split("?")
+    for i in 1..halves.len() {
+        for pair in halves[i].split("&") {
+            let parts = pair.split("=")
+            if parts[0].trim() != name { continue }
+            if parts.len() < 2 { return .Some("") }
+            return .Some(parts[1].clone())
+        }
+    }
+    .None
+}
+
+fn is_video_id(value: str) -> bool {
+    if value.len() != 11 { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b == 45u8
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn extract_video_id(input: str) -> Option<str> {
+    let trimmed: str = input.trim().clone()
+    if is_video_id(trimmed) { return .Some(move trimmed) }
+    if trimmed.is_empty() { return .None }
+    let (host, segments) = host_and_segments(trimmed)
+    if host.ends_with("youtu.be") && !segments.is_empty() {
+        if is_video_id(segments[0]) { return .Some(segments[0].clone()) }
+    }
+    if query_param(trimmed, "v") is .Some(v) { if is_video_id(v) { return .Some(v.clone()) } }
+    if segments.len() >= 2 {
+        let first: str = segments[0].clone()
+        if (first == "embed" || first == "shorts" || first == "live") && is_video_id(segments[1]) {
+            return .Some(segments[1].clone())
+        }
+    }
+    .None
+}
+
+fn has_n_param(url: str) -> bool {
+    if query_param(url, "n") is .Some(v) { return !is_blank(v) }
+    false
+}
+
+// A string or number field as text.
+fn text_field(object: std.json.Value, key: str) -> Option<str> {
+    let .Object { keys, values } = object else { return .None }
+    for i in 0..keys.len() {
+        if keys[i] == key {
+            return match values[i] {
+                .Str { value } => .Some(value.clone()),
+                .Number { value } => .Some(value.text.clone()),
+                .Bool { value } => .Some(if value { "true" } else { "false" }),
+                .Null => .Some("null"),
+                _ => .None,
+            }
+        }
+    }
+    .None
+}
+
+fn field(object: std.json.Value, key: str) -> std.json.Value {
+    if object is .Object { keys, values } {
+        for i in 0..keys.len() { if keys[i] == key { return values[i].clone() } }
+    }
+    .Null
+}
+
+fn objects(value: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if value is .List { items } {
+        for i in 0..items.len() { if items[i] is .Object { keys, values } { out.push(items[i].clone()) } }
+    }
+    out
+}
+
+fn number_field(object: std.json.Value, key: str) -> Option<f64> {
+    let .Some(text) = text_field(object, key) else { return .None }
+    let parsed: Option<f64> = try std.num.parse_f64(text)
+    parsed
+}
+
+// The digits before the first "p" that follows two or more of them ("1080p60").
+fn parse_quality_label(label: str) -> Option<f64> {
+    let parts = label.split("p")
+    for i in 0..parts.len() {
+        if i + 1 == parts.len() { break }
+        let part: str = parts[i].clone()
+        let start = part.len()
+        while start > 0 && part.byte(start - 1) >= 48u8 && part.byte(start - 1) <= 57u8 && part.len() - start < 4 { start -= 1 }
+        if part.len() - start >= 2 {
+            let parsed: Option<f64> = try std.num.parse_f64(part[start..part.len()])
+            return parsed
+        }
+    }
+    .None
+}
+
+fn video_candidate(format: std.json.Value, priority: i32, url: str, mime: str) -> StreamCandidate {
+    let height = number_field(format, "height")
+    if height.is_none() {
+        if text_field(format, "qualityLabel") is .Some(label) { height = parse_quality_label(label) }
+    }
+    let h: f64 = height ?? 0.0
+    let fps: f64 = number_field(format, "fps") ?? 0.0
+    let rate = number_field(format, "bitrate")
+    if rate.is_none() { rate = number_field(format, "averageBitrate") }
+    let bitrate: f64 = rate ?? 0.0
+    let ext = if mime.contains("webm") { "webm" } else { "mp4" }
+    StreamCandidate { priority: priority, has_n: has_n_param(url), url: url.clone(),
+        score: h * 1000000000.0 + fps * 1000000.0 + bitrate, bitrate: bitrate, ext: ext, mime_type: mime.clone(),
+        height: h, is_default_audio_track: true }
+}
+
+fn container_preference(ext: str) -> i32 {
+    match ext {
+        "mp4" | "m4a" => 0,
+        "webm" => 1,
+        _ => 2,
+    }
+}
+
+// Whether `a` is to be preferred to `b`.
+fn better(a: StreamCandidate, b: StreamCandidate) -> bool {
+    if a.is_default_audio_track != b.is_default_audio_track { return a.is_default_audio_track }
+    if a.score != b.score { return a.score > b.score }
+    if a.has_n != b.has_n { return !a.has_n }
+    let left = container_preference(a.ext)
+    let right = container_preference(b.ext)
+    if left != right { return left < right }
+    a.priority < b.priority
+}
+
+// One request with redirects followed; the answer's status and text.
+fn youtube_request(url: str, headers: [(str, str)], body: Option<str>) -> Option<(u16, str)> needs { http.Client } {
+    let target = url.clone()
+    for hop in 0..21 {
+        let request = if body.is_some() { http.ClientRequest.post(target) } else { http.ClientRequest.get(target) }
+        request = request.with_timeout(http.ClientTimeout { connect_ms: YT_REQUEST_MS, headers_ms: YT_REQUEST_MS, total_ms: YT_REQUEST_MS })
+        for i in 0..headers.len() {
+            let (name, value) = headers[i].clone()
+            let next = try request.clone().with_header(name, value)
+            if next is .Ok(ready) { request = ready.clone() }
+        }
+        if body is .Some(text) { request = request.with_text_body(text.clone()) }
+        let reply = try nuvio.core.send(move request)
+        match move reply {
+            .Err(e) => return .None,
+            .Ok(response) => {
+                let status = response.status
+                if status == 301 || status == 302 || status == 303 || status == 307 || status == 308 {
+                    if response.header("Location") is .Some(location) {
+                        target = redirected(target, location)
+                        continue
+                    }
+                }
+                return .Some((status, response.text()))
+            },
+        }
+    }
+    .None
+}
+
+fn watch_headers() -> Vec<(str, str)> { [("accept-language", YT_ACCEPT_LANGUAGE), ("user-agent", YT_USER_AGENT)] }
+
+fn player_response(api_key: str, video_id: str, client: YouTubeClient, visitor: Option<str>) -> Option<std.json.Value>
+    needs { http.Client } {
+    let key = encode_addon_path_segment(api_key)
+    let endpoint = "$YT_BASE_URL/youtubei/v1/player?key=$key"
+    let headers: Vec<(str, str)> = [("accept-language", YT_ACCEPT_LANGUAGE), ("content-type", "application/json"),
+        ("origin", "https://www.youtube.com")]
+    headers.push(("x-youtube-client-name", client.id.clone()))
+    headers.push(("x-youtube-client-version", client.version.clone()))
+    headers.push(("user-agent", client.user_agent.clone()))
+    if visitor is .Some(v) { if !is_blank(v) { headers.push(("x-goog-visitor-id", v.clone())) } }
+    let context = client.context.clone()
+    let payload = "{\"videoId\":\"$video_id\",\"contentCheckOk\":true,\"racyCheckOk\":true,\"context\":{\"client\":$context},\"playbackContext\":{\"contentPlaybackContext\":{\"html5Preference\":\"HTML5_PREF_WANTS\"}}}"
+    let .Some(answer) = youtube_request(endpoint, headers.view_of(), .Some(move payload)) else { return .None }
+    let (status, text) = move answer
+    if status < 200u16 || status > 299u16 { return .None }
+    let parsed = try std.json.Value.parse(text)
+    if parsed is .Ok(value) { return .Some(value.clone()) }
+    .None
+}
+
+// `"NAME":"value"` in the watch page.
+fn page_value(page: str, name: str) -> Option<str> {
+    let marker = "\"$name\":\""
+    let parts = page.split(marker)
+    if parts.len() < 2 { return .None }
+    let rest = parts[1].split("\"")
+    if rest.len() < 2 || rest[0].is_empty() { return .None }
+    .Some(rest[0].clone())
+}
+
+struct ManifestCandidate {
+    manifest_url: str,
+    height: i64,
+    bandwidth: i64,
+}
+
+fn attribute_i64(attributes: Map<str, str>, name: str) -> i64 {
+    let .Some(text) = attributes.lookup(name) else { return 0 }
+    let parsed: Option<i64> = try std.num.parse_i64(text)
+    parsed ?? 0
+}
+
+fn resolution_part(attributes: Map<str, str>, index: u64) -> i64 {
+    let .Some(text) = attributes.lookup("RESOLUTION") else { return 0 }
+    let halves = text.split("x")
+    if halves.len() != 2 { return 0 }
+    let parsed: Option<i64> = try std.num.parse_i64(halves[index])
+    parsed ?? 0
+}
+
+fn playlist_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.split("\n") {
+        let t = line.trim()
+        if !t.is_empty() { out.push(t.clone()) }
+    }
+    out
+}
+
+// The best variant of a master playlist: by height, then bandwidth, then width.
+fn parse_hls_manifest(manifest_url: str) -> Option<ManifestCandidate> needs { http.Client } {
+    let headers = watch_headers()
+    let .Some(answer) = youtube_request(manifest_url, headers.view_of(), .None) else { return .None }
+    let (status, text) = move answer
+    if status < 200u16 || status > 299u16 { return .None }
+    let lines = playlist_lines(text)
+    let found = false
+    let height: i64 = 0
+    let bandwidth: i64 = 0
+    let width: i64 = 0
+    for index in 0..lines.len() {
+        if !lines[index].starts_with("#EXT-X-STREAM-INF:") { continue }
+        if index + 1 >= lines.len() || lines[index + 1].starts_with("#") { continue }
+        let attributes = hls_attributes(lines[index])
+        let w = resolution_part(attributes, 0)
+        let h = resolution_part(attributes, 1)
+        let b = attribute_i64(attributes, "BANDWIDTH")
+        if !found || h > height || (h == height && (b > bandwidth || (b == bandwidth && w > width))) {
+            found = true
+            height = h
+            bandwidth = b
+            width = w
+        }
+    }
+    if !found { return .None }
+    .Some(ManifestCandidate { manifest_url: manifest_url.clone(), height: height, bandwidth: bandwidth })
+}
+
+fn is_url_reachable(url: str) -> bool needs { http.Client } {
+    let size: i64 = 0
+    if query_param(url, "clen") is .Some(text) {
+        let parsed: Option<i64> = try std.num.parse_i64(text)
+        size = parsed ?? 0
+    }
+    let ranges: Vec<(i64, i64)> = []
+    if size > 0 {
+        let first_end = if size - 1 < 65535 { size - 1 } else { 65535 }
+        let last_start = if size - 65536 > 0 { size - 65536 } else { 0 }
+        ranges.push((0, first_end))
+        if last_start != 0 || first_end != size - 1 { ranges.push((last_start, size - 1)) }
+    } else {
+        ranges.push((0, 0))
+    }
+    for range in ranges {
+        let (start, end) = range.clone()
+        let request = http.ClientRequest.get(url).with_timeout(
+            http.ClientTimeout { connect_ms: YT_PROBE_MS, headers_ms: YT_PROBE_MS, total_ms: YT_PROBE_MS })
+        let headers = watch_headers()
+        headers.push(("Range", "bytes=$start-$end"))
+        for i in 0..headers.len() {
+            let (name, value) = headers[i].clone()
+            let next = try request.clone().with_header(name, value)
+            if next is .Ok(ready) { request = ready.clone() }
+        }
+        let reply = try nuvio.core.send(move request)
+        match move reply {
+            .Err(e) => return false,
+            .Ok(response) => {
+                let code = response.status
+                if !(code == 206u16 || (size <= 0 && start == 0 && code >= 200u16 && code < 300u16)) { return false }
+            },
+        }
+    }
+    true
+}
+
+// `rr3---sn-abc-def.googlevideo.com` with another of the servers named in `mn`.
+fn alternate_host(host: str, index: u64, server: str) -> str {
+    let renamed = host.clone()
+    if host.starts_with("rr") {
+        let halves = host.split("---")
+        if halves.len() > 1 {
+            let number: u64 = index + 1
+            renamed = "rr$number---"
+            for i in 1..halves.len() {
+                if i > 1 { renamed = "$renamed---" }
+                let piece = halves[i].clone()
+                renamed = "$renamed$piece"
+            }
+        }
+    }
+    let halves = renamed.split("sn-")
+    if halves.len() < 2 { return renamed }
+    let prefix: str = halves[0].clone()
+    let tail: str = halves[1].clone()
+    let labels = tail.split(".")
+    let out = "$prefix$server"
+    for i in 1..labels.len() {
+        let label = labels[i].clone()
+        out = "$out.$label"
+    }
+    out
+}
+
+fn resolve_reachable(url: str) -> Option<str> needs { http.Client } {
+    if !url.contains("googlevideo.com") { return .Some(url.clone()) }
+    let parts = url.split("://")
+    if parts.len() < 2 { return .None }
+    let host: str = parts[1].split("/")[0].clone()
+    if is_url_reachable(url) { return .Some(url.clone()) }
+    let servers: str = query_param(url, "mn") ?? ""
+    let index: u64 = 0
+    for raw in servers.split(",") {
+        let server = raw.trim()
+        if server.is_empty() { continue }
+        // The value is percent-free: server names are letters, digits and dashes.
+        let other = alternate_host(host, index, server.clone())
+        index += 1
+        if other == host { continue }
+        let pieces = url.split(host)
+        if pieces.len() < 2 { continue }
+        let candidate = pieces[0].clone()
+        for i in 1..pieces.len() {
+            let joint = if i == 1 { other.clone() } else { host.clone() }
+            let piece = pieces[i].clone()
+            candidate = "$candidate$joint$piece"
+        }
+        if is_url_reachable(candidate) { return .Some(move candidate) }
+    }
+    .None
+}
+
+fn build_playback_source(progressive: Option<StreamCandidate>, video: Option<StreamCandidate>,
+    audio: Option<StreamCandidate>) -> Option<TrailerPlaybackSource> needs { http.Client } {
+    let separated_video: Option<str> = .None
+    if video is .Some(v) { separated_video = resolve_reachable(v.url) }
+    let separated_audio: Option<str> = .None
+    if audio is .Some(a) {
+        if separated_video is .Some(u) { if !is_blank(u) { separated_audio = resolve_reachable(a.url) } }
+    }
+    if separated_video is .Some(v) {
+        if separated_audio is .Some(a) { return .Some(TrailerPlaybackSource { video_url: v.clone(), audio_url: .Some(a.clone()) }) }
+    }
+    if progressive is .Some(p) {
+        if resolve_reachable(p.url) is .Some(u) { return .Some(TrailerPlaybackSource { video_url: u.clone(), audio_url: .None }) }
+    }
+    if separated_video is .Some(v) { return .Some(TrailerPlaybackSource { video_url: v.clone(), audio_url: .None }) }
+    .None
+}
+
+/// With `web_playable`, only what a Chromium `<video>` can play: H.264 up to 1080p plus AAC audio, else the
+/// combined stream.
+pub fn extract_trailer(youtube_url: str, web_playable: bool, bridge: nuvio.bridge.Hub) -> Option<TrailerPlaybackSource>
+    needs { http.Client } {
+    let .Some(video_id) = extract_video_id(youtube_url) else { return .None }
+    let headers = watch_headers()
+    let watch_url = "$YT_BASE_URL/watch?v=$video_id&hl=en"
+    let .Some(watch) = youtube_request(watch_url, headers.view_of(), .None) else {
+        bridge.log(YT_LOG_TAG, "Trailer extractor failed")
+        return .None
+    }
+    let (status, page) = move watch
+    let found = page_value(page, "INNERTUBE_API_KEY")
+    let ok = status >= 200u16 && status <= 299u16
+    let .Some(api_key) = found else {
+        bridge.log(YT_LOG_TAG, "Trailer extractor failed")
+        return .None
+    }
+    if !ok {
+        bridge.log(YT_LOG_TAG, "Trailer extractor failed")
+        return .None
+    }
+    let visitor = page_value(page, "VISITOR_DATA")
+
+    let progressive: Option<StreamCandidate> = .None
+    let video: Option<StreamCandidate> = .None
+    let audio: Option<StreamCandidate> = .None
+    let manifests: Vec<str> = []
+    let any = false
+    for client in youtube_clients() {
+        let .Some(response) = player_response(api_key, video_id, client, visitor.clone()) else { continue }
+        let data = field(response, "streamingData")
+        let .Object { keys, values } = data else { continue }
+        if field(data, "hlsManifestUrl") is .Str { value } {
+            if !is_blank(value) {
+                manifests.push(value.clone())
+                any = true
+            }
+        }
+        for format in objects(field(data, "formats")) {
+            let .Some(url) = text_field(format, "url") else { continue }
+            let mime: str = text_field(format, "mimeType") ?? ""
+            if !mime.contains("video/") && !is_blank(mime) { continue }
+            let candidate = video_candidate(format, client.priority, url, mime)
+            any = true
+            let take = true
+            if progressive is .Some(held) { take = better(candidate, held) }
+            if take { progressive = .Some(copy_candidate(candidate)) }
+        }
+        for format in objects(field(data, "adaptiveFormats")) {
+            let .Some(url) = text_field(format, "url") else { continue }
+            let mime: str = text_field(format, "mimeType") ?? ""
+            if mime.contains("video/") {
+                let candidate = video_candidate(format, client.priority, url, mime)
+                any = true
+                if candidate.ext != "mp4" || !mime.contains("avc1") || candidate.height < 1.0
+                    || candidate.height > WEB_PLAYABLE_MAX_HEIGHT { continue }
+                // Highest picture, then bitrate.
+                let take = true
+                if video is .Some(held) {
+                    take = candidate.height > held.height || (candidate.height == held.height && candidate.bitrate > held.bitrate)
+                }
+                if take { video = .Some(copy_candidate(candidate)) }
+            } else if mime.contains("audio/") {
+                any = true
+                if mime.contains("webm") { continue }
+                let rate = number_field(format, "bitrate")
+                if rate.is_none() { rate = number_field(format, "averageBitrate") }
+                let bitrate: f64 = rate ?? 0.0
+                let sample: f64 = number_field(format, "audioSampleRate") ?? 0.0
+                // Multi-language uploads expose each dub separately; without audioTrack it is the only audio.
+                let is_default = true
+                if text_field(field(format, "audioTrack"), "audioIsDefault") is .Some(flag) {
+                    if flag == "false" { is_default = false }
+                }
+                let candidate = StreamCandidate { priority: client.priority, has_n: has_n_param(url), url: url.clone(),
+                    score: bitrate * 1000000.0 + sample, bitrate: bitrate, ext: "m4a", mime_type: mime.clone(),
+                    height: 0.0, is_default_audio_track: is_default }
+                let take = true
+                if audio is .Some(held) { take = better(candidate, held) }
+                if take { audio = .Some(copy_candidate(candidate)) }
+            }
+        }
+    }
+    if !any { return .None }
+
+    if web_playable { return build_playback_source(progressive, video, audio) }
+    // Only the native player takes HLS.
+    let best: Option<ManifestCandidate> = .None
+    for manifest_url in manifests {
+        let .Some(candidate) = parse_hls_manifest(manifest_url) else { continue }
+        let take = true
+        if best is .Some(held) {
+            take = candidate.height > held.height || (candidate.height == held.height && candidate.bandwidth > held.bandwidth)
+        }
+        if take {
+            best = .Some(ManifestCandidate { manifest_url: candidate.manifest_url.clone(), height: candidate.height,
+                bandwidth: candidate.bandwidth })
+        }
+    }
+    if best is .Some(m) { return .Some(TrailerPlaybackSource { video_url: m.manifest_url.clone(), audio_url: .None }) }
+    build_playback_source(progressive, .None, .None)
+}
+
+// ---- HlsSlimMaster ----
+
+/// `NAME=value` pairs after the tag's colon; quoted values lose their quotes.
+pub fn hls_attributes(line: str) -> Map<str, str> {
+    let halves = line.split(":")
+    let rest = ""
+    if halves.len() < 2 {
+        rest = line.clone()
+    } else {
+        for i in 1..halves.len() {
+            if i > 1 { rest = "$rest:" }
+            let piece = halves[i].clone()
+            rest = "$rest$piece"
+        }
+    }
+    // Commas inside quotes do not separate attributes.
+    let pairs: Vec<str> = []
+    let quoted = rest.split("\"")
+    let current = ""
+    for i in 0..quoted.len() {
+        let piece: str = quoted[i].clone()
+        if i % 2 == 1 {
+            current = "$current\"$piece\""
+            continue
+        }
+        let parts = piece.split(",")
+        for j in 0..parts.len() {
+            if j > 0 {
+                pairs.push(current.clone())
+                current = ""
+            }
+            let part = parts[j].clone()
+            current = "$current$part"
+        }
+    }
+    pairs.push(move current)
+    let out: Map<str, str> = Map.new()
+    for pair in pairs {
+        let parts = pair.split("=")
+        if parts.len() < 2 { continue }
+        let name = parts[0].trim()
+        if name.is_empty() { continue }
+        let value = parts[1].clone()
+        for i in 2..parts.len() {
+            let piece = parts[i].clone()
+            value = "$value=$piece"
+        }
+        if value.len() >= 2 && value.starts_with("\"") && value.ends_with("\"") { value = value[1..value.len() - 1].clone() }
+        out.insert(name.clone(), move value)
+    }
+    out
+}
+
+pub fn absolute_hls_uri(master_url: str, uri: str) -> str {
+    if uri.starts_with("http://") || uri.starts_with("https://") { return uri.clone() }
+    let without_query: str = master_url.split("?")[0].clone()
+    if uri.starts_with("/") {
+        let halves = master_url.split("://")
+        if halves.len() < 2 { return "https://$uri" }
+        let scheme = halves[0].clone()
+        let host: str = halves[1].split("/")[0].clone()
+        return "$scheme://$host$uri"
+    }
+    let parts = without_query.split("/")
+    if parts.len() < 2 { return "$without_query/$uri" }
+    let base = parts[0].clone()
+    for i in 1..parts.len() - 1 {
+        let piece = parts[i].clone()
+        base = "$base/$piece"
+    }
+    "$base/$uri"
+}
+
+fn absolute_media_uri(master_url: str, line: str) -> str {
+    let halves = line.split("URI=\"")
+    let out: str = halves[0].clone()
+    for i in 1..halves.len() {
+        let parts = halves[i].split("\"")
+        let uri = absolute_hls_uri(master_url, parts[0])
+        out = "${out}URI=\"$uri"
+        for j in 1..parts.len() {
+            let piece = parts[j].clone()
+            out = "$out\"$piece"
+        }
+    }
+    out
+}
+
+/// A copy of a master playlist listing only the variant a player would pick (highest BANDWIDTH, then height)
+/// with that variant's audio group, every URI absolute. None when there is no variant.
+pub fn slim_hls_master(master_text: str, master_url: str) -> Option<str> {
+    let lines = playlist_lines(master_text)
+    let chosen: Option<u64> = .None
+    let bandwidth: i64 = 0
+    let height: i64 = 0
+    for index in 0..lines.len() {
+        if !lines[index].starts_with("#EXT-X-STREAM-INF:") { continue }
+        if index + 1 >= lines.len() || lines[index + 1].starts_with("#") { continue }
+        let attributes = hls_attributes(lines[index])
+        let b = attribute_i64(attributes, "BANDWIDTH")
+        let h = resolution_part(attributes, 1)
+        if chosen.is_none() || b > bandwidth || (b == bandwidth && h > height) {
+            chosen = .Some(index)
+            bandwidth = b
+            height = h
+        }
+    }
+    let .Some(picked) = chosen else { return .None }
+    let chosen_attributes = hls_attributes(lines[picked])
+    let audio_group: Option<str> = .None
+    if chosen_attributes.lookup("AUDIO") is .Some(g) { audio_group = .Some(g.clone()) }
+    let out = ""
+    let index: u64 = 0
+    while index < lines.len() {
+        let line: str = lines[index].clone()
+        if line.starts_with("#EXT-X-STREAM-INF:") {
+            // A variant line is followed by its URI line; both go, unless it is the chosen one.
+            if index == picked {
+                let uri = absolute_hls_uri(master_url, lines[index + 1])
+                out = "$out$line\n$uri\n"
+            }
+            index += 2
+            continue
+        }
+        if line.starts_with("#EXT-X-MEDIA:") {
+            let attributes = hls_attributes(line)
+            let kind = ""
+            if attributes.lookup("TYPE") is .Some(t) { kind = t.clone() }
+            let other_group = false
+            if kind == "AUDIO" {
+                if audio_group is .Some(wanted) {
+                    let group = ""
+                    if attributes.lookup("GROUP-ID") is .Some(g) { group = g.clone() }
+                    other_group = group != wanted
+                }
+            }
+            if !other_group {
+                let absolute = absolute_media_uri(master_url, line)
+                out = "$out$absolute\n"
+            }
+        } else if line.starts_with("#") && !line.starts_with("#EXT-X-I-FRAME-STREAM-INF:") {
+            out = "$out$line\n"
+        }
+        index += 1
+    }
+    .Some(move out)
+}

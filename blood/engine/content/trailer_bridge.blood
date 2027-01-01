@@ -1,0 +1,57 @@
+namespace nuvio.content
+
+// `trailers.resolve` and `trailers.resolveHover` (content/bridge.rs). Null addresses let the screen open
+// YouTube instead.
+
+pub fn trailer_method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        "trailers.resolve" | "trailers.resolveHover" => .Some(nuvio.bridge.MethodOptions.beside()),
+        _ => .None,
+    }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct PlayableSource {
+    video_url: Option<str>,
+    audio_url: Option<str>,
+}
+
+fn playable_source(app: nuvio.App, url: Option<str>) -> str needs { http.Client, std.sys.Clock } {
+    let video: Option<str> = .None
+    let audio: Option<str> = .None
+    if url is .Some(u) {
+        if app.content.trailers.resolve_web_playable(u, app.bridge) is .Some(source) {
+            video = .Some(source.video_url.clone())
+            if source.audio_url is .Some(a) { audio = .Some(a.clone()) }
+        }
+    }
+    std.json.encode(PlayableSource { video_url: move video, audio_url: move audio })
+}
+
+fn is_youtube_address(url: str) -> bool {
+    if !(url.starts_with("https://") || url.starts_with("http://")) { return false }
+    let halves = url.split("://")
+    let authority: str = halves[1].split("/")[0].split("?")[0].split("#")[0].clone()
+    let parts = authority.split("@")
+    let host = std.text.lower(parts[parts.len() - 1].split(":")[0])
+    host == "youtube.com" || host == "youtu.be" || host == "www.youtube.com" || host == "www.youtu.be"
+}
+
+pub fn handle_trailers(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { http.Client, std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    if call.method == "trailers.resolve" {
+        let url = call.str_param("url")?
+        if !is_youtube_address(url) { fail nuvio.bridge.BridgeError.failed("Not a YouTube address") }
+        return playable_source(app, .Some(url.clone()))
+    }
+    let kind = call.str_param("type")?
+    let id = call.str_param("id")?
+    let meta = app.content.details.peek(kind, id)
+    if meta.is_none() { meta = app.content.details.fetch(app, kind, id, true) }
+    let url: Option<str> = .None
+    if meta is .Some(m) {
+        if select_original_trailer(m.trailers.view_of()) is .Some(t) { url = .Some(t.youtube_playback_url()) }
+    }
+    playable_source(app, url)
+}

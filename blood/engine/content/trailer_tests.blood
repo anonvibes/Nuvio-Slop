@@ -1,0 +1,60 @@
+namespace nuvio.content
+
+// Kotlin HlsSlimMasterTest and TrailerResolveGuardTest, plus the extractor against a stand-in server.
+
+const MASTER_URL: str = "https://video.invalid/api/manifest/hls_variant/id/abc/file/index.m3u8"
+
+test "the slim master keeps the best variant, its audio and all subtitles" {
+    let master = "#EXTM3U\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-MEDIA:URI=\"https://video.invalid/a233.m3u8\",TYPE=AUDIO,GROUP-ID=\"233\",NAME=\"Default\"\n#EXT-X-MEDIA:URI=\"https://video.invalid/a234.m3u8\",TYPE=AUDIO,GROUP-ID=\"234\",NAME=\"Default\"\n#EXT-X-MEDIA:URI=\"https://subs.invalid/en\",TYPE=SUBTITLES,GROUP-ID=\"vtt\",LANGUAGE=\"en\",NAME=\"English\"\n#EXT-X-STREAM-INF:BANDWIDTH=316961,RESOLUTION=426x240,AUDIO=\"233\"\nhttps://video.invalid/v240.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=19032781,RESOLUTION=3840x2160,AUDIO=\"234\"\nvideo/v2160.m3u8"
+    let slim = slim_hls_master(master, MASTER_URL) ?? ""
+    assert slim.contains("https://video.invalid/api/manifest/hls_variant/id/abc/file/video/v2160.m3u8\n")
+    assert !slim.contains("v240.m3u8")
+    assert !slim.contains("a233.m3u8")
+    assert slim.contains("a234.m3u8") && slim.contains("TYPE=SUBTITLES")
+    assert slim_hls_master("#EXTM3U\n#EXTINF:5.0,\nhttps://h/seg1.ts", MASTER_URL).is_none()
+}
+
+test "a failed title waits, and three bad results hold every title" {
+    let guard = TrailerResolveGuard {}
+    guard.record_failure("a", 0)
+    assert guard.should_skip("a", 1)
+    assert !guard.should_skip("b", 1)
+    assert !guard.should_skip("a", 180000)
+    guard.record_degraded(0)
+    guard.record_failure("b", 0)
+    assert guard.should_skip("fresh", 89999)
+    assert !guard.should_skip("fresh", 90000)
+}
+
+test "video ids are read from the usual addresses" {
+    assert extract_video_id("dQw4w9WgXcQ") == .Some("dQw4w9WgXcQ")
+    assert extract_video_id("https://youtu.be/dQw4w9WgXcQ?t=1") == .Some("dQw4w9WgXcQ")
+    assert extract_video_id("youtube.com/watch?v=dQw4w9WgXcQ") == .Some("dQw4w9WgXcQ")
+    assert extract_video_id("https://www.youtube.com/shorts/dQw4w9WgXcQ") == .Some("dQw4w9WgXcQ")
+    assert extract_video_id("https://example.com/") == .None
+}
+
+const PLAYER_ANSWER: str = "{\"streamingData\":{\"formats\":[{\"url\":\"https://v.invalid/360.mp4\",\"mimeType\":\"video/mp4\",\"height\":360}],\"adaptiveFormats\":[{\"url\":\"https://v.invalid/1080.mp4\",\"mimeType\":\"video/mp4; codecs=\\\"avc1\\\"\",\"qualityLabel\":\"1080p\"},{\"url\":\"https://v.invalid/a.m4a\",\"mimeType\":\"audio/mp4\",\"bitrate\":128000}]}}"
+
+fn youtube_server() -> http.ClientStubConfig {
+    let config = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 404u16, body: std.bytes.of_str("") })
+    config.routes.push(http.StubRoute.text(.Get, .Prefix { prefix: "/watch" }, 200u16, "x\"INNERTUBE_API_KEY\":\"k\"y"))
+    config.routes.push(http.StubRoute.text(.Post, .Prefix { prefix: "/youtubei/v1/player" }, 200u16, PLAYER_ANSWER))
+    move config
+}
+
+test "the web player gets separate picture and sound" {
+    provide { http.Client.Stub(youtube_server()), std.sys.Clock.Fixed } {
+        let hub = nuvio.bridge.Hub.new()
+        defer nuvio.bridge.Hub.close(move hub)
+        let resolver = TrailerPlaybackResolver.new()
+        defer TrailerPlaybackResolver.close(move resolver)
+        let source = resolver.resolve_web_playable("https://youtu.be/dQw4w9WgXcQ", hub)
+        let .Some(found) = source else {
+            assert false
+            return
+        }
+        assert found.video_url == "https://v.invalid/1080.mp4"
+        assert found.audio_url == .Some("https://v.invalid/a.m4a")
+    }
+}

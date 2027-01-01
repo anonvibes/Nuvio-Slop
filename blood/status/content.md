@@ -11,4 +11,20 @@ Left out, and why:
 - `addon_manifest_cache`: reading/writing storage and the delayed save (not done yet).
 - `MetaDetails.season_posters` is a `Map<str, str>` filled in season order (Rust: `BTreeMap<i32, String>`).
 
-Not started: see the list of files in `engine-rs/src/content` with no `.blood` beside these.
+Also done (2027-01-02, against stand-in servers): `addon_platform`, `addon_repository` (`addons.*`),
+`meta_details_repository` (`details.load`, `.extras`, `.person`, `.entity`, `.entity.page`), `trailer`
+(`trailers.resolve`, `.resolveHover`).
+
+Left out of those:
+- KidsScreen filtering of title details and other events is NOT ported: a Kids profile is not protected there.
+- Add-ons: no background refresh or retry backoff, push not debounced, no pending-session check, only UTF-8,
+  Home not reloaded after a change, manifest prefetch, profile add-on import/snapshots, player and library
+  events to add-ons.
+- Details: no server (Plex/Jellyfin) titles, MDBList ratings, Simkl "more like this", overall time limits,
+  episode progress refresh or custom poster pattern; TMDB is always the preferred "more like this" source.
+- Trailers: addresses are probed one at a time, no two-extraction or 30 second limit, no slim HLS file is
+  written for the native player (the master address is returned), no IPv6-first lookup; the player runtime
+  does not call it yet.
+- The other content/bridge.rs methods (calendar, ratings, comments, episodes, meta screen settings).
+
+Not started: files in `engine-rs/src/content` with no `.blood` beside these.

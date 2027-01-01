@@ -19,14 +19,19 @@ Differences from Rust:
 - Clearing the pending TMDB key reads then writes (not one locked update).
 - `apply_enrichment` takes the "more like this" source preference as an argument.
 
+Also done (2027-01-02, against stand-in servers): TMDB requests and caches, id lookups, person and company
+pages, browse rails, trailers and (progressive) enrichment; MDBList sending with retries, device sign-in,
+token refresh and saved sign-in; `metadata.Service` in the app.
+
+Differences in the new parts:
+- TMDB requests run one at a time, with no three-request limit; a profile change during a request is not checked.
+- MDBList holds no lock across requests or refreshes; its secrets are not registered with the log redactor;
+  the client id has no build setting.
+
 Not done:
-- TMDB services built on fetch (not reached yet): caches, person and company pages, browse rails, trailer fetch,
-  enrichment, TmdbService id lookups, progressive enrichment; the kids-screen proxy path (needs the session).
-- MDBList network (not reached yet): sending and its retry loop (needs a fakeable wait), sign-in, account, sync, tracker, library changes, ratings
-  service, episode mapping service.
-- Repositories with events (TMDB and MDBList settings) and their effects on other areas.
-- metadata_settings_bridge.rs: it drives content's meta screen settings, which the app does not hold
-  yet, so no bridge methods or routes are registered.
+- MDBList account controller, sync, tracker, library changes, ratings service, episode mapping service and
+  metadata service.
+- TMDB and MDBList settings repositories with events; metadata_settings_bridge.rs.
 - Rust tests that need a service or network, and the "release state" case of the release tests.
 
 Tests condensed from Rust: the 0.00..100.00 percent loop in the progress tests is only covered by single
