@@ -154,3 +154,11 @@ test "trailers are youtube only, official Trailer first" {
     std.test.assert_eq("value", sorted[1].key, "a")
     std.test.assert_eq("value", sorted[2].key, "c")
 }
+
+test "english videos are added only when needed" {
+    let none: Vec<TmdbVideoResult> = []
+    std.test.assert_eq("english", needs_english_videos("en-US", none.view_of()), false)
+    std.test.assert_eq("empty", needs_english_videos("de", none.view_of()), true)
+    let teaser: Vec<TmdbVideoResult> = [TmdbVideoResult { site: .Some("youtube"), type_: .Some("teaser") }]
+    std.test.assert_eq("teaser", needs_english_videos("de", teaser.view_of()), false)
+}

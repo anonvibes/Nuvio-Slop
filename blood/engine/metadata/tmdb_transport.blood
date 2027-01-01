@@ -1,0 +1,31 @@
+namespace nuvio.metadata
+
+// TmdbTransport.get with the profile's own key, and TmdbMetadataService.fetch. The kids-screen proxy
+// path needs the signed-in session and is not ported.
+
+pub const TMDB_BASE_URL: str = "https://api.themoviedb.org/3"
+
+pub enum TmdbTransportError {
+    MissingKey
+    Failed { message: str }
+}
+
+pub fn tmdb_get(base_url: str, api_key: str, endpoint: str, query: [QueryParam]) -> str
+    needs { http.Client } fails { TmdbTransportError } {
+    if unicode_trim(api_key).is_empty() { fail TmdbTransportError.MissingKey }
+    let url = build_tmdb_url_with_base(base_url, endpoint, api_key, query)
+    try {
+        nuvio.core.get_text(url, [("Accept", "application/json")])?
+    } catch {
+        e => fail TmdbTransportError.Failed { message: e.message() }
+    }
+}
+
+// An answer, or None when it could not be had or read. The key is never logged.
+pub fn tmdb_fetch<T: std.Json>(base_url: str, api_key: str, endpoint: str, query: [QueryParam]) -> Option<T>
+    needs { http.Client } {
+    let body: Option<str> = try tmdb_get(base_url, api_key, endpoint, query)
+    let .Some(text) = body else { return .None }
+    let decoded: Option<T> = try std.json.decode<T>(text)
+    decoded
+}

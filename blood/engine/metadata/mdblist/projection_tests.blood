@@ -149,3 +149,24 @@ test "normalized titles keep only letters and digits" {
     std.test.assert_eq("title", normalized_title(.Some("  The Return: Part-2! ")), "the return part 2")
     std.test.assert_eq("empty", normalized_title(.None), "")
 }
+
+test "TMDB season answers are read and decide the mapping" {
+    let show = std.json.Value.parse("{\"seasons\":[{\"season_number\":0,\"episode_count\":3},{\"season_number\":2,\"episode_count\":0},{\"season_number\":1,\"episode_count\":2}]}")?
+    let numbers = tmdb_season_numbers(show)
+    std.test.assert_eq("seasons", numbers.len(), 1)
+    std.test.assert_eq("first", numbers[0], 1)
+    let body = std.json.Value.parse("{\"episodes\":[{\"episode_number\":1,\"name\":\"Pilot\"},{\"episode_number\":0},{\"episode_number\":2,\"name\":null}]}")?
+    let episodes = tmdb_season_episodes(body, 1)
+    std.test.assert_eq("episodes", episodes.len(), 2)
+    std.test.assert_eq("title", episodes[0].title ?? "", "Pilot")
+
+    let addon: Vec<EpisodeMappingEntry> = [titled(1, 1, "Pilot"), titled(2, 1, "Other")]
+    std.test.assert_eq("split differently", same_seasons(numbers.view_of(), addon.view_of()), false)
+    let one: Vec<i32> = [1, 2]
+    std.test.assert_eq("same", same_seasons(one.view_of(), addon.view_of()), true)
+    let empty: Vec<EpisodeMappingEntry> = []
+    let missing: Vec<Vec<EpisodeMappingEntry>> = [episodes.clone(), empty]
+    std.test.assert_eq("a season missing", mapping_from_seasons(addon.view_of(), missing.view_of()).is_none(), true)
+    let whole: Vec<Vec<EpisodeMappingEntry>> = [episodes]
+    std.test.assert_eq("mapped", mapping_from_seasons(addon.view_of(), whole.view_of()).is_some(), true)
+}

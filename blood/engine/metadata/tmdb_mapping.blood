@@ -753,3 +753,16 @@ pub fn apply_enrichment(
 
     u
 }
+
+// fetch_tmdb_videos: English videos are added when a non-English list has no YouTube trailer or teaser.
+pub fn needs_english_videos(language: str, localized: [TmdbVideoResult]) -> bool {
+    if std.text.eq_ignore_ascii_case(first_part(language, "-"), "en") { return false }
+    for v in localized {
+        let kind = v.type_ ?? ""
+        if std.text.eq_ignore_ascii_case(v.site ?? "", "YouTube")
+            && (std.text.eq_ignore_ascii_case(kind, "Trailer") || std.text.eq_ignore_ascii_case(kind, "Teaser")) {
+            return false
+        }
+    }
+    true
+}

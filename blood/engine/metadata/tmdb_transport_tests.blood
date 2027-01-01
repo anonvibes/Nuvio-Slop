@@ -1,0 +1,23 @@
+namespace nuvio.metadata
+
+test "an answer is decoded, and a bad status or missing key gives nothing" {
+    let ok = http.ClientStubConfig.empty().with_default_reply(
+        http.StubReply.Ok { status: 200u16, body: std.bytes.of_str("{\"results\":[{\"key\":\"k\"}]}") })
+    let none: Vec<QueryParam> = []
+    provide { http.Client.Stub(move ok) } {
+        let found: Option<TmdbVideosResponse> = tmdb_fetch(TMDB_BASE_URL, "key", "movie/1/videos", none.view_of())
+        if found is .Some(videos) {
+            std.test.assert_eq("key", videos.results[0].key ?? "", "k")
+        } else {
+            std.test.assert_eq("answer", "none", "some")
+        }
+        let blank: Option<TmdbVideosResponse> = tmdb_fetch(TMDB_BASE_URL, " ", "movie/1/videos", none.view_of())
+        std.test.assert_eq("no key", blank.is_none(), true)
+    }
+    let missing = http.ClientStubConfig.empty().with_default_reply(
+        http.StubReply.Ok { status: 404u16, body: std.bytes.of_str("{}") })
+    provide { http.Client.Stub(move missing) } {
+        let found: Option<TmdbVideosResponse> = tmdb_fetch(TMDB_BASE_URL, "key", "movie/1/videos", none.view_of())
+        std.test.assert_eq("status", found.is_none(), true)
+    }
+}

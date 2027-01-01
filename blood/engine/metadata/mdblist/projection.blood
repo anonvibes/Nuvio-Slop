@@ -525,3 +525,80 @@ pub fn in_addon_numbering(
     if addon.title is .Some(title) { out.episode_title = .Some(title.clone()) }
     out
 }
+
+// ---- the network-free rules of MdbListEpisodeMappingService.load ----
+
+fn positive_i64(value: std.json.Value, name: str) -> Option<i64> {
+    let .Some(found) = value.get_view(name) else { return .None }
+    let n: Option<i64> = try std.json.decode<i64>(found.encode())
+    let .Some(whole) = n else { return .None }
+    if whole <= 0 { return .None }
+    .Some(whole)
+}
+
+fn list_of(body: std.json.Value, name: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if body.get_view(name) is .Some(found) {
+        if found is .List(items) {
+            for i in 0..items.len() { out.push(items[i].clone()) }
+        }
+    }
+    out
+}
+
+// The regular seasons of a TMDB show answer that have episodes, by number.
+pub fn tmdb_season_numbers(show: std.json.Value) -> Vec<i32> {
+    let numbers: Vec<i32> = []
+    for s in list_of(show, "seasons") {
+        let .Some(number) = positive_i64(s, "season_number") else { continue }
+        if positive_i64(s, "episode_count").is_none() || number > 2147483647 { continue }
+        let n = number.to_i32()
+        if !numbers.contains(n) { numbers.push(n) }
+    }
+    numbers.sort()
+    numbers
+}
+
+// The episodes of one TMDB season answer.
+pub fn tmdb_season_episodes(body: std.json.Value, season: i32) -> Vec<EpisodeMappingEntry> {
+    let out: Vec<EpisodeMappingEntry> = []
+    for e in list_of(body, "episodes") {
+        let .Some(number) = positive_i64(e, "episode_number") else { continue }
+        if number > 2147483647 { continue }
+        let title: Option<str> = .None
+        if e.get_view("name") is .Some(name) {
+            if name is .Str { value } { title = .Some(value.clone()) }
+        }
+        out.push(EpisodeMappingEntry { season: season, episode: number.to_i32(), title: move title })
+    }
+    out
+}
+
+// True when both sides have exactly the same season numbers, so episodes keep their numbers.
+pub fn same_seasons(tmdb_seasons: [i32], addon: [EpisodeMappingEntry]) -> bool {
+    let theirs: Set<i32> = Set.new()
+    for e in addon {
+        let found = loop (i: u64 = 0) {
+            if i >= tmdb_seasons.len() { break false }
+            if tmdb_seasons[i] == e.season { break true }
+            continue(i + 1)
+        }
+        if !found { return false }
+        theirs.insert(e.season)
+    }
+    theirs.len() == tmdb_seasons.len()
+}
+
+// `by_season` holds one list per TMDB season. None when any of them is empty: a season that failed to
+// load would shift every episode matched by position after it.
+pub fn mapping_from_seasons(
+    addon: [EpisodeMappingEntry],
+    by_season: [Vec<EpisodeMappingEntry>],
+) -> Option<MdbListEpisodeMapping> {
+    let all: Vec<EpisodeMappingEntry> = []
+    for season in by_season {
+        if season.is_empty() { return .None }
+        for e in season { all.push(e.clone()) }
+    }
+    .Some(mapping_between(addon, all.view_of()))
+}
