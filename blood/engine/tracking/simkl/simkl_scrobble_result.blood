@@ -1,0 +1,169 @@
+namespace nuvio.tracking.simkl
+
+// Port of engine-rs/src/tracking/simkl/simkl_scrobble_result.rs.
+
+@derive(Copy, Eq, Show)
+pub enum SimklScrobbleOutcome { Start, Pause, Scrobble }
+
+@derive(std.Eq)
+pub struct SimklScrobbleResult {
+    pub outcome: SimklScrobbleOutcome,
+    pub playback_id: Option<i64> = .None,
+    pub progress: f64,
+    pub media_type: SimklMediaType,
+    pub media: SimklMedia,
+    pub episode: Option<SimklPlaybackEpisode> = .None,
+    pub watched_at: Option<str> = .None,
+}
+
+fn response_media_type(payload: std.json.Value) -> Option<SimklMediaType> {
+    if payload.get_view("movie") is .Some(v) {
+        if v.is_object() { return .Some(.Movies) }
+    }
+    if payload.get_view("anime") is .Some(v) {
+        if v.is_object() { return .Some(.Anime) }
+    }
+    if payload.get_view("show") is .Some(v) {
+        if v.is_object() { return .Some(.Shows) }
+    }
+    .None
+}
+
+fn response_media(payload: std.json.Value, media_type: SimklMediaType) -> Option<SimklMedia> {
+    let key = match media_type {
+        .Movies => "movie",
+        .Shows => "show",
+        .Anime => "anime",
+    }
+    let .Some(found) = payload.get_view(key) else { return .None }
+    let text = found.encode()
+    let media: Option<SimklMedia> = try std.json.decode<SimklMedia>(text)
+    let .Some(decoded) = media else { return .None }
+    if !decoded.ids.is_object() { return .None }
+    .Some(decoded.clone())
+}
+
+fn scrobble_episode(payload: std.json.Value, event: nuvio.tracking.TrackingScrobbleEvent) -> Option<SimklPlaybackEpisode> {
+    let base: Option<SimklPlaybackEpisode> = .None
+    if payload.get_view("episode") is .Some(found) {
+        let text = found.encode()
+        base = try std.json.decode<SimklPlaybackEpisode>(text)
+    }
+    if base.is_none() {
+        if event.media.episode is .Some(e) {
+            base = .Some(SimklPlaybackEpisode { season: e.season, number: .Some(e.number), title: e.title.clone() })
+        }
+    }
+    let .Some(episode) = base else { return .None }
+    let out = episode.clone()
+    if out.tvdb_season.is_none() { out.tvdb_season = int_value(payload, "tvdb_season") }
+    if out.tvdb_number.is_none() { out.tvdb_number = int_value(payload, "tvdb_number") }
+    .Some(out)
+}
+
+fn long_value(payload: std.json.Value, key: str) -> Option<i64> {
+    let .Some(v) = id_value(payload, key) else { return .None }
+    try std.num.parse_i64(v)
+}
+
+fn response_outcome(payload: std.json.Value) -> Option<SimklScrobbleOutcome> {
+    let .Some(action) = id_value(payload, "action") else { return .None }
+    let lowered = std.text.lower(action)
+    match lowered {
+        "start" => .Some(.Start),
+        "pause" => .Some(.Pause),
+        "scrobble" => .Some(.Scrobble),
+        _ => .None,
+    }
+}
+
+pub fn to_simkl_scrobble_result(response: SimklApiResponse, requested_action: nuvio.tracking.TrackingScrobbleAction, event: nuvio.tracking.TrackingScrobbleEvent) -> SimklScrobbleResult {
+    let payload = response_payload(response.body)
+    let response_type = response_media_type(payload)
+    let media_type = response_type ?? to_simkl_media_type(event.media.kind)
+    let found: Option<SimklMedia> = if response_type is .Some(t) { response_media(payload, t) } else { .None }
+    let fallback = to_simkl_media(event.media)
+    let episode = scrobble_episode(payload, event)
+    let reported: Option<f64> = .None
+    if id_value(payload, "progress") is .Some(v) {
+        reported = try std.num.parse_f64(v)
+    }
+    let progress = std.num.clamp(reported ?? event.progress_percent, 0.0f64, 100.0f64)
+    let outcome: SimklScrobbleOutcome = if response.is_soft_success && response.status == 409 {
+        .Scrobble
+    } else if response_outcome(payload) is .Some(answered) {
+        answered
+    } else {
+        match requested_action {
+            .Start => .Start,
+            .Pause => .Pause,
+            .Stop => if progress >= 80.0 { .Scrobble } else { .Pause },
+        }
+    }
+    let playback_id = long_value(payload, "id")
+    if playback_id.is_none() { playback_id = long_value(payload, "sid") }
+    let media: SimklMedia = if found is .Some(m) {
+        let with_fallback: Option<SimklMedia> = .Some(fallback.clone())
+        merge_missing(m, with_fallback)
+    } else {
+        fallback.clone()
+    }
+    let watched_at: Option<str> = .None
+    if id_value(payload, "watched_at") is .Some(v) {
+        let candidate: Option<str> = .Some(v.clone())
+        if parse_simkl_utc_epoch_ms(candidate).is_some() { watched_at = .Some(v.clone()) }
+    }
+    SimklScrobbleResult { outcome, playback_id, progress, media_type, media, episode, watched_at }
+}
+
+fn merge_ids(base: std.json.Value, over: std.json.Value) -> std.json.Value {
+    let keys = std.buf.new<str>()
+    let values = std.buf.new<std.json.Value>()
+    if base is .Object { keys: base_keys, values: base_values } {
+        for i in 0..base_keys.len() {
+            keys.push(base_keys[i].clone())
+            values.push(base_values[i].clone())
+        }
+    }
+    if over is .Object { keys: over_keys, values: over_values } {
+        for i in 0..over_keys.len() {
+            let replaced = false
+            for j in 0..keys.len() {
+                if keys[j] == over_keys[i] {
+                    values[j] = over_values[i].clone()
+                    replaced = true
+                }
+            }
+            if !replaced {
+                keys.push(over_keys[i].clone())
+                values.push(over_values[i].clone())
+            }
+        }
+    }
+    .Object { keys, values }
+}
+
+/// Fills blanks from `fallback`; the ids are merged with this media's values winning.
+pub fn merge_missing(media: SimklMedia, fallback: Option<SimklMedia>) -> SimklMedia {
+    let .Some(other) = fallback else { return media.clone() }
+    let title = non_blank(media.title)
+    if title.is_none() { title = other.title.clone() }
+    let poster = non_blank(media.poster)
+    if poster.is_none() { poster = other.poster.clone() }
+    let year: Option<i32> = if media.year.is_some() { media.year } else { other.year }
+    let runtime: Option<i32> = if media.runtime.is_some() { media.runtime } else { other.runtime }
+    SimklMedia { title, poster, year, runtime, ids: merge_ids(other.ids, media.ids) }
+}
+
+pub fn to_simkl_media(reference: nuvio.tracking.TrackingMediaReference) -> SimklMedia {
+    let ids = to_simkl_json_object(reference.ids) ?? empty_ids()
+    SimklMedia { title: non_blank(reference.title), year: reference.year, ids }
+}
+
+pub fn to_simkl_media_type(kind: nuvio.tracking.TrackingMediaKind) -> SimklMediaType {
+    match kind {
+        .Movie => .Movies,
+        .Show => .Shows,
+        .Anime => .Anime,
+    }
+}

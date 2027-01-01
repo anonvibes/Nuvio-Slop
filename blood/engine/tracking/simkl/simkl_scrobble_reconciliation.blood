@@ -1,0 +1,277 @@
+namespace nuvio.tracking.simkl
+
+// Port of engine-rs/src/tracking/simkl/simkl_scrobble_reconciliation.rs.
+
+fn both_numbers(a: Option<i64>, b: Option<i64>) -> Option<bool> {
+    let .Some(x) = a else { return .None }
+    let .Some(y) = b else { return .None }
+    .Some(x == y)
+}
+
+fn both_texts(a: Option<str>, b: Option<str>) -> Option<bool> {
+    let .Some(x) = non_blank(a) else { return .None }
+    let .Some(y) = non_blank(b) else { return .None }
+    .Some(std.text.lower(x) == std.text.lower(y))
+}
+
+fn comparable_match(a: nuvio.tracking.TrackingExternalIds, b: nuvio.tracking.TrackingExternalIds) -> Option<bool> {
+    let found = both_numbers(a.simkl, b.simkl)
+    if found.is_none() { found = both_numbers(a.mal, b.mal) }
+    if found.is_none() { found = both_numbers(a.anidb, b.anidb) }
+    if found.is_none() { found = both_numbers(a.anilist, b.anilist) }
+    if found.is_none() { found = both_numbers(a.kitsu, b.kitsu) }
+    if found.is_none() { found = both_texts(a.tvdb, b.tvdb) }
+    if found.is_none() { found = both_texts(a.imdb, b.imdb) }
+    if found.is_none() { found = both_numbers(a.tmdb, b.tmdb) }
+    found
+}
+
+fn lowered_title(media: SimklMedia) -> Option<str> {
+    let .Some(title) = media.title else { return .None }
+    let t = title.trim()
+    .Some(std.text.lower(t))
+}
+
+pub fn matches_target(media: SimklMedia, target: SimklMedia) -> bool {
+    if comparable_match(to_tracking_external_ids(media), to_tracking_external_ids(target)) is .Some(matched) {
+        return matched
+    }
+    let .Some(title) = lowered_title(media) else { return false }
+    let .Some(other) = lowered_title(target) else { return false }
+    title == other && (media.year.is_none() || target.year.is_none() || media.year == target.year)
+}
+
+pub fn apply_scrobble_result(snapshot: SimklSyncSnapshot, result: SimklScrobbleResult, committed_at_epoch_ms: i64, preference: SimklAnimeIdPreference) -> SimklSyncSnapshot {
+    let .Some(local) = epoch_ms_to_utc_iso(committed_at_epoch_ms) else { return snapshot.clone() }
+    let updated: SimklSyncSnapshot = match result.outcome {
+        .Start => snapshot.clone(),
+        .Pause => with_paused_scrobble(snapshot, result, local),
+        .Scrobble => {
+            let committed_at = local.clone()
+            if result.watched_at is .Some(v) {
+                let candidate: Option<str> = .Some(v.clone())
+                if parse_simkl_utc_epoch_ms(candidate).is_some() { committed_at = v.clone() }
+            }
+            with_completed_scrobble(snapshot, result, committed_at)
+        }
+    }
+    reconcile_watched_playback(preference, move updated)
+}
+
+fn session_matches(session: SimklPlaybackSession, target: SimklMedia) -> bool {
+    let .Some(media) = session.media() else { return false }
+    matches_target(media, target)
+}
+
+fn with_paused_scrobble(snapshot: SimklSyncSnapshot, result: SimklScrobbleResult, committed_at: str) -> SimklSyncSnapshot {
+    let existing_entry: Option<SimklLibraryEntry> = if index_of_matching_entry(snapshot.entries, result) is .Some(i) {
+        .Some(snapshot.entries[i].clone())
+    } else {
+        .None
+    }
+    let existing_session: Option<SimklPlaybackSession> = .None
+    for session in snapshot.playback {
+        if session_matches(session, result.media) {
+            existing_session = .Some(session.clone())
+            break
+        }
+    }
+    let entry_media: Option<SimklMedia> = if existing_entry is .Some(e) { e.media() } else { .None }
+    let session_media: Option<SimklMedia> = if existing_session is .Some(s) { s.media() } else { .None }
+    let from_entry = merge_missing(result.media, entry_media)
+    let media = merge_missing(from_entry, session_media)
+    let media_type: SimklMediaType = if existing_entry is .Some(e) { e.media_type } else { result.media_type }
+    let movie_entry: bool = false
+    if existing_entry is .Some(e) {
+        if e.anime_type is .Some(kind) { movie_entry = kind == "movie" }
+    }
+    let is_anime_movie = media_type == SimklMediaType.Anime && (movie_entry || result.episode.is_none())
+    let id: Option<i64> = result.playback_id
+    let held_episode: Option<SimklPlaybackEpisode> = .None
+    if existing_session is .Some(s) {
+        if id.is_none() { id = s.id }
+        held_episode = s.episode.clone()
+    }
+    let episode: Option<SimklPlaybackEpisode> = .None
+    if result.episode is .Some(wanted) {
+        let fallback: Option<SimklPlaybackEpisode> = .None
+        if held_episode is .Some(held) {
+            if held.number == wanted.number && (wanted.season.is_none() || held.season == wanted.season) {
+                fallback = .Some(held.clone())
+            }
+        }
+        episode = .Some(merge_missing_episode(wanted, fallback))
+    }
+    let type_name = if media_type == SimklMediaType.Movies || is_anime_movie { "movie" } else { "episode" }
+    let session = SimklPlaybackSession {
+        id,
+        progress: result.progress,
+        paused_at: .Some(committed_at.clone()),
+        session_type: .Some(type_name.clone()),
+        episode,
+    }
+    if media_type == SimklMediaType.Shows { session.show = .Some(media.clone()) }
+    if media_type == SimklMediaType.Anime && !is_anime_movie { session.anime = .Some(media.clone()) }
+    if media_type == SimklMediaType.Movies || is_anime_movie { session.movie = .Some(media.clone()) }
+    let playback = playback_without(snapshot.playback, result.media)
+    playback.push(move session)
+    let updated = snapshot.clone()
+    updated.playback = playback
+    updated
+}
+
+fn playback_without(playback: Vec<SimklPlaybackSession>, target: SimklMedia) -> Vec<SimklPlaybackSession> {
+    let out: Vec<SimklPlaybackSession> = []
+    for session in playback {
+        if !session_matches(session, target) { out.push(session.clone()) }
+    }
+    out
+}
+
+fn with_completed_scrobble(snapshot: SimklSyncSnapshot, result: SimklScrobbleResult, committed_at: str) -> SimklSyncSnapshot {
+    let updated = snapshot.clone()
+    let index = index_of_matching_entry(updated.entries, result)
+    let existing: Option<SimklLibraryEntry> = if index is .Some(i) { .Some(updated.entries[i].clone()) } else { .None }
+    let movie_entry: bool = false
+    if existing is .Some(e) {
+        if e.anime_type is .Some(kind) { movie_entry = kind == "movie" }
+    }
+    let is_movie = result.media_type == SimklMediaType.Movies || (result.media_type == SimklMediaType.Anime && (movie_entry || result.episode.is_none()))
+    let entry: SimklLibraryEntry = if is_movie {
+        let base: SimklLibraryEntry = if existing is .Some(e) { e.clone() } else { SimklLibraryEntry { media_type: result.media_type } }
+        with_watched_movie(move base, result, committed_at)
+    } else if existing is .Some(e) {
+        with_watched_episode_entry(e.clone(), result, committed_at)
+    } else {
+        to_watched_series_entry(result, committed_at)
+    }
+    if index is .Some(i) {
+        updated.entries[i] = entry
+    } else {
+        updated.entries.push(move entry)
+    }
+    updated.playback = playback_without(snapshot.playback, result.media)
+    updated
+}
+
+fn with_watched_movie(move entry: SimklLibraryEntry, result: SimklScrobbleResult, committed_at: str) -> SimklLibraryEntry {
+    let movie = merge_missing(result.media, entry.media())
+    if result.media_type == SimklMediaType.Anime { entry.anime_type = .Some("movie") }
+    entry.media_type = result.media_type
+    entry.last_watched_at = .Some(committed_at.clone())
+    entry.status = .Some(.Completed)
+    entry.movie = .Some(movie)
+    entry.show = .None
+    entry
+}
+
+fn with_watched_episode_entry(move entry: SimklLibraryEntry, result: SimklScrobbleResult, committed_at: str) -> SimklLibraryEntry {
+    let .Some(target) = result.episode else { return entry }
+    let watched = with_watched_episode(entry.seasons, target, committed_at)
+    let show = merge_missing(result.media, entry.media())
+    entry.last_watched_at = .Some(committed_at.clone())
+    if !watched.already { entry.watched_episodes_count += 1 }
+    entry.show = .Some(show)
+    entry.movie = .None
+    entry.seasons = watched.seasons.clone()
+    entry
+}
+
+fn to_watched_series_entry(result: SimklScrobbleResult, committed_at: str) -> SimklLibraryEntry {
+    let seasons: Vec<SimklSeason> = []
+    let count: i32 = 0
+    if result.episode is .Some(target) {
+        let none: Vec<SimklSeason> = []
+        seasons = with_watched_episode(none, target, committed_at).seasons.clone()
+        count = 1
+    }
+    SimklLibraryEntry {
+        media_type: result.media_type,
+        last_watched_at: .Some(committed_at.clone()),
+        status: .Some(.Watching),
+        watched_episodes_count: count,
+        show: .Some(result.media.clone()),
+        seasons,
+    }
+}
+
+struct WatchedSeasons {
+    seasons: Vec<SimklSeason>,
+    already: bool,
+}
+
+fn copy_seasons(seasons: Vec<SimklSeason>) -> Vec<SimklSeason> {
+    let out: Vec<SimklSeason> = []
+    for season in seasons {
+        out.push(season.clone())
+    }
+    out
+}
+
+/// Returns the seasons and whether the episode was already watched.
+fn with_watched_episode(seasons: Vec<SimklSeason>, target: SimklPlaybackEpisode, committed_at: str) -> WatchedSeasons {
+    let .Some(number) = target.number else { return WatchedSeasons { seasons: copy_seasons(seasons), already: false } }
+    let target_season: i32 = target.season ?? 1
+    let mapping: Option<SimklEpisodeMapping> = .None
+    if target.tvdb_season is .Some(s) {
+        if target.tvdb_number is .Some(e) {
+            mapping = .Some(SimklEpisodeMapping { season: .Some(s), episode: .Some(e) })
+        }
+    }
+    let matched = false
+    let already = false
+    let updated: Vec<SimklSeason> = []
+    for season in seasons {
+        let same_season = season.number == .Some(target_season)
+        let episodes: Vec<SimklEpisode> = []
+        for episode in season.episodes {
+            let by_mapping: bool = false
+            if mapping is .Some(m) {
+                if episode.tvdb is .Some(t) { by_mapping = t.season == m.season && t.episode == m.episode }
+            }
+            if by_mapping || (same_season && episode.number == .Some(number)) {
+                matched = true
+                already = episode.watched_at.is_some()
+                let next = episode.clone()
+                next.watched_at = .Some(committed_at.clone())
+                if mapping.is_some() { next.tvdb = mapping.clone() }
+                episodes.push(move next)
+            } else {
+                episodes.push(episode.clone())
+            }
+        }
+        if !matched && same_season {
+            matched = true
+            episodes.push(SimklEpisode { number: .Some(number), watched_at: .Some(committed_at.clone()), tvdb: mapping.clone() })
+        }
+        updated.push(SimklSeason { number: season.number, episodes })
+    }
+    if !matched {
+        let episodes: Vec<SimklEpisode> = [SimklEpisode { number: .Some(number), watched_at: .Some(committed_at.clone()), tvdb: mapping.clone() }]
+        updated.push(SimklSeason { number: .Some(target_season), episodes })
+    }
+    WatchedSeasons { seasons: updated, already }
+}
+
+fn merge_missing_episode(episode: SimklPlaybackEpisode, fallback: Option<SimklPlaybackEpisode>) -> SimklPlaybackEpisode {
+    let out = episode.clone()
+    let .Some(other) = fallback else { return out }
+    if out.season.is_none() { out.season = other.season }
+    if out.number.is_none() { out.number = other.number }
+    let title = non_blank(out.title)
+    out.title = if title.is_some() { title.clone() } else { other.title.clone() }
+    if out.tvdb_season.is_none() { out.tvdb_season = other.tvdb_season }
+    if out.tvdb_number.is_none() { out.tvdb_number = other.tvdb_number }
+    out
+}
+
+fn index_of_matching_entry(entries: Vec<SimklLibraryEntry>, result: SimklScrobbleResult) -> Option<u64> {
+    let any: Option<u64> = .None
+    for i in 0..entries.len() {
+        let .Some(media) = entries[i].media() else { continue }
+        if !matches_target(media, result.media) { continue }
+        if entries[i].media_type == result.media_type { return .Some(i) }
+        if any.is_none() { any = .Some(i) }
+    }
+    any
+}

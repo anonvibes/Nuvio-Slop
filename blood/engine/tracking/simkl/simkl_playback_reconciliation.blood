@@ -1,0 +1,322 @@
+namespace nuvio.tracking.simkl
+
+// Port of engine-rs/src/tracking/simkl/simkl_playback_reconciliation.rs, with the parts of
+// simkl_projections.rs it rests on. The two "mark" structs carry every field the watch area's
+// `WatchedItem` and `WatchProgressEntry` take from Simkl, so those projections only map them.
+
+const SIMKL_WATCHED_THRESHOLD_PERCENT: f64 = 80.0
+
+pub struct SimklWatchedMark {
+    pub content_id: str,
+    pub content_type: str,
+    pub title: str,
+    pub poster: Option<str>,
+    pub release_info: Option<str>,
+    pub season: Option<i32>,
+    pub episode: Option<i32>,
+    pub provider_item_id: Option<str>,
+    pub source_url: Option<str>,
+    pub marked_at_epoch_ms: i64,
+}
+
+pub struct SimklProgressMark {
+    pub content_type: str,
+    pub parent_meta_id: str,
+    pub video_id: str,
+    pub title: str,
+    pub poster: Option<str>,
+    pub season_number: Option<i32>,
+    pub episode_number: Option<i32>,
+    pub episode_title: Option<str>,
+    pub last_position_ms: i64,
+    pub duration_ms: i64,
+    pub last_updated_epoch_ms: i64,
+    pub is_completed: bool,
+    pub progress_percent: f32,
+    pub tracking_provider_item_id: Option<str>,
+    pub tracking_source_url: Option<str>,
+    pub progress_key: str,
+}
+
+fn watched_mark(base: SimklWatchedMark, watched_at: i64, season: Option<i32>, episode: Option<i32>) -> SimklWatchedMark {
+    let mark = base.clone()
+    mark.marked_at_epoch_ms = watched_at
+    mark.season = season
+    mark.episode = episode
+    mark
+}
+
+fn mark_key(mark: SimklWatchedMark) -> str {
+    let kind = mark.content_type.trim()
+    let id = mark.content_id.trim()
+    let season: i32 = mark.season ?? -1
+    let episode: i32 = mark.episode ?? -1
+    "$kind:$id:$season:$episode"
+}
+
+/// Kotlin `groupBy` + `maxByOrNull` (first of equal maxima), newest first.
+fn newest_marks(move items: Vec<SimklWatchedMark>) -> Vec<SimklWatchedMark> {
+    let index: Map<str, u64> = Map.new()
+    let out: Vec<SimklWatchedMark> = []
+    for item in items {
+        let key = mark_key(item)
+        if index.lookup(key) is .Some(at) {
+            if item.marked_at_epoch_ms > out[at].marked_at_epoch_ms { out[at] = item.clone() }
+        } else {
+            index.insert(key.clone(), out.len())
+            out.push(item.clone())
+        }
+    }
+    out.sort_by { (a: SimklWatchedMark, b: SimklWatchedMark) -> Ordering => b.marked_at_epoch_ms.cmp(a.marked_at_epoch_ms) }
+    out
+}
+
+pub fn simkl_watched_marks(snapshot: SimklSyncSnapshot, preference: SimklAnimeIdPreference) -> Vec<SimklWatchedMark> {
+    let items: Vec<SimklWatchedMark> = []
+    for entry in snapshot.entries {
+        let .Some(media) = entry.media() else { continue }
+        let .Some(content_id) = canonical_content_id_with(media, preference) else { continue }
+        let is_movie = entry.is_movie_entry()
+        let content_type = if is_movie { "movie" } else { "series" }
+        let title = non_blank(media.title) ?? content_id.clone()
+        let last = parse_simkl_utc_epoch_ms(entry.last_watched_at)
+        if last.is_none() { last = parse_simkl_utc_epoch_ms(entry.added_to_watchlist_at) }
+        let last_watched_at: i64 = last ?? 0
+        let release_info: Option<str> = if media.year is .Some(y) { .Some("$y") } else { .None }
+        let base = SimklWatchedMark {
+            content_id: content_id.clone(),
+            content_type: content_type.clone(),
+            title: title.clone(),
+            poster: resolved_poster_url(entry),
+            release_info,
+            season: .None,
+            episode: .None,
+            provider_item_id: simkl_tracking_provider_item_id(media),
+            source_url: build_simkl_source_url(entry.media_type, media),
+            marked_at_epoch_ms: 0,
+        }
+        let completed = entry.status == .Some(.Completed)
+        if is_movie {
+            if entry.last_watched_at.is_some() || completed {
+                items.push(watched_mark(base, last_watched_at, .None, .None))
+            }
+            continue
+        }
+        let has_episode_history = false
+        for season in entry.seasons {
+            for episode in season.episodes {
+                let season_number: Option<i32> = season.number
+                let episode_number: Option<i32> = episode.number
+                if episode.tvdb is .Some(t) {
+                    if t.season.is_some() { season_number = t.season }
+                    if t.episode.is_some() { episode_number = t.episode }
+                }
+                let .Some(s) = season_number else { continue }
+                let .Some(e) = episode_number else { continue }
+                let .Some(watched_at) = parse_simkl_utc_epoch_ms(episode.watched_at) else { continue }
+                has_episode_history = true
+                items.push(watched_mark(base, watched_at, .Some(s), .Some(e)))
+            }
+        }
+        if completed && !has_episode_history {
+            items.push(watched_mark(base, last_watched_at, .None, .None))
+        }
+    }
+    newest_marks(move items)
+}
+
+fn listed_as_anime_movie(media: SimklMedia, library_entries: Vec<SimklLibraryEntry>) -> bool {
+    let wanted = to_tracking_external_ids(media)
+    for entry in library_entries {
+        if entry.media_type != SimklMediaType.Anime { continue }
+        let .Some(kind) = entry.anime_type else { continue }
+        if kind != "movie" { continue }
+        let .Some(found) = entry.media() else { continue }
+        if shares_identity_with(to_tracking_external_ids(found), wanted) { return true }
+    }
+    false
+}
+
+pub fn simkl_progress_mark(session: SimklPlaybackSession, library_entries: Vec<SimklLibraryEntry>, preference: SimklAnimeIdPreference) -> Option<SimklProgressMark> {
+    let .Some(media) = session.media() else { return .None }
+    let .Some(parent_id) = canonical_content_id_with(media, preference) else { return .None }
+    let media_type = session.media_type()
+    let typed_movie: bool = if session.session_type is .Some(t) { t == "movie" } else { false }
+    let is_anime_movie = media_type == SimklMediaType.Anime && (typed_movie || listed_as_anime_movie(media, library_entries))
+    let is_movie = media_type == SimklMediaType.Movies || (media_type == SimklMediaType.Anime && session.episode.is_none()) || is_anime_movie
+    let season: Option<i32> = .None
+    let episode_number: Option<i32> = .None
+    let episode_title: Option<str> = .None
+    if session.episode is .Some(e) {
+        season = if e.tvdb_season.is_some() { e.tvdb_season } else { e.season }
+        episode_number = if e.tvdb_number.is_some() { e.tvdb_number } else { e.number }
+        episode_title = e.title.clone()
+    }
+    if !is_movie && episode_number.is_none() { return .None }
+    let video_id: str = if is_movie {
+        parent_id.clone()
+    } else {
+        nuvio.watch.build_playback_video_id(parent_id, season, episode_number, .None)
+    }
+    let progress = std.num.clamp(session.progress, 0.0f64, 100.0f64)
+    // A series reports the runtime of the show, not of the episode, so scaling the percentage by it
+    // invents a timecode. Without a duration the player scales by the one it really has.
+    let duration_ms: i64 = 0
+    if is_movie {
+        if media.runtime is .Some(r) {
+            if r > 0 { duration_ms = r.to_i64() * 60000 }
+        }
+    }
+    let position_ms: i64 = if duration_ms > 0 { (duration_ms.to_f64() * progress / 100.0).to_i64() } else { 0 }
+    let updated = parse_simkl_utc_epoch_ms(session.paused_at)
+    if updated.is_none() { updated = parse_simkl_utc_epoch_ms(session.watched_at) }
+    let content_type = if is_movie { "movie" } else { "series" }
+    let progress_key: str = if session.id is .Some(id) {
+        "simkl-playback:$id"
+    } else {
+        let s: i32 = season ?? -1
+        let e: i32 = episode_number ?? -1
+        "simkl-playback:$parent_id:$s:$e"
+    }
+    .Some(SimklProgressMark {
+        content_type: content_type.clone(),
+        parent_meta_id: parent_id.clone(),
+        video_id,
+        title: non_blank(media.title) ?? parent_id.clone(),
+        poster: simkl_poster_url(media.poster),
+        season_number: season,
+        episode_number,
+        episode_title,
+        last_position_ms: position_ms,
+        duration_ms,
+        last_updated_epoch_ms: updated ?? 0i64,
+        is_completed: progress >= SIMKL_WATCHED_THRESHOLD_PERCENT,
+        progress_percent: progress.to_f32(),
+        tracking_provider_item_id: simkl_tracking_provider_item_id(media),
+        tracking_source_url: build_simkl_source_url(media_type, media),
+        progress_key,
+    })
+}
+
+pub fn hides_continue_watching(status: Option<nuvio.tracking.TrackingListStatus>) -> bool {
+    status == .Some(.OnHold) || status == .Some(.Dropped)
+}
+
+fn eq_ignore_case(a: str, b: str) -> bool {
+    std.text.lower(a) == std.text.lower(b)
+}
+
+fn same_provider_item(a: Option<str>, b: Option<str>) -> bool {
+    let .Some(x) = a else { return false }
+    let .Some(y) = b else { return false }
+    eq_ignore_case(x, y)
+}
+
+fn supersedes(item: SimklWatchedMark, progress: SimklProgressMark) -> bool {
+    if !eq_ignore_case(item.content_type, progress.content_type) || item.season != progress.season_number || item.episode != progress.episode_number {
+        return false
+    }
+    let same_item = non_blank(item.provider_item_id).is_some() && same_provider_item(item.provider_item_id, progress.tracking_provider_item_id)
+    (same_item || eq_ignore_case(item.content_id, progress.parent_meta_id)) && item.marked_at_epoch_ms >= progress.last_updated_epoch_ms
+}
+
+fn hides_playback(entry: SimklLibraryEntry, progress: SimklProgressMark, preference: SimklAnimeIdPreference) -> bool {
+    let provider_item: Option<str> = if entry.media() is .Some(m) { simkl_tracking_provider_item_id(m) } else { .None }
+    let same_item = same_provider_item(provider_item, progress.tracking_provider_item_id)
+    if !same_item && !matches_content_id(entry, progress.parent_meta_id, preference) { return false }
+    if hides_continue_watching(entry.status) { return true }
+    if entry.status != .Some(.Completed) { return false }
+    let .Some(at) = parse_simkl_utc_epoch_ms(entry.last_watched_at) else { return false }
+    at >= progress.last_updated_epoch_ms
+}
+
+fn is_superseded(session: SimklPlaybackSession, snapshot: SimklSyncSnapshot, watched: Vec<SimklWatchedMark>, preference: SimklAnimeIdPreference) -> bool {
+    let .Some(progress) = simkl_progress_mark(session, snapshot.entries, preference) else { return false }
+    for entry in snapshot.entries {
+        if hides_playback(entry, progress, preference) { return true }
+    }
+    for mark in watched {
+        if supersedes(mark, progress) { return true }
+    }
+    false
+}
+
+pub fn reconcile_watched_playback(preference: SimklAnimeIdPreference, move snapshot: SimklSyncSnapshot) -> SimklSyncSnapshot {
+    if snapshot.playback.is_empty() { return snapshot }
+    let watched = simkl_watched_marks(snapshot, preference)
+    let kept: Vec<SimklPlaybackSession> = []
+    for session in snapshot.playback {
+        if !is_superseded(session, snapshot, watched, preference) { kept.push(session.clone()) }
+    }
+    snapshot.playback = kept
+    snapshot
+}
+
+fn push_identity_text(mut out: Vec<str>, prefix: str, value: Option<str>) {
+    if non_blank(value) is .Some(v) {
+        let folded = fold_ignore_case(v)
+        out.push("$prefix:$folded")
+    }
+}
+
+fn push_identity_number(mut out: Vec<str>, prefix: str, value: Option<i64>) {
+    if value is .Some(v) { out.push("$prefix:$v") }
+}
+
+fn identity_keys(ids: nuvio.tracking.TrackingExternalIds) -> Vec<str> {
+    let out: Vec<str> = []
+    push_identity_number(mut out, "simkl", ids.simkl)
+    push_identity_text(mut out, "imdb", ids.imdb)
+    push_identity_number(mut out, "tmdb", ids.tmdb)
+    push_identity_text(mut out, "tvdb", ids.tvdb)
+    push_identity_number(mut out, "mal", ids.mal)
+    push_identity_number(mut out, "anidb", ids.anidb)
+    push_identity_number(mut out, "anilist", ids.anilist)
+    push_identity_number(mut out, "kitsu", ids.kitsu)
+    out
+}
+
+pub struct SimklHiddenContentIndex {
+    /// What the index was built from, to know when it is stale.
+    source: Vec<SimklLibraryEntry>,
+    preference: SimklAnimeIdPreference,
+    pub canonical_content_ids: Vec<str>,
+    canonical_identity_keys: Set<str>,
+    external_identity_keys: Set<str>,
+}
+
+pub fn SimklHiddenContentIndex.build(snapshot: SimklSyncSnapshot, preference: SimklAnimeIdPreference) -> SimklHiddenContentIndex {
+    let source: Vec<SimklLibraryEntry> = []
+    let canonical: Vec<str> = []
+    let folded: Set<str> = Set.new()
+    let external: Set<str> = Set.new()
+    for entry in snapshot.entries {
+        source.push(entry.clone())
+        if !hides_continue_watching(entry.status) { continue }
+        let .Some(media) = entry.media() else { continue }
+        if canonical_content_id_with(media, preference) is .Some(id) {
+            if !canonical.contains(id) { canonical.push(id.clone()) }
+            let _ = folded.insert(fold_ignore_case(id))
+        }
+        for key in identity_keys(to_tracking_external_ids(media)) {
+            let _ = external.insert(key.clone())
+        }
+    }
+    SimklHiddenContentIndex { source, preference, canonical_content_ids: canonical, canonical_identity_keys: folded, external_identity_keys: external }
+}
+
+pub fn SimklHiddenContentIndex.is_current(index: SimklHiddenContentIndex, snapshot: SimklSyncSnapshot, preference: SimklAnimeIdPreference) -> bool {
+    if index.preference != preference || index.source.len() != snapshot.entries.len() { return false }
+    for i in 0..index.source.len() {
+        if index.source[i] != snapshot.entries[i] { return false }
+    }
+    true
+}
+
+pub fn SimklHiddenContentIndex.contains(index: SimklHiddenContentIndex, content_id: str) -> bool {
+    if index.canonical_identity_keys.contains(fold_ignore_case(content_id)) { return true }
+    for key in identity_keys(parse_content_ids(content_id)) {
+        if index.external_identity_keys.contains(key) { return true }
+    }
+    false
+}

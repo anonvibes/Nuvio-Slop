@@ -1,0 +1,45 @@
+namespace nuvio.tracking.simkl
+
+fn event(kind: str, progress: f64) -> nuvio.tracking.TrackingScrobbleEvent {
+    let text = "{\"kind\":\"$kind\",\"title\":\"Show\",\"ids\":{\"imdb\":\"tt1\",\"tvdb\":\"55\"},\"episode\":{\"season\":1,\"number\":2}}"
+    let media = std.json.decode<nuvio.tracking.TrackingMediaReference>(text) ?? nuvio.tracking.TrackingMediaReference { kind: .Movie }
+    nuvio.tracking.TrackingScrobbleEvent { media, progress_percent: progress }
+}
+
+test "a scrobble answer fills the gaps from the request" {
+    let response = SimklApiResponse { status: 201, body: r#"{"id":7,"action":"pause","progress":"41.5","show":{"title":"","ids":{"simkl":9}},"episode":{"season":1,"number":2},"tvdb_season":3,"watched_at":"nonsense"}"# }
+    let result = to_simkl_scrobble_result(response, .Stop, event("SHOW", 10.0))
+    assert result.outcome == SimklScrobbleOutcome.Pause
+    assert result.playback_id == .Some(7)
+    assert result.progress == 41.5
+    assert result.media_type == SimklMediaType.Shows
+    assert result.media.title == .Some("Show")
+    assert std.json.encode(result.media) == r#"{"title":"Show","ids":{"imdb":"tt1","tvdb":55,"simkl":9}}"#
+    assert result.watched_at == .None
+    let .Some(episode) = result.episode else {
+        assert false
+        return
+    }
+    assert episode.tvdb_season == .Some(3)
+}
+
+test "without an answered action the request decides" {
+    let empty = SimklApiResponse { status: 201, body: "not json" }
+    assert to_simkl_scrobble_result(empty, .Stop, event("SHOW", 80.0)).outcome == SimklScrobbleOutcome.Scrobble
+    assert to_simkl_scrobble_result(empty, .Stop, event("SHOW", 79.0)).outcome == SimklScrobbleOutcome.Pause
+    assert to_simkl_scrobble_result(empty, .Start, event("SHOW", 1.0)).outcome == SimklScrobbleOutcome.Start
+    let conflict = SimklApiResponse { status: 409, body: "{}", is_soft_success: true }
+    assert to_simkl_scrobble_result(conflict, .Stop, event("SHOW", 1.0)).outcome == SimklScrobbleOutcome.Scrobble
+}
+
+test "a fetched playback list keeps newer local rows" {
+    let row = std.json.decode<SimklPlaybackSession>(r#"{"id":1,"progress":10,"paused_at":"2024-01-01T00:00:00Z","movie":{"ids":{"simkl":5}}}"#)?
+    let newer = row.clone()
+    newer.progress = 50.0
+    newer.paused_at = .Some("2024-01-02T00:00:00Z")
+    let merged = merge_fetched_playback([row.clone()], [newer.clone()])
+    assert merged.len() == 1
+    assert merged[0].progress == 50.0
+    let kept = merge_fetched_playback([newer.clone()], [row.clone()])
+    assert kept[0].progress == 50.0
+}

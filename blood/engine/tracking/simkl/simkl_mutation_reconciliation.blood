@@ -1,0 +1,158 @@
+namespace nuvio.tracking.simkl
+
+// Port of engine-rs/src/tracking/simkl/simkl_mutation_reconciliation.rs.
+
+pub fn apply_mutation_receipt(snapshot: SimklSyncSnapshot, receipt: SimklMutationReceipt, committed_at_epoch_ms: i64, preference: SimklAnimeIdPreference) -> SimklSyncSnapshot {
+    let .Some(committed_at) = epoch_ms_to_utc_iso(committed_at_epoch_ms) else { return snapshot.clone() }
+    let updated: SimklSyncSnapshot = match receipt.mutation {
+        .MoveToList { items } => with_list_mutations(snapshot, items, committed_at),
+        .AddToHistory { items } => with_history_mutations(snapshot, items, committed_at_epoch_ms, preference),
+        .RemoveFromHistory { items } => without_history(snapshot, items),
+    }
+    reconcile_watched_playback(preference, move updated)
+}
+
+fn index_of_matching_media(entries: Vec<SimklLibraryEntry>, target: SimklMedia) -> Option<u64> {
+    for i in 0..entries.len() {
+        if entries[i].media() is .Some(m) {
+            if matches_target(m, target) { return .Some(i) }
+        }
+    }
+    .None
+}
+
+fn trimmed_poster(reference: nuvio.tracking.TrackingMediaReference) -> Option<str> {
+    trimmed(reference.poster_url)
+}
+
+fn with_list_mutations(snapshot: SimklSyncSnapshot, mutations: Vec<SimklResolvedListMutation>, committed_at: str) -> SimklSyncSnapshot {
+    let updated = snapshot.clone()
+    for mutation in mutations {
+        let requested: Option<SimklMedia> = .Some(to_simkl_media(mutation.request))
+        let media = merge_missing(mutation.response_media, requested)
+        let index = index_of_matching_media(updated.entries, media)
+        let existing: Option<SimklLibraryEntry> = if index is .Some(i) { .Some(updated.entries[i].clone()) } else { .None }
+        let media_type: SimklMediaType = if existing is .Some(e) {
+            e.media_type
+        } else {
+            mutation.resolved_media_type ?? to_simkl_media_type(mutation.request.kind)
+        }
+        let existing_media: Option<SimklMedia> = if existing is .Some(e) { e.media() } else { .None }
+        let merged = merge_missing(media, existing_media)
+        let entry: SimklLibraryEntry = if existing is .Some(e) { e.clone() } else { SimklLibraryEntry {} }
+        entry.media_type = media_type
+        if mutation.anime_type.is_some() { entry.anime_type = mutation.anime_type.clone() }
+        if entry.local_poster_url.is_none() { entry.local_poster_url = trimmed_poster(mutation.request) }
+        if entry.added_to_watchlist_at.is_none() { entry.added_to_watchlist_at = .Some(committed_at.clone()) }
+        entry.status = .Some(mutation.status)
+        if media_type == SimklMediaType.Movies {
+            entry.show = .None
+            entry.movie = .Some(merged.clone())
+        } else {
+            entry.show = .Some(merged.clone())
+            entry.movie = .None
+        }
+        if index is .Some(i) {
+            updated.entries[i] = entry
+        } else {
+            updated.entries.push(move entry)
+        }
+    }
+    updated
+}
+
+fn with_history_mutations(snapshot: SimklSyncSnapshot, mutations: Vec<SimklResolvedHistoryMutation>, committed_at_epoch_ms: i64, preference: SimklAnimeIdPreference) -> SimklSyncSnapshot {
+    let updated = snapshot.clone()
+    for mutation in mutations {
+        let episode: Option<SimklPlaybackEpisode> = if mutation.request.media.episode is .Some(e) {
+            .Some(SimklPlaybackEpisode { season: e.season, number: .Some(e.number), title: e.title.clone() })
+        } else {
+            .None
+        }
+        let watched_at: Option<str> = if mutation.request.watched_at_epoch_ms is .Some(ms) { epoch_ms_to_utc_iso(ms) } else { .None }
+        let result = SimklScrobbleResult {
+            outcome: .Scrobble,
+            progress: 100.0,
+            media_type: mutation.media_type ?? to_simkl_media_type(mutation.request.media.kind),
+            media: to_simkl_media(mutation.request.media),
+            episode,
+            watched_at,
+        }
+        updated = apply_scrobble_result(updated, result, committed_at_epoch_ms, preference)
+        with_resolved_history_status(mut updated, mutation)
+    }
+    updated
+}
+
+fn with_resolved_history_status(mut snapshot: SimklSyncSnapshot, mutation: SimklResolvedHistoryMutation) {
+    let target = to_simkl_media(mutation.request.media)
+    let .Some(index) = index_of_matching_media(snapshot.entries, target) else { return }
+    let entry = snapshot.entries[index].clone()
+    let media_type: SimklMediaType = mutation.media_type ?? entry.media_type
+    let media = entry.media() ?? target.clone()
+    entry.media_type = media_type
+    if mutation.status.is_some() { entry.status = mutation.status }
+    if mutation.anime_type.is_some() { entry.anime_type = mutation.anime_type.clone() }
+    if entry.local_poster_url.is_none() { entry.local_poster_url = trimmed_poster(mutation.request.media) }
+    if media_type == SimklMediaType.Movies {
+        entry.show = .None
+        entry.movie = .Some(media.clone())
+    } else {
+        entry.show = .Some(media.clone())
+        entry.movie = .None
+    }
+    snapshot.entries[index] = entry
+}
+
+fn entry_matches(entry: SimklLibraryEntry, target: SimklMedia) -> bool {
+    let .Some(media) = entry.media() else { return false }
+    matches_target(media, target)
+}
+
+fn without_history(snapshot: SimklSyncSnapshot, mutations: Vec<nuvio.tracking.TrackingMediaReference>) -> SimklSyncSnapshot {
+    let updated = snapshot.clone()
+    for mutation in mutations {
+        let target = to_simkl_media(mutation)
+        if mutation.episode is .Some(episode) {
+            if mutation.kind != nuvio.tracking.TrackingMediaKind.Movie {
+                for i in 0..updated.entries.len() {
+                    if !entry_matches(updated.entries[i], target) { continue }
+                    let entry = updated.entries[i].clone()
+                    without_watched_episode(mut entry, episode.season, episode.number)
+                    updated.entries[i] = entry
+                }
+                continue
+            }
+        }
+        let kept: Vec<SimklLibraryEntry> = []
+        for entry in updated.entries {
+            if !entry_matches(entry, target) { kept.push(entry.clone()) }
+        }
+        updated.entries = kept
+    }
+    updated
+}
+
+fn without_watched_episode(mut entry: SimklLibraryEntry, season: Option<i32>, number: i32) {
+    let target_season: Option<i32> = .Some(season ?? 1i32)
+    let last: Option<str> = .None
+    let count: i32 = 0
+    for s in 0..entry.seasons.len() {
+        let season_number = entry.seasons[s].number
+        for e in 0..entry.seasons[s].episodes.len() {
+            let episode = entry.seasons[s].episodes[e].clone()
+            let canonical = season_number == target_season && episode.number == .Some(number)
+            let tvdb: bool = false
+            if episode.tvdb is .Some(t) { tvdb = t.season == target_season && t.episode == .Some(number) }
+            if canonical || tvdb { episode.watched_at = .None }
+            if episode.watched_at is .Some(at) {
+                count += 1
+                let newer: bool = if last is .Some(held) { held < at } else { true }
+                if newer { last = .Some(at.clone()) }
+            }
+            entry.seasons[s].episodes[e] = episode
+        }
+    }
+    entry.last_watched_at = last
+    entry.watched_episodes_count = count
+}

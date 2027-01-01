@@ -1,0 +1,32 @@
+namespace nuvio.tracking.simkl
+
+test "responses are classified" {
+    assert classify_simkl_response(204, false) == SimklResponseAction.Success
+    assert classify_simkl_response(409, true) == SimklResponseAction.SoftSuccess
+    assert classify_simkl_response(409, false) == SimklResponseAction.Fail
+    assert classify_simkl_response(401, false) == SimklResponseAction.Reauthenticate
+    assert classify_simkl_response(503, false) == SimklResponseAction.Retry
+}
+
+test "retry delays grow, honour retry-after and stop at a minute" {
+    assert retry_delay_ms(0, .None, 0) == 1000
+    assert retry_delay_ms(4, .None, 5000) == 17000
+    let five: Option<str> = .Some("5, 10")
+    assert retry_delay_ms(1, five, 7) == 5007
+    let long: Option<str> = .Some("9999999999")
+    assert retry_delay_ms(0, long, 0) == 60000
+}
+
+test "error messages come from the envelope" {
+    let failure = to_api_exception(SimklRawResponse { status: 400, body: r#"{"error":"rate_limit","message":" "}"# })
+    assert failure.message == "rate_limit"
+    assert failure.error_code == .Some("rate_limit")
+    let blank = to_api_exception(SimklRawResponse { status: 500 })
+    assert blank.message == "Simkl request failed with HTTP 500"
+}
+
+test "sync response log hides values" {
+    let request = SimklApiRequest { method: .Get, path: "/sync/activities", query: [SimklQueryParam { name: "b", value: "secret" }, SimklQueryParam { name: "a", value: "x" }] }
+    let response = SimklRawResponse { status: 200, body: "é😀" }
+    assert simkl_sync_response_log_message(request, response, 1) == "Simkl HTTP response: method=GET path=/sync/activities queryKeys=[a, b] status=200 attempt=1 contentType=<missing> bodyChars=3"
+}

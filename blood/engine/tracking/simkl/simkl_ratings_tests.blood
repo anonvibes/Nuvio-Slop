@@ -1,0 +1,47 @@
+namespace nuvio.tracking.simkl
+
+fn rated_movie() -> nuvio.tracking.TrackingMediaReference {
+    let text = r#"{"kind":"MOVIE","title":"Movie","year":2024,"ids":{"imdb":"tt1"},"catalog":{"contentId":"tt1","contentType":"movie"}}"#
+    std.json.decode<nuvio.tracking.TrackingMediaReference>(text) ?? nuvio.tracking.TrackingMediaReference { kind: .Show }
+}
+
+fn rated_anime() -> nuvio.tracking.TrackingMediaReference {
+    nuvio.tracking.TrackingMediaReference { kind: .Anime, ids: nuvio.tracking.TrackingExternalIds { mal: .Some(5114) } }
+}
+
+test "rating body puts each kind in its own bucket" {
+    assert build_simkl_rating_body(rated_movie(), .None, .Some(8)) == r#"{"movies":[{"rating":8,"title":"Movie","year":2024,"ids":{"imdb":"tt1"}}]}"#
+    assert build_simkl_rating_body(rated_anime(), .None, .Some(9)) == r#"{"anime":[{"rating":9,"ids":{"mal":5114}}]}"#
+    assert build_simkl_rating_body(rated_anime(), .None, .None) == r#"{"shows":[{"ids":{"mal":5114}}]}"#
+    let show = rated_movie()
+    show.kind = .Show
+    let entry: Option<SimklLibraryEntry> = .Some(SimklLibraryEntry { media_type: .Anime })
+    assert build_simkl_rating_body(show, entry, .Some(7)).starts_with(r#"{"anime":"#)
+}
+
+test "rating is read from and written to the matching library entry" {
+    let snapshot = std.json.decode<SimklSyncSnapshot>(r#"{"entries":[{"mediaType":"movies","user_rating":6,"movie":{"title":"Movie","year":2024,"ids":{"imdb":"tt1"}}},{"mediaType":"shows","show":{"title":"Show","ids":{"imdb":"tt2"}}}]}"#)?
+    assert rating_entry_index(snapshot, rated_movie(), .Imdb) == .Some(0)
+    let other = rated_movie()
+    other.kind = .Show
+    other.catalog = .None
+    assert rating_entry_index(snapshot, other, .Imdb) == .None
+    let stamp: Option<str> = .Some("2026-11-06T10:00:00Z")
+    let updated = with_rating(snapshot, rated_movie(), .Some(9), stamp, .Imdb) ?? SimklSyncSnapshot {}
+    assert updated.entries[0].user_rating == .Some(9)
+    assert updated.entries[0].user_rated_at == .Some("2026-11-06T10:00:00Z")
+    let cleared = with_rating(updated, rated_movie(), .None, stamp, .Imdb) ?? SimklSyncSnapshot {}
+    assert cleared.entries[0].user_rating == .None
+    assert cleared.entries[0].user_rated_at == .None
+    assert with_rating(SimklSyncSnapshot {}, rated_movie(), .Some(9), .None, .Imdb).is_none()
+}
+
+test "episodes are left to other trackers and not found items are counted" {
+    let episode = rated_movie()
+    episode.episode = .Some(nuvio.tracking.TrackingEpisode { season: .Some(1), number: 1 })
+    assert !simkl_supports_rating(episode)
+    assert simkl_supports_rating(rated_movie())
+    assert simkl_not_found_count(r#"{"added":{"movies":1},"not_found":{"movies":[],"shows":[]}}"#) == 0
+    assert simkl_not_found_count(r#"{"added":{"movies":0},"not_found":{"movies":[{"rating":11}]}}"#) == 1
+    assert simkl_not_found_count("") == 0
+}

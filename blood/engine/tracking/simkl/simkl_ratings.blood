@@ -1,0 +1,91 @@
+namespace nuvio.tracking.simkl
+
+// Port of the pure rules in engine-rs/src/tracking/simkl/simkl_ratings.rs.
+// The ratings port is a service: see blood/status/tracking.md.
+
+pub fn simkl_supports_rating(media: nuvio.tracking.TrackingMediaReference) -> bool {
+    media.episode.is_none() && media.has_resolvable_identity()
+}
+
+pub fn rating_entry_index(snapshot: SimklSyncSnapshot, media: nuvio.tracking.TrackingMediaReference, preference: SimklAnimeIdPreference) -> Option<u64> {
+    let movie: bool = media.kind == nuvio.tracking.TrackingMediaKind.Movie
+    if media.catalog is .Some(c) {
+        let lowered = std.text.lower(c.content_type)
+        if lowered == "movie" || lowered == "film" { movie = true }
+    }
+    let target = to_simkl_media(media)
+    for i in 0..snapshot.entries.len() {
+        if snapshot.entries[i].is_movie_entry() != movie { continue }
+        if media.catalog is .Some(c) {
+            if matches_content_id(snapshot.entries[i], c.content_id, preference) { return .Some(i) }
+        }
+        if snapshot.entries[i].media() is .Some(m) {
+            if matches_target(m, target) { return .Some(i) }
+        }
+    }
+    .None
+}
+
+pub fn with_rating(snapshot: SimklSyncSnapshot, media: nuvio.tracking.TrackingMediaReference, rating: Option<i32>, rated_at: Option<str>, preference: SimklAnimeIdPreference) -> Option<SimklSyncSnapshot> {
+    let .Some(index) = rating_entry_index(snapshot, media, preference) else { return .None }
+    let updated = snapshot.clone()
+    updated.entries[index].user_rating = rating
+    updated.entries[index].user_rated_at = if rating.is_some() { rated_at.clone() } else { .None }
+    .Some(updated)
+}
+
+fn single_object(key: str, move value: std.json.Value) -> std.json.Value {
+    let keys = std.buf.new<str>()
+    let values = std.buf.new<std.json.Value>()
+    keys.push(key.clone())
+    values.push(value)
+    .Object { keys, values }
+}
+
+pub fn build_simkl_rating_body(media: nuvio.tracking.TrackingMediaReference, entry: Option<SimklLibraryEntry>, rating: Option<i32>) -> str {
+    let entry_type: Option<SimklMediaType> = if entry is .Some(e) { .Some(e.media_type) } else { .None }
+    let anime: bool = if entry_type is .Some(t) { t == SimklMediaType.Anime } else { media.kind == nuvio.tracking.TrackingMediaKind.Anime }
+    let movie: bool = if entry_type is .Some(t) { t == SimklMediaType.Movies } else { media.kind == nuvio.tracking.TrackingMediaKind.Movie }
+    let bucket = if anime {
+        if rating.is_none() { "shows" } else { "anime" }
+    } else if movie {
+        "movies"
+    } else {
+        "shows"
+    }
+    let keys = std.buf.new<str>()
+    let values = std.buf.new<std.json.Value>()
+    if rating is .Some(r) {
+        keys.push("rating")
+        values.push(std.json.Value.from_i64(r.to_i64()))
+    }
+    if non_blank(media.title) is .Some(title) {
+        keys.push("title")
+        values.push(.Str { value: title.clone() })
+    }
+    if media.year is .Some(year) {
+        keys.push("year")
+        values.push(std.json.Value.from_i64(year.to_i64()))
+    }
+    if to_simkl_json_object(media.ids) is .Some(ids) {
+        keys.push("ids")
+        values.push(ids.clone())
+    }
+    let items = std.buf.new<std.json.Value>()
+    items.push(.Object { keys, values })
+    let body = single_object(bucket, .List { items })
+    body.encode()
+}
+
+pub fn simkl_not_found_count(body: str) -> u64 {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(body)
+    let .Some(value) = parsed else { return 0 }
+    let .Some(not_found) = value.get_view("not_found") else { return 0 }
+    let count: u64 = 0
+    if not_found is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if values[i] is .List { items } { count += items.len() }
+        }
+    }
+    count
+}

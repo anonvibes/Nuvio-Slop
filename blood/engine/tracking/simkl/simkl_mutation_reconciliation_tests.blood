@@ -1,0 +1,179 @@
+namespace nuvio.tracking.simkl
+
+// Kotlin `SimklMutationReconciliationTest` and `SimklScrobbleReconciliationTest`.
+
+const COMMIT: i64 = 1700000000000
+const LATER: i64 = 1700000100000
+
+fn movie_reference(poster: str) -> nuvio.tracking.TrackingMediaReference {
+    let text = r#"{"kind":"MOVIE","title":"Inception","year":2010,"ids":{"simkl":472214,"imdb":"tt1375666"}}"#
+    let media = std.json.decode<nuvio.tracking.TrackingMediaReference>(text) ?? nuvio.tracking.TrackingMediaReference { kind: .Show }
+    if !poster.is_empty() { media.poster_url = .Some(poster.clone()) }
+    media
+}
+
+fn show_reference(episode: str) -> nuvio.tracking.TrackingMediaReference {
+    let text = "{\"kind\":\"SHOW\",\"title\":\"The Walking Dead\",\"year\":2010,\"ids\":{\"simkl\":2090,\"imdb\":\"tt1520211\",\"tvdb\":\"153021\"},\"episode\":$episode}"
+    std.json.decode<nuvio.tracking.TrackingMediaReference>(text) ?? nuvio.tracking.TrackingMediaReference { kind: .Movie }
+}
+
+fn reply(body: str) -> SimklApiResponse {
+    SimklApiResponse { status: 201, body: body.clone() }
+}
+
+fn movie_added(to: str) -> str {
+    "{\"added\":{\"movies\":[{\"to\":\"$to\",\"ids\":{\"simkl\":472214,\"imdb\":\"tt1375666\"},\"type\":\"movie\"}],\"shows\":[]},\"not_found\":{\"movies\":[],\"shows\":[]}}"
+}
+
+fn synced() -> SimklSyncSnapshot {
+    SimklSyncSnapshot { is_initialized: true, watermark: .Some("v1") }
+}
+
+fn from_json(text: str) -> SimklSyncSnapshot {
+    std.json.decode<SimklSyncSnapshot>(text) ?? SimklSyncSnapshot {}
+}
+
+test "a list response commits the servers status without moving the watermark" {
+    let receipt = to_list_mutation_receipt(reply(movie_added("completed")), [movie_reference("")])
+    let updated = apply_mutation_receipt(synced(), receipt, COMMIT, .Imdb)
+    assert updated.watermark == .Some("v1")
+    assert updated.entries.len() == 1
+    assert updated.entries[0].status == .Some(.Completed)
+    assert !receipt.requires_reconciliation
+    let statuses = receipt.result.resolved_list_statuses()
+    assert statuses.len() == 1
+    assert statuses[0] == nuvio.tracking.TrackingListStatus.Completed
+}
+
+test "a list response keeps the catalog poster and commits only added items" {
+    let poster = "https://catalog.invalid/poster.webp"
+    let receipt = to_list_mutation_receipt(reply(movie_added("plantowatch")), [movie_reference(poster)])
+    let updated = apply_mutation_receipt(SimklSyncSnapshot {}, receipt, COMMIT, .Imdb)
+    assert updated.entries[0].local_poster_url == .Some("https://catalog.invalid/poster.webp")
+
+    let body = r#"{"added":{"movies":[{"to":"plantowatch","ids":{"simkl":472214,"imdb":"tt1375666"},"type":"movie"}],"shows":[]},"not_found":{"movies":[{"title":"Missing","ids":{"imdb":"tt0000000"}}],"shows":[]}}"#
+    let missing = std.json.decode<nuvio.tracking.TrackingMediaReference>(r#"{"kind":"MOVIE","title":"Missing","ids":{"imdb":"tt0000000"}}"#)?
+    let partial = to_list_mutation_receipt(reply(body), [movie_reference(""), move missing])
+    let second = apply_mutation_receipt(SimklSyncSnapshot {}, partial, COMMIT, .Imdb)
+    assert second.entries.len() == 1
+    assert second.entries[0].status == .Some(.PlanToWatch)
+    assert partial.result.not_found_count == 1
+    assert !partial.result.is_complete()
+}
+
+test "a history response records the episode and anime class locally" {
+    let body = r#"{"added":{"movies":0,"shows":1,"episodes":1,"statuses":[{"request":{"ids":{"simkl":39687,"mal":16498},"type":"show"},"response":{"status":"watching","simkl_type":"anime","anime_type":"tv"}}]},"not_found":{"movies":[],"shows":[],"episodes":[]}}"#
+    let media = std.json.decode<nuvio.tracking.TrackingMediaReference>(r#"{"kind":"ANIME","title":"Attack on Titan","year":2013,"ids":{"simkl":39687,"mal":16498,"anidb":9541},"episode":{"number":3}}"#)?
+    let receipt = to_history_mutation_receipt(reply(body), [nuvio.tracking.TrackingHistoryItem { media, watched_at_epoch_ms: .Some(COMMIT) }])
+    let updated = apply_mutation_receipt(synced(), receipt, LATER, .Imdb)
+    assert updated.watermark == .Some("v1")
+    assert updated.entries[0].media_type == SimklMediaType.Anime
+    assert updated.entries[0].status == .Some(.Watching)
+    assert updated.entries[0].anime_type == .Some("tv")
+    assert updated.entries[0].seasons[0].episodes[0].watched_at == .Some("2023-11-14T22:13:20Z")
+    assert !receipt.requires_reconciliation
+}
+
+test "whole show adds and episode removals still reconcile" {
+    let body = r#"{"added":{"movies":0,"shows":1,"episodes":6,"statuses":[{"request":{"ids":{"simkl":2090},"type":"show"},"response":{"status":"watching","simkl_type":"tv"}}]},"not_found":{"movies":[],"shows":[],"episodes":[]}}"#
+    let item = nuvio.tracking.TrackingHistoryItem { media: show_reference("null") }
+    let added = to_history_mutation_receipt(reply(body), [move item])
+    assert added.requires_reconciliation
+
+    let removal = to_history_removal_receipt(reply(r#"{"deleted":{"episodes":1},"not_found":{"movies":[],"shows":[]}}"#), [show_reference(r#"{"season":1,"number":2}"#)])
+    let snapshot = from_json(r#"{"isInitialized":true,"watermark":"v1","entries":[{"mediaType":"shows","status":"watching","last_watched_at":"2023-11-14T22:13:20Z","watched_episodes_count":1,"show":{"ids":{"simkl":2090,"imdb":"tt1520211"}},"seasons":[{"number":1,"episodes":[{"number":2,"watched_at":"2023-11-14T22:13:20Z"}]}]}]}"#)
+    let updated = apply_mutation_receipt(snapshot, removal, LATER, .Imdb)
+    assert updated.watermark == .Some("v1")
+    assert updated.entries[0].seasons[0].episodes[0].watched_at == .None
+    assert updated.entries[0].watched_episodes_count == 0
+    assert updated.entries[0].last_watched_at == .None
+    assert removal.requires_reconciliation
+}
+
+test "a whole title removal deletes the local entry" {
+    let receipt = to_history_removal_receipt(reply(r#"{"deleted":{"movies":1},"not_found":{"movies":[],"shows":[]}}"#), [movie_reference("")])
+    let snapshot = from_json(r#"{"watermark":"v1","entries":[{"mediaType":"movies","status":"completed","movie":{"ids":{"simkl":472214}}}]}"#)
+    let updated = apply_mutation_receipt(snapshot, receipt, COMMIT, .Imdb)
+    assert updated.entries.is_empty()
+    assert updated.watermark == .Some("v1")
+    assert !receipt.requires_reconciliation
+}
+
+fn walking_dead() -> SimklMedia {
+    std.json.decode<SimklMedia>(r#"{"title":"The Walking Dead","year":2010,"ids":{"simkl":2090,"imdb":"tt1520211"}}"#) ?? SimklMedia {}
+}
+
+fn playing(id: i64, progress: f64) -> SimklPlaybackSession {
+    SimklPlaybackSession {
+        id: .Some(id),
+        progress,
+        paused_at: .Some("2023-11-14T21:00:00Z"),
+        session_type: .Some("episode"),
+        episode: .Some(SimklPlaybackEpisode { season: .Some(1), number: .Some(2) }),
+        show: .Some(walking_dead()),
+    }
+}
+
+fn episode_result(outcome: SimklScrobbleOutcome, id: i64, progress: f64) -> SimklScrobbleResult {
+    SimklScrobbleResult {
+        outcome,
+        playback_id: .Some(id),
+        progress,
+        media_type: .Shows,
+        media: walking_dead(),
+        episode: .Some(SimklPlaybackEpisode { season: .Some(1), number: .Some(2) }),
+    }
+}
+
+test "a pause replaces local playback and a completed stop records the episode" {
+    let snapshot = synced()
+    snapshot.entries = [SimklLibraryEntry { media_type: .Shows, status: .Some(.Watching), show: .Some(walking_dead()) }]
+    snapshot.playback = [playing(4, 20.0)]
+    let updated = apply_scrobble_result(snapshot, episode_result(.Pause, 8, 45.0), COMMIT, .Imdb)
+    assert updated.watermark == .Some("v1")
+    assert updated.playback.len() == 1
+    assert updated.playback[0].id == .Some(8)
+    assert updated.playback[0].progress == 45.0
+    assert updated.playback[0].paused_at == .Some("2023-11-14T22:13:20Z")
+    assert simkl_watched_marks(updated, .Imdb).is_empty()
+
+    snapshot.entries[0].seasons = [SimklSeason { number: .Some(1), episodes: [SimklEpisode { number: .Some(2) }] }]
+    snapshot.playback = [playing(8, 70.0)]
+    let done = apply_scrobble_result(snapshot, episode_result(.Scrobble, 9, 90.0), COMMIT, .Imdb)
+    assert done.playback.is_empty()
+    assert done.entries[0].watched_episodes_count == 1
+    let watched = simkl_watched_marks(done, .Imdb)
+    assert watched.len() == 1
+    assert watched[0].season == .Some(1)
+    assert watched[0].episode == .Some(2)
+    assert watched[0].marked_at_epoch_ms == COMMIT
+}
+
+test "an anime stop updates only the matching title when siblings share imdb" {
+    let snapshot = from_json(r#"{"entries":[{"mediaType":"anime","status":"watching","show":{"ids":{"simkl":100,"imdb":"tt2560140","mal":16498}},"seasons":[{"number":1,"episodes":[{"number":3}]}]},{"mediaType":"anime","status":"watching","show":{"ids":{"simkl":101,"imdb":"tt2560140","mal":25777}},"seasons":[{"number":1,"episodes":[{"number":3,"tvdb":{"season":2,"episode":3}}]}]}]}"#)
+    let media = std.json.decode<SimklMedia>(r#"{"ids":{"simkl":101,"imdb":"tt2560140","mal":25777}}"#)?
+    let result = SimklScrobbleResult {
+        outcome: .Scrobble,
+        playback_id: .Some(12),
+        progress: 95.0,
+        media_type: .Anime,
+        media,
+        episode: .Some(SimklPlaybackEpisode { season: .Some(1), number: .Some(3), tvdb_season: .Some(2), tvdb_number: .Some(3) }),
+    }
+    let updated = apply_scrobble_result(snapshot, result, COMMIT, .Imdb)
+    assert updated.entries[0].seasons[0].episodes[0].watched_at == .None
+    assert updated.entries[1].seasons[0].episodes[0].watched_at == .Some("2023-11-14T22:13:20Z")
+    let watched = simkl_watched_marks(updated, .Imdb)
+    assert watched.len() == 1
+    assert watched[0].season == .Some(2)
+    assert watched[0].episode == .Some(3)
+}
+
+test "a completed movie stop creates watched state" {
+    let media = std.json.decode<SimklMedia>(r#"{"title":"Inception","ids":{"simkl":472214,"imdb":"tt1375666"}}"#)?
+    let result = SimklScrobbleResult { outcome: .Scrobble, progress: 95.0, media_type: .Movies, media, watched_at: .Some("2023-11-14T21:00:00Z") }
+    let updated = apply_scrobble_result(SimklSyncSnapshot {}, result, COMMIT, .Imdb)
+    assert updated.entries[0].status == .Some(.Completed)
+    assert updated.entries[0].last_watched_at == .Some("2023-11-14T21:00:00Z")
+    assert simkl_watched_marks(updated, .Imdb)[0].content_id == "tt1375666"
+}

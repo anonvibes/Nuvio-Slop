@@ -1,0 +1,278 @@
+namespace nuvio.tracking.simkl
+
+// Port of engine-rs/src/tracking/simkl/simkl_mutation_receipt.rs.
+
+pub struct SimklResolvedListMutation {
+    pub request: nuvio.tracking.TrackingMediaReference,
+    pub status: nuvio.tracking.TrackingListStatus,
+    pub response_media: SimklMedia,
+    pub resolved_media_type: Option<SimklMediaType> = .None,
+    pub anime_type: Option<str> = .None,
+}
+
+pub struct SimklResolvedHistoryMutation {
+    pub request: nuvio.tracking.TrackingHistoryItem,
+    pub status: Option<nuvio.tracking.TrackingListStatus> = .None,
+    pub media_type: Option<SimklMediaType> = .None,
+    pub anime_type: Option<str> = .None,
+}
+
+pub enum SimklCommittedMutation {
+    MoveToList { items: Vec<SimklResolvedListMutation> },
+    AddToHistory { items: Vec<SimklResolvedHistoryMutation> },
+    RemoveFromHistory { items: Vec<nuvio.tracking.TrackingMediaReference> },
+}
+
+pub struct SimklMutationReceipt {
+    pub result: nuvio.tracking.TrackingMutationResult,
+    pub mutation: SimklCommittedMutation,
+    pub requires_reconciliation: bool,
+}
+
+pub fn response_payload(body: str) -> std.json.Value {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(body)
+    if parsed is .Some(value) {
+        if value.is_object() { return value.clone() }
+    }
+    empty_ids()
+}
+
+pub fn int_value(object: std.json.Value, key: str) -> Option<i32> {
+    let .Some(v) = id_value(object, key) else { return .None }
+    try std.num.parse_i32(v)
+}
+
+fn object_value(object: std.json.Value, key: str) -> Option<std.json.Value> {
+    let .Some(found) = object.get_view(key) else { return .None }
+    if found.is_object() { .Some(found.to_owned()) } else { .None }
+}
+
+/// The object members of a JSON array; empty for anything else.
+fn objects_in(value: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if value is .List { items } {
+        for i in 0..items.len() {
+            let item = items[i].clone()
+            if item.is_object() { out.push(item.clone()) }
+        }
+    }
+    out
+}
+
+fn member_values(object: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if object is .Object { keys, values } {
+        for i in 0..values.len() {
+            let value = values[i].clone()
+            out.push(value.clone())
+        }
+    }
+    out
+}
+
+fn to_response_media(object: std.json.Value) -> SimklMedia {
+    let ids = object_value(object, "ids") ?? empty_ids()
+    SimklMedia { title: id_value(object, "title"), year: int_value(object, "year"), ids }
+}
+
+fn to_list_status(value: str) -> Option<nuvio.tracking.TrackingListStatus> {
+    let lowered = std.text.lower(value)
+    for status in nuvio.tracking.tracking_list_statuses() {
+        if status.wire_value() == lowered { return .Some(status) }
+    }
+    .None
+}
+
+fn to_media_type(value: str) -> Option<SimklMediaType> {
+    let lowered = std.text.lower(value)
+    match lowered {
+        "movie" | "movies" => .Some(.Movies),
+        "anime" => .Some(.Anime),
+        "tv" | "show" | "shows" => .Some(.Shows),
+        _ => .None,
+    }
+}
+
+fn listed_status(object: std.json.Value, key: str) -> Option<nuvio.tracking.TrackingListStatus> {
+    nuvio.tracking.tracking_list_status_from_wire_value(id_value(object, key))
+}
+
+fn to_mutation_resolutions(added: std.json.Value) -> Vec<nuvio.tracking.TrackingMutationResolution> {
+    let history: Vec<nuvio.tracking.TrackingMutationResolution> = []
+    if added.get_view("statuses") is .Some(statuses) {
+        if statuses is .List { items } {
+            for i in 0..items.len() {
+                let element = items[i].clone()
+                let .Some(response) = object_value(element, "response") else { continue }
+                if listed_status(response, "status") is .Some(s) {
+                    history.push(nuvio.tracking.TrackingMutationResolution { list_status: .Some(s) })
+                }
+            }
+        }
+    }
+    if !history.is_empty() { return history }
+    let out: Vec<nuvio.tracking.TrackingMutationResolution> = []
+    for value in member_values(added) {
+        for element in objects_in(value) {
+            if listed_status(element, "to") is .Some(s) {
+                out.push(nuvio.tracking.TrackingMutationResolution { list_status: .Some(s) })
+            }
+        }
+    }
+    out
+}
+
+fn to_tracking_mutation_result(payload: std.json.Value, attempted: u64) -> nuvio.tracking.TrackingMutationResult {
+    let not_found: u64 = 0
+    if object_value(payload, "not_found") is .Some(o) {
+        for value in member_values(o) {
+            if value is .List { items } { not_found += items.len() }
+        }
+    }
+    let resolutions: Vec<nuvio.tracking.TrackingMutationResolution> = if object_value(payload, "added") is .Some(added) {
+        to_mutation_resolutions(added)
+    } else {
+        []
+    }
+    let not_found_count: u32 = not_found.to_u32()
+    let attempted_count: u32 = attempted.to_u32()
+    nuvio.tracking.TrackingMutationResult { attempted_count: attempted_count.to_i32(), not_found_count: not_found_count.to_i32(), resolutions }
+}
+
+fn not_found_targets(payload: std.json.Value) -> Vec<SimklMedia> {
+    let out: Vec<SimklMedia> = []
+    let .Some(o) = object_value(payload, "not_found") else { return out }
+    for value in member_values(o) {
+        for element in objects_in(value) {
+            out.push(to_response_media(element))
+        }
+    }
+    out
+}
+
+pub fn to_list_mutation_receipt(response: SimklApiResponse, candidates: Vec<nuvio.tracking.TrackingMediaReference>) -> SimklMutationReceipt {
+    let payload = response_payload(response.body)
+    let result = to_tracking_mutation_result(payload, candidates.len())
+    let unmatched: Vec<nuvio.tracking.TrackingMediaReference> = []
+    for candidate in candidates {
+        unmatched.push(candidate.clone())
+    }
+    let accepted: Vec<SimklResolvedListMutation> = []
+    if object_value(payload, "added") is .Some(added) {
+        if added is .Object { keys, values } {
+            for b in 0..keys.len() {
+                let expected_movie = keys[b] == "movies"
+                for element in objects_in(values[b]) {
+                    let .Some(to) = id_value(element, "to") else { continue }
+                    let .Some(status) = to_list_status(to) else { continue }
+                    let response_media = to_response_media(element)
+                    let anime_type = id_value(element, "anime_type")
+                    let resolved: Option<SimklMediaType> = .None
+                    if anime_type.is_some() {
+                        resolved = .Some(.Anime)
+                    } else if id_value(element, "type") is .Some(t) {
+                        resolved = to_media_type(t)
+                    }
+                    let index: Option<u64> = .None
+                    for i in 0..unmatched.len() {
+                        let is_movie = unmatched[i].kind == nuvio.tracking.TrackingMediaKind.Movie
+                        if is_movie == expected_movie && matches_target(response_media, to_simkl_media(unmatched[i])) {
+                            index = .Some(i)
+                            break
+                        }
+                    }
+                    let .Some(at) = index else { continue }
+                    let rest: Vec<nuvio.tracking.TrackingMediaReference> = []
+                    for i in 0..unmatched.len() {
+                        if i != at { rest.push(unmatched[i].clone()) }
+                    }
+                    accepted.push(SimklResolvedListMutation {
+                        request: unmatched[at].clone(),
+                        status,
+                        response_media,
+                        resolved_media_type: resolved,
+                        anime_type,
+                    })
+                    unmatched = rest
+                }
+            }
+        }
+    }
+    let not_found: u64 = std.num.max(result.not_found_count, 0i32).to_u64()
+    let requires_reconciliation = accepted.len() + not_found < candidates.len()
+    SimklMutationReceipt { result, mutation: .MoveToList { items: accepted }, requires_reconciliation }
+}
+
+struct HistoryStatus {
+    target: SimklMedia,
+    status: Option<nuvio.tracking.TrackingListStatus>,
+    media_type: Option<SimklMediaType>,
+    anime_type: Option<str>,
+}
+
+fn history_statuses(payload: std.json.Value) -> Vec<HistoryStatus> {
+    let out: Vec<HistoryStatus> = []
+    let .Some(added) = object_value(payload, "added") else { return out }
+    let .Some(statuses) = added.get_view("statuses") else { return out }
+    if statuses is .List { items } {
+        for i in 0..items.len() {
+            let item = items[i].clone()
+            let .Some(request) = object_value(item, "request") else { continue }
+            let .Some(response) = object_value(item, "response") else { continue }
+            let status: Option<nuvio.tracking.TrackingListStatus> = .None
+            if id_value(response, "status") is .Some(s) { status = to_list_status(s) }
+            let media_type: Option<SimklMediaType> = .None
+            if id_value(response, "simkl_type") is .Some(t) { media_type = to_media_type(t) }
+            out.push(HistoryStatus { target: to_response_media(request), status, media_type, anime_type: id_value(response, "anime_type") })
+        }
+    }
+    out
+}
+
+fn any_matches(targets: Vec<SimklMedia>, media: nuvio.tracking.TrackingMediaReference) -> bool {
+    let wanted = to_simkl_media(media)
+    for target in targets {
+        if matches_target(target, wanted) { return true }
+    }
+    false
+}
+
+pub fn to_history_mutation_receipt(response: SimklApiResponse, candidates: Vec<nuvio.tracking.TrackingHistoryItem>) -> SimklMutationReceipt {
+    let payload = response_payload(response.body)
+    let result = to_tracking_mutation_result(payload, candidates.len())
+    let not_found = not_found_targets(payload)
+    let statuses = history_statuses(payload)
+    let accepted: Vec<SimklResolvedHistoryMutation> = []
+    let requires_reconciliation = false
+    for candidate in candidates {
+        if any_matches(not_found, candidate.media) { continue }
+        let wanted = to_simkl_media(candidate.media)
+        let resolved = SimklResolvedHistoryMutation { request: candidate.clone() }
+        for found in statuses {
+            if matches_target(found.target, wanted) {
+                resolved.status = found.status
+                resolved.media_type = found.media_type
+                resolved.anime_type = found.anime_type.clone()
+                break
+            }
+        }
+        let whole_series = candidate.media.kind != nuvio.tracking.TrackingMediaKind.Movie && candidate.media.episode.is_none()
+        if resolved.status.is_none() || whole_series { requires_reconciliation = true }
+        accepted.push(move resolved)
+    }
+    SimklMutationReceipt { result, mutation: .AddToHistory { items: accepted }, requires_reconciliation }
+}
+
+pub fn to_history_removal_receipt(response: SimklApiResponse, candidates: Vec<nuvio.tracking.TrackingMediaReference>) -> SimklMutationReceipt {
+    let payload = response_payload(response.body)
+    let result = to_tracking_mutation_result(payload, candidates.len())
+    let not_found = not_found_targets(payload)
+    let accepted: Vec<nuvio.tracking.TrackingMediaReference> = []
+    let requires_reconciliation = false
+    for candidate in candidates {
+        if any_matches(not_found, candidate) { continue }
+        if candidate.kind != nuvio.tracking.TrackingMediaKind.Movie && candidate.episode.is_some() { requires_reconciliation = true }
+        accepted.push(candidate.clone())
+    }
+    SimklMutationReceipt { result, mutation: .RemoveFromHistory { items: accepted }, requires_reconciliation }
+}

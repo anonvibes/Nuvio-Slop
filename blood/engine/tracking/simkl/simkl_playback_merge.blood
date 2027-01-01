@@ -1,0 +1,59 @@
+namespace nuvio.tracking.simkl
+
+// Port of engine-rs/src/tracking/simkl/simkl_playback_merge.rs: a fetched playback list, keeping
+// the rows the app recorded itself when they are newer (Simkl publishes a stop a moment late).
+// The account stays authoritative otherwise.
+
+/// The show or movie, plus the episode when there is one.
+fn playback_key(session: SimklPlaybackSession) -> Option<str> {
+    let .Some(media) = session.media() else { return .None }
+    let content_id = simkl_id_value(media.ids)
+    if content_id.is_none() { content_id = id_value(media.ids, "imdb") }
+    if content_id.is_none() { content_id = id_value(media.ids, "tvdb") }
+    if content_id.is_none() { content_id = media.title.clone() }
+    let .Some(id) = content_id else { return .None }
+    let season: i32 = -1
+    let number: i32 = -1
+    if session.episode is .Some(e) {
+        let s: Option<i32> = if e.tvdb_season.is_some() { e.tvdb_season } else { e.season }
+        season = s ?? -1
+        let n: Option<i32> = if e.tvdb_number.is_some() { e.tvdb_number } else { e.number }
+        number = n ?? -1
+    }
+    .Some("$id|$season|$number")
+}
+
+fn played_at(session: SimklPlaybackSession) -> i64 {
+    let stamp = if session.paused_at.is_some() { session.paused_at.clone() } else { session.watched_at.clone() }
+    parse_simkl_utc_epoch_ms(stamp) ?? 0i64
+}
+
+pub fn merge_fetched_playback(move fetched: Vec<SimklPlaybackSession>, held: Vec<SimklPlaybackSession>) -> Vec<SimklPlaybackSession> {
+    if held.is_empty() { return fetched }
+    let by_key: Map<str, i64> = Map.new()
+    for session in fetched {
+        if playback_key(session) is .Some(key) { by_key.insert(key.clone(), played_at(session)) }
+    }
+    let kept: Vec<SimklPlaybackSession> = []
+    let kept_keys: Vec<str> = []
+    for local in held {
+        let .Some(key) = playback_key(local) else { continue }
+        let .Some(incoming) = by_key.lookup(key) else { continue }
+        if played_at(local) > incoming {
+            kept.push(local.clone())
+            kept_keys.push(key.clone())
+        }
+    }
+    if kept.is_empty() { return fetched }
+    let merged: Vec<SimklPlaybackSession> = []
+    for session in fetched {
+        if playback_key(session) is .Some(key) {
+            if kept_keys.contains(key) { continue }
+        }
+        merged.push(session.clone())
+    }
+    for session in kept {
+        merged.push(session.clone())
+    }
+    merged
+}
