@@ -1,0 +1,209 @@
+namespace nuvio.player_settings
+
+// The track selection tests of tests_selection.rs.
+
+priv fn subtitle_track(index: i32, language: Option<str>, forced: bool) -> SubtitleTrack {
+    SubtitleTrack { index: index, id: "track-$index", label: "Track $index", language: language.clone(), is_forced: forced }
+}
+
+priv fn audio(language: str) -> AudioTrack {
+    AudioTrack { index: 0, id: "audio-0", label: language.clone(), language: .Some(language.clone()), is_selected: true }
+}
+
+priv fn named_audio(index: i32, id: str, label: str, language: Option<str>) -> AudioTrack {
+    AudioTrack { index: index, id: id.clone(), label: label.clone(), language: language.clone() }
+}
+
+pub fn test_addon_url(id: str, language: str, url: str, display: str) -> AddonSubtitle {
+    AddonSubtitle { id: id.clone(), url: url.clone(), language: language.clone(), display: display.clone(), addon_name: .Some("Addon") }
+}
+
+pub fn test_addon(id: str, language: str) -> AddonSubtitle {
+    test_addon_url(id, language, "https://example.com/$id.srt", id)
+}
+
+priv fn texts(values: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..values.len() {
+        out.push(values[i].clone())
+    }
+    out
+}
+
+priv fn plan_of(audio_language: str, preferred: [str], use_forced: bool) -> str {
+    let targets: Vec<str> = [audio_language.clone()]
+    match resolve_subtitle_auto_selection_plan(.Some(audio(audio_language)), targets, preferred, use_forced) {
+        .Some(plan) => {
+            let mode: str = if plan.mode == SubtitleAutoSelectionMode.ForcedOnly { "forced" } else { "normal" }
+            let joined = std.text.join(plan.targets.clone(), ",")
+            "$mode:$joined"
+        },
+        .None => "none",
+    }
+}
+
+test "forced_selection_follows_preferred_language" {
+    let all: Vec<SubtitleTrack> = [subtitle_track(0, .Some("ja"), true), subtitle_track(1, .Some("en"), false), subtitle_track(2, .Some("en"), true)]
+    let two: Vec<SubtitleTrack> = [subtitle_track(0, .Some("ja"), true), subtitle_track(1, .Some("en"), false)]
+    assert find_preferred_subtitle_track_index(all, texts(["en"]), .ForcedOnly, .Some(audio("en"))) == 2
+    assert find_preferred_subtitle_track_index(two, texts(["en"]), .ForcedOnly, .Some(audio("en"))) == -1
+}
+
+test "selection_plan_depends_on_audio_language" {
+    assert plan_of("en", texts(["en", "fr"]), true) == "forced:en"
+    assert plan_of("fr", texts(["en", "fr"]), true) == "normal:en,fr"
+    assert plan_of("ja", texts([]), true) == "forced:ja"
+    assert plan_of("pt", texts(["pt-br"]), true) == "forced:pt-br"
+    assert resolve_subtitle_auto_selection_plan(.None, texts(["en"]), texts(["en"]), true).is_none()
+}
+
+test "different_or_unforced_setting_uses_normal_subtitles" {
+    let tracks: Vec<SubtitleTrack> = [subtitle_track(0, .Some("en"), true), subtitle_track(1, .Some("en"), false)]
+    let one: Vec<SubtitleTrack> = [subtitle_track(0, .Some("en"), true)]
+    assert plan_of("ja", texts(["en", "fr"]), true) == "normal:en,fr"
+    assert find_preferred_subtitle_track_index(tracks, texts(["en", "fr"]), .NormalOnly, .Some(audio("ja"))) == 1
+    assert plan_of("en", texts(["en"]), false) == "normal:en"
+    assert find_preferred_subtitle_track_index(tracks, texts(["en"]), .NormalOnly, .None) == 1
+    assert find_preferred_subtitle_track_index(one, texts(["en"]), .NormalOnly, .None) == -1
+}
+
+test "forced_selection_uses_labels_and_needs_matching_audio" {
+    let labelled: Vec<SubtitleTrack> = [SubtitleTrack { index: 0, id: "track-0", label: "English Forced", is_forced: true }]
+    assert find_preferred_subtitle_track_index(labelled, texts(["en"]), .ForcedOnly, .Some(audio("en"))) == 0
+    let tracks: Vec<SubtitleTrack> = [subtitle_track(0, .Some("en"), true)]
+    assert find_preferred_subtitle_track_index(tracks, texts(["en"]), .ForcedOnly, .None) == -1
+    assert find_preferred_subtitle_track_index(tracks, texts(["en"]), .ForcedOnly, .Some(audio("ja"))) == -1
+    assert find_preferred_subtitle_track_index(tracks, texts(["en"]), .ForcedOnly, .Some(audio("en"))) == 0
+    let brazil: Vec<SubtitleTrack> = [SubtitleTrack { index: 0, id: "track-0", label: "Portuguese (Brazil)", language: .Some("pt") }]
+    assert find_preferred_subtitle_track_index(brazil, texts(["pt"]), .NormalOnly, .None) == -1
+}
+
+priv fn internal_preference(language: str) -> PersistedPlayerTrackPreference {
+    PersistedPlayerTrackPreference { subtitle_type: .Some(SUBTITLE_SELECTION_INTERNAL.clone()), subtitle_language: .Some(language.clone()) }
+}
+
+test "saved_subtitle_choice_respects_language_and_forced" {
+    let forced = internal_preference("en")
+    forced.subtitle_is_forced = .Some(true)
+    let tracks: Vec<SubtitleTrack> = [subtitle_track(0, .Some("en"), false), subtitle_track(1, .Some("en"), true)]
+    assert find_persisted_subtitle_track_index(tracks, forced) == 1
+
+    let reused = internal_preference("eng")
+    reused.subtitle_track_id = .Some("track-1")
+    let mixed: Vec<SubtitleTrack> = [subtitle_track(0, .Some("eng"), true), subtitle_track(1, .Some("rus"), false)]
+    assert find_persisted_subtitle_track_index(mixed, reused) == 0
+
+    let named = internal_preference("eng")
+    named.subtitle_name = .Some("English-FORCED-PGS")
+    named.subtitle_track_id = .Some("track-0")
+    let both: Vec<SubtitleTrack> = [subtitle_track(0, .Some("eng"), false), subtitle_track(1, .Some("eng"), true)]
+    let first: Vec<SubtitleTrack> = [subtitle_track(0, .Some("eng"), false)]
+    assert find_persisted_subtitle_track_index(both, named) == 1
+    assert find_persisted_subtitle_track_index(first, named) == -1
+}
+
+test "forced_addons_are_recognised" {
+    let regular = test_addon("english", "en")
+    let forced = test_addon_url("english-forced", "en", "https://example.com/en.forced.srt", "english-forced")
+    assert !addon_subtitle_is_forced(regular)
+    assert addon_subtitle_is_forced(forced)
+    assert addon_subtitle_matches_language(forced, "en")
+    assert addon_subtitle_matches_selected_audio_language(forced, audio("en"))
+    assert !addon_subtitle_matches_selected_audio_language(forced, audio("ja"))
+}
+
+priv fn visible(subtitles: [AddonSubtitle], preferred: str, secondary: Option<str>, forced: bool) -> str needs { std.sys.Env } {
+    let settings = PlayerSettingsUiState {
+        preferred_subtitle_language: preferred.clone(),
+        secondary_preferred_subtitle_language: secondary.clone(),
+        subtitle_style: SubtitleStyleState { show_only_preferred_languages: true, use_forced_subtitles: forced },
+    }
+    let shown = filter_addon_subtitles_for_settings(subtitles, settings)
+    let ids: Vec<str> = []
+    for i in 0..shown.len() {
+        ids.push(shown[i].id.clone())
+    }
+    std.text.join(ids, ",")
+}
+
+test "preferred_only_filtering" {
+    provide { std.sys.Env.Empty } {
+        let four: Vec<AddonSubtitle> = [test_addon("english", "en"), test_addon("japanese", "ja"), test_addon("untagged", ""), test_addon("undetermined", "und")]
+        assert visible(four, "en", .None, false) == "english,untagged,undetermined"
+        let two: Vec<AddonSubtitle> = [test_addon("english", "en"), test_addon("japanese", "ja")]
+        assert visible(two, "none", .None, false) == "english,japanese"
+        assert !has_preferred_subtitle_language("none", .None)
+        assert has_preferred_subtitle_language("none", .Some("fr"))
+        let three: Vec<AddonSubtitle> = [test_addon("japanese", "ja"), test_addon("french", "fr"), test_addon("english", "en")]
+        assert visible(three, "en", .Some("fr"), true) == "french,english"
+    }
+}
+
+test "saved_addon_subtitle_is_scoped_to_its_item" {
+    let preference = PersistedPlayerTrackPreference {
+        subtitle_type: .Some(SUBTITLE_SELECTION_ADDON.clone()),
+        addon_subtitle_id: .Some("episode-1"),
+        addon_subtitle_url: .Some("https://example.com/episode-1.srt"),
+        addon_subtitle_item_id: .Some("series|1|1"),
+    }
+    assert persisted_addon_subtitle_url_for_item(preference, "series|1|1") == .Some("https://example.com/episode-1.srt")
+    assert persisted_addon_subtitle_url_for_item(preference, "series|1|2").is_none()
+    preference.addon_subtitle_item_id = .None
+    assert persisted_addon_subtitle_url_for_item(preference, "series|1|2").is_none()
+
+    let subtitles: Vec<AddonSubtitle> = [
+        test_addon_url("pl-first", "pol", "https://example.com/e2/a.srt", "pl-first"),
+        test_addon_url("pl-second", "pol", "https://example.com/e2/b.srt", "pl-second"),
+    ]
+    let saved = PersistedPlayerTrackPreference {
+        subtitle_type: .Some(SUBTITLE_SELECTION_ADDON.clone()),
+        subtitle_language: .Some("pol"),
+        subtitle_name: .Some("Polish"),
+        addon_subtitle_id: .Some("pl-second"),
+        addon_subtitle_url: .Some("https://example.com/e1/b.srt"),
+        addon_subtitle_addon_name: .Some("Addon"),
+    }
+    let found: str = match find_persisted_addon_subtitle(subtitles, saved) {
+        .Some(s) => s.id.clone(),
+        .None => "",
+    }
+    assert found == "pl-second"
+}
+
+priv fn preferred_audio(first_label: str, first_language: str, second_label: str, second_language: str, targets: [str]) -> i32 {
+    let tracks: Vec<AudioTrack> = [
+        named_audio(0, "1", first_label, .Some(first_language.clone())),
+        named_audio(1, "2", second_label, .Some(second_language.clone())),
+    ]
+    find_preferred_audio_track_index(tracks, targets)
+}
+
+test "preferred_audio_track" {
+    let czech = texts(["cs", "sk"])
+    assert preferred_audio("English 5.1", "eng", "CZ dabing", "cze", czech) == 1
+    assert preferred_audio("SK dabing", "slo", "CZ dabing", "ces", czech) == 1
+    assert preferred_audio("English", "eng", "SK dabing", "slk", czech) == 1
+    assert preferred_audio("English", "en", "Portuguese Brazil", "pt-BR", texts(["pt"])) == 1
+    let untagged: Vec<AudioTrack> = [named_audio(0, "1", "English", .Some("eng")), named_audio(1, "2", "Unknown", .None)]
+    assert find_preferred_audio_track_index(untagged, czech) == -1
+}
+
+priv fn restore(first_id: str, first_label: str, first_language: str, second_id: str, second_label: str, second_language: str,
+    id: Option<str>, language: Option<str>, name: Option<str>) -> i32 {
+    let tracks: Vec<AudioTrack> = [
+        named_audio(0, first_id, first_label, .Some(first_language.clone())),
+        named_audio(1, second_id, second_label, .Some(second_language.clone())),
+    ]
+    find_persisted_audio_track_index(tracks, PersistedPlayerTrackPreference { audio_track_id: id.clone(), audio_language: language.clone(), audio_name: name.clone() })
+}
+
+test "saved_audio_choice" {
+    assert restore("1", "English", "en", "2", "Japanese", "ja", .Some("1"), .Some("ja"), .Some("Japanese")) == 1
+    assert restore("2", "Japanese stereo", "ja", "3", "Japanese surround", "ja", .Some("2"), .Some("ja"), .Some("Japanese surround")) == 1
+    assert restore("1", "Japanese stereo", "ja", "2", "Japanese surround AAC", "jpn", .None, .Some("ja"), .Some("Japanese surround")) == 1
+    assert restore("1", "Portuguese Portugal", "pt", "2", "Portuguese Brazil", "pt", .None, .Some("pt"), .Some("Brazilian dub surround")) == 1
+    let missing: Vec<AudioTrack> = [named_audio(0, "1", "Main audio", .Some("en"))]
+    assert find_persisted_audio_track_index(missing, PersistedPlayerTrackPreference { audio_track_id: .Some("1"), audio_language: .Some("ja"), audio_name: .Some("Main audio") }) == -1
+    let id_only: Vec<AudioTrack> = [named_audio(4, "5", "Unknown language", .None)]
+    assert find_persisted_audio_track_index(id_only, PersistedPlayerTrackPreference { audio_track_id: .Some("5") }) == 4
+}

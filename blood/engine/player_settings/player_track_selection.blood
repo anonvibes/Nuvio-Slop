@@ -1,0 +1,768 @@
+namespace nuvio.player_settings
+
+// Port of player_track_selection.rs. Functions that ask for the device language need the environment.
+
+pub const SUBTITLE_OFF_LANGUAGE_KEY: str = "__off__"
+pub const SUBTITLE_UNKNOWN_LANGUAGE_KEY: str = "__unknown__"
+
+@derive(std.Eq)
+pub struct SubtitleLanguageItem {
+    pub key: str,
+    pub count: i32,
+}
+
+@derive(std.Eq)
+pub enum SubtitleSelectionOption {
+    BuiltIn(SubtitleTrack),
+    Addon(AddonSubtitle),
+}
+
+pub fn SubtitleSelectionOption.id(o: SubtitleSelectionOption) -> str {
+    match o {
+        .BuiltIn(track) => "internal:${track.index}:${track.id}",
+        .Addon(s) => {
+            let addon: str = s.addon_name.clone() ?? "null"
+            let key = addon_selection_key(s)
+            "addon:$addon:${s.id}:$key"
+        },
+    }
+}
+
+@derive(Copy, std.Eq)
+pub enum SubtitleAutoSelectionMode { ForcedOnly, NormalOnly }
+
+@derive(std.Eq)
+pub struct SubtitleAutoSelectionPlan {
+    pub targets: Vec<str>,
+    pub mode: SubtitleAutoSelectionMode,
+}
+
+priv fn not_blank(value: Option<str>) -> Option<str> {
+    let .Some(v) = value else { return .None }
+    if nuvio.content.is_blank(v) { .None } else { .Some(v.clone()) }
+}
+
+priv fn trimmed_lower_text(value: Option<str>) -> Option<str> {
+    let .Some(v) = value else { return .None }
+    let out = std.text.lower(nuvio.content.uni_trim(v))
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+priv fn same_ignoring_case(a: str, b: str) -> bool { std.text.lower(a) == std.text.lower(b) }
+
+priv fn holds(list: [str], value: str) -> bool {
+    for i in 0..list.len() {
+        if list[i] == value { return true }
+    }
+    false
+}
+
+priv fn add_once(mut list: Vec<str>, value: str) {
+    if !holds(list, value) { list.push(value.clone()) }
+}
+
+pub fn build_addon_subtitle_fetch_key(addons: [nuvio.content.ManagedAddon], type_: Option<str>, video_id: Option<str>) -> Option<str> {
+    let .Some(kind) = not_blank(type_) else { return .None }
+    let .Some(video) = not_blank(video_id) else { return .None }
+    let enabled = nuvio.content.enabled_addons(addons)
+    let compatible: Vec<str> = []
+    for i in 0..enabled.len() {
+        let .Some(manifest) = enabled[i].manifest else { continue }
+        for j in 0..manifest.resources.len() {
+            if is_compatible_subtitle_resource(manifest.resources[j], kind, video) {
+                compatible.push("${manifest.id}:${manifest.transport_url}")
+                break
+            }
+        }
+    }
+    if compatible.is_empty() { return .None }
+    compatible.sort()
+    let joined = std.text.join(compatible, "|")
+    .Some("$kind|$video|$joined")
+}
+
+pub fn is_compatible_subtitle_resource(resource: nuvio.content.AddonResource, type_: str, video_id: str) -> bool {
+    if !std.text.eq_ignore_ascii_case(resource.name, "subtitles") && !std.text.eq_ignore_ascii_case(resource.name, "subtitle") {
+        return false
+    }
+    let request_type: str = if std.text.eq_ignore_ascii_case(type_, "tv") { "series" } else { type_.clone() }
+    let type_matches = resource.types.is_empty()
+    for i in 0..resource.types.len() {
+        if same_ignoring_case(resource.types[i], request_type) { type_matches = true }
+    }
+    if !type_matches { return false }
+    if resource.id_prefixes.is_empty() { return true }
+    for i in 0..resource.id_prefixes.len() {
+        if video_id.starts_with(resource.id_prefixes[i]) { return true }
+    }
+    false
+}
+
+pub fn resolve_subtitle_auto_selection_plan(
+    selected_audio_track: Option<AudioTrack>,
+    preferred_audio_targets: [str],
+    preferred_subtitle_targets: [str],
+    use_forced_subtitles: bool,
+) -> Option<SubtitleAutoSelectionPlan> {
+    if use_forced_subtitles && selected_audio_track.is_none() { return .None }
+    let subtitle_targets: Vec<str> = []
+    for i in 0..preferred_subtitle_targets.len() {
+        let t = match_normalize_language_code(preferred_subtitle_targets[i])
+        if !nuvio.content.is_blank(t) && t != SUBTITLE_LANGUAGE_NONE && t != SUBTITLE_LANGUAGE_FORCED && t != AUDIO_LANGUAGE_DEFAULT {
+            add_once(mut subtitle_targets, t)
+        }
+    }
+    let forced_target: Option<str> = .None
+    if use_forced_subtitles && selected_audio_track is .Some(audio) {
+        if !subtitle_targets.is_empty() {
+            let primary: str = subtitle_targets[0].clone()
+            if audio_matches_subtitle_target_for_forced(audio, primary) { forced_target = .Some(primary) }
+        } else {
+            for i in 0..preferred_audio_targets.len() {
+                if audio_track_matches_language(audio, preferred_audio_targets[i]) {
+                    forced_target = selected_audio_language_target(audio)
+                    break
+                }
+            }
+        }
+    }
+    let mode: SubtitleAutoSelectionMode = if forced_target.is_some() { .ForcedOnly } else { .NormalOnly }
+    let targets: Vec<str> = match forced_target {
+        .Some(t) => [t.clone()],
+        .None => subtitle_targets,
+    }
+    .Some(SubtitleAutoSelectionPlan { targets: targets, mode: mode })
+}
+
+pub fn audio_matches_subtitle_target_for_forced(audio: AudioTrack, target: str) -> bool {
+    if audio_track_matches_language(audio, target) { return true }
+    let normalized = match_normalize_language_code(target)
+    let base: str = normalized.split("-")[0].clone()
+    if base == normalized { return false }
+    let variant = detect_track_language_variant(audio.language, .Some(audio.label.clone()), .Some(audio.id.clone()))
+    variant == base || variant == normalized
+}
+
+priv fn track_variant(track: SubtitleTrack) -> str {
+    detect_track_language_variant(track.language, .Some(track.label.clone()), .Some(track.id.clone()))
+}
+
+priv fn has_any_tag(track: SubtitleTrack, tags: [str]) -> bool {
+    subtitle_has_any_tag(.Some(track.label.clone()), track.language, .Some(track.id.clone()), tags)
+}
+
+/// Returns the position in `tracks`, or -1.
+pub fn find_preferred_subtitle_track_index(
+    tracks: [SubtitleTrack],
+    targets: [str],
+    mode: SubtitleAutoSelectionMode,
+    selected_audio_track: Option<AudioTrack>,
+) -> i32 {
+    for position in 0..targets.len() {
+        let target: str = targets[position].clone()
+        if mode == SubtitleAutoSelectionMode.ForcedOnly {
+            let forced = find_best_forced_subtitle_track_index(tracks, target, selected_audio_track)
+            if forced >= 0 { return forced }
+            if position == 0 { return -1 }
+            continue
+        }
+        let normalized = match_normalize_language_code(target)
+        let candidates: Vec<u64> = []
+        for i in 0..tracks.len() {
+            if !tracks[i].is_forced && subtitle_track_matches_language(tracks[i], target) { candidates.push(i) }
+        }
+        if candidates.is_empty() {
+            let found: i32 = if normalized == "pt-br" {
+                find_regional_in_generic_tracks(tracks, "pt", brazilian_tags(), european_pt_tags())
+            } else if normalized == "es-419" {
+                find_regional_in_generic_tracks(tracks, "es", latino_tags(), castilian_tags())
+            } else {
+                -2
+            }
+            if found >= 0 { return found }
+            if found == -1 && position == 0 { return -1 }
+            continue
+        }
+        if candidates.len() == 1 {
+            let at = candidates[0]
+            if normalized == "pt" || normalized == "es" {
+                let variant = track_variant(tracks[at])
+                let tagged: Option<str> = match tracks[at].language {
+                    .Some(l) => .Some(std.text.lower(l)),
+                    .None => .None,
+                }
+                if variant != normalized && tagged != .Some(variant.clone()) { continue }
+            }
+            return at.to_i32()
+        }
+        return if normalized == "pt-br" {
+            break_regional_tie(tracks, candidates, brazilian_tags(), european_pt_tags(), false)
+        } else if normalized == "pt" {
+            break_regional_tie(tracks, candidates, european_pt_tags(), brazilian_tags(), true)
+        } else if normalized == "es-419" {
+            break_regional_tie(tracks, candidates, latino_tags(), castilian_tags(), false)
+        } else if normalized == "es" {
+            break_regional_tie(tracks, candidates, castilian_tags(), latino_tags(), true)
+        } else {
+            candidates[0].to_i32()
+        }
+    }
+    -1
+}
+
+pub fn find_best_forced_subtitle_track_index(tracks: [SubtitleTrack], target: str, selected_audio_track: Option<AudioTrack>) -> i32 {
+    let .Some(audio) = selected_audio_track else { return -1 }
+    for i in 0..tracks.len() {
+        if tracks[i].is_forced && subtitle_track_matches_language(tracks[i], target) && subtitle_track_matches_selected_audio_language(tracks[i], audio) {
+            return i.to_i32()
+        }
+    }
+    let normalized = match_normalize_language_code(target)
+    if normalized == "pt-br" || normalized == "es-419" {
+        for i in 0..tracks.len() {
+            if tracks[i].is_forced && subtitle_track_matches_selected_audio_language(tracks[i], audio) && track_variant(tracks[i]) == normalized {
+                return i.to_i32()
+            }
+        }
+    }
+    -1
+}
+
+pub fn subtitle_track_matches_language(track: SubtitleTrack, target: str) -> bool {
+    track_matches_language(.Some(track.label.clone()), track.language, .Some(track.id.clone()), target)
+}
+
+pub fn audio_track_matches_language(track: AudioTrack, target: str) -> bool {
+    track_matches_language(.Some(track.label.clone()), track.language, .Some(track.id.clone()), target)
+}
+
+pub fn selected_audio_language_target(track: AudioTrack) -> Option<str> {
+    if track.language is .Some(language) && !nuvio.content.is_blank(language) && !std.text.eq_ignore_ascii_case(language, "und") {
+        return .Some(language.clone())
+    }
+    let text = std.text.lower("${track.label} ${track.id}")
+    let options = available_language_options()
+    for i in 0..options.len() {
+        let name = language_code_to_name(options[i].code)
+        if language_code_appears_in_haystack(text, std.text.lower(options[i].code)) || (!nuvio.content.is_blank(name) && text.contains(name)) {
+            return .Some(options[i].code.clone())
+        }
+    }
+    .None
+}
+
+pub fn subtitle_track_matches_selected_audio_language(track: SubtitleTrack, audio: AudioTrack) -> bool {
+    if selected_audio_language_target(audio) is .Some(language) && subtitle_track_matches_language(track, language) { return true }
+    audio_names_language(audio, track.language)
+}
+
+priv fn audio_names_language(audio: AudioTrack, subtitle_language: Option<str>) -> bool {
+    let .Some(language) = subtitle_language else { return false }
+    if nuvio.content.is_blank(language) || std.text.eq_ignore_ascii_case(language, "und") { return false }
+    let name = language_code_to_name(language)
+    let parts: Vec<str> = [audio.label.clone()]
+    if audio.language is .Some(l) { parts.push(l.clone()) }
+    parts.push(audio.id.clone())
+    let text = std.text.lower(std.text.join(parts, " "))
+    !nuvio.content.is_blank(name) && text.contains(name)
+}
+
+pub fn addon_subtitle_is_forced(subtitle: AddonSubtitle) -> bool {
+    std.text.lower(subtitle.id).contains("forced")
+        || std.text.lower(subtitle.url).contains("forced")
+        || std.text.lower(subtitle.addon_name.clone() ?? "").contains("forced")
+}
+
+pub fn addon_subtitle_matches_language(subtitle: AddonSubtitle, target: str) -> bool {
+    if matches_language_code(.Some(subtitle.language.clone()), target) { return true }
+    let normalized = match_normalize_language_code(target)
+    let name = language_code_to_name(target)
+    let parts: Vec<str> = [subtitle.language.clone(), subtitle.id.clone(), subtitle.url.clone()]
+    if subtitle.addon_name is .Some(a) { parts.push(a.clone()) }
+    let text = std.text.lower(std.text.join(parts, " "))
+    language_code_appears_in_haystack(text, normalized) || (!nuvio.content.is_blank(name) && text.contains(name))
+}
+
+pub fn addon_subtitle_matches_selected_audio_language(subtitle: AddonSubtitle, audio: AudioTrack) -> bool {
+    if selected_audio_language_target(audio) is .Some(language) && addon_subtitle_matches_language(subtitle, language) { return true }
+    audio_names_language(audio, .Some(subtitle.language.clone()))
+}
+
+/// The first regular track tagged only plain `base` whose name says it is the `wanted` regional variant.
+priv fn find_regional_in_generic_tracks(tracks: [SubtitleTrack], base: str, wanted: [str], other: [str]) -> i32 {
+    let generic: Vec<u64> = []
+    for i in 0..tracks.len() {
+        if tracks[i].is_forced { continue }
+        if tracks[i].language is .Some(l) && match_normalize_language_code(l) == base { generic.push(i) }
+    }
+    for i in 0..generic.len() {
+        if has_any_tag(tracks[generic[i]], wanted) && !has_any_tag(tracks[generic[i]], other) { return generic[i].to_i32() }
+    }
+    for i in 0..generic.len() {
+        if has_any_tag(tracks[generic[i]], wanted) { return generic[i].to_i32() }
+    }
+    -1
+}
+
+/// `avoid_other`: with no `wanted` track, take one that is not tagged `other`.
+priv fn break_regional_tie(tracks: [SubtitleTrack], candidates: [u64], wanted: [str], other: [str], avoid_other: bool) -> i32 {
+    for i in 0..candidates.len() {
+        if has_any_tag(tracks[candidates[i]], wanted) && !has_any_tag(tracks[candidates[i]], other) { return candidates[i].to_i32() }
+    }
+    for i in 0..candidates.len() {
+        if has_any_tag(tracks[candidates[i]], wanted) { return candidates[i].to_i32() }
+    }
+    if avoid_other {
+        for i in 0..candidates.len() {
+            if !has_any_tag(tracks[candidates[i]], other) { return candidates[i].to_i32() }
+        }
+    }
+    candidates[0].to_i32()
+}
+
+pub fn filter_addon_subtitles_for_settings(subtitles: [AddonSubtitle], settings: PlayerSettingsUiState) -> Vec<AddonSubtitle>
+    needs { std.sys.Env } {
+    let targets: Vec<str> = if settings.subtitle_style.show_only_preferred_languages {
+        preferred_subtitle_targets_for_settings(settings)
+    } else {
+        []
+    }
+    let out: Vec<AddonSubtitle> = []
+    for i in 0..subtitles.len() {
+        let keep = targets.is_empty() || subtitle_language_key(.Some(subtitles[i].language.clone())) == SUBTITLE_UNKNOWN_LANGUAGE_KEY
+        for j in 0..targets.len() {
+            if matches_language_code(.Some(subtitles[i].language.clone()), targets[j]) { keep = true }
+        }
+        if keep { out.push(subtitles[i].clone()) }
+    }
+    out
+}
+
+pub fn preferred_subtitle_targets_for_settings(settings: PlayerSettingsUiState) -> Vec<str> needs { std.sys.Env } {
+    preferred_subtitle_targets(settings.preferred_subtitle_language, settings.secondary_preferred_subtitle_language)
+}
+
+pub fn preferred_subtitle_targets(preferred: str, secondary: Option<str>) -> Vec<str> needs { std.sys.Env } {
+    let resolved = resolve_preferred_subtitle_language_targets(preferred, secondary, device_preferred_language_codes())
+    let out: Vec<str> = []
+    for i in 0..resolved.len() {
+        if resolved[i] != SUBTITLE_LANGUAGE_FORCED { out.push(resolved[i].clone()) }
+    }
+    out
+}
+
+pub fn has_preferred_subtitle_language(preferred: str, secondary: Option<str>) -> bool needs { std.sys.Env } {
+    !preferred_subtitle_targets(preferred, secondary).is_empty()
+}
+
+/// Players report ISO 639-2 tags such as "cze"; preferences are stored as ISO 639-1. Position or -1.
+pub fn find_preferred_audio_track_index(tracks: [AudioTrack], targets: [str]) -> i32 {
+    for j in 0..targets.len() {
+        let language: str = targets[j].clone()
+        for i in 0..tracks.len() {
+            if language_matches_preference(tracks[i].language, language) { return i.to_i32() }
+        }
+        for i in 0..tracks.len() {
+            if normalize_language_code(tracks[i].language).is_none() && audio_track_matches_language(tracks[i], language) { return i.to_i32() }
+        }
+    }
+    -1
+}
+
+priv fn audio_label(t: AudioTrack) -> str { std.text.lower(nuvio.content.uni_trim(t.label)) }
+
+priv fn audio_variant(t: AudioTrack) -> str {
+    detect_track_language_variant(t.language, .Some(t.label.clone()), .Some(t.id.clone()))
+}
+
+/// Returns the track's `index`, or -1.
+pub fn find_persisted_audio_track_index(tracks: [AudioTrack], preference: PersistedPlayerTrackPreference) -> i32 {
+    let target_id = trimmed_lower_text(preference.audio_track_id)
+    let target_name = trimmed_lower_text(preference.audio_name)
+    let target_language = normalize_language_code(preference.audio_language)
+    let strict: Vec<AudioTrack> = []
+    for i in 0..tracks.len() {
+        if target_language.is_none() || normalize_language_code(tracks[i].language) == target_language { strict.push(tracks[i].clone()) }
+    }
+    if target_id is .Some(id) {
+        for i in 0..strict.len() {
+            if std.text.lower(nuvio.content.uni_trim(strict[i].id)) != id { continue }
+            let named = match target_name {
+                .Some(name) => audio_label(strict[i]).contains(name),
+                .None => true,
+            }
+            if named { return strict[i].index }
+        }
+    }
+    if target_name is .Some(name) {
+        for i in 0..strict.len() {
+            if audio_label(strict[i]) == name { return strict[i].index }
+        }
+        for i in 0..strict.len() {
+            if audio_label(strict[i]).contains(name) { return strict[i].index }
+        }
+    }
+    let .Some(language) = target_language else { return -1 }
+    let variant = detect_track_language_variant(preference.audio_language, preference.audio_name, preference.audio_track_id)
+    let first: Option<i32> = .None
+    for i in 0..tracks.len() {
+        if !language_matches_preference(tracks[i].language, language) { continue }
+        if audio_variant(tracks[i]) == variant { return tracks[i].index }
+        if first.is_none() { first = .Some(tracks[i].index) }
+    }
+    first ?? -1
+}
+
+priv fn same_addon(s: AddonSubtitle, name: str) -> bool {
+    match s.addon_name {
+        .Some(a) => same_ignoring_case(a, name),
+        .None => false,
+    }
+}
+
+pub fn find_persisted_addon_subtitle(subtitles: [AddonSubtitle], preference: PersistedPlayerTrackPreference) -> Option<AddonSubtitle> {
+    if not_blank(preference.addon_subtitle_url) is .Some(url) {
+        for i in 0..subtitles.len() {
+            if subtitles[i].url == url { return .Some(subtitles[i].clone()) }
+        }
+    }
+    // An add-on may keep its ids stable across episodes.
+    let addon_name = not_blank(preference.addon_subtitle_addon_name)
+    if not_blank(preference.addon_subtitle_id) is .Some(id) {
+        for i in 0..subtitles.len() {
+            if subtitles[i].id != id { continue }
+            let from_addon = match addon_name {
+                .Some(name) => same_addon(subtitles[i], name),
+                .None => true,
+            }
+            if from_addon { return .Some(subtitles[i].clone()) }
+        }
+    }
+    let .Some(language) = not_blank(preference.subtitle_language) else { return .None }
+    let candidates: Vec<AddonSubtitle> = []
+    let provider: Vec<AddonSubtitle> = []
+    for i in 0..subtitles.len() {
+        if !addon_subtitle_matches_language(subtitles[i], language) { continue }
+        candidates.push(subtitles[i].clone())
+        if addon_name is .Some(name) && same_addon(subtitles[i], name) { provider.push(subtitles[i].clone()) }
+    }
+    let preferred: Vec<AddonSubtitle> = if provider.is_empty() { candidates } else { provider }
+    if preference.subtitle_name is .Some(wanted) {
+        for i in 0..preferred.len() {
+            if same_ignoring_case(preferred[i].display, wanted) { return .Some(preferred[i].clone()) }
+        }
+    }
+    if preferred.is_empty() { .None } else { .Some(preferred[0].clone()) }
+}
+
+/// Returns the track's `index`, or -1.
+pub fn find_persisted_subtitle_track_index(tracks: [SubtitleTrack], preference: PersistedPlayerTrackPreference) -> i32 {
+    // Older desktop builds saved no forced flag; the name still says it.
+    let wants_forced: bool = preference.subtitle_is_forced ?? infer_forced_subtitle_track(preference.subtitle_name, preference.subtitle_language, .None, false)
+    // Track ids are positional, so the same id can be another track in a later episode.
+    let saved_language = not_blank(preference.subtitle_language)
+    if not_blank(preference.subtitle_track_id) is .Some(track_id) {
+        for i in 0..tracks.len() {
+            if tracks[i].id != track_id || (wants_forced && !tracks[i].is_forced) { continue }
+            let language_fits = match saved_language {
+                .Some(saved) => match tracks[i].language {
+                    .Some(l) => nuvio.content.is_blank(l) || matches_language_code(.Some(l.clone()), saved),
+                    .None => true,
+                },
+                .None => true,
+            }
+            if language_fits { return tracks[i].index }
+        }
+    }
+    let filtered: Vec<u64> = []
+    if saved_language is .Some(language) {
+        for i in 0..tracks.len() {
+            if !(matches_language_code(tracks[i].language, language) || subtitle_track_matches_language(tracks[i], language)) { continue }
+            if !wants_forced || tracks[i].is_forced { filtered.push(i) }
+        }
+    }
+    if filtered.len() == 1 { return tracks[filtered[0]].index }
+    if filtered.len() > 1 {
+        let variant = detect_track_language_variant(preference.subtitle_language, preference.subtitle_name, preference.subtitle_track_id)
+        for i in 0..filtered.len() {
+            if track_variant(tracks[filtered[i]]) == variant { return tracks[filtered[i]].index }
+        }
+        return tracks[filtered[0]].index
+    }
+    if not_blank(preference.subtitle_name) is .Some(name) {
+        for i in 0..tracks.len() {
+            if same_ignoring_case(tracks[i].label, name) && (!wants_forced || tracks[i].is_forced) { return tracks[i].index }
+        }
+    }
+    -1
+}
+
+pub fn persisted_addon_subtitle_url_for_item(preference: PersistedPlayerTrackPreference, item_id: str) -> Option<str> {
+    if preference.subtitle_type != .Some(SUBTITLE_SELECTION_ADDON.clone()) { return .None }
+    let current = nuvio.content.uni_trim(item_id)
+    if current.is_empty() { return .None }
+    let .Some(raw_stored) = preference.addon_subtitle_item_id else { return .None }
+    let stored = nuvio.content.uni_trim(raw_stored)
+    if stored.is_empty() || current != stored { return .None }
+    let .Some(raw_url) = preference.addon_subtitle_url else { return .None }
+    let url = nuvio.content.uni_trim(raw_url)
+    if url.is_empty() { .None } else { .Some(url) }
+}
+
+/// Kotlin `AddonSubtitle.selectionKey`.
+pub fn addon_selection_key(subtitle: AddonSubtitle) -> str {
+    if !nuvio.content.is_blank(subtitle.url) { return subtitle.url.clone() }
+    match subtitle.addon_name {
+        .Some(a) => "$a:${subtitle.id}",
+        .None => subtitle.id.clone(),
+    }
+}
+
+/// Kotlin `AddonSubtitle.formatBadge`.
+pub fn addon_format_badge(subtitle: AddonSubtitle) -> Option<SubtitleFormatBadge> {
+    let no_fragment: str = subtitle.url.split("#")[0].clone()
+    let path: str = no_fragment.split("?")[0].clone()
+    let end = path.len()
+    while end > 0 && path[end - 1..end] == "/" {
+        end -= 1
+    }
+    let lower = std.text.lower(path[0..end])
+    if lower.ends_with(".ass") || lower.ends_with(".ssa") { .Some(.Ass) } else { .None }
+}
+
+/// Kotlin `AddonSubtitle.matchesSelection`.
+pub fn addon_matches_selection(subtitle: AddonSubtitle, selected_id: Option<str>) -> bool {
+    let .Some(selected) = not_blank(selected_id) else { return false }
+    subtitle.url == selected || subtitle.id == selected || addon_selection_key(subtitle) == selected
+}
+
+pub fn find_selected_addon(subtitles: [AddonSubtitle], selected_id: Option<str>) -> Option<AddonSubtitle> {
+    let .Some(selected) = not_blank(selected_id) else { return .None }
+    for i in 0..subtitles.len() {
+        if subtitles[i].url == selected { return .Some(subtitles[i].clone()) }
+    }
+    for i in 0..subtitles.len() {
+        if addon_selection_key(subtitles[i]) == selected { return .Some(subtitles[i].clone()) }
+    }
+    for i in 0..subtitles.len() {
+        if subtitles[i].id == selected { return .Some(subtitles[i].clone()) }
+    }
+    .None
+}
+
+pub fn subtitle_tracks_structure_key(tracks: [SubtitleTrack]) -> str {
+    let rows: Vec<str> = []
+    for i in 0..tracks.len() {
+        let badge: str = match tracks[i].format_badge {
+            .Some(.Ass) => "ASS",
+            .Some(.Pgs) => "PGS",
+            .Some(.VobSub) => "VOBSUB",
+            .Some(.Dvb) => "DVB",
+            .None => "null",
+        }
+        let language: str = tracks[i].language.clone() ?? "null"
+        rows.push("${tracks[i].index}\0${tracks[i].id}\0$language\0${tracks[i].label}\0${tracks[i].is_forced}\0$badge")
+    }
+    std.text.join(rows, "\u{1}")
+}
+
+priv fn position_in(list: [str], value: str) -> u64 {
+    for i in 0..list.len() {
+        if list[i] == value { return i }
+    }
+    list.len()
+}
+
+pub fn build_subtitle_language_items(
+    subtitle_tracks: [SubtitleTrack],
+    addon_subtitles: [AddonSubtitle],
+    preferred_languages: [str],
+    show_only_preferred_languages: bool,
+    selected_language_key: str,
+) -> Vec<SubtitleLanguageItem> {
+    let keys: Vec<str> = []
+    for i in 0..subtitle_tracks.len() {
+        keys.push(track_language_key(subtitle_tracks[i]))
+    }
+    for i in 0..addon_subtitles.len() {
+        keys.push(subtitle_language_key(.Some(addon_subtitles[i].language.clone())))
+    }
+    let preferred: Vec<str> = []
+    for i in 0..preferred_languages.len() {
+        if to_preferred_subtitle_key(preferred_languages[i]) is .Some(key) { add_once(mut preferred, key) }
+    }
+    let counts: std.Map<str, i32> = std.Map.new()
+    let order: Vec<str> = []
+    for i in 0..keys.len() {
+        add_once(mut order, keys[i])
+        counts.insert(keys[i].clone(), (counts.lookup(keys[i].clone()) ?? 0) + 1)
+    }
+    let shown: Vec<str> = []
+    for i in 0..order.len() {
+        let key: str = order[i].clone()
+        if !show_only_preferred_languages || preferred.is_empty() || holds(preferred, key)
+            || key == selected_language_key || key == SUBTITLE_UNKNOWN_LANGUAGE_KEY {
+            shown.push(key)
+        }
+    }
+    // Preferred languages first, in their order; then by name, unknown last.
+    shown.sort_by_key { key =>
+        let position: u64 = if holds(preferred, key) { position_in(preferred, key) + 100000 } else { 999999 }
+        let name: str = if key == SUBTITLE_UNKNOWN_LANGUAGE_KEY { "\u{ffff}" } else { key.clone() }
+        "$position$name"
+    }
+    let out: Vec<SubtitleLanguageItem> = [SubtitleLanguageItem { key: SUBTITLE_OFF_LANGUAGE_KEY.clone(), count: 0 }]
+    for i in 0..shown.len() {
+        out.push(SubtitleLanguageItem { key: shown[i].clone(), count: counts.lookup(shown[i].clone()) ?? 0 })
+    }
+    out
+}
+
+pub fn build_subtitle_selection_options(
+    language_key: str,
+    subtitle_tracks: [SubtitleTrack],
+    addon_subtitles: [AddonSubtitle],
+) -> Vec<SubtitleSelectionOption> {
+    let out: Vec<SubtitleSelectionOption> = []
+    if language_key == SUBTITLE_OFF_LANGUAGE_KEY { return out }
+    for i in 0..subtitle_tracks.len() {
+        if track_language_key(subtitle_tracks[i]) == language_key { out.push(SubtitleSelectionOption.BuiltIn(subtitle_tracks[i].clone())) }
+    }
+    let seen: Vec<str> = []
+    for i in 0..addon_subtitles.len() {
+        if subtitle_language_key(.Some(addon_subtitles[i].language.clone())) != language_key { continue }
+        let option = SubtitleSelectionOption.Addon(addon_subtitles[i].clone())
+        let id = option.id()
+        if !holds(seen, id) {
+            seen.push(id)
+            out.push(option)
+        }
+    }
+    out
+}
+
+/// Numbers options that would read identically (same source, language and forced flag).
+pub fn subtitle_option_ordinals(options: [SubtitleSelectionOption]) -> std.Map<str, i32> {
+    let groups: Vec<str> = []
+    for i in 0..options.len() {
+        let key: str = match options[i] {
+            .BuiltIn(t) => {
+                let language = subtitle_language_key(t.language)
+                "builtin:$language:${t.is_forced}"
+            },
+            .Addon(s) => {
+                let addon: str = s.addon_name.clone() ?? "null"
+                let language = subtitle_language_key(.Some(s.language.clone()))
+                "addon:$addon:$language"
+            },
+        }
+        groups.push(key)
+    }
+    let out: std.Map<str, i32> = std.Map.new()
+    for i in 0..options.len() {
+        let before: i32 = 0
+        let total: i32 = 0
+        for j in 0..options.len() {
+            if groups[j] == groups[i] {
+                total += 1
+                if j < i { before += 1 }
+            }
+        }
+        if total > 1 { out.insert(options[i].id(), before + 1) }
+    }
+    out
+}
+
+priv fn selected_track(tracks: [SubtitleTrack], selected_index: i32) -> Option<SubtitleTrack> {
+    for i in 0..tracks.len() {
+        if tracks[i].index == selected_index { return .Some(tracks[i].clone()) }
+    }
+    for i in 0..tracks.len() {
+        if tracks[i].is_selected { return .Some(tracks[i].clone()) }
+    }
+    .None
+}
+
+pub fn selected_subtitle_language_key(
+    subtitle_tracks: [SubtitleTrack],
+    selected_subtitle_index: i32,
+    selected_addon_subtitle: Option<AddonSubtitle>,
+) -> str {
+    if selected_addon_subtitle is .Some(addon) { return subtitle_language_key(.Some(addon.language.clone())) }
+    match selected_track(subtitle_tracks, selected_subtitle_index) {
+        .Some(t) => track_language_key(t),
+        .None => SUBTITLE_OFF_LANGUAGE_KEY.clone(),
+    }
+}
+
+/// An explicit "None" wins over the engine's `is_selected` fallback, which can lag behind.
+pub fn effective_subtitle_language_key(
+    subtitle_tracks: [SubtitleTrack],
+    selected_subtitle_index: i32,
+    selected_addon_subtitle: Option<AddonSubtitle>,
+    explicitly_off: bool,
+) -> str {
+    if explicitly_off {
+        SUBTITLE_OFF_LANGUAGE_KEY.clone()
+    } else {
+        selected_subtitle_language_key(subtitle_tracks, selected_subtitle_index, selected_addon_subtitle)
+    }
+}
+
+pub fn selected_subtitle_option_id(
+    subtitle_tracks: [SubtitleTrack],
+    selected_subtitle_index: i32,
+    selected_addon_subtitle: Option<AddonSubtitle>,
+) -> Option<str> {
+    if selected_addon_subtitle is .Some(addon) { return .Some(SubtitleSelectionOption.Addon(addon.clone()).id()) }
+    match selected_track(subtitle_tracks, selected_subtitle_index) {
+        .Some(t) => .Some(SubtitleSelectionOption.BuiltIn(t.clone()).id()),
+        .None => .None,
+    }
+}
+
+pub fn effective_subtitle_option_id(
+    subtitle_tracks: [SubtitleTrack],
+    selected_subtitle_index: i32,
+    selected_addon_subtitle: Option<AddonSubtitle>,
+    explicitly_off: bool,
+) -> Option<str> {
+    if explicitly_off { return .None }
+    selected_subtitle_option_id(subtitle_tracks, selected_subtitle_index, selected_addon_subtitle)
+}
+
+pub fn subtitle_language_key(language: Option<str>) -> str {
+    let .Some(normalized) = normalize_language_code(language) else { return SUBTITLE_UNKNOWN_LANGUAGE_KEY.clone() }
+    if normalized == "und" || normalized == "unk" || normalized == "unknown" { return SUBTITLE_UNKNOWN_LANGUAGE_KEY.clone() }
+    if normalized == "pt-br" || normalized == "es-419" { return normalized.clone() }
+    let primary: str = normalized.split("-")[0].clone()
+    if nuvio.content.is_blank(primary) { SUBTITLE_UNKNOWN_LANGUAGE_KEY.clone() } else { primary }
+}
+
+priv fn says_any(text: str, hints: [str]) -> bool {
+    for i in 0..hints.len() {
+        if text.contains(hints[i]) { return true }
+    }
+    false
+}
+
+priv fn track_language_key(track: SubtitleTrack) -> str {
+    let normalized = subtitle_language_key(track.language)
+    let parts: Vec<str> = [track.label.clone()]
+    if track.language is .Some(l) { parts.push(l.clone()) }
+    parts.push(track.id.clone())
+    let text = std.text.lower(std.text.join(parts, " "))
+    let brazilian = ["pt-br", "pt_br", "pob", "brazilian", "brazil", "brasil", "brasileiro", "(br)"]
+    let european = ["pt-pt", "pt_pt", "portugal", "european", "europeu", "iberian", "(eu)"]
+    let latin = ["es-419", "es_419", "es-la", "es-lat", "latino", "latinoamerica", "latam", "latin america"]
+    if normalized == "pt" && says_any(text, brazilian) && !says_any(text, european) { return "pt-br" }
+    if normalized == "es" && says_any(text, latin) && !says_any(text, castilian_tags()) { return "es-419" }
+    normalized
+}
+
+priv fn to_preferred_subtitle_key(language: str) -> Option<str> {
+    let .Some(normalized) = normalize_language_code(.Some(language.clone())) else { return .None }
+    if normalized == SUBTITLE_LANGUAGE_NONE || normalized == SUBTITLE_LANGUAGE_FORCED { return .None }
+    let key = subtitle_language_key(.Some(normalized.clone()))
+    if key == SUBTITLE_UNKNOWN_LANGUAGE_KEY { .None } else { .Some(key) }
+}

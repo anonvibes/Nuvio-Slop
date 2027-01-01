@@ -65,3 +65,100 @@ pub fn PlayerSettingsStorage.save_custom_player_path(s: PlayerSettingsStorage, s
     }
     s.save_string(storage, CUSTOM_PLAYER_PATH_KEY, kept)
 }
+
+/// The synced keys, in Kotlin export order, as key:kind.
+priv const SYNC_KEYS: str = "show_loading_overlay:Bool|show_player_loading_status:Bool|pause_overlay_enabled:Bool|seek_preview_enabled:Bool|show_parental_guide:Bool|resize_mode:Str|hold_to_speed_enabled:Bool|hold_to_speed_value:Float|touch_gestures_enabled:Bool|external_player_forward_subtitles:Bool|external_player_send_skip_segments:Bool|preferred_audio_language:Str|secondary_preferred_audio_language:OptStr|preferred_subtitle_language:Str|secondary_preferred_subtitle_language:OptStr|subtitle_text_color:Str|subtitle_appearance:Str|subtitle_ass_style:Str|subtitle_background_color:Str|subtitle_outline_color:Str|subtitle_outline_enabled:Bool|subtitle_outline_width:Int|subtitle_bold:Bool|subtitle_font_size_sp:Int|subtitle_bottom_offset:Int|subtitle_strip_sdh:Bool|subtitle_use_forced_subtitles:Bool|subtitle_show_only_preferred_languages:Bool|addon_subtitle_startup_mode:Str|stream_reuse_last_link_enabled:Bool|stream_reuse_last_link_cache_hours:Int|android_playback_engine:Str|auto_switch_playback_engine_on_error:Bool|android_libmpv_video_output:Str|android_libmpv_hardware_decoding_enabled:Bool|android_libmpv_yuv420p_enabled:Bool|android_exo_chapters_enabled:Bool|chapter_title_enabled:Bool|remember_audio_delay_per_device:Bool|persist_audio_amplification:Bool|audio_amplification_db:Int|downmix_enabled:Bool|audio_output_channels:Str|maintain_original_audio_on_downmix:Bool|center_mix_level_db:Int|night_mode:Str|decoder_priority:Int|map_dv7_to_hevc:Bool|tunneling_enabled:Bool|stream_auto_play_mode:Str|stream_auto_play_source:Str|stream_auto_play_selected_addons:Set|stream_auto_play_selected_plugins:Set|stream_auto_play_regex:Str|stream_auto_play_timeout_seconds:Int|stream_auto_play_fallback_on_failure:Bool|stream_auto_play_fallback_max_sources:Int|stream_auto_play_fallback_startup_timeout_seconds:Int|skip_intro_enabled:Bool|preload_next_episode_sources:Bool|still_watching_enabled:Bool|still_watching_episode_threshold:Int|auto_skip_movie_credits:Bool|auto_skip_post_credits:Bool|auto_skip_segment_types:Set|animeskip_enabled:Bool|animeskip_client_id:Str|introdb_api_key:ImportOnlyStr|intro_submit_enabled:ImportOnlyBool|stream_auto_play_next_episode_enabled:Bool|stream_auto_play_next_episode_fallback_enabled:Bool|stream_auto_play_prefer_binge_group:Bool|stream_auto_play_reuse_binge_group:Bool|next_episode_threshold_mode:Str|next_episode_threshold_percent_v2:Float|next_episode_threshold_minutes_before_end_v2:Float|use_libass:Bool|libass_render_type:Str|libass_render_scale:Str|libass_render_mode:Str|ios_video_output_preset:Str|ios_tone_mapping_mode:Str|ios_target_primaries:Str|ios_target_transfer:Str|ios_hardware_decoder_mode:Str|ios_audio_output_mode:Str|ios_extended_dynamic_range_enabled:Bool|ios_target_colorspace_hint_enabled:Bool|ios_hdr_compute_peak_enabled:Bool|ios_deband_enabled:Bool|ios_interpolation_enabled:Bool|ios_brightness:Int|ios_contrast:Int|ios_saturation:Int|ios_gamma:Int|nvidia_rtx_super_resolution_enabled:Bool|nvidia_rtx_hdr_enabled:Bool"
+
+priv struct SyncKey { key: str, kind: str }
+
+priv fn sync_keys() -> Vec<SyncKey> {
+    let entries = SYNC_KEYS.split("|")
+    let out: Vec<SyncKey> = []
+    for i in 0..entries.len() {
+        let parts = entries[i].split(":")
+        out.push(SyncKey { key: parts[0].clone(), kind: parts[1].clone() })
+    }
+    out
+}
+
+pub fn PlayerSettingsStorage.export_to_sync_payload(s: PlayerSettingsStorage, storage: nuvio.core.Storage) -> Vec<nuvio.account.Entry> needs { std.sys.Fs } {
+    let keys = sync_keys()
+    let payload: Vec<nuvio.account.Entry> = []
+    for i in 0..keys.len() {
+        let key: str = keys[i].key.clone()
+        let kind: str = keys[i].kind.clone()
+        let value: Option<std.json.Value> = if kind == "Bool" {
+            match s.load_bool(storage, key) {
+                .Some(v) => .Some(nuvio.account.encode_sync_boolean(v)),
+                .None => .None,
+            }
+        } else if kind == "Int" {
+            match s.load_int(storage, key) {
+                .Some(v) => .Some(nuvio.account.encode_sync_int(v)),
+                .None => .None,
+            }
+        } else if kind == "Float" {
+            match s.load_float(storage, key) {
+                .Some(v) => .Some(nuvio.account.encode_sync_float(v)),
+                .None => .None,
+            }
+        } else if kind == "Str" || kind == "OptStr" {
+            match s.load_string(storage, key) {
+                .Some(v) => .Some(nuvio.account.encode_sync_string(v)),
+                .None => .None,
+            }
+        } else if kind == "Set" {
+            match s.load_string_set(storage, key) {
+                .Some(v) => .Some(nuvio.account.encode_sync_string_set(v.clone())),
+                .None => .None,
+            }
+        } else {
+            .None
+        }
+        if value is .Some(found) { payload.push(.{ key: key, value: found.clone() }) }
+    }
+    payload
+}
+
+/// Replaces everything synced with what the payload holds, in one write.
+pub fn PlayerSettingsStorage.replace_from_sync_payload(s: PlayerSettingsStorage, storage: nuvio.core.Storage, payload: std.json.Value)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let keys = sync_keys()
+    let changes: Vec<nuvio.core.Change> = []
+    for i in 0..keys.len() {
+        let key: str = keys[i].key.clone()
+        let kind: str = keys[i].kind.clone()
+        let imported_only = kind == "ImportOnlyStr" || kind == "ImportOnlyBool"
+        let value: Option<str> = if kind == "Bool" || kind == "ImportOnlyBool" {
+            match nuvio.account.decode_sync_boolean(payload, key) {
+                .Some(v) => .Some(if v { "true" } else { "false" }),
+                .None => .None,
+            }
+        } else if kind == "Int" {
+            match nuvio.account.decode_sync_int(payload, key) {
+                .Some(v) => .Some("$v"),
+                .None => .None,
+            }
+        } else if kind == "Float" {
+            match nuvio.account.decode_sync_float(payload, key) {
+                .Some(v) => .Some(nuvio.core.kotlin_float_to_string(v)),
+                .None => .None,
+            }
+        } else if kind == "Set" {
+            match nuvio.account.decode_sync_string_set(payload, key) {
+                .Some(v) => .Some(std.json.encode(v.clone())),
+                .None => .None,
+            }
+        } else {
+            match nuvio.account.decode_sync_string(payload, key) {
+                .Some(v) => if kind == "OptStr" && nuvio.content.is_blank(v) { .None } else { .Some(v.clone()) },
+                .None => .None,
+            }
+        }
+        // Keys that are only imported are set when present and never cleared.
+        if !imported_only || value.is_some() {
+            changes.push(nuvio.core.Change { key: s.scoped(key), value: value })
+        }
+    }
+    storage.put_strings(PLAYER_SETTINGS_STORE, changes)
+}

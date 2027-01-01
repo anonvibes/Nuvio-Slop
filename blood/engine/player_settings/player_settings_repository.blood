@@ -1,0 +1,1206 @@
+namespace nuvio.player_settings
+
+// Port of player_settings_repository.rs. Storage and the profile are passed in, and each setter says
+// what else it changed (`SettingEffects`): Blood has no live profile or sync service yet, so the
+// caller marks integration preferences and records credential edits.
+
+// The next types come from player_runtime, which is not ported; they are only settings values here.
+@derive(Copy, std.Eq, std.Json)
+pub enum PlayerResizeMode { Fit, Fill, Zoom, Stretch }
+
+@derive(Copy, std.Eq, std.Json)
+pub enum NextEpisodeThresholdMode {
+    @std.Json(rename: "PERCENTAGE")
+    Percentage,
+    @std.Json(rename: "MINUTES_BEFORE_END")
+    MinutesBeforeEnd,
+}
+
+@derive(Copy, std.Eq, std.Json)
+pub enum AutoSkipSegmentType {
+    @std.Json(rename: "intro")
+    Intro,
+    @std.Json(rename: "recap")
+    Recap,
+    @std.Json(rename: "outro")
+    Outro,
+    @std.Json(rename: "movie-credits")
+    MovieCredits,
+}
+
+pub fn auto_skip_segment_types() -> Vec<AutoSkipSegmentType> {
+    let out: Vec<AutoSkipSegmentType> = [.Intro, .Recap, .Outro, .MovieCredits]
+    out
+}
+
+pub fn AutoSkipSegmentType.stored_value(t: AutoSkipSegmentType) -> str {
+    match t {
+        .Intro => "intro",
+        .Recap => "recap",
+        .Outro => "outro",
+        .MovieCredits => "movie-credits",
+    }
+}
+
+pub const DEFAULT_STILL_WATCHING_EPISODE_THRESHOLD: i32 = 3
+pub const MIN_STILL_WATCHING_EPISODE_THRESHOLD: i32 = 2
+pub const MAX_STILL_WATCHING_EPISODE_THRESHOLD: i32 = 6
+pub const DEFAULT_SOURCE_FALLBACK_MAX_SOURCES: i32 = 3
+pub const SOURCE_FALLBACK_MIN_SOURCES: i32 = 1
+pub const SOURCE_FALLBACK_MAX_SOURCES: i32 = 10
+pub const DEFAULT_SOURCE_STARTUP_TIMEOUT_SECONDS: i32 = 15
+pub const SOURCE_STARTUP_TIMEOUT_MIN_SECONDS: i32 = 5
+pub const SOURCE_STARTUP_TIMEOUT_MAX_SECONDS: i32 = 45
+pub const SOURCE_STARTUP_TIMEOUT_SECONDS_STEP: i32 = 5
+
+/// Kotlin `STREAM_AUTO_PLAY_TIMEOUT_VALUES`.
+pub fn stream_auto_play_timeout_values() -> Vec<i32> {
+    let out: Vec<i32> = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 25, 30, 2147483647]
+    out
+}
+
+pub fn snap_to_allowed_timeout(value: i32) -> i32 {
+    let allowed = stream_auto_play_timeout_values()
+    let best: i32 = allowed[0]
+    let best_distance: i64 = 9223372036854775807i64
+    for i in 0..allowed.len() {
+        let difference = allowed[i].to_i64() - value.to_i64()
+        let distance = if difference < 0i64 { 0i64 - difference } else { difference }
+        if distance < best_distance {
+            best = allowed[i]
+            best_distance = distance
+        }
+    }
+    best
+}
+
+@derive(std.Eq)
+pub struct PlayerSettingsUiState {
+    pub show_loading_overlay: bool = true,
+    pub show_player_loading_status: bool = true,
+    pub pause_overlay_enabled: bool = true,
+    pub seek_preview_enabled: bool = true,
+    pub show_parental_guide: bool = true,
+    pub resize_mode: PlayerResizeMode = PlayerResizeMode.Fit,
+    pub hold_to_speed_enabled: bool = true,
+    pub hold_to_speed_value: f32 = 2.0f32,
+    pub external_player_enabled: bool = false,
+    pub external_player_forward_subtitles: bool = false,
+    pub external_player_id: Option<str> = .None,
+    pub external_player_app: Option<ExternalPlayerApp> = .None,
+    pub preferred_audio_language: str = "device",
+    pub secondary_preferred_audio_language: Option<str> = .None,
+    pub preferred_subtitle_language: str = "none",
+    pub secondary_preferred_subtitle_language: Option<str> = .None,
+    pub subtitle_style: SubtitleStyleState = SubtitleStyleState {},
+    pub ass_subtitle_style: SubtitleStyleState = SubtitleStyleState {},
+    pub stream_reuse_last_link_enabled: bool = false,
+    pub stream_reuse_last_link_cache_hours: i32 = 24,
+    pub stream_auto_play_fallback_on_failure: bool = false,
+    pub stream_auto_play_fallback_max_sources: i32 = 3,
+    pub stream_auto_play_fallback_startup_timeout_seconds: i32 = 15,
+    pub android_exo_chapters_enabled: bool = true,
+    pub chapter_title_enabled: bool = true,
+    pub decoder_priority: i32 = 1,
+    pub stream_auto_play_mode: nuvio.streams.StreamAutoPlayMode = nuvio.streams.StreamAutoPlayMode.MANUAL,
+    pub stream_auto_play_source: nuvio.streams.StreamAutoPlaySource = nuvio.streams.StreamAutoPlaySource.ALL_SOURCES,
+    /// Sorted, without repeats.
+    pub stream_auto_play_selected_addons: Vec<str> = [],
+    pub stream_auto_play_selected_plugins: Vec<str> = [],
+    pub stream_auto_play_regex: str = "",
+    pub stream_auto_play_timeout_seconds: i32 = 3,
+    pub skip_intro_enabled: bool = true,
+    /// In `auto_skip_segment_types()` order.
+    pub auto_skip_segment_types: Vec<AutoSkipSegmentType> = [],
+    pub anime_skip_enabled: bool = false,
+    pub anime_skip_client_id: str = "",
+    pub intro_db_api_key: str = "",
+    pub intro_submit_enabled: bool = false,
+    pub stream_auto_play_next_episode_enabled: bool = false,
+    pub stream_auto_play_next_episode_fallback_enabled: bool = true,
+    pub stream_auto_play_prefer_binge_group: bool = true,
+    pub stream_auto_play_reuse_binge_group: bool = false,
+    pub next_episode_threshold_mode: NextEpisodeThresholdMode = NextEpisodeThresholdMode.Percentage,
+    pub next_episode_threshold_percent: f32 = 99.0f32,
+    pub next_episode_threshold_minutes_before_end: f32 = 2.0f32,
+    pub preload_next_episode_sources: bool = false,
+    pub still_watching_enabled: bool = false,
+    pub still_watching_episode_threshold: i32 = 3,
+    pub use_libass: bool = false,
+}
+
+/// Kotlin extension `PlayerSettingsUiState.streamAutoPlayFallbackActive`.
+pub fn PlayerSettingsUiState.stream_auto_play_fallback_active(s: PlayerSettingsUiState) -> bool {
+    s.stream_auto_play_fallback_on_failure
+        && s.stream_auto_play_mode != nuvio.streams.StreamAutoPlayMode.MANUAL
+        && !s.external_player_enabled
+}
+
+/// Kotlin extension `PlayerSettingsUiState.canOpenExternally(headers)`.
+pub fn PlayerSettingsUiState.can_open_externally(s: PlayerSettingsUiState, headers: Option<std.BTreeMap<str, str>>) -> bool {
+    match s.external_player_app {
+        .Some(app) => app.accepts_headers(headers),
+        .None => false,
+    }
+}
+
+pub struct PlayerCredentialEdit {
+    pub provider: str,
+    pub value: str,
+}
+
+/// What a setter did, for the caller to pass on to sync.
+pub struct SettingEffects {
+    pub changed: bool = false,
+    pub integration_preferences_changed: bool = false,
+    pub credential_edit: Option<PlayerCredentialEdit> = .None,
+}
+
+priv struct LoadedPlayerSettings {
+    has_loaded: bool = false,
+    profile_id: i32 = 0,
+    values: PlayerSettingsUiState = PlayerSettingsUiState {},
+}
+
+/// Kotlin `object PlayerSettingsRepository`. Close it with `close`.
+pub struct PlayerSettingsRepository {
+    state: std.sync.Mutex<LoadedPlayerSettings>,
+}
+
+pub fn PlayerSettingsRepository.new() -> PlayerSettingsRepository {
+    PlayerSettingsRepository { state: std.sync.Mutex.new(LoadedPlayerSettings {}) }
+}
+
+pub fn PlayerSettingsRepository.close(move r: PlayerSettingsRepository) {
+    let PlayerSettingsRepository { state } = move r
+    let _ = std.sync.Mutex.into_inner(move state)
+}
+
+priv fn PlayerSettingsRepository.ensure(r: PlayerSettingsRepository, mut s: LoadedPlayerSettings, storage: nuvio.core.Storage, profile_id: i32)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if !s.has_loaded || s.profile_id != profile_id {
+        s.values = load_player_settings(storage, profile_id)
+        s.has_loaded = true
+        s.profile_id = profile_id
+    }
+}
+
+pub fn PlayerSettingsRepository.on_profile_changed(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        s.values = load_player_settings(storage, profile_id)
+        s.has_loaded = true
+        s.profile_id = profile_id
+    }
+}
+
+pub fn PlayerSettingsRepository.clear_local_state(r: PlayerSettingsRepository) {
+    r.state.with { mut s =>
+        s.has_loaded = false
+        s.values = PlayerSettingsUiState {}
+    }
+}
+
+/// What the screens see: the raw values with the derived fields applied.
+priv fn published(values: PlayerSettingsUiState) -> PlayerSettingsUiState {
+    let state = values.clone()
+    if state.external_player_app is .Some(app) && !app.supports_playback_options() {
+        state.external_player_forward_subtitles = false
+    }
+    state.ass_subtitle_style.strip_sdh = state.subtitle_style.strip_sdh
+    state.ass_subtitle_style.use_forced_subtitles = state.subtitle_style.use_forced_subtitles
+    state.ass_subtitle_style.show_only_preferred_languages = state.subtitle_style.show_only_preferred_languages
+    state
+}
+
+pub fn PlayerSettingsRepository.snapshot(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32) -> PlayerSettingsUiState
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        published(s.values)
+    }
+}
+
+priv fn resize_mode_name(mode: PlayerResizeMode) -> str {
+    match mode {
+        .Fit => "Fit",
+        .Fill => "Fill",
+        .Zoom => "Zoom",
+        .Stretch => "Stretch",
+    }
+}
+
+priv fn auto_play_mode_name(mode: nuvio.streams.StreamAutoPlayMode) -> str {
+    match mode {
+        .MANUAL => "MANUAL",
+        .FIRST_STREAM => "FIRST_STREAM",
+        .REGEX_MATCH => "REGEX_MATCH",
+    }
+}
+
+priv fn auto_play_source_name(source: nuvio.streams.StreamAutoPlaySource) -> str {
+    match source {
+        .ALL_SOURCES => "ALL_SOURCES",
+        .INSTALLED_ADDONS_ONLY => "INSTALLED_ADDONS_ONLY",
+        .ENABLED_PLUGINS_ONLY => "ENABLED_PLUGINS_ONLY",
+    }
+}
+
+priv fn threshold_mode_name(mode: NextEpisodeThresholdMode) -> str {
+    match mode {
+        .Percentage => "PERCENTAGE",
+        .MinutesBeforeEnd => "MINUTES_BEFORE_END",
+    }
+}
+
+priv fn sorted_set(values: [str]) -> Vec<str> {
+    let sorted: Vec<str> = []
+    for i in 0..values.len() {
+        sorted.push(values[i].clone())
+    }
+    sorted.sort()
+    let out: Vec<str> = []
+    for i in 0..sorted.len() {
+        if out.is_empty() || out[out.len() - 1] != sorted[i] { out.push(sorted[i].clone()) }
+    }
+    out
+}
+
+priv fn load_player_settings(storage: nuvio.core.Storage, profile_id: i32) -> PlayerSettingsUiState
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let store = PlayerSettingsStorage { profile_id: profile_id }
+    let v = PlayerSettingsUiState {}
+    v.show_loading_overlay = store.load_bool(storage, "show_loading_overlay") ?? true
+    v.show_player_loading_status = store.load_bool(storage, "show_player_loading_status") ?? true
+    v.pause_overlay_enabled = store.load_bool(storage, "pause_overlay_enabled") ?? true
+    v.seek_preview_enabled = store.load_bool(storage, "seek_preview_enabled") ?? true
+    v.show_parental_guide = store.load_bool(storage, "show_parental_guide") ?? true
+    v.hold_to_speed_enabled = store.load_bool(storage, "hold_to_speed_enabled") ?? true
+    v.stream_reuse_last_link_enabled = store.load_bool(storage, "stream_reuse_last_link_enabled") ?? false
+    v.stream_auto_play_fallback_on_failure = store.load_bool(storage, "stream_auto_play_fallback_on_failure") ?? false
+    v.android_exo_chapters_enabled = store.load_bool(storage, "android_exo_chapters_enabled") ?? true
+    v.chapter_title_enabled = store.load_bool(storage, "chapter_title_enabled") ?? true
+    v.preload_next_episode_sources = store.load_bool(storage, "preload_next_episode_sources") ?? false
+    v.still_watching_enabled = store.load_bool(storage, "still_watching_enabled") ?? false
+    v.use_libass = store.load_bool(storage, "use_libass") ?? false
+    v.skip_intro_enabled = store.load_bool(storage, "skip_intro_enabled") ?? true
+    v.anime_skip_enabled = store.load_bool(storage, "animeskip_enabled") ?? false
+    v.intro_submit_enabled = store.load_bool(storage, "intro_submit_enabled") ?? false
+    v.stream_auto_play_next_episode_enabled = store.load_bool(storage, "stream_auto_play_next_episode_enabled") ?? false
+    v.stream_auto_play_next_episode_fallback_enabled = store.load_bool(storage, "stream_auto_play_next_episode_fallback_enabled") ?? true
+    v.stream_auto_play_prefer_binge_group = store.load_bool(storage, "stream_auto_play_prefer_binge_group") ?? true
+    v.stream_auto_play_reuse_binge_group = store.load_bool(storage, "stream_auto_play_reuse_binge_group") ?? false
+    let resize: str = store.load_string(storage, "resize_mode") ?? ""
+    v.resize_mode = if resize == "Fill" { .Fill } else if resize == "Zoom" { .Zoom } else if resize == "Stretch" { .Stretch } else { .Fit }
+    v.hold_to_speed_value = store.load_float(storage, "hold_to_speed_value") ?? 2.0f32
+    v.external_player_enabled = store.load_bool(storage, "desktop_external_player_enabled") ?? false
+    v.external_player_forward_subtitles = store.load_bool(storage, "external_player_forward_subtitles") ?? false
+    let wanted_player: Option<str> = store.load_string(storage, "desktop_external_player_id")
+    let installed = available_external_players(storage, profile_id)
+    let selected: Option<ExternalPlayerApp> = player_with_id(installed, wanted_player)
+    if selected.is_none() { v.external_player_enabled = false }
+    v.external_player_app = match selected {
+        .Some(p) => .Some(p.clone()),
+        .None => if installed.is_empty() { .None } else { .Some(installed[0].clone()) },
+    }
+    v.external_player_id = match v.external_player_app {
+        .Some(p) => .Some(p.id.clone()),
+        .None => .None,
+    }
+    v.preferred_audio_language = normalize_language_code(store.load_string(storage, "preferred_audio_language")) ?? AUDIO_LANGUAGE_DEVICE.clone()
+    v.secondary_preferred_audio_language = normalize_language_code(store.load_string(storage, "secondary_preferred_audio_language"))
+    v.preferred_subtitle_language = normalize_language_code(store.load_string(storage, "preferred_subtitle_language")) ?? SUBTITLE_LANGUAGE_NONE.clone()
+    v.secondary_preferred_subtitle_language = normalize_language_code(store.load_string(storage, "secondary_preferred_subtitle_language"))
+
+    let style = SubtitleStyleState {}
+    v.subtitle_style = SubtitleStyleState {
+        text_color: subtitle_color_from_storage(store.load_string(storage, "subtitle_text_color")) ?? style.text_color,
+        background_color: subtitle_color_from_storage(store.load_string(storage, "subtitle_background_color")) ?? style.background_color,
+        outline_color: subtitle_color_from_storage(store.load_string(storage, "subtitle_outline_color")) ?? style.outline_color,
+        outline_enabled: store.load_bool(storage, "subtitle_outline_enabled") ?? style.outline_enabled,
+        outline_width: std.num.clamp(store.load_int(storage, "subtitle_outline_width") ?? style.outline_width, SUBTITLE_OUTLINE_WIDTH_MIN, SUBTITLE_OUTLINE_WIDTH_MAX),
+        bold: store.load_bool(storage, "subtitle_bold") ?? style.bold,
+        font_size_sp: std.num.clamp(store.load_int(storage, "subtitle_font_size_sp") ?? style.font_size_sp, SUBTITLE_FONT_SIZE_MIN_SP, SUBTITLE_FONT_SIZE_MAX_SP),
+        bottom_offset: store.load_int(storage, "subtitle_bottom_offset") ?? style.bottom_offset,
+        strip_sdh: store.load_bool(storage, "subtitle_strip_sdh") ?? style.strip_sdh,
+        use_forced_subtitles: store.load_bool(storage, "subtitle_use_forced_subtitles") ?? style.use_forced_subtitles,
+        show_only_preferred_languages: store.load_bool(storage, "subtitle_show_only_preferred_languages") ?? style.show_only_preferred_languages,
+        appearance: decode_subtitle_appearance(store.load_string(storage, "subtitle_appearance")),
+    }
+    v.ass_subtitle_style = decode_ass_subtitle_style(store.load_string(storage, "subtitle_ass_style"))
+    v.stream_reuse_last_link_cache_hours = store.load_int(storage, "stream_reuse_last_link_cache_hours") ?? 24
+    v.stream_auto_play_fallback_max_sources = match store.load_int(storage, "stream_auto_play_fallback_max_sources") {
+        .Some(n) => std.num.clamp(n, SOURCE_FALLBACK_MIN_SOURCES, SOURCE_FALLBACK_MAX_SOURCES),
+        .None => DEFAULT_SOURCE_FALLBACK_MAX_SOURCES,
+    }
+    v.stream_auto_play_fallback_startup_timeout_seconds = match store.load_int(storage, "stream_auto_play_fallback_startup_timeout_seconds") {
+        .Some(n) => std.num.clamp(n, SOURCE_STARTUP_TIMEOUT_MIN_SECONDS, SOURCE_STARTUP_TIMEOUT_MAX_SECONDS),
+        .None => DEFAULT_SOURCE_STARTUP_TIMEOUT_SECONDS,
+    }
+    v.decoder_priority = store.load_int(storage, "decoder_priority") ?? 1
+    let mode: str = store.load_string(storage, "stream_auto_play_mode") ?? ""
+    v.stream_auto_play_mode = if mode == "FIRST_STREAM" { .FIRST_STREAM } else if mode == "REGEX_MATCH" { .REGEX_MATCH } else { .MANUAL }
+    let source: str = store.load_string(storage, "stream_auto_play_source") ?? ""
+    v.stream_auto_play_source = if source == "INSTALLED_ADDONS_ONLY" { .INSTALLED_ADDONS_ONLY } else if source == "ENABLED_PLUGINS_ONLY" { .ENABLED_PLUGINS_ONLY } else { .ALL_SOURCES }
+    if store.load_string_set(storage, "stream_auto_play_selected_addons") is .Some(values) {
+        v.stream_auto_play_selected_addons = sorted_set(values)
+    }
+    if store.load_string_set(storage, "stream_auto_play_selected_plugins") is .Some(values) {
+        v.stream_auto_play_selected_plugins = sorted_set(values)
+    }
+    v.stream_auto_play_regex = store.load_string(storage, "stream_auto_play_regex") ?? ""
+    v.stream_auto_play_timeout_seconds = store.load_int(storage, "stream_auto_play_timeout_seconds") ?? 3
+    // Legacy migration: 11 was the old sentinel for "unlimited".
+    if v.stream_auto_play_timeout_seconds == 11 {
+        v.stream_auto_play_timeout_seconds = 2147483647
+        store.save_int(storage, "stream_auto_play_timeout_seconds", 2147483647)
+    } else if v.stream_auto_play_timeout_seconds != snap_to_allowed_timeout(v.stream_auto_play_timeout_seconds) {
+        v.stream_auto_play_timeout_seconds = snap_to_allowed_timeout(v.stream_auto_play_timeout_seconds)
+        store.save_int(storage, "stream_auto_play_timeout_seconds", v.stream_auto_play_timeout_seconds)
+    }
+    let types = auto_skip_segment_types()
+    let chosen: Vec<AutoSkipSegmentType> = []
+    match store.load_string_set(storage, "auto_skip_segment_types") {
+        .Some(values) => {
+            for i in 0..types.len() {
+                for j in 0..values.len() {
+                    if values[j] == types[i].stored_value() {
+                        chosen.push(types[i])
+                        break
+                    }
+                }
+            }
+        },
+        .None => {
+            if store.load_bool(storage, "auto_skip_movie_credits") == .Some(true) { chosen.push(.MovieCredits) }
+        },
+    }
+    v.auto_skip_segment_types = chosen
+    v.anime_skip_client_id = store.load_string(storage, "animeskip_client_id") ?? ""
+    v.intro_db_api_key = store.load_string(storage, "introdb_api_key") ?? ""
+    let next_mode: str = store.load_string(storage, "next_episode_threshold_mode") ?? ""
+    v.next_episode_threshold_mode = if next_mode == "MINUTES_BEFORE_END" { .MinutesBeforeEnd } else { .Percentage }
+    v.next_episode_threshold_percent = store.load_float(storage, "next_episode_threshold_percent_v2") ?? 99.0f32
+    v.next_episode_threshold_minutes_before_end = store.load_float(storage, "next_episode_threshold_minutes_before_end_v2") ?? 2.0f32
+    v.still_watching_episode_threshold = std.num.clamp(
+        store.load_int(storage, "still_watching_episode_threshold") ?? DEFAULT_STILL_WATCHING_EPISODE_THRESHOLD,
+        MIN_STILL_WATCHING_EPISODE_THRESHOLD, MAX_STILL_WATCHING_EPISODE_THRESHOLD)
+    v
+}
+
+priv fn player_with_id(players: [ExternalPlayerApp], id: Option<str>) -> Option<ExternalPlayerApp> {
+    let .Some(wanted) = id else { return .None }
+    for i in 0..players.len() {
+        if players[i].id == wanted { return .Some(players[i].clone()) }
+    }
+    .None
+}
+
+pub fn PlayerSettingsRepository.set_show_loading_overlay(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.show_loading_overlay != value {
+            s.values.show_loading_overlay = value
+            effects.changed = true
+            store.save_bool(storage, "show_loading_overlay", value)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_show_player_loading_status(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.show_player_loading_status != value {
+            s.values.show_player_loading_status = value
+            effects.changed = true
+            store.save_bool(storage, "show_player_loading_status", value)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_pause_overlay_enabled(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.pause_overlay_enabled != value {
+            s.values.pause_overlay_enabled = value
+            effects.changed = true
+            store.save_bool(storage, "pause_overlay_enabled", value)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_seek_preview_enabled(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.seek_preview_enabled != value {
+            s.values.seek_preview_enabled = value
+            effects.changed = true
+            store.save_bool(storage, "seek_preview_enabled", value)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_show_parental_guide(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.show_parental_guide != value {
+            s.values.show_parental_guide = value
+            effects.changed = true
+            store.save_bool(storage, "show_parental_guide", value)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_hold_to_speed_enabled(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.hold_to_speed_enabled != value {
+            s.values.hold_to_speed_enabled = value
+            effects.changed = true
+            store.save_bool(storage, "hold_to_speed_enabled", value)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_stream_reuse_last_link_enabled(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.stream_reuse_last_link_enabled != value {
+            s.values.stream_reuse_last_link_enabled = value
+            effects.changed = true
+            store.save_bool(storage, "stream_reuse_last_link_enabled", value)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_stream_auto_play_fallback_on_failure(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.stream_auto_play_fallback_on_failure != value {
+            s.values.stream_auto_play_fallback_on_failure = value
+            effects.changed = true
+            store.save_bool(storage, "stream_auto_play_fallback_on_failure", value)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_android_exo_chapters_enabled(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.android_exo_chapters_enabled != value {
+            s.values.android_exo_chapters_enabled = value
+            effects.changed = true
+            store.save_bool(storage, "android_exo_chapters_enabled", value)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_chapter_title_enabled(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.chapter_title_enabled != value {
+            s.values.chapter_title_enabled = value
+            effects.changed = true
+            store.save_bool(storage, "chapter_title_enabled", value)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_preload_next_episode_sources(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.preload_next_episode_sources != value {
+            s.values.preload_next_episode_sources = value
+            effects.changed = true
+            store.save_bool(storage, "preload_next_episode_sources", value)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_still_watching_enabled(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.still_watching_enabled != value {
+            s.values.still_watching_enabled = value
+            effects.changed = true
+            store.save_bool(storage, "still_watching_enabled", value)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_use_libass(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.use_libass != value {
+            s.values.use_libass = value
+            effects.changed = true
+            store.save_bool(storage, "use_libass", value)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_skip_intro_enabled(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.skip_intro_enabled != value {
+            s.values.skip_intro_enabled = value
+            effects.changed = true
+            effects.integration_preferences_changed = true
+            store.save_bool(storage, "skip_intro_enabled", value)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_anime_skip_enabled(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.anime_skip_enabled != value {
+            s.values.anime_skip_enabled = value
+            effects.changed = true
+            effects.integration_preferences_changed = true
+            store.save_bool(storage, "animeskip_enabled", value)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_intro_submit_enabled(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.intro_submit_enabled != value {
+            s.values.intro_submit_enabled = value
+            effects.changed = true
+            effects.integration_preferences_changed = true
+            store.save_bool(storage, "intro_submit_enabled", value)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_stream_auto_play_next_episode_enabled(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.stream_auto_play_next_episode_enabled != value {
+            s.values.stream_auto_play_next_episode_enabled = value
+            effects.changed = true
+            effects.integration_preferences_changed = true
+            store.save_bool(storage, "stream_auto_play_next_episode_enabled", value)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_stream_auto_play_next_episode_fallback_enabled(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.stream_auto_play_next_episode_fallback_enabled != value {
+            s.values.stream_auto_play_next_episode_fallback_enabled = value
+            effects.changed = true
+            effects.integration_preferences_changed = true
+            store.save_bool(storage, "stream_auto_play_next_episode_fallback_enabled", value)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_stream_auto_play_prefer_binge_group(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.stream_auto_play_prefer_binge_group != value {
+            s.values.stream_auto_play_prefer_binge_group = value
+            effects.changed = true
+            effects.integration_preferences_changed = true
+            store.save_bool(storage, "stream_auto_play_prefer_binge_group", value)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_stream_auto_play_reuse_binge_group(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.stream_auto_play_reuse_binge_group != value {
+            s.values.stream_auto_play_reuse_binge_group = value
+            effects.changed = true
+            effects.integration_preferences_changed = true
+            store.save_bool(storage, "stream_auto_play_reuse_binge_group", value)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_stream_reuse_last_link_cache_hours(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: i32) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        let wanted = value
+        if s.values.stream_reuse_last_link_cache_hours != wanted {
+            s.values.stream_reuse_last_link_cache_hours = wanted
+            effects.changed = true
+            store.save_int(storage, "stream_reuse_last_link_cache_hours", wanted)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_stream_auto_play_fallback_max_sources(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: i32) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        let wanted = std.num.clamp(value, SOURCE_FALLBACK_MIN_SOURCES, SOURCE_FALLBACK_MAX_SOURCES)
+        if s.values.stream_auto_play_fallback_max_sources != wanted {
+            s.values.stream_auto_play_fallback_max_sources = wanted
+            effects.changed = true
+            store.save_int(storage, "stream_auto_play_fallback_max_sources", wanted)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_stream_auto_play_fallback_startup_timeout_seconds(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: i32) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        let wanted = std.num.clamp(value, SOURCE_STARTUP_TIMEOUT_MIN_SECONDS, SOURCE_STARTUP_TIMEOUT_MAX_SECONDS)
+        if s.values.stream_auto_play_fallback_startup_timeout_seconds != wanted {
+            s.values.stream_auto_play_fallback_startup_timeout_seconds = wanted
+            effects.changed = true
+            store.save_int(storage, "stream_auto_play_fallback_startup_timeout_seconds", wanted)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_decoder_priority(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: i32) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        let wanted = value
+        if s.values.decoder_priority != wanted {
+            s.values.decoder_priority = wanted
+            effects.changed = true
+            store.save_int(storage, "decoder_priority", wanted)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_stream_auto_play_timeout_seconds(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: i32) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        let wanted = value
+        if s.values.stream_auto_play_timeout_seconds != wanted {
+            s.values.stream_auto_play_timeout_seconds = wanted
+            effects.changed = true
+            store.save_int(storage, "stream_auto_play_timeout_seconds", wanted)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_still_watching_episode_threshold(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: i32) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        let wanted = std.num.clamp(value, MIN_STILL_WATCHING_EPISODE_THRESHOLD, MAX_STILL_WATCHING_EPISODE_THRESHOLD)
+        if s.values.still_watching_episode_threshold != wanted {
+            s.values.still_watching_episode_threshold = wanted
+            effects.changed = true
+            store.save_int(storage, "still_watching_episode_threshold", wanted)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_hold_to_speed_value(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: f32) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        let wanted: f32 = if value < 1.0f32 { 1.0f32 } else if value > 4.0f32 { 4.0f32 } else { value }
+        if s.values.hold_to_speed_value != wanted {
+            s.values.hold_to_speed_value = wanted
+            effects.changed = true
+            store.save_float(storage, "hold_to_speed_value", wanted)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_next_episode_threshold_percent(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: f32) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        let wanted: f32 = value
+        if s.values.next_episode_threshold_percent != wanted {
+            s.values.next_episode_threshold_percent = wanted
+            effects.changed = true
+            store.save_float(storage, "next_episode_threshold_percent_v2", wanted)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_next_episode_threshold_minutes_before_end(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: f32) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        let wanted: f32 = value
+        if s.values.next_episode_threshold_minutes_before_end != wanted {
+            s.values.next_episode_threshold_minutes_before_end = wanted
+            effects.changed = true
+            store.save_float(storage, "next_episode_threshold_minutes_before_end_v2", wanted)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_resize_mode(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: PlayerResizeMode) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.resize_mode != value {
+            s.values.resize_mode = value
+            effects.changed = true
+            effects.integration_preferences_changed = true
+            store.save_string(storage, "resize_mode", .Some(resize_mode_name(value)))
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_stream_auto_play_mode(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: nuvio.streams.StreamAutoPlayMode) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.stream_auto_play_mode != value {
+            s.values.stream_auto_play_mode = value
+            effects.changed = true
+            store.save_string(storage, "stream_auto_play_mode", .Some(auto_play_mode_name(value)))
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_stream_auto_play_source(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: nuvio.streams.StreamAutoPlaySource) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.stream_auto_play_source != value {
+            s.values.stream_auto_play_source = value
+            effects.changed = true
+            store.save_string(storage, "stream_auto_play_source", .Some(auto_play_source_name(value)))
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_next_episode_threshold_mode(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: NextEpisodeThresholdMode) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.next_episode_threshold_mode != value {
+            s.values.next_episode_threshold_mode = value
+            effects.changed = true
+            store.save_string(storage, "next_episode_threshold_mode", .Some(threshold_mode_name(value)))
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_stream_auto_play_selected_addons(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, values: [str]) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        let wanted = sorted_set(values)
+        if s.values.stream_auto_play_selected_addons != wanted {
+            s.values.stream_auto_play_selected_addons = wanted.clone()
+            effects.changed = true
+            store.save_string_set(storage, "stream_auto_play_selected_addons", wanted)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_stream_auto_play_selected_plugins(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, values: [str]) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        let wanted = sorted_set(values)
+        if s.values.stream_auto_play_selected_plugins != wanted {
+            s.values.stream_auto_play_selected_plugins = wanted.clone()
+            effects.changed = true
+            store.save_string_set(storage, "stream_auto_play_selected_plugins", wanted)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_stream_auto_play_regex(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: str) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.stream_auto_play_regex != value {
+            s.values.stream_auto_play_regex = value.clone()
+            effects.changed = true
+            store.save_string(storage, "stream_auto_play_regex", .Some(value.clone()))
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_anime_skip_client_id(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: str) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.anime_skip_client_id != value {
+            effects.credential_edit = .Some(PlayerCredentialEdit { provider: "animeskip", value: nuvio.content.uni_trim(value) })
+            s.values.anime_skip_client_id = value.clone()
+            effects.changed = true
+            store.save_string(storage, "animeskip_client_id", .Some(value.clone()))
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_intro_db_api_key(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: str) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if s.values.intro_db_api_key != value {
+            effects.credential_edit = .Some(PlayerCredentialEdit { provider: "introdb", value: nuvio.content.uni_trim(value) })
+            s.values.intro_db_api_key = value.clone()
+            effects.changed = true
+            store.save_string(storage, "introdb_api_key", .Some(value.clone()))
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_auto_skip_segment_type_enabled(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, segment_type: AutoSkipSegmentType, enabled: bool) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let effects = SettingEffects {}
+        let types = auto_skip_segment_types()
+        let updated: Vec<AutoSkipSegmentType> = []
+        let stored: Vec<str> = []
+        for i in 0..types.len() {
+            let had = s.values.auto_skip_segment_types.contains(types[i])
+            let has = if types[i] == segment_type { enabled } else { had }
+            if has {
+                updated.push(types[i])
+                stored.push(types[i].stored_value())
+            }
+        }
+        if s.values.auto_skip_segment_types != updated {
+            s.values.auto_skip_segment_types = updated
+            PlayerSettingsStorage { profile_id: profile_id }.save_string_set(storage, "auto_skip_segment_types", stored)
+            effects.changed = true
+            effects.integration_preferences_changed = true
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_external_player_enabled(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, enabled: bool) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let store = PlayerSettingsStorage { profile_id: profile_id }
+        let effects = SettingEffects {}
+        if enabled {
+            let installed = available_external_players(storage, profile_id)
+            let player: Option<ExternalPlayerApp> = match s.values.external_player_id {
+                .None => if installed.is_empty() { .None } else { .Some(installed[0].clone()) },
+                .Some(id) => player_with_id(installed, .Some(id.clone())),
+            }
+            let .Some(found) = player else { return effects }
+            s.values.external_player_id = .Some(found.id.clone())
+            store.save_string(storage, "desktop_external_player_id", .Some(found.id.clone()))
+            s.values.external_player_app = .Some(found.clone())
+        }
+        if s.values.external_player_enabled != enabled {
+            s.values.external_player_enabled = enabled
+            effects.changed = true
+            store.save_bool(storage, "desktop_external_player_enabled", enabled)
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_external_player_id(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, player_id: Option<str>) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let effects = SettingEffects {}
+        let normalized: Option<str> = match player_id {
+            .Some(id) => if nuvio.content.is_blank(id) { .None } else { .Some(id.clone()) },
+            .None => .None,
+        }
+        if s.values.external_player_id != normalized {
+            s.values.external_player_app = player_with_id(available_external_players(storage, profile_id), normalized)
+            s.values.external_player_id = normalized.clone()
+            PlayerSettingsStorage { profile_id: profile_id }.save_string(storage, "desktop_external_player_id", normalized)
+            effects.changed = true
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_external_player_forward_subtitles(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, enabled: bool) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let effects = SettingEffects {}
+        if s.values.external_player_forward_subtitles != enabled {
+            s.values.external_player_forward_subtitles = enabled
+            PlayerSettingsStorage { profile_id: profile_id }.save_bool(storage, "external_player_forward_subtitles", enabled)
+            effects.changed = true
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_preferred_audio_language(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, language: str) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let effects = SettingEffects {}
+        let normalized = normalize_language_code(.Some(language.clone())) ?? AUDIO_LANGUAGE_DEVICE.clone()
+        if s.values.preferred_audio_language != normalized {
+            s.values.preferred_audio_language = normalized.clone()
+            PlayerSettingsStorage { profile_id: profile_id }.save_string(storage, "preferred_audio_language", .Some(normalized))
+            effects.changed = true
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_secondary_preferred_audio_language(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, language: Option<str>) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let effects = SettingEffects {}
+        let normalized = normalize_language_code(language)
+        if s.values.secondary_preferred_audio_language != normalized {
+            s.values.secondary_preferred_audio_language = normalized.clone()
+            PlayerSettingsStorage { profile_id: profile_id }.save_string(storage, "secondary_preferred_audio_language", non_blank_text(normalized))
+            effects.changed = true
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_preferred_subtitle_language(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, language: str) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let effects = SettingEffects {}
+        let normalized = normalize_language_code(.Some(language.clone())) ?? SUBTITLE_LANGUAGE_NONE.clone()
+        if s.values.preferred_subtitle_language != normalized {
+            s.values.preferred_subtitle_language = normalized.clone()
+            clear_show_only_preferred_without_language(mut s.values, storage, profile_id)
+            PlayerSettingsStorage { profile_id: profile_id }.save_string(storage, "preferred_subtitle_language", .Some(normalized))
+            effects.changed = true
+        }
+        effects
+    }
+}
+
+pub fn PlayerSettingsRepository.set_secondary_preferred_subtitle_language(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, language: Option<str>) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let effects = SettingEffects {}
+        let normalized = normalize_language_code(language)
+        if s.values.secondary_preferred_subtitle_language != normalized {
+            s.values.secondary_preferred_subtitle_language = normalized.clone()
+            clear_show_only_preferred_without_language(mut s.values, storage, profile_id)
+            PlayerSettingsStorage { profile_id: profile_id }.save_string(storage, "secondary_preferred_subtitle_language", non_blank_text(normalized))
+            effects.changed = true
+        }
+        effects
+    }
+}
+
+priv fn non_blank_text(value: Option<str>) -> Option<str> {
+    let .Some(v) = value else { return .None }
+    if nuvio.content.is_blank(v) { .None } else { .Some(v.clone()) }
+}
+
+priv fn clear_show_only_preferred_without_language(mut values: PlayerSettingsUiState, storage: nuvio.core.Storage, profile_id: i32)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if !values.subtitle_style.show_only_preferred_languages { return }
+    if has_preferred_subtitle_language(values.preferred_subtitle_language, values.secondary_preferred_subtitle_language) { return }
+    values.subtitle_style.show_only_preferred_languages = false
+    PlayerSettingsStorage { profile_id: profile_id }.save_bool(storage, "subtitle_show_only_preferred_languages", false)
+}
+
+priv fn with_clamped_values(style: SubtitleStyleState) -> SubtitleStyleState {
+    let out = style.clone()
+    out.font_size_sp = std.num.clamp(out.font_size_sp, SUBTITLE_FONT_SIZE_MIN_SP, SUBTITLE_FONT_SIZE_MAX_SP)
+    out.outline_width = std.num.clamp(out.outline_width, SUBTITLE_OUTLINE_WIDTH_MIN, SUBTITLE_OUTLINE_WIDTH_MAX)
+    out.bottom_offset = std.num.clamp(out.bottom_offset, 0, 200)
+    out.appearance = out.appearance.normalized()
+    out
+}
+
+priv fn apply_subtitle_style(mut values: PlayerSettingsUiState, storage: nuvio.core.Storage, profile_id: i32, style: SubtitleStyleState) -> bool
+    needs { std.sys.Fs, std.sys.Clock } {
+    let normalized = with_clamped_values(style)
+    if values.subtitle_style == normalized { return false }
+    values.subtitle_style = normalized.clone()
+    let store = PlayerSettingsStorage { profile_id: profile_id }
+    store.save_string(storage, "subtitle_text_color", .Some(normalized.text_color.to_storage_hex_string()))
+    store.save_string(storage, "subtitle_background_color", .Some(normalized.background_color.to_storage_hex_string()))
+    store.save_string(storage, "subtitle_appearance", .Some(normalized.appearance.encode()))
+    store.save_string(storage, "subtitle_outline_color", .Some(normalized.outline_color.to_storage_hex_string()))
+    store.save_bool(storage, "subtitle_outline_enabled", normalized.outline_enabled)
+    store.save_int(storage, "subtitle_outline_width", normalized.outline_width)
+    store.save_bool(storage, "subtitle_bold", normalized.bold)
+    store.save_int(storage, "subtitle_font_size_sp", normalized.font_size_sp)
+    store.save_int(storage, "subtitle_bottom_offset", normalized.bottom_offset)
+    store.save_bool(storage, "subtitle_strip_sdh", normalized.strip_sdh)
+    store.save_bool(storage, "subtitle_use_forced_subtitles", normalized.use_forced_subtitles)
+    store.save_bool(storage, "subtitle_show_only_preferred_languages", normalized.show_only_preferred_languages)
+    true
+}
+
+pub fn PlayerSettingsRepository.set_subtitle_style(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, style: SubtitleStyleState) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let applied = apply_subtitle_style(mut s.values, storage, profile_id, style)
+        SettingEffects { changed: applied, integration_preferences_changed: applied }
+    }
+}
+
+pub fn PlayerSettingsRepository.set_ass_subtitle_style(r: PlayerSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, style: SubtitleStyleState) -> SettingEffects
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    r.state.with { mut s =>
+        r.ensure(mut s, storage, profile_id)
+        let plain = s.values.subtitle_style.clone()
+        plain.strip_sdh = style.strip_sdh
+        plain.use_forced_subtitles = style.use_forced_subtitles
+        plain.show_only_preferred_languages = style.show_only_preferred_languages
+        let changed = apply_subtitle_style(mut s.values, storage, profile_id, plain)
+        let normalized = with_clamped_values(style)
+        if s.values.ass_subtitle_style != normalized {
+            s.values.ass_subtitle_style = normalized.clone()
+            PlayerSettingsStorage { profile_id: profile_id }.save_string(storage, "subtitle_ass_style", .Some(encode_ass_style(normalized)))
+            changed = true
+        }
+        SettingEffects { changed: changed, integration_preferences_changed: changed }
+    }
+}
