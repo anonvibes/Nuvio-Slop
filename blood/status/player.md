@@ -17,6 +17,10 @@ seek-bar thumbnails, warm-up, end of file, closing, a missing file, 50 open/clos
 HDR10, Dolby Vision 5 and 8.1, HLG: same video settings and screenshots (screen was SDR).
 Plain HTTP from this PC with custom headers and `demuxer-lavf-o`.
 Controls were driven by page scripts and window messages.
+Read-back in a running player covered only the fast GPU profile (this PC); the other profile is covered by tests.
+The order of the `hideChrome` events varies from run to run in both DLLs. One early small-window screenshot
+showed Blood's controls still up; three reruns of that step showed them hidden in both.
+The options test was seen to fail on a changed `tone-mapping` value.
 
 ## Not tried
 
