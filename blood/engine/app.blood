@@ -7,14 +7,19 @@ pub struct App {
     pub core: nuvio.core.Core
     pub bridge: nuvio.bridge.Hub
     pub player_settings: nuvio.player_settings.Service
+    pub watch: nuvio.watch.Service
+    pub library: nuvio.library.Service
 }
 
 pub fn App.new(move core: nuvio.core.Core) -> App {
-    App { core: move core, bridge: nuvio.bridge.Hub.new(), player_settings: nuvio.player_settings.Service.new() }
+    App { core: move core, bridge: nuvio.bridge.Hub.new(), player_settings: nuvio.player_settings.Service.new(),
+        watch: nuvio.watch.Service.new(), library: nuvio.library.Service.new() }
 }
 
 pub fn App.close(move app: App) needs { std.sys.Fs } {
-    let App { core, bridge, player_settings } = move app
+    let App { core, bridge, player_settings, watch, library } = move app
+    nuvio.watch.Service.close(move watch)
+    nuvio.library.Service.close(move library)
     nuvio.player_settings.Service.close(move player_settings)
     nuvio.bridge.Hub.close(move bridge)
     nuvio.core.Core.close(move core)

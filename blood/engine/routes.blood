@@ -7,6 +7,8 @@ namespace nuvio
 pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     // if nuvio.account.method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.player_settings.method_options(method) is .Some(o) { return .Some(o) }
+    if nuvio.watch.method_options(method) is .Some(o) { return .Some(o) }
+    if nuvio.library.method_options(method) is .Some(o) { return .Some(o) }
     .None
 }
 
@@ -16,6 +18,8 @@ pub fn dispatch(app: App, call: nuvio.bridge.Call) -> str
     fails { nuvio.bridge.BridgeError } {
     // if nuvio.account.method_options(call.method).is_some() { return nuvio.account.handle(app, call)? }
     if nuvio.player_settings.method_options(call.method).is_some() { return nuvio.player_settings.handle(app, call)? }
+    if nuvio.watch.method_options(call.method).is_some() { return nuvio.watch.handle(app, call)? }
+    if nuvio.library.method_options(call.method).is_some() { return nuvio.library.handle(app, call)? }
     fail nuvio.bridge.BridgeError.failed("Unknown method: ${call.method}")
 }
 
@@ -31,6 +35,9 @@ pub fn snapshot_topics() -> Vec<str> {
 /// The first data of a topic; None sends nothing.
 pub fn snapshot(app: App, topic: str) -> Option<str>
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    if topic == "library" { return .Some(nuvio.library.library_snapshot(app)) }
+    if topic == "libraryExtras" { return .Some(nuvio.library.library_extras_snapshot(app)) }
+    if topic == "watched" { return .Some(nuvio.watch.watched_snapshot(app)) }
     .None
 }
 

@@ -1,0 +1,194 @@
+namespace nuvio.watch
+
+// The area's state inside `nuvio.App` and the methods of engine-rs/src/watch/bridge.rs:
+// `watched.snapshot`, `watched.setSort`, `watched.loadMore`. Saved artwork is shown; looking up
+// missing artwork (`watched.artwork`) needs the add-on metadata service and is not registered.
+
+pub const WATCHED_TOPIC: str = "watched"
+priv const PAGE_SIZE: i32 = 18
+priv const ARTWORK_STORE: str = "nuvio_watched_artwork"
+
+pub struct RowLimits {
+    pub movie: i32 = 18,
+    pub series: i32 = 18,
+}
+
+pub struct Service {
+    pub watched: WatchedService,
+    pub progress: ProgressService,
+    pub row_limits: std.sync.Mutex<RowLimits>,
+}
+
+pub fn Service.new() -> Service {
+    Service { watched: WatchedService.new(), progress: ProgressService.new(), row_limits: std.sync.Mutex.new(RowLimits {}) }
+}
+
+pub fn Service.close(move s: Service) {
+    let Service { watched, progress, row_limits } = move s
+    WatchedService.close(move watched)
+    ProgressService.close(move progress)
+    let _ = std.sync.Mutex.into_inner(move row_limits)
+}
+
+// The profile the saved data belongs to.
+pub fn active_profile_id(app: nuvio.App) -> i32 needs { std.sys.Fs, std.sys.Clock } {
+    let repo = nuvio.account.ProfileRepository.new()
+    let _ = nuvio.account.load_cached_profiles(mut repo, app.core)
+    repo.active_profile_index
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct SavedArtwork {
+    poster: Option<str> = .None,
+    background: Option<str> = .None,
+    logo: Option<str> = .None,
+    release_info: Option<str> = .None,
+}
+
+// A title card, as every screen list sends it.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct MediaCard {
+    pub id: str,
+    @std.Json(rename: "type")
+    pub type_: str,
+    pub name: str,
+    pub poster: Option<str> = .None,
+    pub raw_poster: Option<str> = .None,
+    pub background: Option<str> = .None,
+    pub logo: Option<str> = .None,
+    pub description: Option<str> = .None,
+    pub release_info: Option<str> = .None,
+    pub rating: Option<str> = .None,
+    pub genres: Vec<str> = [],
+}
+
+pub fn media_card(item: nuvio.home.MetaPreview) -> MediaCard {
+    let background = item.banner.clone()
+    if background.is_none() { background = item.landscape_poster.clone() }
+    MediaCard {
+        id: item.id.clone(),
+        type_: item.type_.clone(),
+        name: item.name.clone(),
+        poster: item.poster.clone(),
+        raw_poster: item.raw_poster_url.clone(),
+        background,
+        logo: item.logo.clone(),
+        description: item.description.clone(),
+        release_info: item.release_info.clone(),
+        rating: item.imdb_rating.clone(),
+        genres: item.genres.clone(),
+    }
+}
+
+fn with_saved_artwork(core: nuvio.core.Core, move item: nuvio.home.MetaPreview) -> nuvio.home.MetaPreview
+    needs { std.sys.Fs } {
+    let .Some(raw) = core.storage.get_string(ARTWORK_STORE, "${item.type_}:${item.id}") else { return item }
+    let decoded: Option<SavedArtwork> = try std.json.decode<SavedArtwork>(raw)
+    let .Some(art) = decoded else { return item }
+    if item.poster.is_none() { item.poster = art.poster.clone() }
+    if item.banner.is_none() { item.banner = art.background.clone() }
+    if item.logo.is_none() { item.logo = art.logo.clone() }
+    if item.release_info.is_none() { item.release_info = art.release_info.clone() }
+    item
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct WatchedRow {
+    key: str,
+    total: u64,
+    has_more: bool,
+    items: Vec<MediaCard>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct WatchedScreen {
+    loading: bool,
+    sort: str,
+    sort_options: Vec<str>,
+    movies: WatchedRow,
+    series: WatchedRow,
+}
+
+fn watched_row(core: nuvio.core.Core, content_type: str, entries: [nuvio.library.LibraryWatchedEntry], limit: i32) -> WatchedRow
+    needs { std.sys.Fs } {
+    let items: Vec<MediaCard> = []
+    let wanted = std.num.max(limit, 0i32).to_u64()
+    for i in 0..std.num.min(wanted, entries.len()) {
+        items.push(media_card(with_saved_artwork(core, entries[i].to_meta_preview())))
+    }
+    WatchedRow { key: "watched:$content_type", total: entries.len(), has_more: items.len() < entries.len(), items: move items }
+}
+
+pub fn watched_snapshot(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let profile = active_profile_id(app)
+    app.watch.watched.ensure_loaded(app.core, profile)
+    app.watch.progress.ensure_loaded(app.core, profile)
+    app.library.library.ensure_loaded(app.core, profile)
+    let watched = app.watch.watched.ui_state()
+    let progress = app.watch.progress.entries()
+    let library = app.library.library.ui_state()
+    let shown: Vec<nuvio.library.LibraryItem> = []
+    for section in library.sections {
+        for item in section.items { shown.push(item.clone()) }
+    }
+    let sort = nuvio.library.load_display_settings(app.core, profile).watched_sort_option
+    let rows = nuvio.library.build_library_watched_rows(watched.items, progress, shown, sort)
+    let (movie_limit, series_limit) = app.watch.row_limits.with { mut l => (l.movie, l.series) }
+    std.json.encode(WatchedScreen {
+        loading: !watched.is_loaded,
+        sort: std.text.lower(sort.name()),
+        sort_options: ["recently_watched", "oldest_watched", "title_asc"],
+        movies: watched_row(app.core, "movie", rows.movies, movie_limit),
+        series: watched_row(app.core, "series", rows.series, series_limit),
+    })
+}
+
+pub fn emit_watched(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    app.bridge.emit(WATCHED_TOPIC, watched_snapshot(app))
+}
+
+// Brings watched history and progress up to date with the account and resends what is queued.
+// For the account area to call after a sign-in or a profile change.
+pub fn pull_all(app: nuvio.App, profile_id: i32)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let _ = app.watch.watched.refresh(app.core, app.bridge, profile_id, false)
+    let _ = app.watch.progress.refresh(app.core, app.bridge, profile_id, false)
+    app.watch.watched.push_pending(app.core, app.bridge, profile_id)
+    app.watch.progress.push_pending(app.core, app.bridge, profile_id)
+}
+
+pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        "watched.snapshot" | "watched.setSort" | "watched.loadMore" => .Some(nuvio.bridge.MethodOptions.serial()),
+        _ => .None,
+    }
+}
+
+pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    if call.method == "watched.setSort" {
+        let .Some(wanted) = call.opt_str("sort") else { fail nuvio.bridge.BridgeError.failed("sort is required") }
+        let option: nuvio.library.LibraryWatchedSortOption = match std.text.lower(wanted) {
+            "recently_watched" => .RECENTLY_WATCHED,
+            "oldest_watched" => .OLDEST_WATCHED,
+            "title_asc" => .TITLE_ASC,
+            _ => fail nuvio.bridge.BridgeError.failed("Unknown watched sort: $wanted"),
+        }
+        let profile = active_profile_id(app)
+        let settings = nuvio.library.load_display_settings(app.core, profile)
+        settings.watched_sort_option = option
+        nuvio.library.save_display_settings(app.core, profile, settings)
+        emit_watched(app)
+    } else if call.method == "watched.loadMore" {
+        let row: str = call.opt_str("row") ?? ""
+        if row != "movie" && row != "series" { fail nuvio.bridge.BridgeError.failed("row must be movie or series") }
+        app.watch.row_limits.with { mut l =>
+            if row == "movie" { l.movie += PAGE_SIZE } else { l.series += PAGE_SIZE }
+        }
+    }
+    watched_snapshot(app)
+}

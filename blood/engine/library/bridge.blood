@@ -1,0 +1,181 @@
+namespace nuvio.library
+
+// The area's state inside `nuvio.App`, `library.snapshot` and `library.remove`
+// (desktop_bridge_runtime.rs) and `library.extras`, `library.setLayout`, `library.setSort`
+// (library_extras_bridge.rs). `library.add` needs the add-on metadata service and is not registered.
+
+pub const LIBRARY_TOPIC: str = "library"
+pub const LIBRARY_EXTRAS_TOPIC: str = "libraryExtras"
+priv const DISPLAY_STORE: str = "nuvio_library_display_settings"
+priv const DISPLAY_KEY: str = "library_display_settings_payload"
+
+pub struct Service {
+    pub library: LibraryService,
+}
+
+pub fn Service.new() -> Service { Service { library: LibraryService.new() } }
+
+pub fn Service.close(move s: Service) {
+    let Service { library } = move s
+    LibraryService.close(move library)
+}
+
+pub fn load_display_settings(core: nuvio.core.Core, profile_id: i32) -> LibraryDisplaySettingsUiState
+    needs { std.sys.Fs } {
+    decode_library_display_settings(core.storage.get_string(DISPLAY_STORE, nuvio.core.profile_key(DISPLAY_KEY, profile_id)))
+}
+
+pub fn save_display_settings(core: nuvio.core.Core, profile_id: i32, state: LibraryDisplaySettingsUiState)
+    needs { std.sys.Fs, std.sys.Clock } {
+    core.storage.put_string(DISPLAY_STORE, nuvio.core.profile_key(DISPLAY_KEY, profile_id),
+        .Some(encode_library_display_settings(state)))
+}
+
+fn loaded_ui_state(app: nuvio.App) -> LibraryUiState needs { std.sys.Fs, std.sys.Clock } {
+    app.library.library.ensure_loaded(app.core, nuvio.watch.active_profile_id(app))
+    app.library.library.ui_state()
+}
+
+@derive(std.Json)
+struct LibraryScreen {
+    loading: bool,
+    error: Option<str> = .None,
+    items: Vec<nuvio.watch.MediaCard>,
+}
+
+pub fn library_snapshot(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let state = loaded_ui_state(app)
+    let items: Vec<nuvio.watch.MediaCard> = []
+    for item in state.items { items.push(nuvio.watch.media_card(item.to_meta_preview())) }
+    std.json.encode(LibraryScreen { loading: state.is_loading, error: state.error_message.clone(), items: move items })
+}
+
+@derive(std.Json)
+struct ExtrasItem {
+    id: str,
+    @std.Json(rename: "type")
+    type_: str,
+    category: str,
+}
+
+@derive(std.Json)
+struct ExtrasSection {
+    @std.Json(rename: "type")
+    type_: str,
+    title: str,
+    items: Vec<str>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct ExtrasScreen {
+    source: str,
+    layout: str,
+    sort: str,
+    sort_options: Vec<str>,
+    ordered_keys: Vec<str>,
+    items: Vec<ExtrasItem>,
+    sections: Vec<ExtrasSection>,
+}
+
+fn item_keys(items: [LibraryItem]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in items { out.push("${i.type_}|${i.id}") }
+    out
+}
+
+pub fn library_extras_snapshot(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let state = loaded_ui_state(app)
+    let display = load_display_settings(app.core, nuvio.watch.active_profile_id(app))
+    let sort = effective_library_sort_option(display.sort_option, state.source_mode)
+    let sorted_items = sort_library_items(state.items, sort, state.source_mode, .None)
+    let sorted_sections = sort_library_sections(state.sections, sort, state.source_mode, Map.new())
+    let options: Vec<str> = []
+    let available = available_library_sort_options(state.source_mode)
+    for o in available { options.push(std.text.lower(o.name())) }
+    let items: Vec<ExtrasItem> = []
+    for i in state.items {
+        let category: str = match i.media_category { .Some(c) => c.clone(), .None => i.type_.clone() }
+        items.push(ExtrasItem { id: i.id.clone(), type_: i.type_.clone(), category })
+    }
+    let sections: Vec<ExtrasSection> = []
+    for s in sorted_sections {
+        sections.push(ExtrasSection { type_: s.type_.clone(), title: s.display_title.clone(), items: item_keys(s.items) })
+    }
+    std.json.encode(ExtrasScreen {
+        source: "local",
+        layout: std.text.lower(display.layout_mode.name()),
+        sort: std.text.lower(sort.name()),
+        sort_options: move options,
+        ordered_keys: item_keys(sorted_items),
+        items: move items,
+        sections: move sections,
+    })
+}
+
+pub fn emit_library(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    app.bridge.emit(LIBRARY_TOPIC, library_snapshot(app))
+    app.bridge.emit(LIBRARY_EXTRAS_TOPIC, library_extras_snapshot(app))
+    nuvio.watch.emit_watched(app)
+}
+
+// For the account area to call after a sign-in or a profile change.
+pub fn pull_all(app: nuvio.App, profile_id: i32)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    app.library.library.pull_from_server(app.core, app.bridge, profile_id)
+}
+
+pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        "library.snapshot" | "library.remove" | "library.extras" | "library.setLayout" | "library.setSort" => .Some(nuvio.bridge.MethodOptions.serial()),
+        _ => .None,
+    }
+}
+
+fn required(call: nuvio.bridge.Call, key: str) -> str fails { nuvio.bridge.BridgeError } {
+    let .Some(value) = call.opt_str(key) else { fail nuvio.bridge.BridgeError.failed("$key is required") }
+    value
+}
+
+pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
+    if call.method == "library.snapshot" { return library_snapshot(app) }
+    if call.method == "library.extras" { return library_extras_snapshot(app) }
+    let profile = nuvio.watch.active_profile_id(app)
+    if call.method == "library.remove" {
+        let media_id = call.str_param("id")?
+        let media_type = call.str_param("type")?
+        let state = loaded_ui_state(app)
+        let matches: Vec<LibraryItem> = []
+        for item in state.items { if item.id == media_id { matches.push(item.clone()) } }
+        let chosen: Option<LibraryItem> = .None
+        for item in matches { if chosen.is_none() && item.type_ == media_type { chosen = .Some(item.clone()) } }
+        if chosen.is_none() && matches.len() == 1 { chosen = .Some(matches[0].clone()) }
+        if matches.is_empty() {
+            let _ = app.library.library.remove(app.core, profile, media_id)
+        } else if chosen is .Some(item) {
+            let _ = app.library.library.toggle_saved(app.core, profile, item)
+        }
+        app.library.library.push_pending(app.core, app.bridge)
+        emit_library(app)
+        return library_snapshot(app)
+    }
+    let display = load_display_settings(app.core, profile)
+    if call.method == "library.setLayout" {
+        display.layout_mode = match std.text.upper(required(call, "layout")?) {
+            "HORIZONTAL" => .HORIZONTAL,
+            "VERTICAL" => .VERTICAL,
+            _ => fail nuvio.bridge.BridgeError.failed("Unknown layout"),
+        }
+    } else {
+        let wanted = std.text.upper(required(call, "sort")?)
+        let chosen: Option<LibrarySortOption> = .None
+        let all = library_sort_option_entries()
+        for o in all { if o.name() == wanted { chosen = .Some(o) } }
+        let .Some(option) = chosen else { fail nuvio.bridge.BridgeError.failed("Unknown sort option") }
+        display.sort_option = option
+    }
+    save_display_settings(app.core, profile, display)
+    app.bridge.emit(LIBRARY_EXTRAS_TOPIC, library_extras_snapshot(app))
+    library_extras_snapshot(app)
+}

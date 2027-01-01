@@ -1,0 +1,14 @@
+namespace nuvio.library
+
+test "library and watched methods answer with the saved titles" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let _ = app.library.library.toggle_saved(app.core, 1i32, saved_film("tt1"))
+        assert library_snapshot(app).starts_with("{\"loading\":false,\"error\":null,\"items\":[{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"Film\",\"poster\":null,")
+        assert library_extras_snapshot(app).contains("\"orderedKeys\":[\"movie|tt1\"]")
+        assert nuvio.watch.watched_snapshot(app).contains("\"sort\":\"recently_watched\"")
+        let call = nuvio.bridge.Call { id: "1", method: "library.remove", epoch: 0u64, params: std.json.decode<std.json.Value>("{\"id\":\"tt1\",\"type\":\"movie\"}")? }
+        assert handle(app, call)? == "{\"loading\":false,\"error\":null,\"items\":[]}"
+    }
+}

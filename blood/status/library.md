@@ -8,10 +8,10 @@ Evidence: `blood check` clean; `blood test engine/library` from `blood/` (native
 | download_filter_models.rs | download_filter_models.blood | rules done; takes a `QualityStream` (text, known size, downloadable), and the adapter from `StreamItem` and `download_stream_filter` over add-on groups are not written |
 | download_filter_settings_repository.rs | download_filter_settings_repository.blood | done except a caller's own default rules and the first-load copy from an older rule set (`load_legacy`); the profile number is a parameter |
 | library_models.rs | library_models.blood | done |
-| library_display_settings.rs | library_display_settings.blood | sorting and saved form done; the repository is not |
+| library_display_settings.rs | library_display_settings.blood, bridge.blood | done |
 | library_local_state.rs | library_local_state.blood | done; an upload job is an id, and the caller cancels the one handed back |
-| library_sync.rs | library_sync.blood | wire form done; paging and server calls are not |
-| library_repository.rs | library_sync.blood (`to_library_display_title`), library_watched.blood | the repository service is not |
+| library_sync.rs | library_sync.blood, library_service.blood | done |
+| library_repository.rs | library_service.blood, library_watched.blood | local and Nuvio Sync library done; tracking-provider libraries, list membership and add-on library events are not |
 | cloud_library_models.rs | cloud_library_models.blood | done (provider and UI state in cloud_library_state.blood) |
 | cloud_library_repository.rs | cloud_library_items.blood | Torbox and Premiumize mapping and playback lookup done; Torbox error messages and `with_resolved_playback_url` done (cloud_library_state.blood); provider calls, store and repository are not |
 | downloads_models.rs | downloads_models.blood | done; watch status takes the progress entry; the subtitle request type is repeated here until player_settings has it |
@@ -19,7 +19,8 @@ Evidence: `blood check` clean; `blood test engine/library` from `blood/` (native
 | downloads_platform_downloader.rs | - | not ported |
 | download_subtitles.rs | - | not ported |
 | download_quality_options_loader.rs | - | not ported |
-| downloads_bridge.rs, library_extras_bridge.rs, mod.rs | - | not ported (no bridge methods) |
+| library_extras_bridge.rs | bridge.blood | `library.extras/setLayout/setSort/snapshot/remove` done; `library.add` (needs metadata service) and `cloud.*` are not |
+| downloads_bridge.rs | - | not ported |
 
 Notes
 - `package.blood` gained the `regex` dependency.
