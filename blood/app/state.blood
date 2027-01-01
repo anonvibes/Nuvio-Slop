@@ -16,6 +16,8 @@ pub enum Screen {
     Editor
     Streams
     Person
+    Calendar
+    Downloads
 }
 
 pub enum Msg {
@@ -33,11 +35,12 @@ pub enum Msg {
     ToggleLibrary
     PickSeason(u64)
     ToggleAddon(u64)
-    SettingsTab(u64)
     SearchText(str)
     Nothing
     /// Sign-in, profiles, playing and people (flows.blood).
     Flow(FlowMsg)
+    /// Settings, library tabs, Discover, calendar and downloads (extra.blood).
+    Extra(ExtraMsg)
 }
 
 /// One call for the engine. `epoch` 0 means "leave it out" (sign-in and profile switches).
@@ -88,6 +91,7 @@ pub struct State {
     mine: Mine
     /// The window the player draws into, 0 to let the engine open its own.
     host_window: u64
+    x: Extra
 }
 
 @derive(Copy)
@@ -107,6 +111,7 @@ pub fn State.new() -> State {
         extras_request: "", runtime: "", cast: [],
         addons: [], settings_tab: 1u64, version: "", notice: "",
         pictures: Map.new(), per_row: 6u64, mine: Mine.new(), host_window: 0u64,
+        x: Extra.new(),
     }
 }
 
@@ -143,6 +148,7 @@ fn State.go(mut s: State, screen: Screen) {
     s.screen = screen
     s.notice = ""
     if screen == .Home && s.shelves.is_empty() { let _ = s.call("home.refresh", "{}") }
+    s.extra_entered(screen)
 }
 
 /// Where the signed-in state says we should be.
@@ -203,6 +209,7 @@ pub fn State.apply_topic(mut s: State, topic: str, data: std.json.Value) {
     else if topic == "search" { s.take_search(data) }
     else if topic == "details" { s.take_details(data) }
     else { s.flow_topic(topic, data) }
+    s.extra_topic(topic, data)
 }
 
 /// One `/events` frame: `{"topic","epoch","revision","data"}`.
@@ -225,12 +232,14 @@ pub fn State.apply_reply(mut s: State, id: str, method: str, text: str) {
     let epoch = json_u64(reply, "epoch")
     if epoch > s.epoch { s.epoch = epoch }
     if reply.get_view("error") is .Some(error) {
+        s.extra_failed(id)
         let code = json_str(error, "code")
         if s.flow_error(id, code, json_str(error, "message")) { return }
         if code != "stale_epoch" { s.notice = json_str(error, "message") }
         return
     }
     let .Some(result) = reply.get_view("result") else { return }
+    s.extra_reply(id.clone(), method, result)
     if method == "session.snapshot" || method == "session.guest" || method == "profiles.select" {
         s.take_session(result)
         if method == "profiles.select" {
@@ -336,10 +345,10 @@ pub fn update(mut s: State, move msg: Msg) {
                 let _ = s.call("addons.toggle", params)
             }
         },
-        .SettingsTab(i) => s.settings_tab = i,
         .SearchText(text) => s.search(text),
-        .Flow(m) => s.flow(move m),
+        .Flow(m) => { if !(m is .Escape && s.extra_escape()) { s.flow(move m) } },
         .Nothing => {},
+        .Extra(m) => s.extra_update(m),
     }
 }
 

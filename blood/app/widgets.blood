@@ -176,6 +176,7 @@ pub fn nav_bar(mut v: ui.View<Msg>, s: State) {
             nav_item(mut v, s, 0u64, .Home, ICON_HOME, "Home", labels)
             nav_item(mut v, s, 1u64, .Search, ICON_SEARCH, "Search", labels)
             nav_item(mut v, s, 2u64, .Library, ICON_LIBRARY, "Library", labels)
+            nav_item(mut v, s, 4u64, .Calendar, ICON_CALENDAR, "Calendar", labels)
             nav_item(mut v, s, 3u64, .Settings, ICON_SETTINGS, "Settings", labels)
         }
         round_button(mut v, "who", ICON_PEOPLE, 48.0, Msg.Go(.Profiles))

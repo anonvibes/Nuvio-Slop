@@ -16,6 +16,8 @@ pub fn draw_app(s: State, mut v: ui.View<Msg>) {
             .Editor => draw_editor(mut v, s),
             .Streams => draw_streams(mut v, s),
             .Person => draw_person(mut v, s),
+            .Calendar => draw_calendar(mut v, s),
+            .Downloads => draw_downloads(mut v, s),
         }
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Flow(FlowMsg.Escape))
         v.key(ui.KeyIn.Backspace, ui.Mods {}, Msg.Flow(FlowMsg.Escape))
@@ -24,9 +26,10 @@ pub fn draw_app(s: State, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Down, ui.Mods {}, Msg.Flow(FlowMsg.Step(true)))
         v.key(ui.KeyIn.Left, ui.Mods {}, Msg.Flow(FlowMsg.Step(false)))
         v.key(ui.KeyIn.Up, ui.Mods {}, Msg.Flow(FlowMsg.Step(false)))
-        if s.screen == .Home || s.screen == .Search || s.screen == .Library || s.screen == .Settings {
+        if s.screen == .Home || s.screen == .Search || s.screen == .Library || s.screen == .Settings || s.screen == .Calendar {
             nav_bar(mut v, s)
         }
+        draw_extra_overlay(mut v, s)
         if !s.notice.is_empty() {
             v.col("notice", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
                 let style = v.style(ui.Style {

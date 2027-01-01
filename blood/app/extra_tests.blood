@@ -1,0 +1,47 @@
+namespace nuvioapp
+
+test "numbers read the way people write them" {
+    assert number_text(2.0) == "2"
+    assert number_text(1.25) == "1.25"
+    assert number_text(1.5) == "1.5"
+    assert number_text(0.05) == "0.05"
+    assert number_text(-0.5) == "-0.5"
+}
+
+test "back leads to the parent page" {
+    assert parent_page("appearance/home") == "appearance"
+    assert parent_page("appearance") == ""
+    assert parent_page("tracking") == ""
+}
+
+test "a settings change is sent, then the page reads itself again" {
+    let s = State.new()
+    s.screen = .Settings
+    update(mut s, Msg.Extra(ExtraMsg.Do(Act.Page("advanced"))))
+    assert s.outbox.len() == 2u64
+    assert s.outbox[0].method == "advanced.snapshot"
+    let first = s.outbox[0].id.clone()
+    s.apply_reply(first, "advanced.snapshot", "{\"id\":\"x\",\"epoch\":0,\"result\":{\"discordPresenceEnabled\":true}}")
+    assert json_bool(s.topic("advanced"), "discordPresenceEnabled")
+    update(mut s, Msg.Extra(ExtraMsg.Do(act_call("advanced.setDiscordPresence", obj("enabled", "false")))))
+    let change = s.outbox[2].id.clone()
+    assert s.outbox[2].params == "{\"enabled\":false}"
+    s.apply_reply(change, "advanced.setDiscordPresence", "{\"id\":\"y\",\"epoch\":0,\"result\":{}}")
+    assert s.outbox[3].method == "advanced.snapshot"
+}
+
+test "a typed value is quoted and the field emptied" {
+    let s = State.new()
+    update(mut s, Msg.Extra(ExtraMsg.Draft { key: "addon", text: " https://x/\"m\" " }))
+    update(mut s, Msg.Extra(ExtraMsg.Do(Act.Save { key: "addon", method: "addons.install", before: "{\"url\":", after: "}" })))
+    assert s.outbox[0].params == "{\"url\":\"https://x/\\\"m\\\"\"}"
+    assert !s.x.drafts.contains("addon")
+}
+
+test "several fields make one request and a password keeps its spaces" {
+    let s = State.new()
+    update(mut s, Msg.Extra(ExtraMsg.Draft { key: "u", text: " me " }))
+    update(mut s, Msg.Extra(ExtraMsg.Draft { key: "p", text: " pw " }))
+    update(mut s, Msg.Extra(ExtraMsg.Do(Act.Submit { method: "servers.connect", fixed: "\"provider\":\"emby\"", names: ["username", "password"], keys: ["u", "p"] })))
+    assert s.outbox[0].params == "{\"provider\":\"emby\",\"username\":\"me\",\"password\":\" pw \"}"
+}

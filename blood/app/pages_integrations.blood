@@ -1,0 +1,468 @@
+namespace nuvioapp
+
+// Settings > Integrations, Tracking and Plugins.
+
+const GLYPH_SERVER: str = "\u{E968}"
+
+pub fn rows_integrations() -> Vec<Row> {
+    let rows: Vec<Row> = []
+    head(mut rows, "INTEGRATIONS")
+    link(mut rows, "Media servers", "Connect Jellyfin or Emby libraries", "", Act.Page("integrations/servers"))
+    link(mut rows, "TMDB Enrichment", "Metadata enrichment controls", "", Act.Page("integrations/tmdb"))
+    link(mut rows, "MDBList Ratings", "External ratings providers", "", Act.Page("integrations/mdblist"))
+    link(mut rows, "Connected Services", "Connect accounts for links and library access", "", Act.Page("integrations/debrid"))
+    rows
+}
+
+/// A saved-key field: the key itself is never shown again.
+fn key_input(mut rows: Vec<Row>, title: str, about: str, draft: str, saved: bool, method: str, before: str) {
+    let full = if saved { "$about A key is saved; type a new one to replace it." } else { about.clone() }
+    input(mut rows, title, full, draft, title, "Save", Act.Save { key: draft.clone(), method: method.clone(), before: before.clone(), after: "}" })
+}
+
+pub fn rows_tmdb(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let t = s.topic("tmdb")
+    if t.is_null() { note(mut rows, "Loading settings…"); return rows }
+    let on = json_bool(t, "enabled")
+    head(mut rows, "TMDB ENRICHMENT")
+    key_toggle(mut rows, "Enable TMDB Enrichment", "Use TMDB as a metadata source to enhance addon data", "tmdb.set", "enabled", on)
+    key_input(mut rows, "Personal API key", "Use your own TMDB API key, or leave blank to use the default.", "tmdbKey", json_bool(t, "hasApiKey"), "tmdb.set", "{\"key\":\"apiKey\",\"value\":")
+    head(mut rows, "LOCALIZATION")
+    input(mut rows, "Language", "TMDB metadata language for title, logo, and enabled fields. Now: ${json_str(t, "language")}", "tmdbLanguage", "Language code", "Save",
+        Act.Save { key: "tmdbLanguage", method: "tmdb.set", before: "{\"key\":\"language\",\"value\":", after: "}" })
+    head(mut rows, "MODULES")
+    let keys = ["useTrailers", "useArtwork", "useBasicInfo", "useDetails", "useCredits", "useProductions", "useNetworks", "useEpisodes", "useSeasonPosters", "useMoreLikeThis", "useCollections"]
+    let titles = ["Trailers", "Artwork", "Basic Info", "Details", "Credits", "Productions", "Networks", "Episodes", "Season posters", "More Like This", "Collections"]
+    let notes = ["Trailer candidates from TMDB videos for the detail trailer section", "Logo and backdrop images from TMDB", "Description, genres, and rating from TMDB", "Runtime, status, country, and language from TMDB", "Cast with photos, director, and writer from TMDB", "Production companies from TMDB", "Networks with logos from TMDB", "Episode titles, overviews, thumbnails, and runtime from TMDB", "Use TMDB season posters in the metadata screen season selector", "Recommendations from TMDB on the detail screen", "Collection and franchise parts from TMDB"]
+    for i in 0..keys.len() {
+        let value = json_bool(t, keys[i])
+        toggle(mut rows, titles[i], notes[i], value, if on { act_set("tmdb.set", keys[i], "${!value}") } else { Act.Nothing })
+    }
+    rows
+}
+
+pub fn rows_mdblist(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let m = s.topic("mdblist")
+    if m.is_null() { note(mut rows, "Loading settings…"); return rows }
+    let on = json_bool(m, "enabled")
+    head(mut rows, "MDBLIST RATINGS")
+    key_toggle(mut rows, "Enable MDBList Ratings", "Fetch ratings from external providers in metadata detail screen", "mdblist.set", "enabled", on)
+    key_toggle(mut rows, "Show ratings on Home and in collections", "Show available ratings on posters and enabled external ratings on featured titles.", "mdblist.set", "showOnHero", json_bool(m, "showOnHero"))
+    if !json_bool(m, "hasCredentials") { note(mut rows, "Connect MDBList in Tracking or enter an API key to fetch ratings.") }
+    head(mut rows, "API KEY")
+    key_input(mut rows, "API Key", "An API key overrides your connected account for ratings. Clear it and save to use the connected account again.", "mdbKey", json_bool(m, "hasApiKey"), "mdblist.set", "{\"key\":\"apiKey\",\"value\":")
+    let lists = jlist(m, "listOptions")
+    if json_bool(m, "hasAccount") && !lists.is_empty() {
+        head(mut rows, "LIBRARY LISTS")
+        for i in 0..lists.len() {
+            let key = json_str(lists[i], "key")
+            let visible = json_bool(lists[i], "visible")
+            toggle(mut rows, json_str(lists[i], "name"), "", visible, act_call("mdblist.setListVisible", obj2("key", quoted(key), "visible", "${!visible}")))
+        }
+    }
+    head(mut rows, "EXTERNAL RATINGS PROVIDERS")
+    let ids = ["imdb", "tmdb", "tomatoes", "metacritic", "trakt", "letterboxd", "audience", "mal"]
+    let flags = ["useImdb", "useTmdb", "useTomatoes", "useMetacritic", "useTrakt", "useLetterboxd", "useAudience", "useMal"]
+    let labels = ["IMDb", "TMDB", "Rotten Tomatoes", "Metacritic", "Trakt", "Letterboxd", "Audience Score", "MyAnimeList"]
+    for i in 0..ids.len() {
+        let value = json_bool(m, flags[i])
+        toggle(mut rows, labels[i], "", value,
+            if on { act_call("mdblist.setProviderEnabled", obj2("providerId", quoted(ids[i]), "enabled", "${!value}")) } else { Act.Nothing })
+    }
+    rows
+}
+
+/// The stored value of one of the choice lists, as people read it.
+fn tag_name(code: str) -> str {
+    let codes = ["P2160", "P1440", "P1080", "P720", "P576", "P480", "P360", "UNKNOWN", "BLURAY_REMUX", "BLURAY", "WEB_DL", "WEBRIP", "HDRIP", "HD_RIP", "DVDRIP", "HDTV", "CAM", "TS", "TC", "SCR", "HDR_DV", "DV_ONLY", "HDR_ONLY", "HDR10_PLUS", "HDR10", "DV", "HDR", "HLG", "TEN_BIT", "IMAX", "SDR", "THREE_D", "AI", "H_OU", "H_SBS", "ATMOS", "DD_PLUS", "DD", "DTS_X", "DTS_HD_MA", "DTS_HD", "DTS_ES", "DTS", "TRUEHD", "OPUS", "FLAC", "AAC", "CH_7_1", "CH_6_1", "CH_5_1", "CH_2_0", "AV1", "HEVC", "AVC", "XVID", "DIVX"]
+    let names = ["2160p", "1440p", "1080p", "720p", "576p", "480p", "360p", "Unknown", "BluRay REMUX", "BluRay", "WEB-DL", "WEBRip", "HDRip", "HD-Rip", "DVDRip", "HDTV", "CAM", "TS", "TC", "SCR", "HDR+DV", "DV only", "HDR only", "HDR10+", "HDR10", "DV", "HDR", "HLG", "10bit", "IMAX", "SDR", "3D", "AI", "H-OU", "H-SBS", "Atmos", "DD+", "DD", "DTS:X", "DTS-HD MA", "DTS-HD", "DTS-ES", "DTS", "TrueHD", "OPUS", "FLAC", "AAC", "7.1", "6.1", "5.1", "2.0", "AV1", "HEVC", "AVC", "XviD", "DivX"]
+    for i in 0..codes.len() {
+        if codes[i] == code && i < names.len() { return names[i].clone() }
+    }
+    code.clone()
+}
+
+/// The stored preferences with one list or number replaced.
+fn with_field(prefs: std.json.Value, field: str, value: str) -> Act {
+    let keys = ["preferMatchingReleaseTitles", "maxResults", "maxPerResolution", "maxPerQuality", "sizeMinGb", "sizeMaxGb", "preferredResolutions", "requiredResolutions", "excludedResolutions", "preferredQualities", "requiredQualities", "excludedQualities", "preferredVisualTags", "requiredVisualTags", "excludedVisualTags", "preferredAudioTags", "requiredAudioTags", "excludedAudioTags", "preferredAudioChannels", "requiredAudioChannels", "excludedAudioChannels", "preferredEncodes", "requiredEncodes", "excludedEncodes", "preferredLanguages", "requiredLanguages", "excludedLanguages", "requiredReleaseGroups", "excludedReleaseGroups", "sortCriteria"]
+    let out = std.bytes.Bytes.new()
+    out.push_str("{")
+    let count: u64 = 0u64
+    for i in 0..keys.len() {
+        let stored = ""
+        if keys[i] == field { stored = value.clone() }
+        else if prefs.get_view(keys[i]) is .Some(v) { stored = v.to_owned().encode() }
+        if stored.is_empty() { continue }
+        if count > 0u64 { out.push_str(",") }
+        out.push_str("${quoted(keys[i])}:$stored")
+        count += 1u64
+    }
+    out.push_str("}")
+    act_set("debrid.set", "streamPreferences", out.to_str() ?? "{}")
+}
+
+/// A list where several values can be ticked; the stored order is the order of `values`.
+fn multi(mut rows: Vec<Row>, prefs: std.json.Value, title: str, about: str, field: str, values: Vec<str>) {
+    let chosen = jstrs(prefs, field)
+    let choices: Vec<Choice> = []
+    for i in 0..values.len() {
+        let on = chosen.contains(values[i])
+        let next = std.bytes.Bytes.new()
+        next.push_str("[")
+        let count: u64 = 0u64
+        for k in 0..values.len() {
+            let keep = if k == i { !on } else { chosen.contains(values[k]) }
+            if !keep { continue }
+            if count > 0u64 { next.push_str(",") }
+            next.push_str(quoted(values[k]))
+            count += 1u64
+        }
+        next.push_str("]")
+        choice(mut choices, tag_name(values[i]), on, with_field(prefs, field, next.to_str() ?? "[]"))
+    }
+    let value = if chosen.is_empty() { "Any" } else { "${chosen.len()} selected" }
+    rows.push(Row.Pick { title: title.clone(), note: about.clone(), value, choices: move choices, keep: true })
+}
+
+fn limit_row(mut rows: Vec<Row>, prefs: std.json.Value, title: str, about: str, field: str, values: Vec<i64>) {
+    let now = jint(prefs, field, 0i64)
+    let choices: Vec<Choice> = []
+    for i in 0..values.len() {
+        let label = if values[i] == 0i64 { "All results" } else { "${values[i]} results" }
+        choice(mut choices, label, now == values[i], with_field(prefs, field, "${values[i]}"))
+    }
+    pick(mut rows, title, about, move choices)
+}
+
+pub fn rows_debrid(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let d = s.topic("debrid")
+    if d.is_null() { note(mut rows, "Loading settings…"); return rows }
+    let set = "debrid.set"
+    note(mut rows, "Connect a resolver provider to enable cloud playback. These integrations are experimental and may be kept, changed, or removed later.")
+    head(mut rows, "CONNECTED SERVICES")
+    let cloud = json_bool(d, "cloudLibraryEnabled")
+    toggle(mut rows, "Cloud library", "Browse and play files already in your connected accounts.", cloud,
+        if json_bool(d, "hasCloudLibraryProvider") { act_set(set, "cloudLibraryEnabled", "${!cloud}") } else { Act.Nothing })
+    let enabled = json_bool(d, "enabled")
+    toggle(mut rows, "Resolve playable links", "Use a connected service to turn results into playable links.", enabled,
+        if json_bool(d, "hasResolverProvider") { act_set(set, "enabled", "${!enabled}") } else { Act.Nothing })
+
+    head(mut rows, "ACCOUNTS")
+    let providers = jlist(d, "providers")
+    let pending = s.topic("debridCode")
+    for i in 0..providers.len() {
+        let id = json_str(providers[i], "id")
+        let name = json_str(providers[i], "displayName")
+        let device = json_str(providers[i], "authMethod") == "DeviceCode"
+        let connected = json_bool(providers[i], "configured")
+        info(mut rows, name, if connected { if device { "Connected" } else { "Key saved" } } else { "Not set" })
+        if device && !connected {
+            button_row(mut rows, "Link $name in the browser", "Shows a code to enter on the service's website.", "Get code",
+                Act.Fetch { method: "debrid.device.start", params: "{\"providerId\":${quoted(id)},\"restart\":true}", into: "debridCode" })
+            if json_str(pending, "providerId") == id {
+                info(mut rows, "Your code", json_str(pending, "userCode"))
+                button_row(mut rows, "Open the sign-in page", json_str(pending, "verificationUrl"), "Open", open_url(json_str(pending, "verificationUrl")))
+                button_row(mut rows, "Approved it?", "Press once you have entered the code.", "Check", act_call("debrid.device.poll", obj("providerId", quoted(id))))
+            }
+        }
+        input(mut rows, "$name API key", "Connect your $name account with its API key.", "debrid:$id", "API key", "Save",
+            Act.Fetch { method: "debrid.validateKey", params: "{\"providerId\":${quoted(id)},\"apiKey\":${quoted((s.x.drafts.lookup("debrid:$id") ?? "").trim())}}", into: "debridKey:$id" })
+        if connected {
+            button_row(mut rows, "Disconnect $name", "", "Disconnect", act_call(set, "{\"key\":\"providerApiKey\",\"providerId\":${quoted(id)},\"value\":\"\"}"))
+        }
+    }
+
+    let can = json_bool(d, "canResolvePlayableLinks")
+    head(mut rows, "LINK PREPARATION")
+    let prepare = jint(d, "instantPlaybackPreparationLimit", 0i64)
+    let most = jint(jsub(d, "limits"), "instantPlaybackMax", 5i64)
+    toggle(mut rows, "Prepare links", "Resolve playable links before playback starts.", prepare > 0i64,
+        if can { act_set(set, "instantPlaybackPreparationLimit", if prepare > 0i64 { "0" } else { "${std.num.min(3i64, most)}" }) } else { Act.Nothing })
+    if prepare > 0i64 { key_step(mut rows, "Links to prepare", "", set, "instantPlaybackPreparationLimit", prepare.to_f64(), 1.0, most.to_f64(), 1.0, "") }
+
+    if can {
+        let prefs = jsub(d, "streamPreferences")
+        head(mut rows, "RESULT MANAGEMENT")
+        limit_row(mut rows, prefs, "Max results", "Limit how many results appear.", "maxResults", [0i64, 5i64, 10i64, 20i64, 50i64])
+        limit_row(mut rows, prefs, "Per resolution limit", "Cap repeated 2160p, 1080p, 720p results after sorting.", "maxPerResolution", [0i64, 1i64, 2i64, 3i64, 5i64])
+        limit_row(mut rows, prefs, "Per quality limit", "Cap repeated BluRay, WEB-DL, REMUX results after sorting.", "maxPerQuality", [0i64, 1i64, 2i64, 3i64, 5i64])
+        key_size(mut rows, prefs, "Smallest file", "sizeMinGb")
+        key_size(mut rows, prefs, "Largest file", "sizeMaxGb")
+        let resolutions: Vec<str> = ["P2160", "P1440", "P1080", "P720", "P576", "P480", "P360", "UNKNOWN"]
+        multi(mut rows, prefs, "Preferred resolutions", "Sort selected resolutions first, in default order.", "preferredResolutions", resolutions)
+        multi(mut rows, prefs, "Required resolutions", "Only show selected resolutions.", "requiredResolutions", resolutions)
+        multi(mut rows, prefs, "Excluded resolutions", "Hide selected resolutions.", "excludedResolutions", resolutions)
+        let qualities: Vec<str> = ["BLURAY_REMUX", "BLURAY", "WEB_DL", "WEBRIP", "HDRIP", "HD_RIP", "DVDRIP", "HDTV", "CAM", "TS", "TC", "SCR", "UNKNOWN"]
+        multi(mut rows, prefs, "Preferred qualities", "Sort selected qualities first, in default order.", "preferredQualities", qualities)
+        multi(mut rows, prefs, "Required qualities", "Only show selected qualities.", "requiredQualities", qualities)
+        multi(mut rows, prefs, "Excluded qualities", "Hide selected qualities.", "excludedQualities", qualities)
+        let visual: Vec<str> = ["HDR_DV", "DV_ONLY", "HDR_ONLY", "HDR10_PLUS", "HDR10", "DV", "HDR", "HLG", "TEN_BIT", "IMAX", "SDR", "THREE_D", "AI", "H_OU", "H_SBS", "UNKNOWN"]
+        multi(mut rows, prefs, "Preferred visual tags", "Sort DV, HDR, 10bit, IMAX and similar tags.", "preferredVisualTags", visual)
+        multi(mut rows, prefs, "Required visual tags", "Require DV, HDR, 10bit, IMAX, SDR and similar tags.", "requiredVisualTags", visual)
+        multi(mut rows, prefs, "Excluded visual tags", "Hide DV, HDR, 10bit, 3D and similar tags.", "excludedVisualTags", visual)
+        let audio: Vec<str> = ["ATMOS", "DD_PLUS", "DD", "DTS_X", "DTS_HD_MA", "DTS_HD", "DTS_ES", "DTS", "TRUEHD", "OPUS", "FLAC", "AAC", "UNKNOWN"]
+        multi(mut rows, prefs, "Preferred audio tags", "Sort Atmos, TrueHD, DTS, AAC and similar tags.", "preferredAudioTags", audio)
+        multi(mut rows, prefs, "Required audio tags", "Require Atmos, TrueHD, DTS, AAC and similar tags.", "requiredAudioTags", audio)
+        multi(mut rows, prefs, "Excluded audio tags", "Hide selected audio tags.", "excludedAudioTags", audio)
+        let channels: Vec<str> = ["CH_7_1", "CH_6_1", "CH_5_1", "CH_2_0", "UNKNOWN"]
+        multi(mut rows, prefs, "Preferred channels", "Sort preferred channel layouts first.", "preferredAudioChannels", channels)
+        multi(mut rows, prefs, "Required channels", "Only show selected channel layouts.", "requiredAudioChannels", channels)
+        multi(mut rows, prefs, "Excluded channels", "Hide selected channel layouts.", "excludedAudioChannels", channels)
+        let encodes: Vec<str> = ["AV1", "HEVC", "AVC", "XVID", "DIVX", "UNKNOWN"]
+        multi(mut rows, prefs, "Preferred encodes", "Sort AV1, HEVC, AVC and similar encodes.", "preferredEncodes", encodes)
+        multi(mut rows, prefs, "Required encodes", "Require AV1, HEVC, AVC and similar encodes.", "requiredEncodes", encodes)
+        multi(mut rows, prefs, "Excluded encodes", "Hide selected encodes.", "excludedEncodes", encodes)
+
+        head(mut rows, "FORMATTING")
+        input(mut rows, "Name template", "Controls how result names appear. Leave blank to use the original result name.", "nameTemplate", shorten(json_str(d, "streamNameTemplate"), 60u64), "Save",
+            Act.Save { key: "nameTemplate", method: "debrid.set", before: "{\"key\":\"streamNameTemplate\",\"value\":", after: "}" })
+        input(mut rows, "Description template", "Controls the metadata shown under each result. Leave blank to use the original result details.", "descriptionTemplate", shorten(json_str(d, "streamDescriptionTemplate"), 60u64), "Save",
+            Act.Save { key: "descriptionTemplate", method: "debrid.set", before: "{\"key\":\"streamDescriptionTemplate\",\"value\":", after: "}" })
+        button_row(mut rows, "Reset formatting", "Restore default result formatting.", "Reset", act_set(set, "resetStreamTemplates", "true"))
+    } else {
+        note(mut rows, "Connect a service above to filter, sort and rename results.")
+    }
+    rows
+}
+
+fn key_size(mut rows: Vec<Row>, prefs: std.json.Value, title: str, field: str) {
+    let now = jint(prefs, field, 0i64)
+    let sizes = [0i64, 1i64, 2i64, 5i64, 10i64, 15i64, 20i64, 30i64, 40i64, 50i64, 70i64, 100i64]
+    let choices: Vec<Choice> = []
+    for i in 0..sizes.len() {
+        choice(mut choices, if sizes[i] == 0i64 { "No limit" } else { "${sizes[i]} GB" }, now == sizes[i], with_field(prefs, field, "${sizes[i]}"))
+    }
+    pick(mut rows, title, "Filter results by file size.", move choices)
+}
+
+fn server_login(mut rows: Vec<Row>, provider: str, name: str) {
+    head(mut rows, "SIGN IN TO ${std.text.ascii_upper_str(name)}")
+    let address = "server:$provider:address"
+    let user = "server:$provider:user"
+    let password = "server:$provider:password"
+    input(mut rows, "Server address", "", address, "http://192.168.1.10:8096", "Connect", Act.Nothing)
+    input(mut rows, "Username", "", user, "Username", "Connect", Act.Nothing)
+    // Blood has no hidden-text field yet.
+    input(mut rows, "Password", "Your password is only used to sign in. It shows as you type.", password, "Password", "Connect",
+        Act.Submit { method: "servers.connect", fixed: "\"provider\":${quoted(provider)}", names: ["address", "username", "password"], keys: [address.clone(), user.clone(), password.clone()] })
+}
+
+fn people(mut rows: Vec<Row>, state: std.json.Value, list: str, method: str) {
+    let persons = jlist(state, list)
+    for i in 0..persons.len() {
+        let id = json_str(persons[i], "id")
+        let pin = if json_bool(persons[i], "hasPin") { "PIN protected" } else { "" }
+        link(mut rows, json_str(persons[i], "name"), pin, "", act_call(method, obj("id", quoted(id))))
+    }
+}
+
+/// The Plex and Silo sign-in, one step at a time, as the engine reports it.
+fn rows_guided(mut rows: Vec<Row>, state: std.json.Value) {
+    let provider = json_str(state, "provider")
+    let step = json_str(state, "step")
+    let phase = json_str(state, "codePhase")
+    let mode = json_str(state, "mode")
+    let code = json_str(state, "code")
+    let host = json_str(state, "linkHost")
+    head(mut rows, "SIGN IN TO ${std.text.ascii_upper_str(provider)}")
+    let error = json_str(state, "error")
+    if !error.is_empty() { note(mut rows, error) }
+    if step == "SIGNING_IN" || step == "FINDING" { note(mut rows, if step == "FINDING" { "Looking for Silo…" } else { "Signing in…" }) }
+    if step == "CODE" {
+        if phase == "STARTING" { note(mut rows, "Getting ready…") }
+        if phase == "WAITING" {
+            button_row(mut rows, "Approve in browser", "Your password is never entered in Nuvio.", "Open",
+                if json_bool(state, "canOpenPage") { act_call("servers.signIn.openPage", "{}") } else { Act.Nothing })
+            if !code.is_empty() { info(mut rows, if host.is_empty() { "Code" } else { "Or enter this code at $host" }, code) }
+        }
+        if phase == "EXPIRED" { note(mut rows, "This sign-in has expired.") }
+        if phase == "DENIED" { note(mut rows, "This sign-in was declined.") }
+        if provider == "plex" {
+            let other = if mode == "LINK" { "BROWSER" } else { "LINK" }
+            if phase == "EXPIRED" { button_row(mut rows, "Start again", "", "Start", act_call("servers.signIn.plexMode", obj("mode", quoted(mode)))) }
+            button_row(mut rows, if mode == "LINK" { "Sign in on this device" } else { "Sign in on another device" }, "", "Switch", act_call("servers.signIn.plexMode", obj("mode", quoted(other))))
+        } else {
+            if phase == "EXPIRED" || phase == "DENIED" { button_row(mut rows, "New code", "", "Get", act_call("servers.signIn.siloNewCode", "{}")) }
+            if json_bool(state, "passwordSignIn") { button_row(mut rows, "Use password", "", "Switch", act_call("servers.signIn.siloUsePassword", "{}")) }
+        }
+    }
+    if step == "SERVERS" {
+        if json_bool(state, "serversLoading") { note(mut rows, "Finding your servers…") }
+        let servers = jlist(state, "servers")
+        for i in 0..servers.len() {
+            let about = if json_bool(servers[i], "owned") { "Your server" } else { "Shared with you" }
+            link(mut rows, json_str(servers[i], "name"), "$about · ${json_str(servers[i], "reach")}", "",
+                if json_bool(servers[i], "selectable") { act_call("servers.signIn.plexServer", obj("id", quoted(json_str(servers[i], "id")))) } else { Act.Nothing })
+        }
+    }
+    if step == "USERS" { people(mut rows, state, "users", "servers.signIn.plexUser") }
+    if step == "PROFILES" { people(mut rows, state, "profiles", "servers.signIn.siloProfile") }
+    if step == "PIN" {
+        if json_bool(state, "pinWrong") { note(mut rows, "Wrong PIN. Try again.") }
+        input(mut rows, "PIN for ${json_str(state, "pinFor")}", "It shows as you type.", "signin:pin", "PIN", "Continue",
+            Act.Submit { method: "servers.signIn.pin", fixed: "", names: ["pin"], keys: ["signin:pin"] })
+    }
+    if step == "ADDRESS" {
+        input(mut rows, "Server address", "Enter the address you open Silo at in a browser.", "signin:address", "https://silo.example.com", "Continue",
+            Act.Submit { method: "servers.signIn.siloAddress", fixed: "", names: ["address"], keys: ["signin:address"] })
+    }
+    if step == "PASSWORD" {
+        input(mut rows, "Username", "", "signin:user", "Username", "Sign in", Act.Nothing)
+        input(mut rows, "Password", "It shows as you type.", "signin:password", "Password", "Sign in",
+            Act.Submit { method: "servers.signIn.siloPassword", fixed: "", names: ["username", "password"], keys: ["signin:user", "signin:password"] })
+        if json_bool(state, "codeSignIn") { button_row(mut rows, "Use a code", "", "Switch", act_call("servers.signIn.siloUseCode", "{}")) }
+    }
+    if step == "FAILED" {
+        button_row(mut rows, "Start again", "", "Start", if provider == "plex" { act_call("servers.signIn.plexMode", obj("mode", quoted(mode))) } else { act_call("servers.signIn.back", "{}") })
+    }
+    button_row(mut rows, "Go back one step", "", "Back", act_call("servers.signIn.back", "{}"))
+    button_row(mut rows, "Cancel sign-in", "", "Cancel", act_call("servers.signIn.cancel", "{}"))
+}
+
+pub fn rows_servers(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let v = s.topic("servers")
+    if v.is_null() { note(mut rows, "Loading media servers…"); return rows }
+    let sign_in = jsub(v, "signIn")
+    if !sign_in.is_null() && json_str(sign_in, "step") != "CONNECTED" { rows_guided(mut rows, sign_in) }
+    let providers = jlist(v, "providers")
+    let connections = jlist(v, "connections")
+    head(mut rows, "SERVERS")
+    if connections.is_empty() { info(mut rows, "No servers connected yet.", "") }
+    for i in 0..connections.len() {
+        let c = connections[i].clone()
+        let id = json_str(c, "id")
+        let name = json_str(c, "name")
+        let on = json_bool(c, "enabled")
+        if i > 0u64 { head(mut rows, name) }
+        info(mut rows, name, "${json_str(c, "username")} · ${json_str(c, "address")}")
+        let sid = quoted(id)
+        toggle(mut rows, "Enabled", "Show this server in Home, search, and stream results.", on, act_call("servers.setEnabled", obj2("id", sid, "enabled", "${!on}")))
+        let meta = json_bool(c, "useCatalogMetadata")
+        toggle(mut rows, "Use addon metadata", "Titles open with your addons' details and sync like any other catalog title, with playback and watched marks still sent to your server.", meta, act_call("servers.setMetadata", obj2("id", sid, "enabled", "${!meta}")))
+        let watch = json_bool(c, "importWatchState")
+        toggle(mut rows, "Import watch progress", "Bring your server's watched marks into Nuvio.", watch, act_call("servers.setWatchState", obj2("id", sid, "enabled", "${!watch}")))
+        let libraries = jlist(c, "libraries")
+        for k in 0..libraries.len() {
+            let chosen = json_bool(libraries[k], "selected")
+            toggle(mut rows, "Library: ${json_str(libraries[k], "name")}", "", chosen,
+                if on { act_call("servers.setLibrary", "{\"id\":$sid,\"libraryId\":${quoted(json_str(libraries[k], "id"))},\"selected\":${!chosen}}") } else { Act.Nothing })
+        }
+        button_row(mut rows, "Refresh libraries", "", "Refresh", if on { act_call("servers.refresh", obj("id", sid)) } else { Act.Nothing })
+        let remove: Vec<Choice> = []
+        choice(mut remove, "Remove $name", false, act_call("servers.remove", obj("id", sid)))
+        pick(mut rows, "Remove server", "", move remove)
+    }
+    for i in 0..providers.len() {
+        let id = json_str(providers[i], "id")
+        let name = json_str(providers[i], "name")
+        if json_bool(providers[i], "guided") {
+            head(mut rows, "ADD ${std.text.ascii_upper_str(name)}")
+            link(mut rows, name, "Sign in with your $name account.", GLYPH_SERVER, act_call("servers.signIn.start", obj("provider", quoted(id))))
+        } else {
+            server_login(mut rows, id, name)
+        }
+    }
+    rows
+}
+
+fn source_name(value: str) -> str {
+    if value == "OFF" { "Off" } else if value == "LOCAL" { "Nuvio Library" } else if value == "NUVIO_SYNC" { "Nuvio Sync" }
+    else if value == "SIMKL" { "Simkl" } else if value == "MDBLIST" { "MDBList" } else { value.clone() }
+}
+
+fn source_row(mut rows: Vec<Row>, t: std.json.Value, title: str, about: str, key: str, effective: str, values: Vec<str>) {
+    let now = json_str(t, effective)
+    let choices: Vec<Choice> = []
+    for i in 0..values.len() {
+        let usable = (values[i] != "SIMKL" || json_bool(t, "simklConnected")) && (values[i] != "MDBLIST" || json_bool(t, "mdblistConnected"))
+        let label = if usable { source_name(values[i]) } else { "${source_name(values[i])} (connect it first)" }
+        choice(mut choices, label, values[i] == now, if usable { act_set("trackingSettings.set", key, quoted(values[i])) } else { Act.Nothing })
+    }
+    pick(mut rows, title, about, move choices)
+}
+
+pub fn rows_tracking(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let simkl = s.topic("simkl")
+    head(mut rows, "SERVICES")
+    if !simkl.is_null() {
+        if json_bool(simkl, "connected") {
+            let user = json_str(simkl, "username")
+            info(mut rows, "Simkl", if user.is_empty() { "Connected" } else { "Connected as $user" })
+            button_row(mut rows, "Sync now", "", "Sync", act_call("simkl.sync", "{}"))
+            button_row(mut rows, "Disconnect Simkl", "", "Disconnect", act_call("simkl.disconnect", "{}"))
+        } else if json_str(simkl, "mode") == "awaiting_approval" {
+            let code = json_str(simkl, "pendingPinUserCode")
+            let url = json_str(simkl, "pendingPinVerificationUrl")
+            info(mut rows, "Simkl code", if code.is_empty() { "Getting a code…" } else { code })
+            if !url.is_empty() { button_row(mut rows, "Open the sign-in page", url, "Open", open_url(url)) }
+            button_row(mut rows, "Cancel", "", "Cancel", act_call("simkl.cancel", "{}"))
+        } else {
+            button_row(mut rows, "Simkl", "Sign in to keep your watch history and lists with Simkl.", "Connect", act_call("simkl.connect", "{}"))
+        }
+        let error = json_str(simkl, "error")
+        if !error.is_empty() { note(mut rows, error) }
+    }
+    button_row(mut rows, "Visit simkl.com", "", "Open", open_url("https://simkl.com"))
+    let t = s.topic("trackingSettings")
+    if t.is_null() { note(mut rows, "Loading settings…"); return rows }
+    head(mut rows, "DATA SOURCES")
+    source_row(mut rows, t, "Library source", "Which service your Library comes from.", "librarySourceMode", "effectiveLibrarySourceMode", ["LOCAL", "SIMKL", "MDBLIST"])
+    source_row(mut rows, t, "Watch progress", "Which service powers Continue Watching.", "watchProgressSource", "effectiveWatchProgressSource", ["NUVIO_SYNC", "SIMKL", "MDBLIST"])
+    if t.get_view("lastProgressRefreshSucceeded") is .Some(done) {
+        if (done.as_bool() ?? true) == false { button_row(mut rows, "Progress could not be refreshed", "", "Retry", act_call("trackingSettings.refreshProgress", "{}")) }
+    }
+    if json_bool(t, "simklConnected") {
+        source_row(mut rows, t, "More Like This", "Where recommendations come from.", "moreLikeThisSource", "effectiveMoreLikeThisSource", ["TMDB", "SIMKL"])
+    }
+    if json_bool(t, "simklConnected") || json_bool(t, "mdblistConnected") {
+        source_row(mut rows, t, "Ratings", "Where your own ratings are kept.", "ratingSource", "effectiveRatingSource", ["OFF", "SIMKL", "MDBLIST"])
+    }
+    if json_bool(t, "simklConnected") {
+        head(mut rows, "ANIME")
+        pick_key(mut rows, "Anime ID preference", "Which ID Simkl uses for anime.", "trackingSettings.set", "simklAnimeIdPreference", json_str(t, "simklAnimeIdPreference"), ["IMDB", "MAL", "KITSU", "TVDB"], ["IMDb", "MyAnimeList", "Kitsu", "TVDB"])
+    }
+    rows
+}
+
+pub fn rows_plugins(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let p = s.topic("plugins")
+    if p.is_null() { note(mut rows, "Loading plugins…"); return rows }
+    let repositories = jlist(p, "repositories")
+    let scrapers = jlist(p, "scrapers")
+    head(mut rows, "OVERVIEW")
+    info(mut rows, "Repositories", "${repositories.len()}")
+    info(mut rows, "Providers", "${scrapers.len()}")
+    enabled_toggle(mut rows, "Enable plugins", "Allow installed scrapers to return stream sources.", "plugins.setEnabled", json_bool(p, "enabled"))
+    enabled_toggle(mut rows, "Group results by repository", "Keep results grouped by the repository that supplied the scraper.", "plugins.setGrouped", json_bool(p, "grouped"))
+    head(mut rows, "ADD REPOSITORY")
+    input(mut rows, "Plugin manifest URL", "", "plugin", "Plugin manifest URL", "Install",
+        Act.Save { key: "plugin", method: "plugins.addRepository", before: "{\"url\":", after: "}" })
+    if !repositories.is_empty() { head(mut rows, "INSTALLED REPOSITORIES") }
+    for i in 0..repositories.len() {
+        let url = json_str(repositories[i], "url")
+        let name = json_str(repositories[i], "name")
+        let error = json_str(repositories[i], "error")
+        info(mut rows, if name.is_empty() { url.clone() } else { name }, "v${json_str(repositories[i], "version")} · ${json_u64(repositories[i], "scraperCount")} providers")
+        button_row(mut rows, "Refresh", error, "Refresh", act_call("plugins.refreshRepository", obj("url", quoted(url))))
+        let remove: Vec<Choice> = []
+        choice(mut remove, "Remove this repository and its scrapers", false, act_call("plugins.removeRepository", obj("url", quoted(url))))
+        pick(mut rows, "Remove repository ${i + 1u64}", url, move remove)
+    }
+    if !scrapers.is_empty() { head(mut rows, "PROVIDERS") }
+    for i in 0..scrapers.len() {
+        let id = json_str(scrapers[i], "id")
+        let on = json_bool(scrapers[i], "enabled")
+        toggle(mut rows, json_str(scrapers[i], "name"), json_str(scrapers[i], "description"), on,
+            act_call("plugins.toggleScraper", obj2("id", quoted(id), "enabled", "${!on}")))
+        let result = s.topic("pluginTest:$id")
+        let found = if result.is_null() { "" } else { "${jint(result, "resultCount", 0i64)} results" }
+        button_row(mut rows, "Test this provider", found, "Test", Act.Fetch { method: "plugins.testScraper", params: obj("id", quoted(id)), into: "pluginTest:$id" })
+    }
+    rows
+}

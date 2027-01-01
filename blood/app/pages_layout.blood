@@ -1,0 +1,434 @@
+namespace nuvioapp
+
+// Settings > Layout and the pages behind it.
+
+const GLYPH_SPARKLE: str = "\u{E794}"
+const GLYPH_GRID: str = "\u{F0E2}"
+const GLYPH_FILM: str = "\u{E8B2}"
+const GLYPH_CARD: str = "\u{E91B}"
+const GLYPH_NETWORK: str = "\u{E968}"
+
+fn title_case(text: str) -> str {
+    let parts = text.split("_")
+    let out = ""
+    for i in 0..parts.len() {
+        if parts[i].is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        let first = parts[i][0u64..1u64].clone()
+        out.push(std.text.ascii_upper_str(first))
+        out.push(parts[i][1u64..parts[i].len()])
+    }
+    out
+}
+
+/// `{"colors":[c,c,c]}`, a solid custom theme.
+fn solid_theme(color: str) -> str {
+    let c = quoted(color)
+    "{\"colors\":[$c,$c,$c]}"
+}
+
+pub fn rows_appearance(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let a = s.topic("appearance")
+    let settings = s.topic("settings")
+    if a.is_null() { note(mut rows, "Loading appearance…"); return rows }
+    let theme = json_str(a, "theme")
+    head(mut rows, "THEME")
+    let themes: Vec<Choice> = []
+    let list = jlist(settings, "themes")
+    for i in 0..list.len() {
+        let id = json_str(list[i], "id")
+        if id == "custom" { continue }
+        choice(mut themes, json_str(list[i], "label"), std.text.eq_ignore_ascii_case(id, theme), act_call("appearance.setTheme", obj("theme", quoted(id))))
+    }
+    if theme == "custom" { choice(mut themes, "Custom", true, Act.Nothing) }
+    pick(mut rows, "Theme", "", move themes)
+    let custom: Vec<Choice> = []
+    let current = jstrs(a, "customThemeColors")
+    let colors = ["#FF6B6B", "#FFB37A", "#D45C00", "#22D37C", "#4DE3FF", "#3185F5", "#B75AFF", "#EC70A9", "#FFFFFF"]
+    let names = ["Coral", "Peach", "Orange", "Green", "Cyan", "Blue", "Violet", "Pink", "White"]
+    for i in 0..colors.len() {
+        let on = theme == "custom" && current.len() > 1u64 && current[1] == colors[i]
+        choice(mut custom, "${names[i]}  ${colors[i]}", on, act_call("appearance.setCustomTheme", solid_theme(colors[i])))
+    }
+    pick(mut rows, "Custom solid theme", "Choose a solid accent colour for your own theme.", move custom)
+
+    head(mut rows, "DISPLAY")
+    enabled_toggle(mut rows, "AMOLED Black", "Use pure black backgrounds for OLED screens.", "appearance.setAmoled", jbool_or(a, "amoledEnabled", true))
+    let layout = json_str(a, "navigationLayout")
+    let navs: Vec<Choice> = []
+    choice(mut navs, "Sidebar", layout == "sidebar", act_call("appearance.setNavigationLayout", obj("layout", quoted("sidebar"))))
+    choice(mut navs, "Top Bar", layout != "sidebar", act_call("appearance.setNavigationLayout", obj("layout", quoted("topbar"))))
+    pick(mut rows, "Desktop navigation", "", move navs)
+    let style = json_str(a, "navBarStyle")
+    let styles: Vec<Choice> = []
+    let values = ["adaptive", "expanded", "compact", "classic"]
+    let labels = ["Adaptive", "Always Expanded", "Always Compact", "Classic"]
+    for i in 0..values.len() {
+        choice(mut styles, labels[i], style == values[i], act_call("appearance.setNavBarStyle", obj("style", quoted(values[i]))))
+    }
+    pick(mut rows, if layout == "sidebar" { "Sidebar Style" } else { "Top Bar Style" }, "", move styles)
+    enabled_toggle(mut rows, "Accent glow", "Show a soft glow behind the active navigation item.", "appearance.setNavBarGlow", jbool_or(a, "navBarGlowEnabled", true))
+    let app_icon = jsub(a, "appIcon")
+    let icons = jstrs(app_icon, "options")
+    if !icons.is_empty() {
+        let choices: Vec<Choice> = []
+        let selected = json_str(app_icon, "selected")
+        for i in 0..icons.len() {
+            choice(mut choices, title_case(icons[i]), icons[i] == selected, act_call("appearance.setAppIcon", obj("icon", quoted(icons[i]))))
+        }
+        pick(mut rows, "App Icon", "", move choices)
+    }
+    let about = s.topic("about")
+    let languages = jlist(about, "languages")
+    if !languages.is_empty() {
+        let choices: Vec<Choice> = []
+        let selected = json_str(about, "language")
+        for i in 0..languages.len() {
+            let code = json_str(languages[i], "code")
+            choice(mut choices, json_str(languages[i], "label"), code == selected, act_call("about.setLanguage", obj("language", quoted(code))))
+        }
+        pick(mut rows, "App language", "", move choices)
+    }
+
+    head(mut rows, "HOME")
+    link(mut rows, "Home Layout", "Adjust home layout, content visibility, and poster behavior", GLYPH_SPARKLE, Act.Page("appearance/home"))
+    link(mut rows, "Continue Watching", "Settings for the Continue Watching section.", GLYPH_FILM, Act.Page("appearance/continue-watching"))
+    link(mut rows, "Poster Card Style", "Tune card width and corner radius.", GLYPH_CARD, Act.Page("appearance/posters"))
+    link(mut rows, "Hover Preview", "Configure poster hover cards and their opening delay.", ICON_PLAY, Act.Page("appearance/hover-preview"))
+    head(mut rows, "STREAMS")
+    link(mut rows, "Streams", "Stream result display and badge URL rules.", GLYPH_NETWORK, Act.Page("appearance/streams"))
+    head(mut rows, "DETAIL PAGE")
+    link(mut rows, "Detail Page", "Settings for the detail and episode screens.", GLYPH_CARD, Act.Page("details"))
+    rows
+}
+
+pub fn rows_home_layout(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let home = jsub(s.topic("appearance"), "home")
+    if home.is_null() { note(mut rows, "Loading…"); return rows }
+    let items = jlist(home, "items")
+    let follow = json_bool(home, "followAddonsOrder")
+    let limit = jint(home, "heroSourceSelectionLimit", 2i64)
+    let visible: u64 = 0u64
+    let sources: i64 = 0i64
+    for i in 0..items.len() {
+        if json_bool(items[i], "enabled") { visible += 1u64 }
+        if json_bool(items[i], "heroSourceEnabled") && !json_bool(items[i], "isCollection") { sources += 1i64 }
+    }
+    note(mut rows, "$visible of ${items.len()} catalogs visible • $sources hero sources selected")
+    head(mut rows, "HOME LAYOUT")
+    let hero = json_bool(home, "heroEnabled")
+    enabled_toggle(mut rows, "Show Hero Section", "Display hero carousel at top of home.", "homePreferences.setHeroEnabled", hero)
+    enabled_toggle(mut rows, "Show Catalog Type", "Show type suffix next to catalog name (Movie/Series).", "homePreferences.setShowCatalogType", json_bool(home, "showCatalogType"))
+    enabled_toggle(mut rows, "Hide Unreleased Content", "Hide movies and shows that haven't been released yet.", "homePreferences.setHideUnreleasedContent", json_bool(home, "hideUnreleasedContent"))
+    enabled_toggle(mut rows, "Follow addons order", "Catalogs follow the addon order and each addon's manifest. Collections can still be moved between addons.", "homePreferences.setFollowAddonsOrder", follow)
+    if hero {
+        head(mut rows, "HERO CATALOGS")
+        note_card_hero(mut rows, items, sources, limit)
+    }
+    if items.is_empty() {
+        let error = json_str(home, "catalogErrorMessage")
+        note(mut rows, if error.is_empty() { "No home catalogs. Enable or add an addon with catalogs to configure Home." } else { error })
+        return rows
+    }
+    head(mut rows, "CATALOGS & COLLECTIONS")
+    button_row(mut rows, "Reset", "Back to the default order and names.", "Reset", act_call("homePreferences.reset", "{}"))
+    for i in 0..items.len() {
+        let item = items[i].clone()
+        let key = json_str(item, "key")
+        let name = json_str(item, "title")
+        let from = json_str(item, "addonName")
+        let collection = json_bool(item, "isCollection")
+        let on = json_bool(item, "enabled")
+        head(mut rows, name)
+        toggle(mut rows, name, if collection { "Collection • $from" } else { from }, on,
+            act_call("homePreferences.setEnabled", obj2("key", quoted(key), "enabled", "${!on}")))
+        let locked = json_bool(item, "isPinnedToTop") || !jbool_or(item, "canReorder", true)
+        if !locked && i > 0u64 {
+            button_row(mut rows, "Move up", "", "Move up", act_call("homePreferences.move", obj2("key", quoted(key), "targetKey", quoted(json_str(items[i - 1u64], "key")))))
+        }
+        if !locked && i + 1u64 < items.len() {
+            button_row(mut rows, "Move down", "", "Move down", act_call("homePreferences.move", obj2("key", quoted(key), "targetKey", quoted(json_str(items[i + 1u64], "key")))))
+        }
+        if !collection {
+            let custom = json_str(item, "customTitle")
+            let shown = if custom.is_empty() { json_str(item, "defaultTitle") } else { custom }
+            input(mut rows, "Display Name", "Now: $shown", "home:$key", "Display name", "Save",
+                Act.Save { key: "home:$key", method: "homePreferences.setCustomTitle", before: "{\"key\":${quoted(key)},\"title\":", after: "}" })
+        }
+    }
+    rows
+}
+
+fn note_card_hero(mut rows: Vec<Row>, items: Vec<std.json.Value>, sources: i64, limit: i64) {
+    let choices: Vec<Choice> = []
+    for i in 0..items.len() {
+        if json_bool(items[i], "isCollection") { continue }
+        let key = json_str(items[i], "key")
+        let on = json_bool(items[i], "heroSourceEnabled")
+        let act = if on || sources < limit {
+            act_call("homePreferences.setHeroSourceEnabled", obj2("key", quoted(key), "enabled", "${!on}"))
+        } else { Act.Nothing }
+        choice(mut choices, json_str(items[i], "title"), on, act)
+    }
+    rows.push(Row.Pick { title: "Hero sources", note: "Up to $limit catalogs feed the banner.", value: "$sources of $limit selected", choices: move choices, keep: true })
+}
+
+pub fn rows_continue_watching(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let cw = jsub(s.topic("appearance"), "continueWatching")
+    if cw.is_null() { note(mut rows, "Loading…"); return rows }
+    let style = json_str(cw, "style")
+    head(mut rows, "VISIBILITY")
+    enabled_toggle(mut rows, "Show Continue Watching", "Display the Continue Watching shelf on the Home screen.", "continueWatching.setVisible", jbool_or(cw, "visible", true))
+    head(mut rows, "POSTER CARD STYLE")
+    let styles: Vec<Choice> = []
+    let values = ["card", "wide", "poster"]
+    let labels = ["Card (TV-style landscape card)", "Wide (info-dense horizontal card)", "Poster (artwork-first poster card)"]
+    for i in 0..values.len() {
+        choice(mut styles, labels[i], style == values[i], act_call("continueWatching.setStyle", obj("style", quoted(values[i]))))
+    }
+    pick(mut rows, "Card style", "", move styles)
+    head(mut rows, "NEXT UP BEHAVIOR")
+    let thumbnails = jbool_or(cw, "useEpisodeThumbnails", true)
+    if style != "poster" { enabled_toggle(mut rows, "Prefer Episode Thumbnails in Continue Watching", "Prefer episode thumbnails when available.", "continueWatching.setUseEpisodeThumbnails", thumbnails) }
+    enabled_toggle(mut rows, "Next Up From Furthest Episode", "Show next episode based on the furthest watched episode. Disable for rewatches to use the most recently watched episode instead.", "continueWatching.setUpNextFromFurthestEpisode", json_bool(cw, "upNextFromFurthestEpisode"))
+    enabled_toggle(mut rows, "Show Unaired Next Up Episodes", "Include upcoming episodes in Continue Watching before they air.", "continueWatching.setShowUnairedNextUp", json_bool(cw, "showUnairedNextUp"))
+    if style != "poster" && thumbnails { enabled_toggle(mut rows, "Blur Unwatched in Continue Watching", "Blur unwatched episode thumbnails in Continue Watching to avoid spoilers.", "continueWatching.setBlurNextUp", json_bool(cw, "blurNextUp")) }
+    let click = json_str(cw, "clickAction")
+    let clicks: Vec<Choice> = []
+    let click_values = ["stream", "details", "details_for_upcoming"]
+    let click_labels = ["Open Stream", "Open Details", "Details for Upcoming Only"]
+    for i in 0..click_values.len() {
+        choice(mut clicks, click_labels[i], click == click_values[i], act_call("continueWatching.setClickAction", obj("clickAction", quoted(click_values[i]))))
+    }
+    pick(mut rows, "On Select", "", move clicks)
+    head(mut rows, "ON LAUNCH")
+    enabled_toggle(mut rows, "Resume prompt on launch", "Show a popup to continue where you left off when opening the app after leaving from the player.", "continueWatching.setShowResumePromptOnLaunch", json_bool(cw, "showResumePromptOnLaunch"))
+    head(mut rows, "SORT ORDER")
+    let sort = json_str(cw, "sortMode")
+    let sorts: Vec<Choice> = []
+    let sort_values = ["default", "streaming_style", "split_upcoming"]
+    let sort_labels = ["Default", "Streaming Style", "Separate Upcoming Row"]
+    for i in 0..sort_values.len() {
+        choice(mut sorts, sort_labels[i], sort == sort_values[i], act_call("continueWatching.setSortMode", obj("sortMode", quoted(sort_values[i]))))
+    }
+    pick(mut rows, "Sort Order", "", move sorts)
+    rows
+}
+
+/// A list of named numbers for one `posters.*` field.
+fn presets(mut rows: Vec<Row>, title: str, method: str, field: str, current: i64, labels: Vec<str>, values: Vec<i64>) {
+    let choices: Vec<Choice> = []
+    for i in 0..values.len() {
+        choice(mut choices, labels[i], values[i] == current, act_call(method, obj(field, "${values[i]}")))
+    }
+    pick(mut rows, title, "", move choices)
+}
+
+fn card_toggle(mut rows: Vec<Row>, title: str, about: str, field: str, on: bool) {
+    toggle(mut rows, title, about, on, act_call("posters.setCardStyle", obj(field, "${!on}")))
+}
+
+pub fn rows_posters(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let a = s.topic("appearance")
+    if a.is_null() { note(mut rows, "Loading…"); return rows }
+    let card = jsub(a, "cardStyle")
+    let depth = jsub(a, "cardDepth")
+    let posters = jsub(a, "posters")
+    let width = jint(card, "widthDp", 126i64)
+    let radius = jint(card, "cornerRadiusDp", 12i64)
+    head(mut rows, "POSTER CARD STYLE")
+    info(mut rows, "Card size", "$width × ${jint(card, "heightDp", 189i64)} dp, corner radius $radius dp")
+    presets(mut rows, "Width", "posters.setCardStyle", "widthDp", width, ["Compact", "Dense", "Standard", "Balanced", "Comfort", "Large"], [104i64, 112i64, 120i64, 126i64, 134i64, 140i64])
+    presets(mut rows, "Corner radius", "posters.setCardStyle", "cornerRadiusDp", radius, ["Sharp", "Subtle", "Classic", "Rounded", "Pill"], [0i64, 4i64, 8i64, 12i64, 16i64])
+    card_toggle(mut rows, "Landscape Posters", "", "catalogLandscapeModeEnabled", json_bool(card, "catalogLandscapeModeEnabled"))
+    card_toggle(mut rows, "Hide poster labels", "", "hideLabelsEnabled", json_bool(card, "hideLabelsEnabled"))
+    card_toggle(mut rows, "Mark titles in your library", "Show a bookmark on posters of titles that are already in your library.", "showLibraryBadge", json_bool(card, "showLibraryBadge"))
+    card_toggle(mut rows, "Always show landscape clearlogo", "", "alwaysShowLandscapeClearlogo", json_bool(card, "alwaysShowLandscapeClearlogo"))
+    let animated = json_str(card, "animatedArtworkMode")
+    let modes: Vec<Choice> = []
+    let mode_values = ["Always", "OnHover", "Off"]
+    let mode_labels = ["Always", "On hover", "Off"]
+    for i in 0..mode_values.len() {
+        choice(mut modes, mode_labels[i], animated == mode_values[i], act_call("posters.setCardStyle", obj("animatedArtworkMode", quoted(mode_values[i]))))
+    }
+    pick(mut rows, "Animated artwork", "", move modes)
+    button_row(mut rows, "Reset card style", "", "Reset", act_call("posters.setCardStyle",
+        "{\"widthDp\":126,\"cornerRadiusDp\":12,\"catalogLandscapeModeEnabled\":false,\"hideLabelsEnabled\":false,\"alwaysShowLandscapeClearlogo\":false,\"showLibraryBadge\":false}"))
+
+    head(mut rows, "CUSTOM POSTER SOURCE")
+    let pattern = json_str(posters, "pattern")
+    input(mut rows, "Poster URL pattern", "Provide a poster URL pattern from an external service. If a placeholder has no value for a title, the original poster is used instead. ${if pattern.is_empty() { "" } else { "In use: $pattern" }}", "pattern", "https://example.com/posters/{id}.jpg", "Save",
+        Act.Save { key: "pattern", method: "posters.setPattern", before: "{\"pattern\":", after: "}" })
+    if !pattern.is_empty() {
+        button_row(mut rows, "Custom poster URLs are active", "", "Clear", act_call("posters.clearPattern", "{}"))
+        let active = jstrs(posters, "activeScreens")
+        let screens = ["home", "continue_watching", "collections", "library", "search", "details"]
+        let names = ["Home", "Continue Watching", "Collections", "Library", "Search", "Details Screen"]
+        for i in 0..screens.len() {
+            let on = active.contains(screens[i])
+            toggle(mut rows, names[i], "", on, act_call("posters.setScreenEnabled", obj2("screen", quoted(screens[i]), "enabled", "${!on}")))
+        }
+    }
+
+    head(mut rows, "CARD DEPTH")
+    let deep = json_bool(depth, "enabled")
+    enabled_toggle(mut rows, "Card depth", "Add dimensional light to the surfaces you choose.", "posters.setCardDepth", deep)
+    if deep {
+        let edge = jint(depth, "edgeStrength", 28i64)
+        let sheen = jint(depth, "sheenStrength", 10i64)
+        let coverage = jint(depth, "edgeCoverage", 0i64)
+        depth_step(mut rows, "Edge glow", "edgeStrength", edge)
+        depth_step(mut rows, "Sheen", "sheenStrength", sheen)
+        presets(mut rows, "Edge coverage", "posters.setCardDepth", "edgeCoverage", coverage, ["Top only", "Half", "Full outline"], [0i64, 50i64, 100i64])
+        let keys = ["postersEnabled", "continueWatchingEnabled", "episodeCardsEnabled", "castEnabled", "trailersEnabled"]
+        let surfaces = ["Posters", "ContinueWatching", "EpisodeCards", "Cast", "Trailers"]
+        let labels = ["Posters", "Continue Watching", "Episode cards", "Cast", "Trailers"]
+        for i in 0..keys.len() {
+            let on = json_bool(depth, keys[i])
+            toggle(mut rows, "Apply to ${labels[i]}", "", on, act_call("posters.setCardDepth", obj2("surface", quoted(surfaces[i]), "surfaceEnabled", "${!on}")))
+        }
+    }
+    rows
+}
+
+fn depth_step(mut rows: Vec<Row>, title: str, field: str, value: i64) {
+    let down = if value >= 5i64 { act_call("posters.setCardDepth", obj(field, "${value - 5i64}")) } else { Act.Nothing }
+    let up = if value <= 95i64 { act_call("posters.setCardDepth", obj(field, "${value + 5i64}")) } else { Act.Nothing }
+    rows.push(Row.Step { title: title.clone(), note: "", value: "$value", down, up })
+}
+
+pub fn rows_hover(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let card = jsub(s.topic("appearance"), "cardStyle")
+    if card.is_null() { note(mut rows, "Loading…"); return rows }
+    let on = jbool_or(card, "hoverPreviewEnabled", true)
+    let trailers = json_bool(card, "hoverPreviewTrailerEnabled")
+    head(mut rows, "BEHAVIOR")
+    card_toggle(mut rows, "Enable Hover Preview", "Show a larger preview after hovering over a poster.", "hoverPreviewEnabled", on)
+    let delay = jint(card, "hoverPreviewOpenDelayMillis", 2000i64)
+    let less = if on && delay > 500i64 { act_call("posters.setCardStyle", obj("hoverPreviewOpenDelayMillis", "${delay - 500i64}")) } else { Act.Nothing }
+    let more = if on && delay < 5000i64 { act_call("posters.setCardStyle", obj("hoverPreviewOpenDelayMillis", "${delay + 500i64}")) } else { Act.Nothing }
+    rows.push(Row.Step { title: "Open Delay", note: "How long a poster must be hovered before its preview opens.", value: "${number_text(delay.to_f64() / 1000.0)}s", down: less, up: more })
+    head(mut rows, "TRAILER")
+    toggle(mut rows, "Preview Trailers", "Play a trailer in the hover preview when one is available.", trailers,
+        if on { act_call("posters.setCardStyle", obj("hoverPreviewTrailerEnabled", "${!trailers}")) } else { Act.Nothing })
+    let sound = json_bool(card, "hoverPreviewTrailerSoundEnabled")
+    toggle(mut rows, "Play with Sound", "Play hover preview trailers with audio. Turn this off to keep previews muted.", sound,
+        if on && trailers { act_call("posters.setCardStyle", obj("hoverPreviewTrailerSoundEnabled", "${!sound}")) } else { Act.Nothing })
+    let start = jint(card, "hoverPreviewTrailerStartSeconds", 0i64)
+    let down = if on && trailers && start > 0i64 { act_call("posters.setCardStyle", obj("hoverPreviewTrailerStartSeconds", "${start - 1i64}")) } else { Act.Nothing }
+    let up = if on && trailers && start < 5i64 { act_call("posters.setCardStyle", obj("hoverPreviewTrailerStartSeconds", "${start + 1i64}")) } else { Act.Nothing }
+    rows.push(Row.Step { title: "Trailer Start Time", note: "Choose how far into the trailer the hover preview begins.", value: "${start}s", down, up })
+    rows
+}
+
+pub fn rows_streams(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let badges = jsub(s.topic("streams"), "badges")
+    let preferences = jsub(s.topic("debrid"), "streamPreferences")
+    head(mut rows, "STREAM SELECTION")
+    if !preferences.is_null() {
+        let on = json_bool(preferences, "preferMatchingReleaseTitles")
+        let stored = preferences.encode()
+        let flipped = stored.replace("\"preferMatchingReleaseTitles\":$on", "\"preferMatchingReleaseTitles\":${!on}")
+        toggle(mut rows, "Prefer matching release titles", "Give closer title matches priority in stream results.", on, act_set("debrid.set", "streamPreferences", flipped))
+    }
+    if badges.is_null() { note(mut rows, "Loading…"); return rows }
+    head(mut rows, "BADGES")
+    enabled_toggle(mut rows, "File size badges", "Show each stream's file size when available.", "streams.badges.setFileSizeEnabled", jbool_or(badges, "showFileSize", true))
+    let placement = json_str(badges, "placement")
+    let spots: Vec<Choice> = []
+    choice(mut spots, "Top", placement == "top", act_call("streams.badges.setPlacement", obj("placement", quoted("TOP"))))
+    choice(mut spots, "Bottom", placement != "top", act_call("streams.badges.setPlacement", obj("placement", quoted("BOTTOM"))))
+    pick(mut rows, "Badge position", "", move spots)
+    enabled_toggle(mut rows, "Add-on logo", "Show the source add-on's logo with its stream.", "streams.badges.setAddonLogoEnabled", json_bool(badges, "showAddonLogo"))
+    let in_player = json_bool(badges, "showInPlayer")
+    enabled_toggle(mut rows, "Show badges in player", "Show matching video and audio badges below the player title.", "streams.badges.setInPlayer", in_player)
+    let imports = jlist(jsub(badges, "rules"), "imports")
+    if in_player {
+        let source = json_str(badges, "playerBadgeSource")
+        let choices: Vec<Choice> = []
+        choice(mut choices, "Same as stream badges", source.is_empty(), act_call("streams.badges.setPlayerSource", obj("url", quoted(""))))
+        for i in 0..imports.len() {
+            let url = json_str(imports[i], "sourceUrl")
+            choice(mut choices, url, url == source, act_call("streams.badges.setPlayerSource", obj("url", quoted(url))))
+        }
+        pick(mut rows, "Player badge set", "", move choices)
+    }
+    let background = json_str(badges, "backgroundMode")
+    let modes: Vec<Choice> = []
+    choice(mut modes, "Normal", !std.text.eq_ignore_ascii_case(background, "cinematic"), act_call("streams.badges.setBackgroundMode", obj("mode", quoted("Normal"))))
+    choice(mut modes, "Cinematic", std.text.eq_ignore_ascii_case(background, "cinematic"), act_call("streams.badges.setBackgroundMode", obj("mode", quoted("Cinematic"))))
+    pick(mut rows, "Stream background", "", move modes)
+    head(mut rows, "FUSION BADGE URLS")
+    input(mut rows, "Fusion badge JSON URL", "Import up to 3 Fusion-style stream badge JSON URLs. ${imports.len()}/3 imported.", "badge", "Badge JSON URL", "Import",
+        Act.Save { key: "badge", method: "streams.badges.rules.importFromUrl", before: "{\"url\":", after: "}" })
+    for i in 0..imports.len() {
+        let url = json_str(imports[i], "sourceUrl")
+        let active = json_bool(imports[i], "isActive")
+        toggle(mut rows, shorten(url, 48u64), if active { "Active" } else { "Inactive" }, active,
+            act_call("streams.badges.rules.setActive", obj("url", quoted(url))))
+        button_row(mut rows, "Remove this badge set", "", "Remove", act_call("streams.badges.rules.remove", obj("url", quoted(url))))
+    }
+    rows
+}
+
+pub fn rows_detail_page(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let m = s.topic("metadataSettings")
+    if m.is_null() { note(mut rows, "Loading…"); return rows }
+    head(mut rows, "APPEARANCE")
+    pick_key(mut rows, "Background mode", "Choose how artwork appears behind metadata pages.", "metadataSettings.set", "backgroundMode",
+        json_str(m, "backgroundMode"), ["normal", "cinematic", "dominant_color"], ["Normal", "Cinematic", "Dominant Color"])
+    let set = "metadataSettings.set"
+    key_toggle(mut rows, "Hero trailer playback", "Play the trailer behind the artwork on title details as soon as it loads. It pauses while you scroll down the page.", set, "heroTrailerPlayback", json_bool(m, "heroTrailerPlayback"))
+    let tabs = json_bool(m, "tabLayout")
+    key_toggle(mut rows, "Tab layout", "Group sections into tabs like the TV app. Assign up to 3 sections per tab group.", set, "tabLayout", tabs)
+    key_toggle(mut rows, "Show overall ratings", "Standard and TMDB ratings. MDBList provider settings take priority on detail pages.", set, "showOverallRatings", json_bool(m, "showOverallRatings"))
+    pick_key(mut rows, "Episode Ratings", "Choose which episode ratings are visible.", set, "episodeRatingsVisibility",
+        json_str(m, "episodeRatingsVisibility"), ["show_all", "hide_episodes", "hide_unwatched_episodes"], ["Show", "Hide", "Hide Unwatched"])
+    pick_key(mut rows, "Episode Cards", "Choose how episodes are rendered on the metadata screen.", set, "episodeCardStyle",
+        json_str(m, "episodeCardStyle"), ["horizontal", "list"], ["Horizontal", "List"])
+    key_toggle(mut rows, "Blur unwatched episodes", "Blur episode thumbnails until watched to avoid spoilers.", set, "blurUnwatchedEpisodes", json_bool(m, "blurUnwatchedEpisodes"))
+    key_toggle(mut rows, "Random episode", "Shuffle episodes from any series. Turning this off pauses shuffle.", set, "episodeShuffleAvailable", json_bool(m, "episodeShuffleAvailable"))
+
+    head(mut rows, "SECTIONS")
+    button_row(mut rows, "Reset sections", "", "Reset", act_call("metadataSettings.reset", "{}"))
+    let items = jlist(m, "items")
+    // Shown in their stored order.
+    let order: Vec<u64> = []
+    for place in 0..items.len() + 20u64 {
+        for i in 0..items.len() {
+            if json_u64(items[i], "order") == place { order.push(i) }
+        }
+    }
+    for n in 0..order.len() {
+        let item = items[order[n]].clone()
+        let key = json_str(item, "key")
+        let name = json_str(item, "title")
+        let on = json_bool(item, "enabled")
+        head(mut rows, name)
+        toggle(mut rows, name, json_str(item, "description"), on,
+            act_call("metadataSettings.setSectionEnabled", obj2("section", quoted(key), "enabled", "${!on}")))
+        if n > 0u64 {
+            button_row(mut rows, "Move up", "", "Move up", act_call("metadataSettings.move", obj2("fromSection", quoted(key), "toSection", quoted(json_str(items[order[n - 1u64]], "key")))))
+        }
+        if n + 1u64 < order.len() {
+            button_row(mut rows, "Move down", "", "Move down", act_call("metadataSettings.move", obj2("fromSection", quoted(key), "toSection", quoted(json_str(items[order[n + 1u64]], "key")))))
+        }
+        if tabs && on && json_bool(item, "canBeTabbed") {
+            let group = jint(item, "tabGroup", 0i64)
+            let choices: Vec<Choice> = []
+            choice(mut choices, "None", group == 0i64, act_call("metadataSettings.setTabGroup", obj2("section", quoted(key), "groupId", "null")))
+            for g in 1i64..4i64 {
+                choice(mut choices, "Group $g", group == g, act_call("metadataSettings.setTabGroup", obj2("section", quoted(key), "groupId", "$g")))
+            }
+            pick(mut rows, "Tab group", "", move choices)
+        }
+    }
+    rows
+}

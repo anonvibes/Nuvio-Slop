@@ -1,0 +1,204 @@
+namespace nuvioapp
+
+// The settings lists (Account, General, About, Advanced) and the smaller pages behind them.
+
+const GLYPH_PEOPLE: str = "\u{E716}"
+const GLYPH_PERSON: str = "\u{E77B}"
+const GLYPH_SYNC: str = "\u{E72C}"
+const GLYPH_PALETTE: str = "\u{E790}"
+const GLYPH_PUZZLE: str = "\u{EA86}"
+const GLYPH_LINK: str = "\u{E71B}"
+const GLYPH_GAUGE: str = "\u{EC4A}"
+const GLYPH_HEART: str = "\u{EB51}"
+const GLYPH_SHIELD: str = "\u{EA18}"
+const GLYPH_INFO: str = "\u{E946}"
+const GLYPH_SLIDERS: str = "\u{E9E9}"
+
+const PRIVACY_URL: str = "https://nuvio.tv/privacy-policy"
+
+fn open_url(url: str) -> Act { act_call("app.openExternal", obj("url", quoted(url))) }
+
+fn open_page(page: str) -> Act { Act.Page(page.clone()) }
+
+pub fn rows_landing(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    if s.settings_tab == 0u64 {
+        head(mut rows, "ACCOUNT")
+        link(mut rows, "Switch Profile", "Switch profiles, or use Manage Profiles to add, edit or delete one.", GLYPH_PEOPLE, Act.Show(.Profiles))
+        link(mut rows, "Account", "Account and sync status", GLYPH_PERSON, open_page("account"))
+        link(mut rows, "Tracking", "Connect tracking providers and choose which one powers your Library and Continue Watching.", GLYPH_SYNC, open_page("tracking"))
+    } else if s.settings_tab == 2u64 {
+        head(mut rows, "ABOUT")
+        link(mut rows, "Supporters & Contributors", "Open recognition and project credits", GLYPH_HEART, open_page("community"))
+        link(mut rows, "Privacy Policy", "Learn how Nuvio handles your data", GLYPH_SHIELD, open_url(PRIVACY_URL))
+        link(mut rows, "Licenses & Attribution", "Data sources, acknowledgements, and platform licenses", GLYPH_INFO, open_page("licenses"))
+        let about = s.topic("about")
+        let code = jint(about, "versionCode", 0i64)
+        let build = if code > 0i64 { " ($code)" } else { "" }
+        note(mut rows, "Nuvio-Slop, version ${s.version}$build")
+        let based = json_str(about, "basedOnVersion")
+        if !based.is_empty() { note(mut rows, "Based on Nuvio $based") }
+    } else if s.settings_tab == 3u64 {
+        head(mut rows, "ADVANCED")
+        link(mut rows, "Advanced", "Startup and profile behavior.", GLYPH_SLIDERS, open_page("advanced"))
+    } else {
+        head(mut rows, "GENERAL")
+        link(mut rows, "Layout", "Home, streams, collections, and detail pages", GLYPH_PALETTE, open_page("appearance"))
+        link(mut rows, "Content & Discovery", "Manage addons and discovery sources.", GLYPH_PUZZLE, open_page("content"))
+        link(mut rows, "Playback", "Player, subtitles, and auto-play", ICON_PLAY, open_page("playback"))
+        link(mut rows, "Integrations", "Manage available integrations", GLYPH_LINK, open_page("integrations"))
+        let on = json_bool(s.topic("dataSaver"), "enabled")
+        rows.push(Row.LinkSwitch {
+            title: "Data Saver", note: "Smaller streams and no autoplaying trailers", glyph: GLYPH_GAUGE, on,
+            flip: act_call("dataSaver.setEnabled", obj("enabled", "${!on}")), act: open_page("data-saver"),
+        })
+    }
+    rows
+}
+
+pub fn rows_account(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    head(mut rows, "ACCOUNT")
+    let session = s.topic("session")
+    let email = json_str(session, "email")
+    info(mut rows, "Status", if email.is_empty() { "Anonymous" } else { "Signed in" })
+    if !email.is_empty() { info(mut rows, "Email", email) }
+    head(mut rows, "")
+    let choices: Vec<Choice> = []
+    choice(mut choices, "Sign out and go back to the login screen", false, act_call("session.signOut", "{}"))
+    pick(mut rows, "Sign Out", "You will be returned to the login screen.", move choices)
+    rows
+}
+
+pub fn rows_advanced(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let advanced = s.topic("advanced")
+    if advanced.is_null() { note(mut rows, "Loading settings…"); return rows }
+    let dns = json_str(advanced, "dnsProvider")
+    if !dns.is_empty() {
+        head(mut rows, "DNS")
+        let choices: Vec<Choice> = []
+        let values = ["system", "cloudflare", "google", "quad9", "adguard"]
+        let labels = ["System default", "Cloudflare", "Google", "Quad9", "AdGuard"]
+        for i in 0..values.len() {
+            choice(mut choices, labels[i], values[i] == dns, act_call("advanced.setDns", obj2("provider", quoted(values[i]), "customUrl", quoted(""))))
+        }
+        pick(mut rows, "DNS provider", "Used for add-ons, artwork, and supported services. Video playback uses system DNS.", move choices)
+        input(mut rows, "Custom DNS over HTTPS", if dns == "custom" { "In use." } else { "" }, "dns", "https://example.com/dns-query", "Save DNS",
+            Act.Save { key: "dns", method: "advanced.setDns", before: "{\"provider\":\"custom\",\"customUrl\":", after: "}" })
+        if json_bool(advanced, "dnsRestartRequired") { note(mut rows, "Restart Nuvio to apply your DNS setting.") }
+    }
+    let profiles = s.topic("profiles")
+    if !profiles.is_null() {
+        head(mut rows, "STARTUP")
+        enabled_toggle(mut rows, "Remember Last Profile", "Remember last selected profile at startup.", "profiles.rememberLast.set", json_bool(profiles, "rememberLastProfileEnabled"))
+    }
+    head(mut rows, "NAVIGATION")
+    enabled_toggle(mut rows, "Controller & Keyboard Sounds", "Play audio feedback during keyboard and controller navigation.", "advanced.setControllerSounds", jbool_or(advanced, "controllerSoundsEnabled", true))
+    head(mut rows, "DISCORD")
+    enabled_toggle(mut rows, "Discord Rich Presence", "Show what you're browsing or watching on your Discord profile. Off by default.", "advanced.setDiscordPresence", json_bool(advanced, "discordPresenceEnabled"))
+    head(mut rows, "CACHE")
+    button_row(mut rows, "Clear Continue Watching Cache", "Remove cached Continue Watching data and refresh watch progress.", "Clear", act_call("advanced.clearContinueWatchingCache", "{}"))
+    rows
+}
+
+pub fn rows_content(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    head(mut rows, "SEARCH")
+    enabled_toggle(mut rows, "Recent Searches", "Save recent searches and show them when the search bar is focused.", "search.historyEnabled", jbool_or(s.topic("searchHistory"), "enabled", true))
+    head(mut rows, "SOURCES")
+    link(mut rows, "Addons", "Install, remove, refresh, and sort your content sources.", "", open_page("content/addons"))
+    link(mut rows, "Plugins", "Manage JavaScript scraper providers.", "", open_page("content/plugins"))
+    rows
+}
+
+pub fn rows_addons(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let items = jlist(s.topic("addons"), "items")
+    let active: u64 = 0u64
+    let catalogs: u64 = 0u64
+    for i in 0..items.len() {
+        if json_bool(items[i], "enabled") { active += 1u64 }
+        catalogs += json_u64(items[i], "catalogCount")
+    }
+    head(mut rows, "OVERVIEW")
+    info(mut rows, "Addons", "${items.len()}")
+    info(mut rows, "Active", "$active")
+    info(mut rows, "Catalogs", "$catalogs")
+    head(mut rows, "ADD ADDON")
+    input(mut rows, "Addon URL", "An address ending in manifest.json.", "addon", "Addon URL", "Install",
+        Act.Save { key: "addon", method: "addons.install", before: "{\"url\":", after: "}" })
+    head(mut rows, "")
+    button_row(mut rows, "Refresh all", "Read every add-on's description again.", "Refresh", act_call("addons.refreshAll", "{}"))
+    for i in 0..items.len() {
+        let item = items[i].clone()
+        let id = json_str(item, "id")
+        let name = json_str(item, "name")
+        let version = json_str(item, "version")
+        head(mut rows, name)
+        let on = json_bool(item, "enabled")
+        let about = if version.is_empty() { json_str(item, "description") } else { "Version $version. ${json_str(item, "description")}" }
+        toggle(mut rows, name, about, on, act_call("addons.toggle", obj2("id", quoted(id), "enabled", "${!on}")))
+        if i > 0u64 {
+            button_row(mut rows, "Move $name up", "", "Move up", act_call("addons.move", "{\"from\":$i,\"to\":${i - 1u64}}"))
+        }
+        if i + 1u64 < items.len() {
+            button_row(mut rows, "Move $name down", "", "Move down", act_call("addons.move", "{\"from\":$i,\"to\":${i + 1u64}}"))
+        }
+        let manifest = json_str(item, "manifestUrl")
+        if manifest.ends_with("/manifest.json") {
+            let base = manifest[0u64..manifest.len() - 14u64].clone()
+            button_row(mut rows, "Configure $name", "Opens the add-on's own settings in your browser.", "Configure", open_url("$base/configure"))
+        }
+        button_row(mut rows, "Refresh $name", "", "Refresh", act_call("addons.refresh", obj("id", quoted(id))))
+        let remove: Vec<Choice> = []
+        choice(mut remove, "Remove $name", false, act_call("addons.remove", obj("id", quoted(id))))
+        pick(mut rows, "Remove $name", "", move remove)
+    }
+    rows
+}
+
+pub fn rows_community(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let about = s.topic("about")
+    if about.is_null() { note(mut rows, "Loading…"); return rows }
+    let membership = jsub(about, "membership")
+    let community = jsub(about, "community")
+    let supporter = json_bool(membership, "subscriptionActive") || json_bool(membership, "hasActiveGrant") || json_bool(membership, "active")
+    head(mut rows, "MEMBERSHIP")
+    info(mut rows, "Nuvio Supporter Membership", if supporter { "Thank you for supporting Nuvio." } else if json_bool(membership, "loading") { "Loading…" } else { "" })
+    button_row(mut rows, "Membership status", "", "Refresh", act_call("about.refreshMembership", "{}"))
+    let url = json_str(community, if json_bool(membership, "subscriptionActive") { "membershipUrl" } else { "donateUrl" })
+    if !url.is_empty() {
+        button_row(mut rows, "Supporter membership", "Opens in your browser.", if supporter { "Manage" } else { "View" }, open_url(url))
+    }
+    head(mut rows, "COMMUNITY")
+    for kind in ["contributors", "supporters"] {
+        let list = jlist(s.topic(kind), "items")
+        let title = if kind == "contributors" { "Contributors" } else { "Supporters" }
+        button_row(mut rows, title, if list.is_empty() { "" } else { "${list.len()} people" }, "Load", act_call("about.refreshCommunity", obj("kind", quoted(kind))))
+        for i in 0..std.num.min(list.len(), 100u64) {
+            let login = json_str(list[i], "login")
+            let name = if login.is_empty() { json_str(list[i], "name") } else { login }
+            info(mut rows, name, "")
+        }
+    }
+    rows
+}
+
+pub fn rows_licenses() -> Vec<Row> {
+    let rows: Vec<Row> = []
+    head(mut rows, "APP LICENSE")
+    link(mut rows, "Nuvio", "Source code and license terms are available in the project repository. Licensed under the GNU General Public License v3.0.", "", open_url("https://github.com/NuvioMedia/NuvioDesktop"))
+    head(mut rows, "DATA & SERVICES")
+    link(mut rows, "The Movie Database (TMDB)", "Nuvio uses the TMDB API for movie and TV metadata, artwork, trailers, cast, production details, collections, and recommendations. This product uses the TMDB API but is not endorsed or certified by TMDB.", "", open_url("https://www.themoviedb.org"))
+    link(mut rows, "Simkl", "Nuvio connects to Simkl for account authentication, watchlists, watched history, playback progress, and scrobbling. Movie, TV, and anime tracking data is provided by Simkl. Nuvio is not affiliated with or endorsed by Simkl.", "", open_url("https://simkl.com"))
+    link(mut rows, "Premiumize", "Nuvio connects to Premiumize for account authentication, cloud library access, cache checks, and cloud playback features. Nuvio is not affiliated with or endorsed by Premiumize.", "", open_url("https://www.premiumize.me"))
+    link(mut rows, "TorBox", "Nuvio connects to TorBox for account authentication, cloud library access, cache checks, and cloud playback features. Nuvio is not affiliated with or endorsed by TorBox.", "", open_url("https://torbox.app"))
+    link(mut rows, "MDBList", "Nuvio uses MDBList for ratings, watched history and playback tracking. Nuvio is not affiliated with or endorsed by MDBList.", "", open_url("https://mdblist.com"))
+    link(mut rows, "IntroDB", "Nuvio uses the IntroDB API for community-provided intro, recap, credits, and preview timestamps used by skip controls. Nuvio is not affiliated with or endorsed by IntroDB.", "", open_url("https://introdb.app/"))
+    link(mut rows, "IMDb Non-Commercial Datasets", "Nuvio uses IMDb Non-Commercial Datasets, including title.ratings.tsv.gz, for IMDb ratings and vote counts. Information courtesy of IMDb (https://www.imdb.com). Used with permission. IMDb data is for personal and non-commercial use under IMDb terms.", "", open_url("https://developer.imdb.com/non-commercial-datasets/"))
+    head(mut rows, "PLAYBACK LICENSE")
+    link(mut rows, "mpv / libmpv", "Used for playback on desktop builds. Source code and license terms are available in the mpv repository.", "", open_url("https://github.com/mpv-player/mpv"))
+    rows
+}

@@ -1,0 +1,33 @@
+namespace nuvioapp
+
+/// The list of choices that is open, if any.
+pub fn draw_extra_overlay(mut v: ui.View<Msg>, s: State) {
+    if s.x.picker.is_empty() { return }
+    let rows = if s.screen == .Settings { settings_rows(s) } else if s.screen == .Library { library_rows(s) } else if s.screen == .Search { discover_rows(s) } else { [] }
+    for i in 0..rows.len() {
+        match rows[i] {
+            .Pick { title, choices, .. } => {
+                if title == s.x.picker { draw_choices(mut v, title, choices); return }
+            },
+            _ => {},
+        }
+    }
+}
+
+fn State.picker_stays(s: State) -> bool {
+    let rows = if s.screen == .Settings { settings_rows(s) } else { [] }
+    for i in 0..rows.len() {
+        match rows[i] {
+            .Pick { title, keep, .. } => { if title == s.x.picker { return keep } },
+            _ => {},
+        }
+    }
+    false
+}
+
+fn extra_pictures(s: State, mut jobs: Vec<PictureJob>) {}
+
+fn library_rows(s: State) -> Vec<Row> { [] }
+fn discover_rows(s: State) -> Vec<Row> { [] }
+fn draw_calendar(mut v: ui.View<Msg>, s: State) {}
+fn draw_downloads(mut v: ui.View<Msg>, s: State) {}

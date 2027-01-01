@@ -1,0 +1,307 @@
+namespace nuvioapp
+
+// The rows settings pages are made of, and how they are drawn: grouped cards with switches,
+// choices, steps, buttons and text fields, plus the pop-up list behind a choice.
+
+pub struct Choice {
+    label: str
+    note: str
+    on: bool
+    act: Act
+}
+
+pub enum Row {
+    /// A small section label; starts a new card.
+    Head(str)
+    /// Muted text outside the cards.
+    Note(str)
+    /// A switch. A `Nothing` act draws it greyed out.
+    Toggle { title: str, note: str, on: bool, act: Act }
+    /// Opens something: a page, a link.
+    Link { title: str, note: str, glyph: str, act: Act }
+    /// Opens something and also has a switch.
+    LinkSwitch { title: str, note: str, glyph: str, on: bool, flip: Act, act: Act }
+    /// A value picked from a list. With `keep` the list stays open after a click.
+    Pick { title: str, note: str, value: str, choices: Vec<Choice>, keep: bool }
+    /// A number with minus and plus.
+    Step { title: str, note: str, value: str, down: Act, up: Act }
+    /// A row with one button on the right.
+    Button { title: str, note: str, label: str, act: Act }
+    /// A value to type, saved with its button (`Act.Save`).
+    Input { title: str, note: str, key: str, hint: str, label: str, act: Act }
+    /// A title with its value, nothing to click.
+    Info { title: str, value: str }
+}
+
+pub fn head(mut rows: Vec<Row>, text: str) { rows.push(Row.Head(text.clone())) }
+
+pub fn note(mut rows: Vec<Row>, text: str) { rows.push(Row.Note(text.clone())) }
+
+pub fn toggle(mut rows: Vec<Row>, title: str, about: str, on: bool, move act: Act) {
+    rows.push(Row.Toggle { title: title.clone(), note: about.clone(), on, act })
+}
+
+pub fn link(mut rows: Vec<Row>, title: str, about: str, glyph: str, move act: Act) {
+    rows.push(Row.Link { title: title.clone(), note: about.clone(), glyph: glyph.clone(), act })
+}
+
+pub fn button_row(mut rows: Vec<Row>, title: str, about: str, label: str, move act: Act) {
+    rows.push(Row.Button { title: title.clone(), note: about.clone(), label: label.clone(), act })
+}
+
+pub fn info(mut rows: Vec<Row>, title: str, value: str) {
+    rows.push(Row.Info { title: title.clone(), value: value.clone() })
+}
+
+pub fn input(mut rows: Vec<Row>, title: str, about: str, key: str, hint: str, label: str, move act: Act) {
+    rows.push(Row.Input { title: title.clone(), note: about.clone(), key: key.clone(), hint: hint.clone(), label: label.clone(), act })
+}
+
+/// One choice of a list row, ticked when it is the current one.
+pub fn choice(mut choices: Vec<Choice>, label: str, on: bool, move act: Act) {
+    choices.push(Choice { label: label.clone(), note: "", on, act })
+}
+
+/// A list row whose shown value is the label of the ticked choice.
+pub fn pick(mut rows: Vec<Row>, title: str, about: str, move choices: Vec<Choice>) {
+    let value = ""
+    for i in 0..choices.len() {
+        if choices[i].on && value.is_empty() { value = choices[i].label.clone() }
+    }
+    rows.push(Row.Pick { title: title.clone(), note: about.clone(), value, choices, keep: false })
+}
+
+/// A list row whose stored values are words: `values[i]` is shown as `labels[i]`.
+pub fn pick_key(mut rows: Vec<Row>, title: str, about: str, method: str, key: str, current: str, values: Vec<str>, labels: Vec<str>) {
+    let choices: Vec<Choice> = []
+    for i in 0..values.len() {
+        let label = if i < labels.len() { labels[i].clone() } else { values[i].clone() }
+        choice(mut choices, label, values[i] == current, act_set(method, key, quoted(values[i])))
+    }
+    pick(mut rows, title, about, move choices)
+}
+
+/// A switch stored under `key` of a `{key, value}` method.
+pub fn key_toggle(mut rows: Vec<Row>, title: str, about: str, method: str, key: str, on: bool) {
+    toggle(mut rows, title, about, on, act_set(method, key, "${!on}"))
+}
+
+/// A switch whose method takes `{"enabled": bool}`.
+pub fn enabled_toggle(mut rows: Vec<Row>, title: str, about: str, method: str, on: bool) {
+    toggle(mut rows, title, about, on, act_call(method, obj("enabled", "${!on}")))
+}
+
+/// A number as short text: "2", "1.25".
+pub fn number_text(value: f64) -> str {
+    let hundredths = (std.f64.abs(value) * 100.0 + 0.5).to_u64()
+    let sign = if value < 0.0 && hundredths > 0u64 { "-" } else { "" }
+    let whole = hundredths / 100u64
+    let part = hundredths % 100u64
+    if part == 0u64 { "$sign$whole" }
+    else if part % 10u64 == 0u64 { "$sign$whole.${part / 10u64}" }
+    else if part < 10u64 { "$sign$whole.0$part" }
+    else { "$sign$whole.$part" }
+}
+
+/// A number row sent as `{key, value}`; each click moves it by `step` inside `low..high`.
+pub fn key_step(mut rows: Vec<Row>, title: str, about: str, method: str, key: str, value: f64, low: f64, high: f64, step: f64, suffix: str) {
+    let down = if value - step >= low - 0.001 { act_set(method, key, number_text(value - step)) } else { Act.Nothing }
+    let up = if value + step <= high + 0.001 { act_set(method, key, number_text(value + step)) } else { Act.Nothing }
+    rows.push(Row.Step { title: title.clone(), note: about.clone(), value: "${number_text(value)}$suffix", down, up })
+}
+
+const ROW_PAD: f32 = 22.0
+
+fn words(mut v: ui.View<Msg>, title: str, about: str, width: f32) {
+    let head = type_style(mut v, 17.0, FACE_STRONG, TEXT)
+    v.col("words", ui.Box { w: .Fixed { pt: width }, gap: 6.0 }) { mut v =>
+        v.text("t", shorten(title, (width / 9.5).to_u64()), head)
+        if !about.is_empty() {
+            paragraph(mut v, "n", about, (width / 7.6).to_u64(), 5u64, 14.0, MUTED)
+        }
+    }
+}
+
+fn switch_mark(mut v: ui.View<Msg>, on: bool, live: bool) {
+    let track = fill_style(mut v, rgb(if on { ACCENT } else { 0x2A2F33u32 }), 16.0)
+    v.row("switch", ui.Box { w: .Fixed { pt: 56.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: if on { .End } else { .Start }, pad: ui.Insets.all(5.0), style: track }) { mut v =>
+        let knob = fill_style(mut v, rgb(if !live { 0x55585Cu32 } else if on { ON_ACCENT } else { MUTED }), 11.0)
+        v.col("knob", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, style: knob }) { mut v => gap(mut v, "k", 0.0) }
+    }
+}
+
+pub fn small_button(mut v: ui.View<Msg>, key: str, label: str, width: f32, live: bool, move msg: Msg) {
+    let surface = v.style(ui.Style {
+        bg: .Some(rgb(RAISED)), hover_bg: .Some(rgb(if live { 0x3A3A3Au32 } else { RAISED })), corners: .Capsule,
+    })
+    let ink = type_style(mut v, 14.0, FACE_STRONG, if live { TEXT } else { 0x5C6065u32 })
+    v.col(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center, style: surface }) { mut v =>
+        if live { v.on_click(move msg) }
+        v.text("label", label, ink)
+    }
+}
+
+fn click(act: Act) -> Msg { Msg.Extra(ExtraMsg.Do(act.clone())) }
+
+fn draw_row(mut v: ui.View<Msg>, s: State, ix: u64, row: Row, width: f32) {
+    let hover = v.style(ui.Style { hover_bg: .Some(rgb(0x232323u32)), radius: 20.0 })
+    let plain = ui.StyleId.none()
+    let clickable = row is .Link || row is .LinkSwitch || row is .Pick || (row is .Toggle { on: _, act, .. } && !(act is .Nothing))
+    let shape = ui.Box {
+        w: .Fixed { pt: width }, min_h: 74.0, gap: 14.0, align: .Center,
+        pad: ui.Insets.xy(ROW_PAD, 15.0), style: if clickable { hover } else { plain },
+    }
+    let inner = width - 2.0 * ROW_PAD
+    if row is .Input { draw_input(mut v, s, ix, row, width); return }
+    v.row_at("row", ix, shape) { mut v =>
+        match row {
+            .Toggle { title, note, on, act } => {
+                if !(act is .Nothing) { v.on_click(click(act)) }
+                words(mut v, title, note, inner - 72.0)
+                v.space()
+                switch_mark(mut v, on, !(act is .Nothing))
+            },
+            .Link { title, note, glyph, act } => {
+                v.on_click(click(act))
+                if !glyph.is_empty() {
+                    let tile = fill_style(mut v, rgb(0x383838u32), 10.0)
+                    v.col("tile", ui.Box { w: .Fixed { pt: 46.0 }, h: .Fixed { pt: 46.0 }, align: .Center, justify: .Center, style: tile }) { mut v =>
+                        icon(mut v, "g", glyph, 20.0, TEXT)
+                    }
+                }
+                words(mut v, title, note, inner - 110.0)
+                v.space()
+                icon(mut v, "go", ICON_NEXT, 13.0, MUTED)
+            },
+            .LinkSwitch { title, note, glyph, on, flip, act } => {
+                v.on_click(click(act))
+                if !glyph.is_empty() {
+                    let tile = fill_style(mut v, rgb(0x383838u32), 10.0)
+                    v.col("tile", ui.Box { w: .Fixed { pt: 46.0 }, h: .Fixed { pt: 46.0 }, align: .Center, justify: .Center, style: tile }) { mut v =>
+                        icon(mut v, "g", glyph, 20.0, TEXT)
+                    }
+                }
+                words(mut v, title, note, inner - 150.0)
+                v.space()
+                v.col("flip", ui.Box { w: .Hug }) { mut v =>
+                    v.on_click(click(flip))
+                    switch_mark(mut v, on, true)
+                }
+            },
+            .Pick { title, note, value, .. } => {
+                v.on_click(click(Act.Pick(title.clone())))
+                words(mut v, title, note, inner - 240.0)
+                v.space()
+                let shown = type_style(mut v, 15.0, FACE_STRONG, SUBTLE)
+                v.text("value", shorten(value, 24u64), shown)
+                icon(mut v, "go", ICON_NEXT, 13.0, MUTED)
+            },
+            .Step { title, note, value, down, up } => {
+                words(mut v, title, note, inner - 220.0)
+                v.space()
+                small_button(mut v, "down", "−", 40.0, !(down is .Nothing), click(down))
+                let shown = type_style(mut v, 15.0, FACE_STRONG, TEXT)
+                v.col("value", ui.Box { w: .Fixed { pt: 84.0 }, align: .Center }) { mut v => v.text("t", value, shown) }
+                small_button(mut v, "up", "+", 40.0, !(up is .Nothing), click(up))
+            },
+            .Button { title, note, label, act } => {
+                words(mut v, title, note, inner - 180.0)
+                v.space()
+                let wide = std.num.clamp(label.len().to_f32() * 9.0 + 32.0, 80.0, 170.0)
+                small_button(mut v, "button", label, wide, !(act is .Nothing), click(act))
+            },
+            .Info { title, value } => {
+                let head = type_style(mut v, 17.0, FACE_STRONG, TEXT)
+                v.text("t", title, head)
+                v.space()
+                let shown = type_style(mut v, 15.0, FACE_TEXT, SUBTLE)
+                v.text("v", shorten(value, 56u64), shown)
+            },
+            _ => {},
+        }
+    }
+}
+
+fn draw_input(mut v: ui.View<Msg>, s: State, ix: u64, row: Row, width: f32) {
+    let .Input { title, note, key, hint, label, act } = row else { return }
+    let inner = width - 2.0 * ROW_PAD
+    v.col_at("row", ix, ui.Box { w: .Fixed { pt: width }, gap: 12.0, pad: ui.Insets.xy(ROW_PAD, 15.0) }) { mut v =>
+        words(mut v, title, note, inner)
+        v.row("line", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            let field = v.style(ui.Style {
+                font: ui.Font.sized(15.0, FACE_TEXT), color: .Some(rgb(TEXT)), bg: .Some(rgb(0x101012u32)),
+                border: .Some(rgb(0x3A3F44u32)), border_w: 1.0, radius: 10.0, pad: ui.Insets.xy(14.0, 11.0),
+            })
+            let typed = s.x.drafts.lookup(key.clone()) ?? ""
+            let name = key.clone()
+            v.field("field", hint, typed, ui.FieldSpec { w: .Fixed { pt: if act is .Nothing { inner } else { inner - 122.0 } }, h: .Fixed { pt: 44.0 }, style: field },
+                { move text => Msg.Extra(ExtraMsg.Draft { key: name.clone(), text }) })
+            // Part of a longer form: the last field carries the button.
+            if !(act is .Nothing) { small_button(mut v, "save", label, 110.0, !typed.trim().is_empty(), click(act)) }
+        }
+    }
+}
+
+fn starts_card(row: Row) -> bool { row is .Head || row is .Note }
+
+/// Lays the rows out as labelled cards, `width` wide.
+pub fn draw_rows(mut v: ui.View<Msg>, s: State, rows: Vec<Row>, width: f32) {
+    let card = fill_style(mut v, rgb(SURFACE), 24.0)
+    let label = type_style(mut v, 14.0, FACE_HEAVY, MUTED)
+    loop (at: u64 = 0u64) {
+        if at >= rows.len() { break }
+        if starts_card(rows[at]) {
+            match rows[at] {
+                .Head(text) => { v.col_at("head", at, ui.Box {}) { mut v => v.text("t", text, label) } },
+                .Note(text) => {
+                    v.col_at("note", at, ui.Box { pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                        paragraph(mut v, "n", text, (width / 7.6).to_u64(), 12u64, 14.0, MUTED)
+                    }
+                },
+                _ => {},
+            }
+            continue(at + 1u64)
+        }
+        let end = at
+        while end < rows.len() && !starts_card(rows[end]) { end += 1u64 }
+        v.col_at("card", at, ui.Box { style: card }) { mut v =>
+            for i in at..end { draw_row(mut v, s, i, rows[i], width) }
+        }
+        continue(end)
+    }
+}
+
+/// The list of choices over the page.
+pub fn draw_choices(mut v: ui.View<Msg>, title: str, choices: Vec<Choice>) {
+    let shade = v.style(ui.Style { bg: .Some(rgba(0x000000u32, 0.7)), overlay: true })
+    let tall = v.vp().h
+    v.col("shade", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+        v.on_click(Msg.Extra(ExtraMsg.Close))
+        let card = v.style(ui.Style { bg: .Some(rgb(0x1E1E20u32)), radius: 22.0, border: .Some(rgb(LINE)), border_w: 1.0 })
+        v.col("card", ui.Box { w: .Fixed { pt: 460.0 }, gap: 8.0, pad: ui.Insets.all(18.0), style: card }) { mut v =>
+            v.on_click(Msg.Nothing)
+            let head = type_style(mut v, 21.0, FACE_HEAVY, TEXT)
+            v.text("title", shorten(title, 36u64), head)
+            let fits = choices.len().to_f32() * 48.0
+            let room = std.num.min(fits, tall - 220.0)
+            v.scroll("list", ui.Box { h: .Fixed { pt: room } }) { mut v =>
+                for i in 0..choices.len() {
+                    let line = v.style(ui.Style {
+                        bg: .Some(if choices[i].on { rgb(0x303033u32) } else { rgba(0x000000u32, 0.0) }),
+                        hover_bg: .Some(rgb(0x2A2A2Du32)), radius: 12.0,
+                    })
+                    v.row_at("choice", i, ui.Box { h: .Fixed { pt: 48.0 }, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: line }) { mut v =>
+                        v.on_click(click(choices[i].act))
+                        let text = type_style(mut v, 15.0, FACE_STRONG, TEXT)
+                        v.text("l", shorten(choices[i].label, 46u64), text)
+                        v.space()
+                        if choices[i].on { icon(mut v, "on", ICON_CHECK, 14.0, TEXT) }
+                    }
+                }
+            }
+            v.row("end", ui.Box { justify: .End }) { mut v =>
+                small_button(mut v, "done", "Done", 90.0, true, Msg.Extra(ExtraMsg.Close))
+            }
+        }
+    }
+}

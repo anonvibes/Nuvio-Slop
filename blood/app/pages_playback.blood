@@ -1,0 +1,445 @@
+namespace nuvioapp
+
+// Settings > Playback and Data Saver.
+
+const PB: str = "playbackSettings.set"
+
+fn pb_toggle(mut rows: Vec<Row>, p: std.json.Value, title: str, about: str, key: str, fallback: bool) {
+    key_toggle(mut rows, title, about, PB, key, jbool_or(p, key, fallback))
+}
+
+fn language_name(code: str) -> str {
+    let codes = ["af", "sq", "am", "ar", "hy", "az", "eu", "be", "bn", "bs", "bg", "my", "ca", "zh", "zh-CN", "zh-TW", "hr", "cs", "da", "nl", "en", "et", "tl", "fi", "fr", "gl", "ka", "de", "el", "gu", "he", "hi", "hu", "is", "id", "ga", "it", "ja", "kn", "kk", "km", "ko", "lo", "lv", "lt", "mk", "ms", "ml", "mt", "mr", "mn", "ne", "no", "fa", "pl", "pt", "pt-PT", "pt-BR", "pa", "ro", "ru", "sr", "si", "sk", "sl", "es", "es-419", "sw", "sv", "ta", "te", "th", "tr", "uk", "ur", "uz", "vi", "cy", "zu"]
+    let names = ["Afrikaans", "Albanian", "Amharic", "Arabic", "Armenian", "Azerbaijani", "Basque", "Belarusian", "Bangla", "Bosnian", "Bulgarian", "Burmese", "Catalan", "Chinese", "Chinese (China)", "Chinese (Taiwan)", "Croatian", "Czech", "Danish", "Dutch", "English", "Estonian", "Filipino", "Finnish", "French", "Galician", "Georgian", "German", "Greek", "Gujarati", "Hebrew", "Hindi", "Hungarian", "Icelandic", "Indonesian", "Irish", "Italian", "Japanese", "Kannada", "Kazakh", "Khmer", "Korean", "Lao", "Latvian", "Lithuanian", "Macedonian", "Malay", "Malayalam", "Maltese", "Marathi", "Mongolian", "Nepali", "Norwegian", "Persian", "Polish", "Portuguese", "Portuguese (Portugal)", "Portuguese (Brazil)", "Punjabi", "Romanian", "Russian", "Serbian", "Sinhala", "Slovak", "Slovenian", "Spanish", "Spanish (Latin America)", "Swahili", "Swedish", "Tamil", "Telugu", "Thai", "Turkish", "Ukrainian", "Urdu", "Uzbek", "Vietnamese", "Welsh", "Zulu"]
+    if code.is_empty() || code == "none" { return "None" }
+    if code == "default" { return "Default" }
+    if code == "device" { return "Device language" }
+    if code == "original" { return "Original" }
+    if code == "forced" { return "Forced" }
+    for i in 0..codes.len() {
+        if codes[i] == code && i < names.len() { return names[i].clone() }
+    }
+    code.clone()
+}
+
+/// A language row: the fixed answers first ("" is "None"), then every language.
+fn language_row(mut rows: Vec<Row>, p: std.json.Value, title: str, key: str, first: Vec<str>) {
+    let current = json_str(p, key)
+    let choices: Vec<Choice> = []
+    let codes = jstrs(p, "availableLanguages")
+    for i in 0..first.len() {
+        let value = if first[i].is_empty() { "null" } else { quoted(first[i]) }
+        choice(mut choices, language_name(first[i]), current == first[i], act_set(PB, key, value))
+    }
+    for i in 0..codes.len() {
+        choice(mut choices, language_name(codes[i]), current == codes[i], act_set(PB, key, quoted(codes[i])))
+    }
+    pick(mut rows, title, "", move choices)
+}
+
+/// The whole subtitle style with one field changed; `value` is JSON.
+fn style_act(style: std.json.Value, key: str, value: str) -> Act {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{")
+    let keys = ["textColor", "backgroundColor", "outlineColor", "outlineEnabled", "outlineWidth", "bold", "fontSizeSp", "bottomOffset", "stripSdh", "useForcedSubtitles", "showOnlyPreferredLanguages", "fontId", "backgroundRadius", "shadowEnabled", "shadowOpacity", "shadowSize"]
+    let count: u64 = 0u64
+    let replaced = false
+    for i in 0..keys.len() {
+        let stored = ""
+        if keys[i] == key { stored = value.clone(); replaced = true }
+        else if style.get_view(keys[i]) is .Some(v) { stored = v.to_owned().encode() }
+        if stored.is_empty() { continue }
+        if count > 0u64 { out.push_str(",") }
+        out.push_str("${quoted(keys[i])}:$stored")
+        count += 1u64
+    }
+    if !replaced {
+        if count > 0u64 { out.push_str(",") }
+        out.push_str("${quoted(key)}:$value")
+    }
+    out.push_str("}")
+    act_set(PB, "subtitleStyle", out.to_str() ?? "{}")
+}
+
+fn style_toggle(mut rows: Vec<Row>, style: std.json.Value, title: str, about: str, key: str) {
+    let on = json_bool(style, key)
+    toggle(mut rows, title, about, on, style_act(style, key, "${!on}"))
+}
+
+fn style_step(mut rows: Vec<Row>, style: std.json.Value, title: str, key: str, fallback: f64, low: f64, high: f64, step: f64, suffix: str) {
+    let value = jnum(style, key, fallback)
+    let down = if value - step >= low - 0.001 { style_act(style, key, number_text(value - step)) } else { Act.Nothing }
+    let up = if value + step <= high + 0.001 { style_act(style, key, number_text(value + step)) } else { Act.Nothing }
+    rows.push(Row.Step { title: title.clone(), note: "", value: "${number_text(value)}$suffix", down, up })
+}
+
+fn style_color(mut rows: Vec<Row>, style: std.json.Value, title: str, key: str, values: Vec<str>, names: Vec<str>) {
+    let current = json_str(style, key)
+    let choices: Vec<Choice> = []
+    for i in 0..values.len() {
+        choice(mut choices, names[i], std.text.eq_ignore_ascii_case(current, values[i]), style_act(style, key, quoted(values[i])))
+    }
+    rows.push(Row.Pick {
+        title: title.clone(), note: "", value: current_name(current, values, names), choices: move choices, keep: false,
+    })
+}
+
+fn current_name(current: str, values: Vec<str>, names: Vec<str>) -> str {
+    for i in 0..values.len() {
+        if std.text.eq_ignore_ascii_case(current, values[i]) { return names[i].clone() }
+    }
+    current.clone()
+}
+
+/// A list of names switched on and off, kept as one setting.
+fn name_toggles(mut rows: Vec<Row>, p: std.json.Value, key: str, names: Vec<str>) {
+    let chosen = jstrs(p, key)
+    for i in 0..names.len() {
+        let on = chosen.contains(names[i])
+        let list = std.bytes.Bytes.new()
+        list.push_str("[")
+        let count: u64 = 0u64
+        for j in 0..chosen.len() {
+            if chosen[j] == names[i] { continue }
+            if count > 0u64 { list.push_str(",") }
+            list.push_str(quoted(chosen[j]))
+            count += 1u64
+        }
+        if !on {
+            if count > 0u64 { list.push_str(",") }
+            list.push_str(quoted(names[i]))
+        }
+        list.push_str("]")
+        toggle(mut rows, names[i], "", on, act_set(PB, key, list.to_str() ?? "[]"))
+    }
+}
+
+pub fn rows_playback(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let p = s.topic("playbackSettings")
+    if p.is_null() { note(mut rows, "Loading settings…"); return rows }
+    let style = jsub(p, "subtitleStyle")
+
+    head(mut rows, "PLAYER")
+    let hold = jbool_or(p, "holdToSpeedEnabled", true)
+    pb_toggle(mut rows, p, "Hold to speed", "Hold the player speed gesture to temporarily speed up playback.", "holdToSpeedEnabled", true)
+    if hold { key_step(mut rows, "Hold playback speed", "", PB, "holdToSpeedValue", jnum(p, "holdToSpeedValue", 2.0), 1.0, 4.0, 0.25, "×") }
+    pb_toggle(mut rows, p, "Loading Overlay", "Show loading screen until first video frame appears.", "showLoadingOverlay", true)
+    pb_toggle(mut rows, p, "Show loading status", "Display step-by-step progress while the player is initializing.", "showPlayerLoadingStatus", true)
+    pb_toggle(mut rows, p, "Pause Overlay", "Show details overlay after 5 seconds while paused.", "pauseOverlayEnabled", true)
+    pb_toggle(mut rows, p, "Seek bar previews", "Show a picture when you rest the pointer on the timeline (Windows).", "seekPreviewEnabled", true)
+    let seekr = json_bool(p, "seekrApiKeyConfigured")
+    input(mut rows, "Seekr API key", "Optional, for faster previews: get a free key at seekr.tv. Seekr sees which title you are watching.${if seekr { " A key is saved." } else { "" }}", "seekr", "Seekr API key", "Save",
+        Act.Save { key: "seekr", method: PB, before: "{\"key\":\"seekrApiKey\",\"value\":", after: "}" })
+    pb_toggle(mut rows, p, "Content Warnings", "Show parental guidance overlay when playback starts.", "showParentalGuide", true)
+
+    head(mut rows, "EXTERNAL PLAYER")
+    let players = jlist(p, "externalPlayers")
+    let external = json_bool(p, "externalPlayerEnabled")
+    toggle(mut rows, "Use an external player", if players.is_empty() { "No player was found. Choose a program first." } else { "Media-server titles still use the built-in player. Continue Watching follows mpv and VLC only." }, external,
+        if players.is_empty() { Act.Nothing } else { act_set(PB, "externalPlayerEnabled", "${!external}") })
+    if !players.is_empty() {
+        let selected = json_str(p, "externalPlayerId")
+        let choices: Vec<Choice> = []
+        for i in 0..players.len() {
+            let id = json_str(players[i], "id")
+            choice(mut choices, json_str(players[i], "name"), id == selected, act_set(PB, "externalPlayerId", quoted(id)))
+        }
+        pick(mut rows, "Player", "", move choices)
+    }
+    button_row(mut rows, "Choose another program", "Pick its .exe file. The window may take a moment to appear.", "Choose", act_call("playbackSettings.chooseExternalPlayer", "{}"))
+    if external { pb_toggle(mut rows, p, "Send subtitles to the player", "Download subtitles in your preferred languages and pass them on.", "externalPlayerForwardSubtitles", false) }
+
+    head(mut rows, "SUBTITLE AND AUDIO")
+    language_row(mut rows, p, "Preferred Audio Language", "preferredAudioLanguage", ["default", "device", "original"])
+    language_row(mut rows, p, "Secondary Audio Language", "secondaryPreferredAudioLanguage", ["", "original"])
+    language_row(mut rows, p, "Preferred Language", "preferredSubtitleLanguage", ["none", "device", "forced"])
+    language_row(mut rows, p, "Secondary Preferred Language", "secondaryPreferredSubtitleLanguage", ["", "forced"])
+    style_toggle(mut rows, style, "Strip SDH Subtitles", "Hide sound descriptions and speaker labels from text subtitles.", "stripSdh")
+    style_toggle(mut rows, style, "Use Forced Subtitles", "Prefer forced subtitles when audio matches the subtitle language; if unavailable, select nothing.", "useForcedSubtitles")
+    style_toggle(mut rows, style, "Show Only Preferred Languages", "Only show subtitles matching your preferred subtitle languages.", "showOnlyPreferredLanguages")
+
+    head(mut rows, "SUBTITLE AUTO SYNC")
+    let auto = jsub(p, "subtitleAutoSync")
+    let preferred = json_str(p, "preferredSubtitleLanguage")
+    let available = !preferred.is_empty() && preferred != "none" && preferred != "forced"
+    let auto_on = json_bool(auto, "enabled")
+    toggle(mut rows, "Subtitle auto sync", "Align external subtitles to the video. Choose a preferred subtitle language to enable this.", auto_on,
+        if available { act_set(PB, "subtitleAutoSyncEnabled", "${!auto_on}") } else { Act.Nothing })
+    if auto_on {
+        key_toggle(mut rows, "Thorough subtitle search", "Keep searching for a stronger match. Turn off to stop at the first reliable match.", PB, "subtitleAutoSyncAggressiveMode", json_bool(auto, "aggressiveMode"))
+        let tolerance = jint(auto, "toleranceMs", 0i64)
+        let choices: Vec<Choice> = []
+        for i in 0i64..6i64 {
+            let ms = i * 100i64
+            choice(mut choices, if ms == 0i64 { "Off" } else { "$ms ms" }, ms == tolerance, act_set(PB, "subtitleAutoSyncToleranceMs", "$ms"))
+        }
+        pick(mut rows, "Auto Sync Tolerance", "Keep the original subtitle timing when the sync would move it by no more than this.", move choices)
+    }
+    let audio = jsub(p, "audioSync")
+    if !audio.is_null() {
+        let on = json_bool(audio, "enabled")
+        toggle(mut rows, "Sync subtitles to the audio", "When auto sync finds no reliable match, listen to the dialogue and time the subtitles to it. Needs Subtitle auto sync.", on,
+            if auto_on { act_set(PB, "audioSyncEnabled", "${!on}") } else { Act.Nothing })
+        if auto_on && on {
+            pick_key(mut rows, "Audio sampling", "Low uses up to about 75 MB of extra data per title; High usually about 150 MB.", PB, "audioSyncSamplingMode", json_str(audio, "samplingMode"), ["LOW", "HIGH"], ["Low", "High"])
+        }
+        let model = jsub(audio, "model")
+        let downloaded = json_bool(model, "downloaded")
+        let downloading = json_bool(model, "downloading")
+        if json_bool(model, "supported") && ((auto_on && on) || downloaded || downloading) {
+            let status = if downloading { "Downloading… ${jint(model, "percent", 0i64)}%" } else if downloaded { "Downloaded. If playback struggles, delete it: syncing still works without it." }
+                else if json_bool(model, "failed") { "The download failed. You can try again." } else { "Optional. Recognises English speech, for faster and more accurate syncing." }
+            let action = if downloading { "cancel" } else if downloaded { "delete" } else { "download" }
+            button_row(mut rows, "English speech model (${jint(model, "sizeMb", 0i64)} MB download)", status, if downloading { "Cancel" } else if downloaded { "Delete" } else { "Download" },
+                act_call("playbackSettings.speechModel", obj("action", quoted(action))))
+        }
+    }
+
+    head(mut rows, "SUBTITLE RENDERING")
+    let font = json_str(style, "fontId")
+    let fonts: Vec<Choice> = []
+    let font_values = ["default", "sans", "serif", "mono"]
+    let font_labels = ["Default", "Sans serif", "Serif", "Monospace"]
+    for i in 0..font_values.len() {
+        let on = font == font_values[i] || (font.is_empty() && i == 0u64)
+        choice(mut fonts, font_labels[i], on, style_act(style, "fontId", quoted(font_values[i])))
+    }
+    pick(mut rows, "Subtitle font", "", move fonts)
+    style_step(mut rows, style, "Background roundness", "backgroundRadius", 0.0, 0.0, 24.0, 1.0, "")
+    style_toggle(mut rows, style, "Subtitle shadow", "", "shadowEnabled")
+    if json_bool(style, "shadowEnabled") {
+        style_step(mut rows, style, "Shadow opacity", "shadowOpacity", 75.0, 0.0, 100.0, 5.0, "%")
+        style_step(mut rows, style, "Shadow size", "shadowSize", 2.0, 1.0, 8.0, 1.0, "")
+    }
+    style_color(mut rows, style, "Text color", "textColor",
+        ["#FFFFFFFF", "#FFFFD700", "#FF00E5FF", "#FFFF5C5C", "#FF00FF88", "#FF9B59B6", "#FFF97316", "#FF22C55E", "#FF3B82F6", "#FF000000"],
+        ["White", "Gold", "Cyan", "Red", "Mint", "Purple", "Orange", "Green", "Blue", "Black"])
+    style_color(mut rows, style, "Background color", "backgroundColor",
+        ["#00000000", "#8C000000", "#B8111827", "#AD7F1D1D", "#AD064E3B", "#AD1E3A8A"],
+        ["Transparent", "Black", "Slate", "Red", "Green", "Blue"])
+    style_step(mut rows, style, "Subtitle size", "fontSizeSp", 18.0, 6.0, 40.0, 2.0, "sp")
+    style_step(mut rows, style, "Vertical offset", "bottomOffset", 20.0, 0.0, 200.0, 5.0, "dp")
+    style_toggle(mut rows, style, "Bold subtitles", "", "bold")
+    style_toggle(mut rows, style, "Subtitle outline", "", "outlineEnabled")
+    if json_bool(style, "outlineEnabled") {
+        style_color(mut rows, style, "Outline color", "outlineColor",
+            ["#FF000000", "#FFFFFFFF", "#FFFFD700", "#FF00E5FF", "#FFFF5C5C", "#FF3B82F6"],
+            ["Black", "White", "Gold", "Cyan", "Red", "Blue"])
+        style_step(mut rows, style, "Outline width", "outlineWidth", 1.0, 1.0, 5.0, 1.0, "")
+    }
+    pb_toggle(mut rows, p, "Use libass for ASS/SSA subtitles", "Experimental: advanced ASS/SSA rendering (styles, positioning, animations).", "useLibass", false)
+
+    head(mut rows, "STREAM SELECTION")
+    pb_toggle(mut rows, p, "Reuse the last stream link", "", "streamReuseLastLinkEnabled", false)
+    if json_bool(p, "streamReuseLastLinkEnabled") {
+        pick_key(mut rows, "Remember link for", "", PB, "streamReuseLastLinkCacheHours", "${jint(p, "streamReuseLastLinkCacheHours", 24i64)}",
+            ["1", "2", "3", "6", "12", "24", "48", "72", "168"], ["1 hour", "2 hours", "3 hours", "6 hours", "12 hours", "24 hours", "2 days", "3 days", "7 days"])
+    }
+
+    head(mut rows, "DATA SAVER")
+    link(mut rows, "Data Saver settings", "Resolution, data use and file types", "", Act.Page("data-saver"))
+
+    head(mut rows, "STREAM AUTO-PLAY")
+    let mode = json_str(p, "streamAutoPlayMode")
+    pick_key(mut rows, "Auto-play mode", "", PB, "streamAutoPlayMode", mode, ["MANUAL", "FIRST_STREAM", "REGEX_MATCH"], ["Manual selection", "First available stream", "Match a pattern"])
+    if mode != "MANUAL" {
+        let source = json_str(p, "streamAutoPlaySource")
+        pick_key(mut rows, "Stream sources", "", PB, "streamAutoPlaySource", source, ["ALL_SOURCES", "INSTALLED_ADDONS_ONLY", "ENABLED_PLUGINS_ONLY"], ["All sources", "Installed add-ons", "Enabled plugins"])
+        let waits = [0i64, 1i64, 2i64, 3i64, 4i64, 5i64, 6i64, 7i64, 8i64, 9i64, 10i64, 15i64, 20i64, 25i64, 30i64, 2147483647i64]
+        let now = jint(p, "streamAutoPlayTimeoutSeconds", 0i64)
+        let choices: Vec<Choice> = []
+        for i in 0..waits.len() {
+            let label = if waits[i] == 0i64 { "Instant" } else if waits[i] == 2147483647i64 { "Unlimited" } else { "${waits[i]}s" }
+            choice(mut choices, label, waits[i] == now, act_set(PB, "streamAutoPlayTimeoutSeconds", "${waits[i]}"))
+        }
+        pick(mut rows, "Stream wait timeout", "Wait time for addons before selecting.", move choices)
+    }
+    if mode == "REGEX_MATCH" {
+        input(mut rows, "Match pattern", "Now: ${json_str(p, "streamAutoPlayRegex")}", "regex", "720p|1080p", "Save",
+            Act.Save { key: "regex", method: PB, before: "{\"key\":\"streamAutoPlayRegex\",\"value\":", after: "}" })
+    }
+    if mode != "MANUAL" {
+        let fallback = json_bool(p, "streamAutoPlayFallbackOnFailure")
+        pb_toggle(mut rows, p, "Fallback to next matching source on failure", "If the auto-selected source fails or does not start in time, quietly try the next matching sources.", "streamAutoPlayFallbackOnFailure", false)
+        if fallback {
+            key_step(mut rows, "Sources to try on failure", "", PB, "streamAutoPlayFallbackMaxSources", jnum(p, "streamAutoPlayFallbackMaxSources", 3.0), 1.0, 10.0, 1.0, "")
+            key_step(mut rows, "Time for a source to start", "", PB, "streamAutoPlayFallbackStartupTimeoutSeconds", jnum(p, "streamAutoPlayFallbackStartupTimeoutSeconds", 15.0), 5.0, 45.0, 5.0, "s")
+        }
+        let source = json_str(p, "streamAutoPlaySource")
+        if source == "INSTALLED_ADDONS_ONLY" {
+            let names: Vec<str> = []
+            let addons = jlist(s.topic("addons"), "items")
+            for i in 0..addons.len() { names.push(json_str(addons[i], "name")) }
+            name_toggles(mut rows, p, "streamAutoPlaySelectedAddons", names)
+        }
+        if source == "ENABLED_PLUGINS_ONLY" {
+            let names: Vec<str> = []
+            let scrapers = jlist(s.topic("plugins"), "scrapers")
+            for i in 0..scrapers.len() {
+                if json_bool(scrapers[i], "enabled") { names.push(json_str(scrapers[i], "name")) }
+            }
+            name_toggles(mut rows, p, "streamAutoPlaySelectedPlugins", names)
+        }
+    }
+
+    head(mut rows, "DECODER")
+    let chapters = json_bool(p, "chaptersEnabled")
+    pb_toggle(mut rows, p, "Show chapters", "Read embedded chapters and show chapter navigation in the player.", "chaptersEnabled", true)
+    let titles = jbool_or(p, "chapterTitleEnabled", true)
+    toggle(mut rows, "Show Chapter Title", "Show the name of the current chapter above the progress bar.", titles,
+        if chapters { act_set(PB, "chapterTitleEnabled", "${!titles}") } else { Act.Nothing })
+    pick_key(mut rows, "Decoder Priority", "", PB, "decoderPriority", "${jint(p, "decoderPriority", 1i64)}", ["0", "1", "2"], ["Device decoders only", "Prefer device decoders", "Prefer app decoders (FFmpeg)"])
+
+    rows_skip(mut rows, p)
+
+    head(mut rows, "NEXT EPISODE")
+    let next = json_bool(p, "streamAutoPlayNextEpisodeEnabled")
+    pb_toggle(mut rows, p, "Auto-play Next Episode", "Start next episode automatically when prompt appears.", "streamAutoPlayNextEpisodeEnabled", false)
+    if mode == "MANUAL" && next {
+        pb_toggle(mut rows, p, "Fallback when binge group fails", "Auto-select first available stream if binge group is not found. When off, shows the stream picker instead.", "streamAutoPlayNextEpisodeFallbackEnabled", false)
+    }
+    if next {
+        pb_toggle(mut rows, p, "Are You Still Watching?", "Prompt after consecutive auto-played episodes.", "stillWatchingEnabled", false)
+        if json_bool(p, "stillWatchingEnabled") { key_step(mut rows, "Episode Threshold", "", PB, "stillWatchingEpisodeThreshold", jnum(p, "stillWatchingEpisodeThreshold", 3.0), 2.0, 6.0, 1.0, "") }
+    }
+    let binge = json_bool(p, "streamAutoPlayPreferBingeGroup")
+    pb_toggle(mut rows, p, "Prefer Binge Group (Next Episode)", "Try the same source profile first (same addon/quality group) before normal auto-play rules.", "streamAutoPlayPreferBingeGroup", false)
+    if binge { pb_toggle(mut rows, p, "Reuse Binge Group", "Remember and reuse the last binge group across sessions (Continue Watching, Details, etc.).", "streamAutoPlayReuseBingeGroup", false) }
+    pb_toggle(mut rows, p, "Preload Next Episode Sources", "Start searching for sources in the background before the next episode button appears.", "preloadNextEpisodeSources", false)
+    let threshold = json_str(p, "nextEpisodeThresholdMode")
+    pick_key(mut rows, "Next Episode Threshold Mode", "", PB, "nextEpisodeThresholdMode", threshold, ["PERCENTAGE", "MINUTES_BEFORE_END"], ["Percentage", "Minutes before end"])
+    if threshold == "PERCENTAGE" { key_step(mut rows, "Play next at", "", PB, "nextEpisodeThresholdPercent", jnum(p, "nextEpisodeThresholdPercent", 99.0), 97.0, 100.0, 0.5, "%") }
+    else { key_step(mut rows, "Play next before end", "", PB, "nextEpisodeThresholdMinutesBeforeEnd", jnum(p, "nextEpisodeThresholdMinutesBeforeEnd", 2.0), 0.0, 3.5, 0.5, "min") }
+    rows
+}
+
+fn rows_skip(mut rows: Vec<Row>, p: std.json.Value) {
+    head(mut rows, "SKIP SEGMENTS")
+    let skip = json_bool(p, "skipIntroEnabled")
+    pb_toggle(mut rows, p, "Skip Intro", "Use introdb.app to detect intros and recaps.", "skipIntroEnabled", false)
+    let chosen = jstrs(p, "autoSkipSegmentTypes")
+    let keys = ["INTRO", "RECAP", "OUTRO", "MOVIE_CREDITS"]
+    let labels = ["Intro / Opening", "Recap", "Outro / Ending", "End Credits"]
+    let choices: Vec<Choice> = []
+    let summary = ""
+    for i in 0..keys.len() {
+        let on = chosen.contains(keys[i])
+        if on {
+            if !summary.is_empty() { summary.push(", ") }
+            summary.push(labels[i])
+        }
+        choice(mut choices, labels[i], on, act_call("playbackSettings.setAutoSkipType", obj2("type", quoted(keys[i]), "enabled", "${!on}")))
+    }
+    if summary.is_empty() { summary = "Off" }
+    if skip { rows.push(Row.Pick { title: "Automatic Skipping", note: "", value: summary, choices: move choices, keep: true }) }
+    let anime = json_bool(p, "animeSkipEnabled")
+    pb_toggle(mut rows, p, "Anime Skip", "Also search AnimeSkip for skip timestamps (requires client ID).", "animeSkipEnabled", false)
+    let client = json_str(p, "animeSkipClientId")
+    if anime || !client.is_empty() {
+        skip_credential(mut rows, "AnimeSkip Client ID", "animeSkipClientId", !client.is_empty())
+    }
+    let submit = json_bool(p, "introSubmitEnabled")
+    pb_toggle(mut rows, p, "Enable Intro Submission", "Show a button to submit intro/outro timestamps to the community database.", "introSubmitEnabled", false)
+    let api = json_str(p, "introDbApiKey")
+    if submit || !api.is_empty() { skip_credential(mut rows, "IntroDB API Key", "introDbApiKey", !api.is_empty()) }
+}
+
+fn skip_credential(mut rows: Vec<Row>, title: str, key: str, saved: bool) {
+    input(mut rows, title, if saved { "Saved. Type a new one to replace it." } else { "Not set" }, key, title, "Save",
+        Act.Save { key: key.clone(), method: "playbackSettings.saveSkipCredential", before: "{\"key\":${quoted(key)},\"value\":", after: "}" })
+}
+
+fn resolution_name(tier: str) -> str {
+    if tier == "uhd_4k" { "4K" } else if tier == "fhd_1080" { "1080p" } else if tier == "hd_720" { "720p" } else { tier.clone() }
+}
+
+fn mbps(kbps: i64) -> str { "${number_text(kbps.to_f64() / 1000.0)} Mbps" }
+
+fn upper(text: str) -> str { std.text.ascii_upper_str(text) }
+
+/// The quality, file type and size rows Data Saver and the download filter share.
+fn filter_rows(mut rows: Vec<Row>, f: std.json.Value, prefix: str, targets: str, set_target: str) {
+    let resolutions = jstrs(f, "resolutions")
+    let max = json_str(f, "maxResolution")
+    let use_ = json_str(f, "dataUse")
+    let levels = jsub(f, "levelKbps")
+    head(mut rows, "QUALITY")
+    if !max.is_empty() && prefix == "dataSaver" {
+        let choices: Vec<Choice> = []
+        for i in 0..resolutions.len() {
+            choice(mut choices, resolution_name(resolutions[i]), resolutions[i] == max, act_call("dataSaver.setMaxResolution", obj("tier", quoted(upper(resolutions[i])))))
+        }
+        pick(mut rows, "Max resolution", "", move choices)
+    }
+    let presets: Vec<Choice> = []
+    let keys = ["low", "balanced", "high", "custom"]
+    let names = ["Low", "Balanced", "High", "Custom"]
+    for i in 0..keys.len() {
+        let rate = jint(levels, keys[i], 0i64)
+        let label = if rate > 0i64 { "${names[i]} (${mbps(rate)} at 1080p)" } else { names[i].clone() }
+        choice(mut presets, label, use_ == keys[i], act_call("$prefix.setDataUse", obj("preset", quoted(upper(keys[i])))))
+    }
+    pick(mut rows, "Data use", "", move presets)
+    if use_ == "custom" {
+        let current = jsub(f, targets)
+        let choices_by = jsub(f, "choicesKbps")
+        let started = prefix != "dataSaver"
+        for i in 0..resolutions.len() {
+            let tier = resolutions[i].clone()
+            if tier == max { started = true }
+            if !started { continue }
+            let value = jint(current, tier, 0i64)
+            let choices: Vec<Choice> = []
+            if choices_by.get_view(tier) is .Some(list) {
+                for k in 0..list.len() {
+                    if list.at_view(k) is .Some(item) {
+                        let rate = item.as_i64() ?? 0i64
+                        choice(mut choices, mbps(rate), rate == value, act_call(set_target, obj2("tier", quoted(upper(tier)), "kbps", "$rate")))
+                    }
+                }
+            }
+            pick(mut rows, "Target bitrate ${resolution_name(tier)}", "", move choices)
+        }
+    }
+}
+
+fn source_rows(mut rows: Vec<Row>, f: std.json.Value, method: str) {
+    let allowed = jstrs(f, "allowedSources")
+    let keys = ["webdl", "webrip", "hdtv", "dvd", "cam", "bluray", "remux"]
+    let names = ["WEB-DL", "WEBRip", "HDTV", "DVD", "Cam / TS", "Blu-ray", "Remux"]
+    head(mut rows, "ALLOWED FILE TYPES")
+    for i in 0..keys.len() {
+        let on = allowed.contains(keys[i])
+        toggle(mut rows, names[i], "", on, act_call(method, obj2("source", quoted(upper(keys[i])), "allowed", "${!on}")))
+    }
+}
+
+fn size_rows(mut rows: Vec<Row>, f: std.json.Value, prefix: str) {
+    let gb: i64 = 1073741824i64
+    let low = (jint(f, "minMaxSizeBytes", 3i64 * gb) + gb / 2i64) / gb
+    let high = (jint(f, "maxMaxSizeBytes", 20i64 * gb) + gb / 2i64) / gb
+    let now = std.num.clamp((jint(f, "maxSizeBytes", 15i64 * gb) + gb / 2i64) / gb, low, std.num.max(low, high))
+    let choices: Vec<Choice> = []
+    for size in low..high + 1i64 {
+        choice(mut choices, "$size GB", size == now, act_call("$prefix.setMaxSizeBytes", obj("bytes", "${size * gb}")))
+    }
+    head(mut rows, "MAXIMUM SIZE")
+    pick(mut rows, "Maximum file size", "", move choices)
+    enabled_toggle(mut rows, "Include files with no size", "Files that don't report a size are left out unless this is on.", "$prefix.setShowUnknownSize", json_bool(f, "showUnknownSizeStreams"))
+}
+
+pub fn rows_data_saver(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let f = s.topic("dataSaver")
+    if f.is_null() { note(mut rows, "Loading Data Saver…"); return rows }
+    head(mut rows, "")
+    enabled_toggle(mut rows, "Data Saver", "Auto-picks a good-sized stream, opens the streams list in Data Saver mode and stops trailers playing on their own.", "dataSaver.setEnabled", json_bool(f, "enabled"))
+    filter_rows(mut rows, f, "dataSaver", "targetsKbps", "dataSaver.setTargetKbps")
+    note(mut rows, "Data Saver filters the streams list down to smaller, download-friendly files. Customize what counts as data-friendly below.")
+    source_rows(mut rows, f, "dataSaver.setSourceAllowed")
+    size_rows(mut rows, f, "dataSaver")
+    head(mut rows, "")
+    button_row(mut rows, "Reset to defaults", "Restore the 1080p, low data use, WEB-DL / WEBRip defaults.", "Reset", act_call("dataSaver.reset", "{}"))
+    rows
+}

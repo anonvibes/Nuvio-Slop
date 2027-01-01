@@ -76,3 +76,5 @@ pub fn font_set(folder: str) -> ui.app.FontSet {
     fonts.add(FACE_ICON, "Segoe Fluent Icons")
     fonts
 }
+
+pub const ICON_CALENDAR: str = "\u{E787}"

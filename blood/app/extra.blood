@@ -1,0 +1,341 @@
+namespace nuvioapp
+
+// State and messages of the screens added after the first version: every settings page, the
+// library's other tabs, Discover, Random title, the calendar and downloads.
+
+pub struct Extra {
+    /// The latest answer for each topic or `*.snapshot` call.
+    data: Map<str, std.json.Value>
+    /// Open settings sub-page, "" for the list of the chosen category.
+    page: str
+    /// Title of the settings row whose choices are on screen.
+    picker: str
+    /// What is typed into a settings field, by field key.
+    drafts: Map<str, str>
+    /// Snapshot calls that have not been answered: request id -> topic.
+    asked: Map<str, str>
+    /// Changes that have not been answered.
+    changes: Set<str>
+    library_tab: u64
+    /// Month offset from today on the calendar and the open day (1-31, 0 for none).
+    month: i64
+    day: u64
+}
+
+pub enum ExtraMsg {
+    Do(Act)
+    Draft { key: str, text: str }
+    Close
+    Back
+    LibraryTab(u64)
+    Month(bool)
+    Day(u64)
+}
+
+/// What a click on one of these screens does.
+pub enum Act {
+    Nothing
+    Call { method: str, params: str }
+    /// Sends `before + quoted(draft of key) + after` and empties the field.
+    Save { key: str, method: str, before: str, after: str }
+    /// Like `Call`, but the answer is kept under `into`.
+    Fetch { method: str, params: str, into: str }
+    /// Sends `{fixed, name: draft of key, ...}` from several fields and empties them.
+    Submit { method: str, fixed: str, names: Vec<str>, keys: Vec<str> }
+    Page(str)
+    Show(Screen)
+    Category(u64)
+    Pick(str)
+    /// Opens a title page.
+    Title { kind: str, id: str }
+}
+
+pub fn Extra.new() -> Extra {
+    Extra {
+        data: Map.new(), page: "", picker: "", drafts: Map.new(), asked: Map.new(),
+        changes: Set.new(), library_tab: 0u64, month: 0i64, day: 0u64,
+    }
+}
+
+// Reading the stored answers.
+
+fn null_value() -> std.json.Value {
+    std.json.Value.parse("null") catch { std.json.Bad { .. } => std.json.Value.from_u64(0u64) }
+}
+
+/// The answer stored for `topic`, null when there is none yet.
+pub fn State.topic(s: State, topic: str) -> std.json.Value {
+    match s.x.data.get_view(topic) {
+        .Some(v) => v.to_owned(),
+        .None => null_value(),
+    }
+}
+
+pub fn jsub(v: std.json.Value, key: str) -> std.json.Value {
+    match v.get_view(key) {
+        .Some(x) => x.to_owned(),
+        .None => null_value(),
+    }
+}
+
+pub fn jlist(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let .Some(list) = v.get_view(key) else { return out }
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(item) { out.push(item.to_owned()) }
+    }
+    out
+}
+
+pub fn jstrs(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(list) = v.get_view(key) else { return out }
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(item) { out.push(item.as_str() ?? "") }
+    }
+    out
+}
+
+pub fn jbool_or(v: std.json.Value, key: str, fallback: bool) -> bool {
+    match v.get_view(key) {
+        .Some(x) => x.as_bool() ?? fallback,
+        .None => fallback,
+    }
+}
+
+pub fn jnum(v: std.json.Value, key: str, fallback: f64) -> f64 {
+    match v.get_view(key) {
+        .Some(x) => x.as_f64() ?? fallback,
+        .None => fallback,
+    }
+}
+
+pub fn jint(v: std.json.Value, key: str, fallback: i64) -> i64 {
+    match v.get_view(key) {
+        .Some(x) => x.as_i64() ?? fallback,
+        .None => fallback,
+    }
+}
+
+// Building requests.
+
+/// `{"key":value}` with `value` already JSON.
+pub fn obj(key: str, value: str) -> str { "{${quoted(key)}:$value}" }
+
+pub fn obj2(a: str, av: str, b: str, bv: str) -> str { "{${quoted(a)}:$av,${quoted(b)}:$bv}" }
+
+pub fn act_call(method: str, params: str) -> Act {
+    Act.Call { method: method.clone(), params: params.clone() }
+}
+
+/// The `{key, value}` form most settings methods take; `value` is already JSON.
+pub fn act_set(method: str, key: str, value: str) -> Act {
+    act_call(method, obj2("key", quoted(key), "value", value))
+}
+
+// Which answers a screen needs.
+
+fn page_topics(page: str, category: u64) -> Vec<str> {
+    if page == "" { return if category == 1u64 { ["dataSaver"] } else if category == 2u64 { ["about"] } else { [] } }
+    if page == "advanced" { return ["advanced", "profiles"] }
+    if page == "appearance/streams" { return ["debrid", "streams"] }
+    if page.starts_with("appearance") { return ["appearance", "about"] }
+    if page == "playback" { return ["playbackSettings", "plugins"] }
+    if page == "details" { return ["metadataSettings"] }
+    if page == "data-saver" { return ["dataSaver"] }
+    if page == "content" { return ["searchHistory"] }
+    if page == "content/plugins" { return ["plugins"] }
+    if page == "integrations/servers" { return ["servers"] }
+    if page == "integrations/tmdb" { return ["tmdb"] }
+    if page == "integrations/mdblist" { return ["mdblist"] }
+    if page == "integrations/debrid" { return ["debrid"] }
+    if page == "tracking" { return ["trackingSettings", "simkl"] }
+    if page == "community" { return ["about"] }
+    []
+}
+
+fn State.screen_topics(s: State) -> Vec<str> {
+    if s.screen == .Settings { page_topics(s.x.page, s.settings_tab) }
+    else if s.screen == .Library { ["libraryExtras", "watched", "cloud"] }
+    else if s.screen == .Search { ["discover", "searchHistory"] }
+    else if s.screen == .Calendar { ["calendar"] }
+    else if s.screen == .Downloads { ["downloads"] }
+    else { [] }
+}
+
+/// The method that answers with a topic's data.
+fn snapshot_method(topic: str) -> str {
+    if topic == "searchHistory" { "search.historySnapshot" }
+    else if topic == "libraryExtras" { "library.extras" }
+    else { "$topic.snapshot" }
+}
+
+pub fn State.refresh_screen(mut s: State) {
+    let topics = s.screen_topics()
+    for topic in topics {
+        let id = s.call(snapshot_method(topic), "{}")
+        s.x.asked.insert(id, topic.clone())
+    }
+}
+
+// Hooks called by state.blood.
+
+/// Escape closes an open list or leaves a settings sub-page. False when there was neither.
+pub fn State.extra_escape(mut s: State) -> bool {
+    if !s.x.picker.is_empty() { s.x.picker = ""; return true }
+    if s.screen != .Settings || s.x.page.is_empty() { return false }
+    s.x.page = parent_page(s.x.page)
+    s.refresh_screen()
+    true
+}
+
+pub fn State.extra_entered(mut s: State, screen: Screen) {
+    s.x.picker = ""
+    if screen == .Settings { s.x.page = "" }
+    s.refresh_screen()
+}
+
+pub fn State.extra_topic(mut s: State, topic: str, data: std.json.Value) {
+    s.x.data.insert(topic.clone(), data.clone())
+}
+
+pub fn State.extra_reply(mut s: State, id: str, method: str, result: std.json.Value) {
+    if s.x.asked.remove(id.clone()) is .Some(topic) {
+        if topic.starts_with("debridKey:") {
+            s.save_debrid_key(topic[10u64..topic.len()].clone(), json_bool(result, "valid"))
+        } else {
+            s.x.data.insert(move topic, result.clone())
+        }
+        return
+    }
+    if s.x.changes.remove(id.clone()) { s.refresh_screen() }
+}
+
+pub fn State.extra_failed(mut s: State, id: str) {
+    let _ = s.x.asked.remove(id.clone())
+    let _ = s.x.changes.remove(id.clone())
+}
+
+pub fn State.extra_busy(s: State) -> bool { s.x.asked.len() > 0u64 }
+
+fn State.change(mut s: State, method: str, params: str) {
+    let id = s.call(method, params)
+    let _ = s.x.changes.insert(move id)
+}
+
+/// The key was checked: keep it when the service accepted it.
+fn State.save_debrid_key(mut s: State, provider: str, valid: bool) {
+    let key = s.x.drafts.lookup("debrid:$provider") ?? ""
+    if !valid || key.trim().is_empty() {
+        s.notice = "Could not validate this API key."
+        return
+    }
+    s.change("debrid.set", "{\"key\":\"providerApiKey\",\"providerId\":${quoted(provider)},\"value\":${quoted(key.trim())}}")
+    let _ = s.x.drafts.remove("debrid:$provider")
+}
+
+fn State.act(mut s: State, act: Act) {
+    match act {
+        .Nothing => {},
+        .Call { method, params } => {
+            s.notice = ""
+            s.change(method, params)
+        },
+        .Save { key, method, before, after } => {
+            let typed = s.x.drafts.lookup(key.clone()) ?? ""
+            s.notice = ""
+            s.change(method, "$before${quoted(typed.trim())}$after")
+            let _ = s.x.drafts.remove(key.clone())
+        },
+        .Fetch { method, params, into } => {
+            s.notice = ""
+            let id = s.call(method, params)
+            s.x.asked.insert(id, into.clone())
+        },
+        .Submit { method, fixed, names, keys } => {
+            let out = std.bytes.Bytes.new()
+            out.push_str("{")
+            out.push_str(fixed)
+            for i in 0..names.len() {
+                let typed = s.x.drafts.lookup(keys[i].clone()) ?? ""
+                if i > 0u64 || !fixed.is_empty() { out.push_str(",") }
+                // A password keeps its spaces.
+                let sent = if names[i] == "password" { typed.clone() } else { typed.trim().clone() }
+                out.push_str("${quoted(names[i])}:${quoted(sent)}")
+                let _ = s.x.drafts.remove(keys[i].clone())
+            }
+            out.push_str("}")
+            s.notice = ""
+            s.change(method, out.to_str() ?? "{}")
+        },
+        .Page(page) => {
+            s.x.page = page.clone()
+            s.x.picker = ""
+            s.notice = ""
+            s.refresh_screen()
+        },
+        .Show(screen) => s.go(screen),
+        .Category(i) => {
+            s.settings_tab = i
+            s.x.page = ""
+            s.x.picker = ""
+            s.refresh_screen()
+        },
+        .Pick(title) => s.x.picker = title.clone(),
+        .Title { kind, id } => s.open_details(kind, id),
+    }
+}
+
+/// Where the back arrow of a settings sub-page leads.
+pub fn parent_page(page: str) -> str {
+    if page == "tracking" { return "" }
+    let parts = page.split("/")
+    if parts.len() < 2u64 { return "" }
+    parts[0].clone()
+}
+
+pub fn State.extra_update(mut s: State, move msg: ExtraMsg) {
+    match msg {
+        .Do(act) => {
+            // A choice made in the pop-up closes it, unless the row keeps it open.
+            if act is .Call && !s.x.picker.is_empty() && !s.picker_stays() { s.x.picker = "" }
+            s.act(act)
+        },
+        .Draft { key, text } => s.x.drafts.insert(key.clone(), text.clone()),
+        .Close => s.x.picker = "",
+        .Back => {
+            s.x.page = parent_page(s.x.page)
+            s.x.picker = ""
+            s.refresh_screen()
+        },
+        .LibraryTab(i) => {
+            s.x.library_tab = i
+            s.x.picker = ""
+        },
+        .Month(forward) => {
+            s.x.month += if forward { 1i64 } else { -1i64 }
+            s.x.day = 0u64
+        },
+        .Day(day) => s.x.day = if s.x.day == day { 0u64 } else { day },
+    }
+}
+
+/// Moves a `--shot` run to a sub-page (`--page`).
+pub fn State.extra_steer(mut s: State, screen: str, page: str) {
+    if screen == "settings" {
+        update(mut s, Msg.Go(.Settings))
+        let list = page == "" || page == "account" || page == "general" || page == "about" || page == "advanced-list"
+        s.settings_tab = if page == "account" || page == "tracking" { 0u64 }
+            else if page == "about" || page == "community" || page == "licenses" { 2u64 }
+            else if page == "advanced-list" || page == "advanced" { 3u64 }
+            else { 1u64 }
+        if list { s.refresh_screen() }
+        else { s.act(Act.Page(page.clone())) }
+    } else if screen == "calendar" {
+        update(mut s, Msg.Go(.Calendar))
+    } else if screen == "downloads" {
+        update(mut s, Msg.Go(.Downloads))
+    } else if screen == "library" && !page.is_empty() {
+        s.x.library_tab = if page == "watched" { 1u64 } else { 2u64 }
+    }
+}
