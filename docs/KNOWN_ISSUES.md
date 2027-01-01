@@ -1,64 +1,47 @@
 # Known issues
 
-Fork-specific issues that are understood well enough to describe but not yet fixed. This is not the
-upstream issue tracker.
+Every entry was checked against the code on 2027-01-01. That check read the code; it did not try each case in the running app.
 
-## Watch parties: backend is live
+## Problems
 
-Updated 2026-11-13. The `watch_party_*` RPCs, Realtime channel policies and cleanup job are deployed
-from the `nuvio_backend` repository (`20261113100000_watch_party.sql`), so
-`officialConfiguration().capabilities.watchParty` is now true on desktop (mobile already was).
-`PartyRepository` also asks `watch_party_enabled()`, so `select public.watch_party_set_enabled(false)`
-on the backend turns the feature off for every client and ends live parties.
+### Media servers are saved on one computer only
 
-Desktop (React): a Watch Party button on Home (left of the fullscreen button) opens a dialog to join by code,or to see the current party, copy its code, open its streams page and leave. The last party is rememberedacross restarts so the dialog can offer Rejoin. A guest opening the party's title auto-plays the host's ownlink. Live Realtime delivery has been tried with one phone and the desktop, not at scale.
+Plex, Jellyfin, Emby and Silo servers are not sent to your Nuvio account. You have to add them again on another computer. Signing out also removes them from this computer, and signing back in does not bring them back.
 
-Media-server cloud sync is still unavailable: `ServerCapabilities.mediaServerSync` defaults false so
-ordinary profile sync does not call the absent `sync_pull_media_servers` / `sync_push_media_servers`
-RPCs. Do not enable it by simply removing the static RPC exemptions: supply forward migrations,
-authorization/contract tests and the required React/event flows first.
+*In the code:* `media_server_sync` is switched off in `engine-rs/src/core/network/server_configuration.rs`. The sync code exists (`MediaServerSync` in `engine-rs/src/account/sync.rs`), but the server functions it calls were missing when this was first noted. Add and test those before switching it on.
 
-## "Resolve playable links" sometimes turns itself off
+### "Resolve playable links" can stay off after a service is disconnected
 
-Reported 2026-10-17. The **Settings → Connected Services → Resolve playable links** toggle
-(`DebridSettingsRepository.enabled`) is occasionally found off even though the user leaves it on all
-the time. It may or may not be tied to installing an update, and it has not been reproduced on
-demand, so the trigger is unconfirmed.
+If you disconnect your only connected service (TorBox or Premiumize), the switch is saved as off. Connecting a service again does not turn it back on. The same can happen when the service is disconnected on another device.
 
-Where to look if it recurs:
+*What to do:* turn it back on under **Settings → Integrations → Connected Services**.
 
-- **The sync pull replaces the whole payload.** `ProfileSettingsSync.applyRemoteBlob` calls
-  `DebridSettingsStorage.replaceFromSyncPayload`, which removes *every* synced debrid key and then
-  re-applies only the keys present in the remote blob. A remote blob that is missing
-  `debrid_enabled` (for example one last written by another platform or an older build) therefore
-  deletes the local value, and `DebridSettingsRepository.loadFromDisk` falls back to `false`.
-  Fix direction: preserve local values for keys absent from the remote payload instead of wiping them.
-- **Provider detection can force it off.** `DebridSettingsRepository.loadFromDisk` computes
-  `enabled = stored && hasResolverProvider()`, and `disableIfNoResolver()` persists `false` when no
-  resolver provider key is visible. A transient or blank provider key at load time can therefore flip
-  it off for good.
+*In the code:* `set_provider_api_key` in `engine-rs/src/debrid/debrid_settings_repository.rs` saves "off" when no service is left. The switch was first reported as turning itself off on 2026-10-17, and the cause of that report was never confirmed. Of the two causes suspected then, incomplete synced settings no longer turn it off, and a key that loads late no longer does either.
 
-Debugging aid: the local value lives in `%APPDATA%\Nuvio\nuvio_debrid_settings.properties` as
-`debrid_enabled_1`.
+### Folders in a shared collection can show the same unrelated titles
 
-## Shared collection folders show the same titles for custom catalogs
+Some shared collections use custom lists from their author's AIOMetadata add-on. If your own AIOMetadata does not have those lists, several folders can show the same unrelated titles, with no warning.
 
-Added 2026-11-22. Studio and decade folders from a shared collection point at AIOMetadata custom discover catalogs (`tmdb.discover.movie.dreamworks.mp42jyh6`, `…best_movies_of_80s.mlyccp2c`). Their filters live in the collection author's AIOMetadata configuration, not in the ID. When the user's own configuration lacks them, `findCollectionCatalog`'s unlisted-catalog fallback (`collection/CollectionCatalogResolver.kt`) still requests them, and AIOMetadata 4.1.0 answers any unknown ID, even an invented one, with the same default list (Iron Man, The Odyssey, …). So every such folder row shows identical, unrelated titles. Verified against the add-on directly. Options: limit the fallback to IDs AIOMetadata knows globally (`streaming.*`, built-in `tmdb.*` lists) and show "not in your add-on configuration" for the rest, or detect identical default responses. Not changed yet, pending a decision.
+*What to do:* adding the same lists to your own AIOMetadata, or choosing other sources for the folder, should help. Neither has been tried.
 
-## Upstream 0.1.39 items deferred for the React shell
+*In the code:* `find_collection_catalog` in `engine-rs/src/home/collection.rs` asks the add-on for a list even when the add-on does not offer it. That is deliberate, because some unlisted lists do work. AIOMetadata 4.1.0 answered unknown lists with one default list when tested on 2026-11-22.
 
-Added 2026-11-27.
+### Traditional Chinese computers get Simplified Chinese
 
-- **Device-language Traditional Chinese.** A saved `zh-Hant` choice now resolves correctly, but `pickLocale` maps device languages such as `zh-TW` or `zh-HK` to Simplified `zh` (it only matches the base language).
+With the app language left on the device setting, a computer set to Chinese for Taiwan, Hong Kong or Macau gets Simplified Chinese.
 
-## Upstream 0.1.38 features not yet in the React shell
+*What to do:* in Settings, set **App language** to **Chinese (Traditional)**.
 
-Added 2026-11-22.
+*In the code:* `pickLocale` in `desktop-ui/src/i18n/strings.ts` has no rule linking those regions to `zh-Hant`.
 
-- **Plex and Silo sign-in were not tried against real servers.** The guided dialog drives upstream's unchanged sign-in flows and is covered by unit tests only. Check a real plex.tv approval, Plex Home PIN and a Silo code/password sign-in before relying on it.
+## Missing controls
 
-## Upstream 0.1.37 features not yet in the React shell
+- **Audio delay:** the sound cannot be shifted earlier or later.
+- **Center mix:** dialogue cannot be made louder than the rest of the sound.
 
-Added 2026-11-17. These have no engine or React flow:
+The player has no support for either yet, so both need work in the player as well as a control on screen. To make everything louder, drag the player's volume slider above 100%, up to 200%.
 
-- **Audio amplification, audio delay and center mix.** The player runtime supports them; the native overlay and React settings were not checked for controls, so assume they are missing.
+## Not yet tried for real
+
+- **Plex and Silo sign-in:** there is no record of a sign-in to a real Plex or Silo server, including Plex Home PINs and Silo profile PINs.
+- **Watch parties:** they were tried with one phone and one computer on the old engine. There is no record of a real party since the engine was rewritten in Rust. A guest may not get the host's link automatically; downloaded files and some media-server videos are never shared.
