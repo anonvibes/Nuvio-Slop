@@ -1,0 +1,111 @@
+namespace nuvio.core
+
+// Real mode's saved sign-in. Blood cannot hand the Windows calls to the threads that answer bridge calls
+// without naming them in every area's signatures, so the server keeps its session in memory and the server
+// loop (which owns this) copies it to and from the registry.
+
+pub struct SessionSync {
+    /// False outside real mode: nothing is read or written.
+    priv active: bool
+    /// The key path below HKCU and the server the current value belongs to.
+    priv path: str
+    priv url: str
+    /// The session change counter that was last written.
+    priv generation: u64
+    /// What the registry held or was given last.
+    priv written: str
+}
+
+fn server_url(supabase: Supabase) -> str {
+    let endpoint: Option<ServerEndpoint> = try supabase.endpoint()
+    match endpoint {
+        .Some(e) => e.url.clone(),
+        .None => "",
+    }
+}
+
+fn store_at(path: str, url: str) -> RegistrySessionStore {
+    RegistrySessionStore { path: path.clone(), name: session_key(url) }
+}
+
+/// For every mode but the real one.
+pub fn SessionSync.off() -> SessionSync {
+    SessionSync { active: false, path: "", url: "", generation: 0u64, written: "" }
+}
+
+/// Loads the saved sign-in into `supabase`. `path` is `JAVA_PREFS_ROOT` for the real app.
+pub fn SessionSync.start(supabase: Supabase, path: str) -> SessionSync needs { Windows, std.sys.Fs } {
+    let url = server_url(supabase)
+    let written: str = ""
+    if !url.is_empty() && store_at(path, url).load() is .Some(text) {
+        written = text.clone()
+        if Session.from_json(text) is .Some(session) { supabase.import_session(session) }
+    }
+    SessionSync { active: true, path: path.clone(), url: move url, generation: supabase.session_generation(), written: move written }
+}
+
+/// Call often: writes a sign-in, sign-out or renewal. Cheap when nothing changed.
+/// False when the registry could not be written.
+pub fn SessionSync.push(mut sync: SessionSync, supabase: Supabase) -> bool needs { Windows, std.sys.Fs } {
+    if !sync.active { return true }
+    let url = server_url(supabase)
+    if url != sync.url {
+        // Another server was picked: its own saved sign-in replaces the old server's.
+        sync.url = url.clone()
+        let saved: Option<str> = if url.is_empty() { .None } else { store_at(sync.path, url).load() }
+        sync.written = match saved {
+            .Some(text) => text.clone(),
+            .None => "",
+        }
+        let found: Option<Session> = match saved {
+            .Some(text) => Session.from_json(text),
+            .None => .None,
+        }
+        match found {
+            .Some(session) => supabase.import_session(session),
+            .None => { let _ = supabase.clear_session() },
+        }
+        sync.generation = supabase.session_generation()
+        return true
+    }
+    let generation = supabase.session_generation()
+    if generation == sync.generation { return true }
+    sync.generation = generation
+    if url.is_empty() { return true }
+    let store = store_at(sync.path, url)
+    match supabase.current_session() {
+        .Some(session) => {
+            let text = session.to_json()
+            if !store.save(text) { return false }
+            sync.written = text
+            true
+        },
+        .None => {
+            // Never delete another account's sign-in, saved by another app since ours was written.
+            let ours = session_user(sync.written)
+            let theirs: str = match store.load() {
+                .Some(text) => session_user(text),
+                .None => "",
+            }
+            if !theirs.is_empty() && theirs != ours { return true }
+            if !store.clear() { return false }
+            sync.written = ""
+            true
+        },
+    }
+}
+
+fn session_user(text: str) -> str {
+    let .Some(session) = Session.from_json(text) else { return "" }
+    session.user_id() ?? ""
+}
+
+/// Call before a renewal: takes note of what another app (which shares the sign-in) saved, so a refresh
+/// token is not used twice.
+pub fn SessionSync.pull(mut sync: SessionSync, supabase: Supabase) needs { Windows, std.sys.Fs } {
+    if !sync.active || sync.url.is_empty() { return }
+    let .Some(text) = store_at(sync.path, sync.url).load() else { return }
+    if text == sync.written { return }
+    sync.written = text.clone()
+    if Session.from_json(text) is .Some(session) { supabase.save_session_elsewhere(session) }
+}

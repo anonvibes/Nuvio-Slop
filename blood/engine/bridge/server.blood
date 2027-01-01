@@ -395,12 +395,20 @@ fn pending(s: Server) -> bool {
 }
 
 fn event_loop(app: nuvio.App, q: Queues, token: str, listener: std.os.Fd, mut poll: std.sys.Poller)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, nuvio.core.Windows }
+    fails { std.sys.IoError } {
     std.sys.Poll.register(mut poll, listener.borrow().raw_fd(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
     let s = Server { clients: Vec.new_linear<Conn>(), next_id: 0u64 }
     let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
     let stopping_turns: u64 = 0
     let refresh_at: i64 = nuvio.core.now_millis() + REFRESH_CHECK_MS
+    // The real app's saved sign-in, in the Windows registry.
+    let sync = if app.core.real {
+        nuvio.core.SessionSync.start(app.core.supabase, nuvio.core.JAVA_PREFS_ROOT)
+    } else {
+        nuvio.core.SessionSync.off()
+    }
+    let sync_failed = false
     let failure: Option<std.sys.IoError> = loop (turn: u64 = 0) {
         let wait: u64 = if pending(s) { 2000000u64 } else { 15000000u64 }
         let broke: Option<std.sys.IoError> = try {
@@ -430,8 +438,13 @@ fn event_loop(app: nuvio.App, q: Queues, token: str, listener: std.os.Fd, mut po
         ready.clear()
         if nuvio.core.now_millis() >= refresh_at {
             refresh_at = nuvio.core.now_millis() + REFRESH_CHECK_MS
+            // What another app saved comes first: a refresh token works once.
+            sync.pull(app.core.supabase)
             let _ = q.beside.try_send(Job.Refresh)
         }
+        let saved = sync.push(app.core.supabase)
+        if !saved && !sync_failed { app.bridge.log("Auth", "The sign-in could not be saved on this computer") }
+        sync_failed = !saved
         deliver(app, q, token, mut s, mut poll)
         print_logs(app)
         if app.bridge.shutdown_requested() {
@@ -441,6 +454,7 @@ fn event_loop(app: nuvio.App, q: Queues, token: str, listener: std.os.Fd, mut po
         }
         continue(turn + 1)
     }
+    let _ = sync.push(app.core.supabase)
     let Server { clients, next_id } = move s
     let rest = move clients
     while rest.len() > 0 {
@@ -467,7 +481,8 @@ pub fn listen() -> (std.os.Fd, u16) needs { std.sys.Net } fails { std.sys.IoErro
 
 /// Serves until "app.shutdown". `ready` runs once the server accepts calls.
 pub fn serve(app: nuvio.App, token: str, move listener: std.os.Fd)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client, std.tasks.Tasks }
+    needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client, std.tasks.Tasks,
+        nuvio.core.Windows }
     fails { std.sys.IoError } {
     defer std.sys.Net.close_quiet(move listener)
     let poll = std.sys.Poll.open()?

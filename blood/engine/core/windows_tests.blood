@@ -1,0 +1,99 @@
+namespace nuvio.core
+
+// Real registry and environment, under a throwaway key. The real app's key is never opened.
+
+test "java prefs names round trip" {
+    let text = "{\"access_token\":\"aB/c\\d\",\"n\":\"é😀\"}"
+    let encoded = java_prefs_encode(text)
+    assert encoded.contains("a/B\\c//d")
+    assert encoded.contains("/u00e9")
+    assert encoded.contains("/ud83d/ude00")
+    assert java_prefs_decode(encoded) == text
+    for i in 0..encoded.len() { assert encoded.byte(i) < 128 }
+}
+
+test "the real sign-in value has the kotlin name" {
+    let store = RegistrySessionStore.real("https://abc.example.co/")
+    assert store.path == "Software\\JavaSoft\\Prefs"
+    assert store.name == "sb-abc-example-co-session"
+}
+
+
+test "the registry store saves, loads, moves the old value and clears" {
+    if std.os.target() is .Windows {
+        provide { Windows } {
+            let path = "Software\\NuvioBloodTest_store"
+            let _ = delete_registry_tree(path)
+            defer { let _ = delete_registry_tree(path) }
+            let store = RegistrySessionStore { path: path.clone(), name: "sb-test-session" }
+            assert store.load() is .None
+            assert store.clear()
+            let long = "Z".repeat(9000u64)
+            let text = "{\"access_token\":\"T/o\\k é\",\"pad\":\"$long\"}"
+            assert store.save(text)
+            assert (store.load() ?? "") == text
+            assert store.clear()
+            assert store.load() is .None
+            // A session saved by an older version under "session" is taken over.
+            let old = RegistrySessionStore { path: path.clone(), name: "session" }
+            assert old.save("{\"access_token\":\"old\"}")
+            assert (store.load() ?? "") == "{\"access_token\":\"old\"}"
+            assert old.clear()
+            assert (store.load() ?? "") == "{\"access_token\":\"old\"}"
+        }
+    }
+}
+
+test "the web view folder and locale are read from windows" {
+    if std.os.target() is .Windows {
+        provide { Windows } {
+            assert keep_web_view_in("C:/nuvio-test/cache")
+            assert (process_variable("WEBVIEW2_USER_DATA_FOLDER") ?? "") == "C:\\nuvio-test\\cache\\webview2"
+            let first = us_locale()
+            assert first == us_locale()
+        }
+    }
+}
+
+test "a sign-in, a renewal and a sign-out reach the registry" {
+    if std.os.target() is .Windows {
+        provide { Windows, std.sys.MemFs } {
+            let path = "Software\\NuvioBloodTest_sync"
+            let _ = delete_registry_tree(path)
+            defer { let _ = delete_registry_tree(path) }
+            let core = Core.for_tests(.Some("http://127.0.0.1:1")) catch { _ => { assert false
+                return } }
+            defer Core.close(move core)
+            let store = RegistrySessionStore { path: path.clone(), name: session_key("http://127.0.0.1:1") }
+            assert store.save("{\"access_token\":\"first\",\"user\":{\"id\":\"me\"}}")
+            let sync = SessionSync.start(core.supabase, path)
+            let loaded = core.supabase.current_session()
+            assert loaded.is_some()
+            if loaded is .Some(s) { assert s.access_token() == "first" }
+
+            // Another app renews it.
+            assert store.save("{\"access_token\":\"second\",\"user\":{\"id\":\"me\"}}")
+            sync.pull(core.supabase)
+            assert sync.push(core.supabase)
+
+            // A sign-in of ours is written.
+            let mine = Session.from_json("{\"access_token\":\"third\",\"user\":{\"id\":\"me\"}}")
+            assert mine.is_some()
+            if mine is .Some(s) { core.supabase.import_session(s) }
+            assert sync.push(core.supabase)
+            assert (store.load() ?? "").contains("\"third\"")
+
+            // Signing out never deletes another account's sign-in.
+            assert store.save("{\"access_token\":\"theirs\",\"user\":{\"id\":\"them\"}}")
+            let _ = core.supabase.clear_session()
+            assert sync.push(core.supabase)
+            assert (store.load() ?? "").contains("theirs")
+
+            if mine is .Some(s) { core.supabase.import_session(s) }
+            assert sync.push(core.supabase)
+            let _ = core.supabase.clear_session()
+            assert sync.push(core.supabase)
+            assert store.load() is .None
+        }
+    }
+}

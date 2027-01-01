@@ -1,0 +1,286 @@
+namespace nuvio.core
+
+// The Windows calls core needs: the saved sign-in in the registry (core/supabase.rs `RegistrySessionStore`),
+// the web view data folder (core/test_account.rs) and the user's locale (core/format.rs).
+// `main` and tests provide `Windows`; every function does nothing on other systems.
+
+pub shareable extern service Windows {
+    fn set_env(@ptr name: [u16], @ptr value: [u16]) -> i32 = "SetEnvironmentVariableW";
+    fn get_env(@ptr name: [u16], @ptr mut buffer: [u16], length: u32) -> u32 = "GetEnvironmentVariableW";
+    fn locale_name(@ptr mut name: [u16], length: i32) -> i32 = "GetUserDefaultLocaleName";
+    fn reg_open(root: u64, @ptr path: [u16], options: u32, access: u32, mut key: u64) -> i32 = "RegOpenKeyExW";
+    fn reg_create(root: u64, @ptr path: [u16], reserved: u32, class: u64, options: u32, access: u32, security: u64, mut key: u64, disposition: u64) -> i32 = "RegCreateKeyExW";
+    fn reg_query(key: u64, @ptr name: [u16], reserved: u64, mut kind: u32, @ptr mut data: [u8], mut size: u32) -> i32 = "RegQueryValueExW";
+    fn reg_set(key: u64, @ptr name: [u16], reserved: u32, kind: u32, @ptr data: [u8], size: u32) -> i32 = "RegSetValueExW";
+    fn reg_delete_value(key: u64, @ptr name: [u16]) -> i32 = "RegDeleteValueW";
+    fn reg_delete_tree(root: u64, @ptr path: [u16]) -> i32 = "RegDeleteTreeW";
+    fn reg_close(key: u64) -> i32 = "RegCloseKey";
+}
+
+/// HKEY_CURRENT_USER.
+const CURRENT_USER: u64 = 0xFFFF_FFFF_8000_0001u64
+const KEY_QUERY_VALUE: u32 = 0x0001u32
+const KEY_SET_VALUE: u32 = 0x0002u32
+const REG_SZ: u32 = 1u32
+const REG_EXPAND_SZ: u32 = 2u32
+const REG_MULTI_SZ: u32 = 7u32
+const ERROR_MORE_DATA: i32 = 234
+const ERROR_FILE_NOT_FOUND: i32 = 2
+
+/// Where supabase-kt's Java Preferences live.
+pub const JAVA_PREFS_ROOT: str = "Software\\JavaSoft\\Prefs"
+
+/// Text as a NUL-terminated UTF-16 string for a Windows call. Interior NULs are dropped.
+pub fn wide(text: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(text.replace("\0", "")) }
+
+/// UTF-16 up to the first NUL.
+pub fn narrow(units: [u16]) -> str {
+    let end: u64 = 0
+    while end < units.len() && units[end] != 0u16 { end += 1 }
+    std.utf16.utf16_to_utf8_lossy(units[0..end])
+}
+
+// ---- java.util.prefs names -----------------------------------------------------------------
+
+fn hex4(unit: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    for i in 0..4u64 {
+        let nibble = (unit >> (12u32 - i.to_u32() * 4u32)) & 15u32
+        out.push_byte(digits.byte(nibble.to_u64()))
+    }
+    out.to_str() catch { _ => "0000" }
+}
+
+/// `WindowsPreferences.toWindowsName`, used for the registry names and values.
+pub fn java_prefs_encode(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for c in text.chars() {
+        let u: u32 = c
+        if u == 0x5cu32 {
+            out.push_str("//")
+        } else if u == 0x2fu32 {
+            out.push_byte('\\')
+        } else if u >= 0x41u32 && u <= 0x5au32 {
+            out.push_byte('/')
+            out.push_byte(u.to_u8())
+        } else if u >= 0x20u32 && u <= 0x7fu32 {
+            out.push_byte(u.to_u8())
+        } else if u <= 0xFFFFu32 {
+            out.push_str("/u")
+            out.push_str(hex4(u))
+        } else {
+            let v = u - 0x10000u32
+            out.push_str("/u")
+            out.push_str(hex4(0xD800u32 + (v >> 10u32)))
+            out.push_str("/u")
+            out.push_str(hex4(0xDC00u32 + (v & 0x3FFu32)))
+        }
+    }
+    out.to_str() catch { _ => "" }
+}
+
+fn prefs_hex(c: u32) -> Option<u32> {
+    if c >= 0x30u32 && c <= 0x39u32 { return .Some(c - 0x30u32) }
+    if c >= 0x61u32 && c <= 0x66u32 { return .Some(c - 0x61u32 + 10u32) }
+    if c >= 0x41u32 && c <= 0x46u32 { return .Some(c - 0x41u32 + 10u32) }
+    .None
+}
+
+fn push_units(mut units: Vec<u16>, scalar: u32) {
+    if scalar <= 0xFFFFu32 {
+        units.push(scalar.to_u16())
+    } else {
+        let v = scalar - 0x10000u32
+        units.push((0xD800u32 + (v >> 10u32)).to_u16())
+        units.push((0xDC00u32 + (v & 0x3FFu32)).to_u16())
+    }
+}
+
+/// The reverse of `java_prefs_encode`.
+pub fn java_prefs_decode(text: str) -> str {
+    let chars: Vec<u32> = []
+    for c in text.chars() {
+        let u: u32 = c
+        chars.push(u)
+    }
+    let units: Vec<u16> = []
+    let i: u64 = 0
+    while i < chars.len() {
+        let c = chars[i]
+        i += 1
+        if c == 0x5cu32 {
+            units.push(47u16)
+        } else if c == 0x2fu32 && i < chars.len() {
+            let next = chars[i]
+            i += 1
+            if next == 0x2fu32 {
+                units.push(92u16)
+            } else if next == 0x75u32 && i + 4 <= chars.len() {
+                let unit: u32 = 0u32
+                let good = true
+                for k in 0..4u64 {
+                    match prefs_hex(chars[i + k]) {
+                        .Some(v) => unit = unit * 16u32 + v,
+                        .None => good = false,
+                    }
+                }
+                if good {
+                    units.push(unit.to_u16())
+                    i += 4
+                } else {
+                    units.push(117u16)
+                }
+            } else {
+                let upper: u32 = if next >= 0x61u32 && next <= 0x7au32 { next - 32u32 } else { next }
+                push_units(mut units, upper)
+            }
+        } else {
+            push_units(mut units, c)
+        }
+    }
+    std.utf16.utf16_to_utf8_lossy(units.view_of())
+}
+
+// ---- the saved sign-in ---------------------------------------------------------------------
+
+/// The Java Preferences value supabase-kt keeps its session in: one value under HKCU.
+pub struct RegistrySessionStore {
+    /// The key path below HKCU.
+    pub path: str
+    /// The value's name before Java's encoding.
+    pub name: str
+}
+
+/// The real app's saved sign-in for `server_url`. Real mode only; tests use their own key.
+pub fn RegistrySessionStore.real(server_url: str) -> RegistrySessionStore {
+    RegistrySessionStore { path: JAVA_PREFS_ROOT.clone(), name: session_key(server_url) }
+}
+
+fn units_to_text(data: [u8]) -> str {
+    let units: Vec<u16> = []
+    let i: u64 = 0
+    while i + 1 < data.len() {
+        units.push(data[i].to_u16() | (data[i + 1].to_u16() << 8u16))
+        i += 2
+    }
+    narrow(units.view_of())
+}
+
+fn text_to_data(text: str) -> Vec<u8> {
+    let units = wide(text)
+    let data: Vec<u8> = []
+    for unit in units {
+        data.push((unit & 0xFFu16).to_u8())
+        data.push((unit >> 8u16).to_u8())
+    }
+    data
+}
+
+/// A string value of an open key; None when it is missing or not text.
+fn query_text(key: u64, name: str) -> Option<str> needs { Windows } {
+    let wide_name = wide(name)
+    let capacity: u64 = 8192
+    for attempt in 0..3 {
+        let data: Vec<u8> = Vec.filled(capacity, 0u8)
+        let kind: u32 = 0u32
+        let size: u32 = capacity.to_u32()
+        let code = Windows.reg_query(key, wide_name.view_of(), 0u64, mut kind, mut data.items.slice_mut(0u64, capacity), mut size)
+        if code == ERROR_MORE_DATA {
+            capacity = size.to_u64() + 2
+            continue
+        }
+        if code != 0 || (kind != REG_SZ && kind != REG_EXPAND_SZ && kind != REG_MULTI_SZ) { return .None }
+        return .Some(units_to_text(data.view_of()[0..size.to_u64()]))
+    }
+    .None
+}
+
+fn open_key(path: str, access: u32) -> Option<u64> needs { Windows } {
+    let key: u64 = 0u64
+    if Windows.reg_open(CURRENT_USER, wide(path).view_of(), 0u32, access, mut key) != 0 { return .None }
+    .Some(key)
+}
+
+/// The saved session text. An old "session" value is moved to the current name first.
+pub fn RegistrySessionStore.load(s: RegistrySessionStore) -> Option<str> needs { Windows } {
+    if !(std.os.target() is .Windows) { return .None }
+    let .Some(key) = open_key(s.path, KEY_QUERY_VALUE) else { return .None }
+    defer { let _ = Windows.reg_close(key) }
+    let raw: str = match query_text(key, java_prefs_encode(s.name)) {
+        .Some(found) => found.clone(),
+        .None => {
+            // `SettingsSessionManager.checkForOldSession`.
+            let .Some(old) = query_text(key, java_prefs_encode("session")) else { return .None }
+            let _ = s.save(java_prefs_decode(old))
+            if open_key(s.path, KEY_SET_VALUE) is .Some(writable) {
+                let _ = Windows.reg_delete_value(writable, wide(java_prefs_encode("session")).view_of())
+                let _ = Windows.reg_close(writable)
+            }
+            old.clone()
+        },
+    }
+    let text = java_prefs_decode(raw)
+    if text.trim().is_empty() { .None } else { .Some(text) }
+}
+
+/// False when the value did not reach the registry.
+pub fn RegistrySessionStore.save(s: RegistrySessionStore, session_json: str) -> bool needs { Windows } {
+    if !(std.os.target() is .Windows) { return false }
+    let key: u64 = 0u64
+    let code = Windows.reg_create(CURRENT_USER, wide(s.path).view_of(), 0u32, 0u64, 0u32, KEY_SET_VALUE, 0u64, mut key, 0u64)
+    if code != 0 { return false }
+    defer { let _ = Windows.reg_close(key) }
+    let data = text_to_data(java_prefs_encode(session_json))
+    Windows.reg_set(key, wide(java_prefs_encode(s.name)).view_of(), 0u32, REG_SZ, data.view_of(), data.len().to_u32()) == 0
+}
+
+/// True when nothing is saved afterwards.
+pub fn RegistrySessionStore.clear(s: RegistrySessionStore) -> bool needs { Windows } {
+    if !(std.os.target() is .Windows) { return true }
+    let key: u64 = 0u64
+    let opened = Windows.reg_open(CURRENT_USER, wide(s.path).view_of(), 0u32, KEY_SET_VALUE, mut key)
+    if opened == ERROR_FILE_NOT_FOUND { return true }
+    if opened != 0 { return false }
+    defer { let _ = Windows.reg_close(key) }
+    let code = Windows.reg_delete_value(key, wide(java_prefs_encode(s.name)).view_of())
+    code == 0 || code == ERROR_FILE_NOT_FOUND
+}
+
+/// Removes a whole key below HKCU. For tests' throwaway keys.
+pub fn delete_registry_tree(path: str) -> bool needs { Windows } {
+    if !(std.os.target() is .Windows) { return true }
+    if !path.starts_with("Software\\NuvioBloodTest") { return false }
+    Windows.reg_delete_tree(CURRENT_USER, wide(path).view_of()) == 0
+}
+
+// ---- process settings ----------------------------------------------------------------------
+
+/// False when Windows refused (always false elsewhere).
+pub fn set_process_variable(name: str, value: str) -> bool needs { Windows } {
+    if !(std.os.target() is .Windows) { return false }
+    Windows.set_env(wide(name).view_of(), wide(value).view_of()) != 0
+}
+
+/// As the process sees it now; None when unset.
+pub fn process_variable(name: str) -> Option<str> needs { Windows } {
+    if !(std.os.target() is .Windows) { return .None }
+    let buffer: Vec<u16> = Vec.filled(4096u64, 0u16)
+    let length = Windows.get_env(wide(name).view_of(), mut buffer.items.slice_mut(0u64, 4096u64), 4096u32)
+    if length == 0u32 || length >= 4096u32 { return .None }
+    .Some(narrow(buffer.view_of()))
+}
+
+/// The player's DLL puts its web view data in %LOCALAPPDATA%\Nuvio. WebView2 lets this variable replace
+/// that folder.
+pub fn keep_web_view_in(cache: str) -> bool needs { Windows } {
+    set_process_variable("WEBVIEW2_USER_DATA_FOLDER", std.path.join(cache, "webview2").replace("/", "\\"))
+}
+
+/// Windows is set to en-US: times are then written the US way.
+pub fn us_locale() -> bool needs { Windows } {
+    if !(std.os.target() is .Windows) { return false }
+    let name: Vec<u16> = Vec.filled(85u64, 0u16)
+    let length = Windows.locale_name(mut name.items.slice_mut(0u64, 85u64), 85i32)
+    length > 1i32 && narrow(name.view_of()) == "en-US"
+}

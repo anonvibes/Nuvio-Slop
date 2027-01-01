@@ -25,6 +25,8 @@ pub struct Core {
     pub storage: Storage
     /// The Nuvio server client (sign-in, database, functions). Not configured in the default mode.
     pub supabase: Supabase
+    /// Times are written the US way (Windows is set to en-US). `main` reads it at startup.
+    pub us_layout: bool
     /// A throwaway folder, removed by `Core.close`.
     priv temp: Option<str>
 }
@@ -138,8 +140,8 @@ pub fn Core.open(options: CoreOptions) -> Core
             }
         },
     }
-    // The real app's saved sign-in lives in the Windows registry, which is not ported: real mode keeps
-    // the sign-in in memory. The test account keeps it in a file in its own data folder.
+    // The real app's saved sign-in lives in the Windows registry: real mode keeps it in memory here and
+    // `SessionSync` copies it. The test account keeps it in a file in its own data folder.
     let session_file: Option<str> = if test_account {
         let url: str = match server { .Some(e) => e.url.clone(), .None => SUPABASE_URL }
         .Some(test_session_file(storage.root, url))
@@ -157,7 +159,7 @@ pub fn Core.open(options: CoreOptions) -> Core
     } catch {
         e => fail CoreError { message: e.message() }
     }
-    Core { real, test_account, storage: move storage, supabase: move supabase, temp: move temp }
+    Core { real, test_account, storage: move storage, supabase: move supabase, us_layout: false, temp: move temp }
 }
 
 /// After `save_custom_server` or `use_official_server`: point the client at it and load its saved sign-in.
@@ -197,12 +199,12 @@ pub fn Core.for_tests(supabase_url: Option<str>) -> Core needs { std.sys.Fs } fa
     } catch {
         e => fail CoreError { message: e.message() }
     }
-    Core { real: false, test_account: false, storage: move storage, supabase: move supabase, temp: .None }
+    Core { real: false, test_account: false, storage: move storage, supabase: move supabase, us_layout: false, temp: .None }
 }
 
 /// A Core holds locks, so it must be closed once: `defer Core.close(move core)`.
 pub fn Core.close(move core: Core) needs { std.sys.Fs } {
-    let Core { real, test_account, storage, supabase, temp } = move core
+    let Core { real, test_account, storage, supabase, us_layout, temp } = move core
     Supabase.close(move supabase)
     Storage.close(move storage)
     if temp is .Some(folder) {
