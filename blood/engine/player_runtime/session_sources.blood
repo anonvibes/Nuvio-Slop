@@ -1,0 +1,91 @@
+namespace nuvio.player_runtime
+
+// Port of session_sources.rs: the rows of the sources panel. Values are JSON text with serde's key order.
+
+/// `buildPlayerControlFilters`: nothing to filter with one add-on or none.
+pub fn stream_filters(groups: [nuvio.streams.AddonStreamGroup]) -> str {
+    if groups.len() <= 1 { return "[]" }
+    let seen: Set<str> = []
+    let out: Vec<str> = ["{\"id\":\"\",\"label\":\"All\",\"isSelected\":true,\"isLoading\":false,\"hasError\":false}"]
+    for i in 0..groups.len() {
+        if seen.contains(groups[i].addon_id) { continue }
+        let _ = seen.insert(groups[i].addon_id.clone())
+        out.push("{\"id\":${json_text(groups[i].addon_id)},\"label\":${json_text(groups[i].addon_name)},\"isSelected\":false,\"isLoading\":${json_bool(groups[i].is_loading)},\"hasError\":${json_bool(groups[i].error.is_some())}}")
+    }
+    json_array(out)
+}
+
+/// `formatStreamVideoSize`
+pub fn format_stream_size(bytes: Option<i64>) -> str {
+    let .Some(b) = bytes else { return "" }
+    if b <= 0i64 { return "" }
+    let gib: f64 = b.to_f64() / 1073741824.0
+    if gib >= 1.0 {
+        let tenths: u64 = (gib * 10.0 + 0.5).to_u64()
+        return "SIZE ${tenths / 10}.${tenths % 10} GB"
+    }
+    let mib: u64 = (b.to_f64() / 1048576.0 + 0.5).to_u64()
+    "SIZE $mib MB"
+}
+
+/// What the rows show besides the stream itself.
+pub struct StreamRowOptions {
+    pub can_resolve_debrid: bool = false
+    pub show_file_size_badges: bool = true
+    pub show_addon_logo: bool = false
+    pub badge_placement: str = "BOTTOM"
+}
+
+fn badges_json(badges: [nuvio.streams.StreamBadge]) -> str {
+    let out: Vec<str> = []
+    for i in 0..badges.len() {
+        out.push("{\"name\":${json_text(badges[i].name)},\"imageURL\":${json_text(badges[i].image_url)},\"tagColor\":${json_text(badges[i].tag_color)},\"tagStyle\":${json_text(badges[i].tag_style)},\"borderColor\":${json_text(badges[i].border_color)}}")
+    }
+    json_array(out)
+}
+
+fn stream_row(index: u64, filter_id: str, stream: nuvio.streams.StreamItem, is_current: bool, o: StreamRowOptions) -> str {
+    let label: str = stream.stream_label()
+    let subtitle: str = stream.stream_subtitle() ?? ""
+    let logo: str = stream.addon_logo.clone() ?? ""
+    let size: str = if o.show_file_size_badges { format_stream_size(stream.behavior_hints.video_size) } else { "" }
+    let row = "{\"index\":$index,\"filterId\":${json_text(filter_id)},\"label\":${json_text(label)}"
+    row.push(",\"subtitle\":${json_text(subtitle)},\"addonName\":${json_text(stream.addon_name)}")
+    row.push(",\"addonLogo\":${json_text(logo)},\"showAddonLogo\":${json_bool(o.show_addon_logo)}")
+    row.push(",\"isCurrent\":${json_bool(is_current)},\"isEnabled\":${json_bool(stream.is_selectable_for_playback(o.can_resolve_debrid))}")
+    row.push(",\"badges\":${badges_json(stream.badges)},\"formattedSize\":${json_text(size)}")
+    row.push(",\"badgePlacement\":${json_text(o.badge_placement)}}")
+    row
+}
+
+/// The row is the source now playing: by identity, or by its link when the source has none.
+pub fn is_current_source(active: ActiveSource, stream: nuvio.streams.StreamItem) -> bool {
+    if active.identity_key is .Some(key) {
+        if player_source_identity_key(stream) is .Some(other) { return other == key }
+        return false
+    }
+    if stream.playable_direct_url() is .Some(url) { return url == active.url }
+    false
+}
+
+/// `buildPlayerControlStreamItems`: one row per stream, numbered across the groups.
+pub fn stream_items(groups: [nuvio.streams.AddonStreamGroup], active: ActiveSource, options: StreamRowOptions) -> str {
+    let out: Vec<str> = []
+    let index: u64 = 0
+    for g in 0..groups.len() {
+        for s in 0..groups[g].streams.len() {
+            let current = is_current_source(active, groups[g].streams[s])
+            out.push(stream_row(index, groups[g].addon_id, groups[g].streams[s], current, options))
+            index += 1
+        }
+    }
+    json_array(out)
+}
+
+pub fn flatten_streams(groups: [nuvio.streams.AddonStreamGroup]) -> Vec<nuvio.streams.StreamItem> {
+    let out: Vec<nuvio.streams.StreamItem> = []
+    for g in 0..groups.len() {
+        for s in 0..groups[g].streams.len() { out.push(groups[g].streams[s].clone()) }
+    }
+    out
+}

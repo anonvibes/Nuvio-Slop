@@ -1,0 +1,43 @@
+namespace nuvio.player_runtime
+
+fn panel_stream(name: str, url: str, addon: str, size: Option<i64>) -> nuvio.streams.StreamItem {
+    nuvio.streams.StreamItem {
+        name: .Some(name.clone()),
+        url: .Some(url.clone()),
+        addon_name: addon.clone(),
+        addon_id: "addon:$addon",
+        behavior_hints: nuvio.streams.StreamBehaviorHints { video_size: size },
+    }
+}
+
+fn panel_group(addon: str, move streams: Vec<nuvio.streams.StreamItem>) -> nuvio.streams.AddonStreamGroup {
+    nuvio.streams.AddonStreamGroup { addon_name: addon.clone(), addon_id: "addon:$addon", streams: move streams }
+}
+
+test "sizes are shown in gigabytes or megabytes" {
+    assert(format_stream_size(.Some(4294967296i64)) == "SIZE 4.0 GB")
+    assert(format_stream_size(.Some(1610612736i64)) == "SIZE 1.5 GB")
+    assert(format_stream_size(.Some(734003200i64)) == "SIZE 700 MB")
+    assert(format_stream_size(.Some(0i64)) == "")
+    assert(format_stream_size(.None) == "")
+}
+
+test "filters need more than one group and list each addon once" {
+    let one: Vec<nuvio.streams.AddonStreamGroup> = [panel_group("A", move [])]
+    assert(stream_filters(one) == "[]")
+    let more: Vec<nuvio.streams.AddonStreamGroup> = [panel_group("A", move []), panel_group("A", move []), panel_group("B", [])]
+    assert(stream_filters(more) == "[{\"id\":\"\",\"label\":\"All\",\"isSelected\":true,\"isLoading\":false,\"hasError\":false},{\"id\":\"addon:A\",\"label\":\"A\",\"isSelected\":false,\"isLoading\":false,\"hasError\":false},{\"id\":\"addon:B\",\"label\":\"B\",\"isSelected\":false,\"isLoading\":false,\"hasError\":false}]")
+}
+
+test "rows are numbered across groups and mark the playing one" {
+    let groups: Vec<nuvio.streams.AddonStreamGroup> = [
+        panel_group("A", move [panel_stream("One", "https://e.com/1.mkv", "A", .None)]),
+        panel_group("B", [panel_stream("Two", "https://e.com/2.mkv", "B", .Some(734003200i64))]),
+    ]
+    let active = ActiveSource { url: "https://e.com/2.mkv" }
+    let rows = stream_items(groups, active, StreamRowOptions {})
+    assert(rows.contains("{\"index\":0,\"filterId\":\"addon:A\",\"label\":\"One\",\"subtitle\":\"\",\"addonName\":\"A\",\"addonLogo\":\"\",\"showAddonLogo\":false,\"isCurrent\":false,\"isEnabled\":true,\"badges\":[],\"formattedSize\":\"\",\"badgePlacement\":\"BOTTOM\"}"))
+    assert(rows.contains("\"index\":1,\"filterId\":\"addon:B\",\"label\":\"Two\""))
+    assert(rows.contains("\"isCurrent\":true,\"isEnabled\":true,\"badges\":[],\"formattedSize\":\"SIZE 700 MB\""))
+    assert(flatten_streams(groups).len() == 2)
+}
