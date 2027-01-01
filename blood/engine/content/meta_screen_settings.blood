@@ -358,3 +358,6 @@ pub fn MetaScreenSettings.move_by_key(mut s: MetaScreenSettings, from_key: MetaS
     }
     true
 }
+
+/// Nothing saved yet: the defaults, until `load` reads the stored text.
+pub fn MetaScreenSettings.new() -> MetaScreenSettings { MetaScreenSettings {} }

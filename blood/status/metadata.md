@@ -37,3 +37,5 @@ Not done:
 Tests condensed from Rust: the 0.00..100.00 percent loop in the progress tests is only covered by single
 values; `library` and `ratings` tests are the network-free ones. `apply_enrichment` groups for
 collections, trailers, season posters and "more like this" have no test of their own.
+
+`metadata_settings_bridge` (2027-01-02): `metadataSettings.*` is ported (tested with stand-ins only).

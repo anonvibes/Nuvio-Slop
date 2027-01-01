@@ -107,3 +107,26 @@ test "collections are imported, reordered and a folder opened" {
         assert !collected(app, "collections.remove", "{\"id\":\"b\"}").contains("Other")
     }
 }
+
+fn meta_call(app: App, method: str, params: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let value = std.json.Value.parse(params) catch { _ => std.json.Value.Null }
+    let call = nuvio.bridge.Call { id: "9", method: method.clone(), epoch: 1u64, params: move value }
+    let reply = try nuvio.metadata.metadata_settings_handle(app, call)
+    match reply {
+        .Ok(text) => text.clone(),
+        .Err(e) => e.code.clone(),
+    }
+}
+
+test "details screen settings are changed and kept" {
+    provide { http.Client.Stub(browse_server()), std.sys.MemFs, std.sys.Clock.Fixed } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        assert meta_call(app, "metadataSettings.set", "{\"key\":\"tabLayout\",\"value\":true}").contains("\"tabLayout\":true")
+        assert meta_call(app, "metadataSettings.set", "{\"key\":\"episodeRatingsVisibility\",\"value\":\"hide_episodes\"}")
+            .contains("\"episodeRatingsVisibility\":\"hide_episodes\"")
+        assert meta_call(app, "metadataSettings.snapshot", "{}").contains("\"tabLayout\":true")
+        assert meta_call(app, "metadataSettings.set", "{\"key\":\"nothing\",\"value\":1}") == "UNKNOWN_SETTING"
+        assert meta_call(app, "metadataSettings.reset", "{}").contains("\"tabLayout\":false")
+    }
+}

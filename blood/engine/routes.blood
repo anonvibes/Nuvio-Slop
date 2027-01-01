@@ -18,6 +18,7 @@ pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     if nuvio.player_runtime.method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.home.browse_method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.home.collections_method_options(method) is .Some(o) { return .Some(o) }
+    if nuvio.metadata.metadata_settings_method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.streams.method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.social.party_method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.servers.method_options(method) is .Some(o) { return .Some(o) }
@@ -44,6 +45,7 @@ pub fn dispatch(app: App, call: nuvio.bridge.Call) -> str
     if nuvio.servers.method_options(call.method).is_some() { return nuvio.servers.handle(app, call)? }
     if nuvio.home.browse_method_options(call.method).is_some() { return nuvio.home.browse_handle(app, call)? }
     if nuvio.home.collections_method_options(call.method).is_some() { return nuvio.home.collections_handle(app, call)? }
+    if nuvio.metadata.metadata_settings_method_options(call.method).is_some() { return nuvio.metadata.metadata_settings_handle(app, call)? }
     fail nuvio.bridge.BridgeError.failed("Unknown method: ${call.method}")
 }
 

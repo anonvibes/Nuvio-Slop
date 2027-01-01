@@ -1,0 +1,204 @@
+namespace nuvio.metadata
+
+// MetadataSettingsBridge.kt (metadata_settings_bridge.rs): the details screen's preferences. The saved
+// file is read at each call, so a profile switch or a sync needs nothing here.
+
+const META_STORE: str = "nuvio_meta_screen_settings"
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct SectionCard {
+    key: str,
+    title: str,
+    description: str,
+    enabled: bool,
+    order: i32,
+    can_be_tabbed: bool,
+    tab_group: Option<i32>,
+}
+
+fn meta_key(app: nuvio.App) -> str { nuvio.core.profile_key("meta_screen_settings", app.account.active_profile_id()) }
+
+fn loaded_meta(app: nuvio.App) -> nuvio.content.MetaScreenSettings needs { std.sys.Fs } {
+    let settings = nuvio.content.MetaScreenSettings.new()
+    let payload: str = app.core.storage.get_string(META_STORE, meta_key(app)) ?? ""
+    settings.load(payload)
+    settings
+}
+
+fn visible_items(settings: nuvio.content.MetaScreenSettings) -> Vec<nuvio.content.MetaScreenSectionItem> {
+    let owned = nuvio.content.desktop_hero_owned_meta_section_keys()
+    let out: Vec<nuvio.content.MetaScreenSectionItem> = []
+    for item in settings.state().items { if !owned.contains(item.key) { out.push(item.clone()) } }
+    out
+}
+
+pub fn metadata_settings_json(app: nuvio.App) -> str needs { std.sys.Fs } {
+    let settings = loaded_meta(app)
+    let state = settings.state()
+    let cards: Vec<SectionCard> = []
+    for item in visible_items(settings) {
+        cards.push(SectionCard { key: item.key.name(), title: item.title.clone(), description: item.description.clone(),
+            enabled: item.enabled, order: item.order, can_be_tabbed: item.key.can_be_tabbed(), tab_group: item.tab_group })
+    }
+    let shuffle = nuvio.content.EpisodeShuffleRepository {}
+    shuffle.ensure_loaded(app.core.storage, app.account.active_profile_id())
+    let trailer: str = if state.desktop_hero_trailer_autoplay { "true" } else { "false" }
+    let tabs: str = if state.tab_layout { "true" } else { "false" }
+    let blur: str = if state.blur_unwatched_episodes { "true" } else { "false" }
+    let ratings: str = if state.show_overall_ratings { "true" } else { "false" }
+    let available: str = if shuffle.ui_state.available { "true" } else { "false" }
+    let background = std.json.encode(nuvio.content.MetaScreenBackgroundMode.persist(state.background_mode))
+    let style = std.json.encode(nuvio.content.MetaEpisodeCardStyle.persist(state.episode_card_style))
+    let visibility = std.json.encode(std.text.ascii_lower_str(state.episode_ratings_visibility.name()))
+    let out = "{\"items\":${std.json.encode(cards)},\"backgroundMode\":$background,\"heroTrailerPlayback\":$trailer,"
+    out.push("\"tabLayout\":$tabs,\"episodeCardStyle\":$style,\"blurUnwatchedEpisodes\":$blur,\"showOverallRatings\":$ratings,")
+    out.push("\"episodeRatingsVisibility\":$visibility,\"episodeShuffleAvailable\":$available}")
+    out
+}
+
+fn save_meta(app: nuvio.App, settings: nuvio.content.MetaScreenSettings) needs { std.sys.Fs, std.sys.Clock } {
+    app.core.storage.put_string(META_STORE, meta_key(app), .Some(settings.payload()))
+}
+
+fn argument(message: str) -> nuvio.bridge.BridgeError { nuvio.bridge.BridgeError.of("INVALID_ARGUMENT", message) }
+
+fn text_value(call: nuvio.bridge.Call, key: str) -> str fails { nuvio.bridge.BridgeError } {
+    let .Some(value) = call.opt_str("value") else { fail argument("$key must be a string") }
+    value.clone()
+}
+
+fn flag_value(call: nuvio.bridge.Call, key: str) -> bool fails { nuvio.bridge.BridgeError } {
+    let .Some(value) = call.opt_bool("value") else { fail argument("$key must be a boolean") }
+    value
+}
+
+fn set_meta_value(app: nuvio.App, call: nuvio.bridge.Call)
+    needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    let key = call.str_param("key")?
+    if call.get("value").is_none() { fail argument("value is required") }
+    if key == "episodeShuffleAvailable" {
+        let wanted = flag_value(call, key)?
+        let shuffle = nuvio.content.EpisodeShuffleRepository {}
+        if !shuffle.set_available(app.core.storage, wanted, app.account.active_profile_id()) {
+            fail nuvio.bridge.BridgeError.of("PERSISTENCE_FAILED", "Episode shuffle preference was not saved")
+        }
+        return
+    }
+    let settings = loaded_meta(app)
+    if key == "backgroundMode" {
+        let value: str = std.text.ascii_lower_str(text_value(call, key)?)
+        if value == "normal" {
+            settings.values.background_mode = .Normal
+        } else if value == "cinematic" {
+            settings.values.background_mode = .Cinematic
+        } else if value == "dominant_color" {
+            settings.values.background_mode = .DominantColor
+        } else {
+            fail argument("Invalid value for $key")
+        }
+    } else if key == "heroTrailerPlayback" {
+        settings.values.desktop_hero_trailer_autoplay = flag_value(call, key)?
+    } else if key == "tabLayout" {
+        settings.values.tab_layout = flag_value(call, key)?
+    } else if key == "episodeCardStyle" {
+        let value: str = std.text.ascii_lower_str(text_value(call, key)?)
+        if value == "horizontal" {
+            settings.values.episode_card_style = .Horizontal
+        } else if value == "list" {
+            settings.values.episode_card_style = .List
+        } else {
+            fail argument("Invalid value for $key")
+        }
+    } else if key == "blurUnwatchedEpisodes" {
+        settings.values.blur_unwatched_episodes = flag_value(call, key)?
+    } else if key == "showOverallRatings" {
+        settings.values.show_overall_ratings = flag_value(call, key)?
+    } else if key == "episodeRatingsVisibility" {
+        let value = text_value(call, key)?
+        let wanted: str = std.text.ascii_lower_str(value)
+        if wanted != "show_all" && wanted != "hide_episodes" && wanted != "hide_unwatched_episodes" {
+            fail argument("Unknown EpisodeRatingsVisibility: $value")
+        }
+        settings.values.episode_ratings_visibility = nuvio.content.EpisodeRatingsVisibility.parse(std.text.ascii_upper_str(value))
+    } else {
+        fail nuvio.bridge.BridgeError.of("UNKNOWN_SETTING", "Unknown metadata setting: $key")
+    }
+    save_meta(app, settings)
+}
+
+/// The section a call names; only the ones the desktop can configure.
+fn section_of(settings: nuvio.content.MetaScreenSettings, value: str)
+    -> nuvio.content.MetaScreenSectionKey fails { nuvio.bridge.BridgeError } {
+    let .Some(key) = nuvio.content.MetaScreenSectionKey.from_name(std.text.ascii_upper_str(value)) else {
+        fail argument("Unknown MetaScreenSectionKey: $value")
+    }
+    let shown = false
+    for item in visible_items(settings) { if item.key == key { shown = true } }
+    if !shown {
+        fail nuvio.bridge.BridgeError.of("SETTING_NOT_SUPPORTED", "This metadata section is not configurable on desktop")
+    }
+    key
+}
+
+pub fn metadata_settings_method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        "metadataSettings.snapshot" | "metadataSettings.set" | "metadataSettings.setSectionEnabled"
+        | "metadataSettings.setTabGroup" | "metadataSettings.move" | "metadataSettings.reset" =>
+            .Some(nuvio.bridge.MethodOptions.serial()),
+        _ => .None,
+    }
+}
+
+pub fn metadata_settings_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    let method: str = call.method.clone()
+    if method == "metadataSettings.snapshot" { return metadata_settings_json(app) }
+    if method == "metadataSettings.set" {
+        set_meta_value(app, call)?
+    } else if method == "metadataSettings.setSectionEnabled" {
+        let settings = loaded_meta(app)
+        let name = call.str_param("section")?
+        let key = section_of(settings, name)?
+        let enabled = call.bool_param("enabled")?
+        if !settings.set_enabled(key, enabled) {
+            fail nuvio.bridge.BridgeError.of("SETTING_UPDATE_FAILED", "Metadata section preference was not updated")
+        }
+        save_meta(app, settings)
+    } else if method == "metadataSettings.setTabGroup" {
+        let settings = loaded_meta(app)
+        let name = call.str_param("section")?
+        let key = section_of(settings, name)?
+        let group: Option<i32> = .None
+        if call.get("groupId") is .Some(raw) && !raw.is_null() {
+            let .Some(number) = call.opt_i64("groupId") else { fail argument("groupId must be null or an integer") }
+            if number < 1 || number > 3 { fail argument("groupId must be between 1 and 3") }
+            group = .Some(number.to_i32())
+        }
+        if !key.can_be_tabbed() {
+            fail nuvio.bridge.BridgeError.of("SETTING_NOT_SUPPORTED", "This metadata section cannot be placed in a tab group")
+        }
+        if !settings.set_tab_group(key, group) {
+            fail nuvio.bridge.BridgeError.of("TAB_GROUP_LIMIT_REACHED", "A tab group can contain at most three metadata sections")
+        }
+        save_meta(app, settings)
+    } else if method == "metadataSettings.move" {
+        let settings = loaded_meta(app)
+        let from_name = call.str_param("fromSection")?
+        let from = section_of(settings, from_name)?
+        let to_name = call.str_param("toSection")?
+        let to = section_of(settings, to_name)?
+        if from == to { return metadata_settings_json(app) }
+        if !settings.move_by_key(from, to) {
+            fail nuvio.bridge.BridgeError.of("SETTING_UPDATE_FAILED", "Metadata section order was not updated")
+        }
+        save_meta(app, settings)
+    } else {
+        let settings = loaded_meta(app)
+        settings.reset_to_defaults()
+        save_meta(app, settings)
+    }
+    let data = metadata_settings_json(app)
+    app.bridge.emit("metadataSettings", data.clone())
+    data
+}
