@@ -1,0 +1,24 @@
+namespace nuvio.core
+
+test "local date rules" {
+    assert (release_local_date_with("2026-07-16T00:00:00.000Z") { _ => "2026-07-15" } ?? "") == "2026-07-15"
+    assert (release_local_date_with("2026-07-16") { _ => "2026-07-15" } ?? "") == "2026-07-16"
+    assert (days_until_episode_release_with("2026-07-15", "2026-07-16T00:00:00Z") { _ => "2026-07-15" } ?? 9i32) == 0i32
+    assert (release_local_date_with("aired 2026-07-16.") { _ => "" } ?? "") == "2026-07-16"
+    assert (release_local_date_with("2026-07-16T10:00:00") { _ => "" } ?? "") == "2026-07-16"
+}
+
+test "instants and unknown values" {
+    provide { std.sys.Clock.Fixed } {
+        assert (parse_episode_release_epoch_ms("2026-07-15T23:00:00Z") ?? 1i64) == (parse_episode_release_epoch_ms("2026-07-16T01:00:00+02:00") ?? 2i64)
+        assert release_local_date_with("not-a-date") { _ => "" }.is_none()
+        assert parse_episode_release_epoch_ms("").is_none()
+        assert parse_episode_release_epoch_ms("2026-02-30").is_none()
+        assert is_episode_release_aired("not-a-date").is_none()
+        assert (parse_episode_release_epoch_ms("1970-01-02") ?? 0i64) == 86400000i64
+        assert (parse_episode_release_epoch_ms("1970-01-01T00:00:01.5Z") ?? 0i64) == 1500i64
+        assert format_release_date_for_display("2026-07-05") == "5 July 2026"
+        assert format_release_date_for_display("soon") == "soon"
+        assert format_local_time(0i64, false) == "00:00"
+    }
+}

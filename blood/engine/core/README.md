@@ -63,3 +63,8 @@ No system clang? User-local on Ubuntu: `apt-get download clang-21 libclang-commo
 
 Before pushing bridge code run `blood build` in `engine/`: `blood check` does not catch a handler that uses
 something worker threads may not.
+
+## Also in core
+Release dates (`parse_episode_release_local_date`, `.._epoch_ms`, `is_episode_release_aired`,
+`days_until_episode_release`), `format_release_date_for_display`, `format_local_time(ms, us_layout)`,
+`KotlinRandom.new(seed)`, `BoolSetting`, `SyncedSettings`, `record_diagnostic`.

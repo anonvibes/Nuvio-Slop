@@ -1,0 +1,33 @@
+namespace nuvio.core
+
+// Port of core/diagnostics.rs: small breadcrumbs in `<data folder>/logs/nuvio-player.log`.
+// Never pass URLs, headers or user data.
+
+const MAX_LOG_BYTES: u64 = 8388608
+const MAX_DETAIL_BYTES: u64 = 65536
+
+fn sanitize(value: str, max: u64) -> str {
+    let flat = value.replace("\r", " ").replace("\n", " ")
+    if flat.len() <= max { return flat }
+    flat[0..flat.floor_char_boundary(max)].clone()
+}
+
+pub fn record_diagnostic(storage: Storage, event: str, details: str) needs { std.sys.Fs, std.sys.Clock } {
+    let line = "${now_iso()} | thread= | ${sanitize(event, 120u64)}"
+    let clean = sanitize(redact(details), MAX_DETAIL_BYTES)
+    if !clean.is_empty() { line.push(" | $clean") }
+    line.push("\r\n")
+    let folder = "${storage.root}/logs"
+    let file = "$folder/nuvio-player.log"
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        if std.sys.Fs.exists(file)? && std.sys.Fs.stat(file)?.size + line.len() > MAX_LOG_BYTES {
+            std.sys.Fs.rename(file, "$folder/nuvio-player.previous.log")?
+        }
+        let fd = std.sys.Fs.open(file, std.sys.OpenHow.Append)?
+        try { std.sys.Fs.write_all(fd, std.bytes.of_str(line).view_of())? } catch { std.sys.IoError { .. } => {} }
+        std.sys.Fs.close(move fd)?
+    } catch {
+        std.sys.IoError { .. } => {}
+    }
+}

@@ -1,0 +1,42 @@
+namespace nuvio.core
+
+test "kotlin random stays in range and repeats" {
+    let a = KotlinRandom.new(7i32)
+    let b = KotlinRandom.new(7i32)
+    for i in 0..100u64 {
+        let x = a.int(3i32, 10i32)
+        assert x >= 3i32 && x < 10i32
+        assert x == b.int(3i32, 10i32)
+    }
+    let items: Vec<u64> = [0u64, 1u64, 2u64, 3u64, 4u64]
+    a.shuffle(mut items)
+    items.sort()
+    assert items[0] == 0 && items[4] == 4
+}
+
+test "synced settings export and replace" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let storage = Storage.at("/d", "/c")?
+        defer Storage.close(move storage)
+        let settings = SyncedSettings { store: "s", keys: ["on", "name", "gone"], text_keys: ["name"] }
+        storage.put_boolean("s", "on_2", true)
+        storage.put_string("s", "name_2", .Some("a\"b"))
+        let json = settings.export(storage, 2i32)
+        assert json == "{\"on\":{\"type\":\"boolean\",\"value\":true},\"name\":{\"type\":\"string\",\"value\":\"a\\\"b\"}}"
+        let payload = std.json.decode<std.json.Value>("{\"on\":{\"type\":\"boolean\",\"value\":\"FALSE\"},\"name\":{\"type\":\"boolean\",\"value\":true}}")?
+        storage.put_strings("s", settings.replace_from(2i32, payload))
+        assert !(storage.get_boolean("s", "on_2") ?? true)
+        assert storage.get_string("s", "name_2").is_none()
+    }
+}
+
+test "kotlin random gives the same numbers as the Rust generator" {
+    let a = KotlinRandom.new(7i32)
+    assert a.next_int() == -182312124i32
+    assert a.next_int() == 11901178i32
+    assert a.next_int() == -1941452650i32
+    let b = KotlinRandom.new(-123456i32)
+    assert b.next_int() == -1794400236i32
+    assert b.next_int() == 338280039i32
+    assert b.next_int() == 1704198008i32
+}

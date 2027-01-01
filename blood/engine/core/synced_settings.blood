@@ -1,0 +1,68 @@
+namespace nuvio.core
+
+// Port of core/storage/synced_settings.rs: the yes/no and text settings of one store that are synced for a
+// profile. The order of `keys` is the order of the exported payload, which sync compares as text.
+
+pub struct SyncedSettings {
+    pub store: str
+    pub keys: Vec<str>
+    pub text_keys: Vec<str>
+}
+
+pub fn SyncedSettings.export(s: SyncedSettings, storage: Storage, profile_id: i32) -> str needs { std.sys.Fs } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{")
+    let first = true
+    for i in 0..s.keys.len() {
+        let scoped = profile_key(s.keys[i], profile_id)
+        let text = s.text_keys.contains(s.keys[i])
+        let value = std.bytes.Bytes.new()
+        if text {
+            let .Some(found) = storage.get_string(s.store, scoped) else { continue }
+            std.json.push_str(mut value, found)
+        } else {
+            let .Some(found) = storage.get_boolean(s.store, scoped) else { continue }
+            value.push_str(if found { "true" } else { "false" })
+        }
+        if !first { out.push_str(",") }
+        first = false
+        std.json.push_str(mut out, s.keys[i])
+        out.push_str(if text { ":{\"type\":\"string\",\"value\":" } else { ":{\"type\":\"boolean\",\"value\":" })
+        out.push_bytes(value.view_of())
+        out.push_str("}")
+    }
+    out.push_str("}")
+    out.to_str() catch { _ => "{}" }
+}
+
+/// The changes that replace the synced keys from `payload`: every key is cleared, then set when present.
+/// Apply them with `storage.put_strings(s.store, changes)`.
+pub fn SyncedSettings.replace_from(s: SyncedSettings, profile_id: i32, payload: std.json.Value) -> Vec<Change> {
+    let changes: Vec<Change> = []
+    for i in 0..s.keys.len() {
+        changes.push(Change { key: profile_key(s.keys[i], profile_id), value: .None })
+    }
+    for i in 0..s.keys.len() {
+        let scoped = profile_key(s.keys[i], profile_id)
+        let text = s.text_keys.contains(s.keys[i])
+        let kind: str = if text { "string" } else { "boolean" }
+        let .Some(entry) = payload.get_view(s.keys[i]) else { continue }
+        let .Some(type_value) = entry.get_view("type") else { continue }
+        if (type_value.as_str() ?? "") != kind { continue }
+        let .Some(raw) = entry.get_view("value") else { continue }
+        let value: str = match raw {
+            .Str { value } => value.clone(),
+            .Number { value } => value.text.clone(),
+            .Bool { value } => "$value",
+            .Null | .List { .. } | .Object { .. } => continue,
+        }
+        if text {
+            changes.push(Change { key: move scoped, value: .Some(move value) })
+        } else if std.text.eq_ignore_ascii_case(value, "true") {
+            changes.push(Change { key: move scoped, value: .Some("true") })
+        } else if std.text.eq_ignore_ascii_case(value, "false") {
+            changes.push(Change { key: move scoped, value: .Some("false") })
+        }
+    }
+    changes
+}

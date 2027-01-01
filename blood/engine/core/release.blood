@@ -1,0 +1,225 @@
+namespace nuvio.core
+
+// Port of core/time/episode_release.rs: timestamped releases become the viewer's local calendar date;
+// plain dates are kept as supplied.
+
+const DAY_MS: i64 = 86400000
+
+fn is_digit_byte(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// The number at `from..from+count`, when all are digits.
+fn digits_at(text: str, from: u64, count: u64) -> Option<i64> {
+    if count == 0 || from + count > text.len() { return .None }
+    let n: i64 = 0i64
+    for i in from..from + count {
+        let b = text.byte(i)
+        if !is_digit_byte(b) { return .None }
+        n = n * 10 + (b - '0').to_i64()
+    }
+    .Some(n)
+}
+
+/// Days since 1970-01-01 of a real calendar date `yyyy-MM-dd`.
+fn date_days(text: str) -> Option<i64> {
+    if text.len() != 10 || text.byte(4) != '-' || text.byte(7) != '-' { return .None }
+    let .Some(year) = digits_at(text, 0u64, 4u64) else { return .None }
+    let .Some(month) = digits_at(text, 5u64, 2u64) else { return .None }
+    let .Some(day) = digits_at(text, 8u64, 2u64) else { return .None }
+    if month < 1 || month > 12 || day < 1 { return .None }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+    let last: i64 = if month == 2 {
+        if leap { 29 } else { 28 }
+    } else if month == 4 || month == 6 || month == 9 || month == 11 {
+        30
+    } else {
+        31
+    }
+    if day > last { return .None }
+    // Howard Hinnant's days-from-civil.
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = (if y >= 0 { y } else { y - 399 }) / 400
+    let yoe = y - era * 400
+    let mp = (month + 9) % 12
+    let doy = (153 * mp + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    .Some(era * 146097 + doe - 719468)
+}
+
+pub fn iso_epoch_day(date: str) -> i64 { date_days(date) ?? 0i64 }
+
+pub fn parse_iso_calendar_date(value: str) -> Option<str> {
+    let date: str = value.trim().clone()
+    if date_days(date).is_none() { return .None }
+    .Some(date)
+}
+
+struct Moment {
+    /// The wall time read as if it were UTC.
+    wall_ms: i64
+    /// None: no zone written.
+    offset_ms: Option<i64>
+}
+
+/// `yyyy-MM-ddTHH:mm:ss[.f{1,9}][Z|+hh:mm|+hhmm]` and nothing else.
+fn parse_moment(text: str) -> Option<Moment> {
+    if text.len() < 19 || text.byte(10) != 'T' || text.byte(13) != ':' || text.byte(16) != ':' { return .None }
+    let .Some(days) = date_days(text[0..10].clone()) else { return .None }
+    let .Some(hour) = digits_at(text, 11u64, 2u64) else { return .None }
+    let .Some(minute) = digits_at(text, 14u64, 2u64) else { return .None }
+    let .Some(second) = digits_at(text, 17u64, 2u64) else { return .None }
+    if hour > 23 || minute > 59 || second > 59 { return .None }
+    let at: u64 = 19u64
+    let millis: i64 = 0i64
+    if at < text.len() && text.byte(at) == '.' {
+        at += 1
+        let count: u64 = 0u64
+        while at < text.len() && is_digit_byte(text.byte(at)) {
+            if count < 3 { millis = millis * 10 + (text.byte(at) - '0').to_i64() }
+            count += 1
+            at += 1
+        }
+        if count == 0 || count > 9 { return .None }
+        while count < 3 {
+            millis = millis * 10
+            count += 1
+        }
+    }
+    let wall_ms = days * DAY_MS + hour * 3600000 + minute * 60000 + second * 1000 + millis
+    if at == text.len() { return .Some(Moment { wall_ms, offset_ms: .None }) }
+    let mark = text.byte(at)
+    if mark == 'Z' && at + 1 == text.len() { return .Some(Moment { wall_ms, offset_ms: .Some(0i64) }) }
+    if mark != '+' && mark != '-' { return .None }
+    let .Some(hours) = digits_at(text, at + 1, 2u64) else { return .None }
+    let next = at + 3
+    if next < text.len() && text.byte(next) == ':' { next += 1 }
+    let .Some(minutes) = digits_at(text, next, 2u64) else { return .None }
+    if next + 2 != text.len() || hours > 23 || minutes > 59 { return .None }
+    let offset = hours * 3600000 + minutes * 60000
+    .Some(Moment { wall_ms, offset_ms: .Some(if mark == '-' { -offset } else { offset }) })
+}
+
+/// The instant of an ISO timestamp with `Z` or an offset.
+pub fn parse_zoned_iso_date_time_to_epoch_ms(value: str) -> Option<i64> {
+    let .Some(m) = parse_moment(value.trim().clone()) else { return .None }
+    let .Some(offset) = m.offset_ms else { return .None }
+    .Some(m.wall_ms - offset)
+}
+
+/// How far the viewer's clock is ahead of UTC at an instant.
+pub fn local_offset_ms(epoch_ms: i64) -> i64 needs { std.sys.Clock } {
+    let t = std.time.Timestamp { ns: epoch_ms * 1000000 }
+    let utc = std.time.utc(t)
+    let local = try { std.time.local(t)? } catch { std.sys.IoError { .. } => std.time.utc(t) }
+    let minutes = (std.time.days_from_civil(local.date) - std.time.days_from_civil(utc.date)) * 1440
+        + (local.time.hour.to_i64() - utc.time.hour.to_i64()) * 60
+        + (local.time.minute.to_i64() - utc.time.minute.to_i64())
+    minutes * 60000
+}
+
+/// A wall time in the viewer's zone. The first of two when the clock went back; a time the clock skipped
+/// moves forward by the gap.
+fn local_wall_to_epoch_ms(wall_ms: i64) -> i64 needs { std.sys.Clock } {
+    let before = wall_ms - local_offset_ms(wall_ms - DAY_MS)
+    if local_offset_ms(before) == wall_ms - before { return before }
+    let after = wall_ms - local_offset_ms(wall_ms + DAY_MS)
+    if local_offset_ms(after) == wall_ms - after { return after }
+    before
+}
+
+pub fn local_iso_date_at_epoch_ms(epoch_ms: i64) -> str needs { std.sys.Clock } {
+    let wall = epoch_ms + local_offset_ms(epoch_ms)
+    millis_to_iso(wall)[0..10].clone()
+}
+
+/// The first `yyyy-MM-dd` inside `value` that has no digit on either side.
+fn embedded_iso_date(value: str) -> str {
+    if value.len() < 10 { return "" }
+    for i in 0..value.len() - 9 {
+        let alone = (i == 0 || !is_digit_byte(value.byte(i - 1))) && !(i + 10 < value.len() && is_digit_byte(value.byte(i + 10)))
+        if alone && value.is_char_boundary(i) && value.is_char_boundary(i + 10) {
+            let candidate: str = value[i..i + 10].clone()
+            if candidate.byte(4) == '-' && candidate.byte(7) == '-' && digits_at(candidate, 0u64, 4u64).is_some()
+                && digits_at(candidate, 5u64, 2u64).is_some() && digits_at(candidate, 8u64, 2u64).is_some() {
+                return candidate
+            }
+        }
+    }
+    ""
+}
+
+/// The viewer's calendar date of a release, with `local_date_at` standing for the viewer's zone.
+pub fn release_local_date_with(raw: str, local_date_at: i64 -> str) -> Option<str> {
+    let value: str = raw.trim().clone()
+    if value.is_empty() { return .None }
+    if parse_iso_calendar_date(value) is .Some(date) { return .Some(date.clone()) }
+    if parse_zoned_iso_date_time_to_epoch_ms(value) is .Some(epoch) { return .Some(local_date_at(epoch)) }
+    if parse_moment(value) is .Some(m) && m.offset_ms.is_none() { return parse_iso_calendar_date(value[0..10].clone()) }
+    parse_iso_calendar_date(embedded_iso_date(value))
+}
+
+pub fn parse_episode_release_local_date(raw: str) -> Option<str> needs { std.sys.Clock } {
+    release_local_date_with(raw) { ms => local_iso_date_at_epoch_ms(ms) }
+}
+
+/// Zoned timestamps use their exact instant, date-only values midnight UTC, unzoned ones the viewer's zone.
+pub fn parse_episode_release_epoch_ms(raw: str) -> Option<i64> needs { std.sys.Clock } {
+    let value: str = raw.trim().clone()
+    if value.is_empty() { return .None }
+    if parse_moment(value) is .Some(m) {
+        match m.offset_ms {
+            .Some(offset) => return .Some(m.wall_ms - offset),
+            .None => return .Some(local_wall_to_epoch_ms(m.wall_ms)),
+        }
+    }
+    if date_days(value) is .Some(days) { return .Some(days * DAY_MS) }
+    let .Some(days) = date_days(embedded_iso_date(value)) else { return .None }
+    .Some(days * DAY_MS)
+}
+
+pub fn is_episode_release_aired_at(raw: str, now_ms: i64) -> Option<bool> needs { std.sys.Clock } {
+    let .Some(release) = parse_episode_release_epoch_ms(raw) else { return .None }
+    .Some(release <= now_ms)
+}
+
+pub fn is_episode_release_aired(raw: str) -> Option<bool> needs { std.sys.Clock } {
+    is_episode_release_aired_at(raw, now_millis())
+}
+
+pub fn days_until_episode_release_with(today_iso_date: str, released: str, local_date_at: i64 -> str) -> Option<i32> {
+    let .Some(start) = parse_iso_calendar_date(today_iso_date) else { return .None }
+    let .Some(target) = release_local_date_with(released, local_date_at) else { return .None }
+    .Some((iso_epoch_day(target) - iso_epoch_day(start)).to_i32())
+}
+
+pub fn days_until_episode_release(today_iso_date: str, released: str) -> Option<i32> needs { std.sys.Clock } {
+    days_until_episode_release_with(today_iso_date, released) { ms => local_iso_date_at_epoch_ms(ms) }
+}
+
+// Port of core/format.rs. Month names are English.
+
+/// `formatLocalTime` short form: US layout when the system is set to en-US, else 24-hour.
+pub fn format_local_time(epoch_ms: i64, us_layout: bool) -> str needs { std.sys.Clock } {
+    let wall = millis_to_iso(epoch_ms + local_offset_ms(epoch_ms))
+    let hour = digits_at(wall, 11u64, 2u64) ?? 0i64
+    let minute: str = wall[14..16].clone()
+    if us_layout {
+        let half: str = if hour < 12 { "AM" } else { "PM" }
+        let shown = if hour % 12 == 0 { 12i64 } else { hour % 12 }
+        "$shown:$minute\u{202F}$half"
+    } else {
+        let two_digit: str = wall[11..13].clone()
+        "$two_digit:$minute"
+    }
+}
+
+/// "5 July 2026"; the text unchanged when it holds no date.
+pub fn format_release_date_for_display(raw: str) -> str needs { std.sys.Clock } {
+    let .Some(iso) = parse_episode_release_local_date(raw) else { return raw.clone() }
+    let months: Vec<str> = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
+        "October", "November", "December"]
+    let day = digits_at(iso, 8u64, 2u64) ?? 1i64
+    let month = digits_at(iso, 5u64, 2u64) ?? 1i64
+    let year = digits_at(iso, 0u64, 4u64) ?? 0i64
+    let name: str = months[(month - 1).to_u64()].clone()
+    "$day $name $year"
+}
