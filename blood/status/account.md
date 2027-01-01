@@ -30,3 +30,30 @@ Not done:
 - server_connection_controller.
 - App icon shortcut repaint, CommunityConfig build-time addresses (callers pass them), saved avatar
   `file:` address, authorize/sanitize wiring into the bridge.
+
+## Wired into the engine (2027-01-02)
+
+Sign-in, sign-out, guest, active profile and switching, profile create/update/delete/PIN, server
+discovery, about and advanced (`account/methods.blood`, `session.blood`, `startup.blood`), plus
+appearance, posters, Home switches, continue watching settings, Data Saver and search history
+(`social/*_bridge.blood`, `home/preferences_bridge.blood`).
+
+- Other areas ask `app.account` (`active_profile_id()`, `active_profile()`, `user_id()`,
+  `member_access()`). Many still read the saved profile list themselves; both give the same profile.
+- After a sign-in or a profile switch the server loop runs `load_profile_data` (add-ons, watched,
+  progress, library, Home rows). Sign-out clears those areas and resets tracking.
+- Kids rules (`account/kids_bridge.blood`): every call, reply and screen update is checked; downloads
+  check the title before pause, resume, retry and remove. Screen updates for a Kids profile are checked
+  beside the calls.
+
+Compare with `node blood/tools/compare.mjs` (needs `cargo build --profile quick` in `engine-rs`).
+
+Differs from Rust or missing:
+- `session.guest` and sign-in answer after the work is done; Rust answers first and finishes later.
+- `profiles.addons.snapshot`, `profiles.kids.configure`, `authOptions.deviceStart/deviceCancel`,
+  `advanced.clearContinueWatchingCache` are missing; copying add-ons or settings to a new profile answers
+  "not available".
+- The Home settings list no rows, so hiding, renaming and reordering rows is missing.
+- No player lookup or speech model in `playbackSettings.snapshot`.
+- No periodic re-sync; member avatars are not downloaded; profile errors are not logged.
+- Playback does not check Kids rules yet (`streams.load` does, once it exists).

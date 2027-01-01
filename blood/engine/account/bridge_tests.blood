@@ -58,8 +58,8 @@ test "screen snapshots have the Rust shapes" {
     assert membership_to_json(state) == "{\"loading\":true,\"refreshing\":false,\"error\":null}"
     state.overview = .Some(overview_from_row(json_object("{\"tier\":\"SUPPORTER\",\"status\":\"active\"}")?))
     assert membership_to_json(state) == "{\"loading\":true,\"refreshing\":false,\"error\":null,\"tier\":\"SUPPORTER\",\"active\":true,\"status\":\"active\",\"providerConnected\":false,\"subscriptionActive\":false,\"supporterSince\":null,\"hasActiveGrant\":false,\"grantKind\":null,\"grantTier\":null}"
-    let about = about_snapshot_json("1.2", "1.0", "fr", initial_membership_state(), "https://d.example/", "")
-    assert about.starts_with("{\"versionCode\":\"1.2\",\"basedOnVersion\":\"1.0\",\"language\":\"fr\",\"languages\":[{\"code\":\"device\",\"label\":\"Device language\"},")
+    let about = about_snapshot_json(12i32, .Some("1.0"), "fr", initial_membership_state(), "https://d.example/", "")
+    assert about.starts_with("{\"versionCode\":12,\"basedOnVersion\":\"1.0\",\"language\":\"fr\",\"languages\":[{\"code\":\"device\",\"label\":\"Device language\"},")
     assert about.ends_with("\"community\":{\"donateUrl\":\"https://d.example\",\"membershipUrl\":\"https://www.patreon.com/settings/memberships\",\"contributorsConfigured\":false}}")
     let profiles = ProfileState { profiles: [default_profile()], active_profile: .Some(default_profile()), is_loaded: true, has_ever_selected_profile: true, remember_last_profile_enabled: false }
     let backgrounds: Vec<ProfileBackgroundCatalogItem> = [ProfileBackgroundCatalogItem { id: "bg", display_name: "B", asset_version: 2 }]

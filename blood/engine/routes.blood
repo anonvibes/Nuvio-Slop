@@ -5,13 +5,16 @@ namespace nuvio
 
 /// None: no area has this method.
 pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
-    // if nuvio.account.method_options(method) is .Some(o) { return .Some(o) }
+    if nuvio.account.method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.player_settings.method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.watch.method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.library.method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.content.method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.home.method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.tracking.method_options(method) is .Some(o) { return .Some(o) }
+    if nuvio.social.appearance_method_options(method) is .Some(o) { return .Some(o) }
+    if nuvio.social.data_saver_method_options(method) is .Some(o) { return .Some(o) }
+    if nuvio.home.search_history_method_options(method) is .Some(o) { return .Some(o) }
     .None
 }
 
@@ -19,13 +22,16 @@ pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
 pub fn dispatch(app: App, call: nuvio.bridge.Call) -> str
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
     fails { nuvio.bridge.BridgeError } {
-    // if nuvio.account.method_options(call.method).is_some() { return nuvio.account.handle(app, call)? }
+    if nuvio.account.method_options(call.method).is_some() { return nuvio.account.handle(app, call)? }
     if nuvio.player_settings.method_options(call.method).is_some() { return nuvio.player_settings.handle(app, call)? }
     if nuvio.watch.method_options(call.method).is_some() { return nuvio.watch.handle(app, call)? }
     if nuvio.library.method_options(call.method).is_some() { return nuvio.library.handle(app, call)? }
     if nuvio.content.method_options(call.method).is_some() { return nuvio.content.handle(app, call)? }
     if nuvio.home.method_options(call.method).is_some() { return nuvio.home.handle(app, call)? }
     if nuvio.tracking.method_options(call.method).is_some() { return nuvio.tracking.handle(app, call)? }
+    if nuvio.social.appearance_method_options(call.method).is_some() { return nuvio.social.appearance_handle(app, call)? }
+    if nuvio.social.data_saver_method_options(call.method).is_some() { return nuvio.social.data_saver_handle(app, call)? }
+    if nuvio.home.search_history_method_options(call.method).is_some() { return nuvio.home.search_history_handle(app, call)? }
     fail nuvio.bridge.BridgeError.failed("Unknown method: ${call.method}")
 }
 
@@ -41,33 +47,58 @@ pub fn snapshot_topics() -> Vec<str> {
 /// The first data of a topic; None sends nothing.
 pub fn snapshot(app: App, topic: str) -> Option<str>
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
-    if topic == "home" { return .Some(nuvio.home.home_json(app)) }
-    if topic == "addons" { return .Some(nuvio.content.addons_snapshot(app)) }
-    if topic == "downloads" { return .Some(nuvio.library.downloads_snapshot(app)) }
-    if topic == "library" { return .Some(nuvio.library.library_snapshot(app)) }
-    if topic == "cloud" { return .Some(nuvio.library.cloud_snapshot_json(app.library.cloud.ui_state())) }
-    if topic == "libraryExtras" { return .Some(nuvio.library.library_extras_snapshot(app)) }
-    if topic == "watched" { return .Some(nuvio.watch.watched_snapshot(app)) }
-    if topic == "tmdb" { return .Some(nuvio.tracking.tmdb_snapshot(app)) }
-    if topic == "debrid" { return .Some(nuvio.tracking.debrid_snapshot(app)) }
-    if topic == "simkl" { return .Some(nuvio.tracking.simkl_snapshot(app)) }
-    if topic == "tracking" { return .Some(nuvio.tracking.tracking_snapshot(app)) }
-    .None
+    match topic {
+        "session" => .Some(nuvio.account.session_json(app)),
+        "profiles" => .Some(nuvio.account.profiles_topic(app)),
+        "authOptions" => .Some(nuvio.account.auth_options_json(app)),
+        "playback" => .Some("{\"playing\":false}"),
+        "playbackSettings" => .Some(nuvio.player_settings.playback_settings_snapshot(app)),
+        "settings" => .Some(nuvio.social.settings_topic(app)),
+        "appearance" => .Some(nuvio.social.appearance_topic(app)),
+        "dataSaver" => .Some(nuvio.social.data_saver_topic(app)),
+        "searchHistory" => .Some(nuvio.home.search_history_topic(app)),
+        "home" => .Some(nuvio.home.home_json(app)),
+        "addons" => .Some(nuvio.content.addons_snapshot(app)),
+        "downloads" => .Some(nuvio.library.downloads_snapshot(app)),
+        "library" => .Some(nuvio.library.library_snapshot(app)),
+        "cloud" => .Some(nuvio.library.cloud_snapshot_json(app.library.cloud.ui_state())),
+        "libraryExtras" => .Some(nuvio.library.library_extras_snapshot(app)),
+        "watched" => .Some(nuvio.watch.watched_snapshot(app)),
+        "tmdb" => .Some(nuvio.tracking.tmdb_snapshot(app)),
+        "debrid" => .Some(nuvio.tracking.debrid_snapshot(app)),
+        "simkl" => .Some(nuvio.tracking.simkl_snapshot(app)),
+        "tracking" => .Some(nuvio.tracking.tracking_snapshot(app)),
+        _ => .None,
+    }
 }
 
-// Rules applied to every call and event (Rust `BridgeFilters`: Plex art links, Kids checks). They pass
-// everything through until the owning areas add theirs.
+/// Runs once beside the first calls.
+pub fn startup(app: App)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    nuvio.account.startup(app)
+}
+
+// Rules applied to every call and event (Rust `BridgeFilters`). The Kids checks are the account area's;
+// Plex art links pass through until the servers area adds theirs.
 
 /// Before a handler runs; a failure refuses the call.
-pub fn filter_request(app: App, move call: nuvio.bridge.Call) -> nuvio.bridge.Call fails { nuvio.bridge.BridgeError } {
+pub fn filter_request(app: App, move call: nuvio.bridge.Call) -> nuvio.bridge.Call
+    needs { std.sys.Fs, std.sys.Clock, http.Client } fails { nuvio.bridge.BridgeError } {
+    nuvio.account.kids_authorize(app, call.method, call.params)?
     call
 }
 
 /// A handler's answer, made safe for the profile.
-pub fn filter_reply(app: App, method: str, move result: str) -> str { result }
+pub fn filter_reply(app: App, method: str, move result: str) -> str
+    needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    nuvio.account.kids_sanitize_reply(app, method, result)
+}
 
 /// An event's data; None drops the event.
-pub fn filter_event(app: App, topic: str, move data: str) -> Option<str> { .Some(data) }
+pub fn filter_event(app: App, topic: str, move data: str) -> Option<str>
+    needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    .Some(nuvio.account.kids_sanitize_topic(app, topic, data))
+}
 
 /// Runs after a handler succeeded, before the reply (`beside` = the call ran beside others).
 pub fn after_call(app: App, method: str, beside: bool)

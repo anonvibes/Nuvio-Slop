@@ -503,17 +503,15 @@ pub fn push_profiles_params(payloads: Vec<ProfilePushPayload>, client_id: str) -
 
 // The account's profiles, by position. None when they could not be read (logged).
 pub fn fetch_server_profiles(server: nuvio.core.Supabase) -> Option<Vec<NuvioProfile>>
-    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let answer = try server.rpc("sync_pull_profiles", "{}")
     let value = match move answer {
         .Ok(v) => v,
         .Err(e) => {
-            nuvio.core.log_line("ProfileRepository", "Failed to pull profiles: ${e.message()}")
             return .None
         },
     }
     if !value.is_array() {
-        nuvio.core.log_line("ProfileRepository", "Failed to pull profiles: invalid response")
         return .None
     }
     let profiles: Vec<NuvioProfile> = []
@@ -523,7 +521,6 @@ pub fn fetch_server_profiles(server: nuvio.core.Supabase) -> Option<Vec<NuvioPro
         match move parsed {
             .Ok(p) => profiles.push(p),
             .Err(_) => {
-                nuvio.core.log_line("ProfileRepository", "Failed to pull profiles: invalid response")
                 return .None
             },
         }
@@ -535,7 +532,7 @@ pub fn fetch_server_profiles(server: nuvio.core.Supabase) -> Option<Vec<NuvioPro
 // Reads the account's profiles and saves them. A guest, or a login not yet renewed, keeps what is
 // here. False when they could not be read.
 pub fn pull_profiles(mut repo: ProfileRepository, core: nuvio.core.Core, server: nuvio.core.Supabase, auth: AuthState) -> bool
-    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let local_only = match auth {
         .Authenticated { is_anonymous, session_pending, .. } => is_anonymous || session_pending,
         _ => false,
@@ -601,7 +598,7 @@ pub fn verify_pin(
     auth: AuthState,
     profile_index: i32,
     pin: str,
-) -> PinVerifyResult needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+) -> PinVerifyResult needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     if !is_pin(pin) {
         return pin_refused(PIN_FORMAT_MESSAGE)
     }
@@ -622,19 +619,17 @@ pub fn verify_pin(
             result
         },
         .None => {
-            nuvio.core.log_line("ProfileRepository", "Failed to verify pin")
             verify_pin_locally(repo, core, profile_index, pin)
         },
     }
 }
 
 fn call_ok(server: nuvio.core.Supabase, function: str, params: str, what: str) -> bool
-    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let called = try server.rpc(function, params)
     match move called {
         .Ok(_) => true,
         .Err(e) => {
-            nuvio.core.log_line("ProfileRepository", "$what: ${e.message()}")
             false
         },
     }
@@ -648,7 +643,7 @@ pub fn set_pin(
     profile_index: i32,
     pin: str,
     current_pin: Option<str>,
-) -> PinVerifyResult needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+) -> PinVerifyResult needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     if !is_pin(pin) {
         return pin_refused(PIN_FORMAT_MESSAGE)
     }
@@ -670,7 +665,7 @@ fn pin_cleared(
     server: nuvio.core.Supabase,
     auth: AuthState,
     profile_index: i32,
-) -> PinVerifyResult needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+) -> PinVerifyResult needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     update_pin_state(mut repo, core, auth, profile_index, false)
     pull_profiles(mut repo, core, server, auth)
     core.storage.remove(PROFILE_PIN_STORE, pin_store_key(profile_index))
@@ -684,7 +679,7 @@ pub fn clear_pin(
     auth: AuthState,
     profile_index: i32,
     current_pin: Option<str>,
-) -> PinVerifyResult needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+) -> PinVerifyResult needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     if !signed_in(auth) {
         return pin_refused("Connect to the internet to remove the PIN lock.")
     }
@@ -701,7 +696,7 @@ pub fn clear_pin_with_password(
     auth: AuthState,
     profile_index: i32,
     account_password: str,
-) -> PinVerifyResult needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+) -> PinVerifyResult needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     if is_anonymous_state(auth) || account_password.trim().is_empty() {
         return pin_refused("Enter your signed-in account password.")
     }

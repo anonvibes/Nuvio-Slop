@@ -1,0 +1,838 @@
+namespace nuvio.account
+
+// The account methods the screens call (account/bridge.rs and the session half of the runtime).
+// Not here, because what they need is not ported: profiles.addons.snapshot, profiles.kids.configure,
+// authOptions.deviceStart/deviceCancel, advanced.clearContinueWatchingCache.
+
+const NOT_YET: str = "This is not available in this build yet"
+const SUPPORTERS_WALL_URL: str = "https://nuvio.tv/api/supporters/wall"
+
+pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        "session.snapshot" => .Some(nuvio.bridge.MethodOptions { epoch_optional: true, answer_when_stale: true }),
+        "session.signIn" | "session.signUp" | "session.guest" =>
+            .Some(nuvio.bridge.MethodOptions { epoch_optional: true, epoch_changing: true }),
+        "app.visibility" => .Some(nuvio.bridge.MethodOptions { epoch_optional: true }),
+        "session.signOut" | "profiles.select" | "profiles.delete" | "authOptions.connectServer"
+            | "authOptions.useOfficialServer" => .Some(nuvio.bridge.MethodOptions { epoch_changing: true }),
+        "profiles.snapshot" | "profiles.create" | "profiles.update" | "profiles.pin.verify" | "profiles.pin.set"
+            | "profiles.pin.clear" | "profiles.pin.clearWithPassword" | "profiles.rememberLast.set"
+            | "authOptions.snapshot" | "authOptions.discoverServer" | "authOptions.resetDiscovery"
+            | "about.snapshot" | "about.refreshCommunity" | "about.refreshMembership" | "about.setLanguage"
+            | "advanced.snapshot" | "advanced.setDiscordPresence" | "advanced.setControllerSounds"
+            | "advanced.setDns" => .Some(nuvio.bridge.MethodOptions.serial()),
+        _ => .None,
+    }
+}
+
+// ---- parameters ----------------------------------------------------------------------------------
+
+fn invalid(message: str) -> nuvio.bridge.BridgeError { nuvio.bridge.BridgeError.invalid(message) }
+
+fn text_param(call: nuvio.bridge.Call, key: str) -> Option<str> {
+    let .Some(value) = call.get(key) else { return .None }
+    match value {
+        .Str { value } => .Some(value.clone()),
+        _ => .None,
+    }
+}
+
+fn required_text(call: nuvio.bridge.Call, key: str) -> str fails { nuvio.bridge.BridgeError } {
+    let .Some(found) = text_param(call, key) else { fail invalid("$key is required") }
+    found
+}
+
+fn strict_int(value: std.json.Value) -> Option<i32> {
+    match value {
+        .Number { .. } => {
+            let .Some(n) = value.as_i64() else { return .None }
+            if n < -2147483648 || n > 2147483647 { return .None }
+            .Some(n.to_i32())
+        },
+        _ => .None,
+    }
+}
+
+fn int_param(call: nuvio.bridge.Call, key: str) -> i32 fails { nuvio.bridge.BridgeError } {
+    if call.get(key) is .Some(value) && strict_int(value) is .Some(n) { return n }
+    fail invalid("$key must be an integer")
+}
+
+fn flag_param(call: nuvio.bridge.Call, key: str) -> Option<bool> {
+    let .Some(value) = call.get(key) else { return .None }
+    match value {
+        .Bool { value } => .Some(value),
+        _ => .None,
+    }
+}
+
+fn required_flag(call: nuvio.bridge.Call, key: str) -> bool fails { nuvio.bridge.BridgeError } {
+    let .Some(flag) = flag_param(call, key) else { fail invalid("$key must be a boolean") }
+    flag
+}
+
+fn list_param(call: nuvio.bridge.Call, key: str) -> Option<Vec<str>> fails { nuvio.bridge.BridgeError } {
+    let .Some(value) = call.get(key) else { return .None }
+    match value {
+        .List { items } => {
+            let out: Vec<str> = []
+            for i in 0..items.len() {
+                if items[i].as_str() is .Some(text) { out.push(text.clone()) }
+            }
+            .Some(move out)
+        },
+        _ => fail invalid("$key must be an array of strings"),
+    }
+}
+
+fn profile_index_param(call: nuvio.bridge.Call, key: str) -> Option<i32> fails { nuvio.bridge.BridgeError } {
+    let .Some(value) = call.get(key) else { return .None }
+    if strict_int(value) is .Some(n) && n >= 1 && n <= MAX_PROFILES { return .Some(n) }
+    fail invalid("$key must be an available profile")
+}
+
+/// The key is in the request, even as null.
+fn has_param(call: nuvio.bridge.Call, key: str) -> bool { call.params.get_view(key).is_some() }
+
+fn replaced(call: nuvio.bridge.Call, key: str, current: Option<str>) -> Option<str> {
+    if has_param(call, key) { text_param(call, key) } else { copy_text_option(current) }
+}
+
+/// Only what changes is checked: a saved member picture must not block other edits once access ends.
+fn changed_text(call: nuvio.bridge.Call, key: str, current: Option<str>) -> Option<str> {
+    let .Some(next) = text_param(call, key) else { return .None }
+    if current is .Some(old) && old == next { return .None }
+    .Some(next)
+}
+
+// ---- profiles ------------------------------------------------------------------------------------
+
+fn require_profile(app: nuvio.App, index: i32) -> NuvioProfile fails { nuvio.bridge.BridgeError } {
+    let .Some(found) = app.account.profile(index) else {
+        fail nuvio.bridge.BridgeError.of("PROFILE_NOT_FOUND", "Profile does not exist")
+    }
+    found
+}
+
+fn profiles_reply(app: nuvio.App) -> str needs { std.sys.Fs } {
+    let repo = app.account.repo()
+    let (avatars, backgrounds) = app.account.state.with { mut st =>
+        let avatars: Vec<AvatarCatalogItem> = []
+        for a in st.avatars { avatars.push(copy_avatar(a)) }
+        let backgrounds: Vec<ProfileBackgroundCatalogItem> = []
+        for b in st.backgrounds {
+            backgrounds.push(ProfileBackgroundCatalogItem {
+                id: b.id.clone(), display_name: b.display_name.clone(), asset_version: b.asset_version,
+            })
+        }
+        (move avatars, move backgrounds)
+    }
+    let backend = nuvio.core.active_server_configuration(app.core.storage).backend_url
+    profiles_snapshot_json(repo.state, avatars, backgrounds, backend)
+}
+
+/// The `profiles` topic.
+pub fn profiles_topic(app: nuvio.App) -> str needs { std.sys.Fs } { profiles_reply(app) }
+
+fn check_cosmetics(
+    app: nuvio.App,
+    avatar_id: Option<str>,
+    avatar_url: Option<str>,
+    background_id: Option<str>,
+    background_url: Option<str>,
+) fails { nuvio.bridge.BridgeError } {
+    let access = app.account.member_access()
+    let (avatars, backgrounds) = app.account.state.with { mut st =>
+        let avatars: Vec<AvatarCatalogItem> = []
+        for a in st.avatars { avatars.push(copy_avatar(a)) }
+        let backgrounds: Vec<ProfileBackgroundCatalogItem> = []
+        for b in st.backgrounds {
+            backgrounds.push(ProfileBackgroundCatalogItem {
+                id: b.id.clone(), display_name: b.display_name.clone(), asset_version: b.asset_version,
+            })
+        }
+        (move avatars, move backgrounds)
+    }
+    validate_cosmetics(access, avatars, backgrounds, avatar_id, avatar_url, background_id, background_url)?
+}
+
+/// The server replaces the whole list on push. A guest's edits stay on this computer.
+fn push_profiles(app: nuvio.App, payloads: Vec<ProfilePushPayload>) -> bool
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    let auth = app.account.auth_state()
+    if is_anonymous_state(auth) {
+        let repo = app.account.repo()
+        apply_payloads_locally(mut repo, app.core, auth, payloads)
+        app.account.store_repo(move repo)
+        return true
+    }
+    let client = current_client_id(app.core) ?? ""
+    let sent = try app.core.supabase.rpc("sync_push_profiles", push_profiles_params(payloads, client))
+    match move sent {
+        .Ok(_) => {
+            let _ = pull_account_profiles(app)
+            true
+        },
+        .Err(error) => {
+            app.bridge.log("ProfileRepository", "Failed to push profiles: ${error.message()}")
+            false
+        },
+    }
+}
+
+/// Writes start from a fresh read. None: not signed in, or it could not be read.
+fn profiles_for_write(app: nuvio.App) -> Option<Vec<NuvioProfile>>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    let auth = app.account.auth_state()
+    match auth {
+        .Authenticated { session_pending, is_anonymous, .. } => {
+            if session_pending { return .None }
+            if !is_anonymous && !pull_account_profiles(app) { return .None }
+        },
+        _ => return .None,
+    }
+    if app.account.auth_state() != auth { return .None }
+    let repo = app.account.repo()
+    let profiles: Vec<NuvioProfile> = []
+    for p in repo.state.profiles { profiles.push(copy_profile(p)) }
+    .Some(move profiles)
+}
+
+fn save_profile(app: nuvio.App, wanted: NuvioProfile) -> bool
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    let .Some(existing) = profiles_for_write(app) else { return false }
+    let found = false
+    let payloads: Vec<ProfilePushPayload> = []
+    for p in existing {
+        if p.profile_index == wanted.profile_index {
+            found = true
+            payloads.push(to_push_payload(wanted))
+        } else {
+            payloads.push(to_push_payload(p))
+        }
+    }
+    found && push_profiles(app, payloads)
+}
+
+fn check_link(app: nuvio.App, target: Option<i32>, source: Option<i32>)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { nuvio.bridge.BridgeError } {
+    let repo = app.account.repo()
+    if addon_profile_link_problem(repo.state.profiles, target, source) is .Some(problem) {
+        fail nuvio.bridge.BridgeError.failed(problem)
+    }
+    if source.is_some() && !app.account.is_anonymous() {
+        // Fail before creating a profile if the server has not installed the migration.
+        let asked = try app.core.supabase.rpc("sync_profile_addon_links_available", "{}")
+        match move asked {
+            .Ok(_) => {},
+            .Err(error) => fail nuvio.bridge.BridgeError.failed(error.message()),
+        }
+    }
+}
+
+fn set_link(app: nuvio.App, target: i32, source: Option<i32>)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { nuvio.bridge.BridgeError } {
+    let repo = app.account.repo()
+    if addon_profile_link_problem(repo.state.profiles, .Some(target), source) is .Some(problem) {
+        fail nuvio.bridge.BridgeError.failed(problem)
+    }
+    let current = require_profile(app, target)?
+    if current.addon_sync_profile_id == source { return }
+    let auth = app.account.auth_state()
+    if !is_anonymous_state(auth) {
+        let out = std.bytes.Bytes.new()
+        put_i32(mut out, "p_profile_id", target)
+        put_opt_i32(mut out, "p_source_profile_id", source)
+        put_str(mut out, ORIGIN_CLIENT_ID_PARAM, current_client_id(app.core) ?? "")
+        let sent = try app.core.supabase.rpc("sync_set_profile_addon_link", finish_object(move out))
+        match move sent {
+            .Ok(_) => {},
+            .Err(error) => fail nuvio.bridge.BridgeError.failed(error.message()),
+        }
+    }
+    let changed = app.account.repo()
+    let profiles: Vec<NuvioProfile> = []
+    let active: Option<NuvioProfile> = .None
+    for p in changed.state.profiles {
+        let next = copy_profile(p)
+        if next.profile_index == target {
+            next.addon_sync_profile_id = source
+            next.uses_primary_addons = false
+            next.primary_addons_allowlist = .None
+        }
+        if next.profile_index == changed.active_profile_index { active = .Some(copy_profile(next)) }
+        profiles.push(next)
+    }
+    changed.state.profiles = move profiles
+    changed.state.active_profile = move active
+    persist_profiles(changed, app.core, auth)
+    app.account.store_repo(move changed)
+}
+
+fn create_profile(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { nuvio.bridge.BridgeError } {
+    let name = valid_profile_name(required_text(call, "name")?)?
+    let color = text_param(call, "avatarColorHex") ?? "#1E88E5"
+    let avatar_id = text_param(call, "avatarId")
+    let avatar_url = text_param(call, "avatarUrl")
+    let background_id = text_param(call, "backgroundId")
+    let background_url = text_param(call, "backgroundUrl")
+    check_cosmetics(app, avatar_id, avatar_url, background_id, background_url)?
+    let primary_addons = flag_param(call, "usesPrimaryAddons") ?? false
+    let plugins = flag_param(call, "usesPrimaryPlugins") ?? false
+    let allowlist = list_param(call, "primaryAddonsAllowlist")?
+    let addon_source = profile_index_param(call, "addonSyncProfileId")?
+    // Copying add-ons or settings needs services that are not ported: refuse before anything is made.
+    if profile_index_param(call, "addonCopyProfileId")?.is_some() || profile_index_param(call, "settingsCopyProfileId")?.is_some() {
+        fail nuvio.bridge.BridgeError.failed(NOT_YET)
+    }
+    check_link(app, .None, addon_source)?
+    let before: Vec<i32> = []
+    let _ = pull_account_profiles(app)
+    let listed = app.account.repo()
+    for p in listed.state.profiles { before.push(p.profile_index) }
+
+    let failure = "Profile could not be created. Check your connection and try again"
+    let auth = app.account.auth_state()
+    match auth {
+        .Authenticated { .. } => {},
+        _ => fail nuvio.bridge.BridgeError.of("PROFILE_CREATE_FAILED", "Sign in again to create a profile"),
+    }
+    let .Some(existing) = profiles_for_write(app) else { fail nuvio.bridge.BridgeError.of("PROFILE_CREATE_FAILED", failure) }
+    let next_index: i32 = 0i32
+    for candidate in 1..=MAX_PROFILES {
+        let taken = false
+        for p in existing {
+            if p.profile_index == candidate { taken = true }
+        }
+        if !taken && next_index == 0 { next_index = candidate }
+    }
+    if next_index == 0 {
+        fail nuvio.bridge.BridgeError.of("PROFILE_CREATE_FAILED", "You already have the maximum number of profiles")
+    }
+    let payloads: Vec<ProfilePushPayload> = []
+    for p in existing { payloads.push(to_push_payload(p)) }
+    payloads.push(ProfilePushPayload {
+        profile_index: next_index,
+        name: name.clone(),
+        avatar_color_hex: color.clone(),
+        uses_primary_addons: primary_addons,
+        uses_primary_plugins: false,
+        primary_addons_allowlist: .None,
+        avatar_id: copy_text_option(avatar_id),
+        avatar_url: copy_text_option(avatar_url),
+        profile_background_id: .None,
+        profile_background_url: .None,
+    })
+    if !push_profiles(app, payloads) { fail nuvio.bridge.BridgeError.of("PROFILE_CREATE_FAILED", failure) }
+
+    let after = app.account.repo()
+    let created: Option<NuvioProfile> = .None
+    for p in after.state.profiles {
+        if !before.contains(p.profile_index) && created.is_none() { created = .Some(copy_profile(p)) }
+    }
+    let .Some(made) = move created else {
+        fail nuvio.bridge.BridgeError.of("PROFILE_CREATE_FAILED", "Profile was created, but the profile list could not be refreshed")
+    }
+    let index = made.profile_index
+    if plugins || allowlist.is_some() || call.get("backgroundId").is_some() || call.get("backgroundUrl").is_some() {
+        let wanted = copy_profile(made)
+        wanted.uses_primary_plugins = plugins
+        wanted.primary_addons_allowlist = move allowlist
+        wanted.profile_background_id = copy_text_option(background_id)
+        wanted.profile_background_url = copy_text_option(background_url)
+        let _ = save_profile(app, wanted)
+        let saved = match app.account.profile(index) {
+            .Some(p) => p.profile_background_id == background_id && p.profile_background_url == background_url
+                && p.uses_primary_plugins == plugins,
+            .None => false,
+        }
+        if !saved {
+            fail nuvio.bridge.BridgeError.of("PROFILE_UPDATE_FAILED", "Profile was created, but some requested settings were not saved")
+        }
+    }
+    if addon_source.is_some() { set_link(app, index, addon_source)? }
+    profiles_reply(app)
+}
+
+fn update_profile(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { nuvio.bridge.BridgeError } {
+    let index = int_param(call, "id")?
+    let profile = require_profile(app, index)?
+    let addon_source: Option<i32> = if has_param(call, "addonSyncProfileId") {
+        profile_index_param(call, "addonSyncProfileId")?
+    } else {
+        profile.addon_sync_profile_id
+    }
+    if profile_index_param(call, "addonCopyProfileId")?.is_some() { fail nuvio.bridge.BridgeError.failed(NOT_YET) }
+    if addon_source != profile.addon_sync_profile_id { check_link(app, .Some(index), addon_source)? }
+    let wanted = copy_profile(profile)
+    if text_param(call, "name") is .Some(name) { wanted.name = valid_profile_name(name)? }
+    wanted.uses_primary_addons = flag_param(call, "usesPrimaryAddons") ?? profile.uses_primary_addons
+    wanted.uses_primary_plugins = flag_param(call, "usesPrimaryPlugins") ?? profile.uses_primary_plugins
+    check_cosmetics(app,
+        changed_text(call, "avatarId", profile.avatar_id),
+        changed_text(call, "avatarUrl", profile.avatar_url),
+        changed_text(call, "backgroundId", profile.profile_background_id),
+        changed_text(call, "backgroundUrl", profile.profile_background_url))?
+    if text_param(call, "avatarColorHex") is .Some(color) { wanted.avatar_color_hex = color.clone() }
+    wanted.avatar_id = replaced(call, "avatarId", profile.avatar_id)
+    wanted.avatar_url = replaced(call, "avatarUrl", profile.avatar_url)
+    wanted.profile_background_id = replaced(call, "backgroundId", profile.profile_background_id)
+    wanted.profile_background_url = replaced(call, "backgroundUrl", profile.profile_background_url)
+    if has_param(call, "primaryAddonsAllowlist") { wanted.primary_addons_allowlist = list_param(call, "primaryAddonsAllowlist")? }
+    let saved = save_profile(app, wanted)
+    let stored = saved && match app.account.profile(index) {
+        .Some(p) => p.name == wanted.name && p.avatar_color_hex == wanted.avatar_color_hex && p.avatar_id == wanted.avatar_id
+            && p.avatar_url == wanted.avatar_url && p.profile_background_id == wanted.profile_background_id
+            && p.profile_background_url == wanted.profile_background_url
+            && p.uses_primary_addons == wanted.uses_primary_addons && p.uses_primary_plugins == wanted.uses_primary_plugins
+            && p.primary_addons_allowlist == wanted.primary_addons_allowlist,
+        .None => false,
+    }
+    if !stored { fail nuvio.bridge.BridgeError.of("PROFILE_UPDATE_FAILED", "Profile changes were not saved") }
+    if has_param(call, "addonSyncProfileId") { set_link(app, index, addon_source)? }
+    profiles_reply(app)
+}
+
+fn delete_profile(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } fails { nuvio.bridge.BridgeError } {
+    let index = int_param(call, "id")?
+    let _ = require_profile(app, index)?
+    let was_active = app.account.active_profile_id() == index
+    if app.account.is_anonymous() {
+        let repo = app.account.repo()
+        let remaining: Vec<NuvioProfile> = []
+        for p in repo.state.profiles {
+            if p.profile_index == index { continue }
+            let next = copy_profile(p)
+            if next.addon_sync_profile_id == .Some(index) { next.addon_sync_profile_id = .None }
+            remaining.push(next)
+        }
+        app.core.storage.remove(PROFILE_PIN_STORE, "profile_pin_$index")
+        let deleted_active = match repo.state.active_profile {
+            .Some(p) => p.profile_index == index,
+            .None => false,
+        }
+        let active: Option<NuvioProfile> = .None
+        for p in remaining {
+            if active.is_none() && (deleted_active || p.profile_index == repo.active_profile_index) {
+                active = .Some(copy_profile(p))
+            }
+        }
+        if active is .Some(p) { repo.active_profile_index = p.profile_index }
+        repo.state.profiles = move remaining
+        repo.state.active_profile = move active
+        persist_profiles(repo, app.core, app.account.auth_state())
+        app.account.store_repo(move repo)
+    } else {
+        let out = std.bytes.Bytes.new()
+        put_i32(mut out, "p_profile_id", index)
+        put_str(mut out, ORIGIN_CLIENT_ID_PARAM, current_client_id(app.core) ?? "")
+        let sent = try app.core.supabase.rpc("sync_delete_profile_data", finish_object(move out))
+        match move sent {
+            .Ok(_) => { let _ = pull_account_profiles(app) },
+            .Err(error) => app.bridge.log("ProfileRepository", "Failed to delete profile $index: ${error.message()}"),
+        }
+    }
+    if app.account.profile(index).is_some() {
+        fail nuvio.bridge.BridgeError.of("PROFILE_DELETE_FAILED", "Profile could not be deleted")
+    }
+    app.core.storage.clear_profile_data(index)
+    if was_active { switch_to_profile(app, app.account.active_profile_id()) }
+    profiles_reply(app)
+}
+
+/// A locked profile opens only with its PIN.
+fn authorize_selection(app: nuvio.App, index: i32, pin: Option<str>)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { nuvio.bridge.BridgeError } {
+    let profile = require_profile(app, index)?
+    if !profile.pin_enabled { return }
+    let entered: str = match pin {
+        .Some(p) => p.clone(),
+        .None => "",
+    }
+    if entered.trim().is_empty() { fail nuvio.bridge.BridgeError.of("PROFILE_PIN_REQUIRED", "This profile requires a PIN") }
+    require_four_digit_pin(entered)?
+    let user = app.account.user_id()
+    let reused = app.account.state.with { mut st =>
+        let matched = match st.pin {
+            .Some(v) => v.profile_index == index && v.pin == entered && v.user_id == user,
+            .None => false,
+        }
+        let age: i64 = match st.pin {
+            .Some(v) => v.at_millis,
+            .None => 0i64,
+        }
+        st.pin = .None
+        if matched { age } else { -1i64 }
+    }
+    if reused >= 0 {
+        let elapsed = nuvio.core.now_millis() - reused
+        if elapsed >= 0 && elapsed <= 60000 { return }
+    }
+    let repo = app.account.repo()
+    let result = verify_pin(mut repo, app.core, app.core.supabase, app.account.auth_state(), index, entered)
+    app.account.store_repo(move repo)
+    if !result.unlocked {
+        let message = copy_text_option(result.message) ?? "The profile PIN is incorrect"
+        fail nuvio.bridge.BridgeError.of("PROFILE_PIN_REJECTED", message)
+    }
+}
+
+fn pin_method(app: nuvio.App, call: nuvio.bridge.Call, operation: str) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { nuvio.bridge.BridgeError } {
+    let index = int_param(call, "id")?
+    let profile = require_profile(app, index)?
+    if operation == "verify" || operation == "set" { require_four_digit_pin(required_text(call, "pin")?)? }
+    let auth = app.account.auth_state()
+    let repo = app.account.repo()
+    if (operation == "set" || operation == "clear") && profile.pin_enabled {
+        let .Some(current) = text_param(call, "currentPin") else {
+            fail nuvio.bridge.BridgeError.of("PROFILE_PIN_REQUIRED", "Enter the current four digit PIN")
+        }
+        require_four_digit_pin(current)?
+        let verified = verify_pin(mut repo, app.core, app.core.supabase, auth, index, current)
+        if !verified.unlocked {
+            app.account.store_repo(move repo)
+            fail nuvio.bridge.BridgeError.of("PROFILE_PIN_REJECTED", copy_text_option(verified.message) ?? "The profile PIN is incorrect")
+        }
+    }
+    let current = text_param(call, "currentPin")
+    if operation == "clearWithPassword" {
+        if !app.account.has_account() {
+            fail nuvio.bridge.BridgeError.of("PROFILE_PIN_PASSWORD_UNAVAILABLE", "Account password verification requires a signed-in account")
+        }
+        let cleared = clear_pin_with_password(mut repo, app.core, app.core.supabase, auth, index, required_text(call, "accountPassword")?)
+        app.account.store_repo(move repo)
+        if !cleared.unlocked {
+            fail nuvio.bridge.BridgeError.of("PROFILE_PIN_CLEAR_FAILED", copy_text_option(cleared.message) ?? "The profile PIN could not be cleared")
+        }
+        return profiles_reply(app)
+    }
+    let result = if operation == "verify" {
+        verify_pin(mut repo, app.core, app.core.supabase, auth, index, required_text(call, "pin")?)
+    } else if operation == "set" {
+        set_pin(mut repo, app.core, app.core.supabase, auth, index, required_text(call, "pin")?, current)
+    } else {
+        clear_pin(mut repo, app.core, app.core.supabase, auth, index, current)
+    }
+    app.account.store_repo(move repo)
+    let entered = text_param(call, "pin") ?? ""
+    let user = app.account.user_id()
+    let at = nuvio.core.now_millis()
+    let remember = operation == "verify" && result.unlocked
+    app.account.state.with { mut st =>
+        st.pin = if remember {
+            .Some(VerifiedPin { user_id: copy_text_option(user), profile_index: index, pin: entered.clone(), at_millis: at })
+        } else {
+            .None
+        }
+    }
+    if operation != "verify" && !result.unlocked {
+        fail nuvio.bridge.BridgeError.of("PROFILE_PIN_UPDATE_FAILED", copy_text_option(result.message) ?? "The profile PIN could not be updated")
+    }
+    let out = std.bytes.Bytes.new()
+    put_bool(mut out, "unlocked", result.unlocked)
+    put_i32(mut out, "retryAfterSeconds", result.retry_after_seconds)
+    put_opt_str(mut out, "message", result.message)
+    put_key(mut out, "snapshot")
+    out.push_str(profiles_reply(app))
+    finish_object(move out)
+}
+
+// ---- about and advanced --------------------------------------------------------------------------
+
+fn language(app: nuvio.App) -> str needs { std.sys.Fs } {
+    load_appearance(app.core, app.account.active_profile_id()).app_language_code
+}
+
+fn refresh_membership(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    let account = app.account.has_account()
+    let overview: Option<MembershipOverview> = if account { fetch_membership_overview(app.core.supabase) } else { .None }
+    let failed = account && overview.is_none()
+    app.account.state.with { mut st =>
+        st.membership = MembershipOverviewState {
+            overview: move overview,
+            is_loading: false,
+            is_refreshing: false,
+            error_message: if failed { .Some("Unable to load membership overview") } else { .None },
+        }
+    }
+}
+
+fn about_reply(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    let code = language(app)
+    let loading = app.account.state.with { mut st => st.membership.is_loading }
+    if loading { refresh_membership(app) }
+    app.account.state.with { mut st =>
+        about_snapshot_json(
+            nuvio.core.display_version_code(), nuvio.core.based_on_version_name(), code,
+            st.membership, "", "",
+        )
+    }
+}
+
+fn discord_setting() -> nuvio.core.BoolSetting {
+    nuvio.core.BoolSetting { store: "nuvio_discord_rich_presence", default_value: false }
+}
+
+fn advanced_reply(app: nuvio.App) -> str needs { std.sys.Fs } {
+    let out = std.bytes.Bytes.new()
+    put_bool(mut out, "discordPresenceEnabled", discord_setting().is_enabled(app.core.storage))
+    put_bool(mut out, "controllerSoundsEnabled", nuvio.social.controller_sound_setting().is_enabled(app.core.storage))
+    put_str(mut out, "dnsProvider", app.core.storage.get_string("nuvio_desktop_dns", "provider") ?? "system")
+    // Only the system's own DNS can be chosen here, so nothing ever waits for a restart.
+    put_bool(mut out, "dnsRestartRequired", false)
+    finish_object(move out)
+}
+
+// ---- the sign-in screen --------------------------------------------------------------------------
+
+fn server_json(c: nuvio.core.ServerConfiguration) -> str {
+    let out = std.bytes.Bytes.new()
+    put_str(mut out, "url", c.backend_url)
+    put_bool(mut out, "custom", c.is_custom)
+    put_bool(mut out, "secure", c.is_secure())
+    put_bool(mut out, "emailPassword", c.capabilities.email_password_auth)
+    put_bool(mut out, "deviceLogin", c.capabilities.tv_login)
+    finish_object(move out)
+}
+
+/// The `authOptions` topic.
+pub fn auth_options_json(app: nuvio.App) -> str needs { std.sys.Fs } {
+    let active = server_json(nuvio.core.active_server_configuration(app.core.storage))
+    let (found, failure) = app.account.state.with { mut st =>
+        let found: Option<str> = match st.discovered {
+            .Some(c) => .Some(server_json(c)),
+            .None => .None,
+        }
+        (move found, copy_text_option(st.server_failure))
+    }
+    let out = std.bytes.Bytes.new()
+    put_key(mut out, "active")
+    out.push_str(active)
+    put_key(mut out, "discovered")
+    match found {
+        .Some(text) => out.push_str(text),
+        .None => out.push_str("null"),
+    }
+    put_bool(mut out, "discovering", false)
+    put_bool(mut out, "switching", false)
+    put_opt_str(mut out, "error", failure)
+    put_key(mut out, "device")
+    out.push_str("{\"status\":\"idle\"}")
+    finish_object(move out)
+}
+
+fn reset_discovery(app: nuvio.App) {
+    app.account.state.with { mut st =>
+        st.discovered = .None
+        st.server_failure = .None
+    }
+}
+
+fn discover(app: nuvio.App, url: str) needs { http.Client } {
+    reset_discovery(app)
+    let found = try nuvio.core.discover_server(url)
+    match move found {
+        .Ok(server) => app.account.state.with { mut st => st.discovered = .Some(copy_server(server)) },
+        .Err(error) => {
+            let name = error.name()
+            app.account.state.with { mut st => st.server_failure = .Some(name.clone()) }
+        },
+    }
+}
+
+/// `server` None: back to the official one.
+fn switch_server(app: nuvio.App, server: Option<nuvio.core.ServerConfiguration>)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    let failure: Option<str> = .None
+    if !prepare_for_server_switch(app) {
+        failure = .Some("SessionClear")
+    } else {
+        let saved = match server {
+            .Some(c) => nuvio.core.save_custom_server(app.core.storage, c),
+            .None => nuvio.core.use_official_server(app.core.storage),
+        }
+        if !saved {
+            failure = .Some("Save")
+        } else {
+            let applied = try app.core.apply_server_configuration()
+            if applied.is_err() { failure = .Some("Restart") }
+        }
+    }
+    if failure.is_none() {
+        reset_discovery(app)
+        app.account.state.with { mut st => st.status = "loading" }
+        initialize_auth(app)
+        on_auth_state(app)
+        check_network(app)
+    } else {
+        app.account.state.with { mut st => st.server_failure = copy_text_option(failure) }
+    }
+}
+
+// ---- dispatch ------------------------------------------------------------------------------------
+
+pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
+    fails { nuvio.bridge.BridgeError } {
+    let method: str = call.method.clone()
+    if method == "session.snapshot" { return session_json(app) }
+    if method == "session.signIn" || method == "session.signUp" {
+        let email = call.str_param("email")?
+        let password = call.str_param("password")?
+        if method == "session.signIn" {
+            sign_in_with_email(app, email, password)?
+        } else {
+            sign_up_with_email(app, email, password)?
+        }
+        on_auth_state(app)
+        return session_json(app)
+    }
+    if method == "session.guest" {
+        sign_in_anonymously(app)?
+        on_auth_state(app)
+        return session_json(app)
+    }
+    if method == "session.signOut" {
+        sign_out(app)
+        app.account.state.with { mut st =>
+            st.profiles_ready = false
+            st.status = "signedOut"
+            st.session_error = .None
+            // The observer of the sign-in does not count this change again.
+            st.observed_user = .None
+            st.has_observed_user = true
+        }
+        advance_epoch(app)
+        publish(app, "authOptions")
+        return session_json(app)
+    }
+    if method == "app.visibility" {
+        let .Some(visible) = call.opt_bool("visible") else { fail nuvio.bridge.BridgeError.failed("visible must be a boolean") }
+        if visible { check_network(app) }
+        return if visible { "{\"visible\":true}" } else { "{\"visible\":false}" }
+    }
+    if method == "profiles.select" {
+        let .Some(raw) = call.opt_i64("id") else { fail nuvio.bridge.BridgeError.failed("id must be an integer") }
+        if raw < -2147483648 || raw > 2147483647 { fail nuvio.bridge.BridgeError.failed("id must be an integer") }
+        let selected = raw.to_i32()
+        if app.account.profile(selected).is_none() { fail nuvio.bridge.BridgeError.failed("Profile does not exist") }
+        authorize_selection(app, selected, call.opt_str("pin"))?
+        advance_epoch(app)
+        // Choosing the current profile again keeps what is loaded.
+        if app.account.active_profile_id() != selected || app.account.active_profile().is_none() {
+            switch_to_profile(app, selected)
+        }
+        return session_json(app)
+    }
+    if method.starts_with("profiles.") {
+        let previous = app.account.active_profile_id()
+        let reply: str = if method == "profiles.snapshot" {
+            profiles_reply(app)
+        } else if method == "profiles.create" {
+            create_profile(app, call)?
+        } else if method == "profiles.update" {
+            update_profile(app, call)?
+        } else if method == "profiles.delete" {
+            delete_profile(app, call)?
+        } else if method == "profiles.rememberLast.set" {
+            let repo = app.account.repo()
+            set_remember_last_profile_enabled(mut repo, app.core, app.account.auth_state(), required_flag(call, "enabled")?)
+            app.account.store_repo(move repo)
+            profiles_reply(app)
+        } else if method == "profiles.pin.verify" {
+            pin_method(app, call, "verify")?
+        } else if method == "profiles.pin.set" {
+            pin_method(app, call, "set")?
+        } else if method == "profiles.pin.clear" {
+            pin_method(app, call, "clear")?
+        } else {
+            pin_method(app, call, "clearWithPassword")?
+        }
+        if app.account.active_profile_id() != previous { advance_epoch(app) }
+        app.bridge.emit("profiles", profiles_reply(app))
+        return reply
+    }
+    if method.starts_with("authOptions.") {
+        if method == "authOptions.discoverServer" {
+            let .Some(url) = text_param(call, "url") else { fail nuvio.bridge.BridgeError.failed("URL required") }
+            discover(app, url)
+        } else if method == "authOptions.connectServer" {
+            let chosen = app.account.state.with { mut st =>
+                match st.discovered {
+                    .Some(c) => Option<nuvio.core.ServerConfiguration>.Some(copy_server(c)),
+                    .None => Option<nuvio.core.ServerConfiguration>.None,
+                }
+            }
+            if chosen.is_some() { switch_server(app, chosen) }
+        } else if method == "authOptions.useOfficialServer" {
+            if nuvio.core.active_server_configuration(app.core.storage).is_custom { switch_server(app, .None) }
+        } else if method == "authOptions.resetDiscovery" {
+            reset_discovery(app)
+        }
+        let reply = auth_options_json(app)
+        app.bridge.emit("authOptions", reply.clone())
+        return reply
+    }
+    if method == "about.refreshCommunity" {
+        let kind = required_text(call, "kind")?
+        let out = std.bytes.Bytes.new()
+        put_str(mut out, "kind", kind)
+        put_key(mut out, "items")
+        out.push_str("[")
+        if kind == "contributors" {
+            // No contributions address is compiled into this build.
+            let items = fetch_contributors("")?
+            for i in 0..items.len() {
+                if i > 0 { out.push_str(",") }
+                out.push_str(contributor_to_json(items[i]))
+            }
+        } else if kind == "supporters" {
+            let items = fetch_supporters(SUPPORTERS_WALL_URL)?
+            for i in 0..items.len() {
+                if i > 0 { out.push_str(",") }
+                out.push_str(supporter_to_json(items[i]))
+            }
+        } else {
+            fail invalid("kind must be contributors or supporters")
+        }
+        out.push_str("]")
+        return finish_object(move out)
+    }
+    if method == "about.refreshMembership" {
+        refresh_membership(app)
+        app.bridge.emit("about", about_reply(app))
+        return "{\"accepted\":true}"
+    }
+    if method == "about.setLanguage" {
+        let code = required_text(call, "language")?
+        let selected = app_language_code(.Some(code.clone()))
+        if !std.text.eq_ignore_ascii_case(selected, code) { fail invalid("Unknown language") }
+        save_app_language(app.core, selected)
+        app.bridge.emit("about", about_reply(app))
+        let out = std.bytes.Bytes.new()
+        put_str(mut out, "language", selected)
+        return finish_object(move out)
+    }
+    if method == "about.snapshot" { return about_reply(app) }
+    if method == "advanced.setDiscordPresence" {
+        discord_setting().set_enabled(app.core.storage, required_flag(call, "enabled")?)
+    } else if method == "advanced.setControllerSounds" {
+        nuvio.social.controller_sound_setting().set_enabled(app.core.storage, required_flag(call, "enabled")?)
+    } else if method == "advanced.setDns" {
+        let provider = required_text(call, "provider")?
+        let _ = required_text(call, "customUrl")?
+        // Only the system's DNS is used by this engine; saying another one was chosen would be untrue.
+        if provider != "system" { fail invalid("Choosing a DNS provider is not available in this build yet") }
+        app.core.storage.put_string("nuvio_desktop_dns", "provider", .Some("system"))
+        app.core.storage.put_string("nuvio_desktop_dns", "customUrl", .None)
+    } else if method != "advanced.snapshot" {
+        fail nuvio.bridge.BridgeError.failed("Unknown method: $method")
+    }
+    let reply = advanced_reply(app)
+    app.bridge.emit("advanced", reply.clone())
+    reply
+}

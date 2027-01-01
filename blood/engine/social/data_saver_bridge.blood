@@ -1,0 +1,207 @@
+namespace nuvio.social
+
+// Port of data_saver_bridge.rs (and the setters of the two Data Saver repositories).
+
+priv const MIN_RULES_SIZE_BYTES: i64 = 1073741824
+
+pub fn data_saver_method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        "dataSaver.snapshot" | "dataSaver.setEnabled" | "dataSaver.setDataUse" | "dataSaver.setTargetKbps"
+            | "dataSaver.setMaxResolution" | "dataSaver.setSourceAllowed" | "dataSaver.setMaxSizeBytes"
+            | "dataSaver.setShowUnknownSize" | "dataSaver.reset" => .Some(nuvio.bridge.MethodOptions.serial()),
+        _ => .None,
+    }
+}
+
+priv fn rules_invalid(message: str) -> nuvio.bridge.BridgeError { nuvio.bridge.BridgeError.invalid(message) }
+
+priv fn rules_text(call: nuvio.bridge.Call, key: str) -> str fails { nuvio.bridge.BridgeError } {
+    let text: Option<str> = match call.get(key) {
+        .Some(value) => nuvio.content.content(value.clone()),
+        .None => .None,
+    }
+    let .Some(found) = text else { fail rules_invalid("$key is required") }
+    found
+}
+
+priv fn rules_flag(call: nuvio.bridge.Call, key: str) -> bool fails { nuvio.bridge.BridgeError } {
+    let text: str = match call.get(key) {
+        .Some(value) => nuvio.content.content(value.clone()) ?? "",
+        .None => "",
+    }
+    if std.text.eq_ignore_ascii_case(text, "true") { return true }
+    if std.text.eq_ignore_ascii_case(text, "false") { return false }
+    fail rules_invalid("$key must be a boolean")
+}
+
+priv fn long_of(call: nuvio.bridge.Call, key: str) -> i64 fails { nuvio.bridge.BridgeError } {
+    let text: str = match call.get(key) {
+        .Some(value) => nuvio.content.content(value.clone()) ?? "",
+        .None => "",
+    }
+    let parsed: Option<i64> = try std.text.parse_i64(text)
+    let .Some(n) = move parsed else { fail rules_invalid("$key must be a number") }
+    n
+}
+
+priv fn preset_name(preset: nuvio.library.DataUsePreset) -> str {
+    match preset {
+        .LOW => "low",
+        .BALANCED => "balanced",
+        .HIGH => "high",
+        .CUSTOM => "custom",
+    }
+}
+
+priv fn tier_name(tier: nuvio.library.StreamResolutionTier) -> str {
+    match tier {
+        .SD => "sd",
+        .HD_720 => "hd_720",
+        .FHD_1080 => "fhd_1080",
+        .UHD_4K => "uhd_4k",
+        .UNKNOWN => "unknown",
+    }
+}
+
+priv fn source_name(source: nuvio.library.StreamSourceType) -> str {
+    match source {
+        .REMUX => "remux",
+        .BLURAY => "bluray",
+        .WEBDL => "webdl",
+        .WEBRIP => "webrip",
+        .HDTV => "hdtv",
+        .DVD => "dvd",
+        .CAM => "cam",
+        .UNKNOWN => "unknown",
+    }
+}
+
+priv fn preset_of(text: str) -> nuvio.library.DataUsePreset fails { nuvio.bridge.BridgeError } {
+    let all: Vec<nuvio.library.DataUsePreset> = [.LOW, .BALANCED, .HIGH, .CUSTOM]
+    for preset in all {
+        if std.text.eq_ignore_ascii_case(preset_name(preset), text) { return preset }
+    }
+    fail rules_invalid("Unknown data use level")
+}
+
+priv fn tier_of(text: str) -> nuvio.library.StreamResolutionTier fails { nuvio.bridge.BridgeError } {
+    for tier in nuvio.library.setting_tiers() {
+        if std.text.eq_ignore_ascii_case(tier_name(tier), text) { return tier }
+    }
+    fail rules_invalid("Unsupported resolution")
+}
+
+priv fn all_sources() -> Vec<nuvio.library.StreamSourceType> {
+    [.REMUX, .BLURAY, .WEBDL, .WEBRIP, .HDTV, .DVD, .CAM, .UNKNOWN]
+}
+
+priv fn source_of(text: str) -> nuvio.library.StreamSourceType fails { nuvio.bridge.BridgeError } {
+    for source in all_sources() {
+        if std.text.eq_ignore_ascii_case(source_name(source), text) { return source }
+    }
+    fail rules_invalid("Unknown source type")
+}
+
+/// Topic "dataSaver".
+pub fn data_saver_topic(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let profile_id = app.account.active_profile_id()
+    let playback = load_data_saver_playback(app.core, profile_id)
+    let rules = load_data_saver_filter(app.core, profile_id)
+    let resolutions: Vec<str> = []
+    let targets: Vec<str> = []
+    let choices: Vec<str> = []
+    for tier in nuvio.library.setting_tiers() {
+        let name = tier_name(tier)
+        resolutions.push("\"$name\"")
+        targets.push("\"$name\":${playback.target_for(tier)}")
+        let numbers: Vec<str> = []
+        for kbps in nuvio.library.bitrate_choices_kbps(tier) {
+            numbers.push("$kbps")
+        }
+        choices.push("\"$name\":[${std.text.join(numbers, ",")}]")
+    }
+    let levels: Vec<str> = []
+    for level in nuvio.library.data_use_levels() {
+        levels.push("\"${preset_name(level)}\":${level.scale(balanced_target_for(rules.max_resolution))}")
+    }
+    let sources: Vec<str> = []
+    for source in rules.allowed_sources {
+        sources.push(source_name(source))
+    }
+    sources.sort()
+    let quoted: Vec<str> = []
+    for source in sources {
+        quoted.push("\"$source\"")
+    }
+    let enabled = if playback.enabled { "true" } else { "false" }
+    let unknown = if rules.show_unknown_size_streams { "true" } else { "false" }
+    "{\"enabled\":$enabled,\"dataUse\":\"${preset_name(playback.data_use_preset())}\",\"maxResolution\":\"${tier_name(rules.max_resolution)}\",\"resolutions\":[${std.text.join(resolutions, ",")}],\"targetsKbps\":{${std.text.join(targets, ",")}},\"levelKbps\":{${std.text.join(levels, ",")}},\"choicesKbps\":{${std.text.join(choices, ",")}},\"allowedSources\":[${std.text.join(quoted, ",")}],\"maxSizeBytes\":${rules.max_size_bytes},\"minMaxSizeBytes\":${MIN_RULES_SIZE_BYTES},\"maxMaxSizeBytes\":${nuvio.library.MAX_MAX_SIZE_BYTES},\"showUnknownSizeStreams\":$unknown}"
+}
+
+priv fn change_playback(app: nuvio.App, profile_id: i32, call: nuvio.bridge.Call)
+    needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    let current = load_data_saver_playback(app.core, profile_id)
+    let next = current.clone()
+    if call.method == "dataSaver.setEnabled" {
+        next.enabled = rules_flag(call, "enabled")?
+    } else if call.method == "dataSaver.setDataUse" {
+        next = current.with_data_use(preset_of(rules_text(call, "preset")?)?)
+    } else {
+        let tier = tier_of(rules_text(call, "tier")?)?
+        let kbps = long_of(call, "kbps")?
+        if kbps <= 0 { fail rules_invalid("kbps must be positive") }
+        let top = MAX_TARGET_BITRATE_KBPS.to_i64()
+        let bottom = MIN_TARGET_BITRATE_KBPS.to_i64()
+        let clamped = std.num.min(std.num.max(kbps, bottom), top).to_i32()
+        if current.target_for(tier) != clamped {
+            next = current.with_target(tier, clamped)
+            next.data_use = .CUSTOM
+        }
+    }
+    if next != current { save_data_saver_playback(app.core, profile_id, next) }
+}
+
+priv fn change_rules(app: nuvio.App, profile_id: i32, call: nuvio.bridge.Call)
+    needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    let current = load_data_saver_filter(app.core, profile_id)
+    let next = current.clone()
+    if call.method == "dataSaver.setMaxResolution" {
+        next.max_resolution = tier_of(rules_text(call, "tier")?)?
+    } else if call.method == "dataSaver.setSourceAllowed" {
+        let source = source_of(rules_text(call, "source")?)?
+        let allowed = rules_flag(call, "allowed")?
+        let kept: Vec<nuvio.library.StreamSourceType> = []
+        for other in all_sources() {
+            let present = if other == source { allowed } else { current.allowed_sources.contains(other) }
+            if present { kept.push(other) }
+        }
+        next.allowed_sources = kept
+    } else if call.method == "dataSaver.setMaxSizeBytes" {
+        let bytes = long_of(call, "bytes")?
+        if bytes <= 0 { fail rules_invalid("bytes must be positive") }
+        next.max_size_bytes = std.num.min(std.num.max(bytes, MIN_RULES_SIZE_BYTES), nuvio.library.MAX_MAX_SIZE_BYTES)
+    } else if call.method == "dataSaver.setShowUnknownSize" {
+        next.show_unknown_size_streams = rules_flag(call, "enabled")?
+    } else {
+        next = data_saver_defaults()
+        let playback = load_data_saver_playback(app.core, profile_id)
+        let targets = DataSaverPlaybackConfig {}
+        targets.enabled = playback.enabled
+        if targets != playback { save_data_saver_playback(app.core, profile_id, targets) }
+    }
+    if next != current { save_data_saver_filter(app.core, profile_id, next) }
+}
+
+pub fn data_saver_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    if call.method == "dataSaver.snapshot" { return data_saver_topic(app) }
+    let profile_id = app.account.active_profile_id()
+    if call.method == "dataSaver.setEnabled" || call.method == "dataSaver.setDataUse" || call.method == "dataSaver.setTargetKbps" {
+        change_playback(app, profile_id, call)?
+    } else {
+        change_rules(app, profile_id, call)?
+    }
+    let after = data_saver_topic(app)
+    app.bridge.emit("dataSaver", after.clone())
+    after
+}

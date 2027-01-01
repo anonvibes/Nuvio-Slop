@@ -193,16 +193,16 @@ pub fn membership_to_json(state: MembershipOverviewState) -> str {
 
 // The "about" topic. The version texts and community addresses come from the build.
 pub fn about_snapshot_json(
-    version_code: str,
-    based_on_version: str,
+    version_code: i32,
+    based_on_version: Option<str>,
     language: str,
     membership: MembershipOverviewState,
     donate_url: str,
     contributions_url: str,
 ) -> str {
     let out = std.bytes.Bytes.new()
-    put_str(mut out, "versionCode", version_code)
-    put_str(mut out, "basedOnVersion", based_on_version)
+    put_i32(mut out, "versionCode", version_code)
+    put_opt_str(mut out, "basedOnVersion", based_on_version)
     put_str(mut out, "language", language)
     put_key(mut out, "languages")
     out.push_str("[")

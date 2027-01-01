@@ -189,11 +189,15 @@ pub fn run_downloads(app: nuvio.App) -> bool needs { http.Client, std.sys.Fs, st
     app.library.downloads.run_next(app.core, { => emit_downloads(app) }, { => app.bridge.shutdown_requested() })
 }
 
-fn downloads_mutate(app: nuvio.App, call: nuvio.bridge.Call) -> () needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+fn downloads_mutate(app: nuvio.App, call: nuvio.bridge.Call) -> ()
+    needs { std.sys.Fs, std.sys.Clock, http.Client } fails { nuvio.bridge.BridgeError } {
     let id = call.str_param("id")?
     let .Some(current) = app.library.downloads.item(id) else {
         fail nuvio.bridge.BridgeError.of("DOWNLOAD_NOT_FOUND", "Download does not exist")
     }
+    // The same title check as Kotlin `KidsBridge.requireMedia`.
+    let title = std.json.Value.parse("{\"type\":${std.json.encode(current.parent_meta_type.clone())},\"id\":${std.json.encode(current.parent_meta_id.clone())}}") catch { _ => std.json.Value.Null }
+    nuvio.account.kids_authorize(app, "library.add", title)?
     let operation: str = call.method[10..call.method.len()].clone()
     let allowed: bool = match operation {
         "pause" => current.status == .Downloading,
@@ -257,7 +261,7 @@ fn change_filter(app: nuvio.App, call: nuvio.bridge.Call, profile: i32) -> () ne
 }
 
 fn downloads_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
-    needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    needs { std.sys.Fs, std.sys.Clock, http.Client } fails { nuvio.bridge.BridgeError } {
     let profile = load_downloads(app)
     if call.method.starts_with("downloads.filter.") {
         change_filter(app, call, profile)?

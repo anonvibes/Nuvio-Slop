@@ -20,12 +20,6 @@ pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     }
 }
 
-priv fn active_profile_id(app: nuvio.App) -> i32 needs { std.sys.Fs, std.sys.Clock } {
-    let repo = nuvio.account.ProfileRepository.new()
-    let _ = nuvio.account.load_cached_profiles(mut repo, app.core)
-    repo.active_profile_index
-}
-
 priv fn bad(message: str) -> nuvio.bridge.BridgeError { nuvio.bridge.BridgeError.invalid(message) }
 
 priv fn invalid_value(key: str) -> nuvio.bridge.BridgeError { bad("Invalid value for $key") }
@@ -163,7 +157,7 @@ priv fn settings_state(app: nuvio.App, profile_id: i32) -> PlayerSettingsUiState
 
 /// Kotlin `PlaybackSettingsBridge.snapshot()`.
 pub fn playback_settings_snapshot(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
-    let profile_id = active_profile_id(app)
+    let profile_id = app.account.active_profile_id()
     let state = settings_state(app, profile_id)
     let sync = app.player_settings.auto_sync.values(app.core.storage, profile_id)
     let out: Vec<str> = []
@@ -505,7 +499,7 @@ priv fn reply_after_change(app: nuvio.App, before: str) -> str needs { std.sys.F
 pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
     needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
     if call.method == "playbackSettings.snapshot" { return playback_settings_snapshot(app) }
-    let profile_id = active_profile_id(app)
+    let profile_id = app.account.active_profile_id()
     let before = playback_settings_snapshot(app)
     if call.method == "playbackSettings.set" {
         let key = required_text(call, "key")?

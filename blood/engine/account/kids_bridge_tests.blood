@@ -1,0 +1,29 @@
+namespace nuvio.account
+
+// The Kids rules as the engine applies them. The rating service is unreachable here, so everything
+// unchecked has to stay hidden.
+
+priv fn put_on_kids_profile(app: nuvio.App) {
+    let text = "{\"profile_index\":1,\"name\":\"Kid\",\"kids_enabled\":true,\"kids_max_rating\":\"PG\",\"kids_service_url\":\"http://127.0.0.1:1\",\"kids_config_id\":\"cfg\"}"
+    let read: Option<NuvioProfile> = try profile_from_json(text)
+    let repo = app.account.repo()
+    if read is .Some(profile) { repo.state.active_profile = .Some(copy_profile(profile)) }
+    app.account.store_repo(move repo)
+}
+
+test "kids_titles_are_hidden_and_refused_when_they_cannot_be_checked" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let reply = "{\"items\":[{\"id\":\"tt1\",\"type\":\"movie\",\"poster\":null}],\"note\":\"kept\"}"
+        assert kids_sanitize_reply(app, "library.snapshot", reply.clone()) == reply
+        put_on_kids_profile(app)
+        assert kids_profile(app).is_some()
+        assert kids_sanitize_reply(app, "library.snapshot", reply.clone()) == "{\"items\":[],\"note\":\"kept\"}"
+        let title = std.json.Value.parse("{\"id\":\"tt1\",\"type\":\"movie\"}")?
+        let refused = try kids_authorize(app, "library.add", title)
+        assert refused is .Err(_)
+        let free = try kids_authorize(app, "profiles.snapshot", std.json.Value.Null)
+        assert free is .Ok(_)
+    }
+}

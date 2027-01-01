@@ -5,7 +5,7 @@ namespace nuvio.social
 // The individual setters of that store are not offered; a changed set is saved whole.
 
 
-priv fn data_saver_defaults() -> nuvio.library.DownloadFilterConfig {
+pub fn data_saver_defaults() -> nuvio.library.DownloadFilterConfig {
     let config = nuvio.library.DownloadFilterConfig {}
     config.max_resolution = .FHD_1080
     // Data Saver is about smaller files, so it keeps the tighter 8 GB cap the shared rules had.

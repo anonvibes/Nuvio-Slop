@@ -41,6 +41,7 @@ fn run(token: str, move app: App) -> u8
     needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client, std.tasks.Tasks,
         nuvio.core.Windows } {
     let status: u8 = 0u8
+    App.initialize(app)
     try {
         let (listener, port) = nuvio.bridge.listen()?
         if announce(port, token) {

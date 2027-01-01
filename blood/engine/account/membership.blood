@@ -363,7 +363,7 @@ pub fn member_access_from_answer(value: std.json.Value) -> Option<MemberAccess> 
 
 // Asks once and again after each delay. None keeps whatever access is cached.
 pub fn fetch_member_access(server: nuvio.core.Supabase) -> Option<MemberAccess>
-    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let delays = retry_delays_ms()
     for attempt in 0..=delays.len() {
         let called = try server.rpc("get_my_member_access", "{}")
@@ -379,7 +379,6 @@ pub fn fetch_member_access(server: nuvio.core.Supabase) -> Option<MemberAccess>
             std.time.sleep(std.time.millis(delays[attempt]))
         }
     }
-    nuvio.core.log_line("MemberAccessRepository", "Unable to verify supporter access; retaining cached access")
     .None
 }
 

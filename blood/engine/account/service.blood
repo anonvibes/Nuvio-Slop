@@ -1,0 +1,202 @@
+namespace nuvio.account
+
+// The account area's live state (Rust `account::Service` and the session half of the runtime). Handlers run
+// on several threads, so all of it sits behind one lock: read or write it through these methods, and never
+// call the network while holding it.
+//
+// Other areas ask `app.account.active_profile_id()` / `active_profile()` / `auth_state()`.
+
+/// The PIN the server has just accepted, so opening the profile does not ask it again. Used once.
+pub struct VerifiedPin {
+    pub user_id: Option<str>
+    pub profile_index: i32
+    pub pin: str
+    pub at_millis: i64
+}
+
+pub struct AccountState {
+    pub auth: AuthState
+    pub auth_error: Option<str>
+    /// A server sign-in was found at least once in this run.
+    pub saw_session: bool
+    /// Another account owns the shared folder now: nothing more is done until a restart.
+    pub detached: bool
+    // The session fields of the runtime.
+    pub status: str
+    pub profiles_ready: bool
+    pub session_error: Option<str>
+    pub observed_user: Option<str>
+    pub has_observed_user: bool
+    pub repo: ProfileRepository
+    pub pin: Option<VerifiedPin>
+    pub avatars: Vec<AvatarCatalogItem>
+    pub backgrounds: Vec<ProfileBackgroundCatalogItem>
+    pub access: MemberAccess
+    pub membership: MembershipOverviewState
+    /// `NetworkCondition.name`.
+    pub network: str
+    /// The self-hosted server found by the sign-in screen, and why the last attempt failed.
+    pub discovered: Option<nuvio.core.ServerConfiguration>
+    pub server_failure: Option<str>
+}
+
+pub struct Service {
+    /// What the rating service decided for kids profiles.
+    pub kids: std.sync.Mutex<KidsCache>,
+    /// Set when the profile's cloud data should be read again; the server loop takes it.
+    priv data_wanted: std.sync.Mutex<bool>,
+    pub state: std.sync.Mutex<AccountState>
+}
+
+pub fn Service.new() -> Service {
+    let avatars: Vec<AvatarCatalogItem> = []
+    let backgrounds: Vec<ProfileBackgroundCatalogItem> = []
+    Service {
+        kids: std.sync.Mutex.new(KidsCache.new()),
+        data_wanted: std.sync.Mutex.new(false),
+        state: std.sync.Mutex.new(AccountState {
+            auth: .Loading,
+            auth_error: .None,
+            saw_session: false,
+            detached: false,
+            status: "loading",
+            profiles_ready: false,
+            session_error: .None,
+            observed_user: .None,
+            has_observed_user: false,
+            repo: ProfileRepository.new(),
+            pin: .None,
+            avatars: move avatars,
+            backgrounds: move backgrounds,
+            access: no_member_access(),
+            membership: initial_membership_state(),
+            network: "Unknown",
+            discovered: .None,
+            server_failure: .None,
+        }),
+    }
+}
+
+pub fn Service.close(move s: Service) {
+    let Service { kids, data_wanted, state } = move s
+    let _ = std.sync.Mutex.into_inner(move data_wanted)
+    let _ = std.sync.Mutex.into_inner(move kids)
+    let _ = std.sync.Mutex.into_inner(move state)
+}
+
+pub fn copy_auth(state: AuthState) -> AuthState {
+    match state {
+        .Loading => .Loading,
+        .Unauthenticated => .Unauthenticated,
+        .Authenticated { user_id, email, is_anonymous, session_pending } => .Authenticated {
+            user_id: user_id.clone(),
+            email: copy_text_option(email),
+            is_anonymous,
+            session_pending,
+        },
+    }
+}
+
+pub fn copy_text_option(value: Option<str>) -> Option<str> {
+    match value {
+        .Some(text) => .Some(text.clone()),
+        .None => .None,
+    }
+}
+
+pub fn copy_repo(repo: ProfileRepository) -> ProfileRepository {
+    let profiles: Vec<NuvioProfile> = []
+    for p in repo.state.profiles { profiles.push(copy_profile(p)) }
+    let active: Option<NuvioProfile> = match repo.state.active_profile {
+        .Some(p) => .Some(copy_profile(p)),
+        .None => .None,
+    }
+    ProfileRepository {
+        state: ProfileState {
+            profiles: move profiles,
+            active_profile: move active,
+            is_loaded: repo.state.is_loaded,
+            has_ever_selected_profile: repo.state.has_ever_selected_profile,
+            remember_last_profile_enabled: repo.state.remember_last_profile_enabled,
+        },
+        active_profile_index: repo.active_profile_index,
+        loaded_cache_for_user_id: copy_text_option(repo.loaded_cache_for_user_id),
+    }
+}
+
+pub fn Service.want_profile_data(s: Service) { s.data_wanted.with { mut wanted => wanted = true } }
+
+pub fn Service.take_profile_data_request(s: Service) -> bool {
+    s.data_wanted.with { mut wanted => std.mem.replace(mut wanted, false) }
+}
+
+pub fn Service.auth_state(s: Service) -> AuthState { s.state.with { mut st => copy_auth(st.auth) } }
+
+pub fn Service.user_id(s: Service) -> Option<str> {
+    s.state.with { mut st =>
+        match st.auth {
+            .Authenticated { user_id, .. } => .Some(user_id.clone()),
+            _ => .None,
+        }
+    }
+}
+
+pub fn Service.is_anonymous(s: Service) -> bool { s.state.with { mut st => is_anonymous_state(st.auth) } }
+
+/// Signed in to a real (not guest) account.
+pub fn Service.has_account(s: Service) -> bool {
+    s.state.with { mut st =>
+        match st.auth {
+            .Authenticated { is_anonymous, .. } => !is_anonymous,
+            _ => false,
+        }
+    }
+}
+
+/// The profile everything is saved under (1 until one is picked).
+pub fn Service.active_profile_id(s: Service) -> i32 { s.state.with { mut st => st.repo.active_profile_index } }
+
+pub fn Service.active_profile(s: Service) -> Option<NuvioProfile> {
+    s.state.with { mut st =>
+        match st.repo.state.active_profile {
+            .Some(p) => .Some(copy_profile(p)),
+            .None => .None,
+        }
+    }
+}
+
+pub fn Service.repo(s: Service) -> ProfileRepository { s.state.with { mut st => copy_repo(st.repo) } }
+
+pub fn Service.store_repo(s: Service, move repo: ProfileRepository) {
+    s.state.with { mut st => st.repo = copy_repo(repo) }
+}
+
+pub fn Service.profile(s: Service, index: i32) -> Option<NuvioProfile> {
+    s.state.with { mut st =>
+        let found: Option<NuvioProfile> = .None
+        for p in st.repo.state.profiles {
+            if p.profile_index == index { found = .Some(copy_profile(p)) }
+        }
+        found
+    }
+}
+
+pub fn Service.member_access(s: Service) -> MemberAccess {
+    s.state.with { mut st => MemberAccess { tier: st.access.tier, entitlements: st.access.entitlements.clone() } }
+}
+
+pub fn copy_server(c: nuvio.core.ServerConfiguration) -> nuvio.core.ServerConfiguration {
+    nuvio.core.ServerConfiguration {
+        backend_url: c.backend_url.clone(),
+        publishable_key: c.publishable_key.clone(),
+        capabilities: nuvio.core.ServerCapabilities {
+            email_password_auth: c.capabilities.email_password_auth,
+            tv_login: c.capabilities.tv_login,
+            watch_party: c.capabilities.watch_party,
+            media_server_sync: c.capabilities.media_server_sync,
+        },
+        is_custom: c.is_custom,
+        discovery_url: copy_text_option(c.discovery_url),
+        fallback_backend_url: copy_text_option(c.fallback_backend_url),
+    }
+}

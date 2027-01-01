@@ -20,11 +20,26 @@ enum Job {
     Get { conn: u64, path: str, query: str }
     /// Renew the saved sign-in when it is due.
     Refresh
+    /// What follows the start: the sign-in's cloud work, beside the first calls.
+    Startup
+    /// Screen updates for a kids profile, which need rating checks before they are sent.
+    Events { events: Vec<Held> }
+    /// The active profile's cloud data, after a sign-in or a profile switch.
+    ProfileData
+}
+
+/// An event waiting for its check: dropped if the topic changed again or the profile did.
+struct Held {
+    topic: str
+    data: str
+    epoch: u64
+    version: u64
 }
 
 enum Done {
     Reply { conn: u64, reply: HttpReply }
     Snapshot { conn: u64, topic: str, data: str, epoch: u64, version: u64 }
+    Event { topic: str, data: str, epoch: u64, version: u64 }
 }
 
 pub struct Queues {
@@ -53,7 +68,8 @@ fn send_snapshots(app: nuvio.App, q: Queues, conn: u64)
     for i in 0..topics.len() {
         let .Some(data) = nuvio.snapshot(app, topics[i]) else { continue }
         if epoch != app.bridge.epoch() { return }
-        let _ = q.done.try_send(Done.Snapshot { conn, topic: topics[i].clone(), data: data.clone(), epoch, version: versions[i] })
+        let .Some(safe) = nuvio.filter_event(app, topics[i], data) else { continue }
+        let _ = q.done.try_send(Done.Snapshot { conn, topic: topics[i].clone(), data: safe, epoch, version: versions[i] })
     }
 }
 
@@ -68,6 +84,18 @@ fn run_job(app: nuvio.App, q: Queues, move job: Job)
         .Refresh => {
             app.core.supabase.refresh_if_due()
             nuvio.tracking.tick(app)
+        },
+        .Startup => nuvio.startup(app),
+        .ProfileData => nuvio.account.load_profile_data(app),
+        .Events { events } => {
+            for i in 0..events.len() {
+                let topic: str = events[i].topic.clone()
+                let epoch = events[i].epoch
+                let version = events[i].version
+                nuvio.account.kids_publish(app, topic, events[i].data, epoch, { data =>
+                    let _ = q.done.try_send(Done.Event { topic: topic.clone(), data: data.clone(), epoch, version })
+                })
+            }
         },
         .Get { conn, path, query } => {
             let reply = nuvio.http_get(app, path, query) ?? HttpReply.empty(404u16)
@@ -344,6 +372,7 @@ fn print_logs(app: nuvio.App) needs { std.sys.Stdio } {
 /// Hands finished work and new events to their connections.
 fn deliver(app: nuvio.App, q: Queues, token: str, mut s: Server, mut poll: std.sys.Poller)
     needs { std.sys.Net, std.sys.Poll } {
+    let checked = std.bytes.Bytes.new()
     loop (turn: u64 = 0) {
         let next: Option<Done> = match q.done.try_recv() {
             .Ok(done) => Option.Some(done),
@@ -364,11 +393,15 @@ fn deliver(app: nuvio.App, q: Queues, token: str, mut s: Server, mut poll: std.s
                 .Snapshot { conn, topic, data, epoch, version } => {
                     // Dropped when the profile changed or the topic was emitted meanwhile.
                     if epoch == app.bridge.epoch() && app.bridge.topic_version(topic) == version
-                        && nuvio.filter_event(app, topic, data.clone()) is .Some(safe)
                         && s.find_id(conn) is .Some(i) && s.take(i) is .Some(c) {
                         let c = move c
-                        push_frame(mut c.outbox, 1u8, std.bytes.of_str(app.bridge.event_json(topic, safe)).view_of())
+                        push_frame(mut c.outbox, 1u8, std.bytes.of_str(app.bridge.event_json(topic, data)).view_of())
                         settle(app, mut s, mut poll, move c, false)
+                    }
+                },
+                .Event { topic, data, epoch, version } => {
+                    if epoch == app.bridge.epoch() && app.bridge.topic_version(topic) == version {
+                        push_frame(mut checked, 1u8, std.bytes.of_str(app.bridge.event_json(topic, data)).view_of())
                     }
                 },
             },
@@ -376,13 +409,20 @@ fn deliver(app: nuvio.App, q: Queues, token: str, mut s: Server, mut poll: std.s
         continue(turn + 1)
     }
     let events = app.bridge.take_events()
-    if events.len() == 0 { return }
-    let frames = std.bytes.Bytes.new()
-    for i in 0..events.len() {
-        if nuvio.filter_event(app, events[i].topic, events[i].data.clone()) is .Some(safe) {
-            push_frame(mut frames, 1u8, std.bytes.of_str(app.bridge.event_json(events[i].topic, safe)).view_of())
+    let frames = checked
+    if events.len() > 0 && nuvio.account.kids_profile(app).is_some() {
+        let held: Vec<Held> = []
+        for i in 0..events.len() {
+            held.push(Held { topic: events[i].topic.clone(), data: events[i].data.clone(), epoch: events[i].epoch,
+                version: app.bridge.topic_version(events[i].topic) })
+        }
+        let _ = q.beside.try_send(Job.Events { events: held })
+    } else {
+        for i in 0..events.len() {
+            push_frame(mut frames, 1u8, std.bytes.of_str(app.bridge.event_json(events[i].topic, events[i].data)).view_of())
         }
     }
+    if frames.len() == 0 { return }
     let screens: Vec<u64> = []
     let items = s.clients.view_linear()
     for i in 0..items.len() {
@@ -457,6 +497,7 @@ fn event_loop(app: nuvio.App, q: Queues, token: str, listener: std.os.Fd, mut po
         if !saved && !sync_failed { app.bridge.log("Auth", "The sign-in could not be saved on this computer") }
         sync_failed = !saved
         deliver(app, q, token, mut s, mut poll)
+        if app.account.take_profile_data_request() { let _ = q.beside.try_send(Job.ProfileData) }
         print_logs(app)
         if app.bridge.shutdown_requested() {
             stopping_turns += 1
@@ -502,6 +543,7 @@ pub fn serve(app: nuvio.App, token: str, move listener: std.os.Fd)
     scope {
         let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
         workers.push_linear(fork { worker(app, q, false) })
+        let _ = q.beside.try_send(Job.Startup)
         for i in 0..BESIDE_WORKERS {
             workers.push_linear(fork { worker(app, q, true) })
         }

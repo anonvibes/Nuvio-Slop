@@ -1,0 +1,68 @@
+namespace nuvio.social
+
+// The appearance, Data Saver and search history calls, through their handlers.
+
+priv fn screen_call(method: str, params: str) -> nuvio.bridge.Call {
+    let value = std.json.Value.parse(params) catch { _ => std.json.Value.Null }
+    nuvio.bridge.Call { id: "1", method: method.clone(), epoch: 0u64, params: move value }
+}
+
+test "appearance_choices_are_saved_and_refused_values_change_nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let first = settings_topic(app)
+        assert first.starts_with("{\"theme\":\"white\",\"themes\":[{\"id\":\"custom\",\"label\":\"Custom\"")
+        let _ = appearance_handle(app, screen_call("appearance.setTheme", "{\"theme\":\"ocean\"}"))?
+        assert settings_topic(app).starts_with("{\"theme\":\"ocean\"")
+        let shown = appearance_handle(app, screen_call("appearance.setAmoled", "{\"enabled\":false}"))?
+        assert shown.contains("\"theme\":\"ocean\"")
+        assert shown.contains("\"amoledEnabled\":false")
+        let refused = try appearance_handle(app, screen_call("appearance.setNavBarStyle", "{\"style\":\"round\"}"))
+        assert refused is .Err(_)
+        let sorted = appearance_handle(app, screen_call("continueWatching.setSortMode", "{\"sortMode\":\"streaming_style\"}"))?
+        assert sorted.contains("\"sortMode\":\"streaming_style\"")
+        let home = appearance_handle(app, screen_call("homePreferences.setHeroEnabled", "{\"enabled\":false}"))?
+        assert home.starts_with("{\"heroEnabled\":false,")
+        assert appearance_topic(app).contains("\"home\":{\"heroEnabled\":false,")
+        let reset = appearance_handle(app, screen_call("homePreferences.reset", "{}"))?
+        assert reset.starts_with("{\"heroEnabled\":true,")
+        let posters = appearance_handle(app, screen_call("posters.setScreenEnabled", "{\"screen\":\"home\",\"enabled\":false}"))?
+        assert !posters.contains("\"home\"")
+        let cards = appearance_handle(app, screen_call("posters.setCardStyle", "{\"widthDp\":200}"))?
+        assert cards.contains("\"widthDp\":200,\"heightDp\":300,")
+    }
+}
+
+test "data_saver_levels_limits_and_reset" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let first = data_saver_topic(app)
+        assert first.starts_with("{\"enabled\":false,\"dataUse\":\"low\",\"maxResolution\":\"fhd_1080\"")
+        let _ = data_saver_handle(app, screen_call("dataSaver.setEnabled", "{\"enabled\":true}"))?
+        let high = data_saver_handle(app, screen_call("dataSaver.setDataUse", "{\"preset\":\"HIGH\"}"))?
+        assert high.contains("\"dataUse\":\"high\"")
+        let custom = data_saver_handle(app, screen_call("dataSaver.setTargetKbps", "{\"tier\":\"fhd_1080\",\"kbps\":900000}"))?
+        assert custom.contains("\"dataUse\":\"custom\"")
+        assert custom.contains("\"fhd_1080\":40000")
+        let small = data_saver_handle(app, screen_call("dataSaver.setMaxSizeBytes", "{\"bytes\":5}"))?
+        assert small.contains("\"maxSizeBytes\":1073741824,")
+        let reset = data_saver_handle(app, screen_call("dataSaver.reset", "{}"))?
+        assert reset.starts_with("{\"enabled\":true,\"dataUse\":\"low\"")
+        assert reset.contains("\"maxSizeBytes\":8589934592,")
+        let refused = try data_saver_handle(app, screen_call("dataSaver.setTargetKbps", "{\"tier\":\"sd\",\"kbps\":1}"))
+        assert refused is .Err(_)
+    }
+}
+
+test "search_history_keeps_what_was_searched" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let added = nuvio.home.search_history_handle(app, screen_call("search.historyRecord", "{\"query\":\"dune\"}"))?
+        assert added == "{\"enabled\":true,\"items\":[\"dune\"]}"
+        let off = nuvio.home.search_history_handle(app, screen_call("search.historyEnabled", "{\"enabled\":false}"))?
+        assert off == "{\"enabled\":false,\"items\":[]}"
+    }
+}

@@ -1,0 +1,588 @@
+namespace nuvio.social
+
+// Port of appearance_bridge.rs and of the runtime's settings_json (theme palettes).
+// Not offered, because add-ons and collections are not wired up: homePreferences.setHeroSourceEnabled,
+// setEnabled, setCustomTitle and move. The Home rows list is therefore empty.
+
+pub fn appearance_method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        "settings.snapshot" | "appearance.snapshot" | "appearance.setTheme" | "appearance.setCustomTheme"
+            | "appearance.setAmoled" | "appearance.setNavigationLayout" | "appearance.setNavBarStyle"
+            | "appearance.setNavBarGlow" | "appearance.setAppIcon" | "posters.setPattern" | "posters.clearPattern"
+            | "posters.setScreenEnabled" | "posters.setCardStyle" | "posters.setCardDepth"
+            | "homePreferences.setHeroEnabled" | "homePreferences.setShowCatalogType"
+            | "homePreferences.setHideUnreleasedContent" | "homePreferences.setFollowAddonsOrder"
+            | "homePreferences.reset" | "continueWatching.setVisible" | "continueWatching.setStyle"
+            | "continueWatching.setUpNextFromFurthestEpisode" | "continueWatching.setUseEpisodeThumbnails"
+            | "continueWatching.setShowUnairedNextUp" | "continueWatching.setBlurNextUp"
+            | "continueWatching.setShowResumePromptOnLaunch" | "continueWatching.setClickAction"
+            | "continueWatching.setSortMode" => .Some(nuvio.bridge.MethodOptions.serial()),
+        _ => .None,
+    }
+}
+
+// ---- parameters ----------------------------------------------------------------------------------
+
+priv fn invalid(message: str) -> nuvio.bridge.BridgeError { nuvio.bridge.BridgeError.invalid(message) }
+
+priv fn opt_text(call: nuvio.bridge.Call, key: str) -> Option<str> {
+    let .Some(value) = call.get(key) else { return .None }
+    nuvio.content.content(value.clone())
+}
+
+priv fn text_of(call: nuvio.bridge.Call, key: str) -> str fails { nuvio.bridge.BridgeError } {
+    let .Some(text) = opt_text(call, key) else { fail invalid("$key is required") }
+    text
+}
+
+priv fn opt_flag(call: nuvio.bridge.Call, key: str) -> Option<bool> {
+    let .Some(text) = opt_text(call, key) else { return .None }
+    if std.text.eq_ignore_ascii_case(text, "true") { return .Some(true) }
+    if std.text.eq_ignore_ascii_case(text, "false") { return .Some(false) }
+    .None
+}
+
+priv fn flag_of(call: nuvio.bridge.Call, key: str) -> bool fails { nuvio.bridge.BridgeError } {
+    let .Some(flag) = opt_flag(call, key) else { fail invalid("$key must be a boolean") }
+    flag
+}
+
+priv fn opt_number(call: nuvio.bridge.Call, key: str) -> Option<i32> {
+    let .Some(text) = opt_text(call, key) else { return .None }
+    let parsed: Option<i64> = try std.text.parse_i64(text)
+    let .Some(n) = move parsed else { return .None }
+    if n < -2147483648 || n > 2147483647 { return .None }
+    .Some(n.to_i32())
+}
+
+// ---- small JSON helpers --------------------------------------------------------------------------
+
+priv fn quoted(value: str) -> str { std.json.encode(value.clone()) }
+
+priv fn yes_no(value: bool) -> str { if value { "true" } else { "false" } }
+
+priv fn quoted_list(values: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    for value in values {
+        parts.push(quoted(value))
+    }
+    "[${std.text.join(parts, ",")}]"
+}
+
+// ---- themes --------------------------------------------------------------------------------------
+
+priv fn theme_name(theme: AppTheme) -> str {
+    match theme {
+        .GOLD => "GOLD",
+        .JADE => "JADE",
+        .ROSE_GOLD => "ROSE_GOLD",
+        .ARCTIC_BLUE => "ARCTIC_BLUE",
+        .GRAPHITE => "GRAPHITE",
+        .CUSTOM => "CUSTOM",
+        .CRIMSON => "CRIMSON",
+        .OCEAN => "OCEAN",
+        .VIOLET => "VIOLET",
+        .EMERALD => "EMERALD",
+        .AMBER => "AMBER",
+        .ROSE => "ROSE",
+        .WHITE => "WHITE",
+    }
+}
+
+priv fn all_themes() -> Vec<AppTheme> {
+    [
+        AppTheme.GOLD, AppTheme.JADE, AppTheme.ROSE_GOLD, AppTheme.ARCTIC_BLUE, AppTheme.GRAPHITE, AppTheme.CUSTOM,
+        AppTheme.CRIMSON, AppTheme.OCEAN, AppTheme.VIOLET, AppTheme.EMERALD, AppTheme.AMBER, AppTheme.ROSE,
+        AppTheme.WHITE,
+    ]
+}
+
+priv fn theme_from_name(name: str) -> Option<AppTheme> {
+    for theme in all_themes() {
+        if std.text.eq_ignore_ascii_case(theme_name(theme), name) { return .Some(theme) }
+    }
+    .None
+}
+
+priv struct ThemeChoice {
+    selected: AppTheme,
+    colors: CustomThemeColors,
+}
+
+priv fn theme_key(base: str, profile_id: i32) -> str { nuvio.core.profile_key(base, profile_id) }
+
+priv fn current_theme(app: nuvio.App, profile_id: i32) -> ThemeChoice needs { std.sys.Fs } {
+    let access = app.account.member_access()
+    let stored = app.core.storage.get_string(nuvio.account.THEME_STORE, theme_key("selected_theme", profile_id))
+    let preference: Option<AppTheme> = match stored {
+        .Some(name) => theme_from_name(name),
+        .None => .None,
+    }
+    let colors = CustomThemeColors.decode(
+        app.core.storage.get_string(nuvio.account.THEME_STORE, theme_key("custom_theme_colors", profile_id)))
+    .{
+        selected: nuvio.account.resolve_app_theme(preference, access),
+        colors: nuvio.account.resolve_custom_theme_colors(colors, access.tier),
+    }
+}
+
+/// 0xRRGGBB values.
+priv struct Palette {
+    secondary: i32,
+    on_secondary: i32,
+    focus_ring: i32,
+    background: i32,
+    elevated: i32,
+    card: i32,
+}
+
+priv fn fixed(secondary: i32, on_secondary: i32, focus_ring: i32, background: i32, elevated: i32, card: i32) -> Palette {
+    .{ secondary, on_secondary, focus_ring, background, elevated, card }
+}
+
+priv fn palette_of(theme: AppTheme, custom: CustomThemeColors) -> Palette {
+    match theme {
+        .CUSTOM => custom_palette(custom),
+        .GOLD => fixed(0xE8A91C, 0x111111, 0xFFD45C, 0x0F0E0B, 0x1D1A14, 0x262116),
+        .JADE => fixed(0x22D37C, 0x111111, 0x7BF08D, 0x0B0F0D, 0x141D18, 0x16251D),
+        .ROSE_GOLD => fixed(0xEC70A9, 0x111111, 0xFFB37A, 0x100C0F, 0x1F161D, 0x281A24),
+        .ARCTIC_BLUE => fixed(0x3185F5, 0xFFFFFF, 0x4DE3FF, 0x0B0E14, 0x141A24, 0x161E2A),
+        .GRAPHITE => fixed(0xAAB2BE, 0x111111, 0xF3F5F7, 0x0C0D0F, 0x17191D, 0x20242A),
+        .CRIMSON => fixed(0xE53935, 0xFFFFFF, 0xFF5252, 0x0D0D0D, 0x1A1A1A, 0x241A1A),
+        .OCEAN => fixed(0x1E88E5, 0xFFFFFF, 0x42A5F5, 0x0D0D0F, 0x1A1A1E, 0x1A1F24),
+        .VIOLET => fixed(0x8E24AA, 0xFFFFFF, 0xAB47BC, 0x0D0D0F, 0x1A1A1E, 0x1F1A24),
+        .EMERALD => fixed(0x43A047, 0xFFFFFF, 0x66BB6A, 0x0D0D0D, 0x1A1A1A, 0x1A241A),
+        .AMBER => fixed(0xFB8C00, 0xFFFFFF, 0xFFA726, 0x0F0D0D, 0x1E1A1A, 0x24201A),
+        .ROSE => fixed(0xD81B60, 0xFFFFFF, 0xEC407A, 0x0D0D0D, 0x1A1A1A, 0x241A1F),
+        .WHITE => fixed(0xF5F5F5, 0x111111, 0xFFFFFF, 0x0D0D0D, 0x1A1A1A, 0x222222),
+    }
+}
+
+priv fn linear_channel(channel: i32) -> f64 {
+    let c = channel.to_f64() / 255.0
+    if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
+}
+
+priv struct Rgb { r: f64, g: f64, b: f64 }
+
+priv fn linear_rgb(color: i32) -> Rgb {
+    .{ r: linear_channel((color >> 16) & 0xFF), g: linear_channel((color >> 8) & 0xFF), b: linear_channel(color & 0xFF) }
+}
+
+priv fn luminance(color: i32) -> f64 {
+    let c = linear_rgb(color)
+    0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+}
+
+priv struct Lab { l: f64, a: f64, b: f64 }
+
+priv fn oklab(color: i32) -> Lab {
+    let c = linear_rgb(color)
+    let l = std.f64.cbrt(0.41222146 * c.r + 0.53633255 * c.g + 0.051445995 * c.b)
+    let m = std.f64.cbrt(0.2119035 * c.r + 0.6806995 * c.g + 0.10739696 * c.b)
+    let s = std.f64.cbrt(0.08830246 * c.r + 0.28183763 * c.g + 0.6299787 * c.b)
+    .{
+        l: 0.21045426 * l + 0.7936178 * m - 0.004072047 * s,
+        a: 1.9779985 * l - 2.4285922 * m + 0.4505937 * s,
+        b: 0.025904037 * l + 0.78277177 * m - 0.80867577 * s,
+    }
+}
+
+priv fn encoded_channel(value: f64) -> i32 {
+    let c = if value < 0.0 { 0.0 } else if value > 1.0 { 1.0 } else { value }
+    let v = if c <= 0.0031308 { c * 12.92 } else { 1.055 * std.f64.pow(c, 1.0 / 2.4) - 0.055 }
+    std.f64.floor(v * 255.0 + 0.5).to_i32()
+}
+
+/// Colours mixed in Oklab.
+priv fn mix(from: i32, to: i32, t: f64) -> i32 {
+    let x = oklab(from)
+    let y = oklab(to)
+    let lab_l = x.l + (y.l - x.l) * t
+    let lab_a = x.a + (y.a - x.a) * t
+    let lab_b = x.b + (y.b - x.b) * t
+    let l = std.f64.pow(lab_l + 0.39633778 * lab_a + 0.21580376 * lab_b, 3.0)
+    let m = std.f64.pow(lab_l - 0.105561346 * lab_a - 0.06385417 * lab_b, 3.0)
+    let s = std.f64.pow(lab_l - 0.08948418 * lab_a - 1.2914855 * lab_b, 3.0)
+    let r = encoded_channel(4.0767417 * l - 3.3077116 * m + 0.23096994 * s)
+    let g = encoded_channel(0.0 - 1.268438 * l + 2.6097574 * m - 0.34131938 * s)
+    let blue = encoded_channel(0.0 - 0.0041960863 * l - 0.7034186 * m + 1.7076147 * s)
+    (r << 16) | (g << 8) | blue
+}
+
+priv fn custom_palette(custom: CustomThemeColors) -> Palette {
+    let accent = custom.second & 0xFFFFFF
+    let focus = custom.first & 0xFFFFFF
+    // The brightest of the three; the later one wins a tie.
+    for color in [custom.second & 0xFFFFFF, custom.third & 0xFFFFFF] {
+        if luminance(color) >= luminance(focus) { focus = color }
+    }
+    fixed(
+        accent,
+        if luminance(accent) > 0.179 { 0x000000 } else { 0xFFFFFF },
+        focus,
+        mix(0x0C0D0F, accent, 0.025),
+        mix(0x17191D, accent, 0.045),
+        mix(0x20242A, accent, 0.06),
+    )
+}
+
+priv fn theme_label(id: str) -> str {
+    let spaced: str = std.text.join(id.split("_"), " ")
+    if spaced.is_empty() { return spaced }
+    "${std.text.upper(spaced[0..1].clone())}${spaced[1..spaced.len()]}"
+}
+
+/// Topic "settings".
+pub fn settings_topic(app: nuvio.App) -> str needs { std.sys.Fs } {
+    let profile_id = app.account.active_profile_id()
+    let choice = current_theme(app, profile_id)
+    let themes: Vec<str> = []
+    for theme in nuvio.account.available_app_themes(app.account.member_access()) {
+        let colors = palette_of(theme, choice.colors)
+        let id: str = std.text.ascii_lower_str(theme_name(theme))
+        let label = theme_label(id)
+        themes.push("{\"id\":${quoted(id)},\"label\":${quoted(label)},\"background\":${quoted(format_hex_color(colors.background))},\"accent\":${quoted(format_hex_color(colors.secondary))},\"surface\":${quoted(format_hex_color(colors.card))},\"settingsSurface\":${quoted(format_hex_color(colors.elevated))},\"onAccent\":${quoted(format_hex_color(colors.on_secondary))},\"focusRing\":${quoted(format_hex_color(colors.focus_ring))}}")
+    }
+    let selected: str = std.text.ascii_lower_str(theme_name(choice.selected))
+    "{\"theme\":${quoted(selected)},\"themes\":[${std.text.join(themes, ",")}]}"
+}
+
+// ---- snapshots -----------------------------------------------------------------------------------
+
+priv fn posters_json(app: nuvio.App, profile_id: i32) -> str needs { std.sys.Fs } {
+    let pattern = nuvio.home.load_custom_poster_pattern(app.core.storage, profile_id)
+    let screens: Vec<str> = []
+    for screen in nuvio.home.load_custom_poster_screens(app.core.storage, profile_id) {
+        screens.push(screen.key())
+    }
+    screens.sort()
+    "{\"pattern\":${quoted(pattern)},\"activeScreens\":${quoted_list(screens)}}"
+}
+
+priv fn artwork_name(mode: AnimatedArtworkMode) -> str {
+    match mode {
+        .Always => "Always",
+        .OnHover => "OnHover",
+        .Off => "Off",
+    }
+}
+
+priv fn card_style_json(app: nuvio.App, profile_id: i32) -> str needs { std.sys.Fs } {
+    let s = load_poster_card_style(app.core, profile_id)
+    "{\"animatedArtworkMode\":${quoted(artwork_name(s.animated_artwork_mode))},\"widthDp\":${s.width_dp},\"heightDp\":${s.height_dp},\"cornerRadiusDp\":${s.corner_radius_dp},\"catalogLandscapeModeEnabled\":${yes_no(s.catalog_landscape_mode_enabled)},\"hideLabelsEnabled\":${yes_no(s.hide_labels_enabled)},\"showLibraryBadge\":${yes_no(s.show_library_badge)},\"hoverPreviewEnabled\":${yes_no(s.hover_preview_enabled)},\"hoverPreviewOpenDelayMillis\":${s.hover_preview_open_delay_millis},\"hoverPreviewTrailerEnabled\":${yes_no(s.hover_preview_trailer_enabled)},\"hoverPreviewTrailerSoundEnabled\":${yes_no(s.hover_preview_trailer_sound_enabled)},\"hoverPreviewTrailerStartSeconds\":${s.hover_preview_trailer_start_seconds},\"alwaysShowLandscapeClearlogo\":${yes_no(s.always_show_landscape_clearlogo)}}"
+}
+
+priv fn card_depth_json(app: nuvio.App, profile_id: i32) -> str needs { std.sys.Fs } {
+    let s = load_card_depth_style(app.core, profile_id)
+    "{\"enabled\":${yes_no(s.enabled)},\"edgeStrength\":${s.edge_strength},\"sheenStrength\":${s.sheen_strength},\"edgeCoverage\":${s.edge_coverage},\"postersEnabled\":${yes_no(s.posters_enabled)},\"continueWatchingEnabled\":${yes_no(s.continue_watching_enabled)},\"episodeCardsEnabled\":${yes_no(s.episode_cards_enabled)},\"castEnabled\":${yes_no(s.cast_enabled)},\"trailersEnabled\":${yes_no(s.trailers_enabled)}}"
+}
+
+priv fn section_style_name(style: nuvio.watch.ContinueWatchingSectionStyle) -> str {
+    match style {
+        .Card => "card",
+        .Wide => "wide",
+        .Poster => "poster",
+    }
+}
+
+priv fn sort_mode_name(mode: nuvio.watch.ContinueWatchingSortMode) -> str {
+    match mode {
+        .DEFAULT => "default",
+        .STREAMING_STYLE => "streaming_style",
+        .SPLIT_UPCOMING => "split_upcoming",
+    }
+}
+
+priv fn click_action_name(action: nuvio.watch.ContinueWatchingClickAction) -> str {
+    match action {
+        .STREAM => "stream",
+        .DETAILS => "details",
+        .DETAILS_FOR_UPCOMING => "details_for_upcoming",
+    }
+}
+
+priv fn continue_watching_json(app: nuvio.App, profile_id: i32) -> str needs { std.sys.Fs } {
+    let repository = nuvio.watch.ContinueWatchingPreferencesRepository.new()
+    repository.ensure_loaded(app.core.storage, profile_id)
+    let s = repository.ui_state()
+    nuvio.watch.ContinueWatchingPreferencesRepository.close(move repository)
+    "{\"visible\":${yes_no(s.is_visible)},\"style\":${quoted(section_style_name(s.style))},\"upNextFromFurthestEpisode\":${yes_no(s.up_next_from_furthest_episode)},\"useEpisodeThumbnails\":${yes_no(s.use_episode_thumbnails)},\"showUnairedNextUp\":${yes_no(s.show_unaired_next_up)},\"blurNextUp\":${yes_no(s.blur_next_up)},\"showResumePromptOnLaunch\":${yes_no(s.show_resume_prompt_on_launch)},\"sortMode\":${quoted(sort_mode_name(s.sort_mode))},\"clickAction\":${quoted(click_action_name(s.click_action))}}"
+}
+
+/// Topic "appearance".
+pub fn appearance_topic(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let profile_id = app.account.active_profile_id()
+    let choice = current_theme(app, profile_id)
+    let saved = nuvio.account.load_appearance(app.core, profile_id)
+    let colors: Vec<str> = [
+        format_hex_color(choice.colors.first), format_hex_color(choice.colors.second),
+        format_hex_color(choice.colors.third),
+    ]
+    let gradient = app.account.member_access().tier.is_some()
+    let theme: str = std.text.ascii_lower_str(theme_name(choice.selected))
+    let layout: str = std.text.ascii_lower_str(nuvio.account.navigation_layout_name(saved.desktop_navigation_layout))
+    let icon = nuvio.account.app_icon_key(nuvio.account.load_app_icon(app.core))
+    let options: Vec<str> = []
+    for option in nuvio.account.all_app_icons() {
+        options.push(nuvio.account.app_icon_key(option))
+    }
+    "{\"theme\":${quoted(theme)},\"customThemeColors\":${quoted_list(colors)},\"customThemeGradientEnabled\":${yes_no(gradient)},\"amoledEnabled\":${yes_no(saved.amoled_enabled)},\"navigationLayout\":${quoted(layout)},\"navBarStyle\":${quoted(nuvio.account.nav_bar_style_key(saved.nav_bar_style))},\"navBarGlowEnabled\":${yes_no(saved.nav_bar_glow_enabled)},\"posters\":${posters_json(app, profile_id)},\"home\":${nuvio.home.home_preferences_json(app.core.storage, profile_id)},\"continueWatching\":${continue_watching_json(app, profile_id)},\"cardStyle\":${card_style_json(app, profile_id)},\"cardDepth\":${card_depth_json(app, profile_id)},\"appIcon\":{\"selected\":${quoted(icon)},\"options\":${quoted_list(options)}}}"
+}
+
+// ---- changes -------------------------------------------------------------------------------------
+
+priv fn set_appearance(app: nuvio.App, profile_id: i32, call: nuvio.bridge.Call)
+    needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    match call.method {
+        "appearance.setTheme" => {
+            let name = text_of(call, "theme")?
+            let .Some(theme) = theme_from_name(name) else { fail invalid("Unknown AppTheme: $name") }
+            // A theme this member may not use is ignored.
+            if nuvio.account.available_app_themes(app.account.member_access()).contains(theme) {
+                app.core.storage.put_string(nuvio.account.THEME_STORE, theme_key("selected_theme", profile_id), .Some(theme_name(theme)))
+            }
+        },
+        "appearance.setCustomTheme" => {
+            let colors: Vec<i32> = []
+            let .Some(value) = call.get("colors") else { fail invalid("colors must be an array") }
+            match value {
+                .List { items } => {
+                    for i in 0..items.len() {
+                        let text: Option<str> = match items[i] {
+                            .Str { .. } | .Number { .. } => nuvio.content.content(items[i].clone()),
+                            _ => .None,
+                        }
+                        let color: Option<i32> = match text {
+                            .Some(t) => parse_hex_color(t),
+                            .None => .None,
+                        }
+                        let .Some(found) = color else { fail invalid("Color must be a six digit hexadecimal string") }
+                        colors.push(found)
+                    }
+                },
+                _ => { fail invalid("colors must be an array") },
+            }
+            if colors.len() != 3 { fail invalid("colors must contain three hexadecimal colors") }
+            let chosen = nuvio.account.resolve_custom_theme_colors(
+                .{ first: colors[0], second: colors[1], third: colors[2] }, app.account.member_access().tier)
+            app.core.storage.put_string(nuvio.account.THEME_STORE, theme_key("custom_theme_colors", profile_id),
+                .Some(CustomThemeColors.encode(chosen)))
+            app.core.storage.put_string(nuvio.account.THEME_STORE, theme_key("selected_theme", profile_id), .Some("CUSTOM"))
+        },
+        "appearance.setAmoled" => nuvio.account.save_amoled(app.core, profile_id, flag_of(call, "enabled")?),
+        "appearance.setNavigationLayout" => {
+            let name = text_of(call, "layout")?
+            let sidebar = std.text.eq_ignore_ascii_case(name, "Sidebar")
+            if !sidebar && !std.text.eq_ignore_ascii_case(name, "TopBar") {
+                fail invalid("Unknown DesktopNavigationLayout: $name")
+            }
+            nuvio.account.save_navigation_layout(app.core, profile_id, nuvio.account.navigation_layout_from_name(.Some(name)))
+        },
+        "appearance.setNavBarStyle" => {
+            let name = text_of(call, "style")?
+            let style = nuvio.account.nav_bar_style_from_key(.Some(name.clone()))
+            if !std.text.eq_ignore_ascii_case(nuvio.account.nav_bar_style_key(style), name) {
+                fail invalid("Unknown navigation bar style")
+            }
+            nuvio.account.save_nav_bar_style(app.core, profile_id, style)
+        },
+        "appearance.setNavBarGlow" => nuvio.account.save_nav_bar_glow(app.core, profile_id, flag_of(call, "enabled")?),
+        "appearance.setAppIcon" => {
+            let name = text_of(call, "icon")?
+            let found = false
+            for option in nuvio.account.all_app_icons() {
+                if std.text.eq_ignore_ascii_case(nuvio.account.app_icon_key(option), name) {
+                    found = true
+                    let wanted = nuvio.account.app_icon_entitlement(option)
+                    let allowed = match wanted {
+                        .Some(needed) => nuvio.account.access_includes(app.account.member_access(), needed),
+                        .None => true,
+                    }
+                    if allowed { nuvio.account.save_app_icon(app.core, option) }
+                }
+            }
+            if !found { fail invalid("Unknown app icon") }
+        },
+        _ => { fail nuvio.bridge.BridgeError.failed("Unknown method: ${call.method}") },
+    }
+}
+
+priv fn set_poster_rules(app: nuvio.App, profile_id: i32, call: nuvio.bridge.Call)
+    needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    if call.method == "posters.setPattern" {
+        nuvio.home.save_custom_poster_pattern(app.core.storage, profile_id, text_of(call, "pattern")?)
+    } else if call.method == "posters.clearPattern" {
+        nuvio.home.save_custom_poster_pattern(app.core.storage, profile_id, "")
+    } else {
+        let name = text_of(call, "screen")?
+        let chosen: Option<nuvio.home.CustomPosterScreen> = .None
+        for screen in nuvio.home.all_custom_poster_screens() {
+            if std.text.eq_ignore_ascii_case(screen.key(), name) { chosen = .Some(screen) }
+        }
+        let .Some(screen) = chosen else { fail invalid("Unknown poster screen") }
+        let enabled = flag_of(call, "enabled")?
+        let kept: Vec<nuvio.home.CustomPosterScreen> = []
+        for other in nuvio.home.load_custom_poster_screens(app.core.storage, profile_id) {
+            if other.key() != screen.key() { kept.push(other) }
+        }
+        if enabled { kept.push(screen) }
+        nuvio.home.save_custom_poster_screens(app.core.storage, profile_id, kept)
+    }
+}
+
+priv fn set_card_style(app: nuvio.App, profile_id: i32, call: nuvio.bridge.Call)
+    needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    let changes: Vec<PosterStyleChange> = []
+    if call.get("animatedArtworkMode").is_some() {
+        let value: str = opt_text(call, "animatedArtworkMode") ?? ""
+        let mode: AnimatedArtworkMode = if value == "Always" {
+            .Always
+        } else if value == "OnHover" {
+            .OnHover
+        } else if value == "Off" {
+            .Off
+        } else {
+            fail invalid("Unsupported artwork mode.")
+        }
+        changes.push(PosterStyleChange.AnimatedArtwork { mode })
+    }
+    if opt_number(call, "widthDp") is .Some(v) { changes.push(PosterStyleChange.WidthDp { value: v }) }
+    if opt_number(call, "cornerRadiusDp") is .Some(v) { changes.push(PosterStyleChange.CornerRadiusDp { value: v }) }
+    if opt_flag(call, "catalogLandscapeModeEnabled") is .Some(v) {
+        changes.push(PosterStyleChange.CatalogLandscapeMode { enabled: v })
+    }
+    if opt_flag(call, "hideLabelsEnabled") is .Some(v) { changes.push(PosterStyleChange.HideLabels { enabled: v }) }
+    if opt_flag(call, "showLibraryBadge") is .Some(v) { changes.push(PosterStyleChange.ShowLibraryBadge { enabled: v }) }
+    if opt_flag(call, "hoverPreviewEnabled") is .Some(v) { changes.push(PosterStyleChange.HoverPreview { enabled: v }) }
+    if opt_number(call, "hoverPreviewOpenDelayMillis") is .Some(v) {
+        changes.push(PosterStyleChange.HoverPreviewOpenDelayMillis { value: v })
+    }
+    if opt_flag(call, "hoverPreviewTrailerEnabled") is .Some(v) {
+        changes.push(PosterStyleChange.HoverPreviewTrailer { enabled: v })
+    }
+    if opt_flag(call, "hoverPreviewTrailerSoundEnabled") is .Some(v) {
+        changes.push(PosterStyleChange.HoverPreviewTrailerSound { enabled: v })
+    }
+    if opt_number(call, "hoverPreviewTrailerStartSeconds") is .Some(v) {
+        changes.push(PosterStyleChange.HoverPreviewTrailerStartSeconds { value: v })
+    }
+    if opt_flag(call, "alwaysShowLandscapeClearlogo") is .Some(v) {
+        changes.push(PosterStyleChange.AlwaysShowLandscapeClearlogo { enabled: v })
+    }
+    for i in 0..changes.len() {
+        let _ = change_poster_card_style(app.core, profile_id, changes[i])
+    }
+}
+
+priv fn set_card_depth(app: nuvio.App, profile_id: i32, call: nuvio.bridge.Call) needs { std.sys.Fs, std.sys.Clock } {
+    let changes: Vec<CardDepthChange> = []
+    if opt_flag(call, "enabled") is .Some(v) { changes.push(CardDepthChange.Enabled { enabled: v }) }
+    if opt_number(call, "edgeStrength") is .Some(v) { changes.push(CardDepthChange.EdgeStrength { value: v }) }
+    if opt_number(call, "sheenStrength") is .Some(v) { changes.push(CardDepthChange.SheenStrength { value: v }) }
+    if opt_number(call, "edgeCoverage") is .Some(v) { changes.push(CardDepthChange.EdgeCoverage { value: v }) }
+    let surfaces: Vec<(str, NuvioCardDepthSurface)> = [
+        ("postersEnabled", NuvioCardDepthSurface.Posters),
+        ("continueWatchingEnabled", NuvioCardDepthSurface.ContinueWatching),
+        ("episodeCardsEnabled", NuvioCardDepthSurface.EpisodeCards),
+        ("castEnabled", NuvioCardDepthSurface.Cast),
+        ("trailersEnabled", NuvioCardDepthSurface.Trailers),
+    ]
+    for (key, surface) in surfaces {
+        if opt_flag(call, key) is .Some(v) { changes.push(CardDepthChange.Surface { surface, enabled: v }) }
+    }
+    for i in 0..changes.len() {
+        let _ = change_card_depth_style(app.core, profile_id, changes[i])
+    }
+}
+
+/// One `continueWatching.set*` value, checked before anything is saved.
+priv enum WatchingChange {
+    Style { style: nuvio.watch.ContinueWatchingSectionStyle },
+    Click { action: nuvio.watch.ContinueWatchingClickAction },
+    Sort { mode: nuvio.watch.ContinueWatchingSortMode },
+    Switch { on: bool },
+}
+
+priv fn watching_change(call: nuvio.bridge.Call) -> WatchingChange fails { nuvio.bridge.BridgeError } {
+    if call.method == "continueWatching.setStyle" {
+        let name = text_of(call, "style")?
+        for style in [nuvio.watch.ContinueWatchingSectionStyle.Card, nuvio.watch.ContinueWatchingSectionStyle.Wide,
+            nuvio.watch.ContinueWatchingSectionStyle.Poster] {
+            if std.text.eq_ignore_ascii_case(name, section_style_name(style)) { return WatchingChange.Style { style } }
+        }
+        fail invalid("Unknown ContinueWatchingSectionStyle: $name")
+    }
+    if call.method == "continueWatching.setClickAction" {
+        let name = text_of(call, "clickAction")?
+        for action in [nuvio.watch.ContinueWatchingClickAction.STREAM, nuvio.watch.ContinueWatchingClickAction.DETAILS,
+            nuvio.watch.ContinueWatchingClickAction.DETAILS_FOR_UPCOMING] {
+            if std.text.eq_ignore_ascii_case(name, click_action_name(action)) { return WatchingChange.Click { action } }
+        }
+        fail invalid("Unknown ContinueWatchingClickAction: $name")
+    }
+    if call.method == "continueWatching.setSortMode" {
+        let name = text_of(call, "sortMode")?
+        for mode in [nuvio.watch.ContinueWatchingSortMode.DEFAULT, nuvio.watch.ContinueWatchingSortMode.STREAMING_STYLE,
+            nuvio.watch.ContinueWatchingSortMode.SPLIT_UPCOMING] {
+            if std.text.eq_ignore_ascii_case(name, sort_mode_name(mode)) { return WatchingChange.Sort { mode } }
+        }
+        fail invalid("Unknown ContinueWatchingSortMode: $name")
+    }
+    WatchingChange.Switch { on: flag_of(call, "enabled")? }
+}
+
+priv fn set_continue_watching(app: nuvio.App, profile_id: i32, call: nuvio.bridge.Call)
+    needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    let change = watching_change(call)?
+    let repository = nuvio.watch.ContinueWatchingPreferencesRepository.new()
+    match change {
+        .Style { style } => repository.set_style(app.core.storage, profile_id, style),
+        .Click { action } => repository.set_click_action(app.core.storage, profile_id, action),
+        .Sort { mode } => repository.set_sort_mode(app.core.storage, profile_id, mode),
+        .Switch { on } => match call.method {
+            "continueWatching.setVisible" => repository.set_visible(app.core.storage, profile_id, on),
+            "continueWatching.setUpNextFromFurthestEpisode" => repository.set_up_next_from_furthest_episode(app.core.storage, profile_id, on),
+            "continueWatching.setUseEpisodeThumbnails" => repository.set_use_episode_thumbnails(app.core.storage, profile_id, on),
+            "continueWatching.setShowUnairedNextUp" => repository.set_show_unaired_next_up(app.core.storage, profile_id, on),
+            "continueWatching.setBlurNextUp" => repository.set_blur_next_up(app.core.storage, profile_id, on),
+            _ => repository.set_show_resume_prompt_on_launch(app.core.storage, profile_id, on),
+        },
+    }
+    nuvio.watch.ContinueWatchingPreferencesRepository.close(move repository)
+}
+
+/// Runs a method `appearance_method_options` knows.
+pub fn appearance_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    if call.method == "settings.snapshot" { return settings_topic(app) }
+    let profile_id = app.account.active_profile_id()
+    let reply = ""
+    if call.method == "appearance.snapshot" {
+        reply = appearance_topic(app)
+    } else if call.method == "posters.setCardStyle" {
+        set_card_style(app, profile_id, call)?
+        reply = card_style_json(app, profile_id)
+    } else if call.method == "posters.setCardDepth" {
+        set_card_depth(app, profile_id, call)
+        reply = card_depth_json(app, profile_id)
+    } else if call.method.starts_with("posters.") {
+        set_poster_rules(app, profile_id, call)?
+        reply = posters_json(app, profile_id)
+    } else if call.method.starts_with("appearance.") {
+        set_appearance(app, profile_id, call)?
+        reply = appearance_topic(app)
+    } else if call.method.starts_with("continueWatching.") {
+        set_continue_watching(app, profile_id, call)?
+        reply = continue_watching_json(app, profile_id)
+    } else {
+        let enabled: bool = if call.method == "homePreferences.reset" { false } else { flag_of(call, "enabled")? }
+        nuvio.home.change_home_preference(app.core.storage, profile_id, call.method, enabled)
+        reply = nuvio.home.home_preferences_json(app.core.storage, profile_id)
+    }
+    // What the Rust runtime sends after these calls, before the reply.
+    app.bridge.emit("appearance", appearance_topic(app))
+    app.bridge.emit("settings", settings_topic(app))
+    app.bridge.emit("home", nuvio.home.home_json(app))
+    reply
+}

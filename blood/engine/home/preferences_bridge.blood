@@ -1,0 +1,98 @@
+namespace nuvio.home
+
+// The saved Home choices and search history the screens read at start (the parts of home/bridge.rs and
+// appearance_bridge.rs that need no add-ons). Home rows need the add-on lists, so none are listed.
+
+priv fn settings_key(profile_id: i32) -> str { nuvio.core.profile_key("home_catalog_settings", profile_id) }
+
+priv fn stored_settings(storage: nuvio.core.Storage, profile_id: i32) -> HomeCatalogSettings needs { std.sys.Fs } {
+    let settings = HomeCatalogSettings {}
+    settings.load(storage.get_string(HOME_CATALOG_SETTINGS_STORE, settings_key(profile_id)) ?? "")
+    settings
+}
+
+pub fn home_preferences_json(storage: nuvio.core.Storage, profile_id: i32) -> str needs { std.sys.Fs } {
+    let state = stored_settings(storage, profile_id).ui_state()
+    let hero = if state.hero_enabled { "true" } else { "false" }
+    let kind = if state.show_catalog_type { "true" } else { "false" }
+    let unreleased = if state.hide_unreleased_content { "true" } else { "false" }
+    let follow = if state.follow_addons_order { "true" } else { "false" }
+    "{\"heroEnabled\":$hero,\"showCatalogType\":$kind,\"hideUnreleasedContent\":$unreleased,\"followAddonsOrder\":$follow,\"isCatalogLoading\":false,\"catalogErrorMessage\":null,\"heroSourceSelectionLimit\":${HERO_SOURCE_SELECTION_LIMIT},\"items\":[]}"
+}
+
+/// The four switches and reset of `homePreferences.*`.
+pub fn change_home_preference(storage: nuvio.core.Storage, profile_id: i32, method: str, enabled: bool)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let settings = stored_settings(storage, profile_id)
+    match method {
+        "homePreferences.setHeroEnabled" => { let _ = settings.set_hero_enabled(enabled) },
+        "homePreferences.setShowCatalogType" => { let _ = settings.set_show_catalog_type(enabled) },
+        "homePreferences.setHideUnreleasedContent" => { let _ = settings.set_hide_unreleased_content(enabled) },
+        "homePreferences.setFollowAddonsOrder" => { let _ = settings.set_follow_addons_order(enabled) },
+        "homePreferences.reset" => settings.reset_to_defaults(),
+        _ => {},
+    }
+    if settings.persist() is .Some(payload) {
+        storage.put_string(HOME_CATALOG_SETTINGS_STORE, settings_key(profile_id), .Some(payload.clone()))
+    }
+}
+
+// ---- search history ------------------------------------------------------------------------------
+
+pub fn search_history_method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        "search.historySnapshot" | "search.historyRemove" | "search.historyUse" | "search.historyEnabled"
+            | "search.historyRecord" => .Some(nuvio.bridge.MethodOptions.serial()),
+        _ => .None,
+    }
+}
+
+priv fn loaded_history(app: nuvio.App) -> SearchHistory needs { std.sys.Fs } {
+    let history = SearchHistory { profile_id: app.account.active_profile_id() }
+    history.load(app.core.storage)
+    history
+}
+
+/// Topic "searchHistory".
+pub fn search_history_topic(app: nuvio.App) -> str needs { std.sys.Fs } {
+    let history = loaded_history(app)
+    let enabled = if history.enabled { "true" } else { "false" }
+    let items: Vec<str> = []
+    for query in history.visible() {
+        items.push(std.json.encode(query.clone()))
+    }
+    "{\"enabled\":$enabled,\"items\":[${std.text.join(items, ",")}]}"
+}
+
+priv fn query_of(call: nuvio.bridge.Call) -> str fails { nuvio.bridge.BridgeError } {
+    let text: Option<str> = match call.get("query") {
+        .Some(value) => nuvio.content.content(value.clone()),
+        .None => .None,
+    }
+    let .Some(query) = text else { fail nuvio.bridge.BridgeError.failed("query is required") }
+    if nuvio.content.is_blank(query) { fail nuvio.bridge.BridgeError.failed("query is required") }
+    query
+}
+
+pub fn search_history_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    if call.method == "search.historySnapshot" { return search_history_topic(app) }
+    let history = loaded_history(app)
+    if call.method == "search.historyEnabled" {
+        let text: str = match call.get("enabled") {
+            .Some(value) => nuvio.content.content(value.clone()) ?? "",
+            .None => "",
+        }
+        // Anything but "false" switches it on.
+        history.set_enabled(app.core.storage, text != "false")
+    } else if call.method == "search.historyRemove" {
+        history.remove_search(app.core.storage, query_of(call)?)
+    } else if call.method == "search.historyUse" {
+        history.record_search(app.core.storage, nuvio.content.uni_trim(query_of(call)?))
+    } else {
+        history.record_search(app.core.storage, query_of(call)?)
+    }
+    let after = search_history_topic(app)
+    app.bridge.emit("searchHistory", after.clone())
+    after
+}

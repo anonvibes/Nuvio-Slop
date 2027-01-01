@@ -1,0 +1,188 @@
+namespace nuvio.account
+
+// KidsBridge (kids.rs) and kids_publish.rs: what every call, reply and screen update goes through while
+// a kids profile is active. Everything fails closed: only titles the rating service allowed are shown.
+
+// Titles checked before the first Home update; the rest follow in bigger batches.
+priv const FIRST_BATCH: u64 = 24
+
+pub fn kids_profile(app: nuvio.App) -> Option<NuvioProfile> {
+    let .Some(profile) = app.account.active_profile() else { return .None }
+    if !profile.kids_enabled { return .None }
+    .Some(profile)
+}
+
+priv fn set_of(list: Vec<KidsRef>) -> std.Set<KidsRef> {
+    let out = std.Set.new<KidsRef>()
+    for r in list {
+        out.insert(copy_ref(r))
+    }
+    out
+}
+
+priv fn parsed_json(text: str) -> std.json.Value {
+    std.json.Value.parse(text) catch { _ => std.json.Value.Null }
+}
+
+/// Loads this policy's saved verdicts once, so they count before anything is asked.
+priv fn restore_once(app: nuvio.App, profile: NuvioProfile) needs { std.sys.Fs, std.sys.Clock } {
+    let policy = policy_key(profile)
+    if (app.account.kids.with { mut cache => cache.loaded_policies.contains(policy) }) { return }
+    let saved: str = app.core.storage.get_string(VERDICT_STORE, stored_policy(profile)) ?? ""
+    let now = nuvio.core.now_millis()
+    app.account.kids.with { mut cache =>
+        if cache.loaded_policies.insert(policy.clone()) && !saved.is_empty() {
+            restore_verdicts(mut cache.verdicts, profile, saved, now)
+        }
+    }
+}
+
+/// Like `check_titles`, without holding the lock while the service is asked.
+priv fn decide(app: nuvio.App, profile: NuvioProfile, refs: Vec<KidsRef>) -> CheckResult
+    needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    restore_once(app, profile)
+    let started = nuvio.core.now_millis()
+    let missing = app.account.kids.with { mut cache => missing_refs(cache.verdicts, profile, refs, started) }
+    let decided = false
+    let start: u64 = 0
+    while (start < missing.len()) {
+        let end = if start + CHECK_BATCH < missing.len() { start + CHECK_BATCH } else { missing.len() }
+        let batch: Vec<KidsRef> = []
+        for i in start..end {
+            batch.push(copy_ref(missing[i]))
+        }
+        let rows = request_verdicts(profile, batch)
+        let at = nuvio.core.now_millis()
+        app.account.kids.with { mut cache =>
+            if cache.verdicts.len() > MAX_VERDICTS { cache.verdicts = std.Map.new<str, Verdict>() }
+            if record_verdicts(mut cache.verdicts, profile, batch, rows, at) { decided = true }
+        }
+        start = end
+    }
+    if decided {
+        let now = nuvio.core.now_millis()
+        let payload = app.account.kids.with { mut cache => verdicts_to_json(cache.verdicts, profile, now) }
+        app.core.storage.put_string(VERDICT_STORE, stored_policy(profile), .Some(payload))
+    }
+    let now = nuvio.core.now_millis()
+    app.account.kids.with { mut cache => check_result(cache.verdicts, profile, refs, now) }
+}
+
+/// KidsBridge.authorize: feature access is unrestricted; title operations are rating checked.
+pub fn kids_authorize(app: nuvio.App, method: str, params: std.json.Value)
+    needs { std.sys.Fs, std.sys.Clock, http.Client } fails { nuvio.bridge.BridgeError } {
+    let .Some(profile) = kids_profile(app) else { return }
+    let .Some(id_key) = rating_check_id_key(method, params) else { return }
+    let title = media_ref(text_of(params, "type"), text_of(params, id_key))
+    let refs: Vec<KidsRef> = []
+    if title is .Some(r) { refs.push(copy_ref(r)) }
+    let result = decide(app, profile, refs)
+    if title_refusal(title, result) is .Some(error) { fail error }
+}
+
+priv fn sanitized(app: nuvio.App, profile: NuvioProfile, value: std.json.Value) -> str
+    needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    let result = decide(app, profile, kids_references(value))
+    sanitize_value(value, set_of(result.allowed))
+}
+
+priv fn sanitized_topic(app: nuvio.App, profile: NuvioProfile, topic: str, data: std.json.Value) -> str
+    needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    let result = decide(app, profile, kids_references(data))
+    filtered_topic(topic, data, set_of(result.allowed))
+}
+
+/// The Home screen with what is already decided; asks the service nothing.
+priv fn home_view(app: nuvio.App, profile: NuvioProfile, data: std.json.Value) -> str
+    needs { std.sys.Fs, std.sys.Clock } {
+    restore_once(app, profile)
+    let now = nuvio.core.now_millis()
+    app.account.kids.with { mut cache => cached_home(cache.verdicts, profile, data, now) }
+}
+
+pub fn kids_sanitize_reply(app: nuvio.App, method: str, move result: str) -> str
+    needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    let .Some(profile) = kids_profile(app) else { return result }
+    let value = parsed_json(result)
+    if value.is_object() {
+        if method == "home.snapshot" { return home_view(app, profile, value) }
+        if method.starts_with("cloud.") { return sanitized_topic(app, profile, "cloud", value) }
+        if method == "search.historySnapshot" { return sanitized_topic(app, profile, "searchHistory", value) }
+    }
+    sanitized(app, profile, value)
+}
+
+pub fn kids_sanitize_topic(app: nuvio.App, topic: str, move data: str) -> str
+    needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    let .Some(profile) = kids_profile(app) else { return data }
+    sanitized_topic(app, profile, topic, parsed_json(data))
+}
+
+priv fn same_profile(app: nuvio.App, profile: NuvioProfile, epoch: u64) -> bool {
+    if app.bridge.epoch() != epoch { return false }
+    let .Some(now) = kids_profile(app) else { return false }
+    policy_key(now) == policy_key(profile)
+}
+
+priv fn with_loading(view: str, loading: bool) -> str {
+    let value = parsed_json(view)
+    let text: str = if loading { "true" } else { "false" }
+    object_with(value, "loading", text)
+}
+
+/// A screen update for a kids profile. Home and details show the titles already verified at once and
+/// the rest as they are checked; nothing unchecked is sent. `send` may be called more than once.
+pub fn kids_publish(app: nuvio.App, topic: str, data: str, epoch: u64, send: str -> ())
+    needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    let .Some(profile) = kids_profile(app) else { return }
+    if topic != "home" && topic != "details" {
+        let safe = sanitized_topic(app, profile, topic, parsed_json(data))
+        if same_profile(app, profile, epoch) { send(safe) }
+        return
+    }
+    let value = parsed_json(data)
+    if topic == "details" {
+        // The title itself first, then the related ones.
+        if field_of(value, "media") is .Some(media) {
+            if kids_reference(media) is .Some(main) {
+                let _ = decide(app, profile, [copy_ref(main)])
+            }
+        }
+        let loading = field_of(value, "loading")
+        let first = sanitize_details(.Some(home_view(app, profile, value)))
+        let finished = match loading {
+            .Some(v) => v.as_bool() ?? false,
+            .None => false,
+        }
+        if same_profile(app, profile, epoch) { send(with_loading(first, finished)) }
+        let result = decide(app, profile, kids_references(value))
+        if same_profile(app, profile, epoch) {
+            send(with_loading(sanitize_value(value, set_of(result.allowed)), finished))
+        }
+        return
+    }
+    let loading = match field_of(value, "loading") {
+        .Some(v) => v.as_bool() ?? false,
+        .None => false,
+    }
+    let refs = kids_references(value)
+    let missing = app.account.kids.with { mut cache => missing_refs(cache.verdicts, profile, refs, nuvio.core.now_millis()) }
+    if same_profile(app, profile, epoch) {
+        send(with_loading(home_view(app, profile, value), loading || !missing.is_empty()))
+    }
+    let start: u64 = 0
+    while (start < missing.len()) {
+        if !same_profile(app, profile, epoch) { return }
+        let size = if start == 0 { FIRST_BATCH } else { CHECK_BATCH }
+        let end = if start + size < missing.len() { start + size } else { missing.len() }
+        let batch: Vec<KidsRef> = []
+        for i in start..end {
+            batch.push(copy_ref(missing[i]))
+        }
+        let _ = decide(app, profile, batch)
+        start = end
+        if same_profile(app, profile, epoch) {
+            send(with_loading(home_view(app, profile, value), loading || end < missing.len()))
+        }
+    }
+}

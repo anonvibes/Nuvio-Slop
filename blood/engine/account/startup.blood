@@ -1,0 +1,124 @@
+namespace nuvio.account
+
+// What the account area does when the engine starts: it runs beside the first calls, so a slow server
+// holds nobody up. Also the avatar and background lists of the profile editor, and supporter access.
+
+const AVATAR_STORE: str = "nuvio_avatars"
+
+fn saved_avatars(app: nuvio.App) -> Option<StoredAvatarCatalogPayload> needs { std.sys.Fs } {
+    let .Some(text) = app.core.storage.get_string(AVATAR_STORE, "avatars") else { return .None }
+    let parsed: Option<StoredAvatarCatalogPayload> = try avatar_catalog_from_json(text.trim().clone())
+    parsed
+}
+
+fn show_avatars(app: nuvio.App, items: Vec<AvatarCatalogItem>) {
+    let shown: Vec<AvatarCatalogItem> = []
+    for a in items {
+        if a.is_active { shown.push(copy_avatar(a)) }
+    }
+    sort_catalog(mut shown)
+    app.account.state.with { mut st =>
+        let next: Vec<AvatarCatalogItem> = []
+        for a in shown { next.push(copy_avatar(a)) }
+        st.avatars = move next
+    }
+}
+
+fn show_backgrounds(app: nuvio.App, items: Vec<ProfileBackgroundItem>) {
+    app.account.state.with { mut st =>
+        let next: Vec<ProfileBackgroundCatalogItem> = []
+        for item in items { next.push(catalog_entry(item)) }
+        st.backgrounds = move next
+    }
+}
+
+fn fetch_avatars(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    let asked = try app.core.supabase.rpc("get_avatar_catalog", "{}")
+    let value = match move asked {
+        .Ok(v) => v,
+        .Err(error) => {
+            app.bridge.log("AvatarRepository", "Failed to fetch avatar catalog: ${error.message()}")
+            return
+        },
+    }
+    if !value.is_array() { return }
+    let items: Vec<AvatarCatalogItem> = []
+    for i in 0..value.len() {
+        let row = value.at(i) catch { _ => return }
+        let parsed = try avatar_item_from_value(row)
+        match move parsed {
+            .Ok(item) => items.push(item),
+            .Err(_) => return,
+        }
+    }
+    show_avatars(app, items)
+    let member_items: Vec<MemberAvatarCatalogItem> = []
+    if saved_avatars(app) is .Some(saved) {
+        for item in saved.member_items { member_items.push(item.clone()) }
+    }
+    let payload = StoredAvatarCatalogPayload { items: move items, member_items: move member_items }
+    app.core.storage.put_string(AVATAR_STORE, "avatars", .Some(avatar_catalog_to_json(payload)))
+}
+
+fn fetch_backgrounds(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    let asked = try app.core.supabase.rpc("get_member_profile_background_catalog", "{}")
+    let value = match move asked {
+        .Ok(v) => v,
+        .Err(error) => {
+            app.bridge.log("ProfileBackgroundRepository", "Unable to load supporter profile backgrounds: ${error.message()}")
+            return
+        },
+    }
+    if !value.is_array() { return }
+    let items: Vec<ProfileBackgroundItem> = []
+    for i in 0..value.len() {
+        let row = value.at(i) catch { _ => return }
+        let parsed = try background_item_from_value(row)
+        match move parsed {
+            .Ok(item) => items.push(item),
+            .Err(_) => return,
+        }
+    }
+    show_backgrounds(app, items)
+    save_background_catalog(app.core, items)
+}
+
+/// The saved lists at once, then the server's when signed in.
+pub fn load_catalogs(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    if saved_avatars(app) is .Some(saved) { show_avatars(app, saved.items) }
+    show_backgrounds(app, cached_background_catalog(app.core))
+    if !app.account.has_account() { return }
+    fetch_avatars(app)
+    fetch_backgrounds(app)
+}
+
+/// What the account's supporter tier unlocks: the saved answer at once, then the server's.
+pub fn load_member_access(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    if !app.account.has_account() {
+        app.account.state.with { mut st => st.access = no_member_access() }
+        return
+    }
+    let user_id = app.account.user_id() ?? ""
+    let cached = cached_member_access(app.core, user_id)
+    app.account.state.with { mut st =>
+        st.access = MemberAccess { tier: cached.tier, entitlements: cached.entitlements.clone() }
+    }
+    let .Some(remote) = fetch_member_access(app.core.supabase) else { return }
+    if app.account.user_id() != .Some(user_id.clone()) { return }
+    save_member_access(app.core, user_id, remote)
+    app.account.state.with { mut st =>
+        st.access = MemberAccess { tier: remote.tier, entitlements: remote.entitlements.clone() }
+    }
+}
+
+/// The work after the server is up.
+pub fn startup(app: nuvio.App)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    check_network(app)
+    on_auth_state(app)
+    // A signed-in account loads these as part of the step above.
+    if !app.account.has_account() { load_catalogs(app) }
+    publish(app, "profiles")
+    publish(app, "settings")
+    publish(app, "session")
+}

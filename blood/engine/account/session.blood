@@ -1,0 +1,437 @@
+namespace nuvio.account
+
+// Port of the session half of auth_repository.rs and runtime/desktop_bridge_runtime.rs. Blood has no
+// observers, so what Rust does when the sign-in or the profile changes is an explicit step here.
+
+/// Sends one topic's current data to the screens.
+pub fn publish(app: nuvio.App, topic: str)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    if nuvio.snapshot(app, topic) is .Some(data) { app.bridge.emit(topic, data.clone()) }
+}
+
+// ---- the `session` topic -------------------------------------------------------------------------
+
+pub fn session_json(app: nuvio.App) -> str needs { std.sys.Fs } {
+    let (status, profiles_ready, session_error, auth_error, network, auth) = app.account.state.with { mut st =>
+        (
+            st.status.clone(), st.profiles_ready, copy_text_option(st.session_error), copy_text_option(st.auth_error),
+            st.network.clone(), copy_auth(st.auth),
+        )
+    }
+    let repo = app.account.repo()
+    let shown: str = if status == "signedIn" && !profiles_ready { "loading" } else { status }
+    let email: Option<str> = match auth {
+        .Authenticated { email, .. } => copy_text_option(email),
+        _ => .None,
+    }
+    let authenticated = match auth {
+        .Authenticated { .. } => true,
+        _ => false,
+    }
+    let active: Option<i32> = match repo.state.active_profile {
+        .Some(p) => if authenticated { .Some(p.profile_index) } else { .None },
+        .None => .None,
+    }
+    let out = std.bytes.Bytes.new()
+    put_str(mut out, "status", shown)
+    put_opt_str(mut out, "email", email)
+    put_str(mut out, "version", nuvio.core.display_version_name())
+    put_opt_i32(mut out, "activeProfile", active)
+    put_key(mut out, "profiles")
+    out.push_str("[")
+    for i in 0..repo.state.profiles.len() {
+        if i > 0 { out.push_str(",") }
+        let item = std.bytes.Bytes.new()
+        put_i32(mut item, "id", repo.state.profiles[i].profile_index)
+        put_str(mut item, "name", repo.state.profiles[i].name)
+        put_opt_str(mut item, "avatarUrl", repo.state.profiles[i].avatar_url)
+        put_str(mut item, "color", repo.state.profiles[i].avatar_color_hex)
+        put_bool(mut item, "kidsEnabled", repo.state.profiles[i].kids_enabled)
+        put_str(mut item, "kidsMaxRating", repo.state.profiles[i].kids_max_rating)
+        put_bool(mut item, "locked", repo.state.profiles[i].pin_enabled)
+        out.push_str(finish_object(move item))
+    }
+    out.push_str("]")
+    let error: Option<str> = match session_error {
+        .Some(text) => .Some(text.clone()),
+        .None => auth_error,
+    }
+    put_opt_str(mut out, "error", error)
+    put_str(mut out, "networkCondition", network)
+    finish_object(move out)
+}
+
+/// A new epoch: what was computed for the previous user or profile is dropped from now on.
+pub fn advance_epoch(app: nuvio.App) needs { std.sys.Fs } {
+    let _ = app.bridge.bump_epoch()
+    app.bridge.emit("session", session_json(app))
+}
+
+// ---- the sign-in ---------------------------------------------------------------------------------
+
+const AUTH_STORE: str = "nuvio_auth"
+
+fn auth_flag(app: nuvio.App, key: str) -> bool needs { std.sys.Fs } {
+    app.core.storage.get_boolean(AUTH_STORE, key) ?? false
+}
+
+fn save_auth_flag(app: nuvio.App, key: str, value: bool) needs { std.sys.Fs, std.sys.Clock } {
+    app.core.storage.put_boolean(AUTH_STORE, key, value)
+}
+
+fn server_url(app: nuvio.App) -> str {
+    let found: Result<nuvio.core.ServerEndpoint, nuvio.core.SupabaseError> = try app.core.supabase.endpoint()
+    match found {
+        .Ok(endpoint) => endpoint.url.clone(),
+        .Err(_) => "",
+    }
+}
+
+fn set_auth(app: nuvio.App, move next: AuthState) {
+    app.account.state.with { mut st => st.auth = copy_auth(next) }
+}
+
+fn set_auth_error(app: nuvio.App, error: Option<str>) {
+    app.account.state.with { mut st => st.auth_error = copy_text_option(error) }
+}
+
+/// Forget everything saved for the signed-in account (local_account_data_cleaner.rs).
+pub fn wipe_account_data(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    // Before the saved data goes: this drops a waiting Simkl code.
+    nuvio.tracking.reset(app, app.account.active_profile_id())
+    app.library.downloads.clear_local_state()
+    app.content.addons.clear_local_state(app.core)
+    app.core.storage.wipe()
+    app.player_settings.repository.clear_local_state()
+    app.watch.watched.clear_local_state()
+    app.watch.progress.clear_local_state()
+    app.library.library.clear_local_state()
+    app.library.cloud.clear_local_state()
+    app.home.home.clear()
+    app.account.state.with { mut st =>
+        st.repo = ProfileRepository.new()
+        st.pin = .None
+        st.access = no_member_access()
+        st.membership = initial_membership_state()
+        // The avatar list is public and stays, as in the Rust engine.
+        let backgrounds: Vec<ProfileBackgroundCatalogItem> = []
+        st.backgrounds = move backgrounds
+    }
+}
+
+fn reset_after_lost_session(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    app.core.storage.remove(AUTH_STORE, KEY_ANONYMOUS_USER_ID)
+    wipe_account_data(app)
+    save_auth_flag(app, KEY_HAD_ACCOUNT_SESSION, false)
+    save_auth_flag(app, KEY_SIGNED_OUT_NOTICE, true)
+    set_auth_error(app, .Some(SIGNED_OUT_NOTICE.clone()))
+    set_auth(app, .Unauthenticated)
+}
+
+/// One value of Kotlin's `sessionStatus` collector: takes over what the server client now holds.
+pub fn take_session(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    let detached = app.account.state.with { mut st => st.detached }
+    if detached || app.core.storage.get_string(AUTH_STORE, KEY_ANONYMOUS_USER_ID).is_some() { return }
+    let current = app.core.supabase.current_session()
+    let .Some(session) = current else {
+        // Wiping needs a sign-in that this run actually had. A sign-in that was never found (wrong store,
+        // a test store) must not delete the data folder.
+        let saw = app.account.state.with { mut st => st.saw_session }
+        if auth_flag(app, KEY_HAD_ACCOUNT_SESSION) && saw {
+            reset_after_lost_session(app)
+        } else {
+            set_auth(app, .Unauthenticated)
+        }
+        return
+    }
+    app.account.state.with { mut st => st.saw_session = true }
+    let user_id: str = session.user_id() ?? ""
+    let email = session.email()
+    // Saved data must not pass to another account, so wipe it when a different one signs in. With nothing
+    // saved for this server the data is kept.
+    let same_server = (app.core.storage.get_string(AUTH_STORE, KEY_LAST_ACCOUNT_SERVER) ?? "") == server_url(app)
+    let previous: Option<str> = if same_server {
+        app.core.storage.get_string(AUTH_STORE, KEY_LAST_ACCOUNT_USER_ID)
+    } else {
+        .None
+    }
+    if !user_id.is_empty() && previous is .Some(before) && before != user_id {
+        wipe_account_data(app)
+        app.core.supabase.import_session(nuvio.core.Session { json: session.json.clone() })
+    }
+    if !user_id.is_empty() {
+        app.core.storage.put_string(AUTH_STORE, KEY_LAST_ACCOUNT_USER_ID, .Some(user_id.clone()))
+        app.core.storage.put_string(AUTH_STORE, KEY_LAST_ACCOUNT_SERVER, .Some(server_url(app)))
+    }
+    // An expired login that cannot be renewed yet still opens the account.
+    let pending = match session.expires_at_millis() {
+        .Some(at) => at <= nuvio.core.now_millis(),
+        .None => false,
+    }
+    save_auth_flag(app, KEY_HAD_ACCOUNT_SESSION, true)
+    save_auth_flag(app, KEY_SIGNED_OUT_NOTICE, false)
+    set_auth(app, .Authenticated { user_id, email, is_anonymous: false, session_pending: pending })
+}
+
+/// What `AuthRepository.initialize` does before the server accepts calls: no network.
+pub fn initialize_auth(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    if app.core.storage.get_string(AUTH_STORE, KEY_ANONYMOUS_USER_ID) is .Some(user_id) {
+        set_auth(app, .Authenticated { user_id: user_id.clone(), email: .None, is_anonymous: true, session_pending: false })
+    }
+    if auth_flag(app, KEY_SIGNED_OUT_NOTICE) { set_auth_error(app, .Some(SIGNED_OUT_NOTICE.clone())) }
+    take_session(app)
+}
+
+fn refuse_if_detached(app: nuvio.App) fails { nuvio.bridge.BridgeError } {
+    if (app.account.state.with { mut st => st.detached }) {
+        set_auth_error(app, .Some(OTHER_ACCOUNT_NOTICE.clone()))
+        fail nuvio.bridge.BridgeError.failed(OTHER_ACCOUNT_NOTICE)
+    }
+}
+
+fn sign_in_failure(app: nuvio.App, error: nuvio.core.SupabaseError, fallback: str) -> nuvio.bridge.BridgeError {
+    app.bridge.log("Auth", "$fallback: ${error.message()}")
+    let shown: str = match error {
+        .Http { message, .. } => auth_error_description(message) ?? fallback.clone(),
+        _ => fallback.clone(),
+    }
+    set_auth_error(app, .Some(shown))
+    nuvio.bridge.BridgeError.failed(error.message())
+}
+
+pub fn sign_in_with_email(app: nuvio.App, email: str, password: str)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
+    fails { nuvio.bridge.BridgeError } {
+    refuse_if_detached(app)?
+    set_auth_error(app, .None)
+    let result = try app.core.supabase.sign_in_with_password(email, password)
+    match move result {
+        .Ok(_) => take_session(app),
+        .Err(error) => fail sign_in_failure(app, error, "Sign-in failed"),
+    }
+}
+
+pub fn sign_up_with_email(app: nuvio.App, email: str, password: str)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
+    fails { nuvio.bridge.BridgeError } {
+    refuse_if_detached(app)?
+    set_auth_error(app, .None)
+    let result = try app.core.supabase.sign_up(email, password)
+    match move result {
+        .Ok(session) => { if session.is_some() { take_session(app) } },
+        .Err(error) => fail sign_in_failure(app, error, "Sign-up failed"),
+    }
+}
+
+/// A random version-4 id.
+fn new_guest_id() -> str needs { std.sys.Random } fails { nuvio.bridge.BridgeError } {
+    let made = try std.sys.Random.bytes(16u64)
+    let raw = match move made {
+        .Ok(bytes) => bytes,
+        .Err(_) => fail nuvio.bridge.BridgeError.failed("No random numbers on this computer"),
+    }
+    let bytes: Vec<u8> = []
+    for i in 0..raw.len() {
+        let b = raw[i]
+        bytes.push(if i == 6 { (b & 15u8) | 64u8 } else if i == 8 { (b & 63u8) | 128u8 } else { b })
+    }
+    let hex = std.enc.hex_str(bytes.view_of())
+    "${hex[0..8]}-${hex[8..12]}-${hex[12..16]}-${hex[16..20]}-${hex[20..32]}"
+}
+
+pub fn sign_in_anonymously(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
+    if (app.account.state.with { mut st => st.detached }) {
+        set_auth_error(app, .Some(OTHER_ACCOUNT_NOTICE.clone()))
+        return
+    }
+    set_auth_error(app, .None)
+    let user_id = new_guest_id()?
+    app.core.storage.put_string(AUTH_STORE, KEY_ANONYMOUS_USER_ID, .Some(user_id.clone()))
+    set_auth(app, .Authenticated { user_id, email: .None, is_anonymous: true, session_pending: false })
+}
+
+pub fn sign_out(app: nuvio.App)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    set_auth_error(app, .None)
+    let was_anonymous = app.core.storage.get_string(AUTH_STORE, KEY_ANONYMOUS_USER_ID).is_some()
+    // The shared folder is someone else's by now: signing out here must not wipe it.
+    let detached = app.account.state.with { mut st => st.detached }
+    if !was_anonymous && (detached || app.core.supabase.other_saved_account().is_some()) {
+        app.core.storage.remove(AUTH_STORE, KEY_LAST_ACCOUNT_USER_ID)
+        app.account.state.with { mut st => st.detached = true }
+        app.library.downloads.clear_local_state()
+        nuvio.tracking.reset(app, app.account.active_profile_id())
+        let _ = app.core.supabase.clear_session()
+        set_auth_error(app, .Some(OTHER_ACCOUNT_NOTICE.clone()))
+        set_auth(app, .Unauthenticated)
+        return
+    }
+    app.core.storage.remove(AUTH_STORE, KEY_ANONYMOUS_USER_ID)
+    let anonymous_cleared = app.core.storage.get_string(AUTH_STORE, KEY_ANONYMOUS_USER_ID).is_none()
+    save_auth_flag(app, KEY_HAD_ACCOUNT_SESSION, false)
+    save_auth_flag(app, KEY_SIGNED_OUT_NOTICE, false)
+    let session_cleared = was_anonymous || app.core.supabase.sign_out()
+    wipe_account_data(app)
+    set_auth(app, .Unauthenticated)
+    if !anonymous_cleared || !session_cleared { set_auth_error(app, .Some(SIGN_OUT_FAILED.clone())) }
+}
+
+/// Before another server is used: signed out here, saved data kept.
+pub fn prepare_for_server_switch(app: nuvio.App) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    set_auth_error(app, .None)
+    app.core.storage.remove(AUTH_STORE, KEY_ANONYMOUS_USER_ID)
+    save_auth_flag(app, KEY_HAD_ACCOUNT_SESSION, false)
+    app.core.storage.remove(AUTH_STORE, KEY_LAST_ACCOUNT_USER_ID)
+    let cleared = app.core.supabase.clear_session()
+    app.account.state.with { mut st => st.saw_session = false }
+    set_auth(app, .Unauthenticated)
+    cleared
+}
+
+// ---- profiles ------------------------------------------------------------------------------------
+
+/// Reads the account's profiles and saves them. A guest, or a login not yet renewed, keeps what is here.
+/// False when they could not be read. The network is used without the lock held.
+pub fn pull_account_profiles(app: nuvio.App) -> bool
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    let auth = app.account.auth_state()
+    let local_only = match auth {
+        .Authenticated { is_anonymous, session_pending, .. } => is_anonymous || session_pending,
+        _ => false,
+    }
+    if local_only {
+        app.account.state.with { mut st => st.repo.state.is_loaded = true }
+        return true
+    }
+    let fetched = fetch_server_profiles(app.core.supabase)
+    if app.account.auth_state() != auth { return false }
+    let .Some(profiles) = move fetched else {
+        app.bridge.log("ProfileRepository", "Failed to pull profiles")
+        app.account.state.with { mut st => st.repo.state.is_loaded = true }
+        return false
+    }
+    sync_pin_cache(app.core, profiles)
+    let repo = app.account.repo()
+    apply_profile_list(mut repo, move profiles)
+    persist_profiles(repo, app.core, auth)
+    app.account.store_repo(move repo)
+    true
+}
+
+/// Makes `index` the profile everything is saved under, and sends the screens what changes with it.
+pub fn switch_to_profile(app: nuvio.App, index: i32)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    let auth = app.account.auth_state()
+    let previous = app.account.active_profile_id()
+    let repo = app.account.repo()
+    repo.active_profile_index = index
+    let selected: Option<NuvioProfile> = .None
+    for p in repo.state.profiles {
+        if p.profile_index == index { selected = .Some(copy_profile(p)) }
+    }
+    if selected.is_some() { repo.state.has_ever_selected_profile = true }
+    repo.state.active_profile = move selected
+    persist_profiles(repo, app.core, auth)
+    app.account.store_repo(move repo)
+    app.player_settings.repository.clear_local_state()
+    if previous != index {
+        nuvio.tracking.reset(app, previous)
+        app.library.cloud.clear_local_state()
+        app.home.home.clear()
+        app.content.addons.on_profile_changed(index)
+    }
+    // The other profile's transfers stop at once.
+    app.library.downloads.ensure_loaded(app.core, index)
+    app.library.filter.on_profile_changed(app.core.storage, index)
+    for topic in ["profiles", "playbackSettings", "appearance", "settings", "dataSaver", "plugins", "searchHistory",
+        "addons", "home", "downloads", "library", "libraryExtras", "watched"] {
+        publish(app, topic)
+    }
+    app.account.want_profile_data()
+}
+
+/// The active profile's add-ons, history, library and Home rows, brought up to date with the account.
+/// Runs beside the calls: the screens are sent each part as it arrives.
+pub fn load_profile_data(app: nuvio.App)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    if app.account.user_id() is .None { return }
+    let profile = app.account.active_profile_id()
+    let epoch = app.bridge.epoch()
+    app.content.addons.pull_from_server(app.core, app.bridge, profile)
+    if epoch != app.bridge.epoch() { return }
+    publish(app, "addons")
+    nuvio.watch.pull_all(app, profile)
+    if epoch != app.bridge.epoch() { return }
+    publish(app, "watched")
+    nuvio.library.pull_all(app, profile)
+    if epoch != app.bridge.epoch() { return }
+    publish(app, "library")
+    publish(app, "libraryExtras")
+    app.home.home.refresh(app, true, { => publish(app, "home") })
+}
+
+// ---- the sign-in changed -------------------------------------------------------------------------
+
+/// Kotlin `observeAuthentication`: what follows a sign-in, sign-out or start.
+pub fn on_auth_state(app: nuvio.App)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    let auth = app.account.auth_state()
+    let current: Option<str> = match auth {
+        .Authenticated { user_id, .. } => .Some(user_id.clone()),
+        _ => .None,
+    }
+    let changed = app.account.state.with { mut st =>
+        st.profiles_ready = false
+        st.status = match auth {
+            .Loading => "loading",
+            .Unauthenticated => "signedOut",
+            .Authenticated { .. } => "signedIn",
+        }
+        let differs = st.has_observed_user && current != st.observed_user
+        st.observed_user = copy_text_option(current)
+        st.has_observed_user = true
+        differs
+    }
+    if changed { advance_epoch(app) }
+    let .Some(user_id) = move current else {
+        publish(app, "session")
+        return
+    }
+    let repo = app.account.repo()
+    ensure_profiles_loaded(mut repo, app.core, user_id)
+    let has_saved = !repo.state.profiles.is_empty()
+    app.account.store_repo(move repo)
+    // Publish the account's local profiles before cloud requests.
+    if has_saved {
+        app.account.state.with { mut st => st.profiles_ready = true }
+        publish(app, "session")
+    }
+    let _ = pull_account_profiles(app)
+    if app.account.user_id() != .Some(user_id.clone()) { return }
+    app.account.state.with { mut st => st.profiles_ready = true }
+    publish(app, "session")
+    let after = app.account.repo()
+    let target: Option<i32> = match after.state.active_profile {
+        .Some(p) => .Some(p.profile_index),
+        .None => {
+            if !after.state.profiles.is_empty() { .Some(after.state.profiles[0].profile_index) } else { .None }
+        },
+    }
+    if target is .Some(index) && index != after.active_profile_index {
+        advance_epoch(app)
+        switch_to_profile(app, index)
+    }
+    app.account.state.with { mut st => st.session_error = .None }
+    publish(app, "profiles")
+    publish(app, "session")
+    app.account.want_profile_data()
+    load_catalogs(app)
+    load_member_access(app)
+}
+
+/// Asks whether the server answers; the screens show the result.
+pub fn check_network(app: nuvio.App) needs { http.Client } {
+    let found = nuvio.core.probe_network(app.core.real, app.core.supabase)
+    let name = found.name()
+    app.account.state.with { mut st => st.network = name.clone() }
+}
