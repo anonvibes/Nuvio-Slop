@@ -1,0 +1,35 @@
+namespace nuvio.native
+
+test "loopback streams get no thumbnails" {
+    assert !seek_preview_source_allowed("http://127.0.0.1:8080/stream")
+    assert !seek_preview_source_allowed("HTTP://user@localhost/stream")
+    assert !seek_preview_source_allowed("http://[::1]:9/a")
+    assert seek_preview_source_allowed("https://cdn.example/video.mkv")
+    assert seek_preview_source_allowed("C:/Videos/a.mkv")
+    assert !seek_preview_source_allowed("")
+}
+
+test "previews are offered only where something can make them" {
+    let on = SeekPreview { thumbnails: true }
+    assert seek_preview_available(on, .Some(AttachRequest { source_url: "https://cdn.example/video.mkv" }))
+    assert !seek_preview_available(on, .Some(AttachRequest { source_url: "http://127.0.0.1:9/video.mkv" }))
+    assert !seek_preview_available(on, .Some(AttachRequest { source_url: "https://cdn.example/a.mpd", lavf_options: "decryption_key=1" }))
+    assert !seek_preview_available(on, .None)
+    assert !seek_preview_available(SeekPreview {}, .Some(AttachRequest { source_url: "https://cdn.example/video.mkv" }))
+}
+
+test "without a decoder or Seekr one request says there is nothing" {
+    provide { std.Unsafe, Calls, std.sys.MemFs } {
+        let t = Thumbnailer.new(NO_FNS, "http://127.0.0.1:9/v.mkv", [], false, .None, "/previews")
+        t.request(5000i64)
+        let first = t.step(1i64, { url, key, limit => Fetched.Nothing }) ?? ""
+        assert first == UNAVAILABLE_SCRIPT
+        t.request(6000i64)
+        assert t.step(2i64, { url, key, limit => Fetched.Nothing }).is_none()
+        t.dispose()
+    }
+}
+
+test "a decoded picture becomes the page's script" {
+    assert thumbnail_script(7i64, std.bytes.of_str("abc").view_of()) == "window.seekPreviewFrame&&window.seekPreviewFrame({bucketMs:7,src:\"data:image/jpeg;base64,YWJj\"})"
+}

@@ -20,6 +20,29 @@ pub struct PlaybackSnapshot {
     pub playback_speed: f32 = 1.0f32
 }
 
+/// What the player runtime wants of the seek bar, and can change while playing.
+pub struct SeekPreview {
+    /// The "seek previews" setting.
+    pub thumbnails: bool = false
+    /// Present when the user has a Seekr key and Seekr can identify the title.
+    pub seekr: Option<SeekrLookup> = .None
+}
+
+/// Sources with demuxer options (ClearKey) get no local thumbnails: the second decoder is not given them.
+fn local_seek_preview_allowed(request: AttachRequest) -> bool {
+    request.lavf_options.trim().is_empty() && seek_preview_source_allowed(request.source_url)
+}
+
+/// What the controls page is told.
+pub fn seek_preview_available(preview: SeekPreview, request: Option<AttachRequest>) -> bool {
+    if !preview.thumbnails { return false }
+    if preview.seekr.is_some() { return true }
+    match request {
+        .Some(wanted) => local_seek_preview_allowed(wanted),
+        .None => false,
+    }
+}
+
 pub struct Chapter {
     pub start_ms: i64
     pub title: Option<str>
@@ -76,6 +99,14 @@ pub struct PlayerSession {
     remember_fallback_host: Option<str> = .None
     /// A warmed final address to open instead of the source's own, used once.
     warmed_url: Option<str> = .None
+    seek_preview: SeekPreview = SeekPreview {}
+    /// Where seek-bar frames are written for a moment.
+    preview_directory: str = ""
+    /// None or one: the pictures of the running player.
+    thumbnailers: Vec<Thumbnailer> = []
+    /// The player and Seekr title that thumbnailer was made for.
+    thumbnail_player: i64 = 0i64
+    thumbnail_query: str = ""
     pending: Vec<PlayerEvent> = []
     log: Vec<str> = []
 }
@@ -108,6 +139,7 @@ pub fn PlayerSession.open_player(mut s: PlayerSession) -> Result<(), NativeError
     }
     s.error_log = MpvErrorLog.new()
     s.close_dispatched = false
+    s.dispose_thumbnailer()
     s.queue = new_event_queue()
     // A warmed final address is good for one player only.
     let address: str = match s.warmed_url {
@@ -243,6 +275,10 @@ fn PlayerSession.handle_event(mut s: PlayerSession, kind: str, value: f64, hosts
         },
         "nativeControlsReady" => s.pending.push(PlayerEvent.ControlsReady),
         "cursorActivity" => s.pending.push(PlayerEvent.CursorActivity),
+        "seekPreviewRequest" => s.request_seek_preview(whole(value)),
+        "seekPreviewEnd" => {
+            if !s.thumbnailers.is_empty() { s.thumbnailers[0].cancel_request() }
+        },
         "scrubChange" => s.pending.push(PlayerEvent.ScrubChange { position_ms: whole(value) }),
         "scrubFinish" => s.pending.push(PlayerEvent.ScrubFinish { position_ms: whole(value) }),
         // In the small window the fullscreen key brings the video back.
@@ -624,11 +660,63 @@ fn PlayerSession.apply_pending_subtitle_settings(s: PlayerSession) needs { Calls
     if s.subtitle_style is .Some(style) { s.player.apply_subtitle_style(style) }
 }
 
+// ---- seek-bar thumbnails ---------------------------------------------------------------------
+
+/// Turning the setting off releases the thumbnail connection right away. `directory` holds a frame
+/// while it is read.
+pub fn PlayerSession.set_seek_preview(mut s: PlayerSession, move preview: SeekPreview, directory: str) needs { Calls } {
+    let off = !preview.thumbnails
+    s.seek_preview = preview
+    s.preview_directory = directory.clone()
+    if off { s.dispose_thumbnailer() }
+}
+
+/// Whether the controls page should ask for pictures on the running source.
+pub fn PlayerSession.seek_preview_available(s: PlayerSession) -> bool {
+    seek_preview_available(s.seek_preview, .Some(s.source.request.duplicate()))
+}
+
+fn PlayerSession.request_seek_preview(mut s: PlayerSession, position_ms: i64) needs { Calls } {
+    if s.player.handle == 0i64 || !s.seek_preview_available() { return }
+    let query: str = match s.seek_preview.seekr {
+        .Some(lookup) => lookup.query.clone(),
+        .None => "",
+    }
+    if !s.thumbnailers.is_empty() && (s.thumbnail_player != s.player.handle || s.thumbnail_query != query) {
+        s.dispose_thumbnailer()
+    }
+    if s.thumbnailers.is_empty() {
+        let address: str = resolve_file_url(s.source.request.source_url)
+        let allowed = local_seek_preview_allowed(s.source.request)
+        s.thumbnailers.push(Thumbnailer.new(s.fns, address, s.source.header_lines, allowed, s.seek_preview.seekr, s.preview_directory))
+        s.thumbnail_player = s.player.handle
+        s.thumbnail_query = query
+    }
+    s.thumbnailers[0].request(position_ms)
+}
+
+/// Makes the picture that was asked for, if any, and hands it to the controls page. Also releases an
+/// idle decoder, so call it now and then while playing. `fetch` is `seekr_fetch` outside tests.
+pub fn PlayerSession.step_seek_preview(mut s: PlayerSession, now_ms: i64, fetch: |str, Option<str>, u64| -> Fetched)
+    needs { Calls, std.sys.Fs } {
+    if s.thumbnailers.is_empty() { return }
+    if s.thumbnailers[0].step(now_ms, fetch) is .Some(script) {
+        if s.thumbnail_player == s.player.handle { s.player.evaluate_controls_script(script) }
+    }
+}
+
+fn PlayerSession.dispose_thumbnailer(mut s: PlayerSession) needs { Calls } {
+    if s.thumbnailers.is_empty() { return }
+    s.thumbnailers[0].dispose()
+    s.thumbnailers.clear()
+}
+
 // ---- end -------------------------------------------------------------------------------------
 
 /// Stops playback and destroys the native player. Blocks up to a few seconds.
 pub fn PlayerSession.release(mut s: PlayerSession) needs { Calls } {
     if s.released { return }
     s.released = true
+    s.dispose_thumbnailer()
     s.player.dispose()
 }

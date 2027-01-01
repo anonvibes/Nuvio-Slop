@@ -1,0 +1,172 @@
+namespace nuvio.native
+
+// Seek-bar thumbnails (native/thumbnails.rs). Hover-only: the stream is opened by the first request,
+// only the latest requested position is decoded, the connection closes after 20 s idle and on dispose,
+// and it gives up after a few failures without a first frame. Seekr pictures come first where the user
+// has a Seekr key.
+//
+// Rust decodes on a thread of its own. Here the owner calls `step`, and a grab takes as long as the
+// DLL needs (up to the frame timeout).
+
+/// The native answers of seekThumbnailerFrame.
+pub const UNAVAILABLE: i64 = -1i64
+pub const RETRY_LATER: i64 = -2i64
+const IDLE_RELEASE_MS: i64 = 20000i64
+const FRAME_TIMEOUT_MS: i64 = 15000i64
+
+pub const UNAVAILABLE_SCRIPT: str = "window.seekPreviewUnavailable&&window.seekPreviewUnavailable()"
+
+/// Local files and remote streams may have thumbnails; a loopback HTTP URL (Usenet engine) may not.
+pub fn seek_preview_source_allowed(url: str) -> bool {
+    let trimmed: str = url.trim().clone()
+    if trimmed.is_empty() { return false }
+    let lower = std.text.ascii_lower_str(trimmed)
+    let skip: u64 = if lower.starts_with("http://") { 7u64 } else if lower.starts_with("https://") { 8u64 } else { return true }
+    let end: u64 = skip
+    let start: u64 = skip
+    while end < lower.len() && lower.byte(end) != '/' && lower.byte(end) != '?' && lower.byte(end) != '#' {
+        if lower.byte(end) == '@' { start = end + 1 }
+        end += 1
+    }
+    let stop: u64 = start
+    if stop < end && lower.byte(stop) == '[' {
+        start += 1
+        stop = start
+        while stop < end && lower.byte(stop) != ']' { stop += 1 }
+    } else {
+        while stop < end && lower.byte(stop) != ':' { stop += 1 }
+    }
+    if stop <= start { return false }
+    let host: str = lower[start..stop].clone()
+    !(host == "localhost" || host == "::1" || host == "0:0:0:0:0:0:0:1" || host.starts_with("127."))
+}
+
+/// The script the controls page expects for a decoded picture.
+pub fn thumbnail_script(bucket_ms: i64, jpeg: [u8]) -> str {
+    let data = std.enc.base64_str(jpeg, .Standard)
+    "window.seekPreviewFrame&&window.seekPreviewFrame({bucketMs:$bucket_ms,src:\"data:image/jpeg;base64,$data\"})"
+}
+
+/// One player's seek-bar pictures.
+pub struct Thumbnailer {
+    fns: Fns
+    url: str
+    header_lines: Vec<str>
+    /// Whether the DLL's own second decoder may open this source.
+    local_allowed: bool
+    seekr: SeekrSession
+    has_seekr: bool
+    directory: str
+    decoder: i64 = 0i64
+    wanted: Option<i64> = .None
+    has_succeeded: bool = false
+    failures: u32 = 0u32
+    release_at_ms: Option<i64> = .None
+    dead: bool = false
+}
+
+/// `directory` is where frames are written for a moment.
+pub fn Thumbnailer.new(fns: Fns, url: str, header_lines: [str], local_allowed: bool, lookup: Option<SeekrLookup>,
+    directory: str) -> Thumbnailer {
+    let has_seekr = lookup.is_some()
+    let wanted: SeekrLookup = match lookup {
+        .Some(given) => SeekrLookup { api_key: given.api_key.clone(), query: given.query.clone(), duration_ms: given.duration_ms },
+        .None => SeekrLookup { api_key: "", query: "", duration_ms: 0i64 },
+    }
+    Thumbnailer {
+        fns: fns,
+        url: url.clone(),
+        header_lines: copy_lines(header_lines),
+        local_allowed: local_allowed,
+        seekr: SeekrSession.new(move wanted),
+        has_seekr: has_seekr,
+        directory: directory.clone(),
+    }
+}
+
+pub fn Thumbnailer.request(mut t: Thumbnailer, position_ms: i64) {
+    if !t.dead { t.wanted = .Some(if position_ms > 0i64 { position_ms } else { 0i64 }) }
+}
+
+/// The pointer left the timeline: drop a position that has not started decoding.
+pub fn Thumbnailer.cancel_request(mut t: Thumbnailer) { t.wanted = .None }
+
+fn Thumbnailer.close_decoder(mut t: Thumbnailer) needs { Calls } {
+    let decoder = t.decoder
+    t.decoder = 0i64
+    if decoder != 0i64 { Calls.on_handle(t.fns.seek_thumbnailer_destroy, decoder) }
+}
+
+pub fn Thumbnailer.dispose(mut t: Thumbnailer) needs { Calls } {
+    if t.dead { return }
+    t.dead = true
+    t.wanted = .None
+    t.seekr.close()
+    t.close_decoder()
+}
+
+/// One grab: (frame result, the JPEG).
+fn Thumbnailer.grab(mut t: Thumbnailer, position_ms: i64) -> (i64, Vec<u8>) needs { Calls, std.sys.Fs } {
+    let none: Vec<u8> = []
+    if t.local_allowed && t.decoder == 0i64 && t.fns.seek_thumbnailer_create != 0u64 {
+        t.decoder = provide { std.mem.Arena } {
+            let headers = string_array(t.header_lines)
+            let count: i32 = headers.len().to_i32()
+            Calls.thumbnailer_create(t.fns.seek_thumbnailer_create, c_text(t.url), headers, count)
+        }
+    }
+    if t.decoder == 0i64 {
+        let pending = t.has_seekr && t.seekr.lookup_pending()
+        return (if pending { RETRY_LATER } else { UNAVAILABLE }, move none)
+    }
+    let output = "${t.directory}/frame.jpg"
+    let result = provide { std.mem.Arena } {
+        Calls.thumbnailer_frame(t.fns.seek_thumbnailer_frame, t.decoder, position_ms, c_text(output), FRAME_TIMEOUT_MS)
+    }
+    let jpeg: Vec<u8> = []
+    if result >= 0i64 {
+        let read = try std.sys.Fs.read(output)
+        if read is .Ok(bytes) { jpeg = bytes.clone() }
+    }
+    let _ = try std.sys.Fs.remove(output)
+    (result, move jpeg)
+}
+
+/// Works on the latest wanted position and answers with the script to run in the controls page.
+/// `now_ms` is any steady clock; `fetch` is `seekr_fetch` outside tests.
+pub fn Thumbnailer.step(mut t: Thumbnailer, now_ms: i64, fetch: |str, Option<str>, u64| -> Fetched) -> Option<str>
+    needs { Calls, std.sys.Fs } {
+    if t.dead { return .None }
+    if t.release_at_ms is .Some(due) && now_ms >= due {
+        t.release_at_ms = .None
+        t.close_decoder()
+    }
+    let .Some(position) = t.wanted else { return .None }
+    t.wanted = .None
+    if t.has_seekr {
+        if t.seekr.script(position, fetch) is .Some(script) {
+            t.has_succeeded = true
+            t.release_at_ms = .Some(now_ms + IDLE_RELEASE_MS)
+            return .Some(script)
+        }
+    }
+    let made = try std.sys.Fs.make_dir_all(t.directory)
+    if made is .Err(_) { return .None }
+    let (result, jpeg) = t.grab(position)
+    t.release_at_ms = .Some(now_ms + IDLE_RELEASE_MS)
+    if !jpeg.is_empty() {
+        t.has_succeeded = true
+        return .Some(thumbnail_script(position, jpeg.view_of()))
+    }
+    if result != RETRY_LATER && !t.has_succeeded {
+        t.failures += 1
+        // Without a local decoder, one miss means there is nothing to show.
+        let limit: u32 = if t.local_allowed { 3u32 } else { 1u32 }
+        if t.failures >= limit {
+            t.close_decoder()
+            t.dead = true
+            return .Some(UNAVAILABLE_SCRIPT.clone())
+        }
+    }
+    .None
+}
