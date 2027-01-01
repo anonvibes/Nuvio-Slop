@@ -1,0 +1,631 @@
+namespace nuvio.servers.silo
+
+// Port of silo_playback.rs: the playback wire types and the bodies the player sends Silo.
+
+const PROTOCOL_VERSION: i32 = 3
+const MAX_ATTEMPTED_KEYS: u64 = 16
+const MAX_ATTEMPTS: u64 = 8
+
+fn direct_video_codecs() -> Vec<str> {
+    ["h264", "hevc", "av1", "vp9", "vp8", "mpeg2video", "mpeg4", "vc1"]
+}
+
+fn hls_video_codecs() -> Vec<str> {
+    ["h264", "hevc"]
+}
+
+fn direct_audio_codecs() -> Vec<str> {
+    ["aac", "ac3", "eac3", "truehd", "mlp", "dts", "flac", "alac", "opus", "vorbis", "mp3", "mp2", "pcm_s16le", "pcm_s24le", "pcm_s16be", "pcm_s24be", "pcm_bluray", "pcm_dvd"]
+}
+
+fn hls_audio_codecs() -> Vec<str> {
+    ["aac", "ac3", "eac3"]
+}
+
+fn direct_containers() -> Vec<str> {
+    ["mkv", "matroska", "mp4", "m4v", "mov", "webm", "avi", "ts", "mpegts", "m2ts", "wmv", "asf", "flv", "ogg"]
+}
+
+fn hls_containers() -> Vec<str> {
+    ["m3u8", "hls", "ts", "mp4"]
+}
+
+fn is_no_language(code: str) -> bool {
+    code == "und" || code == "mul" || code == "zxx" || code == "mis"
+}
+
+@derive(std.Json)
+pub struct PlaybackCapabilitiesWire {
+    pub installation_id: Option<str> = .None,
+    pub state: str = "",
+    pub allowed: bool = false,
+    pub protocol_versions: Vec<i32> = [],
+    pub features: Vec<str> = [],
+}
+
+@derive(std.Json)
+pub struct VideoTrackWire {
+    pub video_range_type: Option<str> = .None,
+    pub dv_profile: Option<i32> = .None,
+    pub dv_bl_compat_id: Option<i32> = .None,
+}
+
+@derive(std.Json)
+pub struct AudioTrackWire {
+    pub codec: Option<str> = .None,
+    pub profile: Option<str> = .None,
+    pub layout: Option<str> = .None,
+    pub language: Option<str> = .None,
+    pub title: Option<str> = .None,
+    @std.Json(rename: "default")
+    pub is_default: bool = false,
+}
+
+@derive(std.Json)
+pub struct WatchVersionWire {
+    pub file_id: str = "",
+    pub resolution: str = "",
+    pub codec_video: str = "",
+    pub container: str = "",
+    pub hdr: bool = false,
+    pub file_size: Option<i64> = .None,
+    pub file_name: Option<str> = .None,
+    pub edition_raw: Option<str> = .None,
+    pub video_tracks: Vec<VideoTrackWire> = [],
+    pub audio_tracks: Vec<AudioTrackWire> = [],
+}
+
+@derive(std.Json)
+pub struct WatchUserDataWire {
+    pub last_file_id: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct WatchStateWire {
+    pub versions: Vec<WatchVersionWire> = [],
+    pub user_data: Option<WatchUserDataWire> = .None,
+}
+
+@derive(std.Json)
+pub struct TerminalWire {
+    pub reason: str = "",
+}
+
+@derive(std.Json)
+pub struct PlanSourceWire {
+    pub duration_seconds: Option<f64> = .None,
+}
+
+@derive(std.Json)
+pub struct PlanStreamWire {
+    pub url: str = "",
+    pub protocol: str = "",
+}
+
+@derive(std.Json)
+pub struct TimelineWire {
+    pub timeline_offset_seconds: f64 = 0.0,
+    pub can_seek_anywhere: bool = true,
+}
+
+@derive(std.Json)
+pub struct SelectedTrackWire {
+    pub id: str = "",
+    pub index: Option<i32> = .None,
+}
+
+@derive(std.Json)
+pub struct SelectedTracksWire {
+    pub audio: Option<SelectedTrackWire> = .None,
+    pub subtitle: Option<SelectedTrackWire> = .None,
+}
+
+@derive(std.Json)
+pub struct SubtitleEntryWire {
+    pub combined_index: i32 = 0,
+    pub source: str = "",
+    pub codec: Option<str> = .None,
+    pub language: Option<str> = .None,
+    pub label: Option<str> = .None,
+    pub delivery: str = "",
+    pub url: Option<str> = .None,
+    pub unplayable: bool = false,
+}
+
+/// Older servers don't send the flag; an embedded track they can't name has no route either.
+pub fn SubtitleEntryWire.is_unplayable(e: SubtitleEntryWire) -> bool {
+    let unnamed = match e.codec {
+        .Some(codec) => codec.trim().is_empty(),
+        .None => true,
+    }
+    e.unplayable || (e.source == "embedded" && unnamed)
+}
+
+@derive(std.Json)
+pub struct PlanSubtitleWire {
+    pub inventory: Vec<SubtitleEntryWire> = [],
+}
+
+@derive(std.Json)
+pub struct WarningWire {
+    pub code: str = "",
+}
+
+@derive(std.Json)
+pub struct PlanWire {
+    pub plan_id: str = "",
+    pub plan_attempt_key: str = "",
+    pub delivery: str = "",
+    pub stream: PlanStreamWire = PlanStreamWire {},
+    pub timeline: TimelineWire = TimelineWire {},
+    pub selected_tracks: SelectedTracksWire = SelectedTracksWire {},
+    pub subtitle: PlanSubtitleWire = PlanSubtitleWire {},
+    pub degradation_warnings: Vec<WarningWire> = [],
+    pub decision_reason: Option<str> = .None,
+    pub effective_media_file_id: Option<str> = .None,
+    pub source: PlanSourceWire = PlanSourceWire {},
+}
+
+@derive(std.Json)
+pub struct DecisionWire {
+    pub outcome: str = "",
+    pub session_id: Option<str> = .None,
+    pub terminal: Option<TerminalWire> = .None,
+    @std.Json(rename: "playback_plan")
+    pub plan: Option<PlanWire> = .None,
+}
+
+/// What a Silo playback needs to keep reporting to the server after it started. The sequence is counted under
+/// the provider's own lock.
+pub struct SiloPlayState {
+    pub installation_id: str,
+    pub timeline_offset_seconds: f64,
+    pub sequence: i64 = 0,
+}
+
+pub fn SiloPlayState.next_sequence(mut s: SiloPlayState) -> i64 {
+    s.sequence += 1
+    s.sequence
+}
+
+/// What the device's player can take straight from the file.
+pub struct SiloDirectSupport {
+    pub containers: Vec<str>,
+    pub video_codecs: Vec<str>,
+    pub audio_codecs: Vec<str>,
+    pub dolby_vision_profiles: Vec<i32>,
+}
+
+/// mpv plays any file.
+pub fn SiloDirectSupport.any() -> SiloDirectSupport {
+    SiloDirectSupport {
+        containers: direct_containers(),
+        video_codecs: direct_video_codecs(),
+        audio_codecs: direct_audio_codecs(),
+        dolby_vision_profiles: [4, 5, 7, 8],
+    }
+}
+
+pub struct SiloStartRequest {
+    pub installation_id: str,
+    pub file_id: str,
+    pub profile_id: str,
+    pub attempt_id: str,
+    pub direct: bool,
+    pub audio_index: Option<i32>,
+    pub subtitle_index: Option<i32>,
+    pub platform: str,
+    pub form_factor: str,
+    pub app_version: str,
+}
+
+@derive(std.Json)
+pub struct HdrDetails {
+    pub hdr10: bool,
+    pub hdr10_plus: bool,
+    pub hlg: bool,
+    pub dolby_vision_profiles: Vec<i32>,
+}
+
+@derive(std.Json)
+pub struct VideoDecode {
+    pub codec: str,
+    pub hardware: bool,
+    pub bit_depths: Vec<i32>,
+}
+
+@derive(std.Json)
+pub struct ClientCapabilities {
+    pub video_evidence: str,
+    pub audio_evidence: str,
+    pub codecs_video: Vec<str>,
+    pub codecs_video_hardware: Vec<str>,
+    pub codecs_audio: Vec<str>,
+    pub containers: Vec<str>,
+    pub max_resolution: str,
+    pub hdr: bool,
+    pub hdr_details: HdrDetails,
+    pub video_decode: Vec<VideoDecode>,
+}
+
+@derive(std.Json)
+pub struct DeliverySubtitles {
+    pub embedded_text: bool,
+    pub sidecar_text: bool,
+    pub ass_styling: bool,
+    pub embedded_bitmap: bool,
+    pub sidecar_bitmap: bool,
+    pub font_attachments: bool,
+}
+
+@derive(std.Json)
+pub struct Delivery {
+    pub enabled: bool,
+    pub supported_on_device: bool,
+    pub containers: Vec<str>,
+    pub video_codecs: Vec<str>,
+    pub audio_decode_codecs: Vec<str>,
+    pub audio_passthrough_codecs: Vec<str>,
+    pub subtitles: DeliverySubtitles,
+    pub features: Vec<str>,
+    pub auth_header_refresh: bool,
+    pub validated_claims: Vec<str>,
+    pub transformations: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct Deliveries {
+    @std.Json(omit_empty)
+    pub original_http: Option<Delivery>,
+    pub hls: Delivery,
+}
+
+@derive(std.Json)
+pub struct PlaybackDevice {
+    pub platform: str,
+}
+
+@derive(std.Json)
+pub struct PlaybackOutput {
+    pub hdr_details: HdrDetails,
+    pub output_context_id: str,
+}
+
+@derive(std.Json)
+pub struct PlaybackContext {
+    pub protocol_version: i32,
+    pub form_factor: str,
+    pub app_version: str,
+    pub device: PlaybackDevice,
+    pub output: PlaybackOutput,
+    pub deliveries: Deliveries,
+}
+
+@derive(std.Json)
+pub struct StartBody {
+    pub installation_id: str,
+    pub protocol_version: i32,
+    pub client_features: Vec<str>,
+    pub file_id: str,
+    pub profile_id: str,
+    pub playback_attempt_id: str,
+    pub quality_preference: str,
+    pub subtitle_fidelity_preference: str,
+    pub start_position: i32,
+    pub client_capabilities: ClientCapabilities,
+    pub client_playback_context: PlaybackContext,
+    @std.Json(omit_empty)
+    pub metered: Option<bool> = .None,
+    @std.Json(omit_empty)
+    pub audio_track_index: Option<i32> = .None,
+    @std.Json(omit_empty)
+    pub subtitle_track_index: Option<i32> = .None,
+}
+
+fn hdr_details(direct: bool, profiles: Vec<i32>) -> HdrDetails {
+    let dolby: Vec<i32> = []
+    if direct {
+        for p in profiles {
+            dolby.push(p)
+        }
+    }
+    HdrDetails { hdr10: direct, hdr10_plus: direct, hlg: direct, dolby_vision_profiles: dolby }
+}
+
+fn delivery(containers: Vec<str>, video: Vec<str>, audio: Vec<str>, direct: bool) -> Delivery {
+    let features: Vec<str> = []
+    let claims: Vec<str> = []
+    if direct {
+        claims.push("client_managed_dynamic_range_v1")
+        claims.push("client_selected_audio_track_v1")
+    } else {
+        features.push("hls")
+    }
+    Delivery {
+        enabled: true,
+        supported_on_device: true,
+        containers: containers.clone(),
+        video_codecs: video.clone(),
+        audio_decode_codecs: audio.clone(),
+        audio_passthrough_codecs: [],
+        subtitles: DeliverySubtitles { embedded_text: direct, sidecar_text: true, ass_styling: direct, embedded_bitmap: direct, sidecar_bitmap: false, font_attachments: false },
+        features,
+        auth_header_refresh: false,
+        validated_claims: claims,
+        transformations: [],
+    }
+}
+
+/// What the player asks Silo for. Direct playback asks for the original file when `support` covers it, and falls
+/// back to a plain HLS conversion when the player can't play it. Servers from before mid October 2026 need
+/// `legacy_quality` ("original" and the `metered` flag they still require).
+pub fn silo_start_body(request: SiloStartRequest, support: SiloDirectSupport, legacy_quality: bool) -> StartBody {
+    let direct = request.direct
+    let video: Vec<str> = if direct { support.video_codecs.clone() } else { hls_video_codecs() }
+    let audio: Vec<str> = if direct { support.audio_codecs.clone() } else { hls_audio_codecs() }
+    let hdr = hdr_details(direct, support.dolby_vision_profiles)
+    let video_with_dolby = video.clone()
+    if !hdr.dolby_vision_profiles.is_empty() {
+        video_with_dolby.push("dolby_vision")
+    }
+    let containers: Vec<str> = if direct { support.containers.clone() } else { hls_containers() }
+    let original_http: Option<Delivery> = if direct {
+        .Some(delivery(support.containers, video, audio, true))
+    } else {
+        .None
+    }
+    let version = nuvio.servers.first_chars(request.app_version, 64)
+    let app_version: str = if version.trim().is_empty() { "1" } else { version.clone() }
+    let decode: Vec<VideoDecode> = []
+    for codec in video {
+        decode.push(VideoDecode { codec: codec.clone(), hardware: true, bit_depths: [8, 10, 12] })
+    }
+    let deliveries = Deliveries { original_http: move original_http, hls: delivery(hls_containers(), hls_video_codecs(), hls_audio_codecs(), false) }
+    let quality: str = if legacy_quality { "original" } else { "auto" }
+    let fidelity: str = if direct { "preserve" } else { "compatible" }
+    let metered: Option<bool> = if legacy_quality { .Some(false) } else { .None }
+    StartBody {
+        installation_id: request.installation_id.clone(),
+        protocol_version: PROTOCOL_VERSION,
+        client_features: ["playback_plan_v3", "direct_stream_resume_v1"],
+        file_id: request.file_id.clone(),
+        profile_id: request.profile_id.clone(),
+        playback_attempt_id: request.attempt_id.clone(),
+        quality_preference: quality,
+        subtitle_fidelity_preference: fidelity,
+        start_position: 0,
+        client_capabilities: ClientCapabilities {
+            video_evidence: "exact",
+            audio_evidence: "exact",
+            codecs_video: video_with_dolby.clone(),
+            codecs_video_hardware: move video_with_dolby,
+            codecs_audio: move audio,
+            containers,
+            max_resolution: "2160p",
+            hdr: direct,
+            hdr_details: hdr.clone(),
+            video_decode: decode,
+        },
+        client_playback_context: PlaybackContext {
+            protocol_version: PROTOCOL_VERSION,
+            form_factor: request.form_factor.clone(),
+            app_version,
+            device: PlaybackDevice { platform: request.platform.clone() },
+            output: PlaybackOutput { hdr_details: move hdr, output_context_id: "1" },
+            deliveries,
+        },
+        metered,
+        audio_track_index: request.audio_index,
+        subtitle_track_index: request.subtitle_index,
+    }
+}
+
+@derive(std.Json)
+pub struct SelectedTrackBody {
+    pub id: str,
+    @std.Json(omit_empty)
+    pub index: Option<i32>,
+}
+
+@derive(std.Json)
+pub struct SelectedTracksBody {
+    @std.Json(omit_empty)
+    pub audio: Option<SelectedTrackBody>,
+    @std.Json(omit_empty)
+    pub subtitle: Option<SelectedTrackBody>,
+}
+
+@derive(std.Json)
+pub struct PlayerFailure {
+    pub classification: str,
+}
+
+@derive(std.Json)
+pub struct ReplanBody {
+    pub installation_id: str,
+    pub protocol_version: i32,
+    pub client_features: Vec<str>,
+    pub playback_attempt_id: str,
+    pub quality_preference: str,
+    @std.Json(omit_empty)
+    pub metered: Option<bool>,
+    pub operation: str,
+    pub replan_request_id: str,
+    pub failed_plan_id: str,
+    pub plan_attempt_id: str,
+    pub plan_attempt_key: str,
+    pub attempted_plan_keys: Vec<str>,
+    pub attempt_count: i64,
+    pub position_seconds: i32,
+    pub selected_tracks: SelectedTracksBody,
+    pub failure: PlayerFailure,
+    pub client_capabilities: ClientCapabilities,
+    pub client_playback_context: PlaybackContext,
+}
+
+fn track_body(track: Option<SelectedTrackWire>) -> Option<SelectedTrackBody> {
+    match track {
+        .Some(t) => .Some(SelectedTrackBody { id: t.id.clone(), index: t.index }),
+        .None => .None,
+    }
+}
+
+/// Asks Silo for another route than `plan`, one the player can seek in by itself. A copy remux can only be moved
+/// by asking Silo again for every seek, which the app's player does not do.
+pub fn silo_replan_body(move start: StartBody, plan: PlanWire, attempted: Vec<str>, replan_id: str) -> ReplanBody {
+    let first = if attempted.len() > MAX_ATTEMPTED_KEYS { attempted.len() - MAX_ATTEMPTED_KEYS } else { 0 }
+    let kept: Vec<str> = []
+    for i in first..attempted.len() {
+        kept.push(attempted[i].clone())
+    }
+    let count = std.num.clamp(attempted.len(), 1, MAX_ATTEMPTS)
+    ReplanBody {
+        installation_id: start.installation_id.clone(),
+        protocol_version: start.protocol_version,
+        client_features: start.client_features.clone(),
+        playback_attempt_id: start.playback_attempt_id.clone(),
+        quality_preference: start.quality_preference.clone(),
+        metered: start.metered,
+        operation: "failure_recovery",
+        replan_request_id: replan_id.clone(),
+        failed_plan_id: plan.plan_id.clone(),
+        plan_attempt_id: replan_id.clone(),
+        plan_attempt_key: plan.plan_attempt_key.clone(),
+        attempted_plan_keys: kept,
+        attempt_count: count.to_i64(),
+        position_seconds: 0,
+        selected_tracks: SelectedTracksBody { audio: track_body(plan.selected_tracks.audio), subtitle: track_body(plan.selected_tracks.subtitle) },
+        failure: PlayerFailure { classification: "player_failure" },
+        client_capabilities: start.client_capabilities.clone(),
+        client_playback_context: start.client_playback_context.clone(),
+    }
+}
+
+@derive(std.Json)
+struct StopBody {
+    installation_id: str,
+    stop_id: str,
+    sequence: i64,
+    position: f64,
+    is_paused: bool,
+}
+
+pub fn silo_stop_body(installation_id: str, stop_id: str, sequence: i64, position_seconds: f64) -> str {
+    std.json.encode(StopBody { installation_id: installation_id.clone(), stop_id: stop_id.clone(), sequence, position: position_seconds, is_paused: true })
+}
+
+@derive(std.Json)
+struct ProgressBody {
+    installation_id: str,
+    sequence: i64,
+    position: f64,
+    is_paused: bool,
+}
+
+pub fn silo_progress_body(installation_id: str, sequence: i64, position_seconds: f64, paused: bool) -> str {
+    std.json.encode(ProgressBody { installation_id: installation_id.clone(), sequence, position: position_seconds, is_paused: paused })
+}
+
+fn join_dots(parts: Vec<str>) -> str {
+    std.text.join(parts, " \u{2022} ")
+}
+
+/// A short line for a version: codec and the Dolby Vision / HDR kind, as the other servers show it.
+pub fn video_label(version: WatchVersionWire) -> Option<str> {
+    let parts: Vec<str> = []
+    match std.text.lower(version.codec_video) {
+        "hevc" | "h265" => parts.push("HEVC"),
+        "h264" | "avc" => parts.push("AVC"),
+        "" => {},
+        _ => parts.push(std.text.upper(version.codec_video)),
+    }
+    let range_type = ""
+    let profile: Option<i32> = .None
+    let compat: Option<i32> = .None
+    if !version.video_tracks.is_empty() {
+        if version.video_tracks[0].video_range_type is .Some(r) {
+            range_type = std.text.lower(r)
+        }
+        profile = version.video_tracks[0].dv_profile
+        compat = version.video_tracks[0].dv_bl_compat_id
+    }
+    if profile is .Some(p) {
+        let shown = compat ?? 0i32
+        if shown > 0 {
+            parts.push("DV P$p.$shown")
+        } else {
+            parts.push("DV P$p")
+        }
+    } else if range_type.contains("hdr10plus") {
+        parts.push("HDR10+")
+    } else if range_type == "hlg" {
+        parts.push("HLG")
+    } else if version.hdr {
+        parts.push("HDR10")
+    }
+    let line = join_dots(parts)
+    if line.is_empty() {
+        .None
+    } else {
+        .Some(move line)
+    }
+}
+
+fn mentions_atmos(value: Option<str>) -> bool {
+    match value {
+        .Some(v) => std.text.lower(v).contains("atmos"),
+        .None => false,
+    }
+}
+
+pub fn audio_label(track: AudioTrackWire) -> str {
+    let profile: str = match track.profile {
+        .Some(p) => std.text.lower(p),
+        .None => "",
+    }
+    let name = ""
+    if track.codec is .Some(codec) {
+        match std.text.lower(codec) {
+            "truehd" => { name = "TrueHD" },
+            "eac3" => { name = "EAC3" },
+            "ac3" => { name = "AC3" },
+            "dts" => { name = if profile.contains("ma") { "DTS-HD MA" } else { "DTS" } },
+            "aac" => { name = "AAC" },
+            "flac" => { name = "FLAC" },
+            "" => {},
+            _ => { name = std.text.upper(codec) },
+        }
+    }
+    if !name.is_empty() && (mentions_atmos(track.profile) || mentions_atmos(track.title)) {
+        name.push(" Atmos")
+    }
+    let channels = ""
+    if track.layout is .Some(layout) {
+        let head = nuvio.servers.before(layout, "(") ?? layout.clone()
+        if !head.trim().is_empty() && head != "stereo" {
+            channels = head.clone()
+        } else if layout == "stereo" {
+            channels = "2.0"
+        }
+    }
+    let parts: Vec<str> = []
+    if track.language is .Some(language) {
+        if !language.trim().is_empty() && !is_no_language(std.text.lower(language)) {
+            parts.push(language.clone())
+        }
+    }
+    if !name.is_empty() {
+        parts.push(name.clone())
+    }
+    if !channels.is_empty() {
+        parts.push(channels.clone())
+    }
+    let line = std.text.join(parts, " ")
+    if !line.is_empty() {
+        return line
+    }
+    match track.title {
+        .Some(t) => t.clone(),
+        .None => "Audio",
+    }
+}

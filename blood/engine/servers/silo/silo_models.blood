@@ -1,0 +1,296 @@
+namespace nuvio.servers.silo
+
+// Port of silo_models.rs. Decode a wire struct with std.json.decode(nuvio.servers.wire_text(body)?).
+
+pub struct SiloServer {
+    pub address: str,
+    pub server_id: str,
+    pub name: str,
+    pub password_sign_in: bool,
+    pub code_sign_in: bool,
+    pub cancels_codes: bool,
+}
+
+// Holds the device code: never derive Show.
+pub struct SiloCode {
+    pub device_code: str,
+    pub user_code: str,
+    pub link: str,
+    pub link_with_code: str,
+    pub expires_at_ms: i64,
+    pub server_expires_at: Option<str>,
+    pub poll_every_ms: i64,
+}
+
+pub fn SiloCode.describe(c: SiloCode) -> str {
+    "SiloCode(expiresAtMs=${c.expires_at_ms})"
+}
+
+pub enum SiloCodeStatus {
+    Waiting { opened: bool, expires_at_ms: i64, poll_after_ms: i64 },
+    Approved { tokens: SiloTokens },
+    Ended { reason: SiloCodeEnd },
+}
+
+@derive(Copy, Eq, Show)
+pub enum SiloCodeEnd {
+    Expired,
+    Denied,
+    Canceled,
+    Used,
+}
+
+// Holds tokens: never derive Show.
+pub struct SiloTokens {
+    pub access: str,
+    pub refresh: str,
+    pub issued_at_ms: i64,
+    pub access_expires_at_ms: i64,
+    pub user_id: str,
+    pub user_name: str,
+    pub password_change_needed: bool,
+}
+
+pub fn SiloTokens.describe(t: SiloTokens) -> str {
+    "SiloTokens(userId=${t.user_id})"
+}
+
+@derive(Eq, Show)
+pub struct SiloProfile {
+    pub id: str,
+    pub name: str,
+    pub has_pin: bool,
+    pub is_child: bool,
+}
+
+/// What a Silo connection keeps as its token: the token pair and the chosen profile. `sign_in_id` names the
+/// sign-in, so devices sharing it through the Nuvio account can tell it from a newer one; `synced_at_ms` is when
+/// it was last uploaded. Never derive Show.
+@derive(std.Json)
+pub struct SiloCredential {
+    pub access: str = "",
+    pub refresh: str,
+    pub issued_at_ms: i64 = 0,
+    @std.Json(rename: "expires_at_ms")
+    pub access_expires_at_ms: i64 = 0,
+    pub profile_id: str,
+    @std.Json(omit_empty)
+    pub profile_token: Option<str> = .None,
+    pub sign_in_id: str = "",
+    pub synced_at_ms: i64 = 0,
+}
+
+@derive(std.Json)
+pub struct SystemInfoWire {
+    pub api_major: Option<i32> = .None,
+}
+
+@derive(std.Json)
+pub struct IdentityWire {
+    pub server_id: str = "",
+}
+
+@derive(std.Json)
+pub struct BrandingWire {
+    pub server_name: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct ProviderWire {
+    pub mode: str = "",
+}
+
+@derive(std.Json)
+pub struct ProvidersWire {
+    pub items: Vec<ProviderWire> = [],
+    pub password_login: bool = false,
+}
+
+@derive(std.Json)
+pub struct DeviceCapabilityWire {
+    pub state: str = "",
+    pub cancel: bool = false,
+}
+
+@derive(std.Json)
+pub struct DeviceStartWire {
+    pub device_code: str = "",
+    pub user_code: str = "",
+    pub verification_uri: str = "",
+    pub verification_uri_complete: str = "",
+    pub expires_at: Option<str> = .None,
+    pub expires_in: Option<i64> = .None,
+    pub interval: Option<i64> = .None,
+}
+
+@derive(std.Json)
+pub struct SiloAccountWire {
+    pub id: str = "",
+    pub username: str = "",
+    pub password_change_required: bool = false,
+}
+
+@derive(std.Json)
+pub struct TokenPairWire {
+    pub access_token: str = "",
+    pub refresh_token: str = "",
+    pub expires_in: i64 = 0,
+    pub user: Option<SiloAccountWire> = .None,
+}
+
+@derive(std.Json)
+pub struct DevicePollWire {
+    pub status: str = "",
+    pub poll_after: Option<i64> = .None,
+    pub opened: bool = false,
+    pub expires_at: Option<str> = .None,
+    pub tokens: Option<TokenPairWire> = .None,
+}
+
+@derive(std.Json)
+pub struct ProfileWire {
+    pub id: str = "",
+    pub name: str = "",
+    pub has_pin: bool = false,
+    pub is_child: bool = false,
+}
+
+@derive(std.Json)
+pub struct ProfilesWire {
+    pub items: Vec<ProfileWire> = [],
+}
+
+@derive(std.Json)
+pub struct SiloPinWire {
+    pub valid: bool = false,
+    pub profile_token: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct UserLibraryWire {
+    pub id: str = "",
+    pub name: str = "",
+    @std.Json(rename: "type")
+    pub kind: str = "",
+    pub sort_order: i64 = 0,
+}
+
+@derive(std.Json)
+pub struct UserLibrariesWire {
+    pub items: Vec<UserLibraryWire> = [],
+}
+
+@derive(std.Json)
+pub struct PageWire {
+    pub has_more: bool = false,
+    pub next_cursor: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct UserStateWire {
+    pub played: bool = false,
+}
+
+@derive(std.Json)
+pub struct UserDataWire {
+    pub played: bool = false,
+    pub position_seconds: Option<f64> = .None,
+    pub duration_seconds: Option<f64> = .None,
+}
+
+@derive(std.Json)
+pub struct PersonWire {
+    pub name: str = "",
+    pub character: Option<str> = .None,
+    pub job: Option<str> = .None,
+    pub photo_url: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct CatalogItemWire {
+    pub content_id: str = "",
+    @std.Json(rename: "type")
+    pub kind: str = "",
+    pub title: str = "",
+    pub year: Option<i32> = .None,
+    pub release_date: Option<str> = .None,
+    pub first_air_date: Option<str> = .None,
+    pub last_air_date: Option<str> = .None,
+    pub show_status: Option<str> = .None,
+    pub runtime: Option<i32> = .None,
+    pub duration_seconds: Option<f64> = .None,
+    pub overview: Option<str> = .None,
+    pub content_rating: Option<str> = .None,
+    pub rating_imdb: Option<f64> = .None,
+    pub poster_url: Option<str> = .None,
+    pub backdrop_url: Option<str> = .None,
+    pub logo_url: Option<str> = .None,
+    pub series_poster_url: Option<str> = .None,
+    pub series_backdrop_url: Option<str> = .None,
+    pub genres: Vec<str> = [],
+    pub countries: Vec<str> = [],
+    pub user_state: Option<UserStateWire> = .None,
+    pub user_data: Option<UserDataWire> = .None,
+    pub position_seconds: Option<f64> = .None,
+    pub progress_updated_at: Option<str> = .None,
+    pub item_source: Option<str> = .None,
+    pub series_id: Option<str> = .None,
+    pub series_title: Option<str> = .None,
+    pub season_number: Option<i32> = .None,
+    pub episode_number: Option<i32> = .None,
+    pub air_date: Option<str> = .None,
+    pub imdb_id: Option<str> = .None,
+    pub tmdb_id: Option<str> = .None,
+    pub tvdb_id: Option<str> = .None,
+    pub cast: Vec<PersonWire> = [],
+    pub crew: Vec<PersonWire> = [],
+}
+
+@derive(std.Json)
+pub struct CatalogPageWire {
+    pub items: Vec<CatalogItemWire> = [],
+    pub page: Option<PageWire> = .None,
+    pub total: Option<i32> = .None,
+    pub total_exact: bool = false,
+    pub window_cursor: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct SeasonWire {
+    pub season_number: i32 = 0,
+}
+
+@derive(std.Json)
+pub struct SeasonsWire {
+    pub items: Vec<SeasonWire> = [],
+}
+
+@derive(std.Json)
+pub struct EpisodeWire {
+    pub content_id: str = "",
+    pub season_number: i32 = 0,
+    pub episode_number: i32 = 0,
+    pub title: str = "",
+    pub runtime: Option<i32> = .None,
+    pub air_date: Option<str> = .None,
+    pub overview: Option<str> = .None,
+    pub still_url: Option<str> = .None,
+    pub user_data: Option<UserDataWire> = .None,
+}
+
+@derive(std.Json)
+pub struct EpisodesWire {
+    pub items: Vec<EpisodeWire> = [],
+}
+
+@derive(std.Json)
+pub struct HomeSectionWire {
+    pub id: str = "",
+    pub section_type: str = "",
+    pub items: Vec<CatalogItemWire> = [],
+}
+
+@derive(std.Json)
+pub struct HomeLayoutWire {
+    pub sections: Vec<HomeSectionWire> = [],
+}

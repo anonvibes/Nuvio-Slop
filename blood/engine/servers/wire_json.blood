@@ -1,0 +1,37 @@
+namespace nuvio.servers
+
+// Kotlin `coerceInputValues` (serde `nd`): a null where a value belongs is the default. The wire structs
+// give every field a default, so leaving null members out has the same effect.
+
+pub fn without_nulls(value: std.json.Value) -> std.json.Value {
+    match value {
+        .Object { keys, values } => {
+            let kept_keys = std.buf.new<str>()
+            let kept = std.buf.new<std.json.Value>()
+            for i in 0..keys.len() {
+                if !values.get(i).is_null() {
+                    kept_keys.push(keys.get(i).clone())
+                    kept.push(without_nulls(values.get(i)))
+                }
+            }
+            .Object { keys: kept_keys, values: kept }
+        },
+        .List { items } => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() {
+                out.push(without_nulls(items.get(i)))
+            }
+            .List { items: out }
+        },
+        .Null => .Null,
+        .Bool { value } => .Bool { value },
+        .Number { value } => .Number { value: value.clone() },
+        .Str { value } => .Str { value: value.clone() },
+    }
+}
+
+/// The body with its null members left out, as JSON text.
+pub fn wire_text(body: str) -> str fails { std.json.Bad } {
+    let value = std.json.Value.parse(body)?
+    without_nulls(value).encode()
+}

@@ -1,0 +1,16 @@
+namespace nuvio.servers
+
+@derive(std.Json)
+struct ProbeWire {
+    name: str = "",
+    count: i64 = 7,
+    tags: Vec<str> = [],
+}
+
+test "null members take the default" {
+    let text = wire_text(r#"{"name":null,"count":null,"tags":null,"extra":[{"a":null}]}"#)?
+    let probe = std.json.decode<ProbeWire>(text)?
+    assert probe.name == ""
+    assert probe.count == 7
+    assert probe.tags.is_empty()
+}
