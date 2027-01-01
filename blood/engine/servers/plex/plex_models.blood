@@ -1,0 +1,475 @@
+namespace nuvio.servers.plex
+
+// Port of plex_models.rs: the public sign-in models and the server wire types. Plex replies differ between
+// versions (a number in some, a string in others, sometimes null): the wire types are read leniently.
+
+@derive(Eq, Show)
+pub struct PlexPin {
+    pub id: i64,
+    pub code: str,
+    pub expires_at_ms: i64,
+}
+
+// Holds the account token: never derive Show.
+pub enum PlexPinStatus {
+    Waiting,
+    Expired,
+    Linked { account_token: str },
+}
+
+// Holds a token: never derive Show.
+pub struct PlexAccount {
+    pub token: str,
+    pub id: str,
+    pub uuid: str,
+    pub name: str,
+}
+
+pub fn PlexAccount.describe(a: PlexAccount) -> str {
+    "PlexAccount(id=${a.id})"
+}
+
+@derive(Copy, Eq, Show)
+pub enum PlexReach {
+    Local,
+    Remote,
+    Relay,
+    Offline,
+}
+
+@derive(Eq, Show)
+pub struct PlexAddress {
+    pub uri: str,
+    pub local: bool,
+    pub relay: bool,
+}
+
+// Holds a token: never derive Show.
+pub struct PlexServer {
+    pub machine_id: str,
+    pub name: str,
+    pub owned: bool,
+    pub access_token: str,
+    pub addresses: Vec<PlexAddress>,
+    pub reach: PlexReach,
+    pub address: Option<str>,
+}
+
+pub fn PlexServer.reached(s: PlexServer, reach: PlexReach, address: Option<str>) -> PlexServer {
+    let copy = s.clone()
+    copy.reach = reach
+    copy.address = address.clone()
+    copy
+}
+
+pub fn PlexServer.describe(s: PlexServer) -> str {
+    "PlexServer(machineId=${s.machine_id}, reach=${s.reach})"
+}
+
+@derive(Eq, Show)
+pub struct PlexHomeUser {
+    pub id: str,
+    pub uuid: str,
+    pub name: str,
+    pub has_pin: bool,
+    pub admin: bool,
+    pub restricted: bool,
+}
+
+pub const STREAM_VIDEO: i32 = 1
+pub const STREAM_AUDIO: i32 = 2
+pub const STREAM_SUBTITLE: i32 = 3
+
+// Lenient readers over std.json.Value.
+
+fn bad_answer() -> nuvio.servers.ServerException {
+    nuvio.servers.ServerException.new(.Failed, .Some("Unexpected answer"))
+}
+
+/// A string, number or boolean as text; None for anything else.
+fn text_at(v: std.json.Value, name: str) -> Option<str> {
+    nuvio.content.json_string(v, name)
+}
+
+fn string_at(v: std.json.Value, name: str) -> str {
+    text_at(v, name) ?? ""
+}
+
+fn i32_at(v: std.json.Value, name: str) -> Option<i32> {
+    let .Some(text) = text_at(v, name) else {
+        return .None
+    }
+    nuvio.content.parse_i32(text)
+}
+
+fn i64_at(v: std.json.Value, name: str) -> Option<i64> {
+    let .Some(text) = text_at(v, name) else {
+        return .None
+    }
+    let parsed: Option<i64> = try std.num.parse_i64(text)
+    parsed
+}
+
+fn f64_at(v: std.json.Value, name: str) -> Option<f64> {
+    let .Some(text) = text_at(v, name) else {
+        return .None
+    }
+    let parsed: Option<f64> = try std.num.parse_f64(text)
+    parsed
+}
+
+fn bool_at(v: std.json.Value, name: str) -> bool {
+    match text_at(v, name) {
+        .Some(t) => std.text.eq_ignore_ascii_case(t, "true") || t == "1",
+        .None => false,
+    }
+}
+
+/// The objects of the array `v[name]`; none when it is missing or null. Anything else is a bad answer.
+fn objects_at(v: std.json.Value, name: str) -> Vec<std.json.Value> fails { nuvio.servers.ServerException } {
+    let out: Vec<std.json.Value> = []
+    let .Some(found) = v.get_view(name) else {
+        return out
+    }
+    match found {
+        .Null => {},
+        .List { items } => {
+            for i in 0..items.len() {
+                if !items.get(i).is_object() {
+                    fail bad_answer()
+                }
+                out.push(items.get(i).clone())
+            }
+        },
+        .Bool { .. } | .Number { .. } | .Str { .. } | .Object { .. } => {
+            fail bad_answer()
+        },
+    }
+    out
+}
+
+/// The body as a JSON object.
+pub fn reply_object(body: str) -> std.json.Value fails { nuvio.servers.ServerException } {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(body)
+    let .Some(value) = parsed else {
+        fail bad_answer()
+    }
+    if !value.is_object() {
+        fail bad_answer()
+    }
+    value
+}
+
+pub struct PinWire {
+    pub id: i64,
+    pub code: str,
+    pub expires_in: i64,
+    pub auth_token: Option<str>,
+}
+
+pub fn pin_wire(v: std.json.Value) -> PinWire {
+    PinWire { id: i64_at(v, "id") ?? 0i64, code: string_at(v, "code"), expires_in: i64_at(v, "expiresIn") ?? 0i64, auth_token: text_at(v, "authToken") }
+}
+
+pub struct AccountWire {
+    pub id: i64,
+    pub uuid: str,
+    pub username: str,
+    pub title: str,
+    pub auth_token: Option<str>,
+}
+
+pub fn account_wire(v: std.json.Value) -> AccountWire {
+    AccountWire { id: i64_at(v, "id") ?? 0i64, uuid: string_at(v, "uuid"), username: string_at(v, "username"), title: string_at(v, "title"), auth_token: text_at(v, "authToken") }
+}
+
+pub struct ConnectionWire {
+    pub address: str,
+    pub port: i32,
+    pub uri: str,
+    pub local: bool,
+    pub relay: bool,
+    pub ipv6: bool,
+}
+
+pub struct ResourceWire {
+    pub name: str,
+    pub provides: str,
+    pub client_identifier: str,
+    pub owned: bool,
+    pub access_token: Option<str>,
+    pub connections: Vec<ConnectionWire>,
+}
+
+pub fn resource_wire(v: std.json.Value) -> ResourceWire fails { nuvio.servers.ServerException } {
+    let connections: Vec<ConnectionWire> = []
+    for c in objects_at(v, "connections")? {
+        connections.push(ConnectionWire { address: string_at(c, "address"), port: i32_at(c, "port") ?? 0i32, uri: string_at(c, "uri"), local: bool_at(c, "local"), relay: bool_at(c, "relay"), ipv6: bool_at(c, "IPv6") })
+    }
+    ResourceWire { name: string_at(v, "name"), provides: string_at(v, "provides"), client_identifier: string_at(v, "clientIdentifier"), owned: bool_at(v, "owned"), access_token: text_at(v, "accessToken"), connections }
+}
+
+pub struct HomeUserWire {
+    pub id: i64,
+    pub uuid: str,
+    pub title: str,
+    pub username: Option<str>,
+    pub admin: bool,
+    pub restricted: bool,
+    pub protected: bool,
+}
+
+pub fn home_users_wire(v: std.json.Value) -> Vec<HomeUserWire> fails { nuvio.servers.ServerException } {
+    let out: Vec<HomeUserWire> = []
+    for u in objects_at(v, "users")? {
+        out.push(HomeUserWire { id: i64_at(u, "id") ?? 0i64, uuid: string_at(u, "uuid"), title: string_at(u, "title"), username: text_at(u, "username"), admin: bool_at(u, "admin"), restricted: bool_at(u, "restricted"), protected: bool_at(u, "protected") })
+    }
+    out
+}
+
+pub struct TagWire {
+    pub id: Option<str>,
+    pub tag: Option<str>,
+}
+
+pub struct RoleWire {
+    pub tag: str,
+    pub role: Option<str>,
+    pub thumb: Option<str>,
+}
+
+pub struct ImageWire {
+    pub kind: str,
+    pub url: str,
+}
+
+pub struct StreamWire {
+    pub id: i64 = 0,
+    pub stream_type: i32 = 0,
+    pub codec: Option<str> = .None,
+    pub key: Option<str> = .None,
+    pub language: Option<str> = .None,
+    pub language_code: Option<str> = .None,
+    pub display_title: Option<str> = .None,
+    pub extended_display_title: Option<str> = .None,
+    pub title: Option<str> = .None,
+    pub selected: bool = false,
+    /// In a conversion decision: "copy" when passed through, "transcode" when converted.
+    pub decision: Option<str> = .None,
+}
+
+pub struct PartWire {
+    pub id: i64 = 0,
+    pub key: str = "",
+    pub file: Option<str> = .None,
+    pub size: Option<i64> = .None,
+    pub streams: Vec<StreamWire> = [],
+}
+
+pub struct MediaWire {
+    pub duration: Option<i64> = .None,
+    pub video_resolution: Option<str> = .None,
+    pub video_codec: Option<str> = .None,
+    pub audio_codec: Option<str> = .None,
+    pub audio_channels: Option<i32> = .None,
+    pub container: Option<str> = .None,
+    pub title: Option<str> = .None,
+    pub parts: Vec<PartWire> = [],
+}
+
+pub struct MetadataWire {
+    pub rating_key: str = "",
+    pub key: str = "",
+    pub kind: str = "",
+    pub title: str = "",
+    pub year: Option<i32> = .None,
+    pub edition_title: Option<str> = .None,
+    pub summary: Option<str> = .None,
+    pub thumb: Option<str> = .None,
+    pub art: Option<str> = .None,
+    pub grandparent_thumb: Option<str> = .None,
+    pub grandparent_art: Option<str> = .None,
+    pub grandparent_title: Option<str> = .None,
+    pub grandparent_rating_key: Option<str> = .None,
+    pub parent_index: Option<i32> = .None,
+    pub index: Option<i32> = .None,
+    pub duration: Option<i64> = .None,
+    pub view_offset: Option<i64> = .None,
+    pub view_count: Option<i32> = .None,
+    pub last_viewed_at: Option<i64> = .None,
+    pub originally_available_at: Option<str> = .None,
+    pub content_rating: Option<str> = .None,
+    pub audience_rating: Option<f64> = .None,
+    pub rating: Option<f64> = .None,
+    pub library_section_id: Option<i64> = .None,
+    pub guid: Option<str> = .None,
+    pub guids: Vec<TagWire> = [],
+    pub genres: Vec<TagWire> = [],
+    pub countries: Vec<TagWire> = [],
+    pub directors: Vec<TagWire> = [],
+    pub writers: Vec<TagWire> = [],
+    pub roles: Vec<RoleWire> = [],
+    pub images: Vec<ImageWire> = [],
+    pub media: Vec<MediaWire> = [],
+}
+
+fn tags_at(v: std.json.Value, name: str) -> Vec<TagWire> fails { nuvio.servers.ServerException } {
+    let out: Vec<TagWire> = []
+    for t in objects_at(v, name)? {
+        out.push(TagWire { id: text_at(t, "id"), tag: text_at(t, "tag") })
+    }
+    out
+}
+
+fn stream_wire(v: std.json.Value) -> StreamWire {
+    StreamWire {
+        id: i64_at(v, "id") ?? 0i64,
+        stream_type: i32_at(v, "streamType") ?? 0i32,
+        codec: text_at(v, "codec"),
+        key: text_at(v, "key"),
+        language: text_at(v, "language"),
+        language_code: text_at(v, "languageCode"),
+        display_title: text_at(v, "displayTitle"),
+        extended_display_title: text_at(v, "extendedDisplayTitle"),
+        title: text_at(v, "title"),
+        selected: bool_at(v, "selected"),
+        decision: text_at(v, "decision"),
+    }
+}
+
+fn media_wire(v: std.json.Value) -> MediaWire fails { nuvio.servers.ServerException } {
+    let parts: Vec<PartWire> = []
+    for p in objects_at(v, "Part")? {
+        let streams: Vec<StreamWire> = []
+        for s in objects_at(p, "Stream")? {
+            streams.push(stream_wire(s))
+        }
+        parts.push(PartWire { id: i64_at(p, "id") ?? 0i64, key: string_at(p, "key"), file: text_at(p, "file"), size: i64_at(p, "size"), streams })
+    }
+    MediaWire {
+        duration: i64_at(v, "duration"),
+        video_resolution: text_at(v, "videoResolution"),
+        video_codec: text_at(v, "videoCodec"),
+        audio_codec: text_at(v, "audioCodec"),
+        audio_channels: i32_at(v, "audioChannels"),
+        container: text_at(v, "container"),
+        title: text_at(v, "title"),
+        parts,
+    }
+}
+
+pub fn metadata_wire(v: std.json.Value) -> MetadataWire fails { nuvio.servers.ServerException } {
+    let roles: Vec<RoleWire> = []
+    for r in objects_at(v, "Role")? {
+        roles.push(RoleWire { tag: string_at(r, "tag"), role: text_at(r, "role"), thumb: text_at(r, "thumb") })
+    }
+    let images: Vec<ImageWire> = []
+    for i in objects_at(v, "Image")? {
+        images.push(ImageWire { kind: string_at(i, "type"), url: string_at(i, "url") })
+    }
+    let media: Vec<MediaWire> = []
+    for m in objects_at(v, "Media")? {
+        media.push(media_wire(m)?)
+    }
+    MetadataWire {
+        rating_key: string_at(v, "ratingKey"),
+        key: string_at(v, "key"),
+        kind: string_at(v, "type"),
+        title: string_at(v, "title"),
+        year: i32_at(v, "year"),
+        edition_title: text_at(v, "editionTitle"),
+        summary: text_at(v, "summary"),
+        thumb: text_at(v, "thumb"),
+        art: text_at(v, "art"),
+        grandparent_thumb: text_at(v, "grandparentThumb"),
+        grandparent_art: text_at(v, "grandparentArt"),
+        grandparent_title: text_at(v, "grandparentTitle"),
+        grandparent_rating_key: text_at(v, "grandparentRatingKey"),
+        parent_index: i32_at(v, "parentIndex"),
+        index: i32_at(v, "index"),
+        duration: i64_at(v, "duration"),
+        view_offset: i64_at(v, "viewOffset"),
+        view_count: i32_at(v, "viewCount"),
+        last_viewed_at: i64_at(v, "lastViewedAt"),
+        originally_available_at: text_at(v, "originallyAvailableAt"),
+        content_rating: text_at(v, "contentRating"),
+        audience_rating: f64_at(v, "audienceRating"),
+        rating: f64_at(v, "rating"),
+        library_section_id: i64_at(v, "librarySectionID"),
+        guid: text_at(v, "guid"),
+        guids: tags_at(v, "Guid")?,
+        genres: tags_at(v, "Genre")?,
+        countries: tags_at(v, "Country")?,
+        directors: tags_at(v, "Director")?,
+        writers: tags_at(v, "Writer")?,
+        roles,
+        images,
+        media,
+    }
+}
+
+fn metadata_list(v: std.json.Value) -> Vec<MetadataWire> fails { nuvio.servers.ServerException } {
+    let out: Vec<MetadataWire> = []
+    for m in objects_at(v, "Metadata")? {
+        out.push(metadata_wire(m)?)
+    }
+    out
+}
+
+pub struct DirectoryWire {
+    pub key: str,
+    pub title: str,
+    pub kind: str,
+}
+
+pub struct HubWire {
+    pub metadata: Vec<MetadataWire>,
+}
+
+pub struct MediaContainerWire {
+    pub total_size: Option<i32> = .None,
+    pub machine_identifier: Option<str> = .None,
+    pub general_decision_code: Option<i32> = .None,
+    pub general_decision_text: Option<str> = .None,
+    pub transcode_decision_text: Option<str> = .None,
+    pub directories: Vec<DirectoryWire> = [],
+    pub metadata: Vec<MetadataWire> = [],
+    pub hubs: Vec<HubWire> = [],
+}
+
+fn container_wire(v: std.json.Value) -> MediaContainerWire fails { nuvio.servers.ServerException } {
+    let directories: Vec<DirectoryWire> = []
+    for d in objects_at(v, "Directory")? {
+        directories.push(DirectoryWire { key: string_at(d, "key"), title: string_at(d, "title"), kind: string_at(d, "type") })
+    }
+    let hubs: Vec<HubWire> = []
+    for h in objects_at(v, "Hub")? {
+        hubs.push(HubWire { metadata: metadata_list(h)? })
+    }
+    MediaContainerWire {
+        total_size: i32_at(v, "totalSize"),
+        machine_identifier: text_at(v, "machineIdentifier"),
+        general_decision_code: i32_at(v, "generalDecisionCode"),
+        general_decision_text: text_at(v, "generalDecisionText"),
+        transcode_decision_text: text_at(v, "transcodeDecisionText"),
+        directories,
+        metadata: metadata_list(v)?,
+        hubs,
+    }
+}
+
+/// The `MediaContainer` of a server reply; None when it is missing or null.
+pub fn container_reply(body: str) -> Option<MediaContainerWire> fails { nuvio.servers.ServerException } {
+    let reply = reply_object(body)?
+    let .Some(found) = nuvio.content.json_object(reply, "MediaContainer") else {
+        let present = match reply.get_view("MediaContainer") {
+            .Some(v) => !v.is_null(),
+            .None => false,
+        }
+        if present {
+            fail bad_answer()
+        }
+        return .None
+    }
+    .Some(container_wire(found)?)
+}

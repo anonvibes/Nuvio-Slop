@@ -1,0 +1,59 @@
+namespace nuvio.servers.plex
+
+const REPLY: str = r#"{"MediaContainer":{"totalSize":"2","Metadata":[{"ratingKey":101,"type":"movie","title":"The Matrix","year":"1999","audienceRating":8.7,"duration":8160000,"viewCount":null,"viewOffset":"5000","originallyAvailableAt":"1999-03-31","thumb":"/library/metadata/101/thumb/1","Guid":[{"id":"imdb://tt0133093"},{"id":"tmdb://603"}],"Genre":[{"tag":"Action"}],"Media":[{"videoCodec":"hevc","audioCodec":"dca-ma","audioChannels":8,"container":"mkv","videoResolution":"4k","Part":[{"id":7,"file":"C:\\films\\m.mkv","size":123}]}]}]}}"#
+
+fn first_item() -> MetadataWire fails { nuvio.servers.ServerException } {
+    let container = container_reply(REPLY)?
+    if container is .Some(c) {
+        return c.metadata[0].clone()
+    }
+    fail nuvio.servers.ServerException.new(.Failed, .None)
+}
+
+test "reads a library answer leniently" {
+    let item = first_item()?
+    assert item.rating_key == "101"
+    assert item.year == .Some(1999)
+    assert item.view_count == .None
+    assert item.view_offset == .Some(5000)
+    let mapper = PlexMapper { address: "http://h:32400", connection_id: "c1" }
+    if mapper.title(item) is .Some(title) {
+        assert title.preview.id == "srv1:c1:101"
+        assert title.preview.imdb_rating == .Some("8.7")
+        assert title.preview.raw_release_date == .Some("1999-03-31")
+        assert title.preview.genres.len() == 1
+        assert title.external_ids == nuvio.tracking.TrackingExternalIds { imdb: .Some("tt0133093"), tmdb: .Some(603) }
+    } else {
+        assert false
+    }
+    let state = mapper.user_state(item)
+    assert state.position_ms == 5000
+    assert state.duration_ms == 8160000
+    assert !state.played
+}
+
+test "describes a plex version" {
+    let mapper = PlexMapper { address: "http://h", connection_id: "c1" }
+    let found = mapper.candidates(first_item()?)
+    assert found.len() == 1
+    assert found[0].title == "4K"
+    assert found[0].description == .Some("HEVC \u{2022} DTS-HD MA 7.1 \u{2022} MKV")
+    assert found[0].filename == .Some("m.mkv")
+    assert found[0].target.media_source_id == .Some("7")
+    assert mapper.details(first_item()?, []).runtime == .Some("136 min")
+}
+
+test "older agents keep the id in the guid" {
+    assert legacy_guid_ids(.Some("com.plexapp.agents.imdb://tt0133093?lang=en")).imdb == .Some("tt0133093")
+    assert legacy_guid_ids(.Some("com.plexapp.agents.themoviedb://603?lang=en")).tmdb == .Some(603)
+    assert legacy_guid_ids(.Some("com.plexapp.agents.thetvdb://121361/1/2?lang=en")).tvdb == .Some("121361")
+    assert legacy_guid_ids(.Some("com.plexapp.agents.hama://anidb-23/1")).anidb == .Some(23)
+    assert legacy_guid_ids(.Some("plex://movie/abc")) == nuvio.tracking.TrackingExternalIds {}
+}
+
+test "an answer of the wrong shape is a plain failure" {
+    let failed = try container_reply(r#"{"MediaContainer":{"Metadata":5}}"#)
+    assert failed.is_err()
+    let empty = container_reply("{}")?
+    assert empty.is_none()
+}
