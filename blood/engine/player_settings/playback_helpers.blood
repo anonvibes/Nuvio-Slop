@@ -1,0 +1,56 @@
+namespace nuvio.player_settings
+
+// Port of playback_helpers.rs.
+
+priv fn percent_quoted(value: str) -> str {
+    let length = std.bytes.of_str(value).len()
+    "%$length%$value"
+}
+
+/// `clear_keys` is comma-separated "kid:key" pairs.
+pub fn clear_key_lavf_options(clear_keys: str) -> str {
+    let pairs = clear_keys.split(",")
+    let replaced: Vec<str> = []
+    for i in 0..pairs.len() {
+        replaced.push(pairs[i].replace(":", "="))
+    }
+    let keys = std.text.join(replaced, ":")
+    let escaped = keys.replace("=", "\\=").replace(":", "\\:")
+    let segment = "decryption_keys=$escaped"
+    let single = ""
+    if pairs.len() == 1 {
+        let pair: str = pairs[0].clone()
+        let parts = pair.split(":")
+        let key: str = if parts.len() > 1 { pair[parts[0].len() + 1..pair.len()].clone() } else { pair.clone() }
+        single = ",cenc_decryption_key=$key,decryption_key=$key"
+    }
+    let quoted_keys = percent_quoted(keys)
+    let quoted_segment = percent_quoted(segment)
+    "cenc_decryption_keys=$quoted_keys,decryption_keys=$quoted_keys,seg_format_options=$quoted_segment$single"
+}
+
+priv const STREAM_UNAVAILABLE: str = "The stream server is currently unavailable. Try a different source."
+
+/// Kotlin `mpvNonHttpExplanationText` (English).
+pub fn mpv_error_message(file_error: Option<str>, log_line: Option<str>) -> str {
+    let file: str = std.text.lower(nuvio.content.uni_trim(file_error.clone() ?? ""))
+    let log: str = std.text.lower(log_line.clone() ?? "")
+    if file == "unrecognized file format" || file == "no audio or video data played" || log.contains("unrecognized file format") {
+        "Source error: The stream source returned invalid or unplayable content. The link may have expired or the server returned an error page instead of video.\n\nTry a different source."
+    } else if file == "audio output initialization failed" || file == "video output initialization failed" || file == "not supported"
+        || log.contains("codec") || log.contains("decoder") || log.contains("hwdec") {
+        "This stream uses a format your device may not support. Try a different source."
+    } else {
+        STREAM_UNAVAILABLE.clone()
+    }
+}
+
+/// English text of Kotlin `httpStatusExplanation`.
+pub fn http_status_explanation(code: i32) -> Option<str> {
+    if code == 401 || code == 410 { return .Some("The stream link has expired. Try a different source.") }
+    if code == 404 { return .Some("The stream link has expired or been removed. Try a different source.") }
+    if code == 429 { return .Some("Too many requests to the stream source. Wait a moment and try again.") }
+    if code >= 500 && code <= 599 { return .Some(STREAM_UNAVAILABLE.clone()) }
+    if code >= 400 && code <= 499 { return .Some("The stream source is blocked or restricted. Try a different source.") }
+    .None
+}

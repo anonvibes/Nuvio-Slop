@@ -1,0 +1,142 @@
+namespace nuvio.player_settings
+
+// Port of subtitle_appearance.rs.
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct SubtitleAppearance {
+    pub font_id: str = "default",
+    pub background_radius: i32 = 0,
+    pub shadow_enabled: bool = false,
+    pub shadow_opacity: i32 = 75,
+    pub shadow_size: i32 = 2,
+    pub customize_ass: bool = false,
+}
+
+pub const BUILT_IN_SUBTITLE_FONTS: [str; 4] = ["default", "sans", "serif", "mono"]
+
+/// `custom-<uuid>`, the id of an imported font.
+pub fn is_custom_font_id(id: str) -> bool {
+    if !id.starts_with("custom-") { return false }
+    let bytes = std.bytes.of_str(id)
+    if bytes.len() != 43 { return false }
+    for i in 7..43 {
+        let b = bytes[i]
+        if !((b >= 97 && b <= 102) || (b >= 48 && b <= 57) || b == 45) { return false }
+    }
+    true
+}
+
+pub fn SubtitleAppearance.normalized(a: SubtitleAppearance) -> SubtitleAppearance {
+    let id: str = a.font_id.clone()
+    let known = id == "default" || id == "sans" || id == "serif" || id == "mono" || is_custom_font_id(id)
+    SubtitleAppearance {
+        font_id: if known { id } else { "default" },
+        background_radius: std.num.clamp(a.background_radius, 0, 24),
+        shadow_enabled: a.shadow_enabled,
+        shadow_opacity: std.num.clamp(a.shadow_opacity, 0, 100),
+        shadow_size: std.num.clamp(a.shadow_size, 1, 8),
+        customize_ass: a.customize_ass,
+    }
+}
+
+priv fn json_text(value: str) -> str { std.json.encode(value.clone()) }
+
+/// Kotlin does not write default values, so neither does this.
+pub fn SubtitleAppearance.encode(a: SubtitleAppearance) -> str {
+    let n = a.normalized()
+    let parts: Vec<str> = []
+    if n.font_id != "default" {
+        let id = json_text(n.font_id)
+        parts.push("\"fontId\":$id")
+    }
+    if n.background_radius != 0 { parts.push("\"backgroundRadius\":${n.background_radius}") }
+    if n.shadow_enabled { parts.push("\"shadowEnabled\":true") }
+    if n.shadow_opacity != 75 { parts.push("\"shadowOpacity\":${n.shadow_opacity}") }
+    if n.shadow_size != 2 { parts.push("\"shadowSize\":${n.shadow_size}") }
+    if n.customize_ass { parts.push("\"customizeAss\":true") }
+    let body = std.text.join(parts, ",")
+    "{${body}}"
+}
+
+pub fn decode_subtitle_appearance(value: Option<str>) -> SubtitleAppearance {
+    let .Some(text) = value else { return SubtitleAppearance {} }
+    try {
+        let decoded = std.json.decode<SubtitleAppearance>(text)?
+        decoded.normalized()
+    } catch {
+        _ => SubtitleAppearance {}
+    }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct StoredAssSubtitleStyle {
+    text_color: Option<str> = .None,
+    background_color: Option<str> = .None,
+    outline_color: Option<str> = .None,
+    outline_enabled: Option<bool> = .None,
+    outline_width: Option<i32> = .None,
+    bold: Option<bool> = .None,
+    font_size_sp: Option<i32> = .None,
+    bottom_offset: Option<i32> = .None,
+    appearance: Option<SubtitleAppearance> = .None,
+}
+
+priv fn stored_color(value: Option<str>, fallback: Color) -> Color {
+    subtitle_color_from_storage(value) ?? fallback
+}
+
+pub fn decode_ass_subtitle_style(value: Option<str>) -> SubtitleStyleState {
+    let defaults = SubtitleStyleState {}
+    let .Some(text) = value else { return defaults }
+    try {
+        let stored = std.json.decode<StoredAssSubtitleStyle>(text)?
+        let appearance: SubtitleAppearance = match stored.appearance {
+            .Some(a) => a.normalized(),
+            .None => SubtitleAppearance {},
+        }
+        SubtitleStyleState {
+            text_color: stored_color(stored.text_color, defaults.text_color),
+            background_color: stored_color(stored.background_color, defaults.background_color),
+            outline_color: stored_color(stored.outline_color, defaults.outline_color),
+            outline_enabled: stored.outline_enabled ?? defaults.outline_enabled,
+            outline_width: std.num.clamp(stored.outline_width ?? defaults.outline_width, SUBTITLE_OUTLINE_WIDTH_MIN, SUBTITLE_OUTLINE_WIDTH_MAX),
+            bold: stored.bold ?? defaults.bold,
+            font_size_sp: std.num.clamp(stored.font_size_sp ?? defaults.font_size_sp, SUBTITLE_FONT_SIZE_MIN_SP, SUBTITLE_FONT_SIZE_MAX_SP),
+            bottom_offset: std.num.clamp(stored.bottom_offset ?? defaults.bottom_offset, 0, 200),
+            appearance: appearance,
+        }
+    } catch {
+        _ => SubtitleStyleState {}
+    }
+}
+
+/// Kotlin `SubtitleStyleState.encodeAssStyle()`.
+pub fn encode_ass_style(style: SubtitleStyleState) -> str {
+    let text = json_text(style.text_color.to_storage_hex_string())
+    let background = json_text(style.background_color.to_storage_hex_string())
+    let outline = json_text(style.outline_color.to_storage_hex_string())
+    let appearance = style.appearance.encode()
+    let parts: Vec<str> = []
+    parts.push("\"textColor\":$text")
+    parts.push("\"backgroundColor\":$background")
+    parts.push("\"outlineColor\":$outline")
+    parts.push("\"outlineEnabled\":${style.outline_enabled}")
+    parts.push("\"outlineWidth\":${style.outline_width}")
+    parts.push("\"bold\":${style.bold}")
+    parts.push("\"fontSizeSp\":${style.font_size_sp}")
+    parts.push("\"bottomOffset\":${style.bottom_offset}")
+    parts.push("\"appearance\":$appearance")
+    let body = std.text.join(parts, ",")
+    "{${body}}"
+}
+
+/// Kotlin `SubtitleStyleState.resetAppearance()`.
+pub fn reset_appearance(style: SubtitleStyleState) -> SubtitleStyleState {
+    SubtitleStyleState {
+        strip_sdh: style.strip_sdh,
+        use_forced_subtitles: style.use_forced_subtitles,
+        show_only_preferred_languages: style.show_only_preferred_languages,
+    }
+}

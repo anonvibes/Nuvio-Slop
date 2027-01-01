@@ -1,0 +1,11 @@
+namespace nuvio.player_settings
+
+test "one_clear_key_also_sets_the_single_key_options" {
+    assert clear_key_lavf_options("ab:cd") == "cenc_decryption_keys=%5%ab=cd,decryption_keys=%5%ab=cd,seg_format_options=%22%decryption_keys=ab\\=cd,cenc_decryption_key=cd,decryption_key=cd"
+}
+
+test "http_errors_are_explained" {
+    let text: str = http_status_explanation(403i32) ?? ""
+    assert text.contains("blocked")
+    assert http_status_explanation(200i32).is_none()
+}

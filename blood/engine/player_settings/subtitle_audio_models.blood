@@ -1,0 +1,207 @@
+namespace nuvio.player_settings
+
+// Port of subtitle_audio_models.rs. `SubtitleSyncCue` is `nuvio.subsync_load.SubtitleSyncCue`.
+
+/// Kotlin Compose `Color`, held as 0xAARRGGBB. Rust serialises it as that number.
+@derive(Copy, std.Eq)
+pub struct Color {
+    pub argb: u32,
+}
+
+pub const COLOR_WHITE: u32 = 4294967295
+pub const COLOR_BLACK: u32 = 4278190080
+pub const COLOR_TRANSPARENT: u32 = 0
+
+/// Kotlin `Color.toStorageHexString()`.
+pub fn Color.to_storage_hex_string(c: Color) -> str {
+    let digits = "0123456789ABCDEF"
+    let out = "#"
+    let value = c.argb.to_u64()
+    let shift: u64 = 28
+    loop {
+        let nibble = (value >> shift) & 15
+        out.push(digits[nibble..nibble + 1])
+        if shift == 0 { break }
+        shift -= 4
+    }
+    out
+}
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct AudioTrack {
+    pub index: i32 = 0,
+    pub id: str = "",
+    pub label: str = "",
+    pub language: Option<str> = .None,
+    pub is_selected: bool = false,
+}
+
+@derive(Copy, std.Eq, std.Json)
+pub enum SubtitleFormatBadge {
+    @std.Json(rename: "ASS")
+    Ass,
+    @std.Json(rename: "PGS")
+    Pgs,
+    @std.Json(rename: "VOBSUB")
+    VobSub,
+    @std.Json(rename: "DVB")
+    Dvb,
+}
+
+pub fn SubtitleFormatBadge.label(b: SubtitleFormatBadge) -> str {
+    match b {
+        .Ass => "ASS",
+        .Pgs => "PGS",
+        .VobSub => "VobSub",
+        .Dvb => "DVB",
+    }
+}
+
+pub fn subtitle_format_badge_for_codec(codec: Option<str>) -> Option<SubtitleFormatBadge> {
+    let .Some(given) = codec else { return .None }
+    let name = std.text.lower(nuvio.content.uni_trim(given))
+    match name {
+        "ass" | "ssa" => .Some(.Ass),
+        "hdmv_pgs_subtitle" | "pgssub" => .Some(.Pgs),
+        "dvd_subtitle" | "dvdsub" => .Some(.VobSub),
+        "dvb_subtitle" | "dvbsub" => .Some(.Dvb),
+        _ => .None,
+    }
+}
+
+/// The name cut at every byte that is not an ASCII letter, digit or `_` (Java's ASCII `\b`).
+priv fn ascii_words(name: str) -> Vec<str> {
+    let bytes = std.bytes.of_str(name)
+    let words: Vec<str> = []
+    let start: u64 = 0
+    let n: u64 = bytes.len()
+    for i in 0..n + 1 {
+        let word_byte = i < n && ((bytes[i] >= 97 && bytes[i] <= 122) || (bytes[i] >= 65 && bytes[i] <= 90) || (bytes[i] >= 48 && bytes[i] <= 57) || bytes[i] == 95)
+        if !word_byte {
+            if i > start { words.push(std.text.lower(name[start..i])) }
+            start = i + 1
+        }
+    }
+    words
+}
+
+priv fn has_word(words: [str], wanted: [str]) -> bool {
+    for i in 0..words.len() {
+        for j in 0..wanted.len() {
+            if words[i] == wanted[j] { return true }
+        }
+    }
+    false
+}
+
+pub fn subtitle_format_badge_from_name(names: [Option<str>]) -> Option<SubtitleFormatBadge> {
+    for i in 0..names.len() {
+        let .Some(name) = names[i] else { continue }
+        let words = ascii_words(name)
+        if has_word(words, ["pgs", "pgssub", "sup", "hdmv"]) { return .Some(.Pgs) }
+        if has_word(words, ["vobsub", "dvdsub", "idx"]) { return .Some(.VobSub) }
+        if has_word(words, ["dvb", "dvbsub"]) { return .Some(.Dvb) }
+        if has_word(words, ["ass", "ssa"]) { return .Some(.Ass) }
+    }
+    .None
+}
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct SubtitleTrack {
+    pub index: i32 = 0,
+    pub id: str = "",
+    pub label: str = "",
+    pub language: Option<str> = .None,
+    pub is_selected: bool = false,
+    pub is_forced: bool = false,
+    pub format_badge: Option<SubtitleFormatBadge> = .None,
+}
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct AddonSubtitle {
+    pub id: str = "",
+    pub url: str = "",
+    pub language: str = "",
+    pub display: str = "",
+    pub addon_name: Option<str> = .None,
+    pub is_selected: bool = false,
+    pub label: Option<str> = .None,
+    pub title: Option<str> = .None,
+}
+
+pub const SUBTITLE_DELAY_MIN_MS: i32 = -60000
+pub const SUBTITLE_DELAY_MAX_MS: i32 = 60000
+pub const SUBTITLE_AUTO_SYNC_REACTION_COMPENSATION_MS: i64 = 300
+pub const SUBTITLE_OUTLINE_WIDTH_DEFAULT: i32 = 2
+pub const SUBTITLE_OUTLINE_WIDTH_MIN: i32 = 1
+pub const SUBTITLE_OUTLINE_WIDTH_MAX: i32 = 5
+/// Desktop value of `subtitleFontSizeRangeSp`.
+pub const SUBTITLE_FONT_SIZE_MIN_SP: i32 = 6
+pub const SUBTITLE_FONT_SIZE_MAX_SP: i32 = 40
+
+@derive(std.Eq)
+pub struct SubtitleStyleState {
+    pub text_color: Color = Color { argb: 4294967295 },
+    pub background_color: Color = Color { argb: 0 },
+    pub outline_color: Color = Color { argb: 4278190080 },
+    pub outline_enabled: bool = true,
+    pub outline_width: i32 = 2,
+    pub bold: bool = false,
+    pub font_size_sp: i32 = 18,
+    pub bottom_offset: i32 = 20,
+    pub strip_sdh: bool = false,
+    pub use_forced_subtitles: bool = true,
+    pub show_only_preferred_languages: bool = false,
+    pub appearance: SubtitleAppearance = SubtitleAppearance {},
+}
+
+/// Kotlin `SubtitleColorSwatches`.
+pub fn subtitle_color_swatches() -> Vec<Color> {
+    let out: Vec<Color> = []
+    for argb in [4294967295u32, 4294956800u32, 4278248959u32, 4294925404u32, 4278255496u32, 4288371126u32, 4294538006u32, 4280468830u32, 4282090230u32, 4278190080u32] {
+        out.push(Color { argb: argb })
+    }
+    out
+}
+
+/// Hex digits with an optional sign, as `i64::from_str_radix(.., 16)` reads them.
+priv fn parse_hex(text: str) -> Option<i64> {
+    let bytes = std.bytes.of_str(text)
+    let value: i64 = 0
+    let start: u64 = 0
+    let negative = false
+    if bytes.len() > 0 && (bytes[0] == 43 || bytes[0] == 45) {
+        negative = bytes[0] == 45
+        start = 1
+    }
+    if bytes.len() <= start { return .None }
+    for i in start..bytes.len() {
+        let .Some(nibble) = std.enc.hex_nibble(bytes[i]) else { return .None }
+        value = value * 16 + nibble.to_i64()
+    }
+    .Some(if negative { 0i64 - value } else { value })
+}
+
+pub fn subtitle_color_from_storage(value: Option<str>) -> Option<Color> {
+    let .Some(given) = value else { return .None }
+    let trimmed = nuvio.content.uni_trim(given)
+    let normalized: str = if trimmed.starts_with("#") { trimmed[1..trimmed.len()].clone() } else { trimmed }
+    let count: u64 = 0
+    for _ in normalized.chars() {
+        count += 1
+    }
+    if count != 6 && count != 8 { return .None }
+    let argb: str = if count == 6 { "FF$normalized" } else { normalized }
+    let .Some(parsed) = parse_hex(argb) else { return .None }
+    let low = if parsed < 0 { (parsed + 4294967296) % 4294967296 } else { parsed % 4294967296 }
+    .Some(Color { argb: low.to_u32() })
+}
+
+pub fn localized_track_display_name(label: Option<str>, language: Option<str>, index: i32) -> str {
+    if label is .Some(text) && !nuvio.content.is_blank(text) { return text.clone() }
+    if language is .Some(code) && !nuvio.content.is_blank(code) { return language_label_for_code(.Some(code.clone())) }
+    "Track ${index + 1}"
+}

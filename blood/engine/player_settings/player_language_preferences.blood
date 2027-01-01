@@ -1,0 +1,580 @@
+namespace nuvio.player_settings
+
+// Port of player_language_preferences.rs. The tables were generated from the Rust file.
+
+@derive(std.Eq, std.Json)
+pub struct LanguagePreferenceOption {
+    pub code: str,
+    /// English label (Kotlin `labelRes`).
+    pub label: str,
+}
+
+pub const AUDIO_LANGUAGE_DEFAULT: str = "default"
+pub const AUDIO_LANGUAGE_DEVICE: str = "device"
+pub const AUDIO_LANGUAGE_ORIGINAL: str = "original"
+pub const SUBTITLE_LANGUAGE_NONE: str = "none"
+pub const SUBTITLE_LANGUAGE_DEVICE: str = "device"
+pub const SUBTITLE_LANGUAGE_FORCED: str = "forced"
+
+priv const AVAILABLE_TABLE: str = "af:Afrikaans|sq:Albanian|am:Amharic|ar:Arabic|hy:Armenian|az:Azerbaijani|eu:Basque|be:Belarusian|bn:Bengali|bs:Bosnian|bg:Bulgarian|my:Burmese|ca:Catalan|zh:Chinese|zh-CN:Chinese (Simplified)|zh-TW:Chinese (Traditional)|hr:Croatian|cs:Czech|da:Danish|nl:Dutch|en:English|et:Estonian|tl:Filipino|fi:Finnish|fr:French|gl:Galician|ka:Georgian|de:German|el:Greek|gu:Gujarati|he:Hebrew|hi:Hindi|hu:Hungarian|is:Icelandic|id:Indonesian|ga:Irish|it:Italian|ja:Japanese|kn:Kannada|kk:Kazakh|km:Khmer|ko:Korean|lo:Lao|lv:Latvian|lt:Lithuanian|mk:Macedonian|ms:Malay|ml:Malayalam|mt:Maltese|mr:Marathi|mn:Mongolian|ne:Nepali|no:Norwegian|pa:Punjabi|fa:Persian|pl:Polish|pt:Portuguese (Portugal)|pt-BR:Portuguese (Brazil)|ro:Romanian|ru:Russian|sr:Serbian|si:Sinhala|sk:Slovak|sl:Slovenian|es:Spanish|es-419:Spanish (Latin America)|sw:Swahili|sv:Swedish|ta:Tamil|te:Telugu|th:Thai|tr:Turkish|uk:Ukrainian|ur:Urdu|uz:Uzbek|vi:Vietnamese|cy:Welsh|zu:Zulu"
+// Three-letter aliases as code:language, in the order of the alias table.
+priv const THREE_LETTER_ALIASES: str = "pob:pt-BR|eng:en|spa:es|fra:fr|fre:fr|deu:de|ger:de|ita:it|por:pt|rus:ru|jpn:ja|kor:ko|zho:zh|chi:zh|zht:zh-TW|zhs:zh-CN|ara:ar|hin:hi|nld:nl|dut:nl|pol:pl|swe:sv|nor:no|dan:da|fin:fi|tur:tr|ell:el|gre:el|heb:he|tha:th|vie:vi|ind:id|msa:ms|may:ms|ces:cs|cze:cs|hun:hu|ron:ro|rum:ro|ukr:uk|bul:bg|hrv:hr|srp:sr|slk:sk|slo:sk|slv:sl|cat:ca|alb:sq|sqi:sq|bos:bs|mac:mk|mkd:mk|lav:lv|lit:lt|est:et|isl:is|ice:is|glg:gl|baq:eu|eus:eu|wel:cy|cym:cy|gle:ga|ben:bn|tam:ta|tel:te|mal:ml|kan:kn|mar:mr|pan:pa|guj:gu|urd:ur|fas:fa|per:fa|amh:am|swa:sw|zul:zu|afr:af|mlt:mt|bel:be|geo:ka|kat:ka|arm:hy|hye:hy|aze:az|kaz:kk|uzb:uz|mon:mn|khm:km|lao:lo|mya:my|bur:my|sin:si|nep:ne|tgl:tl|fil:tl"
+// Language names as name:code, longest names first (stable).
+priv const NAMES_LONGEST_FIRST: str = "azerbaijani:az|belarusian:be|indonesian:id|lithuanian:lt|macedonian:mk|vietnamese:vi|afrikaans:af|bulgarian:bg|hungarian:hu|icelandic:is|malayalam:ml|mongolian:mn|norwegian:no|slovenian:sl|ukrainian:uk|albanian:sq|armenian:hy|mandarin:zh|croatian:hr|estonian:et|filipino:tl|galician:gl|georgian:ka|gujarati:gu|japanese:ja|romanian:ro|amharic:am|bengali:bn|bosnian:bs|burmese:my|catalan:ca|chinese:zh|english:en|finnish:fi|italian:it|kannada:kn|latvian:lv|maltese:mt|marathi:mr|persian:fa|punjabi:pa|russian:ru|serbian:sr|sinhala:si|swahili:sw|swedish:sv|turkish:tr|arabic:ar|basque:eu|danish:da|french:fr|german:de|hebrew:he|kazakh:kk|korean:ko|nepali:ne|polish:pl|slovak:sk|telugu:te|czech:cs|dutch:nl|greek:el|hindi:hi|irish:ga|khmer:km|malay:ms|tamil:ta|uzbek:uz|welsh:cy|thai:th|urdu:ur|zulu:zu|lao:lo"
+
+priv fn code_alias(key: str) -> Option<str> {
+    match key {
+        "pt-pt" => .Some("pt"),
+        "pt-br" => .Some("pt-BR"),
+        "br" => .Some("pt-BR"),
+        "pob" => .Some("pt-BR"),
+        "eng" => .Some("en"),
+        "gb" => .Some("en"),
+        "en-gb" => .Some("en"),
+        "spa" => .Some("es"),
+        "es-la" => .Some("es-419"),
+        "es-lat" => .Some("es-419"),
+        "fra" => .Some("fr"),
+        "fre" => .Some("fr"),
+        "deu" => .Some("de"),
+        "ger" => .Some("de"),
+        "ita" => .Some("it"),
+        "por" => .Some("pt"),
+        "rus" => .Some("ru"),
+        "jpn" => .Some("ja"),
+        "kor" => .Some("ko"),
+        "zho" => .Some("zh"),
+        "chi" => .Some("zh"),
+        "zht" => .Some("zh-TW"),
+        "zhs" => .Some("zh-CN"),
+        "chi-tw" => .Some("zh-TW"),
+        "chi-cn" => .Some("zh-CN"),
+        "zh-tw" => .Some("zh-TW"),
+        "zh-cn" => .Some("zh-CN"),
+        "ara" => .Some("ar"),
+        "hin" => .Some("hi"),
+        "nld" => .Some("nl"),
+        "dut" => .Some("nl"),
+        "pol" => .Some("pl"),
+        "swe" => .Some("sv"),
+        "nor" => .Some("no"),
+        "dan" => .Some("da"),
+        "fin" => .Some("fi"),
+        "tur" => .Some("tr"),
+        "ell" => .Some("el"),
+        "gre" => .Some("el"),
+        "heb" => .Some("he"),
+        "tha" => .Some("th"),
+        "vie" => .Some("vi"),
+        "ind" => .Some("id"),
+        "msa" => .Some("ms"),
+        "may" => .Some("ms"),
+        "ces" => .Some("cs"),
+        "cze" => .Some("cs"),
+        "hun" => .Some("hu"),
+        "ron" => .Some("ro"),
+        "rum" => .Some("ro"),
+        "ukr" => .Some("uk"),
+        "bul" => .Some("bg"),
+        "hrv" => .Some("hr"),
+        "srp" => .Some("sr"),
+        "slk" => .Some("sk"),
+        "slo" => .Some("sk"),
+        "slv" => .Some("sl"),
+        "cat" => .Some("ca"),
+        "alb" => .Some("sq"),
+        "sqi" => .Some("sq"),
+        "bos" => .Some("bs"),
+        "mac" => .Some("mk"),
+        "mkd" => .Some("mk"),
+        "lav" => .Some("lv"),
+        "lit" => .Some("lt"),
+        "est" => .Some("et"),
+        "isl" => .Some("is"),
+        "ice" => .Some("is"),
+        "glg" => .Some("gl"),
+        "baq" => .Some("eu"),
+        "eus" => .Some("eu"),
+        "wel" => .Some("cy"),
+        "cym" => .Some("cy"),
+        "gle" => .Some("ga"),
+        "ben" => .Some("bn"),
+        "tam" => .Some("ta"),
+        "tel" => .Some("te"),
+        "mal" => .Some("ml"),
+        "kan" => .Some("kn"),
+        "mar" => .Some("mr"),
+        "pan" => .Some("pa"),
+        "guj" => .Some("gu"),
+        "urd" => .Some("ur"),
+        "fas" => .Some("fa"),
+        "per" => .Some("fa"),
+        "amh" => .Some("am"),
+        "swa" => .Some("sw"),
+        "zul" => .Some("zu"),
+        "afr" => .Some("af"),
+        "mlt" => .Some("mt"),
+        "bel" => .Some("be"),
+        "geo" => .Some("ka"),
+        "kat" => .Some("ka"),
+        "arm" => .Some("hy"),
+        "hye" => .Some("hy"),
+        "aze" => .Some("az"),
+        "kaz" => .Some("kk"),
+        "uzb" => .Some("uz"),
+        "mon" => .Some("mn"),
+        "khm" => .Some("km"),
+        "lao" => .Some("lo"),
+        "mya" => .Some("my"),
+        "bur" => .Some("my"),
+        "sin" => .Some("si"),
+        "nep" => .Some("ne"),
+        "tgl" => .Some("tl"),
+        "fil" => .Some("tl"),
+        _ => .None,
+    }
+}
+
+priv fn name_alias(key: str) -> Option<str> {
+    match key {
+        "afrikaans" => .Some("af"),
+        "albanian" => .Some("sq"),
+        "amharic" => .Some("am"),
+        "arabic" => .Some("ar"),
+        "armenian" => .Some("hy"),
+        "azerbaijani" => .Some("az"),
+        "basque" => .Some("eu"),
+        "belarusian" => .Some("be"),
+        "bengali" => .Some("bn"),
+        "bosnian" => .Some("bs"),
+        "bulgarian" => .Some("bg"),
+        "burmese" => .Some("my"),
+        "catalan" => .Some("ca"),
+        "chinese" => .Some("zh"),
+        "mandarin" => .Some("zh"),
+        "croatian" => .Some("hr"),
+        "czech" => .Some("cs"),
+        "danish" => .Some("da"),
+        "dutch" => .Some("nl"),
+        "english" => .Some("en"),
+        "estonian" => .Some("et"),
+        "filipino" => .Some("tl"),
+        "finnish" => .Some("fi"),
+        "french" => .Some("fr"),
+        "galician" => .Some("gl"),
+        "georgian" => .Some("ka"),
+        "german" => .Some("de"),
+        "greek" => .Some("el"),
+        "gujarati" => .Some("gu"),
+        "hebrew" => .Some("he"),
+        "hindi" => .Some("hi"),
+        "hungarian" => .Some("hu"),
+        "icelandic" => .Some("is"),
+        "indonesian" => .Some("id"),
+        "irish" => .Some("ga"),
+        "italian" => .Some("it"),
+        "japanese" => .Some("ja"),
+        "kannada" => .Some("kn"),
+        "kazakh" => .Some("kk"),
+        "khmer" => .Some("km"),
+        "korean" => .Some("ko"),
+        "lao" => .Some("lo"),
+        "latvian" => .Some("lv"),
+        "lithuanian" => .Some("lt"),
+        "macedonian" => .Some("mk"),
+        "malay" => .Some("ms"),
+        "malayalam" => .Some("ml"),
+        "maltese" => .Some("mt"),
+        "marathi" => .Some("mr"),
+        "mongolian" => .Some("mn"),
+        "nepali" => .Some("ne"),
+        "norwegian" => .Some("no"),
+        "persian" => .Some("fa"),
+        "polish" => .Some("pl"),
+        "punjabi" => .Some("pa"),
+        "romanian" => .Some("ro"),
+        "russian" => .Some("ru"),
+        "serbian" => .Some("sr"),
+        "sinhala" => .Some("si"),
+        "slovak" => .Some("sk"),
+        "slovenian" => .Some("sl"),
+        "swahili" => .Some("sw"),
+        "swedish" => .Some("sv"),
+        "tamil" => .Some("ta"),
+        "telugu" => .Some("te"),
+        "thai" => .Some("th"),
+        "turkish" => .Some("tr"),
+        "ukrainian" => .Some("uk"),
+        "urdu" => .Some("ur"),
+        "uzbek" => .Some("uz"),
+        "vietnamese" => .Some("vi"),
+        "welsh" => .Some("cy"),
+        "zulu" => .Some("zu"),
+        _ => .None,
+    }
+}
+
+priv fn country_alias(key: str) -> Option<str> {
+    match key {
+        "jp" => .Some("ja"),
+        "kr" => .Some("ko"),
+        "cn" => .Some("zh"),
+        "tw" => .Some("zh"),
+        "fr" => .Some("fr"),
+        "de" => .Some("de"),
+        "it" => .Some("it"),
+        "es" => .Some("es"),
+        "pt" => .Some("pt"),
+        "br" => .Some("pt"),
+        "ru" => .Some("ru"),
+        "in" => .Some("hi"),
+        "tr" => .Some("tr"),
+        "pl" => .Some("pl"),
+        "nl" => .Some("nl"),
+        "se" => .Some("sv"),
+        "no" => .Some("no"),
+        "dk" => .Some("da"),
+        "fi" => .Some("fi"),
+        "th" => .Some("th"),
+        "il" => .Some("he"),
+        "cz" => .Some("cs"),
+        "ro" => .Some("ro"),
+        "hu" => .Some("hu"),
+        "ua" => .Some("uk"),
+        "gr" => .Some("el"),
+        "jpn" => .Some("ja"),
+        "kor" => .Some("ko"),
+        "chn" => .Some("zh"),
+        "twn" => .Some("zh"),
+        "fra" => .Some("fr"),
+        "deu" => .Some("de"),
+        "ita" => .Some("it"),
+        "esp" => .Some("es"),
+        "prt" => .Some("pt"),
+        "bra" => .Some("pt"),
+        "rus" => .Some("ru"),
+        "ind" => .Some("hi"),
+        "tur" => .Some("tr"),
+        "pol" => .Some("pl"),
+        "nld" => .Some("nl"),
+        "swe" => .Some("sv"),
+        "nor" => .Some("no"),
+        "dnk" => .Some("da"),
+        "fin" => .Some("fi"),
+        "tha" => .Some("th"),
+        "isr" => .Some("he"),
+        "cze" => .Some("cs"),
+        "rou" => .Some("ro"),
+        "hun" => .Some("hu"),
+        "ukr" => .Some("uk"),
+        "grc" => .Some("el"),
+        "japan" => .Some("ja"),
+        "south korea" => .Some("ko"),
+        "korea" => .Some("ko"),
+        "china" => .Some("zh"),
+        "taiwan" => .Some("zh"),
+        "france" => .Some("fr"),
+        "germany" => .Some("de"),
+        "italy" => .Some("it"),
+        "spain" => .Some("es"),
+        "portugal" => .Some("pt"),
+        "brazil" => .Some("pt"),
+        "russia" => .Some("ru"),
+        "india" => .Some("hi"),
+        "turkey" => .Some("tr"),
+        "poland" => .Some("pl"),
+        "netherlands" => .Some("nl"),
+        "sweden" => .Some("sv"),
+        "norway" => .Some("no"),
+        "denmark" => .Some("da"),
+        "finland" => .Some("fi"),
+        "thailand" => .Some("th"),
+        "israel" => .Some("he"),
+        "romania" => .Some("ro"),
+        "hungary" => .Some("hu"),
+        "ukraine" => .Some("uk"),
+        "greece" => .Some("el"),
+        "us" => .Some("en"),
+        "usa" => .Some("en"),
+        "united states" => .Some("en"),
+        "united states of america" => .Some("en"),
+        "gb" => .Some("en"),
+        "gbr" => .Some("en"),
+        "uk" => .Some("en"),
+        "united kingdom" => .Some("en"),
+        "au" => .Some("en"),
+        "aus" => .Some("en"),
+        "australia" => .Some("en"),
+        "nz" => .Some("en"),
+        "nzl" => .Some("en"),
+        "new zealand" => .Some("en"),
+        "ie" => .Some("en"),
+        "irl" => .Some("en"),
+        "ireland" => .Some("en"),
+        _ => .None,
+    }
+}
+
+priv fn pairs_of(table: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let entries = table.split("|")
+    for i in 0..entries.len() {
+        let parts = entries[i].split(":")
+        if parts.len() == 2 { out.push((parts[0].clone(), parts[1].clone())) }
+    }
+    out
+}
+
+/// Kotlin `AvailableLanguageOptions`.
+pub fn available_language_options() -> Vec<LanguagePreferenceOption> {
+    let pairs = pairs_of(AVAILABLE_TABLE)
+    let out: Vec<LanguagePreferenceOption> = []
+    for i in 0..pairs.len() {
+        let (code, label) = pairs[i].clone()
+        out.push(LanguagePreferenceOption { code: code, label: label })
+    }
+    out
+}
+
+priv fn words_of(text: str) -> str {
+    let spaced = text.replace("-", " ").replace(".", " ").replace("/", " ").replace("\t", " ").replace("\n", " ").replace("\r", " ")
+    let parts = spaced.split(" ")
+    let words: Vec<str> = []
+    for i in 0..parts.len() {
+        if !parts[i].is_empty() { words.push(parts[i].clone()) }
+    }
+    std.text.join(words, " ")
+}
+
+priv fn contains_any(text: str, values: [str]) -> bool {
+    for i in 0..values.len() {
+        if text.contains(values[i]) { return true }
+    }
+    false
+}
+
+priv fn lowered(value: str) -> str { std.text.lower(value.replace("_", "-")) }
+
+/// The part before the first `-`.
+priv fn primary_of(value: str) -> str {
+    let parts = value.split("-")
+    if parts.is_empty() { "" } else { parts[0].clone() }
+}
+
+pub fn normalize_language_code(language: Option<str>) -> Option<str> {
+    let .Some(given) = language else { return .None }
+    let raw = lowered(nuvio.content.uni_trim(given))
+    if nuvio.content.is_blank(raw) { return .None }
+    let tokenized = words_of(raw)
+
+    if contains_any(tokenized, ["portuguese", "portugues"]) {
+        let brazil = contains_any(tokenized, ["brazil", "brasil", "brazilian", "brasileiro", "pt br", "ptbr", "pob", "(br)"])
+        return .Some(if brazil { "pt-br" } else { "pt" })
+    }
+    if contains_any(tokenized, ["spanish", "espanol", "castellano"]) {
+        let latin = contains_any(tokenized, ["latin", "latino", "latinoamerica", "latinoamericano", "lat am", "latam", "es 419", "es419", "(419)"])
+        return .Some(if latin { "es-419" } else { "es" })
+    }
+
+    if code_alias(raw) is .Some(alias) { return .Some(lowered(alias)) }
+    if name_alias(tokenized) is .Some(value) { return .Some(value.clone()) }
+    if tokenized.contains(" ") {
+        let names = pairs_of(NAMES_LONGEST_FIRST)
+        for i in 0..names.len() {
+            let (name, value) = names[i].clone()
+            if tokenized.starts_with("$name ") || tokenized.ends_with(" $name") || tokenized.contains(" $name ") {
+                return .Some(value)
+            }
+        }
+    }
+
+    let primary = primary_of(raw)
+    let primary_alias: Option<str> = match code_alias(primary) {
+        .Some(a) => .Some(lowered(a)),
+        .None => .None,
+    }
+    let suffix: str = if raw.len() > primary.len() { raw[primary.len() + 1..raw.len()].clone() } else { "" }
+    if nuvio.content.is_blank(suffix) {
+        return .Some(primary_alias ?? primary)
+    }
+    match primary_alias {
+        .Some(alias) => if alias.contains("-") { .Some(alias.clone()) } else { .Some("$alias-$suffix") },
+        .None => .Some("$primary-$suffix"),
+    }
+}
+
+pub fn language_matches_preference(track_language: Option<str>, target_language: str) -> bool {
+    let .Some(track) = normalize_language_code(track_language) else { return false }
+    let .Some(target) = normalize_language_code(.Some(target_language.clone())) else { return false }
+    track == target || primary_of(track) == primary_of(target)
+}
+
+priv fn push_distinct(mut list: Vec<str>, value: str) {
+    for i in 0..list.len() {
+        if list[i] == value { return }
+    }
+    list.push(value.clone())
+}
+
+pub fn expand_audio_language_targets_for_mpv(targets: [str]) -> Vec<str> {
+    let aliases = pairs_of(THREE_LETTER_ALIASES)
+    let out: Vec<str> = []
+    for i in 0..targets.len() {
+        let .Some(normalized) = normalize_language_code(.Some(targets[i].clone())) else { continue }
+        push_distinct(mut out, std.text.lower(normalized))
+        for j in 0..aliases.len() {
+            let (alias, value) = aliases[j].clone()
+            if normalize_language_code(.Some(value)) == .Some(normalized.clone()) {
+                push_distinct(mut out, std.text.lower(alias))
+            }
+        }
+        if normalized == "en" {
+            push_distinct(mut out, "gb")
+            push_distinct(mut out, "en-gb")
+        }
+    }
+    out
+}
+
+priv fn label_of(wanted: str) -> Option<str> {
+    let pairs = pairs_of(AVAILABLE_TABLE)
+    for i in 0..pairs.len() {
+        let (option, label) = pairs[i].clone()
+        if normalize_language_code(.Some(option)) == .Some(wanted.clone()) { return .Some(label) }
+    }
+    .None
+}
+
+/// English label of a normalized or region-qualified code (Kotlin `languageLabelResForCode`).
+pub fn language_label_res_for_code(code: Option<str>) -> Option<str> {
+    let .Some(normalized) = normalize_language_code(code) else { return .None }
+    match label_of(normalized) {
+        .Some(label) => .Some(label.clone()),
+        .None => label_of(primary_of(normalized)),
+    }
+}
+
+/// Kotlin `languageLabelForCode` / `getLanguageLabelForCode`.
+pub fn language_label_for_code(code: Option<str>) -> str {
+    let .Some(c) = code else { return "None" }
+    let word = std.text.lower(c)
+    if nuvio.content.is_blank(c) || word == SUBTITLE_LANGUAGE_NONE {
+        "None"
+    } else if word == SUBTITLE_LANGUAGE_FORCED {
+        "Forced"
+    } else if word == AUDIO_LANGUAGE_DEFAULT {
+        "Default (media file)"
+    } else if word == AUDIO_LANGUAGE_DEVICE {
+        "Device language"
+    } else if word == AUDIO_LANGUAGE_ORIGINAL {
+        "Original language"
+    } else {
+        language_label_res_for_code(.Some(c.clone())) ?? "Unknown"
+    }
+}
+
+priv fn lower_non_blank(value: Option<str>) -> Option<str> {
+    let .Some(v) = value else { return .None }
+    let out = std.text.lower(nuvio.content.uni_trim(v))
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+priv fn audio_target(language: Option<str>, content_original_language: Option<str>) -> Option<str> {
+    let .Some(normalized) = normalize_language_code(language) else { return .None }
+    if normalized == "default" || normalized == "device" || normalized == "none" || normalized == "forced" { return .None }
+    if normalized == "original" { return lower_non_blank(content_original_language) }
+    .Some(normalized.clone())
+}
+
+pub fn resolve_preferred_audio_language_targets(
+    preferred_audio_language: str,
+    secondary_preferred_audio_language: Option<str>,
+    device_languages: [str],
+    content_original_language: Option<str>,
+) -> Vec<str> {
+    let primary: str = normalize_language_code(.Some(preferred_audio_language.clone())) ?? AUDIO_LANGUAGE_DEVICE.clone()
+    let out: Vec<str> = []
+    let from_device = primary == AUDIO_LANGUAGE_DEVICE
+    if primary == AUDIO_LANGUAGE_ORIGINAL {
+        if lower_non_blank(content_original_language) is .Some(original) {
+            push_distinct(mut out, original)
+        } else {
+            from_device = true
+        }
+    }
+    if from_device {
+        for i in 0..device_languages.len() {
+            if audio_target(.Some(device_languages[i].clone()), content_original_language) is .Some(t) { push_distinct(mut out, t) }
+        }
+    } else if primary != AUDIO_LANGUAGE_DEFAULT && primary != AUDIO_LANGUAGE_ORIGINAL {
+        if audio_target(.Some(preferred_audio_language.clone()), content_original_language) is .Some(t) { push_distinct(mut out, t) }
+    }
+    if audio_target(secondary_preferred_audio_language, content_original_language) is .Some(t) { push_distinct(mut out, t) }
+    out
+}
+
+priv fn subtitle_target(language: Option<str>) -> Option<str> {
+    let .Some(normalized) = normalize_language_code(language) else { return .None }
+    if normalized == "none" || normalized == "default" { return .None }
+    .Some(normalized.clone())
+}
+
+pub fn resolve_preferred_subtitle_language_targets(
+    preferred_subtitle_language: str,
+    secondary_preferred_subtitle_language: Option<str>,
+    device_languages: [str],
+) -> Vec<str> {
+    let primary: str = normalize_language_code(.Some(preferred_subtitle_language.clone())) ?? SUBTITLE_LANGUAGE_NONE.clone()
+    let out: Vec<str> = []
+    if primary == SUBTITLE_LANGUAGE_DEVICE {
+        for i in 0..device_languages.len() {
+            if subtitle_target(.Some(device_languages[i].clone())) is .Some(t) { push_distinct(mut out, t) }
+        }
+    } else if primary != SUBTITLE_LANGUAGE_NONE {
+        if subtitle_target(.Some(preferred_subtitle_language.clone())) is .Some(t) { push_distinct(mut out, t) }
+    }
+    if subtitle_target(secondary_preferred_subtitle_language) is .Some(t) { push_distinct(mut out, t) }
+    out
+}
+
+pub fn infer_forced_subtitle_track(label: Option<str>, language: Option<str>, track_id: Option<str>, has_forced_selection_flag: bool) -> bool {
+    if has_forced_selection_flag { return true }
+    if normalize_language_code(language) == .Some(SUBTITLE_LANGUAGE_FORCED.clone()) { return true }
+    let parts: Vec<str> = []
+    if label is .Some(v) { parts.push(v.clone()) }
+    if language is .Some(v) { parts.push(v.clone()) }
+    if track_id is .Some(v) { parts.push(v.clone()) }
+    let text = std.text.lower(std.text.join(parts, " "))
+    text.contains("forced") || (text.contains("songs") && text.contains("sign"))
+}
+
+pub fn country_to_language_code(country: Option<str>) -> Option<str> {
+    let .Some(listed) = country else { return .None }
+    // Metadata may list several countries; the first one known decides.
+    let parts = listed.replace("/", ",").split(",")
+    for i in 0..parts.len() {
+        if country_alias(std.text.lower(nuvio.content.uni_trim(parts[i]))) is .Some(code) { return .Some(code.clone()) }
+    }
+    .None
+}
+
+pub fn resolve_content_language(language: Option<str>, country: Option<str>) -> Option<str> {
+    match normalize_language_code(language) {
+        .Some(code) => .Some(code.clone()),
+        .None => country_to_language_code(country),
+    }
+}
+
+/// Kotlin `DeviceLanguagePreferences`: the user's display language as a tag such as "en-US".
+/// The Rust asks Windows; this reads the POSIX locale variables (see status/player_settings.md).
+pub fn device_preferred_language_codes() -> Vec<str> needs { std.sys.Env } {
+    for name in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        let .Some(value) = nuvio.core.env_value(name) else { continue }
+        let tag = value.split(".")[0].replace("_", "-")
+        if tag.is_empty() || tag == "C" || tag == "POSIX" { continue }
+        let out: Vec<str> = [tag]
+        return out
+    }
+    let fallback: Vec<str> = ["en-US"]
+    fallback
+}

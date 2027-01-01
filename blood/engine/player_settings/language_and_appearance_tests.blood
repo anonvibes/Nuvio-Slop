@@ -1,0 +1,63 @@
+namespace nuvio.player_settings
+
+// The language label and subtitle appearance tests of tests_selection.rs.
+
+test "language_labels" {
+    let options = available_language_options()
+    for i in 0..options.len() {
+        assert language_label_res_for_code(.Some(options[i].code.clone())) == .Some(options[i].label.clone())
+    }
+    let cases = [
+        ("eng", "English"), ("English [Forced]", "English"), ("pob", "Portuguese (Brazil)"),
+        ("Brazilian Portuguese", "Portuguese (Brazil)"), ("zh_TW", "Chinese (Traditional)"),
+        ("Spanish (Latin America)", "Spanish (Latin America)"), ("Malayalam", "Malayalam"),
+        ("Malayalam SDH", "Malayalam"), ("English  \t SDH", "English"), ("en-US", "English"),
+    ]
+    for i in 0..cases.len() {
+        let (code, label) = cases[i].clone()
+        assert language_label_res_for_code(.Some(code)) == .Some(label)
+    }
+    assert language_label_res_for_code(.None).is_none()
+    assert language_label_res_for_code(.Some(" ")).is_none()
+    assert language_label_res_for_code(.Some("xx")).is_none()
+    assert country_to_language_code(.Some("United States")) == .Some("en")
+    assert country_to_language_code(.Some("France, Belgium")) == .Some("fr")
+    assert normalize_language_code(.Some("Lao Vietnamese")) == .Some("vi")
+    assert normalize_language_code(.Some("Vietnamese Lao")) == .Some("vi")
+    assert normalize_language_code(.Some("Hindi Dutch")) == .Some("nl")
+    assert normalize_language_code(.Some("Dutch Hindi")) == .Some("nl")
+}
+
+test "subtitle_appearance" {
+    for value in ["", "{", "null"] {
+        assert decode_subtitle_appearance(.Some(value.clone())) == (SubtitleAppearance {})
+    }
+    assert decode_subtitle_appearance(.None) == (SubtitleAppearance {})
+    assert decode_subtitle_appearance(.Some("{\"shadowEnabled\":true,\"future\":1}")) == (SubtitleAppearance { shadow_enabled: true })
+    let bounded = decode_subtitle_appearance(.Some("{\"fontId\":\"../../font.ttf\",\"backgroundRadius\":999,\"shadowOpacity\":-1,\"shadowSize\":999}"))
+    assert bounded.font_id == "default"
+    assert bounded.background_radius == 24 && bounded.shadow_opacity == 0 && bounded.shadow_size == 8
+
+    let reset = reset_appearance(SubtitleStyleState {
+        strip_sdh: true,
+        use_forced_subtitles: true,
+        show_only_preferred_languages: true,
+        background_color: Color { argb: 4294901760 },
+        appearance: SubtitleAppearance { font_id: "serif", shadow_enabled: true },
+    })
+    assert reset.strip_sdh && reset.use_forced_subtitles && reset.show_only_preferred_languages
+    assert reset.background_color == (SubtitleStyleState {}).background_color
+    assert reset.appearance == (SubtitleAppearance {})
+}
+
+test "stored_styles_and_colours" {
+    assert (Color { argb: 4294956800 }).to_storage_hex_string() == "#FFFFD700"
+    assert subtitle_color_from_storage(.Some(" #ffd700 ")) == .Some(Color { argb: 4294956800 })
+    assert subtitle_color_from_storage(.Some("12345")).is_none()
+    let style = SubtitleStyleState { bold: true, font_size_sp: 22 }
+    let text = encode_ass_style(style)
+    assert text == "{\"textColor\":\"#FFFFFFFF\",\"backgroundColor\":\"#00000000\",\"outlineColor\":\"#FF000000\",\"outlineEnabled\":true,\"outlineWidth\":2,\"bold\":true,\"fontSizeSp\":22,\"bottomOffset\":20,\"appearance\":{}}"
+    assert decode_ass_subtitle_style(.Some(text)) == style
+    assert subtitle_format_badge_from_name([.Some("English (PGS)")]) == .Some(.Pgs)
+    assert subtitle_format_badge_from_name([.Some("passing")]).is_none()
+}
