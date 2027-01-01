@@ -466,24 +466,12 @@ pub fn pending_settings_edited_at(marker: Option<str>) -> Option<i64> {
     .Some(n)
 }
 
-// A time as the server or an older app wrote it, in milliseconds. No zone means UTC.
-pub fn iso_to_millis(text: str) -> Option<i64> {
-    let t = text.trim().clone()
-    for candidate in [t.clone(), "${t}Z", "${t}T00:00:00Z"] {
-        let parsed = try std.time.parse_rfc3339(candidate)
-        if parsed is .Ok(at) {
-            return .Some(at.ns / 1000000)
-        }
-    }
-    .None
-}
-
 pub fn keep_unsent_settings(edited_at_ms: Option<i64>, cloud_updated_at: Option<str>, cloud_changed_since_sync: bool) -> bool {
     if !cloud_changed_since_sync {
         return true
     }
     let .Some(updated) = cloud_updated_at else { return true }
-    let .Some(cloud_at) = iso_to_millis(updated) else { return true }
+    let .Some(cloud_at) = nuvio.core.iso_to_millis(updated) else { return true }
     match edited_at_ms {
         .Some(edited) => cloud_at <= edited,
         .None => false,
@@ -631,16 +619,16 @@ pub fn with_shared_tmdb_settings(blob: std.json.Value, shared: std.json.Value) -
 
 // The first row of a table answer. Anything that is not a list of rows is a failed download:
 // reading it as "nothing saved" would upload this device's copy over the account's.
-pub fn first_row(response: std.json.Value) -> Option<std.json.Value> fails { AccountError } {
+pub fn first_row(response: std.json.Value) -> Option<std.json.Value> fails { nuvio.bridge.BridgeError } {
     if !response.is_array() {
-        fail account_error("operation_failed", "unreadable answer: not a list")
+        fail nuvio.bridge.BridgeError.failed("unreadable answer: not a list")
     }
     if response.len() == 0 {
         return .None
     }
     let row = response.at(0) catch { _ => return .None }
     if !row.is_object() {
-        fail account_error("operation_failed", "unreadable answer: not a row")
+        fail nuvio.bridge.BridgeError.failed("unreadable answer: not a row")
     }
     .Some(copy_value(row))
 }
@@ -710,7 +698,7 @@ pub struct SupabaseProviderCredential {
 pub fn merge_remote_credentials(
     local: ProviderCredentialSnapshot,
     rows: Vec<SupabaseProviderCredential>,
-) -> ProviderCredentialSnapshot fails { AccountError } {
+) -> ProviderCredentialSnapshot fails { nuvio.bridge.BridgeError } {
     let values: Vec<ProviderCredentialValue> = []
     for saved in local.values {
         let found: Option<u64> = .None
@@ -722,13 +710,13 @@ pub fn merge_remote_credentials(
         let next = saved.value.clone()
         if found is .Some(at) {
             let .Some(element) = field_of(rows[at].credential_json, saved.field) else {
-                fail account_error("operation_failed", "Invalid credential payload for ${saved.provider}")
+                fail nuvio.bridge.BridgeError.failed("Invalid credential payload for ${saved.provider}")
             }
             if element.is_object() || element.is_array() {
-                fail account_error("operation_failed", "Invalid credential payload for ${saved.provider}")
+                fail nuvio.bridge.BridgeError.failed("Invalid credential payload for ${saved.provider}")
             }
             let .Some(text) = nuvio.content.content(element) else {
-                fail account_error("operation_failed", "Invalid credential value for ${saved.provider}")
+                fail nuvio.bridge.BridgeError.failed("Invalid credential value for ${saved.provider}")
             }
             next = text.trim().clone()
         }

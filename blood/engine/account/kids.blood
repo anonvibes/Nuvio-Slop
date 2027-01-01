@@ -3,17 +3,6 @@ namespace nuvio.account
 // Port of engine-rs/src/account/kids.rs: rating rules, filtering and setup planning.
 // The parts that talk to the service or to storage are not here yet.
 
-// An error the screens know by its code (the Rust engine's BridgeError).
-@derive(Eq, Show)
-pub struct AccountError {
-    pub code: str,
-    pub message: str,
-}
-
-fn account_error(code: str, message: str) -> AccountError {
-    .{ code: code.clone(), message: message.clone() }
-}
-
 fn trim_slashes_end(value: str) -> str {
     let end = value.len()
     while (end > 0 && value.byte(end - 1) == '/') {
@@ -542,34 +531,34 @@ fn result_has(list: Vec<KidsRef>, r: KidsRef) -> bool {
 }
 
 // The refusal for a title after its check, if it is refused.
-pub fn title_refusal(title: Option<KidsRef>, result: CheckResult) -> Option<AccountError> {
+pub fn title_refusal(title: Option<KidsRef>, result: CheckResult) -> Option<nuvio.bridge.BridgeError> {
     let .Some(r) = title else {
-        return .Some(account_error("KIDS_TITLE_BLOCKED", "This title is unavailable in this kids profile"))
+        return .Some(nuvio.bridge.BridgeError.of("KIDS_TITLE_BLOCKED", "This title is unavailable in this kids profile"))
     }
     if result_has(result.allowed, r) {
         return .None
     }
     if result_has(result.unavailable, r) {
-        return .Some(account_error("KIDSSCREEN_UNAVAILABLE", "KidsScreen could not check this title right now. Try again in a moment"))
+        return .Some(nuvio.bridge.BridgeError.of("KIDSSCREEN_UNAVAILABLE", "KidsScreen could not check this title right now. Try again in a moment"))
     }
-    .Some(account_error("KIDS_TITLE_BLOCKED", "This title could not be verified for this kids profile"))
+    .Some(nuvio.bridge.BridgeError.of("KIDS_TITLE_BLOCKED", "This title could not be verified for this kids profile"))
 }
 
 // The server address without its trailing slash: HTTPS, or HTTP on this computer, and no path.
-pub fn service_base(raw: str) -> str fails { AccountError } {
+pub fn service_base(raw: str) -> str fails { nuvio.bridge.BridgeError } {
     let text = trim_slashes_end(raw.trim())
     let parsed = try std.url.parse(text)
     let url = match move parsed {
         .Ok(u) => u,
-        .Err(_) => fail account_error("INVALID_KIDS_SERVER", "Enter a valid KidsScreen server address"),
+        .Err(_) => fail nuvio.bridge.BridgeError.of("INVALID_KIDS_SERVER", "Enter a valid KidsScreen server address"),
     }
     let local = url.host == "localhost" || url.host == "127.0.0.1" || url.host == "[::1]" || url.host == "::1"
     let secure = url.scheme == "https" || (url.scheme == "http" && local)
     if url.host.is_empty() || !secure || !url.userinfo.is_empty() || (url.query is .Some(_)) || (url.fragment is .Some(_)) {
-        fail account_error("operation_failed", "KidsScreen needs HTTPS, or localhost for development")
+        fail nuvio.bridge.BridgeError.failed("KidsScreen needs HTTPS, or localhost for development")
     }
     if url.path != "" && url.path != "/" {
-        fail account_error("operation_failed", "Use the KidsScreen server address without a path")
+        fail nuvio.bridge.BridgeError.failed("Use the KidsScreen server address without a path")
     }
     text
 }
@@ -589,7 +578,7 @@ pub fn plan_configuration(
     api_key: str,
     manager_token: Option<str>,
     owner_session_token: Option<str>,
-) -> Provision fails { AccountError } {
+) -> Provision fails { nuvio.bridge.BridgeError } {
     let same_service = match profile.kids_service_url {
         .Some(service) => service == base,
         .None => false,
@@ -619,14 +608,14 @@ pub fn plan_configuration(
                 },
             }
             if token is .None {
-                fail account_error("KIDS_CONFIGURATION_ACCESS_REQUIRED", "This device is missing access to manage the saved KidsScreen configuration. Reconnect it with your TMDB key once")
+                fail nuvio.bridge.BridgeError.of("KIDS_CONFIGURATION_ACCESS_REQUIRED", "This device is missing access to manage the saved KidsScreen configuration. Reconnect it with your TMDB key once")
             }
             let body = std.bytes.Bytes.new()
             put_str(mut body, "maxRating", rating)
             return .Request { path: "/v1/configurations/$config/$action", body: finish_object(move body), token: move token }
         }
     }
-    fail account_error("TMDB_KEY_REQUIRED", "Enter your TMDB API key to set up this kids profile")
+    fail nuvio.bridge.BridgeError.of("TMDB_KEY_REQUIRED", "Enter your TMDB API key to set up this kids profile")
 }
 
 pub fn managed_url(profile: NuvioProfile) -> Option<str> {

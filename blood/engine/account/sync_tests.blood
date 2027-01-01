@@ -69,7 +69,7 @@ test "a settings record is filled in and kept in order" {
 }
 
 test "the newer settings change wins" {
-    let edited = iso_to_millis("2026-01-02T12:00:00Z")
+    let edited = nuvio.core.iso_to_millis("2026-01-02T12:00:00Z")
     assert edited == .Some(1767355200000)
     assert keep_unsent_settings(edited, .Some("2026-01-02T11:00:00.123456+00:00"), true)
     assert !keep_unsent_settings(edited, .Some("2026-01-02T13:00:00.123456+00:00"), true)
@@ -78,8 +78,8 @@ test "the newer settings change wins" {
     assert keep_unsent_settings(.None, .None, true)
     assert !keep_unsent_settings(.None, .Some("2026-01-02T13:00:00Z"), true)
     assert keep_unsent_settings(.None, .Some("2026-01-02T13:00:00Z"), false)
-    assert iso_to_millis("2026-01-02T12:00:00") == edited
-    assert iso_to_millis("1970-01-02") == .Some(86400000)
+    assert nuvio.core.iso_to_millis("2026-01-02T12:00:00") == edited
+    assert nuvio.core.iso_to_millis("1970-01-02") == .Some(86400000)
     assert pending_settings_edited_at(.Some("1234:-99")) == .Some(1234)
     assert pending_settings_edited_at(.None) is .None
 }

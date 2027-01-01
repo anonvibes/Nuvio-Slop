@@ -169,7 +169,8 @@ test "checks fail closed and outages are told apart from blocks" {
     assert title_refusal(.Some(movie("tmdb:23")), result) is .None
     let outage = title_refusal(.Some(movie("tmdb:21")), result)
     let blocked = title_refusal(.Some(movie("tmdb:22")), result)
-    assert outage.is_some() && blocked.is_some() && outage != blocked
+    assert (outage ?? nuvio.bridge.BridgeError.stale()).code == "KIDSSCREEN_UNAVAILABLE"
+    assert (blocked ?? nuvio.bridge.BridgeError.stale()).code == "KIDS_TITLE_BLOCKED"
     assert check_result(cache, profile, refs, 100 + ALLOWED_TTL_MS).allowed.len() == 0
 }
 
