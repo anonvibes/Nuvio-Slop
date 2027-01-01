@@ -15,6 +15,7 @@ pub mod supabase;
 pub mod test_account;
 pub mod time;
 
+use std::any::Any;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -57,7 +58,9 @@ pub struct Core {
     /// Kotlin `NuvioToastController`: pop-up messages raised anywhere. As on the Kotlin desktop, only a
     /// running player shows them; the screens have no topic for them.
     pub toasts: tokio::sync::broadcast::Sender<String>,
-    app: OnceLock<Weak<crate::app::App>>,
+    /// Type-erased on purpose: a `Weak<App>` here makes the compiler re-prove the whole app `Send + Sync`
+    /// in every async method that touches a `Core` (about 25 s each, 54 of them).
+    app: OnceLock<Weak<dyn Any + Send + Sync>>,
 }
 
 impl Core {
@@ -71,7 +74,7 @@ impl Core {
     /// Never call it inside `Service::new` (the App does not exist yet). Panics for a bare `Core::for_tests`
     /// with no App: tests that cross areas use `testing::test_app`.
     pub fn app(&self) -> Arc<crate::app::App> {
-        self.app.get().and_then(Weak::upgrade).expect("core.app() used before App::new finished")
+        self.app.get().and_then(Weak::upgrade).and_then(|app| app.downcast().ok()).expect("core.app() used before App::new finished")
     }
 
     #[doc(hidden)]
