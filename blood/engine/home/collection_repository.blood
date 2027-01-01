@@ -111,3 +111,8 @@ pub fn pull_collections(core: nuvio.core.Core, profile_id: i32) -> bool
     }
     false
 }
+
+/// The user supplied a full list: nothing is waited for from the server any more.
+pub fn clear_collections_wait(core: nuvio.core.Core, profile_id: i32) needs { std.sys.Fs, std.sys.Clock } {
+    if unsent_mark(core, profile_id) == "waiting" { set_unsent_mark(core, profile_id, "false") }
+}

@@ -26,6 +26,7 @@ pub struct BrowseState {
     pub active: Option<ActiveCatalog> = .None
     pub catalog: CatalogUiState = CatalogUiState {}
     pub catalog_ticket: u64 = 0
+    pub folder: FolderState = FolderState {}
 }
 
 pub struct Browse {
@@ -52,6 +53,8 @@ pub fn Browse.clear(b: Browse) {
         s.active = .None
         s.catalog = CatalogUiState {}
         s.catalog_ticket += 1
+        let ticket = s.folder.ticket + 1
+        s.folder = FolderState { ticket: ticket }
     }
 }
 

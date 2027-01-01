@@ -1,0 +1,424 @@
+namespace nuvio.home
+
+// The list and folder methods of CollectionsBridge (bridge.rs) and FolderDetailRepository.kt. The
+// collection editor is not ported.
+
+pub struct FolderTab {
+    pub label: str
+    pub type_label: str = ""
+    pub source: Option<CollectionSource> = .None
+    pub manifest_url: Option<str> = .None
+    pub type_: str = ""
+    pub catalog_id: str = ""
+    pub genre: Option<str> = .None
+    pub supports_pagination: bool = false
+    pub items: Vec<MetaPreview> = []
+    pub is_loading: bool = true
+    pub is_loading_more: bool = false
+    pub next_skip: Option<i32> = .None
+    pub consecutive_duplicate_pages: i32 = 0
+    pub error: Option<str> = .None
+    pub is_all_tab: bool = false
+}
+
+pub struct FolderState {
+    pub folder: Option<CollectionFolder> = .None
+    pub collection_title: str = ""
+    pub view_mode: str = "TABBED_GRID"
+    pub tabs: Vec<FolderTab> = []
+    pub selected_tab_index: i32 = 0
+    pub is_loading: bool = true
+    pub show_all_tab: bool = true
+    /// Which opening of a folder may still write.
+    pub ticket: u64 = 0
+    /// Collection, folder and "Show catalog type" of what is shown.
+    pub key: str = ""
+}
+
+// ---- the saved list ------------------------------------------------------------------------------
+
+fn owes_upload(app: nuvio.App) -> bool {
+    match app.account.auth_state() {
+        .Authenticated { is_anonymous, .. } => !is_anonymous,
+        _ => false,
+    }
+}
+
+pub fn collections_topic(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let saved = load_collections(app.core, browse_profile_id(app))
+    "{\"items\":${std.json.encode(saved.collections.clone())}}"
+}
+
+/// Saves an edit, tells the screens and uploads it for an account.
+fn keep_edit(app: nuvio.App, saved: SavedCollections)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let profile_id = browse_profile_id(app)
+    save_collections(app.core, profile_id, saved, owes_upload(app))
+    app.bridge.emit("collections", collections_topic(app))
+    if owes_upload(app) { push_collections(app.core, profile_id) }
+}
+
+fn remove_collection(app: nuvio.App, id: str) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let saved = load_collections(app.core, browse_profile_id(app))
+    let kept: Vec<Collection> = []
+    for c in saved.collections { if c.id != id { kept.push(c.clone()) } }
+    keep_edit(app, SavedCollections { collections: move kept, raw: saved.raw.clone(), incomplete: saved.incomplete })
+}
+
+fn move_collection(app: nuvio.App, from: i64, to: i64)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let saved = load_collections(app.core, browse_profile_id(app))
+    let count = saved.collections.len()
+    if from == to || from < 0 || to < 0 || from.to_u64() >= count || to.to_u64() >= count { return }
+    let rest: Vec<Collection> = []
+    for i in 0..count { if i != from.to_u64() { rest.push(saved.collections[i].clone()) } }
+    let out: Vec<Collection> = []
+    for i in 0..count {
+        if i == to.to_u64() { out.push(saved.collections[from.to_u64()].clone()) }
+        if i < rest.len() { out.push(rest[i].clone()) }
+    }
+    keep_edit(app, SavedCollections { collections: move out, raw: saved.raw.clone(), incomplete: saved.incomplete })
+}
+
+/// Replaces every collection with the imported list.
+fn import_collections(app: nuvio.App, text: str)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
+    let validation = validate_collections_json(text)
+    if !validation.valid {
+        fail nuvio.bridge.BridgeError.failed(validation.error ?? "")
+    }
+    let raw: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(text)
+    let decoded: Result<Vec<Collection>, std.json.Bad> = try std.json.decode<Vec<Collection>>(text)
+    if raw is .Ok(value) && decoded is .Ok(list) {
+        let profile_id = browse_profile_id(app)
+        // A full list from the user makes a damaged one whole again.
+        if load_collections(app.core, profile_id).incomplete { clear_collections_wait(app.core, profile_id) }
+        keep_edit(app, SavedCollections { collections: deduplicated_by_id(list), raw: value.clone(), incomplete: false })
+    }
+}
+
+// ---- one folder ----------------------------------------------------------------------------------
+
+fn lower_of(value: Option<str>) -> str {
+    match value {
+        .Some(v) => std.text.ascii_lower_str(v),
+        .None => "",
+    }
+}
+
+fn tmdb_catalog_id(source: CollectionSource) -> str {
+    let id: str = ""
+    if source.tmdb_id is .Some(n) { id = "_$n" }
+    "tmdb_${lower_of(source.tmdb_source_type)}${id}_${lower_of(source.media_type)}"
+}
+
+/// The catalog name and its genre, followed by the type when "Show catalog type" is on.
+pub fn folder_catalog_tab_label(catalog_name: str, type_label: str, genre: Option<str>, show_catalog_type: bool) -> str {
+    let name: str = catalog_name.clone()
+    if genre is .Some(g) { name = "$catalog_name \u{b7} $g" }
+    if show_catalog_type && !nuvio.content.is_blank(type_label) { return "$name - $type_label" }
+    name
+}
+
+/// Fills the "All" tab with the other tabs' titles, one from each in turn.
+fn rebuild_all_tab(mut state: FolderState) {
+    state.is_loading = false
+    for tab in state.tabs { if !tab.is_all_tab && tab.is_loading { state.is_loading = true } }
+    if !state.show_all_tab { return }
+    let longest: u64 = 0
+    for tab in state.tabs { if !tab.is_all_tab && tab.items.len() > longest { longest = tab.items.len() } }
+    let merged: Vec<MetaPreview> = []
+    let seen: Set<str> = []
+    for row in 0..longest {
+        for tab in state.tabs {
+            if !tab.is_all_tab && row < tab.items.len() {
+                if seen.insert(tab.items[row].stable_key()) { merged.push(tab.items[row].clone()) }
+            }
+        }
+    }
+    let loading = false
+    let loading_more = false
+    let error: Option<str> = .None
+    for tab in state.tabs {
+        if !tab.is_all_tab {
+            if tab.is_loading { loading = true }
+            if tab.is_loading_more { loading_more = true }
+            if error.is_none() && tab.error is .Some(e) { error = .Some(e.clone()) }
+        }
+    }
+    if !merged.is_empty() { error = .None }
+    for i in 0..state.tabs.len() {
+        if state.tabs[i].is_all_tab {
+            state.tabs[i].items = merged.clone()
+            state.tabs[i].is_loading = loading
+            state.tabs[i].is_loading_more = loading_more
+            state.tabs[i].error = copied(error)
+        }
+    }
+}
+
+struct TabRequest {
+    index: u64
+    manifest_url: str
+    type_: str
+    catalog_id: str
+    genre: Option<str>
+    skip: i32
+}
+
+fn fetch_tab(request: TabRequest) -> Result<CatalogPage, str> needs { http.Client } {
+    let wanted: Option<i32> = .None
+    if request.skip > 0 { wanted = .Some(request.skip) }
+    let genre: Option<str> = .None
+    if request.genre is .Some(g) { genre = .Some(g.clone()) }
+    fetch_catalog_page(request.manifest_url, request.type_, request.catalog_id, genre, .None, wanted, .None, false)
+}
+
+fn fetch_tabs(requests: Vec<TabRequest>) -> Vec<Result<CatalogPage, str>> needs { http.Client, std.tasks.Tasks } {
+    std.tasks.for_n_bounded(requests.len(), SEARCHES_AT_ONCE) { i => fetch_tab(requests[i]) }
+}
+
+/// Loads the first or next page of the given tabs and writes them unless another folder was opened.
+fn load_tabs(app: nuvio.App, ticket: u64, requests: Vec<TabRequest>, reset: bool)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    if requests.is_empty() { return }
+    let results = fetch_tabs(requests)
+    let hide = hides_unreleased(app)
+    let pattern = poster_pattern(app, .Collections)
+    let current = app.home.browse.inner.with { mut s =>
+        if s.folder.ticket != ticket {
+            false
+        } else {
+            for i in 0..requests.len() {
+                let index = requests[i].index
+                let tab = s.folder.tabs[index].clone()
+                tab.is_loading = false
+                tab.is_loading_more = false
+                let result: Result<CatalogPage, str> = results[i].clone()
+                match move result {
+                    .Ok(page) => {
+                        let found = released(page.items.clone(), hide)
+                        let merged: Vec<MetaPreview> = if reset { found.clone() } else { merge_catalog_items(tab.items.view_of(), found.view_of()) }
+                        merged = posters(merged, pattern)
+                        let paginates = tab.supports_pagination || page.raw_item_count >= CATALOG_PAGE_SIZE
+                        let loaded_new = reset || merged.len() > tab.items.len()
+                        let duplicates: i32 = if reset { 0 } else { tab.consecutive_duplicate_pages }
+                        let pagination = next_catalog_pagination_state(paginates, requests[i].skip, page, loaded_new, duplicates)
+                        tab.items = move merged
+                        tab.supports_pagination = paginates
+                        tab.next_skip = pagination.next_skip
+                        tab.consecutive_duplicate_pages = pagination.consecutive_duplicate_pages
+                        tab.error = .None
+                    },
+                    .Err(message) => {
+                        if reset { tab.next_skip = .None }
+                        tab.error = .Some(message.clone())
+                    },
+                }
+                s.folder.tabs[index] = move tab
+            }
+            rebuild_all_tab(mut s.folder)
+            true
+        }
+    }
+    if current { app.bridge.emit("folderDetail", folder_json(app)) }
+}
+
+pub fn open_folder(app: nuvio.App, collection_id: str, folder_id: str, force: bool)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let profile_id = browse_profile_id(app)
+    let all_addons = app.content.addons.ui_state().addons.clone()
+    let show_type = home_settings_state(app.core, profile_id, browse_addons(app)).snapshot().show_catalog_type
+    let key = "$collection_id\n$folder_id\n$show_type"
+    let shown = app.home.browse.inner.with { mut s => !force && s.folder.key == key && !s.folder.tabs.is_empty() }
+    if shown { return }
+    let saved = load_collections(app.core, profile_id)
+    let title: str = ""
+    let view_mode: str = "TABBED_GRID"
+    let wants_all = false
+    let folder: Option<CollectionFolder> = .None
+    for c in saved.collections {
+        if c.id == collection_id {
+            for f in c.folders {
+                if folder.is_none() && f.id == folder_id {
+                    folder = .Some(f.clone())
+                    title = c.title.clone()
+                    view_mode = c.folder_view_mode().name()
+                    wants_all = c.show_all_tab
+                }
+            }
+        }
+    }
+    let tabs: Vec<FolderTab> = []
+    let sources: Vec<CollectionSource> = []
+    if folder is .Some(f) {
+        for source in f.resolved_sources() { if !source.is_unsupported() { sources.push(source.clone()) } }
+    }
+    let show_all = wants_all && sources.len() > 1
+    if show_all { tabs.push(FolderTab { label: "All", is_all_tab: true }) }
+    let requests: Vec<TabRequest> = []
+    for source in sources {
+        if source.is_tmdb() {
+            let tv = TmdbCollectionMediaType.from_string(source.media_type) == .Tv
+            let label: str = "TMDB"
+            if source.title is .Some(t) && !nuvio.content.is_blank(t) { label = t.clone() }
+            let kind: str = if tv { "series" } else { "movie" }
+            tabs.push(FolderTab { label: move label, type_label: "TMDB", source: .Some(source.clone()), type_: kind.clone(),
+                catalog_id: tmdb_catalog_id(source), is_loading: false,
+                error: .Some("TMDB lists cannot be shown here yet.") })
+        } else if source.addon_catalog_source() is .Some(wanted) {
+            let type_label = media_type_label(wanted.type_)
+            let resolved = find_collection_catalog(all_addons.view_of(), wanted)
+            let name: str = readable_catalog_name(wanted.catalog_id)
+            if resolved is .Some(r) { name = r.catalog.name.clone() }
+            let genre: Option<str> = .None
+            if wanted.genre is .Some(g) { genre = .Some(g.clone()) }
+            let label = folder_catalog_tab_label(name, type_label, genre, show_type)
+            let tab = FolderTab { label: move label, type_label: move type_label, source: .Some(source.clone()),
+                type_: wanted.type_.clone(), catalog_id: wanted.catalog_id.clone(), genre: copied(wanted.genre) }
+            match resolved {
+                .Some(r) => {
+                    tab.manifest_url = .Some(r.addon.manifest_url.clone())
+                    tab.supports_pagination = supports_pagination(r.catalog)
+                    requests.push(TabRequest { index: tabs.len(), manifest_url: r.addon.manifest_url.clone(),
+                        type_: wanted.type_.clone(), catalog_id: wanted.catalog_id.clone(), genre: copied(wanted.genre), skip: 0 })
+                },
+                .None => {
+                    tab.is_loading = false
+                    tab.error = .Some("Addon not found: ${wanted.addon_id}")
+                },
+            }
+            tabs.push(move tab)
+        }
+    }
+    let ticket = app.home.browse.inner.with { mut s =>
+        let ticket = s.folder.ticket + 1
+        let next = FolderState { ticket: ticket, key: key.clone(), is_loading: false }
+        if folder is .Some(f) {
+            next.folder = .Some(f.clone())
+            next.collection_title = title.clone()
+            next.view_mode = view_mode.clone()
+            next.show_all_tab = show_all
+            next.tabs = tabs.clone()
+            rebuild_all_tab(mut next)
+        }
+        s.folder = move next
+        ticket
+    }
+    app.bridge.emit("folderDetail", folder_json(app))
+    load_tabs(app, ticket, requests, true)
+}
+
+pub fn select_folder_tab(app: nuvio.App, index: i64) {
+    let wanted: i32 = if index >= 0 && index < 100000 { index.to_i32() } else { -1 }
+    app.home.browse.inner.with { mut s => s.folder.selected_tab_index = wanted }
+}
+
+pub fn load_more_folder(app: nuvio.App)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let (ticket, requests) = app.home.browse.inner.with { mut s =>
+        let requests: Vec<TabRequest> = []
+        let selected = s.folder.selected_tab_index
+        if selected >= 0 && selected.to_u64() < s.folder.tabs.len() {
+            let all = s.folder.tabs[selected.to_u64()].is_all_tab
+            for i in 0..s.folder.tabs.len() {
+                let tab = s.folder.tabs[i].clone()
+                let chosen = if all { !tab.is_all_tab } else { i == selected.to_u64() }
+                if chosen && tab.supports_pagination && !tab.is_loading && !tab.is_loading_more
+                    && tab.next_skip is .Some(skip) && tab.manifest_url is .Some(url) {
+                    requests.push(TabRequest { index: i, manifest_url: url.clone(), type_: tab.type_.clone(),
+                        catalog_id: tab.catalog_id.clone(), genre: copied(tab.genre), skip: skip })
+                    s.folder.tabs[i].is_loading_more = true
+                    s.folder.tabs[i].error = .None
+                }
+            }
+            rebuild_all_tab(mut s.folder)
+        }
+        (s.folder.ticket, move requests)
+    }
+    if !requests.is_empty() { app.bridge.emit("folderDetail", folder_json(app)) }
+    load_tabs(app, ticket, requests, false)
+}
+
+pub fn folder_json(app: nuvio.App) -> str {
+    let (folder, title, view_mode, selected, loading, show_all, tabs) = app.home.browse.inner.with { mut s =>
+        let folder: str = "null"
+        if s.folder.folder is .Some(f) { folder = std.json.encode(f.clone()) }
+        (move folder, s.folder.collection_title.clone(), s.folder.view_mode.clone(), s.folder.selected_tab_index,
+            s.folder.is_loading, s.folder.show_all_tab, s.folder.tabs.clone())
+    }
+    let parts: Vec<str> = []
+    for tab in tabs {
+        let source: str = "null"
+        if tab.source is .Some(found) { source = std.json.encode(found.clone()) }
+        let can_load_more = tab.supports_pagination && tab.next_skip.is_some()
+        let part = "{\"label\":${std.json.encode(tab.label.clone())},\"typeLabel\":${std.json.encode(tab.type_label.clone())},"
+        part.push("\"source\":$source,\"type\":${std.json.encode(tab.type_.clone())},\"catalogId\":${std.json.encode(tab.catalog_id.clone())},")
+        part.push("\"genre\":${opt_json(tab.genre)},\"items\":${media_cards_json(tab.items.clone())},")
+        part.push("\"isLoading\":${flag_json(tab.is_loading)},\"isLoadingMore\":${flag_json(tab.is_loading_more)},")
+        part.push("\"canLoadMore\":${flag_json(can_load_more)},\"error\":${opt_json(tab.error)},\"isAllTab\":${flag_json(tab.is_all_tab)}}")
+        parts.push(move part)
+    }
+    let out = "{\"folder\":$folder,\"collectionTitle\":${std.json.encode(title)},\"viewMode\":${std.json.encode(view_mode)},"
+    out.push("\"selectedTabIndex\":$selected,\"isLoading\":${flag_json(loading)},\"showAllTab\":${flag_json(show_all)},")
+    out.push("\"tabs\":[${std.text.join(parts, ",")}]}")
+    out
+}
+
+// ---- bridge --------------------------------------------------------------------------------------
+
+pub fn collections_method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        "collections.snapshot" | "collections.export" | "collections.validateImport" | "collections.folder.snapshot"
+        | "collections.folder.selectTab" => .Some(nuvio.bridge.MethodOptions.serial()),
+        "collections.import" | "collections.remove" | "collections.move" | "collections.folder.open"
+        | "collections.folder.loadMore" | "collections.folder.refresh" => .Some(nuvio.bridge.MethodOptions.beside()),
+        _ => .None,
+    }
+}
+
+pub fn collections_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { nuvio.bridge.BridgeError } {
+    app.content.addons.initialize(app.core)
+    let method: str = call.method.clone()
+    if method == "collections.snapshot" { return collections_topic(app) }
+    if method == "collections.export" {
+        let text = collections_json(load_collections(app.core, browse_profile_id(app)))
+        return "{\"json\":${std.json.encode(text)}}"
+    }
+    if method == "collections.validateImport" {
+        let text = call.str_param("json")?
+        let v = validate_collections_json(text)
+        return "{\"valid\":${flag_json(v.valid)},\"error\":${opt_json(v.error)}}"
+    }
+    if method == "collections.import" {
+        if call.opt_bool("confirmed") != .Some(true) {
+            fail nuvio.bridge.BridgeError.failed("Confirm replacing collections before importing")
+        }
+        let text = call.str_param("json")?
+        import_collections(app, text)?
+        return collections_topic(app)
+    }
+    if method == "collections.remove" {
+        let id = call.str_param("id")?
+        remove_collection(app, id)
+        return collections_topic(app)
+    }
+    if method == "collections.move" {
+        let from = call.i64_param("from")?
+        let to = call.i64_param("to")?
+        move_collection(app, from, to)
+        return collections_topic(app)
+    }
+    if method == "collections.folder.open" || method == "collections.folder.refresh" {
+        let collection_id = call.str_param("collectionId")?
+        let folder_id = call.str_param("folderId")?
+        open_folder(app, collection_id, folder_id, method == "collections.folder.refresh")
+    }
+    if method == "collections.folder.selectTab" {
+        let index = call.i64_param("index")?
+        select_folder_tab(app, index)
+    }
+    if method == "collections.folder.loadMore" { load_more_folder(app) }
+    folder_json(app)
+}

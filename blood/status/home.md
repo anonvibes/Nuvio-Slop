@@ -25,6 +25,10 @@ caller passes row definitions in and stores what `persist` returns.
 The call that asked runs beside the others and replies when loading is done (Rust answers at once and
 works in the background). Left out: media server results, the `watched` catalog source, and reloading
 search or Discover by itself after an add-on or setting changes.
+`collections_bridge` (2027-01-02, stand-in server only): `collections.snapshot/export/import/validateImport/
+move/remove` and `collections.folder.*`. Left out: the whole collection editor (`collections.editor.*`), TMDB
+sources inside a folder (their tab says they cannot be shown yet) and folder focus-GIF settings.
+
 Also done (2027-01-02, against a stand-in server): `home_repository` (rows, order, hidden and renamed
 rows, banner and banner details) with `home.snapshot` and `home.refresh`.
 

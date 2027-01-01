@@ -72,3 +72,38 @@ test "kids: search and Discover show allowed titles only" {
         assert shown.contains("Good") && !shown.contains("Bad")
     }
 }
+
+const B_COLLECTIONS: str = "[{\"id\":\"a\",\"title\":\"Mine\",\"folders\":[{\"id\":\"f\",\"title\":\"Films\",\"catalogSources\":[{\"addonId\":\"c\",\"type\":\"movie\",\"catalogId\":\"top\"}]}]},{\"id\":\"b\",\"title\":\"Other\",\"folders\":[]}]"
+
+fn collected(app: App, method: str, params: str) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    let value = std.json.Value.parse(params) catch { _ => std.json.Value.Null }
+    let call = nuvio.bridge.Call { id: "8", method: method.clone(), epoch: 1u64, params: move value }
+    let reply = try nuvio.home.collections_handle(app, call)
+    match reply {
+        .Ok(text) => text.clone(),
+        .Err(e) => e.message.clone(),
+    }
+}
+
+test "collections are imported, reordered and a folder opened" {
+    provide { http.Client.Stub(browse_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.PoolTasks } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        app.content.addons.initialize(app.core)
+        let _ = app.content.addons.add_addon(app.core, app.bridge, "https://cat.example/manifest.json")
+        let body = "{\"json\":${std.json.encode(B_COLLECTIONS.clone())}}"
+
+        assert collected(app, "collections.import", body.clone()) == "Confirm replacing collections before importing"
+        let imported = collected(app, "collections.import", "{\"confirmed\":true,\"json\":${std.json.encode(B_COLLECTIONS.clone())}}")
+        assert imported.starts_with("{\"items\":[{\"id\":\"a\"")
+        assert collected(app, "collections.move", "{\"from\":1,\"to\":0}").starts_with("{\"items\":[{\"id\":\"b\"")
+        assert collected(app, "collections.export", "{}").contains("Films")
+
+        let folder = collected(app, "collections.folder.open", "{\"collectionId\":\"a\",\"folderId\":\"f\"}")
+        assert folder.contains("\"collectionTitle\":\"Mine\"")
+        assert folder.contains("\"name\":\"Good\"")
+        assert folder.contains("\"isAllTab\":false")
+        assert !collected(app, "collections.remove", "{\"id\":\"b\"}").contains("Other")
+    }
+}
