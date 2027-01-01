@@ -1,0 +1,336 @@
+namespace nuvio.player_runtime
+
+// Port of session_next_episode.rs: the next-episode card, its threshold and auto play rules, and the stream
+// choice rule. The host looks up the episode (or the shuffle), searches, resolves and switches.
+
+pub const NEXT_EPISODE_HARD_TIMEOUT_MS: u64 = 120000
+pub const NEXT_EPISODE_COUNTDOWN_SECONDS: i32 = 3
+
+@derive(Copy, std.Eq)
+pub enum NextEpisodeDecision { Selected, Waiting, ManualSelection }
+
+/// `NextEpisodeStreamSelectionCoordinator`. While sources load and the delay has not passed, only the preferred
+/// stream (same binge group) is taken; `wants_any_stream` says which of the two the host has to pick.
+pub struct NextEpisodeSelection {
+    pub selection_delay_elapsed: bool = false
+}
+
+pub fn NextEpisodeSelection.wants_any_stream(s: NextEpisodeSelection, is_loading: bool) -> bool {
+    s.selection_delay_elapsed || !is_loading
+}
+
+pub fn next_episode_decision(found: bool, is_loading: bool) -> NextEpisodeDecision {
+    if found { .Selected } else if is_loading { .Waiting } else { .ManualSelection }
+}
+
+/// How the settings shape the choice for the next episode.
+@derive(Copy, std.Eq)
+pub struct NextEpisodePickRules {
+    /// Manual mode still picks by itself (next episode auto play or binge group).
+    pub manual_auto: bool
+    pub binge_only: bool
+    pub mode: nuvio.streams.StreamAutoPlayMode
+}
+
+pub fn next_episode_pick_rules(mode: nuvio.streams.StreamAutoPlayMode, auto_play_next: bool,
+    prefer_binge_group: bool, fallback_enabled: bool) -> NextEpisodePickRules {
+    let manual_auto = mode == .MANUAL && (auto_play_next || prefer_binge_group)
+    NextEpisodePickRules {
+        manual_auto: manual_auto,
+        binge_only: manual_auto && (!auto_play_next || !fallback_enabled) && prefer_binge_group,
+        mode: if manual_auto { .FIRST_STREAM } else { mode },
+    }
+}
+
+/// The episode a card is about.
+pub struct EpisodeCard {
+    pub id: str
+    pub title: str
+    pub season: i32
+    pub episode: i32
+    pub released: Option<str> = .None
+    pub thumbnail: Option<str> = .None
+    pub has_aired: bool = false
+}
+
+fn copy_card(c: EpisodeCard) -> EpisodeCard {
+    EpisodeCard {
+        id: c.id.clone(), title: c.title.clone(), season: c.season, episode: c.episode,
+        released: c.released.clone(), thumbnail: c.thumbnail.clone(), has_aired: c.has_aired,
+    }
+}
+
+/// None for a video without season and episode.
+pub fn episode_card(video: nuvio.content.MetaVideo) -> Option<EpisodeCard> needs { std.sys.Clock } {
+    let .Some(season) = video.season else { return .None }
+    let .Some(episode) = video.episode else { return .None }
+    .Some(EpisodeCard {
+        id: video.id.clone(), title: video.title.clone(), season: season, episode: episode,
+        released: video.released.clone(), thumbnail: video.thumbnail.clone(),
+        has_aired: nuvio.player_runtime.skip.has_episode_aired(video.released),
+    })
+}
+
+pub struct NextEpisodeState {
+    pub info: Option<EpisodeCard> = .None
+    pub card_visible: bool = false
+    pub card_dismissed: bool = false
+    pub automatic: bool = false
+    pub searching: bool = false
+    pub countdown: Option<i32> = .None
+    pub source_name: Option<str> = .None
+    /// The episode the user picked from the list, while its source is being found.
+    pub selected: Option<EpisodeCard> = .None
+    pub preload_triggered: bool = false
+    pub was_ended: bool = false
+    /// The episode the card state belongs to.
+    pub item: Option<str> = .None
+}
+
+/// A source change: cancel auto play (the host drops its job); a new episode also forgets the dismissed card.
+pub fn NextEpisodeState.reset(mut s: NextEpisodeState, video_id: str, season: Option<i32>, episode: Option<i32>) {
+    s.cancel_auto_play()
+    s.was_ended = false
+    let season_text: str = match season { .Some(v) => "$v", .None => "" }
+    let episode_text: str = match episode { .Some(v) => "$v", .None => "" }
+    let item = "$video_id|$season_text|$episode_text"
+    if (s.item.clone() ?? "") == item { return }
+    s.item = .Some(item)
+    s.info = .None
+    s.card_visible = false
+    s.card_dismissed = false
+    s.preload_triggered = false
+}
+
+pub fn NextEpisodeState.set_info(mut s: NextEpisodeState, move info: Option<EpisodeCard>) {
+    let old: str = match s.info { .Some(c) => c.id.clone(), .None => "" }
+    let new_id: str = match info { .Some(c) => c.id.clone(), .None => "" }
+    if old != new_id { s.preload_triggered = false }
+    s.info = info.clone()
+}
+
+pub fn NextEpisodeState.cancel_auto_play(mut s: NextEpisodeState) {
+    s.automatic = false
+    s.searching = false
+    s.selected = .None
+    s.source_name = .None
+    s.countdown = .None
+}
+
+pub fn NextEpisodeState.dismiss_card(mut s: NextEpisodeState) {
+    s.card_dismissed = true
+    s.card_visible = false
+}
+
+/// Whether the card holds this episode, already aired.
+pub fn NextEpisodeState.matches(s: NextEpisodeState, season: i32, episode: i32) -> bool {
+    let .Some(c) = s.info else { return false }
+    c.has_aired && c.season == season && c.episode == episode
+}
+
+/// The Play button of the card.
+pub fn NextEpisodeState.ready_to_play(s: NextEpisodeState) -> bool {
+    let aired = match s.info { .Some(c) => c.has_aired, .None => false }
+    aired && !s.searching && s.countdown.is_none()
+}
+
+pub struct ThresholdInput {
+    pub position_ms: i64
+    pub duration_ms: i64
+    pub is_loading: bool
+    pub is_ended: bool
+    pub initial_seek_applied: bool
+    pub scrubbing: bool
+    pub has_error: bool
+    /// No internet at all.
+    pub offline: bool
+    pub sleep_blocks: bool
+    pub party_control_locked: bool
+    pub still_watching_open: bool
+    pub consecutive_auto_play_count: i32
+    /// The stream list of another episode is open.
+    pub showing_episode_streams: bool
+}
+
+@derive(Copy, std.Eq)
+pub enum NextEpisodeEffect {
+    /// Load the next episode's streams ahead of the card.
+    PreloadSources
+    CancelAutoPlay
+    PublishFields
+    EnterStillWatching
+    PlayNextAutomatically
+    CancelStillWatching
+}
+
+fn preload_due(settings: nuvio.player_settings.PlayerSettingsUiState, input: ThresholdInput,
+    intervals: [nuvio.player_runtime.skip.SkipInterval]) -> bool {
+    let wanted = settings.stream_auto_play_timeout_seconds.to_i64() * 1000i64
+    let lead = std.num.min(std.num.max(wanted, 10000i64), 30000i64)
+    if nuvio.player_runtime.skip.should_show_next_episode_card(input.position_ms + lead, input.duration_ms, intervals,
+        settings.next_episode_threshold_mode, settings.next_episode_threshold_percent,
+        settings.next_episode_threshold_minutes_before_end) { return true }
+    if input.duration_ms > 0i64 && input.duration_ms - input.position_ms <= lead { return true }
+    if nuvio.player_runtime.skip.post_credits_skip_start_ms(intervals, input.duration_ms) is .Some(start) {
+        return input.position_ms + lead >= start
+    }
+    false
+}
+
+/// `isAtNextEpisodeThreshold`, including the source preload it starts ahead of the card.
+fn at_threshold(mut s: NextEpisodeState, settings: nuvio.player_settings.PlayerSettingsUiState, input: ThresholdInput,
+    intervals: [nuvio.player_runtime.skip.SkipInterval], mut out: Vec<NextEpisodeEffect>) -> bool {
+    if input.is_loading || !input.initial_seek_applied || input.scrubbing || input.has_error
+        || nuvio.watch.is_short_placeholder_duration(input.duration_ms) { return false }
+    if settings.preload_next_episode_sources && !input.offline && !s.preload_triggered {
+        let aired = match s.info { .Some(c) => c.has_aired, .None => false }
+        if s.info.is_some() && preload_due(settings, input, intervals) && aired && !input.showing_episode_streams {
+            s.preload_triggered = true
+            out.push(.PreloadSources)
+        }
+    }
+    input.is_ended || nuvio.player_runtime.skip.should_show_next_episode_card(input.position_ms, input.duration_ms,
+        intervals, settings.next_episode_threshold_mode, settings.next_episode_threshold_percent,
+        settings.next_episode_threshold_minutes_before_end)
+}
+
+/// `onNextEpisodeThresholdChanged`, run on every snapshot.
+pub fn NextEpisodeState.on_threshold_changed(mut s: NextEpisodeState,
+    settings: nuvio.player_settings.PlayerSettingsUiState, input: ThresholdInput,
+    intervals: [nuvio.player_runtime.skip.SkipInterval]) -> Vec<NextEpisodeEffect> {
+    let out: Vec<NextEpisodeEffect> = []
+    let has_info = s.info.is_some()
+    let has_aired = match s.info { .Some(c) => c.has_aired, .None => false }
+    // Reaching the end re-arms a dismissed card when auto play is on.
+    let reached_end = input.is_ended && !s.was_ended
+    s.was_ended = input.is_ended
+    let auto_play = settings.stream_auto_play_next_episode_enabled
+    if reached_end && s.card_dismissed && auto_play && has_aired { s.card_dismissed = false }
+    let visible = s.card_visible
+    let should_show = has_info && !s.card_dismissed && at_threshold(mut s, settings, input, intervals, mut out)
+    if s.automatic && (!should_show || !auto_play || input.sleep_blocks) {
+        s.cancel_auto_play()
+        out.push(.CancelAutoPlay)
+        out.push(.PublishFields)
+    }
+    if should_show && !visible {
+        s.card_visible = true
+        out.push(.PublishFields)
+        // Only the party host advances episodes; a sleep timer already stops here.
+        if !input.party_control_locked && !input.sleep_blocks {
+            if should_enter_still_watching_prompt(settings.still_watching_enabled, auto_play, has_aired,
+                input.consecutive_auto_play_count, settings.still_watching_episode_threshold) {
+                out.push(.EnterStillWatching)
+            } else if auto_play && has_aired {
+                out.push(.PlayNextAutomatically)
+            }
+        }
+    } else if !should_show && visible && (!input.still_watching_open || !has_info) {
+        // Loading, scrubbing and errors briefly drop the threshold; an open prompt stays until answered.
+        s.card_visible = false
+        out.push(.CancelStillWatching)
+        out.push(.PublishFields)
+    }
+    out
+}
+
+/// `playPlayerEpisode`: the episode to search for, or None when a search already runs or there is none.
+/// `selected` is an episode the user picked.
+pub fn NextEpisodeState.begin_play(mut s: NextEpisodeState, move selected: Option<EpisodeCard>) -> Option<EpisodeCard> {
+    if s.searching || s.countdown.is_some() { return .None }
+    s.preload_triggered = false
+    if selected is .Some(c) { return .Some(copy_card(c)) }
+    let .Some(c) = s.info else { return .None }
+    if c.has_aired { .Some(copy_card(c)) } else { .None }
+}
+
+/// `playSelectedEpisode`, before `begin_play`.
+pub fn NextEpisodeState.select_episode(mut s: NextEpisodeState, card: EpisodeCard) {
+    s.cancel_auto_play()
+    s.selected = .Some(copy_card(card))
+    s.card_dismissed = true
+}
+
+/// Whether the answer to a search may still be acted on. An automatic play also needs the card to be due.
+pub fn NextEpisodeState.is_current_request(s: NextEpisodeState, same_source: bool, video_id: str, explicit: bool,
+    automatic: bool, auto_play_next_enabled: bool, at_threshold_now: bool) -> bool {
+    if !same_source { return false }
+    if !explicit {
+        let .Some(c) = s.info else { return false }
+        if c.id != video_id { return false }
+    }
+    if !automatic { return true }
+    auto_play_next_enabled && !s.card_dismissed && at_threshold_now
+}
+
+pub fn NextEpisodeState.start_search(mut s: NextEpisodeState) {
+    s.searching = true
+    s.source_name = .None
+    s.countdown = .None
+}
+
+pub fn NextEpisodeState.finish_search(mut s: NextEpisodeState) {
+    s.searching = false
+    s.selected = .None
+}
+
+/// The source the card names while it counts down.
+pub fn NextEpisodeState.set_source_name(mut s: NextEpisodeState, stream_name: Option<str>, addon_name: str) {
+    let name: str = match stream_name {
+        .Some(n) => if n.trim().is_empty() { addon_name.clone() } else { n.clone() },
+        .None => addon_name.clone(),
+    }
+    s.source_name = .Some(name.trim().clone())
+}
+
+/// After switching (or giving up) on a found stream.
+pub fn NextEpisodeState.hide_after_search(mut s: NextEpisodeState) {
+    s.card_visible = false
+    s.countdown = .None
+    s.source_name = .None
+}
+
+fn card_status(s: NextEpisodeState, card: EpisodeCard, still_watching: Option<i32>) -> str {
+    if still_watching is .Some(remaining) { return "Stopping in $remaining" }
+    if !card.has_aired { return "Airs ${card.released.clone() ?? "TBA"}" }
+    if s.searching { return "Finding source…" }
+    let .Some(name) = s.source_name else { return "" }
+    let .Some(seconds) = s.countdown else { return "" }
+    if name.trim().is_empty() { "" } else { "Playing via $name in ${seconds}s…" }
+}
+
+/// The card fields, the still-watching prompt included. `blurred` is the host's answer for the shown
+/// episode: blurring is on and it is neither finished nor watched.
+pub fn NextEpisodeState.publish_fields(s: NextEpisodeState, mut controls: ControlFields, is_series: bool,
+    still_watching: Option<i32>, blurred: bool) {
+    let shown = s.card_visible || s.searching || s.countdown.is_some()
+    let card: Option<EpisodeCard> = if !(is_series && (shown || still_watching.is_some())) {
+        .None
+    } else {
+        match s.selected {
+            .Some(c) => .Some(EpisodeCard { has_aired: true, ..copy_card(c) }),
+            .None => match s.info { .Some(c) => .Some(copy_card(c)), .None => .None },
+        }
+    }
+    let title: str = ""
+    let thumbnail: str = ""
+    let status: str = ""
+    let aired = false
+    let has_card = card.is_some()
+    if card is .Some(c) {
+        title = "S${c.season} E${c.episode} • ${c.title}"
+        thumbnail = c.thumbnail.clone() ?? ""
+        status = card_status(s, c, still_watching)
+        aired = c.has_aired
+    }
+    let playable = match s.info { .Some(c) => c.has_aired, .None => false }
+    controls.set_bool("nextEpisodeVisible", has_card)
+    controls.set_text("nextEpisodeHeaderLabel", if still_watching.is_some() { "Are you still watching?" } else { "Next Episode" })
+    controls.set_text("nextEpisodeTitle", title)
+    controls.set_text("nextEpisodeThumbnail", thumbnail)
+    controls.set_bool("nextEpisodeThumbnailBlurred", has_card && blurred)
+    controls.set_text("nextEpisodeStatus", status)
+    controls.set_text("nextEpisodeActionLabel", if aired { "Play" } else { "Unaired" })
+    controls.set_bool("nextEpisodePlayable", playable)
+    controls.set_text("nextEpisodeExitLabel", if still_watching.is_some() { "Exit" } else { "" })
+}

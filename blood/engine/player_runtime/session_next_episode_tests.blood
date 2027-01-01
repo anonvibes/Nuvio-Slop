@@ -1,0 +1,87 @@
+namespace nuvio.player_runtime
+
+fn card(has_aired: bool) -> EpisodeCard {
+    EpisodeCard { id: "tt1:1:2", title: "Next", season: 1, episode: 2, released: .Some("2001-01-01"), has_aired: has_aired }
+}
+
+fn ending() -> ThresholdInput {
+    ThresholdInput {
+        position_ms: 1499000i64, duration_ms: 1500000i64, is_loading: false, is_ended: true, initial_seek_applied: true,
+        scrubbing: false, has_error: false, offline: false, sleep_blocks: false, party_control_locked: false,
+        still_watching_open: false, consecutive_auto_play_count: 0, showing_episode_streams: false,
+    }
+}
+
+fn has(effects: [NextEpisodeEffect], wanted: NextEpisodeEffect) -> bool {
+    for i in 0..effects.len() {
+        if effects[i] == wanted { return true }
+    }
+    false
+}
+
+test "the selection keeps waiting while the matching source loads" {
+    let s = NextEpisodeSelection {}
+    assert !s.wants_any_stream(true)
+    assert next_episode_decision(false, true) == .Waiting
+    s.selection_delay_elapsed = true
+    assert s.wants_any_stream(true)
+    assert next_episode_decision(false, false) == .ManualSelection
+    assert next_episode_decision(true, true) == .Selected
+}
+
+test "manual mode picks by itself only for auto play or binge groups" {
+    let none = next_episode_pick_rules(.MANUAL, false, false, true)
+    assert !none.manual_auto && none.mode == .MANUAL
+    let binge = next_episode_pick_rules(.MANUAL, false, true, true)
+    assert binge.manual_auto && binge.binge_only && binge.mode == .FIRST_STREAM
+    assert !next_episode_pick_rules(.MANUAL, true, true, true).binge_only
+}
+
+test "the end shows the card once and auto play follows the setting" {
+    let s = NextEpisodeState {}
+    s.set_info(move .Some(card(true)))
+    let settings = nuvio.player_settings.PlayerSettingsUiState { stream_auto_play_next_episode_enabled: true }
+    let effects = s.on_threshold_changed(settings, ending(), [])
+    assert s.card_visible
+    assert has(effects, .PlayNextAutomatically)
+    assert !has(s.on_threshold_changed(settings, ending(), []), .PlayNextAutomatically)
+}
+
+test "a sleep timer shows the card but does not play" {
+    let s = NextEpisodeState {}
+    s.set_info(move .Some(card(true)))
+    let settings = nuvio.player_settings.PlayerSettingsUiState { stream_auto_play_next_episode_enabled: true }
+    let effects = s.on_threshold_changed(settings, ThresholdInput { sleep_blocks: true, ..ending() }, [])
+    assert s.card_visible
+    assert !has(effects, .PlayNextAutomatically)
+}
+
+test "the card text follows the search" {
+    let s = NextEpisodeState {}
+    let controls = ControlFields.new("en")
+    s.set_info(move .Some(card(true)))
+    s.card_visible = true
+    assert s.begin_play(move .None).is_some()
+    s.start_search()
+    s.publish_fields(mut controls, true, .None, false)
+    assert (controls.scalar("nextEpisodeStatus") ?? "") == "\"Finding source…\""
+    assert (controls.scalar("nextEpisodeTitle") ?? "") == "\"S1 E2 • Next\""
+    assert s.begin_play(move .None).is_none()
+    s.finish_search()
+    s.set_source_name(.Some(" Fast "), "Addon")
+    s.countdown = .Some(3)
+    s.publish_fields(mut controls, true, .None, false)
+    assert (controls.scalar("nextEpisodeStatus") ?? "") == "\"Playing via Fast in 3s…\""
+    s.publish_fields(mut controls, true, .Some(5), false)
+    assert (controls.scalar("nextEpisodeHeaderLabel") ?? "") == "\"Are you still watching?\""
+}
+
+test "a dismissed card does not accept an automatic answer" {
+    let s = NextEpisodeState {}
+    s.set_info(move .Some(card(true)))
+    assert s.is_current_request(true, "tt1:1:2", false, true, true, true)
+    s.dismiss_card()
+    assert !s.is_current_request(true, "tt1:1:2", false, true, true, true)
+    assert s.is_current_request(true, "tt1:1:2", false, false, true, true)
+    assert !s.is_current_request(false, "tt1:1:2", false, false, true, true)
+}
