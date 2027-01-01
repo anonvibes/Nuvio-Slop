@@ -1,0 +1,138 @@
+namespace nuvio.social
+
+fn playback(seq: i64, member: str, paused: bool, position_ms: i64, rate: f32, at: i64) -> PartyPlayback {
+    PartyPlayback { seq, member_id: .Some(member.clone()), paused, position_ms, rate, at }
+}
+
+fn playing() -> PartyPlayback {
+    playback(1, "a", false, 10000, 1.0, 1000000)
+}
+
+fn movie() -> PartyMedia {
+    PartyMedia { type_: "movie", meta_id: "tt1", meta_type: "movie" }
+}
+
+fn party_of(member: str, host: str, online: Vec<str>) -> ActiveParty {
+    let presence: Map<str, PartyPresence> = Map.new()
+    for id in online {
+        presence.insert(id.clone(), PartyPresence { member_id: id.clone(), status: .Ready })
+    }
+    let members: Vec<PartyMember> = [
+        PartyMember { id: "a", display_name: "a" },
+        PartyMember { id: "b", display_name: "b" },
+        PartyMember { id: "c", display_name: "c" },
+    ]
+    ActiveParty {
+        id: "party", code: "CODE", member_id: member.clone(), host_member_id: .Some(host.clone()), members, presence,
+        media: movie(), max_members: 3, connected: true, host_only: false, sharing: false,
+    }
+}
+
+fn is_nudge(c: PartyCorrection, faster: bool) -> bool {
+    match c {
+        .Nudge { rate } => if faster { rate > 1.0 } else { rate < 1.0 },
+        _ => false,
+    }
+}
+
+test "the timeline advances with rate unless paused" {
+    assert expected_position_ms(playback(1, "a", false, 10000, 1.5, 1000000), 1002000, 0) == 13000
+    assert expected_position_ms(playback(1, "a", true, 10000, 1.0, 1000000), 1500000, 0) == 10000
+    assert expected_position_ms(playback(1, "a", false, 99000, 1.0, 1000000), 1010000, 100000) == 100000
+    assert expected_position_ms(playing(), 999000, 0) == 10000
+}
+
+test "the higher sequence wins and ties break on member" {
+    assert is_newer(playback(3, "a", false, 1, 1.0, 1), .Some(playback(2, "a", false, 1, 1.0, 1)))
+    assert !is_newer(playback(2, "a", false, 1, 1.0, 1), .Some(playback(3, "a", false, 1, 1.0, 1)))
+    assert is_newer(playback(1, "a", false, 1, 1.0, 1), .None)
+    assert is_newer(playback(4, "bbb", false, 1, 1.0, 1), .Some(playback(4, "aaa", false, 1, 1.0, 1)))
+    assert !is_newer(playback(4, "aaa", false, 1, 1.0, 1), .Some(playback(4, "bbb", false, 1, 1.0, 1)))
+    assert !is_newer(playback(4, "aaa", false, 1, 1.0, 1), .Some(playback(4, "aaa", false, 1, 1.0, 1)))
+}
+
+test "drift is left alone, nudged or sought" {
+    let state = playing()
+    assert correction(10200, 10000, state, false) == .InSync
+    assert is_nudge(correction(10600, 10000, state, false), false)
+    assert is_nudge(correction(9400, 10000, state, false), true)
+    assert is_nudge(correction(10150, 10000, state, true), false)
+    assert correction(10050, 10000, state, true) == .InSync
+    assert correction(4000, 10000, state, false) == .Seek { position_ms: 10000 }
+    let paused = playback(1, "a", true, 10000, 1.0, 1000000)
+    assert correction(10300, 10000, paused, false) == .InSync
+    assert correction(12000, 10000, paused, false) == .Seek { position_ms: 10000 }
+}
+
+test "coordination follows the host then the oldest online member" {
+    assert (coordinator_id(party_of("b", "a", ["a", "b"])) ?? "") == "a"
+    assert (coordinator_id(party_of("c", "a", ["b", "c"])) ?? "") == "b"
+    let host_only = party_of("c", "a", ["b", "c"])
+    host_only.host_only = true
+    assert (coordinator_id(host_only) ?? "") == "a"
+}
+
+test "only the host controls a host only party" {
+    let guest = party_of("b", "a", ["a", "b"])
+    assert guest.can_control()
+    guest.host_only = true
+    assert !guest.can_control()
+    guest.member_id = "a"
+    assert guest.can_control()
+}
+
+test "actions are pause, resume, seek and speed but not drift" {
+    let first = playing()
+    let paused = playback(2, "a", true, 12000, 1.0, 1002000)
+    assert action_of(.Some(playing()), paused) == .Some(.Paused)
+    assert action_of(.Some(paused), playback(2, "a", false, 12000, 1.0, 1002000)) == .Some(.Resumed)
+    assert action_of(.Some(playing()), playback(2, "a", false, 12400, 1.0, 1002000)).is_none()
+    assert action_of(.Some(playing()), playback(2, "a", false, 22000, 1.0, 1002000)) == .Some(.Seeked)
+    assert action_of(.Some(playing()), playback(2, "a", false, 10000, 1.5, 1000500)) == .Some(.Speed)
+    let waiting = playback(2, "a", true, 10000, 1.0, 1000500)
+    waiting.waiting = true
+    assert action_of(.None, playing()).is_none()
+    assert action_of(.Some(playing()), waiting).is_none()
+}
+
+test "waiting ignores other titles, skipped members and members behind" {
+    let key = movie().key()
+    let party = party_of("a", "a", [])
+    party.presence.insert("d", PartyPresence { member_id: "d", status: .Loading, media_key: .Some(key.clone()) })
+    party.presence.insert("b", PartyPresence { member_id: "b", status: .Buffering, media_key: .Some(key.clone()) })
+    party.presence.insert("c", PartyPresence { member_id: "c", status: .Loading, media_key: .Some("movie|tt2||") })
+    party.presence.insert("e", PartyPresence { member_id: "e", status: .Behind, media_key: .Some(key.clone()) })
+    let none: Vec<str> = []
+    let both = waiting_member_ids(party, none)
+    assert both.len() == 2 && both[0] == "b" && both[1] == "d"
+    let skipped: Vec<str> = ["d"]
+    assert waiting_member_ids(party, skipped).len() == 1
+}
+
+test "the clock uses the fastest sample" {
+    let clock = PartyClock {}
+    assert clock.now_ms(0, 77) == 77
+    clock.add_sample(5000000, 0, 400)
+    assert clock.now_ms(400, 0) == 5000200
+    clock.add_sample(5000500, 400, 440)
+    assert clock.now_ms(440, 0) == 5000520
+    clock.add_sample(9999999, 440, 1340)
+    assert clock.now_ms(1340, 0) == 5001420
+}
+
+test "party codes are normalized and formatted" {
+    assert normalize_party_code(" abc-234 ") == "ABC234"
+    assert is_valid_party_code("abc 234")
+    assert !is_valid_party_code("ABC10")
+    assert format_party_code("abc234") == "ABC 234"
+}
+
+test "rewinding, rejoining and the reported gap" {
+    assert own_seek(50000, 60000, false) == .Behind { position_ms: 50000 }
+    assert own_seek(55000, 60000, true) == .Behind { position_ms: 55000 }
+    assert own_seek(59000, 60000, true) == .CatchUp
+    assert own_seek(70000, 60000, false) == .Blocked
+    assert should_rejoin(1500, true) && should_rejoin(-4000, true)
+    assert !should_rejoin(1500, false) && !should_rejoin(10000, true)
+    assert reported_gap_ms(1200) == 5000 && reported_gap_ms(8000) == 10000 && reported_gap_ms(81900) == 80000
+}

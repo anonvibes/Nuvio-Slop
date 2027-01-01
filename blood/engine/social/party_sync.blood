@@ -1,0 +1,178 @@
+namespace nuvio.social
+
+// Port of party_sync.rs (Kotlin PartySync.kt and PartyClock.kt) and the party code rules from
+// party_repository.rs. The clock takes the monotonic and wall times as arguments.
+
+@derive(std.Eq, Copy)
+pub enum PartyCorrection {
+    InSync,
+    Seek { position_ms: i64 },
+    Nudge { rate: f32 },
+}
+
+@derive(std.Eq, Copy)
+pub enum OwnSeek {
+    Behind { position_ms: i64 },
+    CatchUp,
+    Blocked,
+}
+
+pub const NUDGE_START_MS: i64 = 250
+pub const NUDGE_STOP_MS: i64 = 80
+pub const SEEK_THRESHOLD_MS: i64 = 1500
+pub const PAUSED_TOLERANCE_MS: i64 = 500
+pub const NUDGE_FACTOR: f32 = 0.05
+pub const SEEK_NOTICE_MS: i64 = 2000
+pub const REJOIN_GAP_MS: i64 = 2000
+pub const BEHIND_STEP_MS: i64 = 5000
+
+priv fn distance_ms(value: i64) -> i64 {
+    if value < 0 { 0 - value } else { value }
+}
+
+pub fn expected_position_ms(playback: PartyPlayback, now_ms: i64, duration_ms: i64) -> i64 {
+    let position = playback.position_ms
+    if !playback.paused && now_ms > playback.at {
+        let elapsed = now_ms - playback.at
+        position += (elapsed.to_f32() * playback.rate).to_i64()
+    }
+    if position < 0 { position = 0 }
+    if duration_ms > 0 && position > duration_ms { position = duration_ms }
+    position
+}
+
+pub fn is_newer(candidate: PartyPlayback, current: Option<PartyPlayback>) -> bool {
+    let .Some(now) = current else { return true }
+    if candidate.seq != now.seq { return candidate.seq > now.seq }
+    (candidate.member_id ?? "") > (now.member_id ?? "")
+}
+
+pub fn correction(local_position_ms: i64, expected_ms: i64, playback: PartyPlayback, nudging: bool) -> PartyCorrection {
+    let drift = local_position_ms - expected_ms
+    let distance = distance_ms(drift)
+    if playback.paused {
+        if distance > PAUSED_TOLERANCE_MS { return .Seek { position_ms: expected_ms } }
+        return .InSync
+    }
+    let threshold = if nudging { NUDGE_STOP_MS } else { NUDGE_START_MS }
+    if distance > SEEK_THRESHOLD_MS { return .Seek { position_ms: expected_ms } }
+    if distance > threshold {
+        let factor: f32 = if drift > 0 { 1.0 - NUDGE_FACTOR } else { 1.0 + NUDGE_FACTOR }
+        return .Nudge { rate: playback.rate * factor }
+    }
+    .InSync
+}
+
+priv fn is_online(party: ActiveParty, id: str) -> bool {
+    id == party.member_id || party.presence.contains_str(id)
+}
+
+pub fn coordinator_id(party: ActiveParty) -> Option<str> {
+    if party.host_member_id is .Some(host) {
+        if is_online(party, host) { return .Some(host.clone()) }
+    }
+    if party.host_only { return party.host_member_id.clone() }
+    for m in party.members {
+        if is_online(party, m.id) { return .Some(m.id.clone()) }
+    }
+    .Some(party.member_id.clone())
+}
+
+pub fn action_of(previous: Option<PartyPlayback>, next: PartyPlayback) -> Option<PartyAction> {
+    let .Some(before) = previous else { return .None }
+    if before.waiting || next.waiting || before.media_key != next.media_key { return .None }
+    if before.paused != next.paused {
+        let action: PartyAction = if next.paused { .Paused } else { .Resumed }
+        return .Some(action)
+    }
+    let rate_change = before.rate - next.rate
+    if rate_change > 0.01 || rate_change < -0.01 { return .Some(.Speed) }
+    if distance_ms(next.position_ms - expected_position_ms(before, next.at, 0)) > SEEK_NOTICE_MS {
+        return .Some(.Seeked)
+    }
+    .None
+}
+
+pub fn own_seek(target_ms: i64, party_position_ms: i64, behind: bool) -> OwnSeek {
+    if target_ms < party_position_ms - REJOIN_GAP_MS { return .Behind { position_ms: target_ms } }
+    if behind { return .CatchUp }
+    .Blocked
+}
+
+pub fn should_rejoin(gap_ms: i64, playing: bool) -> bool {
+    playing && gap_ms <= REJOIN_GAP_MS
+}
+
+pub fn reported_gap_ms(gap_ms: i64) -> i64 {
+    let gap: i64 = if gap_ms > 0 { gap_ms } else { 0 }
+    let rounded = (gap + BEHIND_STEP_MS / 2) / BEHIND_STEP_MS * BEHIND_STEP_MS
+    if rounded > BEHIND_STEP_MS { rounded } else { BEHIND_STEP_MS }
+}
+
+/// Members on the current title who are still loading, sorted, leaving out the skipped ones.
+pub fn waiting_member_ids(party: ActiveParty, ignored: [str]) -> Vec<str> {
+    let key = party.media.key()
+    let ids: Vec<str> = []
+    for p in party.presence.values_view() {
+        if (p.media_key ?? "") != key { continue }
+        if p.status != .Loading && p.status != .Buffering { continue }
+        let skipped = false
+        for i in 0..ignored.len() {
+            if ignored[i] == p.member_id { skipped = true }
+        }
+        if !skipped { ids.push(p.member_id.clone()) }
+    }
+    ids.sort()
+    ids
+}
+
+/// The server's time, anchored on the sample with the shortest round trip.
+pub struct PartyClock {
+    pub server_ms: Option<i64> = .None,
+    pub mark_ms: i64 = 0,
+    pub best_round_trip_ms: Option<i64> = .None,
+}
+
+/// `mono_ms` is a clock that never jumps; `wall_ms` is used until the first sample.
+pub fn PartyClock.now_ms(c: PartyClock, mono_ms: i64, wall_ms: i64) -> i64 {
+    let .Some(server) = c.server_ms else { return wall_ms }
+    server + (mono_ms - c.mark_ms)
+}
+
+pub fn PartyClock.add_sample(mut c: PartyClock, server_ms: i64, sent_mono_ms: i64, now_mono_ms: i64) {
+    let round_trip = now_mono_ms - sent_mono_ms
+    if c.best_round_trip_ms is .Some(best) {
+        if round_trip > best { return }
+    }
+    c.best_round_trip_ms = .Some(round_trip)
+    c.server_ms = .Some(server_ms + round_trip / 2)
+    c.mark_ms = now_mono_ms
+}
+
+pub const PARTY_CODE_LENGTH: u64 = 6
+const PARTY_CODE_ALPHABET: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+pub fn normalize_party_code(input: str) -> str {
+    let upper = std.text.upper(input)
+    let out = std.bytes.Bytes.new()
+    for c in upper.chars() {
+        let u: u32 = c
+        if u < 128 {
+            for allowed in PARTY_CODE_ALPHABET.chars() {
+                let a: u32 = allowed
+                if a == u { out.push_byte(u.to_u8()) }
+            }
+        }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn is_valid_party_code(input: str) -> bool {
+    normalize_party_code(input).len() == PARTY_CODE_LENGTH
+}
+
+pub fn format_party_code(code: str) -> str {
+    let clean = normalize_party_code(code)
+    if clean.len() != PARTY_CODE_LENGTH { return clean }
+    "${clean[0..3]} ${clean[3..6]}"
+}
