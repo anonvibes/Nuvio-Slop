@@ -1,0 +1,45 @@
+namespace nuvio.debrid
+
+fn api_stub() -> http.ClientStubConfig {
+    http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Post, http.StubMatch.Url("https://api.torbox.app/v1/api/torrents/checkcached?format=object"), 200, "{\"success\":true,\"data\":{\"ABC\":{\"name\":\"n\",\"size\":7}}}"))
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url("https://api.torbox.app/v1/api/torrents/mylist?offset=0&limit=100"), 200, "{\"success\":true,\"data\":[{\"id\":5,\"name\":\"one\"}]}"))
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url("https://api.torbox.app/v1/api/user/me"), 401, "{}"))
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url("https://www.premiumize.me/api/account/info"), 200, "{\"status\":\"Success\"}"))
+}
+
+test "debrid_clients_read_answers" {
+    let config = api_stub()
+    provide { http.Client.Stub(move config) } {
+        let torbox = TorboxApiClient {}
+        let cached = torbox.check_cached("k", ["abc"])?
+        assert cached.status == 200 && cached.is_successful()
+        let size: Option<i64> = match cached.body {
+            .Some(e) => match e.data {
+                .Some(map) => (map.get_cloned("ABC") ?? TorboxCachedItemDto {}).size,
+                .None => .None,
+            },
+            .None => .None,
+        }
+        assert size == .Some(7)
+        let cloud = torbox.list_cloud_torrents("k")?
+        assert cloud.raw_body.is_empty()
+        let count: u64 = match cloud.body {
+            .Some(e) => match e.data {
+                .Some(items) => items.len(),
+                .None => 0,
+            },
+            .None => 0,
+        }
+        assert count == 1
+        assert !torbox.validate_api_key("k")
+        assert PremiumizeApiClient {}.validate_api_key(" k ")
+    }
+}
+
+test "java_string_hashes_match" {
+    assert java_string_hash("") == 0
+    assert java_string_hash("hello") == 99162322
+    assert java_string_hash("magnet:?xt=urn:btih:abc") == java_string_hash("magnet:?xt=urn:btih:abc")
+    assert java_string_hash("polygenelubricants") == -2147483648
+}

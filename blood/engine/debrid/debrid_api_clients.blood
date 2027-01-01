@@ -1,0 +1,344 @@
+namespace nuvio.debrid
+
+// Port of debrid_api_clients.rs. Every call can be pointed at another server with `base_url`
+// (tests use the stub client). A transport failure fails with `nuvio.core.HttpError`.
+
+pub const RESPONSE_MAX_BYTES: u64 = 1048576
+// Keep each page bounded; season packs can contain large file arrays.
+pub const CLOUD_LIST_RESPONSE_MAX_BYTES: u64 = 16777216
+pub const TRUNCATION_SUFFIX: str = "\n...[truncated]"
+priv const API_USER_AGENT: str = "okhttp/4.12.0"
+priv const API_TIMEOUT_MS: u64 = 60000
+
+pub struct DebridApiResponse<T> {
+    pub status: u16,
+    pub body: Option<T>,
+    pub raw_body: str,
+}
+
+pub fn DebridApiResponse.is_successful<T>(r: DebridApiResponse<T>) -> bool { r.status >= 200 && r.status < 300 }
+
+@derive(std.Json)
+pub struct TorboxEnvelopeDto<T> {
+    pub success: Option<bool> = .None,
+    pub data: Option<T> = .None,
+    pub error: Option<str> = .None,
+    pub detail: Option<str> = .None,
+}
+
+priv struct RawReply {
+    status: u16,
+    text: str,
+}
+
+priv fn with_request_headers(move request: http.ClientRequest, headers: [(str, str)]) -> http.ClientRequest fails { nuvio.core.HttpError } {
+    let r = move request
+    for i in 0..headers.len() {
+        let (name, value) = headers[i].clone()
+        try {
+            r = move r.with_header(name, value)?
+        } catch {
+            _ => fail nuvio.core.HttpError.Network { kind: "request" }
+        }
+    }
+    r
+}
+
+priv fn send_raw(method: str, url: str, api_key: Option<str>, body: str, content_type: Option<str>, max_bytes: u64) -> RawReply
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    let encoded = nuvio.content.encode_unsafe_http_url_characters(url)
+    let request: http.ClientRequest = if method == "POST" { http.ClientRequest.post(encoded) } else { http.ClientRequest.get(encoded) }
+    request = move request.with_timeout(http.ClientTimeout { connect_ms: API_TIMEOUT_MS, headers_ms: API_TIMEOUT_MS, total_ms: API_TIMEOUT_MS })
+    request = move request.with_max_response_bytes(max_bytes)
+    let headers: Vec<(str, str)> = [("Accept", "application/json")]
+    if api_key is .Some(key) { headers.push(("Authorization", "Bearer $key")) }
+    if content_type is .Some(kind) { headers.push(("Content-Type", kind.clone())) }
+    headers.push(("User-Agent", API_USER_AGENT))
+    request = with_request_headers(move request, headers)?
+    if method == "POST" { request = move request.with_bytes_body(std.bytes.of_str(body)) }
+    try {
+        let reply = http.Client.execute(request)?
+        RawReply { status: reply.status, text: nuvio.core.lossy_text(reply.body.view_of()) }
+    } catch {
+        e => match e {
+            // An over-long answer reads as a cut-off one, which never decodes.
+            .Response { status, kind, .. } => match kind {
+                .BodyTooLarge { .. } => RawReply { status: status, text: TRUNCATION_SUFFIX },
+                _ => fail nuvio.core.HttpError.Network { kind: "decode" },
+            },
+            .Request { .. } => fail nuvio.core.HttpError.Network { kind: "request" },
+        },
+    }
+}
+
+priv fn decode_body<T: std.Json>(body: str) -> Option<T> {
+    if nuvio.content.is_blank(body) { return .None }
+    let parsed: Result<T, std.json.Bad> = try std.json.decode<T>(body)
+    match move parsed {
+        .Ok(v) => .Some(move v),
+        .Err(_) => .None,
+    }
+}
+
+priv fn api_call<T: std.Json>(method: str, url: str, api_key: Option<str>, body: str, content_type: Option<str>, max_bytes: u64) -> DebridApiResponse<T>
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    let raw = send_raw(method, url, api_key, body, content_type, max_bytes)?
+    let parsed: Option<T> = decode_body<T>(raw.text)
+    DebridApiResponse { status: raw.status, body: move parsed, raw_body: raw.text.clone() }
+}
+
+/// Java `String.hashCode()`.
+pub fn java_string_hash(value: str) -> i32 {
+    let hash: i64 = 0
+    for c in value.chars() {
+        let u: u32 = c
+        if u < 65536 {
+            hash = java_step(hash, u.to_i64())
+        } else {
+            let rest = (u - 65536).to_i64()
+            hash = java_step(hash, 55296 + rest / 1024)
+            hash = java_step(hash, 56320 + rest % 1024)
+        }
+    }
+    if hash >= 2147483648 { (hash - 4294967296).to_i32() } else { hash.to_i32() }
+}
+
+/// One step of the hash, kept as an unsigned 32-bit value.
+priv fn java_step(hash: i64, unit: i64) -> i64 { (hash * 31 + unit) % 4294967296 }
+
+priv fn multipart_form_body(boundary: str, fields: [(str, str)]) -> str {
+    let body = ""
+    for i in 0..fields.len() {
+        let (name, value) = fields[i]
+        body.push("--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n")
+    }
+    body.push("--$boundary--\r\n")
+    body
+}
+
+/// Kotlin `object TorboxApiClient`.
+pub struct TorboxApiClient {
+    pub base_url: str = "https://api.torbox.app",
+}
+
+pub fn TorboxApiClient.start_device_authorization(c: TorboxApiClient, app_name: str) -> DebridApiResponse<TorboxEnvelopeDto<TorboxDeviceAuthorizationDto>>
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    let query = query_string([("app", .Some(app_name.clone()))])
+    api_call<TorboxEnvelopeDto<TorboxDeviceAuthorizationDto>>("GET", "${c.base_url}/v1/api/user/auth/device/start?$query", .None, "", .None, RESPONSE_MAX_BYTES)?
+}
+
+pub fn TorboxApiClient.redeem_device_authorization(c: TorboxApiClient, device_code: str) -> DebridApiResponse<TorboxEnvelopeDto<TorboxDeviceTokenDto>>
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    let body = std.json.encode(TorboxDeviceTokenRequestDto { device_code: device_code.clone() })
+    api_call<TorboxEnvelopeDto<TorboxDeviceTokenDto>>("POST", "${c.base_url}/v1/api/user/auth/device/token", .None, body, .Some("application/json"), RESPONSE_MAX_BYTES)?
+}
+
+/// Kotlin throws when the server cannot be reached; here that reads as "not valid".
+pub fn TorboxApiClient.validate_api_key(c: TorboxApiClient, api_key: str) -> bool needs { http.Client } {
+    let key = nuvio.content.uni_trim(api_key)
+    try {
+        let raw = send_raw("GET", "${c.base_url}/v1/api/user/me", .Some(key.clone()), "", .None, RESPONSE_MAX_BYTES)?
+        raw.status >= 200 && raw.status < 300
+    } catch {
+        _ => false
+    }
+}
+
+pub fn TorboxApiClient.check_cached(c: TorboxApiClient, api_key: str, hashes: [str]) -> DebridApiResponse<TorboxEnvelopeDto<std.BTreeMap<str, TorboxCachedItemDto>>>
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    let list: Vec<str> = []
+    for i in 0..hashes.len() {
+        list.push(hashes[i].clone())
+    }
+    let body = std.json.encode(TorboxCheckCachedRequestDto { hashes: move list })
+    api_call<TorboxEnvelopeDto<std.BTreeMap<str, TorboxCachedItemDto>>>("POST", "${c.base_url}/v1/api/torrents/checkcached?format=object", .Some(api_key.clone()), body, .Some("application/json"), RESPONSE_MAX_BYTES)?
+}
+
+pub fn TorboxApiClient.create_torrent(c: TorboxApiClient, api_key: str, magnet: str) -> DebridApiResponse<TorboxEnvelopeDto<TorboxCreateTorrentDataDto>>
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    let hash = java_string_hash(magnet).to_i64()
+    let unsigned = if hash < 0 { hash + 4294967296 } else { hash }
+    let boundary = "NuvioDebrid$unsigned"
+    let body = multipart_form_body(boundary, [("magnet", magnet.clone()), ("add_only_if_cached", "true"), ("allow_zip", "false")])
+    let content_type = "multipart/form-data; boundary=$boundary"
+    api_call<TorboxEnvelopeDto<TorboxCreateTorrentDataDto>>("POST", "${c.base_url}/v1/api/torrents/createtorrent", .Some(api_key.clone()), body, .Some(content_type), RESPONSE_MAX_BYTES)?
+}
+
+pub fn TorboxApiClient.get_torrent(c: TorboxApiClient, api_key: str, id: i32) -> DebridApiResponse<TorboxEnvelopeDto<TorboxTorrentDataDto>>
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    let query = query_string([("id", .Some("$id")), ("bypass_cache", .Some("true"))])
+    api_call<TorboxEnvelopeDto<TorboxTorrentDataDto>>("GET", "${c.base_url}/v1/api/torrents/mylist?$query", .Some(api_key.clone()), "", .None, RESPONSE_MAX_BYTES)?
+}
+
+pub fn TorboxApiClient.list_cloud_torrents(c: TorboxApiClient, api_key: str) -> DebridApiResponse<TorboxEnvelopeDto<Vec<TorboxCloudItemDto>>>
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    c.list_cloud_items(api_key, "torrents")?
+}
+
+pub fn TorboxApiClient.list_cloud_usenet(c: TorboxApiClient, api_key: str) -> DebridApiResponse<TorboxEnvelopeDto<Vec<TorboxCloudItemDto>>>
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    c.list_cloud_items(api_key, "usenet")?
+}
+
+pub fn TorboxApiClient.list_cloud_web_downloads(c: TorboxApiClient, api_key: str) -> DebridApiResponse<TorboxEnvelopeDto<Vec<TorboxCloudItemDto>>>
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    c.list_cloud_items(api_key, "webdl")?
+}
+
+priv fn cloud_item_too_large() -> () fails { nuvio.core.HttpError } {
+    // "Torbox cloud item exceeds the response size limit."
+    fail nuvio.core.HttpError.Network { kind: "decode" }
+}
+
+/// Reads every page; a page that is too long is asked for again with half as many items.
+priv fn TorboxApiClient.list_cloud_items(c: TorboxApiClient, api_key: str, kind: str) -> DebridApiResponse<TorboxEnvelopeDto<Vec<TorboxCloudItemDto>>>
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    let items: Vec<TorboxCloudItemDto> = []
+    let offset: u64 = 0
+    let limit: u64 = 100
+    loop {
+        let url = "${c.base_url}/v1/api/$kind/mylist?offset=$offset&limit=$limit"
+        let response = api_call<TorboxEnvelopeDto<Vec<TorboxCloudItemDto>>>("GET", url, .Some(api_key.clone()), "", .None, CLOUD_LIST_RESPONSE_MAX_BYTES)?
+        // Retry only a locally truncated response, never an API or decoding error.
+        if response.is_successful() && response.raw_body.ends_with(TRUNCATION_SUFFIX) {
+            if limit <= 1 { cloud_item_too_large()? }
+            limit = limit / 2
+            continue
+        }
+        if !response.is_successful() { return response }
+        let .Some(envelope) = response.body else { return response }
+        if envelope.success == .Some(false) { return response }
+        let size: u64 = 0
+        if envelope.data is .Some(page) {
+            size = page.len()
+            for i in 0..page.len() {
+                items.push(page[i].clone())
+            }
+        }
+        offset += size
+        if size < limit {
+            return DebridApiResponse {
+                status: response.status,
+                body: .Some(TorboxEnvelopeDto { success: envelope.success, data: .Some(move items), error: envelope.error.clone(), detail: envelope.detail.clone() }),
+                raw_body: "",
+            }
+        }
+    }
+}
+
+pub fn TorboxApiClient.request_download_link(c: TorboxApiClient, api_key: str, torrent_id: i32, file_id: Option<i32>) -> DebridApiResponse<TorboxEnvelopeDto<str>>
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    let file: Option<str> = match file_id {
+        .Some(id) => .Some("$id"),
+        .None => .None,
+    }
+    c.request_dl(api_key, "torrents", "torrent_id", "$torrent_id", file)?
+}
+
+pub fn TorboxApiClient.request_cloud_torrent_download_link(c: TorboxApiClient, api_key: str, torrent_id: str, file_id: str) -> DebridApiResponse<TorboxEnvelopeDto<str>>
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    c.request_dl(api_key, "torrents", "torrent_id", torrent_id, .Some(file_id.clone()))?
+}
+
+pub fn TorboxApiClient.request_cloud_usenet_download_link(c: TorboxApiClient, api_key: str, usenet_id: str, file_id: str) -> DebridApiResponse<TorboxEnvelopeDto<str>>
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    c.request_dl(api_key, "usenet", "usenet_id", usenet_id, .Some(file_id.clone()))?
+}
+
+pub fn TorboxApiClient.request_cloud_web_download_link(c: TorboxApiClient, api_key: str, web_id: str, file_id: str) -> DebridApiResponse<TorboxEnvelopeDto<str>>
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    c.request_dl(api_key, "webdl", "web_id", web_id, .Some(file_id.clone()))?
+}
+
+priv fn TorboxApiClient.request_dl(c: TorboxApiClient, api_key: str, kind: str, id_name: str, id: str, file_id: Option<str>) -> DebridApiResponse<TorboxEnvelopeDto<str>>
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    let query = query_string([
+        ("token", .Some(api_key.clone())),
+        (id_name.clone(), .Some(id.clone())),
+        ("file_id", file_id.clone()),
+        ("zip_link", .Some("false")),
+        ("redirect", .Some("false")),
+        ("append_name", .Some("false")),
+    ])
+    api_call<TorboxEnvelopeDto<str>>("GET", "${c.base_url}/v1/api/$kind/requestdl?$query", .Some(api_key.clone()), "", .None, RESPONSE_MAX_BYTES)?
+}
+
+/// Kotlin `object PremiumizeApiClient`.
+pub struct PremiumizeApiClient {
+    pub base_url: str = "https://www.premiumize.me",
+}
+
+priv fn form_body(fields: [(str, str)]) -> str {
+    let parts: Vec<str> = []
+    for i in 0..fields.len() {
+        let (key, value) = fields[i]
+        let k = encode_form_value(key)
+        let v = encode_form_value(value)
+        parts.push("$k=$v")
+    }
+    std.text.join(parts, "&")
+}
+
+priv fn PremiumizeApiClient.form<T: std.Json>(c: PremiumizeApiClient, path: str, api_key: Option<str>, fields: [(str, str)]) -> DebridApiResponse<T>
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    api_call<T>("POST", "${c.base_url}$path", api_key, form_body(fields), .Some("application/x-www-form-urlencoded"), RESPONSE_MAX_BYTES)?
+}
+
+priv fn PremiumizeApiClient.fetch<T: std.Json>(c: PremiumizeApiClient, path: str, api_key: str) -> DebridApiResponse<T>
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    api_call<T>("GET", "${c.base_url}$path", .Some(api_key.clone()), "", .None, RESPONSE_MAX_BYTES)?
+}
+
+/// Kotlin throws when the server cannot be reached; here that reads as "not valid".
+pub fn PremiumizeApiClient.validate_api_key(c: PremiumizeApiClient, api_key: str) -> bool needs { http.Client } {
+    try {
+        let response = c.account_info(nuvio.content.uni_trim(api_key))?
+        let status: str = match response.body {
+            .Some(b) => b.status.clone() ?? "",
+            .None => "",
+        }
+        response.is_successful() && std.text.eq_ignore_ascii_case(status, "success")
+    } catch {
+        _ => false
+    }
+}
+
+pub fn PremiumizeApiClient.start_device_authorization(c: PremiumizeApiClient, client_id: str) -> DebridApiResponse<PremiumizeDeviceAuthorizationDto>
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    c.form<PremiumizeDeviceAuthorizationDto>("/token", .None, [("response_type", "device_code"), ("client_id", client_id.clone())])?
+}
+
+pub fn PremiumizeApiClient.redeem_device_authorization(c: PremiumizeApiClient, client_id: str, device_code: str) -> DebridApiResponse<PremiumizeDeviceTokenDto>
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    c.form<PremiumizeDeviceTokenDto>("/token", .None, [("grant_type", "device_code"), ("code", device_code.clone()), ("client_id", client_id.clone())])?
+}
+
+pub fn PremiumizeApiClient.account_info(c: PremiumizeApiClient, api_key: str) -> DebridApiResponse<PremiumizeAccountInfoDto>
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    c.fetch<PremiumizeAccountInfoDto>("/api/account/info", api_key)?
+}
+
+pub fn PremiumizeApiClient.list_all_items(c: PremiumizeApiClient, api_key: str) -> DebridApiResponse<PremiumizeItemListAllDto>
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    c.fetch<PremiumizeItemListAllDto>("/api/item/listall", api_key)?
+}
+
+pub fn PremiumizeApiClient.item_details(c: PremiumizeApiClient, api_key: str, id: str) -> DebridApiResponse<PremiumizeItemDetailsDto>
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    let query = query_string([("id", .Some(id.clone()))])
+    c.fetch<PremiumizeItemDetailsDto>("/api/item/details?$query", api_key)?
+}
+
+pub fn PremiumizeApiClient.direct_download(c: PremiumizeApiClient, api_key: str, source: str) -> DebridApiResponse<PremiumizeDirectDownloadDto>
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    c.form<PremiumizeDirectDownloadDto>("/api/transfer/directdl", .Some(api_key.clone()), [("src", source.clone())])?
+}
+
+pub fn PremiumizeApiClient.check_cache(c: PremiumizeApiClient, api_key: str, items: [str]) -> DebridApiResponse<PremiumizeCacheCheckDto>
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    let fields: Vec<(str, str)> = []
+    for i in 0..items.len() {
+        fields.push(("items[]", items[i].clone()))
+    }
+    c.form<PremiumizeCacheCheckDto>("/api/cache/check", .Some(api_key.clone()), fields)?
+}
