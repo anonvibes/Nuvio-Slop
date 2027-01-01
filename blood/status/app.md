@@ -25,7 +25,9 @@ calendar, downloads and the download filter.
 - Real window (posted mouse and key messages, not a hand on the mouse): sign-in typing and refusal, Tab, Left/Right, Up/Down, Escape, wheel, resizing, create and delete a profile, PIN keypad, Play, Stop.
 - Playing: only a local test file from a stand-in add-on, with `NUVIO_PLAYER_BRIDGE_DIR` pointing at the player's DLLs.
 - Never run with a real account, so a successful sign-in, a PIN that saves or unlocks, and "Forgot PIN" are untried (the engine refuses PINs without an account).
-- People pages need a TMDB key: only the layout was checked, with made-up facts. The trailer row was never seen with data, and opening a trailer was not tried.
+- People pages need a TMDB key: only the layout was checked, with made-up facts. The trailer row was seen with data; opening a trailer was not tried.
+- Closing the player with its own X was not tried (the app may stay on "Playing"). Arrow keys do nothing
+  inside dialogs. The "too many PIN attempts" wait is not shown.
 
 ## Not checked: settings and the extra pages
 - Looked at as pictures only; no button, switch, list or text field on them was used in a real window.
