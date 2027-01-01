@@ -29,3 +29,15 @@ pub struct ProgressDeltaEvent {
     pub duration: i64 = 0,
     pub last_watched: i64 = 0,
 }
+
+@derive(Eq, Show, std.Json)
+pub struct WatchedDeltaEvent {
+    pub event_id: i64,
+    pub operation: str,
+    pub content_id: str,
+    pub content_type: str,
+    pub title: str = "",
+    pub season: Option<i32> = .None,
+    pub episode: Option<i32> = .None,
+    pub watched_at: i64 = 0,
+}

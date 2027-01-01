@@ -1,0 +1,188 @@
+namespace nuvio.watch
+
+// The merge rules of engine-rs/src/watch/watched_repository.rs. The repository service (storage,
+// sync, providers) is not ported (blood/status/watch.md). Sets of keys are sorted lists.
+
+pub fn watched_key_of(item: WatchedItem) -> str {
+    watched_item_key(item.type_, item.id, item.season, item.episode)
+}
+
+// Insertion ordered: replacing a key keeps its place.
+pub fn ordered_watched_items(items: [WatchedItem]) -> Map<str, WatchedItem> {
+    let map: Map<str, WatchedItem> = Map.new()
+    for item in items {
+        map.insert(watched_key_of(item), item.normalized_marked_at())
+    }
+    map
+}
+
+pub fn watched_item_list(items: Map<str, WatchedItem>) -> Vec<WatchedItem> {
+    let out: Vec<WatchedItem> = []
+    let keys = items.keys_view()
+    for k in keys {
+        if items.lookup(k) is .Some(v) {
+            out.push(v.clone())
+        }
+    }
+    out
+}
+
+pub struct WatchedMerge {
+    pub items: Map<str, WatchedItem>,
+    // Local marks the server has not confirmed.
+    pub dirty_keys: Vec<str>,
+}
+
+pub fn merge_watched_snapshot(
+    server_items: [WatchedItem],
+    local_items: [WatchedItem],
+    dirty_keys: [str],
+    acknowledge_dirty_by_presence: bool,
+) -> WatchedMerge {
+    let remote = ordered_watched_items(server_items)
+    let local = ordered_watched_items(local_items)
+    let remaining: Vec<str> = []
+    for key in dirty_keys {
+        let .Some(local_item) = local.lookup(key) else {
+            continue
+        }
+        let mine = local_item.clone()
+        let remote_at: Option<i64> = match remote.lookup(key) {
+            .Some(r) => .Some(r.marked_at_epoch_ms),
+            .None => .None,
+        }
+        if remote_at is .Some(at) && (acknowledge_dirty_by_presence || at >= mine.marked_at_epoch_ms) {
+            continue
+        }
+        remote.insert(key.clone(), move mine)
+        remaining.push(key.clone())
+    }
+    .{ items: remote, dirty_keys: remaining }
+}
+
+// The keys still unsent after `pushed_items` reached the server. Server titles are never uploaded to
+// Nuvio Sync, so they stay unsent and a full pull keeps them.
+pub fn acknowledge_successful_watched_push(
+    current_items: Map<str, WatchedItem>,
+    dirty_keys: [str],
+    pushed_items: [WatchedItem],
+) -> Vec<str> {
+    let remaining: Vec<str> = []
+    for key in dirty_keys {
+        remaining.push(key.clone())
+    }
+    for item in pushed_items {
+        if nuvio.servers.ServerItemRef.is_server_id(.Some(item.id.clone())) {
+            continue
+        }
+        let pushed = item.normalized_marked_at()
+        let key = watched_key_of(pushed)
+        let newer = match current_items.lookup(key) {
+            .Some(c) => c.normalized_marked_at().marked_at_epoch_ms > pushed.marked_at_epoch_ms,
+            .None => false,
+        }
+        if !newer {
+            remaining.retain { k => k != key }
+        }
+    }
+    remaining
+}
+
+pub fn extra_watched_keys_changed(previous: Option<Vec<str>>, current: [str]) -> bool {
+    match previous {
+        .None => current.len() != 0,
+        .Some(p) => {
+            if p.len() != current.len() {
+                return true
+            }
+            for i in 0..current.len() {
+                if p[i] != current[i] {
+                    return true
+                }
+            }
+            false
+        }
+    }
+}
+
+fn delete_types_compatible(remote_type: str, local_type: str) -> bool {
+    std.text.lower(remote_type) == std.text.lower(local_type)
+        || (is_series_like_watching_content_type(remote_type)
+            && is_series_like_watching_content_type(local_type))
+}
+
+// What a server change stream applies to.
+pub struct WatchedDeltaState {
+    pub items: Map<str, WatchedItem> = [],
+    pub dirty_keys: Vec<str> = [],
+    // Unmarks Nuvio Sync has not confirmed, stamped with the time of removal.
+    pub pending_deletes: Map<str, WatchedItem> = [],
+}
+
+// True for a server row this device unmarked afterwards. A newer mark from elsewhere cancels the unmark.
+pub fn WatchedDeltaState.is_pending_delete(mut s: WatchedDeltaState, key: str, marked_at_epoch_ms: i64) -> bool {
+    let removed_at: i64 = match s.pending_deletes.lookup(key) {
+        .Some(r) => r.marked_at_epoch_ms,
+        .None => {
+            return false
+        }
+    }
+    if normalize_watched_marked_at_epoch_ms(marked_at_epoch_ms) <= removed_at {
+        return true
+    }
+    let _ = s.pending_deletes.shift_remove(key.clone())
+    false
+}
+
+// The stored key a delete event means: the exact one, else the same title and episode under a
+// compatible type.
+fn WatchedDeltaState.delete_target(s: WatchedDeltaState, key: str, event: WatchedDeltaEvent) -> Option<str> {
+    if s.items.contains(key) {
+        return .Some(key.clone())
+    }
+    let keys = s.items.keys_view()
+    for k in keys {
+        if s.items.lookup(k) is .Some(item)
+            && item.id == event.content_id
+            && delete_types_compatible(event.content_type, item.type_)
+            && item.season == event.season
+            && item.episode == event.episode {
+            return .Some(k.clone())
+        }
+    }
+    .None
+}
+
+pub fn WatchedDeltaState.apply_delta_events(mut s: WatchedDeltaState, events: [WatchedDeltaEvent]) {
+    for event in events {
+        let key = watched_item_key(event.content_type, event.content_id, event.season, event.episode)
+        let operation = std.text.lower(event.operation)
+        if operation == "upsert" {
+            if s.is_pending_delete(key, event.watched_at) {
+                continue
+            }
+            let remote = WatchedItem {
+                id: event.content_id.clone(),
+                type_: event.content_type.clone(),
+                name: event.title.clone(),
+                season: event.season,
+                episode: event.episode,
+                marked_at_epoch_ms: normalize_watched_marked_at_epoch_ms(event.watched_at),
+            }
+            let dirty = s.dirty_keys.contains(key)
+            let local_newer = match s.items.lookup(key) {
+                .Some(l) => remote.marked_at_epoch_ms < l.normalized_marked_at().marked_at_epoch_ms,
+                .None => false,
+            }
+            if dirty && local_newer {
+                continue
+            }
+            s.dirty_keys.retain { k => k != key }
+            s.items.insert(move key, move remote)
+        } else if operation == "delete" {
+            if s.delete_target(key, event) is .Some(matching) && !s.dirty_keys.contains(matching) {
+                let _ = s.items.shift_remove(matching.clone())
+            }
+        }
+    }
+}

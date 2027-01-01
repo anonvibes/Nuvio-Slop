@@ -1,0 +1,81 @@
+namespace nuvio.watch
+
+fn watched_movie(id: str, marked_at: i64) -> WatchedItem {
+    .{ id: id.clone(), type_: "movie", name: id.clone(), marked_at_epoch_ms: marked_at }
+}
+
+test "item keys are type aware, trimmed and carry the episode" {
+    assert watched_item_key("movie", "tt1", .None, .None) == "movie:tt1:-1:-1"
+    assert watched_item_key(" series ", " abc ", .None, .None) == "series:abc:-1:-1"
+    assert watched_item_key("series", "show", .Some(2), .Some(5)) == "series:show:2:5"
+}
+
+test "a snapshot drops clean local rows and keeps pending ones" {
+    let local = watched_movie("pending", 1000)
+    let none: Vec<str> = []
+    let dropped = merge_watched_snapshot([], [local.clone()], none, false)
+    assert dropped.items.len() == 0 && dropped.dirty_keys.is_empty()
+
+    let kept = merge_watched_snapshot([], [local.clone()], [watched_key_of(local)], false)
+    assert watched_item_list(kept.items) == [local.clone()]
+    assert kept.dirty_keys == [watched_key_of(local)]
+}
+
+test "a snapshot acknowledges only equal or newer remote rows" {
+    let acknowledged = watched_movie("acknowledged", 1000)
+    let pending = watched_movie("still-pending", 2000)
+    let remote = acknowledged.clone()
+    remote.name = "server copy"
+    let merged = merge_watched_snapshot([remote.clone()], [acknowledged.clone(), pending.clone()],
+        [watched_key_of(acknowledged), watched_key_of(pending)], false)
+    assert watched_item_list(merged.items) == [remote.normalized_marked_at(), pending.normalized_marked_at()]
+    assert merged.dirty_keys == [watched_key_of(pending)]
+}
+
+test "a provider snapshot acknowledges a pending mark by presence" {
+    let local = watched_movie("pending", 1999)
+    let remote = watched_movie("pending", 1000)
+    let merged = merge_watched_snapshot([remote.clone()], [local.clone()], [watched_key_of(local)], true)
+    assert watched_item_list(merged.items) == [remote.normalized_marked_at()]
+    assert merged.dirty_keys.is_empty()
+}
+
+test "a push acknowledges only what it sent and never server titles" {
+    let pushed = watched_movie("pushed", 1000)
+    let pending = watched_movie("pending", 2000)
+    let current = ordered_watched_items([pushed.clone(), pending.clone()])
+    let remaining = acknowledge_successful_watched_push(
+        current, [watched_key_of(pushed), watched_key_of(pending)], [pushed.clone()])
+    assert remaining == [watched_key_of(pending)]
+
+    let server = watched_movie("srv1:private", 1000)
+    let held = ordered_watched_items([server.clone()])
+    assert acknowledge_successful_watched_push(held, [watched_key_of(server)], [server.clone()])
+        == [watched_key_of(server)]
+}
+
+test "provider extra keys trigger a refresh only when they differ" {
+    let none: Vec<str> = []
+    assert !extra_watched_keys_changed(.None, none)
+    assert extra_watched_keys_changed(.None, ["series:tt1:-1:-1"])
+    assert extra_watched_keys_changed(.Some(["series:tt1:-1:-1"]), ["series:tt2:-1:-1"])
+}
+
+test "delta deletes match compatible types and spare unsent marks" {
+    let state = WatchedDeltaState {}
+    state.apply_delta_events([WatchedDeltaEvent {
+        event_id: 1, operation: "upsert", content_id: "tt1", content_type: "series", title: "Show",
+        season: .Some(1), episode: .Some(2), watched_at: 1700000000000,
+    }])
+    assert state.items.len() == 1
+    let delete = WatchedDeltaEvent {
+        event_id: 2, operation: "DELETE", content_id: "tt1", content_type: "tv",
+        season: .Some(1), episode: .Some(2),
+    }
+    state.dirty_keys.push("series:tt1:1:2")
+    state.apply_delta_events([delete.clone()])
+    assert state.items.len() == 1
+    state.dirty_keys.clear()
+    state.apply_delta_events([delete])
+    assert state.items.len() == 0
+}
