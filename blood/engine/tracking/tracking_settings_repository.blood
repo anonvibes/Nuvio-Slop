@@ -1,0 +1,94 @@
+namespace nuvio.tracking
+
+// Port of `TrackingSettingsRepository` (tracking_settings.rs). The saved record is read on each use
+// instead of being held; the caller passes the active profile id.
+
+pub struct TrackingSettingsValues {
+    pub watch_progress_source: WatchProgressSource = .NuvioSync,
+    /// "LOCAL", "SIMKL" or "MDBLIST".
+    pub library_source_mode: str = "LOCAL",
+    pub more_like_this_source: MoreLikeThisSourcePreference = .Tmdb,
+    pub simkl_anime_id_preference: nuvio.tracking.simkl.SimklAnimeIdPreference = .Imdb,
+    pub rating_source: Option<TrackingProviderId> = .None,
+}
+
+pub enum TrackingSettingChange {
+    WatchProgress { source: WatchProgressSource },
+    Library { mode: str },
+    MoreLikeThis { source: MoreLikeThisSourcePreference },
+    AnimeId { preference: nuvio.tracking.simkl.SimklAnimeIdPreference },
+    Rating { source: Option<TrackingProviderId> },
+}
+
+fn library_mode_name(value: Option<str>) -> str {
+    let .Some(v) = value else { return "LOCAL" }
+    match v {
+        "SIMKL" => "SIMKL",
+        "MDBLIST" => "MDBLIST",
+        _ => "LOCAL",
+    }
+}
+
+fn stored_settings(storage: nuvio.core.Storage, profile_id: i32) -> StoredTrackingSettings needs { std.sys.Fs } {
+    let payload: str = load_tracking_settings_payload(storage, profile_id) ?? ""
+    parse_stored_tracking_settings(payload) ?? StoredTrackingSettings {}
+}
+
+fn values_of(stored: StoredTrackingSettings) -> TrackingSettingsValues {
+    TrackingSettingsValues {
+        watch_progress_source: watch_progress_source_from_storage(stored.watch_progress_source),
+        library_source_mode: library_mode_name(stored.library_source_mode),
+        more_like_this_source: more_like_this_source_from_storage(stored.more_like_this_source),
+        simkl_anime_id_preference: nuvio.tracking.simkl.simkl_anime_id_preference_from_storage(stored.simkl_anime_id_preference),
+        rating_source: tracking_provider_id_from_storage(stored.rating_source),
+    }
+}
+
+pub fn load_tracking_settings(storage: nuvio.core.Storage, profile_id: i32) -> TrackingSettingsValues needs { std.sys.Fs } {
+    values_of(stored_settings(storage, profile_id))
+}
+
+/// Writes one changed setting; an unchanged one writes nothing.
+pub fn change_tracking_setting(storage: nuvio.core.Storage, profile_id: i32, change: TrackingSettingChange)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let stored = stored_settings(storage, profile_id)
+    let next = values_of(stored)
+    let retired_watch = retired_tracking_source(stored.watch_progress_source)
+    let retired_library = retired_tracking_source(stored.library_source_mode)
+    let retired_more = retired_tracking_source(stored.more_like_this_source)
+    match change {
+        .WatchProgress { source } => {
+            if next.watch_progress_source == source { return }
+            next.watch_progress_source = source
+            retired_watch = .None
+        },
+        .Library { mode } => {
+            if next.library_source_mode == mode { return }
+            next.library_source_mode = mode.clone()
+            retired_library = .None
+        },
+        .MoreLikeThis { source } => {
+            if next.more_like_this_source == source { return }
+            next.more_like_this_source = source
+            retired_more = .None
+        },
+        .AnimeId { preference } => {
+            if next.simkl_anime_id_preference == preference { return }
+            next.simkl_anime_id_preference = preference
+        },
+        .Rating { source } => {
+            if next.rating_source == source { return }
+            next.rating_source = source
+        },
+    }
+    let rating: Option<str> = match next.rating_source { .Some(p) => .Some(p.storage_id()), .None => .None }
+    let written = StoredTrackingSettings {
+        watch_progress_source: tracking_source_to_store(retired_watch, next.watch_progress_source.name()),
+        continue_watching_days_cap: stored.continue_watching_days_cap,
+        library_source_mode: tracking_source_to_store(retired_library, next.library_source_mode),
+        more_like_this_source: tracking_source_to_store(retired_more, next.more_like_this_source.name()),
+        simkl_anime_id_preference: .Some(next.simkl_anime_id_preference.name()),
+        rating_source: move rating,
+    }
+    save_tracking_settings_payload(storage, profile_id, std.json.encode(written))
+}

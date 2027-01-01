@@ -63,7 +63,10 @@ fn run_job(app: nuvio.App, q: Queues, move job: Job)
             let _ = q.done.try_send(Done.Reply { conn, reply: move reply })
         },
         .Snapshots { conn } => send_snapshots(app, q, conn),
-        .Refresh => app.core.supabase.refresh_if_due(),
+        .Refresh => {
+            app.core.supabase.refresh_if_due()
+            nuvio.tracking.tick(app)
+        },
         .Get { conn, path, query } => {
             let reply = nuvio.http_get(app, path, query) ?? HttpReply.empty(404u16)
             let _ = q.done.try_send(Done.Reply { conn, reply: move reply })

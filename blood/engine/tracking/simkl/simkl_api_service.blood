@@ -76,7 +76,7 @@ fn transmit(request: SimklApiRequest, url: str, mut headers: Vec<SimklHeader>) -
 }
 
 pub fn SimklApiClient.execute(mut c: SimklApiClient, request: SimklApiRequest, access_token: Option<str>) -> SimklApiResponse
-    needs { http.Client, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { SimklApiException } {
+    needs { http.Client, std.sys.Clock, std.sys.Random } fails { SimklApiException } {
     let token: Option<str> = .None
     if request.requires_authentication {
         if !has_text(access_token) {
@@ -103,9 +103,6 @@ pub fn SimklApiClient.execute(mut c: SimklApiClient, request: SimklApiRequest, a
             if attempt == max_attempts - 1 { fail transport_failure() }
             sleep_ms(retry_delay_ms(attempt, .None, jitter_ms()))
             continue
-        }
-        if request.method == SimklHttpMethod.Get && request.path.starts_with("/sync/") {
-            nuvio.core.log_line("SimklSync", simkl_sync_response_log_message(request, response, attempt + 1))
         }
         let locked: bool = if simkl_error_code(response.body) is .Some(code) { code == "rate_limit" } else { false }
         if request.retry_policy == SimklRetryPolicy.SyncWrite && response.status == 400 && !sync_write_lock_retried && locked && attempt < max_attempts - 1 {

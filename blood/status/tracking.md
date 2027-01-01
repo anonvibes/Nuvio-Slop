@@ -4,21 +4,32 @@ Done: the types and rules of `tracking/` and `tracking/simkl/`, with their Rust 
 inputs exist. Services: the Simkl request sender, a whole Simkl sync, and the saved files
 (sign-in, sync snapshot, tracking settings). The caller passes the profile id and access token.
 
-Not ported (needs other areas or core):
-- Repositories with live state: Simkl auth (PIN sign-in, polling, disconnect), sync (refresh, commits),
-  tracking settings, ratings, mutation, related titles (fetch and cache). Needs the active profile id
-  (account), the Simkl client id (core/config) and fields in `app.blood`.
-- Provider registry, application adapters' providers, scrobble coordinator, provider bootstrap.
-- `integrations_bridge.rs` (bridge methods and events).
-- Anything using `WatchedItem` / `WatchProgressEntry` (watch) or `LibraryItem` / `LibrarySection` /
-  `LibrarySourceMode` (library): watched, progress and library projections, alternate watched keys,
-  history push guards on items, the watched-projection log line, library source mode.
-- `tracking_reads`, `tracking_library_*`, `tracking_list_manager` traits (they use those types).
+Also done: Simkl PIN sign-in, cancel, disconnect, user settings and "sync now"
+(`simkl/simkl_auth_service.blood`), tracking source settings, which providers are signed in, and the
+`tmdb.*`, `debrid.*`, `simkl.*`, `trackingSettings.*` methods with the `tmdb`, `debrid`, `simkl` and
+`tracking` topics (`integrations_bridge.blood`). The Simkl client id comes from `SIMKL_CLIENT_ID` /
+`SIMKL_APP_NAME` (added to `core/gen_config.sh`; empty in the committed config).
+
+Not ported:
+- All `mdblist.*` methods and the `mdblist` topic (MDBList sign-in, account, lists: metadata area).
+- Watched history, progress and library do not read from Simkl or MDBList yet. A chosen provider is
+  saved and shown, but the app keeps using Nuvio Sync, and "refresh progress" then reports failure.
+- Simkl writes (marking watched, scrobbling, list changes), ratings, related titles, and the
+  automatic refresh every 15 minutes. Only sign-in and "sync now" call `sync`.
+- Settings changes are not marked for account settings sync (TMDB, debrid; account area).
+- `reset(app, profile)` is there for the account area to call on sign-out and profile change.
+- Anything using `WatchedItem` / `WatchProgressEntry` / `LibraryItem` projections, alternate watched
+  keys, history push guards, `tracking_reads`, `tracking_library_*`, `tracking_list_manager`.
 
 Differences from Rust:
+- No background tasks: `simkl.connect` asks for the code itself and answers with the address; the
+  code is checked by the server's 30 second tick (one added line in `bridge/server.blood`), so
+  "connected" can show up to about 30 seconds after approval. A sync after approval runs there too.
+- Settings are read from disk on each use instead of being held.
+- The Simkl client no longer writes its two diagnostic log lines (handlers cannot print).
 - `ids` that is not a JSON object is accepted; serde rejects it.
 - Simkl replies over 32 MB fail; Rust cuts every reply at 8 MB (this port cuts at 8 MB up to 32 MB).
 - ISO time formatting in the mutation code is its own formatter (could move to `core/time`).
 - Lower-casing may differ on rare letters such as İ; JSON 1e21 is written "1e+21".
 
-Evidence: `blood test engine/tracking` (native, clang), 92 pass; `blood check engine/tracking` clean.
+Evidence: `blood test tracking` (native, clang), 95 pass against stand-in servers; `blood check .` clean.

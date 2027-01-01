@@ -5,17 +5,19 @@ namespace nuvio.tracking.simkl
 
 pub struct SimklSyncError {
     pub message: str,
+    /// Simkl answered 401: the sign-in is gone.
+    pub unauthorized: bool = false,
 }
 
 pub fn simkl_sync(mut client: SimklApiClient, current: SimklSyncSnapshot, now_epoch_ms: i64, preference: SimklAnimeIdPreference, access_token: Option<str>) -> SimklSyncSnapshot
-    needs { http.Client, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { SimklSyncError } {
+    needs { http.Client, std.sys.Clock, std.sys.Random } fails { SimklSyncError } {
     try {
         synchronize<SimklApiException>(current, now_epoch_ms, preference, { step =>
             let response = client.execute(simkl_sync_request(step), access_token)?
             response.body.clone()
         })?
     } catch {
-        SimklApiException { message, .. } => fail SimklSyncError { message: message.clone() },
+        SimklApiException { status, message, .. } => fail SimklSyncError { message: message.clone(), unauthorized: status == .Some(401u16) },
         SimklDecodeFailed { .. } => fail SimklSyncError { message: "Simkl sent an answer that could not be read" },
     }
 }

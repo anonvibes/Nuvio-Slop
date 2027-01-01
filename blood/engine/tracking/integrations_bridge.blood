@@ -1,0 +1,740 @@
+namespace nuvio.tracking
+
+// Port of integrations_bridge.rs: TMDB, debrid, Simkl and tracking source settings, and the area's
+// state inside `nuvio.App`. The `mdblist.*` methods are not ported (see status/tracking.md).
+
+priv const TMDB_TOPIC: str = "tmdb"
+priv const DEBRID_TOPIC: str = "debrid"
+priv const SIMKL_TOPIC: str = "simkl"
+priv const TRACKING_TOPIC: str = "tracking"
+
+struct ProgressRefresh {
+    refreshing: bool = false,
+    succeeded: Option<bool> = .None,
+}
+
+pub struct Service {
+    pub simkl: nuvio.tracking.simkl.SimklService,
+    pub debrid: nuvio.debrid.DebridSettingsRepository,
+    pub device: nuvio.debrid.DebridDeviceAuthFlow,
+    priv refresh: std.sync.Mutex<ProgressRefresh>,
+}
+
+pub fn Service.new() -> Service {
+    Service.with_simkl(nuvio.tracking.simkl.compiled_simkl_config())
+}
+
+/// Tests give their own Simkl client settings.
+pub fn Service.with_simkl(move config: nuvio.tracking.simkl.SimklClientConfig) -> Service {
+    Service {
+        simkl: nuvio.tracking.simkl.SimklService.new(move config),
+        debrid: nuvio.debrid.DebridSettingsRepository.new(),
+        device: nuvio.debrid.DebridDeviceAuthFlow.new(),
+        refresh: std.sync.Mutex.new(ProgressRefresh {}),
+    }
+}
+
+pub fn Service.close(move s: Service) {
+    let Service { simkl, debrid, device, refresh } = move s
+    nuvio.tracking.simkl.SimklService.close(move simkl)
+    nuvio.debrid.DebridSettingsRepository.close(move debrid)
+    nuvio.debrid.DebridDeviceAuthFlow.close(move device)
+    let _ = std.sync.Mutex.into_inner(move refresh)
+}
+
+/// For the account area to call on sign-out and profile change. A waiting Simkl code is dropped;
+/// a signed-in account stays.
+pub fn reset(app: nuvio.App, profile_id: i32) needs { std.sys.Fs, std.sys.Clock } {
+    app.tracking.device.reset()
+    app.tracking.simkl.ensure_loaded(app.core, profile_id)
+    if app.tracking.simkl.ui_state().mode == .AwaitingApproval { app.tracking.simkl.cancel(app.core, profile_id) }
+    app.tracking.simkl.clear_local_state()
+    app.tracking.debrid.clear_local_state()
+}
+
+fn active_profile(app: nuvio.App) -> i32 needs { std.sys.Fs, std.sys.Clock } { nuvio.watch.active_profile_id(app) }
+
+fn connected(app: nuvio.App, profile_id: i32) -> ConnectedProviders needs { std.sys.Fs, std.sys.Clock } {
+    app.tracking.simkl.ensure_loaded(app.core, profile_id)
+    ConnectedProviders { simkl: app.tracking.simkl.is_connected(), mdblist: mdblist_signed_in(app.core.storage, profile_id) }
+}
+
+// ---- TMDB ----
+
+struct KidsSetup {
+    enabled: bool = false,
+    config_id: Option<str> = .None,
+    service_url: Option<str> = .None,
+}
+
+fn kids_setup(app: nuvio.App) -> KidsSetup needs { std.sys.Fs, std.sys.Clock } {
+    let repo = nuvio.account.ProfileRepository.new()
+    let _ = nuvio.account.load_cached_profiles(mut repo, app.core)
+    match repo.state.active_profile {
+        .Some(p) => KidsSetup { enabled: p.kids_enabled, config_id: p.kids_config_id.clone(), service_url: p.kids_service_url.clone() },
+        .None => KidsSetup {},
+    }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct TmdbScreen {
+    enabled: bool,
+    has_api_key: bool,
+    proxy_access: bool,
+    language: str,
+    use_trailers: bool,
+    use_artwork: bool,
+    use_basic_info: bool,
+    use_details: bool,
+    use_credits: bool,
+    use_productions: bool,
+    use_networks: bool,
+    use_episodes: bool,
+    use_season_posters: bool,
+    use_more_like_this: bool,
+    use_collections: bool,
+}
+
+pub fn tmdb_snapshot(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let kids = kids_setup(app)
+    let s = nuvio.metadata.load_tmdb_settings(app.core.storage, active_profile(app), kids.enabled)
+    let proxy = nuvio.metadata.kids_tmdb_proxy_url(kids.enabled, kids.config_id, kids.service_url).is_some()
+    std.json.encode(TmdbScreen {
+        enabled: s.enabled,
+        has_api_key: nuvio.metadata.has_api_key(s),
+        proxy_access: proxy,
+        language: s.language.clone(),
+        use_trailers: s.use_trailers,
+        use_artwork: s.use_artwork,
+        use_basic_info: s.use_basic_info,
+        use_details: s.use_details,
+        use_credits: s.use_credits,
+        use_productions: s.use_productions,
+        use_networks: s.use_networks,
+        use_episodes: s.use_episodes,
+        use_season_posters: s.use_season_posters,
+        use_more_like_this: s.use_more_like_this,
+        use_collections: s.use_collections,
+    })
+}
+
+// ---- parameters ----
+
+fn invalid(key: str) -> nuvio.bridge.BridgeError { nuvio.bridge.BridgeError.invalid("Invalid value for $key") }
+
+/// The text of a string, number or boolean.
+fn content(value: std.json.Value) -> Option<str> {
+    match value {
+        .Str { value } => .Some(value.clone()),
+        .Bool { value } => .Some(if value { "true" } else { "false" }),
+        .Number { value } => .Some(value.text.clone()),
+        .Null | .List { .. } | .Object { .. } => .None,
+    }
+}
+
+/// Unlike `Call.str_param`, a blank value is accepted.
+fn text(call: nuvio.bridge.Call, key: str) -> str fails { nuvio.bridge.BridgeError } {
+    let found: Option<str> = match call.get(key) { .Some(v) => content(v), .None => .None }
+    let .Some(value) = move found else { fail nuvio.bridge.BridgeError.invalid("$key is required") }
+    value
+}
+
+fn value_of(call: nuvio.bridge.Call) -> std.json.Value fails { nuvio.bridge.BridgeError } {
+    let .Some(value) = call.get("value") else { fail nuvio.bridge.BridgeError.invalid("value is required") }
+    value
+}
+
+fn string_of(value: std.json.Value, key: str) -> str fails { nuvio.bridge.BridgeError } {
+    let .Some(s) = content(value) else { fail nuvio.bridge.BridgeError.invalid("$key must be a string") }
+    s
+}
+
+fn bool_of(value: std.json.Value, key: str) -> bool fails { nuvio.bridge.BridgeError } {
+    let word: str = std.text.lower(content(value) ?? "")
+    if word == "true" { return true }
+    if word == "false" { return false }
+    fail nuvio.bridge.BridgeError.invalid("$key must be a boolean")
+}
+
+fn int_of(value: std.json.Value, key: str) -> i64 fails { nuvio.bridge.BridgeError } {
+    let parsed: Option<i64> = try std.num.parse_i64(content(value) ?? "")
+    let .Some(n) = parsed else { fail nuvio.bridge.BridgeError.invalid("$key must be an integer") }
+    n
+}
+
+/// Rust counts the limit in UTF-16 units.
+fn utf16_len(s: str) -> u64 {
+    let n: u64 = 0
+    for c in std.text.chars(s) {
+        let code: u32 = c
+        if code >= 65536 { n += 2 } else { n += 1 }
+    }
+    n
+}
+
+fn tmdb_flag_key(key: str) -> Option<str> {
+    match key {
+        "enabled" => .Some("tmdb_enabled"),
+        "useTrailers" => .Some("tmdb_use_trailers"),
+        "useArtwork" => .Some("tmdb_use_artwork"),
+        "useBasicInfo" => .Some("tmdb_use_basic_info"),
+        "useDetails" => .Some("tmdb_use_details"),
+        "useCredits" => .Some("tmdb_use_credits"),
+        "useProductions" => .Some("tmdb_use_productions"),
+        "useNetworks" => .Some("tmdb_use_networks"),
+        "useEpisodes" => .Some("tmdb_use_episodes"),
+        "useSeasonPosters" => .Some("tmdb_use_season_posters"),
+        "useMoreLikeThis" => .Some("tmdb_use_more_like_this"),
+        "useCollections" => .Some("tmdb_use_collections"),
+        _ => .None,
+    }
+}
+
+fn set_tmdb(app: nuvio.App, call: nuvio.bridge.Call) -> () needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    let key = text(call, "key")?
+    let value = value_of(call)?
+    let profile = active_profile(app)
+    let store = nuvio.metadata.TMDB_STORE_NAME
+    if key == "apiKey" {
+        let api_key = string_of(value, key)?
+        if utf16_len(api_key) > 512 { fail invalid(key) }
+        let held = nuvio.metadata.load_tmdb_settings(app.core.storage, profile, false)
+        let wanted: str = api_key.trim()
+        if held.api_key != wanted { nuvio.metadata.save_pending_tmdb_api_key(app.core.storage, profile, wanted) }
+        return
+    }
+    if key == "language" {
+        let raw = string_of(value, key)?
+        let language: str = raw.trim()
+        if language.len() > 35 { fail invalid(key) }
+        for c in std.text.chars(language) {
+            let code: u32 = c
+            let ok = (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 45
+            if !ok { fail invalid(key) }
+        }
+        app.core.storage.put_string(store, nuvio.core.profile_key(nuvio.metadata.TMDB_LANGUAGE_KEY, profile),
+            .Some(nuvio.metadata.normalize_language(.Some(language.clone()))))
+        return
+    }
+    let .Some(flag) = tmdb_flag_key(key) else {
+        fail nuvio.bridge.BridgeError.of("UNKNOWN_SETTING", "Unknown TMDB setting: $key")
+    }
+    app.core.storage.put_boolean(store, nuvio.core.profile_key(flag, profile), bool_of(value, key)?)
+}
+
+// ---- debrid ----
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct DebridProviderRow {
+    id: str,
+    display_name: str,
+    short_name: str,
+    auth_method: nuvio.debrid.DebridProviderAuthMethod,
+    has_api_key: bool,
+    configured: bool,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct DebridLimits {
+    instant_playback_max: i32,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct DebridScreen {
+    enabled: bool,
+    cloud_library_enabled: bool,
+    has_resolver_provider: bool,
+    can_resolve_playable_links: bool,
+    has_cloud_library_provider: bool,
+    preferred_resolver_provider_id: str,
+    instant_playback_preparation_limit: i32,
+    stream_name_template: str,
+    stream_description_template: str,
+    providers: Vec<DebridProviderRow>,
+    stream_preferences: nuvio.debrid.DebridStreamPreferences,
+    limits: DebridLimits,
+}
+
+fn debrid_settings(app: nuvio.App, profile_id: i32) -> nuvio.debrid.DebridSettings needs { std.sys.Fs, std.sys.Clock } {
+    app.tracking.debrid.snapshot(app.core.storage, profile_id)
+}
+
+pub fn debrid_snapshot(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let profile = active_profile(app)
+    // Read again: sync or the cloud screen may have changed the saved values.
+    app.tracking.debrid.on_profile_changed(app.core.storage, profile)
+    let s = debrid_settings(app, profile)
+    let providers: Vec<DebridProviderRow> = []
+    for p in nuvio.debrid.visible_providers() {
+        let configured = !s.api_key_for(.Some(p.id.clone())).trim().is_empty()
+        providers.push(DebridProviderRow { id: p.id.clone(), display_name: p.display_name.clone(), short_name: p.short_name.clone(),
+            auth_method: p.auth_method, has_api_key: configured, configured })
+    }
+    std.json.encode(DebridScreen {
+        enabled: s.enabled,
+        cloud_library_enabled: s.cloud_library_enabled,
+        has_resolver_provider: s.has_resolver_provider(),
+        can_resolve_playable_links: s.can_resolve_playable_links(),
+        has_cloud_library_provider: s.has_cloud_library_provider(),
+        preferred_resolver_provider_id: s.preferred_resolver_provider_id.clone(),
+        instant_playback_preparation_limit: s.instant_playback_preparation_limit,
+        stream_name_template: s.stream_name_template.clone(),
+        stream_description_template: s.stream_description_template.clone(),
+        providers: move providers,
+        stream_preferences: s.stream_preferences.clone(),
+        limits: DebridLimits { instant_playback_max: 5 },
+    })
+}
+
+fn visible_provider(value: str) -> nuvio.debrid.DebridProvider fails { nuvio.bridge.BridgeError } {
+    let found = nuvio.debrid.provider_by_id(.Some(value.clone()))
+    if found is .Some(p) && p.visible_in_ui { return p.clone() }
+    fail nuvio.bridge.BridgeError.invalid("Unknown or unavailable debrid provider")
+}
+
+/// Kotlin decodes with `ignoreUnknownKeys = false`: every key sent must be one the settings have.
+fn has_only_known_keys(sent: std.json.Value, known: std.json.Value) -> bool {
+    let .Object { keys, values } = sent else { return true }
+    if !(known is .Object { .. }) { return true }
+    for i in 0..keys.len() {
+        let fits: bool = match try known.get(keys[i]) {
+            .Ok(under) => has_only_known_keys(values[i], under),
+            .Err(_) => false,
+        }
+        if !fits { return false }
+    }
+    true
+}
+
+fn required_provider(message: str) -> nuvio.bridge.BridgeError { nuvio.bridge.BridgeError.of("DEBRID_PROVIDER_REQUIRED", message) }
+
+fn set_debrid(app: nuvio.App, call: nuvio.bridge.Call) -> () needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    let key = text(call, "key")?
+    let value = value_of(call)?
+    let profile = active_profile(app)
+    match key {
+        "enabled" => {
+            let enabled = bool_of(value, key)?
+            let _ = app.tracking.debrid.set_enabled(app.core.storage, profile, enabled)
+            if debrid_settings(app, profile).enabled != enabled {
+                fail required_provider("Configure a resolver provider before enabling debrid playback")
+            }
+        },
+        "cloudLibraryEnabled" => {
+            let enabled = bool_of(value, key)?
+            let _ = app.tracking.debrid.set_cloud_library_enabled(app.core.storage, profile, enabled)
+            if debrid_settings(app, profile).cloud_library_enabled != enabled {
+                fail required_provider("Configure a cloud-library provider before enabling this setting")
+            }
+        },
+        "providerApiKey" => {
+            let provider_id = text(call, "providerId")?
+            let _ = visible_provider(provider_id)?
+            let api_key = string_of(value, key)?
+            if utf16_len(api_key) > 4096 { fail invalid(key) }
+            app.tracking.device.cancel(app.core.storage, profile, provider_id)
+            let _ = app.tracking.debrid.set_provider_api_key(app.core.storage, profile, provider_id, api_key)
+        },
+        "preferredResolverProviderId" => {
+            let provider_id = string_of(value, key)?
+            let _ = visible_provider(provider_id)?
+            app.tracking.debrid.set_preferred_resolver_provider_id(app.core.storage, profile, provider_id)
+            if debrid_settings(app, profile).preferred_resolver_provider_id != provider_id { fail invalid(key) }
+        },
+        "instantPlaybackPreparationLimit" => {
+            let limit = int_of(value, key)?
+            if limit < 0 || limit > 5 { fail invalid(key) }
+            app.tracking.debrid.set_instant_playback_preparation_limit(app.core.storage, profile, limit.to_i32())
+        },
+        "streamPreferences" => {
+            let parsed: Option<nuvio.debrid.DebridStreamPreferences> = try std.json.decode<nuvio.debrid.DebridStreamPreferences>(value.encode())
+            let .Some(preferences) = parsed else { fail invalid(key) }
+            let known: Option<std.json.Value> = try std.json.decode<std.json.Value>(std.json.encode(preferences))
+            let .Some(shape) = known else { fail invalid(key) }
+            if !has_only_known_keys(value, shape) { fail invalid(key) }
+            app.tracking.debrid.set_stream_preferences(app.core.storage, profile, preferences)
+        },
+        "streamNameTemplate" => { app.tracking.debrid.set_stream_name_template(app.core.storage, profile, string_of(value, key)?) },
+        "streamDescriptionTemplate" => { app.tracking.debrid.set_stream_description_template(app.core.storage, profile, string_of(value, key)?) },
+        "resetStreamTemplates" => {
+            if bool_of(value, key)? { app.tracking.debrid.reset_stream_templates(app.core.storage, profile) }
+        },
+        _ => { fail nuvio.bridge.BridgeError.of("UNKNOWN_SETTING", "Unknown debrid setting: $key") },
+    }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct DeviceAuthorizationReply {
+    provider_id: str,
+    user_code: str,
+    verification_url: str,
+    friendly_verification_url: str,
+    interval_seconds: i32,
+    expires_at: Option<str> = .None,
+    next_poll_at_epoch_ms: Option<i64> = .None,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct DevicePollReply {
+    status: str,
+    provider_id: str,
+    next_poll_at_epoch_ms: Option<i64> = .None,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct KeyCheckReply {
+    provider_id: str,
+    valid: bool,
+}
+
+fn debrid_call(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { http.Client, std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    let provider = visible_provider(text(call, "providerId")?)?
+    let profile = active_profile(app)
+    if call.method == "debrid.device.start" {
+        if provider.auth_method != nuvio.debrid.DebridProviderAuthMethod.DeviceCode {
+            fail nuvio.bridge.BridgeError.of("CAPABILITY_UNAVAILABLE", "This provider uses an API key")
+        }
+        if !debrid_settings(app, profile).api_key_for(.Some(provider.id.clone())).trim().is_empty() {
+            fail nuvio.bridge.BridgeError.of("ALREADY_CONNECTED", "Disconnect this provider before starting device authorization")
+        }
+        let restart = call.opt_bool("restart") == .Some(true)
+        let auth = app.tracking.device.start(app.core.storage, { => profile }, nuvio.core.now_millis(), provider.id, restart)?
+        return std.json.encode(DeviceAuthorizationReply {
+            provider_id: auth.provider_id.clone(), user_code: auth.user_code.clone(),
+            verification_url: auth.verification_url.clone(), friendly_verification_url: auth.friendly_verification_url.clone(),
+            interval_seconds: auth.interval_seconds, expires_at: auth.expires_at.clone(),
+            next_poll_at_epoch_ms: app.tracking.device.next_poll(profile, provider.id),
+        })
+    }
+    if call.method == "debrid.device.poll" {
+        let status = app.tracking.device.poll(app.core.storage, app.tracking.debrid, { => profile }, nuvio.core.now_millis(), provider.id)?
+        return std.json.encode(DevicePollReply { status: move status, provider_id: provider.id.clone(),
+            next_poll_at_epoch_ms: app.tracking.device.next_poll(profile, provider.id) })
+    }
+    let sent = text(call, "apiKey")?
+    let api_key: str = sent.trim()
+    if api_key.is_empty() || utf16_len(api_key) > 4096 { fail invalid("apiKey") }
+    if nuvio.debrid.debrid_api_for(.Some(provider.id.clone())).is_none() {
+        fail nuvio.bridge.BridgeError.of("CAPABILITY_UNAVAILABLE", "This provider is unavailable")
+    }
+    let valid = app.tracking.device.apis.validate_api_key(provider.id, api_key)
+    std.json.encode(KeyCheckReply { provider_id: provider.id.clone(), valid })
+}
+
+// ---- Simkl ----
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct SimklScreen {
+    mode: str,
+    connected: bool,
+    credentials_configured: bool,
+    is_loading: bool,
+    username: Option<str> = .None,
+    pending_pin_user_code: Option<str> = .None,
+    pending_pin_verification_url: Option<str> = .None,
+    error: Option<nuvio.tracking.simkl.SimklAuthError> = .None,
+    is_syncing: bool,
+    sync_error_message: Option<str> = .None,
+}
+
+pub fn simkl_snapshot(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
+    app.tracking.simkl.ensure_loaded(app.core, active_profile(app))
+    let state = app.tracking.simkl.ui_state()
+    let mode: str = match state.mode {
+        .Disconnected => "disconnected",
+        .AwaitingApproval => "awaiting_approval",
+        .Connected => "connected",
+    }
+    std.json.encode(SimklScreen {
+        mode,
+        connected: state.mode == .Connected,
+        credentials_configured: state.credentials_configured,
+        is_loading: state.is_loading,
+        username: state.username.clone(),
+        pending_pin_user_code: state.pending_pin_user_code.clone(),
+        pending_pin_verification_url: state.pending_pin_verification_url.clone(),
+        error: state.error,
+        is_syncing: app.tracking.simkl.is_syncing(),
+        sync_error_message: app.tracking.simkl.sync_error(),
+    })
+}
+
+fn emit_simkl(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    app.bridge.emit(SIMKL_TOPIC, simkl_snapshot(app))
+    app.bridge.emit(TRACKING_TOPIC, tracking_snapshot(app))
+}
+
+/// The server's regular tick: checks a waiting Simkl code.
+pub fn tick(app: nuvio.App) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let profile = active_profile(app)
+    let preference = load_tracking_settings(app.core.storage, profile).simkl_anime_id_preference
+    if app.tracking.simkl.poll_if_due(app.core, profile, preference) { emit_simkl(app) }
+}
+
+/// `"name":<url>,"snapshot":<screen>`, in the order the method gives them.
+fn url_reply(snapshot: str, url: Option<str>, snapshot_first: bool) -> str {
+    let address: str = match url { .Some(u) => std.json.encode(u), .None => "null" }
+    if snapshot_first { return "{\"snapshot\":$snapshot,\"authorizationUrl\":$address}" }
+    "{\"authorizationUrl\":$address,\"snapshot\":$snapshot}"
+}
+
+fn simkl_call(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
+    let profile = active_profile(app)
+    app.tracking.simkl.ensure_loaded(app.core, profile)
+    let preference = load_tracking_settings(app.core.storage, profile).simkl_anime_id_preference
+    match call.method {
+        "simkl.connect" => {
+            if app.tracking.simkl.is_connected() {
+                fail nuvio.bridge.BridgeError.of("ALREADY_CONNECTED", "Simkl is already connected")
+            }
+            let url = app.tracking.simkl.connect(app.core, profile)
+            emit_simkl(app)
+            if url.is_none() {
+                let reason: str = match app.tracking.simkl.error() {
+                    .Some(e) => std.json.encode(e).replace("\"", ""),
+                    .None => "Simkl authorization could not be started",
+                }
+                fail nuvio.bridge.BridgeError.of("SIMKL_AUTH_START_FAILED", reason)
+            }
+            return url_reply(simkl_snapshot(app), url, true)
+        },
+        "simkl.resume" => {
+            let changed = app.tracking.simkl.poll_if_due(app.core, profile, preference)
+            let url = app.tracking.simkl.pending_url(app.core, profile)
+            if url.is_none() && !app.tracking.simkl.is_connected() && !changed { url = app.tracking.simkl.connect(app.core, profile) }
+            emit_simkl(app)
+            return url_reply(simkl_snapshot(app), url, false)
+        },
+        "simkl.cancel" => {
+            app.tracking.simkl.cancel(app.core, profile)
+            emit_simkl(app)
+        },
+        "simkl.disconnect" => {
+            app.tracking.simkl.disconnect(app.core, profile, .None)
+            emit_simkl(app)
+        },
+        "simkl.sync" => {
+            if !app.tracking.simkl.is_connected() {
+                fail nuvio.bridge.BridgeError.of("ACCOUNT_REQUIRED", "Connect Simkl before syncing your library")
+            }
+            let success = app.tracking.simkl.sync(app.core, profile, preference)
+            emit_simkl(app)
+            return "{\"success\":$success,\"simkl\":${simkl_snapshot(app)}}"
+        },
+        _ => {
+            if app.tracking.simkl.poll_if_due(app.core, profile, preference) { emit_simkl(app) }
+        },
+    }
+    simkl_snapshot(app)
+}
+
+// ---- tracking settings ----
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct TrackingScreen {
+    library_source_mode: str,
+    effective_library_source_mode: str,
+    watch_progress_source: str,
+    effective_watch_progress_source: str,
+    more_like_this_source: str,
+    effective_more_like_this_source: str,
+    simkl_anime_id_preference: str,
+    rating_source: str,
+    effective_rating_source: str,
+    simkl_connected: bool,
+    mdblist_connected: bool,
+    is_refreshing_progress: bool,
+    last_progress_refresh_succeeded: Option<bool> = .None,
+}
+
+fn library_provider(mode: str) -> Option<TrackingProviderId> {
+    match mode {
+        "SIMKL" => .Some(.Simkl),
+        "MDBLIST" => .Some(.Mdblist),
+        _ => .None,
+    }
+}
+
+pub fn tracking_snapshot(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let profile = active_profile(app)
+    let state = load_tracking_settings(app.core.storage, profile)
+    let on = connected(app, profile)
+    let library: str = if on.allows(library_provider(state.library_source_mode)) { state.library_source_mode.clone() } else { "LOCAL" }
+    let progress: WatchProgressSource = if on.allows(state.watch_progress_source.provider_id()) { state.watch_progress_source } else { .NuvioSync }
+    let more: MoreLikeThisSourcePreference = if state.more_like_this_source == .Simkl && !on.simkl { .Tmdb } else { state.more_like_this_source }
+    let rating: str = match state.rating_source { .Some(p) => p.name(), .None => "OFF" }
+    let effective_rating: str = match state.rating_source {
+        .Some(p) => if on.is_connected(p) { p.name() } else { "OFF" },
+        .None => "OFF",
+    }
+    let refreshing: bool = app.tracking.refresh.with { mut r => r.refreshing }
+    let succeeded: Option<bool> = app.tracking.refresh.with { mut r => r.succeeded }
+    std.json.encode(TrackingScreen {
+        library_source_mode: state.library_source_mode.clone(),
+        effective_library_source_mode: move library,
+        watch_progress_source: state.watch_progress_source.name(),
+        effective_watch_progress_source: progress.name(),
+        more_like_this_source: state.more_like_this_source.name(),
+        effective_more_like_this_source: more.name(),
+        simkl_anime_id_preference: state.simkl_anime_id_preference.name(),
+        rating_source: move rating,
+        effective_rating_source: move effective_rating,
+        simkl_connected: on.simkl,
+        mdblist_connected: on.mdblist,
+        is_refreshing_progress: refreshing,
+        last_progress_refresh_succeeded: succeeded,
+    })
+}
+
+/// Pulls watched history and progress again. Only Nuvio Sync feeds them so far: with a tracking
+/// provider chosen this reports failure.
+fn refresh_progress(app: nuvio.App, profile_id: i32) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let state = load_tracking_settings(app.core.storage, profile_id)
+    let on = connected(app, profile_id)
+    let own = state.watch_progress_source == .NuvioSync || !on.allows(state.watch_progress_source.provider_id())
+    app.tracking.refresh.with { mut r => { r.refreshing = true } }
+    app.bridge.emit(TRACKING_TOPIC, tracking_snapshot(app))
+    if own { nuvio.watch.pull_all(app, profile_id) }
+    app.tracking.refresh.with { mut r =>
+        r.refreshing = false
+        r.succeeded = .Some(own)
+    }
+}
+
+fn account_required(message: str) -> nuvio.bridge.BridgeError { nuvio.bridge.BridgeError.of("ACCOUNT_REQUIRED", message) }
+
+fn require_source(on: ConnectedProviders, provider: Option<TrackingProviderId>, what: str) -> () fails { nuvio.bridge.BridgeError } {
+    if on.allows(provider) { return }
+    if provider == .Some(.Simkl) { fail account_required("Connect Simkl before $what") }
+    fail account_required("Connect an MDBList account before $what")
+}
+
+fn unknown(type_name: str, value: str) -> nuvio.bridge.BridgeError { nuvio.bridge.BridgeError.invalid("Unknown $type_name: $value") }
+
+fn tracking_change(value: std.json.Value, key: str, on: ConnectedProviders) -> TrackingSettingChange fails { nuvio.bridge.BridgeError } {
+    if key == "librarySourceMode" {
+        let raw = string_of(value, key)?
+        let mode: str = match std.text.upper(raw) {
+            "LOCAL" => "LOCAL",
+            "SIMKL" => "SIMKL",
+            "MDBLIST" => "MDBLIST",
+            _ => fail unknown("LibrarySourceMode", raw),
+        }
+        require_source(on, library_provider(mode), "selecting it as a data source")?
+        return .Library { mode }
+    }
+    if key == "watchProgressSource" {
+        let raw = string_of(value, key)?
+        let source: WatchProgressSource = match std.text.upper(raw) {
+            "SIMKL" => .Simkl,
+            "NUVIO_SYNC" => .NuvioSync,
+            "MDBLIST" => .Mdblist,
+            _ => fail unknown("WatchProgressSource", raw),
+        }
+        require_source(on, source.provider_id(), "selecting it as a data source")?
+        return .WatchProgress { source }
+    }
+    if key == "moreLikeThisSource" {
+        let raw = string_of(value, key)?
+        let source: MoreLikeThisSourcePreference = match std.text.upper(raw) {
+            "TMDB" => .Tmdb,
+            "SIMKL" => .Simkl,
+            _ => fail unknown("MoreLikeThisSourcePreference", raw),
+        }
+        if source == .Simkl && !on.simkl { fail account_required("Connect Simkl before choosing it as a recommendation source") }
+        return .MoreLikeThis { source }
+    }
+    if key == "ratingSource" {
+        let raw = string_of(value, key)?
+        if raw == "OFF" { return .Rating { source: .None } }
+        let source: TrackingProviderId = match std.text.upper(raw) {
+            "SIMKL" => .Simkl,
+            "MDBLIST" => .Mdblist,
+            _ => fail unknown("TrackingProviderId", raw),
+        }
+        require_source(on, .Some(source), "choosing it as the ratings source")?
+        return .Rating { source: .Some(source) }
+    }
+    if key == "simklAnimeIdPreference" {
+        if !on.simkl { fail account_required("Connect Simkl before changing anime ID preference") }
+        let raw = string_of(value, key)?
+        let preference: nuvio.tracking.simkl.SimklAnimeIdPreference = match std.text.upper(raw) {
+            "IMDB" => .Imdb,
+            "MAL" => .Mal,
+            "KITSU" => .Kitsu,
+            "TVDB" => .Tvdb,
+            _ => fail unknown("SimklAnimeIdPreference", raw),
+        }
+        return .AnimeId { preference }
+    }
+    fail nuvio.bridge.BridgeError.of("UNKNOWN_SETTING", "Unknown tracking setting: $key")
+}
+
+// ---- registration ----
+
+pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        // These wait for a service, so they run beside other calls.
+        "debrid.device.start" | "debrid.device.poll" | "debrid.validateKey" | "simkl.connect" | "simkl.resume" | "simkl.sync"
+            | "trackingSettings.refreshProgress" => .Some(nuvio.bridge.MethodOptions.beside()),
+        "tmdb.snapshot" | "tmdb.set" | "debrid.snapshot" | "debrid.set" | "simkl.snapshot" | "simkl.disconnect" | "simkl.cancel"
+            | "trackingSettings.snapshot" | "trackingSettings.set" => .Some(nuvio.bridge.MethodOptions.serial()),
+        _ => .None,
+    }
+}
+
+pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
+    if call.method.starts_with("simkl.") { return simkl_call(app, call)? }
+    match call.method {
+        "tmdb.snapshot" => tmdb_snapshot(app),
+        "tmdb.set" => {
+            set_tmdb(app, call)?
+            let screen = tmdb_snapshot(app)
+            app.bridge.emit(TMDB_TOPIC, screen.clone())
+            screen
+        },
+        "debrid.snapshot" => debrid_snapshot(app),
+        "debrid.set" => {
+            set_debrid(app, call)?
+            let screen = debrid_snapshot(app)
+            app.bridge.emit(DEBRID_TOPIC, screen.clone())
+            screen
+        },
+        "debrid.device.start" | "debrid.device.poll" | "debrid.validateKey" => {
+            let reply = debrid_call(app, call)?
+            app.bridge.emit(DEBRID_TOPIC, debrid_snapshot(app))
+            reply
+        },
+        "trackingSettings.snapshot" => tracking_snapshot(app),
+        "trackingSettings.set" => {
+            let profile = active_profile(app)
+            let key = text(call, "key")?
+            let value = value_of(call)?
+            let change = tracking_change(value, key, connected(app, profile))?
+            change_tracking_setting(app.core.storage, profile, change)
+            if key == "watchProgressSource" { refresh_progress(app, profile) }
+            let screen = tracking_snapshot(app)
+            app.bridge.emit(TRACKING_TOPIC, screen.clone())
+            screen
+        },
+        "trackingSettings.refreshProgress" => {
+            refresh_progress(app, active_profile(app))
+            let screen = tracking_snapshot(app)
+            app.bridge.emit(TRACKING_TOPIC, screen.clone())
+            screen
+        },
+        _ => fail nuvio.bridge.BridgeError.failed("Unknown method: ${call.method}"),
+    }
+}

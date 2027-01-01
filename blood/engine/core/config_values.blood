@@ -10,3 +10,5 @@ pub const TMDB_API_KEY: str = ""
 pub const VERSION_NAME: str = "1.1.0-beta.4"
 pub const DESKTOP_VERSION_NAME: str = "0.1.42.1"
 pub const DESKTOP_VERSION_CODE: i32 = 58i32
+pub const SIMKL_CLIENT_ID: str = ""
+pub const SIMKL_APP_NAME: str = ""

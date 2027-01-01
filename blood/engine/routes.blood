@@ -10,6 +10,7 @@ pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     if nuvio.watch.method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.library.method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.content.method_options(method) is .Some(o) { return .Some(o) }
+    if nuvio.tracking.method_options(method) is .Some(o) { return .Some(o) }
     .None
 }
 
@@ -22,6 +23,7 @@ pub fn dispatch(app: App, call: nuvio.bridge.Call) -> str
     if nuvio.watch.method_options(call.method).is_some() { return nuvio.watch.handle(app, call)? }
     if nuvio.library.method_options(call.method).is_some() { return nuvio.library.handle(app, call)? }
     if nuvio.content.method_options(call.method).is_some() { return nuvio.content.handle(app, call)? }
+    if nuvio.tracking.method_options(call.method).is_some() { return nuvio.tracking.handle(app, call)? }
     fail nuvio.bridge.BridgeError.failed("Unknown method: ${call.method}")
 }
 
@@ -30,7 +32,7 @@ pub fn snapshot_topics() -> Vec<str> {
     [
         "session", "home", "library", "addons", "settings", "playback", "profiles", "appearance", "downloads",
         "dataSaver", "plugins", "servers", "libraryExtras", "cloud", "watched", "homeExtras", "authOptions", "party",
-        "catalog", "discover", "searchHistory",
+        "catalog", "discover", "searchHistory", "tmdb", "debrid", "simkl", "tracking",
     ]
 }
 
@@ -42,6 +44,10 @@ pub fn snapshot(app: App, topic: str) -> Option<str>
     if topic == "cloud" { return .Some(nuvio.library.cloud_snapshot_json(app.library.cloud.ui_state())) }
     if topic == "libraryExtras" { return .Some(nuvio.library.library_extras_snapshot(app)) }
     if topic == "watched" { return .Some(nuvio.watch.watched_snapshot(app)) }
+    if topic == "tmdb" { return .Some(nuvio.tracking.tmdb_snapshot(app)) }
+    if topic == "debrid" { return .Some(nuvio.tracking.debrid_snapshot(app)) }
+    if topic == "simkl" { return .Some(nuvio.tracking.simkl_snapshot(app)) }
+    if topic == "tracking" { return .Some(nuvio.tracking.tracking_snapshot(app)) }
     .None
 }
 

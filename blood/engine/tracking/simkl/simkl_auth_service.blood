@@ -1,0 +1,312 @@
+namespace nuvio.tracking.simkl
+
+// Port of the live parts of simkl_auth_repository.rs and the refresh of simkl_sync_repository.rs.
+// The engine has no background tasks, so the PIN is asked for inside `connect` and polled by
+// `poll_if_due`, which the server's 30 second tick and the screen's calls run.
+
+struct SimklSession {
+    loaded_profile_id: Option<i32> = .None,
+    generation: u64 = 0u64,
+    stored: SimklStoredAuthState = SimklStoredAuthState {},
+    token: Option<str> = .None,
+    error: Option<SimklAuthError> = .None,
+    next_poll_at: i64 = 0,
+    syncing: bool = false,
+    sync_error: Option<str> = .None,
+}
+
+pub struct SimklService {
+    priv state: std.sync.Mutex<SimklSession>,
+    pub config: SimklClientConfig,
+}
+
+pub fn compiled_simkl_config() -> SimklClientConfig {
+    let app_name: str = if nuvio.core.SIMKL_APP_NAME.trim().is_empty() { "nuvio" } else { nuvio.core.SIMKL_APP_NAME }
+    SimklClientConfig { client_id: nuvio.core.SIMKL_CLIENT_ID, app_name, app_version: nuvio.core.DESKTOP_VERSION_NAME }
+}
+
+pub fn SimklService.new(move config: SimklClientConfig) -> SimklService {
+    SimklService { state: std.sync.Mutex.new(SimklSession {}), config: move config }
+}
+
+pub fn SimklService.close(move s: SimklService) {
+    let SimklService { state, config } = move s
+    let _ = std.sync.Mutex.into_inner(move state)
+}
+
+pub fn SimklService.clear_local_state(s: SimklService) {
+    s.state.with { mut v =>
+        v.loaded_profile_id = .None
+        v.generation += 1u64
+        v.stored = SimklStoredAuthState {}
+        v.token = .None
+        v.error = .None
+        v.next_poll_at = 0
+        v.syncing = false
+        v.sync_error = .None
+    }
+}
+
+/// Reads the profile's saved sign-in on first use and after a profile change.
+pub fn SimklService.ensure_loaded(s: SimklService, core: nuvio.core.Core, profile_id: i32) needs { std.sys.Fs, std.sys.Clock } {
+    let loaded: Option<i32> = s.state.with { mut v => v.loaded_profile_id }
+    if loaded == .Some(profile_id) { return }
+    let stored = load_simkl_auth_state(core.storage, profile_id)
+    let token = load_simkl_access_token(core.storage, profile_id)
+    if stored.has_pending_pin_authorization() && is_simkl_pin_authorization_expired(stored.pending_pin_expires_at_epoch_ms, nuvio.core.now_millis()) {
+        stored = without_pending_pin_authorization(stored)
+        save_simkl_auth_state(core.storage, profile_id, stored)
+    }
+    s.state.with { mut v =>
+        v.loaded_profile_id = .Some(profile_id)
+        v.generation += 1u64
+        v.stored = stored.clone()
+        v.token = token.clone()
+        v.error = .None
+        v.next_poll_at = 0
+        v.syncing = false
+        v.sync_error = .None
+    }
+}
+
+priv fn SimklService.generation(s: SimklService) -> u64 { s.state.with { mut v => v.generation } }
+
+priv fn SimklService.stored(s: SimklService) -> SimklStoredAuthState { s.state.with { mut v => v.stored.clone() } }
+
+pub fn SimklService.token(s: SimklService) -> Option<str> { s.state.with { mut v => v.token.clone() } }
+
+pub fn SimklService.is_connected(s: SimklService) -> bool { s.token().is_some() }
+
+pub fn SimklService.error(s: SimklService) -> Option<SimklAuthError> { s.state.with { mut v => v.error } }
+
+pub fn SimklService.sync_error(s: SimklService) -> Option<str> { s.state.with { mut v => v.sync_error.clone() } }
+
+pub fn SimklService.is_syncing(s: SimklService) -> bool { s.state.with { mut v => v.syncing } }
+
+pub fn SimklService.ui_state(s: SimklService) -> SimklAuthUiState {
+    let configured = !s.config.client_id.trim().is_empty()
+    simkl_auth_ui_state(s.stored(), s.token(), configured, false, s.error())
+}
+
+/// Saves the sign-in details and shows `error`.
+priv fn SimklService.keep(s: SimklService, core: nuvio.core.Core, profile_id: i32, stored: SimklStoredAuthState, error: Option<SimklAuthError>)
+    needs { std.sys.Fs, std.sys.Clock } {
+    save_simkl_auth_state(core.storage, profile_id, stored)
+    s.state.with { mut v =>
+        v.stored = stored.clone()
+        v.error = error
+    }
+}
+
+priv fn pin_request(path: str) -> SimklApiRequest {
+    SimklApiRequest { method: .Get, path: path.clone(), requires_authentication: false, retry_policy: .Never }
+}
+
+priv fn SimklService.send(s: SimklService, request: SimklApiRequest, token: Option<str>) -> Option<str>
+    needs { http.Client, std.sys.Clock, std.sys.Random } {
+    let client = SimklApiClient { config: s.config.clone() }
+    match try client.execute(request, token) {
+        .Ok(response) => .Some(response.body.clone()),
+        .Err(_) => .None,
+    }
+}
+
+/// The sign-in page to open: the waiting code's, or a newly asked one. None: see `error`.
+pub fn SimklService.connect(s: SimklService, core: nuvio.core.Core, profile_id: i32) -> Option<str>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    s.ensure_loaded(core, profile_id)
+    if s.config.client_id.trim().is_empty() {
+        s.state.with { mut v => { v.error = .Some(.MissingClientId) } }
+        return .None
+    }
+    let held = s.stored()
+    if held.has_pending_pin_authorization() && !is_simkl_pin_authorization_expired(held.pending_pin_expires_at_epoch_ms, nuvio.core.now_millis()) {
+        s.state.with { mut v => { v.error = .None } }
+        return held.pending_pin_verification_url.clone()
+    }
+    s.state.with { mut v =>
+        v.generation += 1u64
+        v.error = .None
+    }
+    s.keep(core, profile_id, without_pending_pin_authorization(held), .None)
+    let generation = s.generation()
+    let body = s.send(pin_request("/oauth/pin"), .None)
+    if s.generation() != generation { return .None }
+    let pending: Option<SimklPendingPinAuthorization> = match body {
+        .Some(text) => {
+            let decoded: Option<SimklPinResponse> = try std.json.decode<SimklPinResponse>(text)
+            match decoded {
+                .Some(r) => r.to_pending_authorization(nuvio.core.now_millis()),
+                .None => .None,
+            }
+        },
+        .None => .None,
+    }
+    let next = s.stored()
+    let .Some(found) = pending else {
+        s.keep(core, profile_id, next, .Some(.InvalidTokenResponse))
+        return .None
+    }
+    next.pending_pin_user_code = .Some(found.user_code.clone())
+    next.pending_pin_verification_url = .Some(found.verification_url.clone())
+    next.pending_pin_interval_seconds = .Some(found.interval_seconds)
+    next.pending_pin_expires_at_epoch_ms = .Some(found.expires_at_epoch_ms)
+    s.keep(core, profile_id, next, .None)
+    let due = nuvio.core.now_millis() + found.interval_seconds.to_i64() * 1000
+    s.state.with { mut v => { v.next_poll_at = due } }
+    .Some(found.verification_url.clone())
+}
+
+/// The waiting code's page, if there is one and it still counts.
+pub fn SimklService.pending_url(s: SimklService, core: nuvio.core.Core, profile_id: i32) -> Option<str>
+    needs { std.sys.Fs, std.sys.Clock } {
+    s.ensure_loaded(core, profile_id)
+    let held = s.stored()
+    if !held.has_pending_pin_authorization() { return .None }
+    if is_simkl_pin_authorization_expired(held.pending_pin_expires_at_epoch_ms, nuvio.core.now_millis()) {
+        s.keep(core, profile_id, without_pending_pin_authorization(held), .Some(.AuthorizationExpired))
+        return .None
+    }
+    held.pending_pin_verification_url.clone()
+}
+
+pub fn SimklService.cancel(s: SimklService, core: nuvio.core.Core, profile_id: i32) needs { std.sys.Fs, std.sys.Clock } {
+    s.ensure_loaded(core, profile_id)
+    s.state.with { mut v => { v.generation += 1u64 } }
+    s.keep(core, profile_id, without_pending_pin_authorization(s.stored()), .None)
+}
+
+/// Signs out and drops the synced copy.
+pub fn SimklService.disconnect(s: SimklService, core: nuvio.core.Core, profile_id: i32, error: Option<SimklAuthError>)
+    needs { std.sys.Fs, std.sys.Clock } {
+    s.ensure_loaded(core, profile_id)
+    save_simkl_access_token(core.storage, profile_id, .None)
+    s.state.with { mut v =>
+        v.generation += 1u64
+        v.token = .None
+        v.syncing = false
+        v.sync_error = .None
+    }
+    s.keep(core, profile_id, SimklStoredAuthState {}, error)
+    clear_simkl_sync_snapshot(core.storage, profile_id)
+}
+
+/// Asks Simkl once whether the code was approved, when it is time to. True: something changed.
+pub fn SimklService.poll_if_due(s: SimklService, core: nuvio.core.Core, profile_id: i32, preference: SimklAnimeIdPreference) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    s.ensure_loaded(core, profile_id)
+    if s.is_connected() { return false }
+    let held = s.stored()
+    if !held.has_pending_pin_authorization() { return false }
+    let now = nuvio.core.now_millis()
+    if is_simkl_pin_authorization_expired(held.pending_pin_expires_at_epoch_ms, now) {
+        s.keep(core, profile_id, without_pending_pin_authorization(held), .Some(.AuthorizationExpired))
+        return true
+    }
+    let wait = simkl_pin_poll_interval_seconds(held.pending_pin_interval_seconds).to_i64() * 1000
+    let due: bool = s.state.with { mut v =>
+        if now < v.next_poll_at {
+            false
+        } else {
+            v.next_poll_at = now + wait
+            true
+        }
+    }
+    if !due { return false }
+    let generation = s.generation()
+    let code: str = match held.pending_pin_user_code { .Some(c) => c.clone(), .None => "" }
+    let body = s.send(pin_request("/oauth/pin/${nuvio.servers.encode_parameter(code)}"), .None)
+    if s.generation() != generation { return false }
+    // A dropped connection or a busy server keeps the code; it expires by itself.
+    let .Some(text) = body else { return false }
+    let decoded: Option<SimklPinResponse> = try std.json.decode<SimklPinResponse>(text)
+    let result: SimklPinPollResult = match decoded {
+        .Some(r) => r.to_poll_result(),
+        .None => .Failed,
+    }
+    match result {
+        .Pending => false,
+        .Gone => {
+            s.keep(core, profile_id, without_pending_pin_authorization(s.stored()), .Some(.AuthorizationExpired))
+            true
+        },
+        .Failed => {
+            s.keep(core, profile_id, without_pending_pin_authorization(s.stored()), .Some(.TokenExchangeFailed))
+            true
+        },
+        .Authorized { token } => {
+            save_simkl_access_token(core.storage, profile_id, .Some(token.clone()))
+            s.state.with { mut v => { v.token = .Some(token.clone()) } }
+            s.keep(core, profile_id, without_pending_pin_authorization(s.stored()), .None)
+            s.fetch_user_settings(core, profile_id, .None)
+            let _ = s.sync(core, profile_id, preference)
+            true
+        },
+    }
+}
+
+priv fn SimklService.fetch_user_settings(s: SimklService, core: nuvio.core.Core, profile_id: i32, watermark: Option<str>)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let generation = s.generation()
+    let request = SimklApiRequest { method: .Post, path: "/users/settings" }
+    let body = s.send(request, s.token())
+    if s.generation() != generation { return }
+    let .Some(text) = body else { return }
+    if with_simkl_user_settings(s.stored(), text, watermark) is .Some(updated) {
+        s.keep(core, profile_id, updated, s.error())
+    }
+}
+
+priv fn SimklService.synchronize_user_settings(s: SimklService, core: nuvio.core.Core, profile_id: i32, watermark: Option<str>)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    match simkl_settings_refresh_action(s.stored(), watermark) {
+        .None => {},
+        .RecordWatermark => {
+            let next = s.stored()
+            next.settings_activity_watermark = watermark.clone()
+            s.keep(core, profile_id, next, s.error())
+        },
+        .Fetch => { s.fetch_user_settings(core, profile_id, watermark) },
+    }
+}
+
+/// A whole sync, saved. False when signed out, already running or failed (see `sync_error`).
+pub fn SimklService.sync(s: SimklService, core: nuvio.core.Core, profile_id: i32, preference: SimklAnimeIdPreference) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    s.ensure_loaded(core, profile_id)
+    let token = s.token()
+    if token.is_none() { return false }
+    let started: bool = s.state.with { mut v =>
+        if v.syncing {
+            false
+        } else {
+            v.syncing = true
+            v.sync_error = .None
+            true
+        }
+    }
+    if !started { return false }
+    let generation = s.generation()
+    let current = load_simkl_sync_snapshot(core.storage, profile_id)
+    let client = SimklApiClient { config: s.config.clone() }
+    let outcome = try simkl_sync(mut client, current, nuvio.core.now_millis(), preference, token)
+    if s.generation() != generation { return false }
+    s.state.with { mut v => { v.syncing = false } }
+    match outcome {
+        .Ok(next) => {
+            save_simkl_sync_snapshot(core.storage, profile_id, next)
+            let watermark: Option<str> = match next.activities { .Some(a) => a.settings.all.clone(), .None => .None }
+            s.synchronize_user_settings(core, profile_id, watermark)
+            true
+        },
+        .Err(e) => {
+            if e.unauthorized {
+                s.disconnect(core, profile_id, .Some(.AuthorizationRevoked))
+            } else {
+                let message = e.message.clone()
+                s.state.with { mut v => { v.sync_error = .Some(message.clone()) } }
+            }
+            false
+        },
+    }
+}

@@ -1,0 +1,33 @@
+namespace nuvio.tracking
+
+// The registry of tracking_provider.rs, as far as it is used here: which providers are signed in.
+
+@derive(Copy)
+pub struct ConnectedProviders {
+    pub simkl: bool = false,
+    pub mdblist: bool = false,
+}
+
+pub fn ConnectedProviders.is_connected(c: ConnectedProviders, id: TrackingProviderId) -> bool {
+    match id {
+        .Simkl => c.simkl,
+        .Mdblist => c.mdblist,
+    }
+}
+
+/// A source's provider, or none for the app's own sources, is usable.
+pub fn ConnectedProviders.allows(c: ConnectedProviders, id: Option<TrackingProviderId>) -> bool {
+    match id {
+        .Some(p) => c.is_connected(p),
+        .None => true,
+    }
+}
+
+/// MDBList's sign-in is read from its saved file (the metadata area owns signing in).
+pub fn mdblist_signed_in(storage: nuvio.core.Storage, profile_id: i32) -> bool needs { std.sys.Fs } {
+    let store = nuvio.metadata.mdblist.MdbListAuthStore.new()
+    store.ensure(storage, profile_id)
+    let signed_in = store.state().is_authenticated
+    nuvio.metadata.mdblist.MdbListAuthStore.close(move store)
+    signed_in
+}

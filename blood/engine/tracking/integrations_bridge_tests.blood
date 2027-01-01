@@ -1,0 +1,78 @@
+namespace nuvio.tracking
+
+fn client_stub() -> http.ClientStubConfig {
+    http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 200u16, body: std.bytes.of_str("{}") })
+}
+
+fn test_simkl() -> nuvio.tracking.simkl.SimklClientConfig {
+    nuvio.tracking.simkl.SimklClientConfig { client_id: "test-client" }
+}
+
+fn test_app(move core: nuvio.core.Core) -> nuvio.App needs { std.sys.Fs } {
+    let app = nuvio.App.new(move core)
+    Service.close(std.mem.replace(mut app.tracking, Service.with_simkl(test_simkl())))
+    app
+}
+
+fn rpc(app: nuvio.App, method: str, params: str) -> str
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let parsed: Option<std.json.Value> = try std.json.decode<std.json.Value>(params)
+    let call = nuvio.bridge.Call { id: "1", method: method.clone(), epoch: 0u64, params: parsed ?? std.json.object().finish() }
+    match try handle(app, call) {
+        .Ok(reply) => reply,
+        .Err(e) => "error ${e.code}: ${e.message}",
+    }
+}
+
+test "the Simkl PIN sign-in runs from connect to connected" {
+    provide { std.sys.MemFs, std.tasks.SimClock, std.sys.Random.Fixed, std.sys.Stdio.Null, http.Client.Stub(client_stub()) } {
+        http.ClientStubCtrl.on_get("/oauth/pin/ABC12", 200u16, r#"{"result":"OK","access_token":"test-token"}"#)
+        http.ClientStubCtrl.on_get("/oauth/pin", 200u16, r#"{"result":"OK","user_code":"ABC12","verification_url":"https://simkl.com/pin","expires_in":900,"interval":5}"#)
+        http.ClientStubCtrl.on_get("/sync/playback", 200u16, "[]")
+        let app = test_app(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let first = rpc(app, "simkl.connect", "{}")
+        assert first.starts_with("{\"snapshot\":{\"mode\":\"awaiting_approval\",\"connected\":false,\"credentialsConfigured\":true,\"isLoading\":false,\"username\":null,\"pendingPinUserCode\":\"ABC12\"")
+        assert first.ends_with(",\"authorizationUrl\":\"https://simkl.com/pin\"}")
+        // Too early to ask again.
+        assert rpc(app, "simkl.snapshot", "{}").contains("\"mode\":\"awaiting_approval\"")
+        std.time.sleep(std.time.millis(6000))
+        tick(app)
+        assert rpc(app, "simkl.snapshot", "{}").contains("\"mode\":\"connected\",\"connected\":true")
+        assert rpc(app, "simkl.connect", "{}") == "error ALREADY_CONNECTED: Simkl is already connected"
+        assert rpc(app, "trackingSettings.set", r#"{"key":"watchProgressSource","value":"SIMKL"}"#).contains("\"effectiveWatchProgressSource\":\"SIMKL\"")
+        assert rpc(app, "simkl.disconnect", "{}").contains("\"mode\":\"disconnected\"")
+        // The choice stays saved and reads as the app's own source while signed out.
+        assert tracking_snapshot(app).contains("\"watchProgressSource\":\"SIMKL\",\"effectiveWatchProgressSource\":\"NUVIO_SYNC\"")
+    }
+}
+
+test "Simkl without client settings says so, and a waiting code can be cancelled" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null, http.Client.Stub(client_stub()) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        Service.close(std.mem.replace(mut app.tracking, Service.with_simkl(nuvio.tracking.simkl.SimklClientConfig {})))
+        assert rpc(app, "simkl.connect", "{}") == "error SIMKL_AUTH_START_FAILED: MISSING_CLIENT_ID"
+        Service.close(std.mem.replace(mut app.tracking, Service.with_simkl(test_simkl())))
+        assert rpc(app, "simkl.connect", "{}") == "error SIMKL_AUTH_START_FAILED: INVALID_TOKEN_RESPONSE"
+        assert rpc(app, "simkl.cancel", "{}").contains("\"mode\":\"disconnected\"")
+        assert rpc(app, "simkl.sync", "{}") == "error ACCOUNT_REQUIRED: Connect Simkl before syncing your library"
+    }
+}
+
+test "tracking, TMDB and debrid settings are saved and checked" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null, http.Client.Stub(client_stub()) } {
+        let app = test_app(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        assert tracking_snapshot(app) == r#"{"librarySourceMode":"LOCAL","effectiveLibrarySourceMode":"LOCAL","watchProgressSource":"NUVIO_SYNC","effectiveWatchProgressSource":"NUVIO_SYNC","moreLikeThisSource":"TMDB","effectiveMoreLikeThisSource":"TMDB","simklAnimeIdPreference":"IMDB","ratingSource":"OFF","effectiveRatingSource":"OFF","simklConnected":false,"mdblistConnected":false,"isRefreshingProgress":false,"lastProgressRefreshSucceeded":null}"#
+        assert rpc(app, "trackingSettings.set", r#"{"key":"ratingSource","value":"SIMKL"}"#) == "error ACCOUNT_REQUIRED: Connect Simkl before choosing it as the ratings source"
+        assert rpc(app, "trackingSettings.set", r#"{"key":"nope","value":"1"}"#) == "error UNKNOWN_SETTING: Unknown tracking setting: nope"
+        assert rpc(app, "tmdb.set", r#"{"key":"language","value":" pt-BR "}"#).contains("\"language\":\"pt-BR\"")
+        assert rpc(app, "tmdb.set", r#"{"key":"useCredits","value":false}"#).contains("\"useCredits\":false")
+        assert rpc(app, "tmdb.set", r#"{"key":"language","value":"a b"}"#) == "error INVALID_ARGUMENT: Invalid value for language"
+        assert rpc(app, "debrid.set", r#"{"key":"enabled","value":true}"#).starts_with("error DEBRID_PROVIDER_REQUIRED")
+        assert rpc(app, "debrid.set", r#"{"key":"providerApiKey","providerId":"torbox","value":"test-key"}"#).contains("\"id\":\"torbox\",\"displayName\":\"Torbox\",\"shortName\":\"TB\",\"authMethod\":\"DeviceCode\",\"hasApiKey\":true,\"configured\":true")
+        assert rpc(app, "debrid.set", r#"{"key":"streamPreferences","value":{"maxResults":3}}"#).contains("\"maxResults\":3")
+        assert rpc(app, "debrid.set", r#"{"key":"streamPreferences","value":{"wrong":1}}"#) == "error INVALID_ARGUMENT: Invalid value for streamPreferences"
+    }
+}
