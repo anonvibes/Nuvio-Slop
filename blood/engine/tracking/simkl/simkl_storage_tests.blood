@@ -1,0 +1,20 @@
+namespace nuvio.tracking.simkl
+
+test "sign-in and snapshot are saved per profile and removed together" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        defer nuvio.core.Core.close(move core)
+        save_simkl_access_token(core.storage, 1i32, .Some("t"))
+        save_simkl_auth_state(core.storage, 1i32, SimklStoredAuthState { username: .Some("Sam") })
+        save_simkl_sync_snapshot(core.storage, 1i32, SimklSyncSnapshot { is_initialized: true })
+        assert load_simkl_access_token(core.storage, 1i32) == .Some("t")
+        assert load_simkl_access_token(core.storage, 2i32).is_none()
+        assert load_simkl_auth_state(core.storage, 1i32).username == .Some("Sam")
+        assert load_simkl_sync_snapshot(core.storage, 1i32).is_initialized
+        remove_simkl_auth_profile(core.storage, 1i32)
+        clear_simkl_sync_snapshot(core.storage, 1i32)
+        assert load_simkl_access_token(core.storage, 1i32).is_none()
+        assert load_simkl_auth_state(core.storage, 1i32).username.is_none()
+        assert !load_simkl_sync_snapshot(core.storage, 1i32).is_initialized
+    }
+}

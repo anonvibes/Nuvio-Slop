@@ -1,0 +1,21 @@
+namespace nuvio.tracking.simkl
+
+// Port of `SimklApiSyncRemote` (engine-rs/src/tracking/simkl/simkl_sync_engine.rs): the sync engine
+// fed by the real client. An error carries the message Rust shows.
+
+pub struct SimklSyncError {
+    pub message: str,
+}
+
+pub fn simkl_sync(mut client: SimklApiClient, current: SimklSyncSnapshot, now_epoch_ms: i64, preference: SimklAnimeIdPreference, access_token: Option<str>) -> SimklSyncSnapshot
+    needs { http.Client, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { SimklSyncError } {
+    try {
+        synchronize<SimklApiException>(current, now_epoch_ms, preference, { step =>
+            let response = client.execute(simkl_sync_request(step), access_token)?
+            response.body.clone()
+        })?
+    } catch {
+        SimklApiException { message, .. } => fail SimklSyncError { message: message.clone() },
+        SimklDecodeFailed { .. } => fail SimklSyncError { message: "Simkl sent an answer that could not be read" },
+    }
+}

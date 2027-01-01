@@ -1,0 +1,12 @@
+namespace nuvio.tracking
+
+// Port of `TrackingSettingsStorage` in engine-rs/src/tracking/tracking_settings.rs.
+// The caller passes the active profile id.
+
+pub fn load_tracking_settings_payload(storage: nuvio.core.Storage, profile_id: i32) -> Option<str> needs { std.sys.Fs } {
+    storage.get_string(TRACKING_SETTINGS_STORE, nuvio.core.profile_key(TRACKING_SETTINGS_KEY, profile_id))
+}
+
+pub fn save_tracking_settings_payload(storage: nuvio.core.Storage, profile_id: i32, payload: str) needs { std.sys.Fs, std.sys.Clock } {
+    storage.put_string(TRACKING_SETTINGS_STORE, nuvio.core.profile_key(TRACKING_SETTINGS_KEY, profile_id), .Some(payload.clone()))
+}

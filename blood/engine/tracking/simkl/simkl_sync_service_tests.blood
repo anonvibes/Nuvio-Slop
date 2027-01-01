@@ -1,0 +1,24 @@
+namespace nuvio.tracking.simkl
+
+test "a first sync with an empty account ends initialised" {
+    let config = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 200u16, body: std.bytes.of_str("{}") })
+    provide { http.Client.Stub(move config), std.tasks.SimClock, std.sys.Random.Fixed, std.sys.Stdio.Null } {
+        http.ClientStubCtrl.on_get("/sync/playback", 200u16, "[]")
+        let client = SimklApiClient {}
+        match try simkl_sync(mut client, SimklSyncSnapshot {}, 5, .Imdb, .Some("t")) {
+            .Ok(snapshot) => assert snapshot.is_initialized,
+            .Err(_) => assert false,
+        }
+    }
+}
+
+test "a refused sync keeps the server's words" {
+    let config = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 400u16, body: std.bytes.of_str(r#"{"message":"bad"}"#) })
+    provide { http.Client.Stub(move config), std.tasks.SimClock, std.sys.Random.Fixed, std.sys.Stdio.Null } {
+        let client = SimklApiClient {}
+        match try simkl_sync(mut client, SimklSyncSnapshot {}, 5, .Imdb, .Some("t")) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.message == "bad",
+        }
+    }
+}

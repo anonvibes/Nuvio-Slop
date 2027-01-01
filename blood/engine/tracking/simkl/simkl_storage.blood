@@ -1,0 +1,71 @@
+namespace nuvio.tracking.simkl
+
+// Port of `SimklAuthStorage` and `SimklSyncStorage` (engine-rs/src/tracking/simkl/simkl_platform.rs)
+// and of the loading and saving in the two repositories. The caller passes the active profile id.
+
+const AUTH_STORE: str = "nuvio_simkl_auth"
+const METADATA_KEY: str = "simkl_auth_metadata"
+const ACCESS_TOKEN_KEY: str = "simkl_access_token"
+const CODE_VERIFIER_KEY: str = "simkl_code_verifier"
+const SYNC_STORE: str = "nuvio_simkl_sync"
+const PAYLOAD_KEY: str = "simkl_sync_snapshot"
+
+pub fn load_simkl_access_token(storage: nuvio.core.Storage, profile_id: i32) -> Option<str> needs { std.sys.Fs } {
+    let .Some(token) = storage.get_string(AUTH_STORE, nuvio.core.profile_key(ACCESS_TOKEN_KEY, profile_id)) else { return .None }
+    if token.trim().is_empty() { .None } else { .Some(token.clone()) }
+}
+
+pub fn save_simkl_access_token(storage: nuvio.core.Storage, profile_id: i32, value: Option<str>) needs { std.sys.Fs, std.sys.Clock } {
+    storage.put_string(AUTH_STORE, nuvio.core.profile_key(ACCESS_TOKEN_KEY, profile_id), value)
+}
+
+/// The saved sign-in details; the default when nothing readable is saved.
+pub fn load_simkl_auth_state(storage: nuvio.core.Storage, profile_id: i32) -> SimklStoredAuthState needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(payload) = storage.get_string(AUTH_STORE, nuvio.core.profile_key(METADATA_KEY, profile_id)) else { return SimklStoredAuthState {} }
+    if payload.trim().is_empty() { return SimklStoredAuthState {} }
+    let parsed: Option<SimklStoredAuthState> = try std.json.decode<SimklStoredAuthState>(payload.trim())
+    let .Some(state) = parsed else {
+        nuvio.core.log_line("SimklAuth", "Failed to parse Simkl auth metadata")
+        return SimklStoredAuthState {}
+    }
+    state
+}
+
+pub fn save_simkl_auth_state(storage: nuvio.core.Storage, profile_id: i32, state: SimklStoredAuthState) needs { std.sys.Fs, std.sys.Clock } {
+    let payload = simkl_auth_metadata_payload(state)
+    storage.put_string(AUTH_STORE, nuvio.core.profile_key(METADATA_KEY, profile_id), .Some(payload))
+}
+
+pub fn remove_simkl_auth_profile(storage: nuvio.core.Storage, profile_id: i32) needs { std.sys.Fs, std.sys.Clock } {
+    let changes: Vec<nuvio.core.Change> = []
+    let bases: Vec<str> = [METADATA_KEY, ACCESS_TOKEN_KEY, CODE_VERIFIER_KEY]
+    for base in bases {
+        changes.push(nuvio.core.Change { key: nuvio.core.profile_key(base, profile_id), value: .None })
+    }
+    storage.put_strings(AUTH_STORE, changes)
+}
+
+pub fn load_simkl_sync_snapshot(storage: nuvio.core.Storage, profile_id: i32) -> SimklSyncSnapshot needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(payload) = storage.get_string(SYNC_STORE, nuvio.core.profile_key(PAYLOAD_KEY, profile_id)) else { return SimklSyncSnapshot {} }
+    if payload.trim().is_empty() { return SimklSyncSnapshot {} }
+    let parsed: Option<SimklSyncSnapshot> = try std.json.decode<SimklSyncSnapshot>(payload.trim())
+    let .Some(snapshot) = parsed else {
+        nuvio.core.log_line("SimklSync", "Failed to parse Simkl sync snapshot")
+        return SimklSyncSnapshot {}
+    }
+    snapshot
+}
+
+pub fn save_simkl_sync_snapshot(storage: nuvio.core.Storage, profile_id: i32, snapshot: SimklSyncSnapshot) needs { std.sys.Fs, std.sys.Clock } {
+    let payload = std.json.encode(snapshot)
+    storage.put_string(SYNC_STORE, nuvio.core.profile_key(PAYLOAD_KEY, profile_id), .Some(payload))
+}
+
+/// Signing out: the key stays, emptied.
+pub fn clear_simkl_sync_snapshot(storage: nuvio.core.Storage, profile_id: i32) needs { std.sys.Fs, std.sys.Clock } {
+    storage.put_string(SYNC_STORE, nuvio.core.profile_key(PAYLOAD_KEY, profile_id), .Some(""))
+}
+
+pub fn remove_simkl_sync_profile(storage: nuvio.core.Storage, profile_id: i32) needs { std.sys.Fs, std.sys.Clock } {
+    storage.remove(SYNC_STORE, nuvio.core.profile_key(PAYLOAD_KEY, profile_id))
+}

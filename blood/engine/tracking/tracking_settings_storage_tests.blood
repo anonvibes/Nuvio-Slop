@@ -1,0 +1,11 @@
+namespace nuvio.tracking
+
+test "tracking settings are saved per profile" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        defer nuvio.core.Core.close(move core)
+        save_tracking_settings_payload(core.storage, 2i32, "{}")
+        assert load_tracking_settings_payload(core.storage, 2i32) == .Some("{}")
+        assert load_tracking_settings_payload(core.storage, 1i32).is_none()
+    }
+}
