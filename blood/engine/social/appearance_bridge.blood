@@ -1,8 +1,7 @@
 namespace nuvio.social
 
 // Port of appearance_bridge.rs and of the runtime's settings_json (theme palettes).
-// Not offered, because add-ons and collections are not wired up: homePreferences.setHeroSourceEnabled,
-// setEnabled, setCustomTitle and move. The Home rows list is therefore empty.
+// Collection rows on Home are not ported yet.
 
 pub fn appearance_method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     match method {
@@ -12,6 +11,8 @@ pub fn appearance_method_options(method: str) -> Option<nuvio.bridge.MethodOptio
             | "posters.setScreenEnabled" | "posters.setCardStyle" | "posters.setCardDepth"
             | "homePreferences.setHeroEnabled" | "homePreferences.setShowCatalogType"
             | "homePreferences.setHideUnreleasedContent" | "homePreferences.setFollowAddonsOrder"
+            | "homePreferences.setHeroSourceEnabled" | "homePreferences.setEnabled"
+            | "homePreferences.setCustomTitle" | "homePreferences.move" | "posters.resolve"
             | "homePreferences.reset" | "continueWatching.setVisible" | "continueWatching.setStyle"
             | "continueWatching.setUpNextFromFurthestEpisode" | "continueWatching.setUseEpisodeThumbnails"
             | "continueWatching.setShowUnairedNextUp" | "continueWatching.setBlurNextUp"
@@ -552,11 +553,72 @@ priv fn set_continue_watching(app: nuvio.App, profile_id: i32, call: nuvio.bridg
     nuvio.watch.ContinueWatchingPreferencesRepository.close(move repository)
 }
 
+/// `posters.resolve`: the custom poster address of one title, if the screen uses the pattern.
+priv fn resolve_poster(app: nuvio.App, profile_id: i32, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    let name = call.str_param("screen")?
+    let chosen: Option<nuvio.home.CustomPosterScreen> = .None
+    for screen in nuvio.home.all_custom_poster_screens() {
+        if screen.key() == name { chosen = .Some(screen) }
+    }
+    let .Some(screen) = chosen else { fail nuvio.bridge.BridgeError.failed("Unknown poster screen") }
+    let id = call.str_param("id")?
+    let kind = call.str_param("type")?
+    let shape: str = opt_text(call, "shape") ?? "poster"
+    let enabled = false
+    for other in nuvio.home.load_custom_poster_screens(app.core.storage, profile_id) {
+        if other.key() == screen.key() { enabled = true }
+    }
+    if !enabled { return "{}" }
+    let pattern = nuvio.home.load_custom_poster_pattern(app.core.storage, profile_id)
+    if shape != "poster" && !pattern.contains("{shape}") { return "{}" }
+    let imdb: Option<str> = .None
+    for item in nuvio.library.loaded_ui_state(app).items {
+        if item.id == id && item.type_ == kind {
+            if item.imdb_id is .Some(found) { imdb = .Some(found.clone()) }
+            break
+        }
+    }
+    if imdb.is_none() && app.content.details.peek(kind, id) is .Some(meta) {
+        if meta.imdb_id is .Some(found) { imdb = .Some(found.clone()) }
+    }
+    let ids = nuvio.home.extract_poster_ids(id, imdb)
+    match nuvio.home.resolve_custom_poster_url(pattern, ids, kind, shape) {
+        .Some(url) => "{\"url\":${quoted(url)}}",
+        .None => "{}",
+    }
+}
+
+/// `homePreferences.*` beyond the four switches.
+priv fn set_home_rows(app: nuvio.App, profile_id: i32, call: nuvio.bridge.Call)
+    needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    match call.method {
+        "homePreferences.setHeroSourceEnabled" | "homePreferences.setEnabled" => {
+            let key = text_of(call, "key")?
+            nuvio.home.change_home_row(app, profile_id, call.method, key, flag_of(call, "enabled")?, "")
+        },
+        "homePreferences.setCustomTitle" => {
+            let key = text_of(call, "key")?
+            nuvio.home.change_home_row(app, profile_id, call.method, key, false, text_of(call, "title")?)
+        },
+        "homePreferences.move" => {
+            let target = text_of(call, "targetKey")?
+            let key = text_of(call, "key")?
+            nuvio.home.move_home_row(app, profile_id, key, target)?
+        },
+        _ => {
+            let enabled: bool = if call.method == "homePreferences.reset" { false } else { flag_of(call, "enabled")? }
+            nuvio.home.change_home_preference(app.core.storage, profile_id, call.method, enabled)
+        },
+    }
+}
+
 /// Runs a method `appearance_method_options` knows.
 pub fn appearance_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
     needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
     if call.method == "settings.snapshot" { return settings_topic(app) }
     let profile_id = app.account.active_profile_id()
+    if call.method == "posters.resolve" { return resolve_poster(app, profile_id, call)? }
     let reply = ""
     if call.method == "appearance.snapshot" {
         reply = appearance_topic(app)
@@ -576,8 +638,7 @@ pub fn appearance_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
         set_continue_watching(app, profile_id, call)?
         reply = continue_watching_json(app, profile_id)
     } else {
-        let enabled: bool = if call.method == "homePreferences.reset" { false } else { flag_of(call, "enabled")? }
-        nuvio.home.change_home_preference(app.core.storage, profile_id, call.method, enabled)
+        set_home_rows(app, profile_id, call)?
         reply = nuvio.home.home_preferences_json(app, profile_id)
     }
     // What the Rust runtime sends after these calls, before the reply.

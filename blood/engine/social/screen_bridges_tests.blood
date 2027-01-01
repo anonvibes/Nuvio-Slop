@@ -66,3 +66,23 @@ test "search_history_keeps_what_was_searched" {
         assert off == "{\"enabled\":false,\"items\":[]}"
     }
 }
+
+test "home_rows_and_poster_lookups" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let missing = try appearance_handle(app, screen_call("homePreferences.move", "{\"key\":\"a\",\"targetKey\":\"b\"}"))
+        assert missing is .Err(_)
+        let unchanged = appearance_handle(app, screen_call("homePreferences.setEnabled", "{\"key\":\"a\",\"enabled\":false}"))?
+        assert unchanged.contains("\"items\":[")
+        let lookup = "{\"screen\":\"home\",\"id\":\"tt1\",\"type\":\"movie\"}"
+        assert appearance_handle(app, screen_call("posters.resolve", lookup))? == "{}"
+        let _ = appearance_handle(app, screen_call("posters.setPattern", "{\"pattern\":\"https://p.example/{imdb_id}.jpg\"}"))?
+        let found = appearance_handle(app, screen_call("posters.resolve", lookup))?
+        assert found == "{\"url\":\"https://p.example/tt1.jpg\"}"
+        let wide = "{\"screen\":\"home\",\"id\":\"tt1\",\"type\":\"movie\",\"shape\":\"landscape\"}"
+        assert appearance_handle(app, screen_call("posters.resolve", wide))? == "{}"
+        let unknown = try appearance_handle(app, screen_call("posters.resolve", "{\"screen\":\"nowhere\",\"id\":\"tt1\",\"type\":\"movie\"}"))
+        assert unknown is .Err(_)
+    }
+}

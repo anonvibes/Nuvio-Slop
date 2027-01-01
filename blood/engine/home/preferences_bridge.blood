@@ -13,7 +13,14 @@ priv fn stored_settings(storage: nuvio.core.Storage, profile_id: i32) -> HomeCat
 
 /// The settings screen's Home choices, with one row per catalogue of the enabled add-ons. The rows are
 /// worked out for the reply only; nothing is saved here. Collection rows are not ported yet.
-pub fn home_preferences_json(app: nuvio.App, profile_id: i32) -> str needs { std.sys.Fs } {
+/// The saved choices with one row per catalogue of the enabled add-ons, plus whether they are still loading.
+priv struct SyncedHome {
+    settings: HomeCatalogSettings,
+    loading: bool,
+    error: str,
+}
+
+priv fn synced_home(app: nuvio.App, profile_id: i32) -> SyncedHome needs { std.sys.Fs } {
     let settings = stored_settings(app.core.storage, profile_id)
     let addons_state = app.content.addons.ui_state()
     let enabled = nuvio.content.enabled_addons(addons_state.addons.view_of())
@@ -29,6 +36,13 @@ pub fn home_preferences_json(app: nuvio.App, profile_id: i32) -> str needs { std
     let definitions = build_home_catalog_definitions(active.view_of())
     let collections: Vec<Collection> = []
     let _ = settings.sync_catalogs(definitions, active, collections, 0)
+    SyncedHome { settings, loading, error }
+}
+
+/// The settings screen's Home choices, with one row per catalogue of the enabled add-ons. The rows are
+/// worked out for the reply only; nothing is saved here. Collection rows are not ported yet.
+pub fn home_preferences_json(app: nuvio.App, profile_id: i32) -> str needs { std.sys.Fs } {
+    let SyncedHome { settings, loading, error } = synced_home(app, profile_id)
     let state = settings.ui_state()
     let items: Vec<str> = []
     for item in state.items {
@@ -92,6 +106,48 @@ pub fn change_home_preference(storage: nuvio.core.Storage, profile_id: i32, meth
         "homePreferences.reset" => settings.reset_to_defaults(),
         _ => {},
     }
+    save_home_settings(storage, profile_id, mut settings)
+}
+
+/// `homePreferences.setHeroSourceEnabled`, `setEnabled` and `setCustomTitle`; an unknown key changes nothing.
+pub fn change_home_row(app: nuvio.App, profile_id: i32, method: str, key: str, enabled: bool, title: str)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let SyncedHome { settings, .. } = synced_home(app, profile_id)
+    let changed = match method {
+        "homePreferences.setHeroSourceEnabled" => settings.set_hero_source_enabled(key, enabled),
+        "homePreferences.setEnabled" => settings.set_enabled(key, enabled),
+        _ => settings.set_custom_title(key, title),
+    }
+    if changed { save_home_settings(app.core.storage, profile_id, mut settings) }
+}
+
+/// `homePreferences.move`.
+pub fn move_home_row(app: nuvio.App, profile_id: i32, key: str, target: str)
+    needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    let SyncedHome { settings, .. } = synced_home(app, profile_id)
+    let state = settings.ui_state()
+    let from: Option<i32> = .None
+    let to: Option<i32> = .None
+    let pinned_from = false
+    let pinned_to = false
+    for i in 0..state.items.len() {
+        if from.is_none() && state.items[i].key == key {
+            from = .Some(i.to_i64().to_i32())
+            pinned_from = state.items[i].is_pinned_to_top
+        }
+        if to.is_none() && state.items[i].key == target {
+            to = .Some(i.to_i64().to_i32())
+            pinned_to = state.items[i].is_pinned_to_top
+        }
+    }
+    let .Some(f) = from else { fail nuvio.bridge.BridgeError.invalid("Unknown Home catalog") }
+    let .Some(t) = to else { fail nuvio.bridge.BridgeError.invalid("Unknown Home catalog") }
+    if pinned_from || pinned_to { fail nuvio.bridge.BridgeError.invalid("Remove pin to top from collection to move") }
+    if settings.move_by_index(f, t) { save_home_settings(app.core.storage, profile_id, mut settings) }
+}
+
+priv fn save_home_settings(storage: nuvio.core.Storage, profile_id: i32, mut settings: HomeCatalogSettings)
+    needs { std.sys.Fs, std.sys.Clock } {
     if settings.persist() is .Some(payload) {
         storage.put_string(HOME_CATALOG_SETTINGS_STORE, settings_key(profile_id), .Some(payload.clone()))
     }
