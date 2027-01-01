@@ -1,0 +1,142 @@
+namespace nuvioapp
+
+// Discover (the Search page before anything is typed) and the "Random title" pop-up.
+
+fn catalog_of(discover: std.json.Value) -> std.json.Value {
+    let wanted = json_str(discover, "selectedCatalogKey")
+    for option in jlist(discover, "catalogOptions") {
+        if json_str(option, "key") == wanted { return option.clone() }
+    }
+    null_value()
+}
+
+/// Discover's three filters.
+pub fn discover_rows(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let d = s.topic("discover")
+    let kind = json_str(d, "selectedType")
+    let types: Vec<Choice> = []
+    for value in jstrs(d, "typeOptions") {
+        choice(mut types, type_label(value), value == kind, act_call("discover.selectType", obj("type", quoted(value))))
+    }
+    if types.is_empty() { return rows }
+    pick(mut rows, "Type", "", move types)
+    let chosen = json_str(d, "selectedCatalogKey")
+    let catalogs: Vec<Choice> = []
+    for option in jlist(d, "catalogOptions") {
+        let key = json_str(option, "key")
+        choice(mut catalogs, json_str(option, "catalogName"), key == chosen, act_call("discover.selectCatalog", obj("catalogKey", quoted(key))))
+    }
+    if !catalogs.is_empty() { pick(mut rows, "Catalog", "", move catalogs) }
+    let genre = json_str(d, "selectedGenre")
+    let genres: Vec<Choice> = []
+    if !json_bool(catalog_of(d), "genreRequired") {
+        choice(mut genres, "All Genres", genre.is_empty(), act_call("discover.selectGenre", obj("genre", "null")))
+    }
+    for value in jstrs(d, "genreOptions") {
+        choice(mut genres, value, value == genre, act_call("discover.selectGenre", obj("genre", quoted(value))))
+    }
+    if genres.len() > 1u64 { pick(mut rows, "Genre", "", move genres) }
+    rows
+}
+
+fn empty_words(reason: str, failed: bool) -> (str, str) {
+    if failed || reason == "requestFailed" { ("Could not load results", "Check your connection or try again.") }
+    else if reason == "noActiveAddons" { ("No active addons", "Enable an addon that provides discovery catalogs.") }
+    else if reason == "noDiscoverCatalogs" { ("No catalogs available", "Addons with compatible discovery catalogs will appear here.") }
+    else { ("No results found", "Try another title or adjust your filters.") }
+}
+
+pub fn draw_discover(mut v: ui.View<Msg>, s: State) {
+    let width = v.vp().w
+    let d = s.topic("discover")
+    let items = parse_media_list(d, "items")
+    let failure = json_str(d, "error")
+    v.col("discover", ui.Box { gap: 12.0, pad: ui.Insets.xy(PAGE_PAD, 8.0) }) { mut v =>
+        let head = type_style(mut v, 22.0, FACE_STRONG, TEXT)
+        v.text("h", "Discover", head)
+        v.row("filters", ui.Box { gap: 10.0 }) { mut v => chips(mut v, discover_rows(s)) }
+        let catalog = catalog_of(d)
+        if !catalog.is_null() {
+            let muted = type_style(mut v, 14.0, FACE_TEXT, MUTED)
+            v.text("from", "${json_str(catalog, "addonName")} · ${type_label(json_str(catalog, "type"))}", muted)
+        }
+        if !failure.is_empty() {
+            let bad = type_style(mut v, 14.0, FACE_TEXT, DANGER)
+            v.text("error", shorten(failure, 100u64), bad)
+            small_button(mut v, "retry", "Try again", 110.0, true, Msg.Extra(ExtraMsg.Do(act_call("discover.refresh", obj("force", "true")))))
+        }
+    }
+    if items.is_empty() {
+        if d.is_null() || json_bool(d, "loading") || s.extra_busy() { waiting(mut v, "Loading…") }
+        else {
+            let (title, message) = empty_words(json_str(d, "emptyStateReason"), !failure.is_empty())
+            empty_state(mut v, ICON_SEARCH, title, message)
+        }
+        return
+    }
+    grid(mut v, s, items, width)
+    if json_bool(d, "hasMore") {
+        v.row("more", ui.Box { justify: .Center, pad: ui.Insets.all(16.0) }) { mut v =>
+            small_button(mut v, "b", "Show more", 140.0, !json_bool(d, "loading"), Msg.Extra(ExtraMsg.Do(act_call("discover.loadMore", "{}"))))
+        }
+    }
+}
+
+fn kind_button(mut v: ui.View<Msg>, s: State, ix: u64, value: str, label: str) {
+    let on = s.draft("random:type") == value
+    let chip = v.style(ui.Style {
+        bg: .Some(rgb(if on { 0x454548u32 } else { RAISED })), hover_bg: .Some(rgb(0x383838u32)), corners: .Capsule,
+    })
+    let ink = type_style(mut v, 14.0, FACE_STRONG, TEXT)
+    let sent = value.clone()
+    v.row_at("kind", ix, ui.Box { w: .Hug, h: .Fixed { pt: 36.0 }, align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: chip }) { mut v =>
+        v.on_click(Msg.Extra(ExtraMsg.Random(sent.clone())))
+        v.text("t", label, ink)
+    }
+}
+
+fn draw_random(mut v: ui.View<Msg>, s: State) {
+    let shade = v.style(ui.Style { bg: .Some(rgba(0x000000u32, 0.75)), overlay: true })
+    v.col("shade", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+        v.on_click(Msg.Extra(ExtraMsg.Close))
+        let card = v.style(ui.Style { bg: .Some(rgb(0x1E1E20u32)), radius: 22.0, border: .Some(rgb(LINE)), border_w: 1.0 })
+        v.col("card", ui.Box { w: .Fixed { pt: 560.0 }, gap: 16.0, pad: ui.Insets.all(24.0), style: card }) { mut v =>
+            v.on_click(Msg.Nothing)
+            let head = type_style(mut v, 22.0, FACE_HEAVY, TEXT)
+            v.text("title", "Random title", head)
+            v.row("kinds", ui.Box { gap: 8.0 }) { mut v =>
+                kind_button(mut v, s, 0u64, "", "Anything")
+                kind_button(mut v, s, 1u64, "movie", "Movies")
+                kind_button(mut v, s, 2u64, "series", "Series")
+            }
+            let muted = type_style(mut v, 14.0, FACE_TEXT, MUTED)
+            let answer = s.topic("random")
+            let found = jsub(answer, "item")
+            let busy = s.extra_busy() && answer.is_null()
+            if busy { v.text("wait", "Picking a title…", muted) }
+            else if found.is_null() { v.text("none", "No title found. Install add-ons with catalogs, or try again.", muted) }
+            else {
+                let item = parse_media(found)
+                v.row("result", ui.Box { gap: 16.0 }) { mut v =>
+                    let _ = picture(mut v, s, "poster", item.poster, 130.0, 195.0, .Cover)
+                    v.col("about", ui.Box { w: .Fixed { pt: 360.0 }, gap: 8.0 }) { mut v =>
+                        let name = type_style(mut v, 18.0, FACE_STRONG, TEXT)
+                        v.text("name", shorten(item.name, 36u64), name)
+                        let facts = "${item.release} · ${item.kind}"
+                        if !item.rating.is_empty() { facts.push(" · "); facts.push(item.rating) }
+                        if !item.genres.is_empty() { facts.push(" · "); facts.push(item.genres) }
+                        paragraph(mut v, "facts", facts, 48u64, 2u64, 13.0, MUTED)
+                        paragraph(mut v, "plot", item.description, 48u64, 6u64, 14.0, SUBTLE)
+                    }
+                }
+            }
+            v.row("end", ui.Box { justify: .End, gap: 10.0 }) { mut v =>
+                small_button(mut v, "close", "Close", 90.0, true, Msg.Extra(ExtraMsg.Close))
+                small_button(mut v, "again", "Shuffle again", 130.0, !busy, Msg.Extra(ExtraMsg.Random(s.draft("random:type"))))
+                let open = if found.is_null() { Act.Nothing } else { Act.Title { kind: json_str(found, "type"), id: json_str(found, "id") } }
+                small_button(mut v, "view", "View details", 130.0, !found.is_null(), click(open))
+            }
+        }
+    }
+}

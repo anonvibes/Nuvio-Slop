@@ -1,43 +1,389 @@
 namespace nuvioapp
 
+// The library: Saved (rows or a grid), Watched and Cloud, with the way to Downloads.
+
 fn columns(width: f32) -> u64 {
     let n = ((width - 2.0 * PAGE_PAD + POSTER_GAP) / (POSTER_W + POSTER_GAP)).to_u64()
     std.num.max(n, 1u64)
 }
 
-pub fn draw_library(mut v: ui.View<Msg>, s: State) {
-    let width = v.vp().w
-    v.scroll("library", ui.Box { h: .Fill }) { mut v =>
-        v.col("head", ui.Box { gap: 14.0, pad: ui.Insets { left: 14.0, top: 120.0, right: 14.0, bottom: 20.0 } }) { mut v =>
-            let title = type_style(mut v, 38.0, FACE_HEAVY, TEXT)
-            v.text("title", "Library", title)
-            v.row("tabs", ui.Box { gap: 10.0 }) { mut v =>
-                let chip = v.style(ui.Style {
-                    font: ui.Font.sized(14.0, FACE_STRONG), color: .Some(rgb(TEXT)), bg: .Some(rgb(0x404043u32)),
-                    border: .Some(rgb(MUTED)), border_w: 1.0, corners: .Capsule, pad: ui.Insets.xy(16.0, 8.0),
-                })
-                v.text("saved", "Saved", chip)
+fn local(key: str, value: str) -> Act { Act.Local { key: key.clone(), value: value.clone() } }
+
+fn State.draft(s: State, key: str) -> str { s.x.drafts.lookup(key.clone()) ?? "" }
+
+fn open_media(m: Media) -> Msg {
+    Msg.Extra(ExtraMsg.Do(Act.Title { kind: m.kind.clone(), id: m.id.clone() }))
+}
+
+fn type_label(kind: str) -> str {
+    if kind == "movie" { "Movies" }
+    else if kind == "series" { "Series" }
+    else if kind == "anime" { "Anime" }
+    else if kind == "channel" { "Channels" }
+    else if kind == "tv" { "TV" }
+    else { kind.clone() }
+}
+
+fn sort_label(sort: str) -> str {
+    if sort == "default" { "Default" }
+    else if sort == "added_desc" { "Recently Added" }
+    else if sort == "added_asc" { "First Added" }
+    else if sort == "title_asc" { "Title (A-Z)" }
+    else if sort == "title_desc" { "Title (Z-A)" }
+    else if sort == "recently_watched" { "Recently Watched" }
+    else if sort == "oldest_watched" { "Oldest Watched" }
+    else { sort.clone() }
+}
+
+fn sort_pick(mut rows: Vec<Row>, snapshot: std.json.Value, method: str) {
+    let options = jstrs(snapshot, "sortOptions")
+    if options.is_empty() { return }
+    let current = json_str(snapshot, "sort")
+    let choices: Vec<Choice> = []
+    for option in options {
+        choice(mut choices, sort_label(option), option == current, act_call(method, obj("sort", quoted(option))))
+    }
+    pick(mut rows, "Sort", "", move choices)
+}
+
+fn media_copy(m: Media) -> Media {
+    Media {
+        id: m.id.clone(), kind: m.kind.clone(), name: m.name.clone(), poster: m.poster.clone(),
+        background: m.background.clone(), logo: m.logo.clone(), description: m.description.clone(),
+        release: m.release.clone(), rating: m.rating.clone(), genres: m.genres.clone(), runtime: m.runtime.clone(),
+    }
+}
+
+/// The titles of one saved section, found among the library's items.
+fn saved_items(s: State, keys: Vec<str>) -> Vec<Media> {
+    let found: Map<str, u64> = Map.new()
+    for i in 0..s.library.len() { found.insert("${s.library[i].kind}|${s.library[i].id}", i) }
+    let out: Vec<Media> = []
+    for key in keys {
+        if found.lookup(key.clone()) is .Some(i) { out.push(media_copy(s.library[i])) }
+    }
+    out
+}
+
+fn all_saved(s: State) -> Vec<Media> {
+    let out: Vec<Media> = []
+    for i in 0..s.library.len() { out.push(media_copy(s.library[i])) }
+    out
+}
+
+/// The saved titles as rows: the engine's sections, or one row of everything.
+fn saved_shelves(s: State) -> Vec<Shelf> {
+    let extras = s.topic("libraryExtras")
+    let out: Vec<Shelf> = []
+    for section in jlist(extras, "sections") {
+        let key = json_str(section, "type")
+        out.push(Shelf { key: key.clone(), title: json_str(section, "title"), subtitle: "", items: saved_items(s, jstrs(section, "items")) })
+    }
+    if out.is_empty() { out.push(Shelf { key: "all", title: "Saved titles", subtitle: "", items: all_saved(s) }) }
+    out
+}
+
+/// The chosen list's position among a tracking service's sections.
+fn chosen_section(s: State, sections: Vec<std.json.Value>) -> u64 {
+    let wanted = s.draft("lib:list")
+    for i in 0..sections.len() { if json_str(sections[i], "type") == wanted { return i } }
+    0u64
+}
+
+/// The flat grid of the vertical layout, after the list and type filters.
+fn saved_grid(s: State) -> Vec<Media> {
+    let extras = s.topic("libraryExtras")
+    let keys = jstrs(extras, "orderedKeys")
+    if json_str(extras, "source") != "local" {
+        let sections = jlist(extras, "sections")
+        if !sections.is_empty() { keys = jstrs(sections[chosen_section(s, sections)], "items") }
+    }
+    let items = if keys.is_empty() { all_saved(s) } else { saved_items(s, keys) }
+    let kind = s.draft("lib:type")
+    if kind.is_empty() { return items }
+    let out: Vec<Media> = []
+    for i in 0..items.len() { if items[i].kind == kind { out.push(media_copy(items[i])) } }
+    out
+}
+
+fn vertical(extras: std.json.Value) -> bool { json_str(extras, "layout") == "vertical" }
+
+/// The filter chips of the open tab; each opens its list.
+pub fn library_rows(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    if s.x.library_tab == 0u64 {
+        let extras = s.topic("libraryExtras")
+        if vertical(extras) {
+            if json_str(extras, "source") != "local" {
+                let sections = jlist(extras, "sections")
+                let on = chosen_section(s, sections)
+                let choices: Vec<Choice> = []
+                for i in 0..sections.len() {
+                    choice(mut choices, json_str(sections[i], "title"), i == on, local("lib:list", json_str(sections[i], "type")))
+                }
+                if !choices.is_empty() { pick(mut rows, "List", "", move choices) }
+            }
+            let kind = s.draft("lib:type")
+            let choices: Vec<Choice> = []
+            choice(mut choices, "All Types", kind.is_empty(), local("lib:type", ""))
+            let seen: Set<str> = Set.new()
+            for i in 0..s.library.len() {
+                if seen.insert(s.library[i].kind.clone()) {
+                    choice(mut choices, type_label(s.library[i].kind), s.library[i].kind == kind, local("lib:type", s.library[i].kind))
+                }
+            }
+            pick(mut rows, "Type", "", move choices)
+        }
+        sort_pick(mut rows, extras, "library.setSort")
+    } else if s.x.library_tab == 1u64 {
+        sort_pick(mut rows, s.topic("watched"), "watched.setSort")
+    } else {
+        let providers = jlist(s.topic("cloud"), "providers")
+        if providers.is_empty() { return rows }
+        let wanted = s.draft("cloud:provider")
+        let choices: Vec<Choice> = []
+        choice(mut choices, "All providers", wanted.is_empty(), local("cloud:provider", ""))
+        for p in providers {
+            choice(mut choices, json_str(p, "name"), json_str(p, "id") == wanted, local("cloud:provider", json_str(p, "id")))
+        }
+        pick(mut rows, "Provider", "", move choices)
+        let kind = s.draft("cloud:type")
+        let kinds: Vec<Choice> = []
+        choice(mut kinds, "All kinds", kind.is_empty(), local("cloud:type", ""))
+        let words: Vec<str> = ["torrent", "usenet", "webdownload", "file"]
+        let names: Vec<str> = ["Torrent", "Usenet", "Web download", "File"]
+        for i in 0..words.len() { choice(mut kinds, names[i], words[i] == kind, local("cloud:type", words[i])) }
+        pick(mut rows, "Kind", "", move kinds)
+    }
+    rows
+}
+
+/// Draws the filter rows of a screen as a line of chips.
+fn chips(mut v: ui.View<Msg>, rows: Vec<Row>) {
+    for i in 0..rows.len() {
+        match rows[i] {
+            .Pick { title, value, .. } => {
+                let wide = std.num.clamp(value.len().to_f32() * 8.5 + 56.0, 100.0, 260.0)
+                v.col_at("chip", i, ui.Box { w: .Hug }) { mut v =>
+                    small_button(mut v, "b", "$value  ▾", wide, true, Msg.Extra(ExtraMsg.Do(Act.Pick(title.clone()))))
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+/// A titled row of posters that pages sideways; `more` asks the engine for further titles.
+fn paged_rail(mut v: ui.View<Msg>, s: State, ix: u64, key: str, title: str, items: Vec<Media>, more: str) {
+    let head = type_style(mut v, 22.0, FACE_STRONG, TEXT)
+    let first = s.x.offsets.lookup(key.clone()) ?? 0u64
+    if first >= items.len() { first = 0u64 }
+    v.col_at("rail", ix, ui.Box { gap: 14.0, pad: ui.Insets.xy(PAGE_PAD, 12.0) }) { mut v =>
+        v.row("head", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.text("title", title, head)
+            v.space()
+            if first > 0u64 {
+                round_button(mut v, "prev", ICON_PREVIOUS, 34.0, Msg.Extra(ExtraMsg.Page { key: key.clone(), forward: false, step: s.per_row }))
+            }
+            if first + s.per_row < items.len() {
+                round_button(mut v, "next", ICON_NEXT, 34.0, Msg.Extra(ExtraMsg.Page { key: key.clone(), forward: true, step: s.per_row }))
+            } else if !more.is_empty() {
+                round_button(mut v, "more", ICON_ADD, 34.0, Msg.Extra(ExtraMsg.Do(act_call("watched.loadMore", obj("row", quoted(more))))))
             }
         }
-        if s.library.is_empty() {
-            let heading = type_style(mut v, 22.0, FACE_STRONG, TEXT)
-            let muted = type_style(mut v, 16.0, FACE_TEXT, MUTED)
-            v.col("empty", ui.Box { align: .Center, gap: 16.0, pad: ui.Insets.xy(0.0, 110.0) }) { mut v =>
-                icon(mut v, "i", ICON_LIBRARY, 34.0, SUBTLE)
-                v.text("h", "No saved titles", heading)
-                v.text("m", "Save titles from their details page to add them here.", muted)
+        v.row("cards", ui.Box { gap: POSTER_GAP }) { mut v =>
+            let last = std.num.min(items.len(), first + s.per_row + 1u64)
+            for i in first..last { poster_card(mut v, s, i, items[i], open_media(items[i])) }
+        }
+    }
+}
+
+/// Posters in as many columns as fit.
+fn grid(mut v: ui.View<Msg>, s: State, items: Vec<Media>, width: f32) {
+    let across = columns(width)
+    let rows = (items.len() + across - 1u64) / across
+    for r in 0..rows {
+        v.row_at("row", r, ui.Box { gap: POSTER_GAP, pad: ui.Insets.xy(PAGE_PAD, 8.0) }) { mut v =>
+            for i in r * across..std.num.min((r + 1u64) * across, items.len()) {
+                poster_card(mut v, s, i, items[i], open_media(items[i]))
             }
-        } else {
-            let across = columns(width)
-            let rows = (s.library.len() + across - 1u64) / across
-            for r in 0..rows {
-                v.row_at("row", r, ui.Box { gap: POSTER_GAP, pad: ui.Insets.xy(14.0, 8.0) }) { mut v =>
-                    for i in r * across..std.num.min((r + 1u64) * across, s.library.len()) {
-                        poster_card(mut v, s, i, s.library[i], Msg.OpenLibraryItem(i))
+        }
+    }
+}
+
+fn empty_state(mut v: ui.View<Msg>, glyph: str, title: str, message: str) {
+    let heading = type_style(mut v, 22.0, FACE_STRONG, TEXT)
+    let muted = type_style(mut v, 16.0, FACE_TEXT, MUTED)
+    v.col("empty", ui.Box { align: .Center, gap: 16.0, pad: ui.Insets.xy(0.0, 110.0) }) { mut v =>
+        icon(mut v, "i", glyph, 34.0, SUBTLE)
+        v.text("h", title, heading)
+        v.text("m", message, muted)
+    }
+}
+
+fn waiting(mut v: ui.View<Msg>, text: str) {
+    let muted = type_style(mut v, 16.0, FACE_TEXT, MUTED)
+    v.row("wait", ui.Box { justify: .Center, pad: ui.Insets.all(60.0) }) { mut v => v.text("t", text, muted) }
+}
+
+fn tab_chip(mut v: ui.View<Msg>, s: State, ix: u64, label: str) {
+    let on = s.x.library_tab == ix
+    let chip = v.style(ui.Style {
+        bg: .Some(if on { rgb(0x404043u32) } else { rgba(0x000000u32, 0.0) }), hover_bg: .Some(rgb(0x303030u32)),
+        border: .Some(rgb(if on { MUTED } else { LINE })), border_w: 1.0, corners: .Capsule,
+    })
+    let ink = type_style(mut v, 14.0, FACE_STRONG, if on { TEXT } else { MUTED })
+    v.row_at("tab", ix, ui.Box { w: .Hug, h: .Fixed { pt: 36.0 }, align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: chip }) { mut v =>
+        v.on_click(Msg.Extra(ExtraMsg.LibraryTab(ix)))
+        v.text("t", label, ink)
+    }
+}
+
+pub fn draw_library(mut v: ui.View<Msg>, s: State) {
+    let width = v.vp().w
+    let extras = s.topic("libraryExtras")
+    v.scroll("library", ui.Box { h: .Fill }) { mut v =>
+        v.col("head", ui.Box { gap: 14.0, pad: ui.Insets { left: PAGE_PAD, top: 120.0, right: PAGE_PAD, bottom: 12.0 } }) { mut v =>
+            v.row("title", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                let title = type_style(mut v, 38.0, FACE_HEAVY, TEXT)
+                v.text("t", "Library", title)
+                v.space()
+                if s.x.library_tab == 0u64 && !extras.is_null() {
+                    let other = if vertical(extras) { "horizontal" } else { "vertical" }
+                    let label = if vertical(extras) { "Show rows" } else { "Show grid" }
+                    small_button(mut v, "layout", label, 110.0, true, Msg.Extra(ExtraMsg.Do(act_call("library.setLayout", obj("layout", quoted(other))))))
+                }
+                small_button(mut v, "downloads", "Downloads", 120.0, true, Msg.Extra(ExtraMsg.Do(Act.Show(.Downloads))))
+            }
+            v.row("tabs", ui.Box { gap: 10.0 }) { mut v =>
+                tab_chip(mut v, s, 0u64, "Saved")
+                tab_chip(mut v, s, 1u64, "Watched")
+                tab_chip(mut v, s, 2u64, "Cloud")
+            }
+            let filters = library_rows(s)
+            if !filters.is_empty() {
+                v.row("filters", ui.Box { gap: 10.0 }) { mut v =>
+                    chips(mut v, filters)
+                    if s.x.library_tab == 2u64 {
+                        small_button(mut v, "refresh", "Refresh", 100.0, true, Msg.Extra(ExtraMsg.Do(act_call("cloud.refresh", "{}"))))
                     }
                 }
             }
+            if !s.notice.is_empty() {
+                let bad = type_style(mut v, 14.0, FACE_TEXT, DANGER)
+                v.text("notice", s.notice, bad)
+            }
         }
+        if s.x.library_tab == 0u64 { saved_tab(mut v, s, extras, width) }
+        else if s.x.library_tab == 1u64 { watched_tab(mut v, s) }
+        else { cloud_tab(mut v, s, width) }
         gap(mut v, "end", 40.0)
+    }
+}
+
+fn saved_tab(mut v: ui.View<Msg>, s: State, extras: std.json.Value, width: f32) {
+    if s.library.is_empty() {
+        empty_state(mut v, ICON_LIBRARY, "No saved titles", "Save titles from their details page to add them here.")
+    } else if vertical(extras) {
+        grid(mut v, s, saved_grid(s), width)
+    } else {
+        let shelves = saved_shelves(s)
+        for i in 0..shelves.len() {
+            paged_rail(mut v, s, i, "saved:${shelves[i].key}", shelves[i].title, shelves[i].items, "")
+        }
+    }
+}
+
+fn watched_tab(mut v: ui.View<Msg>, s: State) {
+    let watched = s.topic("watched")
+    if watched.is_null() || json_bool(watched, "loading") { waiting(mut v, "Loading…"); return }
+    let names: Vec<str> = ["movies", "series"]
+    let titles: Vec<str> = ["Movies", "Series"]
+    let wire: Vec<str> = ["movie", "series"]
+    let any = false
+    for i in 0..names.len() {
+        let row = jsub(watched, names[i])
+        let items = parse_media_list(row, "items")
+        if items.is_empty() { continue }
+        any = true
+        let more = if jbool_or(row, "hasMore", false) { wire[i].clone() } else { "" }
+        paged_rail(mut v, s, i, "watched:${wire[i]}", titles[i], items, more)
+    }
+    if !any { empty_state(mut v, ICON_LIBRARY, "Nothing watched yet", "Titles you finish will show up here.") }
+}
+
+fn gigabytes(bytes: f64) -> str {
+    let hundredths = (bytes / 10737418.24).to_i64()
+    let part = hundredths % 100i64
+    let pad = if part < 10i64 { "0" } else { "" }
+    "${hundredths / 100i64}.$pad$part GB"
+}
+
+/// The cloud files as rows: each provider's items, or the files of the opened one.
+fn cloud_list(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let only = s.draft("cloud:provider")
+    let kind = s.draft("cloud:type")
+    let query = s.draft("cloud:q").lower()
+    let open = s.draft("cloud:item")
+    for provider in jlist(s.topic("cloud"), "providers") {
+        if !only.is_empty() && json_str(provider, "id") != only { continue }
+        let items = jlist(provider, "items")
+        let failure = json_str(provider, "error")
+        head(mut rows, json_str(provider, "name"))
+        if items.is_empty() && !failure.is_empty() {
+            button_row(mut rows, "Couldn't load this cloud library", failure, "Retry", act_call("cloud.refresh", "{}"))
+            continue
+        }
+        for item in items {
+            let key = json_str(item, "key")
+            let name = json_str(item, "name")
+            let files = jlist(item, "files")
+            if !open.is_empty() {
+                if key != open { continue }
+                link(mut rows, "Back to cloud items", name, ICON_BACK, local("cloud:item", ""))
+                for file in files {
+                    let size = jnum(file, "size", -1.0)
+                    let play = if json_bool(file, "playable") { act_call("cloud.play", obj2("itemKey", quoted(key), "fileKey", quoted(json_str(file, "key")))) } else { Act.Nothing }
+                    button_row(mut rows, shorten(json_str(file, "name"), 60u64), if size < 0.0 { "" } else { gigabytes(size) }, "Play", move play)
+                }
+                continue
+            }
+            if !kind.is_empty() && json_str(item, "type") != kind { continue }
+            let found = query.is_empty() || name.lower().contains(query)
+            for file in files { if !found && json_str(file, "name").lower().contains(query) { found = true } }
+            if !found { continue }
+            let size = jnum(item, "size", -1.0)
+            let about = json_str(item, "status")
+            if size >= 0.0 { about = "$about · ${gigabytes(size)}" }
+            link(mut rows, shorten(name, 60u64), about, ICON_NEXT, local("cloud:item", key))
+        }
+    }
+    rows
+}
+
+fn cloud_tab(mut v: ui.View<Msg>, s: State, width: f32) {
+    let cloud = s.topic("cloud")
+    if cloud.is_null() { waiting(mut v, "Loading…"); return }
+    if !jbool_or(cloud, "enabled", true) {
+        empty_state(mut v, ICON_LIBRARY, "Cloud library is disabled", "Enable it in the debrid service settings.")
+        return
+    }
+    if json_bool(cloud, "loading") { waiting(mut v, "Refreshing cloud library…") }
+    if jlist(cloud, "providers").is_empty() {
+        if json_bool(cloud, "loaded") {
+            empty_state(mut v, ICON_LIBRARY, "No connected cloud services", "Connect a supported debrid provider in Settings to browse cloud files.")
+        }
+        return
+    }
+    let wide = std.num.min(width - 2.0 * PAGE_PAD, 860.0)
+    v.col("files", ui.Box { gap: 14.0, pad: ui.Insets.xy(PAGE_PAD, 4.0) }) { mut v =>
+        let field = v.style(ui.Style {
+            font: ui.Font.sized(15.0, FACE_TEXT), color: .Some(rgb(TEXT)), bg: .Some(rgb(0x1C1C1Fu32)),
+            border: .Some(rgb(LINE)), border_w: 1.0, radius: 12.0, pad: ui.Insets.xy(14.0, 11.0),
+        })
+        v.field("search", "Search cloud library", s.draft("cloud:q"), ui.FieldSpec { w: .Fixed { pt: wide }, h: .Fixed { pt: 44.0 }, style: field },
+            { move text => Msg.Extra(ExtraMsg.Draft { key: "cloud:q", text }) })
+        draw_rows(mut v, s, cloud_list(s), wide)
     }
 }

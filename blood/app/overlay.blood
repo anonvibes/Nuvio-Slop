@@ -1,21 +1,33 @@
 namespace nuvioapp
 
-/// The list of choices that is open, if any.
+/// What these screens draw over the page: a list of choices, Random title, the delete question.
 pub fn draw_extra_overlay(mut v: ui.View<Msg>, s: State) {
-    if s.x.picker.is_empty() { return }
-    let rows = if s.screen == .Settings { settings_rows(s) } else if s.screen == .Library { library_rows(s) } else if s.screen == .Search { discover_rows(s) } else { [] }
-    for i in 0..rows.len() {
-        match rows[i] {
-            .Pick { title, choices, .. } => {
-                if title == s.x.picker { draw_choices(mut v, title, choices); return }
-            },
-            _ => {},
+    if !s.x.picker.is_empty() {
+        let rows = s.filter_source()
+        for i in 0..rows.len() {
+            match rows[i] {
+                .Pick { title, choices, .. } => {
+                    if title == s.x.picker { draw_choices(mut v, title, choices); return }
+                },
+                _ => {},
+            }
         }
     }
+    let doomed = s.draft("downloads:delete")
+    if s.screen == .Downloads && !doomed.is_empty() { draw_delete(mut v, s, doomed) }
+    if !s.draft("random:open").is_empty() { draw_random(mut v, s) }
+}
+
+/// The rows of the screen being shown that may have a list open.
+fn State.filter_source(s: State) -> Vec<Row> {
+    if s.screen == .Settings { settings_rows(s) }
+    else if s.screen == .Library { library_rows(s) }
+    else if s.screen == .Search { discover_rows(s) }
+    else { [] }
 }
 
 fn State.picker_stays(s: State) -> bool {
-    let rows = if s.screen == .Settings { settings_rows(s) } else { [] }
+    let rows = s.filter_source()
     for i in 0..rows.len() {
         match rows[i] {
             .Pick { title, keep, .. } => { if title == s.x.picker { return keep } },
@@ -25,9 +37,33 @@ fn State.picker_stays(s: State) -> bool {
     false
 }
 
-fn extra_pictures(s: State, mut jobs: Vec<PictureJob>) {}
-
-fn library_rows(s: State) -> Vec<Row> { [] }
-fn discover_rows(s: State) -> Vec<Row> { [] }
-fn draw_calendar(mut v: ui.View<Msg>, s: State) {}
-fn draw_downloads(mut v: ui.View<Msg>, s: State) {}
+/// The pictures these screens draw.
+fn extra_pictures(s: State, mut jobs: Vec<PictureJob>) {
+    if s.screen == .Library {
+        if s.x.library_tab == 1u64 {
+            let watched = s.topic("watched")
+            let names: Vec<str> = ["movies", "series"]
+            for name in names {
+                let items = parse_media_list(jsub(watched, name), "items")
+                want_row(mut jobs, items, 0u64, 30u64)
+            }
+        }
+    } else if s.screen == .Search {
+        if s.results.is_empty() {
+            let items = parse_media_list(s.topic("discover"), "items")
+            want_row(mut jobs, items, 0u64, items.len())
+        }
+    } else if s.screen == .Calendar {
+        for day in jlist(s.topic("calendar"), "days") {
+            for item in jlist(day, "items") { want(mut jobs, json_str(item, "poster"), ART_W, ART_H, 8.0, .Cover) }
+        }
+    } else if s.screen == .Downloads {
+        for item in jlist(s.topic("downloads"), "items") {
+            want(mut jobs, poster_art(item), POSTER_SMALL_W, POSTER_SMALL_H, 8.0, .Cover)
+            if is_episode(item) { want(mut jobs, shot_art(item), SHOT_W, SHOT_H, 8.0, .Cover) }
+        }
+    }
+    if !s.draft("random:open").is_empty() {
+        want(mut jobs, json_str(jsub(s.topic("random"), "item"), "poster"), 130.0, 195.0, 10.0, .Cover)
+    }
+}

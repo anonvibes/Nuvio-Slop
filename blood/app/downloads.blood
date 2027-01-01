@@ -1,0 +1,409 @@
+namespace nuvioapp
+
+// Downloads: what is transferring, what is on disk, a show's episodes, and the filter page.
+
+const POSTER_SMALL_W: f32 = 56.0
+const POSTER_SMALL_H: f32 = 84.0
+const SHOT_W: f32 = 148.0
+const SHOT_H: f32 = 84.0
+
+/// "1.2 GB" / "340.5 MB" / "12 B", cut to one decimal.
+pub fn byte_text(value: i64) -> str {
+    if value <= 0i64 { return "0 B" }
+    let sizes: Vec<i64> = [1073741824i64, 1048576i64, 1024i64]
+    let units: Vec<str> = ["GB", "MB", "KB"]
+    for i in 0..sizes.len() {
+        if value >= sizes[i] {
+            let tenths = value * 10i64 / sizes[i]
+            let whole = tenths / 10i64
+            let part = tenths % 10i64
+            return if part == 0i64 { "$whole ${units[i]}" } else { "$whole.$part ${units[i]}" }
+        }
+    }
+    "$value B"
+}
+
+fn is_episode(item: std.json.Value) -> bool {
+    jint(item, "seasonNumber", -1i64) >= 0i64 && jint(item, "episodeNumber", -1i64) >= 0i64
+}
+
+fn done(item: std.json.Value) -> bool { json_str(item, "status") == "completed" }
+
+fn on_disk(item: std.json.Value) -> i64 {
+    let have = jint(item, "downloadedBytes", 0i64)
+    if done(item) { jint(item, "totalBytes", have) } else { have }
+}
+
+fn total_of(items: Vec<std.json.Value>) -> str {
+    let sum: i64 = 0i64
+    for item in items { sum += on_disk(item) }
+    byte_text(sum)
+}
+
+fn count_of(n: u64, one: str) -> str { if n == 1u64 { "1 $one" } else { "$n ${one}s" } }
+
+fn episode_order(item: std.json.Value) -> i64 {
+    jint(item, "seasonNumber", 0i64) * 10000i64 + jint(item, "episodeNumber", 0i64)
+}
+
+fn first_url(item: std.json.Value, keys: Vec<str>) -> str {
+    for key in keys {
+        let url = json_str(item, key)
+        if !url.is_empty() { return url }
+    }
+    ""
+}
+
+fn poster_art(item: std.json.Value) -> str {
+    let keys: Vec<str> = ["customPoster", "poster", "background", "episodeThumbnail"]
+    first_url(item, keys)
+}
+
+fn shot_art(item: std.json.Value) -> str {
+    let keys: Vec<str> = ["episodeThumbnail", "background", "poster"]
+    first_url(item, keys)
+}
+
+fn title_of(item: std.json.Value) -> str {
+    let episode = json_str(item, "episodeTitle").trim().clone()
+    if is_episode(item) && !episode.is_empty() { episode } else { json_str(item, "title") }
+}
+
+fn code_of(item: std.json.Value) -> str {
+    "S${jint(item, "seasonNumber", 0i64)}:E${jint(item, "episodeNumber", 0i64)}"
+}
+
+fn status_of(item: std.json.Value) -> str {
+    let have = jint(item, "downloadedBytes", 0i64)
+    let total = jint(item, "totalBytes", 0i64)
+    let size = if total > 0i64 { "${byte_text(have)} / ${byte_text(total)}" } else { byte_text(have) }
+    let status = json_str(item, "status")
+    if status == "downloading" {
+        let text = "Downloading • $size"
+        let speed = jint(item, "bytesPerSecond", 0i64)
+        if speed <= 0i64 { return text }
+        text = "$text • ${byte_text(speed)}/s"
+        if total > have {
+            let minutes = std.num.max(((total - have) / speed + 59i64) / 60i64, 1i64)
+            text = if minutes >= 60i64 { "$text • ${minutes / 60i64}h ${minutes % 60i64}m left" } else { "$text • ${minutes}m left" }
+        }
+        text
+    } else if status == "queued" { "Queued" }
+    else if status == "paused" { "Paused • $size" }
+    else if status == "completed" {
+        let text = byte_text(jint(item, "totalBytes", have))
+        if json_bool(item, "watched") { "$text • Watched" } else { text }
+    } else {
+        let failure = json_str(item, "error")
+        if failure.is_empty() { "Download failed" } else { failure }
+    }
+}
+
+fn on_download(method: str, id: str) -> Msg {
+    Msg.Extra(ExtraMsg.Do(act_call(method, obj("id", quoted(id)))))
+}
+
+fn progress_bar(mut v: ui.View<Msg>, key: str, part: f32, width: f32) {
+    let track = fill_style(mut v, rgb(0x33363Au32), 2.0)
+    let bar = fill_style(mut v, rgb(ACCENT), 2.0)
+    v.row(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 4.0 }, style: track }) { mut v =>
+        let filled = std.num.clamp(part, 0.0, 1.0) * width
+        if filled >= 1.0 { v.col("bar", ui.Box { w: .Fixed { pt: filled }, h: .Fixed { pt: 4.0 }, style: bar }) { mut v => } }
+    }
+}
+
+fn download_row(mut v: ui.View<Msg>, s: State, ix: u64, item: std.json.Value, in_show: bool, width: f32) {
+    let id = json_str(item, "id")
+    let status = json_str(item, "status")
+    let playable = json_bool(item, "playable")
+    let landscape = is_episode(item)
+    let card = v.style(ui.Style { bg: .Some(rgb(SURFACE)), hover_bg: .Some(rgb(0x202022u32)), radius: 14.0 })
+    v.col_at("item", ix, ui.Box { w: .Fixed { pt: width }, gap: 10.0, pad: ui.Insets.all(12.0), style: card }) { mut v =>
+        if playable { v.on_click(on_download("downloads.play", id)) }
+        v.row("main", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+            if landscape { art_box(mut v, s, shot_art(item), SHOT_W, SHOT_H) }
+            else { art_box(mut v, s, poster_art(item), POSTER_SMALL_W, POSTER_SMALL_H) }
+            v.col("text", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+                let name = type_style(mut v, 16.0, FACE_STRONG, TEXT)
+                let muted = type_style(mut v, 13.0, FACE_TEXT, MUTED)
+                let room = (width / 18.0).to_u64()
+                v.text("name", shorten(title_of(item), room), name)
+                if landscape {
+                    let about = code_of(item)
+                    let show = json_str(item, "title").trim().clone()
+                    if !in_show && !show.is_empty() && show != title_of(item) { about = "$about • $show" }
+                    v.text("about", shorten(about, room), muted)
+                }
+                let tone = type_style(mut v, 13.0, FACE_TEXT, if status == "failed" { DANGER } else { SUBTLE })
+                v.text("status", shorten(status_of(item), room + 10u64), tone)
+                if status == "completed" && jnum(item, "watchProgress", 0.0) > 0.0 {
+                    progress_bar(mut v, "seen", jnum(item, "watchProgress", 0.0).to_f32(), SHOT_W)
+                }
+            }
+            v.space()
+            if status == "downloading" || status == "queued" {
+                round_button(mut v, "pause", "\u{E769}", 38.0, on_download("downloads.pause", id))
+            } else if status == "paused" {
+                round_button(mut v, "resume", ICON_PLAY, 38.0, on_download("downloads.resume", id))
+            } else if status == "failed" {
+                round_button(mut v, "retry", "\u{E72C}", 38.0, on_download("downloads.retry", id))
+            } else if playable {
+                round_button(mut v, "play", ICON_PLAY, 38.0, on_download("downloads.play", id))
+            }
+            round_button(mut v, "about", "\u{E946}", 38.0, Msg.Extra(ExtraMsg.Do(Act.Title { kind: json_str(item, "parentMetaType"), id: json_str(item, "parentMetaId") })))
+            round_button(mut v, "delete", "\u{E74D}", 38.0, Msg.Extra(ExtraMsg.Do(local("downloads:delete", id))))
+        }
+        if status == "downloading" { progress_bar(mut v, "progress", jnum(item, "progress", 0.0).to_f32(), width - 24.0) }
+    }
+}
+
+fn group_head(mut v: ui.View<Msg>, title: str, aside: str, width: f32) {
+    v.row("head", ui.Box { w: .Fixed { pt: width }, align: .Center }) { mut v =>
+        let head = type_style(mut v, 22.0, FACE_STRONG, TEXT)
+        let muted = type_style(mut v, 13.0, FACE_TEXT, MUTED)
+        v.text("h", title, head)
+        v.space()
+        v.text("a", aside, muted)
+    }
+}
+
+/// A finished show: one row standing for its episodes.
+fn show_row(mut v: ui.View<Msg>, s: State, ix: u64, episodes: Vec<std.json.Value>, active: u64, width: f32) {
+    if episodes.is_empty() { return }
+    let first = episodes[0].clone()
+    let show = json_str(first, "parentMetaId")
+    let card = v.style(ui.Style { bg: .Some(rgb(SURFACE)), hover_bg: .Some(rgb(0x202022u32)), radius: 14.0 })
+    v.row_at("show", ix, ui.Box { w: .Fixed { pt: width }, gap: 14.0, align: .Center, pad: ui.Insets.all(12.0), style: card }) { mut v =>
+        v.on_click(Msg.Extra(ExtraMsg.Do(local("downloads:show", show))))
+        art_box(mut v, s, poster_art(first), POSTER_SMALL_W, POSTER_SMALL_H)
+        v.col("text", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+            let name = type_style(mut v, 16.0, FACE_STRONG, TEXT)
+            let muted = type_style(mut v, 13.0, FACE_TEXT, MUTED)
+            v.text("name", shorten(json_str(first, "title"), 60u64), name)
+            let about = "${count_of(episodes.len(), "episode")} • ${total_of(episodes)}"
+            if active > 0u64 { about = "$about • $active downloading" }
+            v.text("about", about, muted)
+        }
+        v.space()
+        icon(mut v, "open", ICON_NEXT, 14.0, MUTED)
+    }
+}
+
+/// The downloads of one show, in episode order.
+fn show_episodes(items: Vec<std.json.Value>, show: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for item in items {
+        if !is_episode(item) || json_str(item, "parentMetaId") != show { continue }
+        let at = out.len()
+        while at > 0u64 && episode_order(out[at - 1u64]) > episode_order(item) { at -= 1u64 }
+        out.insert(at, item.clone()) ?? ()
+    }
+    out
+}
+
+fn downloads_body(mut v: ui.View<Msg>, s: State, items: Vec<std.json.Value>, width: f32) {
+    let muted = type_style(mut v, 14.0, FACE_TEXT, MUTED)
+    let show = s.draft("downloads:show")
+    if !show.is_empty() {
+        let episodes = show_episodes(items, show)
+        if episodes.is_empty() { empty_state(mut v, "\u{E896}", "No downloads yet", ""); return }
+        v.text("summary", "${count_of(episodes.len(), "episode")} • ${total_of(episodes)}", muted)
+        let at = 0u64
+        let group = 0u64
+        while at < episodes.len() {
+            let season = jint(episodes[at], "seasonNumber", 0i64)
+            let mine: Vec<std.json.Value> = []
+            while at < episodes.len() && jint(episodes[at], "seasonNumber", 0i64) == season {
+                mine.push(episodes[at].clone())
+                at += 1u64
+            }
+            v.col_at("season", group, ui.Box { gap: 10.0 }) { mut v =>
+                let title = if season == 0i64 { "Specials" } else { "Season $season" }
+                group_head(mut v, title, "${count_of(mine.len(), "episode")} • ${total_of(mine)}", width)
+                for i in 0..mine.len() { download_row(mut v, s, i, mine[i], true, width) }
+            }
+            group += 1u64
+        }
+        return
+    }
+    if items.is_empty() {
+        empty_state(mut v, "\u{E896}", "No downloads yet", "Download a movie or episode from its stream list to watch it offline.")
+        return
+    }
+    let titles: Set<str> = Set.new()
+    let active: Vec<std.json.Value> = []
+    let finished: Vec<std.json.Value> = []
+    let running = false
+    let paused = false
+    for item in items {
+        let _ = titles.insert(json_str(item, "parentMetaId"))
+        if done(item) { finished.push(item.clone()) } else { active.push(item.clone()) }
+        if json_str(item, "status") == "downloading" { running = true }
+        if json_str(item, "status") == "paused" { paused = true }
+    }
+    v.text("summary", "${count_of(titles.len(), "title")} • ${total_of(items)}", muted)
+    if !active.is_empty() {
+        v.col("active", ui.Box { gap: 10.0 }) { mut v =>
+            v.row("head", ui.Box { w: .Fixed { pt: width }, align: .Center }) { mut v =>
+                let head = type_style(mut v, 22.0, FACE_STRONG, TEXT)
+                v.text("h", "Active", head)
+                v.space()
+                if active.len() >= 2u64 && running {
+                    small_button(mut v, "bulk", "Pause all", 110.0, true, Msg.Extra(ExtraMsg.Do(act_call("downloads.pauseAll", "{}"))))
+                } else if active.len() >= 2u64 && paused {
+                    small_button(mut v, "bulk", "Resume all", 120.0, true, Msg.Extra(ExtraMsg.Do(act_call("downloads.resumeAll", "{}"))))
+                }
+            }
+            for i in 0..active.len() { download_row(mut v, s, i, active[i], false, width) }
+        }
+    }
+    if finished.is_empty() { return }
+    // Movies and shows together, newest first; a show counts from its latest episode.
+    let keys: Vec<str> = []
+    let added: Vec<i64> = []
+    for item in finished {
+        let key = if is_episode(item) { "show:${json_str(item, "parentMetaId")}" } else { json_str(item, "id") }
+        let when = jint(item, "createdAtEpochMs", 0i64)
+        let seen = false
+        for i in 0..keys.len() {
+            if keys[i] == key {
+                seen = true
+                if when > added[i] { added[i] = when }
+            }
+        }
+        if !seen { keys.push(move key); added.push(when) }
+    }
+    v.col("done", ui.Box { gap: 10.0 }) { mut v =>
+        group_head(mut v, "Downloaded", "", width)
+        let drawn: Set<str> = Set.new()
+        for n in 0..keys.len() {
+            let best = -1i64
+            let next = 0u64
+            for i in 0..keys.len() {
+                if !drawn.contains(keys[i]) && added[i] > best { best = added[i]; next = i }
+            }
+            let _ = drawn.insert(keys[next].clone())
+            if keys[next].starts_with("show:") {
+                let id = keys[next][5u64..keys[next].len()].clone()
+                let downloading = 0u64
+                for item in active { if is_episode(item) && json_str(item, "parentMetaId") == id { downloading += 1u64 } }
+                show_row(mut v, s, n, show_episodes(finished, id), downloading, width)
+            } else {
+                for item in finished { if json_str(item, "id") == keys[next] { download_row(mut v, s, n, item, false, width) } }
+            }
+        }
+    }
+}
+
+pub fn draw_downloads(mut v: ui.View<Msg>, s: State) {
+    let wide = std.num.min(v.vp().w - 2.0 * PAGE_PAD, 860.0)
+    let snapshot = s.topic("downloads")
+    let items = jlist(snapshot, "items")
+    let show = s.draft("downloads:show")
+    v.scroll("downloads", ui.Box { h: .Fill }) { mut v =>
+        v.col("page", ui.Box { gap: 18.0, pad: ui.Insets { left: PAGE_PAD, top: 60.0, right: PAGE_PAD, bottom: 40.0 } }) { mut v =>
+            v.row("head", ui.Box { w: .Fixed { pt: wide }, gap: 14.0, align: .Center }) { mut v =>
+                let back = if show.is_empty() { Act.Show(.Library) } else { local("downloads:show", "") }
+                round_button(mut v, "back", ICON_BACK, 42.0, click(back))
+                let title = type_style(mut v, 30.0, FACE_HEAVY, TEXT)
+                let name = "Downloads"
+                if !show.is_empty() {
+                    let episodes = show_episodes(items, show)
+                    name = if episodes.is_empty() { "Show downloads" } else { shorten(json_str(episodes[0], "title"), 40u64) }
+                }
+                v.text("title", name, title)
+                v.space()
+                if show.is_empty() { round_button(mut v, "filter", "\u{E9E9}", 40.0, Msg.Extra(ExtraMsg.Do(Act.Filter))) }
+                round_button(mut v, "folder", "\u{E8B7}", 40.0, Msg.Extra(ExtraMsg.Do(act_call("downloads.openFolder", "{}"))))
+            }
+            if !s.notice.is_empty() {
+                let bad = type_style(mut v, 14.0, FACE_TEXT, DANGER)
+                v.text("notice", s.notice, bad)
+            }
+            if snapshot.is_null() { waiting(mut v, "Loading downloads…") }
+            else { downloads_body(mut v, s, items, wide) }
+        }
+    }
+}
+
+/// "Delete this download?"
+fn draw_delete(mut v: ui.View<Msg>, s: State, id: str) {
+    let found = null_value()
+    for item in jlist(s.topic("downloads"), "items") { if json_str(item, "id") == id { found = item.clone() } }
+    if found.is_null() { return }
+    let shade = v.style(ui.Style { bg: .Some(rgba(0x000000u32, 0.75)), overlay: true })
+    v.col("shade", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+        v.on_click(Msg.Extra(ExtraMsg.Close))
+        let card = v.style(ui.Style { bg: .Some(rgb(0x1E1E20u32)), radius: 22.0, border: .Some(rgb(LINE)), border_w: 1.0 })
+        v.col("card", ui.Box { w: .Fixed { pt: 440.0 }, gap: 14.0, pad: ui.Insets.all(22.0), style: card }) { mut v =>
+            v.on_click(Msg.Nothing)
+            let head = type_style(mut v, 20.0, FACE_HEAVY, TEXT)
+            v.text("title", shorten("Delete ${title_of(found)}?", 38u64), head)
+            let size = on_disk(found)
+            let words = if size > 0i64 { "This removes ${byte_text(size)} from this computer." } else { "This cannot be undone." }
+            paragraph(mut v, "words", words, 52u64, 3u64, 14.0, SUBTLE)
+            v.row("end", ui.Box { justify: .End, gap: 10.0 }) { mut v =>
+                small_button(mut v, "no", "No", 80.0, true, Msg.Extra(ExtraMsg.Close))
+                small_button(mut v, "yes", "Yes", 80.0, true, on_download("downloads.remove", id))
+            }
+        }
+    }
+}
+
+fn tier_mbps(kbps: i64) -> str {
+    let part = kbps % 1000i64 / 100i64
+    if part == 0i64 { "${kbps / 1000i64}" } else { "${kbps / 1000i64}.$part" }
+}
+
+/// What an hour at this bitrate weighs.
+pub fn per_hour(kbps: i64) -> str {
+    let tenths = (kbps * 45i64 + 5000i64) / 10000i64
+    "${tenths / 10i64}.${tenths % 10i64} GB"
+}
+
+/// The limits behind the Download button's quality options.
+pub fn rows_download_filter(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    note(mut rows, "Limits for the Download button's quality options.")
+    let f = jsub(s.topic("downloads"), "filter")
+    if f.is_null() { note(mut rows, "Loading download filters…"); return rows }
+    head(mut rows, "QUALITY")
+    let limit = jbool_or(f, "bitrateLimitEnabled", true)
+    enabled_toggle(mut rows, "Limit by bitrate", "Compares file size to runtime, so long films aren't penalised.", "downloads.filter.setBitrateLimitEnabled", limit)
+    if limit {
+        let use_now = json_str(f, "dataUse")
+        let levels = jsub(f, "levelKbps")
+        let words: Vec<str> = ["low", "balanced", "high", "custom"]
+        let names: Vec<str> = ["Data Saver", "Balanced", "High Quality", "Custom"]
+        let sent: Vec<str> = ["LOW", "BALANCED", "HIGH", "CUSTOM"]
+        let choices: Vec<Choice> = []
+        for i in 0..words.len() {
+            let kbps = jint(levels, words[i], 0i64)
+            let label = if kbps > 0i64 { "${names[i]} · ~${per_hour(kbps)}/h" } else { names[i].clone() }
+            choice(mut choices, label, words[i] == use_now, act_call("downloads.filter.setDataUse", obj("preset", quoted(sent[i]))))
+        }
+        pick(mut rows, "Data use", "", move choices)
+        if use_now == "custom" {
+            let limits = jsub(f, "tierLimitsKbps")
+            let all = jsub(f, "choicesKbps")
+            let tiers: Vec<str> = ["uhd_4k", "fhd_1080", "hd_720"]
+            let shown: Vec<str> = ["4K", "1080p", "720p"]
+            let wire: Vec<str> = ["UHD_4K", "FHD_1080", "HD_720"]
+            for t in 0..tiers.len() {
+                let now = jint(limits, tiers[t], 0i64)
+                let options: Vec<Choice> = []
+                for one in jlist(all, tiers[t]) {
+                    let kbps = one.as_i64() ?? 0i64
+                    choice(mut options, "${tier_mbps(kbps)} Mbps · ${per_hour(kbps)}/h", kbps == now,
+                        act_call("downloads.filter.setTierBitrateKbps", obj2("tier", quoted(wire[t]), "kbps", "$kbps")))
+                }
+                if !options.is_empty() { pick(mut rows, "Largest bitrate at ${shown[t]}", "", move options) }
+            }
+        }
+        enabled_toggle(mut rows, "Allow less for HEVC / AV1", "They look as good at less bitrate.", "downloads.filter.setScaleBitrateByCodec", jbool_or(f, "scaleBitrateByCodec", true))
+    }
+    size_rows(mut rows, f, "downloads.filter")
+    head(mut rows, "")
+    button_row(mut rows, "Reset to defaults", "Restore the default bitrate and size limits: 6 Mbps at 1080p and 15 GB.", "Reset", act_call("downloads.filter.reset", "{}"))
+    rows
+}

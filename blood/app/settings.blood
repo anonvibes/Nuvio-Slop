@@ -20,8 +20,8 @@ fn side_item(mut v: ui.View<Msg>, s: State, ix: u64, label: str, glyph: str) {
 }
 
 fn page_title(page: str, category: u64) -> str {
-    let pages = ["account", "tracking", "appearance", "appearance/home", "appearance/continue-watching", "appearance/posters", "appearance/hover-preview", "appearance/streams", "details", "playback", "data-saver", "content", "content/addons", "content/plugins", "integrations", "integrations/servers", "integrations/tmdb", "integrations/mdblist", "integrations/debrid", "advanced", "community", "licenses"]
-    let titles = ["Account", "Tracking", "Layout", "Home Layout", "Continue Watching", "Poster Card Style", "Hover Preview", "Streams", "Details page", "Playback", "Data Saver", "Content & Discovery", "Addons", "Plugins", "Integrations", "Media servers", "TMDB Enrichment", "MDBList Ratings", "Connected Services", "Advanced", "Supporters & Contributors", "Licenses & Attribution"]
+    let pages = ["account", "tracking", "appearance", "appearance/home", "appearance/continue-watching", "appearance/posters", "appearance/hover-preview", "appearance/streams", "details", "playback", "data-saver", "content", "content/addons", "content/plugins", "integrations", "integrations/servers", "integrations/tmdb", "integrations/mdblist", "integrations/debrid", "advanced", "community", "licenses", "downloads"]
+    let titles = ["Account", "Tracking", "Layout", "Home Layout", "Continue Watching", "Poster Card Style", "Hover Preview", "Streams", "Details page", "Playback", "Data Saver", "Content & Discovery", "Addons", "Plugins", "Integrations", "Media servers", "TMDB Enrichment", "MDBList Ratings", "Connected Services", "Advanced", "Supporters & Contributors", "Licenses & Attribution", "Download filter"]
     for i in 0..pages.len() {
         if pages[i] == page { return titles[i].clone() }
     }
@@ -54,6 +54,7 @@ pub fn settings_rows(s: State) -> Vec<Row> {
     else if page == "integrations/debrid" { rows_debrid(s) }
     else if page == "community" { rows_community(s) }
     else if page == "licenses" { rows_licenses() }
+    else if page == "downloads" { rows_download_filter(s) }
     else { rows_landing(s) }
 }
 

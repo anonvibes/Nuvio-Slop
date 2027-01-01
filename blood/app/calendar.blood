@@ -1,0 +1,131 @@
+namespace nuvioapp
+
+// The calendar: new episodes of saved and watched series, coming up and recently aired.
+
+const ART_W: f32 = 52.0
+const ART_H: f32 = 78.0
+
+fn number(text: str) -> i64 {
+    let n: i64 = 0i64
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c >= '0' && c <= '9' { n = n * 10i64 + (c - '0').to_i64() }
+    }
+    n
+}
+
+/// Days since 1 January 1970 of a "YYYY-MM-DD" date.
+pub fn day_number(date: str) -> i64 {
+    let parts = date.split("-")
+    if parts.len() < 3u64 { return 0i64 }
+    let month = number(parts[1])
+    let year = number(parts[0]) - if month <= 2i64 { 1i64 } else { 0i64 }
+    let era = year / 400i64
+    let yoe = year - era * 400i64
+    let mp = (month + 9i64) % 12i64
+    let doy = (153i64 * mp + 2i64) / 5i64 + number(parts[2]) - 1i64
+    let doe = yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy
+    era * 146097i64 + doe - 719468i64
+}
+
+/// "Today · Saturday 2 January".
+pub fn day_label(date: str, today: str) -> str {
+    let parts = date.split("-")
+    if parts.len() < 3u64 { return date.clone() }
+    let days = day_number(date)
+    let weekdays: Vec<str> = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    let months: Vec<str> = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    let month = std.num.clamp(number(parts[1]) - 1i64, 0i64, 11i64).to_u64()
+    let weekday = ((days + 4i64) % 7i64).to_u64()
+    let full = "${weekdays[weekday]} ${number(parts[2])} ${months[month]}"
+    if !today.starts_with(parts[0]) { full = "$full ${parts[0]}" }
+    let offset = days - day_number(today)
+    if offset == 0i64 { "Today · $full" }
+    else if offset == 1i64 { "Tomorrow · $full" }
+    else if offset == -1i64 { "Yesterday · $full" }
+    else { full }
+}
+
+/// A small picture, or a plain tile while there is none.
+fn art_box(mut v: ui.View<Msg>, s: State, url: str, w: f32, h: f32) {
+    v.col("art", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        if !picture(mut v, s, "p", url, w, h, .Cover) {
+            let blank = fill_style(mut v, rgb(RAISED), 8.0)
+            v.col("blank", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: blank }) { mut v => }
+        }
+    }
+}
+
+fn calendar_row(mut v: ui.View<Msg>, s: State, ix: u64, item: std.json.Value, width: f32) {
+    let kind = json_str(item, "type")
+    let id = json_str(item, "id")
+    let line = v.style(ui.Style { bg: .Some(rgb(SURFACE)), hover_bg: .Some(rgb(RAISED)), radius: 14.0 })
+    v.row_at("item", ix, ui.Box { w: .Fixed { pt: width }, gap: 14.0, align: .Center, pad: ui.Insets.all(10.0), style: line }) { mut v =>
+        // Opens the show; the episode's stream list belongs to the title page.
+        v.on_click(Msg.Extra(ExtraMsg.Do(Act.Title { kind: kind.clone(), id: id.clone() })))
+        art_box(mut v, s, json_str(item, "poster"), ART_W, ART_H)
+        v.col("text", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+            let name = type_style(mut v, 16.0, FACE_STRONG, TEXT)
+            let muted = type_style(mut v, 14.0, FACE_TEXT, MUTED)
+            v.text("name", shorten(json_str(item, "name"), 60u64), name)
+            let episode = "Season ${json_u64(item, "season")}, episode ${json_u64(item, "episode")}"
+            let title = json_str(item, "episodeTitle")
+            if !title.is_empty() { episode = "$episode · $title" }
+            v.text("ep", shorten(episode, 70u64), muted)
+        }
+        v.space()
+        if json_bool(item, "watched") {
+            let muted = type_style(mut v, 13.0, FACE_STRONG, SUBTLE)
+            v.text("seen", "Watched", muted)
+        }
+    }
+}
+
+fn section(mut v: ui.View<Msg>, s: State, key: str, title: str, days: Vec<std.json.Value>, today: str, width: f32) {
+    if days.is_empty() { return }
+    v.col(key, ui.Box { gap: 12.0 }) { mut v =>
+        let head = type_style(mut v, 22.0, FACE_STRONG, TEXT)
+        v.text("h", title, head)
+        for d in 0..days.len() {
+            v.col_at("day", d, ui.Box { gap: 8.0, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+                let label = type_style(mut v, 14.0, FACE_HEAVY, MUTED)
+                v.text("d", day_label(json_str(days[d], "date"), today), label)
+                let items = jlist(days[d], "items")
+                for i in 0..items.len() { calendar_row(mut v, s, i, items[i], width) }
+            }
+        }
+    }
+}
+
+pub fn draw_calendar(mut v: ui.View<Msg>, s: State) {
+    let wide = std.num.min(v.vp().w - 2.0 * PAGE_PAD, 860.0)
+    let calendar = s.topic("calendar")
+    let today = json_str(calendar, "today")
+    let upcoming: Vec<std.json.Value> = []
+    let recent: Vec<std.json.Value> = []
+    let days = jlist(calendar, "days")
+    for i in 0..days.len() {
+        if jlist(days[i], "items").is_empty() { continue }
+        if day_number(json_str(days[i], "date")) >= day_number(today) { upcoming.push(days[i].clone()) }
+        // The newest of the aired days comes first.
+        else { recent.insert(0u64, days[i].clone()) ?? () }
+    }
+    v.scroll("calendar", ui.Box { h: .Fill }) { mut v =>
+        v.col("page", ui.Box { gap: 22.0, pad: ui.Insets { left: PAGE_PAD, top: 120.0, right: PAGE_PAD, bottom: 40.0 } }) { mut v =>
+            let title = type_style(mut v, 38.0, FACE_HEAVY, TEXT)
+            v.text("t", "Calendar", title)
+            if json_bool(calendar, "refreshing") && !json_bool(calendar, "loading") {
+                let muted = type_style(mut v, 14.0, FACE_TEXT, MUTED)
+                v.text("checking", "Checking for new episodes…", muted)
+            }
+            if calendar.is_null() || json_bool(calendar, "loading") {
+                waiting(mut v, "Loading your calendar…")
+            } else if upcoming.is_empty() && recent.is_empty() {
+                empty_state(mut v, ICON_CALENDAR, "Nothing coming up", "Save or start watching a series and its new episodes will show here.")
+            } else {
+                section(mut v, s, "up", "Coming up", upcoming, today, wide)
+                section(mut v, s, "recent", "Recently aired", recent, today, wide)
+            }
+        }
+    }
+}

@@ -45,3 +45,17 @@ test "several fields make one request and a password keeps its spaces" {
     update(mut s, Msg.Extra(ExtraMsg.Do(Act.Submit { method: "servers.connect", fixed: "\"provider\":\"emby\"", names: ["username", "password"], keys: ["u", "p"] })))
     assert s.outbox[0].params == "{\"provider\":\"emby\",\"username\":\"me\",\"password\":\" pw \"}"
 }
+
+test "calendar days are named from the plain date" {
+    std.test.assert_eq(day_number("1970-01-01"), 0i64)
+    std.test.assert_eq(day_label("2027-01-02", "2027-01-02"), "Today · Saturday 2 January")
+    std.test.assert_eq(day_label("2027-01-03", "2027-01-02"), "Tomorrow · Sunday 3 January")
+    std.test.assert_eq(day_label("2026-12-25", "2027-01-02"), "Friday 25 December 2026")
+}
+
+test "download sizes are cut to one decimal" {
+    std.test.assert_eq(byte_text(0i64), "0 B")
+    std.test.assert_eq(byte_text(1073741824i64), "1 GB")
+    std.test.assert_eq(byte_text(1288490188i64), "1.1 GB")
+    std.test.assert_eq(per_hour(6000i64), "2.7 GB")
+}

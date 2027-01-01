@@ -17,9 +17,10 @@ pub struct Extra {
     /// Changes that have not been answered.
     changes: Set<str>
     library_tab: u64
-    /// Month offset from today on the calendar and the open day (1-31, 0 for none).
-    month: i64
-    day: u64
+    /// How far each library row has been paged.
+    offsets: Map<str, u64>
+    /// Titles "Random title" has already offered.
+    shown: Vec<str>
 }
 
 pub enum ExtraMsg {
@@ -28,8 +29,9 @@ pub enum ExtraMsg {
     Close
     Back
     LibraryTab(u64)
-    Month(bool)
-    Day(u64)
+    Page { key: str, forward: bool, step: u64 }
+    /// Opens "Random title" (or shuffles it) for a kind: "", "movie" or "series".
+    Random(str)
 }
 
 /// What a click on one of these screens does.
@@ -46,6 +48,10 @@ pub enum Act {
     Show(Screen)
     Category(u64)
     Pick(str)
+    /// A filter kept only on screen.
+    Local { key: str, value: str }
+    /// The download filter page.
+    Filter
     /// Opens a title page.
     Title { kind: str, id: str }
 }
@@ -53,7 +59,7 @@ pub enum Act {
 pub fn Extra.new() -> Extra {
     Extra {
         data: Map.new(), page: "", picker: "", drafts: Map.new(), asked: Map.new(),
-        changes: Set.new(), library_tab: 0u64, month: 0i64, day: 0u64,
+        changes: Set.new(), library_tab: 0u64, offsets: Map.new(), shown: [],
     }
 }
 
@@ -137,6 +143,7 @@ pub fn act_set(method: str, key: str, value: str) -> Act {
 
 fn page_topics(page: str, category: u64) -> Vec<str> {
     if page == "" { return if category == 1u64 { ["dataSaver"] } else if category == 2u64 { ["about"] } else { [] } }
+    if page == "downloads" { return ["downloads"] }
     if page == "advanced" { return ["advanced", "profiles"] }
     if page == "appearance/streams" { return ["debrid", "streams"] }
     if page.starts_with("appearance") { return ["appearance", "about"] }
@@ -166,6 +173,7 @@ fn State.screen_topics(s: State) -> Vec<str> {
 /// The method that answers with a topic's data.
 fn snapshot_method(topic: str) -> str {
     if topic == "searchHistory" { "search.historySnapshot" }
+    else if topic == "discover" { "discover.snapshot" }
     else if topic == "libraryExtras" { "library.extras" }
     else { "$topic.snapshot" }
 }
@@ -183,6 +191,14 @@ pub fn State.refresh_screen(mut s: State) {
 /// Escape closes an open list or leaves a settings sub-page. False when there was neither.
 pub fn State.extra_escape(mut s: State) -> bool {
     if !s.x.picker.is_empty() { s.x.picker = ""; return true }
+    let open: Vec<str> = ["random:open", "downloads:delete"]
+    for key in open {
+        if s.x.drafts.remove(key.clone()) is .Some(_) { return true }
+    }
+    if s.screen == .Downloads && !s.draft("downloads:show").is_empty() {
+        let _ = s.x.drafts.remove("downloads:show")
+        return true
+    }
     if s.screen != .Settings || s.x.page.is_empty() { return false }
     s.x.page = parent_page(s.x.page)
     s.refresh_screen()
@@ -192,7 +208,14 @@ pub fn State.extra_escape(mut s: State) -> bool {
 pub fn State.extra_entered(mut s: State, screen: Screen) {
     s.x.picker = ""
     if screen == .Settings { s.x.page = "" }
+    let passing: Vec<str> = ["random:open", "downloads:delete", "downloads:show", "filter:return", "cloud:item"]
+    for key in passing { let _ = s.x.drafts.remove(key.clone()) }
     s.refresh_screen()
+    // Discover loads its catalogs when asked to, not by itself.
+    if screen == .Search {
+        let id = s.call("discover.refresh", "{}")
+        s.x.asked.insert(id, "discover")
+    }
 }
 
 pub fn State.extra_topic(mut s: State, topic: str, data: std.json.Value) {
@@ -204,6 +227,15 @@ pub fn State.extra_reply(mut s: State, id: str, method: str, result: std.json.Va
         if topic.starts_with("debridKey:") {
             s.save_debrid_key(topic[10u64..topic.len()].clone(), json_bool(result, "valid"))
         } else {
+            if topic == "random" {
+                let found = jsub(result, "item")
+                // Nothing new left: start over on the next press.
+                if found.is_null() { s.x.shown = [] }
+                else {
+                    s.x.shown.push("${json_str(found, "type")}:${json_str(found, "id")}")
+                    if s.x.shown.len() > 100u64 { let _ = s.x.shown.remove(0u64) ?? "" }
+                }
+            }
             s.x.data.insert(move topic, result.clone())
         }
         return
@@ -232,6 +264,23 @@ fn State.save_debrid_key(mut s: State, provider: str, valid: bool) {
     }
     s.change("debrid.set", "{\"key\":\"providerApiKey\",\"providerId\":${quoted(provider)},\"value\":${quoted(key.trim())}}")
     let _ = s.x.drafts.remove("debrid:$provider")
+}
+
+fn State.random(mut s: State, kind: str) {
+    s.x.drafts.insert("random:open", "yes")
+    s.x.drafts.insert("random:type", kind.clone())
+    let _ = s.x.data.remove("random")
+    let out = std.bytes.Bytes.new()
+    out.push_str("{")
+    if !kind.is_empty() { out.push_str("\"type\":${quoted(kind)},") }
+    out.push_str("\"exclude\":[")
+    for i in 0..s.x.shown.len() {
+        if i > 0u64 { out.push_str(",") }
+        out.push_str(quoted(s.x.shown[i]))
+    }
+    out.push_str("]}")
+    let id = s.call("random.pick", out.to_str() ?? "{}")
+    s.x.asked.insert(id, "random")
 }
 
 fn State.act(mut s: State, act: Act) {
@@ -282,7 +331,20 @@ fn State.act(mut s: State, act: Act) {
             s.refresh_screen()
         },
         .Pick(title) => s.x.picker = title.clone(),
-        .Title { kind, id } => s.open_details(kind, id),
+        .Local { key, value } => {
+            if value.is_empty() { let _ = s.x.drafts.remove(key.clone()) }
+            else { s.x.drafts.insert(key.clone(), value.clone()) }
+        },
+        .Filter => {
+            s.go(.Settings)
+            s.x.drafts.insert("filter:return", "yes")
+            s.x.page = "downloads"
+            s.refresh_screen()
+        },
+        .Title { kind, id } => {
+            let _ = s.x.drafts.remove("random:open")
+            s.open_details(kind, id)
+        },
     }
 }
 
@@ -298,12 +360,22 @@ pub fn State.extra_update(mut s: State, move msg: ExtraMsg) {
     match msg {
         .Do(act) => {
             // A choice made in the pop-up closes it, unless the row keeps it open.
-            if act is .Call && !s.x.picker.is_empty() && !s.picker_stays() { s.x.picker = "" }
+            let closes = (act is .Call || act is .Local) && !s.x.picker.is_empty() && !s.picker_stays()
+            // The delete question closes with its answer.
+            if act is .Call { let _ = s.x.drafts.remove("downloads:delete") }
+            if closes { s.x.picker = "" }
             s.act(act)
         },
         .Draft { key, text } => s.x.drafts.insert(key.clone(), text.clone()),
-        .Close => s.x.picker = "",
+        .Close => {
+            if !s.x.picker.is_empty() { s.x.picker = "" }
+            else {
+                let _ = s.x.drafts.remove("downloads:delete")
+                let _ = s.x.drafts.remove("random:open")
+            }
+        },
         .Back => {
+            if s.x.page == "downloads" && !s.draft("filter:return").is_empty() { s.go(.Downloads); return }
             s.x.page = parent_page(s.x.page)
             s.x.picker = ""
             s.refresh_screen()
@@ -312,11 +384,12 @@ pub fn State.extra_update(mut s: State, move msg: ExtraMsg) {
             s.x.library_tab = i
             s.x.picker = ""
         },
-        .Month(forward) => {
-            s.x.month += if forward { 1i64 } else { -1i64 }
-            s.x.day = 0u64
+        .Page { key, forward, step } => {
+            let first = s.x.offsets.lookup(key.clone()) ?? 0u64
+            let next = if forward { first + step } else if first > step { first - step } else { 0u64 }
+            s.x.offsets.insert(key.clone(), next)
         },
-        .Day(day) => s.x.day = if s.x.day == day { 0u64 } else { day },
+        .Random(kind) => s.random(kind),
     }
 }
 
@@ -337,5 +410,7 @@ pub fn State.extra_steer(mut s: State, screen: str, page: str) {
         update(mut s, Msg.Go(.Downloads))
     } else if screen == "library" && !page.is_empty() {
         s.x.library_tab = if page == "watched" { 1u64 } else { 2u64 }
+    } else if screen == "search" && page == "random" {
+        s.random("")
     }
 }
