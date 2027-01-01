@@ -62,3 +62,10 @@ debug = 0
 [profile.release]
 opt-level = 3
 lto = "thin"
+
+# For test copies only: a small change builds in about 1.5 minutes instead of 10.
+# The app people use is built with --release.
+[profile.quick]
+inherits = "release"
+lto = "off"
+incremental = true

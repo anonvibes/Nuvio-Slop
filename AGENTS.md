@@ -25,6 +25,7 @@ A personal, vibe-coded desktop media app: Nuvio-Slop with its engine rewritten i
 - Run a long build or test in the background and wait for it in one call. Never poll it in a loop of short waits.
 - Search files with the Grep tool, not `grep -r`.
 - Build and test only what changed: screens, engine or player, not all three. Never clean or start a fresh build folder without a reason.
+- Engine for a test copy: `cargo build --profile quick` (goes to `target/quick`; a small change takes about 1.5 minutes). Engine for the copy the owner uses every day, or for a release: `cargo build --release` (about 10 minutes). Never give the owner a quick build for daily use.
 - While working, test one area: `cargo test --lib <name>`. Before committing, run all tests of the part you changed. One builder at a time.
 - Publish or release only when the owner asks.
 - Plain language for anything a user reads.
