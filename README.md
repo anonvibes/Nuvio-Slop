@@ -1,52 +1,61 @@
 # Nuvio Slop
 
-> [!WARNING]
-> **This app is entirely vibe-coded, and it will not be actively maintained.**
-> I am not a developer. An AI (Claude Code) wrote the changes while I described what I wanted and tried the result.
-> Expect bugs. There is no support, no issue tracker and no promise of updates. Use it at your own risk.
+A Windows desktop app for browsing and playing films and series from your own add-ons, media servers and cloud accounts. It is a personal fork of Nuvio Desktop, with the engine rewritten in Rust.
 
-This is an unofficial project. It is not affiliated with or endorsed by NuvioMedia.
+## Features
 
-## Where it comes from
-
-- [Nuvio Desktop](https://github.com/NuvioMedia/NuvioDesktop) by the NuvioMedia team and contributors: the original app.
-- [Nuvio Desktop But Better](https://github.com/MichaelCommitsAt3AM/NuvioDesktopButBetter) by MichaelCommitsAt3AM: the React and Tauri (Rust) rewrite this is forked from. The hard work is theirs. Its [README](https://github.com/MichaelCommitsAt3AM/NuvioDesktopButBetter#readme) lists everything it already does.
-
-## What I changed (December 2026)
-
-**Account**
-- Signs in to the official Nuvio service instead of the parent fork's own server. A few features that need that server are switched off.
-- Settings and collections you change are now uploaded, so they are still there after a restart.
-- Under **Settings → Advanced → DNS**, choose an encrypted DNS provider or enter your own DNS-over-HTTPS URL. This device-only setting applies after restarting Nuvio and covers add-ons, artwork and supported app services. The native video player uses system DNS.
-
-**YouTube**
-- YouTube streams and trailers play in the app, and streams start much faster.
-- Links open in your normal browser.
-
-**Player**
+**Watching**
+- Built-in player with hardware decoding, HDR10 and Dolby Vision, plus picture-in-picture.
+- Intro skipping, subtitle auto sync, pictures on the timeline and a choice of playback speed.
 - Sleep timer, live stream statistics and an "ends at" time.
-- Optional external player (VLC, mpv or another).
+- Optional external player: VLC, mpv or another.
+- YouTube streams and trailers play inside the app.
+- Watch parties: watch along with others using a code.
 
-**Browsing**
-- The home banner plays a trailer when you rest the mouse on it.
-- Clicking anywhere on an expanded preview opens the details page.
-- "In library" mark on posters (optional), a random title button and adjustable interface size.
-- Fixed the wide Continue Watching card and the uneven margins in poster grids.
+**Finding something to watch**
+- Home with Continue Watching, collections and a banner that plays trailers.
+- Search, library, release calendar and a random title button.
+- Extra details and artwork from TMDB, and ratings from MDBList.
 
-**Removed**
-- NVIDIA-only settings.
-- In-app updates.
+**Sources**
+- Nuvio add-ons and plugins.
+- Plex, Jellyfin, Emby and Silo media servers.
+- TorBox and Premiumize, including the files already in your cloud library.
+- Downloads for offline viewing, saved with their subtitles.
 
-## How well it has been checked
+**Account and settings**
+- Signs in to the official Nuvio service and keeps your library, progress, collections and settings in sync.
+- Simkl tracking, kids profiles and Discord status.
+- Top bar or sidebar, adjustable interface size, controller support and a data saver.
+- Encrypted DNS under **Settings → Advanced → DNS**. It applies after a restart. The video player itself uses the system DNS.
+- Translated into 29 languages and regional variants, with some screens still in English.
 
-The screen tests pass. Much of the above has **not** been tried by hand. It has only been used by hand on one Windows laptop. Only Windows is supported.
+## What is different from the app it was forked from
+
+- The engine is now Rust. The old Kotlin and Java engine is gone; its last version is kept under the tag `kotlin-final`.
+- It uses the official Nuvio service instead of the parent fork's server.
+- Windows only.
+- Removed: Trakt, torrent playback, in-app updates and the NVIDIA-only settings.
+
+## How it is put together
+
+| Folder | What it holds |
+|---|---|
+| `desktop-ui` | The screens (React) and the Windows shell (Tauri) |
+| `engine-rs` | The engine: sign-in, sync, storage, finding streams, playback control (Rust) |
+| `player` | The video player and its on-screen controls (C++, built on mpv) |
+| `contract` | What the screens and the engine agree on |
+| `locales` | Screen text and translations |
 
 ## Building
 
-You need your own `local.properties` with the service keys (not included here); see the [build notes](docs/DESKTOP_UI_REWRITE.md#build-the-windows-preview).
+You need Windows and your own `local.properties` file with the service keys. Follow the [build notes](docs/DESKTOP_UI_REWRITE.md#build-the-windows-preview). To run the tests, see [Tests](docs/TESTS.md).
 
-## Legal
+## Credits
 
-Nuvio is a client for browsing metadata and playing media from sources you add yourself. It does not host, store or distribute any media. See [Nuvio's legal page](https://nuvioapp.space/legal).
+- [Nuvio Desktop](https://github.com/NuvioMedia/NuvioDesktop) by NuvioMedia and contributors: the original app.
+- [Nuvio Desktop But Better](https://github.com/MichaelCommitsAt3AM/NuvioDesktopButBetter) by MichaelCommitsAt3AM: the React and Tauri version this is forked from.
 
-Licensed under [GPL-3.0](LICENSE), like the projects it is built on.
+## License
+
+[GPL-3.0](LICENSE), like the projects it is built on.
