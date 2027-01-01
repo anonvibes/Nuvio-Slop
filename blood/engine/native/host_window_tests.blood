@@ -1,0 +1,21 @@
+namespace nuvio.native
+
+test "a host window opens, reports its size and closes" {
+    if std.os.target() is .Windows {
+        provide { std.Unsafe, Kernel, Win32, Threads, HostEntry } {
+            let opened = HostWindow.open(HostWindowOptions { title: "nuvio test", width: 320i32, height: 180i32 })
+            let .Ok(window) = move opened else {
+                assert false
+                return
+            }
+            assert window.is_open()
+            let hwnd = window.hwnd
+            window.close()
+            assert Win32.is_window(hwnd) == 0i32
+            let events = window.events()
+            let sized = false
+            for i in 0..events.len() { if events[i] is .Resized { .. } { sized = true } }
+            assert sized
+        }
+    }
+}

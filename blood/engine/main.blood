@@ -56,8 +56,31 @@ fn run(token: str, move app: App) -> u8
     status
 }
 
+fn print_check(report: nuvio.native.CheckReport) -> u8 needs { std.sys.Stdio } {
+    for i in 0..report.lines.len() { std.sys.Stdio.eprintln(report.lines[i]) }
+    if report.failures == 0 { 0u8 } else { 1u8 }
+}
+
 pub fn main() -> u8
     needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.TlsRoots, std.sys.Dns } {
+    let args = std.os.args()
+    for i in 0..args.len() {
+        // `--player-check <folder>`: load the real player_bridge.dll from that folder, call what opens
+        // nothing, and say what came back. No sign-in, no saved data, no network.
+        if args[i] == "--player-check" && i + 1 < args.len() {
+            return provide {
+                std.Unsafe,
+                nuvio.native.Kernel,
+                nuvio.native.Calls,
+                nuvio.native.Callbacks,
+                nuvio.native.Win32,
+                nuvio.native.Threads,
+                nuvio.native.HostEntry,
+            } {
+                print_check(nuvio.native.player_check(args[i + 1]))
+            }
+        }
+    }
     let token = read_token()
     if token.is_empty() { return start_failed("Missing bridge token on stdin") }
     if token.len() < 32 { return start_failed("Bridge token must contain at least 32 characters") }

@@ -1,0 +1,76 @@
+namespace nuvio.native
+
+// The real-DLL proof (the two tests of native/ffi.rs): load player_bridge.dll and call only what
+// opens no player, no video and no web view. Used by `nuvio --player-check <folder>` and by the test.
+
+pub struct CheckReport {
+    pub lines: Vec<str>
+    pub failures: u64
+}
+
+fn note(mut report: CheckReport, ok: bool, what: str) {
+    let mark = if ok { "ok  " } else { "FAIL" }
+    report.lines.push("$mark $what")
+    if !ok { report.failures += 1 }
+}
+
+pub fn player_check(directory: str) -> CheckReport
+    needs { std.Unsafe, Kernel, Calls, Callbacks, Win32, Threads, HostEntry } {
+    let report = CheckReport { lines: [], failures: 0 }
+    let library = match Library.load([directory.clone()]) {
+        .Ok(found) => found,
+        .Err(error) => {
+            note(mut report, false, error.message())
+            return report
+        },
+    }
+    let fns = library.fns
+    note(mut report, true, "player_bridge.dll loaded with all 48 functions")
+    let version = Calls.capi_version(fns.capi_version)
+    note(mut report, version == CAPI_VERSION, "C interface version $version")
+
+    // Handle 0 is a no-op on the native side; call the DLL itself, not the Blood shortcuts.
+    let position = Calls.read_long(fns.position_ms, 0i64)
+    note(mut report, position == 0i64, "position of no player is $position")
+    let paused = Calls.read_int(fns.is_paused, 0i64)
+    note(mut report, paused == 1i32, "no player reads as paused")
+    let speed = Calls.read_float(fns.speed, 0i64)
+    note(mut report, speed == 1.0f32, "speed of no player is $speed")
+    Calls.on_handle(fns.dispose, 0i64)
+    Calls.on_handle(fns.seek_thumbnailer_destroy, 0i64)
+    provide { std.mem.Arena } { Calls.with_text(fns.evaluate_controls_script, 0i64, c_text("")) }
+    note(mut report, true, "dispose, thumbnailer destroy and a script sent to no player returned")
+    let tracks = take_string(fns, Calls.read_text(fns.audio_tracks_json, 0i64))
+    note(mut report, tracks == "[]", "audio tracks of no player: $tracks")
+    let property = provide { std.mem.Arena } {
+        take_string(fns, Calls.string_property(fns.string_property, 0i64, c_text("path")))
+    }
+    note(mut report, property.is_empty(), "a property of no player is empty")
+
+    // A host that is not a window is refused before mpv or WebView2 is touched.
+    let queue = new_event_queue()
+    let options = CreateOptions { source_url: "file:///nothing.mkv" }
+    match NativePlayer.create(fns, 0x10i64, options, queue) {
+        .Err(error) => {
+            let text = error.message()
+            note(mut report, text.contains("Unable to resolve the AWT host HWND"), "a bad host window is refused: $text")
+        },
+        .Ok(made) => {
+            let player = made
+            player.dispose()
+            note(mut report, false, "a bad host window was accepted")
+        },
+    }
+
+    match HostWindow.open(HostWindowOptions { title: "nuvio check", width: 320i32, height: 180i32 }) {
+        .Err(error) => note(mut report, false, error.message()),
+        .Ok(opened) => {
+            let window = opened
+            let open = window.is_open()
+            window.close()
+            let events = window.events()
+            note(mut report, open && events.len() > 0, "a host window opened, reported ${events.len()} events and closed")
+        },
+    }
+    report
+}

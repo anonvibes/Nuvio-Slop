@@ -1,0 +1,325 @@
+namespace nuvio.native
+
+// A player host window of our own, with its own message loop thread (native/host_window.rs and the
+// declarations of native/win32.rs). The C++ player creates its container as a child of this window,
+// so the thread must keep pumping messages for as long as the player lives.
+
+pub shareable extern service Win32 {
+    fn register_class(@ptr class: [u64]) -> u16 = "RegisterClassExW";
+    fn create_window(ex_style: u32, @ptr class_name: [u16], @ptr title: [u16], style: u32, x: i32, y: i32,
+        width: i32, height: i32, parent: u64, menu: u64, instance: u64, param: u64) -> u64 = "CreateWindowExW";
+    fn def_proc(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 = "DefWindowProcW";
+    fn destroy_window(hwnd: u64) -> i32 = "DestroyWindow";
+    fn show_window(hwnd: u64, command: i32) -> i32 = "ShowWindow";
+    fn get_message(@ptr mut message: [u64], hwnd: u64, min: u32, max: u32) -> i32 = "GetMessageW";
+    fn translate_message(@ptr message: [u64]) -> i32 = "TranslateMessage";
+    fn dispatch_message(@ptr message: [u64]) -> i64 = "DispatchMessageW";
+    fn post_message(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i32 = "PostMessageW";
+    fn post_quit(code: i32) = "PostQuitMessage";
+    fn set_window_long(hwnd: u64, index: i32, value: u64) -> u64 = "SetWindowLongPtrW";
+    fn get_window_long(hwnd: u64, index: i32) -> u64 = "GetWindowLongPtrW";
+    fn is_window(hwnd: u64) -> i32 = "IsWindow";
+    fn client_rect(hwnd: u64, @ptr mut rect: [i32]) -> i32 = "GetClientRect";
+    fn fill_rect(dc: u64, @ptr rect: [i32], brush: u64) -> i32 = "FillRect";
+    fn load_cursor(instance: u64, name: u64) -> u64 = "LoadCursorW";
+    fn stock_object(index: i32) -> u64 = "GetStockObject";
+}
+
+pub shareable extern service HostEntry {
+    @c_symbol("nuvio_host_window_proc")
+    fn window_proc() -> std.ffi.CFn<u64>;
+    @c_symbol("nuvio_host_window_thread")
+    fn thread() -> std.ffi.CFn<u64>;
+}
+
+pub shareable extern service Threads {
+    fn create(attributes: u64, stack: std.ffi.CSize, start: std.ffi.CFn<u64>, param: u64, flags: u32, id: u64) -> u64 = "CreateThread";
+    fn wait(handle: u64, milliseconds: u32) -> u32 = "WaitForSingleObject";
+    fn close(handle: u64) -> i32 = "CloseHandle";
+}
+
+/// What the host window reports. Queued by the window's own thread, read with `events`.
+@derive(std.Eq, Copy)
+pub enum HostWindowEvent {
+    /// The window exists but is not shown yet.
+    Created { hwnd: u64 }
+    /// Client area changed: refresh the player's layout.
+    Resized { width: i32, height: i32 }
+    /// The user pressed the close button. The window stays until `HostWindow.close`.
+    CloseRequested,
+    /// F11 or a double click on the bare host.
+    ToggleFullscreen,
+    /// Pointer moved over the host.
+    CursorActivity,
+    Focused,
+}
+
+pub struct HostQueue {
+    events: Vec<HostWindowEvent>
+}
+
+/// What the new thread needs, and where it reports whether the window could be made.
+struct HostStart {
+    title: str
+    width: i32
+    height: i32
+    queue: u64
+    /// 0 still starting, 1 open, 2 class refused, 3 window refused.
+    status: i32 = 0i32
+    hwnd: u64 = 0u64
+}
+
+pub struct HostWindow {
+    pub hwnd: u64
+    thread: u64
+    /// Never dropped: the window procedure may still be running while the window goes.
+    queue: u64
+}
+
+pub struct HostWindowOptions {
+    pub title: str = "Nuvio"
+    pub width: i32 = 1280i32
+    pub height: i32 = 720i32
+}
+
+const CLASS_NAME: str = "NuvioRustPlayerHost"
+const WM_CREATE: u32 = 0x0001u32
+const WM_DESTROY: u32 = 0x0002u32
+const WM_SIZE: u32 = 0x0005u32
+const WM_SETFOCUS: u32 = 0x0007u32
+const WM_CLOSE: u32 = 0x0010u32
+const WM_ERASEBKGND: u32 = 0x0014u32
+const WM_NCCREATE: u32 = 0x0081u32
+const WM_NCDESTROY: u32 = 0x0082u32
+const WM_KEYDOWN: u32 = 0x0100u32
+const WM_SYSKEYDOWN: u32 = 0x0104u32
+const WM_MOUSEMOVE: u32 = 0x0200u32
+const WM_LBUTTONDBLCLK: u32 = 0x0203u32
+const WM_NUVIO_CLOSE: u32 = 0x804Eu32
+const VK_F11: u64 = 0x7Au64
+const GWLP_USERDATA: i32 = -21i32
+const BLACK_BRUSH: i32 = 4i32
+const ERROR_CLASS_ALREADY_EXISTS: u32 = 1410u32
+const HEAP_BYTES: u64 = 128u64
+
+fn push_host_event(queue: u64, event: HostWindowEvent) needs { Kernel } {
+    if queue == 0u64 { return }
+    loop (tries: u64 = 0) {
+        let done = std.hot.try_with_box_mut<HostQueue, ()>(queue) { mut q =>
+            // Mouse moves arrive far faster than anything reads them.
+            if q.events.len() < 4096 { q.events.push(event) }
+        }
+        if done is .Some(_) || tries > 1000000 { break }
+        let _ = Kernel.switch_thread()
+        continue(tries + 1)
+    }
+}
+
+fn low_word(value: i64) -> i32 { (value & 0xFFFFi64).to_i32() }
+fn high_word(value: i64) -> i32 { ((value >> 16i64) & 0xFFFFi64).to_i32() }
+
+@c_fn("nuvio_host_window_proc")
+priv fn host_window_proc(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 {
+    provide { std.Unsafe, Kernel, Win32 } {
+        handle_message(hwnd, message, wparam, lparam)
+    }
+}
+
+fn handle_message(hwnd: u64, message: u32, wparam: u64, lparam: i64) -> i64 needs { std.Unsafe, Kernel, Win32 } {
+    if message == WM_NCCREATE {
+        // CREATESTRUCTW starts with lpCreateParams: the event queue.
+        let create: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(lparam.to_u64())
+        let _ = Win32.set_window_long(hwnd, GWLP_USERDATA, create.read_at(0u64))
+        return Win32.def_proc(hwnd, message, wparam, lparam)
+    }
+    let queue = Win32.get_window_long(hwnd, GWLP_USERDATA)
+    if message == WM_CREATE {
+        push_host_event(queue, HostWindowEvent.Created { hwnd: hwnd })
+        return 0i64
+    }
+    if message == WM_SIZE {
+        push_host_event(queue, HostWindowEvent.Resized { width: low_word(lparam), height: high_word(lparam) })
+        return 0i64
+    }
+    if message == WM_CLOSE {
+        push_host_event(queue, HostWindowEvent.CloseRequested)
+        return 0i64
+    }
+    if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN) && wparam == VK_F11 {
+        // Bit 30: the key was already down, so this is a repeat.
+        if (lparam & 0x40000000i64) == 0i64 { push_host_event(queue, HostWindowEvent.ToggleFullscreen) }
+        return 0i64
+    }
+    if message == WM_LBUTTONDBLCLK {
+        push_host_event(queue, HostWindowEvent.ToggleFullscreen)
+        return 0i64
+    }
+    if message == WM_MOUSEMOVE {
+        push_host_event(queue, HostWindowEvent.CursorActivity)
+        return 0i64
+    }
+    if message == WM_SETFOCUS {
+        push_host_event(queue, HostWindowEvent.Focused)
+        return Win32.def_proc(hwnd, message, wparam, lparam)
+    }
+    if message == WM_ERASEBKGND {
+        let rect: Vec<i32> = [0i32, 0i32, 0i32, 0i32]
+        let _ = Win32.client_rect(hwnd, mut rect)
+        let _ = Win32.fill_rect(wparam, rect, Win32.stock_object(BLACK_BRUSH))
+        return 1i64
+    }
+    if message == WM_NUVIO_CLOSE {
+        let _ = Win32.destroy_window(hwnd)
+        return 0i64
+    }
+    if message == WM_DESTROY {
+        Win32.post_quit(0i32)
+        return 0i64
+    }
+    if message == WM_NCDESTROY { let _ = Win32.set_window_long(hwnd, GWLP_USERDATA, 0u64) }
+    Win32.def_proc(hwnd, message, wparam, lparam)
+}
+
+/// Registers the window class; true when it exists afterwards.
+fn register_host_class() -> bool needs { std.Unsafe, Kernel, Win32, HostEntry, Heap } {
+    let name = nuvio.core.wide(CLASS_NAME)
+    let memory = Heap.alloc(Heap.process(), 8u32, std.ffi.CSize.from_u64(HEAP_BYTES))
+    if memory == 0u64 { return false }
+    let out: std.ffi.MutPtr<u16> = std.ffi.MutPtr.from_raw(memory)
+    for i in 0..name.len() { out.write_at(i, name[i]) }
+    // WNDCLASSEXW on 64-bit Windows, as ten 8-byte words: {cbSize, style}, lpfnWndProc, {cbClsExtra,
+    // cbWndExtra}, hInstance, hIcon, hCursor, hbrBackground, lpszMenuName, lpszClassName, hIconSm.
+    let class: Vec<u64> = [
+        80u64 | (8u64 << 32u64),
+        HostEntry.window_proc().raw(),
+        0u64,
+        Kernel.module_handle(0u64),
+        0u64,
+        Win32.load_cursor(0u64, 32512u64),
+        Win32.stock_object(BLACK_BRUSH),
+        0u64,
+        memory,
+        0u64,
+    ]
+    let atom = Win32.register_class(class)
+    let ok = atom != 0u16 || Kernel.last_error() == ERROR_CLASS_ALREADY_EXISTS
+    // The name only has to live through the call.
+    let _ = Heap.free(Heap.process(), 0u32, memory)
+    ok
+}
+
+pub shareable extern service Heap {
+    fn process() -> u64 = "GetProcessHeap";
+    fn alloc(heap: u64, flags: u32, bytes: std.ffi.CSize) -> u64 = "HeapAlloc";
+    fn free(heap: u64, flags: u32, memory: u64) -> i32 = "HeapFree";
+}
+
+fn report_start(start: u64, status: i32, hwnd: u64) needs { Kernel } {
+    loop (tries: u64 = 0) {
+        let done = std.hot.try_with_box_mut<HostStart, ()>(start) { mut s =>
+            s.hwnd = hwnd
+            s.status = status
+        }
+        if done is .Some(_) || tries > 1000000 { break }
+        let _ = Kernel.switch_thread()
+        continue(tries + 1)
+    }
+}
+
+@c_fn("nuvio_host_window_thread")
+priv fn host_window_thread(start: u64) -> u32 {
+    provide { std.Unsafe, Kernel, Win32, HostEntry, Heap } {
+        run_host_window(start)
+    }
+    0u32
+}
+
+fn run_host_window(start: u64) needs { std.Unsafe, Kernel, Win32, HostEntry, Heap } {
+    let wanted = std.hot.try_with_box_mut<HostStart, (str, i32, i32, u64)>(start) { mut s =>
+        (s.title.clone(), s.width, s.height, s.queue)
+    }
+    let .Some((title, width, height, queue)) = wanted else {
+        report_start(start, 3i32, 0u64)
+        return
+    }
+    if !register_host_class() {
+        report_start(start, 2i32, 0u64)
+        return
+    }
+    let shown_width: i32 = if width > 320i32 { width } else { 320i32 }
+    let shown_height: i32 = if height > 180i32 { height } else { 180i32 }
+    // WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN at CW_USEDEFAULT.
+    let hwnd = Win32.create_window(0u32, nuvio.core.wide(CLASS_NAME), nuvio.core.wide(title), 0x02CF0000u32,
+        -2147483647i32 - 1i32, -2147483647i32 - 1i32, shown_width, shown_height, 0u64, 0u64,
+        Kernel.module_handle(0u64), queue)
+    if hwnd == 0u64 {
+        report_start(start, 3i32, 0u64)
+        return
+    }
+    let _ = Win32.show_window(hwnd, 5i32)
+    report_start(start, 1i32, hwnd)
+    // MSG is 48 bytes.
+    let message: Vec<u64> = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    loop {
+        if Win32.get_message(mut message, 0u64, 0u32, 0u32) <= 0i32 { break }
+        let _ = Win32.translate_message(message)
+        let _ = Win32.dispatch_message(message)
+    }
+}
+
+/// Creates the window on a new thread that then pumps its messages; returns once it exists.
+pub fn HostWindow.open(options: HostWindowOptions) -> Result<HostWindow, NativeError>
+    needs { std.Unsafe, Kernel, Threads, HostEntry } {
+    if !(std.os.target() is .Windows) { return .Err(NativeError.HostWindow { detail: "only Windows has one" }) }
+    let queue = std.hot.box_new_shared(HostQueue { events: [] })
+    let start = std.hot.box_new_shared(HostStart {
+        title: options.title.clone(), width: options.width, height: options.height, queue: queue,
+    })
+    let thread = Threads.create(0u64, std.ffi.CSize.from_u64(0u64), HostEntry.thread(), start, 0u32, 0u64)
+    if thread == 0u64 { return .Err(NativeError.HostWindow { detail: "the window thread did not start" }) }
+    loop (waited: u64 = 0) {
+        let seen = std.hot.try_with_box_mut<HostStart, (i32, u64)>(start) { mut s => (s.status, s.hwnd) }
+        if seen is .Some((status, hwnd)) && status != 0i32 {
+            if status == 1i32 { return .Ok(HostWindow { hwnd: hwnd, thread: thread, queue: queue }) }
+            let _ = Threads.wait(thread, 5000u32)
+            let _ = Threads.close(thread)
+            let detail = if status == 2i32 { "RegisterClassExW failed" } else { "CreateWindowExW failed" }
+            return .Err(NativeError.HostWindow { detail: detail })
+        }
+        // The thread ended without reporting, or ten seconds passed.
+        if Threads.wait(thread, 1u32) == 0u32 && waited > 10 { break }
+        if waited > 10000 { break }
+        continue(waited + 1)
+    }
+    let _ = Threads.close(thread)
+    .Err(NativeError.HostWindow { detail: "host window thread ended" })
+}
+
+/// What the window has reported since the last call, oldest first.
+pub fn HostWindow.events(w: HostWindow) -> Vec<HostWindowEvent> needs { Kernel } {
+    loop (tries: u64 = 0) {
+        let taken = std.hot.try_with_box_mut<HostQueue, Vec<HostWindowEvent>>(w.queue) { mut q =>
+            let out: Vec<HostWindowEvent> = []
+            for i in 0..q.events.len() { out.push(q.events[i]) }
+            q.events.clear()
+            out
+        }
+        if taken is .Some(events) { return events }
+        if tries > 1000000 { return [] }
+        let _ = Kernel.switch_thread()
+        continue(tries + 1)
+    }
+}
+
+pub fn HostWindow.is_open(w: HostWindow) -> bool needs { Win32 } {
+    w.hwnd != 0u64 && Win32.is_window(w.hwnd) != 0i32
+}
+
+/// Destroys the window and waits for its thread. Dispose the player first: its windows are children.
+pub fn HostWindow.close(mut w: HostWindow) needs { Win32, Threads } {
+    if w.thread == 0u64 { return }
+    let _ = Win32.post_message(w.hwnd, WM_NUVIO_CLOSE, 0u64, 0i64)
+    let _ = Threads.wait(w.thread, 10000u32)
+    let _ = Threads.close(w.thread)
+    w.thread = 0u64
+}

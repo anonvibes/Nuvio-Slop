@@ -1,0 +1,329 @@
+namespace nuvio.native
+
+// Loader for the plain C interface of player_bridge.dll (player/native/windows/player_bridge_capi.inc).
+// Port of native/ffi.rs: find the DLL, load its runtime neighbours first, then resolve every symbol.
+// Blood has no import of a DLL chosen at run time, so the functions are fetched with GetProcAddress
+// and called through `@indirect`.
+
+pub shareable extern service Kernel {
+    fn load_library(@ptr path: [u16], reserved: u64, flags: u32) -> u64 = "LoadLibraryExW";
+    fn get_proc(module: u64, @ptr name: [u8]) -> u64 = "GetProcAddress";
+    fn file_attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW";
+    fn module_path(module: u64, @ptr mut out: [u16], size: u32) -> u32 = "GetModuleFileNameW";
+    fn module_handle(name: u64) -> u64 = "GetModuleHandleW";
+    fn switch_thread() -> i32 = "SwitchToThread";
+    fn sleep(ms: u32) = "Sleep";
+    fn last_error() -> u32 = "GetLastError";
+}
+
+/// One declaration per export, each called through the address found in the loaded DLL.
+pub shareable extern service Calls {
+    @indirect fn capi_version(fp: u64) -> i32;
+    @indirect fn free_string(fp: u64, value: u64);
+    @indirect fn create(fp: u64, host: i64, source: std.ffi.CStr, @ptr headers: [u64], header_count: i32,
+        lavf: std.ffi.CStr, audio: std.ffi.CStr, subtitles: std.ffi.CStr, subtitles_off: i32, play: i32,
+        position_ms: i64, controls_url: std.ffi.CStr, decoder_priority: i32, on_event: u64, on_log: u64,
+        user: u64, @ptr mut error: [u8], error_len: i32) -> i64;
+    /// Any export taking only a handle and returning nothing.
+    @indirect fn on_handle(fp: u64, handle: i64);
+    /// (handle, text)
+    @indirect fn with_text(fp: u64, handle: i64, text: std.ffi.CStr);
+    /// (handle) -> 64-bit value
+    @indirect fn read_long(fp: u64, handle: i64) -> i64;
+    /// (handle) -> int
+    @indirect fn read_int(fp: u64, handle: i64) -> i32;
+    @indirect fn read_float(fp: u64, handle: i64) -> f32;
+    /// (handle) -> owned string
+    @indirect fn read_text(fp: u64, handle: i64) -> u64;
+    @indirect fn string_property(fp: u64, handle: i64, name: std.ffi.CStr) -> u64;
+    @indirect fn with_int(fp: u64, handle: i64, value: i32);
+    @indirect fn with_long(fp: u64, handle: i64, value: i64);
+    @indirect fn with_float(fp: u64, handle: i64, value: f32);
+    /// (handle, value) -> int: borderless fullscreen.
+    @indirect fn int_for_int(fp: u64, handle: i64, value: i32) -> i32;
+    /// (handle, window) -> int: reparent the surface.
+    @indirect fn int_for_long(fp: u64, handle: i64, value: i64) -> i32;
+    @indirect fn enter_pip(fp: u64, handle: i64, title: std.ffi.CStr, ratio: f32) -> i32;
+    @indirect fn update_pip(fp: u64, handle: i64, title: std.ffi.CStr, ratio: f32);
+    @indirect fn thumbnailer_create(fp: u64, url: std.ffi.CStr, @ptr headers: [u64], header_count: i32) -> i64;
+    @indirect fn thumbnailer_frame(fp: u64, handle: i64, position_ms: i64, output: std.ffi.CStr, timeout_ms: i64) -> i64;
+    @indirect fn window_chrome(fp: u64, window: i64, dark: i32, caption: i32, border: i32, text: i32);
+    @indirect fn subtitle_style(fp: u64, handle: i64, text: std.ffi.CStr, background: std.ffi.CStr,
+        outline: std.ffi.CStr, outline_size: f32, bold: i32, font_size: f32, sub_pos: i32, libass: i32, strip_sdh: i32);
+    @indirect fn subtitle_appearance(fp: u64, handle: i64, font: std.ffi.CStr, fonts_dir: std.ffi.CStr,
+        shadow: std.ffi.CStr, shadow_offset: f32, shadow_blur: f32);
+    @indirect fn warmup(fp: u64, controls_url: std.ffi.CStr) -> i32;
+    @indirect fn no_args(fp: u64);
+    @indirect fn display_sleep(fp: u64, inhibited: i32) -> i32;
+}
+
+/// The C interface version this loader was written against (`nuvio_player_capi_version`).
+pub const CAPI_VERSION: i32 = 2;
+
+pub const LIBRARY_NAME: str = "player_bridge.dll";
+
+/// Same list, same order as the Rust loader's.
+const RUNTIME_DEPENDENCIES: [str; 9] = [
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+    "msvcp140.dll",
+    "msvcp140_1.dll",
+    "msvcp140_2.dll",
+    "msvcp140_atomic_wait.dll",
+    "msvcp140_codecvt_ids.dll",
+    "concrt140.dll",
+    "WebView2Loader.dll",
+];
+
+const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 8u32;
+const INVALID_FILE_ATTRIBUTES: u32 = 4294967295u32;
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 16u32;
+
+/// The 48 entry points. All are thread-safe on the native side; a stale handle is a no-op.
+@derive(Copy)
+pub struct Fns {
+    pub capi_version: u64
+    pub free_string: u64
+    pub create: u64
+    pub dispose: u64
+    pub update_controls: u64
+    pub refresh_layout: u64
+    pub evaluate_controls_script: u64
+    pub seek_thumbnailer_create: u64
+    pub seek_thumbnailer_frame: u64
+    pub seek_thumbnailer_destroy: u64
+    pub request_focus: u64
+    pub enter_picture_in_picture: u64
+    pub update_picture_in_picture: u64
+    pub close_picture_in_picture: u64
+    pub reparent_surface: u64
+    pub set_paused: u64
+    pub seek_to: u64
+    pub seek_by: u64
+    pub set_speed: u64
+    pub set_volume: u64
+    pub set_resize_mode: u64
+    pub duration_ms: u64
+    pub position_ms: u64
+    pub buffered_position_ms: u64
+    pub is_loading: u64
+    pub is_ended: u64
+    pub is_paused: u64
+    pub speed: u64
+    pub audio_tracks_json: u64
+    pub subtitle_tracks_json: u64
+    pub string_property: u64
+    pub select_audio_track: u64
+    pub set_audio_languages: u64
+    pub select_subtitle_track: u64
+    pub add_subtitle_url: u64
+    pub clear_external_subtitles: u64
+    pub clear_external_subtitles_and_select: u64
+    pub apply_window_chrome: u64
+    pub set_window_borderless_fullscreen: u64
+    pub set_subtitle_visible: u64
+    pub set_subtitle_delay_ms: u64
+    pub apply_subtitle_style: u64
+    pub set_subtitle_appearance: u64
+    pub warmup_webview2: u64
+    pub shutdown_webview2_warmup: u64
+    pub set_windows_display_sleep_inhibited: u64
+}
+
+/// The loaded DLL. Kept for the life of the process (the native side owns threads that call back).
+pub struct Library {
+    pub fns: Fns
+    pub directory: str
+}
+
+/// The text shown for each way the native layer fails.
+pub enum NativeError {
+    LoadFailed { detail: str }
+    CreateFailed { detail: str }
+    NoHostWindow
+    HostWindow { detail: str }
+    Closed
+    ControlsPage { detail: str }
+}
+
+pub fn NativeError.message(e: NativeError) -> str {
+    match e {
+        .LoadFailed { detail } => "Native player failed to load: $detail",
+        .CreateFailed { detail } => detail.clone(),
+        .NoHostWindow => "There is no window to show the player in.",
+        .HostWindow { detail } => "Player window: $detail",
+        .Closed => "Playback was closed.",
+        .ControlsPage { detail } => "Player page: $detail",
+    }
+}
+
+/// Text with interior NULs removed (never valid in these values).
+pub fn without_nul(value: str) -> str {
+    if !value.contains("\0") { return value.clone() }
+    value.replace("\0", "")
+}
+
+/// A C string that lives as long as the surrounding arena.
+pub fn c_text(value: str) -> std.ffi.CStr needs { std.mem.Arena } {
+    std.ffi.CStr.from_str(without_nul(value)) catch { std.Malformed { .. } => std.ffi.cstr_static("") }
+}
+
+fn is_file(path: str) -> bool needs { Kernel } {
+    let attributes = Kernel.file_attributes(nuvio.core.wide(path))
+    attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0u32
+}
+
+/// `directory\name` with backslashes, which LoadLibraryEx needs to search the DLL's own folder.
+fn join_windows(directory: str, name: str) -> str {
+    let base = directory.replace("/", "\\")
+    if base.ends_with("\\") { "$base$name" } else { "$base\\$name" }
+}
+
+/// The folder of the running program.
+pub fn program_directory() -> Option<str> needs { Kernel } {
+    if !(std.os.target() is .Windows) { return .None }
+    let buffer: Vec<u16> = []
+    for i in 0..2048 { buffer.push(0u16) }
+    let length = Kernel.module_path(0u64, mut buffer, 2048u32).to_u64()
+    if length == 0 || length >= 2048 { return .None }
+    let path = nuvio.core.narrow(buffer[0..length])
+    let end: u64 = path.len()
+    while end > 0 && path.byte(end - 1) != '\\' { end -= 1 }
+    if end == 0 { return .None }
+    .Some(path[0..end - 1].clone())
+}
+
+/// Where player_bridge.dll is looked for, first match wins: `override_directory`
+/// (NUVIO_PLAYER_BRIDGE_DIR), the extra directories, next to the program, and a local build.
+pub fn candidate_directories(override_directory: Option<str>, extra: [str], program: Option<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    if override_directory is .Some(dir) && !dir.is_empty() { out.push(dir.clone()) }
+    for i in 0..extra.len() { out.push(extra[i].clone()) }
+    if program is .Some(dir) {
+        out.push(dir.clone())
+        out.push("$dir\\native\\windows")
+    }
+    out.push("engine-rs/native-build")
+    out
+}
+
+fn resolve(module: u64, name: str, mut missing: str) -> u64 needs { Kernel } {
+    let bytes = std.bytes.of_str(name)
+    bytes.push(0u8)
+    let address = Kernel.get_proc(module, bytes)
+    if address == 0u64 && missing.is_empty() { missing = name.clone() }
+    address
+}
+
+fn resolve_all(module: u64) -> Result<Fns, str> needs { Kernel } {
+    let missing = ""
+    let fns = Fns {
+        capi_version: resolve(module, "nuvio_player_capi_version", mut missing),
+        free_string: resolve(module, "nuvio_player_free_string", mut missing),
+        create: resolve(module, "nuvio_player_create", mut missing),
+        dispose: resolve(module, "nuvio_player_dispose", mut missing),
+        update_controls: resolve(module, "nuvio_player_update_controls", mut missing),
+        refresh_layout: resolve(module, "nuvio_player_refresh_layout", mut missing),
+        evaluate_controls_script: resolve(module, "nuvio_player_evaluate_controls_script", mut missing),
+        seek_thumbnailer_create: resolve(module, "nuvio_player_seek_thumbnailer_create", mut missing),
+        seek_thumbnailer_frame: resolve(module, "nuvio_player_seek_thumbnailer_frame", mut missing),
+        seek_thumbnailer_destroy: resolve(module, "nuvio_player_seek_thumbnailer_destroy", mut missing),
+        request_focus: resolve(module, "nuvio_player_request_focus", mut missing),
+        enter_picture_in_picture: resolve(module, "nuvio_player_enter_picture_in_picture", mut missing),
+        update_picture_in_picture: resolve(module, "nuvio_player_update_picture_in_picture", mut missing),
+        close_picture_in_picture: resolve(module, "nuvio_player_close_picture_in_picture", mut missing),
+        reparent_surface: resolve(module, "nuvio_player_reparent_surface", mut missing),
+        set_paused: resolve(module, "nuvio_player_set_paused", mut missing),
+        seek_to: resolve(module, "nuvio_player_seek_to", mut missing),
+        seek_by: resolve(module, "nuvio_player_seek_by", mut missing),
+        set_speed: resolve(module, "nuvio_player_set_speed", mut missing),
+        set_volume: resolve(module, "nuvio_player_set_volume", mut missing),
+        set_resize_mode: resolve(module, "nuvio_player_set_resize_mode", mut missing),
+        duration_ms: resolve(module, "nuvio_player_duration_ms", mut missing),
+        position_ms: resolve(module, "nuvio_player_position_ms", mut missing),
+        buffered_position_ms: resolve(module, "nuvio_player_buffered_position_ms", mut missing),
+        is_loading: resolve(module, "nuvio_player_is_loading", mut missing),
+        is_ended: resolve(module, "nuvio_player_is_ended", mut missing),
+        is_paused: resolve(module, "nuvio_player_is_paused", mut missing),
+        speed: resolve(module, "nuvio_player_speed", mut missing),
+        audio_tracks_json: resolve(module, "nuvio_player_audio_tracks_json", mut missing),
+        subtitle_tracks_json: resolve(module, "nuvio_player_subtitle_tracks_json", mut missing),
+        string_property: resolve(module, "nuvio_player_string_property", mut missing),
+        select_audio_track: resolve(module, "nuvio_player_select_audio_track", mut missing),
+        set_audio_languages: resolve(module, "nuvio_player_set_audio_languages", mut missing),
+        select_subtitle_track: resolve(module, "nuvio_player_select_subtitle_track", mut missing),
+        add_subtitle_url: resolve(module, "nuvio_player_add_subtitle_url", mut missing),
+        clear_external_subtitles: resolve(module, "nuvio_player_clear_external_subtitles", mut missing),
+        clear_external_subtitles_and_select: resolve(module, "nuvio_player_clear_external_subtitles_and_select", mut missing),
+        apply_window_chrome: resolve(module, "nuvio_player_apply_window_chrome", mut missing),
+        set_window_borderless_fullscreen: resolve(module, "nuvio_player_set_window_borderless_fullscreen", mut missing),
+        set_subtitle_visible: resolve(module, "nuvio_player_set_subtitle_visible", mut missing),
+        set_subtitle_delay_ms: resolve(module, "nuvio_player_set_subtitle_delay_ms", mut missing),
+        apply_subtitle_style: resolve(module, "nuvio_player_apply_subtitle_style", mut missing),
+        set_subtitle_appearance: resolve(module, "nuvio_player_set_subtitle_appearance", mut missing),
+        warmup_webview2: resolve(module, "nuvio_player_warmup_webview2", mut missing),
+        shutdown_webview2_warmup: resolve(module, "nuvio_player_shutdown_webview2_warmup", mut missing),
+        set_windows_display_sleep_inhibited: resolve(module, "nuvio_player_set_windows_display_sleep_inhibited", mut missing),
+    }
+    if missing.is_empty() { .Ok(fns) } else { .Err(missing.clone()) }
+}
+
+/// Loads player_bridge.dll from the first of `directories` that holds it.
+pub fn Library.load(directories: [str]) -> Result<Library, NativeError> needs { Kernel, Calls } {
+    let missing_file = NativeError.LoadFailed { detail: "Native player library not found: windows/$LIBRARY_NAME" }
+    if !(std.os.target() is .Windows) { return .Err(missing_file) }
+    let found: Option<str> = .None
+    for i in 0..directories.len() {
+        let dir = directories[i].clone()
+        if is_file(join_windows(dir, LIBRARY_NAME)) {
+            found = .Some(dir)
+            break
+        }
+    }
+    let .Some(directory) = found else { return .Err(missing_file) }
+    // A dependency that will not load is skipped, as in Rust: Windows may find its own copy.
+    for i in 0..RUNTIME_DEPENDENCIES.len() {
+        let path = join_windows(directory, RUNTIME_DEPENDENCIES[i])
+        if is_file(path) {
+            let _ = Kernel.load_library(nuvio.core.wide(path), 0u64, LOAD_WITH_ALTERED_SEARCH_PATH)
+        }
+    }
+    let module = Kernel.load_library(nuvio.core.wide(join_windows(directory, LIBRARY_NAME)), 0u64, LOAD_WITH_ALTERED_SEARCH_PATH)
+    if module == 0u64 {
+        let code = Kernel.last_error()
+        return .Err(NativeError.LoadFailed { detail: "$LIBRARY_NAME could not be loaded (Windows error $code)" })
+    }
+    match resolve_all(module) {
+        .Err(symbol) => .Err(NativeError.LoadFailed { detail: "player_bridge.dll has no C interface (rebuild it): $symbol" }),
+        .Ok(fns) => {
+            let version = Calls.capi_version(fns.capi_version)
+            if version != CAPI_VERSION {
+                .Err(NativeError.LoadFailed { detail: "player_bridge.dll C interface version $version, expected $CAPI_VERSION" })
+            } else {
+                .Ok(Library { fns: fns, directory: directory.clone() })
+            }
+        },
+    }
+}
+
+/// A NUL-terminated UTF-8 string at `address` ("" for null or text that is not UTF-8).
+pub fn read_c_string(address: u64) -> str needs { std.Unsafe } {
+    if address == 0u64 { return "" }
+    let out = std.bytes.Bytes.new()
+    let at: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(address)
+    loop (i: u64 = 0) {
+        let b = at.read_at(i)
+        if b == 0u8 { break }
+        out.push_byte(b)
+        continue(i + 1)
+    }
+    nuvio.core.lossy_text(out)
+}
+
+/// Copies a string returned by the DLL and gives the DLL's memory back.
+pub fn take_string(fns: Fns, address: u64) -> str needs { Calls, std.Unsafe } {
+    if address == 0u64 { return "" }
+    let text = read_c_string(address)
+    Calls.free_string(fns.free_string, address)
+    text
+}

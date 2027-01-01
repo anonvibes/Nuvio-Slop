@@ -13,7 +13,16 @@ Package {
             "SetEnvironmentVariableW", "GetEnvironmentVariableW", "GetUserDefaultLocaleName",
             "RegOpenKeyExW", "RegCreateKeyExW", "RegQueryValueExW", "RegSetValueExW", "RegDeleteValueW",
             "RegDeleteTreeW", "RegCloseKey",
+            // native/: the player DLL is loaded at run time and called through its addresses.
+            "@indirect", "memcpy", "strlen", "LoadLibraryExW", "GetProcAddress", "GetFileAttributesW",
+            "GetModuleFileNameW", "GetModuleHandleW", "SwitchToThread", "Sleep", "GetLastError",
+            "nuvio_on_player_event", "nuvio_on_player_log",
+            "RegisterClassExW", "CreateWindowExW", "DefWindowProcW", "DestroyWindow", "ShowWindow", "GetMessageW",
+            "TranslateMessage", "DispatchMessageW", "PostMessageW", "PostQuitMessage", "SetWindowLongPtrW",
+            "GetWindowLongPtrW", "IsWindow", "GetClientRect", "FillRect", "LoadCursorW", "GetStockObject",
+            "CreateThread", "WaitForSingleObject", "CloseHandle", "GetProcessHeap", "HeapAlloc", "HeapFree",
+            "nuvio_host_window_proc", "nuvio_host_window_thread",
         ],
-        windows: Link { libs: ["advapi32"] },
+        windows: Link { libs: ["advapi32", "user32", "gdi32"] },
     }
 }

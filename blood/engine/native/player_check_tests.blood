@@ -1,0 +1,23 @@
+namespace nuvio.native
+
+// Needs a real player_bridge.dll: set NUVIO_PLAYER_BRIDGE_DIR to the folder that holds it.
+test "the real player library loads and answers" {
+    if std.os.target() is .Windows {
+        provide { std.Unsafe, Kernel, Calls, Callbacks, Win32, Threads, HostEntry, nuvio.core.Windows } {
+            if nuvio.core.process_variable("NUVIO_PLAYER_BRIDGE_DIR") is .Some(directory) {
+                assert player_check(directory).failures == 0
+            }
+        }
+    }
+}
+
+test "without the library the load error is the one the app shows" {
+    if std.os.target() is .Windows {
+        provide { std.Unsafe, Kernel, Calls } {
+            match Library.load(["C:/nuvio-no-such-folder"]) {
+                .Ok(_) => assert false,
+                .Err(error) => assert error.message() == "Native player failed to load: Native player library not found: windows/player_bridge.dll",
+            }
+        }
+    }
+}

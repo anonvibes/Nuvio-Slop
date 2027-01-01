@@ -1,0 +1,312 @@
+namespace nuvio.native
+
+// One native player (mpv + the WebView2 controls page inside a child window of a host window):
+// the wrapper half of native/player.rs over the functions in ffi.blood.
+
+/// What the player threads have reported and nobody has read yet.
+pub struct EventQueue {
+    events: Vec<RawPlayerEvent>
+}
+
+/// A session that stops reading must not grow without end.
+const QUEUE_LIMIT: u64 = 20000u64
+/// mpv's "debug" and "trace" levels: nothing here reads them.
+const LAST_LOG_LEVEL: i32 = 40i32
+
+/// The addresses of the two functions the DLL calls back.
+pub shareable extern service Callbacks {
+    @c_symbol("nuvio_on_player_event")
+    fn on_event() -> std.ffi.CFn<u64>;
+    @c_symbol("nuvio_on_player_log")
+    fn on_log() -> std.ffi.CFn<u64>;
+}
+
+/// The box is taken by one thread at a time; a busy box means "try again", not "drop".
+fn push_event(queue: u64, event: RawPlayerEvent) needs { Kernel } {
+    loop (tries: u64 = 0) {
+        let done = std.hot.try_with_box_mut<EventQueue, ()>(queue) { mut q =>
+            if q.events.len() < QUEUE_LIMIT { q.events.push(event.duplicate()) }
+        }
+        if done is .Some(_) || tries > 1000000 { break }
+        let _ = Kernel.switch_thread()
+        continue(tries + 1)
+    }
+}
+
+pub fn RawPlayerEvent.duplicate(e: RawPlayerEvent) -> RawPlayerEvent {
+    match e {
+        .Event { kind, value } => RawPlayerEvent.Event { kind: kind.clone(), value: value },
+        .Log { prefix, level, text } => RawPlayerEvent.Log { prefix: prefix.clone(), level: level, text: text.clone() },
+    }
+}
+
+/// Everything queued so far, oldest first.
+pub fn drain_events(queue: u64) -> Vec<RawPlayerEvent> needs { Kernel } {
+    loop (tries: u64 = 0) {
+        let taken = std.hot.try_with_box_mut<EventQueue, Vec<RawPlayerEvent>>(queue) { mut q =>
+            let out: Vec<RawPlayerEvent> = []
+            for i in 0..q.events.len() { out.push(q.events[i].duplicate()) }
+            q.events.clear()
+            out
+        }
+        if taken is .Some(events) { return events }
+        if tries > 1000000 { return [] }
+        let _ = Kernel.switch_thread()
+        continue(tries + 1)
+    }
+}
+
+pub fn new_event_queue() -> u64 {
+    std.hot.box_new_shared(EventQueue { events: [] })
+}
+
+@c_fn("nuvio_on_player_event")
+priv fn on_player_event(user: u64, kind: u64, value: f64) {
+    if user == 0u64 || kind == 0u64 { return }
+    provide { std.Unsafe, Kernel } {
+        push_event(user, RawPlayerEvent.Event { kind: read_c_string(kind), value: value })
+    }
+}
+
+@c_fn("nuvio_on_player_log")
+priv fn on_player_log(user: u64, prefix: u64, level: i32, text: u64) {
+    if user == 0u64 || text == 0u64 || level > LAST_LOG_LEVEL { return }
+    provide { std.Unsafe, Kernel } {
+        push_event(user, RawPlayerEvent.Log { prefix: read_c_string(prefix), level: level, text: read_c_string(text) })
+    }
+}
+
+/// A live native player. `dispose` tears it down; afterwards (handle 0) every call is a no-op.
+pub struct NativePlayer {
+    pub fns: Fns
+    pub handle: i64
+}
+
+/// No player: every call does nothing and answers with the default.
+pub fn NativePlayer.none(fns: Fns) -> NativePlayer {
+    NativePlayer { fns: fns, handle: 0i64 }
+}
+
+/// The addresses of C strings for `values`; the strings live in the surrounding arena.
+fn string_array(values: [str]) -> Vec<u64> needs { std.mem.Arena } {
+    let addresses: Vec<u64> = []
+    for i in 0..values.len() {
+        let one: str = values[i].clone()
+        let text = c_text(one)
+        addresses.push(text.as_ptr())
+    }
+    addresses
+}
+
+fn joined(items: [str]) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..items.len() {
+        if i > 0 { out.push_byte(',') }
+        out.push_str(items[i])
+    }
+    out.to_str() catch { _ => "" }
+}
+
+/// Blocks until the player's own UI thread has started (the C++ waits on it). Never call this on the
+/// thread that pumps the host window's messages: the player creates child windows of that host.
+/// `queue` (from new_event_queue) receives everything the player reports. It is never dropped: a player
+/// thread that outlives dispose may still call back.
+pub fn NativePlayer.create(fns: Fns, host: i64, options: CreateOptions, queue: u64) -> Result<NativePlayer, NativeError>
+    needs { Calls, Callbacks, std.Unsafe } {
+    if host == 0i64 { return .Err(NativeError.NoHostWindow) }
+    provide { std.mem.Arena } {
+        let source = c_text(options.source_url)
+        let headers = string_array(options.header_lines)
+        let lavf = c_text(options.lavf_options)
+        let audio = c_text(joined(options.preferred_audio_languages))
+        let subtitles = c_text(joined(options.preferred_subtitle_languages))
+        let controls = c_text(options.controls_page_url)
+        let error: Vec<u8> = []
+        for i in 0..1024 { error.push(0u8) }
+        let position: i64 = if options.initial_position_ms > 0i64 { options.initial_position_ms } else { 0i64 }
+        let count: i32 = headers.len().to_i32()
+        let handle = Calls.create(fns.create, host, source, headers, count, lavf, audio, subtitles,
+            if options.subtitles_disabled_at_startup { 1i32 } else { 0i32 },
+            if options.play_when_ready { 1i32 } else { 0i32 },
+            position, controls, options.decoder_priority,
+            Callbacks.on_event().raw(), Callbacks.on_log().raw(), queue, mut error, 1024i32)
+        if handle == 0i64 {
+            let end: u64 = std.bytes.find_byte(error, 0u64, error.len(), 0u8)
+            let message = nuvio.core.lossy_text(error[0..end])
+            .Err(NativeError.CreateFailed { detail: if message.is_empty() { "Native player did not return a handle." } else { message } })
+        } else {
+            .Ok(NativePlayer { fns: fns, handle: handle })
+        }
+    }
+}
+
+/// Stops mpv and destroys the player's windows. Blocks for up to a few seconds; safe to repeat.
+pub fn NativePlayer.dispose(mut p: NativePlayer) needs { Calls } {
+    let handle = p.handle
+    p.handle = 0i64
+    if handle != 0i64 { Calls.on_handle(p.fns.dispose, handle) }
+}
+
+pub fn NativePlayer.update_controls(p: NativePlayer, controls_json: str) needs { Calls } {
+    if p.handle == 0i64 { return }
+    provide { std.mem.Arena } { Calls.with_text(p.fns.update_controls, p.handle, c_text(controls_json)) }
+}
+
+pub fn NativePlayer.refresh_layout(p: NativePlayer) needs { Calls } {
+    if p.handle != 0i64 { Calls.on_handle(p.fns.refresh_layout, p.handle) }
+}
+
+pub fn NativePlayer.evaluate_controls_script(p: NativePlayer, script: str) needs { Calls } {
+    if p.handle == 0i64 { return }
+    provide { std.mem.Arena } { Calls.with_text(p.fns.evaluate_controls_script, p.handle, c_text(script)) }
+}
+
+pub fn NativePlayer.request_focus(p: NativePlayer) needs { Calls } {
+    if p.handle != 0i64 { Calls.on_handle(p.fns.request_focus, p.handle) }
+}
+
+pub fn NativePlayer.enter_picture_in_picture(p: NativePlayer, title: str, ratio: f32) -> bool needs { Calls } {
+    if p.handle == 0i64 { return false }
+    provide { std.mem.Arena } { Calls.enter_pip(p.fns.enter_picture_in_picture, p.handle, c_text(title), ratio) != 0i32 }
+}
+
+pub fn NativePlayer.update_picture_in_picture(p: NativePlayer, title: str, ratio: f32) needs { Calls } {
+    if p.handle == 0i64 { return }
+    provide { std.mem.Arena } { Calls.update_pip(p.fns.update_picture_in_picture, p.handle, c_text(title), ratio) }
+}
+
+pub fn NativePlayer.close_picture_in_picture(p: NativePlayer) needs { Calls } {
+    if p.handle != 0i64 { Calls.on_handle(p.fns.close_picture_in_picture, p.handle) }
+}
+
+/// Moves the video under another window. False when Windows refused.
+pub fn NativePlayer.reparent_surface(p: NativePlayer, host: i64) -> bool needs { Calls } {
+    p.handle != 0i64 && Calls.int_for_long(p.fns.reparent_surface, p.handle, host) != 0i32
+}
+
+pub fn NativePlayer.set_paused(p: NativePlayer, paused: bool) needs { Calls } {
+    if p.handle != 0i64 { Calls.with_int(p.fns.set_paused, p.handle, if paused { 1i32 } else { 0i32 }) }
+}
+
+pub fn NativePlayer.seek_to(p: NativePlayer, position_ms: i64) needs { Calls } {
+    if p.handle != 0i64 { Calls.with_long(p.fns.seek_to, p.handle, position_ms) }
+}
+
+pub fn NativePlayer.seek_by(p: NativePlayer, offset_ms: i64) needs { Calls } {
+    if p.handle != 0i64 { Calls.with_long(p.fns.seek_by, p.handle, offset_ms) }
+}
+
+pub fn NativePlayer.set_speed(p: NativePlayer, speed: f32) needs { Calls } {
+    if p.handle != 0i64 { Calls.with_float(p.fns.set_speed, p.handle, speed) }
+}
+
+pub fn NativePlayer.set_volume(p: NativePlayer, level: f32) needs { Calls } {
+    if p.handle != 0i64 { Calls.with_float(p.fns.set_volume, p.handle, level) }
+}
+
+pub fn NativePlayer.set_resize_mode(p: NativePlayer, mode: ResizeMode) needs { Calls } {
+    if p.handle != 0i64 { Calls.with_int(p.fns.set_resize_mode, p.handle, mode.native_value()) }
+}
+
+pub fn NativePlayer.duration_ms(p: NativePlayer) -> i64 needs { Calls } {
+    if p.handle == 0i64 { 0i64 } else { Calls.read_long(p.fns.duration_ms, p.handle) }
+}
+
+pub fn NativePlayer.position_ms(p: NativePlayer) -> i64 needs { Calls } {
+    if p.handle == 0i64 { 0i64 } else { Calls.read_long(p.fns.position_ms, p.handle) }
+}
+
+pub fn NativePlayer.buffered_position_ms(p: NativePlayer) -> i64 needs { Calls } {
+    if p.handle == 0i64 { 0i64 } else { Calls.read_long(p.fns.buffered_position_ms, p.handle) }
+}
+
+pub fn NativePlayer.is_loading(p: NativePlayer) -> bool needs { Calls } {
+    p.handle != 0i64 && Calls.read_int(p.fns.is_loading, p.handle) != 0i32
+}
+
+pub fn NativePlayer.is_ended(p: NativePlayer) -> bool needs { Calls } {
+    p.handle != 0i64 && Calls.read_int(p.fns.is_ended, p.handle) != 0i32
+}
+
+/// A disposed player reads as paused.
+pub fn NativePlayer.is_paused(p: NativePlayer) -> bool needs { Calls } {
+    p.handle == 0i64 || Calls.read_int(p.fns.is_paused, p.handle) != 0i32
+}
+
+pub fn NativePlayer.speed(p: NativePlayer) -> f32 needs { Calls } {
+    if p.handle == 0i64 { 1.0f32 } else { Calls.read_float(p.fns.speed, p.handle) }
+}
+
+pub fn NativePlayer.audio_tracks_json(p: NativePlayer) -> str needs { Calls, std.Unsafe } {
+    if p.handle == 0i64 { return "[]" }
+    take_string(p.fns, Calls.read_text(p.fns.audio_tracks_json, p.handle))
+}
+
+pub fn NativePlayer.subtitle_tracks_json(p: NativePlayer) -> str needs { Calls, std.Unsafe } {
+    if p.handle == 0i64 { return "[]" }
+    take_string(p.fns, Calls.read_text(p.fns.subtitle_tracks_json, p.handle))
+}
+
+pub fn NativePlayer.audio_tracks(p: NativePlayer) -> Vec<MpvTrack> needs { Calls, std.Unsafe } {
+    decode_tracks(p.audio_tracks_json())
+}
+
+pub fn NativePlayer.subtitle_tracks(p: NativePlayer) -> Vec<MpvTrack> needs { Calls, std.Unsafe } {
+    decode_tracks(p.subtitle_tracks_json())
+}
+
+/// Any mpv property as text ("" when unset).
+pub fn NativePlayer.string_property(p: NativePlayer, name: str) -> str needs { Calls, std.Unsafe } {
+    if p.handle == 0i64 { return "" }
+    provide { std.mem.Arena } {
+        let address = Calls.string_property(p.fns.string_property, p.handle, c_text(name))
+        take_string(p.fns, address)
+    }
+}
+
+pub fn NativePlayer.select_audio_track(p: NativePlayer, track_id: i32) needs { Calls } {
+    if p.handle != 0i64 { Calls.with_int(p.fns.select_audio_track, p.handle, track_id) }
+}
+
+pub fn NativePlayer.set_audio_languages(p: NativePlayer, languages: [str]) needs { Calls } {
+    if p.handle == 0i64 { return }
+    provide { std.mem.Arena } { Calls.with_text(p.fns.set_audio_languages, p.handle, c_text(joined(languages))) }
+}
+
+/// -1 turns subtitles off.
+pub fn NativePlayer.select_subtitle_track(p: NativePlayer, track_id: i32) needs { Calls } {
+    if p.handle != 0i64 { Calls.with_int(p.fns.select_subtitle_track, p.handle, track_id) }
+}
+
+pub fn NativePlayer.add_subtitle_url(p: NativePlayer, url: str) needs { Calls } {
+    if p.handle == 0i64 { return }
+    provide { std.mem.Arena } { Calls.with_text(p.fns.add_subtitle_url, p.handle, c_text(url)) }
+}
+
+pub fn NativePlayer.clear_external_subtitles(p: NativePlayer) needs { Calls } {
+    if p.handle != 0i64 { Calls.on_handle(p.fns.clear_external_subtitles, p.handle) }
+}
+
+pub fn NativePlayer.clear_external_subtitles_and_select(p: NativePlayer, track_id: i32) needs { Calls } {
+    if p.handle != 0i64 { Calls.with_int(p.fns.clear_external_subtitles_and_select, p.handle, track_id) }
+}
+
+pub fn NativePlayer.set_subtitle_visible(p: NativePlayer, visible: bool) needs { Calls } {
+    if p.handle != 0i64 { Calls.with_int(p.fns.set_subtitle_visible, p.handle, if visible { 1i32 } else { 0i32 }) }
+}
+
+pub fn NativePlayer.set_subtitle_delay_ms(p: NativePlayer, delay_ms: i32) needs { Calls } {
+    if p.handle != 0i64 { Calls.with_int(p.fns.set_subtitle_delay_ms, p.handle, delay_ms) }
+}
+
+pub fn NativePlayer.apply_subtitle_style(p: NativePlayer, style: MpvSubtitleStyle) needs { Calls } {
+    if p.handle == 0i64 { return }
+    provide { std.mem.Arena } {
+        Calls.subtitle_style(p.fns.apply_subtitle_style, p.handle, c_text(style.text_color),
+            c_text(style.background_color), c_text(style.outline_color), style.outline_size,
+            if style.bold { 1i32 } else { 0i32 }, style.font_size, style.sub_pos,
+            if style.use_libass { 1i32 } else { 0i32 }, if style.strip_sdh { 1i32 } else { 0i32 })
+        Calls.subtitle_appearance(p.fns.set_subtitle_appearance, p.handle, c_text(style.font),
+            c_text(style.fonts_dir), c_text(style.shadow_color), style.shadow_offset, style.shadow_blur)
+    }
+}
