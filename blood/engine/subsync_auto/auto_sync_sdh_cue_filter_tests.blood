@@ -1,0 +1,19 @@
+namespace nuvio.subsync_auto
+
+// The filter half of `external_sdh_subtitle_locks_and_keeps_all_sdh_cues` (tests.rs), plus line rules.
+
+test "pure sound descriptions are recognised" {
+    let pure: Vec<str> = ["[door slams]", "(sighing heavily)", "♪ dramatic music playing ♪", "- [coughing]\n- [panting]", "♫ ♪", "[a [nested] note]."]
+    for text in pure { assert is_pure_sdh_cue_text(text) }
+    let spoken: Vec<str> = ["", "Hello", "(whispering) Come here", "[unclosed", "- Hi\n- [coughing]", "..."]
+    for text in spoken { assert !is_pure_sdh_cue_text(text) }
+}
+
+test "sdh cues are dropped only when there are enough of them and enough dialogue" {
+    let cues: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    for i in 0i64..40 { cues.push(nuvio.subsync_load.SubtitleSyncCue.new(i * 1000, i * 1000 + 500, "(whispering) line $i")) }
+    for i in 0i64..10 { cues.push(nuvio.subsync_load.SubtitleSyncCue.new(i * 1000 + 600, i * 1000 + 900, "[door slams]")) }
+    assert sdh_dialogue_cues(cues).len() == 40
+    let short = nuvio.subsync_load.copy_cues(cues.view_of()[0..29])
+    assert sdh_dialogue_cues(short).len() == 29
+}

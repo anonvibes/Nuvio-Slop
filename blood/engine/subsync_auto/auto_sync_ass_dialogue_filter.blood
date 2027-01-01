@@ -1,0 +1,280 @@
+namespace nuvio.subsync_auto
+
+// Kotlin `AutoSyncAssDialogueFilter.kt` (stateless).
+
+const ASS_MIN_DIALOGUE_EVENTS: u64 = 20
+const TYPESET_STYLE_RATIO: f64 = 0.5
+const MIN_DIALOGUE_DURATION_MS: i64 = 300
+const MAX_DIALOGUE_DURATION_MS: i64 = 12000
+const BURST_WINDOW_MS: i64 = 1000
+const BURST_MIN_STARTS: i64 = 5
+
+@derive(std.Eq)
+pub struct AssStyle {
+    pub name: str
+    pub alignment: Option<i32>
+}
+
+@derive(std.Eq)
+pub struct AssEvent {
+    pub start_time_ms: i64
+    pub end_time_ms: i64
+    pub style: str
+    pub name: str
+    pub effect: str
+    pub raw_text: str
+}
+
+pub fn copy_ass_event(e: AssEvent) -> AssEvent {
+    AssEvent {
+        start_time_ms: e.start_time_ms,
+        end_time_ms: e.end_time_ms,
+        style: e.style.clone(),
+        name: e.name.clone(),
+        effect: e.effect.clone(),
+        raw_text: e.raw_text.clone(),
+    }
+}
+
+priv fn copy_events(events: [AssEvent]) -> Vec<AssEvent> {
+    let out: Vec<AssEvent> = []
+    for e in events {
+        out.push(copy_ass_event(e))
+    }
+    out
+}
+
+priv struct NameRules {
+    non_dialogue: regex.Matcher,
+    dialogue: regex.Matcher,
+}
+
+// The patterns are constants, so compiling them cannot fail at run time.
+priv fn name_rules() -> NameRules fails { regex.Refused } {
+    NameRules {
+        non_dialogue: nuvio.streams.unicode_regex(r"(?:^|[^a-z])(?:signs?|songs?|lyrics?|karaoke|kara|kfx|fx|op|ed|opening|ending|insert|romaji|kanji|title|eyecatch|preview|next|logo|credits?|staff|notes?|tl ?note|typeset|ts|ruby|furigana|screen|text)(?:$|[^a-z])")?,
+        dialogue: nuvio.streams.unicode_regex(r"(?:^|[^a-z])(?:default|main|dialog|dialogue|dial|italics?|flashback|thoughts?|internal|narrat[0-9A-Za-z_]*|overlap|top|alt|sub|subs|subtitles?)(?:$|[^a-z])")?,
+    }
+}
+
+/// The dialogue events among `events`; falls back to every event when too few would be left.
+pub fn ass_dialogue_events(events: [AssEvent], styles: [AssStyle]) -> Vec<AssEvent> fails { regex.Refused } {
+    if events.len() < ASS_MIN_DIALOGUE_EVENTS {
+        return copy_events(events)
+    }
+    let rules = name_rules()?
+    // Kotlin associateBy: last wins.
+    let alignments: Map<str, Option<i32>> = Map.new()
+    for s in styles {
+        alignments.insert(std.text.lower(s.name), s.alignment)
+    }
+    let style_names: Vec<str> = []
+    let is_typeset: Vec<bool> = []
+    let totals: Map<str, i32> = Map.new()
+    let typeset_counts: Map<str, i32> = Map.new()
+    for ev in events {
+        let lowered = std.text.lower(ev.style)
+        let ts = has_typeset_tag(ev.raw_text)
+        is_typeset.push(ts)
+        totals.insert(lowered.clone(), (totals.lookup(lowered) ?? 0) + 1)
+        if ts {
+            typeset_counts.insert(lowered.clone(), (typeset_counts.lookup(lowered) ?? 0) + 1)
+        }
+        style_names.push(move lowered)
+    }
+    let dialogue_styles: Set<str> = Set.new()
+    for name in style_names {
+        if is_dialogue_style(rules, name, alignments.lookup(name) ?? .None, totals.lookup(name) ?? 0, typeset_counts.lookup(name) ?? 0) {
+            dialogue_styles.insert(name.clone())
+        }
+    }
+    let dialogue: Vec<AssEvent> = []
+    for i in 0..events.len() {
+        if dialogue_styles.contains(style_names[i]) && !is_typeset[i] && is_dialogue_event_without_typeset(rules, events[i]) {
+            dialogue.push(copy_ass_event(events[i]))
+        }
+    }
+    if dialogue.len() < ASS_MIN_DIALOGUE_EVENTS {
+        return copy_events(events)
+    }
+    dialogue
+}
+
+/// The likely dialogue of an embedded ASS/SSA track known only by its timing.
+pub fn ass_indexed_dialogue_cues(cues: [nuvio.subsync_load.SubtitleSyncCue], estimated_end_starts_ms: Set<i64>) -> Vec<nuvio.subsync_load.SubtitleSyncCue> {
+    if cues.len() < ASS_MIN_DIALOGUE_EVENTS {
+        return nuvio.subsync_load.copy_cues(cues)
+    }
+    let sorted = nuvio.subsync_load.copy_cues(cues)
+    sorted.sort_by_key { c => c.start_time_ms }
+    let n = sorted.len()
+    let dialogue: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    let left: u64 = 0
+    let right: u64 = 0
+    for index in 0..n {
+        let center = sorted[index].start_time_ms
+        while left < index && center - sorted[left].start_time_ms > BURST_WINDOW_MS { left += 1 }
+        while right + 1 < n && sorted[right + 1].start_time_ms - center <= BURST_WINDOW_MS { right += 1 }
+        let duration_ms = sorted[index].end_time_ms - center
+        let explicit = !estimated_end_starts_ms.contains(center)
+        if explicit && (duration_ms < MIN_DIALOGUE_DURATION_MS || duration_ms > MAX_DIALOGUE_DURATION_MS) {
+            continue
+        }
+        // right may be < left when nothing advanced yet (Kotlin same arithmetic, Int).
+        let window = right.to_i64() - left.to_i64() + 1
+        if window < BURST_MIN_STARTS {
+            dialogue.push(nuvio.subsync_load.copy_cue(sorted[index]))
+        }
+    }
+    if dialogue.len() < ASS_MIN_DIALOGUE_EVENTS {
+        return nuvio.subsync_load.copy_cues(cues)
+    }
+    dialogue
+}
+
+priv fn lower_code(c: std.text.Char) -> u32 {
+    let u: u32 = c
+    if u >= 0x41 && u <= 0x5A { return u + 32 }
+    if u < 128 { return u }
+    let s = ""
+    std.text.push_char(mut s, c)
+    for l in std.text.lower(s).chars() {
+        let out: u32 = l
+        return out
+    }
+    u
+}
+
+priv fn is_ascii_digit_code(c: u32) -> bool { c >= 0x30 && c <= 0x39 }
+
+priv fn find_code(text: Vec<std.text.Char>, code: u32, from: u64) -> Option<u64> {
+    let i = from
+    while i < text.len() {
+        let u: u32 = text[i]
+        if u == code { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+/// Exact zero-regex match inside ASS `{...}` override blocks for
+/// `\\(?:pos|move|org|i?clip)\s*\(|\\t\s*\(|\\p[1-9]|\\[kK][fo]?\d|\\fr[xyz]?-?\d|\\fa[xy]`.
+pub fn has_typeset_tag(raw_text: str) -> bool {
+    let text: Vec<std.text.Char> = []
+    for c in raw_text.chars() {
+        text.push(c)
+    }
+    let len = text.len()
+    let block_start = find_code(text, 0x7B, 0)
+    while block_start is .Some(bs) {
+        if bs + 2 >= len { break }
+        let block_end = find_code(text, 0x7D, bs + 1)
+        let limit = block_end ?? len
+        let at = find_code(text, 0x5C, bs + 1)
+        while at is .Some(i) {
+            if !(i > bs && i + 1 < limit) { break }
+            if tag_at(text, i, limit) { return true }
+            at = find_code(text, 0x5C, i + 1)
+        }
+        match block_end {
+            .None => break,
+            .Some(be) => { block_start = find_code(text, 0x7B, be + 1) },
+        }
+    }
+    false
+}
+
+/// Whether the backslash at `i` starts a typesetting tag.
+priv fn tag_at(text: Vec<std.text.Char>, i: u64, limit: u64) -> bool {
+    let c1: u32 = text[i + 1]
+    match lower_code(text[i + 1]) {
+        0x70 => {
+            let drawing = if c1 == 0x70 && i + 2 < limit {
+                let d: u32 = text[i + 2]
+                d >= 0x31 && d <= 0x39
+            } else {
+                false
+            }
+            drawing || matches_tag_with_paren(text, i + 1, limit, "pos")
+        },
+        0x6D => matches_tag_with_paren(text, i + 1, limit, "move"),
+        0x6F => matches_tag_with_paren(text, i + 1, limit, "org"),
+        0x63 => matches_tag_with_paren(text, i + 1, limit, "clip"),
+        0x69 => matches_tag_with_paren(text, i + 1, limit, "iclip"),
+        0x74 => has_optional_spaces_then_open_paren(text, i + 2, limit),
+        0x6B => {
+            let k = i + 2
+            if k < limit {
+                let l = lower_code(text[k])
+                if l == 0x66 || l == 0x6F { k += 1 }
+            }
+            k < limit && is_ascii_digit_code(lower_code(text[k]))
+        },
+        0x66 => {
+            if i + 2 >= limit { return false }
+            match lower_code(text[i + 2]) {
+                // \fr, optional axis, optional minus, digit
+                0x72 => {
+                    let k = i + 3
+                    if k < limit {
+                        let axis = lower_code(text[k])
+                        if axis >= 0x78 && axis <= 0x7A { k += 1 }
+                    }
+                    if k < limit {
+                        let m: u32 = text[k]
+                        if m == 0x2D { k += 1 }
+                    }
+                    if k < limit {
+                        let d: u32 = text[k]
+                        is_ascii_digit_code(d)
+                    } else {
+                        false
+                    }
+                },
+                0x61 => {
+                    if i + 3 >= limit { return false }
+                    let axis = lower_code(text[i + 3])
+                    axis == 0x78 || axis == 0x79
+                },
+                _ => false,
+            }
+        },
+        _ => false,
+    }
+}
+
+priv fn matches_tag_with_paren(text: Vec<std.text.Char>, start: u64, limit: u64, tag: str) -> bool {
+    let after = start + tag.len()
+    if after >= limit || after > text.len() { return false }
+    for k in 0..tag.len() {
+        if lower_code(text[start + k]) != tag.byte(k).to_u32() { return false }
+    }
+    has_optional_spaces_then_open_paren(text, after, limit)
+}
+
+priv fn has_optional_spaces_then_open_paren(text: Vec<std.text.Char>, start: u64, len: u64) -> bool {
+    let k = start
+    while k < len && std.text.is_whitespace(text[k]) { k += 1 }
+    if k >= len { return false }
+    let u: u32 = text[k]
+    u == 0x28
+}
+
+priv fn is_dialogue_style(rules: NameRules, name: str, alignment: Option<i32>, total_events: i32, typeset_events: i32) -> bool {
+    let named = regex.find(rules.dialogue, name).is_some()
+    if !named && regex.find(rules.non_dialogue, name).is_some() { return false }
+    // Numpad alignment: 4-6 is the middle row, where dialogue is not placed.
+    if !named && alignment is .Some(a) {
+        if a >= 4 && a <= 6 { return false }
+    }
+    typeset_events.to_f64() < total_events.to_f64() * TYPESET_STYLE_RATIO
+}
+
+priv fn is_dialogue_event_without_typeset(rules: NameRules, event: AssEvent) -> bool {
+    if !nuvio.content.is_blank(event.effect) { return false }
+    if !event.name.is_empty() {
+        let actor = std.text.lower(event.name)
+        if regex.find(rules.dialogue, actor).is_none() && regex.find(rules.non_dialogue, actor).is_some() { return false }
+    }
+    true
+}

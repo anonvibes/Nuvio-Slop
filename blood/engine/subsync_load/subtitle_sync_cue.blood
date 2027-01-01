@@ -1,0 +1,28 @@
+namespace nuvio.subsync_load
+
+// `SubtitleSyncCue` from player_settings/subtitle_audio_models.rs. It lives here because both subsync
+// areas need it and player_settings is not ported yet; that port should reuse this type.
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct SubtitleSyncCue {
+    pub start_time_ms: i64
+    pub end_time_ms: i64
+    pub text: str
+}
+
+pub fn SubtitleSyncCue.new(start_time_ms: i64, end_time_ms: i64, text: str) -> SubtitleSyncCue {
+    SubtitleSyncCue { start_time_ms, end_time_ms, text: text.clone() }
+}
+
+pub fn copy_cue(c: SubtitleSyncCue) -> SubtitleSyncCue {
+    SubtitleSyncCue { start_time_ms: c.start_time_ms, end_time_ms: c.end_time_ms, text: c.text.clone() }
+}
+
+pub fn copy_cues(cues: [SubtitleSyncCue]) -> Vec<SubtitleSyncCue> {
+    let out: Vec<SubtitleSyncCue> = Vec.with_capacity(cues.len())
+    for c in cues {
+        out.push(copy_cue(c))
+    }
+    out
+}

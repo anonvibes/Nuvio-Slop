@@ -1,0 +1,62 @@
+namespace nuvio.subsync_auto
+
+// Ported from `AutoSyncAssDialogueFilterTest.kt` (event-level cases).
+
+priv fn cue(start: i64, end: i64) -> nuvio.subsync_load.SubtitleSyncCue {
+    nuvio.subsync_load.SubtitleSyncCue.new(start, end, "")
+}
+
+test "indexed timing drops karaoke bursts and long signs" {
+    let dialogue: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    for i in 0i64..40 { dialogue.push(cue(100000 + i * 3000, 102000 + i * 3000)) }
+    let all = nuvio.subsync_load.copy_cues(dialogue)
+    for i in 0i64..60 { all.push(cue(10000 + i * 150, 10600 + i * 150)) }
+    for i in 0i64..10 { all.push(cue(50000 + i * 2000, 50080 + i * 2000)) }
+    all.push(cue(90000, 110000))
+    let none: Set<i64> = Set.new()
+    assert ass_indexed_dialogue_cues(all, none) == dialogue
+}
+
+test "indexed timing ignores estimated durations" {
+    let cues: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    let estimated: Set<i64> = Set.new()
+    for i in 0i64..30 {
+        cues.push(cue(100000 + i * 3000, 100100 + i * 3000))
+        estimated.insert(100000 + i * 3000)
+    }
+    assert ass_indexed_dialogue_cues(cues, estimated) == cues
+}
+
+priv fn event(start: i64, style: str, text: str, effect: str) -> AssEvent {
+    AssEvent { start_time_ms: start, end_time_ms: start + 2000, style: style.clone(), name: "", effect: effect.clone(), raw_text: text.clone() }
+}
+
+priv fn style(name: str, alignment: i32) -> AssStyle { AssStyle { name: name.clone(), alignment: .Some(alignment) } }
+
+test "keeps only the dialogue of a fansub file" {
+    let styles: Vec<AssStyle> = [style("Default", 2), style("Default - Italics", 2), style("OP Romaji", 8), style("Signs", 5), style("Caption", 2)]
+    let events: Vec<AssEvent> = []
+    for i in 0i64..40 { events.push(event(5000 + i * 400, "OP Romaji", "{\\k40}la$i", "")) }
+    for i in 0i64..30 {
+        let name: str = if i % 5 == 0 { "Default - Italics" } else { "Default" }
+        events.push(event(120000 + i * 4000, name, "Line {\\i1}number{\\i0} $i", ""))
+    }
+    for i in 0i64..10 {
+        let s = 121000 + i * 9000
+        events.push(event(s, "Signs", "{\\an5}Shop", ""))
+        events.push(event(s + 500, "Default", "{\\pos(320,40)}Station", ""))
+    }
+    for i in 0i64..6 { events.push(event(200000 + i * 1000, "Caption", "{\\move(0,0,10,10)}Note", "")) }
+    events.push(event(300000, "Default", "Scrolling", "Scroll up;0;100;20"))
+    events.push(event(310000, "Default", "{\\p1}m 0 0 l 100 0 100 100 0 100{\\p0}", ""))
+    let kept = ass_dialogue_events(events, styles)?
+    assert kept.len() == 30
+    for e in kept { assert e.raw_text.starts_with("Line ") }
+}
+
+test "too little dialogue keeps every event" {
+    let events: Vec<AssEvent> = []
+    for i in 0i64..25 { events.push(event(10000 + i * 3000, "Sign", "{\\pos(10,10)}Text $i", "")) }
+    let none: Vec<AssStyle> = []
+    assert ass_dialogue_events(events, none)?.len() == 25
+}
