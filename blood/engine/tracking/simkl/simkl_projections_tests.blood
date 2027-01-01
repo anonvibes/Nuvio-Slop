@@ -1,0 +1,103 @@
+namespace nuvio.tracking.simkl
+
+fn at(text: str) -> Option<i64> {
+    let raw: Option<str> = .Some(text.clone())
+    parse_simkl_utc_epoch_ms(raw)
+}
+
+test "timestamp parser accepts utc fractions and rejects invalid calendar values" {
+    assert at("1970-01-01T00:00:00Z") == .Some(0)
+    assert at("2000-02-29T00:00:00.123Z") == .Some(951782400123)
+    assert at("2024-04-30T22:13:00.250Z") == .Some(1714515180250)
+    assert at(" 1970-01-01t00:00:01.5z ") == .Some(1500)
+    assert at("2023-02-29T00:00:00Z") == .None
+    assert at("2024-01-01T00:00:00+01:00") == .None
+    assert at("1969-01-01T00:00:00Z") == .None
+}
+
+test "epoch milliseconds are written as whole seconds" {
+    assert epoch_ms_to_utc_iso(1700000000123) == .Some("2023-11-14T22:13:20Z")
+    assert epoch_ms_to_utc_iso(9999999999) == .None
+}
+
+fn test_media(text: str) -> SimklMedia {
+    std.json.decode<SimklMedia>(text) ?? SimklMedia {}
+}
+
+fn anime_entry_json(simkl: str, mal: str, watched: str) -> SimklLibraryEntry {
+    let text = "{\"mediaType\":\"anime\",\"show\":{\"title\":\"Anime\",\"ids\":{\"simkl\":$simkl,\"imdb\":\"tt2560140\",\"mal\":$mal}},\"seasons\":[{\"number\":1,\"episodes\":[{\"number\":1,\"watched_at\":\"$watched\"},{\"number\":2}]}]}"
+    std.json.decode<SimklLibraryEntry>(text) ?? SimklLibraryEntry {}
+}
+
+fn multi_season() -> SimklSyncSnapshot {
+    SimklSyncSnapshot { entries: [anime_entry_json("39687", "123", "2023-11-14T23:00:00Z"), anime_entry_json("39688", "4372", "2023-12-01T20:00:00Z")] }
+}
+
+test "resolve canonical content id maps mal id to imdb canonical" {
+    let snapshot = multi_season()
+    assert resolve_canonical_content_id(snapshot, "mal:123", .Imdb) == .Some("tt2560140")
+    assert resolve_canonical_content_id(snapshot, "mal:4372", .Imdb) == .Some("tt2560140")
+    assert resolve_canonical_content_id(snapshot, "mal:42423", .Imdb) == .None
+    assert resolve_canonical_content_id(snapshot, "mal:123", .Mal) == .Some("mal:123")
+}
+
+test "anime video id resolves watched episode" {
+    let snapshot = multi_season()
+    assert is_watched_by_anime_video_id(snapshot, "mal:123:1", 1)
+    assert is_watched_by_anime_video_id(snapshot, "mal:4372", 1)
+    assert !is_watched_by_anime_video_id(snapshot, "mal:4372:2", 2)
+    assert !is_watched_by_anime_video_id(snapshot, "mal:4372:99", 99)
+    assert !is_watched_by_anime_video_id(snapshot, "mal:42423:5", 5)
+}
+
+test "links and posters" {
+    let media = test_media(r#"{"poster":" /12/poster/ ","ids":{"simkl":53536,"slug":"terminator-3"}}"#)
+    assert build_simkl_source_url(.Movies, media) == .Some("https://simkl.com/movies/53536/terminator-3")
+    assert simkl_poster_url(media.poster) == .Some("https://wsrv.nl/?url=https://simkl.in/posters/12/poster_m.webp&q=90")
+    assert simkl_tracking_provider_item_id(media) == .Some("simkl:53536")
+    let bad = test_media(r#"{"ids":{"simkl":5,"slug":"a b"}}"#)
+    assert build_simkl_source_url(.Shows, bad) == .Some("https://simkl.com/tv/5")
+    assert canonical_content_id_with(bad, .Imdb) == .Some("simkl:5")
+}
+
+test "media reference retains anime catalog and all accepted ids" {
+    let anime = std.json.decode<SimklLibraryEntry>(r#"{"mediaType":"anime","show":{"title":"Title","year":2020,"ids":{"simkl":39687,"imdb":"tt2560140","mal":16498}}}"#)?
+    let snapshot = SimklSyncSnapshot { entries: [move anime] }
+    let poster: Option<str> = .Some("https://catalog.example/anime.webp")
+    let fields = MediaReferenceFields { season: .Some(2), episode: .Some(4), poster_url: poster }
+    let reference = media_reference(snapshot, "tt2560140", "series", fields, .Imdb)
+    assert reference.kind == nuvio.tracking.TrackingMediaKind.Anime
+    assert reference.ids.simkl == .Some(39687)
+    assert reference.ids.mal == .Some(16498)
+    assert reference.poster_url == .Some("https://catalog.example/anime.webp")
+    let .Some(episode) = reference.episode else {
+        assert false
+        return
+    }
+    assert episode.season == .Some(2)
+    assert episode.number == 4
+}
+
+fn anime_reference(ids: str, video_id: str) -> nuvio.tracking.TrackingMediaReference {
+    let text = "{\"kind\":\"ANIME\",\"ids\":$ids,\"episode\":{\"season\":2,\"number\":20},\"catalog\":{\"contentId\":\"x\",\"contentType\":\"series\",\"videoId\":\"$video_id\"}}"
+    std.json.decode<nuvio.tracking.TrackingMediaReference>(text) ?? nuvio.tracking.TrackingMediaReference { kind: .Movie }
+}
+
+test "resolve anime episode overrides mal id and episode from video id" {
+    let resolved = resolve_anime_episode_for_simkl(anime_reference(r#"{"imdb":"tt2560140","mal":31240,"simkl":39687}"#, "mal:42203:7"))
+    assert resolved.ids.mal == .Some(42203)
+    assert resolved.ids.imdb == .None
+    assert resolved.ids.simkl == .None
+    let .Some(episode) = resolved.episode else {
+        assert false
+        return
+    }
+    assert episode.season == .None
+    assert episode.number == 7
+}
+
+test "resolve anime episode strips anime ids for imdb season coordinates" {
+    let resolved = resolve_anime_episode_for_simkl(anime_reference(r#"{"imdb":"tt2560140","mal":16498}"#, "tt2560140:2:20"))
+    assert resolved.ids.mal == .None
+    assert resolved.ids.imdb == .Some("tt2560140")
+}

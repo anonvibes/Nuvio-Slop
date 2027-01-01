@@ -56,12 +56,12 @@ pub struct SimklStoredAuthState {
     pub pending_pin_expires_at_epoch_ms: Option<i64> = .None,
 }
 
-fn filled(v: Option<str>) -> bool {
+fn has_text(v: Option<str>) -> bool {
     if v is .Some(s) { !s.trim().is_empty() } else { false }
 }
 
 pub fn SimklStoredAuthState.has_pending_pin_authorization(s: SimklStoredAuthState) -> bool {
-    filled(s.pending_pin_user_code) && filled(s.pending_pin_verification_url) && s.pending_pin_interval_seconds.is_some() && s.pending_pin_expires_at_epoch_ms.is_some()
+    has_text(s.pending_pin_user_code) && has_text(s.pending_pin_verification_url) && s.pending_pin_interval_seconds.is_some() && s.pending_pin_expires_at_epoch_ms.is_some()
 }
 
 @derive(Copy, Eq, Show)

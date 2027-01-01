@@ -1,0 +1,451 @@
+namespace nuvio.tracking.simkl
+
+// Port of engine-rs/src/tracking/simkl/simkl_projections.rs: ids, links, times and media references.
+// The watched, progress and library projections need the watch and library areas' types
+// (see blood/status/tracking.md).
+
+fn trimmed(value: Option<str>) -> Option<str> {
+    let .Some(v) = value else { return .None }
+    let t = v.trim()
+    if t.is_empty() { .None } else { .Some(t.clone()) }
+}
+
+fn parsed_i64(value: Option<str>) -> Option<i64> {
+    let .Some(v) = value else { return .None }
+    try std.num.parse_i64(v)
+}
+
+fn text_id(media: SimklMedia, name: str) -> Option<str> {
+    id_value(media.ids, name)
+}
+
+fn number_id(media: SimklMedia, name: str) -> Option<i64> {
+    parsed_i64(id_value(media.ids, name))
+}
+
+pub fn to_tracking_external_ids(media: SimklMedia) -> nuvio.tracking.TrackingExternalIds {
+    nuvio.tracking.TrackingExternalIds {
+        simkl: parsed_i64(simkl_id_value(media.ids)),
+        imdb: text_id(media, "imdb"),
+        tmdb: number_id(media, "tmdb"),
+        tvdb: text_id(media, "tvdb"),
+        mal: number_id(media, "mal"),
+        anidb: number_id(media, "anidb"),
+        anilist: number_id(media, "anilist"),
+        kitsu: number_id(media, "kitsu"),
+    }
+}
+
+fn prefixed_id(media: SimklMedia, name: str) -> Option<str> {
+    let .Some(value) = id_value(media.ids, name) else { return .None }
+    .Some("$name:$value")
+}
+
+fn first_prefixed(media: SimklMedia, names: Vec<str>) -> Option<str> {
+    for name in names {
+        let found = prefixed_id(media, name)
+        if found.is_some() { return found }
+    }
+    .None
+}
+
+fn has_anime_ids(media: SimklMedia) -> bool {
+    id_value(media.ids, "mal").is_some() || id_value(media.ids, "kitsu").is_some() || id_value(media.ids, "anidb").is_some()
+}
+
+fn preferred_anime_id(media: SimklMedia, preference: SimklAnimeIdPreference) -> Option<str> {
+    match preference {
+        .Mal => first_prefixed(media, ["mal", "kitsu", "anidb"]),
+        .Kitsu => first_prefixed(media, ["kitsu", "mal", "anidb"]),
+        .Tvdb => first_prefixed(media, ["tvdb"]),
+        .Imdb => .None,
+    }
+}
+
+/// Non-anime: IMDB, TMDB, TVDB, then the rest. For anime the preference picks which system wins.
+pub fn canonical_content_id_with(media: SimklMedia, preference: SimklAnimeIdPreference) -> Option<str> {
+    if has_anime_ids(media) {
+        let preferred = preferred_anime_id(media, preference)
+        if preferred.is_some() { return preferred }
+    }
+    let imdb = id_value(media.ids, "imdb")
+    if imdb.is_some() { return imdb }
+    let other = first_prefixed(media, ["tmdb", "tvdb", "kitsu", "mal", "anidb", "anilist"])
+    if other.is_some() { return other }
+    let .Some(simkl) = simkl_id_value(media.ids) else { return .None }
+    .Some("simkl:$simkl")
+}
+
+fn push_prefixed(mut out: Vec<str>, media: SimklMedia, names: Vec<str>) {
+    for name in names {
+        if prefixed_id(media, name) is .Some(id) { out.push(id.clone()) }
+    }
+}
+
+fn push_all_ids(mut out: Vec<str>, media: SimklMedia) {
+    if id_value(media.ids, "imdb") is .Some(imdb) { out.push(imdb.clone()) }
+    push_prefixed(mut out, media, ["tmdb", "tvdb", "mal", "anidb", "anilist", "kitsu"])
+    if simkl_id_value(media.ids) is .Some(simkl) { out.push("simkl:$simkl") }
+}
+
+/// All content IDs this media is known under (insertion order kept).
+fn alternate_content_ids(media: SimklMedia, preference: SimklAnimeIdPreference) -> Vec<str> {
+    let chosen: SimklAnimeIdPreference = if has_anime_ids(media) { preference } else { .Imdb }
+    let ids: Vec<str> = []
+    match chosen {
+        .Imdb => push_all_ids(mut ids, media),
+        .Mal => push_prefixed(mut ids, media, ["mal", "kitsu", "anidb"]),
+        .Kitsu => push_prefixed(mut ids, media, ["kitsu", "mal", "anidb"]),
+        .Tvdb => {
+            push_prefixed(mut ids, media, ["tvdb"])
+            push_all_ids(mut ids, media)
+        }
+    }
+    let out: Vec<str> = []
+    for id in ids {
+        if !out.contains(id) { out.push(id.clone()) }
+    }
+    out
+}
+
+fn trim_slashes(value: str) -> str {
+    std.text.trim_matches(value, "/")
+}
+
+pub fn simkl_poster_url(path: Option<str>) -> Option<str> {
+    let .Some(raw) = path else { return .None }
+    let outer = raw.trim()
+    let normalized = trim_slashes(outer)
+    if normalized.trim().is_empty() { return .None }
+    .Some("https://wsrv.nl/?url=https://simkl.in/posters/${normalized}_m.webp&q=90")
+}
+
+pub fn resolved_poster_url(entry: SimklLibraryEntry) -> Option<str> {
+    if entry.media() is .Some(media) {
+        let url = simkl_poster_url(media.poster)
+        if url.is_some() { return url }
+    }
+    trimmed(entry.local_poster_url)
+}
+
+fn positive_simkl_id(media: SimklMedia) -> Option<i64> {
+    let .Some(id) = parsed_i64(simkl_id_value(media.ids)) else { return .None }
+    if id > 0 { .Some(id) } else { .None }
+}
+
+fn is_slug(value: str) -> bool {
+    if value.trim().is_empty() { return false }
+    for c in std.text.chars(value) {
+        let code: u32 = c
+        if !(std.text.is_alphanumeric(c) || code == 45 || code == 95 || code == 46) { return false }
+    }
+    true
+}
+
+pub fn build_simkl_source_url(media_type: SimklMediaType, media: SimklMedia) -> Option<str> {
+    let .Some(id) = positive_simkl_id(media) else { return .None }
+    let category = match media_type {
+        .Movies => "movies",
+        .Shows => "tv",
+        .Anime => "anime",
+    }
+    if id_value(media.ids, "slug") is .Some(raw) {
+        let outer = raw.trim()
+        let slug = trim_slashes(outer)
+        if is_slug(slug) { return .Some("https://simkl.com/$category/$id/$slug") }
+    }
+    .Some("https://simkl.com/$category/$id")
+}
+
+pub fn simkl_tracking_provider_item_id(media: SimklMedia) -> Option<str> {
+    let .Some(id) = positive_simkl_id(media) else { return .None }
+    .Some("simkl:$id")
+}
+
+/// The digits `s[from..from + count]` as a number.
+fn digits(s: str, from: u64, count: u64) -> Option<u32> {
+    if from + count > s.len() { return .None }
+    let n: u32 = 0
+    for i in from..from + count {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return .None }
+        n = n * 10 + (b - '0').to_u32()
+    }
+    .Some(n)
+}
+
+fn byte_is(s: str, at: u64, want: u8) -> bool {
+    at < s.len() && std.text.ascii_lower(s.byte(at)) == want
+}
+
+/// `.` followed by 1 to 9 digits, then `Z`; the first three digits are the milliseconds.
+fn fraction_millis(s: str) -> Option<u32> {
+    if s.len() == 20 && byte_is(s, 19, 'z') { return .Some(0) }
+    if !byte_is(s, 19, '.') || !byte_is(s, s.len() - 1, 'z') { return .None }
+    let count = s.len() - 21
+    if count < 1 || count > 9 { return .None }
+    let millis: u32 = 0
+    for i in 0..count {
+        let .Some(digit) = digits(s, 20 + i, 1) else { return .None }
+        if i < 3 { millis = millis * 10 + digit }
+    }
+    for _i in count..3 {
+        millis *= 10
+    }
+    .Some(millis)
+}
+
+pub fn parse_simkl_utc_epoch_ms(value: Option<str>) -> Option<i64> {
+    let .Some(raw) = value else { return .None }
+    let s = raw.trim()
+    if s.len() < 20 { return .None }
+    if !byte_is(s, 4, '-') || !byte_is(s, 7, '-') || !byte_is(s, 10, 't') || !byte_is(s, 13, ':') || !byte_is(s, 16, ':') { return .None }
+    let .Some(year) = digits(s, 0, 4) else { return .None }
+    let .Some(month) = digits(s, 5, 2) else { return .None }
+    let .Some(day) = digits(s, 8, 2) else { return .None }
+    let .Some(hour) = digits(s, 11, 2) else { return .None }
+    let .Some(minute) = digits(s, 14, 2) else { return .None }
+    let .Some(second) = digits(s, 17, 2) else { return .None }
+    let .Some(millis) = fraction_millis(s) else { return .None }
+    if year < 1970 || month < 1 || month > 12 || day < 1 { return .None }
+    if hour > 23 || minute > 59 || second > 59 { return .None }
+    let y: i32 = year.to_i32()
+    let m: u8 = month.to_u8()
+    if day > std.time.days_in_month(y, std.time.Month(m)).to_u32() { return .None }
+    let d: u8 = day.to_u8()
+    let days = std.time.days_from_civil(std.time.Date { year: y, month: std.time.Month(m), day: std.time.Day(d) })
+    let seconds = days * 86400 + hour.to_i64() * 3600 + minute.to_i64() * 60 + second.to_i64()
+    .Some(seconds * 1000 + millis.to_i64())
+}
+
+/// Kotlin `equals(ignoreCase = true)` compares letter by letter, so "ı" and "İ" both equal "i".
+pub fn fold_ignore_case(value: str) -> str {
+    let out = ""
+    for c in std.text.chars(value) {
+        std.text.push_char(mut out, std.text.lower_char(std.text.upper_char(c)))
+    }
+    out
+}
+
+fn same_text(a: Option<str>, b: Option<str>) -> bool {
+    let .Some(x) = a else { return false }
+    if x.trim().is_empty() { return false }
+    let .Some(y) = b else { return false }
+    fold_ignore_case(x) == fold_ignore_case(y)
+}
+
+fn same_number(a: Option<i64>, b: Option<i64>) -> bool {
+    let .Some(x) = a else { return false }
+    let .Some(y) = b else { return false }
+    x == y
+}
+
+fn shares_identity_with(a: nuvio.tracking.TrackingExternalIds, b: nuvio.tracking.TrackingExternalIds) -> bool {
+    same_number(a.simkl, b.simkl) || same_text(a.imdb, b.imdb) || same_number(a.tmdb, b.tmdb) || same_text(a.tvdb, b.tvdb) || same_number(a.mal, b.mal) || same_number(a.anidb, b.anidb) || same_number(a.anilist, b.anilist) || same_number(a.kitsu, b.kitsu)
+}
+
+fn parse_content_ids(content_id: str) -> nuvio.tracking.TrackingExternalIds {
+    let raw: Option<str> = .Some(content_id.clone())
+    nuvio.tracking.parse_tracking_external_ids(raw)
+}
+
+pub fn matches_content_id(entry: SimklLibraryEntry, content_id: str, preference: SimklAnimeIdPreference) -> bool {
+    let .Some(media) = entry.media() else { return false }
+    if canonical_content_id_with(media, preference) is .Some(canonical) {
+        if fold_ignore_case(canonical) == fold_ignore_case(content_id) { return true }
+    }
+    shares_identity_with(parse_content_ids(content_id), to_tracking_external_ids(media))
+}
+
+pub struct MediaReferenceFields {
+    pub title: Option<str> = .None,
+    pub release_info: Option<str> = .None,
+    pub season: Option<i32> = .None,
+    pub episode: Option<i32> = .None,
+    pub video_id: Option<str> = .None,
+    pub poster_url: Option<str> = .None,
+}
+
+fn kind_of_media_type(media_type: SimklMediaType) -> nuvio.tracking.TrackingMediaKind {
+    match media_type {
+        .Movies => .Movie,
+        .Anime => .Anime,
+        .Shows => .Show,
+    }
+}
+
+fn find_by_content_id(snapshot: SimklSyncSnapshot, content_id: str, preference: SimklAnimeIdPreference) -> Option<SimklLibraryEntry> {
+    for entry in snapshot.entries {
+        if matches_content_id(entry, content_id, preference) { return .Some(entry.clone()) }
+    }
+    .None
+}
+
+pub fn media_reference(snapshot: SimklSyncSnapshot, content_id: str, content_type: str, fields: MediaReferenceFields, preference: SimklAnimeIdPreference) -> nuvio.tracking.TrackingMediaReference {
+    let entry = find_by_content_id(snapshot, content_id, preference)
+    let media: Option<SimklMedia> = if entry is .Some(e) { e.media() } else { .None }
+    let parsed = parse_content_ids(content_id)
+    let ids = if media is .Some(m) {
+        let own = to_tracking_external_ids(m)
+        own.merge_missing(parsed)
+    } else {
+        parsed
+    }
+    let kind = if entry is .Some(e) {
+        kind_of_media_type(e.media_type)
+    } else {
+        nuvio.tracking.tracking_media_kind(content_type, ids)
+    }
+    let title: Option<str> = .None
+    let year: Option<i32> = .None
+    if media is .Some(m) {
+        title = non_blank(m.title)
+        year = m.year
+    }
+    if title.is_none() { title = non_blank(fields.title) }
+    if year.is_none() { year = nuvio.tracking.extract_tracking_year(fields.release_info) }
+    let episode: Option<nuvio.tracking.TrackingEpisode> = if fields.episode is .Some(number) {
+        .Some(nuvio.tracking.TrackingEpisode { season: fields.season, number })
+    } else {
+        .None
+    }
+    nuvio.tracking.TrackingMediaReference {
+        kind,
+        title,
+        year,
+        ids,
+        episode,
+        catalog: .Some(nuvio.tracking.TrackingCatalogReference {
+            content_id: content_id.clone(),
+            content_type: content_type.clone(),
+            video_id: trimmed(fields.video_id),
+        }),
+        poster_url: trimmed(fields.poster_url),
+    }
+}
+
+pub fn enrich_media_reference(snapshot: SimklSyncSnapshot, reference: nuvio.tracking.TrackingMediaReference) -> nuvio.tracking.TrackingMediaReference {
+    for entry in snapshot.entries {
+        let .Some(media) = entry.media() else { continue }
+        let own = to_tracking_external_ids(media)
+        if !shares_identity_with(own, reference.ids) { continue }
+        let enriched = reference.clone()
+        enriched.kind = if entry.is_movie_entry() {
+            .Movie
+        } else if entry.media_type == SimklMediaType.Anime {
+            .Anime
+        } else {
+            .Show
+        }
+        let title = non_blank(media.title)
+        if title.is_some() { enriched.title = title.clone() }
+        if media.year.is_some() { enriched.year = media.year }
+        enriched.ids = own.merge_missing(reference.ids)
+        return enriched
+    }
+    reference.clone()
+}
+
+struct AnimeVideoId {
+    prefix: str,
+    id: i64,
+    episode: Option<i32>,
+}
+
+fn parse_simkl_anime_video_id(video_id: str) -> Option<AnimeVideoId> {
+    let whole = video_id.trim()
+    let parts = std.text.split(whole, ":")
+    if parts.len() < 2 { return .None }
+    let prefix = std.text.lower(parts[0])
+    if !(prefix == "mal" || prefix == "anidb" || prefix == "anilist" || prefix == "kitsu") { return .None }
+    let number: Option<i64> = try std.num.parse_i64(parts[1])
+    let .Some(id) = number else { return .None }
+    let episode: Option<i32> = if parts.len() > 2 { try std.num.parse_i32(parts[2]) } else { .None }
+    .Some(AnimeVideoId { prefix, id, episode })
+}
+
+fn video_id_of(reference: nuvio.tracking.TrackingMediaReference) -> Option<str> {
+    let .Some(catalog) = reference.catalog else { return .None }
+    catalog.video_id.clone()
+}
+
+/// With TVDB-style season coordinates the parent IMDB/TMDB is the right identifier.
+fn strip_anime_ids_if_seasoned(reference: nuvio.tracking.TrackingMediaReference) -> nuvio.tracking.TrackingMediaReference {
+    let out = reference.clone()
+    let seasoned = if reference.episode is .Some(episode) { (episode.season ?? 0i32) > 0 } else { false }
+    let ids = reference.ids
+    let none = ids.mal.is_none() && ids.kitsu.is_none() && ids.anidb.is_none() && ids.anilist.is_none() && ids.simkl.is_none()
+    if !seasoned || none { return out }
+    out.ids.mal = .None
+    out.ids.kitsu = .None
+    out.ids.anidb = .None
+    out.ids.anilist = .None
+    out.ids.simkl = .None
+    out
+}
+
+/// For anime with per-season MAL/Kitsu/AniDB/AniList video IDs ("mal:42203:7"), use that ID and the
+/// absolute episode number with no season, which is how Simkl numbers anime.
+pub fn resolve_anime_episode_for_simkl(reference: nuvio.tracking.TrackingMediaReference) -> nuvio.tracking.TrackingMediaReference {
+    if reference.kind != nuvio.tracking.TrackingMediaKind.Anime { return reference.clone() }
+    let parsed: Option<AnimeVideoId> = if video_id_of(reference) is .Some(v) { parse_simkl_anime_video_id(v) } else { .None }
+    let has_number = if parsed is .Some(p) { p.episode.is_some() } else { false }
+    if reference.episode.is_none() && !has_number {
+        let first = reference.clone()
+        first.episode = .Some(nuvio.tracking.TrackingEpisode { number: 1 })
+        return first
+    }
+    let .Some(p) = parsed else { return strip_anime_ids_if_seasoned(reference) }
+    let .Some(number) = p.episode else { return strip_anime_ids_if_seasoned(reference) }
+    // Only the anime-specific ID: other IDs (shared anidb/anilist from the parent) could match a wrong entry.
+    let prefix = p.prefix.clone()
+    let id = p.id
+    let out = reference.clone()
+    out.ids = parse_content_ids("$prefix:$id")
+    let episode: nuvio.tracking.TrackingEpisode = if reference.episode is .Some(held) {
+        let next = held.clone()
+        next.season = .None
+        next.number = number
+        next
+    } else {
+        nuvio.tracking.TrackingEpisode { number }
+    }
+    out.episode = .Some(episode)
+    out
+}
+
+/// "mal:123" -> the matching entry's canonical ID.
+pub fn resolve_canonical_content_id(snapshot: SimklSyncSnapshot, content_id: str, preference: SimklAnimeIdPreference) -> Option<str> {
+    let .Some(entry) = find_by_content_id(snapshot, content_id, preference) else { return .None }
+    let .Some(media) = entry.media() else { return .None }
+    canonical_content_id_with(media, preference)
+}
+
+pub fn is_watched_by_anime_video_id(snapshot: SimklSyncSnapshot, video_id: str, episode: i32) -> bool {
+    let .Some(p) = parse_simkl_anime_video_id(video_id) else { return false }
+    let prefix = p.prefix.clone()
+    let id = p.id
+    let parsed = parse_content_ids("$prefix:$id")
+    let target = p.episode ?? episode
+    for entry in snapshot.entries {
+        if entry.media_type != SimklMediaType.Anime { continue }
+        let .Some(media) = entry.media() else { continue }
+        if !shares_identity_with(to_tracking_external_ids(media), parsed) { continue }
+        for season in entry.seasons {
+            for candidate in season.episodes {
+                if candidate.number is .Some(number) {
+                    if number == target && candidate.watched_at.is_some() { return true }
+                }
+            }
+        }
+        return false
+    }
+    false
+}
+
+pub fn simkl_library_status_definition_for_key(key: str) -> Option<SimklLibraryStatusDefinition> {
+    for found in simkl_library_status_definitions() {
+        if found.key == key { return .Some(found.clone()) }
+    }
+    .None
+}

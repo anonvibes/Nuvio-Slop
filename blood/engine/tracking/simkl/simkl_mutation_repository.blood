@@ -1,0 +1,78 @@
+namespace nuvio.tracking.simkl
+
+// Port of the pure helpers in engine-rs/src/tracking/simkl/simkl_mutation_repository.rs.
+// The repository itself is a service: see blood/status/tracking.md.
+
+fn non_blank(value: Option<str>) -> Option<str> {
+    let .Some(v) = value else { return .None }
+    if v.trim().is_empty() { .None } else { .Some(v.clone()) }
+}
+
+fn put_value(mut keys: buf<str>, mut values: buf<std.json.Value>, key: str, move value: std.json.Value) {
+    keys.push(key.clone())
+    values.push(value)
+}
+
+fn put_number(mut keys: buf<str>, mut values: buf<std.json.Value>, key: str, value: Option<i64>) {
+    if value is .Some(v) { put_value(mut keys, mut values, key, std.json.Value.from_i64(v)) }
+}
+
+pub fn to_simkl_json_object(ids: nuvio.tracking.TrackingExternalIds) -> Option<std.json.Value> {
+    let keys = std.buf.new<str>()
+    let values = std.buf.new<std.json.Value>()
+    put_number(mut keys, mut values, "simkl", ids.simkl)
+    if non_blank(ids.imdb) is .Some(v) { put_value(mut keys, mut values, "imdb", .Str { value: v.clone() }) }
+    put_number(mut keys, mut values, "tmdb", ids.tmdb)
+    if non_blank(ids.tvdb) is .Some(v) {
+        let number: Option<i64> = try std.num.parse_i64(v)
+        if number is .Some(n) {
+            put_value(mut keys, mut values, "tvdb", std.json.Value.from_i64(n))
+        } else {
+            put_value(mut keys, mut values, "tvdb", .Str { value: v.clone() })
+        }
+    }
+    put_number(mut keys, mut values, "mal", ids.mal)
+    put_number(mut keys, mut values, "anidb", ids.anidb)
+    put_number(mut keys, mut values, "anilist", ids.anilist)
+    put_number(mut keys, mut values, "kitsu", ids.kitsu)
+    if keys.len() == 0 { return .None }
+    .Some(.Object { keys, values })
+}
+
+fn push_padded(mut out: str, value: i64, width: u64) {
+    let digits = "$value"
+    let n = digits.len()
+    while n < width {
+        out.push("0")
+        n += 1
+    }
+    out.push(digits)
+}
+
+/// None for values that are not plausible epoch milliseconds. Whole seconds, as Kotlin.
+pub fn epoch_ms_to_utc_iso(epoch_ms: i64) -> Option<str> {
+    if epoch_ms < 10000000000 { return .None }
+    let seconds = epoch_ms / 1000
+    let days = seconds / 86400
+    let rest = seconds % 86400
+    // Beyond chrono's range the Rust engine writes the epoch itself.
+    if days > 95000000 { return .Some("1970-01-01T00:00:00Z") }
+    let date = std.time.civil_from_days(days)
+    let month: u8 = date.month
+    let day: u8 = date.day
+    let out = ""
+    if date.year > 9999 { out.push("+") }
+    push_padded(mut out, date.year.to_i64(), 4)
+    out.push("-")
+    push_padded(mut out, month.to_i64(), 2)
+    out.push("-")
+    push_padded(mut out, day.to_i64(), 2)
+    out.push("T")
+    push_padded(mut out, rest / 3600, 2)
+    out.push(":")
+    push_padded(mut out, rest / 60 % 60, 2)
+    out.push(":")
+    push_padded(mut out, rest % 60, 2)
+    out.push("Z")
+    .Some(out)
+}
