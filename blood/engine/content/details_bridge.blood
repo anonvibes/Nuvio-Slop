@@ -455,7 +455,7 @@ struct EntityPageScreen {
 fn unavailable(message: str) -> nuvio.bridge.BridgeError { nuvio.bridge.BridgeError.failed(message) }
 
 pub fn handle_details(app: nuvio.App, call: nuvio.bridge.Call) -> str
-    needs { http.Client, std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
     if call.method == "details.load" {
         let kind = call.str_param("type")?
         let id = call.str_param("id")?

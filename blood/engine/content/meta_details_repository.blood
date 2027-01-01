@@ -160,7 +160,7 @@ fn lookup_id(app: nuvio.App, access: nuvio.metadata.TmdbAccess, item_id: str, it
 
 /// The add-on's (or TMDB's) answer for a title, cached unless `cache_result` is false.
 pub fn MetaDetailsRepository.fetch(r: MetaDetailsRepository, app: nuvio.App, kind: str, id: str, cache_result: bool)
-    -> Option<MetaDetails> needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    -> Option<MetaDetails> needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let key = "$kind:$id"
     let held: Option<MetaDetails> = r.inner.with { mut s =>
         let found: Option<MetaDetails> = .None
@@ -168,6 +168,14 @@ pub fn MetaDetailsRepository.fetch(r: MetaDetailsRepository, app: nuvio.App, kin
         found
     }
     if held.is_some() { return held }
+    // A media server's own title comes from that server, never from add-ons or TMDB.
+    if nuvio.servers.ServerItemRef.parse(.Some(id.clone())) is .Some(reference) {
+        let .Ok(details) = move server_details_of(app, reference) else { return .None }
+        if cache_result {
+            r.inner.with { mut s => s.cache.insert(key.clone(), CachedMetaEntry { base: details.meta.clone() }) }
+        }
+        return .Some(details.meta.clone())
+    }
     let settings = nuvio.metadata.current_tmdb_settings(app.core)
     let access = nuvio.metadata.current_tmdb_access(app.core, settings)
     let wanted = lookup_id(app, access, id, kind)
@@ -233,8 +241,12 @@ fn section_of(stage: nuvio.metadata.TmdbEnrichmentStage) -> MetaDetailsSection {
 
 /// Opens a title: publishes what is known, then each better version. `on_update` runs after each change.
 pub fn MetaDetailsRepository.load(r: MetaDetailsRepository, app: nuvio.App, kind: str, id: str, on_update: () -> ())
-    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let key = "$kind:$id"
+    if nuvio.servers.ServerItemRef.parse(.Some(id.clone())) is .Some(reference) {
+        r.load_server_meta(app, key, reference, on_update)
+        return
+    }
     let done = r.inner.with { mut s =>
         s.active_key = key.clone()
         if s.cache.lookup(key) is .Some(entry) {
@@ -294,6 +306,42 @@ pub fn MetaDetailsRepository.load(r: MetaDetailsRepository, app: nuvio.App, kind
         s.cache.insert(key.clone(), CachedMetaEntry { base: base.clone(), enriched: move kept })
     }
     if r.publish(key, shown(episodes, none.view_of())) { on_update() }
+}
+
+fn server_details_of(app: nuvio.App, reference: nuvio.servers.ServerItemRef)
+    -> Result<nuvio.servers.ServerItemDetails, nuvio.servers.ServerFailure>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    try {
+        .Ok(app.servers.item_details(app, app.account.active_profile_id(), reference)?)
+    } catch {
+        e => .Err(e.failure)
+    }
+}
+
+fn MetaDetailsRepository.load_server_meta(r: MetaDetailsRepository, app: nuvio.App, key: str,
+    reference: nuvio.servers.ServerItemRef, on_update: () -> ())
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let cached = r.inner.with { mut s =>
+        s.active_key = key.clone()
+        let held: Option<MetaDetails> = .None
+        if s.cache.lookup(key) is .Some(entry) { held = .Some(entry.base.clone()) }
+        s.ui = MetaDetailsUiState { is_loading: true, meta: held.clone() }
+        held
+    }
+    on_update()
+    match server_details_of(app, reference) {
+        .Ok(details) => {
+            app.servers.project_user_state(app, app.account.active_profile_id(), details.clone())
+            r.inner.with { mut s => s.cache.insert(key.clone(), CachedMetaEntry { base: details.meta.clone() }) }
+            let none: Vec<MetaDetailsSection> = []
+            if r.publish(key, shown(details.meta, none.view_of())) { on_update() }
+        },
+        .Err(failure) => {
+            let message: Option<str> = .None
+            if cached is .None { message = .Some(nuvio.servers.failure_message(failure)) }
+            if r.publish(key, MetaDetailsUiState { meta: cached.clone(), error_message: move message }) { on_update() }
+        },
+    }
 }
 
 /// Streams that came inside the open title's videos.

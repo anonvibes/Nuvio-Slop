@@ -299,7 +299,7 @@ fn flag_param(call: nuvio.bridge.Call, key: str) -> bool fails { nuvio.bridge.Br
 fn unsupported_value() -> nuvio.bridge.BridgeError { nuvio.bridge.BridgeError.invalid("Unsupported value.") }
 
 fn load(app: nuvio.App, call: nuvio.bridge.Call) -> str
-    needs { std.sys.Fs, std.sys.Clock, http.Client } fails { nuvio.bridge.BridgeError } {
+    needs { std.sys.Fs, std.sys.Clock, http.Client, std.sys.Random } fails { nuvio.bridge.BridgeError } {
     let kind = call.str_param("type")?
     let video_id = call.str_param("videoId")?
     let parent = call.opt_str("parentMetaId")
@@ -328,7 +328,7 @@ fn load(app: nuvio.App, call: nuvio.bridge.Call) -> str
 }
 
 pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
-    needs { std.sys.Fs, std.sys.Clock, http.Client } fails { nuvio.bridge.BridgeError } {
+    needs { std.sys.Fs, std.sys.Clock, http.Client, std.sys.Random } fails { nuvio.bridge.BridgeError } {
     if call.method == "streams.load" { return load(app, call)? }
     let profile_id = nuvio.watch.active_profile_id(app)
     match call.method {

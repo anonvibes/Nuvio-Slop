@@ -137,7 +137,7 @@ pub fn calendar_json(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } 
 }
 
 fn fetch_schedule(app: nuvio.App, target: CalendarTarget) -> EpisodeScheduleResult
-    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let type_: str = nuvio.social.normalize_series_type(target.content_type)
     match app.content.details.fetch(app, type_, target.content_id, false) {
         .Some(meta) => .Found(to_episode_schedule(meta)),
@@ -146,13 +146,13 @@ fn fetch_schedule(app: nuvio.App, target: CalendarTarget) -> EpisodeScheduleResu
 }
 
 fn fetch_schedules(app: nuvio.App, targets: Vec<CalendarTarget>) -> Vec<EpisodeScheduleResult>
-    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, std.sys.Random } {
     std.tasks.for_n_bounded(targets.len(), CALENDAR_AT_ONCE) { i => fetch_schedule(app, targets[i]) }
 }
 
 /// Fetches the schedules that are due.
 pub fn refresh_calendar(app: nuvio.App)
-    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, std.sys.Random } {
     let busy = app.home.browse.inner.with { mut s =>
         let was = s.calendar.refreshing
         s.calendar.refreshing = true
@@ -208,7 +208,7 @@ pub fn calendar_method_options(method: str) -> Option<nuvio.bridge.MethodOptions
 }
 
 pub fn calendar_handle(app: nuvio.App) -> str
-    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, std.sys.Random } {
     refresh_calendar(app)
     calendar_json(app)
 }
