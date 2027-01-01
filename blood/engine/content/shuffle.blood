@@ -1,0 +1,406 @@
+namespace nuvio.content
+
+// features/shuffle/*.kt. The caller passes the active profile and the random generator.
+
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "camelCase")
+pub struct EpisodeShuffleSettings {
+    pub enabled: bool = false
+    pub include_watched: bool = false
+}
+
+@derive(std.Eq, Copy)
+pub enum ShuffleSurface { Detail, Home, Playback }
+
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "camelCase")
+pub struct EpisodeShuffleProfile {
+    pub available: bool = false
+    /// `BTreeMap` in Rust: kept in key order.
+    pub shows: Map<str, EpisodeShuffleSettings> = []
+}
+
+pub fn EpisodeShuffleProfile.settings(p: EpisodeShuffleProfile, content_id: str, content_type: str) -> EpisodeShuffleSettings {
+    let saved: EpisodeShuffleSettings = if p.shows.contains_str(content_id) { (p.shows.get(content_id) ?? EpisodeShuffleSettings {}).clone() } else { EpisodeShuffleSettings {} }
+    let kind = content_type.lower()
+    let series = kind == "series" || kind == "tv" || kind == "show" || kind == "tvshow"
+    EpisodeShuffleSettings { enabled: saved.enabled && p.available && series, include_watched: saved.include_watched }
+}
+
+fn profile_with_show(p: EpisodeShuffleProfile, content_id: str, settings: EpisodeShuffleSettings) -> EpisodeShuffleProfile {
+    let ids: Vec<str> = []
+    for (id, _) in p.shows.entries() {
+        ids.push(id.clone())
+    }
+    if !ids.contains(content_id) { ids.push(content_id.clone()) }
+    ids.sort()
+    let shows: Map<str, EpisodeShuffleSettings> = []
+    for id in ids {
+        if id == content_id {
+            shows.insert(id.clone(), settings.clone())
+        } else {
+            shows.insert(id.clone(), (p.shows.get(id) ?? EpisodeShuffleSettings {}).clone())
+        }
+    }
+    EpisodeShuffleProfile { available: p.available, shows: move shows }
+}
+
+@derive(std.Eq, Copy)
+pub struct EpisodeNumber {
+    pub season: i32
+    pub episode: i32
+}
+
+fn number_of(video: MetaVideo) -> Option<EpisodeNumber> {
+    let .Some(season) = video.season else { return .None }
+    let .Some(episode) = video.episode else { return .None }
+    .Some(EpisodeNumber { season, episode })
+}
+
+fn is_number(video: MetaVideo, number: EpisodeNumber) -> bool {
+    video.season == .Some(number.season) && video.episode == .Some(number.episode)
+}
+
+pub fn watched_shuffle_episodes(content_id: str, content_type: str, videos: [MetaVideo], watched_keys: Vec<str>) -> Vec<EpisodeNumber> {
+    let out: Vec<EpisodeNumber> = []
+    for video in videos {
+        let .Some(number) = number_of(video) else { continue }
+        for key in nuvio.watch.watched_item_keys(content_type, content_id, video.season, video.episode) {
+            if watched_keys.contains(key) {
+                if !out.contains(number) { out.push(number) }
+                break
+            }
+        }
+    }
+    out
+}
+
+/// One entry per episode: the newest, and the first of equally recent ones (Kotlin maxBy).
+pub fn shuffle_episode_progress(content_id: str, entries: [nuvio.watch.WatchProgressEntry]) -> Vec<nuvio.watch.WatchProgressEntry> {
+    let out: Vec<nuvio.watch.WatchProgressEntry> = []
+    for entry in entries {
+        if entry.parent_meta_id != content_id || entry.season_number.is_none() || entry.episode_number.is_none() { continue }
+        let found = false
+        for i in 0..out.len() {
+            if out[i].season_number == entry.season_number && out[i].episode_number == entry.episode_number {
+                found = true
+                if entry.last_updated_epoch_ms > out[i].last_updated_epoch_ms { out[i] = entry.clone() }
+                break
+            }
+        }
+        if !found { out.push(entry.clone()) }
+    }
+    out
+}
+
+pub struct RandomEpisodePicker {
+    pub content_id: str
+    pub episodes: Vec<MetaVideo>
+    pub watched: Vec<EpisodeNumber>
+    pub shown_ids: Vec<str> = []
+    pub last_picked_id: Option<str> = .None
+}
+
+pub fn RandomEpisodePicker.new(
+    content_id: str,
+    videos: [MetaVideo],
+    watched_episodes: [EpisodeNumber],
+    episode_progress: [nuvio.watch.WatchProgressEntry],
+) -> RandomEpisodePicker needs { std.sys.Clock } {
+    let numbered: Vec<MetaVideo> = []
+    for v in videos {
+        let season: i32 = v.season ?? 0
+        if season > 0 && v.episode.is_some() { numbered.push(v.clone()) }
+    }
+    let seen_numbers: Vec<EpisodeNumber> = []
+    let seen_ids: Vec<str> = []
+    let episodes: Vec<MetaVideo> = []
+    for v in filter_unavailable_future_seasons(numbered) {
+        let episode: i32 = v.episode ?? 0
+        if !v.is_released() || is_blank(v.id) || episode <= 0 { continue }
+        let .Some(number) = number_of(v) else { continue }
+        if seen_numbers.contains(number) { continue }
+        seen_numbers.push(number)
+        if seen_ids.contains(v.id) { continue }
+        seen_ids.push(v.id.clone())
+        episodes.push(v.clone())
+    }
+    let watched: Vec<EpisodeNumber> = []
+    for n in watched_episodes {
+        watched.push(n)
+    }
+    for e in episode_progress {
+        if !e.is_effectively_completed() { continue }
+        let .Some(season) = e.season_number else { continue }
+        let .Some(episode) = e.episode_number else { continue }
+        watched.push(EpisodeNumber { season, episode })
+    }
+    RandomEpisodePicker { content_id: content_id.clone(), episodes: move episodes, watched: move watched }
+}
+
+pub fn RandomEpisodePicker.is_watched(p: RandomEpisodePicker, episode: MetaVideo) -> bool {
+    let .Some(number) = number_of(episode) else { return false }
+    p.watched.contains(number)
+}
+
+fn RandomEpisodePicker.candidates(p: RandomEpisodePicker, include_watched: bool, current: Option<EpisodeNumber>) -> Vec<MetaVideo> {
+    let out: Vec<MetaVideo> = []
+    for e in p.episodes {
+        if !include_watched && p.is_watched(e) { continue }
+        if current is .Some(number) && is_number(e, number) { continue }
+        out.push(e.clone())
+    }
+    out
+}
+
+pub fn RandomEpisodePicker.count(p: RandomEpisodePicker, include_watched: bool) -> u64 {
+    p.candidates(include_watched, .None).len()
+}
+
+pub fn RandomEpisodePicker.find(p: RandomEpisodePicker, video_id: str, include_watched: bool, current: Option<EpisodeNumber>) -> Option<MetaVideo> {
+    for e in p.candidates(include_watched, current) {
+        if e.id == video_id { return .Some(e.clone()) }
+    }
+    .None
+}
+
+pub fn RandomEpisodePicker.inherit_history(mut p: RandomEpisodePicker, content_id: str, shown_ids: Vec<str>, last_picked_id: Option<str>) {
+    if content_id != p.content_id { return }
+    for id in shown_ids {
+        if !p.shown_ids.contains(id) { p.shown_ids.push(id.clone()) }
+    }
+    p.last_picked_id = last_picked_id.clone()
+}
+
+pub fn RandomEpisodePicker.record_played(mut p: RandomEpisodePicker, current: EpisodeNumber) {
+    for e in p.episodes {
+        if is_number(e, current) {
+            if !p.shown_ids.contains(e.id) { p.shown_ids.push(e.id.clone()) }
+            return
+        }
+    }
+}
+
+pub fn RandomEpisodePicker.pick(
+    mut p: RandomEpisodePicker,
+    mut random: nuvio.core.KotlinRandom,
+    include_watched: bool,
+    current: Option<EpisodeNumber>,
+    consume_selection: bool,
+) -> Option<MetaVideo> {
+    let candidates = p.candidates(include_watched, current)
+    if candidates.is_empty() { return .None }
+    let pool: Vec<MetaVideo> = []
+    for e in candidates {
+        if !p.shown_ids.contains(e.id) { pool.push(e.clone()) }
+    }
+    if pool.is_empty() {
+        let kept: Vec<str> = []
+        if consume_selection {
+            for id in p.shown_ids {
+                let candidate = false
+                for e in candidates {
+                    if e.id == id { candidate = true }
+                }
+                if !candidate { kept.push(id.clone()) }
+            }
+        }
+        p.shown_ids = move kept
+        for e in candidates {
+            if p.last_picked_id != .Some(e.id.clone()) { pool.push(e.clone()) }
+        }
+        if pool.is_empty() { pool = candidates.clone() }
+    }
+    let at = random.int(0, pool.len().to_i32()).to_u64()
+    let picked = pool[at].clone()
+    if consume_selection && !p.shown_ids.contains(picked.id) { p.shown_ids.push(picked.id.clone()) }
+    p.last_picked_id = .Some(picked.id.clone())
+    .Some(picked)
+}
+
+pub struct ShuffleSession {
+    pub profile_id: i32
+    pub content_id: str
+    pub surface: ShuffleSurface
+    pub include_watched: bool
+    pub has_picker: bool = false
+    pub shown_ids: Vec<str> = []
+    pub last_picked_id: Option<str> = .None
+    pub selected_id: Option<str> = .None
+    pub current: Option<EpisodeNumber> = .None
+    pub visit: i64 = 0
+}
+
+const MAX_SHUFFLE_SESSIONS: u64 = 96
+
+/// Session memory of picked episodes (Kotlin `class EpisodeShuffle`), least recently used first.
+pub struct EpisodeShuffle {
+    pub sessions: Vec<ShuffleSession> = []
+}
+
+pub fn EpisodeShuffle.select(
+    mut s: EpisodeShuffle,
+    mut random: nuvio.core.KotlinRandom,
+    profile_id: i32,
+    content_id: str,
+    videos: [MetaVideo],
+    include_watched: bool,
+    watched: [EpisodeNumber],
+    progress: [nuvio.watch.WatchProgressEntry],
+    surface: ShuffleSurface,
+    current: Option<EpisodeNumber>,
+    visit: i64,
+) -> Option<MetaVideo> needs { std.sys.Clock } {
+    let session = ShuffleSession { profile_id, content_id: content_id.clone(), surface, include_watched }
+    let rest: Vec<ShuffleSession> = []
+    for old in s.sessions {
+        if old.profile_id == profile_id && old.content_id == content_id && old.surface == surface && old.include_watched == include_watched {
+            session.has_picker = old.has_picker
+            session.shown_ids = old.shown_ids.clone()
+            session.last_picked_id = old.last_picked_id.clone()
+            session.selected_id = old.selected_id.clone()
+            session.current = old.current
+            session.visit = old.visit
+        } else {
+            rest.push(copy_session(old))
+        }
+    }
+    let picker = RandomEpisodePicker.new(content_id, videos, watched, progress)
+    if session.has_picker { picker.inherit_history(content_id, session.shown_ids.clone(), session.last_picked_id.clone()) }
+    if current is .Some(number) && (!session.has_picker || session.current != current) { picker.record_played(number) }
+    if session.current != current || session.visit != visit { session.selected_id = .None }
+    session.current = current
+    session.visit = visit
+    let selected: Option<MetaVideo> = .None
+    if session.selected_id is .Some(id) { selected = picker.find(id, include_watched, current) }
+    if selected.is_none() {
+        selected = picker.pick(mut random, include_watched, current, surface != .Playback || current.is_none())
+    }
+    session.selected_id = match selected {
+        .Some(v) => .Some(v.id.clone()),
+        .None => .None,
+    }
+    session.has_picker = true
+    session.shown_ids = picker.shown_ids.clone()
+    session.last_picked_id = picker.last_picked_id.clone()
+    rest.push(move session)
+    while rest.len() > MAX_SHUFFLE_SESSIONS {
+        let dropped: Option<ShuffleSession> = try rest.remove(0)
+    }
+    s.sessions = move rest
+    selected
+}
+
+fn copy_session(s: ShuffleSession) -> ShuffleSession {
+    ShuffleSession {
+        profile_id: s.profile_id,
+        content_id: s.content_id.clone(),
+        surface: s.surface,
+        include_watched: s.include_watched,
+        has_picker: s.has_picker,
+        shown_ids: s.shown_ids.clone(),
+        last_picked_id: s.last_picked_id.clone(),
+        selected_id: s.selected_id.clone(),
+        current: s.current,
+        visit: s.visit,
+    }
+}
+
+pub fn EpisodeShuffle.clear(mut s: EpisodeShuffle) { s.sessions = [] }
+
+pub fn EpisodeShuffle.clear_selection(mut s: EpisodeShuffle, profile_id: i32, content_id: str, surface: ShuffleSurface) {
+    for i in 0..s.sessions.len() {
+        if s.sessions[i].profile_id == profile_id && s.sessions[i].content_id == content_id && s.sessions[i].surface == surface {
+            s.sessions[i].selected_id = .None
+        }
+    }
+}
+
+const SHUFFLE_STORE: str = "episode_shuffle"
+
+pub fn read_shuffle_profile(storage: nuvio.core.Storage, profile_id: i32) -> EpisodeShuffleProfile needs { std.sys.Fs } {
+    let stored: Option<str> = storage.get_string(SHUFFLE_STORE, nuvio.core.profile_key("episode_shuffle", profile_id))
+    let .Some(payload) = stored else { return EpisodeShuffleProfile {} }
+    let parsed = std.json.decode<EpisodeShuffleProfile>(payload) catch { _ => return EpisodeShuffleProfile {} }
+    parsed
+}
+
+/// EpisodeShuffleRepository.
+pub struct EpisodeShuffleRepository {
+    pub loaded_profile_id: Option<i32> = .None
+    pub ui_state: EpisodeShuffleProfile = EpisodeShuffleProfile {}
+    pub shuffle: EpisodeShuffle = EpisodeShuffle {}
+}
+
+pub fn EpisodeShuffleRepository.ensure_loaded(mut r: EpisodeShuffleRepository, storage: nuvio.core.Storage, active_profile_id: i32) needs { std.sys.Fs } {
+    if r.loaded_profile_id == .Some(active_profile_id) { return }
+    r.on_profile_changed(storage, active_profile_id)
+}
+
+pub fn EpisodeShuffleRepository.on_profile_changed(mut r: EpisodeShuffleRepository, storage: nuvio.core.Storage, active_profile_id: i32) needs { std.sys.Fs } {
+    r.loaded_profile_id = .Some(active_profile_id)
+    r.ui_state = read_shuffle_profile(storage, active_profile_id)
+}
+
+// False when it did not reach the disk; nothing changes then.
+fn EpisodeShuffleRepository.persist(
+    mut r: EpisodeShuffleRepository,
+    storage: nuvio.core.Storage,
+    move profile: EpisodeShuffleProfile,
+    profile_id: i32,
+    active_profile_id: i32,
+) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let payload = std.json.encode(profile)
+    let key = nuvio.core.profile_key("episode_shuffle", profile_id)
+    if !storage.try_put_string(SHUFFLE_STORE, key, .Some(move payload)) { return false }
+    if profile_id == active_profile_id {
+        r.loaded_profile_id = .Some(profile_id)
+        r.ui_state = move profile
+    }
+    true
+}
+
+pub fn EpisodeShuffleRepository.set_available(
+    mut r: EpisodeShuffleRepository,
+    storage: nuvio.core.Storage,
+    available: bool,
+    active_profile_id: i32,
+) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    r.ensure_loaded(storage, active_profile_id)
+    let profile = EpisodeShuffleProfile { available, shows: r.ui_state.shows.clone() }
+    r.persist(storage, move profile, active_profile_id, active_profile_id)
+}
+
+pub fn EpisodeShuffleRepository.save(
+    mut r: EpisodeShuffleRepository,
+    storage: nuvio.core.Storage,
+    content_id: str,
+    settings: EpisodeShuffleSettings,
+    profile_id: i32,
+    active_profile_id: i32,
+) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if is_blank(content_id) { return false }
+    let base: EpisodeShuffleProfile = if r.loaded_profile_id == .Some(profile_id) {
+        r.ui_state.clone()
+    } else {
+        read_shuffle_profile(storage, profile_id)
+    }
+    let profile = profile_with_show(base, content_id, settings)
+    let saved = r.persist(storage, move profile, profile_id, active_profile_id)
+    if saved {
+        r.shuffle.clear_selection(profile_id, content_id, .Detail)
+        r.shuffle.clear_selection(profile_id, content_id, .Home)
+        r.shuffle.clear_selection(profile_id, content_id, .Playback)
+    }
+    saved
+}
+
+pub fn EpisodeShuffleRepository.clear_local_state(mut r: EpisodeShuffleRepository) {
+    r.loaded_profile_id = .None
+    r.ui_state = EpisodeShuffleProfile {}
+    r.shuffle.clear()
+}
+
+pub fn EpisodeShuffleProfile.has_show(p: EpisodeShuffleProfile, content_id: str) -> bool {
+    p.shows.contains_str(content_id)
+}

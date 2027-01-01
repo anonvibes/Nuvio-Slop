@@ -1,0 +1,79 @@
+namespace nuvio.content
+
+// EpisodeShuffleStorageTest.kt, plus picker checks.
+
+fn shuffle_video(id: str, season: i32, episode: i32) -> MetaVideo {
+    MetaVideo {
+        id: id.clone(),
+        title: "Episode",
+        released: .Some("1960-01-01"),
+        thumbnail: .None,
+        season_poster: .None,
+        season: .Some(season),
+        episode: .Some(episode),
+        overview: .None,
+        runtime: .None,
+        rating: .None,
+        imdb_id: .None,
+        imdb_season: .None,
+        imdb_episode: .None,
+    }
+}
+
+test "shuffle goes through every unwatched episode before repeating" {
+    provide { std.sys.Clock.Fixed } {
+        let videos: Vec<MetaVideo> = [
+            shuffle_video("sp", 0, 1),
+            shuffle_video("a", 1, 1),
+            shuffle_video("b", 1, 2),
+            shuffle_video("c", 1, 3),
+        ]
+        let watched: Vec<EpisodeNumber> = [EpisodeNumber { season: 1, episode: 3 }]
+        let none: Vec<nuvio.watch.WatchProgressEntry> = []
+        let picker = RandomEpisodePicker.new("show", videos, watched, none)
+        assert picker.count(false) == 2
+        assert picker.count(true) == 3
+        let random = nuvio.core.KotlinRandom.new(7)
+        let first = picker.pick(mut random, false, .None, true)
+        let second = picker.pick(mut random, false, .None, true)
+        let third = picker.pick(mut random, false, .None, true)
+        let .Some(one) = first else { return assert false }
+        let .Some(two) = second else { return assert false }
+        let .Some(three) = third else { return assert false }
+        assert one.id != two.id
+        assert three.id != two.id
+    }
+}
+
+test "a selection stays for the same visit" {
+    provide { std.sys.Clock.Fixed } {
+        let videos: Vec<MetaVideo> = [shuffle_video("a", 1, 1), shuffle_video("b", 1, 2), shuffle_video("c", 1, 3)]
+        let watched: Vec<EpisodeNumber> = []
+        let none: Vec<nuvio.watch.WatchProgressEntry> = []
+        let shuffle = EpisodeShuffle {}
+        let random = nuvio.core.KotlinRandom.new(3)
+        let first = shuffle.select(mut random, 1, "show", videos, false, watched, none, .Detail, .None, 1)
+        let again = shuffle.select(mut random, 1, "show", videos, false, watched, none, .Detail, .None, 1)
+        assert first == again
+        assert shuffle.sessions.len() == 1
+    }
+}
+
+test "settings survive a reload and a global pause" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        let repository = EpisodeShuffleRepository {}
+        let both = EpisodeShuffleSettings { enabled: true, include_watched: true }
+        assert repository.set_available(core.storage, true, 1)
+        assert repository.save(core.storage, "show", both, 1, 1)
+        assert repository.save(core.storage, "other", EpisodeShuffleSettings { enabled: true }, 2, 1)
+        repository.clear_local_state()
+        repository.ensure_loaded(core.storage, 1)
+        assert repository.ui_state.settings("show", "series") == both
+        assert repository.set_available(core.storage, false, 1)
+        assert !repository.ui_state.settings("show", "series").enabled
+        assert read_shuffle_profile(core.storage, 2).has_show("other")
+        assert !repository.ui_state.has_show("other")
+        nuvio.core.Core.close(move core)
+    }
+}

@@ -1,0 +1,32 @@
+namespace nuvio.content
+
+// Kotlin `ProfileAddonImportTest`.
+
+fn import_row(url: str, name: str, enabled: bool, sort_order: i32) -> AddonRow {
+    AddonRow { url: url.clone(), name: .Some(name.clone()), enabled, sort_order }
+}
+
+fn import_urls(rows: Vec<AddonRow>) -> str {
+    let out: Vec<str> = []
+    for r in rows {
+        out.push("${r.url} ${r.sort_order} ${r.enabled}")
+    }
+    std.text.join(out, ";")
+}
+
+test "an import keeps this profile's settings and appends only new add-ons" {
+    let existing: Vec<AddonRow> = [
+        import_row("https://two/manifest.json", "Mine", false, 9),
+        import_row("https://one", "First", true, 2),
+    ]
+    let imported: Vec<AddonRow> = [
+        import_row("https://four/manifest.json", "Fourth", true, 8),
+        import_row("https://two/manifest.json", "Renamed", true, 0),
+        import_row("https://three/manifest.json", "Third", false, 3),
+    ]
+    let merged = merge_profile_addon_import(existing, imported)
+    assert import_urls(merged.clone()) == "https://one/manifest.json 0 true;https://two/manifest.json 1 false;https://three/manifest.json 2 false;https://four/manifest.json 3 true"
+    assert merged[1].name == .Some("Mine")
+    let again = merge_profile_addon_import(merged, imported)
+    assert import_urls(again) == import_urls(merged.clone())
+}

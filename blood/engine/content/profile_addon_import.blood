@@ -1,0 +1,36 @@
+namespace nuvio.content
+
+// ProfileAddonImport.kt: the profile's own add-ons first, then the new ones from the other profile.
+
+pub fn merge_profile_addon_import(existing: [AddonRow], imported: [AddonRow]) -> Vec<AddonRow> {
+    let out: Vec<AddonRow> = []
+    let seen: Vec<str> = []
+    for rows in [rows_in_order(existing), rows_in_order(imported)] {
+        for row in rows {
+            let url = ensure_manifest_suffix(row.url)
+            if seen.contains(url) { continue }
+            seen.push(url.clone())
+            let kept = row.clone()
+            kept.url = move url
+            kept.sort_order = out.len().to_i32()
+            out.push(move kept)
+        }
+    }
+    out
+}
+
+// Stable: rows with the same number keep their order.
+fn rows_in_order(rows: [AddonRow]) -> Vec<AddonRow> {
+    let out: Vec<AddonRow> = []
+    for row in rows {
+        out.push(row.clone())
+        let at = out.len() - 1
+        while at > 0 && out[at].sort_order < out[at - 1].sort_order {
+            let moved = out[at].clone()
+            out[at] = out[at - 1].clone()
+            out[at - 1] = moved.clone()
+            at -= 1
+        }
+    }
+    out
+}

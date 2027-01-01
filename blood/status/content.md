@@ -1,7 +1,8 @@
 # content: what is not ported yet
 
 Done: `json`, `addon_models`, `meta_details_models`, `addon_manifest_parser`, `addon_manifest_cache` (the
-cache itself), `meta_details_helpers` (pure parts).
+cache itself), `meta_details_helpers`, `profile_addon_import`, `shuffle` (picker, settings, storage;
+the caller passes the profile and random generator).
 
 Left out, and why:
 - `addon_manifest_cache`: reading/writing storage and the delayed save (not done yet).
