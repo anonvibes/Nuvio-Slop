@@ -1,0 +1,34 @@
+namespace nuvio.tracking.simkl
+
+fn redirect(value: str) -> str {
+    let raw: Option<str> = .Some(value.clone())
+    let .Some(found) = parse_redirect_param(raw) else { return "-" }
+    let source = found.source.clone()
+    let id = found.id.clone()
+    "$source|$id"
+}
+
+test "redirect parameters come from imdb or a known prefix" {
+    assert redirect("tt1520211:1:2") == "imdb|tt1520211"
+    assert redirect(" TMDB:1399 ") == "tmdb|1399"
+    assert redirect("addon:1") == "-"
+    assert redirect("tmdb: ") == "-"
+    assert redirect("plain") == "-"
+}
+
+test "related titles are deduplicated and need a title id and year" {
+    let body = r#"{"users_recommendations":[{"title":"A","year":2001,"poster":"1/a","type":"tv","ids":{"simkl":1,"tmdb":12}},{"title":"No year","ids":{"simkl":2}}],"similar":[{"title":"Again","year":2001,"ids":{"simkl":1,"tmdb":12}},{"en_title":"B","title":"b","year":2002,"type":"anime","anime_type":"movie","fanart":"2/f","ids":{"simkl":3,"mal":"55","imdb":"tt3"}}]}"#
+    let .Some(items) = simkl_related_previews(body, .Mal) else {
+        assert false
+        return
+    }
+    assert items.len() == 2
+    assert items[0].id == "tmdb:12"
+    assert items[0].type_ == "series"
+    assert items[0].banner == .Some("https://wsrv.nl/?url=https://simkl.in/posters/1/a_w.webp&q=90")
+    assert items[0].release_info == .Some("2001")
+    assert items[1].name == "B"
+    assert items[1].id == "mal:55"
+    assert items[1].banner == .Some("https://wsrv.nl/?url=https://simkl.in/fanart/2/f_w.webp&q=90")
+    assert simkl_related_previews("no", .Imdb).is_none()
+}

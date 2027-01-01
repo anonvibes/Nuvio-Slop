@@ -449,3 +449,34 @@ pub fn simkl_library_status_definition_for_key(key: str) -> Option<SimklLibraryS
     }
     .None
 }
+
+pub struct SimklShowSiblings {
+    pub content_id: str,
+    pub siblings: Vec<str>,
+}
+
+/// Every id a show is known under, each mapped to the others (first-seen order).
+pub fn to_simkl_show_id_siblings(snapshot: SimklSyncSnapshot, preference: SimklAnimeIdPreference) -> Vec<SimklShowSiblings> {
+    let index: Map<str, u64> = Map.new()
+    let out: Vec<SimklShowSiblings> = []
+    for entry in snapshot.entries {
+        let .Some(media) = entry.media() else { continue }
+        if entry.media_type == SimklMediaType.Movies { continue }
+        let keys = alternate_content_ids(media, preference)
+        if keys.len() <= 1 { continue }
+        for key in keys {
+            let at: u64 = if index.lookup(key) is .Some(found) {
+                found
+            } else {
+                index.insert(key.clone(), out.len())
+                let none: Vec<str> = []
+                out.push(SimklShowSiblings { content_id: key.clone(), siblings: none })
+                out.len() - 1
+            }
+            for other in keys {
+                if other != key && !out[at].siblings.contains(other) { out[at].siblings.push(other.clone()) }
+            }
+        }
+    }
+    out
+}

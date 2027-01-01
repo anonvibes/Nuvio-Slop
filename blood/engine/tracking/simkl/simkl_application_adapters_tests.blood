@@ -1,0 +1,26 @@
+namespace nuvio.tracking.simkl
+
+test "a series without an episode is never pushed or removed" {
+    let kinds: Vec<str> = ["series", "show", "tv", "anime", "documentary-series"]
+    for kind in kinds {
+        assert simkl_is_whole_series_mark(kind, .None, .None)
+    }
+    assert !simkl_can_remove_from_history("series", .None, .None)
+    assert !simkl_can_remove_from_history("series", .Some(1), .None)
+}
+
+test "films and episodes travel" {
+    let kinds: Vec<str> = ["movie", "film", "Movie"]
+    for kind in kinds {
+        assert !simkl_is_whole_series_mark(kind, .None, .None)
+    }
+    assert simkl_can_remove_from_history("movie", .None, .None)
+    assert simkl_can_remove_from_history("series", .Some(1), .Some(1))
+}
+
+test "playback session ids come from simkl progress keys once" {
+    let keys: Vec<Option<str>> = [.Some("simkl-playback:5"), .Some("simkl-playback:tt1:1:2"), .None, .Some("other:7"), .Some("simkl-playback:5"), .Some("simkl-playback:0")]
+    let ids = simkl_playback_session_ids(keys)
+    assert ids.len() == 1
+    assert ids[0] == 5
+}

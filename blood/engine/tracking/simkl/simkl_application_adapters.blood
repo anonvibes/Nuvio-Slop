@@ -1,0 +1,33 @@
+namespace nuvio.tracking.simkl
+
+// Port of the pure rules in engine-rs/src/tracking/simkl/simkl_application_adapters.rs.
+// The adapters and repositories are services; the history push guards need `WatchedItem`.
+
+const SIMKL_PLAYBACK_PROGRESS_KEY_PREFIX: str = "simkl-playback:"
+
+/// The Simkl playback sessions behind these progress keys, each once.
+pub fn simkl_playback_session_ids(progress_keys: Vec<Option<str>>) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for progress_key in progress_keys {
+        let .Some(key) = progress_key else { continue }
+        if !key.starts_with(SIMKL_PLAYBACK_PROGRESS_KEY_PREFIX) { continue }
+        let text = std.text.strip_prefix(key, SIMKL_PLAYBACK_PROGRESS_KEY_PREFIX) ?? ""
+        let parsed: Option<i64> = try std.num.parse_i64(text)
+        let .Some(id) = parsed else { continue }
+        if id > 0 && !out.contains(id) { out.push(id) }
+    }
+    out
+}
+
+/// A mark without episode coordinates describes a whole series: Simkl would mark every episode
+/// watched. Only films may travel without them.
+pub fn simkl_is_whole_series_mark(content_type: str, season: Option<i32>, episode: Option<i32>) -> bool {
+    let trimmed_type = content_type.trim()
+    let kind = std.text.lower(trimmed_type)
+    season.is_none() && episode.is_none() && kind != "movie" && kind != "film"
+}
+
+/// Episodes and films. A removal without an episode number would otherwise wipe a whole show.
+pub fn simkl_can_remove_from_history(content_type: str, season: Option<i32>, episode: Option<i32>) -> bool {
+    !simkl_is_whole_series_mark(content_type, season, episode) && season.is_none() == episode.is_none()
+}

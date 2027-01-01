@@ -101,3 +101,12 @@ test "resolve anime episode strips anime ids for imdb season coordinates" {
     assert resolved.ids.mal == .None
     assert resolved.ids.imdb == .Some("tt2560140")
 }
+
+test "show ids know their siblings" {
+    let siblings = to_simkl_show_id_siblings(multi_season(), .Imdb)
+    assert !siblings.is_empty()
+    assert siblings[0].content_id == "tt2560140"
+    assert siblings[0].siblings.contains("mal:123")
+    assert siblings[0].siblings.contains("mal:4372")
+    assert siblings[0].siblings.contains("simkl:39688")
+}

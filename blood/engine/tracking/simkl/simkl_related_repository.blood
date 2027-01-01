@@ -1,0 +1,178 @@
+namespace nuvio.tracking.simkl
+
+// Port of the pure parts of engine-rs/src/tracking/simkl/simkl_related_repository.rs: what to ask
+// for and how the answer becomes posters. Fetching and caching are services.
+
+const RELATED_LIMIT: u64 = 20
+pub const SIMKL_RELATED_CACHE_TTL_MS: i64 = 600000
+
+@derive(std.Json)
+struct RelatedIdsDto {
+    simkl: Option<i64> = .None,
+    imdb: std.json.Value = .Null,
+    tmdb: std.json.Value = .Null,
+    tvdb: std.json.Value = .Null,
+    mal: std.json.Value = .Null,
+    anidb: std.json.Value = .Null,
+    anilist: std.json.Value = .Null,
+    kitsu: std.json.Value = .Null,
+}
+
+@derive(std.Json)
+struct RelatedItemDto {
+    title: Option<str> = .None,
+    en_title: Option<str> = .None,
+    year: Option<i32> = .None,
+    poster: Option<str> = .None,
+    fanart: Option<str> = .None,
+    @std.Json(rename: "type")
+    kind: Option<str> = .None,
+    anime_type: Option<str> = .None,
+    ids: Option<RelatedIdsDto> = .None,
+}
+
+@derive(std.Json)
+struct DetailDto {
+    similar: Option<Vec<RelatedItemDto>> = .None,
+    users_recommendations: Option<Vec<RelatedItemDto>> = .None,
+}
+
+pub struct SimklRedirect {
+    pub source: str,
+    pub id: str,
+}
+
+pub fn parse_redirect_param(content_id: Option<str>) -> Option<SimklRedirect> {
+    let .Some(raw) = trimmed(content_id) else { return .None }
+    let parts = std.text.splitn(raw, ":", 2)
+    if raw.starts_with("tt") { return .Some(SimklRedirect { source: "imdb", id: parts[0].clone() }) }
+    if parts.len() < 2 { return .None }
+    let prefix = std.text.lower(parts[0])
+    let value = parts[1].clone()
+    let sources: Vec<str> = ["tmdb", "tvdb", "mal", "anidb", "anilist", "kitsu", "simkl", "imdb"]
+    if value.trim().is_empty() || !sources.contains(prefix) { return .None }
+    .Some(SimklRedirect { source: prefix, id: value })
+}
+
+fn resolve_content_type(kind: Option<str>, anime_type: Option<str>) -> str {
+    let typed: bool = if kind is .Some(k) {
+        let t = k.trim()
+        std.text.lower(t) == "movie"
+    } else {
+        false
+    }
+    let anime_movie: bool = if anime_type is .Some(a) { a == "movie" } else { false }
+    if typed || anime_movie { "movie" } else { "series" }
+}
+
+/// Strings and numbers are both accepted for an id; anything else counts as absent.
+fn lenient_text(value: std.json.Value) -> Option<str> {
+    let text: str = match value {
+        .Str { value: s } => s.clone(),
+        .Number { .. } => value.encode(),
+        _ => { return .None }
+    }
+    if text.trim().is_empty() { .None } else { .Some(text.clone()) }
+}
+
+fn prefixed_value(prefix: str, value: std.json.Value) -> Option<str> {
+    let .Some(v) = lenient_text(value) else { return .None }
+    .Some("$prefix:$v")
+}
+
+fn first_some(a: Option<str>, b: Option<str>) -> Option<str> {
+    if a.is_some() { a.clone() } else { b.clone() }
+}
+
+fn resolve_content_id(ids: RelatedIdsDto, kind: Option<str>, preference: SimklAnimeIdPreference) -> Option<str> {
+    let anime: bool = if kind is .Some(k) {
+        let t = k.trim()
+        std.text.lower(t) == "anime"
+    } else {
+        false
+    }
+    if anime {
+        let mal = prefixed_value("mal", ids.mal)
+        let kitsu = prefixed_value("kitsu", ids.kitsu)
+        let anidb = prefixed_value("anidb", ids.anidb)
+        let preferred: Option<str> = match preference {
+            .Mal => first_some(mal, first_some(kitsu, anidb)),
+            .Kitsu => first_some(kitsu, first_some(mal, anidb)),
+            .Tvdb => prefixed_value("tvdb", ids.tvdb),
+            .Imdb => .None,
+        }
+        if preferred.is_some() { return preferred }
+    }
+    let found = lenient_text(ids.imdb)
+    if found.is_none() { found = prefixed_value("tmdb", ids.tmdb) }
+    if found.is_none() { found = prefixed_value("tvdb", ids.tvdb) }
+    if found.is_none() { found = prefixed_value("mal", ids.mal) }
+    if found.is_none() { found = prefixed_value("anilist", ids.anilist) }
+    if found.is_none() { found = prefixed_value("kitsu", ids.kitsu) }
+    if found.is_none() { found = prefixed_value("anidb", ids.anidb) }
+    if found.is_some() { return found }
+    let .Some(simkl) = ids.simkl else { return .None }
+    .Some("simkl:$simkl")
+}
+
+fn wide_image_url(folder: str, path: Option<str>) -> Option<str> {
+    let .Some(raw) = path else { return .None }
+    let outer = raw.trim()
+    let inner = trim_slashes(outer)
+    if inner.trim().is_empty() { return .None }
+    .Some("https://wsrv.nl/?url=https://simkl.in/$folder/${inner}_w.webp&q=90")
+}
+
+fn to_meta_preview(item: RelatedItemDto, preference: SimklAnimeIdPreference) -> Option<nuvio.home.MetaPreview> {
+    let title = non_blank(item.en_title)
+    if title.is_none() { title = non_blank(item.title) }
+    let .Some(name) = title else { return .None }
+    let .Some(ids) = item.ids else { return .None }
+    let .Some(content_id) = resolve_content_id(ids, item.kind, preference) else { return .None }
+    let .Some(year) = item.year else { return .None }
+    let banner = wide_image_url("fanart", item.fanart)
+    if banner.is_none() { banner = wide_image_url("posters", item.poster) }
+    let kind = resolve_content_type(item.kind, item.anime_type)
+    .Some(nuvio.home.MetaPreview {
+        id: content_id.clone(),
+        type_: kind.clone(),
+        name: name.clone(),
+        poster: simkl_poster_url(item.poster),
+        banner,
+        release_info: .Some("$year"),
+    })
+}
+
+fn simkl_number(item: RelatedItemDto) -> Option<i64> {
+    let .Some(ids) = item.ids else { return .None }
+    ids.simkl
+}
+
+/// The posters for a Simkl title page: user recommendations first, then the similar titles.
+pub fn simkl_related_previews(body: str, preference: SimklAnimeIdPreference) -> Option<Vec<nuvio.home.MetaPreview>> {
+    let decoded: Option<DetailDto> = try std.json.decode<DetailDto>(body)
+    let .Some(detail) = decoded else { return .None }
+    let raw: Vec<RelatedItemDto> = []
+    if detail.users_recommendations is .Some(list) {
+        for item in list {
+            raw.push(item.clone())
+        }
+    }
+    if detail.similar is .Some(list) {
+        for item in list {
+            let number = simkl_number(item)
+            let present = false
+            for held in raw {
+                if simkl_number(held) == number { present = true }
+            }
+            if !present { raw.push(item.clone()) }
+        }
+    }
+    let seen: Set<str> = Set.new()
+    let out: Vec<nuvio.home.MetaPreview> = []
+    for i in 0..std.num.min(raw.len(), RELATED_LIMIT) {
+        let .Some(preview) = to_meta_preview(raw[i], preference) else { continue }
+        if seen.insert(preview.stable_key()) { out.push(preview.clone()) }
+    }
+    .Some(out)
+}
