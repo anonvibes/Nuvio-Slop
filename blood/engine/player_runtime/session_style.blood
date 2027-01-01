@@ -1,0 +1,199 @@
+namespace nuvio.player_runtime
+
+// Port of session_style.rs: the subtitle panel's style and manual sync controls.
+
+pub const SUBTITLE_SYNC_MAX_BYTES: u64 = 4194304
+pub const NO_SUBTITLE_LINES: str = "No subtitle lines found"
+pub const SUBTITLE_LINES_LOAD_ERROR: str = "Unable to load subtitle lines"
+
+/// The lines of the selected add-on subtitle and the moment the user marked.
+pub struct CueState {
+    pub captured_position_ms: Option<i64> = .None
+    pub cues: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    pub is_loading: bool = false
+    pub error: Option<str> = .None
+}
+
+fn distance(a: i64, b: i64) -> i64 {
+    if a > b { a - b } else { b - a }
+}
+
+/// The five lines closest to the marked moment (equally close ones keep the file's order).
+pub fn CueState.nearest(s: CueState) -> Vec<nuvio.subsync_load.SubtitleSyncCue> {
+    let out: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    let .Some(captured) = s.captured_position_ms else { return out }
+    let taken: std.Set<u64> = std.Set.new()
+    while out.len() < 5 && out.len() < s.cues.len() {
+        let best: Option<u64> = .None
+        for i in 0..s.cues.len() {
+            if taken.contains(i) { continue }
+            let closer = match best {
+                .Some(b) => distance(s.cues[i].start_time_ms, captured) < distance(s.cues[b].start_time_ms, captured),
+                .None => true,
+            }
+            if closer { best = .Some(i) }
+        }
+        let .Some(found) = best else { break }
+        taken.insert(found)
+        out.push(s.cues[found].clone())
+    }
+    out
+}
+
+/// The loaded lines, or why there are none.
+pub fn CueState.loaded(mut s: CueState, result: Option<Vec<nuvio.subsync_load.SubtitleSyncCue>>) {
+    s.is_loading = false
+    match result {
+        .Some(cues) => {
+            s.error = if cues.is_empty() { .Some(NO_SUBTITLE_LINES.clone()) } else { .None }
+            s.cues = cues.clone()
+        },
+        .None => s.error = .Some(SUBTITLE_LINES_LOAD_ERROR.clone()),
+    }
+}
+
+/// The delay that puts the picked line at the marked moment.
+pub fn CueState.delay_for_cue(s: CueState, row: i64) -> Option<i32> {
+    let .Some(captured) = s.captured_position_ms else { return .None }
+    if row < 0i64 { return .None }
+    let cues = s.nearest()
+    let index = row.to_u64()
+    if index >= cues.len() { return .None }
+    let delay: i64 = captured - cues[index].start_time_ms - nuvio.player_settings.SUBTITLE_AUTO_SYNC_REACTION_COMPENSATION_MS
+    .Some(clamp_subtitle_delay(delay))
+}
+
+pub fn clamp_subtitle_delay(delay_ms: i64) -> i32 {
+    let low: i32 = nuvio.player_settings.SUBTITLE_DELAY_MIN_MS
+    let high: i32 = nuvio.player_settings.SUBTITLE_DELAY_MAX_MS
+    if delay_ms < low.to_i64() { low } else if delay_ms > high.to_i64() { high } else { delay_ms.to_i32() }
+}
+
+fn cue_time_label(time_ms: i64) -> str {
+    let total: i64 = if time_ms > 0i64 { time_ms / 1000i64 } else { 0i64 }
+    let seconds = total % 60i64
+    let pad: str = if seconds < 10i64 { "0" } else { "" }
+    "${total / 60i64}:$pad$seconds"
+}
+
+/// The cue rows and their state in the controls payload.
+pub fn publish_subtitle_cues(mut c: ControlFields, s: CueState) {
+    let cues = s.nearest()
+    let items: Vec<str> = []
+    for i in 0..cues.len() {
+        items.push("{\"index\":$i,\"timeLabel\":${json_text(cue_time_label(cues[i].start_time_ms))},\"text\":${json_text(cues[i].text)}}")
+    }
+    c.set_array("subtitleAutoSyncCues", json_array(items))
+    c.set_int("subtitleAutoSyncCapturedPositionMs", s.captured_position_ms ?? -1i64)
+    c.set_bool("subtitleAutoSyncIsLoading", s.is_loading)
+    c.set_text("subtitleAutoSyncErrorMessage", s.error.clone() ?? "")
+}
+
+/// The font rows: the built-in ones, then the imported ones.
+pub fn publish_subtitle_fonts(mut c: ControlFields, installed: [nuvio.player_settings.SubtitleFont], import_failed: bool) {
+    let items: Vec<str> = []
+    for id in nuvio.player_settings.BUILT_IN_SUBTITLE_FONTS {
+        let label = nuvio.player_settings.subtitle_font_label(id, .Some(installed.to_vec()))
+        items.push("{\"id\":${json_text(id)},\"label\":${json_text(label)}}")
+    }
+    for i in 0..installed.len() {
+        items.push("{\"id\":${json_text(installed[i].id)},\"label\":${json_text(installed[i].name)}}")
+    }
+    c.set_array("subtitleFonts", json_array(items))
+    c.set_bool("subtitleFontImportFailed", import_failed)
+}
+
+fn built_in_font_count() -> u64 {
+    let n: u64 = 0
+    for _ in nuvio.player_settings.BUILT_IN_SUBTITLE_FONTS { n += 1 }
+    n
+}
+
+/// The font of a picker row (the built-in ones count first).
+pub fn subtitle_font_of_row(row: i64, installed: [nuvio.player_settings.SubtitleFont]) -> Option<str> {
+    if row < 0i64 { return .None }
+    let index = row.to_u64()
+    let seen: u64 = 0
+    for id in nuvio.player_settings.BUILT_IN_SUBTITLE_FONTS {
+        if seen == index { return .Some(id.clone()) }
+        seen += 1
+    }
+    let offset = index - seen
+    if offset < installed.len() { .Some(installed[offset].id.clone()) } else { .None }
+}
+
+/// The imported font a "remove" row means; built-in ones cannot be removed.
+pub fn removable_subtitle_font(row: i64, installed: [nuvio.player_settings.SubtitleFont]) -> Option<str> {
+    if row < 0i64 || row.to_u64() < built_in_font_count() { return .None }
+    subtitle_font_of_row(row, installed)
+}
+
+/// A color with the alpha of `from`.
+fn with_alpha_of(color: nuvio.player_settings.Color, from: nuvio.player_settings.Color) -> nuvio.player_settings.Color {
+    nuvio.player_settings.Color { argb: (color.argb & 0x00FFFFFFu32) | (from.argb & 0xFF000000u32) }
+}
+
+fn with_opacity(color: nuvio.player_settings.Color, percent: f64) -> nuvio.player_settings.Color {
+    let part: f64 = percent / 100.0
+    let bounded: f64 = if part >= 1.0 { 1.0 } else if part > 0.0 { part } else { 0.0 }
+    let alpha: u32 = (bounded * 255.0 + 0.5).to_u32()
+    nuvio.player_settings.Color { argb: (color.argb & 0x00FFFFFFu32) | (alpha << 24u32) }
+}
+
+/// `value as i32`: truncated and held to the range; NaN is zero.
+pub fn control_amount(value: f64) -> i32 {
+    if value != value { return 0i32 }
+    if value >= 2147483647.0 { return 2147483647i32 }
+    if value <= -2147483648.0 { return -2147483648i32 }
+    value.to_i64().to_i32()
+}
+
+fn swatch_of(value: f64) -> Option<nuvio.player_settings.Color> {
+    let row = control_amount(value)
+    if row < 0i32 { return .None }
+    let colors = nuvio.player_settings.subtitle_color_swatches()
+    let index = row.to_u64()
+    if index < colors.len() { .Some(colors[index]) } else { .None }
+}
+
+fn bounded_sum(value: i32, amount: i32, low: i32, high: i32) -> i32 {
+    let sum: i64 = value.to_i64() + amount.to_i64()
+    if sum < low.to_i64() { low } else if sum > high.to_i64() { high } else { sum.to_i32() }
+}
+
+/// The style cases of `handlePlayerControlsAction`: the style after the event, or none when the event does
+/// not change it. "subtitleFont" is resolved by the caller with `subtitle_font_of_row`.
+pub fn subtitle_style_after(kind: str, value: f64, current: nuvio.player_settings.SubtitleStyleState)
+    -> Option<nuvio.player_settings.SubtitleStyleState> {
+    let style = current.clone()
+    let amount = control_amount(value)
+    match kind {
+        "subtitleFontSizeDelta" => style.font_size_sp = bounded_sum(style.font_size_sp, amount,
+            nuvio.player_settings.SUBTITLE_FONT_SIZE_MIN_SP, nuvio.player_settings.SUBTITLE_FONT_SIZE_MAX_SP),
+        "subtitleOutlineToggle" => style.outline_enabled = !style.outline_enabled,
+        "subtitleBoldToggle" => style.bold = !style.bold,
+        "subtitleBottomOffsetDelta" => style.bottom_offset = bounded_sum(style.bottom_offset, amount, 0i32, 200i32),
+        "subtitleTextColor" => {
+            let .Some(color) = swatch_of(value) else { return .None }
+            style.text_color = with_alpha_of(color, style.text_color)
+        },
+        "subtitleOutlineColor" => {
+            let .Some(color) = swatch_of(value) else { return .None }
+            style.outline_color = color
+        },
+        "subtitleBackgroundColor" => {
+            let .Some(color) = swatch_of(value) else { return .None }
+            style.background_color = with_alpha_of(color, style.background_color)
+        },
+        "subtitleBackgroundOpacity" => style.background_color = with_opacity(style.background_color, value),
+        "subtitleTextOpacity" => style.text_color = with_opacity(style.text_color, value),
+        "subtitleShadowToggle" => style.appearance.shadow_enabled = !style.appearance.shadow_enabled,
+        "subtitleShadowOpacityDelta" => style.appearance.shadow_opacity =
+            bounded_sum(style.appearance.shadow_opacity, amount, 0i32, 100i32),
+        "subtitleShadowSizeDelta" => style.appearance.shadow_size =
+            bounded_sum(style.appearance.shadow_size, amount, 1i32, 8i32),
+        "subtitleStyleReset" => return .Some(nuvio.player_settings.reset_appearance(style)),
+        _ => return .None,
+    }
+    .Some(move style)
+}

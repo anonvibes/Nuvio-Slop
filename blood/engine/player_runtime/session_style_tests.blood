@@ -1,0 +1,52 @@
+namespace nuvio.player_runtime
+
+fn cue_at(ms: i64, text: str) -> nuvio.subsync_load.SubtitleSyncCue {
+    nuvio.subsync_load.SubtitleSyncCue.new(ms, ms + 1000i64, text)
+}
+
+test "the five nearest lines are offered and a pick sets the delay" {
+    let s = CueState {}
+    let cues: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    for i in 0..10 { cues.push(cue_at(i.to_i64() * 10000i64, "line")) }
+    s.loaded(.Some(move cues))
+    assert s.nearest().is_empty()
+    s.captured_position_ms = .Some(65000i64)
+    let near = s.nearest()
+    assert near.len() == 5 && near[0].start_time_ms == 60000i64 && near[1].start_time_ms == 70000i64
+    assert s.delay_for_cue(0i64) == .Some(4700i32)
+    assert s.delay_for_cue(9i64) == .None
+    let c = ControlFields.new("en-US")
+    publish_subtitle_cues(mut c, s)
+    assert (c.arrays.lookup("subtitleAutoSyncCues") ?? "").starts_with("[{\"index\":0,\"timeLabel\":\"1:00\",")
+}
+
+test "an empty or unreadable subtitle says so" {
+    let s = CueState {}
+    s.loaded(.Some([]))
+    assert s.error == .Some("No subtitle lines found")
+    s.loaded(.None)
+    assert s.error == .Some("Unable to load subtitle lines")
+}
+
+test "style events change one thing and stay in range" {
+    let base = nuvio.player_settings.SubtitleStyleState {}
+    let .Some(big) = subtitle_style_after("subtitleFontSizeDelta", 500.0, base) else { assert false
+        return }
+    assert big.font_size_sp == 40i32
+    let .Some(half) = subtitle_style_after("subtitleTextOpacity", 50.0, base) else { assert false
+        return }
+    assert half.text_color.argb == 0x80FFFFFFu32
+    let .Some(colored) = subtitle_style_after("subtitleTextColor", 1.0, half) else { assert false
+        return }
+    assert colored.text_color.argb >> 24u32 == 128u32
+    assert subtitle_style_after("subtitleTextColor", 99.0, base).is_none()
+    assert subtitle_style_after("seekBack", 0.0, base).is_none()
+}
+
+test "font rows count the built-in ones first" {
+    let installed: Vec<nuvio.player_settings.SubtitleFont> = [nuvio.player_settings.SubtitleFont { id: "custom:a", name: "A" }]
+    assert subtitle_font_of_row(1i64, installed) == .Some("sans")
+    assert subtitle_font_of_row(4i64, installed) == .Some("custom:a")
+    assert removable_subtitle_font(1i64, installed) == .None
+    assert removable_subtitle_font(4i64, installed) == .Some("custom:a")
+}
