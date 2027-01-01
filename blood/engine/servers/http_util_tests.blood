@@ -1,0 +1,44 @@
+namespace nuvio.servers
+
+test "escaping matches ktor" {
+    assert encode_parameter("a b/c:d.~_-é") == "a%20b%2Fc%3Ad.~_-%C3%A9"
+    assert path_segment("a b/c:d@e!f$$g") == "a%20b%2Fc:d@e!f$$g"
+    assert percent_decode("a%3Ab%zz+c%") == "a:b%zz+c%"
+}
+
+test "query values and header text" {
+    assert query_value("http://h/p?A=1&b&c=2=3", "a") == .Some("1")
+    assert query_value("http://h/p?A=1&b&c=2=3", "B") == .Some("")
+    assert query_value("http://h/p?A=1&b&c=2=3", "c") == .Some("2=3")
+    assert query_value("http://h/p", "a") == .None
+    assert header_value("Né\ttflix ~") == "Ntflix ~"
+}
+
+test "ratings keep one decimal" {
+    assert format_rating(7.0) == "7.0"
+    assert format_rating(7.25) == "7.3"
+    assert format_rating(6.04) == "6.0"
+    assert format_rating(10.0) == "10.0"
+}
+
+test "only web addresses are accepted" {
+    assert web_url("ftp://h/x").is_none()
+    assert web_url("not a url").is_none()
+    let url = web_url("HTTP://Host.Example:80/a/")
+    if url is .Some(u) {
+        assert origin(u) == "http://host.example"
+    } else {
+        assert false
+    }
+}
+
+test "urls are built under the base path" {
+    let query: Vec<QueryPair> = [
+        query_pair("q", "a b&c~*"),
+        optional_pair("skip", .None),
+        query_pair("n", "1"),
+    ]
+    assert build_url("http://h:32400/plex/", "/library", query)? == "http://h:32400/plex/library?q=a+b%26c%7E*&n=1"
+    let none: Vec<QueryPair> = []
+    assert build_url("https://h", "/x", none)? == "https://h/x"
+}

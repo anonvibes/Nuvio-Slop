@@ -1,0 +1,166 @@
+namespace nuvio.servers
+
+// Port of the pure half of http_util.rs: URL building and escaping. Sending waits for nuvio.core.
+
+const HEX: str = "0123456789ABCDEF"
+
+/// Ktor `encodeURLParameter`: everything but letters, digits and `-._~`.
+pub fn encode_parameter(value: str) -> str {
+    let out = ""
+    std.url.encode_component(mut out, value)
+    out
+}
+
+/// Ktor `encodeURLPathPart`.
+pub fn path_segment(value: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(value.len())
+    let source = std.bytes.of_str(value)
+    for i in 0..source.len() {
+        let b = source[i]
+        if path_part_byte(b) {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(HEX.byte((b / 16).to_u64()))
+            out.push_byte(HEX.byte((b % 16).to_u64()))
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+fn path_part_byte(b: u8) -> bool {
+    if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') {
+        return true
+    }
+    match b {
+        '-' | '.' | '_' | '~' | '!' | '$' | '&' | '\'' | '(' | ')' | '*' | '+' | ',' | ';' | '=' | ':' | '@' => true,
+        _ => false,
+    }
+}
+
+/// Percent decoding; a broken escape stays as written, broken UTF-8 becomes U+FFFD.
+pub fn percent_decode(value: str) -> str {
+    let out = ""
+    std.enc.push_percent_decode_lossy(mut out, value)
+    out
+}
+
+/// The raw value of the first `name` field in the query, "" for a field without `=`.
+pub fn query_value(url: str, name: str) -> Option<str> {
+    let query = after(url, "?") ?? ""
+    for part in query.split("&") {
+        let key = before(part, "=") ?? part.clone()
+        if std.text.eq_ignore_ascii_case(key, name) {
+            return .Some(after(part, "=") ?? "")
+        }
+    }
+    .None
+}
+
+/// The text before the first `needle`.
+pub fn before(text: str, needle: str) -> Option<str> {
+    let .Some(at) = position(text, needle) else {
+        return .None
+    }
+    .Some(text[0..at].clone())
+}
+
+/// The text after the first `needle`.
+pub fn after(text: str, needle: str) -> Option<str> {
+    let .Some(at) = position(text, needle) else {
+        return .None
+    }
+    .Some(text[at + needle.len()..text.len()].clone())
+}
+
+/// Printable ASCII only, for a request header.
+pub fn header_value(value: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(value.len())
+    let source = std.bytes.of_str(value)
+    for i in 0..source.len() {
+        let b = source[i]
+        if b >= ' ' && b <= '~' {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+/// One decimal, as Kotlin shows it (7.0 stays "7.0").
+pub fn format_rating(value: f64) -> str {
+    let rounded = std.f64.round(value * 10.0) / 10.0
+    let text = "$rounded"
+    if text.contains(".") || text.contains("e") || text.contains("N") || text.contains("inf") {
+        text
+    } else {
+        "$text.0"
+    }
+}
+
+/// An http(s) address with a host, or None.
+pub fn web_url(value: str) -> Option<std.url.Url> {
+    let parsed: Option<std.url.Url> = try std.url.parse(value)
+    let .Some(url) = parsed else {
+        return .None
+    }
+    if url.scheme == "http" || url.scheme == "https" {
+        .Some(move url)
+    } else {
+        .None
+    }
+}
+
+/// `scheme://host[:port]` of a parsed address.
+pub fn origin(url: std.url.Url) -> str {
+    match url.port {
+        .Some(port) => "${url.scheme}://${url.host}:$port",
+        .None => "${url.scheme}://${url.host}",
+    }
+}
+
+pub fn trim_trailing_slashes(text: str) -> str {
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == '/' {
+        end -= 1
+    }
+    text[0..end].clone()
+}
+
+pub struct QueryPair {
+    pub name: str,
+    pub value: Option<str>,
+}
+
+pub fn query_pair(name: str, value: str) -> QueryPair {
+    QueryPair { name: name.clone(), value: .Some(value.clone()) }
+}
+
+/// A pair that is left out of the URL when there is no value.
+pub fn optional_pair(name: str, value: Option<str>) -> QueryPair {
+    let copy: Option<str> = match value {
+        .Some(v) => .Some(v.clone()),
+        .None => .None,
+    }
+    QueryPair { name: name.clone(), value: copy }
+}
+
+/// Kotlin `buildUrl`: `path` (already escaped) under the base address's own path, with `query`.
+pub fn build_url(base_url: str, path: str, query: Vec<QueryPair>) -> str fails { ServerException } {
+    let .Some(base) = web_url(base_url) else {
+        fail ServerException.new(.Failed, .None)
+    }
+    let root = origin(base)
+    let prefix = trim_trailing_slashes(base.path)
+    let text = "$root$prefix$path"
+    let separator = "?"
+    for pair in query {
+        if pair.value is .Some(value) {
+            text.push(separator)
+            std.url.encode_form(mut text, pair.name)
+            text.push("=")
+            std.url.encode_form(mut text, value)
+            separator = "&"
+        }
+    }
+    text
+}
