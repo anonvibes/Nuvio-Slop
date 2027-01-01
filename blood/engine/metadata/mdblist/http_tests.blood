@@ -1,0 +1,42 @@
+namespace nuvio.metadata.mdblist
+
+fn answer(status: i32, body: str, name: str, value: str) -> MdbListHttpResponse {
+    MdbListHttpResponse {
+        status: status,
+        body: body.clone(),
+        headers: [nuvio.metadata.QueryParam { name: name.clone(), value: value.clone() }],
+    }
+}
+
+test "only plain absolute paths get an address" {
+    let request = new_http_request(.Get, "/sync/playback")
+    request.query = [nuvio.metadata.QueryParam { name: "q", value: "a b&c" }]
+    std.test.assert_eq("url", request_url(MDBLIST_BASE_URL, request) ?? "", "https://api.mdblist.com/sync/playback?q=a+b%26c")
+    for bad in ["user", "//evil.example", "/a?b", "/a#b", "/a\\b"] {
+        std.test.assert_eq(bad, request_url(MDBLIST_BASE_URL, new_http_request(.Get, bad)).is_none(), true)
+    }
+}
+
+test "only reads are safe to repeat" {
+    std.test.assert_eq("get", new_http_request(.Get, "/a").retry_safe, true)
+    std.test.assert_eq("post", new_http_request(.Post, "/a").retry_safe, false)
+}
+
+test "a used-up allowance blocks until the reset" {
+    std.test.assert_eq("retry after", blocked_until_ms(answer(429, "{}", "Retry-After", "3600"), 5000) ?? 0, 3605000)
+    std.test.assert_eq("last one", blocked_until_ms(answer(200, "{}", "x-ratelimit-remaining", "0"), 5000) ?? 0, 65000)
+    std.test.assert_eq("fine", blocked_until_ms(answer(200, "{}", "x-ratelimit-remaining", "3"), 5000).is_none(), true)
+    std.test.assert_eq("no hint", blocked_until_ms(answer(429, "{}", "x", "y"), 5000) ?? 0, 65000)
+}
+
+test "server errors back off, and a long wait gives up" {
+    std.test.assert_eq("first", server_retry_wait_ms(0, .None, 0) ?? 0, 1000)
+    std.test.assert_eq("second", server_retry_wait_ms(1, .None, 0) ?? 0, 2000)
+    std.test.assert_eq("asked", server_retry_wait_ms(0, .Some(4000), 0) ?? 0, 4000)
+    std.test.assert_eq("too long", server_retry_wait_ms(0, .Some(6000), 0).is_none(), true)
+}
+
+test "only short lowercase error codes are passed on" {
+    std.test.assert_eq("code", answer(400, "{\"error\":\"authorization_pending\"}", "a", "b").error_code() ?? "", "authorization_pending")
+    std.test.assert_eq("text", answer(400, "{\"error\":\"Bad token abc123\"}", "a", "b").error_code().is_none(), true)
+}

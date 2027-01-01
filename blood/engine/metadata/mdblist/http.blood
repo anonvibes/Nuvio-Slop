@@ -1,0 +1,152 @@
+namespace nuvio.metadata.mdblist
+
+// The parts of MdbListHttpModels / MdbListHttpClient / MdbListNetworkEngine that need no network:
+// requests, addresses, error codes and the rate-limit rules. Sending is not ported yet.
+
+pub const MDBLIST_BASE_URL: str = "https://api.mdblist.com"
+
+@derive(Copy, Eq, Show)
+pub enum MdbListHttpMethod {
+    Get,
+    Post,
+}
+
+// Holds an access token, so it does not derive Show.
+pub struct MdbListHttpRequest {
+    pub method: MdbListHttpMethod
+    pub path: str
+    pub query: Vec<nuvio.metadata.QueryParam> = []
+    pub body: str = ""
+    pub form: Option<Vec<nuvio.metadata.QueryParam>> = .None
+    pub access_token: Option<str> = .None
+    pub limit_key: str = "public"
+    pub retry_safe: bool = false
+}
+
+pub fn new_http_request(method: MdbListHttpMethod, path: str) -> MdbListHttpRequest {
+    MdbListHttpRequest { method: method, path: path.clone(), retry_safe: method == MdbListHttpMethod.Get }
+}
+
+pub struct MdbListHttpResponse {
+    pub status: i32
+    pub body: str
+    // Name and value, as received.
+    pub headers: Vec<nuvio.metadata.QueryParam> = []
+}
+
+pub fn MdbListHttpResponse.header(r: MdbListHttpResponse, name: str) -> Option<str> {
+    for h in r.headers {
+        if std.text.eq_ignore_ascii_case(h.name, name) { return .Some(h.value.clone()) }
+    }
+    .None
+}
+
+// The service's `error` code, only when it is a plain short word (never free text).
+pub fn MdbListHttpResponse.error_code(r: MdbListHttpResponse) -> Option<str> {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(r.body)
+    let .Some(value) = parsed else { return .None }
+    let .Some(found) = value.get_view("error") else { return .None }
+    let .Some(code) = nuvio.content.content(found) else { return .None }
+    if code.len() < 1 || code.len() > 64 { return .None }
+    for i in 0..code.len() {
+        let b = code.byte(i)
+        if !((b >= 97 && b <= 122) || b == 95) { return .None }
+    }
+    .Some(code.clone())
+}
+
+// application/x-www-form-urlencoded: space is "+", letters, digits and *-._ stay, the rest is %XX.
+fn form_encode(value: str) -> str {
+    let digits = "0123456789ABCDEF"
+    let out = ""
+    let plain: u64 = 0
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        let keep = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+            || b == 42 || b == 45 || b == 46 || b == 95
+        if !keep {
+            let before = value[plain..i].clone()
+            out = "$out$before"
+            if b == 32 {
+                out = "$out+"
+            } else {
+                let high = (b / 16).to_u64()
+                let low = (b % 16).to_u64()
+                let first = digits[high..high + 1].clone()
+                let second = digits[low..low + 1].clone()
+                out = "$out%$first$second"
+            }
+            plain = i + 1
+        }
+    }
+    let rest = value[plain..value.len()].clone()
+    "$out$rest"
+}
+
+pub fn form_pairs(pairs: [nuvio.metadata.QueryParam]) -> str {
+    let out = ""
+    for p in pairs {
+        if !out.is_empty() { out = "$out&" }
+        let name = form_encode(p.name)
+        let value = form_encode(p.value)
+        out = "$out$name=$value"
+    }
+    out
+}
+
+// None for a path that could leave the service: it must be a plain absolute path.
+pub fn request_url(base_url: str, request: MdbListHttpRequest) -> Option<str> {
+    let path = request.path.clone()
+    if !path.starts_with("/") || path.starts_with("//") || path.contains("?") || path.contains("#") || path.contains("\\") {
+        return .None
+    }
+    if request.query.is_empty() { return .Some("$base_url$path") }
+    let query = form_pairs(request.query.view_of())
+    .Some("$base_url$path?$query")
+}
+
+fn whole(value: str) -> Option<i64> {
+    let n: Option<i64> = try std.num.parse_i64(value)
+    n
+}
+
+// A Retry-After value: seconds from `now`, or an HTTP date.
+pub fn retry_after_epoch_ms(value: str, now: i64) -> Option<i64> {
+    let text = nuvio.metadata.unicode_trim(value)
+    if whole(text) is .Some(seconds) {
+        if seconds >= 0 && seconds <= (std.i64.MAX - now) / 1000 { return .Some(now + seconds * 1000) }
+        return .None
+    }
+    http_date_ms(text)
+}
+
+// Until when this account must not be asked again, when the answer says the allowance is used up.
+pub fn blocked_until_ms(response: MdbListHttpResponse, now: i64) -> Option<i64> {
+    let remaining: Option<i64> = if response.header("X-RateLimit-Remaining") is .Some(v) { whole(v) } else { .None }
+    let used_up = response.status == 429 || (remaining ?? 1) == 0
+    if !used_up { return .None }
+    let retry_at: Option<i64> = if response.header("Retry-After") is .Some(v) { retry_after_epoch_ms(v, now) } else { .None }
+    let reset: Option<i64> = .None
+    if response.header("X-RateLimit-Reset") is .Some(v) {
+        if whole(v) is .Some(seconds) {
+            if seconds >= 1 && seconds <= std.i64.MAX / 1000 { reset = .Some(seconds * 1000) }
+        }
+    }
+    let wanted = retry_at ?? (reset ?? (now + 60000))
+    let until = now + 1000
+    if wanted > until { until = wanted }
+    if (reset ?? 0) > until { until = reset ?? 0 }
+    .Some(until)
+}
+
+// The wait before sending attempt `attempt + 1` of three; None when it would be over 5 seconds.
+pub fn server_retry_wait_ms(attempt: u32, retry_at: Option<i64>, now: i64) -> Option<i64> {
+    let wait: i64 = if attempt == 0 { 1000 } else if attempt == 1 { 2000 } else { 4000 }
+    let asked = (retry_at ?? 0) - now
+    if asked > wait { wait = asked }
+    if wait > 5000 { .None } else { .Some(wait) }
+}
+
+pub fn is_retried_status(status: i32) -> bool {
+    status == 500 || status == 502 || status == 503 || status == 504
+}
