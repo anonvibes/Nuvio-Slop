@@ -1,0 +1,160 @@
+namespace nuvio.player_runtime
+
+// Port of session_switch.rs: the rules of an in-place switch. The player keeps running; only its source
+// changes. Resolving, saving and restarting the player are the host's.
+
+/// What a picked stream still needs before it is playable, in the order the Kotlin pick applies them.
+pub enum ResolveStep { PrepareServer, YouTube, Debrid, Done }
+
+/// The host repeats this (at most `MAX_RESOLVE_STEPS` times); after `.Debrid` it stops.
+pub const MAX_RESOLVE_STEPS: u32 = 4
+pub const YOUTUBE_LOAD_ERROR: str = "Could not load this YouTube video."
+
+pub fn next_resolve_step(stream: nuvio.streams.StreamItem, needs_debrid: bool) -> ResolveStep {
+    if stream.needs_server_preparation() { return .PrepareServer }
+    if stream.you_tube_id_to_resolve().is_some() { return .YouTube }
+    if needs_debrid { return .Debrid }
+    .Done
+}
+
+/// What picking a resolved stream does.
+pub enum SourceSwitch {
+    /// Nothing playable.
+    Ignore,
+    /// A web page rather than a video: open it in the browser.
+    OpenExternal(str),
+    /// The link already playing: only the identity key changes.
+    SameUrl(Option<str>),
+    Play(str),
+}
+
+pub fn source_switch(stream: nuvio.streams.StreamItem, playing_url: str) -> SourceSwitch {
+    if stream.should_open_externally() {
+        if stream.external_open_url() is .Some(url) { return .OpenExternal(url.clone()) }
+    }
+    let .Some(url) = stream.playable_direct_url() else { return .Ignore }
+    if url == playing_url { return .SameUrl(player_source_identity_key(stream)) }
+    .Play(url.clone())
+}
+
+pub fn header_pairs(headers: std.BTreeMap<str, str>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for (k, v) in headers.entries_cloned() {
+        let key: str = k.clone()
+        let value: str = v.clone()
+        out.push((move key, move value))
+    }
+    out
+}
+
+/// `applyStreamMetadata` plus the source fields a switch sets.
+pub fn apply_stream_fields(mut active: ActiveSource, stream: nuvio.streams.StreamItem, url: str) {
+    let request: Option<std.BTreeMap<str, str>> = .None
+    let response: Option<std.BTreeMap<str, str>> = .None
+    if stream.behavior_hints.proxy_headers is .Some(proxy) {
+        request = proxy.request.clone()
+        response = proxy.response.clone()
+    }
+    active.external_subtitles = stream.external_subtitles.clone()
+    active.url = url.clone()
+    active.headers = header_pairs(sanitize_playback_headers(request))
+    active.response_headers = header_pairs(sanitize_playback_response_headers(response))
+    active.clear_keys = stream.behavior_hints.clear_keys.clone()
+    active.stream_type = stream.stream_type.clone()
+    active.identity_key = player_source_identity_key(stream)
+    active.stream_title = .Some(stream.stream_label())
+    active.stream_subtitle = stream.stream_subtitle()
+    active.provider_name = .Some(stream.addon_name.clone())
+    active.provider_addon_id = .Some(stream.addon_id.clone())
+    active.binge_group = stream.behavior_hints.binge_group.clone()
+    let filename: Option<str> = stream.behavior_hints.filename.clone()
+    if filename.is_none() { filename = source_filename_from_url(url) }
+    active.filename = move filename
+    active.info_hash = stream.info_hash.clone()
+    active.subtitle_extras = nuvio.player_settings.SubtitleRequestExtras.from_hints(stream.behavior_hints, .Some(url.clone()))
+    active.stream = .Some(stream.clone())
+}
+
+/// Before the first load the position is 0, so the pending resume is kept.
+pub fn keep_position(mut active: ActiveSource, initial_load_completed: bool, position_ms: i64) {
+    if !initial_load_completed { return }
+    active.initial_position_ms = if position_ms > 0i64 { position_ms } else { 0i64 }
+    active.initial_progress_fraction = .None
+}
+
+pub struct EpisodeResume {
+    pub position_ms: i64 = 0i64
+    pub fraction: Option<f32> = .None
+}
+
+/// Where an episode starts: the media server's newer point, else this device's unfinished entry.
+pub fn episode_resume(server_resume_ms: Option<i64>, saved: Option<nuvio.watch.WatchProgressEntry>) -> EpisodeResume {
+    if server_resume_ms is .Some(position_ms) { return EpisodeResume { position_ms } }
+    let .Some(entry) = saved else { return EpisodeResume {} }
+    if entry.is_completed { return EpisodeResume {} }
+    let fraction: Option<f32> = .None
+    if entry.progress_percent is .Some(p) {
+        if p > 0.0f32 {
+            let part: f32 = p / 100.0f32
+            fraction = .Some(if part > 1.0f32 { 1.0f32 } else { part })
+        }
+    }
+    EpisodeResume { position_ms: if entry.last_position_ms > 0i64 { entry.last_position_ms } else { 0i64 }, fraction }
+}
+
+/// The video id of `episode`: its own, else built from the title and numbers.
+pub fn episode_video_id(parent_meta_id: str, episode: nuvio.content.MetaVideo) -> str {
+    if !nuvio.content.is_blank(episode.id) { return episode.id.clone() }
+    nuvio.watch.build_playback_video_id(parent_meta_id, episode.season, episode.episode, .Some(episode.id.clone()))
+}
+
+pub fn apply_episode_fields(mut active: ActiveSource, episode: nuvio.content.MetaVideo, video_id: str, resume: EpisodeResume) {
+    active.season = episode.season
+    active.episode = episode.episode
+    active.episode_title = .Some(episode.title.clone())
+    active.episode_thumbnail = episode.thumbnail.clone()
+    active.pause_description = episode.overview.clone() ?? ""
+    active.video_id = video_id.clone()
+    active.initial_position_ms = resume.position_ms
+    active.initial_progress_fraction = resume.fraction
+}
+
+/// `switchToDownloadedEpisode`: the source fields of the file at `uri`. `subtitles` are the ones saved
+/// beside it.
+pub fn apply_downloaded_episode(
+    mut active: ActiveSource,
+    args: PlaybackArgs,
+    item: nuvio.library.DownloadItem,
+    episode: nuvio.content.MetaVideo,
+    uri: str,
+    move subtitles: Vec<nuvio.streams.StreamSubtitle>,
+    resume: EpisodeResume,
+) {
+    active.external_subtitles = move subtitles
+    active.url = uri.clone()
+    active.headers = []
+    active.response_headers = []
+    active.clear_keys = .None
+    active.stream_type = .None
+    active.identity_key = .None
+    let title: str = if !nuvio.content.is_blank(item.stream_title) {
+        item.stream_title.clone()
+    } else if !nuvio.content.is_blank(episode.title) {
+        episode.title.clone()
+    } else {
+        args.title.clone()
+    }
+    active.stream_title = .Some(move title)
+    active.stream_subtitle = item.stream_subtitle.clone()
+    active.filename = source_filename_from_url(uri)
+    let provider: str = if nuvio.content.is_blank(item.provider_name) { "Downloaded" } else { item.provider_name.clone() }
+    active.provider_name = .Some(move provider)
+    let addon: str = item.provider_addon_id.clone() ?? ""
+    active.provider_addon_id = if nuvio.content.is_blank(addon) { .None } else { .Some(move addon) }
+    active.stream = .None
+    active.binge_group = .None
+    active.subtitle_extras = .None
+    active.info_hash = .None
+    let video_id = episode_video_id(args.parent_meta_id, episode)
+    apply_episode_fields(mut active, episode, video_id, resume)
+}

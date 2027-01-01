@@ -1,0 +1,55 @@
+namespace nuvio.player_runtime
+
+fn switch_stream(url: Option<str>) -> nuvio.streams.StreamItem {
+    nuvio.streams.StreamItem { name: .Some("New"), url: url.clone(), addon_name: "Add-on", addon_id: "addon:a" }
+}
+
+test "a pick plays a new link, keeps the same one and ignores an empty one" {
+    assert(source_switch(switch_stream(.None), "https://e.com/old.mkv") is .Ignore)
+    assert(source_switch(switch_stream(.Some("https://e.com/old.mkv")), "https://e.com/old.mkv") is .SameUrl)
+    assert(source_switch(switch_stream(.Some("https://e.com/new.mkv")), "https://e.com/old.mkv") is .Play)
+}
+
+test "a switch replaces the source fields" {
+    let active = ActiveSource { url: "https://e.com/old.mkv", clear_keys: .Some("k"), video_id: "tt1" }
+    let stream = switch_stream(.Some("https://e.com/path/New.mkv?x=1"))
+    apply_stream_fields(mut active, stream, "https://e.com/path/New.mkv?x=1")
+    assert(active.url == "https://e.com/path/New.mkv?x=1")
+    assert(active.filename == .Some("New.mkv"))
+    assert(active.stream_title == .Some("New"))
+    assert(active.provider_addon_id == .Some("addon:a"))
+    assert(active.clear_keys == .None)
+    assert(active.video_id == "tt1")
+}
+
+test "the position is kept only after the first load" {
+    let active = ActiveSource { initial_position_ms: 5000i64, initial_progress_fraction: .Some(0.5f32) }
+    keep_position(mut active, false, 0i64)
+    assert(active.initial_position_ms == 5000i64)
+    keep_position(mut active, true, 9000i64)
+    assert(active.initial_position_ms == 9000i64)
+    assert(active.initial_progress_fraction == .None)
+}
+
+test "a newer server resume point wins" {
+    let resume = episode_resume(.Some(1234i64), .None)
+    assert(resume.position_ms == 1234i64)
+    assert(resume.fraction == .None)
+    assert(episode_resume(.None, .None).position_ms == 0i64)
+}
+
+test "a downloaded episode is labelled Downloaded when no add-on is known" {
+    let active = ActiveSource { url: "https://e.com/old.mkv" }
+    let item = nuvio.library.DownloadItem {
+        id: "d1", content_type: "series", parent_meta_id: "tt1", parent_meta_type: "series", video_id: "tt1:1:2",
+        title: "Show", stream_title: "", provider_name: "  ", source_url: "https://e.com/e2.mkv", file_name: "e2.mkv",
+        status: .Completed, created_at_epoch_ms: 1i64, updated_at_epoch_ms: 1i64,
+    }
+    let episode = nuvio.content.MetaVideo { id: "", title: "Second", released: .None, thumbnail: .None, season_poster: .None, overview: .None, runtime: .None, rating: .None, imdb_id: .None, imdb_season: .None, imdb_episode: .None, season: .Some(1i32), episode: .Some(2i32) }
+    let args = PlaybackArgs { title: "Show", parent_meta_id: "tt1" }
+    apply_downloaded_episode(mut active, args, item, episode, "file:///d/e2.mkv", [], EpisodeResume {})
+    assert(active.stream_title == .Some("Second"))
+    assert(active.provider_name == .Some("Downloaded"))
+    assert(active.video_id == "tt1:1:2")
+    assert(active.filename == .Some("e2.mkv"))
+}

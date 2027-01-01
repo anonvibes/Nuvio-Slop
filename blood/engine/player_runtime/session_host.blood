@@ -1,0 +1,232 @@
+namespace nuvio.player_runtime
+
+// Port of session_host.rs (NativePlayback.kt): the rules of `playback.*`. The start, stop and external
+// player sequences are the host's.
+
+pub const PRESENTATION_TIMEOUT_MS: u64 = 20000
+pub const CLOSE_TIMEOUT_MS: u64 = 15000
+
+pub const DETAILS_UNAVAILABLE_MESSAGE: str = "Load matching title details before starting playback."
+pub const YOUTUBE_RESOLVE_ERROR: str = "The YouTube stream could not be resolved."
+pub const UNSUPPORTED_EXTERNAL_URL: str = "Unsupported external stream URL"
+pub const NO_PLAYABLE_SOURCE: str = "The selected stream has no playable source."
+pub const CONTROLS_INIT_ERROR: str = "The native player controls could not be initialized. Please restart Nuvio and try again."
+pub const PRESENTATION_TIMEOUT_ERROR: str = "The player did not finish loading in time. Please try again."
+pub const EXTERNAL_PLAYER_UNAVAILABLE: str = "The external player could not be started. Choose a player in Settings > Playback."
+pub const STREAM_GONE: str = "Stream is no longer available"
+pub const START_CANCELLED: str = "Playback start was cancelled"
+
+/// PlayerEngine.kt `sanitizePlaybackResponseHeaders`: trimmed, without blanks.
+pub fn sanitize_playback_response_headers(headers: Option<std.BTreeMap<str, str>>) -> std.BTreeMap<str, str> {
+    sanitized(headers, false)
+}
+
+/// PlayerEngine.kt `sanitizePlaybackHeaders`: also without `Range`.
+pub fn sanitize_playback_headers(headers: Option<std.BTreeMap<str, str>>) -> std.BTreeMap<str, str> {
+    sanitized(headers, true)
+}
+
+fn sanitized(headers: Option<std.BTreeMap<str, str>>, drop_range: bool) -> std.BTreeMap<str, str> {
+    let out: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let .Some(raw) = headers else { return out }
+    for (k, v) in raw.entries_cloned() {
+        let key: str = nuvio.content.uni_trim(k)
+        let value: str = nuvio.content.uni_trim(v)
+        if key.is_empty() || value.is_empty() { continue }
+        if drop_range && std.text.eq_ignore_ascii_case(key, "Range") { continue }
+        let _ = out.insert(move key, move value)
+    }
+    out
+}
+
+/// The link saved for reuse.
+pub fn stream_link_entry(stream: nuvio.streams.StreamItem, url: str, content_language: Option<str>, now_ms: i64) -> nuvio.streams.CachedStreamLink {
+    let request: Option<std.BTreeMap<str, str>> = .None
+    let response: Option<std.BTreeMap<str, str>> = .None
+    if stream.behavior_hints.proxy_headers is .Some(proxy) {
+        request = proxy.request.clone()
+        response = proxy.response.clone()
+    }
+    nuvio.streams.CachedStreamLink {
+        url: url.clone(),
+        stream_name: stream.stream_label(),
+        addon_name: stream.addon_name.clone(),
+        addon_id: stream.addon_id.clone(),
+        cached_at_ms: now_ms,
+        request_headers: sanitize_playback_headers(request),
+        response_headers: sanitize_playback_response_headers(response),
+        filename: stream.behavior_hints.filename.clone(),
+        video_hash: stream.behavior_hints.video_hash.clone(),
+        video_size: stream.behavior_hints.video_size,
+        info_hash: stream.p2p_info_hash(),
+        file_idx: stream.p2p_file_idx(),
+        binge_group: stream.behavior_hints.binge_group.clone(),
+        stream_type: stream.stream_type.clone(),
+        content_language: content_language.clone(),
+        addon_logo: stream.addon_logo.clone(),
+        stream_description: stream.stream_subtitle(),
+        clear_keys: stream.behavior_hints.clear_keys.clone(),
+    }
+}
+
+/// What a fresh start saves for reuse: nothing when reuse is off, for a media server's link (it ends with
+/// its session) or for a stream with neither a link nor a torrent.
+pub fn start_link_entry(
+    stream: nuvio.streams.StreamItem,
+    reuse_enabled: bool,
+    content_language: Option<str>,
+    now_ms: i64,
+) -> Option<nuvio.streams.CachedStreamLink> {
+    if !reuse_enabled || stream.server_target.is_some() { return .None }
+    let url: Option<str> = stream.playable_direct_url()
+    if url.is_none() && stream.p2p_info_hash().is_none() { return .None }
+    let entry = stream_link_entry(stream, url.clone() ?? "", content_language, now_ms)
+    entry.video_hash = .None
+    entry.sources = stream.p2p_trackers()
+    entry.addon_logo = .None
+    entry.stream_description = .None
+    .Some(move entry)
+}
+
+/// Only plain web addresses are handed to the browser.
+pub fn is_web_url(raw: str) -> bool {
+    let parsed: Option<std.url.Url> = try std.url.parse(raw)
+    let .Some(url) = parsed else { return false }
+    (url.scheme == "http" || url.scheme == "https") && !url.host.is_empty() && url.userinfo.is_empty()
+}
+
+/// Kotlin `opensInExternalPlayer`: media-server and encrypted streams need the internal player.
+pub fn opens_in_external_player(stream: nuvio.streams.StreamItem, external_enabled: bool, needs_debrid: bool) -> bool {
+    external_enabled
+        && stream.server_target.is_none()
+        && stream.behavior_hints.clear_keys.is_none()
+        && (stream.playable_direct_url().is_some() || needs_debrid)
+}
+
+/// The message of a debrid result that gave no stream.
+pub enum DebridFailure { MissingApiKey, NotCached, Stale, Other }
+
+pub fn debrid_failure_message(failure: DebridFailure) -> str {
+    match failure {
+        .MissingApiKey => "Connect the required debrid service before playback.",
+        .NotCached => "This stream is not cached by your debrid service.",
+        .Stale => "The selected stream expired. Refresh the stream list.",
+        .Other => "The selected stream could not be resolved.",
+    }
+}
+
+/// Kotlin `NativePlayback.Status`, with what `snapshot()` adds.
+pub struct HostStatus {
+    pub state: str = "idle"
+    pub phase: str = "idle"
+    pub error: Option<str> = .None
+}
+
+pub fn HostStatus.set(mut s: HostStatus, state: str, phase: str) {
+    s.state = state.clone()
+    s.phase = phase.clone()
+}
+
+pub fn HostStatus.starting(mut s: HostStatus, needs_debrid: bool) {
+    s.set("starting", if needs_debrid { "resolving" } else { "preparing" })
+    s.error = .None
+}
+
+/// A failed start: a bridge error's own code, unless it is the generic one.
+pub fn HostStatus.failed(mut s: HostStatus, code: Option<str>) {
+    s.set("failed", "failed")
+    let shown: str = code.clone() ?? ""
+    s.error = .Some(if shown.is_empty() || shown == "operation_failed" { "PLAYBACK_FAILED" } else { move shown })
+}
+
+pub fn HostStatus.cancelled(mut s: HostStatus) {
+    s.set("cancelled", "failed")
+    s.error = .Some("CANCELLED")
+}
+
+/// The `playback` event payload.
+pub fn HostStatus.to_json(s: HostStatus, active: bool, is_in_pip: bool) -> str {
+    let error: str = match s.error {
+        .Some(code) => json_text(code),
+        .None => "null",
+    }
+    "{\"state\":${json_text(s.state)},\"phase\":${json_text(s.phase)},\"active\":${json_bool(active)},\"isInPip\":${json_bool(active && is_in_pip)},\"error\":$error}"
+}
+
+/// The launch arguments of a start. `url` is the playable link, `episode` the picked video of `meta`, and
+/// `resumable` the saved progress when it can be resumed.
+pub fn start_playback_args(
+    profile_id: i32,
+    meta: nuvio.content.MetaDetails,
+    playable: nuvio.streams.StreamItem,
+    url: str,
+    video_id: str,
+    episode: Option<nuvio.content.MetaVideo>,
+    resumable: Option<nuvio.watch.WatchProgressEntry>,
+    start_from_beginning: bool,
+    from_link_cache: bool,
+    auto_selected: bool,
+) -> PlaybackArgs {
+    let season: Option<i32> = .None
+    let number: Option<i32> = .None
+    let title: Option<str> = .None
+    let thumbnail: Option<str> = .None
+    let overview: Option<str> = .None
+    if episode is .Some(e) {
+        season = e.season
+        number = e.episode
+        title = .Some(e.title.clone())
+        thumbnail = e.thumbnail.clone()
+        overview = e.overview.clone()
+    }
+    let is_series = meta.type_ == "series" || season.is_some() || number.is_some()
+    // Match details playback: movie synopsis or the selected episode's overview.
+    let description: str = if is_series { move overview ?? "" } else { meta.description.clone() ?? "" }
+    let position = 0i64
+    let fraction: Option<f32> = .None
+    if !start_from_beginning {
+        if resumable is .Some(p) {
+            position = p.last_position_ms
+            fraction = .Some(p.progress_fraction())
+        }
+    }
+    let request: Option<std.BTreeMap<str, str>> = .None
+    let response: Option<std.BTreeMap<str, str>> = .None
+    if playable.behavior_hints.proxy_headers is .Some(proxy) {
+        request = proxy.request.clone()
+        response = proxy.response.clone()
+    }
+    PlaybackArgs {
+        profile_id,
+        title: meta.name.clone(),
+        source_url: url.clone(),
+        source_headers: header_pairs(sanitize_playback_headers(request)),
+        source_response_headers: header_pairs(sanitize_playback_response_headers(response)),
+        clear_keys: playable.behavior_hints.clear_keys.clone(),
+        external_subtitles: playable.external_subtitles.clone(),
+        stream: .Some(playable.clone()),
+        stream_type: playable.stream_type.clone(),
+        provider_name: .Some(playable.addon_name.clone()),
+        provider_addon_id: .Some(playable.addon_id.clone()),
+        stream_title: .Some(playable.stream_label()),
+        stream_subtitle: playable.stream_subtitle(),
+        initial_binge_group: playable.behavior_hints.binge_group.clone(),
+        parent_meta_id: meta.id.clone(),
+        parent_meta_type: meta.type_.clone(),
+        content_type: meta.type_.clone(),
+        video_id: video_id.clone(),
+        logo: meta.logo.clone(),
+        poster: meta.poster.clone(),
+        background: meta.background.clone(),
+        season_number: season,
+        episode_number: number,
+        episode_title: move title,
+        episode_thumbnail: move thumbnail,
+        pause_description: move description,
+        initial_position_ms: position,
+        initial_progress_fraction: fraction,
+        content_language: meta.language.clone(),
+        source_from_link_cache: from_link_cache,
+        source_auto_selected: auto_selected,
+    }
+}

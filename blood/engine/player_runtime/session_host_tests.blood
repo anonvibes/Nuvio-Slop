@@ -1,0 +1,44 @@
+namespace nuvio.player_runtime
+
+fn raw_headers() -> std.BTreeMap<str, str> {
+    let out: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let _ = out.insert(" User-Agent ", " Nuvio ")
+    let _ = out.insert("range", "bytes=0-")
+    let _ = out.insert("Empty", "  ")
+    out
+}
+
+test "playback headers are trimmed and lose blanks and Range" {
+    let request = sanitize_playback_headers(.Some(raw_headers()))
+    assert(request.len() == 1u64)
+    assert(header_pairs(request).len() == 1u64)
+    assert(sanitize_playback_response_headers(.Some(raw_headers())).len() == 2u64)
+    assert(sanitize_playback_headers(.None).len() == 0u64)
+}
+
+test "only plain web addresses open in the browser" {
+    assert(is_web_url("https://example.com/page"))
+    assert(!is_web_url("https://user:pw@example.com/"))
+    assert(!is_web_url("file:///etc/hosts"))
+    assert(!is_web_url("not a url"))
+}
+
+test "the playback event keeps its key order and codes" {
+    let status = HostStatus {}
+    assert(status.to_json(false, true) == "{\"state\":\"idle\",\"phase\":\"idle\",\"active\":false,\"isInPip\":false,\"error\":null}")
+    status.failed(.Some("operation_failed"))
+    assert(status.error == .Some("PLAYBACK_FAILED"))
+    status.failed(.Some("UNAVAILABLE"))
+    assert(status.error == .Some("UNAVAILABLE"))
+    status.starting(true)
+    assert(status.phase == "resolving")
+    assert(status.error == .None)
+}
+
+test "a link is saved only when reuse is on and there is something to save" {
+    let stream = nuvio.streams.StreamItem { url: .Some("https://e.com/a.mkv"), addon_name: "A", addon_id: "a" }
+    assert(start_link_entry(stream, false, .None, 1i64).is_none())
+    assert(start_link_entry(stream, true, .None, 1i64).is_some())
+    let bare = nuvio.streams.StreamItem { addon_name: "A", addon_id: "a" }
+    assert(start_link_entry(bare, true, .None, 1i64).is_none())
+}
