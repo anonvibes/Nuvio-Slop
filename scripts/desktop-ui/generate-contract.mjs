@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const schema = JSON.parse(await readFile(path.join(root, 'desktop-bridge/contract/schema.json'), 'utf8'));
+const schema = JSON.parse(await readFile(path.join(root, 'contract/schema.json'), 'utf8'));
 function typeOf(node) {
   if (node.$ref) return node.$ref.split('/').at(-1);
   if (node.enum) return node.enum.map(value => JSON.stringify(value)).join(' | ');
@@ -24,7 +24,7 @@ function typeOf(node) {
     default: return 'unknown';
   }
 }
-const content = '// Generated from desktop-bridge/contract/schema.json. Do not edit.\n' +
+const content = '// Generated from contract/schema.json. Do not edit.\n' +
   Object.entries(schema.$defs).map(([name, value]) => `export type ${name} = ${typeOf(value)};`).join('\n') + '\n';
 const target = path.join(root, 'desktop-ui/src/generated/contract.ts');
 if (process.argv.includes('--check')) {

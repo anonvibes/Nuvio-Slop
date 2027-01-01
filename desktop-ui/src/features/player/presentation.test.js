@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 
-const source = readFileSync(resolve(process.cwd(), '../composeApp/src/desktopMain/resources/player-ui/presentation.js'), 'utf8');
+const source = readFileSync(resolve(process.cwd(), '../player/ui/presentation.js'), 'utf8');
 const prepare = () => {
   window.eval(source);
   return window.preparePlayerPresentation;

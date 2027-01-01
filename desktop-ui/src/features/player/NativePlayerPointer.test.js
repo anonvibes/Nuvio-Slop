@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 
-const controls = readFileSync('../composeApp/src/desktopMain/resources/player-ui/controls.js', 'utf8');
+const controls = readFileSync('../player/ui/controls.js', 'utf8');
 const start = controls.indexOf('document.addEventListener("pointermove", event => {');
 const source = controls.slice(start, controls.indexOf('document.addEventListener("pointerup"', start));
 

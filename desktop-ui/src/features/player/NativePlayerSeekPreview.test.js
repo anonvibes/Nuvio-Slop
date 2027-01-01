@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 
-const script = readFileSync('../composeApp/src/desktopMain/resources/player-ui/seek-preview.js', 'utf8');
+const script = readFileSync('../player/ui/seek-preview.js', 'utf8');
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => { document.body.replaceChildren(); vi.useRealTimers(); });
 

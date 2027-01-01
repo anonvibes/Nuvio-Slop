@@ -94,7 +94,7 @@ impl AppIconOption {
         macro_rules! icon {
             ($key:literal) => {
                 include_bytes!(concat!(
-                    "../../../composeApp/src/desktopMain/resources/icons/app-icon-",
+                    "../../../player/icons/app-icon-",
                     $key,
                     "-transparent.ico"
                 ))

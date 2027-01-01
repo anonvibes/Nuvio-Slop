@@ -1,5 +1,5 @@
 //! Loader for the plain C interface of player_bridge.dll
-//! (composeApp/src/desktopMain/native/windows/player_bridge_capi.inc). Port of the loading half of
+//! (player/native/windows/player_bridge_capi.inc). Port of the loading half of
 //! NativePlayerBridge.kt: find the DLL, load its runtime neighbours first, then resolve every symbol.
 #![cfg(windows)]
 
@@ -132,7 +132,7 @@ impl Library {
             candidates.push(exe_dir.join("native").join("windows"));
         }
         candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("native-build"));
-        candidates.push(PathBuf::from("composeApp/build/native/windows"));
+        candidates.push(PathBuf::from("engine-rs/native-build"));
 
         let directory = candidates
             .into_iter()

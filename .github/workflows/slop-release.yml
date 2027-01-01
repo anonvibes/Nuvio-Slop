@@ -41,8 +41,8 @@ jobs:
       matrix:
         include:
           # large-files: the Git LFS files this download needs, and no other platform's.
-          - { name: Windows-x64, runner: windows-2022, large-files: composeApp/src/desktopMain/native/windows/runtime/** }
-          - { name: macOS-AppleSilicon, runner: macos-15, large-files: composeApp/src/desktopMain/native/macos/runtime/arm64/** }
+          - { name: Windows-x64, runner: windows-2022, large-files: player/native/windows/runtime/** }
+          - { name: macOS-AppleSilicon, runner: macos-15, large-files: player/native/macos/runtime/arm64/** }
     defaults:
       run:
         shell: bash

@@ -62,7 +62,7 @@ fn main() {
         }
     }
     // Desktop version, in the Gradle order: environment, local.properties, DesktopVersion.properties.
-    let desktop = root.join("composeApp/Configuration/DesktopVersion.properties");
+    let desktop = root.join("version/DesktopVersion.properties");
     println!("cargo:rerun-if-changed={}", desktop.display());
     let desktop = fs::read_to_string(&desktop).map(|t| parse(&t)).unwrap_or_default();
     for (key, file_key) in [("NUVIO_DESKTOP_VERSION_NAME", "VERSION_NAME"), ("NUVIO_DESKTOP_VERSION_CODE", "VERSION_CODE")] {
@@ -75,7 +75,7 @@ fn main() {
             .unwrap_or_default();
         println!("cargo:rustc-env=NUVIO_CFG_{key}={value}");
     }
-    let version = root.join("iosApp/Configuration/Version.xcconfig");
+    let version = root.join("version/Version.xcconfig");
     println!("cargo:rerun-if-changed={}", version.display());
     let version = fs::read_to_string(&version).map(|t| parse(&t)).unwrap_or_default();
     println!("cargo:rustc-env=NUVIO_CFG_VERSION_NAME={}", version.get("MARKETING_VERSION").cloned().unwrap_or_default());

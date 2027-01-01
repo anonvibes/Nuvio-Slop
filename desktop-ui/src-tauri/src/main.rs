@@ -44,7 +44,7 @@ fn allowed_methods() -> &'static HashSet<String> {
     static METHODS: OnceLock<HashSet<String>> = OnceLock::new();
     METHODS.get_or_init(|| {
         serde_json::from_str::<Value>(include_str!(
-            "../../../desktop-bridge/contract/schema.json"
+            "../../../contract/schema.json"
         ))
         .ok()
         .and_then(|mut schema| {

@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 
-const controls = readFileSync('../composeApp/src/desktopMain/resources/player-ui/controls.js', 'utf8');
+const controls = readFileSync('../player/ui/controls.js', 'utf8');
 const hitTesting = controls.slice(controls.indexOf('const getPipEdgeHit ='), controls.indexOf('window.addEventListener("pointerup", () => {', controls.indexOf('const getPipEdgeHit =')));
 const pointerDown = controls.slice(controls.indexOf('root.addEventListener("pointerdown", event => {', controls.indexOf('const getPipEdgeHit =')), controls.indexOf('pipLockButton.addEventListener(', controls.indexOf('const getPipEdgeHit =')));
 

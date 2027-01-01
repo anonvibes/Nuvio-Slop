@@ -4,7 +4,7 @@ import path from 'node:path';
 const root = path.resolve(import.meta.dirname, '../..');
 const bridgeRoot = path.join(root, 'desktop-bridge/src/main/kotlin/com/nuvio/desktop/bridge');
 const sources = fs.readdirSync(bridgeRoot, { recursive: true }).filter(name => name.endsWith('.kt'));
-const schemaPath = path.join(root, 'desktop-bridge/contract/schema.json');
+const schemaPath = path.join(root, 'contract/schema.json');
 const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
 const methods = new Set(schema.$defs.Request.properties.method.enum);
 for (const name of sources) {

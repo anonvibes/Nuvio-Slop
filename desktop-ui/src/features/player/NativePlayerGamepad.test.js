@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 
-const source = readFileSync('../composeApp/src/desktopMain/resources/player-ui/gamepad.js', 'utf8');
+const source = readFileSync('../player/ui/gamepad.js', 'utf8');
 
 let pressed;
 let frames;

@@ -2,7 +2,7 @@
 rem Builds player_bridge.dll (JNI + plain C interface) into this folder. No Gradle.
 setlocal
 set HERE=%~dp0
-set SRC=%HERE%..\..\composeApp\src\desktopMain\native\windows\player_bridge.cpp
+set SRC=%HERE%..\..\player\native\windows\player_bridge.cpp
 set JDK=C:\Users\pkc\.jdks\jdk-21.0.13+9
 set WV2=C:\Users\pkc\.nuvio-build\toolchain\webview2-sdk\build\native
 call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul

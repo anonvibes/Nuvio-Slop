@@ -10,9 +10,9 @@ use super::EmbeddedSubtitleTimelineLoader;
 use crate::core::Core;
 use crate::subsync_load::AutoSyncSubtitleHttp;
 
-const MKV: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../composeApp/src/desktopTest/resources/autosync/video_srt.mkv"));
-const MP4: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../composeApp/src/desktopTest/resources/autosync/video_tx3g.mp4"));
-const MOV: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../composeApp/src/desktopTest/resources/autosync/video_tx3g.mov"));
+const MKV: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/autosync/video_srt.mkv"));
+const MP4: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/autosync/video_tx3g.mp4"));
+const MOV: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/autosync/video_tx3g.mov"));
 
 #[derive(Default, Clone, Copy)]
 struct Behaviour {

@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 
-const controls = readFileSync('../composeApp/src/desktopMain/resources/player-ui/controls.js', 'utf8');
+const controls = readFileSync('../player/ui/controls.js', 'utf8');
 const source = controls.slice(controls.indexOf('const resetPauseMetadataTimer ='), controls.indexOf('const renderPauseMetadataOverlay ='));
 
 afterEach(() => vi.useRealTimers());

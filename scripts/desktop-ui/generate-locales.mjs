@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const resDir = path.join(root, 'composeApp/src/commonMain/composeResources');
+const resDir = path.join(root, 'locales');
 const outDir = path.join(root, 'desktop-ui/src/generated/locales');
 
 const RTL = new Set(['ar', 'he', 'ur']);

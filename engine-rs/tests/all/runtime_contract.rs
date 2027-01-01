@@ -1,12 +1,12 @@
 //! The registered bridge methods against the contract the screens are generated from
-//! (desktop-bridge/contract/schema.json), in both directions.
+//! (contract/schema.json), in both directions.
 
 use std::collections::BTreeSet;
 
 use nuvio_engine::testing::test_app;
 use serde_json::Value;
 
-const SCHEMA: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../desktop-bridge/contract/schema.json"));
+const SCHEMA: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../contract/schema.json"));
 
 /// Methods in the contract that this engine deliberately does not register, each with the reason.
 /// Empty: every contract method has a handler. (Torrent/P2P and Trakt, which the engine leaves out, have

@@ -1431,7 +1431,7 @@ mod tests {
     fn event_parser_accepts_every_contract_topic() {
         // A topic missing here is dropped silently (servers was, until the 0.1.38 sync).
         let schema: Value =
-            serde_json::from_str(include_str!("../../../desktop-bridge/contract/schema.json"))
+            serde_json::from_str(include_str!("../../../contract/schema.json"))
                 .expect("contract schema");
         fn topics(value: &Value, out: &mut Vec<String>) {
             match value {

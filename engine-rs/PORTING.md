@@ -108,7 +108,7 @@ Signatures (`use crate::bridge::{Bridge, BridgeError, BridgeResult, CallContext,
 - `Params`: `str(key)?`, `opt_str`, `bool(key)?`, `opt_bool`, `i64(key)?`, `opt_i64`, `opt_f64`, `opt_object`, `opt_array`, `get`, `decode::<T>()?`, `.0` (raw map).
 - `CallContext { id, method, epoch }`.
 
-Method names, topic names and every JSON shape must equal `desktop-bridge/contract/schema.json`, the Kotlin
+Method names, topic names and every JSON shape must equal `contract/schema.json`, the Kotlin
 `*Bridge.kt` that builds them, and what `desktop-ui/src` reads. Port the Kotlin `dispatch` branch for your methods
 literally. Not done by the foundation (the owning area must do it inside its handlers/emitters): Kids
 filtering (`KidsBridge.authorize/sanitizeReply/sanitizeTopic`), the Plex art proxy rewriting of results/events, the Home event coalescing, and cancelling a

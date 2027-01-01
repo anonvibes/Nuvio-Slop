@@ -3,7 +3,7 @@ import Ajv2020 from 'ajv/dist/2020.js';
 import standaloneCode from 'ajv/dist/standalone/index.js';
 
 // Compile at build time: the webview CSP intentionally prohibits dynamic evaluation.
-const schema = JSON.parse(await readFile(new URL('../../desktop-bridge/contract/schema.json', import.meta.url), 'utf8'));
+const schema = JSON.parse(await readFile(new URL('../../contract/schema.json', import.meta.url), 'utf8'));
 const ajv = new Ajv2020({ allErrors: true, strict: false, code: { source: true, esm: true } });
 ajv.addSchema(schema);
 const definitions = Object.fromEntries(Object.keys(schema.$defs).map(name => [name, `${schema.$id}#/$defs/${name}`]));

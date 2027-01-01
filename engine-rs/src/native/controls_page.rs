@@ -8,14 +8,14 @@ use sha2::{Digest, Sha256};
 
 macro_rules! player_ui {
     ($name:literal) => {
-        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../composeApp/src/desktopMain/resources/player-ui/", $name))
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../player/ui/", $name))
             as &[u8]
     };
 }
 
 macro_rules! font {
     ($name:literal) => {
-        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../composeApp/src/commonMain/composeResources/font/", $name))
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../player/fonts/", $name))
             as &[u8]
     };
 }
