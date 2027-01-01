@@ -1,0 +1,934 @@
+namespace nuvio.player_runtime
+
+// Port of session_tracks.rs: audio and subtitle track selection. The state lives here; the player is reached
+// through the `Player` service. What must be saved or recomputed is answered to the caller.
+
+/// After loading, a choice that has not landed is no longer waited for.
+pub const STARTUP_SELECTION_BUDGET_MS: i64 = 3000
+/// And nothing is waited for longer than this, whatever the player reports.
+pub const STARTUP_HOLD_LIMIT_MS: i64 = 30000
+
+/// Per-source track state.
+pub struct TrackState {
+    pub audio_tracks: Vec<nuvio.player_settings.AudioTrack> = []
+    pub subtitle_tracks: Vec<nuvio.player_settings.SubtitleTrack> = []
+    pub selected_audio_index: i32 = -1i32
+    pub selected_subtitle_index: i32 = -1i32
+    pub selected_addon_id: Option<str> = .None
+    pub use_custom_subtitles: bool = false
+    pub preference_restore_applied: bool = false
+    pub preferred_audio_applied: bool = false
+    /// The languages and tracks last handed to the player.
+    pub applied_audio_languages: Option<Vec<str>> = .None
+    pub applied_audio_tracks: Vec<nuvio.player_settings.AudioTrack> = []
+    pub user_explicit_audio: bool = false
+    pub preferred_subtitle_applied: bool = false
+    pub user_explicit_subtitle: bool = false
+    pub has_scanned_text_tracks: bool = false
+    pub applied_style: Option<nuvio.player_settings.SubtitleStyleState> = .None
+    pub fetched_subtitle_key: Option<str> = .None
+    pub cues: CueState = CueState {}
+    pub font_import_failed: bool = false
+    pub server_audio_preference_key: Option<str> = .None
+    /// The one startup auto sync run of this source was taken.
+    pub startup_sync_claimed: bool = false
+}
+
+/// `resetTrackSelectionState`
+pub fn TrackState.reset(mut t: TrackState) {
+    let kept: Option<str> = t.server_audio_preference_key.clone()
+    t = TrackState { server_audio_preference_key: move kept }
+}
+
+/// Everything around the tracks that the selection rules read.
+pub struct TrackContext {
+    pub settings: nuvio.player_settings.PlayerSettingsUiState
+    /// `preferred_audio_targets` of this title.
+    pub audio_targets: Vec<str> = []
+    pub device_languages: Vec<str> = []
+    /// `addonSubtitles`: merged, and the visible ones (before the selected one is added).
+    pub addons: Vec<nuvio.player_settings.AddonSubtitle> = []
+    pub addons_loading: bool = false
+    /// The add-on fetch key, none for a download that plays its saved files.
+    pub addon_fetch_key: Option<str> = .None
+    /// The saved choice of this title.
+    pub preference: Option<nuvio.player_settings.PersistedPlayerTrackPreference> = .None
+    /// "video|season|episode" of what plays.
+    pub item_id: str = ""
+    /// A download playing its saved subtitle files.
+    pub local_download: bool = false
+    pub is_loading: bool = false
+    /// `preferred_subtitle_auto_sync_on_start` may still claim its run for this source.
+    pub auto_sync_available: bool = true
+}
+
+/// The preference item of a saved add-on subtitle choice.
+pub fn subtitle_preference_item_id(session: nuvio.watch.WatchProgressPlaybackSession) -> str {
+    "${session.video_id}|${session.season_number ?? -1i32}|${session.episode_number ?? -1i32}"
+}
+
+/// The user turned subtitles off, so a stale "selected" flag of the player must not bring one back.
+pub fn TrackState.explicitly_off(t: TrackState) -> bool {
+    t.user_explicit_subtitle && t.selected_subtitle_index < 0i32 && t.selected_addon_id.is_none()
+        && !t.use_custom_subtitles
+}
+
+pub fn TrackState.select_addon(mut t: TrackState, selection_key: str) {
+    t.selected_addon_id = .Some(selection_key.clone())
+    t.selected_subtitle_index = -1i32
+    t.use_custom_subtitles = true
+}
+
+pub fn TrackState.select_internal(mut t: TrackState, index: i32) {
+    t.selected_subtitle_index = index
+    t.selected_addon_id = .None
+    t.use_custom_subtitles = false
+}
+
+pub fn TrackState.clear_selection(mut t: TrackState) { t.select_internal(-1i32) }
+
+pub fn TrackState.settled(t: TrackState) -> bool {
+    t.preference_restore_applied && t.preferred_audio_applied && t.preferred_subtitle_applied
+}
+
+/// Whether playback held for its first choice starts now: the choices are made, or are not coming.
+/// `loaded_for_ms` is how long the source has been loaded, `waited_ms` how long it has been held.
+pub fn TrackState.startup_hold_over(t: TrackState, hold: StartupHold, loaded_for_ms: Option<i64>, waited_ms: i64) -> bool {
+    let chosen = (!hold.audio || t.preferred_audio_applied) && (!hold.subtitle || t.preferred_subtitle_applied)
+    let given_up = (loaded_for_ms ?? 0i64) >= STARTUP_SELECTION_BUDGET_MS || waited_ms >= STARTUP_HOLD_LIMIT_MS
+    chosen || given_up
+}
+
+fn copy_subtitle_tracks(items: [nuvio.player_settings.SubtitleTrack]) -> Vec<nuvio.player_settings.SubtitleTrack> {
+    let out: Vec<nuvio.player_settings.SubtitleTrack> = []
+    for i in 0..items.len() { out.push(items[i].clone()) }
+    out
+}
+
+fn copy_audio_tracks(items: [nuvio.player_settings.AudioTrack]) -> Vec<nuvio.player_settings.AudioTrack> {
+    let out: Vec<nuvio.player_settings.AudioTrack> = []
+    for i in 0..items.len() { out.push(items[i].clone()) }
+    out
+}
+
+fn same_audio(a: [nuvio.player_settings.AudioTrack], b: [nuvio.player_settings.AudioTrack]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+fn same_subtitles(a: [nuvio.player_settings.SubtitleTrack], b: [nuvio.player_settings.SubtitleTrack]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+fn subtitle_track_at(tracks: [nuvio.player_settings.SubtitleTrack], index: i32)
+    -> Option<nuvio.player_settings.SubtitleTrack> {
+    for i in 0..tracks.len() {
+        if tracks[i].index == index { return .Some(tracks[i].clone()) }
+    }
+    .None
+}
+
+fn audio_track_at(tracks: [nuvio.player_settings.AudioTrack], index: i32) -> Option<nuvio.player_settings.AudioTrack> {
+    for i in 0..tracks.len() {
+        if tracks[i].index == index { return .Some(tracks[i].clone()) }
+    }
+    .None
+}
+
+/// `refreshAudioTracksIfChanged`: an audio preference still to land, or new tracks.
+pub fn TrackState.audio_tracks_need_refresh(t: TrackState) -> bool needs { Player } {
+    !t.preferred_audio_applied || t.tracks_changed()
+}
+
+pub fn TrackState.tracks_changed(t: TrackState) -> bool needs { Player } {
+    let audio = Player.audio_tracks()
+    let subtitles = Player.subtitle_tracks()
+    !same_audio(audio, t.audio_tracks)
+        || nuvio.player_settings.subtitle_tracks_structure_key(subtitles)
+            != nuvio.player_settings.subtitle_tracks_structure_key(t.subtitle_tracks)
+        || (!t.use_custom_subtitles && !same_subtitles(subtitles, t.subtitle_tracks))
+}
+
+/// Reads the player's tracks and makes the saved, preferred and automatic choices. The caller applies the
+/// subtitle style and rebuilds the panel afterwards.
+pub fn TrackState.refresh(mut t: TrackState, ctx: TrackContext) needs { Player } {
+    let audio = Player.audio_tracks()
+    let subtitles = Player.subtitle_tracks()
+    let previous_audio = t.selected_audio_index
+    for i in 0..audio.len() {
+        if audio[i].is_selected {
+            t.selected_audio_index = audio[i].index
+            break
+        }
+    }
+    let explicitly_off = t.explicitly_off()
+    for i in 0..subtitles.len() {
+        if subtitles[i].is_selected {
+            if !t.use_custom_subtitles && !explicitly_off { t.selected_subtitle_index = subtitles[i].index }
+            break
+        }
+    }
+    t.audio_tracks = move audio
+    t.subtitle_tracks = move subtitles
+    if !ctx.is_loading { t.has_scanned_text_tracks = true }
+    if t.selected_audio_index != previous_audio && !t.user_explicit_subtitle { t.preferred_subtitle_applied = false }
+    let preference_ready = t.restore_persisted_preference(ctx)
+    t.apply_preferred_audio(ctx.audio_targets)
+    let audio_ready = t.preferred_audio_applied || t.audio_tracks.is_empty()
+    if preference_ready && audio_ready { t.auto_select_subtitle(ctx) }
+}
+
+pub fn TrackState.apply_preferred_audio(mut t: TrackState, targets: [str]) needs { Player } {
+    if t.user_explicit_audio { return }
+    let tracks = copy_audio_tracks(t.audio_tracks)
+    for i in 0..tracks.len() { tracks[i].is_selected = false }
+    let changed = match t.applied_audio_languages {
+        .Some(applied) => applied != targets.to_vec() || !same_audio(t.applied_audio_tracks, tracks),
+        .None => true,
+    }
+    if changed { Player.apply_audio_language_preferences(targets) }
+    t.preferred_audio_applied = !changed
+    t.applied_audio_languages = .Some(targets.to_vec())
+    t.applied_audio_tracks = move tracks
+}
+
+fn blank(value: Option<str>) -> bool {
+    if value is .Some(v) { return nuvio.content.is_blank(v) }
+    true
+}
+
+fn addon_list_has_url(addons: [nuvio.player_settings.AddonSubtitle], url: str) -> bool {
+    for i in 0..addons.len() {
+        if addons[i].url == url { return true }
+    }
+    false
+}
+
+/// `restorePersistedTrackPreferenceIfNeeded`; false while it must still wait.
+pub fn TrackState.restore_persisted_preference(mut t: TrackState, ctx: TrackContext) -> bool needs { Player } {
+    if t.preference_restore_applied { return true }
+    let .Some(preference) = ctx.preference else {
+        t.preference_restore_applied = true
+        return true
+    }
+    let had_audio = !t.audio_tracks.is_empty()
+    if had_audio {
+        let index = nuvio.player_settings.find_persisted_audio_track_index(t.audio_tracks, preference)
+        if index >= 0i32 {
+            Player.select_audio_track(index)
+            t.selected_audio_index = index
+            t.user_explicit_audio = true
+            t.preferred_audio_applied = true
+        }
+    }
+    let kind: str = preference.subtitle_type.clone() ?? ""
+    if kind == nuvio.player_settings.SUBTITLE_SELECTION_DISABLED {
+        Player.select_subtitle_track(-1i32)
+        t.clear_selection()
+        t.preferred_subtitle_applied = true
+        t.user_explicit_subtitle = true
+    } else if kind == nuvio.player_settings.SUBTITLE_SELECTION_INTERNAL {
+        if !t.subtitle_tracks.is_empty() {
+            let index = nuvio.player_settings.find_persisted_subtitle_track_index(t.subtitle_tracks, preference)
+            if index >= 0i32 {
+                if t.use_custom_subtitles {
+                    Player.clear_external_subtitle_and_select(index)
+                } else {
+                    Player.select_subtitle_track(index)
+                }
+                t.select_internal(index)
+                t.preferred_subtitle_applied = true
+                t.user_explicit_subtitle = true
+            }
+        }
+    } else if kind == nuvio.player_settings.SUBTITLE_SELECTION_ADDON && !t.user_explicit_subtitle {
+        if !t.restore_addon_subtitle(ctx, preference) { return false }
+    }
+    t.preference_restore_applied = had_audio
+        || (blank(preference.audio_track_id) && blank(preference.audio_language) && blank(preference.audio_name))
+    true
+}
+
+fn TrackState.restore_addon_subtitle(mut t: TrackState, ctx: TrackContext,
+    preference: nuvio.player_settings.PersistedPlayerTrackPreference) -> bool needs { Player } {
+    let stored: str = nuvio.content.uni_trim(preference.addon_subtitle_item_id.clone() ?? "")
+    let belongs = stored.is_empty() || stored == ctx.item_id
+    // A download plays its saved files, and a saved file may be gone once its download is removed.
+    let url: Option<str> = .None
+    if nuvio.player_settings.persisted_addon_subtitle_url_for_item(preference, ctx.item_id) is .Some(saved) {
+        let local = ctx.local_download || nuvio.player_settings.is_local_subtitle_uri(saved)
+        if !local || addon_list_has_url(ctx.addons, saved) { url = .Some(saved.clone()) }
+    }
+    if !belongs {
+        t.clear_selection()
+        return true
+    }
+    if url is .Some(found) {
+        t.select_addon(preference.addon_subtitle_id.clone() ?? found.clone())
+        t.preferred_subtitle_applied = true
+        t.user_explicit_subtitle = true
+        if !t.auto_sync_restored(ctx, found) { Player.set_subtitle_uri(found) }
+        return true
+    }
+    if !ctx.local_download && ctx.addon_fetch_key.is_some() && t.fetched_subtitle_key != ctx.addon_fetch_key {
+        return false
+    }
+    let subtitle = nuvio.player_settings.find_persisted_addon_subtitle(ctx.addons, preference)
+    let while_loading = false
+    if subtitle is .Some(s) {
+        let same_url = preference.addon_subtitle_url == .Some(s.url.clone())
+        let same_addon = match preference.addon_subtitle_addon_name {
+            .Some(name) => nuvio.content.is_blank(name)
+                || std.text.eq_ignore_ascii_case(s.addon_name.clone() ?? "", name),
+            .None => true,
+        }
+        while_loading = same_url || same_addon
+    }
+    if ctx.addons_loading && !while_loading { return false }
+    match subtitle {
+        .Some(s) => {
+            t.select_addon(nuvio.player_settings.addon_selection_key(s))
+            t.preferred_subtitle_applied = true
+            t.user_explicit_subtitle = true
+            Player.set_subtitle_uri(s.url)
+        },
+        .None => t.clear_selection(),
+    }
+    true
+}
+
+/// `maybeAutoSyncRestoredSubtitleAtStart`
+fn TrackState.auto_sync_restored(mut t: TrackState, ctx: TrackContext, url: str) -> bool needs { Player } {
+    if !ctx.auto_sync_available || t.startup_sync_claimed { return false }
+    t.startup_sync_claimed = true
+    Player.set_subtitle_uri_with_restored_auto_sync(url)
+    true
+}
+
+/// `maybeAutoSyncPreferredSubtitleAtStart`
+fn TrackState.auto_sync_preferred(mut t: TrackState, ctx: TrackContext, url: str) -> bool needs { Player } {
+    if !preferred_subtitle_allows_auto_sync(ctx.settings.preferred_subtitle_language, t.user_explicit_subtitle) {
+        return false
+    }
+    if !ctx.auto_sync_available || t.startup_sync_claimed { return false }
+    t.startup_sync_claimed = true
+    Player.set_subtitle_uri_with_auto_sync(url)
+    true
+}
+
+fn TrackState.disable_automatic_subtitle(mut t: TrackState) needs { Player } {
+    let selected = t.selected_subtitle_index != -1i32
+    for i in 0..t.subtitle_tracks.len() {
+        if t.subtitle_tracks[i].is_selected { selected = true }
+    }
+    if selected { Player.select_subtitle_track(-1i32) }
+    t.clear_selection()
+}
+
+/// Takes an add-on subtitle as the automatic pick, synced first when that applies.
+fn TrackState.use_preferred_addon(mut t: TrackState, ctx: TrackContext, subtitle: nuvio.player_settings.AddonSubtitle)
+    needs { Player } {
+    t.preferred_subtitle_applied = true
+    t.select_addon(nuvio.player_settings.addon_selection_key(subtitle))
+    if !t.auto_sync_preferred(ctx, subtitle.url) { Player.set_subtitle_uri(subtitle.url) }
+}
+
+fn addon_in_language(addons: [nuvio.player_settings.AddonSubtitle], target: str, skip_forced: bool)
+    -> Option<nuvio.player_settings.AddonSubtitle> {
+    for i in 0..addons.len() {
+        if skip_forced && nuvio.player_settings.addon_subtitle_is_forced(addons[i]) { continue }
+        if nuvio.player_settings.matches_language_code(.Some(addons[i].language.clone()), target) {
+            return .Some(addons[i].clone())
+        }
+    }
+    .None
+}
+
+/// `tryAutoSelectPreferredSubtitleFromAvailableTracks`
+pub fn TrackState.auto_select_subtitle(mut t: TrackState, ctx: TrackContext) needs { Player } {
+    if t.user_explicit_subtitle { return }
+    let preferred: str = nuvio.player_settings.normalize_language_code(
+        .Some(ctx.settings.preferred_subtitle_language.clone())) ?? ""
+    let none_or_forced = preferred == nuvio.player_settings.SUBTITLE_LANGUAGE_NONE
+        || preferred == nuvio.player_settings.SUBTITLE_LANGUAGE_FORCED
+    let preferred_targets: Vec<str> = []
+    if !none_or_forced {
+        preferred_targets = nuvio.player_settings.resolve_preferred_subtitle_language_targets(
+            ctx.settings.preferred_subtitle_language, ctx.settings.secondary_preferred_subtitle_language.clone(),
+            ctx.device_languages)
+    }
+    let use_forced = ctx.settings.subtitle_style.use_forced_subtitles
+    let audio = audio_track_at(t.audio_tracks, t.selected_audio_index)
+    if audio.is_none() {
+        for i in 0..t.audio_tracks.len() {
+            if t.audio_tracks[i].is_selected {
+                audio = .Some(t.audio_tracks[i].clone())
+                break
+            }
+        }
+    }
+    let selected_index = t.selected_subtitle_index
+    let had_addon = t.selected_addon_id.is_some()
+    let selected_addon = nuvio.player_settings.find_selected_addon(ctx.addons, t.selected_addon_id.clone())
+
+    if t.preferred_subtitle_applied {
+        let .Some(target) = preferred_targets.get_cloned(0) else { return }
+        let current: Option<str> = .None
+        if selected_addon is .Some(addon) {
+            current = .Some(addon.language.clone())
+        } else if selected_index >= 0i32 {
+            if subtitle_track_at(t.subtitle_tracks, selected_index) is .Some(track) { current = track.language.clone() }
+        }
+        if current is .Some(l) {
+            if nuvio.player_settings.matches_language_code(.Some(l.clone()), target) { return }
+        }
+        let better = addon_in_language(ctx.addons, target, false).is_some()
+        for i in 0..t.subtitle_tracks.len() {
+            if nuvio.player_settings.subtitle_track_matches_language(t.subtitle_tracks[i], target) { better = true }
+        }
+        if !better { return }
+    }
+
+    let planned = nuvio.player_settings.resolve_subtitle_auto_selection_plan(audio.clone(), ctx.audio_targets,
+        preferred_targets, use_forced)
+    let .Some(plan) = planned else {
+        t.disable_automatic_subtitle()
+        return
+    }
+    let .Some(first_target) = plan.targets.get_cloned(0) else {
+        t.disable_automatic_subtitle()
+        t.preferred_subtitle_applied = true
+        return
+    }
+
+    let internal = nuvio.player_settings.find_preferred_subtitle_track_index(t.subtitle_tracks, plan.targets,
+        plan.mode, audio.clone())
+    if internal >= 0i32 && t.has_scanned_text_tracks {
+        let place = internal.to_u64()
+        if place >= t.subtitle_tracks.len() { return }
+        let variant = nuvio.player_settings.detect_track_language_variant(t.subtitle_tracks[place].language.clone(),
+            .Some(t.subtitle_tracks[place].label.clone()), .Some(t.subtitle_tracks[place].id.clone()))
+        for i in 0..plan.targets.len() {
+            if variant == nuvio.player_settings.match_normalize_language_code(plan.targets[i])
+                || nuvio.player_settings.matches_language_code(.Some(variant.clone()), plan.targets[i]) {
+                if i > 0 {
+                    if ctx.addons_loading { return }
+                    if addon_in_language(ctx.addons, first_target, false) is .Some(addon) {
+                        t.use_preferred_addon(ctx, addon)
+                        return
+                    }
+                }
+                break
+            }
+        }
+        t.preferred_subtitle_applied = true
+        if selected_index != internal || had_addon {
+            if t.use_custom_subtitles {
+                Player.clear_external_subtitle_and_select(internal)
+            } else {
+                Player.select_subtitle_track(internal)
+            }
+            t.select_internal(internal)
+        }
+        return
+    }
+
+    if plan.mode == nuvio.player_settings.SubtitleAutoSelectionMode.ForcedOnly {
+        if !t.has_scanned_text_tracks { return }
+        if ctx.addons_loading {
+            // The player may auto-select another language's forced track; keep only the wanted one.
+            if subtitle_track_at(t.subtitle_tracks, selected_index) is .Some(current) {
+                if !(current.is_forced && nuvio.player_settings.subtitle_track_matches_language(current, first_target)) {
+                    t.disable_automatic_subtitle()
+                }
+            }
+            return
+        }
+        t.preferred_subtitle_applied = true
+        if audio is .Some(spoken) {
+            for i in 0..ctx.addons.len() {
+                if nuvio.player_settings.addon_subtitle_is_forced(ctx.addons[i])
+                    && nuvio.player_settings.addon_subtitle_matches_language(ctx.addons[i], first_target)
+                    && nuvio.player_settings.addon_subtitle_matches_selected_audio_language(ctx.addons[i], spoken) {
+                    t.select_addon(nuvio.player_settings.addon_selection_key(ctx.addons[i]))
+                    Player.set_subtitle_uri(ctx.addons[i].url)
+                    return
+                }
+            }
+        }
+        t.disable_automatic_subtitle()
+        return
+    }
+
+    if selected_addon is .Some(addon) {
+        if (!use_forced || !nuvio.player_settings.addon_subtitle_is_forced(addon))
+            && nuvio.player_settings.matches_language_code(.Some(addon.language.clone()), first_target) {
+            t.preferred_subtitle_applied = true
+            let _ = t.auto_sync_preferred(ctx, addon.url)
+            return
+        }
+    }
+
+    if !t.has_scanned_text_tracks || ctx.is_loading { return }
+    if !ctx.addons_loading {
+        for i in 0..plan.targets.len() {
+            if addon_in_language(ctx.addons, plan.targets[i], use_forced) is .Some(addon) {
+                t.use_preferred_addon(ctx, addon)
+                return
+            }
+        }
+    }
+    if !t.preferred_subtitle_applied {
+        t.disable_automatic_subtitle()
+        // Slower add-ons may still return a match, so only finish once loading is done.
+        t.preferred_subtitle_applied = !ctx.addons_loading
+    }
+}
+
+/// `isAssSubtitleStyleActive`
+pub fn TrackState.is_ass_style_active(t: TrackState, addons: [nuvio.player_settings.AddonSubtitle]) -> bool
+    needs { Player } {
+    if !Player.renders_ass_natively() { return false }
+    if t.use_custom_subtitles {
+        let .Some(addon) = nuvio.player_settings.find_selected_addon(addons, t.selected_addon_id.clone()) else {
+            return false
+        }
+        return nuvio.player_settings.addon_format_badge(addon) == .Some(nuvio.player_settings.SubtitleFormatBadge.Ass)
+    }
+    if t.selected_subtitle_index < 0i32 { return false }
+    let .Some(track) = subtitle_track_at(t.subtitle_tracks, t.selected_subtitle_index) else { return false }
+    track.format_badge == .Some(nuvio.player_settings.SubtitleFormatBadge.Ass)
+}
+
+/// The effect that applies the style whenever the style or the selected subtitle changes, and keeps the
+/// panel's copy of it. `force` re-sends an unchanged style (a new file).
+pub fn TrackState.apply_style(mut t: TrackState, mut c: ControlFields, ctx: TrackContext, force: bool) needs { Player } {
+    let ass = t.is_ass_style_active(ctx.addons)
+    let style = if ass { ctx.settings.ass_subtitle_style.clone() } else { ctx.settings.subtitle_style.clone() }
+    c.set("subtitleStyle", subtitle_style_json(style))
+    c.set_bool("showCustomSubtitleStyleToggle", ass)
+    c.set_bool("customSubtitleStylingEnabled", ass && style.appearance.customize_ass)
+    if !force {
+        if t.applied_style is .Some(applied) {
+            if applied == style { return }
+        }
+    }
+    Player.apply_subtitle_style(style.clone())
+    t.applied_style = .Some(move style)
+}
+
+// ---- controls events -------------------------------------------------------------------------
+
+/// What a track event leaves the caller to do.
+pub struct TrackOutcome {
+    /// The choice to save for the title.
+    pub preference: Option<nuvio.player_settings.PersistedPlayerTrackPreference> = .None
+    /// The subtitle delay to save for the video.
+    pub delay_ms: Option<i32> = .None
+    /// Republish the sync lines, apply the style and rebuild the panel.
+    pub selection_changed: bool = false
+}
+
+fn saved_or_new(ctx: TrackContext) -> nuvio.player_settings.PersistedPlayerTrackPreference {
+    if ctx.preference is .Some(p) { return p.clone() }
+    nuvio.player_settings.PersistedPlayerTrackPreference {}
+}
+
+pub fn audio_preference(current: nuvio.player_settings.PersistedPlayerTrackPreference,
+    track: Option<nuvio.player_settings.AudioTrack>) -> nuvio.player_settings.PersistedPlayerTrackPreference {
+    let next = current.clone()
+    next.audio_language = .None
+    next.audio_name = .None
+    next.audio_track_id = .None
+    if track is .Some(a) {
+        next.audio_language = a.language.clone()
+        next.audio_name = .Some(a.label.clone())
+        next.audio_track_id = .Some(a.id.clone())
+    }
+    next
+}
+
+pub fn internal_subtitle_preference(current: nuvio.player_settings.PersistedPlayerTrackPreference,
+    track: Option<nuvio.player_settings.SubtitleTrack>) -> nuvio.player_settings.PersistedPlayerTrackPreference {
+    let next = current.clone()
+    next.subtitle_type = .Some(nuvio.player_settings.SUBTITLE_SELECTION_DISABLED.clone())
+    next.subtitle_language = .None
+    next.subtitle_name = .None
+    next.subtitle_track_id = .None
+    next.subtitle_is_forced = .None
+    next.addon_subtitle_id = .None
+    next.addon_subtitle_url = .None
+    next.addon_subtitle_item_id = .None
+    next.addon_subtitle_addon_name = .None
+    if track is .Some(s) {
+        next.subtitle_type = .Some(nuvio.player_settings.SUBTITLE_SELECTION_INTERNAL.clone())
+        next.subtitle_language = s.language.clone()
+        next.subtitle_name = .Some(s.label.clone())
+        next.subtitle_track_id = .Some(s.id.clone())
+        next.subtitle_is_forced = .Some(s.is_forced)
+    }
+    next
+}
+
+pub fn addon_subtitle_preference(current: nuvio.player_settings.PersistedPlayerTrackPreference,
+    subtitle: nuvio.player_settings.AddonSubtitle, item_id: str) -> nuvio.player_settings.PersistedPlayerTrackPreference {
+    let next = current.clone()
+    next.subtitle_type = .Some(nuvio.player_settings.SUBTITLE_SELECTION_ADDON.clone())
+    next.subtitle_language = .Some(subtitle.language.clone())
+    next.subtitle_name = .Some(subtitle.display.clone())
+    next.subtitle_track_id = .None
+    next.addon_subtitle_id = .Some(subtitle.id.clone())
+    next.addon_subtitle_url = .Some(subtitle.url.clone())
+    next.addon_subtitle_item_id = .Some(item_id.clone())
+    next.addon_subtitle_addon_name = subtitle.addon_name.clone()
+    next.subtitle_is_forced = .None
+    next
+}
+
+/// `setSubtitleDelay`: answers the delay to save for the video.
+pub fn set_subtitle_delay(mut c: ControlFields, delay_ms: i32) -> i32 needs { Player } {
+    Player.cancel_for_manual_subtitle_delay()
+    let clamped = clamp_subtitle_delay(delay_ms.to_i64())
+    c.set_int("subtitleDelayMs", clamped.to_i64())
+    Player.set_subtitle_delay_ms(clamped)
+    clamped
+}
+
+/// The track and delay cases of `handlePlayerControlsAction`; none when `kind` is not one of them.
+/// `visible` is `visible_addon_subtitles`.
+pub fn TrackState.handle_control(mut t: TrackState, kind: str, value: f64, ctx: TrackContext,
+    visible: [nuvio.player_settings.AddonSubtitle], mut c: ControlFields) -> Option<TrackOutcome> needs { Player } {
+    match kind {
+        "selectAudioTrack" => {
+            // The page sends the track id; map it back to the logical index.
+            let requested_id = control_amount(value)
+            let tracks = Player.audio_tracks()
+            let index = requested_id
+            let by_id = false
+            for i in 0..tracks.len() {
+                if tracks[i].id == "$requested_id" {
+                    index = tracks[i].index
+                    by_id = true
+                    break
+                }
+            }
+            if !by_id {
+                if audio_track_at(tracks, requested_id) is .Some(found) { index = found.index }
+            }
+            t.selected_audio_index = index
+            t.user_explicit_audio = true
+            t.preferred_audio_applied = true
+            let saved = audio_preference(saved_or_new(ctx), audio_track_at(tracks, index))
+            Player.select_audio_track(index)
+            .Some(TrackOutcome { preference: .Some(move saved) })
+        },
+        "selectBuiltInSubtitleTrack" => {
+            // A negative index turns subtitles off.
+            let index = control_amount(value)
+            let tracks = Player.subtitle_tracks()
+            let was_custom = t.use_custom_subtitles
+            t.user_explicit_subtitle = true
+            t.preferred_subtitle_applied = true
+            if !tracks.is_empty() { t.subtitle_tracks = copy_subtitle_tracks(tracks) }
+            t.select_internal(index)
+            let saved = internal_subtitle_preference(saved_or_new(ctx), subtitle_track_at(tracks, index))
+            if was_custom { Player.clear_external_subtitle_and_select(index) } else { Player.select_subtitle_track(index) }
+            t.cues = CueState {}
+            .Some(TrackOutcome { preference: .Some(move saved), selection_changed: true })
+        },
+        "selectAddonSubtitle" => {
+            // The row of the visible add-on subtitle list.
+            let row = control_amount(value)
+            if row < 0i32 || row.to_u64() >= visible.len() { return .Some(TrackOutcome {}) }
+            let at = row.to_u64()
+            t.user_explicit_subtitle = true
+            t.preferred_subtitle_applied = true
+            t.select_addon(nuvio.player_settings.addon_selection_key(visible[at]))
+            let saved = addon_subtitle_preference(saved_or_new(ctx), visible[at], ctx.item_id)
+            Player.set_subtitle_uri_with_selected_auto_sync(visible[at].url)
+            t.cues = CueState {}
+            .Some(TrackOutcome { preference: .Some(move saved), selection_changed: true })
+        },
+        "subtitleVisibility" => {
+            Player.set_subtitle_visible(value != 0.0)
+            .Some(TrackOutcome {})
+        },
+        "subtitleDelayDelta" => {
+            let sum: i64 = c.int("subtitleDelayMs") + control_amount(value).to_i64()
+            let delay = set_subtitle_delay(mut c, clamp_subtitle_delay(sum))
+            .Some(TrackOutcome { delay_ms: .Some(delay) })
+        },
+        "subtitleDelayReset" => {
+            let delay = set_subtitle_delay(mut c, 0i32)
+            .Some(TrackOutcome { delay_ms: .Some(delay) })
+        },
+        _ => .None,
+    }
+}
+
+/// The listener of an auto sync run that put a synced subtitle on the player. Answers the preference to
+/// save (when the user had picked it) and the delay to save.
+pub fn TrackState.on_auto_sync_applied(mut t: TrackState, url: str, delay_ms: i32, ctx: TrackContext,
+    mut c: ControlFields) -> TrackOutcome {
+    let applied: Option<nuvio.player_settings.AddonSubtitle> = .None
+    for i in 0..ctx.addons.len() {
+        if ctx.addons[i].url == url {
+            applied = .Some(ctx.addons[i].clone())
+            break
+        }
+    }
+    let key: str = url.clone()
+    if applied is .Some(s) { key = nuvio.player_settings.addon_selection_key(s) }
+    t.select_addon(key)
+    let saved: Option<nuvio.player_settings.PersistedPlayerTrackPreference> = .None
+    if applied is .Some(s) {
+        if t.user_explicit_subtitle { saved = .Some(addon_subtitle_preference(saved_or_new(ctx), s, ctx.item_id)) }
+    }
+    let delay = clamp_subtitle_delay(delay_ms.to_i64())
+    c.set_int("subtitleDelayMs", delay.to_i64())
+    TrackOutcome { preference: move saved, delay_ms: .Some(delay), selection_changed: true }
+}
+
+/// `applyPreferredServerAudioTrack`: a transcoding server sends one audio track, so the preferred one is
+/// asked for once per source. Answers the server track to restart the stream with.
+pub fn TrackState.server_audio_switch(mut t: TrackState, source_key: str,
+    server_tracks: [nuvio.player_settings.AudioTrack], ctx: TrackContext) -> Option<i32> {
+    if server_tracks.is_empty() { return .None }
+    if t.user_explicit_audio || t.server_audio_preference_key == .Some(source_key.clone()) { return .None }
+    t.server_audio_preference_key = .Some(source_key.clone())
+    let .Some(index) = preferred_server_audio_index(server_tracks, ctx.preference.clone(), ctx.audio_targets) else {
+        return .None
+    }
+    for i in 0..server_tracks.len() {
+        if server_tracks[i].is_selected && server_tracks[i].index == index { return .None }
+    }
+    .Some(index)
+}
+
+/// Kotlin `preferredServerAudioIndex`: the track remembered for the title, else the first preferred
+/// language. None keeps the server's own choice.
+pub fn preferred_server_audio_index(tracks: [nuvio.player_settings.AudioTrack],
+    preference: Option<nuvio.player_settings.PersistedPlayerTrackPreference>, targets: [str]) -> Option<i32> {
+    if preference is .Some(p) {
+        let index = nuvio.player_settings.find_persisted_audio_track_index(tracks, p)
+        if index >= 0i32 { return .Some(index) }
+    }
+    for i in 0..targets.len() {
+        for j in 0..tracks.len() {
+            if nuvio.player_settings.audio_track_matches_language(tracks[j], targets[i]) { return .Some(tracks[j].index) }
+        }
+    }
+    .None
+}
+
+// ---- the subtitle panel ----------------------------------------------------------------------
+
+/// `buildPlayerControlSubtitleSelection`. `visible` is `visible_addon_subtitles`; `sync_state` is the auto sync
+/// status of the subtitle at `sync_url`.
+pub fn publish_subtitle_panel(mut c: ControlFields, t: TrackState, ctx: TrackContext,
+    visible: [nuvio.player_settings.AddonSubtitle], sync_url: Option<str>,
+    sync_state: Option<nuvio.subsync_load.AutoSyncState>) {
+    let selected_addon = nuvio.player_settings.find_selected_addon(ctx.addons, t.selected_addon_id.clone())
+    let state: Option<nuvio.subsync_load.AutoSyncState> = .None
+    if selected_addon is .Some(a) {
+        if sync_url == .Some(a.url.clone()) { state = sync_state }
+    }
+    let explicitly_off = t.explicitly_off()
+    let selected_language = nuvio.player_settings.effective_subtitle_language_key(t.subtitle_tracks,
+        t.selected_subtitle_index, selected_addon.clone(), explicitly_off)
+    let selected_option: str = nuvio.player_settings.effective_subtitle_option_id(t.subtitle_tracks,
+        t.selected_subtitle_index, selected_addon.clone(), explicitly_off) ?? ""
+    let preferred: Vec<str> = []
+    let resolved = nuvio.player_settings.resolve_preferred_subtitle_language_targets(
+        ctx.settings.preferred_subtitle_language, ctx.settings.secondary_preferred_subtitle_language.clone(),
+        ctx.device_languages)
+    for i in 0..resolved.len() {
+        if resolved[i] != nuvio.player_settings.SUBTITLE_LANGUAGE_FORCED { preferred.push(resolved[i].clone()) }
+    }
+    let only_preferred = ctx.settings.subtitle_style.show_only_preferred_languages && !preferred.is_empty()
+    let items = nuvio.player_settings.build_subtitle_language_items(t.subtitle_tracks, visible, preferred,
+        only_preferred, selected_language)
+    let languages: Vec<str> = []
+    let options: Vec<str> = []
+    for i in 0..items.len() {
+        let key: str = items[i].key.clone()
+        let label: str = if key == nuvio.player_settings.SUBTITLE_OFF_LANGUAGE_KEY {
+            "None"
+        } else if key == nuvio.player_settings.SUBTITLE_UNKNOWN_LANGUAGE_KEY {
+            "Unknown"
+        } else {
+            nuvio.player_settings.language_label_for_code(.Some(key.clone()))
+        }
+        languages.push("{\"key\":${json_text(key)},\"label\":${json_text(label)},\"count\":${items[i].count},\"isSelected\":${json_bool(key == selected_language)}}")
+        let rows = nuvio.player_settings.build_subtitle_selection_options(key, t.subtitle_tracks, visible)
+        // Rows show only the language and the source; identical-looking rows are numbered.
+        let ordinals = nuvio.player_settings.subtitle_option_ordinals(rows)
+        for j in 0..rows.len() {
+            let id = rows[j].id()
+            let number = ""
+            if ordinals.lookup(id) is .Some(n) { number = " $n" }
+            options.push(option_json(rows[j], id, key, number, id == selected_option, visible, state))
+        }
+    }
+    let (state_name, state_label) = sync_state_texts(state)
+    c.set_array("subtitleLanguageItems", json_array(languages))
+    c.set_array("subtitleOptionItems", json_array(options))
+    c.set_text("selectedSubtitleLanguageKey", selected_language)
+    c.set_text("selectedSubtitleOptionId", selected_option)
+    c.set_text("subtitleSyncState", state_name)
+    c.set_text("subtitleSyncStateLabel", state_label)
+    c.set_bool("hasSelectedAddonSubtitle", selected_addon.is_some())
+    c.set_bool("isLoadingAddonSubtitles", ctx.addons_loading)
+}
+
+fn sync_state_texts(state: Option<nuvio.subsync_load.AutoSyncState>) -> (str, str) {
+    let .Some(s) = state else { return ("", "") }
+    match s {
+        .InProgress => ("in_progress", "In progress"),
+        .Synced => ("synced", "Synced"),
+        .NotNeeded => ("not_needed", "Not needed"),
+        .NoFit => ("no_fit", "May not match"),
+        .NoReference => ("no_reference", "No embedded subtitles"),
+        .NoAudio => ("no_audio", "Can't use this video's audio"),
+        .Failed => ("failed", "Failed"),
+    }
+}
+
+fn badge_label(badge: Option<nuvio.player_settings.SubtitleFormatBadge>) -> str {
+    if badge is .Some(b) { return b.label() }
+    ""
+}
+
+fn row_json(id: str, language_key: str, kind: str, index: i64, source: str, title: str, metadata: str,
+    selected: bool, auto_synced: bool, format: str) -> str {
+    let text = "{\"id\":${json_text(id)},\"languageKey\":${json_text(language_key)},\"kind\":\"$kind\",\"index\":$index"
+    text.push(",\"sourceLabel\":${json_text(source)},\"title\":${json_text(title)},\"metadata\":${json_text(metadata)}")
+    text.push(",\"isSelected\":${json_bool(selected)},\"isAutoSynced\":${json_bool(auto_synced)},\"formatLabel\":${json_text(format)}}")
+    text
+}
+
+fn option_json(option: nuvio.player_settings.SubtitleSelectionOption, id: str, language_key: str, number: str,
+    selected: bool, visible: [nuvio.player_settings.AddonSubtitle],
+    state: Option<nuvio.subsync_load.AutoSyncState>) -> str {
+    match option {
+        .BuiltIn(track) => {
+            let title: str = if nuvio.player_settings.language_label_res_for_code(track.language.clone()).is_some() {
+                nuvio.player_settings.language_label_for_code(track.language.clone())
+            } else {
+                nuvio.player_settings.localized_track_display_name(.Some(track.label.clone()), track.language.clone(),
+                    track.index)
+            }
+            let format: Option<nuvio.player_settings.SubtitleFormatBadge> = track.format_badge
+            if format.is_none() {
+                format = nuvio.player_settings.subtitle_format_badge_from_name([.Some(track.label.clone())])
+            }
+            let forced: str = if track.is_forced { "Forced" } else { "" }
+            row_json(id, language_key, "builtIn", track.index.to_i64(), "Built-in", "$title$number", forced,
+                selected, false, badge_label(format))
+        },
+        .Addon(subtitle) => {
+            let format = nuvio.player_settings.addon_format_badge(subtitle)
+            if format.is_none() {
+                format = nuvio.player_settings.subtitle_format_badge_from_name(
+                    [subtitle.title.clone(), subtitle.label.clone(), .Some(subtitle.display.clone())])
+            }
+            let index: i64 = 0i64
+            for i in 0..visible.len() {
+                if visible[i] == subtitle {
+                    index = i.to_i64()
+                    break
+                }
+            }
+            let title = nuvio.player_settings.language_label_for_code(.Some(subtitle.language.clone()))
+            let synced = selected && state == .Some(nuvio.subsync_load.AutoSyncState.Synced)
+            row_json(id, language_key, "addon", index, subtitle.addon_name.clone() ?? "Add-on", "$title$number", "",
+                selected, synced, badge_label(format))
+        },
+    }
+}
+
+// ---- while a source starts -------------------------------------------------------------------
+
+/// The memory of the 300 ms track scan of one source.
+pub struct TrackScan {
+    pub loaded_at_ms: Option<i64> = .None
+    pub last_scan_ms: i64 = 0i64
+    pub forced_settled: bool = false
+    pub last_addons: Vec<nuvio.player_settings.AddonSubtitle> = []
+    pub last_addons_loading: bool = false
+    pub last_language_key: Option<str> = .None
+}
+
+/// What one tick asks of the caller.
+pub struct TrackTick {
+    /// The add-on list changed: hand auto sync its candidates again.
+    pub publish_candidates: bool = false
+    /// The tracks were read again, or `apply_style` and the panel are due.
+    pub refresh_panel: bool = false
+}
+
+/// One round of the scan that runs while a source is open. `playback_loading` / `duration_ms` come from the
+/// snapshot; `sync_changed` says the auto sync status moved; `auto_sync_on_start` is the saved preference.
+pub fn TrackScan.tick(mut s: TrackScan, mut t: TrackState, mut c: ControlFields, ctx: TrackContext, now_ms: i64,
+    duration_ms: i64, sync_changed: bool, auto_sync_on_start: bool) -> TrackTick needs { Player } {
+    let changed = s.last_addons_loading != ctx.addons_loading || s.last_addons.len() != ctx.addons.len()
+    for i in 0..ctx.addons.len() {
+        if !changed && s.last_addons[i] != ctx.addons[i] { changed = true }
+    }
+    let out = TrackTick {}
+    let results = !ctx.addons_loading && !ctx.addons.is_empty()
+    if changed {
+        s.last_addons.clear()
+        for i in 0..ctx.addons.len() { s.last_addons.push(ctx.addons[i].clone()) }
+        s.last_addons_loading = ctx.addons_loading
+        out.publish_candidates = true
+        // Add-ons can finish after the first scan settled on no subtitle: the automatic pick is tried again
+        // for auto sync while nothing is selected.
+        if results && !ctx.is_loading && auto_sync_on_start && !t.user_explicit_subtitle
+            && t.selected_subtitle_index < 0i32 && t.selected_addon_id.is_none() {
+            t.preferred_subtitle_applied = false
+        }
+    }
+    let language_key = "${ctx.settings.preferred_subtitle_language}|${ctx.settings.secondary_preferred_subtitle_language.clone() ?? ""}|${ctx.settings.subtitle_style.use_forced_subtitles}"
+    let language_changed = match s.last_language_key {
+        .Some(old) => old != language_key,
+        .None => false,
+    }
+    s.last_language_key = .Some(move language_key)
+    if ctx.is_loading || (duration_ms <= 0i64 && s.loaded_at_ms.is_none()) {
+        out.refresh_panel = changed || sync_changed
+        return out
+    }
+    let loaded_at: i64 = s.loaded_at_ms ?? now_ms
+    s.loaded_at_ms = .Some(loaded_at)
+    let since_load = now_ms - loaded_at
+    if language_changed { t.preferred_subtitle_applied = false }
+    let explicit = t.user_explicit_subtitle
+    // Embedded tracks may only show up after playback started.
+    let discovery = since_load < 10000i64 && !explicit && now_ms - s.last_scan_ms >= 500i64
+    let retry = !s.forced_settled && !t.settled()
+    let arrived = changed && results && !explicit
+    if retry || discovery || arrived || language_changed || t.audio_tracks_need_refresh() {
+        s.last_scan_ms = now_ms
+        t.refresh(ctx)
+        t.apply_style(mut c, ctx, false)
+        out.refresh_panel = true
+    } else if changed || sync_changed {
+        t.apply_style(mut c, ctx, false)
+        out.refresh_panel = true
+    }
+    // Past the retry budget a selection that may never land stops being waited for.
+    if !s.forced_settled && since_load >= STARTUP_SELECTION_BUDGET_MS {
+        s.forced_settled = true
+        t.preferred_audio_applied = true
+        t.preferred_subtitle_applied = true
+    }
+    out
+}

@@ -1,0 +1,413 @@
+namespace nuvio.player_runtime
+
+// OriginalAudioPreferenceTest.kt, ForcedSubtitleAutoSelectionTest.kt, PlayerServerAudioTest.kt and
+// PlayerBuiltInSubtitleSelectionTest.kt, with a recording player. The device language is "en" and the
+// title's original language "ja".
+
+pub struct RecordedPlayer {
+    pub audio: Vec<nuvio.player_settings.AudioTrack> = []
+    pub subtitles: Vec<nuvio.player_settings.SubtitleTrack> = []
+    /// Each applied language preference, joined with commas.
+    pub preferences: Vec<str> = []
+    pub audio_selections: Vec<i32> = []
+    pub subtitle_selections: Vec<i32> = []
+    pub urls: Vec<str> = []
+}
+
+fn new_recorder() -> u64 { std.hot.box_new_shared(RecordedPlayer {}) }
+
+fn report_audio(mut r: RecordedPlayer, index: i32) {
+    for i in 0..r.audio.len() { r.audio[i].is_selected = r.audio[i].index == index }
+}
+
+fn report_subtitle(mut r: RecordedPlayer, index: i32) {
+    r.subtitle_selections.push(index)
+    for i in 0..r.subtitles.len() { r.subtitles[i].is_selected = r.subtitles[i].index == index }
+}
+
+fn audio_copy(items: [nuvio.player_settings.AudioTrack]) -> Vec<nuvio.player_settings.AudioTrack> {
+    let out: Vec<nuvio.player_settings.AudioTrack> = []
+    for i in 0..items.len() { out.push(items[i].clone()) }
+    out
+}
+
+fn subtitle_copy(items: [nuvio.player_settings.SubtitleTrack]) -> Vec<nuvio.player_settings.SubtitleTrack> {
+    let out: Vec<nuvio.player_settings.SubtitleTrack> = []
+    for i in 0..items.len() { out.push(items[i].clone()) }
+    out
+}
+
+pub layer Player.Recording(handle: u64): Player {
+    fn audio_tracks() -> Vec<nuvio.player_settings.AudioTrack> {
+        std.hot.try_with_box_mut<RecordedPlayer, Vec<nuvio.player_settings.AudioTrack>>(handle) { mut r =>
+            audio_copy(r.audio) } ?? []
+    }
+    fn subtitle_tracks() -> Vec<nuvio.player_settings.SubtitleTrack> {
+        std.hot.try_with_box_mut<RecordedPlayer, Vec<nuvio.player_settings.SubtitleTrack>>(handle) { mut r =>
+            subtitle_copy(r.subtitles) } ?? []
+    }
+    fn apply_audio_language_preferences(languages: [str]) {
+        let joined = std.text.join(languages.to_vec(), ",")
+        let _ = std.hot.try_with_box_mut<RecordedPlayer, ()>(handle) { mut r => r.preferences.push(joined.clone()) }
+    }
+    fn select_audio_track(index: i32) {
+        let _ = std.hot.try_with_box_mut<RecordedPlayer, ()>(handle) { mut r =>
+            r.audio_selections.push(index)
+            report_audio(mut r, index)
+        }
+    }
+    fn select_subtitle_track(index: i32) {
+        let _ = std.hot.try_with_box_mut<RecordedPlayer, ()>(handle) { mut r => report_subtitle(mut r, index) }
+    }
+    fn clear_external_subtitle_and_select(index: i32) {
+        let _ = std.hot.try_with_box_mut<RecordedPlayer, ()>(handle) { mut r => report_subtitle(mut r, index) }
+    }
+    fn set_subtitle_uri(url: str) {
+        let _ = std.hot.try_with_box_mut<RecordedPlayer, ()>(handle) { mut r => r.urls.push(url.clone()) }
+    }
+    fn set_subtitle_uri_with_auto_sync(url: str) {
+        let _ = std.hot.try_with_box_mut<RecordedPlayer, ()>(handle) { mut r => r.urls.push(url.clone()) }
+    }
+    fn set_subtitle_uri_with_restored_auto_sync(url: str) {
+        let _ = std.hot.try_with_box_mut<RecordedPlayer, ()>(handle) { mut r => r.urls.push(url.clone()) }
+    }
+    fn set_subtitle_uri_with_selected_auto_sync(url: str) {
+        let _ = std.hot.try_with_box_mut<RecordedPlayer, ()>(handle) { mut r => r.urls.push(url.clone()) }
+    }
+    fn set_subtitle_visible(visible: bool) {}
+    fn set_subtitle_delay_ms(delay_ms: i32) {}
+    fn cancel_for_manual_subtitle_delay() {}
+    fn apply_subtitle_style(style: nuvio.player_settings.SubtitleStyleState) {}
+    fn renders_ass_natively() -> bool { false }
+    fn supports_ass_style_customization() -> bool { false }
+    fn play() {}
+    fn pause() {}
+    fn seek_to(position_ms: i64) {}
+    fn seek_by(offset_ms: i64) {}
+    fn set_playback_speed(speed: f32) {}
+    fn volume() -> f32 { 1.0f32 }
+    fn is_picture_in_picture_active() -> bool { false }
+    fn update_controls(payload: str) {}
+}
+
+fn seen_preferences(h: u64) -> str {
+    std.hot.try_with_box_mut<RecordedPlayer, str>(h) { mut r => std.text.join(r.preferences, ";") } ?? "?"
+}
+
+fn seen_audio(h: u64) -> str {
+    std.hot.try_with_box_mut<RecordedPlayer, str>(h) { mut r => numbers(r.audio_selections) } ?? "?"
+}
+
+fn seen_subtitles(h: u64) -> str {
+    std.hot.try_with_box_mut<RecordedPlayer, str>(h) { mut r => numbers(r.subtitle_selections) } ?? "?"
+}
+
+fn seen_urls(h: u64) -> str {
+    std.hot.try_with_box_mut<RecordedPlayer, str>(h) { mut r => std.text.join(r.urls, " ") } ?? "?"
+}
+
+fn numbers(items: [i32]) -> str {
+    let out: Vec<str> = []
+    for i in 0..items.len() { out.push("${items[i]}") }
+    std.text.join(out, ",")
+}
+
+fn set_audio(h: u64, move tracks: Vec<nuvio.player_settings.AudioTrack>) {
+    let _ = std.hot.try_with_box_mut<RecordedPlayer, ()>(h) { mut r => r.audio = audio_copy(tracks) }
+}
+
+fn set_subtitles(h: u64, move tracks: Vec<nuvio.player_settings.SubtitleTrack>) {
+    let _ = std.hot.try_with_box_mut<RecordedPlayer, ()>(h) { mut r => r.subtitles = subtitle_copy(tracks) }
+}
+
+fn audio_of(index: i32, language: str, selected: bool) -> nuvio.player_settings.AudioTrack {
+    nuvio.player_settings.AudioTrack {
+        index: index, id: "${index + 1i32}", label: "Track ${index}", language: .Some(language.clone()), is_selected: selected,
+    }
+}
+
+fn dual_audio() -> Vec<nuvio.player_settings.AudioTrack> { [audio_of(0i32, "en", true), audio_of(1i32, "ja", false)] }
+
+fn subtitle_of(index: i32, language: str, forced: bool, selected: bool) -> nuvio.player_settings.SubtitleTrack {
+    nuvio.player_settings.SubtitleTrack {
+        index: index, id: "s$index", label: "Sub $index", language: .Some(language.clone()), is_forced: forced,
+        is_selected: selected,
+    }
+}
+
+fn addon_of(language: str) -> nuvio.player_settings.AddonSubtitle {
+    nuvio.player_settings.AddonSubtitle {
+        id: "addon-$language", url: "https://example.com/$language.srt", language: language.clone(),
+        display: language.clone(), addon_name: .Some("Test"),
+    }
+}
+
+/// Settings with "original" audio and no subtitles.
+fn original_settings() -> nuvio.player_settings.PlayerSettingsUiState {
+    nuvio.player_settings.PlayerSettingsUiState { preferred_audio_language: "original", preferred_subtitle_language: "none" }
+}
+
+fn context_for(settings: nuvio.player_settings.PlayerSettingsUiState, original: Option<str>) -> TrackContext {
+    let device: Vec<str> = ["en"]
+    let targets = preferred_audio_targets(settings, TitleLanguage { launch_language: original.clone() }, device)
+    TrackContext { settings: settings.clone(), audio_targets: move targets, device_languages: move device }
+}
+
+fn settled_state() -> TrackState {
+    TrackState { preference_restore_applied: true, preferred_subtitle_applied: true }
+}
+
+/// `refreshAudioTracksIfChanged`
+fn poll_tracks(mut t: TrackState, ctx: TrackContext) needs { Player } {
+    if t.audio_tracks_need_refresh() { t.refresh(ctx) }
+}
+
+test "the original audio is asked for and left to the player to select" {
+    let h = new_recorder()
+    set_audio(h, dual_audio())
+    provide { Player.Recording(h) } {
+        let t = settled_state()
+        let ctx = context_for(original_settings(), .Some("ja"))
+        t.refresh(ctx)
+        assert seen_preferences(h).starts_with("ja")
+        assert seen_audio(h) == ""
+        let _ = std.hot.try_with_box_mut<RecordedPlayer, ()>(h) { mut r => report_audio(mut r, 1i32) }
+        for _ in 0..12 { poll_tracks(mut t, ctx) }
+        assert t.selected_audio_index == 1i32 && t.preferred_audio_applied
+        assert !seen_preferences(h).contains(";")
+    }
+}
+
+test "a manual audio selection survives automatic refresh" {
+    let h = new_recorder()
+    set_audio(h, dual_audio())
+    provide { Player.Recording(h) } {
+        let t = settled_state()
+        let ctx = context_for(original_settings(), .Some("ja"))
+        t.refresh(ctx)
+        let c = ControlFields.new("en-US")
+        // Track id "2" is the second track.
+        let outcome = t.handle_control("selectAudioTrack", 2.0, ctx, [], mut c)
+        let .Some(done) = outcome else { assert false
+            return }
+        assert (done.preference ?? nuvio.player_settings.PersistedPlayerTrackPreference {}).audio_language == .Some("ja")
+        t.refresh(ctx)
+        assert t.selected_audio_index == 1i32 && seen_audio(h) == "1"
+    }
+}
+
+test "a saved audio choice wins over original metadata" {
+    let h = new_recorder()
+    provide { Player.Recording(h) } {
+        let ctx = context_for(original_settings(), .Some("ja"))
+        ctx.preference = .Some(nuvio.player_settings.PersistedPlayerTrackPreference { audio_language: .Some("en") })
+        let t = TrackState { preferred_subtitle_applied: true }
+        // An empty first track list does not consume the saved choice.
+        let _ = t.restore_persisted_preference(ctx)
+        assert !t.user_explicit_audio && !t.preference_restore_applied
+        set_audio(h, dual_audio())
+        t.refresh(ctx)
+        assert t.user_explicit_audio && t.selected_audio_index == 0i32
+        assert seen_audio(h) == "0" && seen_preferences(h) == ""
+    }
+}
+
+test "a missing saved track does not block original audio" {
+    let h = new_recorder()
+    set_audio(h, dual_audio())
+    provide { Player.Recording(h) } {
+        let ctx = context_for(original_settings(), .Some("ja"))
+        ctx.preference = .Some(nuvio.player_settings.PersistedPlayerTrackPreference { audio_track_id: .Some("missing") })
+        let t = TrackState { preferred_subtitle_applied: true }
+        t.refresh(ctx)
+        assert seen_preferences(h).starts_with("ja") && seen_audio(h) == ""
+    }
+}
+
+test "the default preference clears configured languages" {
+    let h = new_recorder()
+    set_audio(h, dual_audio())
+    provide { Player.Recording(h) } {
+        let t = settled_state()
+        t.refresh(context_for(original_settings(), .Some("ja")))
+        let plain = original_settings()
+        plain.preferred_audio_language = "default"
+        t.refresh(context_for(plain, .Some("ja")))
+        assert seen_preferences(h).ends_with(";")
+        assert seen_audio(h) == ""
+    }
+}
+
+test "a replaced player receives the preferences again" {
+    let h = new_recorder()
+    set_audio(h, dual_audio())
+    provide { Player.Recording(h) } {
+        let t = settled_state()
+        let ctx = context_for(original_settings(), .Some("ja"))
+        t.refresh(ctx)
+        t.reset()
+        t.preference_restore_applied = true
+        t.refresh(ctx)
+        assert seen_preferences(h).contains(";")
+    }
+}
+
+test "an audio selection reevaluates forced subtitles" {
+    let h = new_recorder()
+    set_audio(h, dual_audio())
+    set_subtitles(h, [subtitle_of(0i32, "en", false, false), subtitle_of(1i32, "en", true, false)])
+    provide { Player.Recording(h) } {
+        let settings = original_settings()
+        settings.preferred_subtitle_language = "en"
+        let ctx = context_for(settings, .Some("ja"))
+        let t = TrackState { preference_restore_applied: true }
+        t.refresh(ctx)
+        poll_tracks(mut t, ctx)
+        assert t.selected_subtitle_index == 1i32
+        let _ = std.hot.try_with_box_mut<RecordedPlayer, ()>(h) { mut r => report_audio(mut r, 1i32) }
+        poll_tracks(mut t, ctx)
+        assert t.selected_subtitle_index == 0i32 && seen_subtitles(h) == "1,0"
+    }
+}
+
+fn forced_while_loading(h: u64, language: str) -> i32 {
+    set_audio(h, [audio_of(0i32, "en", true)])
+    set_subtitles(h, [subtitle_of(0i32, "en", false, false), subtitle_of(1i32, language, true, true)])
+    provide { Player.Recording(h) } {
+        let settings = original_settings()
+        settings.preferred_audio_language = "en"
+        settings.preferred_subtitle_language = "en"
+        let ctx = context_for(settings, .None)
+        ctx.addons_loading = true
+        let t = TrackState { preference_restore_applied: true }
+        t.refresh(ctx)
+        t.refresh(ctx)
+        t.selected_subtitle_index
+    }
+}
+
+test "a wrong language forced track is turned off while add-on subtitles load" {
+    let h = new_recorder()
+    assert forced_while_loading(h, "ru") == -1i32
+    assert seen_subtitles(h) == "-1"
+}
+
+test "a matching forced track is kept while add-on subtitles load" {
+    let h = new_recorder()
+    assert forced_while_loading(h, "en") == 1i32
+}
+
+/// English subtitles wanted, forced ones off.
+fn english_context(move addons: Vec<nuvio.player_settings.AddonSubtitle>) -> TrackContext {
+    let settings = original_settings()
+    settings.preferred_audio_language = "device"
+    settings.preferred_subtitle_language = "en"
+    settings.subtitle_style.use_forced_subtitles = false
+    let ctx = context_for(settings, .None)
+    ctx.addons = move addons
+    ctx
+}
+
+test "a built-in subtitle picked in the controls survives the next refresh" {
+    let h = new_recorder()
+    set_subtitles(h, [subtitle_of(0i32, "en", false, true), subtitle_of(1i32, "es", false, false)])
+    provide { Player.Recording(h) } {
+        let ctx = english_context([addon_of("en")])
+        let t = settled_state()
+        t.has_scanned_text_tracks = true
+        let c = ControlFields.new("en-US")
+        assert t.handle_control("selectBuiltInSubtitleTrack", 1.0, ctx, ctx.addons, mut c).is_some()
+        t.refresh(ctx)
+        assert t.selected_subtitle_index == 1i32 && t.user_explicit_subtitle
+        assert seen_subtitles(h) == "1" && seen_urls(h) == ""
+    }
+}
+
+test "an add-on subtitle picked in the controls survives the next refresh" {
+    let h = new_recorder()
+    provide { Player.Recording(h) } {
+        let ctx = english_context([addon_of("en"), addon_of("fr")])
+        let t = settled_state()
+        t.has_scanned_text_tracks = true
+        let c = ControlFields.new("en-US")
+        assert t.handle_control("selectAddonSubtitle", 1.0, ctx, ctx.addons, mut c).is_some()
+        t.refresh(ctx)
+        assert t.selected_addon_id == .Some(nuvio.player_settings.addon_selection_key(addon_of("fr")))
+        assert t.user_explicit_subtitle && seen_urls(h) == "https://example.com/fr.srt"
+    }
+}
+
+test "a late English track replaces an automatic German selection" {
+    let h = new_recorder()
+    set_subtitles(h, [subtitle_of(0i32, "de", false, true), subtitle_of(1i32, "en", false, false)])
+    provide { Player.Recording(h) } {
+        let t = settled_state()
+        t.selected_subtitle_index = 0i32
+        t.refresh(english_context([]))
+        assert t.selected_subtitle_index == 1i32 && seen_subtitles(h) == "1"
+    }
+}
+
+test "a late English add-on replaces an automatic none" {
+    let h = new_recorder()
+    provide { Player.Recording(h) } {
+        let t = settled_state()
+        t.refresh(english_context([addon_of("en")]))
+        assert t.selected_addon_id == .Some(nuvio.player_settings.addon_selection_key(addon_of("en")))
+        assert seen_urls(h) == "https://example.com/en.srt"
+    }
+}
+
+test "playback is held until the choice lands or stops being waited for" {
+    let hold = StartupHold { audio: true, subtitle: false }
+    let t = TrackState {}
+    assert !t.startup_hold_over(hold, .None, 0i64)
+    assert t.startup_hold_over(hold, .Some(3000i64), 0i64)
+    assert t.startup_hold_over(hold, .None, 30000i64)
+    t.preferred_audio_applied = true
+    assert t.startup_hold_over(hold, .None, 0i64)
+}
+
+fn server_tracks() -> Vec<nuvio.player_settings.AudioTrack> {
+    [
+        nuvio.player_settings.AudioTrack { index: 1i32, id: "1", label: "English - AC3 - 5.1 - Default",
+            language: .Some("eng"), is_selected: true },
+        nuvio.player_settings.AudioTrack { index: 2i32, id: "2", label: "Japanese - AAC - Stereo",
+            language: .Some("jpn") },
+    ]
+}
+
+test "server audio: the title's saved track wins, then the languages, else the server's own" {
+    let saved = nuvio.player_settings.PersistedPlayerTrackPreference {
+        audio_language: .Some("jpn"), audio_name: .Some("Japanese - AAC - Stereo"),
+    }
+    assert preferred_server_audio_index(server_tracks(), .Some(move saved), ["en"]) == .Some(2i32)
+    assert preferred_server_audio_index(server_tracks(), .None, ["fr", "ja", "en"]) == .Some(2i32)
+    assert preferred_server_audio_index(server_tracks(), .None, ["fr"]) == .None
+}
+
+test "the panel lists built-in and add-on subtitles by language" {
+    let c = ControlFields.new("en-US")
+    let t = TrackState { subtitle_tracks: [subtitle_of(0i32, "en", true, true)], selected_subtitle_index: 0i32 }
+    let ctx = english_context([addon_of("en")])
+    publish_subtitle_panel(mut c, t, ctx, ctx.addons, .None, .None)
+    let rows = c.arrays.lookup("subtitleOptionItems") ?? ""
+    assert rows.contains("\"kind\":\"builtIn\",\"index\":0,\"sourceLabel\":\"Built-in\"")
+    assert rows.contains("\"metadata\":\"Forced\",\"isSelected\":true")
+    assert rows.contains("\"kind\":\"addon\",\"index\":0,\"sourceLabel\":\"Test\"")
+    assert c.scalar("selectedSubtitleLanguageKey") == .Some("\"en\"")
+}
+
+test "the scan stops waiting for a choice three seconds after loading" {
+    let h = new_recorder()
+    provide { Player.Recording(h) } {
+        let scan = TrackScan {}
+        let t = TrackState {}
+        let c = ControlFields.new("en-US")
+        let ctx = english_context([])
+        let first = scan.tick(mut t, mut c, ctx, 1000i64, 60000i64, false, false)
+        assert first.refresh_panel && !scan.forced_settled
+        let _ = scan.tick(mut t, mut c, ctx, 4000i64, 60000i64, false, false)
+        assert scan.forced_settled && t.preferred_audio_applied && t.preferred_subtitle_applied
+    }
+}
