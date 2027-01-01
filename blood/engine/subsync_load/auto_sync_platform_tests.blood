@@ -1,0 +1,24 @@
+namespace nuvio.subsync_load
+
+test "lru cache evicts the least recently used entry" {
+    let cache: AutoSyncLruCache<i32> = AutoSyncLruCache.new(2)
+    cache.set("a", 1i32)
+    cache.set("b", 2i32)
+    assert cache.get("a") == .Some(1i32)
+    cache.set("c", 3i32)
+    assert cache.get("b") == .None
+    assert cache.get("a") == .Some(1i32)
+    assert cache.get("c") == .Some(3i32)
+    cache.remove("c")
+    assert cache.get("c") == .None
+}
+
+test "redirect locations resolve against the request url" {
+    let base = "https://a.example:8/x/y?q=1/2"
+    assert auto_sync_resolve_location(base, "http://b.example/z") == "http://b.example/z"
+    assert auto_sync_resolve_location(base, "//b.example/z") == "https://b.example/z"
+    assert auto_sync_resolve_location(base, "/z") == "https://a.example:8/z"
+    assert auto_sync_resolve_location(base, "z") == "https://a.example:8/x/z"
+    assert auto_sync_resolve_location(base, "?p=2") == "https://a.example:8/x/y?p=2"
+    assert auto_sync_resolve_location("https://a.example", "z") == "https://a.example/z"
+}

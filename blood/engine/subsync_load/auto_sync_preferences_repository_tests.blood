@@ -1,0 +1,26 @@
+namespace nuvio.subsync_load
+
+test "preferences default, persist per profile and claim one startup run" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let storage = nuvio.core.Storage.at("/d", "/c")?
+        let prefs = AutoSyncPreferencesRepository.new()
+        let first = prefs.values(storage, 1i32)
+        assert first.preferred_subtitle_auto_sync_on_start && first.aggressive_mode
+        assert first.sync_tolerance_ms == 300i32
+        prefs.set_sync_tolerance_ms(storage, 1i32, 250i32)
+        assert prefs.values(storage, 1i32).sync_tolerance_ms == 300i32
+        prefs.set_sync_tolerance_ms(storage, 1i32, 500i32)
+        prefs.set_aggressive_mode(storage, 1i32, false)
+        assert prefs.values(storage, 2i32).sync_tolerance_ms == 300i32
+        let back = prefs.values(storage, 1i32)
+        assert back.sync_tolerance_ms == 500i32 && !back.aggressive_mode
+
+        assert prefs.claim_startup_run(storage, 1i32, 7i32, "movie")
+        assert !prefs.claim_startup_run(storage, 1i32, 7i32, "movie")
+        assert prefs.claim_startup_run(storage, 1i32, 8i32, "movie")
+        prefs.set_preferred_subtitle_auto_sync_on_start(storage, 1i32, false)
+        assert !prefs.claim_startup_run(storage, 1i32, 9i32, "movie")
+        AutoSyncPreferencesRepository.close(move prefs)
+        nuvio.core.Storage.close(move storage)
+    }
+}

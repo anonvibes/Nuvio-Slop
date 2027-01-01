@@ -1,0 +1,109 @@
+namespace nuvio.subsync_load
+
+// Port of auto_sync_preferences_repository.rs (store "nuvio_autosync_settings", profile-scoped keys).
+// The caller passes the active profile id.
+
+pub const PREFERRED_SUBTITLE_AUTO_SYNC_ON_START_KEY: str = "preferred_subtitle_auto_sync_on_start"
+pub const AGGRESSIVE_MODE_KEY: str = "auto_sync_aggressive_mode"
+pub const SYNC_TOLERANCE_MS_KEY: str = "auto_sync_tolerance_ms"
+pub const AUTOSYNC_STORE_NAME: str = "nuvio_autosync_settings"
+pub const DEFAULT_SYNC_TOLERANCE_MS: i32 = 300i32
+
+/// Keep the original timing when the needed correction is at most one of these; 0 disables it.
+pub fn is_sync_tolerance_option(ms: i32) -> bool {
+    ms == 0i32 || ms == 100i32 || ms == 200i32 || ms == 300i32 || ms == 400i32 || ms == 500i32
+}
+
+@derive(Copy)
+pub struct AutoSyncPreferences {
+    pub preferred_subtitle_auto_sync_on_start: bool = true
+    /// Thorough search: stop only on a stronger match.
+    pub aggressive_mode: bool = true
+    pub sync_tolerance_ms: i32 = 300i32
+}
+
+struct PrefsState {
+    values: AutoSyncPreferences = AutoSyncPreferences {}
+    loaded_profile_id: Option<i32> = .None
+    last_startup_session_key: Option<i32> = .None
+    last_startup_playback_key: Option<str> = .None
+}
+
+pub struct AutoSyncPreferencesRepository {
+    priv state: std.sync.Mutex<PrefsState>
+}
+
+pub fn AutoSyncPreferencesRepository.new() -> AutoSyncPreferencesRepository {
+    AutoSyncPreferencesRepository { state: std.sync.Mutex.new(PrefsState {}) }
+}
+
+pub fn AutoSyncPreferencesRepository.close(move r: AutoSyncPreferencesRepository) {
+    let AutoSyncPreferencesRepository { state } = move r
+    let _ = (move state).into_inner()
+}
+
+/// Resets so the next read reloads from the store.
+pub fn AutoSyncPreferencesRepository.initialize(r: AutoSyncPreferencesRepository) {
+    r.state.with { mut v => { v.loaded_profile_id = .None } }
+}
+
+fn prefs_loaded_for(r: AutoSyncPreferencesRepository, profile_id: i32) -> bool {
+    r.state.with { mut v => v.loaded_profile_id == .Some(profile_id) }
+}
+
+pub fn AutoSyncPreferencesRepository.ensure_loaded(r: AutoSyncPreferencesRepository, storage: nuvio.core.Storage, profile_id: i32) needs { std.sys.Fs } {
+    if prefs_loaded_for(r, profile_id) { return }
+    let on_start = storage.get_boolean(AUTOSYNC_STORE_NAME, nuvio.core.profile_key(PREFERRED_SUBTITLE_AUTO_SYNC_ON_START_KEY, profile_id))
+    let aggressive = storage.get_boolean(AUTOSYNC_STORE_NAME, nuvio.core.profile_key(AGGRESSIVE_MODE_KEY, profile_id))
+    let stored = storage.get_int(AUTOSYNC_STORE_NAME, nuvio.core.profile_key(SYNC_TOLERANCE_MS_KEY, profile_id)) ?? DEFAULT_SYNC_TOLERANCE_MS
+    let tolerance = if is_sync_tolerance_option(stored) { stored } else { DEFAULT_SYNC_TOLERANCE_MS }
+    let values = AutoSyncPreferences {
+        preferred_subtitle_auto_sync_on_start: on_start ?? true,
+        aggressive_mode: aggressive ?? true,
+        sync_tolerance_ms: tolerance,
+    }
+    r.state.with { mut v => {
+        v.values = values
+        v.loaded_profile_id = .Some(profile_id)
+        v.last_startup_session_key = .None
+        v.last_startup_playback_key = .None
+    } }
+}
+
+pub fn AutoSyncPreferencesRepository.values(r: AutoSyncPreferencesRepository, storage: nuvio.core.Storage, profile_id: i32) -> AutoSyncPreferences needs { std.sys.Fs } {
+    r.ensure_loaded(storage, profile_id)
+    r.state.with { mut v => v.values }
+}
+
+pub fn AutoSyncPreferencesRepository.set_preferred_subtitle_auto_sync_on_start(r: AutoSyncPreferencesRepository, storage: nuvio.core.Storage, profile_id: i32, enabled: bool) needs { std.sys.Fs, std.sys.Clock } {
+    if r.values(storage, profile_id).preferred_subtitle_auto_sync_on_start == enabled { return }
+    r.state.with { mut v => { v.values.preferred_subtitle_auto_sync_on_start = enabled } }
+    storage.put_boolean(AUTOSYNC_STORE_NAME, nuvio.core.profile_key(PREFERRED_SUBTITLE_AUTO_SYNC_ON_START_KEY, profile_id), enabled)
+}
+
+pub fn AutoSyncPreferencesRepository.set_aggressive_mode(r: AutoSyncPreferencesRepository, storage: nuvio.core.Storage, profile_id: i32, enabled: bool) needs { std.sys.Fs, std.sys.Clock } {
+    if r.values(storage, profile_id).aggressive_mode == enabled { return }
+    r.state.with { mut v => { v.values.aggressive_mode = enabled } }
+    storage.put_boolean(AUTOSYNC_STORE_NAME, nuvio.core.profile_key(AGGRESSIVE_MODE_KEY, profile_id), enabled)
+}
+
+pub fn AutoSyncPreferencesRepository.set_sync_tolerance_ms(r: AutoSyncPreferencesRepository, storage: nuvio.core.Storage, profile_id: i32, tolerance_ms: i32) needs { std.sys.Fs, std.sys.Clock } {
+    let current = r.values(storage, profile_id).sync_tolerance_ms
+    if !is_sync_tolerance_option(tolerance_ms) || current == tolerance_ms { return }
+    r.state.with { mut v => { v.values.sync_tolerance_ms = tolerance_ms } }
+    storage.put_int(AUTOSYNC_STORE_NAME, nuvio.core.profile_key(SYNC_TOLERANCE_MS_KEY, profile_id), tolerance_ms)
+}
+
+fn claim(mut v: PrefsState, session_key: i32, playback_key: str) -> bool {
+    if v.last_startup_session_key == .Some(session_key) && v.last_startup_playback_key == .Some(playback_key.clone()) {
+        return false
+    }
+    v.last_startup_session_key = .Some(session_key)
+    v.last_startup_playback_key = .Some(playback_key.clone())
+    true
+}
+
+pub fn AutoSyncPreferencesRepository.claim_startup_run(r: AutoSyncPreferencesRepository, storage: nuvio.core.Storage, profile_id: i32, session_key: i32, playback_key: str) -> bool needs { std.sys.Fs } {
+    if !r.values(storage, profile_id).preferred_subtitle_auto_sync_on_start { return false }
+    r.state.with { mut v => claim(mut v, session_key, playback_key) }
+}

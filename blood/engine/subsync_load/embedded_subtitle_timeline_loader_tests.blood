@@ -1,0 +1,262 @@
+namespace nuvio.subsync_load
+
+// Port of embedded_subtitle_timeline_loader/tests.rs. The Rust tests run a range server on 127.0.0.1;
+// here `AutoSyncHttp.Files` answers from memory with the same status, headers and faults.
+
+// `max_chunk` caps one 206 reply (0: no cap); a range starting at or after `fail_from` answers 500.
+layer AutoSyncHttp.Files(move data: Vec<u8>, max_chunk: u64, fail_from: u64): AutoSyncHttp {
+    fn fetch(url: str, headers: Vec<(str, str)>, kind: AutoSyncHttpClientKind, timeout_ms: Option<u64>, max_bytes: u64) -> AutoSyncHttpResponse fails { AutoSyncFetchError } {
+        serve_range(data, max_chunk, fail_from, headers, max_bytes)
+    }
+}
+
+fn serve_range(data: Vec<u8>, max_chunk: u64, fail_from: u64, headers: Vec<(str, str)>, max_bytes: u64) -> AutoSyncHttpResponse {
+    let range: Option<(u64, u64)> = .None
+    for i in 0..headers.len() {
+        let (name, value) = headers[i].clone()
+        if !std.text.eq_ignore_ascii_case(name, "Range") { continue }
+        let bounds = value[6..value.len()].clone()
+        let dash = bounds.find_from("-", 0) ?? bounds.len()
+        let from: Option<u64> = try std.num.parse_u64(bounds[0..dash].clone())
+        let to: Option<u64> = try std.num.parse_u64(bounds[dash + 1..bounds.len()].clone())
+        range = .Some((from ?? 0, to ?? data.len() - 1))
+    }
+    let reply = http.ClientHeaders.new()
+    let body: Vec<u8> = []
+    let status = 200u16
+    let first: u64 = 0
+    let last = data.len()
+    if range is .Some((start, wanted_end)) {
+        if start >= fail_from { return AutoSyncHttpResponse { status: 500u16, headers: reply, body } }
+        if start >= data.len() { return AutoSyncHttpResponse { status: 416u16, headers: reply, body } }
+        let end = std.num.min(wanted_end, data.len() - 1)
+        if max_chunk > 0 { end = std.num.min(end, start + max_chunk - 1) }
+        status = 206u16
+        first = start
+        last = end + 1
+        let _ = try reply.set("content-range", "bytes $start-$end/${data.len()}")
+    }
+    let more = last - first > max_bytes
+    let stop = std.num.min(last, first + max_bytes)
+    for i in first..stop { body.push(data[i]) }
+    AutoSyncHttpResponse { status, headers: reply, body, more }
+}
+
+fn fixture(name: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "../engine-rs/tests/fixtures/autosync/$name"
+    std.sys.Fs.read(path)?
+}
+
+fn load_from(move data: Vec<u8>, max_chunk: u64, fail_from: u64) -> Option<IndexedEmbeddedTimeline> {
+    provide { AutoSyncHttp.Files(move data, max_chunk, fail_from), std.sys.Clock.Fixed } {
+        let loader = EmbeddedSubtitleTimelineLoader.new()
+        let loaded = loader.load("http://test/file", [])
+        EmbeddedSubtitleTimelineLoader.close(move loader)
+        loaded
+    }
+}
+
+const NEVER: u64 = 18446744073709551615
+
+fn start_times(t: IndexedEmbeddedTimeline) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for i in 0..t.tracks[0].cues.len() { out.push(t.tracks[0].cues[i].start_time_ms) }
+    out
+}
+
+test "matroska cue index loads over range requests" {
+    provide { std.sys.Host } {
+        let timeline = load_from(fixture("video_srt.mkv")?, 0, NEVER).get()?
+        assert timeline.tracks.len() == 1
+        assert timeline.tracks[0].language == .Some("pl")
+        let starts = start_times(timeline)
+        assert starts.len() == 40
+        assert starts[0] == 4000
+        for i in 1..starts.len() { assert starts[i - 1] < starts[i] }
+    }
+}
+
+test "mp4 sample tables match the mkv timing" {
+    provide { std.sys.Host } {
+        let mkv = load_from(fixture("video_srt.mkv")?, 0, NEVER).get()?
+        let mp4 = load_from(fixture("video_tx3g.mp4")?, 0, NEVER).get()?
+        assert mp4.source == "mp4-sample-table"
+        let a = start_times(mkv)
+        let b = start_times(mp4)
+        assert a.len() == b.len()
+        for i in 0..a.len() { assert a[i] == b[i] }
+    }
+}
+
+test "quicktime text track reports no index" {
+    provide { std.sys.Host } {
+        assert load_from(fixture("video_tx3g.mov")?, 0, NEVER).is_none()
+    }
+}
+
+fn id_bytes(id: i64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let shift: i64 = 56
+    while shift >= 0 {
+        let b = (id >> shift) & 0xFF
+        if b != 0 || !out.is_empty() || shift == 0 { out.push(b.to_u8()) }
+        shift -= 8
+    }
+    out
+}
+
+fn vint_size(size: u64) -> Vec<u8> {
+    let length: u64 = 1
+    while size > (1u64 << (7 * length)) - 2 { length += 1 }
+    let out: Vec<u8> = []
+    let i = length
+    while i > 0 {
+        i -= 1
+        out.push(((size >> (8 * i)) & 0xFF).to_u8())
+    }
+    out[0] = out[0] | (1u8 << (8 - length).to_u8())
+    out
+}
+
+fn joined(parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..parts.len() {
+        for j in 0..parts[i].len() { out.push(parts[i][j]) }
+    }
+    out
+}
+
+fn elem(id: i64, payload: Vec<u8>) -> Vec<u8> {
+    joined([id_bytes(id), vint_size(payload.len()), payload.clone()])
+}
+
+fn uint(id: i64, value: i64) -> Vec<u8> { elem(id, id_bytes(value)) }
+
+fn text_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..s.len() { out.push(s.byte(i)) }
+    out
+}
+
+fn zeros(n: u64) -> Vec<u8> { Vec.filled(n, 0u8) }
+
+struct MkvSpec {
+    prefix_void: u64 = 0
+    tracks: u64 = 1
+    private_size: u64 = 64
+    starts: Vec<i64>
+    empty_zero: bool = false
+    pad_cues: u64 = 0
+    trailing: u64 = 0
+}
+
+fn seek_entry(id: i64, position: u64) -> Vec<u8> {
+    elem(0x4DBB, joined([elem(0x53AB, id_bytes(id)), uint(0x53AC, position.to_i64())]))
+}
+
+fn append(mut out: Vec<u8>, part: Vec<u8>) {
+    for i in 0..part.len() { out.push(part[i]) }
+}
+
+fn synthetic(spec: MkvSpec) -> Vec<u8> {
+    let info = elem(0x1549A966, uint(0x2AD7B1, 1000000))
+    let entries = elem(0xAE, joined([uint(0xD7, 1), uint(0x83, 1), elem(0x86, text_bytes("V_MPEG4/ISO/AVC"))]))
+    let private: Vec<u8> = text_bytes("[Script Info]\n")
+    for _ in 0..spec.private_size { private.push(65u8) }
+    for i in 0..spec.tracks {
+        append(mut entries, elem(0xAE, joined([
+            uint(0xD7, 2 + i.to_i64()),
+            uint(0x83, 17),
+            elem(0x86, text_bytes("S_TEXT/ASS")),
+            elem(0x22B59C, text_bytes("eng")),
+            elem(0x63A2, private),
+        ])))
+    }
+    let tracks = elem(0x1654AE6B, entries)
+
+    let points: Vec<u8> = []
+    for i in 0..spec.starts.len() {
+        let start = spec.starts[i]
+        let time = if start == 0 && spec.empty_zero { elem(0xB3, []) } else { uint(0xB3, start) }
+        let position = elem(0xB7, joined([uint(0xF7, 2), uint(0xF1, 1024), uint(0xB2, 2000)]))
+        append(mut points, elem(0xBB, joined([time, position])))
+    }
+    let video_time: i64 = 0
+    while points.len() < spec.pad_cues {
+        let time = if video_time == 0 { elem(0xB3, [0u8]) } else { uint(0xB3, video_time) }
+        let position = elem(0xB7, joined([uint(0xF7, 1), uint(0xF1, 1024)]))
+        append(mut points, elem(0xBB, joined([time, position])))
+        video_time += 200
+    }
+    let cues = elem(0x1C53BB6B, points)
+    let none: Vec<u8> = []
+    let void = if spec.prefix_void > 0 { elem(0xEC, zeros(spec.prefix_void)) } else { none.clone() }
+    let cluster = elem(0x1F43B675, joined([elem(0xE7, [0u8]), zeros(16 * 1024)]))
+    let trailing = if spec.trailing > 0 { elem(0x1941A469, zeros(spec.trailing)) } else { none.clone() }
+
+    let slot: u64 = 300
+    let info_position = slot + void.len()
+    let tracks_position = info_position + info.len()
+    let cues_position = tracks_position + tracks.len() + cluster.len()
+    let seek_head = elem(0x114D9B74, joined([
+        seek_entry(0x1549A966, info_position), seek_entry(0x1654AE6B, tracks_position), seek_entry(0x1C53BB6B, cues_position),
+    ]))
+    let pad_total = slot - seek_head.len()
+    let pad_payload = pad_total - 3
+    let pad = zeros(pad_total)
+    pad[0] = 0xECu8
+    pad[1] = (0x40 | ((pad_payload >> 8) & 0x3F)).to_u8()
+    pad[2] = (pad_payload & 0xFF).to_u8()
+
+    let header = elem(0x1A45DFA3, joined([uint(0x4286, 1), elem(0x4282, text_bytes("matroska"))]))
+    let segment = elem(0x18538067, joined([seek_head, pad, void, info, tracks, cluster, cues, trailing]))
+    joined([header, segment])
+}
+
+fn spaced(count: i64, first: i64, step: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for i in 0..count { out.push(first + i * step) }
+    out
+}
+
+test "failed tracks fetch is not reported as no subtitle tracks" {
+    let data = synthetic(MkvSpec { prefix_void: 600 * 1024, private_size: 2000, starts: spaced(20, 10000, 5000) })
+    assert load_from(move data, 0, 512000).is_none()
+}
+
+test "chunk capped server loads large tracks and cues" {
+    let data = synthetic(MkvSpec { prefix_void: 600 * 1024, tracks: 8, private_size: 3500, starts: spaced(40, 5000, 3000), pad_cues: 180 * 1024, trailing: 2500 * 1024 })
+    let loaded = load_from(move data, 32 * 1024, NEVER).get()?
+    assert loaded.source == "matroska-cues"
+    assert !loaded.no_subtitle_tracks
+    assert loaded.tracks[0].cues.len() == 40
+}
+
+test "zero byte cue time is zero ms" {
+    let data = synthetic(MkvSpec { starts: spaced(15, 0, 5000), empty_zero: true })
+    let loaded = load_from(move data, 0, NEVER).get()?
+    assert loaded.tracks[0].cues.len() == 15
+    assert loaded.tracks[0].cues[0].start_time_ms == 0
+}
+
+test "legacy matroska ass codec ids are ass" {
+    let ids: Vec<str> = ["S_TEXT/ASS", "S_TEXT/SSA", "S_ASS", "S_SSA", "s_ass"]
+    for id in ids { assert is_matroska_ass_codec(.Some(id.clone())) }
+    assert !is_matroska_ass_codec(.Some("S_TEXT/UTF8"))
+    assert !is_matroska_ass_codec(.None)
+}
+
+test "subtitle download decodes a legacy charset and truncates" {
+    // "1\n00:00:01,000 --> 00:00:02,000\nZażółć gęślą jaźń\n" in windows-1250.
+    let bytes: Vec<u8> = text_bytes("1\n00:00:01,000 --> 00:00:02,000\nZa")
+    let tail: Vec<u8> = [0xBFu8, 0xF3u8, 0xB3u8, 0xE6u8, 0x20u8, 0x67u8, 0xEAu8, 0x9Cu8, 0x6Cu8, 0xB9u8, 0x20u8, 0x6Au8, 0x61u8, 0x9Fu8, 0xF1u8, 0x0Au8]
+    append(mut bytes, tail)
+    let text = "1\n00:00:01,000 --> 00:00:02,000\nZażółć gęślą jaźń\n"
+    provide { AutoSyncHttp.Files(move bytes, 0, NEVER) } {
+        let full = auto_sync_subtitle_get("http://test/file", [("Accept-Encoding", "gzip")], 1000000, .Some("pol"))?
+        assert full.status == 200u16
+        assert full.body == text
+        let cut = auto_sync_subtitle_get("http://test/file", [], 10, .Some("pol"))?
+        assert cut.body == "1\n00:00:01\n...[truncated]"
+    }
+}

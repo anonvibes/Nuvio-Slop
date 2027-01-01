@@ -1,0 +1,662 @@
+namespace nuvio.subsync_load
+
+// Port of mp4_subtitle_sample_tables.rs: subtitle sample tables from an MP4 `moov` box, following
+// Media3's BoxParser (1.8.0) for text tracks. Arithmetic wraps like Java's.
+
+@derive(Copy, std.Eq)
+pub enum Mp4SubtitleCodec { Tx3g, Wvtt }
+
+pub struct Mp4SubtitleSampleTable {
+    pub track_id: i32
+    pub codec: Mp4SubtitleCodec
+    /// ISO 639-2/T code from `mdhd`, as stored.
+    pub language: Option<str>
+    pub timestamps_us: Vec<i64>
+    pub sizes: Vec<i32>
+    pub duration_us: i64
+}
+
+pub fn Mp4SubtitleSampleTable.sample_count(t: Mp4SubtitleSampleTable) -> u64 { t.timestamps_us.len() }
+
+pub struct Mp4SubtitleIndex {
+    pub has_text_tracks: bool
+    pub tables: Vec<Mp4SubtitleSampleTable>
+}
+
+const HEADER_SIZE: u64 = 8
+const FULL_HEADER_SIZE: u64 = 12
+const INDEX_UNSET: i32 = -1i32
+const MICROS_PER_SECOND: i64 = 1000000
+// Kotlin would fail with OutOfMemoryError on absurd counts.
+const MAX_SAMPLES: u64 = 4000000
+const I64_MAX: i64 = 9223372036854775807
+const I64_MIN: i64 = -9223372036854775807 - 1
+
+// Box types as big-endian four character codes.
+const TYPE_MOOV: i64 = 0x6D6F6F76
+const TYPE_MVHD: i64 = 0x6D766864
+const TYPE_MVEX: i64 = 0x6D766578
+const TYPE_TRAK: i64 = 0x7472616B
+const TYPE_TKHD: i64 = 0x746B6864
+const TYPE_EDTS: i64 = 0x65647473
+const TYPE_ELST: i64 = 0x656C7374
+const TYPE_MDIA: i64 = 0x6D646961
+const TYPE_MDHD: i64 = 0x6D646864
+const TYPE_HDLR: i64 = 0x68646C72
+const TYPE_MINF: i64 = 0x6D696E66
+const TYPE_STBL: i64 = 0x7374626C
+const TYPE_STSD: i64 = 0x73747364
+const TYPE_STTS: i64 = 0x73747473
+const TYPE_CTTS: i64 = 0x63747473
+const TYPE_STSS: i64 = 0x73747373
+const TYPE_STSC: i64 = 0x73747363
+const TYPE_STSZ: i64 = 0x7374737A
+const TYPE_STZ2: i64 = 0x73747A32
+const TYPE_STCO: i64 = 0x7374636F
+const TYPE_CO64: i64 = 0x636F3634
+// Text sample entries Media3 recognises; only tx3g and wvtt can be indexed.
+const TYPE_TTML: i64 = 0x54544D4C
+const TYPE_TX3G: i64 = 0x74783367
+const TYPE_WVTT: i64 = 0x77767474
+const TYPE_STPP: i64 = 0x73747070
+const TYPE_C608: i64 = 0x63363038
+const TYPE_MP4S: i64 = 0x6D703473
+
+// Handler types of text tracks: text, sbtl, subt, clcp, subp.
+fn is_text_handler(handler: i64) -> bool {
+    handler == 0x74657874 || handler == 0x7362746C || handler == 0x73756274 || handler == 0x636C6370 || handler == 0x73756270
+}
+
+@derive(Copy)
+struct Mp4Box { kind: i64, start: u64, end: u64, header_size: u64 }
+
+// Big-endian reader over one box; `position` is relative to the box start. Reads fail with Malformed
+// at the box end.
+@derive(Copy)
+struct Mp4Reader { start: u64, end: u64, position: u64 }
+
+fn reader_of(at: Mp4Box) -> Mp4Reader { Mp4Reader { start: at.start, end: at.end, position: 0 } }
+
+fn take(mut r: Mp4Reader, count: u64) -> u64 fails { std.Malformed } {
+    let room = r.end - r.start
+    if r.position > room || count > room - r.position { fail std.Malformed { at: r.start } }
+    let at = r.start + r.position
+    r.position += count
+    at
+}
+
+fn skip_bytes(mut r: Mp4Reader, count: u64) fails { std.Malformed } {
+    let _ = take(mut r, count)?
+}
+
+// `count` big-endian bytes as an unsigned number (8 bytes give the i64 bit pattern).
+fn big_endian(bytes: [u8], at: u64, count: u64) -> i64 {
+    let value: i64 = 0
+    for i in 0..count { value = (value << 8) | (bytes[at + i].to_i64()) }
+    value
+}
+
+fn unsigned(mut r: Mp4Reader, bytes: [u8], count: u64) -> i64 fails { std.Malformed } {
+    let at = take(mut r, count)?
+    big_endian(bytes, at, count)
+}
+
+fn int32(mut r: Mp4Reader, bytes: [u8]) -> i32 fails { std.Malformed } {
+    let value = unsigned(mut r, bytes, 4)?
+    let signed = if value >= 0x80000000 { value - 0x100000000 } else { value }
+    signed.to_i32()
+}
+
+fn non_negative_int(mut r: Mp4Reader, bytes: [u8]) -> i32 fails { std.Malformed } {
+    let value = int32(mut r, bytes)?
+    if value < 0i32 { fail std.Malformed { at: r.position } }
+    value
+}
+
+fn unsigned_long_to_long(mut r: Mp4Reader, bytes: [u8]) -> i64 fails { std.Malformed } {
+    let value = unsigned(mut r, bytes, 8)?
+    if value < 0 { fail std.Malformed { at: r.position } }
+    value
+}
+
+pub fn mp4_read_u_int32(bytes: [u8], offset: u64) -> i64 {
+    if bytes.len() < 4 || offset > bytes.len() - 4 { return 0 }
+    big_endian(bytes, offset, 4)
+}
+
+// The box header at `offset`, or None when it does not fit before `limit`.
+fn read_box_at(bytes: [u8], offset: u64, limit: u64) -> Option<Mp4Box> {
+    if offset + HEADER_SIZE > limit { return .None }
+    let size32 = mp4_read_u_int32(bytes, offset)
+    let kind = mp4_read_u_int32(bytes, offset + 4)
+    let size: i64 = size32
+    let header_size = HEADER_SIZE
+    if size32 == 0 {
+        size = (limit - offset).to_i64()
+    } else if size32 == 1 {
+        if offset + 16 > limit { return .None }
+        size = (mp4_read_u_int32(bytes, offset + 8) << 32) | mp4_read_u_int32(bytes, offset + 12)
+        header_size = 16
+    }
+    if size < (header_size.to_i64()) || size > ((limit - offset).to_i64()) { return .None }
+    .Some(Mp4Box { kind, start: offset, end: offset + (size.to_u64()), header_size })
+}
+
+fn children(bytes: [u8], parent: Mp4Box) -> Vec<Mp4Box> fails { std.Malformed } {
+    let result: Vec<Mp4Box> = []
+    let position = parent.start + parent.header_size
+    while position < parent.end {
+        let .Some(found) = read_box_at(bytes, position, parent.end) else { fail std.Malformed { at: position } }
+        result.push(found)
+        position = found.end
+    }
+    result
+}
+
+fn child(bytes: [u8], parent: Mp4Box, kind: i64) -> Option<Mp4Box> fails { std.Malformed } {
+    let found = children(bytes, parent)?
+    for b in found {
+        if b.kind == kind { return .Some(b) }
+    }
+    .None
+}
+
+fn required(bytes: [u8], parent: Mp4Box, kind: i64) -> Mp4Box fails { std.Malformed } {
+    let .Some(found) = child(bytes, parent, kind)? else { fail std.Malformed { at: parent.start } }
+    found
+}
+
+/// Parses the text tracks of `moov`, a complete `moov` box. None when the box or one of its text
+/// tracks is malformed, or when the file is fragmented (`mvex`).
+pub fn parse_mp4_subtitle_tables(moov: [u8]) -> Option<Mp4SubtitleIndex> {
+    match try parse_or_fail(moov) {
+        .Ok(index) => .Some(index.clone()),
+        .Err(_) => .None,
+    }
+}
+
+/// Media3 `Util.scaleLargeTimestamp`, truncating toward zero. 0 for a zero divisor.
+@overflow(wrap)
+pub fn mp4_scale_large_timestamp(value: i64, multiplier: i64, divisor: i64) -> i64 {
+    if value == 0 || multiplier == 0 || divisor == 0 { return 0 }
+    if divisor >= multiplier && wrapping_rem(divisor, multiplier) == 0 {
+        wrapping_div(value, wrapping_div(divisor, multiplier))
+    } else if divisor < multiplier && wrapping_rem(multiplier, divisor) == 0 {
+        saturating_product(value, wrapping_div(multiplier, divisor))
+    } else if divisor >= value && wrapping_rem(divisor, value) == 0 {
+        wrapping_div(multiplier, wrapping_div(divisor, value))
+    } else if divisor < value && wrapping_rem(value, divisor) == 0 {
+        saturating_product(multiplier, wrapping_div(value, divisor))
+    } else {
+        scale_fallback(value, multiplier, divisor)
+    }
+}
+
+// `/` and `%` trap on MIN / -1 even with wrapping on.
+@overflow(wrap)
+fn wrapping_div(a: i64, b: i64) -> i64 { if b == -1 { 0 - a } else { a / b } }
+
+fn wrapping_rem(a: i64, b: i64) -> i64 { if b == -1 { 0 } else { a % b } }
+
+@overflow(wrap)
+fn wrapping_abs(a: i64) -> i64 { if a < 0 { 0 - a } else { a } }
+
+@overflow(wrap)
+fn saturating_product(a: i64, b: i64) -> i64 {
+    if a == 0 || b == 0 { return 0 }
+    let saturated = if (a < 0) == (b < 0) { I64_MAX } else { I64_MIN }
+    if (a == -1 && b == I64_MIN) || (b == -1 && a == I64_MIN) { return saturated }
+    let product = a * b
+    if wrapping_div(product, b) != a { return saturated }
+    product
+}
+
+@overflow(wrap)
+fn scale_fallback(value: i64, multiplier: i64, divisor: i64) -> i64 {
+    let numerator = saturating_product(value, multiplier)
+    if numerator != I64_MAX && numerator != I64_MIN { return wrapping_div(numerator, divisor) }
+    let gcd_md = gcd(wrapping_abs(multiplier), wrapping_abs(divisor))
+    let m = multiplier / gcd_md
+    let d = divisor / gcd_md
+    let gcd_vd = gcd(wrapping_abs(value), wrapping_abs(d))
+    let v = value / gcd_vd
+    d = d / gcd_vd
+    let reduced = saturating_product(v, m)
+    if reduced != I64_MAX && reduced != I64_MIN { return wrapping_div(reduced, d) }
+    let factor = (m.to_f64()) / (d.to_f64())
+    (v.to_f64() * factor).to_i64()
+}
+
+fn gcd(a: i64, b: i64) -> i64 {
+    let x = a
+    let y = b
+    while y != 0 {
+        let t = wrapping_rem(x, y)
+        x = y
+        y = t
+    }
+    if x == 0 { 1 } else { x }
+}
+
+// Kotlin would throw ArithmeticException for a zero timescale.
+fn scale_checked(value: i64, multiplier: i64, divisor: i64) -> i64 fails { std.Malformed } {
+    if divisor == 0 && value != 0 && multiplier != 0 { fail std.Malformed { at: 0 } }
+    mp4_scale_large_timestamp(value, multiplier, divisor)
+}
+
+fn parse_or_fail(bytes: [u8]) -> Mp4SubtitleIndex fails { std.Malformed } {
+    let .Some(root) = read_box_at(bytes, 0, bytes.len()) else { fail std.Malformed { at: 0 } }
+    if root.kind != TYPE_MOOV || root.end != bytes.len() { fail std.Malformed { at: 0 } }
+    let top = children(bytes, root)?
+    let mvhd: Option<Mp4Box> = .None
+    for b in top {
+        if b.kind == TYPE_MVEX { fail std.Malformed { at: b.start } }
+        if b.kind == TYPE_MVHD && mvhd.is_none() { mvhd = .Some(b) }
+    }
+
+    let tables: Vec<Mp4SubtitleSampleTable> = []
+    let has_text_tracks = false
+    let total_samples: u64 = 0
+    for trak in top {
+        if trak.kind != TYPE_TRAK { continue }
+        // Tracks whose handler cannot be read are not text tracks; skip them like other media.
+        let .Some(mdia) = text_track_mdia(bytes, trak) else { continue }
+        has_text_tracks = true
+        let .Some(movie_header) = mvhd else { fail std.Malformed { at: trak.start } }
+        if parse_text_track(bytes, trak, mdia, movie_header)? is .Some(table) {
+            total_samples += table.sample_count()
+            if total_samples > MAX_SAMPLES { fail std.Malformed { at: trak.start } }
+            tables.push(table.clone())
+        }
+    }
+    Mp4SubtitleIndex { has_text_tracks, tables }
+}
+
+// The `mdia` of `trak` when its handler is a text handler.
+fn text_track_mdia(bytes: [u8], trak: Mp4Box) -> Option<Mp4Box> {
+    match try handler_of(bytes, trak) {
+        .Ok(found) => found,
+        .Err(_) => .None,
+    }
+}
+
+fn handler_of(bytes: [u8], trak: Mp4Box) -> Option<Mp4Box> fails { std.Malformed } {
+    let .Some(mdia) = child(bytes, trak, TYPE_MDIA)? else { return .None }
+    let .Some(hdlr) = child(bytes, mdia, TYPE_HDLR)? else { return .None }
+    let reader = reader_of(hdlr)
+    reader.position = FULL_HEADER_SIZE + 4
+    let handler = unsigned(mut reader, bytes, 4)?
+    if is_text_handler(handler) { .Some(mdia) } else { .None }
+}
+
+struct Mp4Mdhd { timescale: i64, language: Option<str> }
+
+struct Mp4EditList { durations: Vec<i64>, media_times: Vec<i64> }
+
+fn parse_text_track(bytes: [u8], trak: Mp4Box, mdia: Mp4Box, mvhd: Mp4Box) -> Option<Mp4SubtitleSampleTable> fails { std.Malformed } {
+    let tkhd = reader_of(required(bytes, trak, TYPE_TKHD)?)
+    skip_to_after_dates(mut tkhd, bytes)?
+    let track_id = int32(mut tkhd, bytes)?
+    let movie = reader_of(mvhd)
+    skip_to_after_dates(mut movie, bytes)?
+    let movie_timescale = unsigned(mut movie, bytes, 4)?
+    let minf = required(bytes, mdia, TYPE_MINF)?
+    let stbl = required(bytes, minf, TYPE_STBL)?
+    let mdhd_reader = reader_of(required(bytes, mdia, TYPE_MDHD)?)
+    let mdhd = parse_mdhd(mut mdhd_reader, bytes)?
+    let stsd = reader_of(required(bytes, stbl, TYPE_STSD)?)
+    let codec = parse_stsd_codec(mut stsd, bytes)?
+    let edits: Option<Mp4EditList> = .None
+    if child(bytes, trak, TYPE_EDTS)? is .Some(edts) {
+        if child(bytes, edts, TYPE_ELST)? is .Some(elst) {
+            let elst_reader = reader_of(elst)
+            edits = .Some(parse_elst(mut elst_reader, bytes)?)
+        }
+    }
+    // Media3 keeps the last recognised text entry; only tx3g and wvtt are indexed.
+    let .Some(found) = codec else { return .None }
+    .Some(parse_stbl(bytes, stbl, track_id, found, mdhd, movie_timescale, edits)?)
+}
+
+// Skips the box header, version/flags and the two creation/modification dates.
+fn skip_to_after_dates(mut r: Mp4Reader, bytes: [u8]) fails { std.Malformed } {
+    r.position = HEADER_SIZE
+    let full = unsigned(mut r, bytes, 4)?
+    skip_bytes(mut r, if (full >> 24) == 0 { 8 } else { 16 })?
+}
+
+fn parse_mdhd(mut mdhd: Mp4Reader, bytes: [u8]) -> Mp4Mdhd fails { std.Malformed } {
+    mdhd.position = HEADER_SIZE
+    let full = unsigned(mut mdhd, bytes, 4)?
+    let version = full >> 24
+    skip_bytes(mut mdhd, if version == 0 { 8 } else { 16 })?
+    let timescale = unsigned(mut mdhd, bytes, 4)?
+    skip_bytes(mut mdhd, if version == 0 { 4 } else { 8 })?
+    let code = unsigned(mut mdhd, bytes, 2)?
+    let letters: Vec<u8> = []
+    let lowercase = true
+    for i in 0..3 {
+        let shift = 10 - i.to_i64() * 5
+        let c = (((code >> shift) & 0x1F) + 0x60).to_u8()
+        if c < 97u8 || c > 122u8 { lowercase = false }
+        letters.push(c)
+    }
+    let language: Option<str> = if lowercase { .Some(std.text.from_utf8_lossy(letters.view_of())) } else { .None }
+    Mp4Mdhd { timescale, language }
+}
+
+// The codec of the last text sample entry, or None when it cannot be indexed.
+fn parse_stsd_codec(mut stsd: Mp4Reader, bytes: [u8]) -> Option<Mp4SubtitleCodec> fails { std.Malformed } {
+    stsd.position = FULL_HEADER_SIZE
+    let entry_count = int32(mut stsd, bytes)?
+    let last_text_type: i64 = 0
+    let i = 0i32
+    while i < entry_count {
+        let entry_start = stsd.position
+        let entry_size = int32(mut stsd, bytes)?
+        if entry_size <= 0i32 { fail std.Malformed { at: entry_start } }
+        let entry_type = unsigned(mut stsd, bytes, 4)?
+        if entry_type == TYPE_TTML || entry_type == TYPE_TX3G || entry_type == TYPE_WVTT || entry_type == TYPE_STPP || entry_type == TYPE_C608 || entry_type == TYPE_MP4S {
+            last_text_type = entry_type
+        }
+        stsd.position = entry_start + (entry_size.to_u64())
+        i += 1i32
+    }
+    if last_text_type == TYPE_TX3G { return .Some(.Tx3g) }
+    if last_text_type == TYPE_WVTT { return .Some(.Wvtt) }
+    .None
+}
+
+fn parse_elst(mut elst: Mp4Reader, bytes: [u8]) -> Mp4EditList fails { std.Malformed } {
+    elst.position = HEADER_SIZE
+    let full = unsigned(mut elst, bytes, 4)?
+    let version = full >> 24
+    let entry_count = non_negative_int(mut elst, bytes)?.to_u64()
+    // Each entry takes at least 12 bytes.
+    if entry_count > (elst.end - elst.start) / 12 { fail std.Malformed { at: elst.start } }
+    let durations: Vec<i64> = []
+    let media_times: Vec<i64> = []
+    for _ in 0..entry_count {
+        durations.push(if version == 1 { unsigned_long_to_long(mut elst, bytes)? } else { unsigned(mut elst, bytes, 4)? })
+        media_times.push(if version == 1 { unsigned(mut elst, bytes, 8)? } else { int32(mut elst, bytes)?.to_i64() })
+        let media_rate_integer = unsigned(mut elst, bytes, 2)?
+        // Media3 does not handle dwell edits and rejects the whole file.
+        if media_rate_integer != 1 { fail std.Malformed { at: elst.position } }
+        skip_bytes(mut elst, 2)?
+    }
+    Mp4EditList { durations, media_times }
+}
+
+struct Mp4SampleSizes {
+    data: Mp4Reader
+    // stsz: the size shared by all samples, or 0.
+    fixed: i32
+    // stz2: bits per entry, or 0 for stsz.
+    field_size: i32
+    index: u64 = 0
+    current: i32 = 0i32
+}
+
+fn next_size(mut s: Mp4SampleSizes, bytes: [u8]) -> i32 fails { std.Malformed } {
+    if s.field_size < 0i32 {
+        if s.fixed != 0i32 { return s.fixed }
+        return non_negative_int(mut s.data, bytes)?
+    }
+    if s.field_size == 8i32 { return unsigned(mut s.data, bytes, 1)?.to_i32() }
+    if s.field_size == 16i32 { return unsigned(mut s.data, bytes, 2)?.to_i32() }
+    let first_half = s.index % 2 == 0
+    s.index += 1
+    if first_half {
+        s.current = unsigned(mut s.data, bytes, 1)?.to_i32()
+        return (s.current & 0xF0i32) >> 4i32
+    }
+    s.current & 0x0Fi32
+}
+
+struct Mp4Chunks {
+    stsc: Mp4Reader
+    offsets: Mp4Reader
+    offsets_are_longs: bool
+    length: i64
+    index: i64 = -1
+    num_samples: i32 = 0i32
+    next_change_index: i32 = 0i32
+    remaining_changes: i32
+}
+
+fn new_chunks(mut stsc: Mp4Reader, mut offsets: Mp4Reader, offsets_are_longs: bool, bytes: [u8]) -> Mp4Chunks fails { std.Malformed } {
+    offsets.position = FULL_HEADER_SIZE
+    let length = non_negative_int(mut offsets, bytes)?.to_i64()
+    stsc.position = FULL_HEADER_SIZE
+    let remaining_changes = non_negative_int(mut stsc, bytes)?
+    if int32(mut stsc, bytes)? != 1i32 { fail std.Malformed { at: stsc.position } }
+    Mp4Chunks { stsc, offsets, offsets_are_longs, length, remaining_changes }
+}
+
+@overflow(wrap)
+fn move_next(mut c: Mp4Chunks, bytes: [u8]) -> bool fails { std.Malformed } {
+    c.index += 1
+    if c.index == c.length { return false }
+    if c.offsets_are_longs {
+        let _ = unsigned_long_to_long(mut c.offsets, bytes)?
+    } else {
+        skip_bytes(mut c.offsets, 4)?
+    }
+    if c.index == (c.next_change_index.to_i64()) {
+        c.num_samples = non_negative_int(mut c.stsc, bytes)?
+        skip_bytes(mut c.stsc, 4)? // sample_description_index
+        c.remaining_changes -= 1i32
+        c.next_change_index = if c.remaining_changes > 0i32 { non_negative_int(mut c.stsc, bytes)? - 1i32 } else { INDEX_UNSET }
+    }
+    true
+}
+
+@overflow(wrap)
+fn parse_stbl(bytes: [u8], stbl: Mp4Box, track_id: i32, codec: Mp4SubtitleCodec, mdhd: Mp4Mdhd, movie_timescale: i64, edits: Option<Mp4EditList>) -> Mp4SubtitleSampleTable fails { std.Malformed } {
+    let sizes_box: Mp4SampleSizes = Mp4SampleSizes { data: reader_of(stbl), fixed: 0i32, field_size: -1i32 }
+    let declared = 0i32
+    if child(bytes, stbl, TYPE_STSZ)? is .Some(stsz) {
+        let data = reader_of(stsz)
+        data.position = FULL_HEADER_SIZE
+        let fixed = non_negative_int(mut data, bytes)?
+        declared = non_negative_int(mut data, bytes)?
+        sizes_box = Mp4SampleSizes { data, fixed, field_size: -1i32 }
+    } else if child(bytes, stbl, TYPE_STZ2)? is .Some(stz2) {
+        let data = reader_of(stz2)
+        data.position = FULL_HEADER_SIZE
+        let field_size = non_negative_int(mut data, bytes)? & 0xFFi32
+        declared = non_negative_int(mut data, bytes)?
+        sizes_box = Mp4SampleSizes { data, fixed: 0i32, field_size }
+    } else {
+        fail std.Malformed { at: stbl.start }
+    }
+    let sample_count = declared.to_u64()
+    let sizes: Vec<i32> = []
+    let timestamps: Vec<i64> = []
+    if sample_count == 0 {
+        return Mp4SubtitleSampleTable { track_id, codec, language: mdhd.language.clone(), timestamps_us: timestamps, sizes, duration_us: 0 }
+    }
+    if sample_count > MAX_SAMPLES { fail std.Malformed { at: stbl.start } }
+
+    let stco = child(bytes, stbl, TYPE_STCO)?
+    let offsets_are_longs = stco.is_none()
+    let chunk_offsets = match stco {
+        .Some(found) => found,
+        .None => required(bytes, stbl, TYPE_CO64)?,
+    }
+    let stsc = reader_of(required(bytes, stbl, TYPE_STSC)?)
+    let stts = reader_of(required(bytes, stbl, TYPE_STTS)?)
+    let stss: Option<Mp4Reader> = .None
+    if child(bytes, stbl, TYPE_STSS)? is .Some(b) { stss = .Some(reader_of(b)) }
+    let ctts: Option<Mp4Reader> = .None
+    if child(bytes, stbl, TYPE_CTTS)? is .Some(b) { ctts = .Some(reader_of(b)) }
+
+    let offset_reader = reader_of(chunk_offsets)
+    let chunks = new_chunks(mut stsc, mut offset_reader, offsets_are_longs, bytes)?
+
+    stts.position = FULL_HEADER_SIZE
+    let remaining_delta_changes = non_negative_int(mut stts, bytes)? - 1i32
+    let remaining_samples_at_delta = non_negative_int(mut stts, bytes)?
+    let timestamp_delta = non_negative_int(mut stts, bytes)?
+
+    let offsets_reader = ctts ?? reader_of(stbl)
+    let has_ctts = ctts.is_some()
+    let remaining_samples_at_offset = 0i32
+    let remaining_offset_changes = 0i32
+    let timestamp_offset = 0i32
+    if has_ctts {
+        offsets_reader.position = FULL_HEADER_SIZE
+        remaining_offset_changes = non_negative_int(mut offsets_reader, bytes)?
+    }
+
+    let sync_reader = stss ?? reader_of(stbl)
+    let has_stss = stss.is_some()
+    let next_sync_index = INDEX_UNSET
+    let remaining_sync_samples = 0i32
+    if has_stss {
+        sync_reader.position = FULL_HEADER_SIZE
+        remaining_sync_samples = non_negative_int(mut sync_reader, bytes)?
+        if remaining_sync_samples > 0i32 {
+            next_sync_index = non_negative_int(mut sync_reader, bytes)? - 1i32
+        } else {
+            // An empty stss makes every sample a sync sample.
+            has_stss = false
+        }
+    }
+
+    let key_frames: Vec<bool> = []
+    let time_units: i64 = 0
+    let remaining_in_chunk = 0i32
+
+    for i in 0..sample_count {
+        let chunk_data_complete = true
+        while remaining_in_chunk == 0i32 {
+            chunk_data_complete = move_next(mut chunks, bytes)?
+            if !chunk_data_complete { break }
+            remaining_in_chunk = chunks.num_samples
+        }
+        // Unexpected end of chunk data: keep the samples read so far.
+        if !chunk_data_complete { break }
+
+        if has_ctts {
+            while remaining_samples_at_offset == 0i32 && remaining_offset_changes > 0i32 {
+                remaining_samples_at_offset = non_negative_int(mut offsets_reader, bytes)?
+                // Read as signed, like Media3: some streams store negative offsets in version 0.
+                timestamp_offset = int32(mut offsets_reader, bytes)?
+                remaining_offset_changes -= 1i32
+            }
+            remaining_samples_at_offset -= 1i32
+        }
+
+        sizes.push(next_size(mut sizes_box, bytes)?)
+        timestamps.push(time_units + (timestamp_offset.to_i64()))
+
+        let key_frame = !has_stss
+        if (i.to_i64()) == (next_sync_index.to_i64()) {
+            key_frame = true
+            remaining_sync_samples -= 1i32
+            if remaining_sync_samples > 0i32 {
+                if !has_stss { fail std.Malformed { at: stbl.start } }
+                next_sync_index = non_negative_int(mut sync_reader, bytes)? - 1i32
+            }
+        }
+        key_frames.push(key_frame)
+
+        time_units += timestamp_delta.to_i64()
+        remaining_samples_at_delta -= 1i32
+        if remaining_samples_at_delta == 0i32 && remaining_delta_changes > 0i32 {
+            remaining_samples_at_delta = non_negative_int(mut stts, bytes)?
+            // Read as signed, like Media3: some streams store negative deltas.
+            timestamp_delta = int32(mut stts, bytes)?
+            remaining_delta_changes -= 1i32
+        }
+        remaining_in_chunk -= 1i32
+    }
+    let duration = time_units + (timestamp_offset.to_i64())
+    let timescale = mdhd.timescale
+    let duration_us = scale_checked(duration, MICROS_PER_SECOND, timescale)?
+
+    let .Some(edit_list) = edits else {
+        for i in 0..timestamps.len() { timestamps[i] = scale_checked(timestamps[i], MICROS_PER_SECOND, timescale)? }
+        return Mp4SubtitleSampleTable { track_id, codec, language: mdhd.language.clone(), timestamps_us: timestamps, sizes, duration_us }
+    }
+
+    if edit_list.durations.len() == 1 && edit_list.durations[0] == 0 {
+        // An edit with zero duration includes every sample, shifted by its media time.
+        let edit_start = edit_list.media_times[0]
+        for i in 0..timestamps.len() { timestamps[i] = scale_checked(timestamps[i] - edit_start, MICROS_PER_SECOND, timescale)? }
+        duration_us = scale_checked(duration - edit_start, MICROS_PER_SECOND, timescale)?
+        return Mp4SubtitleSampleTable { track_id, codec, language: mdhd.language.clone(), timestamps_us: timestamps, sizes, duration_us }
+    }
+
+    let range_starts: Vec<u64> = []
+    let range_ends: Vec<u64> = []
+    let edited_count: u64 = 0
+    for i in 0..edit_list.durations.len() {
+        let media_time = edit_list.media_times[i]
+        if media_time == -1 {
+            range_starts.push(0)
+            range_ends.push(0)
+            continue
+        }
+        let edit_duration = scale_checked(edit_list.durations[i], timescale, movie_timescale)?
+        let start = binary_search_floor(timestamps, media_time).to_i64()
+        // Text keeps a sample that starts exactly at the end of an edit.
+        let end = binary_search_ceil(timestamps, media_time + edit_duration).to_i64()
+
+        let initial_start = start
+        while start >= 0 && !key_frame_at(key_frames, start)? { start -= 1 }
+        if start < 0 {
+            start = initial_start
+            while start < end && !key_frame_at(key_frames, start)? { start += 1 }
+        }
+        if end < start { fail std.Malformed { at: stbl.start } }
+        edited_count += (end - start).to_u64()
+        if edited_count > MAX_SAMPLES { fail std.Malformed { at: stbl.start } }
+        range_starts.push(start.to_u64())
+        range_ends.push(end.to_u64())
+    }
+
+    let edited_sizes: Vec<i32> = []
+    let edited_timestamps: Vec<i64> = []
+    let pts: i64 = 0
+    for i in 0..range_starts.len() {
+        let media_time = edit_list.media_times[i]
+        // An empty edit (media time -1) keeps start = end = 0, so it only advances pts.
+        for j in range_starts[i]..range_ends[i] {
+            let pts_us = scale_checked(pts, MICROS_PER_SECOND, movie_timescale)?
+            if j >= timestamps.len() { fail std.Malformed { at: stbl.start } }
+            let in_segment_us = scale_checked(timestamps[j] - media_time, MICROS_PER_SECOND, timescale)?
+            edited_timestamps.push(pts_us + in_segment_us)
+            edited_sizes.push(sizes[j])
+        }
+        pts += edit_list.durations[i]
+    }
+    let edited_duration_us = scale_checked(pts, MICROS_PER_SECOND, movie_timescale)?
+    Mp4SubtitleSampleTable { track_id, codec, language: mdhd.language.clone(), timestamps_us: edited_timestamps, sizes: edited_sizes, duration_us: edited_duration_us }
+}
+
+fn key_frame_at(key_frames: Vec<bool>, index: i64) -> bool fails { std.Malformed } {
+    if (index.to_u64()) >= key_frames.len() { fail std.Malformed { at: index.to_u64() } }
+    key_frames[index.to_u64()]
+}
+
+// First index whose value is not below `value` (`after`: above it).
+fn lower_bound(values: Vec<i64>, value: i64, after: bool) -> u64 {
+    let low: u64 = 0
+    let high = values.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if values[mid] < value || (after && values[mid] == value) { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+// Media3 Util.binarySearchFloor / binarySearchCeil over a long array.
+fn binary_search_floor(values: Vec<i64>, value: i64) -> u64 {
+    let first = lower_bound(values, value, false)
+    if first < values.len() && values[first] == value { return first }
+    if first == 0 { 0 } else { first - 1 }
+}
+
+fn binary_search_ceil(values: Vec<i64>, value: i64) -> u64 { lower_bound(values, value, true) }

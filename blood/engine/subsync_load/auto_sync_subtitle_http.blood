@@ -1,0 +1,24 @@
+namespace nuvio.subsync_load
+
+// Port of auto_sync_subtitle_http.rs: subtitle download with a body cap, decoded via the charset detector.
+
+const TRUNCATION_SUFFIX: str = "\n...[truncated]"
+
+pub struct AutoSyncSubtitleResponse {
+    pub status: u16
+    pub body: str
+}
+
+pub fn auto_sync_subtitle_get(url: str, headers: Vec<(str, str)>, max_response_body_bytes: u64, language_hint: Option<str>) -> AutoSyncSubtitleResponse needs { AutoSyncHttp } fails { AutoSyncFetchError } {
+    // Compression is not negotiated, so a caller's Accept-Encoding is not forwarded.
+    let request_headers: Vec<(str, str)> = []
+    for i in 0..headers.len() {
+        let (name, value) = headers[i].clone()
+        if !std.text.eq_ignore_ascii_case(name, "Accept-Encoding") { request_headers.push((name.clone(), value.clone())) }
+    }
+    let response = AutoSyncHttp.fetch(url, request_headers, .Subtitle, .None, max_response_body_bytes)?
+    // Detect the charset from the bytes: add-on files often use legacy encodings.
+    let body = decode_subtitle_bytes(response.body.view_of(), language_hint)
+    if response.more { body = "$body$TRUNCATION_SUFFIX" }
+    AutoSyncSubtitleResponse { status: response.status, body }
+}

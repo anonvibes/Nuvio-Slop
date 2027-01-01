@@ -1,0 +1,91 @@
+namespace nuvio.subsync_load
+
+// Port of auto_sync_synced_label.rs (status object only).
+
+@derive(Copy, std.Eq)
+pub enum AutoSyncState {
+    InProgress,
+    Synced,
+    NotNeeded,
+    NoFit,
+    NoReference,
+    NoAudio,
+    Failed,
+}
+
+/// Kotlin `AutoSyncAnalysisOutcome?.toFailureState()`.
+pub fn to_failure_state(outcome: Option<nuvio.subsync_auto.AutoSyncAnalysisOutcome>) -> AutoSyncState {
+    let .Some(found) = outcome else { return .Failed }
+    match found {
+        .NoFit => .NoFit,
+        .NoSubtitleTracks | .NoUsableReference => .NoReference,
+        .SubtitleUnavailable | .Inconclusive => .Failed,
+    }
+}
+
+/// Kotlin `AutoSyncSyncedSubtitle.Status`; `run_id` makes each started status distinct.
+pub struct AutoSyncStatus {
+    pub url: str
+    pub state: AutoSyncState
+    pub run_id: u64
+}
+
+struct SyncedState {
+    current: Option<AutoSyncStatus> = .None
+    next_run_id: u64 = 1
+}
+
+pub struct AutoSyncSyncedSubtitle {
+    priv state: std.sync.Mutex<SyncedState>
+}
+
+pub fn AutoSyncSyncedSubtitle.new() -> AutoSyncSyncedSubtitle {
+    AutoSyncSyncedSubtitle { state: std.sync.Mutex.new(SyncedState {}) }
+}
+
+pub fn AutoSyncSyncedSubtitle.close(move s: AutoSyncSyncedSubtitle) {
+    let AutoSyncSyncedSubtitle { state } = move s
+    let _ = (move state).into_inner()
+}
+
+pub fn AutoSyncSyncedSubtitle.status(s: AutoSyncSyncedSubtitle) -> Option<AutoSyncStatus> {
+    s.state.with { mut v => v.current.clone() }
+}
+
+fn put_status(mut v: SyncedState, url: str, state: AutoSyncState) -> AutoSyncStatus {
+    let status = AutoSyncStatus { url: url.clone(), state, run_id: v.next_run_id }
+    v.next_run_id += 1
+    v.current = .Some(status.clone())
+    status
+}
+
+pub fn AutoSyncSyncedSubtitle.start(s: AutoSyncSyncedSubtitle, subtitle_url: str) -> AutoSyncStatus {
+    s.state.with { mut v => put_status(mut v, subtitle_url, .InProgress) }
+}
+
+pub fn AutoSyncSyncedSubtitle.mark(s: AutoSyncSyncedSubtitle, subtitle_url: str, state: AutoSyncState) {
+    s.state.with { mut v => { let _ = put_status(mut v, subtitle_url, state) } }
+}
+
+fn is_current_run(v: SyncedState, run: AutoSyncStatus) -> bool {
+    let .Some(current) = v.current.clone() else { return false }
+    current.run_id == run.run_id && current.state == run.state
+}
+
+pub fn AutoSyncSyncedSubtitle.fail(s: AutoSyncSyncedSubtitle, run: Option<AutoSyncStatus>) {
+    let .Some(found) = run.clone() else { return }
+    s.state.with { mut v => {
+        if is_current_run(v, found) { let _ = put_status(mut v, found.url, .Failed) }
+    } }
+}
+
+pub fn AutoSyncSyncedSubtitle.end(s: AutoSyncSyncedSubtitle, run: Option<AutoSyncStatus>) {
+    let .Some(found) = run.clone() else { return }
+    s.state.with { mut v => {
+        if is_current_run(v, found) { v.current = .None }
+    } }
+}
+
+pub fn AutoSyncSyncedSubtitle.clear(s: AutoSyncSyncedSubtitle) {
+    s.state.with { mut v => { v.current = .None } }
+}

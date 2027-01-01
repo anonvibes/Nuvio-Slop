@@ -1,0 +1,24 @@
+namespace nuvio.subsync_auto
+
+// Types of automatic_subtitle_sync.rs that the loader and the synced status need.
+
+@derive(Copy, std.Eq)
+pub enum AutoSyncAnalysisOutcome {
+    SubtitleUnavailable,
+    NoSubtitleTracks,
+    NoUsableReference,
+    /// The selected subtitle clearly fits none of the video's references.
+    NoFit,
+    /// No confident match, but nothing shows that the selected subtitle does not fit.
+    Inconclusive,
+}
+
+pub struct ReferenceTrack {
+    pub key: str
+    pub language: Option<str>
+    pub cues: Vec<nuvio.subsync_load.SubtitleSyncCue>
+    pub label: Option<str>
+    pub selection_flags: i32 = 0i32
+    pub role_flags: i32 = 0i32
+    pub estimated_end_starts_ms: Set<i64>
+}

@@ -1,0 +1,44 @@
+namespace nuvio.subsync_load
+
+fn state_of(synced: AutoSyncSyncedSubtitle) -> Option<AutoSyncState> {
+    match synced.status() {
+        .Some(s) => .Some(s.state),
+        .None => .None,
+    }
+}
+
+fn run_id_of(synced: AutoSyncSyncedSubtitle) -> u64 {
+    match synced.status() {
+        .Some(s) => s.run_id,
+        .None => 0,
+    }
+}
+
+test "a late run leaves the run that replaced it" {
+    let synced = AutoSyncSyncedSubtitle.new()
+    let first = synced.start("https://subs/a.srt")
+    let second = synced.start("https://subs/a.srt")
+    synced.end(.Some(first.clone()))
+    assert run_id_of(synced) == second.run_id
+    synced.fail(.Some(first.clone()))
+    assert run_id_of(synced) == second.run_id
+    synced.end(.Some(second.clone()))
+    assert state_of(synced) == .None
+    AutoSyncSyncedSubtitle.close(move synced)
+}
+
+test "ending keeps the result and clearing stays cleared" {
+    let synced = AutoSyncSyncedSubtitle.new()
+    let run = synced.start("https://subs/b.srt")
+    synced.mark("https://subs/b.srt", .NotNeeded)
+    synced.end(.Some(run.clone()))
+    assert state_of(synced) == .Some(AutoSyncState.NotNeeded)
+    let cleared = synced.start("https://subs/e.srt")
+    synced.clear()
+    synced.fail(.Some(cleared.clone()))
+    assert state_of(synced) == .None
+    let failing = synced.start("https://subs/d.srt")
+    synced.fail(.Some(failing.clone()))
+    assert state_of(synced) == .Some(AutoSyncState.Failed)
+    AutoSyncSyncedSubtitle.close(move synced)
+}

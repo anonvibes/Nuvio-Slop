@@ -1,0 +1,224 @@
+namespace nuvio.subsync_load
+
+// Port of auto_sync_platform.rs. Charset decoding is in legacy_decode.blood.
+
+/// Media3-compatible track flag values.
+pub const AUTO_SYNC_SELECTION_FLAG_FORCED: i32 = 2i32
+pub const AUTO_SYNC_ROLE_FLAG_COMMENTARY: i32 = 8i32
+pub const AUTO_SYNC_ROLE_FLAG_DESCRIBES_VIDEO: i32 = 512i32
+pub const AUTO_SYNC_ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND: i32 = 1024i32
+
+// OkHttp's values: follows up to 20 redirects and names itself in User-Agent.
+const AUTO_SYNC_MAX_REDIRECTS: u32 = 20u32
+const AUTO_SYNC_USER_AGENT: str = "okhttp/5.3.2"
+const AUTO_SYNC_MAX_BODY: u64 = 1099511627776
+
+struct LruEntry<V> { key: str, value: V }
+
+/// Small access-ordered LRU map (oldest first). Not thread-safe: callers hold their own lock.
+pub struct AutoSyncLruCache<V> {
+    max_entries: u64
+    entries: Vec<LruEntry<V>>
+}
+
+pub fn AutoSyncLruCache.new<V>(max_entries: u64) -> AutoSyncLruCache<V> {
+    AutoSyncLruCache { max_entries, entries: Vec.new() }
+}
+
+fn lru_index<V>(c: AutoSyncLruCache<V>, key: str) -> Option<u64> {
+    for i in 0..c.entries.len() {
+        if c.entries[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+pub fn AutoSyncLruCache.get<V: std.Clone>(mut c: AutoSyncLruCache<V>, key: str) -> Option<V> {
+    let .Some(index) = lru_index(c, key) else { return .None }
+    let .Ok(entry) = try c.entries.remove(index) else { return .None }
+    let value = entry.value.clone()
+    c.entries.push(move entry)
+    .Some(move value)
+}
+
+pub fn AutoSyncLruCache.set<V>(mut c: AutoSyncLruCache<V>, key: str, move value: V) {
+    c.remove(key)
+    c.entries.push(LruEntry { key: key.clone(), value: move value })
+    while c.entries.len() > c.max_entries {
+        let _ = try c.entries.remove(0)
+    }
+}
+
+pub fn AutoSyncLruCache.remove<V>(mut c: AutoSyncLruCache<V>, key: str) {
+    if lru_index(c, key) is .Some(index) {
+        let _ = try c.entries.remove(index)
+    }
+}
+
+/// Which HTTP settings a request uses.
+@derive(Copy, std.Eq)
+pub enum AutoSyncHttpClientKind {
+    /// Range requests into the video container: short timeouts.
+    ContainerIndex,
+    /// Subtitle file downloads.
+    Subtitle,
+}
+
+pub struct AutoSyncHttpResponse {
+    pub status: u16
+    pub headers: http.ClientHeaders
+    /// At most the requested number of bytes.
+    pub body: Vec<u8>
+    /// The body goes on past `body`.
+    pub more: bool = false
+}
+
+pub enum AutoSyncFetchError {
+    /// Transport failure: says nothing about the file.
+    Network,
+    /// A URL or header that cannot be sent.
+    BadRequest,
+}
+
+/// Where range and subtitle requests go. Tests serve files from memory.
+pub service AutoSyncHttp default AutoSyncHttp.Live {
+    /// GET with `headers`, reading at most `max_bytes` of the body. `timeout_ms` bounds the whole call;
+    /// None keeps the defaults of `kind`.
+    fn fetch(url: str, headers: Vec<(str, str)>, kind: AutoSyncHttpClientKind, timeout_ms: Option<u64>, max_bytes: u64) -> AutoSyncHttpResponse fails { AutoSyncFetchError };
+}
+
+/// The real network, through `http.Client`.
+pub layer AutoSyncHttp.Live: AutoSyncHttp needs { http.Client } {
+    fn fetch(url: str, headers: Vec<(str, str)>, kind: AutoSyncHttpClientKind, timeout_ms: Option<u64>, max_bytes: u64) -> AutoSyncHttpResponse fails { AutoSyncFetchError } {
+        auto_sync_network_get(url, headers, kind, timeout_ms, max_bytes)?
+    }
+}
+
+fn auto_sync_timeout(kind: AutoSyncHttpClientKind, timeout_ms: Option<u64>) -> http.ClientTimeout {
+    let (connect, read, total) = match kind {
+        .ContainerIndex => (3000u64, 4000u64, 5000u64),
+        .Subtitle => (60000u64, 60000u64, 60000u64),
+    }
+    let whole = timeout_ms ?? total
+    http.ClientTimeout {
+        connect_ms: std.num.min(connect, whole),
+        headers_ms: std.num.min(read, whole),
+        total_ms: whole,
+        idle_ms: read,
+    }
+}
+
+fn is_redirect_status(status: u16) -> bool {
+    status == 300u16 || status == 301u16 || status == 302u16 || status == 303u16 || status == 307u16 || status == 308u16
+}
+
+// `scheme://authority` of a URL, and the rest.
+fn split_origin(url: str) -> (str, str) {
+    let scheme_end = url.find_from("://", 0) ?? url.len()
+    if scheme_end >= url.len() { return ("", url.clone()) }
+    let i = scheme_end + 3
+    while i < url.len() {
+        let b = url.byte(i)
+        if b == 47u8 || b == 63u8 || b == 35u8 { break }
+        i += 1
+    }
+    (url[0..i].clone(), url[i..url.len()].clone())
+}
+
+/// The target of a `Location` header seen at `base`.
+pub fn auto_sync_resolve_location(base: str, location: str) -> str {
+    if starts_with_ignore_case(location, "http://") || starts_with_ignore_case(location, "https://") {
+        return location.clone()
+    }
+    let (origin, rest) = split_origin(base)
+    if location.len() >= 2 && location.byte(0) == 47u8 && location.byte(1) == 47u8 {
+        let colon = origin.find_from(":", 0) ?? origin.len()
+        return "${origin[0..colon]}:$location"
+    }
+    if location.len() >= 1 && location.byte(0) == 47u8 { return "$origin$location" }
+    let end: u64 = 0
+    while end < rest.len() && rest.byte(end) != 63u8 && rest.byte(end) != 35u8 { end += 1 }
+    if location.len() >= 1 && location.byte(0) == 63u8 { return "$origin${rest[0..end]}$location" }
+    let slash = end
+    while slash > 0 && rest.byte(slash - 1) != 47u8 { slash -= 1 }
+    let directory: str = if slash == 0 { "/" } else { rest[0..slash].clone() }
+    "$origin$directory$location"
+}
+
+fn auto_sync_network_get(url: str, headers: Vec<(str, str)>, kind: AutoSyncHttpClientKind, timeout_ms: Option<u64>, max_bytes: u64) -> AutoSyncHttpResponse needs { http.Client } fails { AutoSyncFetchError } {
+    let target = url.clone()
+    let same_origin = true
+    let redirects = 0u32
+    loop {
+        let request = http.ClientRequest.get(target).with_timeout(auto_sync_timeout(kind, timeout_ms)).with_max_response_bytes(AUTO_SYNC_MAX_BODY)
+        let named = false
+        try {
+            for i in 0..headers.len() {
+                let (name, value) = headers[i].clone()
+                if std.text.eq_ignore_ascii_case(name, "User-Agent") { named = true }
+                // Credentials do not follow a redirect to another host.
+                if !same_origin && (std.text.eq_ignore_ascii_case(name, "Authorization") || std.text.eq_ignore_ascii_case(name, "Cookie")) { continue }
+                request = move request.with_header(name, value)?
+            }
+            if !named { request = move request.with_header("User-Agent", AUTO_SYNC_USER_AGENT)? }
+        } catch {
+            _ => fail AutoSyncFetchError.BadRequest
+        }
+        let opened = auto_sync_open(move request)?
+        let (status, response_headers, handle) = (move opened).into_parts()
+        let location = response_headers.get("location")
+        if is_redirect_status(status) && location.is_some() && redirects < AUTO_SYNC_MAX_REDIRECTS {
+            auto_sync_close(move handle)
+            let next = auto_sync_resolve_location(target, location ?? "")
+            let (old_origin, _) = split_origin(target)
+            let (new_origin, _) = split_origin(next)
+            if old_origin != new_origin { same_origin = false }
+            target = next
+            redirects += 1u32
+            continue
+        }
+        let body: Vec<u8> = []
+        let more = false
+        let failed = false
+        let done = false
+        while !done && !failed && !more {
+            let room = max_bytes - body.len()
+            let wanted: u64 = if room == 0 { 1 } else { std.num.min(room, 65536u64) }
+            match try http.Client.read_body(mut handle, wanted) {
+                .Ok(chunk) => {
+                    done = chunk.done
+                    if room == 0 {
+                        more = chunk.data.len() > 0
+                    } else {
+                        let count = std.num.min(chunk.data.len(), room)
+                        for i in 0..count { body.push(chunk.data[i]) }
+                    }
+                }
+                .Err(_) => { failed = true }
+            }
+        }
+        auto_sync_close(move handle)
+        if failed { fail AutoSyncFetchError.Network }
+        return AutoSyncHttpResponse { status, headers: response_headers.clone(), body, more }
+    }
+}
+
+fn auto_sync_open(move request: http.ClientRequest) -> http.OpenedResponse needs { http.Client } fails { AutoSyncFetchError } {
+    try {
+        http.Client.open(request)?
+    } catch {
+        e => {
+            let bad = match e {
+                .Request { kind, .. } => match kind {
+                    .InvalidUrl { .. } | .InvalidHeader { .. } => true,
+                    _ => false,
+                },
+                .Response { .. } => false,
+            }
+            fail if bad { AutoSyncFetchError.BadRequest } else { AutoSyncFetchError.Network }
+        }
+    }
+}
+
+fn auto_sync_close(move handle: http.BodyHandle) needs { http.Client } {
+    let _ = try http.Client.close_body(move handle)
+}

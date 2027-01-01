@@ -1,0 +1,696 @@
+namespace nuvio.subsync_load
+
+// The Matroska/EBML half of embedded_subtitle_timeline_loader.rs.
+
+const DEFAULT_TIMESTAMP_SCALE_NS: i64 = 1000000
+const LAST_MKV_CUE_ESTIMATED_DURATION_MS: i64 = 2000
+const MAX_MKV_INTER_CUE_ESTIMATED_DURATION_MS: i64 = 4000
+const PGS_SILENCE_BOUNDARY_MS: i64 = 10000
+const PGS_MIN_DISPLAY_DURATION_MS: i64 = 150
+const PGS_MAX_DISPLAY_DURATION_MS: i64 = 10000
+const PGS_MIN_EXPLICIT_DIALOGUE_DURATION_MS: i64 = 400
+const MIN_PEER_CUES: u64 = 8
+const EBML_I32_MAX: i64 = 2147483647
+
+// Top-level Matroska/EBML IDs.
+const ID_SEGMENT: i64 = 0x18538067
+const ID_SEEK_HEAD: i64 = 0x114D9B74
+const ID_INFO: i64 = 0x1549A966
+const ID_TRACKS: i64 = 0x1654AE6B
+const ID_CUES: i64 = 0x1C53BB6B
+const ID_CLUSTER: i64 = 0x1F43B675
+// SeekHead.
+const ID_SEEK: i64 = 0x4DBB
+const ID_SEEK_ID: i64 = 0x53AB
+const ID_SEEK_POSITION: i64 = 0x53AC
+// Info.
+const ID_TIMESTAMP_SCALE: i64 = 0x2AD7B1
+// Tracks.
+const ID_TRACK_ENTRY: i64 = 0xAE
+const ID_TRACK_NUMBER: i64 = 0xD7
+const ID_TRACK_TYPE: i64 = 0x83
+const ID_FLAG_FORCED: i64 = 0x55AA
+const ID_FLAG_HEARING_IMPAIRED: i64 = 0x55AB
+const ID_FLAG_VISUAL_IMPAIRED: i64 = 0x55AC
+const ID_FLAG_TEXT_DESCRIPTIONS: i64 = 0x55AD
+const ID_FLAG_COMMENTARY: i64 = 0x55AF
+const ID_NAME: i64 = 0x536E
+const ID_LANGUAGE: i64 = 0x22B59C
+const ID_LANGUAGE_IETF: i64 = 0x22B59D
+const ID_CODEC_ID: i64 = 0x86
+const TRACK_TYPE_SUBTITLE: i64 = 17
+// Cues.
+const ID_CUE_POINT: i64 = 0xBB
+const ID_CUE_TIME: i64 = 0xB3
+const ID_CUE_TRACK_POSITIONS: i64 = 0xB7
+const ID_CUE_TRACK: i64 = 0xF7
+const ID_CUE_DURATION: i64 = 0xB2
+
+@derive(Copy)
+struct EbmlElement {
+    id: i64
+    size: Option<i64>
+    data_start: u64
+    header_size: u64
+}
+
+fn end_within(e: EbmlElement, limit: u64) -> Option<u64> {
+    let .Some(size) = e.size else { return .None }
+    if size < 0 || size > EBML_I32_MAX { return .None }
+    let end = e.data_start + size.to_u64()
+    if end <= limit { .Some(end) } else { .None }
+}
+
+struct MatroskaSubtitleTrack {
+    number: i32 = 0i32
+    name: Option<str> = .None
+    language: Option<str> = .None
+    language_ietf: Option<str> = .None
+    codec_id: Option<str> = .None
+    forced: bool = false
+    hearing_impaired: bool = false
+    visual_impaired: bool = false
+    text_descriptions: bool = false
+    commentary: bool = false
+}
+
+pub fn is_matroska_ass_codec(codec_id: Option<str>) -> bool {
+    let .Some(id) = codec_id.clone() else { return false }
+    std.text.eq_ignore_ascii_case(id, "S_TEXT/ASS") || std.text.eq_ignore_ascii_case(id, "S_TEXT/SSA")
+        || std.text.eq_ignore_ascii_case(id, "S_ASS") || std.text.eq_ignore_ascii_case(id, "S_SSA")
+}
+
+fn is_pgs_track(track: MatroskaSubtitleTrack) -> bool {
+    let .Some(id) = track.codec_id.clone() else { return false }
+    std.text.eq_ignore_ascii_case(id, "S_HDMV/PGS")
+}
+
+struct IndexedSubtitleTimeline {
+    number: i32 = 0i32
+    cues: Vec<SubtitleSyncCue>
+    estimated_end_starts_ms: Set<i64>
+}
+
+fn find_segment(bytes: [u8]) -> Option<EbmlElement> {
+    let position: u64 = 0
+    let count: u32 = 0
+    while position < bytes.len() && count < 32 {
+        count += 1
+        let .Some(element) = read_element(bytes, position, bytes.len()) else { return .None }
+        if element.id == ID_SEGMENT { return .Some(element) }
+        let .Some(end) = end_within(element, bytes.len()) else { return .None }
+        position = end
+    }
+    .None
+}
+
+@derive(Copy)
+struct TopLevelPosition { id: i64, position: i64 }
+
+fn position_of(positions: Vec<TopLevelPosition>, id: i64) -> Option<i64> {
+    for p in positions {
+        if p.id == id { return .Some(p.position) }
+    }
+    .None
+}
+
+fn find_initial_top_level_positions(bytes: [u8], segment: EbmlElement) -> Vec<TopLevelPosition> {
+    let result: Vec<TopLevelPosition> = []
+    let position = segment.data_start
+    let count: u32 = 0
+    while position < bytes.len() && count < 128 {
+        count += 1
+        let .Some(element) = read_element(bytes, position, bytes.len()) else { break }
+        let id = element.id
+        if id == ID_CLUSTER { break }
+        if (id == ID_SEEK_HEAD || id == ID_INFO || id == ID_TRACKS || id == ID_CUES) && position_of(result, id).is_none() {
+            result.push(TopLevelPosition { id, position: position.to_i64() })
+        }
+        let .Some(end) = end_within(element, bytes.len()) else { break }
+        position = end
+    }
+    result
+}
+
+// The children that fit inside start..end.
+fn children_of(bytes: [u8], start: u64, end_exclusive: u64) -> Vec<EbmlElement> {
+    let result: Vec<EbmlElement> = []
+    let position = start
+    while position < end_exclusive && result.len() < 1000000 {
+        let .Some(found) = read_element(bytes, position, end_exclusive) else { break }
+        let .Some(end) = end_within(found, end_exclusive) else { break }
+        result.push(found)
+        if end <= position { break }
+        position = end
+    }
+    result
+}
+
+// The root element's children and end, when it has the expected id and is complete.
+fn root_children(bytes: [u8], id: i64) -> Option<(Vec<EbmlElement>, u64)> {
+    let .Some(root) = read_element(bytes, 0, bytes.len()) else { return .None }
+    if root.id != id { return .None }
+    let .Some(end) = end_within(root, bytes.len()) else { return .None }
+    .Some((children_of(bytes, root.data_start, end), end))
+}
+
+// SeekHead entries in file order (`position` relative to the Segment), first occurrence of each id.
+fn parse_seek_head(bytes: [u8]) -> Vec<TopLevelPosition> {
+    let result: Vec<TopLevelPosition> = []
+    let .Some((entries, end)) = root_children(bytes, ID_SEEK_HEAD) else { return result }
+    for seek in entries {
+        if seek.id != ID_SEEK { continue }
+        let .Some(seek_end) = end_within(seek, end) else { continue }
+        let target: Option<i64> = .None
+        let position: Option<i64> = .None
+        for child in children_of(bytes, seek.data_start, seek_end) {
+            if child.id == ID_SEEK_ID {
+                target = read_binary_id(bytes, child)
+            } else if child.id == ID_SEEK_POSITION {
+                position = read_unsigned(bytes, child)
+            }
+        }
+        if target is .Some(id) {
+            if position is .Some(at) {
+                if position_of(result, id).is_none() { result.push(TopLevelPosition { id, position: at }) }
+            }
+        }
+    }
+    result
+}
+
+fn parse_timestamp_scale_ns(bytes: [u8]) -> i64 {
+    let scale = DEFAULT_TIMESTAMP_SCALE_NS
+    let .Some((entries, _)) = root_children(bytes, ID_INFO) else { return scale }
+    for child in entries {
+        if child.id != ID_TIMESTAMP_SCALE { continue }
+        if read_unsigned(bytes, child) is .Some(value) {
+            if value > 0 { scale = value }
+        }
+    }
+    scale
+}
+
+fn parse_subtitle_tracks(bytes: [u8]) -> Vec<MatroskaSubtitleTrack> {
+    let result: Vec<MatroskaSubtitleTrack> = []
+    let .Some((entries, end)) = root_children(bytes, ID_TRACKS) else { return result }
+    for entry in entries {
+        if entry.id != ID_TRACK_ENTRY { continue }
+        let .Some(entry_end) = end_within(entry, end) else { continue }
+        let track = MatroskaSubtitleTrack {}
+        let number: Option<i32> = .None
+        let kind: Option<i64> = .None
+        for child in children_of(bytes, entry.data_start, entry_end) {
+            let id = child.id
+            let flag = read_unsigned(bytes, child) == .Some(1)
+            if id == ID_TRACK_NUMBER {
+                number = .None
+                if read_unsigned(bytes, child) is .Some(v) { number = .Some(v.to_i32()) }
+            } else if id == ID_TRACK_TYPE {
+                kind = read_unsigned(bytes, child)
+            } else if id == ID_NAME {
+                track.name = read_utf8(bytes, child)
+            } else if id == ID_LANGUAGE {
+                track.language = read_utf8(bytes, child)
+            } else if id == ID_LANGUAGE_IETF {
+                track.language_ietf = read_utf8(bytes, child)
+            } else if id == ID_CODEC_ID {
+                track.codec_id = read_utf8(bytes, child)
+            } else if id == ID_FLAG_FORCED {
+                track.forced = flag
+            } else if id == ID_FLAG_HEARING_IMPAIRED {
+                track.hearing_impaired = flag
+            } else if id == ID_FLAG_VISUAL_IMPAIRED {
+                track.visual_impaired = flag
+            } else if id == ID_FLAG_TEXT_DESCRIPTIONS {
+                track.text_descriptions = flag
+            } else if id == ID_FLAG_COMMENTARY {
+                track.commentary = flag
+            }
+        }
+        if number is .Some(n) {
+            if kind == .Some(TRACK_TYPE_SUBTITLE) {
+                track.number = n
+                result.push(move track)
+            }
+        }
+    }
+    result
+}
+
+// (start ms, duration ms; <= 0 means absent) entries of one subtitle track.
+@derive(Copy)
+struct CueEntry { start: i64, duration: i64 }
+
+struct CueBuffer {
+    number: i32
+    entries: Vec<CueEntry>
+}
+
+fn buffer_of(buffers: Vec<CueBuffer>, number: i32) -> Option<u64> {
+    for i in 0..buffers.len() {
+        if buffers[i].number == number { return .Some(i) }
+    }
+    .None
+}
+
+fn parse_subtitle_cue_timelines(cues: [u8], subtitle_tracks: Vec<MatroskaSubtitleTrack>, timestamp_scale_ns: i64) -> Vec<IndexedSubtitleTimeline> {
+    let out: Vec<IndexedSubtitleTimeline> = []
+    let .Some((points, end)) = root_children(cues, ID_CUES) else { return out }
+
+    let buffers: Vec<CueBuffer> = []
+    for i in 0..subtitle_tracks.len() {
+        let number = subtitle_tracks[i].number
+        if buffer_of(buffers, number).is_none() { buffers.push(CueBuffer { number, entries: Vec.new() }) }
+    }
+
+    for point in points {
+        if point.id != ID_CUE_POINT { continue }
+        let .Some(point_end) = end_within(point, end) else { continue }
+        let cue_time: Option<i64> = .None
+        // CueTrackPositions met before CueTime (rare in Matroska): buffer index and duration.
+        let deferred: Vec<(u64, i64)> = []
+
+        for entry in children_of(cues, point.data_start, point_end) {
+            if entry.id == ID_CUE_TIME {
+                if read_unsigned(cues, entry) is .Some(ticks) {
+                    if ticks_to_ms(ticks, timestamp_scale_ns) is .Some(ms) { cue_time = .Some(ms) }
+                }
+            } else if entry.id == ID_CUE_TRACK_POSITIONS {
+                let .Some(entry_end) = end_within(entry, point_end) else { continue }
+                let track_number = -1i32
+                let duration_ticks: i64 = -1
+                for child in children_of(cues, entry.data_start, entry_end) {
+                    if read_unsigned(cues, child) is .Some(value) {
+                        if value >= 0 {
+                            if child.id == ID_CUE_TRACK {
+                                track_number = value.to_i32()
+                            } else if child.id == ID_CUE_DURATION {
+                                duration_ticks = value
+                            }
+                        }
+                    }
+                }
+                if track_number < 0i32 { continue }
+                let .Some(index) = buffer_of(buffers, track_number) else { continue }
+                let duration_ms: i64 = 0
+                if duration_ticks > 0 {
+                    if ticks_to_ms(duration_ticks, timestamp_scale_ns) is .Some(v) {
+                        if v > 0 { duration_ms = v }
+                    }
+                }
+                if cue_time is .Some(time) {
+                    buffers[index].entries.push(CueEntry { start: time, duration: duration_ms })
+                } else {
+                    deferred.push((index, duration_ms))
+                }
+            }
+        }
+
+        if cue_time is .Some(time) {
+            for i in 0..deferred.len() {
+                let (index, duration_ms) = deferred[i]
+                buffers[index].entries.push(CueEntry { start: time, duration: duration_ms })
+            }
+        }
+    }
+
+    let peer_counts: Vec<u64> = []
+    for i in 0..subtitle_tracks.len() {
+        if is_pgs_track(subtitle_tracks[i]) || subtitle_tracks[i].forced || subtitle_tracks[i].commentary { continue }
+        if buffer_of(buffers, subtitle_tracks[i].number) is .Some(index) {
+            let n = buffers[index].entries.len()
+            if n >= MIN_PEER_CUES { peer_counts.push(n) }
+        }
+    }
+    peer_counts.sort()
+    let peer_count: Option<u64> = .None
+    if !peer_counts.is_empty() { peer_count = .Some(peer_counts[peer_counts.len() / 2]) }
+
+    for b in 0..buffers.len() {
+        let number = buffers[b].number
+        // Stable, so the first of duplicate start times wins.
+        buffers[b].entries.sort_by_key { e => e.start }
+        let unique: Vec<CueEntry> = []
+        for e in buffers[b].entries {
+            if unique.is_empty() || unique[unique.len() - 1].start != e.start { unique.push(e) }
+        }
+        let meta: Option<u64> = .None
+        for i in 0..subtitle_tracks.len() {
+            if subtitle_tracks[i].number == number { meta = .Some(i) }
+        }
+        let pgs = false
+        let forced = false
+        if meta is .Some(i) {
+            pgs = is_pgs_track(subtitle_tracks[i])
+            forced = subtitle_tracks[i].forced
+        }
+        let peers: Option<u64> = if forced { .None } else { peer_count }
+        let timeline = if pgs { build_pgs_indexed_timeline(unique, peers) } else { build_default_indexed_timeline(unique) }
+        timeline.number = number
+        out.push(move timeline)
+    }
+    out
+}
+
+// PGS indexes visible and clear display sets, but also back-to-back transitions and rapid
+// multi-object updates. Runs split at long silences are paired directly when clean, otherwise decided
+// by a small OFF_SCREEN / ON_SCREEN DP so one unpaired event never inverts the rest.
+fn build_pgs_indexed_timeline(entries: Vec<CueEntry>, peer_dialogue_cue_count: Option<u64>) -> IndexedSubtitleTimeline {
+    let count = entries.len()
+    if count < 2 {
+        return IndexedSubtitleTimeline { cues: Vec.new(), estimated_end_starts_ms: Set.new() }
+    }
+
+    let paired_count = count / 2
+    let plausible: u64 = 0
+    for e in entries {
+        if e.duration >= PGS_MIN_EXPLICIT_DIALOGUE_DURATION_MS { plausible += 1 }
+    }
+    // Treat explicit durations as pre-paired cues only when most are dialogue-length.
+    let has_plausible_explicit_durations = plausible * 4 >= count * 3
+
+    let should_pair = !has_plausible_explicit_durations
+    if peer_dialogue_cue_count is .Some(peer) {
+        if !has_plausible_explicit_durations {
+            let raw_delta = count.to_i64() - peer.to_i64()
+            if raw_delta < 0 { raw_delta = -raw_delta }
+            let paired_delta = paired_count.to_i64() - peer.to_i64()
+            if paired_delta < 0 { paired_delta = -paired_delta }
+            should_pair = paired_delta * 3 <= raw_delta * 2
+        }
+    }
+    if !should_pair { return build_default_indexed_timeline(entries) }
+
+    let cues: Vec<SubtitleSyncCue> = []
+    let estimated: Set<i64> = Set.new()
+    let run_start: u64 = 0
+    while run_start < count {
+        let run_end = run_start
+        while run_end + 1 < count && saturating_sum(entries[run_end + 1].start, -entries[run_end].start) <= PGS_SILENCE_BOUNDARY_MS {
+            run_end += 1
+        }
+        let run: Vec<CueEntry> = []
+        for i in run_start..run_end + 1 { run.push(entries[i]) }
+        emit_pgs_run_cues(run, mut cues, mut estimated)
+        run_start = run_end + 1
+    }
+    IndexedSubtitleTimeline { cues, estimated_end_starts_ms: estimated }
+}
+
+fn is_display_duration(ms: i64) -> bool { ms >= PGS_MIN_DISPLAY_DURATION_MS && ms <= PGS_MAX_DISPLAY_DURATION_MS }
+
+// b - a for ordered starts.
+fn gap(a: i64, b: i64) -> i64 { saturating_sum(b, -a) }
+
+fn emit_pgs_run_cues(run: Vec<CueEntry>, mut out: Vec<SubtitleSyncCue>, mut estimated: Set<i64>) {
+    let len = run.len()
+    if len == 1 {
+        let start = run[0].start
+        let duration = LAST_MKV_CUE_ESTIMATED_DURATION_MS
+        if run[0].duration >= PGS_MIN_EXPLICIT_DIALOGUE_DURATION_MS {
+            duration = run[0].duration
+        } else {
+            estimated.insert(start)
+        }
+        out.push(loader_cue(start, saturating_sum(start, duration)))
+        return
+    }
+
+    // Fast path: clean even-length run where every pair is a normal display -> clear.
+    let clean = len % 2 == 0
+    let i: u64 = 0
+    while clean && i < len {
+        clean = is_display_duration(gap(run[i].start, run[i + 1].start))
+        i += 2
+    }
+    if clean {
+        let p: u64 = 0
+        while p < len {
+            let display_start = run[p].start
+            let explicit = run[p].duration
+            let clear_start = run[p + 1].start
+            let end = clear_start
+            if explicit >= PGS_MIN_EXPLICIT_DIALOGUE_DURATION_MS && saturating_sum(display_start, explicit) == display_start + explicit {
+                end = std.num.min(display_start + explicit, clear_start)
+            }
+            if end > display_start { out.push(loader_cue(display_start, end)) }
+            p += 2
+        }
+        return
+    }
+
+    // General path: 2-state DP.
+    let cost_off = Vec.filled(len, std.f64.INFINITY)
+    let cost_on = Vec.filled(len, std.f64.INFINITY)
+    let prev_off_from_on: Vec<i64> = Vec.filled(len, -1i64)
+    let prev_on_replace = Vec.filled(len, false)
+    cost_on[0] = 0.0
+
+    for k in 1..len {
+        let dt = gap(run[k - 1].start, run[k].start)
+        let penalty = pgs_duration_penalty(dt)
+        if std.f64.is_finite(cost_on[k - 1]) && dt <= PGS_MAX_DISPLAY_DURATION_MS {
+            let cost = cost_on[k - 1] + penalty
+            if cost < cost_off[k] {
+                cost_off[k] = cost
+                prev_off_from_on[k] = (k - 1).to_i64()
+            }
+        }
+        if k >= 2 {
+            if std.f64.is_finite(cost_on[k - 2]) {
+                let update = gap(run[k - 2].start, run[k - 1].start)
+                let total = gap(run[k - 2].start, run[k].start)
+                if update < 300 && is_display_duration(total) {
+                    let cost = cost_on[k - 2] + 0.6 + pgs_duration_penalty(total)
+                    if cost < cost_off[k] {
+                        cost_off[k] = cost
+                        prev_off_from_on[k] = (k - 2).to_i64()
+                    }
+                }
+            }
+        }
+        if k < len - 1 {
+            if std.f64.is_finite(cost_off[k - 1]) {
+                let cost = cost_off[k - 1] + if dt < 40 { 0.4 } else { 0.0 }
+                if cost < cost_on[k] {
+                    cost_on[k] = cost
+                    prev_on_replace[k] = false
+                }
+            }
+            if std.f64.is_finite(cost_on[k - 1]) && dt <= PGS_MAX_DISPLAY_DURATION_MS {
+                let cost = cost_on[k - 1] + 1.15 + penalty
+                if cost < cost_on[k] {
+                    cost_on[k] = cost
+                    prev_on_replace[k] = true
+                }
+            }
+        }
+    }
+
+    if !std.f64.is_finite(cost_off[len - 1]) {
+        for i2 in 0..len - 1 {
+            let start = run[i2].start
+            let end = std.num.min(run[i2 + 1].start, saturating_sum(start, MAX_MKV_INTER_CUE_ESTIMATED_DURATION_MS))
+            if end > start { out.push(loader_cue(start, end)) }
+        }
+        return
+    }
+
+    let run_cues: Vec<SubtitleSyncCue> = []
+    let k = len - 1
+    let state_off = true
+    while k > 0 {
+        if state_off {
+            if prev_off_from_on[k] < 0 { break }
+            let display = prev_off_from_on[k].to_u64()
+            let start = run[display].start
+            let end = run[k].start
+            if end > start { run_cues.push(loader_cue(start, end)) }
+            k = display
+            state_off = false
+        } else if prev_on_replace[k] {
+            let start = run[k - 1].start
+            let end = run[k].start
+            if end > start { run_cues.push(loader_cue(start, end)) }
+            k -= 1
+        } else {
+            k -= 1
+            state_off = true
+        }
+    }
+    let n = run_cues.len()
+    while n > 0 {
+        n -= 1
+        out.push(copy_cue(run_cues[n]))
+    }
+}
+
+fn pgs_duration_penalty(duration_ms: i64) -> f64 {
+    if duration_ms < 150 {
+        2.5
+    } else if duration_ms < 350 {
+        0.5
+    } else if duration_ms <= 6500 {
+        0.0
+    } else if duration_ms <= 8500 {
+        0.35
+    } else {
+        1.0
+    }
+}
+
+fn build_default_indexed_timeline(entries: Vec<CueEntry>) -> IndexedSubtitleTimeline {
+    let estimated: Set<i64> = Set.new()
+    let cues: Vec<SubtitleSyncCue> = []
+    for index in 0..entries.len() {
+        let start = entries[index].start
+        let duration = entries[index].duration
+        if duration <= 0 {
+            estimated.insert(start)
+            duration = LAST_MKV_CUE_ESTIMATED_DURATION_MS
+            if index + 1 < entries.len() {
+                let next = entries[index + 1].start
+                if next > start {
+                    duration = std.num.max(std.num.min(gap(start, next), MAX_MKV_INTER_CUE_ESTIMATED_DURATION_MS), 1)
+                }
+            }
+        }
+        cues.push(loader_cue(start, saturating_sum(start, duration)))
+    }
+    IndexedSubtitleTimeline { cues, estimated_end_starts_ms: estimated }
+}
+
+fn vint_length(first_byte: u8) -> u64 {
+    if first_byte == 0u8 { return 0 }
+    let mask = 0x80u8
+    let length: u64 = 1
+    while (first_byte & mask) == 0u8 {
+        mask = mask >> 1u8
+        length += 1
+    }
+    length
+}
+
+// Callers pass at most 8 bytes.
+fn read_raw_id(bytes: [u8], offset: u64, length: u64) -> i64 {
+    let id: i64 = 0
+    for i in offset..offset + length { id = (id << 8) | bytes[i].to_i64() }
+    id
+}
+
+// None for the reserved "unknown size" value.
+fn read_vint_size(bytes: [u8], offset: u64, size_length: u64) -> Option<i64> {
+    let marker_mask: i64 = 1 << (8 - size_length).to_i64()
+    let value = bytes[offset].to_i64() & (marker_mask - 1)
+    for i in offset + 1..offset + size_length { value = (value << 8) | bytes[i].to_i64() }
+    let unknown: i64 = (1 << (7 * size_length).to_i64()) - 1
+    if value != unknown { .Some(value) } else { .None }
+}
+
+fn read_element(bytes: [u8], offset: u64, limit: u64) -> Option<EbmlElement> {
+    if offset >= limit || limit > bytes.len() { return .None }
+    let id_length = vint_length(bytes[offset])
+    if id_length < 1 || id_length > 4 || offset + id_length >= limit { return .None }
+    let size_offset = offset + id_length
+    let size_length = vint_length(bytes[size_offset])
+    if size_length < 1 || size_length > 8 || size_offset + size_length > limit { return .None }
+    let data_start = size_offset + size_length
+    .Some(EbmlElement {
+        id: read_raw_id(bytes, offset, id_length),
+        size: read_vint_size(bytes, size_offset, size_length),
+        data_start,
+        header_size: data_start - offset,
+    })
+}
+
+fn ticks_to_ms(ticks: i64, timestamp_scale_ns: i64) -> Option<i64> {
+    if ticks < 0 || timestamp_scale_ns <= 0 { return .None }
+    if ticks > 9223372036854775807 / timestamp_scale_ns {
+        let ms = ticks.to_f64() * timestamp_scale_ns.to_f64() / 1000000.0
+        if std.f64.is_finite(ms) && ms >= 0.0 && ms <= 9223372036854775807.0 { return .Some(ms.to_i64()) }
+        return .None
+    }
+    .Some(ticks * timestamp_scale_ns / 1000000)
+}
+
+fn build_fallback_track_label(track: MatroskaSubtitleTrack) -> str {
+    let language = not_blank(track.language_ietf)
+    if language.is_none() { language = not_blank(track.language) }
+    let name = language ?? "Subtitle"
+    let suffix: str = if track.commentary {
+        " [Commentary]"
+    } else if track.forced {
+        " [Forced]"
+    } else if track.hearing_impaired {
+        " [SDH]"
+    } else {
+        " [Full]"
+    }
+    "$name$suffix"
+}
+
+// Matroska SeekHead/Info/Tracks are commonly inside the first probe: reuse it.
+fn extract_element_from_initial_probe(initial: [u8], position: i64, expected_id: i64, max_element_bytes: u64) -> Option<Vec<u8>> {
+    if position < 0 || position > EBML_I32_MAX || position.to_u64() >= initial.len() { return .None }
+    let start = position.to_u64()
+    let .Some(header) = read_element(initial, start, initial.len()) else { return .None }
+    let .Some(size) = header.size else { return .None }
+    if header.id != expected_id { return .None }
+    // Element ids and sizes are bounded, so this cannot overflow.
+    let total = header.header_size.to_i64() + size
+    if total <= 0 || total > max_element_bytes.to_i64() || start + total.to_u64() > initial.len() { return .None }
+    let out: Vec<u8> = []
+    for i in start..start + total.to_u64() { out.push(initial[i]) }
+    .Some(out)
+}
+
+fn find_element_id_offsets(bytes: [u8], id: i64) -> Vec<u64> {
+    let id_bytes: Vec<u8> = []
+    let shift: i64 = 56
+    while shift >= 0 {
+        let b = (id >> shift) & 0xFF
+        if b != 0 || !id_bytes.is_empty() || shift == 0 { id_bytes.push(b.to_u8()) }
+        shift -= 8
+    }
+    let out: Vec<u64> = []
+    let width = id_bytes.len()
+    if bytes.len() < width { return out }
+    for index in 0..bytes.len() - width + 1 {
+        let same = true
+        for k in 0..width {
+            if bytes[index + k] != id_bytes[k] {
+                same = false
+                break
+            }
+        }
+        if !same { continue }
+        if read_element(bytes, index, bytes.len()) is .Some(e) {
+            if e.id == id && e.size.is_some() { out.push(index) }
+        }
+    }
+    out
+}
+
+fn read_unsigned(bytes: [u8], element: EbmlElement) -> Option<i64> {
+    let .Some(size) = element.size else { return .None }
+    if size == 0 {
+        return if element.data_start <= bytes.len() { .Some(0) } else { .None }
+    }
+    if size < 1 || size > 8 || element.data_start + size.to_u64() > bytes.len() { return .None }
+    .Some(read_raw_id(bytes, element.data_start, size.to_u64()))
+}
+
+fn read_binary_id(bytes: [u8], element: EbmlElement) -> Option<i64> {
+    let .Some(size) = element.size else { return .None }
+    if size < 1 || size > 4 || element.data_start + size.to_u64() > bytes.len() { return .None }
+    .Some(read_raw_id(bytes, element.data_start, size.to_u64()))
+}
+
+fn read_utf8(bytes: [u8], element: EbmlElement) -> Option<str> {
+    let .Some(size) = element.size else { return .None }
+    if size < 0 || size > EBML_I32_MAX || element.data_start + size.to_u64() > bytes.len() { return .None }
+    let end = element.data_start + size.to_u64()
+    while end > element.data_start && bytes[end - 1] == 0u8 { end -= 1 }
+    .Some(std.text.from_utf8_lossy(bytes[element.data_start..end]))
+}

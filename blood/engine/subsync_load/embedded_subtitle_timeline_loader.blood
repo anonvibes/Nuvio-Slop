@@ -1,0 +1,650 @@
+namespace nuvio.subsync_load
+
+// Port of embedded_subtitle_timeline_loader.rs: subtitle cue timings from the video container index
+// (Matroska cues / MP4 moov) via HTTP range requests. Best effort. Matroska parsing is in
+// matroska_subtitle_index.blood.
+
+const TOTAL_TIMEOUT_MS: i64 = 7000
+const INITIAL_PROBE_BYTES: u64 = 524288
+const HEADER_PROBE_BYTES: u64 = 64
+const METADATA_ELEMENT_PROBE_BYTES: u64 = 16384
+const CUES_FALLBACK_PROBE_BYTES: u64 = 131072
+const MAX_CUES_DIRECT_FETCH_BYTES: u64 = 2097152
+const MAX_MP4_DIRECT_MOOV_BYTES: u64 = 4194304
+const TAIL_PROBE_BYTES: i64 = 4194304
+const MAX_SEEK_HEAD_BYTES: u64 = 2097152
+const MAX_INFO_BYTES: u64 = 524288
+const MAX_TRACKS_BYTES: u64 = 4194304
+const MAX_CUES_BYTES: u64 = 8388608
+const MAX_TOTAL_DOWNLOAD_BYTES: i64 = 25165824
+const MAX_RANGE_REQUESTS: u32 = 16u32
+const MAX_SEEK_HEAD_HOPS: u32 = 4u32
+const MIN_INDEXED_CUES: u64 = 8
+const MIN_INDEXED_SPAN_MS: i64 = 30000
+const MAX_CACHE_ENTRIES: u64 = 2
+const NEGATIVE_CACHE_TTL_MS: i64 = 120000
+const MAX_MP4_MOOV_BYTES: i64 = 25165824
+const MAX_MP4_TOP_LEVEL_BOXES: u32 = 64u32
+const MP4_BOX_HEADER_BYTES: u64 = 16
+const MP4_DEFAULT_CUE_DURATION_US: i64 = 5000000
+const LOADER_I32_MAX: i64 = 2147483647
+const LOADER_I64_MAX: i64 = 9223372036854775807
+
+pub struct IndexedEmbeddedTimeline {
+    pub tracks: Vec<nuvio.subsync_auto.ReferenceTrack>
+    pub source: str
+    pub no_subtitle_tracks: bool = false
+}
+
+struct CachedLoadResult {
+    timeline: Option<IndexedEmbeddedTimeline>
+    created_at_ms: i64
+}
+
+struct RangeResponse {
+    bytes: Vec<u8>
+    total_length: Option<i64>
+}
+
+struct RangeStats {
+    deadline_ms: i64
+    requests: u32 = 0u32
+    bytes_downloaded: i64 = 0
+}
+
+fn loader_now_ms() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1000000 }
+
+fn remaining_budget_ms(s: RangeStats) -> i64 needs { std.sys.Clock } { std.num.max(s.deadline_ms - loader_now_ms(), 0) }
+
+fn remaining_byte_budget(s: RangeStats) -> i64 { std.num.max(MAX_TOTAL_DOWNLOAD_BYTES - s.bytes_downloaded, 0) }
+
+struct RangeSource {
+    url: str
+    headers: Vec<(str, str)>
+}
+
+struct Mp4BoxLocation {
+    position: i64
+    size: i64
+    prefetched_bytes: Option<Vec<u8>>
+}
+
+@derive(Copy)
+struct Mp4BoxHeader { kind: i64, size: i64 }
+
+fn loader_cue(start_time_ms: i64, end_time_ms: i64) -> SubtitleSyncCue {
+    SubtitleSyncCue.new(start_time_ms, end_time_ms, "")
+}
+
+fn not_blank(value: Option<str>) -> Option<str> {
+    let .Some(text) = value.clone() else { return .None }
+    if nuvio.content.is_blank(text) { return .None }
+    .Some(text.clone())
+}
+
+// Rust's saturating_add.
+fn saturating_sum(a: i64, b: i64) -> i64 {
+    if b > 0 && a > LOADER_I64_MAX - b { return LOADER_I64_MAX }
+    if b < 0 && a < -LOADER_I64_MAX - 1 - b { return -LOADER_I64_MAX - 1 }
+    a + b
+}
+
+pub struct EmbeddedSubtitleTimelineLoader {
+    priv cache: std.sync.Mutex<AutoSyncLruCache<CachedLoadResult>>
+}
+
+pub fn EmbeddedSubtitleTimelineLoader.new() -> EmbeddedSubtitleTimelineLoader {
+    let cache: AutoSyncLruCache<CachedLoadResult> = AutoSyncLruCache.new(MAX_CACHE_ENTRIES)
+    EmbeddedSubtitleTimelineLoader { cache: std.sync.Mutex.new(move cache) }
+}
+
+pub fn EmbeddedSubtitleTimelineLoader.close(move loader: EmbeddedSubtitleTimelineLoader) {
+    let EmbeddedSubtitleTimelineLoader { cache } = move loader
+    let _ = (move cache).into_inner()
+}
+
+// The URL and its headers, independent of the header order.
+fn load_cache_key(url: str, headers: Vec<(str, str)>) -> str {
+    let lines: Vec<str> = []
+    for i in 0..headers.len() {
+        let (name, value) = headers[i].clone()
+        lines.push("$name\u{1}$value")
+    }
+    lines.sort()
+    let key = "$url"
+    for line in lines { key = "$key\u{2}$line" }
+    key
+}
+
+fn cached_entry(mut cache: AutoSyncLruCache<CachedLoadResult>, key: str, now_ms: i64) -> Option<CachedLoadResult> {
+    let .Some(found) = cache.get(key) else { return .None }
+    if found.timeline.is_none() && now_ms - found.created_at_ms >= NEGATIVE_CACHE_TTL_MS {
+        cache.remove(key)
+        return .None
+    }
+    .Some(found.clone())
+}
+
+pub fn EmbeddedSubtitleTimelineLoader.load(loader: EmbeddedSubtitleTimelineLoader, source_url: str, source_headers: Vec<(str, str)>) -> Option<IndexedEmbeddedTimeline>
+    needs { AutoSyncHttp, std.sys.Clock } {
+    if !starts_with_ignore_case(source_url, "http://") && !starts_with_ignore_case(source_url, "https://") {
+        return .None
+    }
+    let key = load_cache_key(source_url, source_headers)
+    let started = loader_now_ms()
+    let cached: Option<CachedLoadResult> = loader.cache.with { mut c => cached_entry(mut c, key, started) }
+    if cached is .Some(found) { return found.timeline.clone() }
+
+    let source = RangeSource { url: source_url.clone(), headers: source_headers.clone() }
+    let loaded = try load_container_index(source, started + TOTAL_TIMEOUT_MS)
+    // A transient deadline is not evidence that the container is unsupported.
+    let expired = loader_now_ms() - started >= TOTAL_TIMEOUT_MS
+    match loaded {
+        .Ok(found) => {
+            if expired && found.is_none() { return .None }
+            let entry = CachedLoadResult { timeline: found.clone(), created_at_ms: loader_now_ms() }
+            loader.cache.with { mut c => c.set(key, entry.clone()) }
+            found.clone()
+        }
+        .Err(error) => {
+            // A network error says nothing about the container either.
+            let bad = match error {
+                .BadRequest => true,
+                .Network => false,
+            }
+            if bad && !expired {
+                let entry = CachedLoadResult { timeline: .None, created_at_ms: loader_now_ms() }
+                loader.cache.with { mut c => c.set(key, entry.clone()) }
+            }
+            .None
+        }
+    }
+}
+
+fn load_container_index(source: RangeSource, deadline_ms: i64) -> Option<IndexedEmbeddedTimeline>
+    needs { AutoSyncHttp, std.sys.Clock } fails { AutoSyncFetchError } {
+    let stats = RangeStats { deadline_ms }
+    let .Some(initial) = fetch_range(source, 0, INITIAL_PROBE_BYTES, mut stats, false)? else { return .None }
+    if find_segment(initial.bytes.view_of()) is .Some(segment) {
+        return load_matroska_index(source, initial, segment, mut stats)?
+    }
+    load_mp4_sample_table_index(source, initial, mut stats)?
+}
+
+fn load_matroska_index(source: RangeSource, initial: RangeResponse, segment: EbmlElement, mut stats: RangeStats) -> Option<IndexedEmbeddedTimeline>
+    needs { AutoSyncHttp, std.sys.Clock } fails { AutoSyncFetchError } {
+    let segment_data_start = segment.data_start.to_i64()
+    let direct = find_initial_top_level_positions(initial.bytes.view_of(), segment)
+    let total_length = initial.total_length
+
+    // Resolve SeekHead chains. SeekPosition is relative to the Segment payload start.
+    let resolved = direct.clone()
+    let queue: Vec<i64> = []
+    if position_of(direct, ID_SEEK_HEAD) is .Some(position) { queue.push(position) }
+    let visited: Vec<i64> = []
+    let next: u64 = 0
+    let hops = 0u32
+    while hops < MAX_SEEK_HEAD_HOPS && next < queue.len() {
+        let position = queue[next]
+        next += 1
+        if contains_position(visited, position) { continue }
+        visited.push(position)
+        hops += 1u32
+
+        let .Some(bytes) = element_bytes(source, initial, position, ID_SEEK_HEAD, MAX_SEEK_HEAD_BYTES, mut stats, total_length)? else { continue }
+        for entry in parse_seek_head(bytes.view_of()) {
+            let absolute = wrapped_sum(segment_data_start, entry.position)
+            if position_of(resolved, entry.id).is_none() { resolved.push(TopLevelPosition { id: entry.id, position: absolute }) }
+            if entry.id == ID_SEEK_HEAD { queue.push(absolute) }
+        }
+    }
+
+    let timestamp_scale_ns = DEFAULT_TIMESTAMP_SCALE_NS
+    if position_of(resolved, ID_INFO) is .Some(position) {
+        if element_bytes(source, initial, position, ID_INFO, MAX_INFO_BYTES, mut stats, total_length)? is .Some(bytes) {
+            timestamp_scale_ns = parse_timestamp_scale_ns(bytes.view_of())
+        }
+    }
+
+    let .Some(tracks_position) = position_of(resolved, ID_TRACKS) else { return .None }
+    let .Some(tracks_bytes) = element_bytes(source, initial, tracks_position, ID_TRACKS, MAX_TRACKS_BYTES, mut stats, total_length)? else { return .None }
+    let subtitle_tracks = parse_subtitle_tracks(tracks_bytes.view_of())
+    if subtitle_tracks.is_empty() {
+        return .Some(IndexedEmbeddedTimeline { tracks: Vec.new(), source: "matroska-no-subtitle-tracks", no_subtitle_tracks: true })
+    }
+
+    let parsed: Option<Vec<IndexedSubtitleTimeline>> = .None
+    if position_of(resolved, ID_CUES) is .Some(position) {
+        if element_bytes(source, initial, position, ID_CUES, MAX_CUES_BYTES, mut stats, total_length)? is .Some(bytes) {
+            parsed = .Some(parse_subtitle_cue_timelines(bytes.view_of(), subtitle_tracks, timestamp_scale_ns))
+        }
+    }
+    if parsed.is_none() {
+        parsed = find_and_parse_cues_near_file_end(source, total_length, subtitle_tracks, timestamp_scale_ns, mut stats)?
+    }
+    let .Some(timelines) = parsed else { return .None }
+
+    let any_cues = false
+    for i in 0..timelines.len() {
+        if !timelines[i].cues.is_empty() { any_cues = true }
+    }
+    if !any_cues {
+        return .Some(IndexedEmbeddedTimeline { tracks: Vec.new(), source: "matroska-cues-no-subtitle-entries" })
+    }
+
+    let reference_tracks: Vec<nuvio.subsync_auto.ReferenceTrack> = []
+    for i in 0..subtitle_tracks.len() {
+        if build_matroska_reference_track(subtitle_tracks[i], timelines) is .Some(track) {
+            reference_tracks.push(track.clone())
+        }
+    }
+    if reference_tracks.is_empty() { return .None }
+    .Some(IndexedEmbeddedTimeline { tracks: reference_tracks, source: "matroska-cues" })
+}
+
+fn long_enough(cues: Vec<SubtitleSyncCue>) -> bool {
+    if cues.len() < MIN_INDEXED_CUES { return false }
+    let span = saturating_sum(cues[cues.len() - 1].start_time_ms, -cues[0].start_time_ms)
+    span >= MIN_INDEXED_SPAN_MS
+}
+
+fn build_matroska_reference_track(track: MatroskaSubtitleTrack, timelines: Vec<IndexedSubtitleTimeline>) -> Option<nuvio.subsync_auto.ReferenceTrack> {
+    let found: Option<u64> = .None
+    for i in 0..timelines.len() {
+        if timelines[i].number == track.number { found = .Some(i) }
+    }
+    let .Some(index) = found else { return .None }
+    // Cues are already sorted and deduplicated by start time. ASS/SSA tracks index every sign and
+    // karaoke event along with the dialogue.
+    let cues = if is_matroska_ass_codec(track.codec_id) {
+        nuvio.subsync_auto.ass_indexed_dialogue_cues(timelines[index].cues, timelines[index].estimated_end_starts_ms)
+    } else {
+        copy_cues(timelines[index].cues.view_of())
+    }
+    if !long_enough(cues) { return .None }
+
+    let selection_flags = if track.forced { AUTO_SYNC_SELECTION_FLAG_FORCED } else { 0i32 }
+    let role_flags = 0i32
+    if track.commentary { role_flags |= AUTO_SYNC_ROLE_FLAG_COMMENTARY }
+    if track.hearing_impaired { role_flags |= AUTO_SYNC_ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND }
+    if track.visual_impaired || track.text_descriptions { role_flags |= AUTO_SYNC_ROLE_FLAG_DESCRIBES_VIDEO }
+
+    let language = not_blank(track.language_ietf)
+    if language.is_none() { language = not_blank(track.language) }
+    let label = not_blank(track.name) ?? build_fallback_track_label(track)
+    .Some(nuvio.subsync_auto.ReferenceTrack {
+        key: "mkv-cues:${track.number}",
+        language,
+        label: .Some(label),
+        cues,
+        selection_flags,
+        role_flags,
+        estimated_end_starts_ms: timelines[index].estimated_end_starts_ms.clone(),
+    })
+}
+
+@overflow(wrap)
+fn wrapped_sum(a: i64, b: i64) -> i64 { a + b }
+
+fn contains_position(values: Vec<i64>, value: i64) -> bool {
+    for v in values {
+        if v == value { return true }
+    }
+    false
+}
+
+// MP4/MOV: the complete subtitle timing lives in moov, so mdat is never scanned.
+fn load_mp4_sample_table_index(source: RangeSource, initial: RangeResponse, mut stats: RangeStats) -> Option<IndexedEmbeddedTimeline>
+    needs { AutoSyncHttp, std.sys.Clock } fails { AutoSyncFetchError } {
+    let .Some(location) = find_mp4_moov(source, initial, mut stats)? else { return .None }
+    if location.size <= 0 || location.size > MAX_MP4_MOOV_BYTES { return .None }
+    if location.position > LOADER_I64_MAX - location.size { return .None }
+    let moov_end = location.position + location.size
+    let size = location.size.to_u64()
+    let in_initial = moov_end <= initial.bytes.len().to_i64()
+
+    let moov: Vec<u8> = []
+    let have = match location.prefetched_bytes {
+        .Some(found) => found.len(),
+        .None => 0u64,
+    }
+    if have >= size || (have > 0 && !in_initial) {
+        if location.prefetched_bytes is .Some(found) {
+            let count = std.num.min(found.len(), size)
+            for i in 0..count { moov.push(found[i]) }
+        }
+        if moov.len() < size {
+            let start = location.position + have.to_i64()
+            let .Some(remainder) = fetch_range(source, start, size - have, mut stats, true)? else { return .None }
+            for b in remainder.bytes { moov.push(b) }
+        }
+    } else if in_initial {
+        for i in location.position.to_u64()..moov_end.to_u64() { moov.push(initial.bytes[i]) }
+    } else {
+        let .Some(fetched) = fetch_range(source, location.position, size, mut stats, true)? else { return .None }
+        moov = fetched.bytes.clone()
+    }
+
+    let .Some(index) = parse_mp4_subtitle_tables(moov.view_of()) else { return .None }
+    if !index.has_text_tracks {
+        return .Some(IndexedEmbeddedTimeline { tracks: Vec.new(), source: "mp4-no-text-tracks", no_subtitle_tracks: true })
+    }
+    let tracks: Vec<nuvio.subsync_auto.ReferenceTrack> = []
+    for i in 0..index.tables.len() {
+        if build_mp4_reference_track(index.tables[i]) is .Some(track) { tracks.push(track.clone()) }
+    }
+    if tracks.is_empty() { return .None }
+    .Some(IndexedEmbeddedTimeline { tracks, source: "mp4-sample-table" })
+}
+
+// Jumps over top-level boxes by declared size; a huge mdat costs only its header.
+fn find_mp4_moov(source: RangeSource, initial: RangeResponse, mut stats: RangeStats) -> Option<Mp4BoxLocation>
+    needs { AutoSyncHttp, std.sys.Clock } fails { AutoSyncFetchError } {
+    let position: i64 = 0
+    let box_count = 0u32
+    let first_box = true
+    let tail_start: i64 = -1
+    let tail: Vec<u8> = []
+    let has_tail = false
+    let header_bytes_needed = MP4_BOX_HEADER_BYTES.to_i64()
+    let total_length = initial.total_length
+
+    while box_count < MAX_MP4_TOP_LEVEL_BOXES {
+        box_count += 1u32
+        let extends_to_end = LOADER_I64_MAX
+        let remaining: Option<i64> = .None
+        if total_length is .Some(total) {
+            if position >= total { return .None }
+            if total - position > 0 {
+                extends_to_end = total - position
+                remaining = .Some(total - position)
+            }
+        }
+
+        let in_initial = position >= 0 && position <= LOADER_I32_MAX && position + header_bytes_needed <= initial.bytes.len().to_i64()
+
+        let cached_offset: Option<u64> = .None
+        if has_tail && position >= tail_start {
+            let offset = position - tail_start
+            let length = tail.len().to_i64()
+            let reaches_end = match total_length {
+                .Some(total) => saturating_sum(tail_start, length) >= total,
+                .None => false,
+            }
+            if offset <= LOADER_I32_MAX && (offset + header_bytes_needed <= length || (reaches_end && offset + 8 <= length)) {
+                cached_offset = .Some(offset.to_u64())
+            }
+        }
+
+        let header: Option<Mp4BoxHeader> = .None
+        if in_initial {
+            header = read_mp4_box_header(initial.bytes.view_of(), position.to_u64(), extends_to_end)
+        } else if cached_offset is .Some(offset) {
+            header = read_mp4_box_header(tail.view_of(), offset, extends_to_end)
+        } else {
+            // Near EOF (typical trailing moov after mdat), fetch the tail once and reuse it across
+            // any trailer boxes before moov.
+            let request_length = MP4_BOX_HEADER_BYTES
+            if remaining is .Some(n) {
+                if n <= MAX_MP4_DIRECT_MOOV_BYTES.to_i64() && n <= remaining_byte_budget(stats) { request_length = n.to_u64() }
+            }
+            let .Some(fetched) = fetch_range(source, position, request_length, mut stats, false)? else { return .None }
+            header = read_mp4_box_header(fetched.bytes.view_of(), 0, extends_to_end)
+            if fetched.bytes.len() > MP4_BOX_HEADER_BYTES {
+                tail_start = position
+                tail = fetched.bytes.clone()
+                has_tail = true
+            }
+        }
+        let .Some(found) = header else { return .None }
+
+        if first_box {
+            if !is_plausible_mp4_top_level_type(found.kind) { return .None }
+            first_box = false
+        }
+
+        if found.kind == MP4_MOOV_TYPE {
+            let prefetched: Option<Vec<u8>> = .None
+            if has_tail && position >= tail_start && position - tail_start < tail.len().to_i64() {
+                let offset = (position - tail_start).to_u64()
+                let end = std.num.min(tail.len(), offset + std.num.min(found.size, tail.len().to_i64()).to_u64())
+                if offset < end {
+                    let copy: Vec<u8> = []
+                    for i in offset..end { copy.push(tail[i]) }
+                    prefetched = .Some(move copy)
+                }
+            }
+            return .Some(Mp4BoxLocation { position, size: found.size, prefetched_bytes: prefetched })
+        }
+        if position > LOADER_I64_MAX - found.size { return .None }
+        position += found.size
+    }
+    .None
+}
+
+fn find_and_parse_cues_near_file_end(source: RangeSource, total_length: Option<i64>, subtitle_tracks: Vec<MatroskaSubtitleTrack>, timestamp_scale_ns: i64, mut stats: RangeStats) -> Option<Vec<IndexedSubtitleTimeline>>
+    needs { AutoSyncHttp, std.sys.Clock } fails { AutoSyncFetchError } {
+    let .Some(file_length) = total_length else { return .None }
+    if file_length <= INITIAL_PROBE_BYTES.to_i64() { return .None }
+    let start = std.num.max(INITIAL_PROBE_BYTES.to_i64(), file_length - TAIL_PROBE_BYTES)
+    let tail_length = std.num.min(file_length - start, TAIL_PROBE_BYTES).to_u64()
+    let .Some(tail) = fetch_range(source, start, tail_length, mut stats, false)? else { return .None }
+
+    let offsets = find_element_id_offsets(tail.bytes.view_of(), ID_CUES)
+    let remaining = offsets.len()
+    while remaining > 0 {
+        remaining -= 1
+        let relative = offsets[remaining].to_i64()
+        let cues = extract_element_from_initial_probe(tail.bytes.view_of(), relative, ID_CUES, MAX_CUES_BYTES)
+        if cues.is_none() {
+            cues = fetch_element_at(source, start + relative, ID_CUES, MAX_CUES_BYTES, mut stats, .Some(file_length))?
+        }
+        let .Some(bytes) = cues else { continue }
+        let parsed = parse_subtitle_cue_timelines(bytes.view_of(), subtitle_tracks, timestamp_scale_ns)
+        for i in 0..parsed.len() {
+            if parsed[i].cues.len() >= MIN_INDEXED_CUES { return .Some(parsed.clone()) }
+        }
+    }
+    .None
+}
+
+// The element from the initial probe when it is complete there, otherwise fetched.
+fn element_bytes(source: RangeSource, initial: RangeResponse, position: i64, expected_id: i64, max_element_bytes: u64, mut stats: RangeStats, total_length: Option<i64>) -> Option<Vec<u8>>
+    needs { AutoSyncHttp, std.sys.Clock } fails { AutoSyncFetchError } {
+    if extract_element_from_initial_probe(initial.bytes.view_of(), position, expected_id, max_element_bytes) is .Some(bytes) {
+        return .Some(bytes.clone())
+    }
+    fetch_element_at(source, position, expected_id, max_element_bytes, mut stats, total_length)?
+}
+
+fn fetch_element_at(source: RangeSource, position: i64, expected_id: i64, max_element_bytes: u64, mut stats: RangeStats, total_length: Option<i64>) -> Option<Vec<u8>>
+    needs { AutoSyncHttp, std.sys.Clock } fails { AutoSyncFetchError } {
+    if position < 0 { return .None }
+    let budget = std.num.min(remaining_byte_budget(stats), LOADER_I32_MAX).to_u64()
+    if budget == 0 { return .None }
+
+    let remaining: Option<i64> = .None
+    if total_length is .Some(total) {
+        if total - position > 0 { remaining = .Some(total - position) }
+    }
+    let limit = std.num.min(max_element_bytes, budget)
+    let cap: u64 = if expected_id == ID_CUES { MAX_CUES_DIRECT_FETCH_BYTES } else { METADATA_ELEMENT_PROBE_BYTES }
+    let fallback: u64 = if expected_id == ID_CUES { CUES_FALLBACK_PROBE_BYTES } else { METADATA_ELEMENT_PROBE_BYTES }
+    let wanted_probe = std.num.min(fallback, limit)
+    if remaining is .Some(n) {
+        if n <= cap.to_i64() { wanted_probe = std.num.min(n.to_u64(), limit) }
+    }
+    let probe_length = std.num.max(wanted_probe, std.num.min(HEADER_PROBE_BYTES, budget))
+
+    let .Some(probe) = fetch_range(source, position, probe_length, mut stats, false)? else { return .None }
+    let bytes = probe.bytes.clone()
+    let .Some(header) = read_element(bytes.view_of(), 0, bytes.len()) else { return .None }
+    let .Some(size) = header.size else { return .None }
+    if header.id != expected_id { return .None }
+    let total = saturating_sum(header.header_size.to_i64(), size)
+    if total <= 0 || total > max_element_bytes.to_i64() { return .None }
+
+    let wanted_total = total.to_u64()
+    if wanted_total <= bytes.len() {
+        bytes.truncate(wanted_total)
+        return .Some(bytes)
+    }
+    if (wanted_total - bytes.len()).to_i64() > remaining_byte_budget(stats) { return .None }
+
+    // Fetch only the unread tail; loop for proxies that cap single 206 responses.
+    while bytes.len() < wanted_total {
+        let start = position + bytes.len().to_i64()
+        let wanted = wanted_total - bytes.len()
+        let .Some(chunk) = fetch_range(source, start, wanted, mut stats, false)? else { return .None }
+        if chunk.bytes.is_empty() { return .None }
+        let count = std.num.min(chunk.bytes.len(), wanted)
+        for i in 0..count { bytes.push(chunk.bytes[i]) }
+    }
+    .Some(bytes)
+}
+
+fn fetch_range(source: RangeSource, start: i64, length: u64, mut stats: RangeStats, require_exact_length: bool) -> Option<RangeResponse>
+    needs { AutoSyncHttp, std.sys.Clock } fails { AutoSyncFetchError } {
+    let budget_ms = remaining_budget_ms(stats)
+    let can_request = stats.requests < MAX_RANGE_REQUESTS && length.to_i64() <= remaining_byte_budget(stats) && budget_ms > 0
+    if length == 0 || start < 0 || !can_request { return .None }
+    if start > LOADER_I64_MAX - (length.to_i64() - 1) { return .None }
+    let end = start + (length.to_i64() - 1)
+
+    let headers: Vec<(str, str)> = []
+    for i in 0..source.headers.len() {
+        let (name, value) = source.headers[i].clone()
+        let dropped = std.text.eq_ignore_ascii_case(name, "Range") || std.text.eq_ignore_ascii_case(name, "Accept-Encoding")
+            || std.text.eq_ignore_ascii_case(name, "Content-Length") || std.text.eq_ignore_ascii_case(name, "Host")
+        if !dropped { headers.push((name.clone(), value.clone())) }
+    }
+    headers.push(("Range", "bytes=$start-$end"))
+    headers.push(("Accept-Encoding", "identity"))
+
+    stats.requests += 1u32
+    let timeout = std.num.clamp(budget_ms, 1, 5000).to_u64()
+    let response = AutoSyncHttp.fetch(source.url, headers, .ContainerIndex, .Some(timeout), length)?
+    read_range_response(response, start, length, require_exact_length, mut stats)
+}
+
+fn read_range_response(response: AutoSyncHttpResponse, start: i64, length: u64, require_exact_length: bool, mut stats: RangeStats) -> Option<RangeResponse> {
+    let status = response.status
+    if status < 200u16 || status > 299u16 || (start > 0 && status != 206u16) { return .None }
+    let content_range = parse_content_range(response.headers.get("content-range"))
+    if status == 206u16 {
+        let .Some(range) = content_range else { return .None }
+        if range.start != .Some(start) { return .None }
+    }
+
+    let count = std.num.min(std.num.min(response.body.len(), length), remaining_byte_budget(stats).to_u64())
+    stats.bytes_downloaded += count.to_i64()
+    if count == 0 || (require_exact_length && count != length) { return .None }
+    let bytes: Vec<u8> = []
+    for i in 0..count { bytes.push(response.body[i]) }
+
+    let total_length: Option<i64> = .None
+    if content_range is .Some(range) { total_length = range.total }
+    if total_length.is_none() && status == 200u16 {
+        if response.headers.get("content-length") is .Some(text) { total_length = try std.num.parse_i64(text) }
+    }
+    .Some(RangeResponse { bytes, total_length })
+}
+
+@derive(Copy)
+pub struct ContentRange { pub start: Option<i64>, pub total: Option<i64> }
+
+// (start, total) of a `Content-Range: bytes a-b/total` header.
+fn parse_content_range(value: Option<str>) -> Option<ContentRange> {
+    let .Some(raw) = value.clone() else { return .None }
+    let trimmed = nuvio.content.uni_trim(raw)
+    if !starts_with_ignore_case(trimmed, "bytes ") { return .None }
+    let after = trimmed[6..trimmed.len()].clone()
+    let slash = after.find_from("/", 0) ?? after.len()
+    if slash >= after.len() { return .None }
+    let bounds = after[0..slash].clone()
+    let total_text = after[slash + 1..after.len()].clone()
+    let dash = bounds.find_from("-", 0) ?? bounds.len()
+    let start: Option<i64> = try std.num.parse_i64(bounds[0..dash].clone())
+    let end: Option<i64> = .None
+    if dash < bounds.len() { end = try std.num.parse_i64(bounds[dash + 1..bounds.len()].clone()) }
+    if start is .Some(s) {
+        if end is .Some(e) {
+            if e < s { return .None }
+        }
+    }
+    let total: Option<i64> = try std.num.parse_i64(total_text)
+    .Some(ContentRange { start, total })
+}
+
+// Gap samples stay as timing boundaries but are not dialogue cues.
+fn is_empty_mp4_subtitle_sample(codec: Mp4SubtitleCodec, sample_size: i32) -> bool {
+    match codec {
+        .Tx3g => sample_size <= 2i32,
+        .Wvtt => sample_size <= 8i32,
+    }
+}
+
+fn build_mp4_reference_track(table: Mp4SubtitleSampleTable) -> Option<nuvio.subsync_auto.ReferenceTrack> {
+    let count = table.sample_count()
+    let cues: Vec<SubtitleSyncCue> = []
+    for index in 0..count {
+        if index >= table.sizes.len() { return .None }
+        if is_empty_mp4_subtitle_sample(table.codec, table.sizes[index]) { continue }
+        let start_us = table.timestamps_us[index]
+        if start_us < 0 { continue }
+        let next_us = if index + 1 < count { table.timestamps_us[index + 1] } else { table.duration_us }
+        let end_us = if next_us <= start_us { saturating_sum(start_us, MP4_DEFAULT_CUE_DURATION_US) } else { next_us }
+        let start_ms = start_us / 1000
+        cues.push(loader_cue(start_ms, std.num.max(start_ms + 1, end_us / 1000)))
+    }
+
+    // Stable, so the first of duplicate start times wins.
+    cues.sort_by_key { c => c.start_time_ms }
+    let unique: Vec<SubtitleSyncCue> = []
+    for i in 0..cues.len() {
+        if unique.is_empty() || unique[unique.len() - 1].start_time_ms != cues[i].start_time_ms {
+            unique.push(copy_cue(cues[i]))
+        }
+    }
+    if !long_enough(unique) { return .None }
+
+    let language = not_blank(table.language)
+    let name = language.clone() ?? "Subtitle"
+    // MP4 sample entries carry no label or selection/role flags.
+    .Some(nuvio.subsync_auto.ReferenceTrack {
+        key: "mp4-samples:${table.track_id}",
+        label: .Some("$name [Full]"),
+        language,
+        cues: unique,
+        estimated_end_starts_ms: Set.new(),
+    })
+}
+
+const MP4_MOOV_TYPE: i64 = 0x6D6F6F76
+
+fn is_plausible_mp4_top_level_type(kind: i64) -> bool {
+    // ftyp, moov, mdat, free, skip, wide, pnot, uuid, pdin, moof, sidx, styp
+    kind == 0x66747970 || kind == MP4_MOOV_TYPE || kind == 0x6D646174 || kind == 0x66726565 || kind == 0x736B6970
+        || kind == 0x77696465 || kind == 0x706E6F74 || kind == 0x75756964 || kind == 0x7064696E || kind == 0x6D6F6F66
+        || kind == 0x73696478 || kind == 0x73747970
+}
+
+fn read_mp4_box_header(bytes: [u8], offset: u64, extends_to_end_size: i64) -> Option<Mp4BoxHeader> {
+    let limit = bytes.len()
+    if limit < 8 || offset > limit - 8 { return .None }
+    let size32 = mp4_read_u_int32(bytes, offset)
+    let kind = mp4_read_u_int32(bytes, offset + 4)
+    let header_size: i64 = 8
+    let size: i64 = size32
+    if size32 == 0 {
+        size = extends_to_end_size
+    } else if size32 == 1 {
+        if offset + 16 > limit { return .None }
+        header_size = 16
+        let value = (mp4_read_u_int32(bytes, offset + 8) << 32) | mp4_read_u_int32(bytes, offset + 12)
+        if value < 0 { return .None }
+        size = value
+    }
+    if size < header_size { return .None }
+    .Some(Mp4BoxHeader { kind, size })
+}
