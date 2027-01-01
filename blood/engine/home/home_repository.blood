@@ -7,6 +7,7 @@ namespace nuvio.home
 const HOME_HERO_ITEM_LIMIT: u64 = 8
 const HOME_CATALOG_CACHE_TTL_MS: i64 = 1200000
 const DESKTOP_PREVIEW_ITEM_LIMIT: u64 = 64
+const SERVER_PREVIEW_FETCH_LIMIT: i32 = 18
 const DESKTOP_PREVIEW_MAX_PAGES: i32 = 4
 const ROWS_AT_ONCE: u64 = 8
 
@@ -119,9 +120,37 @@ fn load_row(definition: HomeCatalogDefinition, pattern: str, force: bool) -> Res
     })
 }
 
-fn load_rows(batch: Vec<HomeCatalogDefinition>, pattern: str, force: bool) -> Vec<Result<HomeCatalogSection, str>>
-    needs { http.Client, std.tasks.Tasks } {
-    std.tasks.for_n_bounded(batch.len(), ROWS_AT_ONCE) { i => load_row(batch[i], pattern, force) }
+fn load_rows(app: nuvio.App, profile_id: i32, batch: Vec<HomeCatalogDefinition>, pattern: str, force: bool)
+    -> Vec<Result<HomeCatalogSection, str>> needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    std.tasks.for_n_bounded(batch.len(), ROWS_AT_ONCE) { i =>
+        if batch[i].server_connection_id is .Some(connection) {
+            load_server_row(app, profile_id, batch[i], connection)
+        } else {
+            load_row(batch[i], pattern, force)
+        }
+    }
+}
+
+/// A media server's row: one short page of a library, or of "Continue watching".
+fn load_server_row(app: nuvio.App, profile_id: i32, definition: HomeCatalogDefinition, connection_id: str)
+    -> Result<HomeCatalogSection, str> needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let target = CatalogTarget.Server { connection_id: connection_id.clone(), library_id: .Some(definition.catalog_id.clone()),
+        content_type: definition.type_.clone(), collection_id: .None }
+    try {
+        let page = app.servers.catalog_page(app, profile_id, target, 0, SERVER_PREVIEW_FETCH_LIMIT)?
+        .Ok(HomeCatalogSection {
+            key: definition.key.clone(),
+            title: definition.default_title.clone(),
+            subtitle: definition.addon_name.clone(),
+            addon_name: definition.addon_name.clone(),
+            target: target.clone(),
+            items: page.items.clone(),
+            available_item_count: page.raw_item_count,
+            has_more: page.next_skip.is_some(),
+        })
+    } catch {
+        _ => .Err("Unable to load catalog items.")
+    }
 }
 
 // What a publication needs besides the rows already held.
@@ -222,7 +251,7 @@ fn HomeRepository.publish(r: HomeRepository, plan: HomePlan, is_loading: bool, w
 
 /// Loads the rows of the enabled add-ons (of the KidsScreen add-on alone for a Kids profile).
 pub fn HomeRepository.refresh(r: HomeRepository, app: nuvio.App, force: bool, on_update: () -> ())
-    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let profiles = nuvio.account.ProfileRepository.new()
     let _ = nuvio.account.load_cached_profiles(mut profiles, app.core)
     let profile_id: i32 = 1
@@ -239,6 +268,7 @@ pub fn HomeRepository.refresh(r: HomeRepository, app: nuvio.App, force: bool, on
     if definitions.is_empty() {
         for a in active { if a.manifest.is_none() { pending = true } }
     }
+    for row in nuvio.servers.server_home_definitions(app, profile_id) { definitions.push(row.clone()) }
     let settings = home_settings_state(app.core, profile_id, active.clone()).snapshot()
     let cache_keys: Vec<str> = []
     for d in definitions {
@@ -296,7 +326,7 @@ pub fn HomeRepository.refresh(r: HomeRepository, app: nuvio.App, force: bool, on
         let end = if start == 0 && ROWS_AT_ONCE < to_fetch.len() { ROWS_AT_ONCE } else { to_fetch.len() }
         let batch: Vec<HomeCatalogDefinition> = []
         for i in start..end { batch.push(to_fetch[i].clone()) }
-        let rows = load_rows(batch, plan.pattern, force)
+        let rows = load_rows(app, profile_id, batch, plan.pattern, force)
         for i in 0..rows.len() {
             let definition = to_fetch[start + i].clone()
             let current = r.inner.with { mut s =>
@@ -327,7 +357,7 @@ pub fn HomeRepository.refresh(r: HomeRepository, app: nuvio.App, force: bool, on
 
 /// Fills in the banner titles' details, all at once. MDBList ratings are left out.
 pub fn HomeRepository.load_hero_metas(r: HomeRepository, app: nuvio.App, on_update: () -> ())
-    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let wanted: Vec<MetaPreview> = []
     for item in r.ui_state().hero_items {
         if r.hero_meta(item.stable_key()).is_none() { wanted.push(item.clone()) }

@@ -92,6 +92,26 @@ fn released(items: Vec<MetaPreview>, hide: bool) -> Vec<MetaPreview> needs { std
 
 // ---- search --------------------------------------------------------------------------------------
 
+/// A page of a media server library or collection.
+fn server_page(app: nuvio.App, target: CatalogTarget, skip: i32, limit: i32) -> Result<CatalogPage, str>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    try {
+        .Ok(app.servers.catalog_page(app, browse_profile_id(app), target, skip, limit)?)
+    } catch {
+        _ => .Err("Unable to load catalog items.")
+    }
+}
+
+/// One row per server and kind. An empty failure: the server list changed under the request.
+fn server_search_section(app: nuvio.App, target: nuvio.servers.ServerSearchRef, query: str) -> Result<HomeCatalogSection, str>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    try {
+        .Ok(app.servers.search_section(app, browse_profile_id(app), target, query)?)
+    } catch {
+        _ => .Err("")
+    }
+}
+
 fn search_json(app: nuvio.App, request_id: str) -> str {
     let (query, state) = app.home.browse.inner.with { mut s => (s.search_query.clone(), s.search.clone()) }
     let shelves: Vec<Shelf> = []
@@ -139,7 +159,7 @@ fn search_sections(requests: Vec<SearchRequest>, query: str, hide: bool, pattern
 }
 
 pub fn run_search(app: nuvio.App, request_id: str, raw_query: str) -> str
-    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let query: str = nuvio.content.uni_trim(raw_query)
     if query.is_empty() {
         app.home.browse.inner.with { mut s =>
@@ -155,7 +175,8 @@ pub fn run_search(app: nuvio.App, request_id: str, raw_query: str) -> str
     let active: Vec<nuvio.content.ManagedAddon> = []
     for a in enabled { if a.manifest.is_some() { active.push(a.clone()) } }
     let requests = search_requests(active.view_of())
-    if requests.is_empty() {
+    let server_searches = nuvio.servers.server_search_targets(app, browse_profile_id(app))
+    if requests.is_empty() && server_searches.is_empty() {
         app.home.browse.inner.with { mut s =>
             let reason: Option<SearchEmptyStateReason> = if pending {
                 .None
@@ -177,6 +198,11 @@ pub fn run_search(app: nuvio.App, request_id: str, raw_query: str) -> str
     let hide = hides_unreleased(app)
     let keys: Vec<str> = []
     for r in requests { keys.push("${r.addon.manifest_url}:${r.type_}:${r.catalog_id}") }
+    for target in server_searches {
+        let libraries: Vec<str> = []
+        for library in target.connection.selected_libraries(target.kind) { libraries.push(library.id.clone()) }
+        keys.push("server:${target.connection.id}:${target.kind.content_type()}:${std.text.join(libraries, ",")}")
+    }
     let key = "${std.text.ascii_lower_str(query)}|$hide|$pending|${std.text.join(keys, "|")}"
     let reuse = app.home.browse.inner.with { mut s =>
         s.search_query = query.clone()
@@ -191,12 +217,13 @@ pub fn run_search(app: nuvio.App, request_id: str, raw_query: str) -> str
     if reuse { return search_json(app, request_id) }
     app.bridge.emit("search", search_json(app, request_id))
     let results = search_sections(requests, query, hide, poster_pattern(app, .Search))
+    for target in server_searches { results.push(server_search_section(app, target, query)) }
     let sections: Vec<HomeCatalogSection> = []
     let first_failure: Option<str> = .None
     for result in results {
         match result {
             .Ok(section) => { if !section.items.is_empty() { sections.push(section.clone()) } },
-            .Err(message) => { if first_failure.is_none() { first_failure = .Some(message.clone()) } },
+            .Err(message) => { if first_failure.is_none() && !message.is_empty() { first_failure = .Some(message.clone()) } },
         }
     }
     // With nothing to show, a catalog that failed matters more than the ones that had no match.
@@ -330,7 +357,7 @@ fn retried_page(option: DiscoverCatalogOption, genre: Option<str>, skip: i32, fo
 
 /// Loads the selected catalog from the start, or its next page.
 fn load_discover_feed(app: nuvio.App, reset: bool, force: bool)
-    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let started = app.home.browse.inner.with { mut s =>
         let current = s.discover.clone()
         let out: Option<(u64, DiscoverCatalogOption, Option<str>, i32, Vec<MetaPreview>, i32)> = .None
@@ -355,7 +382,11 @@ fn load_discover_feed(app: nuvio.App, reset: bool, force: bool)
     }
     let .Some((ticket, selected, genre, skip, before, duplicates)) = move started else { return }
     app.bridge.emit("discover", discover_json(app))
-    let result = retried_page(selected, genre, skip, force)
+    let result: Result<CatalogPage, str> = if selected.server is .Some(target) {
+        server_page(app, target, skip, nuvio.servers.SERVER_CATALOG_PAGE_SIZE)
+    } else {
+        retried_page(selected, genre, skip, force)
+    }
     let hide = hides_unreleased(app)
     let pattern = poster_pattern(app, .Search)
     let next = app.home.browse.inner.with { mut s => s.discover.clone() }
@@ -397,13 +428,14 @@ fn load_discover_feed(app: nuvio.App, reset: bool, force: bool)
 }
 
 pub fn refresh_discover(app: nuvio.App, force: bool)
-    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let enabled = browse_addons(app)
     let pending = nuvio.content.has_pending_enabled_manifests(enabled.view_of())
     let manifest_error = nuvio.content.first_enabled_manifest_error(enabled.view_of())
     let active: Vec<nuvio.content.ManagedAddon> = []
     for a in enabled { if a.manifest.is_some() { active.push(a.clone()) } }
-    if active.is_empty() {
+    let libraries = nuvio.servers.server_title_libraries(app, browse_profile_id(app))
+    if active.is_empty() && libraries.is_empty() {
         app.home.browse.inner.with { mut s =>
             s.discover_ticket += 1
             s.discover_sources = []
@@ -422,6 +454,19 @@ pub fn refresh_discover(app: nuvio.App, force: bool)
         return
     }
     let sources = discover_sources(active.view_of())
+    for library in libraries {
+        if library.library.kind == .Mixed { continue }
+        sources.push(DiscoverCatalogOption {
+            key: "server:${library.connection.id}:${library.library.id}",
+            addon_name: nuvio.servers.source_label(library.connection),
+            manifest_url: "",
+            type_: library.library.kind.content_type().clone(),
+            catalog_id: library.library.id.clone(),
+            catalog_name: library.title(),
+            supports_pagination: true,
+            server: .Some(library.target()),
+        })
+    }
     let keys: Vec<str> = []
     for o in sources { keys.push("${o.key}|${o.manifest_url}|${std.text.join(o.genre_options.clone(), ",")}") }
     let request_key = "${hides_unreleased(app)}|$pending|${std.text.join(keys, ";")}"
@@ -465,7 +510,7 @@ pub fn refresh_discover(app: nuvio.App, force: bool)
 }
 
 pub fn select_discover_type(app: nuvio.App, type_: str)
-    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let chosen = app.home.browse.inner.with { mut s =>
         let out: Option<str> = .None
         let same = match s.discover.selected_type {
@@ -504,7 +549,7 @@ pub fn select_discover_type(app: nuvio.App, type_: str)
 }
 
 pub fn select_discover_catalog(app: nuvio.App, catalog_key: str)
-    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let chosen = app.home.browse.inner.with { mut s =>
         let same = match s.discover.selected_catalog_key {
             .Some(k) => k == catalog_key,
@@ -531,7 +576,7 @@ pub fn select_discover_catalog(app: nuvio.App, catalog_key: str)
 }
 
 pub fn select_discover_genre(app: nuvio.App, genre: Option<str>)
-    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let changed = app.home.browse.inner.with { mut s =>
         let out = false
         if s.discover.selected_catalog() is .Some(selected) {
@@ -556,7 +601,7 @@ pub fn select_discover_genre(app: nuvio.App, genre: Option<str>)
 }
 
 pub fn load_more_discover(app: nuvio.App)
-    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let more = app.home.browse.inner.with { mut s => !s.discover.is_loading && s.discover.next_skip.is_some() }
     if more { load_discover_feed(app, false, false) }
 }
@@ -588,7 +633,7 @@ pub fn catalog_json(app: nuvio.App) -> str {
 
 /// Loads the open catalog from the start, or its next page.
 fn load_catalog_page(app: nuvio.App, reset: bool, force: bool)
-    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let started = app.home.browse.inner.with { mut s =>
         let out: Option<(u64, CatalogTarget, i32, Vec<MetaPreview>, i32)> = .None
         if s.active is .Some(a) && (reset || (!s.catalog.is_loading && s.catalog.next_skip.is_some())) {
@@ -610,6 +655,8 @@ fn load_catalog_page(app: nuvio.App, reset: bool, force: bool)
         let asked: Option<str> = .None
         if genre is .Some(g) { asked = .Some(g.clone()) }
         result = fetch_catalog_page(manifest_url, content_type, catalog_id, asked, .None, wanted, .None, force)
+    } else {
+        result = server_page(app, target, skip, nuvio.servers.SERVER_CATALOG_PAGE_SIZE)
     }
     let next = CatalogUiState {}
     match move result {
@@ -642,7 +689,7 @@ fn load_catalog_page(app: nuvio.App, reset: bool, force: bool)
 
 /// Opens a Home or search row full screen.
 pub fn open_catalog(app: nuvio.App, key: str, source: str)
-    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { nuvio.bridge.BridgeError } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { nuvio.bridge.BridgeError } {
     let sections: Vec<HomeCatalogSection> = []
     if source == "home" {
         sections = app.home.home.ui_state().sections.clone()
@@ -677,7 +724,7 @@ pub fn browse_method_options(method: str) -> Option<nuvio.bridge.MethodOptions> 
 }
 
 pub fn browse_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
-    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { nuvio.bridge.BridgeError } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { nuvio.bridge.BridgeError } {
     app.content.addons.initialize(app.core)
     let method: str = call.method.clone()
     if method == "search.start" {

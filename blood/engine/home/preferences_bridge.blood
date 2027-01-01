@@ -34,6 +34,7 @@ priv fn synced_home(app: nuvio.App, profile_id: i32) -> SyncedHome needs { std.s
     }
     let active = nuvio.account.for_kids_catalogs(move enabled, app.account.active_profile())
     let definitions = build_home_catalog_definitions(active.view_of())
+    for row in nuvio.servers.server_home_definitions(app, profile_id) { definitions.push(row.clone()) }
     let collections: Vec<Collection> = []
     let _ = settings.sync_catalogs(definitions, active, collections, 0)
     SyncedHome { settings, loading, error }
