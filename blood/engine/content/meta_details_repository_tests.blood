@@ -1,0 +1,43 @@
+namespace nuvio.content
+
+// Against a stand-in server; no account.
+
+const SHOW_MANIFEST: str = "{\"id\":\"m\",\"name\":\"Meta\",\"description\":\"d\",\"version\":\"1.0.0\",\"resources\":[\"meta\"],\"types\":[\"series\"],\"catalogs\":[]}"
+const SHOW_META: str = "{\"meta\":{\"id\":\"tt1\",\"type\":\"series\",\"name\":\"Show\",\"videos\":[{\"id\":\"tt1:1:1\",\"title\":\"Pilot\",\"season\":1,\"episode\":1}]}}"
+
+fn show_server() -> http.ClientStubConfig {
+    let config = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 404u16, body: std.bytes.of_str("") })
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/manifest.json" }, 200u16, SHOW_MANIFEST))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/meta/series/tt1.json" }, 200u16, SHOW_META))
+    move config
+}
+
+test "a series answer without episodes takes them from the next add-on" {
+    let a = MetaDetails { id: "x", type_: "series", name: "" }
+    let videos: Vec<MetaVideo> = []
+    videos.push(MetaVideo { id: "x:1:1", title: "One", released: .None, season: .Some(1), episode: .Some(1), thumbnail: .None, season_poster: .None, overview: .None, runtime: .None, rating: .None, imdb_id: .None, imdb_season: .None, imdb_episode: .None, streams: [] })
+    let b = MetaDetails { id: "x", type_: "series", name: "B", poster: .Some("p"), videos: move videos }
+    let merged = merge_series_meta(a, b)
+    assert merged.name == "B"
+    assert merged.videos.len() == 1
+    assert merged.poster == .Some("p")
+}
+
+test "a title opens from an add-on and gives its episodes and extras" {
+    provide { http.Client.Stub(show_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        app.content.addons.initialize(app.core)
+        let _ = app.content.addons.add_addon(app.core, app.bridge, "https://meta.example/manifest.json")
+        app.content.details.load(app, "series", "tt1", { => })
+        let json = details_json(app, "7")
+        assert json.starts_with("{\"requestId\":\"7\",\"loading\":false,\"error\":null,")
+        assert json.contains("\"title\":\"Pilot\",\"season\":1,\"episode\":1")
+        let meta = app.content.details.peek("series", "tt1")
+        assert meta.is_some()
+        let streams = app.content.details.find_embedded_streams("tt1:1:1")
+        assert streams.is_empty()
+        app.content.details.load(app, "series", "nothing", { => })
+        assert details_json(app, "8").contains("\"error\":\"Could not load details from any addon.\"")
+    }
+}

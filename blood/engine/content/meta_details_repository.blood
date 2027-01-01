@@ -1,0 +1,326 @@
+namespace nuvio.content
+
+// MetaDetailsRepository.kt. Rust loads and enriches in background jobs; here `load` does the work inside
+// the call that asked (which runs beside others) and reports each stage through `on_update`. A newer
+// request makes an older one stop publishing. Not here: server (Plex/Jellyfin) titles, MDBList ratings,
+// Simkl "more like this", and the five and eight second limits (requests have their own timeouts).
+
+const NO_ADDON_META: str = "No addon provides meta for this content."
+const LOAD_FAILED_ALL_ADDONS: str = "Could not load details from any addon."
+const DETAILS_LOG_TAG: str = "MetaDetailsRepo"
+
+pub struct CachedMetaEntry {
+    pub base: MetaDetails,
+    pub enriched: Option<MetaDetails> = .None,
+}
+
+pub struct DetailsInner {
+    pub ui: MetaDetailsUiState = MetaDetailsUiState {},
+    pub active_key: str = "",
+    pub request_id: Option<str> = .None,
+    pub cache: Map<str, CachedMetaEntry> = Map.new(),
+}
+
+pub struct MetaDetailsRepository {
+    pub inner: std.sync.Mutex<DetailsInner>,
+}
+
+pub fn MetaDetailsRepository.new() -> MetaDetailsRepository {
+    MetaDetailsRepository { inner: std.sync.Mutex.new(DetailsInner {}) }
+}
+
+pub fn MetaDetailsRepository.close(move r: MetaDetailsRepository) {
+    let MetaDetailsRepository { inner } = move r
+    let _ = std.sync.Mutex.into_inner(move inner)
+}
+
+pub fn MetaDetailsRepository.ui_state(r: MetaDetailsRepository) -> MetaDetailsUiState { r.inner.with { mut s => s.ui.clone() } }
+
+pub fn MetaDetailsRepository.clear(r: MetaDetailsRepository) {
+    r.inner.with { mut s =>
+        s.active_key = ""
+        s.cache = Map.new()
+        s.ui = MetaDetailsUiState {}
+    }
+}
+
+fn normalize_more_like_this_type(value: str) -> str {
+    match std.text.lower(value.trim()) {
+        "movie" | "film" => "movie",
+        "series" | "show" | "tv" | "tvshow" => "series",
+        _ => "",
+    }
+}
+
+fn first_filled(a: Option<str>, b: Option<str>) -> Option<str> {
+    if a is .Some(v) { if !is_blank(v) { return .Some(v.clone()) } }
+    if b is .Some(v) { return .Some(v.clone()) }
+    .None
+}
+
+fn has_numbered_videos(videos: [MetaVideo]) -> bool {
+    for v in videos {
+        if v.season.is_some() || v.episode.is_some() { return true }
+    }
+    false
+}
+
+/// A series answer without episodes (`preferred`) takes them, and what it misses, from `series`.
+pub fn merge_series_meta(preferred: MetaDetails, series: MetaDetails) -> MetaDetails {
+    let first = preferred.clone()
+    first.type_ = "series"
+    if is_blank(first.name) { first.name = series.name.clone() }
+    first.poster = first_filled(preferred.poster, series.poster)
+    first.background = first_filled(preferred.background, series.background)
+    first.logo = first_filled(preferred.logo, series.logo)
+    first.description = first_filled(preferred.description, series.description)
+    first.imdb_id = first_filled(preferred.imdb_id, series.imdb_id)
+    first.default_video_id = first_filled(preferred.default_video_id, series.default_video_id)
+    first.videos = series.videos.clone()
+    let posters: Map<str, str> = series.season_posters.clone()
+    for key in preferred.season_posters.keys_view() {
+        if preferred.season_posters.lookup(key) is .Some(url) { posters.insert(key.clone(), url.clone()) }
+    }
+    first.season_posters = move posters
+    first.has_scheduled_videos = preferred.has_scheduled_videos || series.has_scheduled_videos
+    first
+}
+
+fn fetch_meta(manifest: AddonManifest, kind: str, id: str, bridge: nuvio.bridge.Hub) -> Option<MetaDetails>
+    needs { http.Client } {
+    let url = build_addon_resource_url(manifest.transport_url, "meta", kind, id, .None)
+    let fetched = try addon_get_text(url, false)
+    if fetched is .Ok(payload) {
+        let parsed = try parse_meta_details(payload)
+        if parsed is .Ok(meta) { return .Some(meta.clone()) }
+    }
+    bridge.log(DETAILS_LOG_TAG, "Failed to fetch/parse meta from an addon")
+    .None
+}
+
+/// Asks the add-ons in order; for a series, one without episodes is merged with the first that has them.
+pub fn resolve_meta_from_manifests(kind: str, manifests: [AddonManifest], id: str, bridge: nuvio.bridge.Hub)
+    -> Option<MetaDetails> needs { http.Client } {
+    let is_series = normalize_more_like_this_type(kind) == "series"
+    let preferred: Option<MetaDetails> = .None
+    for manifest in manifests {
+        let .Some(meta) = fetch_meta(manifest, kind, id, bridge) else { continue }
+        if !is_series { return .Some(meta.clone()) }
+        let series = meta.clone()
+        series.type_ = "series"
+        if !has_numbered_videos(series.videos.view_of()) {
+            if preferred.is_none() { preferred = .Some(meta.clone()) }
+            continue
+        }
+        let .Some(first) = preferred else { return .Some(move series) }
+        return .Some(merge_series_meta(first, series))
+    }
+    preferred
+}
+
+/// Sections that the running TMDB enrichment will fill: enabled modules and still-empty sections only.
+pub fn pending_tmdb_sections(meta: MetaDetails, settings: nuvio.metadata.TmdbSettings, has_access: bool)
+    -> Vec<MetaDetailsSection> {
+    let sections: Vec<MetaDetailsSection> = []
+    if !settings.enabled || !has_access { return sections }
+    let missing = false
+    for value in [meta.status.clone(), meta.runtime.clone(), meta.age_rating.clone(), meta.country.clone(), meta.language.clone()] {
+        if value is .Some(v) { if is_blank(v) { missing = true } } else { missing = true }
+    }
+    if settings.use_details && missing { sections.push(.Details) }
+    if (settings.use_productions || settings.use_networks) && meta.production_companies.is_empty() && meta.networks.is_empty() {
+        sections.push(.Production)
+    }
+    if settings.use_credits && meta.cast.is_empty() { sections.push(.Cast) }
+    if settings.use_trailers && meta.trailers.is_empty() { sections.push(.Trailers) }
+    if settings.use_more_like_this && meta.more_like_this.is_empty() { sections.push(.MoreLikeThis) }
+    sections
+}
+
+fn manifests_for(addons: nuvio.content.AddonRepository, kind: str, id: str) -> Vec<AddonManifest> {
+    let ui = addons.ui_state()
+    let out: Vec<AddonManifest> = []
+    for a in ui.addons {
+        if !a.enabled { continue }
+        if a.manifest is .Some(m) {
+            if m.supports_resource("meta", kind, id) { out.push(m.clone()) }
+        }
+    }
+    out
+}
+
+/// An add-on is asked with the IMDb id when the title was opened by its TMDB id.
+fn lookup_id(app: nuvio.App, access: nuvio.metadata.TmdbAccess, item_id: str, item_type: str) -> str needs { http.Client } {
+    let .Some(tmdb) = nuvio.tracking.parse_tracking_external_ids(.Some(item_id.clone())).tmdb else { return item_id.clone() }
+    if app.metadata.tmdb.tmdb_to_imdb(access, tmdb.to_i32(), item_type) is .Some(imdb) {
+        if !is_blank(imdb) { return imdb.clone() }
+    }
+    item_id.clone()
+}
+
+/// The add-on's (or TMDB's) answer for a title, cached unless `cache_result` is false.
+pub fn MetaDetailsRepository.fetch(r: MetaDetailsRepository, app: nuvio.App, kind: str, id: str, cache_result: bool)
+    -> Option<MetaDetails> needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let key = "$kind:$id"
+    let held: Option<MetaDetails> = r.inner.with { mut s =>
+        let found: Option<MetaDetails> = .None
+        if s.cache.lookup(key) is .Some(entry) { found = .Some(entry.base.clone()) }
+        found
+    }
+    if held.is_some() { return held }
+    let settings = nuvio.metadata.current_tmdb_settings(app.core)
+    let access = nuvio.metadata.current_tmdb_access(app.core, settings)
+    let wanted = lookup_id(app, access, id, kind)
+    app.content.addons.initialize(app.core)
+    let manifests = manifests_for(app.content.addons, kind, wanted)
+    let failures = nuvio.metadata.TmdbFailures {}
+    let result: Option<MetaDetails> = .None
+    if resolve_meta_from_manifests(kind, manifests.view_of(), wanted, app.bridge) is .Some(meta) {
+        let none: Vec<nuvio.metadata.TmdbEnrichmentStage> = []
+        result = .Some(app.metadata.tmdb.enrich_meta(access, meta.clone(), wanted, settings, true, true, false, { _, _ => {} }, mut failures))
+    } else {
+        result = app.metadata.tmdb.fetch_standalone_meta(access, kind, id, settings, mut failures)
+    }
+    if result is .Some(meta) {
+        if cache_result {
+            r.inner.with { mut s => s.cache.insert(key.clone(), CachedMetaEntry { base: meta.clone() }) }
+        }
+    }
+    result
+}
+
+/// What is already known about a title.
+pub fn MetaDetailsRepository.peek(r: MetaDetailsRepository, kind: str, id: str) -> Option<MetaDetails> {
+    let key = "$kind:$id"
+    r.inner.with { mut s =>
+        let found: Option<MetaDetails> = .None
+        if s.ui.meta is .Some(m) {
+            if m.type_ == kind && m.id == id { found = .Some(m.clone()) }
+        }
+        if found.is_none() {
+            if s.cache.lookup(key) is .Some(entry) {
+                found = .Some(entry.base.clone())
+                if entry.enriched is .Some(m) { found = .Some(m.clone()) }
+            }
+        }
+        found
+    }
+}
+
+// Shows `ui` if `key` is still the title being asked for.
+fn MetaDetailsRepository.publish(r: MetaDetailsRepository, key: str, ui: MetaDetailsUiState) -> bool {
+    r.inner.with { mut s =>
+        if s.active_key != key {
+            false
+        } else {
+            s.ui = ui.clone()
+            true
+        }
+    }
+}
+
+fn shown(meta: MetaDetails, loading: [MetaDetailsSection]) -> MetaDetailsUiState {
+    MetaDetailsUiState { meta: .Some(meta.clone()), loading_sections: loading.to_vec() }
+}
+
+fn section_of(stage: nuvio.metadata.TmdbEnrichmentStage) -> MetaDetailsSection {
+    match stage {
+        .Trailers => .Trailers,
+        .MoreLikeThis => .MoreLikeThis,
+        .Collection => .Collection,
+    }
+}
+
+/// Opens a title: publishes what is known, then each better version. `on_update` runs after each change.
+pub fn MetaDetailsRepository.load(r: MetaDetailsRepository, app: nuvio.App, kind: str, id: str, on_update: () -> ())
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let key = "$kind:$id"
+    let done = r.inner.with { mut s =>
+        s.active_key = key.clone()
+        if s.cache.lookup(key) is .Some(entry) {
+            if entry.enriched is .Some(m) {
+                s.ui = MetaDetailsUiState { meta: .Some(m.clone()) }
+                true
+            } else {
+                s.ui = MetaDetailsUiState { meta: .Some(entry.base.clone()) }
+                false
+            }
+        } else {
+            s.ui = MetaDetailsUiState { is_loading: true }
+            false
+        }
+    }
+    on_update()
+    if done { return }
+
+    let settings = nuvio.metadata.current_tmdb_settings(app.core)
+    let access = nuvio.metadata.current_tmdb_access(app.core, settings)
+    let wanted = lookup_id(app, access, id, kind)
+    app.content.addons.initialize(app.core)
+    let manifests = manifests_for(app.content.addons, kind, wanted)
+    let failures = nuvio.metadata.TmdbFailures {}
+    let found = resolve_meta_from_manifests(kind, manifests.view_of(), wanted, app.bridge)
+    let fallback_id = wanted.clone()
+    if found.is_none() {
+        found = app.metadata.tmdb.fetch_standalone_meta(access, kind, id, settings, mut failures)
+        fallback_id = id.clone()
+    }
+    let .Some(base) = found else {
+        let message = if manifests.is_empty() { NO_ADDON_META } else { LOAD_FAILED_ALL_ADDONS }
+        if r.publish(key, MetaDetailsUiState { error_message: .Some(message.clone()) }) { on_update() }
+        return
+    }
+    let pending = pending_tmdb_sections(base, settings, access.has_access())
+    r.inner.with { mut s => s.cache.insert(key.clone(), CachedMetaEntry { base: base.clone() }) }
+    if !r.publish(key, shown(base, pending.view_of())) { return }
+    on_update()
+
+    let enriched = app.metadata.tmdb.enrich_meta(access, base.clone(), fallback_id, settings, false, true, true,
+        { partial, stages =>
+            let sections: Vec<MetaDetailsSection> = []
+            for stage in stages { sections.push(section_of(stage)) }
+            if r.publish(key, shown(partial, sections.view_of())) { on_update() }
+        }, mut failures)
+    let none: Vec<MetaDetailsSection> = []
+    if !r.publish(key, shown(enriched, none.view_of())) { return }
+    on_update()
+
+    // Episode details can take one request per season, so they come after the rest is on screen.
+    let episodes = app.metadata.tmdb.enrich_episodes(access, enriched.clone(), fallback_id, settings, mut failures)
+    let complete = !failures.failed
+    r.inner.with { mut s =>
+        let kept: Option<MetaDetails> = .None
+        if complete { kept = .Some(episodes.clone()) }
+        s.cache.insert(key.clone(), CachedMetaEntry { base: base.clone(), enriched: move kept })
+    }
+    if r.publish(key, shown(episodes, none.view_of())) { on_update() }
+}
+
+/// Streams that came inside the open title's videos.
+pub fn MetaDetailsRepository.find_embedded_streams(r: MetaDetailsRepository, video_id: str) -> Vec<nuvio.streams.StreamItem> {
+    let ui = r.ui_state()
+    let out: Vec<nuvio.streams.StreamItem> = []
+    let .Some(meta) = ui.meta else { return out }
+    let with_streams: Vec<MetaVideo> = []
+    for v in meta.videos { if !v.streams.is_empty() { with_streams.push(v.clone()) } }
+    if with_streams.is_empty() { return out }
+    for v in with_streams { if v.id == video_id { return v.streams.clone() } }
+    let parts = video_id.split(":")
+    if parts.len() >= 3 {
+        let season: Option<i64> = try std.num.parse_i64(parts[parts.len() - 2])
+        let episode: Option<i64> = try std.num.parse_i64(parts[parts.len() - 1])
+        if season is .Some(sn) {
+            if episode is .Some(en) {
+                for v in with_streams {
+                    if v.season == .Some(sn.to_i32()) && v.episode == .Some(en.to_i32()) { return v.streams.clone() }
+                }
+            }
+        }
+    }
+    let prefix = "$video_id:"
+    for v in with_streams { if v.id.starts_with(prefix) { return v.streams.clone() } }
+    if video_id == meta.id {
+        for v in with_streams { for stream in v.streams { out.push(stream.clone()) } }
+    }
+    out
+}

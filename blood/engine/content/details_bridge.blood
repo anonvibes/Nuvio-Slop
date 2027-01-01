@@ -1,0 +1,520 @@
+namespace nuvio.content
+
+// `details.load` (desktop_bridge_runtime.rs) and `details.extras`, `details.person`, `details.entity`,
+// `details.entity.page` (DetailsExtrasBridge.kt).
+
+pub const DETAILS_TOPIC: str = "details"
+
+pub fn details_method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        "details.load" | "details.extras" | "details.person" | "details.entity" | "details.entity.page" =>
+            .Some(nuvio.bridge.MethodOptions.beside()),
+        _ => .None,
+    }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct DetailsMedia {
+    id: str,
+    @std.Json(rename: "type")
+    type_: str,
+    name: str,
+    poster: Option<str>,
+    background: Option<str>,
+    logo: Option<str>,
+    description: Option<str>,
+    release_info: Option<str>,
+    rating: Option<str>,
+    genres: Vec<str>,
+}
+
+@derive(std.Json)
+struct DetailsEpisode {
+    id: str,
+    title: str,
+    season: Option<i32>,
+    episode: Option<i32>,
+    thumbnail: Option<str>,
+    overview: Option<str>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct DetailsScreen {
+    request_id: str,
+    loading: bool,
+    error: Option<str>,
+    loading_sections: Vec<MetaDetailsSection>,
+    media: Option<DetailsMedia>,
+    episodes: Vec<DetailsEpisode>,
+}
+
+fn copied_text(value: Option<str>) -> Option<str> {
+    if value is .Some(v) { return .Some(v.clone()) }
+    .None
+}
+
+pub fn details_json(app: nuvio.App, request_id: str) -> str {
+    let state = app.content.details.ui_state()
+    let media: Option<DetailsMedia> = .None
+    let episodes: Vec<DetailsEpisode> = []
+    if state.meta is .Some(m) {
+        media = .Some(DetailsMedia { id: m.id.clone(), type_: m.type_.clone(), name: m.name.clone(),
+            poster: copied_text(m.poster), background: copied_text(m.background), logo: copied_text(m.logo),
+            description: copied_text(m.description), release_info: copied_text(m.release_info),
+            rating: copied_text(m.imdb_rating), genres: m.genres.clone() })
+        for v in m.videos {
+            episodes.push(DetailsEpisode { id: v.id.clone(), title: v.title.clone(), season: v.season, episode: v.episode,
+                thumbnail: copied_text(v.thumbnail), overview: copied_text(v.overview) })
+        }
+    }
+    std.json.encode(DetailsScreen { request_id: request_id.clone(), loading: state.is_loading,
+        error: copied_text(state.error_message), loading_sections: state.loading_sections.clone(),
+        media: move media, episodes: move episodes })
+}
+
+@derive(std.Json)
+struct RatingCard {
+    source: str,
+    value: f64,
+    certified: bool,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct PersonCard {
+    name: str,
+    role: Option<str>,
+    photo: Option<str>,
+    tmdb_id: Option<i32>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct CompanyCard {
+    name: str,
+    logo: Option<str>,
+    tmdb_id: Option<i32>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct TrailerCard {
+    id: str,
+    key: str,
+    name: str,
+    @std.Json(rename: "type")
+    type_: str,
+    season_number: Option<i32>,
+    display_name: Option<str>,
+    youtube_url: str,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct VideoCard {
+    id: str,
+    title: str,
+    released: Option<str>,
+    available: bool,
+    thumbnail: Option<str>,
+    season_poster: Option<str>,
+    season: Option<i32>,
+    episode: Option<i32>,
+    overview: Option<str>,
+    runtime: Option<i32>,
+    rating: Option<f64>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct PrimaryActionCard {
+    label: str,
+    video_id: str,
+    season_number: Option<i32>,
+    episode_number: Option<i32>,
+    episode_title: Option<str>,
+    episode_thumbnail: Option<str>,
+    resume_position_ms: Option<i64>,
+    duration_ms: Option<i64>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct ExtrasScreen {
+    loading_sections: Vec<MetaDetailsSection>,
+    primary_action: PrimaryActionCard,
+    id: str,
+    @std.Json(rename: "type")
+    type_: str,
+    name: str,
+    imdb_id: Option<str>,
+    poster: Option<str>,
+    background: Option<str>,
+    logo: Option<str>,
+    description: Option<str>,
+    release_info: Option<str>,
+    last_air_date: Option<str>,
+    status: Option<str>,
+    release_state: Option<str>,
+    rating: Option<str>,
+    age_rating: Option<str>,
+    runtime: Option<str>,
+    external_ratings: Vec<RatingCard>,
+    genres: Vec<str>,
+    director: Vec<str>,
+    writer: Vec<str>,
+    cast: Vec<PersonCard>,
+    production_companies: Vec<CompanyCard>,
+    networks: Vec<CompanyCard>,
+    country: Option<str>,
+    awards: Option<str>,
+    language: Option<str>,
+    website: Option<str>,
+    more_like_this: Vec<nuvio.watch.MediaCard>,
+    more_like_this_source: Option<str>,
+    collection_name: Option<str>,
+    collection_items: Vec<nuvio.watch.MediaCard>,
+    trailers: Vec<TrailerCard>,
+    links: Vec<MetaLink>,
+    season_posters: Map<str, str>,
+    videos: Vec<VideoCard>,
+}
+
+fn cards(items: [nuvio.home.MetaPreview]) -> Vec<nuvio.watch.MediaCard> {
+    let out: Vec<nuvio.watch.MediaCard> = []
+    for item in items { out.push(nuvio.watch.media_card(item.clone())) }
+    out
+}
+
+fn company_cards(items: [MetaCompany]) -> Vec<CompanyCard> {
+    let out: Vec<CompanyCard> = []
+    for c in items { out.push(CompanyCard { name: c.name.clone(), logo: copied_text(c.logo), tmdb_id: c.tmdb_id }) }
+    out
+}
+
+fn primary_action(app: nuvio.App, meta: MetaDetails) -> PrimaryActionCard needs { std.sys.Fs, std.sys.Clock } {
+    let profile_id = nuvio.watch.active_profile_id(app)
+    app.watch.progress.ensure_loaded(app.core, profile_id)
+    app.watch.watched.ensure_loaded(app.core, profile_id)
+    let has_episodes = false
+    for v in meta.videos { if v.season.is_some() || v.episode.is_some() { has_episodes = true } }
+    let series = meta.type_ == "series" || has_episodes
+    let action: Option<nuvio.watch.WatchingSeriesPrimaryAction> = .None
+    if series {
+        let entries = app.watch.progress.entries()
+        let watched = app.watch.watched.ui_state()
+        let today = nuvio.watch.today_iso_date()
+        action = meta.series_primary_action(entries.view_of(), watched.items.view_of(), today, false, false,
+            watched.watched_keys.clone(), true)
+    }
+    let movie: Option<nuvio.watch.WatchProgressEntry> = .None
+    if !series {
+        if app.watch.progress.progress_for_video(meta.id, .Some(meta.id.clone()), .None, .None) is .Some(p) {
+            if !p.is_completed { movie = .Some(p.clone()) }
+        }
+    }
+    let card = PrimaryActionCard { label: "", video_id: meta.id.clone(), season_number: .None, episode_number: .None,
+        episode_title: .None, episode_thumbnail: .None, resume_position_ms: .None, duration_ms: .None }
+    if action is .Some(a) {
+        card.label = a.label.clone()
+        card.video_id = a.video_id.clone()
+        card.season_number = a.season_number
+        card.episode_number = a.episode_number
+        card.episode_title = copied_text(a.episode_title)
+        card.episode_thumbnail = copied_text(a.episode_thumbnail)
+        card.resume_position_ms = a.resume_position_ms
+    } else {
+        card.label = if movie.is_some() { nuvio.watch.localized_resume_label(.None, .None) } else { nuvio.watch.localized_play_label(.None, .None) }
+    }
+    if card.resume_position_ms.is_none() {
+        if movie is .Some(p) { card.resume_position_ms = .Some(p.last_position_ms) }
+    }
+    if (card.resume_position_ms ?? 0) > 0 {
+        let found: Option<i64> = .None
+        if movie is .Some(p) {
+            found = .Some(p.duration_ms)
+        } else if action is .Some(a) {
+            if app.watch.progress.progress_for_video(a.video_id, .Some(meta.id.clone()), a.season_number, a.episode_number) is .Some(p) {
+                found = .Some(p.duration_ms)
+            }
+        }
+        if (found ?? 0) > 0 { card.duration_ms = found }
+    }
+    card
+}
+
+fn extras_json(app: nuvio.App, meta: MetaDetails) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let state = app.content.details.ui_state()
+    let sections: Vec<MetaDetailsSection> = []
+    if state.meta is .Some(m) {
+        if m.id == meta.id && m.type_ == meta.type_ { sections = state.loading_sections.clone() }
+    }
+    let release: Option<str> = .None
+    if meta.release_state(nuvio.watch.today_iso_date(), nuvio.core.now_millis()) is .Some(s) {
+        release = .Some(match s {
+            .Unreleased => "unreleased",
+            .InCinemas => "in_cinemas",
+            .Released => "released",
+        })
+    }
+    let trailers: Vec<MetaTrailer> = []
+    for t in meta.trailers {
+        let at = trailers.len()
+        while at > 0 && original_trailer_before(t, trailers[at - 1]) { at -= 1 }
+        let next: Vec<MetaTrailer> = []
+        for i in 0..at { next.push(trailers[i].clone()) }
+        next.push(t.clone())
+        for i in at..trailers.len() { next.push(trailers[i].clone()) }
+        trailers = move next
+    }
+    let trailer_cards: Vec<TrailerCard> = []
+    for t in trailers {
+        trailer_cards.push(TrailerCard { id: t.id.clone(), key: t.key.clone(), name: t.name.clone(), type_: t.type_.clone(),
+            season_number: t.season_number, display_name: copied_text(t.display_name), youtube_url: t.youtube_playback_url() })
+    }
+    let ratings: Vec<RatingCard> = []
+    for r in meta.external_ratings { ratings.push(RatingCard { source: r.source.clone(), value: r.value, certified: r.is_certified }) }
+    let cast: Vec<PersonCard> = []
+    for p in meta.cast {
+        cast.push(PersonCard { name: p.name.clone(), role: copied_text(p.role), photo: copied_text(p.photo), tmdb_id: p.tmdb_id })
+    }
+    let videos: Vec<VideoCard> = []
+    for v in meta.videos {
+        videos.push(VideoCard { id: v.id.clone(), title: v.title.clone(), released: copied_text(v.released), available: v.available,
+            thumbnail: copied_text(v.thumbnail), season_poster: copied_text(v.season_poster), season: v.season, episode: v.episode,
+            overview: copied_text(v.overview), runtime: v.runtime, rating: v.rating })
+    }
+    let source: Option<str> = .None
+    if meta.more_like_this_source is .Some(s) {
+        source = .Some(match s {
+            .Tmdb => "tmdb",
+            .Simkl => "simkl",
+        })
+    }
+    std.json.encode(ExtrasScreen {
+        loading_sections: move sections,
+        primary_action: primary_action(app, meta),
+        id: meta.id.clone(),
+        type_: meta.type_.clone(),
+        name: meta.name.clone(),
+        imdb_id: copied_text(meta.imdb_id),
+        poster: copied_text(meta.poster),
+        background: copied_text(meta.background),
+        logo: copied_text(meta.logo),
+        description: copied_text(meta.description),
+        release_info: copied_text(meta.release_info),
+        last_air_date: copied_text(meta.last_air_date),
+        status: copied_text(meta.status),
+        release_state: move release,
+        rating: copied_text(meta.imdb_rating),
+        age_rating: copied_text(meta.age_rating),
+        runtime: copied_text(meta.runtime),
+        external_ratings: move ratings,
+        genres: meta.genres.clone(),
+        director: meta.director.clone(),
+        writer: meta.writer.clone(),
+        cast: move cast,
+        production_companies: company_cards(meta.production_companies.view_of()),
+        networks: company_cards(meta.networks.view_of()),
+        country: copied_text(meta.country),
+        awards: copied_text(meta.awards),
+        language: copied_text(meta.language),
+        website: copied_text(meta.website),
+        more_like_this: cards(meta.more_like_this.view_of()),
+        more_like_this_source: move source,
+        collection_name: copied_text(meta.collection_name),
+        collection_items: cards(meta.collection_items.view_of()),
+        trailers: move trailer_cards,
+        links: meta.links.clone(),
+        season_posters: meta.season_posters.clone(),
+        videos: move videos,
+    })
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct PersonScreen {
+    tmdb_id: i32,
+    name: str,
+    biography: Option<str>,
+    birthday: Option<str>,
+    deathday: Option<str>,
+    place_of_birth: Option<str>,
+    profile_photo: Option<str>,
+    movie_credits: Vec<nuvio.watch.MediaCard>,
+    tv_credits: Vec<nuvio.watch.MediaCard>,
+    popular_credits: Vec<nuvio.watch.MediaCard>,
+    latest_credits: Vec<nuvio.watch.MediaCard>,
+    upcoming_credits: Vec<nuvio.watch.MediaCard>,
+    credit_summary: str,
+}
+
+// Keeps the first order of equal items.
+fn ordered(items: [nuvio.home.MetaPreview], before: fn(nuvio.home.MetaPreview, nuvio.home.MetaPreview) -> bool)
+    -> Vec<nuvio.home.MetaPreview> {
+    let out: Vec<nuvio.home.MetaPreview> = []
+    for item in items {
+        let at = out.len()
+        while at > 0 && before(item, out[at - 1]) { at -= 1 }
+        let next: Vec<nuvio.home.MetaPreview> = []
+        for i in 0..at { next.push(out[i].clone()) }
+        next.push(item.clone())
+        for i in at..out.len() { next.push(out[i].clone()) }
+        out = move next
+    }
+    out
+}
+
+fn release_date_of(item: nuvio.home.MetaPreview) -> str {
+    if item.raw_release_date is .Some(d) { return d.clone() }
+    ""
+}
+
+fn person_screen(person: PersonDetail, today: str) -> str {
+    let seen: Set<str> = Set.new()
+    let credits: Vec<nuvio.home.MetaPreview> = []
+    for c in person.movie_credits { if seen.insert("${c.type_}:${c.id}") { credits.push(c.clone()) } }
+    for c in person.tv_credits { if seen.insert("${c.type_}:${c.id}") { credits.push(c.clone()) } }
+    let popular = ordered(credits.view_of(), { a, b => (a.popularity ?? 0.0) > (b.popularity ?? 0.0) })
+    let past: Vec<nuvio.home.MetaPreview> = []
+    let future: Vec<nuvio.home.MetaPreview> = []
+    let first_year: Option<i64> = .None
+    for c in credits {
+        let .Some(date) = c.raw_release_date else { continue }
+        if date <= today { past.push(c.clone()) } else { future.push(c.clone()) }
+        let year: Option<i64> = try std.num.parse_i64(nuvio.metadata.take_chars(date, 4))
+        if year is .Some(y) {
+            if first_year is .Some(held) { if y < held { first_year = .Some(y) } } else { first_year = .Some(y) }
+        }
+    }
+    let latest = ordered(past.view_of(), { a, b => release_date_of(a) > release_date_of(b) })
+    let upcoming = ordered(future.view_of(), { a, b => release_date_of(a) < release_date_of(b) })
+    let summary = ""
+    if !credits.is_empty() {
+        let count = credits.len()
+        let noun = if count == 1 { " title" } else { " titles" }
+        let since = ""
+        if first_year is .Some(y) { since = " · since $y" }
+        summary = "$count$noun$since"
+    }
+    std.json.encode(PersonScreen {
+        tmdb_id: person.tmdb_id,
+        name: person.name.clone(),
+        biography: copied_text(person.biography),
+        birthday: copied_text(person.birthday),
+        deathday: copied_text(person.deathday),
+        place_of_birth: copied_text(person.place_of_birth),
+        profile_photo: copied_text(person.profile_photo),
+        movie_credits: cards(person.movie_credits.view_of()),
+        tv_credits: cards(person.tv_credits.view_of()),
+        popular_credits: cards(popular.view_of()),
+        latest_credits: cards(latest.view_of()),
+        upcoming_credits: cards(upcoming.view_of()),
+        credit_summary: move summary,
+    })
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct EntityHeaderCard {
+    id: i32,
+    kind: str,
+    name: str,
+    logo: Option<str>,
+    origin_country: Option<str>,
+    secondary_label: Option<str>,
+    description: Option<str>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct EntityRailCard {
+    media_type: str,
+    rail_type: str,
+    current_page: i32,
+    has_more: bool,
+    items: Vec<nuvio.watch.MediaCard>,
+}
+
+@derive(std.Json)
+struct EntityScreen {
+    header: EntityHeaderCard,
+    rails: Vec<EntityRailCard>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct EntityPageScreen {
+    page: i32,
+    has_more: bool,
+    items: Vec<nuvio.watch.MediaCard>,
+}
+
+fn unavailable(message: str) -> nuvio.bridge.BridgeError { nuvio.bridge.BridgeError.failed(message) }
+
+pub fn handle_details(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { http.Client, std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    if call.method == "details.load" {
+        let kind = call.str_param("type")?
+        let id = call.str_param("id")?
+        let request_id = call.id.clone()
+        app.content.details.load(app, kind, id, { => app.bridge.emit(DETAILS_TOPIC, details_json(app, request_id)) })
+        return details_json(app, request_id)
+    }
+    if call.method == "details.extras" {
+        let kind = call.str_param("type")?
+        let id = call.str_param("id")?
+        let meta = app.content.details.peek(kind, id)
+        if meta.is_none() { meta = app.content.details.fetch(app, kind, id, true) }
+        let .Some(found) = meta else { fail unavailable("Title details are unavailable") }
+        return extras_json(app, found)
+    }
+    let settings = nuvio.metadata.current_tmdb_settings(app.core)
+    let access = nuvio.metadata.current_tmdb_access(app.core, settings)
+    if call.method == "details.person" {
+        let person_id = call.i64_param("personId")?.to_i32()
+        let .Some(person) = app.metadata.tmdb.fetch_person_detail(access, settings, person_id, call.opt_bool("preferCrew")) else {
+            fail unavailable("Person details are unavailable")
+        }
+        return person_screen(person, nuvio.watch.today_iso_date())
+    }
+    let kind = nuvio.metadata.entity_kind_from_route(call.str_param("kind")?)
+    if call.method == "details.entity" {
+        let entity_id = call.i64_param("entityId")?.to_i32()
+        let source_type = call.str_param("sourceType")?
+        let name = call.opt_str("name")
+        let .Some(browse) = app.metadata.tmdb.fetch_entity_browse(access, settings, kind, entity_id, source_type, name) else {
+            fail unavailable("Company details are unavailable")
+        }
+        let header = EntityHeaderCard { id: browse.header.id, kind: nuvio.metadata.entity_kind_route(browse.header.kind).clone(),
+            name: browse.header.name.clone(), logo: copied_text(browse.header.logo),
+            origin_country: copied_text(browse.header.origin_country), secondary_label: copied_text(browse.header.secondary_label),
+            description: copied_text(browse.header.description) }
+        let rails: Vec<EntityRailCard> = []
+        for rail in browse.rails {
+            rails.push(EntityRailCard { media_type: nuvio.metadata.entity_media_value(rail.media_type).clone(),
+                rail_type: nuvio.metadata.entity_rail_value(rail.rail_type).clone(), current_page: rail.current_page,
+                has_more: rail.has_more, items: cards(rail.items.view_of()) })
+        }
+        return std.json.encode(EntityScreen { header: move header, rails: move rails })
+    }
+    let media = match call.str_param("mediaType")? {
+        "movie" => nuvio.metadata.TmdbEntityMediaType.Movie,
+        "tv" => nuvio.metadata.TmdbEntityMediaType.Tv,
+        _ => fail unavailable("mediaType must be movie or tv"),
+    }
+    let rail = match call.str_param("railType")? {
+        "popular" => nuvio.metadata.TmdbEntityRailType.Popular,
+        "top_rated" => nuvio.metadata.TmdbEntityRailType.TopRated,
+        "recent" => nuvio.metadata.TmdbEntityRailType.Recent,
+        _ => fail unavailable("Unknown entity rail type"),
+    }
+    let page = call.i64_param("page")?.to_i32()
+    if page <= 0 { fail unavailable("page must be positive") }
+    let entity_id = call.i64_param("entityId")?.to_i32()
+    let language = nuvio.metadata.normalize_tmdb_language(.Some(settings.language.clone()))
+    let result = app.metadata.tmdb.fetch_entity_rail_page(access, kind, entity_id, media, rail, language, page)
+    std.json.encode(EntityPageScreen { page: page, has_more: result.has_more, items: cards(result.items.view_of()) })
+}

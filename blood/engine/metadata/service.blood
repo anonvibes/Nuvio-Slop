@@ -1,0 +1,48 @@
+namespace nuvio.metadata
+
+// The area's state inside `nuvio.App`, and what TmdbTransport.kt and TmdbSettingsRepository give a
+// request: the profile's settings and how to reach TMDB.
+
+pub struct Service {
+    pub tmdb: TmdbApi,
+}
+
+pub fn Service.new() -> Service { Service { tmdb: TmdbApi.new() } }
+
+pub fn Service.close(move s: Service) {
+    let Service { tmdb } = move s
+    TmdbApi.close(move tmdb)
+}
+
+fn active_profile(core: nuvio.core.Core) -> Option<nuvio.account.NuvioProfile> needs { std.sys.Fs, std.sys.Clock } {
+    let repo = nuvio.account.ProfileRepository.new()
+    let _ = nuvio.account.load_cached_profiles(mut repo, core)
+    if repo.state.active_profile is .Some(p) { return .Some(nuvio.account.copy_profile(p)) }
+    .None
+}
+
+/// The active profile's TMDB settings.
+pub fn current_tmdb_settings(core: nuvio.core.Core) -> TmdbSettings needs { std.sys.Fs, std.sys.Clock } {
+    let profile_id: i32 = 1
+    let kids = false
+    if active_profile(core) is .Some(p) {
+        profile_id = p.profile_index
+        kids = p.kids_enabled
+    }
+    load_tmdb_settings(core.storage, profile_id, kids)
+}
+
+/// The effective key, and for a KidsScreen profile the proxy and the session to use it with.
+pub fn current_tmdb_access(core: nuvio.core.Core, settings: TmdbSettings) -> TmdbAccess needs { std.sys.Fs, std.sys.Clock } {
+    let key = settings.api_key.clone()
+    if unicode_trim(key).is_empty() { key = nuvio.core.TMDB_API_KEY.clone() }
+    let proxy: Option<str> = .None
+    let token: Option<str> = .None
+    if active_profile(core) is .Some(p) {
+        proxy = kids_tmdb_proxy_url(p.kids_enabled, p.kids_config_id, p.kids_service_url)
+    }
+    if proxy.is_some() {
+        if core.supabase.current_session() is .Some(session) { token = .Some(session.access_token().clone()) }
+    }
+    TmdbAccess { api_key: move key, proxy_url: move proxy, token: move token }
+}

@@ -353,7 +353,7 @@ fn video_seasons(videos: [nuvio.content.MetaVideo]) -> Vec<i32> {
 /// `tmdb_preferred` is the "more like this" source setting. With `progressive`, `report` is told the title
 /// so far and the sections still coming after each finished part.
 pub fn TmdbApi.enrich_meta(api: TmdbApi, access: TmdbAccess, move meta: nuvio.content.MetaDetails, fallback_item_id: str,
-    settings: TmdbSettings, include_episodes: bool, tmdb_preferred: bool, progressive: bool, report: fn(nuvio.content.MetaDetails, Vec<TmdbEnrichmentStage>) -> (), mut failures: TmdbFailures)
+    settings: TmdbSettings, include_episodes: bool, tmdb_preferred: bool, progressive: bool, report: (nuvio.content.MetaDetails, Vec<TmdbEnrichmentStage>) -> (), mut failures: TmdbFailures)
     -> nuvio.content.MetaDetails needs { http.Client } {
     if !settings.enabled { return meta }
     let tmdb_type = normalize_meta_type(meta.type_)
@@ -396,7 +396,7 @@ pub fn TmdbApi.fetch_standalone_meta(api: TmdbApi, access: TmdbAccess, kind: str
 }
 
 fn report_progress(meta: nuvio.content.MetaDetails, partial: TmdbEnrichment, settings: TmdbSettings, pending: [TmdbEnrichmentStage],
-    tmdb_preferred: bool, report: fn(nuvio.content.MetaDetails, Vec<TmdbEnrichmentStage>) -> ()) {
+    tmdb_preferred: bool, report: (nuvio.content.MetaDetails, Vec<TmdbEnrichmentStage>) -> ()) {
     let shown = settings.clone()
     if pending.to_vec().contains(TmdbEnrichmentStage.Trailers) { shown.use_trailers = false }
     if pending.to_vec().contains(TmdbEnrichmentStage.MoreLikeThis) { shown.use_more_like_this = false }
@@ -408,7 +408,7 @@ fn report_progress(meta: nuvio.content.MetaDetails, partial: TmdbEnrichment, set
 }
 
 fn TmdbApi.fetch_progressive(api: TmdbApi, access: TmdbAccess, tmdb_id: str, media_type: str, settings: TmdbSettings,
-    meta: nuvio.content.MetaDetails, tmdb_preferred: bool, report: fn(nuvio.content.MetaDetails, Vec<TmdbEnrichmentStage>) -> (), mut failures: TmdbFailures)
+    meta: nuvio.content.MetaDetails, tmdb_preferred: bool, report: (nuvio.content.MetaDetails, Vec<TmdbEnrichmentStage>) -> (), mut failures: TmdbFailures)
     -> Option<TmdbEnrichment> needs { http.Client } {
     let parsed: Option<i64> = try std.num.parse_i64(tmdb_id)
     let .Some(number) = parsed else { return .None }

@@ -11,16 +11,18 @@ pub struct App {
     pub library: nuvio.library.Service
     pub content: nuvio.content.Service
     pub tracking: nuvio.tracking.Service
+    pub metadata: nuvio.metadata.Service
 }
 
 pub fn App.new(move core: nuvio.core.Core) -> App {
     App { core: move core, bridge: nuvio.bridge.Hub.new(), player_settings: nuvio.player_settings.Service.new(),
         watch: nuvio.watch.Service.new(), library: nuvio.library.Service.new(), content: nuvio.content.Service.new(),
-        tracking: nuvio.tracking.Service.new() }
+        tracking: nuvio.tracking.Service.new(), metadata: nuvio.metadata.Service.new() }
 }
 
 pub fn App.close(move app: App) needs { std.sys.Fs } {
-    let App { core, bridge, player_settings, watch, library, content, tracking } = move app
+    let App { core, bridge, player_settings, watch, library, content, tracking, metadata } = move app
+    nuvio.metadata.Service.close(move metadata)
     nuvio.content.Service.close(move content)
     nuvio.watch.Service.close(move watch)
     nuvio.library.Service.close(move library)
