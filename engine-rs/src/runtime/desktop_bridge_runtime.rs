@@ -103,6 +103,8 @@ pub struct DesktopBridgeRuntime {
     pub request_queries: Mutex<HashMap<String, String>>,
     /// Kotlin `latestRequest`.
     pub latest_request: Mutex<HashMap<String, String>>,
+    /// Keeps title loads from overlapping each other, so the title shown and its request id stay paired.
+    pub details_order: Mutex<()>,
     /// Kotlin `streamContext` / `streamAuthorized`.
     pub stream_context: Mutex<HashMap<String, (Option<crate::content::MetaDetails>, Option<String>)>>,
     pub stream_authorized: Mutex<HashMap<String, (String, String)>>,
@@ -131,6 +133,7 @@ impl DesktopBridgeRuntime {
             sent_home: Mutex::new(None),
             request_queries: Mutex::new(HashMap::new()),
             latest_request: Mutex::new(HashMap::new()),
+            details_order: Mutex::new(()),
             stream_context: Mutex::new(HashMap::new()),
             stream_authorized: Mutex::new(HashMap::new()),
             playback_adapter: Mutex::new(None),
@@ -1108,9 +1111,11 @@ fn register_methods(app: &Arc<App>, bridge: &Bridge) {
         runtime.latest_request.lock().insert("search".into(), ctx.id.clone());
         Ok(search_json(&app, Some(&ctx.id), &query))
     });
-    reg(bridge, app, "details.load", MethodOptions::SERIAL, |app, params, ctx| async move {
+    // Beside other calls, unlike Kotlin: a clicked title must not wait behind a slow lookup.
+    reg(bridge, app, "details.load", MethodOptions::CONCURRENT, |app, params, ctx| async move {
         let type_ = params.str("type")?;
         let id = params.str("id")?;
+        let _order = app.runtime.desktop_bridge_runtime.details_order.lock();
         app.content.meta_details_repository.load(&type_, &id);
         // Loads what the progress provider needs to mark this show's episodes correctly.
         if type_ == "series" {

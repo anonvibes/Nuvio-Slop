@@ -30,10 +30,6 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
         "details.shuffle.snapshot",
         "details.shuffle.pick",
         "details.shuffle.save",
-        "details.person",
-        "details.entity",
-        "details.entity.page",
-        "details.rating.snapshot",
         "details.rating.set",
         "details.watched.snapshot",
         "details.watched.toggle",
@@ -42,8 +38,16 @@ pub fn register(app: &Arc<App>, bridge: &Bridge) {
         "details.watched.toggleSeason",
         "calendar.snapshot",
     ];
-    // Kotlin runs details.extras beside other calls only for a refresh; the options here are per method.
-    const CONCURRENT_METHODS: &[&str] = &["details.extras", "trailers.resolve", "trailers.resolveHover"];
+    // Lookups that only read and may wait on the network: they must not hold up other calls.
+    const CONCURRENT_METHODS: &[&str] = &[
+        "details.extras",
+        "details.person",
+        "details.entity",
+        "details.entity.page",
+        "details.rating.snapshot",
+        "trailers.resolve",
+        "trailers.resolveHover",
+    ];
     for &method in SERIAL_METHODS {
         register_method(app, bridge, method, MethodOptions::SERIAL);
     }
