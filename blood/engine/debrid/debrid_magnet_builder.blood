@@ -1,0 +1,40 @@
+namespace nuvio.debrid
+
+// Port of debrid_magnet_builder.rs.
+
+pub fn magnet_from_stream(stream: nuvio.streams.StreamItem) -> Option<str> {
+    if stream.torrent_magnet_uri() is .Some(magnet) && !nuvio.content.is_blank(magnet) {
+        return .Some(magnet.clone())
+    }
+    let .Some(hash) = stream.p2p_info_hash() else { return .None }
+    .Some(build_magnet(hash, stream.sources, stream.behavior_hints.filename))
+}
+
+pub fn build_magnet(hash: str, sources: [str], filename: Option<str>) -> str {
+    let magnet = "magnet:?xt=urn:btih:$hash"
+    if nuvio.streams.trimmed_opt(filename) is .Some(name) {
+        magnet.push("&dn=")
+        magnet.push(nuvio.content.encode_addon_path_segment(name))
+    }
+    let seen: std.Set<str> = std.Set.new()
+    for i in 0..sources.len() {
+        let .Some(tracker) = tracker_url(sources[i]) else { continue }
+        if seen.insert(tracker.clone()) {
+            magnet.push("&tr=")
+            magnet.push(nuvio.content.encode_addon_path_segment(tracker))
+        }
+    }
+    magnet
+}
+
+priv fn tracker_url(source: str) -> Option<str> {
+    let value = nuvio.content.uni_trim(source)
+    if value.is_empty() { return .None }
+    if value.len() >= 4 && value.is_char_boundary(4) && std.text.eq_ignore_ascii_case(value[0..4], "dht:") {
+        return .None
+    }
+    let rest: str = if value.starts_with("tracker:") { value[8..value.len()].clone() } else { value.clone() }
+    let trimmed = nuvio.content.uni_trim(rest)
+    if trimmed.is_empty() { return .None }
+    .Some(trimmed.clone())
+}

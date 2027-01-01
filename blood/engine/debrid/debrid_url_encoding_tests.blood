@@ -1,0 +1,6 @@
+namespace nuvio.debrid
+
+test "debrid_values_are_percent_encoded" {
+    assert encode_form_value("a b+c&d") == "a+b%2Bc%26d"
+    assert query_string([("a b", .Some("1=2")), ("skip", .None), ("c", .Some(""))]) == "a%20b=1%3D2&c="
+}

@@ -1,0 +1,21 @@
+namespace nuvio.debrid
+
+const MAGNET_HASH: str = "0123456789abcdef0123456789abcdef01234567"
+
+fn magnet_of(url: Option<str>, info_hash: Option<str>) -> Option<str> {
+    magnet_from_stream(nuvio.streams.StreamItem { url: url.clone(), info_hash: info_hash.clone(), addon_name: "TestAddon", addon_id: "test.addon" })
+}
+
+test "magnets_come_from_hashes_and_magnet_links_only" {
+    let magnet = "magnet:?xt=urn:btih:$MAGNET_HASH"
+    assert magnet_of(.Some("torrent://$MAGNET_HASH"), .None) == .Some(magnet.clone())
+    assert magnet_of(.None, .Some(MAGNET_HASH)) == .Some(magnet.clone())
+    assert magnet_of(.Some("$magnet&dn=Test"), .None) == .Some("$magnet&dn=Test")
+    assert magnet_of(.Some("torrent://null"), .None) == .None
+    assert magnet_of(.Some("https://cdn.example.invalid/video.mp4"), .None) == .None
+}
+
+test "magnets_carry_the_name_and_each_tracker_once" {
+    let magnet = build_magnet("ab", ["tracker:udp://a:1", "udp://a:1", "DHT:ab", " "], .Some(" My File "))
+    assert magnet == "magnet:?xt=urn:btih:ab&dn=My%20File&tr=udp%3A%2F%2Fa%3A1"
+}

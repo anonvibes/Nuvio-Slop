@@ -1,0 +1,28 @@
+namespace nuvio.debrid
+
+test "each_service_exposes_its_capabilities" {
+    for provider in [torbox_provider(), premiumize_provider()] {
+        assert provider.visible_in_ui
+        assert provider.auth_method == .DeviceCode
+        assert provider.supports(.ClientResolve)
+        assert provider.supports(.LocalTorrentCacheCheck)
+        assert provider.supports(.LocalTorrentResolve)
+        assert provider.supports(.CloudLibrary)
+    }
+    let real = real_debrid_provider()
+    assert real.auth_method == .ApiKey
+    assert !real.visible_in_ui
+    assert real.supports(.ClientResolve)
+    assert !real.supports(.LocalTorrentCacheCheck)
+    assert !real.supports(.LocalTorrentResolve)
+    assert !real.supports(.CloudLibrary)
+}
+
+test "names_of_unknown_services_are_tidied" {
+    assert provider_display_name(.Some(" TORBOX ")) == "Torbox"
+    assert provider_display_name(.Some("easy-NEWS_plus")) == "Easy News Plus"
+    assert provider_display_name(.Some("  ")) == "Debrid"
+    assert provider_display_name(.None) == "Debrid"
+    assert provider_short_name(.Some("abc")) == "ABC"
+    assert provider_short_name(.Some("premiumize")) == "PM"
+}

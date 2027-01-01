@@ -1,0 +1,159 @@
+namespace nuvio.debrid
+
+// Port of debrid_provider.rs.
+
+@derive(Copy, std.Eq, std.Json)
+pub enum DebridProviderCapability { ClientResolve, LocalTorrentCacheCheck, LocalTorrentResolve, CloudLibrary }
+
+@derive(Copy, std.Eq, std.Json)
+pub enum DebridProviderAuthMethod { ApiKey, DeviceCode }
+
+@derive(std.Eq)
+pub struct DebridProvider {
+    pub id: str,
+    pub display_name: str,
+    pub short_name: str,
+    pub visible_in_ui: bool,
+    pub auth_method: DebridProviderAuthMethod,
+    pub capabilities: Vec<DebridProviderCapability>,
+}
+
+pub fn DebridProvider.supports(p: DebridProvider, capability: DebridProviderCapability) -> bool {
+    p.capabilities.contains(capability)
+}
+
+@derive(std.Eq)
+pub struct DebridServiceCredential {
+    pub provider: DebridProvider,
+    pub api_key: str,
+}
+
+// Kotlin `object DebridProviders`.
+pub const TORBOX_ID: str = "torbox"
+pub const PREMIUMIZE_ID: str = "premiumize"
+pub const REAL_DEBRID_ID: str = "realdebrid"
+
+priv fn full_provider(id: str, display_name: str, short_name: str) -> DebridProvider {
+    DebridProvider {
+        id: id.clone(),
+        display_name: display_name.clone(),
+        short_name: short_name.clone(),
+        visible_in_ui: true,
+        auth_method: .DeviceCode,
+        capabilities: [.ClientResolve, .LocalTorrentCacheCheck, .LocalTorrentResolve, .CloudLibrary],
+    }
+}
+
+pub fn torbox_provider() -> DebridProvider { full_provider(TORBOX_ID, "Torbox", "TB") }
+
+pub fn premiumize_provider() -> DebridProvider { full_provider(PREMIUMIZE_ID, "Premiumize", "PM") }
+
+pub fn real_debrid_provider() -> DebridProvider {
+    DebridProvider {
+        id: "realdebrid",
+        display_name: "Real-Debrid",
+        short_name: "RD",
+        visible_in_ui: false,
+        auth_method: .ApiKey,
+        capabilities: [.ClientResolve],
+    }
+}
+
+pub fn all_providers() -> Vec<DebridProvider> {
+    [torbox_provider(), premiumize_provider(), real_debrid_provider()]
+}
+
+pub fn visible_providers() -> Vec<DebridProvider> {
+    let out: Vec<DebridProvider> = []
+    for p in all_providers() {
+        if p.visible_in_ui { out.push(p.clone()) }
+    }
+    out
+}
+
+/// The trimmed text of an id, if anything is left.
+priv fn present_id(id: Option<str>) -> Option<str> { nuvio.streams.trimmed_opt(id) }
+
+pub fn provider_by_id(id: Option<str>) -> Option<DebridProvider> {
+    let .Some(wanted) = present_id(id) else { return .None }
+    for p in all_providers() {
+        if std.text.eq_ignore_ascii_case(p.id, wanted) { return .Some(p.clone()) }
+    }
+    .None
+}
+
+pub fn provider_display_name(id: Option<str>) -> str {
+    match provider_by_id(id) {
+        .Some(p) => p.display_name.clone(),
+        .None => fallback_display_name(id),
+    }
+}
+
+pub fn provider_short_name(id: Option<str>) -> str {
+    match provider_by_id(id) {
+        .Some(p) => p.short_name.clone(),
+        .None => match present_id(id) {
+            .Some(v) => std.text.upper(v),
+            .None => "",
+        },
+    }
+}
+
+priv fn fallback_display_name(id: Option<str>) -> str {
+    let .Some(value) = present_id(id) else { return "Debrid" }
+    let spaced = value.replace("-", " ").replace("_", " ")
+    let parts: Vec<str> = []
+    for part in spaced.split(" ") {
+        if nuvio.content.is_blank(part) { continue }
+        parts.push(capitalized(std.text.lower(part)))
+    }
+    let name = std.text.join(parts, " ")
+    if nuvio.content.is_blank(name) { "Debrid" } else { name }
+}
+
+/// The first character in upper case, the rest unchanged.
+pub fn capitalized(value: str) -> str {
+    let out = ""
+    let first = true
+    for c in value.chars() {
+        if first {
+            out.push_char(std.text.upper_char(c))
+            first = false
+        } else {
+            out.push_char(c)
+        }
+    }
+    out
+}
+
+pub fn configured_services(settings: DebridSettings) -> Vec<DebridServiceCredential> {
+    let out: Vec<DebridServiceCredential> = []
+    for p in all_providers() {
+        let api_key = nuvio.content.uni_trim(settings.api_key_for(.Some(p.id.clone())))
+        if p.visible_in_ui && !api_key.is_empty() {
+            out.push(DebridServiceCredential { provider: p.clone(), api_key: api_key.clone() })
+        }
+    }
+    out
+}
+
+pub fn configured_resolver_services(settings: DebridSettings) -> Vec<DebridServiceCredential> {
+    let out: Vec<DebridServiceCredential> = []
+    for c in configured_services(settings) {
+        if c.provider.supports(.ClientResolve) || c.provider.supports(.LocalTorrentResolve) {
+            out.push(c.clone())
+        }
+    }
+    out
+}
+
+pub fn preferred_resolver_service(settings: DebridSettings) -> Option<DebridServiceCredential> {
+    let services = configured_resolver_services(settings)
+    if provider_by_id(.Some(settings.preferred_resolver_provider_id.clone())) is .Some(preferred) {
+        for c in services {
+            if c.provider.id == preferred.id { return .Some(c.clone()) }
+        }
+    }
+    if services.is_empty() { return .None }
+    .Some(services[0].clone())
+}

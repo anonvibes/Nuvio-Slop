@@ -1,0 +1,395 @@
+namespace nuvio.debrid
+
+// Port of debrid_settings.rs: DebridSettings and DebridStreamFormatterDefaults.
+
+pub const DEFAULT_NAME_TEMPLATE: str = "{stream.resolution::exists[\"{stream.resolution} \"||\"\"]}{service.shortName::exists[\"{service.shortName}\"||\"Cloud\"]} Instant"
+pub const DEFAULT_DESCRIPTION_TEMPLATE: str = ""
+pub const DEFAULT_LEGACY_NAME_TEMPLATE: str = "{stream.resolution::=2160p[\"4K \"||\"\"]}{stream.resolution::=1440p[\"QHD \"||\"\"]}{stream.resolution::=1080p[\"FHD \"||\"\"]}{stream.resolution::=720p[\"HD \"||\"\"]}{service.shortName::exists[\"{service.shortName} \"||\"Debrid \"]}{service.cached::istrue[\"Ready\"||\"Not Ready\"]}"
+pub const DEFAULT_LEGACY_DESCRIPTION_TEMPLATE: str = "{stream.title::exists[\"{stream.title::title} \"||\"\"]}{stream.year::exists[\"({stream.year})\"||\"\"]}\n{stream.quality::exists[\"{stream.quality} \"||\"\"]}{stream.visualTags::exists[\"{stream.visualTags::join(' | ')} \"||\"\"]}{stream.encode::exists[\"{stream.encode} \"||\"\"]}\n{stream.audioTags::exists[\"{stream.audioTags::join(' | ')}\"||\"\"]}{stream.audioTags::exists::and::stream.audioChannels::exists[\" | \"||\"\"]}{stream.audioChannels::exists[\"{stream.audioChannels::join(' | ')}\"||\"\"]}\n{stream.size::>0[\"{stream.size::bytes} \"||\"\"]}{stream.releaseGroup::exists[\"{stream.releaseGroup} \"||\"\"]}{stream.indexer::exists[\"{stream.indexer}\"||\"\"]}\n{service.cached::istrue[\"Ready\"||\"Not Ready\"]}{service.shortName::exists[\" ({service.shortName})\"||\"\"]}{stream.filename::exists[\"\n{stream.filename}\"||\"\"]}"
+
+pub const DEBRID_PREPARE_INSTANT_PLAYBACK_MAX_LIMIT: i32 = 5
+
+@derive(Copy, std.Eq, std.Hash, std.Json)
+pub enum DebridStreamSortMode { DEFAULT, QUALITY_DESC, SIZE_DESC, SIZE_ASC }
+
+pub fn all_debrid_stream_sort_mode() -> Vec<DebridStreamSortMode> {
+    [.DEFAULT, .QUALITY_DESC, .SIZE_DESC, .SIZE_ASC]
+}
+
+@derive(Copy, std.Eq, std.Hash, std.Json)
+pub enum DebridStreamMinimumQuality { ANY, P720, P1080, P2160 }
+
+pub fn all_debrid_stream_minimum_quality() -> Vec<DebridStreamMinimumQuality> {
+    [.ANY, .P720, .P1080, .P2160]
+}
+
+@derive(Copy, std.Eq, std.Hash, std.Json)
+pub enum DebridStreamFeatureFilter { ANY, EXCLUDE, ONLY }
+
+pub fn all_debrid_stream_feature_filter() -> Vec<DebridStreamFeatureFilter> {
+    [.ANY, .EXCLUDE, .ONLY]
+}
+
+@derive(Copy, std.Eq, std.Hash, std.Json)
+pub enum DebridStreamCodecFilter { ANY, H264, HEVC, AV1 }
+
+pub fn all_debrid_stream_codec_filter() -> Vec<DebridStreamCodecFilter> {
+    [.ANY, .H264, .HEVC, .AV1]
+}
+
+@derive(Copy, std.Eq, std.Hash, std.Json)
+pub enum DebridStreamResolution { P2160, P1440, P1080, P720, P576, P480, P360, UNKNOWN }
+
+pub fn all_debrid_stream_resolution() -> Vec<DebridStreamResolution> {
+    [.P2160, .P1440, .P1080, .P720, .P576, .P480, .P360, .UNKNOWN]
+}
+
+@derive(Copy, std.Eq, std.Hash, std.Json)
+pub enum DebridStreamQuality { BLURAY_REMUX, BLURAY, WEB_DL, WEBRIP, HDRIP, HD_RIP, DVDRIP, HDTV, CAM, TS, TC, SCR, UNKNOWN }
+
+pub fn all_debrid_stream_quality() -> Vec<DebridStreamQuality> {
+    [.BLURAY_REMUX, .BLURAY, .WEB_DL, .WEBRIP, .HDRIP, .HD_RIP, .DVDRIP, .HDTV, .CAM, .TS, .TC, .SCR, .UNKNOWN]
+}
+
+@derive(Copy, std.Eq, std.Hash, std.Json)
+pub enum DebridStreamVisualTag { HDR_DV, DV_ONLY, HDR_ONLY, HDR10_PLUS, HDR10, DV, HDR, HLG, TEN_BIT, THREE_D, IMAX, AI, SDR, H_OU, H_SBS, UNKNOWN }
+
+pub fn all_debrid_stream_visual_tag() -> Vec<DebridStreamVisualTag> {
+    [.HDR_DV, .DV_ONLY, .HDR_ONLY, .HDR10_PLUS, .HDR10, .DV, .HDR, .HLG, .TEN_BIT, .THREE_D, .IMAX, .AI, .SDR, .H_OU, .H_SBS, .UNKNOWN]
+}
+
+@derive(Copy, std.Eq, std.Hash, std.Json)
+pub enum DebridStreamAudioTag { ATMOS, DD_PLUS, DD, DTS_X, DTS_HD_MA, DTS_HD, DTS_ES, DTS, TRUEHD, OPUS, FLAC, AAC, UNKNOWN }
+
+pub fn all_debrid_stream_audio_tag() -> Vec<DebridStreamAudioTag> {
+    [.ATMOS, .DD_PLUS, .DD, .DTS_X, .DTS_HD_MA, .DTS_HD, .DTS_ES, .DTS, .TRUEHD, .OPUS, .FLAC, .AAC, .UNKNOWN]
+}
+
+@derive(Copy, std.Eq, std.Hash, std.Json)
+pub enum DebridStreamAudioChannel { CH_7_1, CH_6_1, CH_5_1, CH_2_0, UNKNOWN }
+
+pub fn all_debrid_stream_audio_channel() -> Vec<DebridStreamAudioChannel> {
+    [.CH_7_1, .CH_6_1, .CH_5_1, .CH_2_0, .UNKNOWN]
+}
+
+@derive(Copy, std.Eq, std.Hash, std.Json)
+pub enum DebridStreamEncode { AV1, HEVC, AVC, XVID, DIVX, UNKNOWN }
+
+pub fn all_debrid_stream_encode() -> Vec<DebridStreamEncode> {
+    [.AV1, .HEVC, .AVC, .XVID, .DIVX, .UNKNOWN]
+}
+
+@derive(Copy, std.Eq, std.Hash, std.Json)
+pub enum DebridStreamLanguage { EN, HI, IT, ES, FR, DE, PT, PL, CS, LA, JA, KO, ZH, HU, HE, RU, UK, AR, TR, TA, TE, ML, KN, NL, SV, NO, DA, FI, EL, RO, TH, VI, ID, MULTI, UNKNOWN }
+
+pub fn all_debrid_stream_language() -> Vec<DebridStreamLanguage> {
+    [.EN, .HI, .IT, .ES, .FR, .DE, .PT, .PL, .CS, .LA, .JA, .KO, .ZH, .HU, .HE, .RU, .UK, .AR, .TR, .TA, .TE, .ML, .KN, .NL, .SV, .NO, .DA, .FI, .EL, .RO, .TH, .VI, .ID, .MULTI, .UNKNOWN]
+}
+
+@derive(Copy, std.Eq, std.Hash, std.Json)
+pub enum DebridStreamSortKey { RESOLUTION, QUALITY, VISUAL_TAG, AUDIO_TAG, AUDIO_CHANNEL, ENCODE, SIZE, LANGUAGE, RELEASE_GROUP }
+
+pub fn all_debrid_stream_sort_key() -> Vec<DebridStreamSortKey> {
+    [.RESOLUTION, .QUALITY, .VISUAL_TAG, .AUDIO_TAG, .AUDIO_CHANNEL, .ENCODE, .SIZE, .LANGUAGE, .RELEASE_GROUP]
+}
+
+@derive(Copy, std.Eq, std.Hash, std.Json)
+pub enum DebridStreamSortDirection { ASC, DESC }
+
+pub fn all_debrid_stream_sort_direction() -> Vec<DebridStreamSortDirection> {
+    [.ASC, .DESC]
+}
+
+pub fn DebridStreamMinimumQuality.min_resolution(v: DebridStreamMinimumQuality) -> i32 {
+    match v {
+        .ANY => 0,
+        .P720 => 720,
+        .P1080 => 1080,
+        .P2160 => 2160,
+    }
+}
+
+pub fn DebridStreamLanguage.code(v: DebridStreamLanguage) -> str {
+    match v {
+        .EN => "en",
+        .HI => "hi",
+        .IT => "it",
+        .ES => "es",
+        .FR => "fr",
+        .DE => "de",
+        .PT => "pt",
+        .PL => "pl",
+        .CS => "cs",
+        .LA => "la",
+        .JA => "ja",
+        .KO => "ko",
+        .ZH => "zh",
+        .HU => "hu",
+        .HE => "he",
+        .RU => "ru",
+        .UK => "uk",
+        .AR => "ar",
+        .TR => "tr",
+        .TA => "ta",
+        .TE => "te",
+        .ML => "ml",
+        .KN => "kn",
+        .NL => "nl",
+        .SV => "sv",
+        .NO => "no",
+        .DA => "da",
+        .FI => "fi",
+        .EL => "el",
+        .RO => "ro",
+        .TH => "th",
+        .VI => "vi",
+        .ID => "id",
+        .MULTI => "multi",
+        .UNKNOWN => "unknown",
+    }
+}
+
+pub fn DebridStreamLanguage.label(v: DebridStreamLanguage) -> str {
+    match v {
+        .EN => "English",
+        .HI => "Hindi",
+        .IT => "Italian",
+        .ES => "Spanish",
+        .FR => "French",
+        .DE => "German",
+        .PT => "Portuguese",
+        .PL => "Polish",
+        .CS => "Czech",
+        .LA => "Latino",
+        .JA => "Japanese",
+        .KO => "Korean",
+        .ZH => "Chinese",
+        .HU => "Hungarian",
+        .HE => "Hebrew",
+        .RU => "Russian",
+        .UK => "Ukrainian",
+        .AR => "Arabic",
+        .TR => "Turkish",
+        .TA => "Tamil",
+        .TE => "Telugu",
+        .ML => "Malayalam",
+        .KN => "Kannada",
+        .NL => "Dutch",
+        .SV => "Swedish",
+        .NO => "Norwegian",
+        .DA => "Danish",
+        .FI => "Finnish",
+        .EL => "Greek",
+        .RO => "Romanian",
+        .TH => "Thai",
+        .VI => "Vietnamese",
+        .ID => "Indonesian",
+        .MULTI => "Multi",
+        .UNKNOWN => "Unknown",
+    }
+}
+
+pub fn DebridStreamResolution.label(v: DebridStreamResolution) -> str {
+    match v {
+        .P2160 => "2160p",
+        .P1440 => "1440p",
+        .P1080 => "1080p",
+        .P720 => "720p",
+        .P576 => "576p",
+        .P480 => "480p",
+        .P360 => "360p",
+        .UNKNOWN => "Unknown",
+    }
+}
+
+pub fn DebridStreamQuality.label(v: DebridStreamQuality) -> str {
+    match v {
+        .BLURAY_REMUX => "BluRay REMUX",
+        .BLURAY => "BluRay",
+        .WEB_DL => "WEB-DL",
+        .WEBRIP => "WEBRip",
+        .HDRIP => "HDRip",
+        .HD_RIP => "HC HD-Rip",
+        .DVDRIP => "DVDRip",
+        .HDTV => "HDTV",
+        .CAM => "CAM",
+        .TS => "TS",
+        .TC => "TC",
+        .SCR => "SCR",
+        .UNKNOWN => "Unknown",
+    }
+}
+
+pub fn DebridStreamVisualTag.label(v: DebridStreamVisualTag) -> str {
+    match v {
+        .HDR_DV => "HDR+DV",
+        .DV_ONLY => "DV Only",
+        .HDR_ONLY => "HDR Only",
+        .HDR10_PLUS => "HDR10+",
+        .HDR10 => "HDR10",
+        .DV => "DV",
+        .HDR => "HDR",
+        .HLG => "HLG",
+        .TEN_BIT => "10bit",
+        .THREE_D => "3D",
+        .IMAX => "IMAX",
+        .AI => "AI",
+        .SDR => "SDR",
+        .H_OU => "H-OU",
+        .H_SBS => "H-SBS",
+        .UNKNOWN => "Unknown",
+    }
+}
+
+pub fn DebridStreamAudioTag.label(v: DebridStreamAudioTag) -> str {
+    match v {
+        .ATMOS => "Atmos",
+        .DD_PLUS => "DD+",
+        .DD => "DD",
+        .DTS_X => "DTS:X",
+        .DTS_HD_MA => "DTS-HD MA",
+        .DTS_HD => "DTS-HD",
+        .DTS_ES => "DTS-ES",
+        .DTS => "DTS",
+        .TRUEHD => "TrueHD",
+        .OPUS => "OPUS",
+        .FLAC => "FLAC",
+        .AAC => "AAC",
+        .UNKNOWN => "Unknown",
+    }
+}
+
+pub fn DebridStreamAudioChannel.label(v: DebridStreamAudioChannel) -> str {
+    match v {
+        .CH_2_0 => "2.0",
+        .CH_5_1 => "5.1",
+        .CH_6_1 => "6.1",
+        .CH_7_1 => "7.1",
+        .UNKNOWN => "Unknown",
+    }
+}
+
+pub fn DebridStreamEncode.label(v: DebridStreamEncode) -> str {
+    match v {
+        .AV1 => "AV1",
+        .HEVC => "HEVC",
+        .AVC => "AVC",
+        .XVID => "XviD",
+        .DIVX => "DivX",
+        .UNKNOWN => "Unknown",
+    }
+}
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct DebridStreamSortCriterion {
+    pub key: DebridStreamSortKey = .RESOLUTION,
+    pub direction: DebridStreamSortDirection = .DESC,
+}
+
+pub fn default_sort_order() -> Vec<DebridStreamSortCriterion> {
+    let keys: Vec<DebridStreamSortKey> = [.RESOLUTION, .QUALITY, .VISUAL_TAG, .AUDIO_TAG, .AUDIO_CHANNEL, .ENCODE, .SIZE]
+    let out: Vec<DebridStreamSortCriterion> = []
+    for key in keys {
+        out.push(DebridStreamSortCriterion { key: key, direction: .DESC })
+    }
+    out
+}
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct DebridStreamPreferences {
+    pub prefer_matching_release_titles: bool = true,
+    pub max_results: i32 = 0,
+    pub max_per_resolution: i32 = 0,
+    pub max_per_quality: i32 = 0,
+    pub size_min_gb: i32 = 0,
+    pub size_max_gb: i32 = 0,
+    pub preferred_resolutions: Vec<DebridStreamResolution> = [.P2160, .P1440, .P1080, .P720, .P576, .P480, .P360, .UNKNOWN],
+    pub required_resolutions: Vec<DebridStreamResolution> = [],
+    pub excluded_resolutions: Vec<DebridStreamResolution> = [],
+    pub preferred_qualities: Vec<DebridStreamQuality> = [.BLURAY_REMUX, .BLURAY, .WEB_DL, .WEBRIP, .HDRIP, .HD_RIP, .DVDRIP, .HDTV, .CAM, .TS, .TC, .SCR, .UNKNOWN],
+    pub required_qualities: Vec<DebridStreamQuality> = [],
+    pub excluded_qualities: Vec<DebridStreamQuality> = [],
+    pub preferred_visual_tags: Vec<DebridStreamVisualTag> = [.HDR_DV, .DV_ONLY, .HDR_ONLY, .HDR10_PLUS, .HDR10, .DV, .HDR, .HLG, .TEN_BIT, .IMAX, .SDR, .THREE_D, .AI, .H_OU, .H_SBS, .UNKNOWN],
+    pub required_visual_tags: Vec<DebridStreamVisualTag> = [],
+    pub excluded_visual_tags: Vec<DebridStreamVisualTag> = [],
+    pub preferred_audio_tags: Vec<DebridStreamAudioTag> = [.ATMOS, .DD_PLUS, .DD, .DTS_X, .DTS_HD_MA, .DTS_HD, .DTS_ES, .DTS, .TRUEHD, .OPUS, .FLAC, .AAC, .UNKNOWN],
+    pub required_audio_tags: Vec<DebridStreamAudioTag> = [],
+    pub excluded_audio_tags: Vec<DebridStreamAudioTag> = [],
+    pub preferred_audio_channels: Vec<DebridStreamAudioChannel> = [.CH_7_1, .CH_6_1, .CH_5_1, .CH_2_0, .UNKNOWN],
+    pub required_audio_channels: Vec<DebridStreamAudioChannel> = [],
+    pub excluded_audio_channels: Vec<DebridStreamAudioChannel> = [],
+    pub preferred_encodes: Vec<DebridStreamEncode> = [.AV1, .HEVC, .AVC, .XVID, .DIVX, .UNKNOWN],
+    pub required_encodes: Vec<DebridStreamEncode> = [],
+    pub excluded_encodes: Vec<DebridStreamEncode> = [],
+    pub preferred_languages: Vec<DebridStreamLanguage> = [],
+    pub required_languages: Vec<DebridStreamLanguage> = [],
+    pub excluded_languages: Vec<DebridStreamLanguage> = [],
+    pub required_release_groups: Vec<str> = [],
+    pub excluded_release_groups: Vec<str> = [],
+    pub sort_criteria: Vec<DebridStreamSortCriterion> = [],
+}
+
+@derive(std.Eq)
+pub struct DebridSettings {
+    pub enabled: bool = false,
+    pub cloud_library_enabled: bool = true,
+    pub provider_api_keys: std.BTreeMap<str, str> = std.BTreeMap.new(),
+    pub preferred_resolver_provider_id: str = "",
+    pub instant_playback_preparation_limit: i32 = 0,
+    pub stream_max_results: i32 = 0,
+    pub stream_sort_mode: DebridStreamSortMode = .DEFAULT,
+    pub stream_minimum_quality: DebridStreamMinimumQuality = .ANY,
+    pub stream_dolby_vision_filter: DebridStreamFeatureFilter = .ANY,
+    pub stream_hdr_filter: DebridStreamFeatureFilter = .ANY,
+    pub stream_codec_filter: DebridStreamCodecFilter = .ANY,
+    pub stream_preferences: DebridStreamPreferences = DebridStreamPreferences {},
+    pub stream_name_template: str = DEFAULT_NAME_TEMPLATE,
+    pub stream_description_template: str = DEFAULT_DESCRIPTION_TEMPLATE,
+}
+
+pub fn DebridSettings.api_key_for(s: DebridSettings, provider_id: Option<str>) -> str {
+    let normalized: Option<str> = match provider_by_id(provider_id) {
+        .Some(p) => .Some(p.id.clone()),
+        .None => match provider_id {
+            .Some(id) => .Some(std.text.lower(nuvio.content.uni_trim(id))),
+            .None => .None,
+        },
+    }
+    let .Some(id) = normalized else { return "" }
+    s.provider_api_keys.get_cloned(id) ?? ""
+}
+
+pub fn DebridSettings.torbox_api_key(s: DebridSettings) -> str { s.api_key_for(.Some(TORBOX_ID)) }
+
+pub fn DebridSettings.has_any_api_key(s: DebridSettings) -> bool { !configured_services(s).is_empty() }
+
+pub fn DebridSettings.active_resolver_credential(s: DebridSettings) -> Option<DebridServiceCredential> {
+    preferred_resolver_service(s)
+}
+
+pub fn DebridSettings.active_resolver_provider_id(s: DebridSettings) -> Option<str> {
+    match s.active_resolver_credential() {
+        .Some(c) => .Some(c.provider.id.clone()),
+        .None => .None,
+    }
+}
+
+pub fn DebridSettings.has_resolver_provider(s: DebridSettings) -> bool { s.active_resolver_credential().is_some() }
+
+pub fn DebridSettings.can_resolve_playable_links(s: DebridSettings) -> bool { s.enabled && s.has_resolver_provider() }
+
+pub fn DebridSettings.has_cloud_library_provider(s: DebridSettings) -> bool {
+    for c in configured_services(s) {
+        if c.provider.supports(.CloudLibrary) { return true }
+    }
+    false
+}
+
+pub fn normalize_debrid_instant_playback_preparation_limit(value: i32) -> i32 {
+    std.num.clamp(value, 0, DEBRID_PREPARE_INSTANT_PLAYBACK_MAX_LIMIT)
+}
+
+pub fn normalize_debrid_stream_max_results(value: i32) -> i32 {
+    if value <= 0 { 0 } else { std.num.clamp(value, 1, 100) }
+}
