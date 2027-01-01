@@ -1,0 +1,527 @@
+namespace nuvio.metadata.mdblist
+
+// MdbListProgressProjection.kt, MdbListEpisodeMapping and the pure part of AddonEpisodeList.kt.
+// The mapping service (network) is not here.
+
+pub const MDBLIST_PROGRESS_COMPLETION: f32 = 80.0
+
+fn link_char(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 45
+}
+
+pub fn source_url(media: MdbListMedia, kind: MdbListItemType) -> Option<str> {
+    let .Some(id) = media.ids.mdblist else { return .None }
+    if id.is_empty() { return .None }
+    for i in 0..id.len() {
+        if !link_char(id.byte(i)) { return .None }
+    }
+    let section = if kind == MdbListItemType.Movie { "movie" } else { "show" }
+    .Some("https://mdblist.com/$section/$id")
+}
+
+// ---- episode mapping ----
+
+@derive(std.Eq)
+pub struct EpisodeMappingEntry {
+    pub season: i32
+    pub episode: i32
+    pub title: Option<str> = .None
+    pub video_id: Option<str> = .None
+}
+
+// Episode numbering of one show, translated between the addon and MDBList (TMDB).
+pub struct MdbListEpisodeMapping {
+    addon_by_tmdb: Map<str, EpisodeMappingEntry>
+    tmdb_by_addon: Map<str, EpisodeMappingEntry>
+    tmdb_by_video_id: Map<str, EpisodeMappingEntry>
+}
+
+struct EntryPair {
+    from: EpisodeMappingEntry
+    to: EpisodeMappingEntry
+}
+
+fn slot(season: i32, episode: i32) -> str { "$season:$episode" }
+
+// Lowercased, with every run of anything but a-z and 0-9 turned into one space.
+pub fn normalized_title(title: Option<str>) -> str {
+    let lowered = std.text.lower(title ?? "")
+    let out = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= lowered.len() {
+        let kept = i < lowered.len() && plain_char(lowered.byte(i))
+        if !kept {
+            if i > start {
+                if !out.is_empty() { out = "$out " }
+                let word = lowered[start..i].clone()
+                out = "$out$word"
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    out
+}
+
+fn plain_char(b: u8) -> bool { (b >= 48 && b <= 57) || (b >= 97 && b <= 122) }
+
+// A blank title, or just "episode 4", says nothing.
+fn is_useful_title(title: str) -> bool {
+    if nuvio.metadata.unicode_trim(title).is_empty() { return false }
+    for prefix in ["episode ", "ep ", "e "] {
+        if title.starts_with(prefix) && title.len() > prefix.len() {
+            let digits = true
+            for i in prefix.len()..title.len() {
+                let b = title.byte(i)
+                if b < 48 || b > 57 { digits = false }
+            }
+            if digits { return false }
+        }
+    }
+    true
+}
+
+fn comes_before(a: EpisodeMappingEntry, b: EpisodeMappingEntry) -> bool {
+    a.season < b.season || (a.season == b.season && a.episode < b.episode)
+}
+
+// `list` by season and episode, keeping the order of equals.
+fn by_number(list: [EpisodeMappingEntry]) -> Vec<EpisodeMappingEntry> {
+    let out: Vec<EpisodeMappingEntry> = []
+    for entry in list {
+        let at = out.len()
+        while at > 0 && comes_before(entry, out[at - 1]) { at -= 1 }
+        let next: Vec<EpisodeMappingEntry> = []
+        for i in 0..at { next.push(out[i].clone()) }
+        next.push(entry.clone())
+        for i in at..out.len() { next.push(out[i].clone()) }
+        out = move next
+    }
+    out
+}
+
+fn ordered(episodes: [EpisodeMappingEntry]) -> Vec<EpisodeMappingEntry> {
+    let seen: Set<str> = Set.new()
+    let kept: Vec<EpisodeMappingEntry> = []
+    for e in episodes {
+        if seen.insert(slot(e.season, e.episode)) { kept.push(e.clone()) }
+    }
+    by_number(kept.view_of())
+}
+
+// Each episode's match in `target`: its title when exactly one target episode has it, else its position.
+fn matched_in(source: [EpisodeMappingEntry], target: [EpisodeMappingEntry]) -> Vec<EntryPair> {
+    let counts: Map<str, u64> = Map.new()
+    let first: Map<str, u64> = Map.new()
+    for i in 0..target.len() {
+        let title = normalized_title(target[i].title)
+        let n = counts.lookup(title) ?? 0
+        counts.insert(title.clone(), n + 1)
+        if n == 0 { first.insert(move title, i) }
+    }
+    let out: Vec<EntryPair> = []
+    for index in 0..source.len() {
+        let title = normalized_title(source[index].title)
+        let found: Option<u64> = .None
+        if (counts.lookup(title) ?? 0) == 1 && is_useful_title(title) { found = first.lookup(title) }
+        if found.is_none() && index < target.len() { found = .Some(index) }
+        if found is .Some(at) {
+            out.push(EntryPair { from: source[index].clone(), to: target[at].clone() })
+        }
+    }
+    out
+}
+
+pub fn empty_episode_mapping() -> MdbListEpisodeMapping {
+    MdbListEpisodeMapping { addon_by_tmdb: Map.new(), tmdb_by_addon: Map.new(), tmdb_by_video_id: Map.new() }
+}
+
+pub fn mapping_between(addon_episodes: [EpisodeMappingEntry], tmdb_episodes: [EpisodeMappingEntry]) -> MdbListEpisodeMapping {
+    let addon = ordered(addon_episodes)
+    let tmdb = ordered(tmdb_episodes)
+    let out = empty_episode_mapping()
+    for pair in matched_in(tmdb.view_of(), addon.view_of()) {
+        out.addon_by_tmdb.insert(slot(pair.from.season, pair.from.episode), pair.to.clone())
+    }
+    for pair in matched_in(addon.view_of(), tmdb.view_of()) {
+        if pair.from.video_id is .Some(video) { out.tmdb_by_video_id.insert(video.clone(), pair.to.clone()) }
+        out.tmdb_by_addon.insert(slot(pair.from.season, pair.from.episode), pair.to.clone())
+    }
+    out
+}
+
+// False when both sides split the show the same way and episodes keep their numbers.
+pub fn MdbListEpisodeMapping.remaps(m: MdbListEpisodeMapping) -> bool {
+    m.addon_by_tmdb.len() > 0 || m.tmdb_by_addon.len() > 0
+}
+
+pub fn MdbListEpisodeMapping.to_addon(m: MdbListEpisodeMapping, season: i32, episode: i32) -> Option<EpisodeMappingEntry> {
+    if m.addon_by_tmdb.lookup(slot(season, episode)) is .Some(found) { return .Some(found.clone()) }
+    .None
+}
+
+pub fn MdbListEpisodeMapping.to_tmdb(
+    m: MdbListEpisodeMapping,
+    season: i32,
+    episode: i32,
+    video_id: Option<str>,
+) -> Option<EpisodeMappingEntry> {
+    if video_id is .Some(video) {
+        if !nuvio.metadata.unicode_trim(video).is_empty() {
+            if m.tmdb_by_video_id.lookup(video) is .Some(found) { return .Some(found.clone()) }
+        }
+    }
+    if m.tmdb_by_addon.lookup(slot(season, episode)) is .Some(found) { return .Some(found.clone()) }
+    .None
+}
+
+fn filled(value: str) -> Option<str> {
+    if nuvio.metadata.unicode_trim(value).is_empty() { return .None }
+    .Some(value.clone())
+}
+
+// The numbered episodes of an addon's list, specials left out, one per video.
+pub fn to_mapping_entries(videos: [nuvio.content.MetaVideo]) -> Vec<EpisodeMappingEntry> {
+    let seen: Set<str> = Set.new()
+    let kept: Vec<EpisodeMappingEntry> = []
+    for video in videos {
+        let .Some(season) = video.season else { continue }
+        let .Some(episode) = video.episode else { continue }
+        if season <= 0 { continue }
+        let entry = EpisodeMappingEntry {
+            season: season,
+            episode: episode,
+            title: filled(video.title),
+            video_id: filled(video.id),
+        }
+        let key = slot(season, episode)
+        if entry.video_id is .Some(video) { key = video.clone() }
+        if seen.insert(key.clone()) { kept.push(move entry) }
+    }
+    by_number(kept.view_of())
+}
+
+// ---- progress projection ----
+
+pub struct MdbListProgressProjection {
+    media_index: MdbListMediaIndex
+    dropped_by_id: Map<str, Vec<Option<i32>>>
+    watched_records: Vec<MdbListWatchedRecord>
+    pub watched_items: Vec<nuvio.watch.WatchedItem>
+    pub watched_keys: Set<str>
+    pub hidden_content_ids: Set<str>
+    pub show_id_siblings: Map<str, Vec<str>>
+    pub progress: Vec<nuvio.watch.WatchProgressEntry>
+    pub next_up_seeds: Vec<nuvio.watch.WatchProgressEntry>
+}
+
+struct RecordEpisode {
+    season: Option<i32>
+    episode: Option<i32>
+    video_id: Option<str>
+}
+
+fn media_video_id(media: MdbListMedia, season: Option<i32>, episode: Option<i32>) -> str {
+    nuvio.watch.build_playback_video_id(media.ids.content_id(), season, episode, .None)
+}
+
+fn copied_text(value: Option<str>) -> Option<str> {
+    if value is .Some(v) { return .Some(v.clone()) }
+    .None
+}
+
+fn title_or(title: Option<str>, fallback: str) -> str {
+    if title is .Some(v) { return v.clone() }
+    fallback.clone()
+}
+
+fn provider_item(media: MdbListMedia) -> Option<str> {
+    if media.ids.mdblist is .Some(v) { return .Some("mdblist:$v") }
+    .None
+}
+
+// The record's episode in the addon's numbering; None when the addon has no such episode.
+fn addon_episode(record: MdbListWatchedRecord, mappings: Map<str, MdbListEpisodeMapping>) -> Option<RecordEpisode> {
+    let own = RecordEpisode { season: record.season, episode: record.episode, video_id: .None }
+    let .Some(season) = record.season else { return .Some(own) }
+    let .Some(episode) = record.episode else { return .Some(own) }
+    // Specials are not remapped: both sides list them as season 0.
+    if season == 0 { return .Some(own) }
+    let .Some(mapping) = mappings.lookup(record.media.ids.content_id()) else { return .Some(own) }
+    if !mapping.remaps() { return .Some(own) }
+    let .Some(found) = mapping.to_addon(season, episode) else { return .None }
+    .Some(RecordEpisode {
+        season: .Some(found.season),
+        episode: .Some(found.episode),
+        video_id: copied_text(found.video_id),
+    })
+}
+
+// Newest first, keeping the order of equals.
+fn newest_first(list: [nuvio.watch.WatchedItem]) -> Vec<nuvio.watch.WatchedItem> {
+    let out: Vec<nuvio.watch.WatchedItem> = []
+    for item in list {
+        let at = out.len()
+        while at > 0 && out[at - 1].marked_at_epoch_ms < item.marked_at_epoch_ms { at -= 1 }
+        let next: Vec<nuvio.watch.WatchedItem> = []
+        for i in 0..at { next.push(out[i].clone()) }
+        next.push(item.clone())
+        for i in at..out.len() { next.push(out[i].clone()) }
+        out = move next
+    }
+    out
+}
+
+fn latest_first(list: [nuvio.watch.WatchProgressEntry]) -> Vec<nuvio.watch.WatchProgressEntry> {
+    let out: Vec<nuvio.watch.WatchProgressEntry> = []
+    for item in list {
+        let at = out.len()
+        while at > 0 && out[at - 1].last_updated_epoch_ms < item.last_updated_epoch_ms { at -= 1 }
+        let next: Vec<nuvio.watch.WatchProgressEntry> = []
+        for i in 0..at { next.push(out[i].clone()) }
+        next.push(item.clone())
+        for i in at..out.len() { next.push(out[i].clone()) }
+        out = move next
+    }
+    out
+}
+
+// Watched movies and episodes, with remapped shows in the addon's numbering.
+pub fn MdbListProgressProjection.items_in(
+    p: MdbListProgressProjection,
+    mappings: Map<str, MdbListEpisodeMapping>,
+) -> Vec<nuvio.watch.WatchedItem> {
+    let items: Vec<nuvio.watch.WatchedItem> = []
+    for record in p.watched_records {
+        let .Some(episode) = addon_episode(record, mappings) else { continue }
+        let media = record.media.clone()
+        let id = media.ids.content_id()
+        let video = media_video_id(media, episode.season, episode.episode)
+        if episode.video_id is .Some(own) { video = own.clone() }
+        let released: Option<str> = if media.year is .Some(y) { .Some("$y") } else { .None }
+        items.push(nuvio.watch.WatchedItem {
+            id: id.clone(),
+            type_: record.r#type.content_type().clone(),
+            name: title_or(media.title, id),
+            season: episode.season,
+            episode: episode.episode,
+            video_id: .Some(video.clone()),
+            marked_at_epoch_ms: millis_or_zero(record.watched_at),
+            poster: copied_text(media.poster),
+            release_info: move released,
+            tracking_provider_id: .Some("mdblist"),
+            tracking_provider_item_id: provider_item(media),
+            tracking_source_url: source_url(media, record.r#type),
+        })
+    }
+    newest_first(items.view_of())
+}
+
+// Watched keys of every id the show is known by, numbered as in `items_in`.
+pub fn MdbListProgressProjection.keys_in(
+    p: MdbListProgressProjection,
+    mappings: Map<str, MdbListEpisodeMapping>,
+) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for record in p.watched_records {
+        let .Some(episode) = addon_episode(record, mappings) else { continue }
+        for id in record.media.ids.aliases() {
+            for key in nuvio.watch.watched_item_keys(record.r#type.content_type(), id, episode.season, episode.episode) {
+                out.insert(key.clone())
+            }
+        }
+    }
+    out
+}
+
+pub fn MdbListProgressProjection.is_hidden(p: MdbListProgressProjection, content_id: str, season: Option<i32>) -> bool {
+    let .Some(seasons) = p.dropped_by_id.lookup(content_id) else { return false }
+    for s in seasons {
+        match s {
+            .None => return true,
+            .Some(n) => {
+                if season is .Some(wanted) {
+                    if n == wanted { return true }
+                }
+            },
+        }
+    }
+    false
+}
+
+fn resolved_show(p: MdbListProgressProjection, content_id: str) -> Option<MdbListIds> {
+    let .Some(ids) = to_mdb_list_ids(nuvio.tracking.parse_tracking_external_ids(.Some(content_id.clone()))) else { return .None }
+    let media = p.media_index.resolve(.Show, ids)
+    .Some(media.ids.clone())
+}
+
+pub fn MdbListProgressProjection.canonical_content_id(p: MdbListProgressProjection, content_id: str) -> Option<str> {
+    let .Some(ids) = resolved_show(p, content_id) else { return .None }
+    .Some(ids.content_id())
+}
+
+pub fn MdbListProgressProjection.tmdb_show_id(p: MdbListProgressProjection, content_id: str) -> Option<i64> {
+    let .Some(ids) = resolved_show(p, content_id) else { return .None }
+    ids.tmdb
+}
+
+fn progress_entry(
+    p: MdbListProgressProjection,
+    kind: MdbListItemType,
+    media: MdbListMedia,
+    season: Option<i32>,
+    episode: Option<i32>,
+    episode_title: Option<str>,
+    percent: f32,
+    timestamp: str,
+    runtime: Option<i32>,
+    source: str,
+) -> nuvio.watch.WatchProgressEntry {
+    let minutes = runtime
+    if minutes.is_none() { minutes = media.runtime_minutes }
+    let duration = (minutes ?? 0).to_i64() * 60000
+    let id = media.ids.content_id()
+    let excluded: Vec<i32> = []
+    if p.dropped_by_id.lookup(id) is .Some(seasons) {
+        for s in seasons {
+            if s is .Some(n) { excluded.push(n) }
+        }
+    }
+    nuvio.watch.WatchProgressEntry {
+        content_type: kind.content_type().clone(),
+        parent_meta_id: id.clone(),
+        parent_meta_type: kind.content_type().clone(),
+        video_id: media_video_id(media, season, episode),
+        title: title_or(media.title, id),
+        poster: copied_text(media.poster),
+        background: copied_text(media.backdrop),
+        season_number: season,
+        episode_number: episode,
+        episode_title: copied_text(episode_title),
+        last_position_ms: (duration.to_f64() * percent.to_f64() / 100.0).to_i64(),
+        duration_ms: duration,
+        last_updated_epoch_ms: millis_or_zero(timestamp),
+        is_completed: percent >= MDBLIST_PROGRESS_COMPLETION,
+        progress_percent: .Some(percent),
+        source: source.clone(),
+        tracking_provider_id: .Some("mdblist"),
+        tracking_provider_item_id: provider_item(media),
+        tracking_source_url: source_url(media, kind),
+        excluded_next_up_seasons: move excluded,
+    }
+}
+
+pub fn progress_projection(snapshot: MdbListSyncSnapshot) -> MdbListProgressProjection {
+    let index = media_index(snapshot)
+    let dropped: Map<str, Vec<Option<i32>>> = Map.new()
+    let hidden: Set<str> = Set.new()
+    for record in snapshot.dropped {
+        let media = index.resolve(.Show, record.ids)
+        for alias in media.ids.aliases() {
+            let seasons: Vec<Option<i32>> = []
+            if dropped.lookup(alias) is .Some(known) { seasons = known.clone() }
+            seasons.push(record.season)
+            dropped.insert(alias.clone(), move seasons)
+            if record.season.is_none() { hidden.insert(alias.clone()) }
+        }
+    }
+    let watched_records: Vec<MdbListWatchedRecord> = []
+    let shows: Vec<MdbListMedia> = []
+    for r in snapshot.watched {
+        if r.r#type == MdbListItemType.Movie || r.r#type == MdbListItemType.Episode { watched_records.push(r.clone()) }
+        if r.r#type != MdbListItemType.Movie { shows.push(r.media.clone()) }
+    }
+    for r in snapshot.playback {
+        if r.r#type != MdbListItemType.Movie { shows.push(r.media.clone()) }
+    }
+    let siblings: Map<str, Vec<str>> = Map.new()
+    for media in shows {
+        let aliases = media.ids.aliases()
+        for alias in aliases {
+            siblings.insert(alias.clone(), aliases.clone())
+        }
+    }
+    let out = MdbListProgressProjection {
+        media_index: move index,
+        dropped_by_id: move dropped,
+        watched_records: move watched_records,
+        watched_items: [],
+        watched_keys: Set.new(),
+        hidden_content_ids: move hidden,
+        show_id_siblings: move siblings,
+        progress: [],
+        next_up_seeds: [],
+    }
+    let unmapped: Map<str, MdbListEpisodeMapping> = Map.new()
+    out.watched_items = out.items_in(unmapped)
+    out.watched_keys = out.keys_in(unmapped)
+
+    // When each item was last watched (a later record of the same item wins).
+    let history: Map<str, str> = Map.new()
+    for r in snapshot.watched {
+        history.insert(r.key(), r.watched_at.clone())
+    }
+    let progress: Vec<nuvio.watch.WatchProgressEntry> = []
+    let positions: Map<str, u64> = Map.new()
+    for session in snapshot.playback {
+        let kind = session.r#type.name()
+        let id = session.media.ids.key()
+        let season = session.season ?? -1
+        let episode = session.episode ?? -1
+        let key = "$kind:$id:$season:$episode"
+        let newer = true
+        if history.lookup(key) is .Some(watched_at) {
+            newer = millis_or_zero(session.updated_at) > millis_or_zero(watched_at)
+        }
+        let content_id = session.media.ids.content_id()
+        if !(session.progress < MDBLIST_PROGRESS_COMPLETION && !out.is_hidden(content_id, session.season) && newer) {
+            continue
+        }
+        let entry = progress_entry(out, session.r#type, session.media, session.season, session.episode,
+            session.episode_title, session.progress, session.updated_at, session.runtime_minutes, "mdblist_playback")
+        let parent = entry.parent_meta_id.clone()
+        let s = entry.season_number ?? -1
+        let e = entry.episode_number ?? -1
+        let group = "$parent|$s|$e"
+        match positions.lookup(group) {
+            .Some(at) => {
+                if entry.last_updated_epoch_ms > progress[at].last_updated_epoch_ms { progress[at] = move entry }
+            },
+            .None => {
+                positions.insert(move group, progress.len())
+                progress.push(move entry)
+            },
+        }
+    }
+    out.progress = latest_first(progress.view_of())
+
+    let seeds: Vec<nuvio.watch.WatchProgressEntry> = []
+    for r in snapshot.watched {
+        if r.r#type != MdbListItemType.Episode || (r.season ?? 0) <= 0 { continue }
+        if out.is_hidden(r.media.ids.content_id(), .None) { continue }
+        seeds.push(progress_entry(out, r.r#type, r.media, r.season, r.episode, r.episode_title, 100.0,
+            r.watched_at, .None, "mdblist_history"))
+    }
+    out.next_up_seeds = move seeds
+    out
+}
+
+// The entry with its episode moved to the addon's numbering.
+pub fn in_addon_numbering(
+    move entry: nuvio.watch.WatchProgressEntry,
+    mapping: MdbListEpisodeMapping,
+) -> nuvio.watch.WatchProgressEntry {
+    if !mapping.remaps() { return entry }
+    let .Some(season) = entry.season_number else { return entry }
+    let .Some(episode) = entry.episode_number else { return entry }
+    let .Some(addon) = mapping.to_addon(season, episode) else { return entry }
+    let out = entry
+    out.season_number = .Some(addon.season)
+    out.episode_number = .Some(addon.episode)
+    let video = nuvio.watch.build_playback_video_id(out.parent_meta_id, .Some(addon.season), .Some(addon.episode),
+        .Some(out.video_id.clone()))
+    out.video_id = move video
+    if addon.title is .Some(title) { out.episode_title = .Some(title.clone()) }
+    out
+}

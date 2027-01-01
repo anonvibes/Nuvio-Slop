@@ -1,0 +1,144 @@
+namespace nuvio.metadata.mdblist
+
+// MdbListProgressProjectionTest and the MdbListEpisodeMappingTest cases that need no TMDB.
+
+const SEEN_AT: str = "2026-09-06T00:00:00Z"
+
+fn movie_record() -> MdbListWatchedRecord {
+    MdbListWatchedRecord {
+        r#type: .Movie,
+        media: MdbListMedia { ids: MdbListIds { imdb: .Some("tt1"), tmdb: .Some(1) }, title: .Some("Movie 1") },
+        watched_at: SEEN_AT.clone(),
+    }
+}
+
+fn episode_record(season: i32, number: i32) -> MdbListWatchedRecord {
+    let r = movie_record()
+    r.r#type = .Episode
+    r.season = .Some(season)
+    r.episode = .Some(number)
+    r
+}
+
+fn session(percent: f32, updated_at: str) -> MdbListPlayback {
+    let record = movie_record()
+    MdbListPlayback {
+        id: .Some(7),
+        r#type: .Movie,
+        media: record.media.clone(),
+        progress: percent,
+        updated_at: updated_at.clone(),
+    }
+}
+
+fn snapshot_of(move watched: Vec<MdbListWatchedRecord>, move playback: Vec<MdbListPlayback>) -> MdbListSyncSnapshot {
+    let s = new_sync_snapshot(42)
+    s.watched = watched
+    s.playback = playback
+    s
+}
+
+test "playback uses the runtime and stops at the completion threshold" {
+    let row = session(79.5, SEEN_AT)
+    row.media.runtime_minutes = .Some(100)
+    let projection = progress_projection(snapshot_of([], [row.clone()]))
+    std.test.assert_eq("count", projection.progress.len(), 1)
+    std.test.assert_eq("duration", projection.progress[0].duration_ms, 6000000)
+    std.test.assert_eq("position", projection.progress[0].last_position_ms, 4770000)
+    std.test.assert_eq("source", projection.progress[0].source, "mdblist_playback")
+    row.progress = 80.0
+    std.test.assert_eq("done", progress_projection(snapshot_of([], [row])).progress.len(), 0)
+}
+
+test "completed episodes give aliases and next-up seeds" {
+    let projection = progress_projection(snapshot_of([episode_record(2, 4)], []))
+    let key = nuvio.watch.watched_item_key("series", "tmdb:1", .Some(2), .Some(4))
+    std.test.assert_eq("alias", projection.watched_keys.contains(key), true)
+    std.test.assert_eq("items", projection.watched_items.len(), 1)
+    std.test.assert_eq("video", projection.watched_items[0].video_id ?? "", "tt1:2:4")
+    std.test.assert_eq("seeds", projection.next_up_seeds.len(), 1)
+    std.test.assert_eq("season", projection.next_up_seeds[0].season_number ?? 0, 2)
+}
+
+test "dropped seasons and shows hide only what matches" {
+    let row = session(40.0, SEEN_AT)
+    row.r#type = .Episode
+    row.season = .Some(2)
+    row.episode = .Some(4)
+    let base = snapshot_of([episode_record(1, 1)], [row])
+    base.dropped = [MdbListDroppedRecord { ids: MdbListIds { tmdb: .Some(1) }, season: .Some(2) }]
+    let projection = progress_projection(base)
+    std.test.assert_eq("progress", projection.progress.len(), 0)
+    std.test.assert_eq("seeds", projection.next_up_seeds.len(), 1)
+    std.test.assert_eq("hidden", projection.is_hidden("tt1", .Some(2)), true)
+    std.test.assert_eq("other season", projection.is_hidden("tt1", .Some(1)), false)
+    base.dropped = [MdbListDroppedRecord { ids: MdbListIds { tmdb: .Some(1) } }]
+    let all = progress_projection(base)
+    std.test.assert_eq("no seeds", all.next_up_seeds.len(), 0)
+    std.test.assert_eq("listed", all.hidden_content_ids.contains("tt1"), true)
+}
+
+test "a newer rewatch keeps resume but stale playback does not" {
+    let stale = progress_projection(snapshot_of([movie_record()], [session(40.0, SEEN_AT)]))
+    std.test.assert_eq("stale", stale.progress.len(), 0)
+    let newer = progress_projection(snapshot_of([movie_record()], [session(40.0, "2026-09-06T01:00:00Z")]))
+    std.test.assert_eq("newer", newer.progress.len(), 1)
+}
+
+fn titled(season: i32, episode: i32, title: str) -> EpisodeMappingEntry {
+    EpisodeMappingEntry { season: season, episode: episode, title: .Some(title.clone()) }
+}
+
+// The add-on splits into seasons of 24 and 23 what TMDB lists as one season of 47.
+fn split_show() -> MdbListEpisodeMapping {
+    let addon: Vec<EpisodeMappingEntry> = []
+    for e in 1..25 { addon.push(EpisodeMappingEntry { season: 1, episode: e.to_i32(), video_id: .Some("tt1:1:$e") }) }
+    for e in 1..24 { addon.push(EpisodeMappingEntry { season: 2, episode: e.to_i32(), video_id: .Some("tt1:2:$e") }) }
+    let tmdb: Vec<EpisodeMappingEntry> = []
+    for e in 1..48 { tmdb.push(EpisodeMappingEntry { season: 1, episode: e.to_i32() }) }
+    mapping_between(addon.view_of(), tmdb.view_of())
+}
+
+fn numbers(found: Option<EpisodeMappingEntry>) -> str {
+    let .Some(e) = found else { return "none" }
+    let season = e.season
+    let episode = e.episode
+    "$season:$episode"
+}
+
+test "episodes move between one TMDB season and the add-on's two" {
+    let mapping = split_show()
+    std.test.assert_eq("remaps", mapping.remaps(), true)
+    std.test.assert_eq("addon", numbers(mapping.to_addon(1, 35)), "2:11")
+    std.test.assert_eq("tmdb", numbers(mapping.to_tmdb(2, 11, .None)), "1:35")
+    std.test.assert_eq("by video", numbers(mapping.to_tmdb(9, 9, .Some("tt1:2:11"))), "1:35")
+}
+
+test "episodes match by title before position" {
+    let addon: Vec<EpisodeMappingEntry> = [titled(1, 1, "Arrival"), titled(1, 2, "Departure"), titled(2, 1, "Return"), titled(2, 2, "Farewell")]
+    let tmdb: Vec<EpisodeMappingEntry> = [titled(1, 1, "Arrival"), titled(1, 2, "Return"), titled(1, 3, "Farewell")]
+    let mapping = mapping_between(addon.view_of(), tmdb.view_of())
+    std.test.assert_eq("addon", numbers(mapping.to_addon(1, 2)), "2:1")
+    std.test.assert_eq("tmdb", numbers(mapping.to_tmdb(2, 2, .None)), "1:3")
+}
+
+test "watched episodes and seeds come in the add-on's numbering" {
+    let mappings: Map<str, MdbListEpisodeMapping> = Map.new()
+    mappings.insert("tt1", split_show())
+    let projection = progress_projection(snapshot_of([episode_record(1, 35)], []))
+    let watched = projection.items_in(mappings)
+    std.test.assert_eq("video", watched[0].video_id ?? "", "tt1:2:11")
+    let keys = projection.keys_in(mappings)
+    let key = nuvio.watch.watched_item_key("series", "tmdb:1", .Some(2), .Some(11))
+    std.test.assert_eq("key", keys.contains(key), true)
+    let mapping = split_show()
+    let seed = in_addon_numbering(projection.next_up_seeds[0].clone(), mapping)
+    std.test.assert_eq("season", seed.season_number ?? 0, 2)
+    std.test.assert_eq("episode", seed.episode_number ?? 0, 11)
+    std.test.assert_eq("seed video", seed.video_id, "tt1:2:11")
+}
+
+test "normalized titles keep only letters and digits" {
+    std.test.assert_eq("title", normalized_title(.Some("  The Return: Part-2! ")), "the return part 2")
+    std.test.assert_eq("empty", normalized_title(.None), "")
+}
