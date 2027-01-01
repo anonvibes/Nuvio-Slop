@@ -1,0 +1,258 @@
+namespace nuvioapp
+
+// Start-up and the main loop: one thread draws, the others talk to the engine and fetch pictures.
+//
+//   nuvioapp [--engine PATH] [--data FOLDER]
+//            [--shot FILE.png --screen home|profiles|search|library|settings|details
+//             --title TYPE/ID --query TEXT]
+//
+// `--shot` draws off screen, saves a picture of one screen and quits.
+
+struct Options {
+    engine: str
+    data: str
+    shot: str
+    screen: str
+    title: str
+    query: str
+    width: f32
+    height: f32
+}
+
+fn parse_options() -> Options needs { std.sys.Env } {
+    let options = Options {
+        engine: std.sys.Env.var("NUVIO_BRIDGE_RUST_BACKEND") ?? "resources/backend/nuvio-backend.exe",
+        data: std.sys.Env.var("NUVIO_APP_DATA") ?? "",
+        shot: "", screen: "home", title: "movie/tt0095016", query: "", width: 1280.0, height: 800.0,
+    }
+    let args = std.os.args()
+    loop (i: u64 = 0u64) {
+        if i + 1u64 >= args.len() { break }
+        let value = args[i + 1u64].clone()
+        if args[i] == "--engine" { options.engine = move value }
+        else if args[i] == "--data" { options.data = move value }
+        else if args[i] == "--shot" { options.shot = move value }
+        else if args[i] == "--screen" { options.screen = move value }
+        else if args[i] == "--title" { options.title = move value }
+        else if args[i] == "--query" { options.query = move value }
+        continue(i + 2u64)
+    }
+    options
+}
+
+struct Pipes {
+    inbox: std.sync.Channel<Inbound>
+    requests: std.sync.Channel<Request>
+    pictures: std.sync.Channel<PictureJob>
+}
+
+/// Takes everything that has arrived. True when the screen needs redrawing.
+fn receive(
+    mut s: State,
+    pipes: Pipes,
+    mut r: ui.app.Runner<ui.app.Main, Msg>,
+    mut answered: u64,
+) -> bool needs { ui.WindowHost } {
+    let changed = false
+    while true {
+        let message = match pipes.inbox.try_recv() {
+            .Ok(m) => move m,
+            .Err(_) => break,
+        }
+        changed = true
+        match move message {
+            .Event { text } => s.apply_event(text),
+            .Reply { id, method, text } => s.apply_reply(id, method, text),
+            .Picture { picture } => {
+                answered += 1u64
+                let id = ui.ImageId.none()
+                let _ = r.with_window(ui.app.MAIN) { (mut sh: ui.Window) -> () =>
+                    id = sh.upload_image(picture.rgba.view_of(), picture.w.to_u64(), picture.h.to_u64())
+                }
+                if !id.is_none() {
+                    s.pictures.insert(picture.key.clone(), Picture { id, w: picture.pt_w, h: picture.pt_h })
+                }
+            },
+            .PictureFailed { .. } => answered += 1u64,
+            .Failed { message } => s.notice = move message,
+        }
+    }
+    changed
+}
+
+/// Sends what the screens asked for: engine calls and missing pictures.
+fn send(mut s: State, pipes: Pipes, mut asked: Set<str>, width: f32, height: f32) {
+    let waiting = std.mem.take(mut s.outbox)
+    for request in move waiting { let _ = pipes.requests.send(move request) }
+    let jobs = wanted_pictures(s, width, height)
+    for job in move jobs {
+        if !asked.contains(job.key) {
+            let _ = asked.insert(job.key.clone())
+            let _ = pipes.pictures.send(move job)
+        }
+    }
+}
+
+/// Moves a `--shot` run toward its screen, one step each time the state allows it.
+fn steer(mut s: State, options: Options, mut step: u64) {
+    if step == 0u64 && s.screen == .Profiles && !s.profiles.is_empty() {
+        if options.screen == "profiles" { step = 9u64 }
+        else {
+            update(mut s, Msg.PickProfile(s.profiles[0].id))
+            step = 1u64
+        }
+    } else if step == 0u64 && s.screen == .SignedOut {
+        update(mut s, Msg.Guest)
+    } else if step == 1u64 && s.screen == .Home && !s.shelves.is_empty() {
+        step = 9u64
+        if options.screen == "search" {
+            update(mut s, Msg.Go(.Search))
+            if !options.query.is_empty() { s.search(options.query) }
+        } else if options.screen == "library" {
+            update(mut s, Msg.Go(.Library))
+        } else if options.screen == "settings" {
+            update(mut s, Msg.Go(.Settings))
+        } else if options.screen == "details" {
+            let parts = options.title.split("/")
+            if parts.len() == 2u64 { s.open_details(parts[0], parts[1]) }
+        }
+    }
+}
+
+/// Runs the window until it closes. Returns the exit code.
+fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
+    needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let shooting = !options.shot.is_empty()
+    let r = if shooting { ui.app.Runner.open_headless<ui.app.Main, Msg>(.Scale1x) }
+        else { ui.app.Runner.open<ui.app.Main, Msg>() }
+    defer r.close()
+    r.set_fonts(font_set(font_folder()))
+    r.set_idle_wait_ms(30u64)
+    let s = State.new()
+    let asked: Set<str> = Set.new()
+    let step = 0u64
+    let opened = false
+    let answered = 0u64
+    let last_change = std.sys.Clock.now()
+    let started = last_change
+    let width = options.width
+    let height = options.height
+    let waste = std.bytes.Bytes.new()
+    while true {
+        drain_engine(mut child, mut waste)
+        if receive(mut s, pipes, mut r, mut answered) {
+            r.invalidate_all()
+            last_change = std.sys.Clock.now()
+        }
+        if shooting { steer(mut s, options, mut step) }
+        if r.window(ui.app.MAIN) is .Some(info) {
+            if info.w > 0.0 { width = info.w; height = info.h }
+        }
+        s.per_row = std.num.max(((width - PAGE_PAD) / (POSTER_W + POSTER_GAP)).to_u64(), 1u64)
+        send(mut s, pipes, mut asked, width, height)
+        let more = r.next(
+            mut s,
+            { (state: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) -> () =>
+                sh.window(ui.app.MAIN, "Nuvio-Slop (Blood)", options.width, options.height)
+            },
+            { (_id: ui.app.Main, state: State, mut v: ui.View<Msg>) -> () => draw_app(state, mut v) },
+            { (mut state: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) -> () =>
+                match move msg {
+                    .SearchText(text) => state.search(text),
+                    other => update(mut state, move other),
+                }
+            },
+        )
+        if !opened {
+            if !r.is_open(ui.app.MAIN) {
+                std.sys.Stdio.eprintln("The window could not be opened.")
+                return 2u8
+            }
+            opened = true
+            r.invalidate_all()
+        }
+        if !more { break }
+        if shooting {
+            let now = std.sys.Clock.now()
+            let waiting = answered < asked.len() || s.search_loading || (s.screen == .Details && s.details.loading)
+            let settled = step == 9u64 && !waiting && now - last_change > 3_000_000_000u64
+            if settled || now - started > 45_000_000_000u64 {
+                r.invalidate_all()
+                let saved = false
+                let _ = r.with_window(ui.app.MAIN) { (mut sh: ui.Window) -> () => saved = sh.screenshot(options.shot) }
+                std.sys.Stdio.eprintln(if saved { "Saved ${options.shot}" } else { "The picture could not be saved." })
+                return if saved && settled { 0u8 } else { 1u8 }
+            }
+            try { std.tasks.sleep(std.time.millis(20i64))? } catch { std.tasks.Cancelled { .. } => {} }
+        }
+    }
+    0u8
+}
+
+pub fn main() -> u8
+    needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.TlsRoots, std.sys.Dns, std.sys.Process } {
+    if std.sys.Env.var("NUVIO_ENGINE_REAL") is .Some(_) {
+        std.sys.Stdio.eprintln("This test app never runs on real data. Unset NUVIO_ENGINE_REAL first.")
+        return 2u8
+    }
+    let options = parse_options()
+    let log = "nuvioapp-engine.log"
+    let started = try start_engine(options.engine, options.data, log)
+    match move started {
+        .Err(error) => {
+            std.sys.Stdio.eprintln("The engine could not be started (${options.engine}): $error")
+            2u8
+        },
+        .Ok(engine) => {
+            let (child, port, token) = move engine
+            if port == 0u16 {
+                std.sys.Stdio.eprintln("The engine did not report ready. See $log.")
+                let _ = try child.close_exit()
+                return 2u8
+            }
+            provide {
+                crypto.awslc.Sys,
+                crypto.awslc.Live,
+                tls.awslc.Sys,
+                tls.awslc.Live,
+                std.tasks.PoolTasks,
+                http.DnsLookup,
+                http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }),
+                ui.WindowHost,
+            } {
+                run(options, port, token, move child)
+            }
+        },
+    }
+}
+
+fn run(options: Options, port: u16, token: str, move child: std.sys.IoChild) -> u8
+    needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.TlsRoots,
+        std.sys.Process, http.Client, std.tasks.Tasks, ui.WindowHost } {
+    let pipes = Pipes {
+        inbox: std.sync.Channel.new(0),
+        requests: std.sync.Channel.new(0),
+        pictures: std.sync.Channel.new(0),
+    }
+    let status = 0u8
+    let engine = move child
+    scope {
+        let events = fork { events_worker(port, token, pipes.inbox) }
+        let callers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        for i in 0..3u64 { callers.push_linear(fork { rpc_worker(port, token, pipes.requests, pipes.inbox) }) }
+        for i in 0..3u64 { callers.push_linear(fork { picture_worker(pipes.pictures, pipes.inbox) }) }
+        status = window_loop(options, pipes, mut engine)
+        // Closing the engine ends the event stream and the output pipe.
+        let _ = pipes.requests.send(Request { id: "bye", method: "app.shutdown", params: "{}", epoch: 0u64 })
+        std.sync.Channel.close(pipes.requests)
+        std.sync.Channel.close(pipes.pictures)
+        callers.drain_with { move t => std.tasks.Task.join_ok(move t) }
+        std.tasks.Task.join_ok(move events)
+    }
+    let _ = try engine.close_exit()
+    let Pipes { inbox, requests, pictures } = move pipes
+    std.sync.Channel.release(move inbox)
+    std.sync.Channel.release(move requests)
+    std.sync.Channel.release(move pictures)
+    status
+}

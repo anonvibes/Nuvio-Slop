@@ -1,0 +1,351 @@
+namespace nuvioapp
+
+// The whole screen state and every way it changes. `apply` takes what the engine said,
+// `update` takes what the user did; requests for the engine pile up in `outbox`.
+
+@derive(Copy, Eq, Show)
+pub enum Screen {
+    Connecting
+    SignedOut
+    Profiles
+    Home
+    Search
+    Library
+    Settings
+    Details
+}
+
+pub enum Msg {
+    Go(Screen)
+    Guest
+    PickProfile(u64)
+    AddProfile
+    OpenHero
+    HeroStep(u64)
+    OpenShelfItem { shelf: u64, item: u64 }
+    OpenSearchItem { shelf: u64, item: u64 }
+    OpenLibraryItem(u64)
+    ShelfPage { shelf: u64, forward: bool }
+    SearchPage { shelf: u64, forward: bool }
+    Back
+    ToggleLibrary
+    PickSeason(u64)
+    ToggleAddon(u64)
+    SettingsTab(u64)
+    SearchText(str)
+    Nothing
+}
+
+/// One call for the engine. `epoch` 0 means "leave it out" (sign-in and profile switches).
+pub struct Request {
+    id: str
+    method: str
+    params: str
+    epoch: u64
+}
+
+pub struct State {
+    screen: Screen
+    back: Screen
+    epoch: u64
+    sent: u64
+    outbox: Vec<Request>
+    session: str
+    profiles: Vec<Profile>
+    active_profile: u64
+    hero: Vec<Media>
+    hero_index: u64
+    home_loading: bool
+    shelves: Vec<Shelf>
+    continuing: Vec<Media>
+    library: Vec<Media>
+    query: str
+    search_request: str
+    search_loading: bool
+    results: Vec<Shelf>
+    /// First visible card of each home shelf and of each search shelf.
+    home_first: Vec<u64>
+    search_first: Vec<u64>
+    details: Details
+    details_id: str
+    season: u64
+    /// Running time and cast come from a second call, `details.extras`.
+    extras_request: str
+    runtime: str
+    cast: Vec<str>
+    addons: Vec<Addon>
+    settings_tab: u64
+    version: str
+    notice: str
+    /// Pictures that have arrived, by `image_key`.
+    pictures: Map<str, Picture>
+    /// Cards that fit on one row, set by `draw_app` from the window width.
+    per_row: u64
+}
+
+@derive(Copy)
+pub struct Picture {
+    id: ui.ImageId
+    w: f32
+    h: f32
+}
+
+pub fn State.new() -> State {
+    State {
+        screen: .Connecting, back: .Home, epoch: 0u64, sent: 0u64, outbox: [],
+        session: "loading", profiles: [], active_profile: 0u64,
+        hero: [], hero_index: 0u64, home_loading: true, shelves: [], continuing: [], library: [],
+        query: "", search_request: "", search_loading: false, results: [],
+        home_first: [], search_first: [], details: Details.empty(), details_id: "", season: 1u64,
+        extras_request: "", runtime: "", cast: [],
+        addons: [], settings_tab: 1u64, version: "", notice: "",
+        pictures: Map.new(), per_row: 6u64,
+    }
+}
+
+/// Queues a call for the engine and returns its request id.
+pub fn State.call(mut s: State, method: str, params: str) -> str {
+    s.sent += 1u64
+    let id = "b${s.sent}"
+    s.outbox.push(Request { id: id.clone(), method: method.clone(), params: params.clone(), epoch: s.epoch })
+    id
+}
+
+fn quoted(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str(mut out, text)
+    out.to_str() ?? "\"\""
+}
+
+fn State.open_details(mut s: State, kind: str, id: str) {
+    if s.screen != .Details { s.back = s.screen }
+    s.screen = .Details
+    s.details = Details.empty()
+    s.details_id = id.clone()
+    s.season = 1u64
+    s.extras_request = ""
+    s.runtime = ""
+    s.cast.clear()
+    let request = s.call("details.load", "{\"type\":${quoted(kind)},\"id\":${quoted(id)}}")
+    s.details.request = move request
+    s.details.loading = true
+}
+
+fn State.go(mut s: State, screen: Screen) {
+    s.screen = screen
+    s.notice = ""
+    if screen == .Home && s.shelves.is_empty() { let _ = s.call("home.refresh", "{}") }
+}
+
+/// Where the signed-in state says we should be.
+fn State.follow_session(mut s: State) {
+    if s.session == "signedOut" { s.screen = .SignedOut }
+    else if s.session == "signedIn" {
+        if s.screen == .Connecting || s.screen == .SignedOut { s.screen = .Profiles }
+    }
+}
+
+fn State.take_session(mut s: State, v: std.json.Value) {
+    s.session = json_str(v, "status")
+    s.version = json_str(v, "version")
+    s.profiles = parse_profiles(v)
+    s.active_profile = json_u64(v, "activeProfile")
+    s.follow_session()
+}
+
+fn State.take_search(mut s: State, v: std.json.Value) {
+    if json_str(v, "requestId") != s.search_request { return }
+    s.search_loading = json_bool(v, "loading")
+    s.results = parse_shelves(v)
+}
+
+fn State.take_details(mut s: State, v: std.json.Value) {
+    if json_str(v, "requestId") != s.details.request { return }
+    s.details = parse_details(v)
+    s.ask_extras()
+}
+
+fn State.ask_extras(mut s: State) {
+    if s.details.loading || !s.extras_request.is_empty() { return }
+    let params = match s.details.media {
+        .Some(m) => "{\"type\":${quoted(m.kind)},\"id\":${quoted(s.details_id)}}",
+        .None => return,
+    }
+    s.extras_request = s.call("details.extras", params)
+}
+
+fn State.take_extras(mut s: State, v: std.json.Value) {
+    s.runtime = json_str(v, "runtime")
+    s.cast = parse_cast(v)
+}
+
+/// One pushed topic from `/events`.
+pub fn State.apply_topic(mut s: State, topic: str, data: std.json.Value) {
+    if topic == "session" { s.take_session(data) }
+    else if topic == "home" {
+        s.home_loading = json_bool(data, "loading")
+        s.hero = parse_media_list(data, "hero")
+        s.shelves = parse_shelves(data)
+        s.continuing = parse_media_list(data, "continueWatching")
+        if s.hero_index >= s.hero.len() { s.hero_index = 0u64 }
+    }
+    else if topic == "library" { s.library = parse_media_list(data, "items") }
+    else if topic == "addons" { s.addons = parse_addons(data) }
+    else if topic == "search" { s.take_search(data) }
+    else if topic == "details" { s.take_details(data) }
+}
+
+/// One `/events` frame: `{"topic","epoch","revision","data"}`.
+pub fn State.apply_event(mut s: State, text: str) {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(text)
+    let .Some(frame) = move parsed else { return }
+    let epoch = json_u64(frame, "epoch")
+    if epoch < s.epoch { return }
+    s.epoch = epoch
+    if frame.get_view("data") is .Some(data) { s.apply_topic(json_str(frame, "topic"), data) }
+}
+
+/// One `/rpc` reply to the call `id` of `method`.
+pub fn State.apply_reply(mut s: State, id: str, method: str, text: str) {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(text)
+    let .Some(reply) = move parsed else {
+        s.notice = "The engine sent an answer that could not be read."
+        return
+    }
+    let epoch = json_u64(reply, "epoch")
+    if epoch > s.epoch { s.epoch = epoch }
+    if reply.get_view("error") is .Some(error) {
+        if json_str(error, "code") != "stale_epoch" { s.notice = json_str(error, "message") }
+        return
+    }
+    let .Some(result) = reply.get_view("result") else { return }
+    if method == "session.snapshot" || method == "session.guest" || method == "profiles.select" {
+        s.take_session(result)
+        if method == "profiles.select" {
+            s.screen = .Home
+            let _ = s.call("home.refresh", "{}")
+        }
+    } else if method == "profiles.create" {
+        let _ = s.call("session.snapshot", "{}")
+    } else if method == "details.load" {
+        if id == s.details.request && !json_bool(result, "loading") { s.take_details(result) }
+    } else if method == "details.extras" {
+        if id == s.extras_request { s.take_extras(result) }
+    } else if method == "search.start" {
+        if id == s.search_request && !json_bool(result, "loading") { s.take_search(result) }
+    } else if method == "library.add" || method == "library.remove" {
+        s.library = parse_media_list(result, "items")
+    } else if method == "addons.toggle" {
+        s.addons = parse_addons(result)
+    }
+}
+
+pub fn State.in_library(s: State, id: str) -> bool {
+    for i in 0..s.library.len() {
+        if s.library[i].id == id { return true }
+    }
+    false
+}
+
+fn shelf_open(mut s: State, shelf: u64, item: u64, searching: bool) {
+    let shelves_len = if searching { s.results.len() } else { s.shelves.len() }
+    if shelf >= shelves_len { return }
+    let count = if searching { s.results[shelf].items.len() } else { s.shelves[shelf].items.len() }
+    if item >= count { return }
+    let kind = if searching { s.results[shelf].items[item].kind.clone() } else { s.shelves[shelf].items[item].kind.clone() }
+    let id = if searching { s.results[shelf].items[item].id.clone() } else { s.shelves[shelf].items[item].id.clone() }
+    s.open_details(kind, id)
+}
+
+/// Moves a row one page, keeping the first visible card inside the list.
+pub fn page_first(first: u64, count: u64, per_row: u64, forward: bool) -> u64 {
+    if forward {
+        if first + per_row < count { first + per_row } else { first }
+    } else if first >= per_row { first - per_row } else { 0u64 }
+}
+
+pub fn shelf_first(firsts: Vec<u64>, shelf: u64) -> u64 {
+    if shelf < firsts.len() { firsts[shelf] } else { 0u64 }
+}
+
+fn set_first(mut firsts: Vec<u64>, shelf: u64, value: u64) {
+    while firsts.len() <= shelf { firsts.push(0u64) }
+    firsts[shelf] = value
+}
+
+pub fn update(mut s: State, move msg: Msg) {
+    match msg {
+        .Go(screen) => s.go(screen),
+        .Guest => { let _ = s.call("session.guest", "{}") },
+        .PickProfile(id) => {
+            let _ = s.call("profiles.select", "{\"id\":$id}")
+        },
+        .AddProfile => {
+            let n = s.profiles.len() + 1u64
+            let _ = s.call("profiles.create", "{\"name\":\"Profile $n\",\"avatarColorHex\":\"#1E88E5\"}")
+        },
+        .OpenHero => {
+            if s.hero_index < s.hero.len() {
+                let kind = s.hero[s.hero_index].kind.clone()
+                let id = s.hero[s.hero_index].id.clone()
+                s.open_details(kind, id)
+            }
+        },
+        .HeroStep(i) => { if i < s.hero.len() { s.hero_index = i } },
+        .OpenShelfItem { shelf, item } => shelf_open(mut s, shelf, item, false),
+        .OpenSearchItem { shelf, item } => shelf_open(mut s, shelf, item, true),
+        .OpenLibraryItem(i) => {
+            if i < s.library.len() {
+                let kind = s.library[i].kind.clone()
+                let id = s.library[i].id.clone()
+                s.open_details(kind, id)
+            }
+        },
+        .ShelfPage { shelf, forward } => {
+            if shelf < s.shelves.len() {
+                let next = page_first(shelf_first(s.home_first, shelf), s.shelves[shelf].items.len(), s.per_row, forward)
+                set_first(mut s.home_first, shelf, next)
+            }
+        },
+        .SearchPage { shelf, forward } => {
+            if shelf < s.results.len() {
+                let next = page_first(shelf_first(s.search_first, shelf), s.results[shelf].items.len(), s.per_row, forward)
+                set_first(mut s.search_first, shelf, next)
+            }
+        },
+        .Back => s.screen = s.back,
+        .ToggleLibrary => {
+            if s.details.media is .Some(m) {
+                let method = if s.in_library(m.id) { "library.remove" } else { "library.add" }
+                let params = "{\"type\":${quoted(m.kind)},\"id\":${quoted(m.id)}}"
+                let _ = s.call(method, params)
+            }
+        },
+        .PickSeason(n) => s.season = n,
+        .ToggleAddon(i) => {
+            if i < s.addons.len() {
+                let params = "{\"id\":${quoted(s.addons[i].id)},\"enabled\":${!s.addons[i].enabled}}"
+                let _ = s.call("addons.toggle", params)
+            }
+        },
+        .SettingsTab(i) => s.settings_tab = i,
+        .SearchText(text) => s.search(text),
+        .Nothing => {},
+    }
+}
+
+/// The search box changed.
+pub fn State.search(mut s: State, text: str) {
+    if text == s.query { return }
+    s.query = text.clone()
+    s.results = []
+    s.search_first.clear()
+    if text.trim().len() < 2u64 {
+        s.search_loading = false
+        s.search_request = ""
+        return
+    }
+    let params = "{\"query\":${quoted(text)}}"
+    s.search_request = s.call("search.start", params)
+    s.search_loading = true
+}

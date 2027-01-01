@@ -1,0 +1,183 @@
+namespace nuvioapp
+
+// Pieces the screens share.
+
+/// The first `limit` characters, with an ellipsis when something was cut off.
+pub fn shorten(text: str, limit: u64) -> str {
+    let count = 0u64
+    let cut = 0u64
+    for i in 0..text.len() {
+        if text.is_char_boundary(i) {
+            if count == limit { cut = i }
+            count += 1u64
+        }
+    }
+    if count <= limit + 1u64 || cut == 0u64 { return text.clone() }
+    let out = text[0u64..cut].trim().clone()
+    out.push("…")
+    out
+}
+
+/// Breaks text into at most `lines` lines of about `width` characters.
+pub fn wrap_lines(text: str, width: u64, lines: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let current = ""
+    let words = text.split(" ")
+    for i in 0..words.len() {
+        if words[i].is_empty() { continue }
+        if !current.is_empty() && current.len() + words[i].len() + 1u64 > width {
+            if out.len() + 1u64 == lines {
+                current.push("…")
+                break
+            }
+            out.push(move current)
+            current = ""
+        }
+        if !current.is_empty() { current.push(" ") }
+        current.push(words[i])
+    }
+    if !current.is_empty() && out.len() < lines { out.push(move current) }
+    out
+}
+
+pub fn paragraph(mut v: ui.View<Msg>, key: str, text: str, width: u64, lines: u64, size: f32, color: u32) {
+    let parts = wrap_lines(text, width, lines)
+    let style = type_style(mut v, size, FACE_TEXT, color)
+    v.col(key, ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
+        for i in 0..parts.len() { v.text("l$i", parts[i], style) }
+    }
+}
+
+pub fn gap(mut v: ui.View<Msg>, key: str, height: f32) {
+    v.spacer(key, .Fixed { pt: 1.0 }, .Fixed { pt: height })
+}
+
+pub fn icon(mut v: ui.View<Msg>, key: str, glyph: str, size: f32, color: u32) {
+    let style = type_style(mut v, size, FACE_ICON, color)
+    v.text(key, glyph, style)
+}
+
+/// A clickable box with its one line of text in the middle.
+fn centred_button(mut v: ui.View<Msg>, key: str, label: str, w: f32, h: f32, surface: ui.StyleId, ink: ui.StyleId, move msg: Msg) {
+    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, justify: .Center, style: surface }) { mut v =>
+        v.on_click(move msg)
+        v.text("label", label, ink)
+    }
+}
+
+/// A round button holding one icon.
+pub fn round_button(mut v: ui.View<Msg>, key: str, glyph: str, size: f32, move msg: Msg) {
+    let surface = v.style(ui.Style { bg: .Some(rgba(0x222222u32, 0.75)), hover_bg: .Some(rgba(0x444444u32, 0.9)), corners: .Capsule })
+    let ink = type_style(mut v, size * 0.38, FACE_ICON, TEXT)
+    centred_button(mut v, key, glyph, size, size, surface, ink, move msg)
+}
+
+/// A rounded text button; `primary` is the white one.
+pub fn pill(mut v: ui.View<Msg>, key: str, label: str, width: f32, primary: bool, move msg: Msg) {
+    let surface = v.style(ui.Style {
+        bg: .Some(if primary { rgb(ACCENT) } else { rgb(RAISED) }),
+        hover_bg: .Some(if primary { rgb(0xD8D8D8u32) } else { rgb(0x383838u32) }),
+        corners: .Capsule,
+    })
+    let ink = type_style(mut v, 16.0, FACE_STRONG, if primary { ON_ACCENT } else { TEXT })
+    centred_button(mut v, key, label, width, 50.0, surface, ink, move msg)
+}
+pub fn picture(mut v: ui.View<Msg>, s: State, key: str, url: str, w: f32, h: f32, treatment: Treatment) -> bool {
+    match s.pictures.lookup(image_key(url, w, h, treatment)) {
+        .Some(p) => {
+            v.image(key, ui.Size { w: p.w, h: p.h }, p.id)
+            true
+        },
+        .None => false,
+    }
+}
+
+/// A poster with its title and year; clicking it sends `msg`.
+pub fn poster_card(mut v: ui.View<Msg>, s: State, ix: u64, item: Media, move msg: Msg) {
+    let name_style = type_style(mut v, 14.0, FACE_STRONG, TEXT)
+    let year_style = type_style(mut v, 13.0, FACE_TEXT, MUTED)
+    let card = v.style(ui.Style { hover_opacity: .Some(0.8) })
+    v.col_at("card", ix, ui.Box { w: .Fixed { pt: POSTER_W }, gap: 6.0, style: card }) { mut v =>
+        v.on_click(move msg)
+        v.stack("art", ui.Box { w: .Fixed { pt: POSTER_W }, h: .Fixed { pt: POSTER_H } }) { mut v =>
+            if !picture(mut v, s, "poster", item.poster, POSTER_W, POSTER_H, .Cover) {
+                let blank = fill_style(mut v, rgb(SURFACE), POSTER_RADIUS)
+                v.col("blank", ui.Box { h: .Fill, align: .Center, justify: .Center, style: blank }) { mut v =>
+                    let muted = type_style(mut v, 14.0, FACE_STRONG, MUTED)
+                    v.text("t", shorten(item.name, 18u64), muted)
+                }
+            }
+            if !item.rating.is_empty() {
+                v.row("rating", ui.Box { justify: .End, pad: ui.Insets.all(8.0) }) { mut v =>
+                    let badge = v.style(ui.Style {
+                        font: ui.Font.sized(11.0, FACE_STRONG), color: .Some(rgb(TEXT)),
+                        bg: .Some(rgba(0x111111u32, 0.85)), radius: 6.0, pad: ui.Insets.xy(6.0, 3.0),
+                    })
+                    v.text("r", item.rating, badge)
+                }
+            }
+        }
+        v.text("name", shorten(item.name, 23u64), name_style)
+        v.text("year", item.release, year_style)
+    }
+}
+
+/// A titled row of posters with page arrows.
+pub fn rail(mut v: ui.View<Msg>, s: State, shelf: u64, row: Shelf, first: u64, searching: bool) {
+    let title = type_style(mut v, 22.0, FACE_STRONG, TEXT)
+    v.col_at("rail", shelf, ui.Box { gap: 14.0, pad: ui.Insets.xy(PAGE_PAD, 12.0) }) { mut v =>
+        v.row("head", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.text("title", row.title, title)
+            v.space()
+            if first > 0u64 {
+                let msg = if searching { Msg.SearchPage { shelf, forward: false } } else { Msg.ShelfPage { shelf, forward: false } }
+                round_button(mut v, "prev", ICON_PREVIOUS, 34.0, move msg)
+            }
+            if first + s.per_row < row.items.len() {
+                let msg = if searching { Msg.SearchPage { shelf, forward: true } } else { Msg.ShelfPage { shelf, forward: true } }
+                round_button(mut v, "next", ICON_NEXT, 34.0, move msg)
+            }
+        }
+        v.row("cards", ui.Box { gap: POSTER_GAP }) { mut v =>
+            let last = std.num.min(row.items.len(), first + s.per_row + 1u64)
+            for i in first..last {
+                let msg = if searching { Msg.OpenSearchItem { shelf, item: i } } else { Msg.OpenShelfItem { shelf, item: i } }
+                poster_card(mut v, s, i, row.items[i], move msg)
+            }
+        }
+    }
+}
+
+fn nav_item(mut v: ui.View<Msg>, s: State, ix: u64, screen: Screen, glyph: str, label: str, labels: bool) {
+    let on = s.screen == screen
+    let item = v.style(ui.Style {
+        bg: .Some(if on { rgb(RAISED) } else { rgba(0x000000u32, 0.0) }),
+        hover_bg: .Some(rgb(0x303030u32)),
+        corners: .Capsule,
+    })
+    let color = if on { TEXT } else { MUTED }
+    let pad = ui.Insets.xy(if labels { 22.0 } else { 16.0 }, 10.0)
+    v.row_at("nav", ix, ui.Box { w: .Hug, h: .Fixed { pt: 40.0 }, gap: 12.0, align: .Center, pad, style: item }) { mut v =>
+        v.on_click(Msg.Go(screen))
+        icon(mut v, "i", glyph, 16.0, color)
+        if labels {
+            let style = type_style(mut v, 15.0, if on { FACE_STRONG } else { FACE_TEXT }, color)
+            v.text("l", label, style)
+        }
+    }
+}
+
+/// The pill at the top. Over the home hero it shows icons only, like the React "adaptive" style.
+pub fn nav_bar(mut v: ui.View<Msg>, s: State) {
+    let labels = s.screen != .Home
+    v.row("navrow", ui.Box { justify: .Center, gap: 8.0, align: .Center, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+        let bar = fill_style(mut v, rgba(0x141414u32, 0.8), 24.0)
+        v.row("bar", ui.Box { w: .Hug, gap: 4.0, pad: ui.Insets.all(4.0), style: bar }) { mut v =>
+            nav_item(mut v, s, 0u64, .Home, ICON_HOME, "Home", labels)
+            nav_item(mut v, s, 1u64, .Search, ICON_SEARCH, "Search", labels)
+            nav_item(mut v, s, 2u64, .Library, ICON_LIBRARY, "Library", labels)
+            nav_item(mut v, s, 3u64, .Settings, ICON_SETTINGS, "Settings", labels)
+        }
+        round_button(mut v, "who", ICON_PEOPLE, 48.0, Msg.Go(.Profiles))
+    }
+}

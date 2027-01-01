@@ -1,0 +1,78 @@
+namespace nuvioapp
+
+// Colours, type and sizes, copied from desktop-ui (styles.css and the screen stylesheets).
+
+pub const FACE_TEXT: u8 = 16u8
+pub const FACE_STRONG: u8 = 17u8
+pub const FACE_HEAVY: u8 = 18u8
+pub const FACE_ICON: u8 = 19u8
+
+pub const POSTER_W: f32 = 190.0
+pub const POSTER_H: f32 = 285.0
+pub const POSTER_RADIUS: f32 = 12.0
+pub const POSTER_GAP: f32 = 11.0
+pub const PAGE_PAD: f32 = 30.0
+pub const HERO_H: f32 = 690.0
+pub const LOGO_W: f32 = 340.0
+pub const LOGO_H: f32 = 130.0
+pub const EPISODE_W: f32 = 284.0
+pub const EPISODE_H: f32 = 160.0
+
+pub const BG: u32 = 0x000000u32
+pub const SURFACE: u32 = 0x1A1A1Au32
+pub const RAISED: u32 = 0x262626u32
+pub const LINE: u32 = 0x252A2Au32
+pub const TEXT: u32 = 0xF5F7F8u32
+pub const SUBTLE: u32 = 0xB8BEC5u32
+pub const MUTED: u32 = 0x969CA3u32
+pub const ACCENT: u32 = 0xF5F5F5u32
+pub const ON_ACCENT: u32 = 0x111111u32
+pub const DANGER: u32 = 0xE36A8Au32
+
+// Segoe Fluent Icons, which Windows ships.
+pub const ICON_HOME: str = "\u{E80F}"
+pub const ICON_SEARCH: str = "\u{E721}"
+pub const ICON_LIBRARY: str = "\u{E8F1}"
+pub const ICON_SETTINGS: str = "\u{E713}"
+pub const ICON_PEOPLE: str = "\u{E716}"
+pub const ICON_BACK: str = "\u{E72B}"
+pub const ICON_NEXT: str = "\u{E76C}"
+pub const ICON_PREVIOUS: str = "\u{E76B}"
+pub const ICON_PLAY: str = "\u{E768}"
+pub const ICON_ADD: str = "\u{E710}"
+pub const ICON_CHECK: str = "\u{E73E}"
+
+pub fn rgb(value: u32) -> ui.Color { ui.Color.from_rgb(value, 1.0) }
+
+pub fn rgba(value: u32, alpha: f32) -> ui.Color { ui.Color.from_rgb(value, alpha) }
+
+pub fn type_style(mut v: ui.View<Msg>, size: f32, face: u8, color: u32) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(rgb(color)) })
+}
+
+pub fn fill_style(mut v: ui.View<Msg>, color: ui.Color, radius: f32) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(color), radius })
+}
+
+/// Where the JetBrains Sans files are: `NUVIO_APP_FONTS`, or found upward from the working folder.
+pub fn font_folder() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("NUVIO_APP_FONTS") is .Some(folder) { return folder }
+    let tries = ["fonts", "desktop-ui/public/fonts", "../desktop-ui/public/fonts", "../../desktop-ui/public/fonts"]
+    for path in tries {
+        let found = false
+        try { found = std.sys.Fs.exists("$path/jetbrains-sans-regular.ttf")? } catch { std.sys.IoError { .. } => {} }
+        if found { return path.clone() }
+    }
+    ""
+}
+
+pub fn font_set(folder: str) -> ui.app.FontSet {
+    let fonts = ui.app.FontSet.new()
+    if !folder.is_empty() {
+        fonts.add(FACE_TEXT, "$folder/jetbrains-sans-regular.ttf")
+        fonts.add(FACE_STRONG, "$folder/jetbrains-sans-semibold.ttf")
+        fonts.add(FACE_HEAVY, "$folder/jetbrains-sans-bold.ttf")
+    }
+    fonts.add(FACE_ICON, "Segoe Fluent Icons")
+    fonts
+}

@@ -1,0 +1,243 @@
+namespace nuvioapp
+
+// What the screens show, read from the engine's JSON. Reading is forgiving: a missing or
+// unexpected field becomes empty, so a newer engine never breaks an older screen.
+
+pub struct Profile {
+    id: u64
+    name: str
+    color: u32
+    locked: bool
+}
+
+pub struct Media {
+    id: str
+    kind: str
+    name: str
+    poster: str
+    background: str
+    logo: str
+    description: str
+    release: str
+    rating: str
+    genres: str
+    runtime: str
+}
+
+pub struct Shelf {
+    key: str
+    title: str
+    subtitle: str
+    items: Vec<Media>
+}
+
+pub struct Episode {
+    id: str
+    title: str
+    season: u64
+    episode: u64
+    thumbnail: str
+    overview: str
+}
+
+pub struct Details {
+    request: str
+    loading: bool
+    error: str
+    media: Option<Media>
+    cast: Vec<str>
+    episodes: Vec<Episode>
+}
+
+pub struct Addon {
+    id: str
+    name: str
+    description: str
+    version: str
+    enabled: bool
+}
+
+fn Details.empty() -> Details {
+    Details { request: "", loading: false, error: "", media: .None, cast: [], episodes: [] }
+}
+
+fn json_str(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) {
+        .Some(x) => x.as_str() ?? "",
+        .None => "",
+    }
+}
+
+fn json_bool(v: std.json.Value, key: str) -> bool {
+    match v.get_view(key) {
+        .Some(x) => x.as_bool() ?? false,
+        .None => false,
+    }
+}
+
+fn json_u64(v: std.json.Value, key: str) -> u64 {
+    match v.get_view(key) {
+        .Some(x) => x.as_u64() ?? 0u64,
+        .None => 0u64,
+    }
+}
+
+/// The items of the array under `key`, turned into `out` by the caller.
+fn json_len(v: std.json.Value, key: str) -> u64 {
+    match v.get_view(key) {
+        .Some(x) => x.len(),
+        .None => 0u64,
+    }
+}
+
+fn json_joined(v: std.json.Value, key: str, limit: u64) -> str {
+    let out = ""
+    let .Some(list) = v.get_view(key) else { return out }
+    let n = std.num.min(list.len(), limit)
+    for i in 0..n {
+        if list.at_view(i) is .Some(item) {
+            let text = item.as_str() ?? ""
+            if !text.is_empty() {
+                if !out.is_empty() { out.push(" • ") }
+                out.push(text)
+            }
+        }
+    }
+    out
+}
+
+/// "#RRGGBB" as 0xRRGGBB; anything else gives the fallback.
+pub fn parse_color(text: str, fallback: u32) -> u32 {
+    if text.len() != 7u64 || !text.starts_with("#") { return fallback }
+    let value: u32 = 0u32
+    for i in 1u64..7u64 {
+        let c = text.byte(i)
+        let digit: u8 = if c >= '0' && c <= '9' { c - '0' }
+            else if c >= 'a' && c <= 'f' { c - 'a' + 10u8 }
+            else if c >= 'A' && c <= 'F' { c - 'A' + 10u8 }
+            else { return fallback }
+        value = value * 16u32 + digit.to_u32()
+    }
+    value
+}
+
+pub fn parse_media(v: std.json.Value) -> Media {
+    Media {
+        id: json_str(v, "id"),
+        kind: json_str(v, "type"),
+        name: json_str(v, "name"),
+        poster: json_str(v, "poster"),
+        background: json_str(v, "background"),
+        logo: json_str(v, "logo"),
+        description: json_str(v, "description"),
+        release: json_str(v, "releaseInfo"),
+        rating: json_str(v, "rating"),
+        genres: json_joined(v, "genres", 3u64),
+        runtime: json_str(v, "runtime"),
+    }
+}
+
+pub fn parse_media_list(v: std.json.Value, key: str) -> Vec<Media> {
+    let out: Vec<Media> = []
+    let .Some(list) = v.get_view(key) else { return out }
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(item) { out.push(parse_media(item)) }
+    }
+    out
+}
+
+pub fn parse_shelves(v: std.json.Value) -> Vec<Shelf> {
+    let out: Vec<Shelf> = []
+    let .Some(list) = v.get_view("shelves") else { return out }
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(item) {
+            out.push(Shelf {
+                key: json_str(item, "key"),
+                title: json_str(item, "title"),
+                subtitle: json_str(item, "subtitle"),
+                items: parse_media_list(item, "items"),
+            })
+        }
+    }
+    out
+}
+
+pub fn parse_profiles(v: std.json.Value) -> Vec<Profile> {
+    let out: Vec<Profile> = []
+    let .Some(list) = v.get_view("profiles") else { return out }
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(item) {
+            out.push(Profile {
+                id: json_u64(item, "id"),
+                name: json_str(item, "name"),
+                color: parse_color(json_str(item, "color"), 0x1E88E5u32),
+                locked: json_bool(item, "locked"),
+            })
+        }
+    }
+    out
+}
+
+/// The names in a `cast` list, which holds either names or `{name}` objects.
+pub fn parse_cast(v: std.json.Value) -> Vec<str> {
+    let cast: Vec<str> = []
+    let .Some(people) = v.get_view("cast") else { return cast }
+    for i in 0..std.num.min(people.len(), 12u64) {
+        if people.at_view(i) is .Some(person) {
+            let name = if person.is_str() { person.as_str() ?? "" } else { json_str(person, "name") }
+            if !name.is_empty() { cast.push(move name) }
+        }
+    }
+    cast
+}
+
+pub fn parse_details(v: std.json.Value) -> Details {
+    let media: Option<Media> = .None
+    let cast = []
+    if v.get_view("media") is .Some(m) {
+        if !m.is_null() {
+            media = .Some(parse_media(m))
+            cast = parse_cast(m)
+        }
+    }
+    let episodes: Vec<Episode> = []
+    if v.get_view("episodes") is .Some(list) {
+        for i in 0..list.len() {
+            if list.at_view(i) is .Some(item) {
+                episodes.push(Episode {
+                    id: json_str(item, "id"),
+                    title: json_str(item, "title"),
+                    season: json_u64(item, "season"),
+                    episode: json_u64(item, "episode"),
+                    thumbnail: json_str(item, "thumbnail"),
+                    overview: json_str(item, "overview"),
+                })
+            }
+        }
+    }
+    Details {
+        request: json_str(v, "requestId"),
+        loading: json_bool(v, "loading"),
+        error: json_str(v, "error"),
+        media,
+        cast,
+        episodes,
+    }
+}
+
+pub fn parse_addons(v: std.json.Value) -> Vec<Addon> {
+    let out: Vec<Addon> = []
+    let .Some(list) = v.get_view("items") else { return out }
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(item) {
+            out.push(Addon {
+                id: json_str(item, "id"),
+                name: json_str(item, "name"),
+                description: json_str(item, "description"),
+                version: json_str(item, "version"),
+                enabled: json_bool(item, "enabled"),
+            })
+        }
+    }
+    out
+}

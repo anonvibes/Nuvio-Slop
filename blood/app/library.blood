@@ -1,0 +1,43 @@
+namespace nuvioapp
+
+fn columns(width: f32) -> u64 {
+    let n = ((width - 2.0 * PAGE_PAD + POSTER_GAP) / (POSTER_W + POSTER_GAP)).to_u64()
+    std.num.max(n, 1u64)
+}
+
+pub fn draw_library(mut v: ui.View<Msg>, s: State) {
+    let width = v.vp().w
+    v.scroll("library", ui.Box { h: .Fill }) { mut v =>
+        v.col("head", ui.Box { gap: 14.0, pad: ui.Insets { left: 14.0, top: 120.0, right: 14.0, bottom: 20.0 } }) { mut v =>
+            let title = type_style(mut v, 38.0, FACE_HEAVY, TEXT)
+            v.text("title", "Library", title)
+            v.row("tabs", ui.Box { gap: 10.0 }) { mut v =>
+                let chip = v.style(ui.Style {
+                    font: ui.Font.sized(14.0, FACE_STRONG), color: .Some(rgb(TEXT)), bg: .Some(rgb(0x404043u32)),
+                    border: .Some(rgb(MUTED)), border_w: 1.0, corners: .Capsule, pad: ui.Insets.xy(16.0, 8.0),
+                })
+                v.text("saved", "Saved", chip)
+            }
+        }
+        if s.library.is_empty() {
+            let heading = type_style(mut v, 22.0, FACE_STRONG, TEXT)
+            let muted = type_style(mut v, 16.0, FACE_TEXT, MUTED)
+            v.col("empty", ui.Box { align: .Center, gap: 16.0, pad: ui.Insets.xy(0.0, 110.0) }) { mut v =>
+                icon(mut v, "i", ICON_LIBRARY, 34.0, SUBTLE)
+                v.text("h", "No saved titles", heading)
+                v.text("m", "Save titles from their details page to add them here.", muted)
+            }
+        } else {
+            let across = columns(width)
+            let rows = (s.library.len() + across - 1u64) / across
+            for r in 0..rows {
+                v.row_at("row", r, ui.Box { gap: POSTER_GAP, pad: ui.Insets.xy(14.0, 8.0) }) { mut v =>
+                    for i in r * across..std.num.min((r + 1u64) * across, s.library.len()) {
+                        poster_card(mut v, s, i, s.library[i], Msg.OpenLibraryItem(i))
+                    }
+                }
+            }
+        }
+        gap(mut v, "end", 40.0)
+    }
+}

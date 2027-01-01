@@ -1,0 +1,105 @@
+namespace nuvioapp
+
+// Settings: the side list and the General, Account and About pages. Add-ons can be switched
+// on and off; the other pages of the React app are not ported yet.
+
+const SIDE_W: f32 = 259.0
+
+fn side_item(mut v: ui.View<Msg>, s: State, ix: u64, label: str) {
+    let on = s.settings_tab == ix
+    let row = v.style(ui.Style {
+        bg: .Some(if on { rgb(0x2B2B2Bu32) } else { rgba(0x000000u32, 0.0) }),
+        hover_bg: .Some(rgb(0x262626u32)), radius: 12.0,
+    })
+    let text = type_style(mut v, 18.0, if on { FACE_STRONG } else { FACE_TEXT }, if on { TEXT } else { MUTED })
+    v.row_at("tab", ix, ui.Box { h: .Fixed { pt: 60.0 }, align: .Center, pad: ui.Insets.xy(22.0, 0.0), style: row }) { mut v =>
+        v.on_click(Msg.SettingsTab(ix))
+        v.text("t", label, text)
+    }
+}
+
+fn row(mut v: ui.View<Msg>, ix: u64, title: str, note: str) {
+    let head = type_style(mut v, 18.0, FACE_STRONG, TEXT)
+    let sub = type_style(mut v, 15.0, FACE_TEXT, MUTED)
+    v.col_at("line", ix, ui.Box { h: .Fixed { pt: 83.0 }, gap: 7.0, justify: .Center, pad: ui.Insets.xy(22.0, 0.0) }) { mut v =>
+        v.text("t", title, head)
+        v.text("n", note, sub)
+    }
+}
+
+fn section(mut v: ui.View<Msg>, key: str, label: str) {
+    let style = type_style(mut v, 14.0, FACE_HEAVY, MUTED)
+    v.text(key, label, style)
+}
+
+fn general_page(mut v: ui.View<Msg>, s: State) {
+    section(mut v, "general", "ADD-ONS")
+    let card = fill_style(mut v, rgb(SURFACE), 24.0)
+    v.col("addons", ui.Box { style: card }) { mut v =>
+        if s.addons.is_empty() { row(mut v, 0u64, "No add-ons", "Add-ons are installed from the React app for now.") }
+        for i in 0..s.addons.len() {
+            if i >= 8u64 { break }
+            v.row_at("addon", i, ui.Box { align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 22.0, bottom: 0.0 } }) { mut v =>
+                v.col("about", ui.Box { }) { mut v => row(mut v, i, s.addons[i].name, shorten(s.addons[i].description, 70u64)) }
+                let words = if s.addons[i].enabled { "On" } else { "Off" }
+                pill(mut v, "toggle", words, 90.0, s.addons[i].enabled, Msg.ToggleAddon(i))
+            }
+        }
+    }
+    section(mut v, "more", "NOT PORTED YET")
+    v.col("others", ui.Box { style: card }) { mut v =>
+        row(mut v, 0u64, "Layout", "Home, streams, collections, and detail pages")
+        row(mut v, 1u64, "Playback", "Player, subtitles, and auto-play")
+        row(mut v, 2u64, "Integrations", "Manage available integrations")
+    }
+}
+
+fn account_page(mut v: ui.View<Msg>, s: State) {
+    section(mut v, "account", "ACCOUNT")
+    let card = fill_style(mut v, rgb(SURFACE), 24.0)
+    v.col("card", ui.Box { style: card }) { mut v =>
+        let name = ""
+        for i in 0..s.profiles.len() {
+            if s.profiles[i].id == s.active_profile { name = s.profiles[i].name.clone() }
+        }
+        row(mut v, 0u64, "Profile", name)
+    }
+    pill(mut v, "switch", "Switch profile", 200.0, false, Msg.Go(.Profiles))
+}
+
+fn about_page(mut v: ui.View<Msg>, s: State) {
+    section(mut v, "about", "ABOUT")
+    let card = fill_style(mut v, rgb(SURFACE), 24.0)
+    v.col("card", ui.Box { style: card }) { mut v =>
+        row(mut v, 0u64, "Nuvio-Slop", "Version ${s.version}")
+        row(mut v, 1u64, "Screens", "Rebuilt in Blood; the engine is the same one.")
+    }
+}
+
+pub fn draw_settings(mut v: ui.View<Msg>, s: State) {
+    let width = v.vp().w
+    v.row("settings", ui.Box { h: .Fill }) { mut v =>
+        let side = fill_style(mut v, rgb(SURFACE), 0.0)
+        v.col("side", ui.Box { w: .Fixed { pt: SIDE_W }, h: .Fill, gap: 5.0, pad: ui.Insets { left: 13.0, top: 120.0, right: 13.0, bottom: 0.0 }, style: side }) { mut v =>
+            let title = type_style(mut v, 42.0, FACE_HEAVY, TEXT)
+            v.text("title", "Settings", title)
+            gap(mut v, "g", 22.0)
+            side_item(mut v, s, 0u64, "Account")
+            side_item(mut v, s, 1u64, "General")
+            side_item(mut v, s, 2u64, "About")
+        }
+        let pane = std.num.min(width - SIDE_W - 80.0, 777.0)
+        v.scroll("pane", ui.Box { h: .Fill }) { mut v =>
+            v.row("centre", ui.Box { justify: .Center }) { mut v =>
+                v.col("page", ui.Box { w: .Fixed { pt: pane }, gap: 18.0, pad: ui.Insets { left: 0.0, top: 122.0, right: 0.0, bottom: 40.0 } }) { mut v =>
+                    let heading = type_style(mut v, 30.0, FACE_HEAVY, TEXT)
+                    let names = ["Account", "General", "About"]
+                    v.text("heading", names[std.num.min(s.settings_tab, 2u64)], heading)
+                    if s.settings_tab == 0u64 { account_page(mut v, s) }
+                    else if s.settings_tab == 2u64 { about_page(mut v, s) }
+                    else { general_page(mut v, s) }
+                }
+            }
+        }
+    }
+}

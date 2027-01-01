@@ -1,0 +1,61 @@
+namespace nuvioapp
+
+// Profile chooser, and the screens before it (connecting, signed out).
+
+pub fn draw_connecting(mut v: ui.View<Msg>) {
+    let title = type_style(mut v, 26.0, FACE_HEAVY, TEXT)
+    v.col("connecting", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.text("t", "Nuvio-Slop", title)
+    }
+}
+
+pub fn draw_signed_out(mut v: ui.View<Msg>) {
+    let title = type_style(mut v, 26.0, FACE_HEAVY, TEXT)
+    let muted = type_style(mut v, 16.0, FACE_TEXT, MUTED)
+    v.col("signedout", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 20.0 }) { mut v =>
+        v.text("t", "Nuvio-Slop", title)
+        v.text("n", "Signing in with an account is not in this version yet.", muted)
+        pill(mut v, "guest", "Continue without an account", 300.0, true, Msg.Guest)
+    }
+}
+
+fn avatar(mut v: ui.View<Msg>, s: State, ix: u64) {
+    let color = s.profiles[ix].color
+    let circle = v.style(ui.Style {
+        bg: .Some(rgba(color, 0.14)), hover_bg: .Some(rgba(color, 0.3)),
+        border: .Some(rgba(color, 0.4)), border_w: 2.0, corners: .Circle,
+    })
+    let initial = type_style(mut v, 44.0, FACE_HEAVY, color)
+    let name = type_style(mut v, 18.0, FACE_STRONG, TEXT)
+    v.col_at("profile", ix, ui.Box { w: .Fixed { pt: 140.0 }, gap: 16.0, align: .Center }) { mut v =>
+        v.col("circle", ui.Box { w: .Fixed { pt: 108.0 }, h: .Fixed { pt: 108.0 }, align: .Center, justify: .Center, style: circle }) { mut v =>
+            v.on_click(Msg.PickProfile(s.profiles[ix].id))
+            let first = shorten(s.profiles[ix].name, 1u64)
+            let letter = if s.profiles[ix].name.len() > 0u64 { first_letter(s.profiles[ix].name) } else { first }
+            v.text("l", letter, initial)
+        }
+        v.text("name", s.profiles[ix].name, name)
+    }
+}
+
+pub fn first_letter(name: str) -> str {
+    for i in 1u64..name.len() {
+        if name.is_char_boundary(i) { return name[0u64..i].clone() }
+    }
+    name.clone()
+}
+
+pub fn draw_profiles(mut v: ui.View<Msg>, s: State) {
+    let brand = type_style(mut v, 24.0, FACE_HEAVY, TEXT)
+    let question = type_style(mut v, 36.0, FACE_HEAVY, TEXT)
+    v.col("chooser", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 46.0 }) { mut v =>
+        v.col("heading", ui.Box { align: .Center, gap: 40.0 }) { mut v =>
+            v.text("brand", "Nuvio-Slop", brand)
+            v.text("who", "Who's watching?", question)
+        }
+        v.row("people", ui.Box { w: .Hug, gap: 30.0 }) { mut v =>
+            for i in 0..s.profiles.len() { avatar(mut v, s, i) }
+        }
+        pill(mut v, "add", "Add Profile", 186.0, false, Msg.AddProfile)
+    }
+}

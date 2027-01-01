@@ -1,0 +1,60 @@
+namespace nuvioapp
+
+// Home: the big featured title, then the rows.
+
+fn hero(mut v: ui.View<Msg>, s: State) {
+    let width = v.vp().w
+    v.stack("hero", ui.Box { h: .Fixed { pt: HERO_H } }) { mut v =>
+        if s.hero_index >= s.hero.len() { return }
+        let item = s.hero_index
+        let _ = picture(mut v, s, "backdrop", s.hero[item].background, width, HERO_H, .Hero)
+        v.col("text", ui.Box { h: .Fill, justify: .End, gap: 10.0, pad: ui.Insets { left: PAGE_PAD, top: 0.0, right: PAGE_PAD, bottom: 44.0 } }) { mut v =>
+            let big = type_style(mut v, 48.0, FACE_HEAVY, TEXT)
+            let meta = type_style(mut v, 15.0, FACE_STRONG, SUBTLE)
+            let small = type_style(mut v, 14.0, FACE_TEXT, SUBTLE)
+            if !picture(mut v, s, "logo", s.hero[item].logo, LOGO_W, LOGO_H, .Fit) {
+                v.text("title", s.hero[item].name, big)
+            }
+            gap(mut v, "g1", 12.0)
+            v.text("genres", s.hero[item].genres, meta)
+            let facts = s.hero[item].release.clone()
+            if !s.hero[item].runtime.is_empty() { facts.push("   "); facts.push(s.hero[item].runtime) }
+            if !s.hero[item].rating.is_empty() { facts.push("   IMDb "); facts.push(s.hero[item].rating) }
+            v.text("facts", facts, small)
+            gap(mut v, "g2", 4.0)
+            paragraph(mut v, "about", s.hero[item].description, 88u64, 3u64, 17.0, TEXT)
+            gap(mut v, "g3", 16.0)
+            v.row("actions", ui.Box { align: .Center }) { mut v =>
+                pill(mut v, "view", "View Details", 146.0, true, Msg.OpenHero)
+                v.space()
+                v.row("dots", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    for i in 0..std.num.min(s.hero.len(), 8u64) {
+                        let dot = fill_style(mut v, if i == s.hero_index { rgb(TEXT) } else { rgba(TEXT, 0.6) }, 4.0)
+                        v.col_at("dot", i, ui.Box { w: .Fixed { pt: if i == s.hero_index { 35.0 } else { 8.0 } }, h: .Fixed { pt: 8.0 }, style: dot }) { mut v =>
+                            v.on_click(Msg.HeroStep(i))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_home(mut v: ui.View<Msg>, s: State) {
+    v.scroll("home", ui.Box { h: .Fill }) { mut v =>
+        if !s.hero.is_empty() { hero(mut v, s) }
+        else { gap(mut v, "top", 90.0) }
+        if s.shelves.is_empty() {
+            let muted = type_style(mut v, 16.0, FACE_TEXT, MUTED)
+            v.row("empty", ui.Box { justify: .Center, pad: ui.Insets.all(40.0) }) { mut v =>
+                let words = if s.home_loading { "Loading…" } else { "Nothing here yet. Add an add-on to fill Home." }
+                v.text("t", words, muted)
+            }
+        }
+        for i in 0..s.shelves.len() {
+            if i >= 4u64 { break }
+            rail(mut v, s, i, s.shelves[i], shelf_first(s.home_first, i), false)
+        }
+        gap(mut v, "end", 40.0)
+    }
+}

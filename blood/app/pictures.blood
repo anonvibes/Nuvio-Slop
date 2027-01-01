@@ -1,0 +1,193 @@
+namespace nuvioapp
+
+// Pictures: which ones the current screen wants, and turning downloaded bytes into pixels of
+// exactly the size they are drawn at (cropped to fill, corners rounded, shading baked in).
+
+@derive(Copy, Eq)
+pub enum Treatment {
+    /// Fill the box, cropping what sticks out.
+    Cover
+    /// Fill the box, darkened on the left and faded to the background at the bottom.
+    Hero
+    /// Fill the box, heavily darkened (behind a title page).
+    Backdrop
+    /// Keep the whole picture, no bigger than the box (title logos).
+    Fit
+}
+
+pub struct PictureJob {
+    key: str
+    url: str
+    /// Pixel size to produce.
+    w: u32
+    h: u32
+    radius: u32
+    treatment: Treatment
+    /// Size on screen, in points.
+    pt_w: f32
+    pt_h: f32
+}
+
+pub struct Decoded {
+    key: str
+    rgba: Vec<u8>
+    w: u32
+    h: u32
+    pt_w: f32
+    pt_h: f32
+}
+
+/// Pictures are made at this many pixels per point.
+pub const PIXEL_SCALE: f32 = 1.5
+
+pub fn image_key(url: str, w: f32, h: f32, treatment: Treatment) -> str {
+    let mode: u32 = match treatment { .Cover => 0u32, .Hero => 1u32, .Backdrop => 2u32, .Fit => 3u32 }
+    "$mode:${w.to_u64()}x${h.to_u64()}:$url"
+}
+
+fn want(mut jobs: Vec<PictureJob>, url: str, w: f32, h: f32, radius: f32, treatment: Treatment) {
+    if url.is_empty() || !url.starts_with("http") { return }
+    let scale = if treatment == .Hero || treatment == .Backdrop { 1.0f32 } else { PIXEL_SCALE }
+    jobs.push(PictureJob {
+        key: image_key(url, w, h, treatment),
+        url: url.clone(),
+        w: (w * scale).to_u64().to_u32(),
+        h: (h * scale).to_u64().to_u32(),
+        radius: (radius * scale).to_u64().to_u32(),
+        treatment,
+        pt_w: w,
+        pt_h: h,
+    })
+}
+
+fn want_row(mut jobs: Vec<PictureJob>, items: Vec<Media>, first: u64, count: u64) {
+    let last = std.num.min(items.len(), first + count)
+    for i in first..last { want(mut jobs, items[i].poster, POSTER_W, POSTER_H, POSTER_RADIUS, .Cover) }
+}
+
+/// Everything the screen being shown draws, for a window `width` by `height` points.
+pub fn wanted_pictures(s: State, width: f32, height: f32) -> Vec<PictureJob> {
+    let jobs: Vec<PictureJob> = []
+    let per_row = s.per_row + 1u64
+    if s.screen == .Home {
+        if s.hero_index < s.hero.len() {
+            want(mut jobs, s.hero[s.hero_index].background, width, HERO_H, 0.0, .Hero)
+            want(mut jobs, s.hero[s.hero_index].logo, LOGO_W, LOGO_H, 0.0, .Fit)
+        }
+        for i in 0..s.shelves.len() {
+            if i >= 4u64 { break }
+            want_row(mut jobs, s.shelves[i].items, shelf_first(s.home_first, i), per_row)
+        }
+    } else if s.screen == .Search {
+        for i in 0..s.results.len() {
+            if i >= 4u64 { break }
+            want_row(mut jobs, s.results[i].items, shelf_first(s.search_first, i), per_row)
+        }
+        if s.results.is_empty() {
+            for i in 0..s.shelves.len() {
+                if i >= 1u64 { break }
+                want_row(mut jobs, s.shelves[i].items, 0u64, per_row)
+            }
+        }
+    } else if s.screen == .Library {
+        want_row(mut jobs, s.library, 0u64, 36u64)
+    } else if s.screen == .Details {
+        if s.details.media is .Some(m) {
+            want(mut jobs, m.background, width, height, 0.0, .Backdrop)
+            want(mut jobs, m.logo, LOGO_W, LOGO_H, 0.0, .Fit)
+        }
+        let shown = 0u64
+        for i in 0..s.details.episodes.len() {
+            if s.details.episodes[i].season == s.season && shown < 30u64 {
+                want(mut jobs, s.details.episodes[i].thumbnail, EPISODE_W, EPISODE_H, 10.0, .Cover)
+                shown += 1u64
+            }
+        }
+    }
+    jobs
+}
+
+fn scale_channel(mut rgba: Vec<u8>, at: u64, keep: f32) {
+    // The page colour is black, so darkening is just scaling toward it.
+    rgba[at] = (rgba[at].to_u64().to_f32() * keep).to_u64().to_u8()
+    rgba[at + 1u64] = (rgba[at + 1u64].to_u64().to_f32() * keep).to_u64().to_u8()
+    rgba[at + 2u64] = (rgba[at + 2u64].to_u64().to_f32() * keep).to_u64().to_u8()
+}
+
+fn unit(value: f32) -> f32 {
+    if value < 0.0 { 0.0 } else if value > 1.0 { 1.0 } else { value }
+}
+
+/// Darkens the picture the way the React screens' gradients do.
+pub fn shade(mut rgba: Vec<u8>, w: u32, h: u32, treatment: Treatment) {
+    if treatment != .Hero && treatment != .Backdrop { return }
+    for y in 0..h.to_u64() {
+        let fy = y.to_f32() / h.to_u64().to_f32()
+        let fade = 1.0 - unit((fy - 0.6) / 0.4)
+        for x in 0..w.to_u64() {
+            let fx = x.to_f32() / w.to_u64().to_f32()
+            let keep = if treatment == .Backdrop { 0.32f32 } else {
+                fade * (0.1 + 0.9 * unit((fx - 0.08) / 0.55))
+            }
+            scale_channel(mut rgba, (y * w.to_u64() + x) * 4u64, keep)
+        }
+    }
+}
+
+/// Makes the corners transparent with a one-pixel soft edge.
+pub fn round_corners(mut rgba: Vec<u8>, w: u32, h: u32, radius: u32) {
+    if radius == 0u32 || radius * 2u32 > w || radius * 2u32 > h { return }
+    let r = radius.to_u64().to_f32()
+    for dy in 0..radius.to_u64() {
+        for dx in 0..radius.to_u64() {
+            let ex = r - dx.to_f32() - 0.5
+            let ey = r - dy.to_f32() - 0.5
+            let cover = unit(r + 0.5 - std.f32.sqrt(ex * ex + ey * ey))
+            if cover >= 1.0 { continue }
+            let right = w.to_u64() - 1u64 - dx
+            let bottom = h.to_u64() - 1u64 - dy
+            let corners = [dy * w.to_u64() + dx, dy * w.to_u64() + right, bottom * w.to_u64() + dx, bottom * w.to_u64() + right]
+            for at in corners {
+                let a = at * 4u64 + 3u64
+                rgba[a] = (rgba[a].to_u64().to_f32() * cover).to_u64().to_u8()
+            }
+        }
+    }
+}
+
+/// The largest size with the picture's shape that fits inside `w` by `h`.
+pub fn fit_size(src_w: u32, src_h: u32, w: u32, h: u32) -> (u32, u32) {
+    if src_w == 0u32 || src_h == 0u32 { return (1u32, 1u32) }
+    let scale = std.num.min(w.to_u64().to_f32() / src_w.to_u64().to_f32(), h.to_u64().to_f32() / src_h.to_u64().to_f32())
+    let out_w = (src_w.to_u64().to_f32() * scale).to_u64().to_u32()
+    let out_h = (src_h.to_u64().to_f32() * scale).to_u64().to_u32()
+    (std.num.max(out_w, 1u32), std.num.max(out_h, 1u32))
+}
+
+/// The smallest size with the picture's shape that covers `w` by `h`.
+pub fn cover_size(src_w: u32, src_h: u32, w: u32, h: u32) -> (u32, u32) {
+    if src_w == 0u32 || src_h == 0u32 { return (w, h) }
+    let scale = std.num.max(w.to_u64().to_f32() / src_w.to_u64().to_f32(), h.to_u64().to_f32() / src_h.to_u64().to_f32())
+    let out_w = (src_w.to_u64().to_f32() * scale + 0.999).to_u64().to_u32()
+    let out_h = (src_h.to_u64().to_f32() * scale + 0.999).to_u64().to_u32()
+    (std.num.max(out_w, w), std.num.max(out_h, h))
+}
+
+pub fn make_picture(bytes: [u8], job: PictureJob) -> Decoded fails { image.Error } {
+    let source = image.decode(bytes, image.Caps.default())?
+    let (out_w, out_h, pt_w, pt_h, rgba) = if job.treatment == .Fit {
+        let (w, h) = fit_size(source.w, source.h, job.w, job.h)
+        let small = image.resample(source, w, h, .Lanczos)?
+        let shrink = w.to_u64().to_f32() / job.w.to_u64().to_f32()
+        let shrink_h = h.to_u64().to_f32() / job.h.to_u64().to_f32()
+        (w, h, job.pt_w * shrink, job.pt_h * shrink_h, small.pixels.clone())
+    } else {
+        let (w, h) = cover_size(source.w, source.h, job.w, job.h)
+        let big = image.resample(source, w, h, .Bilinear)?
+        let cut = image.crop(big, image.Rect { x: (w - job.w) / 2u32, y: (h - job.h) / 2u32, w: job.w, h: job.h })?
+        (job.w, job.h, job.pt_w, job.pt_h, cut.pixels.clone())
+    }
+    shade(mut rgba, out_w, out_h, job.treatment)
+    round_corners(mut rgba, out_w, out_h, job.radius)
+    Decoded { key: job.key.clone(), rgba, w: out_w, h: out_h, pt_w, pt_h }
+}

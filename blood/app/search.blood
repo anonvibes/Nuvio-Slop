@@ -1,0 +1,33 @@
+namespace nuvioapp
+
+pub fn draw_search(mut v: ui.View<Msg>, s: State) {
+    let width = v.vp().w
+    v.scroll("search", ui.Box { h: .Fill }) { mut v =>
+        v.col("head", ui.Box { gap: 20.0, pad: ui.Insets { left: 16.0, top: 128.0, right: 16.0, bottom: 10.0 } }) { mut v =>
+            let title = type_style(mut v, 38.0, FACE_HEAVY, TEXT)
+            v.text("title", "Search", title)
+            let field = v.style(ui.Style {
+                font: ui.Font.sized(18.0, FACE_TEXT), color: .Some(rgb(TEXT)), bg: .Some(rgb(0x1C1C1Fu32)),
+                border: .Some(rgb(LINE)), border_w: 1.0, radius: 12.0, pad: ui.Insets.xy(16.0, 14.0),
+            })
+            v.field("query", "Search movies, shows", s.query, ui.FieldSpec {
+                w: .Fixed { pt: width - 32.0 }, h: .Fixed { pt: 56.0 }, style: field,
+            }, { move text => Msg.SearchText(move text) })
+        }
+        let muted = type_style(mut v, 16.0, FACE_TEXT, MUTED)
+        if !s.results.is_empty() {
+            for i in 0..s.results.len() {
+                if i >= 4u64 { break }
+                rail(mut v, s, i, s.results[i], shelf_first(s.search_first, i), true)
+            }
+        } else if s.search_loading {
+            v.row("wait", ui.Box { justify: .Center, pad: ui.Insets.all(40.0) }) { mut v => v.text("t", "Searching…", muted) }
+        } else if !s.query.is_empty() && !s.search_request.is_empty() {
+            v.row("none", ui.Box { justify: .Center, pad: ui.Insets.all(40.0) }) { mut v => v.text("t", "No results.", muted) }
+        } else if !s.shelves.is_empty() {
+            // Until the Discover filters are ported, show the first home row here.
+            rail(mut v, s, 0u64, s.shelves[0], 0u64, false)
+        }
+        gap(mut v, "end", 40.0)
+    }
+}

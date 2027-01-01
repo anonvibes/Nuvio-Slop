@@ -1,0 +1,52 @@
+# The screens in Blood
+
+`blood/app` is the native version of `desktop-ui/`, drawn with Blood's `ui` package (Direct3D).
+It talks to an engine over the same `/rpc` and `/events` protocol as the React screens.
+
+## Run it
+
+From `blood/`, with `BLOOD_CC` pointing at clang:
+
+    blood check app
+    blood test app --engine vm
+    blood build nuvioapp.main -o <out>/nuvioapp.exe
+
+    nuvioapp.exe --engine <path to nuvio-backend.exe> --data <empty folder>
+
+- `--data` keeps practice-mode data between runs. The app refuses to start if `NUVIO_ENGINE_REAL` is set.
+- Fonts: set `NUVIO_APP_FONTS` to `desktop-ui/public/fonts`.
+- One screen to a picture, off screen, then quit (1280x800, same size as the React references):
+  `--shot out.png --screen home|profiles|search|library|settings|details [--title movie/tt0095016] [--query matrix]`.
+  Exit code 1 means it saved the picture before the screen had finished loading.
+
+## Files
+
+| File | Holds |
+|---|---|
+| `main.blood` | start-up, the window loop, worker tasks, `--shot` |
+| `net.blood` | engine process, `/rpc`, `/events` WebSocket, picture downloads |
+| `model.blood` | reading the engine's JSON |
+| `state.blood` | `State`, `Msg`, `update`, what each reply and event does |
+| `theme.blood`, `widgets.blood` | colours, sizes, fonts; shared pieces (nav bar, cards, rails, buttons) |
+| `pictures.blood` | which pictures a screen needs; resizing, shading, round corners |
+| `screens.blood` | picks the screen to draw |
+| `profiles`, `home`, `search`, `library`, `details`, `settings` `.blood` | one screen each |
+
+## Add a screen
+
+1. Add a case to `Screen` and its data to `State` (`state.blood`).
+2. Read its JSON in `model.blood`. Handle its topic in `State.apply_topic`, its replies in `State.apply_reply`.
+3. Queue calls with `s.call(method, params)`; `main.blood` sends them.
+4. Write `draw_<name>(mut v, s)` in a new file and route it in `screens.blood`.
+5. Add the pictures it shows to `wanted_pictures`, or they will not be downloaded.
+6. Add a `--screen <name>` step to `steer` in `main.blood`, then compare the picture with the React screen.
+
+Look up the calls a screen makes in `desktop-ui/src/features/<screen>`. A screen often uses more than
+one: the title page needs `details.load` and then `details.extras` (running time, cast).
+
+## Things that bite
+
+- Text does not wrap or trim by itself: use `paragraph` and `shorten`.
+- `button_box` puts its label at the top; use `pill` or `round_button` to centre it.
+- A closure with typed parameters needs its return type: `{ (mut sh: ui.Window) -> () => ... }`.
+- A window cannot draw a picture until it is uploaded, on the drawing thread.

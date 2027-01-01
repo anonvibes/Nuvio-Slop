@@ -1,0 +1,233 @@
+namespace nuvioapp
+
+// Talking to the engine the way the Tauri shell does: start it, hand it a one-time token on
+// stdin, read the port it prints, then POST /rpc and listen on the /events WebSocket.
+// Every worker runs on its own thread and reports back through one inbox.
+
+pub enum Inbound {
+    Event { text: str }
+    Reply { id: str, method: str, text: str }
+    Picture { picture: Decoded }
+    PictureFailed { key: str }
+    Failed { message: str }
+}
+
+const READY: str = "NUVIO_BRIDGE_READY "
+
+fn hex_token() -> str needs { std.sys.Random } {
+    let out = ""
+    let digits = "0123456789abcdef"
+    let raw: Vec<u8> = try { std.sys.Random.bytes(24u64)? } catch { _ => [] }
+    for i in 0..raw.len() {
+        let hi = (raw[i] / 16u8).to_u64()
+        let lo = (raw[i] % 16u8).to_u64()
+        out.push(digits[hi..hi + 1u64])
+        out.push(digits[lo..lo + 1u64])
+    }
+    out
+}
+
+/// The port from the engine's ready line, if the whole line has arrived.
+pub fn ready_port(output: str) -> Option<u16> {
+    let lines = output.split("\n")
+    for i in 0..lines.len() {
+        if lines[i].starts_with(READY) {
+            let json = lines[i][READY.len()..lines[i].len()]
+            let parsed: Option<std.json.Value> = try std.json.Value.parse(json.trim())
+            let .Some(ready) = move parsed else { return .None }
+            let port = json_u64(ready, "port")
+            if port > 0u64 { return .Some(port.to_u16()) }
+        }
+    }
+    .None
+}
+
+/// The environment for the engine: ours, minus anything that would point it at real data.
+fn engine_env(data_dir: str) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        if name.starts_with("NUVIO_ENGINE_") { continue }
+        if name.starts_with("=") { continue }
+        out.push("$name=$value")
+    }
+    if !data_dir.is_empty() {
+        out.push("NUVIO_ENGINE_DATA_DIR=$data_dir")
+        out.push("NUVIO_ENGINE_CACHE_DIR=$data_dir-cache")
+    }
+    out
+}
+
+/// Starts a practice-mode engine. Returns the running child, its port and the token.
+fn start_engine(program: str, data_dir: str, log_path: str) -> (std.sys.IoChild, u16, str)
+    needs { std.sys.Process, std.sys.Env, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    let token = hex_token()
+    let command = std.sys.command(program)
+    command.env = .Some(engine_env(data_dir))
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .File { path: log_path.clone() }
+    let child = std.sys.spawn_io(command, options)?
+    errdefer std.sys.IoChild.abort(move child)
+    let line = std.bytes.Bytes.new()
+    line.push_str(token)
+    line.push_str("\n")
+    child.write_all(line.view_of())?
+    let seen = std.bytes.Bytes.new()
+    let started = std.sys.Clock.now()
+    let port: u16 = 0u16
+    while port == 0u16 {
+        if std.sys.Clock.now() - started > 30_000_000_000u64 { break }
+        let n = child.read_stdout_some(mut seen)?
+        if n == 0u64 { break }
+        let text: Option<str> = try std.text.from_utf8_slice(seen.view_of())
+        if text is .Some(t) { port = ready_port(t) ?? 0u16 }
+    }
+    (move child, port, token)
+}
+
+/// Empties the engine's output pipe without waiting, so the engine never blocks on a full one.
+fn drain_engine(mut child: std.sys.IoChild, mut waste: std.bytes.Bytes) {
+    waste.clear()
+    try { let _ = child.read_stdout_within(mut waste, 0u64)? } catch { std.sys.IoError { .. } => {} }
+}
+
+/// Sends everything the WebSocket client has queued.
+fn flush(fd: std.os.Fd, mut client: http.WsClient) needs { std.sys.Net } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(client.tx_view())
+    let sent = 0u64
+    while sent < out.len() {
+        let n = std.sys.Net.send_from(fd, out, sent)?
+        if n == 0u64 { break }
+        sent += n
+    }
+    client.consume_tx(sent)
+}
+
+fn random_into(mut into: Vec<u8>, n: u64) needs { std.sys.Random } {
+    let raw: Vec<u8> = try { std.sys.Random.bytes(n)? } catch { _ => [] }
+    for i in 0..raw.len() { into.push(raw[i]) }
+    while into.len() < n { into.push(0u8) }
+}
+
+/// Reads pushed events until the engine closes the connection. The engine is on this
+/// computer, so the socket is a plain one and the protocol comes from `http.WsClient`.
+fn listen_events(fd: std.os.Fd, port: u16, token: str, inbox: std.sync.Channel<Inbound>)
+    needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError, http.WsError } {
+    let config = http.WsClientConfig { max_frame_bytes: 64_000_000u64, max_message_bytes: 128_000_000u64 }
+    let raw: Vec<u8> = []
+    random_into(mut raw, 16u64)
+    let nonce: [u8; 16] = [0u8; 16]
+    for i in 0..16u64 { nonce[i] = raw[i] }
+    let bearer = "Bearer $token"
+    let client = http.WsClient.connect("127.0.0.1:$port", "/events", nonce, [("Authorization", bearer.clone())], .None, config)?
+    flush(fd, mut client)?
+    let buf = std.bytes.Bytes.new()
+    while true {
+        buf.clear()
+        if std.sys.Net.recv(fd, mut buf)? == 0u64 { break }
+        let events: Vec<http.WsEvent> = []
+        client.receive(buf.view_of(), mut events)?
+        let closed = false
+        for event in move events {
+            match move event {
+                .Message(message) => {
+                    if message is .Text(text) { let _ = inbox.send(Inbound.Event { text: text.clone() }) }
+                },
+                .Closed(_) => closed = true,
+                _ => {},
+            }
+        }
+        while client.has_pending_reply() {
+            let bytes: Vec<u8> = []
+            random_into(mut bytes, 4u64)
+            let mask: [u8; 4] = [bytes[0u64], bytes[1u64], bytes[2u64], bytes[3u64]]
+            if !client.encode_next_reply(mask) { break }
+        }
+        if closed { break }
+        flush(fd, mut client)?
+    }
+}
+
+fn events_worker(port: u16, token: str, inbox: std.sync.Channel<Inbound>) needs { std.sys.Net, std.sys.Random } {
+    let failure = ""
+    try {
+        let address = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(2130706433u32), port)
+        let fd = std.sys.Net.connect(address, .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        listen_events(fd, port, token, inbox)?
+    } catch {
+        std.sys.IoError { .. } => failure = "Lost the connection to the engine.",
+        http.WsError.BadUrl { .. } => failure = "The engine refused the event stream.",
+        _ => failure = "The engine sent a broken event.",
+    }
+    if !failure.is_empty() { let _ = inbox.send(Inbound.Failed { message: failure }) }
+}
+
+fn request_body(r: Request) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"id\":")
+    std.json.push_str(mut out, r.id)
+    out.push_str(",\"method\":")
+    std.json.push_str(mut out, r.method)
+    out.push_str(",\"params\":")
+    out.push_str(r.params)
+    if r.epoch > 0u64 {
+        out.push_str(",\"epoch\":")
+        out.push_u64(r.epoch)
+    }
+    out.push_str("}")
+    out.to_str() ?? ""
+}
+
+fn post_rpc(url: str, token: str, body: str) -> str needs { http.Client } fails { http.ClientError, http.InvalidHeader } {
+    let request = http.ClientRequest.post(url).with_bearer(token)?.with_json_body(body.clone())
+        .with_timeout(http.ClientTimeout { total_ms: 120_000u64, headers_ms: 120_000u64, idle_ms: 60_000u64 })
+    let reply = http.Client.execute(request)?
+    reply.text()?
+}
+
+fn rpc_worker(port: u16, token: str, requests: std.sync.Channel<Request>, inbox: std.sync.Channel<Inbound>)
+    needs { http.Client } {
+    let url = "http://127.0.0.1:$port/rpc"
+    while true {
+        let request = requests.recv() catch { _ => break }
+        let answer = ""
+        let failure = ""
+        try { answer = post_rpc(url, token, request_body(request))? } catch {
+            err => failure = "The engine did not answer ${request.method}."
+        }
+        if failure.is_empty() {
+            let _ = inbox.send(Inbound.Reply { id: request.id.clone(), method: request.method.clone(), text: answer })
+        } else {
+            let _ = inbox.send(Inbound.Failed { message: failure })
+        }
+    }
+}
+
+fn download(url: str) -> Vec<u8> needs { http.Client } fails { http.ClientError } {
+    let request = http.ClientRequest.get(url).with_max_response_bytes(20_000_000u64)
+    // Some poster hosts answer with a redirect to where the picture really is.
+    provide { http.Client.Redirects(http.RedirectConfig { max_redirects: 3u32 }) } {
+        let reply = http.Client.execute(request)?
+        reply.bytes().to_vec()
+    }
+}
+
+fn picture_worker(jobs: std.sync.Channel<PictureJob>, inbox: std.sync.Channel<Inbound>) needs { http.Client } {
+    while true {
+        let job = jobs.recv() catch { _ => break }
+        let made: Option<Decoded> = .None
+        try {
+            let bytes = download(job.url)?
+            made = .Some(make_picture(bytes.view_of(), job)?)
+        } catch {
+            http.ClientError.Request { .. } | http.ClientError.Response { .. } => {},
+            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {},
+        }
+        if move made is .Some(picture) {
+            let _ = inbox.send(Inbound.Picture { picture })
+        } else {
+            let _ = inbox.send(Inbound.PictureFailed { key: job.key.clone() })
+        }
+    }
+}

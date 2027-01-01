@@ -1,0 +1,133 @@
+namespace nuvioapp
+
+// One title: what it is, save it to the library, its cast and its episodes.
+
+/// The season numbers present, in order.
+pub fn seasons(episodes: Vec<Episode>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..episodes.len() {
+        if !out.contains(episodes[i].season) { out.push(episodes[i].season) }
+    }
+    out.sort()
+    out
+}
+
+fn cast_row(mut v: ui.View<Msg>, s: State) {
+    if s.cast.is_empty() { return }
+    let heading = type_style(mut v, 22.0, FACE_HEAVY, TEXT)
+    v.col("cast", ui.Box { gap: 14.0 }) { mut v =>
+        v.text("h", "Cast", heading)
+        v.row("people", ui.Box { gap: 22.0 }) { mut v =>
+            for i in 0..std.num.min(s.cast.len(), 8u64) {
+                v.col_at("person", i, ui.Box { w: .Fixed { pt: 112.0 }, gap: 10.0, align: .Center }) { mut v =>
+                    let circle = fill_style(mut v, rgb(0x1D1E22u32), 51.0)
+                    let initials = type_style(mut v, 17.0, FACE_HEAVY, SUBTLE)
+                    let name = type_style(mut v, 14.0, FACE_TEXT, TEXT)
+                    v.col("c", ui.Box { w: .Fixed { pt: 102.0 }, h: .Fixed { pt: 102.0 }, align: .Center, justify: .Center, style: circle }) { mut v =>
+                        v.text("i", initials_of(s.cast[i]), initials)
+                    }
+                    v.text("n", shorten(s.cast[i], 16u64), name)
+                }
+            }
+        }
+    }
+}
+
+pub fn initials_of(name: str) -> str {
+    let out = ""
+    let words = name.split(" ")
+    for i in 0..words.len() {
+        if !words[i].is_empty() && (i == 0u64 || i + 1u64 == words.len()) { out.push(first_letter(words[i])) }
+    }
+    out
+}
+
+fn episode_list(mut v: ui.View<Msg>, s: State) {
+    if s.details.episodes.is_empty() { return }
+    let heading = type_style(mut v, 22.0, FACE_HEAVY, TEXT)
+    v.col("episodes", ui.Box { gap: 14.0 }) { mut v =>
+        v.text("h", "Episodes", heading)
+        let numbers = seasons(s.details.episodes)
+        v.row("seasons", ui.Box { gap: 8.0 }) { mut v =>
+            for i in 0..std.num.min(numbers.len(), 16u64) {
+                let n = numbers[i]
+                let on = n == s.season
+                let style = v.style(ui.Style {
+                    font: ui.Font.aligned(14.0, FACE_STRONG, .Center), color: .Some(rgb(if on { ON_ACCENT } else { TEXT })),
+                    bg: .Some(if on { rgb(ACCENT) } else { rgba(0x333333u32, 0.8) }), corners: .Capsule,
+                })
+                let label = if n == 0u64 { "Extras" } else { "S$n" }
+                v.button_box("s$n", label, .Fixed { pt: if n == 0u64 { 74.0 } else { 56.0 } }, .Fixed { pt: 36.0 }, style, Msg.PickSeason(n))
+            }
+        }
+        let shown = 0u64
+        for i in 0..s.details.episodes.len() {
+            if s.details.episodes[i].season != s.season || shown >= 30u64 { continue }
+            shown += 1u64
+            v.row_at("episode", i, ui.Box { gap: 18.0, align: .Center }) { mut v =>
+                v.stack("thumb", ui.Box { w: .Fixed { pt: EPISODE_W }, h: .Fixed { pt: EPISODE_H } }) { mut v =>
+                    if !picture(mut v, s, "p", s.details.episodes[i].thumbnail, EPISODE_W, EPISODE_H, .Cover) {
+                        let blank = fill_style(mut v, rgb(SURFACE), 10.0)
+                        v.col("blank", ui.Box { h: .Fill, style: blank }) { mut v => }
+                    }
+                }
+                v.col("words", ui.Box { gap: 8.0 }) { mut v =>
+                    let title = type_style(mut v, 16.0, FACE_STRONG, TEXT)
+                    let number = s.details.episodes[i].episode
+                    v.text("t", "$number. ${s.details.episodes[i].title}", title)
+                    paragraph(mut v, "o", s.details.episodes[i].overview, 90u64, 3u64, 14.0, SUBTLE)
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_details(mut v: ui.View<Msg>, s: State) {
+    let size = v.vp()
+    v.stack("details", ui.Box { h: .Fill }) { mut v =>
+        if s.details.media is .Some(m) {
+            let _ = picture(mut v, s, "backdrop", m.background, size.w, size.h, .Backdrop)
+        }
+        v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+            v.col("body", ui.Box { gap: 20.0, pad: ui.Insets { left: 33.0, top: 150.0, right: 33.0, bottom: 60.0 } }) { mut v =>
+                match s.details.media {
+                    .None => {
+                        let muted = type_style(mut v, 16.0, FACE_TEXT, MUTED)
+                        let words = if s.details.loading { "Loading…" }
+                            else if s.details.error.is_empty() { "This title could not be loaded." }
+                            else { s.details.error.clone() }
+                        v.text("wait", words, muted)
+                    },
+                    .Some(m) => {
+                        let big = type_style(mut v, 44.0, FACE_HEAVY, TEXT)
+                        let facts_style = type_style(mut v, 17.0, FACE_STRONG, TEXT)
+                        let genre = type_style(mut v, 15.0, FACE_TEXT, SUBTLE)
+                        let gold = type_style(mut v, 15.0, FACE_STRONG, 0xF5C518u32)
+                        v.col("title", ui.Box { h: .Fixed { pt: 190.0 }, justify: .End }) { mut v =>
+                            if !picture(mut v, s, "logo", m.logo, LOGO_W, LOGO_H, .Fit) { v.text("name", m.name, big) }
+                        }
+                        let facts = m.release.clone()
+                        let runtime = if s.runtime.is_empty() { m.runtime.clone() } else { s.runtime.clone() }
+                        if !runtime.is_empty() { facts.push("   "); facts.push(runtime) }
+                        v.text("facts", facts, facts_style)
+                        if !m.rating.is_empty() { v.text("rating", "IMDb ${m.rating}", gold) }
+                        v.text("genres", m.genres, genre)
+                        paragraph(mut v, "about", m.description, 86u64, 6u64, 16.0, SUBTLE)
+                        v.row("actions", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+                            let saved = s.in_library(m.id)
+                            let words = if saved { "In Library" } else { "Add to Library" }
+                            pill(mut v, "save", words, 220.0, true, Msg.ToggleLibrary)
+                            let note = type_style(mut v, 14.0, FACE_TEXT, MUTED)
+                            v.text("noplay", "Playing is not in this version yet.", note)
+                        }
+                        cast_row(mut v, s)
+                        episode_list(mut v, s)
+                    },
+                }
+            }
+        }
+        v.row("backrow", ui.Box { pad: ui.Insets.all(24.0) }) { mut v =>
+            round_button(mut v, "back", ICON_BACK, 44.0, Msg.Back)
+        }
+    }
+}
