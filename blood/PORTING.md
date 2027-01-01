@@ -14,6 +14,6 @@ first line `namespace nuvio.<area>` (subfolders: `nuvio.<area>.<sub>`). Rust tes
 - Evidence is `blood check` clean and `blood test --engine vm` passing for your files. Commit only then.
 - No stubs that pretend to work, no skipped behaviour silently. What you leave out, list in `blood/status/<area>.md`.
 - Practice mode only: never real accounts, never real service calls in tests. No secrets in files.
-- Edit only your own files. One branch for everyone: `blood`. `git pull --rebase` then `git push`. Never push `main`.
+- Edit only your own files. Shared branch is `blood`: publish with `git pull --rebase origin blood - Edit only your own files. One branch for everyone: `blood`. `git pull --rebase` then `git push`. Never push `main`.- Edit only your own files. One branch for everyone: `blood`. `git pull --rebase` then `git push`. Never push `main`. git push origin HEAD:blood`. Commit and push small pieces often (every few files). Never push `main`.
 - Commit as anonvibes <anonvibes@users.noreply.github.com>.
 - Order: types and pure logic with their tests first, then services on top of `core/`, then bridge methods.
