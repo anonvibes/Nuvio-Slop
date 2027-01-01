@@ -1,0 +1,8 @@
+namespace nuvio.bridge
+
+test "a connection asked to close stays until its queued call is answered" {
+    assert !close_due(true, true, 0u64)
+    assert !close_due(true, false, 10u64)
+    assert close_due(true, false, 0u64)
+    assert !close_due(false, false, 0u64)
+}

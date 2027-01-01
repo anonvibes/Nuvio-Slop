@@ -131,7 +131,7 @@ struct Conn {
     socket: bool
     /// A request is with a worker; the next one waits.
     busy: bool
-    /// Close once the outbox is sent.
+    /// Close once the reply is sent.
     closing: bool
     writable_watched: bool
 }
@@ -305,10 +305,14 @@ fn hang_up(app: nuvio.App, mut poll: std.sys.Poller, move c: Conn) needs { std.s
     std.sys.Net.close_quiet(move fd)
 }
 
+/// Whether a connection asked to close has nothing left to wait for: a call still with a worker keeps
+/// it open until the reply is out.
+fn close_due(closing: bool, busy: bool, unsent: u64) -> bool { closing && !busy && unsent == 0 }
+
 /// Flushes a connection and keeps or closes it.
 fn settle(app: nuvio.App, mut s: Server, mut poll: std.sys.Poller, move c: Conn, dead: bool)
     needs { std.sys.Net, std.sys.Poll } {
-    let keep = !dead && write_some(mut c) && !(c.closing && c.outbox.len() == 0)
+    let keep = !dead && write_some(mut c) && !close_due(c.closing, c.busy, c.outbox.len())
     if !keep {
         hang_up(app, mut poll, move c)
         return
