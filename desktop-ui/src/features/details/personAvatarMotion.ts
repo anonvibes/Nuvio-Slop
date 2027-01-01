@@ -41,7 +41,8 @@ export function returnPersonAvatar(node: HTMLElement | null, key: string | undef
     document.documentElement.removeAttribute('data-person-avatar-returning');
   };
   cancelReturn = cleanup;
-  const deadline = performance.now() + 2000;
+  // A picture with nowhere to land goes at once rather than hanging over the page.
+  const deadline = performance.now() + 350;
   let previous: DOMRect | null = null, stable = 0;
   let restoredRail = false;
   const findTarget = () => {
@@ -51,15 +52,19 @@ export function returnPersonAvatar(node: HTMLElement | null, key: string | undef
       const rail = target.closest<HTMLElement>('.details-extras-people');
       if (rail && railScrollLeft != null) rail.scrollLeft = railScrollLeft;
       restoredRail = true;
+      // Finish the page's entrance movement, so the landing spot is still from the start.
+      for (let element: HTMLElement | null = target; element; element = element.parentElement) {
+        element.getAnimations?.().forEach((entrance) => { try { entrance.finish(); } catch { /* Endless animations cannot finish. */ } });
+      }
     }
     const bounds = target?.getBoundingClientRect();
     if (bounds && bounds.width > 0 && bounds.height > 0 && bounds.bottom > 0 && bounds.top < window.innerHeight) {
       stable = previous && Math.max(Math.abs(previous.left - bounds.left), Math.abs(previous.top - bounds.top), Math.abs(previous.width - bounds.width), Math.abs(previous.height - bounds.height)) < .25 ? stable + 1 : 0;
       previous = bounds;
-      if (stable >= 3) {
+      if (stable >= 2) {
         const dx = bounds.left - start.left, dy = bounds.top - start.top;
         const sx = bounds.width / start.width, sy = bounds.height / start.height;
-        const omega = Math.sqrt(200), duration = 650;
+        const omega = 24, duration = 360;
         const frames = Array.from({ length: 40 }, (_, index) => {
           const offset = index / 39, t = offset * duration / 1000;
           const progress = index === 39 ? 1 : 1 - (1 + omega * t) * Math.exp(-omega * t);

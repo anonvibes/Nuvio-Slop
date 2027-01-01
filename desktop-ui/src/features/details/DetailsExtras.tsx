@@ -52,6 +52,8 @@ type MetadataSettings = {
 const sectionStyle = { marginTop: 28 } as const;
 const headingStyle = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 12 } as const;
 
+const recentExtras = new Map<string, ExtrasMeta>();
+
 export function DetailsExtras({ type, id, primaryAction, onMetaLoaded }: { type: string; id: string; primaryAction?: DetailsPrimaryAction | null; onMetaLoaded?: (meta: ExtrasMeta) => void }) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -79,9 +81,12 @@ export function DetailsExtras({ type, id, primaryAction, onMetaLoaded }: { type:
   const depthStyle = appearance?.cardDepth ? depthVars(appearance.cardDepth) : undefined;
   const progressUpdates = useFeatureSnapshot('homeExtras');
   const loadGeneration = useRef(0);
-  const [meta, setMeta] = useState<ExtrasMeta | null>(null);
+  // Back from an actor: the cast must be there at once for the picture to land on.
+  const returnedMeta = () => document.documentElement.hasAttribute('data-person-avatar-returning') ? recentExtras.get(`${profileId}:${type}:${id}`) ?? null : null;
+  const [meta, setMeta] = useState<ExtrasMeta | null>(returnedMeta);
   const [watched, setWatched] = useState<WatchedSnapshot | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !meta);
+  useEffect(() => { if (meta && meta.id === id && meta.type === type) recentExtras.set(`${profileId}:${type}:${id}`, meta); }, [meta]);
   const [mutationBusy, setMutationBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [trailerError, setTrailerError] = useState<string | null>(null);
@@ -110,8 +115,9 @@ export function DetailsExtras({ type, id, primaryAction, onMetaLoaded }: { type:
     const titleChanged = loadedTitle.current !== titleKey;
     loadedTitle.current = titleKey;
     if (titleChanged) {
-      setLoading(true);
-      setMeta(null);
+      const returned = returnedMeta();
+      setLoading(!returned);
+      setMeta(returned);
       setWatched(null);
       setSkeletonSections(new Set());
     }

@@ -19,3 +19,6 @@
 .series-episode-download.failed{color:#ff8a8a}
 .horizontal-style .series-episode-download{position:absolute;right:14px;bottom:14px;margin:0;background:#000000a0}
 .horizontal-style .series-episode-card:has(.series-episode-download) .series-episode-copy{padding-right:68px}
+
+/* Card depth also draws on ::after (a sheen over the top 22%). Keep both, or the bottom shading is squeezed into the top. */
+.horizontal-style .has-card-depth .series-episode-art.depth-frame::after{height:100%;border-radius:inherit;background:linear-gradient(180deg,var(--depth-sheen,#ffffff0b),transparent 22%),linear-gradient(180deg,transparent 40%,#0003 58%,#000b 100%)}

@@ -9,6 +9,7 @@ import { HomeActionDialog } from '../features/home/HomeActionDialog';
 import { PosterHoverPreview, HOVER_PREVIEW_CLOSE_DELAY_MS } from './PosterHoverPreview';
 import { rectOf, type SourceRect } from './sourceLift';
 import { PosterLoadingCard } from './PosterLoadingCard';
+import { rememberTitle } from '../features/details/titleHints';
 import './poster.css';
 import './uniformPosters.css';
 import '../theme/cardDepth.css';
@@ -50,6 +51,7 @@ function rememberResolvedPoster(key: string, url: string) {
 export const Poster = memo(function Poster({ item, compact = false, onClick, showRating = true, onRemoveAction, watched: forceWatched = false, onVisible }: { item: Media; compact?: boolean; onClick?: () => void; showRating?: boolean; onRemoveAction?: (item: Media, operation: () => Promise<unknown>) => void; /** Lists of watched titles (Library > Watched) tick every card, series included. */ watched?: boolean; /** Called when the card scrolls into view (clipped by its rail or the page), e.g. to fetch missing artwork. */ onVisible?: (item: Media) => void }) {
   const navigate = useNavigate();
   const { pathname } = useLocation();
+  rememberTitle(item.type, item.id, { name: item.name, logo: item.logo, background: item.background });
   const appearance = useFeatureSnapshot<AppearanceSnapshot>('appearance');
   // Data Saver stops trailers playing on their own, including hover previews.
   const dataSaverOn = useDataSaverEnabled();

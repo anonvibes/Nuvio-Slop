@@ -55,3 +55,21 @@ it('skips motion for reduced-motion preferences and elements without measurable 
   expect(animatePersonAvatar(node, { x: 0, y: 0, width: 83, height: 83 })).toBeNull();
   expect(node.animate).not.toHaveBeenCalled();
 });
+
+it('drops the flying picture quickly when there is nowhere to land', () => {
+  const callbacks: FrameRequestCallback[] = [];
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { callbacks.push(callback); return callbacks.length; });
+  vi.stubGlobal('cancelAnimationFrame', vi.fn());
+  let now = 1000;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  const source = document.createElement('div');
+  source.className = 'person-avatar';
+  document.body.appendChild(source);
+  vi.spyOn(source, 'getBoundingClientRect').mockReturnValue({ left: 40, top: 100, width: 148, height: 148 } as DOMRect);
+  source.animate = vi.fn();
+  returnPersonAvatar(source, 'missing', () => source.remove());
+  now += 400;
+  callbacks.shift()?.(now);
+  expect(document.querySelector('[aria-hidden="true"].person-avatar')).toBeNull();
+  expect(isReturningPersonAvatar('missing')).toBe(false);
+});
