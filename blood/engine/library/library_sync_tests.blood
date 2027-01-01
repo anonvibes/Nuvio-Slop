@@ -1,0 +1,36 @@
+namespace nuvio.library
+
+fn pushed_round_trip(item: LibraryItem) -> Option<LibraryItem> {
+    let text = std.json.encode(item.to_sync_item())
+    let back: Option<LibrarySyncItem> = try std.json.decode<LibrarySyncItem>(text)
+    match back {
+        .Some(s) => .Some(s.to_library_item()),
+        .None => .None,
+    }
+}
+
+test "a pushed item keeps its logo and rating" {
+    let item = LibraryItem {
+        id: "tt123", type_: "movie", name: "Title", saved_at_epoch_ms: 1,
+        logo: .Some("https://example.com/logo.png"), imdb_rating: .Some("8.1"),
+    }
+    let sent = std.json.encode(item.to_sync_item())
+    assert sent.starts_with(r#"{"content_id":"tt123","content_type":"movie","name":"Title","poster":null,"poster_shape":"POSTER","#)
+    assert sent.contains(r#""imdb_rating":8.1,"#)
+    assert pushed_round_trip(item) == .Some(item.clone())
+}
+
+test "older rows without logos still decode" {
+    let row: Option<LibrarySyncItem> = try std.json.decode<LibrarySyncItem>(r#"{"content_id":"tt123","content_type":"movie"}"#)
+    assert row is .Some(r) && r.to_library_item().logo == .None && r.poster_shape == "POSTER"
+    let change: Option<LibraryDeltaSyncItem> = try std.json.decode<LibraryDeltaSyncItem>(
+        r#"{"event_id":1,"operation":"upsert","content_id":"tt123","content_type":"movie","logo":null}"#)
+    assert change is .Some(c) && c.to_delta_event().item.id == "tt123"
+}
+
+test "list titles follow the content type" {
+    assert to_library_display_title("movie") == "Movie"
+    assert to_library_display_title("anime-series") == "Anime Series"
+    assert to_library_display_title("tv") == "Tv"
+    assert to_library_display_title("") == "Other"
+}

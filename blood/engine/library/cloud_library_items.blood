@@ -1,0 +1,387 @@
+namespace nuvio.library
+
+// The mapping and lookup rules of engine-rs/src/library/cloud_library_repository.rs. The provider
+// calls and the repository are not ported (blood/status/library.md).
+
+// `value` trimmed, or nothing when blank.
+fn trimmed_text(value: Option<str>) -> Option<str> {
+    if value is .Some(v) {
+        let t = nuvio.content.uni_trim(v)
+        if !t.is_empty() {
+            return .Some(move t)
+        }
+    }
+    .None
+}
+
+fn first_of<T: std.Clone>(a: Option<T>, b: Option<T>) -> Option<T> {
+    match a {
+        .Some(v) => .Some(v.clone()),
+        .None => b.clone(),
+    }
+}
+
+// An id the service sends as text or as a number.
+fn scalar_id(value: Option<std.json.Value>) -> Option<str> {
+    if value is .Some(v) {
+        return trimmed_text(nuvio.content.content(v))
+    }
+    .None
+}
+
+pub fn path_basename(path: str) -> str {
+    let slashed = path.split("/")
+    let last = slashed[slashed.len() - 1].split("\\")
+    last[last.len() - 1].clone()
+}
+
+// The text before the last dot, or nothing when there is no dot.
+fn stem_of(value: str) -> Option<str> {
+    let parts = value.split(".")
+    if parts.len() < 2 {
+        return .None
+    }
+    let extension = parts[parts.len() - 1]
+    .Some(value[0..value.len() - extension.len() - 1].clone())
+}
+
+fn normalize_display_name(value: str) -> str {
+    // Without a dot the whole trimmed path is used, not the basename.
+    let full = nuvio.content.uni_trim(value)
+    let stem = stem_of(path_basename(full)) ?? full.clone()
+    let lower = std.text.lower(stem)
+    let out = ""
+    let gap = false
+    let at: u64 = 0
+    for c in lower.chars() {
+        let u: u32 = c
+        let width: u64 = if u < 128 { 1 } else if u < 2048 { 2 } else if u < 65536 { 3 } else { 4 }
+        if (u >= 97 && u <= 122) || (u >= 48 && u <= 57) {
+            if gap && !out.is_empty() {
+                out.push(" ")
+            }
+            gap = false
+            out.push(lower[at..at + width])
+        } else {
+            gap = true
+        }
+        at += width
+    }
+    out
+}
+
+fn same_display_name(value: str, other: Option<str>) -> bool {
+    let normalized = normalize_display_name(value)
+    if normalized.is_empty() {
+        return false
+    }
+    match other {
+        .Some(o) => normalize_display_name(o) == normalized,
+        .None => false,
+    }
+}
+
+fn is_usable_cloud_file_name(name: str, parent: Option<str>, path_name: Option<str>) -> bool {
+    if nuvio.content.uni_trim(name).is_empty() || same_display_name(name, parent) {
+        return false
+    }
+    let path_stem: Option<str> = match path_name {
+        .Some(p) => .Some(stem_of(p) ?? p.clone()),
+        .None => .None,
+    }
+    !(!name.contains(".") && same_display_name(name, path_stem))
+}
+
+fn basename_if_any(path: str) -> Option<str> {
+    let base = path_basename(path)
+    if nuvio.content.uni_trim(base).is_empty() { .None } else { .Some(move base) }
+}
+
+fn best_cloud_file_name(dto: nuvio.debrid.TorboxCloudFileDto, parent_name: Option<str>) -> Option<str> {
+    let raw = trimmed_text(dto.name)
+    let short = trimmed_text(dto.short_name)
+    let absolute = trimmed_text(dto.absolute_path)
+    let path_name: Option<str> = match absolute {
+        .Some(a) => basename_if_any(a),
+        .None => .None,
+    }
+    let parent = trimmed_text(parent_name)
+    let raw_is_path = match raw {
+        .Some(r) => r.contains("/") || r.contains("\\"),
+        .None => false,
+    }
+    let raw_basename: Option<str> = match raw {
+        .Some(r) => if raw_is_path { basename_if_any(r) } else { .None },
+        .None => .None,
+    }
+    let plain_raw: Option<str> = if raw_is_path { .None } else { raw.clone() }
+    let candidates = [short, raw_basename, plain_raw, path_name.clone(), raw, absolute]
+    for c in candidates {
+        if c is .Some(name) && is_usable_cloud_file_name(name, parent, path_name) {
+            return .Some(name.clone())
+        }
+    }
+    for c in candidates {
+        if trimmed_text(c) is .Some(name) {
+            return .Some(name.clone())
+        }
+    }
+    .None
+}
+
+fn is_playable_cloud_file(name: str, mime_type: Option<str>) -> bool {
+    if mime_type is .Some(m) && std.text.lower(m).starts_with("video/") {
+        return true
+    }
+    let parts = name.split(".")
+    if parts.len() < 2 {
+        return false
+    }
+    let extension = std.text.lower(parts[parts.len() - 1])
+    let playable: Vec<str> = [
+        "3g2", "3gp", "avi", "divx", "flv", "m2ts", "m4v", "mkv", "mov", "mp4", "mpeg", "mpg", "mts", "ogm",
+        "ogv", "ts", "webm", "wmv",
+    ]
+    playable.contains(extension)
+}
+
+pub fn torbox_file(dto: nuvio.debrid.TorboxCloudFileDto, parent_name: Option<str>) -> Option<CloudLibraryFile> {
+    let .Some(name) = best_cloud_file_name(dto, parent_name) else {
+        return .None
+    }
+    let file_id = scalar_id(dto.id)
+    let mime = first_of(trimmed_text(dto.mime_type), trimmed_text(dto.mime_type_alt))
+    let playable = file_id.is_some() && is_playable_cloud_file(name, mime)
+    .Some(.{ id: file_id, name: name.clone(), size_bytes: dto.size, mime_type: mime, playable })
+}
+
+// The total of the known sizes, or nothing when no size is known.
+fn total_size(files: [CloudLibraryFile]) -> Option<i64> {
+    let total: Option<i64> = .None
+    for f in files {
+        if f.size_bytes is .Some(s) {
+            total = .Some((total ?? 0i64) + s)
+        }
+    }
+    total
+}
+
+// A value above 1 is a percentage.
+fn cloud_progress(value: f64) -> f32 {
+    let normalized = (if value > 1.0 { value / 100.0 } else { value }).to_f32()
+    if normalized < 0.0f32 {
+        0.0f32
+    } else if normalized > 1.0f32 {
+        1.0f32
+    } else {
+        normalized
+    }
+}
+
+pub fn torbox_item(
+    dto: nuvio.debrid.TorboxCloudItemDto,
+    provider_id: str,
+    provider_name: str,
+    item_type: CloudLibraryItemType,
+) -> Option<CloudLibraryItem> {
+    let .Some(item_id) = first_of(scalar_id(dto.id), trimmed_text(dto.hash)) else {
+        return .None
+    }
+    let name = trimmed_text(dto.name) ?? item_id.clone()
+    let files: Vec<CloudLibraryFile> = []
+    if dto.files is .Some(list) {
+        for f in list {
+            if torbox_file(f, .Some(name.clone())) is .Some(file) {
+                files.push(file.clone())
+            }
+        }
+    }
+    let size = first_of(first_of(dto.size, dto.total_size), total_size(files))
+    let progress: Option<f32> = match first_of(dto.progress, dto.download_progress) {
+        .Some(p) => .Some(cloud_progress(p)),
+        .None => .None,
+    }
+    .Some(.{
+        provider_id: provider_id.clone(),
+        provider_name: provider_name.clone(),
+        id: item_id.clone(),
+        item_type,
+        status: first_of(first_of(trimmed_text(dto.status), trimmed_text(dto.download_state)), trimmed_text(dto.state)),
+        size_bytes: size,
+        progress_fraction: progress,
+        files,
+        name,
+    })
+}
+
+// ---- Premiumize ----
+
+priv struct PremiumizeEntry {
+    item_id: str,
+    item_name: str,
+    file: CloudLibraryFile,
+}
+
+priv fn premiumize_file(dto: nuvio.debrid.PremiumizeCloudFileDto) -> Option<PremiumizeEntry> {
+    let segments: Vec<str> = []
+    let path: Option<str> = match trimmed_text(dto.path) {
+        .Some(p) => {
+            let inner = p.clone()
+            while inner.starts_with("/") {
+                inner = inner[1..inner.len()].clone()
+            }
+            while inner.ends_with("/") {
+                inner = inner[0..inner.len() - 1].clone()
+            }
+            if nuvio.content.uni_trim(inner).is_empty() { .None } else { .Some(move inner) }
+        }
+        .None => .None,
+    }
+    let path_name: Option<str> = match path {
+        .Some(p) => {
+            let parts = p.split("/")
+            for part in parts {
+                let s = nuvio.content.uni_trim(part)
+                if !s.is_empty() {
+                    segments.push(move s)
+                }
+            }
+            basename_if_any(p)
+        }
+        .None => .None,
+    }
+    let .Some(file_name) = first_of(trimmed_text(dto.name), path_name) else {
+        return .None
+    }
+    let file_id = trimmed_text(dto.id)
+    let playable = is_playable_cloud_file(file_name, dto.mime_type)
+    let root = segments.len() <= 1
+    let item_name = if root { file_name.clone() } else { segments[0].clone() }
+    let item_id = if root {
+        let key = first_of(file_id.clone(), path.clone()) ?? file_name.clone()
+        "file:$key"
+    } else {
+        "folder:${segments[0]}"
+    }
+    let link: Option<str> = match dto.link {
+        .Some(l) => if playable && !nuvio.content.uni_trim(l).is_empty() { .Some(l.clone()) } else { .None },
+        .None => .None,
+    }
+    .Some(PremiumizeEntry {
+        item_id,
+        item_name,
+        file: CloudLibraryFile {
+            id: file_id,
+            name: file_name.clone(),
+            size_bytes: dto.size,
+            mime_type: dto.mime_type.clone(),
+            playable,
+            playback_url: link,
+        },
+    })
+}
+
+// Playable files first, then by name; equal ones keep their order.
+priv fn sorted_cloud_files(files: [CloudLibraryFile]) -> Vec<CloudLibraryFile> {
+    let order: Vec<u64> = []
+    for i in 0..files.len() {
+        order.push(i)
+    }
+    order.sort_by { a, b =>
+        let rank_a: i32 = if files[a].playable { 0 } else { 1 }
+        let rank_b: i32 = if files[b].playable { 0 } else { 1 }
+        rank_a.cmp(rank_b)
+            .then(std.text.lower(files[a].name).cmp(std.text.lower(files[b].name)))
+            .then(a.cmp(b))
+    }
+    let out: Vec<CloudLibraryFile> = []
+    for i in order {
+        out.push(files[i].clone())
+    }
+    out
+}
+
+// One item per top-level folder; a file at the root stands alone. Items are sorted by name.
+pub fn premiumize_cloud_items_from_files(
+    files: [nuvio.debrid.PremiumizeCloudFileDto],
+    provider_id: str,
+    provider_name: str,
+) -> Vec<CloudLibraryItem> {
+    // In first-seen order.
+    let groups: Vec<CloudLibraryItem> = []
+    let index: Map<str, u64> = Map.new()
+    for dto in files {
+        let .Some(entry) = premiumize_file(dto) else {
+            continue
+        }
+        let at: u64 = match index.lookup(entry.item_id) {
+            .Some(i) => i,
+            .None => {
+                index.insert(entry.item_id.clone(), groups.len())
+                groups.push(CloudLibraryItem {
+                    provider_id: provider_id.clone(),
+                    provider_name: provider_name.clone(),
+                    id: entry.item_id.clone(),
+                    item_type: .File,
+                    name: entry.item_name.clone(),
+                    status: .Some("Ready"),
+                })
+                groups.len() - 1
+            }
+        }
+        let group = groups[at].clone()
+        group.files.push(entry.file.clone())
+        groups[at] = group
+    }
+    let order: Vec<u64> = []
+    for i in 0..groups.len() {
+        order.push(i)
+    }
+    order.sort_by { a, b => std.text.lower(groups[a].name).cmp(std.text.lower(groups[b].name)).then(a.cmp(b)) }
+    let out: Vec<CloudLibraryItem> = []
+    for i in order {
+        let item = groups[i].clone()
+        item.files = sorted_cloud_files(item.files)
+        item.size_bytes = total_size(item.files)
+        out.push(move item)
+    }
+    out
+}
+
+// ---- lookup ----
+
+// `items` are all the cloud items. Falls back to the only playable file of the only matching item.
+pub fn find_playback_target_for_progress(
+    items: [CloudLibraryItem],
+    content_id: str,
+    video_id: str,
+) -> Option<CloudLibraryPlaybackTarget> {
+    let content = nuvio.content.uni_trim(content_id)
+    let video = nuvio.content.uni_trim(video_id)
+    if content.is_empty() {
+        return .None
+    }
+    let matching: Vec<CloudLibraryItem> = []
+    for item in items {
+        if item.stable_key() == content {
+            matching.push(item.clone())
+        }
+    }
+    for item in matching {
+        let files = item.playable_files()
+        for file in files {
+            if item.playback_video_id(file) == video {
+                return .Some(.{ item: item.clone(), file: file.clone() })
+            }
+        }
+    }
+    if matching.len() != 1 {
+        return .None
+    }
+    let only = matching[0].clone()
+    let files = only.playable_files()
+    if files.len() != 1 {
+        return .None
+    }
+    .Some(.{ item: only, file: files[0].clone() })
+}

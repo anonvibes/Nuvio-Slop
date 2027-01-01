@@ -1,0 +1,68 @@
+namespace nuvio.library
+
+fn torbox_items_of(json: str) -> Option<CloudLibraryItem> {
+    let dto: Option<nuvio.debrid.TorboxCloudItemDto> = try std.json.decode<nuvio.debrid.TorboxCloudItemDto>(json)
+    match dto {
+        .Some(d) => torbox_item(d, "torbox", "Torbox", .Torrent),
+        .None => .None,
+    }
+}
+
+fn premiumize_items_of(json: str) -> Vec<CloudLibraryItem> {
+    let files: Option<Vec<nuvio.debrid.PremiumizeCloudFileDto>> =
+        try std.json.decode<Vec<nuvio.debrid.PremiumizeCloudFileDto>>(json)
+    premiumize_cloud_items_from_files(files ?? [], "premiumize", "Premiumize")
+}
+
+fn file_names(files: [CloudLibraryFile]) -> str {
+    let out = ""
+    for f in files {
+        out.push(f.name)
+        out.push("|")
+    }
+    out
+}
+
+test "a torrent maps its status, progress, size and playable files" {
+    let item = torbox_items_of(r#"{"id":42,"name":"Movie Pack","status":"completed","progress":75.0,"size":1024,"files":[{"id":8,"name":"movie.mkv","mimetype":"video/x-matroska","size":512}]}"#)
+    assert item is .Some(i) && i.id == "42" && i.status == .Some("completed")
+    assert item is .Some(i) && i.progress_fraction == .Some(0.75f32) && i.size_bytes == .Some(1024)
+    assert item is .Some(i) && i.files[0].id == .Some("8") && i.files[0].playable
+}
+
+test "a missing id falls back to the hash and a name to the path" {
+    let item = torbox_items_of(r#"{"hash":"abc123","files":[{"id":"file-1","absolute_path":"/downloads/show.mp4","size":256}]}"#)
+    assert item is .Some(i) && i.id == "abc123" && i.name == "abc123" && file_names(i.files) == "show.mp4|"
+    assert torbox_items_of(r#"{"name":"No ID"}"#).is_none()
+}
+
+test "a file name that repeats the pack name is replaced by the path's" {
+    let item = torbox_items_of(r#"{"id":44,"name":"The Rookie S01","files":[{"id":1,"name":"The Rookie S01","absolute_path":"/The Rookie S01/The.Rookie.S01E01.mkv","mimetype":"video/x-matroska"},{"id":2,"short_name":"The Rookie S01","absolute_path":"/The Rookie S01/The.Rookie.S01E02.mkv","mimetype":"video/x-matroska"}]}"#)
+    assert item is .Some(i) && file_names(i.playable_files()) == "The.Rookie.S01E01.mkv|The.Rookie.S01E02.mkv|"
+}
+
+test "files without an id or a video type are kept but not playable" {
+    let item = torbox_items_of(r#"{"id":9,"name":"Mixed","files":[{"id":1,"name":"readme.txt","mimetype":"text/plain"},{"name":"missing-id.mkv","mimetype":"video/x-matroska"}]}"#)
+    assert item is .Some(i) && i.files.len() == 2 && i.playable_files().is_empty()
+}
+
+test "nested files group by their top folder and root files stand alone" {
+    let items = premiumize_items_of(r#"[{"id":"e01","name":"Show.S01E01.mkv","path":"Show/Season 01/Show.S01E01.mkv","size":1000,"link":"https://pm/e01"},{"id":"e02","name":"Show.S01E02.mkv","path":"/Show/Season 01/Show.S01E02.mkv","size":2000,"link":"https://pm/e02"},{"id":"movie","name":"Movie.mp4","path":"Movie.mp4","size":3000,"mime_type":"video/mp4","link":"https://pm/movie"}]"#)
+    assert items.len() == 2
+    assert items[0].name == "Movie.mp4"
+    assert items[1].name == "Show"
+    assert items[1].size_bytes == .Some(3000)
+    assert file_names(items[1].files) == "Show.S01E01.mkv|Show.S01E02.mkv|"
+    assert items[1].files[0].playback_url == .Some("https://pm/e01")
+}
+
+test "progress finds its file, or the only playable one" {
+    let items = premiumize_items_of(r#"[{"id":"a","name":"a.mkv","path":"Pack/a.mkv"},{"id":"b","name":"b.mkv","path":"Pack/b.mkv"}]"#)
+    let key = items[0].stable_key()
+    let found = find_playback_target_for_progress(items, key, "$key:b")
+    assert found is .Some(t) && t.file.id == .Some("b")
+    assert find_playback_target_for_progress(items, key, key).is_none()
+    let single = premiumize_items_of(r#"[{"id":"m","name":"m.mkv"}]"#)
+    let only = single[0].stable_key()
+    assert find_playback_target_for_progress(single, only, only).is_some()
+}
