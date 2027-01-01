@@ -1,0 +1,1436 @@
+namespace nuvio.servers.silo
+
+// Port of silo_provider.rs. Silo through its own API (`/api/v2`). Sign-in is a code approved in a browser or the
+// account's password, followed by a Silo profile; the saved token holds the token pair and the profile.
+// Differences: requests Rust runs side by side run one after another; running plays, cursors and what is known
+// about each server are a SiloMemory the caller keeps; tokens are not registered with a log redactor (none yet).
+
+pub const SILO_PROVIDER_ID: str = "silo"
+
+const API_MAJOR: i32 = 2
+const SYSTEM_INFO_PATH: str = "/api/v2/system/info"
+const IDENTITY_PATH: str = "/api/v2/system/identity"
+const PROVIDERS_PATH: str = "/api/v2/auth/providers"
+const BRANDING_PATH: str = "/api/v2/theme/branding"
+const DEVICE_CAPABILITY_PATH: str = "/api/v2/auth/device/capability"
+const DEVICE_START_PATH: str = "/api/v2/auth/device/start"
+const DEVICE_POLL_PATH: str = "/api/v2/auth/device/poll"
+const DEVICE_CANCEL_PATH: str = "/api/v2/auth/device/cancel"
+const LOGIN_PATH: str = "/api/v2/auth/login"
+const REFRESH_PATH: str = "/api/v2/auth/refresh"
+const LOGOUT_PATH: str = "/api/v2/auth/logout"
+const PROFILES_PATH: str = "/api/v2/profiles"
+const USER_LIBRARIES_PATH: str = "/api/v2/user/libraries"
+const CATALOG_PATH: str = "/api/v2/catalog"
+const CATALOG_ITEMS_PATH: str = "/api/v2/catalog/items"
+const SERIES_PATH: str = "/api/v2/catalog/series"
+const WATCHED_PATH: str = "/api/v2/watched"
+const HOME_LAYOUT_PATH: str = "/api/v2/home/layout"
+const HOME_SECTIONS_PATH: str = "/api/v2/home/sections"
+const WATCH_PATH: str = "/api/v2/watch"
+const PLAYBACK_PATH: str = "/api/v2/playback"
+const PLAYBACK_START_PATH: str = "/api/v2/playback/start"
+const PLAYBACK_CAPABILITIES_PATH: str = "/api/v2/playback/capabilities"
+const PLAYBACK_PROTOCOL: i32 = 3
+const STOP_TRIES: u64 = 3
+const STOP_RETRY_MS: u64 = 250
+const MAX_REPLANS: u64 = 3
+const CATALOG_MAX: i32 = 200
+const SEARCH_MAX: i32 = 100
+const TITLE_LOOKUP_LIMIT: i32 = 10
+const MAX_TRAVERSALS: u64 = 32
+const TRAVERSAL_TTL_MS: i64 = 7200000
+const TOKEN_RENEW_BEFORE_MS: i64 = 60000
+const ACCOUNT_REFRESH_MS: i64 = 604800000
+const DEVICE_NAME_MAX: u64 = 120
+const SESSION_ENDED_STATUS: u16 = 410
+const PROFILE_VERIFICATION: str = "profile_verification_required"
+const INSTALLATION_CHANGED: str = "installation_changed"
+const VALIDATION_FAILED: str = "validation_failed"
+const PASSWORD_CHANGE_REQUIRED: str = "password_change_required"
+const NOT_SILO: str = "not_silo"
+
+/// Why a Silo sign-in was refused, when the server said so.
+@derive(Copy, Eq, Show)
+pub enum SiloSignInProblem {
+    NotSilo,
+    TemporaryPassword,
+    PasswordSignInOff,
+    TooManyTries,
+}
+
+/// The cursors kept for one list.
+pub struct Traversal {
+    pub key: str,
+    pub created_at_ms: i64,
+    pub cursors: Map<i32, str>,
+    pub window: str = "",
+}
+
+pub struct SiloPlay {
+    pub session_id: str,
+    pub state: SiloPlayState,
+}
+
+/// What the provider has learnt while running.
+pub struct SiloMemory {
+    pub plays: Vec<SiloPlay>,
+    /// Server key to playback installation; "" once forgotten.
+    pub installations: Map<str, str>,
+    pub legacy_quality: Map<str, bool>,
+    /// Oldest use first.
+    pub traversals: Vec<Traversal>,
+}
+
+pub fn SiloMemory.new() -> SiloMemory {
+    SiloMemory { plays: [], installations: Map.new(), legacy_quality: Map.new(), traversals: [] }
+}
+
+pub struct SiloProvider {
+    pub client: SiloClient,
+}
+
+pub fn SiloProvider.id(p: SiloProvider) -> str {
+    SILO_PROVIDER_ID.clone()
+}
+
+pub fn SiloProvider.display_name(p: SiloProvider) -> str {
+    "Silo"
+}
+
+fn failed() -> nuvio.servers.ServerException {
+    nuvio.servers.ServerException.new(.Failed, .None)
+}
+
+fn not_silo() -> nuvio.servers.ServerException {
+    silo_problem(0u16, .Some(NOT_SILO.clone()))
+}
+
+fn code_is(error: nuvio.servers.ServerException, code: str) -> bool {
+    match error.silo_code {
+        .Some(c) => c == code,
+        .None => false,
+    }
+}
+
+fn with_failure(error: nuvio.servers.ServerException, failure: nuvio.servers.ServerFailure) -> nuvio.servers.ServerException {
+    let code: Option<str> = match error.silo_code {
+        .Some(c) => .Some(c.clone()),
+        .None => .None,
+    }
+    nuvio.servers.ServerException { failure, message: error.message.clone(), silo_code: move code }
+}
+
+fn random_hex32() -> str needs { std.sys.Random } fails { nuvio.servers.ServerException } {
+    let digits = "0123456789abcdef"
+    try {
+        let seed = std.sys.Random.bytes(16u64)?
+        let out = std.bytes.Bytes.with_capacity(32u64)
+        for i in 0..16u64 {
+            let b = seed[i]
+            out.push_byte(digits.byte((b / 16).to_u64()))
+            out.push_byte(digits.byte((b % 16).to_u64()))
+        }
+        out.to_str() catch { std.Malformed { .. } => "" }
+    } catch {
+        _ => fail failed()
+    }
+}
+
+fn bearer(access: str) -> Vec<nuvio.servers.Header> {
+    [nuvio.servers.header("Authorization", "Bearer $access")]
+}
+
+fn credential_or_none(token: str) -> Option<SiloCredential> {
+    let decoded = try std.json.decode<SiloCredential>(token)
+    match decoded {
+        .Ok(c) => .Some(c.clone()),
+        .Err(_) => .None,
+    }
+}
+
+fn encode_credential(credential: SiloCredential) -> str {
+    std.json.encode(credential)
+}
+
+fn profile_id_of(session: nuvio.servers.ServerSession) -> str {
+    match credential_or_none(session.token) {
+        .Some(c) => c.profile_id.clone(),
+        .None => "",
+    }
+}
+
+fn cache_key(session: nuvio.servers.ServerSession) -> str {
+    let address = session.connection.address.clone()
+    let profile = profile_id_of(session)
+    "$address|$profile"
+}
+
+fn auth_headers(session: nuvio.servers.ServerSession) -> Vec<nuvio.servers.Header> {
+    let .Some(credential) = credential_or_none(session.token) else {
+        return []
+    }
+    let headers = bearer(credential.access)
+    headers.push(nuvio.servers.header("X-Profile-Id", credential.profile_id))
+    if credential.profile_token is .Some(token) {
+        headers.push(nuvio.servers.header("X-Profile-Token", token))
+    }
+    headers
+}
+
+fn mapper(session: nuvio.servers.ServerSession) -> SiloMapper {
+    SiloMapper.new(session.connection.address, session.connection.id)
+}
+
+/// A link from a playback plan: root-relative to the address Silo is used at, path prefix included.
+fn playback_url(session: nuvio.servers.ServerSession, url: Option<str>) -> Option<str> {
+    absolute_url(nuvio.servers.trim_trailing_slashes(session.connection.address), url)
+}
+
+fn library_query(library: nuvio.servers.ServerLibrary, kind: nuvio.servers.ServerMediaKind, sort: Option<str>, image_size: str) -> Vec<nuvio.servers.QueryPair> {
+    let typed: Option<str> = if kind == .Movie || kind == .Series { .Some(kind.content_type()) } else { .None }
+    [
+        nuvio.servers.query_pair("source", "query"),
+        nuvio.servers.query_pair("library_id", library.id),
+        nuvio.servers.optional_pair("type", typed),
+        nuvio.servers.optional_pair("sort", sort),
+        nuvio.servers.query_pair("image_size", image_size),
+    ]
+}
+
+fn image_query(size: str) -> Vec<nuvio.servers.QueryPair> {
+    [nuvio.servers.query_pair("image_size", size)]
+}
+
+fn needs_seekable_route(plan: PlanWire) -> bool {
+    !plan.timeline.can_seek_anywhere
+        && plan.delivery.starts_with("server_remux")
+        && (plan.source.duration_seconds ?? 0.0) > 0.0
+        && !nuvio.content.is_blank(plan.plan_id)
+        && !nuvio.content.is_blank(plan.plan_attempt_key)
+}
+
+// Requests
+
+/// A PIN profile Silo wants checked again: the sign-in has to be renewed.
+fn send_raw(p: SiloProvider, method: http.Method, address: str, path: str, body: Option<str>, headers: Vec<nuvio.servers.Header>, move query: Vec<nuvio.servers.QueryPair>) -> str needs { http.Client } fails { nuvio.servers.ServerException } {
+    try {
+        let response = p.client.execute(method, address, path, headers, move query, body, false)?
+        response.body.clone()
+    } catch {
+        e => {
+            if code_is(e, PROFILE_VERIFICATION) {
+                fail with_failure(e, .AuthRequired)
+            }
+            fail e
+        }
+    }
+}
+
+fn send_for(p: SiloProvider, method: http.Method, address: str, path: str, body: Option<str>, headers: Vec<nuvio.servers.Header>) -> str needs { http.Client } fails { nuvio.servers.ServerException } {
+    send_raw(p, method, address, path, body, headers, [])?
+}
+
+fn fetch(p: SiloProvider, address: str, path: str, headers: Vec<nuvio.servers.Header>, move query: Vec<nuvio.servers.QueryPair>) -> str needs { http.Client } fails { nuvio.servers.ServerException } {
+    send_raw(p, .Get, address, path, .None, headers, move query)?
+}
+
+fn logout(p: SiloProvider, address: str, access: str) needs { http.Client } {
+    let _ = try send_raw(p, .Post, address, LOGOUT_PATH, .None, bearer(access), [])
+}
+
+// Sign-in
+
+/// Silo's own id for the server; a Silo too old for the identity document is known by its address.
+fn server_id_of(p: SiloProvider, address: str) -> str needs { http.Client } fails { nuvio.servers.ServerException } {
+    let body = try {
+        fetch(p, address, IDENTITY_PATH, [], [])?
+    } catch {
+        e => {
+            if e.failure == .NotFound {
+                return address.clone()
+            }
+            fail e
+        }
+    }
+    let reply = nuvio.servers.parse_answer<IdentityWire>(body)?
+    if nuvio.content.is_blank(reply.server_id) {
+        fail not_silo()
+    }
+    reply.server_id.clone()
+}
+
+fn is_https(url: str) -> bool {
+    match nuvio.servers.web_url(url) {
+        .Some(u) => u.scheme == "https",
+        .None => false,
+    }
+}
+
+fn host_of(url: str) -> str {
+    match nuvio.servers.web_url(url) {
+        .Some(u) => u.host.clone(),
+        .None => "",
+    }
+}
+
+/// The address once it answers as Silo's own API, following a move from http to https on the same host.
+fn silo_address(p: SiloProvider, typed: str) -> str needs { http.Client } fails { nuvio.servers.ServerException } {
+    let .Some(first) = nuvio.servers.mediabrowser.normalize_server_address(typed, "") else {
+        fail nuvio.servers.ServerException.new(.NotFound, .None)
+    }
+    let site = first.clone()
+    for _ in 0..2 {
+        let reply = try {
+            p.client.execute(.Get, site, SYSTEM_INFO_PATH, [], [], .None, true)?
+        } catch {
+            e => {
+                if e.failure == .Unreachable || silo_status(e).is_none() {
+                    fail e
+                }
+                fail not_silo()
+            }
+        }
+        if reply.status < 300 || reply.status >= 400 {
+            let info = try nuvio.servers.parse_answer<SystemInfoWire>(reply.body)
+            let major = match info {
+                .Ok(i) => i.api_major ?? 0i32,
+                .Err(_) => 0i32,
+            }
+            if major != API_MAJOR {
+                fail not_silo()
+            }
+            return site.clone()
+        }
+        let location = nuvio.servers.text_or_empty(reply.location)
+        let cut = nuvio.servers.before(location, SYSTEM_INFO_PATH) ?? location.clone()
+        let .Some(moved) = nuvio.servers.mediabrowser.normalize_server_address(cut, "") else {
+            fail not_silo()
+        }
+        let downgrade = is_https(site) && !is_https(moved)
+        if moved == site || host_of(moved) != host_of(site) || downgrade {
+            fail not_silo()
+        }
+        site = moved.clone()
+    }
+    fail not_silo()
+}
+
+pub fn SiloProvider.find_server(p: SiloProvider, typed: str) -> SiloServer needs { http.Client } fails { nuvio.servers.ServerException } {
+    let address = silo_address(p, typed)?
+    let server_id = server_id_of(p, address)?
+    let methods = nuvio.servers.parse_answer<ProvidersWire>(fetch(p, address, PROVIDERS_PATH, [], [])?)?
+    let name = "Silo"
+    let branding = try nuvio.servers.parse_answer<BrandingWire>(fetch(p, address, BRANDING_PATH, [], [])?)
+    if branding is .Ok(b) {
+        let own = nuvio.servers.text_or_empty(b.server_name)
+        if !nuvio.content.is_blank(own) {
+            name = own.clone()
+        }
+    }
+    let code_sign_in = true
+    let cancels_codes = true
+    let capability = try nuvio.servers.parse_answer<DeviceCapabilityWire>(fetch(p, address, DEVICE_CAPABILITY_PATH, [], [])?)
+    if capability is .Ok(c) {
+        code_sign_in = c.state == "available"
+        cancels_codes = c.cancel
+    }
+    let password_sign_in = methods.password_login
+    for provider in methods.items {
+        if provider.mode == "credentials" {
+            password_sign_in = true
+        }
+    }
+    SiloServer { address: address.clone(), server_id: server_id.clone(), name: name.clone(), password_sign_in, code_sign_in, cancels_codes }
+}
+
+@derive(std.Json)
+struct DeviceStartBody {
+    device_name: str,
+    device_platform: str,
+}
+
+@derive(std.Json)
+struct DeviceCodeBody {
+    device_code: str,
+}
+
+pub fn SiloProvider.start_code(p: SiloProvider, server: SiloServer) -> SiloCode needs { http.Client, std.sys.Clock } fails { nuvio.servers.ServerException } {
+    let started_at = nuvio.core.now_millis()
+    let body = std.json.encode(DeviceStartBody { device_name: nuvio.servers.first_chars(DEVICE_NAME, DEVICE_NAME_MAX), device_platform: PLATFORM.clone() })
+    let reply = nuvio.servers.parse_answer<DeviceStartWire>(send_for(p, .Post, server.address, DEVICE_START_PATH, .Some(body.clone()), [])?)?
+    if nuvio.content.is_blank(reply.device_code) || nuvio.content.is_blank(reply.user_code) {
+        fail failed()
+    }
+    let link_with_code = if nuvio.content.is_blank(reply.verification_uri_complete) { reply.verification_uri.clone() } else { reply.verification_uri_complete.clone() }
+    let expires: Option<str> = match reply.expires_at {
+        .Some(at) => .Some(at.clone()),
+        .None => .None,
+    }
+    SiloCode {
+        device_code: reply.device_code.clone(),
+        user_code: reply.user_code.clone(),
+        link: reply.verification_uri.clone(),
+        link_with_code,
+        expires_at_ms: started_at + std.num.max(reply.expires_in ?? 900i64, 1i64) * 1000i64,
+        server_expires_at: move expires,
+        poll_every_ms: std.num.max(reply.interval ?? 3i64, 1i64) * 1000i64,
+    }
+}
+
+/// Silo pushes the end of a code back while someone has it open; the local deadline moves by the same amount.
+fn moved_expiry(code: SiloCode, server_expires_at: Option<str>) -> i64 {
+    let .Some(moved) = nuvio.core.iso_to_millis(nuvio.servers.text_or_empty(server_expires_at)) else {
+        return code.expires_at_ms
+    }
+    let .Some(original) = nuvio.core.iso_to_millis(nuvio.servers.text_or_empty(code.server_expires_at)) else {
+        return code.expires_at_ms
+    }
+    std.num.max(code.expires_at_ms, code.expires_at_ms + (moved - original))
+}
+
+fn to_tokens(reply: TokenPairWire, issued_at: i64) -> SiloTokens fails { nuvio.servers.ServerException } {
+    if nuvio.content.is_blank(reply.access_token) || nuvio.content.is_blank(reply.refresh_token) {
+        fail failed()
+    }
+    let .Some(account) = reply.user else {
+        fail failed()
+    }
+    SiloTokens {
+        access: reply.access_token.clone(),
+        refresh: reply.refresh_token.clone(),
+        issued_at_ms: issued_at,
+        access_expires_at_ms: issued_at + reply.expires_in * 1000i64,
+        user_id: account.id.clone(),
+        user_name: account.username.clone(),
+        password_change_needed: account.password_change_required,
+    }
+}
+
+pub fn SiloProvider.poll_code(p: SiloProvider, server: SiloServer, code: SiloCode) -> SiloCodeStatus needs { http.Client, std.sys.Clock } fails { nuvio.servers.ServerException } {
+    let body = std.json.encode(DeviceCodeBody { device_code: code.device_code.clone() })
+    let text = try {
+        send_for(p, .Post, server.address, DEVICE_POLL_PATH, .Some(body.clone()), [])?
+    } catch {
+        e => {
+            if e.failure == .NotFound {
+                return .Ended { reason: .Expired }
+            }
+            fail e
+        }
+    }
+    let reply = nuvio.servers.parse_answer<DevicePollWire>(text)?
+    let poll_after_ms = std.num.max((reply.poll_after ?? 0i64) * 1000i64, code.poll_every_ms)
+    match reply.status {
+        "pending" => .Waiting { opened: reply.opened, expires_at_ms: moved_expiry(code, reply.expires_at), poll_after_ms },
+        "approved" => match reply.tokens {
+            .Some(tokens) => .Approved { tokens: to_tokens(tokens, nuvio.core.now_millis())? },
+            .None => .Ended { reason: .Used },
+        },
+        "denied" => .Ended { reason: .Denied },
+        "canceled" => .Ended { reason: .Canceled },
+        "consumed" => .Ended { reason: .Used },
+        "expired" => .Ended { reason: .Expired },
+        _ => .Waiting { opened: reply.opened, expires_at_ms: code.expires_at_ms, poll_after_ms },
+    }
+}
+
+/// An abandoned code can't be approved later.
+pub fn SiloProvider.cancel_code(p: SiloProvider, server: SiloServer, code: SiloCode) needs { http.Client } {
+    if !server.cancels_codes {
+        return
+    }
+    let body = std.json.encode(DeviceCodeBody { device_code: code.device_code.clone() })
+    let _ = try send_raw(p, .Post, server.address, DEVICE_CANCEL_PATH, .Some(body.clone()), [], [])
+}
+
+/// Ends a sign-in that was never saved, so it doesn't stay in the server's list of devices.
+pub fn SiloProvider.abandon(p: SiloProvider, server: SiloServer, tokens: SiloTokens) needs { http.Client } {
+    logout(p, server.address, tokens.access)
+}
+
+/// A temporary password has to be changed in Silo's web app before anything else works.
+pub fn SiloProvider.check_usable(p: SiloProvider, server: SiloServer, tokens: SiloTokens) needs { http.Client } fails { nuvio.servers.ServerException } {
+    if !tokens.password_change_needed {
+        return
+    }
+    p.abandon(server, tokens)
+    fail silo_problem(403u16, .Some(PASSWORD_CHANGE_REQUIRED.clone()))
+}
+
+@derive(std.Json)
+struct LoginBody {
+    username: str,
+    password: str,
+}
+
+pub fn SiloProvider.password_sign_in(p: SiloProvider, server: SiloServer, username: str, password: str) -> SiloTokens needs { http.Client, std.sys.Clock } fails { nuvio.servers.ServerException } {
+    let body = std.json.encode(LoginBody { username: nuvio.content.uni_trim(username), password: password.clone() })
+    let reply = nuvio.servers.parse_answer<TokenPairWire>(send_for(p, .Post, server.address, LOGIN_PATH, .Some(body.clone()), [])?)?
+    let tokens = to_tokens(reply, nuvio.core.now_millis())?
+    p.check_usable(server, tokens)?
+    tokens
+}
+
+pub fn SiloProvider.profiles(p: SiloProvider, server: SiloServer, tokens: SiloTokens) -> Vec<SiloProfile> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let reply = nuvio.servers.parse_answer<ProfilesWire>(fetch(p, server.address, PROFILES_PATH, bearer(tokens.access), [])?)?
+    let out: Vec<SiloProfile> = []
+    for profile in reply.items {
+        if nuvio.content.is_blank(profile.id) {
+            continue
+        }
+        let name = if nuvio.content.is_blank(profile.name) { profile.id.clone() } else { profile.name.clone() }
+        out.push(SiloProfile { id: profile.id.clone(), name, has_pin: profile.has_pin, is_child: profile.is_child })
+    }
+    out
+}
+
+@derive(std.Json)
+struct PinBody {
+    pin: str,
+}
+
+/// The profile's token, or None when the PIN is wrong.
+pub fn SiloProvider.verify_pin(p: SiloProvider, server: SiloServer, tokens: SiloTokens, profile: SiloProfile, pin: str) -> Option<str> needs { http.Client } fails { nuvio.servers.ServerException } {
+    if nuvio.content.is_blank(pin) {
+        return .None
+    }
+    let id = nuvio.servers.path_segment(profile.id)
+    let body = std.json.encode(PinBody { pin: pin.clone() })
+    let reply = nuvio.servers.parse_answer<SiloPinWire>(send_for(p, .Post, server.address, "$PROFILES_PATH/$id/verify-pin", .Some(body.clone()), bearer(tokens.access))?)?
+    let token = nuvio.servers.text_or_empty(reply.profile_token)
+    if reply.valid && !nuvio.content.is_blank(token) { .Some(token.clone()) } else { .None }
+}
+
+pub fn SiloProvider.sign_in_with(p: SiloProvider, server: SiloServer, tokens: SiloTokens, profile: SiloProfile, profile_token: Option<str>, profile_count: u64) -> nuvio.servers.ServerSignIn needs { std.sys.Random } fails { nuvio.servers.ServerException } {
+    let kept: Option<str> = match profile_token {
+        .Some(t) => if profile.has_pin { .Some(t.clone()) } else { .None },
+        .None => .None,
+    }
+    let token = encode_credential(SiloCredential {
+        access: tokens.access.clone(),
+        refresh: tokens.refresh.clone(),
+        issued_at_ms: tokens.issued_at_ms,
+        access_expires_at_ms: tokens.access_expires_at_ms,
+        profile_id: profile.id.clone(),
+        profile_token: move kept,
+        sign_in_id: random_hex32()?,
+        synced_at_ms: tokens.issued_at_ms,
+    })
+    let user = tokens.user_id.clone()
+    let profile_id = profile.id.clone()
+    let account_name = tokens.user_name.clone()
+    let profile_name = profile.name.clone()
+    let user_name = if profile_count > 1 { "$account_name · $profile_name" } else { account_name.clone() }
+    nuvio.servers.ServerSignIn {
+        address: server.address.clone(),
+        server_name: server.name.clone(),
+        server_id: server.server_id.clone(),
+        user_id: "$user/$profile_id",
+        user_name,
+        token: token.clone(),
+    }
+}
+
+pub fn library_kind(kind: str) -> Option<nuvio.servers.ServerMediaKind> {
+    match std.text.lower(kind.trim()) {
+        "movies" | "movie" => .Some(.Movie),
+        "series" | "shows" | "tv" | "tvshows" => .Some(.Series),
+        "mixed" | "video" => .Some(.Mixed),
+        _ => .None,
+    }
+}
+
+/// Why a sign-in was refused, for the message shown; None when Silo gave no reason the app knows.
+pub fn sign_in_problem(error: nuvio.servers.ServerException) -> Option<SiloSignInProblem> {
+    match nuvio.servers.text_or_empty(error.silo_code) {
+        "not_silo" => .Some(.NotSilo),
+        "password_change_required" => .Some(.TemporaryPassword),
+        "local_login_disabled" => .Some(.PasswordSignInOff),
+        "rate_limited" => .Some(.TooManyTries),
+        _ => .None,
+    }
+}
+
+// Browsing
+
+fn item_of(p: SiloProvider, session: nuvio.servers.ServerSession, content_id: str, image_size: str) -> CatalogItemWire needs { http.Client } fails { nuvio.servers.ServerException } {
+    let id = nuvio.servers.path_segment(content_id)
+    let body = fetch(p, session.connection.address, "$CATALOG_ITEMS_PATH/$id", auth_headers(session), image_query(image_size))?
+    nuvio.servers.parse_answer<CatalogItemWire>(body)?
+}
+
+fn season_episodes(p: SiloProvider, session: nuvio.servers.ServerSession, series_id: str, season: i32) -> Vec<EpisodeWire> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let id = nuvio.servers.path_segment(series_id)
+    let body = fetch(p, session.connection.address, "$SERIES_PATH/$id/seasons/$season/episodes", auth_headers(session), image_query("small"))?
+    let reply = nuvio.servers.parse_answer<EpisodesWire>(body)?
+    let out: Vec<EpisodeWire> = []
+    for e in reply.items {
+        if !nuvio.content.is_blank(e.content_id) {
+            out.push(e.clone())
+        }
+    }
+    out
+}
+
+/// Every episode of a series, one season after another.
+fn episodes_of(p: SiloProvider, session: nuvio.servers.ServerSession, series_id: str) -> Vec<EpisodeWire> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let id = nuvio.servers.path_segment(series_id)
+    let query: Vec<nuvio.servers.QueryPair> = [nuvio.servers.query_pair("include_artwork", "false")]
+    let reply = nuvio.servers.parse_answer<SeasonsWire>(fetch(p, session.connection.address, "$SERIES_PATH/$id/seasons", auth_headers(session), move query)?)?
+    let seasons: Vec<i32> = []
+    for s in reply.items {
+        let at: u64 = 0
+        while at < seasons.len() && seasons[at] < s.season_number {
+            at += 1
+        }
+        if at == seasons.len() || seasons[at] != s.season_number {
+            try { seasons.insert(at, s.season_number)? } catch { std.NotFound { .. } => {} }
+        }
+    }
+    let out: Vec<EpisodeWire> = []
+    for season in seasons {
+        for e in season_episodes(p, session, series_id, season)? {
+            out.push(e.clone())
+        }
+    }
+    out
+}
+
+/// The cursors kept for one list, newest lists kept when there are too many. Returns its place (the last one).
+fn touch_traversal(mut memory: SiloMemory, key: str) -> u64 needs { std.sys.Clock } {
+    let now = nuvio.core.now_millis()
+    let kept: Vec<Traversal> = []
+    let found: Vec<Traversal> = []
+    for t in memory.traversals {
+        if t.key != key {
+            kept.push(t.clone())
+        } else if now - t.created_at_ms < TRAVERSAL_TTL_MS {
+            found.push(t.clone())
+        }
+    }
+    if found.len() == 0 {
+        found.push(Traversal { key: key.clone(), created_at_ms: now, cursors: Map.new() })
+    }
+    kept.push(found[0].clone())
+    if kept.len() > MAX_TRAVERSALS {
+        let newest: Vec<Traversal> = []
+        for i in kept.len() - MAX_TRAVERSALS..kept.len() {
+            newest.push(kept[i].clone())
+        }
+        kept = move newest
+    }
+    let place = kept.len() - 1
+    memory.traversals = move kept
+    place
+}
+
+fn drop_traversal(mut memory: SiloMemory, key: str) {
+    let kept: Vec<Traversal> = []
+    for t in memory.traversals {
+        if t.key != key {
+            kept.push(t.clone())
+        }
+    }
+    memory.traversals = move kept
+}
+
+/// One page of a catalog list at an offset. Silo pages with cursors, so the cursor for the next page is kept, and
+/// a page reached any other way is found with Silo's seek from the list's window cursor.
+fn catalog_page(p: SiloProvider, mut memory: SiloMemory, session: nuvio.servers.ServerSession, purpose: str, query: Vec<nuvio.servers.QueryPair>, start: i32, limit: i32) -> CatalogPageWire needs { http.Client, std.sys.Clock } fails { nuvio.servers.ServerException } {
+    let connection = session.connection.id.clone()
+    let profile = profile_id_of(session)
+    let shape = ""
+    for pair in query {
+        let name = pair.name.clone()
+        let value = nuvio.servers.text_or_empty(pair.value)
+        shape.push("$name=$value&")
+    }
+    let key = "$connection|$profile|$purpose|$shape|$limit"
+    for attempt in 0..2 {
+        let place = touch_traversal(mut memory, key)
+        let full = query.clone()
+        full.push(nuvio.servers.query_pair("limit", "$limit"))
+        if start != 0 {
+            let known = match memory.traversals[place].cursors.lookup(start) {
+                .Some(c) => c.clone(),
+                .None => "",
+            }
+            if !known.is_empty() {
+                full.push(nuvio.servers.query_pair("cursor", known))
+            } else {
+                let window = memory.traversals[place].window.clone()
+                if window.is_empty() {
+                    let _ = catalog_page(p, mut memory, session, purpose, query, 0, limit)?
+                    let again = touch_traversal(mut memory, key)
+                    window = memory.traversals[again].window.clone()
+                }
+                if !window.is_empty() {
+                    full.push(nuvio.servers.query_pair("cursor", window))
+                }
+                full.push(nuvio.servers.query_pair("seek", "$start"))
+            }
+        }
+        let asked = try fetch(p, session.connection.address, CATALOG_PATH, auth_headers(session), move full)
+        let body = match asked {
+            .Ok(text) => text.clone(),
+            .Err(e) => {
+                if !code_is(e, "invalid_cursor") || attempt > 0 {
+                    fail e.clone()
+                }
+                drop_traversal(mut memory, key)
+                continue
+            },
+        }
+        let reply = nuvio.servers.parse_answer<CatalogPageWire>(body)?
+        let next = ""
+        if reply.page is .Some(page) {
+            if page.has_more {
+                next = nuvio.servers.text_or_empty(page.next_cursor)
+            }
+        }
+        let window = nuvio.servers.text_or_empty(reply.window_cursor)
+        let now_at = touch_traversal(mut memory, key)
+        if !nuvio.content.is_blank(window) {
+            memory.traversals[now_at].window = window.clone()
+        }
+        if !nuvio.content.is_blank(next) {
+            memory.traversals[now_at].cursors.insert(start + limit, next.clone())
+        }
+        return reply
+    }
+    fail failed()
+}
+
+pub fn SiloProvider.libraries(p: SiloProvider, session: nuvio.servers.ServerSession) -> Vec<nuvio.servers.ServerLibrary> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let reply = nuvio.servers.parse_answer<UserLibrariesWire>(fetch(p, session.connection.address, USER_LIBRARIES_PATH, auth_headers(session), [])?)?
+    let sorted: Vec<UserLibraryWire> = []
+    for library in reply.items {
+        let at: u64 = 0
+        while at < sorted.len() && sorted[at].sort_order <= library.sort_order {
+            at += 1
+        }
+        try { sorted.insert(at, library.clone())? } catch { std.NotFound { .. } => {} }
+    }
+    let out: Vec<nuvio.servers.ServerLibrary> = []
+    for library in sorted {
+        let .Some(kind) = library_kind(library.kind) else {
+            continue
+        }
+        let name = if nuvio.content.is_blank(library.name) { library.id.clone() } else { library.name.clone() }
+        out.push(nuvio.servers.ServerLibrary { id: library.id.clone(), name, kind })
+    }
+    out
+}
+
+pub fn SiloProvider.library_page(p: SiloProvider, mut memory: SiloMemory, session: nuvio.servers.ServerSession, library: nuvio.servers.ServerLibrary, start: i32, limit: i32) -> nuvio.servers.ServerPage<nuvio.servers.ServerTitle> needs { http.Client, std.sys.Clock } fails { nuvio.servers.ServerException } {
+    let query = library_query(library, library.kind, .Some("-added_at"), "medium")
+    let page = catalog_page(p, mut memory, session, "library", query, start, limit)?
+    let map = mapper(session)
+    let items: Vec<nuvio.servers.ServerTitle> = []
+    for i in page.items {
+        if map.title(i) is .Some(title) {
+            items.push(title.clone())
+        }
+    }
+    let total: Option<i32> = if page.total_exact { page.total } else { .None }
+    nuvio.servers.ServerPage { items, total_count: total }
+}
+
+pub fn SiloProvider.search(p: SiloProvider, session: nuvio.servers.ServerSession, kind: nuvio.servers.ServerMediaKind, libraries: Vec<nuvio.servers.ServerLibrary>, text: str, limit: i32) -> Vec<nuvio.servers.ServerTitle> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let map = mapper(session)
+    let seen: Set<str> = Set.new()
+    let out: Vec<nuvio.servers.ServerTitle> = []
+    let most = std.num.clamp(limit, 1, SEARCH_MAX)
+    for library in libraries {
+        if !library.holds(kind) {
+            continue
+        }
+        let params = library_query(library, kind, .None, "medium")
+        params.push(nuvio.servers.query_pair("q", nuvio.content.uni_trim(text)))
+        params.push(nuvio.servers.query_pair("limit", "$most"))
+        let reply = nuvio.servers.parse_answer<CatalogPageWire>(fetch(p, session.connection.address, CATALOG_PATH, auth_headers(session), move params)?)?
+        for i in reply.items {
+            if map.title(i) is .Some(title) {
+                if seen.insert(title.preview.id.clone()) && out.len() < std.num.max(limit, 0i32).to_u64() {
+                    out.push(title.clone())
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn SiloProvider.details(p: SiloProvider, session: nuvio.servers.ServerSession, item_id: str) -> nuvio.servers.ServerItemDetails needs { http.Client } fails { nuvio.servers.ServerException } {
+    let item = item_of(p, session, item_id, "large")?
+    let episodes: Vec<EpisodeWire> = []
+    if silo_kind(item.kind) is .Some(kind) {
+        if kind == .Series {
+            episodes = episodes_of(p, session, item_id)?
+        }
+    }
+    let map = mapper(session)
+    let states: Vec<nuvio.servers.ServerUserState> = []
+    if episodes.len() == 0 {
+        if map.user_state(item) is .Some(state) {
+            states.push(state.clone())
+        }
+    } else {
+        for e in episodes {
+            if map.episode_state(e) is .Some(state) {
+                states.push(state.clone())
+            }
+        }
+    }
+    nuvio.servers.ServerItemDetails { meta: map.details(item, episodes), external_ids: item_external_ids(item), user_states: move states }
+}
+
+pub fn SiloProvider.set_played(p: SiloProvider, session: nuvio.servers.ServerSession, item_id: str, played: bool) needs { http.Client } fails { nuvio.servers.ServerException } {
+    let method: http.Method = if played { .Post } else { .Delete }
+    let id = nuvio.servers.path_segment(item_id)
+    let _ = send_raw(p, method, session.connection.address, "$WATCHED_PATH/$id", .None, auth_headers(session), [])?
+}
+
+/// The profile's Continue Watching row from Silo's Home, without the next-up episodes the app works out itself.
+pub fn SiloProvider.resume_items(p: SiloProvider, session: nuvio.servers.ServerSession, limit: i32) -> Vec<nuvio.servers.ServerTitle> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let address = session.connection.address.clone()
+    let layout = nuvio.servers.parse_answer<HomeLayoutWire>(fetch(p, address, HOME_LAYOUT_PATH, auth_headers(session), [])?)?
+    let section = ""
+    for s in layout.sections {
+        if section.is_empty() && s.section_type == "continue_watching" {
+            section = nuvio.servers.path_segment(s.id)
+        }
+    }
+    let out: Vec<nuvio.servers.ServerTitle> = []
+    if section.is_empty() {
+        return out
+    }
+    let reply = nuvio.servers.parse_answer<HomeSectionWire>(fetch(p, address, "$HOME_SECTIONS_PATH/$section/items", auth_headers(session), image_query("medium"))?)?
+    let libraries = session.connection.selected_libraries_all()
+    let map = mapper(session)
+    let seen: Set<str> = Set.new()
+    for i in reply.items {
+        if nuvio.servers.text_or_empty(i.item_source) == "next_up" || (i.position_seconds ?? 0.0) <= 0.0 {
+            continue
+        }
+        let .Some(title) = map.resume_title(i) else {
+            continue
+        }
+        let .Some(kind) = nuvio.servers.ServerMediaKind.from_content_type(.Some(title.preview.type_.clone())) else {
+            continue
+        }
+        let held = false
+        for l in libraries {
+            if l.holds(kind) {
+                held = true
+            }
+        }
+        if held && seen.insert(title.preview.id.clone()) && out.len() < std.num.max(limit, 0i32).to_u64() {
+            out.push(title.clone())
+        }
+    }
+    out
+}
+
+pub fn SiloProvider.external_id_index(p: SiloProvider, mut memory: SiloMemory, session: nuvio.servers.ServerSession, library: nuvio.servers.ServerLibrary, start: i32, limit: i32) -> nuvio.servers.ServerPage<nuvio.servers.ServerIndexEntry> needs { http.Client, std.sys.Clock } fails { nuvio.servers.ServerException } {
+    let map = mapper(session)
+    let entries: Vec<nuvio.servers.ServerIndexEntry> = []
+    let total: Option<i32> = .None
+    let count: i32 = 0
+    while count < limit {
+        let size = std.num.min(CATALOG_MAX, limit - count)
+        let query = library_query(library, library.kind, .Some("title"), "small")
+        let page = catalog_page(p, mut memory, session, "index", query, start + count, size)?
+        for i in page.items {
+            entries.push(map.index_entry(i))
+            count += 1
+        }
+        total = if page.total_exact { page.total } else { .None }
+        let more = match page.page {
+            .Some(info) => info.has_more,
+            .None => false,
+        }
+        if page.items.len() < size.to_u64() || !more {
+            break
+        }
+    }
+    nuvio.servers.ServerPage { items: entries, total_count: total }
+}
+
+/// Silo names most titles after an external id, so a title is usually one read away; otherwise a title search.
+pub fn SiloProvider.lookup_title(p: SiloProvider, session: nuvio.servers.ServerSession, library: nuvio.servers.ServerLibrary, query: nuvio.servers.ServerTitleQuery) -> Option<Vec<nuvio.servers.ServerIndexEntry>> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let kinds: Vec<nuvio.servers.ServerMediaKind> = []
+    if library.kind == .Mixed {
+        kinds.push(.Movie)
+        kinds.push(.Series)
+    } else {
+        kinds.push(library.kind)
+    }
+    for asked_kind in kinds {
+        for content_id in content_id_candidates(asked_kind, query.ids) {
+            let found = try item_of(p, session, content_id, "small")
+            match found {
+                .Ok(item) => {
+                    if silo_kind(item.kind) is .Some(kind) {
+                        if library.holds(kind) {
+                            let entries: Vec<nuvio.servers.ServerIndexEntry> = [nuvio.servers.ServerIndexEntry { item_id: item.content_id.clone(), ids: item_external_ids(item), year: item.year }]
+                            return .Some(move entries)
+                        }
+                    }
+                },
+                .Err(e) => {
+                    if e.failure != .NotFound {
+                        fail e.clone()
+                    }
+                },
+            }
+        }
+    }
+    let entries: Vec<nuvio.servers.ServerIndexEntry> = []
+    let name = nuvio.content.uni_trim(nuvio.servers.text_or_empty(query.name))
+    if name.is_empty() {
+        return .Some(move entries)
+    }
+    let params = library_query(library, library.kind, .None, "small")
+    let words = name.clone()
+    if query.year is .Some(y) {
+        words = "$name $y"
+    }
+    params.push(nuvio.servers.query_pair("q", words))
+    params.push(nuvio.servers.query_pair("limit", "$TITLE_LOOKUP_LIMIT"))
+    let reply = nuvio.servers.parse_answer<CatalogPageWire>(fetch(p, session.connection.address, CATALOG_PATH, auth_headers(session), move params)?)?
+    let map = mapper(session)
+    for i in reply.items {
+        if silo_kind(i.kind) is .Some(kind) {
+            if library.holds(kind) {
+                entries.push(map.index_entry(i))
+            }
+        }
+    }
+    .Some(move entries)
+}
+
+pub fn SiloProvider.find_episode(p: SiloProvider, session: nuvio.servers.ServerSession, series_item_id: str, season: i32, episode: i32) -> Option<nuvio.servers.ServerEpisode> needs { http.Client } fails { nuvio.servers.ServerException } {
+    if episode_content_id(series_item_id, season, episode) is .Some(content_id) {
+        let found = try item_of(p, session, content_id, "small")
+        match found {
+            .Ok(item) => {
+                if std.text.eq_ignore_ascii_case(item.kind, "episode") && (item.season_number ?? -1i32) == season && (item.episode_number ?? -1i32) == episode {
+                    let aired: Option<str> = match item.air_date {
+                        .Some(d) => .Some(d.clone()),
+                        .None => .None,
+                    }
+                    return .Some(nuvio.servers.ServerEpisode { item_id: item.content_id.clone(), premiere_date: move aired })
+                }
+            },
+            .Err(e) => {
+                if e.failure != .NotFound {
+                    fail e.clone()
+                }
+            },
+        }
+    }
+    let episodes = try {
+        season_episodes(p, session, series_item_id, season)?
+    } catch {
+        e => {
+            if e.failure == .NotFound {
+                return .None
+            }
+            fail e
+        }
+    }
+    let found: Vec<nuvio.servers.ServerEpisode> = []
+    for e in episodes {
+        if e.episode_number == episode {
+            let aired: Option<str> = match e.air_date {
+                .Some(d) => .Some(d.clone()),
+                .None => .None,
+            }
+            found.push(nuvio.servers.ServerEpisode { item_id: e.content_id.clone(), premiere_date: move aired })
+        }
+    }
+    if found.len() == 1 { .Some(found[0].clone()) } else { .None }
+}
+
+// Playback
+
+fn watch_state(p: SiloProvider, session: nuvio.servers.ServerSession, item_id: str) -> WatchStateWire needs { http.Client } fails { nuvio.servers.ServerException } {
+    let id = nuvio.servers.path_segment(item_id)
+    let headers = auth_headers(session)
+    for h in device_headers(p.client.device_id, p.client.app_version) {
+        headers.push(h.clone())
+    }
+    let body = fetch(p, session.connection.address, "$WATCH_PATH/$id", headers, [])?
+    nuvio.servers.parse_answer<WatchStateWire>(body)?
+}
+
+pub fn SiloProvider.candidates(p: SiloProvider, session: nuvio.servers.ServerSession, item_id: str) -> Vec<nuvio.servers.ServerCandidate> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let state = watch_state(p, session, item_id)?
+    mapper(session).candidates(item_id, state.versions)
+}
+
+/// The server's playback installation, which every playback call carries; Silo playback switched off or too old
+/// says so.
+fn installation_id_of(p: SiloProvider, mut memory: SiloMemory, session: nuvio.servers.ServerSession) -> str needs { http.Client } fails { nuvio.servers.ServerException } {
+    let key = cache_key(session)
+    if memory.installations.lookup(key) is .Some(id) {
+        if !id.is_empty() {
+            return id.clone()
+        }
+    }
+    let body = fetch(p, session.connection.address, PLAYBACK_CAPABILITIES_PATH, auth_headers(session), [])?
+    let document = nuvio.servers.parse_answer<PlaybackCapabilitiesWire>(body)?
+    let sequenced = false
+    for f in document.features {
+        if f == "sequenced_progress_v1" {
+            sequenced = true
+        }
+    }
+    let usable = document.state == "available" && document.allowed && document.protocol_versions.contains(PLAYBACK_PROTOCOL) && sequenced
+    let id = nuvio.servers.text_or_empty(document.installation_id)
+    if !usable || nuvio.content.is_blank(id) {
+        fail nuvio.servers.ServerException.new(.Unsupported, .None)
+    }
+    memory.installations.insert(key.clone(), id.clone())
+    id
+}
+
+fn send_playback(p: SiloProvider, mut memory: SiloMemory, session: nuvio.servers.ServerSession, method: http.Method, path: str, body: str) -> str needs { http.Client } fails { nuvio.servers.ServerException } {
+    let headers = auth_headers(session)
+    for h in device_headers(p.client.device_id, p.client.app_version) {
+        headers.push(h.clone())
+    }
+    try {
+        send_raw(p, method, session.connection.address, path, .Some(body.clone()), headers, [])?
+    } catch {
+        e => {
+            if code_is(e, INSTALLATION_CHANGED) {
+                memory.installations.insert(cache_key(session), "")
+            }
+            fail e
+        }
+    }
+}
+
+struct Started {
+    session_id: str,
+    plan: PlanWire,
+}
+
+/// Swaps a copy remux for another route when Silo has one, normally a conversion the player can seek in. Without
+/// one the copy is kept: it starts at 0, so its positions still match the file.
+fn seekable_plan(p: SiloProvider, mut memory: SiloMemory, session: nuvio.servers.ServerSession, start: StartBody, move current: Started) -> Started needs { http.Client, std.sys.Random } fails { nuvio.servers.ServerException } {
+    let attempted: Vec<str> = []
+    while needs_seekable_route(current.plan) && attempted.len() < MAX_REPLANS {
+        attempted.push(current.plan.plan_attempt_key.clone())
+        let body = std.json.encode(silo_replan_body(start.clone(), current.plan, attempted, random_hex32()?))
+        let id = nuvio.servers.path_segment(current.session_id)
+        let asked = try send_playback(p, mut memory, session, .Post, "$PLAYBACK_PATH/$id/replan", body)
+        let text = match asked {
+            .Ok(t) => t.clone(),
+            .Err(_) => break,
+        }
+        let decoded = try nuvio.servers.parse_answer<DecisionWire>(text)
+        let next = match decoded {
+            .Ok(d) => d.clone(),
+            .Err(_) => break,
+        }
+        if next.outcome != "playable" {
+            break
+        }
+        let .Some(plan) = next.plan else {
+            break
+        }
+        if nuvio.content.is_blank(plan.stream.url) {
+            break
+        }
+        let session_id = nuvio.servers.text_or_empty(next.session_id)
+        if nuvio.content.is_blank(session_id) {
+            session_id = current.session_id.clone()
+        }
+        current = Started { session_id: session_id.clone(), plan: plan.clone() }
+    }
+    move current
+}
+
+fn present(value: Option<str>, fallback: str) -> str {
+    let text = nuvio.servers.text_or_empty(value)
+    if nuvio.content.is_blank(text) { fallback.clone() } else { text.clone() }
+}
+
+fn copy_text(value: Option<str>) -> Option<str> {
+    match value {
+        .Some(v) => .Some(v.clone()),
+        .None => .None,
+    }
+}
+
+pub fn SiloProvider.prepare_playback(p: SiloProvider, mut memory: SiloMemory, session: nuvio.servers.ServerSession, request: nuvio.servers.ServerPlaybackRequest) -> nuvio.servers.ServerPlaybackSession needs { http.Client, std.sys.Random } fails { nuvio.servers.ServerException } {
+    let .Some(credential) = credential_or_none(session.token) else {
+        fail nuvio.servers.ServerException.new(.AuthRequired, .None)
+    }
+    let item_id = request.target.item.item_id.clone()
+    let installation_id = installation_id_of(p, mut memory, session)?
+    let state = watch_state(p, session, item_id)?
+    let file_id = nuvio.servers.text_or_empty(request.target.media_source_id)
+    if request.target.media_source_id.is_none() {
+        let last = ""
+        if state.user_data is .Some(data) {
+            last = nuvio.servers.text_or_empty(data.last_file_id)
+        }
+        for v in state.versions {
+            if v.file_id == last {
+                file_id = last.clone()
+            }
+        }
+        if file_id.is_empty() {
+            if state.versions.len() == 0 {
+                fail nuvio.servers.ServerException.new(.NotFound, .None)
+            }
+            file_id = state.versions[0].file_id.clone()
+        }
+    }
+    let support = SiloDirectSupport.any()
+    let start = SiloStartRequest {
+        installation_id: installation_id.clone(),
+        file_id: file_id.clone(),
+        profile_id: credential.profile_id.clone(),
+        attempt_id: random_hex32()?,
+        direct: request.capabilities.allow_direct_play,
+        audio_index: request.audio_stream_index,
+        subtitle_index: request.subtitle_stream_index,
+        platform: PLATFORM.clone(),
+        form_factor: FORM_FACTOR.clone(),
+        app_version: p.client.app_version.clone(),
+    }
+    let key = cache_key(session)
+    let legacy = match memory.legacy_quality.lookup(key) {
+        .Some(v) => v,
+        .None => false,
+    }
+    let body = silo_start_body(start, support, legacy)
+    let first = try send_playback(p, mut memory, session, .Post, PLAYBACK_START_PATH, std.json.encode(body))
+    let text = match first {
+        .Ok(t) => t.clone(),
+        .Err(e) => {
+            if (silo_status(e) ?? 0u16) != 422u16 && !code_is(e, VALIDATION_FAILED) {
+                fail e.clone()
+            }
+            if legacy {
+                memory.legacy_quality.insert(key.clone(), false)
+                fail e.clone()
+            }
+            body = silo_start_body(start, support, true)
+            let again = send_playback(p, mut memory, session, .Post, PLAYBACK_START_PATH, std.json.encode(body))?
+            memory.legacy_quality.insert(key.clone(), true)
+            again
+        },
+    }
+    let decision = nuvio.servers.parse_answer<DecisionWire>(text)?
+    let reason = ""
+    if decision.terminal is .Some(t) {
+        reason = t.reason.clone()
+    }
+    let started_session = nuvio.servers.text_or_empty(decision.session_id)
+    let playable = decision.outcome == "playable" && !nuvio.content.is_blank(started_session)
+    let url_ok = match decision.plan {
+        .Some(plan) => !nuvio.content.is_blank(plan.stream.url),
+        .None => false,
+    }
+    if !playable || !url_ok {
+        if reason == INSTALLATION_CHANGED {
+            memory.installations.insert(key.clone(), "")
+        }
+        let told: Option<str> = if decision.terminal.is_some() { .Some(reason.clone()) } else { .None }
+        fail nuvio.servers.ServerException.new(.Unsupported, told)
+    }
+    let .Some(planned) = decision.plan else {
+        fail failed()
+    }
+    let chosen = seekable_plan(p, mut memory, session, body, Started { session_id: started_session.clone(), plan: planned.clone() })?
+    let session_id = chosen.session_id.clone()
+    let plan = chosen.plan.clone()
+    let effective_file = present(plan.effective_media_file_id, file_id)
+    let method: nuvio.servers.ServerPlayMethod = if plan.delivery == "original_http" {
+        .DirectPlay
+    } else if plan.delivery.starts_with("server_remux") {
+        .DirectStream
+    } else {
+        .Transcode
+    }
+    let headers: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for h in auth_headers(session) {
+        headers.insert(h.name.clone(), h.value.clone())
+    }
+    let subtitles: Vec<nuvio.streams.StreamSubtitle> = []
+    for e in plan.subtitle.inventory {
+        if e.delivery != "sidecar" || nuvio.content.is_blank(nuvio.servers.text_or_empty(e.url)) {
+            continue
+        }
+        if method == .DirectPlay && e.source == "embedded" {
+            continue
+        }
+        let .Some(url) = playback_url(session, e.url) else {
+            continue
+        }
+        subtitles.push(nuvio.streams.StreamSubtitle {
+            url: url.clone(),
+            language: present(e.language, "und"),
+            name: .Some(present(e.label, "Silo")),
+            headers: .Some(headers.clone()),
+        })
+    }
+    let selected_audio: i32 = -1
+    if plan.selected_tracks.audio is .Some(a) {
+        selected_audio = a.index ?? -1i32
+    }
+    let selected_subtitle: Option<i32> = .None
+    if plan.selected_tracks.subtitle is .Some(s) {
+        selected_subtitle = s.index
+    }
+    let audio_tracks: Vec<nuvio.servers.ServerTrack> = []
+    for version in state.versions {
+        if version.file_id == effective_file && audio_tracks.len() == 0 {
+            let index: i32 = 0
+            for track in version.audio_tracks {
+                audio_tracks.push(nuvio.servers.ServerTrack { index, label: audio_label(track), language: copy_text(track.language), selected: index == selected_audio })
+                index += 1
+            }
+        }
+    }
+    let burn_in: Vec<nuvio.servers.ServerTrack> = []
+    for e in plan.subtitle.inventory {
+        if e.delivery != "burn_in_only" || e.is_unplayable() {
+            continue
+        }
+        let number = e.combined_index
+        let label = nuvio.servers.text_or_empty(e.label)
+        if e.label.is_none() {
+            label = nuvio.servers.text_or_empty(e.language)
+            if e.language.is_none() {
+                label = "$number"
+            }
+        }
+        let selected = match selected_subtitle {
+            .Some(s) => s == number,
+            .None => false,
+        }
+        burn_in.push(nuvio.servers.ServerTrack { index: number, label: label.clone(), language: copy_text(e.language), selected })
+    }
+    let reasons: Vec<str> = []
+    if method != .DirectPlay {
+        if plan.decision_reason is .Some(r) {
+            reasons.push(r.clone())
+        }
+        for w in plan.degradation_warnings {
+            reasons.push(w.code.clone())
+        }
+    }
+    let .Some(url) = playback_url(session, .Some(plan.stream.url.clone())) else {
+        fail failed()
+    }
+    let kept: Vec<SiloPlay> = []
+    for play in memory.plays {
+        if play.session_id != session_id {
+            kept.push(play.clone())
+        }
+    }
+    kept.push(SiloPlay { session_id: session_id.clone(), state: SiloPlayState { installation_id: installation_id.clone(), timeline_offset_seconds: plan.timeline.timeline_offset_seconds } })
+    memory.plays = move kept
+    nuvio.servers.ServerPlaybackSession {
+        target: nuvio.servers.ServerPlaybackTarget {
+            item: nuvio.servers.ServerItemRef { connection_id: request.target.item.connection_id.clone(), item_id: item_id.clone() },
+            media_source_id: .Some(effective_file.clone()),
+        },
+        media_source_id: effective_file.clone(),
+        url: url.clone(),
+        headers: move headers,
+        subtitles: move subtitles,
+        play_session_id: .Some(session_id.clone()),
+        play_method: method,
+        audio_tracks: move audio_tracks,
+        burn_in_subtitles: move burn_in,
+        transcode_reasons: move reasons,
+    }
+}
+
+fn forget_play(mut memory: SiloMemory, session_id: str) {
+    let kept: Vec<SiloPlay> = []
+    for play in memory.plays {
+        if play.session_id != session_id {
+            kept.push(play.clone())
+        }
+    }
+    memory.plays = move kept
+}
+
+/// Silo keeps the first stop; the same stop is sent again after a lost connection or a busy server.
+fn stop_with_retries(p: SiloProvider, mut memory: SiloMemory, session: nuvio.servers.ServerSession, path: str, body: str) needs { http.Client, std.sys.Clock } fails { nuvio.servers.ServerException } {
+    for attempt in 0..STOP_TRIES {
+        let sent = try send_playback(p, mut memory, session, .Delete, path, body)
+        match sent {
+            .Ok(_) => return,
+            .Err(e) => {
+                if e.failure != .Unreachable || attempt == STOP_TRIES - 1 {
+                    fail e.clone()
+                }
+                std.time.sleep(std.time.millis((STOP_RETRY_MS * (attempt + 1)).to_i64()))
+            },
+        }
+    }
+}
+
+pub fn SiloProvider.report(p: SiloProvider, mut memory: SiloMemory, session: nuvio.servers.ServerSession, playback: nuvio.servers.ServerPlaybackSession, event: nuvio.servers.ServerPlaybackEvent) needs { http.Client, std.sys.Clock, std.sys.Random } fails { nuvio.servers.ServerException } {
+    let session_id = nuvio.servers.text_or_empty(playback.play_session_id)
+    if playback.play_session_id.is_none() {
+        return
+    }
+    let place: u64 = 0
+    while place < memory.plays.len() && memory.plays[place].session_id != session_id {
+        place += 1
+    }
+    if place == memory.plays.len() {
+        return
+    }
+    let installation = memory.plays[place].state.installation_id.clone()
+    let position = std.num.max(event.position_ms, 0i64).to_f64() / 1000.0 + memory.plays[place].state.timeline_offset_seconds
+    let sequence: i64 = 0
+    if event.kind != .Start {
+        memory.plays[place].state.sequence += 1
+        sequence = memory.plays[place].state.sequence
+    }
+    let id = nuvio.servers.path_segment(session_id)
+    let path = "$PLAYBACK_PATH/$id"
+    let failure: Option<nuvio.servers.ServerException> = .None
+    match event.kind {
+        .Start => {},
+        .Stop => {
+            let body = silo_stop_body(installation, random_hex32()?, sequence, position)
+            try {
+                stop_with_retries(p, mut memory, session, path, body)?
+                forget_play(mut memory, session_id)
+            } catch {
+                e => {
+                    if e.failure != .AuthRequired {
+                        forget_play(mut memory, session_id)
+                    }
+                    failure = .Some(e)
+                }
+            }
+        },
+        .Progress | .Pause | .Resume => {
+            let body = silo_progress_body(installation, sequence, position, event.is_paused)
+            try {
+                let _ = send_playback(p, mut memory, session, .Post, "$path/progress", body)?
+            } catch {
+                e => failure = .Some(e)
+            }
+        },
+    }
+    if failure is .Some(e) {
+        if e.failure == .NotFound || (silo_status(e) ?? 0u16) == SESSION_ENDED_STATUS {
+            forget_play(mut memory, session_id)
+            return
+        }
+        fail e.clone()
+    }
+}
+
+// Token upkeep
+
+pub fn SiloProvider.sign_out(p: SiloProvider, session: nuvio.servers.ServerSession) needs { http.Client } {
+    if credential_or_none(session.token) is .Some(credential) {
+        logout(p, session.connection.address, credential.access)
+    }
+}
+
+/// Renewed once half the token's life has passed, so a play that starts now keeps a valid token to its end.
+pub fn SiloProvider.renewal_due(p: SiloProvider, session: nuvio.servers.ServerSession) -> bool needs { std.sys.Clock } {
+    let .Some(credential) = credential_or_none(session.token) else {
+        return false
+    }
+    let half_life = if credential.issued_at_ms > 0i64 { (credential.access_expires_at_ms - credential.issued_at_ms) / 2i64 } else { TOKEN_RENEW_BEFORE_MS }
+    nuvio.core.now_millis() >= credential.access_expires_at_ms - std.num.max(half_life, TOKEN_RENEW_BEFORE_MS)
+}
+
+@derive(std.Json)
+struct RefreshBody {
+    refresh_token: str,
+}
+
+/// A new token pair, unless the server ended the sign-in or wants a PIN profile checked again: renewing can't fix
+/// those.
+pub fn SiloProvider.renew_token(p: SiloProvider, session: nuvio.servers.ServerSession, failure: Option<nuvio.servers.ServerException>) -> Option<str> needs { http.Client, std.sys.Clock } fails { nuvio.servers.ServerException } {
+    if failure is .Some(e) {
+        if code_is(e, PROFILE_VERIFICATION) {
+            return .None
+        }
+    }
+    let .Some(credential) = credential_or_none(session.token) else {
+        return .None
+    }
+    let started_at = nuvio.core.now_millis()
+    let body = std.json.encode(RefreshBody { refresh_token: credential.refresh.clone() })
+    let text = try {
+        send_for(p, .Post, session.connection.address, REFRESH_PATH, .Some(body.clone()), [])?
+    } catch {
+        e => {
+            let status = silo_status(e) ?? 0u16
+            if status == 400u16 || status == 401u16 || status == 403u16 {
+                fail with_failure(e, .AuthRequired)
+            }
+            fail e
+        }
+    }
+    let reply = nuvio.servers.parse_answer<TokenPairWire>(text)?
+    if nuvio.content.is_blank(reply.access_token) {
+        fail failed()
+    }
+    let synced_at_ms = if started_at - credential.synced_at_ms >= ACCOUNT_REFRESH_MS { started_at } else { credential.synced_at_ms }
+    let refresh = if nuvio.content.is_blank(reply.refresh_token) { credential.refresh.clone() } else { reply.refresh_token.clone() }
+    let renewed = credential.clone()
+    renewed.access = reply.access_token.clone()
+    renewed.refresh = refresh.clone()
+    renewed.issued_at_ms = started_at
+    renewed.access_expires_at_ms = started_at + reply.expires_in * 1000i64
+    renewed.synced_at_ms = synced_at_ms
+    .Some(encode_credential(renewed))
+}
+
+/// The account gets the refresh token only; each device gets its own short-lived access token from it.
+pub fn SiloProvider.token_for_account(p: SiloProvider, token: str) -> str {
+    let .Some(credential) = credential_or_none(token) else {
+        return token.clone()
+    }
+    let copy = credential.clone()
+    copy.access = ""
+    copy.issued_at_ms = 0i64
+    copy.access_expires_at_ms = 0i64
+    encode_credential(copy)
+}
+
+fn sign_in_id_of(token: str) -> str {
+    match credential_or_none(token) {
+        .Some(c) => c.sign_in_id.clone(),
+        .None => "",
+    }
+}
+
+/// The same sign-in on this device is at least as fresh as the account's copy, and its token still works.
+pub fn SiloProvider.keeps_local_token(p: SiloProvider, local: str, from_account: str) -> bool {
+    let local_sign_in = sign_in_id_of(local)
+    !local_sign_in.is_empty() && sign_in_id_of(from_account) == local_sign_in
+}
+
+fn synced_at_of(token: str) -> i64 {
+    match credential_or_none(token) {
+        .Some(c) => c.synced_at_ms,
+        .None => -1i64,
+    }
+}
+
+/// Refresh tokens last 30 days and older ones keep working, so the account only needs a fresh copy now and then.
+pub fn SiloProvider.renewal_changes_account(p: SiloProvider, previous: str, renewed: str) -> bool {
+    synced_at_of(previous) != synced_at_of(renewed)
+}

@@ -1,0 +1,33 @@
+namespace nuvio.servers.silo
+
+// The sending half of silo_client.rs.
+
+pub struct SiloClient {
+    /// `sync_client_identity`'s device id.
+    pub device_id: str,
+    pub app_version: str,
+}
+
+pub fn SiloClient.execute(c: SiloClient, method: http.Method, base_url: str, path: str, headers: Vec<nuvio.servers.Header>, move query: Vec<nuvio.servers.QueryPair>, body: Option<str>, allow_redirect: bool) -> nuvio.servers.ApiResponse needs { http.Client } fails { nuvio.servers.ServerException } {
+    let url = try {
+        nuvio.servers.build_url(base_url, path, query)?
+    } catch {
+        _ => fail nuvio.servers.ServerException.new(.NotFound, .None)
+    }
+    let all: Vec<nuvio.servers.Header> = [
+        nuvio.servers.header("Accept", "application/json"),
+        nuvio.servers.header("User-Agent", nuvio.servers.header_value(DEVICE_NAME)),
+    ]
+    for h in headers {
+        all.push(nuvio.servers.header(h.name, nuvio.servers.header_value(h.value)))
+    }
+    if body.is_some() {
+        all.push(nuvio.servers.header("Content-Type", "application/json"))
+    }
+    let response = nuvio.servers.send_request(method, url, all, body)?
+    let status = response.status
+    if (status >= 200 && status < 300) || (allow_redirect && status >= 300 && status < 400) {
+        return response
+    }
+    fail problem_from(status, response.body)
+}

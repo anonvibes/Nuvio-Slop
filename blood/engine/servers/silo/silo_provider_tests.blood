@@ -1,0 +1,284 @@
+namespace nuvio.servers.silo
+
+const HOST: str = "http://silo.test"
+
+fn test_silo() -> SiloProvider {
+    SiloProvider { client: SiloClient { device_id: "device-1", app_version: "1.0" } }
+}
+
+fn credential() -> SiloCredential {
+    SiloCredential { access: "access-1", refresh: "refresh-1", issued_at_ms: 1000i64, access_expires_at_ms: 3601000i64, profile_id: "p1", profile_token: .Some("pin-token"), sign_in_id: "sign-1", synced_at_ms: 1000i64 }
+}
+
+fn session_with(c: SiloCredential) -> nuvio.servers.ServerSession {
+    nuvio.servers.ServerSession {
+        connection: nuvio.servers.ServerConnection { id: "c1", provider_id: "silo", name: "Silo", address: HOST.clone(), remote_server_id: "server-1", remote_user_id: "u1/p1", user_name: "paul", credential_ref: "k" },
+        token: std.json.encode(c),
+    }
+}
+
+fn saved_session() -> nuvio.servers.ServerSession {
+    session_with(credential())
+}
+
+fn movies() -> nuvio.servers.ServerLibrary {
+    nuvio.servers.ServerLibrary { id: "l1", name: "Movies", kind: .Movie }
+}
+
+fn reply(status: u16, body: str) -> http.StubReply {
+    http.StubReply.Ok { status, body: std.bytes.of_str(body) }
+}
+
+fn always(status: u16, body: str) -> http.ClientStubConfig {
+    http.ClientStubConfig.empty().with_default_reply(reply(status, body))
+}
+
+fn route(config: http.ClientStubConfig, method: http.Method, path: str, status: u16, body: str) -> http.ClientStubConfig {
+    let url = "$HOST$path"
+    config.clone().with_route(http.StubRoute.text(method, http.StubMatch.Url { url }, status, body))
+}
+
+fn problem(code: str) -> str {
+    "{\"type\":\"https://silo.example/problems/$code\"}"
+}
+
+const SERVER: SiloServer = SiloServer { address: "http://silo.test", server_id: "server-1", name: "Silo", password_sign_in: true, code_sign_in: true, cancels_codes: true }
+
+const PAIR: str = r#"{"access_token":"a","refresh_token":"r","expires_in":3600,"user":{"id":"u1","username":"paul","password_change_required":false}}"#
+
+test "a website that is not silo says so" {
+    let config = always(404u16, "<html></html>")
+    provide { http.Client.Stub(move config) } {
+        let failed = try test_silo().find_server("silo.test")
+        match failed {
+            .Ok(_) => assert false,
+            .Err(e) => assert sign_in_problem(e) == .Some(.NotSilo),
+        }
+    }
+}
+
+test "finds the server and how it signs in" {
+    let config = always(200u16, r#"{"api_major":2,"server_id":"server-1","server_name":"Paul's Silo","password_login":true,"state":"available","cancel":true}"#)
+    provide { http.Client.Stub(move config) } {
+        let server = test_silo().find_server("http://silo.test")?
+        assert server.address == HOST && server.server_id == "server-1"
+        assert server.name == "Paul's Silo"
+        assert server.password_sign_in && server.code_sign_in && server.cancels_codes
+    }
+}
+
+test "an approved code hands over the tokens" {
+    let config = always(200u16, r#"{"status":"approved","tokens":{"access_token":"a","refresh_token":"r","expires_in":3600,"user":{"id":"u1","username":"paul"}}}"#)
+    provide { http.Client.Stub(move config), std.sys.Clock.Fixed } {
+        let code = SiloCode { device_code: "d", user_code: "U", link: "l", link_with_code: "l", expires_at_ms: 0i64, server_expires_at: .None, poll_every_ms: 3000i64 }
+        let now = nuvio.core.now_millis()
+        let status = test_silo().poll_code(SERVER, code)?
+        match status {
+            .Approved { tokens } => assert tokens.user_name == "paul" && tokens.access_expires_at_ms == now + 3600000i64,
+            .Waiting { .. } | .Ended { .. } => assert false,
+        }
+    }
+}
+
+test "a temporary password is refused and the sign-in ended" {
+    let config = always(200u16, r#"{"access_token":"a","refresh_token":"r","expires_in":3600,"user":{"id":"u1","username":"paul","password_change_required":true}}"#)
+    provide { http.Client.Stub(move config), std.sys.Clock.Fixed } {
+        let failed = try test_silo().password_sign_in(SERVER, "paul", "pw")
+        match failed {
+            .Ok(_) => assert false,
+            .Err(e) => assert sign_in_problem(e) == .Some(.TemporaryPassword),
+        }
+        // The login and the logout.
+        assert http.ClientStubCtrl.request_count() == 2
+    }
+}
+
+test "password sign-in switched off is named" {
+    let config = always(403u16, problem("local_login_disabled"))
+    provide { http.Client.Stub(move config), std.sys.Clock.Fixed } {
+        let failed = try test_silo().password_sign_in(SERVER, "paul", "pw")
+        match failed {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.failure == .Forbidden && sign_in_problem(e) == .Some(.PasswordSignInOff),
+        }
+    }
+}
+
+test "the saved token holds the profile" {
+    provide { std.sys.Random.Fixed } {
+        let tokens = SiloTokens { access: "a", refresh: "r", issued_at_ms: 5i64, access_expires_at_ms: 10i64, user_id: "u1", user_name: "paul", password_change_needed: false }
+        let kids = SiloProfile { id: "p2", name: "Kids", has_pin: true, is_child: true }
+        let signed = test_silo().sign_in_with(SERVER, tokens, kids, .Some("pin-token"), 2u64)?
+        assert signed.user_name == "paul · Kids" && signed.user_id == "u1/p2"
+        let saved = std.json.decode<SiloCredential>(signed.token)?
+        assert saved.profile_id == "p2" && saved.refresh == "r"
+        assert saved.profile_token == .Some("pin-token")
+        assert saved.sign_in_id.len() == 32
+    }
+}
+
+test "libraries come in silo's order" {
+    let config = always(200u16, r#"{"items":[{"id":"l1","name":"Movies","type":"movies","sort_order":2},{"id":"l2","name":"Shows","type":"series","sort_order":1},{"id":"x","name":"Music","type":"music","sort_order":3},{"id":"l3","name":"Mixed","type":"mixed","sort_order":4}]}"#)
+    provide { http.Client.Stub(move config) } {
+        let libraries = test_silo().libraries(saved_session())?
+        assert libraries.len() == 3
+        assert libraries[0].id == "l2" && libraries[1].id == "l1" && libraries[2].id == "l3"
+        assert libraries[2].kind == .Mixed
+    }
+}
+
+test "pages through a library with silo's cursors" {
+    let first = r#"{"items":[{"content_id":"movie-tmdb-1","type":"movie","title":"One","poster_url":"/api/v2/artwork/p.jpg?exp=2000000000"}],"page":{"has_more":true,"next_cursor":"next-1"},"total":2,"total_exact":true,"window_cursor":"w"}"#
+    let config = always(200u16, first)
+    provide { http.Client.Stub(move config), std.sys.Clock.Fixed } {
+        let memory = SiloMemory.new()
+        let page = test_silo().library_page(mut memory, saved_session(), movies(), 0, 1)?
+        assert page.total_count == .Some(2) && page.items.len() == 1
+        assert page.items[0].preview.id == "srv1:c1:movie-tmdb-1"
+        assert page.items[0].external_ids.tmdb == .Some(1)
+        let _ = test_silo().library_page(mut memory, saved_session(), movies(), 1, 1)?
+        assert memory.traversals.len() == 1
+        assert memory.traversals[0].window == "w"
+        assert memory.traversals[0].cursors.lookup(1) is .Some(_)
+    }
+}
+
+test "a title named after its id is one read away" {
+    let config = always(200u16, r#"{"content_id":"movie-tmdb-603","type":"movie","title":"The Matrix","imdb_id":"tt0133093"}"#)
+    provide { http.Client.Stub(move config) } {
+        let query = nuvio.servers.ServerTitleQuery { ids: nuvio.tracking.TrackingExternalIds { tmdb: .Some(603) }, name: .Some("The Matrix"), year: .Some(1999), original_name: .None }
+        let found = test_silo().lookup_title(saved_session(), movies(), query)?
+        let .Some(entries) = found else {
+            assert false
+            return
+        }
+        assert entries.len() == 1 && entries[0].item_id == "movie-tmdb-603"
+        assert entries[0].ids.imdb == .Some("tt0133093")
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "starts playback from silo's plan and stops it in order" {
+    let base = always(200u16, "{}")
+    base = route(base, .Get, "/api/v2/playback/capabilities", 200u16, r#"{"installation_id":"inst-1","state":"available","allowed":true,"protocol_versions":[3],"features":["sequenced_progress_v1"]}"#)
+    base = route(base, .Get, "/api/v2/watch/movie-1", 200u16, r#"{"versions":[{"file_id":"f1","audio_tracks":[{"codec":"aac","language":"eng"}]}]}"#)
+    base = route(base, .Post, "/api/v2/playback/start", 200u16, r#"{"outcome":"playable","session_id":"s1","playback_plan":{"delivery":"original_http","stream":{"url":"/api/v2/stream/s1/original"},"selected_tracks":{"audio":{"id":"a","index":0}},"subtitle":{"inventory":[{"combined_index":3,"source":"external","delivery":"sidecar","url":"/api/v2/subs/t1.vtt"}]}}}"#)
+    provide { http.Client.Stub(move base), std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let memory = SiloMemory.new()
+        let silo = test_silo()
+        let wanted = nuvio.servers.ServerPlaybackRequest {
+            target: nuvio.servers.ServerPlaybackTarget { item: nuvio.servers.ServerItemRef { connection_id: "c1", item_id: "movie-1" }, media_source_id: .None },
+            capabilities: nuvio.servers.ServerPlayerCapabilities { allow_direct_play: true },
+            audio_stream_index: .None,
+            subtitle_stream_index: .None,
+        }
+        let playback = silo.prepare_playback(mut memory, saved_session(), wanted)?
+        assert playback.play_method == .DirectPlay
+        assert playback.url == "http://silo.test/api/v2/stream/s1/original"
+        assert playback.media_source_id == "f1"
+        assert playback.headers.get_cloned("Authorization") == .Some("Bearer access-1")
+        assert playback.subtitles.len() == 1
+        assert playback.subtitles[0].url == "http://silo.test/api/v2/subs/t1.vtt"
+        assert playback.audio_tracks.len() == 1 && playback.audio_tracks[0].selected
+        silo.report(mut memory, saved_session(), playback, nuvio.servers.ServerPlaybackEvent { kind: .Progress, position_ms: 10000i64, is_paused: false })?
+        assert memory.plays[0].state.sequence == 1i64
+        silo.report(mut memory, saved_session(), playback, nuvio.servers.ServerPlaybackEvent { kind: .Stop, position_ms: 20000i64, is_paused: true })?
+        assert memory.plays.len() == 0
+    }
+}
+
+test "a refused play fails" {
+    let base = always(200u16, "{}")
+    base = route(base, .Get, "/api/v2/playback/capabilities", 200u16, r#"{"installation_id":"inst-1","state":"off","allowed":true,"protocol_versions":[3],"features":["sequenced_progress_v1"]}"#)
+    provide { http.Client.Stub(move base), std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let memory = SiloMemory.new()
+        let wanted = nuvio.servers.ServerPlaybackRequest {
+            target: nuvio.servers.ServerPlaybackTarget { item: nuvio.servers.ServerItemRef { connection_id: "c1", item_id: "movie-1" }, media_source_id: .None },
+            capabilities: nuvio.servers.ServerPlayerCapabilities { allow_direct_play: true },
+            audio_stream_index: .None,
+            subtitle_stream_index: .None,
+        }
+        let failed = try test_silo().prepare_playback(mut memory, saved_session(), wanted)
+        match failed {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.failure == .Unsupported,
+        }
+    }
+}
+
+test "renews the token once half its life has passed" {
+    provide { std.sys.Clock.Fixed } {
+        let now = nuvio.core.now_millis()
+        let fresh = credential()
+        fresh.issued_at_ms = now
+        fresh.access_expires_at_ms = now + 3600000i64
+        assert !test_silo().renewal_due(session_with(fresh))
+        let old = credential()
+        old.issued_at_ms = 1000i64
+        old.access_expires_at_ms = now + 30000i64
+        assert test_silo().renewal_due(session_with(old))
+    }
+}
+
+test "renewal keeps the profile and stores the new pair" {
+    let config = always(200u16, r#"{"access_token":"access-2","refresh_token":"refresh-2","expires_in":28800}"#)
+    provide { http.Client.Stub(move config), std.sys.Clock.Fixed } {
+        let now = nuvio.core.now_millis()
+        let token = test_silo().renew_token(saved_session(), .None)?
+        let renewed = std.json.decode<SiloCredential>(nuvio.servers.text_or_empty(token))?
+        assert renewed.access == "access-2" && renewed.refresh == "refresh-2"
+        assert renewed.profile_id == "p1" && renewed.profile_token == .Some("pin-token")
+        assert renewed.access_expires_at_ms == now + 28800000i64
+    }
+}
+
+test "an ended sign-in cannot be renewed" {
+    let config = always(400u16, problem("invalid_grant"))
+    provide { http.Client.Stub(move config), std.sys.Clock.Fixed } {
+        let failed = try test_silo().renew_token(saved_session(), .None)
+        match failed {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.failure == .AuthRequired,
+        }
+    }
+}
+
+test "a profile that needs its pin again asks for a new sign-in" {
+    let config = always(403u16, problem("profile_verification_required"))
+    provide { http.Client.Stub(move config) } {
+        let failed = try test_silo().libraries(saved_session())
+        match failed {
+            .Ok(_) => assert false,
+            .Err(e) => {
+                assert e.failure == .AuthRequired
+                provide { std.sys.Clock.Fixed } {
+                    let none = test_silo().renew_token(saved_session(), .Some(e.clone()))?
+                    assert none.is_none()
+                }
+            },
+        }
+    }
+}
+
+test "the account copy leaves out the access token" {
+    let copy = std.json.decode<SiloCredential>(test_silo().token_for_account(saved_session().token))?
+    assert copy.access == "" && copy.refresh == "refresh-1"
+    assert copy.profile_id == "p1" && copy.profile_token == .Some("pin-token")
+}
+
+test "the device keeps its own token for the same sign-in" {
+    let local = saved_session().token.clone()
+    let newer = credential()
+    newer.sign_in_id = "sign-2"
+    assert test_silo().keeps_local_token(local, test_silo().token_for_account(local))
+    assert !test_silo().keeps_local_token(local, std.json.encode(newer))
+}
+
+test "renewals reach the account about once a week" {
+    let same = credential()
+    same.access = "other"
+    assert !test_silo().renewal_changes_account(saved_session().token, std.json.encode(same))
+    let later = credential()
+    later.synced_at_ms = 999999999i64
+    assert test_silo().renewal_changes_account(saved_session().token, std.json.encode(later))
+}
