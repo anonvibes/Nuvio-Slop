@@ -306,3 +306,36 @@ pub struct ContinueWatchingPreferencesUiState {
     @std.Json(rename: "click_action")
     pub click_action: ContinueWatchingClickAction = .STREAM,
 }
+
+// Cloud files have no catalog entry to track, and unreleased episodes cannot be watched yet.
+pub fn ContinueWatchingItem.can_mark_watched(i: ContinueWatchingItem) -> bool needs { std.sys.Clock } {
+    if std.text.eq_ignore_ascii_case(i.parent_meta_type, nuvio.library.CLOUD_LIBRARY_CONTENT_TYPE) {
+        return false
+    }
+    !i.is_next_up || is_released_by(i.released.clone(), true, nuvio.core.now_millis())
+}
+
+// Same shape as the details screen builds, so tracker sync takes the same path.
+pub fn ContinueWatchingItem.to_watched_item(i: ContinueWatchingItem, marked_at_epoch_ms: i64) -> WatchedItem {
+    let name = i.title.clone()
+    if non_blank(i.episode_title) is .Some(t) {
+        name = t.clone()
+    }
+    let poster = i.episode_thumbnail.clone()
+    if poster.is_none() {
+        poster = i.background.clone()
+    }
+    if poster.is_none() {
+        poster = i.poster.clone()
+    }
+    .{
+        id: i.parent_meta_id.clone(),
+        type_: i.parent_meta_type.clone(),
+        name,
+        poster,
+        season: i.season_number,
+        episode: i.episode_number,
+        video_id: .Some(i.video_id.clone()),
+        marked_at_epoch_ms,
+    }
+}

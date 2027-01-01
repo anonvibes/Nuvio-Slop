@@ -262,3 +262,13 @@ test "a 480p option appears only under 1080p and only when smaller" {
     let over = offer(q, [fhd, bloated])
     assert over[over.len() - 1].over_budget
 }
+
+test "the runtime comes from the episode then the title" {
+    let meta = std.json.decode<nuvio.content.MetaDetails>(r#"{"id":"tt1","type":"series","name":"Show","runtime":"45 min","videos":[{"id":"tt1:1:1","title":"One","runtime":52},{"id":"tt1:1:2","title":"Two"}]}"#)?
+    assert download_runtime_seconds(.Some(meta.clone()), .Some("tt1:1:1")) == .Some(3120)
+    assert download_runtime_seconds(.Some(meta.clone()), .Some("tt1:1:2")) == .Some(2700)
+    assert download_runtime_seconds(.Some(meta.clone()), .None) == .Some(2700)
+    assert download_runtime_seconds(.None, .None).is_none()
+    meta.runtime = .None
+    assert download_runtime_seconds(.Some(meta), .Some("tt1:1:2")).is_none()
+}

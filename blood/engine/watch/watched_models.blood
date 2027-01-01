@@ -150,3 +150,80 @@ pub fn to_episode_watched_item(
 pub fn episode_playback_id(meta: nuvio.content.MetaDetails, video: nuvio.content.MetaVideo) -> str {
     build_playback_video_id(meta.id, video.season, video.episode, .Some(video.id.clone()))
 }
+
+fn released_of(e: nuvio.content.MetaVideo) -> WatchingReleasedEpisode {
+    .{
+        video_id: e.id.clone(),
+        season_number: e.season,
+        episode_number: e.episode,
+        title: .Some(e.title.clone()),
+        thumbnail: e.thumbnail.clone(),
+        released_date: e.released.clone(),
+        available: e.available,
+    }
+}
+
+// The released episodes, in viewing order.
+pub fn released_playable_episodes(meta: nuvio.content.MetaDetails) -> Vec<nuvio.content.MetaVideo>
+    needs { std.sys.Clock } {
+    let now = nuvio.core.now_millis()
+    let out: Vec<nuvio.content.MetaVideo> = []
+    let sorted = meta.sorted_playable_episodes()
+    for e in sorted {
+        if is_released_by(e.released.clone(), e.available, now) {
+            out.push(e.clone())
+        }
+    }
+    out
+}
+
+pub fn released_main_episodes_of(meta: nuvio.content.MetaDetails) -> Vec<nuvio.content.MetaVideo>
+    needs { std.sys.Clock } {
+    let out = released_playable_episodes(meta)
+    out.retain { e => normalize_season_number(e.season) > 0 }
+    out
+}
+
+pub fn previous_released_episodes_before(
+    meta: nuvio.content.MetaDetails,
+    episode: nuvio.content.MetaVideo,
+) -> Vec<nuvio.content.MetaVideo> needs { std.sys.Clock } {
+    let target = episode_playback_id(meta, episode)
+    let now = nuvio.core.now_millis()
+    let out: Vec<nuvio.content.MetaVideo> = []
+    let sorted = meta.sorted_playable_episodes()
+    for e in sorted {
+        if episode_playback_id(meta, e) == target {
+            break
+        }
+        if is_released_by(e.released.clone(), e.available, now) {
+            out.push(e.clone())
+        }
+    }
+    out
+}
+
+pub fn released_episodes_for_season(meta: nuvio.content.MetaDetails, season: i32) -> Vec<nuvio.content.MetaVideo>
+    needs { std.sys.Clock } {
+    let wanted = normalize_season_number(.Some(season))
+    let out = released_playable_episodes(meta)
+    out.retain { e => normalize_season_number(e.season) == wanted }
+    out
+}
+
+pub fn meta_has_watched_all_main_season_episodes(
+    meta: nuvio.content.MetaDetails,
+    is_episode_watched: nuvio.content.MetaVideo -> bool,
+) -> bool needs { std.sys.Clock } {
+    let main = released_main_episodes_of(meta)
+    for e in main {
+        if !is_episode_watched(e) {
+            return false
+        }
+    }
+    !main.is_empty()
+}
+
+pub fn to_domain_released_episode(e: nuvio.content.MetaVideo) -> WatchingReleasedEpisode {
+    released_of(e)
+}

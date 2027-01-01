@@ -122,3 +122,115 @@ test "playback video id" {
     assert build_playback_video_id("movie", .None, .None, .Some("  ")) == "movie"
     assert build_playback_video_id("movie", .Some(1), .None, .None) == "movie"
 }
+
+fn dated(video_id: str, season: i32, number: i32, date: Option<str>, available: bool) -> WatchingReleasedEpisode {
+    .{
+        video_id: video_id.clone(),
+        season_number: .Some(season),
+        episode_number: .Some(number),
+        title: .Some(video_id.clone()),
+        thumbnail: .None,
+        released_date: date.clone(),
+        available,
+    }
+}
+
+fn aired(video_id: str, season: i32, number: i32, date: str) -> WatchingReleasedEpisode {
+    dated(video_id, season, number, .Some(date.clone()), true)
+}
+
+fn three_episodes() -> Vec<WatchingReleasedEpisode> {
+    [aired("ep1", 1, 1, "2026-03-01"), aired("ep2", 1, 2, "2026-03-08"), aired("ep3", 1, 3, "2026-03-15")]
+}
+
+fn action_of(
+    episodes: [WatchingReleasedEpisode],
+    progress: [WatchingProgressRecord],
+    watched: [WatchingWatchedRecord],
+    allow_rewatch: bool,
+) -> Option<WatchingSeriesPrimaryAction> needs { std.sys.Clock } {
+    decide_series_primary_action(show_ref(), episodes, progress, watched, "2026-03-30", true, false, .None, allow_rewatch)
+}
+
+test "primary action after the final episode" {
+    provide { std.sys.Clock.Test } {
+        set_2027()
+        let done = [episode_row(1, 3, 100, 0, true)]
+        let restart = decide_series_primary_action(show_ref(), three_episodes(), done, [], "2026-03-30", true, false, .Some("ep2"), true)
+        assert restart is .Some(r) && r.video_id == "show:1:1" && r.label == "Play S1 E1" && r.resume_position_ms.is_none()
+        assert action_of(three_episodes(), [], [marked(1, 3, 100)], false).is_none()
+        let unavailable = [dated("ep1", 1, 1, .None, false), dated("ep2", 1, 2, .None, false)]
+        assert action_of(unavailable, [], [marked(1, 3, 100)], true).is_none()
+    }
+}
+
+test "primary action resume specials and rewatch" {
+    provide { std.sys.Clock.Test } {
+        set_2027()
+        let resume = [episode_row(1, 2, 300, 1500, false)]
+        let found = action_of(three_episodes(), resume, [marked(1, 1, 200)], true)
+        assert found is .Some(r) && r.label == "Resume S1 E2" && r.video_id == "show:1:2" && r.resume_position_ms == .Some(1500)
+
+        let with_specials = [aired("sp1", 0, 1, "2026-01-01"), aired("ep1", 1, 1, "2026-01-15"), aired("ep3", 2, 1, "2026-03-01")]
+        assert action_of(with_specials, [], [], false) is .Some(r) && r.label == "Play S1 E1" && r.video_id == "show:1:1"
+
+        let specials = [aired("sp1", 0, 1, "2026-01-01"), aired("sp2", 0, 2, "2026-01-15")]
+        assert action_of(specials, [], [], false) is .Some(r) && r.label == "Play S0 E1"
+
+        let two_seasons = [
+            aired("ep1", 1, 1, "2026-01-01"),
+            aired("ep2", 1, 2, "2026-01-08"),
+            aired("ep3", 1, 3, "2026-01-15"),
+            aired("ep4", 2, 1, "2026-03-01"),
+            aired("ep5", 2, 2, "2026-03-08"),
+        ]
+        let rows = [
+            episode_row(1, 1, 100, 0, true),
+            episode_row(1, 2, 200, 0, true),
+            episode_row(1, 3, 300, 0, true),
+            episode_row(2, 1, 400, 0, true),
+            episode_row(1, 1, 900, 0, true),
+        ]
+        assert action_of(two_seasons, rows, [], false) is .Some(r) && r.label == "Next Up • S2 E2" && r.video_id == "show:2:2"
+    }
+}
+
+test "next released episode rules" {
+    provide { std.sys.Clock.Test } {
+        set_2027()
+        let split = [
+            aired("sp1", 0, 1, "2026-01-01"),
+            aired("s1e1", 1, 1, "2026-01-08"),
+            aired("s1e2", 1, 2, "2026-01-15"),
+            aired("s2e1", 2, 1, "2026-01-22"),
+            aired("s2e2", 2, 2, "2026-01-29"),
+        ]
+        let found = next_released_episode_after(show_ref(), split, .Some(1), .Some(3), "2026-02-01", false)
+        assert found is .Some(e) && e.video_id == "s2e2"
+
+        let phantom = [aired("s1e1", 1, 1, "2026-01-01"), dated("s3e1", 3, 1, .None, false)]
+        assert next_released_episode_after(show_ref(), phantom, .Some(1), .Some(1), "2026-07-05", true).is_none()
+
+        let upcoming = [aired("s1e1", 1, 1, "2026-07-01"), dated("s1e2", 1, 2, .Some("2026-07-12"), false)]
+        let next = next_released_episode_after(show_ref(), upcoming, .Some(1), .Some(1), "2026-07-05", true)
+        assert next is .Some(e) && e.video_id == "s1e2"
+    }
+}
+
+test "release checks use the exact instant" {
+    provide { std.sys.Clock.Test } {
+        set_2027()
+        let exact: i64 = 1768489200000
+        assert !is_released_by(.Some("2026-01-15T15:00:00Z"), true, exact - 1)
+        assert is_released_by(.Some("2026-01-15T15:00:00Z"), true, exact)
+        assert should_surface_next_episode(.Some(1), .Some(1), "2026-07-05", .Some("2026-07-12"), true, false, 0)
+        assert !should_surface_next_episode(.Some(1), .Some(1), "2026-07-05", .Some("2026-07-12"), false, false, 0)
+        assert has_watched_all_main_season_episodes(three_episodes(), exact * 2) { _ => true }
+        assert !has_watched_all_main_season_episodes([], exact) { _ => true }
+    }
+}
+
+// The test clock starts in 1970.
+fn set_2027() needs { std.sys.Clock.TestControl } {
+    std.sys.Clock.Test.advance(std.time.seconds(1798761600))
+}

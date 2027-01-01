@@ -1,6 +1,6 @@
 namespace nuvio.watch
 
-// Port of engine-rs/src/watch/watching_domain.rs: the parts that need no release dates.
+// Port of engine-rs/src/watch/watching_domain.rs.
 
 pub const DEFAULT_CONTINUE_WATCHING_LIMIT: u64 = 20
 
@@ -326,4 +326,262 @@ pub fn build_playback_video_id(
         }
     }
     parent_meta_id.clone()
+}
+
+// ---- rules that read release dates ----
+
+priv const UPCOMING_NEXT_SEASON_WINDOW_DAYS: i32 = 7
+
+// An episode with no readable date counts as released.
+pub fn is_released_by(released_date: Option<str>, available: bool, now_epoch_ms: i64) -> bool needs { std.sys.Clock } {
+    if !available {
+        return false
+    }
+    if released_date is .Some(date) {
+        return nuvio.core.is_episode_release_aired_at(date, now_epoch_ms) ?? true
+    }
+    true
+}
+
+fn days_until(today_iso_date: str, released_date: Option<str>) -> Option<i32> needs { std.sys.Clock } {
+    if released_date is .Some(date) {
+        return nuvio.core.days_until_episode_release(today_iso_date, date)
+    }
+    .None
+}
+
+pub fn should_surface_next_episode(
+    watched_season_number: Option<i32>,
+    candidate_season_number: Option<i32>,
+    today_iso_date: str,
+    released_date: Option<str>,
+    show_unaired_next_up: bool,
+    available: bool,
+    now_epoch_ms: i64,
+) -> bool needs { std.sys.Clock } {
+    let rollover = normalize_season_number(candidate_season_number) != normalize_season_number(watched_season_number)
+    if !available {
+        let .Some(days) = days_until(today_iso_date, released_date) else {
+            return false
+        }
+        if days <= 0 {
+            return true
+        }
+        if !show_unaired_next_up {
+            return false
+        }
+        return !rollover || days <= UPCOMING_NEXT_SEASON_WINDOW_DAYS
+    }
+    if !rollover {
+        if show_unaired_next_up {
+            return true
+        }
+        return is_released_by(released_date, true, now_epoch_ms)
+    }
+    if released_date is .Some(date) {
+        if nuvio.core.is_episode_release_aired_at(date, now_epoch_ms) == .Some(true) {
+            return true
+        }
+    }
+    if !show_unaired_next_up {
+        return false
+    }
+    let .Some(days) = days_until(today_iso_date, released_date) else {
+        return false
+    }
+    days >= 0 && days <= UPCOMING_NEXT_SEASON_WINDOW_DAYS
+}
+
+pub fn released_episodes(episodes: [WatchingReleasedEpisode], now_epoch_ms: i64) -> Vec<WatchingReleasedEpisode>
+    needs { std.sys.Clock } {
+    let out: Vec<WatchingReleasedEpisode> = []
+    for e in episodes {
+        if is_released_by(e.released_date, e.available, now_epoch_ms) {
+            out.push(e.clone())
+        }
+    }
+    out
+}
+
+pub fn released_main_season_episodes(episodes: [WatchingReleasedEpisode], now_epoch_ms: i64) -> Vec<WatchingReleasedEpisode>
+    needs { std.sys.Clock } {
+    let out = released_episodes(episodes, now_epoch_ms)
+    out.retain { e => normalize_season_number(e.season_number) > 0 }
+    out
+}
+
+pub fn has_watched_all_main_season_episodes(
+    episodes: [WatchingReleasedEpisode],
+    now_epoch_ms: i64,
+    is_episode_watched: WatchingReleasedEpisode -> bool,
+) -> bool needs { std.sys.Clock } {
+    let main = released_main_season_episodes(episodes, now_epoch_ms)
+    for e in main {
+        if !is_episode_watched(e) {
+            return false
+        }
+    }
+    !main.is_empty()
+}
+
+// Viewing order by season then episode; equal ones keep their order.
+fn sort_episodes(episodes: [WatchingReleasedEpisode]) -> Vec<WatchingReleasedEpisode> {
+    let sorted: Vec<WatchingReleasedEpisode> = []
+    for e in episodes {
+        sorted.push(e.clone())
+    }
+    sorted.sort_by { a, b =>
+        normalize_season_number(a.season_number).cmp(normalize_season_number(b.season_number))
+            .then((a.episode_number ?? 0).cmp(b.episode_number ?? 0))
+    }
+    sorted
+}
+
+pub fn next_released_episode_after(
+    content: WatchingContentRef,
+    episodes: [WatchingReleasedEpisode],
+    season_number: Option<i32>,
+    episode_number: Option<i32>,
+    today_iso_date: str,
+    show_unaired_next_up: bool,
+) -> Option<WatchingReleasedEpisode> needs { std.sys.Clock } {
+    let sorted = sort_episodes(episodes)
+    let watched_video_id = build_playback_video_id(content.id, season_number, episode_number, .None)
+    let watched: Option<u64> = .None
+    for i in 0..sorted.len() {
+        let id = build_playback_video_id(
+            content.id, sorted[i].season_number, sorted[i].episode_number, .Some(sorted[i].video_id.clone()))
+        if id == watched_video_id {
+            watched = .Some(i)
+            break
+        }
+    }
+    // Some trackers count a long series' episodes in one running "season 1".
+    if watched.is_none() && season_number == .Some(1) {
+        let number: i32 = episode_number ?? 0
+        let main: Vec<u64> = []
+        let seasons: Set<i32> = []
+        for i in 0..sorted.len() {
+            let season = normalize_season_number(sorted[i].season_number)
+            if season > 0 {
+                main.push(i)
+                let _ = seasons.insert(season)
+            }
+        }
+        if seasons.len() > 1 && number > 0 {
+            let global = (number - 1).to_u64()
+            if global < main.len() {
+                watched = .Some(main[global])
+            }
+        }
+    }
+    let .Some(at) = watched else {
+        return .None
+    }
+    let watched_season = sorted[at].season_number
+    let now = nuvio.core.now_millis()
+    for i in at + 1..sorted.len() {
+        let e = sorted[i].clone()
+        if normalize_season_number(e.season_number) <= 0 {
+            continue
+        }
+        if should_surface_next_episode(
+            watched_season, e.season_number, today_iso_date, e.released_date, show_unaired_next_up, e.available, now) {
+            return .Some(e)
+        }
+    }
+    .None
+}
+
+fn to_resume_action(r: WatchingProgressRecord) -> WatchingSeriesPrimaryAction {
+    .{
+        label: localized_resume_label(r.season_number, r.episode_number),
+        video_id: r.video_id.clone(),
+        season_number: r.season_number,
+        episode_number: r.episode_number,
+        episode_title: r.episode_title.clone(),
+        episode_thumbnail: r.episode_thumbnail.clone(),
+        resume_position_ms: .Some(r.last_position_ms),
+    }
+}
+
+// The episode a series starts (or restarts) from.
+fn first_playable(
+    episodes: [WatchingReleasedEpisode],
+    default_video_id: Option<str>,
+) -> Option<WatchingReleasedEpisode> needs { std.sys.Clock } {
+    let now = nuvio.core.now_millis()
+    let sorted = sort_episodes(episodes)
+    let released = released_episodes(sorted, now)
+    if default_video_id is .Some(wanted) {
+        for e in released {
+            if e.video_id == wanted {
+                return .Some(e.clone())
+            }
+        }
+    }
+    for e in released {
+        if normalize_season_number(e.season_number) > 0 {
+            return .Some(e.clone())
+        }
+    }
+    if released.is_empty() {
+        return .None
+    }
+    .Some(released[0].clone())
+}
+
+pub fn decide_series_primary_action(
+    content: WatchingContentRef,
+    episodes: [WatchingReleasedEpisode],
+    progress_records: [WatchingProgressRecord],
+    watched_records: [WatchingWatchedRecord],
+    today_iso_date: str,
+    prefer_furthest_episode: bool,
+    show_unaired_next_up: bool,
+    default_video_id: Option<str>,
+    allow_rewatch: bool,
+) -> Option<WatchingSeriesPrimaryAction> needs { std.sys.Clock } {
+    let resume = resume_progress_for_series(content, progress_records)
+    let latest = latest_completed_series_episode(content, progress_records, watched_records, prefer_furthest_episode)
+    if should_prefer_resume(resume.clone(), latest, prefer_furthest_episode) {
+        if resume is .Some(r) {
+            return .Some(to_resume_action(r))
+        }
+        return .None
+    }
+    let next: Option<WatchingReleasedEpisode> = .None
+    if latest is .Some(l) {
+        next = next_released_episode_after(
+            content, episodes, .Some(l.season_number), .Some(l.episode_number), today_iso_date, show_unaired_next_up)
+    }
+    if latest.is_some() && next.is_none() && !allow_rewatch {
+        return .None
+    }
+    let is_next = next.is_some()
+    let playback = next.clone()
+    if !is_next {
+        let wanted: Option<str> = .None
+        if latest.is_none() {
+            wanted = default_video_id.clone()
+        }
+        playback = first_playable(episodes, wanted)
+    }
+    let .Some(e) = playback else {
+        return .None
+    }
+    let label = if is_next {
+        localized_up_next_label(e.season_number, e.episode_number)
+    } else {
+        localized_play_label(e.season_number, e.episode_number)
+    }
+    .Some(.{
+        label,
+        video_id: build_playback_video_id(content.id, e.season_number, e.episode_number, .Some(e.video_id.clone())),
+        season_number: e.season_number,
+        episode_number: e.episode_number,
+        episode_title: e.title.clone(),
+        episode_thumbnail: e.thumbnail.clone(),
+        resume_position_ms: .None,
+    })
 }

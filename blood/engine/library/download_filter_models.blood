@@ -731,3 +731,23 @@ pub fn preview_resolutions() -> Vec<StreamResolutionTier> {
 pub fn release_bands_kbps(tier: StreamResolutionTier) -> Vec<i32> {
     if tier == .UHD_4K { [10000, 30000, 50000, 90000] } else { [4000, 10000, 20000, 40000] }
 }
+
+// The episode's length, falling back to the title's.
+pub fn download_runtime_seconds(meta: Option<nuvio.content.MetaDetails>, video_id: Option<str>) -> Option<i64> {
+    let .Some(m) = meta else {
+        return .None
+    }
+    let minutes: i32 = 0
+    if video_id is .Some(id) {
+        for v in m.videos {
+            if v.id == id {
+                minutes = v.runtime ?? 0
+                break
+            }
+        }
+    }
+    if minutes <= 0 {
+        minutes = nuvio.content.parse_runtime_minutes(m.runtime) ?? 0
+    }
+    if minutes > 0 { .Some(minutes.to_i64() * 60) } else { .None }
+}
