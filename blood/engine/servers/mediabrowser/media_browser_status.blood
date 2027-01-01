@@ -1,0 +1,19 @@
+namespace nuvio.servers.mediabrowser
+
+// media_browser_provider.rs `server_failure_for`, shared by the Plex and Silo clients.
+
+/// What a refused request's HTTP status means.
+pub fn server_failure_for(status: u16) -> nuvio.servers.ServerFailure {
+    match status {
+        401 => .AuthRequired,
+        403 => .Forbidden,
+        404 => .NotFound,
+        _ => {
+            if status >= 500 && status <= 599 {
+                .Unreachable
+            } else {
+                .Failed
+            }
+        },
+    }
+}

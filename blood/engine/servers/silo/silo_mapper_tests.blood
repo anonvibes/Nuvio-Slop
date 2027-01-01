@@ -1,0 +1,81 @@
+namespace nuvio.servers.silo
+
+fn matrix() -> CatalogItemWire {
+    CatalogItemWire {
+        content_id: "movie-tmdb-603",
+        kind: "movie",
+        title: "The Matrix",
+        year: .Some(1999),
+        imdb_id: .Some("tt0133093"),
+        poster_url: .Some("/api/v2/artwork/p.jpg?exp=2000000000&sig=x"),
+        rating_imdb: .Some(8.7),
+    }
+}
+
+test "reads ids from content ids" {
+    assert content_id_external_ids("movie-tmdb-603") == nuvio.tracking.TrackingExternalIds { tmdb: .Some(603) }
+    assert content_id_external_ids("series-tvdb-121361") == nuvio.tracking.TrackingExternalIds { tvdb: .Some("121361") }
+    assert content_id_external_ids("movie-imdb-tt0133093") == nuvio.tracking.TrackingExternalIds { imdb: .Some("tt0133093") }
+    assert content_id_external_ids("movie-local-42") == nuvio.tracking.TrackingExternalIds {}
+    assert episode_content_id("movie-tmdb-603", 1, 1) == .None
+    assert episode_content_id("series-tvdb-121361", 1, 2) == .Some("episode-tvdb-121361-1-2")
+    let ids = nuvio.tracking.TrackingExternalIds { tmdb: .Some(1), tvdb: .Some("2"), imdb: .Some("tt3") }
+    let series = content_id_candidates(.Series, ids)
+    assert series.len() == 3
+    assert series[0] == "series-tvdb-2"
+    assert content_id_candidates(.Movie, ids)[0] == "movie-tmdb-1"
+}
+
+test "maps a catalog title with marked artwork" {
+    let mapper = SiloMapper.new("http://h:8090/", "c1")
+    let title = mapper.title(matrix())
+    if title is .Some(t) {
+        assert t.preview.id == "srv1:c1:movie-tmdb-603"
+        assert t.preview.type_ == "movie"
+        assert t.preview.release_info == .Some("1999")
+        assert t.preview.imdb_rating == .Some("8.7")
+        assert t.preview.poster == .Some("http://h:8090/api/v2/artwork/p.jpg?exp=2000000000&sig=x#nuvio-silo=c1.movie-tmdb-603.poster")
+        assert t.external_ids == nuvio.tracking.TrackingExternalIds { imdb: .Some("tt0133093"), tmdb: .Some(603) }
+    } else {
+        assert false
+    }
+    assert mapper.preview(CatalogItemWire { content_id: "x", kind: "episode" }).is_none()
+}
+
+test "series details and watch state" {
+    let mapper = SiloMapper.new("http://h", "c1")
+    let item = CatalogItemWire {
+        content_id: "series-tvdb-1",
+        kind: "series",
+        title: "S",
+        first_air_date: .Some("2011-04-17"),
+        last_air_date: .Some("2019-05-19"),
+        crew: [PersonWire { name: "W", job: .Some("Writer") }, PersonWire { name: "D", job: .Some("Director") }],
+    }
+    let episodes: Vec<EpisodeWire> = [EpisodeWire { content_id: "episode-tvdb-1-1-2", season_number: 1, episode_number: 2, title: "E", runtime: .Some(0) }]
+    let details = mapper.details(item, episodes)
+    assert details.release_info == .Some("2011\u{2013}2019")
+    assert details.writer.len() == 1
+    assert details.director[0] == "D"
+    assert details.videos[0].episode == .Some(2)
+    assert details.videos[0].runtime == .None
+    assert mapper.user_state(item).is_none()
+    let watched = CatalogItemWire { content_id: "movie-tmdb-1", title: "M", runtime: .Some(2), position_seconds: .Some(30.5), progress_updated_at: .Some("1970-01-01T00:00:01Z") }
+    if mapper.user_state(watched) is .Some(state) {
+        assert state.position_ms == 30500
+        assert state.duration_ms == 120000
+        assert !state.played
+        assert state.last_played_epoch_ms == .Some(1000)
+    } else {
+        assert false
+    }
+}
+
+test "an edition names a version only when there are several" {
+    let mapper = SiloMapper.new("http://h", "c1")
+    let one: Vec<WatchVersionWire> = [WatchVersionWire { file_id: "f1", resolution: "2160p", container: "matroska", edition_raw: .Some("Extended") }]
+    let only = mapper.candidates("movie-tmdb-1", one)
+    assert only.len() == 1
+    assert only[0].title == "2160p"
+    assert only[0].description == .Some("MKV")
+}

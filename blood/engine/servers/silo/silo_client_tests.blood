@@ -1,0 +1,14 @@
+namespace nuvio.servers.silo
+
+test "problems keep silo's status and code" {
+    let error = problem_from(429, r#"{"type":"https://silo.example/problems/rate_limited","title":"x"}"#)
+    assert error.message == "Silo 429 rate_limited"
+    assert error.silo_code == .Some("rate_limited")
+    assert error.failure == .Failed
+    assert silo_status(error) == .Some(429)
+    let plain = problem_from(401, "<html>")
+    assert plain.message == "Silo 401"
+    assert plain.failure == .AuthRequired
+    assert plain.silo_code == .None
+    assert silo_status(nuvio.servers.ServerException.new(.Failed, .None)) == .None
+}

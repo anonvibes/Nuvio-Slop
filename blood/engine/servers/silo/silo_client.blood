@@ -1,0 +1,80 @@
+namespace nuvio.servers.silo
+
+// Port of the pure half of silo_client.rs. Failures keep Silo's problem code, which the sign-in and playback
+// act on. Sending requests waits for nuvio.core.
+
+const PREFIX: str = "Silo "
+
+/// A refused request: the HTTP status and Silo's problem code, when it sent one.
+pub fn silo_problem(status: u16, code: Option<str>) -> nuvio.servers.ServerException {
+    let shown = code ?? ""
+    let full = "$PREFIX$status $shown"
+    let message = nuvio.content.uni_trim(full)
+    let kept: Option<str> = match code {
+        .Some(c) => .Some(c.clone()),
+        .None => .None,
+    }
+    nuvio.servers.ServerException { failure: nuvio.servers.mediabrowser.server_failure_for(status), message, silo_code: move kept }
+}
+
+/// The status an exception thrown for a Silo reply carries; None for any other failure.
+pub fn silo_status(error: nuvio.servers.ServerException) -> Option<u16> {
+    if !error.message.starts_with(PREFIX) {
+        return .None
+    }
+    let rest = error.message[PREFIX.len()..error.message.len()]
+    let word = nuvio.servers.before(rest, " ") ?? rest.clone()
+    let number: Option<u64> = try std.num.parse_u64(word)
+    let .Some(n) = number else {
+        return .None
+    }
+    if n > 65535 {
+        return .None
+    }
+    .Some(n.to_u16())
+}
+
+/// An RFC 9457 problem reply; Silo names the error in the last part of its type.
+pub fn problem_code(body: str) -> Option<str> {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(body)
+    let .Some(value) = parsed else {
+        return .None
+    }
+    let .Some(kind) = value.get_view("type") else {
+        return .None
+    }
+    let .Some(text) = kind.as_str() else {
+        return .None
+    }
+    let parts = text.split("/")
+    let last: str = if parts.is_empty() { "" } else { parts[parts.len() - 1].clone() }
+    if last.trim().is_empty() {
+        .None
+    } else {
+        .Some(move last)
+    }
+}
+
+pub fn problem_from(status: u16, body: str) -> nuvio.servers.ServerException {
+    silo_problem(status, problem_code(body))
+}
+
+/// As Silo's own apps name their platform.
+pub const PLATFORM: str = "windows"
+pub const FORM_FACTOR: str = "desktop"
+/// The name the server shows for this device in its list of signed-in devices.
+pub const DEVICE_NAME: str = "Nuvio on Windows"
+
+pub struct Header {
+    pub name: str,
+    pub value: str,
+}
+
+pub fn device_headers(device_id: str, app_version: str) -> Vec<Header> {
+    [
+        Header { name: "X-Device-ID", value: device_id.clone() },
+        Header { name: "X-Silo-Device-Id", value: device_id.clone() },
+        Header { name: "X-Client-Name", value: "Nuvio" },
+        Header { name: "X-Client-Version", value: nuvio.servers.first_chars(app_version, 64) },
+    ]
+}

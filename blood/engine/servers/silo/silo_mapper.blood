@@ -1,0 +1,554 @@
+namespace nuvio.servers.silo
+
+// Port of silo_mapper.rs: turns Silo's catalog answers into the app's titles, with links to the address's artwork.
+
+/// Keeps a full web link; puts `base` in front of a root-relative one; drops anything else.
+pub fn absolute_url(base: str, url: Option<str>) -> Option<str> {
+    let .Some(raw) = url else {
+        return .None
+    }
+    let value = nuvio.content.uni_trim(raw)
+    if value.is_empty() {
+        return .None
+    }
+    let lower = std.text.ascii_lower_str(value)
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        .Some(move value)
+    } else if value.starts_with("/") {
+        .Some("$base$value")
+    } else {
+        .None
+    }
+}
+
+pub fn silo_kind(kind: str) -> Option<nuvio.servers.ServerMediaKind> {
+    match std.text.lower(kind.trim()) {
+        "movie" => .Some(.Movie),
+        "series" => .Some(.Series),
+        _ => .None,
+    }
+}
+
+fn is_digits(value: str) -> bool {
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b < '0' || b > '9' {
+            return false
+        }
+    }
+    !value.is_empty()
+}
+
+pub fn imdb_id(value: str) -> Option<str> {
+    let lower = std.text.lower(value.trim())
+    if !lower.starts_with("tt") || !is_digits(lower[2..lower.len()]) {
+        return .None
+    }
+    .Some(move lower)
+}
+
+pub fn leading_digits(value: str) -> Option<str> {
+    let end: u64 = 0
+    while end < value.len() && value.byte(end) >= '0' && value.byte(end) <= '9' {
+        end += 1
+    }
+    if end == 0 {
+        .None
+    } else {
+        .Some(value[0..end].clone())
+    }
+}
+
+fn number_of(text: Option<str>) -> Option<i64> {
+    let .Some(raw) = text else {
+        return .None
+    }
+    let .Some(digits) = leading_digits(raw) else {
+        return .None
+    }
+    let parsed: Option<i64> = try std.num.parse_i64(digits)
+    parsed
+}
+
+pub fn item_external_ids(item: CatalogItemWire) -> nuvio.tracking.TrackingExternalIds {
+    let imdb: Option<str> = match item.imdb_id {
+        .Some(v) => imdb_id(v),
+        .None => .None,
+    }
+    let tvdb: Option<str> = match item.tvdb_id {
+        .Some(v) => leading_digits(v),
+        .None => .None,
+    }
+    let detail = nuvio.tracking.TrackingExternalIds { imdb: move imdb, tmdb: number_of(item.tmdb_id), tvdb: move tvdb }
+    detail.merge_missing(content_id_external_ids(item.content_id))
+}
+
+struct ContentIdParts {
+    source: str,
+    id: str,
+}
+
+/// `(movie|series)-(tmdb|tvdb|imdb)-<letters and digits>`.
+fn content_id_parts(content_id: str) -> Option<ContentIdParts> {
+    let parts = content_id.split("-")
+    if parts.len() != 3 || (parts[0] != "movie" && parts[0] != "series") {
+        return .None
+    }
+    if parts[1] != "tmdb" && parts[1] != "tvdb" && parts[1] != "imdb" {
+        return .None
+    }
+    if parts[2].is_empty() {
+        return .None
+    }
+    for i in 0..parts[2].len() {
+        let b = parts[2].byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')) {
+            return .None
+        }
+    }
+    .Some(ContentIdParts { source: parts[1].clone(), id: parts[2].clone() })
+}
+
+/// Silo names items after the id they were first matched with, e.g. movie-tmdb-603 or series-tvdb-121361.
+pub fn content_id_external_ids(content_id: str) -> nuvio.tracking.TrackingExternalIds {
+    let none = nuvio.tracking.TrackingExternalIds {}
+    let .Some(found) = content_id_parts(content_id.trim()) else {
+        return none
+    }
+    match found.source {
+        "tmdb" => {
+            let parsed: Option<i64> = try std.num.parse_i64(found.id)
+            none.tmdb = parsed
+        },
+        "tvdb" => {
+            none.tvdb = .Some(found.id.clone())
+        },
+        _ => {
+            if found.id.starts_with("tt") && imdb_id(found.id).is_some() {
+                none.imdb = .Some(found.id.clone())
+            }
+        },
+    }
+    none
+}
+
+/// The content ids Silo would have given a title with `ids`, most likely first.
+pub fn content_id_candidates(kind: nuvio.servers.ServerMediaKind, ids: nuvio.tracking.TrackingExternalIds) -> Vec<str> {
+    let tmdb = ""
+    if ids.tmdb is .Some(v) {
+        tmdb = "tmdb-$v"
+    }
+    let imdb = ""
+    if ids.imdb is .Some(v) {
+        if imdb_id(v) is .Some(id) {
+            imdb = "imdb-$id"
+        }
+    }
+    let tvdb = ""
+    if ids.tvdb is .Some(v) {
+        let t = v.trim()
+        if is_digits(t) {
+            tvdb = "tvdb-$t"
+        }
+    }
+    let prefix = ""
+    let order: Vec<str> = []
+    match kind {
+        .Movie => {
+            prefix = "movie"
+            order = [tmdb, imdb, tvdb]
+        },
+        .Series => {
+            prefix = "series"
+            order = [tvdb, tmdb, imdb]
+        },
+        .Collection | .Mixed => {},
+    }
+    let out: Vec<str> = []
+    for id in order {
+        if !id.is_empty() {
+            out.push("$prefix-$id")
+        }
+    }
+    out
+}
+
+/// An episode's content id under a series id such as series-tvdb-121361.
+pub fn episode_content_id(series_id: str, season: i32, episode: i32) -> Option<str> {
+    if !series_id.starts_with("series-") || content_id_parts(series_id).is_none() {
+        return .None
+    }
+    let rest = series_id[7..series_id.len()]
+    .Some("episode-$rest-$season-$episode")
+}
+
+fn seconds_to_ms(value: Option<f64>) -> i64 {
+    match value {
+        .Some(v) => {
+            if v > 0.0 {
+                (v * 1000.0).to_i64()
+            } else {
+                0
+            }
+        },
+        .None => 0,
+    }
+}
+
+fn year_of(date: Option<str>) -> Option<i32> {
+    let .Some(d) = date else {
+        return .None
+    }
+    nuvio.content.parse_i32(nuvio.servers.first_chars(d, 4))
+}
+
+fn release_info(item: CatalogItemWire, kind: nuvio.servers.ServerMediaKind) -> Option<str> {
+    let dated: Option<str> = if item.release_date.is_some() { item.release_date.clone() } else { item.first_air_date.clone() }
+    let first: Option<i32> = if item.year.is_some() { item.year } else { year_of(dated) }
+    let .Some(start) = first else {
+        return .None
+    }
+    if kind != .Series {
+        return .Some("$start")
+    }
+    let running = match item.show_status {
+        .Some(s) => std.text.eq_ignore_ascii_case(s, "Continuing") || std.text.eq_ignore_ascii_case(s, "Returning Series"),
+        .None => false,
+    }
+    if running {
+        return .Some("$start\u{2013}")
+    }
+    match year_of(item.last_air_date) {
+        .Some(end) => {
+            if end != start {
+                .Some("$start\u{2013}$end")
+            } else {
+                .Some("$start")
+            }
+        },
+        .None => .Some("$start"),
+    }
+}
+
+pub struct SiloMapper {
+    origin: str,
+    connection_id: str,
+}
+
+pub fn SiloMapper.new(address: str, connection_id: str) -> SiloMapper {
+    let origin: str = match nuvio.servers.web_url(address) {
+        .Some(url) => nuvio.servers.origin(url),
+        .None => nuvio.servers.trim_trailing_slashes(address),
+    }
+    SiloMapper { origin, connection_id: connection_id.clone() }
+}
+
+pub fn SiloMapper.reference(m: SiloMapper, content_id: str) -> str {
+    nuvio.servers.ServerItemRef { connection_id: m.connection_id.clone(), item_id: content_id.clone() }.encode()
+}
+
+pub fn SiloMapper.artwork(m: SiloMapper, url: Option<str>) -> Option<str> {
+    absolute_url(m.origin, url)
+}
+
+/// Silo signs artwork for a few hours; the link names its title so it can be renewed later.
+fn marked(m: SiloMapper, url: Option<str>, content_id: str, kind: SiloArtworkKind) -> Option<str> {
+    match m.artwork(url) {
+        .Some(u) => .Some(mark(u, m.connection_id, content_id, kind)),
+        .None => .None,
+    }
+}
+
+fn rating_text(value: Option<f64>) -> Option<str> {
+    match value {
+        .Some(v) => .Some(nuvio.servers.format_rating(v)),
+        .None => .None,
+    }
+}
+
+pub fn SiloMapper.preview(m: SiloMapper, item: CatalogItemWire) -> Option<nuvio.home.MetaPreview> {
+    let .Some(kind) = silo_kind(item.kind) else {
+        return .None
+    }
+    if item.content_id.trim().is_empty() {
+        return .None
+    }
+    let id = item.content_id.clone()
+    let released: Option<str> = if item.release_date.is_some() { item.release_date.clone() } else { item.first_air_date.clone() }
+    let raw_date: Option<str> = match released {
+        .Some(d) => .Some(nuvio.servers.first_chars(d, 10)),
+        .None => .None,
+    }
+    let year_text: Option<str> = match item.year {
+        .Some(y) => .Some("$y"),
+        .None => .None,
+    }
+    .Some(nuvio.home.MetaPreview {
+        id: m.reference(id),
+        type_: kind.content_type(),
+        name: item.title.clone(),
+        poster: marked(m, item.poster_url, id, .Poster),
+        banner: marked(m, item.backdrop_url, id, .Backdrop),
+        logo: marked(m, item.logo_url, id, .Logo),
+        description: item.overview.clone(),
+        release_info: move year_text,
+        raw_release_date: move raw_date,
+        imdb_rating: rating_text(item.rating_imdb),
+        genres: item.genres.clone(),
+    })
+}
+
+pub fn SiloMapper.title(m: SiloMapper, item: CatalogItemWire) -> Option<nuvio.servers.ServerTitle> {
+    let .Some(preview) = m.preview(item) else {
+        return .None
+    }
+    .Some(nuvio.servers.ServerTitle { preview: move preview, external_ids: item_external_ids(item) })
+}
+
+fn crew_job(person: PersonWire) -> str {
+    match person.job {
+        .Some(j) => std.text.lower(j),
+        .None => "",
+    }
+}
+
+pub fn SiloMapper.details(m: SiloMapper, item: CatalogItemWire, episodes: Vec<EpisodeWire>) -> nuvio.content.MetaDetails {
+    let kind: nuvio.servers.ServerMediaKind = silo_kind(item.kind) ?? nuvio.servers.ServerMediaKind.Movie
+    let id = item.content_id.clone()
+    let cast: Vec<nuvio.content.MetaPerson> = []
+    for person in item.cast {
+        if !person.name.trim().is_empty() {
+            cast.push(nuvio.content.MetaPerson { name: person.name.clone(), role: person.character.clone(), photo: m.artwork(person.photo_url), tmdb_id: .None })
+        }
+    }
+    let writers: Vec<str> = []
+    let directors: Vec<str> = []
+    for person in item.crew {
+        let job = crew_job(person)
+        if job.contains("writ") && !writers.contains(person.name) {
+            writers.push(person.name.clone())
+        }
+        if job == "director" {
+            directors.push(person.name.clone())
+        }
+    }
+    let videos: Vec<nuvio.content.MetaVideo> = []
+    for episode in episodes {
+        videos.push(m.video(episode))
+    }
+    let runtime: Option<str> = .None
+    if item.runtime is .Some(r) {
+        if r > 0 {
+            runtime = .Some("$r min")
+        }
+    }
+    let country: Option<str> = if item.countries.is_empty() { .None } else { .Some(item.countries[0].clone()) }
+    let ids = item_external_ids(item)
+    nuvio.content.MetaDetails {
+        id: m.reference(id),
+        type_: kind.content_type(),
+        name: item.title.clone(),
+        imdb_id: ids.imdb.clone(),
+        poster: marked(m, item.poster_url, id, .Poster),
+        background: marked(m, item.backdrop_url, id, .Backdrop),
+        logo: marked(m, item.logo_url, id, .Logo),
+        description: item.overview.clone(),
+        release_info: release_info(item, kind),
+        last_air_date: item.last_air_date.clone(),
+        status: item.show_status.clone(),
+        imdb_rating: rating_text(item.rating_imdb),
+        age_rating: item.content_rating.clone(),
+        runtime: move runtime,
+        genres: item.genres.clone(),
+        director: directors,
+        writer: writers,
+        cast,
+        country: move country,
+        videos,
+    }
+}
+
+pub fn SiloMapper.video(m: SiloMapper, episode: EpisodeWire) -> nuvio.content.MetaVideo {
+    let runtime: Option<i32> = .None
+    if episode.runtime is .Some(r) {
+        if r > 0 {
+            runtime = .Some(r)
+        }
+    }
+    nuvio.content.MetaVideo {
+        id: m.reference(episode.content_id),
+        title: episode.title.clone(),
+        released: episode.air_date.clone(),
+        thumbnail: m.artwork(episode.still_url),
+        season_poster: .None,
+        season: .Some(episode.season_number),
+        episode: .Some(episode.episode_number),
+        overview: episode.overview.clone(),
+        runtime,
+        rating: .None,
+        imdb_id: .None,
+        imdb_season: .None,
+        imdb_episode: .None,
+    }
+}
+
+pub fn SiloMapper.user_state(m: SiloMapper, item: CatalogItemWire) -> Option<nuvio.servers.ServerUserState> {
+    let played = false
+    let position: Option<f64> = .None
+    let duration_wire: Option<f64> = .None
+    let has_data = false
+    if item.user_data is .Some(data) {
+        has_data = true
+        played = data.played
+        position = data.position_seconds
+        duration_wire = data.duration_seconds
+    }
+    if !has_data {
+        if item.user_state is .Some(state) {
+            played = state.played
+        } else if item.position_seconds.is_none() {
+            return .None
+        }
+    }
+    if position.is_none() {
+        position = item.position_seconds
+    }
+    if duration_wire.is_none() {
+        duration_wire = item.duration_seconds
+    }
+    let duration = seconds_to_ms(duration_wire)
+    let runtime_ms: i64 = match item.runtime {
+        .Some(r) => r.to_i64() * 60000,
+        .None => 0,
+    }
+    let last_played: Option<i64> = match item.progress_updated_at {
+        .Some(at) => nuvio.servers.iso_millis(at),
+        .None => .None,
+    }
+    .Some(nuvio.servers.ServerUserState {
+        video_id: m.reference(item.content_id),
+        position_ms: seconds_to_ms(position),
+        duration_ms: if duration > 0 { duration } else { runtime_ms },
+        played,
+        last_played_epoch_ms: last_played,
+        season: item.season_number,
+        episode: item.episode_number,
+        title: .Some(item.title.clone()),
+    })
+}
+
+pub fn SiloMapper.episode_state(m: SiloMapper, episode: EpisodeWire) -> Option<nuvio.servers.ServerUserState> {
+    let .Some(data) = episode.user_data else {
+        return .None
+    }
+    let duration = seconds_to_ms(data.duration_seconds)
+    let runtime_ms: i64 = match episode.runtime {
+        .Some(r) => r.to_i64() * 60000,
+        .None => 0,
+    }
+    .Some(nuvio.servers.ServerUserState {
+        video_id: m.reference(episode.content_id),
+        position_ms: seconds_to_ms(data.position_seconds),
+        duration_ms: if duration > 0 { duration } else { runtime_ms },
+        played: data.played,
+        last_played_epoch_ms: .None,
+        season: .Some(episode.season_number),
+        episode: .Some(episode.episode_number),
+        title: .Some(episode.title.clone()),
+    })
+}
+
+fn first_filled(a: Option<str>, b: Option<str>) -> Option<str> {
+    if a.is_some() { a.clone() } else { b.clone() }
+}
+
+/// A continue watching card: an episode (or season) shows its series, a movie itself.
+pub fn SiloMapper.resume_title(m: SiloMapper, item: CatalogItemWire) -> Option<nuvio.servers.ServerTitle> {
+    if !std.text.eq_ignore_ascii_case(item.kind, "episode") && !std.text.eq_ignore_ascii_case(item.kind, "season") {
+        return m.title(item)
+    }
+    let series_id: str = item.series_id ?? ""
+    if series_id.trim().is_empty() {
+        return .None
+    }
+    let name: str = match item.series_title {
+        .Some(t) => t.clone(),
+        .None => item.title.clone(),
+    }
+    let poster = first_filled(item.series_poster_url, item.poster_url)
+    let backdrop = first_filled(item.series_backdrop_url, item.backdrop_url)
+    let series_kind: nuvio.servers.ServerMediaKind = .Series
+    let preview = nuvio.home.MetaPreview {
+        id: m.reference(series_id),
+        type_: series_kind.content_type(),
+        name: move name,
+        poster: marked(m, poster, series_id, .Poster),
+        banner: marked(m, backdrop, series_id, .Backdrop),
+        logo: marked(m, item.logo_url, series_id, .Logo),
+        description: item.overview.clone(),
+    }
+    .Some(nuvio.servers.ServerTitle { preview, external_ids: content_id_external_ids(series_id) })
+}
+
+pub fn SiloMapper.candidates(m: SiloMapper, content_id: str, versions: Vec<WatchVersionWire>) -> Vec<nuvio.servers.ServerCandidate> {
+    let usable: u64 = 0
+    for version in versions {
+        if !version.file_id.trim().is_empty() {
+            usable += 1
+        }
+    }
+    let out: Vec<nuvio.servers.ServerCandidate> = []
+    for version in versions {
+        if version.file_id.trim().is_empty() {
+            continue
+        }
+        let parts: Vec<str> = []
+        if video_label(version) is .Some(label) {
+            parts.push(label.clone())
+        }
+        if !version.audio_tracks.is_empty() {
+            let chosen: u64 = 0
+            for i in 0..version.audio_tracks.len() {
+                if version.audio_tracks[i].is_default {
+                    chosen = i
+                    break
+                }
+            }
+            parts.push(audio_label(version.audio_tracks[chosen]))
+        }
+        if !version.container.trim().is_empty() {
+            let upper = std.text.upper(version.container)
+            parts.push(if upper == "MATROSKA" { "MKV" } else { upper.clone() })
+        }
+        let description = std.text.join(parts, " \u{2022} ")
+        let edition: str = match version.edition_raw {
+            .Some(e) => nuvio.content.uni_trim(e),
+            .None => "",
+        }
+        let title: str = if !edition.is_empty() && usable > 1 {
+            edition.clone()
+        } else if version.resolution.trim().is_empty() {
+            std.text.upper(version.container)
+        } else {
+            version.resolution.clone()
+        }
+        let size: Option<i64> = .None
+        if version.file_size is .Some(s) {
+            if s > 0 {
+                size = .Some(s)
+            }
+        }
+        out.push(nuvio.servers.ServerCandidate {
+            target: nuvio.servers.ServerPlaybackTarget { item: nuvio.servers.ServerItemRef { connection_id: m.connection_id.clone(), item_id: content_id.clone() }, media_source_id: .Some(version.file_id.clone()) },
+            title: move title,
+            description: if description.trim().is_empty() { .None } else { .Some(description.clone()) },
+            filename: version.file_name.clone(),
+            size_bytes: size,
+        })
+    }
+    out
+}
+
+pub fn SiloMapper.index_entry(m: SiloMapper, item: CatalogItemWire) -> nuvio.servers.ServerIndexEntry {
+    nuvio.servers.ServerIndexEntry { item_id: item.content_id.clone(), ids: item_external_ids(item), year: item.year }
+}
