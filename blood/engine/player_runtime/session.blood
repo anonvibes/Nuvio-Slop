@@ -20,7 +20,7 @@ pub struct SnapshotSignals {
 }
 
 pub struct RuntimeState {
-    pub snapshot: nuvio.native.PlaybackSnapshot = nuvio.native.PlaybackSnapshot {}
+    pub snapshot: PlayerPlaybackSnapshot = PlayerPlaybackSnapshot {}
     pub signals: Option<SnapshotSignals> = .None
     pub previous_is_playing: bool = false
     pub last_progress_persist_epoch_ms: i64 = 0i64
@@ -45,7 +45,7 @@ pub fn RuntimeState.new(args: PlaybackArgs) -> RuntimeState {
 
 /// Resets the per-source playback flags before the player is pointed at a new source.
 pub fn RuntimeState.reset_playback_flags(mut s: RuntimeState, active: ActiveSource) {
-    s.snapshot = nuvio.native.PlaybackSnapshot {}
+    s.snapshot = PlayerPlaybackSnapshot {}
     s.signals = .None
     s.previous_is_playing = false
     s.last_progress_persist_epoch_ms = 0i64
@@ -66,8 +66,8 @@ pub fn RuntimeState.set_error(mut s: RuntimeState, message: Option<str>) {
     s.error_message = message.clone()
 }
 
-pub fn snapshot_copy(v: nuvio.native.PlaybackSnapshot) -> nuvio.native.PlaybackSnapshot {
-    nuvio.native.PlaybackSnapshot {
+pub fn snapshot_copy(v: PlayerPlaybackSnapshot) -> PlayerPlaybackSnapshot {
+    PlayerPlaybackSnapshot {
         is_loading: v.is_loading, is_opening: v.is_opening, is_playing: v.is_playing, is_ended: v.is_ended,
         duration_ms: v.duration_ms, position_ms: v.position_ms, buffered_position_ms: v.buffered_position_ms,
         playback_speed: v.playback_speed,
@@ -76,7 +76,7 @@ pub fn snapshot_copy(v: nuvio.native.PlaybackSnapshot) -> nuvio.native.PlaybackS
 
 /// First half of `updatePlaybackSnapshot`: stores the report (a report without a duration keeps the known
 /// one) and drops a reached scrub preview. True when the signals the effects are keyed on changed.
-pub fn RuntimeState.take_snapshot(mut s: RuntimeState, reported: nuvio.native.PlaybackSnapshot) -> bool {
+pub fn RuntimeState.take_snapshot(mut s: RuntimeState, reported: PlayerPlaybackSnapshot) -> bool {
     let next = snapshot_copy(reported)
     if next.duration_ms <= 0i64 { next.duration_ms = s.snapshot.duration_ms }
     let signals = SnapshotSignals {
@@ -100,7 +100,7 @@ pub fn RuntimeState.take_snapshot(mut s: RuntimeState, reported: nuvio.native.Pl
 }
 
 /// Second half, after the error-clip check did not take the source away.
-pub fn RuntimeState.mark_load_and_end(mut s: RuntimeState, reported: nuvio.native.PlaybackSnapshot) {
+pub fn RuntimeState.mark_load_and_end(mut s: RuntimeState, reported: PlayerPlaybackSnapshot) {
     if !reported.is_loading { s.initial_load_completed = true }
     if reported.is_ended {
         s.should_play = false

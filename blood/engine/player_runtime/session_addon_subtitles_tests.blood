@@ -1,0 +1,11 @@
+namespace nuvio.player_runtime
+
+test "subtitles are fetched once per key and wait for the network" {
+    let active = ActiveSource { url: "https://a/v.mkv" }
+    assert addon_subtitle_fetch_due(active, .Some("k"), .None, false) == .Some("k")
+    assert addon_subtitle_fetch_due(active, .Some("k"), .Some("k"), false) == .None
+    assert addon_subtitle_fetch_due(active, .Some("k"), .None, true) == .None
+    assert addon_subtitle_fetch_due(active, .None, .None, false) == .None
+    assert addon_subtitle_needs_hash(active)
+    assert !addon_subtitle_needs_hash(ActiveSource { url: "file:///v.mkv" })
+}

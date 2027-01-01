@@ -1,0 +1,52 @@
+namespace nuvio.player_runtime
+
+// Port of session_addon_subtitles.rs: the add-on and stream subtitles of the playing source. The subtitle
+// repository does the fetching; these decide when to fetch and what the list is.
+
+/// The fetch to run, if any, and the key to remember once it runs. A download with saved subtitles is not
+/// asked about; offline the key stays unset, so the fetch runs when the network is back.
+pub fn addon_subtitle_fetch_due(active: ActiveSource, fetch_key: Option<str>, fetched_key: Option<str>,
+    offline: bool) -> Option<str> {
+    if active.url.starts_with("file:") && !active.external_subtitles.is_empty() { return .None }
+    let .Some(key) = fetch_key else { return .None }
+    if fetched_key == .Some(key.clone()) || offline { return .None }
+    .Some(key.clone())
+}
+
+/// The video hash is computed first for a remote source that does not carry one.
+pub fn addon_subtitle_needs_hash(active: ActiveSource) -> bool {
+    if active.subtitle_extras is .Some(extras) {
+        if extras.video_hash.is_some() { return false }
+    }
+    let lower = std.text.ascii_lower_str(active.url)
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+/// `addonSubtitles`: the stream's own subtitles with the add-ons' ones, after those saved with a download.
+pub fn addon_subtitles_merged(active: ActiveSource, fetched: [nuvio.player_settings.AddonSubtitle])
+    -> Vec<nuvio.player_settings.AddonSubtitle> {
+    let merged: Vec<nuvio.player_settings.AddonSubtitle> = []
+    for i in 0..active.external_subtitles.len() {
+        if nuvio.player_settings.is_local_subtitle_uri(active.external_subtitles[i].url) {
+            merged.push(nuvio.player_settings.to_addon_subtitle(active.external_subtitles[i]))
+        }
+    }
+    let rest = nuvio.player_settings.merge_stream_and_addon_subtitles(fetched, active.external_subtitles)
+    for i in 0..rest.len() { merged.push(rest[i].clone()) }
+    merged
+}
+
+/// `visibleAddonSubtitles`: filtered by the language setting, the selected one always included.
+pub fn visible_addon_subtitles(all: [nuvio.player_settings.AddonSubtitle],
+    settings: nuvio.player_settings.PlayerSettingsUiState, selected_id: Option<str>)
+    -> Vec<nuvio.player_settings.AddonSubtitle> needs { std.sys.Env } {
+    let filtered = nuvio.player_settings.filter_addon_subtitles_for_settings(all, settings)
+    let .Some(selected) = selected_id else { return filtered }
+    for i in 0..filtered.len() {
+        if nuvio.player_settings.addon_matches_selection(filtered[i], .Some(selected.clone())) { return filtered }
+    }
+    let .Some(subtitle) = nuvio.player_settings.find_selected_addon(all, .Some(selected.clone())) else { return filtered }
+    let out: Vec<nuvio.player_settings.AddonSubtitle> = [move subtitle]
+    for i in 0..filtered.len() { out.push(filtered[i].clone()) }
+    out
+}
