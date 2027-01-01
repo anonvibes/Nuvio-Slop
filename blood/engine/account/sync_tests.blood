@@ -1,0 +1,189 @@
+namespace nuvio.account
+
+fn json(text: str) -> std.json.Value {
+    std.json.decode<std.json.Value>(text) catch { _ => std.json.Value.Null }
+}
+
+test "client ids come from unbiased random bytes" {
+    let bytes: Vec<u8> = []
+    for i in 0..40 {
+        bytes.push(255)
+    }
+    assert client_id_from_random(bytes.clone()) is .None
+    for i in 0..32 {
+        bytes.push(i.to_u8())
+    }
+    let id = client_id_from_random(bytes) ?? ""
+    assert id == "nuvio-mobile-abcdefghijklmnopqrstuvwxyz012345"
+    assert is_valid_sync_client_id(id)
+    assert !is_valid_sync_client_id("short")
+    assert !is_valid_sync_client_id("has a space in the middle")
+}
+
+test "synced values keep their type" {
+    assert encode_sync_string("a").encode() == "{\"type\":\"string\",\"value\":\"a\"}"
+    assert encode_sync_int(-3).encode() == "{\"type\":\"int\",\"value\":-3}"
+    assert encode_sync_float(0.1).encode() == "{\"type\":\"float\",\"value\":0.1}"
+    assert encode_sync_string_set(["b", "a", "b"]).encode() == "{\"type\":\"string_set\",\"value\":[\"a\",\"b\"]}"
+    let obj = json("{\"b\":{\"type\":\"boolean\",\"value\":\"TRUE\"},\"s\":{\"type\":\"string_set\",\"value\":[\" y \",\"\",\"x\"]},\"n\":{\"type\":\"int\",\"value\":7}}")
+    assert decode_sync_boolean(obj, "b") == .Some(true)
+    assert decode_sync_string(obj, "b") is .None
+    assert decode_sync_int(obj, "n") == .Some(7)
+    let set = decode_sync_string_set(obj, "s") ?? []
+    assert std.text.join(set, ",") == "x,y"
+}
+
+test "guard refuses an old answer after leaving and returning to a profile" {
+    let guard = ProfileSettingsGuard { generation: 0 }
+    let token = capture_token(guard, 1)
+    assert token_is_current(guard, token, 1)
+    note_switch(mut guard)
+    assert !token_is_current(guard, token, 2)
+    note_switch(mut guard)
+    assert !token_is_current(guard, token, 1)
+}
+
+test "older settings keep configured switches but explicit false wins" {
+    let local = json("{\"debrid_enabled\":{\"type\":\"boolean\",\"value\":true},\"debrid_cloud_library_enabled\":{\"type\":\"boolean\",\"value\":false}}")
+    assert same_json(preserving_local_profile_credentials(DEBRID_FEATURE, json("{}"), local), local)
+    let remote = json("{\"debrid_enabled\":{\"type\":\"boolean\",\"value\":false}}")
+    let merged = preserving_local_profile_credentials(DEBRID_FEATURE, remote, local)
+    assert decode_sync_boolean(merged, "debrid_enabled") == .Some(false)
+    assert decode_sync_boolean(merged, "debrid_cloud_library_enabled") == .Some(false)
+}
+
+test "keys never travel with profile settings" {
+    let payload = json("{\"debrid_enabled\":true,\"debrid_torbox_api_key\":\"secret\",\"debrid_premiumize_api_key\":\"secret\"}")
+    assert without_profile_credentials(DEBRID_FEATURE, payload).encode() == "{\"debrid_enabled\":true}"
+    let merged = preserving_local_profile_credentials(MDBLIST_FEATURE, json("{\"mdblist_enabled\":true,\"mdblist_api_key\":\"remote\"}"), json("{\"mdblist_api_key\":\"local\"}"))
+    assert same_json(merged, json("{\"mdblist_enabled\":true,\"mdblist_api_key\":\"local\"}"))
+    let tmdb = preserving_local_profile_credentials(TMDB_FEATURE, json("{\"tmdb_enabled\":true,\"tmdb_api_key\":\"remote\"}"), json("{\"tmdb_api_key\":\"local\"}"))
+    assert tmdb.encode() == "{\"tmdb_enabled\":true}"
+}
+
+test "a settings record is filled in and kept in order" {
+    let full = normalize_blob(json("{}")) ?? std.json.Value.Null
+    assert full.encode() == "{\"version\":4,\"features\":{\"theme_settings\":{},\"poster_card_style_settings_payload\":\"\",\"custom_poster_url_pattern\":\"\",\"custom_poster_enabled_screens\":\"\",\"card_depth_style_settings_payload\":\"\",\"player_settings\":{},\"stream_badge_settings\":{},\"p2p_settings\":null,\"debrid_settings\":{},\"tmdb_settings\":{},\"mdblist_settings\":{},\"meta_screen_settings_payload\":\"\",\"collection_mobile_settings_payload\":\"\",\"continue_watching_settings_payload\":\"\",\"trakt_settings_payload\":\"\",\"trakt_comments_settings\":{},\"notifications_settings\":{\"episode_release_alerts_enabled\":false}}}"
+    assert normalize_blob(json("{\"features\":{\"player_settings\":1}}")) is .None
+    assert normalize_blob(json("[]")) is .None
+}
+
+test "the newer settings change wins" {
+    let edited = iso_to_millis("2026-01-02T12:00:00Z")
+    assert edited == .Some(1767355200000)
+    assert keep_unsent_settings(edited, .Some("2026-01-02T11:00:00.123456+00:00"), true)
+    assert !keep_unsent_settings(edited, .Some("2026-01-02T13:00:00.123456+00:00"), true)
+    assert keep_unsent_settings(edited, .None, true)
+    assert keep_unsent_settings(edited, .Some("not a time"), true)
+    assert keep_unsent_settings(.None, .None, true)
+    assert !keep_unsent_settings(.None, .Some("2026-01-02T13:00:00Z"), true)
+    assert keep_unsent_settings(.None, .Some("2026-01-02T13:00:00Z"), false)
+    assert iso_to_millis("2026-01-02T12:00:00") == edited
+    assert iso_to_millis("1970-01-02") == .Some(86400000)
+    assert pending_settings_edited_at(.Some("1234:-99")) == .Some(1234)
+    assert pending_settings_edited_at(.None) is .None
+}
+
+test "each setting keeps the side that changed it" {
+    let base = json("{\"theme\":{\"name\":\"a\",\"amoled\":false},\"layout\":\"x\",\"old\":1}")
+    let local = json("{\"theme\":{\"name\":\"b\",\"amoled\":false},\"layout\":\"x\",\"old\":1}")
+    let remote = json("{\"theme\":{\"name\":\"a\",\"amoled\":true},\"layout\":\"y\",\"new\":2}")
+    assert same_json(merge_settings(base, local, remote, false), json("{\"theme\":{\"name\":\"b\",\"amoled\":true},\"layout\":\"y\",\"new\":2}"))
+    let b = json("{\"layout\":\"x\"}")
+    let l = json("{\"layout\":\"mine\"}")
+    let r = json("{\"layout\":\"theirs\"}")
+    assert same_json(merge_settings(b, l, r, true), l)
+    assert same_json(merge_settings(b, l, r, false), r)
+    assert same_json(reconcile_settings(.None, l, r, true), r)
+}
+
+fn grouped(text: str) -> std.json.Value {
+    let quoted = std.json.encode(text.clone())
+    json("{\"payload\":$quoted}")
+}
+
+fn inside(value: std.json.Value) -> std.json.Value {
+    let v = value.get("payload") catch { _ => return std.json.Value.Null }
+    let .Some(text) = v.as_str() else { return std.json.Value.Null }
+    json(text.clone())
+}
+
+test "options saved together as text are merged one by one" {
+    let base = grouped("{\"visible\":true,\"style\":\"wide\",\"sort\":\"a\"}")
+    let local = grouped("{\"visible\":false,\"style\":\"wide\",\"sort\":\"mine\"}")
+    let remote = grouped("{\"visible\":true,\"style\":\"poster\",\"sort\":\"theirs\"}")
+    assert same_json(inside(merge_settings(base, local, remote, true)), json("{\"visible\":false,\"style\":\"poster\",\"sort\":\"mine\"}"))
+    assert same_json(inside(merge_settings(base, local, remote, false)), json("{\"visible\":false,\"style\":\"poster\",\"sort\":\"theirs\"}"))
+    let empty = grouped("")
+    let mine = grouped("{\"sort\":\"mine\"}")
+    let theirs = grouped("{\"sort\":\"theirs\"}")
+    assert same_json(merge_settings(empty, mine, theirs, true), mine)
+    assert same_json(merge_settings(empty, mine, theirs, false), theirs)
+}
+
+test "kids enrichment keeps other choices and carries no keys" {
+    let original = json("{\"version\":4,\"futureRoot\":\"keep\",\"features\":{\"player_settings\":{\"keep\":\"player\"},\"tmdb_settings\":{\"tmdb_enabled\":{\"type\":\"boolean\",\"value\":false},\"tmdb_api_key\":{\"type\":\"string\",\"value\":\"must-not-upload\"},\"tmdb_language\":{\"type\":\"string\",\"value\":\"fr\"}}}}")
+    let shared = tmdb_settings_with_preferences(tmdb_settings_from_profile_blob(original), [("tmdb_enabled", true), ("tmdb_use_credits", false)])
+    assert !shared.encode().contains("must-not-upload")
+    let merged = with_shared_tmdb_settings(original, shared)
+    assert !merged.encode().contains("tmdb_api_key")
+    assert merged.encode().starts_with("{\"version\":4,\"futureRoot\":\"keep\",\"features\":{\"player_settings\":{\"keep\":\"player\"},")
+    let tmdb = tmdb_settings_from_profile_blob(merged)
+    assert decode_sync_boolean(tmdb, "tmdb_enabled") == .Some(true)
+    assert decode_sync_string(tmdb, "tmdb_language") == .Some("fr")
+    assert !kids_tmdb_preference(.None, tmdb, "tmdb_use_credits", true)
+    assert kids_tmdb_preference(.Some(true), tmdb, "tmdb_use_credits", true)
+    assert kids_tmdb_preference(.None, json("{}"), "tmdb_use_credits", true)
+    assert same_json(with_shared_tmdb_settings(original, json("{}")), original)
+}
+
+test "an answer that is not a list of rows is a failure" {
+    assert first_row(json("[]"))? is .None
+    assert first_row(json("[{\"a\":1}]"))?.is_some()
+    let object = try first_row(json("{}"))
+    assert object.is_err()
+    let number = try first_row(json("[1]"))
+    assert number.is_err()
+}
+
+fn local_keys() -> ProviderCredentialSnapshot {
+    .{
+        profile_id: 2,
+        values: [
+            ProviderCredentialValue { provider: "debrid:torbox", field: "api_key", value: "local-torbox" },
+            ProviderCredentialValue { provider: "animeskip", field: "client_id", value: "local-anime" },
+        ],
+    }
+}
+
+fn key_row(provider: str, body: str) -> SupabaseProviderCredential {
+    .{ provider: provider.clone(), credential_json: json(body) }
+}
+
+test "the account's keys replace the cached ones" {
+    let rows: Vec<SupabaseProviderCredential> = [
+        key_row("DEBRID:TORBOX", "{\"api_key\":\"remote\"}"),
+        key_row("animeskip", "{\"client_id\":\" remote \"}"),
+        key_row("unsupported", "{\"api_key\":\"ignored\"}"),
+    ]
+    let merged = merge_remote_credentials(local_keys(), rows)?
+    assert merged.values[0].value == "remote"
+    assert merged.values[1].value == "remote"
+    let cleared: Vec<SupabaseProviderCredential> = [key_row("debrid:torbox", "{\"api_key\":\"\"}")]
+    let after = merge_remote_credentials(local_keys(), cleared)?
+    assert after.values[0].value == ""
+    assert after.values[1].value == "local-anime"
+    let none: Vec<SupabaseProviderCredential> = []
+    assert merge_remote_credentials(local_keys(), none)? == local_keys()
+    assert pending_credential_key(2, "animeskip") == "pending_animeskip_2"
+}
+
+test "a pull is recent only for the same profile and after success" {
+    let f = ProfilePullFreshness { profile_id: .None, completed_at_ms: 0 }
+    record_pull(mut f, 1, false, 100)
+    assert !pull_is_recent(f, 1, FULL_PULL_MIN_INTERVAL_MS, 100)
+    record_pull(mut f, 1, true, 100)
+    assert pull_is_recent(f, 1, FULL_PULL_MIN_INTERVAL_MS, 200)
+    assert !pull_is_recent(f, 2, FULL_PULL_MIN_INTERVAL_MS, 200)
+    assert !pull_is_recent(f, 1, FULL_PULL_MIN_INTERVAL_MS, 100 + FULL_PULL_MIN_INTERVAL_MS)
+}

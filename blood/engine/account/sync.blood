@@ -1,0 +1,743 @@
+namespace nuvio.account
+
+// Port of engine-rs/src/account/sync.rs: the pure rules. The client identity store, the pulls,
+// pushes and timers are not here yet.
+
+pub const DESKTOP_SYNC_PLATFORM: str = "desktop"
+pub const MOBILE_SYNC_PLATFORM: str = "mobile"
+pub const ORIGIN_CLIENT_ID_PARAM: str = "p_origin_client_id"
+
+priv const CLIENT_ID_LENGTH: u64 = 32
+priv const CLIENT_ID_PREFIX: str = "nuvio-mobile-"
+priv const CLIENT_ID_ALPHABET: str = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+// A new client id from random bytes. None if they ran out first: draw more and try again.
+pub fn client_id_from_random(random: Vec<u8>) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    out.push_str(CLIENT_ID_PREFIX)
+    let wanted = CLIENT_ID_PREFIX.len() + CLIENT_ID_LENGTH
+    for byte in random {
+        // 252 = 7 * 36, so every letter is equally likely.
+        if byte < 252 && out.len() < wanted {
+            out.push_byte(CLIENT_ID_ALPHABET.byte(byte.to_u64() % CLIENT_ID_ALPHABET.len()))
+        }
+    }
+    if out.len() < wanted {
+        return .None
+    }
+    .Some(out.to_str() catch { _ => "" })
+}
+
+// 16 to 96 letters, digits, '-' or '_' (ASCII).
+pub fn is_valid_sync_client_id(id: str) -> bool {
+    if id.len() < 16 || id.len() > 96 {
+        return false
+    }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if !(is_ascii_alnum(b) || b == '-' || b == '_') {
+            return false
+        }
+    }
+    true
+}
+
+// ---- JSON objects, kept in order ---------------------------------------------------------------
+
+// One entry of a JSON object.
+pub struct Entry {
+    pub key: str,
+    pub value: std.json.Value,
+}
+
+fn copy_value(v: std.json.Value) -> std.json.Value {
+    std.json.decode<std.json.Value>(v.encode()) catch { _ => std.json.Value.Null }
+}
+
+// The entries of an object; anything else has none.
+pub fn entries_of(value: std.json.Value) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    match value {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                out.push(.{ key: keys[i].clone(), value: copy_value(values[i]) })
+            }
+        },
+        _ => {},
+    }
+    out
+}
+
+pub fn entries_to_json(entries: Vec<Entry>) -> str {
+    let out = std.bytes.Bytes.new()
+    for e in entries {
+        put_key(mut out, e.key)
+        out.push_str(e.value.encode())
+    }
+    finish_object(move out)
+}
+
+pub fn value_of_entries(entries: Vec<Entry>) -> std.json.Value {
+    parsed_or_null(entries_to_json(entries))
+}
+
+fn parsed_or_null(text: str) -> std.json.Value {
+    std.json.decode<std.json.Value>(text) catch { _ => std.json.Value.Null }
+}
+
+fn position_of(entries: Vec<Entry>, key: str) -> Option<u64> {
+    for i in 0..entries.len() {
+        if entries[i].key == key {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn entry_get(entries: Vec<Entry>, key: str) -> Option<std.json.Value> {
+    let .Some(i) = position_of(entries, key) else { return .None }
+    .Some(copy_value(entries[i].value))
+}
+
+// Replaces in place, or adds at the end.
+pub fn entry_put(mut entries: Vec<Entry>, key: str, value: std.json.Value) {
+    let fresh = copy_value(value)
+    match position_of(entries, key) {
+        .Some(at) => {
+            let next: Vec<Entry> = []
+            for i in 0..entries.len() {
+                if i == at {
+                    next.push(.{ key: key.clone(), value: copy_value(fresh) })
+                } else {
+                    next.push(.{ key: entries[i].key.clone(), value: copy_value(entries[i].value) })
+                }
+            }
+            entries = next
+        },
+        .None => entries.push(.{ key: key.clone(), value: fresh }),
+    }
+}
+
+// Removing moves the last entry into the gap, as the saved order does in the Rust engine.
+pub fn entry_remove(mut entries: Vec<Entry>, key: str) {
+    let .Some(at) = position_of(entries, key) else { return }
+    let last = entries.len() - 1
+    let next: Vec<Entry> = []
+    for i in 0..last {
+        let from = if i == at { last } else { i }
+        next.push(.{ key: entries[from].key.clone(), value: copy_value(entries[from].value) })
+    }
+    entries = next
+}
+
+// Equality that ignores the order of object keys.
+pub fn same_json(a: std.json.Value, b: std.json.Value) -> bool {
+    match a {
+        .Object { keys, values } => {
+            if !b.is_object() || b.len() != keys.len() {
+                return false
+            }
+            for i in 0..keys.len() {
+                let other = b.get(keys[i]) catch { _ => return false }
+                if !same_json(values[i], other) {
+                    return false
+                }
+            }
+            true
+        },
+        .List { items } => {
+            if !b.is_array() || b.len() != items.len() {
+                return false
+            }
+            for i in 0..items.len() {
+                let other = b.at(i) catch { _ => return false }
+                if !same_json(items[i], other) {
+                    return false
+                }
+            }
+            true
+        },
+        _ => a.encode() == b.encode(),
+    }
+}
+
+fn same_json_option(a: Option<std.json.Value>, b: Option<std.json.Value>) -> bool {
+    match a {
+        .Some(x) => match b {
+            .Some(y) => same_json(x, y),
+            .None => false,
+        },
+        .None => b is .None,
+    }
+}
+
+fn copy_value_option(v: Option<std.json.Value>) -> Option<std.json.Value> {
+    match v {
+        .Some(x) => .Some(copy_value(x)),
+        .None => .None,
+    }
+}
+
+// ---- Synced values: {"type": ..., "value": ...} ------------------------------------------------
+
+fn encode_sync(kind: str, value_text: str) -> std.json.Value {
+    parsed_or_null("{\"type\":\"$kind\",\"value\":$value_text}")
+}
+
+pub fn encode_sync_string(value: str) -> std.json.Value {
+    encode_sync("string", std.json.encode(value.clone()))
+}
+
+pub fn encode_sync_boolean(value: bool) -> std.json.Value {
+    encode_sync("boolean", if value { "true" } else { "false" })
+}
+
+pub fn encode_sync_int(value: i32) -> std.json.Value {
+    let n = value.to_i64()
+    encode_sync("int", "$n")
+}
+
+pub fn encode_sync_float(value: f32) -> std.json.Value {
+    // The shortest text of the f32 itself (0.1, not 0.10000000149011612).
+    encode_sync("float", std.json.encode(value))
+}
+
+// `values` in any order; written sorted and without repeats, as a set.
+pub fn encode_sync_string_set(values: Vec<str>) -> std.json.Value {
+    let sorted = values.clone()
+    sorted.sort()
+    let unique: Vec<str> = []
+    for v in sorted {
+        if !unique.contains(v) {
+            unique.push(v.clone())
+        }
+    }
+    encode_sync("string_set", std.json.encode(unique))
+}
+
+fn sync_value(obj: std.json.Value, key: str, kind: str) -> Option<std.json.Value> {
+    let .Some(entry) = field_of(obj, key) else { return .None }
+    let .Some(found) = field_of(entry, "type") else { return .None }
+    let .Some(name) = found.as_str() else { return .None }
+    if name != kind {
+        return .None
+    }
+    field_of(entry, "value")
+}
+
+pub fn decode_sync_string(obj: std.json.Value, key: str) -> Option<str> {
+    let .Some(v) = sync_value(obj, key, "string") else { return .None }
+    nuvio.content.content(v)
+}
+
+pub fn decode_sync_boolean(obj: std.json.Value, key: str) -> Option<bool> {
+    let .Some(v) = sync_value(obj, key, "boolean") else { return .None }
+    let .Some(text) = nuvio.content.content(v) else { return .None }
+    let lower = std.text.ascii_lower_str(text)
+    if lower == "true" {
+        return .Some(true)
+    }
+    if lower == "false" {
+        return .Some(false)
+    }
+    .None
+}
+
+pub fn decode_sync_int(obj: std.json.Value, key: str) -> Option<i32> {
+    let .Some(v) = sync_value(obj, key, "int") else { return .None }
+    let .Some(text) = nuvio.content.content(v) else { return .None }
+    let n = std.num.parse_i64(text) catch { _ => return .None }
+    if n < -2147483648 || n > 2147483647 {
+        return .None
+    }
+    .Some(n.to_i32())
+}
+
+pub fn decode_sync_float(obj: std.json.Value, key: str) -> Option<f32> {
+    let .Some(v) = sync_value(obj, key, "float") else { return .None }
+    let .Some(text) = nuvio.content.content(v) else { return .None }
+    let n = std.num.parse_f64(text) catch { _ => return .None }
+    .Some(n.to_f32())
+}
+
+// Trimmed, non-empty, sorted, without repeats.
+pub fn decode_sync_string_set(obj: std.json.Value, key: str) -> Option<Vec<str>> {
+    let .Some(v) = sync_value(obj, key, "string_set") else { return .None }
+    if !v.is_array() {
+        return .None
+    }
+    let all: Vec<str> = []
+    for i in 0..v.len() {
+        let item = v.at(i) catch { _ => continue }
+        let .Some(text) = nuvio.content.content(item) else { continue }
+        let trimmed = text.trim().clone()
+        if !trimmed.is_empty() {
+            all.push(trimmed)
+        }
+    }
+    all.sort()
+    let unique: Vec<str> = []
+    for t in all {
+        if !unique.contains(t) {
+            unique.push(t.clone())
+        }
+    }
+    .Some(unique)
+}
+
+// ---- Profile settings --------------------------------------------------------------------------
+
+// Stops a late answer for one profile being applied after a switch.
+pub struct ProfileSettingsGuard {
+    pub generation: u64,
+}
+
+@derive(Copy, Eq, Show)
+pub struct ProfileSettingsToken {
+    pub profile_id: i32,
+    pub generation: u64,
+}
+
+pub fn capture_token(guard: ProfileSettingsGuard, active_profile_id: i32) -> ProfileSettingsToken {
+    .{ profile_id: active_profile_id, generation: guard.generation }
+}
+
+// Called around every profile switch.
+pub fn note_switch(mut guard: ProfileSettingsGuard) {
+    guard.generation += 1
+}
+
+pub fn token_is_current(guard: ProfileSettingsGuard, token: ProfileSettingsToken, active_profile_id: i32) -> bool {
+    token.generation == guard.generation && token.profile_id == active_profile_id
+}
+
+pub const PUSH_DEBOUNCE_MS: u64 = 500
+pub const PRIMARY_PROFILE_ID: i32 = 1
+pub const PLAYER_FEATURE: str = "player_settings"
+pub const DEBRID_FEATURE: str = "debrid_settings"
+pub const TMDB_FEATURE: str = "tmdb_settings"
+pub const MDBLIST_FEATURE: str = "mdblist_settings"
+
+fn profile_credential_keys(feature: str) -> Vec<str> {
+    match feature {
+        "player_settings" => ["animeskip_client_id", "introdb_api_key"],
+        "debrid_settings" => ["debrid_torbox_api_key", "debrid_premiumize_api_key", "debrid_real_debrid_api_key"],
+        "tmdb_settings" => ["tmdb_api_key"],
+        "mdblist_settings" => ["mdblist_api_key"],
+        _ => [],
+    }
+}
+
+pub fn without_profile_credentials(feature: str, payload: std.json.Value) -> std.json.Value {
+    let keys = profile_credential_keys(feature)
+    let kept: Vec<Entry> = []
+    for e in entries_of(payload) {
+        if !keys.contains(e.key) {
+            kept.push(.{ key: e.key.clone(), value: copy_value(e.value) })
+        }
+    }
+    value_of_entries(kept)
+}
+
+// Older versions may omit options introduced by a newer client. Absence must not reset a saved
+// switch; explicit remote values still win. Credentials use their separate sync channel.
+pub fn preserving_local_profile_credentials(feature: str, remote: std.json.Value, local: std.json.Value) -> std.json.Value {
+    let local_entries = entries_of(local)
+    let preferences = entries_of(local)
+    for e in entries_of(without_profile_credentials(feature, remote)) {
+        entry_put(mut preferences, e.key, e.value)
+    }
+    if feature == TMDB_FEATURE {
+        return without_profile_credentials(feature, value_of_entries(preferences))
+    }
+    for key in profile_credential_keys(feature) {
+        match entry_get(local_entries, key) {
+            .Some(value) => entry_put(mut preferences, key, value),
+            .None => entry_remove(mut preferences, key),
+        }
+    }
+    value_of_entries(preferences)
+}
+
+fn is_text_feature(key: str) -> bool {
+    match key {
+        "poster_card_style_settings_payload" | "custom_poster_url_pattern" | "custom_poster_enabled_screens"
+        | "card_depth_style_settings_payload" | "meta_screen_settings_payload" | "collection_mobile_settings_payload"
+        | "continue_watching_settings_payload" | "trakt_settings_payload" => true,
+        _ => false,
+    }
+}
+
+fn flag_of(group: std.json.Value, key: str, fallback: bool) -> Option<str> {
+    let .Some(v) = field_of(group, key) else {
+        let text: str = if fallback { "true" } else { "false" }
+        return .Some(text)
+    }
+    let .Some(b) = v.as_bool() else { return .None }
+    let text: str = if b { "true" } else { "false" }
+    .Some(text)
+}
+
+// The settings record in its fixed key order, with every default filled in. None when it cannot be read.
+pub fn normalize_blob(value: std.json.Value) -> Option<std.json.Value> {
+    if !value.is_object() {
+        return .None
+    }
+    let version: str = match field_of(value, "version") {
+        .None => "4",
+        .Some(v) => {
+            if !v.is_number() {
+                return .None
+            }
+            let n = std.json.decode<i64>(v.encode()) catch { _ => return .None }
+            "$n"
+        },
+    }
+    let features = field_of(value, "features") ?? parsed_or_null("{}")
+    if !features.is_object() {
+        return .None
+    }
+    let p2p = "null"
+    if field_of(features, "p2p_settings") is .Some(group) {
+        if !group.is_null() {
+            if !group.is_object() {
+                return .None
+            }
+            let .Some(enabled) = flag_of(group, "p2p_enabled", false) else { return .None }
+            let .Some(upload) = flag_of(group, "enable_upload", true) else { return .None }
+            let .Some(hide) = flag_of(group, "hide_torrent_stats", true) else { return .None }
+            p2p = "{\"p2p_enabled\":$enabled,\"enable_upload\":$upload,\"hide_torrent_stats\":$hide}"
+        }
+    }
+    let notifications = "{\"episode_release_alerts_enabled\":false}"
+    if field_of(features, "notifications_settings") is .Some(group) {
+        if !group.is_object() {
+            return .None
+        }
+        let .Some(alerts) = flag_of(group, "episode_release_alerts_enabled", false) else { return .None }
+        notifications = "{\"episode_release_alerts_enabled\":$alerts}"
+    }
+    let out = std.bytes.Bytes.new()
+    for key in [
+        "theme_settings", "poster_card_style_settings_payload", "custom_poster_url_pattern", "custom_poster_enabled_screens",
+        "card_depth_style_settings_payload", "player_settings", "stream_badge_settings", "p2p_settings", "debrid_settings",
+        "tmdb_settings", "mdblist_settings", "meta_screen_settings_payload", "collection_mobile_settings_payload",
+        "continue_watching_settings_payload", "trakt_settings_payload", "trakt_comments_settings", "notifications_settings",
+    ] {
+        put_key(mut out, key)
+        if key == "p2p_settings" {
+            out.push_str(p2p)
+        } else if key == "notifications_settings" {
+            out.push_str(notifications)
+        } else if is_text_feature(key) {
+            match field_of(features, key) {
+                .None => out.push_str("\"\""),
+                .Some(v) => {
+                    if !v.is_str() {
+                        return .None
+                    }
+                    out.push_str(v.encode())
+                },
+            }
+        } else {
+            match field_of(features, key) {
+                .None => out.push_str("{}"),
+                .Some(v) => {
+                    if !v.is_object() {
+                        return .None
+                    }
+                    out.push_str(v.encode())
+                },
+            }
+        }
+    }
+    let body = finish_object(move out)
+    .Some(parsed_or_null("{\"version\":$version,\"features\":$body}"))
+}
+
+// The edit time held in a pending marker ("milliseconds:random").
+pub fn pending_settings_edited_at(marker: Option<str>) -> Option<i64> {
+    let .Some(text) = marker else { return .None }
+    let parts = text.split(":")
+    if parts.is_empty() {
+        return .None
+    }
+    let n = std.num.parse_i64(parts[0]) catch { _ => return .None }
+    .Some(n)
+}
+
+// A time as the server or an older app wrote it, in milliseconds. No zone means UTC.
+pub fn iso_to_millis(text: str) -> Option<i64> {
+    let t = text.trim().clone()
+    for candidate in [t.clone(), "${t}Z", "${t}T00:00:00Z"] {
+        let parsed = try std.time.parse_rfc3339(candidate)
+        if parsed is .Ok(at) {
+            return .Some(at.ns / 1000000)
+        }
+    }
+    .None
+}
+
+pub fn keep_unsent_settings(edited_at_ms: Option<i64>, cloud_updated_at: Option<str>, cloud_changed_since_sync: bool) -> bool {
+    if !cloud_changed_since_sync {
+        return true
+    }
+    let .Some(updated) = cloud_updated_at else { return true }
+    let .Some(cloud_at) = iso_to_millis(updated) else { return true }
+    match edited_at_ms {
+        .Some(edited) => cloud_at <= edited,
+        .None => false,
+    }
+}
+
+pub fn reconcile_settings(synced: Option<std.json.Value>, local: std.json.Value, remote: std.json.Value, local_wins: bool) -> std.json.Value {
+    match synced {
+        .None => copy_value(remote),
+        .Some(base) => merge_settings(base, local, remote, local_wins),
+    }
+}
+
+pub fn merge_settings(base: std.json.Value, local: std.json.Value, remote: std.json.Value, local_wins: bool) -> std.json.Value {
+    let merged = merge_setting(.Some(copy_value(base)), .Some(copy_value(local)), .Some(copy_value(remote)), local_wins)
+    match move merged {
+        .Some(v) => v,
+        .None => copy_value(local),
+    }
+}
+
+// None is a setting that the copy does not hold.
+fn merge_setting(
+    base: Option<std.json.Value>,
+    local: Option<std.json.Value>,
+    remote: Option<std.json.Value>,
+    local_wins: bool,
+) -> Option<std.json.Value> {
+    if same_json_option(local, remote) || same_json_option(remote, base) {
+        return copy_value_option(local)
+    }
+    if same_json_option(local, base) {
+        return copy_value_option(remote)
+    }
+    if local is .Some(l) && remote is .Some(r) {
+        if l.is_object() && r.is_object() {
+            let b: std.json.Value = match base {
+                .Some(v) => copy_value(v),
+                .None => std.json.Value.Null,
+            }
+            let keys: Vec<str> = []
+            for e in entries_of(l) {
+                keys.push(e.key.clone())
+            }
+            for e in entries_of(r) {
+                if !keys.contains(e.key) {
+                    keys.push(e.key.clone())
+                }
+            }
+            let merged: Vec<Entry> = []
+            for k in keys {
+                let found = merge_setting(field_of(b, k), field_of(l, k), field_of(r, k), local_wins)
+                if found is .Some(v) {
+                    merged.push(.{ key: k.clone(), value: copy_value(v) })
+                }
+            }
+            return .Some(value_of_entries(merged))
+        }
+    }
+    let as_text = merge_json_text(base, local, remote, local_wins)
+    if as_text is .Some(_) {
+        return as_text
+    }
+    if local_wins { copy_value_option(local) } else { copy_value_option(remote) }
+}
+
+fn group_of(value: Option<std.json.Value>) -> Option<std.json.Value> {
+    let .Some(v) = value else { return .None }
+    let .Some(text) = v.as_str() else { return .None }
+    let parsed = std.json.decode<std.json.Value>(text.clone()) catch { _ => return .None }
+    if !parsed.is_object() {
+        return .None
+    }
+    .Some(parsed)
+}
+
+// Several settings are a whole group saved as JSON text; merge the settings inside it.
+fn merge_json_text(
+    base: Option<std.json.Value>,
+    local: Option<std.json.Value>,
+    remote: Option<std.json.Value>,
+    local_wins: bool,
+) -> Option<std.json.Value> {
+    let .Some(base_group) = group_of(base) else { return .None }
+    let .Some(local_group) = group_of(local) else { return .None }
+    let .Some(remote_group) = group_of(remote) else { return .None }
+    let result = merge_setting(.Some(copy_value(base_group)), .Some(copy_value(local_group)), .Some(copy_value(remote_group)), local_wins)
+    let .Some(merged) = result else { return .None }
+    if same_json(merged, local_group) {
+        return copy_value_option(local)
+    }
+    if same_json(merged, remote_group) {
+        return copy_value_option(remote)
+    }
+    .Some(parsed_or_null(std.json.encode(merged.encode())))
+}
+
+// ---- Kids TMDB settings ------------------------------------------------------------------------
+
+fn object_field(value: std.json.Value, key: str) -> std.json.Value {
+    match field_of(value, key) {
+        .Some(v) => if v.is_object() { copy_value(v) } else { parsed_or_null("{}") },
+        .None => parsed_or_null("{}"),
+    }
+}
+
+pub fn tmdb_settings_from_profile_blob(blob: std.json.Value) -> std.json.Value {
+    without_profile_credentials(TMDB_FEATURE, object_field(object_field(blob, "features"), TMDB_FEATURE))
+}
+
+// The local choice wins, then the synced one, then the kids setup default.
+pub fn kids_tmdb_preference(local: Option<bool>, remote: std.json.Value, key: str, fallback: bool) -> bool {
+    if local is .Some(choice) {
+        return choice
+    }
+    decode_sync_boolean(remote, key) ?? fallback
+}
+
+pub fn tmdb_settings_with_preferences(settings: std.json.Value, preferences: Vec<(str, bool)>) -> std.json.Value {
+    let updated = entries_of(without_profile_credentials(TMDB_FEATURE, settings))
+    for (key, value) in preferences {
+        entry_put(mut updated, key, encode_sync_boolean(value))
+    }
+    value_of_entries(updated)
+}
+
+pub fn with_shared_tmdb_settings(blob: std.json.Value, shared: std.json.Value) -> std.json.Value {
+    let sanitized = entries_of(without_profile_credentials(TMDB_FEATURE, shared))
+    if sanitized.is_empty() {
+        return copy_value(blob)
+    }
+    let root = entries_of(blob)
+    let features = entries_of(object_field(blob, "features"))
+    let merged = entries_of(without_profile_credentials(
+        TMDB_FEATURE,
+        object_field(object_field(blob, "features"), TMDB_FEATURE),
+    ))
+    for e in sanitized {
+        entry_put(mut merged, e.key, e.value)
+    }
+    entry_put(mut features, TMDB_FEATURE, value_of_entries(merged))
+    entry_put(mut root, "features", value_of_entries(features))
+    value_of_entries(root)
+}
+
+// The first row of a table answer. Anything that is not a list of rows is a failed download:
+// reading it as "nothing saved" would upload this device's copy over the account's.
+pub fn first_row(response: std.json.Value) -> Option<std.json.Value> fails { AccountError } {
+    if !response.is_array() {
+        fail account_error("operation_failed", "unreadable answer: not a list")
+    }
+    if response.len() == 0 {
+        return .None
+    }
+    let row = response.at(0) catch { _ => return .None }
+    if !row.is_object() {
+        fail account_error("operation_failed", "unreadable answer: not a row")
+    }
+    .Some(copy_value(row))
+}
+
+// ---- Pulls -------------------------------------------------------------------------------------
+
+pub const FOREGROUND_PULL_DELAY_MS: u64 = 2500
+pub const FOREGROUND_ACTIVITY_PULL_MIN_INTERVAL_MS: i64 = 120000
+pub const FULL_PULL_MIN_INTERVAL_MS: i64 = 10000
+pub const PERIODIC_NUVIO_SYNC_PULL_INTERVAL_MS: u64 = 900000
+
+@derive(Copy, Eq, Show)
+pub enum ProfileSyncRequestKind {
+    Activity,
+    Full,
+}
+
+@derive(Copy, Eq, Show)
+pub struct ProfilePullFreshness {
+    pub profile_id: Option<i32>,
+    pub completed_at_ms: i64,
+}
+
+pub fn pull_is_recent(f: ProfilePullFreshness, profile_id: i32, min_interval_ms: i64, now: i64) -> bool {
+    f.profile_id == .Some(profile_id) && now - f.completed_at_ms < min_interval_ms
+}
+
+pub fn record_pull(mut f: ProfilePullFreshness, profile_id: i32, succeeded: bool, now: i64) {
+    if succeeded {
+        f.profile_id = .Some(profile_id)
+        f.completed_at_ms = now
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum AppVisibility {
+    Foreground,
+    Background,
+}
+
+// ---- Provider keys -----------------------------------------------------------------------------
+
+pub const PROVIDER_CREDENTIAL_PUSH_DEBOUNCE_MS: u64 = 500
+pub const PENDING_PROVIDER_CREDENTIALS_STORE: str = "nuvio_pending_provider_credentials"
+pub const MEDIA_SERVER_PUSH_DEBOUNCE_MS: u64 = 500
+
+@derive(Eq, Show)
+pub struct ProviderCredentialValue {
+    pub provider: str,
+    pub field: str,
+    pub value: str,
+}
+
+@derive(Eq, Show)
+pub struct ProviderCredentialSnapshot {
+    pub profile_id: i32,
+    pub values: Vec<ProviderCredentialValue>,
+}
+
+pub struct SupabaseProviderCredential {
+    pub provider: str,
+    pub credential_json: std.json.Value,
+}
+
+// The account's rows over this device's values. The last row for a provider counts; a blank
+// value clears; with no row the saved key stays.
+pub fn merge_remote_credentials(
+    local: ProviderCredentialSnapshot,
+    rows: Vec<SupabaseProviderCredential>,
+) -> ProviderCredentialSnapshot fails { AccountError } {
+    let values: Vec<ProviderCredentialValue> = []
+    for saved in local.values {
+        let found: Option<u64> = .None
+        for i in 0..rows.len() {
+            if std.text.eq_ignore_ascii_case(rows[i].provider, saved.provider) {
+                found = .Some(i)
+            }
+        }
+        let next = saved.value.clone()
+        if found is .Some(at) {
+            let .Some(element) = field_of(rows[at].credential_json, saved.field) else {
+                fail account_error("operation_failed", "Invalid credential payload for ${saved.provider}")
+            }
+            if element.is_object() || element.is_array() {
+                fail account_error("operation_failed", "Invalid credential payload for ${saved.provider}")
+            }
+            let .Some(text) = nuvio.content.content(element) else {
+                fail account_error("operation_failed", "Invalid credential value for ${saved.provider}")
+            }
+            next = text.trim().clone()
+        }
+        values.push(.{ provider: saved.provider.clone(), field: saved.field.clone(), value: next })
+    }
+    .{ profile_id: local.profile_id, values: values }
+}
+
+// The store key a pending provider key is kept under.
+pub fn pending_credential_key(profile_id: i32, provider: str) -> str {
+    "pending_${provider}_$profile_id"
+}
