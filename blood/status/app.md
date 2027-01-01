@@ -1,23 +1,28 @@
 # Screens (`blood/app`)
 
 Drawn and checked against the engine in practice mode, without an account: profile chooser, home,
-search, library, title page (with cast), settings (add-ons on/off).
+search, library, title page (play, episodes, cast, trailers), stream list, player, sign-in, PIN dialogs,
+profile editor, person page, settings (add-ons on/off).
 
 ## Not ported
-- Playing anything: no stream list, no player.
-- Signing in to an account. PIN entry, editing and deleting profiles.
+- Profile editor: avatar pictures and backgrounds, Kids settings, importing add-ons or settings from another profile.
+- Stream list: badges, provider logos, right-click menu, quality menu, download button, auto-play.
+- The player draws in its own window, not inside the app window.
 - Home: hero auto-rotation, continue watching actions, collections.
 - Search: Discover filters, random title. Calendar, downloads, cloud library.
-- Title page: trailers, people pages, related titles, watched marks, ratings sources.
+- Title page: related titles, watched marks, ratings sources. Trailers open in the browser (no video element).
 - Settings pages other than the add-on list and the profile switch.
-- Keyboard and gamepad navigation, translations, animations.
+- Gamepad, translations, animations. Arrow keys are not spatial, and the page does not scroll to follow keyboard focus.
 
 ## Not checked
 - The tests cover reading the engine's answers and state changes, not drawing or networking.
 - Only tried with test data from Cinemeta, at 1280x800 and one high-resolution screen.
-- Real window: choosing a profile, the menu, typing a search, opening a poster and Back work (posted mouse and key messages, not a hand on the mouse). Scrolling, resizing and the other buttons are untried.
+- Real window (posted mouse and key messages, not a hand on the mouse): sign-in typing and refusal, Tab, Left/Right, Up/Down, Escape, wheel, resizing, create and delete a profile, PIN keypad, Play, Stop.
+- Playing: only a local test file from a stand-in add-on, with `NUVIO_PLAYER_BRIDGE_DIR` pointing at the player's DLLs.
+- Never run with a real account, so a successful sign-in, a PIN that saves or unlocks, and "Forgot PIN" are untried (the engine refuses PINs without an account).
+- People pages need a TMDB key: only the layout was checked, with made-up facts. The trailer row was never seen with data, and opening a trailer was not tried.
 
 ## Differs from the React screens
-- Profiles: no background glow, "Add Profile" instead of "Manage Profiles".
+- Profiles: no background glow.
 - Menu: no Calendar. Search: no Random title or Discover. Library: Saved only.
-- Settings: add-on switches plus three rows marked not ported. Title page: "132 min", not "2h 12m"; no Play.
+- Settings: add-on switches plus three rows marked not ported. Title page: "132 min", not "2h 12m"; the stream list is its own screen.

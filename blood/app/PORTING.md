@@ -16,7 +16,8 @@ From `blood/`, with `BLOOD_CC` pointing at clang:
 - `--data` keeps practice-mode data between runs. The app refuses to start if `NUVIO_ENGINE_REAL` is set.
 - Fonts: set `NUVIO_APP_FONTS` to `desktop-ui/public/fonts`.
 - One screen to a picture, off screen, then quit (1280x800, same size as the React references):
-  `--shot out.png --screen home|profiles|search|library|settings|details [--title movie/tt0095016] [--query matrix]`.
+  `--shot out.png --screen home|profiles|manage|editor|pin|signin|search|library|settings|details|streams|play|person|personview
+  [--title movie/tt0095016] [--query matrix] [--size 1280x800]`.
   Exit code 1 means it saved the picture before the screen had finished loading.
 
 ## Files
@@ -30,7 +31,8 @@ From `blood/`, with `BLOOD_CC` pointing at clang:
 | `theme.blood`, `widgets.blood` | colours, sizes, fonts; shared pieces (nav bar, cards, rails, buttons) |
 | `pictures.blood` | which pictures a screen needs; resizing, shading, round corners |
 | `screens.blood` | picks the screen to draw |
-| `profiles`, `home`, `search`, `library`, `details`, `settings` `.blood` | one screen each |
+| `flows.blood` | state and actions for sign-in, PINs, profile editing, playing and people |
+| `profiles`, `home`, `search`, `library`, `details`, `streams`, `person`, `settings` `.blood` | one screen each (`profiles` also holds sign-in, PIN and editor) |
 
 ## Add a screen
 
@@ -47,6 +49,8 @@ one: the title page needs `details.load` and then `details.extras` (running time
 ## Things that bite
 
 - Text does not wrap or trim by itself: use `paragraph` and `shorten`.
+- Keys bound outside an open dialog (`overlay`) do not reach it: bind them again inside.
+- Blood does not scroll to follow keyboard focus; `post_event` is how arrows become Tab or wheel.
 - `button_box` puts its label at the top; use `pill` or `round_button` to centre it.
 - A closure with typed parameters needs its return type: `{ (mut sh: ui.Window) -> () => ... }`.
 - A window cannot draw a picture until it is uploaded, on the drawing thread.
