@@ -1,0 +1,155 @@
+namespace nuvio.social
+
+// The session logic without a network: the coordinator, members coming and going, and channel messages.
+
+fn member(id: str, name: str) -> PartyMember { PartyMember { id: id.clone(), display_name: name.clone() } }
+
+fn json(text: str) -> std.json.Value { std.json.Value.parse(text) catch { _ => std.json.Value.Null } }
+
+fn film() -> PartyMedia { PartyMedia { type_: "movie", meta_id: "tt1", meta_type: "movie", title: "Film" } }
+
+/// A connected session of "h" (host) and "g", seen from `me`.
+fn room(me: str) -> PartyRepo {
+    let r = PartyRepo {}
+    let presence: Map<str, PartyPresence> = Map.new()
+    r.start_session(ActiveParty {
+        id: "p", code: "ABC234", member_id: me.clone(), host_member_id: .Some("h"), members: [member("h", "Ada"), member("g", "Bo")],
+        presence, media: film(), max_members: 3, connected: false, host_only: false, sharing: true,
+    }, .None, 0i64)
+    r.on_connection(true)
+    r
+}
+
+fn events_of(r: PartyRepo) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..r.outbox.len() { out.push(r.outbox[i].event.clone()) }
+    out
+}
+
+fn position_ms(r: PartyRepo) -> i64 {
+    match r.playback {
+        .Some(p) => p.position_ms,
+        .None => -1i64,
+    }
+}
+
+fn paused(r: PartyRepo) -> bool {
+    match r.playback {
+        .Some(p) => p.paused,
+        .None => false,
+    }
+}
+
+test "connecting tracks presence and asks for the state" {
+    let r = room("g")
+    let sent = std.text.join(events_of(r), " ")
+    assert sent == "track status state_request"
+    r.on_connection(false)
+    assert r.outbox.is_empty()
+    r.publish_playback(false, 10i64, 1.0f32, 100i64, 5000i64)
+    assert r.outbox.is_empty()
+}
+
+test "the coordinator pauses for a loading member and resumes after the limit" {
+    let r = room("h")
+    r.publish_playback(false, 1000i64, 1.0f32, 0i64, 100000i64)
+    let none: [(str, str)] = []
+    let left: [str] = []
+    r.on_presence([("g", "{\"member_id\":\"g\",\"status\":\"loading\",\"media_key\":\"movie|tt1||\"}")], left)
+    r.coordinate(10000i64, 110000i64)
+    assert paused(r)
+    assert position_ms(r) == 11000
+    r.coordinate(24000i64, 124000i64)
+    assert paused(r)
+    r.coordinate(26000i64, 126000i64)
+    assert !paused(r)
+    // The one that was too slow is not waited for again.
+    r.coordinate(40000i64, 140000i64)
+    assert !paused(r)
+}
+
+test "only the coordinator pauses the party" {
+    let r = room("g")
+    r.on_presence([("h", "{\"member_id\":\"h\",\"status\":\"ready\"}")], [])
+    r.on_message("state", json("{\"seq\":1,\"member_id\":\"h\",\"paused\":false,\"position_ms\":5,\"at\":1,\"media_key\":\"movie|tt1||\"}"), 0i64)
+    r.set_local_status(.Loading, .Some("movie|tt1||"), .None, 0i64)
+    r.coordinate(60000i64, 60000i64)
+    assert !paused(r)
+}
+
+test "newer states win, notices name who did it, and a locked party ignores guests" {
+    let r = room("h")
+    r.on_message("state", json("{\"seq\":2,\"member_id\":\"g\",\"paused\":false,\"position_ms\":0,\"at\":0,\"media_key\":\"movie|tt1||\"}"), 0i64)
+    r.on_message("state", json("{\"seq\":3,\"member_id\":\"g\",\"paused\":true,\"position_ms\":0,\"at\":0,\"media_key\":\"movie|tt1||\"}"), 0i64)
+    r.on_message("state", json("{\"seq\":1,\"member_id\":\"g\",\"paused\":false,\"position_ms\":9,\"at\":0}"), 0i64)
+    assert paused(r)
+    assert r.notices.len() == 1 && r.notices[0].name == "Bo" && r.notices[0].action == .Paused
+    r.set_host_only_flag(true)
+    r.on_message("state", json("{\"seq\":9,\"member_id\":\"g\",\"paused\":false,\"position_ms\":9,\"at\":0}"), 0i64)
+    assert paused(r)
+}
+
+test "members leaving, being removed and the party ending" {
+    let r = room("g")
+    r.on_message("member_left", json("{\"member_id\":\"h\",\"host_member_id\":\"g\"}"), 0i64)
+    let now = r.current_party() ?? ActiveParty {
+        id: "", code: "", member_id: "", host_member_id: .None, members: [], presence: Map.new(), media: film(),
+        max_members: 0, connected: false, host_only: false, sharing: false,
+    }
+    assert now.members.len() == 1 && now.is_host()
+    assert r.events.len() == 1
+    r.on_message("member_left", json("{\"member_id\":\"g\",\"reason\":\"removed\"}"), 0i64)
+    assert r.party.is_none()
+    assert r.events[1] is .Removed
+    let other = room("g")
+    other.on_message("ended", json("{\"reason\":\"disabled\"}"), 0i64)
+    assert other.party.is_none() && !other.enabled
+}
+
+test "media changes and the shared stream" {
+    let r = room("g")
+    r.on_message("stream", json("{\"member_id\":\"h\",\"stream\":{\"media_key\":\"movie|tt1||\",\"url\":\"https://x.example/a.mkv\",\"addon_name\":\"A\",\"addon_id\":\"a\"}}"), 0i64)
+    assert r.shared_stream.is_some()
+    r.on_message("media", json("{\"media\":{\"type\":\"movie\",\"meta_id\":\"tt2\",\"meta_type\":\"movie\",\"title\":\"Next\"}}"), 0i64)
+    assert r.shared_stream.is_none() && r.playback.is_none()
+    assert r.events[0] is .MediaChanged { .. }
+    r.on_message("stream", json("{\"member_id\":\"h\",\"stream\":{\"media_key\":\"movie|tt2||\",\"url\":\"http://127.0.0.1/a\"}}"), 0i64)
+    assert r.shared_stream.is_none()
+}
+
+test "a changed state is saved on the server after a pause and the heartbeat repeats" {
+    let r = room("h")
+    r.publish_playback(false, 10i64, 1.0f32, 0i64, 0i64)
+    r.jobs = []
+    r.tick(1000i64, 1000i64)
+    let persisted = false
+    for job in r.jobs { if job is .Persist { persisted = true } }
+    assert !persisted
+    r.tick(2000i64, 2000i64)
+    for job in r.jobs { if job is .Persist { persisted = true } }
+    assert persisted
+    r.jobs = []
+    r.tick(121000i64, 121000i64)
+    let beat = false
+    for job in r.jobs { if job is .Heartbeat { beat = true } }
+    assert beat
+}
+
+test "channel frames and server messages" {
+    assert (party_websocket_url("http://127.0.0.1:1/", "a b") ?? "") == "ws://127.0.0.1:1/realtime/v1/websocket?apikey=a+b&vsn=1.0.0"
+    assert (party_websocket_url("https://x.example", "k") ?? "") == "wss://x.example/realtime/v1/websocket?apikey=k&vsn=1.0.0"
+    let topic = "realtime:watch-party:p"
+    let reply = "{\"topic\":\"$topic\",\"event\":\"phx_reply\",\"ref\":\"1\",\"payload\":{\"status\":\"ok\"}}"
+    assert read_party_message(topic, reply) is .Joined
+    assert read_party_message(topic, "{\"topic\":\"$topic\",\"event\":\"phx_error\",\"payload\":{}}") is .Dropped
+    assert read_party_message(topic, "{\"topic\":\"other\",\"event\":\"phx_error\",\"payload\":{}}") is .Ignored
+    assert read_party_message(topic, "{\"topic\":\"$topic\",\"event\":\"broadcast\",\"payload\":{\"event\":\"nope\",\"payload\":{}}}") is .Ignored
+    let diff = "{\"topic\":\"$topic\",\"event\":\"presence_diff\",\"payload\":{\"joins\":{\"m\":{\"metas\":[{\"phx_ref\":\"x\",\"status\":\"ready\"}]}},\"leaves\":{\"n\":{\"metas\":[]}}}}"
+    let .Presence { joins, leaves } = read_party_message(topic, diff) else {
+        assert false
+        return
+    }
+    assert joins.len() == 1 && leaves.len() == 1
+    let (id, state) = joins[0]
+    assert id == "m" && state.contains("\"status\":\"ready\"")
+}

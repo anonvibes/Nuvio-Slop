@@ -1,0 +1,179 @@
+namespace nuvio.social
+
+// The party end to end against stand-ins only: server calls answered by `http.Client.Stub`, the live
+// channel by a small websocket server on this computer.
+
+const GUEST_ANSWER: str = r#"{"party":{"id":"p1","code":"ABC234","host_member_id":"h","media":{"type":"movie","meta_id":"tt1","meta_type":"movie","title":"Film"}},"members":[{"id":"h","display_name":"Ada"},{"id":"m","display_name":"Nuvio"}],"member_id":"m","server_time_ms":1000}"#
+const TOPIC: str = "realtime:watch-party:p1"
+
+fn send_text(fd: std.os.Fd, text: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0x81u8)
+    let n = text.len()
+    if n < 126 {
+        out.push_byte(n.to_u8())
+    } else {
+        out.push_byte(126u8)
+        out.push_byte((n / 256).to_u8())
+        out.push_byte((n % 256).to_u8())
+    }
+    out.push_str(text)
+    std.sys.Net.send(fd, out.view_of())?
+}
+
+fn header_value(head: str, name: str) -> str {
+    for line in head.split("\r\n") {
+        if std.text.lower(line).starts_with(name) { return line[name.len()..line.len()].trim().clone() }
+    }
+    ""
+}
+
+/// Accepts one channel and plays the server: answers the join, says the host is playing at 60 s, and
+/// hands back every message it got.
+fn channel_server(listener: std.os.Fd) -> Vec<str> needs { std.sys.Net } {
+    let heard: Vec<str> = []
+    try {
+        let fd = std.sys.Net.accept(listener)?
+        serve_channel(fd, mut heard)
+        std.sys.Net.close_quiet(move fd)
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+    heard
+}
+
+fn serve_channel(fd: std.os.Fd, mut heard: Vec<str>) needs { std.sys.Net } {
+    try {
+        let rx = std.bytes.Bytes.new()
+        let upgraded = false
+        loop (turn: u64 = 0) {
+            if std.sys.Net.recv(fd, mut rx)? == 0u64 || turn > 500 { break }
+            if !upgraded {
+                let all: str = nuvio.core.lossy_text(rx)
+                if !all.contains("\r\n\r\n") { continue(turn + 1) }
+                heard.push(all.clone())
+                let accept = std.bytes.Bytes.new()
+                let _ = http.write_websocket_upgrade(mut accept, header_value(all, "sec-websocket-key:"), "",
+                    std.bytes.of_str("Thu, 01 Jan 1970 00:00:00 GMT"))
+                std.sys.Net.send(fd, accept.view_of())?
+                upgraded = true
+                rx.clear()
+                continue(turn + 1)
+            }
+            let used: u64 = 0
+            let closed = false
+            loop (frames: u64 = 0) {
+                match http.ws_decode_frame(rx.view_of()[used..rx.len()], 1000000u64) {
+                    .Frame { frame, consumed } => {
+                        used += consumed
+                        if frame.opcode == 8u8 {
+                            closed = true
+                        } else {
+                            let text: Option<str> = try std.text.from_utf8_slice(frame.payload.view_of())
+                            let said: str = match text {
+                                .Some(t) => t.clone(),
+                                .None => "",
+                            }
+                            if said.contains("\"event\":\"phx_join\"") {
+                                send_text(fd, "{\"topic\":\"$TOPIC\",\"event\":\"phx_reply\",\"ref\":\"1\",\"payload\":{\"status\":\"ok\",\"response\":{}}}")?
+                            }
+                            if said.contains("\"event\":\"state_request\"") {
+                                send_text(fd, "{\"topic\":\"$TOPIC\",\"event\":\"presence_diff\",\"ref\":null,\"payload\":{\"joins\":{\"h\":{\"metas\":[{\"phx_ref\":\"x\",\"member_id\":\"h\",\"status\":\"ready\",\"media_key\":\"movie|tt1||\"}]}},\"leaves\":{}}}")?
+                                send_text(fd, "{\"topic\":\"$TOPIC\",\"event\":\"broadcast\",\"ref\":null,\"payload\":{\"type\":\"broadcast\",\"event\":\"state\",\"payload\":{\"seq\":3,\"member_id\":\"h\",\"paused\":false,\"position_ms\":60000,\"rate\":1.0,\"at\":1000,\"media_key\":\"movie|tt1||\",\"waiting\":false}}}")?
+                            }
+                            heard.push(said)
+                        }
+                    },
+                    _ => { break },
+                }
+                continue(frames + 1)
+            }
+            let rest = std.bytes.Bytes.new()
+            for i in used..rx.len() { rest.push_byte(rx.byte(i)) }
+            rx = move rest
+            if closed {
+                let bye: [u8; 4] = [0x88u8, 2u8, 3u8, 232u8]
+                std.sys.Net.send(fd, bye)?
+                break
+            }
+            continue(turn + 1)
+        }
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+}
+
+fn routes(base: str) -> http.ClientStubConfig {
+    let config = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 200u16, body: std.bytes.of_str("{}") })
+    let answers: Vec<(str, str)> = [
+        ("watch_party_join", GUEST_ANSWER), ("watch_party_enabled", "true"), ("watch_party_clock", "1000"),
+        ("watch_party_list_messages", "{\"messages\":[{\"id\":7,\"member_id\":\"h\",\"name\":\"Ada\",\"body\":\"hi\",\"sent_at\":5}]}"),
+    ]
+    for i in 0..answers.len() {
+        let (function, body) = answers[i]
+        config = config.with_route(
+            http.StubRoute.text(.Post, http.StubMatch.Url("$base/rest/v1/rpc/$function"), 200u16, body.clone()))
+    }
+    config
+}
+
+fn sign_in(app: nuvio.App) {
+    app.account.state.with { mut st =>
+        st.auth = nuvio.account.AuthState.Authenticated { user_id: "u", email: .None, is_anonymous: false, session_pending: false }
+    }
+}
+
+fn call(method: str, params: str) -> nuvio.bridge.Call {
+    let value = std.json.Value.parse(params) catch { _ => std.json.Value.Null }
+    nuvio.bridge.Call { id: "1", method: method.clone(), epoch: 0u64, params: move value }
+}
+
+test "a guest joins, hears the host over the live channel and leaves" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live,
+        std.sys.TlsRoots.Live, http.LiteralLookup, tls.Disabled, std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(2130706433u32), 0u16),
+            std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let base: str = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        provide { http.Client.Stub(routes(base)) } {
+            let app = nuvio.App.new(nuvio.core.Core.for_tests(.Some(base))?)
+            defer nuvio.App.close(move app)
+            sign_in(app)
+            let heard: Vec<str> = []
+            let position: i64 = 0
+            let present = false
+            let chat_lines: u64 = 0
+            let joined = ""
+            scope {
+                let server = fork { channel_server(listener) }
+                let runner = fork { run_party(app) }
+                joined = party_handle(app, call("party.join", "{\"code\":\"abc 234\"}")) catch { _ => "" }
+                for i in 0..300 {
+                    let ready = app.social.party.with { mut r =>
+                        if r.playback is .Some(p) { position = p.position_ms }
+                        chat_lines = r.chat.messages.len()
+                        if r.party is .Some(p) { present = p.presence.contains_str("h") }
+                        position > 0 && present && chat_lines > 0
+                    }
+                    if ready { break }
+                    std.time.sleep(std.time.millis(20))
+                }
+                let _ = try party_handle(app, call("party.leave", "{}"))
+                heard = std.tasks.Task.join_ok(move server)
+                app.bridge.request_shutdown()
+                std.tasks.Task.join_ok(move runner)
+            }
+            assert joined.contains("\"displayCode\":\"ABC 234\",\"isHost\":false")
+            assert joined.contains("\"error\":null")
+            assert position == 60000
+            assert present
+            assert chat_lines == 1
+            let all: str = std.text.join(heard, "\n")
+            assert all.contains("GET /realtime/v1/websocket?apikey=")
+            assert all.contains("\"presence\":{\"enabled\":true,\"key\":\"m\"}")
+            assert all.contains("\"event\":\"track\"")
+            assert all.contains("\"event\":\"phx_leave\"")
+            assert party_topic(app).contains("\"resumable\":null,\"party\":null")
+        }
+    }
+}
