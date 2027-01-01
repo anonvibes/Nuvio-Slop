@@ -1,0 +1,149 @@
+namespace nuvio.audiosync
+
+// Helpers shared by the ported audio sync tests (tests_asr.rs and tests_lock.rs).
+
+fn random_float(mut random: nuvio.core.KotlinRandom) -> f32 {
+    let raw = random.next_int().to_i64()
+    let bits: i64 = if raw < 0 { raw + 4294967296i64 } else { raw }
+    (bits / 256).to_f32() / 16777216.0
+}
+
+fn random_double(mut random: nuvio.core.KotlinRandom, from: f64, until: f64) -> f64 {
+    let first = random.next_int().to_i64()
+    let second = random.next_int().to_i64()
+    let high = (if first < 0 { first + 4294967296i64 } else { first }) / 64
+    let low = (if second < 0 { second + 4294967296i64 } else { second }) / 32
+    from + (high * 134217728 + low).to_f64() / 9007199254740992.0 * (until - from)
+}
+
+/// Dialogue-like cues: 0.8-4.5 s lines separated by 0.2-9 s gaps, from `from_ms` up to `to_ms`.
+fn lines_between(mut random: nuvio.core.KotlinRandom, from_ms: i64, to_ms: i64) -> Vec<(i64, i64, str)> {
+    let cues: Vec<(i64, i64, str)> = Vec.new()
+    let t: i64 = from_ms
+    while t < to_ms {
+        let length = 800 + long_below(mut random, 3_700)
+        cues.push((t, t + length, "line ${cues.len()}"))
+        let bound: i64 = if random.index(5) == 0 { 9_000 } else { 2_500 }
+        t += length + 200 + long_below(mut random, bound)
+    }
+    cues
+}
+
+fn film_cues(seed: i32, duration_ms: i64) -> Vec<(i64, i64, str)> {
+    let random = nuvio.core.KotlinRandom.new(seed)
+    let start = 5_000 + long_below(mut random, 20_000)
+    lines_between(mut random, start, duration_ms - 60_000)
+}
+
+fn moved_cues(cues: [(i64, i64, str)], delta: i64) -> Vec<(i64, i64, str)> {
+    let out: Vec<(i64, i64, str)> = Vec.new()
+    for i in 0..cues.len() { out.push((cues[i].0 + delta, cues[i].1 + delta, cues[i].2.clone())) }
+    out
+}
+
+fn retext(cues: [(i64, i64, str)], delta: i64, text: str) -> Vec<(i64, i64, str)> {
+    let out: Vec<(i64, i64, str)> = Vec.new()
+    for i in 0..cues.len() { out.push((cues[i].0 + delta, cues[i].1 + delta, text.clone())) }
+    out
+}
+
+fn frames_of(ms: i64) -> i32 { (ms.to_f64() / FRAME_DURATION_MS).to_i32() }
+
+/// Noisy detector output for speech that happens where `cues` land under `mapping`.
+fn speech_under(cues: [(i64, i64, str)], scale: f64, shift_ms: f64, seed: i32) -> SpeechTimeline {
+    let random = nuvio.core.KotlinRandom.new(seed)
+    let last: i64 = 0
+    for i in 0..cues.len() { last = std.num.max(last, cues[i].1) }
+    let frames = ((last.to_f64() * scale + shift_ms + 30_000.0) / FRAME_DURATION_MS).to_i64()
+    let speaking: Vec<bool> = Vec.filled(frames.to_u64(), false)
+    for i in 0..cues.len() {
+        let from = speech_frame(cues[i].0, scale, shift_ms, frames)
+        let to = speech_frame(cues[i].1, scale, shift_ms, frames)
+        for f in from..to { speaking[f] = true }
+    }
+    let timeline = SpeechTimeline.new()
+    for f in 0..speaking.len() {
+        let p: f32 = if speaking[f] {
+            if random_float(mut random) < 0.25 {
+                random_float(mut random) * 0.3
+            } else {
+                0.7 + random_float(mut random) * 0.3
+            }
+        } else if random_float(mut random) < 0.08 {
+            0.4 + random_float(mut random) * 0.5
+        } else {
+            random_float(mut random) * 0.1
+        }
+        timeline.record(f.to_i32(), p)
+    }
+    timeline
+}
+
+fn speech_frame(t: i64, scale: f64, shift_ms: f64, frames: i64) -> u64 {
+    let frame = nuvio.subsync_auto.round_to_long((t.to_f64() * scale + shift_ms + DETECTOR_BIAS_MS) / FRAME_DURATION_MS)
+    std.num.clamp(frame, 0i64, frames).to_u64()
+}
+
+fn everything(timeline: SpeechTimeline) -> Vec<f32> {
+    let end: i32 = match timeline.known_range() {
+        .Some(r) => r.1 + 1,
+        .None => 0,
+    }
+    timeline.snapshot(0, end)
+}
+
+fn copy_known(from: [f32], mut to: SpeechTimeline, first: u64, end: u64) {
+    for frame in first..std.num.min(end, from.len()) {
+        if !std.f32.is_nan(from[frame]) { to.record(frame.to_i32(), from[frame]) }
+    }
+}
+
+fn vocabulary() -> Vec<str> {
+    let syllables: Vec<str> = ["ka", "lo", "mir", "den", "sa", "tor", "vel", "ni", "ra", "bex"]
+    let out: Vec<str> = Vec.new()
+    for i in 0..600u64 {
+        out.push("${syllables[i % 10]}${syllables[(i / 10) % 10]}${syllables[(i / 100) % 10]}")
+    }
+    out
+}
+
+fn script_with(mut random: nuvio.core.KotlinRandom, lines: u64) -> Vec<(i64, i64, str)> {
+    let words = vocabulary()
+    let t: i64 = 20_000
+    let out: Vec<(i64, i64, str)> = Vec.new()
+    for _ in 0..lines {
+        let count = 3 + random.index(5)
+        let text: str = words[random.index(words.len())].clone()
+        for _ in 1..count {
+            text.push(" ")
+            text.push(words[random.index(words.len())])
+        }
+        let length = 1_200 + long_below(mut random, 2_500)
+        out.push((t, t + length, move text))
+        t += length + 500 + long_below(mut random, 3_000)
+    }
+    out
+}
+
+fn script(seed: i32, lines: u64) -> Vec<(i64, i64, str)> {
+    let random = nuvio.core.KotlinRandom.new(seed)
+    script_with(mut random, lines)
+}
+
+fn hear(cues: [(i64, i64, str)], shift_sec: f64, mut random: nuvio.core.KotlinRandom, up_to: u64) -> Vec<HeardWord> {
+    let out: Vec<HeardWord> = Vec.new()
+    for line in 0..std.num.min(up_to, cues.len()) {
+        let start = cues[line].0
+        let end = cues[line].1
+        let words: Vec<str> = Vec.new()
+        for w in cues[line].2.split(" ") { words.push(w.clone()) }
+        for k in 0..words.len() {
+            if random_float(mut random) < 0.3 { continue }
+            let t = (start + (end - start) * k.to_i64() / words.len().to_i64()).to_f64() / 1_000.0
+                + shift_sec
+                + random_double(mut random, -0.15, 0.15)
+            out.push(HeardWord.new(t, words[k], line.to_i32()))
+        }
+    }
+    out
+}

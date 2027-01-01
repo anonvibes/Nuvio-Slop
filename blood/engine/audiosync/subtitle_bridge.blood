@@ -1,0 +1,81 @@
+namespace nuvio.audiosync
+
+// Port of SubtitleBridge.kt: aligns a subtitle in any language to a reference subtitle of the same
+// film by their timing patterns alone.
+
+const BRIDGE_MIN_PROMINENCE: f64 = 0.15
+const BRIDGE_MIN_PEAK: f64 = 0.35
+/// Lines within this distance of the place asked about decide the local shift.
+const BRIDGE_WINDOW_SEC: f64 = 150.0
+/// How far the local shift may be from the whole-file one.
+const BRIDGE_SEARCH_SEC: f64 = 240.0
+const BRIDGE_LOCAL_MIN_PEAK: f64 = 0.5
+const BRIDGE_LOCAL_MIN_CUES: i32 = 20
+
+/// Reference time = target subtitle time * `scale` + `shift_sec`.
+@derive(std.Copy)
+pub struct BridgeFit {
+    pub scale: f64
+    pub shift_sec: f64
+    pub peak: f64
+    pub prominence: f64
+}
+
+fn as_speech(coverage: [f64]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(coverage.len())
+    for v in coverage { out.push(v.to_f32()) }
+    out
+}
+
+pub fn bridge_align(target: SubtitleSpeechTrack, reference: SubtitleSpeechTrack) -> Option<BridgeFit> {
+    if target.size() == 0 || reference.size() == 0 { return .None }
+    let end_ms: i64 = std.i64.MIN
+    for e in reference.ends_ms { end_ms = std.num.max(end_ms, e) }
+    let frames = (end_ms.to_f64() / FRAME_DURATION_MS).to_i32() + 1
+    // The reference's on-screen coverage stands in for "speech" in the audio aligner.
+    let coverage = reference.render(0, frames, 1.0)
+    let scales = candidate_scales()
+    let estimate = estimate_probabilities(
+        as_speech(coverage),
+        0,
+        target,
+        scales,
+        -MAX_SHIFT_SEC * 1_000.0,
+        MAX_SHIFT_SEC * 1_000.0,
+        0.0,
+    )?
+    if estimate.at_search_edge || estimate.peak < BRIDGE_MIN_PEAK || estimate.prominence < BRIDGE_MIN_PROMINENCE {
+        return .None
+    }
+    .Some(BridgeFit {
+        scale: estimate.scale,
+        shift_sec: estimate.shift_ms / 1_000.0,
+        peak: estimate.peak,
+        prominence: estimate.prominence,
+    })
+}
+
+/// The bridge's shift around `reference_sec` only. None when the lines there don't match clearly.
+pub fn bridge_local_shift_sec(target: SubtitleSpeechTrack, reference: SubtitleSpeechTrack, bridge: BridgeFit, reference_sec: f64) -> Option<f64> {
+    let from_frame = std.num.max(((reference_sec - BRIDGE_WINDOW_SEC) * 1_000.0 / FRAME_DURATION_MS).to_i32(), 0)
+    let to_frame = ((reference_sec + BRIDGE_WINDOW_SEC) * 1_000.0 / FRAME_DURATION_MS).to_i32()
+    if to_frame <= from_frame { return .None }
+    let coverage = reference.render(from_frame, to_frame, 1.0)
+    let estimate = estimate_probabilities(
+        as_speech(coverage),
+        from_frame,
+        target,
+        [bridge.scale],
+        (bridge.shift_sec - BRIDGE_SEARCH_SEC) * 1_000.0,
+        (bridge.shift_sec + BRIDGE_SEARCH_SEC) * 1_000.0,
+        0.0,
+    )?
+    if estimate.at_search_edge
+        || estimate.peak < BRIDGE_LOCAL_MIN_PEAK
+        || estimate.prominence < BRIDGE_MIN_PROMINENCE
+        || estimate.cue_count < BRIDGE_LOCAL_MIN_CUES
+    {
+        return .None
+    }
+    .Some(estimate.shift_ms / 1_000.0)
+}

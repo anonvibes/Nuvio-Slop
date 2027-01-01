@@ -1,0 +1,58 @@
+namespace nuvio.audiosync
+
+// Port of audio_sync_settings.rs (Kotlin `object AudioSyncSettings`). The Rust StateFlows belong to
+// the app wiring; this reads and writes the stored values.
+
+pub const AUDIO_SYNC_SETTINGS_STORE: str = "audio_sync_settings"
+pub const FALLBACK_ENABLED: str = "audio_sync_fallback_enabled"
+pub const SAMPLING_MODE: str = "audio_sync_sampling_mode"
+
+/// How much of the film is read ahead of playback for dialogue samples.
+@derive(std.Eq)
+pub enum AudioSamplingMode {
+    Off,
+    Low,
+    High,
+}
+
+pub fn AudioSamplingMode.name(m: AudioSamplingMode) -> str {
+    let found: str = match m {
+        .Off => "OFF",
+        .Low => "LOW",
+        .High => "HIGH",
+    }
+    found.clone()
+}
+
+pub fn AudioSamplingMode.from_name(name: str) -> Option<AudioSamplingMode> {
+    match name {
+        "OFF" => .Some(AudioSamplingMode.Off),
+        "LOW" => .Some(AudioSamplingMode.Low),
+        "HIGH" => .Some(AudioSamplingMode.High),
+        _ => .None,
+    }
+}
+
+pub struct AudioSyncSettings {
+    pub fallback_enabled: bool
+    pub sampling_mode: AudioSamplingMode
+}
+
+pub fn AudioSyncSettings.load(storage: nuvio.core.Storage) -> AudioSyncSettings needs { std.sys.Fs } {
+    let enabled = storage.get_boolean(AUDIO_SYNC_SETTINGS_STORE, FALLBACK_ENABLED) ?? false
+    let mode: AudioSamplingMode = match storage.get_string(AUDIO_SYNC_SETTINGS_STORE, SAMPLING_MODE) {
+        .Some(stored) => AudioSamplingMode.from_name(stored) ?? AudioSamplingMode.Low,
+        .None => AudioSamplingMode.Low,
+    }
+    AudioSyncSettings { fallback_enabled: enabled, sampling_mode: move mode }
+}
+
+pub fn AudioSyncSettings.set_fallback_enabled(mut s: AudioSyncSettings, storage: nuvio.core.Storage, enabled: bool) needs { std.sys.Fs, std.sys.Clock } {
+    s.fallback_enabled = enabled
+    storage.put_boolean(AUDIO_SYNC_SETTINGS_STORE, FALLBACK_ENABLED, enabled)
+}
+
+pub fn AudioSyncSettings.set_sampling_mode(mut s: AudioSyncSettings, storage: nuvio.core.Storage, move mode: AudioSamplingMode) needs { std.sys.Fs, std.sys.Clock } {
+    storage.put_string(AUDIO_SYNC_SETTINGS_STORE, SAMPLING_MODE, .Some(mode.name()))
+    s.sampling_mode = move mode
+}

@@ -1,0 +1,419 @@
+namespace nuvio.audiosync
+
+// Port of SubtitleCandidatePool.kt: the other subtitles in the chosen subtitle's language, tested
+// against the same audio evidence. Rust locks its state for callers on several threads; here the
+// owner wraps the pool in a Mutex. Log lines are collected in `logs` for the owner to print.
+
+const POOL_MIN_CUES: u64 = 20
+const UPDATE_INTERVAL_MS: i64 = 8_000
+/// 60 s of known audio.
+const MIN_SCORING_FRAMES: i32 = 1875
+/// Known audio candidates are scored on (10 min).
+const SCORING_WINDOW_FRAMES: i32 = 18750
+/// Candidates scored per call.
+const BATCH_SIZE: u64 = 4
+/// A file for this video covers at least this share of it.
+const MIN_LENGTH_COVERAGE: f64 = 0.5
+const PINNED_WINDOW_MS: f64 = 1_200_000.0
+const RATE_SPAN_SEC: f64 = 180.0
+const PINNED_MIN_PEAK: f64 = 0.35
+const PINNED_MIN_PROMINENCE: f64 = 0.15
+const MIN_PINNED_STRETCH: f64 = 0.01
+
+/// `chosen`: the mapping is for the chosen subtitle itself (it fits; no switch needed).
+pub struct Winner {
+    pub key: str
+    pub model: SubtitleSyncModel
+    pub method: str
+    pub chosen: bool
+}
+
+struct Candidate {
+    key: str
+    track: SubtitleSpeechTrack
+    /// Frame-rate ratios that fit the video's length; empty until the length is known.
+    scales: Vec<f64>
+}
+
+struct PoolReference {
+    key: str
+    track: SubtitleSpeechTrack
+    matcher: WordAnchorMatcher
+}
+
+pub struct SubtitleCandidatePool {
+    priv target: SubtitleSpeechTrack
+    priv active: Vec<Candidate>
+    priv references: Vec<PoolReference>
+    priv fingerprints: Set<i64>
+    priv arrived: u64
+    priv ruled_out: u64
+    priv dirty: bool
+    priv last_update_at_ms: Option<i64>
+    priv last_version: i64
+    priv last_word_count: i64
+    priv last_pin: str
+    priv cursor: u64
+    priv scored_in_pass: u64
+    /// The chosen subtitle already fits; nothing left to do.
+    priv done: bool
+    pub media_duration_ms: i64
+    pub logs: Vec<str>
+}
+
+/// Identical timing, whatever the text or encoding, means the same file.
+@overflow(wrap)
+fn fingerprint(track: SubtitleSpeechTrack) -> i64 {
+    let hash: i64 = track.size().to_i64()
+    for start in track.starts_ms { hash = hash * 31 + start / 100 }
+    hash
+}
+
+pub fn SubtitleCandidatePool.new(move target: SubtitleSpeechTrack) -> SubtitleCandidatePool {
+    let fingerprints: Set<i64> = Set.new()
+    let _ = fingerprints.insert(fingerprint(target))
+    let active: Vec<Candidate> = Vec.new()
+    let references: Vec<PoolReference> = Vec.new()
+    let logs: Vec<str> = Vec.new()
+    SubtitleCandidatePool {
+        target,
+        active: move active,
+        references: move references,
+        fingerprints: move fingerprints,
+        arrived: 0,
+        ruled_out: 0,
+        dirty: false,
+        last_update_at_ms: .None,
+        last_version: -1,
+        last_word_count: -1,
+        last_pin: "".clone(),
+        cursor: 0,
+        scored_in_pass: 0,
+        done: false,
+        media_duration_ms: 0,
+        logs: move logs,
+    }
+}
+
+pub fn SubtitleCandidatePool.finished(p: SubtitleCandidatePool) -> bool { p.done }
+
+/// Short progress line, e.g. "testing 4 · 7 ruled out".
+pub fn SubtitleCandidatePool.summary(p: SubtitleCandidatePool) -> str {
+    if p.arrived == 0 { return "".clone() }
+    if p.active.is_empty() { return "none of ${p.arrived} fit the audio" }
+    if p.ruled_out > 0 { return "testing ${p.active.len()} · ${p.ruled_out} ruled out" }
+    "testing ${p.active.len()}"
+}
+
+/// Adds an alternative subtitle file; false when it was a copy or obviously unusable.
+pub fn SubtitleCandidatePool.add_candidate(mut p: SubtitleCandidatePool, key: str, cues: [(i64, i64, str)]) -> bool {
+    let track = SubtitleSpeechTrack.from_cues(cues)
+    if p.done { return false }
+    p.arrived += 1
+    let mark = fingerprint(track)
+    if track.size() < POOL_MIN_CUES || p.fingerprints.contains(mark) {
+        p.ruled_out += 1
+        return false
+    }
+    let _ = p.fingerprints.insert(mark)
+    let scales: Vec<f64> = Vec.new()
+    p.active.push(Candidate { key: key.clone(), track: move track, scales: move scales })
+    p.dirty = true
+    true
+}
+
+/// Adds an English subtitle that recognised words can be matched against.
+pub fn SubtitleCandidatePool.add_reference(mut p: SubtitleCandidatePool, key: str, cues: [(i64, i64, str)]) {
+    let track = SubtitleSpeechTrack.from_cues(cues)
+    let matcher = WordAnchorMatcher.new(cues)
+    if matcher.is_empty() { return }
+    for r in p.references {
+        if r.key == key { return }
+    }
+    p.references.push(PoolReference { key: key.clone(), track: move track, matcher: move matcher })
+    p.dirty = true
+}
+
+fn SubtitleCandidatePool.pending(p: SubtitleCandidatePool, timeline_version: i64, word_count: u64) -> bool {
+    !p.active.is_empty()
+        && (timeline_version != p.last_version
+            || word_count.to_i64() != p.last_word_count
+            || p.dirty
+            || p.scored_in_pass < p.active.len())
+}
+
+/// True when `update` still has candidates or new evidence to score.
+pub fn SubtitleCandidatePool.has_pending_work(p: SubtitleCandidatePool, timeline_version: i64, word_count: u64) -> bool {
+    !p.done && p.pending(timeline_version, word_count)
+}
+
+/// Scores the candidates on the evidence so far. `words` is empty without recognition.
+pub fn SubtitleCandidatePool.update(mut p: SubtitleCandidatePool, timeline: SpeechTimeline, words: [HeardWord], now_ms: i64) -> Option<Winner> {
+    let version = timeline.version()
+    let word_count = words.len()
+    if !p.has_pending_work(version, word_count) { return .None }
+    if p.last_update_at_ms is .Some(at) {
+        if now_ms - at < UPDATE_INTERVAL_MS { return .None }
+    }
+    p.apply_shape_check()
+    if p.active.is_empty() { return .None }
+    let version_changed = version != p.last_version
+    let new_words = word_count.to_i64() != p.last_word_count
+    let was_dirty = p.dirty
+    p.dirty = false
+    p.last_version = version
+    p.last_word_count = word_count.to_i64()
+    if version_changed || was_dirty { p.scored_in_pass = 0 }
+    p.last_update_at_ms = .Some(now_ms)
+    if (new_words || was_dirty) && !words.is_empty() {
+        if p.from_recognition(words) is .Some(winner) { return .Some(winner) }
+        if p.done { return .None }
+    }
+    p.from_speech(timeline)
+}
+
+/// Drops files that cannot span the video at any common frame rate, once its length is known.
+fn SubtitleCandidatePool.apply_shape_check(mut p: SubtitleCandidatePool) {
+    let duration_ms = p.media_duration_ms
+    if duration_ms <= 0 { return }
+    let listed = candidate_scales()
+    let i: u64 = 0
+    while i < p.active.len() {
+        if !p.active[i].scales.is_empty() {
+            i += 1
+            continue
+        }
+        let last_end_ms: i64 = 0
+        for e in p.active[i].track.ends_ms { last_end_ms = std.num.max(last_end_ms, e) }
+        let scales: Vec<f64> = Vec.new()
+        for scale in listed {
+            let mapped_end_ms = last_end_ms.to_f64() * scale
+            if mapped_end_ms <= duration_ms.to_f64() + MAX_SHIFT_MS && mapped_end_ms >= duration_ms.to_f64() * MIN_LENGTH_COVERAGE {
+                scales.push(scale)
+            }
+        }
+        if scales.is_empty() {
+            p.ruled_out += 1
+            p.logs.push("candidate ${p.active[i].key} ruled out: ends at ${last_end_ms / 1_000}s, video ${duration_ms / 1_000}s")
+            let _ = try p.active.remove(i)
+        } else {
+            p.active[i].scales = move scales
+            i += 1
+        }
+    }
+}
+
+fn scales_of(c: Candidate) -> Vec<f64> {
+    if c.scales.is_empty() { candidate_scales() } else { c.scales.clone() }
+}
+
+/// A few candidates per call (in turn) against one transform of the latest detected speech.
+fn SubtitleCandidatePool.from_speech(mut p: SubtitleCandidatePool, timeline: SpeechTimeline) -> Option<Winner> {
+    let segments = timeline.segments(0, std.i32.MAX, DEFAULT_JOIN_GAP_FRAMES, SCORING_WINDOW_FRAMES)
+    let known_frames: i32 = 0
+    for s in segments { known_frames += s.known_frames() }
+    let total = p.active.len()
+    if known_frames < MIN_SCORING_FRAMES {
+        p.scored_in_pass = total
+        return .None
+    }
+    let speech = match prepare_speech(segments, -MAX_SHIFT_MS, MAX_SHIFT_MS, DETECTOR_BIAS_MS) {
+        .Some(s) => s,
+        .None => {
+            p.scored_in_pass = total
+            return .None
+        },
+    }
+    let batch = std.num.min(BATCH_SIZE, total)
+    let first = p.cursor
+    p.cursor = (p.cursor + batch) % total
+    p.scored_in_pass += batch
+    let best: Option<Estimate> = .None
+    let best_at: u64 = 0
+    for i in 0..batch {
+        let at = (first + i) % total
+        let scales = scales_of(p.active[at])
+        let estimate = match speech.estimate(p.active[at].track, scales, .None, .None) {
+            .Some(e) => e,
+            .None => continue,
+        }
+        let rival = rival_rate(mut speech, p.active[at].track, estimate, scales)
+        let better = true
+        if best is .Some(b) { better = estimate.prominence > b.prominence }
+        if is_lockable(estimate, segments, known_frames, p.active[at].track, rival) && better {
+            best = .Some(estimate)
+            best_at = at
+        }
+        // Every inconclusive candidate is kept: a later sampled scene may confirm it.
+    }
+    let estimate = best?
+    p.logs.push("candidate ${p.active[best_at].key} locked by speech detection: scale ${estimate.scale} shift ${estimate.shift_ms}ms")
+    .Some(p.win(best_at, estimate.scale, estimate.shift_ms, "speech detection"))
+}
+
+fn pinned_fits(mut speech: PreparedSpeech, track: SubtitleSpeechTrack, scales: [f64]) -> Option<Estimate> {
+    let e = speech.estimate(track, scales, .None, .None)?
+    if !e.at_search_edge && e.peak >= PINNED_MIN_PEAK && e.prominence >= PINNED_MIN_PROMINENCE && e.cue_count >= POOL_MIN_CUES.to_i32() {
+        .Some(e)
+    } else {
+        .None
+    }
+}
+
+/// The English reference the heard words agree on is placed on the video's timeline, and each
+/// candidate is aligned to it like one subtitle file to another.
+fn SubtitleCandidatePool.from_recognition(mut p: SubtitleCandidatePool, words: [HeardWord]) -> Option<Winner> {
+    let pinned: Option<AnchorFit> = .None
+    let pinned_at: u64 = 0
+    for i in 0..p.references.len() {
+        let fit = match p.references[i].matcher.fit(words) {
+            .Some(f) => f,
+            .None => continue,
+        }
+        // Placing the reference needs its frame rate, known only from a long span of words.
+        if !fit.is_confident() || (fit.scale == 1.0 && fit.span_sec < RATE_SPAN_SEC) { continue }
+        let better = true
+        if pinned is .Some(b) { better = fit.score > b.score }
+        if better {
+            pinned = .Some(fit)
+            pinned_at = i
+        }
+    }
+    let fit = pinned?
+    let tenths = nuvio.subsync_auto.round_to_long(fit.shift_sec * 10.0)
+    let pin = "${p.references[pinned_at].key}|${fit.scale}|${tenths}|${p.active.len()}"
+    if p.last_pin == pin { return .None }
+    p.last_pin = move pin
+
+    // The reference's lines on the video's timeline stand in for detected speech.
+    let frame_ms = FRAME_DURATION_MS
+    let centre_sec = words[words.len() / 2].time_sec
+    let from = (std.f64.max(centre_sec * 1_000.0 - PINNED_WINDOW_MS / 2.0, 0.0) / frame_ms).to_i32()
+    let to = from + (PINNED_WINDOW_MS / frame_ms).to_i32()
+    let shift_frames = nuvio.subsync_auto.round_to_long(fit.shift_sec * 1_000.0 / frame_ms).to_i32()
+    let coverage = p.references[pinned_at].track.render(from - shift_frames, to - shift_frames, fit.scale)
+    let probabilities: Vec<f32> = Vec.with_capacity(coverage.len())
+    for v in coverage { probabilities.push(v.to_f32()) }
+    let segments: Vec<SpeechSegment> = [SpeechSegment.new(from, move probabilities)]
+    let speech = prepare_speech(segments, -MAX_SHIFT_MS, MAX_SHIFT_MS, 0.0)?
+
+    // The subtitle's own rate first, and never a 0.1% stretch.
+    let none: Vec<f64> = Vec.new()
+    let own = pinned_fits(mut speech, p.target, [1.0])
+    if own is .None { own = pinned_fits(mut speech, p.target, measurable_scales(none)) }
+    if own is .Some(estimate) {
+        p.finish("the chosen subtitle matches the recognised reference: scale ${estimate.scale} shift ${estimate.shift_ms}ms")
+        let model = SubtitleSyncModel.single(estimate.scale, estimate.shift_ms)
+        return .Some(Winner { key: "".clone(), model: move model, method: "speech recognition".clone(), chosen: true })
+    }
+    let best: Option<Estimate> = .None
+    let best_at: u64 = 0
+    for i in 0..p.active.len() {
+        let scales = measurable_scales(p.active[i].scales)
+        let estimate = match pinned_fits(mut speech, p.active[i].track, scales) {
+            .Some(e) => e,
+            .None => continue,
+        }
+        let better = true
+        if best is .Some(b) { better = estimate.peak > b.peak }
+        if better {
+            best = .Some(estimate)
+            best_at = i
+        }
+    }
+    let estimate = best?
+    p.logs.push("candidate ${p.active[best_at].key} locked through reference ${p.references[pinned_at].key}: score ${fit.score} peak ${estimate.peak}")
+    .Some(p.win(best_at, estimate.scale, estimate.shift_ms, "speech recognition"))
+}
+
+fn SubtitleCandidatePool.win(mut p: SubtitleCandidatePool, at: u64, scale: f64, shift_ms: f64, method: str) -> Winner {
+    p.done = true
+    Winner { key: p.active[at].key.clone(), model: SubtitleSyncModel.single(scale, shift_ms), method: method.clone(), chosen: false }
+}
+
+fn SubtitleCandidatePool.finish(mut p: SubtitleCandidatePool, why: str) {
+    p.done = true
+    p.logs.push("candidate search stopped: ${why}")
+}
+
+/// The unstretched rate and the frame-rate conversions large enough to show within the window.
+/// An empty list means all candidate rates.
+fn measurable_scales(scales: [f64]) -> Vec<f64> {
+    let listed: Vec<f64> = if scales.is_empty() { candidate_scales() } else { scales.to_vec() }
+    let out: Vec<f64> = Vec.new()
+    for s in listed {
+        if s == 1.0 || std.f64.abs(s - 1.0) > MIN_PINNED_STRETCH { out.push(s) }
+    }
+    out
+}
+
+const BIBLIOGRAPHIC: str = "alb:sqi arm:hye baq:eus bur:mya chi:zho cze:ces dut:nld fre:fra geo:kat ger:deu gre:ell ice:isl mac:mkd mao:mri may:msa per:fas rum:ron mol:ron slo:slk tib:bod wel:cym scc:srp scr:hrv"
+
+fn bibliographic(code: str) -> Option<str> {
+    for pair in BIBLIOGRAPHIC.split(" ") {
+        if pair.len() > 4 && pair[0..3] == code && code.len() == 3 { return .Some(pair[4..pair.len()].clone()) }
+    }
+    .None
+}
+
+/// Subtitle site codes that name a regional variant.
+fn variant_code(code: str) -> Option<str> {
+    let found: str = match code {
+        "pob" | "pb" => "por-BR",
+        "spl" | "ea" => "spa-419",
+        "spn" | "sp" => "spa",
+        "zht" => "zho-Hant",
+        "zhs" => "zho",
+        _ => return .None,
+    }
+    .Some(found.clone())
+}
+
+fn any_word(words: [str], set: str) -> bool {
+    for w in words {
+        let padded = " ${w} "
+        if set.contains(padded) { return true }
+    }
+    false
+}
+
+const BRAZILIAN: str = " br bra brazil brasil brazilian brasileiro "
+const LATIN_AMERICAN: str = " 419 la lat latam latin latino latinoamericano mx "
+const TRADITIONAL_CHINESE: str = " hant tw hk mo taiwan hong traditional cht "
+const SIMPLIFIED_CHINESE: str = " hans cn simplified "
+
+/// ISO 639-2/T code for a language code or English name, with a suffix for Brazilian Portuguese,
+/// Latin American Spanish and Traditional Chinese.
+pub fn language_key(language: Option<str>) -> Option<str> {
+    let given: str = match language {
+        .Some(l) => l.clone(),
+        .None => return .None,
+    }
+    let value = std.text.lower(nuvio.content.uni_trim(given))
+    if value.is_empty() { return .None }
+    let spaced = value.replace("-", " ").replace("_", " ").replace("(", " ").replace(")", " ").replace(",", " ").replace("/", " ")
+    let words: Vec<str> = Vec.new()
+    for w in spaced.split(" ") {
+        if !w.is_empty() { words.push(w.clone()) }
+    }
+    if words.is_empty() { return .Some(value) }
+    let code: str = words[0].clone()
+    if variant_code(code) is .Some(variant) { return .Some(variant) }
+    let base: str = match bibliographic(code) {
+        .Some(b) => b,
+        .None => match audio_sync_iso3_language(value, code) {
+            .Some(iso3) => match bibliographic(iso3) {
+                .Some(b) => b,
+                .None => iso3,
+            },
+            .None => value.clone(),
+        },
+    }
+    let variant: str = match base {
+        "por" => if any_word(words, BRAZILIAN) { "-BR" } else { "" },
+        "spa" => if any_word(words, LATIN_AMERICAN) { "-419" } else { "" },
+        "zho" => if any_word(words, TRADITIONAL_CHINESE) && !any_word(words, SIMPLIFIED_CHINESE) { "-Hant" } else { "" },
+        _ => "",
+    }
+    .Some("${base}${variant}")
+}

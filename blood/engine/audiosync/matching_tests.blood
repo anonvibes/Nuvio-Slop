@@ -1,0 +1,74 @@
+namespace nuvio.audiosync
+
+// Ports of the recognition-free AsrMatchingTest cases (tests_asr.rs).
+
+test "locks within a few lines" {
+    let random = nuvio.core.KotlinRandom.new(1)
+    let cues = script_with(mut random, 60)
+    let matcher = WordAnchorMatcher.new(cues)
+    let heard = hear(cues, 7.3, mut random, 6)
+    let fit = matcher.fit(heard).get()?
+    assert fit.is_confident()
+    assert std.f64.abs(fit.shift_sec - 7.3) < 0.3
+}
+
+test "votes built once give the same fits as the words" {
+    let random = nuvio.core.KotlinRandom.new(5)
+    let cues = script_with(mut random, 400)
+    let matcher = WordAnchorMatcher.new(cues)
+    let heard = hear(cues, -4.1, mut random, 400)
+    let votes = matcher.votes(heard)
+    let fit = matcher.fit_votes(votes).get()?
+    assert fit.is_confident() && std.f64.abs(fit.shift_sec + 4.1) < 0.3
+    let direct = matcher.fit(heard).get()?
+    assert direct.shift_sec == fit.shift_sec && direct.score == fit.score && direct.scale == fit.scale
+}
+
+test "frame rate is found from words heard late in the film" {
+    let random = nuvio.core.KotlinRandom.new(11)
+    let cues: Vec<(i64, i64, str)> = Vec.new()
+    for line in 0..900i64 {
+        let start = 20_000 + line * 5_000
+        cues.push((start, start + 3_000, "word${line}a word${line}b word${line}c word${line}d"))
+    }
+    let scale = 23.976 / 25.0
+    let heard: Vec<HeardWord> = Vec.new()
+    for line in 0..cues.len() {
+        let start = cues[line].0
+        let end = cues[line].1
+        if start < 1_800_000 || start > 2_400_000 { continue }
+        let k: i64 = 0
+        for word in cues[line].2.split(" ") {
+            let at = k
+            k += 1
+            if random_float(mut random) < 0.3 { continue }
+            let sub = (start + (end - start) * at / 4).to_f64() / 1_000.0
+            heard.push(HeardWord.new(sub * scale + random_double(mut random, -0.15, 0.15), word.clone(), line.to_i32()))
+        }
+    }
+    let fit = WordAnchorMatcher.new(cues).fit(heard).get()?
+    assert std.f64.abs(fit.scale - scale) < 0.000000001
+    assert fit.is_confident()
+    assert std.f64.abs(fit.shift_sec) < 0.3
+}
+
+test "unrelated words do not lock" {
+    let matcher = WordAnchorMatcher.new(script(2, 60))
+    let heard: Vec<HeardWord> = Vec.new()
+    for i in 0..80i32 {
+        heard.push(HeardWord.new(30.0 + i.to_f64() * 2.5, "unrelated${i % 7}", i / 3))
+    }
+    if matcher.fit(heard) is .Some(f) { assert !f.is_confident() }
+}
+
+test "bridges translation to reference" {
+    let english = script(3, 80)
+    let translated = retext(english, -4_200, "linie tradusa aici")
+    let bridge = bridge_align(SubtitleSpeechTrack.from_cues(translated), SubtitleSpeechTrack.from_cues(english)).get()?
+    assert std.f64.abs(bridge.shift_sec - 4.2) < 0.05
+}
+
+test "bridge rejects unrelated files" {
+    let found = bridge_align(SubtitleSpeechTrack.from_cues(script(4, 80)), SubtitleSpeechTrack.from_cues(script(5, 80)))
+    assert found is .None
+}

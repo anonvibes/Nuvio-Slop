@@ -1,0 +1,115 @@
+namespace nuvio.audiosync
+
+// Port of SpeechSegmenter.kt: cuts the analysed 16 kHz audio into speech segments.
+// Rust hands each segment to a callback; here `on_chunk`/`flush` collect them and `drain` returns them.
+
+const SEGMENT_CHUNK_SAMPLES: u64 = 512
+const SPEECH_THRESHOLD: f32 = 0.5
+const PREROLL_FRAMES: u64 = 3
+const TAIL_FRAMES: i32 = 4
+const HANGOVER_FRAMES: i32 = 8
+const MIN_SPEECH_FRAMES: i32 = 6
+/// 12 s.
+const MAX_SEGMENT_FRAMES: i32 = 375
+
+pub struct SpokenSegment {
+    pub start_frame: i32
+    pub samples: Vec<f32>
+}
+
+pub struct SpeechSegmenter {
+    priv preroll: Vec<Vec<f32>>
+    priv buffer: Vec<f32>
+    priv in_speech: bool
+    priv start_frame: i32
+    priv last_speech_frame: i32
+    priv expected_frame: Option<i32>
+    priv done: Vec<SpokenSegment>
+}
+
+pub fn SpeechSegmenter.new() -> SpeechSegmenter {
+    let preroll: Vec<Vec<f32>> = Vec.new()
+    let buffer: Vec<f32> = Vec.new()
+    let done: Vec<SpokenSegment> = Vec.new()
+    SpeechSegmenter {
+        preroll: move preroll,
+        buffer: move buffer,
+        in_speech: false,
+        start_frame: 0,
+        last_speech_frame: 0,
+        expected_frame: .None,
+        done: move done,
+    }
+}
+
+/// The segments finished since the last call.
+pub fn SpeechSegmenter.drain(mut s: SpeechSegmenter) -> Vec<SpokenSegment> {
+    let empty: Vec<SpokenSegment> = Vec.new()
+    std.mem.replace(mut s.done, move empty)
+}
+
+fn SpeechSegmenter.buffer_frames(s: SpeechSegmenter) -> i32 {
+    (s.buffer.len() / SEGMENT_CHUNK_SAMPLES).to_i32()
+}
+
+/// The audio ends here (e.g. sampling is done): hands on the speech in progress.
+pub fn SpeechSegmenter.flush(mut s: SpeechSegmenter) {
+    if s.in_speech { s.finish() }
+    s.preroll.truncate(0)
+    s.expected_frame = .None
+}
+
+pub fn SpeechSegmenter.on_reset(mut s: SpeechSegmenter) { s.flush() }
+
+fn SpeechSegmenter.finish(mut s: SpeechSegmenter) {
+    let keep_frames = std.num.min(s.last_speech_frame - s.start_frame + 1 + TAIL_FRAMES, s.buffer_frames())
+    let speech_frames = s.last_speech_frame - s.start_frame + 1 - PREROLL_FRAMES.to_i32()
+    if speech_frames >= MIN_SPEECH_FRAMES {
+        let length = std.num.max(keep_frames, 0).to_i64().to_u64() * SEGMENT_CHUNK_SAMPLES
+        let samples: Vec<f32> = Vec.with_capacity(length)
+        for i in 0..length { samples.push(s.buffer[i]) }
+        s.done.push(SpokenSegment { start_frame: s.start_frame, samples: move samples })
+    }
+    s.in_speech = false
+    s.buffer.truncate(0)
+    s.preroll.truncate(0)
+}
+
+fn append_chunk(mut to: Vec<f32>, chunk: [f32]) {
+    for i in 0..SEGMENT_CHUNK_SAMPLES { to.push(chunk[i]) }
+}
+
+/// `chunk` holds at least 512 samples; `frame` is its place on the speech timeline.
+pub fn SpeechSegmenter.on_chunk(mut s: SpeechSegmenter, frame: i32, chunk: [f32], probability: f32) {
+    let continues = false
+    if s.expected_frame is .Some(expected) { continues = expected == frame }
+    if !continues { s.flush() }
+    s.expected_frame = .Some(frame + 1)
+    let speech = probability >= SPEECH_THRESHOLD
+    if !s.in_speech {
+        if speech {
+            s.in_speech = true
+            s.start_frame = frame - s.preroll.len().to_i32()
+            s.last_speech_frame = frame
+            s.buffer.truncate(0)
+            for i in 0..s.preroll.len() {
+                for j in 0..SEGMENT_CHUNK_SAMPLES { s.buffer.push(s.preroll[i][j]) }
+            }
+            s.preroll.truncate(0)
+            append_chunk(mut s.buffer, chunk)
+        } else {
+            let earlier: Vec<f32> = Vec.with_capacity(SEGMENT_CHUNK_SAMPLES)
+            append_chunk(mut earlier, chunk)
+            s.preroll.push(move earlier)
+            if s.preroll.len() > PREROLL_FRAMES {
+                let kept: Vec<Vec<f32>> = Vec.new()
+                for i in 1..s.preroll.len() { kept.push(s.preroll[i].clone()) }
+                s.preroll = move kept
+            }
+        }
+        return
+    }
+    append_chunk(mut s.buffer, chunk)
+    if speech { s.last_speech_frame = frame }
+    if frame - s.last_speech_frame > HANGOVER_FRAMES || s.buffer_frames() >= MAX_SEGMENT_FRAMES { s.finish() }
+}

@@ -1,0 +1,343 @@
+namespace nuvio.audiosync
+
+// Ports of the detector-free cases of tests_lock.rs (tracker, spot planner, candidate pool).
+
+fn duration_20_min() -> i64 { 1_200_000 }
+
+test "separation ignores the match's own slope" {
+    let random = nuvio.core.KotlinRandom.new(51)
+    let cues: Vec<(i64, i64, str)> = Vec.new()
+    let t: i64 = 5_000
+    while t < 240_000 {
+        let length = 4_000 + long_below(mut random, 3_000)
+        cues.push((t, t + length, "line ${cues.len()}"))
+        let bound: i64 = if random.index(8) == 0 { 3_000 } else { 300 }
+        t += length + 100 + long_below(mut random, bound)
+    }
+    let timeline = speech_under(cues, 1.0, -1_000.0, 52)
+    let range = timeline.known_range().get()?
+    let estimate = estimate_probabilities(
+        timeline.snapshot(range.0, range.1 + 1),
+        range.0,
+        SubtitleSpeechTrack.from_cues(cues),
+        candidate_scales(),
+        -60_000.0,
+        60_000.0,
+        DETECTOR_BIAS_MS,
+    ).get()?
+    assert std.f64.abs(estimate.shift_ms + 1_000.0) < 80.0
+    assert estimate.separation > estimate.prominence
+    assert estimate.separation >= ACCEPT_SEPARATION
+}
+
+test "lock from far spots is replaced when playback hears another offset" {
+    let random = nuvio.core.KotlinRandom.new(61)
+    let start = 5_000 + long_below(mut random, 20_000)
+    let cues = lines_between(mut random, start, 1_800_000)
+    let spot_speech = speech_under(cues, 1.0, -20_000.0, 62)
+    let play_speech = speech_under(cues, 1.0, 1_200.0, 63)
+    let tracker = AudioSyncTracker.new(SubtitleSpeechTrack.from_cues(cues))
+    let live = SpeechTimeline.new()
+
+    // Look-ahead spots far from the playhead that support the wrong offset.
+    let spots = everything(spot_speech)
+    let starts: Vec<i64> = [720_000, 1_080_000, 1_440_000]
+    for at in starts {
+        let first = frames_of(at).to_i64().to_u64()
+        copy_known(spots, mut live, first, first + frames_of(60_000).to_i64().to_u64())
+    }
+    let _ = tracker.update(live, 0)
+    match tracker.model {
+        .Some(early) => {
+            assert early.segments.len() == 1
+            assert std.f64.abs(early.segments[0].shift_ms + 20_000.0) < 100.0
+        },
+        .None => assert false,
+    }
+
+    // Playback from the start hears the other offset, which never agreed with the lock.
+    let heard = everything(play_speech)
+    let copied: u64 = 0
+    let position: i64 = 0
+    while position <= 600_000 {
+        let horizon = std.num.min(heard.len(), frames_of(position + 60_000).to_i64().to_u64())
+        copy_known(heard, mut live, copied, horizon)
+        copied = std.num.max(copied, horizon)
+        let _ = tracker.update(live, position)
+        position += 8_000
+    }
+    match tracker.model {
+        .Some(model) => {
+            assert model.segments.len() == 1
+            let delay = model.delay_us_at(300_000_000).to_f64() / 1_000.0
+            assert std.f64.abs(delay - 1_200.0) < 100.0
+        },
+        .None => assert false,
+    }
+}
+
+test "rate of another family scoring alike waits unless line starts settle it" {
+    let random = nuvio.core.KotlinRandom.new(71)
+    let start = 5_000 + long_below(mut random, 20_000)
+    let cues = lines_between(mut random, start, 1_800_000)
+    let track = SubtitleSpeechTrack.from_cues(cues)
+    let timeline = speech_under(cues, 1.0, 1_200.0, 72)
+    let segments = timeline.segments(0, frames_of(240_000), DEFAULT_JOIN_GAP_FRAMES, std.i32.MAX)
+    let known_frames: i32 = 0
+    for s in segments { known_frames += s.known_frames() }
+    let speech = prepare_speech(segments, -60_000.0, 60_000.0, DETECTOR_BIAS_MS).get()?
+    let unit = speech.estimate(track, [1.0], .None, .None).get()?
+
+    let rival = rival_rate(mut speech, track, unit, candidate_scales()).get()?
+    assert rival.scale > 1.02 || rival.scale < 0.98
+    assert is_lockable(unit, segments, known_frames, track, .Some(rival))
+    let tied_pal: Estimate = rival
+    tied_pal.peak = unit.peak
+    assert is_lockable(unit, segments, known_frames, track, .Some(tied_pal))
+    let tied_alike: Estimate = unit
+    tied_alike.peak = unit.peak + 0.01
+    assert !is_lockable(unit, segments, known_frames, track, .Some(tied_alike))
+}
+
+test "timeline counts unique audio and replaces overlapping speech evidence" {
+    let timeline = SpeechTimeline.new()
+    timeline.record(100, 1.0)
+    timeline.record(101, 0.0)
+    timeline.record(100, 0.0)
+    timeline.record(101, 1.0)
+    assert timeline.known_frame_count() == 2
+    let seen = timeline.snapshot(100, 102)
+    assert seen[0] == 0.0 && seen[1] == 1.0
+}
+
+fn regular_track(start_ms: i64) -> SubtitleSpeechTrack {
+    let cues: Vec<(i64, i64, str)> = Vec.new()
+    for i in 0..30i64 { cues.push((start_ms + i * 3_000, start_ms + i * 3_000 + 1_500, "A line of spoken dialogue")) }
+    SubtitleSpeechTrack.from_cues(cues)
+}
+
+fn lacks_evidence(outcome: Outcome) -> bool {
+    match outcome {
+        .NotEnoughEvidence => true,
+        _ => false,
+    }
+}
+
+test "tracker explains missing and insufficient audio" {
+    let tracker = AudioSyncTracker.new(regular_track(0))
+    let timeline = SpeechTimeline.new()
+    assert lacks_evidence(tracker.update(timeline, 0))
+    assert tracker.waiting_reason == "Waiting for analysed audio"
+    for frame in 0..100i32 { timeline.record(frame, 0.5) }
+    assert lacks_evidence(tracker.update(timeline, 3_000))
+    assert tracker.waiting_reason.starts_with("Collecting audio")
+}
+
+test "tracker explains flat detector output and no subtitle overlap" {
+    let levels: Vec<f32> = [0.0, 0.5, 1.0]
+    for probability in levels {
+        let tracker = AudioSyncTracker.new(regular_track(0))
+        let timeline = SpeechTimeline.new()
+        for frame in 0..800i32 { timeline.record(frame, probability) }
+        assert lacks_evidence(tracker.update(timeline, 25_000))
+        assert tracker.waiting_reason.starts_with("Speech activity is too constant")
+        assert tracker.last_estimate is .None
+    }
+
+    let tracker = AudioSyncTracker.new(regular_track(600_000))
+    let timeline = SpeechTimeline.new()
+    for frame in 0..800i32 { timeline.record(frame, if frame % 41 < 17 { 0.9 } else { 0.1 }) }
+    assert lacks_evidence(tracker.update(timeline, 25_000))
+    assert tracker.waiting_reason.starts_with("No usable subtitle overlap")
+}
+
+fn overlap_of(cues: [(i64, i64, str)], from: i64, to: i64) -> i64 {
+    let total: i64 = 0
+    for i in 0..cues.len() { total += std.num.max(std.num.min(cues[i].1, to) - std.num.max(cues[i].0, from), 0i64) }
+    total
+}
+
+test "spots land on dialogue even with off timing" {
+    let spoken: Vec<(i64, i64, str)> = Vec.new()
+    let minutes: Vec<i64> = [12, 31, 47, 66, 83]
+    for m in minutes {
+        let scene = m * 60_000
+        let random = nuvio.core.KotlinRandom.new(scene.to_i32())
+        for cue in lines_between(mut random, scene, scene + 90_000) { spoken.push((cue.0, cue.1, cue.2.clone())) }
+    }
+    let tracks: Vec<SubtitleSpeechTrack> = [SubtitleSpeechTrack.from_cues(moved_cues(spoken, 8_000))]
+    let spots = plan_spots(tracks, 6_000_000, 4, 30_000, 0)
+    assert spots.len() == 4
+    for spot in spots { assert overlap_of(spoken, spot, spot + 30_000) > 10_000 }
+    assert std.i64.abs(spots[0] - spots[1]) > 1_200_000
+}
+
+test "spots are evenly spread without subtitles" {
+    let tracks: Vec<SubtitleSpeechTrack> = Vec.new()
+    let spots = plan_spots(tracks, 6_000_000, 4, 30_000, 300_000)
+    assert spots.len() == 4
+    for s in spots { assert s >= 300_000 && s <= 6_000_000 - 360_000 }
+    spots.sort()
+    for i in 1..spots.len() { assert spots[i] - spots[i - 1] > 900_000 }
+}
+
+test "scattered spots lock quickly and catch frame rate" {
+    let random = nuvio.core.KotlinRandom.new(40)
+    let spoken = lines_between(mut random, 20_000, 5_700_000)
+    // Subtitle made for 25 fps, video at 23.976 fps, plus a 1.2 s offset.
+    let scale = 25.0 / 23.976
+    let shift = -1_200.0
+    let subtitle: Vec<(i64, i64, str)> = Vec.new()
+    for i in 0..spoken.len() {
+        let a = ((spoken[i].0.to_f64() - shift) / scale).to_i64()
+        let b = ((spoken[i].1.to_f64() - shift) / scale).to_i64()
+        subtitle.push((a, b, spoken[i].2.clone()))
+    }
+    let tracks: Vec<SubtitleSpeechTrack> = [SubtitleSpeechTrack.from_cues(subtitle)]
+    let all = speech_under(spoken, 1.0, 0.0, 41).snapshot(0, frames_of(6_000_000))
+    let live = SpeechTimeline.new()
+    let spots = plan_spots(tracks, 6_000_000, 4, 30_000, 90_000)
+    copy_known(all, mut live, 0, frames_of(90_000).to_i64().to_u64())
+    for s in spots {
+        copy_known(all, mut live, frames_of(s).to_i64().to_u64(), frames_of(s + 30_000).to_i64().to_u64())
+    }
+    let tracker = AudioSyncTracker.new(SubtitleSpeechTrack.from_cues(subtitle))
+    let _ = tracker.update(live, 10_000)
+    match tracker.model {
+        .Some(model) => {
+            assert model.segments.len() == 1
+            assert std.f64.abs(model.segments[0].scale - scale) < 0.000000001
+            let delay = model.delay_us_at(3_000_000_000).to_f64() / 1_000.0
+            let expected = SubtitleSyncModel.single(scale, shift).delay_us_at(3_000_000_000).to_f64() / 1_000.0
+            assert std.f64.abs(delay - expected) < 80.0
+        },
+        .None => assert false,
+    }
+}
+
+fn pool_for(cues: [(i64, i64, str)]) -> SubtitleCandidatePool {
+    SubtitleCandidatePool.new(SubtitleSpeechTrack.from_cues(cues))
+}
+
+fn no_words() -> Vec<HeardWord> { Vec.new() }
+
+fn delay_at_ten_minutes(winner: Winner) -> f64 {
+    winner.model.delay_us_at(600_000_000).to_f64() / 1_000.0
+}
+
+test "spot-only scores later batches when the timeline version stops changing" {
+    let spoken = film_cues(990, duration_20_min())
+    let speech = speech_under(spoken, 1.0, 0.0, 991)
+    let pool = pool_for(film_cues(992, duration_20_min()))
+    pool.media_duration_ms = duration_20_min()
+    for i in 0..6i32 { let _ = pool.add_candidate("decoy${i}", film_cues(1000 + i, duration_20_min())) }
+    let _ = pool.add_candidate("goodInBatch2", moved_cues(spoken, -3_000))
+
+    assert pool.has_pending_work(speech.version(), 0)
+    assert pool.update(speech, no_words(), 0) is .None
+    assert pool.has_pending_work(speech.version(), 0)
+    let winner = pool.update(speech, no_words(), 10_000).get()?
+    assert winner.key == "goodInBatch2"
+    assert !pool.has_pending_work(speech.version(), 0)
+    assert std.f64.abs(delay_at_ten_minutes(winner) - 3_000.0) < 80.0
+}
+
+test "recognised words settle a translated file at once" {
+    let random = nuvio.core.KotlinRandom.new(800)
+    let english = script_with(mut random, 90)
+    let heard = hear(english, 5.0, mut random, english.len())
+    let words: Vec<HeardWord> = Vec.new()
+    for i in 0..heard.len() {
+        let s = heard[i].segment
+        if s < 6 || (s >= 40 && s <= 45) || s >= 84 {
+            words.push(HeardWord { time_sec: heard[i].time_sec, segment: s, key: heard[i].key.clone() })
+        }
+    }
+    let pool = pool_for(retext(script(801, 90), 0, "linie"))
+    pool.add_reference("english", english)
+    for i in 0..3i32 { let _ = pool.add_candidate("decoy${i}", retext(script(810 + i, 90), 0, "linie")) }
+    let _ = pool.add_candidate("good", retext(english, -4_200, "linie tradusa"))
+
+    let winner = pool.update(SpeechTimeline.new(), words, 0).get()?
+    assert winner.key == "good"
+    assert std.f64.abs(winner.model.segments[0].shift_ms - 9_200.0) < 80.0
+}
+
+fn language_is(label: str, key: str) -> bool {
+    match language_key(.Some(label.clone())) {
+        .Some(found) => found == key,
+        .None => false,
+    }
+}
+
+fn all_are(key: str, labels: str) {
+    for label in labels.split("|") { assert language_is(label.clone(), key) }
+}
+
+test "regional variants that are separate translations get their own key" {
+    all_are("por-BR", "pt-BR|pt_br|PT-BR|pob|pb|por-BR|Portuguese (Brazil)|Portuguese (Brazilian)|Portuguese - Brazil|Portuguese (BR)")
+    all_are("por", "pt|pt-PT|pt_PT|por|Portuguese|Portuguese (Portugal)|Portuguese (European)")
+    all_are("spa-419", "es-419|es_419|es-MX|es-LA|spl|ea|Spanish (Latin America)|Spanish (LA)|Spanish (Latino)")
+    all_are("spa", "es|es-ES|spa|spn|sp|Spanish|Spanish (Spain)|Spanish (EU)")
+    all_are("zho-Hant", "zh-Hant|zh-TW|zh-HK|zh-Hant-TW|zht|chi-tw|Chinese (Traditional)|Chinese (Taiwan)|Chinese (Hong Kong)")
+    all_are("zho", "zh|zh-Hans|zh-CN|zh-Hans-HK|chi|zho|zhs|chi-cn|Chinese|Chinese (Simplified)")
+}
+
+test "other regions still share the language" {
+    all_are("eng", "en|en-US|en-GB|eng|English|English (SDH)")
+    all_are("fra", "fr|fr-CA|fre|fra|French")
+    all_are("ron", "ro|rum|Romanian")
+    all_are("deu", "de|de-AT|ger|German")
+    assert language_key(.None) is .None
+    assert language_key(.Some("  ")) is .None
+}
+
+test "sync model mapping retimes srt and hides cut lines" {
+    let body = "1\n00:00:10,000 --> 00:00:12,000\nBefore the cut\n\n2\n00:00:20,000 --> 00:00:22,500\nAfter the cut"
+    let segments: Vec<SubtitleSyncSegment> = [
+        SubtitleSyncSegment { from_media_ms: 0, scale: 1.0, shift_ms: 2_000.0 },
+        SubtitleSyncSegment { from_media_ms: 15_000, scale: 1.0, shift_ms: 5_000.0 },
+    ]
+    let model = SubtitleSyncModel.new(move segments)
+    let retimed = nuvio.subsync_load.retime_subtitle_text(body, SyncModelTimeMapping.new(move model))?.get()?
+    assert retimed.contains("00:00:12,000 --> 00:00:14,000")
+    assert retimed.contains("00:00:25,000 --> 00:00:27,500")
+    assert retimed.contains("Before the cut") && retimed.contains("After the cut")
+
+    let cut: Vec<SubtitleSyncSegment> = [
+        SubtitleSyncSegment { from_media_ms: 0, scale: 1.0, shift_ms: 0.0 },
+        SubtitleSyncSegment { from_media_ms: 15_000, scale: 1.0, shift_ms: -10_000.0 },
+    ]
+    let mapping = SyncModelTimeMapping.new(SubtitleSyncModel.new(move cut))
+    assert nuvio.subsync_auto.SubtitleTimeMapping.map_start_ms(mapping, 20_000) == 0
+    assert nuvio.subsync_auto.SubtitleTimeMapping.map_end_ms(mapping, 21_000) == 1
+    assert nuvio.subsync_auto.SubtitleTimeMapping.map_start_ms(mapping, 30_000) == 20_000
+}
+
+fn feed(mut segmenter: SpeechSegmenter, from: i32, count: i32, probability: f32) {
+    let chunk: Vec<f32> = Vec.filled(512u64, 0.0f32)
+    for frame in from..from + count { segmenter.on_chunk(frame, chunk, probability) }
+}
+
+test "speech cut off by the end of a sampled spot is kept" {
+    let segmenter = SpeechSegmenter.new()
+    feed(mut segmenter, 0, 5, 0.1)
+    feed(mut segmenter, 5, 40, 0.9)
+    feed(mut segmenter, 10_000, 5, 0.1)
+    let found = segmenter.drain()
+    assert found.len() == 1
+    assert found[0].start_frame == 2 && found[0].samples.len() == 43 * 512
+}
+
+test "speech running when sampling ends is kept and too little is not" {
+    let segmenter = SpeechSegmenter.new()
+    feed(mut segmenter, 0, 3, 0.1)
+    feed(mut segmenter, 3, 30, 0.9)
+    segmenter.flush()
+    feed(mut segmenter, 500, 3, 0.1)
+    feed(mut segmenter, 503, 2, 0.9)
+    segmenter.on_reset()
+    segmenter.flush()
+    let found = segmenter.drain()
+    assert found.len() == 1 && found[0].start_frame == 0
+}

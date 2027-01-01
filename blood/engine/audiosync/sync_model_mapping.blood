@@ -1,0 +1,29 @@
+namespace nuvio.audiosync
+
+// `SyncModelTimeMapping` from mpv_spot_audio_sync_fallback.rs (the rest of that file drives mpv).
+
+pub struct SyncModelTimeMapping {
+    priv model: SubtitleSyncModel
+}
+
+pub fn SyncModelTimeMapping.new(move model: SubtitleSyncModel) -> SyncModelTimeMapping {
+    SyncModelTimeMapping { model }
+}
+
+const CUT_LINE_MS: i64 = 0
+
+fn SyncModelTimeMapping.mapped_ms(m: SyncModelTimeMapping, original_ms: i64) -> Option<i64> {
+    match m.model.media_time_us(original_ms * 1_000) {
+        .Some(us) => .Some(std.num.max(us / 1_000, 0i64)),
+        .None => .None,
+    }
+}
+
+impl nuvio.subsync_auto.SubtitleTimeMapping for SyncModelTimeMapping {
+    fn map_start_ms(m: SyncModelTimeMapping, original_ms: i64) -> i64 {
+        m.mapped_ms(original_ms) ?? CUT_LINE_MS
+    }
+    fn map_end_ms(m: SyncModelTimeMapping, original_ms: i64) -> i64 {
+        m.mapped_ms(original_ms) ?? CUT_LINE_MS + 1
+    }
+}

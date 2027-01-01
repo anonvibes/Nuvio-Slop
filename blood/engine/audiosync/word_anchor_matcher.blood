@@ -1,0 +1,461 @@
+namespace nuvio.audiosync
+
+// Port of WordAnchorMatcher.kt: matches recognised words against the words of one same-language
+// subtitle file and finds the mapping most of them agree on.
+
+pub const MAX_SHIFT_SEC: f64 = 60.0
+const WINDOW_SEC: f64 = 0.7
+const MAX_OCCURRENCES: u64 = 6
+const MIN_RATE_SPAN_SEC: f64 = 180.0
+const MIN_RATE_SEGMENTS: i32 = 5
+pub const LOCAL_WINDOW_SEC: f64 = 120.0
+const RATE_MARGIN: f64 = 1.3
+/// A vote's weight is 1/occurrences plus whole neighbour bonuses, so in 60ths every sum is whole.
+const WEIGHT_UNITS: i64 = 60
+/// Most one place adds when places are counted.
+const PLACE_CAP_UNITS: i64 = 90
+const MIN_SEGMENTS: i32 = 3
+const MIN_SCORE: f64 = 3.0
+const RATIO: f64 = 2.5
+
+const STOP_WORDS: str = " the a an and or but to of in on at for is it i you he she we they me my your our his her its be are was were am do did not no yes so that this with as what who how why oh uh um "
+
+fn is_stop_word(word: str) -> bool {
+    let padded = " ${word} "
+    !word.contains(" ") && STOP_WORDS.contains(padded)
+}
+
+/// Keeps letters, digits and apostrophes, lowercased, with outer apostrophes trimmed.
+pub fn normalize_word(word: str) -> str {
+    let lowered = std.text.lower(word)
+    let kept: str = "".clone()
+    for c in lowered.chars() {
+        let u: u32 = c
+        if u == 39 || std.text.is_alphanumeric(c) { std.text.push_char(mut kept, c) }
+    }
+    let start: u64 = 0
+    let end = kept.len()
+    while start < end && kept.byte(start) == 39u8 { start += 1 }
+    while end > start && kept.byte(end - 1) == 39u8 { end -= 1 }
+    kept[start..end].clone()
+}
+
+/// Replaces `<[^>]+>` and `\{[^}]*\}` with a space.
+fn strip_tags(text: str) -> str {
+    let out: str = "".clone()
+    let len = text.len()
+    let at: u64 = 0
+    let copied: u64 = 0
+    while at < len {
+        let b = text.byte(at)
+        let close = if b == 60u8 {
+            text.find_from(">", at + 1) ?? len
+        } else if b == 123u8 {
+            text.find_from("}", at + 1) ?? len
+        } else {
+            len
+        }
+        // `<>` is not a tag.
+        if close < len && !(b == 60u8 && close == at + 1) {
+            out.push(text[copied..at])
+            out.push(" ")
+            at = close + 1
+            copied = at
+            continue
+        }
+        at += 1
+    }
+    out.push(text[copied..len])
+    out
+}
+
+pub fn tokenize_words(text: str) -> Vec<str> {
+    let plain = strip_tags(text)
+    let spaced = plain.replace("\t", " ").replace("\n", " ").replace("\u{b}", " ").replace("\u{c}", " ").replace("\r", " ")
+    let out: Vec<str> = Vec.new()
+    for part in spaced.split(" ") {
+        let word = normalize_word(part)
+        if !word.is_empty() { out.push(word) }
+    }
+    out
+}
+
+/// A recognised word at media time `time_sec`; `segment` groups words from one speech segment.
+pub struct HeardWord {
+    pub time_sec: f64
+    pub segment: i32
+    /// The word as the matcher compares it.
+    pub key: str
+}
+
+pub fn HeardWord.new(time_sec: f64, text: str, segment: i32) -> HeardWord {
+    HeardWord { time_sec, segment, key: normalize_word(text) }
+}
+
+/// Media = subtitle time * `scale` + `shift_sec`, plus how strongly the heard words support it.
+@derive(std.Copy)
+pub struct AnchorFit {
+    pub scale: f64
+    pub shift_sec: f64
+    pub score: f64
+    pub segments: i32
+    pub runner_up: f64
+    pub span_sec: f64
+    /// Media time (median) of the agreeing words: where `shift_sec` holds exactly.
+    pub anchor_sec: f64
+    pub first_sec: f64
+    pub last_sec: f64
+}
+
+pub fn AnchorFit.is_confident(f: AnchorFit) -> bool {
+    f.segments >= MIN_SEGMENTS && f.score >= MIN_SCORE && f.score >= RATIO * std.f64.max(f.runner_up, 0.5)
+}
+
+struct SubWord {
+    time_sec: f64
+    word: str
+    first_in_cue: bool
+}
+
+@derive(std.Copy)
+struct Vote {
+    media_sec: f64
+    sub_sec: f64
+    units: i64
+    /// Dense index of the vote's speech segment, and of its place in the film.
+    segment: u64
+    place: u64
+    first: bool
+}
+
+/// The votes of a list of heard words against one subtitle.
+pub struct Votes {
+    priv all: Vec<Vote>
+    priv segment_count: u64
+    priv place_count: u64
+}
+
+/// Running totals of a window of votes.
+struct Tally {
+    cap_units: Option<i64>
+    per_segment: Vec<i32>
+    per_place: Vec<i64>
+    segments: i32
+    units: i64
+}
+
+fn Tally.new(votes: Votes, cap_units: Option<i64>) -> Tally {
+    let per_segment: Vec<i32> = Vec.filled(votes.segment_count, 0i32)
+    let per_place: Vec<i64> = Vec.filled(votes.place_count, 0i64)
+    Tally { cap_units, per_segment: move per_segment, per_place: move per_place, segments: 0, units: 0 }
+}
+
+fn Tally.change(mut t: Tally, place: u64, delta: i64) {
+    match t.cap_units {
+        .None => { t.units += delta },
+        .Some(cap) => {
+            let old = t.per_place[place]
+            let next = old + delta
+            t.per_place[place] = next
+            t.units += std.num.min(next, cap) - std.num.min(old, cap)
+        },
+    }
+}
+
+fn Tally.add(mut t: Tally, vote: Vote) {
+    if t.per_segment[vote.segment] == 0 { t.segments += 1 }
+    t.per_segment[vote.segment] = t.per_segment[vote.segment] + 1
+    t.change(vote.place, vote.units)
+}
+
+fn Tally.remove(mut t: Tally, vote: Vote) {
+    t.per_segment[vote.segment] = t.per_segment[vote.segment] - 1
+    if t.per_segment[vote.segment] == 0 { t.segments -= 1 }
+    t.change(vote.place, -vote.units)
+}
+
+fn median(values: [f64]) -> f64 {
+    let sorted = values.to_vec()
+    std.slice.sort_f64(mut sorted)
+    let mid = sorted.len() / 2
+    if sorted.len() % 2 == 1 { sorted[mid] } else { (sorted[mid - 1] + sorted[mid]) / 2.0 }
+}
+
+pub struct WordAnchorMatcher {
+    priv words: Vec<SubWord>
+    priv index: Map<str, Vec<u64>>
+}
+
+/// `cues` are (start_ms, end_ms, text).
+pub fn WordAnchorMatcher.new(cues: [(i64, i64, str)]) -> WordAnchorMatcher {
+    let words: Vec<SubWord> = Vec.new()
+    let index: Map<str, Vec<u64>> = Map.new()
+    let order: Vec<(i64, u64)> = Vec.new()
+    for i in 0..cues.len() { order.push((cues[i].0, i)) }
+    order.sort_by_key { c => c.0 }
+    for entry in order {
+        let start_ms = cues[entry.1].0
+        let end_ms = cues[entry.1].1
+        let tokens = tokenize_words(cues[entry.1].2)
+        if tokens.is_empty() { continue }
+        let duration_ms = std.num.max(end_ms - start_ms, 1i64)
+        let count = tokens.len()
+        for k in 0..count {
+            // Word times inside a line are interpolated; the first word is the cue start exactly.
+            let time_sec = (start_ms.to_f64() + duration_ms.to_f64() * k.to_f64() / count.to_f64()) / 1_000.0
+            let word: str = tokens[k].clone()
+            let places: Vec<u64> = match try index.get(word) {
+                .Ok(found) => found.clone(),
+                .Err(_) => Vec.new(),
+            }
+            places.push(words.len())
+            index.insert(word.clone(), move places)
+            words.push(SubWord { time_sec, word: move word, first_in_cue: k == 0 })
+        }
+    }
+    WordAnchorMatcher { words: move words, index: move index }
+}
+
+pub fn WordAnchorMatcher.is_empty(m: WordAnchorMatcher) -> bool { m.words.is_empty() }
+
+fn utf16_length(text: str) -> u64 {
+    let count: u64 = 0
+    for c in text.chars() {
+        let u: u32 = c
+        count += if u >= 65536 { 2u64 } else { 1u64 }
+    }
+    count
+}
+
+pub fn WordAnchorMatcher.votes(m: WordAnchorMatcher, heard: [HeardWord]) -> Votes {
+    let all: Vec<Vote> = Vec.new()
+    let segments: Vec<i32> = Vec.new()
+    let places: Vec<i64> = Vec.new()
+    for i in 0..heard.len() {
+        if utf16_length(heard[i].key) < 3 || is_stop_word(heard[i].key) { continue }
+        let occurrences: Vec<u64> = match try m.index.get(heard[i].key) {
+            .Ok(found) => found.clone(),
+            .Err(_) => continue,
+        }
+        if occurrences.len() > MAX_OCCURRENCES { continue }
+        let segment = dense_segment(mut segments, heard[i].segment)
+        let place = dense_place(mut places, (heard[i].time_sec / LOCAL_WINDOW_SEC).to_i64())
+        for j in occurrences {
+            let weight: i64 = WEIGHT_UNITS / occurrences.len().to_i64()
+            if i + 1 < heard.len() && heard[i + 1].segment == heard[i].segment && j + 1 < m.words.len() {
+                if m.words[j + 1].word == heard[i + 1].key { weight += WEIGHT_UNITS }
+            }
+            if i >= 1 && heard[i - 1].segment == heard[i].segment && j >= 1 {
+                if m.words[j - 1].word == heard[i - 1].key { weight += WEIGHT_UNITS }
+            }
+            all.push(Vote {
+                media_sec: heard[i].time_sec,
+                sub_sec: m.words[j].time_sec,
+                units: weight,
+                segment,
+                place,
+                first: m.words[j].first_in_cue,
+            })
+        }
+    }
+    Votes { all: move all, segment_count: segments.len(), place_count: places.len() }
+}
+
+fn dense_segment(mut seen: Vec<i32>, value: i32) -> u64 {
+    for i in 0..seen.len() {
+        if seen[i] == value { return i }
+    }
+    seen.push(value)
+    seen.len() - 1
+}
+
+fn dense_place(mut seen: Vec<i64>, value: i64) -> u64 {
+    for i in 0..seen.len() {
+        if seen[i] == value { return i }
+    }
+    seen.push(value)
+    seen.len() - 1
+}
+
+pub fn WordAnchorMatcher.fit(m: WordAnchorMatcher, heard: [HeardWord]) -> Option<AnchorFit> {
+    let votes = m.votes(heard)
+    m.fit_votes(votes)
+}
+
+fn every_vote(votes: Votes) -> Vec<u64> {
+    let all: Vec<u64> = Vec.new()
+    for i in 0..votes.all.len() { all.push(i) }
+    all
+}
+
+fn score_of(fit: Option<AnchorFit>) -> f64 {
+    match fit {
+        .Some(f) => f.score,
+        .None => 0.0,
+    }
+}
+
+pub fn WordAnchorMatcher.fit_votes(m: WordAnchorMatcher, votes: Votes) -> Option<AnchorFit> {
+    if votes.all.is_empty() { return .None }
+    let anchors = every_vote(votes)
+    let unit = cluster(votes, anchors, 1.0, .None)
+    let min_media: f64 = std.f64.INFINITY
+    let max_media: f64 = std.f64.NEG_INFINITY
+    for vote in votes.all {
+        min_media = std.f64.min(min_media, vote.media_sec)
+        max_media = std.f64.max(max_media, vote.media_sec)
+    }
+    // Over a short stretch every frame rate fits equally well; judge the rate only on a long span.
+    if max_media - min_media < MIN_RATE_SPAN_SEC { return unit }
+    // Other rates are tried even when no word fits at 1x.
+    let unit_score = score_of(unit)
+    let best: Option<AnchorFit> = unit
+    let replaced = false
+    let scales = candidate_scales()
+    for scale in scales {
+        if scale == 1.0 { continue }
+        if cluster(votes, anchors, scale, .None) is .Some(fit) {
+            // A rate change drifts further every minute: it needs words from several places.
+            if fit.segments < MIN_RATE_SEGMENTS { continue }
+            if fit.score > score_of(best) * RATE_MARGIN && fit.score > unit_score * RATE_MARGIN {
+                best = .Some(fit)
+                replaced = true
+            }
+        }
+    }
+    if replaced { return best }
+    // Counted place by place (each part of the film a capped vote), a rate that words from
+    // several far-apart places agree on can still be seen.
+    let unit_by_place = cluster(votes, anchors, 1.0, .Some(PLACE_CAP_UNITS))
+    let by_place: Option<AnchorFit> = .None
+    for scale in scales {
+        if scale == 1.0 { continue }
+        if cluster(votes, anchors, scale, .Some(PLACE_CAP_UNITS)) is .Some(fit) {
+            if fit.segments < MIN_RATE_SEGMENTS || fit.span_sec < MIN_RATE_SPAN_SEC || !fit.is_confident() { continue }
+            if fit.score > score_of(by_place) * RATE_MARGIN && fit.score > score_of(unit_by_place) * RATE_MARGIN {
+                by_place = .Some(fit)
+            }
+        }
+    }
+    match by_place {
+        .Some(f) => .Some(f),
+        .None => unit,
+    }
+}
+
+/// Confident fits of the words heard within each window of the film, at `scale`, sorted by anchor.
+pub fn WordAnchorMatcher.local_fits_votes(m: WordAnchorMatcher, votes: Votes, scale: f64) -> Vec<AnchorFit> {
+    let keys: Vec<i64> = Vec.new()
+    let regions: Vec<Vec<u64>> = Vec.new()
+    for a in 0..votes.all.len() {
+        let key = (votes.all[a].media_sec / LOCAL_WINDOW_SEC).to_i64()
+        let at = dense_place(mut keys, key)
+        if at >= regions.len() { regions.push(Vec.new()) }
+        regions[at].push(a)
+    }
+    let fits: Vec<AnchorFit> = Vec.new()
+    for i in 0..regions.len() {
+        if cluster(votes, regions[i], scale, .None) is .Some(fit) {
+            if fit.is_confident() { fits.push(fit) }
+        }
+    }
+    std.slice.sort_by(mut fits, { a, b => compare_f64(a.anchor_sec, b.anchor_sec) })
+    fits
+}
+
+fn compare_f64(a: f64, b: f64) -> Ordering {
+    if a < b { Ordering.Less } else if a > b { Ordering.Greater } else { Ordering.Equal }
+}
+
+/// The confident fit at `scale` with places counted, not words.
+pub fn WordAnchorMatcher.fit_by_place_votes(m: WordAnchorMatcher, votes: Votes, scale: f64) -> Option<AnchorFit> {
+    if votes.all.is_empty() { return .None }
+    let anchors = every_vote(votes)
+    match cluster(votes, anchors, scale, .Some(PLACE_CAP_UNITS)) {
+        .Some(f) => if f.is_confident() { .Some(f) } else { .None },
+        .None => .None,
+    }
+}
+
+@derive(std.Copy)
+struct Shifted {
+    vote: u64
+    shift: f64
+}
+
+/// The tightest, best-supported group of votes at `scale`.
+fn cluster(votes: Votes, anchors: [u64], scale: f64, place_cap_units: Option<i64>) -> Option<AnchorFit> {
+    let kept: Vec<Shifted> = Vec.new()
+    for a in anchors {
+        let shift = votes.all[a].media_sec - scale * votes.all[a].sub_sec
+        if std.f64.abs(shift) <= MAX_SHIFT_SEC { kept.push(Shifted { vote: a, shift }) }
+    }
+    if kept.is_empty() { return .None }
+    // Stable: votes with equal shifts keep their order.
+    std.slice.sort_by(mut kept, { a, b => compare_f64(a.shift, b.shift) })
+    let best_score: i64 = -1
+    let best_from: u64 = 0
+    let best_to: u64 = 0
+    let best_segments: i32 = 0
+    let from: u64 = 0
+    let window = Tally.new(votes, place_cap_units)
+    for to in 0..kept.len() {
+        window.add(votes.all[kept[to].vote])
+        while kept[to].shift - kept[from].shift > WINDOW_SEC {
+            window.remove(votes.all[kept[from].vote])
+            from += 1
+        }
+        let segments = window.segments
+        let score = window.units * std.num.min(segments, 6).to_i64()
+        if score > best_score {
+            best_score = score
+            best_from = from
+            best_to = to
+            best_segments = segments
+        }
+    }
+    let firsts: Vec<f64> = Vec.new()
+    let in_cluster: Vec<f64> = Vec.new()
+    let times: Vec<f64> = Vec.new()
+    for i in best_from..best_to + 1 {
+        let shift = kept[i].shift
+        let a = kept[i].vote
+        in_cluster.push(shift)
+        times.push(votes.all[a].media_sec)
+        if votes.all[a].first { firsts.push(shift) }
+    }
+    let center = if firsts.len() >= 2 { median(firsts) } else { median(in_cluster) }
+    // Strongest competing cluster more than 2 s away.
+    let far: Vec<Shifted> = Vec.new()
+    for s in kept {
+        if std.f64.abs(s.shift - center) > 2.0 { far.push(s) }
+    }
+    let runner_up: i64 = 0
+    let f: u64 = 0
+    let far_window = Tally.new(votes, place_cap_units)
+    for t in 0..far.len() {
+        far_window.add(votes.all[far[t].vote])
+        while far[t].shift - far[f].shift > WINDOW_SEC {
+            far_window.remove(votes.all[far[f].vote])
+            f += 1
+        }
+        runner_up = std.num.max(runner_up, far_window.units)
+    }
+    let first_sec: f64 = std.f64.INFINITY
+    let last_sec: f64 = std.f64.NEG_INFINITY
+    for t in times {
+        first_sec = std.f64.min(first_sec, t)
+        last_sec = std.f64.max(last_sec, t)
+    }
+    .Some(AnchorFit {
+        scale,
+        shift_sec: center,
+        score: best_score.to_f64() / (WEIGHT_UNITS.to_f64() * 6.0),
+        segments: best_segments,
+        runner_up: runner_up.to_f64() / WEIGHT_UNITS.to_f64(),
+        span_sec: last_sec - first_sec,
+        anchor_sec: median(times),
+        first_sec,
+        last_sec,
+    })
+}
