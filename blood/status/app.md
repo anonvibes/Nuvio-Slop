@@ -2,16 +2,21 @@
 
 Drawn and checked against the engine in practice mode, without an account: profile chooser, home,
 search, library, title page (play, episodes, cast, trailers), stream list, player, sign-in, PIN dialogs,
-profile editor, person page, settings (add-ons on/off).
+profile editor, person page, every settings page, library (Saved, Watched, Cloud), Discover, Random title,
+calendar, downloads and the download filter.
 
 ## Not ported
 - Profile editor: avatar pictures and backgrounds, Kids settings, importing add-ons or settings from another profile.
 - Stream list: badges, provider logos, right-click menu, quality menu, download button, auto-play.
 - The player draws in its own window, not inside the app window.
 - Home: hero auto-rotation, continue watching actions, collections.
-- Search: Discover filters, random title. Calendar, downloads, cloud library.
+- Search: recent searches. Discover loads more with a button, not by scrolling.
+- Calendar: an aired episode opens the title page, not its stream list.
+- Watched: artwork is not fetched for titles that arrive without a poster.
 - Title page: related titles, watched marks, ratings sources. Trailers open in the browser (no video element).
-- Settings pages other than the add-on list and the profile switch.
+- Settings: search, drag to reorder (Move up/down buttons instead), custom theme colours beyond the presets, hidden
+  password fields, automatic checking of a debrid sign-in code (a "Check" button), badge and poster previews,
+  plugin scraper options, the community member pop-up.
 - Gamepad, translations, animations. Arrow keys are not spatial, and the page does not scroll to follow keyboard focus.
 
 ## Not checked
@@ -22,7 +27,11 @@ profile editor, person page, settings (add-ons on/off).
 - Never run with a real account, so a successful sign-in, a PIN that saves or unlocks, and "Forgot PIN" are untried (the engine refuses PINs without an account).
 - People pages need a TMDB key: only the layout was checked, with made-up facts. The trailer row was never seen with data, and opening a trailer was not tried.
 
+## Not checked: settings and the extra pages
+- Looked at as pictures only; no button, switch, list or text field on them was used in a real window.
+- Seen empty only: Watched, Cloud, Calendar and Downloads (so their rows were never drawn), and the delete question.
+- Several settings sub-pages were never pictured, and long pages were seen only down to 800 px.
+
 ## Differs from the React screens
 - Profiles: no background glow.
-- Menu: no Calendar. Search: no Random title or Discover. Library: Saved only.
-- Settings: add-on switches plus three rows marked not ported. Title page: "132 min", not "2h 12m"; the stream list is its own screen.
+- Settings: plain lists and switches where React has cards and previews (the download filter most of all). Title page: "132 min", not "2h 12m"; the stream list is its own screen.

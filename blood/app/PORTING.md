@@ -16,8 +16,10 @@ From `blood/`, with `BLOOD_CC` pointing at clang:
 - `--data` keeps practice-mode data between runs. The app refuses to start if `NUVIO_ENGINE_REAL` is set.
 - Fonts: set `NUVIO_APP_FONTS` to `desktop-ui/public/fonts`.
 - One screen to a picture, off screen, then quit (1280x800, same size as the React references):
-  `--shot out.png --screen home|profiles|manage|editor|pin|signin|search|library|settings|details|streams|play|person|personview
-  [--title movie/tt0095016] [--query matrix] [--size 1280x800]`.
+  `--shot out.png --screen home|profiles|manage|editor|pin|signin|search|library|settings|calendar|downloads|details|streams|play|person|personview
+  [--title movie/tt0095016] [--query matrix] [--size 1280x800] [--page <sub-page>]`.
+  `--page`: a settings page such as `appearance/home` or `downloads`; `watched` or `cloud` for the library;
+  `random` for the search screen.
   Exit code 1 means it saved the picture before the screen had finished loading.
 
 ## Files
@@ -32,6 +34,9 @@ From `blood/`, with `BLOOD_CC` pointing at clang:
 | `pictures.blood` | which pictures a screen needs; resizing, shading, round corners |
 | `screens.blood` | picks the screen to draw |
 | `flows.blood` | state and actions for sign-in, PINs, profile editing, playing and people |
+| `extra.blood`, `overlay.blood` | state and actions for settings, library tabs, Discover, Random title, calendar, downloads; their pop-ups |
+| `rows.blood`, `pages_*.blood` | the rows settings are made of; the settings pages |
+| `discover`, `calendar`, `downloads` `.blood` | one screen each (`downloads` also holds the download filter) |
 | `profiles`, `home`, `search`, `library`, `details`, `streams`, `person`, `settings` `.blood` | one screen each (`profiles` also holds sign-in, PIN and editor) |
 
 ## Add a screen
