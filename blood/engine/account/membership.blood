@@ -423,3 +423,75 @@ pub fn fetch_membership_overview(server: nuvio.core.Supabase) -> Option<Membersh
     }
     .Some(overview_from_row(row))
 }
+
+// ---- Themes --------------------------------------------------------------------------------------
+
+fn supporter_themes() -> Vec<nuvio.social.AppTheme> {
+    [
+        nuvio.social.AppTheme.GOLD,
+        nuvio.social.AppTheme.JADE,
+        nuvio.social.AppTheme.ROSE_GOLD,
+        nuvio.social.AppTheme.ARCTIC_BLUE,
+        nuvio.social.AppTheme.GRAPHITE,
+    ]
+}
+
+fn theme_entitlement(theme: nuvio.social.AppTheme) -> Option<CosmeticEntitlement> {
+    match theme {
+        .GOLD => .Some(CosmeticEntitlement.GOLD_THEME),
+        .JADE => .Some(CosmeticEntitlement.JADE_THEME),
+        .ROSE_GOLD => .Some(CosmeticEntitlement.ROSE_GOLD_THEME),
+        .ARCTIC_BLUE => .Some(CosmeticEntitlement.ARCTIC_BLUE_THEME),
+        .GRAPHITE => .Some(CosmeticEntitlement.GRAPHITE_THEME),
+        _ => .None,
+    }
+}
+
+// Paid themes this access includes, then the free ones.
+pub fn available_app_themes(access: MemberAccess) -> Vec<nuvio.social.AppTheme> {
+    let themes: Vec<nuvio.social.AppTheme> = []
+    for theme in supporter_themes() {
+        if theme_entitlement(theme) is .Some(needed) && access_includes(access, needed) {
+            themes.push(theme)
+        }
+    }
+    let free: Vec<nuvio.social.AppTheme> = [
+        nuvio.social.AppTheme.CUSTOM, nuvio.social.AppTheme.WHITE, nuvio.social.AppTheme.CRIMSON,
+        nuvio.social.AppTheme.OCEAN, nuvio.social.AppTheme.VIOLET, nuvio.social.AppTheme.EMERALD,
+        nuvio.social.AppTheme.AMBER, nuvio.social.AppTheme.ROSE,
+    ]
+    for theme in free {
+        themes.push(theme)
+    }
+    themes
+}
+
+pub fn resolve_app_theme(selected: Option<nuvio.social.AppTheme>, access: MemberAccess) -> nuvio.social.AppTheme {
+    let available = available_app_themes(access)
+    match selected {
+        .Some(theme) => {
+            for found in available {
+                if found == theme {
+                    return theme
+                }
+            }
+            nuvio.social.AppTheme.WHITE
+        },
+        .None => {
+            if !available.is_empty() && theme_entitlement(available[0]).is_some() {
+                available[0]
+            } else {
+                nuvio.social.AppTheme.WHITE
+            }
+        },
+    }
+}
+
+// Without membership a saved gradient shows its main colour only.
+pub fn resolve_custom_theme_colors(colors: nuvio.social.CustomThemeColors, tier: Option<MemberTier>) -> nuvio.social.CustomThemeColors {
+    if tier is .None {
+        nuvio.social.CustomThemeColors.solid(colors.second)
+    } else {
+        colors
+    }
+}

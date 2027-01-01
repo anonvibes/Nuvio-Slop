@@ -69,3 +69,26 @@ test "server access answers are read and cached per account" {
         assert cached_member_access(core, "v") == no_member_access()
     }
 }
+
+test "themes follow the entitlements and no theme is listed twice" {
+    let none = no_member_access()
+    let gold = MemberAccess { tier: .None, entitlements: [CosmeticEntitlement.GOLD_THEME] }
+    assert resolve_app_theme(.None, gold) == nuvio.social.AppTheme.GOLD
+    assert resolve_app_theme(.None, none) == nuvio.social.AppTheme.WHITE
+    assert resolve_app_theme(.Some(nuvio.social.AppTheme.JADE), none) == nuvio.social.AppTheme.WHITE
+    assert resolve_app_theme(.Some(nuvio.social.AppTheme.CUSTOM), none) == nuvio.social.AppTheme.CUSTOM
+    assert available_app_themes(none)[0] == nuvio.social.AppTheme.CUSTOM
+    let themes = available_app_themes(gold)
+    assert themes[0] == nuvio.social.AppTheme.GOLD && themes[1] == nuvio.social.AppTheme.CUSTOM && themes[2] == nuvio.social.AppTheme.WHITE
+    for i in 0..themes.len() {
+        for j in 0..i {
+            assert !(themes[i] == themes[j])
+        }
+    }
+}
+
+test "a saved gradient shows its main colour without membership" {
+    let saved = nuvio.social.CustomThemeColors { first: 0x112233, second: 0x445566, third: 0x778899 }
+    assert resolve_custom_theme_colors(saved, .None) == nuvio.social.CustomThemeColors.solid(0x445566)
+    assert resolve_custom_theme_colors(saved, .Some(MemberTier.SUPPORTER)) == saved
+}
