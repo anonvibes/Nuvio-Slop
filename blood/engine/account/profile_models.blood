@@ -203,6 +203,7 @@ pub struct ProfileState {
     pub remember_last_profile_enabled: bool,
 }
 
+@derive(Eq, Show)
 pub struct AvatarCatalogItem {
     pub id: str,
     pub display_name: str,

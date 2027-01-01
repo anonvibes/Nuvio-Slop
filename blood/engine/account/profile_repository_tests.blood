@@ -1,0 +1,61 @@
+namespace nuvio.account
+
+fn linked(index: i32, source: Option<i32>) -> NuvioProfile {
+    let p = default_profile()
+    p.profile_index = index
+    p.addon_sync_profile_id = source
+    p
+}
+
+fn linked_profiles() -> Vec<NuvioProfile> {
+    [linked(1, .None), linked(2, .Some(1)), linked(3, .Some(2)), linked(4, .None)]
+}
+
+test "a linked add-on group is reached from either side" {
+    let all = linked_profiles()
+    assert addon_group_members(all, 1) == [1, 2, 3]
+    assert addon_group_members(all, 3) == [1, 2, 3]
+    assert addon_group_members(all, 4) == [4]
+    let unlinked: Vec<NuvioProfile> = [linked(1, .None), linked(2, .None), linked(3, .Some(2)), linked(4, .None)]
+    assert addon_group_members(unlinked, 1) == [1]
+    assert addon_group_members(unlinked, 2) == [2, 3]
+    let without_main: Vec<NuvioProfile> = [linked(2, .Some(1)), linked(3, .Some(2))]
+    assert addon_group_members(without_main, 2) == [2, 3]
+}
+
+test "self links, missing sources and cycles are refused" {
+    let all = linked_profiles()
+    assert addon_profile_link_problem(all, .Some(2), .Some(2)) is .Some(_)
+    assert addon_profile_link_problem(all, .Some(1), .Some(3)) is .Some(_)
+    assert addon_profile_link_problem(all, .Some(2), .Some(3)) is .Some(_)
+    assert addon_profile_link_problem(all, .None, .Some(6)) is .Some(_)
+    assert addon_profile_link_problem(all, .None, .Some(3)) is .None
+    assert addon_profile_link_problem(all, .Some(4), .Some(2)) is .None
+}
+
+test "a PIN is four digits and its digest is made the saved way" {
+    assert is_pin("0123")
+    assert !is_pin("123")
+    assert !is_pin("12a4")
+    assert pin_digest(1, "salt", "1234") == "009c6ba794f28054588591b29b4dd2988e17f03c12b41bb6ee75e228582c4563"
+    assert pin_digest(1, "salt", "1234") != pin_digest(2, "salt", "1234")
+}
+
+test "a saved PIN goes stale only when both dates are known and differ" {
+    let cached = cached_pin_from_json("{\"salt\":\"s\",\"digest\":\"d\",\"profileUpdatedAt\":\"a\"}")?
+    let p = default_profile()
+    assert !pin_is_stale(cached, p)
+    p.updated_at = "b"
+    assert pin_is_stale(cached, p)
+    p.updated_at = "a"
+    assert !pin_is_stale(cached, p)
+    assert cached_pin_to_json(cached) == "{\"salt\":\"s\",\"digest\":\"d\",\"profileUpdatedAt\":\"a\"}"
+}
+
+test "saved profiles fill in what is missing and read back" {
+    let empty = stored_profiles_from_json("{}")?
+    assert stored_profiles_to_json(empty) == "{\"userId\":\"\",\"activeProfileIndex\":1,\"hasEverSelectedProfile\":false,\"rememberLastProfileEnabled\":false,\"profiles\":[]}"
+    let full = stored_profiles_from_json("{\"userId\":\"u\",\"activeProfileIndex\":2,\"profiles\":[{\"profile_index\":2}]}")?
+    let text = stored_profiles_to_json(full)
+    assert stored_profiles_from_json(text)? == full
+}

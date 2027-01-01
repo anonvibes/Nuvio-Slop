@@ -1,0 +1,239 @@
+namespace nuvio.account
+
+// Port of engine-rs/src/account/avatar_repository.rs: the saved catalogue and picture addresses.
+// Fetching and caching the pictures are not here yet.
+
+pub const MEMBER_AVATAR_BUCKET: str = "membership-profile-avatars"
+
+@derive(Eq, Show)
+pub struct MemberAvatarCatalogItem {
+    pub id: str,
+    pub display_name: str,
+    pub storage_path: str,
+    pub category: str,
+    pub sort_order: i32,
+    pub bg_color: Option<str>,
+    pub asset_version: i32,
+}
+
+pub fn member_avatar_from_value(v: std.json.Value) -> MemberAvatarCatalogItem fails { std.json.Bad } {
+    let .Some(version) = opt_i32_field(v, "asset_version")? else {
+        fail std.json.Bad { at: 0, expected: "asset_version", found: .Missing }
+    }
+    .{
+        id: required_str_field(v, "id")?,
+        display_name: required_str_field(v, "display_name")?,
+        storage_path: required_str_field(v, "storage_path")?,
+        category: required_str_field(v, "category")?,
+        sort_order: i32_field(v, "sort_order", 0)?,
+        bg_color: opt_str_field(v, "bg_color")?,
+        asset_version: version,
+    }
+}
+
+pub fn member_avatar_to_json(m: MemberAvatarCatalogItem) -> str {
+    let out = std.bytes.Bytes.new()
+    put_str(mut out, "id", m.id)
+    put_str(mut out, "display_name", m.display_name)
+    put_str(mut out, "storage_path", m.storage_path)
+    put_str(mut out, "category", m.category)
+    put_i32(mut out, "sort_order", m.sort_order)
+    put_opt_str(mut out, "bg_color", m.bg_color)
+    put_i32(mut out, "asset_version", m.asset_version)
+    finish_object(move out)
+}
+
+pub struct StoredAvatarCatalogPayload {
+    pub items: Vec<AvatarCatalogItem>,
+    pub member_items: Vec<MemberAvatarCatalogItem>,
+}
+
+fn list_items(object: std.json.Value, key: str) -> Vec<std.json.Value> fails { std.json.Bad } {
+    let out: Vec<std.json.Value> = []
+    let .Some(list) = field_of(object, key) else { return out }
+    if !list.is_array() {
+        fail std.json.Bad { at: 0, expected: "a list", found: .Other }
+    }
+    for i in 0..list.len() {
+        let entry = list.at(i) catch { _ => continue }
+        out.push(entry.clone())
+    }
+    out
+}
+
+pub fn avatar_catalog_from_json(text: str) -> StoredAvatarCatalogPayload fails { std.json.Bad } {
+    let v = json_object(text)?
+    if !v.is_object() {
+        fail std.json.Bad { at: 0, expected: "an object", found: .Other }
+    }
+    let items: Vec<AvatarCatalogItem> = []
+    for entry in list_items(v, "items")? {
+        items.push(avatar_item_from_value(entry)?)
+    }
+    let member_items: Vec<MemberAvatarCatalogItem> = []
+    for entry in list_items(v, "memberItems")? {
+        member_items.push(member_avatar_from_value(entry)?)
+    }
+    .{ items: items, member_items: member_items }
+}
+
+pub fn avatar_catalog_to_json(payload: StoredAvatarCatalogPayload) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"items\":[")
+    for i in 0..payload.items.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        out.push_str(avatar_item_to_json(payload.items[i]))
+    }
+    out.push_str("],\"memberItems\":[")
+    for i in 0..payload.member_items.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        out.push_str(member_avatar_to_json(payload.member_items[i]))
+    }
+    out.push_str("]}")
+    out.to_str() catch { _ => "{\"items\":[],\"memberItems\":[]}" }
+}
+
+fn opt_copy(value: Option<str>) -> Option<str> {
+    match value {
+        .Some(s) => .Some(s.clone()),
+        .None => .None,
+    }
+}
+
+pub fn copy_avatar(a: AvatarCatalogItem) -> AvatarCatalogItem {
+    .{
+        id: a.id.clone(),
+        display_name: a.display_name.clone(),
+        storage_path: a.storage_path.clone(),
+        category: a.category.clone(),
+        sort_order: a.sort_order,
+        is_active: a.is_active,
+        bg_color: opt_copy(a.bg_color),
+        local_image_url: opt_copy(a.local_image_url),
+        member_only: a.member_only,
+    }
+}
+
+pub fn available_avatar_catalog(
+    standard: Vec<AvatarCatalogItem>,
+    member: Vec<AvatarCatalogItem>,
+    has_member_access: bool,
+) -> Vec<AvatarCatalogItem> {
+    let list: Vec<AvatarCatalogItem> = []
+    for a in standard {
+        list.push(copy_avatar(a))
+    }
+    if has_member_access {
+        for a in member {
+            list.push(copy_avatar(a))
+        }
+    }
+    list
+}
+
+// By category, then sort order; equal ones keep their place.
+pub fn sort_catalog(mut items: Vec<AvatarCatalogItem>) {
+    items.sort_by { a, b =>
+        if a.category != b.category {
+            a.category.cmp(b.category)
+        } else {
+            a.sort_order.cmp(b.sort_order)
+        }
+    }
+}
+
+fn is_ascii_alnum(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+// The file name a supporter picture is cached under.
+pub fn avatar_cache_key(item: MemberAvatarCatalogItem) -> str {
+    let path = item.storage_path.clone()
+    let dot = path.len()
+    for i in 0..path.len() {
+        if path.byte(i) == '.' {
+            dot = i
+        }
+    }
+    let extension = "img"
+    if dot < path.len() {
+        let length = path.len() - dot - 1
+        let plain = length >= 2 && length <= 5
+        for i in dot + 1..path.len() {
+            if !is_ascii_alnum(path.byte(i)) {
+                plain = false
+            }
+        }
+        if plain {
+            extension = path[dot + 1..path.len()].clone()
+        }
+    }
+    "${item.id}-v${item.asset_version}.$extension"
+}
+
+pub fn to_catalog_item(item: MemberAvatarCatalogItem, local_image_url: str) -> AvatarCatalogItem {
+    .{
+        id: item.id.clone(),
+        display_name: item.display_name.clone(),
+        storage_path: item.storage_path.clone(),
+        category: item.category.clone(),
+        sort_order: item.sort_order,
+        is_active: true,
+        bg_color: opt_copy(item.bg_color),
+        local_image_url: .Some(local_image_url.clone()),
+        member_only: true,
+    }
+}
+
+fn avatar_storage_url(backend: str, storage_path: str) -> str {
+    if storage_path.starts_with("https://") || storage_path.starts_with("http://") {
+        return storage_path.clone()
+    }
+    "$backend/storage/v1/object/public/avatars/$storage_path"
+}
+
+pub fn avatar_image_url(item: AvatarCatalogItem, backend_url: str) -> Option<str> {
+    if item.local_image_url is .Some(local) {
+        return .Some(local.clone())
+    }
+    if item.storage_path.trim().is_empty() || item.member_only {
+        return .None
+    }
+    .Some(avatar_storage_url(backend_url, item.storage_path))
+}
+
+// A custom picture address that is safe to use: http(s), no spaces, at most 2048 bytes.
+pub fn normalized_avatar_url(url: Option<str>) -> Option<str> {
+    let .Some(raw) = url else { return .None }
+    let value = raw.trim().clone()
+    if value.len() > 2048 {
+        return .None
+    }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b == ' ' || (b >= 9 && b <= 13) {
+            return .None
+        }
+    }
+    if !value.starts_with("https://") && !value.starts_with("http://") {
+        return .None
+    }
+    .Some(value)
+}
+
+pub fn profile_avatar_image_url(profile: NuvioProfile, avatars: Vec<AvatarCatalogItem>, backend_url: str) -> Option<str> {
+    if normalized_avatar_url(profile.avatar_url) is .Some(custom) {
+        return .Some(custom.clone())
+    }
+    let .Some(id) = profile.avatar_id else { return .None }
+    for a in avatars {
+        if a.id == id {
+            return avatar_image_url(a, backend_url)
+        }
+    }
+    .None
+}

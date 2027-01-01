@@ -1,0 +1,204 @@
+namespace nuvio.account
+
+// Port of engine-rs/src/account/profile_repository.rs: the saved shapes and rules.
+// Loading, saving, switching and the server calls are not here yet.
+
+pub const PIN_FORMAT_MESSAGE: str = "Enter a four digit PIN."
+pub const PIN_OFFLINE_MESSAGE: str = "This PIN can't be verified offline on this device yet. Connect once and unlock it online first."
+
+@derive(Eq, Show)
+pub struct StoredProfilePayload {
+    pub user_id: str,
+    pub active_profile_index: i32,
+    pub has_ever_selected_profile: bool,
+    pub remember_last_profile_enabled: bool,
+    pub profiles: Vec<NuvioProfile>,
+}
+
+pub fn stored_profiles_from_json(text: str) -> StoredProfilePayload fails { std.json.Bad } {
+    let v = json_object(text)?
+    if !v.is_object() {
+        fail std.json.Bad { at: 0, expected: "an object", found: .Other }
+    }
+    let profiles: Vec<NuvioProfile> = []
+    if field_of(v, "profiles") is .Some(list) {
+        if !list.is_array() {
+            fail std.json.Bad { at: 0, expected: "a list", found: .Other }
+        }
+        for i in 0..list.len() {
+            let entry = list.at(i) catch { _ => continue }
+            profiles.push(profile_from_value(entry)?)
+        }
+    }
+    .{
+        user_id: str_field(v, "userId", "")?,
+        active_profile_index: i32_field(v, "activeProfileIndex", DEFAULT_PROFILE_INDEX)?,
+        has_ever_selected_profile: bool_field(v, "hasEverSelectedProfile", false)?,
+        remember_last_profile_enabled: bool_field(v, "rememberLastProfileEnabled", false)?,
+        profiles: profiles,
+    }
+}
+
+pub fn stored_profiles_to_json(p: StoredProfilePayload) -> str {
+    let out = std.bytes.Bytes.new()
+    put_str(mut out, "userId", p.user_id)
+    put_i32(mut out, "activeProfileIndex", p.active_profile_index)
+    put_bool(mut out, "hasEverSelectedProfile", p.has_ever_selected_profile)
+    put_bool(mut out, "rememberLastProfileEnabled", p.remember_last_profile_enabled)
+    put_key(mut out, "profiles")
+    out.push_str("[")
+    for i in 0..p.profiles.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        out.push_str(profile_to_json(p.profiles[i]))
+    }
+    out.push_str("]")
+    finish_object(move out)
+}
+
+@derive(Eq, Show)
+pub struct CachedProfilePinPayload {
+    pub salt: str,
+    pub digest: str,
+    pub profile_updated_at: str,
+}
+
+pub fn cached_pin_from_json(text: str) -> CachedProfilePinPayload fails { std.json.Bad } {
+    let v = json_object(text)?
+    .{
+        salt: required_str_field(v, "salt")?,
+        digest: required_str_field(v, "digest")?,
+        profile_updated_at: str_field(v, "profileUpdatedAt", "")?,
+    }
+}
+
+pub fn cached_pin_to_json(p: CachedProfilePinPayload) -> str {
+    let out = std.bytes.Bytes.new()
+    put_str(mut out, "salt", p.salt)
+    put_str(mut out, "digest", p.digest)
+    put_str(mut out, "profileUpdatedAt", p.profile_updated_at)
+    finish_object(move out)
+}
+
+pub fn pin_refused(message: str) -> PinVerifyResult {
+    .{ unlocked: false, retry_after_seconds: 0, message: .Some(message.clone()) }
+}
+
+pub fn is_pin(pin: str) -> bool {
+    if pin.len() != 4 {
+        return false
+    }
+    for i in 0..pin.len() {
+        let b = pin.byte(i)
+        if b < '0' || b > '9' {
+            return false
+        }
+    }
+    true
+}
+
+pub fn pin_is_stale(cached: CachedProfilePinPayload, profile: NuvioProfile) -> bool {
+    !cached.profile_updated_at.trim().is_empty()
+        && !profile.updated_at.trim().is_empty()
+        && cached.profile_updated_at != profile.updated_at
+}
+
+// The format must stay as it is: saved PIN digests were made with it.
+pub fn pin_digest(profile_index: i32, salt: str, pin: str) -> str {
+    let text = "profile:$profile_index:$salt:$pin"
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(text)))
+}
+
+fn copy_opt(value: Option<str>) -> Option<str> {
+    match value {
+        .Some(s) => .Some(s.clone()),
+        .None => .None,
+    }
+}
+
+pub fn to_push_payload(p: NuvioProfile) -> ProfilePushPayload {
+    let allowlist: Option<Vec<str>> = match p.primary_addons_allowlist {
+        .Some(list) => .Some(list.clone()),
+        .None => .None,
+    }
+    .{
+        profile_index: p.profile_index,
+        name: p.name.clone(),
+        avatar_color_hex: p.avatar_color_hex.clone(),
+        uses_primary_addons: p.uses_primary_addons,
+        uses_primary_plugins: p.uses_primary_plugins,
+        primary_addons_allowlist: allowlist,
+        avatar_id: copy_opt(p.avatar_id),
+        avatar_url: copy_opt(p.avatar_url),
+        profile_background_id: copy_opt(p.profile_background_id),
+        profile_background_url: copy_opt(p.profile_background_url),
+    }
+}
+
+fn addon_source_of(profiles: Vec<NuvioProfile>, index: i32) -> Option<i32> {
+    for p in profiles {
+        if p.profile_index == index {
+            return p.addon_sync_profile_id
+        }
+    }
+    .None
+}
+
+fn has_profile(profiles: Vec<NuvioProfile>, index: i32) -> bool {
+    for p in profiles {
+        if p.profile_index == index {
+            return true
+        }
+    }
+    false
+}
+
+// The profile whose add-ons a profile ends up using. A cycle stops the walk.
+fn addon_group_root(profiles: Vec<NuvioProfile>, profile_index: i32) -> i32 {
+    let current = profile_index
+    let visited = std.Set.new<i32>()
+    while (visited.insert(current)) {
+        let .Some(source) = addon_source_of(profiles, current) else { return current }
+        if !has_profile(profiles, source) {
+            return current
+        }
+        current = source
+    }
+    current
+}
+
+pub fn addon_group_members(profiles: Vec<NuvioProfile>, profile_index: i32) -> Vec<i32> {
+    let root = addon_group_root(profiles, profile_index)
+    let members: Vec<i32> = []
+    for p in profiles {
+        if addon_group_root(profiles, p.profile_index) == root {
+            members.push(p.profile_index)
+        }
+    }
+    if members.is_empty() {
+        return [profile_index]
+    }
+    members
+}
+
+// Why linking `target` to `source`'s add-ons is refused, if it is.
+pub fn addon_profile_link_problem(profiles: Vec<NuvioProfile>, target: Option<i32>, source: Option<i32>) -> Option<str> {
+    let .Some(wanted) = source else { return .None }
+    if !has_profile(profiles, wanted) {
+        return .Some("Select an available profile to sync add-ons with")
+    }
+    let current: Option<i32> = .Some(wanted)
+    let visited = std.Set.new<i32>()
+    while (current is .Some(_)) {
+        let .Some(index) = current else { break }
+        if !visited.insert(index) {
+            break
+        }
+        if target == .Some(index) {
+            return .Some("A profile cannot sync add-ons with itself or one of its linked profiles")
+        }
+        current = addon_source_of(profiles, index)
+    }
+    .None
+}

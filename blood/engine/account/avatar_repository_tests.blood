@@ -1,0 +1,59 @@
+namespace nuvio.account
+
+fn test_avatar(id: str, storage_path: str, local: Option<str>, member_only: bool) -> AvatarCatalogItem {
+    .{
+        id: id.clone(), display_name: "", storage_path: storage_path.clone(), category: "character", sort_order: 0,
+        is_active: true, bg_color: .None, local_image_url: local.clone(), member_only: member_only,
+    }
+}
+
+fn standard_list() -> Vec<AvatarCatalogItem> {
+    [test_avatar("standard", "standard.png", .None, false)]
+}
+
+fn supporter_list() -> Vec<AvatarCatalogItem> {
+    [test_avatar("supporter-gold", "gold.png", .Some("file:///cache/supporter-gold.png"), true)]
+}
+
+test "supporter avatars are only published with access" {
+    let without = available_avatar_catalog(standard_list(), supporter_list(), false)
+    assert without.len() == 1
+    assert without[0].id == "standard"
+    let with = available_avatar_catalog(standard_list(), supporter_list(), true)
+    assert with.len() == 2
+    assert with[1].id == "supporter-gold"
+}
+
+test "a supporter avatar uses only its saved local picture" {
+    let supporter = test_avatar("supporter-gold", "private/gold.png", .Some("file:///cache/supporter-gold.png"), true)
+    assert avatar_image_url(supporter, "https://backend.example") == .Some("file:///cache/supporter-gold.png")
+    supporter.local_image_url = .None
+    assert avatar_image_url(supporter, "https://backend.example") is .None
+    let plain = test_avatar("a", "a.png", .None, false)
+    assert avatar_image_url(plain, "https://backend.example") == .Some("https://backend.example/storage/v1/object/public/avatars/a.png")
+}
+
+test "a custom address must be plain http" {
+    assert normalized_avatar_url(.Some("  https://x.example/a.png ")) == .Some("https://x.example/a.png")
+    assert normalized_avatar_url(.Some("file:///a")) is .None
+    assert normalized_avatar_url(.Some("https://x.example/a b")) is .None
+    assert normalized_avatar_url(.None) is .None
+}
+
+test "cache names keep a short plain extension" {
+    let item = member_avatar_from_value(json_object("{\"id\":\"g\",\"display_name\":\"G\",\"storage_path\":\"a/b.webp\",\"category\":\"c\",\"asset_version\":3}")?)?
+    assert avatar_cache_key(item) == "g-v3.webp"
+    item.storage_path = "a.tar.g!"
+    assert avatar_cache_key(item) == "g-v3.img"
+    item.storage_path = "none"
+    assert avatar_cache_key(item) == "g-v3.img"
+}
+
+test "the catalog sorts by category then order and reads back" {
+    let items: Vec<AvatarCatalogItem> = [test_avatar("b", "", .None, false), test_avatar("a", "", .None, false)]
+    items[0].sort_order = 2
+    sort_catalog(mut items)
+    assert items[0].id == "a"
+    let text = "{\"items\":[],\"memberItems\":[{\"id\":\"g\",\"display_name\":\"G\",\"storage_path\":\"p\",\"category\":\"c\",\"sort_order\":0,\"bg_color\":null,\"asset_version\":1}]}"
+    assert avatar_catalog_to_json(avatar_catalog_from_json(text)?) == text
+}
