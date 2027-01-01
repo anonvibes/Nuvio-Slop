@@ -36,3 +36,26 @@ test "party answers are read and server errors reported" {
         }
     }
 }
+
+test "creating and joining a party send the identity" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed } {
+        let opened: Option<nuvio.core.Core> = try nuvio.core.Core.for_tests(.Some("https://party.example.invalid"))
+        let .Some(core) = move opened else {
+            assert false
+            return
+        }
+        defer nuvio.core.Core.close(move core)
+        let identity = PartyIdentity { device_id: "d", display_name: "Ann", profile_index: .Some(1) }
+        let media = PartyMedia { type_: "movie", meta_id: "tt1", meta_type: "movie" }
+        provide { http.Client.Stub(party_stub("watch_party_create", 200u16, r#"{"member_id":"m"}"#)) } {
+            assert party_create(core, identity, media, .None) is .Ok(_)
+        }
+        provide { http.Client.Stub(party_stub("watch_party_join", 200u16, r#"{"error":"party_full"}"#)) } {
+            let .Ok(answer) = party_join(core, "ABC234", identity) else {
+                assert false
+                return
+            }
+            assert (answer.error ?? "") == "party_full"
+        }
+    }
+}

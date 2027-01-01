@@ -13,7 +13,7 @@ Evidence: `blood test engine/social` from `blood/` (native), all pass; `blood ch
 | controller_sound.rs, controller_sound_tests.rs | social/controller_sound.blood | shared 1 | done (uses core BoolSetting) |
 | appearance_bridge.rs, data_saver_bridge.rs, party_bridge.rs, mod.rs | - | 0 | not ported: see the bridge note below; most of the appearance bridge is account, home and watch state |
 | discord_presence_manager.rs, its tests | social/discord_activity.blood | 3 (Rust 6) | activity mapping only; the pipe to Discord, retry over it and following the setting are not ported |
-| party_api.rs | social/party_api.blood | 1 | done; stub server only |
+| party_api.rs | social/party_api.blood | 2 | done; stub server only |
 | party_channel.rs, party_repository.rs | - | 0 | not ported: the live channel (websocket) and the repository that runs it (party code rules are in party_sync.blood) |
 
 Notes

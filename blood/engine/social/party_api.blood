@@ -82,7 +82,7 @@ pub fn party_create(core: nuvio.core.Core, identity: PartyIdentity, media: Party
     p.raw("p_avatar_color", std.json.encode(identity.avatar_color))
     p.raw("p_media", std.json.encode(media))
     p.raw("p_playback", std.json.encode(playback))
-    party_call_with_profile(core, "watch_party_create", identity.profile_index, p)
+    party_call_with_profile(core, "watch_party_create", identity.profile_index, mut p)
 }
 
 pub fn party_join(core: nuvio.core.Core, code: str, identity: PartyIdentity) -> Result<PartySnapshot, str>
@@ -94,7 +94,7 @@ pub fn party_join(core: nuvio.core.Core, code: str, identity: PartyIdentity) -> 
     p.text("p_display_name", identity.display_name)
     p.raw("p_avatar_url", std.json.encode(identity.avatar_url))
     p.raw("p_avatar_color", std.json.encode(identity.avatar_color))
-    party_call_with_profile(core, "watch_party_join", identity.profile_index, p)
+    party_call_with_profile(core, "watch_party_join", identity.profile_index, mut p)
 }
 
 priv fn party_member_call(core: nuvio.core.Core, function: str, params: PartyParams) -> Result<PartySnapshot, str>
