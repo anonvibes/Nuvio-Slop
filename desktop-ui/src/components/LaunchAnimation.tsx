@@ -42,7 +42,8 @@ export function LaunchAnimation({ ready }: { ready: boolean }) {
       animation.addEventListener('complete', () => setFinished(true));
       animation.addEventListener('data_failed', () => setGone(true));
     }).catch(() => { if (active) setGone(true); });
-    const giveUp = window.setTimeout(() => setFinished(true), GIVE_UP_MS);
+    // A start that is stuck must show the screen underneath, not a frozen logo.
+    const giveUp = window.setTimeout(() => setGone(true), GIVE_UP_MS);
     return () => { active = false; window.clearTimeout(giveUp); player.current?.destroy(); player.current = null; };
   }, [gone]);
 
