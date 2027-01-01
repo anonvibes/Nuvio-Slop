@@ -71,8 +71,7 @@ pub struct MetaVideo {
     pub overview: Option<str>
     pub runtime: Option<i32>
     pub rating: Option<f64>
-    /// `Vec<StreamItem>` in Rust; kept as read until the streams area has the type.
-    pub streams: Vec<std.json.Value> = []
+    pub streams: Vec<nuvio.streams.StreamItem> = []
     pub imdb_id: Option<str>
     pub imdb_season: Option<i32>
     pub imdb_episode: Option<i32>

@@ -43,11 +43,11 @@ test "a preview writes the same json as the rust engine" {
 }
 
 test "meta details round trip" {
-    let d = std.json.decode<nuvio.content.MetaDetails>("{\"id\":\"tt1\",\"type\":\"series\",\"name\":\"S\",\"seasonPosters\":{\"2\":\"b\",\"10\":\"j\"},\"moreLikeThisSource\":\"SIMKL\",\"videos\":[{\"id\":\"v\",\"title\":\"E\",\"streams\":[{\"url\":\"u\"}]}]}")?
+    let d = std.json.decode<nuvio.content.MetaDetails>("{\"id\":\"tt1\",\"type\":\"series\",\"name\":\"S\",\"seasonPosters\":{\"2\":\"b\",\"10\":\"j\"},\"moreLikeThisSource\":\"SIMKL\",\"videos\":[{\"id\":\"v\",\"title\":\"E\",\"streams\":[{\"url\":\"u\",\"addonName\":\"a\",\"addonId\":\"b\"}]}]}")?
     let text = std.json.encode(d)
     assert text.contains("\"seasonPosters\":{\"2\":\"b\",\"10\":\"j\"}")
     assert text.contains("\"moreLikeThisSource\":\"SIMKL\"")
-    assert text.contains("\"streams\":[{\"url\":\"u\"}]")
+    assert d.videos[0].streams[0].url == .Some("u")
     let hero = HomeHeroMeta { details: .Some(d.clone()) }
     let item = MetaPreview { id: "tt1", type_: "series", name: "S", runtime: .Some("1h") }
     assert with_hero_meta(item, hero).runtime == .Some("1h")

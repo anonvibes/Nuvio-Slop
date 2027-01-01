@@ -1,0 +1,559 @@
+namespace nuvio.content
+
+// MetaDetailsParser.kt, HeroTrailerSelector.kt, RuntimeFormat.kt, SeriesSeasonSupport.kt: the parts that
+// need neither the clock nor stream parsing. See blood/status/content.md.
+
+pub const CINEMA_ONLY_WINDOW_MS: i64 = 10368000000
+pub const SPECIALS_SEASON_NUMBER: i32 = 0
+
+const I32_LAST: i32 = 2147483647
+
+// --- parsing helpers of MetaDetailsParser ---
+
+/// The meta object of an add-on answer, in any of the shapes add-ons send.
+pub fn extract_meta_object(root: std.json.Value) -> Option<std.json.Value> {
+    if json_object(root, "meta") is .Some(m) { return .Some(m.clone()) }
+    if json_object(root, "data") is .Some(data) {
+        if json_object(data, "meta") is .Some(m) { return .Some(m.clone()) }
+        if looks_like_meta(data) { return .Some(data.clone()) }
+    }
+    if looks_like_meta(root) { return .Some(root.clone()) }
+    .None
+}
+
+fn looks_like_meta(o: std.json.Value) -> bool {
+    json_string(o, "id").is_some() && json_string(o, "type").is_some() && json_string(o, "name").is_some()
+}
+
+fn split_csv(value: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in value.split(",") {
+        let t = uni_trim(part)
+        if !t.is_empty() { out.push(t.clone()) }
+    }
+    out
+}
+
+fn string_list_or_csv(obj: std.json.Value, name: str) -> Vec<str> {
+    let .Some(found) = obj.get_view(name) else { return [] }
+    if found.is_array() { return json_string_list(obj, name) }
+    match content(found) {
+        .Some(v) => split_csv(v),
+        .None => [],
+    }
+}
+
+pub fn meta_links(meta: std.json.Value) -> Vec<MetaLink> {
+    let out: Vec<MetaLink> = []
+    for link in json_array(meta, "links") {
+        if !link.is_object() { continue }
+        let .Some(name) = json_string(link, "name") else { continue }
+        let .Some(category) = json_string(link, "category") else { continue }
+        let .Some(url) = json_string(link, "url") else { continue }
+        out.push(MetaLink { name: name.clone(), category: category.clone(), url: url.clone() })
+    }
+    out
+}
+
+fn trimmed_field(obj: std.json.Value, name: str) -> Option<str> {
+    let .Some(v) = json_string(obj, name) else { return .None }
+    let t = uni_trim(v)
+    if t.is_empty() { return .None }
+    .Some(t.clone())
+}
+
+pub fn meta_age_rating(meta: std.json.Value) -> Option<str> {
+    let found = trimmed_field(meta, "ageRating")
+    if found.is_none() && json_object(meta, "app_extras") is .Some(extras) {
+        found = trimmed_field(extras, "certificationLocal")
+        if found.is_none() { found = trimmed_field(extras, "certification") }
+    }
+    let .Some(value) = found else { return .None }
+    let seen: Set<str> = []
+    let kept: Vec<str> = []
+    for part in split_certificates(value) {
+        let t = uni_trim(part)
+        if t.is_empty() { continue }
+        if seen.insert(t.upper()) { kept.push(t.clone()) }
+    }
+    .Some(std.text.join(kept, " / "))
+}
+
+/// Splits at every `/` that has white space on both sides (`\s+/\s+`).
+fn split_certificates(value: str) -> Vec<str> {
+    let text = scan_text(value)
+    let n = text.codes.len()
+    let out: Vec<str> = []
+    let done: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if text.codes[i] == 47 && i > done && text.space[i - 1] && i + 1 < n && text.space[i + 1] {
+            let start = i
+            while start > done && text.space[start - 1] {
+                start -= 1
+            }
+            out.push(value[text.at[done]..text.at[start]].clone())
+            let end = i + 1
+            while end < n && text.space[end] {
+                end += 1
+            }
+            done = end
+            i = end
+        } else {
+            i += 1
+        }
+    }
+    out.push(value[text.at[done]..value.len()].clone())
+    out
+}
+
+fn plain_person(name: str) -> MetaPerson {
+    MetaPerson { name: name.clone(), role: .None, photo: .None, tmdb_id: .None }
+}
+
+fn meta_people(extras: Option<std.json.Value>, name: str) -> Vec<MetaPerson> {
+    let out: Vec<MetaPerson> = []
+    let .Some(obj) = extras else { return out }
+    let .Some(found) = obj.get_view(name) else { return out }
+    if found.is_array() {
+        for element in json_array(obj, name) {
+            if element.is_object() {
+                let .Some(person) = trimmed_field(element, "name") else { continue }
+                out.push(MetaPerson {
+                    name: person.clone(),
+                    role: trimmed_field(element, "character"),
+                    photo: trimmed_field(element, "photo"),
+                    tmdb_id: .None,
+                })
+            } else {
+                let .Some(v) = content(element) else { continue }
+                let t = uni_trim(v)
+                if !t.is_empty() { out.push(plain_person(t)) }
+            }
+        }
+    } else if content(found) is .Some(v) {
+        for part in split_csv(v) {
+            out.push(plain_person(part))
+        }
+    }
+    out
+}
+
+fn is_one_of(value: str, choices: [str]) -> bool {
+    for c in choices {
+        if std.text.eq_ignore_ascii_case(value, c) { return true }
+    }
+    false
+}
+
+pub fn meta_cast(meta: std.json.Value, links: [MetaLink]) -> Vec<MetaPerson> {
+    let all = meta_people(json_object(meta, "app_extras"), "cast")
+    for name in string_list_or_csv(meta, "cast") {
+        all.push(plain_person(name))
+    }
+    let categories: Vec<str> = ["cast", "actor", "actors"]
+    for l in links {
+        if is_one_of(l.category, categories) { all.push(plain_person(l.name)) }
+    }
+
+    let merged: Vec<MetaPerson> = []
+    let index: Map<str, u64> = []
+    for p in all {
+        let name = uni_trim(p.name)
+        if name.is_empty() { continue }
+        let low = name.lower()
+        match index.lookup(low) {
+            .Some(i) => {
+                if merged[i].role.is_none() { merged[i].role = p.role.clone() }
+                if merged[i].photo.is_none() { merged[i].photo = p.photo.clone() }
+            },
+            .None => {
+                index.insert(low.clone(), merged.len())
+                let kept = p.clone()
+                kept.name = name.clone()
+                merged.push(kept.clone())
+            },
+        }
+    }
+    merged
+}
+
+/// Directors and writers: the plain field, then the extras, then the links of the given categories.
+pub fn meta_crew_names(meta: std.json.Value, links: [MetaLink], field: str, extras_key: str, categories: [str]) -> Vec<str> {
+    let all = string_list_or_csv(meta, field)
+    for p in meta_people(json_object(meta, "app_extras"), extras_key) {
+        all.push(p.name.clone())
+    }
+    for l in links {
+        if is_one_of(l.category, categories) { all.push(l.name.clone()) }
+    }
+    let seen: Set<str> = []
+    let out: Vec<str> = []
+    for v in all {
+        let t = uni_trim(v)
+        if !t.is_empty() && seen.insert(t.clone()) { out.push(t.clone()) }
+    }
+    out
+}
+
+/// A whole number sent as a number or as text; None for anything else.
+pub fn whole_number(obj: std.json.Value, name: str) -> Option<i32> {
+    let .Some(value) = obj.get_view(name) else { return .None }
+    let .Some(raw) = content(value) else { return .None }
+    let text = uni_trim(raw)
+    if value.is_str() {
+        let .Some(n) = parse_i32(text) else { return .None }
+        if n < 0 { return .None }
+        return .Some(n)
+    }
+    let parsed: Option<f64> = try std.num.parse_f64(text)
+    let .Some(f) = parsed else { return .None }
+    if !(f >= 0.0 && f <= 2147483647.0) { return .None }
+    let whole = f.to_i64()
+    if whole.to_f64() != f { return .None }
+    .Some(whole.to_i32())
+}
+
+priv struct SeasonPoster {
+    season: i32
+    poster: str
+}
+
+/// A `Map` filled in season order, as the Rust `BTreeMap` writes it.
+fn season_map(entries: [SeasonPoster]) -> Map<str, str> {
+    let latest: Map<i32, str> = []
+    let seasons: Vec<i32> = []
+    for e in entries {
+        if !latest.contains(e.season) { seasons.push(e.season) }
+        latest.insert(e.season, e.poster.clone())
+    }
+    seasons.sort()
+    let out: Map<str, str> = []
+    for s in seasons {
+        if latest.lookup(s) is .Some(p) { out.insert("$s", p.clone()) }
+    }
+    out
+}
+
+fn keyed_season_posters(extras: std.json.Value, name: str) -> Vec<SeasonPoster> {
+    let out: Vec<SeasonPoster> = []
+    let .Some(element) = extras.get_view(name) else { return out }
+    match element {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let .Some(season) = parse_i32(keys.get(i)) else { continue }
+                let .Some(raw) = content(values.get(i)) else { continue }
+                let poster = uni_trim(raw)
+                if !poster.is_empty() { out.push(SeasonPoster { season, poster: poster.clone() }) }
+            }
+        },
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .List { .. } => {},
+    }
+    out
+}
+
+pub fn meta_season_posters(meta: std.json.Value, videos: [MetaVideo]) -> Map<str, str> {
+    let none: Map<str, str> = []
+    let .Some(extras) = json_object(meta, "app_extras") else { return none }
+    let keyed = keyed_season_posters(extras, "seasonPosters")
+    if keyed.is_empty() { keyed = keyed_season_posters(extras, "seasonPosterByNumber") }
+    if !keyed.is_empty() { return season_map(keyed) }
+    let .Some(list) = extras.get_view("seasonPosters") else { return none }
+    if !list.is_array() { return none }
+    let posters = json_array(extras, "seasonPosters")
+    let seen: Set<i32> = []
+    let seasons: Vec<i32> = []
+    for v in videos {
+        if v.season is .Some(s) && s >= SPECIALS_SEASON_NUMBER && seen.insert(s) { seasons.push(s) }
+    }
+    seasons.sort()
+    let positive: Vec<i32> = []
+    for s in seasons {
+        if s > SPECIALS_SEASON_NUMBER { positive.push(s) }
+    }
+    let count = posters.len()
+    let first_is_null = count > 0 && posters[0].is_null()
+    let order: Vec<i32> = []
+    if seasons.len() == count {
+        order = seasons.clone()
+    } else if positive.len() == count {
+        order = positive.clone()
+    } else if !positive.is_empty() && count == positive.len() + 1 && first_is_null {
+        order.push(SPECIALS_SEASON_NUMBER)
+        for s in positive {
+            order.push(s)
+        }
+    } else {
+        for i in 0..count {
+            order.push(i.to_i64().to_i32() + 1)
+        }
+    }
+    let out: Vec<SeasonPoster> = []
+    for i in 0..count {
+        let .Some(raw) = content(posters[i]) else { continue }
+        let poster = uni_trim(raw)
+        if !poster.is_empty() { out.push(SeasonPoster { season: order[i], poster: poster.clone() }) }
+    }
+    season_map(out)
+}
+
+fn filled_field(obj: std.json.Value, name: str) -> Option<str> {
+    let .Some(v) = json_string(obj, name) else { return .None }
+    if is_blank(v) { return .None }
+    .Some(v.clone())
+}
+
+pub fn meta_trailers(meta: std.json.Value) -> Vec<MetaTrailer> {
+    let out: Vec<MetaTrailer> = []
+    for trailer in json_array(meta, "trailers") {
+        if !trailer.is_object() { continue }
+        let raw = json_string(trailer, "key")
+        if raw.is_none() { raw = json_string(trailer, "source") }
+        if raw.is_none() { raw = json_string(trailer, "ytId") }
+        if raw.is_none() { raw = json_string(trailer, "ytid") }
+        let .Some(found) = raw else { continue }
+        let key = uni_trim(found)
+        if key.is_empty() { continue }
+        let published_at = json_string(trailer, "published_at")
+        if published_at.is_none() { published_at = json_string(trailer, "publishedAt") }
+        let season_number = json_int(trailer, "seasonNumber")
+        if season_number.is_none() { season_number = json_int(trailer, "season_number") }
+        out.push(MetaTrailer {
+            id: filled_field(trailer, "id") ?? key.clone(),
+            key: key.clone(),
+            name: filled_field(trailer, "name") ?? "Trailer",
+            site: filled_field(trailer, "site") ?? "YouTube",
+            size: json_int(trailer, "size"),
+            type_: filled_field(trailer, "type") ?? "Trailer",
+            official: json_boolean(trailer, "official") ?? false,
+            published_at: published_at.clone(),
+            season_number,
+            display_name: filled_field(trailer, "displayName"),
+            iso6391: .None,
+        })
+    }
+    out
+}
+
+// --- trailers ---
+
+pub fn MetaTrailer.youtube_playback_url(t: MetaTrailer) -> str {
+    if t.key.starts_with("http://") || t.key.starts_with("https://") {
+        t.key.clone()
+    } else {
+        "https://www.youtube.com/watch?v=${t.key}"
+    }
+}
+
+fn is_playable_youtube(t: MetaTrailer) -> bool {
+    !is_blank(t.key) && std.text.eq_ignore_ascii_case(t.site, "YouTube")
+}
+
+fn hero_trailer_priority(t: MetaTrailer) -> i32 {
+    let base: i32 = if t.season_number.is_some() { 0 } else { 40 }
+    let kind: i32 = if std.text.eq_ignore_ascii_case(t.type_, "Trailer") { 20 } else { 0 }
+    let official: i32 = if t.official { 10 } else { 0 }
+    base + kind + official
+}
+
+/// 3: "Official Trailer", 2: "Trailer", 1: unremarkable, 0: special cut/promo.
+fn trailer_name_rank(t: MetaTrailer) -> i32 {
+    let not_trailers: Vec<str> = [
+        "first look", "comic-con", "comic con", "teaser", "remix", "soundtrack", "tv spot", "sneak peek", "featurette",
+        "behind the scenes", "clip", "promo", "announcement", "recap", "reaction", "imax", "blitz", "dolby", "4dx",
+        "screenx", "fan event", "interview", "music video",
+    ]
+    let shown: str = match t.display_name {
+        .Some(d) => d.clone(),
+        .None => t.name.clone(),
+    }
+    let label = shown.lower()
+    for m in not_trailers {
+        if label.contains(m) { return 0 }
+    }
+    if label.contains("official trailer") {
+        3
+    } else if label.contains("trailer") {
+        2
+    } else {
+        1
+    }
+}
+
+/// True when `a` goes before `b`: oldest first, undated last, then by name.
+pub fn original_trailer_before(a: MetaTrailer, b: MetaTrailer) -> bool {
+    let published_a: str = a.published_at.clone() ?? ""
+    let published_b: str = b.published_at.clone() ?? ""
+    let undated_a = is_blank(published_a)
+    let undated_b = is_blank(published_b)
+    if undated_a != undated_b { return undated_b }
+    if published_a != published_b { return published_a < published_b }
+    a.name < b.name
+}
+
+fn trailer_better(a: MetaTrailer, b: MetaTrailer) -> bool {
+    let pa = hero_trailer_priority(a)
+    let pb = hero_trailer_priority(b)
+    if pa != pb { return pa > pb }
+    let ra = trailer_name_rank(a)
+    let rb = trailer_name_rank(b)
+    if ra != rb { return ra > rb }
+    original_trailer_before(a, b)
+}
+
+/// The earliest-published trailer wins a tie.
+pub fn select_original_trailer(trailers: [MetaTrailer]) -> Option<MetaTrailer> {
+    let seen: Set<str> = []
+    let best: Option<MetaTrailer> = .None
+    for t in trailers {
+        if !is_playable_youtube(t) || !seen.insert(t.key.clone()) { continue }
+        let wins = match best {
+            .Some(b) => trailer_better(t, b),
+            .None => true,
+        }
+        if wins { best = .Some(t.clone()) }
+    }
+    best
+}
+
+// --- episodes ---
+
+pub fn season_sort_key(season_number: Option<i32>) -> i32 {
+    if season_number is .Some(s) && s > SPECIALS_SEASON_NUMBER { return s }
+    I32_LAST
+}
+
+/// True when `a` is watched before `b` (specials last).
+pub fn meta_video_before(a: MetaVideo, b: MetaVideo) -> bool {
+    let sa = season_sort_key(a.season)
+    let sb = season_sort_key(b.season)
+    if sa != sb { return sa < sb }
+    let ea: i32 = a.episode ?? I32_LAST
+    let eb: i32 = b.episode ?? I32_LAST
+    if ea != eb { return ea < eb }
+    let ra: str = a.released.clone() ?? ""
+    let rb: str = b.released.clone() ?? ""
+    if ra != rb { return ra < rb }
+    a.title < b.title
+}
+
+pub struct NumberedEpisode {
+    pub index: u64
+    pub video: MetaVideo
+}
+
+/// Numbered episodes in viewing order (specials last), each with its position in the original list.
+pub fn numbered_episodes_in_viewing_order(videos: [MetaVideo]) -> Vec<NumberedEpisode> {
+    let out: Vec<NumberedEpisode> = []
+    for i in 0..videos.len() {
+        if videos[i].season.is_none() && videos[i].episode.is_none() { continue }
+        out.push(NumberedEpisode { index: i, video: videos[i].clone() })
+        // Insertion keeps equal episodes in their first order.
+        let at = out.len() - 1
+        while at > 0 && meta_video_before(out[at].video, out[at - 1].video) {
+            let moved = out[at].clone()
+            out[at] = out[at - 1].clone()
+            out[at - 1] = moved.clone()
+            at -= 1
+        }
+    }
+    out
+}
+
+pub fn MetaDetails.sorted_playable_episodes(m: MetaDetails) -> Vec<MetaVideo> {
+    let out: Vec<MetaVideo> = []
+    for e in numbered_episodes_in_viewing_order(m.videos) {
+        out.push(e.video.clone())
+    }
+    out
+}
+
+// --- runtime text ---
+
+/// A text as code points, which of them are white space, and where each starts.
+priv struct ScanText {
+    codes: Vec<u32> = []
+    space: Vec<bool> = []
+    at: Vec<u64> = []
+}
+
+fn scan_text(value: str) -> ScanText {
+    let t = ScanText {}
+    let at: u64 = 0
+    for c in value.chars() {
+        let u: u32 = c
+        t.codes.push(u)
+        t.space.push(std.text.is_whitespace(c))
+        t.at.push(at)
+        at += if u < 128 { 1 } else if u < 2048 { 2 } else if u < 65536 { 3 } else { 4 }
+    }
+    t.at.push(at)
+    t
+}
+
+fn is_digit_code(c: u32) -> bool { c >= 48 && c <= 57 }
+
+fn skip_space(t: ScanText, from: u64) -> u64 {
+    let i = from
+    while i < t.codes.len() && t.space[i] {
+        i += 1
+    }
+    i
+}
+
+fn skip_digits(t: ScanText, from: u64) -> u64 {
+    let i = from
+    while i < t.codes.len() && is_digit_code(t.codes[i]) {
+        i += 1
+    }
+    i
+}
+
+/// The number before the first unit letter: `([0-9]+)\s*h` with either case.
+fn number_before(value: str, t: ScanText, lower: u32) -> Option<i32> {
+    let i: u64 = 0
+    while i < t.codes.len() {
+        if !is_digit_code(t.codes[i]) {
+            i += 1
+            continue
+        }
+        let end = skip_digits(t, i)
+        let next = skip_space(t, end)
+        if next < t.codes.len() && (t.codes[next] == lower || t.codes[next] == lower - 32) {
+            return parse_i32(value[t.at[i]..t.at[end]])
+        }
+        i = end
+    }
+    .None
+}
+
+pub fn parse_runtime_minutes(raw_runtime: Option<str>) -> Option<i32> {
+    let .Some(raw) = raw_runtime else { return .None }
+    let value = uni_trim(raw)
+    if value.is_empty() { return .None }
+    let t = scan_text(value)
+    let n = t.codes.len()
+
+    // "1:30"
+    let hours_end = skip_digits(t, 0)
+    let colon = skip_space(t, hours_end)
+    if hours_end > 0 && colon < n && t.codes[colon] == 58 {
+        let from = skip_space(t, colon + 1)
+        let end = skip_digits(t, from)
+        if end == n && end > from && end - from <= 2 {
+            let .Some(h) = parse_i32(value[0..t.at[hours_end]]) else { return .None }
+            let .Some(m) = parse_i32(value[t.at[from]..t.at[end]]) else { return .None }
+            return .Some(h.wrapping_mul(60).wrapping_add(m))
+        }
+    }
+
+    let hours = number_before(value, t, 104)
+    let minutes = number_before(value, t, 109)
+    if hours.is_some() || minutes.is_some() {
+        let h: i32 = hours ?? 0
+        let m: i32 = minutes ?? 0
+        return .Some(h.wrapping_mul(60).wrapping_add(m))
+    }
+    if skip_digits(t, 0) == n { return parse_i32(value) }
+    .None
+}

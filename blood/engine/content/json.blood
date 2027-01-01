@@ -120,7 +120,7 @@ pub fn json_array(obj: std.json.Value, name: str) -> Vec<std.json.Value> {
 pub fn json_object(obj: std.json.Value, name: str) -> Option<std.json.Value> {
     let .Some(found) = obj.get_view(name) else { return .None }
     if !found.is_object() { return .None }
-    .Some(found.clone())
+    .Some(found.to_owned())
 }
 
 pub fn json_string_list(obj: std.json.Value, name: str) -> Vec<str> {

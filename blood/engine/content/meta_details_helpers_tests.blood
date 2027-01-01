@@ -1,0 +1,80 @@
+namespace nuvio.content
+
+// Parts of Kotlin `MetaDetailsParserTest`, on the helpers the parser is built from.
+
+fn json_of(text: str) -> std.json.Value {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(text)
+    parsed ?? std.json.Value.Null
+}
+
+test "episode runtimes become minutes" {
+    let good: Vec<str> = ["45", " 45 min ", "45 minutes", "2h 5m", "1 hr 30 min", "1 hour 30 minutes", "2 HOURS", "1:30"]
+    let minutes: Vec<i32> = [45, 45, 45, 125, 90, 90, 120, 90]
+    for i in 0..good.len() {
+        assert parse_runtime_minutes(.Some(good[i].clone())) == .Some(minutes[i])
+    }
+    let bad: Vec<str> = ["", " ", "unknown", "1:234", "true"]
+    for i in 0..bad.len() {
+        assert parse_runtime_minutes(.Some(bad[i].clone())).is_none()
+    }
+    assert parse_runtime_minutes(.None).is_none()
+}
+
+test "certifications are deduplicated and fall back" {
+    assert meta_age_rating(json_of("{\"ageRating\":\"PG / PG / PG\"}")) == .Some("PG")
+    assert meta_age_rating(json_of("{\"ageRating\":\"PG / pg / PG-13 / PG / PG-13\"}")) == .Some("PG / PG-13")
+    assert meta_age_rating(json_of("{\"ageRating\":\"N/A\"}")) == .Some("N/A")
+    assert meta_age_rating(json_of("{\"app_extras\":{\"certificationLocal\":\" 16 \",\"certification\":\"TV-MA\"}}")) == .Some("16")
+    assert meta_age_rating(json_of("{\"app_extras\":{\"certificationLocal\":\" \",\"certification\":\"PG-13\"}}")) == .Some("PG-13")
+}
+
+fn posters_for(list: str, seasons: [i32]) -> str {
+    let videos: Vec<MetaVideo> = []
+    for i in 0..seasons.len() {
+        videos.push(MetaVideo { id: "v$i", title: "Episode", released: .None, thumbnail: .None, season_poster: .None, season: .Some(seasons[i]), episode: .None, overview: .None, runtime: .None, rating: .None, imdb_id: .None, imdb_season: .None, imdb_episode: .None })
+    }
+    let map = meta_season_posters(json_of("{\"app_extras\":{\"seasonPosters\":$list}}"), videos)
+    std.json.encode(map)
+}
+
+test "season posters are read by the episode seasons" {
+    let none: Vec<i32> = []
+    assert posters_for("[\"a\",null,\"c\"]", none) == "{\"1\":\"a\",\"3\":\"c\"}"
+    assert posters_for("[\"s\",\"a\"]", [0, 1]) == "{\"0\":\"s\",\"1\":\"a\"}"
+    assert posters_for("[\"a\"]", [0, 1]) == "{\"1\":\"a\"}"
+    assert posters_for("[null,\"a\",\"b\",\"c\"]", [1, 2, 3]) == "{\"1\":\"a\",\"2\":\"b\",\"3\":\"c\"}"
+    assert posters_for("[null,\"b\"]", none) == "{\"2\":\"b\"}"
+    assert posters_for("[\"a\",\"c\"]", [3, 1, 3]) == "{\"1\":\"a\",\"3\":\"c\"}"
+    assert posters_for("{\"10\":\"j\",\"2\":\"b\"}", none) == "{\"2\":\"b\",\"10\":\"j\"}"
+}
+
+test "cast is merged and crew deduplicated" {
+    let meta = json_of("{\"app_extras\":{\"cast\":[{\"name\":\" Ann \",\"character\":\"X\"},\"Bob\"]},\"cast\":\"ann, Cy\",\"director\":[\"D\",\"D\"],\"links\":[{\"name\":\"E\",\"category\":\"Director\",\"url\":\"u\"}]}")
+    let links = meta_links(meta)
+    let cast = meta_cast(meta, links)
+    assert cast.len() == 3
+    assert cast[0].name == "Ann"
+    assert cast[0].role == .Some("X")
+    let categories: Vec<str> = ["director", "directors"]
+    let crew = meta_crew_names(meta, links, "director", "directors", categories)
+    assert std.text.join(crew, ",") == "D,E"
+}
+
+test "the meta object is found in every shape" {
+    assert extract_meta_object(json_of("{\"meta\":null}")).is_none()
+    assert extract_meta_object(json_of("{\"data\":{\"meta\":{\"a\":1}}}")).is_some()
+    assert extract_meta_object(json_of("{\"id\":\"mal:1\",\"type\":\"series\",\"name\":\"N\"}")).is_some()
+    assert whole_number(json_of("{\"a\":\"2\"}"), "a") == .Some(2)
+    assert whole_number(json_of("{\"a\":2.5}"), "a").is_none()
+    assert whole_number(json_of("{\"a\":-1}"), "a").is_none()
+}
+
+test "trailers are read and the original one chosen" {
+    let found = meta_trailers(json_of("{\"trailers\":[{\"source\":\" abc \"},{\"key\":\"def\",\"name\":\"Official Trailer\",\"publishedAt\":\"2020\",\"official\":true},{\"key\":\"old\",\"name\":\"Official Trailer\",\"published_at\":\"2019\",\"official\":true},{\"key\":\"t\",\"name\":\"Teaser\",\"official\":true},{}]}"))
+    assert found.len() == 4
+    assert found[0].id == "abc"
+    let chosen = select_original_trailer(found)
+    let .Some(best) = chosen else { return }
+    assert best.key == "old"
+    assert best.youtube_playback_url() == "https://www.youtube.com/watch?v=old"
+}
