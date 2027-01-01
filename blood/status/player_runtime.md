@@ -29,11 +29,18 @@ Nothing here has driven a real player or been run against a real service.
 `streams.load` registers every listed stream with the player, so `playback.start` accepts its id. A Kids
 profile is also checked in `playback.start`. Playing a media-server stream is not ported yet.
 
+## Watch party and presence
+
+`session_party_host.blood` runs the sync rules against the player, gates play, seek, speed and next episode,
+handles the panel's party events, and reports what plays for Discord. One test plays a guest over the fake
+player (2027-01-02); hosting and episode changes inside the player have no end-to-end test.
+
 ## Left out
 
 - media-server playback, in-app YouTube, plugin scrapers, downloads playback;
 - external player launch and opening web links (`open_url` answers false, so the start reports a failure);
-- watch party, presence, scrobbling and add-on player events;
+- scrobbling and add-on player events;
+- copying the party invite (there is no clipboard here; the party code is shown instead);
 - stream badges and debrid presentation in the panels, Data Saver in auto-play;
 - resume prompt, subtitle auto sync, theme colours, seek previews;
 - watched marks and blur in the episodes panel, stream info panel and the submit-intro send;
@@ -41,5 +48,5 @@ profile is also checked in `playback.start`. Playing a media-server stream is no
 
 ## Rust tests not ported
 
-Refused seek in a party, the media server's plain-words failure. Lookups running beside a live session
+The media server's plain-words failure. Lookups running beside a live session
 (next episode, fallback, subtitles) have no end-to-end test; only start, stop, progress and start failures do.
