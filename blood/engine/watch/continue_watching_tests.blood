@@ -1,0 +1,79 @@
+namespace nuvio.watch
+
+const SAVED_PREFERENCES: str = r#"{"isVisible":false,"style":"Poster","upNextFromFurthestEpisode":false,"use_episode_thumbnails_in_cw":false,"show_unaired_next_up":false,"blur_continue_watching_next_up":true,"dismissedNextUpKeys":["tt1|old"," tt2 "],"showResumePromptOnLaunch":false,"sort_mode":"STREAMING_STYLE","click_action":"DETAILS"}"#
+
+test "enrichment storage keys are scoped by profile and source" {
+    let simkl = continue_watching_enrichment_storage_key(2, .Simkl)
+    let nuvio_key = continue_watching_enrichment_storage_key(2, .NuvioSync)
+    assert simkl == "cw_enrichment_cache_simkl_2"
+    assert nuvio_key == "cw_enrichment_cache_nuvio_sync_2"
+    assert legacy_enrichment_storage_key(2) == "cw_enrichment_cache_2"
+}
+
+test "saved preferences load and keep their names" {
+    let loaded = parse_preferences(SAVED_PREFERENCES)
+    assert loaded == ContinueWatchingPreferencesUiState {
+        is_visible: false,
+        style: .Poster,
+        up_next_from_furthest_episode: false,
+        use_episode_thumbnails: false,
+        show_unaired_next_up: false,
+        blur_next_up: true,
+        dismissed_next_up_keys: ["tt1", "tt2"],
+        show_resume_prompt_on_launch: false,
+        sort_mode: .STREAMING_STYLE,
+        click_action: .DETAILS,
+    }
+    let expected = SAVED_PREFERENCES.replace("tt1|old", "tt1").replace(" tt2 ", "tt2")
+    assert std.json.encode(loaded) == expected
+    assert parse_preferences("{}") == ContinueWatchingPreferencesUiState {}
+    assert parse_preferences("not json") == ContinueWatchingPreferencesUiState {}
+}
+
+test "release alerts last sixty days after an episode that came out later" {
+    let day: i64 = 86400000
+    assert calculate_release_alert_state(0, .Some(1), .Some(2), .Some(day), 2 * day)
+        == ReleaseAlertState { is_release_alert: true, is_new_season_release: true }
+    assert calculate_release_alert_state(0, .Some(1), .Some(1), .Some(day), 2 * day)
+        == ReleaseAlertState { is_release_alert: true }
+    assert calculate_release_alert_state(0, .None, .None, .Some(day), 61 * day) == ReleaseAlertState {}
+    assert calculate_release_alert_state(2 * day, .None, .None, .Some(day), 3 * day) == ReleaseAlertState {}
+    assert calculate_release_alert_state(0, .None, .None, .None, day) == ReleaseAlertState {}
+}
+
+test "preferences, the resume prompt and the enrichment cache survive a restart" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let first = nuvio.core.Storage.at("/watch/data", "/watch/cache")?
+        let repo = ContinueWatchingPreferencesRepository.new()
+        repo.add_dismissed_next_up_key(first, 2, " tt9|x ")
+        repo.add_dismissed_next_up_key(first, 2, "tt1")
+        repo.set_visible(first, 2, false)
+        mark_player_entered(first, "tt1:1:2")
+        first.put_string("nuvio_continue_watching_enrichment",
+            "continue_watching_enrichment_cw_enrichment_cache_simkl_2_2",
+            .Some(r#"{"nextUp":[{"contentId":"tt1","contentType":"series","name":"Show","videoId":"tt1:1:3","lastWatched":1,"sortTimestamp":2}]}"#))
+        ContinueWatchingPreferencesRepository.close(move repo)
+        nuvio.core.Storage.close(move first)
+
+        let storage = nuvio.core.Storage.at("/watch/data", "/watch/cache")?
+        let reloaded = ContinueWatchingPreferencesRepository.new()
+        reloaded.ensure_loaded(storage, 2)
+        assert reloaded.ui_state().dismissed_next_up_keys == ["tt1", "tt9"]
+        assert !reloaded.ui_state().is_visible
+        reloaded.remove_dismissed_next_up_keys_for_content(storage, 2, "tt9")
+        assert reloaded.ui_state().dismissed_next_up_keys == ["tt1"]
+        assert take_resume_video_id(storage) == .Some("tt1:1:2")
+        assert take_resume_video_id(storage) == .None
+
+        let cache = ContinueWatchingEnrichmentCache.new()
+        let items = cache.next_up_snapshot(storage, 2, .Simkl, 2)
+        assert items.len() == 1
+        assert items[0].has_aired
+        cache.invalidate(storage, 2, .Simkl, 2)
+        assert cache.next_up_snapshot(storage, 2, .Simkl, 2).is_empty()
+
+        ContinueWatchingEnrichmentCache.close(move cache)
+        ContinueWatchingPreferencesRepository.close(move reloaded)
+        nuvio.core.Storage.close(move storage)
+    }
+}

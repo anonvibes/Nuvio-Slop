@@ -1,0 +1,32 @@
+namespace nuvio.library
+
+test "saved download rules are upgraded on load" {
+    let sd = parse_filter_config(r#"{"maxResolution":"SD"}"#)
+    assert sd is .Some(c) && c.max_resolution == .HD_720
+    assert parse_filter_config("not json").is_none()
+}
+
+test "download rules are clamped, saved per profile and reloaded" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let first = nuvio.core.Storage.at("/library/data", "/library/cache")?
+        let repo = download_filter_settings_repository()
+        repo.set_max_bitrate_kbps(first, 1, 50)
+        repo.set_tier_bitrate_kbps(first, 1, .UHD_4K, 999999)
+        repo.set_source_allowed(first, 1, .REMUX, true)
+        FilterConfigStore.close(move repo)
+        nuvio.core.Storage.close(move first)
+
+        let storage = nuvio.core.Storage.at("/library/data", "/library/cache")?
+        let reloaded = download_filter_settings_repository()
+        let config = reloaded.snapshot(storage, 1)
+        assert config.max_bitrate_kbps == 1000
+        assert config.data_use == .CUSTOM
+        assert config.bitrate_overrides_kbps.UHD_4K == .Some(60000)
+        assert config.allowed_sources == [.REMUX, .WEBDL, .WEBRIP]
+        reloaded.on_profile_changed(storage, 2)
+        assert reloaded.snapshot(storage, 2) == DownloadFilterConfig {}
+
+        FilterConfigStore.close(move reloaded)
+        nuvio.core.Storage.close(move storage)
+    }
+}

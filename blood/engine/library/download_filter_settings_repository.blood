@@ -1,0 +1,200 @@
+namespace nuvio.library
+
+// Port of engine-rs/src/library/download_filter_settings_repository.rs. The account area owns
+// profiles, so every call says which profile is active.
+
+priv const FILTER_STORE: str = "nuvio_download_filter_settings"
+priv const FILTER_KEY: str = "download_filter_config"
+priv const MIN_TIER_BITRATE_KBPS: i32 = 500
+priv const MAX_TIER_BITRATE_KBPS: i32 = 60000
+
+pub fn parse_filter_config(payload: str) -> Option<DownloadFilterConfig> {
+    let decoded: Option<DownloadFilterConfig> = try std.json.decode<DownloadFilterConfig>(payload)
+    let .Some(config) = decoded else {
+        return .None
+    }
+    // 480p is no longer offered as a maximum, so a saved one moves up to 720p.
+    if config.max_resolution == .SD {
+        config.max_resolution = .HD_720
+    }
+    // High went from 1.4x to 2x: limits saved at the old High move up to the new one.
+    let saved = config.clone()
+    if is_legacy_high(config.data_use, { t => saved.tier_bitrate_kbps(t) }, { t => default_tier_bitrate_kbps(t) }) {
+        config = config.with_data_use(.HIGH)
+    }
+    .Some(config)
+}
+
+priv struct LoadedFilter {
+    has_loaded: bool = false,
+    config: DownloadFilterConfig = DownloadFilterConfig {},
+}
+
+// One saved set of download rules. Other areas may keep their own set under another store.
+pub struct FilterConfigStore {
+    priv store_name: str,
+    priv key_base: str,
+    pub min_max_size_bytes: i64,
+    priv state: std.sync.Mutex<LoadedFilter>,
+}
+
+pub fn FilterConfigStore.new(store_name: str, key_base: str, min_max_size_bytes: i64) -> FilterConfigStore {
+    FilterConfigStore {
+        store_name: store_name.clone(),
+        key_base: key_base.clone(),
+        min_max_size_bytes,
+        state: std.sync.Mutex.new(LoadedFilter {}),
+    }
+}
+
+// The download filter repository.
+pub fn download_filter_settings_repository() -> FilterConfigStore {
+    FilterConfigStore.new(FILTER_STORE, FILTER_KEY, MIN_MAX_SIZE_BYTES)
+}
+
+// The store holds a lock, so it must be closed once.
+pub fn FilterConfigStore.close(move r: FilterConfigStore) {
+    let FilterConfigStore { store_name: _, key_base: _, min_max_size_bytes: _, state } = move r
+    let _ = std.sync.Mutex.into_inner(move state)
+}
+
+priv fn FilterConfigStore.current(r: FilterConfigStore) -> DownloadFilterConfig {
+    r.state.with { mut s => s.config.clone() }
+}
+
+priv fn FilterConfigStore.keep(r: FilterConfigStore, config: DownloadFilterConfig) {
+    r.state.with { mut s => {
+        s.has_loaded = true
+        s.config = config.clone()
+    } }
+}
+
+pub fn FilterConfigStore.ensure_loaded(r: FilterConfigStore, storage: nuvio.core.Storage, profile_id: i32) needs { std.sys.Fs } {
+    let loaded: bool = r.state.with { mut s => s.has_loaded }
+    if !loaded {
+        r.on_profile_changed(storage, profile_id)
+    }
+}
+
+pub fn FilterConfigStore.on_profile_changed(r: FilterConfigStore, storage: nuvio.core.Storage, profile_id: i32) needs { std.sys.Fs } {
+    let stored = storage.get_string(r.store_name, nuvio.core.profile_key(r.key_base, profile_id)) ?? ""
+    let config = if nuvio.content.uni_trim(stored).is_empty() {
+        DownloadFilterConfig {}
+    } else {
+        parse_filter_config(stored) ?? DownloadFilterConfig {}
+    }
+    r.keep(config)
+}
+
+pub fn FilterConfigStore.clear_local_state(r: FilterConfigStore) {
+    r.state.with { mut s => {
+        s.has_loaded = false
+        s.config = DownloadFilterConfig {}
+    } }
+}
+
+pub fn FilterConfigStore.snapshot(r: FilterConfigStore, storage: nuvio.core.Storage, profile_id: i32) -> DownloadFilterConfig needs { std.sys.Fs } {
+    r.ensure_loaded(storage, profile_id)
+    r.current()
+}
+
+// Keeps and saves `next` when it differs from what is loaded.
+priv fn FilterConfigStore.commit(r: FilterConfigStore, storage: nuvio.core.Storage, profile_id: i32, next: DownloadFilterConfig) needs { std.sys.Fs, std.sys.Clock } {
+    if r.current() == next {
+        return
+    }
+    r.keep(next)
+    storage.put_string(r.store_name, nuvio.core.profile_key(r.key_base, profile_id), .Some(std.json.encode(next.clone())))
+}
+
+pub fn FilterConfigStore.set_max_resolution(r: FilterConfigStore, storage: nuvio.core.Storage, profile_id: i32, tier: StreamResolutionTier) needs { std.sys.Fs, std.sys.Clock } {
+    let next = r.snapshot(storage, profile_id)
+    next.max_resolution = tier
+    r.commit(storage, profile_id, next)
+}
+
+pub fn FilterConfigStore.set_source_allowed(r: FilterConfigStore, storage: nuvio.core.Storage, profile_id: i32, source: StreamSourceType, allowed: bool) needs { std.sys.Fs, std.sys.Clock } {
+    let next = r.snapshot(storage, profile_id)
+    // The saved list stays in the type's own order.
+    let order: Vec<StreamSourceType> = [.REMUX, .BLURAY, .WEBDL, .WEBRIP, .HDTV, .DVD, .CAM, .UNKNOWN]
+    let kept: Vec<StreamSourceType> = []
+    for s in order {
+        let present = if s == source { allowed } else { next.allowed_sources.contains(s) }
+        if present {
+            kept.push(s)
+        }
+    }
+    let had = next.allowed_sources.contains(source)
+    if had == allowed {
+        return
+    }
+    next.allowed_sources = kept
+    r.commit(storage, profile_id, next)
+}
+
+pub fn FilterConfigStore.set_max_size_bytes(r: FilterConfigStore, storage: nuvio.core.Storage, profile_id: i32, bytes: i64) needs { std.sys.Fs, std.sys.Clock } {
+    let next = r.snapshot(storage, profile_id)
+    next.max_size_bytes = std.num.min(std.num.max(bytes, r.min_max_size_bytes), MAX_MAX_SIZE_BYTES)
+    r.commit(storage, profile_id, next)
+}
+
+pub fn FilterConfigStore.set_show_unknown_size_streams(r: FilterConfigStore, storage: nuvio.core.Storage, profile_id: i32, enabled: bool) needs { std.sys.Fs, std.sys.Clock } {
+    let next = r.snapshot(storage, profile_id)
+    next.show_unknown_size_streams = enabled
+    r.commit(storage, profile_id, next)
+}
+
+pub fn FilterConfigStore.set_bitrate_limit_enabled(r: FilterConfigStore, storage: nuvio.core.Storage, profile_id: i32, enabled: bool) needs { std.sys.Fs, std.sys.Clock } {
+    let next = r.snapshot(storage, profile_id)
+    next.bitrate_limit_enabled = enabled
+    r.commit(storage, profile_id, next)
+}
+
+pub fn FilterConfigStore.set_scale_bitrate_by_codec(r: FilterConfigStore, storage: nuvio.core.Storage, profile_id: i32, enabled: bool) needs { std.sys.Fs, std.sys.Clock } {
+    let next = r.snapshot(storage, profile_id)
+    next.scale_bitrate_by_codec = enabled
+    r.commit(storage, profile_id, next)
+}
+
+pub fn FilterConfigStore.set_max_bitrate_kbps(r: FilterConfigStore, storage: nuvio.core.Storage, profile_id: i32, kbps: i32) needs { std.sys.Fs, std.sys.Clock } {
+    let next = r.snapshot(storage, profile_id)
+    let clamped = std.num.min(std.num.max(kbps, MIN_MAX_BITRATE_KBPS), MAX_MAX_BITRATE_KBPS)
+    if next.max_bitrate_kbps == clamped {
+        return
+    }
+    next.max_bitrate_kbps = clamped
+    next.data_use = .CUSTOM
+    r.commit(storage, profile_id, next)
+}
+
+// Sets one resolution's bitrate limit; 1080p is `set_max_bitrate_kbps`, the others scale from it until set.
+pub fn FilterConfigStore.set_tier_bitrate_kbps(r: FilterConfigStore, storage: nuvio.core.Storage, profile_id: i32, tier: StreamResolutionTier, kbps: i32) needs { std.sys.Fs, std.sys.Clock } {
+    if tier == .FHD_1080 || tier == .UNKNOWN {
+        r.set_max_bitrate_kbps(storage, profile_id, kbps)
+        return
+    }
+    let next = r.snapshot(storage, profile_id)
+    let clamped = std.num.min(std.num.max(kbps, MIN_TIER_BITRATE_KBPS), MAX_TIER_BITRATE_KBPS)
+    if next.tier_bitrate_kbps(tier) == clamped {
+        return
+    }
+    let overrides = next.bitrate_overrides_kbps.clone()
+    match tier {
+        .SD => { overrides.SD = .Some(clamped) }
+        .HD_720 => { overrides.HD_720 = .Some(clamped) }
+        _ => { overrides.UHD_4K = .Some(clamped) }
+    }
+    next.bitrate_overrides_kbps = overrides
+    next.data_use = .CUSTOM
+    r.commit(storage, profile_id, next)
+}
+
+pub fn FilterConfigStore.set_data_use(r: FilterConfigStore, storage: nuvio.core.Storage, profile_id: i32, preset: DataUsePreset) needs { std.sys.Fs, std.sys.Clock } {
+    let current = r.snapshot(storage, profile_id)
+    r.commit(storage, profile_id, current.with_data_use(preset))
+}
+
+pub fn FilterConfigStore.reset_to_defaults(r: FilterConfigStore, storage: nuvio.core.Storage, profile_id: i32) needs { std.sys.Fs, std.sys.Clock } {
+    r.ensure_loaded(storage, profile_id)
+    r.commit(storage, profile_id, DownloadFilterConfig {})
+}

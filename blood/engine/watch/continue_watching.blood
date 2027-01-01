@@ -1,0 +1,426 @@
+namespace nuvio.watch
+
+// Port of engine-rs/src/watch/continue_watching.rs: the preferences, the resume prompt's saved
+// state, the enrichment cache, release alerts and today's date. The account area owns profiles, so
+// every call says which profile is active.
+
+priv const PREFERENCES_STORE: str = "nuvio_continue_watching_preferences"
+
+fn substring_before_pipe(value: str) -> str {
+    let parts = value.split("|")
+    parts[0].clone()
+}
+
+fn normalize_dismissed_next_up_keys(keys: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in keys {
+        let key = substring_before_pipe(nuvio.content.uni_trim(k))
+        if !nuvio.content.uni_trim(key).is_empty() {
+            out.push(move key)
+        }
+    }
+    sorted_unique(out)
+}
+
+// Unreadable saved data falls back to the defaults.
+pub fn parse_preferences(payload: str) -> ContinueWatchingPreferencesUiState {
+    let decoded: Option<ContinueWatchingPreferencesUiState> = try std.json.decode<ContinueWatchingPreferencesUiState>(payload)
+    let .Some(state) = decoded else {
+        return ContinueWatchingPreferencesUiState {}
+    }
+    state.dismissed_next_up_keys = normalize_dismissed_next_up_keys(state.dismissed_next_up_keys)
+    state
+}
+
+struct LoadedPreferences {
+    has_loaded: bool = false,
+    ui_state: ContinueWatchingPreferencesUiState = ContinueWatchingPreferencesUiState {},
+}
+
+pub struct ContinueWatchingPreferencesRepository {
+    priv state: std.sync.Mutex<LoadedPreferences>,
+}
+
+pub fn ContinueWatchingPreferencesRepository.new() -> ContinueWatchingPreferencesRepository {
+    ContinueWatchingPreferencesRepository { state: std.sync.Mutex.new(LoadedPreferences {}) }
+}
+
+// The repository holds a lock, so it must be closed once.
+pub fn ContinueWatchingPreferencesRepository.close(move r: ContinueWatchingPreferencesRepository) {
+    let ContinueWatchingPreferencesRepository { state } = move r
+    let _ = std.sync.Mutex.into_inner(move state)
+}
+
+pub fn ContinueWatchingPreferencesRepository.ui_state(r: ContinueWatchingPreferencesRepository) -> ContinueWatchingPreferencesUiState {
+    r.state.with { mut s => s.ui_state.clone() }
+}
+
+priv fn preferences_key(profile_id: i32) -> str {
+    nuvio.core.profile_key("continue_watching_preferences", profile_id)
+}
+
+pub fn ContinueWatchingPreferencesRepository.ensure_loaded(r: ContinueWatchingPreferencesRepository, storage: nuvio.core.Storage, profile_id: i32) needs { std.sys.Fs } {
+    let loaded: bool = r.state.with { mut s => s.has_loaded }
+    if !loaded {
+        r.on_profile_changed(storage, profile_id)
+    }
+}
+
+pub fn ContinueWatchingPreferencesRepository.on_profile_changed(r: ContinueWatchingPreferencesRepository, storage: nuvio.core.Storage, profile_id: i32) needs { std.sys.Fs } {
+    let payload = nuvio.content.uni_trim(storage.get_string(PREFERENCES_STORE, preferences_key(profile_id)) ?? "")
+    let parsed = if payload.is_empty() { ContinueWatchingPreferencesUiState {} } else { parse_preferences(payload) }
+    r.state.with { mut s => {
+        s.has_loaded = true
+        s.ui_state = parsed.clone()
+    } }
+}
+
+pub fn ContinueWatchingPreferencesRepository.clear_local_state(r: ContinueWatchingPreferencesRepository) {
+    r.state.with { mut s => {
+        s.has_loaded = false
+        s.ui_state = ContinueWatchingPreferencesUiState {}
+    } }
+}
+
+// Keeps and saves `next` when it differs from what is loaded.
+priv fn ContinueWatchingPreferencesRepository.commit(
+    r: ContinueWatchingPreferencesRepository,
+    storage: nuvio.core.Storage,
+    profile_id: i32,
+    next: ContinueWatchingPreferencesUiState,
+) needs { std.sys.Fs, std.sys.Clock } {
+    if r.ui_state() == next {
+        return
+    }
+    r.state.with { mut s => { s.ui_state = next.clone() } }
+    storage.put_string(PREFERENCES_STORE, preferences_key(profile_id), .Some(std.json.encode(next.clone())))
+}
+
+priv fn ContinueWatchingPreferencesRepository.update(
+    r: ContinueWatchingPreferencesRepository,
+    storage: nuvio.core.Storage,
+    profile_id: i32,
+    transform: ContinueWatchingPreferencesUiState -> ContinueWatchingPreferencesUiState,
+) needs { std.sys.Fs, std.sys.Clock } {
+    r.ensure_loaded(storage, profile_id)
+    r.commit(storage, profile_id, transform(r.ui_state()))
+}
+
+pub fn ContinueWatchingPreferencesRepository.set_visible(r: ContinueWatchingPreferencesRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) needs { std.sys.Fs, std.sys.Clock } {
+    r.ensure_loaded(storage, profile_id)
+    let next = r.ui_state()
+    next.is_visible = value
+    r.commit(storage, profile_id, next)
+}
+
+pub fn ContinueWatchingPreferencesRepository.set_style(r: ContinueWatchingPreferencesRepository, storage: nuvio.core.Storage, profile_id: i32, value: ContinueWatchingSectionStyle) needs { std.sys.Fs, std.sys.Clock } {
+    r.ensure_loaded(storage, profile_id)
+    let next = r.ui_state()
+    next.style = value
+    r.commit(storage, profile_id, next)
+}
+
+pub fn ContinueWatchingPreferencesRepository.set_up_next_from_furthest_episode(r: ContinueWatchingPreferencesRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) needs { std.sys.Fs, std.sys.Clock } {
+    r.ensure_loaded(storage, profile_id)
+    let next = r.ui_state()
+    next.up_next_from_furthest_episode = value
+    r.commit(storage, profile_id, next)
+}
+
+pub fn ContinueWatchingPreferencesRepository.set_use_episode_thumbnails(r: ContinueWatchingPreferencesRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) needs { std.sys.Fs, std.sys.Clock } {
+    r.ensure_loaded(storage, profile_id)
+    let next = r.ui_state()
+    next.use_episode_thumbnails = value
+    r.commit(storage, profile_id, next)
+}
+
+pub fn ContinueWatchingPreferencesRepository.set_show_unaired_next_up(r: ContinueWatchingPreferencesRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) needs { std.sys.Fs, std.sys.Clock } {
+    r.ensure_loaded(storage, profile_id)
+    let next = r.ui_state()
+    next.show_unaired_next_up = value
+    r.commit(storage, profile_id, next)
+}
+
+pub fn ContinueWatchingPreferencesRepository.set_blur_next_up(r: ContinueWatchingPreferencesRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) needs { std.sys.Fs, std.sys.Clock } {
+    r.ensure_loaded(storage, profile_id)
+    let next = r.ui_state()
+    next.blur_next_up = value
+    r.commit(storage, profile_id, next)
+}
+
+pub fn ContinueWatchingPreferencesRepository.set_show_resume_prompt_on_launch(r: ContinueWatchingPreferencesRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) needs { std.sys.Fs, std.sys.Clock } {
+    r.ensure_loaded(storage, profile_id)
+    let next = r.ui_state()
+    next.show_resume_prompt_on_launch = value
+    r.commit(storage, profile_id, next)
+}
+
+pub fn ContinueWatchingPreferencesRepository.set_sort_mode(r: ContinueWatchingPreferencesRepository, storage: nuvio.core.Storage, profile_id: i32, value: ContinueWatchingSortMode) needs { std.sys.Fs, std.sys.Clock } {
+    r.ensure_loaded(storage, profile_id)
+    let next = r.ui_state()
+    next.sort_mode = value
+    r.commit(storage, profile_id, next)
+}
+
+pub fn ContinueWatchingPreferencesRepository.set_click_action(r: ContinueWatchingPreferencesRepository, storage: nuvio.core.Storage, profile_id: i32, value: ContinueWatchingClickAction) needs { std.sys.Fs, std.sys.Clock } {
+    r.ensure_loaded(storage, profile_id)
+    let next = r.ui_state()
+    next.click_action = value
+    r.commit(storage, profile_id, next)
+}
+
+pub fn ContinueWatchingPreferencesRepository.add_dismissed_next_up_key(r: ContinueWatchingPreferencesRepository, storage: nuvio.core.Storage, profile_id: i32, key: str) needs { std.sys.Fs, std.sys.Clock } {
+    r.ensure_loaded(storage, profile_id)
+    let normalized = substring_before_pipe(nuvio.content.uni_trim(key))
+    if nuvio.content.uni_trim(normalized).is_empty() {
+        return
+    }
+    let next = r.ui_state()
+    let keys = next.dismissed_next_up_keys.clone()
+    keys.push(move normalized)
+    next.dismissed_next_up_keys = sorted_unique(keys)
+    r.commit(storage, profile_id, next)
+}
+
+pub fn ContinueWatchingPreferencesRepository.remove_dismissed_next_up_keys_for_content(r: ContinueWatchingPreferencesRepository, storage: nuvio.core.Storage, profile_id: i32, content_id: str) needs { std.sys.Fs, std.sys.Clock } {
+    let normalized = nuvio.content.uni_trim(content_id)
+    if normalized.is_empty() {
+        return
+    }
+    r.ensure_loaded(storage, profile_id)
+    let next = r.ui_state()
+    let keys = next.dismissed_next_up_keys.clone()
+    keys.retain { k => k != normalized }
+    next.dismissed_next_up_keys = keys
+    r.commit(storage, profile_id, next)
+}
+
+// ---- resume prompt ----
+
+priv const RESUME_STORE: str = "nuvio_resume_prompt"
+
+priv fn save_resume_state(storage: nuvio.core.Storage, was_in_player: bool, video_id: Option<str>) needs { std.sys.Fs, std.sys.Clock } {
+    storage.put_boolean(RESUME_STORE, "was_in_player", was_in_player)
+    let kept: Option<str> = match video_id {
+        .Some(v) => if nuvio.content.uni_trim(v).is_empty() { .None } else { .Some(v.clone()) },
+        .None => .None,
+    }
+    storage.put_string(RESUME_STORE, "last_player_video_id", kept)
+}
+
+pub fn mark_player_entered(storage: nuvio.core.Storage, video_id: str) needs { std.sys.Fs, std.sys.Clock } {
+    save_resume_state(storage, true, .Some(video_id.clone()))
+}
+
+pub fn mark_player_exited_normally(storage: nuvio.core.Storage) needs { std.sys.Fs, std.sys.Clock } {
+    save_resume_state(storage, false, .None)
+}
+
+// The video that was playing when the app last closed without leaving the player. Reading it clears it.
+pub fn take_resume_video_id(storage: nuvio.core.Storage) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
+    if !(storage.get_boolean(RESUME_STORE, "was_in_player") ?? false) {
+        return .None
+    }
+    let video_id = storage.get_string(RESUME_STORE, "last_player_video_id")
+    save_resume_state(storage, false, .None)
+    match video_id {
+        .Some(v) => if nuvio.content.uni_trim(v).is_empty() { .None } else { .Some(v.clone()) },
+        .None => .None,
+    }
+}
+
+// ---- enrichment cache ----
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct CachedNextUpItem {
+    pub content_id: str,
+    pub content_type: str,
+    pub name: str,
+    pub poster: Option<str> = .None,
+    pub backdrop: Option<str> = .None,
+    pub logo: Option<str> = .None,
+    pub video_id: str,
+    pub season: Option<i32> = .None,
+    pub episode: Option<i32> = .None,
+    pub episode_title: Option<str> = .None,
+    pub episode_thumbnail: Option<str> = .None,
+    pub pause_description: Option<str> = .None,
+    pub released: Option<str> = .None,
+    pub has_aired: bool = true,
+    pub last_watched: i64,
+    pub sort_timestamp: i64,
+    pub seed_season: Option<i32> = .None,
+    pub seed_episode: Option<i32> = .None,
+    pub is_release_alert: bool = false,
+    pub is_new_season_release: bool = false,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct CachedEnrichmentPayload {
+    next_up: Vec<CachedNextUpItem> = [],
+}
+
+priv const ENRICHMENT_STORE: str = "nuvio_continue_watching_enrichment"
+priv const ENRICHMENT_STORAGE_KEY: str = "cw_enrichment_cache"
+
+pub fn continue_watching_enrichment_storage_key(profile_id: i32, source: nuvio.tracking.WatchProgressSource) -> str {
+    nuvio.core.profile_key("${ENRICHMENT_STORAGE_KEY}_${std.text.lower(source.name())}", profile_id)
+}
+
+pub fn legacy_enrichment_storage_key(profile_id: i32) -> str {
+    nuvio.core.profile_key(ENRICHMENT_STORAGE_KEY, profile_id)
+}
+
+// The key is scoped a second time by the profile active now.
+priv fn scoped_enrichment_key(key: str, active_profile_id: i32) -> str {
+    nuvio.core.profile_key("continue_watching_enrichment_${key}", active_profile_id)
+}
+
+priv struct EnrichmentState {
+    // Loaded next-up lists by "profile/source"; .None means nothing is saved.
+    cached: Map<str, Option<Vec<CachedNextUpItem>>> = [],
+    migrated_legacy: Map<i32, bool> = [],
+}
+
+pub struct ContinueWatchingEnrichmentCache {
+    priv state: std.sync.Mutex<EnrichmentState>,
+}
+
+pub fn ContinueWatchingEnrichmentCache.new() -> ContinueWatchingEnrichmentCache {
+    ContinueWatchingEnrichmentCache { state: std.sync.Mutex.new(EnrichmentState {}) }
+}
+
+pub fn ContinueWatchingEnrichmentCache.close(move c: ContinueWatchingEnrichmentCache) {
+    let ContinueWatchingEnrichmentCache { state } = move c
+    let _ = std.sync.Mutex.into_inner(move state)
+}
+
+priv fn scope_of(profile_id: i32, source: nuvio.tracking.WatchProgressSource) -> str {
+    "${profile_id}/${source.name()}"
+}
+
+priv fn ContinueWatchingEnrichmentCache.remove_legacy_once(
+    c: ContinueWatchingEnrichmentCache,
+    storage: nuvio.core.Storage,
+    profile_id: i32,
+    active_profile_id: i32,
+) needs { std.sys.Fs, std.sys.Clock } {
+    let first: bool = c.state.with { mut s => {
+        let seen = s.migrated_legacy.contains(profile_id)
+        s.migrated_legacy.insert(profile_id, true)
+        !seen
+    } }
+    if first {
+        storage.remove(ENRICHMENT_STORE, scoped_enrichment_key(legacy_enrichment_storage_key(profile_id), active_profile_id))
+    }
+}
+
+pub fn ContinueWatchingEnrichmentCache.next_up_snapshot(
+    c: ContinueWatchingEnrichmentCache,
+    storage: nuvio.core.Storage,
+    profile_id: i32,
+    source: nuvio.tracking.WatchProgressSource,
+    active_profile_id: i32,
+) -> Vec<CachedNextUpItem> needs { std.sys.Fs, std.sys.Clock } {
+    let scope = scope_of(profile_id, source)
+    let cached: Option<Option<Vec<CachedNextUpItem>>> = c.state.with { mut s => match s.cached.lookup(scope) {
+        .Some(v) => .Some(v.clone()),
+        .None => .None,
+    } }
+    if cached is .Some(found) {
+        return found.clone() ?? []
+    }
+    c.remove_legacy_once(storage, profile_id, active_profile_id)
+    let key = scoped_enrichment_key(continue_watching_enrichment_storage_key(profile_id, source), active_profile_id)
+    let loaded: Option<Vec<CachedNextUpItem>> = match storage.get_string(ENRICHMENT_STORE, key) {
+        .None => .None,
+        .Some(raw) => {
+            let decoded: Option<CachedEnrichmentPayload> = try std.json.decode<CachedEnrichmentPayload>(raw)
+            match decoded {
+                .Some(payload) => .Some(payload.next_up.clone()),
+                .None => {
+                    storage.remove(ENRICHMENT_STORE, key)
+                    .None
+                }
+            }
+        }
+    }
+    let out: Vec<CachedNextUpItem> = loaded.clone() ?? []
+    c.state.with { mut s => { let _ = s.cached.insert(scope.clone(), loaded.clone()) } }
+    out
+}
+
+pub fn ContinueWatchingEnrichmentCache.invalidate(
+    c: ContinueWatchingEnrichmentCache,
+    storage: nuvio.core.Storage,
+    profile_id: i32,
+    source: nuvio.tracking.WatchProgressSource,
+    active_profile_id: i32,
+) needs { std.sys.Fs, std.sys.Clock } {
+    storage.remove(ENRICHMENT_STORE,
+        scoped_enrichment_key(continue_watching_enrichment_storage_key(profile_id, source), active_profile_id))
+    c.remove_legacy_once(storage, profile_id, active_profile_id)
+    let scope = scope_of(profile_id, source)
+    c.state.with { mut s => { let _ = s.cached.shift_remove(scope.clone()) } }
+}
+
+pub fn ContinueWatchingEnrichmentCache.clear_all(
+    c: ContinueWatchingEnrichmentCache,
+    storage: nuvio.core.Storage,
+    profile_id: i32,
+    active_profile_id: i32,
+) needs { std.sys.Fs, std.sys.Clock } {
+    let sources: Vec<nuvio.tracking.WatchProgressSource> = [.Simkl, .NuvioSync, .Mdblist]
+    for source in sources {
+        storage.remove(ENRICHMENT_STORE,
+            scoped_enrichment_key(continue_watching_enrichment_storage_key(profile_id, source), active_profile_id))
+        let scope = scope_of(profile_id, source)
+        c.state.with { mut s => { let _ = s.cached.shift_remove(scope.clone()) } }
+    }
+    c.remove_legacy_once(storage, profile_id, active_profile_id)
+}
+
+// For a profile change and for signing out.
+pub fn ContinueWatchingEnrichmentCache.clear_local_state(c: ContinueWatchingEnrichmentCache) {
+    c.state.with { mut s => {
+        s.cached = Map.new()
+        s.migrated_legacy = Map.new()
+    } }
+}
+
+// ---- release alerts and today ----
+
+@derive(Copy, Eq, Show)
+pub struct ReleaseAlertState {
+    pub is_release_alert: bool = false,
+    pub is_new_season_release: bool = false,
+}
+
+priv const RELEASE_ALERT_WINDOW_MS: i64 = 5184000000
+
+pub fn calculate_release_alert_state(
+    seed_last_updated_epoch_ms: i64,
+    seed_season_number: Option<i32>,
+    next_season_number: Option<i32>,
+    release_epoch_ms: Option<i64>,
+    now_epoch_ms: i64,
+) -> ReleaseAlertState {
+    let .Some(release) = release_epoch_ms else {
+        return ReleaseAlertState {}
+    }
+    if now_epoch_ms < release || release <= seed_last_updated_epoch_ms || now_epoch_ms - release >= RELEASE_ALERT_WINDOW_MS {
+        return ReleaseAlertState {}
+    }
+    let new_season = match (seed_season_number, next_season_number) {
+        (.Some(a), .Some(b)) => a != b,
+        _ => false,
+    }
+    .{ is_release_alert: true, is_new_season_release: new_season }
+}
+
+// The local date as yyyy-MM-dd.
+pub fn today_iso_date() -> str needs { std.sys.Clock } {
+    nuvio.core.local_iso_date_at_epoch_ms(nuvio.core.now_millis())
+}
