@@ -1,0 +1,462 @@
+namespace nuvio.library
+
+// Port of engine-rs/src/library/library_local_state.rs. The state is a plain value: the repository
+// holds it behind its own lock. A scheduled upload is named by its id; the caller cancels the id a
+// change hands back.
+
+pub fn library_item_key(id: str, content_type: str) -> str {
+    "${std.text.lower(nuvio.content.uni_trim(content_type))}:${nuvio.content.uni_trim(id)}"
+}
+
+fn item_key(item: LibraryItem) -> str {
+    library_item_key(item.id, item.type_)
+}
+
+fn sync_key_of(key: LibrarySyncKey) -> str {
+    library_item_key(key.content_id, key.content_type)
+}
+
+// The values of an insertion-ordered map.
+fn item_values(map: Map<str, LibraryItem>) -> Vec<LibraryItem> {
+    let out: Vec<LibraryItem> = []
+    let keys = map.keys_view()
+    for k in keys {
+        if map.lookup(k) is .Some(v) {
+            out.push(v.clone())
+        }
+    }
+    out
+}
+
+fn sync_key_values(map: Map<str, LibrarySyncKey>) -> Vec<LibrarySyncKey> {
+    let out: Vec<LibrarySyncKey> = []
+    let keys = map.keys_view()
+    for k in keys {
+        if map.lookup(k) is .Some(v) {
+            out.push(v.clone())
+        }
+    }
+    out
+}
+
+@derive(Copy, Eq, Show)
+pub struct LibraryProfileToken {
+    pub profile_id: i32,
+    pub generation: i64,
+}
+
+pub struct LibraryLocalSnapshot {
+    pub token: LibraryProfileToken,
+    pub revision: i64,
+    pub has_loaded: bool,
+    pub is_loading: bool,
+    pub items: Vec<LibraryItem>,
+    pub delta_cursor_event_id: i64,
+    pub delta_initialized: bool,
+    pub pending_upsert_keys: Vec<LibrarySyncKey>,
+    pub pending_delete_keys: Vec<LibrarySyncKey>,
+}
+
+pub fn LibraryLocalSnapshot.has_pending_push(s: LibraryLocalSnapshot) -> bool {
+    !s.pending_upsert_keys.is_empty() || !s.pending_delete_keys.is_empty()
+}
+
+pub struct LibraryStateTransition {
+    pub snapshot: LibraryLocalSnapshot,
+    pub detached_push_job: Option<u64>,
+}
+
+// The stored form.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct StoredLibraryPayload {
+    pub items: Vec<LibraryItem> = [],
+    pub delta_cursor_event_id: i64 = 0,
+    pub delta_initialized: bool = false,
+    pub pending_upsert_keys: Vec<LibrarySyncKey> = [],
+    pub pending_delete_keys: Vec<LibrarySyncKey> = [],
+}
+
+pub fn decode_library_payload(payload: str) -> Option<StoredLibraryPayload> {
+    try std.json.decode<StoredLibraryPayload>(payload)
+}
+
+pub fn encode_library_payload(snapshot: LibraryLocalSnapshot) -> str {
+    let items = snapshot.items.clone()
+    items.sort_by { a, b => b.saved_at_epoch_ms.cmp(a.saved_at_epoch_ms) }
+    std.json.encode(StoredLibraryPayload {
+        items,
+        delta_cursor_event_id: snapshot.delta_cursor_event_id,
+        delta_initialized: snapshot.delta_initialized,
+        pending_upsert_keys: snapshot.pending_upsert_keys.clone(),
+        pending_delete_keys: snapshot.pending_delete_keys.clone(),
+    })
+}
+
+// ---- reconciliation ----
+
+pub struct LibrarySnapshotReconciliation {
+    pub items_by_key: Map<str, LibraryItem>,
+    pub preserved_local_items: bool,
+}
+
+pub struct LibraryDeltaReconciliation {
+    pub items_by_key: Map<str, LibraryItem>,
+    pub changed: bool,
+    pub cursor_event_id: i64,
+}
+
+// The server's list, with changes not yet uploaded laid over it.
+pub fn reconcile_library_snapshot(
+    server_items: [LibraryItem],
+    local_items_by_key: Map<str, LibraryItem>,
+    pending_upserts: Map<str, LibrarySyncKey>,
+    pending_deletes: Map<str, LibrarySyncKey>,
+) -> LibrarySnapshotReconciliation {
+    let server: Map<str, LibraryItem> = Map.new()
+    for item in server_items {
+        server.insert(item_key(item), item.clone())
+    }
+    let deletes = pending_deletes.keys_view()
+    for key in deletes {
+        let _ = server.shift_remove(key.clone())
+    }
+    let upserts = pending_upserts.keys_view()
+    for key in upserts {
+        if local_items_by_key.lookup(key) is .Some(item) {
+            server.insert(key.clone(), item.clone())
+        }
+    }
+    .{ items_by_key: server, preserved_local_items: pending_upserts.len() > 0 || pending_deletes.len() > 0 }
+}
+
+// Same keys and values, whatever the order.
+fn same_items(a: Map<str, LibraryItem>, b: Map<str, LibraryItem>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let keys = a.keys_view()
+    for k in keys {
+        if a.lookup(k) != b.lookup(k) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn reconcile_library_delta(
+    events: [LibraryDeltaEvent],
+    current: Map<str, LibraryItem>,
+    pending_upserts: Map<str, LibrarySyncKey>,
+    pending_deletes: Map<str, LibrarySyncKey>,
+    current_cursor_event_id: i64,
+) -> LibraryDeltaReconciliation {
+    let items = current.clone()
+    let order: Vec<u64> = []
+    for i in 0..events.len() {
+        order.push(i)
+    }
+    order.sort_by { a, b => events[a].event_id.cmp(events[b].event_id) }
+    let cursor = current_cursor_event_id
+    for i in order {
+        cursor = std.num.max(cursor, events[i].event_id)
+        let key = item_key(events[i].item)
+        if pending_upserts.contains(key) || pending_deletes.contains(key) {
+            continue
+        }
+        let operation = std.text.lower(nuvio.content.uni_trim(events[i].operation))
+        if operation == "upsert" {
+            items.insert(move key, events[i].item.clone())
+        } else if operation == "delete" {
+            let _ = items.shift_remove(key)
+        }
+    }
+    let changed = !same_items(items, current)
+    .{ items_by_key: items, changed, cursor_event_id: cursor }
+}
+
+// ---- the state ----
+
+// The profile's local library.
+pub struct LibraryLocalState {
+    has_loaded: bool = false,
+    current_profile_id: i32 = 1,
+    profile_generation: i64 = 0,
+    revision: i64 = 0,
+    is_loading: bool = false,
+    items_by_id: Map<str, LibraryItem> = [],
+    delta_cursor_event_id: i64 = 0,
+    delta_initialized: bool = false,
+    pending_upserts: Map<str, LibrarySyncKey> = [],
+    pending_deletes: Map<str, LibrarySyncKey> = [],
+    push_job: Option<u64> = .None,
+}
+
+pub fn LibraryLocalState.new() -> LibraryLocalState {
+    .{}
+}
+
+fn LibraryLocalState.token(s: LibraryLocalState) -> LibraryProfileToken {
+    .{ profile_id: s.current_profile_id, generation: s.profile_generation }
+}
+
+pub fn LibraryLocalState.snapshot(s: LibraryLocalState) -> LibraryLocalSnapshot {
+    .{
+        token: s.token(),
+        revision: s.revision,
+        has_loaded: s.has_loaded,
+        is_loading: s.is_loading,
+        items: item_values(s.items_by_id),
+        delta_cursor_event_id: s.delta_cursor_event_id,
+        delta_initialized: s.delta_initialized,
+        pending_upsert_keys: sync_key_values(s.pending_upserts),
+        pending_delete_keys: sync_key_values(s.pending_deletes),
+    }
+}
+
+pub fn LibraryLocalState.is_current(s: LibraryLocalState, token: LibraryProfileToken) -> bool {
+    s.token() == token
+}
+
+// True while nothing changed since the snapshot was taken.
+pub fn LibraryLocalState.is_current_snapshot(s: LibraryLocalState, snapshot: LibraryLocalSnapshot) -> bool {
+    s.is_current(snapshot.token) && s.revision == snapshot.revision
+}
+
+pub fn LibraryLocalState.current_token_if_loaded(s: LibraryLocalState, profile_id: i32) -> Option<LibraryProfileToken> {
+    if s.has_loaded && s.current_profile_id == profile_id {
+        return .Some(s.token())
+    }
+    .None
+}
+
+fn LibraryLocalState.clear_for_profile(mut s: LibraryLocalState, profile_id: i32, loading: bool) -> LibraryStateTransition {
+    let detached = s.push_job
+    s.push_job = .None
+    s.current_profile_id = profile_id
+    s.profile_generation += 1
+    s.revision += 1
+    s.has_loaded = false
+    s.is_loading = loading
+    s.items_by_id = Map.new()
+    s.delta_cursor_event_id = 0
+    s.delta_initialized = false
+    s.pending_upserts = Map.new()
+    s.pending_deletes = Map.new()
+    .{ snapshot: s.snapshot(), detached_push_job: detached }
+}
+
+pub fn LibraryLocalState.begin_profile_load(mut s: LibraryLocalState, profile_id: i32) -> LibraryStateTransition {
+    s.clear_for_profile(profile_id, true)
+}
+
+pub fn LibraryLocalState.reset(mut s: LibraryLocalState) -> LibraryStateTransition {
+    s.clear_for_profile(1, false)
+}
+
+pub fn LibraryLocalState.complete_profile_load(
+    mut s: LibraryLocalState,
+    token: LibraryProfileToken,
+    active_profile_id: i32,
+    payload: StoredLibraryPayload,
+) -> Option<LibraryLocalSnapshot> {
+    if active_profile_id != token.profile_id || !s.is_current(token) {
+        return .None
+    }
+    let items: Map<str, LibraryItem> = Map.new()
+    for item in payload.items {
+        items.insert(item_key(item), item.clone())
+    }
+    let upserts: Map<str, LibrarySyncKey> = Map.new()
+    for key in payload.pending_upsert_keys {
+        let k = sync_key_of(key)
+        if items.contains(k) {
+            upserts.insert(move k, key.clone())
+        }
+    }
+    let deletes: Map<str, LibrarySyncKey> = Map.new()
+    for key in payload.pending_delete_keys {
+        let k = sync_key_of(key)
+        if !upserts.contains(k) {
+            let _ = items.shift_remove(k.clone())
+            deletes.insert(move k, key.clone())
+        }
+    }
+    s.items_by_id = move items
+    s.delta_cursor_event_id = std.num.max(payload.delta_cursor_event_id, 0i64)
+    s.delta_initialized = payload.delta_initialized
+    s.pending_upserts = move upserts
+    s.pending_deletes = move deletes
+    s.has_loaded = true
+    s.is_loading = false
+    s.revision += 1
+    .Some(s.snapshot())
+}
+
+pub fn LibraryLocalState.mark_pull_started(s: LibraryLocalState, token: LibraryProfileToken) -> Option<LibraryLocalSnapshot> {
+    if s.is_current(token) {
+        return .Some(s.snapshot())
+    }
+    .None
+}
+
+pub struct LibraryAppliedSnapshot {
+    pub snapshot: LibraryLocalSnapshot,
+    // Changes not yet uploaded were kept.
+    pub preserved_local_items: bool,
+}
+
+pub fn LibraryLocalState.apply_server_items(
+    mut s: LibraryLocalState,
+    pull_token: LibraryProfileToken,
+    server_items: [LibraryItem],
+    cursor_event_id: i64,
+) -> Option<LibraryAppliedSnapshot> {
+    if !s.is_current(pull_token) {
+        return .None
+    }
+    let merged = reconcile_library_snapshot(server_items, s.items_by_id, s.pending_upserts, s.pending_deletes)
+    let preserved = merged.preserved_local_items
+    s.items_by_id = merged.items_by_key.clone()
+    s.delta_cursor_event_id = std.num.max(cursor_event_id, 0i64)
+    s.delta_initialized = true
+    s.has_loaded = true
+    s.is_loading = false
+    s.revision += 1
+    .Some(.{ snapshot: s.snapshot(), preserved_local_items: preserved })
+}
+
+pub fn LibraryLocalState.apply_delta_events(
+    mut s: LibraryLocalState,
+    token: LibraryProfileToken,
+    events: [LibraryDeltaEvent],
+) -> Option<LibraryLocalSnapshot> {
+    if !s.is_current(token) {
+        return .None
+    }
+    let merged = reconcile_library_delta(
+        events, s.items_by_id, s.pending_upserts, s.pending_deletes, s.delta_cursor_event_id)
+    if merged.changed {
+        s.items_by_id = merged.items_by_key.clone()
+    }
+    s.delta_cursor_event_id = merged.cursor_event_id
+    s.delta_initialized = true
+    s.revision += 1
+    .Some(s.snapshot())
+}
+
+pub fn LibraryLocalState.upsert(mut s: LibraryLocalState, item: LibraryItem) -> LibraryLocalSnapshot {
+    let key = item_key(item)
+    s.pending_upserts.insert(key.clone(), item.to_library_sync_key())
+    let _ = s.pending_deletes.shift_remove(key.clone())
+    s.items_by_id.insert(move key, item.clone())
+    s.revision += 1
+    s.snapshot()
+}
+
+fn LibraryLocalState.drop_key(mut s: LibraryLocalState, key: str) -> bool {
+    let .Some(removed) = s.items_by_id.shift_remove(key.clone()) else {
+        return false
+    }
+    let _ = s.pending_upserts.shift_remove(key.clone())
+    s.pending_deletes.insert(key.clone(), removed.to_library_sync_key())
+    true
+}
+
+pub struct LibraryToggle {
+    pub snapshot: LibraryLocalSnapshot,
+    // The item is now saved.
+    pub saved: bool,
+}
+
+pub fn LibraryLocalState.toggle(mut s: LibraryLocalState, item: LibraryItem) -> LibraryToggle {
+    let key = item_key(item)
+    if s.drop_key(key) {
+        s.revision += 1
+        return .{ snapshot: s.snapshot(), saved: false }
+    }
+    let snapshot = s.upsert(item)
+    .{ snapshot, saved: true }
+}
+
+pub struct LibraryRemoval {
+    pub snapshot: LibraryLocalSnapshot,
+    pub count: u64,
+}
+
+pub fn LibraryLocalState.remove_by_id(mut s: LibraryLocalState, id: str) -> LibraryRemoval {
+    let matching: Vec<str> = []
+    let all = item_values(s.items_by_id)
+    for item in all {
+        if item.id == id {
+            matching.push(item_key(item))
+        }
+    }
+    for key in matching {
+        let _ = s.drop_key(key)
+    }
+    if !matching.is_empty() {
+        s.revision += 1
+    }
+    .{ snapshot: s.snapshot(), count: matching.len() }
+}
+
+pub fn LibraryLocalState.remove(mut s: LibraryLocalState, id: str, content_type: str) -> LibraryRemoval {
+    let count: u64 = 0
+    if s.drop_key(library_item_key(id, content_type)) {
+        count = 1
+        s.revision += 1
+    }
+    .{ snapshot: s.snapshot(), count }
+}
+
+pub fn LibraryLocalState.contains(s: LibraryLocalState, id: str, content_type: str) -> bool {
+    s.items_by_id.contains(library_item_key(id, content_type))
+}
+
+pub fn LibraryLocalState.find_by_id(s: LibraryLocalState, id: str) -> Option<LibraryItem> {
+    let all = item_values(s.items_by_id)
+    for item in all {
+        if item.id == id {
+            return .Some(item.clone())
+        }
+    }
+    .None
+}
+
+pub struct ReplacedPushJob {
+    pub replaced: Option<u64>,
+}
+
+// .None means the snapshot is stale and the job must be dropped; otherwise the job it replaced.
+pub fn LibraryLocalState.install_push_job(
+    mut s: LibraryLocalState,
+    snapshot: LibraryLocalSnapshot,
+    job: u64,
+) -> Option<ReplacedPushJob> {
+    if !s.is_current_snapshot(snapshot) {
+        return .None
+    }
+    let replaced = s.push_job
+    s.push_job = .Some(job)
+    .Some(.{ replaced })
+}
+
+pub fn LibraryLocalState.clear_push_job(mut s: LibraryLocalState, job: u64) {
+    if s.push_job == .Some(job) {
+        s.push_job = .None
+    }
+}
+
+pub fn LibraryLocalState.mark_push_completed(
+    mut s: LibraryLocalState,
+    snapshot: LibraryLocalSnapshot,
+) -> Option<LibraryLocalSnapshot> {
+    if !s.is_current_snapshot(snapshot) {
+        return .None
+    }
+    s.pending_upserts = Map.new()
+    s.pending_deletes = Map.new()
+    s.revision += 1
+    .Some(s.snapshot())
+}

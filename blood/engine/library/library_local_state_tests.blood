@@ -1,0 +1,165 @@
+namespace nuvio.library
+
+fn movie_item(id: str, saved_at: i64) -> LibraryItem {
+    .{ id: id.clone(), type_: "movie", name: id.clone(), saved_at_epoch_ms: saved_at }
+}
+
+fn keyed_items(list: [LibraryItem]) -> Map<str, LibraryItem> {
+    let map: Map<str, LibraryItem> = Map.new()
+    for i in list {
+        map.insert(library_item_key(i.id, i.type_), i.clone())
+    }
+    map
+}
+
+fn keyed_keys(list: [LibraryItem]) -> Map<str, LibrarySyncKey> {
+    let map: Map<str, LibrarySyncKey> = Map.new()
+    for i in list {
+        map.insert(library_item_key(i.id, i.type_), i.to_library_sync_key())
+    }
+    map
+}
+
+fn sorted_ids(map: Map<str, LibraryItem>) -> str {
+    let ids: Vec<str> = []
+    let keys = map.keys_view()
+    for k in keys {
+        if map.lookup(k) is .Some(v) {
+            ids.push(v.id.clone())
+        }
+    }
+    ids.sort()
+    let out = ""
+    for id in ids {
+        out.push(id)
+        out.push(" ")
+    }
+    out
+}
+
+fn change(event_id: i64, operation: str, item: LibraryItem) -> LibraryDeltaEvent {
+    .{ event_id, operation: operation.clone(), item: item.clone() }
+}
+
+fn key_ids(keys: [LibrarySyncKey]) -> str {
+    let out = ""
+    for k in keys {
+        out.push(k.content_id)
+        out.push(" ")
+    }
+    out
+}
+
+fn loaded(items: [LibraryItem]) -> LibraryLocalState {
+    let state = LibraryLocalState.new()
+    let token = state.begin_profile_load(1).snapshot.token
+    let payload = StoredLibraryPayload {}
+    for i in items {
+        payload.items.push(i.clone())
+    }
+    assert state.complete_profile_load(token, 1, payload).is_some()
+    state
+}
+
+test "an empty snapshot removes cached items without queuing uploads" {
+    let none: Map<str, LibrarySyncKey> = Map.new()
+    let result = reconcile_library_snapshot([], keyed_items([movie_item("local", 1)]), none, none)
+    assert result.items_by_key.len() == 0
+    assert !result.preserved_local_items
+}
+
+test "pending changes win over the snapshot" {
+    let local = movie_item("changed", 30)
+    let deleted = movie_item("deleted", 15)
+    let result = reconcile_library_snapshot(
+        [movie_item("changed", 10), movie_item("kept", 20), deleted.clone()],
+        keyed_items([local.clone()]), keyed_keys([local]), keyed_keys([deleted]))
+    assert sorted_ids(result.items_by_key) == "changed kept "
+    assert result.items_by_key.lookup("movie:changed") is .Some(i) && i.saved_at_epoch_ms == 30
+    assert result.preserved_local_items
+}
+
+test "delta events apply in order and skip pending items" {
+    let existing = movie_item("existing", 1)
+    let added = movie_item("added", 2)
+    let none: Map<str, LibrarySyncKey> = Map.new()
+    let result = reconcile_library_delta(
+        [change(6, "delete", existing), change(7, "upsert", added)], keyed_items([existing]), none, none, 5)
+    assert sorted_ids(result.items_by_key) == "added "
+    assert result.cursor_event_id == 7
+    assert result.changed
+
+    let local = movie_item("local", 20)
+    let remote = movie_item("deleted-locally", 30)
+    let kept = reconcile_library_delta(
+        [change(11, "delete", local), change(12, "upsert", remote)],
+        keyed_items([local.clone()]), keyed_keys([local]), keyed_keys([remote]), 10)
+    assert sorted_ids(kept.items_by_key) == "local "
+    assert kept.cursor_event_id == 12
+    assert !kept.changed
+}
+
+test "removing the final item records an explicit delete" {
+    let state = loaded([movie_item("item", 1)])
+    let removal = state.remove("item", "movie")
+    assert removal.count == 1
+    assert removal.snapshot.items.is_empty()
+    assert removal.snapshot.pending_upsert_keys.is_empty()
+    assert key_ids(removal.snapshot.pending_delete_keys) == "item "
+}
+
+test "a finished push clears only the current mutation snapshot" {
+    let state = loaded([])
+    let pushed = state.upsert(movie_item("first", 1))
+    let _ = state.upsert(movie_item("second", 1))
+    assert state.mark_push_completed(pushed).is_none()
+    assert key_ids(state.snapshot().pending_upsert_keys) == "first second "
+}
+
+test "a delta deletion clears the final item" {
+    let state = loaded([movie_item("item", 1)])
+    let token = state.snapshot().token
+    assert state.apply_server_items(token, [movie_item("item", 1)], 20).is_some()
+    let updated = state.apply_delta_events(token, [change(21, "delete", movie_item("item", 1))])
+    assert updated is .Some(s) && s.items.is_empty() && s.delta_cursor_event_id == 21 && s.delta_initialized
+}
+
+test "the stored payload keeps cursor and pending deletes across reload" {
+    let state = loaded([movie_item("item", 1)])
+    assert state.apply_server_items(state.snapshot().token, [movie_item("item", 1)], 42).is_some()
+    let removal = state.remove("item", "movie")
+    let stored = decode_library_payload(encode_library_payload(removal.snapshot))
+    assert stored.is_some()
+    if stored is .Some(payload) {
+        let reloaded = LibraryLocalState.new()
+        let token = reloaded.begin_profile_load(1).snapshot.token
+        let snapshot = reloaded.complete_profile_load(token, 1, payload)
+        assert snapshot is .Some(s) && s.delta_cursor_event_id == 42 && s.delta_initialized
+        assert key_ids(reloaded.snapshot().pending_delete_keys) == "item "
+    }
+}
+
+test "a legacy payload decodes with delta sync off" {
+    let stored = decode_library_payload(r#"{"items":[{"id":"legacy","type":"movie","name":"Legacy","savedAtEpochMs":1}]}"#)
+    assert stored.is_some()
+    if stored is .Some(p) {
+        assert p.items.len() == 1
+        assert p.items[0].id == "legacy"
+        assert p.delta_cursor_event_id == 0
+        assert !p.delta_initialized
+        assert p.pending_upsert_keys.is_empty() && p.pending_delete_keys.is_empty()
+    }
+}
+
+test "a reloaded pending delete keeps the item removed" {
+    let state = LibraryLocalState.new()
+    let token = state.begin_profile_load(1).snapshot.token
+    let payload = StoredLibraryPayload {
+        items: [movie_item("item", 1)],
+        delta_initialized: true,
+        pending_delete_keys: [.{ content_id: "item", content_type: "movie" }],
+    }
+    let snapshot = state.complete_profile_load(token, 1, payload)
+    assert snapshot is .Some(s) && s.items.is_empty()
+    assert key_ids(state.snapshot().pending_delete_keys) == "item "
+}
