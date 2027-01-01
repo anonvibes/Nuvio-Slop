@@ -1,0 +1,340 @@
+namespace nuvio.home
+
+// core/poster: CustomPosterScreen, CustomPosterUrlResolver, CustomPosterOverlay and the storage calls of
+// CustomPosterUrlStorage.
+
+@derive(std.Eq, Copy)
+pub enum CustomPosterScreen { Home, ContinueWatching, Collections, Library, Search, Details }
+
+pub fn all_custom_poster_screens() -> Vec<CustomPosterScreen> {
+    [.Home, .ContinueWatching, .Collections, .Library, .Search, .Details]
+}
+
+pub fn CustomPosterScreen.key(s: CustomPosterScreen) -> str {
+    match s {
+        .Home => "home",
+        .ContinueWatching => "continue_watching",
+        .Collections => "collections",
+        .Library => "library",
+        .Search => "search",
+        .Details => "details",
+    }
+}
+
+/// The enabled screens in their own order; no stored list means all of them.
+pub fn CustomPosterScreen.from_keys(keys: Option<Vec<str>>) -> Vec<CustomPosterScreen> {
+    let .Some(wanted) = keys else { return all_custom_poster_screens() }
+    let out: Vec<CustomPosterScreen> = []
+    for s in all_custom_poster_screens() {
+        if wanted.contains(s.key()) { out.push(s) }
+    }
+    out
+}
+
+pub fn CustomPosterScreen.to_keys(screens: Vec<CustomPosterScreen>) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in all_custom_poster_screens() {
+        if screens.contains(s) { out.push(s.key()) }
+    }
+    out
+}
+
+const CUSTOM_POSTER_STORE: str = "nuvio_custom_poster_url"
+
+pub fn load_custom_poster_pattern(storage: nuvio.core.Storage, profile_id: i32) -> str needs { std.sys.Fs } {
+    let stored: str = storage.get_string(CUSTOM_POSTER_STORE, nuvio.core.profile_key("custom_poster_url_pattern", profile_id)) ?? ""
+    nuvio.content.uni_trim(stored)
+}
+
+pub fn save_custom_poster_pattern(storage: nuvio.core.Storage, profile_id: i32, pattern: str) needs { std.sys.Fs, std.sys.Clock } {
+    let trimmed = nuvio.content.uni_trim(pattern)
+    let value: Option<str> = if trimmed.is_empty() { .None } else { .Some(trimmed.clone()) }
+    storage.put_string(CUSTOM_POSTER_STORE, nuvio.core.profile_key("custom_poster_url_pattern", profile_id), value)
+}
+
+pub fn load_custom_poster_screens(storage: nuvio.core.Storage, profile_id: i32) -> Vec<CustomPosterScreen> needs { std.sys.Fs } {
+    let key = nuvio.core.profile_key("custom_poster_enabled_screens", profile_id)
+    CustomPosterScreen.from_keys(storage.get_string_set(CUSTOM_POSTER_STORE, key))
+}
+
+pub fn save_custom_poster_screens(storage: nuvio.core.Storage, profile_id: i32, screens: Vec<CustomPosterScreen>) needs { std.sys.Fs, std.sys.Clock } {
+    let key = nuvio.core.profile_key("custom_poster_enabled_screens", profile_id)
+    storage.put_string_set(CUSTOM_POSTER_STORE, key, CustomPosterScreen.to_keys(screens))
+}
+
+/// Kotlin `CustomPosterUrlResolver.ContentIds`.
+@derive(std.Eq)
+pub struct ContentIds {
+    pub id: str
+    pub imdb_id: Option<str> = .None
+    pub tmdb_id: Option<str> = .None
+    pub tvdb_id: Option<str> = .None
+    pub kitsu_id: Option<str> = .None
+    pub anilist_id: Option<str> = .None
+    pub mal_id: Option<str> = .None
+    pub anidb_id: Option<str> = .None
+}
+
+priv struct PosterToken {
+    start: u64
+    end: u64
+    optional: bool
+    keys: Vec<str>
+}
+
+pub fn resolve_custom_poster_url(pattern: str, ids: ContentIds, type_: str, shape: str) -> Option<str> {
+    if nuvio.content.is_blank(pattern) || nuvio.servers.ServerItemRef.is_server_id(.Some(ids.id.clone())) { return .None }
+    let decoded = decode_pattern_placeholders(pattern)
+    let tokens = scan_poster_tokens(decoded)
+    if tokens.is_empty() { return .Some(decoded) }
+    if decoded.contains("ratingposterdb.com") || decoded.contains("aioratings.com") || decoded.contains("top-posters.com") || decoded.contains("btttr.cc") {
+        resolve_rpdb_with_fallback(decoded, tokens, ids, type_, shape)
+    } else {
+        fill_pattern(decoded, tokens, ids, type_, shape)
+    }
+}
+
+fn after_prefix(text: str, prefix: str) -> Option<str> {
+    if !text.starts_with(prefix) { return .None }
+    .Some(text[prefix.len()..text.len()].clone())
+}
+
+pub fn extract_poster_ids(meta_id: str, explicit_imdb_id: Option<str>) -> ContentIds {
+    let ids = ContentIds { id: meta_id.clone() }
+    if meta_id.starts_with("tt") {
+        ids.imdb_id = .Some(meta_id.clone())
+    } else if after_prefix(meta_id, "tmdb:") is .Some(v) {
+        ids.tmdb_id = .Some(v.clone())
+    } else if after_prefix(meta_id, "tvdb:") is .Some(v) {
+        ids.tvdb_id = .Some(v.clone())
+    } else if after_prefix(meta_id, "kitsu:") is .Some(v) {
+        ids.kitsu_id = .Some(v.clone())
+    } else if after_prefix(meta_id, "anilist:") is .Some(v) {
+        ids.anilist_id = .Some(v.clone())
+    } else if after_prefix(meta_id, "mal:") is .Some(v) {
+        ids.mal_id = .Some(v.clone())
+    } else if after_prefix(meta_id, "anidb:") is .Some(v) {
+        ids.anidb_id = .Some(v.clone())
+    }
+    if explicit_imdb_id is .Some(imdb) && !nuvio.content.is_blank(imdb) { ids.imdb_id = .Some(imdb.clone()) }
+    ids
+}
+
+priv struct RawId {
+    id: str
+    kind: str
+}
+
+fn extract_raw_id_and_type(ids: ContentIds) -> RawId {
+    let meta_id = ids.id.clone()
+    if meta_id.starts_with("tt") { return RawId { id: meta_id.clone(), kind: "imdb" } }
+    let at: Option<u64> = try meta_id.find(":")
+    match at {
+        .Some(i) => RawId { id: meta_id[i + 1..meta_id.len()].clone(), kind: meta_id[0..i].clone() },
+        .None => RawId { id: meta_id.clone(), kind: "unknown" },
+    }
+}
+
+fn format_typed_id(raw: RawId, content_type: str) -> str {
+    if raw.kind == "tmdb" || raw.kind == "tvdb" {
+        let prefix: str = if content_type == "movie" { "movie" } else { "series" }
+        return "$prefix-${raw.id}"
+    }
+    raw.id.clone()
+}
+
+/// None means the key is not a known placeholder and must be left as written.
+fn placeholder_value(key: str, ids: ContentIds, content_type: str, shape: str) -> Option<str> {
+    let raw = extract_raw_id_and_type(ids)
+    let value: str = match key {
+        "id" => ids.id.clone(),
+        "id_type" => raw.kind.clone(),
+        "typed_id" => format_typed_id(raw, content_type),
+        "type" => content_type.clone(),
+        "shape" => shape.clone(),
+        "imdb_id" => ids.imdb_id.clone() ?? "",
+        "tmdb_id" => ids.tmdb_id.clone() ?? "",
+        "tvdb_id" => ids.tvdb_id.clone() ?? "",
+        "kitsu_id" => ids.kitsu_id.clone() ?? "",
+        "anilist_id" => ids.anilist_id.clone() ?? "",
+        "mal_id" => ids.mal_id.clone() ?? "",
+        "anidb_id" => ids.anidb_id.clone() ?? "",
+        _ => return .None,
+    }
+    .Some(value)
+}
+
+fn fill_pattern(decoded: str, tokens: Vec<PosterToken>, ids: ContentIds, content_type: str, shape: str) -> Option<str> {
+    let url = ""
+    let cursor: u64 = 0
+    for t in 0..tokens.len() {
+        let start = tokens[t].start
+        let end = tokens[t].end
+        url.push(decoded[cursor..start])
+        if tokens[t].keys.len() > 1 {
+            let found: Option<str> = .None
+            for k in tokens[t].keys {
+                if placeholder_value(k, ids, content_type, shape) is .Some(v) && !v.is_empty() {
+                    found = .Some(v.clone())
+                    break
+                }
+            }
+            let .Some(value) = found else { return .None }
+            url.push(value)
+        } else {
+            match placeholder_value(tokens[t].keys[0], ids, content_type, shape) {
+                .Some(value) => {
+                    if value.is_empty() && !tokens[t].optional { return .None }
+                    url.push(value)
+                },
+                .None => url.push(decoded[start..end]),
+            }
+        }
+        cursor = end
+    }
+    url.push(decoded[cursor..decoded.len()])
+    .Some(url)
+}
+
+fn find_byte(text: str, needle: u8, from: u64) -> Option<u64> {
+    for i in from..text.len() {
+        if text.byte(i) == needle { return .Some(i) }
+    }
+    .None
+}
+
+fn scan_poster_tokens(decoded: str) -> Vec<PosterToken> {
+    let tokens: Vec<PosterToken> = []
+    let index: u64 = 0
+    while index < decoded.len() {
+        let .Some(open) = find_byte(decoded, '{', index) else { break }
+        let .Some(close) = find_byte(decoded, '}', open + 1) else { break }
+        match parse_poster_token(decoded, open, close) {
+            .Some(token) => {
+                tokens.push(token.clone())
+                index = close + 1
+            },
+            .None => index = open + 1,
+        }
+    }
+    tokens
+}
+
+fn parse_poster_token(decoded: str, open: u64, close: u64) -> Option<PosterToken> {
+    let optional = decoded.byte(close - 1) == '?'
+    let name_end = if optional { close - 1 } else { close }
+    if name_end <= open + 1 { return .None }
+    // Checked byte by byte before cutting, so the cut never splits a character.
+    for i in open + 1..name_end {
+        let b = decoded.byte(i)
+        if !((b >= 'a' && b <= 'z') || b == '_' || b == '|') { return .None }
+    }
+    let keys: Vec<str> = []
+    let names: str = decoded[open + 1..name_end].clone()
+    for part in names.split("|") {
+        if part.is_empty() { return .None }
+        keys.push(part.clone())
+    }
+    .Some(PosterToken { start: open, end: close + 1, optional, keys })
+}
+
+fn decode_pattern_placeholders(pattern: str) -> str {
+    if !pattern.contains("%") { return pattern.clone() }
+    pattern.replace("%7B", "{").replace("%7b", "{").replace("%7D", "}").replace("%7d", "}").replace("%7C", "|").replace("%7c", "|")
+}
+
+fn present_id(v: Option<str>) -> Option<str> {
+    let .Some(t) = v else { return .None }
+    if nuvio.content.is_blank(t) { return .None }
+    .Some(t.clone())
+}
+
+fn resolve_rpdb_with_fallback(
+    pattern: str,
+    tokens: Vec<PosterToken>,
+    ids: ContentIds,
+    content_type: str,
+    shape: str,
+) -> Option<str> {
+    if fill_pattern(pattern, tokens, ids, content_type, shape) is .Some(direct) { return .Some(direct.clone()) }
+    let type_prefix: str = if content_type == "movie" { "movie" } else { "series" }
+    let imdb = present_id(ids.imdb_id)
+    let tmdb = present_id(ids.tmdb_id)
+    let tvdb = present_id(ids.tvdb_id)
+    let fallbacks: Vec<str> = []
+    if pattern.contains("{imdb_id}") {
+        if tmdb is .Some(t) { fallbacks.push(pattern.replace("/imdb/", "/tmdb/").replace("{imdb_id}", "$type_prefix-$t")) }
+        if tvdb is .Some(t) { fallbacks.push(pattern.replace("/imdb/", "/tvdb/").replace("{imdb_id}", "$type_prefix-$t")) }
+    } else if pattern.contains("{tmdb_id}") {
+        if imdb is .Some(i) {
+            let typed = "$type_prefix-{tmdb_id}"
+            fallbacks.push(pattern.replace("/tmdb/", "/imdb/").replace("{type}-{tmdb_id}", i).replace(typed, i).replace("{tmdb_id}", i))
+        }
+        if tvdb is .Some(t) { fallbacks.push(pattern.replace("/tmdb/", "/tvdb/").replace("{tmdb_id}", t)) }
+    } else if pattern.contains("{tvdb_id}") {
+        if imdb is .Some(i) {
+            let typed = "$type_prefix-{tvdb_id}"
+            fallbacks.push(pattern.replace("/tvdb/", "/imdb/").replace("{type}-{tvdb_id}", i).replace(typed, i).replace("{tvdb_id}", i))
+        }
+        if tmdb is .Some(t) { fallbacks.push(pattern.replace("/tvdb/", "/tmdb/").replace("{tvdb_id}", t)) }
+    }
+    for fb in fallbacks {
+        if fill_pattern(fb, scan_poster_tokens(fb), ids, content_type, shape) is .Some(url) { return .Some(url.clone()) }
+    }
+    .None
+}
+
+// CustomPosterOverlay.kt
+
+pub fn with_custom_poster_url(item: MetaPreview, pattern: str) -> MetaPreview {
+    if nuvio.content.is_blank(pattern) { return item.clone() }
+    let ids = extract_poster_ids(item.id, .None)
+    let content_type: str = if std.text.eq_ignore_ascii_case(item.type_, "movie") { "movie" } else { "series" }
+    let supports_shape = pattern.contains("{shape}")
+    if !supports_shape && item.poster_shape != .Poster { return item.clone() }
+    let shape: str = if supports_shape && item.poster_shape == .Landscape {
+        "landscape"
+    } else if supports_shape && item.poster_shape == .Square {
+        "square"
+    } else {
+        "poster"
+    }
+    let poster = resolve_custom_poster_url(pattern, ids, content_type, shape)
+    let landscape: Option<str> = .None
+    if supports_shape { landscape = resolve_custom_poster_url(pattern, ids, content_type, "landscape") }
+    if poster.is_none() && landscape.is_none() { return item.clone() }
+    let out = item.clone()
+    if poster.is_some() { out.poster = poster.clone() }
+    if item.raw_poster_url.is_none() {
+        out.raw_poster_url = item.poster.clone()
+        out.raw_landscape_poster_url = item.landscape_poster.clone()
+    }
+    if landscape.is_some() { out.landscape_poster = landscape.clone() }
+    out
+}
+
+pub fn reapply_custom_poster_url(item: MetaPreview, pattern: str) -> MetaPreview {
+    let restored = item.clone()
+    if item.raw_poster_url.is_some() {
+        restored.poster = item.raw_poster_url.clone()
+        restored.landscape_poster = item.raw_landscape_poster_url.clone()
+    }
+    if nuvio.content.is_blank(pattern) { return restored }
+    with_custom_poster_url(restored, pattern)
+}
+
+pub fn reapply_custom_poster_urls(items: [MetaPreview], pattern: str) -> Vec<MetaPreview> {
+    let out: Vec<MetaPreview> = []
+    for i in items {
+        out.push(reapply_custom_poster_url(i, pattern))
+    }
+    out
+}
+
+pub fn with_custom_poster_urls(items: [MetaPreview], pattern: str) -> Vec<MetaPreview> {
+    let out: Vec<MetaPreview> = []
+    for i in items {
+        out.push(with_custom_poster_url(i, pattern))
+    }
+    out
+}

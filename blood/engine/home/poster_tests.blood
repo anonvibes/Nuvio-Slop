@@ -1,0 +1,99 @@
+namespace nuvio.home
+
+// Ports of CustomPosterUrlResolverTest.kt and CustomPosterOverlayTest.kt.
+
+const NATIVE_PATTERN: str = "https://example.com/poster?id={id}&id_type={id_type}&type={type}"
+const RPDB_PATTERN: str = "https://api.ratingposterdb.com/t1-key/imdb/poster-default/{imdb_id}.jpg?fallback=true"
+const AIO_PATTERN: str = "https://api.aioratings.com/KEY/{id_type}/poster-default/{typed_id}.jpg"
+const PLUS_PATTERN: str = "https://pp.example.com/poster?tmdb_id={tmdb_id}&imdb_id={imdb_id?}&type={type}"
+const SHAPED_PATTERN: str = "https://example.com/{id_type}/{shape}/{typed_id}.jpg"
+const ORIGINAL_POSTER: str = "https://original.com/poster.jpg"
+
+fn resolved(pattern: str, id: str, imdb: Option<str>, type_: str, shape: str) -> str {
+    resolve_custom_poster_url(pattern, extract_poster_ids(id, imdb), type_, shape) ?? "none"
+}
+
+fn plain(pattern: str, id: str, type_: str) -> str {
+    resolved(pattern, id, .None, type_, "poster")
+}
+
+test "ids are read from the title id" {
+    assert extract_poster_ids("tt0137523", .None).imdb_id == .Some("tt0137523")
+    assert extract_poster_ids("tmdb:1396", .None).tmdb_id == .Some("1396")
+    assert extract_poster_ids("anilist:21", .None).anilist_id == .Some("21")
+    assert extract_poster_ids("mal:1535", .None).mal_id == .Some("1535")
+    let both = extract_poster_ids("kitsu:7442", .Some("tt0137523"))
+    assert both.kitsu_id == .Some("7442")
+    assert both.imdb_id == .Some("tt0137523")
+}
+
+test "patterns are filled" {
+    assert plain(NATIVE_PATTERN, "tt0137523", "movie") == "https://example.com/poster?id=tt0137523&id_type=imdb&type=movie"
+    assert plain(NATIVE_PATTERN, "tmdb:1396", "series") == "https://example.com/poster?id=tmdb:1396&id_type=tmdb&type=series"
+    assert plain(AIO_PATTERN, "tmdb:550", "movie") == "https://api.aioratings.com/KEY/tmdb/poster-default/movie-550.jpg"
+    assert plain(AIO_PATTERN, "tt0137523", "movie") == "https://api.aioratings.com/KEY/imdb/poster-default/tt0137523.jpg"
+    assert resolved(PLUS_PATTERN, "tmdb:1396", .Some("tt0903747"), "series", "poster") == "https://pp.example.com/poster?tmdb_id=1396&imdb_id=tt0903747&type=series"
+    assert plain(PLUS_PATTERN, "tmdb:1396", "series") == "https://pp.example.com/poster?tmdb_id=1396&imdb_id=&type=series"
+    assert plain(PLUS_PATTERN, "tt0137523", "movie") == "none"
+    assert plain("https://e.com/p?c={imdb_id|kitsu_id|tvdb_id}", "kitsu:7442", "series") == "https://e.com/p?c=7442"
+    assert plain("https://e.com/p?c={imdb_id|kitsu_id}", "tmdb:1396", "series") == "none"
+    assert plain("https://e.com/%7bid%7D/{nope}/{é}", "tt1", "movie") == "https://e.com/tt1/{nope}/{é}"
+    assert plain("https://e.com/static.jpg", "tt1", "movie") == "https://e.com/static.jpg"
+    assert plain("   ", "tt1", "movie") == "none"
+    assert plain(NATIVE_PATTERN, "srv1:c:1", "movie") == "none"
+}
+
+test "rating services fall back to another id" {
+    assert plain(RPDB_PATTERN, "tmdb:1396", "series") == "https://api.ratingposterdb.com/t1-key/tmdb/poster-default/series-1396.jpg?fallback=true"
+    assert plain(RPDB_PATTERN, "tvdb:81189", "series") == "https://api.ratingposterdb.com/t1-key/tvdb/poster-default/series-81189.jpg?fallback=true"
+    assert plain("https://api.ratingposterdb.com/k/tmdb/p/{type}-{tmdb_id}.jpg", "tt5", "movie") == "https://api.ratingposterdb.com/k/imdb/p/tt5.jpg"
+}
+
+fn card(id: str) -> MetaPreview {
+    MetaPreview { id: id.clone(), type_: "movie", name: "Test", poster: .Some(ORIGINAL_POSTER.clone()) }
+}
+
+test "the overlay keeps the original art and can be reapplied" {
+    let old = "https://api.ratingposterdb.com/key/imdb/poster-default/{imdb_id}.jpg"
+    let replaced = with_custom_poster_url(card("tt0137523"), old)
+    assert replaced.poster == .Some("https://api.ratingposterdb.com/key/imdb/poster-default/tt0137523.jpg")
+    assert replaced.raw_poster_url == .Some(ORIGINAL_POSTER)
+    assert with_custom_poster_url(card("kitsu:7442"), old).raw_poster_url == .None
+
+    let shaped = with_custom_poster_url(card("tt0137523"), SHAPED_PATTERN)
+    assert shaped.landscape_poster == .Some("https://example.com/imdb/landscape/tt0137523.jpg")
+
+    let wide = card("tt0137523")
+    wide.poster_shape = .Landscape
+    assert with_custom_poster_url(wide, old).poster == .Some(ORIGINAL_POSTER)
+    assert with_custom_poster_url(wide, SHAPED_PATTERN).poster == .Some("https://example.com/imdb/landscape/tt0137523.jpg")
+
+    let art = card("tt0137523")
+    art.landscape_poster = .Some("https://addon.com/landscape.jpg")
+    let kept = reapply_custom_poster_url(with_custom_poster_url(art, old), old)
+    assert kept.landscape_poster == .Some("https://addon.com/landscape.jpg")
+    let restored = reapply_custom_poster_url(with_custom_poster_url(art, SHAPED_PATTERN), "")
+    assert restored.poster == .Some(ORIGINAL_POSTER)
+    assert restored.landscape_poster == .Some("https://addon.com/landscape.jpg")
+}
+
+test "screen choices are stored as keys" {
+    assert CustomPosterScreen.from_keys(.None).len() == 6
+    let keys: Vec<str> = ["search", "home", "nope"]
+    let screens = CustomPosterScreen.from_keys(.Some(move keys))
+    assert std.text.join(CustomPosterScreen.to_keys(screens), ",") == "home,search"
+}
+
+test "the pattern and screens are saved per profile" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        save_custom_poster_pattern(core.storage, 2, "  https://e.com/{id}  ")
+        assert load_custom_poster_pattern(core.storage, 2) == "https://e.com/{id}"
+        assert load_custom_poster_pattern(core.storage, 1) == ""
+        let only: Vec<CustomPosterScreen> = [.Search]
+        save_custom_poster_screens(core.storage, 2, only)
+        assert load_custom_poster_screens(core.storage, 2).len() == 1
+        assert load_custom_poster_screens(core.storage, 1).len() == 6
+        nuvio.core.Core.close(move core)
+    }
+}
