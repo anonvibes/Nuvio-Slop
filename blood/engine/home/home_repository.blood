@@ -1,0 +1,335 @@
+namespace nuvio.home
+
+// HomeRepository.kt and HomeHeroMetaRepository.kt. Rust loads rows in background jobs, several at once;
+// here `refresh` loads them one after another inside the call that asked (which runs beside others) and
+// `on_update` runs after each row. See status/home.md for what is left out.
+
+const HOME_HERO_ITEM_LIMIT: u64 = 8
+const HOME_CATALOG_CACHE_TTL_MS: i64 = 1200000
+const DESKTOP_PREVIEW_ITEM_LIMIT: u64 = 64
+const DESKTOP_PREVIEW_MAX_PAGES: i32 = 4
+
+pub struct HomeInner {
+    pub ui: HomeUiState = HomeUiState {},
+    pub request_key: str = "",
+    pub sections: Map<str, HomeCatalogSection> = Map.new(),
+    pub fetched_at: Map<str, i64> = Map.new(),
+    pub hero_metas: Map<str, HomeHeroMeta> = Map.new(),
+    pub last_error: Option<str> = .None,
+}
+
+pub struct HomeRepository {
+    pub inner: std.sync.Mutex<HomeInner>,
+}
+
+pub fn HomeRepository.new() -> HomeRepository { HomeRepository { inner: std.sync.Mutex.new(HomeInner {}) } }
+
+pub fn HomeRepository.close(move r: HomeRepository) {
+    let HomeRepository { inner } = move r
+    let _ = std.sync.Mutex.into_inner(move inner)
+}
+
+pub fn HomeRepository.ui_state(r: HomeRepository) -> HomeUiState { r.inner.with { mut s => s.ui.clone() } }
+
+pub fn HomeRepository.hero_meta(r: HomeRepository, key: str) -> Option<HomeHeroMeta> {
+    r.inner.with { mut s =>
+        let found: Option<HomeHeroMeta> = .None
+        if s.hero_metas.lookup(key) is .Some(m) { found = .Some(m.clone()) }
+        found
+    }
+}
+
+pub fn HomeRepository.clear(r: HomeRepository) {
+    r.inner.with { mut s =>
+        s.ui = HomeUiState {}
+        s.request_key = ""
+        s.sections = Map.new()
+        s.fetched_at = Map.new()
+        s.hero_metas = Map.new()
+        s.last_error = .None
+    }
+}
+
+/// One page of an add-on catalog.
+pub fn fetch_catalog_page(manifest_url: str, type_: str, catalog_id: str, genre: Option<str>, search: Option<str>,
+    skip: Option<i32>, max_items: Option<i32>, force_refresh: bool) -> Result<CatalogPage, str> needs { http.Client } {
+    let url = build_catalog_url(manifest_url, type_, catalog_id, genre, search, skip)
+    let fetched = try nuvio.content.addon_get_text(url, force_refresh)
+    match move fetched {
+        .Err(e) => .Err(e.message()),
+        .Ok(payload) => {
+            let parsed = try parse_catalog_response(payload, max_items)
+            match move parsed {
+                .Err(e) => .Err(e.message.clone()),
+                .Ok(response) => {
+                    let next_skip: Option<i32> = .None
+                    if response.raw_item_count > 0 { next_skip = .Some((skip ?? 0) + response.raw_item_count) }
+                    .Ok(CatalogPage { items: response.items.clone(), raw_item_count: response.raw_item_count, next_skip: next_skip })
+                },
+            }
+        },
+    }
+}
+
+// A Home row: pages are asked for until the row is full.
+fn load_row(definition: HomeCatalogDefinition, pattern: str, force: bool) -> Result<HomeCatalogSection, str>
+    needs { http.Client } {
+    let items: Vec<MetaPreview> = []
+    let raw_count: i32 = 0
+    let next_skip: Option<i32> = .None
+    let pages: i32 = 0
+    let genre: Option<str> = .None
+    if definition.genre is .Some(g) { genre = .Some(g.clone()) }
+    while true {
+        let room = (DESKTOP_PREVIEW_ITEM_LIMIT - items.len()).to_i32()
+        let fetched = fetch_catalog_page(definition.manifest_url, definition.type_, definition.catalog_id, genre.clone(),
+            .None, next_skip, .Some(room), force)
+        match move fetched {
+            .Err(message) => {
+                // A first page already read stays on screen.
+                if pages == 0 { return .Err(message.clone()) }
+                break
+            },
+            .Ok(page) => {
+                let merged = merge_catalog_items(items.view_of(), page.items.view_of())
+                let kept: Vec<MetaPreview> = []
+                for item in merged { if kept.len() < DESKTOP_PREVIEW_ITEM_LIMIT { kept.push(item.clone()) } }
+                items = move kept
+                raw_count += page.raw_item_count
+                next_skip = page.next_skip
+                pages += 1
+            },
+        }
+        if !definition.supports_pagination || next_skip.is_none() || items.len() >= DESKTOP_PREVIEW_ITEM_LIMIT
+            || pages >= DESKTOP_PREVIEW_MAX_PAGES { break }
+    }
+    let shown: Vec<MetaPreview> = []
+    if nuvio.content.is_blank(pattern) { shown = items.clone() } else { shown = with_custom_poster_urls(items.view_of(), pattern) }
+    .Ok(HomeCatalogSection {
+        key: definition.key.clone(),
+        title: definition.default_title.clone(),
+        subtitle: definition.addon_name.clone(),
+        addon_name: definition.addon_name.clone(),
+        target: CatalogTarget.Addon { manifest_url: definition.manifest_url.clone(), content_type: definition.type_.clone(),
+            catalog_id: definition.catalog_id.clone(), genre: move genre, paginates: definition.supports_pagination },
+        items: move shown,
+        available_item_count: raw_count,
+        has_more: definition.supports_pagination && next_skip.is_some(),
+    })
+}
+
+// What a publication needs besides the rows already held.
+struct HomePlan {
+    definitions: Vec<HomeCatalogDefinition>,
+    settings: HomeCatalogSettingsSnapshot,
+    pattern: str,
+    today: str,
+    now: i64,
+    request_key: str,
+}
+
+fn preference_order(plan: HomePlan, key: str) -> i32 {
+    let order: i32 = 2147483647
+    if plan.settings.preferences.lookup(key) is .Some(p) { order = p.order }
+    order
+}
+
+fn ordered_definitions(plan: HomePlan) -> Vec<HomeCatalogDefinition> {
+    let out: Vec<HomeCatalogDefinition> = []
+    for d in plan.definitions {
+        let at = out.len()
+        while at > 0 && preference_order(plan, d.key) < preference_order(plan, out[at - 1].key) { at -= 1 }
+        let next: Vec<HomeCatalogDefinition> = []
+        for i in 0..at { next.push(out[i].clone()) }
+        next.push(d.clone())
+        for i in at..out.len() { next.push(out[i].clone()) }
+        out = move next
+    }
+    out
+}
+
+fn decorated_items(plan: HomePlan, section: HomeCatalogSection) -> Vec<MetaPreview> needs { std.sys.Clock } {
+    let items = reapply_custom_poster_urls(section.items.view_of(), plan.pattern)
+    if plan.settings.hide_unreleased_content { return filter_released_items(items.view_of(), plan.today, plan.now) }
+    items
+}
+
+fn is_hero_source(plan: HomePlan, key: str) -> bool {
+    let source = true
+    if plan.settings.preferences.lookup(key) is .Some(p) { source = p.hero_source_enabled }
+    source
+}
+
+// Rows in the user's order; the banner is built from the hero sources when `with_hero`.
+fn HomeRepository.publish(r: HomeRepository, plan: HomePlan, is_loading: bool, with_hero: bool) needs { std.sys.Clock } {
+    let held: Map<str, HomeCatalogSection> = r.inner.with { mut s => s.sections.clone() }
+    let sections: Vec<HomeCatalogSection> = []
+    for definition in ordered_definitions(plan) {
+        let custom = ""
+        let enabled = true
+        if plan.settings.preferences.lookup(definition.key) is .Some(p) {
+            custom = p.custom_title.clone()
+            enabled = p.enabled
+        }
+        if !enabled { continue }
+        let .Some(stored) = held.lookup(definition.cache_key()) else { continue }
+        let section = stored.clone()
+        section.items = decorated_items(plan, section)
+        if section.items.is_empty() { continue }
+        section.title = if nuvio.content.is_blank(custom) { definition.title_for(plan.settings.show_catalog_type) } else { custom.clone() }
+        section.subtitle = definition.addon_name.clone()
+        section.addon_name = definition.addon_name.clone()
+        sections.push(move section)
+    }
+    let hero: Vec<MetaPreview> = []
+    if plan.settings.hero_enabled && with_hero {
+        let seen: Set<str> = Set.new()
+        for definition in plan.definitions {
+            if !is_hero_source(plan, definition.key) { continue }
+            let .Some(stored) = held.lookup(definition.cache_key()) else { continue }
+            for item in decorated_items(plan, stored.clone()) {
+                if seen.insert(item.stable_key()) { hero.push(item.clone()) }
+            }
+        }
+        let hash = nuvio.debrid.java_string_hash(plan.request_key)
+        // wrapping_abs, then wrapping_add(1), as Rust does.
+        let seed = if hash == -2147483648 { -2147483647 } else {
+            let positive = if hash < 0 { -hash } else { hash }
+            if positive == 2147483647 { -2147483648 } else { positive + 1 }
+        }
+        let random = nuvio.core.KotlinRandom.new(seed)
+        random.shuffle(mut hero)
+        let first: Vec<MetaPreview> = []
+        for item in hero { if first.len() < HOME_HERO_ITEM_LIMIT { first.push(item.clone()) } }
+        hero = move first
+    }
+    r.inner.with { mut s =>
+        let error: Option<str> = .None
+        if sections.is_empty() { error = s.last_error.clone() }
+        let shown_hero: Vec<MetaPreview> = []
+        if plan.settings.hero_enabled {
+            shown_hero = if with_hero { hero.clone() } else { s.ui.hero_items.clone() }
+        }
+        s.ui = HomeUiState { is_loading: is_loading, hero_items: move shown_hero, sections: sections.clone(), error_message: move error }
+    }
+}
+
+// The stored row settings applied to today's rows. Nothing is saved back: collections are not loaded here,
+// and saving without them would lose the user's collection choices.
+fn load_home_settings(core: nuvio.core.Core, profile_id: i32, definitions: Vec<HomeCatalogDefinition>,
+    addons: Vec<nuvio.content.ManagedAddon>) -> HomeCatalogSettingsSnapshot needs { std.sys.Fs } {
+    let state = HomeCatalogSettings {}
+    let stored: str = core.storage.get_string(HOME_CATALOG_SETTINGS_STORE,
+        nuvio.core.profile_key("home_catalog_settings", profile_id)) ?? ""
+    state.load(stored)
+    let collections: Vec<Collection> = []
+    let _ = state.sync_catalogs(definitions, addons, collections, 0)
+    state.snapshot()
+}
+
+/// Loads the rows of the enabled add-ons (of the KidsScreen add-on alone for a Kids profile).
+pub fn HomeRepository.refresh(r: HomeRepository, app: nuvio.App, force: bool, on_update: () -> ())
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let profiles = nuvio.account.ProfileRepository.new()
+    let _ = nuvio.account.load_cached_profiles(mut profiles, app.core)
+    let profile_id: i32 = 1
+    let profile: Option<nuvio.account.NuvioProfile> = .None
+    if profiles.state.active_profile is .Some(p) {
+        profile_id = p.profile_index
+        profile = .Some(nuvio.account.copy_profile(p))
+    }
+    let addons_state = app.content.addons.ui_state()
+    let active = nuvio.account.for_kids_catalogs(nuvio.content.enabled_addons(addons_state.addons.view_of()), profile)
+    let definitions = build_home_catalog_definitions(active.view_of())
+    // A profile switch rebuilds the add-on list before its manifests resolve; then the rows held stay.
+    let pending = false
+    if definitions.is_empty() {
+        for a in active { if a.manifest.is_none() { pending = true } }
+    }
+    let settings = load_home_settings(app.core, profile_id, definitions.clone(), active.clone())
+    let cache_keys: Vec<str> = []
+    for d in definitions {
+        let key = d.cache_key()
+        let at = cache_keys.len()
+        while at > 0 && key < cache_keys[at - 1] { at -= 1 }
+        let next: Vec<str> = []
+        for i in 0..at { next.push(cache_keys[i].clone()) }
+        next.push(key.clone())
+        for i in at..cache_keys.len() { next.push(cache_keys[i].clone()) }
+        cache_keys = move next
+    }
+    let joined = ""
+    for i in 0..cache_keys.len() {
+        if i > 0 { joined = "$joined|" }
+        let key = cache_keys[i].clone()
+        joined = "$joined$key"
+    }
+    let plan = HomePlan {
+        pattern: load_custom_poster_pattern(app.core.storage, profile_id),
+        today: nuvio.watch.today_iso_date(),
+        now: nuvio.core.now_millis(),
+        request_key: move joined,
+        settings: move settings,
+        definitions: move definitions,
+    }
+    let now = plan.now
+    let to_fetch: Vec<HomeCatalogDefinition> = r.inner.with { mut s =>
+        s.request_key = plan.request_key.clone()
+        s.last_error = .None
+        if !pending {
+            let sections: Map<str, HomeCatalogSection> = Map.new()
+            let times: Map<str, i64> = Map.new()
+            for key in cache_keys {
+                if s.sections.lookup(key) is .Some(v) { sections.insert(key.clone(), v.clone()) }
+                if s.fetched_at.lookup(key) is .Some(v) { times.insert(key.clone(), v.clone()) }
+            }
+            s.sections = move sections
+            s.fetched_at = move times
+        }
+        let out: Vec<HomeCatalogDefinition> = []
+        for d in ordered_definitions(plan) {
+            let fresh = false
+            if s.fetched_at.lookup(d.cache_key()) is .Some(at) { fresh = now >= at && now - at < HOME_CATALOG_CACHE_TTL_MS }
+            if force || !fresh { out.push(d.clone()) }
+        }
+        out
+    }
+    r.publish(plan, !to_fetch.is_empty(), to_fetch.is_empty())
+    on_update()
+    for definition in to_fetch {
+        let row = load_row(definition, plan.pattern, force)
+        let current = r.inner.with { mut s =>
+            if s.request_key != plan.request_key {
+                false
+            } else {
+                match row {
+                    .Ok(section) => {
+                        s.sections.insert(definition.cache_key(), section.clone())
+                        s.fetched_at.insert(definition.cache_key(), now)
+                    },
+                    .Err(message) => { if s.last_error.is_none() { s.last_error = .Some(message.clone()) } },
+                }
+                true
+            }
+        }
+        if !current { return }
+        r.publish(plan, true, false)
+        on_update()
+    }
+    if !to_fetch.is_empty() {
+        r.publish(plan, false, true)
+        on_update()
+    }
+}
+
+/// Fills in the banner titles' details. MDBList ratings are left out.
+pub fn HomeRepository.load_hero_metas(r: HomeRepository, app: nuvio.App, on_update: () -> ())
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    for item in r.ui_state().hero_items {
+        let key = item.stable_key()
+        if r.hero_meta(key).is_some() { continue }
+        let .Some(details) = app.content.details.fetch(app, item.type_, item.id, true) else { continue }
+        r.inner.with { mut s => s.hero_metas.insert(key.clone(), HomeHeroMeta { details: .Some(details.clone()) }) }
+        on_update()
+    }
+}

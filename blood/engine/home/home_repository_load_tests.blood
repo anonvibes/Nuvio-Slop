@@ -1,0 +1,31 @@
+namespace nuvio.home
+
+// Against a stand-in server; no account.
+
+const ROW_MANIFEST: str = "{\"id\":\"c\",\"name\":\"Cat\",\"description\":\"d\",\"version\":\"1.0.0\",\"resources\":[\"catalog\"],\"types\":[\"movie\"],\"catalogs\":[{\"type\":\"movie\",\"id\":\"top\",\"name\":\"Top\"}]}"
+const ROW_PAGE: str = "{\"metas\":[{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"One\"}]}"
+
+fn row_server() -> http.ClientStubConfig {
+    let config = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 404u16, body: std.bytes.of_str("") })
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/manifest.json" }, 200u16, ROW_MANIFEST))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/catalog/movie/top.json" }, 200u16, ROW_PAGE))
+    move config
+}
+
+test "Home loads an add-on's row and banner" {
+    provide { http.Client.Stub(row_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        app.content.addons.initialize(app.core)
+        let _ = app.content.addons.add_addon(app.core, app.bridge, "https://cat.example/manifest.json")
+        app.home.home.refresh(app, true, { => })
+        let ui = app.home.home.ui_state()
+        assert !ui.is_loading
+        assert ui.sections.len() == 1
+        assert ui.hero_items.len() == 1
+        app.home.home.load_hero_metas(app, { => })
+        let json = home_json(app)
+        assert json.starts_with("{\"loading\":false,\"error\":null,\"hero\":[{\"id\":\"tt1\"")
+        assert json.contains("\"hasMore\":false}]")
+    }
+}

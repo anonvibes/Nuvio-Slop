@@ -10,6 +10,7 @@ pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     if nuvio.watch.method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.library.method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.content.method_options(method) is .Some(o) { return .Some(o) }
+    if nuvio.home.method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.tracking.method_options(method) is .Some(o) { return .Some(o) }
     .None
 }
@@ -23,6 +24,7 @@ pub fn dispatch(app: App, call: nuvio.bridge.Call) -> str
     if nuvio.watch.method_options(call.method).is_some() { return nuvio.watch.handle(app, call)? }
     if nuvio.library.method_options(call.method).is_some() { return nuvio.library.handle(app, call)? }
     if nuvio.content.method_options(call.method).is_some() { return nuvio.content.handle(app, call)? }
+    if nuvio.home.method_options(call.method).is_some() { return nuvio.home.handle(app, call)? }
     if nuvio.tracking.method_options(call.method).is_some() { return nuvio.tracking.handle(app, call)? }
     fail nuvio.bridge.BridgeError.failed("Unknown method: ${call.method}")
 }
@@ -39,6 +41,7 @@ pub fn snapshot_topics() -> Vec<str> {
 /// The first data of a topic; None sends nothing.
 pub fn snapshot(app: App, topic: str) -> Option<str>
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    if topic == "home" { return .Some(nuvio.home.home_json(app)) }
     if topic == "addons" { return .Some(nuvio.content.addons_snapshot(app)) }
     if topic == "downloads" { return .Some(nuvio.library.downloads_snapshot(app)) }
     if topic == "library" { return .Some(nuvio.library.library_snapshot(app)) }

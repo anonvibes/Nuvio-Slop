@@ -1,0 +1,173 @@
+namespace nuvio.home
+
+// `home.snapshot` and `home.refresh` with `homeJson()` (desktop_bridge_runtime.rs). The rest of
+// home/bridge.rs (continue watching actions, extras, resume prompt) is not ported.
+
+pub const HOME_TOPIC: str = "home"
+
+pub struct Service {
+    pub home: HomeRepository,
+}
+
+pub fn Service.new() -> Service { Service { home: HomeRepository.new() } }
+
+pub fn Service.close(move s: Service) {
+    let Service { home } = move s
+    HomeRepository.close(move home)
+}
+
+pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        "home.snapshot" => .Some(nuvio.bridge.MethodOptions.serial()),
+        "home.refresh" => .Some(nuvio.bridge.MethodOptions.beside()),
+        _ => .None,
+    }
+}
+
+fn copied(value: Option<str>) -> Option<str> {
+    if value is .Some(v) { return .Some(v.clone()) }
+    .None
+}
+
+@derive(std.Json)
+struct HomeRating {
+    source: str,
+    value: f64,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct HomeCard {
+    id: str,
+    @std.Json(rename: "type")
+    type_: str,
+    name: str,
+    poster: Option<str>,
+    raw_poster: Option<str>,
+    background: Option<str>,
+    logo: Option<str>,
+    description: Option<str>,
+    release_info: Option<str>,
+    rating: Option<str>,
+    genres: Vec<str>,
+    runtime: Option<str>,
+    status: Option<str>,
+    age_rating: Option<str>,
+    language: Option<str>,
+    external_ratings: Vec<HomeRating>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct Shelf {
+    key: str,
+    title: str,
+    subtitle: str,
+    items: Vec<HomeCard>,
+    has_more: bool,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct ContinueCard {
+    id: str,
+    @std.Json(rename: "type")
+    type_: str,
+    name: str,
+    poster: Option<str>,
+    background: Option<str>,
+    logo: Option<str>,
+    description: Option<str>,
+    release_info: Option<str>,
+    rating: Option<str>,
+    genres: Vec<str>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct HomeScreen {
+    loading: bool,
+    error: Option<str>,
+    hero: Vec<HomeCard>,
+    shelves: Vec<Shelf>,
+    continue_watching: Vec<ContinueCard>,
+}
+
+fn home_card(item: MetaPreview) -> HomeCard {
+    let background = copied(item.banner)
+    if background.is_none() { background = copied(item.landscape_poster) }
+    let ratings: Vec<HomeRating> = []
+    for r in item.external_ratings { ratings.push(HomeRating { source: r.source.clone(), value: r.value }) }
+    HomeCard { id: item.id.clone(), type_: item.type_.clone(), name: item.name.clone(), poster: copied(item.poster),
+        raw_poster: copied(item.raw_poster_url), background: move background, logo: copied(item.logo),
+        description: copied(item.description), release_info: copied(item.release_info), rating: copied(item.imdb_rating),
+        genres: item.genres.clone(), runtime: copied(item.runtime), status: copied(item.status),
+        age_rating: copied(item.age_rating), language: copied(item.language), external_ratings: move ratings }
+}
+
+fn continue_watching(app: nuvio.App) -> Vec<ContinueCard> needs { std.sys.Fs, std.sys.Clock } {
+    let profile_id = nuvio.watch.active_profile_id(app)
+    app.watch.progress.ensure_loaded(app.core, profile_id)
+    let preferences = nuvio.watch.ContinueWatchingPreferencesRepository.new()
+    defer nuvio.watch.ContinueWatchingPreferencesRepository.close(move preferences)
+    preferences.ensure_loaded(app.core.storage, profile_id)
+    let entries = app.watch.progress.entries()
+    let out: Vec<ContinueCard> = []
+    for entry in nuvio.watch.continue_watching_entries_with(entries.view_of(), nuvio.watch.CONTINUE_WATCHING_LIMIT,
+        preferences.ui_state().up_next_from_furthest_episode) {
+        let name = entry.title.clone()
+        if entry.episode_title is .Some(t) { name = t.clone() }
+        let poster = copied(entry.episode_thumbnail)
+        if poster.is_none() { poster = copied(entry.poster) }
+        out.push(ContinueCard { id: entry.parent_meta_id.clone(), type_: entry.parent_meta_type.clone(), name: move name,
+            poster: move poster, background: copied(entry.background), logo: copied(entry.logo),
+            description: copied(entry.pause_description), release_info: .None, rating: .None, genres: [] })
+    }
+    out
+}
+
+pub fn home_json(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let state = app.home.home.ui_state()
+    let addons = app.content.addons.ui_state()
+    let profiles = nuvio.account.ProfileRepository.new()
+    let _ = nuvio.account.load_cached_profiles(mut profiles, app.core)
+    let profile: Option<nuvio.account.NuvioProfile> = .None
+    if profiles.state.active_profile is .Some(p) { profile = .Some(nuvio.account.copy_profile(p)) }
+    let for_kids = nuvio.account.for_kids_catalogs(addons.addons.clone(), profile)
+    let hero: Vec<HomeCard> = []
+    for item in state.hero_items {
+        let enriched = item.clone()
+        if app.home.home.hero_meta(item.stable_key()) is .Some(meta) { enriched = with_hero_meta(item, meta.clone()) }
+        // MDBList ratings on the banner are not ported, so none are shown.
+        enriched.external_ratings = []
+        hero.push(home_card(enriched))
+    }
+    let shelves: Vec<Shelf> = []
+    for section in state.sections {
+        let items: Vec<HomeCard> = []
+        for item in section.items { items.push(home_card(item)) }
+        shelves.push(Shelf { key: section.key.clone(), title: section.title.clone(), subtitle: section.subtitle.clone(),
+            items: move items, has_more: section.has_more || section.available_item_count.to_u64() > section.items.len() })
+    }
+    let has_content = !state.sections.is_empty() || !state.hero_items.is_empty()
+    let error = copied(state.error_message)
+    if error.is_none() { error = copied(addons.profile_load_error) }
+    if error.is_none() && !has_content { error = nuvio.content.first_enabled_manifest_error(for_kids.view_of()) }
+    let loading = state.is_loading || addons.profile_load_pending
+        || nuvio.content.has_pending_enabled_manifests(for_kids.view_of())
+    std.json.encode(HomeScreen { loading: loading, error: move error, hero: move hero, shelves: move shelves,
+        continue_watching: continue_watching(app) })
+}
+
+pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { http.Client, std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    app.content.addons.initialize(app.core)
+    if call.method == "home.refresh" {
+        app.home.home.refresh(app, true, { => app.bridge.emit(HOME_TOPIC, home_json(app)) })
+        app.home.home.load_hero_metas(app, { => app.bridge.emit(HOME_TOPIC, home_json(app)) })
+        return home_json(app)
+    }
+    let data = home_json(app)
+    app.bridge.emit(HOME_TOPIC, data.clone())
+    data
+}
