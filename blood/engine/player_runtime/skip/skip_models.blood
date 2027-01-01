@@ -1,0 +1,130 @@
+namespace nuvio.player_runtime.skip
+
+// Kotlin `features/player/skip/SkipModels.kt`. `NextEpisodeThresholdMode` lives in player_settings.
+
+@derive(std.Eq)
+pub struct SkipInterval {
+    pub start_time: f64
+    pub end_time: f64
+    pub type_: str
+    pub provider: str
+}
+
+@derive(std.Json, std.Eq)
+pub struct IntroDbSegment {
+    pub start_sec: Option<f64> = .None
+    pub end_sec: Option<f64> = .None
+    pub start_ms: Option<i64> = .None
+    pub end_ms: Option<i64> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct IntroDbSegmentsResponse {
+    pub intro: Option<IntroDbSegment> = .None
+    pub recap: Option<IntroDbSegment> = .None
+    pub outro: Option<IntroDbSegment> = .None
+    pub post_credits: Option<IntroDbSegment> = .None
+}
+
+/// End-credit skipping must stop before the post-credits scene, even if data overlaps.
+pub fn IntroDbSegmentsResponse.movie_skip_intervals(r: IntroDbSegmentsResponse) -> Vec<SkipInterval> {
+    let credits = movie_interval_or_null(r.outro, "movie-credits")
+    let scene = movie_interval_or_null(r.post_credits, "post-credits")
+    let out: Vec<SkipInterval> = []
+    if credits is .Some(c) {
+        if scene is .Some(s) && s.start_time < c.end_time && s.end_time > c.start_time {
+            if s.start_time > c.start_time { out.push(SkipInterval { end_time: s.start_time, ..c.clone() }) }
+        } else {
+            out.push(c.clone())
+        }
+    }
+    if scene is .Some(s) { out.push(s.clone()) }
+    out
+}
+
+pub fn movie_interval_or_null(segment: Option<IntroDbSegment>, type_: str) -> Option<SkipInterval> {
+    let .Some(s) = segment else { return .None }
+    let start: f64 = match (s.start_sec, s.start_ms) {
+        (.Some(v), _) => v,
+        (.None, .Some(ms)) => ms.to_f64() / 1000.0,
+        _ => return .None,
+    }
+    let end: f64 = match (s.end_sec, s.end_ms) {
+        (.Some(v), _) => v,
+        (.None, .Some(ms)) => ms.to_f64() / 1000.0,
+        _ => return .None,
+    }
+    if !std.f64.is_finite(start) || !std.f64.is_finite(end) || start < 0.0 || end <= start { return .None }
+    .Some(SkipInterval { start_time: start, end_time: end, type_: type_.clone(), provider: "introdb" })
+}
+
+@derive(std.Json, std.Eq)
+pub struct SubmitIntroRequest {
+    pub imdb_id: str
+    pub season: i32
+    pub episode: i32
+    pub start_sec: f64
+    pub end_sec: f64
+    pub start_ms: i64
+    pub end_ms: i64
+    pub segment_type: str
+}
+
+@derive(std.Json, std.Eq)
+pub struct AniSkipInterval {
+    @std.Json(rename: "startTime")
+    pub start_time: f64
+    @std.Json(rename: "endTime")
+    pub end_time: f64
+}
+
+@derive(std.Json, std.Eq)
+pub struct AniSkipResult {
+    pub interval: AniSkipInterval
+    @std.Json(rename: "skipType")
+    pub skip_type: str
+}
+
+@derive(std.Json, std.Eq)
+pub struct AniSkipResponse {
+    pub found: bool = false
+    pub results: Option<Vec<AniSkipResult>> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct AnimeSkipTimestampType {
+    pub name: str
+}
+
+@derive(std.Json, std.Eq)
+pub struct AnimeSkipTimestamp {
+    pub at: f64
+    @std.Json(rename: "type")
+    pub type_: AnimeSkipTimestampType
+}
+
+@derive(std.Json, std.Eq)
+pub struct AnimeSkipEpisode {
+    pub number: Option<str> = .None
+    @std.Json(rename: "baseDuration")
+    pub base_duration: Option<f64> = .None
+    pub timestamps: Option<Vec<AnimeSkipTimestamp>> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct AnimeSkipShow {
+    pub id: str
+}
+
+@derive(std.Json, std.Eq)
+pub struct AnimeSkipData {
+    @std.Json(rename: "findShowsByExternalId")
+    pub find_shows_by_external_id: Option<Vec<AnimeSkipShow>> = .None
+    @std.Json(rename: "findEpisodesByShowId")
+    pub find_episodes_by_show_id: Option<Vec<AnimeSkipEpisode>> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct AnimeSkipGraphqlResponse {
+    pub data: Option<AnimeSkipData> = .None
+}

@@ -1,0 +1,159 @@
+namespace nuvio.player_runtime
+
+// ChapterSkipIntervalsTest.kt and MergeSkipIntervalsTest.kt
+
+priv const EPISODE_MS: i64 = 1440000
+
+priv fn marks(starts: [i64], titles: [str]) -> Vec<PlayerChapter> {
+    let list: Vec<PlayerChapter> = []
+    for i in 0..starts.len() { list.push(PlayerChapter { start_ms: starts[i], title: .Some(titles[i].clone()) }) }
+    normalize_chapters(list)
+}
+
+priv fn found_in(starts: [i64], titles: [str], duration_ms: i64) -> Vec<nuvio.player_runtime.skip.SkipInterval> {
+    from_chapters(marks(starts, titles), duration_ms)
+}
+
+priv fn count_of(list: [nuvio.player_runtime.skip.SkipInterval], type_: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..list.len() { if list[i].type_ == type_ { n += 1 } }
+    n
+}
+
+priv fn start_of(list: [nuvio.player_runtime.skip.SkipInterval], type_: str) -> f64 {
+    for i in 0..list.len() { if list[i].type_ == type_ { return list[i].start_time } }
+    -1.0
+}
+
+priv fn provider_of(list: [nuvio.player_runtime.skip.SkipInterval], type_: str) -> str {
+    for i in 0..list.len() { if list[i].type_ == type_ { return list[i].provider.clone() } }
+    ""
+}
+
+priv fn span(type_: str, start_time: f64, end_time: f64, provider: str) -> nuvio.player_runtime.skip.SkipInterval {
+    nuvio.player_runtime.skip.SkipInterval { start_time: start_time, end_time: end_time, type_: type_.clone(), provider: provider.clone() }
+}
+
+test "an op chapter produces an intro interval" {
+    let found = found_in([0i64, 90000i64, 180000i64, 1320000i64], ["Prologue", "OP", "Episode", "ED"], EPISODE_MS)
+    assert start_of(found, "intro") == 90.0
+    assert found[0].end_time == 180.0
+    assert provider_of(found, "intro") == "chapters"
+}
+
+test "named chapters map to their segment" {
+    assert start_of(found_in([0i64, 120000i64, 210000i64], ["Cold Open", "Opening", "Part A"], EPISODE_MS), "intro") == 120.0
+    assert start_of(found_in([0i64, 1300000i64, 1390000i64], ["Episode", "ED", "Preview"], EPISODE_MS), "outro") == 1300.0
+    assert start_of(found_in([0i64, 60000i64, 150000i64], ["Previously on...", "OP", "Episode"], EPISODE_MS), "recap") == 0.0
+}
+
+test "intro is the opening only without an op" {
+    let alone = found_in([0i64, 90000i64, 1320000i64], ["Intro", "Episode", "Credits"], EPISODE_MS)
+    assert start_of(alone, "intro") == 0.0
+    let both = found_in([0i64, 60000i64, 150000i64, 1320000i64], ["Intro", "OP", "Episode", "ED"], EPISODE_MS)
+    assert count_of(both, "intro") == 1
+    assert start_of(both, "intro") == 60.0
+}
+
+test "unknown or too few chapters give nothing" {
+    assert found_in([0i64, 300000i64, 600000i64], ["Chapter 1", "Chapter 2", "Chapter 3"], EPISODE_MS).len() == 0
+    let lone: Vec<PlayerChapter> = [PlayerChapter { start_ms: 0i64, title: .Some("OP") }]
+    assert from_chapters(lone, EPISODE_MS).len() == 0
+}
+
+test "chapter matching ignores case" {
+    assert found_in([0i64, 60000i64, 150000i64, 1300000i64], ["RECAP", "opening", "episode", "Ending Credits"], EPISODE_MS).len() == 3
+}
+
+test "very short and very long chapters are dropped" {
+    assert count_of(found_in([0i64, 1300000i64, 1302000i64], ["Episode", "OP", "Part B"], EPISODE_MS), "intro") == 0
+    assert count_of(found_in([0i64, 300000i64], ["OP", "Episode"], EPISODE_MS), "intro") == 0
+}
+
+test "a post credits scene is a target not a segment" {
+    let found = found_in([0i64, 5520000i64, 5700000i64], ["Movie", "Credits", "Post-Credits Scene"], 6000000i64)
+    assert start_of(found, "post-credits") == 5700.0
+    assert start_of(found, "outro") == 5520.0
+    assert found.len() == 2
+}
+
+test "a mid credits scene is a target not a segment" {
+    let found = found_in([0i64, 5400000i64, 5600000i64, 5700000i64], ["Movie", "Credits", "Mid-Credits Scene", "More Credits"], 6000000i64)
+    assert start_of(found, "post-credits") == 5600.0
+    assert start_of(found, "outro") == 5400.0
+    assert found[0].end_time == 5600.0
+}
+
+test "scene names do not match" {
+    assert found_in([0i64, 600000i64, 1200000i64, 1500000i64], ["The Opening", "The Journey", "The Ending", "Alternate Ending"], 1800000i64).len() == 0
+    assert found_in([0i64, 300000i64], ["Ed arrives", "The battle"], 600000i64).len() == 0
+    assert found_in([0i64, 300000i64], ["Introduction", "Chapter 2"], EPISODE_MS).len() == 0
+    assert found_in([0i64, 90000i64, 180000i64], ["Opening Night", "Ending Of The War", "Episode"], EPISODE_MS).len() == 0
+}
+
+test "suffixed chapter labels match" {
+    for title in ["OP 2", "OP: Cruel Angel's Thesis", "Opening Theme"] {
+        assert count_of(found_in([0i64, 90000i64, 180000i64], ["Prologue", title.clone(), "Episode"], EPISODE_MS), "intro") == 1
+    }
+    let songs = found_in([0i64, 111000i64, 619000i64, 1315000i64, 1386000i64],
+        ["Opening 4 - \"Bon Voyage!\" por Bon-Bon Blanco", "Parte A", "Parte B", "Ending 13 - \"Dream ship\" por Aiko Ikuta", "Adelanto"], EPISODE_MS)
+    assert start_of(songs, "intro") == 0.0
+    assert start_of(songs, "outro") == 1315.0
+}
+
+test "the last chapter ends with the file" {
+    let found = found_in([0i64, 1200000i64], ["Episode", "ED"], EPISODE_MS)
+    assert found[0].end_time == 1440.0
+}
+
+test "only named credits may run long" {
+    assert start_of(found_in([0i64, 5873000i64], ["Opening Titles", "End Credits"], 6191000i64), "outro") == 5873.0
+    assert count_of(found_in([0i64, 5000000i64], ["Movie", "End Credits"], 6000000i64), "outro") == 0
+    assert count_of(found_in([0i64, 1100000i64], ["Episode", "ED"], EPISODE_MS), "outro") == 0
+}
+
+test "chapters win per category and the api fills gaps" {
+    let api: Vec<nuvio.player_runtime.skip.SkipInterval> = [span("intro", 85.0, 175.0, "introdb"), span("recap", 0.0, 60.0, "introdb")]
+    let merged = merge_skip_intervals(api, [span("intro", 90.0, 180.0, "chapters")], false)
+    assert merged.len() == 2
+    assert provider_of(merged, "intro") == "chapters"
+    assert provider_of(merged, "recap") == "introdb"
+    let two = merge_skip_intervals([span("intro", 85.0, 175.0, "introdb")],
+        [span("intro", 90.0, 180.0, "chapters"), span("outro", 1300.0, 1400.0, "chapters")], false)
+    assert two.len() == 2
+    assert provider_of(two, "intro") == "chapters"
+    assert provider_of(two, "outro") == "chapters"
+}
+
+test "an empty side returns the other" {
+    let api: Vec<nuvio.player_runtime.skip.SkipInterval> = [span("intro", 85.0, 175.0, "introdb")]
+    let chapter: Vec<nuvio.player_runtime.skip.SkipInterval> = [span("intro", 90.0, 180.0, "chapters")]
+    let none: Vec<nuvio.player_runtime.skip.SkipInterval> = []
+    assert provider_of(merge_skip_intervals(api, none, false), "intro") == "introdb"
+    assert provider_of(merge_skip_intervals(none, chapter, false), "intro") == "chapters"
+    assert merge_skip_intervals(none, none, false).len() == 0
+}
+
+test "uncategorized api intervals are kept" {
+    let merged = merge_skip_intervals([span("intro", 85.0, 175.0, "introdb"), span("post-credits", 1350.0, 1400.0, "introdb")],
+        [span("intro", 90.0, 180.0, "chapters")], false)
+    assert merged.len() == 2
+    assert provider_of(merged, "post-credits") == "introdb"
+}
+
+test "movies prefer api data and fall back to chapters" {
+    let api: Vec<nuvio.player_runtime.skip.SkipInterval> = [span("movie-credits", 5400.0, 5700.0, "introdb"), span("post-credits", 5700.0, 5800.0, "introdb")]
+    let chapter: Vec<nuvio.player_runtime.skip.SkipInterval> = [span("outro", 5400.0, 6000.0, "chapters")]
+    let none: Vec<nuvio.player_runtime.skip.SkipInterval> = []
+    assert merge_skip_intervals(api, chapter, true).len() == 2
+    assert provider_of(merge_skip_intervals(none, chapter, true), "outro") == "chapters"
+}
+
+test "all categories merge" {
+    let merged = merge_skip_intervals(
+        [span("intro", 85.0, 175.0, "introdb"), span("recap", 0.0, 60.0, "introdb"), span("outro", 1280.0, 1380.0, "introdb"), span("post-credits", 1380.0, 1440.0, "introdb")],
+        [span("recap", 0.0, 55.0, "chapters"), span("intro", 90.0, 180.0, "chapters"), span("outro", 1300.0, 1400.0, "chapters")], false)
+    assert merged.len() == 4
+    for type_ in ["recap", "intro", "outro"] { assert provider_of(merged, type_) == "chapters" }
+    assert provider_of(merged, "post-credits") == "introdb"
+}

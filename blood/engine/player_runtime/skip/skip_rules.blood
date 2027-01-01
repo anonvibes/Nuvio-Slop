@@ -1,0 +1,120 @@
+namespace nuvio.player_runtime.skip
+
+// The plain half of `SkipIntroRepository.kt`: categories, merging, the cache, Anime-Skip answers.
+
+pub fn segment_category(type_: str) -> Option<str> {
+    match std.text.lower(type_) {
+        "intro" | "op" | "mixed-op" => .Some("opening"),
+        "outro" | "ed" | "mixed-ed" | "credits" | "ending" => .Some("ending"),
+        "recap" => .Some("recap"),
+        _ => .None,
+    }
+}
+
+/// Per category the first provider that has it wins; uncategorized intervals are dropped.
+pub fn merge_by_priority(first: [SkipInterval], second: [SkipInterval], third: [SkipInterval]) -> Vec<SkipInterval> {
+    let seen: Set<str> = []
+    let chosen: Vec<SkipInterval> = []
+    take_new_categories(first, mut seen, mut chosen)
+    take_new_categories(second, mut seen, mut chosen)
+    take_new_categories(third, mut seen, mut chosen)
+    chosen
+}
+
+priv fn take_new_categories(result: [SkipInterval], mut seen: Set<str>, mut chosen: Vec<SkipInterval>) {
+    for i in 0..result.len() {
+        let .Some(category) = segment_category(result[i].type_) else { continue }
+        if seen.insert(category.clone()) { chosen.push(result[i].clone()) }
+    }
+}
+
+/// Providers that can be switched on and off are part of the key, so a change asks again.
+pub fn skip_cache_key(episode_key: str, anime_skip_client_id: str) -> str {
+    "$episode_key|$anime_skip_client_id"
+}
+
+/// The Anime-Skip client id to ask with, or blank when Anime-Skip is off.
+pub fn enabled_anime_skip_client_id(settings: nuvio.player_settings.PlayerSettingsUiState) -> str {
+    if settings.anime_skip_enabled { settings.anime_skip_client_id.trim().clone() } else { "" }
+}
+
+/// Remembers only successful, non-empty lookups.
+pub struct SkipIntervalCache {
+    entries: Map<str, Vec<SkipInterval>> = []
+}
+
+pub fn SkipIntervalCache.get(c: SkipIntervalCache, key: str) -> Option<Vec<SkipInterval>> { c.entries.get_cloned(key) }
+
+pub fn SkipIntervalCache.remember(mut c: SkipIntervalCache, key: str, result: [SkipInterval], failed: bool) {
+    if failed || result.len() == 0 { return }
+    let copy: Vec<SkipInterval> = []
+    for i in 0..result.len() { copy.push(result[i].clone()) }
+    c.entries.insert(key.clone(), move copy)
+}
+
+/// `^tt[0-9]+$`
+pub fn is_imdb_id(text: str) -> bool {
+    if text.len() < 3 || text.byte(0) != 't' || text.byte(1) != 't' { return false }
+    for i in 2..text.len() {
+        if text.byte(i) < '0' || text.byte(i) > '9' { return false }
+    }
+    true
+}
+
+/// The entry covering the most segment categories, then the most segments; on a tie the earlier wins.
+pub fn best_anime_skip_intervals(episodes: [AnimeSkipEpisode]) -> Vec<SkipInterval> {
+    let best: Vec<SkipInterval> = []
+    let best_categories: u64 = 0
+    for i in 0..episodes.len() {
+        let timestamps: Vec<AnimeSkipTimestamp> = match episodes[i].timestamps {
+            .Some(t) => t.clone(),
+            .None => [],
+        }
+        let intervals = to_anime_skip_intervals(timestamps, episodes[i].base_duration)
+        if intervals.len() == 0 { continue }
+        let categories: Set<str> = []
+        for j in 0..intervals.len() {
+            if segment_category(intervals[j].type_) is .Some(c) { categories.insert(c.clone()) }
+        }
+        let count = categories.len()
+        if count > best_categories || (count == best_categories && intervals.len() > best.len()) || best.len() == 0 {
+            best_categories = count
+            best = move intervals
+        }
+    }
+    best
+}
+
+/// Each timestamp ends where the next begins; only an ending in the second half (when the duration
+/// is known) may run open-ended.
+pub fn to_anime_skip_intervals(timestamps: [AnimeSkipTimestamp], base_duration: Option<f64>) -> Vec<SkipInterval> {
+    let sorted: Vec<AnimeSkipTimestamp> = []
+    for i in 0..timestamps.len() { sorted.push(timestamps[i].clone()) }
+    sorted.sort_by { a, b => if a.at < b.at { Ordering.Less } else if a.at > b.at { Ordering.Greater } else { Ordering.Equal } }
+    let out: Vec<SkipInterval> = []
+    for i in 0..sorted.len() {
+        let at = sorted[i].at
+        let type_: str = match std.text.lower(sorted[i].type_.name) {
+            "intro" | "new intro" => "op",
+            "credits" | "new credits" => "ed",
+            "mixed intro" => "mixed-op",
+            "mixed credits" => "mixed-ed",
+            "recap" => "recap",
+            _ => continue,
+        }
+        let end_time: f64 = 0.0
+        if i + 1 < sorted.len() {
+            if !(sorted[i + 1].at > at) { continue }
+            end_time = sorted[i + 1].at
+        } else {
+            let late = match base_duration {
+                .Some(d) => at >= d / 2.0,
+                .None => true,
+            }
+            if (segment_category(type_) ?? "") != "ending" || !late { continue }
+            end_time = std.f64.MAX
+        }
+        out.push(SkipInterval { start_time: at, end_time: end_time, type_: move type_, provider: "animeskip" })
+    }
+    out
+}

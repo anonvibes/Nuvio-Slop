@@ -1,0 +1,45 @@
+namespace nuvio.player_runtime.skip
+
+// Kotlin `SkipIntervalLookup.kt`.
+
+@derive(std.Eq)
+pub enum SkipIntervalLookup {
+    Imdb { imdb_id: str, season: i32, episode: i32 }
+    Mal { mal_id: str, episode: i32 }
+    Kitsu { kitsu_id: str, episode: i32 }
+}
+
+priv fn starts_with_ignore_case(value: str, prefix: str) -> bool {
+    value.len() >= prefix.len() && value.is_char_boundary(prefix.len())
+        && std.text.eq_ignore_ascii_case(value[0..prefix.len()], prefix)
+}
+
+pub fn parse_id_i32(text: str) -> Option<i32> {
+    let parsed: Option<i64> = try std.num.parse_i64(text)
+    let .Some(n) = parsed else { return .None }
+    if n < -2147483648i64 || n > 2147483647i64 { return .None }
+    .Some(n.to_i32())
+}
+
+pub fn resolve_skip_interval_lookup(video_id: Option<str>, season: Option<i32>, episode: Option<i32>) -> Option<SkipIntervalLookup> {
+    let id: str = (video_id ?? "").trim().clone()
+    if id.is_empty() { return .None }
+    let parts = id.split(":")
+    let is_mal = starts_with_ignore_case(id, "mal:")
+    if is_mal || starts_with_ignore_case(id, "kitsu:") {
+        if parts.len() < 2 || parts[1].trim().is_empty() { return .None }
+        let embedded: Option<i32> = if parts.len() >= 3 { parse_id_i32(parts[parts.len() - 1]) } else { .None }
+        let chosen: Option<i32> = if episode.is_some() { episode } else { embedded }
+        let .Some(n) = chosen else { return .None }
+        if is_mal { return .Some(.Mal { mal_id: parts[1].clone(), episode: n }) }
+        return .Some(.Kitsu { kitsu_id: parts[1].clone(), episode: n })
+    }
+    if parts.len() > 0 && starts_with_ignore_case(parts[0], "tt") {
+        let s: Option<i32> = if season.is_some() { season } else if parts.len() > 1 { parse_id_i32(parts[1]) } else { .None }
+        let .Some(found_season) = s else { return .None }
+        let e: Option<i32> = if episode.is_some() { episode } else if parts.len() > 2 { parse_id_i32(parts[2]) } else { .None }
+        let .Some(found_episode) = e else { return .None }
+        return .Some(.Imdb { imdb_id: parts[0].clone(), season: found_season, episode: found_episode })
+    }
+    .None
+}

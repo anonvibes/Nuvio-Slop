@@ -1,0 +1,59 @@
+namespace nuvio.player_runtime.skip
+
+// Kotlin `AutoSkipSegmentType.kt`. The enum and its stored values live in player_settings.
+
+pub fn auto_skip_segment_type_from_stored_value(value: str) -> Option<nuvio.player_settings.AutoSkipSegmentType> {
+    for t in nuvio.player_settings.auto_skip_segment_types() {
+        if t.stored_value() == value { return .Some(t) }
+    }
+    .None
+}
+
+pub fn auto_skip_segment_type_from_interval_type(type_: str) -> Option<nuvio.player_settings.AutoSkipSegmentType> {
+    match std.text.lower(type_.trim()) {
+        "op" | "opening" | "mixed-op" | "intro" => .Some(.Intro),
+        "recap" => .Some(.Recap),
+        "ed" | "ending" | "mixed-ed" | "outro" | "credits" => .Some(.Outro),
+        "movie-credits" => .Some(.MovieCredits),
+        _ => .None,
+    }
+}
+
+pub fn auto_skip_key(interval: SkipInterval) -> str {
+    "${interval.provider}:${interval.type_}:${interval.start_time}:${interval.end_time}"
+}
+
+pub fn auto_skip_keys_completed_by(intervals: [SkipInterval], position_ms: i64) -> Set<str> {
+    let out: Set<str> = []
+    if position_ms <= 0 { return out }
+    for i in 0..intervals.len() {
+        if intervals[i].end_time * 1000.0 <= position_ms.to_f64() { out.insert(auto_skip_key(intervals[i])) }
+    }
+    out
+}
+
+pub fn should_auto_skip(interval: SkipInterval, selected_types: [nuvio.player_settings.AutoSkipSegmentType]) -> bool {
+    if !has_ordered_times(interval) { return false }
+    let .Some(t) = auto_skip_segment_type_from_interval_type(interval.type_) else { return false }
+    for i in 0..selected_types.len() {
+        if selected_types[i] == t { return true }
+    }
+    false
+}
+
+priv fn has_ordered_times(interval: SkipInterval) -> bool {
+    std.f64.is_finite(interval.start_time) && std.f64.is_finite(interval.end_time)
+        && interval.start_time >= 0.0 && interval.end_time > interval.start_time
+}
+
+pub fn intervals_at_seek_positions(intervals: [SkipInterval], from_ms: i64, to_ms: i64) -> Vec<SkipInterval> {
+    let out: Vec<SkipInterval> = []
+    let from = from_ms.to_f64() / 1000.0
+    let to = to_ms.to_f64() / 1000.0
+    for i in 0..intervals.len() {
+        let it: SkipInterval = intervals[i].clone()
+        if auto_skip_segment_type_from_interval_type(it.type_).is_none() { continue }
+        if (from >= it.start_time && from < it.end_time) || (to >= it.start_time && to < it.end_time) { out.push(move it) }
+    }
+    out
+}

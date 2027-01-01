@@ -1,0 +1,49 @@
+namespace nuvio.player_runtime.skip
+
+// Kotlin `InternalSkipAction.kt`.
+
+pub const POST_CREDITS_GAP_MS: i64 = 5000
+
+@derive(std.Eq)
+pub struct InternalSkipAction {
+    pub target_ms: i64
+    pub skips_to_post_credits: bool
+}
+
+pub fn is_outro_segment_type(type_: str) -> bool { type_ == "outro" || type_ == "ed" || type_ == "mixed-ed" }
+
+priv fn has_valid_seek_times(interval: SkipInterval) -> bool {
+    std.f64.is_finite(interval.start_time) && std.f64.is_finite(interval.end_time)
+        && interval.start_time >= 0.0 && interval.end_time > interval.start_time
+        && interval.end_time * 1000.0 < std.i64.MAX.to_f64()
+}
+
+/// Kotlin default `durationMs = 0`.
+pub fn internal_skip_action(interval: SkipInterval, intervals: [SkipInterval], duration_ms: i64) -> Option<InternalSkipAction> {
+    if nuvio.watch.is_short_placeholder_duration(duration_ms) { return .None }
+    let normalized = std.text.lower(interval.type_.trim())
+    if normalized == "post-credits" { return .None }
+    let is_movie_credits = normalized == "movie-credits"
+    // Episode providers may use Double.MAX_VALUE as an open-ended segment sentinel.
+    if is_movie_credits && !has_valid_seek_times(interval) { return .None }
+    // Repository intervals (including post-credits) remain intact for external players.
+    let can_have_post_credits = is_movie_credits || is_outro_segment_type(normalized)
+    let scene_start: Option<f64> = .None
+    if can_have_post_credits {
+        for i in 0..intervals.len() {
+            let it: SkipInterval = intervals[i].clone()
+            if std.text.lower(it.type_.trim()) == "post-credits" && has_valid_seek_times(it)
+                && it.start_time >= interval.end_time
+                && (duration_ms <= 0 || it.start_time < duration_ms.to_f64() / 1000.0)
+                && (scene_start.is_none() || it.start_time < (scene_start ?? 0.0)) {
+                scene_start = .Some(it.start_time)
+            }
+        }
+    }
+    let has_tail = can_have_post_credits && has_valid_seek_times(interval) && duration_ms > 0
+        && duration_ms - (interval.end_time * 1000.0).to_i64() > POST_CREDITS_GAP_MS
+    .Some(InternalSkipAction {
+        target_ms: ((scene_start ?? interval.end_time) * 1000.0).to_i64(),
+        skips_to_post_credits: scene_start.is_some() || has_tail,
+    })
+}

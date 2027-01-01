@@ -1,0 +1,27 @@
+namespace nuvio.player_runtime
+
+// Kotlin `PlayerChapters.kt`.
+
+/// A chapter of the playing file, as its container lists it.
+@derive(std.Eq)
+pub struct PlayerChapter {
+    pub start_ms: i64
+    pub title: Option<str> = .None
+}
+
+/// Sorted, one per start time, and only when there are at least two
+/// (a lone chapter, often a single "Chapter 1" at 0, has nothing to skip to).
+pub fn normalize_chapters(chapters: [PlayerChapter]) -> Vec<PlayerChapter> {
+    let sorted: Vec<PlayerChapter> = []
+    for i in 0..chapters.len() {
+        if chapters[i].start_ms >= 0 { sorted.push(chapters[i].clone()) }
+    }
+    sorted.sort_by { a, b => a.start_ms.cmp(b.start_ms) }
+    let out: Vec<PlayerChapter> = []
+    for i in 0..sorted.len() {
+        if out.len() > 0 && out[out.len() - 1].start_ms == sorted[i].start_ms { continue }
+        out.push(sorted[i].clone())
+    }
+    if out.len() < 2 { return [] }
+    out
+}

@@ -1,0 +1,155 @@
+namespace nuvio.player_runtime.skip
+
+// Kotlin `PlayerNextEpisodeRules.kt` (stateless).
+
+pub fn resolve_next_episode(videos: [nuvio.content.MetaVideo], current_season: Option<i32>, current_episode: Option<i32>) -> Option<nuvio.content.MetaVideo> {
+    let .Some(season) = current_season else { return .None }
+    let .Some(episode) = current_episode else { return .None }
+    let sorted: Vec<nuvio.content.MetaVideo> = []
+    for i in 0..videos.len() {
+        if videos[i].season.is_some() && videos[i].episode.is_some() { sorted.push(videos[i].clone()) }
+    }
+    sorted.sort_by { a, b =>
+        let by_season = (a.season ?? std.i32.MAX).cmp(b.season ?? std.i32.MAX)
+        if by_season == .Equal { (a.episode ?? std.i32.MAX).cmp(b.episode ?? std.i32.MAX) } else { by_season }
+    }
+    for i in 0..sorted.len() {
+        if (sorted[i].season ?? 0i32) == season && (sorted[i].episode ?? 0i32) == episode {
+            if i + 1 < sorted.len() { return .Some(sorted[i + 1].clone()) }
+            return .None
+        }
+    }
+    .None
+}
+
+pub fn should_show_next_episode_card(position_ms: i64, duration_ms: i64, skip_intervals: [SkipInterval],
+    threshold_mode: nuvio.player_settings.NextEpisodeThresholdMode, threshold_percent: f32,
+    threshold_minutes_before_end: f32) -> bool {
+    if duration_ms <= 0 || nuvio.watch.is_short_placeholder_duration(duration_ms) { return false }
+    let user_trigger_ms = user_threshold_position_ms(duration_ms, threshold_mode, threshold_percent, threshold_minutes_before_end)
+
+    // The first of the largest wins.
+    let latest_outro: Option<SkipInterval> = .None
+    let min_start = std.f64.INFINITY
+    for i in 0..skip_intervals.len() {
+        let it: SkipInterval = skip_intervals[i].clone()
+        if !is_outro_segment_type(it.type_) || !(it.start_time * 1000.0 < duration_ms.to_f64()) { continue }
+        min_start = std.f64.min(min_start, it.start_time)
+        let later = match latest_outro {
+            .Some(best) => !(best.end_time >= it.end_time),
+            .None => true,
+        }
+        if later { latest_outro = .Some(move it) }
+    }
+    // Fallback to the settings threshold when no outro data exists.
+    let .Some(outro) = latest_outro else { return position_ms >= user_trigger_ms }
+
+    // The same post-credits detection as the skip button, so the next-episode card never
+    // appears over a post-credits scene.
+    if find_following_post_credits_scene(outro, skip_intervals, duration_ms) is .Some(scene) {
+        let scene_end_ms = std.num.min((scene.end_time * 1000.0).to_i64(), duration_ms)
+        let is_heuristic = scene.provider == "heuristic"
+        let scene_duration_ms = scene_end_ms - (scene.start_time * 1000.0).to_i64()
+        let user_threshold_from_end_ms = duration_ms - user_trigger_ms
+        if is_heuristic && scene_duration_ms < user_threshold_from_end_ms { return false }
+        if is_heuristic { return position_ms >= user_trigger_ms }
+        return position_ms >= std.num.max(scene_end_ms, user_trigger_ms)
+    }
+
+    let latest_outro_end_ms = (outro.end_time * 1000.0).to_i64()
+    if user_trigger_ms > latest_outro_end_ms { return position_ms >= user_trigger_ms }
+    // Outro ends close to the file end: fire at earliest outro start.
+    position_ms.to_f64() / 1000.0 >= min_start
+}
+
+pub fn post_credits_skip_start_ms(skip_intervals: [SkipInterval], duration_ms: i64) -> Option<i64> {
+    let best: Option<i64> = .None
+    for i in 0..skip_intervals.len() {
+        let it: SkipInterval = skip_intervals[i].clone()
+        if !std.f64.is_finite(it.start_time) { continue }
+        let .Some(action) = internal_skip_action(it, skip_intervals, duration_ms) else { continue }
+        if !action.skips_to_post_credits { continue }
+        let start = (it.start_time * 1000.0).to_i64()
+        if best.is_none() || start < (best ?? 0i64) { best = .Some(start) }
+    }
+    best
+}
+
+pub fn has_episode_aired(raw: Option<str>) -> bool needs { std.sys.Clock } {
+    let value: str = (raw ?? "").trim().clone()
+    if value.is_empty() { return true }
+    // A timestamp is an exact moment, as everywhere else; only a plain date is compared by calendar day.
+    if value.contains("T") {
+        if nuvio.core.parse_episode_release_epoch_ms(value) is .Some(release) { return release <= nuvio.core.now_millis() }
+    }
+    let chars: u64 = 0
+    let end: u64 = 0
+    while end < value.len() && chars < 10 {
+        end += 1
+        while end < value.len() && !value.is_char_boundary(end) { end += 1 }
+        chars += 1
+    }
+    if chars < 10 { return true }
+    let date_str: str = value[0..end].clone()
+    let parts = date_str.split("-")
+    if parts.len() != 3 { return true }
+    let .Some(year) = parse_date_part(parts[0]) else { return true }
+    let .Some(month) = parse_date_part(parts[1]) else { return true }
+    let .Some(day) = parse_date_part(parts[2]) else { return true }
+    let today = nuvio.watch.today_iso_date().split("-")
+    if today.len() < 3 { return true }
+    let .Some(today_year) = parse_date_part(today[0]) else { return true }
+    let .Some(today_month) = parse_date_part(today[1]) else { return true }
+    let .Some(today_day) = parse_date_part(today[2]) else { return true }
+    if year != today_year { return year < today_year }
+    if month != today_month { return month < today_month }
+    day <= today_day
+}
+
+priv fn parse_date_part(text: str) -> Option<i32> {
+    let parsed: Option<i64> = try std.num.parse_i64(text)
+    let .Some(n) = parsed else { return .None }
+    if n < -2147483648i64 || n > 2147483647i64 { return .None }
+    .Some(n.to_i32())
+}
+
+priv fn find_following_post_credits_scene(outro: SkipInterval, intervals: [SkipInterval], duration_ms: i64) -> Option<SkipInterval> {
+    let found: Option<SkipInterval> = .None
+    for i in 0..intervals.len() {
+        let it: SkipInterval = intervals[i].clone()
+        if std.text.lower(it.type_.trim()) == "post-credits"
+            && std.f64.is_finite(it.start_time) && std.f64.is_finite(it.end_time)
+            && it.start_time >= outro.end_time && it.end_time > it.start_time
+            && it.start_time * 1000.0 < duration_ms.to_f64() {
+            let earlier = match found {
+                .Some(best) => !(best.start_time <= it.start_time),
+                .None => true,
+            }
+            if earlier { found = .Some(move it) }
+        }
+    }
+    if found.is_some() { return found }
+    if duration_ms - (outro.end_time * 1000.0).to_i64() > POST_CREDITS_GAP_MS {
+        return .Some(SkipInterval {
+            start_time: outro.end_time,
+            end_time: duration_ms.to_f64() / 1000.0,
+            type_: "post-credits",
+            provider: "heuristic",
+        })
+    }
+    .None
+}
+
+priv fn user_threshold_position_ms(duration_ms: i64, mode: nuvio.player_settings.NextEpisodeThresholdMode,
+    threshold_percent: f32, threshold_minutes_before_end: f32) -> i64 {
+    match mode {
+        .Percentage => {
+            let percent: f32 = if threshold_percent < 97.0f32 { 97.0f32 } else if threshold_percent > 100.0f32 { 100.0f32 } else { threshold_percent }
+            std.f64.ceil(duration_ms.to_f64() * (percent.to_f64() / 100.0)).to_i64()
+        },
+        .MinutesBeforeEnd => {
+            let minutes: f32 = if threshold_minutes_before_end < 0.0f32 { 0.0f32 } else if threshold_minutes_before_end > 3.5f32 { 3.5f32 } else { threshold_minutes_before_end }
+            duration_ms - (minutes * 60000.0f32).to_i64()
+        },
+    }
+}

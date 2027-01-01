@@ -1,0 +1,16 @@
+namespace nuvio.player_runtime
+
+fn chapter(start_ms: i64, title: str) -> PlayerChapter {
+    PlayerChapter { start_ms: start_ms, title: .Some(title.clone()) }
+}
+
+test "a lone chapter is no chapters" {
+    assert normalize_chapters([chapter(0i64, "Chapter 1")]).len() == 0
+}
+
+test "normalizing sorts and drops repeated starts" {
+    let normalized = normalize_chapters([chapter(600000i64, "C"), chapter(0i64, "A"), chapter(0i64, "dup"), chapter(90000i64, "B")])
+    assert normalized.len() == 3
+    assert normalized[0].start_ms == 0 && normalized[1].start_ms == 90000 && normalized[2].start_ms == 600000
+    assert (normalized[0].title ?? "") == "A"
+}

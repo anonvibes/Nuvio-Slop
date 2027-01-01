@@ -1,0 +1,40 @@
+namespace nuvio.player_runtime
+
+// Kotlin `features/player/PlayerModels.kt` (desktop parts). `PlayerResizeMode` lives in player_settings.
+
+pub struct PlayerLaunch {
+    pub profile_id: i32 = 0i32
+    pub title: str = ""
+    pub source_url: str = ""
+    pub source_headers: Map<str, str> = []
+    pub logo: Option<str> = .None
+    pub poster: Option<str> = .None
+    pub background: Option<str> = .None
+    pub season_number: Option<i32> = .None
+    pub episode_number: Option<i32> = .None
+    pub episode_title: Option<str> = .None
+    pub episode_thumbnail: Option<str> = .None
+    pub stream_title: str = ""
+    pub stream_subtitle: Option<str> = .None
+    pub pause_description: Option<str> = .None
+    pub provider_name: str = ""
+    pub provider_addon_id: Option<str> = .None
+    pub content_type: Option<str> = .None
+    pub video_id: Option<str> = .None
+    pub parent_meta_id: str = ""
+    pub parent_meta_type: str = ""
+    pub initial_position_ms: i64 = 0i64
+}
+
+@derive(std.Eq)
+pub struct PlayerPlaybackSnapshot {
+    pub is_loading: bool = true
+    /// The engine is still opening the source and has not read its tracks yet.
+    pub is_opening: bool = true
+    pub is_playing: bool = false
+    pub is_ended: bool = false
+    pub duration_ms: i64 = 0i64
+    pub position_ms: i64 = 0i64
+    pub buffered_position_ms: i64 = 0i64
+    pub playback_speed: f32 = 1.0f32
+}

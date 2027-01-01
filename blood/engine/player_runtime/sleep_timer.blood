@@ -1,0 +1,201 @@
+namespace nuvio.player_runtime
+
+// Kotlin `SleepTimer.kt`.
+
+pub const SLEEP_TIMER_FADE_DURATION_MS: i64 = 10000
+
+@derive(Copy, std.Eq)
+pub enum SleepTimerOption { Off, Minutes15, Minutes30, Minutes45, Minutes60, Minutes90, EndOfEpisode }
+
+pub fn sleep_timer_options() -> Vec<SleepTimerOption> {
+    let out: Vec<SleepTimerOption> = [.Off, .Minutes15, .Minutes30, .Minutes45, .Minutes60, .Minutes90, .EndOfEpisode]
+    out
+}
+
+/// "off", "15", ..., "end".
+pub fn SleepTimerOption.wire(o: SleepTimerOption) -> str {
+    match o {
+        .Off => "off",
+        .Minutes15 => "15",
+        .Minutes30 => "30",
+        .Minutes45 => "45",
+        .Minutes60 => "60",
+        .Minutes90 => "90",
+        .EndOfEpisode => "end",
+    }
+}
+
+pub fn SleepTimerOption.duration_ms(o: SleepTimerOption) -> Option<i64> {
+    match o {
+        .Off | .EndOfEpisode => .None,
+        .Minutes15 => .Some(900000i64),
+        .Minutes30 => .Some(1800000i64),
+        .Minutes45 => .Some(2700000i64),
+        .Minutes60 => .Some(3600000i64),
+        .Minutes90 => .Some(5400000i64),
+    }
+}
+
+pub fn sleep_timer_option_from_control(value: f64) -> Option<SleepTimerOption> {
+    let control = value.to_i32()
+    if control == 0 { return .Some(.Off) }
+    if control == -1 { return .Some(.EndOfEpisode) }
+    let wanted = control.to_i64() * 60000
+    for option in sleep_timer_options() {
+        if option.duration_ms() is .Some(ms) && ms == wanted { return .Some(option) }
+    }
+    .None
+}
+
+@derive(Copy, std.Eq)
+pub enum SleepTimerPhase { Idle, Armed, Fading, Stopped }
+
+@derive(Copy, std.Eq)
+pub struct SleepTimerState {
+    pub option: SleepTimerOption = SleepTimerOption.Off
+    pub phase: SleepTimerPhase = SleepTimerPhase.Idle
+    pub deadline_epoch_ms: Option<i64> = .None
+    pub fade_started_epoch_ms: Option<i64> = .None
+    pub fade_duration_ms: i64 = 10000i64
+    pub stop_after_episode: bool = false
+}
+
+@derive(Copy, std.Eq)
+pub struct SleepTimerStep {
+    pub state: SleepTimerState
+    /// 1 is the listener's own volume. None leaves the volume alone.
+    pub volume_fraction: Option<f32> = .None
+    pub pause: bool = false
+    pub save_progress: bool = false
+    pub remaining_ms: Option<i64> = .None
+}
+
+pub fn SleepTimerState.select_option(s: SleepTimerState, option: SleepTimerOption, now_epoch_ms: i64) -> SleepTimerState {
+    if option == .Off || option == s.option {
+        let phase: SleepTimerPhase = if s.phase == .Stopped { .Stopped } else { .Idle }
+        return SleepTimerState { option: .Off, phase: phase, deadline_epoch_ms: .None, fade_started_epoch_ms: .None, ..s }
+    }
+    let deadline: Option<i64> = match option.duration_ms() {
+        .Some(ms) => .Some(now_epoch_ms + ms),
+        .None => .None,
+    }
+    SleepTimerState {
+        option: option,
+        phase: .Armed,
+        deadline_epoch_ms: deadline,
+        fade_started_epoch_ms: .None,
+        fade_duration_ms: SLEEP_TIMER_FADE_DURATION_MS,
+        ..s
+    }
+}
+
+pub fn SleepTimerState.toggle_stop_after_episode(s: SleepTimerState) -> SleepTimerState {
+    SleepTimerState { stop_after_episode: !s.stop_after_episode, ..s }
+}
+
+/// A fired timer and "stop after this episode" apply to one episode.
+pub fn SleepTimerState.on_episode_changed(s: SleepTimerState) -> SleepTimerState {
+    if s.phase == .Fading || s.phase == .Stopped {
+        return SleepTimerState { stop_after_episode: false, option: .Off, phase: .Idle, deadline_epoch_ms: .None, fade_started_epoch_ms: .None, ..s }
+    }
+    SleepTimerState { stop_after_episode: false, fade_started_epoch_ms: .None, ..s }
+}
+
+pub fn SleepTimerState.blocks_automatic_next_episode(s: SleepTimerState) -> bool {
+    s.stop_after_episode || s.option == .EndOfEpisode || s.phase == .Fading || s.phase == .Stopped
+}
+
+pub fn SleepTimerState.step(s: SleepTimerState, now_epoch_ms: i64, position_ms: i64, duration_ms: i64, is_playing: bool, is_ended: bool) -> SleepTimerStep {
+    if s.phase == .Fading { return step_fade(s, now_epoch_ms, position_ms, duration_ms, is_ended) }
+    if s.phase != .Armed { return unchanged_step(s, .None) }
+    if s.option == .EndOfEpisode { return step_end_of_episode(s, now_epoch_ms, position_ms, duration_ms, is_playing, is_ended) }
+    step_deadline(s, now_epoch_ms, is_playing)
+}
+
+priv fn unchanged_step(s: SleepTimerState, remaining_ms: Option<i64>) -> SleepTimerStep {
+    SleepTimerStep { state: s, remaining_ms: remaining_ms }
+}
+
+priv fn start_fade(s: SleepTimerState, now_epoch_ms: i64, fade_for: i64) -> SleepTimerStep {
+    SleepTimerStep {
+        state: SleepTimerState { phase: .Fading, fade_started_epoch_ms: .Some(now_epoch_ms), fade_duration_ms: fade_for, ..s },
+        volume_fraction: .Some(1.0f32),
+        remaining_ms: .Some(fade_for),
+    }
+}
+
+priv fn time_left(position_ms: i64, duration_ms: i64) -> Option<i64> {
+    if duration_ms > 0 { .Some(std.num.max(duration_ms - position_ms, 0i64)) } else { .None }
+}
+
+priv fn step_end_of_episode(s: SleepTimerState, now_epoch_ms: i64, position_ms: i64, duration_ms: i64, is_playing: bool, is_ended: bool) -> SleepTimerStep {
+    if is_ended { return stop_now(s) }
+    let remaining = time_left(position_ms, duration_ms)
+    if remaining is .Some(left) && left <= SLEEP_TIMER_FADE_DURATION_MS && is_playing {
+        return start_fade(s, now_epoch_ms, std.num.max(left, 1i64))
+    }
+    unchanged_step(s, remaining)
+}
+
+priv fn step_deadline(s: SleepTimerState, now_epoch_ms: i64, is_playing: bool) -> SleepTimerStep {
+    let .Some(deadline) = s.deadline_epoch_ms else { return unchanged_step(s, .None) }
+    let fade_start = deadline - SLEEP_TIMER_FADE_DURATION_MS
+    if now_epoch_ms >= deadline || (now_epoch_ms >= fade_start && !is_playing) { return stop_now(s) }
+    if now_epoch_ms >= fade_start { return start_fade(s, now_epoch_ms, std.num.max(deadline - now_epoch_ms, 1i64)) }
+    unchanged_step(s, .Some(std.num.max(deadline - now_epoch_ms, 0i64)))
+}
+
+priv fn step_fade(s: SleepTimerState, now_epoch_ms: i64, position_ms: i64, duration_ms: i64, is_ended: bool) -> SleepTimerStep {
+    if s.option == .EndOfEpisode { return step_end_of_episode_fade(s, position_ms, duration_ms, is_ended) }
+    let started = s.fade_started_epoch_ms ?? now_epoch_ms
+    let duration = std.num.max(s.fade_duration_ms, 1i64)
+    let elapsed = std.num.max(now_epoch_ms - started, 0i64)
+    if is_ended || elapsed >= duration { return stop_now(s) }
+    SleepTimerStep { state: s, volume_fraction: .Some(sleep_timer_fade_fraction(elapsed, duration)), remaining_ms: .Some(duration - elapsed) }
+}
+
+/// The end-of-episode fade follows the time left in the file. A seek backward, a stall,
+/// or slow playback must not pause on the wall clock.
+priv fn step_end_of_episode_fade(s: SleepTimerState, position_ms: i64, duration_ms: i64, is_ended: bool) -> SleepTimerStep {
+    if is_ended { return stop_now(s) }
+    let .Some(remaining) = time_left(position_ms, duration_ms) else { return unchanged_step(s, .None) }
+    if remaining > SLEEP_TIMER_FADE_DURATION_MS {
+        return SleepTimerStep {
+            state: SleepTimerState { phase: .Armed, fade_started_epoch_ms: .None, fade_duration_ms: SLEEP_TIMER_FADE_DURATION_MS, ..s },
+            volume_fraction: .Some(1.0f32),
+            remaining_ms: .Some(remaining),
+        }
+    }
+    if remaining == 0 { return stop_now(s) }
+    let span = std.num.max(s.fade_duration_ms, 1i64)
+    let covered = std.num.clamp(span - remaining, 0i64, span)
+    SleepTimerStep { state: s, volume_fraction: .Some(sleep_timer_fade_fraction(covered, span)), remaining_ms: .Some(remaining) }
+}
+
+priv fn stop_now(s: SleepTimerState) -> SleepTimerStep {
+    SleepTimerStep {
+        state: SleepTimerState { option: .Off, phase: .Stopped, deadline_epoch_ms: .None, fade_started_epoch_ms: .None, ..s },
+        volume_fraction: .Some(1.0f32),
+        pause: true,
+        save_progress: true,
+        remaining_ms: .Some(0i64),
+    }
+}
+
+pub fn sleep_timer_fade_fraction(elapsed_ms: i64, fade_duration_ms: i64) -> f32 {
+    if fade_duration_ms <= 0 { return 0.0f32 }
+    let elapsed = std.num.clamp(elapsed_ms, 0i64, fade_duration_ms)
+    // f64 first, then narrowed: fade lengths are small, so the result is the same as in f32.
+    (1.0 - elapsed.to_f64() / fade_duration_ms.to_f64()).to_f32()
+}
+
+priv fn two_digits(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+pub fn format_sleep_timer_clock(remaining_ms: i64) -> str {
+    let total_seconds = (std.num.max(remaining_ms, 0i64) + 999) / 1000
+    let hours = total_seconds / 3600
+    let minutes = (total_seconds % 3600) / 60
+    let seconds = total_seconds % 60
+    if hours > 0 { return "$hours:${two_digits(minutes)}:${two_digits(seconds)}" }
+    "$minutes:${two_digits(seconds)}"
+}

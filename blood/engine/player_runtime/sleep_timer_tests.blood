@@ -1,0 +1,147 @@
+namespace nuvio.player_runtime
+
+// The sleep timer rules of SleepTimerTest.kt (the runtime half is in session_sleep).
+
+priv const FILM_MS: i64 = 1000000
+
+priv fn armed(option: SleepTimerOption, now: i64) -> SleepTimerState {
+    SleepTimerState {}.select_option(option, now)
+}
+
+test "a fifteen minute timer fades then pauses and saves" {
+    let now: i64 = 1700000000000
+    let state = armed(.Minutes15, now)
+    assert state.phase == .Armed
+    assert (state.deadline_epoch_ms ?? 0i64) == now + 900000
+    assert !state.blocks_automatic_next_episode()
+
+    let early = state.step(now + 1000, 120000i64, FILM_MS, true, false)
+    assert (early.remaining_ms ?? 0i64) == 899000
+    assert !early.pause && !early.save_progress
+    assert early.volume_fraction.is_none()
+
+    let fade_start = now + 900000 - SLEEP_TIMER_FADE_DURATION_MS
+    let entered = state.step(fade_start, 120000i64, FILM_MS, true, false)
+    assert entered.state.phase == .Fading
+    assert (entered.volume_fraction ?? 0.0f32) == 1.0f32
+    assert !entered.pause && !entered.save_progress
+    assert entered.state.blocks_automatic_next_episode()
+
+    let midway = entered.state.step(fade_start + 5000, 120000i64, FILM_MS, true, false)
+    assert (midway.volume_fraction ?? 0.0f32) == 0.5f32
+    assert (midway.remaining_ms ?? 0i64) == 5000
+    assert !midway.pause
+
+    let done = entered.state.step(fade_start + SLEEP_TIMER_FADE_DURATION_MS, 120000i64, FILM_MS, true, false)
+    assert done.pause && done.save_progress
+    assert (done.volume_fraction ?? 0.0f32) == 1.0f32
+    assert (done.remaining_ms ?? 9i64) == 0
+    assert done.state.phase == .Stopped
+    assert done.state.option == .Off
+    assert done.state.blocks_automatic_next_episode()
+}
+
+test "a due or paused timer stops without a fade" {
+    let state = armed(.Minutes15, 5000i64)
+    let deadline: i64 = 905000
+    let late = state.step(deadline + 1, 40000i64, FILM_MS, true, false)
+    assert late.pause && late.save_progress
+    assert late.state.phase == .Stopped
+    let paused = state.step(deadline - 5000, 40000i64, FILM_MS, false, false)
+    assert paused.pause && paused.save_progress
+    assert (paused.volume_fraction ?? 0.0f32) == 1.0f32
+}
+
+test "end of episode fades across the time that is left" {
+    let now: i64 = 20000
+    let state = armed(.EndOfEpisode, now)
+    assert state.blocks_automatic_next_episode()
+    let early = state.step(now, 100000i64, FILM_MS, true, false)
+    assert (early.remaining_ms ?? 0i64) == 900000
+    assert early.state.phase == .Armed && !early.pause
+    let entered = state.step(now, FILM_MS - 8000, FILM_MS, true, false)
+    assert entered.state.phase == .Fading
+    assert entered.state.fade_duration_ms == 8000
+    assert (entered.volume_fraction ?? 0.0f32) == 1.0f32 && !entered.save_progress
+    let ended = entered.state.step(now + 1000, FILM_MS - 1000, FILM_MS, true, true)
+    assert ended.pause && ended.save_progress
+    assert ended.state.phase == .Stopped
+}
+
+test "the same choice turns the timer off and a fade can be replaced" {
+    let now: i64 = 1000
+    let state = armed(.Minutes30, now)
+    let off = state.select_option(.Minutes30, now + 10)
+    assert off.option == .Off && off.phase == .Idle
+    let fading = state.step(now + 1800000 - 4000, 10000i64, FILM_MS, true, false)
+    assert fading.state.phase == .Fading
+    let cancelled = fading.state.select_option(.Off, now)
+    assert cancelled.phase == .Idle
+    assert !cancelled.blocks_automatic_next_episode()
+    let switched = fading.state.select_option(.Minutes15, now)
+    assert switched.option == .Minutes15 && switched.phase == .Armed
+    assert (switched.deadline_epoch_ms ?? 0i64) == now + 900000
+}
+
+test "seeking backward during an end of episode fade keeps playing" {
+    let now: i64 = 50000
+    let duration: i64 = 1200000
+    let entered = armed(.EndOfEpisode, now).step(now, duration - 8000, duration, true, false)
+    assert entered.state.phase == .Fading && entered.state.fade_duration_ms == 8000
+    let position = duration - 308000
+    let back = entered.state.step(now + 8000, position, duration, true, false)
+    assert !back.pause && !back.save_progress
+    assert back.state.phase == .Armed && back.state.option == .EndOfEpisode
+    assert (back.volume_fraction ?? 0.0f32) == 1.0f32
+    let later = back.state.step(now + 16000, position, duration, true, false)
+    assert !later.pause && later.state.phase == .Armed
+}
+
+test "an end of episode fade follows playback time when the picture stalls" {
+    let now: i64 = 50000
+    let duration: i64 = 1200000
+    let entered = armed(.EndOfEpisode, now).step(now, duration - 8000, duration, true, false)
+    let stalled = entered.state.step(now + 30000, duration - 8000, duration, true, false)
+    assert !stalled.pause && !stalled.save_progress
+    assert stalled.state.phase == .Fading
+    assert (stalled.volume_fraction ?? 0.0f32) == 1.0f32
+    assert (stalled.remaining_ms ?? 0i64) == 8000
+    let slow = stalled.state.step(now + 38000, duration - 5000, duration, true, false)
+    assert !slow.pause
+    assert (slow.volume_fraction ?? 0.0f32) == 0.625f32
+    assert (slow.remaining_ms ?? 0i64) == 5000
+    let finished = slow.state.step(now + 39000, duration, duration, true, false)
+    assert finished.pause && finished.save_progress
+    assert finished.state.phase == .Stopped
+}
+
+test "stop after this episode applies once and a minute timer survives" {
+    let stop_after = SleepTimerState { stop_after_episode: true }
+    assert stop_after.blocks_automatic_next_episode()
+    let cleared = stop_after.on_episode_changed()
+    assert !cleared.stop_after_episode && !cleared.blocks_automatic_next_episode()
+    let minutes = armed(.Minutes45, 0i64)
+    let kept = minutes.toggle_stop_after_episode().on_episode_changed()
+    assert kept.option == .Minutes45
+    assert (kept.deadline_epoch_ms ?? 0i64) == (minutes.deadline_epoch_ms ?? 1i64)
+    assert !kept.stop_after_episode && !kept.blocks_automatic_next_episode()
+    let reset = SleepTimerState { option: .EndOfEpisode, phase: .Fading }.on_episode_changed()
+    assert reset.option == .Off && reset.phase == .Idle
+    assert !reset.blocks_automatic_next_episode()
+}
+
+test "the quiet clock uses hours only when needed" {
+    assert format_sleep_timer_clock(900000i64) == "15:00"
+    assert format_sleep_timer_clock(65000i64) == "1:05"
+    assert format_sleep_timer_clock(500i64) == "0:01"
+    assert format_sleep_timer_clock(5400000i64) == "1:30:00"
+    assert format_sleep_timer_clock(3660000i64) == "1:01:00"
+}
+
+test "control values map onto the choices" {
+    assert (sleep_timer_option_from_control(0.0) ?? .Minutes15) == .Off
+    assert (sleep_timer_option_from_control(15.0) ?? .Off) == .Minutes15
+    assert (sleep_timer_option_from_control(90.0) ?? .Off) == .Minutes90
+    assert (sleep_timer_option_from_control(-1.0) ?? .Off) == .EndOfEpisode
+    assert sleep_timer_option_from_control(12.0).is_none()
+}

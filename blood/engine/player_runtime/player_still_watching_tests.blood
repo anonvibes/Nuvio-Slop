@@ -1,0 +1,15 @@
+namespace nuvio.player_runtime
+
+test "still watching defaults match tv" {
+    let settings = nuvio.player_settings.PlayerSettingsUiState {}
+    assert !settings.still_watching_enabled
+    assert settings.still_watching_episode_threshold == 3
+}
+
+test "the still watching prompt needs every condition" {
+    assert should_enter_still_watching_prompt(true, true, true, 3, 3)
+    assert !should_enter_still_watching_prompt(false, true, true, 5, 3)
+    assert !should_enter_still_watching_prompt(true, false, true, 5, 3)
+    assert !should_enter_still_watching_prompt(true, true, false, 5, 3)
+    assert !should_enter_still_watching_prompt(true, true, true, 2, 3)
+}

@@ -1,0 +1,194 @@
+namespace nuvio.player_runtime.skip
+
+priv fn seg(start_time: f64, end_time: f64, type_: str) -> SkipInterval {
+    SkipInterval { start_time: start_time, end_time: end_time, type_: type_.clone(), provider: "introdb" }
+}
+
+// AutoSkipSegmentTypeTest.kt
+
+test "maps supported interval aliases" {
+    assert (auto_skip_segment_type_from_interval_type("opening") ?? .Recap) == .Intro
+    assert (auto_skip_segment_type_from_interval_type("mixed-op") ?? .Recap) == .Intro
+    assert (auto_skip_segment_type_from_interval_type("recap") ?? .Intro) == .Recap
+    assert (auto_skip_segment_type_from_interval_type("ending") ?? .Intro) == .Outro
+    assert (auto_skip_segment_type_from_interval_type("credits") ?? .Intro) == .Outro
+    assert auto_skip_segment_type_from_interval_type("preview").is_none()
+    assert (auto_skip_segment_type_from_stored_value("movie-credits") ?? .Intro) == .MovieCredits
+}
+
+test "the interval key holds provider type and bounds" {
+    assert auto_skip_key(seg(12.5, 96.0, "intro")) == "introdb:intro:12.5:96.0"
+}
+
+test "resumed playback consumes only intervals already passed" {
+    let completed = auto_skip_keys_completed_by([seg(0.0, 90.0, "intro"), seg(1200.0, 1260.0, "outro")], 600000i64)
+    assert completed.len() == 1
+    assert completed.contains(auto_skip_key(seg(0.0, 90.0, "intro")))
+    assert auto_skip_keys_completed_by([seg(0.0, 90.0, "intro")], 0i64).len() == 0
+}
+
+test "movie credits skip to the post credits scene" {
+    let credits = seg(900.0, 960.0, "movie-credits")
+    let scene = seg(970.0, 1000.0, "post-credits")
+    let both: Vec<SkipInterval> = [seg(900.0, 960.0, "movie-credits"), seg(970.0, 1000.0, "post-credits")]
+    assert should_auto_skip(credits, [.MovieCredits])
+    assert !should_auto_skip(credits, [.Outro])
+    let .Some(action) = internal_skip_action(credits, both, 1020000i64) else {
+        assert false
+        return
+    }
+    assert action.target_ms == 970000 && action.skips_to_post_credits
+    assert internal_skip_action(scene, both, 1020000i64).is_none()
+    assert !should_auto_skip(scene, [.Intro, .Recap, .Outro, .MovieCredits])
+}
+
+test "seeking back into credits consumes the interval" {
+    let both: Vec<SkipInterval> = [seg(900.0, 960.0, "movie-credits"), seg(970.0, 1000.0, "post-credits")]
+    let hit = intervals_at_seek_positions(both, 980000i64, 930000i64)
+    assert hit.len() == 1
+    assert hit[0].type_ == "movie-credits"
+    assert intervals_at_seek_positions(both, 980000i64, 990000i64).len() == 0
+}
+
+// SkipIntervalLookupTest.kt
+
+test "resolves imdb episode from player metadata" {
+    let .Some(found) = resolve_skip_interval_lookup(.Some("tt1234567:2:4"), .Some(2i32), .Some(4i32)) else {
+        assert false
+        return
+    }
+    assert found == SkipIntervalLookup.Imdb { imdb_id: "tt1234567", season: 2i32, episode: 4i32 }
+}
+
+test "resolves mal and kitsu episodes" {
+    assert (resolve_skip_interval_lookup(.Some("mal:62322:4"), .Some(1i32), .None) ?? .Mal { mal_id: "", episode: 0i32 })
+        == SkipIntervalLookup.Mal { mal_id: "62322", episode: 4i32 }
+    assert (resolve_skip_interval_lookup(.Some("mal:63375:1:5"), .Some(1i32), .Some(5i32)) ?? .Mal { mal_id: "", episode: 0i32 })
+        == SkipIntervalLookup.Mal { mal_id: "63375", episode: 5i32 }
+    assert (resolve_skip_interval_lookup(.Some("kitsu:12345:8"), .None, .None) ?? .Mal { mal_id: "", episode: 0i32 })
+        == SkipIntervalLookup.Kitsu { kitsu_id: "12345", episode: 8i32 }
+}
+
+test "rejects unsupported or incomplete ids" {
+    assert resolve_skip_interval_lookup(.Some("tmdb:123"), .Some(1i32), .Some(2i32)).is_none()
+    assert resolve_skip_interval_lookup(.Some("mal:62322"), .Some(1i32), .None).is_none()
+}
+
+// Next episode card (PlayerNextEpisodeRules)
+
+test "the next episode card waits for the threshold or the outro" {
+    let none: Vec<SkipInterval> = []
+    assert !should_show_next_episode_card(1000i64, 0i64, none, .Percentage, 99.0f32, 2.0f32)
+    assert should_show_next_episode_card(1188000i64, 1200000i64, none, .Percentage, 99.0f32, 2.0f32)
+    assert !should_show_next_episode_card(1187000i64, 1200000i64, none, .Percentage, 99.0f32, 2.0f32)
+    assert should_show_next_episode_card(1080000i64, 1200000i64, none, .MinutesBeforeEnd, 99.0f32, 2.0f32)
+    // An outro that reaches the end: its start is enough.
+    assert should_show_next_episode_card(1100000i64, 1200000i64, [seg(1100.0, 1200.0, "outro")], .Percentage, 99.0f32, 2.0f32)
+    // A scene after the outro holds the card back.
+    let scene: Vec<SkipInterval> = [seg(1100.0, 1140.0, "outro"), seg(1150.0, 1195.0, "post-credits")]
+    assert !should_show_next_episode_card(1190000i64, 1200000i64, scene, .Percentage, 99.0f32, 2.0f32)
+    assert should_show_next_episode_card(1195000i64, 1200000i64, scene, .Percentage, 99.0f32, 2.0f32)
+    assert (post_credits_skip_start_ms(scene, 1200000i64) ?? 0i64) == 1100000
+}
+
+// SkipIntervalCacheTest.kt and AnimeSkipIntervalsTest.kt
+
+test "only a complete answer is remembered" {
+    let outro: Vec<SkipInterval> = [seg(1300.0, 1390.0, "ed")]
+    let none: Vec<SkipInterval> = []
+    let cache = SkipIntervalCache {}
+    cache.remember("failed", outro, true)
+    cache.remember("empty", none, false)
+    cache.remember("complete", outro, false)
+    assert cache.get("failed").is_none()
+    assert cache.get("empty").is_none()
+    assert cache.get("complete").is_some()
+}
+
+test "switching anime skip on changes the key" {
+    assert skip_cache_key("tt1:1:1", "") != skip_cache_key("tt1:1:1", "client")
+}
+
+priv fn mark(at: f64, name: str) -> AnimeSkipTimestamp {
+    AnimeSkipTimestamp { at: at, type_: AnimeSkipTimestampType { name: name.clone() } }
+}
+
+priv fn shape(list: [SkipInterval]) -> str {
+    let out: Vec<str> = []
+    for i in 0..list.len() {
+        let end: str = if list[i].end_time == std.f64.MAX { "max" } else { "${list[i].end_time}" }
+        out.push("${list[i].type_}@${list[i].start_time}-$end")
+    }
+    std.text.join(out, " ")
+}
+
+test "a lone opening or recap without an end is dropped" {
+    assert to_anime_skip_intervals([mark(22.0, "Intro")], .Some(1430.0)).len() == 0
+    assert to_anime_skip_intervals([mark(0.0, "Recap")], .Some(1430.0)).len() == 0
+}
+
+test "trailing credits run to the end only late in the episode" {
+    assert shape(to_anime_skip_intervals([mark(0.0, "Intro"), mark(90.0, "Canon"), mark(1300.0, "Credits")], .Some(1430.0))) == "op@0.0-90.0 ed@1300.0-max"
+    assert shape(to_anime_skip_intervals([mark(1300.0, "Mixed Credits")], .Some(1430.0))) == "mixed-ed@1300.0-max"
+    assert to_anime_skip_intervals([mark(22.0, "Credits")], .Some(1430.0)).len() == 0
+    assert shape(to_anime_skip_intervals([mark(1300.0, "Credits")], .None)) == "ed@1300.0-max"
+}
+
+test "segments end where the next marker starts" {
+    let markers: Vec<AnimeSkipTimestamp> = [mark(1300.0, "Credits"), mark(90.0, "Canon"), mark(1390.0, "Preview"), mark(0.0, "Recap"), mark(30.0, "New Intro")]
+    assert shape(to_anime_skip_intervals(markers, .Some(1430.0))) == "recap@0.0-30.0 op@30.0-90.0 ed@1300.0-1390.0"
+    let duplicated: Vec<AnimeSkipTimestamp> = [mark(10.0, "Intro"), mark(10.0, "Canon"), mark(100.0, "Credits"), mark(200.0, "Canon")]
+    assert shape(to_anime_skip_intervals(duplicated, .Some(1430.0))) == "ed@100.0-200.0"
+}
+
+priv fn entry(move timestamps: Vec<AnimeSkipTimestamp>) -> AnimeSkipEpisode {
+    AnimeSkipEpisode { number: .Some("1042"), base_duration: .Some(1430.0), timestamps: .Some(move timestamps) }
+}
+
+test "the entry covering the most categories wins" {
+    let best = best_anime_skip_intervals([
+        entry([mark(974.0, "Intro")]),
+        entry([mark(13.0, "Intro"), mark(130.0, "Canon")]),
+        entry([mark(0.0, "Intro"), mark(130.0, "Recap"), mark(300.0, "Canon"), mark(1300.0, "Credits"), mark(1395.0, "Preview")]),
+    ])
+    assert best.len() == 3
+    assert best[0].type_ == "op" && best[1].type_ == "recap" && best[2].type_ == "ed"
+}
+
+test "more segments break a tie and the earlier entry wins a full tie" {
+    let more = best_anime_skip_intervals([
+        entry([mark(10.0, "Intro"), mark(100.0, "Canon")]),
+        entry([mark(0.0, "Intro"), mark(30.0, "Canon"), mark(600.0, "Mixed Intro"), mark(650.0, "Canon")]),
+    ])
+    assert more.len() == 2
+    let full = best_anime_skip_intervals([entry([mark(10.0, "Intro"), mark(100.0, "Canon")]), entry([mark(20.0, "Intro"), mark(110.0, "Canon")])])
+    assert full.len() == 1
+    assert full[0].start_time == 10.0
+}
+
+test "no usable entry gives no segments" {
+    let empty: Vec<AnimeSkipTimestamp> = []
+    assert best_anime_skip_intervals([entry([mark(22.0, "Intro")]), entry(move empty)]).len() == 0
+}
+
+// The answers as the services send them.
+
+test "service answers decode with extra and missing fields" {
+    let intro = try std.json.decode<IntroDbSegmentsResponse>(r#"{"imdb_id":"tt1","intro":{"start_sec":1,"end_sec":90.5,"confidence":1},"recap":null}"#)
+    let .Ok(segments) = move intro else {
+        assert false
+        return
+    }
+    assert segments.movie_skip_intervals().len() == 0
+    assert movie_interval_or_null(segments.intro, "intro").is_some()
+    let ani = try std.json.decode<AniSkipResponse>(r#"{"found":true,"results":[{"interval":{"startTime":1.5,"endTime":90},"skipType":"op","skipId":"x","episodeLength":1430}],"statusCode":200}"#)
+    assert ani.is_ok()
+}
+
+test "overlapping movie credits stop at the scene" {
+    let r = IntroDbSegmentsResponse {
+        outro: .Some(IntroDbSegment { start_sec: .Some(5000.0), end_sec: .Some(5400.0) }),
+        post_credits: .Some(IntroDbSegment { start_ms: .Some(5300000i64), end_ms: .Some(5350000i64) }),
+    }
+    assert shape(r.movie_skip_intervals()) == "movie-credits@5000.0-5300.0 post-credits@5300.0-5350.0"
+}

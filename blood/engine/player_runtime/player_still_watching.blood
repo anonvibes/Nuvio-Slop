@@ -1,0 +1,16 @@
+namespace nuvio.player_runtime
+
+// Kotlin `PlayerStillWatching.kt` (pure rules). The prompt itself is in session_still_watching.
+// The threshold limits are the settings constants in player_settings.
+
+pub const STILL_WATCHING_COUNTDOWN_SECONDS: i32 = 60
+pub const STILL_WATCHING_COUNTDOWN_TICK_MS: u64 = 1000
+
+pub fn should_enter_still_watching_prompt(still_watching_enabled: bool, auto_play_next_episode_enabled: bool,
+    next_episode_has_aired: bool, consecutive_auto_play_count: i32, threshold: i32) -> bool {
+    still_watching_enabled && auto_play_next_episode_enabled && next_episode_has_aired && consecutive_auto_play_count >= threshold
+}
+
+pub fn next_consecutive_auto_play_count(current_count: i32, is_auto_play: bool) -> i32 {
+    if is_auto_play { current_count + 1 } else { 0 }
+}

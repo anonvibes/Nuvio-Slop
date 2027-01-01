@@ -1,0 +1,12 @@
+namespace nuvio.player_runtime
+
+// Kotlin `PlayerLoadingStatus.kt`; returns the English text the Kotlin resources hold.
+
+pub const PLAYER_LOADING_STARTING: str = "Starting stream\u{2026}"
+pub const PLAYER_LOADING_BUFFERING: str = "Buffering\u{2026}"
+
+pub fn player_loading_status_message(show_status: bool, snapshot: PlayerPlaybackSnapshot) -> Option<str> {
+    if !show_status { return .None }
+    let text: str = if snapshot.is_loading && snapshot.is_opening { PLAYER_LOADING_STARTING } else { PLAYER_LOADING_BUFFERING }
+    .Some(text.clone())
+}

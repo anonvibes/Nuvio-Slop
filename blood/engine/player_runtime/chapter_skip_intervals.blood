@@ -1,0 +1,129 @@
+namespace nuvio.player_runtime
+
+// Kotlin `ChapterSkipIntervals.kt`: skip intervals from container chapters. Only titles that are
+// essentially the segment label itself (with an optional number suffix) match, to avoid false
+// positives on scene-named chapters like "The Opening". "Intro" counts as the opening only when no
+// dedicated OP/Opening chapter exists.
+
+priv const PROVIDER: str = "chapters"
+priv const MIN_DURATION_SEC: f64 = 5.0
+priv const MAX_DURATION_SEC: f64 = 240.0
+priv const MAX_CREDITS_DURATION_SEC: f64 = 900.0
+
+// Java's `\s` and `\d` are ASCII-only; spelled out so a Unicode engine matches the same titles.
+priv const WS: str = r"[ \t\n\x0B\x0C\r]"
+priv const DIGIT: str = r"[0-9]"
+
+@derive(Copy, std.Eq)
+priv enum ChapterType { Opening, Ending, Credits, Recap, Intro, PostCredits }
+
+priv fn ChapterType.skip_interval_type(t: ChapterType) -> str {
+    match t {
+        .Opening | .Intro => "intro",
+        .Ending | .Credits => "outro",
+        .Recap => "recap",
+        .PostCredits => "post-credits",
+    }
+}
+
+priv struct ChapterPatterns {
+    opening: regex.Matcher,
+    ending: regex.Matcher,
+    credits: regex.Matcher,
+    recap: regex.Matcher,
+    intro: regex.Matcher,
+    post_credits: regex.Matcher,
+}
+
+priv fn chapter_regex(pattern: str) -> regex.Matcher fails { regex.Refused } {
+    regex.Matcher.compile("(?i)$pattern", regex.CompileOptions { ucp: false, budget: .Runtime })?
+}
+
+priv fn chapter_patterns() -> ChapterPatterns fails { regex.Refused } {
+    let dashes: str = "\u{2013}\u{2014}"
+    let song_suffix: str = "($WS*[-:|(\"$dashes]$WS*.*)?"
+    ChapterPatterns {
+        opening: chapter_regex("^$WS*(op(ening)?)($WS*(credits|theme))?$WS*$DIGIT*$song_suffix$WS*$$")?,
+        ending: chapter_regex("^$WS*(ed|ending)($WS*(credits|theme))?$WS*$DIGIT*$song_suffix$WS*$$")?,
+        credits: chapter_regex("^$WS*(end|closing)?$WS*credits$WS*$$")?,
+        recap: chapter_regex("^$WS*(recap|previously($WS+on.*)?)$WS*$$")?,
+        intro: chapter_regex("^$WS*intro$WS*$$")?,
+        post_credits: chapter_regex("(post|mid|after)($WS|-)credits")?,
+    }
+}
+
+priv fn classify_title(p: ChapterPatterns, title: Option<str>) -> Option<ChapterType> {
+    let .Some(text) = title else { return .None }
+    if text.trim().is_empty() { return .None }
+    if regex.is_match(p.post_credits, text) { return .Some(.PostCredits) }
+    if regex.is_match(p.opening, text) { return .Some(.Opening) }
+    if regex.is_match(p.ending, text) { return .Some(.Ending) }
+    if regex.is_match(p.credits, text) { return .Some(.Credits) }
+    if regex.is_match(p.recap, text) { return .Some(.Recap) }
+    if regex.is_match(p.intro, text) { return .Some(.Intro) }
+    .None
+}
+
+/// Kotlin `ChapterSkipIntervals.fromChapters`.
+pub fn from_chapters(chapters: [PlayerChapter], duration_ms: i64) -> Vec<nuvio.player_runtime.skip.SkipInterval> {
+    let out: Vec<nuvio.player_runtime.skip.SkipInterval> = []
+    if chapters.len() < 2 || duration_ms <= 0 { return out }
+    // The patterns are fixed, so compiling cannot fail.
+    let compiled = try chapter_patterns()
+    let .Ok(patterns) = move compiled else { return out }
+    let types: Vec<Option<ChapterType>> = []
+    let has_explicit_opening = false
+    for i in 0..chapters.len() {
+        let t = classify_title(patterns, chapters[i].title)
+        if t is .Some(.Opening) { has_explicit_opening = true }
+        types.push(t)
+    }
+    for i in 0..chapters.len() {
+        let .Some(found) = types[i] else { continue }
+        let t: ChapterType = found
+        if t == .Intro {
+            if has_explicit_opening { continue }
+            t = .Opening
+        }
+        let end_ms = if i + 1 < chapters.len() { chapters[i + 1].start_ms } else { duration_ms }
+        let start_sec = chapters[i].start_ms.to_f64() / 1000.0
+        let end_sec = end_ms.to_f64() / 1000.0
+        let duration = end_sec - start_sec
+        if duration < MIN_DURATION_SEC { continue }
+        let max_duration: f64 = if t == .Credits { MAX_CREDITS_DURATION_SEC } else { MAX_DURATION_SEC }
+        if t != .PostCredits && duration > max_duration { continue }
+        out.push(nuvio.player_runtime.skip.SkipInterval {
+            start_time: start_sec,
+            end_time: end_sec,
+            type_: t.skip_interval_type(),
+            provider: PROVIDER.clone(),
+        })
+    }
+    out
+}
+
+/// Per category chapters win and API intervals fill gaps; uncategorized intervals are kept from
+/// both; for movies API data wins outright.
+pub fn merge_skip_intervals(api_intervals: [nuvio.player_runtime.skip.SkipInterval],
+    chapter_intervals: [nuvio.player_runtime.skip.SkipInterval], is_movie: bool) -> Vec<nuvio.player_runtime.skip.SkipInterval> {
+    if chapter_intervals.len() == 0 { return copy_intervals(api_intervals) }
+    if api_intervals.len() == 0 { return copy_intervals(chapter_intervals) }
+    if is_movie { return copy_intervals(api_intervals) }
+    let none: Vec<nuvio.player_runtime.skip.SkipInterval> = []
+    let chosen = nuvio.player_runtime.skip.merge_by_priority(chapter_intervals, api_intervals, none)
+    keep_uncategorized(chapter_intervals, mut chosen)
+    keep_uncategorized(api_intervals, mut chosen)
+    chosen
+}
+
+priv fn copy_intervals(list: [nuvio.player_runtime.skip.SkipInterval]) -> Vec<nuvio.player_runtime.skip.SkipInterval> {
+    let out: Vec<nuvio.player_runtime.skip.SkipInterval> = []
+    for i in 0..list.len() { out.push(list[i].clone()) }
+    out
+}
+
+priv fn keep_uncategorized(list: [nuvio.player_runtime.skip.SkipInterval], mut chosen: Vec<nuvio.player_runtime.skip.SkipInterval>) {
+    for i in 0..list.len() {
+        if nuvio.player_runtime.skip.segment_category(list[i].type_).is_none() { chosen.push(list[i].clone()) }
+    }
+}
