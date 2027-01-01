@@ -1,0 +1,111 @@
+namespace nuvio.debrid
+
+// `DebridSettingsStorage` of debrid_settings_repository.rs (the desktop store). Credentials,
+// preferences and pending sign-ins belong to the selected profile, so every value is made for one.
+
+pub const DEBRID_STORE: str = "nuvio_debrid_settings"
+
+@derive(Copy, std.Eq)
+pub struct DebridSettingsStorage {
+    pub profile_id: i32,
+}
+
+pub fn DebridSettingsStorage.scoped(d: DebridSettingsStorage, key: str) -> str {
+    nuvio.core.profile_key(key, d.profile_id)
+}
+
+pub fn DebridSettingsStorage.load_string(d: DebridSettingsStorage, storage: nuvio.core.Storage, key: str) -> Option<str> needs { std.sys.Fs } {
+    storage.get_string(DEBRID_STORE, d.scoped(key))
+}
+
+pub fn DebridSettingsStorage.save_string(d: DebridSettingsStorage, storage: nuvio.core.Storage, key: str, value: str) needs { std.sys.Fs, std.sys.Clock } {
+    storage.put_string(DEBRID_STORE, d.scoped(key), .Some(value.clone()))
+}
+
+pub fn DebridSettingsStorage.load_boolean(d: DebridSettingsStorage, storage: nuvio.core.Storage, key: str) -> Option<bool> needs { std.sys.Fs } {
+    storage.get_boolean(DEBRID_STORE, d.scoped(key))
+}
+
+pub fn DebridSettingsStorage.save_boolean(d: DebridSettingsStorage, storage: nuvio.core.Storage, key: str, value: bool) needs { std.sys.Fs, std.sys.Clock } {
+    storage.put_boolean(DEBRID_STORE, d.scoped(key), value)
+}
+
+pub fn DebridSettingsStorage.load_int(d: DebridSettingsStorage, storage: nuvio.core.Storage, key: str) -> Option<i32> needs { std.sys.Fs } {
+    storage.get_int(DEBRID_STORE, d.scoped(key))
+}
+
+pub fn DebridSettingsStorage.save_int(d: DebridSettingsStorage, storage: nuvio.core.Storage, key: str, value: i32) needs { std.sys.Fs, std.sys.Clock } {
+    storage.put_int(DEBRID_STORE, d.scoped(key), value)
+}
+
+pub fn DebridSettingsStorage.load_pending_device_authorization(d: DebridSettingsStorage, storage: nuvio.core.Storage, provider_id: str) -> Option<str> needs { std.sys.Fs } {
+    d.load_string(storage, pending_device_authorization_key(provider_id))
+}
+
+pub fn DebridSettingsStorage.save_pending_device_authorization(d: DebridSettingsStorage, storage: nuvio.core.Storage, provider_id: str, payload: str) needs { std.sys.Fs, std.sys.Clock } {
+    d.save_string(storage, pending_device_authorization_key(provider_id), payload)
+}
+
+pub fn DebridSettingsStorage.clear_pending_device_authorization(d: DebridSettingsStorage, storage: nuvio.core.Storage, provider_id: str) needs { std.sys.Fs, std.sys.Clock } {
+    storage.remove(DEBRID_STORE, d.scoped(pending_device_authorization_key(provider_id)))
+}
+
+pub fn DebridSettingsStorage.export_to_sync_payload(d: DebridSettingsStorage, storage: nuvio.core.Storage) -> Vec<nuvio.account.Entry> needs { std.sys.Fs } {
+    let payload: Vec<nuvio.account.Entry> = []
+    for key in [ENABLED_KEY, CLOUD_LIBRARY_ENABLED_KEY] {
+        if d.load_boolean(storage, key) is .Some(v) {
+            payload.push(.{ key: key.clone(), value: nuvio.account.encode_sync_boolean(v) })
+        }
+    }
+    if d.load_string(storage, PREFERRED_RESOLVER_PROVIDER_ID_KEY) is .Some(v) {
+        payload.push(.{ key: PREFERRED_RESOLVER_PROVIDER_ID_KEY, value: nuvio.account.encode_sync_string(v) })
+    }
+    for p in all_providers() {
+        let key = provider_api_key_key(p.id)
+        if d.load_string(storage, key) is .Some(v) {
+            payload.push(.{ key: key.clone(), value: nuvio.account.encode_sync_string(v) })
+        }
+    }
+    for key in [INSTANT_PLAYBACK_PREPARATION_LIMIT_KEY, STREAM_MAX_RESULTS_KEY] {
+        if d.load_int(storage, key) is .Some(v) {
+            payload.push(.{ key: key.clone(), value: nuvio.account.encode_sync_int(v) })
+        }
+    }
+    for key in debrid_string_keys() {
+        if d.load_string(storage, key) is .Some(v) {
+            payload.push(.{ key: key.clone(), value: nuvio.account.encode_sync_string(v) })
+        }
+    }
+    payload
+}
+
+priv fn change_of(d: DebridSettingsStorage, key: str, value: Option<str>) -> nuvio.core.Change {
+    nuvio.core.Change { key: d.scoped(key), value: value.clone() }
+}
+
+/// Replaces everything synced with what the payload holds, in one write.
+pub fn DebridSettingsStorage.replace_from_sync_payload(d: DebridSettingsStorage, storage: nuvio.core.Storage, payload: std.json.Value) needs { std.sys.Fs, std.sys.Clock } {
+    let found: std.Map<str, str> = std.Map.new()
+    for key in [ENABLED_KEY, CLOUD_LIBRARY_ENABLED_KEY] {
+        if nuvio.account.decode_sync_boolean(payload, key) is .Some(v) {
+            found.insert(key.clone(), if v { "true" } else { "false" })
+        }
+    }
+    for key in [INSTANT_PLAYBACK_PREPARATION_LIMIT_KEY, STREAM_MAX_RESULTS_KEY] {
+        if nuvio.account.decode_sync_int(payload, key) is .Some(v) { found.insert(key.clone(), "$v") }
+    }
+    let strings = debrid_string_keys()
+    strings.push(PREFERRED_RESOLVER_PROVIDER_ID_KEY.clone())
+    for p in all_providers() {
+        strings.push(provider_api_key_key(p.id))
+    }
+    for key in strings {
+        if nuvio.account.decode_sync_string(payload, key) is .Some(v) { found.insert(key.clone(), v.clone()) }
+    }
+    let changes: Vec<nuvio.core.Change> = []
+    for key in debrid_sync_keys() {
+        let value: Option<str> = found.lookup(key.clone())
+        changes.push(change_of(d, key, value))
+    }
+    storage.put_strings(DEBRID_STORE, changes)
+}

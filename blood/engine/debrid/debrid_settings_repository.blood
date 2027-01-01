@@ -1,0 +1,238 @@
+namespace nuvio.debrid
+
+// `DebridSettingsRepository` of debrid_settings_repository.rs. The account area owns profiles and
+// sync, so every call says which profile is active, and a setter answers whether the caller must
+// mark the integration preferences as changed (or record a credential edit).
+
+struct LoadedSettings {
+    loaded_profile_id: Option<i32> = .None,
+    settings: DebridSettings = DebridSettings {},
+}
+
+pub struct DebridSettingsRepository {
+    priv state: std.sync.Mutex<LoadedSettings>,
+}
+
+/// A provider key the user changed here, to be recorded for credential sync as `debrid:<id>`.
+@derive(std.Eq)
+pub struct CredentialEdit {
+    pub provider: str,
+    pub value: str,
+}
+
+pub fn DebridSettingsRepository.new() -> DebridSettingsRepository {
+    DebridSettingsRepository { state: std.sync.Mutex.new(LoadedSettings {}) }
+}
+
+/// The repository holds a lock, so it must be closed once.
+pub fn DebridSettingsRepository.close(move r: DebridSettingsRepository) {
+    let DebridSettingsRepository { state } = move r
+    let _ = std.sync.Mutex.into_inner(move state)
+}
+
+priv fn DebridSettingsRepository.current(r: DebridSettingsRepository) -> DebridSettings {
+    r.state.with { mut s => s.settings.clone() }
+}
+
+priv fn DebridSettingsRepository.keep(r: DebridSettingsRepository, settings: DebridSettings) {
+    r.state.with { mut s => { s.settings = settings.clone() } }
+}
+
+pub fn DebridSettingsRepository.ensure_loaded(r: DebridSettingsRepository, storage: nuvio.core.Storage, profile_id: i32) needs { std.sys.Fs, std.sys.Clock } {
+    let loaded: Option<i32> = r.state.with { mut s => s.loaded_profile_id }
+    if loaded == .Some(profile_id) { return }
+    r.on_profile_changed(storage, profile_id)
+}
+
+pub fn DebridSettingsRepository.on_profile_changed(r: DebridSettingsRepository, storage: nuvio.core.Storage, profile_id: i32) needs { std.sys.Fs, std.sys.Clock } {
+    let settings = load_debrid_settings(DebridSettingsStorage { profile_id: profile_id }, storage)
+    r.state.with { mut s => {
+        s.loaded_profile_id = .Some(profile_id)
+        s.settings = settings.clone()
+    } }
+}
+
+pub fn DebridSettingsRepository.clear_local_state(r: DebridSettingsRepository) {
+    r.state.with { mut s => {
+        s.loaded_profile_id = .None
+        s.settings = DebridSettings {}
+    } }
+}
+
+pub fn DebridSettingsRepository.snapshot(r: DebridSettingsRepository, storage: nuvio.core.Storage, profile_id: i32) -> DebridSettings needs { std.sys.Fs, std.sys.Clock } {
+    r.ensure_loaded(storage, profile_id)
+    r.current()
+}
+
+pub fn DebridSettingsRepository.set_enabled(r: DebridSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let s = r.snapshot(storage, profile_id)
+    if value && !s.has_resolver_provider() { return false }
+    if s.enabled == value { return false }
+    s.enabled = value
+    r.keep(s)
+    DebridSettingsStorage { profile_id: profile_id }.save_boolean(storage, ENABLED_KEY, value)
+    true
+}
+
+pub fn DebridSettingsRepository.set_cloud_library_enabled(r: DebridSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let s = r.snapshot(storage, profile_id)
+    if value && !s.has_cloud_library_provider() { return false }
+    if s.cloud_library_enabled == value { return false }
+    s.cloud_library_enabled = value
+    r.keep(s)
+    DebridSettingsStorage { profile_id: profile_id }.save_boolean(storage, CLOUD_LIBRARY_ENABLED_KEY, value)
+    true
+}
+
+pub fn DebridSettingsRepository.set_provider_api_key(r: DebridSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, provider_id: str, value: str) -> Option<CredentialEdit> needs { std.sys.Fs, std.sys.Clock } {
+    let s = r.snapshot(storage, profile_id)
+    let .Some(provider) = provider_by_id(.Some(provider_id.clone())) else { return .None }
+    let normalized = nuvio.content.uni_trim(value)
+    let saved: str = s.provider_api_keys.get_cloned(provider.id.clone()) ?? ""
+    if saved == normalized { return .None }
+    let store = DebridSettingsStorage { profile_id: profile_id }
+    if normalized.is_empty() {
+        let _ = s.provider_api_keys.remove(provider.id.clone())
+    } else {
+        s.provider_api_keys.insert(provider.id.clone(), normalized.clone())
+    }
+    s.preferred_resolver_provider_id = preferred_after_load(store, storage, s)
+    if !s.has_resolver_provider() {
+        s.enabled = false
+        store.save_boolean(storage, ENABLED_KEY, false)
+    }
+    // A key arriving after the settings were synced turns the saved switch back on.
+    s.enabled = store.load_boolean(storage, ENABLED_KEY) == .Some(true) && s.has_resolver_provider()
+    store.save_string(storage, provider_api_key_key(provider.id), normalized)
+    r.keep(s)
+    .Some(CredentialEdit { provider: "debrid:${provider.id}", value: normalized.clone() })
+}
+
+pub fn DebridSettingsRepository.set_preferred_resolver_provider_id(r: DebridSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, provider_id: str) needs { std.sys.Fs, std.sys.Clock } {
+    let s = r.snapshot(storage, profile_id)
+    let normalized: str = match provider_by_id(.Some(provider_id.clone())) {
+        .Some(p) => p.id.clone(),
+        .None => "",
+    }
+    let connected = connected_resolver_provider_ids(s)
+    let next: str = if connected.contains(normalized) {
+        normalized.clone()
+    } else if connected.is_empty() {
+        ""
+    } else {
+        connected[0].clone()
+    }
+    if s.preferred_resolver_provider_id == next { return }
+    s.preferred_resolver_provider_id = next.clone()
+    r.keep(s)
+    DebridSettingsStorage { profile_id: profile_id }.save_string(storage, PREFERRED_RESOLVER_PROVIDER_ID_KEY, next)
+}
+
+pub fn DebridSettingsRepository.set_instant_playback_preparation_limit(r: DebridSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: i32) needs { std.sys.Fs, std.sys.Clock } {
+    let s = r.snapshot(storage, profile_id)
+    let normalized = normalize_debrid_instant_playback_preparation_limit(value)
+    if s.instant_playback_preparation_limit == normalized { return }
+    s.instant_playback_preparation_limit = normalized
+    r.keep(s)
+    DebridSettingsStorage { profile_id: profile_id }.save_int(storage, INSTANT_PLAYBACK_PREPARATION_LIMIT_KEY, normalized)
+}
+
+pub fn DebridSettingsRepository.set_stream_preferences(r: DebridSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: DebridStreamPreferences) needs { std.sys.Fs, std.sys.Clock } {
+    let s = r.snapshot(storage, profile_id)
+    let normalized = value.normalized()
+    let next_sort_mode = legacy_mode_for_sort_criteria(normalized.sort_criteria.clone())
+    let sort_mode_changed = s.stream_sort_mode != next_sort_mode
+    if s.stream_preferences == normalized && !sort_mode_changed { return }
+    s.stream_max_results = normalized.max_results
+    s.stream_preferences = move normalized
+    s.stream_sort_mode = next_sort_mode
+    r.keep(s)
+    let store = DebridSettingsStorage { profile_id: profile_id }
+    store.save_int(storage, STREAM_MAX_RESULTS_KEY, s.stream_max_results)
+    if sort_mode_changed { store.save_string(storage, STREAM_SORT_MODE_KEY, stored_name(next_sort_mode)) }
+    store.save_string(storage, STREAM_PREFERENCES_KEY, encode_stream_preferences(s.stream_preferences.normalized()))
+}
+
+pub fn DebridSettingsRepository.set_stream_name_template(r: DebridSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: str) needs { std.sys.Fs, std.sys.Clock } {
+    let s = r.snapshot(storage, profile_id)
+    let normalized = normalize_stream_template(value, DEFAULT_LEGACY_NAME_TEMPLATE)
+    if s.stream_name_template == normalized { return }
+    s.stream_name_template = normalized.clone()
+    r.keep(s)
+    DebridSettingsStorage { profile_id: profile_id }.save_string(storage, STREAM_NAME_TEMPLATE_KEY, normalized)
+}
+
+pub fn DebridSettingsRepository.set_stream_description_template(r: DebridSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, value: str) needs { std.sys.Fs, std.sys.Clock } {
+    let s = r.snapshot(storage, profile_id)
+    let normalized = normalize_stream_template(value, DEFAULT_LEGACY_DESCRIPTION_TEMPLATE)
+    if s.stream_description_template == normalized { return }
+    s.stream_description_template = normalized.clone()
+    r.keep(s)
+    DebridSettingsStorage { profile_id: profile_id }.save_string(storage, STREAM_DESCRIPTION_TEMPLATE_KEY, normalized)
+}
+
+pub fn DebridSettingsRepository.set_stream_templates(r: DebridSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, name_template: str, description_template: str) needs { std.sys.Fs, std.sys.Clock } {
+    let s = r.snapshot(storage, profile_id)
+    s.stream_name_template = normalize_stream_template(name_template, DEFAULT_LEGACY_NAME_TEMPLATE)
+    s.stream_description_template = normalize_stream_template(description_template, DEFAULT_LEGACY_DESCRIPTION_TEMPLATE)
+    r.keep(s)
+    let store = DebridSettingsStorage { profile_id: profile_id }
+    store.save_string(storage, STREAM_NAME_TEMPLATE_KEY, s.stream_name_template)
+    store.save_string(storage, STREAM_DESCRIPTION_TEMPLATE_KEY, s.stream_description_template)
+}
+
+pub fn DebridSettingsRepository.reset_stream_templates(r: DebridSettingsRepository, storage: nuvio.core.Storage, profile_id: i32) needs { std.sys.Fs, std.sys.Clock } {
+    r.set_stream_templates(storage, profile_id, DEFAULT_NAME_TEMPLATE, DEFAULT_DESCRIPTION_TEMPLATE)
+}
+
+priv fn connected_resolver_provider_ids(settings: DebridSettings) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in configured_resolver_services(settings) {
+        out.push(c.provider.id.clone())
+    }
+    out
+}
+
+/// The fallback is never saved: the saved choice may belong to a key that has not arrived yet.
+priv fn preferred_after_load(store: DebridSettingsStorage, storage: nuvio.core.Storage, settings: DebridSettings) -> str needs { std.sys.Fs } {
+    let connected = connected_resolver_provider_ids(settings)
+    if provider_by_id(store.load_string(storage, PREFERRED_RESOLVER_PROVIDER_ID_KEY)) is .Some(p) && connected.contains(p.id) {
+        return p.id.clone()
+    }
+    if connected.is_empty() { "" } else { connected[0].clone() }
+}
+
+priv fn load_debrid_settings(store: DebridSettingsStorage, storage: nuvio.core.Storage) -> DebridSettings needs { std.sys.Fs, std.sys.Clock } {
+    let s = DebridSettings {}
+    for p in all_providers() {
+        let .Some(saved) = store.load_string(storage, provider_api_key_key(p.id)) else { continue }
+        let key = nuvio.content.uni_trim(saved)
+        if !key.is_empty() { s.provider_api_keys.insert(p.id.clone(), key.clone()) }
+    }
+    s.preferred_resolver_provider_id = preferred_after_load(store, storage, s)
+    s.enabled = (store.load_boolean(storage, ENABLED_KEY) ?? false) && s.has_resolver_provider()
+    s.cloud_library_enabled = store.load_boolean(storage, CLOUD_LIBRARY_ENABLED_KEY) ?? true
+    s.instant_playback_preparation_limit = normalize_debrid_instant_playback_preparation_limit(store.load_int(storage, INSTANT_PLAYBACK_PREPARATION_LIMIT_KEY) ?? 0)
+    s.stream_max_results = normalize_debrid_stream_max_results(store.load_int(storage, STREAM_MAX_RESULTS_KEY) ?? 0)
+    s.stream_sort_mode = stored_enum(store.load_string(storage, STREAM_SORT_MODE_KEY), DebridStreamSortMode.DEFAULT)
+    s.stream_minimum_quality = stored_enum(store.load_string(storage, STREAM_MINIMUM_QUALITY_KEY), DebridStreamMinimumQuality.ANY)
+    s.stream_dolby_vision_filter = stored_enum(store.load_string(storage, STREAM_DOLBY_VISION_FILTER_KEY), DebridStreamFeatureFilter.ANY)
+    s.stream_hdr_filter = stored_enum(store.load_string(storage, STREAM_HDR_FILTER_KEY), DebridStreamFeatureFilter.ANY)
+    s.stream_codec_filter = stored_enum(store.load_string(storage, STREAM_CODEC_FILTER_KEY), DebridStreamCodecFilter.ANY)
+    match parse_stream_preferences(store.load_string(storage, STREAM_PREFERENCES_KEY)) {
+        .Some(parsed) => {
+            s.stream_preferences = parsed.without_implied_resolution_rule()
+            let mode = legacy_mode_for_sort_criteria(s.stream_preferences.sort_criteria.clone())
+            if s.stream_sort_mode != mode {
+                s.stream_sort_mode = mode
+                store.save_string(storage, STREAM_SORT_MODE_KEY, stored_name(mode))
+            }
+        },
+        .None => { s.stream_preferences = legacy_stream_preferences(s) },
+    }
+    let name_template: str = store.load_string(storage, STREAM_NAME_TEMPLATE_KEY) ?? DEFAULT_NAME_TEMPLATE
+    s.stream_name_template = normalize_stream_template(name_template, DEFAULT_LEGACY_NAME_TEMPLATE)
+    let description: str = store.load_string(storage, STREAM_DESCRIPTION_TEMPLATE_KEY) ?? DEFAULT_DESCRIPTION_TEMPLATE
+    s.stream_description_template = normalize_stream_template(description, DEFAULT_LEGACY_DESCRIPTION_TEMPLATE)
+    s
+}

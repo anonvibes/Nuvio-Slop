@@ -1,0 +1,78 @@
+namespace nuvio.debrid
+
+test "provider_keys_and_pending_sign_ins_survive_restart_independently" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let keys = [
+            provider_api_key_key("torbox"),
+            provider_api_key_key("premiumize"),
+            provider_api_key_key("realdebrid"),
+            pending_device_authorization_key("torbox"),
+        ]
+        let first = nuvio.core.Storage.at("/debrid/data", "/debrid/cache")?
+        for key in keys {
+            DebridSettingsStorage { profile_id: 1 }.save_string(first, key, "A-$key")
+            DebridSettingsStorage { profile_id: 2 }.save_string(first, key, "B-$key")
+        }
+        nuvio.core.Storage.close(move first)
+        let restarted = nuvio.core.Storage.at("/debrid/data", "/debrid/cache")?
+        for key in keys {
+            assert DebridSettingsStorage { profile_id: 1 }.load_string(restarted, key) == .Some("A-$key")
+            assert DebridSettingsStorage { profile_id: 2 }.load_string(restarted, key) == .Some("B-$key")
+            assert DebridSettingsStorage { profile_id: 3 }.load_string(restarted, key) == .None
+            restarted.remove(DEBRID_STORE, nuvio.core.profile_key(key, 2i32))
+        }
+        nuvio.core.Storage.close(move restarted)
+        let after = nuvio.core.Storage.at("/debrid/data", "/debrid/cache")?
+        for key in keys {
+            assert DebridSettingsStorage { profile_id: 1 }.load_string(after, key) == .Some("A-$key")
+            assert DebridSettingsStorage { profile_id: 2 }.load_string(after, key) == .None
+        }
+        nuvio.core.Storage.close(move after)
+    }
+}
+
+test "saved_switch_and_preferred_service_survive_keys_arriving_after_settings" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let storage = nuvio.core.Storage.at("/debrid/data", "/debrid/cache")?
+        let store = DebridSettingsStorage { profile_id: 1 }
+        store.save_boolean(storage, ENABLED_KEY, true)
+        store.save_string(storage, PREFERRED_RESOLVER_PROVIDER_ID_KEY, "premiumize")
+        let repository = DebridSettingsRepository.new()
+        repository.on_profile_changed(storage, 1)
+        assert repository.set_provider_api_key(storage, 1, "torbox", " torbox ") == .Some(CredentialEdit { provider: "debrid:torbox", value: "torbox" })
+        assert repository.set_provider_api_key(storage, 1, "premiumize", "premiumize").is_some()
+        assert repository.set_provider_api_key(storage, 1, "premiumize", "premiumize").is_none()
+        let settings = repository.snapshot(storage, 1)
+        assert settings.enabled
+        assert settings.preferred_resolver_provider_id == "premiumize"
+        DebridSettingsRepository.close(move repository)
+        nuvio.core.Storage.close(move storage)
+    }
+}
+
+test "settings_are_saved_reloaded_and_synced" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let storage = nuvio.core.Storage.at("/debrid/data", "/debrid/cache")?
+        let repository = DebridSettingsRepository.new()
+        assert !repository.set_enabled(storage, 1, true)
+        assert repository.set_provider_api_key(storage, 1, "torbox", "k").is_some()
+        assert repository.set_enabled(storage, 1, true)
+        repository.set_instant_playback_preparation_limit(storage, 1, 99)
+        repository.set_stream_preferences(storage, 1, DebridStreamPreferences { max_results: 500, sort_criteria: default_sort_order() })
+        repository.set_stream_name_template(storage, 1, "{stream.title}")
+        let saved = repository.snapshot(storage, 1)
+        assert saved.instant_playback_preparation_limit == 5
+        assert saved.stream_max_results == 100
+        assert saved.stream_sort_mode == .QUALITY_DESC
+
+        repository.on_profile_changed(storage, 2)
+        assert repository.snapshot(storage, 2) == DebridSettings {}
+        assert repository.snapshot(storage, 1) == saved
+
+        let payload = DebridSettingsStorage { profile_id: 1 }.export_to_sync_payload(storage)
+        DebridSettingsStorage { profile_id: 3 }.replace_from_sync_payload(storage, nuvio.account.value_of_entries(payload))
+        assert repository.snapshot(storage, 3) == saved
+        DebridSettingsRepository.close(move repository)
+        nuvio.core.Storage.close(move storage)
+    }
+}
