@@ -10,7 +10,7 @@ choice, community lists), kids (rules, filtering, planning, service calls, verdi
 sync (synced values, settings merge, provider keys, installation id, pull freshness), bridge (language
 list, name/PIN/cosmetic checks, screen snapshots).
 json_support.blood holds this area's serde-like JSON helpers (not a Rust file).
-Server calls are tested against a stub only. No real service was contacted.
+Server calls are tested against a stub only. No real service was contacted. The access retry delays are not exercised by a test.
 
 Differences from Rust:
 - Lower-casing and "alphanumeric" checks are ASCII only.
@@ -24,6 +24,9 @@ Not done:
 - Server work: sign-in and session upkeep, profile push and switch, avatar/background catalogue
   download, all sync pulls and pushes, kids configure (apply_setup, revoke).
 - bridge.rs methods and routes (none registered in the app).
+- ProfileSyncStep / ProfileSyncResult.
+- Some Rust tests were condensed or left out (download snapshot case, part of the four-feature loop,
+  kids TMDB set, some theme cases).
 - server_connection_controller.
 - App icon shortcut repaint, CommunityConfig build-time addresses (callers pass them), saved avatar
   `file:` address, authorize/sanitize wiring into the bridge.

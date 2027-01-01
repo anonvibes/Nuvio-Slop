@@ -92,3 +92,12 @@ test "a saved gradient shows its main colour without membership" {
     assert resolve_custom_theme_colors(saved, .None) == nuvio.social.CustomThemeColors.solid(0x445566)
     assert resolve_custom_theme_colors(saved, .Some(MemberTier.SUPPORTER)) == saved
 }
+
+test "access and overview are asked of the server" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null, http.Client.Stub(server_answering("[{\"tier\":\"SUPPORTER\",\"entitlements\":[]}]")) } {
+        let server = test_server()?
+        defer nuvio.core.Supabase.close(move server)
+        assert fetch_member_access(server).is_some()
+        assert fetch_membership_overview(server).is_some()
+    }
+}

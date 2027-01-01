@@ -168,3 +168,23 @@ test "a guest's profile edits stay on this computer" {
         assert repo.state.active_profile.is_some()
     }
 }
+
+test "PIN requests name what the server expects" {
+    assert pin_params(2, .Some("1234"), .None) == "{\"p_profile_id\":2,\"p_pin\":\"1234\"}"
+    assert pin_params(2, .Some("1234"), .Some("0000")) == "{\"p_profile_id\":2,\"p_pin\":\"1234\",\"p_current_pin\":\"0000\"}"
+    assert pin_params(2, .None, .Some("0000")) == "{\"p_profile_id\":2,\"p_current_pin\":\"0000\"}"
+}
+
+test "setting a PIN, and removing it with the account password" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null, http.Client.Stub(server_answering("[]")) } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        defer nuvio.core.Core.close(move core)
+        let server = test_server()?
+        defer nuvio.core.Supabase.close(move server)
+        let repo = ProfileRepository.new()
+        assert set_pin(mut repo, core, server, account(), 2, "1234", .None).unlocked
+        assert core.storage.get_string(PROFILE_PIN_STORE, "profile_pin_2").is_some()
+        assert clear_pin_with_password(mut repo, core, server, account(), 2, "pw").unlocked
+        assert core.storage.get_string(PROFILE_PIN_STORE, "profile_pin_2") is .None
+    }
+}
