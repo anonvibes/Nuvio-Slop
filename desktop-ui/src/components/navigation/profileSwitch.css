@@ -1,0 +1,20 @@
+/* Sidebar: one highlight that slides between the links. */
+.sidebar-layout .side-nav-links{position:relative}
+.side-nav-highlight{position:absolute;left:0;top:0;border-radius:calc(9px * var(--ui-scale,1));background:rgba(255,255,255,.1);pointer-events:none;opacity:0;transition:transform 220ms cubic-bezier(.2,.8,.2,1),width 200ms,height 200ms,opacity 150ms}
+.sidebar-layout .side-nav-links .nav-link{position:relative}
+.sidebar-layout .side-nav-links .nav-link.active,.sidebar-layout .side-nav-links .nav-link:not(.active):hover{background:transparent}
+.sidebar-layout.nav-glow .side-nav-links:has(.nav-link.active) .side-nav-highlight{box-shadow:0 0 calc(22px * var(--ui-scale,1)) color-mix(in srgb,var(--app-accent) 17%,transparent)}
+.sidebar-layout.nav-glow .side-nav-links .nav-link.active{box-shadow:none}
+
+/* Quick profile switch. */
+.profile-switch{cursor:pointer;border:0;background:none;font:inherit}
+.sidebar-layout .profile-switch{gap:calc(9px * var(--ui-scale,1))}
+.topbar-group{display:flex;align-items:center;justify-content:center;gap:calc(8px * var(--ui-scale,1));max-width:100%}
+/* Same width as the button, so the tab bar stays centred. */
+.topbar-group::before{content:'';flex:none;width:calc(48px * var(--ui-scale,1))}
+.topbar-group>.profile-switch-anchor{flex:none;pointer-events:auto}
+.topbar .profile-switch{width:calc(48px * var(--ui-scale,1));height:calc(48px * var(--ui-scale,1));padding:0;background:rgba(28,28,30,.45);backdrop-filter:blur(calc(14px * var(--ui-scale,1)))}
+.topbar .profile-switch:hover{background:rgba(255,255,255,.14)}
+.shell.topbar-layout .topbar .profile-switch>span{display:none}
+@media(prefers-reduced-motion:reduce){.side-nav-highlight{transition:none}}
+.sidebar-layout .profile-switch-anchor{align-self:stretch}

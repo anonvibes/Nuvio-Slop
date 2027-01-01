@@ -41,7 +41,7 @@ export function ProfileMenu({ onClose, holdGesture }: { onClose: () => void; hol
   }
   useLayoutEffect(() => {
     const updatePosition = () => {
-      const bounds = anchor.current?.parentElement?.querySelector('.nav-link .avatar')?.getBoundingClientRect();
+      const bounds = anchor.current?.parentElement?.querySelector('.nav-link .avatar, .profile-switch')?.getBoundingClientRect();
       const popup = panel.current;
       if (!bounds || !popup) return;
       const scale = Number(getComputedStyle(document.documentElement).getPropertyValue('--ui-scale')) || 1;

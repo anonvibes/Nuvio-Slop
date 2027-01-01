@@ -125,6 +125,7 @@ export const LiquidNavigation = memo(function LiquidNavigation({ children, visua
   }), [clearPending, stopNative, reducedMotion, paint, start, playNative]);
   useLayoutEffect(() => {
     clearPending();
+    hoverTab.current = null;
     const matchingSelection = selected.current === selectedIndex;
     selected.current = selectedIndex;
     setVisualIndex(selectedIndex);
@@ -203,6 +204,26 @@ export const LiquidNavigation = memo(function LiquidNavigation({ children, visua
     if (profileOpen && motion.current.dragging) { motion.current.cancel(selectedIndex); down.current = null; if (reducedMotion) motion.current.settle(selectedIndex); paint(); if (!reducedMotion) start(); }
   }, [profileOpen, selectedIndex, paint, start, reducedMotion]);
   useEffect(() => () => { if (suppressTimer.current) clearTimeout(suppressTimer.current); }, []);
+  // The highlight follows the mouse over the tabs and returns to the open tab on leave.
+  const hoverTab = useRef<number | null>(null);
+  function glideTo(index: number) {
+    stopNative();
+    if (reducedMotion) { motion.current.settle(index); paint(); } else { motion.current.select(index); start(); }
+  }
+  function hover(event: PointerEvent<HTMLElement>) {
+    if (event.pointerType !== 'mouse' || down.current || profileOpen || selected.current < 0) return;
+    const box = event.currentTarget.getBoundingClientRect();
+    if (box.width <= 0) return;
+    const index = Math.max(0, Math.min(labels.length - 1, Math.floor((event.clientX - box.left) / box.width * labels.length)));
+    if (index === (hoverTab.current ?? selected.current)) return;
+    hoverTab.current = index;
+    glideTo(index);
+  }
+  function endHover() {
+    if (hoverTab.current === null) return;
+    hoverTab.current = null;
+    if (!down.current) glideTo(selected.current);
+  }
   function cancel() { clearPending(); stopNative(); selected.current = selectedIndex; setVisualIndex(selectedIndex); down.current = null; motion.current.cancel(selectedIndex); if (reducedMotion) motion.current.settle(selectedIndex); paint(); if (!reducedMotion) start(); }
   function dragTo(event: PointerEvent<HTMLElement>) {
     const gesture = down.current;
@@ -216,7 +237,7 @@ export const LiquidNavigation = memo(function LiquidNavigation({ children, visua
   }
   function renderVisuals() { return labels.map((label, index) => <div className="liquid-nav-item" key={label}><div className="liquid-nav-content"><span className="liquid-nav-icon">{visuals[index]}</span><span className="liquid-nav-label"><span>{label}</span></span></div></div>); }
   return <nav ref={nav} aria-label="Main navigation" className={'floating-nav liquid-nav' + (frosted ? ' frosted' : '') + (glowEnabled ? ' glow-enabled' : '')} style={{ '--nav-label-fraction': expanded ? 1 : 0, '--nav-count': labels.length, '--nav-glow-strength': glowEnabled ? 1 : 0 } as CSSProperties} data-expanded={expanded} data-reduced-motion={reducedMotion}
-    onPointerEnter={event => { if (event.pointerType !== 'touch') setHovered(true); }} onPointerLeave={() => { setHovered(false); if (down.current && !down.current.claimed) cancel(); }}
+    onPointerEnter={event => { if (event.pointerType !== 'touch') setHovered(true); }} onPointerLeave={() => { setHovered(false); if (down.current && !down.current.claimed) cancel(); endHover(); }}
     onFocusCapture={() => setFocused(true)} onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false); }}
     // Links and avatar images otherwise start a browser drag, cancelling the
     // pointer stream before the Kotlin-style tab gesture can claim it.
@@ -224,7 +245,7 @@ export const LiquidNavigation = memo(function LiquidNavigation({ children, visua
     onPointerDown={event => {
       if (event.button !== 0 || profileOpen || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       if (down.current) { cancel(); return; }
-      clearPending(); stopNative();
+      clearPending(); stopNative(); hoverTab.current = null;
       suppressClick.current = false;
       const box = event.currentTarget.getBoundingClientRect();
       const density = Number(getComputedStyle(event.currentTarget).getPropertyValue('--ui-scale')) || 1;
@@ -232,7 +253,7 @@ export const LiquidNavigation = memo(function LiquidNavigation({ children, visua
       motion.current.begin((event.clientX - box.left) / density, (event.clientY - box.top) / density);
       if (!reducedMotion) start();
     }}
-    onPointerMove={dragTo}
+    onPointerMove={event => { if (down.current) dragTo(event); else hover(event); }}
     onPointerUp={event => {
       const gesture = down.current;
       if (!gesture || gesture.pointerId !== event.pointerId) return;
