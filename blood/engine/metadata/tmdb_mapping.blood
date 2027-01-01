@@ -1,0 +1,755 @@
+namespace nuvio.metadata
+
+// TmdbMetadataService.kt: turning TMDB answers into what the screens show. No network here.
+
+// Result of the TMDB details fetch.
+pub struct TmdbEnrichment {
+    pub original_title: Option<str> = .None
+    pub localized_title: Option<str> = .None
+    pub description: Option<str> = .None
+    pub genres: Vec<str> = []
+    pub backdrop: Option<str> = .None
+    pub logo: Option<str> = .None
+    pub poster: Option<str> = .None
+    pub people: Vec<nuvio.content.MetaPerson> = []
+    pub director: Vec<str> = []
+    pub writer: Vec<str> = []
+    pub release_info: Option<str> = .None
+    pub last_air_date: Option<str> = .None
+    pub rating: Option<f64> = .None
+    pub runtime_minutes: Option<i32> = .None
+    pub age_rating: Option<str> = .None
+    pub status: Option<str> = .None
+    // Some only when TMDB details enrichment ran.
+    pub release_window: Option<nuvio.content.MetaReleaseWindow> = .None
+    pub countries: Vec<str> = []
+    pub language: Option<str> = .None
+    pub production_companies: Vec<nuvio.content.MetaCompany> = []
+    pub networks: Vec<nuvio.content.MetaCompany> = []
+    pub collection_id: Option<i32> = .None
+    pub collection_name: Option<str> = .None
+    pub collection_items: Vec<nuvio.home.MetaPreview> = []
+    pub more_like_this: Vec<nuvio.home.MetaPreview> = []
+    pub trailers: Vec<nuvio.content.MetaTrailer> = []
+}
+
+pub fn TmdbEnrichment.has_content(e: TmdbEnrichment) -> bool {
+    e.localized_title.is_some() || e.description.is_some() || !e.genres.is_empty()
+        || e.backdrop.is_some() || e.logo.is_some() || e.poster.is_some() || !e.people.is_empty()
+        || !e.director.is_empty() || !e.writer.is_empty() || e.release_info.is_some()
+        || e.last_air_date.is_some() || e.rating.is_some() || e.runtime_minutes.is_some()
+        || e.age_rating.is_some() || e.status.is_some() || !e.countries.is_empty()
+        || e.language.is_some() || !e.production_companies.is_empty() || !e.networks.is_empty()
+        || !e.collection_items.is_empty() || !e.more_like_this.is_empty() || !e.trailers.is_empty()
+}
+
+pub struct TmdbEpisodeEnrichment {
+    pub title: Option<str> = .None
+    pub overview: Option<str> = .None
+    pub thumbnail: Option<str> = .None
+    pub season_poster: Option<str> = .None
+    pub runtime_minutes: Option<i32> = .None
+}
+
+pub fn episode_map_key(season: i32, episode: i32) -> str { "$season:$episode" }
+
+// The text, copied when present.
+fn copied(value: Option<str>) -> Option<str> {
+    if value is .Some(v) { return .Some(v.clone()) }
+    .None
+}
+
+fn text_or(value: Option<str>, fallback: Option<str>) -> Option<str> {
+    if value is .Some(v) { return .Some(v.clone()) }
+    copied(fallback)
+}
+
+pub fn format_rating(value: f64) -> str {
+    let rounded = std.f64.round_ties_even(value * 10.0) / 10.0
+    "$rounded"
+}
+
+// ---- age ratings and release dates ----
+
+fn region_is(code: Option<str>, wanted: str) -> bool {
+    let .Some(c) = code else { return false }
+    std.text.upper(c) == wanted
+}
+
+fn first_certification(dates: [TmdbReleaseDate]) -> Option<str> {
+    for d in dates {
+        if trimmed(d.certification) is .Some(found) { return .Some(found.clone()) }
+    }
+    .None
+}
+
+pub fn select_movie_age_rating(countries: [TmdbMovieReleaseDateCountry], language: str) -> Option<str> {
+    for wanted in preferred_age_rating_regions(language) {
+        // The last entry of a region wins.
+        let i = countries.len()
+        while i > 0 {
+            i -= 1
+            if region_is(countries[i].iso_3166_1, wanted) {
+                if first_certification(countries[i].release_dates.view_of()) is .Some(found) { return .Some(found.clone()) }
+                break
+            }
+        }
+    }
+    for c in countries {
+        if first_certification(c.release_dates.view_of()) is .Some(found) { return .Some(found.clone()) }
+    }
+    .None
+}
+
+pub fn select_tv_age_rating(ratings: [TmdbTvContentRating], language: str) -> Option<str> {
+    for wanted in preferred_age_rating_regions(language) {
+        let i = ratings.len()
+        while i > 0 {
+            i -= 1
+            if region_is(ratings[i].iso_3166_1, wanted) {
+                if trimmed(ratings[i].rating) is .Some(found) { return .Some(found.clone()) }
+                break
+            }
+        }
+    }
+    for r in ratings {
+        if trimmed(r.rating) is .Some(found) { return .Some(found.clone()) }
+    }
+    .None
+}
+
+fn release_epoch_ms(value: str) -> i64 {
+    if nuvio.core.iso_to_millis(value) is .Some(ms) { return ms }
+    if value.len() >= 10 && std.text.is_char_boundary(value, 10) {
+        let day = value[0..10].clone()
+        if nuvio.core.iso_to_millis("${day}T00:00:00Z") is .Some(ms) { return ms }
+    }
+    std.i64.MAX
+}
+
+// The first of the earliest dates of one of `types`.
+fn earliest(dates: [TmdbReleaseDate], types: [i32]) -> Option<str> {
+    let best: Option<str> = .None
+    let best_ms: i64 = 0
+    for d in dates {
+        let .Some(kind) = d.type_ else { continue }
+        let wanted = loop (i: u64 = 0) {
+            if i >= types.len() { break false }
+            if types[i] == kind { break true }
+            continue(i + 1)
+        }
+        if !wanted { continue }
+        let .Some(date) = trimmed(d.release_date) else { continue }
+        let ms = release_epoch_ms(date)
+        if best.is_none() || ms < best_ms {
+            best = .Some(date.clone())
+            best_ms = ms
+        }
+    }
+    best
+}
+
+// Cinema date from the first preferred region that has one (else the earliest anywhere), and the
+// earliest at-home date from any region.
+pub fn select_release_window(countries: [TmdbMovieReleaseDateCountry], language: str) -> nuvio.content.MetaReleaseWindow {
+    let cinema: Vec<i32> = [2, 3]
+    let at_home: Vec<i32> = [4, 5, 6]
+    let all: Vec<TmdbReleaseDate> = []
+    for c in countries {
+        for d in c.release_dates {
+            all.push(d.clone())
+        }
+    }
+    let theatrical: Option<str> = .None
+    for wanted in preferred_age_rating_regions(language) {
+        let i = countries.len()
+        while i > 0 {
+            i -= 1
+            if region_is(countries[i].iso_3166_1, wanted) {
+                theatrical = earliest(countries[i].release_dates.view_of(), cinema.view_of())
+                break
+            }
+        }
+        if theatrical.is_some() { break }
+    }
+    if theatrical.is_none() { theatrical = earliest(all.view_of(), cinema.view_of()) }
+    nuvio.content.MetaReleaseWindow { theatrical: move theatrical, digital: earliest(all.view_of(), at_home.view_of()) }
+}
+
+// ---- companies, people and titles ----
+
+pub fn to_meta_company(company: TmdbCompany) -> Option<nuvio.content.MetaCompany> {
+    let .Some(name) = trimmed(company.name) else { return .None }
+    .Some(nuvio.content.MetaCompany {
+        name: name.clone(),
+        logo: build_image_url(company.logo_path, "w300"),
+        tmdb_id: company.id,
+    })
+}
+
+fn preview(id: i32, kind: str, name: str) -> nuvio.home.MetaPreview {
+    nuvio.home.MetaPreview { id: "tmdb:$id", type_: kind.clone(), name: name.clone() }
+}
+
+fn poster_or_backdrop(poster: Option<str>, backdrop: Option<str>) -> Option<str> {
+    if build_image_url(poster, "w500") is .Some(url) { return .Some(url.clone()) }
+    build_image_url(backdrop, "w780")
+}
+
+pub fn select_preferred_credits(
+    prefer_crew: bool,
+    move cast: Vec<nuvio.home.MetaPreview>,
+    move crew: Vec<nuvio.home.MetaPreview>,
+) -> Vec<nuvio.home.MetaPreview> {
+    if prefer_crew && !crew.is_empty() { crew } else if !cast.is_empty() { cast } else { crew }
+}
+
+fn voted(credit: TmdbPersonCredit) -> f64 { credit.vote_average ?? 0.0 }
+
+// A person's films or series, best rated first, one entry per title.
+pub fn map_person_credits(
+    credits: [TmdbPersonCredit],
+    media_type: str,
+    language: str,
+    english: Map<i32, str>,
+) -> Vec<nuvio.home.MetaPreview> {
+    let is_movie = media_type == "movie"
+    let usable: Vec<TmdbPersonCredit> = []
+    for c in credits {
+        if (c.media_type ?? "") == media_type && (c.poster_path.is_some() || c.backdrop_path.is_some()) {
+            // Keeps equal ratings in the order TMDB sent them.
+            let at = usable.len()
+            while at > 0 && voted(usable[at - 1]) < voted(c) { at -= 1 }
+            let next: Vec<TmdbPersonCredit> = []
+            for i in 0..at { next.push(usable[i].clone()) }
+            next.push(c.clone())
+            for i in at..usable.len() { next.push(usable[i].clone()) }
+            usable = move next
+        }
+    }
+    let seen: Set<i32> = Set.new()
+    let out: Vec<nuvio.home.MetaPreview> = []
+    for c in usable {
+        if !seen.insert(c.id) { continue }
+        let localized = if is_movie { text_or(c.title, c.name) } else { text_or(c.name, c.title) }
+        let original = if is_movie { text_or(c.original_title, c.original_name) } else { text_or(c.original_name, c.original_title) }
+        let .Some(title) = resolve_person_name(localized, original, english.lookup(c.id), language) else { continue }
+        let .Some(poster) = poster_or_backdrop(c.poster_path, c.backdrop_path) else { continue }
+        let date = if is_movie { copied(c.release_date) } else { copied(c.first_air_date) }
+        let item = preview(c.id, if is_movie { "movie" } else { "series" }, title)
+        item.poster = .Some(poster.clone())
+        item.banner = build_image_url(c.backdrop_path, "w780")
+        item.description = not_blank(c.overview)
+        item.release_info = take4(date)
+        item.raw_release_date = move date
+        item.popularity = c.popularity
+        out.push(move item)
+    }
+    out
+}
+
+pub fn map_entity_discover_result(
+    r: TmdbDiscoverResult,
+    media: TmdbEntityMediaType,
+    language: str,
+    english: Map<i32, str>,
+) -> Option<nuvio.home.MetaPreview> {
+    let localized = text_or(r.title, r.name)
+    let original = text_or(r.original_title, r.original_name)
+    let .Some(title) = resolve_person_name(localized, original, english.lookup(r.id), language) else { return .None }
+    let .Some(poster) = poster_or_backdrop(r.poster_path, r.backdrop_path) else { return .None }
+    let release = match media {
+        .Movie => take4(r.release_date),
+        .Tv => take4(r.first_air_date),
+    }
+    let kind = match media {
+        .Tv => "series",
+        .Movie => "movie",
+    }
+    let item = preview(r.id, kind, title)
+    item.poster = .Some(poster.clone())
+    item.banner = build_image_url(r.backdrop_path, "w1280")
+    item.description = not_blank(r.overview)
+    item.release_info = move release
+    .Some(item)
+}
+
+fn has_cjk(value: Option<str>) -> bool {
+    let .Some(v) = value else { return false }
+    contains_cjk_or_hangul(v)
+}
+
+pub fn discover_results_contain_cjk_titles(results: [TmdbDiscoverResult]) -> bool {
+    for r in results {
+        if has_cjk(text_or(r.title, r.name)) { return true }
+    }
+    false
+}
+
+// Adds the English title of `id` unless one is there already or it is itself in CJK.
+fn add_english_title(mut titles: Map<i32, str>, id: i32, title: Option<str>, name: Option<str>) {
+    let found = trimmed(title)
+    if found.is_none() { found = trimmed(name) }
+    let .Some(text) = found else { return }
+    if !contains_cjk_or_hangul(text) && !titles.contains(id) { titles.insert(id, text.clone()) }
+}
+
+pub fn english_discover_titles_by_id(results: [TmdbDiscoverResult]) -> Map<i32, str> {
+    let titles: Map<i32, str> = Map.new()
+    for r in results {
+        add_english_title(mut titles, r.id, r.title, r.name)
+    }
+    titles
+}
+
+pub fn person_credits_contain_cjk_titles(credits: Option<TmdbPersonCombinedCreditsResponse>) -> bool {
+    let .Some(c) = credits else { return false }
+    for x in c.cast {
+        if has_cjk(text_or(x.title, x.name)) { return true }
+    }
+    for x in c.crew {
+        if has_cjk(text_or(x.title, x.name)) { return true }
+    }
+    false
+}
+
+pub fn english_credit_titles_by_id(credits: Option<TmdbPersonCombinedCreditsResponse>) -> Map<i32, str> {
+    let titles: Map<i32, str> = Map.new()
+    if credits is .Some(c) {
+        for x in c.cast {
+            add_english_title(mut titles, x.id, x.title, x.name)
+        }
+        for x in c.crew {
+            add_english_title(mut titles, x.id, x.title, x.name)
+        }
+    }
+    titles
+}
+
+// ---- the people on a title's page ----
+
+pub struct TmdbPeople {
+    pub people: Vec<nuvio.content.MetaPerson>
+    pub director: Vec<str>
+    pub writer: Vec<str>
+}
+
+fn person(
+    localized: Option<str>,
+    original: Option<str>,
+    id: Option<i32>,
+    role: Option<str>,
+    profile: Option<str>,
+    language: str,
+    english: Map<i32, str>,
+) -> Option<nuvio.content.MetaPerson> {
+    let fallback: Option<str> = if id is .Some(i) { english.lookup(i) } else { .None }
+    let .Some(name) = resolve_person_name(localized, original, fallback, language) else { return .None }
+    .Some(nuvio.content.MetaPerson {
+        name: name.clone(),
+        role: copied(role),
+        photo: build_image_url(profile, "w500"),
+        tmdb_id: id,
+    })
+}
+
+fn names_of(people: [nuvio.content.MetaPerson]) -> Vec<str> {
+    let names: Vec<str> = []
+    for p in people {
+        names.push(p.name.clone())
+    }
+    distinct(names.view_of())
+}
+
+pub fn build_people(
+    details: TmdbDetailsResponse,
+    credits: Option<TmdbCreditsResponse>,
+    media_type: str,
+    language: str,
+    english: Map<i32, str>,
+) -> TmdbPeople {
+    let is_tv = media_type == "tv"
+    let creators: Vec<nuvio.content.MetaPerson> = []
+    if is_tv {
+        for c in details.created_by {
+            if person(c.name, c.original_name, c.id, .Some("Creator"), c.profile_path, language, english) is .Some(p) {
+                creators.push(p.clone())
+            }
+        }
+    }
+    let directors: Vec<nuvio.content.MetaPerson> = []
+    let writers: Vec<nuvio.content.MetaPerson> = []
+    let cast: Vec<nuvio.content.MetaPerson> = []
+    if credits is .Some(found) {
+        for c in found.crew {
+            if std.text.eq_ignore_ascii_case(c.job ?? "", "Director") {
+                if person(c.name, c.original_name, c.id, .Some("Director"), c.profile_path, language, english) is .Some(p) {
+                    directors.push(p.clone())
+                }
+            }
+            let job = std.text.lower(c.job ?? "")
+            if job.contains("writer") || job.contains("screenplay") {
+                if person(c.name, c.original_name, c.id, .Some("Writer"), c.profile_path, language, english) is .Some(p) {
+                    writers.push(p.clone())
+                }
+            }
+        }
+        for m in found.cast {
+            if person(m.name, m.original_name, m.id, trimmed(m.character), m.profile_path, language, english) is .Some(p) {
+                cast.push(p.clone())
+            }
+        }
+    }
+    let director_names = if is_tv { names_of(creators.view_of()) } else { names_of(directors.view_of()) }
+    let writer_names: Vec<str> = []
+    if director_names.is_empty() { writer_names = names_of(writers.view_of()) }
+
+    // The lead group first, then the cast; one entry per name and role, keeping any photo.
+    let ordered: Vec<nuvio.content.MetaPerson> = []
+    if is_tv && !creators.is_empty() {
+        for p in creators { ordered.push(p.clone()) }
+    } else if !is_tv && !directors.is_empty() {
+        for p in directors { ordered.push(p.clone()) }
+    } else {
+        for p in writers { ordered.push(p.clone()) }
+    }
+    for p in cast { ordered.push(p.clone()) }
+    let merged: Vec<nuvio.content.MetaPerson> = []
+    let positions: Map<str, u64> = Map.new()
+    for p in ordered {
+        let name = std.text.lower(p.name)
+        let role = std.text.lower(p.role ?? "")
+        let key = "$name|$role"
+        match positions.lookup(key) {
+            .Some(at) => {
+                if merged[at].photo.is_none() {
+                    let updated = merged[at].clone()
+                    updated.photo = copied(p.photo)
+                    merged[at] = move updated
+                }
+            },
+            .None => {
+                positions.insert(move key, merged.len())
+                merged.push(p.clone())
+            },
+        }
+    }
+    TmdbPeople { people: move merged, director: move director_names, writer: move writer_names }
+}
+
+// ---- related titles, collections, seasons ----
+
+// Recommendations then similar titles, without repeats, capped.
+pub fn map_related(
+    recommendations: [TmdbRecommendationItem],
+    similar: [TmdbRecommendationItem],
+    media_type: str,
+) -> Vec<nuvio.home.MetaPreview> {
+    let all: Vec<TmdbRecommendationItem> = []
+    for r in recommendations { all.push(r.clone()) }
+    for r in similar { all.push(r.clone()) }
+    let seen: Set<i32> = Set.new()
+    let items: Vec<nuvio.home.MetaPreview> = []
+    for r in all {
+        if items.len() == MORE_LIKE_THIS_LIMIT { break }
+        if r.id <= 0 || !seen.insert(r.id) { continue }
+        let kind = match std.text.lower(r.media_type ?? "") {
+            "tv" => "series",
+            "movie" => "movie",
+            _ => if media_type == "tv" { "series" } else { "movie" },
+        }
+        let title = trimmed(r.title)
+        if title.is_none() { title = trimmed(r.name) }
+        if title.is_none() { title = trimmed(r.original_title) }
+        if title.is_none() { title = trimmed(r.original_name) }
+        let .Some(name) = title else { continue }
+        let date = text_or(r.release_date, r.first_air_date)
+        let item = preview(r.id, kind, name)
+        item.poster = poster_or_backdrop(r.poster_path, r.backdrop_path)
+        item.banner = build_image_url(r.backdrop_path, "w1280")
+        item.description = trimmed(r.overview)
+        item.release_info = take4(date)
+        item.raw_release_date = move date
+        item.imdb_rating = if r.vote_average is .Some(v) { .Some(format_rating(v)) } else { .None }
+        items.push(move item)
+    }
+    items
+}
+
+fn release_order(part: TmdbCollectionPart) -> str { not_blank(part.release_date) ?? "9999" }
+
+// A collection's films in release order, undated last.
+pub fn map_collection(parts: [TmdbCollectionPart]) -> Vec<nuvio.home.MetaPreview> {
+    let sorted: Vec<TmdbCollectionPart> = []
+    for part in parts {
+        let at = sorted.len()
+        while at > 0 && release_order(sorted[at - 1]) > release_order(part) { at -= 1 }
+        let next: Vec<TmdbCollectionPart> = []
+        for i in 0..at { next.push(sorted[i].clone()) }
+        next.push(part.clone())
+        for i in at..sorted.len() { next.push(sorted[i].clone()) }
+        sorted = move next
+    }
+    let items: Vec<nuvio.home.MetaPreview> = []
+    for part in sorted {
+        let .Some(title) = trimmed(part.title) else { continue }
+        let item = preview(part.id, "movie", title)
+        item.poster = build_image_url(part.backdrop_path, "w780")
+        if item.poster.is_none() { item.poster = build_image_url(part.poster_path, "w500") }
+        item.banner = build_image_url(part.backdrop_path, "w1280")
+        item.poster_shape = .Landscape
+        item.description = trimmed(part.overview)
+        item.release_info = take4(part.release_date)
+        item.raw_release_date = copied(part.release_date)
+        item.imdb_rating = if part.vote_average is .Some(v) { .Some(format_rating(v)) } else { .None }
+        items.push(move item)
+    }
+    items
+}
+
+// Adds one season's episodes to `map`.
+pub fn map_season(mut map: Map<str, TmdbEpisodeEnrichment>, season: i32, details: TmdbSeasonDetailsResponse) {
+    let poster = build_image_url(details.poster_path, "w500")
+    for e in details.episodes {
+        let .Some(number) = e.episode_number else { continue }
+        map.insert(episode_map_key(season, number), TmdbEpisodeEnrichment {
+            title: trimmed(e.name),
+            overview: trimmed(e.overview),
+            thumbnail: build_image_url(e.still_path, "w500"),
+            season_poster: copied(poster),
+            runtime_minutes: e.runtime,
+        })
+    }
+}
+
+// ---- trailers ----
+
+pub fn to_meta_trailer(
+    video: TmdbVideoResult,
+    season_number: Option<i32>,
+    display_name: Option<str>,
+) -> nuvio.content.MetaTrailer {
+    let key = unicode_trim(video.key ?? "")
+    nuvio.content.MetaTrailer {
+        id: trimmed(video.id) ?? key.clone(),
+        name: trimmed(video.name) ?? "Trailer",
+        site: trimmed(video.site) ?? "YouTube",
+        size: video.size,
+        type_: trimmed(video.type_) ?? "Trailer",
+        official: video.official ?? false,
+        published_at: copied(video.published_at),
+        season_number: season_number,
+        display_name: copied(display_name),
+        iso6391: trimmed(video.iso_639_1),
+        key: key.clone(),
+    }
+}
+
+fn language_rank(trailer: nuvio.content.MetaTrailer, preferred: str) -> u64 {
+    let .Some(language) = trailer.iso6391 else { return 2 }
+    let found = std.text.lower(unicode_trim(language))
+    if found == preferred { 0 } else if found == "en" { 1 } else { 2 }
+}
+
+// Whether `a` belongs before `b`: later season, preferred language, official, newer.
+fn trailer_before(a: nuvio.content.MetaTrailer, b: nuvio.content.MetaTrailer, preferred: str) -> bool {
+    let season_a = a.season_number ?? -2147483648
+    let season_b = b.season_number ?? -2147483648
+    if season_a != season_b { return season_a > season_b }
+    let rank_a = language_rank(a, preferred)
+    let rank_b = language_rank(b, preferred)
+    if rank_a != rank_b { return rank_a < rank_b }
+    if a.official != b.official { return a.official }
+    (a.published_at ?? "") > (b.published_at ?? "")
+}
+
+struct TrailerCategory {
+    name: str
+    trailers: Vec<nuvio.content.MetaTrailer>
+}
+
+fn category_rank(c: TrailerCategory) -> u64 {
+    if std.text.eq_ignore_ascii_case(c.name, "Trailer") { return 0 }
+    for t in c.trailers {
+        if t.official { return 1 }
+    }
+    2
+}
+
+fn category_before(a: TrailerCategory, b: TrailerCategory) -> bool {
+    let rank_a = category_rank(a)
+    let rank_b = category_rank(b)
+    if rank_a != rank_b { return rank_a < rank_b }
+    std.text.lower(a.name) < std.text.lower(b.name)
+}
+
+// YouTube only, one per video, grouped by kind (Trailer first, then kinds with official videos).
+pub fn arrange_trailers(all: [nuvio.content.MetaTrailer], language: str) -> Vec<nuvio.content.MetaTrailer> {
+    let preferred = std.text.lower(first_part(language, "-"))
+    let seen: Set<str> = Set.new()
+    let categories: Vec<TrailerCategory> = []
+    for trailer in all {
+        if !std.text.eq_ignore_ascii_case(trailer.site, "YouTube") || unicode_trim(trailer.key).is_empty() { continue }
+        if !seen.insert(trailer.key.clone()) { continue }
+        let found: Option<u64> = .None
+        for i in 0..categories.len() {
+            if categories[i].name == trailer.type_ { found = .Some(i) }
+        }
+        match found {
+            .Some(i) => categories[i].trailers.push(trailer.clone()),
+            .None => categories.push(TrailerCategory { name: trailer.type_.clone(), trailers: [trailer.clone()] }),
+        }
+    }
+    let order: Vec<TrailerCategory> = []
+    for category in categories {
+        let list: Vec<nuvio.content.MetaTrailer> = []
+        for trailer in category.trailers {
+            let at = list.len()
+            while at > 0 && trailer_before(trailer, list[at - 1], preferred) { at -= 1 }
+            let next: Vec<nuvio.content.MetaTrailer> = []
+            for i in 0..at { next.push(list[i].clone()) }
+            next.push(trailer.clone())
+            for i in at..list.len() { next.push(list[i].clone()) }
+            list = move next
+        }
+        let arranged = TrailerCategory { name: category.name.clone(), trailers: move list }
+        let at = order.len()
+        while at > 0 && category_before(arranged, order[at - 1]) { at -= 1 }
+        let next: Vec<TrailerCategory> = []
+        for i in 0..at { next.push(order[i].clone()) }
+        next.push(arranged.clone())
+        for i in at..order.len() { next.push(order[i].clone()) }
+        order = move next
+    }
+    let out: Vec<nuvio.content.MetaTrailer> = []
+    for category in order {
+        for trailer in category.trailers {
+            out.push(trailer.clone())
+        }
+    }
+    out
+}
+
+// ---- putting it on the title ----
+
+pub fn build_standalone_meta(kind: str, id: str, tmdb_id: i32, e: TmdbEnrichment) -> nuvio.content.MetaDetails {
+    let name = "TMDB $tmdb_id"
+    if e.localized_title is .Some(title) { name = title.clone() }
+    let m = nuvio.content.MetaDetails { id: id.clone(), type_: kind.clone(), name: move name }
+    m.poster = copied(e.poster)
+    m.background = copied(e.backdrop)
+    m.logo = copied(e.logo)
+    m.description = copied(e.description)
+    m.release_info = copied(e.release_info)
+    m.last_air_date = copied(e.last_air_date)
+    m.status = copied(e.status)
+    m.tmdb_release_window = e.release_window.clone()
+    m.imdb_rating = if e.rating is .Some(v) { .Some(format_rating(v)) } else { .None }
+    m.age_rating = copied(e.age_rating)
+    m.runtime = if e.runtime_minutes is .Some(v) { .Some(format_runtime(v)) } else { .None }
+    m.genres = e.genres.clone()
+    m.director = e.director.clone()
+    m.writer = e.writer.clone()
+    m.cast = e.people.clone()
+    m.production_companies = e.production_companies.clone()
+    m.networks = e.networks.clone()
+    m.country = if e.countries.is_empty() { .None } else { .Some(std.text.join(e.countries, ", ")) }
+    m.language = copied(e.language)
+    m.more_like_this_source = if e.more_like_this.is_empty() { .None } else { .Some(nuvio.content.MoreLikeThisSource.Tmdb) }
+    m.more_like_this = e.more_like_this.clone()
+    m.collection_name = copied(e.collection_name)
+    m.collection_items = e.collection_items.clone()
+    m.trailers = e.trailers.clone()
+    m
+}
+
+// `tmdb_preferred` is the "more like this" source setting.
+pub fn apply_enrichment(
+    move meta: nuvio.content.MetaDetails,
+    enrichment: Option<TmdbEnrichment>,
+    episodes: Map<str, TmdbEpisodeEnrichment>,
+    settings: TmdbSettings,
+    tmdb_preferred: bool,
+) -> nuvio.content.MetaDetails {
+    if enrichment.is_none() && episodes.len() == 0 { return meta }
+    let u = meta
+
+    if enrichment is .Some(e) {
+        if settings.use_artwork {
+            u.background = text_or(e.backdrop, u.background)
+            u.poster = text_or(e.poster, u.poster)
+            u.logo = text_or(e.logo, u.logo)
+        }
+        if settings.use_basic_info {
+            if e.localized_title is .Some(title) { u.name = title.clone() }
+            u.description = text_or(e.description, u.description)
+            let rating = not_blank(u.imdb_rating)
+            if rating.is_none() {
+                if e.rating is .Some(v) { rating = .Some(format_rating(v)) }
+            }
+            u.imdb_rating = move rating
+            if !e.genres.is_empty() { u.genres = e.genres.clone() }
+        }
+        if settings.use_details {
+            u.status = text_or(e.status, u.status)
+            if e.release_window.is_some() { u.tmdb_release_window = e.release_window.clone() }
+            u.age_rating = text_or(e.age_rating, u.age_rating)
+            if e.runtime_minutes is .Some(v) { u.runtime = .Some(format_runtime(v)) }
+            if !e.countries.is_empty() { u.country = .Some(std.text.join(e.countries, ", ")) }
+            u.language = text_or(e.language, u.language)
+        }
+        if settings.use_credits {
+            if !e.director.is_empty() { u.director = e.director.clone() }
+            if !e.writer.is_empty() { u.writer = e.writer.clone() }
+            if !e.people.is_empty() { u.cast = e.people.clone() }
+        }
+        if settings.use_productions && !e.production_companies.is_empty() {
+            u.production_companies = e.production_companies.clone()
+        }
+        if settings.use_networks && !e.networks.is_empty() {
+            u.networks = e.networks.clone()
+        }
+    }
+
+    if episodes.len() > 0 {
+        let videos: Vec<nuvio.content.MetaVideo> = []
+        for original in u.videos {
+            let video = original.clone()
+            if video.season is .Some(season) {
+                if video.episode is .Some(number) {
+                    if episodes.lookup(episode_map_key(season, number)) is .Some(found) {
+                        if settings.use_episodes {
+                            if found.title is .Some(title) { video.title = title.clone() }
+                            video.overview = text_or(found.overview, video.overview)
+                            video.thumbnail = text_or(found.thumbnail, video.thumbnail)
+                            if found.runtime_minutes.is_some() { video.runtime = found.runtime_minutes }
+                        }
+                        if settings.use_season_posters {
+                            video.season_poster = text_or(found.season_poster, video.season_poster)
+                        }
+                    }
+                }
+            }
+            videos.push(move video)
+        }
+        u.videos = move videos
+    }
+
+    if enrichment is .Some(e) {
+        if settings.use_more_like_this {
+            if tmdb_preferred || u.more_like_this.is_empty() {
+                u.more_like_this = e.more_like_this.clone()
+                u.more_like_this_source = if e.more_like_this.is_empty() { .None } else { .Some(nuvio.content.MoreLikeThisSource.Tmdb) }
+            }
+        }
+        if settings.use_collections {
+            u.collection_name = copied(e.collection_name)
+            u.collection_items = e.collection_items.clone()
+        }
+        if settings.use_trailers && !e.trailers.is_empty() {
+            u.trailers = e.trailers.clone()
+        }
+    }
+
+    u
+}

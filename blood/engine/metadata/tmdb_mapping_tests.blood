@@ -1,0 +1,153 @@
+namespace nuvio.metadata
+
+// TmdbReleaseWindowTest.kt and TmdbMetadataServiceTest.kt (the parts that need no service).
+
+fn country(code: str, kind: i32, date: str) -> TmdbMovieReleaseDateCountry {
+    TmdbMovieReleaseDateCountry {
+        iso_3166_1: .Some(code.clone()),
+        release_dates: [TmdbReleaseDate { type_: .Some(kind), release_date: .Some(date.clone()) }],
+    }
+}
+
+// The Mongoose (TMDB 1294189): US lists only a cinema date, several countries released it digitally.
+fn mongoose() -> Vec<TmdbMovieReleaseDateCountry> {
+    [
+        country("AE", 3, "2026-10-29T00:00:00.000Z"),
+        country("DE", 4, "2026-11-04T00:00:00.000Z"),
+        country("BR", 4, "2026-11-04T00:00:00.000Z"),
+        country("US", 3, "2026-10-30T00:00:00.000Z"),
+    ]
+}
+
+test "cinema date is from the preferred region and digital from any" {
+    let window = select_release_window(mongoose().view_of(), "en-US")
+    std.test.assert_eq("value", window.theatrical ?? "", "2026-10-30T00:00:00.000Z")
+    std.test.assert_eq("value", window.digital ?? "", "2026-11-04T00:00:00.000Z")
+}
+
+test "cinema date falls back to the earliest anywhere" {
+    let countries: Vec<TmdbMovieReleaseDateCountry> = [
+        country("AE", 3, "2026-10-29T00:00:00.000Z"),
+        country("TW", 3, "2026-10-30T00:00:00.000Z"),
+    ]
+    let window = select_release_window(countries.view_of(), "en-US")
+    std.test.assert_eq("value", window.theatrical ?? "", "2026-10-29T00:00:00.000Z")
+    std.test.assert_eq("value", "${window.digital.is_none()}", "true")
+}
+
+fn enrichment() -> TmdbEnrichment {
+    TmdbEnrichment {
+        localized_title: .Some("TMDB Movie"),
+        description: .Some("TMDB description"),
+        genres: ["Adventure"],
+        people: [nuvio.content.MetaPerson { name: "Cast Member", role: .Some("Hero"), photo: .None, tmdb_id: .None }],
+        director: ["Director"],
+        release_info: .Some("2026-01-01"),
+        rating: .Some(8.4),
+        runtime_minutes: .Some(105),
+        age_rating: .Some("PG-13"),
+        countries: ["US", "GB"],
+        production_companies: [nuvio.content.MetaCompany { name: "Studio", logo: .None, tmdb_id: .None }],
+    }
+}
+
+test "a standalone meta maps the enrichment" {
+    let result = build_standalone_meta("movie", "tmdb:123", 123, enrichment())
+    std.test.assert_eq("value", result.id, "tmdb:123")
+    std.test.assert_eq("value", result.type_, "movie")
+    std.test.assert_eq("value", result.name, "TMDB Movie")
+    std.test.assert_eq("value", result.description ?? "", "TMDB description")
+    std.test.assert_eq("value", result.imdb_rating ?? "", "8.4")
+    std.test.assert_eq("value", result.runtime ?? "", "105m")
+    std.test.assert_eq("value", result.country ?? "", "US, GB")
+    std.test.assert_eq("value", result.cast[0].name, "Cast Member")
+    std.test.assert_eq("value", result.production_companies[0].name, "Studio")
+}
+
+fn base(kind: str) -> nuvio.content.MetaDetails {
+    let m = nuvio.content.MetaDetails { id: "tt1234567", type_: kind.clone(), name: "Original" }
+    m.description = .Some("Addon description")
+    m.release_info = .Some("2023-12-31T19:00:00Z")
+    m.videos = [nuvio.content.MetaVideo { id: "ep1", title: "Episode 1", released: .None, thumbnail: .None, season_poster: .None, season: .Some(1), episode: .Some(1), overview: .None, runtime: .None, rating: .None, streams: [], imdb_id: .None, imdb_season: .None, imdb_episode: .None }]
+    m
+}
+
+test "enrichment replaces the enabled groups and keeps release dates" {
+    let episodes: Map<str, TmdbEpisodeEnrichment> = Map.new()
+    episodes.insert(episode_map_key(1, 1), TmdbEpisodeEnrichment { title: .Some("Pilot"), runtime_minutes: .Some(58) })
+    let settings = default_tmdb_settings()
+    settings.enabled = true
+    let result = apply_enrichment(base("series"), .Some(enrichment()), episodes, settings, false)
+    std.test.assert_eq("value", result.name, "TMDB Movie")
+    std.test.assert_eq("value", result.description ?? "", "TMDB description")
+    std.test.assert_eq("value", result.runtime ?? "", "105m")
+    std.test.assert_eq("value", result.release_info ?? "", "2023-12-31T19:00:00Z")
+    std.test.assert_eq("value", result.videos[0].title, "Pilot")
+    std.test.assert_eq("value", "${result.videos[0].runtime ?? 0}", "58")
+}
+
+test "disabled groups are preserved" {
+    let settings = default_tmdb_settings()
+    settings.enabled = true
+    settings.use_basic_info = false
+    settings.use_details = false
+    settings.use_credits = false
+    settings.use_productions = false
+    let none: Map<str, TmdbEpisodeEnrichment> = Map.new()
+    let result = apply_enrichment(base("movie"), .Some(enrichment()), none, settings, false)
+    std.test.assert_eq("value", result.name, "Original")
+    std.test.assert_eq("value", result.description ?? "", "Addon description")
+    std.test.assert_eq("value", "${result.director.is_empty()}", "true")
+    std.test.assert_eq("value", "${result.cast.is_empty()}", "true")
+    std.test.assert_eq("value", "${result.production_companies.is_empty()}", "true")
+}
+
+test "network browse titles fall back to english" {
+    let maruko = "\u{3061}\u{3073}\u{307e}\u{308b}\u{5b50}\u{3061}\u{3083}\u{3093}"
+    let localized: Vec<TmdbDiscoverResult> = [
+        TmdbDiscoverResult {
+            id: 57775, title: .None, name: .Some(maruko.clone()), original_title: .None,
+            original_name: .Some(maruko.clone()), poster_path: .Some("/maruko.jpg"), backdrop_path: .None,
+            overview: .None, release_date: .None, first_air_date: .Some("1990-01-07"),
+        },
+    ]
+    let english: Vec<TmdbDiscoverResult> = [
+        TmdbDiscoverResult {
+            id: 57775, title: .None, name: .Some("Chibi Maruko-chan"), original_title: .None,
+            original_name: .Some(maruko.clone()), poster_path: .Some("/maruko.jpg"), backdrop_path: .None,
+            overview: .None, release_date: .None, first_air_date: .None,
+        },
+    ]
+    std.test.assert_eq("value", "${discover_results_contain_cjk_titles(localized.view_of())}", "true")
+    let by_id = english_discover_titles_by_id(english.view_of())
+    match map_entity_discover_result(localized[0], .Tv, "tr-TR", by_id) {
+        .Some(item) => std.test.assert_eq("name", item.name, "Chibi Maruko-chan"),
+        .None => std.test.assert_eq("item", "no item", ""),
+    }
+}
+
+test "the last entry of a region wins the age rating" {
+    let countries: Vec<TmdbMovieReleaseDateCountry> = [
+        TmdbMovieReleaseDateCountry { iso_3166_1: .Some("US"), release_dates: [TmdbReleaseDate { certification: .Some("G") }] },
+        TmdbMovieReleaseDateCountry { iso_3166_1: .Some("us"), release_dates: [TmdbReleaseDate { certification: .Some(" R ") }] },
+    ]
+    std.test.assert_eq("value", select_movie_age_rating(countries.view_of(), "en-US") ?? "", "R")
+}
+
+test "trailers are youtube only, official Trailer first" {
+    let videos: Vec<TmdbVideoResult> = [
+        TmdbVideoResult { key: .Some("c"), type_: .Some("Clip"), official: .Some(true) },
+        TmdbVideoResult { key: .Some("a"), type_: .Some("Trailer") },
+        TmdbVideoResult { key: .Some("b"), type_: .Some("Trailer"), official: .Some(true) },
+        TmdbVideoResult { key: .Some("v"), site: .Some("Vimeo") },
+    ]
+    let all: Vec<nuvio.content.MetaTrailer> = []
+    for v in videos {
+        all.push(to_meta_trailer(v, .None, .None))
+    }
+    let sorted = arrange_trailers(all.view_of(), "en-US")
+    std.test.assert_eq("value", "${sorted.len()}", "3")
+    std.test.assert_eq("value", sorted[0].key, "b")
+    std.test.assert_eq("value", sorted[1].key, "a")
+    std.test.assert_eq("value", sorted[2].key, "c")
+}

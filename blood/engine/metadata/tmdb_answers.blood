@@ -1,0 +1,298 @@
+namespace nuvio.metadata
+
+// TMDB answers (the structs at the end of TmdbMetadataService.kt). Field names are TMDB's own.
+
+@derive(std.Json)
+pub struct TmdbDetailsResponse {
+    pub original_title: Option<str> = .None
+    pub original_name: Option<str> = .None
+    pub title: Option<str> = .None
+    pub name: Option<str> = .None
+    pub overview: Option<str> = .None
+    pub release_date: Option<str> = .None
+    pub first_air_date: Option<str> = .None
+    pub last_air_date: Option<str> = .None
+    pub status: Option<str> = .None
+    pub vote_average: Option<f64> = .None
+    pub runtime: Option<i32> = .None
+    pub episode_run_time: Vec<i32> = []
+    pub production_countries: Vec<TmdbProductionCountry> = []
+    pub origin_country: Vec<str> = []
+    pub original_language: Option<str> = .None
+    pub poster_path: Option<str> = .None
+    pub backdrop_path: Option<str> = .None
+    pub created_by: Vec<TmdbCreator> = []
+    pub genres: Vec<TmdbNamedItem> = []
+    pub production_companies: Vec<TmdbCompany> = []
+    pub networks: Vec<TmdbCompany> = []
+    pub belongs_to_collection: Option<TmdbCollectionRef> = .None
+    pub number_of_seasons: Option<i32> = .None
+}
+
+@derive(std.Json)
+pub struct TmdbVideosResponse { pub results: Vec<TmdbVideoResult> = [] }
+
+@derive(std.Json)
+pub struct TmdbVideoResult {
+    pub id: Option<str> = .None
+    pub key: Option<str> = .None
+    pub name: Option<str> = .None
+    pub site: Option<str> = .None
+    pub size: Option<i32> = .None
+    @std.Json(rename: "type")
+    pub type_: Option<str> = .None
+    pub official: Option<bool> = .None
+    pub published_at: Option<str> = .None
+    pub iso_639_1: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct TmdbNamedItem { pub name: Option<str> = .None }
+
+@derive(std.Json)
+pub struct TmdbProductionCountry { pub iso_3166_1: Option<str> = .None }
+
+@derive(std.Json)
+pub struct TmdbCreator {
+    pub name: Option<str> = .None
+    pub original_name: Option<str> = .None
+    pub id: Option<i32> = .None
+    pub profile_path: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct TmdbCreditsResponse {
+    pub cast: Vec<TmdbCastMember> = []
+    pub crew: Vec<TmdbCrewMember> = []
+}
+
+@derive(std.Json)
+pub struct TmdbAggregateCreditsResponse {
+    pub cast: Vec<TmdbAggregateCastMember> = []
+    pub crew: Vec<TmdbAggregateCrewMember> = []
+}
+
+@derive(std.Json)
+pub struct TmdbAggregateCastMember {
+    pub id: Option<i32> = .None
+    pub name: Option<str> = .None
+    pub roles: Vec<TmdbAggregateRole> = []
+    pub profile_path: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct TmdbAggregateRole { pub character: Option<str> = .None }
+
+@derive(std.Json)
+pub struct TmdbAggregateCrewMember {
+    pub id: Option<i32> = .None
+    pub name: Option<str> = .None
+    pub jobs: Vec<TmdbAggregateJob> = []
+    pub profile_path: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct TmdbAggregateJob { pub job: Option<str> = .None }
+
+@derive(std.Json)
+pub struct TmdbCastMember {
+    pub id: Option<i32> = .None
+    pub name: Option<str> = .None
+    pub original_name: Option<str> = .None
+    pub character: Option<str> = .None
+    pub profile_path: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct TmdbCrewMember {
+    pub id: Option<i32> = .None
+    pub name: Option<str> = .None
+    pub original_name: Option<str> = .None
+    pub job: Option<str> = .None
+    pub profile_path: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct TmdbMovieReleaseDatesResponse { pub results: Vec<TmdbMovieReleaseDateCountry> = [] }
+
+@derive(std.Json)
+pub struct TmdbMovieReleaseDateCountry {
+    pub iso_3166_1: Option<str> = .None
+    pub release_dates: Vec<TmdbReleaseDate> = []
+}
+
+@derive(std.Json)
+pub struct TmdbReleaseDate {
+    pub certification: Option<str> = .None
+    // 1 premiere, 2 limited cinema, 3 cinema, 4 digital, 5 physical, 6 TV.
+    @std.Json(rename: "type")
+    pub type_: Option<i32> = .None
+    pub release_date: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct TmdbTvContentRatingsResponse { pub results: Vec<TmdbTvContentRating> = [] }
+
+@derive(std.Json)
+pub struct TmdbTvContentRating {
+    pub iso_3166_1: Option<str> = .None
+    pub rating: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct TmdbCompany {
+    pub id: Option<i32> = .None
+    pub name: Option<str> = .None
+    pub logo_path: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct TmdbCollectionRef {
+    pub id: Option<i32> = .None
+    pub name: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct TmdbRecommendationResponse { pub results: Vec<TmdbRecommendationItem> = [] }
+
+@derive(std.Json)
+pub struct TmdbCollectionResponse { pub parts: Vec<TmdbCollectionPart> = [] }
+
+@derive(std.Json)
+pub struct TmdbSeasonDetailsResponse {
+    pub poster_path: Option<str> = .None
+    pub episodes: Vec<TmdbEpisodeResponse> = []
+}
+
+@derive(std.Json)
+pub struct TmdbEpisodeResponse {
+    pub name: Option<str> = .None
+    pub overview: Option<str> = .None
+    pub still_path: Option<str> = .None
+    pub runtime: Option<i32> = .None
+    pub episode_number: Option<i32> = .None
+}
+
+@derive(std.Json)
+pub struct TmdbPersonResponse {
+    pub id: Option<i32> = .None
+    pub name: Option<str> = .None
+    pub original_name: Option<str> = .None
+    pub biography: Option<str> = .None
+    pub birthday: Option<str> = .None
+    pub deathday: Option<str> = .None
+    pub place_of_birth: Option<str> = .None
+    pub profile_path: Option<str> = .None
+    pub known_for_department: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct TmdbPersonCombinedCreditsResponse {
+    pub cast: Vec<TmdbPersonCredit> = []
+    pub crew: Vec<TmdbPersonCredit> = []
+}
+
+@derive(std.Json)
+pub struct TmdbPersonCredit {
+    pub id: i32 = 0
+    pub media_type: Option<str> = .None
+    pub title: Option<str> = .None
+    pub name: Option<str> = .None
+    pub original_title: Option<str> = .None
+    pub original_name: Option<str> = .None
+    pub character: Option<str> = .None
+    pub poster_path: Option<str> = .None
+    pub backdrop_path: Option<str> = .None
+    pub overview: Option<str> = .None
+    pub release_date: Option<str> = .None
+    pub first_air_date: Option<str> = .None
+    pub vote_average: Option<f64> = .None
+    pub popularity: Option<f64> = .None
+    pub genre_ids: Option<Vec<i32>> = .None
+}
+
+@derive(std.Json)
+pub struct TmdbDiscoverResponse {
+    pub results: Vec<TmdbDiscoverResult> = []
+    pub total_pages: Option<i32> = .None
+}
+
+// These have a required `id` in Kotlin, so they take no default for it.
+@derive(std.Json)
+pub struct TmdbRecommendationItem {
+    pub id: i32
+    pub title: Option<str>
+    pub name: Option<str>
+    pub original_title: Option<str>
+    pub original_name: Option<str>
+    pub poster_path: Option<str>
+    pub backdrop_path: Option<str>
+    pub overview: Option<str>
+    pub release_date: Option<str>
+    pub first_air_date: Option<str>
+    pub vote_average: Option<f64>
+    pub media_type: Option<str>
+}
+
+@derive(std.Json)
+pub struct TmdbCollectionPart {
+    pub id: i32
+    pub title: Option<str>
+    pub poster_path: Option<str>
+    pub backdrop_path: Option<str>
+    pub overview: Option<str>
+    pub release_date: Option<str>
+    pub vote_average: Option<f64>
+}
+
+@derive(std.Json)
+pub struct TmdbDiscoverResult {
+    pub id: i32
+    pub title: Option<str>
+    pub name: Option<str>
+    pub original_title: Option<str>
+    pub original_name: Option<str>
+    pub poster_path: Option<str>
+    pub backdrop_path: Option<str>
+    pub overview: Option<str>
+    pub release_date: Option<str>
+    pub first_air_date: Option<str>
+}
+
+// Company and network answers share their fields (a network has no description).
+@derive(std.Json)
+pub struct TmdbEntityDetailsResponse {
+    pub id: i32
+    pub name: Option<str>
+    pub description: Option<str>
+    pub headquarters: Option<str>
+    pub logo_path: Option<str>
+    pub origin_country: Option<str>
+}
+
+// TV's whole-series credits in the shape of a film's.
+pub fn TmdbAggregateCreditsResponse.into_standard(r: TmdbAggregateCreditsResponse) -> TmdbCreditsResponse {
+    let cast: Vec<TmdbCastMember> = []
+    for m in r.cast {
+        let character: Option<str> = .None
+        if m.roles.len() > 0 { character = m.roles[0].character.clone() }
+        cast.push(TmdbCastMember {
+            id: m.id,
+            name: m.name.clone(),
+            character: move character,
+            profile_path: m.profile_path.clone(),
+        })
+    }
+    let crew: Vec<TmdbCrewMember> = []
+    for m in r.crew {
+        for job in m.jobs {
+            crew.push(TmdbCrewMember {
+                id: m.id,
+                name: m.name.clone(),
+                job: job.job.clone(),
+                profile_path: m.profile_path.clone(),
+            })
+        }
+    }
+    TmdbCreditsResponse { cast: move cast, crew: move crew }
+}
