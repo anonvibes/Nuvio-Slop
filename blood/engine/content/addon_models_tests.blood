@@ -54,3 +54,22 @@ test "number text follows serde" {
     assert number_text("1e3") == "1000.0"
     assert uni_trim("\u{a0} x y \u{3000}") == "x y"
 }
+
+test "a kids profile gets its filtering add-on once" {
+    let profile = nuvio.account.default_profile()
+    profile.kids_enabled = true
+    profile.kids_service_url = .Some("https://kids.invalid/")
+    profile.kids_config_id = .Some("cfg")
+    profile.kids_max_rating = "PG"
+    let rows: Vec<AddonRow> = [AddonRow { url: "https://a.invalid", name: .None, sort_order: 4 }]
+    let added = reconcile_managed_profile_addons(rows, .Some(profile.clone()))
+    assert added.len() == 2
+    assert added[1].url == "https://kids.invalid/cfg/manifest.json"
+    assert added[1].name == .Some("KidsScreen · PG")
+    assert added[1].sort_order == 5
+    added[1].enabled = false
+    let again = reconcile_managed_profile_addons(added, .Some(profile.clone()))
+    assert again.len() == 2
+    assert again[1].enabled
+    assert reconcile_managed_profile_addons(rows, .None).len() == 1
+}

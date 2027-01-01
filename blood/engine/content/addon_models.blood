@@ -341,3 +341,35 @@ pub fn is_kids_conflicting_addon(row: AddonRow) -> bool {
     let identity = "$name ${row.url}".lower()
     identity.contains("cinemeta") || identity.contains("aiometadata") || identity.contains("catalog.nuvio.tv")
 }
+
+// ManagedProfileAddons.kt
+
+/// A kids profile always has its filtering add-on, and switched on.
+pub fn reconcile_managed_profile_addons(rows: [AddonRow], profile: Option<nuvio.account.NuvioProfile>) -> Vec<AddonRow> {
+    let out: Vec<AddonRow> = []
+    let highest: Option<i32> = .None
+    for r in rows {
+        out.push(r.clone())
+        let better = match highest {
+            .Some(h) => r.sort_order > h,
+            .None => true,
+        }
+        if better { highest = .Some(r.sort_order) }
+    }
+    let .Some(p) = profile else { return out }
+    let .Some(required) = nuvio.account.kids_manifest_url(p) else { return out }
+    for i in 0..out.len() {
+        if ensure_manifest_suffix(out[i].url) == required {
+            out[i].enabled = true
+            return out
+        }
+    }
+    let last: i32 = highest ?? -1
+    out.push(AddonRow {
+        url: required.clone(),
+        name: .Some("KidsScreen · ${p.kids_max_rating}"),
+        enabled: true,
+        sort_order: last + 1,
+    })
+    out
+}

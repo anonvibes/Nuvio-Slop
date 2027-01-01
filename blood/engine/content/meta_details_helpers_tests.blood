@@ -78,3 +78,42 @@ test "trailers are read and the original one chosen" {
     assert best.key == "old"
     assert best.youtube_playback_url() == "https://www.youtube.com/watch?v=old"
 }
+
+fn show_meta(extra: str) -> MetaDetails {
+    let text = "{\"meta\":{\"id\":\"show\",\"type\":\"series\",\"name\":\"Show\",$extra}}"
+    let parsed: Option<MetaDetails> = try parse_meta_details(text)
+    parsed ?? MetaDetails { id: "", type_: "", name: "" }
+}
+
+test "episode imdb numbering is read in any form" {
+    let m = show_meta("\"videos\":[{\"id\":\"1\",\"title\":\"1\",\"imdb_id\":\"tt123\",\"imdbSeason\":2,\"imdbEpisode\":1},{\"id\":\"2\",\"title\":\"2\",\"imdb_id\":\" tt123 \",\"imdbSeason\":\"2\",\"imdbEpisode\":\"2\"},{\"id\":\"3\",\"title\":\"3\",\"imdb_id\":123,\"imdbSeason\":{\"n\":2},\"imdbEpisode\":2.5},{\"id\":\"4\",\"title\":\"4\",\"imdb_id\":\"nm123\",\"imdbSeason\":\"S2\",\"imdbEpisode\":-1}]")
+    assert m.videos.len() == 4
+    assert m.videos[0].imdb_id == .Some("tt123")
+    assert m.videos[1].imdb_id == .Some("tt123")
+    assert m.videos[1].imdb_season == .Some(2)
+    assert m.videos[2].imdb_id == .None
+    assert m.videos[2].imdb_season == .None
+    assert m.videos[2].imdb_episode == .None
+    assert m.videos[3].imdb_id == .None
+    assert m.videos[3].imdb_episode == .None
+}
+
+test "availability, default video and landscape poster are read" {
+    let m = show_meta("\"videos\":[{\"id\":\"a\",\"title\":\"E\",\"available\":false},{\"id\":\"b\",\"title\":\"E\"}],\"behaviorHints\":{\"defaultVideoId\":\"show:1:2\"},\"landscapePoster\":\"https://img.invalid/l.jpg\"")
+    assert !m.videos[0].available
+    assert m.videos[1].available
+    assert m.default_video_id == .Some("show:1:2")
+    assert m.background == .Some("https://img.invalid/l.jpg")
+    let bad: Option<MetaDetails> = try parse_meta_details("{\"meta\":null}")
+    assert bad.is_none()
+}
+
+test "embedded streams are read" {
+    let m = show_meta("\"videos\":[{\"id\":\"v\",\"title\":\"E\",\"streams\":[{\"url\":\"https://a.invalid/v.mkv\",\"title\":\"T\",\"subtitles\":[{\"url\":\"s\",\"lang\":\"eng\"}],\"behaviorHints\":{\"proxyHeaders\":{\"request\":{\"A\":\"b\"}}}},{\"name\":\"nothing to play\"}]}]")
+    assert m.videos[0].streams.len() == 1
+    let s = m.videos[0].streams[0].clone()
+    assert s.addon_name == "Embedded"
+    assert s.description == .Some("T")
+    assert s.behavior_hints.not_web_ready
+    assert s.external_subtitles.len() == 1
+}

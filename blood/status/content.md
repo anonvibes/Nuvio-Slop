@@ -4,9 +4,9 @@ Done: `json`, `addon_models`, `meta_details_models`, `addon_manifest_parser`, `a
 cache itself), `meta_details_helpers` (pure parts).
 
 Left out, and why:
-- `addon_models`: `reconcile_managed_profile_addons` (needs `account::kids_manifest_url`).
+- (`reconcile_managed_profile_addons` and `parse_meta_details` are now done.)
 - `addon_manifest_cache`: reading/writing storage and the delayed save (needs core).
-- `meta_details_helpers`: `MetaDetailsParser::parse` itself (embedded streams need the streams parser);
+- `meta_details_helpers`: in
   `is_unreleased`, `release_state`, `next_released_episode_after`, `series_primary_action`,
   `rating_reference`, `is_released_by`, `filter_unavailable_future_seasons` (need release dates,
   watch entries and tracking types).

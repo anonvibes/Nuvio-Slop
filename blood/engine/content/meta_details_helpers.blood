@@ -557,3 +557,174 @@ pub fn parse_runtime_minutes(raw_runtime: Option<str>) -> Option<i32> {
     if skip_digits(t, 0) == n { return parse_i32(value) }
     .None
 }
+
+// --- MetaDetailsParser ---
+
+pub struct MetaParseError {
+    pub message: str
+}
+
+fn imdb_id_shape(value: str) -> bool {
+    if value.len() <= 2 || !value.starts_with("tt") { return false }
+    for i in 2..value.len() {
+        if !std.text.is_ascii_digit(value.byte(i)) { return false }
+    }
+    true
+}
+
+fn embedded_streams(video: std.json.Value) -> Vec<nuvio.streams.StreamItem> {
+    let out: Vec<nuvio.streams.StreamItem> = []
+    for obj in json_array(video, "streams") {
+        if !obj.is_object() { continue }
+        let url = json_string(obj, "url")
+        let info_hash = json_string(obj, "infoHash")
+        let external_url = json_string(obj, "externalUrl")
+        let yt_id = trimmed_field(obj, "ytId")
+        if url.is_none() && info_hash.is_none() && external_url.is_none() && yt_id.is_none() { continue }
+        let proxy_headers: Option<nuvio.streams.StreamProxyHeaders> = .None
+        let binge_group: Option<str> = .None
+        let not_web_ready = false
+        let video_size: Option<i64> = .None
+        let filename: Option<str> = .None
+        if json_object(obj, "behaviorHints") is .Some(h) {
+            if json_object(h, "proxyHeaders") is .Some(p) { proxy_headers = nuvio.streams.to_proxy_headers(p) }
+            binge_group = json_string(h, "bingeGroup")
+            not_web_ready = json_boolean(h, "notWebReady") ?? false
+            video_size = json_long(h, "videoSize")
+            filename = json_string(h, "filename")
+        }
+        let addon_name: Option<str> = .None
+        if json_object(obj, "streamData") is .Some(d) { addon_name = json_string(d, "addon") }
+        if addon_name.is_none() { addon_name = json_string(obj, "name") }
+        let description = json_string(obj, "description")
+        if description.is_none() { description = json_string(obj, "title") }
+        let web_blocked = not_web_ready || proxy_headers.is_some()
+        out.push(nuvio.streams.StreamItem {
+            name: json_string(obj, "name"),
+            description: description.clone(),
+            url: url.clone(),
+            info_hash: info_hash.clone(),
+            file_idx: json_int(obj, "fileIdx"),
+            external_url: external_url.clone(),
+            yt_id: yt_id.clone(),
+            sources: json_string_list(obj, "sources"),
+            external_subtitles: nuvio.streams.stream_subtitles(obj),
+            addon_name: addon_name ?? "Embedded",
+            addon_id: "embedded",
+            stream_type: nuvio.streams.normalize_stream_type(json_string(obj, "type")),
+            behavior_hints: nuvio.streams.StreamBehaviorHints {
+                binge_group: binge_group.clone(),
+                not_web_ready: web_blocked,
+                video_size,
+                filename: filename.clone(),
+                proxy_headers: proxy_headers.clone(),
+            },
+        })
+    }
+    out
+}
+
+fn meta_videos(meta: std.json.Value) -> Vec<MetaVideo> {
+    let out: Vec<MetaVideo> = []
+    for video in json_array(meta, "videos") {
+        if !video.is_object() { continue }
+        let .Some(id) = json_string(video, "id") else { continue }
+        let title = json_string(video, "title")
+        if title.is_none() { title = json_string(video, "name") }
+        let .Some(shown) = title else { continue }
+        let season_poster = json_string(video, "seasonPoster")
+        if season_poster.is_none() { season_poster = json_string(video, "season_poster_path") }
+        let overview = json_string(video, "overview")
+        if overview.is_none() { overview = json_string(video, "description") }
+        let rating: Option<f64> = .None
+        if json_string(video, "rating") is .Some(text) {
+            let parsed: Option<f64> = try std.num.parse_f64(uni_trim(text))
+            if parsed is .Some(f) && f > 0.0 { rating = .Some(f) }
+        }
+        // Read leniently, so one add-on's unusual form cannot fail the whole meta.
+        let imdb_id: Option<str> = .None
+        if video.get_view("imdb_id") is .Some(v) && v.as_str() is .Some(text) {
+            let t = uni_trim(text)
+            if imdb_id_shape(t) { imdb_id = .Some(t.clone()) }
+        }
+        out.push(MetaVideo {
+            id: id.clone(),
+            title: shown.clone(),
+            released: json_string(video, "released"),
+            available: json_boolean(video, "available") ?? true,
+            thumbnail: json_string(video, "thumbnail"),
+            season_poster: season_poster.clone(),
+            season: json_int(video, "season"),
+            episode: json_int(video, "episode"),
+            overview: overview.clone(),
+            runtime: parse_runtime_minutes(json_string(video, "runtime")),
+            rating,
+            streams: embedded_streams(video),
+            imdb_id: imdb_id.clone(),
+            imdb_season: whole_number(video, "imdbSeason"),
+            imdb_episode: whole_number(video, "imdbEpisode"),
+        })
+    }
+    out
+}
+
+fn required_meta(meta: std.json.Value, name: str) -> str fails { MetaParseError } {
+    if json_string(meta, name) is .Some(v) { return v.clone() }
+    fail MetaParseError { message: "Missing required field '$name'" }
+}
+
+/// Kotlin `MetaDetailsParser.parse`.
+pub fn parse_meta_details(payload: str) -> MetaDetails fails { MetaParseError } {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(payload)
+    let .Some(root) = parsed else { fail MetaParseError { message: "Response is not valid JSON" } }
+    if !root.is_object() { fail MetaParseError { message: "Expected top-level JSON object in response" } }
+    let .Some(meta) = extract_meta_object(root) else {
+        fail MetaParseError { message: "Response did not contain a valid meta object" }
+    }
+    let links = meta_links(meta)
+    let videos = meta_videos(meta)
+    let has_scheduled = false
+    let default_video_id: Option<str> = .None
+    if json_object(meta, "behaviorHints") is .Some(h) {
+        has_scheduled = json_boolean(h, "hasScheduledVideos") ?? false
+        default_video_id = json_string(h, "defaultVideoId")
+    }
+    let id = required_meta(meta, "id")?
+    let type_ = required_meta(meta, "type")?
+    let name = required_meta(meta, "name")?
+    let background = json_string(meta, "background")
+    if background.is_none() { background = filled_field(meta, "landscapePoster") }
+    let directors: Vec<str> = ["director", "directors"]
+    let writers: Vec<str> = ["writer", "writers", "screenplay"]
+    MetaDetails {
+        id,
+        type_,
+        name,
+        imdb_id: json_string(meta, "imdb_id"),
+        poster: json_string(meta, "poster"),
+        background: background.clone(),
+        logo: json_string(meta, "logo"),
+        description: json_string(meta, "description"),
+        release_info: json_string(meta, "releaseInfo"),
+        last_air_date: json_string(meta, "lastAirDate"),
+        released: trimmed_field(meta, "released"),
+        status: json_string(meta, "status"),
+        imdb_rating: json_string(meta, "imdbRating"),
+        age_rating: meta_age_rating(meta),
+        runtime: json_string(meta, "runtime"),
+        genres: json_string_list(meta, "genres"),
+        director: meta_crew_names(meta, links, "director", "directors", directors),
+        writer: meta_crew_names(meta, links, "writer", "writers", writers),
+        cast: meta_cast(meta, links),
+        country: json_string(meta, "country"),
+        awards: json_string(meta, "awards"),
+        language: json_string(meta, "language"),
+        website: json_string(meta, "website"),
+        has_scheduled_videos: has_scheduled,
+        default_video_id: default_video_id.clone(),
+        trailers: meta_trailers(meta),
+        season_posters: meta_season_posters(meta, videos),
+        links: links.clone(),
+        videos: videos.clone(),
+    }
+}
