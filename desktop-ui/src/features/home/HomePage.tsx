@@ -51,7 +51,7 @@ type ContinueItem = {
   episodeThumbnail?: string | null; pauseDescription?: string | null; isNextUp?: boolean; shufflePlayback?: boolean;
   isReleaseAlert?: boolean; isNewSeasonRelease?: boolean;
   nextUpSeedSeasonNumber?: number | null; nextUpSeedEpisodeNumber?: number | null; nextUpSeedUpdatedEpochMs?: number;
-  resumePositionMs: number; resumeProgressFraction?: number | null; durationMs: number; progressFraction: number; progressPercent?: number;
+  resumePositionMs: number; durationMs: number; progressFraction: number; progressPercent?: number;
   released?: string | null; canMarkWatched?: boolean; lastUpdatedEpochMs?: number;
 };
 
@@ -168,14 +168,16 @@ export function HomePage() {
   const moveHero = (direction: number) => setHeroIndex((current) => (current + direction + heroItems.length) % heroItems.length);
   const openTitle = (type: string, id: string, hint?: TitleHint) => { if (hint) rememberTitle(type, id, hint); navigate(`/details/${encodeURIComponent(type)}/${encodeURIComponent(id)}`); };
   const playCloud = (item: ContinueItem, fromStart: boolean) => { void runAction(item.videoId, 'cloud.play', { itemKey: item.parentMetaId, videoId: item.videoId, startFromBeginning: fromStart }).catch(() => {}); };
-  const resume = (item: ContinueItem) => isCloudItem(item) ? playCloud(item, false) : navigate(playbackRoute(item, 'resume'));
+  // Without a known length (from a tracker) the percentage is the only resume point.
+  const openSources = (item: ContinueItem, mode: 'resume' | 'manual') => navigate(playbackRoute({ ...item, resumeProgressFraction: item.durationMs > 0 ? null : item.progressFraction }, mode));
+  const resume = (item: ContinueItem) => isCloudItem(item) ? playCloud(item, false) : openSources(item, 'resume');
   // Kotlin onContinueWatchingClick: the "On Select" preference may open details
   // instead; cloud library items always resume.
   const selectContinueItem = (item: ContinueItem) => {
     if (!isCloudItem(item) && continueClickOpensDetails(preferences?.clickAction, item)) openTitle(item.parentMetaType, item.parentMetaId, { name: item.title, logo: item.logo, background: item.background });
     else resume(item);
   };
-  const playManually = (item: ContinueItem) => navigate(playbackRoute(item, 'manual'));
+  const playManually = (item: ContinueItem) => openSources(item, 'manual');
   const runAction = async (key: string, method: string, params: Record<string, unknown>) => {
     const ticket = generation.current;
     setActionError(null); setBusyKey(key);

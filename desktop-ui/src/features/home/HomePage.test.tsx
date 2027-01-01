@@ -293,7 +293,7 @@ describe('Continue Watching snapshot loading', () => {
     const Address = () => <output aria-label="address">{useLocation().search}</output>;
     render(<MemoryRouter><HomePage /><Address /></MemoryRouter>);
     await act(async () => {
-      bridge.extras = snapshot([{ ...item, resumePositionMs: 0, durationMs: 0, resumeProgressFraction: .42 } as typeof item]);
+      bridge.extras = snapshot([{ ...item, resumePositionMs: 0, durationMs: 0, progressFraction: .42 }]);
       resolveSnapshot(bridge.extras);
     });
     fireEvent.click(screen.getByRole('button', { name: 'Resume Saved movie' }));
