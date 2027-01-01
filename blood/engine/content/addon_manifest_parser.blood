@@ -1,0 +1,176 @@
+namespace nuvio.content
+
+// AddonManifestParser.kt. Kotlin `object AddonManifestParser` is stateless.
+
+pub struct ManifestParseError {
+    pub message: str
+}
+
+pub fn parse_addon_manifest(manifest_url: str, payload: str) -> AddonManifest fails { ManifestParseError } {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(payload)
+    let .Some(root) = parsed else { fail ManifestParseError { message: "Manifest is not valid JSON" } }
+    if !root.is_object() { fail ManifestParseError { message: "Element is not a JsonObject" } }
+    let default_types = manifest_strings(root, "types")?
+    let default_prefixes = manifest_strings(root, "idPrefixes")?
+
+    let id = manifest_required(root, "id")?
+    let name = manifest_required(root, "name")?
+    let description: str = manifest_optional(root, "description")? ?? ""
+    let version = manifest_required(root, "version")?
+    let logo_url: Option<str> = match manifest_optional(root, "logo")? {
+        .Some(logo) => .Some(resolve_against_manifest(logo, manifest_url)),
+        .None => .None,
+    }
+    let resources = manifest_resources(root, default_types, default_prefixes)?
+    let catalogs = manifest_catalogs(root)?
+    let behavior_hints = manifest_hints(root)?
+    AddonManifest {
+        id,
+        name,
+        description,
+        version,
+        logo_url,
+        resources,
+        types: default_types.clone(),
+        id_prefixes: default_prefixes.clone(),
+        catalogs,
+        behavior_hints,
+        transport_url: manifest_url.clone(),
+    }
+}
+
+fn not_object() -> ManifestParseError {
+    ManifestParseError { message: "Element is not a JsonObject" }
+}
+
+fn manifest_resources(root: std.json.Value, default_types: [str], default_prefixes: [str]) -> Vec<AddonResource> fails { ManifestParseError } {
+    let out: Vec<AddonResource> = []
+    for resource in json_array(root, "resources") {
+        if resource.is_array() { fail not_object() }
+        if resource.is_object() {
+            let types = manifest_strings(resource, "types")?
+            let prefixes = manifest_strings(resource, "idPrefixes")?
+            let name = manifest_required(resource, "name")?
+            let kept_types: Vec<str> = if types.is_empty() { default_types.to_vec() } else { types.clone() }
+            let kept_prefixes: Vec<str> = if prefixes.is_empty() { default_prefixes.to_vec() } else { prefixes.clone() }
+            out.push(AddonResource { name, types: kept_types, id_prefixes: kept_prefixes })
+        } else {
+            let name: str = content(resource) ?? ""
+            if !is_blank(name) {
+                out.push(AddonResource { name, types: default_types.to_vec(), id_prefixes: default_prefixes.to_vec() })
+            }
+        }
+    }
+    out
+}
+
+fn manifest_catalogs(root: std.json.Value) -> Vec<AddonCatalog> fails { ManifestParseError } {
+    let out: Vec<AddonCatalog> = []
+    for catalog in json_array(root, "catalogs") {
+        if !catalog.is_object() { fail not_object() }
+        let type_ = manifest_required(catalog, "type")?
+        let id = manifest_required(catalog, "id")?
+        let given: str = manifest_optional(catalog, "name")? ?? ""
+        let name: str = if is_blank(given) { id.clone() } else { given.clone() }
+        let extra: Vec<AddonExtraProperty> = []
+        for entry in json_array(catalog, "extra") {
+            if !entry.is_object() { fail not_object() }
+            let .Some(extra_name) = manifest_optional(entry, "name")? else { continue }
+            if is_blank(extra_name) { continue }
+            let is_required = manifest_flag(entry, "isRequired")?
+            let options = manifest_strings(entry, "options")?
+            let options_limit: Option<i32> = match manifest_optional(entry, "optionsLimit")? {
+                .Some(v) => parse_i32(v),
+                .None => .None,
+            }
+            extra.push(AddonExtraProperty {
+                name: extra_name.clone(),
+                is_required,
+                options,
+                options_limit,
+                default_value: manifest_default_value(entry),
+            })
+        }
+        let extra_required: Vec<str> = []
+        for v in json_array(catalog, "extraRequired") {
+            if v.as_str() is .Some(text) && !is_blank(text) { extra_required.push(text.clone()) }
+        }
+        let show_in_home = json_boolean(catalog, "showInHome")
+        out.push(AddonCatalog { type_, id, name, extra, extra_required, show_in_home })
+    }
+    out
+}
+
+/// String or number content of a primitive field. Booleans, null and non-primitives give null.
+fn manifest_default_value(entry: std.json.Value) -> Option<str> {
+    let .Some(v) = entry.get_view("default") else { return .None }
+    if !v.is_str() && boolean_value(v).is_some() { return .None }
+    let .Some(text) = content(v) else { return .None }
+    let t = uni_trim(text)
+    if t.is_empty() { return .None }
+    .Some(t.clone())
+}
+
+fn manifest_hints(root: std.json.Value) -> AddonBehaviorHints fails { ManifestParseError } {
+    let .Some(hints) = root.get_view("behaviorHints") else { return AddonBehaviorHints {} }
+    // Kotlin `?.jsonObject` throws for anything that is not an object, explicit null included.
+    if !hints.is_object() { fail not_object() }
+    let configurable = manifest_flag(hints, "configurable")?
+    let configuration_required = manifest_flag(hints, "configurationRequired")?
+    let adult = manifest_flag(hints, "adult")?
+    let p2p = manifest_flag(hints, "p2p")?
+    AddonBehaviorHints { configurable, configuration_required, adult, p2p }
+}
+
+fn not_primitive() -> ManifestParseError {
+    ManifestParseError { message: "Element is not a JsonPrimitive" }
+}
+
+/// Kotlin `this[name]?.jsonPrimitive?.contentOrNull`: throws for objects and arrays.
+fn manifest_optional(obj: std.json.Value, name: str) -> Option<str> fails { ManifestParseError } {
+    let .Some(value) = obj.get_view(name) else { return .None }
+    if value.is_object() || value.is_array() { fail not_primitive() }
+    content(value)
+}
+
+fn manifest_required(obj: std.json.Value, name: str) -> str fails { ManifestParseError } {
+    if manifest_optional(obj, name)? is .Some(v) && !is_blank(v) { return v.clone() }
+    fail ManifestParseError { message: "Manifest missing \"$name\"" }
+}
+
+fn manifest_strings(obj: std.json.Value, name: str) -> Vec<str> fails { ManifestParseError } {
+    let out: Vec<str> = []
+    for element in json_array(obj, name) {
+        if element.is_object() || element.is_array() { fail not_primitive() }
+        if content(element) is .Some(v) && !is_blank(v) { out.push(v.clone()) }
+    }
+    out
+}
+
+fn manifest_flag(obj: std.json.Value, name: str) -> bool fails { ManifestParseError } {
+    let .Some(value) = obj.get_view(name) else { return false }
+    if value.is_object() || value.is_array() { fail not_primitive() }
+    boolean_value(value) ?? false
+}
+
+fn resolve_against_manifest(value: str, manifest_url: str) -> str {
+    if value.starts_with("http://") || value.starts_with("https://") || value.starts_with("data:") {
+        return value.clone()
+    }
+    if value.starts_with("//") { return "https:$value" }
+    let path = split_query(manifest_url).path
+    let base: str = match try std.text.rfind(path, "/") {
+        .Ok(i) => path[0..i].clone(),
+        .Err(_) => "",
+    }
+    if !value.starts_with("/") { return "$base/$value" }
+    let origin = base.clone()
+    let at: Option<u64> = try base.find("://")
+    if at is .Some(i) {
+        let rest = base[i + 3..base.len()]
+        let slash: Option<u64> = try rest.find("/")
+        let end: u64 = slash ?? rest.len()
+        origin = "${base[0..i]}://${rest[0..end]}"
+    }
+    "$origin$value"
+}

@@ -1,0 +1,35 @@
+namespace nuvio.content
+
+test "a manifest is parsed with defaults filled in" {
+    let text = "{\"id\":\"x\",\"name\":\"X\",\"version\":1.0,\"types\":[\"movie\"],\"idPrefixes\":[\"tt\"],\"logo\":\"/l.png\",\"resources\":[\"stream\",{\"name\":\"meta\",\"types\":[\"series\"]}],\"catalogs\":[{\"type\":\"movie\",\"id\":\"top\",\"name\":\"  \",\"extra\":[{\"name\":\"genre\",\"options\":[\"A\"],\"optionsLimit\":\"2\",\"default\":true},{\"name\":\"skip\",\"default\":5}],\"showInHome\":\"FALSE\"}],\"behaviorHints\":{\"adult\":\"true\"}}"
+    let m = parse_addon_manifest("https://host.invalid/a/b/manifest.json?k=1", text)?
+    assert m.version == "1.0"
+    assert m.logo_url == .Some("https://host.invalid/l.png")
+    assert m.resources.len() == 2
+    assert m.resources[0].types.len() == 1
+    assert m.supports_resource("stream", "movie", "tt1")
+    assert !m.supports_resource("stream", "movie", "kitsu1")
+    assert m.catalogs[0].name == "top"
+    assert m.catalogs[0].extra[0].options_limit == .Some(2)
+    assert m.catalogs[0].extra[0].default_value == .None
+    assert m.catalogs[0].extra[1].default_value == .Some("5")
+    assert m.catalogs[0].show_in_home == .Some(false)
+    assert m.behavior_hints.adult
+    assert !m.is_tracking_addon()
+}
+
+test "a manifest without required fields is refused" {
+    let r: Result<AddonManifest, ManifestParseError> = try parse_addon_manifest("u", "{\"id\":\"x\",\"name\":\" \"}")
+    let said = match r {
+        .Ok(_) => "",
+        .Err(e) => e.message.clone(),
+    }
+    assert said == "Manifest missing \"name\""
+    let bad: Option<AddonManifest> = try parse_addon_manifest("u", "{not json")
+    assert bad.is_none()
+}
+
+test "relative logos resolve against the manifest" {
+    assert resolve_against_manifest("logo.png", "https://h.invalid/a/manifest.json") == "https://h.invalid/a/logo.png"
+    assert resolve_against_manifest("//cdn.invalid/l.png", "u") == "https://cdn.invalid/l.png"
+}

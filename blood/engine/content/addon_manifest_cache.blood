@@ -1,0 +1,111 @@
+namespace nuvio.content
+
+// AddonManifestCache.kt. Manifest responses change rarely, so the raw payload is cached by URL.
+// This is the cache itself; reading and writing the stored blob waits for core storage.
+
+pub const ADDON_MANIFEST_CACHE_TTL_MS: i64 = 43200000
+const MANIFEST_CACHE_MAX_ENTRIES: u64 = 200
+
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "camelCase")
+struct StoredManifestEntry {
+    url: str
+    payload: str
+    fetched_at_ms: i64
+}
+
+@derive(std.Json)
+struct StoredManifestCache {
+    entries: Vec<StoredManifestEntry> = []
+}
+
+pub fn is_addon_manifest_cache_fresh(fetched_at_ms: Option<i64>, now: i64) -> bool {
+    let .Some(at) = fetched_at_ms else { return false }
+    now >= at && now - at < ADDON_MANIFEST_CACHE_TTL_MS
+}
+
+/// Insertion ordered, like Kotlin's LinkedHashMap.
+pub struct ManifestEntries {
+    priv list: Vec<StoredManifestEntry> = []
+}
+
+fn cache_put(mut list: Vec<StoredManifestEntry>, value: StoredManifestEntry) {
+    for i in 0..list.len() {
+        if list[i].url == value.url {
+            list[i] = value.clone()
+            return
+        }
+    }
+    list.push(value.clone())
+}
+
+/// Takes in what storage holds. Anything already recorded this session is newer than storage.
+pub fn ManifestEntries.load(mut e: ManifestEntries, blob: str) {
+    if is_blank(blob) { return }
+    let stored: Option<StoredManifestCache> = try std.json.decode<StoredManifestCache>(blob)
+    let .Some(s) = stored else { return }
+    let merged: Vec<StoredManifestEntry> = []
+    for entry in s.entries {
+        cache_put(mut merged, entry.clone())
+    }
+    for entry in e.list {
+        cache_put(mut merged, entry.clone())
+    }
+    e.list = merged.clone()
+}
+
+/// The manifest cached for `manifest_url`; an entry that no longer parses is dropped.
+pub fn ManifestEntries.manifest(mut e: ManifestEntries, manifest_url: str) -> Option<AddonManifest> {
+    for i in 0..e.list.len() {
+        if e.list[i].url != manifest_url { continue }
+        let parsed: Option<AddonManifest> = try parse_addon_manifest(manifest_url, e.list[i].payload)
+        if parsed.is_none() { e.remove(manifest_url) }
+        return parsed
+    }
+    .None
+}
+
+pub fn ManifestEntries.remove(mut e: ManifestEntries, manifest_url: str) {
+    let kept: Vec<StoredManifestEntry> = []
+    for entry in e.list {
+        if entry.url != manifest_url { kept.push(entry.clone()) }
+    }
+    e.list = kept.clone()
+}
+
+pub fn ManifestEntries.is_stale(e: ManifestEntries, manifest_url: str, now: i64) -> bool {
+    let at: Option<i64> = .None
+    for entry in e.list {
+        if entry.url == manifest_url {
+            at = .Some(entry.fetched_at_ms)
+            break
+        }
+    }
+    !is_addon_manifest_cache_fresh(at, now)
+}
+
+/// False when the payload is blank and nothing changed.
+pub fn ManifestEntries.record(mut e: ManifestEntries, manifest_url: str, payload: str, now: i64) -> bool {
+    if is_blank(payload) { return false }
+    cache_put(mut e.list, StoredManifestEntry { url: manifest_url.clone(), payload: payload.clone(), fetched_at_ms: now })
+    while e.list.len() > MANIFEST_CACHE_MAX_ENTRIES {
+        let oldest: u64 = 0
+        for i in 1..e.list.len() {
+            if e.list[i].fetched_at_ms < e.list[oldest].fetched_at_ms { oldest = i }
+        }
+        let url = e.list[oldest].url.clone()
+        e.remove(url)
+    }
+    true
+}
+
+pub fn ManifestEntries.len(e: ManifestEntries) -> u64 { e.list.len() }
+
+pub fn ManifestEntries.clear(mut e: ManifestEntries) {
+    e.list.clear()
+}
+
+/// The blob that goes to storage.
+pub fn ManifestEntries.to_blob(e: ManifestEntries) -> str {
+    std.json.encode(StoredManifestCache { entries: e.list.clone() })
+}

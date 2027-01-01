@@ -1,0 +1,57 @@
+namespace nuvio.content
+
+// The cache parts of AddonManifestCacheTest.kt.
+
+const CACHE_URL: str = "https://cache.example/manifest.json"
+const CACHE_PAYLOAD: str = "{\"id\":\"cache\",\"name\":\"Cache\",\"version\":\"1.0.0\",\"types\":[\"movie\"],\"catalogs\":[{\"type\":\"movie\",\"id\":\"top\",\"name\":\"Top\"}]}"
+
+test "records and reads back a parsed manifest" {
+    let cache = ManifestEntries {}
+    assert cache.manifest(CACHE_URL).is_none()
+    assert cache.record(CACHE_URL, CACHE_PAYLOAD, 1000)
+    let found = cache.manifest(CACHE_URL)
+    let .Some(m) = found else { return }
+    assert m.id == "cache"
+    assert m.catalogs.len() == 1
+    assert m.catalogs[0].id == "top"
+}
+
+test "freshness uses the manifest ttl boundary" {
+    let cache = ManifestEntries {}
+    assert cache.is_stale(CACHE_URL, 1000)
+    cache.record(CACHE_URL, CACHE_PAYLOAD, 1000)
+    assert !cache.is_stale(CACHE_URL, 1000)
+    assert !cache.is_stale(CACHE_URL, 1000 + ADDON_MANIFEST_CACHE_TTL_MS - 1)
+    assert cache.is_stale(CACHE_URL, 1000 + ADDON_MANIFEST_CACHE_TTL_MS)
+}
+
+test "a refetch replaces the payload and a broken one is dropped" {
+    let cache = ManifestEntries {}
+    cache.record(CACHE_URL, CACHE_PAYLOAD, 1000)
+    cache.record(CACHE_URL, "{\"id\":\"cache\",\"name\":\"Cache v2\",\"version\":\"2.0.0\"}", 2000)
+    let name = match cache.manifest(CACHE_URL) {
+        .Some(m) => m.name.clone(),
+        .None => "",
+    }
+    assert name == "Cache v2"
+    assert !cache.record(CACHE_URL, "   ", 3000)
+    cache.record(CACHE_URL, "{not json", 3000)
+    assert cache.manifest(CACHE_URL).is_none()
+    assert cache.len() == 0
+}
+
+test "the stored blob round trips and the oldest is evicted" {
+    let cache = ManifestEntries {}
+    cache.record("a", "{}", 5)
+    assert cache.to_blob() == "{\"entries\":[{\"url\":\"a\",\"payload\":\"{}\",\"fetchedAtMs\":5}]}"
+    let other = ManifestEntries {}
+    other.record("b", "{}", 1)
+    other.load(cache.to_blob())
+    assert other.len() == 2
+    for i in 0..199 {
+        other.record("n$i", "{}", 10)
+    }
+    assert other.len() == 200
+    assert other.is_stale("b", 2)
+    assert !other.is_stale("a", 6)
+}
