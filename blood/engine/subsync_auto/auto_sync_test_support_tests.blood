@@ -1,0 +1,143 @@
+namespace nuvio.subsync_auto
+
+// Timeline builders shared by this folder's tests (from tests.rs and core/random.rs).
+
+/// Kotlin `Random(seed)` (XorWow), so the tests see the same films and noise as the Rust ones.
+struct KotlinRandom {
+    x: i32,
+    y: i32,
+    z: i32,
+    w: i32,
+    v: i32,
+    addend: i32,
+}
+
+priv fn shr32(value: i32, by: u32) -> i32 { (value.to_u32() >> by).to_i32() }
+
+fn KotlinRandom.new(seed: i32) -> KotlinRandom {
+    let high: i32 = seed >> 31
+    let r = KotlinRandom { x: seed, y: high, z: 0, w: 0, v: -seed - 1, addend: (seed << 10) ^ shr32(high, 4) }
+    for i in 0..64 { let skipped = r.next_int() }
+    r
+}
+
+@overflow(wrap)
+fn KotlinRandom.next_int(mut r: KotlinRandom) -> i32 {
+    let t = r.x
+    t = t ^ shr32(t, 2)
+    r.x = r.y
+    r.y = r.z
+    r.z = r.w
+    let v0 = r.v
+    r.w = v0
+    t = (t ^ (t << 1)) ^ v0 ^ (v0 << 4)
+    r.v = t
+    r.addend = r.addend + 362437
+    t + r.addend
+}
+
+fn KotlinRandom.next_bits(mut r: KotlinRandom, count: u32) -> i32 {
+    let value = r.next_int()
+    if count == 0 { 0 } else { shr32(value, 32 - count) }
+}
+
+/// `nextLong(until)` for a bound that fits in 62 bits and is not a power of two above 32 bits.
+@overflow(wrap)
+fn KotlinRandom.long(mut r: KotlinRandom, n: i64) -> i64 {
+    if (n & -n) == n {
+        return r.next_bits(std.u64.trailing_zeros(n.to_u64()).to_u32()).to_u32().to_i64()
+    }
+    while true {
+        let high = r.next_int().to_i64()
+        let low = r.next_int().to_i64()
+        let raw = (high << 32) + low
+        let bits = (raw.to_u64() >> 1).to_i64()
+        let value = bits % n
+        if bits - value + (n - 1) >= 0 { return value }
+    }
+    0
+}
+
+/// `nextInt(from, until)`.
+@overflow(wrap)
+fn KotlinRandom.int(mut r: KotlinRandom, from: i32, until: i32) -> i32 {
+    let n = until - from
+    if (n & -n) == n { return from + r.next_bits(std.u64.trailing_zeros(n.to_u64()).to_u32()) }
+    while true {
+        let bits = shr32(r.next_int(), 1)
+        let value = bits % n
+        if bits - value + (n - 1) >= 0 { return from + value }
+    }
+    0
+}
+
+fn cue(start: i64, end: i64, text: str) -> nuvio.subsync_load.SubtitleSyncCue {
+    nuvio.subsync_load.SubtitleSyncCue.new(start, end, text)
+}
+
+fn shifted(cues: [nuvio.subsync_load.SubtitleSyncCue], delta: i64) -> Vec<nuvio.subsync_load.SubtitleSyncCue> {
+    let out: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    for c in cues { out.push(cue(c.start_time_ms + delta, c.end_time_ms + delta, c.text)) }
+    out
+}
+
+fn scaled(cues: [nuvio.subsync_load.SubtitleSyncCue], scale: f64, intercept_ms: f64) -> Vec<nuvio.subsync_load.SubtitleSyncCue> {
+    let out: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    for c in cues {
+        let start = std.f64.floor((c.start_time_ms.to_f64() - intercept_ms) / scale + 0.5).to_i64()
+        let end = std.f64.floor((c.end_time_ms.to_f64() - intercept_ms) / scale + 0.5).to_i64()
+        if start >= 0 { out.push(cue(start, std.num.max(end, start + 100), c.text)) }
+    }
+    out
+}
+
+fn jittered(cues: [nuvio.subsync_load.SubtitleSyncCue], seed: i32) -> Vec<nuvio.subsync_load.SubtitleSyncCue> {
+    let rng = KotlinRandom.new(seed)
+    let out: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    for c in cues {
+        let start = std.num.max(c.start_time_ms + rng.int(-150, 151).to_i64(), 0)
+        let duration = std.num.max(c.end_time_ms - c.start_time_ms + rng.int(-250, 251).to_i64(), 600)
+        out.push(cue(start, start + duration, c.text))
+    }
+    out.sort_by_key { c => c.start_time_ms }
+    out
+}
+
+fn film(count: u64, start_ms: i64, step_min: i64, step_spread: i64, seed: i32) -> Vec<nuvio.subsync_load.SubtitleSyncCue> {
+    let rng = KotlinRandom.new(seed)
+    let t = start_ms
+    let out: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    for i in 0..count {
+        let duration = 900 + rng.long(2600)
+        out.push(cue(t, t + duration, "Dialogue line $i"))
+        let pause: i64 = if i % 17 == 0 { 6000 } else { 0 }
+        t += duration + step_min + rng.long(step_spread) + pause
+    }
+    out
+}
+
+/// Kotlin `realisticMovieCues(count, startMs, seed = seed)`.
+fn movie(count: u64, start_ms: i64, seed: i32) -> Vec<nuvio.subsync_load.SubtitleSyncCue> {
+    film(count, start_ms, 1800, 4400, seed)
+}
+
+fn near(a: f64, b: f64, tolerance: f64) -> bool { std.f64.abs(a - b) <= tolerance }
+
+fn near_ms(a: i64, b: i64, tolerance: i64) -> bool { a - b <= tolerance && b - a <= tolerance }
+
+/// A result that must exist and be confident.
+fn locked(reference: [nuvio.subsync_load.SubtitleSyncCue], target: [nuvio.subsync_load.SubtitleSyncCue]) -> AutoSyncTimelineRetimeResult {
+    let .Some(result) = retime_timeline(reference, target) else {
+        assert false
+        return AutoSyncTimelineRetimeResult {}
+    }
+    assert result.confident
+    result
+}
+
+fn is_confident(reference: [nuvio.subsync_load.SubtitleSyncCue], target: [nuvio.subsync_load.SubtitleSyncCue]) -> bool {
+    match retime_timeline(reference, target) {
+        .Some(r) => r.confident,
+        .None => false,
+    }
+}

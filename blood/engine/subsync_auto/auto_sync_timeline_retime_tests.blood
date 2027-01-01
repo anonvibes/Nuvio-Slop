@@ -1,0 +1,274 @@
+namespace nuvio.subsync_auto
+
+// The pure retimer cases of subsync_auto/tests.rs. The end-to-end cases that index a served MKV file
+// wait for the embedded subtitle loader.
+
+test "activity timeline word boundary bit operations are exact" {
+    let counts: Vec<u64> = [18, 36, 60]
+    let shifts: Vec<i64> = [-32500, -32000, -31500, -500, 0, 500, 31500, 32000, 32500]
+    for count in counts {
+        let base = film(count, 40000, 2400, 3800, 7)
+        for shift in shifts {
+            let result = locked(base, shifted(base, -shift))
+            assert near(result.alignment_intercept_ms, shift.to_f64(), 200.0)
+        }
+    }
+}
+
+test "all fps drift ratios and a custom span ratio are discovered" {
+    let reference = film(350, 30000, 1400, 3800, 7)
+    let ratios: Vec<f64> = [25.0 / 23.976, 23.976 / 25.0, 25.0 / 24.0, 24.0 / 25.0, 24.0 / 23.976, 23.976 / 24.0, 1.015]
+    for scale in ratios {
+        let result = locked(reference, scaled(reference, scale, 7500.0))
+        assert near(result.alignment_scale, scale, 0.002)
+        let group = result.groups[result.groups.len() / 2]
+        let got = result.cues[group.target_start_index.to_u64()].start_time_ms
+        assert near_ms(got, reference[group.reference_start_index.to_u64()].start_time_ms, 300)
+    }
+}
+
+test "large constant offsets and partial cd1 cd2 are accurate" {
+    let reference = film(300, 200000, 1400, 3800, 7)
+    let shifts: Vec<i64> = [-165000, -95400, 0, 88200, 165000]
+    for shift in shifts {
+        let result = locked(reference, shifted(reference, -shift))
+        assert result.alignment_source == "delay-only-validated"
+        assert near(result.alignment_intercept_ms, shift.to_f64(), 200.0)
+        assert round_to_long(result.alignment_intercept_ms) == result.cues[0].start_time_ms - result.cues[0].original_start_time_ms
+    }
+    let long = film(450, 30000, 1400, 3800, 7)
+    let first = locked(long, shifted(long.view_of()[0..180], 5000))
+    assert near(first.alignment_intercept_ms, -5000.0, 300.0)
+    let delta = long[270].start_time_ms - 3000
+    let second = locked(long, shifted(long.view_of()[270..450], -delta))
+    assert near(second.alignment_intercept_ms, delta.to_f64(), 300.0)
+}
+
+test "an unrelated timeline is rejected without running the matcher" {
+    let reference = film(250, 30000, 1400, 3800, 1)
+    let unrelated = film(240, 30000, 1400, 3800, 999)
+    let options = RetimeOptions {}
+    let timings = AutoSyncRetimePhaseTimings {}
+    let .Some(result) = retime(reference, unrelated, options, mut timings) else {
+        assert false
+        return
+    }
+    assert !result.confident
+    assert timings.path == "activity-rejected"
+    assert timings.dp_runs == 0
+    assert confirms_no_fit(.Some(move result), false)
+}
+
+test "reference consistency finds outliers at every position" {
+    let base = film(250, 30000, 1400, 3800, 7)
+    // Positions 0, 2 and 5 of the bad reference among five good ones.
+    let positions: Vec<i32> = [0, 2, 5]
+    for at in positions {
+        let list: Vec<SyncReference> = []
+        for i in 0i32..5 {
+            if i == at { list.push(sync_reference("bad-a", shifted(base, 7000))) }
+            list.push(sync_reference("good-$i", jittered(base, 10 + i)))
+        }
+        if at == 5 { list.push(sync_reference("bad-a", shifted(base, 7000))) }
+        let out = find_reference_outliers(list)
+        assert out.len() == 1
+        assert out.contains("bad-a")
+    }
+    let two: Vec<SyncReference> = [
+        sync_reference("bad-a", shifted(base, 7000)),
+        sync_reference("good-0", jittered(base, 10)),
+        sync_reference("bad-b", shifted(base, 19000)),
+        sync_reference("good-1", jittered(base, 11)),
+        sync_reference("good-2", jittered(base, 12)),
+    ]
+    let out = find_reference_outliers(two)
+    assert out.len() == 2
+    assert out.contains("bad-a") && out.contains("bad-b")
+    let good: Vec<SyncReference> = []
+    for i in 0i32..5 { good.push(sync_reference("good-$i", jittered(base, 10 + i))) }
+    assert find_reference_outliers(good).len() == 0
+}
+
+priv fn sync_reference(key: str, cues: Vec<nuvio.subsync_load.SubtitleSyncCue>) -> SyncReference {
+    let .Some(activity) = prepare_unit_activity(cues) else {
+        assert false
+        return sync_reference(key, film(10, 0, 1000, 1000, 1))
+    }
+    SyncReference { key: key.clone(), activity, cue_count: cues.len().to_i32() }
+}
+
+test "forced external locks against full dialogue" {
+    let full = movie(1500, 25000, 505)
+    let forced: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    for i in 0..32 { forced.push(nuvio.subsync_load.copy_cue(full[i * 45 + 12])) }
+    let delayed = locked(full, shifted(forced, -12480))
+    assert near(delayed.alignment_intercept_ms, 12480.0, 35.0)
+
+    let picks: Vec<u64> = [15, 22, 31, 45, 58, 70, 450, 462, 478, 495, 510, 525, 950, 968, 985, 1360, 1390, 1420]
+    let clustered: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    for i in picks { clustered.push(nuvio.subsync_load.copy_cue(full[i])) }
+    let sparse = locked(full, shifted(clustered, -19640))
+    assert sparse.alignment_source == "sparse-target-delay"
+    assert near(sparse.alignment_intercept_ms, 19640.0, 35.0)
+
+    let scale = 25.0 / 23.976
+    let fps = locked(full, scaled(clustered, scale, 3200.0))
+    assert fps.alignment_source == "sparse-target-affine"
+    assert near(fps.alignment_scale, scale, 0.0005)
+    let mid = clustered.len() / 2
+    assert near_ms(fps.cues[mid].start_time_ms, clustered[mid].start_time_ms, 50)
+
+    let few: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    for i in 0..12 { few.push(nuvio.subsync_load.copy_cue(full[i * 120 + 20])) }
+    let small = locked(full, shifted(few, -8750))
+    assert near(small.alignment_intercept_ms, 8750.0, 35.0)
+}
+
+test "random sparse timelines never lock" {
+    let dense = movie(1800, 10000, 606)
+    let span = dense[dense.len() - 1].start_time_ms - dense[0].start_time_ms
+    let sizes: Vec<u64> = [8, 10, 12, 16, 25, 45, 80]
+    let false_positives: i32 = 0
+    for trial in 0i32..100 {
+        let rng = KotlinRandom.new(7000 + trial)
+        let starts: Vec<i64> = []
+        for i in 0..sizes[trial.to_u64() % sizes.len()] { starts.push(10000 + rng.long(span)) }
+        starts.sort()
+        let previous_end: i64 = 0
+        let random: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+        for raw in starts {
+            let start = std.num.max(raw, previous_end + 500)
+            previous_end = start + 1000 + rng.long(2500)
+            random.push(cue(start, previous_end, "Unrelated $trial"))
+        }
+        if is_confident(dense, random) { false_positives += 1 }
+    }
+    assert false_positives == 0
+}
+
+test "unbracketed extra cues and large reference gaps lock accurately" {
+    let reference = movie(230, 45000, 909)
+    let shift: i64 = 1750
+    let target: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    for i in 0i64..40 { target.push(cue(2000 + i * 950, 2700 + i * 950, "Previously line $i")) }
+    for i in 0..reference.len() {
+        let start = reference[i].start_time_ms
+        let end = reference[i].end_time_ms
+        target.push(cue(start - shift, end - shift, reference[i].text))
+        if i % 9 == 4 && i + 1 < reference.len() && reference[i + 1].start_time_ms - (end + 250) >= 900 {
+            target.push(cue(end + 250 - shift, end + 900 - shift, "Unbracketed sign"))
+        }
+    }
+    let extra = locked(reference, normalize_external_timeline(move target))
+    assert extra.target_coverage < 0.90 && extra.reference_coverage >= 0.90
+    assert near(extra.alignment_intercept_ms, shift.to_f64(), 40.0)
+
+    let full = movie(400, 20000, 1010)
+    let kept: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    for i in 0..full.len() {
+        if i < 130 || i >= 270 { kept.push(nuvio.subsync_load.copy_cue(full[i])) }
+    }
+    let delayed = locked(full, shifted(kept, -5430))
+    assert near(delayed.alignment_intercept_ms, 5430.0, 30.0)
+
+    let scale = 25.0 / 23.976
+    let fps = locked(full, scaled(kept, scale, 2000.0))
+    assert near(fps.alignment_scale, scale, 0.001)
+    assert near_ms(fps.cues[135].start_time_ms, kept[135].start_time_ms, 100)
+}
+
+test "estimated ends give sub 100ms precision" {
+    let base = movie(300, 20000, 1111)
+    let estimated: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    let starts: Set<i64> = Set.new()
+    for i in 0..base.len() {
+        let start = base[i].start_time_ms
+        let next: i64 = if i + 1 < base.len() { base[i + 1].start_time_ms } else { start + 4000 }
+        estimated.push(cue(start, std.num.max(std.num.min(next, start + 4000), start + 100), ""))
+        starts.insert(start)
+    }
+    let shifts: Vec<i64> = [47, 1247, -3863]
+    for shift in shifts {
+        let estimated_starts: Set<i64> = Set.new()
+        for c in estimated { estimated_starts.insert(c.start_time_ms) }
+        let options = RetimeOptions { reference_estimated_end_starts_ms: estimated_starts }
+        let timings = AutoSyncRetimePhaseTimings {}
+        let .Some(result) = retime(estimated, shifted(base, -shift), options, mut timings) else {
+            assert false
+            return
+        }
+        assert result.confident
+        assert result.alignment_source == "delay-only-validated"
+        assert near(result.alignment_intercept_ms, shift.to_f64(), 15.0)
+    }
+}
+
+test "24fps drift on a long film locks with and without the relaxed margin" {
+    let long = film(1500, 20000, 2400, 4800, 1212)
+    let fps24 = 24.0 / 23.976
+    let target = scaled(long, fps24, 1500.0)
+    let flags: Vec<bool> = [false, true]
+    for sdh in flags {
+        let options = RetimeOptions { allow_ambiguous_delay_only_margin: sdh }
+        let timings = AutoSyncRetimePhaseTimings {}
+        let .Some(result) = retime(long, target, options, mut timings) else {
+            assert false
+            return
+        }
+        assert result.confident
+        assert result.alignment_source == "activity-correlation"
+        assert near(result.alignment_scale, fps24, 0.0003)
+        assert near_ms(result.cues[result.cues.len() - 1].start_time_ms, long[long.len() - 1].start_time_ms, 100)
+    }
+}
+
+test "intro and credits around a slightly drifting subtitle refine to the affine transform" {
+    let core = movie(400, 90000, 1313)
+    let credits = nuvio.subsync_load.copy_cues(core)
+    for i in 0i64..20 {
+        let start = core[core.len() - 1].end_time_ms + 5000 + i * 2800
+        credits.push(cue(start, start + 1500, "Credit $i"))
+    }
+    let intro: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    for i in 0i64..20 { intro.push(cue(2000 + i * 2500, 3200 + i * 2500, "Intro $i")) }
+    for c in scaled(core, 1.0038, 4500.0) { intro.push(nuvio.subsync_load.copy_cue(c)) }
+    let affine = locked(credits, intro)
+    assert near(affine.alignment_scale, 1.0038, 0.0006)
+    let half = core.len() / 2
+    assert near_ms(affine.cues[20 + half].start_time_ms, core[half].start_time_ms, 150)
+}
+
+test "wide recap offsets and wide fps drift lock via the two tier fallback" {
+    let reference = film(600, 450000, 2000, 3500, 1414)
+    let positive = locked(reference, shifted(reference, -360000))
+    assert near(positive.alignment_intercept_ms, 360000.0, 30.0)
+
+    let no_lead = film(600, 15000, 2000, 3500, 1415)
+    let target: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    for i in 0i64..45 { target.push(cue(5000 + i * 8500, 7200 + i * 8500, "Recap $i")) }
+    for c in shifted(no_lead, 420000) { target.push(nuvio.subsync_load.copy_cue(c)) }
+    let negative = locked(no_lead, target)
+    assert near(negative.alignment_intercept_ms, -420000.0, 40.0)
+
+    let fps_reference = film(500, 420000, 2000, 3500, 1818)
+    let scale = 25.0 / 23.976
+    let fps = locked(fps_reference, scaled(fps_reference, scale, 360000.0))
+    assert near(fps.alignment_scale, scale, 0.001)
+    assert near(fps.alignment_intercept_ms, 360000.0, 400.0)
+}
+
+test "gates reject mid film cuts, unrelated films and periodic cadences" {
+    let reference = movie(500, 30000, 1616)
+    let cut: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    for i in 0..reference.len() {
+        let s: i64 = if i < 250 { 2000 } else { 14000 }
+        cut.push(cue(reference[i].start_time_ms - s, reference[i].end_time_ms - s, reference[i].text))
+    }
+    assert !is_confident(reference, cut)
+    assert !is_confident(reference, movie(480, 30000, 9999))
+
+    let periodic: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    for i in 0i64..120 { periodic.push(cue(20000 + i * 5000, 22000 + i * 5000, "Line $i")) }
+    assert !is_confident(periodic, shifted(periodic, 10000))
+    assert !is_confident(periodic, shifted(periodic.view_of()[10..110], 10000))
+}

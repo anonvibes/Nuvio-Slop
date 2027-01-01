@@ -1,0 +1,179 @@
+namespace nuvio.subsync_auto
+
+// The fixed-delay validator of auto_sync_timeline_retime.rs.
+
+pub const MIN_RETIME_CUES: u64 = 4
+pub const ACTIVITY_MAX_OFFSET_MS: i64 = 180000
+const DELAY_ONLY_MIN_SCORE: f64 = 0.78
+const DELAY_ONLY_MIN_MARGIN: f64 = 0.02
+const DELAY_ONLY_STABLE_OVERRIDE_MIN_MARGIN: f64 = 0.01
+const DELAY_ONLY_MIN_SEGMENT_SCORE: f64 = 0.68
+const DELAY_ONLY_SEGMENT_SEARCH_RADIUS_MS: i64 = 1000
+const DELAY_ONLY_MAX_SEGMENT_OFFSET_DELTA_MS: i64 = 500
+const DELAY_ONLY_TIE_SCORE_EPSILON: f64 = 0.002
+const DELAY_ONLY_TIE_MAX_SPREAD_MS: i64 = 3000
+pub const SMALL_SAMPLE_CUE_LIMIT: i32 = 8
+
+pub const DELAY_ONLY_FAST_PATH_MIN_SCORE: f64 = 0.90
+pub const DELAY_ONLY_FAST_PATH_MIN_MARGIN: f64 = 0.04
+pub const DELAY_ONLY_FAST_PATH_REQUIRED_SEGMENTS: i32 = 3
+
+@derive(Copy)
+pub struct AutoSyncDelayOnlyAlignment {
+    pub offset_ms: f64,
+    pub score: f64,
+    pub margin: f64,
+    pub segments_passed: i32,
+    pub stable_segment_margin_override: bool,
+}
+
+/// Sorted by start time, exact repeats of a cue removed.
+pub fn normalize_external_timeline(move cues: Vec<nuvio.subsync_load.SubtitleSyncCue>) -> Vec<nuvio.subsync_load.SubtitleSyncCue> {
+    if cues.len() < 2 { return cues }
+    let sorted = cues
+    sorted.sort_by_key { c => c.start_time_ms }
+    let normalized: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    let group_start: u64 = 0
+    let previous_start_ms = std.i64.MIN
+    for cue in sorted {
+        if cue.start_time_ms != previous_start_ms {
+            group_start = normalized.len()
+            previous_start_ms = cue.start_time_ms
+            normalized.push(nuvio.subsync_load.copy_cue(cue))
+        } else {
+            let duplicate = false
+            for i in group_start..normalized.len() {
+                if normalized[i].end_time_ms == cue.end_time_ms && normalized[i].text == cue.text { duplicate = true }
+            }
+            if !duplicate { normalized.push(nuvio.subsync_load.copy_cue(cue)) }
+        }
+    }
+    normalized
+}
+
+/// SDH and over-segmented references (1.5x the target's cues or more) relax the margin gate.
+pub fn should_relax_delay_only_margin(sdh_reference: bool, reference_size: i32, target_size: i32) -> bool {
+    sdh_reference || reference_size.to_i64() * 2 >= target_size.to_i64() * 3
+}
+
+pub fn prepare_unit_activity(cues: [nuvio.subsync_load.SubtitleSyncCue]) -> Option<PreparedActivity> {
+    if cues.len() < MIN_RETIME_CUES { return .None }
+    let .Some(coarse) = build_activity_timeline(cues, 1.0, ACTIVITY_COARSE_BIN_MS) else { return .None }
+    let .Some(fine) = build_activity_timeline(cues, 1.0, ACTIVITY_FINE_BIN_MS) else { return .None }
+    let starts: Vec<i64> = []
+    for c in cues {
+        starts.push(std.num.max(c.start_time_ms, 0))
+    }
+    starts.sort()
+    .Some(PreparedActivity { coarse, fine, starts })
+}
+
+pub fn prepare_delay_only_search_evidence(reference: PreparedActivity, target: PreparedActivity) -> Option<DelayOnlySearchEvidence> {
+    let offsets = coarse_offset_range(reference.coarse, target.coarse, ACTIVITY_MAX_OFFSET_MS)
+    let found = score_coarse_range(reference.coarse, target.coarse, offsets)
+    let .Some(best_index) = found.best_index else { return .None }
+    let seed = build_delay_only_search_seed(found.scores, offsets.first, best_index, found.scores[best_index])
+    // Fine refinement is deferred until find_delay_only_alignment_prepared needs it.
+    .Some(DelayOnlySearchEvidence { coarse_scores: std.mem.replace(mut found.scores, Vec.new()), first_offset_bins: offsets.first, seed })
+}
+
+pub struct DelayOnlyOptions {
+    pub allow_ambiguous_margin: bool = false
+    pub allow_stable_segment_margin_override: bool = false
+    pub max_abs_offset_ms: f64 = std.f64.INFINITY
+}
+
+pub fn find_delay_only_alignment_prepared(
+    reference_activity: PreparedActivity,
+    target_activity: PreparedActivity,
+    target_size: i32,
+    seed: Option<DelayOnlySearchSeed>,
+    options: DelayOnlyOptions,
+) -> Option<AutoSyncDelayOnlyAlignment> {
+    let coarse_seed = match seed {
+        .Some(s) => s,
+        .None => {
+            let .Some(evidence) = prepare_delay_only_search_evidence(reference_activity, target_activity) else { return .None }
+            evidence.seed
+        },
+    }
+    let coarse = coarse_seed.coarse
+    let max_abs = options.max_abs_offset_ms
+    let bounded = std.f64.is_finite(max_abs)
+    if bounded && std.f64.abs(coarse.intercept_ms.to_f64()) > max_abs + DELAY_ONLY_TIE_MAX_SPREAD_MS.to_f64() {
+        return .None
+    }
+    let margin = coarse_seed.margin
+    let margin_accepted = options.allow_ambiguous_margin || margin >= DELAY_ONLY_MIN_MARGIN
+    let can_use_override = options.allow_stable_segment_margin_override && !options.allow_ambiguous_margin && margin >= DELAY_ONLY_STABLE_OVERRIDE_MIN_MARGIN
+    if !margin_accepted && !can_use_override { return .None }
+
+    let best = match coarse_seed.fine {
+        .Some(f) => f,
+        .None => fine_activity_search(
+            reference_activity.fine,
+            target_activity.fine,
+            1.0,
+            coarse.intercept_ms,
+            TieRange { start_ms: coarse_seed.tie_start_ms, end_ms: coarse_seed.tie_end_ms },
+            reference_activity.starts,
+            target_activity.starts,
+        ) ?? coarse,
+    }
+    if best.score < DELAY_ONLY_MIN_SCORE { return .None }
+    if bounded && std.f64.abs(best.intercept_ms.to_f64()) > max_abs { return .None }
+
+    let global_offset_bins = round_to_long(best.intercept_ms.to_f64() / ACTIVITY_FINE_BIN_MS.to_f64())
+    let local_radius = DELAY_ONLY_SEGMENT_SEARCH_RADIUS_MS / ACTIVITY_FINE_BIN_MS
+    let max_delta_bins = DELAY_ONLY_MAX_SEGMENT_OFFSET_DELTA_MS / ACTIVITY_FINE_BIN_MS
+    let available: i32 = 0
+    let passed: i32 = 0
+    for segment in 0i64..3 {
+        if options.allow_ambiguous_margin {
+            let .Some(coverage) = score_or_coverage_activity_offset_segment(reference_activity.fine, target_activity.fine, global_offset_bins, segment, true) else {
+                continue
+            }
+            available += 1
+            if coverage >= DELAY_ONLY_MIN_SEGMENT_SCORE { passed += 1 }
+            continue
+        }
+        let segment_scores: Vec<f64> = Vec.filled((2 * local_radius + 1).to_u64(), std.f64.NAN)
+        let segment_best = std.f64.NEG_INFINITY
+        let delta = -local_radius
+        while delta <= local_radius {
+            if score_or_coverage_activity_offset_segment(reference_activity.fine, target_activity.fine, global_offset_bins + delta, segment, false) is .Some(score) {
+                segment_scores[(delta + local_radius).to_u64()] = score
+                if score > segment_best { segment_best = score }
+            }
+            delta += 1
+        }
+        if segment_best == std.f64.NEG_INFINITY { continue }
+        // Among delays that tie with this section's best, the one closest to the global delay decides.
+        let best_offset_bins = global_offset_bins
+        let closest = std.i64.MAX
+        delta = -local_radius
+        while delta <= local_radius {
+            let score = segment_scores[(delta + local_radius).to_u64()]
+            let distance = if delta < 0 { -delta } else { delta }
+            if !std.f64.is_nan(score) && score >= segment_best - DELAY_ONLY_TIE_SCORE_EPSILON && distance < closest {
+                closest = distance
+                best_offset_bins = global_offset_bins + delta
+            }
+            delta += 1
+        }
+        available += 1
+        let off = best_offset_bins - global_offset_bins
+        if segment_best >= DELAY_ONLY_MIN_SEGMENT_SCORE && off <= max_delta_bins && -off <= max_delta_bins {
+            passed += 1
+        }
+    }
+    let required: i32 = if target_size < SMALL_SAMPLE_CUE_LIMIT { 2 } else { 3 }
+    if available < required || passed < required { return .None }
+    .Some(AutoSyncDelayOnlyAlignment {
+        offset_ms: best.intercept_ms.to_f64(),
+        score: best.score,
+        margin,
+        segments_passed: passed,
+        stable_segment_margin_override: !margin_accepted && can_use_override,
+    })
+}

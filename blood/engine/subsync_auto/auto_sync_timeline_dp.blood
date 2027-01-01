@@ -1,0 +1,647 @@
+namespace nuvio.subsync_auto
+
+// The banded group-matching half of auto_sync_timeline_retime.rs (`retime_with_seed` and its helpers).
+
+const MIN_CUES: u64 = 4
+const BAND_RADIUS_CUES: i64 = 28
+const DP_MAX_GAP_BRIDGE_CUES: i64 = 250
+const SKIP_REFERENCE_COST: f64 = 1.35
+const SKIP_TARGET_COST: f64 = 1.85
+const GROUP_COMPLEXITY_COST: f64 = 0.10
+pub const START_END_TOLERANCE_MS: f64 = 1250.0
+const MIDPOINT_TOLERANCE_MS: f64 = 1500.0
+const DURATION_TOLERANCE_MS: f64 = 2000.0
+const INV_START_END_TOLERANCE_MS: f64 = 1.0 / START_END_TOLERANCE_MS
+const INV_MIDPOINT_TOLERANCE_MS: f64 = 1.0 / MIDPOINT_TOLERANCE_MS
+const INV_DURATION_TOLERANCE_MS: f64 = 1.0 / DURATION_TOLERANCE_MS
+const MAX_GROUP_COST: f64 = 8.0
+pub const MIN_TARGET_COVERAGE: f64 = 0.84
+pub const MIN_MATCHED_TARGET_CUES: i32 = 20
+pub const MAX_AVERAGE_GROUP_COST: f64 = 2.35
+pub const MAX_LONGEST_TARGET_SKIP_RUN: i32 = 12
+const LOCAL_SHIFT_RADIUS_GROUPS: u64 = 3
+const LOCAL_SHIFT_MAX_DEVIATION_MS: i64 = 250
+
+const DP_CODE_START: u8 = 1
+const DP_CODE_SKIP_REF: u8 = 2
+const DP_CODE_SKIP_TGT: u8 = 3
+const DP_CODE_GROUP_1_1: u8 = 4
+const DP_CODE_GROUP_1_2: u8 = 5
+const DP_CODE_GROUP_2_1: u8 = 6
+const DP_CODE_GROUP_1_3: u8 = 7
+const DP_CODE_GROUP_3_1: u8 = 8
+const DP_CODE_GROUP_2_2: u8 = 9
+
+pub fn transform_time_double(time_ms: i64, scale: f64, intercept_ms: f64) -> f64 { time_ms.to_f64() * scale + intercept_ms }
+
+pub fn transform_time(time_ms: i64, scale: f64, intercept_ms: f64) -> i64 {
+    std.num.max(round_to_long(transform_time_double(time_ms, scale, intercept_ms)), 0)
+}
+
+pub fn round3(value: f64) -> f64 { round_to_long(value * 1000.0).to_f64() / 1000.0 }
+
+pub fn longest_false_run(values: Vec<bool>) -> i32 {
+    let longest: i32 = 0
+    let current: i32 = 0
+    for value in values {
+        if value {
+            current = 0
+        } else {
+            current += 1
+            longest = std.num.max(longest, current)
+        }
+    }
+    longest
+}
+
+priv struct DpData {
+    reference_starts: Vec<f64>,
+    reference_ends: Vec<f64>,
+    estimated_end_prefix: Vec<i32>,
+    has_estimated_ends: bool,
+    /// Target times after the coarse transform.
+    target_starts: Vec<f64>,
+    target_ends: Vec<f64>,
+}
+
+priv struct DpRows {
+    starts: Vec<i64>,
+    ends: Vec<i64>,
+    offsets: Vec<u64>,
+}
+
+priv fn compute_dp_centers(reference: [nuvio.subsync_load.SubtitleSyncCue], target_starts: Vec<f64>, target_ends: Vec<f64>) -> Vec<i64> {
+    let ref_size = reference.len()
+    let tgt_size = target_starts.len()
+    let centers: Vec<i64> = Vec.filled(tgt_size + 1, 0i64)
+    let scan: u64 = 0
+    for target_index in 0..tgt_size {
+        let predicted_start = std.num.max(round_to_long(target_starts[target_index]), 0)
+        while scan < ref_size && reference[scan].start_time_ms < predicted_start { scan += 1 }
+        centers[target_index] = scan.to_i64()
+    }
+    let predicted_end = std.num.max(round_to_long(target_ends[tgt_size - 1]), 0)
+    let low: u64 = 0
+    let high = ref_size
+    while low < high {
+        let mid = low + (high - low) / 2
+        if reference[mid].start_time_ms < predicted_end { low = mid + 1 } else { high = mid }
+    }
+    centers[tgt_size] = low.to_i64()
+    centers
+}
+
+/// A cue group as the cost function sees it: end, duration, midpoint, end is estimated.
+@derive(Copy)
+priv struct GroupShape { end: f64, duration: f64, midpoint: f64, estimated: bool }
+
+priv fn compute_group_cost(start_error: f64, reference: GroupShape, target: GroupShape) -> f64 {
+    let end_error = std.f64.abs(reference.end - target.end) * INV_START_END_TOLERANCE_MS
+    let midpoint_error = std.f64.abs(reference.midpoint - target.midpoint) * INV_MIDPOINT_TOLERANCE_MS
+    let duration_error = std.f64.abs(reference.duration - target.duration) * INV_DURATION_TOLERANCE_MS
+    if reference.estimated {
+        start_error * 0.58 + end_error * 0.16 + midpoint_error * 0.16 + duration_error * 0.10
+    } else {
+        start_error * 0.34 + end_error * 0.34 + midpoint_error * 0.18 + duration_error * 0.14
+    }
+}
+
+/// Tries one group transition into `costs[at - row_start]`; true when it became the best.
+priv fn relax_cell(
+    mut costs: Vec<f64>,
+    mut codes: Vec<u8>,
+    cost: f64,
+    start_error: f64,
+    reference: GroupShape,
+    target: GroupShape,
+    row_start: i64,
+    row_offset: u64,
+    code: u8,
+    complexity_cost: f64,
+    at: i64,
+) -> bool {
+    let index = (at - row_start).to_u64()
+    let current_best = costs[index]
+    let min_start_term = start_error * (if reference.estimated { 0.58 } else { 0.34 })
+    if cost + min_start_term + complexity_cost + 0.000000001 >= current_best { return false }
+    let group = compute_group_cost(start_error, reference, target)
+    if group > MAX_GROUP_COST { return false }
+    let candidate = cost + group + complexity_cost
+    if candidate + 0.000000001 < current_best {
+        costs[index] = candidate
+        codes[row_offset + index] = code
+        return true
+    }
+    false
+}
+
+@derive(Copy)
+priv struct RowSpan { start: i64, end: i64, offset: u64 }
+
+priv fn row_span(rows: DpRows, has: bool, i: u64) -> RowSpan {
+    if has {
+        RowSpan { start: rows.starts[i], end: rows.ends[i], offset: rows.offsets[i] }
+    } else {
+        RowSpan { start: 0, end: -1, offset: 0 }
+    }
+}
+
+priv fn target_shape(data: DpData, has: bool, i: u64, tgt_start: f64) -> GroupShape {
+    if !has { return GroupShape { end: 0.0, duration: 1.0, midpoint: 0.0, estimated: false } }
+    let end = data.target_ends[i]
+    GroupShape { end, duration: std.f64.max(end - tgt_start, 1.0), midpoint: (tgt_start + end) * 0.5, estimated: false }
+}
+
+priv fn reference_shape(data: DpData, last: u64, after: i64, ref_start: f64, est_base: i32) -> GroupShape {
+    let end = data.reference_ends[last]
+    let estimated = data.has_estimated_ends && data.estimated_end_prefix[after.to_u64()] != est_base
+    GroupShape { end, duration: std.f64.max(end - ref_start, 1.0), midpoint: (ref_start + end) * 0.5, estimated }
+}
+
+/// The best final reference index, or `.None` when no path reaches the last row.
+priv fn fill_banded_dp(data: DpData, rows: DpRows, mut codes: Vec<u8>) -> Option<i64> {
+    let ref_size = data.reference_starts.len().to_i64()
+    let tgt_size = data.target_starts.len()
+    let band_width = (BAND_RADIUS_CUES * 2 + 1).to_u64()
+    let costs0: Vec<f64> = Vec.filled(row_alloc_width(rows, tgt_size, band_width, 0), std.f64.INFINITY)
+    let costs1: Vec<f64> = Vec.filled(row_alloc_width(rows, tgt_size, band_width, 1), std.f64.INFINITY)
+    let costs2: Vec<f64> = Vec.filled(row_alloc_width(rows, tgt_size, band_width, 2), std.f64.INFINITY)
+    let costs3: Vec<f64> = Vec.filled(row_alloc_width(rows, tgt_size, band_width, 3), std.f64.INFINITY)
+    let min_reach0: i64 = 0
+    let min_reach1 = std.i64.MAX
+    let min_reach2 = std.i64.MAX
+    let min_reach3 = std.i64.MAX
+    costs0[0] = 0.0
+    codes[0] = DP_CODE_START
+    for t in 0..tgt_size + 1 {
+        let cur_start = rows.starts[t]
+        let cur_end = rows.ends[t]
+        let cur_off = rows.offsets[t]
+        let r = min_reach0
+        if r <= cur_end {
+            let has_t1 = t < tgt_size
+            let has_t2 = t + 1 < tgt_size
+            let has_t3 = t + 2 < tgt_size
+            let s1 = row_span(rows, has_t1, t + 1)
+            let s2 = row_span(rows, has_t2, t + 2)
+            let s3 = row_span(rows, has_t3, t + 3)
+            let tgt_start: f64 = if has_t1 { data.target_starts[t] } else { 0.0 }
+            let tgt1 = target_shape(data, has_t1, t, tgt_start)
+            let tgt2 = target_shape(data, has_t2, t + 1, tgt_start)
+            let tgt3 = target_shape(data, has_t3, t + 2, tgt_start)
+            while r <= cur_end {
+                let cost = costs0[(r - cur_start).to_u64()]
+                if cost != std.f64.INFINITY {
+                    if r < cur_end {
+                        let next = (r + 1 - cur_start).to_u64()
+                        let cand = cost + SKIP_REFERENCE_COST
+                        if cand + 0.000000001 < costs0[next] {
+                            costs0[next] = cand
+                            codes[cur_off + next] = DP_CODE_SKIP_REF
+                        }
+                    }
+                    if has_t1 && r >= s1.start && r <= s1.end {
+                        let next = (r - s1.start).to_u64()
+                        let cand = cost + SKIP_TARGET_COST
+                        if cand + 0.000000001 < costs1[next] {
+                            costs1[next] = cand
+                            codes[s1.offset + next] = DP_CODE_SKIP_TGT
+                            if r < min_reach1 { min_reach1 = r }
+                        }
+                    }
+                    if has_t1 && r < ref_size {
+                        let ri = r.to_u64()
+                        let ref_start = data.reference_starts[ri]
+                        let start_error = std.f64.abs(ref_start - tgt_start) * INV_START_END_TOLERANCE_MS
+                        if start_error * 0.34 <= MAX_GROUP_COST {
+                            let est_base: i32 = if data.has_estimated_ends { data.estimated_end_prefix[ri] } else { 0 }
+                            let r1 = r + 1
+                            let in11 = r1 >= s1.start && r1 <= s1.end
+                            let in12 = has_t2 && r1 >= s2.start && r1 <= s2.end
+                            let in13 = has_t3 && r1 >= s3.start && r1 <= s3.end
+                            if in11 || in12 || in13 {
+                                let g = reference_shape(data, ri, r1, ref_start, est_base)
+                                if in11 && relax_cell(mut costs1, mut codes, cost, start_error, g, tgt1, s1.start, s1.offset, DP_CODE_GROUP_1_1, 0.0, r1) && r1 < min_reach1 {
+                                    min_reach1 = r1
+                                }
+                                if in12 && relax_cell(mut costs2, mut codes, cost, start_error, g, tgt2, s2.start, s2.offset, DP_CODE_GROUP_1_2, GROUP_COMPLEXITY_COST, r1) && r1 < min_reach2 {
+                                    min_reach2 = r1
+                                }
+                                if in13 && relax_cell(mut costs3, mut codes, cost, start_error, g, tgt3, s3.start, s3.offset, DP_CODE_GROUP_1_3, GROUP_COMPLEXITY_COST * 2.0, r1) && r1 < min_reach3 {
+                                    min_reach3 = r1
+                                }
+                            }
+                            let r2 = r + 2
+                            if r2 <= ref_size {
+                                let in21 = r2 >= s1.start && r2 <= s1.end
+                                let in22 = has_t2 && r2 >= s2.start && r2 <= s2.end
+                                if in21 || in22 {
+                                    let g = reference_shape(data, ri + 1, r2, ref_start, est_base)
+                                    if in21 && relax_cell(mut costs1, mut codes, cost, start_error, g, tgt1, s1.start, s1.offset, DP_CODE_GROUP_2_1, GROUP_COMPLEXITY_COST, r2) && r2 < min_reach1 {
+                                        min_reach1 = r2
+                                    }
+                                    if in22 && relax_cell(mut costs2, mut codes, cost, start_error, g, tgt2, s2.start, s2.offset, DP_CODE_GROUP_2_2, GROUP_COMPLEXITY_COST * 2.0, r2) && r2 < min_reach2 {
+                                        min_reach2 = r2
+                                    }
+                                }
+                            }
+                            let r3 = r + 3
+                            if r3 <= ref_size && r3 >= s1.start && r3 <= s1.end {
+                                let g = reference_shape(data, ri + 2, r3, ref_start, est_base)
+                                if relax_cell(mut costs1, mut codes, cost, start_error, g, tgt1, s1.start, s1.offset, DP_CODE_GROUP_3_1, GROUP_COMPLEXITY_COST * 2.0, r3) && r3 < min_reach1 {
+                                    min_reach1 = r3
+                                }
+                            }
+                        }
+                    }
+                }
+                r += 1
+            }
+        }
+        if t < tgt_size {
+            let next_width = row_alloc_width(rows, tgt_size, band_width, t + 4)
+            costs0 = std.mem.replace(mut costs1, Vec.new())
+            costs1 = std.mem.replace(mut costs2, Vec.new())
+            costs2 = std.mem.replace(mut costs3, Vec.filled(next_width, std.f64.INFINITY))
+            min_reach0 = min_reach1
+            min_reach1 = min_reach2
+            min_reach2 = min_reach3
+            min_reach3 = std.i64.MAX
+        }
+    }
+    let final_start = rows.starts[tgt_size]
+    let final_end = rows.ends[tgt_size]
+    let best_final_ref: Option<i64> = .None
+    let best_final_cost = std.f64.INFINITY
+    let ref_idx = final_start
+    while ref_idx <= final_end {
+        let cost = costs0[(ref_idx - final_start).to_u64()]
+        if cost < best_final_cost {
+            best_final_cost = cost
+            best_final_ref = .Some(ref_idx)
+        }
+        ref_idx += 1
+    }
+    best_final_ref
+}
+
+priv fn row_alloc_width(rows: DpRows, tgt_size: u64, band_width: u64, row: u64) -> u64 {
+    if row > tgt_size { return band_width }
+    std.num.max(band_width, std.num.max(rows.ends[row] - rows.starts[row] + 1, 0).to_u64())
+}
+
+priv struct BacktrackedGroups {
+    groups: Vec<AutoSyncCueGroup>,
+    group_cost_sum: f64,
+    one_to_one: i32,
+    one_to_two: i32,
+    two_to_one: i32,
+    one_to_three: i32,
+    three_to_one: i32,
+    two_to_two: i32,
+}
+
+priv fn backtrack_dp_groups(best_final_ref: i64, data: DpData, rows: DpRows, codes: Vec<u8>) -> Option<BacktrackedGroups> {
+    let tgt_size = data.target_starts.len().to_i64()
+    let out = BacktrackedGroups {
+        groups: [],
+        group_cost_sum: 0.0,
+        one_to_one: 0,
+        one_to_two: 0,
+        two_to_one: 0,
+        one_to_three: 0,
+        three_to_one: 0,
+        two_to_two: 0,
+    }
+    let bt_ref = best_final_ref
+    let bt_tgt = tgt_size
+    while bt_ref != 0 || bt_tgt != 0 {
+        if bt_tgt < 0 || bt_tgt > tgt_size { return .None }
+        let rs = rows.starts[bt_tgt.to_u64()]
+        let re = rows.ends[bt_tgt.to_u64()]
+        if bt_ref < rs || bt_ref > re { return .None }
+        let code = codes[rows.offsets[bt_tgt.to_u64()] + (bt_ref - rs).to_u64()]
+        if code == DP_CODE_SKIP_REF {
+            bt_ref -= 1
+        } else if code == DP_CODE_SKIP_TGT {
+            bt_tgt -= 1
+        } else {
+            let rc: i64 = 1
+            let tc: i64 = 1
+            if code == DP_CODE_GROUP_1_1 {
+                out.one_to_one += 1
+            } else if code == DP_CODE_GROUP_1_2 {
+                tc = 2
+                out.one_to_two += 1
+            } else if code == DP_CODE_GROUP_2_1 {
+                rc = 2
+                out.two_to_one += 1
+            } else if code == DP_CODE_GROUP_1_3 {
+                tc = 3
+                out.one_to_three += 1
+            } else if code == DP_CODE_GROUP_3_1 {
+                rc = 3
+                out.three_to_one += 1
+            } else if code == DP_CODE_GROUP_2_2 {
+                rc = 2
+                tc = 2
+                out.two_to_two += 1
+            } else {
+                return .None
+            }
+            let prev_r = bt_ref - rc
+            let prev_t = bt_tgt - tc
+            if prev_r < 0 || prev_t < 0 { return .None }
+            let gc = group_cost(data, prev_r.to_u64(), rc.to_u64(), prev_t.to_u64(), tc.to_u64())
+            out.group_cost_sum += gc
+            out.groups.push(AutoSyncCueGroup {
+                reference_start_index: prev_r.to_i32(),
+                reference_count: rc.to_i32(),
+                target_start_index: prev_t.to_i32(),
+                target_count: tc.to_i32(),
+                cost: gc,
+            })
+            bt_ref = prev_r
+            bt_tgt = prev_t
+        }
+    }
+    if out.groups.is_empty() { return .None }
+    let reversed: Vec<AutoSyncCueGroup> = []
+    let i = out.groups.len()
+    while i > 0 {
+        i -= 1
+        reversed.push(out.groups[i])
+    }
+    out.groups = reversed
+    .Some(out)
+}
+
+priv fn group_cost(data: DpData, ref_index: u64, ref_count: u64, tgt_index: u64, tgt_count: u64) -> f64 {
+    let reference_start = data.reference_starts[ref_index]
+    let reference_end = data.reference_ends[ref_index + ref_count - 1]
+    let target_start = data.target_starts[tgt_index]
+    let target_end = data.target_ends[tgt_index + tgt_count - 1]
+    let start_error = std.f64.abs(reference_start - target_start) * INV_START_END_TOLERANCE_MS
+    let estimated = data.has_estimated_ends && data.estimated_end_prefix[ref_index + ref_count] != data.estimated_end_prefix[ref_index]
+    compute_group_cost(
+        start_error,
+        GroupShape { end: reference_end, duration: std.f64.max(reference_end - reference_start, 1.0), midpoint: (reference_start + reference_end) * 0.5, estimated },
+        GroupShape { end: target_end, duration: std.f64.max(target_end - target_start, 1.0), midpoint: (target_start + target_end) * 0.5, estimated: false },
+    )
+}
+
+/// Matches the groups of `target` (moved by the seed transform) onto `reference`.
+pub fn retime_with_seed(
+    reference: [nuvio.subsync_load.SubtitleSyncCue],
+    target: [nuvio.subsync_load.SubtitleSyncCue],
+    coarse_scale: f64,
+    coarse_intercept_ms: f64,
+    reference_estimated_end_starts_ms: Set<i64>,
+    skip_cue_materialization: bool,
+) -> Option<AutoSyncTimelineRetimeResult> {
+    let ref_size = reference.len()
+    let tgt_size = target.len()
+    if ref_size < MIN_CUES || tgt_size < MIN_CUES { return .None }
+    if !std.f64.is_finite(coarse_scale) || coarse_scale < 0.85 || coarse_scale > 1.15 { return .None }
+    if !std.f64.is_finite(coarse_intercept_ms) { return .None }
+
+    let has_estimated_ends = reference_estimated_end_starts_ms.len() > 0
+    let data = DpData {
+        reference_starts: [],
+        reference_ends: [],
+        estimated_end_prefix: [],
+        has_estimated_ends,
+        target_starts: [],
+        target_ends: [],
+    }
+    if has_estimated_ends { data.estimated_end_prefix.push(0) }
+    for cue in reference {
+        data.reference_starts.push(cue.start_time_ms.to_f64())
+        data.reference_ends.push(cue.end_time_ms.to_f64())
+        if has_estimated_ends {
+            let hit: i32 = if reference_estimated_end_starts_ms.contains(cue.start_time_ms) { 1 } else { 0 }
+            let last = data.estimated_end_prefix[data.estimated_end_prefix.len() - 1]
+            data.estimated_end_prefix.push(last + hit)
+        }
+    }
+    for cue in target {
+        data.target_starts.push(transform_time_double(cue.start_time_ms, coarse_scale, coarse_intercept_ms))
+        data.target_ends.push(transform_time_double(cue.end_time_ms, coarse_scale, coarse_intercept_ms))
+    }
+
+    let centers = compute_dp_centers(reference, data.target_starts, data.target_ends)
+    let rows = DpRows { starts: [], ends: [], offsets: [] }
+    let total_cells: u64 = 0
+    for t in 0..tgt_size + 1 {
+        let start: i64 = if t == 0 { 0 } else { std.num.max(centers[t] - BAND_RADIUS_CUES, 0) }
+        let end = std.num.min(ref_size.to_i64(), centers[t] + BAND_RADIUS_CUES)
+        // Bridge unsubtitled reference blocks without disconnecting the banded DP.
+        if t > 0 {
+            let jump = centers[t] - centers[t - 1]
+            if jump > BAND_RADIUS_CUES && jump <= DP_MAX_GAP_BRIDGE_CUES {
+                start = std.num.min(start, std.num.max(centers[t - 1] - BAND_RADIUS_CUES, 0))
+            }
+        }
+        rows.starts.push(start)
+        rows.ends.push(end)
+        rows.offsets.push(total_cells)
+        total_cells += std.num.max(end - start + 1, 0).to_u64()
+    }
+
+    let codes: Vec<u8> = Vec.filled(total_cells, 0u8)
+    let .Some(best_final_ref) = fill_banded_dp(data, rows, mut codes) else { return .None }
+    let .Some(backtracked) = backtrack_dp_groups(best_final_ref, data, rows, codes) else { return .None }
+    .Some(build_retime_result_from_groups(reference, target, data, backtracked, skip_cue_materialization))
+}
+
+pub fn build_uniform_delay_cues(target: [nuvio.subsync_load.SubtitleSyncCue], offset_ms: i64) -> Vec<AutoSyncRetimedCue> {
+    let out: Vec<AutoSyncRetimedCue> = []
+    for cue in target {
+        let start = std.num.max(cue.start_time_ms + offset_ms, 0)
+        out.push(AutoSyncRetimedCue {
+            original_start_time_ms: cue.start_time_ms,
+            original_end_time_ms: cue.end_time_ms,
+            start_time_ms: start,
+            end_time_ms: std.num.max(cue.end_time_ms + offset_ms, start + 1),
+        })
+    }
+    out
+}
+
+/// Each group moves toward its reference start as one unit; cues stay ordered.
+priv fn materialize_cues(reference: [nuvio.subsync_load.SubtitleSyncCue], target: [nuvio.subsync_load.SubtitleSyncCue], data: DpData, groups: Vec<AutoSyncCueGroup>) -> Vec<AutoSyncRetimedCue> {
+    let out: Vec<AutoSyncRetimedCue> = []
+    for index in 0..target.len() {
+        let start = std.num.max(round_to_long(data.target_starts[index]), 0)
+        out.push(AutoSyncRetimedCue {
+            original_start_time_ms: target[index].start_time_ms,
+            original_end_time_ms: target[index].end_time_ms,
+            start_time_ms: start,
+            end_time_ms: std.num.max(round_to_long(data.target_ends[index]), start + 1),
+        })
+    }
+    // Target ranges of groups are disjoint, so every shift can be read before any is applied.
+    let raw_shifts: Vec<i64> = []
+    for g in groups {
+        raw_shifts.push(reference[g.reference_start_index.to_u64()].start_time_ms - out[g.target_start_index.to_u64()].start_time_ms)
+    }
+    let group_shifts = reject_local_shift_outliers(raw_shifts)
+    for i in 0..groups.len() {
+        transplant_group_timing(groups[i], mut out, group_shifts[i])
+    }
+    // Keep output monotonic even when malformed source cues overlap backwards.
+    let previous_start = std.i64.MIN
+    for index in 0..out.len() {
+        let cue = out[index]
+        let start = std.num.max(cue.start_time_ms, previous_start)
+        cue.end_time_ms = std.num.max(cue.end_time_ms, start + 1)
+        cue.start_time_ms = start
+        out[index] = cue
+        previous_start = start
+    }
+    // Preserve pre-existing overlaps, but never create new overlaps between sequential cues.
+    let index: u64 = 0
+    while index + 1 < out.len() {
+        if target[index].end_time_ms <= target[index + 1].start_time_ms {
+            let next_start = out[index + 1].start_time_ms
+            let cue = out[index]
+            if cue.end_time_ms > next_start && next_start > cue.start_time_ms {
+                cue.end_time_ms = next_start
+                out[index] = cue
+            }
+        }
+        index += 1
+    }
+    out
+}
+
+priv fn build_retime_result_from_groups(
+    reference: [nuvio.subsync_load.SubtitleSyncCue],
+    target: [nuvio.subsync_load.SubtitleSyncCue],
+    data: DpData,
+    move backtracked: BacktrackedGroups,
+    skip_cue_materialization: bool,
+) -> AutoSyncTimelineRetimeResult {
+    let ref_size = reference.len()
+    let tgt_size = target.len()
+    let matched_target: Vec<bool> = Vec.filled(tgt_size, false)
+    let matched_target_count: i32 = 0
+    let matched_reference_count: i32 = 0
+    for group in backtracked.groups {
+        matched_reference_count += group.reference_count
+        for index in group.target_start_index..group.target_start_index + group.target_count {
+            if !matched_target[index.to_u64()] {
+                matched_target[index.to_u64()] = true
+                matched_target_count += 1
+            }
+        }
+    }
+    let retimed: Vec<AutoSyncRetimedCue> = []
+    if !skip_cue_materialization {
+        retimed = materialize_cues(reference, target, data, backtracked.groups)
+    }
+
+    let target_coverage = matched_target_count.to_f64() / tgt_size.to_f64()
+    let reference_coverage = matched_reference_count.to_f64() / ref_size.to_f64()
+    let skipped_target = tgt_size.to_i32() - matched_target_count
+    let longest_run = longest_false_run(matched_target)
+    let average_group_cost = backtracked.group_cost_sum / backtracked.groups.len().to_f64()
+
+    // Offset each matched group still needs after the seed transform.
+    let residuals: Vec<f64> = []
+    for g in backtracked.groups {
+        residuals.push(std.f64.abs(data.reference_starts[g.reference_start_index.to_u64()] - data.target_starts[g.target_start_index.to_u64()]))
+    }
+    std.slice.sort_f64(mut residuals.items.slice_mut(0, residuals.len()))
+    let median_residual = residuals[residuals.len() / 2]
+
+    let min_matched_target = std.num.min(MIN_MATCHED_TARGET_CUES, tgt_size.to_i32())
+    let reasons: Vec<str> = []
+    if matched_target_count < min_matched_target {
+        reasons.push("matchedTarget=$matched_target_count<$min_matched_target")
+    }
+    if target_coverage < MIN_TARGET_COVERAGE {
+        reasons.push("targetCoverage=${debug_f64(round3(target_coverage))}<${debug_f64(MIN_TARGET_COVERAGE)}")
+    }
+    if average_group_cost > MAX_AVERAGE_GROUP_COST {
+        reasons.push("avgGroupCost=${debug_f64(round3(average_group_cost))}>${debug_f64(MAX_AVERAGE_GROUP_COST)}")
+    }
+    if longest_run > MAX_LONGEST_TARGET_SKIP_RUN {
+        reasons.push("targetSkipRun=$longest_run>$MAX_LONGEST_TARGET_SKIP_RUN")
+    }
+    let confident = reasons.is_empty()
+    let reject_reason: Option<str> = .None
+    if !confident { reject_reason = .Some(std.text.join(reasons, ",")) }
+
+    AutoSyncTimelineRetimeResult {
+        cues: retimed,
+        groups: std.mem.replace(mut backtracked.groups, Vec.new()),
+        target_coverage,
+        reference_coverage,
+        skipped_target_cues: skipped_target,
+        longest_target_skip_run: longest_run,
+        average_group_cost,
+        one_to_one_groups: backtracked.one_to_one,
+        one_to_two_groups: backtracked.one_to_two,
+        two_to_one_groups: backtracked.two_to_one,
+        one_to_three_groups: backtracked.one_to_three,
+        three_to_one_groups: backtracked.three_to_one,
+        two_to_two_groups: backtracked.two_to_two,
+        confident,
+        alignment_source: "provided",
+        alignment_scale: 1.0,
+        alignment_intercept_ms: 0.0,
+        activity_margin: 0.0,
+        simple_group_ratio: 0.0,
+        median_group_residual_ms: median_residual,
+        reject_reason,
+    }
+}
+
+/// Rust `{:?}` of an f64 (always with a decimal point; `inf` and `NaN` as they are).
+pub fn debug_f64(value: f64) -> str {
+    let text = "$value"
+    if text.contains(".") || text.contains("e") || text.contains("inf") || text.contains("NaN") { return text }
+    text.push(".0")
+    text
+}
+
+/// Replaces each group shift too far from the median of its neighbours with that median.
+priv fn reject_local_shift_outliers(shifts: Vec<i64>) -> Vec<i64> {
+    let window_size = LOCAL_SHIFT_RADIUS_GROUPS * 2 + 1
+    let out: Vec<i64> = []
+    for index in 0..shifts.len() {
+        if shifts.len() < window_size {
+            out.push(shifts[index])
+            continue
+        }
+        let from = if index >= LOCAL_SHIFT_RADIUS_GROUPS { index - LOCAL_SHIFT_RADIUS_GROUPS } else { 0 }
+        let to = std.num.min(shifts.len() - 1, index + LOCAL_SHIFT_RADIUS_GROUPS)
+        let window: Vec<i64> = []
+        for i in from..to + 1 {
+            window.push(shifts[i])
+        }
+        window.sort()
+        let median = window[window.len() / 2]
+        let diff = shifts[index] - median
+        if diff <= LOCAL_SHIFT_MAX_DEVIATION_MS && -diff <= LOCAL_SHIFT_MAX_DEVIATION_MS {
+            out.push(shifts[index])
+        } else {
+            out.push(median)
+        }
+    }
+    out
+}
+
+priv fn transplant_group_timing(group: AutoSyncCueGroup, mut output: Vec<AutoSyncRetimedCue>, group_shift_ms: i64) {
+    let start = group.target_start_index.to_u64()
+    let stop = std.num.min(start + group.target_count.to_u64(), output.len())
+    // Move the matched group as one unit toward its reference start, keeping each cue's duration.
+    for i in start..stop {
+        let cue = output[i]
+        let duration_ms = std.num.max(cue.end_time_ms - cue.start_time_ms, 1)
+        cue.start_time_ms = std.num.max(cue.start_time_ms + group_shift_ms, 0)
+        cue.end_time_ms = cue.start_time_ms + duration_ms
+        output[i] = cue
+    }
+}

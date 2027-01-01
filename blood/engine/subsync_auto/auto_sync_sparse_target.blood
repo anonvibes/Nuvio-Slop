@@ -1,0 +1,322 @@
+namespace nuvio.subsync_auto
+
+// The sparse-target fallback of auto_sync_timeline_retime.rs: a few cues (forced tracks) aligned
+// directly against a much denser full-dialogue embedded reference.
+
+const SPARSE_TARGET_MIN_CUES: u64 = 8
+const SPARSE_TARGET_SMALL_LIMIT: u64 = 15
+const SPARSE_TARGET_MIN_REF_RATIO: u64 = 3
+const SPARSE_TARGET_BIN_MS: i64 = 250
+const SPARSE_TARGET_MATCH_TOLERANCE_MS: i64 = 450
+const SPARSE_TARGET_MIN_MATCH_RATIO: f64 = 0.78
+const SPARSE_TARGET_SMALL_MIN_MATCH_RATIO: f64 = 0.88
+const SPARSE_TARGET_MIN_ACTIVITY_COVERAGE: f64 = 0.68
+const SPARSE_TARGET_SMALL_MIN_ACTIVITY_COVERAGE: f64 = 0.76
+const SPARSE_TARGET_MIN_MARGIN: f64 = 0.15
+const SPARSE_TARGET_SMALL_MIN_MARGIN: f64 = 0.20
+const SPARSE_TARGET_DISTINCT_OFFSET_MS: i64 = 3000
+const SPARSE_TARGET_MAX_MEDIAN_RESIDUAL_MS: f64 = 220.0
+const SPARSE_TARGET_SMALL_MAX_MEDIAN_RESIDUAL_MS: f64 = 160.0
+const SPARSE_TARGET_SEGMENT_MIN_MATCH_RATIO: f64 = 0.65
+const SPARSE_TARGET_SEGMENT_MAX_OFFSET_DELTA_MS: f64 = 400.0
+const SPARSE_MAX_CUE_DURATION_MS: i64 = 20000
+pub const ACTIVITY_WIDE_MAX_OFFSET_MS: i64 = 600000
+const SPARSE_PEAKS: u64 = 8
+
+pub fn sparse_target_scales() -> Vec<f64> {
+    [1.0, 25.0 / 23.976, 23.976 / 25.0, 25.0 / 24.0, 24.0 / 25.0, 24.0 / 23.976, 23.976 / 24.0]
+}
+
+pub fn can_try_sparse_target(reference: [nuvio.subsync_load.SubtitleSyncCue], target: [nuvio.subsync_load.SubtitleSyncCue]) -> bool {
+    target.len() >= SPARSE_TARGET_MIN_CUES && reference.len() >= target.len() * SPARSE_TARGET_MIN_REF_RATIO
+}
+
+@derive(Copy)
+priv struct SparsePeakCandidate {
+    scale: f64,
+    offset_ms: f64,
+    score: f64,
+    match_ratio: f64,
+    activity_coverage: f64,
+    matched_count: u64,
+    median_abs_residual_ms: f64,
+    segments_passed: i32,
+    longest_skip_run: i32,
+}
+
+pub fn find_sparse_target_alignment(
+    reference: [nuvio.subsync_load.SubtitleSyncCue],
+    target: [nuvio.subsync_load.SubtitleSyncCue],
+    reference_activity: PreparedActivity,
+) -> Option<AutoSyncTimelineRetimeResult> {
+    if search_sparse_target(reference, target, reference_activity.starts, ACTIVITY_MAX_OFFSET_MS) is .Some(found) {
+        return .Some(move found)
+    }
+    let ref_span_ms = std.num.max(reference[reference.len() - 1].start_time_ms - reference[0].start_time_ms, 0)
+    if ref_span_ms < ACTIVITY_WIDE_MAX_OFFSET_MS { return .None }
+    search_sparse_target(reference, target, reference_activity.starts, ACTIVITY_WIDE_MAX_OFFSET_MS)
+}
+
+/// First index below `size` whose value is not below `target`.
+priv fn lower_bound_long(values: Vec<i64>, size: u64, target: i64) -> u64 {
+    let low: u64 = 0
+    let high = size
+    while low < high {
+        let mid = low + (high - low) / 2
+        if values[mid] < target { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+/// The middle of a non-empty list (sorts it).
+pub fn median_of_f64(mut values: Vec<f64>) -> f64 {
+    std.slice.sort_f64(mut values.items.slice_mut(0, values.len()))
+    let count = values.len()
+    if count % 2 == 1 { values[count / 2] } else { (values[count / 2 - 1] + values[count / 2]) * 0.5 }
+}
+
+priv fn search_sparse_target(
+    reference: [nuvio.subsync_load.SubtitleSyncCue],
+    target: [nuvio.subsync_load.SubtitleSyncCue],
+    ref_starts: Vec<i64>,
+    max_offset_ms: i64,
+) -> Option<AutoSyncTimelineRetimeResult> {
+    let ref_size = std.num.min(ref_starts.len(), reference.len())
+    let tgt_size = target.len()
+    let bin_ms = SPARSE_TARGET_BIN_MS
+    let half_bins = max_offset_ms / bin_ms
+    let bin_count = (half_bins * 2 + 1).to_u64()
+    let distinct_bins = ((SPARSE_TARGET_DISTINCT_OFFSET_MS + bin_ms - 1) / bin_ms).to_u64()
+    let votes: Vec<i32> = Vec.filled(bin_count, 0i32)
+    let scaled_starts: Vec<i64> = Vec.filled(tgt_size, 0i64)
+    let candidates: Vec<SparsePeakCandidate> = []
+
+    for scale in sparse_target_scales() {
+        for b in 0..bin_count { votes[b] = 0 }
+        for t in 0..tgt_size {
+            let ts = if scale == 1.0 { target[t].start_time_ms } else { round_to_long(target[t].start_time_ms.to_f64() * scale) }
+            scaled_starts[t] = ts
+            let r = lower_bound_long(ref_starts, ref_size, ts - max_offset_ms)
+            let last_bin = bin_count
+            while r < ref_size && ref_starts[r] <= ts + max_offset_ms {
+                let bin = std.num.clamp((ref_starts[r] - ts + max_offset_ms) / bin_ms, 0, bin_count.to_i64() - 1).to_u64()
+                if bin != last_bin {
+                    votes[bin] = votes[bin] + 1
+                    last_bin = bin
+                }
+                r += 1
+            }
+        }
+        let peak_bins: Vec<u64> = []
+        while peak_bins.len() < SPARSE_PEAKS {
+            let best_bin = bin_count
+            let best_sum: i32 = 3
+            for b in 0..bin_count {
+                let left: i32 = if b > 0 { votes[b - 1] } else { 0 }
+                let right: i32 = if b + 1 < bin_count { votes[b + 1] } else { 0 }
+                let sum = votes[b] + left + right
+                if sum <= best_sum { continue }
+                let near = false
+                for p in peak_bins {
+                    let distance = if b > p { b - p } else { p - b }
+                    if distance < distinct_bins { near = true }
+                }
+                if !near {
+                    best_sum = sum
+                    best_bin = b
+                }
+            }
+            if best_bin == bin_count { break }
+            peak_bins.push(best_bin)
+        }
+        for peak in peak_bins {
+            if evaluate_sparse_peak(reference, target, ref_starts, ref_size, scaled_starts, scale, (peak.to_i64() - half_bins) * bin_ms) is .Some(c) {
+                candidates.push(c)
+            }
+        }
+    }
+
+    // The first highest score wins (Kotlin maxByOrNull).
+    if candidates.is_empty() { return .None }
+    let best_index: u64 = 0
+    for i in 0..candidates.len() {
+        if candidates[i].score > candidates[best_index].score { best_index = i }
+    }
+    let best = candidates[best_index]
+    let target_end: i64 = 0
+    for c in target { target_end = std.num.max(target_end, c.end_time_ms) }
+    let target_end_ms = target_end.to_f64()
+    let best_end_pos = target_end_ms * best.scale + best.offset_ms
+    let second_score: f64 = 0.0
+    for i in 0..candidates.len() {
+        if i == best_index { continue }
+        let other = candidates[i]
+        let diff = std.f64.max(
+            std.f64.abs(best.offset_ms - other.offset_ms),
+            std.f64.abs(best_end_pos - (target_end_ms * other.scale + other.offset_ms)),
+        )
+        if diff >= SPARSE_TARGET_DISTINCT_OFFSET_MS.to_f64() && other.score > second_score { second_score = other.score }
+    }
+    let margin = best.score - second_score
+    let is_small = tgt_size < SPARSE_TARGET_SMALL_LIMIT
+    let required_segments: i32 = if tgt_size < 12 { 2 } else { 3 }
+    if best.matched_count < SPARSE_TARGET_MIN_CUES
+        || best.match_ratio < (if is_small { SPARSE_TARGET_SMALL_MIN_MATCH_RATIO } else { SPARSE_TARGET_MIN_MATCH_RATIO })
+        || best.activity_coverage < (if is_small { SPARSE_TARGET_SMALL_MIN_ACTIVITY_COVERAGE } else { SPARSE_TARGET_MIN_ACTIVITY_COVERAGE })
+        || margin < (if is_small { SPARSE_TARGET_SMALL_MIN_MARGIN } else { SPARSE_TARGET_MIN_MARGIN })
+        || best.median_abs_residual_ms > (if is_small { SPARSE_TARGET_SMALL_MAX_MEDIAN_RESIDUAL_MS } else { SPARSE_TARGET_MAX_MEDIAN_RESIDUAL_MS })
+        || best.segments_passed < required_segments {
+        return .None
+    }
+
+    let retimed: Vec<AutoSyncRetimedCue> = []
+    if best.scale == 1.0 {
+        retimed = build_uniform_delay_cues(target, round_to_long(best.offset_ms))
+    } else {
+        for cue in target {
+            let start = transform_time(cue.start_time_ms, best.scale, best.offset_ms)
+            retimed.push(AutoSyncRetimedCue {
+                original_start_time_ms: cue.start_time_ms,
+                original_end_time_ms: cue.end_time_ms,
+                start_time_ms: start,
+                end_time_ms: std.num.max(transform_time(cue.end_time_ms, best.scale, best.offset_ms), start + 1),
+            })
+        }
+    }
+    let matched = best.matched_count.to_i32()
+    let source: str = if best.scale == 1.0 { "sparse-target-delay" } else { "sparse-target-affine" }
+    .Some(AutoSyncTimelineRetimeResult {
+        cues: retimed,
+        target_coverage: best.match_ratio,
+        reference_coverage: best.matched_count.to_f64() / ref_size.to_f64(),
+        skipped_target_cues: tgt_size.to_i32() - matched,
+        longest_target_skip_run: best.longest_skip_run,
+        average_group_cost: best.median_abs_residual_ms / START_END_TOLERANCE_MS,
+        one_to_one_groups: matched,
+        confident: true,
+        alignment_source: source,
+        alignment_scale: best.scale,
+        alignment_intercept_ms: best.offset_ms,
+        activity_margin: margin,
+        simple_group_ratio: 1.0,
+        median_group_residual_ms: best.median_abs_residual_ms,
+    })
+}
+
+priv fn nearest_ref_index(ref_starts: Vec<i64>, size: u64, expected: i64, min_exclusive: i64, max_dist: i64) -> Option<u64> {
+    let ins = lower_bound_long(ref_starts, size, expected)
+    let best: Option<u64> = .None
+    let best_dist = max_dist + 1
+    if ins < size && ins.to_i64() > min_exclusive {
+        let d = ref_starts[ins] - expected
+        let distance = if d < 0 { -d } else { d }
+        if distance < best_dist {
+            best_dist = distance
+            best = .Some(ins)
+        }
+    }
+    if ins > 0 && ins.to_i64() - 1 > min_exclusive {
+        let d = ref_starts[ins - 1] - expected
+        let distance = if d < 0 { -d } else { d }
+        if distance < best_dist { best = .Some(ins - 1) }
+    }
+    best
+}
+
+priv fn evaluate_sparse_peak(
+    reference: [nuvio.subsync_load.SubtitleSyncCue],
+    target: [nuvio.subsync_load.SubtitleSyncCue],
+    ref_starts: Vec<i64>,
+    ref_size: u64,
+    scaled_starts: Vec<i64>,
+    scale: f64,
+    approx_offset_ms: i64,
+) -> Option<SparsePeakCandidate> {
+    let tgt_size = scaled_starts.len()
+    let coarse_diffs: Vec<f64> = []
+    for start in scaled_starts {
+        if nearest_ref_index(ref_starts, ref_size, start + approx_offset_ms, -1, 1000) is .Some(idx) {
+            coarse_diffs.push((ref_starts[idx] - start).to_f64())
+        }
+    }
+    if coarse_diffs.len() < 4 { return .None }
+    let refined_offset_ms = median_of_f64(mut coarse_diffs)
+    let rounded_offset_ms = round_to_long(refined_offset_ms)
+
+    let matched: Vec<bool> = Vec.filled(tgt_size, false)
+    let abs_residuals: Vec<f64> = []
+    let signed_offsets: Vec<f64> = Vec.filled(tgt_size, 0.0)
+    let last_ref_idx: i64 = -1
+    for t in 0..tgt_size {
+        if nearest_ref_index(ref_starts, ref_size, scaled_starts[t] + rounded_offset_ms, last_ref_idx, SPARSE_TARGET_MATCH_TOLERANCE_MS) is .Some(idx) {
+            last_ref_idx = idx.to_i64()
+            matched[t] = true
+            let signed = (ref_starts[idx] - scaled_starts[t]).to_f64()
+            signed_offsets[t] = signed
+            abs_residuals.push(std.f64.abs(signed - refined_offset_ms))
+        }
+    }
+    let matched_count = abs_residuals.len()
+    if matched_count == 0 { return .None }
+    let median_abs_residual = median_of_f64(mut abs_residuals)
+
+    let total_dur: i64 = 0
+    let overlapped_dur: i64 = 0
+    for t in 0..tgt_size {
+        let ts = scaled_starts[t] + rounded_offset_ms
+        let te_raw = if scale == 1.0 {
+            target[t].end_time_ms + rounded_offset_ms
+        } else {
+            round_to_long(target[t].end_time_ms.to_f64() * scale) + rounded_offset_ms
+        }
+        let te = std.num.min(std.num.max(te_raw, ts + 1), ts + SPARSE_MAX_CUE_DURATION_MS)
+        total_dur += te - ts
+        let r = lower_bound_long(ref_starts, ref_size, ts - SPARSE_MAX_CUE_DURATION_MS)
+        let covered_until = ts
+        while r < ref_size && ref_starts[r] < te {
+            let r_start = reference[r].start_time_ms
+            let r_end = std.num.min(std.num.max(reference[r].end_time_ms, r_start + 1), r_start + SPARSE_MAX_CUE_DURATION_MS)
+            if r_end > covered_until {
+                let seg_start = std.num.max(covered_until, r_start)
+                let seg_end = std.num.min(te, r_end)
+                if seg_end > seg_start {
+                    overlapped_dur += seg_end - seg_start
+                    covered_until = seg_end
+                    if covered_until >= te { break }
+                }
+            }
+            r += 1
+        }
+    }
+    let coverage: f64 = if total_dur <= 0 { 0.0 } else { overlapped_dur.to_f64() / total_dur.to_f64() }
+
+    let segment_count: u64 = if tgt_size < 12 { 2 } else { 3 }
+    let segments_passed: i32 = 0
+    for seg in 0..segment_count {
+        let from = seg * tgt_size / segment_count
+        let to = if seg == segment_count - 1 { tgt_size } else { (seg + 1) * tgt_size / segment_count }
+        let offsets: Vec<f64> = []
+        for i in from..to {
+            if matched[i] { offsets.push(signed_offsets[i]) }
+        }
+        let seg_matched = offsets.len()
+        if seg_matched >= 2 && seg_matched.to_f64() / std.num.max(to - from, 1).to_f64() >= SPARSE_TARGET_SEGMENT_MIN_MATCH_RATIO {
+            std.slice.sort_f64(mut offsets.items.slice_mut(0, seg_matched))
+            if std.f64.abs(offsets[seg_matched / 2] - refined_offset_ms) <= SPARSE_TARGET_SEGMENT_MAX_OFFSET_DELTA_MS {
+                segments_passed += 1
+            }
+        }
+    }
+    let match_ratio = matched_count.to_f64() / tgt_size.to_f64()
+    .Some(SparsePeakCandidate {
+        scale,
+        offset_ms: refined_offset_ms,
+        score: match_ratio * 0.65 + coverage * 0.35,
+        match_ratio,
+        activity_coverage: coverage,
+        matched_count,
+        median_abs_residual_ms: median_abs_residual,
+        segments_passed,
+        longest_skip_run: longest_false_run(matched),
+    })
+}

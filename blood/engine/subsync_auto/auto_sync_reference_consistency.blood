@@ -1,0 +1,93 @@
+namespace nuvio.subsync_auto
+
+// Kotlin `AutoSyncReferenceConsistency.kt` (stateless).
+
+pub const MAX_CHECKED_REFERENCES: u64 = 8
+const MAX_CHECKED_SOURCES: u64 = 6
+const SAME_SOURCE_MIN_OVERLAP: f64 = 0.90
+const MAX_AGREEING_OFFSET_MS: f64 = 1000.0
+
+pub struct SyncReference {
+    pub key: str,
+    pub activity: PreparedActivity,
+    pub cue_count: i32,
+}
+
+/// Keys of references to drop. Empty when there are fewer than three independent sources.
+pub fn find_reference_outliers(references: Vec<SyncReference>) -> Set<str> {
+    // Each source lists the indexes of its references.
+    let sources: Vec<Vec<u64>> = []
+    for i in 0..std.num.min(references.len(), MAX_CHECKED_REFERENCES) {
+        let same: Option<u64> = .None
+        for s in 0..sources.len() {
+            if is_same_source(references[sources[s][0]].activity, references[i].activity) {
+                same = .Some(s)
+                break
+            }
+        }
+        match same {
+            .Some(s) => { sources[s].push(i) },
+            .None => {
+                let fresh: Vec<u64> = [i]
+                sources.push(move fresh)
+            },
+        }
+    }
+    let out: Set<str> = Set.new()
+    let n = std.num.min(sources.len(), MAX_CHECKED_SOURCES)
+    if n < 3 { return out }
+    let agrees: Vec<bool> = Vec.filled(n * n, false)
+    let has_agreement: Vec<bool> = Vec.filled(n, false)
+    for first in 0..n {
+        for second in first + 1..n {
+            if has_agreement[first] && has_agreement[second] { continue }
+            if agree_at_near_zero_delay(references[sources[first][0]], references[sources[second][0]]) {
+                agrees[first * n + second] = true
+                agrees[second * n + first] = true
+                has_agreement[first] = true
+                has_agreement[second] = true
+            }
+        }
+    }
+    for candidate in 0..n {
+        if has_agreement[candidate] { continue }
+        let others_confirm_each_other = false
+        for first in 0..n {
+            for second in 0..n {
+                if first != candidate && second != candidate && second != first && agrees[first * n + second] {
+                    others_confirm_each_other = true
+                }
+            }
+        }
+        if others_confirm_each_other {
+            for i in sources[candidate] {
+                out.insert(references[i].key.clone())
+            }
+        }
+    }
+    out
+}
+
+/// Near-identical timing (e.g. CHS / CHT / bilingual variants of one source).
+pub fn is_same_source(first: PreparedActivity, second: PreparedActivity) -> bool {
+    fine_activity_overlap(first, second) >= SAME_SOURCE_MIN_OVERLAP
+}
+
+priv fn agree_at_near_zero_delay(reference: SyncReference, target: SyncReference) -> bool {
+    let options = DelayOnlyOptions { max_abs_offset_ms: MAX_AGREEING_OFFSET_MS }
+    find_delay_only_alignment_prepared(reference.activity, target.activity, target.cue_count, .None, options).is_some()
+}
+
+/// Jaccard overlap of the 100 ms activity bins at zero offset.
+priv fn fine_activity_overlap(first: PreparedActivity, second: PreparedActivity) -> f64 {
+    let words = std.num.max(first.fine.packed.len(), second.fine.packed.len())
+    let intersection: u64 = 0
+    let total: u64 = 0
+    for word in 0..words {
+        let left: u64 = if word < first.fine.packed.len() { first.fine.packed[word] } else { 0 }
+        let right: u64 = if word < second.fine.packed.len() { second.fine.packed[word] } else { 0 }
+        intersection += std.u64.popcount(left & right)
+        total += std.u64.popcount(left | right)
+    }
+    if total == 0 { 0.0 } else { intersection.to_f64() / total.to_f64() }
+}

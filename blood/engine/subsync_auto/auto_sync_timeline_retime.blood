@@ -1,0 +1,263 @@
+namespace nuvio.subsync_auto
+
+// `AutoSyncTimelineRetimer.retime` from auto_sync_timeline_retime.rs. The rest of that file is split into
+// auto_sync_activity, auto_sync_delay_only, auto_sync_timeline_dp, auto_sync_activity_discovery,
+// auto_sync_sparse_target and auto_sync_timeline_finalize.
+
+const DELAY_ONLY_SCALE_TOLERANCE: f64 = 0.0015
+const DELAY_ONLY_MAX_DRIFT_MS: f64 = 600.0
+const DELAY_ONLY_CLOSE_SCORE_MAX_DRIFT_MS: f64 = 1000.0
+const DELAY_ONLY_CLOSE_SCORE_EPSILON: f64 = 0.015
+const ACTIVITY_MIN_SCORE: f64 = 0.55
+const ACTIVITY_MIN_MARGIN: f64 = 0.02
+const SMALL_SAMPLE_ACTIVITY_MIN_SCORE: f64 = 0.72
+const SMALL_SAMPLE_ACTIVITY_MIN_MARGIN: f64 = 0.03
+const AFFINE_REFINE_MIN_GROUPS: u64 = 30
+const AFFINE_REFINE_TRIGGER_RESIDUAL_MS: f64 = 250.0
+const AFFINE_REFINE_MIN_SCALE_DELTA: f64 = 0.00015
+const AFFINE_REFINE_MIN_INTERCEPT_DELTA_MS: f64 = 150.0
+
+pub struct RetimeOptions {
+    pub allow_ambiguous_delay_only_margin: bool = false
+    pub reference_estimated_end_starts_ms: Set<i64> = Set.new()
+    pub prepared_reference_activity: Option<PreparedActivity> = .None
+    pub prepared_target_activity: Option<PreparedActivity> = .None
+    pub precomputed_delay_only: Option<AutoSyncDelayOnlyAlignment> = .None
+    pub precomputed_delay_only_evidence: Option<DelayOnlySearchEvidence> = .None
+    pub allow_precomputed_delay_fast_path: bool = true
+}
+
+/// What the Rust timing observer reports. `dp_runs` counts matching passes in place of `dp_ms`, which
+/// would need the clock.
+pub struct AutoSyncRetimePhaseTimings {
+    pub path: str = ""
+    pub dp_runs: i32 = 0
+}
+
+/// `retime` with default options.
+pub fn retime_timeline(reference: [nuvio.subsync_load.SubtitleSyncCue], target: [nuvio.subsync_load.SubtitleSyncCue]) -> Option<AutoSyncTimelineRetimeResult> {
+    let options = RetimeOptions {}
+    let timings = AutoSyncRetimePhaseTimings {}
+    retime(reference, target, options, mut timings)
+}
+
+priv struct DelayContext {
+    allow_ambiguous: bool,
+    target_span_ms: i64,
+    target_size: i32,
+}
+
+priv fn resolve_delay_only_for(
+    context: DelayContext,
+    candidate: ActivityAlignment,
+    reusable: Option<AutoSyncDelayOnlyAlignment>,
+    reference_activity: PreparedActivity,
+    target_activity: PreparedActivity,
+) -> Option<AutoSyncDelayOnlyAlignment> {
+    let scale_error = std.f64.abs(candidate.scale - 1.0)
+    if scale_error > DELAY_ONLY_SCALE_TOLERANCE { return .None }
+    let drift_ms = scale_error * context.target_span_ms.to_f64()
+    if candidate.scale != 1.0 && drift_ms > DELAY_ONLY_CLOSE_SCORE_MAX_DRIFT_MS { return .None }
+    let found = reusable
+    if found.is_none() {
+        let options = DelayOnlyOptions {
+            allow_ambiguous_margin: context.allow_ambiguous,
+            allow_stable_segment_margin_override: !context.allow_ambiguous,
+        }
+        found = find_delay_only_alignment_prepared(reference_activity, target_activity, context.target_size, candidate.delay_only_seed, options)
+    }
+    let .Some(alignment) = found else { return .None }
+    if candidate.scale != 1.0 && drift_ms > DELAY_ONLY_MAX_DRIFT_MS && alignment.score < candidate.score - DELAY_ONLY_CLOSE_SCORE_EPSILON {
+        return .None
+    }
+    .Some(alignment)
+}
+
+priv fn try_sparse_fallback(
+    reference: [nuvio.subsync_load.SubtitleSyncCue],
+    target: [nuvio.subsync_load.SubtitleSyncCue],
+    reference_activity: PreparedActivity,
+    mut timings: AutoSyncRetimePhaseTimings,
+) -> Option<AutoSyncTimelineRetimeResult> {
+    if !can_try_sparse_target(reference, target) { return .None }
+    let .Some(sparse) = find_sparse_target_alignment(reference, target, reference_activity) else { return .None }
+    timings.path = "sparse-target"
+    .Some(move sparse)
+}
+
+pub fn retime(
+    reference: [nuvio.subsync_load.SubtitleSyncCue],
+    target: [nuvio.subsync_load.SubtitleSyncCue],
+    options: RetimeOptions,
+    mut timings: AutoSyncRetimePhaseTimings,
+) -> Option<AutoSyncTimelineRetimeResult> {
+    if reference.is_empty() || target.is_empty() { return .None }
+    let reference_activity = match options.prepared_reference_activity {
+        .Some(a) => a.clone(),
+        .None => {
+            let .Some(a) = prepare_unit_activity(reference) else { return .None }
+            move a
+        },
+    }
+    let target_activity = match options.prepared_target_activity {
+        .Some(a) => a.clone(),
+        .None => {
+            let .Some(a) = prepare_unit_activity(target) else { return .None }
+            move a
+        },
+    }
+    let allow_ambiguous = options.allow_ambiguous_delay_only_margin
+
+    // A precomputed delay can skip affine discovery only when the delay validator already proved a
+    // strong, unambiguous, three-segment constant offset.
+    if options.precomputed_delay_only is .Some(fast) {
+        if options.allow_precomputed_delay_fast_path
+            && !allow_ambiguous
+            && fast.score >= DELAY_ONLY_FAST_PATH_MIN_SCORE
+            && fast.margin >= DELAY_ONLY_FAST_PATH_MIN_MARGIN
+            && fast.segments_passed >= DELAY_ONLY_FAST_PATH_REQUIRED_SEGMENTS {
+            let raw = retime_with_seed(reference, target, 1.0, fast.offset_ms, options.reference_estimated_end_starts_ms, true)
+            timings.dp_runs += 1
+            if raw is .Some(found) {
+                let validated = finalize_discovered_result(found.clone(), reference.len(), target.len(), DiscoveredTransform { scale: 1.0, intercept_ms: fast.offset_ms, activity_margin: fast.margin, delay_only: true })
+                if validated.confident {
+                    let refined = refine_validated_delay_offset(reference, target, validated.groups, fast.offset_ms)
+                    timings.path = "fast-delay"
+                    return .Some(with_validated_delay_only_cues(move validated, reference, target, refined))
+                }
+            }
+        }
+    }
+
+    // The full fallback stays authoritative whenever the proven-delay fast path is absent or fails.
+    let context = DelayContext {
+        allow_ambiguous,
+        target_span_ms: std.num.max(target[target.len() - 1].start_time_ms - target[0].start_time_ms, 0),
+        target_size: target.len().to_i32(),
+    }
+    let found = discover_activity_alignment(reference, target, reference_activity, target_activity, options.precomputed_delay_only_evidence.clone(), ACTIVITY_MAX_OFFSET_MS)
+    let .Some(alignment) = found else { return try_sparse_fallback(reference, target, reference_activity, mut timings) }
+
+    let delay_only = resolve_delay_only_for(context, alignment, options.precomputed_delay_only, reference_activity, target_activity)
+    let candidate_scale = alignment.scale
+    let candidate_intercept_ms = alignment.intercept_ms
+    let candidate_score = alignment.score
+    let candidate_margin = alignment.margin
+    let relaxed = false
+    if delay_only is .Some(d) {
+        candidate_scale = 1.0
+        candidate_intercept_ms = d.offset_ms
+        candidate_score = d.score
+        candidate_margin = d.margin
+        relaxed = allow_ambiguous || d.stable_segment_margin_override
+    }
+
+    let small_sample = context.target_size < SMALL_SAMPLE_CUE_LIMIT
+    let required_score: f64 = if small_sample { SMALL_SAMPLE_ACTIVITY_MIN_SCORE } else { ACTIVITY_MIN_SCORE }
+    let required_margin: f64 = if small_sample { SMALL_SAMPLE_ACTIVITY_MIN_MARGIN } else { ACTIVITY_MIN_MARGIN }
+    let margin_accepted = candidate_margin >= required_margin || relaxed
+
+    // Two-tier wide-offset fallback (+-180s -> +-600s) for long recaps or extended intros.
+    if (candidate_score < required_score || !margin_accepted)
+        && can_try_wide_offset_fallback(reference_activity.coarse, target_activity.coarse)
+        && has_wide_outer_wing_candidate(reference_activity.coarse, target_activity, target, required_score, candidate_score) {
+        if discover_activity_alignment(reference, target, reference_activity, target_activity, .None, ACTIVITY_WIDE_MAX_OFFSET_MS) is .Some(wide) {
+            let wide_delay_only = resolve_delay_only_for(context, wide, .None, reference_activity, target_activity)
+            let wide_score = wide.score
+            let wide_margin = wide.margin
+            let wide_scale = wide.scale
+            let wide_intercept = wide.intercept_ms
+            let wide_relaxed = false
+            if wide_delay_only is .Some(d) {
+                wide_score = d.score
+                wide_margin = d.margin
+                wide_scale = 1.0
+                wide_intercept = d.offset_ms
+                wide_relaxed = allow_ambiguous || d.stable_segment_margin_override
+            }
+            let wide_margin_accepted = wide_margin >= required_margin || wide_relaxed
+            let wide_passes = wide_score >= required_score && wide_margin_accepted
+            if wide_passes || wide_score > candidate_score {
+                candidate_scale = wide_scale
+                candidate_intercept_ms = wide_intercept
+                delay_only = wide_delay_only
+                candidate_score = wide_score
+                candidate_margin = wide_margin
+                margin_accepted = wide_margin_accepted
+            }
+        }
+    }
+
+    let is_delay_only = delay_only.is_some()
+
+    // If the activity gates cannot pass, skip the banded DP (trying sparse-target alignment first).
+    if candidate_score < required_score || !margin_accepted {
+        if try_sparse_fallback(reference, target, reference_activity, mut timings) is .Some(sparse) {
+            return .Some(move sparse)
+        }
+        let reasons: Vec<str> = []
+        if candidate_score < required_score {
+            reasons.push("activityScore=${debug_f64(round3(candidate_score))}<${debug_f64(required_score)}")
+        }
+        if !margin_accepted {
+            reasons.push("activityMargin=${debug_f64(round3(candidate_margin))}<${debug_f64(required_margin)}")
+        }
+        let path: str = if is_delay_only { "delay-only-rejected" } else { "activity-rejected" }
+        timings.path = path
+        let source: str = if is_delay_only { "delay-only-validated" } else { "activity-correlation" }
+        return .Some(AutoSyncTimelineRetimeResult {
+            skipped_target_cues: context.target_size,
+            longest_target_skip_run: context.target_size,
+            average_group_cost: std.f64.INFINITY,
+            alignment_source: source,
+            alignment_scale: candidate_scale,
+            alignment_intercept_ms: candidate_intercept_ms,
+            activity_margin: candidate_margin,
+            reject_reason: .Some(std.text.join(reasons, ",")),
+        })
+    }
+
+    let raw = retime_with_seed(reference, target, candidate_scale, candidate_intercept_ms, options.reference_estimated_end_starts_ms, is_delay_only)
+    timings.dp_runs += 1
+    let .Some(result) = raw else { return try_sparse_fallback(reference, target, reference_activity, mut timings) }
+
+    let refine_groups = result.groups.clone()
+    let finalized = finalize_discovered_result(result.clone(), reference.len(), target.len(), DiscoveredTransform { scale: candidate_scale, intercept_ms: candidate_intercept_ms, activity_margin: candidate_margin, delay_only: is_delay_only })
+    // Single-pass post-DP affine refinement when drift or intro/outro differences left residual error.
+    if !is_delay_only
+        && (!finalized.confident || finalized.median_group_residual_ms > AFFINE_REFINE_TRIGGER_RESIDUAL_MS)
+        && refine_groups.len() >= AFFINE_REFINE_MIN_GROUPS {
+        if estimate_refined_affine_transform(reference, target, refine_groups) is .Some(affine) {
+            if std.f64.abs(affine.scale - candidate_scale) >= AFFINE_REFINE_MIN_SCALE_DELTA
+                || std.f64.abs(affine.intercept_ms - candidate_intercept_ms) >= AFFINE_REFINE_MIN_INTERCEPT_DELTA_MS {
+                let refined_raw = retime_with_seed(reference, target, affine.scale, affine.intercept_ms, options.reference_estimated_end_starts_ms, false)
+                timings.dp_runs += 1
+                if refined_raw is .Some(found) {
+                    let refined = finalize_discovered_result(found.clone(), reference.len(), target.len(), DiscoveredTransform { scale: affine.scale, intercept_ms: affine.intercept_ms, activity_margin: candidate_margin, delay_only: false })
+                    let upgrades = refined.confident && !finalized.confident
+                    let improves = refined.confident && finalized.confident
+                        && (refined.average_group_cost < finalized.average_group_cost - 0.02
+                            || refined.median_group_residual_ms < finalized.median_group_residual_ms - 20.0)
+                    if upgrades || improves { finalized = move refined }
+                }
+            }
+        }
+    }
+    if !finalized.confident {
+        if try_sparse_fallback(reference, target, reference_activity, mut timings) is .Some(sparse) {
+            return .Some(move sparse)
+        }
+    }
+    if finalized.confident && !is_delay_only {
+        finalized = refine_grouped_reply_timing(reference, target, finalized.clone(), options.reference_estimated_end_starts_ms)
+    }
+    let path: str = if is_delay_only { "delay-only" } else { "activity" }
+    timings.path = path
+    if delay_only is .Some(delay) {
+        if finalized.confident {
+            let refined = refine_validated_delay_offset(reference, target, finalized.groups, delay.offset_ms)
+            return .Some(with_validated_delay_only_cues(move finalized, reference, target, refined))
+        }
+    }
+    .Some(move finalized)
+}

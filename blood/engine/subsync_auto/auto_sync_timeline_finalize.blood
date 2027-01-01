@@ -1,0 +1,350 @@
+namespace nuvio.subsync_auto
+
+// Confidence gates and post-match repairs of auto_sync_timeline_retime.rs.
+
+const DISCOVERED_MIN_TARGET_COVERAGE: f64 = 0.90
+const DISCOVERED_MAX_AVERAGE_GROUP_COST: f64 = 1.10
+const DISCOVERED_MIN_SIMPLE_GROUP_RATIO: f64 = 0.55
+const SEGMENTATION_IMBALANCE_RATIO: f64 = 1.60
+const SEGMENTATION_MIN_TIMELINE_COVERAGE: f64 = 0.80
+const COVERAGE_SEGMENT_MIN_COVERAGE: f64 = 0.72
+const COVERAGE_SEGMENT_MAX_AVERAGE_COST: f64 = 1.35
+const COVERAGE_SEGMENT_MIN_GROUPS: u64 = 4
+const ASYMMETRIC_EXTRA_TARGET_MIN_CUES: u64 = 20
+const ASYMMETRIC_EXTRA_TARGET_MIN_REF_COVERAGE: f64 = 0.90
+const ASYMMETRIC_EXTRA_TARGET_MIN_TARGET_COVERAGE: f64 = 0.65
+const ASYMMETRIC_EXTRA_TARGET_MAX_AVERAGE_GROUP_COST: f64 = 0.85
+const REF_COVERAGE_SEGMENT_MIN_COVERAGE: f64 = 0.78
+const REF_COVERAGE_SEGMENT_MAX_AVERAGE_COST: f64 = 1.15
+const SMALL_SAMPLE_REQUIRED_COVERAGE_SEGMENTS: i32 = 2
+const DELAY_REFINEMENT_MIN_GROUPS: u64 = 8
+const DELAY_REFINEMENT_MAX_DELTA_MS: f64 = 500.0
+
+const GROUPED_REPLY_MIN_REFERENCE_GAP_MS: i64 = 500
+const GROUPED_REPLY_MIN_EARLY_START_MS: i64 = 250
+const GROUPED_REPLY_MAX_START_ADJUSTMENT_MS: i64 = 1250
+const GROUPED_REPLY_ENDPOINT_TOLERANCE_MS: i64 = 200
+const GROUPED_REPLY_CONTEXT_SHIFT_TOLERANCE_MS: i64 = 500
+const GROUPED_REPLY_MIN_RESULT_DURATION_MS: i64 = 800
+const GROUPED_REPLY_CONTEXT_GROUP_RADIUS: i64 = 2
+const GROUPED_REPLY_REFERENCE_NEIGHBOR_RADIUS: u64 = 2
+
+pub struct DiscoveredTransform {
+    pub scale: f64,
+    pub intercept_ms: f64,
+    pub activity_margin: f64,
+    pub delay_only: bool,
+}
+
+/// Callers have already passed the activity score and margin gates.
+pub fn finalize_discovered_result(
+    move result: AutoSyncTimelineRetimeResult,
+    reference_size: u64,
+    target_size: u64,
+    transform: DiscoveredTransform,
+) -> AutoSyncTimelineRetimeResult {
+    let coverage_segments = compute_coverage_segments_passed(result, target_size, false, COVERAGE_SEGMENT_MIN_COVERAGE, COVERAGE_SEGMENT_MAX_AVERAGE_COST)
+    let simple_ratio = structural_group_ratio(result, reference_size, target_size)
+    let small_sample = target_size.to_i32() < SMALL_SAMPLE_CUE_LIMIT
+    let required_segments: i32 = if small_sample { SMALL_SAMPLE_REQUIRED_COVERAGE_SEGMENTS } else { 3 }
+
+    // A long unmatched target run alone is tolerated when every other gate passes: it is typically
+    // localized content the reference lacks (lyrics, credits, sign translations).
+    let matched = target_size.to_i32() - result.skipped_target_cues
+    let min_matched = std.num.min(MIN_MATCHED_TARGET_CUES, target_size.to_i32())
+    let skip_run_only_failure = !result.confident
+        && result.longest_target_skip_run > MAX_LONGEST_TARGET_SKIP_RUN
+        && matched >= min_matched
+        && result.target_coverage >= MIN_TARGET_COVERAGE
+        && result.average_group_cost <= MAX_AVERAGE_GROUP_COST
+
+    // Symmetric acceptance for targets with substantial extra cues absent from the reference.
+    let needs_asymmetric = result.target_coverage < DISCOVERED_MIN_TARGET_COVERAGE || coverage_segments < required_segments || !result.confident
+    let asymmetric = needs_asymmetric
+        && reference_size >= ASYMMETRIC_EXTRA_TARGET_MIN_CUES
+        && target_size >= ASYMMETRIC_EXTRA_TARGET_MIN_CUES
+        && matched >= min_matched
+        && result.reference_coverage >= ASYMMETRIC_EXTRA_TARGET_MIN_REF_COVERAGE
+        && result.target_coverage >= ASYMMETRIC_EXTRA_TARGET_MIN_TARGET_COVERAGE
+        && result.average_group_cost <= ASYMMETRIC_EXTRA_TARGET_MAX_AVERAGE_GROUP_COST
+        && simple_ratio >= DISCOVERED_MIN_SIMPLE_GROUP_RATIO
+        && compute_coverage_segments_passed(result, reference_size, true, REF_COVERAGE_SEGMENT_MIN_COVERAGE, REF_COVERAGE_SEGMENT_MAX_AVERAGE_COST) >= 3
+
+    let reasons: Vec<str> = []
+    if !skip_run_only_failure && !asymmetric {
+        if result.reject_reason is .Some(reason) { reasons.push(reason.clone()) }
+    }
+    if !asymmetric && coverage_segments < required_segments {
+        reasons.push("coverageSegments=$coverage_segments<$required_segments")
+    }
+    if !asymmetric && result.target_coverage < DISCOVERED_MIN_TARGET_COVERAGE {
+        reasons.push("targetCoverage=${debug_f64(round3(result.target_coverage))}<${debug_f64(DISCOVERED_MIN_TARGET_COVERAGE)}")
+    }
+    if result.average_group_cost > DISCOVERED_MAX_AVERAGE_GROUP_COST {
+        reasons.push("avgGroupCost=${debug_f64(round3(result.average_group_cost))}>${debug_f64(DISCOVERED_MAX_AVERAGE_GROUP_COST)}")
+    }
+    if simple_ratio < DISCOVERED_MIN_SIMPLE_GROUP_RATIO {
+        reasons.push("simpleRatio=${debug_f64(round3(simple_ratio))}<${debug_f64(DISCOVERED_MIN_SIMPLE_GROUP_RATIO)}")
+    }
+    let distinct: Vec<str> = []
+    for reason in reasons {
+        if !distinct.contains(reason) { distinct.push(reason.clone()) }
+    }
+    result.confident = distinct.is_empty()
+    let reject: Option<str> = .None
+    if !distinct.is_empty() { reject = .Some(std.text.join(distinct, ",")) }
+    result.reject_reason = reject
+    let source: str = if transform.delay_only { "delay-only-validated" } else { "activity-correlation" }
+    result.alignment_source = source
+    result.alignment_scale = transform.scale
+    result.alignment_intercept_ms = transform.intercept_ms
+    result.activity_margin = transform.activity_margin
+    result.simple_group_ratio = simple_ratio
+    result
+}
+
+priv fn compute_coverage_segments_passed(result: AutoSyncTimelineRetimeResult, size: u64, use_reference: bool, min_coverage: f64, max_avg_cost: f64) -> i32 {
+    if size < MIN_RETIME_CUES || result.groups.is_empty() { return 0 }
+    let matched: Vec<bool> = Vec.filled(size, false)
+    let cost_sums: Vec<f64> = [0.0, 0.0, 0.0]
+    let cost_counts: Vec<u64> = [0, 0, 0]
+    for group in result.groups {
+        let start = (if use_reference { group.reference_start_index } else { group.target_start_index }).to_u64()
+        let count = (if use_reference { group.reference_count } else { group.target_count }).to_u64()
+        let stop = std.num.min(start + count, size)
+        for index in start..stop {
+            matched[index] = true
+        }
+        let half: u64 = if count >= 1 { (count - 1) / 2 } else { 0 }
+        let segment = std.num.min((start + half) * 3 / std.num.max(size, 1), 2)
+        cost_sums[segment] = cost_sums[segment] + group.cost
+        cost_counts[segment] = cost_counts[segment] + 1
+    }
+    let passed: i32 = 0
+    for segment in 0u64..3 {
+        let start = segment * size / 3
+        let end = if segment == 2 { size } else { (segment + 1) * size / 3 }
+        let length = std.num.max(end - start, 1)
+        let matched_count: u64 = 0
+        for i in start..end {
+            if matched[i] { matched_count += 1 }
+        }
+        let count = cost_counts[segment]
+        let avg_cost: f64 = if count == 0 { std.f64.INFINITY } else { cost_sums[segment] / count.to_f64() }
+        if matched_count.to_f64() / length.to_f64() >= min_coverage && avg_cost <= max_avg_cost && count >= std.num.min(COVERAGE_SEGMENT_MIN_GROUPS, length) {
+            passed += 1
+        }
+    }
+    passed
+}
+
+priv fn structural_group_ratio(result: AutoSyncTimelineRetimeResult, reference_size: u64, target_size: u64) -> f64 {
+    if result.groups.is_empty() { return 0.0 }
+    let compatible = result.one_to_one_groups + result.one_to_two_groups + result.two_to_one_groups + result.two_to_two_groups
+    let enough = result.target_coverage >= SEGMENTATION_MIN_TIMELINE_COVERAGE && result.reference_coverage >= SEGMENTATION_MIN_TIMELINE_COVERAGE
+    if enough {
+        if reference_size.to_f64() / std.num.max(target_size, 1).to_f64() >= SEGMENTATION_IMBALANCE_RATIO {
+            compatible += result.three_to_one_groups
+        }
+        if target_size.to_f64() / std.num.max(reference_size, 1).to_f64() >= SEGMENTATION_IMBALANCE_RATIO {
+            compatible += result.one_to_three_groups
+        }
+    }
+    compatible.to_f64() / result.groups.len().to_f64()
+}
+
+/// A validated fixed delay replaces the matched timings with one uniform shift.
+pub fn with_validated_delay_only_cues(
+    move result: AutoSyncTimelineRetimeResult,
+    reference: [nuvio.subsync_load.SubtitleSyncCue],
+    target: [nuvio.subsync_load.SubtitleSyncCue],
+    offset_ms: f64,
+) -> AutoSyncTimelineRetimeResult {
+    // Callers pass structural DP results, which always have at least one group.
+    let residuals: Vec<f64> = []
+    for g in result.groups {
+        residuals.push(std.f64.abs(
+            reference[g.reference_start_index.to_u64()].start_time_ms.to_f64() - (target[g.target_start_index.to_u64()].start_time_ms.to_f64() + offset_ms),
+        ))
+    }
+    std.slice.sort_f64(mut residuals.items.slice_mut(0, residuals.len()))
+    let refined_residual: f64 = if residuals.is_empty() { 0.0 } else { residuals[residuals.len() / 2] }
+    result.cues = build_uniform_delay_cues(target, round_to_long(offset_ms))
+    result.alignment_intercept_ms = offset_ms
+    result.median_group_residual_ms = refined_residual
+    result
+}
+
+priv fn is_one_to_one(g: AutoSyncCueGroup) -> bool { g.reference_count == 1 && g.target_count == 1 }
+
+priv fn count_one_to_one(groups: Vec<AutoSyncCueGroup>) -> u64 {
+    let n: u64 = 0
+    for g in groups {
+        if is_one_to_one(g) { n += 1 }
+    }
+    n
+}
+
+/// Snaps a validated delay-only offset from the 100 ms bin grid to the exact median matched
+/// cue-start offset.
+pub fn refine_validated_delay_offset(
+    reference: [nuvio.subsync_load.SubtitleSyncCue],
+    target: [nuvio.subsync_load.SubtitleSyncCue],
+    groups: Vec<AutoSyncCueGroup>,
+    current_offset_ms: f64,
+) -> f64 {
+    if groups.len() < DELAY_REFINEMENT_MIN_GROUPS { return current_offset_ms }
+    let use_only_one_to_one = count_one_to_one(groups) >= DELAY_REFINEMENT_MIN_GROUPS
+    let diffs: Vec<f64> = []
+    for g in groups {
+        if !use_only_one_to_one || is_one_to_one(g) {
+            diffs.push((reference[g.reference_start_index.to_u64()].start_time_ms - target[g.target_start_index.to_u64()].start_time_ms).to_f64())
+        }
+    }
+    let median = median_of_f64(mut diffs)
+    if std.f64.is_finite(median) && std.f64.abs(median - current_offset_ms) <= DELAY_REFINEMENT_MAX_DELTA_MS {
+        median
+    } else {
+        current_offset_ms
+    }
+}
+
+@derive(Copy)
+pub struct AffineTransform { pub scale: f64, pub intercept_ms: f64 }
+
+/// Robust outer-tertile paired slope and median intercept estimator from matched DP groups.
+pub fn estimate_refined_affine_transform(
+    reference: [nuvio.subsync_load.SubtitleSyncCue],
+    target: [nuvio.subsync_load.SubtitleSyncCue],
+    groups: Vec<AutoSyncCueGroup>,
+) -> Option<AffineTransform> {
+    let only_simple = count_one_to_one(groups) >= 24
+    let ref_starts: Vec<i64> = []
+    let tgt_starts: Vec<i64> = []
+    for g in groups {
+        if only_simple && !is_one_to_one(g) { continue }
+        ref_starts.push(reference[g.reference_start_index.to_u64()].start_time_ms)
+        tgt_starts.push(target[g.target_start_index.to_u64()].start_time_ms)
+    }
+    let n = ref_starts.len()
+    if n < 18 { return .None }
+    let third = n / 3
+    let slopes: Vec<f64> = []
+    for k in 0..third {
+        let dt = (tgt_starts[n - third + k] - tgt_starts[k]).to_f64()
+        if dt < 60000.0 { continue }
+        let slope = (ref_starts[n - third + k] - ref_starts[k]).to_f64() / dt
+        if std.f64.is_finite(slope) && slope >= ACTIVITY_MIN_SCALE && slope <= ACTIVITY_MAX_SCALE { slopes.push(slope) }
+    }
+    if slopes.len() < 6 { return .None }
+    let scale = median_of_f64(mut slopes)
+    let intercepts: Vec<f64> = []
+    for i in 0..n {
+        intercepts.push(ref_starts[i].to_f64() - tgt_starts[i].to_f64() * scale)
+    }
+    let intercept_ms = median_of_f64(mut intercepts)
+    if std.f64.is_finite(scale) && std.f64.is_finite(intercept_ms) { .Some(AffineTransform { scale, intercept_ms }) } else { .None }
+}
+
+priv fn is_valid_cue_interval(cue: nuvio.subsync_load.SubtitleSyncCue) -> bool {
+    cue.start_time_ms >= 0 && cue.end_time_ms > cue.start_time_ms
+}
+
+priv fn abs_ms(v: i64) -> i64 { if v < 0 { -v } else { v } }
+
+priv fn has_ambiguous_reference_gap(reference: [nuvio.subsync_load.SubtitleSyncCue], first_index: u64, second_index: u64) -> bool {
+    let gap_start_ms = reference[first_index].end_time_ms
+    let second_start_ms = reference[second_index].start_time_ms
+    let from = if first_index >= GROUPED_REPLY_REFERENCE_NEIGHBOR_RADIUS { first_index - GROUPED_REPLY_REFERENCE_NEIGHBOR_RADIUS } else { 0 }
+    let to = std.num.min(reference.len() - 1, second_index + GROUPED_REPLY_REFERENCE_NEIGHBOR_RADIUS)
+    for index in from..to + 1 {
+        if index == first_index || index == second_index { continue }
+        if !is_valid_cue_interval(reference[index]) { return true }
+        if reference[index].start_time_ms < second_start_ms && reference[index].end_time_ms > gap_start_ms { return true }
+        if abs_ms(reference[index].start_time_ms - second_start_ms) <= GROUPED_REPLY_ENDPOINT_TOLERANCE_MS { return true }
+    }
+    false
+}
+
+priv fn has_supporting_simple_group(
+    reference: [nuvio.subsync_load.SubtitleSyncCue],
+    target: [nuvio.subsync_load.SubtitleSyncCue],
+    groups: Vec<AutoSyncCueGroup>,
+    group_index: u64,
+    direction: i64,
+    expected_shift_ms: i64,
+    scale: f64,
+    intercept_ms: f64,
+) -> bool {
+    for distance in 1i64..GROUPED_REPLY_CONTEXT_GROUP_RADIUS + 1 {
+        let neighbor_index = group_index.to_i64() + direction * distance
+        if neighbor_index < 0 || neighbor_index >= groups.len().to_i64() { break }
+        let neighbor = groups[neighbor_index.to_u64()]
+        if !is_one_to_one(neighbor) { continue }
+        let r = neighbor.reference_start_index.to_u64()
+        let t = neighbor.target_start_index.to_u64()
+        if !is_valid_cue_interval(reference[r]) || !is_valid_cue_interval(target[t]) { continue }
+        let neighbor_shift_ms = reference[r].start_time_ms - transform_time(target[t].start_time_ms, scale, intercept_ms)
+        return abs_ms(neighbor_shift_ms - expected_shift_ms) <= GROUPED_REPLY_CONTEXT_SHIFT_TOLERANCE_MS
+    }
+    false
+}
+
+/// Conservative post-confidence repair for a supported 2:2 reply boundary (output only).
+pub fn refine_grouped_reply_timing(
+    reference: [nuvio.subsync_load.SubtitleSyncCue],
+    target: [nuvio.subsync_load.SubtitleSyncCue],
+    move result: AutoSyncTimelineRetimeResult,
+    estimated_end_starts_ms: Set<i64>,
+) -> AutoSyncTimelineRetimeResult {
+    if !result.confident || result.two_to_two_groups == 0 || result.cues.len() != target.len() { return result }
+    for group_index in 0..result.groups.len() {
+        let group = result.groups[group_index]
+        if group.reference_count != 2 || group.target_count != 2 { continue }
+        let r1 = group.reference_start_index.to_u64()
+        let r2 = r1 + 1
+        let t1 = group.target_start_index.to_u64()
+        let t2 = t1 + 1
+        if !is_valid_cue_interval(reference[r1]) || !is_valid_cue_interval(reference[r2]) || !is_valid_cue_interval(target[t1]) || !is_valid_cue_interval(target[t2]) {
+            continue
+        }
+        if estimated_end_starts_ms.contains(reference[r1].start_time_ms) || estimated_end_starts_ms.contains(reference[r2].start_time_ms) {
+            continue
+        }
+        let reference_gap_ms = reference[r2].start_time_ms - reference[r1].end_time_ms
+        if reference[r1].start_time_ms >= reference[r2].start_time_ms || reference_gap_ms < GROUPED_REPLY_MIN_REFERENCE_GAP_MS || has_ambiguous_reference_gap(reference, r1, r2) {
+            continue
+        }
+        if target[t1].start_time_ms >= target[t2].start_time_ms || target[t1].end_time_ms > target[t2].start_time_ms {
+            continue
+        }
+        if t1 > 0 && target[t1 - 1].end_time_ms > target[t1].start_time_ms { continue }
+        if t2 + 1 < target.len() && target[t2].end_time_ms > target[t2 + 1].start_time_ms { continue }
+
+        let first_output = result.cues[t1]
+        let second_output = result.cues[t2]
+        if first_output.end_time_ms > second_output.start_time_ms { continue }
+        if abs_ms(first_output.start_time_ms - reference[r1].start_time_ms) > GROUPED_REPLY_ENDPOINT_TOLERANCE_MS
+            || abs_ms(second_output.end_time_ms - reference[r2].end_time_ms) > GROUPED_REPLY_ENDPOINT_TOLERANCE_MS {
+            continue
+        }
+        let start_adjustment_ms = reference[r2].start_time_ms - second_output.start_time_ms
+        if start_adjustment_ms < GROUPED_REPLY_MIN_EARLY_START_MS || start_adjustment_ms > GROUPED_REPLY_MAX_START_ADJUSTMENT_MS {
+            continue
+        }
+        let local_shift = reference[r1].start_time_ms - transform_time(target[t1].start_time_ms, result.alignment_scale, result.alignment_intercept_ms)
+        if !has_supporting_simple_group(reference, target, result.groups, group_index, -1, local_shift, result.alignment_scale, result.alignment_intercept_ms)
+            || !has_supporting_simple_group(reference, target, result.groups, group_index, 1, local_shift, result.alignment_scale, result.alignment_intercept_ms) {
+            continue
+        }
+        let proposed = reference[r2].start_time_ms
+        if proposed < first_output.end_time_ms || proposed >= second_output.end_time_ms { continue }
+        if t2 + 1 < result.cues.len() && proposed >= result.cues[t2 + 1].start_time_ms { continue }
+        let current_duration = second_output.end_time_ms - second_output.start_time_ms
+        let proposed_duration = second_output.end_time_ms - proposed
+        if proposed_duration < GROUPED_REPLY_MIN_RESULT_DURATION_MS || proposed_duration * 2 < current_duration { continue }
+        second_output.start_time_ms = proposed
+        result.cues[t2] = second_output
+    }
+    result
+}

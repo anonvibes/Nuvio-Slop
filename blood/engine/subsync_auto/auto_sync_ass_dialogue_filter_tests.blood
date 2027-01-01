@@ -2,17 +2,17 @@ namespace nuvio.subsync_auto
 
 // Ported from `AutoSyncAssDialogueFilterTest.kt` (event-level cases).
 
-priv fn cue(start: i64, end: i64) -> nuvio.subsync_load.SubtitleSyncCue {
+priv fn silent_cue(start: i64, end: i64) -> nuvio.subsync_load.SubtitleSyncCue {
     nuvio.subsync_load.SubtitleSyncCue.new(start, end, "")
 }
 
 test "indexed timing drops karaoke bursts and long signs" {
     let dialogue: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
-    for i in 0i64..40 { dialogue.push(cue(100000 + i * 3000, 102000 + i * 3000)) }
+    for i in 0i64..40 { dialogue.push(silent_cue(100000 + i * 3000, 102000 + i * 3000)) }
     let all = nuvio.subsync_load.copy_cues(dialogue)
-    for i in 0i64..60 { all.push(cue(10000 + i * 150, 10600 + i * 150)) }
-    for i in 0i64..10 { all.push(cue(50000 + i * 2000, 50080 + i * 2000)) }
-    all.push(cue(90000, 110000))
+    for i in 0i64..60 { all.push(silent_cue(10000 + i * 150, 10600 + i * 150)) }
+    for i in 0i64..10 { all.push(silent_cue(50000 + i * 2000, 50080 + i * 2000)) }
+    all.push(silent_cue(90000, 110000))
     let none: Set<i64> = Set.new()
     assert ass_indexed_dialogue_cues(all, none) == dialogue
 }
@@ -21,7 +21,7 @@ test "indexed timing ignores estimated durations" {
     let cues: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
     let estimated: Set<i64> = Set.new()
     for i in 0i64..30 {
-        cues.push(cue(100000 + i * 3000, 100100 + i * 3000))
+        cues.push(silent_cue(100000 + i * 3000, 100100 + i * 3000))
         estimated.insert(100000 + i * 3000)
     }
     assert ass_indexed_dialogue_cues(cues, estimated) == cues

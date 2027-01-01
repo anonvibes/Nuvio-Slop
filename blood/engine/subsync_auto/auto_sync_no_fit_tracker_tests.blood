@@ -1,0 +1,83 @@
+namespace nuvio.subsync_auto
+
+// Ported from `AutoSyncNoFitTrackerTest.kt`.
+
+/// A seeded 300-cue timeline (only "same seed = same timeline" matters).
+priv fn random_timeline(seed: i32) -> Vec<nuvio.subsync_load.SubtitleSyncCue> {
+    let random = KotlinRandom.new(seed)
+    let start: i64 = 30000
+    let out: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    for index in 0..300 {
+        if index > 0 { start += 1200 + random.long(6000) }
+        out.push(cue(start, start + 900 + random.long(2000), "cue $index"))
+    }
+    out
+}
+
+priv fn unit(seed: i32) -> PreparedActivity {
+    let .Some(activity) = prepare_unit_activity(random_timeline(seed)) else {
+        assert false
+        return unit(seed)
+    }
+    activity
+}
+
+test "abandons only after three independent sources found no fit" {
+    let tracker = AutoSyncNoFitTracker.new()
+    assert !tracker.record_no_fit(unit(1))
+    assert !tracker.record_no_fit(unit(1))
+    assert !tracker.record_no_fit(unit(2))
+    assert tracker.record_no_fit(unit(3))
+}
+
+priv fn verdict(confident: bool, activity_margin: f64) -> Option<AutoSyncTimelineRetimeResult> {
+    .Some(AutoSyncTimelineRetimeResult { confident, activity_margin })
+}
+
+test "only ambiguous rejections count as no fit" {
+    assert is_no_fit(.None)
+    assert !is_no_fit(verdict(true, 0.5))
+    assert is_no_fit(verdict(false, 0.004))
+    assert !is_no_fit(verdict(false, 0.015))
+}
+
+test "only a real ambiguous result against a full reference confirms a no fit" {
+    assert confirms_no_fit(verdict(false, 0.004), false)
+    assert !confirms_no_fit(.None, false)
+    assert !confirms_no_fit(verdict(false, 0.004), true)
+    assert !confirms_no_fit(verdict(true, 0.5), false)
+    assert !confirms_no_fit(verdict(false, 0.015), false)
+}
+
+test "a no fit is confirmed only when every tried reference agreed" {
+    assert is_confirmed_no_fit(3, 3, 3, false)
+    assert is_confirmed_no_fit(3, 3, 5, true)
+    assert !is_confirmed_no_fit(2, 2, 3, false)
+    assert !is_confirmed_no_fit(3, 2, 3, false)
+    assert !is_confirmed_no_fit(0, 0, 0, false)
+}
+
+test "delay only alignment finds a constant shift" {
+    let reference = random_timeline(7)
+    let shifts: Vec<i64> = [-32500, -500, 0, 500, 31500]
+    for shift in shifts {
+        let target = shifted(reference, -shift)
+        let options = DelayOnlyOptions {}
+        let found = find_delay_only_alignment_prepared(unit(7), delay_unit(target), target.len().to_i32(), .None, options)
+        let .Some(a) = found else {
+            assert false
+            return
+        }
+        assert near(a.offset_ms, shift.to_f64(), 200.0)
+    }
+    let options = DelayOnlyOptions {}
+    assert find_delay_only_alignment_prepared(unit(7), unit(8), 300, .None, options).is_none()
+}
+
+priv fn delay_unit(cues: Vec<nuvio.subsync_load.SubtitleSyncCue>) -> PreparedActivity {
+    let .Some(activity) = prepare_unit_activity(cues) else {
+        assert false
+        return unit(1)
+    }
+    activity
+}

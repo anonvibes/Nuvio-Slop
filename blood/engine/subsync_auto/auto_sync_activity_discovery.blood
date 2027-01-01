@@ -1,0 +1,239 @@
+namespace nuvio.subsync_auto
+
+// Scale and offset discovery, and the wide-offset probe, of auto_sync_timeline_retime.rs.
+
+const ACTIVITY_MIN_MARGIN_FOR_WIDE: f64 = 0.02
+const ACTIVITY_DISTINCT_TRANSFORM_MS: f64 = 3000.0
+pub const ACTIVITY_MIN_SCALE: f64 = 0.94
+pub const ACTIVITY_MAX_SCALE: f64 = 1.06
+const ACTIVITY_SCALE_DEDUP: f64 = 0.00035
+const WIDE_PARTIAL_TARGET_SPAN_RATIO: f64 = 0.75
+
+@derive(Copy)
+pub struct ActivityAlignment {
+    pub scale: f64,
+    pub intercept_ms: f64,
+    pub score: f64,
+    pub margin: f64,
+    pub delay_only_seed: Option<DelayOnlySearchSeed>,
+}
+
+priv struct ScaleScores {
+    scale: f64,
+    first_offset: i64,
+    scores: Vec<f64>,
+}
+
+priv fn copy_scores(scores: Vec<f64>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for s in scores { out.push(s) }
+    out
+}
+
+pub fn discover_activity_alignment(
+    reference: [nuvio.subsync_load.SubtitleSyncCue],
+    target: [nuvio.subsync_load.SubtitleSyncCue],
+    reference_activity: PreparedActivity,
+    target_activity: PreparedActivity,
+    unit_evidence: Option<DelayOnlySearchEvidence>,
+    max_offset_ms: i64,
+) -> Option<ActivityAlignment> {
+    let scales = activity_scale_candidates(reference, target)
+    let per_scale: Vec<ScaleScores> = []
+    let has_best = false
+    let best_scale_slot: u64 = 0
+    let best_offset_index: u64 = 0
+    let best_score = std.f64.NEG_INFINITY
+    let has_unit = false
+    let unit_slot: u64 = 0
+    let unit_offset_index: u64 = 0
+    let unit_best_score = std.f64.NEG_INFINITY
+
+    for scale in scales {
+        let first_offset: i64 = 0
+        let scores: Vec<f64> = []
+        let scale_best: Option<u64> = .None
+        let reused = false
+        if scale == 1.0 {
+            if unit_evidence is .Some(evidence) {
+                reused = true
+                first_offset = evidence.first_offset_bins
+                let index = evidence.seed.coarse.intercept_ms / ACTIVITY_COARSE_BIN_MS - evidence.first_offset_bins
+                if index >= 0 && index.to_u64() < evidence.coarse_scores.len() { scale_best = .Some(index.to_u64()) }
+                scores = copy_scores(evidence.coarse_scores)
+            }
+        }
+        if !reused {
+            let .Some(target_coarse) = target_activity.scaled_coarse(scale, target) else { continue }
+            let offsets = coarse_offset_range(reference_activity.coarse, target_coarse, max_offset_ms)
+            let found = score_coarse_range(reference_activity.coarse, target_coarse, offsets)
+            first_offset = offsets.first
+            scale_best = found.best_index
+            scores = std.mem.replace(mut found.scores, Vec.new())
+        }
+        let slot = per_scale.len()
+        if scale_best is .Some(index) {
+            let score = scores[index]
+            if scale == 1.0 && score > unit_best_score {
+                has_unit = true
+                unit_slot = slot
+                unit_best_score = score
+                unit_offset_index = index
+            }
+            if score > best_score {
+                has_best = true
+                best_score = score
+                best_scale_slot = slot
+                best_offset_index = index
+            }
+        }
+        per_scale.push(ScaleScores { scale, first_offset, scores })
+    }
+    if !has_best { return .None }
+    let best_scale = per_scale[best_scale_slot].scale
+    let best_first_offset = per_scale[best_scale_slot].first_offset
+    let best_intercept_ms = (best_first_offset + best_offset_index.to_i64()) * ACTIVITY_COARSE_BIN_MS
+    let coarse_best = ActivityCandidate { scale: best_scale, intercept_ms: best_intercept_ms, score: best_score }
+
+    let target_end: i64 = 0
+    for c in target { target_end = std.num.max(target_end, c.end_time_ms) }
+    let target_end_ms = target_end.to_f64()
+    let best_end_pos = target_end_ms * best_scale + best_intercept_ms.to_f64()
+    let second_score: f64 = 0.0
+    let has_second = false
+    for slot in 0..per_scale.len() {
+        let scale = per_scale[slot].scale
+        let first_offset = per_scale[slot].first_offset
+        let scaled_end = target_end_ms * scale
+        for i in 0..per_scale[slot].scores.len() {
+            let score = per_scale[slot].scores[i]
+            if slot == best_scale_slot && i == best_offset_index { continue }
+            if std.f64.is_nan(score) || (has_second && score <= second_score) { continue }
+            let intercept_ms = (first_offset + i.to_i64()) * ACTIVITY_COARSE_BIN_MS
+            let start_diff = std.f64.abs((best_intercept_ms - intercept_ms).to_f64())
+            let end_diff = std.f64.abs(best_end_pos - (scaled_end + intercept_ms.to_f64()))
+            if std.f64.max(start_diff, end_diff) >= ACTIVITY_DISTINCT_TRANSFORM_MS {
+                second_score = score
+                has_second = true
+            }
+        }
+    }
+    let margin = best_score - (if has_second { second_score } else { 0.0 })
+
+    let target_fine = if best_scale == 1.0 {
+        target_activity.fine.clone()
+    } else {
+        let .Some(timeline) = build_activity_timeline(target, best_scale, ACTIVITY_FINE_BIN_MS) else { return .None }
+        timeline
+    }
+    let tie = find_coarse_tie_range_ms(per_scale[best_scale_slot].scores, best_first_offset, best_offset_index, best_score)
+
+    let reused_fine: Option<ActivityCandidate> = .None
+    if best_scale == 1.0 && unit_evidence is .Some(evidence) { reused_fine = evidence.seed.fine }
+    let fine_best = reused_fine
+    if fine_best.is_none() {
+        fine_best = fine_activity_search(reference_activity.fine, target_fine, best_scale, best_intercept_ms, tie, reference_activity.starts, target_activity.starts)
+    }
+    let best = fine_best ?? coarse_best
+
+    let unit_seed: Option<DelayOnlySearchSeed> = .None
+    match unit_evidence {
+        .Some(evidence) => {
+            let seed = evidence.seed
+            if best_scale == 1.0 && seed.fine.is_none() { seed.fine = fine_best }
+            unit_seed = .Some(seed)
+        },
+        .None => {
+            if has_unit {
+                let seed = build_delay_only_search_seed(per_scale[unit_slot].scores, per_scale[unit_slot].first_offset, unit_offset_index, unit_best_score)
+                if best_scale == 1.0 { seed.fine = fine_best }
+                unit_seed = .Some(seed)
+            }
+        },
+    }
+    .Some(ActivityAlignment { scale: best.scale, intercept_ms: best.intercept_ms.to_f64(), score: best.score, margin, delay_only_seed: unit_seed })
+}
+
+priv fn cue_span(cues: [nuvio.subsync_load.SubtitleSyncCue], from: u64, to: u64) -> i64 {
+    cues[to].start_time_ms - cues[from].start_time_ms
+}
+
+priv fn activity_scale_candidates(reference: [nuvio.subsync_load.SubtitleSyncCue], target: [nuvio.subsync_load.SubtitleSyncCue]) -> Vec<f64> {
+    let candidates = sparse_target_scales()
+    let reference_span = cue_span(reference, 0, reference.len() - 1)
+    let target_span = cue_span(target, 0, target.len() - 1)
+    if reference_span > 0 && target_span > 0 {
+        let ratio = reference_span.to_f64() / target_span.to_f64()
+        if ratio >= ACTIVITY_MIN_SCALE && ratio <= ACTIVITY_MAX_SCALE { candidates.push(ratio) }
+    }
+    // The trimmed p10..p90 span ratio is immune to extra intro recaps or outro credits.
+    if reference.len() >= 20 && target.len() >= 20 {
+        let ref_trim = cue_span(reference, reference.len() / 10, reference.len() * 9 / 10)
+        let tgt_trim = cue_span(target, target.len() / 10, target.len() * 9 / 10)
+        if ref_trim > 0 && tgt_trim > 0 {
+            let ratio = ref_trim.to_f64() / tgt_trim.to_f64()
+            if ratio >= ACTIVITY_MIN_SCALE && ratio <= ACTIVITY_MAX_SCALE {
+                let close = false
+                for c in candidates {
+                    if std.f64.abs(c - ratio) < 0.0012 { close = true }
+                }
+                if !close { candidates.push(ratio) }
+            }
+        }
+    }
+    // 1.0 first, so a span ratio just under it cannot crowd out a plain constant delay.
+    std.slice.sort_f64(mut candidates.items.slice_mut(0, candidates.len()))
+    let unique: Vec<f64> = [1.0]
+    for candidate in candidates {
+        let close = false
+        for u in unique {
+            if std.f64.abs(u - candidate) < ACTIVITY_SCALE_DEDUP { close = true }
+        }
+        if !close { unique.push(candidate) }
+    }
+    std.slice.sort_f64(mut unique.items.slice_mut(0, unique.len()))
+    unique
+}
+
+pub fn can_try_wide_offset_fallback(reference_coarse: ActivityTimeline, target_coarse: ActivityTimeline) -> bool {
+    let reference_span = reference_coarse.last_active - reference_coarse.first_active
+    let target_span = target_coarse.last_active - target_coarse.first_active
+    // Skip if already widened for a partial target (CD1/CD2).
+    if target_span.to_f64() < reference_span.to_f64() * WIDE_PARTIAL_TARGET_SPAN_RATIO { return false }
+    reference_span * ACTIVITY_COARSE_BIN_MS >= ACTIVITY_WIDE_MAX_OFFSET_MS
+}
+
+priv fn reaches(reference: ActivityTimeline, target: ActivityTimeline, offset: i64, trigger: f64) -> bool {
+    match score_activity_offset(reference, target, offset) {
+        .Some(s) => s >= trigger,
+        .None => false,
+    }
+}
+
+/// Fast stride-2 probe over only the outer +-180s..+-600s wings across three representative scales.
+pub fn has_wide_outer_wing_candidate(
+    reference_coarse: ActivityTimeline,
+    target_activity: PreparedActivity,
+    target: [nuvio.subsync_load.SubtitleSyncCue],
+    required_score: f64,
+    inner_best_score: f64,
+) -> bool {
+    let inner_bins = ACTIVITY_MAX_OFFSET_MS / ACTIVITY_COARSE_BIN_MS
+    let outer_bins = ACTIVITY_WIDE_MAX_OFFSET_MS / ACTIVITY_COARSE_BIN_MS
+    let trigger = std.f64.max(required_score - 0.05, inner_best_score + ACTIVITY_MIN_MARGIN_FOR_WIDE)
+    let scales: Vec<f64> = [1.0, 25.0 / 23.976, 23.976 / 25.0]
+    for scale in scales {
+        let .Some(target_coarse) = target_activity.scaled_coarse(scale, target) else { continue }
+        let offset = -outer_bins
+        while offset < -inner_bins {
+            if reaches(reference_coarse, target_coarse, offset, trigger) { return true }
+            offset += 2
+        }
+        offset = inner_bins + 2
+        while offset <= outer_bins {
+            if reaches(reference_coarse, target_coarse, offset, trigger) { return true }
+            offset += 2
+        }
+    }
+    false
+}

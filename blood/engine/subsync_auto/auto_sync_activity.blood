@@ -1,0 +1,367 @@
+namespace nuvio.subsync_auto
+
+// The activity-timeline half of auto_sync_timeline_retime.rs: 100/500 ms "someone is speaking" bitmaps,
+// their scoring, and the coarse and fine offset searches.
+// The Rust `Arc`/`Mutex` caches (scaled timelines, fine candidate) are plain values here: every cached
+// result is deterministic, so recomputing it changes only speed.
+
+pub const ACTIVITY_COARSE_BIN_MS: i64 = 500
+pub const ACTIVITY_FINE_BIN_MS: i64 = 100
+const ACTIVITY_FINE_RADIUS_MS: i64 = 750
+const ACTIVITY_TIE_SCORE_EPSILON: f64 = 0.002
+const ACTIVITY_TIE_MAX_SPREAD_MS: i64 = 3000
+const START_AGREEMENT_TOLERANCE_MS: i64 = 200
+const ACTIVITY_MAX_CUE_DURATION_MS: i64 = 20000
+const ACTIVITY_MAX_TIMELINE_MS: i64 = 28800000
+const PARTIAL_TARGET_SPAN_RATIO: f64 = 0.75
+const DELAY_ONLY_DISTINCT_OFFSET_MS: i64 = 3000
+
+pub struct ActivityTimeline {
+    pub bin_count: i64,
+    pub packed: Vec<u64>,
+    pub word_prefix: Vec<i64>,
+    pub active_count: i64,
+    pub first_active: i64,
+    pub last_active: i64,
+}
+
+pub fn ActivityTimeline.last_index(t: ActivityTimeline) -> i64 { t.bin_count - 1 }
+
+pub fn ActivityTimeline.prefix_count(t: ActivityTimeline, exclusive_bin: i64) -> i64 {
+    let word_index = (exclusive_bin >> 6).to_u64()
+    let bit_index = (exclusive_bin & 63).to_u64()
+    let base = if word_index < t.word_prefix.len() { t.word_prefix[word_index] } else { t.active_count }
+    if bit_index == 0 { return base }
+    let word: u64 = if word_index < t.packed.len() { t.packed[word_index] } else { 0 }
+    let below: u64 = (1u64 << bit_index) - 1
+    base + std.u64.popcount(word & below).to_i64()
+}
+
+pub struct PreparedActivity {
+    pub coarse: ActivityTimeline,
+    pub fine: ActivityTimeline,
+    /// Sorted cue start times.
+    pub starts: Vec<i64>,
+}
+
+/// The coarse timeline of `cues` stretched by `scale`.
+pub fn PreparedActivity.scaled_coarse(a: PreparedActivity, scale: f64, cues: [nuvio.subsync_load.SubtitleSyncCue]) -> Option<ActivityTimeline> {
+    if scale == 1.0 { return .Some(a.coarse.clone()) }
+    build_activity_timeline(cues, scale, ACTIVITY_COARSE_BIN_MS)
+}
+
+@derive(Copy)
+pub struct ActivityCandidate {
+    pub scale: f64,
+    pub intercept_ms: i64,
+    pub score: f64,
+}
+
+@derive(Copy)
+pub struct DelayOnlySearchSeed {
+    pub coarse: ActivityCandidate,
+    pub margin: f64,
+    pub fine: Option<ActivityCandidate>,
+    pub tie_start_ms: i64,
+    pub tie_end_ms: i64,
+}
+
+pub struct DelayOnlySearchEvidence {
+    /// Coarse score per offset, index 0 = `first_offset_bins`; NaN when unscorable.
+    pub coarse_scores: Vec<f64>,
+    pub first_offset_bins: i64,
+    pub seed: DelayOnlySearchSeed,
+}
+
+priv struct Span { start: i64, end: i64 }
+
+priv fn activity_span(cue: nuvio.subsync_load.SubtitleSyncCue, scale: f64) -> Span {
+    let safe_start = std.num.max(cue.start_time_ms, 0)
+    let safe_end = std.num.min(std.num.max(cue.end_time_ms, safe_start + 1), safe_start + ACTIVITY_MAX_CUE_DURATION_MS)
+    let start = std.num.max(round_to_long(safe_start.to_f64() * scale), 0)
+    let end = std.num.max(round_to_long(safe_end.to_f64() * scale), start + 1)
+    Span { start, end }
+}
+
+pub fn build_activity_timeline(cues: [nuvio.subsync_load.SubtitleSyncCue], scale: f64, bin_ms: i64) -> Option<ActivityTimeline> {
+    let max_end_ms: i64 = 0
+    for cue in cues {
+        // Reject absurd times before the span arithmetic can overflow.
+        if cue.start_time_ms > ACTIVITY_MAX_TIMELINE_MS * 2 { return .None }
+        let span = activity_span(cue, scale)
+        if span.end > ACTIVITY_MAX_TIMELINE_MS { return .None }
+        if span.end > max_end_ms { max_end_ms = span.end }
+    }
+    let bin_count = std.num.max(1i64, (max_end_ms + bin_ms) / bin_ms)
+    let word_count = ((bin_count + 63) / 64).to_u64()
+    let packed: Vec<u64> = Vec.filled(word_count, 0u64)
+    let last_bin = bin_count - 1
+    for cue in cues {
+        let span = activity_span(cue, scale)
+        let first = std.num.clamp(span.start / bin_ms, 0, last_bin)
+        let last_exclusive = std.num.clamp((span.end + bin_ms - 1) / bin_ms, first + 1, std.num.max(bin_count, first + 1))
+        let last_inclusive = last_exclusive - 1
+        let first_word = (first >> 6).to_u64()
+        let last_word = (last_inclusive >> 6).to_u64()
+        if first_word == last_word {
+            packed[first_word] = packed[first_word] | activity_range_mask(first & 63, last_inclusive & 63)
+        } else {
+            packed[first_word] = packed[first_word] | (std.u64.MAX << (first & 63).to_u64())
+            let w = first_word + 1
+            while w < last_word {
+                packed[w] = std.u64.MAX
+                w += 1
+            }
+            packed[last_word] = packed[last_word] | activity_range_mask(0, last_inclusive & 63)
+        }
+    }
+    let word_prefix: Vec<i64> = Vec.filled(word_count + 1, 0i64)
+    let active_count: i64 = 0
+    let first_active: i64 = -1
+    let last_active: i64 = -1
+    for w in 0..word_count {
+        let word = packed[w]
+        if word != 0 {
+            if first_active < 0 { first_active = w.to_i64() * 64 + std.u64.trailing_zeros(word).to_i64() }
+            last_active = w.to_i64() * 64 + (63 - std.u64.leading_zeros(word).to_i64())
+            active_count += std.u64.popcount(word).to_i64()
+        }
+        word_prefix[w + 1] = active_count
+    }
+    .Some(ActivityTimeline { bin_count, packed, word_prefix, active_count, first_active, last_active })
+}
+
+priv fn word_at(packed: Vec<u64>, index: i64) -> u64 {
+    if index >= 0 && index.to_u64() < packed.len() { packed[index.to_u64()] } else { 0 }
+}
+
+priv fn count_shifted_activity_intersection(reference: ActivityTimeline, target: ActivityTimeline, offset_bins: i64, source_start: i64, source_end: i64) -> i64 {
+    let clamped_start = std.num.max(std.num.max(source_start, target.first_active), reference.first_active - offset_bins)
+    let clamped_end = std.num.min(std.num.min(source_end, target.last_active), reference.last_active - offset_bins)
+    if clamped_end < clamped_start { return 0 }
+    let first_word = clamped_start / 64
+    let last_word = clamped_end / 64
+    if first_word == last_word {
+        let aligned = packed_activity_window(reference.packed, first_word * 64 + offset_bins)
+        let mask = activity_range_mask(clamped_start & 63, clamped_end & 63)
+        return std.u64.popcount(word_at(target.packed, first_word) & aligned & mask).to_i64()
+    }
+    let first_mask: u64 = std.u64.MAX << (clamped_start & 63).to_u64()
+    let last_mask = activity_range_mask(0, clamped_end & 63)
+    let intersection = std.u64.popcount(word_at(target.packed, first_word) & packed_activity_window(reference.packed, first_word * 64 + offset_bins) & first_mask)
+    let w = first_word + 1
+    while w < last_word {
+        intersection += std.u64.popcount(word_at(target.packed, w) & packed_activity_window(reference.packed, w * 64 + offset_bins))
+        w += 1
+    }
+    intersection += std.u64.popcount(word_at(target.packed, last_word) & packed_activity_window(reference.packed, last_word * 64 + offset_bins) & last_mask)
+    intersection.to_i64()
+}
+
+priv fn packed_activity_window(packed: Vec<u64>, start_bit: i64) -> u64 {
+    let word_index = start_bit >> 6
+    let bit_offset = (start_bit & 63).to_u64()
+    let low = word_at(packed, word_index)
+    if bit_offset == 0 { return low }
+    let high = word_at(packed, word_index + 1)
+    (low >> bit_offset) | (high << (64 - bit_offset))
+}
+
+priv fn activity_range_mask(first_bit: i64, last_bit: i64) -> u64 {
+    let lower: u64 = std.u64.MAX << first_bit.to_u64()
+    let upper: u64 = if last_bit == 63 { std.u64.MAX } else { (1u64 << (last_bit + 1).to_u64()) - 1 }
+    lower & upper
+}
+
+pub fn score_activity_offset(reference: ActivityTimeline, target: ActivityTimeline, offset_bins: i64) -> Option<f64> {
+    let source_start = std.num.max(0i64, -offset_bins)
+    let source_end = std.num.min(target.last_index(), reference.last_index() - offset_bins)
+    if source_end < source_start { return .None }
+    let full_target_visible = source_start <= target.first_active && source_end >= target.last_active
+    let visible_target = if full_target_visible {
+        target.active_count
+    } else {
+        target.prefix_count(source_end + 1) - target.prefix_count(source_start)
+    }
+    if visible_target <= 0 { return .None }
+    let intersection = count_shifted_activity_intersection(reference, target, offset_bins, source_start, source_end)
+    let window_start = std.num.max(0i64, target.first_active + offset_bins)
+    let window_end = std.num.min(reference.last_index(), target.last_active + offset_bins)
+    if window_end < window_start { return .None }
+    let reference_in_window = reference.prefix_count(window_end + 1) - reference.prefix_count(window_start)
+    if reference_in_window <= 0 { return .None }
+    let precision = intersection.to_f64() / visible_target.to_f64()
+    let recall = intersection.to_f64() / reference_in_window.to_f64()
+    let base_score = precision * 0.72 + recall * 0.28
+    if full_target_visible { return .Some(base_score) }
+    let visibility = visible_target.to_f64() / target.active_count.to_f64()
+    .Some(base_score * (0.85 + 0.15 * std.f64.clamp(visibility, 0.0, 1.0)))
+}
+
+pub fn score_or_coverage_activity_offset_segment(reference: ActivityTimeline, target: ActivityTimeline, offset_bins: i64, segment: i64, coverage_only: bool) -> Option<f64> {
+    let active_span = target.last_active - target.first_active + 1
+    let segment_start = target.first_active + active_span * segment / 3
+    let segment_end = if segment == 2 { target.last_active } else { target.first_active + active_span * (segment + 1) / 3 - 1 }
+    if segment_end < segment_start { return .None }
+    let visible_target = target.prefix_count(segment_end + 1) - target.prefix_count(segment_start)
+    if visible_target <= 0 { return .None }
+    let intersection = count_shifted_activity_intersection(reference, target, offset_bins, segment_start, segment_end)
+    let precision = intersection.to_f64() / visible_target.to_f64()
+    if coverage_only { return .Some(precision) }
+    let window_start = std.num.max(segment_start + offset_bins, 0)
+    let window_end = std.num.min(reference.last_index(), segment_end + offset_bins)
+    if window_end < window_start { return .None }
+    let reference_in_window = reference.prefix_count(window_end + 1) - reference.prefix_count(window_start)
+    if reference_in_window <= 0 { return .None }
+    .Some(precision * 0.72 + (intersection.to_f64() / reference_in_window.to_f64()) * 0.28)
+}
+
+@derive(Copy)
+pub struct OffsetRange { pub first: i64, pub last: i64 }
+
+/// Kotlin `coarseOffsetRange` (inclusive bounds, in coarse bins).
+pub fn coarse_offset_range(reference: ActivityTimeline, target: ActivityTimeline, max_offset_ms: i64) -> OffsetRange {
+    let base_bins = max_offset_ms / ACTIVITY_COARSE_BIN_MS
+    let reference_span = reference.last_active - reference.first_active
+    let target_span = target.last_active - target.first_active
+    if target_span.to_f64() >= reference_span.to_f64() * PARTIAL_TARGET_SPAN_RATIO {
+        return OffsetRange { first: -base_bins, last: base_bins }
+    }
+    OffsetRange {
+        first: std.num.min(-base_bins, reference.first_active - target.first_active - base_bins),
+        last: std.num.max(base_bins, reference.last_active - target.last_active + base_bins),
+    }
+}
+
+pub struct CoarseScores {
+    pub scores: Vec<f64>,
+    pub best_index: Option<u64>,
+}
+
+pub fn score_coarse_range(reference: ActivityTimeline, target: ActivityTimeline, offsets: OffsetRange) -> CoarseScores {
+    let count = std.num.max(offsets.last - offsets.first + 1, 0).to_u64()
+    let scores: Vec<f64> = Vec.filled(count, std.f64.NAN)
+    let best_index: Option<u64> = .None
+    let best_score = std.f64.NEG_INFINITY
+    for i in 0..count {
+        if score_activity_offset(reference, target, offsets.first + i.to_i64()) is .Some(score) {
+            scores[i] = score
+            if score > best_score {
+                best_score = score
+                best_index = .Some(i)
+            }
+        }
+    }
+    CoarseScores { scores, best_index }
+}
+
+@derive(Copy)
+pub struct TieRange { pub start_ms: i64, pub end_ms: i64 }
+
+pub fn find_coarse_tie_range_ms(scores: Vec<f64>, first_offset_bins: i64, best_index: u64, best_score: f64) -> TieRange {
+    let max_spread_bins = (ACTIVITY_TIE_MAX_SPREAD_MS / ACTIVITY_COARSE_BIN_MS).to_u64()
+    let tie_threshold = best_score - ACTIVITY_TIE_SCORE_EPSILON
+    let start_idx = best_index
+    // NaN >= x is false, as in Kotlin.
+    while start_idx > 0 && best_index - (start_idx - 1) <= max_spread_bins && scores[start_idx - 1] >= tie_threshold {
+        start_idx -= 1
+    }
+    let end_idx = best_index
+    while end_idx + 1 < scores.len() && (end_idx + 1) - best_index <= max_spread_bins && scores[end_idx + 1] >= tie_threshold {
+        end_idx += 1
+    }
+    TieRange {
+        start_ms: (first_offset_bins + start_idx.to_i64()) * ACTIVITY_COARSE_BIN_MS,
+        end_ms: (first_offset_bins + end_idx.to_i64()) * ACTIVITY_COARSE_BIN_MS,
+    }
+}
+
+pub fn build_delay_only_search_seed(scores: Vec<f64>, first_offset_bins: i64, best_index: u64, best_score: f64) -> DelayOnlySearchSeed {
+    let best_intercept_ms = (first_offset_bins + best_index.to_i64()) * ACTIVITY_COARSE_BIN_MS
+    let distinct_bins = (DELAY_ONLY_DISTINCT_OFFSET_MS + ACTIVITY_COARSE_BIN_MS - 1) / ACTIVITY_COARSE_BIN_MS
+    let second_score: f64 = 0.0
+    let has_second = false
+    for i in 0..scores.len() {
+        let s = scores[i]
+        let distance = i.to_i64() - best_index.to_i64()
+        if !std.f64.is_nan(s) && (distance >= distinct_bins || -distance >= distinct_bins) && (!has_second || s > second_score) {
+            second_score = s
+            has_second = true
+        }
+    }
+    let tie = find_coarse_tie_range_ms(scores, first_offset_bins, best_index, best_score)
+    DelayOnlySearchSeed {
+        coarse: ActivityCandidate { scale: 1.0, intercept_ms: best_intercept_ms, score: best_score },
+        margin: best_score - (if has_second { second_score } else { 0.0 }),
+        fine: .None,
+        tie_start_ms: tie.start_ms,
+        tie_end_ms: tie.end_ms,
+    }
+}
+
+pub fn fine_activity_search(
+    reference_fine: ActivityTimeline,
+    target_fine: ActivityTimeline,
+    scale: f64,
+    coarse_intercept_ms: i64,
+    tie: TieRange,
+    reference_starts: Vec<i64>,
+    target_starts: Vec<i64>,
+) -> Option<ActivityCandidate> {
+    let from_ms = std.num.max(tie.start_ms - ACTIVITY_FINE_RADIUS_MS, coarse_intercept_ms - ACTIVITY_TIE_MAX_SPREAD_MS)
+    let to_ms = std.num.min(tie.end_ms + ACTIVITY_FINE_RADIUS_MS, coarse_intercept_ms + ACTIVITY_TIE_MAX_SPREAD_MS)
+    let scored: Vec<ActivityCandidate> = []
+    let offset_ms = from_ms
+    while offset_ms <= to_ms {
+        let offset_bins = round_to_long(offset_ms.to_f64() / ACTIVITY_FINE_BIN_MS.to_f64())
+        if score_activity_offset(reference_fine, target_fine, offset_bins) is .Some(score) {
+            scored.push(ActivityCandidate { scale, intercept_ms: offset_bins * ACTIVITY_FINE_BIN_MS, score })
+        }
+        offset_ms += ACTIVITY_FINE_BIN_MS
+    }
+    // The first highest score wins, unless other delays tie with it.
+    if scored.is_empty() { return .None }
+    let best_idx: u64 = 0
+    for i in 0..scored.len() {
+        if scored[i].score > scored[best_idx].score { best_idx = i }
+    }
+    let best = scored[best_idx]
+    let tied: Vec<u64> = []
+    for i in 0..scored.len() {
+        if scored[i].score >= best.score - ACTIVITY_TIE_SCORE_EPSILON { tied.push(i) }
+    }
+    if tied.len() < 2 { return .Some(best) }
+    let chosen = best
+    let chosen_agreement = start_agreement(reference_starts, target_starts, scale, best.intercept_ms)
+    for i in tied {
+        if i == best_idx { continue }
+        let agreement = start_agreement(reference_starts, target_starts, scale, scored[i].intercept_ms)
+        if agreement > chosen_agreement {
+            chosen = scored[i]
+            chosen_agreement = agreement
+        }
+    }
+    .Some(chosen)
+}
+
+/// How well `target_starts` land on reference starts (within `START_AGREEMENT_TOLERANCE_MS`).
+priv fn start_agreement(reference_starts: Vec<i64>, target_starts: Vec<i64>, scale: f64, intercept_ms: i64) -> f64 {
+    let agreement: f64 = 0.0
+    let low: u64 = 0
+    let ref_size = reference_starts.len()
+    let inv_tolerance = 1.0 / (START_AGREEMENT_TOLERANCE_MS + 1).to_f64()
+    for t in target_starts {
+        let mapped = round_to_long(t.to_f64() * scale) + intercept_ms
+        while low < ref_size && reference_starts[low] < mapped { low += 1 }
+        let nearest = std.i64.MAX
+        if low < ref_size { nearest = reference_starts[low] - mapped }
+        if low > 0 {
+            let left_dist = mapped - reference_starts[low - 1]
+            if left_dist < nearest { nearest = left_dist }
+        }
+        if nearest <= START_AGREEMENT_TOLERANCE_MS {
+            agreement += 1.0 - nearest.to_f64() * inv_tolerance
+        }
+    }
+    agreement / target_starts.len().to_f64()
+}

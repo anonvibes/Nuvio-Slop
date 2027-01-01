@@ -1,0 +1,47 @@
+namespace nuvio.subsync_auto
+
+// Kotlin `AutoSyncNoFitTracker.kt`.
+
+const STOP_AFTER_SOURCES: u64 = 3
+// Rejected pairs this ambiguous have no competing alignment worth refining.
+const NO_FIT_MAX_ACTIVITY_MARGIN: f64 = 0.01
+
+/// Early stop for one candidate subtitle: after `STOP_AFTER_SOURCES` independent reference
+/// sources all found no fit, the subtitle itself is the problem.
+pub struct AutoSyncNoFitTracker {
+    no_fit_references: Vec<PreparedActivity>,
+}
+
+pub fn AutoSyncNoFitTracker.new() -> AutoSyncNoFitTracker {
+    AutoSyncNoFitTracker { no_fit_references: [] }
+}
+
+/// Records a no-fit result against `reference`; true once the candidate should be abandoned.
+pub fn AutoSyncNoFitTracker.record_no_fit(mut t: AutoSyncNoFitTracker, reference: PreparedActivity) -> bool {
+    let known = false
+    for i in 0..t.no_fit_references.len() {
+        if is_same_source(t.no_fit_references[i], reference) { known = true }
+    }
+    if !known { t.no_fit_references.push(reference.clone()) }
+    t.no_fit_references.len() >= STOP_AFTER_SOURCES
+}
+
+pub fn is_no_fit(result: Option<AutoSyncTimelineRetimeResult>) -> bool {
+    match result {
+        .None => true,
+        .Some(r) => !r.confident && r.activity_margin < NO_FIT_MAX_ACTIVITY_MARGIN,
+    }
+}
+
+/// Whether one pair is evidence that the subtitle is out of sync with the video.
+pub fn confirms_no_fit(result: Option<AutoSyncTimelineRetimeResult>, sampled_reference: bool) -> bool {
+    match result {
+        .None => false,
+        .Some(r) => !sampled_reference && !r.confident && r.activity_margin < NO_FIT_MAX_ACTIVITY_MARGIN,
+    }
+}
+
+/// Whether a subtitle is confirmed out of sync.
+pub fn is_confirmed_no_fit(evaluated_pairs: i32, no_fit_pairs: i32, ranked_references: i32, abandoned: bool) -> bool {
+    evaluated_pairs > 0 && no_fit_pairs == evaluated_pairs && (abandoned || evaluated_pairs >= ranked_references)
+}
