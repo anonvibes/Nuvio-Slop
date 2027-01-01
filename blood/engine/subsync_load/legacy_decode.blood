@@ -1,0 +1,311 @@
+namespace nuvio.subsync_load
+
+// The `encoding_rs` decoders subtitle files need (WHATWG Encoding Standard), and the Java-compatible
+// wrapper `auto_sync_decode_bytes` from auto_sync_platform.rs.
+
+const REPLACEMENT: u32 = 0xFFFD
+
+priv struct Decoded {
+    text: str,
+    failed: bool,
+    holes: bool,
+}
+
+priv fn digit_value(b: u8) -> u32 {
+    if b >= 65 && b <= 90 { return (b - 65).to_u32() }
+    if b >= 97 && b <= 122 { return (b - 71).to_u32() }
+    if b >= 48 && b <= 57 { return (b + 4).to_u32() }
+    if b == 43 { 62 } else { 63 }
+}
+
+priv fn packed_at(table: str, at: u64) -> u32 {
+    digit_value(table.byte(at)) * 4096 + digit_value(table.byte(at + 1)) * 64 + digit_value(table.byte(at + 2))
+}
+
+/// The code point of `pointer`, 0 when unassigned.
+priv fn index_code(table: str, pointer: u64) -> u32 {
+    if pointer * 3 + 3 > table.len() { return 0 }
+    packed_at(table, pointer * 3)
+}
+
+priv fn push_code(mut d: Decoded, code: u32) {
+    let bytes = std.bytes.Bytes.with_capacity(4)
+    if code < 0x80 {
+        bytes.push_byte(code.to_u8())
+    } else if code < 0x800 {
+        bytes.push_byte((0xC0 | (code >> 6)).to_u8())
+        bytes.push_byte((0x80 | (code & 63)).to_u8())
+    } else if code < 0x10000 {
+        bytes.push_byte((0xE0 | (code >> 12)).to_u8())
+        bytes.push_byte((0x80 | ((code >> 6) & 63)).to_u8())
+        bytes.push_byte((0x80 | (code & 63)).to_u8())
+    } else {
+        bytes.push_byte((0xF0 | (code >> 18)).to_u8())
+        bytes.push_byte((0x80 | ((code >> 12) & 63)).to_u8())
+        bytes.push_byte((0x80 | ((code >> 6) & 63)).to_u8())
+        bytes.push_byte((0x80 | (code & 63)).to_u8())
+    }
+    d.text.push(bytes.to_str() catch { std.Malformed { .. } => "\u{FFFD}" })
+}
+
+priv fn push_error(mut d: Decoded) {
+    d.failed = true
+    push_code(mut d, REPLACEMENT)
+}
+
+priv fn single_byte_table(name: str) -> Option<str> {
+    match name {
+        "windows-1250" => .Some(INDEX_WINDOWS_1250),
+        "windows-1251" => .Some(INDEX_WINDOWS_1251),
+        "windows-1252" => .Some(INDEX_WINDOWS_1252),
+        "windows-1253" => .Some(INDEX_WINDOWS_1253),
+        "windows-1254" => .Some(INDEX_WINDOWS_1254),
+        "windows-1255" => .Some(INDEX_WINDOWS_1255),
+        "windows-1256" => .Some(INDEX_WINDOWS_1256),
+        "windows-1257" => .Some(INDEX_WINDOWS_1257),
+        "windows-1258" => .Some(INDEX_WINDOWS_1258),
+        "windows-874" => .Some(INDEX_WINDOWS_874),
+        "koi8-r" => .Some(INDEX_KOI8_R),
+        _ => .None,
+    }
+}
+
+priv fn decode_single(bytes: [u8], table: str, windows_page: bool, mut d: Decoded) {
+    for b in bytes {
+        if b < 0x80 {
+            push_code(mut d, b.to_u32())
+            continue
+        }
+        let code = index_code(table, (b - 0x80).to_u64())
+        if code == 0 {
+            push_error(mut d)
+        } else if windows_page && code >= 0x80 && code <= 0x9F {
+            // Java leaves these unassigned bytes of the Windows code pages unmapped.
+            d.holes = true
+            push_code(mut d, REPLACEMENT)
+        } else {
+            push_code(mut d, code)
+        }
+    }
+}
+
+priv fn decode_utf16(bytes: [u8], big_endian: bool, mut d: Decoded) {
+    let n = bytes.len()
+    let i: u64 = 0
+    while i + 1 < n {
+        let unit = utf16_unit(bytes, i, big_endian)
+        i += 2
+        if unit >= 0xD800 && unit <= 0xDBFF {
+            if i + 1 < n {
+                let low = utf16_unit(bytes, i, big_endian)
+                if low >= 0xDC00 && low <= 0xDFFF {
+                    push_code(mut d, 0x10000 + (unit - 0xD800) * 1024 + (low - 0xDC00))
+                    i += 2
+                    continue
+                }
+            }
+            push_error(mut d)
+        } else if unit >= 0xDC00 && unit <= 0xDFFF {
+            push_error(mut d)
+        } else {
+            push_code(mut d, unit)
+        }
+    }
+    if i < n { push_error(mut d) }
+}
+
+priv fn utf16_unit(bytes: [u8], at: u64, big_endian: bool) -> u32 {
+    let first = bytes[at].to_u32()
+    let second = bytes[at + 1].to_u32()
+    if big_endian { first * 256 + second } else { second * 256 + first }
+}
+
+priv fn in_range(b: u8, lo: u8, hi: u8) -> bool { b >= lo && b <= hi }
+
+/// Big5, EUC-KR, Shift_JIS and the two-byte half of GB18030: one lead byte, one trail byte.
+priv fn decode_double(bytes: [u8], name: str, mut d: Decoded) {
+    let n = bytes.len()
+    let i: u64 = 0
+    while i < n {
+        let b = bytes[i]
+        i += 1
+        if b < 0x80 {
+            push_code(mut d, b.to_u32())
+            continue
+        }
+        if name == "shift_jis" {
+            if b == 0x80 {
+                push_code(mut d, 0x80)
+                continue
+            }
+            if in_range(b, 0xA1, 0xDF) {
+                push_code(mut d, 0xFF61 - 0xA1 + b.to_u32())
+                continue
+            }
+            if !(in_range(b, 0x81, 0x9F) || in_range(b, 0xE0, 0xFC)) {
+                push_error(mut d)
+                continue
+            }
+        } else {
+            if name == "gb18030" && b == 0x80 {
+                push_code(mut d, 0x20AC)
+                continue
+            }
+            if !in_range(b, 0x81, 0xFE) {
+                push_error(mut d)
+                continue
+            }
+        }
+        if i >= n {
+            push_error(mut d)
+            break
+        }
+        let t = bytes[i]
+        if name == "gb18030" && in_range(t, 0x30, 0x39) {
+            if i + 1 >= n {
+                push_error(mut d)
+                break
+            }
+            let third = bytes[i + 1]
+            if !in_range(third, 0x81, 0xFE) {
+                push_error(mut d)
+                continue
+            }
+            if i + 2 >= n {
+                push_error(mut d)
+                break
+            }
+            let fourth = bytes[i + 2]
+            if !in_range(fourth, 0x30, 0x39) {
+                push_error(mut d)
+                continue
+            }
+            i += 3
+            let pointer = (b - 0x81).to_u64() * 12600 + (t - 0x30).to_u64() * 1260 + (third - 0x81).to_u64() * 10 + (fourth - 0x30).to_u64()
+            match gb18030_range_code(pointer) {
+                .Some(code) => { push_code(mut d, code) },
+                .None => { push_error(mut d) },
+            }
+            continue
+        }
+        i += 1
+        if !push_pair(mut d, name, b, t) {
+            push_error(mut d)
+            // An ASCII trail byte is not swallowed by the error.
+            if t < 0x80 { i -= 1 }
+        }
+    }
+}
+
+priv fn push_pair(mut d: Decoded, name: str, lead: u8, t: u8) -> bool {
+    if name == "big5" {
+        if !(in_range(t, 0x40, 0x7E) || in_range(t, 0xA1, 0xFE)) { return false }
+        let offset: u8 = if t < 0x7F { 0x40 } else { 0x62 }
+        let pointer = (lead - 0x81).to_u64() * 157 + (t - offset).to_u64()
+        let base: u32 = if pointer == 1133 || pointer == 1135 { 0xCA } else { 0xEA }
+        if pointer == 1133 || pointer == 1164 {
+            push_code(mut d, base)
+            push_code(mut d, 0x304)
+            return true
+        }
+        if pointer == 1135 || pointer == 1166 {
+            push_code(mut d, base)
+            push_code(mut d, 0x30C)
+            return true
+        }
+        return push_indexed(mut d, INDEX_BIG5, pointer)
+    }
+    if name == "euc-kr" {
+        if !in_range(t, 0x41, 0xFE) { return false }
+        return push_indexed(mut d, INDEX_EUC_KR, (lead - 0x81).to_u64() * 190 + (t - 0x41).to_u64())
+    }
+    if name == "shift_jis" {
+        if !(in_range(t, 0x40, 0x7E) || in_range(t, 0x80, 0xFC)) { return false }
+        let offset: u8 = if t < 0x7F { 0x40 } else { 0x41 }
+        let lead_offset: u8 = if lead < 0xA0 { 0x81 } else { 0xC1 }
+        let pointer = (lead - lead_offset).to_u64() * 188 + (t - offset).to_u64()
+        if pointer >= 8836 && pointer <= 10715 {
+            push_code(mut d, 0xE000 + (pointer - 8836).to_u32())
+            return true
+        }
+        return push_indexed(mut d, INDEX_JIS0208, pointer)
+    }
+    if !(in_range(t, 0x40, 0x7E) || in_range(t, 0x80, 0xFE)) { return false }
+    let offset: u8 = if t < 0x7F { 0x40 } else { 0x41 }
+    push_indexed(mut d, INDEX_GB18030, (lead - 0x81).to_u64() * 190 + (t - offset).to_u64())
+}
+
+priv fn push_indexed(mut d: Decoded, table: str, pointer: u64) -> bool {
+    let code = index_code(table, pointer)
+    if code == 0 { return false }
+    push_code(mut d, code)
+    true
+}
+
+priv fn gb18030_range_code(pointer: u64) -> Option<u32> {
+    if (pointer > 39419 && pointer < 189000) || pointer > 1237575 { return .None }
+    if pointer == 7457 { return .Some(0xE7C7) }
+    if pointer >= 189000 { return .Some(0x10000 + (pointer - 189000).to_u32()) }
+    let first_pointer: u64 = 0
+    let first_code: u32 = 0
+    let at: u64 = 0
+    while at + 6 <= INDEX_GB18030_RANGES.len() {
+        let p = packed_at(INDEX_GB18030_RANGES, at).to_u64()
+        if p > pointer { break }
+        first_pointer = p
+        first_code = packed_at(INDEX_GB18030_RANGES, at + 3)
+        at += 6
+    }
+    .Some(first_code + (pointer - first_pointer).to_u32())
+}
+
+/// Java's EUC-KR (KS X 1001) and Big5 accept fewer byte pairs than the web versions.
+priv fn double_byte_in_java_range(bytes: [u8], name: str) -> bool {
+    if name != "euc-kr" && name != "big5" { return true }
+    let i: u64 = 0
+    while i < bytes.len() {
+        let lead = bytes[i]
+        if lead < 0x80 {
+            i += 1
+            continue
+        }
+        if i + 1 >= bytes.len() { return false }
+        let trail = bytes[i + 1]
+        if name == "euc-kr" {
+            if !in_range(lead, 0xA1, 0xFE) || !in_range(trail, 0xA1, 0xFE) { return false }
+        } else if !in_range(lead, 0xA1, 0xF9) {
+            return false
+        }
+        i += 2
+    }
+    true
+}
+
+/// Decodes `bytes` as `charset_name`. With `strict`, malformed input gives `.None`. Knows the charsets
+/// the subtitle detector uses, plus UTF-8, UTF-16 and ISO-8859-1.
+pub fn auto_sync_decode_bytes(bytes: [u8], charset_name: str, strict: bool) -> Option<str> {
+    let name = std.text.lower(charset_name)
+    let d = Decoded { text: "", failed: false, holes: false }
+    if name == "iso-8859-1" {
+        for b in bytes { push_code(mut d, b.to_u32()) }
+        return .Some(d.text.clone())
+    }
+    if single_byte_table(name) is .Some(table) {
+        decode_single(bytes, table, name.starts_with("windows-"), mut d)
+    } else if name == "utf-16le" {
+        decode_utf16(bytes, false, mut d)
+    } else if name == "utf-16be" {
+        decode_utf16(bytes, true, mut d)
+    } else if name == "utf-8" {
+        if !strict { return .Some(std.text.from_utf8_lossy(bytes)) }
+        let checked: Option<str> = try std.text.from_utf8_slice(bytes)
+        return checked
+    } else if name == "big5" || name == "euc-kr" || name == "shift_jis" || name == "gb18030" {
+        if strict && !double_byte_in_java_range(bytes, name) { return .None }
+        decode_double(bytes, name, mut d)
+    } else {
+        return .None
+    }
+    if strict && (d.failed || d.holes) { return .None }
+    .Some(d.text.clone())
+}

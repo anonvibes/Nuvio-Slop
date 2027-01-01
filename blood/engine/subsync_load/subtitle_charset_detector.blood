@@ -1,0 +1,386 @@
+namespace nuvio.subsync_load
+
+// SubtitleCharsetDetector.kt: BOM / UTF-8 / legacy code page detection for subtitle bytes.
+
+const MAX_SAMPLE_BYTES: u64 = 4096
+
+/// Lenient decode: malformed input becomes U+FFFD.
+priv fn decode_with(bytes: [u8], charset: str) -> str {
+    match auto_sync_decode_bytes(bytes, charset, false) {
+        .Some(text) => text.clone(),
+        .None => std.text.from_utf8_lossy(bytes),
+    }
+}
+
+priv fn starts_with_bytes(data: [u8], prefix: Vec<u8>) -> bool {
+    if data.len() < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if data[i] != prefix[i] { return false }
+    }
+    true
+}
+
+pub fn decode_subtitle_bytes(data: [u8], language_hint: Option<str>) -> str {
+    let n = data.len()
+    if n == 0 { return "" }
+    if starts_with_bytes(data, [0xEF, 0xBB, 0xBF]) {
+        return repair_double_encoded_utf8_if_needed(std.text.from_utf8_lossy(data[3..n]), language_hint)
+    }
+    if starts_with_bytes(data, [0xFF, 0xFE]) { return decode_with(data[2..n], "UTF-16LE") }
+    if starts_with_bytes(data, [0xFE, 0xFF]) { return decode_with(data[2..n], "UTF-16BE") }
+    if is_fast_valid_utf8(data) {
+        return repair_double_encoded_utf8_if_needed(std.text.from_utf8_lossy(data), language_hint)
+    }
+    let charset = resolve_charset_from_language_hint(data, language_hint) ?? detect_universal_charset(data)
+    repair_double_encoded_utf8_if_needed(decode_with(data, charset), language_hint)
+}
+
+priv fn base_language(normalized: str) -> str {
+    let dash = normalized.find("-") ?? normalized.len()
+    let lang = normalized[0..dash].clone()
+    let underscore = lang.find("_") ?? lang.len()
+    lang[0..underscore].clone()
+}
+
+priv fn normalized_hint(hint: str) -> str { std.text.lower(nuvio.content.uni_trim(hint)) }
+
+/// Java regex `\s`.
+priv fn is_regex_space(b: u8) -> bool { b == 32 || (b >= 9 && b <= 13) }
+
+priv struct WordCounts { words: u64, mojibake: u64 }
+
+/// Words of at least two UTF-16 units that hold a letter, and how many look like double-encoded text.
+priv fn count_words(text: str) -> WordCounts {
+    let counts = WordCounts { words: 0, mojibake: 0 }
+    let n = text.len()
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= n {
+        if i == n || is_regex_space(text.byte(i)) {
+            if i > start { count_word(text[start..i].clone(), mut counts) }
+            start = i + 1
+        }
+        i += 1
+    }
+    counts
+}
+
+priv fn count_word(word: str, mut counts: WordCounts) {
+    let units: u64 = 0
+    let letter = false
+    let suspicious = true
+    let punctuation = "<i></i>-.,!?:'\"<>/\\_()"
+    for c in word.chars() {
+        let u: u32 = c
+        units += if u >= 0x10000 { 2 } else { 1 }
+        if std.text.is_alphabetic(c) { letter = true }
+        let accented = u >= 0xE0 && u <= 0xFA
+        let mark = false
+        if u < 128 {
+            for k in 0..punctuation.len() {
+                if punctuation.byte(k).to_u32() == u { mark = true }
+            }
+        }
+        if !accented && !mark { suspicious = false }
+    }
+    if units < 2 || !letter { return }
+    counts.words += 1
+    if suspicious { counts.mojibake += 1 }
+}
+
+/// The windows-1252 byte of a character; unassigned bytes have none.
+priv fn win1252_byte(code: u32) -> Option<u8> {
+    if code < 0x80 { return .Some(code.to_u8()) }
+    if code >= 0x80 && code <= 0x9F { return .None }
+    for i in 0..128 {
+        let b: u64 = 0x80u64 + i
+        let single: Vec<u8> = [b.to_u8()]
+        if auto_sync_decode_bytes(single.view_of(), "windows-1252", true) is .Some(text) {
+            let at: u32 = std.text.decode_char(text, 0).c
+            if at == code { return .Some(b.to_u8()) }
+        }
+    }
+    .None
+}
+
+pub fn repair_double_encoded_utf8_if_needed(text: str, language_hint: Option<str>) -> str {
+    if text.is_empty() { return text.clone() }
+    let is_hebrew_hint = false
+    let has_other_hint = false
+    if language_hint is .Some(hint) {
+        let n = base_language(normalized_hint(hint))
+        is_hebrew_hint = n == "heb" || n == "he" || n == "iw" || n.starts_with("hebrew")
+        has_other_hint = !nuvio.content.is_blank(n)
+    }
+    // Double-encoded UTF-8 (Windows-1255 Hebrew read as Latin-1) is specific to Hebrew providers.
+    if !is_hebrew_hint && has_other_hint { return text.clone() }
+
+    let counts = count_words(text)
+    if counts.words == 0 { return text.clone() }
+    let threshold: u64 = if is_hebrew_hint { 5 } else { 10 }
+    if counts.mojibake >= threshold && counts.mojibake * 2 >= counts.words {
+        let encoded: Vec<u8> = []
+        let known: Map<u32, u8> = Map.new()
+        for c in text.chars() {
+            let u: u32 = c
+            let byte: Option<u8> = known.lookup(u)
+            if byte.is_none() { byte = win1252_byte(u) }
+            let .Some(b) = byte else { return text.clone() }
+            known.insert(u, b)
+            encoded.push(b)
+        }
+        let candidate = decode_with(encoded.view_of(), "windows-1255")
+        let hebrew: u64 = 0
+        for c in candidate.chars() {
+            let u: u32 = c
+            if u >= 0x590 && u <= 0x5FF { hebrew += 1 }
+        }
+        if hebrew >= 10 { return candidate }
+    }
+    text.clone()
+}
+
+priv fn language_is(lang: str, codes: Vec<str>, prefixes: Vec<str>) -> bool {
+    if codes.contains(lang) { return true }
+    for p in prefixes {
+        if lang.starts_with(p) { return true }
+    }
+    false
+}
+
+priv fn hint_has(normalized: str, needles: Vec<str>) -> bool {
+    for n in needles {
+        if normalized.contains(n) { return true }
+    }
+    false
+}
+
+priv fn resolve_charset_from_language_hint(data: [u8], language_hint: Option<str>) -> Option<str> {
+    let .Some(hint) = language_hint else { return .None }
+    if nuvio.content.is_blank(hint) { return .None }
+    let normalized = normalized_hint(hint)
+    let lang = base_language(normalized)
+    if language_is(lang, ["heb", "he", "iw"], ["hebrew"]) { return .Some("windows-1255") }
+    if language_is(lang, ["ara", "ar"], ["arabic"]) { return .Some("windows-1256") }
+    if language_is(lang, ["ell", "el", "gre"], ["greek"]) { return .Some("windows-1253") }
+    if language_is(lang, ["tur", "tr"], ["turkish"]) { return .Some("windows-1254") }
+    if language_is(
+        lang,
+        ["rus", "ru", "ukr", "uk", "bel", "be", "bul", "bg", "mkd", "mk", "srp", "sr"],
+        ["russian", "ukrainian", "bulgarian", "serbian", "cyrillic"],
+    ) {
+        let charset: str = if has_koi8_vowels(data) { "KOI8-R" } else { "windows-1251" }
+        return .Some(charset)
+    }
+    if language_is(
+        lang,
+        ["por", "pt", "spa", "es", "fra", "fre", "fr", "deu", "ger", "de", "ita", "it", "nld", "dut", "nl", "eng", "en", "dan", "da", "swe", "sv", "nor", "no", "fin", "fi", "cat", "ca", "glg", "gl", "eus", "baq", "eu"],
+        ["portuguese", "spanish", "french", "german", "italian", "dutch", "english", "danish", "swedish", "norwegian", "finnish", "catalan", "galician", "basque"],
+    ) {
+        return .Some("windows-1252")
+    }
+    if language_is(lang, ["est", "et"], ["estonian"]) {
+        // Windows-1257 and 1252 agree on Estonian's vowels; only 1257 puts š and ž at F0 and FE.
+        let baltic = false
+        for b in data {
+            if b == 0xF0 || b == 0xFE || b == 0xD0 || b == 0xDE { baltic = true }
+        }
+        let charset: str = if baltic { "windows-1257" } else { "windows-1252" }
+        return .Some(charset)
+    }
+    if language_is(lang, ["tha", "th"], ["thai"]) { return .Some("windows-874") }
+    if language_is(lang, ["vie", "vi"], ["vietnamese"]) { return .Some("windows-1258") }
+    if language_is(
+        lang,
+        ["pol", "pl", "ces", "cs", "cze", "hun", "hu", "slv", "sl", "hrv", "hr", "ron", "ro", "rum", "slk", "sk"],
+        ["polish", "czech", "hungarian", "romanian", "croatian", "slovak", "slovenian"],
+    ) {
+        return .Some("windows-1250")
+    }
+    if language_is(lang, ["zho", "zh", "chi"], ["chinese"]) {
+        if hint_has(normalized, ["tw", "hk", "traditional", "hant"]) { return .Some("Big5") }
+        if hint_has(normalized, ["cn", "sg", "simplified", "hans"]) { return .Some("GB18030") }
+        let charset: str = if is_cjk_clean(data, "Big5") { "Big5" } else { "GB18030" }
+        return .Some(charset)
+    }
+    if language_is(lang, ["jpn", "ja"], ["japanese"]) { return .Some("Shift_JIS") }
+    if language_is(lang, ["kor", "ko"], ["korean"]) { return .Some("EUC-KR") }
+    .None
+}
+
+priv fn is_russian_vowel(b: u8) -> bool { b == 0xEE || b == 0xE0 || b == 0xE5 || b == 0xE8 || b == 0xFF || b == 0xFB }
+
+priv fn is_koi8_vowel(b: u8) -> bool { b == 0xCF || b == 0xC1 || b == 0xC5 || b == 0xC9 || b == 0xD5 || b == 0xDF }
+
+priv fn has_koi8_vowels(data: [u8]) -> bool {
+    let russian: u64 = 0
+    let koi8: u64 = 0
+    for i in 0..std.num.min(data.len(), MAX_SAMPLE_BYTES) {
+        if is_russian_vowel(data[i]) { russian += 1 }
+        if is_koi8_vowel(data[i]) { koi8 += 1 }
+    }
+    koi8 > russian && koi8 >= 3
+}
+
+priv fn is_fast_valid_utf8(data: [u8]) -> bool {
+    let end = data.len()
+    let i: u64 = 0
+    while i < end {
+        let b1 = data[i]
+        i += 1
+        if b1 <= 0x7F { continue }
+        let extra: u64 = 0
+        if b1 >= 0xC2 && b1 <= 0xDF {
+            extra = 1
+        } else if b1 >= 0xE0 && b1 <= 0xEF {
+            extra = 2
+        } else if b1 >= 0xF0 && b1 <= 0xF4 {
+            extra = 3
+        } else {
+            return false
+        }
+        if i + extra > end { return false }
+        for k in 0..extra {
+            if (data[i + k] & 0xC0) != 0x80 { return false }
+        }
+        i += extra
+    }
+    true
+}
+
+priv fn is_cjk_clean(data: [u8], charset: str) -> bool { auto_sync_decode_bytes(data, charset, true).is_some() }
+
+priv fn count_block_matches(data: [u8], charset: str, lo: u32, hi: u32) -> u64 {
+    let .Some(text) = auto_sync_decode_bytes(data, charset, true) else { return 0 }
+    let count: u64 = 0
+    for c in text.chars() {
+        let u: u32 = c
+        if u >= lo && u <= hi { count += 1 }
+    }
+    count
+}
+
+priv fn detect_universal_charset(data: [u8]) -> str {
+    let total_end = data.len()
+    let start_offset: u64 = 0
+    while start_offset < total_end && data[start_offset] < 0x80 { start_offset += 1 }
+    if start_offset >= total_end { return "UTF-8" }
+    let sample_offset = start_offset - std.num.min(start_offset, 100)
+    let end = sample_offset + std.num.min(total_end - sample_offset, MAX_SAMPLE_BYTES)
+    if end < total_end {
+        // Cut the sample at a line break, so the strict decoders never see half a character.
+        let line_end = end
+        while line_end > start_offset && data[line_end - 1] != 10 { line_end -= 1 }
+        if line_end > start_offset { end = line_end }
+    }
+    let sample = data[sample_offset..end].to_vec()
+    let len = sample.len()
+
+    let ascii_letters: u64 = 0
+    let non_ascii: u64 = 0
+    let consecutive: u64 = 0
+    let max_consecutive: u64 = 0
+    for b in sample {
+        if std.text.is_ascii_alpha(b) {
+            ascii_letters += 1
+            consecutive = 0
+        } else if b >= 0x80 {
+            non_ascii += 1
+            consecutive += 1
+            max_consecutive = std.num.max(max_consecutive, consecutive)
+        } else {
+            consecutive = 0
+        }
+    }
+    // Japanese Shift_JIS check (Hiragana in 0x82 0x9F..0xF1)
+    let hiragana: u64 = 0
+    let i: u64 = 0
+    while i + 1 < len {
+        if sample[i] == 0x82 && sample[i + 1] >= 0x9F && sample[i + 1] <= 0xF1 {
+            hiragana += 1
+            i += 1
+        }
+        i += 1
+    }
+    if hiragana >= 2 { return "Shift_JIS" }
+
+    // Korean EUC-KR syllables check (Hangul block match)
+    let hangul_score = count_block_matches(sample.view_of(), "EUC-KR", 0xAC00, 0xD7AF)
+    let gb_hanzi_score = count_block_matches(sample.view_of(), "GB18030", 0x4E00, 0x9FFF)
+    if hangul_score >= 4 && hangul_score >= gb_hanzi_score && max_consecutive >= 4 { return "EUC-KR" }
+
+    // Thai single-byte consonants check (0xA1..0xBF). Mostly ASCII letters in short accent runs
+    // means Latin text; long runs keep styled Thai files on the Thai path.
+    let thai: u64 = 0
+    for b in sample {
+        if b >= 0xA1 && b <= 0xBF { thai += 1 }
+    }
+    if thai * 4 >= non_ascii && thai >= 4 && (ascii_letters < non_ascii || max_consecutive >= 6) { return "windows-874" }
+
+    if gb_hanzi_score >= 4 && max_consecutive >= 6 {
+        let big5_trails: u64 = 0
+        let k: u64 = 0
+        while k + 1 < len {
+            if sample[k] >= 0xA1 && sample[k] <= 0xF9 && sample[k + 1] >= 0x40 && sample[k + 1] <= 0x7E {
+                big5_trails += 1
+                k += 1
+            }
+            k += 1
+        }
+        if big5_trails >= 2 && is_cjk_clean(sample.view_of(), "Big5") { return "Big5" }
+        return "GB18030"
+    }
+
+    let turkish: u64 = 0
+    let central: u64 = 0
+    let vietnamese: u64 = 0
+    for b in sample {
+        if b == 0xCC || b == 0xD2 { vietnamese += 1 }
+        if b == 0xF0 || b == 0xFE || b == 0xFD || b == 0xD0 || b == 0xDE || b == 0xDD { turkish += 1 }
+        // Only unambiguous Central European characters (no overlap with Italian/French accents).
+        if is_central_european(b) { central += 1 }
+    }
+
+    // Predominantly Latin text: Western, Turkish, Central European, Vietnamese only.
+    if ascii_letters >= non_ascii || max_consecutive <= 2 {
+        if turkish >= 2 && turkish > central { return "windows-1254" }
+        if central >= 2 && central >= vietnamese { return "windows-1250" }
+        if vietnamese >= 2 { return "windows-1258" }
+        return "windows-1252"
+    }
+
+    // Statistical evaluation for non-Latin single-byte alphabets
+    let hebrew: u64 = 0
+    let arabic_al: u64 = 0
+    let russian: u64 = 0
+    let koi8: u64 = 0
+    let greek: u64 = 0
+    let c0_to_df: u64 = 0
+    for k in 0..len {
+        let b = sample[k]
+        if b >= 0xE0 && b <= 0xFA { hebrew += 1 }
+        if b >= 0xC0 && b <= 0xDF { c0_to_df += 1 }
+        if is_russian_vowel(b) || b == 0xF3 || b == 0xFD || b == 0xFE { russian += 1 }
+        if is_koi8_vowel(b) { koi8 += 1 }
+        if is_greek_marker(b) { greek += 1 }
+        if b == 0xC7 && k + 1 < len && sample[k + 1] == 0xE1 { arabic_al += 1 }
+    }
+
+    if hebrew == non_ascii && hebrew >= 4 && c0_to_df == 0 { return "windows-1255" }
+    if arabic_al > 0 { return "windows-1256" }
+    if koi8 > russian && koi8 >= 3 { return "KOI8-R" }
+    if russian > greek && russian >= 4 { return "windows-1251" }
+    if greek > russian && greek >= 4 { return "windows-1253" }
+    if turkish > central && turkish > 0 { return "windows-1254" }
+    if central > 0 && central >= vietnamese { return "windows-1250" }
+    if vietnamese >= 2 { return "windows-1258" }
+    "windows-1252"
+}
+
+priv fn is_central_european(b: u8) -> bool {
+    b == 0xB9 || b == 0xB3 || b == 0x9C || b == 0x9F || b == 0x9A || b == 0x9E || b == 0x8C || b == 0x8F || b == 0x8A || b == 0x8E || b == 0x8D || b == 0x9D || b == 0xCF || b == 0xEF || b == 0xBE
+}
+
+priv fn is_greek_marker(b: u8) -> bool {
+    b == 0xE1 || b == 0xEF || b == 0xE5 || b == 0xE7 || b == 0xFD || b == 0xFE || b == 0xE9 || b == 0xF5 || b == 0xF9 || b == 0xDC || b == 0xDD || b == 0xDE || b == 0xDF || b == 0xFA || b == 0xFB || b == 0xFC
+}
