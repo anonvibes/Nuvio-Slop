@@ -1,0 +1,447 @@
+namespace nuvio.metadata
+
+// TmdbMetadataService.kt: enrichment of a title, and ProgressiveTmdbEnrichment.kt. The sections Rust
+// fetches side by side are fetched one after another here, so progress arrives in a fixed order.
+
+@derive(Copy, std.Eq)
+pub enum TmdbEnrichmentStage { Trailers, MoreLikeThis, Collection }
+
+pub fn TmdbApi.cached_original_title(api: TmdbApi, tmdb_id: str, kind: str) -> Option<str> {
+    let media = normalize_media_type(kind)
+    let prefix = "$tmdb_id:$media:"
+    api.caches.with { mut c =>
+        let found: Option<str> = .None
+        let seen = false
+        for key in c.enrichment.keys_view() {
+            if !seen && key.starts_with(prefix) {
+                seen = true
+                if c.enrichment.lookup(key) is .Some(e) {
+                    if e.original_title is .Some(t) { found = .Some(t.clone()) }
+                }
+            }
+        }
+        found
+    }
+}
+
+pub fn TmdbApi.fetch_videos(api: TmdbApi, access: TmdbAccess, endpoint: str, language: str, mut failures: TmdbFailures)
+    -> Vec<TmdbVideoResult> needs { http.Client } {
+    let videos: Vec<TmdbVideoResult> = []
+    let query = language_query(language)
+    let first: Option<TmdbVideosResponse> = access.fetch(endpoint, query.view_of(), mut failures, "")
+    if first is .Some(r) { videos = r.results.clone() }
+    if !needs_english_videos(language, videos.view_of()) { return videos }
+    let english = language_query("en-US")
+    let more: Option<TmdbVideosResponse> = access.fetch(endpoint, english.view_of(), mut failures, "")
+    if more is .Some(r) {
+        for v in r.results { videos.push(v.clone()) }
+    }
+    videos
+}
+
+pub fn TmdbApi.fetch_trailers(api: TmdbApi, access: TmdbAccess, tmdb_id: i32, media_type: str, language: str, mut failures: TmdbFailures)
+    -> Vec<nuvio.content.MetaTrailer> needs { http.Client } {
+    let cache_key = "$tmdb_id:$media_type:$language:trailers"
+    let cached: Option<Vec<nuvio.content.MetaTrailer>> = api.caches.with { mut c => c.trailers.lookup(cache_key) }
+    if cached is .Some(found) { return found.clone() }
+
+    let all: Vec<nuvio.content.MetaTrailer> = []
+    let videos = api.fetch_videos(access, "$media_type/$tmdb_id/videos", language, mut failures)
+    for video in videos {
+        let display: Option<str> = .None
+        if video.name is .Some(n) { display = .Some(n.clone()) }
+        all.push(to_meta_trailer(video, .None, display))
+    }
+    if media_type == "tv" {
+        let query = language_query(language)
+        let details: Option<TmdbDetailsResponse> = access.fetch("tv/$tmdb_id", query.view_of(), mut failures, "")
+        let seasons: i32 = 0i32
+        if details is .Some(d) { seasons = d.number_of_seasons ?? 0i32 }
+        let season: i32 = 1i32
+        while season <= seasons {
+            let list = api.fetch_videos(access, "tv/$tmdb_id/season/$season/videos", language, mut failures)
+            for video in list {
+                let name = video.name ?? ""
+                all.push(to_meta_trailer(video, .Some(season), .Some("Season $season - $name")))
+            }
+            season += 1i32
+        }
+    }
+    let result = arrange_trailers(all.view_of(), language)
+    if !result.is_empty() {
+        api.caches.with { mut c => c.trailers.insert(cache_key.clone(), result.clone()) }
+    }
+    result
+}
+
+pub fn TmdbApi.fetch_more_like_this(api: TmdbApi, access: TmdbAccess, tmdb_id: i32, media_type: str, language: str, mut failures: TmdbFailures)
+    -> Vec<nuvio.home.MetaPreview> needs { http.Client } {
+    let cache_key = "$tmdb_id:$media_type:$language:recommendations"
+    let cached: Option<Vec<nuvio.home.MetaPreview>> = api.caches.with { mut c => c.related.lookup(cache_key) }
+    if cached is .Some(found) { return found.clone() }
+
+    let query = language_query(language)
+    let first: Option<TmdbRecommendationResponse> = access.fetch("$media_type/$tmdb_id/recommendations", query.view_of(), mut failures, "")
+    let got_first = first.is_some()
+    let recommendations: Vec<TmdbRecommendationItem> = []
+    if first is .Some(r) { recommendations = r.results.clone() }
+    let count = recommendations.len()
+    let similar: Vec<TmdbRecommendationItem> = []
+    let got_similar = false
+    if count < MORE_LIKE_THIS_LIMIT {
+        let second: Option<TmdbRecommendationResponse> = access.fetch("$media_type/$tmdb_id/similar", query.view_of(), mut failures, "")
+        if second is .Some(r) {
+            got_similar = true
+            similar = r.results.clone()
+        }
+    }
+    let items = map_related(recommendations.view_of(), similar.view_of(), media_type)
+    // A failed request must be asked again next time.
+    if got_first && (count >= MORE_LIKE_THIS_LIMIT || got_similar) {
+        api.caches.with { mut c => c.related.insert(cache_key.clone(), items.clone()) }
+    }
+    items
+}
+
+pub fn TmdbApi.fetch_collection(api: TmdbApi, access: TmdbAccess, collection_id: i32, language: str, mut failures: TmdbFailures)
+    -> Vec<nuvio.home.MetaPreview> needs { http.Client } {
+    let cache_key = "$collection_id:$language:collection"
+    let cached: Option<Vec<nuvio.home.MetaPreview>> = api.caches.with { mut c => c.collection.lookup(cache_key) }
+    if cached is .Some(found) { return found.clone() }
+    let query = language_query(language)
+    let response: Option<TmdbCollectionResponse> = access.fetch("collection/$collection_id", query.view_of(), mut failures, "")
+    let .Some(found) = response else { return [] }
+    let items = map_collection(found.parts.view_of())
+    api.caches.with { mut c => c.collection.insert(cache_key.clone(), items.clone()) }
+    items
+}
+
+pub fn TmdbApi.fetch_episode_enrichment(api: TmdbApi, access: TmdbAccess, tmdb_id: str, season_numbers: [i32], language: str, mut failures: TmdbFailures)
+    -> Map<str, TmdbEpisodeEnrichment> needs { http.Client } {
+    let language = normalize_tmdb_language(.Some(language.clone()))
+    let merged: Map<str, TmdbEpisodeEnrichment> = Map.new()
+    let parsed: Option<i64> = try std.num.parse_i64(tmdb_id)
+    let .Some(numeric_id) = parsed else { return merged }
+    let seasons: Vec<i32> = []
+    for s in season_numbers {
+        if !seasons.contains(s) { seasons.push(s) }
+    }
+    seasons.sort()
+    if seasons.is_empty() { return merged }
+    let joined = ""
+    for s in seasons {
+        if !joined.is_empty() { joined.push(",") }
+        joined.push("$s")
+    }
+    let cache_key = "$numeric_id:$joined:$language"
+    let cached: Option<Map<str, TmdbEpisodeEnrichment>> = api.caches.with { mut c => c.episodes.lookup(cache_key) }
+    if cached is .Some(found) { return found.clone() }
+
+    let query = language_query(language)
+    let complete = true
+    for season in seasons {
+        // A season the add-on numbers and TMDB does not is an empty answer.
+        let details: Option<TmdbSeasonDetailsResponse> = access.fetch("tv/$numeric_id/season/$season", query.view_of(), mut failures, "{}")
+        match details {
+            .Some(d) => map_season(mut merged, season, d),
+            .None => { complete = false },
+        }
+    }
+    if merged.len() > 0 && complete {
+        api.caches.with { mut c => c.episodes.insert(cache_key.clone(), merged.clone()) }
+    }
+    merged
+}
+
+fn TmdbApi.fetch_english_fallback_names(api: TmdbApi, access: TmdbAccess, numeric_id: i64, media_type: str, language: str,
+    details: TmdbDetailsResponse, credits: Option<TmdbCreditsResponse>, mut failures: TmdbFailures) -> Map<i32, str> needs { http.Client } {
+    let names: Map<i32, str> = Map.new()
+    if language.starts_with("en") || is_cjk_language(language) { return names }
+    let needs_names = false
+    if credits is .Some(c) {
+        for m in c.cast { if person_name_needs_english_fallback(m.name, m.original_name) { needs_names = true } }
+        for m in c.crew { if person_name_needs_english_fallback(m.name, m.original_name) { needs_names = true } }
+    }
+    for m in details.created_by { if person_name_needs_english_fallback(m.name, m.original_name) { needs_names = true } }
+    if !needs_names { return names }
+
+    let query = language_query("en-US")
+    let english_credits: Option<TmdbCreditsResponse> = access.fetch("$media_type/$numeric_id/credits", query.view_of(), mut failures, "")
+    let english_details: Option<TmdbDetailsResponse> = .None
+    if media_type == "tv" && !details.created_by.is_empty() {
+        english_details = access.fetch("tv/$numeric_id", query.view_of(), mut failures, "")
+    }
+    if english_credits is .Some(c) {
+        for m in c.cast { put_name(mut names, m.id, m.name) }
+        for m in c.crew { put_name(mut names, m.id, m.name) }
+    }
+    if english_details is .Some(d) {
+        for m in d.created_by { put_name(mut names, m.id, m.name) }
+    }
+    names
+}
+
+fn put_name(mut names: Map<i32, str>, id: Option<i32>, name: Option<str>) {
+    let .Some(number) = id else { return }
+    let .Some(text) = trimmed(name) else { return }
+    names.insert(number, text.clone())
+}
+
+pub fn TmdbApi.fetch_enrichment(api: TmdbApi, access: TmdbAccess, tmdb_id: str, media_type: str, language: str, settings: TmdbSettings,
+    mut failures: TmdbFailures) -> Option<TmdbEnrichment> needs { http.Client } {
+    let language = normalize_tmdb_language(.Some(language.clone()))
+    let cache_key = "$tmdb_id:$media_type:$language:related=${settings.use_more_like_this}:trailers=${settings.use_trailers}:collections=${settings.use_collections}:credits=${settings.use_credits}:artwork=${settings.use_artwork}:details=${settings.use_details}"
+    let cached: Option<TmdbEnrichment> = api.caches.with { mut c => c.enrichment.lookup(cache_key) }
+    if cached.is_some() { return cached }
+
+    let parsed: Option<i64> = try std.num.parse_i64(tmdb_id)
+    let .Some(numeric_id) = parsed else { return .None }
+    if numeric_id > 2147483647 || numeric_id < -2147483648 { return .None }
+    let numeric: i32 = numeric_id.to_i32()
+    let image_languages = tmdb_image_languages(language)
+    let lang_query = language_query(language)
+    let none: Vec<QueryParam> = []
+    let is_tv = media_type == "tv"
+
+    // A result with a failed part is shown but not cached, so it is asked for again.
+    let part_failed = false
+    let details_answer: Option<TmdbDetailsResponse> = access.fetch("$media_type/$numeric_id", lang_query.view_of(), mut failures, "")
+    let credits: Option<TmdbCreditsResponse> = .None
+    if settings.use_credits {
+        if is_tv {
+            let aggregate: Option<TmdbAggregateCreditsResponse> = access.fetch("tv/$numeric_id/aggregate_credits", lang_query.view_of(), mut failures, "")
+            if aggregate is .Some(a) { credits = .Some(a.clone().into_standard()) }
+        } else {
+            credits = access.fetch("movie/$numeric_id/credits", lang_query.view_of(), mut failures, "")
+        }
+    }
+    let images: Option<TmdbImagesResponse> = .None
+    if settings.use_artwork {
+        let query: Vec<QueryParam> = [QueryParam { name: "include_image_language", value: image_languages.clone() }]
+        images = access.fetch("$media_type/$numeric_id/images", query.view_of(), mut failures, "")
+    }
+    // Age rating and release window come from the same film release dates.
+    let age_rating: Option<str> = .None
+    let release_window: Option<nuvio.content.MetaReleaseWindow> = .None
+    if settings.use_details {
+        if is_tv {
+            let ratings: Option<TmdbTvContentRatingsResponse> = access.fetch("tv/$numeric_id/content_ratings", none.view_of(), mut failures, "")
+            match ratings {
+                .Some(r) => { age_rating = select_tv_age_rating(r.results.view_of(), language) },
+                .None => { part_failed = true },
+            }
+            release_window = .Some(nuvio.content.MetaReleaseWindow { theatrical: .None, digital: .None })
+        } else {
+            let dates: Option<TmdbMovieReleaseDatesResponse> = access.fetch("movie/$numeric_id/release_dates", none.view_of(), mut failures, "")
+            if dates is .Some(r) {
+                age_rating = select_movie_age_rating(r.results.view_of(), language)
+                release_window = .Some(select_release_window(r.results.view_of(), language))
+            }
+        }
+    }
+    let related: Vec<nuvio.home.MetaPreview> = []
+    if settings.use_more_like_this { related = api.fetch_more_like_this(access, numeric, media_type, language, mut failures) }
+    let trailers: Vec<nuvio.content.MetaTrailer> = []
+    if settings.use_trailers { trailers = api.fetch_trailers(access, numeric, media_type, language, mut failures) }
+
+    let .Some(details) = details_answer else { return .None }
+    if (settings.use_credits && credits.is_none()) || (settings.use_artwork && images.is_none())
+        || (settings.use_details && !is_tv && release_window.is_none()) {
+        part_failed = true
+    }
+    let english_names: Map<i32, str> = Map.new()
+    if settings.use_credits {
+        english_names = api.fetch_english_fallback_names(access, numeric_id, media_type, language, details, credits, mut failures)
+    }
+
+    let built = build_people(details, credits, media_type, language, english_names)
+    let collection_id: Option<i32> = .None
+    let collection_name: Option<str> = .None
+    if details.belongs_to_collection is .Some(c) {
+        collection_id = c.id
+        collection_name = trimmed(c.name)
+    }
+    let collection_items: Vec<nuvio.home.MetaPreview> = []
+    if collection_id is .Some(id) {
+        if settings.use_collections { collection_items = api.fetch_collection(access, id, language, mut failures) }
+    }
+    let countries: Vec<str> = []
+    for c in details.production_countries {
+        if trimmed(c.iso_3166_1) is .Some(code) { countries.push(code.clone()) }
+    }
+    if countries.is_empty() {
+        for c in details.origin_country {
+            if !unicode_trim(c).is_empty() { countries.push(c.clone()) }
+        }
+    }
+    let logos: Vec<TmdbImage> = []
+    if images is .Some(i) { logos = i.logos.clone() }
+    let companies: Vec<nuvio.content.MetaCompany> = []
+    for c in details.production_companies {
+        if to_meta_company(c) is .Some(m) { companies.push(m.clone()) }
+    }
+    let networks: Vec<nuvio.content.MetaCompany> = []
+    for c in details.networks {
+        if to_meta_company(c) is .Some(m) { networks.push(m.clone()) }
+    }
+    let genres: Vec<str> = []
+    for g in details.genres {
+        if trimmed(g.name) is .Some(n) { genres.push(n.clone()) }
+    }
+    let localized = trimmed(details.title)
+    if localized.is_none() { localized = trimmed(details.name) }
+    let original: Option<str> = .None
+    if details.original_title is .Some(t) { original = .Some(t.clone()) }
+    if original.is_none() { if details.original_name is .Some(t) { original = .Some(t.clone()) } }
+    let release_info: Option<str> = .None
+    if details.release_date is .Some(t) { release_info = .Some(t.clone()) }
+    if release_info.is_none() { if details.first_air_date is .Some(t) { release_info = .Some(t.clone()) } }
+    let runtime = details.runtime
+    if runtime.is_none() && details.episode_run_time.len() > 0 { runtime = .Some(details.episode_run_time[0]) }
+    let logo_path = select_best_localized_image_path(logos.view_of(), language)
+
+    let enrichment = TmdbEnrichment {
+        localized_title: move localized,
+        original_title: move original,
+        description: trimmed(details.overview),
+        genres: move genres,
+        backdrop: build_image_url(details.backdrop_path, "w1280"),
+        logo: build_image_url(logo_path, "w500"),
+        poster: build_image_url(details.poster_path, "w500"),
+        people: built.people.clone(),
+        director: built.director.clone(),
+        writer: built.writer.clone(),
+        release_info: move release_info,
+        last_air_date: if is_tv { trimmed(details.last_air_date) } else { .None },
+        rating: details.vote_average,
+        runtime_minutes: runtime,
+        age_rating: move age_rating,
+        release_window: move release_window,
+        status: trimmed(details.status),
+        countries: move countries,
+        language: trimmed(details.original_language),
+        production_companies: move companies,
+        networks: move networks,
+        collection_id: collection_id,
+        collection_name: move collection_name,
+        collection_items: move collection_items,
+        more_like_this: move related,
+        trailers: move trailers,
+    }
+    if !enrichment.has_content() { return .None }
+    if !part_failed {
+        api.caches.with { mut c => c.enrichment.insert(cache_key.clone(), enrichment.clone()) }
+    }
+    .Some(move enrichment)
+}
+
+fn TmdbApi.resolve_tmdb_id(api: TmdbApi, access: TmdbAccess, meta: nuvio.content.MetaDetails, fallback_item_id: str, tmdb_type: str)
+    -> Option<str> needs { http.Client } {
+    let found = api.ensure_tmdb_id(access, meta.id, tmdb_type, meta.imdb_id)
+    if found.is_some() { return found }
+    api.ensure_tmdb_id(access, fallback_item_id, tmdb_type, meta.imdb_id)
+}
+
+fn video_seasons(videos: [nuvio.content.MetaVideo]) -> Vec<i32> {
+    let out: Vec<i32> = []
+    for v in videos {
+        if v.season is .Some(s) { out.push(s) }
+    }
+    out
+}
+
+/// `tmdb_preferred` is the "more like this" source setting. With `progressive`, `report` is told the title
+/// so far and the sections still coming after each finished part.
+pub fn TmdbApi.enrich_meta(api: TmdbApi, access: TmdbAccess, move meta: nuvio.content.MetaDetails, fallback_item_id: str,
+    settings: TmdbSettings, include_episodes: bool, tmdb_preferred: bool, progressive: bool, report: fn(nuvio.content.MetaDetails, Vec<TmdbEnrichmentStage>) -> (), mut failures: TmdbFailures)
+    -> nuvio.content.MetaDetails needs { http.Client } {
+    if !settings.enabled { return meta }
+    let tmdb_type = normalize_meta_type(meta.type_)
+    let .Some(tmdb_id) = api.resolve_tmdb_id(access, meta, fallback_item_id, tmdb_type) else { return meta }
+    let needs_episodes = include_episodes && (settings.use_episodes || settings.use_season_posters) && tmdb_type == "tv"
+
+    let enrichment: Option<TmdbEnrichment> = .None
+    if progressive {
+        enrichment = api.fetch_progressive(access, tmdb_id, tmdb_type, settings, meta, tmdb_preferred, report, mut failures)
+    } else {
+        enrichment = api.fetch_enrichment(access, tmdb_id, tmdb_type, settings.language, settings, mut failures)
+    }
+    let episodes: Map<str, TmdbEpisodeEnrichment> = Map.new()
+    if needs_episodes {
+        let seasons = video_seasons(meta.videos.view_of())
+        episodes = api.fetch_episode_enrichment(access, tmdb_id, seasons.view_of(), settings.language, mut failures)
+    }
+    apply_enrichment(move meta, enrichment, episodes, settings, tmdb_preferred)
+}
+
+pub fn TmdbApi.enrich_episodes(api: TmdbApi, access: TmdbAccess, move meta: nuvio.content.MetaDetails, fallback_item_id: str,
+    settings: TmdbSettings, mut failures: TmdbFailures) -> nuvio.content.MetaDetails needs { http.Client } {
+    if !settings.enabled || !access.has_access() { return meta }
+    if !settings.use_episodes && !settings.use_season_posters { return meta }
+    let tmdb_type = normalize_meta_type(meta.type_)
+    if tmdb_type != "tv" { return meta }
+    let .Some(tmdb_id) = api.resolve_tmdb_id(access, meta, fallback_item_id, tmdb_type) else { return meta }
+    let seasons = video_seasons(meta.videos.view_of())
+    let episodes = api.fetch_episode_enrichment(access, tmdb_id, seasons.view_of(), settings.language, mut failures)
+    apply_enrichment(move meta, .None, episodes, settings, false)
+}
+
+pub fn TmdbApi.fetch_standalone_meta(api: TmdbApi, access: TmdbAccess, kind: str, id: str, settings: TmdbSettings,
+    mut failures: TmdbFailures) -> Option<nuvio.content.MetaDetails> needs { http.Client } {
+    let .Some(number) = nuvio.tracking.parse_tracking_external_ids(.Some(id.clone())).tmdb else { return .None }
+    let tmdb_id: i32 = number.to_i32()
+    let tmdb_type = normalize_meta_type(kind)
+    let .Some(found) = api.fetch_enrichment(access, "$tmdb_id", tmdb_type, settings.language, settings, mut failures) else { return .None }
+    .Some(build_standalone_meta(kind, id, tmdb_id, found))
+}
+
+fn report_progress(meta: nuvio.content.MetaDetails, partial: TmdbEnrichment, settings: TmdbSettings, pending: [TmdbEnrichmentStage],
+    tmdb_preferred: bool, report: fn(nuvio.content.MetaDetails, Vec<TmdbEnrichmentStage>) -> ()) {
+    let shown = settings.clone()
+    if pending.to_vec().contains(TmdbEnrichmentStage.Trailers) { shown.use_trailers = false }
+    if pending.to_vec().contains(TmdbEnrichmentStage.MoreLikeThis) { shown.use_more_like_this = false }
+    if pending.to_vec().contains(TmdbEnrichmentStage.Collection) { shown.use_collections = false }
+    let none: Map<str, TmdbEpisodeEnrichment> = Map.new()
+    let updated = apply_enrichment(meta.clone(), .Some(partial.clone()), none, shown, tmdb_preferred)
+    let left = pending.to_vec()
+    report(updated, left)
+}
+
+fn TmdbApi.fetch_progressive(api: TmdbApi, access: TmdbAccess, tmdb_id: str, media_type: str, settings: TmdbSettings,
+    meta: nuvio.content.MetaDetails, tmdb_preferred: bool, report: fn(nuvio.content.MetaDetails, Vec<TmdbEnrichmentStage>) -> (), mut failures: TmdbFailures)
+    -> Option<TmdbEnrichment> needs { http.Client } {
+    let parsed: Option<i64> = try std.num.parse_i64(tmdb_id)
+    let .Some(number) = parsed else { return .None }
+    let numeric: i32 = number.to_i32()
+    let language = normalize_tmdb_language(.Some(settings.language.clone()))
+    let pending: Vec<TmdbEnrichmentStage> = []
+    if settings.use_trailers { pending.push(.Trailers) }
+    if settings.use_more_like_this { pending.push(.MoreLikeThis) }
+    if settings.use_collections { pending.push(.Collection) }
+    let base = settings.clone()
+    base.use_trailers = false
+    base.use_more_like_this = false
+    base.use_collections = false
+    let .Some(current) = api.fetch_enrichment(access, tmdb_id, media_type, language, base, mut failures) else { return .None }
+    let partial = current.clone()
+    report_progress(meta, partial, settings, pending.view_of(), tmdb_preferred, report)
+    loop (turn: u64 = 0) {
+        if pending.is_empty() { break }
+        let stage = pending[0]
+        match stage {
+            .Trailers => { partial.trailers = api.fetch_trailers(access, numeric, media_type, language, mut failures) },
+            .MoreLikeThis => { partial.more_like_this = api.fetch_more_like_this(access, numeric, media_type, language, mut failures) },
+            .Collection => {
+                if partial.collection_id is .Some(id) {
+                    partial.collection_items = api.fetch_collection(access, id, language, mut failures)
+                }
+            },
+        }
+        let rest: Vec<TmdbEnrichmentStage> = []
+        for i in 1..pending.len() { rest.push(pending[i]) }
+        pending = move rest
+        report_progress(meta, partial, settings, pending.view_of(), tmdb_preferred, report)
+        continue(turn + 1)
+    }
+    .Some(move partial)
+}

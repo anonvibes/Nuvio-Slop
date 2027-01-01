@@ -1,0 +1,88 @@
+namespace nuvio.metadata
+
+// Against a stand-in server.
+
+fn route(mut config: http.ClientStubConfig, path: str, status: u16, body: str) {
+    config.routes.push(http.StubRoute.text(.Get, .Prefix { prefix: path.clone() }, status, body))
+}
+
+fn film_server() -> http.ClientStubConfig {
+    let config = http.ClientStubConfig.empty().with_default_reply(
+        http.StubReply.Ok { status: 404u16, body: std.bytes.of_str("{}") })
+    route(mut config, "/3/find/tt0111161", 200u16, "{\"movie_results\":[{\"id\":278}],\"tv_results\":[]}")
+    route(mut config, "/3/movie/278/credits", 200u16,
+        "{\"cast\":[{\"id\":1,\"name\":\"Tim\",\"character\":\"Andy\"}],\"crew\":[{\"id\":2,\"name\":\"Frank\",\"job\":\"Director\"}]}")
+    route(mut config, "/3/movie/278/images", 200u16, "{\"logos\":[{\"file_path\":\"/logo.png\",\"iso_639_1\":\"en\"}]}")
+    route(mut config, "/3/movie/278/release_dates", 200u16,
+        "{\"results\":[{\"iso_3166_1\":\"US\",\"release_dates\":[{\"certification\":\"R\",\"type\":3,\"release_date\":\"1994-09-23T00:00:00.000Z\"}]}]}")
+    route(mut config, "/3/movie/278/recommendations", 200u16, "{\"results\":[{\"id\":9,\"title\":\"Other\",\"poster_path\":\"/o.jpg\"}]}")
+    route(mut config, "/3/movie/278/similar", 200u16, "{\"results\":[]}")
+    route(mut config, "/3/movie/278/videos", 200u16,
+        "{\"results\":[{\"id\":\"v\",\"key\":\"abc\",\"name\":\"Official\",\"site\":\"YouTube\",\"type\":\"Trailer\"}]}")
+    route(mut config, "/3/movie/278", 200u16,
+        "{\"title\":\"The Film\",\"overview\":\"Plot\",\"release_date\":\"1994-09-23\",\"vote_average\":8.72,\"runtime\":142,\"genres\":[{\"name\":\"Drama\"}]}")
+    config
+}
+
+test "ids are looked up once and remembered" {
+    let api = TmdbApi.new()
+    defer TmdbApi.close(move api)
+    let access = TmdbAccess { api_key: "k" }
+    provide { http.Client.Stub(film_server()) } {
+        let direct = api.ensure_tmdb_id(access, "tmdb:movie:278", "movie", .None)
+        assert (direct ?? "") == "278"
+        let found = api.ensure_tmdb_id(access, "tt0111161", "film", .None)
+        assert (found ?? "") == "278"
+        let fallback = api.ensure_tmdb_id(access, "kitsu:12", "movie", .Some("tt0111161"))
+        assert (fallback ?? "") == "278"
+        let imdb: Option<str> = api.caches.with { mut c => c.tmdb_to_imdb.lookup("278:movie") }
+        assert (imdb ?? "") == "tt0111161"
+    }
+}
+
+test "a film is filled from every section and cached only when all of it arrived" {
+    let api = TmdbApi.new()
+    defer TmdbApi.close(move api)
+    let access = TmdbAccess { api_key: "k" }
+    let settings = TmdbSettings { enabled: true }
+    provide { http.Client.Stub(film_server()) } {
+        let failures = TmdbFailures {}
+        let .Some(found) = api.fetch_enrichment(access, "278", "movie", "en", settings, mut failures) else { return }
+        assert (found.localized_title ?? "") == "The Film"
+        assert (found.age_rating ?? "") == "R"
+        assert found.director.len() == 1
+        assert found.people.len() == 2
+        assert found.trailers.len() == 1
+        assert found.more_like_this.len() == 1
+        assert !failures.failed
+        assert api.cached_original_title("278", "movie").is_none()
+        let meta = nuvio.content.MetaDetails { id: "tt0111161", type_: "movie", name: "Old" }
+        let progressed = api.enrich_meta(access, move meta, "tt0111161", settings, false, false, true, { _, _ => {} }, mut failures)
+        assert progressed.name == "The Film"
+        assert (progressed.imdb_rating ?? "") == "8.7"
+    }
+}
+
+test "a person and a company page" {
+    let api = TmdbApi.new()
+    defer TmdbApi.close(move api)
+    let access = TmdbAccess { api_key: "k" }
+    let settings = TmdbSettings { enabled: true }
+    let config = http.ClientStubConfig.empty().with_default_reply(
+        http.StubReply.Ok { status: 200u16, body: std.bytes.of_str("{\"results\":[]}") })
+    route(mut config, "/3/person/5/combined_credits", 200u16,
+        "{\"cast\":[{\"id\":1,\"media_type\":\"movie\",\"title\":\"A\",\"poster_path\":\"/a\",\"vote_average\":2.0},{\"id\":2,\"media_type\":\"movie\",\"title\":\"B\",\"poster_path\":\"/b\",\"vote_average\":9.0}],\"crew\":[]}")
+    route(mut config, "/3/person/5", 200u16, "{\"id\":5,\"name\":\"Someone\",\"known_for_department\":\"Acting\"}")
+    route(mut config, "/3/company/7", 200u16, "{\"id\":7,\"name\":\"Studio\",\"headquarters\":\"Here\"}")
+    route(mut config, "/3/discover/movie", 200u16, "{\"total_pages\":2,\"results\":[{\"id\":3,\"title\":\"T\",\"poster_path\":\"/t\"}]}")
+    provide { http.Client.Stub(move config) } {
+        let .Some(person) = api.fetch_person_detail(access, settings, 5i32, .None) else { return }
+        assert person.name == "Someone"
+        assert person.movie_credits.len() == 2
+        assert person.movie_credits[0].name == "B"
+        let .Some(page) = api.fetch_entity_browse(access, settings, .Company, 7i32, "movie", .None) else { return }
+        assert page.header.name == "Studio"
+        assert page.rails.len() == 3
+        assert page.rails[0].has_more
+    }
+}

@@ -1,0 +1,474 @@
+namespace nuvio.metadata
+
+// TmdbTransport, TmdbService (id lookups) and the network side of TmdbMetadataService: requests, caches
+// and person/company pages. Enrichment is in `tmdb_enrich.blood`. Rust runs independent requests side by
+// side; here they run one after another (same answers, slower).
+
+/// Notes whether a request failed (other than "no such record"), so a partly loaded title is asked again.
+pub struct TmdbFailures {
+    pub failed: bool = false,
+}
+
+pub struct TmdbCaches {
+    pub imdb_to_tmdb: Map<str, str> = Map.new(),
+    pub tmdb_to_imdb: Map<str, str> = Map.new(),
+    pub enrichment: Map<str, TmdbEnrichment> = Map.new(),
+    pub episodes: Map<str, Map<str, TmdbEpisodeEnrichment>> = Map.new(),
+    pub related: Map<str, Vec<nuvio.home.MetaPreview>> = Map.new(),
+    pub collection: Map<str, Vec<nuvio.home.MetaPreview>> = Map.new(),
+    pub trailers: Map<str, Vec<nuvio.content.MetaTrailer>> = Map.new(),
+    pub person: Map<str, nuvio.content.PersonDetail> = Map.new(),
+    pub entity_browse: Map<str, TmdbEntityBrowseData> = Map.new(),
+    pub entity_header: Map<str, TmdbEntityHeader> = Map.new(),
+    pub entity_rail: Map<str, Vec<nuvio.home.MetaPreview>> = Map.new(),
+}
+
+/// What one request needs. `proxy_url` is set for a kids profile with KidsScreen; `token` is then the
+/// signed-in session's.
+@derive(std.Eq)
+pub struct TmdbAccess {
+    pub base_url: str = TMDB_BASE_URL,
+    pub api_key: str = "",
+    pub proxy_url: Option<str> = .None,
+    pub token: Option<str> = .None,
+}
+
+pub fn TmdbAccess.has_access(a: TmdbAccess) -> bool { a.proxy_url.is_some() || !unicode_trim(a.api_key).is_empty() }
+
+pub struct TmdbApi {
+    pub caches: std.sync.Mutex<TmdbCaches>,
+}
+
+pub fn TmdbApi.new() -> TmdbApi { TmdbApi { caches: std.sync.Mutex.new(TmdbCaches {}) } }
+
+pub fn TmdbApi.close(move api: TmdbApi) {
+    let TmdbApi { caches } = move api
+    let _ = std.sync.Mutex.into_inner(move caches)
+}
+
+fn proxy_body(endpoint: str, query: [QueryParam]) -> str {
+    let inner = std.json.object()
+    for pair in query {
+        inner.push(pair.name, std.json.Value.Str { value: pair.value.clone() })
+    }
+    let body = std.json.object()
+    body.push("endpoint", std.json.Value.Str { value: endpoint.clone() })
+    body.push("query", inner.finish())
+    body.finish().encode()
+}
+
+enum Fetched {
+    Body { text: str },
+    Missing,
+    Refused { reason: str },
+}
+
+fn request(access: TmdbAccess, endpoint: str, query: [QueryParam]) -> Fetched needs { http.Client } {
+    if access.proxy_url is .Some(proxy) {
+        let .Some(token) = access.token else { return .Refused { reason: "Sign in to use KidsScreen enrichment." } }
+        let headers: Vec<(str, str)> = [("Authorization", "Bearer $token"), ("Accept", "application/json")]
+        let response = try nuvio.core.post_json(proxy, headers.view_of(), proxy_body(endpoint, query))
+        return match move response {
+            .Ok(r) => if r.is_success() {
+                .Body { text: r.text() }
+            } else if r.status == 404 {
+                .Missing
+            } else if r.status == 401 || r.status == 403 {
+                .Refused { reason: "Sign in to Nuvio to use KidsScreen enrichment." }
+            } else {
+                .Refused { reason: "KidsScreen enrichment is unavailable. Check your connection and sign-in." }
+            },
+            .Err(e) => .Refused { reason: e.message() },
+        }
+    }
+    if unicode_trim(access.api_key).is_empty() { return .Refused { reason: "Configure a TMDB API key to use enrichment." } }
+    let url = build_tmdb_url_with_base(access.base_url, endpoint, access.api_key, query)
+    let headers: Vec<(str, str)> = [("Accept", "application/json")]
+    let response = try nuvio.core.get_text(url, headers.view_of())
+    match move response {
+        .Ok(text) => .Body { text: move text },
+        .Err(e) => match e {
+            .Status { status, .. } => if status == 404 { .Missing } else { .Refused { reason: "HTTP $status" } },
+            .Network { kind } => .Refused { reason: "network error: $kind" },
+        },
+    }
+}
+
+/// An answer, or None when it could not be had or read. `missing_as` is the text to read when TMDB has no
+/// such record (which is an answer, not a failure). The key is never logged.
+pub fn TmdbAccess.fetch<T: std.Json>(a: TmdbAccess, endpoint: str, query: [QueryParam], mut failures: TmdbFailures, missing_as: str)
+    -> Option<T> needs { http.Client } {
+    if !a.has_access() { return .None }
+    match request(a, endpoint, query) {
+        .Body { text } => {
+            let decoded: Option<T> = try std.json.decode<T>(text)
+            if decoded.is_none() { failures.failed = true }
+            decoded
+        },
+        .Missing => {
+            if missing_as.is_empty() { return .None }
+            let decoded: Option<T> = try std.json.decode<T>(missing_as)
+            decoded
+        },
+        .Refused { .. } => {
+            failures.failed = true
+            .None
+        },
+    }
+}
+
+fn params(pairs: [(str, str)]) -> Vec<QueryParam> {
+    let out: Vec<QueryParam> = []
+    for i in 0..pairs.len() {
+        let (name, value) = pairs[i].clone()
+        out.push(QueryParam { name: move name, value: move value })
+    }
+    out
+}
+
+pub fn language_query(language: str) -> Vec<QueryParam> { [QueryParam { name: "language", value: language.clone() }] }
+
+// ---- TmdbService: id lookups ----
+
+@derive(std.Json)
+struct TmdbFindResponse {
+    movie_results: Vec<TmdbExternalResult> = []
+    tv_results: Vec<TmdbExternalResult> = []
+}
+
+@derive(std.Json)
+struct TmdbExternalResult { id: i32 }
+
+@derive(std.Json)
+struct TmdbExternalIdsResponse { imdb_id: Option<str> = .None }
+
+fn all_digits(text: str) -> bool {
+    loop (at: u64 = 0) {
+        if at >= text.len() { break true }
+        let b = text.byte(at)
+        if b < 48 || b > 57 { break false }
+        continue(at + 1)
+    }
+}
+
+pub fn TmdbApi.ensure_tmdb_id(api: TmdbApi, access: TmdbAccess, video_id: str, media_type: str, fallback_imdb_id: Option<str>)
+    -> Option<str> needs { http.Client } {
+    let normalized = tmdb_lookup_id(video_id)
+    if normalized.is_empty() { return .None }
+    if all_digits(normalized) { return .Some(move normalized) }
+    if starts_with_tt(normalized) { return api.imdb_to_tmdb(access, normalized, media_type) }
+    let .Some(given) = fallback_imdb_id else { return .None }
+    let fallback = first_part(unicode_trim(given), ":")
+    if !starts_with_tt(fallback) { return .None }
+    api.imdb_to_tmdb(access, fallback, media_type)
+}
+
+pub fn TmdbApi.tmdb_to_imdb(api: TmdbApi, access: TmdbAccess, tmdb_id: i32, media_type: str) -> Option<str>
+    needs { http.Client } {
+    let kind = normalize_media_type(media_type)
+    let cache_key = "$tmdb_id:$kind"
+    let cached: Option<str> = api.caches.with { mut c => c.tmdb_to_imdb.lookup(cache_key) }
+    if cached.is_some() { return cached }
+    let endpoint = if kind == "tv" { "tv/$tmdb_id/external_ids" } else { "movie/$tmdb_id/external_ids" }
+    let failures = TmdbFailures {}
+    let none: Vec<QueryParam> = []
+    let body: Option<TmdbExternalIdsResponse> = access.fetch(endpoint, none.view_of(), mut failures, "")
+    let .Some(answer) = body else { return .None }
+    let .Some(imdb_id) = trimmed(answer.imdb_id) else { return .None }
+    api.caches.with { mut c =>
+        c.tmdb_to_imdb.insert(cache_key.clone(), imdb_id.clone())
+        c.imdb_to_tmdb.insert("$imdb_id:$kind", "$tmdb_id")
+    }
+    .Some(imdb_id.clone())
+}
+
+fn TmdbApi.imdb_to_tmdb(api: TmdbApi, access: TmdbAccess, imdb_id: str, media_type: str) -> Option<str>
+    needs { http.Client } {
+    let kind = normalize_media_type(media_type)
+    let cache_key = "$imdb_id:$kind"
+    let cached: Option<str> = api.caches.with { mut c => c.imdb_to_tmdb.lookup(cache_key) }
+    if cached.is_some() { return cached }
+    let failures = TmdbFailures {}
+    let query = params([("external_source", "imdb_id")])
+    let body: Option<TmdbFindResponse> = access.fetch("find/$imdb_id", query.view_of(), mut failures, "")
+    let .Some(answer) = body else { return .None }
+    let movie: Option<i32> = if answer.movie_results.len() > 0 { .Some(answer.movie_results[0].id) } else { .None }
+    let tv: Option<i32> = if answer.tv_results.len() > 0 { .Some(answer.tv_results[0].id) } else { .None }
+    let found: Option<i32> = match kind {
+        "movie" => movie,
+        "tv" => tv,
+        _ => if movie.is_some() { movie } else { tv },
+    }
+    let .Some(id) = found else { return .None }
+    if id <= 0 { return .None }
+    let text = "$id"
+    api.caches.with { mut c =>
+        c.imdb_to_tmdb.insert(cache_key.clone(), text.clone())
+        c.tmdb_to_imdb.insert("$text:$kind", imdb_id.clone())
+    }
+    .Some(move text)
+}
+
+// ---- person pages ----
+
+pub fn TmdbApi.fetch_person_detail(api: TmdbApi, access: TmdbAccess, settings: TmdbSettings, person_id: i32, prefer_crew_credits: Option<bool>)
+    -> Option<nuvio.content.PersonDetail> needs { http.Client } {
+    if !settings.enabled { return .None }
+    let language = normalize_tmdb_language(.Some(settings.language.clone()))
+    let preference = match prefer_crew_credits {
+        .Some(b) => if b { "true" } else { "false" },
+        .None => "auto",
+    }
+    let cache_key = "$person_id:$preference:$language"
+    let cached: Option<nuvio.content.PersonDetail> = api.caches.with { mut c => c.person.lookup(cache_key) }
+    if cached.is_some() { return cached }
+
+    let person_endpoint = "person/$person_id"
+    let credits_endpoint = "person/$person_id/combined_credits"
+    let query = language_query(language)
+    let failures = TmdbFailures {}
+    let person: Option<TmdbPersonResponse> = access.fetch(person_endpoint, query.view_of(), mut failures, "")
+    let credits: Option<TmdbPersonCombinedCreditsResponse> = access.fetch(credits_endpoint, query.view_of(), mut failures, "")
+    let .Some(found) = person else { return .None }
+
+    let cjk = is_cjk_language(language)
+    let bio_blank = not_blank(found.biography).is_none()
+    let name_has_cjk = if found.name is .Some(n) { contains_cjk_or_hangul(n) } else { false }
+    let original_has_cjk = if found.original_name is .Some(n) { contains_cjk_or_hangul(n) } else { true }
+    let fetch_english_person = language != "en" && (bio_blank || (!cjk && name_has_cjk && original_has_cjk))
+    let fetch_english_credits = language != "en" && !cjk && person_credits_contain_cjk_titles(credits)
+
+    let english_query = language_query("en")
+    let english_person: Option<TmdbPersonResponse> = .None
+    if fetch_english_person { english_person = access.fetch(person_endpoint, english_query.view_of(), mut failures, "") }
+    let english_credits: Option<TmdbPersonCombinedCreditsResponse> = .None
+    if fetch_english_credits { english_credits = access.fetch(credits_endpoint, english_query.view_of(), mut failures, "") }
+    let english_titles = english_credit_titles_by_id(english_credits)
+
+    let biography: Option<str> = .None
+    if bio_blank && language != "en" {
+        if english_person is .Some(p) { biography = not_blank(p.biography) }
+    } else {
+        biography = not_blank(found.biography)
+    }
+
+    let prefer_crew = match prefer_crew_credits {
+        .Some(b) => b,
+        .None => {
+            let department = std.text.lower(unicode_trim(found.known_for_department ?? ""))
+            !department.is_empty() && department != "acting" && department != "actors"
+        },
+    }
+
+    let cast: Vec<TmdbPersonCredit> = []
+    let crew: Vec<TmdbPersonCredit> = []
+    if credits is .Some(c) {
+        cast = c.cast.clone()
+        crew = c.crew.clone()
+    }
+    let tv_cast: Vec<TmdbPersonCredit> = []
+    for c in cast {
+        let genres: Vec<i32> = []
+        if c.genre_ids is .Some(g) { genres = g.clone() }
+        let character: Option<str> = .None
+        if c.character is .Some(name) { character = .Some(name.clone()) }
+        if !is_talk_show_guest_appearance(genres.view_of(), character) { tv_cast.push(c.clone()) }
+    }
+    let cast_movie = map_person_credits(cast.view_of(), "movie", language, english_titles)
+    let crew_movie = map_person_credits(crew.view_of(), "movie", language, english_titles)
+    let cast_tv = map_person_credits(tv_cast.view_of(), "tv", language, english_titles)
+    let crew_tv = map_person_credits(crew.view_of(), "tv", language, english_titles)
+
+    let fallback: Option<str> = .None
+    if english_person is .Some(p) { if p.name is .Some(n) { fallback = .Some(n.clone()) } }
+    let detail = nuvio.content.PersonDetail {
+        tmdb_id: found.id ?? person_id,
+        name: resolve_person_name(found.name, found.original_name, fallback, language) ?? "Unknown",
+        biography: move biography,
+        birthday: not_blank(found.birthday),
+        deathday: not_blank(found.deathday),
+        place_of_birth: not_blank(found.place_of_birth),
+        profile_photo: build_image_url(found.profile_path, "w500"),
+        known_for: not_blank(found.known_for_department),
+        movie_credits: select_preferred_credits(prefer_crew, move cast_movie, move crew_movie),
+        tv_credits: select_preferred_credits(prefer_crew, move cast_tv, move crew_tv),
+    }
+    if credits.is_some() {
+        api.caches.with { mut c => c.person.insert(cache_key.clone(), detail.clone()) }
+    }
+    .Some(move detail)
+}
+
+// ---- company and network pages ----
+
+pub struct TmdbEntityHeader {
+    pub id: i32,
+    pub kind: TmdbEntityKind,
+    pub name: str,
+    pub logo: Option<str> = .None,
+    pub origin_country: Option<str> = .None,
+    pub secondary_label: Option<str> = .None,
+    pub description: Option<str> = .None,
+}
+
+pub struct TmdbEntityRail {
+    pub media_type: TmdbEntityMediaType,
+    pub rail_type: TmdbEntityRailType,
+    pub items: Vec<nuvio.home.MetaPreview>,
+    pub current_page: i32,
+    pub has_more: bool,
+}
+
+pub struct TmdbEntityBrowseData {
+    pub header: TmdbEntityHeader,
+    pub rails: Vec<TmdbEntityRail>,
+}
+
+pub struct TmdbEntityRailPageResult {
+    pub items: Vec<nuvio.home.MetaPreview>,
+    pub has_more: bool,
+    pub failed: bool,
+}
+
+pub fn TmdbApi.fetch_entity_rail_page(api: TmdbApi, access: TmdbAccess, kind: TmdbEntityKind, entity_id: i32,
+    media: TmdbEntityMediaType, rail: TmdbEntityRailType, language: str, page: i32) -> TmdbEntityRailPageResult needs { http.Client } {
+    let network = kind == TmdbEntityKind.Network
+    let movie = media == TmdbEntityMediaType.Movie
+    if network && movie {
+        return TmdbEntityRailPageResult { items: [], has_more: false, failed: false }
+    }
+    let route = entity_kind_route(kind)
+    let media_value = entity_media_value(media)
+    let rail_value = entity_rail_value(rail)
+    let cache_key = "$route:$entity_id:$media_value:$rail_value:$language:page:$page"
+    let cached: Option<Vec<nuvio.home.MetaPreview>> = api.caches.with { mut c => c.entity_rail.lookup(cache_key) }
+    if cached is .Some(items) {
+        return TmdbEntityRailPageResult { items: items.clone(), has_more: !items.is_empty(), failed: false }
+    }
+
+    let response = load_discover(access, kind, entity_id, media, rail, language, page)
+    let failed = response.is_none()
+    let total_pages = page
+    let results: Vec<TmdbDiscoverResult> = []
+    if response is .Some(r) {
+        total_pages = r.total_pages ?? page
+        results = r.results.clone()
+    }
+
+    let english_titles: Map<i32, str> = Map.new()
+    if language != "en" && !is_cjk_language(language) && discover_results_contain_cjk_titles(results.view_of()) {
+        if load_discover(access, kind, entity_id, media, rail, "en", page) is .Some(e) {
+            english_titles = english_discover_titles_by_id(e.results.view_of())
+        }
+    }
+
+    let items: Vec<nuvio.home.MetaPreview> = []
+    for r in results {
+        if items.len() == ENTITY_RAIL_MAX_ITEMS { break }
+        if r.id <= 0 { continue }
+        if map_entity_discover_result(r, media, language, english_titles) is .Some(item) { items.push(item.clone()) }
+    }
+
+    if !items.is_empty() {
+        api.caches.with { mut c => c.entity_rail.insert(cache_key.clone(), items.clone()) }
+    }
+    let has_more = page < total_pages && !items.is_empty()
+    TmdbEntityRailPageResult { items: move items, has_more: has_more, failed: failed }
+}
+
+fn load_discover(access: TmdbAccess, kind: TmdbEntityKind, entity_id: i32, media: TmdbEntityMediaType, rail: TmdbEntityRailType,
+    language: str, page: i32) -> Option<TmdbDiscoverResponse> needs { http.Client } {
+    let movie = media == TmdbEntityMediaType.Movie
+    let endpoint = if movie { "discover/movie" } else { "discover/tv" }
+    let owner = if movie || kind == TmdbEntityKind.Company { "with_companies" } else { "with_networks" }
+    let query: Vec<QueryParam> = [
+        QueryParam { name: "language", value: language.clone() },
+        QueryParam { name: "page", value: "$page" },
+        QueryParam { name: "sort_by", value: entity_rail_sort(rail, media).clone() },
+        QueryParam { name: owner.clone(), value: "$entity_id" },
+    ]
+    if rail == TmdbEntityRailType.TopRated {
+        query.push(QueryParam { name: "vote_count.gte", value: "$ENTITY_TOP_RATED_VOTE_FLOOR" })
+    }
+    let failures = TmdbFailures {}
+    access.fetch(endpoint, query.view_of(), mut failures, "")
+}
+
+fn named_header(kind: TmdbEntityKind, entity_id: i32, name: str) -> TmdbEntityHeader {
+    TmdbEntityHeader { id: entity_id, kind: kind, name: name.clone() }
+}
+
+fn TmdbApi.fetch_entity_header(api: TmdbApi, access: TmdbAccess, kind: TmdbEntityKind, entity_id: i32, fallback_name: Option<str>,
+    language: str) -> Option<TmdbEntityHeader> needs { http.Client } {
+    let route = entity_kind_route(kind)
+    let cache_key = "$route:$entity_id:$language:header"
+    let cached: Option<TmdbEntityHeader> = api.caches.with { mut c => c.entity_header.lookup(cache_key) }
+    if cached.is_some() { return cached }
+
+    let failures = TmdbFailures {}
+    let none: Vec<QueryParam> = []
+    let body: Option<TmdbEntityDetailsResponse> = access.fetch("$route/$entity_id", none.view_of(), mut failures, "")
+    if body is .Some(b) {
+        let name = not_blank(b.name)
+        if name.is_none() { name = not_blank(fallback_name) }
+        let header = TmdbEntityHeader {
+            id: b.id,
+            kind: kind,
+            name: name ?? "Unknown",
+            logo: build_image_url(b.logo_path, "w500"),
+            origin_country: not_blank(b.origin_country),
+            secondary_label: not_blank(b.headquarters),
+            description: if kind == TmdbEntityKind.Company { not_blank(b.description) } else { .None },
+        }
+        api.caches.with { mut c => c.entity_header.insert(cache_key.clone(), header.clone()) }
+        return .Some(move header)
+    }
+    let .Some(name) = not_blank(fallback_name) else { return .None }
+    .Some(named_header(kind, entity_id, name))
+}
+
+pub fn TmdbApi.fetch_entity_browse(api: TmdbApi, access: TmdbAccess, settings: TmdbSettings, kind: TmdbEntityKind, entity_id: i32,
+    source_type: str, fallback_name: Option<str>) -> Option<TmdbEntityBrowseData> needs { http.Client } {
+    if !settings.enabled { return .None }
+    let language = normalize_tmdb_language(.Some(settings.language.clone()))
+    let movie_first = std.text.lower(unicode_trim(source_type)) == "movie"
+    let source = if movie_first { "movie" } else { "tv" }
+    let route = entity_kind_route(kind)
+    let cache_key = "$route:$entity_id:$source:$language"
+    let cached: Option<TmdbEntityBrowseData> = api.caches.with { mut c => c.entity_browse.lookup(cache_key) }
+    if cached.is_some() { return cached }
+
+    let order: Vec<TmdbEntityMediaType> = if kind == TmdbEntityKind.Network {
+        [TmdbEntityMediaType.Tv]
+    } else if movie_first {
+        [TmdbEntityMediaType.Movie, TmdbEntityMediaType.Tv]
+    } else {
+        [TmdbEntityMediaType.Tv, TmdbEntityMediaType.Movie]
+    }
+    let header = api.fetch_entity_header(access, kind, entity_id, fallback_name, language)
+    let rails: Vec<TmdbEntityRail> = []
+    let rail_failed = false
+    for media in order {
+        let types: Vec<TmdbEntityRailType> = [TmdbEntityRailType.Popular, TmdbEntityRailType.TopRated, TmdbEntityRailType.Recent]
+        for rail in types {
+            let page = api.fetch_entity_rail_page(access, kind, entity_id, media, rail, language, 1i32)
+            if page.failed { rail_failed = true }
+            if !page.items.is_empty() {
+                rails.push(TmdbEntityRail { media_type: media, rail_type: rail, items: page.items.clone(), current_page: 1i32, has_more: page.has_more })
+            }
+        }
+    }
+    if header.is_none() && rails.is_empty() { return .None }
+
+    let shown: TmdbEntityHeader = named_header(kind, entity_id, not_blank(fallback_name) ?? "Unknown")
+    if header is .Some(h) { shown = h.clone() }
+    let data = TmdbEntityBrowseData { header: move shown, rails: move rails }
+    // A page with a failed request is shown but not cached, so it is asked for again.
+    let header_key = "$route:$entity_id:$language:header"
+    api.caches.with { mut c =>
+        if !rail_failed && c.entity_header.contains(header_key) {
+            c.entity_browse.insert(cache_key.clone(), data.clone())
+        }
+    }
+    .Some(move data)
+}
