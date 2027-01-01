@@ -1,0 +1,769 @@
+namespace nuvio.audiosync
+
+// Port of AsrSyncEngine.kt. Layer 2 of the audio sync: recognises English words in the dialogue
+// and pins subtitles to them.
+// Rust runs a worker thread; here the owner takes a segment (`take_segment`), recognises it however
+// it likes and hands the words back (`add_words`). Locks are returned instead of called back, log
+// lines are collected in `logs`, and the owner wraps the engine in a Mutex if threads share it.
+// The Rust per-reference cache of local bridge shifts is not kept: they are recomputed.
+
+const LOCAL_STEP_SEC: f64 = 5.0
+/// About 8 minutes of speech at 16 kHz.
+const MAX_QUEUED_SAMPLES: u64 = 7_680_000
+const BEHIND_GRACE_FRAMES: i32 = 94
+const SPREAD_PRIORITY: i64 = -2_000_000
+const SPREAD_RADIUS_FRAMES: i32 = 2_813
+/// 10 minutes.
+const FINE_TUNE_MAX_FRAMES: i32 = 18750
+const FINE_TUNE_WINDOW_MS: f64 = 3_000.0
+const FINE_TUNE_MAX_MOVE_MS: f64 = 1_200.0
+const FINE_TUNE_MIN_CUES: i32 = 5
+const FINE_TUNE_FREE_MOVE_MS: f64 = 500.0
+const FINE_TUNE_MIN_PROMINENCE: f64 = 0.05
+const FINAL_SPAN_SEC: f64 = 180.0
+const OTHER_RATE_MARGIN: f64 = 0.04
+const EARLY_RATE_VETO_MARGIN: f64 = 0.04
+const BRIDGE_STRETCH_MIN: f64 = 0.002
+const FINAL_MOVE_REPEAT_MS: f64 = 500.0
+const BRIDGE_AGREE_MS: f64 = 600.0
+const SAME_BRIDGE_SEC: f64 = 0.1
+const ASR_NEAR_RATE: f64 = 24_000.0 / 23_976.0
+const NEIGHBOUR_RATE_MARGIN: f64 = 0.005
+const STRETCH_MIN_PROMINENCE: f64 = 0.16
+/// 30 s.
+const STRETCH_RECHECK_FRAMES: i32 = 937
+/// 5 minutes.
+const STRETCH_MIN_KNOWN_FRAMES: i32 = 9375
+const UPDATE_MIN_MS: f64 = 150.0
+const SETTLED_UPDATE_MIN_MS: f64 = 300.0
+const STEP_TOLERANCE_MS: f64 = 600.0
+const MIN_PART_SEGMENTS: i32 = 4
+const PART_CONTEXT_SEC: f64 = 150.0
+const SPREAD_MIN_SPAN_SEC: f64 = 180.0
+const CHANGE_POINT_TOLERANCE_MS: i64 = 5_000
+const MAINTAIN_AHEAD_FRAMES: i32 = 5_625
+
+/// A same-language (English) subtitle the heard words can be matched against.
+pub struct ReferenceSubtitle {
+    pub key: str
+    /// How the target subtitle maps onto this one; None when the reference is the target itself.
+    pub bridge: Option<BridgeFit>
+    pub matcher: WordAnchorMatcher
+    priv track: SubtitleSpeechTrack
+}
+
+pub fn ReferenceSubtitle.new(key: str, cues: [(i64, i64, str)], bridge: Option<BridgeFit>) -> ReferenceSubtitle {
+    ReferenceSubtitle {
+        key: key.clone(),
+        bridge,
+        matcher: WordAnchorMatcher.new(cues),
+        track: SubtitleSpeechTrack.from_cues(cues),
+    }
+}
+
+/// The bridge shift around `reference_sec`, falling back to the whole-file one.
+pub fn ReferenceSubtitle.bridge_shift_sec_at(r: ReferenceSubtitle, target: SubtitleSpeechTrack, reference_sec: f64) -> f64 {
+    let bridge: BridgeFit = match r.bridge {
+        .Some(b) => b,
+        .None => return 0.0,
+    }
+    let step = nuvio.subsync_auto.round_to_long(reference_sec / LOCAL_STEP_SEC)
+    match bridge_local_shift_sec(target, r.track, bridge, step.to_f64() * LOCAL_STEP_SEC) {
+        .Some(local) => local,
+        .None => bridge.shift_sec,
+    }
+}
+
+/// Target subtitle mapping found from recognised words.
+pub struct AsrLock {
+    pub scale: f64
+    pub shift_ms: f64
+    pub reference_key: str
+    /// False while the frame rate is still assumed; an update may follow.
+    pub is_final: bool
+    /// The full mapping, in media order.
+    pub segments: Vec<SubtitleSyncSegment>
+}
+
+pub fn AsrLock.duplicate(l: AsrLock) -> AsrLock {
+    AsrLock {
+        scale: l.scale,
+        shift_ms: l.shift_ms,
+        reference_key: l.reference_key.clone(),
+        is_final: l.is_final,
+        segments: l.segments.clone(),
+    }
+}
+
+pub struct AsrSegment {
+    pub start_frame: i32
+    pub samples: Vec<f32>
+    /// Sampled away from the playhead, recognised first.
+    pub spread: bool
+}
+
+pub fn AsrSegment.end_frame(s: AsrSegment) -> i32 {
+    s.start_frame + (s.samples.len() / CHUNK_SAMPLES).to_i32()
+}
+
+/// (scale, coarse shift, fine-tuned estimate).
+struct Mapping {
+    scale: f64
+    coarse: f64
+    fine: Option<Estimate>
+}
+
+struct ChosenRate {
+    situation: str
+    words: u64
+    rate: f64
+}
+
+pub struct AsrSyncEngine {
+    priv queue: Vec<AsrSegment>
+    priv queued_samples: u64
+    priv expecting_until_nanos: i64
+    /// Recognised stretches as [start, end) frames.
+    priv covered: Vec<(i32, i32)>
+    priv heard: Vec<HeardWord>
+    priv segment_counter: i32
+    priv target: Option<SubtitleSpeechTrack>
+    priv references: Vec<ReferenceSubtitle>
+    /// A final lock was reported.
+    priv locked: bool
+    /// Last reported lock, to report only real changes.
+    priv provisional: Option<AsrLock>
+    /// A different final mapping seen once.
+    priv pending_move: Option<AsrLock>
+    priv released: bool
+    /// False while recognition cannot help.
+    priv listening: bool
+    priv playhead_frame: i32
+    priv chosen_rate: Option<ChosenRate>
+    pub logs: Vec<str>
+}
+
+pub fn AsrSyncEngine.new() -> AsrSyncEngine {
+    let queue: Vec<AsrSegment> = Vec.new()
+    let covered: Vec<(i32, i32)> = Vec.new()
+    let heard: Vec<HeardWord> = Vec.new()
+    let references: Vec<ReferenceSubtitle> = Vec.new()
+    let logs: Vec<str> = Vec.new()
+    AsrSyncEngine {
+        queue: move queue,
+        queued_samples: 0,
+        expecting_until_nanos: 0,
+        covered: move covered,
+        heard: move heard,
+        segment_counter: 0,
+        target: .None,
+        references: move references,
+        locked: false,
+        provisional: .None,
+        pending_move: .None,
+        released: false,
+        listening: true,
+        playhead_frame: 0,
+        chosen_rate: .None,
+        logs: move logs,
+    }
+}
+
+/// Heard words so far; exposed for diagnostics.
+pub fn AsrSyncEngine.heard_word_count(e: AsrSyncEngine) -> u64 { e.heard.len() }
+
+fn AsrSyncEngine.clear_queue(mut e: AsrSyncEngine) {
+    e.queue.truncate(0)
+    e.queued_samples = 0
+}
+
+/// Whether speech is worth keeping for recognition.
+pub fn AsrSyncEngine.set_listening(mut e: AsrSyncEngine, on: bool) {
+    if e.listening == on { return }
+    e.listening = on
+    if !on { e.clear_queue() }
+}
+
+pub fn AsrSyncEngine.on_playhead(mut e: AsrSyncEngine, position_ms: i64) {
+    e.playhead_frame = (position_ms.to_f64() / FRAME_DURATION_MS).to_i32()
+}
+
+fn overlap_frames(a: i32, b: i32, from: i32, to: i32) -> i64 {
+    std.num.max(std.num.min(b, to).to_i64() - std.num.max(a, from).to_i64(), 0i64)
+}
+
+/// Queues a speech segment for recognition.
+pub fn AsrSyncEngine.offer_segment(mut e: AsrSyncEngine, start_frame: i32, move samples: Vec<f32>, spread: bool) {
+    let segment = AsrSegment { start_frame, samples, spread }
+    if e.released || !e.listening { return }
+    let end = segment.end_frame()
+    // The look-ahead and live paths can deliver the same stretch; skip what is mostly known.
+    let known: i64 = 0
+    for c in e.covered { known += overlap_frames(c.0, c.1, start_frame, end) }
+    for i in 0..e.queue.len() { known += overlap_frames(e.queue[i].start_frame, e.queue[i].end_frame(), start_frame, end) }
+    if known * 2 > std.num.max(end - start_frame, 0).to_i64() { return }
+    let size = segment.samples.len()
+    while e.queued_samples + size > MAX_QUEUED_SAMPLES && !e.queue.is_empty() {
+        let worst: u64 = 0
+        for i in 1..e.queue.len() {
+            if e.segment_priority(e.queue[i]) > e.segment_priority(e.queue[worst]) { worst = i }
+        }
+        e.queued_samples -= e.queue[worst].samples.len()
+        let _ = try e.queue.remove(worst)
+    }
+    e.queue.push(move segment)
+    e.queued_samples += size
+}
+
+fn AsrSyncEngine.segment_priority(e: AsrSyncEngine, segment: AsrSegment) -> i64 {
+    if segment.spread { return SPREAD_PRIORITY }
+    let distance = segment.start_frame - e.playhead_frame
+    // Upcoming speech first (nearest first), then the most recent past speech.
+    if distance >= -BEHIND_GRACE_FRAMES { distance.to_i64() } else { 1_000_000 - distance.to_i64() }
+}
+
+/// The next segment to recognise. The queue must not be empty.
+fn AsrSyncEngine.next_index(e: AsrSyncEngine) -> u64 {
+    let head: u64 = 0
+    for i in 1..e.queue.len() {
+        if e.segment_priority(e.queue[i]) < e.segment_priority(e.queue[head]) { head = i }
+    }
+    if !e.queue[head].spread { return head }
+    let next: u64 = head
+    let best_around: u64 = std.u64.MAX
+    let best_start: i32 = 0
+    for i in 0..e.queue.len() {
+        if !e.queue[i].spread { continue }
+        let start = e.queue[i].start_frame
+        let around: u64 = 0
+        for c in e.covered {
+            if std.i32.abs(c.0 - start) <= SPREAD_RADIUS_FRAMES { around += 1 }
+        }
+        if around < best_around || (around == best_around && start < best_start) {
+            best_around = around
+            best_start = start
+            next = i
+        }
+    }
+    next
+}
+
+fn AsrSyncEngine.near_playhead(e: AsrSyncEngine, segment: AsrSegment) -> bool {
+    let distance = segment.start_frame - e.playhead_frame
+    distance >= -BEHIND_GRACE_FRAMES && distance <= MAINTAIN_AHEAD_FRAMES
+}
+
+/// The next stretch worth recognising, or None while there is nothing to do.
+pub fn AsrSyncEngine.take_segment(mut e: AsrSyncEngine, now_nanos: i64) -> Option<AsrSegment> {
+    loop {
+        if e.released { return .None }
+        let expecting = e.expecting_until_nanos != 0 && now_nanos < e.expecting_until_nanos
+        // No reference to match words against: recognising is wasted work, unless one is
+        // still downloading.
+        if e.queue.is_empty() || e.target is .None || (e.references.is_empty() && !expecting) { return .None }
+        let at = e.next_index()
+        let segment = match try e.queue.remove(at) {
+            .Ok(s) => s,
+            .Err(_) => return .None,
+        }
+        e.queued_samples -= segment.samples.len()
+        // Once synced, keep listening just ahead of the playhead.
+        if e.locked && !segment.spread && !e.near_playhead(segment) { continue }
+        return .Some(segment)
+    }
+}
+
+/// What the recogniser heard in `segment`: (seconds from its start, word).
+pub fn AsrSyncEngine.add_words(mut e: AsrSyncEngine, timeline: SpeechTimeline, segment: AsrSegment, words: [(f64, str)]) -> Option<AsrLock> {
+    let start_sec = segment.start_frame.to_f64() * FRAME_DURATION_MS / 1_000.0
+    e.covered.push((segment.start_frame, segment.end_frame()))
+    let id = e.segment_counter
+    e.segment_counter += 1
+    for i in 0..words.len() {
+        e.heard.push(HeardWord.new(start_sec + words[i].0, words[i].1, id))
+    }
+    std.slice.sort_by(mut e.heard, { a, b => compare_f64(a.time_sec, b.time_sec) })
+    e.evaluate(timeline)
+}
+
+/// Starts matching for a new target subtitle; previously heard words are kept.
+pub fn AsrSyncEngine.start_session(mut e: AsrSyncEngine, timeline: SpeechTimeline, move target: SubtitleSpeechTrack, move references: Vec<ReferenceSubtitle>) -> Option<AsrLock> {
+    e.target = .Some(move target)
+    e.references = move references
+    e.expecting_until_nanos = 0
+    e.locked = false
+    e.provisional = .None
+    e.pending_move = .None
+    e.evaluate(timeline)
+}
+
+/// References for the current session should arrive within `for_ms`.
+pub fn AsrSyncEngine.expect_references(mut e: AsrSyncEngine, now_nanos: i64, for_ms: i64) {
+    e.expecting_until_nanos = if for_ms > 0 { now_nanos + for_ms * 1_000_000 } else { 0 }
+}
+
+/// Adds a reference that finished downloading after the session started.
+pub fn AsrSyncEngine.add_reference(mut e: AsrSyncEngine, timeline: SpeechTimeline, move reference: ReferenceSubtitle) -> Option<AsrLock> {
+    for r in e.references {
+        if r.key == reference.key { return .None }
+    }
+    e.references.push(move reference)
+    e.evaluate(timeline)
+}
+
+pub fn AsrSyncEngine.stop_session(mut e: AsrSyncEngine) {
+    e.target = .None
+    let none: Vec<ReferenceSubtitle> = Vec.new()
+    e.references = move none
+    e.expecting_until_nanos = 0
+    e.locked = false
+    e.provisional = .None
+    e.pending_move = .None
+    // Pending audio is only useful to a running session.
+    e.clear_queue()
+}
+
+pub fn AsrSyncEngine.release(mut e: AsrSyncEngine) {
+    e.released = true
+    e.queue.truncate(0)
+}
+
+fn same_mapping(a: AsrLock, b: AsrLock, tolerance_ms: f64) -> bool {
+    if a.segments.len() != b.segments.len() { return false }
+    for i in 0..a.segments.len() {
+        let x = a.segments[i]
+        let y = b.segments[i]
+        if x.scale != y.scale || std.f64.abs(x.shift_ms - y.shift_ms) >= tolerance_ms
+            || std.i64.abs(x.from_media_ms - y.from_media_ms) >= CHANGE_POINT_TOLERANCE_MS
+        {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether a fine-tune estimate may move the word-based offset.
+fn is_trusted_move(estimate: Estimate, coarse_shift_ms: f64) -> bool {
+    std.f64.abs(estimate.shift_ms - coarse_shift_ms) <= FINE_TUNE_FREE_MOVE_MS
+        || estimate.prominence >= FINE_TUNE_MIN_PROMINENCE
+}
+
+fn trusted(fine: Option<Estimate>, coarse_shift_ms: f64) -> Option<Estimate> {
+    match fine {
+        .Some(f) => if is_trusted_move(f, coarse_shift_ms) { .Some(f) } else { .None },
+        .None => .None,
+    }
+}
+
+/// The speech timeline pins the edges, within a narrow window around the word-based offset.
+fn fine_tune(timeline: SpeechTimeline, track: SubtitleSpeechTrack, scale: f64, coarse_shift_ms: f64, from_frame: i32, to_frame: i32) -> Option<Estimate> {
+    let segments = timeline.segments(from_frame, to_frame, DEFAULT_JOIN_GAP_FRAMES, FINE_TUNE_MAX_FRAMES)
+    if segments.is_empty() { return .None }
+    let estimate = estimate_alignment(
+        segments,
+        track,
+        [scale],
+        coarse_shift_ms - FINE_TUNE_WINDOW_MS,
+        coarse_shift_ms + FINE_TUNE_WINDOW_MS,
+        DETECTOR_BIAS_MS,
+    )?
+    if estimate.at_search_edge || estimate.cue_count < FINE_TUNE_MIN_CUES { return .None }
+    if std.f64.abs(estimate.shift_ms - coarse_shift_ms) > FINE_TUNE_MAX_MOVE_MS { return .None }
+    .Some(estimate)
+}
+
+fn fine_peak(m: Mapping) -> Option<f64> {
+    match m.fine {
+        .Some(e) => .Some(e.peak),
+        .None => .None,
+    }
+}
+
+fn AsrSyncEngine.evaluate(mut e: AsrSyncEngine, timeline: SpeechTimeline) -> Option<AsrLock> {
+    let target: SubtitleSpeechTrack = match e.target {
+        .Some(t) => track_of(t.starts_ms.clone(), t.ends_ms.clone()),
+        .None => return .None,
+    }
+    if e.heard.is_empty() { return .None }
+    let found: Option<AnchorFit> = .None
+    let at: u64 = 0
+    let confident: Vec<AnchorFit> = Vec.new()
+    let confident_at: Vec<u64> = Vec.new()
+    for i in 0..e.references.len() {
+        // Built once: the fit, the regions and the place count all start from them.
+        let votes = e.references[i].matcher.votes(e.heard)
+        let fit = match e.references[i].matcher.fit_votes(votes) {
+            .Some(f) => f,
+            .None => continue,
+        }
+        let locals = e.references[i].matcher.local_fits_votes(votes, fit.scale)
+        // A scene the release adds splits the words into two strong clusters; regions that are
+        // each confident explain it.
+        let total: i32 = 0
+        for l in locals { total += l.segments }
+        let explains_steps = locals.len() >= 2 && total >= 2 * MIN_PART_SEGMENTS
+        if !fit.is_confident() && !explains_steps { continue }
+        confident.push(fit)
+        confident_at.push(i)
+        let better = true
+        if found is .Some(b) { better = fit.score > b.score }
+        if better {
+            found = .Some(fit)
+            at = i
+        }
+    }
+    let fit = found?
+    let best_votes = e.references[at].matcher.votes(e.heard)
+    let best_locals = e.references[at].matcher.local_fits_votes(best_votes, fit.scale)
+    let bridge: Option<BridgeFit> = e.references[at].bridge
+    // Words over a short stretch pin where the reference is, not its frame rate.
+    let local_span_sec: f64 = if best_locals.len() >= 3 {
+        best_locals[best_locals.len() - 1].anchor_sec - best_locals[0].anchor_sec
+    } else {
+        0.0
+    }
+    let rate_known = fit.span_sec >= FINAL_SPAN_SEC || fit.scale != 1.0 || local_span_sec >= FINAL_SPAN_SEC
+    let mapping: Mapping = if rate_known {
+        // Compose target -> reference -> media.
+        let scale = fit.scale * bridge_scale_of(bridge)
+        let coarse = (fit.scale * bridge_shift_of(bridge) + fit.shift_sec) * 1_000.0
+        let chosen = Mapping { scale, coarse, fine: fine_tune(timeline, target, scale, coarse, 0, std.i32.MAX) }
+        if fit.scale != 1.0 { neighbouring_rate(timeline, target, fit, bridge, chosen) } else { chosen }
+    } else {
+        // None: another frame rate fits the speech as well.
+        e.most_likely_rate(timeline, target, fit, bridge)?
+    }
+    let scale = mapping.scale
+    let coarse_shift_ms = mapping.coarse
+    let trusted_fine = trusted(mapping.fine, coarse_shift_ms)
+    let shift_ms: f64 = match trusted_fine {
+        .Some(f) => f.shift_ms,
+        .None => coarse_shift_ms,
+    }
+    let segments: Vec<SubtitleSyncSegment> = match piecewise(timeline, target, best_votes, best_locals, e.references[at], fit, scale, shift_ms) {
+        .Some(parts) => parts,
+        .None => [SubtitleSyncSegment { from_media_ms: 0, scale, shift_ms }],
+    }
+    // Through a bridge, a move needs corroboration by the speech timing or a second bridge.
+    let corroborated = bridge is .None || trusted_fine is .Some(_)
+    for k in 0..confident.len() {
+        if corroborated { break }
+        let other = confident_at[k]
+        if other != at {
+            corroborated = agrees_through_own_bridge(e.references[other].bridge, confident[k], bridge, scale, coarse_shift_ms, e.heard)
+        }
+    }
+    let locked = e.locked
+    let key: str = e.references[at].key.clone()
+    if !corroborated && locked {
+        e.logs.push("words=${e.heard.len()} reference=${key}: move not corroborated, kept")
+        return .None
+    }
+    if segments.is_empty() { return .None }
+    let first_shift = segments[0].shift_ms
+    let result = AsrLock {
+        scale,
+        shift_ms: first_shift,
+        reference_key: key.clone(),
+        is_final: (rate_known || locked) && corroborated,
+        segments: move segments,
+    }
+    if e.provisional is .Some(previous) {
+        let tolerance = if previous.is_final { SETTLED_UPDATE_MIN_MS } else { UPDATE_MIN_MS }
+        if previous.is_final == result.is_final && same_mapping(previous, result, tolerance) {
+            e.pending_move = .None
+            return .None
+        }
+        if previous.is_final && result.is_final {
+            let again = false
+            if e.pending_move is .Some(p) { again = same_mapping(p, result, FINAL_MOVE_REPEAT_MS) }
+            if !again {
+                e.pending_move = .Some(move result)
+                return .None
+            }
+        }
+    }
+    e.pending_move = .None
+    if result.is_final { e.locked = true }
+    e.provisional = .Some(result.duplicate())
+    let coarse_ms = coarse_shift_ms.to_i64()
+    e.logs.push("words=${e.heard.len()} reference=${key} score=${fit.score} coarse=${coarse_ms}ms rateKnown=${rate_known}")
+    .Some(move result)
+}
+
+fn bridge_scale_of(bridge: Option<BridgeFit>) -> f64 {
+    match bridge {
+        .Some(b) => b.scale,
+        .None => 1.0,
+    }
+}
+
+fn bridge_shift_of(bridge: Option<BridgeFit>) -> f64 {
+    match bridge {
+        .Some(b) => b.shift_sec,
+        .None => 0.0,
+    }
+}
+
+/// Target -> media shift a fit implies at the chosen scale, through its anchor.
+fn implied_shift_ms(reference: ReferenceSubtitle, track: SubtitleSpeechTrack, local: AnchorFit, scale: f64) -> f64 {
+    let reference_sec = (local.anchor_sec - local.shift_sec) / local.scale
+    let target_sec = (reference_sec - reference.bridge_shift_sec_at(track, reference_sec)) / bridge_scale_of(reference.bridge)
+    (local.anchor_sec - scale * target_sec) * 1_000.0
+}
+
+@derive(std.Copy)
+struct Region {
+    anchor_sec: f64
+    score: f64
+    segments: i32
+    shift_ms: f64
+    /// Where its words begin and end.
+    start_sec: f64
+    end_sec: f64
+}
+
+struct Part {
+    fits: Vec<Region>
+    shift_ms: f64
+}
+
+/// Maps each part of the film with its own offset when they clearly differ.
+fn piecewise(timeline: SpeechTimeline, track: SubtitleSpeechTrack, votes: Votes, confident_locals: [AnchorFit], reference: ReferenceSubtitle, fit: AnchorFit, scale: f64, shift_ms: f64) -> Option<Vec<SubtitleSyncSegment>> {
+    if confident_locals.is_empty() { return .None }
+    let implied: Vec<f64> = Vec.new()
+    for l in confident_locals { implied.push(implied_shift_ms(reference, track, l, scale)) }
+    // Agreement between far-apart places is a part of its own.
+    let spread: Option<AnchorFit> = .None
+    let spread_shift: f64 = 0.0
+    if reference.matcher.fit_by_place_votes(votes, fit.scale) is .Some(candidate) {
+        let shift = implied_shift_ms(reference, track, candidate, scale)
+        let holds = candidate.segments >= MIN_PART_SEGMENTS && candidate.span_sec >= SPREAD_MIN_SPAN_SEC
+        for i in 0..confident_locals.len() {
+            let l = confident_locals[i]
+            if l.anchor_sec >= candidate.first_sec && l.anchor_sec <= candidate.last_sec
+                && std.f64.abs(implied[i] - shift) > STEP_TOLERANCE_MS
+            {
+                holds = false
+            }
+        }
+        if holds {
+            spread = .Some(candidate)
+            spread_shift = shift
+        }
+    }
+    let locals: Vec<Region> = Vec.new()
+    for i in 0..confident_locals.len() {
+        let f = confident_locals[i]
+        if spread is .Some(s) {
+            if f.anchor_sec >= s.first_sec && f.anchor_sec <= s.last_sec { continue }
+        }
+        locals.push(Region { anchor_sec: f.anchor_sec, score: f.score, segments: f.segments, shift_ms: implied[i], start_sec: f.anchor_sec, end_sec: f.anchor_sec })
+    }
+    if spread is .Some(s) {
+        locals.push(Region { anchor_sec: s.anchor_sec, score: s.score, segments: s.segments, shift_ms: spread_shift, start_sec: s.first_sec, end_sec: s.last_sec })
+        std.slice.sort_by(mut locals, { a, b => compare_f64(a.anchor_sec, b.anchor_sec) })
+    }
+
+    let all: Vec<Part> = Vec.new()
+    for local in locals {
+        let joins = false
+        if !all.is_empty() {
+            joins = std.f64.abs(all[all.len() - 1].shift_ms - local.shift_ms) <= STEP_TOLERANCE_MS
+        }
+        if joins {
+            let last = all.len() - 1
+            all[last].fits.push(local)
+            let weighted: f64 = 0.0
+            let total: f64 = 0.0
+            for f in all[last].fits {
+                weighted += f.shift_ms * f.score
+                total += f.score
+            }
+            all[last].shift_ms = weighted / total
+        } else {
+            let fits: Vec<Region> = [local]
+            all.push(Part { fits: move fits, shift_ms: local.shift_ms })
+        }
+    }
+    // A step needs solid evidence on both sides; stray regions are ignored.
+    let starts: Vec<f64> = Vec.new()
+    let ends: Vec<f64> = Vec.new()
+    let shifts: Vec<f64> = Vec.new()
+    for i in 0..all.len() {
+        let segments: i32 = 0
+        for f in all[i].fits { segments += f.segments }
+        if segments < MIN_PART_SEGMENTS { continue }
+        starts.push(all[i].fits[0].start_sec)
+        ends.push(all[i].fits[all[i].fits.len() - 1].end_sec)
+        shifts.push(all[i].shift_ms)
+    }
+    if shifts.is_empty() { return .None }
+    if shifts.len() == 1 && std.f64.abs(shifts[0] - shift_ms) <= STEP_TOLERANCE_MS { return .None }
+    let frame_ms = FRAME_DURATION_MS
+    let tuned: Vec<f64> = Vec.new()
+    for i in 0..shifts.len() {
+        let from = std.num.max(((starts[i] - PART_CONTEXT_SEC) * 1_000.0 / frame_ms).to_i32(), 0)
+        let to = ((ends[i] + PART_CONTEXT_SEC) * 1_000.0 / frame_ms).to_i32()
+        match trusted(fine_tune(timeline, track, scale, shifts[i], from, to), shifts[i]) {
+            .Some(f) => tuned.push(f.shift_ms),
+            .None => tuned.push(shifts[i]),
+        }
+    }
+    let segments: Vec<SubtitleSyncSegment> = [SubtitleSyncSegment { from_media_ms: 0, scale, shift_ms: tuned[0] }]
+    for i in 1..shifts.len() {
+        let last: SubtitleSyncSegment = segments[segments.len() - 1]
+        if std.f64.abs(tuned[i] - last.shift_ms) <= STEP_TOLERANCE_MS { continue }
+        let after_ms = ends[i - 1] * 1_000.0
+        let before_ms = starts[i] * 1_000.0
+        let split: i64 = match change_point(
+            timeline,
+            track,
+            (after_ms / frame_ms).to_i32(),
+            (before_ms / frame_ms).to_i32(),
+            scale,
+            last.shift_ms,
+            tuned[i],
+        ) {
+            .Some(p) => p,
+            .None => ((after_ms + before_ms) / 2.0).to_i64(),
+        }
+        segments.push(SubtitleSyncSegment { from_media_ms: std.num.max(split, last.from_media_ms + 1), scale, shift_ms: tuned[i] })
+    }
+    if segments.len() >= 2 || std.f64.abs(segments[0].shift_ms - shift_ms) > STEP_TOLERANCE_MS {
+        .Some(move segments)
+    } else {
+        .None
+    }
+}
+
+/// Target -> media mapping when the reference runs at `rate` relative to the video.
+fn rate_hypothesis(timeline: SpeechTimeline, track: SubtitleSpeechTrack, fit: AnchorFit, bridge: Option<BridgeFit>, rate: f64) -> Mapping {
+    let anchor_ms = fit.anchor_sec * 1_000.0
+    let reference_at_anchor_ms = anchor_ms - fit.shift_sec * 1_000.0
+    let reference_shift_ms = anchor_ms - rate * reference_at_anchor_ms
+    let scale = rate * bridge_scale_of(bridge)
+    let coarse = rate * bridge_shift_of(bridge) * 1_000.0 + reference_shift_ms
+    Mapping { scale, coarse, fine: fine_tune(timeline, track, scale, coarse, 0, std.i32.MAX) }
+}
+
+/// While the reference's frame rate is unknown, the target keeps its own rate; another common
+/// ratio is used only when the detected speech clearly confirms it.
+fn AsrSyncEngine.most_likely_rate(mut e: AsrSyncEngine, timeline: SpeechTimeline, track: SubtitleSpeechTrack, fit: AnchorFit, bridge: Option<BridgeFit>) -> Option<Mapping> {
+    let bridge_scale = bridge_scale_of(bridge)
+    let unstretched = rate_hypothesis(timeline, track, fit, bridge, 1.0 / bridge_scale)
+    let known_frames: i32 = 0
+    for s in timeline.segments(0, std.i32.MAX, DEFAULT_JOIN_GAP_FRAMES, FINE_TUNE_MAX_FRAMES) { known_frames += s.known_frames() }
+    let scales = candidate_scales()
+    if known_frames < STRETCH_MIN_KNOWN_FRAMES {
+        // Too little audio to choose a rate, so the plain one is assumed.
+        let rival: Option<f64> = .None
+        for r in scales {
+            let m = rate_hypothesis(timeline, track, fit, bridge, r)
+            if std.f64.abs(m.scale - unstretched.scale) <= 0.000000001 { continue }
+            if m.fine is .Some(found) {
+                if !found.at_search_edge {
+                    let better = true
+                    if rival is .Some(b) { better = found.peak > b }
+                    if better { rival = .Some(found.peak) }
+                }
+            }
+        }
+        let bridge_stretches = bridge is .Some(_) && std.f64.abs(bridge_scale - 1.0) > BRIDGE_STRETCH_MIN
+        if bridge_stretches {
+            // Publish only when the speech clearly prefers the plain rate for this file.
+            if fine_peak(unstretched) is .Some(u) {
+                if rival is .Some(r) {
+                    if u >= r + EARLY_RATE_VETO_MARGIN { return .Some(unstretched) }
+                }
+            }
+            return .None
+        }
+        if fine_peak(unstretched) is .Some(u) {
+            if rival is .Some(r) {
+                if r >= u + EARLY_RATE_VETO_MARGIN { return .None }
+            }
+        }
+        return .Some(unstretched)
+    }
+    // Trying every ratio is the expensive part: keep the last choice until clearly more is in.
+    let situation = "${track.id}|${bridge_shift_of(bridge)}|${known_frames / STRETCH_RECHECK_FRAMES}"
+    let last_rate: Option<f64> = .None
+    if e.chosen_rate is .Some(last) {
+        if last.situation == situation && e.heard.len() < last.words * 5 / 4 { last_rate = .Some(last.rate) }
+    }
+    if last_rate is .Some(rate) { return .Some(rate_hypothesis(timeline, track, fit, bridge, rate)) }
+    let best: Mapping = unstretched
+    let best_peak: f64 = match fine_peak(unstretched) {
+        .Some(p) => p + OTHER_RATE_MARGIN,
+        .None => std.f64.NEG_INFINITY,
+    }
+    for rate in scales {
+        let candidate = rate_hypothesis(timeline, track, fit, bridge, rate)
+        if std.f64.abs(candidate.scale - 1.0) < 0.000000001 { continue }
+        let found = match candidate.fine {
+            .Some(f) => f,
+            .None => continue,
+        }
+        if found.at_search_edge || found.prominence < STRETCH_MIN_PROMINENCE { continue }
+        if found.peak > best_peak {
+            best_peak = found.peak
+            best = candidate
+        }
+    }
+    e.chosen_rate = .Some(ChosenRate { situation: move situation, words: e.heard.len(), rate: best.scale / bridge_scale })
+    .Some(best)
+}
+
+/// The rates 0.1% either side of the words' choice are compared on the speech timeline.
+fn neighbouring_rate(timeline: SpeechTimeline, track: SubtitleSpeechTrack, fit: AnchorFit, bridge: Option<BridgeFit>, chosen: Mapping) -> Mapping {
+    let chosen_peak = match fine_peak(chosen) {
+        .Some(p) => p,
+        .None => return chosen,
+    }
+    let anchor_ms = fit.anchor_sec * 1_000.0
+    let reference_at_anchor_ms = (fit.anchor_sec - fit.shift_sec) / fit.scale * 1_000.0
+    let best: Mapping = chosen
+    let best_peak: f64 = chosen_peak + NEIGHBOUR_RATE_MARGIN
+    let rates: Vec<f64> = [fit.scale * ASR_NEAR_RATE, fit.scale / ASR_NEAR_RATE]
+    for rate in rates {
+        let reference_shift_ms = anchor_ms - rate * reference_at_anchor_ms
+        let scale = rate * bridge_scale_of(bridge)
+        let coarse = rate * bridge_shift_of(bridge) * 1_000.0 + reference_shift_ms
+        let found = match fine_tune(timeline, track, scale, coarse, 0, std.i32.MAX) {
+            .Some(f) => f,
+            .None => continue,
+        }
+        if found.at_search_edge || found.peak < best_peak { continue }
+        best = Mapping { scale, coarse, fine: .Some(found) }
+        best_peak = found.peak
+    }
+    best
+}
+
+/// Whether another reference, bridged on its own, maps the target where the chosen one does.
+fn agrees_through_own_bridge(other: Option<BridgeFit>, other_fit: AnchorFit, chosen: Option<BridgeFit>, scale: f64, shift_ms: f64, words: [HeardWord]) -> bool {
+    let other_bridge: BridgeFit = match other {
+        .Some(b) => b,
+        .None => return false,
+    }
+    let chosen_bridge: BridgeFit = match chosen {
+        .Some(b) => b,
+        .None => return false,
+    }
+    if other_bridge.scale == chosen_bridge.scale
+        && std.f64.abs(other_bridge.shift_sec - chosen_bridge.shift_sec) < SAME_BRIDGE_SEC
+    {
+        return false
+    }
+    let other_scale = other_fit.scale * other_bridge.scale
+    let other_shift_ms = (other_fit.scale * other_bridge.shift_sec + other_fit.shift_sec) * 1_000.0
+    if words.is_empty() { return false }
+    agrees_at(words[0].time_sec, scale, shift_ms, other_scale, other_shift_ms)
+        && agrees_at(words[words.len() - 1].time_sec, scale, shift_ms, other_scale, other_shift_ms)
+}
+
+fn agrees_at(media_sec: f64, scale: f64, shift_ms: f64, other_scale: f64, other_shift_ms: f64) -> bool {
+    let target_ms = (media_sec * 1_000.0 - shift_ms) / scale
+    std.f64.abs(target_ms * other_scale + other_shift_ms - media_sec * 1_000.0) <= BRIDGE_AGREE_MS
+}

@@ -1,0 +1,406 @@
+namespace nuvio.audiosync
+
+// Ports of the engine cases of AsrMatchingTest and AsrRateAndStepTest (tests_asr.rs). Recognition is
+// faked: a segment's samples carry the line number.
+
+const NOW: i64 = 1_000
+
+fn tagged(tag: i32) -> Vec<f32> { Vec.filled(5120u64, tag.to_f32()) }
+
+fn tag_of(segment: AsrSegment) -> u64 { segment.samples[0].to_u64() }
+
+/// Words of line `index` of `media`, as (seconds from the segment start, word).
+fn words_of(media: [(i64, i64, str)], index: u64, mut random: nuvio.core.KotlinRandom, jitter: bool, dropped: f32) -> Vec<(f64, str)> {
+    let start = media[index].0
+    let end = media[index].1
+    let segment_start = frames_of(start).to_f64() * FRAME_DURATION_MS / 1_000.0
+    let words: Vec<str> = Vec.new()
+    for w in media[index].2.split(" ") { words.push(w.clone()) }
+    let out: Vec<(f64, str)> = Vec.new()
+    for k in 0..words.len() {
+        let t = (start + (end - start) * k.to_i64() / words.len().to_i64()).to_f64() / 1_000.0
+        if jitter {
+            if dropped > 0.0 && random_float(mut random) < dropped { continue }
+            t += random_double(mut random, -0.1, 0.1)
+        }
+        out.push((t - segment_start, words[k].clone()))
+    }
+    out
+}
+
+/// Recognises everything queued; returns how many segments were heard and every lock published.
+fn recognise(mut engine: AsrSyncEngine, timeline: SpeechTimeline, media: [(i64, i64, str)], seed: i32, jitter: bool, dropped: f32, mut locks: Vec<AsrLock>) -> u64 {
+    let random = nuvio.core.KotlinRandom.new(seed)
+    let count: u64 = 0
+    while engine.take_segment(NOW) is .Some(segment) {
+        count += 1
+        let words = words_of(media, tag_of(segment), mut random, jitter, dropped)
+        if engine.add_words(timeline, segment, words) is .Some(lock) { locks.push(move lock) }
+    }
+    count
+}
+
+/// Clean speech exactly where `cues` are, up to `heard_ms`.
+fn clean_speech(cues: [(i64, i64, str)], heard_ms: i64) -> SpeechTimeline {
+    let timeline = SpeechTimeline.new()
+    let last: i64 = 0
+    for i in 0..cues.len() { last = std.num.max(last, cues[i].1) }
+    let frames = frames_of(std.num.min(last + 30_000, heard_ms)).to_i64().to_u64()
+    let speaking: Vec<bool> = Vec.filled(frames, false)
+    for i in 0..cues.len() {
+        let from = ((cues[i].0.to_f64() + DETECTOR_BIAS_MS) / FRAME_DURATION_MS).to_u64()
+        let to = ((cues[i].1.to_f64() + DETECTOR_BIAS_MS) / FRAME_DURATION_MS).to_u64()
+        for f in from..std.num.min(to, frames) { speaking[f] = true }
+    }
+    for f in 0..frames { timeline.record(f.to_i32(), if speaking[f] { 0.9 } else { 0.05 }) }
+    timeline
+}
+
+fn target_of(cues: [(i64, i64, str)]) -> SubtitleSpeechTrack { SubtitleSpeechTrack.from_cues(cues) }
+
+fn bridge_between(target: [(i64, i64, str)], reference: [(i64, i64, str)]) -> Option<BridgeFit> {
+    bridge_align(target_of(target), target_of(reference))
+}
+
+fn no_references() -> Vec<ReferenceSubtitle> { Vec.new() }
+
+fn one_reference(key: str, cues: [(i64, i64, str)], bridge: Option<BridgeFit>) -> Vec<ReferenceSubtitle> {
+    [ReferenceSubtitle.new(key, cues, bridge)]
+}
+
+fn begin(mut engine: AsrSyncEngine, timeline: SpeechTimeline, target: [(i64, i64, str)], move references: Vec<ReferenceSubtitle>) {
+    let _ = engine.start_session(timeline, target_of(target), move references)
+}
+
+test "recognition runs ahead of expected references and stops when useless" {
+    let cues = script(12, 30)
+    let timeline = SpeechTimeline.new()
+    let engine = AsrSyncEngine.new()
+    begin(mut engine, timeline, cues, no_references())
+    engine.offer_segment(100, tagged(0), false)
+    assert engine.take_segment(NOW) is .None
+    engine.expect_references(NOW, 60_000)
+    let first = engine.take_segment(NOW).get()?
+    assert engine.take_segment(NOW) is .None
+    let _ = engine.add_words(timeline, first, no_heard())
+    let _ = engine.add_reference(timeline, ReferenceSubtitle.new("en", cues, .None))
+    engine.set_listening(false)
+    engine.offer_segment(200, tagged(0), false)
+    assert engine.take_segment(NOW) is .None
+    engine.set_listening(true)
+    engine.offer_segment(300, tagged(0), false)
+    assert engine.take_segment(NOW) is .Some(_)
+}
+
+fn no_heard() -> Vec<(f64, str)> { Vec.new() }
+
+test "recognition stops when expected references never arrive" {
+    let timeline = SpeechTimeline.new()
+    let engine = AsrSyncEngine.new()
+    begin(mut engine, timeline, script(13, 30), no_references())
+    engine.expect_references(NOW, 200)
+    engine.offer_segment(100, tagged(0), false)
+    assert engine.take_segment(NOW + 400_000_000) is .None
+    engine.expect_references(NOW, 60_000)
+    engine.expect_references(NOW, 0)
+    assert engine.take_segment(NOW) is .None
+}
+
+test "words heard before the reference arrives lock once it does" {
+    let english = script(31, 250)
+    let translation = retext(english, 2_000, "linie")
+    let bridge = bridge_between(translation, english).get()?
+    let timeline = clean_speech(english, std.i64.MAX / 2)
+    let engine = AsrSyncEngine.new()
+    begin(mut engine, timeline, translation, no_references())
+    engine.expect_references(NOW, 60_000)
+    let heard_lines: u64 = 0
+    for i in 0..english.len() {
+        let second = english[i].0 / 1_000
+        if (second >= 30 && second <= 150) || (second >= 500 && second <= 700) {
+            engine.offer_segment(frames_of(english[i].0), tagged(i.to_i32()), true)
+            heard_lines += 1
+        }
+    }
+    let locks: Vec<AsrLock> = Vec.new()
+    assert recognise(mut engine, timeline, english, 1, false, 0.0, mut locks) == heard_lines
+    assert locks.is_empty()
+    assert engine.heard_word_count() > 100
+    let last = engine.add_reference(timeline, ReferenceSubtitle.new("en", english, .Some(bridge))).get()?
+    assert last.is_final
+    assert std.f64.abs(last.segments[0].shift_ms + 2_000.0) < 300.0
+}
+
+test "sampled speech is recognised first across places" {
+    let timeline = SpeechTimeline.new()
+    let engine = AsrSyncEngine.new()
+    let cues = script(6, 30)
+    begin(mut engine, timeline, cues, one_reference("en", cues, .None))
+    engine.on_playhead(0)
+    let near: Vec<i32> = [100, 200, 300]
+    for frame in near { engine.offer_segment(frame, tagged(frame), false) }
+    // Two segments sampled at one place (~30 min), one at another (~60 min).
+    let sampled: Vec<i32> = [56_000, 56_100, 112_000]
+    for frame in sampled { engine.offer_segment(frame, tagged(frame), true) }
+    let order: Vec<i32> = Vec.new()
+    while engine.take_segment(NOW) is .Some(segment) {
+        order.push(segment.start_frame)
+        let _ = engine.add_words(timeline, segment, no_heard())
+    }
+    let expected: Vec<i32> = [56_000, 112_000, 56_100, 100, 200, 300]
+    assert order.len() == 6
+    for i in 0..6u64 { assert order[i] == expected[i] }
+}
+
+/// Every lock published once twelve lines near the start are recognised.
+fn locks_across_frame_rates(video_matches_english: bool, heard_ms: i64) -> Vec<AsrLock> {
+    let rate = 25.0 / 23.976
+    let media = script(7, 160)
+    let at25: Vec<(i64, i64, str)> = Vec.new()
+    for i in 0..media.len() {
+        at25.push(((media[i].0.to_f64() / rate).to_i64(), (media[i].1.to_f64() / rate).to_i64(), media[i].2.clone()))
+    }
+    let english: Vec<(i64, i64, str)> = retimed_copy(if video_matches_english { media } else { at25 })
+    let translated = retext(if video_matches_english { at25 } else { media }, 0, "linie tradusa")
+    let bridge = bridge_between(translated, english)
+    let timeline = clean_speech(media, heard_ms)
+    let engine = AsrSyncEngine.new()
+    begin(mut engine, timeline, translated, one_reference("en", english, bridge))
+    for line in 0..12u64 { engine.offer_segment(frames_of(media[line].0), tagged(line.to_i32()), false) }
+    let locks: Vec<AsrLock> = Vec.new()
+    let _ = recognise(mut engine, timeline, media, 8, true, 0.0, mut locks)
+    locks
+}
+
+fn retimed_copy(cues: [(i64, i64, str)]) -> Vec<(i64, i64, str)> { moved_cues(cues, 0) }
+
+test "english reference at another frame rate does not skew the lock" {
+    let locks = locks_across_frame_rates(false, std.i64.MAX / 2)
+    assert !locks.is_empty()
+    let at = locks.len() - 1
+    assert std.f64.abs(locks[at].scale - 1.0) <= 0.002
+    assert std.f64.abs(locks[at].shift_ms) < 150.0
+    assert !locks[at].is_final
+}
+
+test "translation at another frame rate is corrected" {
+    let locks = locks_across_frame_rates(true, std.i64.MAX / 2)
+    assert !locks.is_empty()
+    assert std.f64.abs(locks[locks.len() - 1].scale - 25.0 / 23.976) <= 0.002
+}
+
+test "little heard audio never stretches" {
+    assert locks_across_frame_rates(true, 70_000).is_empty()
+}
+
+/// Every lock the engine publishes once the lines of `media` within `heard_sec` are recognised.
+fn locks_from_heard_words(media: [(i64, i64, str)], target: [(i64, i64, str)], move references: Vec<ReferenceSubtitle>, heard_sec: [(i64, i64)], timeline: SpeechTimeline, seed: i32) -> Vec<AsrLock> {
+    let engine = AsrSyncEngine.new()
+    begin(mut engine, timeline, target, move references)
+    for line in 0..media.len() {
+        let second = media[line].0 / 1_000
+        let wanted = false
+        for i in 0..heard_sec.len() {
+            if second >= heard_sec[i].0 && second <= heard_sec[i].1 { wanted = true }
+        }
+        if wanted { engine.offer_segment(frames_of(media[line].0), tagged(line.to_i32()), true) }
+    }
+    let locks: Vec<AsrLock> = Vec.new()
+    let _ = recognise(mut engine, timeline, media, seed, true, 0.0, mut locks)
+    locks
+}
+
+fn three_places() -> Vec<(i64, i64)> { [(30i64, 150i64), (500i64, 700i64), (900i64, 1_000i64)] }
+
+test "scene added by the release becomes a step" {
+    let subtitle = script(9, 250)
+    let media: Vec<(i64, i64, str)> = Vec.new()
+    for i in 0..subtitle.len() {
+        let shift: i64 = if subtitle[i].0 < 300_000 { 1_500 } else { 3_900 }
+        media.push((subtitle[i].0 + shift, subtitle[i].1 + shift, subtitle[i].2.clone()))
+    }
+    let target = retext(subtitle, 0, "linie")
+    let bridge = bridge_between(target, subtitle).get()?
+    let locks = locks_from_heard_words(media, target, one_reference("en", subtitle, .Some(bridge)), three_places(), clean_speech(media, std.i64.MAX / 2), 10)
+    assert !locks.is_empty()
+    let at = locks.len() - 1
+    assert locks[at].is_final
+    assert locks[at].segments.len() == 2
+    let before: SubtitleSyncSegment = locks[at].segments[0]
+    let after: SubtitleSyncSegment = locks[at].segments[1]
+    assert std.f64.abs(before.shift_ms - 1_500.0) < 150.0
+    assert std.f64.abs(after.shift_ms - 3_900.0) < 150.0
+    assert std.i64.abs(after.from_media_ms - 301_500) < 20_000
+    assert std.f64.abs(before.scale - 1.0) < 0.000000001
+}
+
+test "translation with a scene the reference lacks becomes a step" {
+    let english = script(11, 250)
+    let translation: Vec<(i64, i64, str)> = Vec.new()
+    for i in 0..english.len() {
+        let extra: i64 = if english[i].0 < 300_000 { 0 } else { 30_000 }
+        translation.push((english[i].0 + extra, english[i].1 + extra, "linie"))
+    }
+    let bridge = bridge_between(translation, english).get()?
+    let locks = locks_from_heard_words(english, translation, one_reference("en", english, .Some(bridge)), three_places(), clean_speech(english, std.i64.MAX / 2), 13)
+    assert !locks.is_empty()
+    let at = locks.len() - 1
+    assert locks[at].is_final
+    assert locks[at].segments.len() == 2
+    let before: SubtitleSyncSegment = locks[at].segments[0]
+    let after: SubtitleSyncSegment = locks[at].segments[1]
+    assert std.f64.abs(before.shift_ms) < 150.0
+    assert std.f64.abs(after.shift_ms + 30_000.0) < 150.0
+    assert std.i64.abs(after.from_media_ms - 300_000) < 20_000
+}
+
+test "translation offset where the words are heard wins" {
+    let english = script(12, 250)
+    let translation: Vec<(i64, i64, str)> = Vec.new()
+    for i in 0..english.len() {
+        let extra: i64 = if english[i].0 < 780_000 { 0 } else { 30_000 }
+        translation.push((english[i].0 + extra, english[i].1 + extra, "linie"))
+    }
+    let bridge = bridge_between(translation, english).get()?
+    assert std.f64.abs(bridge.shift_sec) < 1.0
+    let heard: Vec<(i64, i64)> = [(830i64, 1_050i64)]
+    let locks = locks_from_heard_words(english, translation, one_reference("en", english, .Some(bridge)), heard, clean_speech(english, std.i64.MAX / 2), 13)
+    assert !locks.is_empty()
+    let at = locks.len() - 1
+    let delay = locks[at].segments[locks[at].segments.len() - 1].shift_ms
+    assert std.f64.abs(delay + 30_000.0) < 150.0
+}
+
+test "ambiguous bridge is not confirmed without corroboration" {
+    let english = script(21, 250)
+    let translation = retext(english, 0, "linie")
+    let wrong = BridgeFit { scale: 1.0, shift_sec: 2.0, peak: 0.6, prominence: 0.2 }
+    let heard: Vec<(i64, i64)> = [(30i64, 150i64), (500i64, 700i64)]
+    let locks = locks_from_heard_words(english, translation, one_reference("en", english, .Some(wrong)), heard, SpeechTimeline.new(), 23)
+    assert !locks.is_empty()
+    for i in 0..locks.len() { assert !locks[i].is_final }
+}
+
+test "bridges of two references that agree confirm" {
+    let english = script(22, 250)
+    let later = moved_cues(english, 5_000)
+    let translation = retext(english, 0, "linie")
+    let first = bridge_between(translation, english).get()?
+    let second = bridge_between(translation, later).get()?
+    let references: Vec<ReferenceSubtitle> = [
+        ReferenceSubtitle.new("en0", english, .Some(first)),
+        ReferenceSubtitle.new("en1", later, .Some(second)),
+    ]
+    let heard: Vec<(i64, i64)> = [(30i64, 150i64), (500i64, 700i64)]
+    let locks = locks_from_heard_words(english, translation, move references, heard, SpeechTimeline.new(), 23)
+    let found = false
+    let i = locks.len()
+    while i > 0 && !found {
+        i -= 1
+        if locks[i].is_final {
+            found = true
+            assert std.f64.abs(locks[i].segments[0].shift_ms) < 300.0
+        }
+    }
+    assert found
+}
+
+// AsrRateAndStepTest: words heard densely around the playhead plus a few sampled spots.
+
+fn long_script(seed: i32, until_ms: i64) -> Vec<(i64, i64, str)> {
+    let syllables: Vec<str> = ["ka", "lo", "mi", "ra", "te", "su", "no", "vi", "pe", "do"]
+    let words: Vec<str> = Vec.new()
+    for i in 0..1_000u64 { words.push("${syllables[i % 10]}${syllables[(i / 10) % 10]}${syllables[(i / 100) % 10]}") }
+    let random = nuvio.core.KotlinRandom.new(seed)
+    let t: i64 = 20_000
+    let out: Vec<(i64, i64, str)> = Vec.new()
+    while t < until_ms {
+        let count = 3 + random.index(5)
+        let text: str = words[random.index(words.len())].clone()
+        for _ in 1..count {
+            text.push(" ")
+            text.push(words[random.index(words.len())])
+        }
+        let length = 1_200 + long_below(mut random, 2_500)
+        out.push((t, t + length, move text))
+        t += length + 500 + long_below(mut random, 3_000)
+    }
+    out
+}
+
+@derive(std.Copy)
+struct Warp {
+    rate: f64
+    before: f64
+    after: f64
+    step_at: f64
+}
+
+fn warp(w: Warp, seconds: f64) -> f64 { w.rate * seconds + (if seconds < w.step_at { w.before } else { w.after }) }
+
+/// Short sampled spots, as on a high-bitrate stream: only a few lines each.
+fn short_spots() -> Vec<(i64, i64)> { [(770i64, 778i64), (2_190i64, 2_198i64), (2_610i64, 2_618i64), (3_590i64, 3_598i64)] }
+
+fn offer_range(mut engine: AsrSyncEngine, media: [(i64, i64, str)], from: i64, to: i64, spread: bool) {
+    for line in 0..media.len() {
+        let second = media[line].0 / 1_000
+        if second >= from && second <= to { engine.offer_segment(frames_of(media[line].0), tagged(line.to_i32()), spread) }
+    }
+}
+
+/// Checks that every given subtitle time is shown within a second of where it belongs.
+fn placed_right(w: Warp, near: (i64, i64), spots: [(i64, i64)], script_seed: i32, seed: i32, sub_secs: [f64]) {
+    let cues = long_script(script_seed, 5_100_000)
+    let media: Vec<(i64, i64, str)> = Vec.new()
+    for i in 0..cues.len() {
+        let a = (warp(w, cues[i].0.to_f64() / 1_000.0) * 1_000.0).to_i64()
+        let b = (warp(w, cues[i].1.to_f64() / 1_000.0) * 1_000.0).to_i64()
+        media.push((a, b, cues[i].2.clone()))
+    }
+    let timeline = clean_speech(media, std.i64.MAX / 2)
+    let engine = AsrSyncEngine.new()
+    begin(mut engine, timeline, cues, one_reference("en", cues, .None))
+    for i in 0..spots.len() { offer_range(mut engine, media, spots[i].0, spots[i].1, true) }
+    offer_range(mut engine, media, near.0, near.1, false)
+    engine.on_playhead(near.0 * 1_000)
+    let locks: Vec<AsrLock> = Vec.new()
+    let _ = recognise(mut engine, timeline, media, seed, true, 0.3, mut locks)
+    assert !locks.is_empty()
+    let at = locks.len() - 1
+    for sub in sub_secs {
+        let shown: Option<f64> = .None
+        for segment in locks[at].segments {
+            let t = sub * segment.scale + segment.shift_ms / 1_000.0
+            if t * 1_000.0 >= segment.from_media_ms.to_f64() { shown = .Some(t) }
+        }
+        let first: SubtitleSyncSegment = locks[at].segments[0]
+        let where_shown: f64 = shown ?? (sub * first.scale + first.shift_ms / 1_000.0)
+        assert std.f64.abs(where_shown - warp(w, sub)) < 1.0
+    }
+}
+
+fn stepped() -> Warp { Warp { rate: 0.95904, before: -3.3, after: 13.8, step_at: 200.0 } }
+
+test "rate with a step near the start is placed right everywhere" {
+    placed_right(stepped(), (0, 120), short_spots(), 21, 3, [60.0, 90.0, 800.0, 1_500.0, 2_300.0, 3_700.0, 4_500.0])
+}
+
+test "rate with a step is found from a short opening too" {
+    placed_right(stepped(), (0, 70), short_spots(), 25, 7, [800.0, 1_500.0, 2_300.0, 3_700.0, 4_500.0])
+}
+
+test "plain rate is placed right everywhere" {
+    let w = Warp { rate: 0.95904, before: 5.0, after: 5.0, step_at: 0.0 }
+    placed_right(w, (0, 120), short_spots(), 22, 4, [60.0, 800.0, 2_300.0, 3_700.0, 4_500.0])
+}
+
+test "normal rate with many words near the start stays normal" {
+    let w = Warp { rate: 1.0, before: -2.5, after: -2.5, step_at: 0.0 }
+    placed_right(w, (0, 120), short_spots(), 23, 5, [60.0, 800.0, 2_300.0, 3_700.0, 4_500.0])
+}
+
+test "step without rate is placed right" {
+    let w = Warp { rate: 1.0, before: 1.0, after: 25.0, step_at: 1_800.0 }
+    let spots: Vec<(i64, i64)> = [(770i64, 800i64), (2_190i64, 2_220i64), (2_610i64, 2_640i64), (3_590i64, 3_620i64)]
+    placed_right(w, (0, 120), spots, 24, 6, [60.0, 800.0, 2_300.0, 3_700.0])
+}
