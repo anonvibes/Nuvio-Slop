@@ -1,0 +1,21 @@
+namespace nuvio.social
+
+test "the data saver rules start from the download rules and are then its own" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let opened: Option<nuvio.core.Core> = try nuvio.core.Core.for_tests(.None)
+        let .Some(core) = move opened else {
+            assert false
+            return
+        }
+        defer nuvio.core.Core.close(move core)
+        let first = load_data_saver_filter(core, 1)
+        assert first.max_resolution == .FHD_1080 && first.max_size_bytes == 8589934592
+        let downloads = nuvio.library.DownloadFilterConfig {}
+        downloads.max_resolution = .HD_720
+        core.storage.put_string("nuvio_download_filter_settings", "download_filter_config_2", .Some(std.json.encode(downloads)))
+        assert load_data_saver_filter(core, 2).max_resolution == .HD_720
+        core.storage.put_string("nuvio_download_filter_settings", "download_filter_config_2", .Some("{}"))
+        assert load_data_saver_filter(core, 2).max_resolution == .HD_720
+        assert data_saver_stream_list_rules(core, 2).bitrate_limit_enabled
+    }
+}

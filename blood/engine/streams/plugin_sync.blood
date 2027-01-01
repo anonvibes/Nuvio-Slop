@@ -1,0 +1,43 @@
+namespace nuvio.streams
+
+// The server calls of plugin_repository.rs: `pull_from_server` and `push_to_server`.
+
+pub fn pull_plugins_from_server(core: nuvio.core.Core, profile_id: i32) -> Result<PluginsUiState, str>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random }
+{
+    let query = nuvio.core.PostgrestQuery.from("plugins")
+        .select("*")
+        .eq("profile_id", "$profile_id")
+        .order("sort_order", true)
+    let rows = match try query.run(core.supabase) {
+        .Ok(value) => value,
+        .Err(e) => return .Err(e.message()),
+    }
+    let .List { items } = rows else { return .Err("pullFromServer failed") }
+    let urls: Vec<str> = []
+    for i in 0..items.len() {
+        let .Some(field) = items.get(i).get_view("url") else { return .Err("pullFromServer failed") }
+        let .Some(url) = field.as_str() else { return .Err("pullFromServer failed") }
+        urls.push(url.clone())
+    }
+    let state = apply_server_plugin_urls(core, profile_id, urls)
+    let waiting: Vec<str> = []
+    for r in state.repositories {
+        if r.is_refreshing { waiting.push(r.manifest_url.clone()) }
+    }
+    for url in waiting {
+        let _refreshed = refresh_plugin_repository(core, profile_id, url)
+    }
+    .Ok(load_plugins_state(core, profile_id))
+}
+
+/// `.Ok(false)` when the saved list is incomplete and nothing was sent.
+pub fn push_plugins_to_server(core: nuvio.core.Core, profile_id: i32) -> Result<bool, str>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random }
+{
+    let .Some(params) = plugin_push_params(core, profile_id) else { return .Ok(false) }
+    match try core.supabase.rpc("sync_push_plugins", params) {
+        .Ok(_) => .Ok(true),
+        .Err(e) => .Err(e.message()),
+    }
+}

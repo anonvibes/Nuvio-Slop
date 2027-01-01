@@ -1,0 +1,209 @@
+namespace nuvio.social
+
+// Port of party_api.rs (PartyApi.kt): the watch_party_* server functions.
+
+const MISSING_FUNCTION: str = "PGRST202"
+
+pub struct PartyIdentity {
+    pub device_id: str,
+    pub display_name: str,
+    pub avatar_url: Option<str> = .None,
+    pub avatar_color: Option<str> = .None,
+    pub profile_index: Option<i32> = .None,
+}
+
+// One `{...}` of server arguments, built a field at a time; `value` is JSON text.
+priv struct PartyParams {
+    body: str = "",
+}
+
+priv fn PartyParams.raw(mut p: PartyParams, name: str, value: str) {
+    let comma: str = if p.body.is_empty() { "" } else { "," }
+    p.body = "${p.body}$comma\"$name\":$value"
+}
+
+priv fn PartyParams.text(mut p: PartyParams, name: str, value: str) {
+    p.raw(name, std.json.encode(value))
+}
+
+priv fn PartyParams.json(p: PartyParams) -> str { "{${p.body}}" }
+
+priv fn member_params(party_id: str, device_id: str) -> PartyParams {
+    let p = PartyParams {}
+    p.text("p_party_id", party_id)
+    p.text("p_device_id", device_id)
+    p
+}
+
+priv fn party_rpc(core: nuvio.core.Core, function: str, params: str) -> Result<str, str>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random }
+{
+    match try core.supabase.rpc(function, params) {
+        .Ok(value) => .Ok(value.encode()),
+        .Err(e) => .Err(e.message()),
+    }
+}
+
+priv fn party_snapshot(move text: Result<str, str>) -> Result<PartySnapshot, str> {
+    match move text {
+        .Err(message) => .Err(message),
+        .Ok(body) => match try std.json.decode<PartySnapshot>(body) {
+            .Ok(snapshot) => .Ok(snapshot),
+            .Err(e) => .Err(e.format()),
+        },
+    }
+}
+
+/// Newer servers take the profile number; on older ones the call is repeated without it.
+priv fn party_call_with_profile(core: nuvio.core.Core, function: str, profile_index: Option<i32>, mut params: PartyParams)
+    -> Result<PartySnapshot, str> needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random }
+{
+    let without = params.json()
+    let .Some(index) = profile_index else { return party_snapshot(party_rpc(core, function, without)) }
+    params.raw("p_profile_index", "$index")
+    match try core.supabase.rpc(function, params.json()) {
+        .Ok(value) => party_snapshot(.Ok(value.encode())),
+        .Err(e) => {
+            if e is .Http { code, .. } && (code ?? "") == MISSING_FUNCTION {
+                return party_snapshot(party_rpc(core, function, without))
+            }
+            .Err(e.message())
+        },
+    }
+}
+
+pub fn party_create(core: nuvio.core.Core, identity: PartyIdentity, media: PartyMedia, playback: Option<PartyPlayback>)
+    -> Result<PartySnapshot, str> needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random }
+{
+    let p = PartyParams {}
+    p.text("p_device_id", identity.device_id)
+    p.text("p_display_name", identity.display_name)
+    p.raw("p_avatar_url", std.json.encode(identity.avatar_url))
+    p.raw("p_avatar_color", std.json.encode(identity.avatar_color))
+    p.raw("p_media", std.json.encode(media))
+    p.raw("p_playback", std.json.encode(playback))
+    party_call_with_profile(core, "watch_party_create", identity.profile_index, p)
+}
+
+pub fn party_join(core: nuvio.core.Core, code: str, identity: PartyIdentity) -> Result<PartySnapshot, str>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random }
+{
+    let p = PartyParams {}
+    p.text("p_code", code)
+    p.text("p_device_id", identity.device_id)
+    p.text("p_display_name", identity.display_name)
+    p.raw("p_avatar_url", std.json.encode(identity.avatar_url))
+    p.raw("p_avatar_color", std.json.encode(identity.avatar_color))
+    party_call_with_profile(core, "watch_party_join", identity.profile_index, p)
+}
+
+priv fn party_member_call(core: nuvio.core.Core, function: str, params: PartyParams) -> Result<PartySnapshot, str>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random }
+{
+    party_snapshot(party_rpc(core, function, params.json()))
+}
+
+pub fn party_heartbeat(core: nuvio.core.Core, party_id: str, device_id: str) -> Result<PartySnapshot, str>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random }
+{
+    party_member_call(core, "watch_party_heartbeat", member_params(party_id, device_id))
+}
+
+pub fn party_update(
+    core: nuvio.core.Core,
+    party_id: str,
+    device_id: str,
+    media: Option<PartyMedia>,
+    playback: Option<PartyPlayback>,
+) -> Result<PartySnapshot, str> needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let p = member_params(party_id, device_id)
+    if media is .Some(m) { p.raw("p_media", std.json.encode(m)) }
+    if playback is .Some(state) { p.raw("p_playback", std.json.encode(state)) }
+    party_member_call(core, "watch_party_update", p)
+}
+
+pub fn party_leave(core: nuvio.core.Core, party_id: str, device_id: str) -> Result<PartySnapshot, str>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random }
+{
+    party_member_call(core, "watch_party_leave", member_params(party_id, device_id))
+}
+
+pub fn party_end(core: nuvio.core.Core, party_id: str, device_id: str) -> Result<PartySnapshot, str>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random }
+{
+    party_member_call(core, "watch_party_end", member_params(party_id, device_id))
+}
+
+pub fn party_set_host_only(core: nuvio.core.Core, party_id: str, device_id: str, host_only: bool)
+    -> Result<PartySnapshot, str> needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random }
+{
+    let p = member_params(party_id, device_id)
+    let flag: str = if host_only { "true" } else { "false" }
+    p.raw("p_host_only", flag)
+    party_member_call(core, "watch_party_set_host_only", p)
+}
+
+pub fn party_remove_member(core: nuvio.core.Core, party_id: str, device_id: str, member_id: str)
+    -> Result<PartySnapshot, str> needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random }
+{
+    let p = member_params(party_id, device_id)
+    p.text("p_member_id", member_id)
+    party_member_call(core, "watch_party_remove_member", p)
+}
+
+pub fn party_send_message(core: nuvio.core.Core, party_id: str, device_id: str, body: str, client_id: str)
+    -> Result<PartyChatSendResult, str> needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random }
+{
+    let p = member_params(party_id, device_id)
+    p.text("p_body", body)
+    p.text("p_client_id", client_id)
+    match move party_rpc(core, "watch_party_send_message", p.json()) {
+        .Err(message) => .Err(message),
+        .Ok(text) => match try std.json.decode<PartyChatSendResult>(text) {
+            .Ok(result) => .Ok(result),
+            .Err(e) => .Err(e.format()),
+        },
+    }
+}
+
+pub fn party_list_messages(core: nuvio.core.Core, party_id: str, device_id: str, after: Option<i64>)
+    -> Result<PartyChatHistory, str> needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random }
+{
+    let p = member_params(party_id, device_id)
+    if after is .Some(id) { p.raw("p_after", "$id") }
+    match move party_rpc(core, "watch_party_list_messages", p.json()) {
+        .Err(message) => .Err(message),
+        .Ok(text) => match try std.json.decode<PartyChatHistory>(text) {
+            .Ok(history) => .Ok(history),
+            .Err(e) => .Err(e.format()),
+        },
+    }
+}
+
+pub fn party_server_clock(core: nuvio.core.Core) -> Result<i64, str>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random }
+{
+    match move party_rpc(core, "watch_party_clock", "{}") {
+        .Err(message) => .Err(message),
+        .Ok(text) => {
+            let value: Option<i64> = try std.num.parse_i64(text)
+            let .Some(now) = value else { return .Err("unexpected clock answer") }
+            .Ok(now)
+        },
+    }
+}
+
+pub fn party_enabled(core: nuvio.core.Core) -> Result<bool, str>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random }
+{
+    match move party_rpc(core, "watch_party_enabled", "{}") {
+        .Err(message) => .Err(message),
+        .Ok(text) => if text == "true" {
+            .Ok(true)
+        } else if text == "false" {
+            .Ok(false)
+        } else {
+            .Err("unexpected answer")
+        },
+    }
+}

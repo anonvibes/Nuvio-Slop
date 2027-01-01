@@ -1,0 +1,25 @@
+namespace nuvio.streams
+
+test "the server's plugin list is pulled and pushed" {
+    let base = "https://sync.example.invalid"
+    let list = "$base/rest/v1/plugins?select=*&profile_id=eq.1&order=sort_order.asc"
+    let config = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url(list.clone()), 200, "[]"))
+        .with_route(http.StubRoute.text(.Post, http.StubMatch.Url("$base/rest/v1/rpc/sync_push_plugins"), 200, "null"))
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed, http.Client.Stub(move config) } {
+        let opened: Option<nuvio.core.Core> = try nuvio.core.Core.for_tests(.Some(base.clone()))
+        let .Some(core) = move opened else {
+            assert false
+            return
+        }
+        defer nuvio.core.Core.close(move core)
+        match move pull_plugins_from_server(core, 1) {
+            .Ok(state) => assert state.repositories.is_empty(),
+            .Err(message) => assert message == "",
+        }
+        match move push_plugins_to_server(core, 1) {
+            .Ok(sent) => assert sent,
+            .Err(message) => assert message == "",
+        }
+    }
+}

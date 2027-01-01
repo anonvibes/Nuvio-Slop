@@ -1,0 +1,38 @@
+namespace nuvio.social
+
+// Against a stand-in server only.
+
+fn party_stub(function: str, status: u16, body: str) -> http.ClientStubConfig {
+    http.ClientStubConfig.empty().with_route(
+        http.StubRoute.text(.Post, http.StubMatch.Url("https://party.example.invalid/rest/v1/rpc/$function"), status, body.clone()),
+    )
+}
+
+test "party answers are read and server errors reported" {
+    let snapshot = r#"{"party":{"id":"p","code":"ABC234","media":{"type":"movie","meta_id":"tt1","meta_type":"movie"}},"members":[],"member_id":"m"}"#
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed } {
+        let opened: Option<nuvio.core.Core> = try nuvio.core.Core.for_tests(.Some("https://party.example.invalid"))
+        let .Some(core) = move opened else {
+            assert false
+            return
+        }
+        defer nuvio.core.Core.close(move core)
+        provide { http.Client.Stub(party_stub("watch_party_heartbeat", 200u16, snapshot)) } {
+            let .Ok(answer) = party_heartbeat(core, "p", "d") else {
+                assert false
+                return
+            }
+            assert (answer.member_id ?? "") == "m" && answer.party.is_some()
+        }
+        provide { http.Client.Stub(party_stub("watch_party_clock", 200u16, "1234")) } {
+            let .Ok(now) = party_server_clock(core) else {
+                assert false
+                return
+            }
+            assert now == 1234
+        }
+        provide { http.Client.Stub(party_stub("watch_party_end", 400u16, r#"{"message":"nope"}"#)) } {
+            assert party_end(core, "p", "d") is .Err(_)
+        }
+    }
+}

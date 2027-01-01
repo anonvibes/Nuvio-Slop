@@ -1,0 +1,44 @@
+namespace nuvio.social
+
+// The Data Saver stream-list rules (DataSaverSettingsRepository in data_saver.rs). The library's
+// `FilterConfigStore` cannot take other defaults or start from another set, so the loading is here.
+// The individual setters of that store are not offered; a changed set is saved whole.
+
+
+priv fn data_saver_defaults() -> nuvio.library.DownloadFilterConfig {
+    let config = nuvio.library.DownloadFilterConfig {}
+    config.max_resolution = .FHD_1080
+    // Data Saver is about smaller files, so it keeps the tighter 8 GB cap the shared rules had.
+    config.max_size_bytes = 8589934592
+    config
+}
+
+pub fn save_data_saver_filter(core: nuvio.core.Core, profile_id: i32, config: nuvio.library.DownloadFilterConfig)
+    needs { std.sys.Fs, std.sys.Clock }
+{
+    let key = nuvio.core.profile_key(DATA_SAVER_CONFIG_KEY, profile_id)
+    core.storage.put_string(DATA_SAVER_STORE, key, .Some(std.json.encode(config)))
+}
+
+/// The saved rules; the first time, the download rules this set was split from are taken over.
+pub fn load_data_saver_filter(core: nuvio.core.Core, profile_id: i32) -> nuvio.library.DownloadFilterConfig
+    needs { std.sys.Fs, std.sys.Clock }
+{
+    let stored = core.storage.get_string(DATA_SAVER_STORE, nuvio.core.profile_key(DATA_SAVER_CONFIG_KEY, profile_id)) ?? ""
+    if !nuvio.content.is_blank(stored) {
+        return nuvio.library.parse_filter_config(stored) ?? data_saver_defaults()
+    }
+    let legacy_key = nuvio.core.profile_key("download_filter_config", profile_id)
+    let legacy = core.storage.get_string("nuvio_download_filter_settings", legacy_key) ?? ""
+    if nuvio.content.is_blank(legacy) { return data_saver_defaults() }
+    let .Some(config) = nuvio.library.parse_filter_config(legacy) else { return data_saver_defaults() }
+    save_data_saver_filter(core, profile_id, config)
+    config
+}
+
+/// The rules the streams list uses in Data Saver mode.
+pub fn data_saver_stream_list_rules(core: nuvio.core.Core, profile_id: i32) -> nuvio.library.DownloadFilterConfig
+    needs { std.sys.Fs, std.sys.Clock }
+{
+    load_data_saver_playback(core, profile_id).list_filter(load_data_saver_filter(core, profile_id))
+}

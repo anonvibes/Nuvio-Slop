@@ -1,0 +1,202 @@
+namespace nuvio.streams
+
+// The rules of streams_repository.rs that need no running search: which sources answer, how their
+// results are shown, and the screen state. The search itself (sessions, timeouts, debrid, auto play,
+// server sources) is not ported.
+
+pub struct InstalledStreamAddonTarget {
+    pub addon_name: str,
+    pub addon_id: str,
+    pub manifest_url: str,
+}
+
+pub struct PluginProviderGroup {
+    pub addon_id: str,
+    pub addon_name: str,
+    pub scrapers: Vec<PluginScraper>,
+}
+
+/// The installed add-ons that answer a stream request, in their installed order.
+pub fn stream_addon_targets(installed: [nuvio.content.ManagedAddon], kind: str, video_id: str) -> Vec<InstalledStreamAddonTarget> {
+    let out: Vec<InstalledStreamAddonTarget> = []
+    for i in 0..installed.len() {
+        if installed[i].manifest is .Some(manifest) {
+            if !manifest.supports_resource("stream", kind, video_id) { continue }
+            let title = installed[i].display_title()
+            let name: str = if nuvio.content.is_blank(title) { manifest.name.clone() } else { title.clone() }
+            out.push(InstalledStreamAddonTarget {
+                addon_name: name,
+                addon_id: stream_addon_instance_id(installed[i], manifest.id),
+                manifest_url: installed[i].manifest_url.clone(),
+            })
+        }
+    }
+    out
+}
+
+priv fn fallback_repository_label(url: str) -> str {
+    let path: str = url[0..byte_index(url, '?', 0)].clone()
+    if path.ends_with("/manifest.json") { path = path[0..path.len() - 14].clone() }
+    let after: str = path.clone()
+    let parts: Vec<str> = []
+    for part in path.split("://") {
+        parts.push(part.clone())
+    }
+    if parts.len() > 1 { after = path[parts[0].len() + 3..path.len()].clone() }
+    let host: str = after[0..byte_index(after, '/', 0)].clone()
+    if !nuvio.content.is_blank(host) { return host }
+    let last = ""
+    for part in path.split("/") {
+        last = part.clone()
+    }
+    if nuvio.content.is_blank(last) { "Plugin repository" } else { last }
+}
+
+/// One group per provider, or one per repository with its providers sorted by name.
+pub fn to_plugin_provider_groups(
+    scrapers: [PluginScraper],
+    repositories: [PluginRepositoryItem],
+    group_by_repository: bool,
+) -> Vec<PluginProviderGroup> {
+    let out: Vec<PluginProviderGroup> = []
+    if !group_by_repository {
+        for i in 0..scrapers.len() {
+            let one: Vec<PluginScraper> = [scrapers[i].clone()]
+            out.push(PluginProviderGroup { addon_id: "plugin:${scrapers[i].id}", addon_name: scrapers[i].name.clone(), scrapers: one })
+        }
+        return out
+    }
+    let urls: Vec<str> = []
+    for i in 0..scrapers.len() {
+        if !urls.contains(scrapers[i].repository_url) { urls.push(scrapers[i].repository_url.clone()) }
+    }
+    let groups: Vec<PluginProviderGroup> = []
+    let order: Vec<(str, u64)> = []
+    for url in urls {
+        let keys: Vec<(str, u64)> = []
+        for i in 0..scrapers.len() {
+            if scrapers[i].repository_url == url { keys.push((std.text.lower(scrapers[i].name), i)) }
+        }
+        keys.sort()
+        let list: Vec<PluginScraper> = []
+        for (_, at) in keys {
+            list.push(scrapers[at].clone())
+        }
+        let name = ""
+        for i in 0..repositories.len() {
+            if repositories[i].manifest_url == url { name = repositories[i].name.clone() }
+        }
+        if nuvio.content.is_blank(name) { name = fallback_repository_label(url) }
+        order.push((std.text.lower(name), groups.len()))
+        groups.push(PluginProviderGroup { addon_id: "plugin-repo:${std.text.lower(url)}", addon_name: name.clone(), scrapers: list })
+    }
+    order.sort()
+    for (_, at) in order {
+        out.push(groups[at].clone())
+    }
+    out
+}
+
+pub fn to_empty_state_reason(groups: [AddonStreamGroup], any_loading: bool) -> Option<StreamsEmptyStateReason> {
+    if any_loading { return .None }
+    let all_failed = groups.len() > 0
+    for i in 0..groups.len() {
+        if !groups[i].streams.is_empty() { return .None }
+        if is_blank_opt(groups[i].error) { all_failed = false }
+    }
+    if all_failed { return .Some(.StreamFetchFailed) }
+    .Some(.NoStreamsFound)
+}
+
+pub fn plugin_result_to_stream_item(
+    result: PluginRuntimeResult,
+    scraper: PluginScraper,
+    addon_name: str,
+    addon_id: str,
+    include_scraper_name_in_subtitle: bool,
+) -> StreamItem {
+    let scraper_name: Option<str> = .None
+    if include_scraper_name_in_subtitle { scraper_name = .Some(scraper.name.clone()) }
+    let parts: Vec<Option<str>> = [scraper_name, result.quality.clone(), result.size.clone(), result.language.clone()]
+    let description = ""
+    for part in parts {
+        if is_blank_opt(part) { continue }
+        let text: str = part.clone() ?? ""
+        description = if description.is_empty() { text.clone() } else { "$description • $text" }
+    }
+    let headers: std.BTreeMap<str, str> = std.BTreeMap.new()
+    if result.headers is .Some(raw) {
+        for (key, value) in raw.entries_cloned() {
+            let name: str = nuvio.content.uni_trim(key).clone()
+            let content: str = nuvio.content.uni_trim(value).clone()
+            if !name.is_empty() && !content.is_empty() && !std.text.eq_ignore_ascii_case(name, "Range") {
+                headers.insert(name.clone(), content.clone())
+            }
+        }
+    }
+    let proxy_headers: Option<StreamProxyHeaders> = .None
+    let not_web_ready = false
+    if headers.len() > 0 {
+        not_web_ready = true
+        proxy_headers = .Some(StreamProxyHeaders { request: .Some(headers.clone()), response: .None })
+    }
+    let subtitles: Vec<StreamSubtitle> = []
+    if result.subtitles is .Some(found) {
+        for s in found {
+            subtitles.push(StreamSubtitle { url: s.url.clone(), language: s.language.clone(), name: s.name.clone(), headers: s.headers.clone() })
+        }
+    }
+    let shown: Option<str> = .None
+    if !nuvio.content.is_blank(description) { shown = .Some(description.clone()) }
+    let name: str = result.name.clone() ?? result.title.clone()
+    StreamItem {
+        name: .Some(name.clone()),
+        description: shown,
+        url: .Some(result.url.clone()),
+        info_hash: result.info_hash.clone(),
+        source_name: .Some(scraper.name.clone()),
+        addon_name: addon_name.clone(),
+        addon_id: addon_id.clone(),
+        stream_type: normalize_stream_type(result.type_.clone()),
+        behavior_hints: StreamBehaviorHints { clear_keys: result.clear_keys.clone(), not_web_ready, proxy_headers },
+        external_subtitles: subtitles,
+    }
+}
+
+pub fn sorted_for_grouped_display(streams: [StreamItem]) -> Vec<StreamItem> {
+    let keys: Vec<(str, str, str, u64)> = []
+    for i in 0..streams.len() {
+        let source: str = streams[i].source_name.clone() ?? ""
+        let subtitle: str = streams[i].stream_subtitle() ?? ""
+        keys.push((std.text.lower(source), std.text.lower(streams[i].stream_label()), std.text.lower(subtitle), i))
+    }
+    keys.sort()
+    let out: Vec<StreamItem> = []
+    for (_, _, _, at) in keys {
+        out.push(streams[at].clone())
+    }
+    out
+}
+
+/// Ends the loading state of sources a dropped search never reported.
+pub fn without_pending_groups(state: StreamsUiState) -> StreamsUiState {
+    let pending = state.is_any_loading
+    for g in state.groups {
+        if g.is_loading { pending = true }
+    }
+    let next = state.clone()
+    if !pending { return next }
+    for i in 0..next.groups.len() {
+        next.groups[i].is_loading = false
+    }
+    next.empty_state_reason = to_empty_state_reason(next.groups, false)
+    next.is_any_loading = false
+    next
+}
+
+pub fn stream_request_token(kind: str, video_id: str, season: Option<i32>, episode: Option<i32>, manual_selection: bool) -> str {
+    let se: str = match season { .Some(v) => "$v", .None => "null" }
+    let ep: str = match episode { .Some(v) => "$v", .None => "null" }
+    let manual: str = if manual_selection { "true" } else { "false" }
+    "$kind::$video_id::$se::$ep::$manual"
+}

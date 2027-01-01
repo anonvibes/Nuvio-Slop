@@ -1,0 +1,45 @@
+namespace nuvio.streams
+
+fn source_scraper(id: str, repository: str, name: str) -> PluginScraper {
+    PluginScraper {
+        id: id.clone(), repository_url: repository.clone(), name: name.clone(), description: "", version: "1",
+        filename: "a.js", supported_types: ["movie"], enabled: true, manifest_enabled: true, code: "",
+    }
+}
+
+test "providers are grouped one by one or by repository" {
+    let scrapers: Vec<PluginScraper> = [
+        source_scraper("1", "https://z.example/manifest.json", "beta"),
+        source_scraper("2", "https://z.example/manifest.json", "Alpha"),
+        source_scraper("3", "https://a.example/manifest.json", "c"),
+    ]
+    let repositories: Vec<PluginRepositoryItem> = [PluginRepositoryItem { manifest_url: "https://a.example/manifest.json", name: "Zed" }]
+    assert to_plugin_provider_groups(scrapers, repositories, false).len() == 3
+    let grouped = to_plugin_provider_groups(scrapers, repositories, true)
+    assert grouped.len() == 2
+    assert grouped[0].addon_name == "z.example" && grouped[1].addon_name == "Zed"
+    assert grouped[0].scrapers[0].name == "Alpha"
+}
+
+test "a plugin result becomes a stream" {
+    let headers: std.BTreeMap<str, str> = std.BTreeMap.new()
+    headers.insert(" Referer ", " https://r ")
+    headers.insert("range", "bytes=0-")
+    let result = PluginRuntimeResult { title: "T", url: "https://v", quality: .Some("1080p"), size: .Some(" "), headers: .Some(headers) }
+    let item = plugin_result_to_stream_item(result, source_scraper("1", "r", "S"), "A", "plugin:1", true)
+    assert (item.name ?? "") == "T" && (item.description ?? "") == "S • 1080p"
+    assert item.behavior_hints.not_web_ready && item.addon_id == "plugin:1"
+    let sorted: Vec<StreamItem> = [item.clone()]
+    assert sorted_for_grouped_display(sorted).len() == 1
+}
+
+test "empty and dropped searches" {
+    let groups: Vec<AddonStreamGroup> = [AddonStreamGroup { addon_name: "A", addon_id: "a", streams: [], is_loading: false, error: .Some("x") }]
+    assert to_empty_state_reason(groups, false) == .Some(.StreamFetchFailed)
+    assert to_empty_state_reason(groups, true).is_none()
+    let state = StreamsUiState {}
+    state.is_any_loading = true
+    let settled = without_pending_groups(state)
+    assert !settled.is_any_loading && settled.empty_state_reason == .Some(.NoStreamsFound)
+    assert stream_request_token("movie", "tt1", .None, .Some(2), false) == "movie::tt1::null::2::false"
+}
