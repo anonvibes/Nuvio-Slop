@@ -1,0 +1,81 @@
+namespace nuvio.player_runtime.skip
+
+priv fn answer(url: str, body: str) -> http.StubRoute {
+    http.StubRoute.text(.Get, http.StubMatch.Url(url.clone()), 200, body)
+}
+
+priv const ANI_URL: str = "https://api.aniskip.com/v2/skip-times/62322/4?types=op&types=ed&types=recap&types=mixed-op&types=mixed-ed&episodeLength=0"
+
+test "movie ids are read from the ids or looked up" {
+    assert (movie_skip_direct_imdb_id(.Some("tmdb:5"), .Some("tt123:1")) ?? "") == "tt123"
+    assert movie_skip_direct_imdb_id(.Some("tmdb:5"), .None).is_none()
+    let lookups = movie_skip_lookups(.Some("tmdb:5"), .Some("MAL:77:1"))
+    assert lookups.len() == 2
+    assert lookups[0] == MovieIdLookup.Tmdb { id: 5i32 }
+    assert lookups[1] == MovieIdLookup.Anime { source: "mal", id: "77" }
+    assert movie_skip_lookups(.Some("tmdb:x"), .None).len() == 0
+    assert (accepted_imdb_id(.Some(" tt9 ")) ?? "") == "tt9"
+    assert accepted_imdb_id(.Some("nope")).is_none()
+}
+
+test "the movie segment address marks a movie" {
+    assert intro_db_movie_segments_url("https://db.example/", "tt1") == "https://db.example/segments?imdb_id=tt1&is_movie=true"
+}
+
+test "an anime episode asks aniskip and is remembered" {
+    let config = http.ClientStubConfig.empty()
+        .with_default_reply(http.StubReply.Ok { status: 404u16, body: std.bytes.of_str("") })
+        .with_route(answer(ANI_URL, r#"{"found":true,"results":[{"interval":{"startTime":1.5,"endTime":90},"skipType":"op"}]}"#))
+    provide { http.Client.Stub(move config) } {
+        let repository = SkipIntroRepository {}
+        let settings = nuvio.player_settings.PlayerSettingsUiState {}
+        let found = repository.get_skip_intervals_for_anime(settings, "mal", "62322", 4i32, .None, .None, .None)
+        assert found.len() == 1
+        assert found[0].type_ == "op" && found[0].provider == "aniskip"
+    }
+}
+
+test "skipping switched off asks nothing" {
+    let config = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move config) } {
+        let repository = SkipIntroRepository {}
+        let settings = nuvio.player_settings.PlayerSettingsUiState { skip_intro_enabled: false }
+        assert repository.get_skip_intervals(settings, "tt1", 1i32, 1i32).len() == 0
+    }
+}
+
+test "an intro db with nothing says so and a missing one is a failure" {
+    let config = http.ClientStubConfig.empty()
+        .with_default_reply(http.StubReply.Ok { status: 500u16, body: std.bytes.of_str("") })
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url("https://db.example/segments?imdb_id=tt1&season=1&episode=2"), 404, ""))
+    provide { http.Client.Stub(move config) } {
+        let api = SkipIntroApi { intro_db_url: "https://db.example/" }
+        assert api.get_intro_db_segments("tt1", 1i32, 2i32).is_some()
+        assert api.get_intro_db_segments("tt2", 1i32, 2i32).is_none()
+    }
+}
+
+test "simkl ids are resolved from the search and the details" {
+    let base = "https://api.simkl.com"
+    let params = "client_id=c&app-name=nuvio&app-version=1.0"
+    let config = http.ClientStubConfig.empty()
+        .with_default_reply(http.StubReply.Ok { status: 500u16, body: std.bytes.of_str("") })
+        .with_route(answer("$base/search/id?kitsu=12&$params", r#"[{"type":"anime","ids":{"simkl":7}}]"#))
+        .with_route(answer("$base/anime/7?extended=full&$params", r#"{"ids":{"mal":"55","anilist":9,"imdb":""},"season":"2"}"#))
+        .with_route(answer("$base/anime/episodes/7?$params", r#"[{"episode":1,"tvdb":{"season":2,"episode":13}},{"episode":2}]"#))
+    provide { http.Client.Stub(move config) } {
+        let resolver = SimklIdResolver { config: nuvio.tracking.simkl.SimklClientConfig { client_id: "c" } }
+        let failed = false
+        let .Some(ids) = resolver.resolve_ids("kitsu", "12", .None, mut failed) else {
+            assert false
+            return
+        }
+        assert ids.simkl_id == 7 && (ids.mal ?? "") == "55" && (ids.anilist ?? "") == "9" && ids.imdb.is_none()
+        assert (ids.tvdb_season ?? 0i32) == 2
+        let tvdb = resolver.resolve_episode_tvdb("kitsu", "12", 1i32, mut failed)
+        assert (tvdb ?? (0i32, 0i32)).1 == 13
+        assert !failed
+        assert resolver.resolve_ids("mal", "1", .None, mut failed).is_none()
+        assert failed
+    }
+}

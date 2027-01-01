@@ -1,0 +1,109 @@
+namespace nuvio.player_runtime.skip
+
+// Kotlin `SkipIntroApi.kt`: IntroDB, AniSkip and Anime-Skip HTTP calls.
+
+pub const ANISKIP_BASE: str = "https://api.aniskip.com/v2/"
+pub const ANIMESKIP_BASE: str = "https://api.anime-skip.com/"
+
+/// `intro_db_url` is the build-time INTRODB_API_URL; blank turns IntroDB off.
+pub struct SkipIntroApi {
+    pub intro_db_url: str = ""
+}
+
+pub fn SkipIntroApi.intro_db_configured(a: SkipIntroApi) -> bool { !a.intro_db_url.trim().is_empty() }
+
+priv fn SkipIntroApi.intro_db_base(a: SkipIntroApi) -> str {
+    let end = a.intro_db_url.len()
+    while end > 0 && a.intro_db_url.byte(end - 1) == '/' { end -= 1 }
+    a.intro_db_url[0..end].clone()
+}
+
+pub fn intro_db_movie_segments_url(base_url: str, imdb_id: str) -> str {
+    let end = base_url.len()
+    while end > 0 && base_url.byte(end - 1) == '/' { end -= 1 }
+    "${base_url[0..end]}/segments?imdb_id=$imdb_id&is_movie=true"
+}
+
+/// A GET answer: the text of a 2xx, or the status (0 when nothing answered).
+priv fn get_json_text(url: str) -> Result<str, u16> needs { http.Client } {
+    try {
+        .Ok(nuvio.core.get_text(url, [("Accept", "application/json")])?)
+    } catch {
+        nuvio.core.HttpError.Status { status, .. } => .Err(status),
+        nuvio.core.HttpError.Network { .. } => .Err(0u16),
+    }
+}
+
+priv fn decode_segments(text: str) -> Option<IntroDbSegmentsResponse> {
+    (try std.json.decode<IntroDbSegmentsResponse>(text)).ok()
+}
+
+pub fn SkipIntroApi.get_intro_db_movie_segments(a: SkipIntroApi, imdb_id: str) -> Option<IntroDbSegmentsResponse> needs { http.Client } {
+    if !a.intro_db_configured() { return .None }
+    match get_json_text(intro_db_movie_segments_url(a.intro_db_base(), imdb_id)) {
+        .Ok(text) => decode_segments(text),
+        .Err(_) => .None,
+    }
+}
+
+pub fn SkipIntroApi.get_intro_db_segments(a: SkipIntroApi, imdb_id: str, season: i32, episode: i32) -> Option<IntroDbSegmentsResponse> needs { http.Client } {
+    if !a.intro_db_configured() { return .None }
+    let base = a.intro_db_base()
+    match get_json_text("$base/segments?imdb_id=$imdb_id&season=$season&episode=$episode") {
+        .Ok(text) => decode_segments(text),
+        .Err(status) => if status == 404 { .Some(IntroDbSegmentsResponse {}) } else { .None },
+    }
+}
+
+/// POST with redirects followed; the status, or `.None` when nothing answered.
+priv fn post_with_key(url: str, api_key: str, body: str) -> Option<u16> needs { http.Client, std.sys.Clock } {
+    try {
+        let request = http.ClientRequest.post(url).with_header("X-API-Key", api_key)?
+        let typed = move request.with_header("Content-Type", "application/json")?
+        let ready = move typed.with_text_body(body.clone())
+        let reply = http.execute_with_redirects(ready, http.RedirectConfig {})?
+        .Some(reply.status)
+    } catch {
+        _ => .None
+    }
+}
+
+pub fn SkipIntroApi.submit_intro(a: SkipIntroApi, api_key: str, request: SubmitIntroRequest) -> bool needs { http.Client, std.sys.Clock } {
+    if !a.intro_db_configured() || api_key.trim().is_empty() { return false }
+    let base = a.intro_db_base()
+    let status = post_with_key("$base/submit", api_key, std.json.encode(request)) ?? 0u16
+    status == 200 || status == 201
+}
+
+pub fn SkipIntroApi.verify_intro_db_api_key(a: SkipIntroApi, api_key: str) -> bool needs { http.Client, std.sys.Clock } {
+    if !a.intro_db_configured() || api_key.trim().is_empty() { return false }
+    let base = a.intro_db_base()
+    // 400 means the key passed and the empty payload did not: the key is valid.
+    let status = post_with_key("$base/submit", api_key, "{}") ?? 0u16
+    status == 200 || status == 201 || status == 400
+}
+
+pub fn SkipIntroApi.get_ani_skip_times(a: SkipIntroApi, mal_id: str, episode: i32) -> Option<AniSkipResponse> needs { http.Client } {
+    let types = "types=op&types=ed&types=recap&types=mixed-op&types=mixed-ed"
+    match get_json_text("${ANISKIP_BASE}skip-times/$mal_id/$episode?$types&episodeLength=0") {
+        .Ok(text) => (try std.json.decode<AniSkipResponse>(text)).ok(),
+        // AniSkip answers 404 when it has no times for the episode.
+        .Err(status) => if status == 404 { .Some(AniSkipResponse {}) } else { .None },
+    }
+}
+
+
+priv fn graphql_body(query: str) -> str {
+    "{\"query\":${std.json.encode(query)}}"
+}
+
+pub fn SkipIntroApi.query_anime_skip(a: SkipIntroApi, client_id: str, graphql_query: str) -> Option<AnimeSkipGraphqlResponse> needs { http.Client } {
+    try {
+        let response = nuvio.core.post_json("${ANIMESKIP_BASE}graphql",
+            [("Accept", "application/json"), ("X-Client-ID", client_id.clone())], graphql_body(graphql_query))?
+        if !response.is_success() { return .None }
+        (try std.json.decode<AnimeSkipGraphqlResponse>(response.text())).ok()
+    } catch {
+        _ => .None
+    }
+}

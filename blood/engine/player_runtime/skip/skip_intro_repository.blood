@@ -1,0 +1,277 @@
+namespace nuvio.player_runtime.skip
+
+// Kotlin `SkipIntroRepository.kt`: asks the providers and remembers full answers. The player settings
+// are a parameter. Requests Rust runs side by side run one after another here.
+
+priv const NO_ID: str = "__none__"
+
+pub struct SkipIntroRepository {
+    pub api: SkipIntroApi = SkipIntroApi {}
+    pub resolver: SimklIdResolver = SimklIdResolver {}
+    cache: SkipIntervalCache = SkipIntervalCache {}
+    anime_skip_show_id_cache: Map<str, str> = []
+}
+
+/// Where a movie's IMDB id can still be asked for when neither id is one.
+@derive(std.Eq)
+pub enum MovieIdLookup {
+    Tmdb { id: i32 }
+    Anime { source: str, id: str }
+}
+
+priv fn movie_ids(content_id: Option<str>, video_id: Option<str>) -> Vec<str> {
+    let ids: Vec<str> = []
+    if content_id is .Some(c) { ids.push(c.trim().clone()) }
+    if video_id is .Some(v) {
+        let t: str = v.trim().clone()
+        if ids.len() == 0 || ids[0] != t { ids.push(move t) }
+    }
+    ids
+}
+
+/// An IMDB id that the ids themselves hold.
+pub fn movie_skip_direct_imdb_id(content_id: Option<str>, video_id: Option<str>) -> Option<str> {
+    let ids = movie_ids(content_id, video_id)
+    for i in 0..ids.len() {
+        let parts = ids[i].split(":")
+        if parts.len() > 0 && is_imdb_id(parts[0]) { return .Some(parts[0].clone()) }
+    }
+    .None
+}
+
+pub fn movie_skip_lookups(content_id: Option<str>, video_id: Option<str>) -> Vec<MovieIdLookup> {
+    let out: Vec<MovieIdLookup> = []
+    let ids = movie_ids(content_id, video_id)
+    for i in 0..ids.len() {
+        let parts = ids[i].split(":")
+        if parts.len() < 2 || parts[1].is_empty() { continue }
+        let digits = true
+        for j in 0..parts[1].len() { if parts[1].byte(j) < '0' || parts[1].byte(j) > '9' { digits = false } }
+        if !digits { continue }
+        let prefix = std.text.lower(parts[0])
+        if prefix == "tmdb" {
+            if parse_id_i32(parts[1]) is .Some(id) && id > 0i32 { out.push(.Tmdb { id: id }) }
+        } else if prefix == "mal" || prefix == "kitsu" {
+            out.push(.Anime { source: move prefix, id: parts[1].clone() })
+        }
+    }
+    out
+}
+
+/// A looked-up answer counts only when it is an IMDB id.
+pub fn accepted_imdb_id(resolved: Option<str>) -> Option<str> {
+    let .Some(raw) = resolved else { return .None }
+    let text: str = raw.trim().clone()
+    if is_imdb_id(text) { .Some(text) } else { .None }
+}
+
+pub fn SkipIntroRepository.anime_imdb_id(mut s: SkipIntroRepository, source: str, id: str) -> Option<str> needs { http.Client } {
+    let failed = false
+    let .Some(ids) = s.resolver.resolve_ids(source, id, .None, mut failed) else { return .None }
+    ids.imdb.clone()
+}
+
+/// `imdb_id` is what `movie_skip_direct_imdb_id` or the lookups gave.
+pub fn SkipIntroRepository.get_movie_skip_intervals(mut s: SkipIntroRepository, settings: nuvio.player_settings.PlayerSettingsUiState, imdb_id: str) -> Vec<SkipInterval>
+    needs { http.Client } {
+    let none: Vec<SkipInterval> = []
+    if !s.api.intro_db_configured() || !settings.skip_intro_enabled { return none }
+    let key = "movie:$imdb_id"
+    if s.cache.get(key) is .Some(hit) { return hit.clone() }
+    let .Some(data) = s.api.get_intro_db_movie_segments(imdb_id) else { return none }
+    let result = data.movie_skip_intervals()
+    s.cache.remember(key, result, false)
+    result
+}
+
+pub fn SkipIntroRepository.get_skip_intervals(mut s: SkipIntroRepository, settings: nuvio.player_settings.PlayerSettingsUiState,
+    imdb_id: str, season: i32, episode: i32) -> Vec<SkipInterval> needs { http.Client } {
+    let none: Vec<SkipInterval> = []
+    if !settings.skip_intro_enabled { return none }
+    let client_id = enabled_anime_skip_client_id(settings)
+    let key = skip_cache_key("$imdb_id:$season:$episode", client_id)
+    if s.cache.get(key) is .Some(hit) { return hit.clone() }
+    let failed = false
+    let intro_db: Vec<SkipInterval> = []
+    if s.api.intro_db_configured() { intro_db = s.fetch_from_intro_db(imdb_id, season, episode, mut failed) }
+
+    // The IMDB show -> the season's MAL / AniList entry.
+    let mal: Option<str> = .None
+    let anilist: Option<str> = .None
+    let anime_episode: i32 = episode
+    if s.resolver.resolve_ids_for_imdb_episode(imdb_id, season, mut failed) is .Some(ids) {
+        mal = ids.mal.clone()
+        anilist = ids.anilist.clone()
+        // The TVDB episode number -> the entry's own episode number.
+        let mapping = s.resolver.get_episode_mapping(ids.simkl_id, ids.type_, mut failed)
+        for i in 0..mapping.len() {
+            if mapping[i].tvdb_season == season && mapping[i].tvdb_episode == episode {
+                anime_episode = mapping[i].anime_episode
+                break
+            }
+        }
+    }
+    let ani_skip: Vec<SkipInterval> = []
+    if mal is .Some(id) { ani_skip = s.fetch_from_ani_skip(id, anime_episode, mut failed) }
+    let anime_skip: Vec<SkipInterval> = []
+    if anilist is .Some(id) { anime_skip = s.fetch_from_anime_skip(id, anime_episode, client_id, mut failed) }
+    let result = merge_by_priority(intro_db, ani_skip, anime_skip)
+    s.cache.remember(key, result, failed)
+    result
+}
+
+pub fn SkipIntroRepository.get_skip_intervals_for_anime(mut s: SkipIntroRepository, settings: nuvio.player_settings.PlayerSettingsUiState,
+    source: str, id: str, episode: i32, imdb_id: Option<str>, imdb_season: Option<i32>, imdb_episode: Option<i32>) -> Vec<SkipInterval>
+    needs { http.Client } {
+    let none: Vec<SkipInterval> = []
+    if !settings.skip_intro_enabled { return none }
+    let client_id = enabled_anime_skip_client_id(settings)
+    let key = skip_cache_key("$source:$id:$episode", client_id)
+    if s.cache.get(key) is .Some(hit) { return hit.clone() }
+    let failed = false
+    let ani_skip: Vec<SkipInterval> = []
+    // A MAL id can ask AniSkip at once; a Kitsu id waits for Simkl to name the MAL id.
+    if source == "mal" { ani_skip = s.fetch_from_ani_skip(id, episode, mut failed) }
+    let mal: Option<str> = .None
+    let anilist: Option<str> = .None
+    let found_imdb: Option<str> = imdb_id.clone()
+    let known_to_simkl = false
+    if s.resolver.resolve_ids(source, id, .None, mut failed) is .Some(ids) {
+        known_to_simkl = true
+        mal = ids.mal.clone()
+        anilist = ids.anilist.clone()
+        if found_imdb.is_none() { found_imdb = ids.imdb.clone() }
+    }
+    if source != "mal" {
+        if mal is .Some(value) { ani_skip = s.fetch_from_ani_skip(value, episode, mut failed) }
+    }
+    let intro_db: Vec<SkipInterval> = []
+    if s.api.intro_db_configured() {
+        if found_imdb is .Some(imdb) {
+            let tvdb: Option<(i32, i32)> = .None
+            if imdb_season.is_none() && known_to_simkl { tvdb = s.resolver.resolve_episode_tvdb(source, id, episode, mut failed) }
+            let season: Option<i32> = match (imdb_season, tvdb) {
+                (.Some(v), _) => .Some(v),
+                (.None, .Some(t)) => .Some(t.0),
+                _ => .None,
+            }
+            if season is .Some(found_season) {
+                let number: i32 = match (imdb_episode, tvdb) {
+                    (.Some(v), _) => v,
+                    (.None, .Some(t)) => t.1,
+                    _ => episode,
+                }
+                intro_db = s.fetch_from_intro_db(imdb, found_season, number, mut failed)
+            }
+        }
+    }
+    // Anime-Skip only needs the AniList id, so it must not depend on the IntroDB episode mapping.
+    let anime_skip: Vec<SkipInterval> = []
+    if anilist is .Some(value) { anime_skip = s.fetch_from_anime_skip(value, episode, client_id, mut failed) }
+    let result = merge_by_priority(intro_db, ani_skip, anime_skip)
+    s.cache.remember(key, result, failed)
+    result
+}
+
+priv fn SkipIntroRepository.fetch_from_intro_db(s: SkipIntroRepository, imdb_id: str, season: i32, episode: i32, mut failed: bool) -> Vec<SkipInterval>
+    needs { http.Client } {
+    let out: Vec<SkipInterval> = []
+    let .Some(data) = s.api.get_intro_db_segments(imdb_id, season, episode) else {
+        failed = true
+        return out
+    }
+    if movie_interval_or_null(data.intro, "intro") is .Some(i) { out.push(i.clone()) }
+    if movie_interval_or_null(data.recap, "recap") is .Some(i) { out.push(i.clone()) }
+    if movie_interval_or_null(data.outro, "outro") is .Some(i) { out.push(i.clone()) }
+    out
+}
+
+priv fn SkipIntroRepository.fetch_from_ani_skip(s: SkipIntroRepository, mal_id: str, episode: i32, mut failed: bool) -> Vec<SkipInterval>
+    needs { http.Client } {
+    let out: Vec<SkipInterval> = []
+    let .Some(data) = s.api.get_ani_skip_times(mal_id, episode) else {
+        failed = true
+        return out
+    }
+    if !data.found { return out }
+    if data.results is .Some(results) {
+        for i in 0..results.len() {
+            out.push(SkipInterval {
+                start_time: results[i].interval.start_time,
+                end_time: results[i].interval.end_time,
+                type_: results[i].skip_type.clone(),
+                provider: "aniskip",
+            })
+        }
+    }
+    out
+}
+
+priv fn SkipIntroRepository.fetch_from_anime_skip(mut s: SkipIntroRepository, anilist_id: str, episode: i32, client_id: str, mut failed: bool) -> Vec<SkipInterval>
+    needs { http.Client } {
+    let none: Vec<SkipInterval> = []
+    if client_id.trim().is_empty() { return none }
+    let show_ids = s.resolve_anime_skip_show_ids(anilist_id, client_id, mut failed)
+    for i in 0..show_ids.len() {
+        let query = "{ findEpisodesByShowId(showId: \"${show_ids[i]}\") { number baseDuration timestamps { at type { name } } } }"
+        let episodes: Option<Vec<AnimeSkipEpisode>> = .None
+        if s.api.query_anime_skip(client_id, query) is .Some(reply) {
+            if reply.data is .Some(data) { episodes = data.find_episodes_by_show_id.clone() }
+        }
+        let .Some(list) = episodes else {
+            failed = true
+            continue
+        }
+        let matching: Vec<AnimeSkipEpisode> = []
+        for j in 0..list.len() {
+            if parse_id_i32(list[j].number ?? "") is .Some(n) && n == episode { matching.push(list[j].clone()) }
+        }
+        let result = best_anime_skip_intervals(matching)
+        if result.len() > 0 { return result }
+    }
+    none
+}
+
+priv fn SkipIntroRepository.resolve_anime_skip_show_ids(mut s: SkipIntroRepository, anilist_id: str, client_id: str, mut failed: bool) -> Vec<str>
+    needs { http.Client } {
+    let ids: Vec<str> = []
+    if s.anime_skip_show_id_cache.get_cloned(anilist_id) is .Some(cached) {
+        if cached != NO_ID { ids.push(cached.clone()) }
+        return ids
+    }
+    let query = "{ findShowsByExternalId(service: ANILIST, serviceId: \"$anilist_id\") { id } }"
+    let shows: Option<Vec<AnimeSkipShow>> = .None
+    if s.api.query_anime_skip(client_id, query) is .Some(reply) {
+        if reply.data is .Some(data) { shows = data.find_shows_by_external_id.clone() }
+    }
+    // A failed request says nothing about the show, so it is not remembered.
+    let .Some(found) = shows else {
+        failed = true
+        return ids
+    }
+    for i in 0..found.len() { ids.push(found[i].id.clone()) }
+    if ids.len() == 1 {
+        s.anime_skip_show_id_cache.insert(anilist_id.clone(), ids[0].clone())
+    } else if ids.len() == 0 {
+        s.anime_skip_show_id_cache.insert(anilist_id.clone(), NO_ID.clone())
+    }
+    ids
+}
+
+pub fn SkipIntroRepository.submit_intro(s: SkipIntroRepository, settings: nuvio.player_settings.PlayerSettingsUiState,
+    imdb_id: str, season: i32, episode: i32, start_sec: f64, end_sec: f64, segment_type: str) -> bool
+    needs { http.Client, std.sys.Clock } {
+    let api_key: str = settings.intro_db_api_key.trim().clone()
+    if !settings.intro_submit_enabled || api_key.is_empty() { return false }
+    let request = SubmitIntroRequest {
+        imdb_id: imdb_id.clone(),
+        season: season,
+        episode: episode,
+        start_sec: start_sec,
+        end_sec: end_sec,
+        start_ms: (start_sec * 1000.0).to_i64(),
+        end_ms: (end_sec * 1000.0).to_i64(),
+        segment_type: segment_type.clone(),
+    }
+    s.api.submit_intro(api_key, request)
+}

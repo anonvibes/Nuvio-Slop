@@ -1,0 +1,317 @@
+namespace nuvio.player_runtime.skip
+
+// Kotlin `SimklIdResolver.kt`. `failed` is set when Simkl could not answer, as opposed to knowing
+// nothing about the title (a 404).
+
+@derive(std.Eq)
+pub struct ResolvedIds {
+    pub simkl_id: i64
+    pub type_: str
+    pub mal: Option<str> = .None
+    pub anilist: Option<str> = .None
+    pub imdb: Option<str> = .None
+    pub tvdb_season: Option<i32> = .None
+}
+
+@derive(std.Eq)
+pub struct EpisodeMapping {
+    pub anime_episode: i32
+    pub tvdb_season: i32
+    pub tvdb_episode: i32
+}
+
+priv struct AnimeSeasonEntry {
+    simkl_id: i64,
+    tvdb_season: i32,
+}
+
+pub struct SimklIdResolver {
+    pub config: nuvio.tracking.simkl.SimklClientConfig = nuvio.tracking.simkl.SimklClientConfig {}
+    ids_cache: Map<str, ResolvedIds> = []
+    episode_cache: Map<i64, Vec<EpisodeMapping>> = []
+    anime_season_cache: Map<i64, Vec<AnimeSeasonEntry>> = []
+}
+
+/// 404 = Simkl knows nothing; everything else is a failure to answer.
+priv enum SimklError { NotKnown, Failed }
+
+priv fn SimklIdResolver.common_params(r: SimklIdResolver) -> str {
+    "client_id=${r.config.client_id}&app-name=${r.config.app_name}&app-version=1.0"
+}
+
+priv fn SimklIdResolver.configured(r: SimklIdResolver) -> bool { !r.config.client_id.trim().is_empty() }
+
+priv fn fetch_json(url: str) -> std.json.Value needs { http.Client } fails { SimklError } {
+    let text: str = try {
+        nuvio.core.get_text(url, [("Accept", "application/json")])?
+    } catch {
+        nuvio.core.HttpError.Status { status, .. } => {
+            if status == 404 { fail SimklError.NotKnown }
+            fail SimklError.Failed
+        },
+        nuvio.core.HttpError.Network { .. } => fail SimklError.Failed,
+    }
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(text)
+    let .Some(value) = move parsed else { fail SimklError.Failed }
+    value
+}
+
+priv fn member(value: std.json.Value, key: str) -> Option<std.json.Value> fails { SimklError } {
+    if !value.is_object() { fail SimklError.Failed }
+    let .Some(found) = value.get_view(key) else { return .None }
+    .Some(found.to_owned())
+}
+
+/// `jsonPrimitive.content`: an object or array is an error, null is the text "null".
+priv fn content(value: std.json.Value) -> str fails { SimklError } {
+    if value.is_object() || value.is_array() { fail SimklError.Failed }
+    if value.as_str() is .Some(s) { return s.clone() }
+    value.encode()
+}
+
+priv fn long_of(value: std.json.Value) -> i64 fails { SimklError } {
+    if value.is_str() {
+        let parsed: Option<i64> = try std.num.parse_i64(value.as_str() ?? "")
+        let .Some(n) = parsed else { fail SimklError.Failed }
+        return n
+    }
+    let .Some(n) = value.as_i64() else { fail SimklError.Failed }
+    n
+}
+
+priv fn int_of(value: std.json.Value) -> i32 fails { SimklError } {
+    let n = long_of(value)?
+    if n < -2147483648i64 || n > 2147483647i64 { fail SimklError.Failed }
+    n.to_i32()
+}
+
+priv fn opt_long_member(value: std.json.Value, key: str) -> Option<i64> fails { SimklError } {
+    let .Some(found) = member(value, key)? else { return .None }
+    .Some(long_of(found)?)
+}
+
+priv fn opt_int_member(value: std.json.Value, key: str) -> Option<i32> fails { SimklError } {
+    let .Some(found) = member(value, key)? else { return .None }
+    .Some(int_of(found)?)
+}
+
+priv fn elements(value: std.json.Value) -> Vec<std.json.Value> fails { SimklError } {
+    if !value.is_array() { fail SimklError.Failed }
+    let out: Vec<std.json.Value> = []
+    for i in 0..value.len() {
+        if value.at_view(i) is .Some(item) { out.push(item.to_owned()) }
+    }
+    out
+}
+
+priv fn id_member(ids: Option<std.json.Value>, key: str) -> Option<str> fails { SimklError } {
+    let .Some(found) = ids else { return .None }
+    let .Some(value) = member(found, key)? else { return .None }
+    let text = content(value)?
+    if text.trim().is_empty() { .None } else { .Some(text) }
+}
+
+priv fn resolved_ids(details: std.json.Value, simkl_id: i64, type_: str) -> ResolvedIds fails { SimklError } {
+    let ids = member(details, "ids")?
+    if ids is .Some(found) && !found.is_object() { fail SimklError.Failed }
+    let season = opt_int_member(details, "season")?
+    let positive: Option<i32> = if (season ?? 0i32) > 0i32 { season } else { .None }
+    ResolvedIds {
+        simkl_id: simkl_id,
+        type_: type_.clone(),
+        mal: id_member(ids, "mal")?,
+        anilist: id_member(ids, "anilist")?,
+        imdb: id_member(ids, "imdb")?,
+        tvdb_season: positive,
+    }
+}
+
+priv fn SimklIdResolver.search(r: SimklIdResolver, source: str, id: str, hint: Option<str>) -> Option<ResolvedIds>
+    needs { http.Client } fails { SimklError } {
+    let base = nuvio.tracking.simkl.SIMKL_API_BASE_URL
+    let results = elements(fetch_json("$base/search/id?$source=$id&${r.common_params()}")?)?
+    if results.len() == 0 { return .None }
+    let pick: u64 = 0
+    if hint is .Some(wanted) {
+        let expected: str = match std.text.lower(wanted) {
+            "movie" | "film" => "|movie|",
+            "series" | "tv" | "show" | "tvshow" => "|show|tv|",
+            "anime" => "|anime|",
+            _ => "|",
+        }
+        for i in 0..results.len() {
+            let .Some(kind) = member(results[i], "type")? else { continue }
+            let text = content(kind)?
+            if expected.contains("|$text|") {
+                pick = i
+                break
+            }
+        }
+    }
+    let simkl_id: Option<i64> = match member(results[pick], "ids")? {
+        .Some(ids) => opt_long_member(ids, "simkl")?,
+        .None => .None,
+    }
+    let .Some(found_id) = simkl_id else { return .None }
+    let type_: str = match member(results[pick], "type")? {
+        .Some(v) => content(v)?,
+        .None => "anime",
+    }
+    let media_type: str = match type_ {
+        "movie" => "movies",
+        "show" => "tv",
+        _ => "anime",
+    }
+    let details = fetch_json("$base/$media_type/$found_id?extended=full&${r.common_params()}")?
+    .Some(resolved_ids(details, found_id, media_type)?)
+}
+
+pub fn SimklIdResolver.resolve_ids(mut r: SimklIdResolver, source: str, id: str, content_type_hint: Option<str>, mut failed: bool) -> Option<ResolvedIds>
+    needs { http.Client } {
+    let key: str = match content_type_hint {
+        .Some(hint) => "$source:$id:$hint",
+        .None => "$source:$id",
+    }
+    if r.ids_cache.get_cloned(key) is .Some(cached) { return .Some(cached.clone()) }
+    if !r.configured() { return .None }
+    match try r.search(source, id, content_type_hint) {
+        .Ok(found) => {
+            if found is .Some(ids) { r.ids_cache.insert(key.clone(), ids.clone()) }
+            found.clone()
+        },
+        .Err(e) => {
+            if e is .Failed { failed = true }
+            .None
+        },
+    }
+}
+
+priv fn SimklIdResolver.fetch_episodes(r: SimklIdResolver, simkl_id: i64, type_: str) -> Vec<EpisodeMapping>
+    needs { http.Client } fails { SimklError } {
+    let base = nuvio.tracking.simkl.SIMKL_API_BASE_URL
+    let episodes = elements(fetch_json("$base/$type_/episodes/$simkl_id?${r.common_params()}")?)?
+    let mapping: Vec<EpisodeMapping> = []
+    for i in 0..episodes.len() {
+        let .Some(ep_num) = opt_int_member(episodes[i], "episode")? else { continue }
+        let .Some(tvdb) = member(episodes[i], "tvdb")? else { continue }
+        let .Some(season) = opt_int_member(tvdb, "season")? else { continue }
+        let .Some(episode) = opt_int_member(tvdb, "episode")? else { continue }
+        if ep_num > 0i32 && season > 0i32 && episode > 0i32 {
+            mapping.push(EpisodeMapping { anime_episode: ep_num, tvdb_season: season, tvdb_episode: episode })
+        }
+    }
+    mapping
+}
+
+priv fn copy_mapping(list: [EpisodeMapping]) -> Vec<EpisodeMapping> {
+    let out: Vec<EpisodeMapping> = []
+    for i in 0..list.len() { out.push(list[i].clone()) }
+    out
+}
+
+pub fn SimklIdResolver.get_episode_mapping(mut r: SimklIdResolver, simkl_id: i64, type_: str, mut failed: bool) -> Vec<EpisodeMapping>
+    needs { http.Client } {
+    if r.episode_cache.get_cloned(simkl_id) is .Some(cached) { return cached.clone() }
+    let none: Vec<EpisodeMapping> = []
+    if !r.configured() { return none }
+    match try r.fetch_episodes(simkl_id, type_) {
+        .Ok(mapping) => {
+            r.episode_cache.insert(simkl_id, copy_mapping(mapping))
+            mapping.clone()
+        },
+        .Err(e) => {
+            if e is .Failed { failed = true }
+            none
+        },
+    }
+}
+
+pub fn SimklIdResolver.resolve_episode_tvdb(mut r: SimklIdResolver, source: str, id: str, episode: i32, mut failed: bool) -> Option<(i32, i32)>
+    needs { http.Client } {
+    let .Some(ids) = r.resolve_ids(source, id, .None, mut failed) else { return .None }
+    let mapping = r.get_episode_mapping(ids.simkl_id, ids.type_, mut failed)
+    for i in 0..mapping.len() {
+        if mapping[i].anime_episode == episode { return .Some((mapping[i].tvdb_season, mapping[i].tvdb_episode)) }
+    }
+    .None
+}
+
+/// The anime-specific ids of the entry that holds `season` of an IMDB show.
+pub fn SimklIdResolver.resolve_ids_for_imdb_episode(mut r: SimklIdResolver, imdb_id: str, season: i32, mut failed: bool) -> Option<ResolvedIds>
+    needs { http.Client } {
+    let .Some(base) = r.resolve_ids("imdb", imdb_id, .None, mut failed) else { return .None }
+    // If the parent entry already owns this season, no sibling lookup is needed.
+    if base.type_ != "anime" || (base.tvdb_season ?? -1i32) == season { return .Some(base.clone()) }
+    if r.resolve_season_simkl_id(base.simkl_id, base.type_, season, mut failed) is .Some(sibling_id) {
+        if sibling_id != base.simkl_id {
+            if r.resolve_ids_by_simkl_id(sibling_id, base.type_, mut failed) is .Some(sibling) { return .Some(sibling.clone()) }
+        }
+    }
+    .Some(base.clone())
+}
+
+priv fn SimklIdResolver.fetch_seasons(r: SimklIdResolver, parent: i64, type_: str) -> Option<Vec<AnimeSeasonEntry>>
+    needs { http.Client } fails { SimklError } {
+    let base = nuvio.tracking.simkl.SIMKL_API_BASE_URL
+    let details = fetch_json("$base/$type_/$parent?extended=full_anime_seasons&${r.common_params()}")?
+    let .Some(list) = member(details, "mapped_tvdb_seasons")? else { return .None }
+    let entries = elements(list)?
+    let out: Vec<AnimeSeasonEntry> = []
+    for i in 0..entries.len() {
+        let .Some(simkl_id) = opt_long_member(entries[i], "simkl_id")? else { continue }
+        if simkl_id <= 0i64 { continue }
+        let .Some(season) = opt_int_member(entries[i], "tvdb_season")? else { continue }
+        if season <= 0i32 { continue }
+        out.push(AnimeSeasonEntry { simkl_id: simkl_id, tvdb_season: season })
+    }
+    .Some(move out)
+}
+
+priv fn season_entry(seasons: [AnimeSeasonEntry], season: i32) -> Option<i64> {
+    for i in 0..seasons.len() {
+        if seasons[i].tvdb_season == season { return .Some(seasons[i].simkl_id) }
+    }
+    .None
+}
+
+priv fn SimklIdResolver.resolve_season_simkl_id(mut r: SimklIdResolver, parent: i64, type_: str, season: i32, mut failed: bool) -> Option<i64>
+    needs { http.Client } {
+    if r.anime_season_cache.get_cloned(parent) is .Some(cached) { return season_entry(cached, season) }
+    match try r.fetch_seasons(parent, type_) {
+        .Ok(found) => {
+            let .Some(seasons) = found else { return .None }
+            let answer = season_entry(seasons, season)
+            let copy: Vec<AnimeSeasonEntry> = []
+            for i in 0..seasons.len() { copy.push(AnimeSeasonEntry { simkl_id: seasons[i].simkl_id, tvdb_season: seasons[i].tvdb_season }) }
+            r.anime_season_cache.insert(parent, move copy)
+            answer
+        },
+        .Err(e) => {
+            if e is .Failed { failed = true }
+            .None
+        },
+    }
+}
+
+priv fn SimklIdResolver.fetch_by_simkl_id(r: SimklIdResolver, simkl_id: i64, type_: str) -> ResolvedIds
+    needs { http.Client } fails { SimklError } {
+    let base = nuvio.tracking.simkl.SIMKL_API_BASE_URL
+    let details = fetch_json("$base/$type_/$simkl_id?extended=full&${r.common_params()}")?
+    resolved_ids(details, simkl_id, type_)?
+}
+
+priv fn SimklIdResolver.resolve_ids_by_simkl_id(mut r: SimklIdResolver, simkl_id: i64, type_: str, mut failed: bool) -> Option<ResolvedIds>
+    needs { http.Client } {
+    let key = "simkl:$simkl_id"
+    if r.ids_cache.get_cloned(key) is .Some(cached) { return .Some(cached.clone()) }
+    match try r.fetch_by_simkl_id(simkl_id, type_) {
+        .Ok(ids) => {
+            r.ids_cache.insert(move key, ids.clone())
+            .Some(ids.clone())
+        },
+        .Err(e) => {
+            if e is .Failed { failed = true }
+            .None
+        },
+    }
+}
