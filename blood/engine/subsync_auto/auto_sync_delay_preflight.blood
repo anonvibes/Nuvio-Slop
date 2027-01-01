@@ -1,0 +1,88 @@
+namespace nuvio.subsync_auto
+
+// Kotlin `AutoSyncDelayPreflight.kt`. Scheduling-only fixed-delay preflight: every score, margin and
+// offset comes from the retimer's delay-only validator; this only ranks references and carries the
+// winner forward.
+
+const MIN_PROBED_BEFORE_FAST_STOP: i32 = 2i32
+
+pub struct PreflightMatch {
+    pub reference_key: str
+    pub alignment: AutoSyncDelayOnlyAlignment
+}
+
+pub struct PreflightEvidence {
+    pub search: DelayOnlySearchEvidence
+    pub validated_alignment: Option<AutoSyncDelayOnlyAlignment>
+}
+
+pub struct PreflightResult {
+    pub best: Option<PreflightMatch>
+    /// Reference keys in first-probed order, with `evidence` at the same index.
+    pub keys: Vec<str>
+    pub evidence: Vec<PreflightEvidence>
+}
+
+fn is_better_preflight(candidate: AutoSyncDelayOnlyAlignment, current: AutoSyncDelayOnlyAlignment) -> bool {
+    candidate.score > current.score
+        || (candidate.score == current.score && candidate.margin > current.margin)
+        || (candidate.score == current.score && candidate.margin == current.margin && candidate.segments_passed > current.segments_passed)
+}
+
+/// Probes `order` (indexes into `tracks`; `activities` runs parallel to `tracks`).
+pub fn evaluate_delay_preflight(
+    tracks: Vec<ReferenceTrack>,
+    activities: Vec<Option<PreparedActivity>>,
+    order: Vec<u64>,
+    target: [nuvio.subsync_load.SubtitleSyncCue],
+    prepared_target_activity: PreparedActivity,
+    early_stop_fast_delay: bool,
+    max_unmatched_references: i32,
+) -> PreflightResult {
+    let best: Option<PreflightMatch> = .None
+    let best_fast_eligible = false
+    let keys: Vec<str> = []
+    let evidence: Vec<PreflightEvidence> = []
+    let probed_count = 0i32
+
+    for id in order {
+        let .Some(prepared_reference) = activities[id].clone() else { continue }
+        let .Some(search_evidence) = prepare_delay_only_search_evidence(prepared_reference, prepared_target_activity) else { continue }
+        probed_count += 1i32
+
+        let relax_delay_margin = should_relax_delay_only_margin(is_sdh_reference_track(tracks[id]), tracks[id].cues.len().to_i32(), target.len().to_i32())
+        let options = DelayOnlyOptions { allow_ambiguous_margin: relax_delay_margin }
+        let alignment = find_delay_only_alignment_prepared(prepared_reference, prepared_target_activity, target.len().to_i32(), .Some(search_evidence.seed.clone()), options)
+
+        let entry = PreflightEvidence { search: search_evidence.clone(), validated_alignment: alignment }
+        let slot: Option<u64> = .None
+        for i in 0..keys.len() {
+            if keys[i] == tracks[id].key { slot = .Some(i) }
+        }
+        if slot is .Some(i) {
+            evidence[i] = move entry
+        } else {
+            keys.push(tracks[id].key.clone())
+            evidence.push(move entry)
+        }
+
+        if alignment is .Some(found) {
+            let fast_eligible = !relax_delay_margin
+                && found.score >= DELAY_ONLY_FAST_PATH_MIN_SCORE
+                && found.margin >= DELAY_ONLY_FAST_PATH_MIN_MARGIN
+                && found.segments_passed >= DELAY_ONLY_FAST_PATH_REQUIRED_SEGMENTS
+            let better = match best {
+                .None => true,
+                .Some(current) => is_better_preflight(found, current.alignment),
+            }
+            if better {
+                best = .Some(PreflightMatch { reference_key: tracks[id].key.clone(), alignment: found })
+                if fast_eligible { best_fast_eligible = true }
+            }
+        }
+
+        if early_stop_fast_delay && best_fast_eligible && probed_count >= MIN_PROBED_BEFORE_FAST_STOP { break }
+        if best.is_none() && probed_count >= max_unmatched_references { break }
+    }
+    PreflightResult { best, keys, evidence }
+}

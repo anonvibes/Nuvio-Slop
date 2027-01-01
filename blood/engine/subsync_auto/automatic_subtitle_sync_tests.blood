@@ -1,0 +1,356 @@
+namespace nuvio.subsync_auto
+
+// End-to-end cases of subsync_auto/tests.rs: a synthetic MKV and subtitle files served from memory.
+
+struct ServedFile { path: str, data: Vec<u8> }
+
+// Serves `files` by URL path with range support.
+layer nuvio.subsync_load.AutoSyncHttp.Server(move files: Vec<ServedFile>): nuvio.subsync_load.AutoSyncHttp {
+    fn fetch(url: str, headers: Vec<(str, str)>, kind: nuvio.subsync_load.AutoSyncHttpClientKind, timeout_ms: Option<u64>, max_bytes: u64) -> nuvio.subsync_load.AutoSyncHttpResponse fails { nuvio.subsync_load.AutoSyncFetchError } {
+        serve_file(files, url, headers, max_bytes)
+    }
+}
+
+fn serve_file(files: Vec<ServedFile>, url: str, headers: Vec<(str, str)>, max_bytes: u64) -> nuvio.subsync_load.AutoSyncHttpResponse {
+    let range: Option<(u64, u64)> = .None
+    for i in 0..headers.len() {
+        let (name, value) = headers[i].clone()
+        if !std.text.eq_ignore_ascii_case(name, "Range") { continue }
+        let bounds = value[6..value.len()].clone()
+        let dash = bounds.find_from("-", 0) ?? bounds.len()
+        let from: Option<u64> = try std.num.parse_u64(bounds[0..dash].clone())
+        let to: Option<u64> = try std.num.parse_u64(bounds[dash + 1..bounds.len()].clone())
+        range = .Some((from ?? 0, to ?? 0))
+    }
+    let reply = http.ClientHeaders.new()
+    let body: Vec<u8> = []
+    let found: Option<u64> = .None
+    for i in 0..files.len() {
+        let path = "http://test${files[i].path}"
+        if url == path { found = .Some(i) }
+    }
+    let .Some(f) = found else { return nuvio.subsync_load.AutoSyncHttpResponse { status: 404u16, headers: reply, body } }
+    let length = files[f].data.len()
+    let status = 200u16
+    let first: u64 = 0
+    let last = length
+    if range is .Some((start, wanted_end)) {
+        if start >= length { return nuvio.subsync_load.AutoSyncHttpResponse { status: 416u16, headers: reply, body } }
+        let end = std.num.min(wanted_end, length - 1)
+        status = 206u16
+        first = start
+        last = end + 1
+        let _ = try reply.set("content-range", "bytes $start-$end/$length")
+    }
+    let more = last - first > max_bytes
+    let stop = std.num.min(last, first + max_bytes)
+    for i in first..stop { body.push(files[f].data[i]) }
+    nuvio.subsync_load.AutoSyncHttpResponse { status, headers: reply, body, more }
+}
+
+@derive(Copy)
+struct Event { start: i64, duration: i64 }
+
+struct TrackSpec {
+    number: i64
+    codec: str
+    language: str
+    name: str
+    events: Vec<Event>
+    forced: bool = false
+}
+
+fn events(cues: Vec<nuvio.subsync_load.SubtitleSyncCue>) -> Vec<Event> {
+    let out: Vec<Event> = []
+    for i in 0..cues.len() { out.push(Event { start: cues[i].start_time_ms, duration: cues[i].end_time_ms - cues[i].start_time_ms }) }
+    out
+}
+
+fn track(number: i64, codec: str, language: str, name: str, move list: Vec<Event>) -> TrackSpec {
+    TrackSpec { number, codec: codec.clone(), language: language.clone(), name: name.clone(), events: list }
+}
+
+struct MkvLayout {
+    seek_head: bool = true
+    cluster_bytes: u64 = 0
+    positions_first: bool = false
+    sort_points: bool = true
+}
+
+@derive(Copy)
+struct Point { time: i64, number: i64, duration: i64 }
+
+fn put(mut out: Vec<u8>, part: Vec<u8>) { nuvio.subsync_load.append(mut out, part) }
+
+fn seek_head_of(info_position: u64, tracks_position: u64, cues_position: u64) -> Vec<u8> {
+    nuvio.subsync_load.elem(0x114D9B74, nuvio.subsync_load.joined([
+        nuvio.subsync_load.seek_entry(0x1549A966, info_position),
+        nuvio.subsync_load.seek_entry(0x1654AE6B, tracks_position),
+        nuvio.subsync_load.seek_entry(0x1C53BB6B, cues_position),
+    ]))
+}
+
+fn mkv(tracks: Vec<TrackSpec>, layout: MkvLayout) -> Vec<u8> {
+    let ebml = nuvio.subsync_load.elem(0x1A45DFA3, nuvio.subsync_load.elem(0x4282, nuvio.subsync_load.text_bytes("matroska")))
+    let info = nuvio.subsync_load.elem(0x1549A966, nuvio.subsync_load.uint(0x2AD7B1, 1000000))
+    let entries: Vec<u8> = []
+    let points: Vec<Point> = []
+    for i in 0..tracks.len() {
+        let entry: Vec<u8> = []
+        put(mut entry, nuvio.subsync_load.uint(0xD7, tracks[i].number))
+        put(mut entry, nuvio.subsync_load.uint(0x83, 17))
+        put(mut entry, nuvio.subsync_load.elem(0x86, nuvio.subsync_load.text_bytes(tracks[i].codec)))
+        put(mut entry, nuvio.subsync_load.elem(0x22B59C, nuvio.subsync_load.text_bytes(tracks[i].language)))
+        put(mut entry, nuvio.subsync_load.elem(0x536E, nuvio.subsync_load.text_bytes(tracks[i].name)))
+        if tracks[i].forced { put(mut entry, nuvio.subsync_load.uint(0x55AA, 1)) }
+        put(mut entries, nuvio.subsync_load.elem(0xAE, entry))
+        for e in tracks[i].events { points.push(Point { time: e.start, number: tracks[i].number, duration: e.duration }) }
+    }
+    let tracks_element = nuvio.subsync_load.elem(0x1654AE6B, entries)
+    let filler = if layout.cluster_bytes > 0 {
+        nuvio.subsync_load.elem(0x1F43B675, nuvio.subsync_load.zeros(layout.cluster_bytes))
+    } else {
+        nuvio.subsync_load.elem(0xEC, nuvio.subsync_load.zeros(1024))
+    }
+
+    if layout.sort_points { points.sort_by_key { p => p.time } }
+    let cues: Vec<u8> = []
+    for p in points {
+        let position: Vec<u8> = []
+        put(mut position, nuvio.subsync_load.uint(0xF7, p.number))
+        put(mut position, nuvio.subsync_load.uint(0xF1, 0))
+        if p.duration > 0 { put(mut position, nuvio.subsync_load.uint(0xB2, p.duration)) }
+        let wrapped = nuvio.subsync_load.elem(0xB7, position)
+        let time = nuvio.subsync_load.uint(0xB3, p.time)
+        let point = if layout.positions_first { nuvio.subsync_load.joined([wrapped, time]) } else { nuvio.subsync_load.joined([time, wrapped]) }
+        put(mut cues, nuvio.subsync_load.elem(0xBB, point))
+    }
+    let cues_element = nuvio.subsync_load.elem(0x1C53BB6B, cues)
+
+    let body: Vec<u8> = []
+    if layout.seek_head {
+        let head = seek_head_of(0, 0, 0)
+        for _ in 0..4 {
+            let info_position = head.len()
+            let tracks_position = info_position + info.len()
+            head = seek_head_of(info_position, tracks_position, tracks_position + tracks_element.len() + filler.len())
+        }
+        put(mut body, head)
+    }
+    put(mut body, info)
+    put(mut body, tracks_element)
+    put(mut body, filler)
+    put(mut body, cues_element)
+    nuvio.subsync_load.joined([ebml, nuvio.subsync_load.elem(0x18538067, body)])
+}
+
+fn two(v: i64) -> str { if v < 10 { "0$v" } else { "$v" } }
+
+fn three(v: i64) -> str { if v < 10 { "00$v" } else if v < 100 { "0$v" } else { "$v" } }
+
+fn stamp(ms: i64) -> str {
+    "${two(ms / 3600000)}:${two((ms / 60000) % 60)}:${two((ms / 1000) % 60)},${three(ms % 1000)}"
+}
+
+fn srt(cues: Vec<nuvio.subsync_load.SubtitleSyncCue>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..cues.len() {
+        let block = "${i + 1}\n${stamp(cues[i].start_time_ms)} --> ${stamp(cues[i].end_time_ms)}\n${cues[i].text}\n\n"
+        put(mut out, nuvio.subsync_load.text_bytes(block))
+    }
+    out
+}
+
+fn served(path: str, move data: Vec<u8>) -> ServedFile { ServedFile { path: path.clone(), data } }
+
+fn index_of_video(move files: Vec<ServedFile>, path: str) -> Option<nuvio.subsync_load.IndexedEmbeddedTimeline> {
+    provide { nuvio.subsync_load.AutoSyncHttp.Server(move files), std.sys.Clock.Fixed } {
+        let loader = nuvio.subsync_load.EmbeddedSubtitleTimelineLoader.new()
+        let loaded = loader.load("http://test$path", [])
+        nuvio.subsync_load.EmbeddedSubtitleTimelineLoader.close(move loader)
+        loaded
+    }
+}
+
+fn candidate(path: str, name: str) -> AutoSyncSubtitleCandidate {
+    AutoSyncSubtitleCandidate { url: "http://test$path", language: "en", name: .Some(name.clone()) }
+}
+
+fn find(move files: Vec<ServedFile>, video: str, subtitle: str, move alternatives: Vec<AutoSyncSubtitleCandidate>) -> AutoSyncSearchResult {
+    provide { nuvio.subsync_load.AutoSyncHttp.Server(move files), std.sys.Clock.Fixed } {
+        let loader = nuvio.subsync_load.EmbeddedSubtitleTimelineLoader.new()
+        let sync = AutomaticSubtitleSync.new()
+        let request = AutoSyncSearchRequest { source_url: "http://test$video", selected_url: "http://test$subtitle", preferred_language: .Some("en") }
+        let source = FixedSubtitles { list: alternatives }
+        let found = sync.find_timeline_retime(loader, request, source)
+        AutomaticSubtitleSync.close(move sync)
+        nuvio.subsync_load.EmbeddedSubtitleTimelineLoader.close(move loader)
+        found
+    }
+}
+
+// One search for `/external.srt` against `/video.mkv`: the intercept must be within `tolerance`.
+fn search_matches(move video: Vec<u8>, move subtitle: Vec<u8>, expected_ms: f64, tolerance: f64) -> bool {
+    let files: Vec<ServedFile> = []
+    files.push(served("/video.mkv", move video))
+    files.push(served("/external.srt", move subtitle))
+    let found = find(move files, "/video.mkv", "/external.srt", Vec.new())
+    let .Some(resolved) = found.resolved.clone() else { return false }
+    resolved.timeline.confident && near(resolved.timeline.alignment_intercept_ms, expected_ms, tolerance)
+}
+
+fn one_file(path: str, move data: Vec<u8>) -> Vec<ServedFile> {
+    let files: Vec<ServedFile> = []
+    files.push(served(path, move data))
+    files
+}
+
+test "mkv tail scan handles out of order cue fields" {
+    let cues = film(80, 30000, 1400, 3800, 7i32)
+    let list = nuvio.subsync_load.copy_cues(cues.view_of())
+    list.push(nuvio.subsync_load.copy_cue(cues[5]))
+    let reversed: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    let n = list.len()
+    while n > 0 {
+        n -= 1
+        reversed.push(nuvio.subsync_load.copy_cue(list[n]))
+    }
+    let tracks: Vec<TrackSpec> = []
+    tracks.push(track(3, "S_TEXT/UTF8", "eng", "English", events(reversed)))
+    let video = mkv(tracks, MkvLayout { seek_head: false, cluster_bytes: 600 * 1024, positions_first: true, sort_points: false })
+    let loaded = index_of_video(one_file("/tail-scan.mkv", move video), "/tail-scan.mkv").get()?
+    assert loaded.tracks.len() == 1
+    assert loaded.tracks[0].cues.len() == cues.len()
+    for i in 0..cues.len() { assert loaded.tracks[0].cues[i].start_time_ms == cues[i].start_time_ms }
+}
+
+test "startup search finds fps drift and rejects a mistimed reference outlier" {
+    let base_cues = film(260, 30000, 1400, 3800, 7i32)
+    let good = jittered(base_cues.view_of(), 40i32)
+    let specs: Vec<TrackSpec> = []
+    specs.push(track(3, "S_TEXT/UTF8", "eng", "Mistimed EN", events(shifted(base_cues.view_of(), 9500))))
+    specs.push(track(4, "S_TEXT/UTF8", "l0", "Dup 0", events(good)))
+    for i in 0..5 {
+        let cues = if i == 0 { nuvio.subsync_load.copy_cues(good.view_of()) } else { jittered(base_cues.view_of(), 40i32 + i.to_i32()) }
+        specs.push(track(i.to_i64() + 5, "S_TEXT/UTF8", "l$i", "Track $i", events(cues)))
+    }
+    let video = mkv(specs, MkvLayout { cluster_bytes: 600 * 1024 })
+    let scale = 25.0 / 23.976
+    let files: Vec<ServedFile> = []
+    files.push(served("/outlier.mkv", move video))
+    files.push(served("/fps.srt", srt(scaled(base_cues.view_of(), scale, 0.0))))
+    let alternatives: Vec<AutoSyncSubtitleCandidate> = []
+    for i in 0..4 {
+        let path = "/wrong-$i.srt"
+        files.push(served(path, srt(movie(250, 15000, 600i32 + i.to_i32()))))
+        alternatives.push(candidate(path, "Wrong"))
+    }
+    alternatives.push(candidate("/fps.srt", "Good FPS"))
+    let found = find(move files, "/outlier.mkv", "/wrong-0.srt", move alternatives)
+    let resolved = found.resolved.get()?
+    assert resolved.subtitle_url == "http://test/fps.srt"
+    assert resolved.timeline.confident
+    assert near(resolved.timeline.alignment_scale, scale, 0.002)
+    assert near(resolved.timeline.alignment_intercept_ms, 0.0, 600.0)
+}
+
+test "pgs anomalies pair without phase inversion" {
+    let dialogue = movie(300, 15000, 101i32)
+    let pgs: Vec<Event> = []
+    for i in 0..dialogue.len() {
+        let start = dialogue[i].start_time_ms
+        let back_to_back = false
+        if i % 12 == 5 && i + 1 < dialogue.len() {
+            let step = dialogue[i + 1].start_time_ms - start
+            back_to_back = step >= 1000 && step <= 5500
+        }
+        pgs.push(Event { start, duration: 0 })
+        if i % 20 == 9 && dialogue[i].end_time_ms - start >= 1200 { pgs.push(Event { start: start + 80, duration: 0 }) }
+        if !back_to_back { pgs.push(Event { start: dialogue[i].end_time_ms, duration: 0 }) }
+    }
+    let tracks: Vec<TrackSpec> = []
+    tracks.push(track(3, "S_HDMV/PGS", "eng", "English PGS", move pgs))
+    let video = mkv(tracks, MkvLayout {})
+    let loaded = index_of_video(one_file("/pgs.mkv", video.clone()), "/pgs.mkv").get()?
+    let matched: u64 = 0
+    for e in dialogue.len() - 50..dialogue.len() {
+        let hit = false
+        for c in 0..loaded.tracks[0].cues.len() {
+            if near_ms(loaded.tracks[0].cues[c].start_time_ms, dialogue[e].start_time_ms, 150) { hit = true }
+        }
+        if hit { matched += 1 }
+    }
+    assert matched >= 42
+    assert search_matches(move video, srt(shifted(dialogue.view_of(), -3420)), 3420.0, 50.0)
+}
+
+test "single frame pgs durations pair into cues" {
+    let dialogue = movie(220, 20000, 202i32)
+    let pgs: Vec<Event> = []
+    for i in 0..dialogue.len() {
+        pgs.push(Event { start: dialogue[i].start_time_ms, duration: 41 })
+        pgs.push(Event { start: dialogue[i].end_time_ms, duration: 41 })
+    }
+    let tracks: Vec<TrackSpec> = []
+    tracks.push(track(3, "S_HDMV/PGS", "eng", "English PGS", move pgs))
+    let video = mkv(tracks, MkvLayout {})
+    let loaded = index_of_video(one_file("/pgs-41.mkv", video.clone()), "/pgs-41.mkv").get()?
+    assert loaded.tracks[0].cues.len() == dialogue.len()
+    assert loaded.tracks[0].cues[10].end_time_ms - loaded.tracks[0].cues[10].start_time_ms >= 800
+    assert search_matches(move video, srt(shifted(dialogue.view_of(), 2185)), -2185.0, 30.0)
+}
+
+test "forced pgs and unflagged forced tracks lock forced externals" {
+    let full = movie(1200, 15000, 303i32)
+    let forced: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    for i in 0..35 { forced.push(nuvio.subsync_load.copy_cue(full[i * 33 + 10])) }
+    let pgs: Vec<Event> = []
+    for i in 0..forced.len() {
+        pgs.push(Event { start: forced[i].start_time_ms, duration: 0 })
+        pgs.push(Event { start: forced[i].end_time_ms, duration: 0 })
+    }
+    let forced_track = track(4, "S_HDMV/PGS", "eng", "English Forced", move pgs)
+    forced_track.forced = true
+    let tracks: Vec<TrackSpec> = []
+    tracks.push(track(3, "S_TEXT/UTF8", "eng", "English Full", events(full)))
+    tracks.push(move forced_track)
+    let video = mkv(tracks, MkvLayout {})
+    let loaded = index_of_video(one_file("/forced.mkv", video.clone()), "/forced.mkv").get()?
+    let forced_cues: u64 = 0
+    for i in 0..loaded.tracks.len() {
+        if (loaded.tracks[i].selection_flags & nuvio.subsync_load.AUTO_SYNC_SELECTION_FLAG_FORCED) != 0i32 {
+            forced_cues = loaded.tracks[i].cues.len()
+        }
+    }
+    assert forced_cues == forced.len()
+    assert search_matches(move video, srt(shifted(forced.view_of(), -4320)), 4320.0, 30.0)
+
+    let second = movie(1100, 18000, 404i32)
+    let unflagged: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    for i in 0..40 { unflagged.push(nuvio.subsync_load.copy_cue(second[i * 26 + 5])) }
+    let pair: Vec<TrackSpec> = []
+    pair.push(track(3, "S_TEXT/UTF8", "eng", "English", events(second)))
+    pair.push(track(4, "S_TEXT/UTF8", "eng", "English 2", events(unflagged)))
+    assert search_matches(mkv(pair, MkvLayout {}), srt(shifted(unflagged.view_of(), 6150)), -6150.0, 30.0)
+}
+
+test "a film below two cues per minute locks end to end" {
+    let quiet = film(110, 60000, 30000, 45000, 707i32)
+    let tracks: Vec<TrackSpec> = []
+    tracks.push(track(3, "S_TEXT/UTF8", "eng", "English", events(quiet)))
+    assert search_matches(mkv(tracks, MkvLayout {}), srt(shifted(quiet.view_of(), -5640)), 5640.0, 30.0)
+}
+
+test "a missing subtitle and a video without tracks are reported" {
+    let cues = movie(100, 10000, 5i32)
+    let tracks: Vec<TrackSpec> = []
+    tracks.push(track(3, "S_TEXT/UTF8", "eng", "English", events(cues)))
+    let video = mkv(tracks, MkvLayout {})
+    let missing = find(one_file("/video.mkv", video.clone()), "/video.mkv", "/gone.srt", Vec.new())
+    assert missing.outcome == .Some(AutoSyncAnalysisOutcome.SubtitleUnavailable)
+    let none: Vec<TrackSpec> = []
+    let files = one_file("/video.mkv", mkv(none, MkvLayout {}))
+    files.push(served("/external.srt", srt(cues)))
+    let empty = find(move files, "/video.mkv", "/external.srt", Vec.new())
+    assert empty.outcome == .Some(AutoSyncAnalysisOutcome.NoSubtitleTracks)
+}

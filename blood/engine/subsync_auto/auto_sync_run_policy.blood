@@ -1,0 +1,28 @@
+namespace nuvio.subsync_auto
+
+// Kotlin `AutoSyncRunPolicy.kt`.
+
+@derive(Copy, std.Eq)
+pub enum AutoSyncCandidateScope {
+    StartupSearch,
+    SelectedOnly,
+    /// Restored selection: check it first, search the other same-language subtitles only if it does
+    /// not fit.
+    SelectedThenSearch,
+}
+
+/// Whether a failed check of the selected subtitle should be followed by a full search.
+pub fn AutoSyncCandidateScope.search_after_selected_failed(s: AutoSyncCandidateScope, outcome: Option<AutoSyncAnalysisOutcome>) -> bool {
+    // With nothing in the video to compare with, other subtitles cannot fit either.
+    s == AutoSyncCandidateScope.SelectedThenSearch
+        && outcome != .Some(AutoSyncAnalysisOutcome.NoSubtitleTracks)
+        && outcome != .Some(AutoSyncAnalysisOutcome.NoUsableReference)
+}
+
+pub fn AutoSyncCandidateScope.alternative_candidates(s: AutoSyncCandidateScope, candidates: Vec<AutoSyncSubtitleCandidate>) -> Vec<AutoSyncSubtitleCandidate> {
+    if s == AutoSyncCandidateScope.StartupSearch { candidates.clone() } else { Vec.new() }
+}
+
+pub fn AutoSyncCandidateScope.uses_alternative_provider(s: AutoSyncCandidateScope) -> bool {
+    s == AutoSyncCandidateScope.StartupSearch
+}

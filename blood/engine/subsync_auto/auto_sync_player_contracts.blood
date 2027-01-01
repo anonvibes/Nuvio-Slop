@@ -1,0 +1,18 @@
+namespace nuvio.subsync_auto
+
+// Kotlin `AutoSyncPlayerContracts.kt`.
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct AutoSyncSubtitleCandidate {
+    pub url: str
+    pub language: str
+    pub name: Option<str> = .None
+    pub headers: Map<str, str> = Map.new()
+}
+
+pub fn AutoSyncSubtitleCandidate.header_pairs(c: AutoSyncSubtitleCandidate) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for (name, value) in c.headers.entries() { out.push((name.clone(), value.clone())) }
+    out
+}

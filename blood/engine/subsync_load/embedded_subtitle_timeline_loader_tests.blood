@@ -94,7 +94,7 @@ test "quicktime text track reports no index" {
     }
 }
 
-fn id_bytes(id: i64) -> Vec<u8> {
+pub fn id_bytes(id: i64) -> Vec<u8> {
     let out: Vec<u8> = []
     let shift: i64 = 56
     while shift >= 0 {
@@ -118,7 +118,7 @@ fn vint_size(size: u64) -> Vec<u8> {
     out
 }
 
-fn joined(parts: Vec<Vec<u8>>) -> Vec<u8> {
+pub fn joined(parts: Vec<Vec<u8>>) -> Vec<u8> {
     let out: Vec<u8> = []
     for i in 0..parts.len() {
         for j in 0..parts[i].len() { out.push(parts[i][j]) }
@@ -126,19 +126,19 @@ fn joined(parts: Vec<Vec<u8>>) -> Vec<u8> {
     out
 }
 
-fn elem(id: i64, payload: Vec<u8>) -> Vec<u8> {
+pub fn elem(id: i64, payload: Vec<u8>) -> Vec<u8> {
     joined([id_bytes(id), vint_size(payload.len()), payload.clone()])
 }
 
-fn uint(id: i64, value: i64) -> Vec<u8> { elem(id, id_bytes(value)) }
+pub fn uint(id: i64, value: i64) -> Vec<u8> { elem(id, id_bytes(value)) }
 
-fn text_bytes(s: str) -> Vec<u8> {
+pub fn text_bytes(s: str) -> Vec<u8> {
     let out: Vec<u8> = []
     for i in 0..s.len() { out.push(s.byte(i)) }
     out
 }
 
-fn zeros(n: u64) -> Vec<u8> { Vec.filled(n, 0u8) }
+pub fn zeros(n: u64) -> Vec<u8> { Vec.filled(n, 0u8) }
 
 struct MkvSpec {
     prefix_void: u64 = 0
@@ -150,11 +150,11 @@ struct MkvSpec {
     trailing: u64 = 0
 }
 
-fn seek_entry(id: i64, position: u64) -> Vec<u8> {
+pub fn seek_entry(id: i64, position: u64) -> Vec<u8> {
     elem(0x4DBB, joined([elem(0x53AB, id_bytes(id)), uint(0x53AC, position.to_i64())]))
 }
 
-fn append(mut out: Vec<u8>, part: Vec<u8>) {
+pub fn append(mut out: Vec<u8>, part: Vec<u8>) {
     for i in 0..part.len() { out.push(part[i]) }
 }
 
@@ -253,10 +253,10 @@ test "subtitle download decodes a legacy charset and truncates" {
     append(mut bytes, tail)
     let text = "1\n00:00:01,000 --> 00:00:02,000\nZażółć gęślą jaźń\n"
     provide { AutoSyncHttp.Files(move bytes, 0, NEVER) } {
-        let full = auto_sync_subtitle_get("http://test/file", [("Accept-Encoding", "gzip")], 1000000, .Some("pol"))?
+        let full = auto_sync_subtitle_get("http://test/file", [("Accept-Encoding", "gzip")], 1000000, .Some("pol"), .None)?
         assert full.status == 200u16
         assert full.body == text
-        let cut = auto_sync_subtitle_get("http://test/file", [], 10, .Some("pol"))?
+        let cut = auto_sync_subtitle_get("http://test/file", [], 10, .Some("pol"), .None)?
         assert cut.body == "1\n00:00:01\n...[truncated]"
     }
 }

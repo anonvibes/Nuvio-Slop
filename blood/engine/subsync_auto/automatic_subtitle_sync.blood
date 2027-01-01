@@ -1,0 +1,696 @@
+namespace nuvio.subsync_auto
+
+// Port of the search in automatic_subtitle_sync.rs. A cheap fixed-scale delay-only check comes first;
+// if one constant offset is strong and stable it is validated structurally and applied as one shift.
+// Otherwise the whole-film affine transform is discovered and the cue/group DP retimes the subtitle.
+//
+// Rust downloads up to 6 subtitles and matches 2 pairs at once. Here both happen one at a time, in the
+// same priority order.
+
+const MIN_SELECTED_CUES: u64 = 1
+const MAX_PAIRS_PER_ADMISSION: u64 = 2
+const REFERENCE_SEARCH_CHECKPOINT: u64 = 2
+const MAX_UNMATCHED_PREFLIGHT_REFERENCES: i32 = 4i32
+const FALLBACK_CANDIDATE_POLL_MS: i64 = 250
+const FALLBACK_CANDIDATE_WAIT_MS: i64 = 10000
+const HTTP_429_RETRY_DELAY_MS: i64 = 900
+const SUBTITLE_DOWNLOAD_TIMEOUT_MS: u64 = 15000
+const MAX_SUBTITLE_RESPONSE_BYTES: u64 = 4194304
+const MAX_PARSED_SUBTITLE_CACHE_ENTRIES: u64 = 8
+const MIN_I64_SCORE: f64 = -1.0e308
+
+pub struct AutoSyncResolvedTimeline {
+    pub subtitle_url: str
+    pub subtitle_body: str
+    pub timeline: AutoSyncTimelineRetimeResult
+}
+
+/// What one search ended with. `outcome` is what Rust reports to its listener; None on success.
+pub struct AutoSyncSearchResult {
+    pub resolved: Option<AutoSyncResolvedTimeline> = .None
+    pub outcome: Option<AutoSyncAnalysisOutcome> = .None
+}
+
+/// The other subtitles on offer. A `live` list may still grow while the search waits.
+pub trait AlternativeSubtitles {
+    fn current(source: Self) -> Vec<AutoSyncSubtitleCandidate>
+    fn live(source: Self) -> bool
+}
+
+pub struct FixedSubtitles {
+    pub list: Vec<AutoSyncSubtitleCandidate> = []
+}
+
+impl AlternativeSubtitles for FixedSubtitles {
+    fn current(source: FixedSubtitles) -> Vec<AutoSyncSubtitleCandidate> { source.list.clone() }
+    fn live(source: FixedSubtitles) -> bool { false }
+}
+
+pub struct AutoSyncSearchRequest {
+    pub source_url: str
+    pub selected_url: str
+    pub selected_headers: Vec<(str, str)> = []
+    pub preferred_language: Option<str> = .None
+    pub source_headers: Vec<(str, str)> = []
+    pub aggressive_mode: bool = true
+}
+
+pub enum SubtitleDownloadError {
+    Fetch,
+    Status { status: u16 }
+    TooLarge,
+    Empty,
+}
+
+struct LoadedSubtitle {
+    cues: Vec<nuvio.subsync_load.SubtitleSyncCue>
+    raw_body: str
+}
+
+pub struct AutomaticSubtitleSync {
+    priv parsed: std.sync.Mutex<nuvio.subsync_load.AutoSyncLruCache<LoadedSubtitle>>
+}
+
+pub fn AutomaticSubtitleSync.new() -> AutomaticSubtitleSync {
+    let cache: nuvio.subsync_load.AutoSyncLruCache<LoadedSubtitle> = nuvio.subsync_load.AutoSyncLruCache.new(MAX_PARSED_SUBTITLE_CACHE_ENTRIES)
+    AutomaticSubtitleSync { parsed: std.sync.Mutex.new(move cache) }
+}
+
+pub fn AutomaticSubtitleSync.close(move sync: AutomaticSubtitleSync) {
+    let AutomaticSubtitleSync { parsed } = move sync
+    let _ = (move parsed).into_inner()
+}
+
+fn request_subtitle(url: str, headers: Vec<(str, str)>, language_hint: Option<str>) -> nuvio.subsync_load.AutoSyncSubtitleResponse
+    needs { nuvio.subsync_load.AutoSyncHttp } fails { SubtitleDownloadError } {
+    // Kotlin `mapOf("Accept" to "*/*") + headers`: the caller's headers win.
+    let all: Vec<(str, str)> = []
+    let has_accept = false
+    for i in 0..headers.len() {
+        let (name, value) = headers[i].clone()
+        if name == "Accept" { has_accept = true }
+        all.push((name.clone(), value.clone()))
+    }
+    if !has_accept { all.push(("Accept", "*/*")) }
+    try {
+        nuvio.subsync_load.auto_sync_subtitle_get(url, all, MAX_SUBTITLE_RESPONSE_BYTES, language_hint, .Some(SUBTITLE_DOWNLOAD_TIMEOUT_MS))?
+    } catch {
+        _ => fail SubtitleDownloadError.Fetch
+    }
+}
+
+fn validated_subtitle_body(response: nuvio.subsync_load.AutoSyncSubtitleResponse) -> str fails { SubtitleDownloadError } {
+    if response.status < 200u16 || response.status > 299u16 { fail SubtitleDownloadError.Status { status: response.status } }
+    let suffix = "\n...[truncated]"
+    if response.body.len() >= suffix.len() && response.body[response.body.len() - suffix.len()..response.body.len()] == suffix {
+        fail SubtitleDownloadError.TooLarge
+    }
+    if nuvio.content.is_blank(response.body) { fail SubtitleDownloadError.Empty }
+    response.body.clone()
+}
+
+/// The subtitle file as text; one retry after HTTP 429.
+pub fn download_subtitle_body(url: str, headers: Vec<(str, str)>, language_hint: Option<str>) -> str
+    needs { nuvio.subsync_load.AutoSyncHttp, std.sys.Clock } fails { SubtitleDownloadError } {
+    let first = request_subtitle(url, headers, language_hint)?
+    if first.status == 429u16 {
+        std.time.sleep(std.time.millis(HTTP_429_RETRY_DELAY_MS))
+        return validated_subtitle_body(request_subtitle(url, headers, language_hint)?)?
+    }
+    validated_subtitle_body(first)?
+}
+
+fn subtitle_cache_key(url: str, headers: Vec<(str, str)>) -> str {
+    let lines: Vec<str> = []
+    for i in 0..headers.len() {
+        let (name, value) = headers[i].clone()
+        lines.push("${std.text.lower(name)}\u{1}$value")
+    }
+    lines.sort()
+    let key = "$url"
+    for line in lines { key = "$key\u{2}$line" }
+    key
+}
+
+fn parse_loaded_subtitle(text: str, url: str) -> Option<LoadedSubtitle> {
+    let parsed = try nuvio.subsync_load.parse_subtitle_cues(text, .Some(url.clone()))
+    let .Ok(cues) = parsed else { return .None }
+    let normalized = normalize_external_timeline(nuvio.subsync_load.copy_cues(cues.view_of()))
+    let dialogue = sdh_dialogue_cues(normalized.view_of())
+    if dialogue.len() < MIN_SELECTED_CUES { return .None }
+    .Some(LoadedSubtitle { cues: dialogue, raw_body: text.clone() })
+}
+
+fn load_subtitle(sync: AutomaticSubtitleSync, url: str, headers: Vec<(str, str)>, language_hint: Option<str>) -> Option<LoadedSubtitle>
+    needs { nuvio.subsync_load.AutoSyncHttp, std.sys.Clock } {
+    let key = subtitle_cache_key(url, headers)
+    let cached: Option<LoadedSubtitle> = sync.parsed.with { mut c => c.get(key) }
+    if cached is .Some(hit) { return .Some(hit.clone()) }
+    let downloaded = try download_subtitle_body(url, headers, language_hint)
+    let .Ok(text) = downloaded else { return .None }
+    let .Some(loaded) = parse_loaded_subtitle(text, url) else { return .None }
+    sync.parsed.with { mut c => c.set(key, loaded.clone()) }
+    .Some(move loaded)
+}
+
+// The candidate side of one search.
+struct CandidatePool {
+    selected_url: str
+    preferred_language: Option<str>
+    alternatives: Vec<AutoSyncSubtitleCandidate> = []
+    available: Vec<AutoSyncSubtitleCandidate> = []
+    language: Option<str> = .None
+    /// Every registered candidate; the position is its index.
+    candidates: Vec<AutoSyncSubtitleCandidate> = []
+    /// Indexes into `candidates` not yet admitted to the search, in order.
+    waiting: Vec<u64> = []
+}
+
+fn has_url(list: Vec<AutoSyncSubtitleCandidate>, url: str) -> bool {
+    for i in 0..list.len() {
+        if list[i].url == url { return true }
+    }
+    false
+}
+
+fn distinct_by_url(list: Vec<AutoSyncSubtitleCandidate>) -> Vec<AutoSyncSubtitleCandidate> {
+    let out: Vec<AutoSyncSubtitleCandidate> = []
+    for i in 0..list.len() {
+        if !has_url(out, list[i].url) { out.push(list[i].clone()) }
+    }
+    out
+}
+
+fn non_blank_language(value: Option<str>) -> Option<str> {
+    let .Some(text) = value.clone() else { return .None }
+    if nuvio.content.is_blank(text) { return .None }
+    .Some(text.clone())
+}
+
+// Takes the current list: picks the selected subtitle's language and the alternatives in it.
+fn refresh_pool(mut pool: CandidatePool, current: Vec<AutoSyncSubtitleCandidate>) {
+    let available = distinct_by_url(current)
+    let language: Option<str> = .None
+    for i in 0..available.len() {
+        if available[i].url == pool.selected_url {
+            language = non_blank_language(.Some(available[i].language.clone()))
+            break
+        }
+    }
+    if language.is_none() { language = non_blank_language(pool.preferred_language) }
+    let matching: Vec<AutoSyncSubtitleCandidate> = []
+    for i in 0..available.len() {
+        if nuvio.content.is_blank(available[i].url) || available[i].url == pool.selected_url { continue }
+        if language is .Some(wanted) {
+            if !nuvio.player_settings.matches_language_code(.Some(available[i].language.clone()), wanted) { continue }
+        }
+        matching.push(available[i].clone())
+    }
+    pool.alternatives = matching
+    pool.available = available
+    pool.language = language
+}
+
+fn register_candidate(mut pool: CandidatePool, candidate: AutoSyncSubtitleCandidate) {
+    if nuvio.content.is_blank(candidate.url) || has_url(pool.candidates, candidate.url) { return }
+    pool.waiting.push(pool.candidates.len())
+    pool.candidates.push(candidate.clone())
+}
+
+// One group of candidates whose timings differ only by a constant shift.
+struct TimingFamily {
+    member_indexes: Vec<u64>
+    members: Vec<LoadedSubtitle>
+    target_activity: Option<PreparedActivity>
+    ranked_references: u64
+    no_fit: AutoSyncNoFitTracker
+    started_reference_keys: Vec<str> = []
+    completed_usable_attempts: u64 = 0
+    best: Option<TimelineRetimeMatch> = .None
+    best_scheduling_score: f64 = -1.0e308
+    abandoned: bool = false
+    evaluated_pairs: i32 = 0i32
+    /// Pairs that confirmed a no-fit.
+    no_fit_pairs: i32 = 0i32
+}
+
+struct PairHypothesis {
+    family: u64
+    track: u64
+    key: str
+    cheap_affinity: f64
+    suitability: f64
+    preflight_hint: Option<AutoSyncDelayOnlyAlignment>
+    preflight_evidence: Option<DelayOnlySearchEvidence>
+    preflight_champion: bool
+    scheduling_score: f64
+}
+
+struct Scheduler {
+    references: PreparedIndexedReferences
+    aggressive_mode: bool
+    families: Vec<TimingFamily> = []
+    queued: Vec<PairHypothesis> = []
+    best_family: Option<u64> = .None
+    best_match: Option<TimelineRetimeMatch> = .None
+}
+
+fn evidence_index(preflight: Option<PreflightResult>, key: str) -> Option<u64> {
+    let .Some(found) = preflight.clone() else { return .None }
+    for i in 0..found.keys.len() {
+        if found.keys[i] == key { return .Some(i) }
+    }
+    .None
+}
+
+fn champion_key(preflight: Option<PreflightResult>) -> Option<str> {
+    let .Some(found) = preflight.clone() else { return .None }
+    let .Some(best) = found.best.clone() else { return .None }
+    .Some(best.reference_key.clone())
+}
+
+fn admit(mut s: Scheduler, index: u64, move loaded: LoadedSubtitle) {
+    for f in 0..s.families.len() {
+        if constant_timeline_shift_ms(s.families[f].members[0].cues.view_of(), loaded.cues.view_of()).is_some() {
+            s.families[f].member_indexes.push(index)
+            s.families[f].members.push(move loaded)
+            return
+        }
+    }
+
+    let track_ids: Vec<u64> = []
+    let sparse = !s.references.forced_fallback_ids.is_empty()
+        && is_sparse_target(loaded.cues.view_of(), s.references.tracks, s.references.reference_ids)
+    if sparse {
+        let keys: Set<str> = Set.new()
+        for id in s.references.forced_fallback_ids {
+            if !keys.contains(s.references.tracks[id].key) {
+                keys.insert(s.references.tracks[id].key.clone())
+                track_ids.push(id)
+            }
+        }
+        for id in s.references.reference_ids {
+            if !keys.contains(s.references.tracks[id].key) {
+                keys.insert(s.references.tracks[id].key.clone())
+                track_ids.push(id)
+            }
+        }
+    } else {
+        track_ids = s.references.reference_ids.clone()
+    }
+
+    let ranked = rank_reference_candidates(loaded.cues.view_of(), s.references.tracks, track_ids, .None)
+    let target_activity = prepare_unit_activity(loaded.cues.view_of())
+    let preflight: Option<PreflightResult> = .None
+    if target_activity.clone() is .Some(activity) {
+        let order: Vec<u64> = []
+        for i in 0..ranked.len() { order.push(ranked[i].track) }
+        preflight = .Some(evaluate_delay_preflight(s.references.tracks, s.references.activities, order, loaded.cues.view_of(), activity, true, MAX_UNMATCHED_PREFLIGHT_REFERENCES))
+    }
+    let champion = champion_key(preflight)
+    let family = s.families.len()
+    let member_indexes: Vec<u64> = [index]
+    let members: Vec<LoadedSubtitle> = []
+    members.push(move loaded)
+    s.families.push(TimingFamily {
+        member_indexes,
+        members,
+        target_activity,
+        ranked_references: ranked.len(),
+        no_fit: AutoSyncNoFitTracker.new(),
+    })
+
+    for i in 0..ranked.len() {
+        let key = ranked[i].key.clone()
+        let evidence: Option<DelayOnlySearchEvidence> = .None
+        let hint: Option<AutoSyncDelayOnlyAlignment> = .None
+        if evidence_index(preflight, key) is .Some(e) {
+            if preflight.clone() is .Some(found) {
+                evidence = .Some(found.evidence[e].search.clone())
+                hint = found.evidence[e].validated_alignment
+            }
+        }
+        let scheduling_score = ranked[i].cheap_affinity
+        if hint is .Some(h) { scheduling_score = std.f64.max(scheduling_score, h.score) }
+        s.queued.push(PairHypothesis {
+            family,
+            track: ranked[i].track,
+            key: key.clone(),
+            cheap_affinity: ranked[i].cheap_affinity,
+            suitability: ranked[i].suitability,
+            preflight_hint: hint,
+            preflight_evidence: evidence,
+            preflight_champion: champion == .Some(key.clone()),
+            scheduling_score,
+        })
+    }
+}
+
+// A family with exactly one usable attempt needs one more usable reference before the checkpoint can
+// authorize stopping: prioritize only that bounded continuation.
+fn is_continuation(s: Scheduler, p: PairHypothesis) -> bool {
+    let attempts = s.families[p.family].completed_usable_attempts
+    attempts >= 1 && attempts < REFERENCE_SEARCH_CHECKPOINT
+}
+
+fn pair_is_greater(s: Scheduler, a: PairHypothesis, b: PairHypothesis) -> bool {
+    let ca = is_continuation(s, a)
+    let cb = is_continuation(s, b)
+    if ca != cb { return ca }
+    if a.scheduling_score != b.scheduling_score { return a.scheduling_score > b.scheduling_score }
+    if a.cheap_affinity != b.cheap_affinity { return a.cheap_affinity > b.cheap_affinity }
+    if a.suitability != b.suitability { return a.suitability > b.suitability }
+    if a.preflight_champion != b.preflight_champion { return a.preflight_champion }
+    let ai = s.families[a.family].member_indexes[0]
+    let bi = s.families[b.family].member_indexes[0]
+    if ai != bi { return ai < bi }
+    a.key > b.key
+}
+
+fn evaluate_pair(
+    references: PreparedIndexedReferences,
+    target: [nuvio.subsync_load.SubtitleSyncCue],
+    id: u64,
+    hint: Option<AutoSyncDelayOnlyAlignment>,
+    evidence: Option<DelayOnlySearchEvidence>,
+    allow_precomputed_delay_fast_path: bool,
+    prepared_target_activity: Option<PreparedActivity>,
+) -> Option<TimelineRetimeMatch> {
+    let sdh = is_sdh_reference_track(references.tracks[id])
+    let cue_count = references.tracks[id].cues.len()
+    let options = RetimeOptions {
+        allow_ambiguous_delay_only_margin: should_relax_delay_only_margin(sdh, cue_count.to_i32(), target.len().to_i32()),
+        reference_estimated_end_starts_ms: references.tracks[id].estimated_end_starts_ms.clone(),
+        prepared_reference_activity: references.activities[id].clone(),
+        prepared_target_activity: prepared_target_activity.clone(),
+        precomputed_delay_only: hint,
+        precomputed_delay_only_evidence: evidence.clone(),
+        allow_precomputed_delay_fast_path,
+    }
+    let timings = AutoSyncRetimePhaseTimings {}
+    let .Some(timeline) = retime(references.tracks[id].cues.view_of(), target, options, mut timings) else { return .None }
+    .Some(TimelineRetimeMatch { track: id, key: references.tracks[id].key.clone(), cue_count, sdh, timeline })
+}
+
+// Replaces the overall best with `candidate` when it is better.
+fn offer_best(mut s: Scheduler, family: u64, candidate: TimelineRetimeMatch) {
+    let same_target = s.best_family == .Some(family)
+    if candidate.timeline.confident && is_better_match(candidate, s.best_match, same_target) {
+        s.best_match = .Some(candidate.clone())
+        s.best_family = .Some(family)
+    }
+}
+
+fn record(mut s: Scheduler, index: u64, id: u64, scheduling_score: f64, pair_match: Option<TimelineRetimeMatch>) {
+    let result: Option<AutoSyncTimelineRetimeResult> = .None
+    if pair_match.clone() is .Some(m) { result = .Some(m.timeline.clone()) }
+    let no_fit = is_no_fit(result)
+    let confirms = confirms_no_fit(result, false)
+
+    s.families[index].evaluated_pairs += 1i32
+    if confirms { s.families[index].no_fit_pairs += 1i32 }
+    if pair_match is .Some(matched) {
+        s.families[index].completed_usable_attempts += 1
+        if is_better_match(matched, s.families[index].best, true) {
+            s.families[index].best = .Some(matched.clone())
+            s.families[index].best_scheduling_score = scheduling_score
+        }
+    }
+
+    let family_best = s.families[index].best.clone()
+    if family_best is .Some(best) { offer_best(mut s, index, best) }
+
+    let confident = false
+    if family_best is .Some(best) { confident = best.timeline.confident }
+    if !s.families[index].abandoned && !confident && no_fit {
+        if s.references.activities[id].clone() is .Some(activity) {
+            if s.families[index].no_fit.record_no_fit(activity) {
+                s.families[index].abandoned = true
+                let kept: Vec<PairHypothesis> = []
+                while !s.queued.is_empty() {
+                    let .Ok(p) = try s.queued.remove(0) else { break }
+                    if p.family != index { kept.push(move p) }
+                }
+                s.queued = move kept
+            }
+        }
+    }
+}
+
+// Runs the best queued pair. False when nothing is queued.
+fn run_best_pair(mut s: Scheduler) -> bool {
+    while !s.queued.is_empty() {
+        // The first of equal maxima.
+        let best: u64 = 0
+        for i in 1..s.queued.len() {
+            if pair_is_greater(s, s.queued[i], s.queued[best]) { best = i }
+        }
+        let .Ok(pair) = try s.queued.remove(best) else { return false }
+        let family = pair.family
+        let started = false
+        for key in s.families[family].started_reference_keys {
+            if key == pair.key { started = true }
+        }
+        if started { continue }
+        s.families[family].started_reference_keys.push(pair.key.clone())
+        let matched = evaluate_pair(
+            s.references,
+            s.families[family].members[0].cues.view_of(),
+            pair.track,
+            pair.preflight_hint,
+            pair.preflight_evidence,
+            pair.preflight_hint.is_some(),
+            s.families[family].target_activity,
+        )
+        record(mut s, family, pair.track, pair.scheduling_score, matched)
+        return true
+    }
+    false
+}
+
+// Early-stop rule only: running out of work applies the best confident match all the same.
+fn can_stop_for_family(s: Scheduler, f: u64, matched: TimelineRetimeMatch) -> bool {
+    let required = std.num.min(REFERENCE_SEARCH_CHECKPOINT, s.families[f].ranked_references)
+    if s.families[f].completed_usable_attempts < required { return false }
+    is_strong_checkpoint_match(matched, s.aggressive_mode)
+        || is_asymmetric_reference_checkpoint_match(matched, s.families[f].members[0].cues.len())
+}
+
+fn has_equal_or_higher_priority_outstanding(s: Scheduler, f: u64) -> bool {
+    let threshold = s.families[f].best_scheduling_score
+    for i in 0..s.queued.len() {
+        if s.queued[i].scheduling_score >= threshold { return true }
+    }
+    false
+}
+
+fn should_stop(s: Scheduler) -> bool {
+    for f in 0..s.families.len() {
+        let .Some(matched) = s.families[f].best.clone() else { continue }
+        if is_exceptional_match(matched) { return true }
+        if matched.timeline.confident && can_stop_for_family(s, f, matched) && !has_equal_or_higher_priority_outstanding(s, f) {
+            return true
+        }
+    }
+    false
+}
+
+// Tries the forced and sparse references against every family when nothing else was confident.
+fn evaluate_forced_reference_fallback(mut s: Scheduler) {
+    if s.references.forced_fallback_ids.is_empty() { return }
+    let fallback_family: Option<u64> = .None
+    let fallback_match: Option<TimelineRetimeMatch> = .None
+    for f in 0..s.families.len() {
+        let target = nuvio.subsync_load.copy_cues(s.families[f].members[0].cues.view_of())
+        let target_activity = s.families[f].target_activity.clone()
+        let preflight: Option<PreflightResult> = .None
+        if target_activity.clone() is .Some(activity) {
+            preflight = .Some(evaluate_delay_preflight(s.references.tracks, s.references.activities, s.references.forced_fallback_ids, target.view_of(), activity, false, std.i32.MAX))
+        }
+        let champion = champion_key(preflight)
+        let ranked = rank_reference_candidates(target.view_of(), s.references.tracks, s.references.forced_fallback_ids, champion)
+        for r in 0..ranked.len() {
+            let key = ranked[r].key.clone()
+            let evidence: Option<DelayOnlySearchEvidence> = .None
+            let hint: Option<AutoSyncDelayOnlyAlignment> = .None
+            if evidence_index(preflight, key) is .Some(e) {
+                if preflight.clone() is .Some(found) {
+                    evidence = .Some(found.evidence[e].search.clone())
+                    hint = found.evidence[e].validated_alignment
+                }
+            }
+            let matched = evaluate_pair(s.references, target.view_of(), ranked[r].track, hint, evidence, champion == .Some(key.clone()), target_activity)
+            if matched is .Some(m) {
+                let same_target = fallback_family == .Some(f)
+                if m.timeline.confident && is_better_match(m, fallback_match, same_target) {
+                    fallback_match = .Some(m.clone())
+                    fallback_family = .Some(f)
+                }
+            }
+        }
+    }
+    if fallback_family.is_some() {
+        s.best_family = fallback_family
+        s.best_match = fallback_match.clone()
+    }
+}
+
+fn failed_search(outcome: AutoSyncAnalysisOutcome) -> AutoSyncSearchResult {
+    AutoSyncSearchResult { outcome: .Some(outcome) }
+}
+
+// Waits for a live list to offer a same-language alternative.
+fn await_alternatives<P: AlternativeSubtitles>(source: P, mut pool: CandidatePool, has_selected: bool)
+    needs { std.sys.Clock } {
+    if !P.live(source) || !pool.alternatives.is_empty() || has_selected { return }
+    let waited: i64 = 0
+    while pool.alternatives.is_empty() {
+        refresh_pool(mut pool, P.current(source))
+        if !pool.alternatives.is_empty() || waited >= FALLBACK_CANDIDATE_WAIT_MS { break }
+        std.time.sleep(std.time.millis(FALLBACK_CANDIDATE_POLL_MS))
+        waited += FALLBACK_CANDIDATE_POLL_MS
+    }
+}
+
+/// Finds the timing of the video's subtitle tracks that fits the selected subtitle, or another one in
+/// the same language.
+pub fn AutomaticSubtitleSync.find_timeline_retime<P: AlternativeSubtitles>(
+    sync: AutomaticSubtitleSync,
+    loader: nuvio.subsync_load.EmbeddedSubtitleTimelineLoader,
+    request: AutoSyncSearchRequest,
+    source: P,
+) -> AutoSyncSearchResult needs { nuvio.subsync_load.AutoSyncHttp, std.sys.Clock } {
+    let indexed = loader.load(request.source_url, request.source_headers.clone())
+    let selected = load_subtitle(sync, request.selected_url, request.selected_headers, request.preferred_language)
+    let pool = CandidatePool { selected_url: request.selected_url.clone(), preferred_language: request.preferred_language.clone() }
+    refresh_pool(mut pool, P.current(source))
+    await_alternatives(source, mut pool, selected.is_some())
+
+    // The first usable timing: the selected subtitle or any same-language alternative.
+    let usable = selected.is_some()
+    let next: u64 = 0
+    while !usable && next < pool.alternatives.len() {
+        let candidate = pool.alternatives[next].clone()
+        usable = load_subtitle(sync, candidate.url, candidate.header_pairs(), .Some(candidate.language.clone())).is_some()
+        next += 1
+    }
+    if !usable { return failed_search(.SubtitleUnavailable) }
+
+    let no_subtitle_tracks = false
+    let tracks: Vec<ReferenceTrack> = []
+    if indexed is .Some(timeline) {
+        no_subtitle_tracks = timeline.no_subtitle_tracks
+        tracks = timeline.tracks.clone()
+    }
+    let references = build_indexed_references(tracks)
+    if references.reference_ids.is_empty() {
+        return failed_search(if no_subtitle_tracks { .NoSubtitleTracks } else { .NoUsableReference })
+    }
+
+    // The selected subtitle is usually automatic, so it is one timing candidate, not a privileged one.
+    await_alternatives(source, mut pool, selected.is_some())
+    let selected_language = pool.language.clone()
+    if selected_language.is_none() { selected_language = pool.preferred_language.clone() }
+    let selected_metadata = AutoSyncSubtitleCandidate { url: request.selected_url.clone(), language: selected_language ?? "", name: .Some("Selected") }
+    for i in 0..pool.available.len() {
+        if pool.available[i].url == request.selected_url {
+            selected_metadata = pool.available[i].clone()
+            break
+        }
+    }
+    for i in 0..pool.alternatives.len() {
+        let candidate = pool.alternatives[i].clone()
+        register_candidate(mut pool, candidate)
+    }
+    register_candidate(mut pool, selected_metadata)
+
+    let scheduler = Scheduler { references, aggressive_mode: request.aggressive_mode }
+    // An already parsed selected subtitle goes first.
+    if selected.is_some() {
+        for i in 0..pool.waiting.len() {
+            if pool.candidates[pool.waiting[i]].url == request.selected_url {
+                let .Ok(found) = try pool.waiting.remove(i) else { break }
+                let _ = try pool.waiting.insert(0, found)
+                break
+            }
+        }
+    }
+
+    loop {
+        if P.live(source) {
+            refresh_pool(mut pool, P.current(source))
+            for i in 0..pool.alternatives.len() {
+                let candidate = pool.alternatives[i].clone()
+                register_candidate(mut pool, candidate)
+            }
+            register_candidate(mut pool, selected_metadata)
+        }
+        if !pool.waiting.is_empty() {
+            let .Ok(index) = try pool.waiting.remove(0) else { break }
+            let candidate = pool.candidates[index].clone()
+            let loaded: Option<LoadedSubtitle> = .None
+            if candidate.url == request.selected_url {
+                if selected is .Some(found) { loaded = .Some(found.clone()) }
+            } else {
+                loaded = load_subtitle(sync, candidate.url, candidate.header_pairs(), .Some(candidate.language.clone()))
+            }
+            if loaded is .Some(found) { admit(mut scheduler, index, found.clone()) }
+        }
+        let stop = false
+        let ran: u64 = 0
+        while !stop && ran < MAX_PAIRS_PER_ADMISSION && run_best_pair(mut scheduler) {
+            ran += 1
+            stop = should_stop(scheduler)
+        }
+        if stop || (pool.waiting.is_empty() && scheduler.queued.is_empty()) { break }
+    }
+
+    let confident = false
+    if scheduler.best_match.clone() is .Some(m) { confident = m.timeline.confident }
+    if !confident { evaluate_forced_reference_fallback(mut scheduler) }
+
+    let winning = scheduler.best_match.clone()
+    if winning is .Some(found) {
+        if found.timeline.confident {
+            if scheduler.best_family is .Some(f) {
+                return resolved_search(scheduler, pool, f, found)
+            }
+        }
+    }
+
+    // Only a selected subtitle that clearly fits none of its references is reported out of sync.
+    let confirmed = false
+    for f in 0..scheduler.families.len() {
+        let holds_selected = false
+        for index in scheduler.families[f].member_indexes {
+            if pool.candidates[index].url == request.selected_url { holds_selected = true }
+        }
+        if holds_selected {
+            confirmed = is_confirmed_no_fit(scheduler.families[f].evaluated_pairs, scheduler.families[f].no_fit_pairs, scheduler.families[f].ranked_references.to_i32(), scheduler.families[f].abandoned)
+            break
+        }
+    }
+    failed_search(if confirmed { .NoFit } else { .Inconclusive })
+}
+
+fn resolved_search(s: Scheduler, pool: CandidatePool, f: u64, winning: TimelineRetimeMatch) -> AutoSyncSearchResult {
+    // The earliest registered member of the winning family.
+    let member: u64 = 0
+    for m in 1..s.families[f].member_indexes.len() {
+        if s.families[f].member_indexes[m] < s.families[f].member_indexes[member] { member = m }
+    }
+    let chosen = winning.clone()
+    if member != 0 {
+        if reuse_shift_equivalent_match(winning, s.families[f].members[0].cues.view_of(), s.families[f].members[member].cues.view_of()) is .Some(shifted) {
+            chosen = shifted.clone()
+        }
+    }
+    let index = s.families[f].member_indexes[member]
+    AutoSyncSearchResult {
+        resolved: .Some(AutoSyncResolvedTimeline {
+            subtitle_url: pool.candidates[index].url.clone(),
+            subtitle_body: s.families[f].members[member].raw_body.clone(),
+            timeline: chosen.timeline.clone(),
+        }),
+    }
+}

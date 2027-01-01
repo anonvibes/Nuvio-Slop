@@ -1,0 +1,472 @@
+namespace nuvio.subsync_auto
+
+// The reference classification, ranking and match-quality half of automatic_subtitle_sync.rs.
+
+const EXCEPTIONAL_MATCH_QUALITY: f64 = 0.95
+const EXCEPTIONAL_MATCH_TARGET_COVERAGE: f64 = 0.99
+const EXCEPTIONAL_MATCH_REFERENCE_COVERAGE: f64 = 0.97
+const EXCEPTIONAL_MATCH_SIMPLE_RATIO: f64 = 0.98
+const STRONG_CHECKPOINT_QUALITY: f64 = 0.92
+const STRONG_CHECKPOINT_TARGET_COVERAGE: f64 = 0.98
+const STRONG_CHECKPOINT_REFERENCE_COVERAGE: f64 = 0.90
+const PASSIVE_CHECKPOINT_QUALITY: f64 = 0.88
+const PASSIVE_CHECKPOINT_TARGET_COVERAGE: f64 = 0.96
+const PASSIVE_CHECKPOINT_REFERENCE_COVERAGE: f64 = 0.85
+const ASYMMETRIC_CHECKPOINT_QUALITY: f64 = 0.94
+const ASYMMETRIC_CHECKPOINT_TARGET_COVERAGE: f64 = 0.995
+const ASYMMETRIC_CHECKPOINT_REFERENCE_COVERAGE: f64 = 0.84
+const ASYMMETRIC_CHECKPOINT_SIMPLE_RATIO: f64 = 0.97
+const ASYMMETRIC_CHECKPOINT_MAX_GROUP_COST: f64 = 0.20
+const ASYMMETRIC_CHECKPOINT_MIN_REFERENCE_RATIO: f64 = 1.15
+const ASYMMETRIC_CHECKPOINT_MAX_TARGET_SKIP_RUN: i32 = 2i32
+
+// Scheduling-only reference pre-ranker. It never accepts or rejects a match.
+const CHEAP_REFERENCE_SAMPLE_CUES: u64 = 24
+const CHEAP_TARGET_SAMPLE_CUES: u64 = 32
+const CHEAP_REFERENCE_OFFSET_CANDIDATES: u64 = 4
+const CHEAP_REFERENCE_MATCH_TOLERANCE_MS: i64 = 1800
+
+const MIN_FULL_DIALOGUE_CUES: u64 = 8
+const MIN_FULL_DIALOGUE_CLASSIFICATION_SPAN_MS: i64 = 30000
+const MIN_FULL_DIALOGUE_DENSITY_PER_MINUTE: f64 = 2.0
+const MIN_LOW_DENSITY_DIALOGUE_CUES: u64 = 20
+const MIN_LOW_DENSITY_DENSITY_PER_MINUTE: f64 = 0.4
+const MIN_INDEXED_REFERENCE_SPAN_MS: i64 = 45000
+
+fn lower_label(track: ReferenceTrack) -> str { std.text.lower(track.label.clone() ?? "") }
+
+fn has_any(text: str, needles: Vec<str>) -> bool {
+    for needle in needles {
+        if (text.find_from(needle, 0) ?? text.len()) < text.len() { return true }
+    }
+    false
+}
+
+pub fn is_sdh_reference_track(track: ReferenceTrack) -> bool {
+    if (track.role_flags & nuvio.subsync_load.AUTO_SYNC_ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND) != 0i32 { return true }
+    has_any(lower_label(track), ["sdh", "shd", "hoh", "hearing impaired", "hearing-impaired", "closed caption"])
+}
+
+pub fn is_forced_reference_track(track: ReferenceTrack) -> bool {
+    if (track.selection_flags & nuvio.subsync_load.AUTO_SYNC_SELECTION_FLAG_FORCED) != 0i32 { return true }
+    has_any(lower_label(track), ["forced", "foreign only", "signs only", "songs only"])
+}
+
+pub fn is_commentary_reference_track(track: ReferenceTrack) -> bool {
+    if (track.role_flags & nuvio.subsync_load.AUTO_SYNC_ROLE_FLAG_COMMENTARY) != 0i32 { return true }
+    has_any(lower_label(track), ["commentary"])
+}
+
+pub fn is_descriptive_reference_track(track: ReferenceTrack) -> bool {
+    if (track.role_flags & nuvio.subsync_load.AUTO_SYNC_ROLE_FLAG_DESCRIBES_VIDEO) != 0i32 { return true }
+    has_any(lower_label(track), ["audio description", "descriptive subtitle"])
+}
+
+pub fn reference_span_ms(cues: [nuvio.subsync_load.SubtitleSyncCue]) -> i64 {
+    if cues.len() < 2 { 0 } else { cues[cues.len() - 1].end_time_ms - cues[0].start_time_ms }
+}
+
+pub struct TimelineRetimeMatch {
+    /// Index into the prepared tracks.
+    pub track: u64
+    pub key: str
+    pub cue_count: u64
+    pub sdh: bool
+    pub timeline: AutoSyncTimelineRetimeResult
+}
+
+pub fn direct_timeline_quality_score(matched: TimelineRetimeMatch) -> f64 {
+    let cost = std.f64.max(matched.timeline.average_group_cost, 0.0)
+    let cost_score = 1.0 / (1.0 + cost)
+    let skip_penalty = std.num.min(matched.timeline.longest_target_skip_run, 20i32).to_f64() * 0.004
+    let sdh_penalty: f64 = if matched.sdh { 0.010 } else { 0.0 }
+    matched.timeline.target_coverage * 0.42
+        + matched.timeline.reference_coverage * 0.15
+        + cost_score * 0.23
+        + matched.timeline.simple_group_ratio * 0.20
+        - skip_penalty
+        - sdh_penalty
+}
+
+pub fn is_better_match(candidate: TimelineRetimeMatch, current: Option<TimelineRetimeMatch>, same_target: bool) -> bool {
+    let .Some(best) = current.clone() else { return true }
+    if candidate.timeline.confident != best.timeline.confident { return candidate.timeline.confident }
+    if same_target {
+        if prefer_tighter_fit_on_disagreement(candidate.timeline, best.timeline) is .Some(prefer) { return prefer }
+    }
+    let candidate_quality = direct_timeline_quality_score(candidate)
+    let current_quality = direct_timeline_quality_score(best)
+    if candidate_quality != current_quality { return candidate_quality > current_quality }
+    candidate.key < best.key
+}
+
+pub fn is_exceptional_match(matched: TimelineRetimeMatch) -> bool {
+    matched.timeline.confident
+        && direct_timeline_quality_score(matched) >= EXCEPTIONAL_MATCH_QUALITY
+        && matched.timeline.target_coverage >= EXCEPTIONAL_MATCH_TARGET_COVERAGE
+        && matched.timeline.reference_coverage >= EXCEPTIONAL_MATCH_REFERENCE_COVERAGE
+        && matched.timeline.simple_group_ratio >= EXCEPTIONAL_MATCH_SIMPLE_RATIO
+}
+
+pub fn is_strong_checkpoint_match(matched: TimelineRetimeMatch, aggressive_mode: bool) -> bool {
+    let (quality, target_coverage, reference_coverage) = if aggressive_mode {
+        (STRONG_CHECKPOINT_QUALITY, STRONG_CHECKPOINT_TARGET_COVERAGE, STRONG_CHECKPOINT_REFERENCE_COVERAGE)
+    } else {
+        (PASSIVE_CHECKPOINT_QUALITY, PASSIVE_CHECKPOINT_TARGET_COVERAGE, PASSIVE_CHECKPOINT_REFERENCE_COVERAGE)
+    }
+    matched.timeline.confident
+        && direct_timeline_quality_score(matched) >= quality
+        && matched.timeline.target_coverage >= target_coverage
+        && matched.timeline.reference_coverage >= reference_coverage
+}
+
+pub fn is_asymmetric_reference_checkpoint_match(matched: TimelineRetimeMatch, target_cue_count: u64) -> bool {
+    let reference_ratio = matched.cue_count.to_f64() / target_cue_count.to_f64()
+    matched.timeline.confident
+        && reference_ratio >= ASYMMETRIC_CHECKPOINT_MIN_REFERENCE_RATIO
+        && direct_timeline_quality_score(matched) >= ASYMMETRIC_CHECKPOINT_QUALITY
+        && matched.timeline.target_coverage >= ASYMMETRIC_CHECKPOINT_TARGET_COVERAGE
+        && matched.timeline.reference_coverage >= ASYMMETRIC_CHECKPOINT_REFERENCE_COVERAGE
+        && matched.timeline.average_group_cost <= ASYMMETRIC_CHECKPOINT_MAX_GROUP_COST
+        && matched.timeline.simple_group_ratio >= ASYMMETRIC_CHECKPOINT_SIMPLE_RATIO
+        && matched.timeline.longest_target_skip_run <= ASYMMETRIC_CHECKPOINT_MAX_TARGET_SKIP_RUN
+}
+
+/// The shift that turns `representative` into `candidate`, when every cue moves by the same amount.
+pub fn constant_timeline_shift_ms(representative: [nuvio.subsync_load.SubtitleSyncCue], candidate: [nuvio.subsync_load.SubtitleSyncCue]) -> Option<i64> {
+    if representative.len() < 4 || representative.len() != candidate.len() { return .None }
+    let shift_ms = candidate[0].start_time_ms - representative[0].start_time_ms
+    for i in 0..representative.len() {
+        if candidate[i].start_time_ms - representative[i].start_time_ms != shift_ms { return .None }
+        if candidate[i].end_time_ms - representative[i].end_time_ms != shift_ms { return .None }
+    }
+    .Some(shift_ms)
+}
+
+pub fn reuse_shift_equivalent_match(
+    matched: TimelineRetimeMatch,
+    representative_target: [nuvio.subsync_load.SubtitleSyncCue],
+    target: [nuvio.subsync_load.SubtitleSyncCue],
+) -> Option<TimelineRetimeMatch> {
+    let .Some(shift_ms) = constant_timeline_shift_ms(representative_target, target) else { return .None }
+    if matched.timeline.cues.len() != target.len() { return .None }
+    let out = matched.clone()
+    for i in 0..target.len() {
+        out.timeline.cues[i].original_start_time_ms = target[i].start_time_ms
+        out.timeline.cues[i].original_end_time_ms = target[i].end_time_ms
+    }
+    out.timeline.alignment_intercept_ms -= out.timeline.alignment_scale * shift_ms.to_f64()
+    .Some(move out)
+}
+
+fn same_cue_timing(a: ReferenceTrack, b: ReferenceTrack) -> bool {
+    if a.cues.len() != b.cues.len() { return false }
+    for i in 0..a.cues.len() {
+        if a.cues[i].start_time_ms != b.cues[i].start_time_ms || a.cues[i].end_time_ms != b.cues[i].end_time_ms { return false }
+    }
+    true
+}
+
+// One of each timing: a non-SDH track first, then the lowest key.
+fn deduplicate_reference_tracks(tracks: Vec<ReferenceTrack>, ids: Vec<u64>) -> Vec<u64> {
+    if ids.len() <= 1 { return ids.clone() }
+    let kept: Vec<u64> = []
+    for id in ids {
+        let group: Option<u64> = .None
+        for i in 0..kept.len() {
+            if same_cue_timing(tracks[kept[i]], tracks[id]) {
+                group = .Some(i)
+                break
+            }
+        }
+        let .Some(i) = group else {
+            kept.push(id)
+            continue
+        }
+        let new_sdh = is_sdh_reference_track(tracks[id])
+        let old_sdh = is_sdh_reference_track(tracks[kept[i]])
+        if (old_sdh && !new_sdh) || (old_sdh == new_sdh && tracks[id].key < tracks[kept[i]].key) { kept[i] = id }
+    }
+    kept
+}
+
+struct RankedReference {
+    track: u64
+    key: str
+    sdh: bool
+    preferred: bool = false
+    cheap_affinity: f64
+    suitability: f64
+}
+
+fn reference_suitability_score(track: ReferenceTrack, target: [nuvio.subsync_load.SubtitleSyncCue]) -> f64 {
+    if track.cues.is_empty() || target.is_empty() { return 0.0 }
+    let smaller = std.num.min(track.cues.len(), target.len()).to_f64()
+    let larger = std.num.max(track.cues.len(), target.len()).to_f64()
+    let reference_span = std.num.max(reference_span_ms(track.cues.view_of()), 1)
+    let target_span = std.num.max(reference_span_ms(target), 1)
+    let span_ratio = std.num.min(reference_span, target_span).to_f64() / std.num.max(reference_span, target_span).to_f64()
+    let non_sdh_bonus: f64 = if is_sdh_reference_track(track) { 0.0 } else { 0.08 }
+    smaller / larger * 0.60 + span_ratio * 0.32 + non_sdh_bonus
+}
+
+fn contains_start(values: Vec<i64>, value: i64) -> bool {
+    for v in values {
+        if v == value { return true }
+    }
+    false
+}
+
+fn evenly_sample_cue_starts(cues: [nuvio.subsync_load.SubtitleSyncCue], max_samples: u64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    if cues.len() <= max_samples {
+        for i in 0..cues.len() { out.push(cues[i].start_time_ms) }
+        return out
+    }
+    let last = cues.len() - 1
+    for sample in 0..max_samples {
+        let start = cues[sample * last / (max_samples - 1)].start_time_ms
+        if !contains_start(out, start) { out.push(start) }
+    }
+    out
+}
+
+fn abs_difference(a: i64, b: i64) -> i64 { if a > b { a - b } else { b - a } }
+
+pub fn cheap_reference_affinity(reference: [nuvio.subsync_load.SubtitleSyncCue], target: [nuvio.subsync_load.SubtitleSyncCue]) -> f64 {
+    if reference.len() < 4 || target.len() < 4 { return 0.0 }
+    let reference_sample = evenly_sample_cue_starts(reference, CHEAP_REFERENCE_SAMPLE_CUES)
+    let target_sample = evenly_sample_cue_starts(target, CHEAP_TARGET_SAMPLE_CUES)
+    let scales: Vec<f64> = [1.0, 25.0 / 23.976, 23.976 / 25.0, 25.0 / 24.0, 24.0 / 25.0, 24.0 / 23.976, 23.976 / 24.0]
+    let reference_span = reference[reference.len() - 1].start_time_ms - reference[0].start_time_ms
+    let target_span = target[target.len() - 1].start_time_ms - target[0].start_time_ms
+    if reference_span > 0 && target_span > 0 {
+        let observed = reference_span.to_f64() / target_span.to_f64()
+        if std.f64.is_finite(observed) && observed >= 0.94 && observed <= 1.06 {
+            let known = false
+            for s in scales {
+                if std.f64.abs(s - observed) < 0.00035 { known = true }
+            }
+            if !known { scales.push(observed) }
+        }
+    }
+
+    let ref_sample_last = reference_sample.len() - 1
+    let tgt_sample_last = target_sample.len() - 1
+    let best_score = 0.0
+    for scale in scales {
+        let offsets: Vec<i64> = []
+        for anchor in 0..CHEAP_REFERENCE_OFFSET_CANDIDATES {
+            let reference_index = anchor * ref_sample_last / (CHEAP_REFERENCE_OFFSET_CANDIDATES - 1)
+            let target_index = anchor * tgt_sample_last / (CHEAP_REFERENCE_OFFSET_CANDIDATES - 1)
+            let offset = reference_sample[reference_index] - round_to_long(target_sample[target_index].to_f64() * scale)
+            if !contains_start(offsets, offset) { offsets.push(offset) }
+        }
+        for offset_ms in offsets {
+            let hits: u64 = 0
+            let residual_total: i64 = 0
+            for start in target_sample {
+                let shifted = round_to_long(start.to_f64() * scale) + offset_ms
+                let low: u64 = 0
+                let high = reference.len()
+                while low < high {
+                    let mid = (low + high) / 2
+                    if reference[mid].start_time_ms < shifted { low = mid + 1 } else { high = mid }
+                }
+                let nearest = std.i64.MAX
+                if low < reference.len() { nearest = abs_difference(reference[low].start_time_ms, shifted) }
+                if low > 0 { nearest = std.num.min(nearest, abs_difference(reference[low - 1].start_time_ms, shifted)) }
+                if nearest <= CHEAP_REFERENCE_MATCH_TOLERANCE_MS {
+                    hits += 1
+                    residual_total += nearest
+                }
+            }
+            if hits == 0 { continue }
+            let participation = hits.to_f64() / target_sample.len().to_f64()
+            let mean_residual = residual_total.to_f64() / hits.to_f64()
+            let score = participation * 0.80 + std.f64.exp(-mean_residual / 900.0) * 0.20
+            if score > best_score { best_score = score }
+        }
+    }
+    std.f64.clamp(best_score, 0.0, 1.0)
+}
+
+fn ranks_before(a: RankedReference, b: RankedReference) -> bool {
+    if a.preferred != b.preferred { return a.preferred }
+    if a.cheap_affinity != b.cheap_affinity { return a.cheap_affinity > b.cheap_affinity }
+    if a.suitability != b.suitability { return a.suitability > b.suitability }
+    if a.sdh != b.sdh { return !a.sdh }
+    a.key < b.key
+}
+
+fn rank_reference_candidates(
+    target: [nuvio.subsync_load.SubtitleSyncCue],
+    tracks: Vec<ReferenceTrack>,
+    ids: Vec<u64>,
+    preferred_reference_key: Option<str>,
+) -> Vec<RankedReference> {
+    let ranked: Vec<RankedReference> = []
+    for id in ids {
+        let entry = RankedReference {
+            track: id,
+            key: tracks[id].key.clone(),
+            sdh: is_sdh_reference_track(tracks[id]),
+            preferred: preferred_reference_key == .Some(tracks[id].key.clone()),
+            cheap_affinity: cheap_reference_affinity(tracks[id].cues.view_of(), target),
+            suitability: reference_suitability_score(tracks[id], target),
+        }
+        // Insert before the first entry it outranks.
+        let at: u64 = 0
+        while at < ranked.len() && !ranks_before(entry, ranked[at]) { at += 1 }
+        let _ = try ranked.insert(at, move entry)
+    }
+    ranked
+}
+
+struct ReferenceProfile {
+    track: u64
+    key: str
+    sdh: bool
+    cue_count: u64
+    span_ms: i64
+    full_dialogue: bool
+    forced_candidate: bool
+    low_density_dialogue_candidate: bool
+    unflagged_sparse_candidate: bool
+    ranking_score: f64
+}
+
+fn build_reference_profile(tracks: Vec<ReferenceTrack>, id: u64) -> ReferenceProfile {
+    let cue_count = tracks[id].cues.len()
+    let span_ms = reference_span_ms(tracks[id].cues.view_of())
+    let density = if span_ms <= 0 { 0.0 } else { cue_count.to_f64() * 60000.0 / span_ms.to_f64() }
+    let base_eligible = cue_count >= MIN_FULL_DIALOGUE_CUES
+        && span_ms >= MIN_FULL_DIALOGUE_CLASSIFICATION_SPAN_MS
+        && !is_commentary_reference_track(tracks[id])
+        && !is_descriptive_reference_track(tracks[id])
+    let is_forced = is_forced_reference_track(tracks[id])
+    let full_dialogue = base_eligible && density >= MIN_FULL_DIALOGUE_DENSITY_PER_MINUTE && !is_forced
+    let sdh = is_sdh_reference_track(tracks[id])
+    let sdh_penalty: f64 = if sdh { 5.0 } else { 0.0 }
+    ReferenceProfile {
+        track: id,
+        key: tracks[id].key.clone(),
+        sdh,
+        cue_count,
+        span_ms,
+        full_dialogue,
+        forced_candidate: base_eligible && is_forced,
+        low_density_dialogue_candidate: base_eligible && !is_forced && !full_dialogue
+            && cue_count >= MIN_LOW_DENSITY_DIALOGUE_CUES && density >= MIN_LOW_DENSITY_DENSITY_PER_MINUTE,
+        unflagged_sparse_candidate: base_eligible && !is_forced && !full_dialogue,
+        ranking_score: cue_count.to_f64() * 2.0 + std.f64.min(density, 20.0) * 1.5 - sdh_penalty,
+    }
+}
+
+/// Whether the subtitle itself is sparse (signs, forced lines), so forced references should go first.
+pub fn is_sparse_target(target: [nuvio.subsync_load.SubtitleSyncCue], tracks: Vec<ReferenceTrack>, reference_ids: Vec<u64>) -> bool {
+    if target.len() < MIN_FULL_DIALOGUE_CUES { return false }
+    let span_ms = reference_span_ms(target)
+    if span_ms >= 60000 && target.len().to_f64() * 60000.0 / span_ms.to_f64() < MIN_FULL_DIALOGUE_DENSITY_PER_MINUTE { return true }
+    if reference_ids.is_empty() { return false }
+    let sizes: Vec<u64> = []
+    for id in reference_ids { sizes.push(tracks[id].cues.len()) }
+    sizes.sort()
+    sizes[sizes.len() / 2] >= target.len() * 3
+}
+
+fn profile_before(a: ReferenceProfile, b: ReferenceProfile) -> bool {
+    if a.full_dialogue != b.full_dialogue { return a.full_dialogue }
+    if a.ranking_score != b.ranking_score { return a.ranking_score > b.ranking_score }
+    if a.sdh != b.sdh { return !a.sdh }
+    a.key < b.key
+}
+
+// The track ids of the chosen profiles, best first.
+fn order_reference_profiles(profiles: Vec<ReferenceProfile>, chosen: Vec<u64>) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for id in chosen {
+        let at: u64 = 0
+        while at < order.len() && !profile_before(profiles[id], profiles[order[at]]) { at += 1 }
+        let _ = try order.insert(at, id)
+    }
+    order
+}
+
+/// The references of one video, ready to match against.
+pub struct PreparedIndexedReferences {
+    pub tracks: Vec<ReferenceTrack>
+    /// Runs parallel to `tracks`.
+    pub activities: Vec<Option<PreparedActivity>>
+    pub reference_ids: Vec<u64>
+    pub forced_fallback_ids: Vec<u64>
+}
+
+pub fn build_indexed_references(source: Vec<ReferenceTrack>) -> PreparedIndexedReferences {
+    let tracks = source.clone()
+    let activities: Vec<Option<PreparedActivity>> = []
+    let profiles: Vec<ReferenceProfile> = []
+    for id in 0..tracks.len() {
+        activities.push(prepare_unit_activity(tracks[id].cues.view_of()))
+        profiles.push(build_reference_profile(tracks, id))
+    }
+    // Profile index equals track id.
+    let preferred: Vec<u64> = []
+    let low_density: Vec<u64> = []
+    let sparse: Vec<u64> = []
+    for id in 0..profiles.len() {
+        let long = profiles[id].span_ms >= MIN_INDEXED_REFERENCE_SPAN_MS
+        if !long { continue }
+        if profiles[id].full_dialogue && profiles[id].cue_count >= MIN_FULL_DIALOGUE_CUES { preferred.push(id) }
+        if profiles[id].low_density_dialogue_candidate { low_density.push(id) }
+        if profiles[id].forced_candidate || profiles[id].unflagged_sparse_candidate {
+            let seen = false
+            for other in sparse {
+                if profiles[other].key == profiles[id].key { seen = true }
+            }
+            if !seen { sparse.push(id) }
+        }
+    }
+
+    let raw_refs: Vec<u64> = []
+    let raw_forced: Vec<u64> = []
+    if !preferred.is_empty() {
+        raw_refs = order_reference_profiles(profiles, preferred)
+        raw_forced = order_reference_profiles(profiles, sparse)
+    } else if !low_density.is_empty() {
+        let rest: Vec<u64> = []
+        for id in sparse {
+            let taken = false
+            for other in low_density {
+                if profiles[other].key == profiles[id].key { taken = true }
+            }
+            if !taken { rest.push(id) }
+        }
+        raw_refs = order_reference_profiles(profiles, low_density)
+        raw_forced = order_reference_profiles(profiles, rest)
+    } else {
+        raw_refs = order_reference_profiles(profiles, sparse)
+    }
+
+    // Drop references that disagree with the others, then identical timings.
+    if raw_refs.len() >= 3 {
+        let checked: Vec<SyncReference> = []
+        for i in 0..std.num.min(raw_refs.len(), MAX_CHECKED_REFERENCES) {
+            let id = raw_refs[i]
+            if activities[id].clone() is .Some(activity) {
+                checked.push(SyncReference { key: tracks[id].key.clone(), activity, cue_count: tracks[id].cues.len().to_i32() })
+            }
+        }
+        let outliers = find_reference_outliers(checked)
+        if !outliers.is_empty() {
+            let kept: Vec<u64> = []
+            for id in raw_refs {
+                if !outliers.contains(tracks[id].key) { kept.push(id) }
+            }
+            raw_refs = kept
+        }
+    }
+    let reference_ids = deduplicate_reference_tracks(tracks, raw_refs)
+    let forced_fallback_ids = deduplicate_reference_tracks(tracks, raw_forced)
+    PreparedIndexedReferences { tracks, activities, reference_ids, forced_fallback_ids }
+}
