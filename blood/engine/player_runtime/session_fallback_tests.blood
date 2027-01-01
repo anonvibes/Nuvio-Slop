@@ -1,0 +1,169 @@
+namespace nuvio.player_runtime
+
+// CachedSourceRefreshCandidateTest.kt, the pure cases of PlayerErrorClipFallbackTest.kt,
+// PlayerSourceFallbackRunTest.kt and the two refresh/fallback cases of PlayerScreenRuntimeStateTest.kt.
+
+const FAILED_URL: str = "https://cdn.example.com/dld/old?token=expired"
+
+fn torrent_row(name: str, hash: Option<str>, url: Option<str>) -> nuvio.streams.StreamItem {
+    nuvio.streams.StreamItem {
+        name: .Some(name.clone()),
+        info_hash: hash.clone(),
+        url: url.clone(),
+        addon_name: "Torrents",
+        addon_id: "addon:torrents",
+    }
+}
+
+fn refresh_pick(streams: [nuvio.streams.StreamItem], can_resolve: bool, hash: Option<str>) -> Option<u64> {
+    let expected = ExpectedSource {
+        addon_id: .Some("addon:torrents"),
+        provider_name: "Torrents",
+        stream_title: "4K",
+        info_hash: hash.clone(),
+    }
+    find_credential_refresh_candidate(streams, FAILED_URL, expected, [can_resolve, can_resolve])
+}
+
+test "an unresolved debrid stream of the same addon is a candidate" {
+    let rows: Vec<nuvio.streams.StreamItem> = [torrent_row("4K", .Some("abc"), .None)]
+    assert(refresh_pick(rows, true, .None) == .Some(0u64))
+    assert(refresh_pick(rows, false, .None) == .None)
+}
+
+test "a prepared debrid stream with the failed url is still a candidate" {
+    let row = torrent_row("4K", .None, .Some(FAILED_URL))
+    row.debrid_resolved = true
+    let rows: Vec<nuvio.streams.StreamItem> = [move row]
+    assert(refresh_pick(rows, false, .None) == .Some(0u64))
+}
+
+test "the same torrent wins over another stream with the same name" {
+    let rows: Vec<nuvio.streams.StreamItem> = [torrent_row("4K", .Some("other"), .None), torrent_row("4K HDR", .Some("abc"), .None)]
+    assert(refresh_pick(rows, true, .Some("abc")) == .Some(1u64))
+}
+
+test "another addon is never a candidate" {
+    let row = torrent_row("4K", .None, .Some("https://other.example/new.mkv"))
+    row.addon_id = "addon:other"
+    row.addon_name = "Other"
+    let rows: Vec<nuvio.streams.StreamItem> = [move row]
+    assert(refresh_pick(rows, true, .None) == .None)
+}
+
+test "short remote clips look like error videos" {
+    let url = "https://cdn.example.com/error.mp4?token=secret"
+    assert(looks_like_error_clip(30000i64, url, .Some(4294967296i64), false))
+    assert(looks_like_error_clip(30000i64, url, .None, false))
+    assert(!looks_like_error_clip(5400000i64, url, .Some(4294967296i64), false))
+    assert(!looks_like_error_clip(30000i64, url, .Some(20971520i64), false))
+    assert(!looks_like_error_clip(30000i64, url, .None, true))
+    assert(!looks_like_error_clip(30000i64, "http://127.0.0.1:8090/stream/file.mkv", .None, false))
+    assert(!looks_like_error_clip(30000i64, "http://localhost:8090/play", .None, false))
+    assert(!looks_like_error_clip(30000i64, "file:///C:/Downloads/movie.mkv", .None, false))
+    assert(!looks_like_error_clip(0i64, url, .None, false))
+}
+
+test "logs show only the source host" {
+    assert(source_host("https://user:pw@cdn.example.com:8443/a/b.mkv?token=secret") == "cdn.example.com")
+    assert(source_host("https://cdn.example.com?token=secret") == "cdn.example.com")
+    assert(source_host("http://[::1]:8090/x") == "[::1]")
+    assert(source_host("not a url") == "")
+}
+
+fn numbered_source(index: i32) -> nuvio.streams.StreamItem {
+    nuvio.streams.StreamItem {
+        name: .Some("Source $index"),
+        url: .Some("https://example.com/source-$index.mkv"),
+        addon_name: "Test",
+        addon_id: "test",
+    }
+}
+
+/// Fails the first `failures` sources; returns the attempts made and whether one could play.
+fn fallback_run(failures: i32, max_sources: i32) -> (i32, bool, u64) {
+    let sources: Vec<nuvio.streams.StreamItem> = [numbered_source(1i32), numbered_source(2i32), numbered_source(3i32), numbered_source(4i32)]
+    let tried = FallbackTried {}
+    let candidate = numbered_source(1i32)
+    let failed = 0i32
+    while failed < failures {
+        failed += 1i32
+        let request = nuvio.streams.StreamAutoPlayRequest { mode: .FIRST_STREAM, installed_addon_names: only_test_addon() }
+        let next = tried.after_failure(candidate, max_sources, sources, request)
+        match next {
+            .Some(stream) => candidate = stream.clone(),
+            .None => return (tried.attempts, false, tried.keys.len()),
+        }
+    }
+    tried.record(candidate)
+    (tried.attempts, true, tried.keys.len())
+}
+
+test "a source that resolves plays without a fallback" {
+    assert(fallback_run(0i32, 3i32) == (0i32, true, 1u64))
+}
+
+test "an expired debrid result falls back to the next source" {
+    assert(fallback_run(1i32, 3i32) == (1i32, true, 2u64))
+}
+
+test "the configured number of further sources is the limit" {
+    assert(fallback_run(4i32, 2i32) == (2i32, false, 3u64))
+}
+
+test "with the fallback off only the first source is tried" {
+    assert(fallback_run(1i32, 0i32) == (0i32, false, 1u64))
+}
+
+fn picked_source(url: str) -> ActiveSource {
+    ActiveSource { url: url.clone(), video_id: "tt2026" }
+}
+
+fn clip_facts(duration_ms: i64) -> FallbackFacts {
+    FallbackFacts { fallback_active: true, max_sources: 2i32, mode: .FIRST_STREAM, duration_ms }
+}
+
+test "an error clip from a picked source is caught even with fallback off" {
+    let active = picked_source("https://example.com/failed.mkv")
+    let state = FallbackState { attempts: 2i32 }
+    let facts = clip_facts(30000i64)
+    facts.fallback_active = false
+    assert(state.after_error_clip(active, facts) is .StopClip)
+    assert(state.after_error_clip(active, facts) is .No)
+}
+
+test "a real length source is not an error clip and the check waits for a duration" {
+    let active = picked_source("https://example.com/failed.mkv")
+    let state = FallbackState {}
+    assert(state.after_error_clip(active, clip_facts(5400000i64)) is .No)
+    let waiting = FallbackState {}
+    assert(waiting.after_error_clip(active, clip_facts(0i64)) is .No)
+    assert(waiting.after_error_clip(active, clip_facts(30000i64)) is .Search)
+}
+
+test "a startup timeout leaves an expired link refresh in charge" {
+    let url = "https://example.com/video.mp4?token=expired"
+    let active = picked_source(url)
+    let state = FallbackState { auto_selected_url: .Some(url.clone()) }
+    assert(state.try_refresh_expired_link(active) is .RefreshLink)
+    assert(state.try_next_source(active, clip_facts(0i64)) is .Wait)
+    assert(!state.fallback_running)
+    state.refresh_running = false
+    assert(state.try_next_source(active, clip_facts(0i64)) is .Search)
+}
+
+test "a late playback error does not refresh a link during fallback" {
+    let url = "https://example.com/video.mp4?token=expired"
+    let active = picked_source(url)
+    let state = FallbackState { auto_selected_url: .Some(url.clone()) }
+    assert(state.try_next_source(active, clip_facts(0i64)) is .Search)
+    assert(state.try_refresh_expired_link(active) is .Wait)
+    assert(state.refresh_attempted_url == .None)
+    assert(!state.refresh_running)
+}
+
+fn only_test_addon() -> Set<str> {
+    let names: Set<str> = []
+    let _ = names.insert("Test")
+    move names
+}

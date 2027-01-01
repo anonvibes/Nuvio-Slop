@@ -1,0 +1,349 @@
+namespace nuvio.player_runtime
+
+// Port of session_fallback.rs: the rules for a source that does not play. An expired link is fetched
+// again, and an auto-picked source that fails is replaced by the next one. The polling, resolving and
+// player restart are the host's; these functions decide what it does.
+
+pub const SOURCE_FALLBACK_POLL_COUNT: u32 = 30
+pub const SOURCE_FALLBACK_POLL_INTERVAL_MS: u64 = 500
+pub const CREDENTIAL_REFRESH_POLL_COUNT: u32 = 30
+pub const CREDENTIAL_REFRESH_POLL_INTERVAL_MS: u64 = 500
+/// Advertised sizes below this may be genuinely short videos.
+pub const ERROR_CLIP_MIN_ADVERTISED_BYTES: i64 = 104857600
+pub const ERROR_CLIP_MESSAGE: str = "This source sent an error video instead of the title. It may no longer be available."
+
+pub fn startup_timeout_message(seconds: i64) -> str { "The source did not start within $seconds seconds." }
+
+/// The sources auto source selection tried before the one that plays, and how many further ones.
+pub struct FallbackTried {
+    pub keys: Set<str> = []
+    pub attempts: i32 = 0i32
+}
+
+pub struct FallbackState {
+    pub auto_selected_url: Option<str> = .None
+    pub link_cache_url: Option<str> = .None
+    pub attempts: i32 = 0i32
+    pub tried: Set<str> = []
+    pub error_clip_checked_url: Option<str> = .None
+    pub refresh_attempted_url: Option<str> = .None
+    /// A search for the next source is running.
+    pub fallback_running: bool = false
+    /// A fresh link for the playing source is being fetched.
+    pub refresh_running: bool = false
+}
+
+pub fn FallbackState.new(args: PlaybackArgs) -> FallbackState {
+    let auto: Option<str> = .None
+    let cached: Option<str> = .None
+    if !nuvio.content.is_blank(args.source_url) {
+        if args.source_auto_selected { auto = .Some(args.source_url.clone()) }
+        if args.source_from_link_cache { cached = .Some(args.source_url.clone()) }
+    }
+    FallbackState { auto_selected_url: move auto, link_cache_url: move cached }
+}
+
+pub fn FallbackState.replacement_in_progress(s: FallbackState) -> bool { s.fallback_running || s.refresh_running }
+
+/// `restartSourceFallback`: the fallback starts over for a source that replaced the playing one.
+/// `auto_selection` is what was tried when auto selection picked it; none for a manual pick.
+pub fn FallbackState.restart(mut s: FallbackState, source_url: str, move auto_selection: Option<FallbackTried>) {
+    s.fallback_running = false
+    s.auto_selected_url = if auto_selection.is_some() && !nuvio.content.is_blank(source_url) {
+        .Some(source_url.clone())
+    } else {
+        .None
+    }
+    match auto_selection {
+        .Some(tried) => {
+            s.attempts = tried.attempts
+            s.tried = tried.keys.clone()
+        },
+        .None => {
+            s.attempts = 0i32
+            s.tried = []
+        },
+    }
+}
+
+/// A replacement plays at `url` instead of `previous_url`: it stays auto-selected if that one was.
+pub fn FallbackState.replaced(mut s: FallbackState, previous_url: str, url: str) {
+    if s.auto_selected_url is .Some(auto) {
+        if auto == previous_url { s.auto_selected_url = .Some(url.clone()) }
+    }
+}
+
+/// Only the host of `url`: stream URLs carry tokens.
+pub fn source_host(url: str) -> str {
+    let parts = url.split("://")
+    if parts.len() < 2 { return "" }
+    let rest: str = url[parts[0].len() + 3..url.len()]
+    let end = nuvio.streams.byte_index(rest, '/', 0)
+    let query = nuvio.streams.byte_index(rest, '?', 0)
+    if query < end { end = query }
+    let start: u64 = 0
+    for i in 0..end {
+        if rest.byte(i) == '@' { start = i + 1 }
+    }
+    let authority: str = rest[start..end]
+    if authority.starts_with("[") {
+        return "${authority[0..nuvio.streams.byte_index(authority, ']', 0)]}]"
+    }
+    authority[0..nuvio.streams.byte_index(authority, ':', 0)].clone()
+}
+
+/// A remote HTTP source under the real-content length is an error clip rather than the title.
+pub fn looks_like_error_clip(duration_ms: i64, source_url: str, advertised_size_bytes: Option<i64>, is_youtube: bool) -> bool {
+    if !nuvio.watch.is_short_placeholder_duration(duration_ms) || is_youtube { return false }
+    if advertised_size_bytes is .Some(size) {
+        if size < ERROR_CLIP_MIN_ADVERTISED_BYTES { return false }
+    }
+    let parts = source_url.split("://")
+    if parts.len() < 2 { return false }
+    let scheme: str = std.text.lower(parts[0])
+    if scheme != "http" && scheme != "https" { return false }
+    let host: str = std.text.lower(source_host(source_url))
+    let from: u64 = 0
+    let to = host.len()
+    while from < to && (host.byte(from) == '[' || host.byte(from) == ']') { from += 1 }
+    while to > from && (host.byte(to - 1) == '[' || host.byte(to - 1) == ']') { to -= 1 }
+    let bare: str = host[from..to]
+    !bare.is_empty() && bare != "localhost" && !bare.starts_with("127.") && bare != "::1" && bare != "0.0.0.0"
+}
+
+/// What is known about the source whose link expired.
+pub struct ExpectedSource {
+    pub addon_id: Option<str> = .None
+    pub provider_name: str = ""
+    pub stream_title: str = ""
+    pub binge_group: Option<str> = .None
+    pub info_hash: Option<str> = .None
+    pub filename: Option<str> = .None
+}
+
+pub fn expected_source(active: ActiveSource) -> ExpectedSource {
+    let info_hash: Option<str> = .None
+    let filename: Option<str> = .None
+    if active.stream is .Some(s) {
+        info_hash = s.p2p_info_hash()
+        filename = s.behavior_hints.filename.clone()
+    }
+    if info_hash.is_none() { info_hash = active.info_hash.clone() }
+    if filename.is_none() { filename = active.filename.clone() }
+    ExpectedSource {
+        addon_id: active.provider_addon_id.clone(),
+        provider_name: active.provider_name.clone() ?? "",
+        stream_title: active.stream_title.clone() ?? "",
+        binge_group: active.binge_group.clone(),
+        info_hash: move info_hash,
+        filename: move filename,
+    }
+}
+
+fn present_equals(expected: Option<str>, actual: Option<str>) -> bool {
+    let .Some(e) = expected else { return false }
+    let .Some(a) = actual else { return false }
+    !nuvio.content.is_blank(e) && e == a
+}
+
+fn same_hash(expected: Option<str>, actual: Option<str>) -> bool {
+    let .Some(e) = expected else { return false }
+    let .Some(a) = actual else { return false }
+    std.text.ascii_lower_str(e) == std.text.ascii_lower_str(a)
+}
+
+/// How well `stream` matches the expired source; none when it cannot replace it. `can_resolve` says
+/// whether the debrid resolver could turn it into a link.
+fn refresh_score(stream: nuvio.streams.StreamItem, failed_url: str, expected: ExpectedSource, can_resolve: bool) -> Option<i32> {
+    let has_fresh_url = false
+    let expiring = false
+    if stream.playable_direct_url() is .Some(url) {
+        has_fresh_url = !nuvio.content.is_blank(url) && url != failed_url
+        expiring = nuvio.streams.has_likely_expiring_playback_credentials(url)
+    }
+    if !has_fresh_url && !stream.debrid_resolved && !can_resolve { return .None }
+    let addon_id: str = expected.addon_id.clone() ?? ""
+    let matches = if !nuvio.content.is_blank(addon_id) {
+        stream.addon_id == addon_id
+    } else {
+        stream.addon_name == expected.provider_name
+    }
+    if !matches { return .None }
+    let score = 100i32
+    let hash: str = expected.info_hash.clone() ?? ""
+    if !nuvio.content.is_blank(hash) && same_hash(.Some(hash.clone()), stream.p2p_info_hash()) { score += 60i32 }
+    let label: str = stream.stream_label()
+    if label == expected.stream_title { score += 40i32 }
+    if present_equals(expected.filename.clone(), stream.behavior_hints.filename.clone()) { score += 30i32 }
+    if present_equals(expected.binge_group.clone(), stream.behavior_hints.binge_group.clone()) { score += 20i32 }
+    if expiring { score += 5i32 }
+    .Some(score)
+}
+
+/// The index in `streams` of the best replacement for an expired link; the first of equal ones.
+/// `resolvable[i]` is the debrid resolver's answer for `streams[i]`.
+pub fn find_credential_refresh_candidate(
+    streams: [nuvio.streams.StreamItem],
+    failed_url: str,
+    expected: ExpectedSource,
+    resolvable: [bool],
+) -> Option<u64> {
+    let best: Option<u64> = .None
+    let top = 0i32
+    for i in 0..streams.len() {
+        let can = i < resolvable.len() && resolvable[i]
+        if refresh_score(streams[i], failed_url, expected, can) is .Some(score) {
+            if best.is_none() || score > top {
+                best = .Some(i)
+                top = score
+            }
+        }
+    }
+    best
+}
+
+/// `resolveWithSourceFallback` is a loop the host runs: after each source that cannot be played, this
+/// records it and says which to try next. None means stop and show the last failure.
+pub fn FallbackTried.after_failure(
+    mut t: FallbackTried,
+    failed: nuvio.streams.StreamItem,
+    max_sources: i32,
+    streams: [nuvio.streams.StreamItem],
+    request: nuvio.streams.StreamAutoPlayRequest,
+) -> Option<nuvio.streams.StreamItem> {
+    t.record(failed)
+    if t.attempts >= max_sources { return .None }
+    let next = next_source_fallback_candidate(streams, request, t.keys, .None, .None)
+    if next.is_some() { t.attempts += 1i32 }
+    next
+}
+
+pub fn FallbackTried.record(mut t: FallbackTried, stream: nuvio.streams.StreamItem) {
+    if player_source_identity_key(stream) is .Some(key) { let _ = t.keys.insert(key.clone()) }
+}
+
+/// The best stream auto source selection would pick from `streams`, leaving out the sources already tried
+/// and other copies of the torrent that failed.
+pub fn next_source_fallback_candidate(
+    streams: [nuvio.streams.StreamItem],
+    request: nuvio.streams.StreamAutoPlayRequest,
+    tried_keys: Set<str>,
+    failed_addon_id: Option<str>,
+    failed_info_hash: Option<str>,
+) -> Option<nuvio.streams.StreamItem> {
+    let untried: Vec<nuvio.streams.StreamItem> = []
+    for i in 0..streams.len() {
+        let tried = false
+        if player_source_identity_key(streams[i]) is .Some(key) { tried = tried_keys.contains(key) }
+        let same_torrent = false
+        if failed_addon_id is .Some(addon) {
+            same_torrent = streams[i].addon_id == addon && same_hash(failed_info_hash.clone(), streams[i].p2p_info_hash())
+        }
+        if !tried && !same_torrent { untried.push(streams[i].clone()) }
+    }
+    let evaluation = nuvio.streams.evaluate_auto_play_stream(untried, request)
+    if evaluation.ready_streams.is_empty() { return .None }
+    .Some(evaluation.ready_streams[0].clone())
+}
+
+/// What the host does after a failure, a timeout or an error clip.
+pub enum FallbackAction {
+    /// Nothing to do here: go on to the next rule, or show the error.
+    No,
+    /// A replacement is already being fetched: keep the error hidden.
+    Wait,
+    /// Search for the next source in this mode. `resume_playback` starts the player again.
+    Search { mode: nuvio.streams.StreamAutoPlayMode, resume_playback: bool },
+    /// Fetch the sources again and look for a fresh link for the same one.
+    RefreshLink,
+    /// Ask the media server for another way to play it.
+    RetryServer,
+    /// Stop the clip, forget the saved link and show `ERROR_CLIP_MESSAGE`.
+    StopClip,
+}
+
+/// What the rules need to know about the playback.
+pub struct FallbackFacts {
+    /// `stream_auto_play_fallback_active()`
+    pub fallback_active: bool = false
+    pub max_sources: i32 = 0i32
+    pub mode: nuvio.streams.StreamAutoPlayMode = .MANUAL
+    pub external_player_enabled: bool = false
+    pub initial_load_completed: bool = false
+    pub duration_ms: i64 = 0i64
+}
+
+/// When the auto-picked source fails before playback starts, quietly plays the next one.
+pub fn FallbackState.try_next_source(mut s: FallbackState, active: ActiveSource, facts: FallbackFacts) -> FallbackAction {
+    if s.replacement_in_progress() { return .Wait }
+    if !facts.fallback_active || facts.initial_load_completed { return .No }
+    let auto: str = s.auto_selected_url.clone() ?? ""
+    if nuvio.content.is_blank(active.url) || auto != active.url || s.attempts >= facts.max_sources { return .No }
+    if nuvio.content.is_blank(active.video_id) { return .No }
+    s.begin_search(active)
+    .Search { mode: facts.mode, resume_playback: false }
+}
+
+fn FallbackState.begin_search(mut s: FallbackState, active: ActiveSource) {
+    if active.stream is .Some(stream) {
+        if player_source_identity_key(stream) is .Some(key) { let _ = s.tried.insert(key.clone()) }
+    }
+    s.fallback_running = true
+}
+
+/// Some services answer a dead link with a short error video instead of an error. Checked once per
+/// source. Anything but `.No` means the clip must not keep playing. After `.Search` the host marks the
+/// load as not completed, so the title's resume position is kept rather than the clip's.
+pub fn FallbackState.after_error_clip(mut s: FallbackState, active: ActiveSource, facts: FallbackFacts) -> FallbackAction {
+    if s.fallback_running { return .Wait }
+    if nuvio.content.is_blank(active.url) || facts.duration_ms <= 0i64 { return .No }
+    let checked: str = s.error_clip_checked_url.clone() ?? ""
+    if checked == active.url { return .No }
+    s.error_clip_checked_url = .Some(active.url.clone())
+    if facts.external_player_enabled { return .No }
+    let size: Option<i64> = .None
+    let youtube = false
+    if active.stream is .Some(stream) {
+        size = stream.behavior_hints.video_size
+        youtube = stream.yt_id.is_some()
+    }
+    if !looks_like_error_clip(facts.duration_ms, active.url, size, youtube) { return .No }
+    if nuvio.content.is_blank(active.video_id) || s.attempts >= facts.max_sources { return .StopClip }
+    // Every later source counts as auto-selected, so a failure to start falls back as usual.
+    s.auto_selected_url = .Some(active.url.clone())
+    let mode: nuvio.streams.StreamAutoPlayMode = match facts.mode {
+        .MANUAL => .FIRST_STREAM,
+        _ => facts.mode,
+    }
+    s.begin_search(active)
+    .Search { mode, resume_playback: true }
+}
+
+/// Fetches the playing source again when its link has likely expired. Each failed URL is refreshed once.
+pub fn FallbackState.try_refresh_expired_link(mut s: FallbackState, active: ActiveSource) -> FallbackAction {
+    if s.replacement_in_progress() { return .Wait }
+    let attempted: str = s.refresh_attempted_url.clone() ?? ""
+    let tried_before = s.refresh_attempted_url.is_some() && attempted == active.url
+    if active.is_server_source() {
+        if tried_before { return .No }
+        s.refresh_attempted_url = .Some(active.url.clone())
+        s.refresh_running = true
+        return .RetryServer
+    }
+    if nuvio.content.is_blank(active.url) { return .No }
+    let cached: str = s.link_cache_url.clone() ?? ""
+    if cached != active.url && !nuvio.streams.has_likely_expiring_playback_credentials(active.url) { return .No }
+    if tried_before || nuvio.content.is_blank(active.video_id) { return .No }
+    s.refresh_attempted_url = .Some(active.url.clone())
+    s.link_cache_url = .None
+    s.refresh_running = true
+    .RefreshLink
+}
+
+/// The player's `onError`: refresh the link, else try the next source, else `.No` (show the error and
+/// forget the saved link).
+pub fn FallbackState.on_playback_error(mut s: FallbackState, active: ActiveSource, facts: FallbackFacts) -> FallbackAction {
+    let refresh = s.try_refresh_expired_link(active)
+    if refresh is .No { return s.try_next_source(active, facts) }
+    move refresh
+}
