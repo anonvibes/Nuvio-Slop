@@ -1,9 +1,6 @@
 namespace nuvio.servers
 
-// Port of server_streams.rs, with the parts of server_repository.rs (`call`, token renewal) and
-// server_matcher.rs (lookups, library index) that a stream search needs. The saved server list and
-// provider memory are read fresh for every call, so a change in Settings is seen at once; the library
-// index and the lookups are not shared between searches except the index, which is kept for 10 minutes.
+// Port of server_streams.rs: which saved servers answer a stream request, and each one's streams.
 
 pub const SERVER_GROUP_PREFIX: str = "server:"
 
@@ -16,42 +13,16 @@ pub struct ServerStreamSource {
     /// Set for a title that came from this server; otherwise the server is searched for `request`.
     pub item: Option<ServerItemRef> = .None,
     pub request: Option<MatchRequest> = .None,
-}
-
-struct IndexCache {
-    at_ms: i64,
-    entries: Vec<ServerIndexEntry>,
-}
-
-pub struct ServerStreams {
-    priv indexes: std.sync.Mutex<std.BTreeMap<str, IndexCache>>,
-    priv renewals: std.sync.SingleFlight<str, Option<str>, str>,
-}
-
-pub fn ServerStreams.new() -> ServerStreams {
-    ServerStreams { indexes: std.sync.Mutex.new(std.BTreeMap.new()), renewals: std.sync.SingleFlight.new() }
-}
-
-pub fn ServerStreams.close(move s: ServerStreams) {
-    let ServerStreams { indexes, renewals } = move s
-    let _ = std.sync.Mutex.into_inner(move indexes)
-    std.sync.SingleFlight.release(move renewals)
+    /// A search the viewer asked to redo.
+    pub force: bool = false,
 }
 
 pub fn is_server_video(video_id: str) -> bool { ServerItemRef.is_server_id(.Some(video_id.clone())) }
 
-fn loaded(core: nuvio.core.Core, profile_id: i32) -> ServerRepository needs { std.sys.Fs } {
-    let repository = ServerRepository.new()
-    repository.ensure_loaded(core.storage, profile_id)
-    repository
-}
-
-fn known_provider(id: str) -> bool { id == "plex" || id == "silo" || id == "jellyfin" || id == "emby" }
-
-fn source_of(repository: ServerRepository, connection: ServerConnection, preferred: bool, move item: Option<ServerItemRef>,
-    move request: Option<MatchRequest>) -> ServerStreamSource {
+fn source_of(connection: ServerConnection, preferred: bool, move item: Option<ServerItemRef>,
+    move request: Option<MatchRequest>, force: bool) -> ServerStreamSource {
     ServerStreamSource { connection_id: connection.id.clone(), addon_id: "$SERVER_GROUP_PREFIX${connection.id}",
-        addon_name: repository.source_label(connection), preferred, item: move item, request: move request }
+        addon_name: source_label(connection), preferred, item: move item, request: move request, force }
 }
 
 fn copied_request(r: MatchRequest) -> MatchRequest {
@@ -59,365 +30,86 @@ fn copied_request(r: MatchRequest) -> MatchRequest {
         episode: r.episode, name: r.name.clone(), year: r.year }
 }
 
-/// Which saved servers answer a stream request. `meta` is what is already known about the parent title.
-pub fn server_stream_sources(core: nuvio.core.Core, profile_id: i32, kind: str, video_id: str, season: Option<i32>,
-    episode: Option<i32>, meta: Option<nuvio.content.MetaDetails>) -> Vec<ServerStreamSource> needs { std.sys.Fs } {
+/// Which saved servers answer a stream request.
+pub fn server_stream_sources(app: nuvio.App, profile_id: i32, kind: str, video_id: str, season: Option<i32>,
+    episode: Option<i32>, force: bool) -> Vec<ServerStreamSource> needs { std.sys.Fs } {
     let out: Vec<ServerStreamSource> = []
-    let repository = loaded(core, profile_id)
+    if kids_closed(app) { return out }
     if is_server_video(video_id) {
         if ServerItemRef.parse(.Some(video_id.clone())) is .Some(reference) {
-            if repository.connection(reference.connection_id) is .Some(connection) {
-                out.push(source_of(repository, connection, true, .Some(reference.clone()), .None))
+            if app.servers.connection(app.core, profile_id, reference.connection_id) is .Some(connection) {
+                out.push(source_of(connection, true, .Some(reference.clone()), .None, force))
             }
         }
         return out
     }
-    let connections = repository.enabled_connections()
+    let connections = app.servers.enabled_connections(app.core, profile_id)
     if connections.is_empty() { return out }
-    let imdb: Option<str> = .None
-    let title: Option<TitleName> = .None
-    if meta is .Some(m) {
-        imdb = m.imdb_id.clone()
-        title = title_name_of(m.name, m.release_info)
-    }
-    let .Some(request) = match_request(kind, video_id, season, episode, imdb, title) else { return out }
+    let .Some(request) = app.servers.match_request_for(app, kind, video_id, season, episode) else { return out }
     for i in 0..connections.len() {
-        if !known_provider(connections[i].provider_id) { continue }
-        if connections[i].selected_libraries(request.kind).is_empty() { continue }
-        out.push(source_of(repository, connections[i], connections[i].use_catalog_metadata, .None,
-            .Some(copied_request(request))))
+        if !supports_matching(connections[i], request.kind) { continue }
+        out.push(source_of(connections[i], connections[i].use_catalog_metadata, .None, .Some(copied_request(request)), force))
     }
     out
 }
 
-// ---- asking a server ---------------------------------------------------------------------------
-
-enum Ask {
-    Candidates { item_id: str },
-    FindEpisode { series_id: str, season: i32, episode: i32 },
-    LookupTitle { library: ServerLibrary, query: ServerTitleQuery },
-    IdIndex { library: ServerLibrary, start: i32 },
-}
-
-enum Answer {
-    Candidates { list: Vec<ServerCandidate> },
-    Episode { found: Option<ServerEpisode> },
-    Titles { found: Option<Vec<ServerIndexEntry>> },
-    Page { page: ServerPage<ServerIndexEntry> },
-}
-
-/// What a provider needs to know about this installation.
-struct Device {
-    client_id: str,
-    profile_id: i32,
-}
-
-fn device_of(core: nuvio.core.Core, profile_id: i32) -> Device needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    Device { client_id: nuvio.account.current_client_id(core) ?? "", profile_id }
-}
-
-fn silo_provider(device: Device) -> nuvio.servers.silo.SiloProvider {
-    nuvio.servers.silo.SiloProvider { client: nuvio.servers.silo.SiloClient {
-        device_id: device.client_id.clone(), app_version: nuvio.core.VERSION_NAME } }
-}
-
-fn ask_provider(device: Device, session: ServerSession, ask: Ask) -> Answer
-    needs { http.Client, std.sys.Clock } fails { ServerException } {
-    match session.connection.provider_id {
-        "plex" => {
-            let p = nuvio.servers.plex.PlexProvider { account: nuvio.servers.plex.PlexAccountClient.new(
-                nuvio.servers.plex.PlexClient { client_id: device.client_id.clone(), version: nuvio.core.VERSION_NAME }) }
-            let memory = nuvio.servers.plex.PlexMemory.new()
-            match ask {
-                .Candidates { item_id } => .Candidates { list: p.candidates(mut memory, session, item_id)? },
-                .FindEpisode { series_id, season, episode } =>
-                    .Episode { found: p.find_episode(mut memory, session, series_id, season, episode)? },
-                .LookupTitle { library, query } => .Titles { found: p.lookup_title(session, library, query)? },
-                .IdIndex { library, start } =>
-                    .Page { page: p.external_id_index(session, library, start, INDEX_PAGE_SIZE)? },
+/// The versions of one server item as streams.
+pub fn Service.item_streams(s: Service, app: nuvio.App, profile_id: i32, reference: ServerItemRef)
+    -> Vec<nuvio.streams.StreamItem> needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ServerException } {
+    let .Some(connection) = s.connection(app.core, profile_id, reference.connection_id) else {
+        fail ServerException.new(.NotFound, .None)
+    }
+    let label = source_label(connection)
+    let answer = s.call(app.core, profile_id, reference.connection_id, Ask.Candidates { item_id: reference.item_id.clone() })?
+    let out: Vec<nuvio.streams.StreamItem> = []
+    match move answer {
+        .Candidates { list } => {
+            for n in 0..list.len() {
+                out.push(nuvio.streams.StreamItem {
+                    addon_name: label.clone(),
+                    addon_id: "$SERVER_GROUP_PREFIX${connection.id}",
+                    name: .Some(list[n].title.clone()),
+                    description: list[n].description.clone(),
+                    source_name: .Some(label.clone()),
+                    behavior_hints: nuvio.streams.StreamBehaviorHints {
+                        filename: list[n].filename.clone(),
+                        video_size: list[n].size_bytes,
+                    },
+                    server_target: .Some(list[n].target.clone()),
+                })
             }
         },
-        "silo" => {
-            let p = silo_provider(device)
-            let memory = nuvio.servers.silo.SiloMemory.new()
-            match ask {
-                .Candidates { item_id } => .Candidates { list: p.candidates(session, item_id)? },
-                .FindEpisode { series_id, season, episode } =>
-                    .Episode { found: p.find_episode(session, series_id, season, episode)? },
-                .LookupTitle { library, query } => .Titles { found: p.lookup_title(session, library, query)? },
-                .IdIndex { library, start } =>
-                    .Page { page: p.external_id_index(mut memory, session, library, start, INDEX_PAGE_SIZE)? },
-            }
-        },
-        "jellyfin" | "emby" => {
-            let flavor: nuvio.servers.mediabrowser.MediaBrowserFlavor =
-                if session.connection.provider_id == "emby" { .Emby } else { .Jellyfin }
-            let p = nuvio.servers.mediabrowser.MediaBrowserProvider { flavor,
-                device_id: profile_scoped_device_id(device.client_id, device.profile_id), platform: "Windows",
-                version: nuvio.core.VERSION_NAME }
-            match ask {
-                .Candidates { item_id } => .Candidates { list: p.candidates(session, item_id)? },
-                .FindEpisode { series_id, season, episode } =>
-                    .Episode { found: p.find_episode(session, series_id, season, episode)? },
-                .LookupTitle { library, query } => .Titles { found: p.lookup_title(session, library, query)? },
-                .IdIndex { library, start } =>
-                    .Page { page: p.external_id_index(session, library, start, INDEX_PAGE_SIZE)? },
-            }
-        },
-        _ => { fail ServerException.new(.Unsupported, .None) },
-    }
-}
-
-/// A new token for a Silo sign-in (the only provider that renews), saved. One renewal at a time per server.
-fn ServerStreams.renewed_token(s: ServerStreams, core: nuvio.core.Core, device: Device, connection_id: str, used: str,
-    failure: Option<ServerException>) -> Option<str> needs { http.Client, std.sys.Fs, std.sys.Clock } fails { ServerException } {
-    let problem: Option<ServerException> = .None
-    let answer: Option<str> = .None
-    try {
-        let outcome = s.renewals.run_cloned(connection_id.clone(), { =>
-            let repository = loaded(core, device.profile_id)
-            let .Some(latest) = repository.session(core.storage, connection_id) else { return .Ok(.None) }
-            if latest.token != used { return .Ok(.Some(latest.token.clone())) }
-            let p = silo_provider(device)
-            let made: Option<str> = .None
-            try { made = p.renew_token(latest, failure)? } catch {
-                e => { return .Err(e.failure.name()) }
-            }
-            let .Some(token) = made else { return .Ok(.None) }
-            let changes = p.renewal_changes_account(latest.token, token)
-            if !repository.replace_token(core.storage, latest.connection, latest.token, token, changes) {
-                return .Ok(.None)
-            }
-            .Ok(.Some(token.clone()))
-        })?
-        match outcome {
-            .Ok(token) => answer = token.clone(),
-            .Err(name) => {
-                let kind: ServerFailure = if name == ServerFailure.AuthRequired.name() { .AuthRequired } else { .Failed }
-                problem = .Some(ServerException.new(kind, .None))
-            },
-        }
-    } catch {
-        _ => problem = .Some(ServerException.new(.Failed, .None))
-    }
-    if problem is .Some(e) { fail e.clone() }
-    answer
-}
-
-fn ServerStreams.call(s: ServerStreams, core: nuvio.core.Core, profile_id: i32, connection_id: str, ask: Ask) -> Answer
-    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ServerException } {
-    let repository = loaded(core, profile_id)
-    let .Some(connection) = repository.connection(connection_id) else { fail ServerException.new(.NotFound, .None) }
-    if !connection.enabled { fail ServerException.new(.Unreachable, .None) }
-    let .Some(session) = repository.session(core.storage, connection_id) else { fail ServerException.new(.AuthRequired, .None) }
-    let device = device_of(core, profile_id)
-    let silo = connection.provider_id == "silo"
-    if silo && silo_provider(device).renewal_due(session) {
-        // The current token is kept when the server can't be asked right now.
-        let early: Option<str> = .None
-        try { early = s.renewed_token(core, device, connection_id, session.token, .None)? } catch {
-            e => { if e.failure == .AuthRequired { fail e } }
-        }
-        if early is .Some(token) { session.token = token.clone() }
-    }
-    let refused: Option<ServerException> = .None
-    try { return ask_provider(device, session, ask)? } catch {
-        e => {
-            if !silo || e.failure != .AuthRequired { fail e }
-            refused = .Some(e)
-        }
-    }
-    let .Some(error) = refused else { fail ServerException.new(.Failed, .None) }
-    let .Some(token) = s.renewed_token(core, device, connection_id, session.token, .Some(error.clone()))? else { fail error.clone() }
-    session.token = token.clone()
-    ask_provider(device, session, ask)?
-}
-
-// ---- finding the title (server_matcher.rs) ------------------------------------------------------
-
-/// The request with whichever of the IMDb and TMDB ids TMDB can add.
-fn with_converted_ids(app: nuvio.App, request: MatchRequest) -> nuvio.tracking.TrackingExternalIds
-    needs { http.Client, std.sys.Fs, std.sys.Clock } {
-    let ids = request.ids.clone()
-    if ids.tmdb.is_some() && ids.imdb.is_some() { return ids }
-    let settings = nuvio.metadata.current_tmdb_settings(app.core)
-    let access = nuvio.metadata.current_tmdb_access(app.core, settings)
-    if ids.tmdb is .Some(tmdb) {
-        if app.metadata.tmdb.tmdb_to_imdb(access, tmdb.to_i32(), request.kind.content_type()) is .Some(imdb) {
-            if imdb.starts_with("tt") { ids.imdb = .Some(imdb.clone()) }
-        }
-        return ids
-    }
-    let imdb: Option<str> = ids.imdb.clone()
-    if imdb is .Some(value) {
-        if app.metadata.tmdb.ensure_tmdb_id(access, value, request.kind.content_type(), .None) is .Some(found) {
-            let number: Option<i64> = try std.num.parse_i64(found)
-            ids.tmdb = number
-        }
-    }
-    ids
-}
-
-fn ServerStreams.library_entries(s: ServerStreams, app: nuvio.App, profile_id: i32, connection_id: str, library: ServerLibrary)
-    -> Vec<ServerIndexEntry> needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ServerException } {
-    let key = "$profile_id:$connection_id:${library.id}"
-    let now = nuvio.core.now_millis()
-    let held: Option<Vec<ServerIndexEntry>> = s.indexes.with { mut m =>
-        let found: Option<Vec<ServerIndexEntry>> = .None
-        if m.get_cloned(key) is .Some(cache) {
-            if now - cache.at_ms < INDEX_TTL_MS { found = .Some(cache.entries.clone()) }
-        }
-        found
-    }
-    if held is .Some(entries) { return entries.clone() }
-    let entries: Vec<ServerIndexEntry> = []
-    loop {
-        let start = entries.len().to_i32()
-        let answer = s.call(app.core, profile_id, connection_id, Ask.IdIndex { library: library.clone(), start })?
-        let size: i32 = 0
-        let total: Option<i32> = .None
-        match move answer {
-            .Page { page } => {
-                size = page.items.len().to_i32()
-                total = page.total_count
-                for i in 0..page.items.len() { entries.push(page.items[i].clone()) }
-            },
-            _ => {},
-        }
-        let complete = match total {
-            .Some(t) => entries.len().to_i32() >= t,
-            .None => false,
-        }
-        if size < INDEX_PAGE_SIZE || complete { break }
-    }
-    let kept = IndexCache { at_ms: now, entries: entries.clone() }
-    s.indexes.with { mut m => m.insert(key.clone(), kept.clone()) }
-    entries
-}
-
-/// The title's item ids on the server, from the server's own search, else from a list of its library.
-fn ServerStreams.title_item_ids(s: ServerStreams, app: nuvio.App, profile_id: i32, connection_id: str, libraries: [ServerLibrary],
-    request: MatchRequest) -> Vec<str> needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ServerException } {
-    let ids = with_converted_ids(app, request)
-    let original: Option<str> = .None
-    if ids.tmdb is .Some(tmdb) {
-        original = app.metadata.tmdb.cached_original_title("$tmdb", request.kind.content_type())
-    }
-    let name: Option<str> = request.name.clone()
-    let year: Option<i32> = request.year
-    if name.is_none() {
-        if app.content.details.fetch(app, request.kind.content_type(), request.parent_id, true) is .Some(meta) {
-            if title_name_of(meta.name, meta.release_info) is .Some(t) {
-                name = .Some(t.name.clone())
-                year = t.year
-            }
-        }
-    }
-    let query = ServerTitleQuery { ids: ids.clone(), name: move name, year, original_name: move original }
-    let found: Vec<str> = []
-    let searched = true
-    for i in 0..libraries.len() {
-        let answer = s.call(app.core, profile_id, connection_id,
-            Ask.LookupTitle { library: libraries[i].clone(), query: query.clone() })?
-        match move answer {
-            .Titles { found: .Some(entries) } => {
-                for id in verified_title_matches(entries, query) {
-                    if !found.contains(id) { found.push(id.clone()) }
-                }
-            },
-            _ => searched = false,
-        }
-    }
-    if searched { return found }
-    let indexed: Vec<str> = []
-    for i in 0..libraries.len() {
-        let entries = s.library_entries(app, profile_id, connection_id, libraries[i])?
-        for id in LibraryIndex.new(entries).lookup(ids) {
-            if !indexed.contains(id) { indexed.push(id.clone()) }
-        }
-    }
-    indexed
-}
-
-fn ServerStreams.matched_items(s: ServerStreams, app: nuvio.App, profile_id: i32, source: ServerStreamSource, request: MatchRequest)
-    -> Vec<ServerItemRef> needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ServerException } {
-    let out: Vec<ServerItemRef> = []
-    let repository = loaded(app.core, profile_id)
-    let .Some(connection) = repository.connection(source.connection_id) else { return out }
-    let libraries = connection.selected_libraries(request.kind)
-    let ids = s.title_item_ids(app, profile_id, source.connection_id, libraries.view_of(), request)?
-    if request.kind == .Movie {
-        for id in ids { out.push(ServerItemRef { connection_id: source.connection_id.clone(), item_id: id.clone() }) }
-        return out
-    }
-    let .Some(season) = request.season else { return out }
-    let .Some(episode) = request.episode else { return out }
-    let catalog_date: Option<str> = .None
-    if app.content.details.peek(request.kind.content_type(), request.parent_id) is .Some(meta) {
-        for i in 0..meta.videos.len() {
-            if meta.videos[i].season == .Some(season) && meta.videos[i].episode == .Some(episode) {
-                catalog_date = meta.videos[i].released.clone()
-                break
-            }
-        }
-    }
-    for series_id in ids {
-        let answer = s.call(app.core, profile_id, source.connection_id,
-            Ask.FindEpisode { series_id: series_id.clone(), season, episode })?
-        match move answer {
-            .Episode { found: .Some(found) } => {
-                if dates_compatible(catalog_date, found.premiere_date) {
-                    out.push(ServerItemRef { connection_id: source.connection_id.clone(), item_id: found.item_id.clone() })
-                }
-            },
-            _ => {},
-        }
+        _ => {},
     }
     out
 }
 
-fn ServerStreams.server_rows(s: ServerStreams, app: nuvio.App, profile_id: i32, source: ServerStreamSource)
+fn Service.server_rows(s: Service, app: nuvio.App, profile_id: i32, source: ServerStreamSource)
     -> Vec<nuvio.streams.StreamItem> needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ServerException } {
     let items: Vec<ServerItemRef> = []
     if source.item is .Some(item) {
         items.push(item.clone())
     } else if source.request is .Some(request) {
-        items = s.matched_items(app, profile_id, source, request)?
+        if s.connection(app.core, profile_id, source.connection_id) is .Some(connection) {
+            items = s.match_items(app, profile_id, connection, request, source.force)?
+        }
     }
     let out: Vec<nuvio.streams.StreamItem> = []
     for i in 0..items.len() {
-        let answer = s.call(app.core, profile_id, items[i].connection_id, Ask.Candidates { item_id: items[i].item_id.clone() })?
-        match move answer {
-            .Candidates { list } => {
-                for n in 0..list.len() {
-                    out.push(nuvio.streams.StreamItem {
-                        addon_name: source.addon_name.clone(),
-                        addon_id: source.addon_id.clone(),
-                        name: .Some(list[n].title.clone()),
-                        description: list[n].description.clone(),
-                        source_name: .Some(source.addon_name.clone()),
-                        behavior_hints: nuvio.streams.StreamBehaviorHints {
-                            filename: list[n].filename.clone(),
-                            video_size: list[n].size_bytes,
-                        },
-                        server_target: .Some(list[n].target.clone()),
-                    })
-                }
-            },
-            _ => {},
-        }
+        for stream in s.item_streams(app, profile_id, items[i])? { out.push(stream.clone()) }
     }
     out
 }
 
 /// This server's group of the stream list. A failure becomes the group's message.
-pub fn ServerStreams.load(s: ServerStreams, app: nuvio.App, profile_id: i32, source: ServerStreamSource)
+pub fn Service.stream_group(s: Service, app: nuvio.App, profile_id: i32, source: ServerStreamSource)
     -> nuvio.streams.AddonStreamGroup needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let streams: Vec<nuvio.streams.StreamItem> = []
     let error: Option<str> = .None
     try { streams = s.server_rows(app, profile_id, source)? } catch {
         e => {
-            error = .Some(failure_message(e.failure))
+            // The server list changed under the request: nothing to report.
+            if !e.is_scope_changed() { error = .Some(failure_message(e.failure)) }
         }
     }
     nuvio.streams.AddonStreamGroup { addon_name: source.addon_name.clone(), addon_id: source.addon_id.clone(),

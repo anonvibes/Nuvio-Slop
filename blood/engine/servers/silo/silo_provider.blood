@@ -560,6 +560,17 @@ fn item_of(p: SiloProvider, session: nuvio.servers.ServerSession, content_id: st
     nuvio.servers.parse_answer<CatalogItemWire>(body)?
 }
 
+/// New signed links for a title's pictures.
+pub fn SiloProvider.fresh_artwork(p: SiloProvider, session: nuvio.servers.ServerSession, content_id: str) -> Vec<(SiloArtworkKind, str)> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let item = item_of(p, session, content_id, "medium")?
+    let mapped = mapper(session)
+    let links: Vec<(SiloArtworkKind, str)> = []
+    if mapped.artwork(item.poster_url) is .Some(url) { links.push((SiloArtworkKind.Poster, url.clone())) }
+    if mapped.artwork(item.backdrop_url) is .Some(url) { links.push((SiloArtworkKind.Backdrop, url.clone())) }
+    if mapped.artwork(item.logo_url) is .Some(url) { links.push((SiloArtworkKind.Logo, url.clone())) }
+    links
+}
+
 fn season_episodes(p: SiloProvider, session: nuvio.servers.ServerSession, series_id: str, season: i32) -> Vec<EpisodeWire> needs { http.Client } fails { nuvio.servers.ServerException } {
     let id = nuvio.servers.path_segment(series_id)
     let body = fetch(p, session.connection.address, "$SERIES_PATH/$id/seasons/$season/episodes", auth_headers(session), image_query("small"))?

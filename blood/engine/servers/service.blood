@@ -1,0 +1,375 @@
+namespace nuvio.servers
+
+// The area's state inside `nuvio.App`, and the running half of server_repository.rs: the saved list of the
+// active profile, calling a server with its saved sign-in (renewing the token once), and signing one in.
+// Rust runs background work as tasks; here it waits in `jobs` for the server worker threads.
+
+const SIGN_OUT_TIMEOUT_NOTE: str = "Signing a removed server out failed"
+
+struct Saved {
+    repo: ServerRepository,
+    /// Grows when the list is loaded for another profile or cleared: answers from before are dropped.
+    generation: u64,
+}
+
+/// Work waiting for a server worker thread.
+pub enum ServerJob {
+    /// Mirror a watched change onto the servers (server_watched.rs `mirror`).
+    Mirror { items: Vec<nuvio.watch.WatchedItem>, played: bool },
+    /// Write server items' own watched state, undoing on failure (server_watched.rs `apply`).
+    Apply { items: Vec<nuvio.watch.WatchedItem>, played: bool },
+    SignOut { session: ServerSession },
+    /// The saved list changed: Home rows are read again.
+    ListChanged,
+    /// A step of the Plex or Silo sign-in.
+    SignIn { step: SignInStep },
+}
+
+pub struct Service {
+    priv saved: std.sync.Mutex<Saved>,
+    pub memory: ProviderMemory,
+    priv renewals: std.sync.SingleFlight<str, Option<str>, str>,
+    pub matcher: std.sync.Mutex<MatcherState>,
+    pub playback: std.sync.Mutex<PlaybackState>,
+    pub sign_in: std.sync.Mutex<SignInState>,
+    priv jobs: std.sync.Mutex<Vec<ServerJob>>,
+    /// The port of the local server, for picture links.
+    pub port: std.sync.Atomic<u64>,
+    /// Lets only this run's screens use the picture routes. Empty until the server starts.
+    pub art_key: std.sync.Mutex<str>,
+}
+
+pub fn Service.new() -> Service {
+    let jobs: Vec<ServerJob> = []
+    Service {
+        saved: std.sync.Mutex.new(Saved { repo: ServerRepository.new(), generation: 0u64 }),
+        memory: ProviderMemory.new(),
+        renewals: std.sync.SingleFlight.new(),
+        matcher: std.sync.Mutex.new(MatcherState.new()),
+        playback: std.sync.Mutex.new(PlaybackState.new()),
+        sign_in: std.sync.Mutex.new(SignInState.new()),
+        jobs: std.sync.Mutex.new(move jobs),
+        port: std.sync.Atomic.new(0u64),
+        art_key: std.sync.Mutex.new(""),
+    }
+}
+
+pub fn Service.close(move s: Service) {
+    let Service { saved, memory, renewals, matcher, playback, sign_in, jobs, port, art_key } = move s
+    let _ = std.sync.Mutex.into_inner(move saved)
+    ProviderMemory.close(move memory)
+    std.sync.SingleFlight.release(move renewals)
+    let _ = std.sync.Mutex.into_inner(move matcher)
+    let _ = std.sync.Mutex.into_inner(move playback)
+    let _ = std.sync.Mutex.into_inner(move sign_in)
+    let _ = std.sync.Mutex.into_inner(move jobs)
+    let _ = std.sync.Mutex.into_inner(move art_key)
+}
+
+// ---- jobs ----------------------------------------------------------------------------------------
+
+pub fn Service.queue(s: Service, move job: ServerJob) {
+    s.jobs.with { mut j => j.push(move job) }
+}
+
+pub fn Service.take_job(s: Service) -> Option<ServerJob> {
+    s.jobs.with { mut j =>
+        let taken: Option<ServerJob> = .None
+        if j.len() > 0 {
+            let rest = std.mem.replace(mut j, [])
+            let n: u64 = 0
+            for item in rest {
+                if n == 0 { taken = .Some(item.clone()) } else { j.push(item.clone()) }
+                n += 1
+            }
+        }
+        taken
+    }
+}
+
+// ---- the saved list ------------------------------------------------------------------------------
+
+/// A copy of the repository's lists, loaded for `profile_id`.
+pub fn Service.list(s: Service, core: nuvio.core.Core, profile_id: i32) -> Vec<ServerConnection> needs { std.sys.Fs } {
+    s.saved.with { mut v =>
+        load_into(mut v, core, profile_id)
+        v.repo.connections.clone()
+    }
+}
+
+fn load_into(mut v: Saved, core: nuvio.core.Core, profile_id: i32) needs { std.sys.Fs } {
+    let loaded = match v.repo.profile_id {
+        .Some(id) => id == profile_id,
+        .None => false,
+    }
+    if !loaded {
+        v.generation += 1
+        v.repo.ensure_loaded(core.storage, profile_id)
+    }
+}
+
+pub fn Service.revision(s: Service) -> i32 {
+    s.saved.with { mut v => v.repo.revision }
+}
+
+pub fn Service.generation(s: Service) -> u64 {
+    s.saved.with { mut v => v.generation }
+}
+
+/// Runs `change` on the loaded repository.
+pub fn Service.update(s: Service, core: nuvio.core.Core, profile_id: i32, connection_id: str, change: ServerChange)
+    needs { std.sys.Fs, std.sys.Clock } {
+    s.saved.with { mut v =>
+        load_into(mut v, core, profile_id)
+        v.repo.change(core.storage, connection_id, change)
+    }
+}
+
+/// Sign-out of the account: every saved server and token goes.
+pub fn Service.clear_local_state(s: Service, core: nuvio.core.Core) needs { std.sys.Fs, std.sys.Clock } {
+    s.saved.with { mut v =>
+        v.generation += 1
+        v.repo.clear_local_state(core.storage)
+    }
+    s.matcher.with { mut m => m.clear() }
+}
+
+pub fn Service.remove_profile(s: Service, core: nuvio.core.Core, profile_id: i32) needs { std.sys.Fs, std.sys.Clock } {
+    s.saved.with { mut v => v.repo.remove_profile(core.storage, profile_id) }
+}
+
+pub fn Service.connection(s: Service, core: nuvio.core.Core, profile_id: i32, connection_id: str) -> Option<ServerConnection>
+    needs { std.sys.Fs } {
+    s.saved.with { mut v =>
+        load_into(mut v, core, profile_id)
+        v.repo.connection(connection_id)
+    }
+}
+
+pub fn Service.enabled_connections(s: Service, core: nuvio.core.Core, profile_id: i32) -> Vec<ServerConnection>
+    needs { std.sys.Fs } {
+    s.saved.with { mut v =>
+        load_into(mut v, core, profile_id)
+        v.repo.enabled_connections()
+    }
+}
+
+pub fn source_label(connection: ServerConnection) -> str {
+    let repository = ServerRepository.new()
+    repository.source_label(connection)
+}
+
+pub fn Service.session(s: Service, core: nuvio.core.Core, profile_id: i32, connection_id: str) -> Option<ServerSession>
+    needs { std.sys.Fs } {
+    s.saved.with { mut v =>
+        load_into(mut v, core, profile_id)
+        v.repo.session(core.storage, connection_id)
+    }
+}
+
+/// Forgets a server; its session is signed out afterwards by a worker.
+pub fn Service.remove(s: Service, core: nuvio.core.Core, profile_id: i32, connection_id: str) needs { std.sys.Fs, std.sys.Clock } {
+    let session = s.session_even_disabled(core, profile_id, connection_id)
+    s.saved.with { mut v =>
+        load_into(mut v, core, profile_id)
+        v.repo.remove(core.storage, connection_id)
+    }
+    if session is .Some(signed) { s.queue(ServerJob.SignOut { session: signed.clone() }) }
+}
+
+fn Service.session_even_disabled(s: Service, core: nuvio.core.Core, profile_id: i32, connection_id: str) -> Option<ServerSession>
+    needs { std.sys.Fs } {
+    s.saved.with { mut v =>
+        load_into(mut v, core, profile_id)
+        let found: Option<ServerSession> = .None
+        if v.repo.connection(connection_id) is .Some(connection) {
+            if v.repo.token(core.storage, connection.credential_ref) is .Some(token) {
+                found = .Some(ServerSession { connection: connection.clone(), token: token.clone() })
+            }
+        }
+        found
+    }
+}
+
+// ---- asking a server ------------------------------------------------------------------------------
+
+pub fn device_of(core: nuvio.core.Core, profile_id: i32) -> Device needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    Device { client_id: nuvio.account.current_client_id(core) ?? "", profile_id }
+}
+
+/// A new token for a Silo sign-in (the only provider that renews), saved. One renewal at a time per server.
+fn Service.renewed_token(s: Service, core: nuvio.core.Core, device: Device, connection_id: str, used: str,
+    failure: Option<ServerException>) -> Option<str> needs { http.Client, std.sys.Fs, std.sys.Clock } fails { ServerException } {
+    let problem: Option<ServerException> = .None
+    let answer: Option<str> = .None
+    try {
+        let outcome = s.renewals.run_cloned(connection_id.clone(), { =>
+            let .Some(latest) = s.session(core, device.profile_id, connection_id) else { return .Ok(.None) }
+            if latest.token != used { return .Ok(.Some(latest.token.clone())) }
+            let p = silo_provider(device)
+            let made: Option<str> = .None
+            try { made = p.renew_token(latest, failure)? } catch {
+                e => { return .Err(e.failure.name()) }
+            }
+            let .Some(token) = made else { return .Ok(.None) }
+            let changes = p.renewal_changes_account(latest.token, token)
+            let saved = s.saved.with { mut v =>
+                let loaded = match v.repo.profile_id {
+                    .Some(id) => id == device.profile_id,
+                    .None => false,
+                }
+                loaded && v.repo.replace_token(core.storage, latest.connection, latest.token, token, changes)
+            }
+            if !saved { return .Ok(.None) }
+            .Ok(.Some(token.clone()))
+        })?
+        match outcome {
+            .Ok(token) => answer = token.clone(),
+            .Err(name) => {
+                let kind: ServerFailure = if name == ServerFailure.AuthRequired.name() { .AuthRequired } else { .Failed }
+                problem = .Some(ServerException.new(kind, .None))
+            },
+        }
+    } catch {
+        _ => problem = .Some(ServerException.new(.Failed, .None))
+    }
+    if problem is .Some(e) { fail e.clone() }
+    answer
+}
+
+/// Renews ahead of time when due, and once more if the server still rejects the token.
+fn Service.run_renewing(s: Service, core: nuvio.core.Core, profile_id: i32, move session: ServerSession, ask: Ask) -> Answer
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ServerException } {
+    let device = device_of(core, profile_id)
+    let silo = session.connection.provider_id == "silo"
+    let connection_id: str = session.connection.id.clone()
+    if silo && silo_provider(device).renewal_due(session) {
+        // The current token is kept when the server can't be asked right now.
+        let early: Option<str> = .None
+        try { early = s.renewed_token(core, device, connection_id, session.token, .None)? } catch {
+            e => { if e.failure == .AuthRequired { fail e } }
+        }
+        if early is .Some(token) { session.token = token.clone() }
+    }
+    let refused: Option<ServerException> = .None
+    try { return ask_provider(device, s.memory, session, ask)? } catch {
+        e => {
+            if !silo || e.failure != .AuthRequired { fail e }
+            refused = .Some(e)
+        }
+    }
+    let .Some(error) = refused else { fail ServerException.new(.Failed, .None) }
+    let .Some(token) = s.renewed_token(core, device, connection_id, session.token, .Some(error.clone()))? else { fail error.clone() }
+    session.token = token.clone()
+    ask_provider(device, s.memory, session, ask)?
+}
+
+fn scope_changed() -> ServerException {
+    ServerException.new(.Failed, .Some(SCOPE_CHANGED))
+}
+
+/// Asks a saved server. An answer that arrives after the server list changed owner is dropped.
+pub fn Service.call(s: Service, core: nuvio.core.Core, profile_id: i32, connection_id: str, ask: Ask) -> Answer
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ServerException } {
+    let connections = s.list(core, profile_id)
+    let started = s.generation()
+    let connection: Option<ServerConnection> = .None
+    for c in connections {
+        if c.id == connection_id { connection = .Some(c.clone()) }
+    }
+    let .Some(found) = connection else { fail ServerException.new(.NotFound, .None) }
+    if !found.enabled { fail ServerException.new(.Unreachable, .None) }
+    let .Some(session) = s.session(core, profile_id, connection_id) else { fail ServerException.new(.AuthRequired, .None) }
+    if !known_provider(found.provider_id) { fail ServerException.new(.Unsupported, .None) }
+    let answer = s.run_renewing(core, profile_id, session.clone(), ask)?
+    if started != s.generation() { fail scope_changed() }
+    answer
+}
+
+/// For a running playback: carries on when the server list changes and uses `started` when its connection
+/// is gone.
+pub fn Service.call_started(s: Service, core: nuvio.core.Core, profile_id: i32, started: ServerSession, ask: Ask) -> Answer
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ServerException } {
+    let session = s.session(core, profile_id, started.connection.id) ?? started.clone()
+    s.run_renewing(core, profile_id, move session, ask)?
+}
+
+pub fn Service.sign_out_now(s: Service, core: nuvio.core.Core, profile_id: i32, session: ServerSession)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    try {
+        let _ = ask_provider(device_of(core, profile_id), s.memory, session, Ask.SignOut)?
+    } catch {
+        _ => {}
+    }
+}
+
+// ---- signing a server in --------------------------------------------------------------------------
+
+/// Saves a completed sign-in: reads its libraries first, keeps the settings of the same server's old entry.
+pub fn Service.connect(s: Service, core: nuvio.core.Core, profile_id: i32, provider_id: str, sign_in: ServerSignIn)
+    -> ServerConnection needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ServerException } {
+    let connections = s.list(core, profile_id)
+    let started = s.generation()
+    let existing: Option<ServerConnection> = .None
+    for c in connections {
+        if c.provider_id == provider_id && c.remote_server_id == sign_in.server_id && c.remote_user_id == sign_in.user_id {
+            existing = .Some(c.clone())
+        }
+    }
+    let id = ""
+    let libraries: Vec<ServerLibrary> = []
+    let metadata = false
+    let watch_state = false
+    if existing is .Some(old) {
+        id = old.id.clone()
+        libraries = old.libraries.clone()
+        metadata = old.use_catalog_metadata
+        watch_state = old.import_watch_state
+    } else {
+        id = new_server_id("c")?
+    }
+    let draft = ServerConnection {
+        id: id.clone(), provider_id: provider_id.clone(), name: sign_in.server_name.clone(), address: sign_in.address.clone(),
+        remote_server_id: sign_in.server_id.clone(), remote_user_id: sign_in.user_id.clone(), user_name: sign_in.user_name.clone(),
+        credential_ref: new_server_id("k")?, libraries: libraries.clone(), enabled: true, use_catalog_metadata: metadata,
+        import_watch_state: watch_state,
+    }
+    let session = ServerSession { connection: draft.clone(), token: sign_in.token.clone() }
+    let answer = ask_provider(device_of(core, profile_id), s.memory, session, Ask.Libraries)?
+    let listed: Vec<ServerLibrary> = []
+    match move answer {
+        .Libraries { list } => listed = list.clone(),
+        _ => {},
+    }
+    // A profile switch while the server was answering: this sign-in belongs to nobody now.
+    if started != s.generation() { fail scope_changed() }
+    draft.libraries = merge_libraries(libraries, listed)
+    s.saved.with { mut v =>
+        load_into(mut v, core, profile_id)
+        v.repo.store(core.storage, draft, sign_in.token)
+        if existing is .Some(old) {
+            if old.credential_ref != draft.credential_ref {
+                delete_credential(mut v.repo, core.storage, old.credential_ref)
+            }
+        }
+    }
+    draft
+}
+
+pub fn Service.connect_with_password(s: Service, core: nuvio.core.Core, profile_id: i32, provider_id: str, address: str,
+    username: str, password: str) -> ServerConnection
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ServerException } {
+    if provider_id != "jellyfin" && provider_id != "emby" { fail ServerException.new(.Unsupported, .None) }
+    let p = media_browser_provider(device_of(core, profile_id), provider_id)
+    let signed = p.sign_in(address, username, password)?
+    s.connect(core, profile_id, provider_id, signed)?
+}
+
+pub fn Service.refresh_libraries(s: Service, core: nuvio.core.Core, profile_id: i32, connection_id: str)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ServerException } {
+    let answer = s.call(core, profile_id, connection_id, Ask.Libraries)?
+    match move answer {
+        .Libraries { list } => s.update(core, profile_id, connection_id, ServerChange.Libraries { current: list.clone() }),
+        _ => {},
+    }
+}

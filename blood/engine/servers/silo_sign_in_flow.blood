@@ -1,0 +1,551 @@
+namespace nuvio.servers
+
+// Port of silo_sign_in_flow.rs: the server's address, a code approved in the browser (here or on another
+// device) or the password, then a Silo profile. Rust's jobs are queued steps and a timed check, run by the
+// sign-in worker (server_sign_in_bridge.blood).
+
+const SILO_POLL_MIN_MS: i64 = 250
+const SILO_POLL_BACKOFF_MAX_MS: i64 = 30000
+const SILO_CODE_RENEW_FOR_MS: i64 = 1800000
+const SILO_PENDING_KEY: str = "silo.pending_sign_in"
+
+@derive(Copy, Eq, Show)
+pub enum SiloStep { Address, Finding, Code, Password, SigningIn, Profiles, Pin, Failed }
+
+@derive(Copy, Eq, Show)
+pub enum SiloCodePhase { Starting, Waiting, Expired, Denied, Unavailable }
+
+pub struct SiloState {
+    pub step: SiloStep = SiloStep.Address,
+    pub server: Option<nuvio.servers.silo.SiloServer> = .None,
+    pub code: Option<nuvio.servers.silo.SiloCode> = .None,
+    pub code_phase: SiloCodePhase = SiloCodePhase.Starting,
+    pub busy: bool = false,
+    pub error: Option<ServerFailure> = .None,
+    pub problem: Option<nuvio.servers.silo.SiloSignInProblem> = .None,
+    pub profiles: Vec<nuvio.servers.silo.SiloProfile> = [],
+    pub pin_for: Option<nuvio.servers.silo.SiloProfile> = .None,
+    pub pin_wrong: bool = false,
+}
+
+fn SiloState.set_error(mut s: SiloState, error: ServerException) {
+    s.error = .Some(error.failure)
+    s.problem = nuvio.servers.silo.sign_in_problem(error)
+}
+
+fn SiloState.clear_error(mut s: SiloState) {
+    s.error = .None
+    s.problem = .None
+}
+
+/// The wait for the code to be approved.
+pub struct SiloPoll {
+    pub next_at_ms: i64,
+    pub backoff_ms: i64,
+    pub deadline_ms: i64,
+    pub opened: bool = false,
+    pub started_at_ms: i64,
+}
+
+pub struct SiloFlow {
+    pub state: SiloState = SiloState {},
+    pub tokens: Option<nuvio.servers.silo.SiloTokens> = .None,
+    pub poll: Option<SiloPoll> = .None,
+    pub generation: u64 = 0u64,
+    /// Grows with every new code, so an older request for one is dropped.
+    pub code_generation: u64 = 0u64,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct PendingCode {
+    address: str,
+    device_code: str,
+    user_code: str,
+    link: str,
+    link_with_code: str,
+    expires_at_ms: i64,
+    @std.Json(omit_empty)
+    server_expires_at: Option<str> = .None,
+    poll_every_ms: i64,
+}
+
+fn load_code(core: nuvio.core.Core) -> Option<(str, nuvio.servers.silo.SiloCode)> needs { std.sys.Fs } {
+    let .Some(text) = read_server_value(core.storage, SILO_PENDING_KEY) else { return .None }
+    let read = try std.json.decode<PendingCode>(text)
+    match read {
+        .Ok(saved) => .Some((saved.address.clone(), nuvio.servers.silo.SiloCode {
+            device_code: saved.device_code.clone(), user_code: saved.user_code.clone(), link: saved.link.clone(),
+            link_with_code: saved.link_with_code.clone(), expires_at_ms: saved.expires_at_ms,
+            server_expires_at: saved.server_expires_at.clone(), poll_every_ms: saved.poll_every_ms })),
+        .Err(_) => .None,
+    }
+}
+
+fn save_code(core: nuvio.core.Core, address: str, code: nuvio.servers.silo.SiloCode) needs { std.sys.Fs, std.sys.Clock } {
+    let text = std.json.encode(PendingCode { address: address.clone(), device_code: code.device_code.clone(),
+        user_code: code.user_code.clone(), link: code.link.clone(), link_with_code: code.link_with_code.clone(),
+        expires_at_ms: code.expires_at_ms, server_expires_at: code.server_expires_at.clone(),
+        poll_every_ms: code.poll_every_ms })
+    let _ = try_write_server_value(core.storage, SILO_PENDING_KEY, .Some(text))
+}
+
+pub fn clear_silo_code(core: nuvio.core.Core) needs { std.sys.Fs, std.sys.Clock } {
+    let _ = try_write_server_value(core.storage, SILO_PENDING_KEY, .None)
+}
+
+fn SiloFlow.cancel_jobs(mut f: SiloFlow) {
+    f.generation += 1
+    f.code_generation += 1
+    f.poll = .None
+}
+
+/// Picks up a code that was still waiting for approval when the app was closed.
+pub fn SiloFlow.start(mut f: SiloFlow, app: nuvio.App) -> Option<SignInStep> needs { std.sys.Fs, std.sys.Clock } {
+    let now = nuvio.core.now_millis()
+    if load_code(app.core) is .Some(saved) {
+        let (address, code) = move saved
+        if code.expires_at_ms > now {
+            f.cancel_jobs()
+            f.state = SiloState { step: .Finding }
+            return .Some(SignInStep.SiloResume { generation: f.generation, address: address.clone(), code: code.clone() })
+        }
+    }
+    clear_silo_code(app.core)
+    .None
+}
+
+pub fn SiloFlow.find(mut f: SiloFlow, address: str) -> Option<SignInStep> {
+    if nuvio.content.is_blank(address) || f.state.step == .Finding { return .None }
+    f.state = SiloState { step: .Finding }
+    .Some(SignInStep.SiloFind { generation: f.generation, address: address.clone() })
+}
+
+/// An unused code is withdrawn.
+fn SiloFlow.withdraw_code(mut f: SiloFlow, app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(server) = f.state.server else { return }
+    let .Some(code) = f.state.code else { return }
+    if f.state.code_phase != .Waiting { return }
+    clear_silo_code(app.core)
+    app.servers.queue(ServerJob.SignIn { step: .SiloCancelCode { server: server.clone(), code: code.clone() } })
+    f.state.code = .None
+}
+
+/// A sign-in that was never saved is ended on the server.
+fn SiloFlow.abandon(mut f: SiloFlow, app: nuvio.App) {
+    let .Some(server) = f.state.server else { return }
+    let .Some(tokens) = f.tokens else { return }
+    app.servers.queue(ServerJob.SignIn { step: .SiloAbandon { server: server.clone(), tokens: tokens.clone() } })
+    f.tokens = .None
+}
+
+pub fn SiloFlow.close(mut f: SiloFlow, app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    f.withdraw_code(app)
+    f.cancel_jobs()
+    f.abandon(app)
+}
+
+pub fn SiloFlow.back_to_address(mut f: SiloFlow, app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    if f.state.busy { return }
+    // Or a check still running could sign in to, or bring back, the server just left.
+    f.cancel_jobs()
+    f.withdraw_code(app)
+    f.state = SiloState {}
+}
+
+/// A step that asks for a new code, withdrawing one still waiting.
+fn SiloFlow.start_code(mut f: SiloFlow) -> SignInStep needs { std.sys.Clock } {
+    let previous: Option<nuvio.servers.silo.SiloCode> = .None
+    if f.state.code is .Some(code) {
+        if f.state.code_phase == .Waiting { previous = .Some(code.clone()) }
+    }
+    f.state.code = .None
+    f.state.code_phase = .Starting
+    f.poll = .None
+    f.code_generation += 1
+    SignInStep.SiloStartCode { generation: f.generation, code_generation: f.code_generation, previous: move previous,
+        started_at_ms: nuvio.core.now_millis() }
+}
+
+pub fn SiloFlow.new_code(mut f: SiloFlow) -> Option<SignInStep> needs { std.sys.Clock } {
+    if f.state.server.is_none() { return .None }
+    f.state.step = .Code
+    f.state.clear_error()
+    .Some(f.start_code())
+}
+
+pub fn SiloFlow.use_code(mut f: SiloFlow) -> Option<SignInStep> needs { std.sys.Clock } {
+    let .Some(server) = f.state.server else { return .None }
+    if !server.code_sign_in || f.state.busy { return .None }
+    if f.state.code.is_none() || f.state.code_phase != .Waiting { return f.new_code() }
+    f.state.step = .Code
+    f.state.clear_error()
+    .None
+}
+
+pub fn SiloFlow.use_password(mut f: SiloFlow) {
+    let .Some(server) = f.state.server else { return }
+    if !server.password_sign_in { return }
+    f.state.step = .Password
+    f.state.busy = false
+    f.state.clear_error()
+}
+
+pub fn SiloFlow.sign_in_with_password(mut f: SiloFlow, username: str, password: str) -> Option<SignInStep> {
+    let .Some(server) = f.state.server else { return .None }
+    if f.state.busy || nuvio.content.is_blank(username) || password.is_empty() { return .None }
+    f.state.busy = true
+    f.state.clear_error()
+    .Some(SignInStep.SiloPassword { generation: f.generation, server: server.clone(), username: username.clone(),
+        password: password.clone() })
+}
+
+pub fn SiloFlow.pick_profile(mut f: SiloFlow, id: str) -> Option<SignInStep> {
+    let chosen: Option<nuvio.servers.silo.SiloProfile> = .None
+    for p in f.state.profiles {
+        if p.id == id && chosen.is_none() { chosen = .Some(p.clone()) }
+    }
+    let .Some(profile) = chosen else { return .None }
+    if f.state.busy { return .None }
+    if profile.has_pin {
+        f.state.step = .Pin
+        f.state.pin_for = .Some(profile.clone())
+        f.state.pin_wrong = false
+        f.state.error = .None
+        return .None
+    }
+    .Some(SignInStep.SiloFinish { generation: f.generation, profile: profile.clone(), profile_token: .None })
+}
+
+pub fn SiloFlow.back_to_profiles(mut f: SiloFlow) {
+    if f.state.busy || f.state.profiles.len() < 2 { return }
+    f.state.step = .Profiles
+    f.state.pin_for = .None
+    f.state.pin_wrong = false
+    f.state.error = .None
+}
+
+pub fn SiloFlow.submit_pin(mut f: SiloFlow, pin: str) -> Option<SignInStep> {
+    let .Some(profile) = f.state.pin_for else { return .None }
+    let trimmed = nuvio.content.uni_trim(pin)
+    if f.state.server.is_none() || f.tokens.is_none() || f.state.busy || trimmed.is_empty() { return .None }
+    f.state.busy = true
+    f.state.pin_wrong = false
+    f.state.error = .None
+    .Some(SignInStep.SiloVerifyPin { generation: f.generation, profile: profile.clone(), pin: trimmed.clone() })
+}
+
+fn SiloFlow.fail_with(mut f: SiloFlow, error: ServerException) {
+    f.state.step = .Failed
+    f.state.busy = false
+    f.state.set_error(error)
+}
+
+// ---- the worker's side ---------------------------------------------------------------------------
+
+/// Runs `change` on the flow if it is still generation `generation`.
+fn Service.with_silo(s: Service, generation: u64, change: (mut SiloFlow) -> ()) -> bool {
+    s.sign_in.with { mut st =>
+        let current = false
+        if st.silo is .Some(flow) {
+            let f = flow.clone()
+            if f.generation == generation {
+                current = true
+                change(mut f)
+                st.silo = .Some(move f)
+            }
+        }
+        current
+    }
+}
+
+fn Service.silo_flow_copy(s: Service, generation: u64) -> Option<SiloFlow> {
+    s.sign_in.with { mut st =>
+        let found: Option<SiloFlow> = .None
+        if st.silo is .Some(flow) {
+            if flow.generation == generation { found = .Some(flow.clone()) }
+        }
+        found
+    }
+}
+
+pub fn Service.silo_resume(s: Service, app: nuvio.App, device: Device, generation: u64, address: str,
+    code: nuvio.servers.silo.SiloCode) needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let p = silo_provider(device)
+    let found: Option<nuvio.servers.silo.SiloServer> = .None
+    try { found = .Some(p.find_server(address)?) } catch { _ => {} }
+    let now = nuvio.core.now_millis()
+    let current = s.with_silo(generation) { mut f =>
+        if found is .Some(server) {
+            f.state = SiloState { step: .Code, server: .Some(server.clone()), code: .Some(code.clone()), code_phase: .Waiting }
+            f.poll = .Some(SiloPoll { next_at_ms: now, backoff_ms: code.poll_every_ms, deadline_ms: code.expires_at_ms,
+                started_at_ms: now })
+        } else {
+            f.state = SiloState {}
+        }
+    }
+    if current && found.is_none() { clear_silo_code(app.core) }
+}
+
+pub fn Service.silo_find(s: Service, app: nuvio.App, device: Device, generation: u64, address: str)
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let p = silo_provider(device)
+    let found: Option<nuvio.servers.silo.SiloServer> = .None
+    let failure: Option<ServerException> = .None
+    try { found = .Some(p.find_server(address)?) } catch { e => failure = .Some(e) }
+    let now = nuvio.core.now_millis()
+    let next: Option<SignInStep> = .None
+    let _ = s.with_silo(generation) { mut f =>
+        if found is .Some(server) {
+            f.state = SiloState { step: .Code, server: .Some(server.clone()) }
+            if server.code_sign_in {
+                f.code_generation += 1
+                next = .Some(SignInStep.SiloStartCode { generation, code_generation: f.code_generation, previous: .None,
+                    started_at_ms: now })
+            } else if server.password_sign_in {
+                f.use_password()
+            } else {
+                f.state.code_phase = .Unavailable
+            }
+        } else {
+            f.state = SiloState {}
+            if failure is .Some(e) { f.state.set_error(e) }
+        }
+    }
+    if next is .Some(step) { s.queue(ServerJob.SignIn { step: step.clone() }) }
+}
+
+pub fn Service.silo_start_code(s: Service, app: nuvio.App, device: Device, generation: u64, code_generation: u64,
+    previous: Option<nuvio.servers.silo.SiloCode>, started_at_ms: i64) needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let .Some(flow) = s.silo_flow_copy(generation) else { return }
+    let .Some(server) = flow.state.server else { return }
+    if flow.code_generation != code_generation { return }
+    let p = silo_provider(device)
+    if previous is .Some(old) { p.cancel_code(server, old) }
+    let made: Option<nuvio.servers.silo.SiloCode> = .None
+    let failure: Option<ServerException> = .None
+    try { made = .Some(p.start_code(server)?) } catch { e => failure = .Some(e) }
+    let now = nuvio.core.now_millis()
+    let kept = false
+    let _ = s.with_silo(generation) { mut f =>
+        if f.code_generation == code_generation {
+            if made is .Some(code) {
+                kept = true
+                f.state.code = .Some(code.clone())
+                f.state.code_phase = .Waiting
+                f.state.clear_error()
+                f.poll = .Some(SiloPoll { next_at_ms: now, backoff_ms: code.poll_every_ms, deadline_ms: code.expires_at_ms,
+                    started_at_ms })
+            } else if failure is .Some(e) {
+                f.state.code_phase = if e.failure == .NotFound { SiloCodePhase.Unavailable } else { SiloCodePhase.Expired }
+                f.state.set_error(e)
+            }
+        }
+    }
+    if kept {
+        if made is .Some(code) { save_code(app.core, server.address, code) }
+    }
+}
+
+/// One check of a waiting code, when it is due. Codes that run out unseen are replaced for a while; one
+/// someone opened is not. Answers whether anything changed.
+pub fn Service.silo_poll(s: Service, app: nuvio.App, device: Device, now_ms: i64) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let due: Option<SiloFlow> = s.sign_in.with { mut st =>
+        let found: Option<SiloFlow> = .None
+        if st.silo is .Some(flow) {
+            if flow.poll is .Some(poll) {
+                if now_ms >= poll.next_at_ms || now_ms >= poll.deadline_ms { found = .Some(flow.clone()) }
+            }
+        }
+        found
+    }
+    let .Some(flow) = due else { return false }
+    let .Some(server) = flow.state.server else { return false }
+    let .Some(code) = flow.state.code else { return false }
+    let .Some(poll) = flow.poll else { return false }
+    let generation = flow.generation
+    let p = silo_provider(device)
+    let next = poll.clone()
+    let end: Option<nuvio.servers.silo.SiloCodeEnd> = .None
+    let approved: Option<nuvio.servers.silo.SiloTokens> = .None
+    if now_ms >= poll.deadline_ms {
+        end = .Some(.Expired)
+    } else {
+        try {
+            match p.poll_code(server, code)? {
+                .Waiting { opened, expires_at_ms, poll_after_ms } => {
+                    next.backoff_ms = code.poll_every_ms
+                    next.deadline_ms = std.num.max(next.deadline_ms, expires_at_ms)
+                    next.opened = next.opened || opened
+                    let pause = std.num.min(poll_after_ms, std.num.max(next.deadline_ms - now_ms, SILO_POLL_MIN_MS))
+                    next.next_at_ms = now_ms + pause
+                },
+                .Approved { tokens } => approved = .Some(tokens.clone()),
+                .Ended { reason } => end = .Some(reason),
+            }
+        } catch {
+            _ => {
+                next.next_at_ms = now_ms + std.num.min(next.backoff_ms, std.num.max(next.deadline_ms - now_ms, SILO_POLL_MIN_MS))
+                next.backoff_ms = std.num.min(next.backoff_ms * 2i64, SILO_POLL_BACKOFF_MAX_MS)
+            },
+        }
+    }
+    if approved is .Some(tokens) {
+        clear_silo_code(app.core)
+        let current = s.with_silo(generation) { mut f => f.poll = .None }
+        if current { s.silo_signed_in(app, device, generation, tokens.clone()) }
+        return true
+    }
+    if end is .Some(reason) {
+        clear_silo_code(app.core)
+        let renew = reason == .Expired && !poll.opened && now_ms - poll.started_at_ms < SILO_CODE_RENEW_FOR_MS
+        if renew { p.cancel_code(server, code) }
+        let step: Option<SignInStep> = .None
+        let _ = s.with_silo(generation) { mut f =>
+            f.poll = .None
+            if renew {
+                f.code_generation += 1
+                step = .Some(SignInStep.SiloStartCode { generation, code_generation: f.code_generation, previous: .None,
+                    started_at_ms: poll.started_at_ms })
+            } else {
+                f.state.code_phase = match reason {
+                    .Denied | .Canceled => SiloCodePhase.Denied,
+                    .Expired | .Used => SiloCodePhase.Expired,
+                }
+            }
+        }
+        if step is .Some(again) { s.queue(ServerJob.SignIn { step: again.clone() }) }
+        return true
+    }
+    let _ = s.with_silo(generation) { mut f => f.poll = .Some(next.clone()) }
+    false
+}
+
+/// Tokens in hand: which profiles there are, and the only one straight away.
+fn Service.silo_signed_in(s: Service, app: nuvio.App, device: Device, generation: u64, tokens: nuvio.servers.silo.SiloTokens)
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let held = s.with_silo(generation) { mut f =>
+        f.tokens = .Some(tokens.clone())
+        f.state.step = .SigningIn
+        f.state.busy = true
+        f.state.clear_error()
+    }
+    if !held { return }
+    app.bridge.emit("servers", servers_snapshot(app))
+    let .Some(flow) = s.silo_flow_copy(generation) else { return }
+    let .Some(server) = flow.state.server else { return }
+    let p = silo_provider(device)
+    let profiles: Vec<nuvio.servers.silo.SiloProfile> = []
+    let failure: Option<ServerException> = .None
+    try {
+        p.check_usable(server, tokens)?
+        profiles = p.profiles(server, tokens)?
+    } catch {
+        e => failure = .Some(e)
+    }
+    if failure.is_none() && profiles.is_empty() { failure = .Some(ServerException.new(.Failed, .None)) }
+    let next: Option<SignInStep> = .None
+    let _ = s.with_silo(generation) { mut f =>
+        if failure is .Some(e) {
+            f.abandon(app)
+            f.fail_with(e)
+        } else if profiles.len() == 1 && !profiles[0].has_pin {
+            next = .Some(SignInStep.SiloFinish { generation, profile: profiles[0].clone(), profile_token: .None })
+            f.state.profiles = profiles.clone()
+        } else if profiles.len() == 1 {
+            f.state.step = .Pin
+            f.state.busy = false
+            f.state.profiles = profiles.clone()
+            f.state.pin_for = .Some(profiles[0].clone())
+            f.state.pin_wrong = false
+        } else {
+            f.state.step = .Profiles
+            f.state.busy = false
+            f.state.profiles = profiles.clone()
+        }
+    }
+    if next is .Some(step) { s.queue(ServerJob.SignIn { step: step.clone() }) }
+}
+
+pub fn Service.silo_password(s: Service, app: nuvio.App, device: Device, generation: u64, server: nuvio.servers.silo.SiloServer,
+    username: str, password: str) needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let p = silo_provider(device)
+    let tokens: Option<nuvio.servers.silo.SiloTokens> = .None
+    let failure: Option<ServerException> = .None
+    try { tokens = .Some(p.password_sign_in(server, username, password)?) } catch { e => failure = .Some(e) }
+    let current = s.with_silo(generation) { mut f =>
+        if failure is .Some(e) {
+            f.state.busy = false
+            f.state.set_error(e)
+        } else if f.poll.is_some() {
+            // A code still being polled is no longer wanted.
+            f.poll = .None
+            f.code_generation += 1
+            f.withdraw_code(app)
+        }
+    }
+    if current {
+        if tokens is .Some(signed) { s.silo_signed_in(app, device, generation, signed.clone()) }
+    }
+}
+
+pub fn Service.silo_verify_pin(s: Service, app: nuvio.App, device: Device, generation: u64, profile: nuvio.servers.silo.SiloProfile,
+    pin: str) needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let .Some(flow) = s.silo_flow_copy(generation) else { return }
+    let .Some(server) = flow.state.server else { return }
+    let .Some(tokens) = flow.tokens else { return }
+    let p = silo_provider(device)
+    let token: Option<str> = .None
+    let failure: Option<ServerException> = .None
+    try { token = p.verify_pin(server, tokens, profile, pin)? } catch { e => failure = .Some(e) }
+    let next: Option<SignInStep> = .None
+    let _ = s.with_silo(generation) { mut f =>
+        if failure is .Some(e) {
+            f.state.busy = false
+            f.state.set_error(e)
+        } else if token is .Some(value) {
+            next = .Some(SignInStep.SiloFinish { generation, profile: profile.clone(), profile_token: .Some(value.clone()) })
+        } else {
+            f.state.busy = false
+            f.state.pin_wrong = true
+        }
+    }
+    if next is .Some(step) { s.queue(ServerJob.SignIn { step: step.clone() }) }
+}
+
+/// Saves the server for the chosen profile. Answers the server's name when connected.
+pub fn Service.silo_finish(s: Service, app: nuvio.App, profile_id: i32, generation: u64,
+    profile: nuvio.servers.silo.SiloProfile, profile_token: Option<str>) -> Option<str>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let .Some(flow) = s.silo_flow_copy(generation) else { return .None }
+    let .Some(server) = flow.state.server else { return .None }
+    let .Some(tokens) = flow.tokens else { return .None }
+    let _ = s.with_silo(generation) { mut f =>
+        f.state.step = .SigningIn
+        f.state.busy = true
+        f.state.error = .None
+    }
+    app.bridge.emit("servers", servers_snapshot(app))
+    let p = silo_provider(device_of(app.core, profile_id))
+    let connected: Option<str> = .None
+    let failure: Option<ServerException> = .None
+    try {
+        let signed = p.sign_in_with(server, tokens, profile, profile_token, flow.state.profiles.len())?
+        let connection = s.connect(app.core, profile_id, "silo", signed)?
+        connected = .Some(connection.name.clone())
+    } catch {
+        e => failure = .Some(e)
+    }
+    let _ = s.with_silo(generation) { mut f =>
+        if connected.is_some() {
+            f.tokens = .None
+        } else if failure is .Some(e) {
+            if !e.is_scope_changed() {
+                f.abandon(app)
+                f.fail_with(e)
+            }
+        }
+    }
+    connected
+}

@@ -18,6 +18,7 @@ pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     if nuvio.player_runtime.method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.streams.method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.social.party_method_options(method) is .Some(o) { return .Some(o) }
+    if nuvio.servers.method_options(method) is .Some(o) { return .Some(o) }
     .None
 }
 
@@ -38,6 +39,7 @@ pub fn dispatch(app: App, call: nuvio.bridge.Call) -> str
     if nuvio.player_runtime.method_options(call.method).is_some() { return nuvio.player_runtime.handle(app, call)? }
     if nuvio.streams.method_options(call.method).is_some() { return nuvio.streams.handle(app, call)? }
     if nuvio.social.party_method_options(call.method).is_some() { return nuvio.social.party_handle(app, call)? }
+    if nuvio.servers.method_options(call.method).is_some() { return nuvio.servers.handle(app, call)? }
     fail nuvio.bridge.BridgeError.failed("Unknown method: ${call.method}")
 }
 
@@ -84,6 +86,7 @@ pub fn snapshot(app: App, topic: str) -> Option<str>
         "debrid" => .Some(nuvio.tracking.debrid_snapshot(app)),
         "simkl" => .Some(nuvio.tracking.simkl_snapshot(app)),
         "tracking" => .Some(nuvio.tracking.tracking_snapshot(app)),
+        "servers" => .Some(nuvio.servers.servers_snapshot(app)),
         _ => .None,
     }
 }

@@ -1,0 +1,312 @@
+namespace nuvio.servers
+
+// Port of server_playback.rs: the running server plays, keyed by their link, and what is reported about them.
+// Rust runs one reporting task per play; here one worker thread sends every report in order, so a dead
+// server can hold up another's reports for the length of the HTTP timeout.
+
+const PROGRESS_INTERVAL_MS: i64 = 10000
+const PROGRESS_EVENT_BUFFER: u64 = 8
+const SEEK_THRESHOLD_MS: i64 = 5000
+
+struct ActivePlayback {
+    url: str,
+    profile_id: i32,
+    session: ServerSession,
+    playback: ServerPlaybackSession,
+    started: bool = false,
+    last_position_ms: i64 = 0i64,
+    paused: bool = false,
+    last_report_position_ms: i64 = 0i64,
+    last_report_at_ms: i64 = 0i64,
+}
+
+struct Report {
+    url: str,
+    profile_id: i32,
+    session: ServerSession,
+    playback: ServerPlaybackSession,
+    event: ServerPlaybackEvent,
+}
+
+pub struct PlaybackState {
+    active: Vec<ActivePlayback>,
+    reports: Vec<Report>,
+}
+
+pub fn PlaybackState.new() -> PlaybackState { PlaybackState { active: [], reports: [] } }
+
+/// Queues one report. Control events are never lost; a play keeps only its newest few progress reports,
+/// and none that a later control event made stale.
+fn queue_report(mut s: PlaybackState, a: ActivePlayback, kind: ServerPlaybackEventType, position_ms: i64, paused: bool) {
+    let waiting: u64 = 0
+    for r in s.reports {
+        if r.url == a.url && r.event.kind == .Progress { waiting += 1 }
+    }
+    let drop: u64 = 0
+    if kind != .Progress { drop = waiting } else if waiting >= PROGRESS_EVENT_BUFFER { drop = waiting + 1 - PROGRESS_EVENT_BUFFER }
+    let kept: Vec<Report> = []
+    for r in s.reports {
+        if drop > 0 && r.url == a.url && r.event.kind == .Progress {
+            drop -= 1
+        } else {
+            kept.push(r.clone())
+        }
+    }
+    kept.push(Report { url: a.url.clone(), profile_id: a.profile_id, session: a.session.clone(), playback: a.playback.clone(),
+        event: ServerPlaybackEvent { kind, position_ms, is_paused: paused } })
+    s.reports = move kept
+}
+
+fn send(mut s: PlaybackState, mut a: ActivePlayback, kind: ServerPlaybackEventType, position_ms: i64, paused: bool, now: i64) {
+    a.last_report_at_ms = now
+    a.last_report_position_ms = position_ms
+    queue_report(mut s, a, kind, position_ms, paused)
+}
+
+/// Removes the play at `url`.
+fn take_play(mut s: PlaybackState, url: str) -> Option<ActivePlayback> {
+    let found: Option<ActivePlayback> = .None
+    let kept: Vec<ActivePlayback> = []
+    for a in s.active {
+        if a.url == url { found = .Some(a.clone()) } else { kept.push(a.clone()) }
+    }
+    s.active = move kept
+    found
+}
+
+fn stop_play(mut s: PlaybackState, url: str, now: i64) {
+    let .Some(play) = take_play(mut s, url) else { return }
+    let last = play.clone()
+    send(mut s, mut last, .Stop, play.last_position_ms, true, now)
+}
+
+fn find_play(s: PlaybackState, url: str) -> Option<ActivePlayback> {
+    for a in s.active {
+        if a.url == url { return .Some(a.clone()) }
+    }
+    .None
+}
+
+fn install(mut s: PlaybackState, move entry: ActivePlayback) {
+    let _ = take_play(mut s, entry.url)
+    s.active.push(move entry)
+}
+
+/// The server's running play behind a link.
+pub fn Service.playback_session(s: Service, url: str) -> Option<ServerPlaybackSession> {
+    s.playback.with { mut p =>
+        let found: Option<ServerPlaybackSession> = .None
+        if find_play(p, url) is .Some(a) { found = .Some(a.playback.clone()) }
+        found
+    }
+}
+
+/// Turns a server stream into a playable one. Other streams come back unchanged.
+pub fn Service.prepare_stream(s: Service, core: nuvio.core.Core, profile_id: i32, move stream: nuvio.streams.StreamItem)
+    -> nuvio.streams.StreamItem needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ServerException } {
+    let .Some(target) = stream.server_target else { return stream }
+    let connection_id: str = target.item.connection_id.clone()
+    let request = ServerPlaybackRequest { target: target.clone(), capabilities: ServerPlayerCapabilities { allow_direct_play: true },
+        audio_stream_index: .None, subtitle_stream_index: .None }
+    let answer = s.call(core, profile_id, connection_id, Ask.Prepare { request })?
+    let .Some(session) = s.session(core, profile_id, connection_id) else { fail ServerException.new(.AuthRequired, .None) }
+    let prepared: Option<ServerPlaybackSession> = .None
+    match move answer {
+        .Playback { playback } => prepared = .Some(playback.clone()),
+        _ => {},
+    }
+    let .Some(playback) = prepared else { fail ServerException.new(.Failed, .None) }
+    let now = nuvio.core.now_millis()
+    let url: str = playback.url.clone()
+    s.playback.with { mut p =>
+        // Plays that were prepared and never started are over.
+        let orphans: Vec<str> = []
+        for a in p.active {
+            if !a.started && a.url != url { orphans.push(a.url.clone()) }
+        }
+        install(mut p, ActivePlayback { url: url.clone(), profile_id, session: session.clone(), playback: playback.clone() })
+        for orphan in orphans { stop_play(mut p, orphan, now) }
+    }
+    let shown = stream.clone()
+    shown.url = .Some(url.clone())
+    let subtitles = playback.subtitles.clone()
+    for sub in stream.external_subtitles { subtitles.push(sub.clone()) }
+    shown.external_subtitles = move subtitles
+    let proxy: Option<nuvio.streams.StreamProxyHeaders> = .None
+    if playback.headers.len() > 0 {
+        proxy = .Some(nuvio.streams.StreamProxyHeaders { request: .Some(playback.headers.clone()), response: .None })
+    }
+    shown.behavior_hints.proxy_headers = move proxy
+    shown
+}
+
+/// What the player shows now; decides what the server hears about it.
+pub fn Service.on_playback_snapshot(s: Service, url: str, position_ms: i64, is_playing: bool, is_loading: bool,
+    is_ended: bool) needs { std.sys.Clock } {
+    let now = nuvio.core.now_millis()
+    s.playback.with { mut p =>
+        if find_play(p, url) is .Some(play) {
+            let a = play.clone()
+            a.last_position_ms = position_ms
+            if is_ended {
+                install(mut p, move a)
+                stop_play(mut p, url, now)
+            } else {
+                if !a.started {
+                    if is_playing && !is_loading {
+                        a.started = true
+                        send(mut p, mut a, .Start, position_ms, false, now)
+                    }
+                } else if !is_loading {
+                    let elapsed = now - a.last_report_at_ms
+                    let advanced: i64 = if a.paused { 0i64 } else { elapsed }
+                    let drift = position_ms - (a.last_report_position_ms + advanced)
+                    if a.paused == is_playing {
+                        a.paused = !is_playing
+                        let paused = a.paused
+                        let kind: ServerPlaybackEventType = if paused { .Pause } else { .Resume }
+                        send(mut p, mut a, kind, position_ms, paused, now)
+                    } else if drift > SEEK_THRESHOLD_MS || drift < 0i64 - SEEK_THRESHOLD_MS
+                        || (is_playing && elapsed >= PROGRESS_INTERVAL_MS) {
+                        let paused = a.paused
+                        send(mut p, mut a, .Progress, position_ms, paused, now)
+                    }
+                }
+                install(mut p, move a)
+            }
+        }
+    }
+}
+
+pub fn Service.stop_playback(s: Service, url: str) needs { std.sys.Clock } {
+    let now = nuvio.core.now_millis()
+    s.playback.with { mut p => stop_play(mut p, url, now) }
+}
+
+/// Sends the oldest waiting report. False when there is none.
+pub fn Service.send_report(s: Service, app: nuvio.App) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let next: Option<Report> = s.playback.with { mut p =>
+        let taken: Option<Report> = .None
+        if p.reports.len() > 0 {
+            let rest: Vec<Report> = []
+            let n: u64 = 0
+            for r in p.reports {
+                if n == 0 { taken = .Some(r.clone()) } else { rest.push(r.clone()) }
+                n += 1
+            }
+            p.reports = move rest
+        }
+        taken
+    }
+    let .Some(report) = next else { return false }
+    let label = "${report.session.connection.provider_id} item ${report.playback.target.item.item_id}"
+    try {
+        let _ = s.call_started(app.core, report.profile_id, report.session.clone(),
+            Ask.Report { playback: report.playback.clone(), event: report.event.clone() })?
+        if report.event.kind != .Progress {
+            app.bridge.log("ServerPlayback", "Playback report ${report.event.kind} for $label sent at ${report.event.position_ms}ms")
+        }
+    } catch {
+        e => app.bridge.log("ServerPlayback", "Playback report ${report.event.kind} for $label failed: ${e.failure.name()}")
+    }
+    true
+}
+
+/// A new way to play the same item after `url` failed or for another audio track.
+fn Service.restart_playback(s: Service, core: nuvio.core.Core, url: str, current: ActivePlayback,
+    audio: Option<i32>, subtitle: Option<i32>) -> Option<ServerPlaybackSession>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let request = ServerPlaybackRequest { target: current.playback.target.clone(),
+        capabilities: ServerPlayerCapabilities { allow_direct_play: false }, audio_stream_index: audio,
+        subtitle_stream_index: subtitle }
+    let prepared: Option<ServerPlaybackSession> = .None
+    try {
+        let answer = s.call_started(core, current.profile_id, current.session.clone(), Ask.Prepare { request })?
+        match move answer {
+            .Playback { playback } => prepared = .Some(playback.clone()),
+            _ => {},
+        }
+    } catch {
+        _ => return .None
+    }
+    let .Some(playback) = prepared else { return .None }
+    let now = nuvio.core.now_millis()
+    s.playback.with { mut p =>
+        stop_play(mut p, url, now)
+        install(mut p, ActivePlayback { url: playback.url.clone(), profile_id: current.profile_id,
+            session: current.session.clone(), playback: playback.clone() })
+    }
+    .Some(playback)
+}
+
+fn Service.current_play(s: Service, url: str) -> Option<ActivePlayback> {
+    s.playback.with { mut p => find_play(p, url) }
+}
+
+/// A direct play that failed is asked for again as a server-made stream.
+pub fn Service.playback_fallback(s: Service, core: nuvio.core.Core, url: str) -> Option<ServerPlaybackSession>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let .Some(failed) = s.current_play(url) else { return .None }
+    if failed.playback.play_method != .DirectPlay { return .None }
+    s.restart_playback(core, url, failed, .None, .None)
+}
+
+pub fn Service.switch_server_audio(s: Service, core: nuvio.core.Core, url: str, audio_stream_index: i32)
+    -> Option<ServerPlaybackSession> needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let .Some(current) = s.current_play(url) else { return .None }
+    if current.playback.play_method == .DirectPlay { return .None }
+    let subtitle: Option<i32> = .None
+    for t in current.playback.burn_in_subtitles {
+        if subtitle.is_none() && t.selected { subtitle = .Some(t.index) }
+    }
+    s.restart_playback(core, url, current, .Some(audio_stream_index), subtitle)
+}
+
+/// The audio tracks only the server can switch between.
+pub fn Service.server_audio_tracks(s: Service, url: str) -> Vec<ServerTrack> {
+    let out: Vec<ServerTrack> = []
+    if s.playback_session(url) is .Some(p) {
+        if p.play_method != .DirectPlay && p.audio_tracks.len() >= 2 {
+            for t in p.audio_tracks { out.push(t.clone()) }
+        }
+    }
+    out
+}
+
+pub fn Service.burn_in_subtitles(s: Service, url: str) -> Vec<ServerTrack> {
+    let out: Vec<ServerTrack> = []
+    if s.playback_session(url) is .Some(p) {
+        if p.play_method != .DirectPlay {
+            for t in p.burn_in_subtitles { out.push(t.clone()) }
+        }
+    }
+    out
+}
+
+/// Where the server says to resume, when that is newer than what this device saved.
+pub fn Service.newer_resume_position_ms(s: Service, core: nuvio.core.Core, url: str, saved_at_epoch_ms: Option<i64>)
+    -> Option<i64> needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let .Some(current) = s.current_play(url) else { return .None }
+    let states: Vec<ServerUserState> = []
+    try {
+        let answer = s.call_started(core, current.profile_id, current.session.clone(),
+            Ask.Details { item_id: current.playback.target.item.item_id.clone() })?
+        match move answer {
+            .Details { details } => {
+                for state in details.user_states { states.push(state.clone()) }
+            },
+            _ => {},
+        }
+    } catch {
+        _ => return .None
+    }
+    if states.is_empty() { return .None }
+    let state = states[0].clone()
+    let .Some(last_played) = state.last_played_epoch_ms else { return .None }
+    if state.played || state.position_ms <= 0i64 || state.duration_ms <= 0i64 { return .None }
+    if saved_at_epoch_ms is .Some(saved) {
+        if saved >= last_played { return .None }
+    }
+    .Some(state.position_ms)
+}

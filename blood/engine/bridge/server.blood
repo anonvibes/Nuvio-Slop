@@ -537,6 +537,17 @@ pub fn listen() -> (std.os.Fd, u16) needs { std.sys.Net } fails { std.sys.IoErro
     (move listener, port)
 }
 
+/// The social and media server threads, started together: the compiler (0.0.30) refuses another `fork` in `serve`.
+fn social_and_servers(app: nuvio.App)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks,
+        http.Client, http.HostLookup, tls.Tls } {
+    scope {
+        let servers = fork { nuvio.servers.work(app) }
+        nuvio.social.run_social(app)
+        std.tasks.Task.join_ok(move servers)
+    }
+}
+
 /// Serves until "app.shutdown". `ready` runs once the server accepts calls.
 pub fn serve(app: nuvio.App, token: str, move listener: std.os.Fd)
     needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client, std.tasks.Tasks,
@@ -564,7 +575,7 @@ pub fn serve(app: nuvio.App, token: str, move listener: std.os.Fd)
             workers.push_linear(fork { nuvio.streams.fetch(app) })
         }
         workers.push_linear(fork { nuvio.streams.publish(app) })
-        workers.push_linear(fork { nuvio.social.run_social(app) })
+        workers.push_linear(fork { social_and_servers(app) })
         outcome = try {
             event_loop(app, q, token, listener, mut poll)?
             .None

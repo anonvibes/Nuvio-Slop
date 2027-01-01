@@ -1,0 +1,558 @@
+namespace nuvio.servers
+
+// Port of server_sign_in_bridge.rs: hosts the Plex and Silo sign-ins for the screens. The snapshot carries
+// only what the user sees: link codes, names and steps. Tokens, Plex PIN ids, Silo device codes and sign-in
+// page addresses stay in the engine; `openPage` opens the current page itself.
+
+const PLEX_LINK_PAGE: str = "https://plex.tv/link"
+
+/// One piece of sign-in work for the worker.
+pub enum SignInStep {
+    PlexStartPin { generation: u64, mode: PlexMode, started_at_ms: i64 },
+    PlexLinked { generation: u64, token: str },
+    PlexFinish { generation: u64, server: nuvio.servers.plex.PlexServer, user: Option<nuvio.servers.plex.PlexHomeUser>,
+        pin: Option<str> },
+    SiloResume { generation: u64, address: str, code: nuvio.servers.silo.SiloCode },
+    SiloFind { generation: u64, address: str },
+    SiloStartCode { generation: u64, code_generation: u64, previous: Option<nuvio.servers.silo.SiloCode>, started_at_ms: i64 },
+    SiloPassword { generation: u64, server: nuvio.servers.silo.SiloServer, username: str, password: str },
+    SiloVerifyPin { generation: u64, profile: nuvio.servers.silo.SiloProfile, pin: str },
+    SiloFinish { generation: u64, profile: nuvio.servers.silo.SiloProfile, profile_token: Option<str> },
+    SiloCancelCode { server: nuvio.servers.silo.SiloServer, code: nuvio.servers.silo.SiloCode },
+    SiloAbandon { server: nuvio.servers.silo.SiloServer, tokens: nuvio.servers.silo.SiloTokens },
+}
+
+pub struct SignInState {
+    pub plex: Option<PlexFlow> = .None,
+    pub silo: Option<SiloFlow> = .None,
+    /// The profile the sign-in belongs to.
+    pub profile_id: Option<i32> = .None,
+    pub connected_name: Option<str> = .None,
+    /// Grows with every start and cancel, so a finished older sign-in cannot end a newer one. The flows'
+    /// generations start from it.
+    pub session: u64 = 0u64,
+}
+
+pub fn SignInState.new() -> SignInState { SignInState {} }
+
+fn no_sign_in(message: str) -> () fails { nuvio.bridge.BridgeError } {
+    fail nuvio.bridge.BridgeError.failed(message)
+}
+
+fn active_profile(app: nuvio.App) -> i32 needs { std.sys.Fs, std.sys.Clock } { nuvio.watch.active_profile_id(app) }
+
+/// The user left the sign-in: Plex stops polling, Silo withdraws a waiting code and ends an unsaved sign-in.
+pub fn cancel_sign_in(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    let taken: Option<SiloFlow> = app.servers.sign_in.with { mut st =>
+        st.session += 1
+        st.profile_id = .None
+        st.connected_name = .None
+        st.plex = .None
+        let silo = st.silo.clone()
+        st.silo = .None
+        silo
+    }
+    if taken is .Some(flow) {
+        let f = flow.clone()
+        f.close(app)
+    }
+}
+
+fn start(app: nuvio.App, provider_id: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
+    cancel_sign_in(app)
+    if !guided_provider(provider_id) { fail nuvio.bridge.BridgeError.failed("Provider has no guided sign-in") }
+    let profile_id = active_profile(app)
+    let base = app.servers.sign_in.with { mut st =>
+        st.session += 1
+        st.profile_id = .Some(profile_id)
+        st.connected_name = .None
+        st.session * 1000000u64
+    }
+    let step: Option<SignInStep> = .None
+    if provider_id == "plex" {
+        let flow = PlexFlow { generation: base }
+        step = flow.start(app)
+        app.servers.sign_in.with { mut st => st.plex = .Some(flow.clone()) }
+    } else {
+        let flow = SiloFlow { generation: base }
+        step = flow.start(app)
+        app.servers.sign_in.with { mut st => st.silo = .Some(flow.clone()) }
+    }
+    if step is .Some(work) { app.servers.queue(ServerJob.SignIn { step: work.clone() }) }
+}
+
+fn current_flows(app: nuvio.App) -> (Option<PlexFlow>, Option<SiloFlow>) {
+    app.servers.sign_in.with { mut st => (st.plex.clone(), st.silo.clone()) }
+}
+
+fn put_plex(app: nuvio.App, flow: PlexFlow) { app.servers.sign_in.with { mut st => st.plex = .Some(flow.clone()) } }
+
+fn put_silo(app: nuvio.App, flow: SiloFlow) { app.servers.sign_in.with { mut st => st.silo = .Some(flow.clone()) } }
+
+fn plex_flow(app: nuvio.App) -> PlexFlow fails { nuvio.bridge.BridgeError } {
+    let (plex, _) = current_flows(app)
+    let .Some(flow) = plex else { fail nuvio.bridge.BridgeError.failed("No Plex sign-in") }
+    flow.clone()
+}
+
+fn silo_flow(app: nuvio.App) -> SiloFlow fails { nuvio.bridge.BridgeError } {
+    let (_, silo) = current_flows(app)
+    let .Some(flow) = silo else { fail nuvio.bridge.BridgeError.failed("No Silo sign-in") }
+    flow.clone()
+}
+
+fn required(call: nuvio.bridge.Call, key: str) -> str fails { nuvio.bridge.BridgeError } {
+    let .Some(value) = call.opt_str(key) else { fail nuvio.bridge.BridgeError.failed("$key is required") }
+    value.clone()
+}
+
+fn queue_step(app: nuvio.App, step: Option<SignInStep>) {
+    if step is .Some(work) { app.servers.queue(ServerJob.SignIn { step: work.clone() }) }
+}
+
+fn back(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
+    let (plex, silo) = current_flows(app)
+    if plex is .Some(flow) {
+        let f = flow.clone()
+        if f.back() { put_plex(app, f) } else { cancel_sign_in(app) }
+    }
+    let .Some(flow) = silo else { return }
+    let f = flow.clone()
+    if f.state.busy { return }
+    let retype = f.state.step == .Password && f.state.server is .Some(server) && server.code_sign_in
+    if f.state.step == .Address {
+        cancel_sign_in(app)
+    } else if f.state.step == .Pin && f.state.profiles.len() > 1 {
+        f.back_to_profiles()
+        put_silo(app, f)
+    } else if retype {
+        let step = f.use_code()
+        put_silo(app, f)
+        queue_step(app, step)
+    } else if f.state.step == .Profiles || f.state.step == .Pin {
+        // Signed in but no profile saved yet: closing ends that sign-in on the server.
+        start(app, "silo")?
+    } else {
+        f.back_to_address(app)
+        put_silo(app, f)
+    }
+}
+
+/// Opens the current sign-in page in the viewer's browser.
+pub fn open_sign_in_page(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock }
+    fails { nuvio.bridge.BridgeError } {
+    if kids_closed(app) {
+        fail nuvio.bridge.BridgeError.of("KIDS_BLOCKED", "Media servers are not available in kids mode.")
+    }
+    let url = sign_in_page(app)?
+    // Only the player thread holds the host.
+    app.player.send(nuvio.player_runtime.Command.Browse { url })
+}
+
+pub fn sign_in_page(app: nuvio.App) -> str fails { nuvio.bridge.BridgeError } {
+    let (plex, silo) = current_flows(app)
+    let page: Option<str> = .None
+    if plex is .Some(flow) {
+        page = flow.state.auth_page.clone()
+        if page.is_none() && flow.state.pin.is_some() { page = .Some(PLEX_LINK_PAGE) }
+    } else if silo is .Some(flow) {
+        if flow.state.code is .Some(code) { page = .Some(code.link_with_code.clone()) }
+    }
+    let .Some(url) = page else { fail nuvio.bridge.BridgeError.failed("No sign-in page") }
+    if web_url(url) is .None { fail nuvio.bridge.BridgeError.failed("Expected a web URL") }
+    url.clone()
+}
+
+/// The `servers.signIn.*` methods except `openPage`.
+pub fn sign_in_dispatch(app: nuvio.App, call: nuvio.bridge.Call)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
+    if kids_closed(app) {
+        fail nuvio.bridge.BridgeError.of("KIDS_BLOCKED", "Media servers are not available in kids mode.")
+    }
+    match call.method {
+        "servers.signIn.start" => start(app, required(call, "provider")?)?,
+        "servers.signIn.cancel" => cancel_sign_in(app),
+        "servers.signIn.acknowledge" => app.servers.sign_in.with { mut st => st.connected_name = .None },
+        "servers.signIn.plexMode" => {
+            let mode: PlexMode = if required(call, "mode")? == "LINK" { .Link } else { .Browser }
+            let f = plex_flow(app)?
+            let step = f.new_code(app, mode)
+            put_plex(app, f)
+            queue_step(app, .Some(step.clone()))
+        },
+        "servers.signIn.plexServer" => {
+            let f = plex_flow(app)?
+            let step = f.pick_server(required(call, "id")?)
+            put_plex(app, f)
+            queue_step(app, step)
+        },
+        "servers.signIn.plexUser" => {
+            let f = plex_flow(app)?
+            let step = f.pick_user(required(call, "id")?)
+            put_plex(app, f)
+            queue_step(app, step)
+        },
+        "servers.signIn.back" => back(app)?,
+        "servers.signIn.pin" => {
+            let pin = required(call, "pin")?
+            let (plex, silo) = current_flows(app)
+            if plex is .Some(flow) {
+                let f = flow.clone()
+                let step = f.submit_pin(pin)
+                put_plex(app, f)
+                queue_step(app, step)
+            } else if silo is .Some(flow) {
+                let f = flow.clone()
+                let step = f.submit_pin(pin)
+                put_silo(app, f)
+                queue_step(app, step)
+            } else {
+                no_sign_in("No sign-in in progress")?
+            }
+        },
+        "servers.signIn.siloAddress" => {
+            let f = silo_flow(app)?
+            let step = f.find(required(call, "address")?)
+            put_silo(app, f)
+            queue_step(app, step)
+        },
+        "servers.signIn.siloNewCode" => {
+            let f = silo_flow(app)?
+            let step = f.new_code()
+            put_silo(app, f)
+            queue_step(app, step)
+        },
+        "servers.signIn.siloUseCode" => {
+            let f = silo_flow(app)?
+            let step = f.use_code()
+            put_silo(app, f)
+            queue_step(app, step)
+        },
+        "servers.signIn.siloUsePassword" => {
+            let f = silo_flow(app)?
+            f.use_password()
+            put_silo(app, f)
+        },
+        "servers.signIn.siloPassword" => {
+            let f = silo_flow(app)?
+            let step = f.sign_in_with_password(required(call, "username")?, required(call, "password")?)
+            put_silo(app, f)
+            queue_step(app, step)
+        },
+        "servers.signIn.siloProfile" => {
+            let f = silo_flow(app)?
+            let step = f.pick_profile(required(call, "id")?)
+            put_silo(app, f)
+            queue_step(app, step)
+        },
+        _ => no_sign_in("Unknown sign-in method")?,
+    }
+}
+
+fn connected(app: nuvio.App, generation: u64, name: str) {
+    app.servers.sign_in.with { mut st =>
+        let mine = false
+        if st.plex is .Some(f) { mine = f.generation == generation }
+        if st.silo is .Some(f) { mine = f.generation == generation }
+        if mine {
+            st.plex = .None
+            st.silo = .None
+            st.profile_id = .None
+            st.connected_name = .Some(name.clone())
+        }
+    }
+}
+
+/// Runs one queued step, then tells the screens.
+pub fn run_sign_in_step(app: nuvio.App, step: SignInStep)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let profile_id: i32 = app.servers.sign_in.with { mut st => st.profile_id ?? 1 }
+    let device = device_of(app.core, profile_id)
+    match step {
+        .PlexStartPin { generation, mode, started_at_ms } => app.servers.plex_start_pin(app, device, generation, mode, started_at_ms),
+        .PlexLinked { generation, token } => app.servers.plex_linked(app, device, generation, token),
+        .PlexFinish { generation, server, user, pin } => {
+            if app.servers.plex_sign_in(app, profile_id, generation, server, user, pin) is .Some(name) { connected(app, generation, name) }
+        },
+        .SiloResume { generation, address, code } => app.servers.silo_resume(app, device, generation, address, code),
+        .SiloFind { generation, address } => app.servers.silo_find(app, device, generation, address),
+        .SiloStartCode { generation, code_generation, previous, started_at_ms } =>
+            app.servers.silo_start_code(app, device, generation, code_generation, previous, started_at_ms),
+        .SiloPassword { generation, server, username, password } =>
+            app.servers.silo_password(app, device, generation, server, username, password),
+        .SiloVerifyPin { generation, profile, pin } => app.servers.silo_verify_pin(app, device, generation, profile, pin),
+        .SiloFinish { generation, profile, profile_token } => {
+            if app.servers.silo_finish(app, profile_id, generation, profile, profile_token) is .Some(name) { connected(app, generation, name) }
+        },
+        .SiloCancelCode { server, code } => silo_provider(device).cancel_code(server, code),
+        .SiloAbandon { server, tokens } => silo_provider(device).abandon(server, tokens),
+    }
+    app.bridge.emit("servers", servers_snapshot(app))
+}
+
+/// Checks a waiting code when it is due.
+pub fn sign_in_tick(app: nuvio.App, now_ms: i64) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let waiting = app.servers.sign_in.with { mut st =>
+        let any = false
+        if st.plex is .Some(f) { any = f.poll.is_some() }
+        if st.silo is .Some(f) { any = f.poll.is_some() }
+        any
+    }
+    if !waiting { return false }
+    let profile_id: i32 = app.servers.sign_in.with { mut st => st.profile_id ?? 1 }
+    let device = device_of(app.core, profile_id)
+    let changed = app.servers.plex_poll(app, device, now_ms)
+    if app.servers.silo_poll(app, device, now_ms) { changed = true }
+    if changed { app.bridge.emit("servers", servers_snapshot(app)) }
+    changed
+}
+
+// ---- the snapshot ----------------------------------------------------------------------------------
+
+fn push_text(mut out: std.bytes.Bytes, key: str, value: Option<str>) {
+    std.json.push_str(mut out, key)
+    out.push_str(":")
+    match value {
+        .Some(v) => std.json.push_str(mut out, v),
+        .None => out.push_str("null"),
+    }
+}
+
+fn push_flag(mut out: std.bytes.Bytes, key: str, value: bool) {
+    std.json.push_str(mut out, key)
+    out.push_str(if value { ":true" } else { ":false" })
+}
+
+fn sign_in_failure(failure: ServerFailure) -> str {
+    let message: str = match failure {
+        .AuthRequired | .Forbidden => "Sign-in was refused. Check the account and try again.",
+        .Unreachable => "The server is unavailable.",
+        .Unsupported => "This server isn't supported.",
+        .NotFound => "The server could not be found.",
+        .Incomplete => "Still checking this server. Try again in a moment.",
+        .RemotePlaybackBlocked =>
+            "Plex only allows playback from this server away from its home network with Plex Pass or a Remote Watch Pass.",
+        .Failed => "The sign-in could not be completed. Try again.",
+    }
+    message
+}
+
+fn problem_message(problem: nuvio.servers.silo.SiloSignInProblem) -> str {
+    let message: str = match problem {
+        .NotSilo => "No Silo server answered at this address.",
+        .TemporaryPassword => "Change your temporary password in Silo's web app first, then sign in again.",
+        .PasswordSignInOff => "This server has password sign-in turned off. Use a code instead.",
+        .TooManyTries => "Too many attempts. Wait a moment and try again.",
+    }
+    message
+}
+
+// Keys in the order Rust writes them.
+fn plex_json(state: PlexState) -> str {
+    let step: str = match state.step {
+        .Code => "CODE",
+        .Servers => "SERVERS",
+        .Users => "USERS",
+        .Pin => "PIN",
+        .SigningIn => "SIGNING_IN",
+        .Failed => "FAILED",
+    }
+    let phase: str = match state.code_phase {
+        .Starting => "STARTING",
+        .Waiting => "WAITING",
+        .Expired => "EXPIRED",
+    }
+    let link = state.mode == .Link
+    let code: Option<str> = .None
+    if link && state.pin is .Some(p) { code = .Some(p.code.clone()) }
+    let account: Option<str> = state.account_name.clone()
+    let server: Option<str> = .None
+    if state.server is .Some(chosen) { server = .Some(chosen.name.clone()) }
+    let pin_for: Option<str> = .None
+    if state.pin_for is .Some(u) { pin_for = .Some(u.name.clone()) }
+    let error: Option<str> = .None
+    if state.error is .Some(f) { error = .Some(sign_in_failure(f)) }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{")
+    push_text(mut out, "provider", .Some("plex"))
+    out.push_str(",")
+    push_text(mut out, "step", .Some(step))
+    out.push_str(",")
+    push_text(mut out, "mode", .Some(if link { "LINK" } else { "BROWSER" }))
+    out.push_str(",")
+    push_text(mut out, "codePhase", .Some(phase))
+    out.push_str(",")
+    push_text(mut out, "code", code)
+    out.push_str(",")
+    push_text(mut out, "linkHost", .Some("plex.tv/link"))
+    out.push_str(",")
+    push_flag(mut out, "canOpenPage", state.auth_page.is_some() || (state.pin.is_some() && link))
+    out.push_str(",")
+    push_text(mut out, "accountName", account)
+    out.push_str(",")
+    push_flag(mut out, "serversLoading", state.servers_loading)
+    out.push_str(",\"servers\":[")
+    for i in 0..state.servers.len() {
+        if i > 0 { out.push_str(",") }
+        let reach: str = match state.servers[i].reach {
+            .Local => "LOCAL",
+            .Remote => "REMOTE",
+            .Relay => "RELAY",
+            .Offline => "OFFLINE",
+        }
+        out.push_str("{")
+        push_text(mut out, "id", .Some(state.servers[i].machine_id.clone()))
+        out.push_str(",")
+        push_text(mut out, "name", .Some(state.servers[i].name.clone()))
+        out.push_str(",")
+        push_flag(mut out, "owned", state.servers[i].owned)
+        out.push_str(",")
+        push_text(mut out, "reach", .Some(reach))
+        out.push_str(",")
+        push_flag(mut out, "selectable", state.servers[i].reach != .Offline)
+        out.push_str("}")
+    }
+    out.push_str("],")
+    push_text(mut out, "server", server)
+    out.push_str(",\"users\":[")
+    for i in 0..state.users.len() {
+        if i > 0 { out.push_str(",") }
+        out.push_str("{")
+        push_text(mut out, "id", .Some(state.users[i].id.clone()))
+        out.push_str(",")
+        push_text(mut out, "name", .Some(state.users[i].name.clone()))
+        out.push_str(",")
+        push_flag(mut out, "hasPin", state.users[i].has_pin)
+        out.push_str(",")
+        push_flag(mut out, "admin", state.users[i].admin)
+        out.push_str(",")
+        push_flag(mut out, "restricted", state.users[i].restricted)
+        out.push_str("}")
+    }
+    out.push_str("],")
+    push_text(mut out, "pinFor", pin_for)
+    out.push_str(",")
+    push_flag(mut out, "pinWrong", state.pin_wrong)
+    out.push_str(",")
+    push_flag(mut out, "busy", state.busy)
+    out.push_str(",")
+    push_text(mut out, "error", error)
+    out.push_str("}")
+    out.to_str() catch { _ => "null" }
+}
+
+/// The link without its scheme and query, as typed on another device.
+fn display_link(link: str) -> str {
+    let .Some(url) = web_url(link) else { return "" }
+    let path: str = if url.path == "/" { "" } else { url.path.clone() }
+    let host: str = url.host.clone()
+    "$host$path"
+}
+
+fn silo_json(state: SiloState) -> str {
+    let step: str = match state.step {
+        .Address => "ADDRESS",
+        .Finding => "FINDING",
+        .Code => "CODE",
+        .Password => "PASSWORD",
+        .SigningIn => "SIGNING_IN",
+        .Profiles => "PROFILES",
+        .Pin => "PIN",
+        .Failed => "FAILED",
+    }
+    let phase: str = match state.code_phase {
+        .Starting => "STARTING",
+        .Waiting => "WAITING",
+        .Expired => "EXPIRED",
+        .Denied => "DENIED",
+        .Unavailable => "UNAVAILABLE",
+    }
+    let name: Option<str> = .None
+    let password = false
+    let codes = false
+    if state.server is .Some(server) {
+        name = .Some(server.name.clone())
+        password = server.password_sign_in
+        codes = server.code_sign_in
+    }
+    let code: Option<str> = .None
+    let host: Option<str> = .None
+    if state.code is .Some(c) {
+        code = .Some(c.user_code.clone())
+        host = .Some(display_link(c.link))
+    }
+    let error: Option<str> = .None
+    if state.problem is .Some(p) {
+        error = .Some(problem_message(p))
+    } else if state.error is .Some(f) {
+        error = .Some(sign_in_failure(f))
+    }
+    let pin_for: Option<str> = .None
+    if state.pin_for is .Some(p) { pin_for = .Some(p.name.clone()) }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{")
+    push_text(mut out, "provider", .Some("silo"))
+    out.push_str(",")
+    push_text(mut out, "step", .Some(step))
+    out.push_str(",")
+    push_text(mut out, "codePhase", .Some(phase))
+    out.push_str(",")
+    push_text(mut out, "code", code)
+    out.push_str(",")
+    push_text(mut out, "linkHost", host)
+    out.push_str(",")
+    push_flag(mut out, "canOpenPage", state.code.is_some())
+    out.push_str(",")
+    push_text(mut out, "serverName", name)
+    out.push_str(",")
+    push_flag(mut out, "passwordSignIn", password)
+    out.push_str(",")
+    push_flag(mut out, "codeSignIn", codes)
+    out.push_str(",\"profiles\":[")
+    for i in 0..state.profiles.len() {
+        if i > 0 { out.push_str(",") }
+        out.push_str("{")
+        push_text(mut out, "id", .Some(state.profiles[i].id.clone()))
+        out.push_str(",")
+        push_text(mut out, "name", .Some(state.profiles[i].name.clone()))
+        out.push_str(",")
+        push_flag(mut out, "hasPin", state.profiles[i].has_pin)
+        out.push_str(",")
+        push_flag(mut out, "kids", state.profiles[i].is_child)
+        out.push_str("}")
+    }
+    out.push_str("],")
+    push_text(mut out, "pinFor", pin_for)
+    out.push_str(",")
+    push_flag(mut out, "pinWrong", state.pin_wrong)
+    out.push_str(",")
+    push_flag(mut out, "busy", state.busy)
+    out.push_str(",")
+    push_text(mut out, "error", error)
+    out.push_str("}")
+    out.to_str() catch { _ => "null" }
+}
+
+/// Sign-in state for the servers snapshot.
+pub fn sign_in_json(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
+    if kids_closed(app) { return "null" }
+    let started: Option<i32> = app.servers.sign_in.with { mut st => st.profile_id }
+    if started is .Some(id) {
+        // A sign-in finishing after a profile switch would land in the wrong profile's servers.
+        if id != active_profile(app) {
+            cancel_sign_in(app)
+            return "null"
+        }
+    }
+    let (plex, silo) = current_flows(app)
+    if plex is .Some(flow) { return plex_json(flow.state) }
+    if silo is .Some(flow) { return silo_json(flow.state) }
+    let name: Option<str> = app.servers.sign_in.with { mut st => st.connected_name.clone() }
+    let .Some(connected_to) = name else { return "null" }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{")
+    out.push_str("\"step\":\"CONNECTED\",")
+    push_text(mut out, "serverName", .Some(connected_to.clone()))
+    out.push_str("}")
+    out.to_str() catch { _ => "null" }
+}

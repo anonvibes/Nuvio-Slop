@@ -1,0 +1,68 @@
+namespace nuvio.servers
+
+// A stand-in Jellyfin: connect, the screen data and its methods, renewal and Kids.
+
+fn stand_in_jellyfin() needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.on_get("/System/Info/Public", 200u16,
+        r#"{"Id":"srv","ServerName":"Den","Version":"10.10.0","ProductName":"Jellyfin Server"}"#)
+    http.ClientStubCtrl.on_post("/Users/AuthenticateByName", 200u16,
+        r#"{"AccessToken":"secret-token","ServerId":"srv","User":{"Id":"u1","Name":"Sam"}}"#)
+    http.ClientStubCtrl.on_get("/UserViews", 200u16,
+        r#"{"Items":[{"Id":"m","Name":"Movies","CollectionType":"movies","Type":"CollectionFolder"}],"TotalRecordCount":1}"#)
+    http.ClientStubCtrl.on_post("/Sessions/Logout", 204u16, "")
+}
+
+fn call_of(method: str, params: str) -> nuvio.bridge.Call {
+    nuvio.bridge.Call { id: "1", method: method.clone(), epoch: 0u64,
+        params: std.json.decode<std.json.Value>(params) catch { _ => std.json.Value.Null } }
+}
+
+test "a server is added, changed and removed through the bridge" {
+    let config = http.ClientStubConfig.empty()
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(move config) } {
+        stand_in_jellyfin()
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        assert servers_snapshot(app) == r#"{"providers":[{"id":"jellyfin","name":"Jellyfin","guided":false},{"id":"emby","name":"Emby","guided":false},{"id":"plex","name":"Plex","guided":true},{"id":"silo","name":"Silo","guided":true}],"connections":[],"signIn":null}"#
+        let added = handle(app, call_of("servers.connect",
+            r#"{"provider":"jellyfin","address":"http://den:8096","username":"Sam","password":"pw"}"#))?
+        assert added.contains("\"provider\":\"jellyfin\",\"name\":\"Den\",\"address\":\"http://den:8096\",\"username\":\"Sam\",\"enabled\":true")
+        assert added.contains("\"libraries\":[{\"id\":\"m\",\"name\":\"Movies\",\"selected\":true}]")
+        assert !added.contains("secret-token")
+        let saved = app.servers.list(app.core, 1)
+        assert saved.len() == 1
+        let id: str = saved[0].id.clone()
+        let off = handle(app, call_of("servers.setEnabled", "{\"id\":\"$id\",\"enabled\":false}"))?
+        assert off.contains("\"enabled\":false")
+        let unpicked = handle(app, call_of("servers.setLibrary",
+            "{\"id\":\"$id\",\"libraryId\":\"m\",\"selected\":false}"))?
+        assert unpicked.contains("\"selected\":false")
+        let gone = handle(app, call_of("servers.remove", "{\"id\":\"$id\"}"))?
+        assert gone.contains("\"connections\":[]")
+        let signed_out = false
+        while app.servers.take_job() is .Some(job) {
+            if job is .SignOut { session } { signed_out = session.token == "secret-token" }
+        }
+        assert signed_out
+    }
+}
+
+test "a refused server gets the fixed message and guided providers refuse passwords" {
+    let config = http.ClientStubConfig.empty()
+        .with_default_reply(http.StubReply.Ok { status: 401u16, body: std.bytes.of_str("secret-detail") })
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(move config) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        for provider in ["jellyfin", "plex", "silo", "nope"] {
+            let message = ""
+            try {
+                let _ = handle(app, call_of("servers.connect",
+                    "{\"provider\":\"$provider\",\"address\":\"http://den\",\"username\":\"a\",\"password\":\"b\"}"))?
+            } catch {
+                e => { message = "${e.code}|${e.message}" }
+            }
+            assert message == "SERVER_OPERATION_FAILED|The server operation failed. Check the server address, connection and sign-in details."
+        }
+        assert app.servers.list(app.core, 1).len() == 0
+    }
+}

@@ -97,6 +97,7 @@ pub fn Driver.run_commands(mut d: Driver, app: nuvio.App, now_ms: i64)
                         message: "The link could not be opened." })
                 }
             },
+            .Browse { url } => { let _ = PlayerHost.open_url(url) },
             .RestoreFromPip => PlayerHost.close_picture_in_picture(),
             .Fullscreen { on } => PlayerHost.update_embedded_fullscreen(on),
         }

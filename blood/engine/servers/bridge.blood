@@ -1,0 +1,170 @@
+namespace nuvio.servers
+
+// Port of servers_bridge.rs: the `servers.*` methods and the "servers" topic. Credentials stay in the
+// engine's profile-scoped server storage, never in snapshots. Methods that wait on a server run in turn with
+// the other ordinary calls, as in Rust.
+
+const SERVERS_TOPIC: str = "servers"
+
+fn server_methods() -> Vec<str> {
+    [
+        "servers.snapshot", "servers.connect", "servers.refresh", "servers.remove", "servers.setEnabled",
+        "servers.setMetadata", "servers.setWatchState", "servers.setLibrary", "servers.signIn.start",
+        "servers.signIn.cancel", "servers.signIn.acknowledge", "servers.signIn.openPage", "servers.signIn.plexMode",
+        "servers.signIn.plexServer", "servers.signIn.plexUser", "servers.signIn.back", "servers.signIn.pin",
+        "servers.signIn.siloAddress", "servers.signIn.siloNewCode", "servers.signIn.siloUseCode",
+        "servers.signIn.siloUsePassword", "servers.signIn.siloPassword", "servers.signIn.siloProfile",
+    ]
+}
+
+pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    if server_methods().contains(method) { .Some(nuvio.bridge.MethodOptions.serial()) } else { .None }
+}
+
+/// Provider errors can include addresses or tokens. Only a fixed message leaves.
+fn operation_failed() -> nuvio.bridge.BridgeError {
+    nuvio.bridge.BridgeError.of("SERVER_OPERATION_FAILED",
+        "The server operation failed. Check the server address, connection and sign-in details.")
+}
+
+fn text_param(call: nuvio.bridge.Call, key: str) -> str fails { nuvio.bridge.BridgeError } {
+    let .Some(value) = call.opt_str(key) else { fail operation_failed() }
+    value.clone()
+}
+
+fn flag_param(call: nuvio.bridge.Call, key: str) -> bool fails { nuvio.bridge.BridgeError } {
+    let .Some(value) = call.opt_bool(key) else { fail operation_failed() }
+    value
+}
+
+fn push_field(mut out: std.bytes.Bytes, key: str, value: str) {
+    std.json.push_str(mut out, key)
+    out.push_str(":")
+    std.json.push_str(mut out, value)
+}
+
+fn push_switch(mut out: std.bytes.Bytes, key: str, value: bool) {
+    std.json.push_str(mut out, key)
+    out.push_str(if value { ":true" } else { ":false" })
+}
+
+/// The `servers` screen data.
+pub fn servers_snapshot(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
+    if kids_closed(app) { return "{\"providers\":[],\"connections\":[],\"signIn\":null}" }
+    let profile_id = nuvio.watch.active_profile_id(app)
+    let connections = app.servers.list(app.core, profile_id)
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"providers\":[")
+    let providers = registered_providers()
+    for i in 0..providers.len() {
+        if i > 0 { out.push_str(",") }
+        out.push_str("{")
+        push_field(mut out, "id", providers[i].0)
+        out.push_str(",")
+        push_field(mut out, "name", providers[i].1)
+        out.push_str(",")
+        push_switch(mut out, "guided", providers[i].2)
+        out.push_str("}")
+    }
+    out.push_str("],\"connections\":[")
+    for i in 0..connections.len() {
+        if i > 0 { out.push_str(",") }
+        out.push_str("{")
+        push_field(mut out, "id", connections[i].id)
+        out.push_str(",")
+        push_field(mut out, "provider", connections[i].provider_id)
+        out.push_str(",")
+        push_field(mut out, "name", connections[i].name)
+        out.push_str(",")
+        push_field(mut out, "address", connections[i].address)
+        out.push_str(",")
+        push_field(mut out, "username", connections[i].user_name)
+        out.push_str(",")
+        push_switch(mut out, "enabled", connections[i].enabled)
+        out.push_str(",")
+        push_switch(mut out, "useCatalogMetadata", connections[i].use_catalog_metadata)
+        out.push_str(",")
+        push_switch(mut out, "importWatchState", connections[i].import_watch_state)
+        out.push_str(",\"libraries\":[")
+        for n in 0..connections[i].libraries.len() {
+            if n > 0 { out.push_str(",") }
+            out.push_str("{")
+            push_field(mut out, "id", connections[i].libraries[n].id)
+            out.push_str(",")
+            push_field(mut out, "name", connections[i].libraries[n].name)
+            out.push_str(",")
+            push_switch(mut out, "selected", connections[i].libraries[n].selected)
+            out.push_str("}")
+        }
+        out.push_str("]}")
+    }
+    out.push_str("],\"signIn\":")
+    out.push_str(sign_in_json(app))
+    out.push_str("}")
+    out.to_str() catch { _ => "{}" }
+}
+
+/// The methods that change the saved list.
+fn server_change(app: nuvio.App, call: nuvio.bridge.Call)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { nuvio.bridge.BridgeError } {
+    if kids_closed(app) {
+        fail nuvio.bridge.BridgeError.of("KIDS_BLOCKED", "Media servers are not available in kids mode.")
+    }
+    let profile_id = nuvio.watch.active_profile_id(app)
+    match call.method {
+        "servers.snapshot" => {},
+        "servers.connect" => {
+            let provider = text_param(call, "provider")?
+            // Plex and Silo sign in through their own guided flows, never with a password here.
+            if !known_provider(provider) || guided_provider(provider) { fail operation_failed() }
+            let address = text_param(call, "address")?
+            let username = text_param(call, "username")?
+            let password = text_param(call, "password")?
+            try {
+                let _ = app.servers.connect_with_password(app.core, profile_id, provider, address, username, password)?
+            } catch {
+                _ => { fail operation_failed() }
+            }
+        },
+        "servers.refresh" => {
+            let id = text_param(call, "id")?
+            try { app.servers.refresh_libraries(app.core, profile_id, id)? } catch { _ => { fail operation_failed() } }
+        },
+        "servers.remove" => app.servers.remove(app.core, profile_id, text_param(call, "id")?),
+        "servers.setEnabled" => app.servers.update(app.core, profile_id, text_param(call, "id")?,
+            ServerChange.Enabled { enabled: flag_param(call, "enabled")? }),
+        "servers.setMetadata" => app.servers.update(app.core, profile_id, text_param(call, "id")?,
+            ServerChange.CatalogMetadata { enabled: flag_param(call, "enabled")? }),
+        "servers.setWatchState" => app.servers.update(app.core, profile_id, text_param(call, "id")?,
+            ServerChange.ImportWatchState { enabled: flag_param(call, "enabled")? }),
+        "servers.setLibrary" => app.servers.update(app.core, profile_id, text_param(call, "id")?,
+            ServerChange.LibrarySelected { library_id: text_param(call, "libraryId")?,
+                selected: flag_param(call, "selected")? }),
+        _ => { fail operation_failed() },
+    }
+}
+
+pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client }
+    fails { nuvio.bridge.BridgeError } {
+    let before = app.servers.revision()
+    try {
+        if call.method == "servers.signIn.openPage" {
+            open_sign_in_page(app)?
+        } else if call.method.starts_with("servers.signIn.") {
+            sign_in_dispatch(app, call)?
+        } else {
+            server_change(app, call)?
+        }
+    } catch {
+        // Kids refusals keep their own message; everything else gets the fixed one.
+        e => {
+            if kids_closed(app) { fail e }
+            fail operation_failed()
+        }
+    }
+    let data = servers_snapshot(app)
+    app.bridge.emit(SERVERS_TOPIC, data)
+    if app.servers.revision() != before { app.servers.queue(ServerJob.ListChanged) }
+    data
+}

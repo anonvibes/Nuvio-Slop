@@ -1,0 +1,278 @@
+namespace nuvio.servers
+
+// Port of server_catalog.rs: the servers' libraries, Home rows, pages, search and details. A Kids profile
+// gets none of it (`kids_closed`).
+
+pub const SERVER_CATALOG_PAGE_SIZE: i32 = 50
+pub const SERVER_SEARCH_LIMIT: i32 = 30
+
+const HOME_KEY_PREFIX: str = "server:"
+const RESUME_ID: str = "resume"
+const SEARCH_PREFIX: str = "search."
+const RESUME_ROW: str = "Continue watching"
+
+/// Media servers are closed to a Kids profile.
+pub fn kids_closed(app: nuvio.App) -> bool { nuvio.account.kids_profile(app).is_some() }
+
+pub struct ServerLibraryRef {
+    pub connection: ServerConnection,
+    pub library: ServerLibrary,
+}
+
+pub fn ServerLibraryRef.title(r: ServerLibraryRef) -> str { "${r.connection.name} · ${r.library.name}" }
+
+pub fn ServerLibraryRef.target(r: ServerLibraryRef) -> nuvio.home.CatalogTarget {
+    nuvio.home.CatalogTarget.Server { connection_id: r.connection.id.clone(), library_id: .Some(r.library.id.clone()),
+        content_type: r.library.kind.content_type().clone(), collection_id: .None }
+}
+
+pub struct ServerSearchRef {
+    pub connection: ServerConnection,
+    pub kind: ServerMediaKind,
+}
+
+/// A server title as a catalogue card: the id an installed add-on can describe, when metadata is wanted.
+pub fn catalog_preview(title: ServerTitle, manifests: [nuvio.content.AddonManifest]) -> nuvio.home.MetaPreview {
+    let preview = title.preview.clone()
+    if preview.type_ == ServerMediaKind.Collection.content_type() { return preview }
+    let ids = catalog_ids(title.external_ids)
+    let chosen: Option<str> = .None
+    for i in 0..manifests.len() {
+        for id in ids {
+            if chosen.is_none() && manifests[i].supports_resource("meta", preview.type_, id) { chosen = .Some(id.clone()) }
+        }
+    }
+    if chosen.is_none() {
+        for id in ids {
+            if chosen.is_none() && id.starts_with("tmdb:") { chosen = .Some(id.clone()) }
+        }
+    }
+    if chosen is .Some(id) { preview.id = id.clone() }
+    preview
+}
+
+fn meta_manifests(app: nuvio.App) -> Vec<nuvio.content.AddonManifest> {
+    let state = app.content.addons.ui_state()
+    let out: Vec<nuvio.content.AddonManifest> = []
+    for addon in nuvio.content.enabled_addons(state.addons.view_of()) {
+        if addon.manifest is .Some(m) { out.push(m.clone()) }
+    }
+    out
+}
+
+fn present(app: nuvio.App, connection: ServerConnection, titles: Vec<ServerTitle>) -> Vec<nuvio.home.MetaPreview> {
+    let out: Vec<nuvio.home.MetaPreview> = []
+    if !connection.use_catalog_metadata {
+        for t in titles { out.push(t.preview.clone()) }
+        return out
+    }
+    let manifests = meta_manifests(app)
+    for i in 0..titles.len() { out.push(catalog_preview(titles[i], manifests.view_of())) }
+    out
+}
+
+pub fn server_libraries(app: nuvio.App, profile_id: i32) -> Vec<ServerLibraryRef> needs { std.sys.Fs } {
+    let out: Vec<ServerLibraryRef> = []
+    if kids_closed(app) { return out }
+    for connection in app.servers.enabled_connections(app.core, profile_id) {
+        for library in connection.selected_libraries_all() {
+            out.push(ServerLibraryRef { connection: connection.clone(), library: library.clone() })
+        }
+    }
+    out
+}
+
+pub fn server_title_libraries(app: nuvio.App, profile_id: i32) -> Vec<ServerLibraryRef> needs { std.sys.Fs } {
+    let out: Vec<ServerLibraryRef> = []
+    for r in server_libraries(app, profile_id) {
+        if r.library.kind != .Collection { out.push(r.clone()) }
+    }
+    out
+}
+
+pub fn server_search_targets(app: nuvio.App, profile_id: i32) -> Vec<ServerSearchRef> needs { std.sys.Fs } {
+    let out: Vec<ServerSearchRef> = []
+    if kids_closed(app) { return out }
+    let kinds: Vec<ServerMediaKind> = [.Movie, .Series]
+    for connection in app.servers.enabled_connections(app.core, profile_id) {
+        if !known_provider(connection.provider_id) { continue }
+        for kind in kinds {
+            if !connection.selected_libraries(kind).is_empty() {
+                out.push(ServerSearchRef { connection: connection.clone(), kind })
+            }
+        }
+    }
+    out
+}
+
+fn home_key(connection_id: str, library_id: str) -> str { "$HOME_KEY_PREFIX$connection_id:$library_id" }
+
+pub fn is_server_home_key(key: str) -> bool { key.starts_with(HOME_KEY_PREFIX) }
+
+/// Kotlin list toString: "[a, b]".
+fn listed(values: Vec<str>) -> str {
+    let joined = std.text.join(values.clone(), ", ")
+    "[$joined]"
+}
+
+fn meta_signature(app: nuvio.App, connection: ServerConnection) -> str {
+    if !connection.use_catalog_metadata { return "" }
+    let parts: Vec<str> = []
+    for manifest in meta_manifests(app) {
+        let resources = ""
+        for r in manifest.resources {
+            if r.name == "meta" {
+                resources.push(listed(r.types))
+                resources.push(listed(r.id_prefixes))
+            }
+        }
+        parts.push("${manifest.id}$resources")
+    }
+    std.text.join(parts, ",")
+}
+
+/// The Home rows the servers offer: "Continue watching" per server, then every switched-on library.
+pub fn server_home_definitions(app: nuvio.App, profile_id: i32) -> Vec<nuvio.home.HomeCatalogDefinition> needs { std.sys.Fs } {
+    let out: Vec<nuvio.home.HomeCatalogDefinition> = []
+    if kids_closed(app) { return out }
+    for connection in app.servers.enabled_connections(app.core, profile_id) {
+        if connection.selected_libraries_all().is_empty() || !known_provider(connection.provider_id) { continue }
+        let title = "${connection.name} · $RESUME_ROW"
+        let signature = meta_signature(app, connection)
+        out.push(nuvio.home.HomeCatalogDefinition {
+            key: home_key(connection.id, RESUME_ID),
+            default_title: title.clone(),
+            catalog_name: title.clone(),
+            addon_name: source_label(connection),
+            manifest_url: "",
+            type_: ServerMediaKind.Movie.content_type().clone(),
+            catalog_id: RESUME_ID.clone(),
+            supports_pagination: false,
+            descriptor_signature: "${connection.address}|${connection.name}|resume|$signature",
+            server_connection_id: .Some(connection.id.clone()),
+        })
+    }
+    for r in server_libraries(app, profile_id) {
+        let signature = meta_signature(app, r.connection)
+        out.push(nuvio.home.HomeCatalogDefinition {
+            key: home_key(r.connection.id, r.library.id),
+            default_title: r.title(),
+            catalog_name: r.title(),
+            addon_name: source_label(r.connection),
+            manifest_url: "",
+            type_: r.library.kind.content_type().clone(),
+            catalog_id: r.library.id.clone(),
+            supports_pagination: true,
+            descriptor_signature: "${r.connection.address}|${r.connection.name}|${r.library.name}|$signature",
+            server_connection_id: .Some(r.connection.id.clone()),
+        })
+    }
+    out
+}
+
+fn not_found() -> ServerException { ServerException.new(.NotFound, .None) }
+
+fn page_of(app: nuvio.App, connection: ServerConnection, skip: i32, limit: i32, page: ServerPage<ServerTitle>)
+    -> nuvio.home.CatalogPage {
+    let size = page.items.len().to_i32()
+    let loaded = skip + size
+    let more = match page.total_count {
+        .Some(total) => loaded < total,
+        .None => size >= limit,
+    }
+    let next_skip: Option<i32> = .None
+    if size > 0 && more { next_skip = .Some(loaded) }
+    nuvio.home.CatalogPage { items: present(app, connection, page.items.clone()), raw_item_count: size, next_skip }
+}
+
+/// One page of a server row or library.
+pub fn Service.catalog_page(s: Service, app: nuvio.App, profile_id: i32, target: nuvio.home.CatalogTarget, skip: i32,
+    limit: i32) -> nuvio.home.CatalogPage needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ServerException } {
+    let connection_id = ""
+    let library_id: Option<str> = .None
+    let collection_id: Option<str> = .None
+    match target {
+        .Server { connection_id: c, library_id: l, content_type: _, collection_id: k } => {
+            connection_id = c.clone()
+            library_id = l.clone()
+            collection_id = k.clone()
+        },
+        _ => { fail not_found() },
+    }
+    if kids_closed(app) { fail not_found() }
+    let .Some(connection) = s.connection(app.core, profile_id, connection_id) else { fail not_found() }
+    if collection_id is .Some(id) {
+        let answer = s.call(app.core, profile_id, connection_id, Ask.CollectionPage { collection_id: id.clone(), start: skip, limit })?
+        match move answer {
+            .Page { page } => return page_of(app, connection, skip, limit, page),
+            _ => { fail not_found() },
+        }
+    }
+    if library_id == .Some(RESUME_ID.clone()) {
+        let titles: Vec<ServerTitle> = []
+        if skip <= 0 {
+            let answer = s.call(app.core, profile_id, connection_id, Ask.Resume { limit })?
+            match move answer {
+                .Titles { list } => titles = list.clone(),
+                _ => {},
+            }
+        }
+        let items = present(app, connection, titles)
+        let count = items.len().to_i32()
+        return nuvio.home.CatalogPage { items: move items, raw_item_count: count, next_skip: .None }
+    }
+    let library: Option<ServerLibrary> = .None
+    for l in connection.libraries {
+        if library_id == .Some(l.id.clone()) { library = .Some(l.clone()) }
+    }
+    let .Some(chosen) = library else { fail not_found() }
+    let answer = s.call(app.core, profile_id, connection_id, Ask.LibraryPage { library: chosen.clone(), start: skip, limit })?
+    match move answer {
+        .Page { page } => page_of(app, connection, skip, limit, page),
+        _ => { fail not_found() },
+    }
+}
+
+pub fn Service.search_server(s: Service, app: nuvio.App, profile_id: i32, target: ServerSearchRef, query: str)
+    -> Vec<nuvio.home.MetaPreview> needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ServerException } {
+    if kids_closed(app) { fail not_found() }
+    let libraries = target.connection.selected_libraries(target.kind)
+    let answer = s.call(app.core, profile_id, target.connection.id,
+        Ask.Search { kind: target.kind, libraries: libraries.clone(), query: query.clone(), limit: SERVER_SEARCH_LIMIT })?
+    match move answer {
+        .Titles { list } => present(app, target.connection, list.clone()),
+        _ => { fail not_found() },
+    }
+}
+
+pub fn Service.search_section(s: Service, app: nuvio.App, profile_id: i32, target: ServerSearchRef, query: str)
+    -> nuvio.home.HomeCatalogSection needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ServerException } {
+    let items = s.search_server(app, profile_id, target, query)?
+    let label = source_label(target.connection)
+    let kind_label: str = if target.kind == .Series { "Series" } else { "Movies" }
+    let count = items.len().to_i32()
+    let key = home_key(target.connection.id, "$SEARCH_PREFIX${target.kind.content_type()}")
+    let lowered = std.text.lower(query)
+    nuvio.home.HomeCatalogSection {
+        key: "$key:$lowered",
+        title: "${target.connection.name} · $kind_label",
+        subtitle: label.clone(),
+        addon_name: label.clone(),
+        target: nuvio.home.CatalogTarget.Server { connection_id: target.connection.id.clone(), library_id: .None,
+            content_type: target.kind.content_type().clone(), collection_id: .None },
+        items: move items,
+        // HomeCatalogSection defaults: availableItemCount = items.size, hasMore = false.
+        available_item_count: count,
+        has_more: false,
+    }
+}
+
+pub fn Service.item_details(s: Service, app: nuvio.App, profile_id: i32, reference: ServerItemRef) -> ServerItemDetails
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ServerException } {
+    if kids_closed(app) { fail not_found() }
+    let answer = s.call(app.core, profile_id, reference.connection_id, Ask.Details { item_id: reference.item_id.clone() })?
+    match move answer {
+        .Details { details } => details.clone(),
+        _ => { fail not_found() },
+    }
+}

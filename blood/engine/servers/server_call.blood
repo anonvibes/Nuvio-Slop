@@ -1,0 +1,206 @@
+namespace nuvio.servers
+
+// Port of server_provider.rs's registry: Blood has no trait objects, so a request is an `Ask` and the
+// provider is chosen by the connection's provider id. The same providers as Rust, in the same order.
+
+const EFFECTIVE_PLATFORM: str = "Windows"
+
+/// (id, display name, signs in through a guided flow).
+pub fn registered_providers() -> Vec<(str, str, bool)> {
+    [("jellyfin", "Jellyfin", false), ("emby", "Emby", false), ("plex", "Plex", true), ("silo", "Silo", true)]
+}
+
+pub fn known_provider(id: str) -> bool { id == "plex" || id == "silo" || id == "jellyfin" || id == "emby" }
+
+pub fn guided_provider(id: str) -> bool { id == "plex" || id == "silo" }
+
+/// One request to a server.
+pub enum Ask {
+    Libraries,
+    LibraryPage { library: ServerLibrary, start: i32, limit: i32 },
+    CollectionPage { collection_id: str, start: i32, limit: i32 },
+    Search { kind: ServerMediaKind, libraries: Vec<ServerLibrary>, query: str, limit: i32 },
+    Resume { limit: i32 },
+    Details { item_id: str },
+    Candidates { item_id: str },
+    FindEpisode { series_id: str, season: i32, episode: i32 },
+    LookupTitle { library: ServerLibrary, query: ServerTitleQuery },
+    IdIndex { library: ServerLibrary, start: i32 },
+    SetPlayed { item_id: str, played: bool },
+    Prepare { request: ServerPlaybackRequest },
+    Report { playback: ServerPlaybackSession, event: ServerPlaybackEvent },
+    SiloArtwork { content_id: str },
+    SignOut,
+}
+
+pub enum Answer {
+    Libraries { list: Vec<ServerLibrary> },
+    Page { page: ServerPage<ServerTitle> },
+    Titles { list: Vec<ServerTitle> },
+    Details { details: ServerItemDetails },
+    Candidates { list: Vec<ServerCandidate> },
+    Episode { found: Option<ServerEpisode> },
+    Lookup { found: Option<Vec<ServerIndexEntry>> },
+    Index { page: ServerPage<ServerIndexEntry> },
+    Playback { playback: ServerPlaybackSession },
+    Artwork { links: Vec<(nuvio.servers.silo.SiloArtworkKind, str)> },
+    Done,
+}
+
+/// What a provider needs to know about this installation.
+pub struct Device {
+    pub client_id: str,
+    pub profile_id: i32,
+}
+
+/// What the providers have learnt while running (Rust keeps it inside each provider).
+pub struct ProviderMemory {
+    pub plex: std.sync.Mutex<nuvio.servers.plex.PlexMemory>,
+    pub silo: std.sync.Mutex<nuvio.servers.silo.SiloMemory>,
+    pub media_browser: std.sync.Mutex<nuvio.servers.mediabrowser.MediaBrowserMemory>,
+}
+
+pub fn ProviderMemory.new() -> ProviderMemory {
+    ProviderMemory { plex: std.sync.Mutex.new(nuvio.servers.plex.PlexMemory.new()),
+        silo: std.sync.Mutex.new(nuvio.servers.silo.SiloMemory.new()),
+        media_browser: std.sync.Mutex.new(nuvio.servers.mediabrowser.MediaBrowserMemory.new()) }
+}
+
+pub fn ProviderMemory.close(move m: ProviderMemory) {
+    let ProviderMemory { plex, silo, media_browser } = move m
+    let _ = std.sync.Mutex.into_inner(move plex)
+    let _ = std.sync.Mutex.into_inner(move silo)
+    let _ = std.sync.Mutex.into_inner(move media_browser)
+}
+
+pub fn plex_provider(device: Device) -> nuvio.servers.plex.PlexProvider {
+    nuvio.servers.plex.PlexProvider { account: nuvio.servers.plex.PlexAccountClient.new(
+        nuvio.servers.plex.PlexClient { client_id: device.client_id.clone(), version: nuvio.core.VERSION_NAME }) }
+}
+
+pub fn silo_provider(device: Device) -> nuvio.servers.silo.SiloProvider {
+    nuvio.servers.silo.SiloProvider { client: nuvio.servers.silo.SiloClient {
+        device_id: device.client_id.clone(), app_version: nuvio.core.VERSION_NAME } }
+}
+
+pub fn media_browser_provider(device: Device, provider_id: str) -> nuvio.servers.mediabrowser.MediaBrowserProvider {
+    let flavor: nuvio.servers.mediabrowser.MediaBrowserFlavor = if provider_id == "emby" { .Emby } else { .Jellyfin }
+    nuvio.servers.mediabrowser.MediaBrowserProvider { flavor,
+        device_id: profile_scoped_device_id(device.client_id, device.profile_id), platform: EFFECTIVE_PLATFORM,
+        version: nuvio.core.VERSION_NAME }
+}
+
+fn unsupported_answer() -> Answer fails { ServerException } {
+    fail ServerException.new(.Unsupported, .None)
+}
+
+fn ask_plex(device: Device, memory: ProviderMemory, session: ServerSession, ask: Ask) -> Answer
+    needs { http.Client, std.sys.Clock, std.sys.Random } fails { ServerException } {
+    let p = plex_provider(device)
+    match ask {
+        .Libraries => .Libraries { list: p.libraries(session)? },
+        .LibraryPage { library, start, limit } => .Page { page: p.library_page(session, library, start, limit)? },
+        .Search { kind, libraries, query, limit } =>
+            .Titles { list: p.search(session, kind, libraries.clone(), query, limit)? },
+        .Resume { limit } => .Titles { list: p.resume_items(session, limit)? },
+        .Details { item_id } => .Details { details: memory.plex.with { mut m => p.details(mut m, session, item_id)? } },
+        .Candidates { item_id } => .Candidates { list: memory.plex.with { mut m => p.candidates(mut m, session, item_id)? } },
+        .FindEpisode { series_id, season, episode } =>
+            .Episode { found: memory.plex.with { mut m => p.find_episode(mut m, session, series_id, season, episode)? } },
+        .LookupTitle { library, query } => .Lookup { found: p.lookup_title(session, library, query)? },
+        .IdIndex { library, start } => .Index { page: p.external_id_index(session, library, start, INDEX_PAGE_SIZE)? },
+        .SetPlayed { item_id, played } => {
+            memory.plex.with { mut m => p.set_played(mut m, session, item_id, played)? }
+            .Done
+        },
+        .Prepare { request } =>
+            .Playback { playback: memory.plex.with { mut m => p.prepare_playback(mut m, session, request)? } },
+        .Report { playback, event } => {
+            memory.plex.with { mut m => p.report(mut m, session, playback, event)? }
+            .Done
+        },
+        .SignOut => .Done,
+        .CollectionPage { .. } | .SiloArtwork { .. } => unsupported_answer()?,
+    }
+}
+
+fn ask_silo(device: Device, memory: ProviderMemory, session: ServerSession, ask: Ask) -> Answer
+    needs { http.Client, std.sys.Clock, std.sys.Random } fails { ServerException } {
+    let p = silo_provider(device)
+    match ask {
+        .Libraries => .Libraries { list: p.libraries(session)? },
+        .LibraryPage { library, start, limit } =>
+            .Page { page: memory.silo.with { mut m => p.library_page(mut m, session, library, start, limit)? } },
+        .Search { kind, libraries, query, limit } =>
+            .Titles { list: p.search(session, kind, libraries.clone(), query, limit)? },
+        .Resume { limit } => .Titles { list: p.resume_items(session, limit)? },
+        .Details { item_id } => .Details { details: p.details(session, item_id)? },
+        .Candidates { item_id } => .Candidates { list: p.candidates(session, item_id)? },
+        .FindEpisode { series_id, season, episode } =>
+            .Episode { found: p.find_episode(session, series_id, season, episode)? },
+        .LookupTitle { library, query } => .Lookup { found: p.lookup_title(session, library, query)? },
+        .IdIndex { library, start } => .Index { page: memory.silo.with { mut m =>
+            p.external_id_index(mut m, session, library, start, INDEX_PAGE_SIZE)? } },
+        .SetPlayed { item_id, played } => {
+            p.set_played(session, item_id, played)?
+            .Done
+        },
+        .Prepare { request } =>
+            .Playback { playback: memory.silo.with { mut m => p.prepare_playback(mut m, session, request)? } },
+        .Report { playback, event } => {
+            memory.silo.with { mut m => p.report(mut m, session, playback, event)? }
+            .Done
+        },
+        .SiloArtwork { content_id } => .Artwork { links: p.fresh_artwork(session, content_id)? },
+        .SignOut => {
+            p.sign_out(session)
+            .Done
+        },
+        .CollectionPage { .. } => unsupported_answer()?,
+    }
+}
+
+fn ask_media_browser(device: Device, memory: ProviderMemory, session: ServerSession, ask: Ask) -> Answer
+    needs { http.Client, std.sys.Clock } fails { ServerException } {
+    let p = media_browser_provider(device, session.connection.provider_id)
+    match ask {
+        .Libraries => .Libraries { list: p.libraries(session)? },
+        .LibraryPage { library, start, limit } => .Page { page: memory.media_browser.with { mut m =>
+            p.library_page(mut m, session, library, start, limit)? } },
+        .CollectionPage { collection_id, start, limit } =>
+            .Page { page: p.collection_page(session, collection_id, start, limit)? },
+        .Search { kind, libraries, query, limit } => .Titles { list: memory.media_browser.with { mut m =>
+            p.search(mut m, session, kind, libraries.clone(), query, limit)? } },
+        .Resume { limit } => .Titles { list: p.resume_items(session, limit)? },
+        .Details { item_id } => .Details { details: p.details(session, item_id)? },
+        .Candidates { item_id } => .Candidates { list: p.candidates(session, item_id)? },
+        .FindEpisode { series_id, season, episode } =>
+            .Episode { found: p.find_episode(session, series_id, season, episode)? },
+        .LookupTitle { library, query } => .Lookup { found: p.lookup_title(session, library, query)? },
+        .IdIndex { library, start } => .Index { page: p.external_id_index(session, library, start, INDEX_PAGE_SIZE)? },
+        .SetPlayed { item_id, played } => {
+            p.set_played(session, item_id, played)?
+            .Done
+        },
+        .Prepare { request } => .Playback { playback: p.prepare_playback(session, request)? },
+        .Report { playback, event } => {
+            p.report(session, playback, event)?
+            .Done
+        },
+        .SignOut => {
+            p.sign_out(session)?
+            .Done
+        },
+        .SiloArtwork { .. } => unsupported_answer()?,
+    }
+}
+
+pub fn ask_provider(device: Device, memory: ProviderMemory, session: ServerSession, ask: Ask) -> Answer
+    needs { http.Client, std.sys.Clock, std.sys.Random } fails { ServerException } {
+    match session.connection.provider_id {
+        "plex" => ask_plex(device, memory, session, ask)?,
+        "silo" => ask_silo(device, memory, session, ask)?,
+        "jellyfin" | "emby" => ask_media_browser(device, memory, session, ask)?,
+        _ => unsupported_answer()?,
+    }
+}

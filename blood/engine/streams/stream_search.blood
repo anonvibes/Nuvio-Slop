@@ -91,20 +91,17 @@ struct Listed {
 pub struct Service {
     priv search: std.sync.Mutex<Search>,
     priv listed: std.sync.Mutex<Listed>,
-    pub servers: nuvio.servers.ServerStreams,
     pub preparer: nuvio.debrid.DirectDebridStreamPreparer,
 }
 
 pub fn Service.new() -> Service {
-    Service { search: std.sync.Mutex.new(Search {}), listed: std.sync.Mutex.new(Listed {}),
-        servers: nuvio.servers.ServerStreams.new(), preparer: nuvio.debrid.DirectDebridStreamPreparer.new() }
+    Service { search: std.sync.Mutex.new(Search {}), listed: std.sync.Mutex.new(Listed {}), preparer: nuvio.debrid.DirectDebridStreamPreparer.new() }
 }
 
 pub fn Service.close(move s: Service) {
-    let Service { search, listed, servers, preparer } = move s
+    let Service { search, listed, preparer } = move s
     let _ = std.sync.Mutex.into_inner(move search)
     let _ = std.sync.Mutex.into_inner(move listed)
-    nuvio.servers.ServerStreams.close(move servers)
     nuvio.debrid.DirectDebridStreamPreparer.close(move preparer)
 }
 
@@ -376,8 +373,7 @@ pub fn start_search(app: nuvio.App, move request: LoadRequest) needs { std.sys.F
         base.groups = apply_stream_badges(one, rules)
     } else {
         let native = nuvio.servers.is_server_video(video_id)
-        let sources = nuvio.servers.server_stream_sources(app.core, profile_id, kind, video_id, season, episode,
-            known_parent(app, kind, video_id))
+        let sources = nuvio.servers.server_stream_sources(app, profile_id, kind, video_id, season, episode, true)
         let preferred: Vec<str> = []
         for i in 0..sources.len() {
             if sources[i].preferred { preferred.push(sources[i].addon_id.clone()) }
@@ -511,11 +507,6 @@ pub fn start_search(app: nuvio.App, move request: LoadRequest) needs { std.sys.F
             s = move replacement
         }
     }
-}
-
-/// What is already known about the parent of a video id (for searching media servers by name).
-fn known_parent(app: nuvio.App, kind: str, video_id: str) -> Option<nuvio.content.MetaDetails> {
-    app.content.details.peek(kind, nuvio.servers.parent_id_of(video_id))
 }
 
 // ---- the fetch threads -------------------------------------------------------------------------
@@ -702,7 +693,7 @@ pub fn run_one_source(app: nuvio.App) -> bool
             if apply_group(app, generation, move shown, nuvio.core.now_millis()) { prepare_debrid(app, generation) }
         },
         .Server { source } => {
-            let group = app.streams.servers.load(app, context.profile_id, source)
+            let group = app.servers.stream_group(app, context.profile_id, source)
             let shown = present_stream_group(group, context.rules, context.debrid, context.content_title)
             if apply_group(app, generation, move shown, nuvio.core.now_millis()) { prepare_debrid(app, generation) }
         },

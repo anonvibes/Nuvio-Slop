@@ -1,0 +1,230 @@
+namespace nuvio.servers
+
+// Port of server_watched.rs and server_user_state_projection.rs: watched state written to the servers, and
+// what a server says about a title taken over onto this device.
+
+const WATCHED_FAILED: str = "Could not update watched state on the server."
+
+pub fn is_server_item(item: nuvio.watch.WatchedItem) -> bool { ServerItemRef.is_server_id(.Some(item.id.clone())) }
+
+fn watched_ref(item: nuvio.watch.WatchedItem) -> Option<ServerItemRef> {
+    if item.episode.is_some() { return ServerItemRef.parse(item.video_id) }
+    if item.type_ == ServerMediaKind.Movie.content_type() { return ServerItemRef.parse(.Some(item.id.clone())) }
+    .None
+}
+
+pub struct WatchedTarget {
+    pub reference: ServerItemRef,
+    pub item: nuvio.watch.WatchedItem,
+}
+
+/// The server items among `items`: movies and episodes, never a whole series, each once.
+pub fn watched_targets(items: [nuvio.watch.WatchedItem]) -> Vec<WatchedTarget> {
+    let seen: Set<str> = []
+    let out: Vec<WatchedTarget> = []
+    for i in 0..items.len() {
+        if watched_ref(items[i]) is .Some(reference) {
+            if seen.insert(reference.encode()) {
+                out.push(WatchedTarget { reference: reference.clone(), item: items[i].clone() })
+            }
+        }
+    }
+    out
+}
+
+fn item_label(item: nuvio.watch.WatchedItem) -> str {
+    let id: str = item.video_id.clone() ?? item.id.clone()
+    "${item.type_} $id"
+}
+
+fn Service.set_played_on(s: Service, app: nuvio.App, profile_id: i32, reference: ServerItemRef, played: bool) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    try {
+        let _ = s.call(app.core, profile_id, reference.connection_id,
+            Ask.SetPlayed { item_id: reference.item_id.clone(), played })?
+        true
+    } catch {
+        e => {
+            app.bridge.log("ServerWatched", "Setting played=$played on item ${reference.item_id} failed: ${e.failure.name()}")
+            false
+        }
+    }
+}
+
+/// Writes the targets; after a failure the rest are not tried. Answers the items that were not written.
+pub fn Service.write_watched(s: Service, app: nuvio.App, profile_id: i32, targets: [WatchedTarget], played: bool)
+    -> Vec<nuvio.watch.WatchedItem> needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let failed: Vec<nuvio.watch.WatchedItem> = []
+    for i in 0..targets.len() {
+        if !failed.is_empty() || !s.set_played_on(app, profile_id, targets[i].reference, played) {
+            failed.push(targets[i].item.clone())
+        }
+    }
+    failed
+}
+
+/// Server items' own watched state: written to their server, undone here when the server refuses.
+pub fn Service.apply_watched(s: Service, app: nuvio.App, profile_id: i32, items: Vec<nuvio.watch.WatchedItem>, played: bool)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if kids_closed(app) { return }
+    let targets = watched_targets(items.view_of())
+    let count = targets.len()
+    let failed = s.write_watched(app, profile_id, targets.view_of(), played)
+    if failed.is_empty() {
+        if count > 0 { app.bridge.log("ServerWatched", "Marked $count server items played=$played") }
+        return
+    }
+    app.bridge.log("ServerWatched", "Could not mark ${failed.len()} of $count server items played=$played")
+    app.bridge.log("ServerWatched", WATCHED_FAILED)
+    if played {
+        // The series rows those episodes completed go too.
+        let undo = failed.clone()
+        for item in items {
+            if item.episode.is_none() {
+                let series = false
+                for f in failed {
+                    if f.episode.is_some() && f.id == item.id { series = true }
+                }
+                if series { undo.push(item.clone()) }
+            }
+        }
+        let _ = app.watch.watched.unmark_local(app.core, profile_id, undo.view_of(), false)
+    } else {
+        let _ = app.watch.watched.mark_local(app.core, profile_id, failed.view_of(), true)
+    }
+    let seen: Set<str> = []
+    for item in failed {
+        if ServerItemRef.parse(.Some(item.id.clone())) is .Some(reference) {
+            if seen.insert(reference.encode()) {
+                try {
+                    let details = s.item_details(app, profile_id, reference)?
+                    s.project_user_state(app, profile_id, details)
+                } catch {
+                    e => app.bridge.log("ServerWatched", "Refreshing after a failed write failed: ${e.failure.name()}")
+                }
+            }
+        }
+    }
+    nuvio.watch.emit_watched(app)
+}
+
+/// Catalogue titles marked here, mirrored onto the servers that use catalogue metadata.
+pub fn Service.mirror_watched(s: Service, app: nuvio.App, profile_id: i32, items: Vec<nuvio.watch.WatchedItem>, played: bool)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if kids_closed(app) { return }
+    let connections: Vec<ServerConnection> = []
+    for c in s.enabled_connections(app.core, profile_id) {
+        if c.use_catalog_metadata { connections.push(c.clone()) }
+    }
+    if connections.is_empty() { return }
+    let lookup_failures: u64 = 0
+    let seen: Set<str> = []
+    let found: Vec<WatchedTarget> = []
+    for item in items {
+        if is_server_item(item) { continue }
+        let video_id: str = item.video_id.clone() ?? item.id.clone()
+        let .Some(request) = s.match_request_for(app, item.type_, video_id, item.season, item.episode) else { continue }
+        for connection in connections {
+            if !supports_matching(connection, request.kind) { continue }
+            try {
+                let references = s.match_items(app, profile_id, connection, request, false)?
+                if references.is_empty() {
+                    app.bridge.log("ServerWatched", "No ${connection.provider_id} match for ${item_label(item)}")
+                }
+                for reference in references {
+                    if seen.insert(reference.encode()) {
+                        found.push(WatchedTarget { reference: reference.clone(), item: item.clone() })
+                    }
+                }
+            } catch {
+                _ => {
+                    lookup_failures += 1
+                    app.bridge.log("ServerWatched", "Looking up ${item_label(item)} on ${connection.provider_id} failed")
+                }
+            }
+        }
+    }
+    if lookup_failures > 0 {
+        app.bridge.log("ServerWatched", "Skipped mirroring played=$played after $lookup_failures failed lookups")
+        app.bridge.log("ServerWatched", WATCHED_FAILED)
+        return
+    }
+    let failed = s.write_watched(app, profile_id, found.view_of(), played)
+    if !failed.is_empty() {
+        app.bridge.log("ServerWatched", "Could not mirror played=$played to ${failed.len()} of ${found.len()} server items")
+        app.bridge.log("ServerWatched", WATCHED_FAILED)
+        return
+    }
+    app.bridge.log("ServerWatched", "Mirrored played=$played to ${found.len()} server items")
+}
+
+/// For whoever marks or unmarks titles: the server side follows on a worker thread.
+pub fn watched_changed(app: nuvio.App, items: [nuvio.watch.WatchedItem], played: bool) {
+    let servers: Vec<nuvio.watch.WatchedItem> = []
+    let others: Vec<nuvio.watch.WatchedItem> = []
+    for i in 0..items.len() {
+        if is_server_item(items[i]) { servers.push(items[i].clone()) } else { others.push(items[i].clone()) }
+    }
+    if !servers.is_empty() { app.servers.queue(ServerJob.Apply { items: move servers, played }) }
+    if !others.is_empty() { app.servers.queue(ServerJob.Mirror { items: move others, played }) }
+}
+
+// ---- what the server says, taken over ------------------------------------------------------------
+
+fn state_item(meta: nuvio.content.MetaDetails, state: ServerUserState, is_series: bool) -> nuvio.watch.WatchedItem {
+    let season: Option<i32> = .None
+    let episode: Option<i32> = .None
+    let video_id: Option<str> = .None
+    if is_series {
+        season = state.season
+        episode = state.episode
+        video_id = .Some(state.video_id.clone())
+    }
+    nuvio.watch.WatchedItem { id: meta.id.clone(), type_: meta.type_.clone(), name: meta.name.clone(),
+        poster: meta.poster.clone(), season, episode, video_id, marked_at_epoch_ms: state.last_played_epoch_ms ?? 0i64 }
+}
+
+/// Resume points and watched marks of a server title, when its server is set to share them.
+pub fn Service.project_user_state(s: Service, app: nuvio.App, profile_id: i32, details: ServerItemDetails)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let meta = details.meta.clone()
+    let .Some(reference) = ServerItemRef.parse(.Some(meta.id.clone())) else { return }
+    let .Some(connection) = s.connection(app.core, profile_id, reference.connection_id) else { return }
+    if !connection.import_watch_state { return }
+    let label = source_label(connection)
+    let is_series = meta.type_ == ServerMediaKind.Series.content_type()
+    let entries: Vec<nuvio.watch.WatchProgressEntry> = []
+    for state in details.user_states {
+        if state.played || state.position_ms <= 0i64 || state.duration_ms <= 0i64 { continue }
+        let .Some(last_played) = state.last_played_epoch_ms else { continue }
+        let season: Option<i32> = .None
+        let episode: Option<i32> = .None
+        let title: Option<str> = .None
+        if is_series {
+            season = state.season
+            episode = state.episode
+            title = state.title.clone()
+        }
+        entries.push(nuvio.watch.WatchProgressEntry {
+            content_type: meta.type_.clone(), parent_meta_id: meta.id.clone(), parent_meta_type: meta.type_.clone(),
+            video_id: state.video_id.clone(), title: meta.name.clone(), logo: meta.logo.clone(), poster: meta.poster.clone(),
+            background: meta.background.clone(), season_number: season, episode_number: episode, episode_title: move title,
+            last_position_ms: state.position_ms, duration_ms: state.duration_ms, last_updated_epoch_ms: last_played,
+            provider_name: .Some(label.clone()), provider_addon_id: .Some("$SERVER_GROUP_PREFIX${connection.id}"),
+        })
+    }
+    if !entries.is_empty() { app.watch.progress.apply_external(app.core, profile_id, entries.view_of()) }
+    app.watch.watched.ensure_loaded(app.core, profile_id)
+    let mark: Vec<nuvio.watch.WatchedItem> = []
+    let unmark: Vec<nuvio.watch.WatchedItem> = []
+    for state in details.user_states {
+        if is_series && (state.season.is_none() || state.episode.is_none()) { continue }
+        let season: Option<i32> = if is_series { state.season } else { .None }
+        let episode: Option<i32> = if is_series { state.episode } else { .None }
+        let held = app.watch.watched.is_watched(meta.id, meta.type_, season, episode)
+        if state.played && !held { mark.push(state_item(meta, state, is_series)) }
+        if !state.played && held { unmark.push(state_item(meta, state, is_series)) }
+    }
+    if !mark.is_empty() { let _ = app.watch.watched.mark_local(app.core, profile_id, mark.view_of(), true) }
+    if !unmark.is_empty() { let _ = app.watch.watched.unmark_local(app.core, profile_id, unmark.view_of(), false) }
+}

@@ -1,0 +1,42 @@
+namespace nuvio.servers
+
+// The two server threads. One runs queued work and watches sign-in codes; the other only sends playback
+// reports, so a slow server never holds them back.
+
+fn run_server_job(app: nuvio.App, job: ServerJob)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    match job {
+        .Mirror { items, played } => {
+            if !kids_closed(app) { app.servers.mirror_watched(app, nuvio.watch.active_profile_id(app), items.clone(), played) }
+        },
+        .Apply { items, played } => {
+            if !kids_closed(app) { app.servers.apply_watched(app, nuvio.watch.active_profile_id(app), items.clone(), played) }
+        },
+        .SignOut { session } => app.servers.sign_out_now(app.core, nuvio.watch.active_profile_id(app), session.clone()),
+        .ListChanged => {
+            app.home.home.refresh(app, true, { => app.bridge.emit("home", nuvio.home.home_json(app)) })
+        },
+        .SignIn { step } => run_sign_in_step(app, step.clone()),
+    }
+}
+
+pub fn work(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
+    scope {
+        let reports = fork { report(app) }
+        while !app.bridge.shutdown_requested() {
+            if app.servers.take_job() is .Some(job) {
+                run_server_job(app, job)
+            } else {
+                let _ = sign_in_tick(app, nuvio.core.now_millis())
+                std.time.sleep(std.time.millis(250))
+            }
+        }
+        std.tasks.Task.join_ok(move reports)
+    }
+}
+
+fn report(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    while !app.bridge.shutdown_requested() {
+        if !app.servers.send_report(app) { std.time.sleep(std.time.millis(250)) }
+    }
+}

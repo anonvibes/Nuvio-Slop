@@ -1,0 +1,442 @@
+namespace nuvio.servers
+
+// Port of plex_sign_in_flow.rs: approval on plex.tv (in the browser, or with a code on another device), then
+// one of the account's servers, then a Plex Home user when there are several. Rust's jobs and sleeps are
+// here queued steps and a timed check, both run by the sign-in worker (server_sign_in_bridge.blood).
+
+const POLL_MS: i64 = 2000
+const POLL_BACKOFF_MAX_MS: i64 = 15000
+const CODE_RENEW_FOR_MS: i64 = 600000
+const PLEX_PENDING_KEY: str = "plex.pending_sign_in"
+
+@derive(Copy, Eq, Show)
+pub enum PlexStep { Code, Servers, Users, Pin, SigningIn, Failed }
+
+@derive(Copy, Eq, Show)
+pub enum PlexMode { Browser, Link }
+
+@derive(Copy, Eq, Show)
+pub enum PlexCodePhase { Starting, Waiting, Expired }
+
+pub struct PlexState {
+    pub step: PlexStep = PlexStep.Code,
+    pub mode: PlexMode = PlexMode.Browser,
+    pub code_phase: PlexCodePhase = PlexCodePhase.Starting,
+    pub pin: Option<nuvio.servers.plex.PlexPin> = .None,
+    pub auth_page: Option<str> = .None,
+    pub account_name: Option<str> = .None,
+    pub servers: Vec<nuvio.servers.plex.PlexServer> = [],
+    pub servers_loading: bool = false,
+    pub server: Option<nuvio.servers.plex.PlexServer> = .None,
+    pub users: Vec<nuvio.servers.plex.PlexHomeUser> = [],
+    pub pin_for: Option<nuvio.servers.plex.PlexHomeUser> = .None,
+    pub pin_wrong: bool = false,
+    pub busy: bool = false,
+    pub error: Option<ServerFailure> = .None,
+}
+
+/// The wait for the code to be approved.
+pub struct PlexPoll {
+    pub mode: PlexMode,
+    pub started_at_ms: i64,
+    pub next_at_ms: i64,
+    pub wait_ms: i64 = 2000i64,
+}
+
+pub struct PlexFlow {
+    pub state: PlexState = PlexState {},
+    pub owner: Option<nuvio.servers.plex.PlexAccount> = .None,
+    pub poll: Option<PlexPoll> = .None,
+    /// Grows when the work in progress is abandoned, so its late answers change nothing.
+    pub generation: u64 = 0u64,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct SavedPin {
+    id: i64,
+    code: str,
+    expires_at_ms: i64,
+}
+
+fn load_pin(core: nuvio.core.Core) -> Option<nuvio.servers.plex.PlexPin> needs { std.sys.Fs } {
+    let .Some(text) = read_server_value(core.storage, PLEX_PENDING_KEY) else { return .None }
+    let read = try std.json.decode<SavedPin>(text)
+    match read {
+        .Ok(saved) => .Some(nuvio.servers.plex.PlexPin { id: saved.id, code: saved.code.clone(), expires_at_ms: saved.expires_at_ms }),
+        .Err(_) => .None,
+    }
+}
+
+fn save_pin(core: nuvio.core.Core, pin: nuvio.servers.plex.PlexPin) needs { std.sys.Fs, std.sys.Clock } {
+    let text = std.json.encode(SavedPin { id: pin.id, code: pin.code.clone(), expires_at_ms: pin.expires_at_ms })
+    let _ = try_write_server_value(core.storage, PLEX_PENDING_KEY, .Some(text))
+}
+
+pub fn clear_plex_pin(core: nuvio.core.Core) needs { std.sys.Fs, std.sys.Clock } {
+    let _ = try_write_server_value(core.storage, PLEX_PENDING_KEY, .None)
+}
+
+/// Stops what is running; the caller sets the new state.
+fn PlexFlow.cancel_job(mut f: PlexFlow) {
+    f.generation += 1
+    f.poll = .None
+}
+
+/// Picks up a browser sign-in that was still waiting when the app was closed, or starts a new one.
+pub fn PlexFlow.start(mut f: PlexFlow, app: nuvio.App) -> Option<SignInStep> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let now = nuvio.core.now_millis()
+    if load_pin(app.core) is .Some(saved) {
+        if saved.expires_at_ms > now {
+            f.cancel_job()
+            f.owner = .None
+            let account = plex_provider(device_of(app.core, 1)).account
+            f.state = PlexState { code_phase: .Waiting, pin: .Some(saved.clone()), auth_page: .Some(account.auth_page(saved)) }
+            f.poll = .Some(PlexPoll { mode: .Browser, started_at_ms: now, next_at_ms: now + POLL_MS })
+            return .None
+        }
+    }
+    .Some(f.new_code(app, .Browser))
+}
+
+pub fn PlexFlow.new_code(mut f: PlexFlow, app: nuvio.App, mode: PlexMode) -> SignInStep needs { std.sys.Fs, std.sys.Clock } {
+    f.cancel_job()
+    f.owner = .None
+    clear_plex_pin(app.core)
+    f.state = PlexState { mode }
+    SignInStep.PlexStartPin { generation: f.generation, mode, started_at_ms: nuvio.core.now_millis() }
+}
+
+fn PlexFlow.fail_with(mut f: PlexFlow, failure: ServerFailure) {
+    f.poll = .None
+    f.state.step = .Failed
+    f.state.busy = false
+    f.state.servers_loading = false
+    f.state.error = .Some(failure)
+}
+
+/// Asks plex.tv for a code and starts waiting for it.
+pub fn Service.plex_start_pin(s: Service, app: nuvio.App, device: Device, generation: u64, mode: PlexMode, started_at_ms: i64)
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let account = plex_provider(device).account
+    let pin: Option<nuvio.servers.plex.PlexPin> = .None
+    let failure: Option<ServerFailure> = .None
+    try { pin = .Some(account.start_pin(mode == .Browser)?) } catch { e => failure = .Some(e.failure) }
+    if pin is .Some(made) {
+        if mode == .Browser { save_pin(app.core, made) }
+    }
+    let now = nuvio.core.now_millis()
+    s.sign_in.with { mut st =>
+        if st.plex is .Some(flow) {
+            let f = flow.clone()
+            if f.generation == generation {
+                if pin is .Some(made) {
+                    f.state.pin = .Some(made.clone())
+                    f.state.auth_page = if mode == .Browser { .Some(account.auth_page(made)) } else { .None }
+                    f.state.code_phase = .Waiting
+                    f.state.error = .None
+                    f.poll = .Some(PlexPoll { mode, started_at_ms, next_at_ms: now + POLL_MS })
+                } else if failure is .Some(why) {
+                    f.fail_with(why)
+                }
+                st.plex = .Some(move f)
+            }
+        }
+    }
+}
+
+/// One check of a waiting code, when it is due. Answers whether anything changed.
+pub fn Service.plex_poll(s: Service, app: nuvio.App, device: Device, now_ms: i64) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let due: Option<(u64, nuvio.servers.plex.PlexPin, PlexPoll)> = s.sign_in.with { mut st =>
+        let found: Option<(u64, nuvio.servers.plex.PlexPin, PlexPoll)> = .None
+        if st.plex is .Some(flow) {
+            if flow.poll is .Some(poll) && flow.state.pin is .Some(pin) {
+                if now_ms >= poll.next_at_ms || now_ms >= pin.expires_at_ms {
+                    found = .Some((flow.generation, pin.clone(), poll.clone()))
+                }
+            }
+        }
+        found
+    }
+    let .Some(taken) = due else { return false }
+    let (generation, pin, poll) = move taken
+    let account = plex_provider(device).account
+    let token: Option<str> = .None
+    let over = now_ms >= pin.expires_at_ms
+    let wait = POLL_MS
+    if !over {
+        try {
+            match account.check_pin(pin)? {
+                .Linked { account_token } => token = .Some(account_token.clone()),
+                .Expired => over = true,
+                .Waiting => {},
+            }
+        } catch {
+            // A failed check is retried, more slowly, until the code runs out.
+            _ => wait = std.num.min(poll.wait_ms * 2i64, POLL_BACKOFF_MAX_MS)
+        }
+    }
+    if token.is_some() || over { clear_plex_pin(app.core) }
+    let renew: Option<SignInStep> = s.sign_in.with { mut st =>
+        let next: Option<SignInStep> = .None
+        if st.plex is .Some(flow) {
+            let f = flow.clone()
+            if f.generation == generation {
+                if token is .Some(value) {
+                    f.poll = .None
+                    f.state.step = .Servers
+                    f.state.servers_loading = true
+                    next = .Some(SignInStep.PlexLinked { generation, token: value.clone() })
+                } else if over {
+                    f.poll = .None
+                    if now_ms - poll.started_at_ms < CODE_RENEW_FOR_MS {
+                        next = .Some(SignInStep.PlexStartPin { generation, mode: poll.mode, started_at_ms: poll.started_at_ms })
+                    } else {
+                        f.state.code_phase = .Expired
+                    }
+                } else {
+                    f.poll = .Some(PlexPoll { mode: poll.mode, started_at_ms: poll.started_at_ms, next_at_ms: now_ms + wait,
+                        wait_ms: wait })
+                }
+                st.plex = .Some(move f)
+            }
+        }
+        next
+    }
+    if renew is .Some(step) { s.queue(ServerJob.SignIn { step: step.clone() }) }
+    token.is_some() || over
+}
+
+fn reach_rank(r: nuvio.servers.plex.PlexReach) -> u64 {
+    match r {
+        .Local => 0u64,
+        .Remote => 1u64,
+        .Relay => 2u64,
+        .Offline => 3u64,
+    }
+}
+
+/// Reachable first (home network, internet, relay), the account's own before shared, then by name.
+fn server_order(server: nuvio.servers.plex.PlexServer) -> str {
+    let shared: u64 = if server.owned { 0u64 } else { 1u64 }
+    "${reach_rank(server.reach)}$shared${std.text.lower(server.name)}"
+}
+
+fn ordered_servers(servers: Vec<nuvio.servers.plex.PlexServer>) -> Vec<nuvio.servers.plex.PlexServer> {
+    let out: Vec<nuvio.servers.plex.PlexServer> = []
+    for server in servers {
+        let key = server_order(server)
+        let next: Vec<nuvio.servers.plex.PlexServer> = []
+        let placed = false
+        for other in out {
+            if !placed && key < server_order(other) {
+                next.push(server.clone())
+                placed = true
+            }
+            next.push(other.clone())
+        }
+        if !placed { next.push(server.clone()) }
+        out = move next
+    }
+    out
+}
+
+/// Loads the account's users and servers; picks the only reachable server straight away.
+pub fn Service.plex_linked(s: Service, app: nuvio.App, device: Device, generation: u64, token: str)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let provider = plex_provider(device)
+    let owner: Option<nuvio.servers.plex.PlexAccount> = .None
+    let users: Vec<nuvio.servers.plex.PlexHomeUser> = []
+    let reached: Vec<nuvio.servers.plex.PlexServer> = []
+    let failure: Option<ServerFailure> = .None
+    try {
+        let signed = provider.account.account(token)?
+        owner = .Some(signed.clone())
+        users = provider.account.home_users(signed)?
+        for server in provider.account.servers(token)? {
+            reached.push(provider.reach(server))
+        }
+    } catch {
+        e => failure = .Some(e.failure)
+    }
+    let ordered = ordered_servers(reached)
+    let only: Option<str> = .None
+    if ordered.len() == 1 && ordered[0].reach != .Offline { only = .Some(ordered[0].machine_id.clone()) }
+    let pick = s.sign_in.with { mut st =>
+        let pick: Option<str> = .None
+        if st.plex is .Some(flow) {
+            let f = flow.clone()
+            if f.generation == generation {
+                if failure is .Some(why) {
+                    f.fail_with(why)
+                } else {
+                    f.owner = owner.clone()
+                    if owner is .Some(o) { f.state.account_name = .Some(o.name.clone()) }
+                    f.state.users = users.clone()
+                    f.state.servers = ordered.clone()
+                    f.state.servers_loading = false
+                    pick = only.clone()
+                }
+                st.plex = .Some(move f)
+            }
+        }
+        pick
+    }
+    if pick is .Some(id) {
+        let next = s.sign_in.with { mut st =>
+            let step: Option<SignInStep> = .None
+            if st.plex is .Some(flow) {
+                let f = flow.clone()
+                step = f.pick_server(id)
+                st.plex = .Some(move f)
+            }
+            step
+        }
+        if next is .Some(step) { s.queue(ServerJob.SignIn { step: step.clone() }) }
+    }
+}
+
+fn PlexFlow.finish(mut f: PlexFlow, server: nuvio.servers.plex.PlexServer, move user: Option<nuvio.servers.plex.PlexHomeUser>,
+    move pin: Option<str>) -> Option<SignInStep> {
+    if f.owner.is_none() { return .None }
+    f.state.busy = true
+    f.state.pin_wrong = false
+    f.state.error = .None
+    f.generation += 1
+    f.poll = .None
+    .Some(SignInStep.PlexFinish { generation: f.generation, server: server.clone(), user: move user, pin: move pin })
+}
+
+fn PlexFlow.ask_pin(mut f: PlexFlow, user: nuvio.servers.plex.PlexHomeUser) {
+    f.state.step = .Pin
+    f.state.pin_for = .Some(user.clone())
+    f.state.pin_wrong = false
+}
+
+/// Shows the next step for the server with `machine_id`; a step when nothing is left to ask.
+pub fn PlexFlow.pick_server(mut f: PlexFlow, machine_id: str) -> Option<SignInStep> {
+    let chosen: Option<nuvio.servers.plex.PlexServer> = .None
+    for server in f.state.servers {
+        if server.machine_id == machine_id && chosen.is_none() { chosen = .Some(server.clone()) }
+    }
+    let .Some(server) = chosen else { return .None }
+    if f.state.busy || server.reach == .Offline { return .None }
+    f.state.server = .Some(server.clone())
+    f.state.error = .None
+    if f.state.users.is_empty() { return f.finish(server, .None, .None) }
+    if f.state.users.len() == 1 {
+        let user = f.state.users[0].clone()
+        if !user.has_pin { return f.finish(server, .Some(move user), .None) }
+        f.ask_pin(user)
+        return .None
+    }
+    f.state.step = .Users
+    .None
+}
+
+pub fn PlexFlow.pick_user(mut f: PlexFlow, id: str) -> Option<SignInStep> {
+    let chosen: Option<nuvio.servers.plex.PlexHomeUser> = .None
+    for user in f.state.users {
+        if user.id == id && chosen.is_none() { chosen = .Some(user.clone()) }
+    }
+    let .Some(user) = chosen else { return .None }
+    let .Some(server) = f.state.server else { return .None }
+    if f.state.busy { return .None }
+    if user.has_pin {
+        f.ask_pin(user)
+        f.state.error = .None
+        return .None
+    }
+    f.finish(server.clone(), .Some(user.clone()), .None)
+}
+
+pub fn PlexFlow.submit_pin(mut f: PlexFlow, pin: str) -> Option<SignInStep> {
+    let .Some(server) = f.state.server else { return .None }
+    let .Some(user) = f.state.pin_for else { return .None }
+    let trimmed = nuvio.content.uni_trim(pin)
+    if f.state.busy || trimmed.is_empty() { return .None }
+    f.finish(server.clone(), .Some(user.clone()), .Some(trimmed.clone()))
+}
+
+/// One step back; false when there is nothing to go back to and the sheet should close.
+pub fn PlexFlow.back(mut f: PlexFlow) -> bool {
+    if f.state.busy { return true }
+    let previous: PlexStep = match f.state.step {
+        .Pin => if f.state.users.len() > 1 { PlexStep.Users } else { PlexStep.Servers },
+        .Users => .Servers,
+        _ => { return false },
+    }
+    f.state.step = previous
+    f.state.pin_for = .None
+    f.state.pin_wrong = false
+    f.state.error = .None
+    true
+}
+
+/// Switches to the chosen user and saves the server. Answers the server's name when connected.
+pub fn Service.plex_sign_in(s: Service, app: nuvio.App, profile_id: i32, generation: u64, server: nuvio.servers.plex.PlexServer,
+    user: Option<nuvio.servers.plex.PlexHomeUser>, pin: Option<str>) -> Option<str>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let held: Option<(nuvio.servers.plex.PlexAccount, PlexStep)> = s.sign_in.with { mut st =>
+        let found: Option<(nuvio.servers.plex.PlexAccount, PlexStep)> = .None
+        if st.plex is .Some(flow) {
+            if flow.generation == generation && flow.owner is .Some(owner) {
+                found = .Some((owner.clone(), flow.state.step))
+            }
+        }
+        found
+    }
+    let .Some(taken) = held else { return .None }
+    let (owner, step) = move taken
+    let device = device_of(app.core, profile_id)
+    let provider = plex_provider(device)
+    let connected: Option<str> = .None
+    let wrong_pin = false
+    let failure: Option<ServerException> = .None
+    try {
+        let switched: Option<nuvio.servers.plex.PlexAccount> = .None
+        if user is .Some(chosen) {
+            switched = provider.account.switch_user(owner, chosen, pin)?
+        } else {
+            switched = .Some(owner.clone())
+        }
+        if switched is .Some(account) {
+            s.sign_in.with { mut st =>
+                if st.plex is .Some(flow) {
+                    let f = flow.clone()
+                    if f.generation == generation {
+                        f.state.step = .SigningIn
+                        st.plex = .Some(move f)
+                    }
+                }
+            }
+            app.bridge.emit("servers", servers_snapshot(app))
+            let for_user = provider.server_for(account, owner, server)?
+            let signed = provider.sign_in_checked(for_user, account)?
+            let connection = s.connect(app.core, profile_id, "plex", signed)?
+            connected = .Some(connection.name.clone())
+        } else {
+            wrong_pin = true
+        }
+    } catch {
+        e => failure = .Some(e)
+    }
+    s.sign_in.with { mut st =>
+        if st.plex is .Some(flow) {
+            let f = flow.clone()
+            if f.generation == generation {
+                if wrong_pin {
+                    f.state.busy = false
+                    f.state.pin_wrong = true
+                } else if failure is .Some(e) {
+                    f.state.step = step
+                    f.state.busy = false
+                    f.state.error = if e.is_scope_changed() { .None } else { .Some(e.failure) }
+                }
+                st.plex = .Some(move f)
+            }
+        }
+    }
+    connected
+}

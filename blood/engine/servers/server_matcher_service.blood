@@ -1,0 +1,290 @@
+namespace nuvio.servers
+
+// Port of the ServerMatcher half of server_matcher.rs: finding a catalogue title on a server. Rust runs
+// lookups and indexing as tasks with time limits (an answer that takes too long is INCOMPLETE and carries on
+// in the background); here the caller waits for the server.
+
+struct CachedIndex {
+    at_ms: i64,
+    revision: i32,
+    entries: Vec<ServerIndexEntry>,
+}
+
+struct CachedLookup {
+    key: str,
+    at_ms: i64,
+    revision: i32,
+    found: Option<Vec<str>>,
+}
+
+pub struct MatcherState {
+    indexes: std.BTreeMap<str, CachedIndex>,
+    lookups: Vec<CachedLookup>,
+    title_names: Vec<(str, TitleName)>,
+    converted_imdb: std.BTreeMap<i64, str>,
+}
+
+pub fn MatcherState.new() -> MatcherState {
+    MatcherState { indexes: std.BTreeMap.new(), lookups: [], title_names: [], converted_imdb: std.BTreeMap.new() }
+}
+
+pub fn MatcherState.clear(mut m: MatcherState) {
+    m.indexes = std.BTreeMap.new()
+    m.lookups = []
+    m.title_names = []
+    m.converted_imdb = std.BTreeMap.new()
+}
+
+fn copy_name(t: TitleName) -> TitleName { TitleName { name: t.name.clone(), year: t.year } }
+
+/// The remembered name under `key`; `found` replaces it. The newest 200 are kept.
+fn remember_name(mut m: MatcherState, key: str, move found: Option<TitleName>) -> Option<TitleName> {
+    let title: Option<TitleName> = move found
+    let rest: Vec<(str, TitleName)> = []
+    for entry in m.title_names {
+        if entry.0 == key {
+            if title.is_none() { title = .Some(copy_name(entry.1)) }
+        } else {
+            rest.push((entry.0.clone(), copy_name(entry.1)))
+        }
+    }
+    if title is .Some(t) {
+        rest.push((key.clone(), copy_name(t)))
+        if rest.len() > TITLE_NAME_CACHE_SIZE {
+            let trimmed: Vec<(str, TitleName)> = []
+            for i in 1..rest.len() { trimmed.push((rest[i].0.clone(), copy_name(rest[i].1))) }
+            rest = move trimmed
+        }
+    }
+    m.title_names = move rest
+    title
+}
+
+/// What to look for on a server for this catalogue video; None when it cannot be matched.
+pub fn Service.match_request_for(s: Service, app: nuvio.App, kind: str, video_id: str, season: Option<i32>,
+    episode: Option<i32>) -> Option<MatchRequest> {
+    if ServerItemRef.is_server_id(.Some(video_id.clone())) { return .None }
+    let .Some(media) = ServerMediaKind.from_content_type(.Some(kind.clone())) else { return .None }
+    let parent = parent_id_of(video_id)
+    let meta = app.content.details.peek(kind, parent)
+    let imdb: Option<str> = .None
+    let title: Option<TitleName> = .None
+    if meta is .Some(m) {
+        if m.imdb_id is .Some(id) {
+            if id.starts_with("tt") { imdb = .Some(id.clone()) }
+        }
+        title = title_name_of(m.name, m.release_info)
+    }
+    let key = "${media.content_type()}:$parent"
+    let named = s.matcher.with { mut m => remember_name(mut m, key, title) }
+    match_request(kind, video_id, season, episode, imdb, named)
+}
+
+pub fn supports_matching(connection: ServerConnection, kind: ServerMediaKind) -> bool {
+    !connection.selected_libraries(kind).is_empty() && known_provider(connection.provider_id)
+}
+
+/// The request with whichever of the IMDb and TMDB ids TMDB can add.
+fn Service.converted_ids(s: Service, app: nuvio.App, request: MatchRequest) -> nuvio.tracking.TrackingExternalIds
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let ids = request.ids.clone()
+    if ids.tmdb.is_some() && ids.imdb.is_some() { return ids }
+    let settings = nuvio.metadata.current_tmdb_settings(app.core)
+    let access = nuvio.metadata.current_tmdb_access(app.core, settings)
+    if ids.tmdb is .Some(tmdb) {
+        let cached: Option<str> = s.matcher.with { mut m => m.converted_imdb.get_cloned(tmdb) }
+        if cached is .Some(imdb) {
+            ids.imdb = .Some(imdb.clone())
+            return ids
+        }
+        if app.metadata.tmdb.tmdb_to_imdb(access, tmdb.to_i32(), request.kind.content_type()) is .Some(imdb) {
+            if imdb.starts_with("tt") {
+                ids.imdb = .Some(imdb.clone())
+                s.matcher.with { mut m => m.converted_imdb.insert(tmdb, imdb.clone()) }
+            }
+        }
+        return ids
+    }
+    let imdb: Option<str> = ids.imdb.clone()
+    if imdb is .Some(value) {
+        if app.metadata.tmdb.ensure_tmdb_id(access, value, request.kind.content_type(), .None) is .Some(found) {
+            let number: Option<i64> = try std.num.parse_i64(found)
+            ids.tmdb = number
+        }
+    }
+    ids
+}
+
+fn Service.library_entries(s: Service, app: nuvio.App, profile_id: i32, connection_id: str, library: ServerLibrary,
+    force: bool) -> Vec<ServerIndexEntry> needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ServerException } {
+    let key = "$profile_id:$connection_id:${library.id}"
+    let now = nuvio.core.now_millis()
+    let revision = s.revision()
+    let held: Option<Vec<ServerIndexEntry>> = s.matcher.with { mut m =>
+        let found: Option<Vec<ServerIndexEntry>> = .None
+        if m.indexes.get_cloned(key) is .Some(cache) {
+            if !force && cache.revision == revision && now - cache.at_ms < INDEX_TTL_MS { found = .Some(cache.entries.clone()) }
+        }
+        found
+    }
+    if held is .Some(entries) { return entries.clone() }
+    let entries: Vec<ServerIndexEntry> = []
+    loop {
+        let start = entries.len().to_i32()
+        let answer = s.call(app.core, profile_id, connection_id, Ask.IdIndex { library: library.clone(), start })?
+        let size: i32 = 0
+        let total: Option<i32> = .None
+        match move answer {
+            .Index { page } => {
+                size = page.items.len().to_i32()
+                total = page.total_count
+                for i in 0..page.items.len() { entries.push(page.items[i].clone()) }
+            },
+            _ => {},
+        }
+        let complete = match total {
+            .Some(t) => entries.len().to_i32() >= t,
+            .None => false,
+        }
+        if size < INDEX_PAGE_SIZE || complete { break }
+    }
+    app.bridge.log("ServerMatcher", "Indexed ${entries.len()} items of a library")
+    let kept = CachedIndex { at_ms: now, revision, entries: entries.clone() }
+    s.matcher.with { mut m => m.indexes.insert(key.clone(), kept.clone()) }
+    entries
+}
+
+fn option_text(value: Option<str>) -> str { value.clone() ?? "" }
+
+fn lookup_key(profile_id: i32, connection_id: str, kind: ServerMediaKind, query: ServerTitleQuery) -> str {
+    let year: str = match query.year {
+        .Some(y) => "$y",
+        .None => "",
+    }
+    let tmdb: str = match query.ids.tmdb {
+        .Some(n) => "$n",
+        .None => "",
+    }
+    "$profile_id|$connection_id|${kind.content_type()}|${option_text(query.ids.imdb)}|$tmdb|${catalog_ids(query.ids)}|${option_text(query.name)}|$year|${option_text(query.original_name)}"
+}
+
+/// The server's own search for the title; None when a library cannot be searched.
+fn Service.lookup_item_ids(s: Service, app: nuvio.App, profile_id: i32, connection_id: str, kind: ServerMediaKind,
+    query: ServerTitleQuery, libraries: Vec<ServerLibrary>, force: bool) -> Option<Vec<str>>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ServerException } {
+    let key = lookup_key(profile_id, connection_id, kind, query)
+    let revision = s.revision()
+    let now = nuvio.core.now_millis()
+    let held: Option<Option<Vec<str>>> = s.matcher.with { mut m =>
+        let found: Option<Option<Vec<str>>> = .None
+        for entry in m.lookups {
+            if entry.key == key && !force && entry.revision == revision && now - entry.at_ms < LOOKUP_TTL_MS {
+                found = .Some(entry.found.clone())
+            }
+        }
+        found
+    }
+    if held is .Some(found) { return found.clone() }
+    let all: Vec<str> = []
+    let searched = true
+    for i in 0..libraries.len() {
+        let answer = s.call(app.core, profile_id, connection_id,
+            Ask.LookupTitle { library: libraries[i].clone(), query: query.clone() })?
+        match move answer {
+            .Lookup { found: .Some(entries) } => {
+                for id in verified_title_matches(entries, query) {
+                    if !all.contains(id) { all.push(id.clone()) }
+                }
+            },
+            _ => searched = false,
+        }
+    }
+    let result: Option<Vec<str>> = if searched { .Some(move all) } else { .None }
+    s.matcher.with { mut m =>
+        let kept: Vec<CachedLookup> = []
+        for entry in m.lookups {
+            if entry.key != key { kept.push(entry.clone()) }
+        }
+        kept.push(CachedLookup { key: key.clone(), at_ms: now, revision, found: result.clone() })
+        if kept.len() > LOOKUP_CACHE_SIZE {
+            let trimmed: Vec<CachedLookup> = []
+            for i in 1..kept.len() { trimmed.push(kept[i].clone()) }
+            kept = move trimmed
+        }
+        m.lookups = move kept
+    }
+    result
+}
+
+/// The title's item ids on the server, from the server's own search, else from a list of its library.
+fn Service.title_item_ids(s: Service, app: nuvio.App, profile_id: i32, connection_id: str, libraries: Vec<ServerLibrary>,
+    request: MatchRequest, force: bool) -> Vec<str>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ServerException } {
+    let ids = s.converted_ids(app, request)
+    let original: Option<str> = .None
+    if ids.tmdb is .Some(tmdb) {
+        if app.metadata.tmdb.cached_original_title("$tmdb", request.kind.content_type()) is .Some(title) {
+            if !nuvio.content.is_blank(title) { original = .Some(title.clone()) }
+        }
+    }
+    let query = ServerTitleQuery { ids: ids.clone(), name: request.name.clone(), year: request.year, original_name: move original }
+    if s.lookup_item_ids(app, profile_id, connection_id, request.kind, query, libraries.clone(), force)? is .Some(found) {
+        return found.clone()
+    }
+    if request.name.is_none() {
+        if app.content.details.fetch(app, request.kind.content_type(), request.parent_id, true) is .Some(meta) {
+            if title_name_of(meta.name, meta.release_info) is .Some(t) {
+                let key = "${request.kind.content_type()}:${request.parent_id}"
+                let _ = s.matcher.with { mut m => remember_name(mut m, key, .Some(copy_name(t))) }
+                let named = ServerTitleQuery { ids: ids.clone(), name: .Some(t.name.clone()), year: t.year,
+                    original_name: query.original_name.clone() }
+                if s.lookup_item_ids(app, profile_id, connection_id, request.kind, named, libraries.clone(), force)? is .Some(found) {
+                    return found.clone()
+                }
+            }
+        }
+    }
+    let indexed: Vec<str> = []
+    for i in 0..libraries.len() {
+        let entries = s.library_entries(app, profile_id, connection_id, libraries[i], force)?
+        for id in LibraryIndex.new(entries).lookup(ids) {
+            if !indexed.contains(id) { indexed.push(id.clone()) }
+        }
+    }
+    indexed
+}
+
+/// The server's items for a catalogue movie or episode.
+pub fn Service.match_items(s: Service, app: nuvio.App, profile_id: i32, connection: ServerConnection, request: MatchRequest,
+    force: bool) -> Vec<ServerItemRef> needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { ServerException } {
+    let out: Vec<ServerItemRef> = []
+    let libraries = connection.selected_libraries(request.kind)
+    let ids = s.title_item_ids(app, profile_id, connection.id, libraries, request, force)?
+    if request.kind == .Movie {
+        for id in ids { out.push(ServerItemRef { connection_id: connection.id.clone(), item_id: id.clone() }) }
+        return out
+    }
+    let .Some(season) = request.season else { return out }
+    let .Some(episode) = request.episode else { return out }
+    let catalog_date: Option<str> = .None
+    if app.content.details.peek(request.kind.content_type(), request.parent_id) is .Some(meta) {
+        for i in 0..meta.videos.len() {
+            if meta.videos[i].season == .Some(season) && meta.videos[i].episode == .Some(episode) {
+                catalog_date = meta.videos[i].released.clone()
+                break
+            }
+        }
+    }
+    for series_id in ids {
+        let answer = s.call(app.core, profile_id, connection.id, Ask.FindEpisode { series_id: series_id.clone(), season, episode })?
+        match move answer {
+            .Episode { found: .Some(found) } => {
+                if dates_compatible(catalog_date, found.premiere_date) {
+                    out.push(ServerItemRef { connection_id: connection.id.clone(), item_id: found.item_id.clone() })
+                }
+            },
+            _ => {},
+        }
+    }
+    out
+}
