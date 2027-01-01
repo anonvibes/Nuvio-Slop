@@ -1,0 +1,321 @@
+namespace nuvio.social
+
+// Port of appearance.rs: AppTheme, custom theme colours, poster card and card depth styles, and the
+// player presence snapshot. The Rust repositories cache one state and ask the account area for the
+// active profile; here each call reads the saved copy and takes the profile number.
+
+pub const POSTER_CARD_STYLE_STORE: str = "nuvio_poster_card_style"
+pub const CARD_DEPTH_STYLE_STORE: str = "nuvio_card_depth_style"
+
+@derive(std.Eq, std.Json, Copy)
+pub enum AppTheme {
+    GOLD,
+    JADE,
+    ROSE_GOLD,
+    ARCTIC_BLUE,
+    GRAPHITE,
+    CUSTOM,
+    CRIMSON,
+    OCEAN,
+    VIOLET,
+    EMERALD,
+    AMBER,
+    ROSE,
+    WHITE,
+}
+
+@derive(std.Eq, std.Json, Copy)
+pub struct CustomThemeColors {
+    pub first: i32,
+    pub second: i32,
+    pub third: i32,
+}
+
+pub fn CustomThemeColors.default_colors() -> CustomThemeColors {
+    CustomThemeColors { first: 0xB75AFF, second: 0xEC70A9, third: 0xFFB37A }
+}
+
+pub fn CustomThemeColors.solid(color: i32) -> CustomThemeColors {
+    CustomThemeColors { first: color, second: color, third: color }
+}
+
+pub fn CustomThemeColors.encode(c: CustomThemeColors) -> str {
+    "${format_hex_color(c.first)},${format_hex_color(c.second)},${format_hex_color(c.third)}"
+}
+
+pub fn CustomThemeColors.decode(value: Option<str>) -> CustomThemeColors {
+    let .Some(text) = value else { return CustomThemeColors.default_colors() }
+    let colors: Vec<i32> = []
+    for part in text.split(",") {
+        let .Some(color) = parse_hex_color(part.clone()) else { return CustomThemeColors.default_colors() }
+        colors.push(color)
+    }
+    if colors.len() != 3 { return CustomThemeColors.default_colors() }
+    CustomThemeColors { first: colors[0], second: colors[1], third: colors[2] }
+}
+
+priv fn hex_value(c: u32) -> Option<i32> {
+    if c >= 48 && c <= 57 { return .Some((c - 48).to_i32()) }
+    if c >= 65 && c <= 70 { return .Some((c - 55).to_i32()) }
+    if c >= 97 && c <= 102 { return .Some((c - 87).to_i32()) }
+    .None
+}
+
+/// Six hex digits, with or without `#`.
+pub fn parse_hex_color(value: str) -> Option<i32> {
+    let trimmed = nuvio.content.uni_trim(value)
+    let hex: str = if trimmed.starts_with("#") { trimmed[1..trimmed.len()].clone() } else { trimmed.clone() }
+    if hex.len() != 6 { return .None }
+    let total: i32 = 0
+    for c in hex.chars() {
+        let .Some(digit) = hex_value(c) else { return .None }
+        total = total * 16 + digit
+    }
+    .Some(total)
+}
+
+pub fn format_hex_color(color: i32) -> str {
+    let digits = "0123456789ABCDEF"
+    // Colours are 0..=0xFFFFFF; the saved form always has six digits.
+    let n = color & 0xFFFFFF
+    let out = "#"
+    for i in 0..6 {
+        let d = (n >> ((5 - i.to_i32()) * 4)) & 15
+        let at = d.to_u64()
+        out = "$out${digits[at..at + 1]}"
+    }
+    out
+}
+
+const DEFAULT_POSTER_CARD_WIDTH_DP: i32 = 126
+
+priv fn clamp_i32(value: i32, low: i32, high: i32) -> i32 {
+    if value < low { return low }
+    if value > high { return high }
+    value
+}
+
+pub fn normalize_hover_preview_open_delay_millis(delay: i32) -> i32 {
+    (clamp_i32(delay, 500, 5000) + 250) / 500 * 500
+}
+
+pub fn normalize_hover_preview_trailer_start_seconds(seconds: i32) -> i32 {
+    clamp_i32(seconds, 0, 5)
+}
+
+@derive(std.Eq, std.Json, Copy)
+pub enum AnimatedArtworkMode {
+    Always,
+    OnHover,
+    Off,
+}
+
+@derive(std.Eq, std.Json, Copy)
+@std.Json(rename_all: "camelCase")
+pub struct PosterCardStyleUiState {
+    pub width_dp: i32 = 126,
+    pub height_dp: i32 = 189,
+    pub corner_radius_dp: i32 = 12,
+    pub catalog_landscape_mode_enabled: bool = false,
+    pub hide_labels_enabled: bool = false,
+    pub hover_preview_enabled: bool = true,
+    pub hover_preview_open_delay_millis: i32 = 2000,
+    pub hover_preview_trailer_enabled: bool = false,
+    pub hover_preview_trailer_sound_enabled: bool = false,
+    pub hover_preview_trailer_start_seconds: i32 = 0,
+    pub home_hero_trailer_enabled: bool = false,
+    pub always_show_landscape_clearlogo: bool = false,
+    pub animated_artwork_mode: AnimatedArtworkMode = .Always,
+    pub show_library_badge: bool = false,
+}
+
+/// Nulls and unknown artwork mode names fall back to the defaults.
+priv fn without_bad_values(payload: str) -> Option<str> {
+    let read: Option<std.json.Value> = try std.json.decode<std.json.Value>(payload)
+    let .Some(root) = read else { return .None }
+    let .Object { keys, values } = root else { return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_byte('{')
+    let written: u64 = 0
+    for i in 0..keys.len() {
+        let text = std.json.encode(values[i])
+        if text == "null" { continue }
+        if keys[i] == "animatedArtworkMode" && text.starts_with("\"")
+            && text != "\"Always\"" && text != "\"OnHover\"" && text != "\"Off\""
+        {
+            continue
+        }
+        if written > 0 { out.push_byte(',') }
+        out.push_str(std.json.encode(keys[i]))
+        out.push_byte(':')
+        out.push_str(text)
+        written += 1
+    }
+    out.push_byte('}')
+    .Some(out.to_str() ?? "")
+}
+
+pub fn decode_poster_card_style(payload: str) -> PosterCardStyleUiState {
+    let fallback = PosterCardStyleUiState {}
+    let .Some(cleaned) = without_bad_values(payload) else { return fallback }
+    let read: Option<PosterCardStyleUiState> = try std.json.decode<PosterCardStyleUiState>(cleaned)
+    let .Some(stored) = read else { return fallback }
+    if stored.width_dp <= 0 { stored.width_dp = DEFAULT_POSTER_CARD_WIDTH_DP }
+    if stored.height_dp <= 0 { stored.height_dp = half_again(stored.width_dp) }
+    if stored.corner_radius_dp < 0 { stored.corner_radius_dp = 0 }
+    stored.hover_preview_open_delay_millis = normalize_hover_preview_open_delay_millis(stored.hover_preview_open_delay_millis)
+    stored.hover_preview_trailer_start_seconds = normalize_hover_preview_trailer_start_seconds(stored.hover_preview_trailer_start_seconds)
+    stored
+}
+
+@overflow(wrap)
+priv fn half_again(width: i32) -> i32 {
+    width * 3 / 2
+}
+
+/// One setter of the Rust repository.
+pub enum PosterStyleChange {
+    WidthDp { value: i32 },
+    CornerRadiusDp { value: i32 },
+    CatalogLandscapeMode { enabled: bool },
+    ShowLibraryBadge { enabled: bool },
+    HideLabels { enabled: bool },
+    HoverPreview { enabled: bool },
+    HoverPreviewTrailer { enabled: bool },
+    HoverPreviewTrailerSound { enabled: bool },
+    AlwaysShowLandscapeClearlogo { enabled: bool },
+    HoverPreviewOpenDelayMillis { value: i32 },
+    HoverPreviewTrailerStartSeconds { value: i32 },
+    AnimatedArtwork { mode: AnimatedArtworkMode },
+}
+
+pub fn changed_poster_style(state: PosterCardStyleUiState, change: PosterStyleChange) -> PosterCardStyleUiState {
+    let s = state
+    match change {
+        .WidthDp { value } => {
+            s.width_dp = value
+            s.height_dp = half_again(value)
+        },
+        .CornerRadiusDp { value } => { s.corner_radius_dp = value },
+        .CatalogLandscapeMode { enabled } => { s.catalog_landscape_mode_enabled = enabled },
+        .ShowLibraryBadge { enabled } => { s.show_library_badge = enabled },
+        .HideLabels { enabled } => { s.hide_labels_enabled = enabled },
+        .HoverPreview { enabled } => { s.hover_preview_enabled = enabled },
+        .HoverPreviewTrailer { enabled } => { s.hover_preview_trailer_enabled = enabled },
+        .HoverPreviewTrailerSound { enabled } => { s.hover_preview_trailer_sound_enabled = enabled },
+        .AlwaysShowLandscapeClearlogo { enabled } => { s.always_show_landscape_clearlogo = enabled },
+        .HoverPreviewOpenDelayMillis { value } => {
+            s.hover_preview_open_delay_millis = normalize_hover_preview_open_delay_millis(value)
+        },
+        .HoverPreviewTrailerStartSeconds { value } => {
+            s.hover_preview_trailer_start_seconds = normalize_hover_preview_trailer_start_seconds(value)
+        },
+        .AnimatedArtwork { mode } => { s.animated_artwork_mode = mode },
+    }
+    s
+}
+
+pub fn load_poster_card_style(core: nuvio.core.Core, profile_id: i32) -> PosterCardStyleUiState needs { std.sys.Fs } {
+    let payload = core.storage.get_string(POSTER_CARD_STYLE_STORE, nuvio.core.profile_key("poster_card_style", profile_id)) ?? ""
+    decode_poster_card_style(nuvio.content.uni_trim(payload))
+}
+
+/// Applies one change and saves it when something differs.
+pub fn change_poster_card_style(core: nuvio.core.Core, profile_id: i32, change: PosterStyleChange) -> PosterCardStyleUiState
+    needs { std.sys.Fs, std.sys.Clock }
+{
+    let current = load_poster_card_style(core, profile_id)
+    let next = changed_poster_style(current, change)
+    if next != current {
+        let key = nuvio.core.profile_key("poster_card_style", profile_id)
+        core.storage.put_string(POSTER_CARD_STYLE_STORE, key, .Some(std.json.encode(next)))
+    }
+    next
+}
+
+@derive(std.Eq, Copy)
+pub enum NuvioCardDepthSurface {
+    Posters,
+    ContinueWatching,
+    EpisodeCards,
+    Cast,
+    Trailers,
+}
+
+@derive(std.Eq, std.Json, Copy)
+@std.Json(rename_all: "camelCase")
+pub struct CardDepthStyleUiState {
+    pub enabled: bool = false,
+    pub edge_strength: i32 = 28,
+    pub sheen_strength: i32 = 10,
+    pub edge_coverage: i32 = 0,
+    pub posters_enabled: bool = true,
+    pub continue_watching_enabled: bool = true,
+    pub episode_cards_enabled: bool = true,
+    pub cast_enabled: bool = true,
+    pub trailers_enabled: bool = true,
+}
+
+pub fn decode_card_depth_style(payload: str) -> CardDepthStyleUiState {
+    let read: Option<CardDepthStyleUiState> = try std.json.decode<CardDepthStyleUiState>(payload)
+    let .Some(stored) = read else { return CardDepthStyleUiState {} }
+    stored.edge_strength = clamp_i32(stored.edge_strength, 0, 100)
+    stored.sheen_strength = clamp_i32(stored.sheen_strength, 0, 100)
+    stored.edge_coverage = clamp_i32(stored.edge_coverage, 0, 100)
+    stored
+}
+
+pub enum CardDepthChange {
+    Enabled { enabled: bool },
+    EdgeStrength { value: i32 },
+    SheenStrength { value: i32 },
+    EdgeCoverage { value: i32 },
+    Surface { surface: NuvioCardDepthSurface, enabled: bool },
+}
+
+pub fn changed_card_depth(state: CardDepthStyleUiState, change: CardDepthChange) -> CardDepthStyleUiState {
+    let s = state
+    match change {
+        .Enabled { enabled } => { s.enabled = enabled },
+        .EdgeStrength { value } => { s.edge_strength = clamp_i32(value, 0, 100) },
+        .SheenStrength { value } => { s.sheen_strength = clamp_i32(value, 0, 100) },
+        .EdgeCoverage { value } => { s.edge_coverage = clamp_i32(value, 0, 100) },
+        .Surface { surface, enabled } => match surface {
+            .Posters => { s.posters_enabled = enabled },
+            .ContinueWatching => { s.continue_watching_enabled = enabled },
+            .EpisodeCards => { s.episode_cards_enabled = enabled },
+            .Cast => { s.cast_enabled = enabled },
+            .Trailers => { s.trailers_enabled = enabled },
+        },
+    }
+    s
+}
+
+pub fn load_card_depth_style(core: nuvio.core.Core, profile_id: i32) -> CardDepthStyleUiState needs { std.sys.Fs } {
+    let payload = core.storage.get_string(CARD_DEPTH_STYLE_STORE, nuvio.core.profile_key("card_depth_style_payload", profile_id)) ?? ""
+    decode_card_depth_style(nuvio.content.uni_trim(payload))
+}
+
+pub fn change_card_depth_style(core: nuvio.core.Core, profile_id: i32, change: CardDepthChange) -> CardDepthStyleUiState
+    needs { std.sys.Fs, std.sys.Clock }
+{
+    let current = load_card_depth_style(core, profile_id)
+    let next = changed_card_depth(current, change)
+    if next != current {
+        let key = nuvio.core.profile_key("card_depth_style_payload", profile_id)
+        core.storage.put_string(CARD_DEPTH_STYLE_STORE, key, .Some(std.json.encode(next)))
+    }
+    next
+}
+
+@derive(std.Eq)
+pub enum PresenceSnapshot {
+    Player {
+        title: str,
+        episode_label: Option<str>,
+        poster_url: Option<str>,
+        is_playing: bool,
+        position_ms: i64,
+        duration_ms: i64,
+    },
+}

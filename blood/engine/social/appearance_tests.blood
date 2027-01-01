@@ -1,0 +1,51 @@
+namespace nuvio.social
+
+test "saved colours use the TV format and bad ones fall back" {
+    assert CustomThemeColors.default_colors().encode() == "#B75AFF,#EC70A9,#FFB37A"
+    let colors = CustomThemeColors { first: 0x000001, second: 0x123ABC, third: 0xFFFFFF }
+    assert colors.encode() == "#000001,#123ABC,#FFFFFF"
+    assert CustomThemeColors.decode(.Some("000001, #123abc ,ffffff")) == colors
+    let bad: Vec<str> = ["", "#123456", "#123456,#654321", "#123456,invalid,#FFFFFF", "1,2,3", "#000000,#111111,#222222,#333333"]
+    for value in bad {
+        assert CustomThemeColors.decode(.Some(value.clone())) == CustomThemeColors.default_colors()
+    }
+    assert CustomThemeColors.decode(.None) == CustomThemeColors.default_colors()
+}
+
+test "hex input takes only six digits" {
+    assert parse_hex_color(" #abcdef ") == .Some(0xABCDEF)
+    assert parse_hex_color("000000") == .Some(0)
+    let bad: Vec<str> = ["#FFF", "#FF000000", "GG0000", "12345", "1234567", "##123456", "-12345", ""]
+    for value in bad {
+        assert parse_hex_color(value.clone()).is_none()
+    }
+}
+
+test "saved poster styles are repaired" {
+    assert decode_poster_card_style("junk") == PosterCardStyleUiState {}
+    let stored = decode_poster_card_style(r#"{"widthDp":0,"heightDp":-1,"cornerRadiusDp":-5,"hideLabelsEnabled":null,"animatedArtworkMode":"Sometimes","hoverPreviewOpenDelayMillis":1250,"hoverPreviewTrailerStartSeconds":9,"extra":1}"#)
+    assert stored.width_dp == 126 && stored.height_dp == 189 && stored.corner_radius_dp == 0
+    assert stored.animated_artwork_mode == .Always && !stored.hide_labels_enabled
+    assert stored.hover_preview_open_delay_millis == 1500 && stored.hover_preview_trailer_start_seconds == 5
+    assert decode_poster_card_style(r#"{"animatedArtworkMode":"Off"}"#).animated_artwork_mode == .Off
+}
+
+test "style changes are saved per profile" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let opened: Option<nuvio.core.Core> = try nuvio.core.Core.for_tests(.None)
+        let .Some(core) = move opened else {
+            assert false
+            return
+        }
+        defer nuvio.core.Core.close(move core)
+        let wide = change_poster_card_style(core, 1, .WidthDp { value: 100 })
+        assert wide.height_dp == 150
+        assert load_poster_card_style(core, 1) == wide
+        assert load_poster_card_style(core, 2) == PosterCardStyleUiState {}
+        let depth = change_card_depth_style(core, 1, .EdgeStrength { value: 500 })
+        assert depth.edge_strength == 100
+        let cast_off = change_card_depth_style(core, 1, .Surface { surface: .Cast, enabled: false })
+        assert !cast_off.cast_enabled && cast_off.edge_strength == 100
+        assert load_card_depth_style(core, 1) == cast_off
+    }
+}

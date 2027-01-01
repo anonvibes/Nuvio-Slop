@@ -1,7 +1,8 @@
 # social
 
-Evidence: `blood test --engine vm` on the files listed. No services yet.
+Evidence: `blood test engine/social` from `blood/` (native), 16 pass. No services yet.
 
 | Rust file | Blood file | Blood tests | State |
 | --- | --- | --- | --- |
 | data_saver.rs, data_saver_tests.rs | social/data_saver.blood | 12 | targets and ranking done; repositories and storage not ported yet |
+| appearance.rs | social/appearance.blood | 4 (Rust 2) | done; stateless load/change functions, profile number is a parameter |
