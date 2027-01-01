@@ -1,0 +1,278 @@
+namespace nuvio.library
+
+// Port of downloads_bridge.rs (`downloads.*` and the "downloads" topic). Source addresses, headers
+// and file paths are never sent to the screen. `downloads.openFolder` and custom posters are not
+// ported (blood/status/library.md).
+
+pub const DOWNLOADS_TOPIC: str = "downloads"
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct DownloadRow {
+    id: str,
+    parent_meta_id: str,
+    parent_meta_type: str,
+    video_id: str,
+    title: str,
+    logo: Option<str> = .None,
+    poster: Option<str> = .None,
+    background: Option<str> = .None,
+    season_number: Option<i32> = .None,
+    episode_number: Option<i32> = .None,
+    episode_title: Option<str> = .None,
+    episode_thumbnail: Option<str> = .None,
+    status: str,
+    downloaded_bytes: i64,
+    total_bytes: Option<i64> = .None,
+    progress: f64,
+    error: Option<str> = .None,
+    created_at_epoch_ms: i64,
+    updated_at_epoch_ms: i64,
+    playable: bool,
+    bytes_per_second: Option<i64> = .None,
+    watched: bool,
+    watch_progress: f64,
+    custom_poster: Option<str> = .None,
+}
+
+fn status_name(status: DownloadStatus) -> str {
+    match status {
+        .Downloading => "downloading",
+        .Paused => "paused",
+        .Completed => "completed",
+        .Failed => "failed",
+    }
+}
+
+fn download_row(app: nuvio.App, item: DownloadItem) -> str {
+    let entry = app.watch.progress.progress_for_video(item.video_id, .Some(item.parent_meta_id.clone()), item.season_number, item.episode_number)
+    let marked = app.watch.watched.is_watched(item.parent_meta_id, item.parent_meta_type, item.season_number, item.episode_number)
+    let watch = download_watch_status(entry, marked)
+    std.json.encode(DownloadRow {
+        id: item.id.clone(),
+        parent_meta_id: item.parent_meta_id.clone(),
+        parent_meta_type: item.parent_meta_type.clone(),
+        video_id: item.video_id.clone(),
+        title: item.title.clone(),
+        logo: item.logo.clone(),
+        poster: item.poster.clone(),
+        background: item.background.clone(),
+        season_number: item.season_number,
+        episode_number: item.episode_number,
+        episode_title: item.episode_title.clone(),
+        episode_thumbnail: item.episode_thumbnail.clone(),
+        status: status_name(item.status),
+        downloaded_bytes: item.downloaded_bytes,
+        total_bytes: item.total_bytes,
+        progress: item.progress_fraction().to_f64(),
+        error: item.error_message.clone(),
+        created_at_epoch_ms: item.created_at_epoch_ms,
+        updated_at_epoch_ms: item.updated_at_epoch_ms,
+        playable: item.is_playable(),
+        bytes_per_second: app.library.downloads.speed(item.id),
+        watched: watch.is_watched,
+        watch_progress: watch.progress.to_f64(),
+    })
+}
+
+fn tier_name(tier: StreamResolutionTier) -> str {
+    match tier {
+        .SD => "sd",
+        .HD_720 => "hd_720",
+        .FHD_1080 => "fhd_1080",
+        .UHD_4K => "uhd_4k",
+        .UNKNOWN => "unknown",
+    }
+}
+
+fn source_name(source: StreamSourceType) -> str {
+    match source {
+        .REMUX => "remux",
+        .BLURAY => "bluray",
+        .WEBDL => "webdl",
+        .WEBRIP => "webrip",
+        .HDTV => "hdtv",
+        .DVD => "dvd",
+        .CAM => "cam",
+        .UNKNOWN => "unknown",
+    }
+}
+
+fn preset_name(preset: DataUsePreset) -> str {
+    match preset {
+        .LOW => "low",
+        .BALANCED => "balanced",
+        .HIGH => "high",
+        .CUSTOM => "custom",
+    }
+}
+
+fn levels_json(tier: StreamResolutionTier) -> str {
+    let balanced = default_tier_bitrate_kbps(tier)
+    let parts: Vec<str> = []
+    let levels = data_use_levels()
+    for level in levels { parts.push("\"${preset_name(level)}\":${level.scale(balanced)}") }
+    "{${std.text.join(parts, ",")}}"
+}
+
+fn object_of(parts: Vec<str>) -> str { "{${std.text.join(parts, ",")}}" }
+
+pub fn filter_snapshot(app: nuvio.App, profile_id: i32) -> str needs { std.sys.Fs } {
+    let config = app.library.filter.snapshot(app.core.storage, profile_id)
+    let sources: Vec<str> = []
+    for s in config.allowed_sources { sources.push(source_name(s)) }
+    sources.sort()
+    let limits: Vec<str> = []
+    let choices: Vec<str> = []
+    let resolutions: Vec<str> = []
+    let tiers = setting_tiers()
+    for t in tiers {
+        resolutions.push(tier_name(t))
+        limits.push("\"${tier_name(t)}\":${config.tier_bitrate_kbps(t)}")
+        choices.push("\"${tier_name(t)}\":${std.json.encode(bitrate_choices_kbps(t))}")
+    }
+    let preview: Vec<str> = []
+    let bands: Vec<str> = []
+    let previewed = preview_resolutions()
+    for t in previewed {
+        preview.push("\"${tier_name(t)}\":${levels_json(t)}")
+        bands.push("\"${tier_name(t)}\":${std.json.encode(release_bands_kbps(t))}")
+    }
+    let codec: StreamCodec = .HEVC
+    object_of([
+        "\"maxResolution\":\"${tier_name(config.max_resolution)}\"",
+        "\"allowedSources\":${std.json.encode(sources)}",
+        "\"maxSizeBytes\":${config.max_size_bytes}",
+        "\"showUnknownSizeStreams\":${config.show_unknown_size_streams}",
+        "\"minMaxSizeBytes\":${app.library.filter.min_max_size_bytes}",
+        "\"maxMaxSizeBytes\":$MAX_MAX_SIZE_BYTES",
+        "\"bitrateLimitEnabled\":${config.bitrate_limit_enabled}",
+        "\"maxBitrateKbps\":${config.max_bitrate_kbps}",
+        "\"scaleBitrateByCodec\":${config.scale_bitrate_by_codec}",
+        "\"dataUse\":\"${preset_name(config.data_use_preset())}\"",
+        "\"resolutions\":${std.json.encode(resolutions)}",
+        "\"tierLimitsKbps\":${object_of(limits)}",
+        "\"levelKbps\":${levels_json(.FHD_1080)}",
+        "\"choicesKbps\":${object_of(choices)}",
+        "\"previewLevelKbps\":${object_of(preview)}",
+        "\"releaseBandsKbps\":${object_of(bands)}",
+        "\"hevcBitrateFactor\":${std.json.encode(codec.bitrate_factor())}",
+    ])
+}
+
+fn load_downloads(app: nuvio.App) -> i32 needs { std.sys.Fs, std.sys.Clock } {
+    let profile = nuvio.watch.active_profile_id(app)
+    app.library.downloads.ensure_loaded(app.core, profile)
+    app.watch.progress.ensure_loaded(app.core, profile)
+    app.watch.watched.ensure_loaded(app.core, profile)
+    profile
+}
+
+/// The list as loaded, without reading the profile again (safe from a transfer thread).
+fn downloads_screen(app: nuvio.App, profile_id: i32) -> str needs { std.sys.Fs } {
+    let rows: Vec<str> = []
+    for item in app.library.downloads.items() { rows.push(download_row(app, item)) }
+    "{\"items\":[${std.text.join(rows, ",")}],\"filter\":${filter_snapshot(app, profile_id)}}"
+}
+
+pub fn downloads_snapshot(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let profile = load_downloads(app)
+    downloads_screen(app, profile)
+}
+
+pub fn emit_downloads(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    app.bridge.emit(DOWNLOADS_TOPIC, downloads_snapshot(app))
+}
+
+/// One step of a download thread; true when it did something.
+pub fn run_downloads(app: nuvio.App) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    app.library.downloads.run_next(app.core, { => emit_downloads(app) }, { => app.bridge.shutdown_requested() })
+}
+
+fn downloads_mutate(app: nuvio.App, call: nuvio.bridge.Call) -> () needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    let id = call.str_param("id")?
+    let .Some(current) = app.library.downloads.item(id) else {
+        fail nuvio.bridge.BridgeError.of("DOWNLOAD_NOT_FOUND", "Download does not exist")
+    }
+    let operation: str = call.method[10..call.method.len()].clone()
+    let allowed: bool = match operation {
+        "pause" => current.status == .Downloading,
+        "resume" => current.status == .Paused || current.status == .Failed,
+        "retry" => current.status == .Failed,
+        _ => true,
+    }
+    if !allowed {
+        fail nuvio.bridge.BridgeError.of("INVALID_DOWNLOAD_STATE", "Cannot $operation a download in ${status_name(current.status)} state")
+    }
+    match operation {
+        "pause" => { app.library.downloads.pause(app.core, id) },
+        "resume" | "retry" => { app.library.downloads.resume(app.core, id) },
+        _ => { app.library.downloads.remove(app.core, id) },
+    }
+}
+
+fn positive_number(call: nuvio.bridge.Call, key: str) -> i64 fails { nuvio.bridge.BridgeError } {
+    let .Some(n) = call.opt_i64(key) else { fail nuvio.bridge.BridgeError.invalid("$key must be an integer") }
+    if n <= 0 { fail nuvio.bridge.BridgeError.invalid("$key must be positive") }
+    n
+}
+
+fn change_filter(app: nuvio.App, call: nuvio.bridge.Call, profile: i32) -> () needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    let storage_profile = profile
+    match call.method {
+        "downloads.filter.setMaxSizeBytes" => {
+            app.library.filter.set_max_size_bytes(app.core.storage, storage_profile, positive_number(call, "bytes")?)
+        },
+        "downloads.filter.setShowUnknownSize" => {
+            app.library.filter.set_show_unknown_size_streams(app.core.storage, storage_profile, call.bool_param("enabled")?)
+        },
+        "downloads.filter.setBitrateLimitEnabled" => {
+            app.library.filter.set_bitrate_limit_enabled(app.core.storage, storage_profile, call.bool_param("enabled")?)
+        },
+        "downloads.filter.setScaleBitrateByCodec" => {
+            app.library.filter.set_scale_bitrate_by_codec(app.core.storage, storage_profile, call.bool_param("enabled")?)
+        },
+        "downloads.filter.setDataUse" => {
+            let preset: DataUsePreset = match std.text.lower(call.str_param("preset")?) {
+                "low" => .LOW,
+                "balanced" => .BALANCED,
+                "high" => .HIGH,
+                "custom" => .CUSTOM,
+                _ => fail nuvio.bridge.BridgeError.invalid("Unknown data use level"),
+            }
+            app.library.filter.set_data_use(app.core.storage, storage_profile, preset)
+        },
+        "downloads.filter.setTierBitrateKbps" => {
+            let tier: StreamResolutionTier = match std.text.lower(call.str_param("tier")?) {
+                "uhd_4k" => .UHD_4K,
+                "fhd_1080" => .FHD_1080,
+                "hd_720" => .HD_720,
+                _ => fail nuvio.bridge.BridgeError.invalid("Unsupported resolution"),
+            }
+            let kbps = std.num.min(positive_number(call, "kbps")?, 2147483647i64)
+            app.library.filter.set_tier_bitrate_kbps(app.core.storage, storage_profile, tier, kbps.to_i32())
+        },
+        _ => { app.library.filter.reset_to_defaults(app.core.storage, storage_profile) },
+    }
+}
+
+fn downloads_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    let profile = load_downloads(app)
+    if call.method.starts_with("downloads.filter.") {
+        change_filter(app, call, profile)?
+        emit_downloads(app)
+        return filter_snapshot(app, profile)
+    }
+    match call.method {
+        "downloads.snapshot" => return downloads_screen(app, profile),
+        "downloads.pauseAll" => { app.library.downloads.pause_all(app.core) },
+        "downloads.resumeAll" => { app.library.downloads.resume_all(app.core) },
+        "downloads.openFolder" => {
+            fail nuvio.bridge.BridgeError.of("PLATFORM_UNAVAILABLE", "The downloads folder could not be opened on this device")
+        },
+        _ => { downloads_mutate(app, call)? },
+    }
+    emit_downloads(app)
+    downloads_screen(app, profile)
+}

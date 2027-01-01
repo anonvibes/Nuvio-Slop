@@ -40,6 +40,7 @@ pub fn snapshot_topics() -> Vec<str> {
 pub fn snapshot(app: App, topic: str) -> Option<str>
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
     if topic == "addons" { return .Some(nuvio.content.addons_snapshot(app)) }
+    if topic == "downloads" { return .Some(nuvio.library.downloads_snapshot(app)) }
     if topic == "library" { return .Some(nuvio.library.library_snapshot(app)) }
     if topic == "cloud" { return .Some(nuvio.library.cloud_snapshot_json(app.library.cloud.ui_state())) }
     if topic == "libraryExtras" { return .Some(nuvio.library.library_extras_snapshot(app)) }

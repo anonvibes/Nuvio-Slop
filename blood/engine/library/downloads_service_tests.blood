@@ -1,0 +1,86 @@
+namespace nuvio.library
+
+fn film_stream(url: str) -> nuvio.streams.StreamItem {
+    nuvio.streams.StreamItem { url: .Some(url.clone()), name: .Some("1080p"), addon_name: "Add-on", addon_id: "addon" }
+}
+
+fn film_target(id: str) -> DownloadTarget {
+    DownloadTarget { content_type: "movie", video_id: id.clone(), parent_meta_id: id.clone(), parent_meta_type: "movie", title: "Film" }
+}
+
+fn answering(status: u16, body: str) -> http.ClientStubConfig {
+    http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status, body: std.bytes.of_str(body) }).with_chunk_size(4u64)
+}
+
+fn pump(downloads: DownloadsService, core: nuvio.core.Core) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    downloads.run_next(core, { => {} }, { => false })
+}
+
+test "a queued download is saved to a file and can be removed" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(answering(200u16, "0123456789")) } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        defer nuvio.core.Core.close(move core)
+        let downloads = DownloadsService.new()
+        defer DownloadsService.close(move downloads)
+        assert downloads.enqueue(core, 1i32, film_target("tt1"), film_stream("https://files.test/live.m3u8")) == .UnsupportedFormat
+        assert downloads.enqueue(core, 1i32, film_target("tt1"), film_stream("https://files.test/film.mkv")) == .Started
+        assert pump(downloads, core)
+        assert !pump(downloads, core)
+        let items = downloads.items()
+        assert items.len() == 1
+        assert items[0].status == .Completed
+        assert items[0].downloaded_bytes == 10
+        let path = "${downloads_dir(core)}/${items[0].file_name}"
+        assert std.sys.Fs.read_text(path)? == "0123456789"
+        assert items[0].local_file_uri == .Some(to_file_uri(path))
+        assert to_local_file(to_file_uri(path)) == .Some(path.clone())
+
+        // The list survives a restart.
+        let again = DownloadsService.new()
+        defer DownloadsService.close(move again)
+        again.ensure_loaded(core, 1i32)
+        assert again.items().len() == 1
+
+        assert downloads.enqueue(core, 1i32, film_target("tt1"), film_stream("https://files.test/film.mkv")) == .Replaced
+        let id = downloads.items()[0].id.clone()
+        downloads.remove(core, id)
+        assert downloads.items().is_empty()
+        assert !std.sys.Fs.exists(path)?
+    }
+}
+
+test "a refused download fails, and pause and resume change its state" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(answering(404u16, "gone")) } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        defer nuvio.core.Core.close(move core)
+        let downloads = DownloadsService.new()
+        defer DownloadsService.close(move downloads)
+        let _ = downloads.enqueue(core, 1i32, film_target("tt2"), film_stream("https://files.test/film.mp4"))
+        let id = downloads.items()[0].id.clone()
+        downloads.pause(core, id)
+        assert downloads.items()[0].status == .Paused
+        assert !pump(downloads, core)
+        downloads.resume(core, id)
+        assert pump(downloads, core)
+        assert downloads.items()[0].status == .Failed
+        assert downloads.items()[0].error_message == .Some("Download failed with HTTP 404")
+    }
+}
+
+test "the downloads screen and its settings" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        assert downloads_snapshot(app).starts_with("{\"items\":[],\"filter\":{\"maxResolution\":\"fhd_1080\",\"allowedSources\":[\"webdl\",\"webrip\"],")
+        let _ = app.library.downloads.enqueue(app.core, 1i32, film_target("tt3"), film_stream("https://files.test/film.mp4"))
+        let screen = downloads_snapshot(app)
+        assert screen.contains("\"title\":\"Film\"")
+        assert screen.contains("\"status\":\"downloading\"")
+        assert !screen.contains("files.test")
+        let id = app.library.downloads.items()[0].id.clone()
+        let paused = nuvio.bridge.Call { id: "1", method: "downloads.pause", epoch: 0u64, params: std.json.decode<std.json.Value>("{\"id\":\"$id\"}")? }
+        assert handle(app, paused)?.contains("\"status\":\"paused\"")
+        let level = nuvio.bridge.Call { id: "2", method: "downloads.filter.setDataUse", epoch: 0u64, params: std.json.decode<std.json.Value>("{\"preset\":\"high\"}")? }
+        assert handle(app, level)?.contains("\"dataUse\":\"high\"")
+    }
+}

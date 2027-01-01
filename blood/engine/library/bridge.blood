@@ -12,12 +12,19 @@ priv const DISPLAY_KEY: str = "library_display_settings_payload"
 pub struct Service {
     pub library: LibraryService,
     pub cloud: CloudLibraryService,
+    pub downloads: DownloadsService,
+    pub filter: FilterConfigStore,
 }
 
-pub fn Service.new() -> Service { Service { library: LibraryService.new(), cloud: CloudLibraryService.new() } }
+pub fn Service.new() -> Service {
+    Service { library: LibraryService.new(), cloud: CloudLibraryService.new(), downloads: DownloadsService.new(),
+        filter: download_filter_settings_repository() }
+}
 
 pub fn Service.close(move s: Service) {
-    let Service { library, cloud } = move s
+    let Service { library, cloud, downloads, filter } = move s
+    FilterConfigStore.close(move filter)
+    DownloadsService.close(move downloads)
     CloudLibraryService.close(move cloud)
     LibraryService.close(move library)
 }
@@ -132,6 +139,10 @@ pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
         // These wait for the cloud service, so they run beside other calls.
         "cloud.snapshot" | "cloud.refresh" => .Some(nuvio.bridge.MethodOptions.beside()),
         "library.snapshot" | "library.remove" | "library.extras" | "library.setLayout" | "library.setSort" => .Some(nuvio.bridge.MethodOptions.serial()),
+        "downloads.snapshot" | "downloads.pause" | "downloads.resume" | "downloads.retry" | "downloads.remove" | "downloads.pauseAll"
+            | "downloads.resumeAll" | "downloads.openFolder" | "downloads.filter.setMaxSizeBytes" | "downloads.filter.setShowUnknownSize"
+            | "downloads.filter.setBitrateLimitEnabled" | "downloads.filter.setDataUse" | "downloads.filter.setTierBitrateKbps"
+            | "downloads.filter.setScaleBitrateByCodec" | "downloads.filter.reset" => .Some(nuvio.bridge.MethodOptions.serial()),
         _ => .None,
     }
 }
@@ -143,6 +154,7 @@ fn required(call: nuvio.bridge.Call, key: str) -> str fails { nuvio.bridge.Bridg
 
 pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { nuvio.bridge.BridgeError } {
+    if call.method.starts_with("downloads.") { return downloads_handle(app, call)? }
     if call.method == "library.snapshot" { return library_snapshot(app) }
     if call.method == "library.extras" { return library_extras_snapshot(app) }
     let profile = nuvio.watch.active_profile_id(app)

@@ -1,0 +1,796 @@
+namespace nuvio.library
+
+// The live half of downloads_repository.rs and the transfer of downloads_platform_downloader.rs.
+// The server runs `run_next` on threads of its own; pause and remove stop a transfer between chunks
+// by changing its ticket. Saved subtitles (download_subtitles.rs) are not ported.
+
+priv const DOWNLOADS_STORE: str = "nuvio_downloads"
+priv const DOWNLOADS_KEY: str = "downloads"
+priv const MAX_TRANSIENT_RETRIES: u32 = 10u32
+priv const MAX_REDIRECTS: u32 = 10u32
+priv const PROGRESS_INTERVAL_MS: i64 = 1000
+priv const TRANSFER_USER_AGENT: str = "Java-http-client/21"
+
+struct SpeedSample {
+    id: str,
+    bytes: i64,
+    at: i64,
+    speed: Option<i64> = .None,
+}
+
+struct Ticket {
+    id: str,
+    number: u64,
+}
+
+struct DownloadsState {
+    profile_id: Option<i32> = .None,
+    items: Vec<DownloadItem> = [],
+    tickets: Vec<Ticket> = [],
+    next_ticket: u64 = 0u64,
+    running: Vec<str> = [],
+    speeds: Vec<SpeedSample> = [],
+    ordinal: i64 = 0,
+}
+
+pub struct DownloadsService {
+    priv state: std.sync.Mutex<DownloadsState>,
+}
+
+pub fn DownloadsService.new() -> DownloadsService {
+    DownloadsService { state: std.sync.Mutex.new(DownloadsState {}) }
+}
+
+pub fn DownloadsService.close(move s: DownloadsService) {
+    let DownloadsService { state } = move s
+    let _ = std.sync.Mutex.into_inner(move state)
+}
+
+pub fn downloads_dir(core: nuvio.core.Core) -> str { "${core.storage.root}/downloads" }
+
+fn copy_items(items: [DownloadItem]) -> Vec<DownloadItem> {
+    let out: Vec<DownloadItem> = []
+    for i in items { out.push(i.clone()) }
+    out
+}
+
+fn position(items: [DownloadItem], id: str) -> Option<u64> {
+    for n in 0..items.len() {
+        if items[n].id == id { return .Some(n) }
+    }
+    .None
+}
+
+// ---- files ----
+
+fn hex_digit(v: u8) -> str {
+    let symbols = "0123456789ABCDEF"
+    let n = v.to_u64()
+    symbols[n..n + 1].clone()
+}
+
+/// `file:` address of a path, escaped as Rust writes it.
+pub fn to_file_uri(path: str) -> str {
+    let text: str = path.replace("\\", "/")
+    let out = std.bytes.Bytes.new()
+    out.push_str("file:")
+    if !text.starts_with("/") { out.push_str("/") }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        // Controls, non-ASCII and: space " % < > # ? [ ] ^ ` { | }
+        let escaped = b < 33 || b >= 127 || b == 34 || b == 37 || b == 60 || b == 62 || b == 35 || b == 63 || b == 91 || b == 93 || b == 94 || b == 96 || b == 123 || b == 124 || b == 125
+        if escaped {
+            out.push_str("%")
+            out.push_str(hex_digit(b / 16))
+            out.push_str(hex_digit(b % 16))
+        } else {
+            out.push_str(text[i..i + 1])
+        }
+    }
+    nuvio.core.lossy_text(out.view_of())
+}
+
+fn hex_value(b: u8) -> Option<u8> {
+    if b >= 48 && b <= 57 { return .Some(b - 48) }
+    if b >= 65 && b <= 70 { return .Some(b - 55) }
+    if b >= 97 && b <= 102 { return .Some(b - 87) }
+    .None
+}
+
+/// The path of a `file:` address (or the value itself when it is a plain path).
+pub fn to_local_file(value: str) -> Option<str> {
+    if !value.starts_with("file:") { return .Some(value.clone()) }
+    let rest: str = value[5..value.len()].clone()
+    if rest.starts_with("///") { rest = rest[2..rest.len()].clone() }
+    if !rest.starts_with("/") || rest.starts_with("//") { return .None }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < rest.len() {
+        let b = rest.byte(i)
+        if b == 37 && i + 2 < rest.len() && hex_value(rest.byte(i + 1)).is_some() && hex_value(rest.byte(i + 2)).is_some() {
+            out.push((hex_value(rest.byte(i + 1)) ?? 0u8) * 16 + (hex_value(rest.byte(i + 2)) ?? 0u8))
+            i += 3
+        } else {
+            out.push(b)
+            i += 1
+        }
+    }
+    let decoded = nuvio.core.lossy_text(out.view_of())
+    // "/C:/..." is a Windows path.
+    if decoded.len() >= 3 && decoded.byte(2) == 58 { return .Some(decoded[1..decoded.len()].clone()) }
+    .Some(decoded)
+}
+
+fn exists(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.exists(path) {
+        .Ok(found) => found,
+        .Err(_) => false,
+    }
+}
+
+fn file_len(path: str) -> i64 needs { std.sys.Fs } {
+    match try std.sys.Fs.stat(path) {
+        .Ok(st) => st.len.to_i64(),
+        .Err(_) => 0,
+    }
+}
+
+fn delete(path: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.remove(path)
+}
+
+fn file_name_of(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// Where a finished download is now: the saved address, or the same name in the downloads folder.
+pub fn resolve_local_file_uri(dir: str, local_file_uri: Option<str>, file_name: str) -> Option<str> needs { std.sys.Fs } {
+    let saved: Option<str> = match local_file_uri { .Some(u) => to_local_file(u), .None => .None }
+    if saved is .Some(path) && exists(path) { return .Some(to_file_uri(path)) }
+    let name: str = file_name.trim()
+    if name.is_empty() {
+        if saved is .Some(path) { name = file_name_of(path) }
+    }
+    if name.is_empty() { return .None }
+    let candidate = "$dir/$name"
+    if exists(candidate) { .Some(to_file_uri(candidate)) } else { .None }
+}
+
+fn remove_files(core: nuvio.core.Core, item: DownloadItem) needs { std.sys.Fs } {
+    let dir = downloads_dir(core)
+    if resolve_local_file_uri(dir, item.local_file_uri, item.file_name) is .Some(uri) {
+        if to_local_file(uri) is .Some(path) { delete(path) }
+    }
+    delete("$dir/${item.file_name}.part")
+}
+
+// ---- the saved list ----
+
+/// Called with the state locked, so an older list is never written over a newer one.
+fn persist(core: nuvio.core.Core, profile_id: Option<i32>, items: [DownloadItem]) needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(profile) = profile_id else { return }
+    core.storage.put_string(DOWNLOADS_STORE, nuvio.core.profile_key(DOWNLOADS_KEY, profile),
+        .Some(encode_download_items(items)))
+}
+
+/// Loads the profile's list on first use and after a profile change. A download that was running
+/// when the engine stopped comes back paused.
+pub fn DownloadsService.ensure_loaded(s: DownloadsService, core: nuvio.core.Core, profile_id: i32) needs { std.sys.Fs, std.sys.Clock } {
+    let loaded: Option<i32> = s.state.with { mut v => v.profile_id }
+    if loaded == .Some(profile_id) { return }
+    let key = nuvio.core.profile_key(DOWNLOADS_KEY, profile_id)
+    let saved: str = core.storage.get_string(DOWNLOADS_STORE, key) ?? ""
+    let stored: Vec<DownloadItem> = []
+    if !saved.trim().is_empty() {
+        match decode_download_items(saved.trim()) {
+            .Some(items) => { stored = move items },
+            .None => { core.storage.keep_unreadable(DOWNLOADS_STORE, key, saved) },
+        }
+    }
+    let dir = downloads_dir(core)
+    let next: Vec<DownloadItem> = []
+    let changed = false
+    for item in stored {
+        let restored = item.clone()
+        if restored.status == .Downloading {
+            restored.status = .Paused
+            restored.error_message = .None
+        }
+        if restored.status == .Completed {
+            if resolve_local_file_uri(dir, restored.local_file_uri, restored.file_name) is .Some(uri) {
+                restored.local_file_uri = .Some(uri)
+            }
+        }
+        if restored != item { changed = true }
+        next.push(move restored)
+    }
+    s.state.with { mut v =>
+        if v.profile_id != .Some(profile_id) {
+            v.profile_id = .Some(profile_id)
+            v.items = copy_items(next)
+            v.tickets = []
+            v.speeds = []
+            if changed { persist(core, v.profile_id, v.items) }
+        }
+    }
+}
+
+pub fn DownloadsService.clear_local_state(s: DownloadsService) {
+    s.state.with { mut v =>
+        v.profile_id = .None
+        v.items = []
+        v.tickets = []
+        v.speeds = []
+    }
+}
+
+pub fn DownloadsService.items(s: DownloadsService) -> Vec<DownloadItem> {
+    s.state.with { mut v => copy_items(v.items) }
+}
+
+pub fn DownloadsService.item(s: DownloadsService, id: str) -> Option<DownloadItem> {
+    s.state.with { mut v =>
+        match position(v.items, id) {
+            .Some(n) => .Some(v.items[n].clone()),
+            .None => .None,
+        }
+    }
+}
+
+/// Bytes a second of a running download, once two reports have arrived.
+pub fn DownloadsService.speed(s: DownloadsService, id: str) -> Option<i64> {
+    s.state.with { mut v =>
+        let found: Option<i64> = .None
+        for sample in v.speeds {
+            if sample.id == id { found = sample.speed }
+        }
+        found
+    }
+}
+
+/// Saves an item over the one with its id.
+priv fn DownloadsService.replace(s: DownloadsService, core: nuvio.core.Core, item: DownloadItem) needs { std.sys.Fs, std.sys.Clock } {
+    s.state.with { mut v =>
+        if position(v.items, item.id) is .Some(n) {
+            v.items[n] = item.clone()
+            persist(core, v.profile_id, v.items)
+        }
+    }
+}
+
+/// Stops a transfer of this download (it notices between chunks).
+priv fn DownloadsService.revoke(s: DownloadsService, id: str) {
+    s.state.with { mut v =>
+        v.next_ticket += 1u64
+        let number = v.next_ticket
+        let found = false
+        for n in 0..v.tickets.len() {
+            if v.tickets[n].id == id {
+                v.tickets[n].number = number
+                found = true
+            }
+        }
+        if !found { v.tickets.push(Ticket { id: id.clone(), number }) }
+        v.speeds = other_samples(v.speeds, id)
+    }
+}
+
+fn other_samples(samples: [SpeedSample], id: str) -> Vec<SpeedSample> {
+    let out: Vec<SpeedSample> = []
+    for x in samples {
+        if x.id != id { out.push(SpeedSample { id: x.id.clone(), bytes: x.bytes, at: x.at, speed: x.speed }) }
+    }
+    out
+}
+
+pub fn DownloadsService.pause(s: DownloadsService, core: nuvio.core.Core, id: str) needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(item) = s.item(id) else { return }
+    let .Some(paused) = download_paused(item, nuvio.core.now_millis()) else { return }
+    s.revoke(id)
+    s.replace(core, paused)
+}
+
+/// Also "retry": a paused or failed download starts again from what is on disk.
+pub fn DownloadsService.resume(s: DownloadsService, core: nuvio.core.Core, id: str) needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(item) = s.item(id) else { return }
+    let .Some(resumed) = download_resumed(item, nuvio.core.now_millis()) else { return }
+    s.revoke(id)
+    s.replace(core, resumed)
+}
+
+pub fn DownloadsService.remove(s: DownloadsService, core: nuvio.core.Core, id: str) needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(item) = s.item(id) else { return }
+    s.revoke(id)
+    remove_files(core, item)
+    s.state.with { mut v =>
+        let kept: Vec<DownloadItem> = []
+        for i in v.items {
+            if i.id != id { kept.push(i.clone()) }
+        }
+        v.items = move kept
+        persist(core, v.profile_id, v.items)
+    }
+}
+
+fn ids_with(items: [DownloadItem], status: DownloadStatus) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in items {
+        if i.status == status { out.push(i.id.clone()) }
+    }
+    out
+}
+
+pub fn DownloadsService.pause_all(s: DownloadsService, core: nuvio.core.Core) needs { std.sys.Fs, std.sys.Clock } {
+    let ids = ids_with(s.items(), .Downloading)
+    for id in ids { s.pause(core, id) }
+}
+
+pub fn DownloadsService.resume_all(s: DownloadsService, core: nuvio.core.Core) needs { std.sys.Fs, std.sys.Clock } {
+    let ids = ids_with(s.items(), .Paused)
+    for id in ids { s.resume(core, id) }
+}
+
+/// What a download is of.
+pub struct DownloadTarget {
+    pub content_type: str,
+    pub video_id: str,
+    pub parent_meta_id: str,
+    pub parent_meta_type: str,
+    pub title: str,
+    pub logo: Option<str> = .None,
+    pub poster: Option<str> = .None,
+    pub background: Option<str> = .None,
+    pub season_number: Option<i32> = .None,
+    pub episode_number: Option<i32> = .None,
+    pub episode_title: Option<str> = .None,
+    pub episode_thumbnail: Option<str> = .None,
+}
+
+/// Starts a download of a stream; it replaces one of the same movie or episode.
+pub fn DownloadsService.enqueue(s: DownloadsService, core: nuvio.core.Core, profile_id: i32, target: DownloadTarget, stream: nuvio.streams.StreamItem)
+    -> DownloadEnqueueResult needs { std.sys.Fs, std.sys.Clock } {
+    s.ensure_loaded(core, profile_id)
+    let direct: str = stream.playable_direct_url() ?? ""
+    let source_url: str = direct.trim()
+    if source_url.is_empty() { return .MissingUrl }
+    // A ClearKey file would be stored encrypted, with no keys to play it back.
+    if !is_supported_download_url(source_url) || stream.behavior_hints.clear_keys.is_some() { return .UnsupportedFormat }
+    let now = nuvio.core.now_millis()
+    let ordinal: i64 = s.state.with { mut v =>
+        v.ordinal += 1
+        v.ordinal
+    }
+    let id = "${base36(now)}_${base36(ordinal)}"
+    let label = stream.stream_label()
+    let file_name = build_file_name(target.title, target.season_number, target.episode_number, target.episode_title, label, source_url, id)
+    let sent: Option<std.BTreeMap<str, str>> = match stream.behavior_hints.proxy_headers {
+        .Some(h) => h.request.clone(),
+        .None => .None,
+    }
+    let headers = nuvio.player_runtime.sanitize_playback_headers(sent)
+    let entries = headers.entries_cloned()
+    for (name, _) in entries {
+        if std.text.eq_ignore_ascii_case(name, "Accept-Encoding") { let _ = headers.remove(name.clone()) }
+    }
+    let subtitles: Vec<nuvio.streams.StreamSubtitle> = []
+    for sub in stream.external_subtitles { subtitles.push(sub.clone()) }
+    let expected: Option<i64> = match stream.behavior_hints.video_size {
+        .Some(n) => if n > 0 { .Some(n) } else { .None },
+        .None => .None,
+    }
+    let item = DownloadItem {
+        id: id.clone(),
+        content_type: target.content_type.clone(),
+        parent_meta_id: target.parent_meta_id.clone(),
+        parent_meta_type: target.parent_meta_type.clone(),
+        video_id: target.video_id.clone(),
+        title: target.title.clone(),
+        logo: target.logo.clone(),
+        poster: target.poster.clone(),
+        background: target.background.clone(),
+        season_number: target.season_number,
+        episode_number: target.episode_number,
+        episode_title: target.episode_title.clone(),
+        episode_thumbnail: target.episode_thumbnail.clone(),
+        stream_title: label,
+        stream_subtitle: stream.stream_subtitle(),
+        provider_name: stream.addon_name.clone(),
+        provider_addon_id: .Some(stream.addon_id.clone()),
+        source_url: source_url.clone(),
+        source_headers: move headers,
+        source_subtitles: move subtitles,
+        file_name: move file_name,
+        status: .Downloading,
+        expected_bytes: expected,
+        created_at_epoch_ms: now,
+        updated_at_epoch_ms: now,
+    }
+    let key = item.logical_content_key()
+    let replaced: Option<DownloadItem> = .None
+    for existing in s.items() {
+        if replaced.is_none() && existing.logical_content_key() == key { replaced = .Some(existing.clone()) }
+    }
+    if replaced is .Some(old) {
+        s.revoke(old.id)
+        remove_files(core, old)
+    }
+    s.state.with { mut v =>
+        v.items = with_enqueued_download(v.items, item)
+        persist(core, v.profile_id, v.items)
+    }
+    if replaced.is_some() { .Replaced } else { .Started }
+}
+
+// ---- transfers ----
+
+struct Claim {
+    item: DownloadItem,
+    ticket: u64,
+}
+
+fn ticket_of(tickets: [Ticket], id: str) -> u64 {
+    for t in tickets {
+        if t.id == id { return t.number }
+    }
+    0u64
+}
+
+/// The oldest downloading item no thread is on.
+priv fn DownloadsService.claim(s: DownloadsService) -> Option<Claim> {
+    s.state.with { mut v =>
+        let chosen: Option<Claim> = .None
+        for item in v.items {
+            if item.status == .Downloading && !v.running.contains(item.id) {
+                chosen = .Some(Claim { item: item.clone(), ticket: ticket_of(v.tickets, item.id) })
+            }
+        }
+        if chosen is .Some(c) { v.running.push(c.item.id.clone()) }
+        chosen
+    }
+}
+
+priv fn DownloadsService.release(s: DownloadsService, id: str) {
+    s.state.with { mut v =>
+        let kept: Vec<str> = []
+        for r in v.running {
+            if r != id { kept.push(r.clone()) }
+        }
+        v.running = move kept
+    }
+}
+
+priv fn DownloadsService.wanted(s: DownloadsService, id: str, ticket: u64) -> bool {
+    s.state.with { mut v =>
+        match position(v.items, id) {
+            .Some(n) => v.items[n].status == .Downloading && ticket_of(v.tickets, id) == ticket,
+            .None => false,
+        }
+    }
+}
+
+priv fn DownloadsService.progressed(s: DownloadsService, core: nuvio.core.Core, id: str, bytes: i64, total: Option<i64>)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let now = nuvio.core.now_millis()
+    s.state.with { mut v =>
+        if position(v.items, id) is .Some(n) {
+            let next = download_progressed(v.items[n], bytes, total, now)
+            v.items[n] = next.clone()
+            let speed: Option<i64> = .None
+            for sample in v.speeds {
+                if sample.id != id { continue }
+                speed = sample.speed
+                let elapsed = now - sample.at
+                let received = bytes - sample.bytes
+                if elapsed > 0 && received >= 0 {
+                    let current = received * 1000 / elapsed
+                    speed = .Some(match sample.speed {
+                        .Some(old) => (old * 7 + current * 3) / 10,
+                        .None => current,
+                    })
+                }
+            }
+            let samples = other_samples(v.speeds, id)
+            samples.push(SpeedSample { id: id.clone(), bytes, at: now, speed })
+            v.speeds = move samples
+            persist(core, v.profile_id, v.items)
+        }
+    }
+}
+
+enum TransferEnd {
+    Done { total: Option<i64> },
+    Retry { message: str },
+    Fatal { message: str },
+    Stopped,
+}
+
+struct ContentRange {
+    start: i64,
+    end: i64,
+    total: Option<i64>,
+}
+
+fn number(text: str) -> Option<i64> {
+    if text.is_empty() { return .None }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < 48 || b > 57 { return .None }
+    }
+    let parsed: Option<i64> = try std.num.parse_i64(text)
+    parsed
+}
+
+/// `bytes a-b/total` (or `/*`).
+fn content_range(value: Option<str>) -> Option<ContentRange> {
+    let .Some(raw) = value else { return .None }
+    let text: str = std.text.lower(raw.trim())
+    if !text.starts_with("bytes ") { return .None }
+    let spec: str = text[6..text.len()].clone()
+    let slashed = spec.split("/")
+    if slashed.len() != 2 { return .None }
+    let dashed = slashed[0].split("-")
+    if dashed.len() != 2 { return .None }
+    let .Some(start) = number(dashed[0]) else { return .None }
+    let .Some(end) = number(dashed[1]) else { return .None }
+    let total: Option<i64> = .None
+    if slashed[1] != "*" {
+        let .Some(t) = number(slashed[1]) else { return .None }
+        if end >= t { return .None }
+        total = .Some(t)
+    }
+    if end < start { return .None }
+    .Some(ContentRange { start, end, total })
+}
+
+fn range_total(value: Option<str>) -> Option<i64> {
+    let .Some(raw) = value else { return .None }
+    let parts = raw.trim().split("/")
+    if parts.len() < 2 { return .None }
+    let .Some(total) = number(parts[parts.len() - 1].trim()) else { return .None }
+    if total > 0 { .Some(total) } else { .None }
+}
+
+fn origin_of(url: str) -> str {
+    let start = (url.find_from("://", 0) ?? 0u64) + 3
+    let end = start
+    while end < url.len() && url.byte(end) != 47 && url.byte(end) != 63 && url.byte(end) != 35 { end += 1 }
+    url[0..end].clone()
+}
+
+fn redirect_target(base: str, location: str) -> str {
+    if location.contains("://") { return location.clone() }
+    if location.starts_with("//") {
+        let colon = base.find_from(":", 0) ?? 0u64
+        return "${base[0..colon]}:$location"
+    }
+    let origin = origin_of(base)
+    if location.starts_with("/") { return "$origin$location" }
+    let path = base.split("?")[0].clone()
+    let slash = path.len()
+    while slash > origin.len() && path.byte(slash - 1) != 47 { slash -= 1 }
+    if slash <= origin.len() { return "$origin/$location" }
+    "${path[0..slash]}$location"
+}
+
+fn send_request(url: str, headers: std.BTreeMap<str, str>, range_start: i64, same_origin: bool) -> Option<http.ClientRequest> {
+    let request = http.ClientRequest.get(url)
+        .with_timeout(http.ClientTimeout { connect_ms: 60000u64, headers_ms: 60000u64, total_ms: 604800000u64, idle_ms: 60000u64 })
+        .with_max_response_bytes(1099511627776u64)
+    let named = false
+    try {
+        let entries = headers.entries_cloned()
+        for (key, value) in entries {
+            if key.trim().is_empty() || value.trim().is_empty() { continue }
+            if std.text.eq_ignore_ascii_case(key, "User-Agent") { named = true }
+            // Sign-ins do not follow a redirect to another host.
+            if !same_origin && (std.text.eq_ignore_ascii_case(key, "Authorization") || std.text.eq_ignore_ascii_case(key, "Cookie")) { continue }
+            request = move request.with_header(key, value)?
+        }
+        if !named { request = move request.with_header("User-Agent", TRANSFER_USER_AGENT)? }
+        if range_start > 0 { request = move request.with_header("Range", "bytes=$range_start-")? }
+    } catch {
+        _ => return .None
+    }
+    .Some(move request)
+}
+
+fn close_body(move handle: http.BodyHandle) needs { http.Client } {
+    let _ = try http.Client.close_body(move handle)
+}
+
+/// Appends the body to `temp`; reports at most once a second.
+priv fn DownloadsService.copy_body(s: DownloadsService, core: nuvio.core.Core, changed: () -> (), id: str, ticket: u64, mut handle: http.BodyHandle,
+    temp: str, starting: i64, total: Option<i64>, end_exclusive: Option<i64>) -> TransferEnd
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let how: std.sys.OpenHow = if starting > 0 { .Append } else { .Truncate }
+    let transferred = starting
+    let reported = starting
+    let last_report = nuvio.core.now_millis()
+    s.progressed(core, id, transferred, total)
+    changed()
+    let end: TransferEnd = .Done { total }
+    try {
+        let fd = std.sys.Fs.open(temp, how)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let done = false
+        while !done {
+            if !s.wanted(id, ticket) {
+                end = .Stopped
+                break
+            }
+            match try http.Client.read_body(mut handle, 262144u64) {
+                .Ok(chunk) => {
+                    done = chunk.done
+                    let size = chunk.data.len().to_i64()
+                    if end_exclusive is .Some(limit) && size > limit - transferred {
+                        end = .Retry { message: "Download server returned more bytes than its Content-Range" }
+                        break
+                    }
+                    std.sys.Fs.write_all(fd, chunk.data.view_of())?
+                    transferred += size
+                    let now = nuvio.core.now_millis()
+                    if now - last_report >= PROGRESS_INTERVAL_MS && s.wanted(id, ticket) {
+                        s.progressed(core, id, transferred, total)
+                        changed()
+                        reported = transferred
+                        last_report = now
+                    }
+                },
+                .Err(_) => {
+                    end = .Retry { message: "Connection lost" }
+                    done = true
+                },
+            }
+        }
+    } catch {
+        std.sys.IoError { .. } => { end = .Retry { message: "The file could not be written" } },
+    }
+    if transferred != reported && s.wanted(id, ticket) {
+        s.progressed(core, id, transferred, total)
+        changed()
+    }
+    if end is .Done { .. } && total is .Some(t) && transferred < t {
+        return .Retry { message: "Connection closed after $transferred of $t bytes" }
+    }
+    end
+}
+
+/// One request (following redirects) and its body.
+priv fn DownloadsService.transfer(s: DownloadsService, core: nuvio.core.Core, changed: () -> (), item: DownloadItem, ticket: u64, temp: str) -> TransferEnd
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let _ = try std.sys.Fs.make_dir_all(downloads_dir(core))
+    let resume_from = file_len(temp)
+    let target: str = nuvio.player_settings.encode_illegal_url_characters(item.source_url)
+    let same_origin = true
+    let redirects = 0u32
+    let restarted = false
+    loop {
+        let .Some(request) = send_request(target, item.source_headers, resume_from, same_origin) else {
+            return .Fatal { message: "Download failed" }
+        }
+        let opened: http.OpenedResponse = match try http.Client.open(request) {
+            .Ok(o) => move o,
+            .Err(_) => return .Retry { message: "Connection lost" },
+        }
+        let (status, headers, handle) = (move opened).into_parts()
+        if status == 301 || status == 302 || status == 303 || status == 307 || status == 308 {
+            let location = headers.get("location")
+            if location is .Some(next_location) && redirects < MAX_REDIRECTS {
+                close_body(move handle)
+                let next = redirect_target(target, next_location)
+                if origin_of(next) != origin_of(target) { same_origin = false }
+                target = next
+                redirects += 1u32
+                continue
+            }
+        }
+        let range = content_range(headers.get("content-range"))
+        let range_matches: bool = match range { .Some(r) => r.start == resume_from, .None => false }
+        // The server cannot continue from what is on disk: start over.
+        if resume_from > 0 && !restarted && (status == 416 || (status == 206 && !range_matches)) {
+            close_body(move handle)
+            resume_from = 0
+            restarted = true
+            continue
+        }
+        let fresh_end: Option<i64> = .None
+        if status == 206 && resume_from == 0 {
+            if range is .Some(r) && r.start == 0 && r.total.is_some() {
+                fresh_end = .Some(r.end + 1)
+            } else {
+                close_body(move handle)
+                return .Fatal { message: "Download server returned an unusable byte range for a full request" }
+            }
+        }
+        if status < 200 || status >= 300 {
+            close_body(move handle)
+            let message = "Download failed with HTTP $status"
+            if status == 408 || status == 429 || (status >= 500 && status < 600) { return .Retry { message } }
+            return .Fatal { message }
+        }
+        let partial = status == 206 && resume_from > 0
+        let starting: i64 = if partial { resume_from } else { 0 }
+        let total = range_total(headers.get("content-range"))
+        if total.is_none() {
+            let length: Option<i64> = match headers.get("content-length") { .Some(l) => number(l.trim()), .None => .None }
+            if length is .Some(n) && n > 0 { total = .Some(if partial { starting + n } else { n }) }
+        }
+        let end = s.copy_body(core, changed, item.id, ticket, mut handle, temp, starting, total, fresh_end)
+        close_body(move handle)
+        return end
+    }
+}
+
+/// Moves the finished part into place and marks the item.
+priv fn DownloadsService.finish(s: DownloadsService, core: nuvio.core.Core, id: str, temp: str, total: Option<i64>)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(item) = s.item(id) else { return }
+    let destination = "${downloads_dir(core)}/${item.file_name}"
+    delete(destination)
+    let moved: bool = match try std.sys.Fs.rename(temp, destination) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+    let now = nuvio.core.now_millis()
+    if !moved {
+        s.replace(core, download_failed(item, "The finished file could not be saved", now))
+        return
+    }
+    let size: i64 = total ?? file_len(destination)
+    let done = download_succeeded(item, to_file_uri(destination), .Some(size), now)
+    // Debrid proxies answer an uncached or failed link with a short clip that would otherwise look complete.
+    if done.status == .Failed { delete(destination) }
+    s.replace(core, done)
+}
+
+/// Downloads one waiting item to its end, pause or failure. False when there was nothing to do.
+/// `changed` is called whenever the list is saved, `stopping` asks whether the engine is closing.
+pub fn DownloadsService.run_next(s: DownloadsService, core: nuvio.core.Core, changed: () -> (), stopping: () -> bool) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let .Some(claim) = s.claim() else { return false }
+    let id = claim.item.id.clone()
+    let temp = "${downloads_dir(core)}/${claim.item.file_name}.part"
+    let attempts = 0u32
+    let failed = 0u32
+    loop {
+        if stopping() || !s.wanted(id, claim.ticket) { break }
+        let before = file_len(temp)
+        match s.transfer(core, changed, claim.item, claim.ticket, temp) {
+            .Done { total } => {
+                if s.wanted(id, claim.ticket) { s.finish(core, id, temp, total) }
+                break
+            },
+            .Stopped => break,
+            .Retry { message } => {
+                if file_len(temp) > before { failed = 0u32 }
+                failed += 1u32
+                if failed <= MAX_TRANSIENT_RETRIES {
+                    // 2s, 4s, 8s, 16s, then 30s; looked at every quarter second.
+                    let wait: i64 = if failed >= 5u32 { 30000 } else { 1000i64 << failed.to_i64() }
+                    let until = nuvio.core.now_millis() + wait
+                    while nuvio.core.now_millis() < until && !stopping() && s.wanted(id, claim.ticket) {
+                        std.time.sleep(std.time.millis(250))
+                    }
+                    continue
+                }
+                attempts += 1u32
+                failed = 0u32
+                if attempts >= MAX_DOWNLOAD_ATTEMPTS && s.wanted(id, claim.ticket) {
+                    if s.item(id) is .Some(item) { s.replace(core, download_failed(item, message, nuvio.core.now_millis())) }
+                }
+            },
+            .Fatal { message } => {
+                attempts += 1u32
+                if attempts >= MAX_DOWNLOAD_ATTEMPTS && s.wanted(id, claim.ticket) {
+                    if s.item(id) is .Some(item) { s.replace(core, download_failed(item, message, nuvio.core.now_millis())) }
+                }
+            },
+        }
+    }
+    // A removed item's part may have been written after its files were deleted.
+    if s.item(id).is_none() { delete(temp) }
+    s.release(id)
+    changed()
+    true
+}
