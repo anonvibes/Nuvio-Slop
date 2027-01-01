@@ -1,0 +1,28 @@
+namespace nuvio.bridge
+
+test "events carry epoch and revision, and old epochs are dropped" {
+    let hub = Hub.new()
+    defer Hub.close(move hub)
+    hub.emit("a", "{}")
+    assert hub.take_frames().len() == 0
+    assert hub.topic_version("a") == 1
+    hub.add_listener()
+    hub.emit("a", "{\"x\":1}")
+    let frames = hub.take_frames()
+    assert frames.len() == 1
+    assert frames[0] == "{\"topic\":\"a\",\"epoch\":1,\"revision\":1,\"data\":{\"x\":1}}"
+    hub.emit("a", "{}")
+    assert hub.bump_epoch() == 2
+    assert hub.take_frames().len() == 0
+}
+
+test "params read like kotlin primitives" {
+    let params = std.json.decode<std.json.Value>("{\"s\":\"x\",\"n\":5,\"b\":\"true\",\"z\":null}")?
+    let call = Call { id: "1", method: "m", epoch: 1u64, params: move params }
+    assert (call.opt_str("s") ?? "") == "x"
+    assert (call.opt_str("n") ?? "") == "5"
+    assert call.opt_bool("b") ?? false
+    assert (call.opt_i64("n") ?? 0i64) == 5i64
+    assert call.get("z").is_none()
+    assert call.opt_str("missing").is_none()
+}

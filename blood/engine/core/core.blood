@@ -1,0 +1,166 @@
+namespace nuvio.core
+
+// Port of core/mod.rs `Core`: how the engine is started and what every area shares.
+
+/// The default is the safe, throwaway setup.
+pub struct CoreOptions {
+    /// Real mode: the user's data folder, saved sign-in and the official server. Only from NUVIO_ENGINE_REAL=1.
+    pub real: bool = false
+    /// A throwaway account on the official server, only from NUVIO_ENGINE_TEST_ACCOUNT=1.
+    pub test_account: bool = false
+    pub data_dir: Option<str> = .None
+    pub cache_dir: Option<str> = .None
+    /// Server address and key overrides (tests point these at a local fake server).
+    pub supabase_url: Option<str> = .None
+    pub supabase_key: Option<str> = .None
+}
+
+pub struct CoreError {
+    pub message: str
+}
+
+pub struct Core {
+    pub real: bool
+    pub test_account: bool
+    pub storage: Storage
+    /// The Nuvio server to talk to, if any. None in the default mode.
+    pub server: Option<ServerEndpoint>
+    /// A throwaway folder, removed by `Core.close`.
+    priv temp: Option<str>
+}
+
+fn refuse(message: str) -> () fails { CoreError } {
+    fail CoreError { message: message.clone() }
+}
+
+fn check_test_account(options: CoreOptions) needs { std.sys.Fs, std.sys.Env } fails { CoreError } {
+    let mode = ENV_TEST_ACCOUNT
+    if options.real { refuse("$mode=1 cannot be combined with $ENV_REAL=1")? }
+    if options.supabase_url.is_some() || options.supabase_key.is_some() {
+        refuse("$mode=1 cannot be combined with $ENV_SUPABASE_URL or $ENV_SUPABASE_KEY")?
+    }
+    if options.data_dir.is_none() || options.cache_dir.is_none() {
+        refuse("$mode=1 needs both $ENV_DATA_DIR and $ENV_CACHE_DIR")?
+    }
+    for dir in [options.data_dir.clone() ?? "", options.cache_dir.clone() ?? ""] {
+        // WebView2 reads a relative path from the program's folder, not the working folder.
+        let full = dir.starts_with("/") || (dir.len() > 2 && dir.byte(1) == ':')
+        if !full { refuse("$mode=1 needs full folder paths")? }
+        if owner_folder_refusal(dir) is .Some(why) { refuse(why)? }
+    }
+    // Signing out deletes everything in the data folder, and a copy of a real one holds real sign-ins.
+    if !is_new_or_test_folder(options.data_dir.clone() ?? "") {
+        refuse("$mode=1 needs an empty data folder, or one holding a file named $TEST_FOLDER_MARKER")?
+    }
+    if SUPABASE_URL.trim().is_empty() || SUPABASE_ANON_KEY.trim().is_empty() {
+        refuse("This build has no Nuvio server address and key")?
+    }
+}
+
+/// A copy of a real data folder still holds sign-ins that test mode would write to. So test mode refuses a
+/// folder with a signed-in account that it did not first open itself.
+fn claim_test_folder(storage: Storage) needs { std.sys.Fs } fails { CoreError } {
+    let marker = "${storage.root}/$TEST_FOLDER_MARKER"
+    if std.sys.Fs.exists(marker) ?? false { return }
+    if storage.get_boolean("nuvio_auth", "had_account_session") ?? false {
+        refuse("This folder holds a signed-in account, so test mode does not open it. For a deliberate test folder, create a file named $TEST_FOLDER_MARKER in it")?
+    }
+    try {
+        std.sys.write_text(marker, "")?
+    } catch {
+        std.sys.IoError { .. } => refuse("Could not write in the data folder")?
+    }
+}
+
+fn open_storage(data: str, cache: str) -> Storage needs { std.sys.Fs } fails { CoreError } {
+    try {
+        Storage.at(data, cache)?
+    } catch {
+        std.sys.IoError { .. } => fail CoreError { message: "Could not open the data folder" }
+    }
+}
+
+pub fn Core.open(options: CoreOptions) -> Core
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random } fails { CoreError } {
+    let real = options.real
+    if options.test_account { check_test_account(options)? }
+    // A server override gets an in-memory sign-in, which must never be paired with the real data folder.
+    if real && options.supabase_url.is_some() { refuse("$ENV_REAL=1 cannot be combined with $ENV_SUPABASE_URL")? }
+    // Outside real mode the user's own folders are off limits even when asked for by path.
+    if !real {
+        for dir in [options.data_dir.clone() ?? "", options.cache_dir.clone() ?? ""] {
+            if !dir.is_empty() && owner_folder_refusal(dir) is .Some(why) { refuse(why)? }
+        }
+    }
+    let temp: Option<str> = .None
+    let data: str = ""
+    let cache: str = ""
+    match options.data_dir {
+        .Some(dir) => {
+            data = dir.clone()
+            cache = options.cache_dir.clone() ?? (if real { real_cache_dir() } else { "$dir/_cache" })
+        },
+        .None => {
+            if real {
+                data = real_data_dir()
+                cache = options.cache_dir.clone() ?? real_cache_dir()
+            } else {
+                let base = env_value("TMPDIR") ?? (env_value("TEMP") ?? "/tmp")
+                let seed = try { std.sys.Random.bytes(8u64)? } catch { std.os.Errno { .. } => fail CoreError { message: "No random numbers on this computer" } }
+                let folder = "$base/nuvio-engine-${std.enc.hex_str(seed.view_of())}"
+                data = "$folder/data"
+                cache = "$folder/cache"
+                temp = .Some(folder)
+            }
+        },
+    }
+    let storage = open_storage(data, cache)?
+    errdefer Storage.close(move storage)
+    if !real && options.data_dir.is_some() { claim_test_folder(storage)? }
+
+    let official = real || options.test_account
+    let server: Option<ServerEndpoint> = match options.supabase_url {
+        .Some(url) => {
+            let fallback: str = if real { SUPABASE_ANON_KEY } else { "" }
+            .Some(ServerEndpoint.of(url, options.supabase_key.clone() ?? fallback))
+        },
+        .None => if official && !SUPABASE_URL.trim().is_empty() {
+            .Some(ServerEndpoint.of(SUPABASE_URL, options.supabase_key.clone() ?? SUPABASE_ANON_KEY))
+        } else {
+            .None
+        },
+    }
+    Core { real, test_account: options.test_account, storage: move storage, server: move server, temp: move temp }
+}
+
+/// Reads the NUVIO_ENGINE_* variables. This is what the binary uses.
+pub fn Core.from_env() -> Core needs { std.sys.Fs, std.sys.Env, std.sys.Random } fails { CoreError } {
+    Core.open(CoreOptions {
+        real: (env_value(ENV_REAL) ?? "") == "1",
+        test_account: (env_value(ENV_TEST_ACCOUNT) ?? "") == "1",
+        data_dir: env_value(ENV_DATA_DIR),
+        cache_dir: env_value(ENV_CACHE_DIR),
+        supabase_url: env_value(ENV_SUPABASE_URL),
+        supabase_key: env_value(ENV_SUPABASE_KEY),
+    })?
+}
+
+/// For tests: storage under /nuvio-test and no server unless `supabase_url` is given. Provide
+/// `std.sys.MemFs` (or a real temp folder) around it.
+pub fn Core.for_tests(supabase_url: Option<str>) -> Core needs { std.sys.Fs } fails { CoreError } {
+    let server: Option<ServerEndpoint> = match supabase_url {
+        .Some(url) => .Some(ServerEndpoint.of(url, "test-key")),
+        .None => .None,
+    }
+    let storage = open_storage("/nuvio-test/data", "/nuvio-test/cache")?
+    Core { real: false, test_account: false, storage: move storage, server: move server, temp: .None }
+}
+
+/// A Core holds locks, so it must be closed once: `defer Core.close(move core)`.
+pub fn Core.close(move core: Core) needs { std.sys.Fs } {
+    let Core { real, test_account, storage, server, temp } = move core
+    Storage.close(move storage)
+    if temp is .Some(folder) {
+        try { std.sys.Fs.remove_tree(folder)? } catch { std.sys.IoError { .. } => {} }
+    }
+}

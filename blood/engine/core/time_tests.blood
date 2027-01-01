@@ -1,0 +1,22 @@
+namespace nuvio.core
+
+test "iso round trip" {
+    assert millis_to_iso(0) == "1970-01-01T00:00:00Z"
+    assert millis_to_iso(1500) == "1970-01-01T00:00:01.500Z"
+    assert millis_to_iso(-1) == "1969-12-31T23:59:59.999Z"
+    assert (iso_to_millis("1970-01-01T00:00:01.500Z") ?? 0i64) == 1500i64
+    assert (iso_to_millis("1970-01-02") ?? 0i64) == 86400000i64
+    assert (iso_to_millis("1970-01-01T00:00:02") ?? 0i64) == 2000i64
+    assert iso_to_millis("nope").is_none()
+}
+
+test "redacts urls tokens and secrets" {
+    let secrets: Vec<str> = ["super-secret-value"]
+    let out = redact_with("GET https://example.invalid/a?token=abc failed\nBearer xyz123 password=hunter2 super-secret-value", secrets)
+    assert !out.contains("example.invalid")
+    assert !out.contains("xyz123")
+    assert !out.contains("hunter2")
+    assert !out.contains("super-secret-value")
+    assert !out.contains("\n")
+    assert redact("{\"access_token\":\"abc.def\"}") == "{\"access_token\":\"[redacted]\"}"
+}

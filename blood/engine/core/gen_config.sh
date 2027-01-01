@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Writes config_values.blood from ../local.properties, then the environment. Prints no values.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../.." && pwd)
+value() {
+  local v=""
+  if [ -f "$root/local.properties" ]; then
+    v=$(grep -E "^[[:space:]]*$1[[:space:]]*[=:]" "$root/local.properties" | head -1 | sed -E "s/^[^=:]*[=:][[:space:]]*//; s/\r$//; s/\\\\([:=])/\1/g") || true
+  fi
+  [ -n "$v" ] || v=${!1:-}
+  v=${v//\\/\\\\}; v=${v//\"/\\\"}; v=${v//\$/\\\$}
+  printf '%s' "$v"
+}
+version=$(grep -E '^MARKETING_VERSION=' "$root/version/Version.xcconfig" | cut -d= -f2 | tr -d '\r')
+{
+  echo 'namespace nuvio.core'
+  echo
+  echo '// Written by gen_config.sh. Holds keys: do not commit.'
+  echo
+  echo "pub const SUPABASE_URL: str = \"$(value NUVIO_SUPABASE_URL)\""
+  echo "pub const SUPABASE_ANON_KEY: str = \"$(value NUVIO_SUPABASE_ANON_KEY)\""
+  echo "pub const SUPABASE_FALLBACK_URL: str = \"$(value NUVIO_SUPABASE_FALLBACK_URL)\""
+  echo "pub const TMDB_API_KEY: str = \"$(value TMDB_API_KEY)\""
+  echo "pub const VERSION_NAME: str = \"$version\""
+} > "$here/config_values.blood"
+echo "config written"

@@ -1,0 +1,27 @@
+namespace nuvio.core
+
+test "server addresses" {
+    assert ServerEndpoint.of(" https://a.example/// ", " k ").url == "https://a.example"
+    assert (host_of("https://ABC.example.co/x") ?? "") == "abc.example.co"
+    assert !is_official_server("https://abc.example.co")
+}
+
+test "the default core is throwaway and the owner's folder is refused" {
+    provide { std.sys.Host } {
+        let core = Core.open(CoreOptions {})?
+        assert !core.real
+        assert core.server.is_none()
+        core.storage.put_string("s", "k", .Some("v"))
+        assert (core.storage.get_string("s", "k") ?? "") == "v"
+        Core.close(move core)
+        assert folders_overlap(real_data_dir(), "${real_data_dir()}/x")
+        let refused = try Core.open(CoreOptions { data_dir: .Some(real_data_dir()) })
+        match move refused {
+            .Ok(c) => {
+                Core.close(move c)
+                assert false
+            },
+            .Err(e) => assert e.message.contains("not allowed"),
+        }
+    }
+}

@@ -1,0 +1,20 @@
+namespace nuvio.core
+
+test "any status is a response, and get_text wants 2xx" {
+    let config = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 404u16, body: std.bytes.of_str("nope") })
+    provide { http.Client.Stub(move config) } {
+        let response = http_get("https://a.example/x", [])?
+        assert response.status == 404
+        assert !response.is_success()
+        assert response.text() == "nope"
+        match try get_text("https://a.example/x", [("Accept", "application/json")]) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.message() == "HTTP 404",
+        }
+    }
+}
+
+test "bytes that are not utf8 become replacement marks" {
+    let bytes: Vec<u8> = [97u8, 255u8, 98u8]
+    assert lossy_text(bytes.view_of()) == "a\u{FFFD}b"
+}

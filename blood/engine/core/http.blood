@@ -1,0 +1,112 @@
+namespace nuvio.core
+
+// Port of core/http.rs: the shared HTTP client for everything that is not the Nuvio server. Redirects are
+// NOT followed, request timeout 30 s, connect timeout 15 s. The transport is `http.Client` (provided once,
+// in main.blood, with AWS-LC TLS); tests provide `http.Client.Stub`.
+
+pub const REQUEST_TIMEOUT_MS: u64 = 30000
+pub const CONNECT_TIMEOUT_MS: u64 = 15000
+
+pub enum HttpError {
+    /// The server answered with a non-2xx status. `body` may hold add-on text: never log it.
+    Status { status: u16, body: str }
+    /// Transport failure: "timeout", "connect", "decode" or "request". Never holds the URL.
+    Network { kind: str }
+}
+
+/// What Rust's `error.to_string()` gives.
+pub fn HttpError.message(e: HttpError) -> str {
+    match e {
+        .Status { status, .. } => "HTTP $status",
+        .Network { kind } => "network error: $kind",
+    }
+}
+
+pub struct HttpResponse {
+    pub status: u16
+    pub headers: http.ClientHeaders
+    pub body: Vec<u8>
+}
+
+pub fn HttpResponse.is_success(r: HttpResponse) -> bool { r.status >= 200 && r.status < 300 }
+
+/// The body as text; bytes that are not UTF-8 become U+FFFD.
+pub fn HttpResponse.text(r: HttpResponse) -> str { lossy_text(r.body.view_of()) }
+
+pub fn HttpResponse.header(r: HttpResponse, name: str) -> Option<str> { r.headers.get(name) }
+
+pub fn lossy_text(bytes: [u8]) -> str {
+    let exact: Option<str> = try std.text.from_utf8_slice(bytes)
+    if exact is .Some(text) { return text.clone() }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < bytes.len() {
+        let lead = bytes[i]
+        let width: u64 = if lead < 0x80 { 1 } else if lead < 0xC2 { 0 } else if lead < 0xE0 { 2 } else if lead < 0xF0 { 3 } else if lead < 0xF5 { 4 } else { 0 }
+        if width > 0 && i + width <= bytes.len() {
+            let piece: Option<str> = try std.text.from_utf8_slice(bytes[i..i + width])
+            if piece is .Some(c) {
+                out.push_str(c)
+                i += width
+                continue
+            }
+        }
+        out.push_str("\u{FFFD}")
+        i += 1
+    }
+    out.to_str() catch { _ => "" }
+}
+
+fn error_kind(error: http.ClientError) -> str {
+    match error {
+        .Request { kind, .. } => match kind {
+            .Timeout { .. } => "timeout",
+            .Connect { .. } | .Dns { .. } | .Tls { .. } => "connect",
+            .InvalidUrl { .. } | .InvalidHeader { .. } | .Insecure | .PrivateAddress { .. } | .Downgrade { .. }
+                | .BadRedirect { .. } | .TooManyRedirects { .. } | .Cancelled | .Transport { .. } | .BodyRead { .. } => "request",
+        },
+        .Response { .. } => "decode",
+    }
+}
+
+/// Sends `request` (built with `http.ClientRequest`, for custom bodies or timeouts) and reads the whole
+/// body. Any status is returned; only transport failures fail.
+pub fn send(move request: http.ClientRequest) -> HttpResponse needs { http.Client } fails { HttpError } {
+    try {
+        let reply = http.Client.execute(request)?
+        HttpResponse { status: reply.status, headers: reply.headers.clone(), body: reply.body.clone() }
+    } catch {
+        e => fail HttpError.Network { kind: error_kind(e) }
+    }
+}
+
+fn build(move request: http.ClientRequest, headers: [(str, str)]) -> http.ClientRequest fails { HttpError } {
+    let r = move request.with_timeout(http.ClientTimeout { connect_ms: CONNECT_TIMEOUT_MS, headers_ms: REQUEST_TIMEOUT_MS, total_ms: REQUEST_TIMEOUT_MS })
+    for i in 0..headers.len() {
+        let (name, value) = headers[i].clone()
+        try {
+            r = move r.with_header(name, value)?
+        } catch {
+            _ => fail HttpError.Network { kind: "request" }
+        }
+    }
+    r
+}
+
+/// GET; any status is a response.
+pub fn http_get(url: str, headers: [(str, str)]) -> HttpResponse needs { http.Client } fails { HttpError } {
+    send(build(http.ClientRequest.get(url), headers)?)?
+}
+
+/// GET expecting 2xx, body as text.
+pub fn get_text(url: str, headers: [(str, str)]) -> str needs { http.Client } fails { HttpError } {
+    let response = http_get(url, headers)?
+    if !response.is_success() { fail HttpError.Status { status: response.status, body: response.text() } }
+    response.text()
+}
+
+/// POST a JSON body (already encoded); any status is a response.
+pub fn post_json(url: str, headers: [(str, str)], body: str) -> HttpResponse needs { http.Client } fails { HttpError } {
+    let request = build(http.ClientRequest.post(url), headers)?.with_json_body(body.clone())
+    send(move request)?
+}

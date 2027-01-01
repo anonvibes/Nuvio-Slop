@@ -1,0 +1,109 @@
+namespace nuvio.bridge
+
+// The engine epoch and the events waiting to go to the screens. Safe to use from any thread; the server
+// loop takes the events out and sends them.
+
+struct Pending {
+    topic: str
+    epoch: u64
+    data: str
+}
+
+struct Outbox {
+    events: Vec<Pending>
+    /// How many times each topic was emitted.
+    versions: Map<str, u64>
+}
+
+pub struct Hub {
+    priv current: std.sync.Atomic<u64>
+    priv revisions: std.sync.Atomic<u64>
+    priv stopping: std.sync.Atomic<bool>
+    priv listeners: std.sync.Atomic<u64>
+    priv playback: std.sync.Atomic<u64>
+    priv outbox: std.sync.Mutex<Outbox>
+}
+
+pub fn Hub.new() -> Hub {
+    let events: Vec<Pending> = []
+    let versions: Map<str, u64> = Map.new()
+    Hub {
+        current: std.sync.Atomic.new(1u64),
+        revisions: std.sync.Atomic.new(0u64),
+        stopping: std.sync.Atomic.new(false),
+        listeners: std.sync.Atomic.new(0u64),
+        playback: std.sync.Atomic.new(0u64),
+        outbox: std.sync.Mutex.new(Outbox { events: move events, versions: move versions }),
+    }
+}
+
+pub fn Hub.close(move hub: Hub) {
+    let Hub { current, revisions, stopping, listeners, playback, outbox } = move hub
+    let _ = std.sync.Mutex.into_inner(move outbox)
+}
+
+/// Starts at 1, grows whenever the signed-in user or active profile changes.
+pub fn Hub.epoch(h: Hub) -> u64 { h.current.load(.SeqCst) }
+
+/// Events emitted for the old epoch are dropped from now on.
+pub fn Hub.bump_epoch(h: Hub) -> u64 { h.current.fetch_add(1u64, .SeqCst) + 1 }
+
+/// Sends `{"topic","epoch","revision","data"}` to every connected screen. `data` is a JSON object.
+pub fn Hub.emit(h: Hub, topic: str, data: str) { h.emit_for_epoch(topic, data, h.epoch()) }
+
+/// Like `emit`, but dropped when the engine has left `epoch` (data computed for an older profile).
+pub fn Hub.emit_for_epoch(h: Hub, topic: str, data: str, epoch: u64) {
+    let current = h.epoch()
+    let listening = h.listeners.load(.SeqCst) > 0
+    h.outbox.with { mut box =>
+        let count = box.versions.lookup(topic) ?? 0u64
+        box.versions.insert(topic.clone(), count + 1)
+        if epoch == current && listening {
+            box.events.push(Pending { topic: topic.clone(), epoch, data: data.clone() })
+        }
+    }
+}
+
+pub fn Hub.topic_version(h: Hub, topic: str) -> u64 {
+    h.outbox.with { box => box.versions.lookup(topic) ?? 0u64 }
+}
+
+/// One event frame with the next revision.
+pub fn Hub.event_json(h: Hub, topic: str, data: str) -> str {
+    let revision = h.revisions.fetch_add(1u64, .SeqCst) + 1
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"topic\":")
+    std.json.push_str(mut out, topic)
+    out.push_str(",\"epoch\":")
+    out.push_u64(h.epoch())
+    out.push_str(",\"revision\":")
+    out.push_u64(revision)
+    out.push_str(",\"data\":")
+    out.push_str(data)
+    out.push_str("}")
+    out.to_str() catch { _ => "" }
+}
+
+/// The waiting events as frames, oldest first; those of an old epoch are gone.
+pub fn Hub.take_frames(h: Hub) -> Vec<str> {
+    let taken = h.outbox.with { mut box => std.mem.replace(mut box.events, []) }
+    let out: Vec<str> = []
+    for i in 0..taken.len() {
+        if taken[i].epoch == h.epoch() { out.push(h.event_json(taken[i].topic, taken[i].data)) }
+    }
+    out
+}
+
+pub fn Hub.add_listener(h: Hub) { let _ = h.listeners.fetch_add(1u64, .SeqCst) }
+
+pub fn Hub.drop_listener(h: Hub) { let _ = h.listeners.fetch_sub(1u64, .SeqCst) }
+
+/// The "app.shutdown" handler calls this; the server then stops and the process exits.
+pub fn Hub.request_shutdown(h: Hub) { h.stopping.store(true, .SeqCst) }
+
+pub fn Hub.shutdown_requested(h: Hub) -> bool { h.stopping.load(.SeqCst) }
+
+/// Grows with every playback.start, playback.stop and app.shutdown.
+pub fn Hub.next_playback(h: Hub) -> u64 { h.playback.fetch_add(1u64, .SeqCst) + 1 }
+
+pub fn Hub.playback_generation(h: Hub) -> u64 { h.playback.load(.SeqCst) }

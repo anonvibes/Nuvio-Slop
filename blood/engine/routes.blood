@@ -1,0 +1,30 @@
+namespace nuvio
+
+// The one place an area plugs its bridge methods in: add your lines, change nobody else's.
+// See core/README.md.
+
+/// None: no area has this method.
+pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    // if nuvio.account.method_options(method) is .Some(o) { return .Some(o) }
+    .None
+}
+
+/// Runs a method; the answer is the "result" JSON text.
+pub fn dispatch(app: App, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, http.Client, std.tasks.Tasks }
+    fails { nuvio.bridge.BridgeError } {
+    // if nuvio.account.method_options(call.method).is_some() { return nuvio.account.handle(app, call)? }
+    fail nuvio.bridge.BridgeError.failed("Unknown method: ${call.method}")
+}
+
+/// What a newly connected screen is sent first, in this order.
+pub fn snapshot_topics() -> Vec<str> {
+    let topics: Vec<str> = []
+    topics
+}
+
+/// The first data of a topic; None sends nothing.
+pub fn snapshot(app: App, topic: str) -> Option<str>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, http.Client, std.tasks.Tasks } {
+    .None
+}

@@ -1,0 +1,46 @@
+namespace nuvio.core
+
+// Port of core/config.rs. The compiled-in values live in config_values.blood.
+
+pub const ENV_REAL: str = "NUVIO_ENGINE_REAL"
+pub const ENV_TEST_ACCOUNT: str = "NUVIO_ENGINE_TEST_ACCOUNT"
+pub const ENV_DATA_DIR: str = "NUVIO_ENGINE_DATA_DIR"
+pub const ENV_CACHE_DIR: str = "NUVIO_ENGINE_CACHE_DIR"
+pub const ENV_SUPABASE_URL: str = "NUVIO_ENGINE_SUPABASE_URL"
+pub const ENV_SUPABASE_KEY: str = "NUVIO_ENGINE_SUPABASE_ANON_KEY"
+
+/// `"NuvioMobile/<version>"`, sent to the Nuvio server.
+pub fn backend_user_agent() -> str {
+    let version: str = if VERSION_NAME.trim().is_empty() { "dev" } else { VERSION_NAME }
+    "NuvioMobile/$version"
+}
+
+/// Lower-case host of an http(s) address, or None.
+pub fn host_of(url: str) -> Option<str> {
+    let parsed: Option<std.url.Url> = try std.url.parse(url.trim())
+    let .Some(u) = parsed else { return .None }
+    if u.host.is_empty() { return .None }
+    .Some(std.text.ascii_lower_str(u.host))
+}
+
+/// True when `url` points at the official Nuvio server (or its fallback address).
+pub fn is_official_server(url: str) -> bool {
+    let .Some(host) = host_of(url) else { return false }
+    for official in [SUPABASE_URL, SUPABASE_FALLBACK_URL] {
+        if host_of(official) is .Some(other) && other == host { return true }
+    }
+    false
+}
+
+@derive(std.Eq)
+pub struct ServerEndpoint {
+    /// No trailing slash.
+    pub url: str
+    pub key: str
+}
+
+pub fn ServerEndpoint.of(url: str, key: str) -> ServerEndpoint {
+    let clean: str = url.trim().clone()
+    while clean.ends_with("/") { clean = clean[0..clean.len() - 1].clone() }
+    ServerEndpoint { url: clean.clone(), key: key.trim().clone() }
+}

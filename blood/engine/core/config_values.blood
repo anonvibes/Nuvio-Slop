@@ -1,0 +1,10 @@
+namespace nuvio.core
+
+// What build.rs compiles in. The committed file holds no keys: `gen_config.sh` rewrites it from
+// ../../../local.properties for a real build. Never commit a rewritten copy, never log these.
+
+pub const SUPABASE_URL: str = ""
+pub const SUPABASE_ANON_KEY: str = ""
+pub const SUPABASE_FALLBACK_URL: str = ""
+pub const TMDB_API_KEY: str = ""
+pub const VERSION_NAME: str = "1.1.0-beta.4"

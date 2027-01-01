@@ -2,5 +2,10 @@ Package {
     name: "nuvio"
     version: "0.1.0"
     entry: "nuvio.main"
-    deps: [Dep { name: "regex", source: .Blood }]
+    deps: [
+        Dep { name: "regex", source: .Blood },
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "crypto.awslc", source: .Blood, caps: [.Random], allow_ffi: true },
+        Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true },
+    ]
 }

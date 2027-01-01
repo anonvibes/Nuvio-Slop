@@ -1,0 +1,100 @@
+namespace nuvio.core
+
+// Where data lives, and the folder rules of every mode that is not real (port of storage.rs
+// real_data_dir/real_cache_dir and test_account.rs).
+
+pub const TEST_FOLDER_MARKER: str = "engine_test_folder"
+
+pub fn env_value(name: str) -> Option<str> needs { std.sys.Env } {
+    let .Some(raw) = std.sys.Env.var(name) else { return .None }
+    let v: str = raw.trim().clone()
+    if v.is_empty() { return .None }
+    .Some(v)
+}
+
+fn home_dir() -> str needs { std.sys.Env } {
+    env_value("USERPROFILE") ?? (env_value("HOME") ?? "")
+}
+
+/// The folder the Kotlin app uses for its data. Not created here.
+pub fn real_data_dir() -> str needs { std.sys.Env } {
+    let base = env_value("APPDATA") ?? "${home_dir()}/AppData/Roaming"
+    "$base/Nuvio"
+}
+
+pub fn real_cache_dir() -> str needs { std.sys.Env } {
+    let base = env_value("LOCALAPPDATA") ?? "${home_dir()}/AppData/Local"
+    "$base/Nuvio/Cache"
+}
+
+/// Forward slashes, no repeated or trailing ones, lower case.
+fn flat(path: str) -> str {
+    let parts = path.replace("\\", "/").split("/")
+    let out: str = ""
+    for i in 0..parts.len() {
+        if parts[i].is_empty() || parts[i] == "." {
+            if i == 0 { out.push("/") }
+            continue
+        }
+        if !out.is_empty() && !out.ends_with("/") { out.push("/") }
+        out.push(parts[i])
+    }
+    std.text.ascii_lower_str(out)
+}
+
+/// The path as the file system sees it, with links followed as far as it exists.
+fn resolved(path: str) -> str needs { std.sys.Fs } {
+    let full = path.replace("\\", "/")
+    let existing: str = full.clone()
+    let missing: str = ""
+    loop (turn: u64 = 0) {
+        try {
+            let found = std.sys.Fs.resolve(existing)?
+            break flat("$found$missing")
+        } catch {
+            std.sys.IoError { .. } => {}
+        }
+        let cut: u64 = 0
+        for i in 0..existing.len() {
+            if existing.byte(i) == '/' { cut = i }
+        }
+        if cut == 0 || turn > 200 { break flat(full) }
+        missing = "${existing[cut..existing.len()]}$missing"
+        existing = existing[0..cut].clone()
+        continue(turn + 1)
+    }
+}
+
+/// One folder is the other, or lies inside it.
+pub fn folders_overlap(a: str, b: str) -> bool needs { std.sys.Fs } {
+    let x = resolved(a)
+    let y = resolved(b)
+    x == y || x.starts_with("$y/") || y.starts_with("$x/")
+}
+
+/// Why `dir` may not be used outside real mode (the owner's folders, inside them, or holding them).
+pub fn owner_folder_refusal(dir: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    for part in dir.replace("\\", "/").split("/") {
+        if part == ".." { return .Some("A data or cache folder path must not contain '..'") }
+    }
+    let cache = real_cache_dir()
+    let owned: Vec<str> = [real_data_dir(), cache.clone(), std.path.parent(cache) catch { _ => cache.clone() }]
+    for (variable, below) in [("NUVIO_USER_APPDATA", "Nuvio"), ("NUVIO_USER_LOCALAPPDATA", "Nuvio"),
+        ("USERPROFILE", "AppData/Roaming/Nuvio"), ("USERPROFILE", "AppData/Local/Nuvio")] {
+        if env_value(variable) is .Some(v) { owned.push("$v/$below") }
+    }
+    for i in 0..owned.len() {
+        if folders_overlap(dir, owned[i]) { return .Some("The real Nuvio data folder is not allowed without $ENV_REAL=1") }
+    }
+    .None
+}
+
+pub fn is_new_or_test_folder(dir: str) -> bool needs { std.sys.Fs } {
+    if std.sys.Fs.exists("$dir/$TEST_FOLDER_MARKER") ?? false { return true }
+    if !(std.sys.Fs.exists(dir) ?? true) { return true }
+    try {
+        std.sys.Fs.list(dir)?.is_empty()
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}

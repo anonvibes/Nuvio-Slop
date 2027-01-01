@@ -1,0 +1,235 @@
+namespace nuvio.core
+
+// java.util.Properties text: ISO-8859-1 with \uXXXX (UTF-16) escapes.
+
+fn is_ws(b: u8) -> bool { b == ' ' || b == '\t' || b == 12 }
+
+fn hex_value(b: u8) -> Option<u32> {
+    if b >= '0' && b <= '9' {
+        .Some((b - '0').to_u32())
+    } else if b >= 'a' && b <= 'f' {
+        .Some((b - 'a').to_u32() + 10u32)
+    } else if b >= 'A' && b <= 'F' {
+        .Some((b - 'A').to_u32() + 10u32)
+    } else {
+        .None
+    }
+}
+
+fn push_code(mut out: std.bytes.Bytes, c: u32) {
+    if c < 0x80 {
+        out.push_byte(c.to_u8())
+    } else if c < 0x800 {
+        out.push_byte((0xC0u32 + c / 64).to_u8())
+        out.push_byte((0x80u32 + c % 64).to_u8())
+    } else if c < 0x10000 {
+        out.push_byte((0xE0u32 + c / 4096).to_u8())
+        out.push_byte((0x80u32 + (c / 64) % 64).to_u8())
+        out.push_byte((0x80u32 + c % 64).to_u8())
+    } else {
+        out.push_byte((0xF0u32 + c / 262144).to_u8())
+        out.push_byte((0x80u32 + (c / 4096) % 64).to_u8())
+        out.push_byte((0x80u32 + (c / 64) % 64).to_u8())
+        out.push_byte((0x80u32 + c % 64).to_u8())
+    }
+}
+
+/// UTF-16 units to text; a lone surrogate becomes U+FFFD.
+fn from_utf16(units: [u32]) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < units.len() {
+        let u = units[i]
+        i += 1
+        if u >= 0xD800 && u <= 0xDBFF && i < units.len() && units[i] >= 0xDC00 && units[i] <= 0xDFFF {
+            push_code(mut out, 0x10000u32 + (u - 0xD800) * 1024 + (units[i] - 0xDC00))
+            i += 1
+        } else if u >= 0xD800 && u <= 0xDFFF {
+            push_code(mut out, 0xFFFDu32)
+        } else {
+            push_code(mut out, u)
+        }
+    }
+    out.to_str() catch { _ => "" }
+}
+
+fn unescape(chars: [u8]) -> str {
+    let units: Vec<u32> = []
+    let i: u64 = 0
+    while i < chars.len() {
+        let c = chars[i]
+        i += 1
+        if c != '\\' || i >= chars.len() {
+            if c != '\\' { units.push(c.to_u32()) }
+            continue
+        }
+        let e = chars[i]
+        i += 1
+        if e == 'u' && i + 4 <= chars.len() {
+            let unit: u32 = 0
+            let good = true
+            for k in 0..4u64 {
+                match hex_value(chars[i + k]) {
+                    .Some(h) => unit = unit * 16 + h,
+                    .None => good = false,
+                }
+            }
+            if good {
+                units.push(unit)
+                i += 4
+            } else {
+                units.push(117u32)
+            }
+        } else if e == 't' {
+            units.push(9u32)
+        } else if e == 'n' {
+            units.push(10u32)
+        } else if e == 'r' {
+            units.push(13u32)
+        } else if e == 'f' {
+            units.push(12u32)
+        } else {
+            units.push(e.to_u32())
+        }
+    }
+    from_utf16(units)
+}
+
+fn take_line(line: [u8], mut map: Map<str, str>) {
+    if line.len() == 0 { return }
+    let split = line.len()
+    let i: u64 = 0
+    while i < line.len() {
+        let c = line[i]
+        if c == '\\' {
+            i += 2
+            continue
+        }
+        if c == '=' || c == ':' || is_ws(c) {
+            split = i
+            break
+        }
+        i += 1
+    }
+    let start = split
+    while start < line.len() && is_ws(line[start]) { start += 1 }
+    if start < line.len() && (line[start] == '=' || line[start] == ':') {
+        start += 1
+        while start < line.len() && is_ws(line[start]) { start += 1 }
+    }
+    map.insert(unescape(line[0..split]), unescape(line[start..line.len()]))
+}
+
+/// Reads a `.properties` file.
+pub fn parse_properties(bytes: [u8]) -> Map<str, str> {
+    let map: Map<str, str> = Map.new()
+    let logical: Vec<u8> = []
+    let continuing = false
+    let index: u64 = 0
+    while index <= bytes.len() {
+        let from = if index < bytes.len() { index } else { bytes.len() }
+        let end = from
+        while end < bytes.len() && bytes[end] != '\n' && bytes[end] != '\r' { end += 1 }
+        index = if end < bytes.len() && bytes[end] == '\r' && end + 1 < bytes.len() && bytes[end + 1] == '\n' { end + 2 } else { end + 1 }
+        let start = from
+        while start < end && is_ws(bytes[start]) { start += 1 }
+        if !continuing && (start == end || bytes[start] == '#' || bytes[start] == '!') { continue }
+        let trailing: u64 = 0
+        while trailing < end - start && bytes[end - 1 - trailing] == '\\' { trailing += 1 }
+        let odd = trailing % 2 == 1
+        let stop = if odd { end - 1 } else { end }
+        for k in start..stop { logical.push(bytes[k]) }
+        continuing = odd
+        if !odd {
+            take_line(logical.view_of(), mut map)
+            logical.clear()
+        }
+    }
+    take_line(logical.view_of(), mut map)
+    map
+}
+
+fn push_hex4(mut out: std.bytes.Bytes, unit: u32) {
+    let digits = "0123456789ABCDEF"
+    out.push_str("\\u")
+    out.push_byte(digits.byte((unit / 4096 % 16).to_u64()))
+    out.push_byte(digits.byte((unit / 256 % 16).to_u64()))
+    out.push_byte(digits.byte((unit / 16 % 16).to_u64()))
+    out.push_byte(digits.byte((unit % 16).to_u64()))
+}
+
+fn escape(text: str, escape_space: bool, mut out: std.bytes.Bytes) {
+    let first = true
+    for c in text.chars() {
+        let code: u32 = c
+        if code == 0x5c {
+            out.push_str("\\\\")
+        } else if code == 0x20 {
+            out.push_str(if first || escape_space { "\\ " } else { " " })
+        } else if code == 9 {
+            out.push_str("\\t")
+        } else if code == 10 {
+            out.push_str("\\n")
+        } else if code == 13 {
+            out.push_str("\\r")
+        } else if code == 12 {
+            out.push_str("\\f")
+        } else if code == 0x3d || code == 0x3a || code == 0x23 || code == 0x21 {
+            out.push_str("\\")
+            out.push_byte(code.to_u8())
+        } else if code >= 0x10000 {
+            push_hex4(mut out, 0xD800u32 + (code - 0x10000) / 1024)
+            push_hex4(mut out, 0xDC00u32 + (code - 0x10000) % 1024)
+        } else if code < 0x20 || code > 0x7e {
+            push_hex4(mut out, code)
+        } else {
+            out.push_byte(code.to_u8())
+        }
+        first = false
+    }
+}
+
+/// Java's `Properties.store` header date, e.g. `Sat Jan 02 00:10:00 IST 2027` (here the zone is an offset,
+/// as chrono writes it). A comment line: nothing reads it back.
+fn header_date() -> str needs { std.sys.Clock } {
+    let now = std.time.Timestamp { ns: std.time.wall_ns() }
+    let utc = std.time.utc(now)
+    let local = try { std.time.local(now)? } catch { std.sys.IoError { .. } => std.time.utc(now) }
+    let offset = (std.time.days_from_civil(local.date) - std.time.days_from_civil(utc.date)) * 1440
+        + (local.time.hour.to_i64() - utc.time.hour.to_i64()) * 60
+        + (local.time.minute.to_i64() - utc.time.minute.to_i64())
+    let sign: str = if offset < 0 { "-" } else { "+" }
+    let minutes = if offset < 0 { -offset } else { offset }
+    let zone: str = ""
+    zone.push(sign)
+    two(mut zone, minutes / 60)
+    zone.push(":")
+    two(mut zone, minutes % 60)
+    let day = std.time.format_civil(local, "%d %H:%M:%S")
+    let weekday = std.time.weekday_short(std.time.weekday(local.date))
+    let month = std.time.month_short(local.date.month)
+    "$weekday $month $day $zone ${local.date.year}"
+}
+
+fn sorted_keys(props: Map<str, str>) -> Vec<str> {
+    let keys = props.keys_view().to_vec()
+    keys.sort()
+    keys
+}
+
+/// Writes `.properties` text exactly as the Rust engine does (keys sorted, CRLF).
+pub fn format_properties(properties: Map<str, str>, comment: str) -> Vec<u8> needs { std.sys.Clock } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("#")
+    out.push_str(comment)
+    out.push_str("\r\n#")
+    out.push_str(header_date())
+    out.push_str("\r\n")
+    for key in sorted_keys(properties) {
+        escape(key, true, mut out)
+        out.push_str("=")
+        escape(properties.lookup(key) ?? "", false, mut out)
+        out.push_str("\r\n")
+    }
+    std.bytes.Bytes.into_vec(move out)
+}

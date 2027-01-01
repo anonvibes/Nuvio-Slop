@@ -1,0 +1,63 @@
+namespace nuvio.core
+
+test "reads what java writes" {
+    let java = "#Nuvio desktop preferences\r\n#Tue Dec 30 10:00:00 CET 2026\r\nplain=value\r\nwith\\ space=\\ lead and trail \r\njson_1={\"a\"\\:\"b\\=c\",\"u\"\\:\"\\u00E9\\uD83D\\uDE00\"}\r\npath=C\\:\\\\Users\\\\x\r\nmulti=one\\\r\n   two\r\nempty=\r\ncolon : spaced\r\n! comment\r\nnl=a\\nb\r\n"
+    let map = parse_properties(std.bytes.of_str(java))
+    assert (map.lookup("plain") ?? "") == "value"
+    assert (map.lookup("with space") ?? "") == " lead and trail "
+    assert (map.lookup("json_1") ?? "") == "{\"a\":\"b=c\",\"u\":\"é😀\"}"
+    assert (map.lookup("path") ?? "") == "C:\\Users\\x"
+    assert (map.lookup("multi") ?? "") == "onetwo"
+    assert (map.lookup("empty") ?? "x") == ""
+    assert (map.lookup("colon") ?? "") == "spaced"
+    assert (map.lookup("nl") ?? "") == "a\nb"
+    assert map.len() == 8
+}
+
+test "writes java escapes and round trips" {
+    provide { std.sys.Clock.Fixed } {
+        let map: Map<str, str> = Map.new()
+        map.insert("key one_2", " {\"a\":\"é😀\"}\n#!=\\ end ")
+        let bytes = format_properties(map, "Nuvio desktop preferences")
+        let text = std.text.from_utf8_slice(bytes.view_of()) ?? ""
+        assert text.starts_with("#Nuvio desktop preferences\r\n#Thu Jan 01 00:00:00 +00:00 1970\r\n")
+        assert text.contains("key\\ one_2=\\ {\"a\"\\:\"\\u00E9\\uD83D\\uDE00\"}\\n\\#\\!\\=\\\\ end ")
+        let back = parse_properties(bytes.view_of())
+        assert (back.lookup("key one_2") ?? "") == " {\"a\":\"é😀\"}\n#!=\\ end "
+    }
+}
+
+test "store saves, reloads and clears a profile" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let storage = Storage.at("/data", "/cache")?
+        defer Storage.close(move storage)
+        storage.put_string("nuvio_library", "items_1", .Some("a"))
+        storage.put_string("nuvio_library", "items_2", .Some("b"))
+        storage.put_boolean("nuvio_library", "on", true)
+        storage.put_float("nuvio_library", "speed", 1.0f32)
+        storage.put_string_set("nuvio_library", "set", ["x", "y", "x"])
+        let again = Storage.at("/data", "/cache")?
+        defer Storage.close(move again)
+        assert (again.get_string("nuvio_library", "items_1") ?? "") == "a"
+        assert again.get_boolean("nuvio_library", "on") ?? false
+        assert (again.get_string("nuvio_library", "speed") ?? "") == "1.0"
+        let set = again.get_string_set("nuvio_library", "set") ?? []
+        assert set.len() == 2
+        again.clear_profile_data(1i32)
+        assert again.get_string("nuvio_library", "items_1").is_none()
+        assert (again.get_string("nuvio_library", "items_2") ?? "") == "b"
+        assert again.save_failures() == 0
+    }
+}
+
+test "a damaged file is copied aside before use" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/data")?
+        std.sys.write_text("/data/s.properties", "good=1\r\nbad\u{1}=2\r\n")?
+        let storage = Storage.at("/data", "/cache")?
+        defer Storage.close(move storage)
+        assert (storage.get_string("s", "good") ?? "") == "1"
+        assert storage.entries("s").len() == 1
+        assert std.sys.Fs.exists("/data/s.properties.unreadable")?
+    }
+}

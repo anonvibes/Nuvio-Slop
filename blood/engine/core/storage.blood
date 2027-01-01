@@ -1,0 +1,408 @@
+namespace nuvio.core
+
+// Port of core/storage.rs: `<root>/<name>.properties` in java.util.Properties format, exactly as the
+// Kotlin and Rust apps write it. Profile data lives in keys ending `_<profileId>`.
+
+/// What a bridge call answers when something it saved did not reach the disk.
+pub const SAVE_FAILED_MESSAGE: str = "Could not save on this computer"
+
+/// Stores whose keys end in "_<profile>".
+pub fn profile_stores() -> Vec<str> {
+    [
+        "episode_shuffle", "torrent_settings", "nuvio_addons", "nuvio_autosync_settings", "nuvio_binge_group_cache",
+        "nuvio_calendar", "nuvio_card_depth_style", "nuvio_collection_mobile_settings", "nuvio_collections",
+        "nuvio_continue_watching_enrichment", "nuvio_continue_watching_preferences", "nuvio_custom_poster_url",
+        "nuvio_data_saver_settings", "nuvio_debrid_settings", "nuvio_discover_selection",
+        "nuvio_download_filter_settings", "nuvio_downloads", "nuvio_episode_release_notifications",
+        "nuvio_home_catalog_settings", "nuvio_library", "nuvio_library_display_settings", "nuvio_mdblist_auth",
+        "nuvio_mdblist_settings", "nuvio_mdblist_sync", "nuvio_meta_screen_settings",
+        "nuvio_pending_provider_credentials", "nuvio_player_settings", "nuvio_player_track_preferences",
+        "nuvio_plugins", "nuvio_poster_card_style", "nuvio_profile_pin_cache", "nuvio_search_history",
+        "nuvio_season_view_mode", "nuvio_simkl_auth", "nuvio_simkl_sync", "nuvio_stream_badge_settings",
+        "nuvio_stream_link_cache", "nuvio_theme_settings", "nuvio_tmdb_settings", "nuvio_trakt_auth",
+        "nuvio_trakt_comments", "nuvio_trakt_library", "nuvio_trakt_settings", "nuvio_watch_progress",
+        "nuvio_watched",
+    ]
+}
+
+/// The key a profile-scoped value is saved under.
+pub fn profile_key(base: str, profile_id: i32) -> str { "${base}_$profile_id" }
+
+struct StoreState {
+    properties: Map<str, str>
+    /// False while the file exists but could not be read: nothing is written over it then.
+    loaded: bool
+    /// Callers were told "empty" because the file could not be read.
+    missed: bool
+}
+
+/// All the `.properties` files of one data folder. Safe to use from any thread.
+pub struct Storage {
+    pub root: str
+    pub cache: str
+    priv stores: std.sync.Mutex<Map<str, StoreState>>
+    priv frozen: std.sync.Atomic<bool>
+    priv failures: std.sync.Atomic<u64>
+}
+
+/// Storage rooted at `root` (created).
+pub fn Storage.at(root: str, cache: str) -> Storage needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(root)?
+    std.sys.Fs.make_dir_all(cache)?
+    let stores: Map<str, StoreState> = Map.new()
+    Storage {
+        root: root.clone(),
+        cache: cache.clone(),
+        stores: std.sync.Mutex.new(move stores),
+        frozen: std.sync.Atomic.new(false),
+        failures: std.sync.Atomic.new(0u64),
+    }
+}
+
+/// Storage holds a lock, so it must be closed once: `defer Storage.close(move storage)`.
+pub fn Storage.close(move s: Storage) {
+    let Storage { root, cache, stores, frozen, failures } = move s
+    let _ = std.sync.Mutex.into_inner(move stores)
+}
+
+/// Grows with every write that did not reach the disk. The bridge compares it around a call.
+pub fn Storage.save_failures(s: Storage) -> u64 { s.failures.load(.SeqCst) }
+
+/// Until the app restarts: settings changes stay in memory and nothing is deleted.
+pub fn Storage.freeze(s: Storage) { s.frozen.store(true, .SeqCst) }
+
+fn file_of(s: Storage, name: str) -> str { "${s.root}/$name.properties" }
+
+fn is_damaged(bytes: [u8]) -> bool {
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if (b < 32 || b == 127) && b != '\t' && b != '\n' && b != '\r' && b != 12 { return true }
+    }
+    false
+}
+
+fn drop_control_keys(move props: Map<str, str>) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    let keys = props.keys_view()
+    for i in 0..keys.len() {
+        let clean = true
+        for j in 0..keys[i].len() {
+            let b = keys[i].byte(j)
+            if b < 32 || b == 127 { clean = false }
+        }
+        if clean { out.insert(keys[i].clone(), props.lookup(keys[i]) ?? "") }
+    }
+    out
+}
+
+fn same_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+/// Writes the whole file or leaves it as it was.
+fn replace_file(path: str, bytes: [u8]) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.write_durable(path, bytes, .Stable)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Keeps `bytes` next to the file as `<file>.unreadable` (then `-2`, `-3`...); earlier copies stay.
+fn set_aside(file: str, bytes: [u8]) -> bool needs { std.sys.Fs } {
+    for number in 1..1000u64 {
+        let copy = if number == 1 { "$file.unreadable" } else { "$file.unreadable-$number" }
+        let there = std.sys.Fs.exists(copy) ?? true
+        if !there { return replace_file(copy, bytes) }
+        try {
+            let kept = std.sys.Fs.read(copy)?
+            if same_bytes(kept, bytes) { return true }
+        } catch {
+            std.sys.IoError { .. } => return false
+        }
+    }
+    false
+}
+
+fn load_state(file: str, frozen: bool, mut state: StoreState) needs { std.sys.Fs } {
+    let there = std.sys.Fs.exists(file) ?? true
+    if !there {
+        state.loaded = true
+        state.missed = false
+        return
+    }
+    let bytes: Vec<u8> = []
+    try {
+        bytes = std.sys.Fs.read(file)?
+    } catch {
+        std.sys.IoError { .. } => {
+            state.missed = true
+            return
+        }
+    }
+    state.properties = parse_properties(bytes)
+    // Java and this app escape every control character, so a raw one means the file is damaged.
+    let damaged = is_damaged(bytes)
+    if damaged {
+        let old = std.mem.replace(mut state.properties, Map.new())
+        state.properties = drop_control_keys(move old)
+    }
+    // After a missed read a caller may still save what it built from "empty", so the file is copied first.
+    if (damaged || state.missed) && !frozen && !set_aside(file, bytes) {
+        state.missed = true
+        return
+    }
+    state.loaded = true
+    state.missed = false
+}
+
+fn take_state(mut stores: Map<str, StoreState>, name: str) -> StoreState {
+    match stores.remove(name.clone()) {
+        .Some(s) => s,
+        .None => StoreState { properties: Map.new(), loaded: false, missed: false },
+    }
+}
+
+fn write_state(file: str, frozen: bool, state: StoreState) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if frozen { return true }
+    // A file that was never read holds data this run does not know about.
+    state.loaded && replace_file(file, format_properties(state.properties, "Nuvio desktop preferences"))
+}
+
+/// One change to a store: `value` None removes the key.
+pub struct Change {
+    pub key: str
+    pub value: Option<str>
+}
+
+fn apply(mut props: Map<str, str>, changes: [Change]) -> bool {
+    let changed = false
+    for i in 0..changes.len() {
+        match changes[i].value {
+            .Some(value) => {
+                if !props.contains(changes[i].key) || (props.lookup(changes[i].key) ?? "") != value {
+                    changed = true
+                    props.insert(changes[i].key.clone(), value.clone())
+                }
+            },
+            .None => {
+                if props.remove(changes[i].key.clone()).is_some() { changed = true }
+            },
+        }
+    }
+    changed
+}
+
+/// The saved value, or None.
+pub fn Storage.get_string(s: Storage, name: str, key: str) -> Option<str> needs { std.sys.Fs } {
+    s.stores.with { mut stores =>
+        let state = take_state(mut stores, name)
+        if !state.loaded { load_state(file_of(s, name), s.frozen.load(.SeqCst), mut state) }
+        let found = state.properties.lookup(key)
+        stores.insert(name.clone(), move state)
+        found
+    }
+}
+
+pub fn Storage.contains(s: Storage, name: str, key: str) -> bool needs { std.sys.Fs } {
+    s.get_string(name, key).is_some()
+}
+
+/// Every key and value of a store (for prefix or suffix scans).
+pub fn Storage.entries(s: Storage, name: str) -> Map<str, str> needs { std.sys.Fs } {
+    s.stores.with { mut stores =>
+        let state = take_state(mut stores, name)
+        if !state.loaded { load_state(file_of(s, name), s.frozen.load(.SeqCst), mut state) }
+        let all = state.properties.clone()
+        stores.insert(name.clone(), move state)
+        all
+    }
+}
+
+/// False while the saved file exists but cannot be read: "nothing saved" is then not the truth.
+pub fn Storage.is_readable(s: Storage, name: str) -> bool needs { std.sys.Fs } {
+    s.stores.with { mut stores =>
+        let state = take_state(mut stores, name)
+        if !state.loaded { load_state(file_of(s, name), s.frozen.load(.SeqCst), mut state) }
+        let ok = state.loaded
+        stores.insert(name.clone(), move state)
+        ok
+    }
+}
+
+/// Several keys in one file write. With `keep_on_failure` false a failed write is counted as a failed
+/// call and memory keeps the new values; true puts the old values back and leaves the count alone.
+/// Returns whether the store is safely saved.
+fn change_store(s: Storage, name: str, changes: [Change], rollback: bool) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let file = file_of(s, name)
+    let frozen = s.frozen.load(.SeqCst)
+    let saved = s.stores.with { mut stores =>
+        let state = take_state(mut stores, name)
+        if !state.loaded { load_state(file, frozen, mut state) }
+        let previous = state.properties.clone()
+        let changed = apply(mut state.properties, changes)
+        let ok = true
+        if changed || !state.loaded {
+            ok = write_state(file, frozen, state)
+            if !ok && rollback { state.properties = move previous }
+        }
+        stores.insert(name.clone(), move state)
+        ok
+    }
+    if !saved && !rollback { let _ = s.failures.fetch_add(1u64, .SeqCst) }
+    saved
+}
+
+/// Writes several keys at once.
+pub fn Storage.put_strings(s: Storage, name: str, changes: [Change]) needs { std.sys.Fs, std.sys.Clock } {
+    let _ = change_store(s, name, changes, false)
+}
+
+/// For callers that handle a failed save themselves: false, with the old values kept.
+pub fn Storage.try_put_strings(s: Storage, name: str, changes: [Change]) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    change_store(s, name, changes, true)
+}
+
+/// `value` None removes the key.
+pub fn Storage.put_string(s: Storage, name: str, key: str, value: Option<str>) needs { std.sys.Fs, std.sys.Clock } {
+    let changes: Vec<Change> = [Change { key: key.clone(), value: value.clone() }]
+    s.put_strings(name, changes)
+}
+
+pub fn Storage.try_put_string(s: Storage, name: str, key: str, value: Option<str>) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let changes: Vec<Change> = [Change { key: key.clone(), value: value.clone() }]
+    s.try_put_strings(name, changes)
+}
+
+pub fn Storage.remove(s: Storage, name: str, key: str) needs { std.sys.Fs, std.sys.Clock } {
+    s.put_string(name, key, .None)
+}
+
+/// Kotlin `toBooleanStrictOrNull`: only exactly "true"/"false".
+pub fn Storage.get_boolean(s: Storage, name: str, key: str) -> Option<bool> needs { std.sys.Fs } {
+    let .Some(text) = s.get_string(name, key) else { return .None }
+    if text == "true" {
+        .Some(true)
+    } else if text == "false" {
+        .Some(false)
+    } else {
+        .None
+    }
+}
+
+pub fn Storage.put_boolean(s: Storage, name: str, key: str, value: bool) needs { std.sys.Fs, std.sys.Clock } {
+    let text: str = if value { "true" } else { "false" }
+    s.put_string(name, key, .Some(move text))
+}
+
+pub fn Storage.get_int(s: Storage, name: str, key: str) -> Option<i32> needs { std.sys.Fs } {
+    let .Some(text) = s.get_string(name, key) else { return .None }
+    let n: Option<i64> = try std.num.parse_i64(text)
+    let .Some(v) = n else { return .None }
+    if v < -2147483648 || v > 2147483647 { return .None }
+    .Some(v.to_i32())
+}
+
+pub fn Storage.put_int(s: Storage, name: str, key: str, value: i32) needs { std.sys.Fs, std.sys.Clock } {
+    s.put_string(name, key, .Some("$value"))
+}
+
+pub fn Storage.get_float(s: Storage, name: str, key: str) -> Option<f32> needs { std.sys.Fs } {
+    let .Some(text) = s.get_string(name, key) else { return .None }
+    let n: Option<f64> = try std.num.parse_f64(text.trim())
+    let .Some(v) = n else { return .None }
+    .Some(v.to_f32())
+}
+
+pub fn Storage.put_float(s: Storage, name: str, key: str, value: f32) needs { std.sys.Fs, std.sys.Clock } {
+    s.put_string(name, key, .Some(kotlin_float_to_string(value)))
+}
+
+/// Saved as a JSON array of strings, like Kotlin. Duplicates are dropped.
+pub fn Storage.get_string_set(s: Storage, name: str, key: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let .Some(text) = s.get_string(name, key) else { return .None }
+    let parsed: Option<Vec<str>> = try std.json.decode<Vec<str>>(text)
+    let .Some(values) = parsed else { return .None }
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    for i in 0..values.len() {
+        if seen.insert(values[i].clone()) { out.push(values[i].clone()) }
+    }
+    .Some(move out)
+}
+
+pub fn Storage.put_string_set(s: Storage, name: str, key: str, values: [str]) needs { std.sys.Fs, std.sys.Clock } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..values.len() {
+        if i > 0 { out.push_str(",") }
+        std.json.push_str(mut out, values[i])
+    }
+    out.push_str("]")
+    s.put_string(name, key, .Some(out.to_str() catch { _ => "[]" }))
+}
+
+/// Keeps `text`, saved under `key` but not readable, as `unreadable_<key>`. The first copy stays.
+pub fn Storage.keep_unreadable(s: Storage, name: str, key: str, text: str) needs { std.sys.Fs, std.sys.Clock } {
+    if text.trim().is_empty() { return }
+    let copy = "unreadable_$key"
+    if s.get_string(name, copy).is_none() {
+        // A failure here must not fail the call.
+        let _ = s.try_put_string(name, copy, .Some(text.clone()))
+    }
+}
+
+fn remove_suffix(s: Storage, name: str, suffix: str) needs { std.sys.Fs, std.sys.Clock } {
+    let all = s.entries(name)
+    let keys = all.keys_view()
+    let changes: Vec<Change> = []
+    for i in 0..keys.len() {
+        if keys[i].ends_with(suffix) { changes.push(Change { key: keys[i].clone(), value: .None }) }
+    }
+    if changes.len() > 0 { s.put_strings(name, changes) }
+}
+
+/// A deleted profile index can be reused; never leave its saved data or secrets behind.
+pub fn Storage.clear_profile_data(s: Storage, profile_id: i32) needs { std.sys.Fs, std.sys.Clock } {
+    let suffix = "_$profile_id"
+    for name in profile_stores() { remove_suffix(s, name, suffix) }
+}
+
+/// Forgets everything in memory and deletes everything under the root.
+pub fn Storage.wipe(s: Storage) needs { std.sys.Fs } {
+    if s.frozen.load(.SeqCst) { return }
+    s.stores.with { mut stores =>
+        stores.clear()
+        try {
+            let found = std.sys.Fs.list(s.root)?
+            for i in 0..found.len() {
+                // Practice mode's own marker stays.
+                if found[i].name == "engine_test_folder" { continue }
+                let path = "${s.root}/${found[i].name}"
+                try {
+                    std.sys.Fs.remove_tree(path)?
+                } catch {
+                    std.sys.IoError { .. } => {
+                        try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => {} }
+                    }
+                }
+            }
+        } catch {
+            std.sys.IoError { .. } => {}
+        }
+    }
+}
+
+/// Kotlin/Java `Float.toString` for ordinary values ("1.0", "0.5").
+pub fn kotlin_float_to_string(value: f32) -> str {
+    if value != value { return "NaN" }
+    if value > 340000000000000000000000000000000000000.0f32 { return "Infinity" }
+    if value < -340000000000000000000000000000000000000.0f32 { return "-Infinity" }
+    let text = "$value"
+    if text.contains(".") || text.contains("e") { text } else { "$text.0" }
+}

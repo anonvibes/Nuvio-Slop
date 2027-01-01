@@ -1,0 +1,133 @@
+namespace nuvio.bridge
+
+// The protocol types every area uses. Port of bridge/mod.rs (see server.blood for the server itself).
+
+/// Largest /rpc request body accepted.
+pub const MAX_REQUEST_BYTES: u64 = 67108864
+/// Request ids longer than this are refused.
+pub const MAX_ID_LENGTH: u64 = 128
+/// Error messages are cut to this many characters.
+pub const MAX_ERROR_MESSAGE_CHARS: u64 = 500
+
+/// A failed call. Any failure without a code the screens know is "operation_failed".
+pub struct BridgeError {
+    pub code: str
+    pub message: str
+}
+
+pub fn BridgeError.of(code: str, message: str) -> BridgeError {
+    BridgeError { code: code.clone(), message: message.clone() }
+}
+
+/// Kotlin `error("...")` / `require(...)`.
+pub fn BridgeError.failed(message: str) -> BridgeError { BridgeError.of("operation_failed", message) }
+
+pub fn BridgeError.invalid(message: str) -> BridgeError { BridgeError.of("INVALID_ARGUMENT", message) }
+
+/// The request belongs to an older profile/session epoch (HTTP 409).
+pub fn BridgeError.stale() -> BridgeError { BridgeError.of("stale_epoch", "Request epoch is stale") }
+
+/// Per-method rules, from the sets in DesktopBridgeRuntime.kt.
+@derive(Copy, std.Eq)
+pub struct MethodOptions {
+    /// The request may omit "epoch".
+    pub epoch_optional: bool = false
+    /// The call itself may bump the epoch (sign-in, profile switch).
+    pub epoch_changing: bool = false
+    /// Slow read-only lookups that must not wait for, or block, other calls.
+    pub concurrent: bool = false
+    /// Answer even if the epoch moved while running (only "session.snapshot").
+    pub answer_when_stale: bool = false
+}
+
+/// Ordinary call: needs an epoch, runs one at a time.
+pub fn MethodOptions.serial() -> MethodOptions { MethodOptions {} }
+
+pub fn MethodOptions.beside() -> MethodOptions { MethodOptions { concurrent: true } }
+
+/// One call. `params` is the "params" object of the request.
+pub struct Call {
+    pub id: str
+    pub method: str
+    /// The engine epoch when the call started.
+    pub epoch: u64
+    pub params: std.json.Value
+}
+
+/// `params[key]`, treating JSON null as absent.
+pub fn Call.get(c: Call, key: str) -> Option<std.json.Value> {
+    let .Some(v) = c.params.get_view(key) else { return .None }
+    if v.is_null() { return .None }
+    .Some(v.to_owned())
+}
+
+/// Kotlin `jsonPrimitive.contentOrNull`: strings as they are, numbers and booleans as text.
+pub fn Call.opt_str(c: Call, key: str) -> Option<str> {
+    let .Some(v) = c.get(key) else { return .None }
+    match v {
+        .Str { value } => .Some(value.clone()),
+        .Number { value } => .Some(value.text.clone()),
+        .Bool { value } => {
+            let t: str = if value { "true" } else { "false" }
+            .Some(t)
+        },
+        .Null | .List { .. } | .Object { .. } => .None,
+    }
+}
+
+/// Fails with "<key> is required" when missing or blank.
+pub fn Call.str_param(c: Call, key: str) -> str fails { BridgeError } {
+    let found = c.opt_str(key) ?? ""
+    if found.trim().is_empty() { fail BridgeError.failed("$key is required") }
+    found
+}
+
+pub fn Call.opt_bool(c: Call, key: str) -> Option<bool> {
+    let .Some(v) = c.get(key) else { return .None }
+    match v {
+        .Bool { value } => .Some(value),
+        .Str { value } => {
+            if value == "true" {
+                .Some(true)
+            } else if value == "false" {
+                .Some(false)
+            } else {
+                .None
+            }
+        },
+        .Null | .Number { .. } | .List { .. } | .Object { .. } => .None,
+    }
+}
+
+pub fn Call.bool_param(c: Call, key: str) -> bool fails { BridgeError } {
+    let .Some(b) = c.opt_bool(key) else { fail BridgeError.failed("$key must be a boolean") }
+    b
+}
+
+pub fn Call.opt_i64(c: Call, key: str) -> Option<i64> {
+    let .Some(v) = c.get(key) else { return .None }
+    let text: str = match v {
+        .Str { value } => value.clone(),
+        .Number { value } => value.text.clone(),
+        .Null | .Bool { .. } | .List { .. } | .Object { .. } => "",
+    }
+    let n: Option<i64> = try std.num.parse_i64(text)
+    n
+}
+
+pub fn Call.i64_param(c: Call, key: str) -> i64 fails { BridgeError } {
+    let .Some(n) = c.opt_i64(key) else { fail BridgeError.failed("$key must be a number") }
+    n
+}
+
+pub fn Call.opt_array(c: Call, key: str) -> Option<Vec<std.json.Value>> {
+    let .Some(v) = c.get(key) else { return .None }
+    match v {
+        .List { items } => {
+            let out: Vec<std.json.Value> = []
+            for i in 0..items.len() { out.push(items.get(i).clone()) }
+            .Some(move out)
+        },
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .Object { .. } => .None,
+    }
+}
