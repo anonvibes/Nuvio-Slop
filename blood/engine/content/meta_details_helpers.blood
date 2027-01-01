@@ -971,3 +971,20 @@ fn episode_order_before(a: MetaVideo, b: MetaVideo) -> bool {
     let rb: str = b.released.clone() ?? ""
     ra < rb
 }
+
+pub fn MetaDetails.rating_reference(m: MetaDetails, episode: Option<MetaVideo>) -> nuvio.tracking.TrackingMediaReference {
+    let video_id: Option<str> = .None
+    let season: Option<i32> = .None
+    let number: Option<i32> = .None
+    let title: Option<str> = .None
+    if episode is .Some(e) {
+        video_id = .Some(e.id.clone())
+        season = e.season
+        number = e.episode
+        title = .Some(e.title.clone())
+    }
+    let reference = nuvio.tracking.build_tracking_media_reference(
+        m.type_, m.id, video_id, .Some(m.name.clone()), m.release_info.clone(), season, number, title)
+    reference.ids = reference.ids.merge_missing(nuvio.tracking.TrackingExternalIds { imdb: m.imdb_id.clone() })
+    reference
+}

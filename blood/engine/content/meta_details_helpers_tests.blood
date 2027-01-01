@@ -200,3 +200,11 @@ test "a watched episode leads to the next one" {
         assert found.video_id == "show:1:3"
     }
 }
+
+test "the rating reference carries the imdb id and the episode" {
+    let show = MetaDetails { id: "tmdb:1399", type_: "series", name: "Show", imdb_id: .Some("tt0944947") }
+    let reference = show.rating_reference(.None)
+    assert reference.ids.imdb == .Some("tt0944947")
+    assert reference.ids.tmdb == .Some(1399i64)
+    assert reference.episode.is_none()
+}
