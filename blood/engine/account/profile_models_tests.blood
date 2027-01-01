@@ -1,0 +1,29 @@
+namespace nuvio.account
+
+test "an empty profile row takes the same defaults as a new profile" {
+    assert profile_from_json("{}")? == default_profile()
+}
+
+test "a profile is written with every field in order and reads back" {
+    let text = profile_to_json(default_profile())
+    assert text == "{\"id\":\"\",\"user_id\":\"\",\"profile_index\":1,\"name\":\"\",\"avatar_color_hex\":\"#1E88E5\",\"avatar_id\":null,\"avatar_url\":null,\"profile_background_id\":null,\"profile_background_url\":null,\"uses_primary_addons\":false,\"addon_sync_profile_id\":null,\"kids_enabled\":false,\"kids_max_rating\":\"G\",\"kids_service_url\":null,\"kids_config_id\":null,\"uses_primary_plugins\":false,\"primary_addons_allowlist\":null,\"pin_enabled\":false,\"pin_locked_until\":null,\"created_at\":\"\",\"updated_at\":\"\"}"
+    let p = default_profile()
+    p.name = "Ann \"A\""
+    p.addon_sync_profile_id = .Some(2)
+    p.primary_addons_allowlist = .Some(["a", "b"])
+    assert profile_from_json(profile_to_json(p))? == p
+}
+
+test "a profile field of the wrong type is an error" {
+    let bad = try profile_from_json("{\"name\":null}")
+    assert bad.is_err()
+    let big = try profile_from_json("{\"profile_index\":3000000000}")
+    assert big.is_err()
+}
+
+test "a pin result and an avatar row fill in what is missing" {
+    let pin = pin_verify_result_from_value(json_object("{\"unlocked\":true}")?)?
+    assert pin_verify_result_to_json(pin) == "{\"unlocked\":true,\"retry_after_seconds\":0,\"message\":null}"
+    let item = avatar_item_from_value(json_object("{\"id\":\"x\",\"extra\":1}")?)?
+    assert avatar_item_to_json(item) == "{\"id\":\"x\",\"display_name\":\"\",\"storage_path\":\"\",\"category\":\"character\",\"sort_order\":0,\"is_active\":true,\"bg_color\":null}"
+}

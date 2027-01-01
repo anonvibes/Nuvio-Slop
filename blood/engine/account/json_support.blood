@@ -1,0 +1,128 @@
+namespace nuvio.account
+
+// Reads and writes JSON the way serde does for this area's structs: a missing field takes its
+// default, a field of the wrong type is an error, and an absent optional value is written as null.
+
+pub fn json_object(text: str) -> std.json.Value fails { std.json.Bad } {
+    std.json.decode<std.json.Value>(text)?
+}
+
+pub fn field_of(object: std.json.Value, key: str) -> Option<std.json.Value> {
+    let v = object.get(key) catch { _ => return .None }
+    .Some(v)
+}
+
+pub fn str_field(object: std.json.Value, key: str, fallback: str) -> str fails { std.json.Bad } {
+    let .Some(v) = field_of(object, key) else { return fallback.clone() }
+    let .Some(s) = v.as_str() else { fail std.json.Bad { at: 0, expected: "the saved shape", found: .Other } }
+    s.clone()
+}
+
+pub fn required_str_field(object: std.json.Value, key: str) -> str fails { std.json.Bad } {
+    let .Some(v) = field_of(object, key) else { fail std.json.Bad { at: 0, expected: "the saved shape", found: .Other } }
+    let .Some(s) = v.as_str() else { fail std.json.Bad { at: 0, expected: "the saved shape", found: .Other } }
+    s.clone()
+}
+
+pub fn opt_str_field(object: std.json.Value, key: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(v) = field_of(object, key) else { return .None }
+    if v.is_null() {
+        return .None
+    }
+    let .Some(s) = v.as_str() else { fail std.json.Bad { at: 0, expected: "the saved shape", found: .Other } }
+    .Some(s.clone())
+}
+
+pub fn bool_field(object: std.json.Value, key: str, fallback: bool) -> bool fails { std.json.Bad } {
+    let .Some(v) = field_of(object, key) else { return fallback }
+    let .Some(b) = v.as_bool() else { fail std.json.Bad { at: 0, expected: "the saved shape", found: .Other } }
+    b
+}
+
+fn i32_of(v: std.json.Value) -> i32 fails { std.json.Bad } {
+    let n = std.json.decode<i64>(v.encode())?
+    if n < -2147483648 || n > 2147483647 {
+        fail std.json.Bad { at: 0, expected: "the saved shape", found: .Other }
+    }
+    n.to_i32()
+}
+
+pub fn i32_field(object: std.json.Value, key: str, fallback: i32) -> i32 fails { std.json.Bad } {
+    let .Some(v) = field_of(object, key) else { return fallback }
+    i32_of(v)?
+}
+
+pub fn opt_i32_field(object: std.json.Value, key: str) -> Option<i32> fails { std.json.Bad } {
+    let .Some(v) = field_of(object, key) else { return .None }
+    if v.is_null() {
+        return .None
+    }
+    .Some(i32_of(v)?)
+}
+
+pub fn opt_str_list_field(object: std.json.Value, key: str) -> Option<Vec<str>> fails { std.json.Bad } {
+    let .Some(v) = field_of(object, key) else { return .None }
+    if v.is_null() {
+        return .None
+    }
+    .Some(std.json.decode<Vec<str>>(v.encode())?)
+}
+
+// Writing. `first` fields are opened with "{", later ones with ",".
+
+pub fn put_key(mut out: std.bytes.Bytes, key: str) {
+    if out.is_empty() {
+        out.push_str("{")
+    } else {
+        out.push_str(",")
+    }
+    std.json.push_str(mut out, key)
+    out.push_str(":")
+}
+
+pub fn put_str(mut out: std.bytes.Bytes, key: str, value: str) {
+    put_key(mut out, key)
+    std.json.push_str(mut out, value)
+}
+
+pub fn put_opt_str(mut out: std.bytes.Bytes, key: str, value: Option<str>) {
+    put_key(mut out, key)
+    match value {
+        .Some(s) => std.json.push_str(mut out, s),
+        .None => out.push_str("null"),
+    }
+}
+
+pub fn put_bool(mut out: std.bytes.Bytes, key: str, value: bool) {
+    put_key(mut out, key)
+    out.push_str(if value { "true" } else { "false" })
+}
+
+pub fn put_i32(mut out: std.bytes.Bytes, key: str, value: i32) {
+    put_key(mut out, key)
+    out.push_i64(value.to_i64())
+}
+
+pub fn put_opt_i32(mut out: std.bytes.Bytes, key: str, value: Option<i32>) {
+    put_key(mut out, key)
+    match value {
+        .Some(n) => out.push_i64(n.to_i64()),
+        .None => out.push_str("null"),
+    }
+}
+
+pub fn put_opt_str_list(mut out: std.bytes.Bytes, key: str, value: Option<Vec<str>>) {
+    put_key(mut out, key)
+    match value {
+        .Some(list) => out.push_str(std.json.encode(list.clone())),
+        .None => out.push_str("null"),
+    }
+}
+
+pub fn finish_object(move out: std.bytes.Bytes) -> str {
+    if out.is_empty() {
+        return "{}"
+    }
+    out.push_str("}")
+    out.to_str() catch { _ => "{}" }
+}

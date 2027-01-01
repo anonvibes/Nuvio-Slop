@@ -1,0 +1,246 @@
+namespace nuvio.account
+
+// Port of engine-rs/src/account/profile_models.rs.
+
+pub const MAX_PROFILES: i32 = 6
+pub const DEFAULT_PROFILE_INDEX: i32 = 1
+
+@derive(Copy, Eq, Show)
+pub enum ProfileCreationResult {
+    Created,
+    Failed,
+    LimitReached,
+    SignInRequired,
+}
+
+@derive(Eq, Show)
+pub struct NuvioProfile {
+    pub id: str,
+    pub user_id: str,
+    pub profile_index: i32,
+    pub name: str,
+    pub avatar_color_hex: str,
+    pub avatar_id: Option<str>,
+    pub avatar_url: Option<str>,
+    pub profile_background_id: Option<str>,
+    pub profile_background_url: Option<str>,
+    pub uses_primary_addons: bool,
+    pub addon_sync_profile_id: Option<i32>,
+    pub kids_enabled: bool,
+    pub kids_max_rating: str,
+    pub kids_service_url: Option<str>,
+    pub kids_config_id: Option<str>,
+    pub uses_primary_plugins: bool,
+    pub primary_addons_allowlist: Option<Vec<str>>,
+    pub pin_enabled: bool,
+    pub pin_locked_until: Option<str>,
+    pub created_at: str,
+    pub updated_at: str,
+}
+
+pub fn default_profile() -> NuvioProfile {
+    .{
+        id: "",
+        user_id: "",
+        profile_index: DEFAULT_PROFILE_INDEX,
+        name: "",
+        avatar_color_hex: "#1E88E5",
+        avatar_id: .None,
+        avatar_url: .None,
+        profile_background_id: .None,
+        profile_background_url: .None,
+        uses_primary_addons: false,
+        addon_sync_profile_id: .None,
+        kids_enabled: false,
+        kids_max_rating: "G",
+        kids_service_url: .None,
+        kids_config_id: .None,
+        uses_primary_plugins: false,
+        primary_addons_allowlist: .None,
+        pin_enabled: false,
+        pin_locked_until: .None,
+        created_at: "",
+        updated_at: "",
+    }
+}
+
+pub fn profile_from_value(v: std.json.Value) -> NuvioProfile fails { std.json.Bad } {
+    if !v.is_object() {
+        fail std.json.Bad { at: 0, expected: "the saved shape", found: .Other }
+    }
+    .{
+        id: str_field(v, "id", "")?,
+        user_id: str_field(v, "user_id", "")?,
+        profile_index: i32_field(v, "profile_index", DEFAULT_PROFILE_INDEX)?,
+        name: str_field(v, "name", "")?,
+        avatar_color_hex: str_field(v, "avatar_color_hex", "#1E88E5")?,
+        avatar_id: opt_str_field(v, "avatar_id")?,
+        avatar_url: opt_str_field(v, "avatar_url")?,
+        profile_background_id: opt_str_field(v, "profile_background_id")?,
+        profile_background_url: opt_str_field(v, "profile_background_url")?,
+        uses_primary_addons: bool_field(v, "uses_primary_addons", false)?,
+        addon_sync_profile_id: opt_i32_field(v, "addon_sync_profile_id")?,
+        kids_enabled: bool_field(v, "kids_enabled", false)?,
+        kids_max_rating: str_field(v, "kids_max_rating", "G")?,
+        kids_service_url: opt_str_field(v, "kids_service_url")?,
+        kids_config_id: opt_str_field(v, "kids_config_id")?,
+        uses_primary_plugins: bool_field(v, "uses_primary_plugins", false)?,
+        primary_addons_allowlist: opt_str_list_field(v, "primary_addons_allowlist")?,
+        pin_enabled: bool_field(v, "pin_enabled", false)?,
+        pin_locked_until: opt_str_field(v, "pin_locked_until")?,
+        created_at: str_field(v, "created_at", "")?,
+        updated_at: str_field(v, "updated_at", "")?,
+    }
+}
+
+pub fn profile_from_json(text: str) -> NuvioProfile fails { std.json.Bad } {
+    profile_from_value(json_object(text)?)?
+}
+
+pub fn profile_to_json(p: NuvioProfile) -> str {
+    let out = std.bytes.Bytes.new()
+    put_str(mut out, "id", p.id)
+    put_str(mut out, "user_id", p.user_id)
+    put_i32(mut out, "profile_index", p.profile_index)
+    put_str(mut out, "name", p.name)
+    put_str(mut out, "avatar_color_hex", p.avatar_color_hex)
+    put_opt_str(mut out, "avatar_id", p.avatar_id)
+    put_opt_str(mut out, "avatar_url", p.avatar_url)
+    put_opt_str(mut out, "profile_background_id", p.profile_background_id)
+    put_opt_str(mut out, "profile_background_url", p.profile_background_url)
+    put_bool(mut out, "uses_primary_addons", p.uses_primary_addons)
+    put_opt_i32(mut out, "addon_sync_profile_id", p.addon_sync_profile_id)
+    put_bool(mut out, "kids_enabled", p.kids_enabled)
+    put_str(mut out, "kids_max_rating", p.kids_max_rating)
+    put_opt_str(mut out, "kids_service_url", p.kids_service_url)
+    put_opt_str(mut out, "kids_config_id", p.kids_config_id)
+    put_bool(mut out, "uses_primary_plugins", p.uses_primary_plugins)
+    put_opt_str_list(mut out, "primary_addons_allowlist", p.primary_addons_allowlist)
+    put_bool(mut out, "pin_enabled", p.pin_enabled)
+    put_opt_str(mut out, "pin_locked_until", p.pin_locked_until)
+    put_str(mut out, "created_at", p.created_at)
+    put_str(mut out, "updated_at", p.updated_at)
+    finish_object(move out)
+}
+
+@derive(Eq, Show)
+pub struct ProfilePushPayload {
+    pub profile_index: i32,
+    pub name: str,
+    pub avatar_color_hex: str,
+    pub uses_primary_addons: bool,
+    pub uses_primary_plugins: bool,
+    pub primary_addons_allowlist: Option<Vec<str>>,
+    pub avatar_id: Option<str>,
+    pub avatar_url: Option<str>,
+    pub profile_background_id: Option<str>,
+    pub profile_background_url: Option<str>,
+}
+
+pub fn push_payload_to_json(p: ProfilePushPayload) -> str {
+    let out = std.bytes.Bytes.new()
+    put_i32(mut out, "profile_index", p.profile_index)
+    put_str(mut out, "name", p.name)
+    put_str(mut out, "avatar_color_hex", p.avatar_color_hex)
+    put_bool(mut out, "uses_primary_addons", p.uses_primary_addons)
+    put_bool(mut out, "uses_primary_plugins", p.uses_primary_plugins)
+    put_opt_str_list(mut out, "primary_addons_allowlist", p.primary_addons_allowlist)
+    put_opt_str(mut out, "avatar_id", p.avatar_id)
+    put_opt_str(mut out, "avatar_url", p.avatar_url)
+    put_opt_str(mut out, "profile_background_id", p.profile_background_id)
+    put_opt_str(mut out, "profile_background_url", p.profile_background_url)
+    finish_object(move out)
+}
+
+pub fn push_payload_from_json(text: str) -> ProfilePushPayload fails { std.json.Bad } {
+    let v = json_object(text)?
+    let .Some(index) = opt_i32_field(v, "profile_index")? else { fail std.json.Bad { at: 0, expected: "the saved shape", found: .Other } }
+    .{
+        profile_index: index,
+        name: required_str_field(v, "name")?,
+        avatar_color_hex: required_str_field(v, "avatar_color_hex")?,
+        uses_primary_addons: bool_field(v, "uses_primary_addons", false)?,
+        uses_primary_plugins: bool_field(v, "uses_primary_plugins", false)?,
+        primary_addons_allowlist: opt_str_list_field(v, "primary_addons_allowlist")?,
+        avatar_id: opt_str_field(v, "avatar_id")?,
+        avatar_url: opt_str_field(v, "avatar_url")?,
+        profile_background_id: opt_str_field(v, "profile_background_id")?,
+        profile_background_url: opt_str_field(v, "profile_background_url")?,
+    }
+}
+
+@derive(Eq, Show)
+pub struct PinVerifyResult {
+    pub unlocked: bool,
+    pub retry_after_seconds: i32,
+    pub message: Option<str>,
+}
+
+pub fn pin_verify_result_from_value(v: std.json.Value) -> PinVerifyResult fails { std.json.Bad } {
+    if !v.is_object() {
+        fail std.json.Bad { at: 0, expected: "the saved shape", found: .Other }
+    }
+    .{
+        unlocked: bool_field(v, "unlocked", false)?,
+        retry_after_seconds: i32_field(v, "retry_after_seconds", 0)?,
+        message: opt_str_field(v, "message")?,
+    }
+}
+
+pub fn pin_verify_result_to_json(p: PinVerifyResult) -> str {
+    let out = std.bytes.Bytes.new()
+    put_bool(mut out, "unlocked", p.unlocked)
+    put_i32(mut out, "retry_after_seconds", p.retry_after_seconds)
+    put_opt_str(mut out, "message", p.message)
+    finish_object(move out)
+}
+
+pub struct ProfileState {
+    pub profiles: Vec<NuvioProfile>,
+    pub active_profile: Option<NuvioProfile>,
+    pub is_loaded: bool,
+    pub has_ever_selected_profile: bool,
+    pub remember_last_profile_enabled: bool,
+}
+
+pub struct AvatarCatalogItem {
+    pub id: str,
+    pub display_name: str,
+    pub storage_path: str,
+    pub category: str,
+    pub sort_order: i32,
+    pub is_active: bool,
+    pub bg_color: Option<str>,
+    // Filled in locally, never read from or written to JSON.
+    pub local_image_url: Option<str>,
+    pub member_only: bool,
+}
+
+pub fn avatar_item_from_value(v: std.json.Value) -> AvatarCatalogItem fails { std.json.Bad } {
+    if !v.is_object() {
+        fail std.json.Bad { at: 0, expected: "the saved shape", found: .Other }
+    }
+    .{
+        id: required_str_field(v, "id")?,
+        display_name: str_field(v, "display_name", "")?,
+        storage_path: str_field(v, "storage_path", "")?,
+        category: str_field(v, "category", "character")?,
+        sort_order: i32_field(v, "sort_order", 0)?,
+        is_active: bool_field(v, "is_active", true)?,
+        bg_color: opt_str_field(v, "bg_color")?,
+        local_image_url: .None,
+        member_only: false,
+    }
+}
+
+pub fn avatar_item_to_json(a: AvatarCatalogItem) -> str {
+    let out = std.bytes.Bytes.new()
+    put_str(mut out, "id", a.id)
+    put_str(mut out, "display_name", a.display_name)
+    put_str(mut out, "storage_path", a.storage_path)
+    put_str(mut out, "category", a.category)
+    put_i32(mut out, "sort_order", a.sort_order)
+    put_bool(mut out, "is_active", a.is_active)
+    put_opt_str(mut out, "bg_color", a.bg_color)
+    finish_object(move out)
+}

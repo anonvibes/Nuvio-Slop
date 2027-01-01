@@ -1,0 +1,8 @@
+namespace nuvio.account
+
+test "only an anonymous signed-in state is anonymous" {
+    assert is_anonymous_state(AuthState.Authenticated { user_id: "u", email: .None, is_anonymous: true, session_pending: false })
+    assert !is_anonymous_state(AuthState.Authenticated { user_id: "u", email: .None, is_anonymous: false, session_pending: false })
+    assert !is_anonymous_state(AuthState.Loading)
+    assert !is_anonymous_state(AuthState.Unauthenticated)
+}

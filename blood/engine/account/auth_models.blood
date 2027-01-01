@@ -1,0 +1,17 @@
+namespace nuvio.account
+
+// Port of engine-rs/src/account/auth_models.rs. The default state is Loading.
+
+@derive(Eq, Show)
+pub enum AuthState {
+    Loading,
+    Unauthenticated,
+    Authenticated { user_id: str, email: Option<str>, is_anonymous: bool, session_pending: bool },
+}
+
+pub fn is_anonymous_state(state: AuthState) -> bool {
+    match state {
+        .Authenticated { is_anonymous, .. } => is_anonymous,
+        _ => false,
+    }
+}
