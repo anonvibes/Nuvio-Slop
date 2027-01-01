@@ -1,0 +1,329 @@
+namespace nuvio.watch
+
+// Port of engine-rs/src/watch/watching_domain.rs: the parts that need no release dates.
+
+pub const DEFAULT_CONTINUE_WATCHING_LIMIT: u64 = 20
+
+@derive(Eq, Show)
+pub struct WatchingContentRef {
+    pub content_type: str,
+    pub id: str,
+}
+
+@derive(Eq, Show)
+pub struct WatchingProgressRecord {
+    pub content: WatchingContentRef,
+    pub video_id: str,
+    pub season_number: Option<i32>,
+    pub episode_number: Option<i32>,
+    pub last_updated_epoch_ms: i64,
+    pub last_position_ms: i64,
+    pub is_completed: bool,
+    pub episode_title: Option<str>,
+    pub episode_thumbnail: Option<str>,
+    pub identity_key: str,
+}
+
+@derive(Eq, Show)
+pub struct WatchingWatchedRecord {
+    pub content: WatchingContentRef,
+    pub season_number: Option<i32>,
+    pub episode_number: Option<i32>,
+    pub marked_at_epoch_ms: i64,
+}
+
+@derive(Eq, Show)
+pub struct WatchingReleasedEpisode {
+    pub video_id: str,
+    pub season_number: Option<i32>,
+    pub episode_number: Option<i32>,
+    pub title: Option<str>,
+    pub thumbnail: Option<str>,
+    pub released_date: Option<str>,
+    pub available: bool,
+}
+
+@derive(Copy, Eq, Show)
+pub struct WatchingCompletedEpisode {
+    pub season_number: i32,
+    pub episode_number: i32,
+    pub marked_at_epoch_ms: i64,
+}
+
+@derive(Eq, Show)
+pub struct WatchingSeriesPrimaryAction {
+    pub label: str,
+    pub video_id: str,
+    pub season_number: Option<i32>,
+    pub episode_number: Option<i32>,
+    pub episode_title: Option<str>,
+    pub episode_thumbnail: Option<str>,
+    pub resume_position_ms: Option<i64>,
+}
+
+priv const COMPLETION_THRESHOLD_FRACTION: f64 = 0.90
+priv const PROGRESS_STORE_THRESHOLD_MS: i64 = 1000
+// Streams shorter than this are treated as error/placeholder clips.
+priv const MIN_REAL_CONTENT_DURATION_MS: i64 = 121000
+
+pub fn should_store_progress(position_ms: i64, duration_ms: i64) -> bool {
+    !is_short_placeholder_duration(duration_ms) && position_ms >= PROGRESS_STORE_THRESHOLD_MS
+}
+
+pub fn is_progress_complete(position_ms: i64, duration_ms: i64, is_ended: bool) -> bool {
+    if is_short_placeholder_duration(duration_ms) {
+        return false
+    }
+    if is_ended {
+        return true
+    }
+    if duration_ms <= 0 {
+        return false
+    }
+    position_ms.to_f64() / duration_ms.to_f64() >= COMPLETION_THRESHOLD_FRACTION
+}
+
+pub fn is_short_placeholder_duration(duration_ms: i64) -> bool {
+    duration_ms >= 1 && duration_ms < MIN_REAL_CONTENT_DURATION_MS
+}
+
+pub fn normalize_season_number(season_number: Option<i32>) -> i32 {
+    let s: i32 = season_number ?? 0
+    if s < 0 { 0 } else { s }
+}
+
+pub fn is_series_like_watching_content_type(content_type: str) -> bool {
+    let t = content_type.trim()
+    std.text.eq_ignore_ascii_case(t, "series")
+        || std.text.eq_ignore_ascii_case(t, "tv")
+        || std.text.eq_ignore_ascii_case(t, "show")
+        || std.text.eq_ignore_ascii_case(t, "tvshow")
+}
+
+fn matches_watching_content(a: WatchingContentRef, b: WatchingContentRef) -> bool {
+    if is_series_like_watching_content_type(a.content_type) && is_series_like_watching_content_type(b.content_type) {
+        a.id.trim() == b.id.trim()
+    } else {
+        a == b
+    }
+}
+
+fn recency_cmp(a: WatchingProgressRecord, b: WatchingProgressRecord) -> Ordering {
+    a.last_updated_epoch_ms.cmp(b.last_updated_epoch_ms)
+        .then((a.season_number ?? 0).cmp(b.season_number ?? 0))
+        .then((a.episode_number ?? 0).cmp(b.episode_number ?? 0))
+        .then(a.last_position_ms.cmp(b.last_position_ms))
+        .then(bool_rank(a.is_completed).cmp(bool_rank(b.is_completed)))
+        .then(a.identity_key.cmp(b.identity_key))
+        .then(a.video_id.cmp(b.video_id))
+}
+
+fn bool_rank(b: bool) -> u8 {
+    if b { 1 } else { 0 }
+}
+
+// The most recent record among those at `indexes`; the first one wins a tie.
+fn most_recent(records: [WatchingProgressRecord], indexes: [u64]) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in indexes {
+        if best is .Some(j) {
+            if recency_cmp(records[i], records[j]) == .Greater {
+                best = .Some(i)
+            }
+        } else {
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+fn marker_cmp(a: WatchingCompletedEpisode, b: WatchingCompletedEpisode, prefer_furthest_episode: bool) -> Ordering {
+    let season = normalize_season_number(.Some(a.season_number)).cmp(normalize_season_number(.Some(b.season_number)))
+    let episode = a.episode_number.cmp(b.episode_number)
+    let marked = a.marked_at_epoch_ms.cmp(b.marked_at_epoch_ms)
+    if prefer_furthest_episode {
+        season.then(episode).then(marked)
+    } else {
+        marked.then(season).then(episode)
+    }
+}
+
+pub fn latest_completed_series_episode(
+    content: WatchingContentRef,
+    progress_records: [WatchingProgressRecord],
+    watched_records: [WatchingWatchedRecord],
+    prefer_furthest_episode: bool,
+) -> Option<WatchingCompletedEpisode> {
+    let markers: Vec<WatchingCompletedEpisode> = []
+    for r in progress_records {
+        if r.content == content && r.is_completed {
+            if r.season_number is .Some(s) {
+                if r.episode_number is .Some(e) {
+                    markers.push(.{ season_number: s, episode_number: e, marked_at_epoch_ms: r.last_updated_epoch_ms })
+                }
+            }
+        }
+    }
+    for r in watched_records {
+        if r.content == content {
+            if r.season_number is .Some(s) {
+                if r.episode_number is .Some(e) {
+                    markers.push(.{ season_number: s, episode_number: e, marked_at_epoch_ms: r.marked_at_epoch_ms })
+                }
+            }
+        }
+    }
+    let best: Option<WatchingCompletedEpisode> = .None
+    for m in markers {
+        if best is .Some(b) {
+            if marker_cmp(m, b, prefer_furthest_episode) == .Greater {
+                best = .Some(m)
+            }
+        } else {
+            best = .Some(m)
+        }
+    }
+    best
+}
+
+pub fn resume_progress_for_series(
+    content: WatchingContentRef,
+    progress_records: [WatchingProgressRecord],
+) -> Option<WatchingProgressRecord> {
+    let matching: Vec<u64> = []
+    for i in 0..progress_records.len() {
+        if matches_watching_content(progress_records[i].content, content) {
+            matching.push(i)
+        }
+    }
+    let .Some(best) = most_recent(progress_records, matching) else {
+        return .None
+    }
+    if progress_records[best].is_completed {
+        .None
+    } else {
+        .Some(progress_records[best].clone())
+    }
+}
+
+pub fn continue_watching_progress_entries(
+    progress_records: [WatchingProgressRecord],
+    limit: u64,
+    prefer_furthest_episode: bool,
+) -> Vec<WatchingProgressRecord> {
+    let all: Vec<WatchingProgressRecord> = []
+    // Groups keep first-seen key order.
+    let keys: Vec<str> = []
+    let groups: Vec<Vec<u64>> = []
+    for i in 0..progress_records.len() {
+        let series = is_series_like_watching_content_type(progress_records[i].content.content_type)
+            || (progress_records[i].season_number.is_some() && progress_records[i].episode_number.is_some())
+        if !series {
+            if !progress_records[i].is_completed {
+                all.push(progress_records[i].clone())
+            }
+            continue
+        }
+        let key = progress_records[i].content.id.trim()
+        let found: Option<u64> = .None
+        for k in 0..keys.len() {
+            if keys[k] == key {
+                found = .Some(k)
+                break
+            }
+        }
+        if found is .Some(k) {
+            groups[k].push(i)
+        } else {
+            keys.push(move key)
+            groups.push([i])
+        }
+    }
+    for g in 0..groups.len() {
+        if select_series_resume(progress_records, groups[g], prefer_furthest_episode) is .Some(i) {
+            if !progress_records[i].is_completed {
+                all.push(progress_records[i].clone())
+            }
+        }
+    }
+    // Stable, newest first.
+    all.sort_by { a, b => b.last_updated_epoch_ms.cmp(a.last_updated_epoch_ms) }
+    all.truncate(limit)
+    all
+}
+
+fn select_series_resume(
+    records: [WatchingProgressRecord],
+    entries: [u64],
+    prefer_furthest_episode: bool,
+) -> Option<u64> {
+    if !prefer_furthest_episode {
+        return most_recent(records, entries)
+    }
+    let open: Vec<u64> = []
+    for i in entries {
+        if !records[i].is_completed && records[i].season_number.is_some() && records[i].episode_number.is_some() {
+            open.push(i)
+        }
+    }
+    let .Some(best) = most_recent(records, open) else {
+        return most_recent(records, entries)
+    }
+    let resume_season = normalize_season_number(records[best].season_number)
+    let resume_episode: i32 = records[best].episode_number ?? 0
+    let resume_time = records[best].last_updated_epoch_ms
+    for i in entries {
+        if !records[i].is_completed || records[i].season_number.is_none() || records[i].episode_number.is_none() {
+            continue
+        }
+        let season = normalize_season_number(records[i].season_number)
+        let episode: i32 = records[i].episode_number ?? 0
+        let at_or_after = season > resume_season || (season == resume_season && episode >= resume_episode)
+        if at_or_after && records[i].last_updated_epoch_ms > resume_time {
+            return most_recent(records, entries)
+        }
+    }
+    .Some(best)
+}
+
+pub fn should_prefer_resume(
+    resume_record: Option<WatchingProgressRecord>,
+    latest_completed_episode: Option<WatchingCompletedEpisode>,
+    prefer_furthest_episode: bool,
+) -> bool {
+    let .Some(resume) = resume_record else {
+        return false
+    }
+    let .Some(completed) = latest_completed_episode else {
+        return true
+    }
+    if prefer_furthest_episode {
+        let resume_season = normalize_season_number(resume.season_number)
+        let resume_episode: i32 = resume.episode_number ?? 0
+        let season = normalize_season_number(.Some(completed.season_number))
+        let at_or_after = season > resume_season || (season == resume_season && completed.episode_number >= resume_episode)
+        if !at_or_after {
+            return true
+        }
+    }
+    resume.last_updated_epoch_ms > completed.marked_at_epoch_ms
+}
+
+pub fn build_playback_video_id(
+    parent_meta_id: str,
+    season_number: Option<i32>,
+    episode_number: Option<i32>,
+    fallback_video_id: Option<str>,
+) -> str {
+    if season_number is .Some(s) {
+        if episode_number is .Some(e) {
+            return "$parent_meta_id:$s:$e"
+        }
+    }
+    if fallback_video_id is .Some(v) {
+        if !v.trim().is_empty() {
+            return v.clone()
+        }
+    }
+    parent_meta_id.clone()
+}
