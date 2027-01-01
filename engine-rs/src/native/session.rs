@@ -125,6 +125,8 @@ pub enum PlayerEvent {
     CursorActivity,
     ScrubChange(i64),
     ScrubFinish(i64),
+    /// The video moved into or out of its small window.
+    PictureInPictureChanged,
     /// F11, double click or the controls' fullscreen button. Already applied when the session owns the window.
     ToggleFullscreen,
     /// The controls' volume slider moved; the session already applied it. `remember` false = temporary.
@@ -225,6 +227,8 @@ struct Inner {
     close_dispatched: AtomicBool,
     volume: Mutex<VolumeState>,
     resize_mode: Mutex<(ResizeMode, bool)>,
+    /// Title and shape of the small window.
+    pip_window: Mutex<(String, f32)>,
     subtitle_delay_ms: Mutex<Option<i32>>,
     subtitle_style: Mutex<Option<MpvSubtitleStyle>>,
     subtitle_request: AtomicI64,
@@ -293,6 +297,7 @@ impl PlayerSession {
             close_dispatched: AtomicBool::new(false),
             volume: Mutex::new(VolumeState { remembered: level, current: level }),
             resize_mode: Mutex::new((resize_mode, false)),
+            pip_window: Mutex::new((String::new(), 16.0 / 9.0)),
             subtitle_delay_ms: Mutex::new(None),
             subtitle_style: Mutex::new(None),
             subtitle_request: AtomicI64::new(0),
@@ -391,6 +396,7 @@ impl PlayerSession {
         self.apply_remembered_volume();
         self.apply_resize_mode();
         self.apply_pending_subtitle_settings();
+        self.reenter_picture_in_picture(&created);
         (self.inner.sink)(PlayerEvent::Attached);
         Ok(())
     }
@@ -438,6 +444,8 @@ impl PlayerSession {
             }
             "scrubChange" => sink(PlayerEvent::ScrubChange(value as i64)),
             "scrubFinish" => sink(PlayerEvent::ScrubFinish(value as i64)),
+            // In the small window the fullscreen key brings the video back, like Kotlin.
+            "toggleFullscreen" if self.is_picture_in_picture_active() => self.close_picture_in_picture(),
             "toggleFullscreen" => {
                 let handler = self.inner.fullscreen_handler.lock().clone();
                 if let Some(handler) = handler {
@@ -623,6 +631,7 @@ impl PlayerSession {
         let is_loading = p.is_loading();
         let is_ended = p.is_ended();
         let (video_width, video_height) = player::mpv_video_size(|name| p.string_property(name));
+        self.fit_picture_in_picture(&p, video_width, video_height);
         if !is_loading && video_width > 0 {
             if let Some(url) = self.inner.remember_fallback_host.lock().take() {
                 user_agent::remember_fallback_user_agent_host(&url);
@@ -718,9 +727,10 @@ impl PlayerSession {
         self.inner.resize_mode.lock().1
     }
 
-    pub fn set_picture_in_picture_active(&self, active: bool) {
+    fn set_picture_in_picture_active(&self, active: bool) {
         self.inner.resize_mode.lock().1 = active;
         self.apply_resize_mode();
+        (self.inner.sink)(PlayerEvent::PictureInPictureChanged);
     }
 
     fn apply_resize_mode(&self) {
@@ -734,19 +744,48 @@ impl PlayerSession {
     pub fn enter_picture_in_picture(&self, title: &str, aspect_ratio: f32) -> bool {
         let entered = self.player().map(|p| p.enter_picture_in_picture(title, aspect_ratio)).unwrap_or(false);
         if entered {
+            *self.inner.pip_window.lock() = (title.to_string(), aspect_ratio);
             self.set_picture_in_picture_active(true);
         }
         entered
     }
 
-    pub fn update_picture_in_picture(&self, title: &str, aspect_ratio: f32) {
-        if let Some(p) = self.player() {
-            p.update_picture_in_picture(title, aspect_ratio);
+    /// A new source gets a new native player, and disposing the old one closed the small window
+    /// (DesktopPlayerPictureInPicture.onPlayerCreated).
+    fn reenter_picture_in_picture(&self, player: &NativePlayer) {
+        if !self.is_picture_in_picture_active() {
+            return;
+        }
+        let (title, aspect_ratio) = self.inner.pip_window.lock().clone();
+        if !player.enter_picture_in_picture(&title, aspect_ratio) {
+            self.set_picture_in_picture_active(false);
         }
     }
 
+    /// Gives the small window the video's shape once it is known, or when the next video has another one.
+    fn fit_picture_in_picture(&self, player: &NativePlayer, video_width: i32, video_height: i32) {
+        if video_width <= 0 || video_height <= 0 || !self.is_picture_in_picture_active() {
+            return;
+        }
+        let aspect_ratio = video_width as f32 / video_height as f32;
+        let mut window = self.inner.pip_window.lock();
+        if window.1 != aspect_ratio {
+            window.1 = aspect_ratio;
+            player.update_picture_in_picture(&window.0, aspect_ratio);
+        }
+    }
+
+    /// Back to the main window. The video has to move first: the player keeps a small window that still
+    /// holds the video. When the move fails, the video stays where it is.
     pub fn close_picture_in_picture(&self) {
+        if !self.is_picture_in_picture_active() {
+            return;
+        }
         if let Some(p) = self.player() {
+            if !p.reparent_surface(self.inner.host_hwnd) {
+                crate::core::log::line("NativePlayer", "picture-in-picture could not be closed");
+                return;
+            }
             p.close_picture_in_picture();
         }
         self.set_picture_in_picture_active(false);

@@ -1125,6 +1125,13 @@ impl PlaybackSession {
                 }
             }
             PlayerEvent::CursorActivity => self.set_controls_visible(true),
+            PlayerEvent::PictureInPictureChanged => {
+                self.push_controls_now();
+                // The main window shows "playing in Picture-in-Picture" and a button to bring the video back.
+                if let Some(app) = self.app() {
+                    super::session_host::playback_host().publish_state(&app);
+                }
+            }
             PlayerEvent::ToggleFullscreen | PlayerEvent::ControlsReady | PlayerEvent::VolumeChanged { .. } => {
                 self.push_controls()
             }

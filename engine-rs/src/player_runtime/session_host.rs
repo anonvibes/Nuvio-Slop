@@ -105,7 +105,7 @@ impl NativePlayback {
     }
 
     /// Kotlin `publishState()` = onPlaybackStateChanged(snapshot()) = emit("playback", ...).
-    fn publish_state(&self, app: &App) {
+    pub(super) fn publish_state(&self, app: &App) {
         app.core.bridge.emit("playback", self.snapshot());
     }
 

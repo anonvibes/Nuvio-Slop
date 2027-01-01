@@ -73,12 +73,10 @@ impl PlaybackSession {
         let Some(player) = self.player() else { return };
         if player.is_picture_in_picture_active() {
             player.close_picture_in_picture();
-            self.push_controls_now();
             return;
         }
         // The window takes the video's shape, which the player is asked for first.
         let engine = self.engine();
-        let weak = Arc::downgrade(self);
         self.spawn_item_task(async move {
             let size = match engine {
                 Some(engine) => {
@@ -93,9 +91,6 @@ impl PlaybackSession {
             };
             if !player.enter_picture_in_picture("Nuvio • Picture-in-Picture", aspect) {
                 crate::core::log::line("PlayerRuntime", "picture-in-picture could not be opened");
-            }
-            if let Some(me) = weak.upgrade() {
-                me.push_controls_now();
             }
         });
     }

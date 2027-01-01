@@ -305,6 +305,11 @@ mod imp {
             })
         }
 
+        /// Moves the video under another window. False when Windows refused.
+        pub fn reparent_surface(&self, host_hwnd: isize) -> bool {
+            self.with_handle(false, |h| unsafe { (self.library.fns.reparent_surface)(h, host_hwnd as i64) != 0 })
+        }
+
         pub fn close_picture_in_picture(&self) {
             self.with_handle((), |h| unsafe { (self.library.fns.close_picture_in_picture)(h) })
         }
@@ -489,6 +494,7 @@ mod imp {
         pub fn request_focus(&self) {}
         pub fn enter_picture_in_picture(&self, title: &str, aspect_ratio: f32) -> bool { false }
         pub fn update_picture_in_picture(&self, title: &str, aspect_ratio: f32) {}
+        pub fn reparent_surface(&self, host_hwnd: isize) -> bool { false }
         pub fn close_picture_in_picture(&self) {}
         pub fn layout_native_subviews(&self) {}
         pub fn set_paused(&self, paused: bool) {}
