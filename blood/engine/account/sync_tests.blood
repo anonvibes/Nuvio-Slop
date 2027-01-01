@@ -187,3 +187,15 @@ test "a pull is recent only for the same profile and after success" {
     assert !pull_is_recent(f, 2, FULL_PULL_MIN_INTERVAL_MS, 200)
     assert !pull_is_recent(f, 1, FULL_PULL_MIN_INTERVAL_MS, 100 + FULL_PULL_MIN_INTERVAL_MS)
 }
+test "the installation id is made once" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        defer nuvio.core.Core.close(move core)
+        core.storage.put_string(SYNC_IDENTITY_STORE, "client_instance_id", .Some("bad"))
+        let first = current_client_id(core) ?? ""
+        assert is_valid_sync_client_id(first)
+        assert first.starts_with("nuvio-mobile-")
+        assert (current_client_id(core) ?? "") == first
+    }
+}
+

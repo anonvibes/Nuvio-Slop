@@ -41,3 +41,33 @@ test "saved choices are read without regard to case and fall back" {
     assert app_language_code(.Some("xx")) == "device"
     assert languages().len() == 31
 }
+test "community lists come from the configured address" {
+    provide { http.Client.Stub(answering(200u16, "{\"contributors\":[{\"name\":\"a\",\"total\":1}]}")) } {
+        assert fetch_contributors("https://community.example/c")?.len() == 1
+        let none = try fetch_contributors("")
+        assert none.is_err()
+    }
+}
+
+test "appearance choices and the app icon are saved per store" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        defer nuvio.core.Core.close(move core)
+        let fresh = load_appearance(core, 1)
+        assert fresh.amoled_enabled && fresh.nav_bar_glow_enabled
+        assert fresh.app_language_code == "device"
+        save_amoled(core, 1, false)
+        save_nav_bar_style(core, 1, NavBarStyle.CLASSIC)
+        save_app_language(core, "fr")
+        let saved = load_appearance(core, 1)
+        assert !saved.amoled_enabled && saved.nav_bar_style == NavBarStyle.CLASSIC
+        let other = load_appearance(core, 2)
+        assert other.amoled_enabled && other.app_language_code == "fr"
+        core.storage.put_string(APP_ICON_STORE, "selected_icon", .Some("AppIconGold"))
+        assert load_app_icon(core) == AppIconOption.GOLD
+        assert core.storage.get_string(APP_ICON_STORE, "selected_icon_key") == .Some("gold")
+        save_app_icon(core, AppIconOption.ORIGINAL)
+        assert load_app_icon(core) == AppIconOption.ORIGINAL
+    }
+}
+

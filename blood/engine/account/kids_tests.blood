@@ -196,3 +196,49 @@ fn two_addons() -> Vec<nuvio.content.ManagedAddon> {
         nuvio.content.ManagedAddon { manifest_url: "https://other.example/manifest.json" },
     ]
 }
+
+test "a kids profile without a configuration gets no add-ons, not even a nameless one" {
+    let profile = kids_test_profile("http://127.0.0.1:7879", "config")
+    profile.kids_config_id = .None
+    assert for_kids_catalogs([nuvio.content.ManagedAddon { manifest_url: "" }], .Some(profile)).len() == 0
+}
+
+test "numbers and text are written as serde writes them" {
+    let source = json_object("{\"type\":\"x\",\"a\":2.50,\"b\":1e2,\"c\":1.0,\"d\":-0,\"e\":12}")?
+    assert json_text(source) == "{\"type\":\"x\",\"a\":2.5,\"b\":100.0,\"c\":1.0,\"d\":-0.0,\"e\":12}"
+    let out = std.bytes.Bytes.new()
+    put_str(mut out, "k", "\u{1}\u{8}\u{c}\n\r\t\"\\/\u{7f}é\u{2028}")
+    assert finish_object(move out) == "{\"k\":\"\\u0001\\b\\f\\n\\r\\t\\\"\\\\/\u{7f}é\u{2028}\"}"
+    assert encode_sync_float(1.0).encode() == "{\"type\":\"float\",\"value\":1.0}"
+}
+fn answering(status: u16, body: str) -> http.ClientStubConfig {
+    http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: status, body: std.bytes.of_str(body) })
+}
+
+test "a refused setup request is reported, not ignored" {
+    provide { http.Client.Stub(answering(500u16, "null")) } {
+        let result = try service_request("https://kids.example", "/v1/configurations/c/clone", .Some("{\"maxRating\":\"PG\"}"), .Some("token"), false)
+        match result {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.code == "KIDSSCREEN_REQUEST_FAILED",
+        }
+    }
+}
+
+test "titles are checked once, remembered and saved, and fail closed" {
+    let answer = "{\"items\":[{\"type\":\"movie\",\"id\":\"1\",\"allowed\":true},{\"type\":\"movie\",\"id\":\"2\",\"allowed\":false}]}"
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(answering(200u16, answer)) } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        defer nuvio.core.Core.close(move core)
+        let profile = kids_test_profile("http://127.0.0.1:7879", "config")
+        let cache = KidsCache.new()
+        let refs: Vec<KidsRef> = [movie("1"), movie("2"), movie("3")]
+        let result = check_titles(core, mut cache, profile, refs)
+        assert result.allowed.len() == 1 && result.unavailable.len() == 1
+        let stored = core.storage.get_string(VERDICT_STORE, stored_policy(profile)) ?? ""
+        assert stored.contains("movie|2") && !stored.contains("movie|3")
+        let fresh = KidsCache.new()
+        let again = check_titles(core, mut fresh, profile, [movie("1")])
+        assert again.allowed.len() == 1
+    }
+}

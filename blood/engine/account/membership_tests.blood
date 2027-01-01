@@ -35,3 +35,23 @@ test "the background catalogue reads back and unreadable text is empty" {
 test "file names keep only safe characters" {
     assert safe_key("ab-1.2_v/..\\é x") == "ab-1.2_v_..___x"
 }
+test "supporter files and saved verdicts round trip" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        defer nuvio.core.Core.close(move core)
+        save_access_payload(core, .Some("x"))
+        assert load_access_payload(core) == .Some("x")
+        save_profile_avatar(core, "a/b", [1u8, 2u8])?
+        assert std.sys.Fs.exists(avatar_file(core, "a/b"))?
+        let items: Vec<ProfileBackgroundItem> = [ProfileBackgroundItem { id: "bg", display_name: "B", storage_path: "p", portrait_storage_path: .None, asset_version: 1 }]
+        save_background_catalog(core, items)
+        assert local_background_path(core, "bg") is .None
+        let profile = default_profile()
+        let cache = std.Map.new<str, Verdict>()
+        cache.insert(verdict_key(profile, KidsRef { kind: "movie", id: "1" }), Verdict { allowed: true, expires: 100, unavailable: false })
+        save_verdicts(core, cache, profile, 0)
+        let restored = std.Map.new<str, Verdict>()
+        restore_saved_verdicts(core, mut restored, profile, 0)
+        assert restored.len() == 1
+    }
+}

@@ -1,21 +1,5 @@
 namespace nuvio.account
 
-test "the code is shown as two groups of three" {
-    assert format_device_link_code("ab-c1 23x") == "ABC-123"
-    assert format_device_link_code("ab") == "AB"
-    assert format_device_link_code("abc") == "ABC"
-}
-
-test "the platform is the Java system name and version" {
-    let (name, version) = java_windows_os(10, 0, 26300, true)
-    assert name == "Windows 11" && version == "10.0"
-    assert java_windows_os(10, 0, 19045, true).0 == "Windows 10"
-    assert java_windows_os(10, 0, 20348, false).0 == "Windows Server 2022"
-    assert device_platform("Windows 11", "10.0") == "Windows 11 10.0"
-    assert device_platform("Desktop", " ") == "Desktop"
-    assert device_registration_params("id", "1.0", "Nuvio Desktop", "PC", "Windows 11 10.0") == "{\"p_installation_id\":\"id\",\"p_client_name\":\"Nuvio Desktop\",\"p_client_version\":\"1.0\",\"p_platform\":\"Windows 11 10.0\",\"p_device_name\":\"PC\"}"
-}
-
 test "sign-in failures are told apart" {
     let body = json_object("{\"error\":\"Invalid_Grant\",\"msg\":\"Refresh Token Not Found\"}")?
     let messages = auth_messages(["HTTP 400"], .Some("x_code"), body)

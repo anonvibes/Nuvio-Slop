@@ -126,3 +126,41 @@ pub fn finish_object(move out: std.bytes.Bytes) -> str {
     out.push_str("}")
     out.to_str() catch { _ => "{}" }
 }
+
+// A value written the way serde writes it: numbers are normalised (2.50 becomes 2.5).
+pub fn json_text(value: std.json.Value) -> str {
+    let out = std.bytes.Bytes.new()
+    write_json(mut out, value)
+    out.to_str() catch { _ => "null" }
+}
+
+fn write_json(mut out: std.bytes.Bytes, value: std.json.Value) {
+    match value {
+        .Null => out.push_str("null"),
+        .Bool { value } => out.push_str(if value { "true" } else { "false" }),
+        .Number { value } => out.push_str(nuvio.content.number_text(value.text)),
+        .Str { value } => std.json.push_str(mut out, value),
+        .List { items } => {
+            out.push_str("[")
+            for i in 0..items.len() {
+                if i > 0 {
+                    out.push_str(",")
+                }
+                write_json(mut out, items[i])
+            }
+            out.push_str("]")
+        },
+        .Object { keys, values } => {
+            out.push_str("{")
+            for i in 0..keys.len() {
+                if i > 0 {
+                    out.push_str(",")
+                }
+                std.json.push_str(mut out, keys[i])
+                out.push_str(":")
+                write_json(mut out, values[i])
+            }
+            out.push_str("}")
+        },
+    }
+}

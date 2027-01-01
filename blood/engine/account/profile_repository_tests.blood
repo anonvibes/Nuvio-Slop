@@ -59,3 +59,50 @@ test "saved profiles fill in what is missing and read back" {
     let text = stored_profiles_to_json(full)
     assert stored_profiles_from_json(text)? == full
 }
+fn two_profiles_json() -> str {
+    "{\"userId\":\"u1\",\"activeProfileIndex\":2,\"hasEverSelectedProfile\":true,\"rememberLastProfileEnabled\":false,\"profiles\":[{\"profile_index\":2,\"pin_enabled\":true,\"updated_at\":\"a\"},{\"profile_index\":1}]}"
+}
+
+test "saved profiles load sorted and only for their own account" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        defer nuvio.core.Core.close(move core)
+        core.storage.put_string(PROFILE_STORE, "profiles", .Some(two_profiles_json()))
+        let repo = ProfileRepository.new()
+        ensure_profiles_loaded(mut repo, core, "someone-else")
+        assert repo.state.profiles.len() == 0
+        ensure_profiles_loaded(mut repo, core, "u1")
+        assert repo.state.profiles.len() == 2
+        assert repo.state.profiles[0].profile_index == 1
+        assert repo.active_profile_index == 2
+        assert has_loaded_profiles_for(repo, "u1")
+        set_remember_last_profile_enabled(mut repo, core, AuthState.Authenticated { user_id: "u1", email: .None, is_anonymous: false, session_pending: false }, true)
+        let again = ProfileRepository.new()
+        assert load_cached_profiles(mut again, core)
+        assert again.state.remember_last_profile_enabled
+        clear_profiles_in_memory(mut again)
+        assert again.active_profile_index == 1 && again.state.profiles.len() == 0
+    }
+}
+
+test "a PIN is checked offline against what was verified" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let core = nuvio.core.Core.for_tests(.None)?
+        defer nuvio.core.Core.close(move core)
+        core.storage.put_string(PROFILE_STORE, "profiles", .Some(two_profiles_json()))
+        let repo = ProfileRepository.new()
+        assert load_cached_profiles(mut repo, core)
+        assert verify_pin_locally(repo, core, 2, "1234").message == .Some(PIN_OFFLINE_MESSAGE.clone())
+        assert verify_pin_locally(repo, core, 1, "0000").unlocked
+        assert verify_pin_locally(repo, core, 5, "0000").message == .Some("Profile not found")
+        remember_verified_pin(repo, core, 2, "1234")
+        assert verify_pin_locally(repo, core, 2, "1234").unlocked
+        assert verify_pin_locally(repo, core, 2, "4321").message == .Some("Incorrect PIN")
+        let changed = copy_profile(repo.state.profiles[1])
+        changed.updated_at = "b"
+        repo.state.profiles = [changed]
+        assert !verify_pin_locally(repo, core, 2, "1234").unlocked
+        assert core.storage.get_string(PROFILE_PIN_STORE, "profile_pin_2") is .None
+    }
+}
+

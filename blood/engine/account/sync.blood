@@ -72,7 +72,7 @@ pub fn entries_to_json(entries: Vec<Entry>) -> str {
     let out = std.bytes.Bytes.new()
     for e in entries {
         put_key(mut out, e.key)
-        out.push_str(e.value.encode())
+        out.push_str(json_text(e.value))
     }
     finish_object(move out)
 }
@@ -157,7 +157,7 @@ pub fn same_json(a: std.json.Value, b: std.json.Value) -> bool {
             }
             true
         },
-        _ => a.encode() == b.encode(),
+        _ => json_text(a) == json_text(b),
     }
 }
 
@@ -436,7 +436,7 @@ pub fn normalize_blob(value: std.json.Value) -> Option<std.json.Value> {
                     if !v.is_str() {
                         return .None
                     }
-                    out.push_str(v.encode())
+                    out.push_str(json_text(v))
                 },
             }
         } else {
@@ -446,7 +446,7 @@ pub fn normalize_blob(value: std.json.Value) -> Option<std.json.Value> {
                     if !v.is_object() {
                         return .None
                     }
-                    out.push_str(v.encode())
+                    out.push_str(json_text(v))
                 },
             }
         }

@@ -56,14 +56,14 @@ pub fn kids_owner_session_token(profile: NuvioProfile, service_url: str, session
 
 // The add-ons a profile may build catalogues from: a kids profile gets only its managed one.
 pub fn for_kids_catalogs(move addons: Vec<nuvio.content.ManagedAddon>, profile: Option<NuvioProfile>) -> Vec<nuvio.content.ManagedAddon> {
-    let kids: Option<str> = match profile {
-        .Some(p) => if p.kids_enabled { .Some(kids_manifest_url(p) ?? "") } else { .None },
+    let kids: Option<Option<str>> = match profile {
+        .Some(p) => if p.kids_enabled { .Some(kids_manifest_url(p)) } else { .None },
         .None => .None,
     }
     let out: Vec<nuvio.content.ManagedAddon> = []
     for addon in move addons {
         let wanted = match kids {
-            .Some(manifest) => addon.manifest_url == manifest,
+            .Some(only) => only == .Some(addon.manifest_url.clone()),
             .None => true,
         }
         if wanted {
@@ -229,7 +229,7 @@ fn write_filtered(value: std.json.Value, allowed: std.Set<KidsRef>, mut out: std
             }
             out.push_str("}")
         },
-        _ => out.push_str(value.encode()),
+        _ => out.push_str(json_text(value)),
     }
     true
 }
@@ -246,7 +246,7 @@ fn object_with(object: std.json.Value, key: str, text: str) -> str {
                     found = true
                     out.push_str(text)
                 } else {
-                    out.push_str(values[i].encode())
+                    out.push_str(json_text(values[i]))
                 }
             }
         },
@@ -284,7 +284,7 @@ fn empty_arrays(data: std.json.Value) -> std.json.Value {
                 if values[i].is_array() {
                     out.push_str("[]")
                 } else {
-                    out.push_str(values[i].encode())
+                    out.push_str(json_text(values[i]))
                 }
             }
         },

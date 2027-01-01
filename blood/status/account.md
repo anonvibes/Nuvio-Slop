@@ -15,6 +15,7 @@ Differences from Rust:
 - kids verdict batches are asked one after another, not at once. Repositories keep no lock or events of
   their own: the caller holds the state, guards it and emits.
 - The installation id is read from storage each time (no second cache).
+- Community lists do not follow redirects (Rust does): core has no redirect-following client.
 
 Not done:
 - Anything needing the account service (Supabase) client, which core does not have yet: sign-in, profile
