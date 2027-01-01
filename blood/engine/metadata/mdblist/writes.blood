@@ -1,0 +1,623 @@
+namespace nuvio.metadata.mdblist
+
+// MdbListMutationTarget, HistoryPayload, HistoryService's receipt, ScrobbleReceipt and the local
+// changes they cause. The calls themselves wait on the MDBList HTTP client.
+
+pub struct MdbListMutationTarget {
+    pub r#type: MdbListItemType
+    pub media: MdbListMedia
+    pub season: Option<i32> = .None
+    pub episode: Option<i32> = .None
+    pub episode_title: Option<str> = .None
+    pub episode_tmdb_id: Option<i64> = .None
+    pub episode_tvdb_id: Option<i64> = .None
+    pub scrobble_coordinates_resolved: bool = true
+}
+
+fn equal_small(a: Option<i32>, b: Option<i32>) -> bool {
+    match (a, b) {
+        (.Some(x), .Some(y)) => x == y,
+        (.None, .None) => true,
+        _ => false,
+    }
+}
+
+pub fn MdbListMutationTarget.key(t: MdbListMutationTarget) -> str {
+    let kind = t.r#type.name()
+    let id = t.media.ids.key()
+    let season = t.season ?? -1
+    let episode = t.episode ?? -1
+    "$kind:$id:$season:$episode"
+}
+
+fn MdbListMutationTarget.matches_episode(
+    t: MdbListMutationTarget,
+    tmdb: Option<i64>,
+    tvdb: Option<i64>,
+    season: Option<i32>,
+    episode: Option<i32>,
+) -> bool {
+    same_number(t.episode_tmdb_id, tmdb) || same_number(t.episode_tvdb_id, tvdb)
+        || (equal_small(t.season, season) && equal_small(t.episode, episode))
+}
+
+pub fn MdbListMutationTarget.matches_watched(t: MdbListMutationTarget, r: MdbListWatchedRecord) -> bool {
+    r.r#type == t.r#type && t.media.ids.matches(r.media.ids)
+        && (t.r#type != MdbListItemType.Episode
+            || t.matches_episode(r.episode_tmdb_id, r.episode_tvdb_id, r.season, r.episode))
+}
+
+pub fn MdbListMutationTarget.matches_playback(t: MdbListMutationTarget, r: MdbListPlayback) -> bool {
+    r.r#type == t.r#type && t.media.ids.matches(r.media.ids) && equal_small(t.season, r.season)
+        && equal_small(t.episode, r.episode)
+}
+
+pub fn MdbListMutationTarget.matches_rating(t: MdbListMutationTarget, r: MdbListRatingRecord) -> bool {
+    r.r#type == t.r#type && r.media.ids.matches(t.media.ids)
+        && (r.r#type != MdbListItemType.Episode
+            || same_number(r.episode_tmdb_id, t.episode_tmdb_id) || same_number(r.episode_tvdb_id, t.episode_tvdb_id)
+            || (equal_small(r.season, t.season) && equal_small(r.episode, t.episode)))
+}
+
+pub fn MdbListMutationTarget.watched(t: MdbListMutationTarget, at: str) -> MdbListWatchedRecord {
+    MdbListWatchedRecord {
+        r#type: t.r#type,
+        media: t.media.clone(),
+        watched_at: at.clone(),
+        season: t.season,
+        episode: t.episode,
+        episode_title: t.episode_title.clone(),
+        episode_tmdb_id: t.episode_tmdb_id,
+        episode_tvdb_id: t.episode_tvdb_id,
+    }
+}
+
+// Why a scrobble body cannot be built, in the words Rust uses.
+pub struct MdbListWriteError {
+    pub message: str
+}
+
+pub fn request_ids(ids: MdbListIds) -> std.json.Value {
+    let out = std.json.object()
+    if ids.imdb is .Some(v) { out.push("imdb", std.json.Value.Str { value: v.clone() }) }
+    if ids.tmdb is .Some(v) { out.push("tmdb", std.json.Value.from_i64(v)) }
+    if ids.tvdb is .Some(v) { out.push("tvdb", std.json.Value.from_i64(v)) }
+    if ids.trakt is .Some(v) { out.push("trakt", std.json.Value.from_i64(v)) }
+    if ids.mdblist is .Some(v) { out.push("mdblist", std.json.Value.Str { value: v.clone() }) }
+    out.finish()
+}
+
+// Cut (not round) to two decimals.
+fn cut_progress(progress: f64) -> f64 {
+    if progress < 0.01 { return 0.0 }
+    let decimal = "$progress"
+    let parts = std.text.splitn(decimal, ".", 2)
+    let whole = parts.get_cloned(0) ?? ""
+    let fraction = parts.get_cloned(1) ?? "0"
+    let kept = nuvio.metadata.take_chars(fraction, 2)
+    std.num.parse_f64("$whole.$kept") ?? progress
+}
+
+pub fn MdbListMutationTarget.scrobble_body(
+    t: MdbListMutationTarget,
+    progress: Option<f64>,
+) -> std.json.Value fails { MdbListWriteError } {
+    if !(t.r#type == MdbListItemType.Movie || t.r#type == MdbListItemType.Episode && t.scrobble_coordinates_resolved) {
+        fail MdbListWriteError { message: "Only a film, or an episode with known numbering, can be scrobbled" }
+    }
+    let entry = std.json.object()
+    entry.push("ids", request_ids(t.media.ids))
+    if t.r#type == MdbListItemType.Episode {
+        let .Some(season) = t.season else { fail MdbListWriteError { message: "The episode has no season number" } }
+        let .Some(episode) = t.episode else { fail MdbListWriteError { message: "The episode has no episode number" } }
+        entry.push("season", std.json.Value.from_i64(season.to_i64()))
+        entry.push("episode", std.json.Value.from_i64(episode.to_i64()))
+    }
+    let body = std.json.object()
+    body.push(if t.r#type == MdbListItemType.Movie { "movie" } else { "show" }, entry.finish())
+    if progress is .Some(value) {
+        // NaN and the infinities fail these comparisons.
+        if !(value >= 0.0 && value <= 100.0) { fail MdbListWriteError { message: "Playback progress must be between 0 and 100" } }
+        body.push("progress", std.json.Value.from_f64(cut_progress(value)))
+    }
+    body.finish()
+}
+
+pub fn to_mdb_list_ids(ids: nuvio.tracking.TrackingExternalIds) -> Option<MdbListIds> {
+    let imdb: Option<str> = match ids.imdb {
+        .Some(v) => if is_imdb_id(v) { .Some(v.clone()) } else { .None },
+        .None => .None,
+    }
+    let tvdb: Option<i64> = match ids.tvdb {
+        .Some(v) => positive(parse_whole(v)),
+        .None => .None,
+    }
+    let mdblist: Option<str> = match ids.mdblist {
+        .Some(v) => if nuvio.metadata.unicode_trim(v).is_empty() { .None } else { .Some(v.clone()) },
+        .None => .None,
+    }
+    let out = MdbListIds {
+        imdb: move imdb,
+        tmdb: positive(ids.tmdb),
+        tvdb: tvdb,
+        trakt: positive(ids.trakt),
+        mdblist: move mdblist,
+    }
+    if out.has_any() { .Some(move out) } else { .None }
+}
+
+pub fn mutation_target(
+    snapshot: MdbListSyncSnapshot,
+    reference: nuvio.tracking.TrackingMediaReference,
+) -> Option<MdbListMutationTarget> {
+    let .Some(ids) = to_mdb_list_ids(reference.ids) else { return .None }
+    let catalog_movie = match reference.catalog {
+        .Some(c) => c.content_type == "movie" || c.content_type == "film",
+        .None => false,
+    }
+    let is_movie = reference.kind == nuvio.tracking.TrackingMediaKind.Movie || catalog_movie
+    let kind = if is_movie {
+        MdbListItemType.Movie
+    } else if reference.episode.is_some() {
+        MdbListItemType.Episode
+    } else {
+        MdbListItemType.Show
+    }
+    let given = MdbListMedia {
+        ids: ids.clone(),
+        title: reference.title.clone(),
+        year: reference.year,
+        poster: reference.poster_url.clone(),
+    }
+    let media = media_index(snapshot).resolve(kind, ids).merged(given)
+
+    // The addon's episode, and the watched record that is the same one.
+    let wanted_season: Option<i32> = .None
+    let wanted_number: Option<i32> = .None
+    let wanted_title: Option<str> = .None
+    let wanted_tmdb: Option<i64> = .None
+    let wanted_tvdb: Option<i64> = .None
+    let tvdb_mapped = false
+    let has_episode = false
+    if !is_movie {
+        if reference.episode is .Some(e) {
+            has_episode = true
+            wanted_season = e.season
+            wanted_number = .Some(e.number)
+            wanted_title = e.title.clone()
+            wanted_tmdb = e.tmdb_id
+            wanted_tvdb = e.tvdb_id
+            tvdb_mapped = e.uses_tvdb_season_mapping
+        }
+    }
+    let known: Option<MdbListWatchedRecord> = .None
+    if has_episode {
+        for r in snapshot.watched {
+            if r.r#type == MdbListItemType.Episode && r.media.ids.matches(ids)
+                && (same_number(wanted_tmdb, r.episode_tmdb_id) || same_number(wanted_tvdb, r.episode_tvdb_id)
+                    || (!tvdb_mapped && equal_small(wanted_season, r.season) && equal_small(wanted_number, r.episode)))
+            {
+                known = .Some(r.clone())
+                break
+            }
+        }
+    }
+    let season = wanted_season
+    let numbered = wanted_number
+    let title = wanted_title.clone()
+    let tmdb = wanted_tmdb
+    let tvdb = wanted_tvdb
+    if known is .Some(k) {
+        season = either_small(k.season, season)
+        numbered = either_small(k.episode, numbered)
+        title = either_text(k.episode_title, title)
+        tmdb = either_number(k.episode_tmdb_id, tmdb)
+        tvdb = either_number(k.episode_tvdb_id, tvdb)
+    }
+    if kind == MdbListItemType.Episode && !((season ?? -1) >= 0 && (numbered ?? 0) >= 1) { return .None }
+    .Some(MdbListMutationTarget {
+        r#type: kind,
+        media: move media,
+        season: season,
+        episode: numbered,
+        episode_title: move title,
+        episode_tmdb_id: tmdb,
+        episode_tvdb_id: tvdb,
+        scrobble_coordinates_resolved: !(has_episode && tvdb_mapped) || known.is_some(),
+    })
+}
+
+// ---- MdbListHistoryPayload.kt ----
+
+pub struct MdbListHistoryChange {
+    pub target: MdbListMutationTarget
+    pub watched_at: Option<str> = .None
+}
+
+pub struct MdbListSyncEntry {
+    pub target: MdbListMutationTarget
+    pub value: Option<std.json.Value> = .None
+}
+
+fn group_of(t: MdbListMutationTarget) -> str {
+    match t.r#type {
+        .Movie => "movies",
+        .Episode => if t.episode_tmdb_id.is_some() || t.episode_tvdb_id.is_some() { "episodes" } else { "shows" },
+        .Show | .Season => "shows",
+    }
+}
+
+fn number_or_null(value: Option<i32>) -> std.json.Value {
+    match value {
+        .Some(n) => std.json.Value.from_i64(n.to_i64()),
+        .None => std.json.Value.Null,
+    }
+}
+
+fn payload_item(entry: MdbListSyncEntry, group: str, field: str) -> std.json.Value {
+    let target = entry.target.clone()
+    let ids = if group == "episodes" {
+        let own = std.json.object()
+        if target.episode_tmdb_id is .Some(v) { own.push("tmdb", std.json.Value.from_i64(v)) }
+        if target.episode_tvdb_id is .Some(v) { own.push("tvdb", std.json.Value.from_i64(v)) }
+        own.finish()
+    } else {
+        request_ids(target.media.ids)
+    }
+    let item = std.json.object()
+    item.push("ids", ids)
+    if group == "shows" && target.r#type == MdbListItemType.Episode {
+        let episode = std.json.object()
+        episode.push("number", number_or_null(target.episode))
+        if entry.value is .Some(v) { episode.push(field, v.clone()) }
+        let season = std.json.object()
+        season.push("number", number_or_null(target.season))
+        season.push("episodes", std.json.Value.List { items: std.buf.one(episode.finish()) })
+        item.push("seasons", std.json.Value.List { items: std.buf.one(season.finish()) })
+    } else if entry.value is .Some(v) {
+        item.push(field, v.clone())
+    }
+    item.finish()
+}
+
+// The movies / episodes / shows-seasons-episodes request body; `field` is added where its value is set.
+pub fn sync_payload(entries: [MdbListSyncEntry], field: str) -> str {
+    let names: Vec<str> = []
+    for entry in entries {
+        let group = group_of(entry.target)
+        if !names.contains(group) { names.push(group.clone()) }
+    }
+    let body = std.json.object()
+    for name in names {
+        let items: Vec<std.json.Value> = []
+        for entry in entries {
+            if group_of(entry.target) == name { items.push(payload_item(entry, name, field)) }
+        }
+        let list: buf<std.json.Value> = std.buf.new()
+        for item in items {
+            std.buf.push(mut list, item.clone())
+        }
+        body.push(name, std.json.Value.List { items: move list })
+    }
+    body.finish().encode()
+}
+
+pub fn history_payload(changes: [MdbListHistoryChange]) -> str {
+    let entries: Vec<MdbListSyncEntry> = []
+    for change in changes {
+        let value: Option<std.json.Value> = match change.watched_at {
+            .Some(at) => .Some(std.json.Value.Str { value: at.clone() }),
+            .None => .None,
+        }
+        entries.push(MdbListSyncEntry { target: change.target.clone(), value: move value })
+    }
+    sync_payload(entries.view_of(), "watched_at")
+}
+
+pub struct MdbListHistoryReceipt {
+    pub confirmed: Vec<MdbListWatchedRecord>
+    pub complete: bool
+    pub needs_snapshot: bool
+    pub not_found_count: i32
+}
+
+pub fn decode_history_receipt(
+    body: str,
+    changes: [MdbListHistoryChange],
+    remove: bool,
+) -> MdbListHistoryReceipt fails { MdbListDecodingError } {
+    let root = response_element(body)?
+    let payload = object(root)?
+    let counts: Option<std.json.Value> = child(payload, if remove { "deleted" } else { "updated" })?
+    if counts.is_none() && remove { counts = child(payload, "removed")? }
+    let .Some(counted) = counts else { fail MdbListDecodingError {} }
+    let failures: i64 = 0
+    if child(payload, "not_found")? is .Some(not_found) {
+        if not_found is .Object { values, .. } {
+            for i in 0..values.len() {
+                match values[i] {
+                    .List { items } => failures += items.len().to_i64(),
+                    .Number { value } => {
+                        let n = parse_whole(value.text) ?? fail MdbListDecodingError {}
+                        if n < -2147483648 || n > 2147483647 { fail MdbListDecodingError {} }
+                        if n > 0 { failures += n }
+                    },
+                    .Null | .Bool { .. } | .Str { .. } | .Object { .. } => fail MdbListDecodingError {},
+                }
+            }
+        }
+    }
+    let errors = array(payload, "errors")?.len().to_i64()
+    let complete = failures == 0 && errors == 0
+    if complete {
+        for kind in item_types() {
+            let requested: i64 = 0
+            for change in changes {
+                if change.target.r#type == kind { requested += 1 }
+            }
+            let name = kind.lower()
+            if requested > 0 && (integer(counted, ["${name}s"]) ?? 0).to_i64() < requested { complete = false }
+        }
+    }
+    let confirmed: Vec<MdbListWatchedRecord> = []
+    if !remove {
+        for play in array(payload, "plays")? {
+            confirmed.push(decode_play(object(play)?, changes)?)
+        }
+        if confirmed.is_empty() && complete {
+            for change in changes {
+                if change.target.r#type != MdbListItemType.Show {
+                    let .Some(at) = change.watched_at else { fail MdbListDecodingError {} }
+                    confirmed.push(change.target.watched(at))
+                }
+            }
+        }
+    }
+    let has_expansion = false
+    for change in changes {
+        if change.target.r#type == MdbListItemType.Show { has_expansion = true }
+    }
+    let count = changes.len().to_i64()
+    let missing = count - confirmed.len().to_i64()
+    let not_found_count: i32 = if complete {
+        0
+    } else {
+        std.num.max(std.num.max(std.num.max(failures, errors), missing), 1).to_i32()
+    }
+    let needs_snapshot = !complete || has_expansion || confirmed.len() != changes.len() && !remove
+    MdbListHistoryReceipt {
+        confirmed: move confirmed,
+        complete: complete,
+        needs_snapshot: needs_snapshot,
+        not_found_count: not_found_count,
+    }
+}
+
+fn decode_play(row: std.json.Value, changes: [MdbListHistoryChange]) -> MdbListWatchedRecord fails { MdbListDecodingError } {
+    let kind = match text(row, ["type"]) ?? "" {
+        "movie" => MdbListItemType.Movie,
+        "episode" => MdbListItemType.Episode,
+        _ => fail MdbListDecodingError {},
+    }
+    let is_episode = kind == MdbListItemType.Episode
+    let holder: Option<std.json.Value> = .Some(row.clone())
+    if is_episode { holder = child(row, "show")? }
+    let .Some(owner) = holder else { fail MdbListDecodingError {} }
+    let ids = decode_ids(owner)?
+    let season: Option<i32> = .None
+    let episode: Option<i32> = .None
+    if is_episode {
+        let s = integer(row, ["season"]) ?? -1
+        if s < 0 { fail MdbListDecodingError {} }
+        let e = integer(row, ["number", "episode"]) ?? 0
+        if e <= 0 { fail MdbListDecodingError {} }
+        season = .Some(s)
+        episode = .Some(e)
+    }
+    let found = child(row, "ids")?
+    let episode_ids: Option<std.json.Value> = if is_episode { found } else { .None }
+    let .Some(watched_at) = timestamp(row, ["watched_at"])? else { fail MdbListDecodingError {} }
+    let record = MdbListWatchedRecord {
+        r#type: kind,
+        media: media_of(ids),
+        watched_at: watched_at.clone(),
+        season: season,
+        episode: episode,
+        episode_tmdb_id: maybe_number(episode_ids, ["tmdb"]),
+        episode_tvdb_id: maybe_number(episode_ids, ["tvdb"]),
+    }
+    let requested: Option<MdbListMutationTarget> = .None
+    for change in changes {
+        if change.target.matches_watched(record) {
+            requested = .Some(change.target.clone())
+            break
+        }
+    }
+    if requested.is_none() {
+        for change in changes {
+            if change.target.r#type == MdbListItemType.Show && change.target.media.ids.matches(ids) {
+                requested = .Some(change.target.clone())
+                break
+            }
+        }
+    }
+    let .Some(target) = requested else { fail MdbListDecodingError {} }
+    record.media = record.media.merged(target.media)
+    record.episode_title = target.episode_title.clone()
+    record
+}
+
+// ---- MdbListScrobbleReceipt.kt ----
+
+pub struct MdbListScrobbleReceipt {
+    pub target: MdbListMutationTarget
+    pub action: nuvio.tracking.TrackingScrobbleAction
+    pub progress: f32
+    pub timestamp: str
+    pub playback_id: Option<i64>
+}
+
+pub const COMPLETION_PERCENT: f32 = 80.0
+
+pub fn MdbListScrobbleReceipt.is_watched(r: MdbListScrobbleReceipt) -> bool {
+    r.action != nuvio.tracking.TrackingScrobbleAction.Start && r.progress >= COMPLETION_PERCENT
+}
+
+fn month_number(name: str) -> Option<i64> {
+    let months: Vec<str> = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+    for i in 0..months.len() {
+        if std.text.eq_ignore_ascii_case(months[i], name) { return .Some(i.to_i64() + 1) }
+    }
+    .None
+}
+
+// The offset of an RFC 2822 zone, in minutes east.
+fn zone_minutes(zone: str) -> Option<i64> {
+    match std.text.ascii_upper_str(zone) {
+        "GMT" | "UT" | "UTC" | "Z" => .Some(0),
+        "EST" => .Some(-300),
+        "EDT" => .Some(-240),
+        "CST" => .Some(-360),
+        "CDT" => .Some(-300),
+        "MST" => .Some(-420),
+        "MDT" => .Some(-360),
+        "PST" => .Some(-480),
+        "PDT" => .Some(-420),
+        _ => {
+            if zone.len() != 5 || zone.byte(0) != 43 && zone.byte(0) != 45 { return .None }
+            let .Some(hours) = digits_at(zone, 1, 2) else { return .None }
+            let .Some(minutes) = digits_at(zone, 3, 2) else { return .None }
+            if minutes > 59 { return .None }
+            let total = hours * 60 + minutes
+            .Some(if zone.byte(0) == 43 { total } else { -total })
+        },
+    }
+}
+
+// An HTTP `Date` header such as `Sun, 06 Sep 2026 01:00:00 GMT`.
+pub fn http_date_ms(value: str) -> Option<i64> {
+    let words = std.text.split_whitespace(value)
+    // The weekday is optional; it is not checked against the date.
+    let from: u64 = if words.len() > 0 && words[0].ends_with(",") { 1 } else { 0 }
+    if words.len() != from + 5 { return .None }
+    let .Some(day) = parse_whole(words[from]) else { return .None }
+    let .Some(month) = month_number(words[from + 1]) else { return .None }
+    if words[from + 2].len() != 4 { return .None }
+    let .Some(year) = digits_at(words[from + 2], 0, 4) else { return .None }
+    let clock = words[from + 3]
+    if clock.len() != 8 || !byte_is(clock, 2, 58) || !byte_is(clock, 5, 58) { return .None }
+    let .Some(hour) = digits_at(clock, 0, 2) else { return .None }
+    let .Some(minute) = digits_at(clock, 3, 2) else { return .None }
+    let .Some(second) = digits_at(clock, 6, 2) else { return .None }
+    let .Some(offset) = zone_minutes(words[from + 4]) else { return .None }
+    if day < 1 || day > days_in_month(year, month) || hour > 23 || minute > 59 || second > 60 { return .None }
+    let seconds = days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second
+    .Some((seconds - offset * 60) * 1000)
+}
+
+// `date_header` is the reply's `Date`, used when the body names no time.
+pub fn decode_scrobble_receipt(
+    body: str,
+    date_header: Option<str>,
+    target: MdbListMutationTarget,
+    action: nuvio.tracking.TrackingScrobbleAction,
+    now_epoch_ms: i64,
+) -> MdbListScrobbleReceipt fails { MdbListDecodingError } {
+    let root = response_element(body)?
+    let reply = object(root)?
+    let start = action == nuvio.tracking.TrackingScrobbleAction.Start
+    let said = text(reply, ["action"]) ?? ""
+    let accepted = if start { said == "start" } else { said == "pause" || said == "stop" || said == "scrobble" }
+    if !accepted { fail MdbListDecodingError {} }
+    let .Some(progress) = parse_progress(text(reply, ["progress"])) else { fail MdbListDecodingError {} }
+    let episode = child(reply, "episode")?
+    let parent: Option<std.json.Value> = child(reply, if target.r#type == MdbListItemType.Movie { "movie" } else { "show" })?
+    if parent.is_none() {
+        if episode is .Some(e) { parent = child(e, "show")? }
+    }
+    let media = target.media.clone()
+    if parent is .Some(found) {
+        let answered = decode_media(found)?
+        if !answered.ids.matches(target.media.ids) { fail MdbListDecodingError {} }
+        media = answered.merged(target.media)
+    }
+    let ids: Option<std.json.Value> = .None
+    if episode is .Some(e) { ids = child(e, "ids")? }
+    let resolved = MdbListMutationTarget {
+        r#type: target.r#type,
+        media: move media,
+        season: either_small(maybe_integer(episode, ["season"]), target.season),
+        episode: either_small(maybe_integer(episode, ["number", "episode"]), target.episode),
+        episode_title: either_text(maybe_text(episode, ["title", "name"]), target.episode_title),
+        episode_tmdb_id: either_number(maybe_number(ids, ["tmdb", "tmdbid"]), target.episode_tmdb_id),
+        episode_tvdb_id: either_number(maybe_number(ids, ["tvdb", "tvdbid"]), target.episode_tvdb_id),
+        scrobble_coordinates_resolved: target.scrobble_coordinates_resolved,
+    }
+    if resolved.r#type == MdbListItemType.Episode && !((resolved.season ?? -1) >= 0 && (resolved.episode ?? 0) >= 1) {
+        fail MdbListDecodingError {}
+    }
+    let at: Option<str> = timestamp(reply, ["watched_at", "paused_at"])?
+    if at.is_none() {
+        let started = timestamp(reply, ["started_at"])?
+        if start { at = move started }
+    }
+    if at.is_none() {
+        if date_header is .Some(header) {
+            if http_date_ms(header) is .Some(ms) { at = .Some(nuvio.core.millis_to_iso(ms)) }
+        }
+    }
+    let stamp = match at {
+        .Some(v) => v.clone(),
+        .None => nuvio.core.millis_to_iso(now_epoch_ms),
+    }
+    let playback_id = positive(number(reply, ["id"]))
+    MdbListScrobbleReceipt {
+        target: move resolved,
+        action: action,
+        progress: progress,
+        timestamp: move stamp,
+        playback_id: playback_id,
+    }
+}
+
+// The local copy after a scrobble MDBList accepted.
+pub fn apply_scrobble(move snapshot: MdbListSyncSnapshot, receipt: MdbListScrobbleReceipt) -> MdbListSyncSnapshot {
+    let target = receipt.target.clone()
+    let previous_id: Option<i64> = .None
+    let playback: Vec<MdbListPlayback> = []
+    let seen = false
+    for p in snapshot.playback {
+        if target.matches_playback(p) {
+            if !seen {
+                previous_id = p.id
+                seen = true
+            }
+        } else {
+            playback.push(p.clone())
+        }
+    }
+    snapshot.playback = move playback
+    if receipt.action == nuvio.tracking.TrackingScrobbleAction.Start { return snapshot }
+    if receipt.is_watched() {
+        let watched: Vec<MdbListWatchedRecord> = []
+        for w in snapshot.watched {
+            if !target.matches_watched(w) { watched.push(w.clone()) }
+        }
+        watched.push(target.watched(receipt.timestamp))
+        snapshot.watched = move watched
+    } else {
+        snapshot.playback.push(MdbListPlayback {
+            id: either_number(receipt.playback_id, previous_id),
+            r#type: target.r#type,
+            media: target.media.clone(),
+            progress: receipt.progress,
+            updated_at: receipt.timestamp.clone(),
+            season: target.season,
+            episode: target.episode,
+            episode_title: target.episode_title.clone(),
+            episode_tmdb_id: target.episode_tmdb_id,
+            episode_tvdb_id: target.episode_tvdb_id,
+        })
+    }
+    snapshot.normalize_media()
+}

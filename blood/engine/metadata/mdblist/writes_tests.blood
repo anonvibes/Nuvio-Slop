@@ -1,0 +1,150 @@
+namespace nuvio.metadata.mdblist
+
+fn movie_target(kind: MdbListItemType, season: Option<i32>, episode: Option<i32>) -> MdbListMutationTarget {
+    MdbListMutationTarget {
+        r#type: kind,
+        media: media_of(MdbListIds { imdb: .Some("tt1"), tmdb: .Some(1) }),
+        season: season,
+        episode: episode,
+    }
+}
+
+fn reference(movie: bool, imdb: str, move episode: Option<nuvio.tracking.TrackingEpisode>) -> nuvio.tracking.TrackingMediaReference {
+    nuvio.tracking.TrackingMediaReference {
+        kind: if movie { nuvio.tracking.TrackingMediaKind.Movie } else { nuvio.tracking.TrackingMediaKind.Show },
+        ids: nuvio.tracking.TrackingExternalIds { imdb: .Some(imdb.clone()) },
+        episode: episode,
+    }
+}
+
+fn numbered(season: i32, number: i32, tmdb: Option<i64>) -> nuvio.tracking.TrackingEpisode {
+    nuvio.tracking.TrackingEpisode { season: .Some(season), number: number, tmdb_id: tmdb }
+}
+
+fn payload(media: nuvio.tracking.TrackingMediaReference, rating: Option<i64>) -> str {
+    let snapshot = new_sync_snapshot(42)
+    let .Some(target) = mutation_target(snapshot, media) else { return "<no target>" }
+    let value: Option<std.json.Value> = match rating {
+        .Some(r) => .Some(std.json.Value.from_i64(r)),
+        .None => .None,
+    }
+    let entries: Vec<MdbListSyncEntry> = [MdbListSyncEntry { target: target.clone(), value: move value }]
+    sync_payload(entries.view_of(), "rating")
+}
+
+test "payload uses episode ids when known and show numbers otherwise" {
+    assert payload(reference(false, "tt9", .Some(numbered(1, 2, .Some(77)))), .Some(8)) == "{\"episodes\":[{\"ids\":{\"tmdb\":77},\"rating\":8}]}"
+    assert payload(reference(false, "tt9", .Some(numbered(1, 2, .None))), .None) == "{\"shows\":[{\"ids\":{\"imdb\":\"tt9\"},\"seasons\":[{\"number\":1,\"episodes\":[{\"number\":2}]}]}]}"
+    assert payload(reference(true, "tt1", .None), .Some(10)) == "{\"movies\":[{\"ids\":{\"imdb\":\"tt1\"},\"rating\":10}]}"
+}
+
+fn sent(value: f64) -> str fails { MdbListWriteError } {
+    movie_target(MdbListItemType.Movie, .None, .None).scrobble_body(.Some(value))?.encode()
+}
+
+fn refused(value: f64) -> bool {
+    let body: Option<str> = try sent(value)
+    body.is_none()
+}
+
+test "progress is cut to two decimals and bounded" {
+    assert sent(79.999999)? == "{\"movie\":{\"ids\":{\"imdb\":\"tt1\",\"tmdb\":1}},\"progress\":79.99}"
+    assert sent(0.00001)? == "{\"movie\":{\"ids\":{\"imdb\":\"tt1\",\"tmdb\":1}},\"progress\":0.0}"
+    assert sent(80.0)? == "{\"movie\":{\"ids\":{\"imdb\":\"tt1\",\"tmdb\":1}},\"progress\":80.0}"
+    assert sent(42.25)? == "{\"movie\":{\"ids\":{\"imdb\":\"tt1\",\"tmdb\":1}},\"progress\":42.25}"
+    assert sent(0.01)? == "{\"movie\":{\"ids\":{\"imdb\":\"tt1\",\"tmdb\":1}},\"progress\":0.01}"
+    assert refused(-1.0)
+    assert refused(100.5)
+}
+
+fn receipt(
+    body: str,
+    date: Option<str>,
+    target: MdbListMutationTarget,
+    action: nuvio.tracking.TrackingScrobbleAction,
+) -> MdbListScrobbleReceipt fails { MdbListDecodingError } {
+    decode_scrobble_receipt(body, date, target, action, 0)?
+}
+
+test "paused timestamp never falls back to an old session start time" {
+    let got = receipt(
+        "{\"action\":\"pause\",\"progress\":30,\"started_at\":\"2026-09-05T00:00:00Z\"}",
+        .Some("Sun, 06 Sep 2026 01:00:00 GMT"),
+        movie_target(MdbListItemType.Movie, .None, .None),
+        nuvio.tracking.TrackingScrobbleAction.Pause,
+    )?
+    assert got.timestamp == "2026-09-06T01:00:00Z"
+    assert !got.is_watched()
+}
+
+test "server resolved episode coordinates and ids are applied to local history" {
+    let got = receipt(
+        """
+            {"action":"scrobble","progress":95,"watched_at":"2026-09-06T01:00:00Z",
+            "show":{"ids":{"tmdb":1,"imdb":"tt1"}},"episode":{"season":2,"number":3,"ids":{"tmdb":900},"title":"Resolved"}}
+            """,
+        .None,
+        movie_target(MdbListItemType.Episode, .Some(1), .Some(12)),
+        nuvio.tracking.TrackingScrobbleAction.Stop,
+    )?
+    let snapshot = apply_scrobble(new_sync_snapshot(42), got)
+    assert snapshot.watched.len() == 1
+    assert (snapshot.watched[0].season ?? 0) == 2 && (snapshot.watched[0].episode ?? 0) == 3
+    assert (snapshot.watched[0].episode_tmdb_id ?? 0) == 900
+    assert (snapshot.watched[0].episode_title ?? "") == "Resolved"
+}
+
+fn receipt_fails(body: str) -> bool {
+    let got: Option<MdbListScrobbleReceipt> = try receipt(
+        body,
+        .None,
+        movie_target(MdbListItemType.Movie, .None, .None),
+        nuvio.tracking.TrackingScrobbleAction.Pause,
+    )
+    got.is_none()
+}
+
+test "malformed or unrelated media response never fabricates progress" {
+    assert receipt_fails("{}")
+    assert receipt_fails("{\"action\":\"pause\",\"progress\":101}")
+    assert receipt_fails("{\"action\":\"pause\",\"progress\":40,\"movie\":{\"ids\":{\"imdb\":\"tt999\"}}}")
+}
+
+test "a history receipt confirms only what was counted" {
+    let changes: Vec<MdbListHistoryChange> = [
+        MdbListHistoryChange { target: movie_target(MdbListItemType.Movie, .None, .None), watched_at: .Some("2026-09-01T12:00:00Z") },
+    ]
+    assert history_payload(changes.view_of()) == "{\"movies\":[{\"ids\":{\"imdb\":\"tt1\",\"tmdb\":1},\"watched_at\":\"2026-09-01T12:00:00Z\"}]}"
+    let done = decode_history_receipt("{\"updated\":{\"movies\":1}}", changes.view_of(), false)?
+    assert done.complete && !done.needs_snapshot && done.confirmed.len() == 1 && done.not_found_count == 0
+    let missing = decode_history_receipt("{\"updated\":{\"movies\":0},\"not_found\":{\"movies\":1}}", changes.view_of(), false)?
+    assert !missing.complete && missing.needs_snapshot && missing.confirmed.is_empty() && missing.not_found_count == 1
+    let removed = decode_history_receipt("{\"removed\":{\"movies\":1}}", changes.view_of(), true)?
+    assert removed.complete && !removed.needs_snapshot && removed.confirmed.is_empty()
+    let played = decode_history_receipt("{\"updated\":{\"movies\":1},\"plays\":[{\"type\":\"movie\",\"ids\":{\"tmdb\":1},\"watched_at\":\"2026-09-02T00:00:00Z\"}]}", changes.view_of(), false)?
+    assert played.confirmed.len() == 1 && played.confirmed[0].watched_at == "2026-09-02T00:00:00Z"
+    let bad: Option<MdbListHistoryReceipt> = try decode_history_receipt("{}", changes.view_of(), false)
+    assert bad.is_none()
+}
+
+test "write failures count not found items and errors" {
+    assert rating_failures("{\"updated\":{\"movies\":1},\"not_found\":{\"movies\":[]}}")? == 0
+    assert rating_failures("{\"updated\":{},\"not_found\":{\"movies\":[{\"ids\":{\"tmdb\":1}}]},\"errors\":[{\"error\":\"bad\"}]}")? == 2
+    assert rating_failures("{\"removed\":{\"movies\":0},\"not_found\":{\"movies\":1}}")? == 1
+}
+
+test "user ratings decode every type with precise values and skip unreadable rows" {
+    let result = decode_user_ratings("""
+        {"movies":[{"rated_at":"2026-09-01T12:00:00Z","rating":9,"rating_precise":8.5,"movie":{"title":"Movie","ids":{"imdb":"tt1","tmdb":1}}}],
+        "shows":[{"rated_at":"2026-09-01T12:00:00Z","rating":7,"show":{"ids":{"tmdb":2}}},{"rating":7,"show":{"ids":{"tmdb":3}}}],
+        "episodes":[{"rated_at":"2026-09-01T12:00:00Z","rating":10,"rating_precise":null,"episode":{
+        "season":1,"number":4,"ids":{"tmdb":500,"tvdb":600},"show":{"ids":{"imdb":"tt9","tmdb":9}}}}],
+        "pagination":{"next_cursor":"next"}}
+        """)?
+    assert result.items.len() == 3
+    assert result.items[0].rating == 8.5 && result.items[1].rating == 7.0 && result.items[2].rating == 10.0
+    let episode = result.items[2].clone()
+    assert (episode.media.ids.imdb ?? "") == "tt9"
+    assert (episode.season ?? 0) == 1 && (episode.episode ?? 0) == 4 && (episode.episode_tmdb_id ?? 0) == 500
+    assert (result.next_cursor ?? "") == "next"
+}
