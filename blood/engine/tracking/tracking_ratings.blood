@@ -1,0 +1,39 @@
+namespace nuvio.tracking
+
+// Port of the pure parts of engine-rs/src/tracking/tracking_ratings.rs.
+// Reading and saving a rating through a provider is a service.
+
+pub const TRACKING_RATING_MAX: i32 = 10
+
+pub struct TrackingRatingState {
+    pub provider: Option<TrackingProviderId> = .None,
+    pub rating: Option<f64> = .None,
+}
+
+pub fn TrackingRatingState.is_available(s: TrackingRatingState) -> bool {
+    s.provider.is_some()
+}
+
+pub fn tracking_rating_is_valid(rating: Option<i32>) -> bool {
+    let .Some(value) = rating else { return true }
+    value >= 1 && value <= TRACKING_RATING_MAX
+}
+
+pub fn tracking_rating_key(profile_id: i32, provider: TrackingProviderId, media: TrackingMediaReference) -> str {
+    let storage = provider.storage_id()
+    let stable = media.stable_key()
+    let key = "$profile_id:$storage:$stable"
+    let .Some(episode) = media.episode else { return key }
+    let season = episode.season ?? -1
+    let number = episode.number
+    "$key:$season:$number"
+}
+
+/// A just-saved rating (`recent`, which may be "removed") wins over the provider's until the
+/// provider agrees; then it is forgotten.
+pub fn current_tracking_rating(mut recent: Map<str, Option<f64>>, key: str, stored: Option<f64>) -> Option<f64> {
+    let .Some(overridden) = recent.lookup(key) else { return stored }
+    let value: Option<f64> = overridden.clone()
+    if value == stored { recent.remove(key) }
+    value
+}

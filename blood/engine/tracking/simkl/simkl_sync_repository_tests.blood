@@ -1,0 +1,13 @@
+namespace nuvio.tracking.simkl
+
+test "removing playback sessions changes the snapshot only when one was held" {
+    let snapshot = SimklSyncSnapshot { playback: [SimklPlaybackSession { id: .Some(1) }, SimklPlaybackSession {}] }
+    let none: Vec<i64> = [2]
+    assert without_playback_sessions(snapshot, none).is_none()
+    let one: Vec<i64> = [1]
+    let .Some(updated) = without_playback_sessions(snapshot, one) else {
+        assert false
+        return
+    }
+    assert updated.playback.len() == 1
+}

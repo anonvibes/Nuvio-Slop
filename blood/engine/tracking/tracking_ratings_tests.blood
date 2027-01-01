@@ -1,0 +1,17 @@
+namespace nuvio.tracking
+
+test "ratings run from one to ten, or are removed" {
+    assert tracking_rating_is_valid(.None)
+    assert tracking_rating_is_valid(.Some(1))
+    assert tracking_rating_is_valid(.Some(10))
+    assert !tracking_rating_is_valid(.Some(0))
+    assert !tracking_rating_is_valid(.Some(11))
+}
+
+test "a fresh rating is shown until the provider agrees" {
+    let recent: Map<str, Option<f64>> = Map.new()
+    recent.insert("k", .Some(8.0))
+    assert current_tracking_rating(mut recent, "k", .None) == .Some(8.0)
+    assert current_tracking_rating(mut recent, "k", .Some(8.0)) == .Some(8.0)
+    assert current_tracking_rating(mut recent, "k", .None) == .None
+}

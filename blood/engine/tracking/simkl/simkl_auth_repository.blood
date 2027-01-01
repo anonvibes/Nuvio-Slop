@@ -1,0 +1,84 @@
+namespace nuvio.tracking.simkl
+
+// Port of the pure rules in engine-rs/src/tracking/simkl/simkl_auth_repository.rs.
+// Sign-in, polling and storage are services.
+
+@derive(std.Json)
+struct UserSettingsResponse {
+    user: Option<SimklUser> = .None,
+    account: Option<SimklAccount> = .None,
+}
+
+@derive(std.Json)
+struct SimklUser {
+    name: Option<str> = .None,
+}
+
+@derive(std.Json)
+struct SimklAccount {
+    id: Option<i64> = .None,
+}
+
+/// The stored state after a `/users/settings` answer; `None` when the answer cannot be read.
+pub fn with_simkl_user_settings(state: SimklStoredAuthState, body: str, activity_watermark: Option<str>) -> Option<SimklStoredAuthState> {
+    let decoded: Option<UserSettingsResponse> = try std.json.decode<UserSettingsResponse>(body)
+    let .Some(settings) = decoded else { return .None }
+    let updated = state.clone()
+    updated.username = if settings.user is .Some(user) { user.name.clone() } else { .None }
+    updated.account_id = if settings.account is .Some(account) { account.id } else { .None }
+    updated.has_fetched_user_settings = true
+    if activity_watermark.is_some() { updated.settings_activity_watermark = activity_watermark.clone() }
+    .Some(updated)
+}
+
+pub fn without_pending_pin_authorization(state: SimklStoredAuthState) -> SimklStoredAuthState {
+    let updated = state.clone()
+    updated.pending_pin_user_code = .None
+    updated.pending_pin_verification_url = .None
+    updated.pending_pin_interval_seconds = .None
+    updated.pending_pin_expires_at_epoch_ms = .None
+    updated
+}
+
+/// Kotlin `explicitNulls = false`: absent values are left out.
+pub fn simkl_auth_metadata_payload(state: SimklStoredAuthState) -> str {
+    let encoded = std.json.encode(state)
+    let parsed: Option<std.json.Value> = try std.json.decode<std.json.Value>(encoded)
+    let .Some(value) = parsed else { return encoded }
+    let .Object { keys, values } = value else { return encoded }
+    let kept_keys = std.buf.new<str>()
+    let kept_values = std.buf.new<std.json.Value>()
+    for i in 0..keys.len() {
+        if values[i] is .Null { continue }
+        kept_keys.push(keys[i].clone())
+        kept_values.push(values[i].clone())
+    }
+    let out: std.json.Value = .Object { keys: kept_keys, values: kept_values }
+    out.encode()
+}
+
+/// How long to wait between PIN polls.
+pub fn simkl_pin_poll_interval_seconds(interval_seconds: Option<i32>) -> i32 {
+    let .Some(seconds) = interval_seconds else { return 5 }
+    if seconds < 1 { 1 } else { seconds }
+}
+
+pub fn simkl_auth_ui_state(state: SimklStoredAuthState, access_token: Option<str>, credentials_configured: bool, is_loading: bool, error: Option<SimklAuthError>) -> SimklAuthUiState {
+    let authenticated = has_text(access_token)
+    let mode: SimklConnectionMode = if authenticated {
+        .Connected
+    } else if state.has_pending_pin_authorization() {
+        .AwaitingApproval
+    } else {
+        .Disconnected
+    }
+    SimklAuthUiState {
+        mode,
+        credentials_configured,
+        is_loading,
+        username: state.username.clone(),
+        pending_pin_user_code: state.pending_pin_user_code.clone(),
+        pending_pin_verification_url: state.pending_pin_verification_url.clone(),
+        error,
+    }
+}

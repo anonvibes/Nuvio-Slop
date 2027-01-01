@@ -1,0 +1,19 @@
+namespace nuvio.tracking
+
+test "the saved record writes every field, nulls included" {
+    assert std.json.encode(StoredTrackingSettings {}) == r#"{"watchProgressSource":null,"continueWatchingDaysCap":60,"librarySourceMode":null,"moreLikeThisSource":null,"simklAnimeIdPreference":null,"ratingSource":null}"#
+}
+
+test "a saved Trakt choice is kept until that setting changes" {
+    let payload = r#"{"watchProgressSource":"TRAKT","librarySourceMode":"TRAKT","moreLikeThisSource":"TRAKT"}"#
+    let .Some(stored) = parse_stored_tracking_settings(payload) else {
+        assert false
+        return
+    }
+    assert stored.continue_watching_days_cap == 60
+    assert watch_progress_source_from_storage(stored.watch_progress_source) == WatchProgressSource.NuvioSync
+    let retired = retired_tracking_source(stored.watch_progress_source)
+    assert tracking_source_to_store(retired, "NUVIO_SYNC") == .Some("TRAKT")
+    assert tracking_source_to_store(.None, "SIMKL") == .Some("SIMKL")
+    assert parse_stored_tracking_settings("").is_none()
+}

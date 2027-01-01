@@ -1,0 +1,19 @@
+namespace nuvio.tracking.simkl
+
+// Port of engine-rs/src/tracking/simkl/simkl_anime_watched_fallback.rs. The caller passes the
+// current snapshot (the repository is a service).
+
+/// A watched check for anime franchise-parent content ids. Unmarked video ids stay hidden until
+/// the next sync state arrives.
+pub struct SimklAnimeWatchedFallback {
+    pub optimistically_removed: Set<str> = Set.new(),
+}
+
+pub fn SimklAnimeWatchedFallback.is_watched(f: SimklAnimeWatchedFallback, snapshot: SimklSyncSnapshot, video_id: str, episode: i32) -> bool {
+    if f.optimistically_removed.contains(video_id) { return false }
+    is_watched_by_anime_video_id(snapshot, video_id, episode)
+}
+
+pub fn SimklAnimeWatchedFallback.mark_optimistically_removed(mut f: SimklAnimeWatchedFallback, video_id: str) {
+    let _ = f.optimistically_removed.insert(video_id.clone())
+}

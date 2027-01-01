@@ -1,0 +1,22 @@
+namespace nuvio.tracking.simkl
+
+test "sign-in details are saved without empty values" {
+    assert simkl_auth_metadata_payload(SimklStoredAuthState {}) == r#"{"hasFetchedUserSettings":false}"#
+    let body = r#"{"user":{"name":"Sam"},"account":{"id":7}}"#
+    let .Some(state) = with_simkl_user_settings(SimklStoredAuthState {}, body, .Some("w")) else {
+        assert false
+        return
+    }
+    assert simkl_auth_metadata_payload(state) == r#"{"username":"Sam","accountId":7,"hasFetchedUserSettings":true,"settingsActivityWatermark":"w"}"#
+    assert with_simkl_user_settings(state, "no", .None).is_none()
+}
+
+test "the connection mode follows the token and the pending code" {
+    let pending = SimklStoredAuthState { pending_pin_user_code: .Some("AB"), pending_pin_verification_url: .Some("https://x"), pending_pin_interval_seconds: .Some(0), pending_pin_expires_at_epoch_ms: .Some(1) }
+    assert simkl_auth_ui_state(pending, .None, true, false, .None).mode == SimklConnectionMode.AwaitingApproval
+    assert simkl_auth_ui_state(pending, .Some("t"), true, false, .None).mode == SimklConnectionMode.Connected
+    let cleared = without_pending_pin_authorization(pending)
+    assert simkl_auth_ui_state(cleared, .Some(" "), true, false, .None).mode == SimklConnectionMode.Disconnected
+    assert simkl_pin_poll_interval_seconds(pending.pending_pin_interval_seconds) == 1
+    assert simkl_pin_poll_interval_seconds(.None) == 5
+}

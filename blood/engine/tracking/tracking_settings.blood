@@ -1,0 +1,41 @@
+namespace nuvio.tracking
+
+// Port of the pure parts of engine-rs/src/tracking/tracking_settings.rs: the saved record.
+// The repository and storage are services; the library source mode needs the library area.
+
+pub const TRACKING_SETTINGS_STORE: str = "nuvio_trakt_settings"
+pub const TRACKING_SETTINGS_KEY: str = "trakt_settings"
+const RETIRED_SOURCE: str = "TRAKT"
+
+/// On-disk payload, byte for byte Kotlin's: nulls are written.
+@derive(std.Eq, std.Json)
+pub struct StoredTrackingSettings {
+    @std.Json(rename: "watchProgressSource")
+    pub watch_progress_source: Option<str> = .None,
+    @std.Json(rename: "continueWatchingDaysCap")
+    pub continue_watching_days_cap: i32 = 60,
+    @std.Json(rename: "librarySourceMode")
+    pub library_source_mode: Option<str> = .None,
+    @std.Json(rename: "moreLikeThisSource")
+    pub more_like_this_source: Option<str> = .None,
+    @std.Json(rename: "simklAnimeIdPreference")
+    pub simkl_anime_id_preference: Option<str> = .None,
+    @std.Json(rename: "ratingSource")
+    pub rating_source: Option<str> = .None,
+}
+
+pub fn parse_stored_tracking_settings(payload: str) -> Option<StoredTrackingSettings> {
+    let parsed: Option<StoredTrackingSettings> = try std.json.decode<StoredTrackingSettings>(payload.trim())
+    parsed
+}
+
+/// A saved Trakt choice reads as the default, but is written back until that setting is changed.
+pub fn retired_tracking_source(value: Option<str>) -> Option<str> {
+    let .Some(raw) = value else { return .None }
+    if raw == RETIRED_SOURCE { .Some(raw.clone()) } else { .None }
+}
+
+/// The value to write for a setting that may still hold a retired choice.
+pub fn tracking_source_to_store(retired: Option<str>, name: str) -> Option<str> {
+    if retired.is_some() { retired.clone() } else { .Some(name.clone()) }
+}

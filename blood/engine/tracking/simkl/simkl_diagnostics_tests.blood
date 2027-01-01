@@ -1,0 +1,6 @@
+namespace nuvio.tracking.simkl
+
+test "the snapshot log line counts without naming titles" {
+    let line = simkl_snapshot_log_line("cache-load", SimklSyncSnapshot {}, .Imdb)
+    assert line == "snapshot stage=cache-load initialized=false entries=0 movies=0 shows=0 anime=0 completedMovies=0 completedSeries=0 aggregateWatchedEntries=0 aggregateWatchedEpisodes=0 episodeRows=0 exactWatchedEpisodeRows=0 playbackMovies=0 playbackEpisodes=0 missingCanonicalIds=0 hasWatermark=false hasLastChecked=false"
+}

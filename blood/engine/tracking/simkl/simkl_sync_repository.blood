@@ -1,0 +1,17 @@
+namespace nuvio.tracking.simkl
+
+// Port of the pure rules in engine-rs/src/tracking/simkl/simkl_sync_repository.rs.
+// Loading, refreshing and saving are services.
+
+/// The snapshot without these playback sessions; `None` when nothing would change.
+pub fn without_playback_sessions(snapshot: SimklSyncSnapshot, session_ids: Vec<i64>) -> Option<SimklSyncSnapshot> {
+    let kept: Vec<SimklPlaybackSession> = []
+    for session in snapshot.playback {
+        let removed: bool = if session.id is .Some(id) { session_ids.contains(id) } else { false }
+        if !removed { kept.push(session.clone()) }
+    }
+    if kept.len() == snapshot.playback.len() { return .None }
+    let updated = snapshot.clone()
+    updated.playback = kept
+    .Some(updated)
+}

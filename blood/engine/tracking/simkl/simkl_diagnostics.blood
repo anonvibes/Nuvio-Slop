@@ -1,0 +1,61 @@
+namespace nuvio.tracking.simkl
+
+// Port of engine-rs/src/tracking/simkl/simkl_diagnostics.rs. Builds the log line; writing it
+// needs core's log. The watched projection line needs `WatchedItem`.
+
+fn exact_watched_episode_rows(snapshot: SimklSyncSnapshot) -> u64 {
+    let total: u64 = 0
+    for entry in snapshot.entries {
+        for season in entry.seasons {
+            for episode in season.episodes {
+                if has_text(episode.watched_at) { total = total + 1 }
+            }
+        }
+    }
+    total
+}
+
+pub fn simkl_snapshot_log_line(stage: str, snapshot: SimklSyncSnapshot, preference: SimklAnimeIdPreference) -> str {
+    let entries = snapshot.entries.len()
+    let movies: u64 = 0
+    let shows: u64 = 0
+    let anime: u64 = 0
+    let completed_movies: u64 = 0
+    let completed_series: u64 = 0
+    let aggregate_entries: u64 = 0
+    let aggregate_episodes: i64 = 0
+    let episode_rows: u64 = 0
+    let missing: u64 = 0
+    let completed: Option<nuvio.tracking.TrackingListStatus> = .Some(.Completed)
+    for e in snapshot.entries {
+        match e.media_type {
+            .Movies => { movies = movies + 1 },
+            .Shows => { shows = shows + 1 },
+            .Anime => { anime = anime + 1 },
+        }
+        if e.status == completed {
+            if e.media_type == SimklMediaType.Movies {
+                completed_movies = completed_movies + 1
+            } else {
+                completed_series = completed_series + 1
+            }
+        }
+        if e.watched_episodes_count > 0 { aggregate_entries = aggregate_entries + 1 }
+        aggregate_episodes = aggregate_episodes + e.watched_episodes_count.to_i64()
+        for season in e.seasons {
+            episode_rows = episode_rows + season.episodes.len()
+        }
+        let known: bool = if e.media() is .Some(media) { canonical_content_id_with(media, preference).is_some() } else { false }
+        if !known { missing = missing + 1 }
+    }
+    let playback_movies: u64 = 0
+    for s in snapshot.playback {
+        if s.media_type() == SimklMediaType.Movies { playback_movies = playback_movies + 1 }
+    }
+    let playback_episodes = snapshot.playback.len() - playback_movies
+    let initialized = snapshot.is_initialized
+    let exact = exact_watched_episode_rows(snapshot)
+    let has_watermark = snapshot.watermark.is_some()
+    let has_checked = snapshot.last_checked_at_epoch_ms.is_some()
+    "snapshot stage=$stage initialized=$initialized entries=$entries movies=$movies shows=$shows anime=$anime completedMovies=$completed_movies completedSeries=$completed_series aggregateWatchedEntries=$aggregate_entries aggregateWatchedEpisodes=$aggregate_episodes episodeRows=$episode_rows exactWatchedEpisodeRows=$exact playbackMovies=$playback_movies playbackEpisodes=$playback_episodes missingCanonicalIds=$missing hasWatermark=$has_watermark hasLastChecked=$has_checked"
+}

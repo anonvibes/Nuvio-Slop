@@ -1,0 +1,9 @@
+namespace nuvio.tracking.simkl
+
+test "an unmarked video reads as unwatched at once" {
+    let fallback = SimklAnimeWatchedFallback {}
+    let snapshot = multi_season()
+    assert fallback.is_watched(snapshot, "mal:123:1", 1)
+    fallback.mark_optimistically_removed("mal:123:1")
+    assert !fallback.is_watched(snapshot, "mal:123:1", 1)
+}
