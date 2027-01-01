@@ -1,7 +1,7 @@
 namespace nuvio.social
 
-// Port of the activity mapping in discord_presence_manager.rs. Talking to Discord over its named
-// pipe and following the setting are not ported.
+// Port of the activity mapping in discord_presence_manager.rs. The link to Discord and the setting are in
+// discord_client.blood.
 
 /// Discord activity type 3 = "Watching".
 const WATCHING_ACTIVITY_TYPE: i32 = 3

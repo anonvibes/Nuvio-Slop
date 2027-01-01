@@ -1,0 +1,88 @@
+namespace nuvio.social
+
+// The Discord link against a stand-in on a Unix socket.
+
+priv fn frame_out(fd: std.os.Fd, opcode: u8, body: str) needs { std.sys.Fs } {
+    let frame: Vec<u8> = []
+    frame.push(opcode)
+    for i in 0..3 { frame.push(0u8) }
+    frame.push((body.len() % 256).to_u8())
+    frame.push((body.len() / 256).to_u8())
+    frame.push(0u8)
+    frame.push(0u8)
+    for i in 0..body.len() { frame.push(body.byte(i)) }
+    let _ = try std.sys.Fs.write_all(fd, frame.view_of())
+}
+
+/// The JSON text of the next frame; each one arrives alone because every frame waits for its answer.
+priv fn frame_in(fd: std.os.Fd) -> str needs { std.sys.Fs } {
+    let data = std.bytes.Bytes.new()
+    data.reserve(8192)
+    match try std.sys.Fs.read_some(fd, mut data) {
+        .Ok(count) => {},
+        .Err(_) => { return "" },
+    }
+    let out = std.bytes.Bytes.new()
+    for i in 8..data.len() { out.push_byte(data.byte(i)) }
+    out.to_str() catch { _ => "" }
+}
+
+priv fn nonce_of(request: str) -> str {
+    let value = std.json.Value.parse(request) catch { _ => std.json.Value.Null }
+    nuvio.content.json_string(value, "nonce") ?? ""
+}
+
+/// Accepts one client, greets it, refuses its first activity and accepts the rest. Gives back what it got.
+priv fn discord_server(listener: std.os.Fd) -> Vec<str> needs { std.sys.Fs, std.sys.Unix } {
+    let seen: Vec<str> = []
+    match try std.sys.Unix.accept(listener) {
+        .Ok(fd) => {
+            let link = move fd
+            seen.push(frame_in(link))
+            frame_out(link, 1u8, "{\"cmd\":\"DISPATCH\",\"evt\":\"READY\"}")
+            for turn in 0..4 {
+                let request = frame_in(link)
+                if request.is_empty() { break }
+                let refused: str = if turn == 0 { ",\"evt\":\"ERROR\"" } else { "" }
+                let nonce = nonce_of(request)
+                seen.push(request)
+                frame_out(link, 1u8, "{\"cmd\":\"SET_ACTIVITY\",\"nonce\":\"$nonce\"$refused}")
+            }
+            std.sys.close_quiet(move link)
+        },
+        .Err(_) => {},
+    }
+    seen
+}
+
+test "the Discord link greets, retries a refused activity in plain text and clears when switched off" {
+    let path = "/tmp/nuvio-discord-test-${std.os.current_pid()}"
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.Unix.Live } {
+        let listener = std.sys.Unix.listen(path, 1)?
+        defer provide { std.sys.SystemFs } { std.sys.close_quiet(move listener) }
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let setting = nuvio.core.BoolSetting { store: "nuvio_discord_rich_presence", default_value: false }
+        setting.set_enabled(app.core.storage, true)
+        app.social.presence.with { mut p => p = .Some(PresenceSnapshot.Player { title: "Film",
+            episode_label: .None, poster_url: .Some("https://img.example/p.jpg"), is_playing: true,
+            position_ms: 1000i64, duration_ms: 60000i64 }) }
+        let paths: Vec<str> = [path.clone()]
+        let seen: Vec<str> = []
+        scope {
+            let server = fork { provide { std.sys.SystemFs } { discord_server(listener) } }
+            let client = fork { provide { std.sys.SystemFs } { run_discord_at(app, paths.view_of()) } }
+            std.time.sleep(std.time.millis(700))
+            setting.set_enabled(app.core.storage, false)
+            std.time.sleep(std.time.millis(700))
+            app.bridge.request_shutdown()
+            let _ = client.join()
+            seen = server.join() catch { _ => [] }
+        }
+        assert seen.len() == 4
+        assert seen[0].contains("\"client_id\":\"1538974392376369212\"")
+        assert seen[1].contains("\"large_image\":\"https://img.example/p.jpg\"")
+        assert seen[2].contains("\"details\":\"Film\"") && !seen[2].contains("large_image")
+        assert seen[3].contains("\"activity\":null")
+    }
+}

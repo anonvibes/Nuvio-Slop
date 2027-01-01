@@ -1,0 +1,195 @@
+namespace nuvio.social
+
+// The other half of discord_presence_manager.rs: the link to the Discord app on this computer and the
+// thread that follows the setting. Frames are a little-endian opcode and length, then JSON.
+
+const DISCORD_CLIENT_ID: str = "1538974392376369212"
+const OPCODE_HANDSHAKE: u32 = 0u32
+const OPCODE_FRAME: u32 = 1u32
+const MAX_FRAME_LENGTH: u64 = 1048576
+const DISCORD_RECONNECT_MS: i64 = 15000
+const DISCORD_STEP_MS: i64 = 200
+
+const DISCORD_STORE: str = "nuvio_discord_rich_presence"
+
+/// The Windows pipes Discord listens on. Other systems are not supported, as in the Rust engine.
+pub fn discord_pipe_paths() -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..10 { out.push("\\\\.\\pipe\\discord-ipc-$i") }
+    out
+}
+
+priv fn open_discord(paths: [str]) -> Option<std.os.Fd> from {} needs { std.sys.Fs, std.sys.Unix } {
+    for i in 0..paths.len() {
+        // Anything else is a Unix socket, which the tests use as a stand-in.
+        if paths[i].starts_with("\\\\.\\pipe\\") {
+            match try std.sys.Fs.open(paths[i], .ReadWrite) {
+                .Ok(fd) => { return .Some(move fd) },
+                .Err(_) => {},
+            }
+        } else {
+            match try std.sys.Unix.connect(paths[i]) {
+                .Ok(fd) => { return .Some(move fd) },
+                .Err(_) => {},
+            }
+        }
+    }
+    .None
+}
+
+priv fn push_u32(mut out: Vec<u8>, value: u32) {
+    for shift in 0..4 { out.push(((value >> (shift.to_u32() * 8u32)) & 255u32).to_u8()) }
+}
+
+priv fn write_discord_frame(fd: std.os.Fd, opcode: u32, payload: str) -> bool needs { std.sys.Fs } {
+    let frame: Vec<u8> = []
+    push_u32(mut frame, opcode)
+    push_u32(mut frame, payload.len().to_u32())
+    for i in 0..payload.len() { frame.push(payload.byte(i)) }
+    match try std.sys.Fs.write_all(fd, frame.view_of()) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+priv fn read_u32(data: std.bytes.Bytes, at: u64) -> u32 {
+    data.byte(at).to_u32() | (data.byte(at + 1).to_u32() << 8u32) | (data.byte(at + 2).to_u32() << 16u32)
+        | (data.byte(at + 3).to_u32() << 24u32)
+}
+
+/// One reply: its opcode and JSON. None when the link is gone or the frame is not sensible.
+priv fn read_discord_frame(fd: std.os.Fd) -> Option<(u32, std.json.Value)> needs { std.sys.Fs } {
+    let data = std.bytes.Bytes.new()
+    let wanted: u64 = 8
+    while data.len() < wanted {
+        data.reserve(wanted - data.len())
+        match try std.sys.Fs.read_some(fd, mut data) {
+            .Ok(count) => { if count == 0u64 { return .None } },
+            .Err(_) => { return .None },
+        }
+        if data.len() >= 8 {
+            let length = read_u32(data, 4).to_u64()
+            if length > MAX_FRAME_LENGTH { return .None }
+            wanted = 8 + length
+        }
+    }
+    let body = std.bytes.Bytes.new()
+    for i in 8..wanted { body.push_byte(data.byte(i)) }
+    let text: str = body.to_str() catch { _ => "" }
+    let value = std.json.Value.parse(text) catch { _ => std.json.Value.Null }
+    .Some((read_u32(data, 0), move value))
+}
+
+priv fn json_field(value: std.json.Value, key: str) -> str {
+    nuvio.content.json_string(value, key) ?? ""
+}
+
+priv fn handshake(fd: std.os.Fd) -> bool needs { std.sys.Fs } {
+    if !write_discord_frame(fd, OPCODE_HANDSHAKE, "{\"v\":1,\"client_id\":\"$DISCORD_CLIENT_ID\"}") { return false }
+    let .Some((opcode, value)) = read_discord_frame(fd) else { return false }
+    opcode == OPCODE_FRAME && json_field(value, "evt") == "READY"
+}
+
+@derive(Copy, std.Eq)
+pub enum SetActivityResult { Applied, Rejected, Disconnected }
+
+/// `activity` is JSON text, "null" to clear.
+priv fn set_activity(fd: std.os.Fd, activity: str, nonce: u64) -> SetActivityResult needs { std.sys.Fs } {
+    let pid = std.os.current_pid()
+    let command = "{\"cmd\":\"SET_ACTIVITY\",\"nonce\":\"$nonce\",\"args\":{\"pid\":$pid,\"activity\":$activity}}"
+    if !write_discord_frame(fd, OPCODE_FRAME, command) { return .Disconnected }
+    let .Some((opcode, value)) = read_discord_frame(fd) else { return .Disconnected }
+    if opcode != OPCODE_FRAME || json_field(value, "cmd") != "SET_ACTIVITY" || json_field(value, "nonce") != "$nonce" {
+        return .Disconnected
+    }
+    // A refused activity comes back as evt=ERROR and the previous one stays on show.
+    if json_field(value, "evt") == "ERROR" { return .Rejected }
+    .Applied
+}
+
+/// When Discord refuses an activity, the plain text fields alone are tried once.
+priv fn publish_activity(fd: std.os.Fd, activity: DiscordActivity, nonce: u64) -> SetActivityResult
+    needs { std.sys.Fs } {
+    let first = set_activity(fd, std.json.encode(activity.clone()), nonce)
+    if first != .Rejected { return first }
+    set_activity(fd, std.json.encode(plain_activity(activity)), nonce + 1u64)
+}
+
+priv fn discord_enabled(app: nuvio.App) -> bool needs { std.sys.Fs } {
+    nuvio.core.BoolSetting { store: DISCORD_STORE, default_value: false }.is_enabled(app.core.storage)
+}
+
+priv fn presence_now(app: nuvio.App) -> Option<PresenceSnapshot> {
+    app.social.presence.with { mut p =>
+        let held: Option<PresenceSnapshot> = .None
+        if p is .Some(found) { held = .Some(found.clone()) }
+        held
+    }
+}
+
+priv fn presence_signature(snapshot: Option<PresenceSnapshot>) -> str {
+    let .Some(found) = snapshot else { return "idle" }
+    match found {
+        .Player { title, episode_label, poster_url, is_playing, position_ms, duration_ms } =>
+            "$is_playing|$position_ms|$duration_ms|${episode_label ?? ""}|${poster_url ?? ""}|$title",
+    }
+}
+
+/// Keeps one link up to date until the setting goes off, the app closes or the link drops.
+priv fn serve_discord(app: nuvio.App, fd: std.os.Fd) needs { std.sys.Fs, std.sys.Clock } {
+    let shown = ""
+    let nonce: u64 = 1u64
+    while !app.bridge.shutdown_requested() && discord_enabled(app) {
+        let snapshot = presence_now(app)
+        let signature = presence_signature(snapshot)
+        if signature != shown {
+            let activity = match snapshot {
+                .Some(found) => to_discord_activity(found.clone(), nuvio.core.now_millis()),
+                .None => idle_activity(),
+            }
+            if publish_activity(fd, activity, nonce) == .Disconnected {
+                app.bridge.log("DiscordPresenceManager", "Discord IPC disconnected, retrying")
+                return
+            }
+            // Remembered even when refused, so the same payload is not sent again.
+            shown = signature
+            nonce += 2u64
+        }
+        std.time.sleep(std.time.millis(DISCORD_STEP_MS))
+    }
+    if !shown.is_empty() { let _ = set_activity(fd, "null", nonce) }
+}
+
+/// The Discord thread: runs until the bridge shuts down.
+pub fn run_discord(app: nuvio.App) needs { std.sys.Fs, std.sys.Unix, std.sys.Clock } {
+    let paths = discord_pipe_paths()
+    run_discord_at(app, paths.view_of())
+}
+
+pub fn run_discord_at(app: nuvio.App, paths: [str]) needs { std.sys.Fs, std.sys.Unix, std.sys.Clock } {
+    let retry_at: i64 = 0i64
+    while !app.bridge.shutdown_requested() {
+        if !discord_enabled(app) {
+            retry_at = 0i64
+        } else if party_mono_ms() >= retry_at {
+            if open_discord(paths) is .Some(fd) {
+                let link = move fd
+                if handshake(link) { serve_discord(app, link) }
+                std.sys.close_quiet(move link)
+            }
+            retry_at = party_mono_ms() + DISCORD_RECONNECT_MS
+        }
+        std.time.sleep(std.time.millis(DISCORD_STEP_MS))
+    }
+}
+
+/// The party and Discord threads. One entry for both: Blood 0.0.30 cannot lower one more fork in `serve`.
+pub fn run_social(app: nuvio.App)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.TlsRoots,
+        std.tasks.Tasks, http.Client, http.HostLookup, tls.Tls } {
+    scope {
+        let discord = fork { provide { std.sys.Unix.Live } { run_discord(app) } }
+        run_party(app)
+        let _ = discord.join()
+    }
+}

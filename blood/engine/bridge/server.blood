@@ -564,7 +564,7 @@ pub fn serve(app: nuvio.App, token: str, move listener: std.os.Fd)
             workers.push_linear(fork { nuvio.streams.fetch(app) })
         }
         workers.push_linear(fork { nuvio.streams.publish(app) })
-        workers.push_linear(fork { nuvio.social.run_party(app) })
+        workers.push_linear(fork { nuvio.social.run_social(app) })
         outcome = try {
             event_loop(app, q, token, listener, mut poll)?
             .None
