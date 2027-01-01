@@ -76,6 +76,7 @@ pub fn main() -> u8
                 nuvio.native.Win32,
                 nuvio.native.Threads,
                 nuvio.native.HostEntry,
+                nuvio.native.Probe,
             } {
                 print_check(nuvio.native.player_check(args[i + 1]))
             }

@@ -3,6 +3,59 @@ namespace nuvio.native
 // The real-DLL proof (the two tests of native/ffi.rs): load player_bridge.dll and call only what
 // opens no player, no video and no web view. Used by `nuvio --player-check <folder>` and by the test.
 
+/// Calls the two callbacks through their addresses, as the DLL does.
+pub shareable extern service Probe {
+    @indirect fn event(fp: u64, user: u64, kind: std.ffi.CStr, value: f64);
+    @indirect fn log(fp: u64, user: u64, prefix: std.ffi.CStr, level: i32, text: std.ffi.CStr);
+    @c_symbol("nuvio_probe_thread")
+    fn thread() -> std.ffi.CFn<u64>;
+}
+
+/// What a player thread would report: a debug line that must be dropped, the reason for a failure, a
+/// control press and the failure itself.
+@c_fn("nuvio_probe_thread")
+priv fn probe_thread(queue: u64) -> u32 {
+    provide { std.Unsafe, Probe, Callbacks } {
+        provide { std.mem.Arena } {
+            Probe.log(Callbacks.on_log().raw(), queue, c_text("ffmpeg"), 50i32, c_text("trace that nobody reads"))
+            Probe.log(Callbacks.on_log().raw(), queue, c_text("ffmpeg"), 20i32, c_text("http: HTTP error 404 Not Found"))
+            Probe.event(Callbacks.on_event().raw(), queue, c_text("playPause"), 2.5)
+            Probe.event(Callbacks.on_event().raw(), queue, c_text("mpvEndFileError"), -13.0)
+        }
+    }
+    0u32
+}
+
+/// Runs probe_thread on a thread Windows makes; true when it finished.
+fn report_from_another_thread(queue: u64) -> bool needs { Threads, Probe } {
+    let thread = Threads.create(0u64, std.ffi.CSize.from_u64(0u64), Probe.thread(), queue, 0u32, 0u64)
+    if thread == 0u64 { return false }
+    let finished = Threads.wait(thread, 10000u32) == 0u32
+    let _ = Threads.close(thread)
+    finished
+}
+
+/// The callbacks, their queue and `pump`, without a player.
+fn check_callbacks(mut report: CheckReport, fns: Fns)
+    needs { std.Unsafe, Kernel, Calls, Callbacks, Threads, Probe } {
+    let hosts = FallbackHosts.new()
+    let compiled = try ErrorRegex.new()
+    let .Ok(errors) = move compiled else {
+        hosts.close()
+        note(mut report, false, "the error patterns did not compile")
+        return
+    }
+    let session = PlayerSession.idle(fns, 1i64, "", AttachRequest { source_url: "https://cdn.example/a.mkv" },
+        1.0f32, ResizeMode.Fit, hosts, move errors)
+    let ran = report_from_another_thread(session.queue)
+    let events = session.pump(hosts)
+    let pressed = events.len() == 2 && (events[0] is .Control { .. }) && (events[1] is .Error { .. })
+    note(mut report, ran && pressed, "reports from another thread arrived as ${events.len()} events, in order")
+    let why: str = match session.error_log.line { .Some(line) => line.clone(), .None => "" }
+    note(mut report, why.contains("404") && !why.contains("trace"), "the log line reached the error log: $why")
+    hosts.close()
+}
+
 pub struct CheckReport {
     pub lines: Vec<str>
     pub failures: u64
@@ -15,7 +68,7 @@ fn note(mut report: CheckReport, ok: bool, what: str) {
 }
 
 pub fn player_check(directory: str) -> CheckReport
-    needs { std.Unsafe, Kernel, Calls, Callbacks, Win32, Threads, HostEntry } {
+    needs { std.Unsafe, Kernel, Calls, Callbacks, Win32, Threads, HostEntry, Probe } {
     let report = CheckReport { lines: [], failures: 0 }
     let library = match Library.load([directory.clone()]) {
         .Ok(found) => found,
@@ -62,6 +115,10 @@ pub fn player_check(directory: str) -> CheckReport
         },
     }
 
+    check_callbacks(mut report, fns)
+
+    // Twice: the second playback registers the window class again.
+    for round in 1..3 {
     match HostWindow.open(HostWindowOptions { title: "nuvio check", width: 320i32, height: 180i32 }) {
         .Err(error) => note(mut report, false, error.message()),
         .Ok(opened) => {
@@ -69,8 +126,9 @@ pub fn player_check(directory: str) -> CheckReport
             let open = window.is_open()
             window.close()
             let events = window.events()
-            note(mut report, open && events.len() > 0, "a host window opened, reported ${events.len()} events and closed")
+            note(mut report, open && events.len() > 0, "host window $round opened, reported ${events.len()} events and closed")
         },
+    }
     }
     report
 }

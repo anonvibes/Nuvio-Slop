@@ -26,6 +26,16 @@ test "attaching goes through the real library up to the host window check" {
                     .Ok(url) => assert url.ends_with("/controls.html"),
                     .Err(_) => assert false,
                 }
+                // What the shell sees: one pump over a parked session, which stays parked.
+                let errors = try ErrorRegex.new()
+                if errors is .Ok(patterns) {
+                    let session = PlayerSession.idle(NO_FNS, 1i64, "", AttachRequest {}, 1.0f32, ResizeMode.Fit,
+                        service.hosts, patterns)
+                    session.handle_raw(RawPlayerEvent.Event { kind: "playPause", value: 0.0 }, service.hosts)
+                    service.slot = share_desktop(Desktop { session: session })
+                    assert service.pump(storage).len() == 1
+                    assert service.pump(storage).len() == 0
+                }
                 service.release()
                 service.close()
                 nuvio.core.Storage.close(move storage)

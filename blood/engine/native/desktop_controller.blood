@@ -62,24 +62,32 @@ pub fn share_desktop(move desktop: Desktop) -> u64 {
     std.hot.box_new_shared(DesktopSlot { held: held })
 }
 
-/// None while someone else holds it.
+/// None while someone else holds it (a call made then does nothing).
 pub fn take_desktop(slot: u64) -> Option<Desktop> {
-    let taken = std.hot.try_with_box_mut<DesktopSlot, Option<Desktop>>(slot) { mut s =>
-        let last: Option<Desktop> = try s.held.pop()
-        last
-    }
-    match taken {
-        .Some(found) => found,
-        .None => .None,
+    if slot == 0u64 { return .None }
+    // A busy box answers nothing: ask again rather than report it empty.
+    loop (tries: u64 = 0) {
+        let taken = std.hot.try_with_box_mut<DesktopSlot, Option<Desktop>>(slot) { mut s =>
+            let last: Option<Desktop> = try s.held.pop()
+            last
+        }
+        if taken is .Some(found) { return found }
+        if tries > 1000000 { return .None }
+        continue(tries + 1)
     }
 }
 
 pub fn put_desktop(slot: u64, move desktop: Desktop) {
     let carried: Vec<Desktop> = []
     carried.push(move desktop)
-    let _ = std.hot.try_with_box_mut<DesktopSlot, ()>(slot) { mut s =>
-        let last: Option<Desktop> = try carried.pop()
-        if last is .Some(back) { s.held.push(back) }
+    // Giving up here would lose the session with its player still running.
+    loop (tries: u64 = 0) {
+        let done = std.hot.try_with_box_mut<DesktopSlot, ()>(slot) { mut s =>
+            let last: Option<Desktop> = try carried.pop()
+            if last is .Some(back) { s.held.push(back) }
+        }
+        if done is .Some(_) || tries > 100000000 { break }
+        continue(tries + 1)
     }
 }
 

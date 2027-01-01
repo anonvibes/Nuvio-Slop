@@ -21,7 +21,7 @@ Package {
             "TranslateMessage", "DispatchMessageW", "PostMessageW", "PostQuitMessage", "SetWindowLongPtrW",
             "GetWindowLongPtrW", "IsWindow", "GetClientRect", "FillRect", "LoadCursorW", "GetStockObject",
             "CreateThread", "WaitForSingleObject", "CloseHandle", "GetProcessHeap", "HeapAlloc", "HeapFree",
-            "nuvio_host_window_proc", "nuvio_host_window_thread",
+            "nuvio_host_window_proc", "nuvio_host_window_thread", "nuvio_probe_thread",
         ],
         windows: Link { libs: ["advapi32", "user32", "gdi32"] },
     }
