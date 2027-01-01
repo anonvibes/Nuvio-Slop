@@ -28,3 +28,7 @@ Left out of those:
 - The other content/bridge.rs methods (calendar, ratings, comments, episodes, meta screen settings).
 
 Not started: files in `engine-rs/src/content` with no `.blood` beside these.
+
+`calendar_repository` (2027-01-02, stand-in server only): `calendar.snapshot`. Opening the screen fetches
+what is due; there is no background refresh when the lists change. Left out: Simkl anime watched marks,
+"next up" shows that are not yet in the stored schedule, and tracking services' sibling ids and dropped shows.

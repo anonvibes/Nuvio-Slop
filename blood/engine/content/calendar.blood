@@ -1,7 +1,7 @@
 namespace nuvio.content
 
 // features/calendar/*.kt: which shows are followed, what is stored about their episodes and how the days
-// are built. The repository (loading, fetching, watching for changes) is not ported yet.
+// are built. Loading and fetching are in calendar_repository.blood.
 
 pub const CALENDAR_PAST_DAYS: i64 = 7
 pub const CALENDAR_FUTURE_DAYS: i64 = 120

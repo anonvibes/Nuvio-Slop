@@ -54,7 +54,6 @@ are shown; a title it refused, did not answer about, or could not be asked about
 Test: "nothing that is not served yet answers at all".
 
 - Loading a stream list from the screens (`streams.load`).
-- Calendar screen.
 - Random pick.
 - Download quality options and starting a download. When added they must call
   `nuvio.account.kids_require_media`, as `downloads_bridge.rs` and the Rust runtime do.

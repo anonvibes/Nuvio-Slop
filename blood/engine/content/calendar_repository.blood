@@ -1,0 +1,214 @@
+namespace nuvio.content
+
+// CalendarRepository (calendar.rs) and CalendarBridge.snapshot(). The schedule is stored on this computer
+// and never uploaded. Rust refreshes in the background and watches the lists for changes; here opening the
+// screen (`calendar.snapshot`) refreshes what is due and sends the "calendar" topic as it goes.
+
+const CALENDAR_STORE: str = "nuvio_calendar"
+const CALENDAR_BATCH: u64 = 6
+const CALENDAR_AT_ONCE: u64 = 3
+
+pub struct CalendarState {
+    pub refreshing: bool = false
+    /// The account and profile the last finished refresh was for.
+    pub refreshed_for: str = ""
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct CalendarItem {
+    id: str,
+    @std.Json(rename: "type")
+    type_: str,
+    name: str,
+    poster: Option<str>,
+    video_id: str,
+    season: i32,
+    episode: i32,
+    episode_title: Option<str>,
+    aired: bool,
+    watched: bool,
+}
+
+@derive(std.Json)
+struct CalendarDayCard {
+    date: str,
+    items: Vec<CalendarItem>,
+}
+
+fn calendar_profile(app: nuvio.App) -> i32 { app.account.active_profile_id() }
+
+fn calendar_owner(app: nuvio.App) -> str { "${app.account.user_id() ?? ""}\n${calendar_profile(app)}" }
+
+fn load_schedule(app: nuvio.App) -> CalendarSnapshot needs { std.sys.Fs } {
+    let key = nuvio.core.profile_key("calendar_payload", calendar_profile(app))
+    let payload: str = app.core.storage.get_string(CALENDAR_STORE, key) ?? ""
+    let decoded: Result<CalendarSnapshot, std.json.Bad> = try std.json.decode<CalendarSnapshot>(payload)
+    match decoded {
+        .Ok(snapshot) => snapshot.clone(),
+        .Err(_) => CalendarSnapshot {},
+    }
+}
+
+/// A result that arrives after a sign-out or profile switch is not written.
+fn save_schedule(app: nuvio.App, epoch: u64, snapshot: CalendarSnapshot) needs { std.sys.Fs, std.sys.Clock } {
+    if app.bridge.epoch() != epoch { return }
+    let key = nuvio.core.profile_key("calendar_payload", calendar_profile(app))
+    app.core.storage.put_string(CALENDAR_STORE, key, .Some(std.json.encode(snapshot)))
+}
+
+fn load_calendar_lists(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    let profile = calendar_profile(app)
+    app.watch.watched.ensure_loaded(app.core, profile)
+    app.watch.progress.ensure_loaded(app.core, profile)
+    app.library.library.ensure_loaded(app.core, profile)
+}
+
+/// Recently watched and saved shows, plus saved shows that are about to premiere.
+fn followed_shows(app: nuvio.App, snapshot: CalendarSnapshot) -> Vec<CalendarTarget> needs { std.sys.Fs, std.sys.Clock } {
+    let library: Vec<nuvio.library.LibraryItem> = []
+    for section in app.library.library.ui_state().sections {
+        for item in section.items { library.push(item.clone()) }
+    }
+    let progress = app.watch.progress.entries()
+    let watched = app.watch.watched.ui_state().items.clone()
+    // Only a tracking service names sibling ids or dropped shows, and its progress is not wired in yet.
+    let siblings: Map<str, Vec<str>> = []
+    let now = nuvio.core.now_millis()
+    let upcoming: Vec<str> = []
+    for show in snapshot.series {
+        let ahead = false
+        for e in show.episodes { if (nuvio.core.parse_episode_release_epoch_ms(e.released) ?? 0) > now { ahead = true } }
+        if ahead { upcoming.push(show.content_id.clone()) }
+    }
+    let followed = calendar_targets(library.view_of(), progress.view_of(), now, { _ => false }, watched.view_of(), siblings, upcoming)
+    let followed_ids: Vec<str> = []
+    for t in followed { for id in valid_sibling_ids(siblings, t.content_id) { followed_ids.push(id.clone()) } }
+    let year_text: str = nuvio.watch.today_iso_date()
+    let year: i32 = release_start_year(.Some(year_text.clone())) ?? 0
+    let progress_ids: Vec<str> = []
+    let series_ids: Vec<str> = []
+    for e in progress {
+        progress_ids.push(e.parent_meta_id.clone())
+        if video_series_id(e.video_id) is .Some(id) { series_ids.push(id.clone()) }
+    }
+    let watched_ids: Vec<str> = []
+    for w in watched { if w.season.is_some() { watched_ids.push(w.id.clone()) } }
+    let premieres = calendar_premiere_candidates(library.view_of(), progress_ids, series_ids, watched_ids, siblings,
+        { _ => false }, year)
+    let out = followed.clone()
+    for p in premieres {
+        let known = false
+        for id in valid_sibling_ids(siblings, p.content_id) { if followed_ids.contains(id) { known = true } }
+        if !known { out.push(p.clone()) }
+    }
+    out
+}
+
+pub fn calendar_json(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
+    load_calendar_lists(app)
+    let snapshot = load_schedule(app)
+    let series: Vec<CalendarSeries> = []
+    for target in followed_shows(app, snapshot) {
+        for show in snapshot.series { if show.content_id == target.content_id { series.push(show.clone()) } }
+    }
+    let now = nuvio.core.now_millis()
+    let today = calendar_today(now)
+    let watched = CalendarWatched {
+        watched_keys: app.watch.watched.ui_state().watched_keys.clone(),
+        completed_episodes: completed_calendar_episodes(app.watch.progress.entries().view_of()),
+    }
+    let days: Vec<CalendarDayCard> = []
+    for day in build_calendar_days(series.view_of(), today - CALENDAR_PAST_DAYS, today + CALENDAR_FUTURE_DAYS) {
+        let items: Vec<CalendarItem> = []
+        for entry in day.entries {
+            items.push(CalendarItem { id: entry.content_id.clone(), type_: entry.content_type.clone(), name: entry.name.clone(),
+                poster: entry.poster.clone(), video_id: entry.episode.video_id.clone(), season: entry.episode.season,
+                episode: entry.episode.episode, episode_title: entry.episode.title.clone(), aired: entry.released_at <= now,
+                watched: watched.contains(entry) })
+        }
+        days.push(CalendarDayCard { date: day.date(), items: move items })
+    }
+    let owner = calendar_owner(app)
+    let (refreshing, refreshed) = app.home.browse.inner.with { mut s => (s.calendar.refreshing, s.calendar.refreshed_for == owner) }
+    let loading: str = if days.is_empty() && (refreshing || !refreshed) { "true" } else { "false" }
+    let busy: str = if refreshing { "true" } else { "false" }
+    "{\"today\":${std.json.encode(iso_date_of_day(today))},\"loading\":$loading,\"refreshing\":$busy,\"days\":${std.json.encode(days)}}"
+}
+
+fn fetch_schedule(app: nuvio.App, target: CalendarTarget) -> EpisodeScheduleResult
+    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let type_: str = nuvio.social.normalize_series_type(target.content_type)
+    match app.content.details.fetch(app, type_, target.content_id, false) {
+        .Some(meta) => .Found(to_episode_schedule(meta)),
+        .None => .Failed,
+    }
+}
+
+fn fetch_schedules(app: nuvio.App, targets: Vec<CalendarTarget>) -> Vec<EpisodeScheduleResult>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    std.tasks.for_n_bounded(targets.len(), CALENDAR_AT_ONCE) { i => fetch_schedule(app, targets[i]) }
+}
+
+/// Fetches the schedules that are due.
+pub fn refresh_calendar(app: nuvio.App)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let busy = app.home.browse.inner.with { mut s =>
+        let was = s.calendar.refreshing
+        s.calendar.refreshing = true
+        was
+    }
+    if busy { return }
+    load_calendar_lists(app)
+    let epoch = app.bridge.epoch()
+    let owner = calendar_owner(app)
+    let snapshot = load_schedule(app)
+    let tracked = followed_shows(app, snapshot)
+    let started = nuvio.core.now_millis()
+    let due: Vec<CalendarTarget> = []
+    for target in tracked {
+        let stored: Option<CalendarSeries> = .None
+        for show in snapshot.series { if show.content_id == target.content_id { stored = .Some(show.clone()) } }
+        let retry: Option<i64> = .None
+        for (id, r) in snapshot.retries.entries() { if id == target.content_id { retry = .Some(r.retry_at) } }
+        if is_calendar_due(stored, retry, started) { due.push(target.clone()) }
+    }
+    if !due.is_empty() { app.bridge.emit("calendar", calendar_json(app)) }
+    let start: u64 = 0
+    // Schedules come from the active profile's add-ons, so stop if that changed meanwhile.
+    while start < due.len() && app.bridge.epoch() == epoch {
+        let batch: Vec<CalendarTarget> = []
+        for i in start..std.num.min(start + CALENDAR_BATCH, due.len()) { batch.push(due[i].clone()) }
+        let fetched = fetch_schedules(app, batch.clone())
+        let results: Vec<CalendarResult> = []
+        for i in 0..batch.len() {
+            results.push(CalendarResult { target: batch[i].clone(), result: fetched[i].clone() })
+        }
+        snapshot = snapshot_with_results(snapshot, results.view_of(), nuvio.core.now_millis())
+        save_schedule(app, epoch, snapshot)
+        start += CALENDAR_BATCH
+        if start < due.len() && app.bridge.epoch() == epoch { app.bridge.emit("calendar", calendar_json(app)) }
+    }
+    // Nothing followed can also mean the lists have not loaded yet; do not prune on that.
+    if !tracked.is_empty() {
+        let ids: Vec<str> = []
+        for t in tracked { ids.push(t.content_id.clone()) }
+        save_schedule(app, epoch, snapshot_pruned(snapshot, ids, nuvio.core.now_millis()))
+    }
+    app.home.browse.inner.with { mut s =>
+        s.calendar.refreshing = false
+        if app.bridge.epoch() == epoch { s.calendar.refreshed_for = owner.clone() }
+    }
+    app.bridge.emit("calendar", calendar_json(app))
+}
+
+pub fn calendar_method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    if method == "calendar.snapshot" { return .Some(nuvio.bridge.MethodOptions.beside()) }
+    .None
+}
+
+pub fn calendar_handle(app: nuvio.App) -> str
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    refresh_calendar(app)
+    calendar_json(app)
+}

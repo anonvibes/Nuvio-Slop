@@ -3,8 +3,9 @@ namespace nuvio
 // Search, Discover and catalog pages through the same method table and filters the server uses.
 // Stand-in add-on and rating service; no account.
 
-const B_MANIFEST: str = "{\"id\":\"c\",\"name\":\"Cat\",\"description\":\"d\",\"version\":\"1.0.0\",\"resources\":[\"catalog\"],\"types\":[\"movie\"],\"catalogs\":[{\"type\":\"movie\",\"id\":\"top\",\"name\":\"Top\"},{\"type\":\"movie\",\"id\":\"find\",\"name\":\"Find\",\"extra\":[{\"name\":\"search\",\"isRequired\":true}]}]}"
+const B_MANIFEST: str = "{\"id\":\"c\",\"name\":\"Cat\",\"description\":\"d\",\"version\":\"1.0.0\",\"resources\":[\"catalog\",\"meta\"],\"types\":[\"movie\",\"series\"],\"catalogs\":[{\"type\":\"movie\",\"id\":\"top\",\"name\":\"Top\"},{\"type\":\"movie\",\"id\":\"find\",\"name\":\"Find\",\"extra\":[{\"name\":\"search\",\"isRequired\":true}]}]}"
 const B_PAGE: str = "{\"metas\":[{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"Good\"},{\"id\":\"tt2\",\"type\":\"movie\",\"name\":\"Bad\"}]}"
+const B_SHOW: str = "{\"meta\":{\"id\":\"tt5\",\"type\":\"series\",\"name\":\"Show\",\"videos\":[{\"id\":\"tt5:1:1\",\"title\":\"Pilot\",\"season\":1,\"episode\":1,\"released\":\"1970-01-03\"}]}}"
 const B_VERDICTS: str = "{\"items\":[{\"type\":\"movie\",\"id\":\"tt1\",\"allowed\":true},{\"type\":\"movie\",\"id\":\"tt2\",\"allowed\":false}]}"
 
 fn browse_server() -> http.ClientStubConfig {
@@ -12,6 +13,7 @@ fn browse_server() -> http.ClientStubConfig {
     config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/manifest.json" }, 200u16, B_MANIFEST))
     config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/catalog/movie/top.json" }, 200u16, B_PAGE))
     config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/catalog/movie/find/search=good.json" }, 200u16, B_PAGE))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/meta/series/tt5.json" }, 200u16, B_SHOW))
     move config
 }
 
@@ -128,5 +130,21 @@ test "details screen settings are changed and kept" {
         assert meta_call(app, "metadataSettings.snapshot", "{}").contains("\"tabLayout\":true")
         assert meta_call(app, "metadataSettings.set", "{\"key\":\"nothing\",\"value\":1}") == "UNKNOWN_SETTING"
         assert meta_call(app, "metadataSettings.reset", "{}").contains("\"tabLayout\":false")
+    }
+}
+
+test "the calendar shows the next episode of a saved show" {
+    provide { http.Client.Stub(browse_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.PoolTasks } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        app.content.addons.initialize(app.core)
+        let _ = app.content.addons.add_addon(app.core, app.bridge, "https://cat.example/manifest.json")
+        assert nuvio.content.calendar_handle(app).contains("\"loading\":false,\"refreshing\":false,\"days\":[]")
+        app.library.library.ensure_loaded(app.core, app.account.active_profile_id())
+        let item = nuvio.library.LibraryItem { id: "tt5", type_: "series", name: "Show", saved_at_epoch_ms: 1 }
+        let _ = app.library.library.toggle_saved(app.core, app.account.active_profile_id(), item)
+        let shown = nuvio.content.calendar_handle(app)
+        assert shown.contains("\"date\":\"1970-01-03\"")
+        assert shown.contains("\"episodeTitle\":\"Pilot\"")
     }
 }
