@@ -1,0 +1,132 @@
+namespace nuvio.social
+
+// Port of the protocol half of party_channel.rs: the Phoenix frames of a private broadcast and presence
+// channel. The socket is party_runner.blood's.
+
+const JOIN_REF: str = "1"
+
+/// What one server message means.
+pub enum PartyChannelEvent {
+    Joined,
+    /// The channel dropped and must be joined again.
+    Dropped,
+    Message { event: str, payload: std.json.Value },
+    /// Member id and what it tracked (JSON text); the ids that left.
+    Presence { joins: Vec<(str, str)>, leaves: Vec<str> },
+    Ignored,
+}
+
+pub fn party_channel_topic(party_id: str) -> str { "realtime:watch-party:$party_id" }
+
+/// The websocket address of the server at `base`; None when it is not an address.
+pub fn party_websocket_url(base: str, key: str) -> Option<str> {
+    let parts: Vec<str> = base.split("://")
+    if parts.len() != 2 { return .None }
+    let scheme: str = if std.text.eq_ignore_ascii_case(parts[0], "http") { "ws" } else { "wss" }
+    let rest: str = parts[1].clone()
+    let end = rest.len()
+    while end > 0 && rest.byte(end - 1) == '/' { end -= 1 }
+    let escaped = ""
+    std.url.encode_form(mut escaped, key)
+    .Some("$scheme://${rest[0..end]}/realtime/v1/websocket?apikey=$escaped&vsn=1.0.0")
+}
+
+pub fn party_frame(topic: str, event: str, payload: str, reference: str) -> str {
+    let t = std.json.encode(topic.clone())
+    let e = std.json.encode(event.clone())
+    let r = std.json.encode(reference.clone())
+    let j = std.json.encode(JOIN_REF)
+    "{\"event\":$e,\"join_ref\":$j,\"payload\":$payload,\"ref\":$r,\"topic\":$t}"
+}
+
+/// The first message: who this member is and what the channel carries.
+pub fn party_join_frame(topic: str, member_id: str, token: str) -> str {
+    let key = std.json.encode(member_id.clone())
+    let access = std.json.encode(token.clone())
+    let payload = "{\"access_token\":$access,\"config\":{\"broadcast\":{\"ack\":false,\"self\":false},\"postgres_changes\":[],\"presence\":{\"enabled\":true,\"key\":$key},\"private\":true}}"
+    party_frame(topic, "phx_join", payload, JOIN_REF)
+}
+
+/// One outbox entry as a frame; `track` is presence, everything else a broadcast.
+pub fn party_outgoing_frame(topic: str, out: PartyOutgoing, reference: u64) -> str {
+    let body = out.payload.clone()
+    if out.event == "track" {
+        return party_frame(topic, "presence", "{\"event\":\"track\",\"payload\":$body,\"type\":\"presence\"}", "$reference")
+    }
+    let name = std.json.encode(out.event.clone())
+    party_frame(topic, "broadcast", "{\"event\":$name,\"payload\":$body,\"type\":\"broadcast\"}", "$reference")
+}
+
+fn text_at(value: std.json.Value, name: str) -> str {
+    let .Some(found) = value.get_view(name) else { return "" }
+    match found {
+        .Str { value } => value.clone(),
+        _ => "",
+    }
+}
+
+fn presence_states(value: std.json.Value) -> Vec<(str, str)> {
+    let states: Vec<(str, str)> = []
+    match value {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let state = "{}"
+                if values[i].get_view("metas") is .Some(metas) {
+                    match metas {
+                        .List { items } => {
+                            if items.len() > 0 && items[0] is .Object { .. } { state = items[0].encode() }
+                        },
+                        _ => {},
+                    }
+                }
+                states.push((keys[i].clone(), move state))
+            }
+        },
+        _ => {},
+    }
+    states
+}
+
+fn keys_of(states: Vec<(str, str)>) -> Vec<str> {
+    let keys: Vec<str> = []
+    for i in 0..states.len() {
+        let (key, _) = states[i]
+        keys.push(key.clone())
+    }
+    keys
+}
+
+pub fn read_party_message(topic: str, text: str) -> PartyChannelEvent {
+    let message = std.json.Value.parse(text) catch { _ => std.json.Value.Null }
+    if text_at(message, "topic") != topic { return .Ignored }
+    let .Some(payload) = message.get_view("payload") else { return .Ignored }
+    let event = text_at(message, "event")
+    match event {
+        "phx_reply" => {
+            if text_at(message, "ref") != JOIN_REF { return .Ignored }
+            if text_at(payload.to_owned(), "status") != "ok" { return .Dropped }
+            .Joined
+        },
+        "phx_error" | "phx_close" => .Dropped,
+        "broadcast" => {
+            let body = payload.to_owned()
+            let name = text_at(body, "event")
+            let known = false
+            for allowed in PARTY_EVENT_NAMES.split(" ") { if allowed == name { known = true } }
+            let .Some(inner) = body.get_view("payload") else { return .Ignored }
+            let owned = inner.to_owned()
+            if !known || !(owned is .Object { .. }) { return .Ignored }
+            .Message { event: move name, payload: move owned }
+        },
+        "presence_state" => .Presence { joins: presence_states(payload.to_owned()), leaves: [] },
+        "presence_diff" => {
+            let body = payload.to_owned()
+            let joins: Vec<(str, str)> = []
+            if body.get_view("joins") is .Some(value) { joins = presence_states(value.to_owned()) }
+            let leaves: Vec<str> = []
+            if body.get_view("leaves") is .Some(value) { leaves = keys_of(presence_states(value.to_owned())) }
+            .Presence { joins: move joins, leaves: move leaves }
+        },
+        _ => .Ignored,
+    }
+}

@@ -39,7 +39,7 @@ fn announce(port: u16, token: str) -> bool needs { std.sys.Stdio } {
 
 fn run(token: str, move app: App) -> u8
     needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client, std.tasks.Tasks,
-        nuvio.core.Windows, std.Unsafe,
+        std.sys.TlsRoots, http.HostLookup, tls.Tls, nuvio.core.Windows, std.Unsafe,
         nuvio.native.Kernel, nuvio.native.Calls, nuvio.native.Callbacks, nuvio.native.Win32, nuvio.native.Threads,
         nuvio.native.HostEntry, nuvio.player_runtime.PlayerHost, nuvio.player_runtime.Player } {
     let status: u8 = 0u8

@@ -540,7 +540,7 @@ pub fn listen() -> (std.os.Fd, u16) needs { std.sys.Net } fails { std.sys.IoErro
 /// Serves until "app.shutdown". `ready` runs once the server accepts calls.
 pub fn serve(app: nuvio.App, token: str, move listener: std.os.Fd)
     needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client, std.tasks.Tasks,
-        nuvio.core.Windows, std.Unsafe,
+        nuvio.core.Windows, std.Unsafe, std.sys.TlsRoots, http.HostLookup, tls.Tls,
         nuvio.native.Kernel, nuvio.native.Calls, nuvio.native.Callbacks, nuvio.native.Win32, nuvio.native.Threads,
         nuvio.native.HostEntry, nuvio.player_runtime.PlayerHost, nuvio.player_runtime.Player }
     fails { std.sys.IoError } {
@@ -564,6 +564,7 @@ pub fn serve(app: nuvio.App, token: str, move listener: std.os.Fd)
             workers.push_linear(fork { nuvio.streams.fetch(app) })
         }
         workers.push_linear(fork { nuvio.streams.publish(app) })
+        workers.push_linear(fork { nuvio.social.run_party(app) })
         outcome = try {
             event_loop(app, q, token, listener, mut poll)?
             .None

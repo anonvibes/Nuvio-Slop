@@ -1,0 +1,165 @@
+namespace nuvio.social
+
+// Port of party_bridge.rs: party entry points outside the player, and the `party` topic. The last party
+// is remembered on disk so a restarted app can offer to rejoin.
+
+pub const PARTY_SAVED_STORE: str = "nuvio_party_last_session"
+
+pub fn party_method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        "party.snapshot" | "party.join" | "party.rejoin" | "party.leave" | "party.end" =>
+            .Some(nuvio.bridge.MethodOptions.serial()),
+        _ => .None,
+    }
+}
+
+fn saved_code(app: nuvio.App) -> Option<str> needs { std.sys.Fs } {
+    app.core.storage.get_string(PARTY_SAVED_STORE, "code")
+}
+
+fn forget_party(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    app.core.storage.put_string(PARTY_SAVED_STORE, "code", .None)
+    app.core.storage.put_string(PARTY_SAVED_STORE, "title", .None)
+}
+
+/// Saves the running party's code, or drops it once the party ended, was left or removed this member.
+pub fn remember_party(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    let current: Option<(str, str)> = app.social.party.with { mut r =>
+        let found: Option<(str, str)> = .None
+        if r.party is .Some(p) { found = .Some((p.code.clone(), p.media.title.clone())) }
+        found
+    }
+    match current {
+        .Some(pair) => {
+            let (code, title) = pair
+            app.social.had_party.with { mut had => had = true }
+            if (saved_code(app) ?? "") != code || (app.core.storage.get_string(PARTY_SAVED_STORE, "title") ?? "") != title {
+                app.core.storage.put_string(PARTY_SAVED_STORE, "code", .Some(code.clone()))
+                app.core.storage.put_string(PARTY_SAVED_STORE, "title", .Some(title.clone()))
+            }
+        },
+        .None => {
+            let had = app.social.had_party.with { mut had => std.mem.replace(mut had, false) }
+            if had { forget_party(app) }
+        },
+    }
+}
+
+fn media_json(media: PartyMedia) -> str {
+    let kind = std.json.encode(media.type_.clone())
+    let meta_id = std.json.encode(media.meta_id.clone())
+    let meta_type = std.json.encode(media.meta_type.clone())
+    let video: str = media.video_id ?? media.meta_id
+    let video_id = std.json.encode(video)
+    let title = std.json.encode(media.title.clone())
+    let episode_title = std.json.encode(media.episode_title)
+    let season = std.json.encode(media.season)
+    let episode = std.json.encode(media.episode)
+    let poster = std.json.encode(media.poster)
+    "{\"type\":$kind,\"metaId\":$meta_id,\"metaType\":$meta_type,\"videoId\":$video_id,\"title\":$title,\"episodeTitle\":$episode_title,\"season\":$season,\"episode\":$episode,\"poster\":$poster}"
+}
+
+fn party_json(party: ActiveParty) -> str {
+    let members: Vec<str> = []
+    for m in party.members {
+        let id = std.json.encode(m.id.clone())
+        let name = std.json.encode(m.display_name.clone())
+        let host = match party.host_member_id {
+            .Some(h) => h == m.id,
+            .None => false,
+        }
+        let own = m.id == party.member_id
+        members.push("{\"id\":$id,\"name\":$name,\"isHost\":$host,\"isSelf\":$own}")
+    }
+    let code = std.json.encode(party.code.clone())
+    let shown = std.json.encode(format_party_code(party.code))
+    "{\"code\":$code,\"displayCode\":$shown,\"isHost\":${party.is_host()},\"connected\":${party.connected},\"memberCount\":${party.members.len()},\"maxMembers\":${party.max_members},\"members\":[${std.text.join(members, ",")}],\"media\":${media_json(party.media)}}"
+}
+
+/// The `party` topic; `error` is the JSON text of the last join's failure.
+fn party_snapshot_with(app: nuvio.App, error: str) -> str needs { std.sys.Fs } {
+    let (party, busy) = app.social.party.with { mut r => (r.current_party(), r.busy) }
+    let resumable: str = "null"
+    if party.is_none() {
+        if saved_code(app) is .Some(code) {
+            let c = std.json.encode(code.clone())
+            let shown = std.json.encode(format_party_code(code))
+            let title = std.json.encode(app.core.storage.get_string(PARTY_SAVED_STORE, "title") ?? "")
+            resumable = "{\"code\":$c,\"displayCode\":$shown,\"title\":$title}"
+        }
+    }
+    let body: str = match party {
+        .Some(p) => party_json(p),
+        .None => "null",
+    }
+    "{\"available\":${party_supported(app)},\"canUse\":${party_can_use(app)},\"busy\":$busy,\"error\":$error,\"resumable\":$resumable,\"party\":$body}"
+}
+
+pub fn party_topic(app: nuvio.App) -> str needs { std.sys.Fs } { party_snapshot_with(app, "null") }
+
+/// Saves what has to be saved and sends the `party` topic.
+pub fn publish_party(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    app.social.party.with { mut r => r.changed = false }
+    remember_party(app)
+    app.bridge.emit("party", party_topic(app))
+}
+
+fn error_name(error: PartyError) -> str {
+    match error {
+        .NotFound => "NotFound",
+        .Full => "Full",
+        .Removed => "Removed",
+        .Ended => "Ended",
+        .RateLimited => "RateLimited",
+        .SignInRequired => "SignInRequired",
+        .Unavailable => "Unavailable",
+        .Network => "Network",
+    }
+}
+
+fn join_reply(app: nuvio.App, code: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    let error: Option<PartyError> = if is_valid_party_code(code) { join_party(app, code) } else { .Some(.NotFound) }
+    remember_party(app)
+    if error is .Some(e) {
+        if (e == .NotFound || e == .Ended || e == .Removed) && (saved_code(app) ?? "") == code { forget_party(app) }
+    }
+    publish_party(app)
+    let text: str = match error {
+        .Some(e) => "\"${error_name(e)}\"",
+        .None => "null",
+    }
+    party_snapshot_with(app, text)
+}
+
+/// `party.leave` and `party.end`.
+fn give_up(app: nuvio.App, end: bool) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    if (app.social.party.with { mut r => r.party.is_some() }) {
+        if end { end_party(app) } else { leave_party(app) }
+    } else if saved_code(app) is .Some(code) {
+        // After a restart there is no live session: rejoin only to give the seat up properly.
+        if join_party(app, code).is_none() { leave_party(app) }
+    }
+    forget_party(app)
+    publish_party(app)
+    party_topic(app)
+}
+
+pub fn party_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { nuvio.bridge.BridgeError } {
+    match call.method {
+        "party.join" => {
+            let code: str = match call.get("code") {
+                .Some(value) => match value {
+                    .Str { value } => value.clone(),
+                    _ => "",
+                },
+                .None => "",
+            }
+            join_reply(app, normalize_party_code(code))
+        },
+        "party.rejoin" => join_reply(app, saved_code(app) ?? ""),
+        "party.leave" => give_up(app, false),
+        "party.end" => give_up(app, true),
+        _ => party_topic(app),
+    }
+}

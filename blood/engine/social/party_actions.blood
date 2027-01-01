@@ -1,0 +1,398 @@
+namespace nuvio.social
+
+// The party_repository.rs methods that call the server: create, join, leave, end, host settings, and the
+// jobs the session logic asks for. The lock is never held across a call.
+
+const DEFAULT_NAME: str = "Nuvio"
+const AVATAR_LIMIT: u64 = 512
+
+/// A clock that never jumps, in milliseconds.
+pub fn party_mono_ms() -> i64 needs { std.sys.Clock } { (std.sys.Clock.now() / 1000000u64).to_i64() }
+
+pub fn party_server_supports(app: nuvio.App) -> bool needs { std.sys.Fs } {
+    nuvio.core.active_server_configuration(app.core.storage).capabilities.watch_party
+}
+
+pub fn party_supported(app: nuvio.App) -> bool needs { std.sys.Fs } {
+    party_server_supports(app) && app.social.party.with { mut r => r.enabled }
+}
+
+/// A real account, not a guest.
+pub fn party_signed_in(app: nuvio.App) -> bool {
+    app.account.state.with { mut st =>
+        match st.auth {
+            .Authenticated { is_anonymous, .. } => !is_anonymous,
+            _ => false,
+        }
+    }
+}
+
+pub fn party_can_use(app: nuvio.App) -> bool needs { std.sys.Fs } {
+    party_supported(app) && party_signed_in(app)
+}
+
+fn party_device_id(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    nuvio.account.current_client_id(app.core) ?? ""
+}
+
+/// The profile picture other members can load: a public one, or a day-long link to a supporter one.
+fn shareable_avatar(app: nuvio.App, profile: nuvio.account.NuvioProfile) -> Option<str>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let backend: str = nuvio.core.active_server_configuration(app.core.storage).backend_url
+    if nuvio.account.normalized_avatar_url(profile.avatar_url) is .Some(custom) {
+        if custom.starts_with("$backend/storage/v1/object/") { return .Some(custom.clone()) }
+        return .None
+    }
+    let .Some(id) = profile.avatar_id else { return .None }
+    let found: Option<nuvio.account.AvatarCatalogItem> = app.account.state.with { mut st =>
+        let found: Option<nuvio.account.AvatarCatalogItem> = .None
+        for i in 0..st.avatars.len() {
+            if st.avatars[i].id == id { found = .Some(nuvio.account.copy_avatar(st.avatars[i])) }
+        }
+        found
+    }
+    let .Some(avatar) = found else { return .None }
+    if !avatar.member_only {
+        if nuvio.content.is_blank(avatar.storage_path) { return .None }
+        return nuvio.account.avatar_image_url(avatar, backend)
+    }
+    let path = "/storage/v1/object/sign/${nuvio.account.MEMBER_AVATAR_BUCKET}/${avatar.storage_path}"
+    let query: Vec<(str, str)> = []
+    let headers: Vec<(str, str)> = []
+    match try app.core.supabase.request("POST", path, query, .Some("{\"expiresIn\":86400}"), headers) {
+        .Ok(answer) => {
+            let .Some(signed) = nuvio.content.json_string(answer, "signedURL") else { return .None }
+            let from: u64 = 0
+            while from < signed.len() && signed.byte(from) == '/' { from += 1 }
+            .Some("$backend/storage/v1/${signed[from..signed.len()]}")
+        },
+        .Err(_) => {
+            app.bridge.log("AvatarRepository", "Unable to share supporter avatar")
+            .None
+        },
+    }
+}
+
+fn hex_color_text(color: str) -> bool {
+    if color.len() != 7 || color.byte(0) != '#' { return false }
+    for i in 1..7 {
+        let b = color.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) { return false }
+    }
+    true
+}
+
+pub fn party_identity(app: nuvio.App) -> PartyIdentity needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let identity = PartyIdentity { device_id: party_device_id(app), display_name: DEFAULT_NAME.clone() }
+    let .Some(profile) = app.account.active_profile() else { return identity }
+    let name: str = nuvio.content.uni_trim(profile.name)
+    if !name.is_empty() {
+        let kept = ""
+        let count: u64 = 0
+        for c in name.chars() {
+            if count >= 40 { break }
+            std.text.push_char(mut kept, c)
+            count += 1
+        }
+        identity.display_name = kept
+    }
+    if shareable_avatar(app, profile) is .Some(url) {
+        if url.starts_with("https://") && url.len() <= AVATAR_LIMIT { identity.avatar_url = .Some(url.clone()) }
+    }
+    if hex_color_text(profile.avatar_color_hex) { identity.avatar_color = .Some(profile.avatar_color_hex.clone()) }
+    identity.profile_index = .Some(profile.profile_index)
+    identity
+}
+
+fn call_failed(app: nuvio.App) { app.bridge.log("Party", "Watch party call failed") }
+
+fn set_party_busy(app: nuvio.App, busy: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    app.social.party.with { mut r =>
+        r.busy = busy
+        r.changed = true
+    }
+    publish_party(app)
+}
+
+/// Creates a party for `media`, or joins the one with `code`. None: it worked.
+fn start_party(app: nuvio.App, code: Option<str>, media: Option<PartyMedia>) -> Option<PartyError>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if !party_supported(app) { return .Some(.Unavailable) }
+    if !party_signed_in(app) { return .Some(.SignInRequired) }
+    set_party_busy(app, true)
+    let error = request_party(app, code, media)
+    set_party_busy(app, false)
+    error
+}
+
+fn request_party(app: nuvio.App, code: Option<str>, media: Option<PartyMedia>) -> Option<PartyError>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let sent = party_mono_ms()
+    let identity = party_identity(app)
+    let response: Result<PartySnapshot, str> = match code {
+        .Some(c) => party_join(app.core, c, identity),
+        .None => match media {
+            .Some(m) => party_create(app.core, identity, m, .None),
+            .None => { return .Some(.Network) },
+        },
+    }
+    let snapshot: PartySnapshot = match move response {
+        .Ok(value) => value,
+        .Err(_) => {
+            call_failed(app)
+            return .Some(.Network)
+        },
+    }
+    if party_error_of(snapshot.error) is .Some(error) {
+        if error == .Unavailable { app.social.party.with { mut r => r.set_enabled(false) } }
+        return .Some(error)
+    }
+    let playback: Option<PartyPlayback> = .None
+    if snapshot.party is .Some(info) { if info.playback is .Some(p) { playback = .Some(p.clone()) } }
+    let server_time = snapshot.server_time_ms
+    let .Some(party) = active_party_of(snapshot) else { return .Some(.Network) }
+    let now = party_mono_ms()
+    app.social.party.with { mut r =>
+        r.stop_session()
+        r.clock = PartyClock {}
+        if server_time is .Some(at) { r.clock.add_sample(at, sent, now) }
+        r.start_session(party.clone(), playback, now)
+    }
+    .None
+}
+
+pub fn create_party(app: nuvio.App, move media: PartyMedia) -> Option<PartyError>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    start_party(app, .None, .Some(move media))
+}
+
+pub fn join_party(app: nuvio.App, code: str) -> Option<PartyError>
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    start_party(app, .Some(normalize_party_code(code)), .None)
+}
+
+/// Gives the seat up: the session ends here at once and the server is told by the party thread.
+pub fn leave_party(app: nuvio.App) {
+    app.social.party.with { mut r =>
+        if r.party is .Some(p) {
+            let id: str = p.id.clone()
+            r.stop_session()
+            r.jobs.push(.Leave { party_id: id })
+        }
+    }
+}
+
+/// Host only: ends the party for everyone. It stays if the server refuses or cannot be reached.
+pub fn end_party(app: nuvio.App) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let .Some(id) = app.social.party.with { mut r => r.party_id() } else { return }
+    match move party_end(app.core, id, party_device_id(app)) {
+        .Ok(snapshot) => {
+            if snapshot.error.is_none() {
+                app.social.party.with { mut r =>
+                    if (r.party_id() ?? "") == id { r.stop_session() }
+                }
+            }
+        },
+        .Err(_) => call_failed(app),
+    }
+}
+
+fn apply_answer(app: nuvio.App, party_id: str, move answer: Result<PartySnapshot, str>) needs { std.sys.Clock } {
+    match move answer {
+        .Ok(snapshot) => {
+            let now = party_mono_ms()
+            app.social.party.with { mut r =>
+                if (r.party_id() ?? "") == party_id { r.apply_snapshot(snapshot.clone(), now) }
+            }
+        },
+        .Err(_) => call_failed(app),
+    }
+}
+
+pub fn remove_party_member(app: nuvio.App, member_id: str) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let .Some(id) = app.social.party.with { mut r => r.party_id() } else { return }
+    apply_answer(app, id, party_remove_member(app.core, id, party_device_id(app), member_id))
+}
+
+pub fn set_party_host_only(app: nuvio.App, enabled: bool) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let .Some(party) = app.social.party.with { mut r => r.current_party() } else { return }
+    if !party.is_host() || party.host_only == enabled { return }
+    app.social.party.with { mut r => r.set_host_only_flag(enabled) }
+    let answer = party_set_host_only(app.core, party.id, party_device_id(app), enabled)
+    let refused = match answer {
+        .Ok(snapshot) => snapshot.party.is_none(),
+        .Err(_) => true,
+    }
+    if refused { app.social.party.with { mut r => r.set_host_only_flag(party.host_only) } }
+    apply_answer(app, party.id, move answer)
+}
+
+/// Asks the server whether parties are switched on.
+pub fn refresh_party_enabled(app: nuvio.App) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if !party_server_supports(app) { return }
+    match move party_enabled(app.core) {
+        .Ok(enabled) => app.social.party.with { mut r =>
+            r.set_enabled(enabled)
+            if !enabled { r.finish(.Ended) }
+        },
+        .Err(_) => call_failed(app),
+    }
+}
+
+// ---- chat ----------------------------------------------------------------------------------------
+
+fn send_chat_message(app: nuvio.App, message: PartyChatMessage) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let .Some(id) = app.social.party.with { mut r => r.party_id() } else { return }
+    let answer = party_send_message(app.core, id, party_device_id(app), message.body, message.key)
+    let sent: Option<PartyChatPayload> = .None
+    match answer {
+        .Ok(result) => { if result.message is .Some(m) { sent = .Some(m.clone()) } },
+        .Err(_) => app.bridge.log("PartyChat", "Chat message failed"),
+    }
+    app.social.party.with { mut r => r.chat.delivered(id, message.key, sent) }
+}
+
+/// Queues the typed text; it shows at once as on its way.
+pub fn send_party_chat(app: nuvio.App, text: str) needs { std.sys.Clock, std.sys.Random } {
+    let client_id: str = new_chat_client_id() catch { _ => "" }
+    if client_id.is_empty() { return }
+    let now = party_mono_ms()
+    let wall = nuvio.core.now_millis()
+    app.social.party.with { mut r =>
+        let at = r.now_ms(now, wall)
+        if r.chat.compose(text, client_id, at) is .Some(m) { r.jobs.push(.ChatSend { message: m.clone() }) }
+    }
+}
+
+pub fn retry_party_chat(app: nuvio.App, key: str) {
+    app.social.party.with { mut r =>
+        if r.chat.retry(key) is .Some(m) { r.jobs.push(.ChatSend { message: m.clone() }) }
+    }
+}
+
+fn fetch_chat_history(app: nuvio.App) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let .Some((id, after)) = app.social.party.with { mut r =>
+        let wanted: Option<(str, Option<i64>)> = .None
+        if r.party_id() is .Some(id) { wanted = .Some((id.clone(), r.chat.history_after())) }
+        wanted
+    } else { return }
+    match move party_list_messages(app.core, id, party_device_id(app), after) {
+        .Ok(history) => app.social.party.with { mut r =>
+            r.chat.apply_history(id, after, history.clone())
+            for key in r.chat.failed_keys() {
+                if r.chat.retry(key) is .Some(m) { r.jobs.push(.ChatSend { message: m.clone() }) }
+            }
+        },
+        .Err(_) => app.bridge.log("PartyChat", "Chat history failed"),
+    }
+}
+
+// ---- jobs ----------------------------------------------------------------------------------------
+
+fn rejoin_party(app: nuvio.App, party: ActiveParty) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    // The party may well be running; the next heartbeat asks again.
+    let snapshot: PartySnapshot = match move party_join(app.core, party.code, party_identity(app)) {
+        .Ok(value) => value,
+        .Err(_) => {
+            call_failed(app)
+            return
+        },
+    }
+    let error: str = snapshot.error ?? ""
+    if error == "party_full" || error == "rate_limited" { return }
+    let rejoined: Option<ActiveParty> = if error.is_empty() { active_party_of(snapshot) } else { .None }
+    let now = party_mono_ms()
+    app.social.party.with { mut r =>
+        if (r.party_id() ?? "") == party.id {
+            match rejoined {
+                .None => {
+                    let event: PartyEvent = if error == "removed" { .Removed } else { .Ended }
+                    r.finish(move event)
+                },
+                .Some(next) => {
+                    if next.member_id == party.member_id {
+                        if r.current_party() is .Some(held) {
+                            let updated = held.clone()
+                            updated.members = next.members.clone()
+                            updated.host_member_id = next.host_member_id.clone()
+                            r.party = .Some(move updated)
+                            r.changed = true
+                        }
+                    } else {
+                        let playback: Option<PartyPlayback> = match r.playback {
+                            .Some(p) => .Some(p.clone()),
+                            .None => .None,
+                        }
+                        r.stop_session()
+                        r.start_session(next.clone(), playback, now)
+                    }
+                },
+            }
+        }
+    }
+}
+
+fn run_party_job(app: nuvio.App, job: PartyJob) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if job is .Leave { party_id } {
+        if party_leave(app.core, party_id, party_device_id(app)) is .Err(_) { call_failed(app) }
+        return
+    }
+    let .Some(party) = app.social.party.with { mut r => r.current_party() } else { return }
+    match job {
+        .Heartbeat => apply_answer(app, party.id, party_heartbeat(app.core, party.id, party_device_id(app))),
+        .RefreshMembers { announce } => {
+            apply_answer(app, party.id, party_heartbeat(app.core, party.id, party_device_id(app)))
+            let .Some(joined) = announce else { return }
+            if joined == party.member_id { return }
+            app.social.party.with { mut r =>
+                if r.current_party() is .Some(now) {
+                    if now.member(.Some(joined.clone())) is .Some(m) { r.emit(.MemberJoined { name: m.display_name.clone() }) }
+                }
+            }
+        },
+        .Persist => {
+            let playback: Option<PartyPlayback> = app.social.party.with { mut r =>
+                let held: Option<PartyPlayback> = .None
+                if r.playback is .Some(p) { held = .Some(p.clone()) }
+                held
+            }
+            if playback.is_some() {
+                apply_answer(app, party.id, party_update(app.core, party.id, party_device_id(app), .None, playback))
+            }
+        },
+        .PublishMedia { media, playback } => {
+            let next: Option<PartyPlayback> = match playback {
+                .Some(p) => .Some(p.clone()),
+                .None => .None,
+            }
+            apply_answer(app, party.id,
+                party_update(app.core, party.id, party_device_id(app), .Some(media.clone()), next))
+        },
+        .Rejoin => rejoin_party(app, party),
+        .ClockSample => {
+            let sent = party_mono_ms()
+            if party_server_clock(app.core) is .Ok(server) {
+                let now = party_mono_ms()
+                app.social.party.with { mut r => r.clock.add_sample(server, sent, now) }
+            }
+        },
+        .ChatHistory => fetch_chat_history(app),
+        .ChatSend { message } => send_chat_message(app, message),
+        .Leave { .. } => {},
+    }
+}
+
+/// Does the server work the session asked for.
+pub fn run_party_jobs(app: nuvio.App) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    loop (turn: u64 = 0) {
+        let job: Option<PartyJob> = app.social.party.with { mut r =>
+            let next: Option<PartyJob> = .None
+            if r.jobs.len() > 0 { next = try r.jobs.remove(0) }
+            next
+        }
+        let .Some(found) = job else { break }
+        run_party_job(app, found)
+        if turn >= 32 { break }
+        continue(turn + 1)
+    }
+}

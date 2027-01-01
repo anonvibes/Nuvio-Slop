@@ -1,0 +1,230 @@
+namespace nuvio.social
+
+// The party thread (the spawned tasks of party_repository.rs and the socket of party_channel.rs): keeps
+// the live channel of the current session open, runs its timers and server calls, and follows the account.
+
+const CHANNEL_HEARTBEAT_MS: i64 = 15000
+const RECONNECT_DELAY_MS: i64 = 7000
+const READ_WAIT_MS: u64 = 50u64
+const SEND_WAIT_MS: u64 = 5000u64
+
+/// The account and server as last seen, to act on changes.
+priv struct AccountWatch {
+    seen: u64 = 0u64,
+    known: bool = false,
+    due_ms: i64 = 0,
+}
+
+/// Leaves on sign-out and asks whether parties are on after a sign-in.
+fn watch_account(app: nuvio.App, mut watch: AccountWatch)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let now = party_mono_ms()
+    if now < watch.due_ms { return }
+    watch.due_ms = now + 1000
+    if !party_signed_in(app) {
+        app.social.party.with { mut r => r.stop_session() }
+        watch.known = false
+        return
+    }
+    let generation = app.core.supabase.session_generation()
+    if watch.known && watch.seen == generation { return }
+    watch.known = true
+    watch.seen = generation
+    refresh_party_enabled(app)
+    app.social.party.with { mut r => r.changed = true }
+}
+
+/// Timers, server calls and the screen update.
+fn turn(app: nuvio.App, mut watch: AccountWatch) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    watch_account(app, mut watch)
+    let now = party_mono_ms()
+    let wall = nuvio.core.now_millis()
+    app.social.party.with { mut r => r.tick(now, wall) }
+    run_party_jobs(app)
+    if (app.social.party.with { mut r => r.changed }) { publish_party(app) }
+}
+
+fn token_of(app: nuvio.App) -> Option<str> needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    match try app.core.supabase.access_token() {
+        .Ok(found) => match found {
+            .Some(t) => .Some(t.clone()),
+            .None => .None,
+        },
+        .Err(_) => .None,
+    }
+}
+
+/// One channel connection, until the session changes (true) or the connection drops (false).
+priv struct Link {
+    session: u64,
+    topic: str,
+    token: Option<str>,
+    reference: u64 = 1u64,
+    heartbeat_due_ms: i64,
+}
+
+fn send_frame(mut conn: http.WsConn, frame: str) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let deadline = http.read_deadline(std.sys.Clock.now(), SEND_WAIT_MS)
+    match try conn.send_text(frame, deadline) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+fn hear(app: nuvio.App, topic: str, text: str) -> bool needs { std.sys.Clock } {
+    let now = party_mono_ms()
+    match read_party_message(topic, text) {
+        .Joined => app.social.party.with { mut r => r.on_connection(true) },
+        .Dropped => { return false },
+        .Message { event, payload } => app.social.party.with { mut r => r.on_message(event, payload, now) },
+        .Presence { joins, leaves } => app.social.party.with { mut r => r.on_presence(joins.view_of(), leaves.view_of()) },
+        .Ignored => {},
+    }
+    true
+}
+
+/// Reads for a moment. False when the connection is gone.
+fn receive(app: nuvio.App, mut conn: http.WsConn, topic: str) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let deadline = http.read_deadline(std.sys.Clock.now(), READ_WAIT_MS)
+    match try conn.next_event(deadline) {
+        .Ok(event) => {
+            let .Some(found) = event else { return false }
+            match found {
+                .Message(message) => match message {
+                    .Text(text) => hear(app, topic, text),
+                    .Binary(_) => true,
+                },
+                .Closed(_) => false,
+                .Opened { .. } | .Ping(_) | .Pong(_) => true,
+            }
+        },
+        // Nothing arrived in time.
+        .Err(error) => match error {
+            .Transport(cause) => cause is .Timeout,
+            .Protocol(_) => false,
+        },
+    }
+}
+
+fn flush(app: nuvio.App, mut conn: http.WsConn, mut link: Link) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let waiting: Vec<PartyOutgoing> = app.social.party.with { mut r => std.mem.replace(mut r.outbox, []) }
+    for i in 0..waiting.len() {
+        link.reference += 1u64
+        if !send_frame(mut conn, party_outgoing_frame(link.topic, waiting[i], link.reference)) { return false }
+    }
+    true
+}
+
+fn keep_alive(app: nuvio.App, mut conn: http.WsConn, mut link: Link) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, tls.Tls } {
+    let now = party_mono_ms()
+    if now < link.heartbeat_due_ms { return true }
+    link.heartbeat_due_ms = now + CHANNEL_HEARTBEAT_MS
+    let fresh = token_of(app)
+    if fresh is .Some(value) {
+        if fresh != link.token {
+            link.token = .Some(value.clone())
+            link.reference += 1u64
+            let body = std.json.encode(value.clone())
+            let frame = party_frame(link.topic, "access_token", "{\"access_token\":$body}", "${link.reference}")
+            if !send_frame(mut conn, frame) { return false }
+        }
+    }
+    link.reference += 1u64
+    send_frame(mut conn, party_frame("phoenix", "heartbeat", "{}", "${link.reference}"))
+}
+
+fn converse(app: nuvio.App, mut conn: http.WsConn, mut link: Link, mut watch: AccountWatch) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, tls.Tls } {
+    while !app.bridge.shutdown_requested() {
+        if (app.social.party.with { mut r => r.session }) != link.session { return true }
+        if !receive(app, mut conn, link.topic) { return false }
+        turn(app, mut watch)
+        if (app.social.party.with { mut r => r.session }) != link.session { return true }
+        if !flush(app, mut conn, mut link) { return false }
+        if !keep_alive(app, mut conn, mut link) { return false }
+    }
+    true
+}
+
+/// Joins the channel of the session and stays on it. False when it could not, or it dropped.
+fn run_channel(app: nuvio.App, session: u64, party_id: str, member_id: str, mut watch: AccountWatch) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Client, http.HostLookup,
+        tls.Tls } {
+    let base: str = ""
+    let key: str = ""
+    match try app.core.supabase.endpoint() {
+        .Ok(endpoint) => {
+            base = endpoint.url.clone()
+            key = endpoint.key.clone()
+        },
+        .Err(_) => { return false },
+    }
+    let .Some(url) = party_websocket_url(base, key) else { return false }
+    let config = http.WsDialConfig { allow_insecure: true, allow_private_ips: true }
+    let headers: Vec<(str, str)> = []
+    let opened = try http.WsConn.connect(url, headers.view_of(), .None, config)
+    match move opened {
+        .Err(_) => {
+            app.bridge.log("Party", "Watch party channel failed")
+            false
+        },
+        .Ok(conn) => {
+            let open = move conn
+            let token = token_of(app)
+            let topic = party_channel_topic(party_id)
+            let first: str = match token {
+                .Some(t) => t.clone(),
+                .None => key.clone(),
+            }
+            let link = Link {
+                session,
+                topic: topic.clone(),
+                token,
+                heartbeat_due_ms: party_mono_ms() + CHANNEL_HEARTBEAT_MS,
+            }
+            let closed_on_purpose = send_frame(mut open, party_join_frame(topic, member_id, first)) &&
+                converse(app, mut open, mut link, mut watch)
+            if closed_on_purpose {
+                link.reference += 1u64
+                let _ = send_frame(mut open, party_frame(link.topic, "phx_leave", "{}", "${link.reference}"))
+                http.WsConn.close(move open, http.WsClose.normal(), 2000u64)
+            } else {
+                http.WsConn.abort(move open)
+            }
+            closed_on_purpose
+        },
+    }
+}
+
+/// The party thread: runs until the bridge shuts down.
+pub fn run_party(app: nuvio.App)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.Client, http.HostLookup,
+        tls.Tls } {
+    let watch = AccountWatch {}
+    while !app.bridge.shutdown_requested() {
+        turn(app, mut watch)
+        let current: Option<(u64, str, str)> = app.social.party.with { mut r =>
+            let found: Option<(u64, str, str)> = .None
+            if r.party is .Some(p) { found = .Some((r.session, p.id.clone(), p.member_id.clone())) }
+            found
+        }
+        let .Some((session, party_id, member_id)) = current else {
+            std.time.sleep(std.time.millis(200))
+            continue
+        }
+        if run_channel(app, session, party_id, member_id, mut watch) { continue }
+        app.social.party.with { mut r => if r.session == session { r.on_connection(false) } }
+        let resume = party_mono_ms() + RECONNECT_DELAY_MS
+        while !app.bridge.shutdown_requested() && party_mono_ms() < resume &&
+            (app.social.party.with { mut r => r.session }) == session {
+            turn(app, mut watch)
+            std.time.sleep(std.time.millis(100))
+        }
+    }
+    // The seat stays: the saved code offers to rejoin.
+    run_party_jobs(app)
+}

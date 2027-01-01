@@ -1,0 +1,19 @@
+namespace nuvio.social
+
+// The live state of this area: the watch party, shared by the bridge, the party thread and the player.
+
+pub struct Service {
+    pub party: std.sync.Mutex<PartyRepo>,
+    /// A party was seen since the last time the saved code was dropped.
+    pub had_party: std.sync.Mutex<bool>,
+}
+
+pub fn Service.new() -> Service {
+    Service { party: std.sync.Mutex.new(PartyRepo {}), had_party: std.sync.Mutex.new(false) }
+}
+
+pub fn Service.close(move s: Service) {
+    let Service { party, had_party } = move s
+    let _ = std.sync.Mutex.into_inner(move party)
+    let _ = std.sync.Mutex.into_inner(move had_party)
+}

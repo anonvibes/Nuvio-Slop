@@ -1,0 +1,670 @@
+namespace nuvio.social
+
+// Port of the state half of party_repository.rs (Kotlin PartyRepository.kt): the session, the messages of
+// its channel, the coordinator and the timers. Nothing here touches the network. Times are passed in
+// (`now_ms` never jumps, `wall_ms` is the computer's clock); channel messages go to `outbox` and server
+// calls to `jobs`, which party_runner.blood carries out.
+
+pub const PARTY_EVENT_NAMES: str = "state state_request status control member_joined member_left ended media stream chat"
+
+const HEARTBEAT_EVERY_MS: i64 = 120000
+const PERSIST_DELAY_MS: i64 = 1500
+const STATUS_DELAY_MS: i64 = 250
+const COORDINATOR_TICK_MS: i64 = 500
+const RESUME_GRACE_MS: i64 = 3000
+const WAIT_LIMIT_MS: i64 = 15000
+const CLOCK_SAMPLE_GAP_MS: i64 = 400
+const CLOCK_SAMPLES: i32 = 4
+const EVENT_LIMIT: u64 = 16
+
+/// One message for the channel; `event` "track" is the presence record.
+pub struct PartyOutgoing {
+    pub event: str,
+    pub payload: str,
+}
+
+/// A server call (or a wait for one) that the runner makes outside the lock.
+pub enum PartyJob {
+    Heartbeat,
+    /// A member joined: read the party again and announce their name.
+    RefreshMembers { announce: Option<str> },
+    Persist,
+    PublishMedia { media: PartyMedia, playback: Option<PartyPlayback> },
+    /// This seat is gone on the server: join again with the same code.
+    Rejoin,
+    Leave { party_id: str },
+    ClockSample,
+    ChatHistory,
+    ChatSend { message: PartyChatMessage },
+}
+
+pub struct PartyRepo {
+    pub party: Option<ActiveParty> = .None,
+    pub busy: bool = false,
+    pub playback: Option<PartyPlayback> = .None,
+    pub shared_stream: Option<PartyStream> = .None,
+    /// The server-side switch.
+    pub enabled: bool = true,
+    /// Changes whenever a session starts or stops; the channel belongs to one number.
+    pub session: u64 = 0u64,
+    pub local_presence: Option<PartyPresence> = .None,
+    pub ignored_waiting: Vec<str> = [],
+    pub wait_started_ms: Option<i64> = .None,
+    pub resumed_at_ms: Option<i64> = .None,
+    pub clock: PartyClock = PartyClock {},
+    pub chat: PartyChat = PartyChat {},
+    pub outbox: Vec<PartyOutgoing> = [],
+    pub jobs: Vec<PartyJob> = [],
+    pub events: Vec<PartyEvent> = [],
+    pub notices: Vec<PartyNotice> = [],
+    /// The `party` topic should be sent again.
+    pub changed: bool = false,
+    pub status_due_ms: Option<i64> = .None,
+    pub persist_due_ms: Option<i64> = .None,
+    pub heartbeat_due_ms: i64 = 0,
+    pub coordinator_due_ms: i64 = 0,
+    pub clock_due_ms: i64 = 0,
+    pub clock_samples_left: i32 = 0,
+}
+
+fn json_of_presence(presence: PartyPresence) -> str { std.json.encode(presence) }
+
+fn copy_presence(p: PartyPresence) -> PartyPresence {
+    PartyPresence { member_id: p.member_id.clone(), status: p.status, media_key: p.media_key.clone(), behind_ms: p.behind_ms }
+}
+
+fn PartyRepo.send(mut r: PartyRepo, event: str, move payload: str) {
+    let connected = match r.party {
+        .Some(p) => p.connected,
+        .None => false,
+    }
+    // Dropped while not subscribed, as in Kotlin.
+    if connected { r.outbox.push(PartyOutgoing { event: event.clone(), payload: move payload }) }
+}
+
+fn PartyRepo.emit(mut r: PartyRepo, move event: PartyEvent) {
+    r.events.push(move event)
+    while r.events.len() > EVENT_LIMIT { let _ = try r.events.remove(0) }
+}
+
+fn PartyRepo.party_id(r: PartyRepo) -> Option<str> {
+    if r.party is .Some(p) { return .Some(p.id.clone()) }
+    .None
+}
+
+fn PartyRepo.member_id(r: PartyRepo) -> str {
+    if r.party is .Some(p) { return p.member_id.clone() }
+    ""
+}
+
+/// A copy of the session for readers (the screens and the player).
+pub fn PartyRepo.current_party(r: PartyRepo) -> Option<ActiveParty> {
+    let .Some(p) = r.party else { return .None }
+    .Some(p.clone())
+}
+
+fn PartyRepo.media_key(r: PartyRepo) -> str {
+    if r.party is .Some(p) { return p.media.key() }
+    ""
+}
+
+pub fn PartyRepo.now_ms(r: PartyRepo, now_ms: i64, wall_ms: i64) -> i64 { r.clock.now_ms(now_ms, wall_ms) }
+
+// ---- the session ---------------------------------------------------------------------------------
+
+pub fn PartyRepo.start_session(mut r: PartyRepo, move party: ActiveParty, playback: Option<PartyPlayback>, now_ms: i64) {
+    let key = party.media.key()
+    r.playback = .None
+    if playback is .Some(p) {
+        if p.media_key.is_none() || (p.media_key ?? "") == key { r.playback = .Some(p.clone()) }
+    }
+    r.chat.start(PartyChatRoom { party_id: party.id.clone(), member_id: party.member_id.clone(), members: party.members.clone() })
+    r.party = .Some(move party)
+    r.session += 1
+    r.local_presence = .None
+    r.ignored_waiting = []
+    r.wait_started_ms = .None
+    r.resumed_at_ms = .None
+    r.outbox = []
+    r.status_due_ms = .None
+    r.persist_due_ms = .None
+    r.heartbeat_due_ms = now_ms + HEARTBEAT_EVERY_MS
+    r.coordinator_due_ms = now_ms + COORDINATOR_TICK_MS
+    r.clock_due_ms = now_ms + CLOCK_SAMPLE_GAP_MS
+    r.clock_samples_left = CLOCK_SAMPLES
+    r.changed = true
+}
+
+pub fn PartyRepo.stop_session(mut r: PartyRepo) {
+    if r.party.is_some() { r.session += 1 }
+    r.party = .None
+    r.playback = .None
+    r.shared_stream = .None
+    r.local_presence = .None
+    r.outbox = []
+    r.jobs = []
+    r.status_due_ms = .None
+    r.persist_due_ms = .None
+    r.clock_samples_left = 0
+    r.chat.stop()
+    r.changed = true
+}
+
+/// Ends the session and tells the player why.
+pub fn PartyRepo.finish(mut r: PartyRepo, move event: PartyEvent) {
+    if r.party.is_none() { return }
+    r.stop_session()
+    r.emit(move event)
+}
+
+pub fn PartyRepo.set_enabled(mut r: PartyRepo, enabled: bool) {
+    if r.enabled == enabled { return }
+    r.enabled = enabled
+    r.changed = true
+}
+
+// ---- playback ------------------------------------------------------------------------------------
+
+fn PartyRepo.next_playback(r: PartyRepo, paused: bool, position_ms: i64, rate: f32, waiting: bool, media_key: str, at: i64)
+    -> PartyPlayback {
+    let seq: i64 = match r.playback {
+        .Some(p) => p.seq,
+        .None => 0i64,
+    }
+    PartyPlayback {
+        seq: seq + 1,
+        member_id: .Some(r.member_id()),
+        paused,
+        position_ms: std.num.max(position_ms, 0i64),
+        rate: std.num.min(std.num.max(rate, 0.25f32), 4.0f32),
+        at,
+        media_key: .Some(media_key.clone()),
+        waiting,
+    }
+}
+
+/// Everyone who is waited for now is skipped from here on.
+fn PartyRepo.skip_waiting(mut r: PartyRepo) {
+    let .Some(party) = r.current_party() else { return }
+    let none: Vec<str> = []
+    for id in waiting_member_ids(party, none) {
+        if !r.ignored_waiting.contains(id) { r.ignored_waiting.push(id.clone()) }
+    }
+}
+
+fn PartyRepo.publish(mut r: PartyRepo, paused: bool, position_ms: i64, rate: f32, waiting: bool, at: i64, now_ms: i64) {
+    let .Some(party) = r.current_party() else { return }
+    if !party.can_control() { return }
+    let next = r.next_playback(paused, position_ms, rate, waiting, party.media.key(), at)
+    if r.playback is .Some(current) {
+        if current.paused && !paused {
+            r.resumed_at_ms = .Some(now_ms)
+            if current.waiting && !waiting { r.skip_waiting() }
+        }
+    }
+    if !waiting { r.wait_started_ms = .None }
+    let payload = std.json.encode(next)
+    r.playback = .Some(move next)
+    r.send("state", move payload)
+    r.persist_due_ms = .Some(now_ms + PERSIST_DELAY_MS)
+}
+
+/// The player played, paused, sought or changed speed.
+pub fn PartyRepo.publish_playback(mut r: PartyRepo, paused: bool, position_ms: i64, rate: f32, now_ms: i64, wall_ms: i64) {
+    let at = r.now_ms(now_ms, wall_ms)
+    r.publish(paused, position_ms, rate, false, at, now_ms)
+}
+
+/// The host moved the party to what they play now.
+pub fn PartyRepo.publish_media(mut r: PartyRepo, move media: PartyMedia, position_ms: i64, now_ms: i64, wall_ms: i64) {
+    let .Some(party) = r.current_party() else { return }
+    if media == party.media || !party.is_host() { return }
+    let same_content = media.key() == party.media.key()
+    let next: Option<PartyPlayback> = .None
+    if same_content {
+        if r.playback is .Some(p) { next = .Some(p.clone()) }
+    } else {
+        let fresh = r.next_playback(false, position_ms, 1.0f32, false, media.key(), r.now_ms(now_ms, wall_ms))
+        next = .Some(fresh.clone())
+        r.playback = .Some(move fresh)
+    }
+    r.set_media(media.clone())
+    r.persist_due_ms = .None
+    r.jobs.push(.PublishMedia { media: move media, playback: move next })
+    r.changed = true
+}
+
+fn PartyRepo.set_media(mut r: PartyRepo, move media: PartyMedia) {
+    let .Some(party) = r.current_party() else { return }
+    let next = party.clone()
+    next.media = move media
+    r.party = .Some(move next)
+}
+
+/// Takes a playback from the channel or the server if it is newer than what is held.
+pub fn PartyRepo.accept(mut r: PartyRepo, move candidate: PartyPlayback, now_ms: i64) {
+    let .Some(party) = r.current_party() else { return }
+    if candidate.media_key is .Some(k) { if k != party.media.key() { return } }
+    if party.host_only && candidate.member_id != party.host_member_id { return }
+    let previous: Option<PartyPlayback> = match r.playback {
+        .Some(p) => .Some(p.clone()),
+        .None => .None,
+    }
+    if previous is .Some(current) {
+        if !is_newer(candidate, .Some(current.clone())) { return }
+        if current.paused && !candidate.paused {
+            r.resumed_at_ms = .Some(now_ms)
+            if current.waiting { r.skip_waiting() }
+        }
+    }
+    r.playback = .Some(candidate.clone())
+    if (candidate.member_id ?? "") == party.member_id { return }
+    let .Some(action) = action_of(previous, candidate.clone()) else { return }
+    let .Some(member) = party.member(candidate.member_id.clone()) else { return }
+    r.notices.push(PartyNotice { name: member.display_name.clone(), action, position_ms: candidate.position_ms, rate: candidate.rate })
+    while r.notices.len() > EVENT_LIMIT / 2 { let _ = try r.notices.remove(0) }
+}
+
+fn PartyRepo.apply_media(mut r: PartyRepo, move media: PartyMedia, playback: Option<PartyPlayback>, now_ms: i64) {
+    if r.party.is_none() { return }
+    let key = media.key()
+    let changed = key != r.media_key()
+    r.set_media(media.clone())
+    r.changed = true
+    if changed {
+        r.playback = .None
+        if playback is .Some(p) {
+            if p.media_key.is_none() || (p.media_key ?? "") == key { r.playback = .Some(p.clone()) }
+        }
+        if r.shared_stream is .Some(s) { if s.media_key != key { r.shared_stream = .None } }
+        r.ignored_waiting = []
+        r.wait_started_ms = .None
+        r.emit(.MediaChanged { media: move media })
+    } else if playback is .Some(p) {
+        r.accept(p.clone(), now_ms)
+    }
+}
+
+/// An answer to a heartbeat, update or member removal.
+pub fn PartyRepo.apply_snapshot(mut r: PartyRepo, move snapshot: PartySnapshot, now_ms: i64) {
+    if r.party.is_none() { return }
+    if snapshot.error is .Some(code) {
+        if code == "not_member" { r.jobs.push(.Rejoin) }
+        if code == "party_ended" { r.finish(.Ended) }
+        return
+    }
+    let .Some(info) = snapshot.party else { return }
+    let .Some(party) = r.current_party() else { return }
+    let next = party.clone()
+    let gone: Vec<str> = []
+    for key in next.presence.keys_view() {
+        let kept = false
+        for m in snapshot.members { if m.id == key { kept = true } }
+        if !kept { gone.push(key.clone()) }
+    }
+    for key in gone { next.presence.remove(key) }
+    next.members = snapshot.members.clone()
+    next.host_member_id = info.host_member_id.clone()
+    next.max_members = info.max_members
+    next.host_only = info.host_only
+    let same_media = next.media.key() == info.media.key()
+    r.party = .Some(move next)
+    r.changed = true
+    r.chat.start(PartyChatRoom { party_id: r.party_id() ?? "", member_id: r.member_id(), members: snapshot.members.clone() })
+    if !same_media {
+        let playback: Option<PartyPlayback> = match info.playback {
+            .Some(p) => .Some(p.clone()),
+            .None => .None,
+        }
+        r.apply_media(info.media.clone(), playback, now_ms)
+    }
+    if info.playback is .Some(p) { r.accept(p.clone(), now_ms) }
+}
+
+// ---- presence and the shared stream --------------------------------------------------------------
+
+fn PartyRepo.own_presence(r: PartyRepo) -> PartyPresence {
+    if r.local_presence is .Some(p) { return copy_presence(p) }
+    PartyPresence { member_id: r.member_id() }
+}
+
+fn PartyRepo.put_presence(mut r: PartyRepo, move presence: PartyPresence) {
+    let .Some(party) = r.current_party() else { return }
+    let next = party.clone()
+    next.presence.insert(presence.member_id.clone(), move presence)
+    r.party = .Some(move next)
+}
+
+fn PartyRepo.stop_ignoring(mut r: PartyRepo, member_id: str) {
+    let kept: Vec<str> = []
+    for id in r.ignored_waiting { if id != member_id { kept.push(id.clone()) } }
+    r.ignored_waiting = move kept
+}
+
+/// What this player is doing; sent to the others after a short pause.
+pub fn PartyRepo.set_local_status(mut r: PartyRepo, status: PartyMemberStatus, media_key: Option<str>, behind_ms: Option<i64>,
+    now_ms: i64) {
+    if r.party.is_none() { return }
+    let next = PartyPresence { member_id: r.member_id(), status, media_key: media_key.clone(), behind_ms }
+    if r.local_presence is .Some(p) { if p == next { return } }
+    r.local_presence = .Some(copy_presence(next))
+    if status == .Ready { r.stop_ignoring(next.member_id) }
+    r.put_presence(move next)
+    r.status_due_ms = .Some(now_ms + STATUS_DELAY_MS)
+}
+
+fn PartyRepo.send_stream(mut r: PartyRepo, stream: Option<PartyStream>) {
+    if r.party.is_none() { return }
+    let member = std.json.encode(r.member_id())
+    let body: str = match stream {
+        .Some(s) => std.json.encode(s),
+        .None => "null",
+    }
+    r.shared_stream = match stream {
+        .Some(s) => .Some(s.clone()),
+        .None => .None,
+    }
+    r.send("stream", "{\"member_id\":$member,\"stream\":$body}")
+}
+
+/// The sharing host's player plays this now.
+pub fn PartyRepo.share_stream(mut r: PartyRepo, stream: Option<PartyStream>) {
+    let .Some(party) = r.current_party() else { return }
+    if !party.is_host() || !party.sharing { return }
+    let same = match r.shared_stream {
+        .Some(held) => match stream {
+            .Some(s) => held == s,
+            .None => false,
+        },
+        .None => stream.is_none(),
+    }
+    if !same { r.send_stream(stream) }
+}
+
+pub fn PartyRepo.set_sharing(mut r: PartyRepo, enabled: bool) {
+    let .Some(party) = r.current_party() else { return }
+    if !party.is_host() || party.sharing == enabled { return }
+    let next = party.clone()
+    next.sharing = enabled
+    r.party = .Some(move next)
+    r.changed = true
+    if !enabled { r.send_stream(.None) }
+}
+
+/// Only the switch itself; the server call is the caller's.
+pub fn PartyRepo.set_host_only_flag(mut r: PartyRepo, enabled: bool) {
+    let .Some(party) = r.current_party() else { return }
+    let next = party.clone()
+    next.host_only = enabled
+    r.party = .Some(move next)
+    r.changed = true
+}
+
+// ---- the channel ---------------------------------------------------------------------------------
+
+pub fn PartyRepo.on_connection(mut r: PartyRepo, connected: bool) {
+    let .Some(party) = r.current_party() else { return }
+    let next = party.clone()
+    next.connected = connected
+    r.changed = true
+    if !connected {
+        let gone: Vec<str> = []
+        for key in next.presence.keys_view() { if key != next.member_id { gone.push(key.clone()) } }
+        for key in gone { next.presence.remove(key) }
+        r.party = .Some(move next)
+        r.outbox = []
+        return
+    }
+    let host_sharing = next.is_host() && next.sharing
+    r.party = .Some(move next)
+    let presence = json_of_presence(r.own_presence())
+    r.send("track", presence.clone())
+    r.send("status", move presence)
+    let current: Option<str> = match r.playback {
+        .Some(p) => .Some(std.json.encode(p)),
+        .None => .None,
+    }
+    if current is .Some(state) { r.send("state", state.clone()) }
+    if host_sharing && r.shared_stream is .Some(s) { r.send_stream(.Some(s.clone())) }
+    r.request_state()
+    r.jobs.push(.ChatHistory)
+}
+
+fn PartyRepo.request_state(mut r: PartyRepo) {
+    let member = std.json.encode(r.member_id())
+    r.send("state_request", "{\"member_id\":$member}")
+}
+
+fn decode_playback(value: std.json.Value) -> Option<PartyPlayback> {
+    let read: Option<PartyPlayback> = try std.json.decode<PartyPlayback>(value.encode())
+    read
+}
+
+fn text_field(payload: std.json.Value, name: str) -> Option<str> {
+    let .Some(value) = payload.get_view(name) else { return .None }
+    nuvio.content.content(value.clone())
+}
+
+/// A present value that is not null.
+fn object_field(payload: std.json.Value, name: str) -> Option<std.json.Value> {
+    let .Some(value) = payload.get_view(name) else { return .None }
+    match value {
+        .Null => .None,
+        _ => .Some(value.to_owned()),
+    }
+}
+
+/// One broadcast message of the party channel.
+pub fn PartyRepo.on_message(mut r: PartyRepo, event: str, payload: std.json.Value, now_ms: i64) {
+    let .Some(party) = r.current_party() else { return }
+    match event {
+        "state" => {
+            if decode_playback(payload) is .Some(playback) { r.accept(playback.clone(), now_ms) }
+        },
+        "state_request" => {
+            if (text_field(payload, "member_id") ?? "") == party.member_id { return }
+            r.send("status", json_of_presence(r.own_presence()))
+            if party.is_host() && party.sharing && r.shared_stream is .Some(s) { r.send_stream(.Some(s.clone())) }
+            let current: Option<str> = match r.playback {
+                .Some(p) => .Some(std.json.encode(p)),
+                .None => .None,
+            }
+            if current is .Some(state) { r.send("state", state.clone()) }
+        },
+        "status" => {
+            let read: Option<PartyPresence> = try std.json.decode<PartyPresence>(payload.encode())
+            if read is .Some(status) {
+                if status.member_id == party.member_id { return }
+                if status.status == .Ready { r.stop_ignoring(status.member_id) }
+                r.put_presence(copy_presence(status))
+                r.changed = true
+            }
+        },
+        "control" => {
+            let text: str = std.text.ascii_lower_str(text_field(payload, "host_only") ?? "")
+            if text != "true" && text != "false" { return }
+            let host_only = text == "true"
+            if party.host_only == host_only { return }
+            r.set_host_only_flag(host_only)
+            if !party.is_host() { r.emit(.ControlChanged { host_only }) }
+        },
+        "member_joined" => r.jobs.push(.RefreshMembers { announce: text_field(payload, "member_id") }),
+        "member_left" => r.on_member_left(text_field(payload, "member_id"), text_field(payload, "reason"),
+            text_field(payload, "host_member_id")),
+        "ended" => {
+            if (text_field(payload, "reason") ?? "") == "disabled" { r.set_enabled(false) }
+            r.finish(.Ended)
+        },
+        "media" => {
+            let .Some(raw) = object_field(payload, "media") else { return }
+            let read: Option<PartyMedia> = try std.json.decode<PartyMedia>(raw.encode())
+            let .Some(media) = read else { return }
+            let playback: Option<PartyPlayback> = match object_field(payload, "playback") {
+                .Some(value) => decode_playback(value.clone()),
+                .None => .None,
+            }
+            r.apply_media(media.clone(), playback, now_ms)
+        },
+        "stream" => {
+            if party.is_host() || text_field(payload, "member_id") != party.host_member_id { return }
+            let shared: Option<PartyStream> = .None
+            if object_field(payload, "stream") is .Some(raw) {
+                let read: Option<PartyStream> = try std.json.decode<PartyStream>(raw.encode())
+                if read is .Some(s) { if is_shareable_stream_url(s.url) { shared = .Some(s.clone()) } }
+            }
+            r.shared_stream = move shared
+        },
+        "chat" => r.chat.receive(payload.encode()),
+        _ => {},
+    }
+}
+
+fn PartyRepo.on_member_left(mut r: PartyRepo, member_id: Option<str>, reason: Option<str>, host_member_id: Option<str>) {
+    let .Some(party) = r.current_party() else { return }
+    let .Some(gone) = member_id else { return }
+    if gone == party.member_id {
+        if (reason ?? "") == "removed" {
+            r.finish(.Removed)
+        } else {
+            r.jobs.push(.Rejoin)
+        }
+        return
+    }
+    let name: Option<str> = match party.member(.Some(gone.clone())) {
+        .Some(m) => .Some(m.display_name.clone()),
+        .None => .None,
+    }
+    if (party.host_member_id ?? "") == gone { r.shared_stream = .None }
+    let next = party.clone()
+    let members: Vec<PartyMember> = []
+    for m in next.members { if m.id != gone { members.push(m.clone()) } }
+    next.members = move members
+    next.presence.remove(gone)
+    if host_member_id is .Some(host) { next.host_member_id = .Some(host.clone()) }
+    r.party = .Some(move next)
+    r.stop_ignoring(gone)
+    r.changed = true
+    if name is .Some(n) { r.emit(.MemberLeft { name: n.clone() }) }
+}
+
+/// Presence of the channel: `joins` maps a member id to what it tracked (JSON text), `leaves` names the
+/// ids that stopped.
+pub fn PartyRepo.on_presence(mut r: PartyRepo, joins: [(str, str)], leaves: [str]) {
+    let .Some(party) = r.current_party() else { return }
+    let next = party.clone()
+    let left: Vec<str> = []
+    for i in 0..leaves.len() {
+        let joined = false
+        for j in 0..joins.len() {
+            let (key, _) = joins[j]
+            if key == leaves[i] { joined = true }
+        }
+        if leaves[i] != next.member_id && !joined { left.push(leaves[i].clone()) }
+    }
+    for key in left { next.presence.remove(key) }
+    let ready: Vec<str> = []
+    for i in 0..joins.len() {
+        let (id, state) = joins[i]
+        if id == next.member_id || next.presence.contains_str(id) { continue }
+        let read: Option<PartyPresence> = try std.json.decode<PartyPresence>(state)
+        let presence: PartyPresence = match read {
+            .Some(p) => PartyPresence { member_id: id.clone(), status: p.status, media_key: p.media_key.clone(), behind_ms: p.behind_ms },
+            .None => PartyPresence { member_id: id.clone() },
+        }
+        if presence.status == .Ready { ready.push(id.clone()) }
+        next.presence.insert(id.clone(), move presence)
+    }
+    r.party = .Some(move next)
+    r.changed = true
+    for id in ready { r.stop_ignoring(id) }
+    if !left.is_empty() { r.request_state() }
+}
+
+// ---- timers --------------------------------------------------------------------------------------
+
+/// One coordinator step: pause the party for a member who is loading, and resume it.
+pub fn PartyRepo.coordinate(mut r: PartyRepo, now_ms: i64, wall_ms: i64) {
+    let .Some(party) = r.current_party() else { return }
+    if !party.connected { return }
+    if (coordinator_id(party) ?? "") != party.member_id {
+        r.wait_started_ms = .None
+        return
+    }
+    let playback: PartyPlayback = match r.playback {
+        .Some(p) => p.clone(),
+        .None => { return },
+    }
+    if playback.media_key is .Some(k) { if k != party.media.key() { return } }
+    let waiting = waiting_member_ids(party, r.ignored_waiting.view_of())
+    if !playback.paused {
+        let grace_over = match r.resumed_at_ms {
+            .Some(at) => now_ms - at > RESUME_GRACE_MS,
+            .None => true,
+        }
+        if !waiting.is_empty() && grace_over {
+            let now = r.now_ms(now_ms, wall_ms)
+            let position = expected_position_ms(playback, now, 0i64)
+            r.publish(true, position, playback.rate, true, now, now_ms)
+            r.wait_started_ms = .Some(now_ms)
+        }
+    } else if playback.waiting {
+        if r.wait_started_ms.is_none() { r.wait_started_ms = .Some(now_ms) }
+        let started: i64 = r.wait_started_ms ?? now_ms
+        if waiting.is_empty() || now_ms - started > WAIT_LIMIT_MS {
+            for id in waiting { if !r.ignored_waiting.contains(id) { r.ignored_waiting.push(id.clone()) } }
+            let at = r.now_ms(now_ms, wall_ms)
+            r.publish(false, playback.position_ms, playback.rate, false, at, now_ms)
+        }
+    }
+}
+
+/// Runs whatever timer is due.
+pub fn PartyRepo.tick(mut r: PartyRepo, now_ms: i64, wall_ms: i64) {
+    if r.party.is_none() { return }
+    if r.status_due_ms is .Some(due) {
+        if now_ms >= due {
+            r.status_due_ms = .None
+            r.send("status", json_of_presence(r.own_presence()))
+        }
+    }
+    if r.persist_due_ms is .Some(due) {
+        if now_ms >= due {
+            r.persist_due_ms = .None
+            r.jobs.push(.Persist)
+        }
+    }
+    if now_ms >= r.heartbeat_due_ms {
+        r.heartbeat_due_ms = now_ms + HEARTBEAT_EVERY_MS
+        r.jobs.push(.Heartbeat)
+    }
+    if r.clock_samples_left > 0 && now_ms >= r.clock_due_ms {
+        r.clock_samples_left -= 1
+        r.clock_due_ms = now_ms + CLOCK_SAMPLE_GAP_MS
+        r.jobs.push(.ClockSample)
+    }
+    if now_ms >= r.coordinator_due_ms {
+        r.coordinator_due_ms = now_ms + COORDINATOR_TICK_MS
+        r.coordinate(now_ms, wall_ms)
+    }
+}
+
+/// The server's answer to create or join as a session; None when it carries no party.
+pub fn active_party_of(snapshot: PartySnapshot) -> Option<ActiveParty> {
+    let .Some(info) = snapshot.party else { return .None }
+    let .Some(me) = snapshot.member_id else { return .None }
+    let presence: Map<str, PartyPresence> = Map.new()
+    .Some(ActiveParty {
+        id: info.id.clone(),
+        code: info.code.clone(),
+        member_id: me.clone(),
+        host_member_id: info.host_member_id.clone(),
+        members: snapshot.members.clone(),
+        presence,
+        media: info.media.clone(),
+        max_members: info.max_members,
+        connected: false,
+        host_only: info.host_only,
+        // On by default: the host's own link keeps everyone on the same stream.
+        sharing: true,
+    })
+}
