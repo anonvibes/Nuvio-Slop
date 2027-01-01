@@ -18,7 +18,7 @@ fn labelled_field(mut v: ui.View<Msg>, key: str, label: str, value: str, width: 
             font: ui.Font.sized(16.0, FACE_TEXT), color: .Some(rgb(TEXT)), bg: .Some(rgb(SURFACE)),
             border: .Some(rgb(LINE)), border_w: 1.0, radius: 12.0, pad: ui.Insets.xy(14.0, 10.0),
         })
-        v.field("f", label, value, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style }, send)
+        v.field("f", "", value, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style }, send)
     }
 }
 
@@ -33,6 +33,7 @@ fn text_link(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
     let style = v.style(ui.Style {
         font: ui.Font.sized(14.0, FACE_STRONG), color: .Some(rgb(SUBTLE)), hover_bg: .Some(rgb(RAISED)),
         radius: 8.0, pad: ui.Insets.xy(10.0, 6.0),
+        border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(TEXT)),
     })
     v.button_styled(key, label, style, move msg)
 }
@@ -67,7 +68,7 @@ const AVATAR: f32 = 108.0
 fn avatar_circle(mut v: ui.View<Msg>, key: str, letter: str, color: u32, size: f32, move msg: Msg) {
     let circle = v.style(ui.Style {
         bg: .Some(rgba(color, 0.14)), hover_bg: .Some(rgba(color, 0.3)),
-        border: .Some(rgba(color, 0.4)), border_w: 2.0, corners: .Circle,
+        border: .Some(rgba(color, 0.4)), border_w: 2.0, corners: .Circle, pressed_border: .Some(rgb(TEXT)),
     })
     let initial = type_style(mut v, size * 0.4, FACE_HEAVY, color)
     v.col(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center, style: circle }) { mut v =>
@@ -125,7 +126,7 @@ fn swatch(mut v: ui.View<Msg>, ix: u64, color: str, chosen: bool) {
     let value = parse_color(color, 0x1E88E5u32)
     let style = v.style(ui.Style {
         bg: .Some(rgb(value)), border: .Some(if chosen { rgb(TEXT) } else { rgba(0x000000u32, 0.0) }),
-        border_w: 3.0, corners: .Circle,
+        border_w: 3.0, corners: .Circle, pressed_border: .Some(rgb(SUBTLE)),
     })
     v.col_at("swatch", ix, ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 38.0 }, style }) { mut v =>
         v.on_click(Msg.Flow(FlowMsg.EditColor(ix)))
@@ -195,6 +196,8 @@ pub fn draw_editor(mut v: ui.View<Msg>, s: State) {
 pub fn dialog(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
     let shade = v.style(ui.Style { bg: .Some(rgba(0x000000u32, 0.82)), overlay: true })
     v.col(key, ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+        // Keys bound outside an open dialog do not reach it.
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Flow(FlowMsg.Escape))
         let card = v.style(ui.Style { bg: .Some(rgb(SURFACE)), border: .Some(rgb(LINE)), border_w: 1.0, radius: 24.0 })
         v.col("card", ui.Box { w: .Fixed { pt: 360.0 }, gap: 16.0, align: .Center, pad: ui.Insets.all(28.0), style: card }) { mut v =>
             body(mut v)
@@ -206,6 +209,7 @@ fn key_button(mut v: ui.View<Msg>, digit: u64) {
     let style = v.style(ui.Style {
         font: ui.Font.aligned(22.0, FACE_STRONG, .Center), color: .Some(rgb(TEXT)), bg: .Some(rgb(RAISED)),
         hover_bg: .Some(rgb(0x383838u32)), corners: .Capsule,
+        border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(TEXT)),
     })
     v.button_box("d$digit", "$digit", .Fixed { pt: 74.0 }, .Fixed { pt: 52.0 }, style, Msg.Flow(FlowMsg.PinDigit(digit)))
 }
@@ -257,7 +261,7 @@ fn draw_pin(mut v: ui.View<Msg>, s: State) {
             v.row("last", ui.Box { w: .Hug, gap: 10.0 }) { mut v =>
                 v.spacer("pad", .Fixed { pt: 74.0 }, .Fixed { pt: 1.0 })
                 key_button(mut v, 0u64)
-                let style = v.style(ui.Style { hover_bg: .Some(rgb(RAISED)), corners: .Capsule })
+                let style = v.style(ui.Style { hover_bg: .Some(rgb(RAISED)), corners: .Capsule, border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(TEXT)) })
                 let words = type_style(mut v, 14.0, FACE_STRONG, SUBTLE)
                 v.col("del", ui.Box { w: .Fixed { pt: 74.0 }, h: .Fixed { pt: 52.0 }, align: .Center, justify: .Center, style }) { mut v =>
                     v.on_click(Msg.Flow(FlowMsg.PinBack))

@@ -5,7 +5,7 @@ namespace nuvioapp
 fn stream_card(mut v: ui.View<Msg>, s: State, group: u64, ix: u64) {
     let card = v.style(ui.Style {
         bg: .Some(rgba(0x1A1A1Au32, 0.92)), hover_bg: .Some(rgb(0x2C2C2Cu32)),
-        border: .Some(rgb(LINE)), border_w: 1.0, radius: 16.0,
+        border: .Some(rgb(LINE)), border_w: 1.0, radius: 16.0, pressed_border: .Some(rgb(TEXT)),
     })
     let name = type_style(mut v, 17.0, FACE_STRONG, if s.mine.groups[group].streams[ix].playable { TEXT } else { MUTED })
     let small = type_style(mut v, 13.0, FACE_TEXT, SUBTLE)
@@ -23,6 +23,7 @@ fn filter_chip(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Ms
     let style = v.style(ui.Style {
         font: ui.Font.sized(14.0, FACE_STRONG), color: .Some(rgb(if on { ON_ACCENT } else { TEXT })),
         bg: .Some(if on { rgb(ACCENT) } else { rgb(RAISED) }), corners: .Capsule, pad: ui.Insets.xy(16.0, 8.0),
+        border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(0x6A8CFFu32)),
     })
     v.button_styled(key, label, style, move msg)
 }

@@ -33,7 +33,7 @@ fn cast_row(mut v: ui.View<Msg>, s: State) {
         v.text("h", "Cast", heading)
         v.row("people", ui.Box { gap: 18.0 }) { mut v =>
             for i in 0..std.num.min(s.mine.cast.len(), across) {
-                let card = v.style(ui.Style { hover_opacity: .Some(0.75) })
+                let card = v.style(ui.Style { hover_opacity: .Some(0.75), radius: 12.0, border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(TEXT)) })
                 v.col_at("person", i, ui.Box { w: .Fixed { pt: 112.0 }, gap: 10.0, align: .Center, style: card }) { mut v =>
                     // A person page needs their TMDB number, which the engine only has with a TMDB key.
                     if s.mine.cast[i].tmdb != 0u64 { v.on_click(Msg.Flow(FlowMsg.OpenPerson(i))) }
@@ -62,7 +62,7 @@ fn trailer_row(mut v: ui.View<Msg>, s: State) {
         v.text("h", "Trailers", heading)
         v.row("cards", ui.Box { gap: 18.0 }) { mut v =>
             for i in 0..std.num.min(s.mine.trailers.len(), across) {
-                let card = v.style(ui.Style { hover_opacity: .Some(0.75) })
+                let card = v.style(ui.Style { hover_opacity: .Some(0.75), radius: 12.0, border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(TEXT)) })
                 v.col_at("trailer", i, ui.Box { w: .Fixed { pt: TRAILER_W }, gap: 8.0, style: card }) { mut v =>
                     v.on_click(Msg.Flow(FlowMsg.OpenTrailer(i)))
                     if !picture(mut v, s, "p", trailer_picture(s.mine.trailers[i].key), TRAILER_W, TRAILER_H, .Cover) {
@@ -108,9 +108,9 @@ fn episode_list(mut v: ui.View<Msg>, s: State) {
         }
         let shown = 0u64
         for i in 0..s.details.episodes.len() {
-            if s.details.episodes[i].season != s.season || shown >= 30u64 { continue }
+            if s.details.episodes[i].season != s.season || shown >= 100u64 { continue }
             shown += 1u64
-            let row = v.style(ui.Style { hover_bg: .Some(rgba(0x333333u32, 0.6)), radius: 12.0 })
+            let row = v.style(ui.Style { hover_bg: .Some(rgba(0x333333u32, 0.6)), radius: 12.0, border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(TEXT)) })
             v.row_at("episode", i, ui.Box { gap: 18.0, align: .Center, style: row }) { mut v =>
                 v.on_click(Msg.Flow(FlowMsg.PlayEpisode(i)))
                 v.stack("thumb", ui.Box { w: .Fixed { pt: EPISODE_W }, h: .Fixed { pt: EPISODE_H } }) { mut v =>

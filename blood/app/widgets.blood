@@ -67,7 +67,10 @@ fn centred_button(mut v: ui.View<Msg>, key: str, label: str, w: f32, h: f32, sur
 
 /// A round button holding one icon.
 pub fn round_button(mut v: ui.View<Msg>, key: str, glyph: str, size: f32, move msg: Msg) {
-    let surface = v.style(ui.Style { bg: .Some(rgba(0x222222u32, 0.75)), hover_bg: .Some(rgba(0x444444u32, 0.9)), corners: .Capsule })
+    let surface = v.style(ui.Style {
+        bg: .Some(rgba(0x222222u32, 0.75)), hover_bg: .Some(rgba(0x444444u32, 0.9)), corners: .Capsule,
+        border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(TEXT)),
+    })
     let ink = type_style(mut v, size * 0.38, FACE_ICON, TEXT)
     centred_button(mut v, key, glyph, size, size, surface, ink, move msg)
 }
@@ -78,6 +81,8 @@ pub fn pill(mut v: ui.View<Msg>, key: str, label: str, width: f32, primary: bool
         bg: .Some(if primary { rgb(ACCENT) } else { rgb(RAISED) }),
         hover_bg: .Some(if primary { rgb(0xD8D8D8u32) } else { rgb(0x383838u32) }),
         corners: .Capsule,
+        // The keyboard's position shows as an outline.
+        border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(if primary { 0x6A8CFFu32 } else { TEXT })),
     })
     let ink = type_style(mut v, 16.0, FACE_STRONG, if primary { ON_ACCENT } else { TEXT })
     centred_button(mut v, key, label, width, 50.0, surface, ink, move msg)
@@ -85,7 +90,9 @@ pub fn pill(mut v: ui.View<Msg>, key: str, label: str, width: f32, primary: bool
 pub fn picture(mut v: ui.View<Msg>, s: State, key: str, url: str, w: f32, h: f32, treatment: Treatment) -> bool {
     match s.pictures.lookup(image_key(url, w, h, treatment)) {
         .Some(p) => {
-            v.image(key, ui.Size { w: p.w, h: p.h }, p.id)
+            // A full-window picture is drawn at the size asked for, not the step it was made at.
+            let full = treatment == .Hero || treatment == .Backdrop
+            v.image(key, ui.Size { w: if full { w } else { p.w }, h: if full { h } else { p.h } }, p.id)
             true
         },
         .None => false,
@@ -96,7 +103,7 @@ pub fn picture(mut v: ui.View<Msg>, s: State, key: str, url: str, w: f32, h: f32
 pub fn poster_card(mut v: ui.View<Msg>, s: State, ix: u64, item: Media, move msg: Msg) {
     let name_style = type_style(mut v, 14.0, FACE_STRONG, TEXT)
     let year_style = type_style(mut v, 13.0, FACE_TEXT, MUTED)
-    let card = v.style(ui.Style { hover_opacity: .Some(0.8) })
+    let card = v.style(ui.Style { hover_opacity: .Some(0.8), radius: POSTER_RADIUS, border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(TEXT)) })
     v.col_at("card", ix, ui.Box { w: .Fixed { pt: POSTER_W }, gap: 6.0, style: card }) { mut v =>
         v.on_click(move msg)
         v.stack("art", ui.Box { w: .Fixed { pt: POSTER_W }, h: .Fixed { pt: POSTER_H } }) { mut v =>
@@ -154,6 +161,7 @@ fn nav_item(mut v: ui.View<Msg>, s: State, ix: u64, screen: Screen, glyph: str, 
         bg: .Some(if on { rgb(RAISED) } else { rgba(0x000000u32, 0.0) }),
         hover_bg: .Some(rgb(0x303030u32)),
         corners: .Capsule,
+        border: .Some(rgba(0x000000u32, 0.0)), border_w: 2.0, pressed_border: .Some(rgb(TEXT)),
     })
     let color = if on { TEXT } else { MUTED }
     let pad = ui.Insets.xy(if labels { 22.0 } else { 16.0 }, 10.0)

@@ -188,6 +188,16 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
             if info.w > 0.0 { width = info.w; height = info.h }
         }
         s.per_row = std.num.max(((width - PAGE_PAD) / (POSTER_W + POSTER_GAP)).to_u64(), 1u64)
+        if s.mine.scroll != 0i32 {
+            // A wheel movement, in sixteenths of a point; content moves up to go down.
+            let dy = s.mine.scroll * -1920i32
+            s.mine.scroll = 0i32
+            let _ = r.with_window(ui.app.MAIN) { (mut sh: ui.Window) -> () => {
+                // The wheel scrolls what is under the pointer, so say it is in the middle.
+                let _ = sh.post_event(ui.engine.EV_MOVE, 0u32, (width * 8.0).to_u64().to_i32(), (height * 8.0).to_u64().to_i32())
+                let _ = sh.post_event(ui.engine.EV_SCROLL, 0u32, 0i32, dy)
+            } }
+        }
         send(mut s, pipes, mut asked, width, height)
         let more = r.next(
             mut s,

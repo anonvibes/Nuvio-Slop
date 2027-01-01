@@ -21,11 +21,13 @@ pub fn draw_app(s: State, mut v: ui.View<Msg>) {
         }
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Flow(FlowMsg.Escape))
         v.key(ui.KeyIn.Backspace, ui.Mods {}, Msg.Flow(FlowMsg.Escape))
-        // Arrow keys walk the buttons and cards in the order Tab does.
+        // Left and Right walk the buttons and cards in the order Tab does; Up and Down scroll.
         v.key(ui.KeyIn.Right, ui.Mods {}, Msg.Flow(FlowMsg.Step(true)))
-        v.key(ui.KeyIn.Down, ui.Mods {}, Msg.Flow(FlowMsg.Step(true)))
+        v.key(ui.KeyIn.Down, ui.Mods {}, Msg.Flow(FlowMsg.Scroll(true)))
         v.key(ui.KeyIn.Left, ui.Mods {}, Msg.Flow(FlowMsg.Step(false)))
-        v.key(ui.KeyIn.Up, ui.Mods {}, Msg.Flow(FlowMsg.Step(false)))
+        v.key(ui.KeyIn.Up, ui.Mods {}, Msg.Flow(FlowMsg.Scroll(false)))
+        v.key(ui.KeyIn.PageDown, ui.Mods {}, Msg.Flow(FlowMsg.Scroll(true)))
+        v.key(ui.KeyIn.PageUp, ui.Mods {}, Msg.Flow(FlowMsg.Scroll(false)))
         if s.screen == .Home || s.screen == .Search || s.screen == .Library || s.screen == .Settings || s.screen == .Calendar {
             nav_bar(mut v, s)
         }

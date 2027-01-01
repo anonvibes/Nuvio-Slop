@@ -40,7 +40,15 @@ pub struct Decoded {
 /// Pictures are made at this many pixels per point.
 pub const PIXEL_SCALE: f32 = 1.5
 
+/// Full-window pictures are made in steps, so dragging the window edge does not fetch one per pixel.
+pub fn picture_step(size: f32, treatment: Treatment) -> f32 {
+    if treatment != .Hero && treatment != .Backdrop { return size }
+    ((size + 159.0) / 160.0).to_u64().to_f32() * 160.0
+}
+
 pub fn image_key(url: str, w: f32, h: f32, treatment: Treatment) -> str {
+    let w = picture_step(w, treatment)
+    let h = picture_step(h, treatment)
     let mode: u32 = match treatment { .Cover => 0u32, .Hero => 1u32, .Backdrop => 2u32, .Fit => 3u32 }
     "$mode:${w.to_u64()}x${h.to_u64()}:$url"
 }
@@ -48,8 +56,11 @@ pub fn image_key(url: str, w: f32, h: f32, treatment: Treatment) -> str {
 fn want(mut jobs: Vec<PictureJob>, url: str, w: f32, h: f32, radius: f32, treatment: Treatment) {
     if url.is_empty() || !url.starts_with("http") { return }
     let scale = if treatment == .Hero || treatment == .Backdrop { 1.0f32 } else { PIXEL_SCALE }
+    let key = image_key(url, w, h, treatment)
+    let w = picture_step(w, treatment)
+    let h = picture_step(h, treatment)
     jobs.push(PictureJob {
-        key: image_key(url, w, h, treatment),
+        key,
         url: url.clone(),
         w: (w * scale).to_u64().to_u32(),
         h: (h * scale).to_u64().to_u32(),
@@ -98,7 +109,7 @@ pub fn wanted_pictures(s: State, width: f32, height: f32) -> Vec<PictureJob> {
         }
         let shown = 0u64
         for i in 0..s.details.episodes.len() {
-            if s.details.episodes[i].season == s.season && shown < 30u64 {
+            if s.details.episodes[i].season == s.season && shown < 100u64 {
                 want(mut jobs, s.details.episodes[i].thumbnail, EPISODE_W, EPISODE_H, 10.0, .Cover)
                 shown += 1u64
             }
