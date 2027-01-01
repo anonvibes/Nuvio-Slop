@@ -1,0 +1,35 @@
+namespace nuvio.watch
+
+// `WatchProgressUiState` of watch_progress_models.rs.
+
+@derive(Eq)
+pub struct WatchProgressUiState {
+    pub source: nuvio.tracking.WatchProgressSource,
+    pub entries: Vec<WatchProgressEntry> = [],
+    // A sorted set.
+    pub hidden_content_ids: Vec<str> = [],
+    pub has_loaded_remote_progress: bool = false,
+}
+
+pub fn WatchProgressUiState.progress_for_video(
+    s: WatchProgressUiState,
+    video_id: str,
+    parent_meta_id: Option<str>,
+    season_number: Option<i32>,
+    episode_number: Option<i32>,
+) -> Option<WatchProgressEntry> {
+    resolve_progress_for_video(s.entries, video_id, parent_meta_id, season_number, episode_number)
+}
+
+// Secondary compatibility lookup; several server rows may share a video id.
+pub fn WatchProgressUiState.by_video_id(s: WatchProgressUiState) -> Map<str, WatchProgressEntry> {
+    let out: Map<str, WatchProgressEntry> = Map.new()
+    for e in s.entries {
+        if !out.contains(e.video_id) {
+            if s.progress_for_video(e.video_id, .None, .None, .None) is .Some(found) {
+                out.insert(e.video_id.clone(), found.clone())
+            }
+        }
+    }
+    out
+}

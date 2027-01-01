@@ -159,7 +159,8 @@ pub fn download_progressed(item: DownloadItem, downloaded_bytes: i64, total_byte
     next
 }
 
-// A finished transfer. A placeholder clip counts as failed, and the caller removes its file.
+// A finished transfer. A placeholder clip counts as failed. The caller removes a placeholder
+// file (`is_placeholder_download`) whatever the item's status is.
 pub fn download_succeeded(item: DownloadItem, local_file_uri: str, total_bytes: Option<i64>, now_ms: i64) -> DownloadItem {
     let next = item.clone()
     if next.status != .Downloading {

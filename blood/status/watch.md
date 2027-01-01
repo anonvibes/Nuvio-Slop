@@ -1,12 +1,12 @@
 # watch
 
-Evidence: `blood check` clean; `blood test engine/watch` from `blood/` (native), 45 pass. The vm engine refuses the tests that set the clock.
+Evidence: `blood check` clean; `blood test engine/watch` from `blood/` (native), 46 pass. `--engine vm`: 41 pass, 5 refused (clock and file system need the native engine).
 
 | Rust file | Blood file | State |
 | --- | --- | --- |
 | watching_domain.rs | watching_domain.blood | done |
 | release_date.rs | release_date.blood | labels done (English) |
-| watch_progress_models.rs | watch_progress_models.blood | done except `WatchProgressUiState` (`by_video_id`) |
+| watch_progress_models.rs | watch_progress_models.blood | done (`WatchProgressUiState` is in watch_progress_ui_state.blood) |
 | stored_watched_payload.rs | stored_watched_payload.blood | done |
 | watched_models.rs | watched_models.blood | done |
 | watch_progress_metadata_projection.rs | watch_progress_metadata_projection.blood | key, enrich and "needs metadata" done; the overlay is not |

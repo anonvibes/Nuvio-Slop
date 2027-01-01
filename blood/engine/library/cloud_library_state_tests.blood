@@ -1,0 +1,19 @@
+namespace nuvio.library
+
+fn torbox_answer(status: u16, raw: str) -> Result<Vec<CloudLibraryItem>, str> {
+    let body: Option<nuvio.debrid.TorboxEnvelopeDto<Vec<nuvio.debrid.TorboxCloudItemDto>>> =
+        try std.json.decode<nuvio.debrid.TorboxEnvelopeDto<Vec<nuvio.debrid.TorboxCloudItemDto>>>(raw)
+    to_cloud_library_items(.{ status, body, raw_body: raw.clone() }, "torbox", "Torbox", .Torrent)
+}
+
+test "a list answer maps its items" {
+    let items = torbox_answer(200, r#"{"success":true,"data":[{"id":123456,"name":"Show","files":[{"id":1,"name":"e.mkv"}]}]}"#)
+    assert items is .Ok(list) && list.len() == 1 && list[0].id == "123456" && list[0].playable_files().len() == 1
+}
+
+test "a refused or cut-off answer is an error, not an empty library" {
+    let refused = torbox_answer(403, r#"{"success":false,"error":"BAD_TOKEN","detail":"Your token is invalid or has expired.","data":null}"#)
+    assert refused is .Err(m) && m == "Your token is invalid or has expired."
+    assert torbox_answer(200, r#"{"success":true,"data":[{"id":1"#).is_err()
+    assert torbox_answer(500, "") is .Err(e) && e == "Torbox request failed (HTTP 500)."
+}

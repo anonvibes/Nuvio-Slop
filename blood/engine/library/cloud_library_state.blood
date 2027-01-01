@@ -1,0 +1,110 @@
+namespace nuvio.library
+
+// The provider and screen state of cloud_library_models.rs, and the parts of
+// cloud_library_repository.rs that work on them.
+
+@derive(std.Eq)
+pub struct CloudLibraryProviderState {
+    pub provider: nuvio.debrid.DebridProvider,
+    pub error_message: Option<str> = .None,
+    pub items: Vec<CloudLibraryItem> = [],
+}
+
+@derive(std.Eq)
+pub struct CloudLibraryUiState {
+    pub is_loaded: bool = false,
+    pub is_enabled: bool = true,
+    pub is_refreshing: bool = false,
+    pub providers: Vec<CloudLibraryProviderState> = [],
+}
+
+pub fn CloudLibraryUiState.items(s: CloudLibraryUiState) -> Vec<CloudLibraryItem> {
+    let out: Vec<CloudLibraryItem> = []
+    for p in s.providers {
+        for item in p.items {
+            out.push(item.clone())
+        }
+    }
+    out
+}
+
+// The state with a file's resolved address remembered.
+pub fn with_resolved_playback_url(
+    state: CloudLibraryUiState,
+    item: CloudLibraryItem,
+    file: CloudLibraryFile,
+    url: str,
+) -> CloudLibraryUiState {
+    let address = nuvio.content.uni_trim(url)
+    let next = state.clone()
+    if address.is_empty() {
+        return next
+    }
+    let item_key = item.stable_key()
+    let file_key = file.stable_key()
+    for p in 0..next.providers.len() {
+        let provider = next.providers[p].clone()
+        if provider.provider.id != item.provider_id {
+            continue
+        }
+        for i in 0..provider.items.len() {
+            let candidate = provider.items[i].clone()
+            if candidate.stable_key() != item_key {
+                continue
+            }
+            for f in 0..candidate.files.len() {
+                let candidate_file = candidate.files[f].clone()
+                if candidate_file.stable_key() == file_key {
+                    candidate_file.playback_url = .Some(address.clone())
+                    candidate.files[f] = candidate_file
+                }
+            }
+            provider.items[i] = candidate
+        }
+        next.providers[p] = provider
+    }
+    next
+}
+
+// Torbox's list answer as items, or the message to show.
+pub fn to_cloud_library_items(
+    response: nuvio.debrid.DebridApiResponse<nuvio.debrid.TorboxEnvelopeDto<Vec<nuvio.debrid.TorboxCloudItemDto>>>,
+    provider_id: str,
+    provider_name: str,
+    item_type: CloudLibraryItemType,
+) -> Result<Vec<CloudLibraryItem>, str> {
+    let status = response.status
+    let refused = match response.body {
+        .Some(b) => b.success == .Some(false),
+        .None => false,
+    }
+    if !response.is_successful() || refused {
+        let message: Option<str> = .None
+        if response.body is .Some(b) {
+            if b.detail is .Some(d) {
+                message = .Some(d.clone())
+            } else if b.error is .Some(e) {
+                message = .Some(e.clone())
+            }
+        }
+        if message is .Some(m) {
+            return .Err(m.clone())
+        }
+        if !nuvio.content.uni_trim(response.raw_body).is_empty() {
+            return .Err(response.raw_body.clone())
+        }
+        return .Err("Torbox request failed (HTTP $status).")
+    }
+    let .Some(envelope) = response.body else {
+        return .Err("Unexpected response from Torbox (HTTP $status).")
+    }
+    let out: Vec<CloudLibraryItem> = []
+    if envelope.data is .Some(list) {
+        for dto in list {
+            if torbox_item(dto, provider_id, provider_name, item_type) is .Some(item) {
+                out.push(item.clone())
+            }
+        }
+    }
+    .Ok(out)
+}

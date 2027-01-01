@@ -42,7 +42,9 @@ pub fn merge_watched_snapshot(
     let remote = ordered_watched_items(server_items)
     let local = ordered_watched_items(local_items)
     let remaining: Vec<str> = []
-    for key in dirty_keys {
+    // A sorted set: rows added back are appended in key order, which is the saved order.
+    let dirty = sorted_unique(dirty_keys)
+    for key in dirty {
         let .Some(local_item) = local.lookup(key) else {
             continue
         }
@@ -67,10 +69,7 @@ pub fn acknowledge_successful_watched_push(
     dirty_keys: [str],
     pushed_items: [WatchedItem],
 ) -> Vec<str> {
-    let remaining: Vec<str> = []
-    for key in dirty_keys {
-        remaining.push(key.clone())
-    }
+    let remaining = sorted_unique(dirty_keys)
     for item in pushed_items {
         if nuvio.servers.ServerItemRef.is_server_id(.Some(item.id.clone())) {
             continue

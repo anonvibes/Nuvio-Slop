@@ -77,3 +77,9 @@ test "preferences, the resume prompt and the enrichment cache survive a restart"
         nuvio.core.Storage.close(move storage)
     }
 }
+
+test "blank text splits into one empty part" {
+    assert "".split("|").len() == 1
+    assert "".split(".").len() == 1
+    assert substring_before_pipe("") == ""
+}

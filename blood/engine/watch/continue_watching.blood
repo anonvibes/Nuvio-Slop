@@ -96,16 +96,6 @@ priv fn ContinueWatchingPreferencesRepository.commit(
     storage.put_string(PREFERENCES_STORE, preferences_key(profile_id), .Some(std.json.encode(next.clone())))
 }
 
-priv fn ContinueWatchingPreferencesRepository.update(
-    r: ContinueWatchingPreferencesRepository,
-    storage: nuvio.core.Storage,
-    profile_id: i32,
-    transform: ContinueWatchingPreferencesUiState -> ContinueWatchingPreferencesUiState,
-) needs { std.sys.Fs, std.sys.Clock } {
-    r.ensure_loaded(storage, profile_id)
-    r.commit(storage, profile_id, transform(r.ui_state()))
-}
-
 pub fn ContinueWatchingPreferencesRepository.set_visible(r: ContinueWatchingPreferencesRepository, storage: nuvio.core.Storage, profile_id: i32, value: bool) needs { std.sys.Fs, std.sys.Clock } {
     r.ensure_loaded(storage, profile_id)
     let next = r.ui_state()
