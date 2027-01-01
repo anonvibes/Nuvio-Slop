@@ -1,0 +1,23 @@
+namespace nuvio.servers.plex
+
+fn sample_link() -> str {
+    picture("http://192.168.1.20:32400", "c1", "/library/metadata/1/thumb/2", 400, 600) ?? ""
+}
+
+test "links name the connection but carry no token" {
+    let link = sample_link()
+    assert link.starts_with("http://192.168.1.20:32400/photo/:/transcode?width=400&height=600")
+    assert link.ends_with("#nuvio-plex=c1")
+    assert connection_id(link) == .Some("c1")
+    assert picture("https://media.example", "c1", "https://image.tmdb.org/a.jpg", 1, 1) == .Some("https://image.tmdb.org/a.jpg")
+    assert picture("https://media.example", "c1", "relative/path", 1, 1) == .None
+    assert connection_id("https://image.tmdb.org/a.jpg") == .None
+}
+
+test "signing adds the token and follows the current address" {
+    let address = "https://203-0-113-5.abc.plex.direct:32400"
+    let out = signed(sample_link(), address, "server-token") ?? ""
+    assert out == "https://203-0-113-5.abc.plex.direct:32400/photo/:/transcode?width=400&height=600&minSize=1&upscale=1&url=%2Flibrary%2Fmetadata%2F1%2Fthumb%2F2&X-Plex-Token=server-token"
+    let file = "http://192.168.1.20:32400/library/parts/5/file.mkv#nuvio-plex=c1"
+    assert signed(file, "http://x", "t") == .None
+}
