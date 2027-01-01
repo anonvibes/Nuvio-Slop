@@ -1,7 +1,6 @@
 namespace nuvio.servers
 
-// Port of server_models.rs. ServerTitle, ServerItemDetails and ServerPlaybackSession wait for the
-// home, content and streams areas (see blood/status/servers.md).
+// Port of server_models.rs.
 
 @derive(Copy, Eq, Show, std.Json)
 pub enum ServerMediaKind {
@@ -290,4 +289,33 @@ pub fn ServerException.new(failure: ServerFailure, message: Option<str>) -> Serv
 
 pub fn ServerException.is_scope_changed(e: ServerException) -> bool {
     e.message == SCOPE_CHANGED
+}
+
+pub struct ServerTitle {
+    pub preview: nuvio.home.MetaPreview,
+    pub external_ids: nuvio.tracking.TrackingExternalIds,
+}
+
+pub struct ServerItemDetails {
+    pub meta: nuvio.content.MetaDetails,
+    pub external_ids: nuvio.tracking.TrackingExternalIds,
+    pub user_states: Vec<ServerUserState>,
+}
+
+// `url` and `headers` carry tokens: never derive Show.
+pub struct ServerPlaybackSession {
+    pub target: ServerPlaybackTarget,
+    pub media_source_id: str,
+    pub url: str,
+    pub headers: std.BTreeMap<str, str>,
+    pub subtitles: Vec<nuvio.streams.StreamSubtitle>,
+    pub play_session_id: Option<str>,
+    pub play_method: ServerPlayMethod,
+    pub audio_tracks: Vec<ServerTrack>,
+    pub burn_in_subtitles: Vec<ServerTrack>,
+    pub transcode_reasons: Vec<str>,
+}
+
+pub fn ServerPlaybackSession.describe(s: ServerPlaybackSession) -> str {
+    "ServerPlaybackSession(item=${s.target.item.item_id}, method=${s.play_method})"
 }

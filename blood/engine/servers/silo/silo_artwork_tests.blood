@@ -1,0 +1,21 @@
+namespace nuvio.servers.silo
+
+test "artwork links name their title and round trip" {
+    let link = mark("https://s.example/a.jpg?Exp=100", "c.1", "movie-tmdb-603", .Backdrop)
+    assert link == "https://s.example/a.jpg?Exp=100#nuvio-silo=c%2E1.movie-tmdb-603.background"
+    assert parse_mark(link) == .Some(SiloArtworkMark { connection_id: "c.1", content_id: "movie-tmdb-603", kind: .Backdrop })
+    assert expires_at(link) == .Some(100)
+    assert without_mark(link) == "https://s.example/a.jpg?Exp=100"
+    assert is_expired(link, 40000)
+    assert !is_expired(link, 39000)
+    assert !is_expired("https://s.example/a.jpg?exp=1", 40000)
+    assert mark("https://s/a#x", "c", "id", .Logo) == "https://s/a#x"
+    assert mark("https://s/a", "c", " ", .Logo) == "https://s/a"
+}
+
+test "kept links stay between a minute and an hour" {
+    assert kept_until(.None, 1000) == 3601000
+    assert kept_until(.Some(0), 1000) == 61000
+    assert kept_until(.Some(1000000000), 1000) == 3601000
+    assert kept_until(.Some(900), 0) == 600000
+}
