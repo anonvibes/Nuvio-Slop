@@ -1,0 +1,176 @@
+namespace nuvio.audiosync
+
+// Port of SpeechAnalyzer.kt: mono PCM at any rate -> 16 kHz -> 32 ms chunks aligned to the media
+// timeline -> Silero VAD -> SpeechTimeline.
+// Rust hands each chunk to a listener and shares the timeline; here `accept` takes the timeline and
+// the segmenter (which collects finished segments).
+
+const CONTINUITY_TOLERANCE_US: i64 = 40_000
+/// The LSTM needs a few chunks after a reset before its output is meaningful.
+const WARMUP_CHUNKS: i32 = 4
+const ZERO_CROSSINGS: f64 = 6.0
+const PHASES: u64 = 64
+
+/// Windowed-sinc low-pass resampler as a polyphase bank. `half_width` 0 copies samples.
+struct ResampleKernel {
+    half_width: i64
+    bank: Vec<f32>
+}
+
+fn ResampleKernel.interpolate(k: ResampleKernel, history: [f32], history_start: i64, position: f64) -> f32 {
+    let length = history.len().to_i64()
+    if k.half_width == 0 {
+        let index = position.to_i64() - history_start
+        return if index >= 0 && index < length { history[index.to_u64()] } else { 0.0 }
+    }
+    let taps = 2 * k.half_width
+    let base = std.f64.floor(position).to_i64()
+    let phase: u64 = ((position - base.to_f64()) * PHASES.to_f64() + 0.5).to_u64()
+    let first = base - k.half_width + 1
+    if phase == PHASES {
+        phase = 0
+        first += 1
+    }
+    let start = first - history_start
+    let offset = phase * taps.to_u64()
+    let acc: f32 = 0.0
+    for t in 0..taps {
+        let index = start + t
+        if index >= 0 && index < length { acc += history[index.to_u64()] * k.bank[offset + t.to_u64()] }
+    }
+    acc
+}
+
+fn ResampleKernel.create(source_rate: i32, target_rate: i32) -> ResampleKernel {
+    let bank: Vec<f32> = Vec.new()
+    if source_rate == target_rate { return ResampleKernel { half_width: 0, bank: move bank } }
+    // Cutoff relative to the source Nyquist; keep a small guard band below 8 kHz.
+    let cutoff = std.f64.min(target_rate.to_f64() / source_rate.to_f64(), 1.0) * 0.92
+    let half_width = std.f64.ceil(ZERO_CROSSINGS / cutoff).to_i64()
+    let taps = 2 * half_width
+    for phase in 0..PHASES {
+        let fraction = phase.to_f64() / PHASES.to_f64()
+        for t in 0..taps {
+            // Tap t reads source sample (base - half_width + 1 + t).
+            let x = (t - half_width + 1).to_f64() - fraction
+            let ax = std.f64.abs(x)
+            let sinc = if ax < 0.000000001 { 1.0 } else { std.f64.sin(std.f64.PI * cutoff * x) / (std.f64.PI * cutoff * x) }
+            let window = if ax >= half_width.to_f64() { 0.0 } else { 0.5 + 0.5 * std.f64.cos(std.f64.PI * x / half_width.to_f64()) }
+            bank.push((cutoff * sinc * window).to_f32())
+        }
+    }
+    ResampleKernel { half_width, bank: move bank }
+}
+
+/// Blocks must arrive in presentation order. A timestamp jump or a rate change restarts the
+/// resampler and the VAD state.
+pub struct SpeechAnalyzer {
+    priv vad: SileroVad
+    priv source_rate: i32
+    priv kernel: ResampleKernel
+    priv history: Vec<f32>
+    priv history_start: i64
+    priv run_start_time_us: i64
+    priv received_samples: i64
+    priv next_output_position: f64
+    priv output_step: f64
+    priv chunk: Vec<f32>
+    priv chunk_fill: u64
+    priv next_frame: i32
+    priv warmup_chunks: i32
+    priv running: bool
+    pub starts: i64
+}
+
+pub fn SpeechAnalyzer.new(move vad: SileroVad) -> SpeechAnalyzer {
+    let history: Vec<f32> = Vec.new()
+    SpeechAnalyzer {
+        vad,
+        source_rate: 0,
+        kernel: ResampleKernel.create(SAMPLE_RATE, SAMPLE_RATE),
+        history: move history,
+        history_start: 0,
+        run_start_time_us: 0,
+        received_samples: 0,
+        next_output_position: 0.0,
+        output_step: 1.0,
+        chunk: zeros(CHUNK_SAMPLES),
+        chunk_fill: 0,
+        next_frame: 0,
+        warmup_chunks: 0,
+        running: false,
+        starts: 0,
+    }
+}
+
+fn SpeechAnalyzer.expected_next_time_us(a: SpeechAnalyzer) -> i64 {
+    a.run_start_time_us + a.received_samples * 1_000_000 / std.num.max(a.source_rate.to_i64(), 1i64)
+}
+
+/// Feeds mono samples starting at media time `time_us`.
+pub fn SpeechAnalyzer.accept(mut a: SpeechAnalyzer, samples: [f32], sample_rate: i32, time_us: i64, mut timeline: SpeechTimeline, mut segmenter: SpeechSegmenter) {
+    if samples.is_empty() || sample_rate <= 0 { return }
+    let delta_us: i64 = if a.running { time_us - a.expected_next_time_us() } else { 0 }
+    if !a.running || sample_rate != a.source_rate || std.i64.abs(delta_us) > CONTINUITY_TOLERANCE_US {
+        a.start(sample_rate, time_us, mut segmenter)
+    }
+    for v in samples { a.history.push(v) }
+    a.received_samples += samples.len().to_i64()
+    a.produce_output(mut timeline, mut segmenter)
+}
+
+fn SpeechAnalyzer.start(mut a: SpeechAnalyzer, sample_rate: i32, time_us: i64, mut segmenter: SpeechSegmenter) {
+    a.starts += 1
+    if sample_rate != a.source_rate {
+        a.source_rate = sample_rate
+        a.kernel = ResampleKernel.create(sample_rate, SAMPLE_RATE)
+    }
+    a.running = true
+    a.vad.reset()
+    segmenter.on_reset()
+    a.chunk_fill = 0
+    a.history.truncate(0)
+    a.history_start = 0
+    a.received_samples = 0
+    a.run_start_time_us = time_us
+    a.output_step = sample_rate.to_f64() / SAMPLE_RATE.to_f64()
+    // Start on the next frame boundary so chunks line up with the timeline grid.
+    let first_frame = frame_for_time_us(time_us + FRAME_DURATION_US - 1)
+    a.next_frame = first_frame
+    let first_output_time_us = first_frame.to_i64() * FRAME_DURATION_US
+    a.next_output_position = (first_output_time_us - time_us).to_f64() * sample_rate.to_f64() / 1_000_000.0
+    a.warmup_chunks = WARMUP_CHUNKS
+}
+
+fn SpeechAnalyzer.produce_output(mut a: SpeechAnalyzer, mut timeline: SpeechTimeline, mut segmenter: SpeechSegmenter) {
+    let available = a.history_start + a.history.len().to_i64()
+    loop {
+        let center = a.next_output_position
+        if std.f64.floor(center).to_i64() + a.kernel.half_width >= available { break }
+        let sample = a.kernel.interpolate(a.history, a.history_start, center)
+        a.next_output_position += a.output_step
+        a.chunk[a.chunk_fill] = sample
+        a.chunk_fill += 1
+        if a.chunk_fill == CHUNK_SAMPLES {
+            a.chunk_fill = 0
+            let probability = a.vad.process(a.chunk)
+            let frame = a.next_frame
+            a.next_frame += 1
+            if a.warmup_chunks > 0 {
+                a.warmup_chunks -= 1
+            } else {
+                timeline.record(frame, probability)
+                segmenter.on_chunk(frame, a.chunk, probability)
+            }
+        }
+    }
+    // Drop history the kernel can no longer reach.
+    let keep_from = std.f64.floor(a.next_output_position).to_i64() - a.kernel.half_width - 1
+    let dropped = std.num.clamp(keep_from - a.history_start, 0i64, a.history.len().to_i64()).to_u64()
+    if dropped > 0 {
+        let kept: Vec<f32> = Vec.new()
+        for i in dropped..a.history.len() { kept.push(a.history[i]) }
+        a.history = move kept
+        a.history_start += dropped.to_i64()
+    }
+}

@@ -1,0 +1,56 @@
+namespace nuvio.audiosync
+
+// Ports of the detector cases of tests_lock.rs.
+
+fn bundled_analyzer() -> SpeechAnalyzer needs { std.sys.Fs } fails { std.sys.IoError, SileroError } {
+    let bytes = std.sys.Fs.read("../engine-rs/src/audiosync/silero_vad_v5_16k.bin")?
+    SpeechAnalyzer.new(SileroVad.new(SileroVadWeights.read(bytes)?))
+}
+
+test "short playback buffers build evidence when capture has none" {
+    provide { std.sys.Host } {
+        let rates: Vec<i32> = [48_000, 16_000, 48_000]
+        let sizes: Vec<u64> = [960, 320, 320]
+        for at in 0..3u64 {
+            let rate = rates[at]
+            let frames = sizes[at]
+            let timeline = SpeechTimeline.new()
+            let segmenter = SpeechSegmenter.new()
+            let analyzer = bundled_analyzer()?
+            let samples: Vec<f32> = Vec.filled(frames, 0.0f32)
+            for index in 0..(6 * rate.to_i64().to_u64() / frames) {
+                let time_us = 240_000_000 + (index * frames).to_i64() * 1_000_000 / rate.to_i64()
+                analyzer.accept(samples, rate, time_us, mut timeline, mut segmenter)
+            }
+            assert analyzer.starts == 1
+            assert timeline.known_frame_count() > 178
+        }
+    }
+}
+
+test "sampled pcm builds speech activity from two disconnected spots" {
+    provide { std.sys.Host } {
+        let timeline = SpeechTimeline.new()
+        let segmenter = SpeechSegmenter.new()
+        let analyzer = bundled_analyzer()?
+        let random = nuvio.core.KotlinRandom.new(721)
+        let spots: Vec<i64> = [60_000_000, 420_000_000]
+        // Two disconnected sampled spots, neither at the playhead. Each must warm up its VAD.
+        for start_us in spots {
+            for index in 0..100i64 {
+                let samples: Vec<f32> = Vec.new()
+                for _ in 0..512 { samples.push(random_float(mut random) * 0.4 - 0.2) }
+                analyzer.accept(samples, SAMPLE_RATE, start_us + index * CHUNK_DURATION_US, mut timeline, mut segmenter)
+            }
+            segmenter.flush()
+        }
+        assert analyzer.starts == 2
+        assert timeline.known_frame_count() == 192
+        assert timeline.segments(0, std.i32.MAX, DEFAULT_JOIN_GAP_FRAMES, std.i32.MAX).len() == 2
+        let any = false
+        for p in everything(timeline) {
+            if p > 0.0 { any = true }
+        }
+        assert any
+    }
+}

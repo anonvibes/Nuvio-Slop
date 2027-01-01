@@ -1,0 +1,285 @@
+namespace nuvio.audiosync
+
+// Port of SileroVad.kt and SileroVadBundle.kt: inference for the 16 kHz branch of Silero VAD v5
+// (https://github.com/snakers4/silero-vad, MIT License, Copyright (c) 2020-present Silero Team).
+// Rust compiles the weights in; here the caller reads silero_vad_v5_16k.bin and passes the bytes.
+
+pub const SAMPLE_RATE: i32 = 16_000
+pub const CHUNK_SAMPLES: u64 = 512
+pub const CHUNK_DURATION_US: i64 = 32_000
+const CONTEXT_SAMPLES: u64 = 64
+const REFLECT_PAD: u64 = 64
+const PADDED_SAMPLES: u64 = 640
+const STFT_SIZE: u64 = 256
+const STFT_HOP: u64 = 128
+const STFT_BINS: u64 = 129
+const STFT_FRAMES: u64 = 4
+const LSTM_INPUT: u64 = 128
+const LSTM_HIDDEN: u64 = 128
+
+pub enum SileroError {
+    Weights { message: str },
+}
+
+pub struct SileroVadWeights {
+    priv enc0_weight: Vec<f32>
+    priv enc0_bias: Vec<f32>
+    priv enc1_weight: Vec<f32>
+    priv enc1_bias: Vec<f32>
+    priv enc2_weight: Vec<f32>
+    priv enc2_bias: Vec<f32>
+    priv enc3_weight: Vec<f32>
+    priv enc3_bias: Vec<f32>
+    /// Row-major [4 * 128, 128 + 128]: input weights followed by recurrent weights, gate order i, f, g, o.
+    priv lstm_weight: Vec<f32>
+    /// Sum of the input and recurrent LSTM biases.
+    priv lstm_bias: Vec<f32>
+    priv decoder_weight: Vec<f32>
+    priv decoder_bias: f32
+}
+
+fn bad(message: str) -> SileroError { SileroError.Weights { message: message.clone() } }
+
+fn little_endian(bytes: [u8], at: u64, count: u64) -> u32 fails { SileroError } {
+    if at + count > bytes.len() { fail bad("Silero VAD weight file is truncated") }
+    let value: u32 = 0
+    let shift: u32 = 0
+    for i in 0..count {
+        value = value | (bytes[at + i].to_u32() << shift)
+        shift += 8
+    }
+    value
+}
+
+fn half_to_float(half: u32) -> f32 {
+    let sign = (half & 0x8000) << 16u32
+    let exponent = (half >> 10u32) & 0x1F
+    let mantissa = half & 0x3FF
+    if exponent == 0 {
+        // Zero or subnormal: mantissa * 2^-24.
+        let magnitude = mantissa.to_f32() * 0.000000059604645
+        return if sign != 0 { -magnitude } else { magnitude }
+    }
+    let bits = if exponent == 0x1F {
+        sign | 0x7F80_0000 | (mantissa << 13u32)
+    } else {
+        sign | ((exponent + 112) << 23u32) | (mantissa << 13u32)
+    }
+    std.f32.from_bits(bits)
+}
+
+fn sized(move tensor: Vec<f32>, expected: u64) -> Vec<f32> fails { SileroError } {
+    if tensor.len() != expected { fail bad("Unexpected Silero VAD tensor size ${tensor.len()} (expected ${expected})") }
+    tensor
+}
+
+/// Reads the float16 weight file produced from the official ONNX export.
+pub fn SileroVadWeights.read(bytes: [u8]) -> SileroVadWeights fails { SileroError } {
+    let magic: Vec<u8> = [78u8, 83u8, 86u8, 65u8, 68u8, 49u8, 54u8, 0u8]
+    if bytes.len() < 8 { fail bad("Silero VAD weight file is truncated") }
+    for i in 0..8u64 {
+        if bytes[i] != magic[i] { fail bad("Unexpected Silero VAD weight file") }
+    }
+    let count = little_endian(bytes, 8, 4)?
+    if count != 14 { fail bad("Unexpected Silero VAD tensor count ${count}") }
+    let tensors: Vec<Vec<f32>> = Vec.new()
+    let at: u64 = 12
+    for _ in 0..14 {
+        let size = little_endian(bytes, at, 4)?.to_u64()
+        at += 4
+        if at + size * 2 > bytes.len() { fail bad("Silero VAD weight file is truncated") }
+        let tensor: Vec<f32> = Vec.with_capacity(size)
+        for i in 0..size {
+            tensor.push(half_to_float(little_endian(bytes, at + i * 2, 2)?))
+        }
+        at += size * 2
+        tensors.push(move tensor)
+    }
+    if tensors[8].len() != 65536 || tensors[9].len() != 65536 { fail bad("Unexpected LSTM shape") }
+    let lstm_weight: Vec<f32> = Vec.with_capacity(131072)
+    for g in 0..512u64 {
+        for i in 0..128u64 { lstm_weight.push(tensors[8][g * 128 + i]) }
+        for i in 0..128u64 { lstm_weight.push(tensors[9][g * 128 + i]) }
+    }
+    if tensors[10].len() != 512 || tensors[11].len() != 512 { fail bad("Unexpected LSTM bias shape") }
+    let lstm_bias: Vec<f32> = Vec.with_capacity(512)
+    for i in 0..512u64 { lstm_bias.push(tensors[10][i] + tensors[11][i]) }
+    if tensors[13].len() != 1 { fail bad("Unexpected Silero VAD tensor size ${tensors[13].len()} (expected 1)") }
+    SileroVadWeights {
+        enc0_weight: sized(tensors[0].clone(), 128 * 129 * 3)?,
+        enc0_bias: sized(tensors[1].clone(), 128)?,
+        enc1_weight: sized(tensors[2].clone(), 64 * 128 * 3)?,
+        enc1_bias: sized(tensors[3].clone(), 64)?,
+        enc2_weight: sized(tensors[4].clone(), 64 * 64 * 3)?,
+        enc2_bias: sized(tensors[5].clone(), 64)?,
+        enc3_weight: sized(tensors[6].clone(), 128 * 64 * 3)?,
+        enc3_bias: sized(tensors[7].clone(), 128)?,
+        lstm_weight: move lstm_weight,
+        lstm_bias: move lstm_bias,
+        decoder_weight: sized(tensors[12].clone(), 128)?,
+        decoder_bias: tensors[13][0],
+    }
+}
+
+pub struct SileroVad {
+    priv weights: SileroVadWeights
+    priv context: Vec<f32>
+    priv padded: Vec<f32>
+    priv magnitude: Vec<f32>
+    priv enc0: Vec<f32>
+    priv enc1: Vec<f32>
+    priv enc2: Vec<f32>
+    priv enc3: Vec<f32>
+    priv lstm_input: Vec<f32>
+    priv gates: Vec<f32>
+    priv cell: Vec<f32>
+    priv hann: Vec<f32>
+    priv fft: Fft
+    priv fft_re: Vec<f64>
+    priv fft_im: Vec<f64>
+}
+
+fn zeros(count: u64) -> Vec<f32> { Vec.filled(count, 0.0f32) }
+
+pub fn SileroVad.new(move weights: SileroVadWeights) -> SileroVad {
+    let hann: Vec<f32> = Vec.with_capacity(STFT_SIZE)
+    for i in 0..STFT_SIZE {
+        hann.push((0.5 - 0.5 * std.f64.cos(2.0 * std.f64.PI * i.to_f64() / STFT_SIZE.to_f64())).to_f32())
+    }
+    let fft_re: Vec<f64> = Vec.filled(STFT_SIZE, 0.0)
+    let fft_im: Vec<f64> = Vec.filled(STFT_SIZE, 0.0)
+    SileroVad {
+        weights,
+        context: zeros(CONTEXT_SAMPLES),
+        padded: zeros(PADDED_SAMPLES),
+        magnitude: zeros(STFT_BINS * STFT_FRAMES),
+        enc0: zeros(128 * 4),
+        enc1: zeros(64 * 2),
+        enc2: zeros(64),
+        enc3: zeros(128),
+        lstm_input: zeros(LSTM_INPUT + LSTM_HIDDEN),
+        gates: zeros(4 * LSTM_HIDDEN),
+        cell: zeros(LSTM_HIDDEN),
+        hann: move hann,
+        fft: Fft.new(STFT_SIZE),
+        fft_re: move fft_re,
+        fft_im: move fft_im,
+    }
+}
+
+fn fill_zero(mut v: Vec<f32>) {
+    for i in 0..v.len() { v[i] = 0.0 }
+}
+
+pub fn SileroVad.reset(mut s: SileroVad) {
+    fill_zero(mut s.context)
+    fill_zero(mut s.lstm_input)
+    fill_zero(mut s.cell)
+}
+
+/// Returns the speech probability of `chunk` (at least `CHUNK_SAMPLES` mono samples at 16 kHz).
+pub fn SileroVad.process(mut s: SileroVad, chunk: [f32]) -> f32 {
+    for i in 0..CONTEXT_SAMPLES { s.padded[i] = s.context[i] }
+    for i in 0..CHUNK_SAMPLES { s.padded[CONTEXT_SAMPLES + i] = chunk[i] }
+    let input_length = CONTEXT_SAMPLES + CHUNK_SAMPLES
+    // Reflect-pad the right edge by 64 samples, as the exported model does.
+    for j in 0..REFLECT_PAD { s.padded[input_length + j] = s.padded[input_length - 2 - j] }
+    for i in 0..CONTEXT_SAMPLES { s.context[i] = chunk[CHUNK_SAMPLES - CONTEXT_SAMPLES + i] }
+
+    s.compute_stft_magnitude()
+    conv1d(s.magnitude, STFT_BINS, STFT_FRAMES, s.weights.enc0_weight, s.weights.enc0_bias, 1, mut s.enc0)
+    conv1d(s.enc0, 128, 4, s.weights.enc1_weight, s.weights.enc1_bias, 2, mut s.enc1)
+    conv1d(s.enc1, 64, 2, s.weights.enc2_weight, s.weights.enc2_bias, 2, mut s.enc2)
+    conv1d(s.enc2, 64, 1, s.weights.enc3_weight, s.weights.enc3_bias, 1, mut s.enc3)
+    s.lstm_step()
+}
+
+fn SileroVad.compute_stft_magnitude(mut s: SileroVad) {
+    for frame in 0..STFT_FRAMES {
+        let start = frame * STFT_HOP
+        for i in 0..STFT_SIZE {
+            s.fft_re[i] = (s.padded[start + i] * s.hann[i]).to_f64()
+            s.fft_im[i] = 0.0
+        }
+        s.fft.transform(mut s.fft_re, mut s.fft_im, false)
+        for bin in 0..STFT_BINS {
+            let re = s.fft_re[bin]
+            let im = s.fft_im[bin]
+            s.magnitude[bin * STFT_FRAMES + frame] = std.f64.sqrt(re * re + im * im).to_f32()
+        }
+    }
+}
+
+/// a[from..from+count] . b with four independent accumulators (same summation order as the Kotlin).
+fn dot_at(a: [f32], from: u64, b: [f32], count: u64) -> f32 {
+    let s0: f32 = 0.0
+    let s1: f32 = 0.0
+    let s2: f32 = 0.0
+    let s3: f32 = 0.0
+    let i: u64 = 0
+    while i + 4 <= count {
+        s0 += a[from + i] * b[i]
+        s1 += a[from + i + 1] * b[i + 1]
+        s2 += a[from + i + 2] * b[i + 2]
+        s3 += a[from + i + 3] * b[i + 3]
+        i += 4
+    }
+    while i < count {
+        s0 += a[from + i] * b[i]
+        i += 1
+    }
+    (s0 + s1) + (s2 + s3)
+}
+
+fn sigmoid(x: f32) -> f32 {
+    (1.0 / (1.0 + std.f64.exp(-x.to_f64()))).to_f32()
+}
+
+fn tanh32(x: f32) -> f32 { std.f64.tanh(x.to_f64()).to_f32() }
+
+fn SileroVad.lstm_step(mut s: SileroVad) -> f32 {
+    // lstm_input = [encoder output (128), previous hidden state (128)]
+    for i in 0..LSTM_INPUT { s.lstm_input[i] = s.enc3[i] }
+    let width = LSTM_INPUT + LSTM_HIDDEN
+    for g in 0..4 * LSTM_HIDDEN {
+        s.gates[g] = s.weights.lstm_bias[g] + dot_at(s.weights.lstm_weight, g * width, s.lstm_input, width)
+    }
+    let logit: f32 = s.weights.decoder_bias
+    for j in 0..LSTM_HIDDEN {
+        let i = sigmoid(s.gates[j])
+        let f = sigmoid(s.gates[LSTM_HIDDEN + j])
+        let c = tanh32(s.gates[2 * LSTM_HIDDEN + j])
+        let o = sigmoid(s.gates[3 * LSTM_HIDDEN + j])
+        let next_cell = f * s.cell[j] + i * c
+        s.cell[j] = next_cell
+        let h = o * tanh32(next_cell)
+        s.lstm_input[LSTM_INPUT + j] = h
+        if h > 0.0 { logit += s.weights.decoder_weight[j] * h }
+    }
+    sigmoid(logit)
+}
+
+/// Conv1d with kernel 3 and padding 1, followed by ReLU. Layouts are [channel * time + t];
+/// weights are [out][in][3]; the output channel count is the bias length.
+fn conv1d(input: [f32], in_channels: u64, in_length: u64, weight: [f32], bias: [f32], stride: u64, mut output: Vec<f32>) {
+    let out_channels = bias.len()
+    let out_length = (in_length - 1) / stride + 1
+    let width = in_channels * 3
+    let column: Vec<f32> = zeros(width)
+    for t in 0..out_length {
+        let center = t * stride
+        let j: u64 = 0
+        let row: u64 = 0
+        for _ in 0..in_channels {
+            column[j] = if center > 0 { input[row + center - 1] } else { 0.0 }
+            column[j + 1] = input[row + center]
+            column[j + 2] = if center + 1 < in_length { input[row + center + 1] } else { 0.0 }
+            j += 3
+            row += in_length
+        }
+        for o in 0..out_channels {
+            let acc = bias[o] + dot_at(weight, o * width, column, width)
+            output[o * out_length + t] = if acc > 0.0 { acc } else { 0.0 }
+        }
+    }
+}

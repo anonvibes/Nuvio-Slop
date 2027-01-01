@@ -1,0 +1,80 @@
+namespace nuvio.audiosync
+
+// Port of AsrModelFiles.kt: pinned models, the portable CPU ORT conversion and the upstream ONNX files.
+
+pub struct AsrAsset {
+    pub name: str
+    pub size: u64
+    pub sha256: str
+}
+
+@derive(std.Eq)
+pub enum AsrFormat {
+    Ort,
+    Onnx,
+}
+
+pub fn AsrFormat.extension(f: AsrFormat) -> str {
+    let found: str = match f {
+        .Ort => "ort",
+        .Onnx => "onnx",
+    }
+    found.clone()
+}
+
+pub const ASR_TOKENS_FILE: str = "tokens.txt"
+
+fn asset(name: str, size: u64, sha256: str) -> AsrAsset {
+    AsrAsset { name: name.clone(), size, sha256: sha256.clone() }
+}
+
+fn tokens_asset() -> AsrAsset {
+    asset(ASR_TOKENS_FILE, 5_020, "0ef7d736bf4de3ef947292e4b119ef13f6808cd5f3aec225a843a7135ac1c2ce")
+}
+
+pub fn asr_optimized_assets() -> Vec<AsrAsset> {
+    [
+        asset("encoder.int8.ort", 72_881_256, "c35d7f458e9c0dd87e3d0b4399cc19c5345549d0b8bc9947aec902b82afb5bb2"),
+        asset("decoder.int8.ort", 547_512, "ec8ef35b880d1dfaf665bd790ce80b416e5334a78d45527f2049ee30a65cd60b"),
+        asset("joiner.int8.ort", 262_152, "e02f89cd9a95afc7d02bcadf466cc9003ca5b2b1fd88ee7e6ffd14c35e713639"),
+        tokens_asset(),
+    ]
+}
+
+pub fn asr_legacy_assets() -> Vec<AsrAsset> {
+    [
+        asset("encoder.int8.onnx", 72_850_738, "d3eff4b1bd747bd781a47966795988539227d05638524b0313f26d3a166962d7"),
+        asset("decoder.int8.onnx", 540_688, "2b0580feb757696fa929922670b7126aaee609630349a1809fd5a2aee926d56e"),
+        asset("joiner.int8.onnx", 259_417, "80160e45cca71dd52f6b0a6d3d12be18126f5308b2d4ba03f001300fea377c64"),
+        tokens_asset(),
+    ]
+}
+
+pub const ASR_DOWNLOAD_MB: i32 = 74
+pub const ASR_ONNX_VERSION: str = "gigaspeech-2023-12-12"
+pub const ASR_ORT_VERSION: str = "gigaspeech-2023-12-12-ort-v1"
+/// Where the ORT conversion is hosted.
+pub const ASR_ORT_DOWNLOAD: str = "https://github.com/NuvioMedia/speech-models/releases/download/gigaspeech-2023-12-12-ort-v1/"
+/// The upstream model repository, pinned to a commit.
+pub const ASR_ONNX_DOWNLOAD: str = "https://huggingface.co/k2-fsa/sherpa-onnx-zipformer-gigaspeech-2023-12-12/resolve/f7515a672ffb69232794aaaa44a0a360f7f25cd1/"
+
+/// Upstream names of the legacy assets, by local name.
+pub fn asr_onnx_upstream_name(name: str) -> str {
+    let found: str = match name {
+        "encoder.int8.onnx" => "encoder-epoch-30-avg-1.int8.onnx",
+        "decoder.int8.onnx" => "decoder-epoch-30-avg-1.int8.onnx",
+        "joiner.int8.onnx" => "joiner-epoch-30-avg-1.int8.onnx",
+        _ => return name.clone(),
+    }
+    found.clone()
+}
+
+pub fn asr_provider_settings(format: AsrFormat) -> Vec<str> {
+    let settings: Vec<str> = Vec.new()
+    if format == AsrFormat.Ort {
+        settings.push("GraphOptimizationLevel=0")
+        settings.push("SessionConfig.session.use_memory_mapped_ort_model=1")
+        settings.push("SessionConfig.session.use_ort_model_bytes_for_initializers=1")
+    }
+    settings
+}
