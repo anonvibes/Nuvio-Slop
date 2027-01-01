@@ -24,7 +24,7 @@ Also done (2027-01-02, against a stand-in server): `home_repository` (rows, orde
 rows, banner and banner details) with `home.snapshot` and `home.refresh`.
 
 Left out of those:
-- Rows load one at a time, with no quick retries; Home is only reloaded by `home.refresh` (not after add-on,
+- Rows load in parallel (std.tasks; a guest's 25 rows take about 5 s, measured on Linux), with no quick retries; Home is only reloaded by `home.refresh` (not after add-on,
   profile or settings changes).
 - No collection rows or collection banner fallback, server rows or MDBList banner ratings. Row settings are
   read but never saved back.

@@ -1,13 +1,14 @@
 namespace nuvio.home
 
-// HomeRepository.kt and HomeHeroMetaRepository.kt. Rust loads rows in background jobs, several at once;
-// here `refresh` loads them one after another inside the call that asked (which runs beside others) and
-// `on_update` runs after each row. See status/home.md for what is left out.
+// HomeRepository.kt and HomeHeroMetaRepository.kt. Rust loads rows in background jobs; here `refresh`
+// loads them in parallel batches inside the call that asked (which runs beside others) and `on_update`
+// runs after each batch. See status/home.md for what is left out.
 
 const HOME_HERO_ITEM_LIMIT: u64 = 8
 const HOME_CATALOG_CACHE_TTL_MS: i64 = 1200000
 const DESKTOP_PREVIEW_ITEM_LIMIT: u64 = 64
 const DESKTOP_PREVIEW_MAX_PAGES: i32 = 4
+const ROWS_AT_ONCE: u64 = 8
 
 pub struct HomeInner {
     pub ui: HomeUiState = HomeUiState {},
@@ -118,6 +119,11 @@ fn load_row(definition: HomeCatalogDefinition, pattern: str, force: bool) -> Res
     })
 }
 
+fn load_rows(batch: Vec<HomeCatalogDefinition>, pattern: str, force: bool) -> Vec<Result<HomeCatalogSection, str>>
+    needs { http.Client, std.tasks.Tasks } {
+    std.tasks.for_n_bounded(batch.len(), ROWS_AT_ONCE) { i => load_row(batch[i], pattern, force) }
+}
+
 // What a publication needs besides the rows already held.
 struct HomePlan {
     definitions: Vec<HomeCatalogDefinition>,
@@ -216,7 +222,7 @@ fn HomeRepository.publish(r: HomeRepository, plan: HomePlan, is_loading: bool, w
 
 /// Loads the rows of the enabled add-ons (of the KidsScreen add-on alone for a Kids profile).
 pub fn HomeRepository.refresh(r: HomeRepository, app: nuvio.App, force: bool, on_update: () -> ())
-    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let profiles = nuvio.account.ProfileRepository.new()
     let _ = nuvio.account.load_cached_profiles(mut profiles, app.core)
     let profile_id: i32 = 1
@@ -283,25 +289,35 @@ pub fn HomeRepository.refresh(r: HomeRepository, app: nuvio.App, force: bool, on
     }
     r.publish(plan, !to_fetch.is_empty(), to_fetch.is_empty())
     on_update()
-    for definition in to_fetch {
-        let row = load_row(definition, plan.pattern, force)
-        let current = r.inner.with { mut s =>
-            if s.request_key != plan.request_key {
-                false
-            } else {
-                match row {
-                    .Ok(section) => {
-                        s.sections.insert(definition.cache_key(), section.clone())
-                        s.fetched_at.insert(definition.cache_key(), now)
-                    },
-                    .Err(message) => { if s.last_error.is_none() { s.last_error = .Some(message.clone()) } },
+    // Rows are asked for several at once.
+    let start: u64 = 0
+    while start < to_fetch.len() {
+        // The first screenful is shown on its own; the rest are claimed as threads come free.
+        let end = if start == 0 && ROWS_AT_ONCE < to_fetch.len() { ROWS_AT_ONCE } else { to_fetch.len() }
+        let batch: Vec<HomeCatalogDefinition> = []
+        for i in start..end { batch.push(to_fetch[i].clone()) }
+        let rows = load_rows(batch, plan.pattern, force)
+        for i in 0..rows.len() {
+            let definition = to_fetch[start + i].clone()
+            let current = r.inner.with { mut s =>
+                if s.request_key != plan.request_key {
+                    false
+                } else {
+                    match rows[i] {
+                        .Ok(section) => {
+                            s.sections.insert(definition.cache_key(), section.clone())
+                            s.fetched_at.insert(definition.cache_key(), now)
+                        },
+                        .Err(message) => { if s.last_error.is_none() { s.last_error = .Some(message.clone()) } },
+                    }
+                    true
                 }
-                true
             }
+            if !current { return }
         }
-        if !current { return }
         r.publish(plan, true, false)
         on_update()
+        start = end
     }
     if !to_fetch.is_empty() {
         r.publish(plan, false, true)
@@ -309,14 +325,20 @@ pub fn HomeRepository.refresh(r: HomeRepository, app: nuvio.App, force: bool, on
     }
 }
 
-/// Fills in the banner titles' details. MDBList ratings are left out.
+/// Fills in the banner titles' details, all at once. MDBList ratings are left out.
 pub fn HomeRepository.load_hero_metas(r: HomeRepository, app: nuvio.App, on_update: () -> ())
-    needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let wanted: Vec<MetaPreview> = []
     for item in r.ui_state().hero_items {
-        let key = item.stable_key()
-        if r.hero_meta(key).is_some() { continue }
-        let .Some(details) = app.content.details.fetch(app, item.type_, item.id, true) else { continue }
-        r.inner.with { mut s => s.hero_metas.insert(key.clone(), HomeHeroMeta { details: .Some(details.clone()) }) }
-        on_update()
+        if r.hero_meta(item.stable_key()).is_none() { wanted.push(item.clone()) }
     }
+    if wanted.is_empty() { return }
+    let _done = std.tasks.for_n_bounded(wanted.len(), ROWS_AT_ONCE) { i =>
+        let item = wanted[i].clone()
+        if app.content.details.fetch(app, item.type_, item.id, true) is .Some(details) {
+            r.inner.with { mut s => s.hero_metas.insert(item.stable_key(), HomeHeroMeta { details: .Some(details.clone()) }) }
+        }
+        true
+    }
+    on_update()
 }

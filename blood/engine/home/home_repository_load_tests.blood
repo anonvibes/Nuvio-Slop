@@ -13,7 +13,7 @@ fn row_server() -> http.ClientStubConfig {
 }
 
 test "Home loads an add-on's row and banner" {
-    provide { http.Client.Stub(row_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+    provide { http.Client.Stub(row_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.PoolTasks } {
         let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
         defer nuvio.App.close(move app)
         app.content.addons.initialize(app.core)

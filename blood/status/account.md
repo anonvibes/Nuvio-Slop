@@ -71,7 +71,7 @@ catalogue (collection rows still not); banner titles get their details; a data l
 sign-in or profile change is asked for again; screens are told the new profile after a switch.
 
 Still different:
-- Home loads catalogues one at a time: measured on a new guest, about 40 seconds to fill (Rust: a few).
+- Home now loads catalogues in parallel: about 5 seconds for a new guest (was about 40).
 - `playbackSettings.snapshot`: no speech model or external players; the topic is not sent at start.
 - `about.snapshot` and `session.guest`: timing of membership and status in the first reply.
 - Not compared: the Kids part of the script. Rust answers "Profile does not exist" when asked to pick the Kids

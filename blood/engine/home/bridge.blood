@@ -160,7 +160,7 @@ pub fn home_json(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
 }
 
 pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
-    needs { http.Client, std.sys.Fs, std.sys.Clock } fails { nuvio.bridge.BridgeError } {
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { nuvio.bridge.BridgeError } {
     app.content.addons.initialize(app.core)
     if call.method == "home.refresh" {
         app.home.home.refresh(app, true, { => app.bridge.emit(HOME_TOPIC, home_json(app)) })
