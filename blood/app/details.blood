@@ -1,6 +1,14 @@
 namespace nuvioapp
 
-// One title: what it is, save it to the library, its cast and its episodes.
+// One title: play it, save it to the library, its trailers, cast and episodes.
+
+pub const CAST_PHOTO: f32 = 102.0
+pub const TRAILER_W: f32 = 224.0
+pub const TRAILER_H: f32 = 126.0
+
+pub fn trailer_picture(key: str) -> str {
+    if key.is_empty() { "" } else { "https://img.youtube.com/vi/$key/hqdefault.jpg" }
+}
 
 /// The season numbers present, in order.
 pub fn seasons(episodes: Vec<Episode>) -> Vec<u64> {
@@ -12,21 +20,59 @@ pub fn seasons(episodes: Vec<Episode>) -> Vec<u64> {
     out
 }
 
+/// As many cards of `each` points as fit across the window.
+fn fitting(width: f32, each: f32) -> u64 {
+    std.num.max(((width - 66.0) / (each + 18.0)).to_u64(), 1u64)
+}
+
 fn cast_row(mut v: ui.View<Msg>, s: State) {
-    if s.cast.is_empty() { return }
+    if s.mine.cast.is_empty() { return }
     let heading = type_style(mut v, 22.0, FACE_HEAVY, TEXT)
+    let across = fitting(v.vp().w, 112.0)
     v.col("cast", ui.Box { gap: 14.0 }) { mut v =>
         v.text("h", "Cast", heading)
-        v.row("people", ui.Box { gap: 22.0 }) { mut v =>
-            for i in 0..std.num.min(s.cast.len(), 8u64) {
-                v.col_at("person", i, ui.Box { w: .Fixed { pt: 112.0 }, gap: 10.0, align: .Center }) { mut v =>
-                    let circle = fill_style(mut v, rgb(0x1D1E22u32), 51.0)
-                    let initials = type_style(mut v, 17.0, FACE_HEAVY, SUBTLE)
+        v.row("people", ui.Box { gap: 18.0 }) { mut v =>
+            for i in 0..std.num.min(s.mine.cast.len(), across) {
+                let card = v.style(ui.Style { hover_opacity: .Some(0.75) })
+                v.col_at("person", i, ui.Box { w: .Fixed { pt: 112.0 }, gap: 10.0, align: .Center, style: card }) { mut v =>
+                    // A person page needs their TMDB number, which the engine only has with a TMDB key.
+                    if s.mine.cast[i].tmdb != 0u64 { v.on_click(Msg.Flow(FlowMsg.OpenPerson(i))) }
                     let name = type_style(mut v, 14.0, FACE_TEXT, TEXT)
-                    v.col("c", ui.Box { w: .Fixed { pt: 102.0 }, h: .Fixed { pt: 102.0 }, align: .Center, justify: .Center, style: circle }) { mut v =>
-                        v.text("i", initials_of(s.cast[i]), initials)
+                    let role = type_style(mut v, 12.0, FACE_TEXT, MUTED)
+                    if !picture(mut v, s, "photo", s.mine.cast[i].photo, CAST_PHOTO, CAST_PHOTO, .Cover) {
+                        let circle = fill_style(mut v, rgb(0x1D1E22u32), 51.0)
+                        let initials = type_style(mut v, 17.0, FACE_HEAVY, SUBTLE)
+                        v.col("c", ui.Box { w: .Fixed { pt: CAST_PHOTO }, h: .Fixed { pt: CAST_PHOTO }, align: .Center, justify: .Center, style: circle }) { mut v =>
+                            v.text("i", initials_of(s.mine.cast[i].name), initials)
+                        }
                     }
-                    v.text("n", shorten(s.cast[i], 16u64), name)
+                    v.text("n", shorten(s.mine.cast[i].name, 16u64), name)
+                    v.text("r", shorten(s.mine.cast[i].role, 18u64), role)
+                }
+            }
+        }
+    }
+}
+
+fn trailer_row(mut v: ui.View<Msg>, s: State) {
+    if s.mine.trailers.is_empty() { return }
+    let heading = type_style(mut v, 22.0, FACE_HEAVY, TEXT)
+    let across = fitting(v.vp().w, TRAILER_W)
+    v.col("trailers", ui.Box { gap: 14.0 }) { mut v =>
+        v.text("h", "Trailers", heading)
+        v.row("cards", ui.Box { gap: 18.0 }) { mut v =>
+            for i in 0..std.num.min(s.mine.trailers.len(), across) {
+                let card = v.style(ui.Style { hover_opacity: .Some(0.75) })
+                v.col_at("trailer", i, ui.Box { w: .Fixed { pt: TRAILER_W }, gap: 8.0, style: card }) { mut v =>
+                    v.on_click(Msg.Flow(FlowMsg.OpenTrailer(i)))
+                    if !picture(mut v, s, "p", trailer_picture(s.mine.trailers[i].key), TRAILER_W, TRAILER_H, .Cover) {
+                        let blank = fill_style(mut v, rgb(SURFACE), 12.0)
+                        v.col("blank", ui.Box { w: .Fixed { pt: TRAILER_W }, h: .Fixed { pt: TRAILER_H }, align: .Center, justify: .Center, style: blank }) { mut v =>
+                            icon(mut v, "i", ICON_PLAY, 22.0, TEXT)
+                        }
+                    }
+                    let name = type_style(mut v, 14.0, FACE_TEXT, TEXT)
+                    v.text("n", shorten(s.mine.trailers[i].name, 30u64), name)
                 }
             }
         }
@@ -64,7 +110,9 @@ fn episode_list(mut v: ui.View<Msg>, s: State) {
         for i in 0..s.details.episodes.len() {
             if s.details.episodes[i].season != s.season || shown >= 30u64 { continue }
             shown += 1u64
-            v.row_at("episode", i, ui.Box { gap: 18.0, align: .Center }) { mut v =>
+            let row = v.style(ui.Style { hover_bg: .Some(rgba(0x333333u32, 0.6)), radius: 12.0 })
+            v.row_at("episode", i, ui.Box { gap: 18.0, align: .Center, style: row }) { mut v =>
+                v.on_click(Msg.Flow(FlowMsg.PlayEpisode(i)))
                 v.stack("thumb", ui.Box { w: .Fixed { pt: EPISODE_W }, h: .Fixed { pt: EPISODE_H } }) { mut v =>
                     if !picture(mut v, s, "p", s.details.episodes[i].thumbnail, EPISODE_W, EPISODE_H, .Cover) {
                         let blank = fill_style(mut v, rgb(SURFACE), 10.0)
@@ -114,14 +162,16 @@ pub fn draw_details(mut v: ui.View<Msg>, s: State) {
                         v.text("genres", m.genres, genre)
                         paragraph(mut v, "about", m.description, 86u64, 6u64, 16.0, SUBTLE)
                         v.row("actions", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+                            let play = if s.mine.play_label.is_empty() { "Play" } else { s.mine.play_label.clone() }
+                            pill(mut v, "play", play, 200.0, true, Msg.Flow(FlowMsg.Play))
+                            if s.mine.resume_ms > 0u64 { pill(mut v, "again", "Start over", 150.0, false, Msg.Flow(FlowMsg.PlayFromStart)) }
                             let saved = s.in_library(m.id)
                             let words = if saved { "In Library" } else { "Add to Library" }
-                            pill(mut v, "save", words, 220.0, true, Msg.ToggleLibrary)
-                            let note = type_style(mut v, 14.0, FACE_TEXT, MUTED)
-                            v.text("noplay", "Playing is not in this version yet.", note)
+                            pill(mut v, "save", words, 180.0, false, Msg.ToggleLibrary)
                         }
-                        cast_row(mut v, s)
                         episode_list(mut v, s)
+                        cast_row(mut v, s)
+                        trailer_row(mut v, s)
                     },
                 }
             }

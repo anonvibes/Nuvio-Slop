@@ -1,0 +1,801 @@
+namespace nuvioapp
+
+// State and actions for the screens that change things: signing in, PINs and profile editing,
+// playing a title (stream list and player), trailers and people pages.
+
+@derive(Copy, Eq)
+pub enum PinMode {
+    /// No PIN dialog.
+    Closed
+    /// Open a locked profile.
+    Unlock
+    /// Ask for the current PIN before choosing a new one.
+    Current
+    /// Choose a new PIN.
+    Set
+    /// Give the current PIN to remove the lock.
+    Remove
+    /// "Forgot PIN?": the account password removes it.
+    Password
+}
+
+pub struct StreamRow {
+    id: str
+    name: str
+    description: str
+    playable: bool
+}
+
+pub struct StreamGroup {
+    id: str
+    name: str
+    loading: bool
+    error: str
+    streams: Vec<StreamRow>
+}
+
+pub struct Person {
+    name: str
+    biography: str
+    facts: str
+    photo: str
+    credits: Vec<Media>
+}
+
+pub struct TrailerItem {
+    name: str
+    key: str
+    url: str
+}
+
+pub struct CastMember {
+    name: str
+    role: str
+    photo: str
+    tmdb: u64
+}
+
+pub struct Mine {
+    // Signing in.
+    signup: bool
+    email: str
+    password: str
+    show_password: bool
+    auth_request: str
+    auth_error: str
+
+    // Profiles and PINs.
+    managing: bool
+    pin_mode: PinMode
+    pin_profile: u64
+    pin: str
+    /// The current PIN, kept while a new one is typed.
+    pin_current: str
+    pin_request: str
+    pin_error: str
+    account_password: str
+    edit_id: u64
+    edit_name: str
+    edit_color: str
+    edit_shared_addons: bool
+    edit_request: str
+    edit_error: str
+    profiles_request: str
+    confirm_delete: bool
+
+    // The title page.
+    play_video: str
+    play_label: str
+    resume_ms: u64
+    trailers: Vec<TrailerItem>
+    cast: Vec<CastMember>
+
+    // The stream list and the player.
+    kind: str
+    title_id: str
+    video_id: str
+    season: u64
+    episode: u64
+    heading: str
+    subheading: str
+    backdrop: str
+    logo: str
+    streams_request: str
+    streams_loading: bool
+    groups: Vec<StreamGroup>
+    filter: str
+    play_request: str
+    /// The stream being opened or played.
+    playing: str
+    player_on: bool
+    player_host: str
+    play_error: str
+    from_beginning: bool
+
+    // People.
+    person_request: str
+    person_id: u64
+    person: Option<Person>
+    person_error: str
+    /// Where Back goes from the person page and from a title opened there.
+    person_from_id: str
+    person_from_kind: str
+    /// An arrow key waiting to be turned into Tab (1) or Shift+Tab (-1).
+    step: i32
+}
+
+pub fn Mine.new() -> Mine {
+    Mine {
+        signup: false, email: "", password: "", show_password: false, auth_request: "", auth_error: "",
+        managing: false, pin_mode: .Closed, pin_profile: 0u64, pin: "", pin_current: "", pin_request: "",
+        pin_error: "", account_password: "", edit_id: 0u64, edit_name: "", edit_color: "#1E88E5",
+        edit_shared_addons: false, edit_request: "", edit_error: "", profiles_request: "", confirm_delete: false,
+        play_video: "", play_label: "", resume_ms: 0u64, trailers: [], cast: [],
+        kind: "", title_id: "", video_id: "", season: 0u64, episode: 0u64, heading: "", subheading: "",
+        backdrop: "", logo: "", streams_request: "", streams_loading: false, groups: [], filter: "",
+        play_request: "", playing: "", player_on: false, player_host: "", play_error: "", from_beginning: false,
+        person_request: "", person_id: 0u64, person: .None, person_error: "", person_from_id: "", person_from_kind: "", step: 0i32,
+    }
+}
+
+pub enum FlowMsg {
+    Email(str)
+    Password(str)
+    ShowPassword
+    ToggleSignup
+    SubmitAuth
+
+    ChooseProfile(u64)
+    ToggleManage
+    NewProfile
+    EditName(str)
+    EditColor(u64)
+    ToggleSharedAddons
+    SaveProfile
+    CancelEdit
+    AskDelete
+    DeleteProfile
+    SetPin
+    RemovePin
+    PinDigit(u64)
+    PinBack
+    PinClose
+    ForgotPin
+    AccountPassword(str)
+    SubmitAccountPassword
+
+    Play
+    PlayFromStart
+    PlayEpisode(u64)
+    RefreshStreams
+    Filter(str)
+    PlayStream { group: u64, ix: u64 }
+    StopPlayback
+
+    OpenTrailer(u64)
+    OpenPerson(u64)
+    OpenCredit(u64)
+
+    /// Escape, or Backspace outside a text field.
+    Escape
+    /// An arrow key: focus the next or previous item.
+    Step(bool)
+}
+
+/// The colours a profile can be given.
+pub fn profile_colors() -> Vec<str> {
+    ["#1E88E5", "#E53935", "#43A047", "#FB8C00", "#8E24AA", "#00ACC1", "#D81B60", "#6D4C41"]
+}
+
+fn color_text(color: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    let out = "#"
+    let shift = 20u32
+    for _ in 0..6u64 {
+        let n = ((color >> shift) & 15u32).to_u64()
+        out.push(digits[n..n + 1u64])
+        if shift >= 4u32 { shift -= 4u32 }
+    }
+    out
+}
+
+fn chars(text: str) -> u64 {
+    let n = 0u64
+    for i in 0..text.len() {
+        if text.is_char_boundary(i) { n += 1u64 }
+    }
+    n
+}
+
+/// The byte where character `at` starts.
+fn byte_of(text: str, at: u64) -> u64 {
+    let n = 0u64
+    for i in 0..text.len() {
+        if text.is_char_boundary(i) {
+            if n == at { return i }
+            n += 1u64
+        }
+    }
+    text.len()
+}
+
+/// What a password box shows: one star for each character.
+pub fn masked(text: str) -> str {
+    let out = ""
+    for _ in 0..chars(text) { out.push("*") }
+    out
+}
+
+/// The password after the box that showed `masked(old)` now holds `shown`.
+pub fn unmask(old: str, shown: str) -> str {
+    let n = chars(old)
+    let size = shown.len()
+    let head = 0u64
+    while head < size && head < n && shown.byte(head) == '*' { head += 1u64 }
+    let tail = 0u64
+    while tail < size - head && head + tail < n && shown.byte(size - 1u64 - tail) == '*' { tail += 1u64 }
+    let out = old[0u64..byte_of(old, head)].clone()
+    out.push(shown[head..size - tail])
+    out.push(old[byte_of(old, n - tail)..old.len()])
+    out
+}
+
+fn State.pin_open(mut s: State, mode: PinMode, profile: u64) {
+    s.mine.pin_mode = mode
+    s.mine.pin_profile = profile
+    s.mine.pin = ""
+    s.mine.pin_error = ""
+    s.mine.pin_request = ""
+    s.mine.account_password = ""
+}
+
+fn State.pin_close(mut s: State) {
+    s.pin_open(.Closed, 0u64)
+    s.mine.pin_current = ""
+}
+
+fn State.select_profile(mut s: State, id: u64, pin: str) {
+    let extra = if pin.is_empty() { "" } else { ",\"pin\":${quoted(pin)}" }
+    let _ = s.call("profiles.select", "{\"id\":$id$extra}")
+}
+
+fn State.choose_profile(mut s: State, id: u64) {
+    for i in 0..s.profiles.len() {
+        if s.profiles[i].id != id { continue }
+        if s.mine.managing { s.open_editor(id) }
+        else if s.profiles[i].locked { s.pin_open(.Unlock, id) }
+        else { s.select_profile(id, "") }
+        return
+    }
+}
+
+fn State.open_editor(mut s: State, id: u64) {
+    s.mine.edit_id = id
+    s.mine.edit_name = ""
+    s.mine.edit_color = "#1E88E5"
+    s.mine.edit_shared_addons = id != 1u64 && id != 0u64
+    s.mine.edit_error = ""
+    s.mine.edit_request = ""
+    s.mine.confirm_delete = false
+    for i in 0..s.profiles.len() {
+        if s.profiles[i].id == id {
+            s.mine.edit_name = s.profiles[i].name.clone()
+            s.mine.edit_color = color_text(s.profiles[i].color)
+        }
+    }
+    s.screen = .Editor
+    s.notice = ""
+    // The session list does not say whether add-ons are shared; the profile list does.
+    if id != 0u64 { s.mine.profiles_request = s.call("profiles.snapshot", "{}") }
+}
+
+fn State.save_profile(mut s: State) {
+    let name = s.mine.edit_name.trim().clone()
+    if name.is_empty() || !s.mine.edit_request.is_empty() { return }
+    s.mine.edit_error = ""
+    let shared = if s.mine.edit_id == 1u64 { "" } else { ",\"usesPrimaryAddons\":${s.mine.edit_shared_addons}" }
+    let body = "\"name\":${quoted(name)},\"avatarColorHex\":${quoted(s.mine.edit_color)}$shared"
+    s.mine.edit_request = if s.mine.edit_id == 0u64 { s.call("profiles.create", "{$body}") }
+        else { s.call("profiles.update", "{\"id\":${s.mine.edit_id},$body}") }
+}
+
+fn State.leave_editor(mut s: State) {
+    s.screen = .Profiles
+    s.mine.edit_request = ""
+    s.mine.confirm_delete = false
+}
+
+fn State.pin_digit(mut s: State, digit: u64) {
+    if s.mine.pin_mode == .Closed || s.mine.pin_mode == .Password { return }
+    if !s.mine.pin_request.is_empty() || s.mine.pin.len() >= 4u64 { return }
+    s.mine.pin.push("$digit")
+    s.mine.pin_error = ""
+    if s.mine.pin.len() < 4u64 { return }
+    let id = s.mine.pin_profile
+    let pin = s.mine.pin.clone()
+    if s.mine.pin_mode == .Unlock {
+        s.mine.pin_request = s.call("profiles.pin.verify", "{\"id\":$id,\"pin\":${quoted(pin)}}")
+    } else if s.mine.pin_mode == .Current {
+        s.mine.pin_current = pin
+        s.mine.pin = ""
+        s.mine.pin_mode = .Set
+    } else if s.mine.pin_mode == .Set {
+        let current = if s.mine.pin_current.is_empty() { "" } else { ",\"currentPin\":${quoted(s.mine.pin_current)}" }
+        s.mine.pin_request = s.call("profiles.pin.set", "{\"id\":$id,\"pin\":${quoted(pin)}$current}")
+    } else {
+        s.mine.pin_request = s.call("profiles.pin.clear", "{\"id\":$id,\"currentPin\":${quoted(pin)}}")
+    }
+}
+
+fn State.submit_auth(mut s: State) {
+    if !s.mine.auth_request.is_empty() { return }
+    s.mine.auth_error = ""
+    let email = s.mine.email.trim().clone()
+    if !email.contains("@") { s.mine.auth_error = "Enter your email address."; return }
+    if chars(s.mine.password) < 6u64 { s.mine.auth_error = "The password needs at least 6 characters."; return }
+    let method = if s.mine.signup { "session.signUp" } else { "session.signIn" }
+    let params = "{\"email\":${quoted(email)},\"password\":${quoted(s.mine.password)}}"
+    s.mine.auth_request = s.call(method, params)
+}
+
+/// Opens the stream list for the title on the details page, or for one of its episodes.
+fn State.open_streams(mut s: State, video_id: str, season: u64, episode: u64, episode_title: str, from_beginning: bool) {
+    let m = match s.details.media {
+        .Some(m) => m,
+        .None => return,
+    }
+    s.mine.kind = m.kind.clone()
+    s.mine.title_id = s.details_id.clone()
+    s.mine.video_id = video_id.clone()
+    s.mine.season = season
+    s.mine.episode = episode
+    s.mine.heading = m.name.clone()
+    s.mine.subheading = if season > 0u64 || episode > 0u64 { "S$season E$episode · $episode_title" } else { "" }
+    s.mine.backdrop = m.background.clone()
+    s.mine.logo = m.logo.clone()
+    s.mine.filter = ""
+    s.mine.play_error = ""
+    s.mine.from_beginning = from_beginning
+    s.screen = .Streams
+    s.load_streams()
+}
+
+fn State.load_streams(mut s: State) {
+    s.mine.groups = []
+    s.mine.streams_loading = true
+    s.mine.play_error = ""
+    let numbers = if s.mine.season > 0u64 || s.mine.episode > 0u64 { ",\"season\":${s.mine.season},\"episode\":${s.mine.episode}" } else { "" }
+    let params = "{\"type\":${quoted(s.mine.kind)},\"videoId\":${quoted(s.mine.video_id)},\"parentMetaId\":${quoted(s.mine.title_id)},\"manualSelection\":true$numbers}"
+    s.mine.streams_request = s.call("streams.load", params)
+}
+
+fn State.play_episode(mut s: State, ix: u64, from_beginning: bool) {
+    if ix >= s.details.episodes.len() { return }
+    let id = s.details.episodes[ix].id.clone()
+    let season = s.details.episodes[ix].season
+    let episode = s.details.episodes[ix].episode
+    let title = s.details.episodes[ix].title.clone()
+    s.open_streams(id, season, episode, title, from_beginning)
+}
+
+/// The Play button: what the engine says is next, else the first episode shown, else the film.
+fn State.play_title(mut s: State, from_beginning: bool) {
+    let wanted = s.mine.play_video.clone()
+    for i in 0..s.details.episodes.len() {
+        if s.details.episodes[i].id == wanted { s.play_episode(i, from_beginning); return }
+    }
+    if !s.details.episodes.is_empty() {
+        for i in 0..s.details.episodes.len() {
+            if s.details.episodes[i].season == s.season { s.play_episode(i, from_beginning); return }
+        }
+        return
+    }
+    let id = if wanted.is_empty() { s.details_id.clone() } else { wanted }
+    s.open_streams(id, 0u64, 0u64, "", from_beginning)
+}
+
+fn State.play_stream(mut s: State, group: u64, ix: u64) {
+    if !s.mine.play_request.is_empty() || s.mine.player_on { return }
+    if group >= s.mine.groups.len() || ix >= s.mine.groups[group].streams.len() { return }
+    let id = s.mine.groups[group].streams[ix].id.clone()
+    s.mine.playing = id.clone()
+    s.mine.play_error = ""
+    let window = if s.host_window == 0u64 { "" } else { ",\"tauriHostWindow\":${s.host_window},\"tauriHostFullscreen\":false" }
+    let params = "{\"streamId\":${quoted(id)},\"startFromBeginning\":${s.mine.from_beginning}$window}"
+    s.mine.play_request = s.call("playback.start", params)
+}
+
+fn State.stop_playback(mut s: State) {
+    if !s.mine.player_on && s.mine.play_request.is_empty() { return }
+    let _ = s.call("playback.stop", "{}")
+    s.mine.player_on = false
+    s.mine.play_request = ""
+    s.mine.playing = ""
+}
+
+fn State.open_person(mut s: State, ix: u64) {
+    if ix >= s.mine.cast.len() { return }
+    let id = s.mine.cast[ix].tmdb
+    if id == 0u64 { return }
+    s.mine.person_id = id
+    s.mine.person = .None
+    s.mine.person_error = ""
+    s.mine.person_from_id = s.details_id.clone()
+    s.mine.person_from_kind = match s.details.media {
+        .Some(m) => m.kind.clone(),
+        .None => "",
+    }
+    s.screen = .Person
+    s.mine.person_request = s.call("details.person", "{\"personId\":$id}")
+}
+
+/// Back, from wherever we are. Dialogs close first.
+pub fn State.go_back(mut s: State) {
+    if s.mine.pin_mode != .Closed { s.pin_close() }
+    else if s.mine.confirm_delete { s.mine.confirm_delete = false }
+    else if s.screen == .Editor { s.leave_editor() }
+    else if s.screen == .Streams {
+        if s.mine.player_on || !s.mine.play_request.is_empty() { s.stop_playback() }
+        else { s.screen = .Details }
+    } else if s.screen == .Person {
+        let kind = s.mine.person_from_kind.clone()
+        let id = s.mine.person_from_id.clone()
+        let back = s.back
+        s.open_details(kind, id)
+        s.back = back
+    } else if s.screen == .Details { s.screen = s.back }
+    else if s.screen == .Profiles {
+        if s.mine.managing { s.mine.managing = false }
+        else if s.active_profile != 0u64 && !s.shelves.is_empty() { s.screen = .Home }
+    } else if s.screen == .Search || s.screen == .Library || s.screen == .Settings { s.go(.Home) }
+}
+
+pub fn State.flow(mut s: State, move msg: FlowMsg) {
+    match move msg {
+        .Email(text) => s.mine.email = text,
+        .Password(shown) => {
+            let next = if s.mine.show_password { shown } else { unmask(s.mine.password, shown) }
+            s.mine.password = move next
+        },
+        .ShowPassword => s.mine.show_password = !s.mine.show_password,
+        .ToggleSignup => { s.mine.signup = !s.mine.signup; s.mine.auth_error = "" },
+        .SubmitAuth => s.submit_auth(),
+        .ChooseProfile(id) => s.choose_profile(id),
+        .ToggleManage => s.mine.managing = !s.mine.managing,
+        .NewProfile => s.open_editor(0u64),
+        .EditName(text) => s.mine.edit_name = text,
+        .EditColor(i) => {
+            let colors = profile_colors()
+            if i < colors.len() { s.mine.edit_color = colors[i].clone() }
+        },
+        .ToggleSharedAddons => s.mine.edit_shared_addons = !s.mine.edit_shared_addons,
+        .SaveProfile => s.save_profile(),
+        .CancelEdit => s.leave_editor(),
+        .AskDelete => s.mine.confirm_delete = true,
+        .DeleteProfile => {
+            if s.mine.edit_id > 1u64 && s.mine.edit_request.is_empty() {
+                s.mine.confirm_delete = false
+                s.mine.edit_request = s.call("profiles.delete", "{\"id\":${s.mine.edit_id}}")
+            }
+        },
+        .SetPin => {
+            let id = s.mine.edit_id
+            let locked = s.profile_locked(id)
+            s.mine.pin_current = ""
+            s.pin_open(if locked { .Current } else { .Set }, id)
+        },
+        .RemovePin => s.pin_open(.Remove, s.mine.edit_id),
+        .PinDigit(d) => s.pin_digit(d),
+        .PinBack => {
+            if s.mine.pin_request.is_empty() && !s.mine.pin.is_empty() {
+                let shorter = s.mine.pin[0u64..s.mine.pin.len() - 1u64].clone()
+                s.mine.pin = move shorter
+            }
+        },
+        .PinClose => s.pin_close(),
+        .ForgotPin => { s.mine.pin_mode = .Password; s.mine.pin_error = ""; s.mine.account_password = "" },
+        .AccountPassword(shown) => {
+            let next = unmask(s.mine.account_password, shown)
+            s.mine.account_password = move next
+        },
+        .SubmitAccountPassword => {
+            if !s.mine.account_password.is_empty() && s.mine.pin_request.is_empty() {
+                let params = "{\"id\":${s.mine.pin_profile},\"accountPassword\":${quoted(s.mine.account_password)}}"
+                s.mine.pin_request = s.call("profiles.pin.clearWithPassword", params)
+            }
+        },
+        .Play => s.play_title(false),
+        .PlayFromStart => s.play_title(true),
+        .PlayEpisode(i) => s.play_episode(i, false),
+        .RefreshStreams => s.load_streams(),
+        .Filter(id) => s.mine.filter = id,
+        .PlayStream { group, ix } => s.play_stream(group, ix),
+        .StopPlayback => s.stop_playback(),
+        .OpenTrailer(i) => {
+            // Blood has no video element, so a trailer opens in the browser, as the React screen does
+            // when it cannot play one itself.
+            if i < s.mine.trailers.len() {
+                let _ = s.call("app.openExternal", "{\"url\":${quoted(s.mine.trailers[i].url)}}")
+            }
+        },
+        .OpenPerson(i) => s.open_person(i),
+        .OpenCredit(i) => {
+            let kind = ""
+            let id = ""
+            if s.mine.person is .Some(p) {
+                if i < p.credits.len() { kind = p.credits[i].kind.clone(); id = p.credits[i].id.clone() }
+            }
+            if !id.is_empty() {
+                let back = s.back
+                s.open_details(kind, id)
+                s.back = back
+            }
+        },
+        .Escape => s.go_back(),
+        .Step(forward) => s.mine.step = if forward { 1i32 } else { -1i32 },
+    }
+}
+
+pub fn State.profile_locked(s: State, id: u64) -> bool {
+    for i in 0..s.profiles.len() {
+        if s.profiles[i].id == id { return s.profiles[i].locked }
+    }
+    false
+}
+
+/// An error answer to one of these screens' calls. True when it has been dealt with.
+pub fn State.flow_error(mut s: State, id: str, code: str, message: str) -> bool {
+    if id == s.mine.auth_request {
+        s.mine.auth_request = ""
+        s.mine.auth_error = message.clone()
+    } else if id == s.mine.pin_request {
+        s.mine.pin_request = ""
+        s.mine.pin = ""
+        s.mine.pin_error = message.clone()
+        if s.mine.pin_mode == .Set { s.mine.pin_current = ""; if s.profile_locked(s.mine.pin_profile) { s.mine.pin_mode = .Current } }
+    } else if id == s.mine.edit_request {
+        s.mine.edit_request = ""
+        s.mine.edit_error = message.clone()
+    } else if id == s.mine.play_request {
+        s.mine.play_request = ""
+        s.mine.playing = ""
+        s.mine.player_on = false
+        if code != "CANCELLED" { s.mine.play_error = message.clone() }
+    } else if id == s.mine.streams_request {
+        s.mine.streams_loading = false
+        s.mine.play_error = message.clone()
+    } else if id == s.mine.person_request {
+        s.mine.person_error = message.clone()
+    } else {
+        return false
+    }
+    true
+}
+
+/// The engine stopped answering: nothing is still on its way.
+pub fn State.flow_failed(mut s: State) {
+    s.mine.auth_request = ""
+    s.mine.pin_request = ""
+    s.mine.edit_request = ""
+    s.mine.play_request = ""
+    s.mine.streams_loading = false
+}
+
+pub fn State.flow_reply(mut s: State, id: str, method: str, result: std.json.Value) {
+    if id == s.mine.auth_request {
+        s.mine.auth_request = ""
+        s.mine.password = ""
+        s.take_session(result)
+    } else if id == s.mine.pin_request {
+        s.mine.pin_request = ""
+        if method == "profiles.pin.verify" {
+            if json_bool(result, "unlocked") {
+                let profile = s.mine.pin_profile
+                let pin = s.mine.pin.clone()
+                s.pin_close()
+                s.select_profile(profile, pin)
+            } else {
+                s.mine.pin = ""
+                let why = json_str(result, "message")
+                s.mine.pin_error = if why.is_empty() { "Incorrect PIN." } else { why }
+            }
+        } else {
+            let unlocking = s.screen == .Profiles
+            let profile = s.mine.pin_profile
+            s.pin_close()
+            let _ = s.call("session.snapshot", "{}")
+            if unlocking { s.select_profile(profile, "") }
+        }
+    } else if id == s.mine.edit_request {
+        s.leave_editor()
+        let _ = s.call("session.snapshot", "{}")
+    } else if id == s.mine.profiles_request {
+        if result.get_view("items") is .Some(list) {
+            for i in 0..list.len() {
+                if list.at_view(i) is .Some(item) {
+                    if json_u64(item, "id") == s.mine.edit_id { s.mine.edit_shared_addons = json_bool(item, "usesPrimaryAddons") }
+                }
+            }
+        }
+    } else if id == s.mine.play_request {
+        s.mine.play_request = ""
+        if json_bool(result, "started") {
+            s.mine.player_on = true
+            s.mine.player_host = json_str(result, "host")
+        } else {
+            s.mine.playing = ""
+        }
+    } else if id == s.mine.person_request {
+        s.mine.person = .Some(parse_person(result))
+    }
+}
+
+pub fn State.flow_topic(mut s: State, topic: str, data: std.json.Value) {
+    if topic == "streams" {
+        if json_str(data, "requestId") != s.mine.streams_request { return }
+        s.mine.streams_loading = json_bool(data, "loading")
+        s.mine.groups = parse_stream_groups(data)
+    } else if topic == "playback" {
+        let state = json_str(data, "state")
+        if s.mine.player_on && (state == "stopped" || state == "failed" || state == "cancelled") {
+            s.mine.player_on = false
+            s.mine.playing = ""
+        }
+    }
+}
+
+/// `details.extras`: what the Play button does, the trailers and the cast.
+pub fn State.flow_extras(mut s: State, v: std.json.Value) {
+    s.mine.play_video = ""
+    s.mine.play_label = ""
+    s.mine.resume_ms = 0u64
+    if v.get_view("primaryAction") is .Some(action) {
+        s.mine.play_video = json_str(action, "videoId")
+        s.mine.play_label = json_str(action, "label")
+        s.mine.resume_ms = json_u64(action, "resumePositionMs")
+    }
+    s.mine.trailers = parse_trailers(v)
+    s.mine.cast = parse_members(v)
+}
+
+/// A different title is on the page.
+pub fn State.flow_new_title(mut s: State) {
+    s.mine.play_video = ""
+    s.mine.play_label = ""
+    s.mine.resume_ms = 0u64
+    s.mine.trailers = []
+    s.mine.cast = []
+}
+
+pub fn parse_stream_groups(v: std.json.Value) -> Vec<StreamGroup> {
+    let out: Vec<StreamGroup> = []
+    let .Some(groups) = v.get_view("groups") else { return out }
+    for i in 0..groups.len() {
+        if groups.at_view(i) is .Some(group) {
+            let rows: Vec<StreamRow> = []
+            if group.get_view("streams") is .Some(list) {
+                for j in 0..list.len() {
+                    if list.at_view(j) is .Some(item) {
+                        rows.push(StreamRow {
+                            id: json_str(item, "id"),
+                            name: json_str(item, "name"),
+                            description: json_str(item, "description"),
+                            playable: json_bool(item, "playable"),
+                        })
+                    }
+                }
+            }
+            out.push(StreamGroup {
+                id: json_str(group, "id"),
+                name: json_str(group, "name"),
+                loading: json_bool(group, "loading"),
+                error: json_str(group, "error"),
+                streams: rows,
+            })
+        }
+    }
+    out
+}
+
+pub fn parse_trailers(v: std.json.Value) -> Vec<TrailerItem> {
+    let out: Vec<TrailerItem> = []
+    let .Some(list) = v.get_view("trailers") else { return out }
+    for i in 0..std.num.min(list.len(), 12u64) {
+        if list.at_view(i) is .Some(item) {
+            let name = json_str(item, "displayName")
+            let url = json_str(item, "youtubeUrl")
+            if url.is_empty() { continue }
+            out.push(TrailerItem {
+                name: if name.is_empty() { json_str(item, "name") } else { name },
+                key: json_str(item, "key"),
+                url,
+            })
+        }
+    }
+    out
+}
+
+pub fn parse_members(v: std.json.Value) -> Vec<CastMember> {
+    let out: Vec<CastMember> = []
+    let .Some(list) = v.get_view("cast") else { return out }
+    for i in 0..std.num.min(list.len(), 12u64) {
+        if list.at_view(i) is .Some(item) {
+            let name = json_str(item, "name")
+            if name.is_empty() { continue }
+            out.push(CastMember {
+                name,
+                role: json_str(item, "role"),
+                photo: json_str(item, "photo"),
+                tmdb: json_u64(item, "tmdbId"),
+            })
+        }
+    }
+    out
+}
+
+pub fn parse_person(v: std.json.Value) -> Person {
+    let facts = json_str(v, "birthday")
+    let place = json_str(v, "placeOfBirth")
+    let died = json_str(v, "deathday")
+    if !died.is_empty() { facts.push(" – "); facts.push(died) }
+    if !place.is_empty() {
+        if !facts.is_empty() { facts.push(" • ") }
+        facts.push(place)
+    }
+    let credits = parse_media_list(v, "popularCredits")
+    Person {
+        name: json_str(v, "name"),
+        biography: json_str(v, "biography"),
+        facts,
+        photo: json_str(v, "profilePhoto"),
+        credits,
+    }
+}
+
+// `--shot` steps for these screens.
+
+/// True when the screen is reached through the title page.
+fn flow_steer(mut s: State, screen: str) -> bool {
+    screen == "streams" || screen == "person" || screen == "personview" || screen == "play"
+}
+
+fn flow_steer_details(mut s: State, screen: str, mut step: u64) {
+    if step == 2u64 && s.screen == .Details && !s.mine.cast.is_empty() {
+        if screen == "personview" {
+            // The page with made-up facts, to check its layout without a TMDB key.
+            let m = s.mine.cast[0].photo.clone()
+            let credits: Vec<Media> = []
+            for i in 0..std.num.min(s.shelves[0].items.len(), 9u64) {
+                let item = s.shelves[0].items[i]
+                credits.push(Media {
+                    id: item.id.clone(), kind: item.kind.clone(), name: item.name.clone(), poster: item.poster.clone(),
+                    background: "", logo: "", description: "", release: item.release.clone(), rating: item.rating.clone(),
+                    genres: "", runtime: "",
+                })
+            }
+            s.mine.person = .Some(Person {
+                name: s.mine.cast[0].name.clone(), facts: "1955-03-19 • Idar-Oberstein, West Germany",
+                biography: "Made-up biography to check the layout. He worked as a bartender and in off-Broadway theatre before television and then film. He went on to lead action films, comedies and dramas for more than three decades, and was nominated for and won several awards along the way.",
+                photo: m, credits,
+            })
+            s.screen = .Person
+            step = 9u64
+        } else if screen == "person" {
+            // Without a TMDB key nobody has a number; ask for one anyway to see the page.
+            if s.mine.cast[0].tmdb == 0u64 { s.mine.cast[0].tmdb = 62u64 }
+            s.flow(.OpenPerson(0u64))
+            step = 9u64
+        } else {
+            s.flow(.Play)
+            step = if screen == "play" { 3u64 } else { 9u64 }
+        }
+    } else if step == 3u64 && !s.mine.streams_loading && !s.mine.groups.is_empty() {
+        for g in 0..s.mine.groups.len() {
+            if !s.mine.groups[g].streams.is_empty() {
+                s.flow(.PlayStream { group: g, ix: 0u64 })
+                step = 9u64
+                return
+            }
+        }
+    }
+}

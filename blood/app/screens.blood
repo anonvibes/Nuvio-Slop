@@ -6,14 +6,24 @@ pub fn draw_app(s: State, mut v: ui.View<Msg>) {
     v.stack("app", ui.Box { h: .Fill, style: page }) { mut v =>
         match s.screen {
             .Connecting => draw_connecting(mut v),
-            .SignedOut => draw_signed_out(mut v),
+            .SignedOut => draw_signed_out(mut v, s),
             .Profiles => draw_profiles(mut v, s),
             .Home => draw_home(mut v, s),
             .Search => draw_search(mut v, s),
             .Library => draw_library(mut v, s),
             .Settings => draw_settings(mut v, s),
             .Details => draw_details(mut v, s),
+            .Editor => draw_editor(mut v, s),
+            .Streams => draw_streams(mut v, s),
+            .Person => draw_person(mut v, s),
         }
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Flow(FlowMsg.Escape))
+        v.key(ui.KeyIn.Backspace, ui.Mods {}, Msg.Flow(FlowMsg.Escape))
+        // Arrow keys walk the buttons and cards in the order Tab does.
+        v.key(ui.KeyIn.Right, ui.Mods {}, Msg.Flow(FlowMsg.Step(true)))
+        v.key(ui.KeyIn.Down, ui.Mods {}, Msg.Flow(FlowMsg.Step(true)))
+        v.key(ui.KeyIn.Left, ui.Mods {}, Msg.Flow(FlowMsg.Step(false)))
+        v.key(ui.KeyIn.Up, ui.Mods {}, Msg.Flow(FlowMsg.Step(false)))
         if s.screen == .Home || s.screen == .Search || s.screen == .Library || s.screen == .Settings {
             nav_bar(mut v, s)
         }

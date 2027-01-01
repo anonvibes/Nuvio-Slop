@@ -4,7 +4,7 @@ namespace nuvioapp
 //
 //   nuvioapp [--engine PATH] [--data FOLDER]
 //            [--shot FILE.png --screen home|profiles|search|library|settings|details
-//             --title TYPE/ID --query TEXT]
+//             --title TYPE/ID --query TEXT --size 1280x800]
 //
 // `--shot` draws off screen, saves a picture of one screen and quits.
 
@@ -35,9 +35,26 @@ fn parse_options() -> Options needs { std.sys.Env } {
         else if args[i] == "--screen" { options.screen = move value }
         else if args[i] == "--title" { options.title = move value }
         else if args[i] == "--query" { options.query = move value }
+        else if args[i] == "--size" {
+            let parts = value.split("x")
+            if parts.len() == 2u64 {
+                options.width = whole(parts[0], 1280u64).to_f32()
+                options.height = whole(parts[1], 800u64).to_f32()
+            }
+        }
         continue(i + 2u64)
     }
     options
+}
+
+fn whole(text: str, fallback: u64) -> u64 {
+    let n = 0u64
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < '0' || c > '9' { return fallback }
+        n = n * 10u64 + (c - '0').to_u64()
+    }
+    if n == 0u64 { fallback } else { n }
 }
 
 struct Pipes {
@@ -74,7 +91,7 @@ fn receive(
                 }
             },
             .PictureFailed { .. } => answered += 1u64,
-            .Failed { message } => s.notice = move message,
+            .Failed { message } => { s.notice = move message; s.flow_failed() },
         }
     }
     changed
@@ -96,15 +113,28 @@ fn send(mut s: State, pipes: Pipes, mut asked: Set<str>, width: f32, height: f32
 /// Moves a `--shot` run toward its screen, one step each time the state allows it.
 fn steer(mut s: State, options: Options, mut step: u64) {
     if step == 0u64 && s.screen == .Profiles && !s.profiles.is_empty() {
-        if options.screen == "profiles" { step = 9u64 }
+        if options.screen == "profiles" || options.screen == "manage" || options.screen == "editor" || options.screen == "pin" {
+            if options.screen == "manage" { s.flow(.ToggleManage) }
+            else if options.screen == "editor" { s.flow(.ToggleManage); s.flow(.ChooseProfile(s.profiles[0].id)) }
+            else if options.screen == "pin" {
+                s.profiles[0].locked = true
+                s.flow(.ChooseProfile(s.profiles[0].id))
+                s.flow(.PinDigit(1u64))
+                s.flow(.PinDigit(2u64))
+            }
+            step = 9u64
+        }
         else {
             update(mut s, Msg.PickProfile(s.profiles[0].id))
             step = 1u64
         }
     } else if step == 0u64 && s.screen == .SignedOut {
-        update(mut s, Msg.Guest)
+        if options.screen == "signin" { step = 9u64 } else { update(mut s, Msg.Guest) }
+    } else if step >= 2u64 && step < 9u64 {
+        flow_steer_details(mut s, options.screen, mut step)
     } else if step == 1u64 && s.screen == .Home && !s.shelves.is_empty() {
         step = 9u64
+        if flow_steer(mut s, options.screen) { step = 2u64 }
         if options.screen == "search" {
             update(mut s, Msg.Go(.Search))
             if !options.query.is_empty() { s.search(options.query) }
@@ -112,7 +142,7 @@ fn steer(mut s: State, options: Options, mut step: u64) {
             update(mut s, Msg.Go(.Library))
         } else if options.screen == "settings" {
             update(mut s, Msg.Go(.Settings))
-        } else if options.screen == "details" {
+        } else if options.screen == "details" || step == 2u64 {
             let parts = options.title.split("/")
             if parts.len() == 2u64 { s.open_details(parts[0], parts[1]) }
         }
@@ -145,6 +175,12 @@ fn window_loop(options: Options, pipes: Pipes, mut child: std.sys.IoChild) -> u8
             last_change = std.sys.Clock.now()
         }
         if shooting { steer(mut s, options, mut step) }
+        if s.mine.step != 0i32 {
+            let shift = if s.mine.step < 0i32 { 2u32 } else { 0u32 }
+            s.mine.step = 0i32
+            // A Tab key press (code 9), so the toolkit's own focus order is used.
+            let _ = r.with_window(ui.app.MAIN) { (mut sh: ui.Window) -> () => { let _ = sh.post_event(ui.engine.EV_KEY, shift, 9i32, 0i32) } }
+        }
         if r.window(ui.app.MAIN) is .Some(info) {
             if info.w > 0.0 { width = info.w; height = info.h }
         }

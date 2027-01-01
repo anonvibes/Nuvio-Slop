@@ -1,0 +1,103 @@
+namespace nuvioapp
+
+test "a password box keeps the real password behind its stars" {
+    assert unmask("", "a") == "a"
+    assert unmask("a", "*b") == "ab"
+    assert unmask("ab", "**c") == "abc"
+    assert unmask("abc", "**") == "ab"
+    assert unmask("abc", "*x**") == "axbc"
+    assert unmask("abc", "") == ""
+    assert unmask("ab", "***") == "ab*"
+    assert unmask("", "hunter22") == "hunter22"
+    assert masked("abc") == "***"
+}
+
+test "a locked profile asks for its PIN and opens only when the engine accepts it" {
+    let s = State.new()
+    s.apply_event("{\"topic\":\"session\",\"epoch\":1,\"data\":{\"status\":\"signedIn\",\"profiles\":[{\"id\":2,\"name\":\"A\",\"locked\":true}]}}")
+    s.flow(.ChooseProfile(2u64))
+    assert s.mine.pin_mode == .Unlock
+    assert s.outbox.is_empty()
+    for d in 1u64..5u64 { s.flow(.PinDigit(d)) }
+    assert s.outbox[0].method == "profiles.pin.verify"
+    assert s.outbox[0].params == "{\"id\":2,\"pin\":\"1234\"}"
+    let first = s.mine.pin_request.clone()
+    s.apply_reply(first, "profiles.pin.verify", "{\"epoch\":1,\"result\":{\"unlocked\":false,\"message\":\"Wrong\"}}")
+    assert s.mine.pin_error == "Wrong"
+    assert s.mine.pin.is_empty()
+    assert s.mine.pin_mode == .Unlock
+    for d in 1u64..5u64 { s.flow(.PinDigit(d)) }
+    let second = s.mine.pin_request.clone()
+    s.apply_reply(second, "profiles.pin.verify", "{\"epoch\":1,\"result\":{\"unlocked\":true}}")
+    assert s.mine.pin_mode == .Closed
+    assert s.outbox[2].method == "profiles.select"
+    assert s.outbox[2].params == "{\"id\":2,\"pin\":\"1234\"}"
+}
+
+test "changing a PIN sends the current one with the new one" {
+    let s = State.new()
+    s.apply_event("{\"topic\":\"session\",\"epoch\":1,\"data\":{\"status\":\"signedIn\",\"profiles\":[{\"id\":1,\"name\":\"A\",\"locked\":true}]}}")
+    s.mine.edit_id = 1u64
+    s.flow(.SetPin)
+    for d in 1u64..5u64 { s.flow(.PinDigit(d)) }
+    assert s.outbox.is_empty()
+    for _ in 0..4u64 { s.flow(.PinDigit(7u64)) }
+    assert s.outbox[0].method == "profiles.pin.set"
+    assert s.outbox[0].params == "{\"id\":1,\"pin\":\"7777\",\"currentPin\":\"1234\"}"
+}
+
+test "sign-in checks the boxes first and shows the engine's refusal" {
+    let s = State.new()
+    s.flow(.Email("nobody"))
+    s.flow(.SubmitAuth)
+    assert s.outbox.is_empty()
+    assert !s.mine.auth_error.is_empty()
+    s.flow(.Email("a@b.c"))
+    s.flow(.Password("secret1"))
+    s.flow(.SubmitAuth)
+    assert s.outbox[0].method == "session.signIn"
+    let id = s.mine.auth_request.clone()
+    s.apply_reply(id, "session.signIn", "{\"epoch\":1,\"error\":{\"code\":\"x\",\"message\":\"No such user\"}}")
+    assert s.mine.auth_error == "No such user"
+    assert s.notice.is_empty()
+    assert s.mine.auth_request.is_empty()
+}
+
+test "the stream list belongs to the latest search, and Play sends the chosen row" {
+    let s = State.new()
+    s.apply_event("{\"topic\":\"session\",\"epoch\":1,\"data\":{\"status\":\"signedIn\"}}")
+    s.open_details("movie", "tt1")
+    s.apply_event("{\"topic\":\"details\",\"epoch\":1,\"data\":{\"requestId\":\"${s.details.request}\",\"loading\":false,\"media\":{\"id\":\"tt1\",\"type\":\"movie\"}}}")
+    s.flow(.Play)
+    assert s.screen == .Streams
+    let request = s.mine.streams_request.clone()
+    s.apply_event("{\"topic\":\"streams\",\"epoch\":1,\"data\":{\"requestId\":\"old\",\"loading\":false,\"groups\":[{\"id\":\"g\"}]}}")
+    assert s.mine.groups.is_empty()
+    s.apply_event("{\"topic\":\"streams\",\"epoch\":1,\"data\":{\"requestId\":\"$request\",\"loading\":false,\"groups\":[{\"id\":\"g\",\"streams\":[{\"id\":\"s1\",\"playable\":true}]}]}}")
+    s.flow(.PlayStream { group: 0u64, ix: 0u64 })
+    let sent = s.outbox.len()
+    assert s.outbox[sent - 1u64].params == "{\"streamId\":\"s1\",\"startFromBeginning\":false}"
+    let play = s.mine.play_request.clone()
+    s.apply_reply(play, "playback.start", "{\"epoch\":1,\"result\":{\"started\":true,\"host\":\"native-window\"}}")
+    assert s.mine.player_on
+    s.apply_event("{\"topic\":\"playback\",\"epoch\":1,\"data\":{\"state\":\"stopped\"}}")
+    assert !s.mine.player_on
+    assert s.screen == .Streams
+    s.go_back()
+    assert s.screen == .Details
+}
+
+test "Back closes a dialog before it leaves the screen" {
+    let s = State.new()
+    s.apply_event("{\"topic\":\"session\",\"epoch\":1,\"data\":{\"status\":\"signedIn\",\"profiles\":[{\"id\":1,\"name\":\"A\",\"color\":\"#E53935\"}]}}")
+    s.flow(.ToggleManage)
+    s.flow(.ChooseProfile(1u64))
+    assert s.screen == .Editor
+    assert s.mine.edit_color == "#E53935"
+    s.flow(.RemovePin)
+    s.flow(.Escape)
+    assert s.mine.pin_mode == .Closed
+    assert s.screen == .Editor
+    s.flow(.Escape)
+    assert s.screen == .Profiles
+}

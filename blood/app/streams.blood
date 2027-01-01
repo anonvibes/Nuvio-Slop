@@ -1,0 +1,110 @@
+namespace nuvioapp
+
+// The stream list for one film or episode, and what the window shows while the player is up.
+
+fn stream_card(mut v: ui.View<Msg>, s: State, group: u64, ix: u64) {
+    let card = v.style(ui.Style {
+        bg: .Some(rgba(0x1A1A1Au32, 0.92)), hover_bg: .Some(rgb(0x2C2C2Cu32)),
+        border: .Some(rgb(LINE)), border_w: 1.0, radius: 16.0,
+    })
+    let name = type_style(mut v, 17.0, FACE_STRONG, if s.mine.groups[group].streams[ix].playable { TEXT } else { MUTED })
+    let small = type_style(mut v, 13.0, FACE_TEXT, SUBTLE)
+    v.col_at("stream", ix, ui.Box { gap: 6.0, pad: ui.Insets.xy(18.0, 14.0), style: card }) { mut v =>
+        if s.mine.groups[group].streams[ix].playable { v.on_click(Msg.Flow(FlowMsg.PlayStream { group, ix })) }
+        v.text("name", shorten(s.mine.groups[group].streams[ix].name, 60u64), name)
+        let lines = s.mine.groups[group].streams[ix].description.split("\n")
+        for i in 0..std.num.min(lines.len(), 4u64) {
+            if !lines[i].trim().is_empty() { v.text("l$i", shorten(lines[i], 72u64), small) }
+        }
+    }
+}
+
+fn filter_chip(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+    let style = v.style(ui.Style {
+        font: ui.Font.sized(14.0, FACE_STRONG), color: .Some(rgb(if on { ON_ACCENT } else { TEXT })),
+        bg: .Some(if on { rgb(ACCENT) } else { rgb(RAISED) }), corners: .Capsule, pad: ui.Insets.xy(16.0, 8.0),
+    })
+    v.button_styled(key, label, style, move msg)
+}
+
+/// The middle of the window while a stream opens or plays.
+fn player_cover(mut v: ui.View<Msg>, s: State) {
+    let title = type_style(mut v, 30.0, FACE_HEAVY, TEXT)
+    let muted = type_style(mut v, 16.0, FACE_TEXT, MUTED)
+    let black = fill_style(mut v, rgb(BG), 0.0)
+    v.col("cover", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 18.0, style: black }) { mut v =>
+        if !picture(mut v, s, "logo", s.mine.logo, LOGO_W, LOGO_H, .Fit) { v.text("t", shorten(s.mine.heading, 40u64), title) }
+        let words = if !s.mine.player_on { "Building player…" }
+            else if s.mine.player_host == "native-window" { "Playing in the player window." }
+            else { "Playing" }
+        v.text("n", words, muted)
+        pill(mut v, "stop", if s.mine.player_on { "Stop" } else { "Cancel" }, 160.0, false, Msg.Flow(FlowMsg.StopPlayback))
+    }
+}
+
+pub fn draw_streams(mut v: ui.View<Msg>, s: State) {
+    if s.mine.player_on || !s.mine.play_request.is_empty() {
+        player_cover(mut v, s)
+        return
+    }
+    let size = v.vp()
+    let side = std.num.max(std.num.min(size.w * 0.52, 680.0), 360.0)
+    v.stack("streams", ui.Box { h: .Fill }) { mut v =>
+        let _ = picture(mut v, s, "backdrop", s.mine.backdrop, size.w, size.h, .Backdrop)
+        v.row("columns", ui.Box { h: .Fill, gap: 24.0, pad: ui.Insets { left: 40.0, top: 90.0, right: 30.0, bottom: 24.0 } }) { mut v =>
+            v.col("title", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 14.0 }) { mut v =>
+                let big = type_style(mut v, 34.0, FACE_HEAVY, TEXT)
+                let sub = type_style(mut v, 16.0, FACE_STRONG, SUBTLE)
+                if size.w - side - 110.0 >= LOGO_W {
+                    if !picture(mut v, s, "logo", s.mine.logo, LOGO_W, LOGO_H, .Fit) { v.text("name", shorten(s.mine.heading, 28u64), big) }
+                } else {
+                    paragraph(mut v, "name", s.mine.heading, 16u64, 3u64, 26.0, TEXT)
+                }
+                if !s.mine.subheading.is_empty() { v.text("episode", shorten(s.mine.subheading, 36u64), sub) }
+            }
+            v.col("panel", ui.Box { w: .Fixed { pt: side }, h: .Fill, gap: 12.0 }) { mut v =>
+                v.row("filters", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    filter_chip(mut v, "refresh", "Refresh", false, Msg.Flow(FlowMsg.RefreshStreams))
+                    filter_chip(mut v, "all", "All", s.mine.filter.is_empty(), Msg.Flow(FlowMsg.Filter("")))
+                    for i in 0..std.num.min(s.mine.groups.len(), 4u64) {
+                        let on = s.mine.filter == s.mine.groups[i].id
+                        v.row_at("chip", i, ui.Box { w: .Hug }) { mut v =>
+                            filter_chip(mut v, "c", shorten(s.mine.groups[i].name, 18u64), on, Msg.Flow(FlowMsg.Filter(s.mine.groups[i].id.clone())))
+                        }
+                    }
+                }
+                error_line_wide(mut v, "error", s.mine.play_error)
+                v.scroll("results", ui.Box { h: .Fill }) { mut v =>
+                    v.col("list", ui.Box { gap: 10.0 }) { mut v =>
+                        let muted = type_style(mut v, 15.0, FACE_TEXT, MUTED)
+                        let head = type_style(mut v, 14.0, FACE_HEAVY, MUTED)
+                        let shown = 0u64
+                        for g in 0..s.mine.groups.len() {
+                            if !s.mine.filter.is_empty() && s.mine.filter != s.mine.groups[g].id { continue }
+                            v.col_at("group", g, ui.Box { gap: 10.0 }) { mut v =>
+                                if s.mine.filter.is_empty() { v.text("h", shorten(s.mine.groups[g].name, 40u64), head) }
+                                if !s.mine.groups[g].error.is_empty() { v.text("e", shorten(s.mine.groups[g].error, 70u64), muted) }
+                                for i in 0..std.num.min(s.mine.groups[g].streams.len(), 60u64) { stream_card(mut v, s, g, i) }
+                            }
+                            shown += s.mine.groups[g].streams.len()
+                        }
+                        if s.mine.streams_loading { v.text("loading", "Finding streams…", muted) }
+                        else if shown == 0u64 { v.text("none", "No streams match the installed add-ons and current filters.", muted) }
+                    }
+                }
+            }
+        }
+        v.row("backrow", ui.Box { pad: ui.Insets.all(24.0) }) { mut v =>
+            round_button(mut v, "back", ICON_BACK, 44.0, Msg.Flow(FlowMsg.Escape))
+        }
+    }
+}
+
+fn error_line_wide(mut v: ui.View<Msg>, key: str, text: str) {
+    if text.is_empty() { return }
+    let style = v.style(ui.Style {
+        font: ui.Font.sized(14.0, FACE_STRONG), color: .Some(rgb(TEXT)), bg: .Some(rgb(0x3A1820u32)),
+        radius: 10.0, pad: ui.Insets.xy(14.0, 10.0),
+    })
+    v.text(key, shorten(text, 80u64), style)
+}

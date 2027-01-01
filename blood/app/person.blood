@@ -1,0 +1,62 @@
+namespace nuvioapp
+
+// One actor or director: photo, life story and their best known titles.
+
+pub const PHOTO_W: f32 = 220.0
+pub const PHOTO_H: f32 = 330.0
+
+pub fn draw_person(mut v: ui.View<Msg>, s: State) {
+    let width = v.vp().w
+    v.stack("person", ui.Box { h: .Fill }) { mut v =>
+        v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+            v.col("body", ui.Box { gap: 28.0, pad: ui.Insets { left: 40.0, top: 90.0, right: 40.0, bottom: 60.0 } }) { mut v =>
+                let muted = type_style(mut v, 16.0, FACE_TEXT, MUTED)
+                match s.mine.person {
+                    .None => {
+                        let words = if s.mine.person_error.is_empty() { "Loading…" } else { s.mine.person_error.clone() }
+                        v.text("wait", words, muted)
+                    },
+                    .Some(p) => {
+                        let big = type_style(mut v, 40.0, FACE_HEAVY, TEXT)
+                        v.row("top", ui.Box { gap: 30.0 }) { mut v =>
+                            v.col("photo", ui.Box { w: .Fixed { pt: PHOTO_W } }) { mut v =>
+                                if !picture(mut v, s, "p", p.photo, PHOTO_W, PHOTO_H, .Cover) {
+                                    let blank = fill_style(mut v, rgb(SURFACE), 16.0)
+                                    v.col("blank", ui.Box { w: .Fixed { pt: PHOTO_W }, h: .Fixed { pt: PHOTO_H }, align: .Center, justify: .Center, style: blank }) { mut v =>
+                                        let initials = type_style(mut v, 48.0, FACE_HEAVY, SUBTLE)
+                                        v.text("i", initials_of(p.name), initials)
+                                    }
+                                }
+                            }
+                            v.col("words", ui.Box { gap: 14.0 }) { mut v =>
+                                v.text("name", p.name, big)
+                                if !p.facts.is_empty() { v.text("facts", shorten(p.facts, 70u64), muted) }
+                                let chars = std.num.max((width - PHOTO_W - 130.0) / 8.6, 30.0).to_u64()
+                                paragraph(mut v, "bio", p.biography, chars, 11u64, 15.0, SUBTLE)
+                            }
+                        }
+                        if !p.credits.is_empty() {
+                            let heading = type_style(mut v, 22.0, FACE_HEAVY, TEXT)
+                            v.text("known", "Known for", heading)
+                            let per_row = std.num.max(((width - 80.0 + POSTER_GAP) / (POSTER_W + POSTER_GAP)).to_u64(), 1u64)
+                            let rows = (std.num.min(p.credits.len(), 18u64) + per_row - 1u64) / std.num.max(per_row, 1u64)
+                            for r in 0..rows {
+                                v.row_at("credits", r, ui.Box { gap: POSTER_GAP }) { mut v =>
+                                    for c in 0..per_row {
+                                        let i = r * per_row + c
+                                        if i < std.num.min(p.credits.len(), 18u64) {
+                                            poster_card(mut v, s, i, p.credits[i], Msg.Flow(FlowMsg.OpenCredit(i)))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+        v.row("backrow", ui.Box { pad: ui.Insets.all(24.0) }) { mut v =>
+            round_button(mut v, "back", ICON_BACK, 44.0, Msg.Flow(FlowMsg.Escape))
+        }
+    }
+}
