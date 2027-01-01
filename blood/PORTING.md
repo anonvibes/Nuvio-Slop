@@ -1,0 +1,19 @@
+# Porting Nuvio to Blood
+
+Target: the whole app in Blood (compiler 0.0.30, pinned; never update it). Only libmpv stays C.
+Source of truth for behaviour: the Rust code in `engine-rs/` (engine), `desktop-ui/` (screens and
+shell), `player/` (player). Same behaviour, same JSON byte for byte, same storage format, same messages.
+
+## Layout
+One package `nuvio` at `blood/engine`. `engine-rs/src/<area>/<file>.rs` -> `blood/engine/<area>/<file>.blood`,
+first line `namespace nuvio.<area>` (subfolders: `nuvio.<area>.<sub>`). Rust tests go in `<file>_tests.blood`.
+`core/` is shared: only the core owner edits it.
+
+## Rules
+- Read the Blood skill first (`share/blood/skill/SKILL.md` in the install, `blood guide <topic>`, `blood map --sig`). Nobody knows this language from memory.
+- Evidence is `blood check` clean and `blood test --engine vm` passing for your files. Commit only then.
+- No stubs that pretend to work, no skipped behaviour silently. What you leave out, list in `blood/status/<area>.md`.
+- Practice mode only: never real accounts, never real service calls in tests. No secrets in files.
+- Edit only your own files. One branch for everyone: `blood`. `git pull --rebase` then `git push`. Never push `main`.
+- Commit as anonvibes <anonvibes@users.noreply.github.com>.
+- Order: types and pure logic with their tests first, then services on top of `core/`, then bridge methods.
