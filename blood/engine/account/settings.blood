@@ -255,3 +255,81 @@ pub fn supporter_to_json(s: CommunitySupporter) -> str {
     put_opt_str(mut out, "supporterSince", s.supporter_since)
     finish_object(move out)
 }
+
+// ---- Saved choices -------------------------------------------------------------------------------
+// The app theme itself waits for the social area's theme types.
+
+pub const THEME_STORE: str = "nuvio_theme_settings"
+const AMOLED_KEY: str = "amoled_enabled"
+const NAVIGATION_LAYOUT_KEY: str = "desktop_navigation_layout"
+const APP_LANGUAGE_KEY: str = "selected_app_language"
+const NAV_BAR_STYLE_KEY: str = "nav_bar_style"
+const NAV_BAR_GLOW_KEY: str = "nav_bar_glow_enabled"
+
+@derive(Eq, Show)
+pub struct AppearanceChoices {
+    pub amoled_enabled: bool,
+    pub desktop_navigation_layout: DesktopNavigationLayout,
+    pub app_language_code: str,
+    pub nav_bar_style: NavBarStyle,
+    pub nav_bar_glow_enabled: bool,
+}
+
+// Everything but the language is kept per profile.
+pub fn load_appearance(core: nuvio.core.Core, profile_id: i32) -> AppearanceChoices needs { std.sys.Fs } {
+    .{
+        amoled_enabled: core.storage.get_boolean(THEME_STORE, nuvio.core.profile_key(AMOLED_KEY, profile_id)) ?? true,
+        desktop_navigation_layout: navigation_layout_from_name(core.storage.get_string(THEME_STORE, nuvio.core.profile_key(NAVIGATION_LAYOUT_KEY, profile_id))),
+        app_language_code: app_language_code(core.storage.get_string(THEME_STORE, APP_LANGUAGE_KEY)),
+        nav_bar_style: nav_bar_style_from_key(core.storage.get_string(THEME_STORE, nuvio.core.profile_key(NAV_BAR_STYLE_KEY, profile_id))),
+        nav_bar_glow_enabled: core.storage.get_boolean(THEME_STORE, nuvio.core.profile_key(NAV_BAR_GLOW_KEY, profile_id)) ?? true,
+    }
+}
+
+pub fn save_amoled(core: nuvio.core.Core, profile_id: i32, enabled: bool) needs { std.sys.Fs, std.sys.Clock } {
+    core.storage.put_boolean(THEME_STORE, nuvio.core.profile_key(AMOLED_KEY, profile_id), enabled)
+}
+
+pub fn save_navigation_layout(core: nuvio.core.Core, profile_id: i32, layout: DesktopNavigationLayout)
+    needs { std.sys.Fs, std.sys.Clock } {
+    core.storage.put_string(THEME_STORE, nuvio.core.profile_key(NAVIGATION_LAYOUT_KEY, profile_id), .Some(navigation_layout_name(layout)))
+}
+
+pub fn save_app_language(core: nuvio.core.Core, code: str) needs { std.sys.Fs, std.sys.Clock } {
+    core.storage.put_string(THEME_STORE, APP_LANGUAGE_KEY, .Some(code.clone()))
+}
+
+pub fn save_nav_bar_style(core: nuvio.core.Core, profile_id: i32, style: NavBarStyle)
+    needs { std.sys.Fs, std.sys.Clock } {
+    core.storage.put_string(THEME_STORE, nuvio.core.profile_key(NAV_BAR_STYLE_KEY, profile_id), .Some(nav_bar_style_key(style)))
+}
+
+pub fn save_nav_bar_glow(core: nuvio.core.Core, profile_id: i32, enabled: bool) needs { std.sys.Fs, std.sys.Clock } {
+    core.storage.put_boolean(THEME_STORE, nuvio.core.profile_key(NAV_BAR_GLOW_KEY, profile_id), enabled)
+}
+
+pub const APP_ICON_STORE: str = "nuvio_app_icon"
+
+// The selected icon. A choice saved only by its platform name is also saved by its key.
+pub fn load_app_icon(core: nuvio.core.Core) -> AppIconOption needs { std.sys.Fs, std.sys.Clock } {
+    let saved_key = core.storage.get_string(APP_ICON_STORE, "selected_icon_key")
+    let selected = saved_app_icon(saved_key, core.storage.get_string(APP_ICON_STORE, "selected_icon"))
+    let known = false
+    if saved_key is .Some(key) {
+        for icon in all_app_icons() {
+            if app_icon_key(icon) == key {
+                known = true
+            }
+        }
+    }
+    if !known && selected != AppIconOption.ORIGINAL {
+        core.storage.put_string(APP_ICON_STORE, "selected_icon_key", .Some(app_icon_key(selected)))
+    }
+    selected
+}
+
+// Saves the choice. Repainting the shortcuts is not ported yet.
+pub fn save_app_icon(core: nuvio.core.Core, option: AppIconOption) needs { std.sys.Fs, std.sys.Clock } {
+    core.storage.put_string(APP_ICON_STORE, "selected_icon", app_icon_platform_name(option))
+    core.storage.put_string(APP_ICON_STORE, "selected_icon_key", .Some(app_icon_key(option)))
+}

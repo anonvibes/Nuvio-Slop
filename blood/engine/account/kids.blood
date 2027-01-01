@@ -623,3 +623,16 @@ pub fn managed_url(profile: NuvioProfile) -> Option<str> {
     let service = profile.kids_service_url ?? "null"
     .Some("$service/$config/manifest.json")
 }
+
+// ---- Saved verdicts -------------------------------------------------------------------------------
+
+pub fn restore_saved_verdicts(core: nuvio.core.Core, mut cache: std.Map<str, Verdict>, profile: NuvioProfile, now: i64)
+    needs { std.sys.Fs } {
+    let .Some(text) = core.storage.get_string(VERDICT_STORE, stored_policy(profile)) else { return }
+    restore_verdicts(mut cache, profile, text, now)
+}
+
+pub fn save_verdicts(core: nuvio.core.Core, cache: std.Map<str, Verdict>, profile: NuvioProfile, now: i64)
+    needs { std.sys.Fs, std.sys.Clock } {
+    core.storage.put_string(VERDICT_STORE, stored_policy(profile), .Some(verdicts_to_json(cache, profile, now)))
+}

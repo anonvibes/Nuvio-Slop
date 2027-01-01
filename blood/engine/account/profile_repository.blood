@@ -1,7 +1,7 @@
 namespace nuvio.account
 
 // Port of engine-rs/src/account/profile_repository.rs: the saved shapes and rules.
-// Loading, saving, switching and the server calls are not here yet.
+// The saved copy and offline PIN checks are here; switching profiles and the server calls are not yet.
 
 pub const PIN_FORMAT_MESSAGE: str = "Enter a four digit PIN."
 pub const PIN_OFFLINE_MESSAGE: str = "This PIN can't be verified offline on this device yet. Connect once and unlock it online first."
@@ -201,4 +201,220 @@ pub fn addon_profile_link_problem(profiles: Vec<NuvioProfile>, target: Option<i3
         current = addon_source_of(profiles, index)
     }
     .None
+}
+
+// ---- The saved copy on this computer -------------------------------------------------------------
+
+pub const PROFILE_STORE: str = "nuvio_profiles"
+pub const PROFILE_PIN_STORE: str = "nuvio_profile_pin_cache"
+
+// The profiles as held in memory. The caller keeps one per engine and guards it with a lock.
+pub struct ProfileRepository {
+    pub state: ProfileState,
+    pub active_profile_index: i32,
+    pub loaded_cache_for_user_id: Option<str>,
+}
+
+fn empty_profile_state() -> ProfileState {
+    .{ profiles: [], active_profile: .None, is_loaded: false, has_ever_selected_profile: false, remember_last_profile_enabled: false }
+}
+
+pub fn ProfileRepository.new() -> ProfileRepository {
+    .{ state: empty_profile_state(), active_profile_index: 1, loaded_cache_for_user_id: .None }
+}
+
+// A copy of a profile, by way of its saved form, which carries every field.
+pub fn copy_profile(p: NuvioProfile) -> NuvioProfile {
+    let copy = profile_from_json(profile_to_json(p)) catch { _ => default_profile() }
+    copy
+}
+
+fn profile_at(profiles: Vec<NuvioProfile>, index: i32) -> Option<NuvioProfile> {
+    for p in profiles {
+        if p.profile_index == index {
+            return .Some(copy_profile(p))
+        }
+    }
+    .None
+}
+
+fn pin_store_key(profile_index: i32) -> str {
+    "profile_pin_$profile_index"
+}
+
+fn decode_stored_payload(core: nuvio.core.Core) -> Option<StoredProfilePayload> needs { std.sys.Fs } {
+    let .Some(payload) = core.storage.get_string(PROFILE_STORE, "profiles") else { return .None }
+    let stored = stored_profiles_from_json(payload.trim().clone()) catch { _ => return .None }
+    .Some(stored)
+}
+
+fn apply_stored_payload(mut repo: ProfileRepository, core: nuvio.core.Core, move stored: StoredProfilePayload)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let profiles: Vec<NuvioProfile> = []
+    for p in stored.profiles {
+        profiles.push(copy_profile(p))
+    }
+    profiles.sort_by { a, b => a.profile_index.cmp(b.profile_index) }
+    let active: Option<NuvioProfile> = profile_at(profiles, stored.active_profile_index)
+    if active is .None && !profiles.is_empty() {
+        active = .Some(copy_profile(profiles[0]))
+    }
+    repo.active_profile_index = match active {
+        .Some(p) => p.profile_index,
+        .None => stored.active_profile_index,
+    }
+    sync_pin_cache(core, profiles)
+    let loaded = !profiles.is_empty()
+    repo.state = .{
+        profiles: move profiles,
+        active_profile: move active,
+        is_loaded: loaded,
+        has_ever_selected_profile: stored.has_ever_selected_profile,
+        remember_last_profile_enabled: stored.remember_last_profile_enabled,
+    }
+}
+
+// Shows what is saved, whoever saved it. True if there was at least one profile.
+pub fn load_cached_profiles(mut repo: ProfileRepository, core: nuvio.core.Core) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(stored) = decode_stored_payload(core) else { return false }
+    repo.loaded_cache_for_user_id = .Some(stored.user_id.clone())
+    apply_stored_payload(mut repo, core, move stored)
+    !repo.state.profiles.is_empty()
+}
+
+pub fn has_loaded_profiles_for(repo: ProfileRepository, user_id: str) -> bool {
+    let same = match repo.loaded_cache_for_user_id {
+        .Some(loaded) => loaded == user_id,
+        .None => false,
+    }
+    same && repo.state.is_loaded
+}
+
+// Loads this account's saved profiles; another account's are never shown.
+pub fn ensure_profiles_loaded(mut repo: ProfileRepository, core: nuvio.core.Core, user_id: str)
+    needs { std.sys.Fs, std.sys.Clock } {
+    if has_loaded_profiles_for(repo, user_id) {
+        return
+    }
+    let stored = decode_stored_payload(core)
+    repo.loaded_cache_for_user_id = .Some(user_id.clone())
+    match move stored {
+        .Some(found) => {
+            if found.user_id == user_id {
+                apply_stored_payload(mut repo, core, move found)
+                return
+            }
+        },
+        .None => {},
+    }
+    repo.state = empty_profile_state()
+    repo.active_profile_index = 1
+}
+
+pub fn clear_profiles_in_memory(mut repo: ProfileRepository) {
+    repo.loaded_cache_for_user_id = .None
+    repo.active_profile_index = 1
+    repo.state = empty_profile_state()
+}
+
+// Saves for a signed-in or guest account; nothing is written when signed out.
+pub fn persist_profiles(repo: ProfileRepository, core: nuvio.core.Core, auth: AuthState)
+    needs { std.sys.Fs, std.sys.Clock } {
+    match auth {
+        .Authenticated { user_id, .. } => {
+            let profiles: Vec<NuvioProfile> = []
+            for p in repo.state.profiles {
+                profiles.push(copy_profile(p))
+            }
+            let payload = StoredProfilePayload {
+                user_id: user_id.clone(),
+                active_profile_index: repo.active_profile_index,
+                has_ever_selected_profile: repo.state.has_ever_selected_profile,
+                remember_last_profile_enabled: repo.state.remember_last_profile_enabled,
+                profiles: move profiles,
+            }
+            core.storage.put_string(PROFILE_STORE, "profiles", .Some(stored_profiles_to_json(payload)))
+        },
+        _ => {},
+    }
+}
+
+pub fn set_remember_last_profile_enabled(mut repo: ProfileRepository, core: nuvio.core.Core, auth: AuthState, enabled: bool)
+    needs { std.sys.Fs, std.sys.Clock } {
+    if repo.state.remember_last_profile_enabled == enabled {
+        return
+    }
+    repo.state.remember_last_profile_enabled = enabled
+    persist_profiles(repo, core, auth)
+}
+
+// Keeps a digest of a PIN the server accepted, so it can be checked without a connection.
+pub fn remember_verified_pin(repo: ProfileRepository, core: nuvio.core.Core, profile_index: i32, pin: str)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let updated_at = match profile_at(repo.state.profiles, profile_index) {
+        .Some(p) => p.updated_at.clone(),
+        .None => "",
+    }
+    // Without random numbers nothing is kept, and the PIN needs a connection next time.
+    let seed = try { std.sys.Random.bytes(16u64)? } catch { std.os.Errno { .. } => return }
+    let salt = std.enc.hex_str(seed.view_of())
+    let payload = CachedProfilePinPayload {
+        digest: pin_digest(profile_index, salt, pin),
+        salt: salt.clone(),
+        profile_updated_at: updated_at,
+    }
+    core.storage.put_string(PROFILE_PIN_STORE, pin_store_key(profile_index), .Some(cached_pin_to_json(payload)))
+}
+
+pub fn verify_pin_locally(repo: ProfileRepository, core: nuvio.core.Core, profile_index: i32, pin: str) -> PinVerifyResult
+    needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(profile) = profile_at(repo.state.profiles, profile_index) else { return pin_refused("Profile not found") }
+    let unlocked = PinVerifyResult { unlocked: true, retry_after_seconds: 0, message: .None }
+    if !profile.pin_enabled {
+        return unlocked
+    }
+    let .Some(text) = core.storage.get_string(PROFILE_PIN_STORE, pin_store_key(profile_index)) else {
+        return pin_refused(PIN_OFFLINE_MESSAGE)
+    }
+    let cached = cached_pin_from_json(text.trim().clone()) catch { _ => return pin_refused(PIN_OFFLINE_MESSAGE) }
+    if pin_is_stale(cached, profile) {
+        core.storage.remove(PROFILE_PIN_STORE, pin_store_key(profile_index))
+        return pin_refused("This profile PIN changed. Connect once to refresh the lock on this device.")
+    }
+    if pin_digest(profile_index, cached.salt, pin) == cached.digest {
+        return unlocked
+    }
+    pin_refused("Incorrect PIN")
+}
+
+// Drops saved PIN digests for profiles that lost their lock or changed.
+pub fn sync_pin_cache(core: nuvio.core.Core, profiles: Vec<NuvioProfile>) needs { std.sys.Fs, std.sys.Clock } {
+    for index in 1..=MAX_PROFILES {
+        let found = profile_at(profiles, index)
+        let locked = match found {
+            .Some(p) => p.pin_enabled,
+            .None => false,
+        }
+        if !locked {
+            core.storage.remove(PROFILE_PIN_STORE, pin_store_key(index))
+            continue
+        }
+        let raw = core.storage.get_string(PROFILE_PIN_STORE, pin_store_key(index)) ?? ""
+        if raw.trim().is_empty() {
+            continue
+        }
+        let keep = match found {
+            .Some(p) => {
+                let parsed = try cached_pin_from_json(raw.trim().clone())
+                match parsed {
+                    .Ok(cached) => !pin_is_stale(cached, p),
+                    .Err(_) => false,
+                }
+            },
+            .None => false,
+        }
+        if !keep {
+            core.storage.remove(PROFILE_PIN_STORE, pin_store_key(index))
+        }
+    }
 }

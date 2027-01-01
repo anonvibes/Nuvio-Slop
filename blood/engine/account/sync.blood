@@ -729,3 +729,29 @@ pub fn merge_remote_credentials(
 pub fn pending_credential_key(profile_id: i32, provider: str) -> str {
     "pending_${provider}_$profile_id"
 }
+
+// ---- This installation's id ----------------------------------------------------------------------
+
+pub const SYNC_IDENTITY_STORE: str = "nuvio_sync_client_identity"
+
+// The saved id, or a new one that is saved. None only if this computer has no random numbers.
+pub fn current_client_id(core: nuvio.core.Core) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if core.storage.get_string(SYNC_IDENTITY_STORE, "client_instance_id") is .Some(stored) {
+        let id = stored.trim().clone()
+        if is_valid_sync_client_id(id) {
+            return .Some(id)
+        }
+    }
+    let random: Vec<u8> = []
+    while (true) {
+        let more = try { std.sys.Random.bytes(48u64)? } catch { std.os.Errno { .. } => return .None }
+        for b in more {
+            random.push(b)
+        }
+        if client_id_from_random(random.clone()) is .Some(id) {
+            core.storage.put_string(SYNC_IDENTITY_STORE, "client_instance_id", .Some(id.clone()))
+            return .Some(id.clone())
+        }
+    }
+    .None
+}
