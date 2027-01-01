@@ -1,0 +1,883 @@
+namespace nuvio.audiosync
+
+// Port of AudioSyncTracker.kt. Pure logic: `update` is called periodically with the growing
+// speech timeline.
+
+/// Piecewise mapping media time = subtitle time * scale + shift, each piece starting at `from_media_ms`.
+@derive(std.Copy)
+pub struct SubtitleSyncSegment {
+    pub from_media_ms: i64
+    pub scale: f64
+    pub shift_ms: f64
+}
+
+pub struct SubtitleSyncModel {
+    pub segments: Vec<SubtitleSyncSegment>
+}
+
+/// Kotlin requires `segments` non-empty.
+pub fn SubtitleSyncModel.new(move segments: Vec<SubtitleSyncSegment>) -> SubtitleSyncModel
+    requires !segments.is_empty()
+{
+    SubtitleSyncModel { segments }
+}
+
+pub fn SubtitleSyncModel.single(scale: f64, shift_ms: f64) -> SubtitleSyncModel {
+    let segments: Vec<SubtitleSyncSegment> = [SubtitleSyncSegment { from_media_ms: 0, scale, shift_ms }]
+    SubtitleSyncModel { segments }
+}
+
+pub fn SubtitleSyncModel.segment_at(m: SubtitleSyncModel, position_ms: i64) -> SubtitleSyncSegment {
+    let at = m.segments.len()
+    while at > 0 {
+        at -= 1
+        if m.segments[at].from_media_ms <= position_ms { return m.segments[at] }
+    }
+    m.segments[0]
+}
+
+/// Delay that makes the subtitle renderer show subtitle time (position - delay) at `position_us`.
+pub fn SubtitleSyncModel.delay_us_at(m: SubtitleSyncModel, position_us: i64) -> i64 {
+    let segment = m.segment_at(position_us / 1_000)
+    let subtitle_time_us = (position_us.to_f64() - segment.shift_ms * 1_000.0) / segment.scale
+    nuvio.subsync_auto.round_to_long(position_us.to_f64() - subtitle_time_us)
+}
+
+/// Where subtitle time `subtitle_us` plays on the media timeline; None for a line of a cut scene.
+pub fn SubtitleSyncModel.media_time_us(m: SubtitleSyncModel, subtitle_us: i64) -> Option<i64> {
+    for index in 0..m.segments.len() {
+        let segment = m.segments[index]
+        let media_us = nuvio.subsync_auto.round_to_long(subtitle_us.to_f64() * segment.scale + segment.shift_ms * 1_000.0)
+        let from_us = if index == 0 { std.i64.MIN } else { segment.from_media_ms * 1_000 }
+        let until_us = if index + 1 < m.segments.len() { m.segments[index + 1].from_media_ms * 1_000 } else { std.i64.MAX }
+        if media_us >= from_us && media_us < until_us { return .Some(media_us) }
+    }
+    .None
+}
+
+/// Rust's `Display`.
+pub fn SubtitleSyncModel.text(m: SubtitleSyncModel) -> str {
+    let out: str = "[".clone()
+    for index in 0..m.segments.len() {
+        let s = m.segments[index]
+        if index > 0 { out.push(", ") }
+        let scale = std.text.fmt_f64_fixed_ties_even(s.scale, 5)
+        let shift = nuvio.subsync_auto.round_to_long(s.shift_ms)
+        out.push("from=${s.from_media_ms}ms scale=${scale} shift=${shift}ms")
+    }
+    out.push("]")
+    out
+}
+
+pub fn SubtitleSyncModel.duplicate(m: SubtitleSyncModel) -> SubtitleSyncModel {
+    SubtitleSyncModel { segments: m.segments.clone() }
+}
+
+// Thresholds for the early, unconfirmed estimate shown while evidence is still thin.
+const PROVISIONAL_MIN_KNOWN_SECONDS: f64 = 20.0
+const PROVISIONAL_MIN_CUES: i32 = 8
+const PROVISIONAL_MIN_SPEECH_SECONDS: f64 = 5.0
+const PROVISIONAL_MIN_PROMINENCE: f64 = 0.15
+const PROVISIONAL_AGREEMENT_MS: f64 = 300.0
+const PROVISIONAL_MIN_MOVEMENT_MS: f64 = 120.0
+/// Consecutive runs that must agree before the estimate is applied.
+const PROVISIONAL_REQUIRED_REPEATS: i32 = 3
+const PROVISIONAL_MIN_EVIDENCE_GROWTH_SECONDS: f64 = 20.0
+const PROVISIONAL_NEAR_RANGE_MS: f64 = 8_000.0
+const PROVISIONAL_NEAR_MIN_CUES: i32 = 5
+const PROVISIONAL_NEAR_MIN_PROMINENCE: f64 = 0.08
+const PROVISIONAL_NEAR_REQUIRED_REPEATS: i32 = 2
+const PROVISIONAL_NEAR_MIN_EVIDENCE_GROWTH_SECONDS: f64 = 10.0
+
+pub enum Outcome {
+    NotEnoughEvidence,
+    Searching { estimate: Option<Estimate> },
+    Provisional { model: SubtitleSyncModel, estimate: Estimate },
+    /// The early estimate lost its support and was withdrawn.
+    Retracted { estimate: Estimate },
+    Locked { model: SubtitleSyncModel, estimate: Estimate },
+    Refined { model: SubtitleSyncModel, estimate: Estimate },
+    Jumped { model: SubtitleSyncModel, estimate: Estimate },
+    Unchanged { estimate: Option<Estimate> },
+}
+
+// Frame counts are seconds * 31.25, truncated as in Rust.
+const FRAMES_PER_SECOND: f64 = 31.25
+/// The most recent audio searched for a first lock (20 min).
+pub const MAX_ANALYSIS_FRAMES: i32 = 37500
+const MIN_KNOWN_FRAMES: i32 = 1875
+const MIN_LOCAL_FRAMES: i32 = 3750
+const SEARCH_MIN_NEW_FRAMES: i32 = 937
+const SEARCH_SKIP_FROM_FRAMES: i32 = 9375
+const SEARCH_SKIP_MAX_PEAK: f64 = 0.15
+const LOCAL_BACK_FRAMES: i32 = 5625
+const LOCAL_AHEAD_FRAMES: i32 = 5625
+pub const MAX_SHIFT_MS: f64 = 60_000.0
+const RATE_CHECK_MIN_FRAMES: i32 = 28125
+const RATE_CHECK_EVERY_RUNS: i32 = 6
+const NEAR_RATE: f64 = 24_000.0 / 23_976.0
+const RATE_SWITCH_MARGIN: f64 = 0.004
+const RATE_FAMILY_MARGIN: f64 = 0.03
+const RATE_STARTS_MARGIN: f64 = 0.03
+const MIN_CUES: i32 = 20
+const MIN_HALF_CUES: i32 = 8
+const HALF_AGREEMENT_MS: f64 = 400.0
+const NON_STANDARD_RATE_PENALTY: f64 = 0.04
+const MIN_LOCAL_CUES: i32 = 15
+const MIN_SPEECH_SECONDS: f64 = 12.0
+pub const ACCEPT_PROMINENCE: f64 = 0.12
+/// Lock threshold on `Estimate.separation`.
+pub const ACCEPT_SEPARATION: f64 = 0.12
+const ACCEPT_START_SEPARATION: f64 = 0.07
+const START_MIN_KNOWN_FRAMES: i32 = 2812
+const LOCAL_RATE_MARGIN: f64 = 0.001
+const STRETCH_OVERLAP_MARGIN: f64 = 0.005
+const STRETCH_STARTS_MARGIN: f64 = 0.005
+const STARTS_AGREEMENT_MS: f64 = 250.0
+const NEAR_SHIFT_MS: f64 = 8_000.0
+const FAR_SHIFT_PENALTY: f64 = 0.04
+const REVALIDATE_FRAMES: i32 = 1406
+const RELOCK_MIN_MS: f64 = 1_000.0
+const MIN_LOCK_SUPPORT: f64 = 0.2
+const SUPPORT_MIN_FRAMES: i32 = 7500
+const SUPPORT_WINDOW_MS: f64 = 100.0
+const STABLE_SHIFT_TOLERANCE_MS: f64 = 250.0
+const JUMP_THRESHOLD_MS: f64 = 1_000.0
+const REFINE_RANGE_MS: f64 = 1_500.0
+const REFINE_MIN_PROMINENCE: f64 = 0.05
+const REFINE_MIN_MOVEMENT_MS: f64 = 40.0
+const MIN_SEGMENT_MS: i64 = 30_000
+const NEAR_PEAK_TOLERANCE: f64 = 0.01
+const RETRACT_AFTER_CUES: i32 = 35
+const RETRACT_DISAGREEMENT_MS: f64 = 1_000.0
+const RETRACT_DISAGREEING_RUNS: i32 = 3
+
+/// 24-based PAL rate -> its 23.976-based neighbour.
+fn rate_23976_for(scale: f64) -> Option<f64> {
+    if scale == 25.0 / 24.0 {
+        .Some(25.0 / 23.976)
+    } else if scale == 24.0 / 25.0 {
+        .Some(23.976 / 25.0)
+    } else {
+        .None
+    }
+}
+
+/// Line starts of one set of segments prepared for a full-range search, built on first use
+/// (Kotlin `preparedStarts`, cached by the segment list's identity).
+struct Starts {
+    built: bool
+    speech: Vec<PreparedSpeech>
+}
+
+fn Starts.new() -> Starts {
+    let speech: Vec<PreparedSpeech> = Vec.new()
+    Starts { built: false, speech: move speech }
+}
+
+fn Starts.estimate(mut s: Starts, segments: [SpeechSegment], track: SubtitleSpeechTrack, scale: f64) -> Option<Estimate> {
+    if !s.built {
+        s.built = true
+        if prepare_full(speech_starts(segments)) is .Some(p) { s.speech.push(move p) }
+    }
+    if s.speech.is_empty() { return .None }
+    s.speech[0].estimate(track, [scale], .None, .None)
+}
+
+fn known(segments: [SpeechSegment]) -> i32 {
+    let total: i32 = 0
+    for s in segments { total += s.known_frames() }
+    total
+}
+
+fn prepare_full(segments: [SpeechSegment]) -> Option<PreparedSpeech> {
+    prepare_speech(segments, -MAX_SHIFT_MS, MAX_SHIFT_MS, DETECTOR_BIAS_MS)
+}
+
+fn all_segments(timeline: SpeechTimeline, from: i32, to: i32) -> Vec<SpeechSegment> {
+    timeline.segments(from, to, DEFAULT_JOIN_GAP_FRAMES, MAX_ANALYSIS_FRAMES)
+}
+
+/// Decides when the audio evidence is strong enough to move subtitles, then keeps refining the
+/// result and watches for a later jump.
+pub struct AudioSyncTracker {
+    priv track: SubtitleSpeechTrack
+    /// Confirmed mapping, or None while still searching.
+    pub model: Option<SubtitleSyncModel>
+    /// Best unconfirmed mapping so far; superseded by `model` once confirmed.
+    pub provisional_model: Option<SubtitleSyncModel>
+    priv previous_candidate: Option<Estimate>
+    priv agreeing_runs: i32
+    priv disagreeing_runs: i32
+    /// After a retraction only a confirmed lock may move subtitles again.
+    priv provisional_blocked: bool
+    priv streak_start_analysed_seconds: f64
+    pub last_estimate: Option<Estimate>
+    /// Why speech detection has not confirmed a mapping.
+    pub waiting_reason: str
+    priv follow_runs: i32
+    priv pending_jump: Option<Estimate>
+    priv live_confirmed: bool
+    priv revalidated_frames: i32
+    priv searched_frames: i32
+    priv searched_playhead_frame: i32
+}
+
+pub fn AudioSyncTracker.new(move track: SubtitleSpeechTrack) -> AudioSyncTracker {
+    AudioSyncTracker {
+        track,
+        model: .None,
+        provisional_model: .None,
+        previous_candidate: .None,
+        agreeing_runs: 0,
+        disagreeing_runs: 0,
+        provisional_blocked: false,
+        streak_start_analysed_seconds: 0.0,
+        last_estimate: .None,
+        waiting_reason: "Waiting for analysed audio".clone(),
+        follow_runs: 0,
+        pending_jump: .None,
+        live_confirmed: false,
+        revalidated_frames: 0,
+        searched_frames: std.i32.MIN / 2,
+        searched_playhead_frame: 0,
+    }
+}
+
+/// Takes a mapping found elsewhere as the confirmed lock.
+pub fn AudioSyncTracker.adopt(mut t: AudioSyncTracker, move adopted: SubtitleSyncModel) {
+    t.model = .Some(move adopted)
+    t.provisional_model = .None
+    t.pending_jump = .None
+    t.live_confirmed = true
+    t.agreeing_runs = 0
+    t.disagreeing_runs = 0
+}
+
+fn frame_at(position_ms: i64) -> i32 {
+    (position_ms.to_f64() / FRAME_DURATION_MS).to_i32()
+}
+
+pub fn AudioSyncTracker.update(mut t: AudioSyncTracker, timeline: SpeechTimeline, playback_position_ms: i64) -> Outcome {
+    let range = match timeline.known_range() {
+        .Some(r) => r,
+        .None => {
+            t.waiting_reason = "Waiting for analysed audio".clone()
+            return Outcome.NotEnoughEvidence
+        },
+    }
+    let current: Option<SubtitleSyncModel> = match t.model {
+        .Some(m) => .Some(m.duplicate()),
+        .None => .None,
+    }
+    match current {
+        .None => t.search(timeline, playback_position_ms),
+        .Some(m) => t.follow(timeline, range, m, playback_position_ms),
+    }
+}
+
+fn AudioSyncTracker.search(mut t: AudioSyncTracker, timeline: SpeechTimeline, playback_position_ms: i64) -> Outcome {
+    let segments = all_segments(timeline, 0, std.i32.MAX)
+    let known_frames = known(segments)
+    let provisional_frames = (PROVISIONAL_MIN_KNOWN_SECONDS * FRAMES_PER_SECOND).to_i32()
+    let min_frames = std.num.min(MIN_KNOWN_FRAMES, provisional_frames)
+    if known_frames < min_frames {
+        let seconds = (min_frames.to_f64() / FRAMES_PER_SECOND).to_i32()
+        t.waiting_reason = "Collecting audio (need ${seconds}s for a first estimate)"
+        return Outcome.NotEnoughEvidence
+    }
+    // Over long known audio a search costs the most; skip one that would see almost nothing new.
+    let playhead_frame = frame_at(playback_position_ms)
+    let last_peak: f64 = match t.last_estimate {
+        .Some(e) => e.peak,
+        .None => 1.0,
+    }
+    if known_frames.to_i64() - t.searched_frames.to_i64() < SEARCH_MIN_NEW_FRAMES.to_i64()
+        && known_frames >= SEARCH_SKIP_FROM_FRAMES
+        && last_peak < SEARCH_SKIP_MAX_PEAK
+        && std.i32.abs(playhead_frame - t.searched_playhead_frame) < SEARCH_MIN_NEW_FRAMES
+    {
+        return Outcome.Searching { estimate: t.last_estimate }
+    }
+    t.searched_frames = known_frames
+    t.searched_playhead_frame = playhead_frame
+    let speech = match prepare_full(segments) {
+        .Some(p) => p,
+        .None => {
+            t.waiting_reason = "Speech activity is too constant to compare (silence, music or flat detector output)".clone()
+            t.last_estimate = .None
+            return Outcome.NotEnoughEvidence
+        },
+    }
+    let starts = Starts.new()
+    let scales = candidate_scales()
+    let first = speech.estimate(t.track, scales, .None, .None)
+    let estimate = match first {
+        .Some(e) => stretched_when_clear(t.track, mut speech, mut starts, segments, e),
+        .None => {
+            t.waiting_reason = "No usable subtitle overlap within the 60s offset search".clone()
+            t.last_estimate = .None
+            return Outcome.NotEnoughEvidence
+        },
+    }
+    t.last_estimate = .Some(estimate)
+    let rival = rival_rate(mut speech, t.track, estimate, scales)
+    let blocker = match lock_blocker(estimate, segments, known_frames, t.track, rival, mut starts) {
+        .Some(b) => b,
+        .None => {
+            t.waiting_reason = "".clone()
+            let locked = SubtitleSyncModel.single(estimate.scale, estimate.shift_ms)
+            t.model = .Some(locked.duplicate())
+            t.provisional_model = .None
+            t.live_confirmed = false
+            t.revalidated_frames = known_frames
+            return Outcome.Locked { model: move locked, estimate }
+        },
+    }
+    if t.local_lock(timeline, segments, playback_position_ms) is .Some(outcome) { return outcome }
+    t.waiting_reason = blocker.clone()
+    let candidate: Estimate = estimate
+    if estimate.scale != 1.0 {
+        match speech.estimate(t.track, [1.0], .None, .None) {
+            .Some(c) => { candidate = c },
+            .None => return Outcome.Searching { estimate: .Some(estimate) },
+        }
+    }
+    let near = speech.estimate(t.track, [1.0], .Some(-PROVISIONAL_NEAR_RANGE_MS), .Some(PROVISIONAL_NEAR_RANGE_MS))
+    let best: Estimate = candidate
+    let used_near = false
+    if near is .Some(n) {
+        if !n.at_search_edge
+            && (std.f64.abs(candidate.shift_ms) <= PROVISIONAL_NEAR_RANGE_MS || n.peak >= candidate.peak - NEAR_PEAK_TOLERANCE)
+        {
+            best = n
+            used_near = true
+        }
+    }
+    if best.scale == 1.0 && estimate.scale != 1.0 && estimate.peak >= best.peak {
+        if t.retraction(estimate, estimate) is .Some(outcome) { return outcome }
+        return Outcome.Searching { estimate: .Some(estimate) }
+    }
+    if t.retraction(best, estimate) is .Some(outcome) { return outcome }
+    if t.provisional_blocked { return Outcome.Searching { estimate: .Some(estimate) } }
+    match t.provisional(best, used_near) {
+        .Some(outcome) => outcome,
+        .None => Outcome.Searching { estimate: .Some(estimate) },
+    }
+}
+
+/// Locks on the audio around the playhead alone when it passes every lock check by itself.
+fn AudioSyncTracker.local_lock(mut t: AudioSyncTracker, timeline: SpeechTimeline, all: [SpeechSegment], playback_position_ms: i64) -> Option<Outcome> {
+    let playhead_frame = frame_at(playback_position_ms)
+    let from = std.num.max(playhead_frame - LOCAL_BACK_FRAMES, 0)
+    let to = std.num.min(playhead_frame.to_i64() + LOCAL_AHEAD_FRAMES.to_i64(), std.i32.MAX.to_i64()).to_i32()
+    let local = all_segments(timeline, from, to)
+    let local_frames = known(local)
+    if local_frames < MIN_LOCAL_FRAMES || local_frames >= known(all) { return .None }
+    let speech = match prepare_full(local) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let scales = candidate_scales()
+    let estimate = speech.estimate(t.track, scales, .None, .None)?
+    let rival = rival_rate(mut speech, t.track, estimate, scales)
+    let starts = Starts.new()
+    if lock_blocker(estimate, local, local_frames, t.track, rival, mut starts) is .Some(_) { return .None }
+    // A few minutes can't tell a rate from its 0.1% neighbour. Wait until the rate is clear.
+    let neighbour = speech.estimate(t.track, [estimate.scale * NEAR_RATE, estimate.scale / NEAR_RATE], .None, .None)
+    if neighbour is .Some(n) {
+        if n.peak > estimate.peak - LOCAL_RATE_MARGIN { return .None }
+    }
+    let penalty = (if estimate.scale != 1.0 { NON_STANDARD_RATE_PENALTY } else { 0.0 })
+        + (if std.f64.abs(estimate.shift_ms) > NEAR_SHIFT_MS { FAR_SHIFT_PENALTY } else { 0.0 })
+    if !starts_agree(local, estimate, t.track, penalty, mut starts) { return .None }
+    let locked = SubtitleSyncModel.single(estimate.scale, estimate.shift_ms)
+    t.model = .Some(locked.duplicate())
+    t.last_estimate = .Some(estimate)
+    t.provisional_model = .None
+    t.waiting_reason = "".clone()
+    // Heard around the playhead itself: a later offset change there is a cut, not a wrong lock.
+    t.live_confirmed = true
+    t.revalidated_frames = timeline.known_frame_count()
+    .Some(Outcome.Locked { model: move locked, estimate })
+}
+
+/// Applies the current best guess early when it repeats on consecutive runs.
+fn AudioSyncTracker.provisional(mut t: AudioSyncTracker, estimate: Estimate, near: bool) -> Option<Outcome> {
+    let previous: Option<Estimate> = t.previous_candidate
+    t.previous_candidate = .Some(estimate)
+    let min_prominence = if near { PROVISIONAL_NEAR_MIN_PROMINENCE } else { PROVISIONAL_MIN_PROMINENCE }
+    let credible = !estimate.at_search_edge
+        && estimate.cue_count >= (if near { PROVISIONAL_NEAR_MIN_CUES } else { PROVISIONAL_MIN_CUES })
+        && estimate.speech_seconds >= PROVISIONAL_MIN_SPEECH_SECONDS
+        && estimate.prominence >= min_prominence
+    let agrees = false
+    if previous is .Some(p) {
+        agrees = p.scale == estimate.scale && std.f64.abs(p.shift_ms - estimate.shift_ms) <= PROVISIONAL_AGREEMENT_MS
+    }
+    t.agreeing_runs = if !credible {
+        0
+    } else if agrees {
+        t.agreeing_runs + 1
+    } else {
+        1
+    }
+    if t.agreeing_runs == 1 { t.streak_start_analysed_seconds = estimate.analysed_seconds }
+    let repeats = if near { PROVISIONAL_NEAR_REQUIRED_REPEATS } else { PROVISIONAL_REQUIRED_REPEATS }
+    let growth = if near { PROVISIONAL_NEAR_MIN_EVIDENCE_GROWTH_SECONDS } else { PROVISIONAL_MIN_EVIDENCE_GROWTH_SECONDS }
+    if t.agreeing_runs < repeats { return .None }
+    if estimate.analysed_seconds - t.streak_start_analysed_seconds < growth { return .None }
+    if t.provisional_model is .Some(m) {
+        let current = m.segments[0]
+        if current.scale == estimate.scale && std.f64.abs(current.shift_ms - estimate.shift_ms) < PROVISIONAL_MIN_MOVEMENT_MS {
+            return .None
+        }
+    }
+    let updated = SubtitleSyncModel.single(estimate.scale, estimate.shift_ms)
+    t.provisional_model = .Some(updated.duplicate())
+    .Some(Outcome.Provisional { model: move updated, estimate })
+}
+
+/// Withdraws an early estimate that newer audio keeps contradicting.
+fn AudioSyncTracker.retraction(mut t: AudioSyncTracker, best: Estimate, global: Estimate) -> Option<Outcome> {
+    let applied: SubtitleSyncSegment = match t.provisional_model {
+        .Some(m) => m.segments[0],
+        .None => return .None,
+    }
+    t.disagreeing_runs = if std.f64.abs(best.shift_ms - applied.shift_ms) > RETRACT_DISAGREEMENT_MS {
+        t.disagreeing_runs + 1
+    } else {
+        0
+    }
+    let stale = global.cue_count >= RETRACT_AFTER_CUES
+    if !stale && t.disagreeing_runs < RETRACT_DISAGREEING_RUNS { return .None }
+    t.provisional_model = .None
+    t.provisional_blocked = stale
+    t.agreeing_runs = 0
+    t.disagreeing_runs = 0
+    .Some(Outcome.Retracted { estimate: best })
+}
+
+fn AudioSyncTracker.follow(mut t: AudioSyncTracker, timeline: SpeechTimeline, known_range: (i32, i32), move current: SubtitleSyncModel, playback_position_ms: i64) -> Outcome {
+    let frame_ms = FRAME_DURATION_MS
+    let segment: SubtitleSyncSegment = current.segments[current.segments.len() - 1]
+    let segment_start_frame = (segment.from_media_ms.to_f64() / frame_ms).to_i32()
+    let to = known_range.1 + 1
+
+    // 1. Look for a jump near the playhead.
+    let playhead_frame = frame_at(playback_position_ms)
+    let local_from = std.num.max(std.num.max(known_range.0, segment_start_frame), playhead_frame - LOCAL_BACK_FRAMES)
+    let local_to = std.num.min(to.to_i64(), playhead_frame.to_i64() + LOCAL_AHEAD_FRAMES.to_i64()).to_i32()
+    if local_to - local_from >= MIN_LOCAL_FRAMES && timeline.known_frames_in(local_from, local_to) >= MIN_LOCAL_FRAMES {
+        let local = estimate_probabilities(
+            timeline.snapshot(local_from, local_to),
+            local_from,
+            t.track,
+            [segment.scale],
+            -MAX_SHIFT_MS,
+            MAX_SHIFT_MS,
+            DETECTOR_BIAS_MS,
+        )
+        if local is .Some(l) {
+            if has_enough_evidence(l, MIN_LOCAL_CUES) && !l.at_search_edge {
+                if std.f64.abs(l.shift_ms - segment.shift_ms) <= STABLE_SHIFT_TOLERANCE_MS && l.separation >= ACCEPT_SEPARATION {
+                    t.live_confirmed = true
+                }
+                if std.f64.abs(l.shift_ms - segment.shift_ms) > JUMP_THRESHOLD_MS && l.prominence >= ACCEPT_PROMINENCE {
+                    let pending: Option<Estimate> = t.pending_jump
+                    t.pending_jump = .Some(l)
+                    let repeated = false
+                    if pending is .Some(p) {
+                        repeated = std.f64.abs(p.shift_ms - l.shift_ms) <= STABLE_SHIFT_TOLERANCE_MS
+                    }
+                    if repeated {
+                        t.pending_jump = .None
+                        // Playback never heard the old mapping agree: replace it rather than add a step.
+                        if !t.live_confirmed && current.segments.len() == 1 {
+                            return t.relock(timeline, l, segment.scale)
+                        }
+                        if t.find_change_point(timeline, local_from, local_to, segment, l.shift_ms) is .Some(split) {
+                            let segments = current.segments.clone()
+                            segments.push(SubtitleSyncSegment { from_media_ms: split, scale: segment.scale, shift_ms: l.shift_ms })
+                            let jumped = SubtitleSyncModel.new(move segments)
+                            t.model = .Some(jumped.duplicate())
+                            t.last_estimate = .Some(l)
+                            return Outcome.Jumped { model: move jumped, estimate: l }
+                        }
+                    }
+                    return Outcome.Unchanged { estimate: .Some(l) }
+                }
+            }
+        }
+        t.pending_jump = .None
+    }
+
+    // 2. Re-check a single-segment lock against everything heard since.
+    if current.segments.len() == 1 {
+        if t.revalidate(timeline, segment) is .Some(outcome) { return outcome }
+    }
+
+    // 3. Refine the active segment with everything heard since it started.
+    let heard = all_segments(timeline, segment_start_frame, std.i32.MAX)
+    let heard_frames = known(heard)
+    if heard_frames < MIN_KNOWN_FRAMES { return Outcome.Unchanged { estimate: .None } }
+    t.follow_runs += 1
+    if heard_frames >= RATE_CHECK_MIN_FRAMES && t.follow_runs % RATE_CHECK_EVERY_RUNS == 0 {
+        if t.rate_correction(heard, current, segment) is .Some(outcome) { return outcome }
+    }
+    let found = estimate_alignment(
+        heard,
+        t.track,
+        [segment.scale],
+        segment.shift_ms - REFINE_RANGE_MS,
+        segment.shift_ms + REFINE_RANGE_MS,
+        DETECTOR_BIAS_MS,
+    )
+    let refined = match found {
+        .Some(r) => r,
+        .None => return Outcome.Unchanged { estimate: .None },
+    }
+    t.last_estimate = .Some(refined)
+    if refined.prominence < REFINE_MIN_PROMINENCE || !has_enough_evidence(refined, MIN_CUES) {
+        return Outcome.Unchanged { estimate: .Some(refined) }
+    }
+    let movement = std.f64.abs(refined.shift_ms - segment.shift_ms)
+    if movement < REFINE_MIN_MOVEMENT_MS || movement > REFINE_RANGE_MS - 2.0 * frame_ms {
+        return Outcome.Unchanged { estimate: .Some(refined) }
+    }
+    let segments = current.segments.clone()
+    let last = segments.len() - 1
+    segments[last] = SubtitleSyncSegment { from_media_ms: segment.from_media_ms, scale: segment.scale, shift_ms: refined.shift_ms }
+    let updated = SubtitleSyncModel.new(move segments)
+    t.model = .Some(updated.duplicate())
+    Outcome.Refined { model: move updated, estimate: refined }
+}
+
+/// Replaces the whole mapping with one around `local`'s offset.
+fn AudioSyncTracker.relock(mut t: AudioSyncTracker, timeline: SpeechTimeline, local: Estimate, old_scale: f64) -> Outcome {
+    let heard = all_segments(timeline, 0, std.i32.MAX)
+    let scales: Vec<f64> = [1.0]
+    if old_scale != 1.0 { scales.push(old_scale) }
+    let reach = REFINE_RANGE_MS + EDGE_MARGIN_MS
+    let refined: Estimate = local
+    if prepare_full(heard) is .Some(prepared) {
+        let speech = prepared
+        if speech.estimate(t.track, scales, .Some(local.shift_ms - reach), .Some(local.shift_ms + reach)) is .Some(e) {
+            if !e.at_search_edge { refined = e }
+        }
+    }
+    let relocked = SubtitleSyncModel.single(refined.scale, refined.shift_ms)
+    t.model = .Some(relocked.duplicate())
+    t.last_estimate = .Some(refined)
+    t.live_confirmed = true
+    t.revalidated_frames = timeline.known_frame_count()
+    Outcome.Jumped { model: move relocked, estimate: refined }
+}
+
+/// Every REVALIDATE_FRAMES of new audio, searches everything heard as if no lock existed.
+fn AudioSyncTracker.revalidate(mut t: AudioSyncTracker, timeline: SpeechTimeline, segment: SubtitleSyncSegment) -> Option<Outcome> {
+    let known_frames = timeline.known_frame_count()
+    if known_frames - t.revalidated_frames < REVALIDATE_FRAMES { return .None }
+    t.revalidated_frames = known_frames
+    let heard = all_segments(timeline, 0, std.i32.MAX)
+    let heard_frames = known(heard)
+    let speech = match prepare_full(heard) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    if heard_frames >= SUPPORT_MIN_FRAMES {
+        let support = speech.estimate(
+            t.track,
+            [segment.scale],
+            .Some(segment.shift_ms - SUPPORT_WINDOW_MS),
+            .Some(segment.shift_ms + SUPPORT_WINDOW_MS),
+        )
+        if support is .Some(s) {
+            if s.peak < MIN_LOCK_SUPPORT { return .Some(t.withdraw_lock(s)) }
+        }
+    }
+    let starts = Starts.new()
+    let scales = candidate_scales()
+    let first = speech.estimate(t.track, scales, .None, .None)?
+    let fresh = stretched_when_clear(t.track, mut speech, mut starts, heard, first)
+    let rival = rival_rate(mut speech, t.track, fresh, scales)
+    if lock_blocker(fresh, heard, heard_frames, t.track, rival, mut starts) is .Some(_) { return .None }
+    // Compare where the two mappings put a line in the middle of what was heard.
+    if heard.is_empty() { return .None }
+    let middle = heard.len() / 2
+    let mid_ms = (heard[middle].from_frame + heard[middle].probabilities.len().to_i32() / 2).to_f64() * FRAME_DURATION_MS
+    let subtitle_ms = (mid_ms - segment.shift_ms) / segment.scale
+    let apart = std.f64.abs(subtitle_ms * fresh.scale + fresh.shift_ms - mid_ms)
+    if apart <= RELOCK_MIN_MS { return .None }
+    let relocked = SubtitleSyncModel.single(fresh.scale, fresh.shift_ms)
+    t.model = .Some(relocked.duplicate())
+    t.last_estimate = .Some(fresh)
+    t.live_confirmed = false
+    .Some(Outcome.Jumped { model: move relocked, estimate: fresh })
+}
+
+/// The lock's own mapping barely matches speech over minutes of audio: it was chance.
+fn AudioSyncTracker.withdraw_lock(mut t: AudioSyncTracker, support: Estimate) -> Outcome {
+    t.model = .None
+    t.provisional_model = .None
+    t.provisional_blocked = true
+    t.previous_candidate = .None
+    t.pending_jump = .None
+    t.live_confirmed = false
+    t.agreeing_runs = 0
+    t.disagreeing_runs = 0
+    t.last_estimate = .Some(support)
+    Outcome.Retracted { estimate: support }
+}
+
+/// Re-tests the neighbouring 0.1% ratios once enough audio is in.
+fn AudioSyncTracker.rate_correction(mut t: AudioSyncTracker, heard: [SpeechSegment], current: SubtitleSyncModel, segment: SubtitleSyncSegment) -> Option<Outcome> {
+    let speech = match prepare_full(heard) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let here = speech.estimate(t.track, [segment.scale], .None, .None)?
+    let neighbour = speech.estimate(t.track, [segment.scale * NEAR_RATE, segment.scale / NEAR_RATE], .None, .None)?
+    if neighbour.at_search_edge || neighbour.peak < here.peak + RATE_SWITCH_MARGIN { return .None }
+    let segments = current.segments.clone()
+    let last = segments.len() - 1
+    segments[last] = SubtitleSyncSegment { from_media_ms: segment.from_media_ms, scale: neighbour.scale, shift_ms: neighbour.shift_ms }
+    let updated = SubtitleSyncModel.new(move segments)
+    t.model = .Some(updated.duplicate())
+    t.last_estimate = .Some(neighbour)
+    .Some(Outcome.Refined { model: move updated, estimate: neighbour })
+}
+
+fn AudioSyncTracker.find_change_point(t: AudioSyncTracker, timeline: SpeechTimeline, from: i32, to: i32, segment: SubtitleSyncSegment, new_shift_ms: f64) -> Option<i64> {
+    match change_point(timeline, t.track, from, to, segment.scale, segment.shift_ms, new_shift_ms) {
+        .Some(p) => .Some(std.num.max(p, segment.from_media_ms + MIN_SEGMENT_MS)),
+        .None => .None,
+    }
+}
+
+/// Media time within frames [from, to) where the subtitle stops following `old_shift_ms` and starts
+/// following `new_shift_ms`. None when that stretch holds no known audio.
+pub fn change_point(timeline: SpeechTimeline, track: SubtitleSpeechTrack, from: i32, to: i32, scale: f64, old_shift_ms: f64, new_shift_ms: f64) -> Option<i64> {
+    let frame_ms = FRAME_DURATION_MS
+    let probabilities = timeline.snapshot(from, to)
+    let sum: f64 = 0.0
+    let count: i32 = 0
+    for p in probabilities {
+        if !std.f32.is_nan(p) {
+            sum += p.to_f64()
+            count += 1
+        }
+    }
+    if count == 0 { return .None }
+    let mean = sum / count.to_f64()
+    let bias_frames = DETECTOR_BIAS_MS / frame_ms
+    let old_lag = nuvio.subsync_auto.round_to_long(old_shift_ms / frame_ms + bias_frames).to_i32()
+    let new_lag = nuvio.subsync_auto.round_to_long(new_shift_ms / frame_ms + bias_frames).to_i32()
+    let old_track = track.render(from - old_lag, to - old_lag, scale)
+    let new_track = track.render(from - new_lag, to - new_lag, scale)
+    // Best split maximises the suffix sum of (new - old) agreement.
+    let suffix: f64 = 0.0
+    let best_suffix: f64 = 0.0
+    let best_index: Option<u64> = .None
+    let i = probabilities.len()
+    while i > 0 {
+        i -= 1
+        let p = probabilities[i]
+        if !std.f32.is_nan(p) { suffix += (p.to_f64() - mean) * (new_track[i] - old_track[i]) }
+        if suffix > best_suffix {
+            best_suffix = suffix
+            best_index = .Some(i)
+        }
+    }
+    match best_index {
+        .Some(at) => .Some(nuvio.subsync_auto.round_to_long((from.to_i64() + at.to_i64()).to_f64() * frame_ms)),
+        .None => .None,
+    }
+}
+
+/// Whether `estimate` is strong enough to confirm `track`'s mapping.
+pub fn is_lockable(estimate: Estimate, segments: [SpeechSegment], known_frames: i32, track: SubtitleSpeechTrack, rival: Option<Estimate>) -> bool {
+    let starts = Starts.new()
+    match lock_blocker(estimate, segments, known_frames, track, rival, mut starts) {
+        .Some(_) => false,
+        .None => true,
+    }
+}
+
+/// Best match of `track` at a rate of another family than `estimate`'s, among `scales`.
+pub fn rival_rate(mut speech: PreparedSpeech, track: SubtitleSpeechTrack, estimate: Estimate, scales: [f64]) -> Option<Estimate> {
+    let best: Option<Estimate> = .None
+    for scale in scales {
+        if rate_family(scale) == rate_family(estimate.scale) { continue }
+        if speech.estimate(track, [scale], .None, .None) is .Some(rival) {
+            if rival.at_search_edge { continue }
+            let better = true
+            if best is .Some(b) { better = rival.peak > b.peak }
+            if better { best = .Some(rival) }
+        }
+    }
+    best
+}
+
+/// 0 for 1.0 and its 0.1% neighbours, +1 / -1 for the PAL speed-up / slow-down rates.
+fn rate_family(scale: f64) -> i32 {
+    if scale > 1.02 {
+        1
+    } else if scale < 0.98 {
+        -1
+    } else {
+        0
+    }
+}
+
+/// The plain rate is preferred over its 0.1% neighbours unless one fits clearly better.
+fn stretched_when_clear(track: SubtitleSpeechTrack, mut speech: PreparedSpeech, mut starts: Starts, segments: [SpeechSegment], estimate: Estimate) -> Estimate {
+    if rate_23976_for(estimate.scale) is .Some(rate23976) {
+        return pal_rate(track, mut speech, mut starts, segments, estimate, rate23976)
+    }
+    if estimate.scale != 1.0 { return estimate }
+    let neighbour = match speech.estimate(track, [NEAR_RATE, 1.0 / NEAR_RATE], .None, .None) {
+        .Some(n) => n,
+        .None => return estimate,
+    }
+    if neighbour.at_search_edge || neighbour.peak < estimate.peak + STRETCH_OVERLAP_MARGIN { return estimate }
+    let onsets = track.starts()
+    let plain = match starts.estimate(segments, onsets, 1.0) {
+        .Some(p) => p,
+        .None => return estimate,
+    }
+    let stretched = match starts.estimate(segments, onsets, neighbour.scale) {
+        .Some(s) => s,
+        .None => return estimate,
+    }
+    if stretched.peak >= plain.peak + STRETCH_STARTS_MARGIN { neighbour } else { estimate }
+}
+
+/// 25/24 and 25/23.976 score almost alike; keep the 24-based rate only when it clearly wins.
+fn pal_rate(track: SubtitleSpeechTrack, mut speech: PreparedSpeech, mut starts: Starts, segments: [SpeechSegment], estimate: Estimate, rate23976: f64) -> Estimate {
+    let neighbour = match speech.estimate(track, [rate23976], .None, .None) {
+        .Some(n) => n,
+        .None => return estimate,
+    }
+    if neighbour.at_search_edge { return estimate }
+    if estimate.peak < neighbour.peak + STRETCH_OVERLAP_MARGIN { return neighbour }
+    let onsets = track.starts()
+    let base = match starts.estimate(segments, onsets, estimate.scale) {
+        .Some(b) => b,
+        .None => return estimate,
+    }
+    let other = match starts.estimate(segments, onsets, rate23976) {
+        .Some(o) => o,
+        .None => return estimate,
+    }
+    if other.peak > base.peak + STRETCH_STARTS_MARGIN { neighbour } else { estimate }
+}
+
+/// Why `estimate` may not be locked, or None when it may.
+fn lock_blocker(estimate: Estimate, segments: [SpeechSegment], known_frames: i32, track: SubtitleSpeechTrack, rival: Option<Estimate>, mut starts: Starts) -> Option<str> {
+    // Separation, not prominence; other rates and far offsets need a clearer winner.
+    let required: f64 = ACCEPT_SEPARATION
+    if estimate.scale != 1.0 { required += NON_STANDARD_RATE_PENALTY }
+    if std.f64.abs(estimate.shift_ms) > NEAR_SHIFT_MS { required += FAR_SHIFT_PENALTY }
+    if known_frames < MIN_KNOWN_FRAMES { return reason("Collecting audio (need 60s for confirmation)") }
+    if estimate.cue_count < MIN_CUES { return reason("Too few overlapping dialogue lines (need 20)") }
+    if !(estimate.speech_seconds >= MIN_SPEECH_SECONDS) { return reason("Too little detected speech (need 12s)") }
+    if estimate.at_search_edge { return reason("Best timing is at the 60s search boundary; match is unreliable") }
+    if rival is .Some(r) {
+        if r.peak >= estimate.peak - RATE_FAMILY_MARGIN && !starts_prefer_rate(segments, estimate, r, track, mut starts) {
+            return reason("Another frame rate matches almost as well; waiting for audio that tells them apart")
+        }
+    }
+    if !(estimate.separation >= required)
+        && !(known_frames >= START_MIN_KNOWN_FRAMES
+            && starts_agree(segments, estimate, track, required - ACCEPT_SEPARATION, mut starts))
+    {
+        return reason("Several timings match similarly; waiting for a clearer match")
+    }
+    if !confirmed_by_both_halves(segments, estimate, track) {
+        return reason("Timing does not agree across both halves of the analysed audio")
+    }
+    .None
+}
+
+fn reason(text: str) -> Option<str> { .Some(text.clone()) }
+
+/// An ambiguous overlap still counts as clear when line starts alone find the same offset.
+fn starts_agree(segments: [SpeechSegment], estimate: Estimate, track: SubtitleSpeechTrack, penalty: f64, mut starts: Starts) -> bool {
+    let onsets = track.starts()
+    match starts.estimate(segments, onsets, estimate.scale) {
+        .Some(found) => !found.at_search_edge
+            && std.f64.abs(found.shift_ms - estimate.shift_ms) <= STARTS_AGREEMENT_MS
+            && found.separation >= ACCEPT_START_SEPARATION + penalty / 2.0,
+        .None => false,
+    }
+}
+
+/// Settles a rate that overlap alone can't tell from `rival`'s, by line starts.
+fn starts_prefer_rate(segments: [SpeechSegment], estimate: Estimate, rival: Estimate, track: SubtitleSpeechTrack, mut starts: Starts) -> bool {
+    let onsets = track.starts()
+    let own = match starts.estimate(segments, onsets, estimate.scale) {
+        .Some(o) => o,
+        .None => return false,
+    }
+    let other: f64 = match starts.estimate(segments, onsets, rival.scale) {
+        .Some(e) => e.peak,
+        .None => std.f64.NEG_INFINITY,
+    }
+    !own.at_search_edge
+        && std.f64.abs(own.shift_ms - estimate.shift_ms) <= STARTS_AGREEMENT_MS
+        && own.peak >= other + RATE_STARTS_MARGIN
+}
+
+fn has_enough_evidence(estimate: Estimate, min_cues: i32) -> bool {
+    estimate.cue_count >= min_cues && estimate.speech_seconds >= MIN_SPEECH_SECONDS
+}
+
+/// A real match shows up in both halves of the audio.
+fn confirmed_by_both_halves(segments: [SpeechSegment], estimate: Estimate, track: SubtitleSpeechTrack) -> bool {
+    let (first, second) = split_by_known_frames(segments)
+    half_confirms(first, estimate, track) && half_confirms(second, estimate, track)
+}
+
+fn half_confirms(half: [SpeechSegment], estimate: Estimate, track: SubtitleSpeechTrack) -> bool {
+    match estimate_alignment(half, track, [estimate.scale], -MAX_SHIFT_MS, MAX_SHIFT_MS, DETECTOR_BIAS_MS) {
+        .Some(r) => !r.at_search_edge
+            && r.cue_count >= MIN_HALF_CUES
+            && std.f64.abs(r.shift_ms - estimate.shift_ms) <= HALF_AGREEMENT_MS,
+        .None => false,
+    }
+}
+
+fn copy_segment(s: SpeechSegment, from: u64, to: u64) -> SpeechSegment {
+    let p: Vec<f32> = Vec.new()
+    for i in from..to { p.push(s.probabilities[i]) }
+    SpeechSegment.new(s.from_frame + from.to_i32(), move p)
+}
+
+/// Splits `segments` in time into two parts holding half of the known frames each.
+fn split_by_known_frames(segments: [SpeechSegment]) -> (Vec<SpeechSegment>, Vec<SpeechSegment>) {
+    let half = known(segments) / 2
+    let first: Vec<SpeechSegment> = Vec.new()
+    let second: Vec<SpeechSegment> = Vec.new()
+    let seen: i32 = 0
+    for s in 0..segments.len() {
+        let frames = segments[s].known_frames()
+        let length = segments[s].probabilities.len()
+        if seen >= half {
+            second.push(copy_segment(segments[s], 0, length))
+        } else if seen + frames <= half {
+            first.push(copy_segment(segments[s], 0, length))
+        } else {
+            let split: u64 = 0
+            let count: i32 = seen
+            while split < length && count < half {
+                if !std.f32.is_nan(segments[s].probabilities[split]) { count += 1 }
+                split += 1
+            }
+            first.push(copy_segment(segments[s], 0, split))
+            second.push(copy_segment(segments[s], split, length))
+        }
+        seen += frames
+    }
+    (move first, move second)
+}

@@ -1,0 +1,68 @@
+namespace nuvio.audiosync
+
+// Ports of PlaylistCostTest (audiosync/tests.rs).
+
+const MASTER: str = "#EXTM3U\n#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=9000000,BANDWIDTH=8000000\nhigh/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow/index.m3u8"
+const START: str = "https://example.com/v/start"
+
+fn media_page(end: bool) -> str {
+    let tail: str = if end { "#EXT-X-ENDLIST\n" } else { "" }
+    "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\na.ts\n#EXTINF:6.0,\nb.ts\n${tail}"
+}
+
+fn cost_of(start_body: str, low_body: str, format: str, segment_bytes: i64) -> PlaylistCost {
+    playlist_cost(
+        START,
+        format,
+        { url =>
+            if url == START {
+                .Some(PlaylistText { url: url.clone(), body: start_body.clone() })
+            } else if url == "https://example.com/v/low/index.m3u8" && !low_body.is_empty() {
+                .Some(PlaylistText { url: url.clone(), body: low_body.clone() })
+            } else {
+                .None
+            }
+        },
+        { url => if url == "https://example.com/v/b.ts" && segment_bytes > 0 { .Some(segment_bytes) } else { .None } },
+    )
+}
+
+fn known_rate(cost: PlaylistCost) -> f64 {
+    match cost {
+        .Known { bytes_per_ms, .. } => bytes_per_ms,
+        .Unusable { .. } => -1.0,
+    }
+}
+
+test "a master playlist is priced by its lowest variant" {
+    match cost_of(MASTER, media_page(true), "hls", 0) {
+        .Known { bytes_per_ms, overhead_bytes, margin_ms } => {
+            assert bytes_per_ms == 100.0
+            assert overhead_bytes == 2_000_000
+            assert margin_ms == 14_000
+        },
+        .Unusable { .. } => assert false,
+    }
+}
+
+test "a playlist without bandwidth is priced by a segment" {
+    assert known_rate(cost_of(media_page(true), "", "hls", 1_200_000)) == 200.0
+    assert known_rate(cost_of(media_page(true), "", "hls", 0)) == -1.0
+}
+
+test "live streams are refused" {
+    assert known_rate(cost_of(media_page(false), "", "hls", 0)) == -1.0
+    let live = "<MPD type=\"dynamic\"><AdaptationSet><Representation bandwidth=\"1000\"/></AdaptationSet></MPD>"
+    assert known_rate(cost_of(live, "", "dash", 0)) == -1.0
+}
+
+test "a dash manifest adds the lowest quality of each track" {
+    let manifest = "<MPD type=\"static\">\n<AdaptationSet><Representation bandwidth=\"4000000\"/><Representation bandwidth=\"672000\"/></AdaptationSet>\n<AdaptationSet><Representation id=\"a\" bandwidth=\"128000\"/></AdaptationSet>\n</MPD>"
+    match cost_of(manifest, "", "dash", 0) {
+        .Known { bytes_per_ms, overhead_bytes, .. } => {
+            assert bytes_per_ms == 100.0
+            assert overhead_bytes == 3_000_000
+        },
+        .Unusable { .. } => assert false,
+    }
+}

@@ -23,6 +23,7 @@ const START_SPAN_FRAMES: u64 = 3
 /// Rises on a peak's slope smaller than this are noise, not the start of another peak.
 const LOBE_TOLERANCE: f64 = 0.02
 
+@derive(std.Copy)
 pub struct Estimate {
     pub scale: f64
     pub shift_ms: f64
@@ -249,37 +250,23 @@ pub fn PreparedSpeech.estimate(mut s: PreparedSpeech, track: SubtitleSpeechTrack
         estimate.analysed_seconds = s.count.to_f64() * frame_ms / 1_000.0
         estimate.speech_seconds = s.speech_seconds
         if scale == 1.0 {
-            unit = .Some(copy_estimate(estimate))
+            unit = .Some(estimate)
             unit_at = position
         }
         if estimate.peak > best_peak {
             best_peak = estimate.peak
-            best = .Some(copy_estimate(estimate))
+            best = .Some(estimate)
             best_at = position
         }
     }
     if unit is .Some(u) {
         if best is .Some(b) {
             if unit_at != best_at && u.peak >= b.peak - SCALE_PREFERENCE_MARGIN && is_near_unit(b.scale) {
-                return .Some(copy_estimate(u))
+                return .Some(u)
             }
         }
     }
     best
-}
-
-pub fn copy_estimate(e: Estimate) -> Estimate {
-    Estimate {
-        scale: e.scale,
-        shift_ms: e.shift_ms,
-        peak: e.peak,
-        prominence: e.prominence,
-        analysed_seconds: e.analysed_seconds,
-        speech_seconds: e.speech_seconds,
-        cue_count: e.cue_count,
-        at_search_edge: e.at_search_edge,
-        separation: e.separation,
-    }
 }
 
 /// Masked Pearson correlation of `track` at each of `scales` for every prepared lag (NaN where
