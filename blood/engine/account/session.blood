@@ -359,7 +359,7 @@ pub fn switch_to_profile(app: nuvio.App, index: i32)
     // The other profile's transfers stop at once.
     app.library.downloads.ensure_loaded(app.core, index)
     app.library.filter.on_profile_changed(app.core.storage, index)
-    for topic in ["profiles", "playbackSettings", "appearance", "settings", "dataSaver", "plugins", "searchHistory",
+    for topic in ["session", "profiles", "playbackSettings", "appearance", "settings", "dataSaver", "plugins", "searchHistory",
         "addons", "home", "downloads", "library", "libraryExtras", "watched"] {
         publish(app, topic)
     }

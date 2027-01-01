@@ -64,15 +64,17 @@ Differs from Rust or missing:
 
 Fixed after the first run: a new guest now gets the built-in catalogue add-on; Home settings list one row per
 catalogue (collection rows still not); banner titles get their details; a data load cancelled by another
-sign-in or profile change is asked for again.
+sign-in or profile change is asked for again; screens are told the new profile after a switch.
 
 Still different:
-- Home loads catalogues one at a time, so it says "loading" much longer than Rust (which loads them together).
+- Home loads catalogues one at a time: measured on a new guest, about 40 seconds to fill (Rust: a few).
 - `playbackSettings.snapshot`: no speech model or external players; the topic is not sent at start.
 - `about.snapshot` and `session.guest`: timing of membership and status in the first reply.
-- The Kids part of the script is **not** a real comparison: Rust answers "Profile does not exist" when asked to
-  pick the Kids profile after signing in again, so the replies after it differ for that reason. Not investigated.
+- Not compared: the Kids part of the script. Rust answers "Profile does not exist" when asked to pick the Kids
+  profile after signing in again, so its later replies are for an adult profile. See `status/kids.md`.
 - Topics not sent at start: playbackSettings, discover, catalog, party, homeExtras, homeWatched, servers, plugins.
+- After sign-in Blood does not fetch the account's saved settings, provider keys, collections, Home layout or
+  plugins, and does not register the device; Rust does.
 - After several calls Blood sends a different set of updates than Rust (run the script for the list).
 
 The script lets both engines fetch the public catalogue add-on (catalog.nuvio.tv); no account is used.
