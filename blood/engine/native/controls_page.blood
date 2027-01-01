@@ -1,0 +1,123 @@
+namespace nuvio.native
+
+// The player's HTML controls page (native/controls_page.rs): the files of `player/ui` and the fonts,
+// written once per content version under `<cache>/player-ui/<hash>/`, and the file:// URL of
+// controls.html that the native player loads into WebView2.
+//
+// Rust builds the files into the program. Blood has no include-bytes, so they are read from a `player`
+// folder (holding `ui/` and `fonts/`) that ships beside the program.
+
+const FONT_FACES: str = r#"@font-face {
+  font-family: "Nuvio JetBrains Sans";
+  src: url("fonts/jetbrains_sans_regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: "Nuvio JetBrains Sans";
+  src: url("fonts/jetbrains_sans_semibold.ttf") format("truetype");
+  font-weight: 600;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: "Nuvio JetBrains Sans";
+  src: url("fonts/jetbrains_sans_bold.ttf") format("truetype");
+  font-weight: 700 900;
+  font-style: normal;
+  font-display: block;
+}"#
+
+/// Every file of the page, in the Kotlin order.
+const PAGE_FILES: [str; 12] = [
+    "controls.html", "controls.css", "controls.js", "presentation.js", "party.css", "party.js",
+    "seek-preview.js", "gamepad.js", "loading-indicator.js", "fonts/jetbrains_sans_regular.ttf",
+    "fonts/jetbrains_sans_semibold.ttf", "fonts/jetbrains_sans_bold.ttf",
+]
+
+struct PageFile {
+    name: str
+    bytes: Vec<u8>
+}
+
+fn page_failed(detail: str) -> NativeError { NativeError.ControlsPage { detail: detail.clone() } }
+
+fn read_page_files(player_directory: str) -> Result<Vec<PageFile>, NativeError> needs { std.sys.Fs } {
+    let files: Vec<PageFile> = []
+    for i in 0..PAGE_FILES.len() {
+        let name: str = PAGE_FILES[i].clone()
+        let source = if name.starts_with("fonts/") { "$player_directory/$name" } else { "$player_directory/ui/$name" }
+        let read = try std.sys.Fs.read(source)
+        let .Ok(found) = move read else { return .Err(page_failed("$name is missing from $player_directory")) }
+        let bytes: Vec<u8> = if name == "controls.css" {
+            let css = nuvio.core.lossy_text(found.view_of())
+            std.bytes.of_str(css.replace("/* __NUVIO_PLAYER_FONT_FACES__ */", FONT_FACES))
+        } else {
+            found.clone()
+        }
+        files.push(PageFile { name: name, bytes: bytes })
+    }
+    .Ok(files)
+}
+
+/// The first 8 bytes of SHA-256 over each name, its length and its bytes, in hex.
+fn page_version(files: [PageFile]) -> str {
+    let all = std.bytes.Bytes.new()
+    for i in 0..files.len() {
+        all.push_str(files[i].name)
+        let length = files[i].bytes.len()
+        for shift in 0..8 { all.push_byte(((length >> (shift * 8u64)) & 255u64).to_u8()) }
+        for j in 0..files[i].bytes.len() { all.push_byte(files[i].bytes[j]) }
+    }
+    let digest = std.enc.hex_str(std.crypto.sha256(all.view_of()))
+    digest[0..16].clone()
+}
+
+/// `file:///C:/…`, encoding what may not stand in a URL path.
+pub fn file_url(path: str) -> str {
+    let forward = path.replace("\\", "/")
+    let bytes = std.bytes.of_str(forward)
+    let out = std.bytes.Bytes.new()
+    out.push_str(if forward.starts_with("//") { "file:" } else if forward.starts_with("/") { "file://" } else { "file:///" })
+    let digits = "0123456789ABCDEF"
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b <= ' ' || b >= 127u8 || b == '"' || b == '#' || b == '<' || b == '>' || b == '?' || b == '`'
+            || b == '{' || b == '}' || b == '%' {
+            out.push_byte('%')
+            out.push_byte(digits.byte((b >> 4u8).to_u64()))
+            out.push_byte(digits.byte((b & 15u8).to_u64()))
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { _ => "" }
+}
+
+/// Writes the page under `cache_directory` (an absolute path; only files whose bytes changed) and
+/// returns controls.html's file URL.
+pub fn export_controls_page(player_directory: str, cache_directory: str) -> Result<str, NativeError>
+    needs { std.sys.Fs } {
+    let files = match read_page_files(player_directory) {
+        .Ok(found) => found,
+        .Err(error) => return .Err(error),
+    }
+    let root = "$cache_directory/player-ui/${page_version(files.view_of())}"
+    for directory in [root.clone(), "$root/fonts"] {
+        let made = try std.sys.Fs.make_dir_all(directory)
+        if made is .Err(_) { return .Err(page_failed("could not create $directory")) }
+    }
+    for i in 0..files.len() {
+        let name: str = files[i].name.clone()
+        let target = "$root/$name"
+        let existing = try std.sys.Fs.read(target)
+        if existing is .Ok(held) && std.bytes.eq(held.view_of(), files[i].bytes.view_of()) { continue }
+        let pending = "$target.pending"
+        let written = try std.sys.Fs.write(pending, files[i].bytes.clone())
+        if written is .Err(_) { return .Err(page_failed("could not write $name")) }
+        let renamed = try std.sys.Fs.rename(pending, target)
+        if renamed is .Err(_) { return .Err(page_failed("could not write $name")) }
+    }
+    .Ok(file_url("$root/controls.html"))
+}

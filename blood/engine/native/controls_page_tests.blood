@@ -1,0 +1,41 @@
+namespace nuvio.native
+
+test "the controls page is written once per version and answers with a file URL" {
+    provide { std.sys.MemFs } {
+        let made = try std.sys.Fs.make_dir_all("/src/player/ui")
+        assert made is .Ok(_)
+        let fonts = try std.sys.Fs.make_dir_all("/src/player/fonts")
+        assert fonts is .Ok(_)
+        for i in 0..PAGE_FILES.len() {
+            let name: str = PAGE_FILES[i].clone()
+            let path = if name.starts_with("fonts/") { "/src/player/$name" } else { "/src/player/ui/$name" }
+            let text = if name == "controls.css" { "/* __NUVIO_PLAYER_FONT_FACES__ */ body {}" } else { name.clone() }
+            let written = try std.sys.Fs.write(path, std.bytes.of_str(text))
+            assert written is .Ok(_)
+        }
+        match export_controls_page("/src/player", "/cache") {
+            .Err(error) => {
+                let text = error.message()
+                assert text == ""
+            },
+            .Ok(url) => {
+                assert url.starts_with("file:///cache/player-ui/")
+                assert url.ends_with("/controls.html")
+                let again = match export_controls_page("/src/player", "/cache") { .Ok(second) => second, .Err(_) => "" }
+                assert again == url
+                let css = try std.sys.Fs.read("${url[7..url.len() - 13]}controls.css")
+                assert css is .Ok(_)
+                if css is .Ok(bytes) { assert nuvio.core.lossy_text(bytes.view_of()).starts_with("@font-face") }
+            },
+        }
+        match export_controls_page("/nowhere", "/cache") {
+            .Ok(_) => assert false,
+            .Err(error) => assert error.message() == "Player page: controls.html is missing from /nowhere",
+        }
+    }
+}
+
+test "a Windows path becomes a file URL" {
+    assert file_url("C:\\Users\\A B\\#1\\controls.html") == "file:///C:/Users/A%20B/%231/controls.html"
+    assert file_url("\\\\server\\share\\x") == "file://server/share/x"
+}
