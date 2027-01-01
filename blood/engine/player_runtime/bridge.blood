@@ -112,6 +112,23 @@ pub fn prepare_start(app: nuvio.App, call: nuvio.bridge.Call) -> Launch
     let stream_id: str = call.str_param("streamId")?.clone()
     let .Some(record) = app.player.stream(stream_id)
         else { fail nuvio.bridge.BridgeError.failed(STREAM_GONE) }
+    // The same check "library.add" makes (Kotlin `KidsBridge.requireMedia`), on the title the stream was
+    // listed for.
+    let kind: Option<str> = if !record.content_id.is_empty() {
+        .Some(record.kind.clone())
+    } else if record.meta is .Some(m) {
+        .Some(m.type_.clone())
+    } else {
+        .None
+    }
+    let title_id: Option<str> = if !record.content_id.is_empty() {
+        .Some(record.content_id.clone())
+    } else if record.meta is .Some(m) {
+        .Some(m.id.clone())
+    } else {
+        .None
+    }
+    nuvio.account.kids_require_media(app, kind, title_id)?
     let start_from_beginning = call.opt_bool("startFromBeginning") ?? false
     // Streams listed before the title's details arrived: look once more.
     let meta = copy_meta(record.meta)

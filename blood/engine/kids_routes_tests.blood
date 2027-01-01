@@ -274,10 +274,28 @@ test "kids: home rows come from the KidsScreen add-on only" {
 }
 
 test "kids: nothing that is not served yet answers at all" {
-    for method in ["streams.load", "playback.start", "search.query", "catalog.open", "discover.snapshot",
+    for method in ["streams.load", "search.query", "catalog.open", "discover.snapshot",
         "calendar.snapshot", "library.add", "servers.signIn.start", "downloads.enqueue", "downloads.quality.options",
         "random.pick", "posters.resolve", "collections.folder.open", "home.extras.snapshot", "profiles.kids.configure"] {
         assert method_options(method) is .None
+    }
+}
+
+test "kids: a stream plays only if its title is allowed" {
+    provide { http.Client.Stub(service(200u16)), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.PoolTasks } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        use_profile(app, true)
+        for (title, expected) in [("tt2", "KIDS_TITLE_BLOCKED"), ("tt9", "KIDSSCREEN_UNAVAILABLE"), ("", "KIDS_TITLE_BLOCKED"),
+            ("tt1", "DETAILS_UNAVAILABLE")] {
+            let stream = nuvio.streams.StreamItem { url: .Some("https://files.test/a.mkv"), name: .Some("1080p"), addon_name: "Add-on", addon_id: "addon" }
+            let id = app.player.register_stream(stream, .None, .None, "movie", title.clone())
+            let outcome = try nuvio.player_runtime.prepare_start(app, call_of("playback.start", "{\"streamId\":\"$id\"}"))
+            match outcome {
+                .Ok(_) => assert false,
+                .Err(e) => assert e.code == expected,
+            }
+        }
     }
 }
 

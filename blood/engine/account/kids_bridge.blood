@@ -76,19 +76,27 @@ priv fn decide(app: nuvio.App, profile: NuvioProfile, refs: Vec<KidsRef>) -> Che
     app.account.kids.with { mut cache => check_result(cache.verdicts, profile, refs, now) }
 }
 
-/// KidsBridge.authorize: feature access is unrestricted; title operations are rating checked.
-pub fn kids_authorize(app: nuvio.App, method: str, params: std.json.Value)
+/// Kotlin `KidsBridge.requireMedia`: refuses a title the profile may not have. Anything that plays,
+/// saves or downloads a title calls this.
+pub fn kids_require_media(app: nuvio.App, kind: Option<str>, id: Option<str>)
     needs { std.sys.Fs, std.sys.Clock, http.Client } fails { nuvio.bridge.BridgeError } {
     let .Some(profile) = kids_profile(app) else { return }
-    if method.starts_with("servers.") {
-        fail nuvio.bridge.BridgeError.of("KIDS_BLOCKED", "Media servers are not available in kids mode.")
-    }
-    let .Some(id_key) = rating_check_id_key(method, params) else { return }
-    let title = media_ref(text_of(params, "type"), text_of(params, id_key))
+    let title = media_ref(kind, id)
     let refs: Vec<KidsRef> = []
     if title is .Some(r) { refs.push(copy_ref(r)) }
     let result = decide(app, profile, refs)
     if title_refusal(title, result) is .Some(error) { fail error }
+}
+
+/// KidsBridge.authorize: feature access is unrestricted; title operations are rating checked.
+pub fn kids_authorize(app: nuvio.App, method: str, params: std.json.Value)
+    needs { std.sys.Fs, std.sys.Clock, http.Client } fails { nuvio.bridge.BridgeError } {
+    if kids_profile(app) is .None { return }
+    if method.starts_with("servers.") {
+        fail nuvio.bridge.BridgeError.of("KIDS_BLOCKED", "Media servers are not available in kids mode.")
+    }
+    let .Some(id_key) = rating_check_id_key(method, params) else { return }
+    kids_require_media(app, text_of(params, "type"), text_of(params, id_key))?
 }
 
 priv fn sanitized(app: nuvio.App, profile: NuvioProfile, value: std.json.Value) -> str
