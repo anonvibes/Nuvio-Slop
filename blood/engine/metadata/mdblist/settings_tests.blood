@@ -1,0 +1,22 @@
+namespace nuvio.metadata.mdblist
+
+test "a typed key wins over the connected account" {
+    let scope = MdbListAuthScope { profile_id: 1, generation: 4 }
+    let blank = MdbListSettings {}
+    assert !blank.is_active() && blank.credential().is_none()
+    let signed_in = MdbListSettings { enabled: true }.with_account(true, scope, 1)
+    assert signed_in.is_active()
+    assert MdbListSettings { enabled: true }.with_account(true, scope, 2).account_scope.is_none()
+    assert MdbListSettings { enabled: true }.with_account(false, scope, 1).account_scope.is_none()
+    let keyed = MdbListSettings { enabled: true, api_key: " abc " }.with_account(true, scope, 1)
+    let .Some(credential) = keyed.credential() else { assert false }
+    if credential is .ApiKey { key } {
+        assert key == "abc"
+    } else {
+        assert false
+    }
+    assert std.text.join(MdbListSettings { use_tmdb: false, use_mal: false }.enabled_providers_in_priority_order(), ",") == "imdb,tomatoes,metacritic,trakt,letterboxd,audience"
+    assert mdblist_sync_keys().len() == 11
+    assert std.json.encode(scope) == "{\"profileId\":1,\"generation\":4}"
+    assert std.json.encode(MdbListAuthError.CodeExpired) == "\"CODE_EXPIRED\""
+}

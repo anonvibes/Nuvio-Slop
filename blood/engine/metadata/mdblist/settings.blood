@@ -1,0 +1,93 @@
+namespace nuvio.metadata.mdblist
+
+// MdbListSettings and the storage keys. The repository waits on core.
+
+pub const SETTINGS_STORE: str = "nuvio_mdblist_settings"
+pub const ENABLED_KEY: str = "mdblist_enabled"
+pub const API_KEY_KEY: str = "mdblist_api_key"
+pub const SHOW_ON_HERO_KEY: str = "mdblist_show_on_hero"
+
+pub fn mdblist_sync_keys() -> Vec<str> {
+    [
+        "mdblist_enabled",
+        "mdblist_api_key",
+        "mdblist_use_imdb",
+        "mdblist_use_tmdb",
+        "mdblist_use_tomatoes",
+        "mdblist_use_metacritic",
+        "mdblist_use_trakt",
+        "mdblist_use_letterboxd",
+        "mdblist_use_audience",
+        "mdblist_use_mal",
+        "mdblist_show_on_hero",
+    ]
+}
+
+pub fn provider_priority_order() -> Vec<str> {
+    ["imdb", "tmdb", "tomatoes", "metacritic", "trakt", "letterboxd", "audience", "mal"]
+}
+
+pub struct MdbListSettings {
+    pub enabled: bool = false
+    pub api_key: str = ""
+    pub use_imdb: bool = true
+    pub use_tmdb: bool = true
+    pub use_tomatoes: bool = true
+    pub use_metacritic: bool = true
+    pub use_trakt: bool = true
+    pub use_letterboxd: bool = true
+    pub use_audience: bool = true
+    pub use_mal: bool = true
+    pub show_on_hero: bool = false
+    pub account_scope: Option<MdbListAuthScope> = .None
+}
+
+// What a ratings request signs in with. Holds a key, so it does not derive Show.
+pub enum MdbListRatingsCredential {
+    ApiKey { key: str },
+    Account { scope: MdbListAuthScope },
+}
+
+pub fn MdbListSettings.has_api_key(s: MdbListSettings) -> bool { !nuvio.metadata.unicode_trim(s.api_key).is_empty() }
+
+pub fn MdbListSettings.has_credentials(s: MdbListSettings) -> bool { s.has_api_key() || s.account_scope.is_some() }
+
+pub fn MdbListSettings.is_active(s: MdbListSettings) -> bool { s.enabled && s.has_credentials() }
+
+pub fn MdbListSettings.credential(s: MdbListSettings) -> Option<MdbListRatingsCredential> {
+    let key = nuvio.metadata.unicode_trim(s.api_key)
+    if !key.is_empty() { return .Some(MdbListRatingsCredential.ApiKey { key: key.clone() }) }
+    match s.account_scope {
+        .Some(scope) => .Some(MdbListRatingsCredential.Account { scope: scope }),
+        .None => .None,
+    }
+}
+
+// `s` with the connected account of `profile_id`, if the signed-in state is that profile's.
+pub fn MdbListSettings.with_account(s: MdbListSettings, authenticated: bool, scope: MdbListAuthScope, profile_id: i32) -> MdbListSettings {
+    let out = s.clone()
+    out.account_scope = if authenticated && scope.profile_id == profile_id { .Some(scope) } else { .None }
+    out
+}
+
+pub fn MdbListSettings.is_provider_enabled(s: MdbListSettings, provider_id: str) -> bool {
+    match provider_id {
+        "imdb" => s.use_imdb,
+        "tmdb" => s.use_tmdb,
+        "tomatoes" => s.use_tomatoes,
+        "metacritic" => s.use_metacritic,
+        "trakt" => s.use_trakt,
+        "letterboxd" => s.use_letterboxd,
+        "audience" => s.use_audience,
+        "mal" => s.use_mal,
+        _ => false,
+    }
+}
+
+pub fn MdbListSettings.enabled_providers_in_priority_order(s: MdbListSettings) -> Vec<str> {
+    let out: Vec<str> = []
+    for provider in provider_priority_order() {
+        if s.is_provider_enabled(provider) { out.push(provider.clone()) }
+    }
+    out
+}

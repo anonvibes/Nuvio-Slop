@@ -1,0 +1,82 @@
+namespace nuvio.metadata.mdblist
+
+// MdbListAuthModels. The auth store and repository wait on core (see blood/status/metadata.md).
+// None of the types holding a token or device code derives Show, so they cannot be printed.
+
+pub const AUTH_STORE: str = "nuvio_mdblist_auth"
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum MdbListAuthError {
+    @std.Json(rename: "MISSING_CLIENT_ID")
+    MissingClientId,
+    @std.Json(rename: "INVALID_RESPONSE")
+    InvalidResponse,
+    @std.Json(rename: "INSUFFICIENT_SCOPE")
+    InsufficientScope,
+    @std.Json(rename: "CODE_EXPIRED")
+    CodeExpired,
+    @std.Json(rename: "ACCESS_DENIED")
+    AccessDenied,
+    @std.Json(rename: "AUTHORIZATION_REVOKED")
+    AuthorizationRevoked,
+}
+
+pub fn MdbListAuthError.message(e: MdbListAuthError) -> str {
+    match e {
+        .MissingClientId => "MDBList connection is unavailable in this build.",
+        .InvalidResponse => "MDBList returned an incomplete response. Please try again.",
+        .InsufficientScope => "MDBList did not grant permission to update watch history. Reconnect and allow write access.",
+        .CodeExpired => "This code has expired. Try again to get a new code.",
+        .AccessDenied => "Connection was declined. Try again to connect your account.",
+        .AuthorizationRevoked => "Your MDBList connection has expired or been revoked. Connect again to resume syncing.",
+    }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct MdbListAuthScope {
+    pub profile_id: i32
+    pub generation: i64
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct MdbListDeviceSession {
+    pub user_code: str
+    pub verification_uri: str
+    pub verification_uri_complete: str
+    pub expires_at_epoch_ms: i64
+    pub interval_seconds: i32
+    pub next_poll_at_epoch_ms: i64
+}
+
+@derive(std.Json)
+pub struct MdbListUser {
+    @std.Json(rename: "user_id")
+    pub id: Option<i64> = .None
+    pub username: Option<str>
+    pub is_supporter: bool = false
+    pub rate_limit: Option<i32>
+    pub rate_limit_remaining: Option<i32>
+    pub rate_limit_reset: Option<i64>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct MdbListTokens {
+    pub access_token: str
+    pub refresh_token: str
+    pub expires_at_epoch_ms: i64
+}
+
+@derive(Copy, Eq, Show)
+pub enum MdbListDevicePollResult { Pending, Authorized, Expired, Denied }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct MdbListStoredAuth {
+    pub tokens: Option<MdbListTokens> = .None
+    pub user: Option<MdbListUser> = .None
+    pub session: Option<MdbListDeviceSession> = .None
+    pub device_code: Option<str> = .None
+}

@@ -1,0 +1,41 @@
+namespace nuvio.metadata.mdblist
+
+test "ratings from every source are read and certified ones marked" {
+    let ratings = parse_mdb_list_ratings("""
+        {"ids":{"imdb":"tt1234567","tmdb":123,"mal":null},
+        "ratings":[
+        {"source":"popcorn","value":89},
+        {"source":"imdb","value":8.1,"score":81},
+        {"source":"tmdb","value":78},
+        {"source":"trakt","value":81},
+        {"source":"tomatoes","value":92},
+        {"source":"metacritic","value":75},
+        {"source":"letterboxd","value":4.2,"score":84},
+        {"source":"myanimelist","value":8.5},
+        {"source":"popcorn","value":1},
+        {"source":"other","value":1},
+        {"source":"imdb","value":11}
+        ],
+        "keywords":["certified-fresh",{"name":"mdblist.certified-hot"}]}
+        """)?
+    let sources: Vec<str> = []
+    let certified: Vec<str> = []
+    for rating in ratings {
+        sources.push(rating.source.clone())
+        if rating.is_certified { certified.push(rating.source.clone()) }
+    }
+    assert std.text.join(sources, ",") == "audience,imdb,tmdb,trakt,tomatoes,metacritic,letterboxd,mal"
+    assert std.text.join(certified, ",") == "audience,tomatoes"
+    assert ratings[6].value == 4.2
+    let providers: Vec<str> = ["tomatoes", "imdb", "none"]
+    let chosen = select_ratings(ratings.view_of(), providers.view_of())
+    assert chosen.len() == 2 && chosen[0].source == "tomatoes" && chosen[1].source == "imdb"
+}
+
+test "a batch is keyed by imdb id" {
+    let batch = parse_mdb_list_ratings_batch("[{\"imdb_id\":\"tt1\",\"ratings\":[{\"source\":\"imdb\",\"value\":8.1}]},{\"ids\":{\"imdb\":\"tt2\"}},{\"ratings\":[]}]")?
+    assert batch.len() == 2
+    assert batch.contains("tt1") && batch.contains("tt2")
+    let bad: Option<Vec<nuvio.content.MetaExternalRating>> = try parse_mdb_list_ratings("{\"ratings\":[{\"value\":1}]}")
+    assert bad.is_none()
+}

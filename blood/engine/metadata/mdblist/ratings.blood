@@ -1,0 +1,133 @@
+namespace nuvio.metadata.mdblist
+
+// MdbListRatingsDecoder. The client, cache and service wait on core.
+
+pub const RATINGS_MAX_BATCH_SIZE: u64 = 200
+pub const RATINGS_BATCH_WINDOW_MS: u64 = 50
+
+@derive(std.Json)
+struct SourceRating {
+    source: str
+    value: Option<f64> = .None
+    score: Option<f64> = .None
+}
+
+@derive(std.Json)
+struct MediaRatings {
+    imdb_id: Option<str> = .None
+    imdbid: Option<str> = .None
+    ids: Option<std.json.Value> = .None
+    ratings: Option<Vec<SourceRating>> = .None
+    keywords: Option<Vec<std.json.Value>> = .None
+}
+
+fn rating_source(source: str) -> Option<str> {
+    match source {
+        "popcorn" | "audience" | "tomatoesaudience" => .Some("audience"),
+        "myanimelist" | "mal" => .Some("mal"),
+        "imdb" | "tmdb" | "tomatoes" | "metacritic" | "trakt" | "letterboxd" => .Some(source.clone()),
+        _ => .None,
+    }
+}
+
+fn rating_maximum(source: str) -> f64 {
+    match source {
+        "imdb" | "mal" => 10.0,
+        "letterboxd" => 5.0,
+        _ => 100.0,
+    }
+}
+
+fn keyword_names(media: MediaRatings) -> Set<str> {
+    let out: Set<str> = Set.new()
+    let .Some(keywords) = media.keywords else { return out }
+    for keyword in keywords {
+        let name: Option<str> = if keyword.is_object() {
+            nuvio.content.json_string(keyword, "name")
+        } else {
+            nuvio.content.content(keyword)
+        }
+        if name is .Some(found) {
+            let parts = found.split(".")
+            if parts.len() > 0 { let _ = out.insert(parts[parts.len() - 1].clone()) }
+        }
+    }
+    out
+}
+
+fn to_ratings(media: MediaRatings) -> Vec<nuvio.content.MetaExternalRating> {
+    let out: Vec<nuvio.content.MetaExternalRating> = []
+    let .Some(ratings) = media.ratings else { return out }
+    let keywords = keyword_names(media)
+    let seen: Set<str> = Set.new()
+    for rating in ratings {
+        let .Some(source) = rating_source(rating.source) else { continue }
+        let raw = rating.value ?? -1.0
+        if !(raw >= 0.0) { continue }
+        let value = raw
+        if source == "letterboxd" {
+            if rating.score is .Some(score) { value = score / 20.0 }
+        }
+        if !(value >= 0.0 && value <= rating_maximum(source)) { continue }
+        let certified = match source {
+            "tomatoes" => keywords.contains("certified-fresh"),
+            "audience" => keywords.contains("certified-hot"),
+            _ => false,
+        }
+        if seen.insert(source.clone()) {
+            out.push(nuvio.content.MetaExternalRating { source: source.clone(), value: value, is_certified: certified })
+        }
+    }
+    out
+}
+
+fn is_map_or_absent(media: MediaRatings) -> bool {
+    match media.ids {
+        .Some(ids) => ids.is_object(),
+        .None => true,
+    }
+}
+
+pub fn parse_mdb_list_ratings(payload: str) -> Vec<nuvio.content.MetaExternalRating> fails { MdbListDecodingError } {
+    let parsed: Option<MediaRatings> = try std.json.decode<MediaRatings>(payload)
+    let .Some(media) = parsed else { fail MdbListDecodingError {} }
+    if !is_map_or_absent(media) { fail MdbListDecodingError {} }
+    to_ratings(media)
+}
+
+// Ratings by IMDb id; rows without one are dropped.
+pub fn parse_mdb_list_ratings_batch(payload: str) -> Map<str, Vec<nuvio.content.MetaExternalRating>> fails { MdbListDecodingError } {
+    let parsed: Option<Vec<MediaRatings>> = try std.json.decode<Vec<MediaRatings>>(payload)
+    let .Some(rows) = parsed else { fail MdbListDecodingError {} }
+    let out: Map<str, Vec<nuvio.content.MetaExternalRating>> = Map.new()
+    for media in rows {
+        if !is_map_or_absent(media) { fail MdbListDecodingError {} }
+        let id: Option<str> = if media.imdb_id is .Some(v) {
+            .Some(v.clone())
+        } else if media.imdbid is .Some(v) {
+            .Some(v.clone())
+        } else if media.ids is .Some(ids) {
+            nuvio.content.json_string(ids, "imdb")
+        } else {
+            .None
+        }
+        if id is .Some(found) {
+            out.insert(found.clone(), to_ratings(media))
+        }
+    }
+    out
+}
+
+// The wanted providers' ratings, in the order asked for.
+pub fn select_ratings(ratings: [nuvio.content.MetaExternalRating], providers: [str]) -> Vec<nuvio.content.MetaExternalRating> {
+    let out: Vec<nuvio.content.MetaExternalRating> = []
+    for provider in providers {
+        for rating in ratings {
+            if rating.source == provider {
+                out.push(rating.clone())
+                break
+            }
+        }
+    }
+    out
+}
