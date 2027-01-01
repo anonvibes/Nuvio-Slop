@@ -1,6 +1,6 @@
 # Nuvio Trash
 
-A personal, vibe-coded desktop media app: Nuvio-Slop with its engine rewritten in Rust. The owner is not a developer. Private repository `anonvibes/Nuvio-Trash`, branch `main`. GitHub Actions are switched off there.
+A personal, vibe-coded desktop media app: Nuvio-Slop with its engine rewritten in Rust. The owner is not a developer. Private repository `anonvibes/Nuvio-Slop` (called Nuvio-Trash until 2027-01-01; this folder kept its name), branch `main`. GitHub Actions are switched off there.
 
 `CLAUDE.md` and `AGENTS.md` carry the same guidance; change both together.
 
