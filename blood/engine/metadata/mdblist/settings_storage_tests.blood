@@ -1,0 +1,22 @@
+namespace nuvio.metadata.mdblist
+
+test "mdblist settings load with defaults and survive a sync round trip" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let fresh = load_mdblist_settings(app.core.storage, 1)
+        std.test.assert_eq("off", fresh.enabled, false)
+        std.test.assert_eq("imdb", fresh.use_imdb, true)
+        app.core.storage.put_string(SETTINGS_STORE, "mdblist_api_key_1", .Some(" k "))
+        app.core.storage.put_boolean(SETTINGS_STORE, "mdblist_use_mal_1", false)
+        std.test.assert_eq("trimmed", load_mdblist_settings(app.core.storage, 1).api_key, "k")
+        let payload = export_mdblist_sync_payload(app.core.storage, 1)
+        std.test.assert_eq("payload", payload.encode(),
+            "{\"mdblist_api_key\":{\"type\":\"string\",\"value\":\" k \"},\"mdblist_use_mal\":{\"type\":\"boolean\",\"value\":false}}")
+        app.core.storage.put_boolean(SETTINGS_STORE, "mdblist_enabled_2", true)
+        replace_mdblist_from_sync_payload(app.core.storage, 2, payload)
+        let copied = load_mdblist_settings(app.core.storage, 2)
+        std.test.assert_eq("mal", copied.use_mal, false)
+        std.test.assert_eq("removed", copied.enabled, false)
+    }
+}

@@ -39,12 +39,12 @@ fn snapshot_of(move watched: Vec<MdbListWatchedRecord>, move playback: Vec<MdbLi
 }
 
 test "playback uses the runtime and stops at the completion threshold" {
-    let row = session(79.5, SEEN_AT)
+    let row = session(79.99, SEEN_AT)
     row.media.runtime_minutes = .Some(100)
     let projection = progress_projection(snapshot_of([], [row.clone()]))
     std.test.assert_eq("count", projection.progress.len(), 1)
     std.test.assert_eq("duration", projection.progress[0].duration_ms, 6000000)
-    std.test.assert_eq("position", projection.progress[0].last_position_ms, 4770000)
+    std.test.assert_eq("position", projection.progress[0].last_position_ms, 4799399)
     std.test.assert_eq("source", projection.progress[0].source, "mdblist_playback")
     row.progress = 80.0
     std.test.assert_eq("done", progress_projection(snapshot_of([], [row])).progress.len(), 0)
@@ -54,6 +54,8 @@ test "completed episodes give aliases and next-up seeds" {
     let projection = progress_projection(snapshot_of([episode_record(2, 4)], []))
     let key = nuvio.watch.watched_item_key("series", "tmdb:1", .Some(2), .Some(4))
     std.test.assert_eq("alias", projection.watched_keys.contains(key), true)
+    let unseen = nuvio.watch.watched_item_key("series", "tt1", .Some(2), .Some(5))
+    std.test.assert_eq("unseen", projection.watched_keys.contains(unseen), false)
     std.test.assert_eq("items", projection.watched_items.len(), 1)
     std.test.assert_eq("video", projection.watched_items[0].video_id ?? "", "tt1:2:4")
     std.test.assert_eq("seeds", projection.next_up_seeds.len(), 1)
@@ -112,6 +114,7 @@ test "episodes move between one TMDB season and the add-on's two" {
     std.test.assert_eq("addon", numbers(mapping.to_addon(1, 35)), "2:11")
     std.test.assert_eq("tmdb", numbers(mapping.to_tmdb(2, 11, .None)), "1:35")
     std.test.assert_eq("by video", numbers(mapping.to_tmdb(9, 9, .Some("tt1:2:11"))), "1:35")
+    std.test.assert_eq("last of first", numbers(mapping.to_tmdb(1, 24, .None)), "1:24")
 }
 
 test "episodes match by title before position" {
@@ -131,6 +134,10 @@ test "watched episodes and seeds come in the add-on's numbering" {
     let keys = projection.keys_in(mappings)
     let key = nuvio.watch.watched_item_key("series", "tmdb:1", .Some(2), .Some(11))
     std.test.assert_eq("key", keys.contains(key), true)
+    let other = nuvio.watch.watched_item_key("series", "tt1", .Some(1), .Some(35))
+    std.test.assert_eq("old number", keys.contains(other), false)
+    let specials = progress_projection(snapshot_of([episode_record(0, 1)], [])).items_in(mappings)
+    std.test.assert_eq("special", specials[0].video_id ?? "", "tt1:0:1")
     let mapping = split_show()
     let seed = in_addon_numbering(projection.next_up_seeds[0].clone(), mapping)
     std.test.assert_eq("season", seed.season_number ?? 0, 2)

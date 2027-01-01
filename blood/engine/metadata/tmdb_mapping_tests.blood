@@ -93,6 +93,9 @@ test "disabled groups are preserved" {
     settings.use_details = false
     settings.use_credits = false
     settings.use_productions = false
+    settings.use_artwork = false
+    settings.use_networks = false
+    settings.use_episodes = false
     let none: Map<str, TmdbEpisodeEnrichment> = Map.new()
     let result = apply_enrichment(base("movie"), .Some(enrichment()), none, settings, false)
     std.test.assert_eq("value", result.name, "Original")

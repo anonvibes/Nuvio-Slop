@@ -1,0 +1,84 @@
+namespace nuvio.metadata
+
+// Answers as TMDB sends them: extra keys, nulls, missing keys, whole numbers.
+
+test "browse titles decode and fall back to english" {
+    let maruko = "\u{3061}\u{3073}\u{307e}\u{308b}\u{5b50}\u{3061}\u{3083}\u{3093}"
+    let localized = std.json.decode<TmdbDiscoverResponse>(
+        "{\"page\":1,\"total_pages\":2,\"results\":[{\"id\":57775,\"name\":\"$maruko\",\"original_name\":\"$maruko\",\"poster_path\":\"/maruko.jpg\",\"first_air_date\":\"1990-01-07\"},{\"id\":37854,\"name\":\"One Piece\",\"original_name\":\"\u{30ef}\u{30f3}\u{30d4}\u{30fc}\u{30b9}\",\"poster_path\":\"/op.jpg\",\"first_air_date\":\"1999-10-20\",\"adult\":false}]}")?
+    let english = std.json.decode<TmdbDiscoverResponse>(
+        "{\"results\":[{\"id\":57775,\"name\":\"Chibi Maruko-chan\",\"original_name\":\"$maruko\",\"poster_path\":\"/maruko.jpg\",\"backdrop_path\":null}]}")?
+    std.test.assert_eq("cjk", discover_results_contain_cjk_titles(localized.results.view_of()), true)
+    let by_id = english_discover_titles_by_id(english.results.view_of())
+    let names: Vec<str> = []
+    for r in localized.results {
+        if map_entity_discover_result(r, .Tv, "tr-TR", by_id) is .Some(item) { names.push(item.name.clone()) }
+    }
+    std.test.assert_eq("names", std.text.join(names, ","), "Chibi Maruko-chan,One Piece")
+}
+
+test "related titles and collections decode and map" {
+    let related = std.json.decode<TmdbRecommendationResponse>(
+        "{\"page\":1,\"results\":[{\"id\":5,\"title\":\"A\",\"vote_average\":0,\"poster_path\":null},{\"id\":5,\"title\":\"again\"},{\"id\":0,\"title\":\"none\"},{\"id\":6,\"name\":\"B\",\"media_type\":\"TV\",\"first_air_date\":\"2001-02-03\",\"extra\":[1]}]}")?
+    let none: Vec<TmdbRecommendationItem> = []
+    let items = map_related(related.results.view_of(), none.view_of(), "movie")
+    std.test.assert_eq("count", items.len(), 2)
+    std.test.assert_eq("zero rating", items[0].imdb_rating ?? "", "0.0")
+    std.test.assert_eq("type", items[1].type_, "series")
+    std.test.assert_eq("year", items[1].release_info ?? "", "2001")
+
+    let collection = std.json.decode<TmdbCollectionResponse>(
+        "{\"id\":9,\"parts\":[{\"id\":1,\"title\":\"Undated\"},{\"id\":2,\"title\":\"Second\",\"release_date\":\"2002-01-01\",\"vote_average\":7},{\"id\":3,\"title\":\"First\",\"release_date\":\"2000-01-01\"}]}")?
+    let parts = map_collection(collection.parts.view_of())
+    std.test.assert_eq("order", "${parts[0].name},${parts[1].name},${parts[2].name}", "First,Second,Undated")
+    std.test.assert_eq("rating", parts[1].imdb_rating ?? "", "7.0")
+
+    let entity = std.json.decode<TmdbEntityDetailsResponse>("{\"id\":1,\"name\":\"x\"}")?
+    std.test.assert_eq("entity", entity.name ?? "", "x")
+}
+
+test "details and credits decode and build the people" {
+    let details = std.json.decode<TmdbDetailsResponse>(
+        "{\"id\":1,\"vote_average\":0,\"runtime\":null,\"genres\":[{\"id\":18,\"name\":\"Drama\"}],\"created_by\":[{\"id\":7,\"name\":\"Maker\",\"profile_path\":\"/m.jpg\"}]}")?
+    let aggregate = std.json.decode<TmdbAggregateCreditsResponse>(
+        "{\"cast\":[{\"id\":2,\"name\":\"Actor\",\"roles\":[{\"character\":\"Hero\",\"episode_count\":3}]}],\"crew\":[{\"id\":3,\"name\":\"Pen\",\"jobs\":[{\"job\":\"Writer\"},{\"job\":\"Director\"}]}]}")?
+    let credits = aggregate.into_standard()
+    std.test.assert_eq("crew jobs", credits.crew.len(), 2)
+    let english: Map<i32, str> = Map.new()
+    let series = build_people(details, .Some(credits.clone()), "tv", "en", english)
+    std.test.assert_eq("creator leads", std.text.join(series.director, ","), "Maker")
+    std.test.assert_eq("people", "${series.people[0].name},${series.people[1].name}", "Maker,Actor")
+    std.test.assert_eq("role", series.people[1].role ?? "", "Hero")
+    std.test.assert_eq("no writers", series.writer.len(), 0)
+    let film = build_people(details, .Some(credits), "movie", "en", english)
+    std.test.assert_eq("director", std.text.join(film.director, ","), "Pen")
+}
+
+test "a person's films are rated order, once each" {
+    let combined = std.json.decode<TmdbPersonCombinedCreditsResponse>(
+        "{\"cast\":[{\"id\":1,\"media_type\":\"movie\",\"title\":\"Low\",\"poster_path\":\"/a.jpg\",\"vote_average\":2,\"genre_ids\":[1]},{\"id\":2,\"media_type\":\"movie\",\"title\":\"High\",\"poster_path\":\"/b.jpg\",\"vote_average\":8.5},{\"id\":2,\"media_type\":\"movie\",\"title\":\"High\",\"poster_path\":\"/b.jpg\"},{\"id\":3,\"media_type\":\"tv\",\"name\":\"Show\",\"poster_path\":\"/c.jpg\"},{\"id\":4,\"media_type\":\"movie\",\"title\":\"No art\"}]}")?
+    let english: Map<i32, str> = Map.new()
+    let films = map_person_credits(combined.cast.view_of(), "movie", "en", english)
+    std.test.assert_eq("count", films.len(), 2)
+    std.test.assert_eq("order", "${films[0].name},${films[1].name}", "High,Low")
+}
+
+test "seasons, ratings and videos decode" {
+    let season = std.json.decode<TmdbSeasonDetailsResponse>(
+        "{\"poster_path\":\"/s.jpg\",\"episodes\":[{\"episode_number\":1,\"name\":\"Pilot\",\"runtime\":null},{\"name\":\"no number\"}]}")?
+    let episodes: Map<str, TmdbEpisodeEnrichment> = Map.new()
+    map_season(mut episodes, 2, season)
+    std.test.assert_eq("episodes", episodes.len(), 1)
+    std.test.assert_eq("has", episodes.contains(episode_map_key(2, 1)), true)
+
+    let tv = std.json.decode<TmdbTvContentRatingsResponse>(
+        "{\"results\":[{\"iso_3166_1\":\"DE\",\"rating\":\"16\"},{\"iso_3166_1\":\"US\",\"rating\":\"TV-MA\"}]}")?
+    std.test.assert_eq("tv", select_tv_age_rating(tv.results.view_of(), "en-US") ?? "", "TV-MA")
+
+    let films = std.json.decode<TmdbMovieReleaseDatesResponse>(
+        "{\"id\":1,\"results\":[{\"iso_3166_1\":\"US\",\"release_dates\":[{\"certification\":\"\",\"type\":3,\"note\":\"x\",\"release_date\":\"2026-01-01T00:00:00.000Z\"}]}]}")?
+    std.test.assert_eq("date", select_release_window(films.results.view_of(), "en").theatrical ?? "", "2026-01-01T00:00:00.000Z")
+
+    let videos = std.json.decode<TmdbVideosResponse>("{\"id\":1,\"results\":[{\"key\":\"k\",\"site\":\"YouTube\",\"type\":\"Teaser\",\"size\":1080}]}")?
+    std.test.assert_eq("video", videos.results[0].type_ ?? "", "Teaser")
+}
