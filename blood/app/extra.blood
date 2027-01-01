@@ -401,8 +401,8 @@ pub fn State.extra_update(mut s: State, move msg: ExtraMsg) {
 pub fn State.extra_steer(mut s: State, screen: str, page: str) {
     if screen == "settings" {
         update(mut s, Msg.Go(.Settings))
-        let list = page == "" || page == "account" || page == "general" || page == "about" || page == "advanced-list"
-        s.settings_tab = if page == "account" || page == "tracking" { 0u64 }
+        let list = page == "" || page == "account-list" || page == "general" || page == "about" || page == "advanced-list"
+        s.settings_tab = if page == "account" || page == "account-list" || page == "tracking" { 0u64 }
             else if page == "about" || page == "community" || page == "licenses" { 2u64 }
             else if page == "advanced-list" || page == "advanced" { 3u64 }
             else { 1u64 }
@@ -413,7 +413,8 @@ pub fn State.extra_steer(mut s: State, screen: str, page: str) {
     } else if screen == "downloads" {
         update(mut s, Msg.Go(.Downloads))
     } else if screen == "library" && !page.is_empty() {
-        s.x.library_tab = if page == "watched" { 1u64 } else { 2u64 }
+        if page == "sort" { s.x.picker = "Sort" }
+        else { s.x.library_tab = if page == "watched" { 1u64 } else { 2u64 } }
     } else if screen == "search" && page == "random" {
         s.random("")
     }

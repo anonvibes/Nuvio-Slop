@@ -28,7 +28,7 @@ pub fn day_number(date: str) -> i64 {
     era * 146097i64 + doe - 719468i64
 }
 
-/// "Today · Saturday 2 January".
+/// "Today · Saturday, January 2".
 pub fn day_label(date: str, today: str) -> str {
     let parts = date.split("-")
     if parts.len() < 3u64 { return date.clone() }
@@ -37,8 +37,8 @@ pub fn day_label(date: str, today: str) -> str {
     let months: Vec<str> = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
     let month = std.num.clamp(number(parts[1]) - 1i64, 0i64, 11i64).to_u64()
     let weekday = ((days + 4i64) % 7i64).to_u64()
-    let full = "${weekdays[weekday]} ${number(parts[2])} ${months[month]}"
-    if !today.starts_with(parts[0]) { full = "$full ${parts[0]}" }
+    let full = "${weekdays[weekday]}, ${months[month]} ${number(parts[2])}"
+    if !today.starts_with(parts[0]) { full = "$full, ${parts[0]}" }
     let offset = days - day_number(today)
     if offset == 0i64 { "Today · $full" }
     else if offset == 1i64 { "Tomorrow · $full" }
@@ -111,7 +111,7 @@ pub fn draw_calendar(mut v: ui.View<Msg>, s: State) {
         else { recent.insert(0u64, days[i].clone()) ?? () }
     }
     v.scroll("calendar", ui.Box { h: .Fill }) { mut v =>
-        v.col("page", ui.Box { gap: 22.0, pad: ui.Insets { left: PAGE_PAD, top: 120.0, right: PAGE_PAD, bottom: 40.0 } }) { mut v =>
+        v.col("page", ui.Box { gap: 22.0, pad: ui.Insets { left: 66.0, top: 120.0, right: PAGE_PAD, bottom: 40.0 } }) { mut v =>
             let title = type_style(mut v, 38.0, FACE_HEAVY, TEXT)
             v.text("t", "Calendar", title)
             if json_bool(calendar, "refreshing") && !json_bool(calendar, "loading") {

@@ -25,11 +25,15 @@ fn type_label(kind: str) -> str {
 }
 
 fn sort_label(sort: str) -> str {
-    if sort == "default" { "Default" }
+    if sort == "default" { "Tracker Order" }
     else if sort == "added_desc" { "Recently Added" }
-    else if sort == "added_asc" { "First Added" }
-    else if sort == "title_asc" { "Title (A-Z)" }
-    else if sort == "title_desc" { "Title (Z-A)" }
+    else if sort == "added_asc" { "Oldest Added" }
+    else if sort == "released_desc" { "Recently Released" }
+    else if sort == "released_asc" { "Oldest Released" }
+    else if sort == "watched_desc" { "Recently Watched" }
+    else if sort == "watched_asc" { "Oldest Watched" }
+    else if sort == "title_asc" { "Title A–Z" }
+    else if sort == "title_desc" { "Title Z–A" }
     else if sort == "recently_watched" { "Recently Watched" }
     else if sort == "oldest_watched" { "Oldest Watched" }
     else { sort.clone() }
@@ -141,7 +145,6 @@ pub fn library_rows(s: State) -> Vec<Row> {
         sort_pick(mut rows, s.topic("watched"), "watched.setSort")
     } else {
         let providers = jlist(s.topic("cloud"), "providers")
-        if providers.is_empty() { return rows }
         let wanted = s.draft("cloud:provider")
         let choices: Vec<Choice> = []
         choice(mut choices, "All providers", wanted.is_empty(), local("cloud:provider", ""))
@@ -372,12 +375,6 @@ fn cloud_tab(mut v: ui.View<Msg>, s: State, width: f32) {
         return
     }
     if json_bool(cloud, "loading") { waiting(mut v, "Refreshing cloud library…") }
-    if jlist(cloud, "providers").is_empty() {
-        if json_bool(cloud, "loaded") {
-            empty_state(mut v, ICON_LIBRARY, "No connected cloud services", "Connect a supported debrid provider in Settings to browse cloud files.")
-        }
-        return
-    }
     let wide = std.num.min(width - 2.0 * PAGE_PAD, 860.0)
     v.col("files", ui.Box { gap: 14.0, pad: ui.Insets.xy(PAGE_PAD, 4.0) }) { mut v =>
         let field = v.style(ui.Style {
@@ -387,5 +384,8 @@ fn cloud_tab(mut v: ui.View<Msg>, s: State, width: f32) {
         v.field("search", "Search cloud library", s.draft("cloud:q"), ui.FieldSpec { w: .Fixed { pt: wide }, h: .Fixed { pt: 44.0 }, style: field },
             { move text => Msg.Extra(ExtraMsg.Draft { key: "cloud:q", text }) })
         draw_rows(mut v, s, cloud_list(s), wide)
+    }
+    if jlist(cloud, "providers").is_empty() && json_bool(cloud, "loaded") {
+        empty_state(mut v, ICON_LIBRARY, "No connected cloud services", "Connect a supported debrid provider in Settings to browse cloud files.")
     }
 }

@@ -48,9 +48,9 @@ test "several fields make one request and a password keeps its spaces" {
 
 test "calendar days are named from the plain date" {
     assert day_number("1970-01-01") == 0i64
-    assert day_label("2027-01-02", "2027-01-02") == "Today · Saturday 2 January"
-    assert day_label("2027-01-03", "2027-01-02") == "Tomorrow · Sunday 3 January"
-    assert day_label("2026-12-25", "2027-01-02") == "Friday 25 December 2026"
+    assert day_label("2027-01-02", "2027-01-02") == "Today · Saturday, January 2"
+    assert day_label("2027-01-03", "2027-01-02") == "Tomorrow · Sunday, January 3"
+    assert day_label("2026-12-25", "2027-01-02") == "Friday, December 25, 2026"
 }
 
 test "download sizes are cut to one decimal" {
@@ -58,4 +58,16 @@ test "download sizes are cut to one decimal" {
     assert byte_text(1073741824i64) == "1 GB"
     assert byte_text(1288490188i64) == "1.1 GB"
     assert per_hour(6000i64) == "2.7 GB"
+}
+
+test "a show's episodes come back complete and in order" {
+    let items: Vec<std.json.Value> = []
+    let episodes: Vec<str> = ["3", "1", "2"]
+    for e in episodes {
+        items.push(std.json.Value.parse("{\"parentMetaId\":\"s\",\"seasonNumber\":1,\"episodeNumber\":$e}") catch { std.json.Bad { .. } => null_value() })
+    }
+    let out = show_episodes(items, "s")
+    assert out.len() == 3u64
+    assert jint(out[0], "episodeNumber", 0i64) == 1i64
+    assert jint(out[2], "episodeNumber", 0i64) == 3i64
 }

@@ -277,6 +277,7 @@ pub fn draw_choices(mut v: ui.View<Msg>, title: str, choices: Vec<Choice>) {
     let tall = v.vp().h
     v.col("shade", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
         v.on_click(Msg.Extra(ExtraMsg.Close))
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Flow(FlowMsg.Escape))
         let card = v.style(ui.Style { bg: .Some(rgb(0x1E1E20u32)), radius: 22.0, border: .Some(rgb(LINE)), border_w: 1.0 })
         v.col("card", ui.Box { w: .Fixed { pt: 460.0 }, gap: 8.0, pad: ui.Insets.all(18.0), style: card }) { mut v =>
             v.on_click(Msg.Nothing)

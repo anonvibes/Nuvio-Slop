@@ -70,7 +70,7 @@ fn title_of(item: std.json.Value) -> str {
 }
 
 fn code_of(item: std.json.Value) -> str {
-    "S${jint(item, "seasonNumber", 0i64)}:E${jint(item, "episodeNumber", 0i64)}"
+    "S${jint(item, "seasonNumber", 0i64)} E${jint(item, "episodeNumber", 0i64)}"
 }
 
 fn status_of(item: std.json.Value) -> str {
@@ -95,7 +95,7 @@ fn status_of(item: std.json.Value) -> str {
         if json_bool(item, "watched") { "$text • Watched" } else { text }
     } else {
         let failure = json_str(item, "error")
-        if failure.is_empty() { "Download failed" } else { failure }
+        if failure.is_empty() { "Failed" } else { failure }
     }
 }
 
@@ -207,7 +207,11 @@ fn downloads_body(mut v: ui.View<Msg>, s: State, items: Vec<std.json.Value>, wid
     if !show.is_empty() {
         let episodes = show_episodes(items, show)
         if episodes.is_empty() { empty_state(mut v, "\u{E896}", "No downloads yet", ""); return }
-        v.text("summary", "${count_of(episodes.len(), "episode")} • ${total_of(episodes)}", muted)
+        let seen = 0u64
+        for item in episodes { if json_bool(item, "watched") { seen += 1u64 } }
+        let summary = "${count_of(episodes.len(), "episode")} • ${total_of(episodes)}"
+        if seen > 0u64 { summary = "$summary • $seen watched" }
+        v.text("summary", summary, muted)
         let at = 0u64
         let group = 0u64
         while at < episodes.len() {
@@ -227,7 +231,7 @@ fn downloads_body(mut v: ui.View<Msg>, s: State, items: Vec<std.json.Value>, wid
         return
     }
     if items.is_empty() {
-        empty_state(mut v, "\u{E896}", "No downloads yet", "Download a movie or episode from its stream list to watch it offline.")
+        empty_state(mut v, "\u{E896}", "No downloads yet", "Long-press a stream and choose Download file to watch it offline.")
         return
     }
     let titles: Set<str> = Set.new()
@@ -334,13 +338,14 @@ fn draw_delete(mut v: ui.View<Msg>, s: State, id: str) {
     let shade = v.style(ui.Style { bg: .Some(rgba(0x000000u32, 0.75)), overlay: true })
     v.col("shade", ui.Box { h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
         v.on_click(Msg.Extra(ExtraMsg.Close))
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Flow(FlowMsg.Escape))
         let card = v.style(ui.Style { bg: .Some(rgb(0x1E1E20u32)), radius: 22.0, border: .Some(rgb(LINE)), border_w: 1.0 })
         v.col("card", ui.Box { w: .Fixed { pt: 440.0 }, gap: 14.0, pad: ui.Insets.all(22.0), style: card }) { mut v =>
             v.on_click(Msg.Nothing)
             let head = type_style(mut v, 20.0, FACE_HEAVY, TEXT)
             v.text("title", shorten("Delete ${title_of(found)}?", 38u64), head)
             let size = on_disk(found)
-            let words = if size > 0i64 { "This removes ${byte_text(size)} from this computer." } else { "This cannot be undone." }
+            let words = if size > 0i64 { "This frees ${byte_text(size)} on this device." } else { "This cannot be undone." }
             paragraph(mut v, "words", words, 52u64, 3u64, 14.0, SUBTLE)
             v.row("end", ui.Box { justify: .End, gap: 10.0 }) { mut v =>
                 small_button(mut v, "no", "No", 80.0, true, Msg.Extra(ExtraMsg.Close))

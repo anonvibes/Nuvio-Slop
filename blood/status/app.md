@@ -31,8 +31,10 @@ calendar, downloads and the download filter.
 
 ## Not checked: settings and the extra pages
 - Looked at as pictures only; no button, switch, list or text field on them was used in a real window.
-- Seen empty only: Watched, Cloud, Calendar and Downloads (so their rows were never drawn), and the delete question.
-- Several settings sub-pages were never pictured, and long pages were seen only down to 800 px.
+- Every settings page, Calendar, Downloads and Watched were pictured next to React with practice data. Long pages were
+  seen only down to 800 px. Cloud was seen only with no service connected. The show view, the delete question, the
+  vertical library grid and Escape in these pop-ups were never seen or pressed.
+- Watched posters have no tick. Media servers and Supporters show their forms and Load buttons at once, unlike React.
 
 ## Differs from the React screens
 - Profiles: no background glow.
