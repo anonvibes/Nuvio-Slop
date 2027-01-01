@@ -15,6 +15,7 @@ pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     if nuvio.social.appearance_method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.social.data_saver_method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.home.search_history_method_options(method) is .Some(o) { return .Some(o) }
+    if nuvio.player_runtime.method_options(method) is .Some(o) { return .Some(o) }
     .None
 }
 
@@ -32,6 +33,7 @@ pub fn dispatch(app: App, call: nuvio.bridge.Call) -> str
     if nuvio.social.appearance_method_options(call.method).is_some() { return nuvio.social.appearance_handle(app, call)? }
     if nuvio.social.data_saver_method_options(call.method).is_some() { return nuvio.social.data_saver_handle(app, call)? }
     if nuvio.home.search_history_method_options(call.method).is_some() { return nuvio.home.search_history_handle(app, call)? }
+    if nuvio.player_runtime.method_options(call.method).is_some() { return nuvio.player_runtime.handle(app, call)? }
     fail nuvio.bridge.BridgeError.failed("Unknown method: ${call.method}")
 }
 
@@ -51,7 +53,7 @@ pub fn snapshot(app: App, topic: str) -> Option<str>
         "session" => .Some(nuvio.account.session_json(app)),
         "profiles" => .Some(nuvio.account.profiles_topic(app)),
         "authOptions" => .Some(nuvio.account.auth_options_json(app)),
-        "playback" => .Some("{\"playing\":false}"),
+        "playback" => .Some(nuvio.player_runtime.playback_snapshot()),
         "playbackSettings" => .Some(nuvio.player_settings.playback_settings_snapshot(app)),
         "settings" => .Some(nuvio.social.settings_topic(app)),
         "appearance" => .Some(nuvio.social.appearance_topic(app)),

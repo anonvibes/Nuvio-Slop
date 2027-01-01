@@ -1,0 +1,30 @@
+namespace nuvio.player_runtime
+
+// Small things the running parts share.
+
+pub fn copy_video(v: nuvio.content.MetaVideo) -> nuvio.content.MetaVideo {
+    nuvio.content.MetaVideo {
+        id: v.id.clone(), title: v.title.clone(), released: v.released.clone(), available: v.available,
+        thumbnail: v.thumbnail.clone(), season_poster: v.season_poster.clone(), season: v.season, episode: v.episode,
+        overview: v.overview.clone(), runtime: v.runtime, rating: v.rating, streams: v.streams.clone(),
+        imdb_id: v.imdb_id.clone(), imdb_season: v.imdb_season, imdb_episode: v.imdb_episode,
+    }
+}
+
+/// The player settings of the profile. "Device language" is read at startup (`set_device_languages`).
+pub fn player_settings_of(app: nuvio.App, profile_id: i32) -> nuvio.player_settings.PlayerSettingsUiState
+    needs { std.sys.Fs, std.sys.Clock } {
+    provide { std.sys.Env.Empty } {
+        app.player_settings.repository.snapshot(app.core.storage, profile_id)
+    }
+}
+
+/// "Reuse the last link": keeps what was started, so the title can resume on the same source.
+pub fn save_link_for_reuse(app: nuvio.App, settings: nuvio.player_settings.PlayerSettingsUiState, profile_id: i32,
+    stream: nuvio.streams.StreamItem, meta: nuvio.content.MetaDetails, video_id: str, season: Option<i32>,
+    episode: Option<i32>) needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(entry) = start_link_entry(stream, settings.stream_reuse_last_link_enabled, meta.language.clone(),
+        nuvio.core.now_millis()) else { return }
+    let key = nuvio.streams.stream_content_key(meta.type_, video_id, .Some(meta.id.clone()), season, episode)
+    nuvio.streams.save_stream_link(app.core, profile_id, key, entry)
+}

@@ -1,0 +1,401 @@
+namespace nuvio.player_runtime
+
+// What the bridge threads, the player thread (driver.blood) and the lookup threads (jobs.blood) share:
+// the status the screens see, the commands waiting for the player, the lookups waiting to run and their
+// answers, the streams the screens may ask to play, and the two stream panels.
+
+pub const PLAYBACK_TOPIC: str = "playback"
+
+/// A stream a screen was given an id for (Rust `desktop_bridge_runtime.stream`).
+pub struct StreamRecord {
+    pub id: str
+    pub stream: nuvio.streams.StreamItem
+    pub meta: Option<nuvio.content.MetaDetails> = .None
+    pub video_id: Option<str> = .None
+    /// The title the screen asked streams for, when its details were not there yet.
+    pub kind: str = ""
+    pub content_id: str = ""
+}
+
+pub struct StartPlan {
+    pub args: PlaybackArgs
+    pub videos: Vec<nuvio.content.MetaVideo> = []
+    pub stream_id: str = ""
+    pub embedded_window: Option<i64> = .None
+    pub embedded_fullscreen: bool = false
+}
+
+pub enum Command {
+    Start { ticket: u64, generation: u64, plan: StartPlan },
+    Stop { ticket: u64, shutdown: bool },
+    OpenUrl { ticket: u64, url: str },
+    RestoreFromPip,
+    Fullscreen { on: bool },
+}
+
+/// The answer to a command with a ticket.
+pub struct Reply {
+    pub ticket: u64
+    /// Empty when it worked.
+    pub code: str = ""
+    pub message: str = ""
+    /// "tauri-window" or "native-window" after a start.
+    pub host: str = ""
+}
+
+/// Which stream list a search fills.
+@derive(Copy, std.Eq)
+pub enum PanelKind { Sources, EpisodeStreams }
+
+pub enum Job {
+    StreamSearch { panel: PanelKind, serial: u64, kind: str, video_id: str },
+    SkipLookup { generation: u64, seq: u64, settings: nuvio.player_settings.PlayerSettingsUiState,
+        request: SkipLookupRequest },
+    AddonSubtitles { generation: u64, kind: str, video_id: str,
+        extras: Option<nuvio.player_settings.SubtitleRequestExtras>, source_url: str, headers: Vec<(str, str)>,
+        needs_hash: bool },
+    ParentalGuide { generation: u64, imdb_id: str },
+    /// Debrid (or nothing) before a switch can happen.
+    Resolve { generation: u64, ticket: u64, stream: nuvio.streams.StreamItem, season: Option<i32>,
+        episode: Option<i32>, force_refresh: bool },
+    PushProgress { profile_id: i32, entry: nuvio.watch.WatchProgressEntry },
+}
+
+pub enum JobResult {
+    SkipIntervals { generation: u64, seq: u64, intervals: Vec<nuvio.player_runtime.skip.SkipInterval> },
+    Subtitles { generation: u64, subtitles: Vec<nuvio.player_settings.AddonSubtitle> },
+    ParentalGuide { generation: u64, guide: Option<ParentalGuideResult> },
+    Resolved { generation: u64, ticket: u64, result: nuvio.debrid.DirectDebridPlayableResult },
+}
+
+struct Shared {
+    status: HostStatus = HostStatus {}
+    active: bool = false
+    in_pip: bool = false
+    commands: Vec<Command> = []
+    replies: Vec<Reply> = []
+    jobs: Vec<Job> = []
+    results: Vec<JobResult> = []
+    streams: Vec<StreamRecord> = []
+    sources: StreamPanel = StreamPanel {}
+    episode_streams: StreamPanel = StreamPanel {}
+    sources_serial: u64 = 0u64
+    episode_serial: u64 = 0u64
+    /// Grows whenever a panel changes.
+    panel_version: u64 = 0u64
+    next_id: u64 = 0u64
+    device_languages: Vec<str> = []
+}
+
+/// The area's state inside `nuvio.App`.
+pub struct Runtime {
+    priv shared: std.sync.Mutex<Shared>
+    pub debrid: nuvio.debrid.DirectDebridPlaybackResolver
+    pub subtitles: nuvio.player_settings.SubtitleRepository
+}
+
+pub fn Runtime.new() -> Runtime {
+    Runtime {
+        shared: std.sync.Mutex.new(Shared {}),
+        debrid: nuvio.debrid.DirectDebridPlaybackResolver.new(nuvio.debrid.DebridProviderApis {}),
+        subtitles: nuvio.player_settings.SubtitleRepository.new(),
+    }
+}
+
+pub fn Runtime.close(move r: Runtime) {
+    let Runtime { shared, debrid, subtitles } = move r
+    let _ = std.sync.Mutex.into_inner(move shared)
+    nuvio.debrid.DirectDebridPlaybackResolver.close(move debrid)
+    nuvio.player_settings.SubtitleRepository.close(move subtitles)
+}
+
+// ---- status -----------------------------------------------------------------------------------
+
+fn status_json(s: Shared) -> str { s.status.to_json(s.active, s.in_pip) }
+
+/// The `playback` event payload.
+pub fn Runtime.snapshot_json(r: Runtime) -> str {
+    r.shared.with { s => status_json(s) }
+}
+
+pub fn Runtime.state_name(r: Runtime) -> str { r.shared.with { s => s.status.state.clone() } }
+
+pub fn Runtime.phase_name(r: Runtime) -> str { r.shared.with { s => s.status.phase.clone() } }
+
+/// `publishState()`.
+pub fn Runtime.publish(r: Runtime, hub: nuvio.bridge.Hub) { hub.emit(PLAYBACK_TOPIC, r.snapshot_json()) }
+
+/// The snapshot with one more field, `value` being JSON.
+pub fn Runtime.publish_with(r: Runtime, hub: nuvio.bridge.Hub, key: str, value: str) {
+    let data = r.snapshot_json()
+    let body = data[0..data.len() - 1].clone()
+    hub.emit(PLAYBACK_TOPIC, "$body,${json_text(key)}:$value}")
+}
+
+pub fn Runtime.starting(r: Runtime, needs_debrid: bool) { r.shared.with { mut s => s.status.starting(needs_debrid) } }
+
+pub fn Runtime.set_status(r: Runtime, state: str, phase: str) {
+    r.shared.with { mut s => s.status.set(state, phase) }
+}
+
+pub fn Runtime.set_state(r: Runtime, state: str) { r.shared.with { mut s => s.status.state = state.clone() } }
+
+pub fn Runtime.set_phase(r: Runtime, phase: str) { r.shared.with { mut s => s.status.phase = phase.clone() } }
+
+pub fn Runtime.failed(r: Runtime, code: str) {
+    r.shared.with { mut s => s.status.failed(.Some(code.clone())) }
+}
+
+pub fn Runtime.cancelled(r: Runtime) { r.shared.with { mut s => s.status.cancelled() } }
+
+pub fn Runtime.set_active(r: Runtime, active: bool) {
+    r.shared.with { mut s =>
+        s.active = active
+        if !active { s.in_pip = false }
+    }
+}
+
+pub fn Runtime.is_active(r: Runtime) -> bool { r.shared.with { s => s.active } }
+
+pub fn Runtime.set_in_pip(r: Runtime, in_pip: bool) { r.shared.with { mut s => s.in_pip = in_pip } }
+
+pub fn Runtime.set_device_languages(r: Runtime, languages: [str]) {
+    let copy = languages.to_vec()
+    r.shared.with { mut s => s.device_languages = copy.clone() }
+}
+
+pub fn Runtime.device_languages(r: Runtime) -> Vec<str> { r.shared.with { s => s.device_languages.clone() } }
+
+// ---- commands ---------------------------------------------------------------------------------
+
+/// A number no other command, search or stream has.
+pub fn Runtime.next_id(r: Runtime) -> u64 {
+    r.shared.with { mut s =>
+        s.next_id += 1u64
+        s.next_id
+    }
+}
+
+pub fn Runtime.send(r: Runtime, move command: Command) {
+    let carried: Vec<Command> = []
+    carried.push(move command)
+    r.shared.with { mut s =>
+        let last: Option<Command> = try carried.pop()
+        if last is .Some(c) { s.commands.push(c) }
+    }
+}
+
+/// The waiting commands, oldest first.
+pub fn Runtime.take_commands(r: Runtime) -> Vec<Command> {
+    r.shared.with { mut s => std.mem.replace(mut s.commands, []) }
+}
+
+pub fn Runtime.reply(r: Runtime, move reply: Reply) {
+    let carried: Vec<Reply> = []
+    carried.push(move reply)
+    r.shared.with { mut s =>
+        let last: Option<Reply> = try carried.pop()
+        if last is .Some(done) { s.replies.push(done) }
+        // Nobody waits for an answer that old.
+        while s.replies.len() > 16 {
+            let _ = try s.replies.remove(0u64)
+        }
+    }
+}
+
+pub fn Runtime.take_reply(r: Runtime, ticket: u64) -> Option<Reply> {
+    r.shared.with { mut s =>
+        let found: Option<Reply> = .None
+        let kept: Vec<Reply> = []
+        let taken = std.mem.replace(mut s.replies, [])
+        for reply in move taken {
+            if reply.ticket == ticket { found = .Some(move reply) } else { kept.push(move reply) }
+        }
+        s.replies = move kept
+        move found
+    }
+}
+
+// ---- lookups ----------------------------------------------------------------------------------
+
+pub fn Runtime.queue(r: Runtime, move job: Job) {
+    let carried: Vec<Job> = []
+    carried.push(move job)
+    r.shared.with { mut s =>
+        let last: Option<Job> = try carried.pop()
+        if last is .Some(j) { s.jobs.push(j) }
+    }
+}
+
+pub fn Runtime.take_job(r: Runtime) -> Option<Job> {
+    r.shared.with { mut s =>
+        let first: Option<Job> = .None
+        if !s.jobs.is_empty() { first = try s.jobs.remove(0u64) }
+        move first
+    }
+}
+
+pub fn Runtime.answer(r: Runtime, move result: JobResult) {
+    let carried: Vec<JobResult> = []
+    carried.push(move result)
+    r.shared.with { mut s =>
+        let last: Option<JobResult> = try carried.pop()
+        if last is .Some(done) { s.results.push(done) }
+    }
+}
+
+pub fn Runtime.take_results(r: Runtime) -> Vec<JobResult> {
+    r.shared.with { mut s => std.mem.replace(mut s.results, []) }
+}
+
+// ---- streams the screens can play ---------------------------------------------------------------
+
+pub const STREAM_RECORD_LIMIT: u64 = 2000
+
+/// Keeps `stream` for `playback.start` and answers its id. Whoever lists streams for a screen calls this.
+pub fn Runtime.register_stream(r: Runtime, stream: nuvio.streams.StreamItem,
+    meta: Option<nuvio.content.MetaDetails>, video_id: Option<str>, kind: str, content_id: str) -> str {
+    let id = "stream-${r.next_id()}"
+    let record = StreamRecord { id: id.clone(), stream: stream.clone(), meta: copy_meta(meta),
+        video_id: video_id.clone(), kind: kind.clone(), content_id: content_id.clone() }
+    let carried: Vec<StreamRecord> = []
+    carried.push(move record)
+    r.shared.with { mut s =>
+        let last: Option<StreamRecord> = try carried.pop()
+        if last is .Some(done) { s.streams.push(done) }
+        if s.streams.len() > STREAM_RECORD_LIMIT {
+            let _ = try s.streams.remove(0u64)
+        }
+    }
+    id
+}
+
+pub fn copy_meta(meta: Option<nuvio.content.MetaDetails>) -> Option<nuvio.content.MetaDetails> {
+    let .Some(found) = meta else { return .None }
+    let copied: Option<nuvio.content.MetaDetails> =
+        try std.json.decode<nuvio.content.MetaDetails>(std.json.encode(found))
+    move copied
+}
+
+pub fn Runtime.stream(r: Runtime, id: str) -> Option<StreamRecord> {
+    r.shared.with { s =>
+        let found: Option<StreamRecord> = .None
+        for i in 0..s.streams.len() {
+            if s.streams[i].id == id {
+                found = .Some(StreamRecord { id: s.streams[i].id.clone(), stream: s.streams[i].stream.clone(),
+                    meta: copy_meta(s.streams[i].meta), video_id: s.streams[i].video_id.clone(),
+                    kind: s.streams[i].kind.clone(), content_id: s.streams[i].content_id.clone() })
+            }
+        }
+        move found
+    }
+}
+
+// ---- the stream panels -------------------------------------------------------------------------
+
+fn copy_panel_state(state: nuvio.streams.StreamsUiState) -> nuvio.streams.StreamsUiState {
+    let groups: Vec<nuvio.streams.AddonStreamGroup> = []
+    for i in 0..state.groups.len() {
+        groups.push(nuvio.streams.AddonStreamGroup {
+            addon_name: state.groups[i].addon_name.clone(), addon_id: state.groups[i].addon_id.clone(),
+            streams: state.groups[i].streams.clone(), is_loading: state.groups[i].is_loading,
+            error: state.groups[i].error.clone(),
+        })
+    }
+    nuvio.streams.StreamsUiState {
+        groups: move groups,
+        selected_filter: state.selected_filter.clone(),
+        is_any_loading: state.is_any_loading,
+        empty_state_reason: state.empty_state_reason,
+    }
+}
+
+pub fn Runtime.panel_state(r: Runtime, panel: PanelKind) -> nuvio.streams.StreamsUiState {
+    r.shared.with { s =>
+        match panel {
+            .Sources => copy_panel_state(s.sources.state),
+            .EpisodeStreams => copy_panel_state(s.episode_streams.state),
+        }
+    }
+}
+
+pub fn Runtime.panel_version(r: Runtime) -> u64 { r.shared.with { s => s.panel_version } }
+
+/// Starts a search for a panel unless what it holds already answers it.
+pub fn Runtime.load_streams(r: Runtime, panel: PanelKind, kind: str, video_id: str, season: Option<i32>,
+    episode: Option<i32>, force_refresh: bool, title: str) {
+    let key = stream_panel_request_key(kind, video_id, season, episode, false, .Some(title.clone()), false)
+    let serial = r.next_id()
+    let search = r.shared.with { mut s =>
+        match panel {
+            .Sources => {
+                let begin = s.sources.begin(key, force_refresh)
+                if begin {
+                    s.sources.running = true
+                    s.sources.state.is_any_loading = true
+                    s.sources_serial = serial
+                    s.panel_version += 1u64
+                }
+                begin
+            },
+            .EpisodeStreams => {
+                let begin = s.episode_streams.begin(key, force_refresh)
+                if begin {
+                    s.episode_streams.running = true
+                    s.episode_streams.state.is_any_loading = true
+                    s.episode_serial = serial
+                    s.panel_version += 1u64
+                }
+                begin
+            },
+        }
+    }
+    if search {
+        r.queue(Job.StreamSearch { panel: panel, serial: serial, kind: kind.clone(), video_id: video_id.clone() })
+    }
+}
+
+/// A search's progress; dropped when the panel has moved on. False tells the search to stop.
+pub fn Runtime.update_panel(r: Runtime, panel: PanelKind, serial: u64,
+    change: (mut nuvio.streams.StreamsUiState) -> ()) -> bool {
+    r.shared.with { mut s =>
+        let current = match panel {
+            .Sources => s.sources.running && s.sources_serial == serial,
+            .EpisodeStreams => s.episode_streams.running && s.episode_serial == serial,
+        }
+        if current {
+            match panel {
+                .Sources => change(mut s.sources.state),
+                .EpisodeStreams => change(mut s.episode_streams.state),
+            }
+            s.panel_version += 1u64
+        }
+        current
+    }
+}
+
+pub fn Runtime.stop_search(r: Runtime, panel: PanelKind) {
+    r.shared.with { mut s =>
+        let stopped = match panel {
+            .Sources => s.sources.cancel_source(),
+            .EpisodeStreams => s.episode_streams.cancel_episode(),
+        }
+        if stopped { s.panel_version += 1u64 }
+    }
+}
+
+pub fn Runtime.clear_panel(r: Runtime, panel: PanelKind) {
+    r.shared.with { mut s =>
+        match panel {
+            .Sources => s.sources.clear(),
+            .EpisodeStreams => s.episode_streams.clear(),
+        }
+        s.panel_version += 1u64
+    }
+}
+
+/// When playback starts or ends.
+pub fn Runtime.pause_searches(r: Runtime) {
+    r.stop_search(.Sources)
+    r.stop_search(.EpisodeStreams)
+}

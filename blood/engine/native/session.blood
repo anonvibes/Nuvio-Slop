@@ -192,6 +192,8 @@ pub fn PlayerSession.host_window(s: PlayerSession) -> i64 { s.host }
 /// What is waiting for the player runtime: the player's reports, handled, in order.
 pub fn PlayerSession.pump(mut s: PlayerSession, hosts: FallbackHosts) -> Vec<PlayerEvent>
     needs { Calls, Callbacks, Kernel, std.Unsafe } {
+    // A guard here, not only in the callers: elsewhere the Windows calls below must not reach the linker.
+    if !(std.os.target() is .Windows) { return [] }
     let queue = s.queue
     let raw = drain_events(queue)
     for i in 0..raw.len() {

@@ -1,0 +1,131 @@
+namespace nuvio.player_runtime
+
+// `PlayerHost` over the real player (`nuvio.native.PlayerService`), and the thread that drives playback with
+// it. Only that thread touches the service, so its window messages are pumped where the window was made.
+// Both layers are put in place by `main` (a helper may not lay one that calls Windows), so the running
+// player is always moved into one slot, made once, which `nuvio.native.PlayerNative` reads.
+
+const THREAD_STEP_MS: i64 = 20
+
+/// The slot the running player is kept in, empty at first.
+pub fn new_player_slot() -> u64 {
+    let held: Vec<nuvio.native.Desktop> = []
+    std.hot.box_new_shared(nuvio.native.DesktopSlot { held: held })
+}
+
+pub layer PlayerHost.Native(move initial: nuvio.native.PlayerService, player: u64): PlayerHost
+    needs { nuvio.native.Kernel, nuvio.native.Calls, nuvio.native.Callbacks, nuvio.native.Win32, nuvio.native.Threads,
+        nuvio.native.HostEntry, std.Unsafe, std.sys.Fs, std.sys.Clock } {
+    let cell: std.sync.Mutex<nuvio.native.PlayerService> = std.sync.Mutex.new(move initial)
+    defer close_service(move cell)
+    fn attach(title: str, request: nuvio.native.AttachRequest, storage: nuvio.core.Storage) -> Option<str> {
+        // Elsewhere the window calls do not link; the guard keeps them out of the program.
+        if !(std.os.target() is .Windows) { return .Some("Playback needs Windows.") }
+        cell.with { mut service =>
+            match service.attach(title, request, storage) {
+                .Ok(made) => {
+                    if nuvio.native.take_desktop(made) is .Some(d) { nuvio.native.put_desktop(player, move d) }
+                    service.slot = player
+                    .None
+                },
+                .Err(error) => .Some(error.message()),
+            }
+        }
+    }
+    fn replace_source(request: nuvio.native.AttachRequest) {
+        if !(std.os.target() is .Windows) { return }
+        cell.with { mut service =>
+            if nuvio.native.take_desktop(player) is .Some(d) {
+                d.session.replace_source(request, service.hosts)
+                nuvio.native.put_desktop(player, move d)
+            }
+        }
+    }
+    fn release() {
+        if !(std.os.target() is .Windows) { return }
+        cell.with { mut service => service.release() }
+    }
+    fn pump(storage: nuvio.core.Storage) -> Vec<nuvio.native.PlayerEvent> {
+        if !(std.os.target() is .Windows) { return [] }
+        cell.with { mut service => service.pump(storage) }
+    }
+    fn snapshot() -> nuvio.native.PlaybackSnapshot {
+        cell.with { mut service =>
+            let out = nuvio.native.PlaybackSnapshot {}
+            if nuvio.native.take_desktop(player) is .Some(d) {
+                out = d.session.snapshot(service.hosts)
+                nuvio.native.put_desktop(player, move d)
+            }
+            out
+        }
+    }
+    fn chapters() -> Vec<PlayerChapter> {
+        let out: Vec<PlayerChapter> = []
+        if nuvio.native.take_desktop(player) is .Some(d) {
+            let found = d.session.chapters()
+            for i in 0..found.len() {
+                out.push(PlayerChapter { start_ms: found[i].start_ms, title: found[i].title.clone() })
+            }
+            nuvio.native.put_desktop(player, move d)
+        }
+        out
+    }
+    fn resize_mode() -> nuvio.native.ResizeMode { cell.with { mut service => service.resize_mode() } }
+    fn set_resize_mode(mode: nuvio.native.ResizeMode) { cell.with { mut service => service.set_resize_mode(mode) } }
+    fn begin_embedded_host(window: Option<i64>, fullscreen: bool) {
+        cell.with { mut service => service.begin_embedded_host(window, fullscreen) }
+    }
+    fn clear_embedded_host() { cell.with { mut service => service.clear_embedded_host() } }
+    fn update_embedded_fullscreen(fullscreen: bool) {
+        cell.with { mut service => service.update_embedded_fullscreen(fullscreen) }
+    }
+    fn is_fullscreen() -> bool { cell.with { mut service => service.is_fullscreen() } }
+    fn toggle_picture_in_picture(title: str) {
+        if nuvio.native.take_desktop(player) is .Some(d) {
+            if d.session.is_picture_in_picture_active() {
+                d.session.close_picture_in_picture()
+            } else {
+                // The player refits the window to the video's shape on its next snapshot.
+                let _ = d.session.enter_picture_in_picture(title, 1.7777778f32)
+            }
+            nuvio.native.put_desktop(player, move d)
+        }
+    }
+    fn close_picture_in_picture() {
+        if nuvio.native.take_desktop(player) is .Some(d) {
+            d.session.close_picture_in_picture()
+            nuvio.native.put_desktop(player, move d)
+        }
+    }
+    fn set_display_sleep_inhibited(inhibited: bool) {
+        cell.with { mut service => let _ = service.set_display_sleep_inhibited(inhibited) }
+    }
+    fn set_volume_fade(fraction: f32) {
+        if nuvio.native.take_desktop(player) is .Some(d) {
+            d.session.set_volume_fade(fraction)
+            nuvio.native.put_desktop(player, move d)
+        }
+    }
+    /// Opening the user's browser needs a Windows call the native area does not have yet.
+    fn open_url(url: str) -> bool { false }
+}
+
+fn close_service(move cell: std.sync.Mutex<nuvio.native.PlayerService>) {
+    nuvio.native.PlayerService.close(std.sync.Mutex.into_inner(move cell))
+}
+
+/// The player thread: runs until the app shuts down, then stops what plays.
+pub fn drive(app: nuvio.App)
+    needs { PlayerHost, Player, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let driver = Driver.new()
+    loop {
+        if app.bridge.shutdown_requested() {
+            driver.stop(app)
+            break
+        }
+        let now = nuvio.core.now_millis()
+        driver.run_commands(app, now)
+        driver.tick(app, now)
+        try { std.tasks.sleep(std.time.millis(THREAD_STEP_MS))? } catch { std.tasks.Cancelled { .. } => break }
+    }
+}

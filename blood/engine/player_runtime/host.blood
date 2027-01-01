@@ -1,0 +1,31 @@
+namespace nuvio.player_runtime
+
+// The player as the running parts use it: the `crate::native` calls of session.rs and session_host.rs.
+// `native_host.blood` gives it over `nuvio.native.PlayerService`; tests give a recording fake.
+
+pub service PlayerHost {
+    /// Starts a player for the source, replacing any running one. Some is why it did not start.
+    fn attach(title: str, request: nuvio.native.AttachRequest, storage: nuvio.core.Storage) -> Option<str>;
+    /// Points the running player at another source.
+    fn replace_source(request: nuvio.native.AttachRequest);
+    fn release();
+    /// What the window and the player reported since the last call.
+    fn pump(storage: nuvio.core.Storage) -> Vec<nuvio.native.PlayerEvent>;
+    fn snapshot() -> nuvio.native.PlaybackSnapshot;
+    fn chapters() -> Vec<PlayerChapter>;
+    fn resize_mode() -> nuvio.native.ResizeMode;
+    fn set_resize_mode(mode: nuvio.native.ResizeMode);
+    /// The shell's window for the next playback, and whether it is fullscreen.
+    fn begin_embedded_host(window: Option<i64>, fullscreen: bool);
+    fn clear_embedded_host();
+    fn update_embedded_fullscreen(fullscreen: bool);
+    fn is_fullscreen() -> bool;
+    fn toggle_picture_in_picture(title: str);
+    fn close_picture_in_picture();
+    fn set_display_sleep_inhibited(inhibited: bool);
+    /// A fraction of the remembered volume, for the sleep timer's fade.
+    fn set_volume_fade(fraction: f32);
+    /// Opens a web page in the user's browser.
+    fn open_url(url: str) -> bool;
+}
+

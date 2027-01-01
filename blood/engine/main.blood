@@ -39,7 +39,9 @@ fn announce(port: u16, token: str) -> bool needs { std.sys.Stdio } {
 
 fn run(token: str, move app: App) -> u8
     needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client, std.tasks.Tasks,
-        nuvio.core.Windows } {
+        nuvio.core.Windows, std.Unsafe,
+        nuvio.native.Kernel, nuvio.native.Calls, nuvio.native.Callbacks, nuvio.native.Win32, nuvio.native.Threads,
+        nuvio.native.HostEntry, nuvio.player_runtime.PlayerHost, nuvio.player_runtime.Player } {
     let status: u8 = 0u8
     App.initialize(app)
     try {
@@ -60,6 +62,14 @@ fn run(token: str, move app: App) -> u8
 fn print_check(report: nuvio.native.CheckReport) -> u8 needs { std.sys.Stdio } {
     for i in 0..report.lines.len() { std.sys.Stdio.eprintln(report.lines[i]) }
     if report.failures == 0 { 0u8 } else { 1u8 }
+}
+
+/// The `player` folder shipped beside the program (the controls page and its fonts).
+fn player_folder() -> str needs { nuvio.native.Kernel } {
+    match nuvio.native.program_directory() {
+        .Some(directory) => "$directory\\player",
+        .None => "player",
+    }
 }
 
 pub fn main() -> u8
@@ -90,8 +100,21 @@ pub fn main() -> u8
     match move opened {
         .Err(error) => start_failed(error.message),
         .Ok(core) => {
+            let cache: str = core.storage.cache.clone()
+            let folder: str = provide { std.Unsafe, nuvio.native.Kernel } { player_folder() }
+            let player_slot = nuvio.player_runtime.new_player_slot()
             provide {
                 nuvio.core.Windows,
+                std.Unsafe,
+                nuvio.native.Kernel,
+                nuvio.native.Calls,
+                nuvio.native.Callbacks,
+                nuvio.native.Win32,
+                nuvio.native.Threads,
+                nuvio.native.HostEntry,
+                nuvio.player_runtime.PlayerHost.Native(nuvio.native.PlayerService.new(.None, folder, cache),
+                    player_slot),
+                nuvio.native.PlayerNative(player_slot),
                 crypto.awslc.Sys,
                 crypto.awslc.Live,
                 tls.awslc.Sys,
@@ -107,7 +130,9 @@ pub fn main() -> u8
                     nuvio.core.Core.close(move ready)
                     start_failed("could not set the web view folder")
                 } else {
-                    run(token, App.new(move ready))
+                    let app = App.new(move ready)
+                    app.player.set_device_languages(nuvio.player_settings.device_preferred_language_codes())
+                    run(token, move app)
                 }
             }
         },

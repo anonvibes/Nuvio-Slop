@@ -1,0 +1,151 @@
+namespace nuvio.player_runtime
+
+// `on_player_event` and `handlePlayerControlsEvent` of session.rs: what the window, the player and the
+// controls page report.
+
+pub fn Session.on_event(mut s: Session, app: nuvio.App, event: nuvio.native.PlayerEvent, now_ms: i64) -> SessionExit
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    match event {
+        // The thread answers these while a start waits.
+        .Presented | .PresentationFailed | .Attached | .RetryingWithOtherUserAgent => {},
+        .CursorActivity => s.show_controls(true),
+        .ScrubChange { position_ms } => {
+            s.state.scrub_to(position_ms)
+            s.push_controls()
+        },
+        .ScrubFinish { position_ms } => {
+            s.skip.note_manual_seek(s.state.snapshot.position_ms, position_ms)
+            s.state.finish_scrub(position_ms)
+            s.seek_and_sync(position_ms, now_ms)
+            s.push_controls()
+        },
+        .SetPlaybackSpeed { speed } => Player.set_playback_speed(speed),
+        .Error { message } => {
+            app.bridge.log("PlayerRuntime", "playback error reported by the native player")
+            s.on_playback_error(app, message, now_ms)
+            s.push_controls()
+        },
+        .HostCloseRequested => return .Back,
+        .PictureInPictureChanged => {
+            app.player.set_in_pip(Player.is_picture_in_picture_active())
+            app.player.publish(app.bridge)
+            s.push_controls()
+        },
+        .ToggleFullscreen | .ControlsReady => {
+            // A new page has nothing yet.
+            if event is .ControlsReady { s.controls.last_sent_key = .None }
+            s.push_controls()
+        },
+        .VolumeChanged { level: _, remember: _ } => s.push_controls(),
+        .Control { kind, value } => return s.on_control(app, kind, value, now_ms),
+    }
+    .Stay
+}
+
+fn Session.show_controls(mut s: Session, visible: bool) needs { Player, PlayerHost } {
+    s.state.controls_visible = visible
+    s.push_controls()
+}
+
+fn Session.on_control(mut s: Session, app: nuvio.App, kind: str, value: f64, now_ms: i64) -> SessionExit
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    if s.handle_track_control(app, kind, value) { return .Stay }
+    if s.still.handle_control(kind, false) is .Some(effects) { return s.run_still(app, effects, now_ms) }
+    if s.handle_next_control(app, kind, now_ms) { return .Stay }
+    if s.sleep.handle_control(mut s.controls, kind, value, s.sleep_context(now_ms)) is .Some(effects) {
+        s.run_sleep(app, effects)
+        s.push_controls()
+        return .Stay
+    }
+    match kind {
+        "cursorActivity" | "keepChromeVisible" => s.show_controls(true),
+        "hideChrome" => s.show_controls(false),
+        "setPlaybackState" | "setPlaybackStateQuiet" => {
+            s.set_playing(value >= 0.5)
+            if kind == "setPlaybackState" { s.state.controls_visible = true }
+            s.push_controls()
+        },
+        "selectChapter" => {
+            if chapter_start_ms(s.controls, value.to_i64().to_i32()) is .Some(start) {
+                s.skip.note_manual_seek(s.state.snapshot.position_ms, start)
+                s.seek_and_sync(start, now_ms)
+                s.show_controls(true)
+            }
+        },
+        "skipInterval" => {
+            if s.skip.requested_target(s.state.snapshot.duration_ms) is .Some(target) {
+                s.skip.note_manual_seek(s.state.snapshot.position_ms, target)
+                s.skip.dismiss(mut s.controls, s.state.snapshot.duration_ms)
+                s.seek_and_sync(target, now_ms)
+                s.push_controls()
+            }
+        },
+        "parentalGuideComplete" => {
+            s.controls.set_bool("showParentalGuide", false)
+            s.push_controls()
+        },
+        _ => {
+            if s.info.handle_intro_control(mut s.controls, kind, value) {
+                s.push_controls()
+                return .Stay
+            }
+            if s.handle_panel_control(app, kind, value, now_ms) { return .Stay }
+            return s.on_action(app, kind, now_ms)
+        },
+    }
+    .Stay
+}
+
+fn Session.handle_track_control(mut s: Session, app: nuvio.App, kind: str, value: f64) -> bool
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    let context = s.track_context(app)
+    let visible: Vec<nuvio.player_settings.AddonSubtitle> = []
+    provide { std.sys.Env.Empty } {
+        visible = visible_addon_subtitles(context.addons, s.settings, s.tracks.selected_addon_id.clone())
+    }
+    let .Some(outcome) = s.tracks.handle_control(kind, value, context, visible, mut s.controls) else { return false }
+    let storage = nuvio.player_settings.PlayerTrackPreferenceStorage { profile_id: s.args.profile_id }
+    if outcome.preference is .Some(preference) { storage.save(app.core.storage, s.args.parent_meta_id, preference) }
+    if outcome.delay_ms is .Some(delay) { storage.save_subtitle_delay_ms(app.core.storage, s.active.video_id, delay) }
+    if outcome.selection_changed {
+        s.tracks.apply_style(mut s.controls, s.track_context(app), false)
+        s.publish_tracks(app)
+    }
+    s.push_controls()
+    true
+}
+
+/// `handlePlayerControlsAction`
+fn Session.on_action(mut s: Session, app: nuvio.App, kind: str, now_ms: i64) -> SessionExit
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    let .Some(action) = nuvio.native.PlayerControlsAction.from_event(kind) else { return .Stay }
+    if control_seek_offset(action) is .Some(offset) {
+        let (offset_ms, reveal) = offset
+        let seek = s.skip.relative_seek_request(offset_ms, s.state.snapshot.position_ms,
+            s.state.snapshot.duration_ms, now_ms)
+        s.skip.record_relative_seek(seek, now_ms)
+        Player.seek_by(offset_ms)
+        if reveal { s.state.controls_visible = true }
+        s.schedule_progress_sync(now_ms)
+        s.push_controls()
+        return .Stay
+    }
+    match action {
+        .Back => return .Back,
+        .Resize => {
+            s.settings.resize_mode = next_resize_mode(s.settings.resize_mode)
+            provide { std.sys.Env.Empty } {
+                let _ = app.player_settings.repository.set_resize_mode(app.core.storage, s.args.profile_id,
+                    s.settings.resize_mode)
+            }
+            s.sync_resize_mode()
+            let label = resize_mode_label(s.settings.resize_mode)
+            s.controls.set_text("resizeModeLabel", label)
+            s.controls.notify(label)
+            s.push_controls()
+        },
+        .PictureInPicture => PlayerHost.toggle_picture_in_picture(s.args.title),
+        _ => {},
+    }
+    .Stay
+}

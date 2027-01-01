@@ -1,0 +1,441 @@
+namespace nuvio.player_runtime
+
+// The running half of session.rs for one source: starting it, the snapshot poll and its timers, saving the
+// progress, and releasing. Player events are in session_input.blood; the panels, switching and fallback in
+// session_moves.blood.
+
+const TRACK_TICK_MS: i64 = 300
+const CHAPTER_RETRY_MS: i64 = 1000
+
+pub fn app_language_of(app: nuvio.App) -> str needs { std.sys.Fs } {
+    nuvio.account.app_language_code(app.core.storage.get_string(nuvio.account.THEME_STORE, "selected_app_language"))
+}
+
+pub fn Session.attach_request(s: Session, app: nuvio.App) -> (nuvio.native.AttachRequest, Option<StartupHold>)
+    needs { std.sys.Fs } {
+    let persisted = s.preference(app)
+    let title = TitleLanguage { language: s.args.content_language.clone(),
+        launch_language: s.args.content_language.clone() }
+    build_attach_request(s.settings, s.active, persisted, title, app.player.device_languages(), .None,
+        s.state.should_play)
+}
+
+fn Session.storage(s: Session) -> nuvio.player_settings.PlayerTrackPreferenceStorage {
+    nuvio.player_settings.PlayerTrackPreferenceStorage { profile_id: s.args.profile_id }
+}
+
+pub fn Session.preference(s: Session, app: nuvio.App) -> Option<nuvio.player_settings.PersistedPlayerTrackPreference>
+    needs { std.sys.Fs } {
+    s.storage().load(app.core.storage, s.args.parent_meta_id)
+}
+
+pub fn Session.sync_resize_mode(s: Session) needs { PlayerHost } {
+    PlayerHost.set_resize_mode(native_resize_mode(s.settings.resize_mode))
+}
+
+/// What never changes while the session lives.
+pub fn Session.enter(mut s: Session, app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    s.controls.set_bool("holdToSpeedEnabled", s.settings.hold_to_speed_enabled)
+    s.controls.set("holdToSpeedValue", float_field("holdToSpeedValue", .Some(s.settings.hold_to_speed_value)))
+    s.controls.set_text("resizeModeLabel", resize_mode_label(s.settings.resize_mode))
+    s.sleep.note_episode(mut s.controls, s.active.video_id)
+}
+
+/// A source was handed to the player: everything that belongs to one source starts over.
+pub fn Session.start_source(mut s: Session, app: nuvio.App, now_ms: i64)
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    s.needs_source_start = false
+    s.generation = app.player.next_id()
+    s.source_started_ms = now_ms
+    s.loaded_at_ms = .None
+    s.first_frame = false
+    s.next_poll_ms = now_ms
+    s.seek_sync_ms = .None
+    s.countdown_tick_ms = .None
+    s.tracks.reset()
+    s.scan = TrackScan {}
+    s.skip.reset(mut s.controls, s.active.video_id, s.active.season, s.active.episode)
+    s.next.reset(s.active.video_id, s.active.season, s.active.episode)
+    s.info.reset_for_source(mut s.controls)
+    s.sleep.note_episode(mut s.controls, s.active.video_id)
+    app.player.subtitles.clear()
+    if s.active.binge_group is .Some(group) {
+        nuvio.streams.save_binge_group(app.core, s.args.profile_id, s.args.parent_meta_id, group,
+            s.active.filename.clone(), s.active.info_hash.clone())
+    }
+    let art: str = s.args.background.clone() ?? s.args.poster.clone() ?? ""
+    let logo: str = s.args.logo.clone() ?? ""
+    publish_metadata(mut s.controls, s.args, s.active, s.settings.pause_overlay_enabled, art, logo)
+    let delay: i32 = s.storage().load_subtitle_delay_ms(app.core.storage, s.active.video_id) ?? 0i32
+    s.controls.set_int("subtitleDelayMs", delay.to_i64())
+    Player.set_subtitle_delay_ms(delay)
+    s.chapter_attempts = 0u32
+    s.chapters_due_ms = .Some(now_ms)
+    s.startup_deadline_ms = if s.settings.stream_auto_play_fallback_active() {
+        .Some(now_ms + s.settings.stream_auto_play_fallback_startup_timeout_seconds.to_i64() * 1000i64)
+    } else {
+        .None
+    }
+    s.refresh_next_info()
+    s.refresh_panels(app)
+    s.queue_lookups(app)
+    s.tracks.apply_style(mut s.controls, s.track_context(app), true)
+    s.push_controls()
+}
+
+fn Session.meta(s: Session, app: nuvio.App) -> Option<nuvio.content.MetaDetails> {
+    app.content.details.peek(s.args.parent_meta_type, s.args.parent_meta_id)
+}
+
+fn Session.queue_lookups(mut s: Session, app: nuvio.App) {
+    let meta_imdb: Option<str> = .None
+    if s.meta(app) is .Some(meta) { meta_imdb = extract_parental_guide_imdb_id(meta.id) }
+    if s.skip.start_lookup(s.settings.skip_intro_enabled) is .Some(seq) {
+        app.player.queue(Job.SkipLookup { generation: s.generation, seq: seq, settings: s.settings.clone(),
+            request: SkipLookupRequest {
+                is_movie: !s.args.is_series(),
+                parent_meta_id: s.args.parent_meta_id.clone(),
+                video_id: s.active.video_id.clone(),
+                season: s.active.season,
+                episode: s.active.episode,
+                meta_imdb_id: meta_imdb.clone(),
+            } })
+    }
+    if !nuvio.content.is_blank(s.active.video_id) {
+        app.player.queue(Job.AddonSubtitles {
+            generation: s.generation,
+            kind: s.args.playing_content_type(),
+            video_id: s.active.video_id.clone(),
+            extras: s.active.subtitle_extras.clone(),
+            source_url: s.active.url.clone(),
+            headers: s.active.headers.clone(),
+            needs_hash: addon_subtitle_needs_hash(s.active),
+        })
+    }
+    if s.settings.show_parental_guide {
+        let imdb: Option<str> = extract_parental_guide_imdb_id(s.args.parent_meta_id)
+        if imdb.is_none() { imdb = extract_parental_guide_imdb_id(s.active.video_id) }
+        if imdb is .Some(id) { app.player.queue(Job.ParentalGuide { generation: s.generation, imdb_id: id.clone() }) }
+    }
+}
+
+/// The episode after the one playing, for the card and the episodes panel.
+pub fn Session.refresh_next_info(mut s: Session) needs { std.sys.Clock } {
+    if !s.args.is_series() {
+        s.next.set_info(.None)
+        return
+    }
+    let found: Option<EpisodeCard> = .None
+    if nuvio.player_runtime.skip.resolve_next_episode(s.videos, s.active.season, s.active.episode) is .Some(video) {
+        found = episode_card(video)
+    }
+    s.next.set_info(move found)
+}
+
+pub fn Session.track_context(s: Session, app: nuvio.App) -> TrackContext needs { std.sys.Fs } {
+    let title = TitleLanguage { language: s.args.content_language.clone(),
+        launch_language: s.args.content_language.clone() }
+    let fetched = app.player.subtitles.addon_subtitles()
+    TrackContext {
+        settings: s.settings.clone(),
+        audio_targets: preferred_audio_targets(s.settings, title, app.player.device_languages()),
+        device_languages: app.player.device_languages(),
+        addons: addon_subtitles_merged(s.active, fetched),
+        addons_loading: app.player.subtitles.is_loading(),
+        addon_fetch_key: if nuvio.content.is_blank(s.active.video_id) { .None } else { .Some(s.active.video_id.clone()) },
+        preference: s.preference(app),
+        item_id: subtitle_preference_item_id(playback_session(s.args, s.active)),
+        local_download: s.active.url.starts_with("file:"),
+        is_loading: s.state.snapshot.is_loading,
+    }
+}
+
+// ---- controls -----------------------------------------------------------------------------------
+
+/// Sends the controls to the page when something in them changed.
+pub fn Session.push_controls(mut s: Session) needs { Player, PlayerHost } {
+    let status: Option<str> = player_loading_status_message(s.settings.show_player_loading_status, s.state.snapshot)
+    let opening: str = ""
+    if s.state.snapshot.is_loading {
+        if status is .Some(text) { opening = text.clone() }
+    }
+    let env = ControlsEnvironment {
+        volume: Player.volume(),
+        is_fullscreen: PlayerHost.is_fullscreen(),
+        is_in_pip: Player.is_picture_in_picture_active(),
+        seek_previews: false,
+        show_loading_overlay: s.settings.show_loading_overlay,
+        opening_message: move opening,
+    }
+    if controls_payload(mut s.controls, s.state, env) is .Some(payload) { Player.update_controls(payload) }
+}
+
+// ---- progress -----------------------------------------------------------------------------------
+
+/// `flushWatchProgress` without the tracking services: saves where this video stands.
+pub fn Session.flush_progress(mut s: Session, app: nuvio.App, action: nuvio.tracking.TrackingScrobbleAction)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let ended = s.state.snapshot.is_ended
+    s.persist_progress(app, ended, true)
+}
+
+fn Session.persist_progress(mut s: Session, app: nuvio.App, ended: bool, sync_remote: bool)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let snapshot = s.state.snapshot
+    if !s.state.initial_load_completed || snapshot.duration_ms <= 0i64 { return }
+    // A short error video must not replace the title's resume point.
+    if nuvio.watch.is_short_placeholder_duration(snapshot.duration_ms) { return }
+    let session = playback_session(s.args, s.active)
+    let candidate = nuvio.watch.ProgressCandidate {
+        profile_id: session.profile_id,
+        position_ms: snapshot.position_ms,
+        duration_ms: snapshot.duration_ms,
+        is_ended: ended,
+        entry: nuvio.watch.WatchProgressEntry {
+            content_type: session.content_type.clone(),
+            parent_meta_id: session.parent_meta_id.clone(),
+            parent_meta_type: session.parent_meta_type.clone(),
+            video_id: session.video_id.clone(),
+            title: session.title.clone(),
+            logo: session.logo.clone(),
+            poster: session.poster.clone(),
+            background: session.background.clone(),
+            season_number: session.season_number,
+            episode_number: session.episode_number,
+            episode_title: session.episode_title.clone(),
+            episode_thumbnail: session.episode_thumbnail.clone(),
+            last_position_ms: 0i64,
+            duration_ms: 0i64,
+            last_updated_epoch_ms: 0i64,
+            provider_name: session.provider_name.clone(),
+            provider_addon_id: session.provider_addon_id.clone(),
+            last_stream_title: session.last_stream_title.clone(),
+            last_stream_subtitle: session.last_stream_subtitle.clone(),
+            pause_description: session.pause_description.clone(),
+            last_source_url: session.last_source_url.clone(),
+        },
+    }
+    let profile = nuvio.watch.active_profile_id(app)
+    let saved = app.watch.progress.record_playback(app.core, profile, candidate, sync_remote)
+    if saved is .Some(entry) {
+        if sync_remote { app.player.queue(Job.PushProgress { profile_id: session.profile_id, entry: entry.clone() }) }
+    }
+}
+
+// ---- the tick -----------------------------------------------------------------------------------
+
+fn due(at: Option<i64>, now_ms: i64) -> bool {
+    match at {
+        .Some(t) => now_ms >= t,
+        .None => false,
+    }
+}
+
+/// Lookup answers, then every timer that is due.
+pub fn Session.advance(mut s: Session, app: nuvio.App, now_ms: i64) -> SessionExit
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if s.needs_source_start { s.start_source(app, now_ms) }
+    if s.take_answers(app, now_ms) == .Back { return .Back }
+    if now_ms >= s.next_poll_ms {
+        s.next_poll_ms = now_ms + if s.first_frame { POLL_MS } else { FIRST_POLL_MS }
+        if s.poll(app, now_ms) == .Back { return .Back }
+    }
+    if now_ms >= s.track_tick_ms {
+        s.track_tick_ms = now_ms + TRACK_TICK_MS
+        s.tick_tracks(app, now_ms)
+    }
+    if due(s.chapters_due_ms, now_ms) && s.state.initial_load_completed { s.read_chapters(now_ms) }
+    if due(s.seek_sync_ms, now_ms) {
+        s.seek_sync_ms = .None
+        s.persist_progress(app, false, true)
+    }
+    if due(s.startup_deadline_ms, now_ms) {
+        s.startup_deadline_ms = .None
+        if !s.state.initial_load_completed && s.state.error_message.is_none() { s.on_startup_timeout(app, now_ms) }
+    }
+    if due(s.still_tick_ms, now_ms) {
+        s.still_tick_ms = .Some(now_ms + STILL_WATCHING_COUNTDOWN_TICK_MS.to_i64())
+        let effects = s.still.tick()
+        if s.run_still(app, effects, now_ms) == .Back { return .Back }
+    }
+    s.tick_moves(app, now_ms)
+    let version = app.player.panel_version()
+    if version != s.panel_version {
+        s.panel_version = version
+        s.refresh_panels(app)
+        s.push_controls()
+    }
+    .Stay
+}
+
+fn Session.take_answers(mut s: Session, app: nuvio.App, now_ms: i64) -> SessionExit
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    let answers = app.player.take_results()
+    for answer in move answers {
+        match move answer {
+            .SkipIntervals { generation, seq, intervals } => {
+                if generation == s.generation { let _ = s.skip.finish_lookup(seq, intervals) }
+            },
+            .Subtitles { generation, subtitles: _ } => {
+                // The repository already holds the list; the next track scan reads it.
+                if generation == s.generation { s.track_tick_ms = now_ms }
+            },
+            .ParentalGuide { generation, guide } => {
+                if generation == s.generation {
+                    if guide is .Some(found) { s.info.warnings = build_parental_warnings(found, parental_guide_labels()) }
+                }
+            },
+            .Resolved { generation, ticket, result } => {
+                if generation == s.generation { s.resolved(app, ticket, result, now_ms) }
+            },
+        }
+    }
+    .Stay
+}
+
+/// `updatePlaybackSnapshot` and what hangs on it.
+fn Session.poll(mut s: Session, app: nuvio.App, now_ms: i64) -> SessionExit
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    let reported = PlayerHost.snapshot()
+    let changed = s.state.take_snapshot(snapshot_copy(reported))
+    if s.check_error_clip(app, now_ms) {
+        s.push_controls()
+        return .Stay
+    }
+    s.state.mark_load_and_end(reported)
+    if s.state.initial_load_completed {
+        s.first_frame = true
+        if s.loaded_at_ms.is_none() {
+            s.loaded_at_ms = .Some(now_ms)
+            app.player.set_status("playing", "playing")
+            app.player.publish(app.bridge)
+        }
+    }
+    if s.state.apply_initial_seek(s.active, false) is .Some(target) { Player.seek_to(target) }
+    if changed {
+        let effects = s.state.on_signals_changed()
+        if effects.ended {
+            s.seek_sync_ms = .None
+            s.persist_progress(app, true, true)
+        } else if effects.flush_pause {
+            s.seek_sync_ms = .None
+            s.persist_progress(app, false, true)
+        } else if effects.persist_tick && s.state.progress_persist_due(now_ms) {
+            s.persist_progress(app, false, true)
+        }
+        s.update_display_sleep()
+        let still = s.still.on_playback_changed(s.state.snapshot.is_playing)
+        if s.run_still(app, still, now_ms) == .Back { return .Back }
+    } else if s.state.snapshot.is_playing && s.state.progress_persist_due(now_ms) {
+        s.persist_progress(app, false, true)
+    }
+    let sleep = s.sleep.tick(mut s.controls, s.sleep_context(now_ms))
+    s.run_sleep(app, sleep)
+    s.tick_skip(app, now_ms)
+    s.tick_next(app, now_ms)
+    s.info.show_guide_when_playing(mut s.controls, s.state.snapshot.is_playing, s.settings.show_parental_guide)
+    s.push_controls()
+    .Stay
+}
+
+fn Session.update_display_sleep(mut s: Session) needs { PlayerHost } {
+    let snapshot = s.state.snapshot
+    let awake = nuvio.player_runtime.keeps_display_awake(s.state.error_message.is_some(), snapshot.is_playing,
+        s.state.should_play, snapshot.is_loading)
+    if awake != s.display_awake {
+        s.display_awake = awake
+        PlayerHost.set_display_sleep_inhibited(awake)
+    }
+}
+
+pub fn Session.sleep_context(s: Session, now_ms: i64) -> SleepContext {
+    SleepContext {
+        now_epoch_ms: now_ms,
+        position_ms: s.state.snapshot.position_ms,
+        duration_ms: s.state.snapshot.duration_ms,
+        is_playing: s.state.snapshot.is_playing,
+        is_ended: s.state.snapshot.is_ended,
+        should_play: s.state.should_play,
+        next_episode_is_automatic: s.next.automatic,
+    }
+}
+
+pub fn Session.run_sleep(mut s: Session, app: nuvio.App, effects: [SleepEffect])
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    for i in 0..effects.len() {
+        match effects[i] {
+            .SetVolumeFade(fraction) => PlayerHost.set_volume_fade(fraction),
+            .Pause => s.set_playing(false),
+            .SaveProgress => s.persist_progress(app, false, true),
+            .CancelNextEpisodeAutoPlay => s.cancel_next(),
+            .PublishToParty => {},
+            .PushControls => s.push_controls(),
+        }
+    }
+}
+
+/// `applyNativePlaybackState`
+pub fn Session.set_playing(mut s: Session, play: bool) needs { Player } {
+    s.state.set_playing_intent(play)
+    if play { Player.play() } else { Player.pause() }
+}
+
+fn Session.tick_skip(mut s: Session, app: nuvio.App, now_ms: i64) needs { Player, std.sys.Fs, std.sys.Clock } {
+    let snapshot = s.state.snapshot
+    let tick = SkipTick {
+        position_ms: snapshot.position_ms,
+        duration_ms: snapshot.duration_ms,
+        is_playing: snapshot.is_playing,
+        is_loading: snapshot.is_loading,
+        scrubbing: s.state.is_scrubbing_timeline,
+        may_auto_skip: s.state.initial_seek_applied && s.state.initial_load_completed,
+        initial_position_ms: s.active.initial_position_ms,
+        initial_progress_fraction: s.active.initial_progress_fraction,
+        is_movie: !s.args.is_series(),
+    }
+    if s.skip.tick(mut s.controls, s.settings, tick) is .Some(seek) {
+        s.seek_and_sync(seek.target_ms, now_ms)
+        if seek.message is .Some(message) { s.controls.notify(message) }
+    }
+}
+
+/// A seek whose progress is saved once the presses stop.
+pub fn Session.seek_and_sync(mut s: Session, target_ms: i64, now_ms: i64) needs { Player } {
+    Player.seek_to(target_ms)
+    s.schedule_progress_sync(now_ms)
+}
+
+pub fn Session.schedule_progress_sync(mut s: Session, now_ms: i64) {
+    s.seek_sync_ms = .Some(now_ms + PLAYER_SEEK_PROGRESS_SYNC_DEBOUNCE_MS.to_i64())
+}
+
+fn Session.tick_tracks(mut s: Session, app: nuvio.App, now_ms: i64) needs { Player, std.sys.Fs } {
+    let context = s.track_context(app)
+    let duration = s.state.snapshot.duration_ms
+    let done = s.scan.tick(mut s.tracks, mut s.controls, context, now_ms, duration, false, false)
+    if done.refresh_panel { s.publish_tracks(app) }
+    if s.state.startup_hold is .Some(hold) {
+        let loaded_for: Option<i64> = match s.loaded_at_ms {
+            .Some(t) => .Some(now_ms - t),
+            .None => .None,
+        }
+        if s.tracks.startup_hold_over(hold, loaded_for, now_ms - s.source_started_ms) {
+            s.state.startup_hold = .None
+            if s.state.should_play { Player.play() }
+        }
+    }
+}
+
+fn Session.read_chapters(mut s: Session, now_ms: i64) needs { Player, PlayerHost } {
+    let chapters = normalize_chapters(PlayerHost.chapters())
+    s.chapter_attempts += 1u32
+    if chapters_ready(chapters.len(), s.chapter_attempts) {
+        s.chapters_due_ms = .None
+    } else {
+        s.chapters_due_ms = .Some(now_ms + CHAPTER_RETRY_MS)
+        return
+    }
+    s.skip.set_chapters(chapters)
+    publish_chapters(mut s.controls, chapters, s.settings.android_exo_chapters_enabled, s.settings.chapter_title_enabled)
+    s.push_controls()
+}

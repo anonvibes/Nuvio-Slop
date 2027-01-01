@@ -1,0 +1,262 @@
+namespace nuvio.player_runtime
+
+// The running parts of session.rs and session_host.rs: one thread owns the player and the session of what
+// is playing. The bridge threads send it commands; `run_commands` does them, then `tick` moves the session
+// on: the player's events, the lookup answers, the snapshot poll and every timer (kept as the time it is
+// due, not as a task).
+
+const FIRST_POLL_MS: i64 = 100
+const POLL_MS: i64 = 250
+const STARTING_STEP_MS: i64 = 500
+
+/// One playback (PlaybackSession).
+pub struct Session {
+    pub args: PlaybackArgs
+    /// The series' videos the start knew.
+    pub videos: Vec<nuvio.content.MetaVideo> = []
+    pub active: ActiveSource
+    pub state: RuntimeState
+    pub controls: ControlFields
+    pub settings: nuvio.player_settings.PlayerSettingsUiState
+    /// Changes with every source; a lookup answer holding an old number is dropped.
+    pub generation: u64 = 0u64
+    /// The new source's work starts on the next tick, once `Player` reaches its player.
+    pub needs_source_start: bool = true
+    pub source_started_ms: i64 = 0i64
+    pub loaded_at_ms: Option<i64> = .None
+    pub next_poll_ms: i64 = 0i64
+    pub first_frame: bool = false
+    pub seek_sync_ms: Option<i64> = .None
+    pub restart_scrobble: bool = false
+    pub startup_deadline_ms: Option<i64> = .None
+    pub track_tick_ms: i64 = 0i64
+    pub panel_version: u64 = 0u64
+    pub still_tick_ms: Option<i64> = .None
+    pub countdown_tick_ms: Option<i64> = .None
+    pub chapters_due_ms: Option<i64> = .None
+    pub chapter_attempts: u32 = 0u32
+    pub display_awake: bool = false
+    pub tracks: TrackState = TrackState {}
+    pub scan: TrackScan = TrackScan {}
+    pub skip: SkipState = SkipState {}
+    pub sleep: SleepSession = SleepSession {}
+    pub still: StillWatchingState = StillWatchingState {}
+    pub next: NextEpisodeState = NextEpisodeState {}
+    pub fallback: FallbackState
+    pub info: InfoState = InfoState {}
+    pub episodes: EpisodesState = EpisodesState {}
+    pub search: Option<SourceSearch> = .None
+    pub episode_pick: Option<EpisodePick> = .None
+    pub pick: Option<PendingPick> = .None
+}
+
+/// A start still waiting for the controls page.
+struct Starting {
+    ticket: u64
+    generation: u64
+    deadline_ms: i64
+}
+
+/// The player thread's own state.
+pub struct Driver {
+    pub session: Option<Session> = .None
+    priv starting: Option<Starting> = .None
+}
+
+pub fn Driver.new() -> Driver { Driver {} }
+
+pub fn Driver.has_session(d: Driver) -> bool { d.session.is_some() }
+
+// ---- commands -------------------------------------------------------------------------------
+
+/// Starts, stops and what else the screens asked for. `now_ms` is the wall clock.
+pub fn Driver.run_commands(mut d: Driver, app: nuvio.App, now_ms: i64)
+    needs { PlayerHost, std.sys.Fs, std.sys.Clock } {
+    let waiting = app.player.take_commands()
+    for command in move waiting {
+        match move command {
+            .Start { ticket, generation, plan } => d.start(app, ticket, generation, plan, now_ms),
+            .Stop { ticket, shutdown } => {
+                d.stop(app)
+                app.player.reply(Reply { ticket: ticket })
+            },
+            .OpenUrl { ticket, url } => {
+                if PlayerHost.open_url(url) {
+                    app.player.set_state("external")
+                    app.player.publish(app.bridge)
+                    app.player.reply(Reply { ticket: ticket, host: "external" })
+                } else {
+                    app.player.failed("PLAYBACK_FAILED")
+                    app.player.publish(app.bridge)
+                    app.player.reply(Reply { ticket: ticket, code: "operation_failed",
+                        message: "The link could not be opened." })
+                }
+            },
+            .RestoreFromPip => PlayerHost.close_picture_in_picture(),
+            .Fullscreen { on } => PlayerHost.update_embedded_fullscreen(on),
+        }
+    }
+}
+
+fn Driver.start(mut d: Driver, app: nuvio.App, ticket: u64, generation: u64, move plan: StartPlan, now_ms: i64)
+    needs { PlayerHost, std.sys.Fs, std.sys.Clock } {
+    if generation != app.bridge.playback_generation() {
+        app.player.cancelled()
+        app.player.publish(app.bridge)
+        app.player.reply(Reply { ticket: ticket, code: "CANCELLED", message: START_CANCELLED })
+        return
+    }
+    d.stop(app)
+    let StartPlan { args, videos, stream_id: _, embedded_window, embedded_fullscreen } = move plan
+    let settings = player_settings_of(app, args.profile_id)
+    let embedded = embedded_window.is_some()
+    let active = ActiveSource.from_args(args)
+    let session = Session {
+        state: RuntimeState.new(args),
+        fallback: FallbackState.new(args),
+        controls: ControlFields.new(app_language_of(app)),
+        args: move args,
+        videos: move videos,
+        active: move active,
+        settings: move settings,
+    }
+    session.enter(app)
+    PlayerHost.begin_embedded_host(embedded_window, embedded && embedded_fullscreen)
+    let (request, hold) = session.attach_request(app)
+    session.state.startup_hold = hold
+    session.sync_resize_mode()
+    app.player.set_active(true)
+    app.player.pause_searches()
+    if PlayerHost.attach(session.args.title, request, app.core.storage) is .Some(error) {
+        app.bridge.log("PlayerRuntime", "the player did not attach: $error")
+        PlayerHost.clear_embedded_host()
+        app.player.set_active(false)
+        app.player.failed("PLAYBACK_FAILED")
+        app.player.publish(app.bridge)
+        app.player.reply(Reply { ticket: ticket, code: "operation_failed", message: error.clone() })
+        return
+    }
+    session.source_started_ms = now_ms
+    d.session = .Some(move session)
+    if embedded {
+        d.starting = .Some(Starting { ticket: ticket, generation: generation,
+            deadline_ms: now_ms + PRESENTATION_TIMEOUT_MS.to_i64() })
+    } else {
+        presented(app, ticket, "native-window")
+    }
+}
+
+fn presented(app: nuvio.App, ticket: u64, host: str) {
+    app.player.set_status("playing", "buffering")
+    app.player.publish(app.bridge)
+    app.player.reply(Reply { ticket: ticket, host: host.clone() })
+}
+
+/// A start that did not finish: the player is released and the caller told why.
+fn Driver.abandon_start(mut d: Driver, app: nuvio.App, ticket: u64, code: str, message: str)
+    needs { PlayerHost, std.sys.Fs, std.sys.Clock } {
+    d.starting = .None
+    if code == "CANCELLED" {
+        app.player.cancelled()
+    } else {
+        app.player.failed(code)
+    }
+    app.player.publish(app.bridge)
+    app.player.reply(Reply { ticket: ticket, code: code.clone(), message: message.clone() })
+    d.discard(app)
+}
+
+/// Releases the player without saving anything: the playback never happened.
+fn Driver.discard(mut d: Driver, app: nuvio.App) needs { PlayerHost, std.sys.Fs, std.sys.Clock } {
+    if std.mem.replace(mut d.session, .None) is .Some(_) {
+        PlayerHost.release()
+        PlayerHost.clear_embedded_host()
+        app.player.set_active(false)
+        app.player.pause_searches()
+    }
+}
+
+/// `playback.stop`, a newer start and app shutdown.
+pub fn Driver.stop(mut d: Driver, app: nuvio.App) needs { PlayerHost, std.sys.Fs, std.sys.Clock } {
+    if d.starting is .Some(s) {
+        let ticket = s.ticket
+        d.abandon_start(app, ticket, "CANCELLED", START_CANCELLED)
+    }
+    if d.session.is_none() { return }
+    app.player.set_status("stopping", "stopping")
+    d.request_back(app)
+}
+
+/// `requestBack`: save the progress, release the player, tell the screens.
+pub fn Driver.request_back(mut d: Driver, app: nuvio.App) needs { PlayerHost, std.sys.Fs, std.sys.Clock } {
+    let .Some(session) = std.mem.replace(mut d.session, .None) else { return }
+    let current = session
+    current.flush_progress(app, .Stop)
+    if current.display_awake { PlayerHost.set_display_sleep_inhibited(false) }
+    PlayerHost.release()
+    PlayerHost.clear_embedded_host()
+    app.player.clear_panel(.Sources)
+    app.player.clear_panel(.EpisodeStreams)
+    app.player.set_active(false)
+    app.player.set_status("stopped", "idle")
+    app.player.publish(app.bridge)
+}
+
+// ---- the tick -------------------------------------------------------------------------------
+
+/// Call often (every 20 to 50 ms) while a session lives.
+pub fn Driver.tick(mut d: Driver, app: nuvio.App, now_ms: i64)
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if d.session.is_none() {
+        d.starting = .None
+        let _ = app.player.take_results()
+        return
+    }
+    if d.starting is .Some(s) {
+        let (ticket, generation, deadline) = (s.ticket, s.generation, s.deadline_ms)
+        if generation != app.bridge.playback_generation() {
+            d.abandon_start(app, ticket, "CANCELLED", START_CANCELLED)
+            return
+        }
+        if now_ms >= deadline {
+            app.bridge.log("DesktopDiagnostics", "player_present_timeout")
+            d.abandon_start(app, ticket, "PLAYBACK_FAILED", PRESENTATION_TIMEOUT_ERROR)
+            return
+        }
+    }
+    if d.session is .Some(_) { d.tick_session(app, now_ms) }
+}
+
+/// What an event asks of the thread rather than of the session.
+@derive(Copy, std.Eq)
+pub enum SessionExit { Stay, Back }
+
+fn Driver.tick_session(mut d: Driver, app: nuvio.App, now_ms: i64)
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let events = PlayerHost.pump(app.core.storage)
+    if d.starting is .Some(s) {
+        let ticket = s.ticket
+        for i in 0..events.len() {
+            if events[i] is .PresentationFailed {
+                d.abandon_start(app, ticket, "PLAYBACK_FAILED", CONTROLS_INIT_ERROR)
+                return
+            }
+            if events[i] is .Presented && d.starting.is_some() {
+                d.starting = .None
+                presented(app, ticket, "tauri-window")
+            }
+        }
+    }
+    let .Some(found) = std.mem.replace(mut d.session, .None) else { return }
+    let session = found
+    let exit: SessionExit = .Stay
+    for i in 0..events.len() {
+        if session.on_event(app, events[i], now_ms) == .Back {
+            exit = .Back
+            break
+        }
+    }
+    if exit == .Stay { exit = session.advance(app, now_ms) }
+    d.session = .Some(move session)
+    if exit == .Back { d.request_back(app) }
+}

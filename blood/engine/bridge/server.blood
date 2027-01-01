@@ -534,7 +534,9 @@ pub fn listen() -> (std.os.Fd, u16) needs { std.sys.Net } fails { std.sys.IoErro
 /// Serves until "app.shutdown". `ready` runs once the server accepts calls.
 pub fn serve(app: nuvio.App, token: str, move listener: std.os.Fd)
     needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client, std.tasks.Tasks,
-        nuvio.core.Windows }
+        nuvio.core.Windows, std.Unsafe,
+        nuvio.native.Kernel, nuvio.native.Calls, nuvio.native.Callbacks, nuvio.native.Win32, nuvio.native.Threads,
+        nuvio.native.HostEntry, nuvio.player_runtime.PlayerHost, nuvio.player_runtime.Player }
     fails { std.sys.IoError } {
     defer std.sys.Net.close_quiet(move listener)
     let poll = std.sys.Poll.open()?
@@ -550,13 +552,15 @@ pub fn serve(app: nuvio.App, token: str, move listener: std.os.Fd)
         for i in 0..DOWNLOAD_WORKERS {
             workers.push_linear(fork { download_worker(app) })
         }
+        workers.push_linear(fork { nuvio.player_runtime.drive(app) })
+        workers.push_linear(fork { nuvio.player_runtime.work(app) })
         outcome = try {
             event_loop(app, q, token, listener, mut poll)?
             .None
         } catch {
             err => .Some(err)
         }
-        // Also after a failed loop, so the download threads end.
+        // Also after a failed loop, so the download and playback threads end.
         app.bridge.request_shutdown()
         std.sync.Channel.close(q.serial)
         std.sync.Channel.close(q.beside)

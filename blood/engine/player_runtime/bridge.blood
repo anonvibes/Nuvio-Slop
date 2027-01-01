@@ -1,0 +1,197 @@
+namespace nuvio.player_runtime
+
+// The `playback.*` methods and the "playback" snapshot (DesktopBridgeRuntime.kt dispatch, NativePlayback.kt).
+// The work that touches the player is done by the player thread (driver.blood); a handler prepares it,
+// sends the command and waits for the answer.
+
+/// How long a caller waits: attaching and the 20 s presentation limit, or the 15 s close limit.
+const START_WAIT_MS: u64 = 60000
+const STOP_WAIT_MS: u64 = 15000
+const WAIT_STEP_MS: u64 = 20
+
+pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        "playback.start" => .Some(nuvio.bridge.MethodOptions.serial()),
+        "playback.stop" => .Some(nuvio.bridge.MethodOptions.beside()),
+        "playback.restoreFromPip" => .Some(nuvio.bridge.MethodOptions.serial()),
+        "playback.hostFullscreenChanged" => .Some(nuvio.bridge.MethodOptions { epoch_optional: true }),
+        _ => .None,
+    }
+}
+
+/// What a newly connected screen is sent.
+pub fn playback_snapshot() -> str { "{\"playing\":false}" }
+
+pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
+    fails { nuvio.bridge.BridgeError } {
+    match call.method {
+        "playback.start" => start(app, call)?,
+        "playback.stop" => {
+            stop(app)?
+            "{}"
+        },
+        "playback.restoreFromPip" => {
+            app.player.send(Command.RestoreFromPip)
+            "{}"
+        },
+        "playback.hostFullscreenChanged" => {
+            app.player.send(Command.Fullscreen { on: call.bool_param("fullscreen")? })
+            "{}"
+        },
+        _ => {
+            fail nuvio.bridge.BridgeError.failed("Unknown method: ${call.method}")
+        },
+    }
+}
+
+fn wait_for(app: nuvio.App, ticket: u64, limit_ms: u64) -> Option<Reply> needs { std.tasks.Tasks } {
+    loop (waited: u64 = 0) {
+        if app.player.take_reply(ticket) is .Some(reply) { return .Some(reply) }
+        if waited >= limit_ms || app.bridge.shutdown_requested() { return .None }
+        try { std.tasks.sleep(std.time.millis(WAIT_STEP_MS.to_i64()))? } catch { std.tasks.Cancelled { .. } => return .None }
+        continue(waited + WAIT_STEP_MS)
+    }
+}
+
+/// `playback.stop`, and what app shutdown runs.
+pub fn stop(app: nuvio.App) needs { std.tasks.Tasks } fails { nuvio.bridge.BridgeError } {
+    let ticket = app.player.next_id()
+    app.player.send(Command.Stop { ticket: ticket, shutdown: false })
+    let .Some(reply) = wait_for(app, ticket, STOP_WAIT_MS)
+        else { fail nuvio.bridge.BridgeError.failed("Timed out waiting for $STOP_WAIT_MS ms") }
+    if !reply.code.is_empty() { fail nuvio.bridge.BridgeError.of(reply.code, reply.message) }
+    app.bridge.emit(PLAYBACK_TOPIC, "{\"playing\":false,\"active\":false,\"state\":\"stopped\"}")
+}
+
+/// What a start does after its checks.
+pub enum Launch {
+    /// A web page: the browser opens it.
+    External { url: str },
+    Player { plan: StartPlan },
+}
+
+fn start(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
+    fails { nuvio.bridge.BridgeError } {
+    let stream_id: str = call.str_param("streamId")?.clone()
+    let generation = app.bridge.playback_generation()
+    let launch = try { prepare_start(app, call)? } catch {
+        nuvio.bridge.BridgeError { code, message } => {
+            let failure = nuvio.bridge.BridgeError.of(code, message)
+            app.player.failed(failure.code)
+            app.player.publish(app.bridge)
+            fail failure
+        },
+    }
+    if generation != app.bridge.playback_generation() {
+        app.player.cancelled()
+        app.player.publish(app.bridge)
+        fail nuvio.bridge.BridgeError.of("CANCELLED", START_CANCELLED)
+    }
+    let ticket = app.player.next_id()
+    match move launch {
+        .External { url } => app.player.send(Command.OpenUrl { ticket: ticket, url: url }),
+        .Player { plan } => app.player.send(Command.Start { ticket: ticket, generation: generation, plan: plan }),
+    }
+    let .Some(reply) = wait_for(app, ticket, START_WAIT_MS)
+        else { fail nuvio.bridge.BridgeError.failed(PRESENTATION_TIMEOUT_ERROR) }
+    if !reply.code.is_empty() { fail nuvio.bridge.BridgeError.of(reply.code, reply.message) }
+    let host = json_text(reply.host)
+    let result = "{\"started\":true,\"host\":$host}"
+    app.bridge.emit(PLAYBACK_TOPIC,
+        "{\"playing\":true,\"active\":true,\"state\":\"playing\",\"streamId\":${json_text(stream_id)},\"host\":$host,\"result\":$result}")
+    result
+}
+
+/// Everything `playback.start` settles before the player is touched: the title, a web link, debrid and the
+/// launch arguments.
+pub fn prepare_start(app: nuvio.App, call: nuvio.bridge.Call) -> Launch
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks }
+    fails { nuvio.bridge.BridgeError } {
+    let stream_id: str = call.str_param("streamId")?.clone()
+    let .Some(record) = app.player.stream(stream_id)
+        else { fail nuvio.bridge.BridgeError.failed(STREAM_GONE) }
+    let start_from_beginning = call.opt_bool("startFromBeginning") ?? false
+    // Streams listed before the title's details arrived: look once more.
+    let meta = copy_meta(record.meta)
+    if meta.is_none() && !record.content_id.is_empty() {
+        meta = app.content.details.peek(record.kind, record.content_id)
+        if meta.is_none() { meta = app.content.details.fetch(app, record.kind, record.content_id, true) }
+        if call.epoch != app.bridge.epoch() { fail nuvio.bridge.BridgeError.of("CANCELLED", START_CANCELLED) }
+    }
+    let profile_id = nuvio.watch.active_profile_id(app)
+    let settings = player_settings_of(app, profile_id)
+    let debrid_settings = app.tracking.debrid.snapshot(app.core.storage, profile_id)
+    let needs_debrid = nuvio.debrid.should_resolve_to_playable_stream(debrid_settings, record.stream)
+    app.player.starting(needs_debrid)
+    app.player.publish(app.bridge)
+
+    let .Some(found_meta) = meta
+        else { fail nuvio.bridge.BridgeError.of("DETAILS_UNAVAILABLE", DETAILS_UNAVAILABLE_MESSAGE) }
+    // In-app YouTube playback needs the trailer resolver, which is not ported.
+    if record.stream.you_tube_id_to_resolve().is_some() {
+        fail nuvio.bridge.BridgeError.of("UNAVAILABLE", YOUTUBE_RESOLVE_ERROR)
+    }
+    if record.stream.should_open_externally() {
+        let .Some(url) = record.stream.external_open_url()
+            else { fail nuvio.bridge.BridgeError.failed("Required value was null.") }
+        if !is_web_url(url) { fail nuvio.bridge.BridgeError.failed(UNSUPPORTED_EXTERNAL_URL) }
+        return .External { url: url.clone() }
+    }
+
+    let video_id: str = record.video_id.clone() ?? found_meta.default_video_id.clone() ?? found_meta.id.clone()
+    let episode: Option<nuvio.content.MetaVideo> = .None
+    if record.video_id is .Some(wanted) {
+        for i in 0..found_meta.videos.len() {
+            if found_meta.videos[i].id == wanted { episode = .Some(copy_video(found_meta.videos[i])) }
+        }
+    }
+    let season: Option<i32> = .None
+    let number: Option<i32> = .None
+    if episode is .Some(e) {
+        season = e.season
+        number = e.episode
+    }
+
+    // Media servers have no player session in this port yet.
+    if record.stream.needs_server_preparation() {
+        fail nuvio.bridge.BridgeError.failed(nuvio.servers.server_playback_message(.None))
+    }
+    let playable = record.stream.clone()
+    if needs_debrid {
+        match app.player.debrid.resolve_to_playable_stream(debrid_settings, record.stream, season, number, false) {
+            .Success(resolved) => playable = resolved.clone(),
+            .MissingApiKey => { fail nuvio.bridge.BridgeError.failed(debrid_failure_message(.MissingApiKey)) },
+            .NotCached => { fail nuvio.bridge.BridgeError.failed(debrid_failure_message(.NotCached)) },
+            .Stale => { fail nuvio.bridge.BridgeError.failed(debrid_failure_message(.Stale)) },
+            .Error => { fail nuvio.bridge.BridgeError.failed(debrid_failure_message(.Other)) },
+        }
+    }
+    let .Some(url) = playable.playable_direct_url()
+        else { fail nuvio.bridge.BridgeError.of("UNAVAILABLE", NO_PLAYABLE_SOURCE) }
+    if app.player.phase_name() == "resolving" {
+        app.player.set_phase("preparing")
+        app.player.publish(app.bridge)
+    }
+
+    let content: str = found_meta.id.clone()
+    let progress = app.watch.progress.progress_for_video(video_id, .Some(content.clone()), season, number)
+    let resumable: Option<nuvio.watch.WatchProgressEntry> = .None
+    if progress is .Some(p) {
+        if p.is_resumable() { resumable = .Some(p.clone()) }
+    }
+    // A reused link keeps the time it was first saved; whether this one was reused is not known here.
+    save_link_for_reuse(app, settings, profile_id, playable, found_meta, video_id, season, number)
+    let videos: Vec<nuvio.content.MetaVideo> = []
+    for i in 0..found_meta.videos.len() { videos.push(copy_video(found_meta.videos[i])) }
+    let args = start_playback_args(profile_id, found_meta, playable, url, video_id, episode, resumable,
+        start_from_beginning, false, false)
+    .Player { plan: StartPlan {
+        args: move args,
+        videos: move videos,
+        stream_id: move stream_id,
+        embedded_window: call.opt_i64("tauriHostWindow"),
+        embedded_fullscreen: call.opt_bool("tauriHostFullscreen") ?? false,
+    } }
+}

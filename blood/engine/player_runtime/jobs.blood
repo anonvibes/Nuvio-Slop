@@ -1,0 +1,148 @@
+namespace nuvio.player_runtime
+
+// The lookups that wait on the network, run off the player thread: stream searches for the panels, skip
+// intervals, add-on subtitles, the parental guide, debrid links and sending saved progress.
+
+const IDLE_STEP_MS: i64 = 40
+
+/// What one job thread keeps between jobs.
+pub struct Worker {
+    pub skip: nuvio.player_runtime.skip.SkipIntroRepository = nuvio.player_runtime.skip.SkipIntroRepository {}
+    pub guides: ParentalGuideCache = ParentalGuideCache {}
+}
+
+/// A job thread: runs until the app shuts down.
+pub fn work(app: nuvio.App)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let worker = Worker {}
+    loop {
+        if app.bridge.shutdown_requested() { break }
+        if !worker.run_one(app) {
+            try { std.tasks.sleep(std.time.millis(IDLE_STEP_MS))? } catch { std.tasks.Cancelled { .. } => break }
+        }
+    }
+}
+
+/// Runs the oldest waiting job. False when there is none.
+pub fn Worker.run_one(mut w: Worker, app: nuvio.App) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let .Some(job) = app.player.take_job() else { return false }
+    match move job {
+        .StreamSearch { panel, serial, kind, video_id } => search_streams(app, panel, serial, kind, video_id),
+        .SkipLookup { generation, seq, settings, request } => {
+            if load_skip_intervals(mut w.skip, settings, request) is .Some(found) {
+                app.player.answer(JobResult.SkipIntervals { generation: generation, seq: seq, intervals: found.clone() })
+            }
+        },
+        .AddonSubtitles { generation, kind, video_id, extras, source_url, headers, needs_hash } => {
+            let addons = app.content.addons.ui_state().addons
+            if needs_hash {
+                app.player.subtitles.fetch_addon_subtitles_with_hash_computation(addons, kind, video_id, extras,
+                    source_url, headers, { _ => })
+            } else {
+                app.player.subtitles.fetch_addon_subtitles(addons, kind, video_id, extras)
+            }
+            app.player.answer(JobResult.Subtitles { generation: generation,
+                subtitles: app.player.subtitles.addon_subtitles() })
+        },
+        .ParentalGuide { generation, imdb_id } => {
+            let guide = w.guides.get_parental_guide(imdb_id)
+            app.player.answer(JobResult.ParentalGuide { generation: generation, guide: guide })
+        },
+        .Resolve { generation, ticket, stream, season, episode, force_refresh } => {
+            let settings = app.tracking.debrid.snapshot(app.core.storage, nuvio.watch.active_profile_id(app))
+            let result = app.player.debrid.resolve_to_playable_stream(settings, stream, season, episode, force_refresh)
+            app.player.answer(JobResult.Resolved { generation: generation, ticket: ticket, result: result })
+        },
+        .PushProgress { profile_id, entry } => {
+            let entries: Vec<nuvio.watch.WatchProgressEntry> = [move entry]
+            app.watch.progress.push_entries(app.core, app.bridge, profile_id, entries)
+        },
+    }
+    true
+}
+
+/// What one add-on answered.
+fn fetch_group(target: nuvio.streams.InstalledStreamAddonTarget, kind: str, video_id: str) -> nuvio.streams.AddonStreamGroup
+    needs { http.Client } {
+    let streams: Vec<nuvio.streams.StreamItem> = []
+    let error: Option<str> = .None
+    let url = nuvio.content.build_addon_resource_url(target.manifest_url, "stream", kind, video_id, .None)
+    let payload: Option<str> = try { .Some(nuvio.content.addon_get_text(url, false)?) } catch {
+        err => {
+            error = .Some(err.message())
+            .None
+        }
+    }
+    if payload is .Some(text) {
+        let parsed: Option<Vec<nuvio.streams.StreamItem>> =
+            try nuvio.streams.parse_streams(text, target.addon_name, target.addon_id, .None)
+        if parsed is .Some(found) {
+            streams = found.clone()
+        } else {
+            error = .Some("The add-on sent an unreadable answer.")
+        }
+    }
+    nuvio.streams.AddonStreamGroup { addon_name: target.addon_name.clone(), addon_id: target.addon_id.clone(),
+        streams: move streams, error: move error }
+}
+
+/// The port of `fetch_streams` the panels need: every stream add-on is asked at once and the panel fills
+/// as answers arrive.
+fn search_streams(app: nuvio.App, panel: PanelKind, serial: u64, kind: str, video_id: str)
+    needs { http.Client, std.tasks.Tasks } {
+    let embedded = app.content.details.find_embedded_streams(video_id)
+    if !embedded.is_empty() {
+        let group = nuvio.streams.AddonStreamGroup { addon_name: embedded[0].addon_name.clone(),
+            addon_id: embedded[0].addon_id.clone(), streams: embedded.clone() }
+        let _ = app.player.update_panel(panel, serial, { mut state =>
+            state.groups = [group.clone()]
+            state.is_any_loading = false
+        })
+        return
+    }
+    let addons = nuvio.content.enabled_addons(app.content.addons.ui_state().addons)
+    let targets = nuvio.streams.stream_addon_targets(addons, kind, video_id)
+    if targets.is_empty() {
+        let reason: nuvio.streams.StreamsEmptyStateReason =
+            if addons.is_empty() { .NoAddonsInstalled } else { .NoCompatibleAddons }
+        let _ = app.player.update_panel(panel, serial, { mut state =>
+            state.groups = []
+            state.is_any_loading = false
+            state.empty_state_reason = .Some(reason)
+        })
+        return
+    }
+    let started = app.player.update_panel(panel, serial, { mut state =>
+        let groups: Vec<nuvio.streams.AddonStreamGroup> = []
+        for i in 0..targets.len() {
+            groups.push(nuvio.streams.AddonStreamGroup { addon_name: targets[i].addon_name.clone(),
+                addon_id: targets[i].addon_id.clone(), streams: [], is_loading: true })
+        }
+        state.groups = move groups
+        state.is_any_loading = true
+    })
+    if !started { return }
+    scope {
+        let fetches: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        for i in 0..targets.len() {
+            fetches.push_linear(fork {
+                let group = fetch_group(targets[i], kind, video_id)
+                let _ = app.player.update_panel(panel, serial, { mut state =>
+                    for g in 0..state.groups.len() {
+                        if state.groups[g].addon_id == group.addon_id {
+                            state.groups[g].streams = group.streams.clone()
+                            state.groups[g].error = group.error.clone()
+                            state.groups[g].is_loading = false
+                        }
+                    }
+                })
+            })
+        }
+        fetches.drain_with { move t => std.tasks.Task.join_ok(move t) }
+    }
+    let _ = app.player.update_panel(panel, serial, { mut state =>
+        state.is_any_loading = false
+        state.empty_state_reason = nuvio.streams.to_empty_state_reason(state.groups, false)
+    })
+}

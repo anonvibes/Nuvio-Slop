@@ -1,0 +1,804 @@
+namespace nuvio.player_runtime
+
+// The running half of what moves playback to something else: the sources and episodes panels, switching in
+// place, the next episode, "still watching?", and the fallback when a source fails (session_sources.rs,
+// session_switch.rs, session_next_episode.rs, session_fallback.rs). Lookups run on the job thread; the waits
+// are due times checked by `tick_moves`.
+
+const SEARCH_STEP_MS: i64 = 200
+
+/// A search for a replacement of a source that failed.
+pub struct SourceSearch {
+    /// True: look for a fresh link of the same source. False: the next source.
+    pub refresh: bool
+    pub mode: nuvio.streams.StreamAutoPlayMode = .MANUAL
+    pub resume_playback: bool = false
+    pub failed_url: str
+    pub failed_addon_id: Option<str> = .None
+    pub failed_info_hash: Option<str> = .None
+    pub expected: ExpectedSource
+    /// Shown when nothing replaces the source.
+    pub message: str
+    pub next_ms: i64
+    pub polls: u32 = 0u32
+}
+
+/// The next (or picked) episode while its source is found and counted down.
+pub struct EpisodePick {
+    pub video: nuvio.content.MetaVideo
+    /// The user picked the episode.
+    pub explicit: bool
+    pub automatic: bool
+    /// What was playing when this started; anything else playing ends it.
+    pub key: str
+    pub started_ms: i64
+    pub next_ms: i64
+    pub chosen: Option<nuvio.streams.StreamItem> = .None
+    pub countdown: i32 = 0
+}
+
+pub enum PickKind {
+    /// A row of the sources panel.
+    Source,
+    Episode { video: nuvio.content.MetaVideo, automatic: bool },
+    /// The stream a fallback or link refresh found; `search` goes on when it does not resolve.
+    Replacement { search: SourceSearch },
+}
+
+/// A stream waiting for debrid before it can play.
+pub struct PendingPick {
+    pub ticket: u64
+    pub stream: nuvio.streams.StreamItem
+    pub kind: PickKind
+}
+
+fn copy_videos(videos: [nuvio.content.MetaVideo]) -> Vec<nuvio.content.MetaVideo> {
+    let out: Vec<nuvio.content.MetaVideo> = []
+    for i in 0..videos.len() { out.push(copy_video(videos[i])) }
+    out
+}
+
+fn names(items: [str]) -> Set<str> {
+    let out: Set<str> = []
+    for i in 0..items.len() { let _ = out.insert(items[i].clone()) }
+    out
+}
+
+fn Session.item_key(s: Session) -> str {
+    "${s.active.url}|${s.active.video_id}|${s.active.season ?? -1i32}|${s.active.episode ?? -1i32}"
+}
+
+fn Session.debrid_settings(s: Session, app: nuvio.App) -> nuvio.debrid.DebridSettings needs { std.sys.Fs, std.sys.Clock } {
+    app.tracking.debrid.snapshot(app.core.storage, s.args.profile_id)
+}
+
+/// How automatic selection reads the settings.
+fn Session.auto_play_request(s: Session, app: nuvio.App, mode: nuvio.streams.StreamAutoPlayMode)
+    -> nuvio.streams.StreamAutoPlayRequest needs { std.sys.Fs, std.sys.Clock } {
+    let installed: Set<str> = []
+    let addons = nuvio.content.enabled_addons(app.content.addons.ui_state().addons)
+    for i in 0..addons.len() { let _ = installed.insert(addons[i].display_title()) }
+    let debrid = s.debrid_settings(app)
+    nuvio.streams.StreamAutoPlayRequest {
+        mode: mode,
+        regex_pattern: s.settings.stream_auto_play_regex.clone(),
+        source: s.settings.stream_auto_play_source,
+        installed_addon_names: move installed,
+        selected_addons: names(s.settings.stream_auto_play_selected_addons),
+        selected_plugins: names(s.settings.stream_auto_play_selected_plugins),
+        debrid_enabled: debrid.can_resolve_playable_links(),
+        active_resolver_provider_id: debrid.active_resolver_provider_id(),
+        content_title: .Some(s.args.title.clone()),
+    }
+}
+
+fn Session.row_options(s: Session, app: nuvio.App) -> StreamRowOptions needs { std.sys.Fs, std.sys.Clock } {
+    StreamRowOptions { can_resolve_debrid: s.debrid_settings(app).can_resolve_playable_links() }
+}
+
+// ---- the panels ---------------------------------------------------------------------------------
+
+/// Rewrites the source rows and the episode rows from what the searches hold.
+pub fn Session.refresh_panels(mut s: Session, app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    let options = s.row_options(app)
+    let sources = app.player.panel_state(.Sources)
+    s.controls.set_array("sourceFilters", stream_filters(sources.groups))
+    s.controls.set_array("sourceItems", stream_items(sources.groups, s.active, options))
+    s.controls.set_bool("sourceIsLoading", sources.is_any_loading)
+    let episode = app.player.panel_state(.EpisodeStreams)
+    let filters = stream_filters(episode.groups)
+    let items = stream_items(episode.groups, s.active, s.row_options(app))
+    s.episodes.publish_streams(mut s.controls, episode.is_any_loading, filters, items)
+    if s.args.is_series() { s.publish_episode_rows(app) }
+    s.publish_next(app)
+}
+
+fn Session.publish_episode_rows(mut s: Session, app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    if s.episodes.videos.is_empty() { s.episodes.videos = copy_videos(s.videos) }
+    let watched: Set<str> = []
+    s.episodes.publish_panel(mut s.controls, s.args.parent_meta_id, s.active.season, s.active.episode, watched, false)
+}
+
+pub fn Session.publish_tracks(mut s: Session, app: nuvio.App) needs { std.sys.Fs } {
+    let context = s.track_context(app)
+    let visible: Vec<nuvio.player_settings.AddonSubtitle> = []
+    provide { std.sys.Env.Empty } {
+        visible = visible_addon_subtitles(context.addons, s.settings, s.tracks.selected_addon_id.clone())
+    }
+    publish_subtitle_panel(mut s.controls, s.tracks, context, visible, .None, .None)
+}
+
+fn Session.load_sources(mut s: Session, app: nuvio.App, force: bool) {
+    if nuvio.content.is_blank(s.active.video_id) { return }
+    app.player.load_streams(.Sources, s.args.playing_content_type(), s.active.video_id, s.active.season,
+        s.active.episode, force, s.args.title)
+}
+
+fn Session.load_episode_streams(mut s: Session, app: nuvio.App, video: nuvio.content.MetaVideo, force: bool) {
+    let video_id = episode_video_id(s.args.parent_meta_id, video)
+    app.player.load_streams(.EpisodeStreams, s.args.playing_content_type(), video_id, video.season,
+        video.episode, force, s.args.title)
+}
+
+fn Session.show_episode_streams(mut s: Session, app: nuvio.App, video: nuvio.content.MetaVideo) {
+    s.episodes.streams_for = .Some(EpisodeRef { id: video.id.clone(), title: video.title.clone(),
+        season: video.season, episode: video.episode })
+    s.load_episode_streams(app, video, false)
+    s.controls.bump_token("openEpisodeStreamsToken")
+}
+
+fn Session.close_episode_streams(mut s: Session, app: nuvio.App) {
+    s.episodes.streams_for = .None
+    app.player.clear_panel(.EpisodeStreams)
+}
+
+/// The episode of the open stream list.
+fn Session.listed_episode(s: Session) -> Option<nuvio.content.MetaVideo> {
+    let .Some(wanted) = s.episodes.streams_for else { return .None }
+    for i in 0..s.episodes.videos.len() {
+        if s.episodes.videos[i].id == wanted.id { return .Some(copy_video(s.episodes.videos[i])) }
+    }
+    .None
+}
+
+/// The panel events. False when `kind` is not one of them.
+pub fn Session.handle_panel_control(mut s: Session, app: nuvio.App, kind: str, value: f64, now_ms: i64) -> bool
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    match kind {
+        "sources" => s.load_sources(app, false),
+        "reloadSources" => s.load_sources(app, true),
+        "selectSource" => {
+            if value >= 0.0 {
+                let state = app.player.panel_state(.Sources)
+                let streams = flatten_streams(state.groups)
+                let index = value.to_u64()
+                if index < streams.len() {
+                    let stream = streams[index].clone()
+                    s.pick_stream(app, move stream, .Source, now_ms)
+                }
+            }
+        },
+        "episodes" => {
+            if s.args.is_series() {
+                s.refresh_panels(app)
+            }
+        },
+        _ => {
+            if s.episodes.handle_control(kind, value) is .Some(effects) {
+                for i in 0..effects.len() { s.run_episode_effect(app, effects[i], now_ms) }
+            } else {
+                return false
+            }
+        },
+    }
+    s.refresh_panels(app)
+    s.push_controls()
+    true
+}
+
+fn Session.run_episode_effect(mut s: Session, app: nuvio.App, effect: EpisodeEffect, now_ms: i64)
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    match effect {
+        .CancelNextEpisodeAutoPlay => s.cancel_next(),
+        .Select(index) => {
+            if index >= s.episodes.videos.len() { return }
+            let video = copy_video(s.episodes.videos[index])
+            if s.settings.stream_auto_play_mode != .MANUAL {
+                s.next.card_dismissed = true
+                s.close_episode_streams(app)
+                s.controls.bump_token("closeModalsToken")
+                s.begin_episode_pick(app, move video, true, false, now_ms)
+            } else {
+                s.show_episode_streams(app, video)
+            }
+        },
+        .OpenStreams(index) => {
+            if index >= s.episodes.videos.len() { return }
+            let video = copy_video(s.episodes.videos[index])
+            s.show_episode_streams(app, video)
+        },
+        .ReloadStreams => {
+            if s.listed_episode() is .Some(video) { s.load_episode_streams(app, video, true) }
+        },
+        .SwitchToStream(row) => {
+            let streams = flatten_streams(app.player.panel_state(.EpisodeStreams).groups)
+            if row >= streams.len() { return }
+            let stream = streams[row].clone()
+            if s.listed_episode() is .Some(video) {
+                s.pick_stream(app, move stream, .Episode { video: copy_video(video), automatic: false }, now_ms)
+            }
+        },
+        .ClearEpisodeStreams => app.player.clear_panel(.EpisodeStreams),
+        .RefreshEpisodeStreams => {},
+        .CloseModals => s.controls.bump_token("closeModalsToken"),
+        .PushControls => s.push_controls(),
+    }
+}
+
+// ---- switching ----------------------------------------------------------------------------------
+
+/// Resolves the stream when it needs debrid, then plays it.
+fn Session.pick_stream(mut s: Session, app: nuvio.App, move stream: nuvio.streams.StreamItem, move kind: PickKind,
+    now_ms: i64) needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    // An NZB link is not playable here; media servers and in-app YouTube are not ported.
+    if stream.needs_server_preparation() || stream.you_tube_id_to_resolve().is_some() {
+        s.controls.notify(NO_PLAYABLE_SOURCE)
+        return
+    }
+    let debrid = s.debrid_settings(app)
+    if !nuvio.debrid.should_resolve_to_playable_stream(debrid, stream) {
+        s.play_picked(app, move stream, move kind, now_ms)
+        return
+    }
+    let season = s.active.season
+    let episode = s.active.episode
+    if kind is .Episode { video, automatic: _ } {
+        season = video.season
+        episode = video.episode
+    }
+    let ticket = app.player.next_id()
+    app.player.queue(Job.Resolve { generation: s.generation, ticket: ticket, stream: stream.clone(),
+        season: season, episode: episode, force_refresh: false })
+    s.pick = .Some(PendingPick { ticket: ticket, stream: move stream, kind: move kind })
+}
+
+/// The debrid answer for the waiting pick.
+pub fn Session.resolved(mut s: Session, app: nuvio.App, ticket: u64, move result: nuvio.debrid.DirectDebridPlayableResult,
+    now_ms: i64) needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    let .Some(found) = std.mem.replace(mut s.pick, .None) else { return }
+    let waiting = found
+    if waiting.ticket != ticket {
+        s.pick = .Some(move waiting)
+        return
+    }
+    let PendingPick { ticket: _, stream: _, kind } = move waiting
+    let playable: Option<nuvio.streams.StreamItem> = .None
+    let failure: str = ""
+    let stale = false
+    match move result {
+        .Success(stream) => playable = .Some(move stream),
+        .MissingApiKey => failure = debrid_failure_message(.MissingApiKey),
+        .NotCached => failure = debrid_failure_message(.NotCached),
+        .Stale => {
+            failure = debrid_failure_message(.Stale)
+            stale = true
+        },
+        .Error => failure = debrid_failure_message(.Other),
+    }
+    if playable is .Some(stream) {
+        s.play_picked(app, stream.clone(), move kind, now_ms)
+        return
+    }
+    match move kind {
+        .Replacement { search } => {
+            // Try the next candidate.
+            let again = search
+            again.next_ms = now_ms
+            s.search = .Some(move again)
+        },
+        .Source => {
+            s.controls.notify(failure)
+            if stale { s.load_sources(app, true) }
+        },
+        .Episode { video, automatic: _ } => {
+            s.controls.notify(failure)
+            if stale { s.load_episode_streams(app, video, true) }
+        },
+    }
+    s.push_controls()
+}
+
+fn Session.play_picked(mut s: Session, app: nuvio.App, move stream: nuvio.streams.StreamItem, move kind: PickKind,
+    now_ms: i64) needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    match source_switch(stream, s.active.url) {
+        .Ignore => {},
+        .OpenExternal(url) => {
+            if !PlayerHost.open_url(url) { s.controls.notify("The link could not be opened.") }
+        },
+        .SameUrl(key) => {
+            if kind is .Source { s.active.identity_key = key.clone() }
+        },
+        .Play(url) => match move kind {
+            .Source => s.play_replacement(app, stream, url, now_ms),
+            .Replacement { search } => {
+                s.play_replacement(app, stream, url, now_ms)
+                if search.resume_playback { s.state.set_playing_intent(true) }
+                s.fallback.fallback_running = false
+                s.fallback.refresh_running = false
+            },
+            .Episode { video, automatic } => s.play_episode(app, move video, stream, url, automatic, now_ms),
+        },
+    }
+    s.refresh_panels(app)
+    s.push_controls()
+}
+
+/// Plays `stream` in place of the current source, from where it stands.
+fn Session.play_replacement(mut s: Session, app: nuvio.App, stream: nuvio.streams.StreamItem, url: str, now_ms: i64)
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    s.save_for_reuse(app, stream, s.active.video_id, s.active.season, s.active.episode)
+    s.fallback.replaced(s.active.url, url)
+    let loaded = s.state.initial_load_completed
+    let position = s.state.snapshot.position_ms
+    s.flush_progress(app, .Stop)
+    let identity: Option<str> = s.active.identity_key.clone()
+    apply_stream_fields(mut s.active, stream, url)
+    if s.active.identity_key.is_none() { s.active.identity_key = move identity }
+    keep_position(mut s.active, loaded, position)
+    s.controls.bump_token("closeModalsToken")
+    s.state.controls_visible = true
+    s.restart_player(app, now_ms)
+}
+
+fn Session.save_for_reuse(s: Session, app: nuvio.App, stream: nuvio.streams.StreamItem, video_id: str,
+    season: Option<i32>, episode: Option<i32>) needs { std.sys.Fs, std.sys.Clock } {
+    if nuvio.content.is_blank(video_id) { return }
+    let .Some(entry) = start_link_entry(stream, s.settings.stream_reuse_last_link_enabled,
+        s.args.content_language.clone(), nuvio.core.now_millis()) else { return }
+    let key = nuvio.streams.stream_content_key(s.args.playing_content_type(), video_id,
+        .Some(s.args.parent_meta_id.clone()), season, episode)
+    nuvio.streams.save_stream_link(app.core, s.args.profile_id, key, entry)
+}
+
+fn Session.play_episode(mut s: Session, app: nuvio.App, move video: nuvio.content.MetaVideo,
+    stream: nuvio.streams.StreamItem, url: str, automatic: bool, now_ms: i64)
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    s.still.count_episode_switch(automatic)
+    s.cancel_next()
+    s.cancel_still()
+    s.close_episode_streams(app)
+    s.controls.bump_token("closeModalsToken")
+    s.flush_progress(app, .Stop)
+    let video_id = episode_video_id(s.args.parent_meta_id, video)
+    let saved = app.watch.progress.progress_for_video(video_id, .Some(s.args.parent_meta_id.clone()),
+        video.season, video.episode)
+    let resume = episode_resume(.None, saved)
+    s.save_for_reuse(app, stream, video_id, video.season, video.episode)
+    s.fallback.restart(url, .None)
+    apply_stream_fields(mut s.active, stream, url)
+    apply_episode_fields(mut s.active, video, video_id, resume)
+    s.state.controls_visible = true
+    s.restart_player(app, now_ms)
+}
+
+/// The same player, another source.
+fn Session.restart_player(mut s: Session, app: nuvio.App, now_ms: i64)
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    s.state.reset_playback_flags(s.active)
+    let (request, hold) = s.attach_request(app)
+    s.state.startup_hold = hold
+    s.search = .None
+    s.episode_pick = .None
+    s.pick = .None
+    PlayerHost.replace_source(request)
+    s.needs_source_start = true
+}
+
+// ---- the next episode ---------------------------------------------------------------------------
+
+pub fn Session.publish_next(mut s: Session, app: nuvio.App) {
+    s.next.publish_fields(mut s.controls, s.args.is_series(), s.still.countdown, false)
+}
+
+pub fn Session.cancel_next(mut s: Session) {
+    s.next.cancel_auto_play()
+    s.episode_pick = .None
+    s.next.publish_fields(mut s.controls, s.args.is_series(), s.still.countdown, false)
+}
+
+pub fn Session.cancel_still(mut s: Session) {
+    s.still.countdown = .None
+    s.still.playback_paused = false
+    s.still_tick_ms = .None
+}
+
+pub fn Session.tick_next(mut s: Session, app: nuvio.App, now_ms: i64)
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    if !s.args.is_series() { return }
+    let input = ThresholdInput {
+        position_ms: s.state.snapshot.position_ms,
+        duration_ms: s.state.snapshot.duration_ms,
+        is_loading: s.state.snapshot.is_loading,
+        is_ended: s.state.snapshot.is_ended,
+        initial_seek_applied: s.state.initial_seek_applied,
+        scrubbing: s.state.is_scrubbing_timeline,
+        has_error: s.state.error_message.is_some(),
+        offline: false,
+        sleep_blocks: s.sleep.timer.blocks_automatic_next_episode(),
+        party_control_locked: false,
+        still_watching_open: s.still.countdown.is_some(),
+        consecutive_auto_play_count: s.still.consecutive_auto_play_count,
+        showing_episode_streams: s.episodes.streams_for.is_some(),
+    }
+    let effects = s.next.on_threshold_changed(s.settings, input, s.skip.intervals)
+    for i in 0..effects.len() {
+        match effects[i] {
+            .PreloadSources => {
+                if nuvio.player_runtime.skip.resolve_next_episode(s.videos, s.active.season, s.active.episode)
+                    is .Some(video) {
+                    s.load_episode_streams(app, video, false)
+                }
+            },
+            .CancelAutoPlay => s.episode_pick = .None,
+            .PublishFields => s.publish_next(app),
+            .EnterStillWatching => {
+                let still = s.still.enter()
+                let _ = s.run_still(app, still, now_ms)
+            },
+            .PlayNextAutomatically => s.play_next(app, true, now_ms),
+            .CancelStillWatching => s.cancel_still(),
+        }
+    }
+}
+
+fn Session.play_next(mut s: Session, app: nuvio.App, automatic: bool, now_ms: i64)
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    if automatic && s.sleep.timer.blocks_automatic_next_episode() {
+        s.cancel_next()
+        return
+    }
+    if nuvio.player_runtime.skip.resolve_next_episode(s.videos, s.active.season, s.active.episode) is .Some(video) {
+        s.begin_episode_pick(app, copy_video(video), false, automatic, now_ms)
+    }
+}
+
+/// `playPlayerEpisode`: search the episode's streams; `tick_moves` picks one.
+fn Session.begin_episode_pick(mut s: Session, app: nuvio.App, move video: nuvio.content.MetaVideo, explicit: bool,
+    automatic: bool, now_ms: i64) needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    if s.next.searching || s.next.countdown.is_some() { return }
+    let .Some(card) = episode_card(video) else { return }
+    if !card.has_aired { return }
+    if explicit { s.next.selected = .Some(move card) }
+    s.next.automatic = automatic
+    s.next.preload_triggered = false
+    s.next.start_search()
+    s.load_episode_streams(app, video, false)
+    s.episode_pick = .Some(EpisodePick { video: move video, explicit: explicit, automatic: automatic,
+        key: s.item_key(), started_ms: now_ms, next_ms: now_ms + SEARCH_STEP_MS })
+    s.publish_next(app)
+    s.push_controls()
+}
+
+/// The episode's streams are offered for the user to pick.
+fn Session.require_manual(mut s: Session, app: nuvio.App, move video: nuvio.content.MetaVideo)
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    s.next.finish_search()
+    s.next.card_dismissed = true
+    s.next.hide_after_search()
+    s.show_episode_streams(app, video)
+    s.refresh_panels(app)
+    s.push_controls()
+}
+
+fn Session.tick_episode_pick(mut s: Session, app: nuvio.App, now_ms: i64)
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    let .Some(found) = std.mem.replace(mut s.episode_pick, .None) else { return }
+    let pick = found
+    if now_ms < pick.next_ms {
+        s.episode_pick = .Some(move pick)
+        return
+    }
+    // Something else plays now, or an automatic play the user called off.
+    if pick.key != s.item_key() || (pick.automatic && s.next.card_dismissed) {
+        s.cancel_next()
+        return
+    }
+    if pick.chosen is .Some(stream) {
+        if pick.countdown > 0 {
+            s.next.countdown = .Some(pick.countdown)
+            pick.countdown -= 1
+            pick.next_ms = now_ms + 1000i64
+            s.episode_pick = .Some(move pick)
+            s.publish_next(app)
+            s.push_controls()
+            return
+        }
+        let chosen = stream.clone()
+        let EpisodePick { video, explicit: _, automatic, key: _, started_ms: _, next_ms: _, chosen: _, countdown: _ } =
+            move pick
+        // Hidden until the new episode takes over, so the tick does not ask again meanwhile.
+        s.next.card_dismissed = true
+        s.next.hide_after_search()
+        s.next.finish_search()
+        s.pick_stream(app, move chosen, .Episode { video: move video, automatic: automatic }, now_ms)
+        s.publish_next(app)
+        s.push_controls()
+        return
+    }
+    let rules = next_episode_pick_rules(s.settings.stream_auto_play_mode,
+        s.settings.stream_auto_play_next_episode_enabled, s.settings.stream_auto_play_prefer_binge_group,
+        s.settings.stream_auto_play_next_episode_fallback_enabled)
+    if rules.mode == .MANUAL {
+        let EpisodePick { video, explicit: _, automatic: _, key: _, started_ms: _, next_ms: _, chosen: _, countdown: _ } =
+            move pick
+        s.require_manual(app, move video)
+        return
+    }
+    let state = app.player.panel_state(.EpisodeStreams)
+    let streams = flatten_streams(state.groups)
+    let waited = now_ms - pick.started_ms
+    let delay_over = waited >= s.settings.stream_auto_play_timeout_seconds.to_i64() * 1000i64
+        || !state.is_any_loading || waited >= NEXT_EPISODE_HARD_TIMEOUT_MS.to_i64()
+    let group: Option<str> = .None
+    if s.settings.stream_auto_play_prefer_binge_group { group = s.active.binge_group.clone() }
+    // Before the delay only the same binge group is taken.
+    let choose: Option<nuvio.streams.StreamItem> = .None
+    if delay_over || group.is_some() {
+        let request = s.auto_play_request(app, rules.mode)
+        if rules.mode != s.settings.stream_auto_play_mode { request.regex_pattern = "" }
+        request.preferred_binge_group = group.clone()
+        request.prefer_binge_group_in_selection = s.settings.stream_auto_play_prefer_binge_group
+        request.binge_group_only = rules.binge_only || !delay_over
+        choose = nuvio.streams.evaluate_auto_play_stream(streams, request).stream.clone()
+    }
+    if choose is .Some(stream) {
+        let name: Option<str> = .Some(stream.stream_label())
+        s.next.set_source_name(name, stream.addon_name)
+        pick.chosen = .Some(stream.clone())
+        pick.countdown = if pick.explicit { 0 } else { NEXT_EPISODE_COUNTDOWN_SECONDS }
+        pick.next_ms = now_ms
+        s.episode_pick = .Some(move pick)
+        s.publish_next(app)
+        s.push_controls()
+        return
+    }
+    if !state.is_any_loading && (state.empty_state_reason.is_some() || !state.groups.is_empty())
+        || waited >= NEXT_EPISODE_HARD_TIMEOUT_MS.to_i64() {
+        let EpisodePick { video, explicit: _, automatic: _, key: _, started_ms: _, next_ms: _, chosen: _, countdown: _ } =
+            move pick
+        s.require_manual(app, move video)
+        return
+    }
+    pick.next_ms = now_ms + SEARCH_STEP_MS
+    s.episode_pick = .Some(move pick)
+}
+
+/// The next-episode card's buttons. False when `kind` is not one of them.
+pub fn Session.handle_next_control(mut s: Session, app: nuvio.App, kind: str, now_ms: i64) -> bool
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    match kind {
+        "playNextEpisode" => {
+            if s.next.ready_to_play() { s.play_next(app, false, now_ms) }
+        },
+        "dismissNextEpisode" => {
+            if s.still.countdown.is_some() {
+                let still = s.still.exit()
+                // The caller reads `still_tick_ms`; leaving is asked for through the session's exit.
+                let _ = s.run_still(app, still, now_ms)
+            } else {
+                s.cancel_next()
+                s.next.dismiss_card()
+                s.publish_next(app)
+            }
+        },
+        _ => return false,
+    }
+    s.push_controls()
+    true
+}
+
+// ---- still watching -------------------------------------------------------------------------------
+
+pub fn Session.run_still(mut s: Session, app: nuvio.App, effects: [StillWatchingEffect], now_ms: i64) -> SessionExit
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    let exit: SessionExit = .Stay
+    for i in 0..effects.len() {
+        match effects[i] {
+            .Pause => s.set_playing(false),
+            .StartCountdown => s.still_tick_ms = .Some(now_ms + STILL_WATCHING_COUNTDOWN_TICK_MS.to_i64()),
+            .StopCountdown => s.still_tick_ms = .None,
+            .PublishNextEpisode => s.publish_next(app),
+            .PushControls => s.push_controls(),
+            .PlayNextEpisode => s.play_next(app, false, now_ms),
+            .RequestBack => exit = .Back,
+            .Resume => s.set_playing(true),
+            .DismissNextEpisodeCard => {
+                s.next.dismiss_card()
+                s.publish_next(app)
+            },
+        }
+    }
+    exit
+}
+
+// ---- a source that fails ------------------------------------------------------------------------
+
+fn Session.facts(s: Session) -> FallbackFacts {
+    FallbackFacts {
+        fallback_active: s.settings.stream_auto_play_fallback_active(),
+        max_sources: s.settings.stream_auto_play_fallback_max_sources,
+        mode: s.settings.stream_auto_play_mode,
+        external_player_enabled: s.settings.external_player_enabled,
+        initial_load_completed: s.state.initial_load_completed,
+        duration_ms: s.state.snapshot.duration_ms,
+    }
+}
+
+fn Session.forget_saved_link(s: Session, app: nuvio.App) needs { std.sys.Fs, std.sys.Clock } {
+    if active_stream_cache_key(s.args, s.active) is .Some(key) {
+        nuvio.streams.remove_stream_link(app.core, s.args.profile_id, key)
+    }
+}
+
+fn Session.start_search(mut s: Session, app: nuvio.App, refresh: bool, mode: nuvio.streams.StreamAutoPlayMode,
+    resume_playback: bool, message: str, now_ms: i64) {
+    let failed_info_hash: Option<str> = .None
+    if s.active.stream is .Some(stream) { failed_info_hash = stream.p2p_info_hash() }
+    if failed_info_hash.is_none() { failed_info_hash = s.active.info_hash.clone() }
+    s.state.set_error(.None)
+    s.search = .Some(SourceSearch {
+        refresh: refresh,
+        mode: mode,
+        resume_playback: resume_playback,
+        failed_url: s.active.url.clone(),
+        failed_addon_id: s.active.provider_addon_id.clone(),
+        failed_info_hash: move failed_info_hash,
+        expected: expected_source(s.active),
+        message: message.clone(),
+        next_ms: now_ms + SEARCH_STEP_MS,
+    })
+    s.load_sources(app, refresh)
+}
+
+/// Runs what a fallback rule answered. False: nothing to do, show the error.
+fn Session.run_fallback(mut s: Session, app: nuvio.App, move action: FallbackAction, message: str, now_ms: i64) -> bool
+    needs { std.sys.Fs, std.sys.Clock } {
+    match move action {
+        .No => false,
+        .Wait => true,
+        .Search { mode, resume_playback } => {
+            s.start_search(app, false, mode, resume_playback, message, now_ms)
+            true
+        },
+        .RefreshLink => {
+            s.forget_saved_link(app)
+            s.start_search(app, true, .MANUAL, false, message, now_ms)
+            true
+        },
+        // Media-server playback is not ported.
+        .RetryServer => {
+            s.fallback.refresh_running = false
+            false
+        },
+        .StopClip => {
+            s.forget_saved_link(app)
+            s.state.set_error(.Some(ERROR_CLIP_MESSAGE.clone()))
+            true
+        },
+    }
+}
+
+/// The player's own error report.
+pub fn Session.on_playback_error(mut s: Session, app: nuvio.App, message: str, now_ms: i64)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let facts = s.facts()
+    let action = s.fallback.on_playback_error(s.active, facts)
+    if s.run_fallback(app, move action, message, now_ms) { return }
+    s.state.set_error(.Some(message.clone()))
+    s.forget_saved_link(app)
+}
+
+pub fn Session.on_startup_timeout(mut s: Session, app: nuvio.App, now_ms: i64)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let facts = s.facts()
+    let message = startup_timeout_message(s.settings.stream_auto_play_fallback_startup_timeout_seconds.to_i64())
+    let action = s.fallback.try_next_source(s.active, facts)
+    let _ = s.run_fallback(app, move action, message, now_ms)
+}
+
+/// True when the source turned out to be a short error video.
+pub fn Session.check_error_clip(mut s: Session, app: nuvio.App, now_ms: i64) -> bool
+    needs { Player, std.sys.Fs, std.sys.Clock } {
+    let facts = s.facts()
+    match s.fallback.after_error_clip(s.active, facts) {
+        .No => false,
+        .Wait => true,
+        .Search { mode, resume_playback } => {
+            s.set_playing(false)
+            // Keep the title's resume position, not the clip's, for the next source.
+            s.state.initial_load_completed = false
+            s.start_search(app, false, mode, resume_playback, ERROR_CLIP_MESSAGE, now_ms)
+            true
+        },
+        .StopClip => {
+            s.set_playing(false)
+            s.forget_saved_link(app)
+            s.state.set_error(.Some(ERROR_CLIP_MESSAGE.clone()))
+            true
+        },
+        .RefreshLink | .RetryServer => false,
+    }
+}
+
+fn Session.give_up(mut s: Session, app: nuvio.App, message: str)
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    s.fallback.fallback_running = false
+    s.fallback.refresh_running = false
+    app.player.stop_search(.Sources)
+    s.forget_saved_link(app)
+    s.state.set_error(.Some(message.clone()))
+    s.push_controls()
+}
+
+fn Session.tick_search(mut s: Session, app: nuvio.App, now_ms: i64)
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    if s.pick.is_some() { return }
+    let .Some(found) = std.mem.replace(mut s.search, .None) else { return }
+    let search = found
+    if now_ms < search.next_ms {
+        s.search = .Some(move search)
+        return
+    }
+    if s.active.url != search.failed_url { return }
+    let state = app.player.panel_state(.Sources)
+    let streams = flatten_streams(state.groups)
+    let candidate: Option<nuvio.streams.StreamItem> = .None
+    if search.refresh {
+        let debrid = s.debrid_settings(app)
+        let resolvable: Vec<bool> = []
+        for i in 0..streams.len() {
+            resolvable.push(nuvio.debrid.should_resolve_to_playable_stream(debrid, streams[i]))
+        }
+        if find_credential_refresh_candidate(streams, search.failed_url, search.expected, resolvable) is .Some(i) {
+            candidate = .Some(streams[i].clone())
+        }
+    } else if s.fallback.attempts < s.settings.stream_auto_play_fallback_max_sources {
+        let request = s.auto_play_request(app, search.mode)
+        candidate = next_source_fallback_candidate(streams, request, s.fallback.tried,
+            search.failed_addon_id.clone(), search.failed_info_hash.clone())
+    } else {
+        s.give_up(app, search.message)
+        return
+    }
+    if candidate is .Some(next) {
+        if !search.refresh {
+            if player_source_identity_key(next) is .Some(key) { let _ = s.fallback.tried.insert(key.clone()) }
+            s.fallback.attempts += 1
+        }
+        search.next_ms = now_ms + SEARCH_STEP_MS
+        let playing_same = match next.playable_direct_url() {
+            .Some(url) => url == search.failed_url,
+            .None => false,
+        }
+        if playing_same {
+            s.search = .Some(move search)
+            return
+        }
+        s.pick_stream(app, next.clone(), .Replacement { search: move search }, now_ms)
+        return
+    }
+    let search_done = state.empty_state_reason.is_some() || (!state.is_any_loading && !state.groups.is_empty())
+    if search_done || search.polls >= SOURCE_FALLBACK_POLL_COUNT {
+        s.give_up(app, search.message)
+        return
+    }
+    search.polls += 1u32
+    search.next_ms = now_ms + SOURCE_FALLBACK_POLL_INTERVAL_MS.to_i64()
+    s.search = .Some(move search)
+}
+
+pub fn Session.tick_moves(mut s: Session, app: nuvio.App, now_ms: i64)
+    needs { Player, PlayerHost, std.sys.Fs, std.sys.Clock } {
+    s.tick_search(app, now_ms)
+    s.tick_episode_pick(app, now_ms)
+}

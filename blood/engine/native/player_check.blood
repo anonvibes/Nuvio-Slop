@@ -70,6 +70,11 @@ fn note(mut report: CheckReport, ok: bool, what: str) {
 pub fn player_check(directory: str) -> CheckReport
     needs { std.Unsafe, Kernel, Calls, Callbacks, Win32, Threads, HostEntry, Probe } {
     let report = CheckReport { lines: [], failures: 0 }
+    // A guard here, not only in the callers: elsewhere the Windows calls below must not reach the linker.
+    if !(std.os.target() is .Windows) {
+        note(mut report, false, "only Windows can run the player")
+        return report
+    }
     let library = match Library.load([directory.clone()]) {
         .Ok(found) => found,
         .Err(error) => {

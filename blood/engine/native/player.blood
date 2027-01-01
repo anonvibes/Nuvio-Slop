@@ -23,6 +23,8 @@ pub shareable extern service Callbacks {
 
 /// The box is taken by one thread at a time; a busy box means "try again", not "drop".
 fn push_event(queue: u64, event: RawPlayerEvent) needs { Kernel } {
+    // A guard here, not only in the callers: elsewhere the Windows calls below must not reach the linker.
+    if !(std.os.target() is .Windows) { return }
     loop (tries: u64 = 0) {
         let done = std.hot.try_with_box_mut<EventQueue, ()>(queue) { mut q =>
             if q.events.len() < QUEUE_LIMIT { q.events.push(event.duplicate()) }
