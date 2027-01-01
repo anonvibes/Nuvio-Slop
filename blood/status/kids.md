@@ -45,6 +45,7 @@ are shown; a title it refused, did not answer about, or could not be asked about
 | KidsScreen add-on kept in the list | added and switched on | `content/addon_models_tests.blood` |
 | Copying add-ons into a Kids profile | Cinemeta-style catalogs left out | `account/bridge_tests.blood` |
 | TMDB requests | through KidsScreen's proxy | `metadata` and `account/kids_tests.blood` |
+| Search, Discover, catalog pages | KidsScreen add-on only, and only allowed titles | search and Discover show allowed titles only (`browse_routes_tests.blood`) |
 | TMDB extras off by default, synced choice | as Rust | `metadata/tmdb_settings*_tests.blood`, `account/sync_tests.blood` |
 | Adult profiles | nothing changed, nothing asked | adult profiles are not filtered |
 
@@ -52,10 +53,9 @@ are shown; a title it refused, did not answer about, or could not be asked about
 
 Test: "nothing that is not served yet answers at all".
 
-- Search, Discover and catalog pages.
 - Loading a stream list from the screens (`streams.load`).
 - Calendar screen.
-- Random pick, custom poster lookup.
+- Random pick.
 - Download quality options and starting a download. When added they must call
   `nuvio.account.kids_require_media`, as `downloads_bridge.rs` and the Rust runtime do.
 - `library.add`.

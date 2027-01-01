@@ -1,0 +1,74 @@
+namespace nuvio
+
+// Search, Discover and catalog pages through the same method table and filters the server uses.
+// Stand-in add-on and rating service; no account.
+
+const B_MANIFEST: str = "{\"id\":\"c\",\"name\":\"Cat\",\"description\":\"d\",\"version\":\"1.0.0\",\"resources\":[\"catalog\"],\"types\":[\"movie\"],\"catalogs\":[{\"type\":\"movie\",\"id\":\"top\",\"name\":\"Top\"},{\"type\":\"movie\",\"id\":\"find\",\"name\":\"Find\",\"extra\":[{\"name\":\"search\",\"isRequired\":true}]}]}"
+const B_PAGE: str = "{\"metas\":[{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"Good\"},{\"id\":\"tt2\",\"type\":\"movie\",\"name\":\"Bad\"}]}"
+const B_VERDICTS: str = "{\"items\":[{\"type\":\"movie\",\"id\":\"tt1\",\"allowed\":true},{\"type\":\"movie\",\"id\":\"tt2\",\"allowed\":false}]}"
+
+fn browse_server() -> http.ClientStubConfig {
+    let config = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 200u16, body: std.bytes.of_str(B_VERDICTS) })
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/manifest.json" }, 200u16, B_MANIFEST))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/catalog/movie/top.json" }, 200u16, B_PAGE))
+    config.routes.push(http.StubRoute.text(.Get, .Exact { path: "/catalog/movie/find/search=good.json" }, 200u16, B_PAGE))
+    move config
+}
+
+fn browsed(app: App, method: str, params: str) -> str
+    needs { std.sys.Fs, std.sys.Clock, http.Client, std.tasks.Tasks } {
+    let value = std.json.Value.parse(params) catch { _ => std.json.Value.Null }
+    let call = nuvio.bridge.Call { id: "7", method: method.clone(), epoch: 1u64, params: move value }
+    let reply = try nuvio.home.browse_handle(app, call)
+    match reply {
+        .Ok(text) => text.clone(),
+        .Err(e) => e.code.clone(),
+    }
+}
+
+test "search, Discover and a catalog page read the add-on" {
+    provide { http.Client.Stub(browse_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.PoolTasks } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        app.content.addons.initialize(app.core)
+        let _ = app.content.addons.add_addon(app.core, app.bridge, "https://cat.example/manifest.json")
+
+        let found = browsed(app, "search.start", "{\"query\":\"good\"}")
+        assert found.starts_with("{\"requestId\":\"7\",\"query\":\"good\",\"loading\":false,\"error\":null,")
+        assert found.contains("\"title\":\"Find \u{2022} Movies\"")
+        assert found.contains("\"name\":\"Good\"")
+        assert browsed(app, "search.clear", "{}") == "{\"cleared\":true}"
+
+        let discover = browsed(app, "discover.refresh", "{}")
+        assert discover.contains("\"selectedCatalogKey\":")
+        assert discover.contains("\"name\":\"Good\"")
+        assert browsed(app, "discover.snapshot", "{}") == discover
+
+        assert browsed(app, "catalog.open", "{\"key\":\"nothing\",\"source\":\"home\"}") == "operation_failed"
+    }
+}
+
+test "kids: search and Discover show allowed titles only" {
+    provide { http.Client.Stub(browse_server()), std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.tasks.PoolTasks } {
+        let app = App.new(nuvio.core.Core.for_tests(.None)?)
+        defer App.close(move app)
+        let profile = nuvio.account.default_profile()
+        profile.user_id = "u"
+        profile.profile_index = 1
+        profile.kids_enabled = true
+        profile.kids_service_url = .Some("https://kids.example")
+        profile.kids_config_id = .Some("cfg")
+        let repo = app.account.repo()
+        repo.state.active_profile = .Some(move profile)
+        app.account.store_repo(move repo)
+        app.content.addons.initialize(app.core)
+        // The add-on is not the KidsScreen one, so a Kids profile searches nothing at all.
+        let _ = app.content.addons.add_addon(app.core, app.bridge, "https://cat.example/manifest.json")
+        assert !browsed(app, "search.start", "{\"query\":\"good\"}").contains("Good")
+        assert !browsed(app, "discover.refresh", "{}").contains("Good")
+        // And whatever a list holds, only an allowed title reaches the screen.
+        let shelf = "{\"shelves\":[{\"items\":[{\"id\":\"tt1\",\"type\":\"movie\",\"name\":\"Good\",\"poster\":null},{\"id\":\"tt2\",\"type\":\"movie\",\"name\":\"Bad\",\"poster\":null}]}]}"
+        let shown = filter_reply(app, "search.start", shelf.clone())
+        assert shown.contains("Good") && !shown.contains("Bad")
+    }
+}

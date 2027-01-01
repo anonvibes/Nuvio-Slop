@@ -1,0 +1,712 @@
+namespace nuvio.home
+
+// SearchRepository.kt (search and Discover) and CatalogRepository.kt with their bridge methods. Rust
+// starts a job and answers at once; here the call that asked runs beside the others, sends the loading
+// state, fetches in parallel and sends the result.
+
+const SEARCHES_AT_ONCE: u64 = 8
+
+pub struct ActiveCatalog {
+    pub key: str
+    pub source: str
+    pub title: str
+    pub subtitle: str
+    pub target: CatalogTarget
+}
+
+pub struct BrowseState {
+    pub search: SearchUiState = SearchUiState {}
+    pub search_key: str = ""
+    pub search_query: str = ""
+    pub discover: DiscoverUiState = DiscoverUiState {}
+    pub discover_sources: Vec<DiscoverCatalogOption> = []
+    pub discover_key: str = ""
+    /// Which Discover feed request may still write.
+    pub discover_ticket: u64 = 0
+    pub active: Option<ActiveCatalog> = .None
+    pub catalog: CatalogUiState = CatalogUiState {}
+    pub catalog_ticket: u64 = 0
+}
+
+pub struct Browse {
+    pub inner: std.sync.Mutex<BrowseState>
+}
+
+pub fn Browse.new() -> Browse { Browse { inner: std.sync.Mutex.new(BrowseState {}) } }
+
+pub fn Browse.close(move b: Browse) {
+    let Browse { inner } = move b
+    let _ = std.sync.Mutex.into_inner(move inner)
+}
+
+/// Another profile or user: nothing loaded before stays, and late answers are dropped.
+pub fn Browse.clear(b: Browse) {
+    b.inner.with { mut s =>
+        s.search = SearchUiState {}
+        s.search_key = ""
+        s.search_query = ""
+        s.discover = DiscoverUiState {}
+        s.discover_sources = []
+        s.discover_key = ""
+        s.discover_ticket += 1
+        s.active = .None
+        s.catalog = CatalogUiState {}
+        s.catalog_ticket += 1
+    }
+}
+
+// ---- what the add-ons offer ----------------------------------------------------------------------
+
+fn browse_profile_id(app: nuvio.App) -> i32 { app.account.active_profile_id() }
+
+/// The enabled add-ons; the KidsScreen add-on alone for a Kids profile.
+fn browse_addons(app: nuvio.App) -> Vec<nuvio.content.ManagedAddon> needs { std.sys.Fs, std.sys.Clock } {
+    let state = app.content.addons.ui_state()
+    nuvio.account.for_kids_catalogs(nuvio.content.enabled_addons(state.addons.view_of()), app.account.active_profile())
+}
+
+fn hides_unreleased(app: nuvio.App) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    home_settings_state(app.core, browse_profile_id(app), browse_addons(app)).snapshot().hide_unreleased_content
+}
+
+fn poster_pattern(app: nuvio.App, screen: CustomPosterScreen) -> str needs { std.sys.Fs } {
+    let profile_id = browse_profile_id(app)
+    if !load_custom_poster_screens(app.core.storage, profile_id).contains(screen) { return "" }
+    load_custom_poster_pattern(app.core.storage, profile_id)
+}
+
+fn posters(items: Vec<MetaPreview>, pattern: str) -> Vec<MetaPreview> {
+    if nuvio.content.is_blank(pattern) { return items.clone() }
+    with_custom_poster_urls(items.view_of(), pattern)
+}
+
+fn released(items: Vec<MetaPreview>, hide: bool) -> Vec<MetaPreview> needs { std.sys.Clock } {
+    if !hide { return items.clone() }
+    filter_released_items(items.view_of(), nuvio.watch.today_iso_date(), nuvio.core.now_millis())
+}
+
+// ---- search --------------------------------------------------------------------------------------
+
+fn search_json(app: nuvio.App, request_id: str) -> str {
+    let (query, state) = app.home.browse.inner.with { mut s => (s.search_query.clone(), s.search.clone()) }
+    let shelves: Vec<Shelf> = []
+    for section in state.sections {
+        let items: Vec<HomeCard> = []
+        for item in section.items { items.push(home_card(item)) }
+        shelves.push(Shelf { key: section.key.clone(), title: section.title.clone(), subtitle: section.subtitle.clone(),
+            items: move items, has_more: section.has_more || section.available_item_count.to_u64() > section.items.len() })
+    }
+    let error: str = match state.error_message {
+        .Some(e) => std.json.encode(e.clone()),
+        .None => "null",
+    }
+    let loading: str = if state.is_loading { "true" } else { "false" }
+    "{\"requestId\":${std.json.encode(request_id.clone())},\"query\":${std.json.encode(query)},\"loading\":$loading,\"error\":$error,\"shelves\":${std.json.encode(shelves)}}"
+}
+
+fn search_section(request: SearchRequest, query: str, hide: bool, pattern: str) -> Result<HomeCatalogSection, str>
+    needs { http.Client, std.sys.Clock } {
+    let url = request.addon.manifest_url.clone()
+    let id: str = url.clone()
+    if request.addon.manifest is .Some(m) { id = m.id.clone() }
+    let fetched = fetch_catalog_page(url, request.type_, request.catalog_id, .None, .Some(query.clone()), .None, .None, false)
+    let page = match move fetched {
+        .Ok(p) => p,
+        .Err(message) => return .Err(message.clone()),
+    }
+    let items = posters(released(page.items.clone(), hide), pattern)
+    .Ok(HomeCatalogSection {
+        key: "$id:search:${request.type_}:${request.catalog_id}:${std.text.ascii_lower_str(query)}",
+        title: "${request.catalog_name} \u{2022} ${media_type_label(request.type_)}",
+        subtitle: request.addon.display_title(),
+        addon_name: request.addon.display_title(),
+        target: CatalogTarget.Addon { manifest_url: url.clone(), content_type: request.type_.clone(),
+            catalog_id: request.catalog_id.clone(), genre: .None, paginates: request.supports_pagination },
+        items: move items,
+        available_item_count: page.raw_item_count,
+        has_more: request.supports_pagination && page.next_skip.is_some(),
+    })
+}
+
+fn search_sections(requests: Vec<SearchRequest>, query: str, hide: bool, pattern: str) -> Vec<Result<HomeCatalogSection, str>>
+    needs { http.Client, std.tasks.Tasks, std.sys.Clock } {
+    std.tasks.for_n_bounded(requests.len(), SEARCHES_AT_ONCE) { i => search_section(requests[i], query, hide, pattern) }
+}
+
+pub fn run_search(app: nuvio.App, request_id: str, raw_query: str) -> str
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let query: str = nuvio.content.uni_trim(raw_query)
+    if query.is_empty() {
+        app.home.browse.inner.with { mut s =>
+            s.search = SearchUiState {}
+            s.search_key = ""
+            s.search_query = ""
+        }
+        return search_json(app, request_id)
+    }
+    let enabled = browse_addons(app)
+    let pending = nuvio.content.has_pending_enabled_manifests(enabled.view_of())
+    let manifest_error = nuvio.content.first_enabled_manifest_error(enabled.view_of())
+    let active: Vec<nuvio.content.ManagedAddon> = []
+    for a in enabled { if a.manifest.is_some() { active.push(a.clone()) } }
+    let requests = search_requests(active.view_of())
+    if requests.is_empty() {
+        app.home.browse.inner.with { mut s =>
+            let reason: Option<SearchEmptyStateReason> = if pending {
+                .None
+            } else if !active.is_empty() {
+                .Some(.NoSearchCatalogs)
+            } else if manifest_error.is_some() {
+                .Some(.RequestFailed)
+            } else {
+                .Some(.NoActiveAddons)
+            }
+            let error: Option<str> = .None
+            if active.is_empty() && manifest_error is .Some(e) { error = .Some(e.clone()) }
+            s.search = SearchUiState { is_loading: pending, empty_state_reason: reason, error_message: move error }
+            s.search_key = ""
+            s.search_query = query.clone()
+        }
+        return search_json(app, request_id)
+    }
+    let hide = hides_unreleased(app)
+    let keys: Vec<str> = []
+    for r in requests { keys.push("${r.addon.manifest_url}:${r.type_}:${r.catalog_id}") }
+    let key = "${std.text.ascii_lower_str(query)}|$hide|$pending|${std.text.join(keys, "|")}"
+    let reuse = app.home.browse.inner.with { mut s =>
+        s.search_query = query.clone()
+        if s.search_key == key {
+            true
+        } else {
+            s.search_key = key.clone()
+            s.search = SearchUiState { is_loading: true }
+            false
+        }
+    }
+    if reuse { return search_json(app, request_id) }
+    app.bridge.emit("search", search_json(app, request_id))
+    let results = search_sections(requests, query, hide, poster_pattern(app, .Search))
+    let sections: Vec<HomeCatalogSection> = []
+    let first_failure: Option<str> = .None
+    for result in results {
+        match result {
+            .Ok(section) => { if !section.items.is_empty() { sections.push(section.clone()) } },
+            .Err(message) => { if first_failure.is_none() { first_failure = .Some(message.clone()) } },
+        }
+    }
+    // With nothing to show, a catalog that failed matters more than the ones that had no match.
+    let failed = sections.is_empty() && first_failure.is_some()
+    let current = app.home.browse.inner.with { mut s =>
+        if s.search_key != key {
+            false
+        } else {
+            // A failed search is not a result to reuse: Retry must ask again.
+            if failed { s.search_key = "" }
+            let reason: Option<SearchEmptyStateReason> = if !sections.is_empty() || pending {
+                .None
+            } else if failed {
+                .Some(.RequestFailed)
+            } else {
+                .Some(.NoResults)
+            }
+            let error: Option<str> = .None
+            if failed && first_failure is .Some(e) { error = .Some(e.clone()) }
+            s.search = SearchUiState { is_loading: sections.is_empty() && pending, sections: sections.clone(),
+                empty_state_reason: reason, error_message: move error }
+            true
+        }
+    }
+    let data = search_json(app, request_id)
+    if current { app.bridge.emit("search", data.clone()) }
+    data
+}
+
+// ---- cards for Discover and catalog pages --------------------------------------------------------
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct MediaCard {
+    id: str,
+    @std.Json(rename: "type")
+    type_: str,
+    name: str,
+    poster: Option<str>,
+    raw_poster: Option<str>,
+    background: Option<str>,
+    logo: Option<str>,
+    description: Option<str>,
+    release_info: Option<str>,
+    rating: Option<str>,
+    genres: Vec<str>,
+}
+
+pub fn media_cards_json(items: Vec<MetaPreview>) -> str {
+    let out: Vec<MediaCard> = []
+    for item in items {
+        let background = copied(item.banner)
+        if background.is_none() { background = copied(item.landscape_poster) }
+        out.push(MediaCard { id: item.id.clone(), type_: item.type_.clone(), name: item.name.clone(), poster: copied(item.poster),
+            raw_poster: copied(item.raw_poster_url), background: move background, logo: copied(item.logo),
+            description: copied(item.description), release_info: copied(item.release_info), rating: copied(item.imdb_rating),
+            genres: item.genres.clone() })
+    }
+    std.json.encode(out)
+}
+
+fn opt_json(value: Option<str>) -> str {
+    match value {
+        .Some(v) => std.json.encode(v.clone()),
+        .None => "null",
+    }
+}
+
+fn flag_json(value: bool) -> str {
+    let text: str = if value { "true" } else { "false" }
+    text.clone()
+}
+
+// ---- Discover ------------------------------------------------------------------------------------
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct DiscoverOptionCard {
+    key: str,
+    addon_name: str,
+    @std.Json(rename: "type")
+    type_: str,
+    catalog_id: str,
+    catalog_name: str,
+    genre_options: Vec<str>,
+    genre_required: bool,
+}
+
+pub fn discover_json(app: nuvio.App) -> str {
+    let state = app.home.browse.inner.with { mut s => s.discover.clone() }
+    let options: Vec<DiscoverOptionCard> = []
+    for o in state.catalog_options {
+        options.push(DiscoverOptionCard { key: o.key.clone(), addon_name: o.addon_name.clone(), type_: o.type_.clone(),
+            catalog_id: o.catalog_id.clone(), catalog_name: o.catalog_name.clone(),
+            genre_options: o.genre_options.clone(), genre_required: o.genre_required })
+    }
+    let reason: str = match state.empty_state_reason {
+        .Some(r) => match r {
+            .NoActiveAddons => "\"noActiveAddons\"",
+            .NoDiscoverCatalogs => "\"noDiscoverCatalogs\"",
+            .NoResults => "\"noResults\"",
+            .RequestFailed => "\"requestFailed\"",
+        },
+        .None => "null",
+    }
+    let out = "{\"loading\":${flag_json(state.is_loading)},\"typeOptions\":${std.json.encode(state.type_options.clone())},"
+    out.push("\"selectedType\":${opt_json(state.selected_type)},\"catalogOptions\":${std.json.encode(options)},")
+    out.push("\"selectedCatalogKey\":${opt_json(state.selected_catalog_key)},\"selectedGenre\":${opt_json(state.selected_genre)},")
+    out.push("\"genreOptions\":${std.json.encode(state.genre_options())},\"items\":${media_cards_json(state.items.clone())},")
+    out.push("\"hasMore\":${flag_json(state.can_load_more())},\"emptyStateReason\":$reason,\"error\":${opt_json(state.error_message)}}")
+    out
+}
+
+/// One page, asked again twice after a short wait when it fails.
+fn retried_page(option: DiscoverCatalogOption, genre: Option<str>, skip: i32, force: bool) -> Result<CatalogPage, str>
+    needs { http.Client, std.tasks.Tasks } {
+    let wanted: Option<i32> = .None
+    if skip > 0 { wanted = .Some(skip) }
+    let waits: Vec<i64> = [500, 1000]
+    let attempt: u64 = 0
+    while true {
+        let asked: Option<str> = .None
+        if genre is .Some(g) { asked = .Some(g.clone()) }
+        let page = fetch_catalog_page(option.manifest_url, option.type_, option.catalog_id, asked, .None, wanted, .None, force)
+        if page is .Ok(_) || attempt >= waits.len() { return page }
+        std.tasks.sleep(std.time.millis(waits[attempt])) catch { _ => return page }
+        attempt += 1
+    }
+    .Err("Unable to load catalog items.")
+}
+
+/// Loads the selected catalog from the start, or its next page.
+fn load_discover_feed(app: nuvio.App, reset: bool, force: bool)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let started = app.home.browse.inner.with { mut s =>
+        let current = s.discover.clone()
+        let out: Option<(u64, DiscoverCatalogOption, Option<str>, i32, Vec<MetaPreview>, i32)> = .None
+        if current.selected_catalog() is .Some(selected) && (reset || current.next_skip.is_some()) {
+            let skip: i32 = if reset { 0 } else { current.next_skip ?? 0 }
+            s.discover_ticket += 1
+            let next = current.clone()
+            next.is_loading = true
+            next.empty_state_reason = .None
+            next.error_message = .None
+            if reset {
+                next.items = []
+                next.next_skip = .None
+                next.consecutive_duplicate_pages = 0
+            }
+            let genre: Option<str> = .None
+            if next.selected_genre is .Some(g) { genre = .Some(g.clone()) }
+            out = .Some((s.discover_ticket, selected.clone(), move genre, skip, next.items.clone(), next.consecutive_duplicate_pages))
+            s.discover = move next
+        }
+        out
+    }
+    let .Some((ticket, selected, genre, skip, before, duplicates)) = move started else { return }
+    app.bridge.emit("discover", discover_json(app))
+    let result = retried_page(selected, genre, skip, force)
+    let hide = hides_unreleased(app)
+    let pattern = poster_pattern(app, .Search)
+    let next = app.home.browse.inner.with { mut s => s.discover.clone() }
+    next.is_loading = false
+    let failed = false
+    match move result {
+        .Ok(page) => {
+            let found = released(page.items.clone(), hide)
+            let merged: Vec<MetaPreview> = if reset { found.clone() } else { merge_catalog_items(before.view_of(), found.view_of()) }
+            merged = posters(merged, pattern)
+            let paginates = selected.supports_pagination || page.raw_item_count >= CATALOG_PAGE_SIZE
+            let loaded_new = reset || merged.len() > before.len()
+            let pagination = next_catalog_pagination_state(paginates, skip, page, loaded_new, duplicates)
+            next.empty_state_reason = if merged.is_empty() { .Some(.NoResults) } else { .None }
+            next.items = move merged
+            next.next_skip = pagination.next_skip
+            next.consecutive_duplicate_pages = pagination.consecutive_duplicate_pages
+            next.error_message = .None
+        },
+        .Err(message) => {
+            failed = true
+            next.items = before.clone()
+            next.next_skip = .None
+            next.empty_state_reason = .Some(.RequestFailed)
+            next.error_message = .Some(message.clone())
+        },
+    }
+    let current = app.home.browse.inner.with { mut s =>
+        if s.discover_ticket != ticket {
+            false
+        } else {
+            // Not a result to reuse: opening Discover again must ask again.
+            if failed { s.discover_key = "" }
+            s.discover = next.clone()
+            true
+        }
+    }
+    if current { app.bridge.emit("discover", discover_json(app)) }
+}
+
+pub fn refresh_discover(app: nuvio.App, force: bool)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let enabled = browse_addons(app)
+    let pending = nuvio.content.has_pending_enabled_manifests(enabled.view_of())
+    let manifest_error = nuvio.content.first_enabled_manifest_error(enabled.view_of())
+    let active: Vec<nuvio.content.ManagedAddon> = []
+    for a in enabled { if a.manifest.is_some() { active.push(a.clone()) } }
+    if active.is_empty() {
+        app.home.browse.inner.with { mut s =>
+            s.discover_ticket += 1
+            s.discover_sources = []
+            s.discover_key = ""
+            let reason: Option<DiscoverEmptyStateReason> = if pending {
+                .None
+            } else if manifest_error.is_some() {
+                .Some(.RequestFailed)
+            } else {
+                .Some(.NoActiveAddons)
+            }
+            let error: Option<str> = .None
+            if manifest_error is .Some(e) { error = .Some(e.clone()) }
+            s.discover = DiscoverUiState { is_loading: pending, empty_state_reason: reason, error_message: move error }
+        }
+        return
+    }
+    let sources = discover_sources(active.view_of())
+    let keys: Vec<str> = []
+    for o in sources { keys.push("${o.key}|${o.manifest_url}|${std.text.join(o.genre_options.clone(), ",")}") }
+    let request_key = "${hides_unreleased(app)}|$pending|${std.text.join(keys, ";")}"
+    let preferred: Option<str> = .None
+    if load_discover_catalog_key(app.core.storage, browse_profile_id(app)) is .Some(k) {
+        let trimmed: str = k.trim().clone()
+        if !trimmed.is_empty() { preferred = .Some(move trimmed) }
+    }
+    let load = app.home.browse.inner.with { mut s =>
+        if !force && s.discover_key == request_key {
+            false
+        } else {
+            s.discover_sources = sources.clone()
+            s.discover_key = request_key.clone()
+            let current: Option<str> = .None
+            if s.discover.selected_catalog_key is .Some(k) { current = .Some(k.clone()) }
+            let wanted: Option<str> = .None
+            if preferred is .Some(k) { wanted = .Some(k.clone()) }
+            if resolve_discover_catalog(sources.view_of(), wanted, current) is .Some(selected) {
+                let types: Vec<str> = []
+                let options: Vec<DiscoverCatalogOption> = []
+                for source in sources {
+                    if !types.contains(source.type_) { types.push(source.type_.clone()) }
+                    if source.type_ == selected.type_ { options.push(source.clone()) }
+                }
+                let genre: Option<str> = .None
+                if s.discover.selected_genre is .Some(g) { genre = .Some(g.clone()) }
+                let kept = resolve_genre_selection(selected, genre)
+                s.discover = DiscoverUiState { type_options: move types, selected_type: .Some(selected.type_.clone()),
+                    catalog_options: move options, selected_catalog_key: .Some(selected.key.clone()), selected_genre: kept }
+                true
+            } else {
+                s.discover_ticket += 1
+                s.discover = DiscoverUiState { is_loading: pending,
+                    empty_state_reason: if pending { .None } else { .Some(.NoDiscoverCatalogs) } }
+                false
+            }
+        }
+    }
+    if load { load_discover_feed(app, true, force) }
+}
+
+pub fn select_discover_type(app: nuvio.App, type_: str)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let chosen = app.home.browse.inner.with { mut s =>
+        let out: Option<str> = .None
+        let same = match s.discover.selected_type {
+            .Some(t) => t == type_,
+            .None => false,
+        }
+        if !same {
+            let options: Vec<DiscoverCatalogOption> = []
+            for source in s.discover_sources { if source.type_ == type_ { options.push(source.clone()) } }
+            let next = s.discover.clone()
+            next.selected_type = .Some(type_.clone())
+            if options.is_empty() {
+                next.catalog_options = []
+                next.selected_catalog_key = .None
+                next.selected_genre = .None
+                next.items = []
+                next.is_loading = false
+                next.next_skip = .None
+                next.empty_state_reason = .Some(.NoDiscoverCatalogs)
+                next.error_message = .None
+                s.discover_ticket += 1
+            } else {
+                next.selected_catalog_key = .Some(options[0].key.clone())
+                next.selected_genre = resolve_genre_selection(options[0], .None)
+                out = .Some(options[0].key.clone())
+                next.catalog_options = move options
+            }
+            s.discover = move next
+        }
+        out
+    }
+    if chosen is .Some(key) {
+        save_discover_catalog_key(app.core.storage, browse_profile_id(app), key)
+        load_discover_feed(app, true, false)
+    }
+}
+
+pub fn select_discover_catalog(app: nuvio.App, catalog_key: str)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let chosen = app.home.browse.inner.with { mut s =>
+        let same = match s.discover.selected_catalog_key {
+            .Some(k) => k == catalog_key,
+            .None => false,
+        }
+        let found = false
+        if !same {
+            let next = s.discover.clone()
+            for option in s.discover.catalog_options {
+                if option.key == catalog_key {
+                    next.selected_catalog_key = .Some(option.key.clone())
+                    next.selected_genre = resolve_genre_selection(option, .None)
+                    found = true
+                }
+            }
+            if found { s.discover = move next }
+        }
+        found
+    }
+    if chosen {
+        save_discover_catalog_key(app.core.storage, browse_profile_id(app), catalog_key)
+        load_discover_feed(app, true, false)
+    }
+}
+
+pub fn select_discover_genre(app: nuvio.App, genre: Option<str>)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let changed = app.home.browse.inner.with { mut s =>
+        let out = false
+        if s.discover.selected_catalog() is .Some(selected) {
+            let asked: Option<str> = .None
+            if genre is .Some(g) { asked = .Some(g.clone()) }
+            let resolved = resolve_genre_selection(selected, asked)
+            let same = match s.discover.selected_genre {
+                .Some(a) => match resolved {
+                    .Some(b) => a == b,
+                    .None => false,
+                },
+                .None => resolved.is_none(),
+            }
+            if !same {
+                s.discover.selected_genre = resolved
+                out = true
+            }
+        }
+        out
+    }
+    if changed { load_discover_feed(app, true, false) }
+}
+
+pub fn load_more_discover(app: nuvio.App)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let more = app.home.browse.inner.with { mut s => !s.discover.is_loading && s.discover.next_skip.is_some() }
+    if more { load_discover_feed(app, false, false) }
+}
+
+// ---- catalog pages -------------------------------------------------------------------------------
+
+pub fn catalog_json(app: nuvio.App) -> str {
+    let (key, source, title, subtitle, content_type, state) = app.home.browse.inner.with { mut s =>
+        let key: str = "null"
+        let source: str = "null"
+        let title: str = "Catalog"
+        let subtitle: str = ""
+        let content_type: str = ""
+        if s.active is .Some(a) {
+            key = std.json.encode(a.key.clone())
+            source = std.json.encode(a.source.clone())
+            title = a.title.clone()
+            subtitle = a.subtitle.clone()
+            content_type = a.target.content_type()
+        }
+        (move key, move source, move title, move subtitle, move content_type, s.catalog.clone())
+    }
+    let out = "{\"key\":$key,\"source\":$source,\"title\":${std.json.encode(title)},\"subtitle\":${std.json.encode(subtitle)},"
+    out.push("\"contentType\":${std.json.encode(content_type)},\"loading\":${flag_json(state.is_loading)},")
+    out.push("\"hasMore\":${flag_json(state.can_load_more())},\"error\":${opt_json(state.error_message)},")
+    out.push("\"items\":${media_cards_json(state.items.clone())}}")
+    out
+}
+
+/// Loads the open catalog from the start, or its next page.
+fn load_catalog_page(app: nuvio.App, reset: bool, force: bool)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let started = app.home.browse.inner.with { mut s =>
+        let out: Option<(u64, CatalogTarget, i32, Vec<MetaPreview>, i32)> = .None
+        if s.active is .Some(a) && (reset || (!s.catalog.is_loading && s.catalog.next_skip.is_some())) {
+            let skip: i32 = if reset { 0 } else { s.catalog.next_skip ?? 0 }
+            s.catalog_ticket += 1
+            if reset { s.catalog = CatalogUiState {} }
+            s.catalog.is_loading = true
+            s.catalog.error_message = .None
+            out = .Some((s.catalog_ticket, a.target.clone(), skip, s.catalog.items.clone(), s.catalog.consecutive_duplicate_pages))
+        }
+        out
+    }
+    let .Some((ticket, target, skip, before, duplicates)) = move started else { return }
+    app.bridge.emit("catalog", catalog_json(app))
+    let result: Result<CatalogPage, str> = .Err("Unable to load catalog items.")
+    if target is .Addon { manifest_url, content_type, catalog_id, genre, .. } {
+        let wanted: Option<i32> = .None
+        if skip > 0 { wanted = .Some(skip) }
+        let asked: Option<str> = .None
+        if genre is .Some(g) { asked = .Some(g.clone()) }
+        result = fetch_catalog_page(manifest_url, content_type, catalog_id, asked, .None, wanted, .None, force)
+    }
+    let next = CatalogUiState {}
+    match move result {
+        .Ok(page) => {
+            let found = released(page.items.clone(), hides_unreleased(app))
+            let merged: Vec<MetaPreview> = if reset { dedupe_catalog_items(found.view_of()) } else { merge_catalog_items(before.view_of(), found.view_of()) }
+            let paginates = target.supports_pagination() || page.raw_item_count >= CATALOG_PAGE_SIZE
+            let loaded_new = reset || merged.len() > before.len()
+            let pagination = next_catalog_pagination_state(paginates, skip, page, loaded_new, duplicates)
+            next.items = posters(merged, poster_pattern(app, .Home))
+            next.next_skip = pagination.next_skip
+            next.consecutive_duplicate_pages = pagination.consecutive_duplicate_pages
+        },
+        .Err(message) => {
+            next.items = before.clone()
+            next.consecutive_duplicate_pages = duplicates
+            next.error_message = .Some(message.clone())
+        },
+    }
+    let current = app.home.browse.inner.with { mut s =>
+        if s.catalog_ticket != ticket {
+            false
+        } else {
+            s.catalog = next.clone()
+            true
+        }
+    }
+    if current { app.bridge.emit("catalog", catalog_json(app)) }
+}
+
+/// Opens a Home or search row full screen.
+pub fn open_catalog(app: nuvio.App, key: str, source: str)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { nuvio.bridge.BridgeError } {
+    let sections: Vec<HomeCatalogSection> = []
+    if source == "home" {
+        sections = app.home.home.ui_state().sections.clone()
+    } else if source == "search" {
+        sections = app.home.browse.inner.with { mut s => s.search.sections.clone() }
+    } else {
+        fail nuvio.bridge.BridgeError.failed("source must be home, search or watched")
+    }
+    let found: Option<ActiveCatalog> = .None
+    for section in sections {
+        if section.key == key {
+            found = .Some(ActiveCatalog { key: section.key.clone(), source: source.clone(), title: section.title.clone(),
+                subtitle: section.subtitle.clone(), target: section.target.clone() })
+        }
+    }
+    let .Some(active) = move found else { fail nuvio.bridge.BridgeError.failed("Catalog is no longer available") }
+    app.home.browse.inner.with { mut s => s.active = .Some(ActiveCatalog { key: active.key.clone(), source: active.source.clone(),
+        title: active.title.clone(), subtitle: active.subtitle.clone(), target: active.target.clone() }) }
+    load_catalog_page(app, true, false)
+}
+
+// ---- bridge --------------------------------------------------------------------------------------
+
+pub fn browse_method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        "search.clear" | "catalog.snapshot" | "discover.snapshot" => .Some(nuvio.bridge.MethodOptions.serial()),
+        "search.start" | "catalog.open" | "catalog.loadMore" | "catalog.refresh" | "discover.refresh"
+        | "discover.selectType" | "discover.selectCatalog" | "discover.selectGenre" | "discover.loadMore" =>
+            .Some(nuvio.bridge.MethodOptions.beside()),
+        _ => .None,
+    }
+}
+
+pub fn browse_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { nuvio.bridge.BridgeError } {
+    app.content.addons.initialize(app.core)
+    let method: str = call.method.clone()
+    if method == "search.start" {
+        let query = call.str_param("query")?
+        return run_search(app, call.id, query)
+    }
+    if method == "search.clear" {
+        app.home.browse.inner.with { mut s =>
+            s.search = SearchUiState {}
+            s.search_key = ""
+            s.search_query = ""
+        }
+        return "{\"cleared\":true}"
+    }
+    if method.starts_with("catalog.") {
+        if method == "catalog.open" {
+            let key = call.str_param("key")?
+            let source = call.str_param("source")?
+            open_catalog(app, key, source)?
+        }
+        if method == "catalog.loadMore" { load_catalog_page(app, false, false) }
+        if method == "catalog.refresh" { load_catalog_page(app, true, true) }
+        return catalog_json(app)
+    }
+    if method == "discover.refresh" { refresh_discover(app, call.opt_bool("force") == .Some(true)) }
+    if method == "discover.selectType" {
+        let type_ = call.str_param("type")?
+        select_discover_type(app, type_)
+    }
+    if method == "discover.selectCatalog" {
+        let key = call.str_param("catalogKey")?
+        select_discover_catalog(app, key)
+    }
+    if method == "discover.selectGenre" { select_discover_genre(app, call.opt_str("genre")) }
+    if method == "discover.loadMore" { load_more_discover(app) }
+    discover_json(app)
+}

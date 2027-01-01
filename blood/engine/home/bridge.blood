@@ -7,12 +7,14 @@ pub const HOME_TOPIC: str = "home"
 
 pub struct Service {
     pub home: HomeRepository,
+    pub browse: Browse,
 }
 
-pub fn Service.new() -> Service { Service { home: HomeRepository.new() } }
+pub fn Service.new() -> Service { Service { home: HomeRepository.new(), browse: Browse.new() } }
 
 pub fn Service.close(move s: Service) {
-    let Service { home } = move s
+    let Service { home, browse } = move s
+    Browse.close(move browse)
     HomeRepository.close(move home)
 }
 

@@ -19,7 +19,12 @@ stored file, the active-profile key, publishing to Home and the server pull (nee
 caller passes row definitions in and stores what `persist` returns.
 
 `poster`: the repository's refresh of Home after a change is left out (needs the home repository).
-`search`: `SearchRepository` (loading search and Discover) is left out, as are the server library choices.
+`search`: server library choices are left out.
+
+`browse` (2027-01-02, stand-in server only): `search.start`/`search.clear`, `discover.*` and `catalog.*`.
+The call that asked runs beside the others and replies when loading is done (Rust answers at once and
+works in the background). Left out: media server results, the `watched` catalog source, and reloading
+search or Discover by itself after an add-on or setting changes.
 Also done (2027-01-02, against a stand-in server): `home_repository` (rows, order, hidden and renamed
 rows, banner and banner details) with `home.snapshot` and `home.refresh`.
 
@@ -28,4 +33,4 @@ Left out of those:
   profile or settings changes).
 - No collection rows or collection banner fallback, server rows or MDBList banner ratings. Row settings are
   read but never saved back.
-- The rest of bridge.rs (continue-watching actions, home extras, resume prompt) and catalog screens.
+- The rest of bridge.rs (continue-watching actions, home extras, resume prompt).

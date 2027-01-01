@@ -64,6 +64,7 @@ pub fn session_json(app: nuvio.App) -> str needs { std.sys.Fs } {
 /// A new epoch: what was computed for the previous user or profile is dropped from now on.
 pub fn advance_epoch(app: nuvio.App) needs { std.sys.Fs } {
     let _ = app.bridge.bump_epoch()
+    app.home.browse.clear()
     app.bridge.emit("session", session_json(app))
 }
 

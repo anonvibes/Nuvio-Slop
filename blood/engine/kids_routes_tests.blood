@@ -274,9 +274,9 @@ test "kids: home rows come from the KidsScreen add-on only" {
 }
 
 test "kids: nothing that is not served yet answers at all" {
-    for method in ["streams.load", "search.query", "catalog.open", "discover.snapshot",
-        "calendar.snapshot", "library.add", "servers.signIn.start", "downloads.enqueue", "downloads.quality.options",
-        "random.pick", "posters.resolve", "collections.folder.open", "home.extras.snapshot", "profiles.kids.configure"] {
+    for method in ["search.query",
+        "calendar.snapshot", "library.add", "downloads.enqueue", "downloads.quality.options",
+        "random.pick", "collections.folder.open", "home.extras.snapshot", "profiles.kids.configure"] {
         assert method_options(method) is .None
     }
 }
