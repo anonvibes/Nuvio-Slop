@@ -1,0 +1,477 @@
+namespace nuvio.debrid
+
+// Port of direct_debrid_resolver.rs (`DirectDebridResolver.kt`); the `DebridProviderApis` part is in
+// debrid_provider_apis.blood. The settings are passed in by the caller.
+
+@derive(std.Eq)
+pub enum DirectDebridPlayableResult {
+    Success(nuvio.streams.StreamItem),
+    MissingApiKey,
+    NotCached,
+    Stale,
+    Error,
+}
+
+/// Kotlin `DirectDebridPlayableResult.toastMessage()`.
+pub fn DirectDebridPlayableResult.toast_message(r: DirectDebridPlayableResult) -> Option<str> {
+    match r {
+        .Success(_) => .None,
+        .MissingApiKey => .Some("Connect an account in Settings."),
+        .NotCached => .Some("Not cached on Torbox."),
+        .Stale => .Some("This link expired. Refreshing results."),
+        .Error => .Some("Could not open this link."),
+    }
+}
+
+@derive(std.Eq)
+pub enum DirectDebridResolveResult {
+    Success { url: str, filename: Option<str>, video_size: Option<i64> },
+    MissingApiKey,
+    NotCached,
+    Stale,
+    Error,
+}
+
+pub const DEBRID_RESOLVE_CACHE_TTL_MS: i64 = 900000
+
+priv struct CachedResolve {
+    result: DirectDebridResolveResult,
+    cached_at: i64,
+}
+
+/// Kotlin `object DirectDebridPlaybackResolver`. Close it with `close`.
+pub struct DirectDebridPlaybackResolver {
+    pub apis: DebridProviderApis,
+    cache: std.sync.Mutex<std.BTreeMap<str, CachedResolve>>,
+    flights: std.sync.SingleFlight<str, DirectDebridResolveResult, str>,
+}
+
+pub fn DirectDebridPlaybackResolver.new(move apis: DebridProviderApis) -> DirectDebridPlaybackResolver {
+    DirectDebridPlaybackResolver {
+        apis: apis,
+        cache: std.sync.Mutex.new(std.BTreeMap.new()),
+        flights: std.sync.SingleFlight.new(),
+    }
+}
+
+pub fn DirectDebridPlaybackResolver.close(move r: DirectDebridPlaybackResolver) {
+    let DirectDebridPlaybackResolver { apis: _, cache, flights } = move r
+    let _ = std.sync.Mutex.into_inner(move cache)
+    std.sync.SingleFlight.release(move flights)
+}
+
+priv fn DirectDebridPlaybackResolver.cached(r: DirectDebridPlaybackResolver, key: str) -> Option<DirectDebridResolveResult>
+    needs { std.sys.Clock } {
+    let now = nuvio.core.now_millis()
+    r.cache.with { mut entries =>
+        let .Some(entry) = entries.get_cloned(key) else { return .None }
+        let age = now - entry.cached_at
+        if age >= 0i64 && age <= DEBRID_RESOLVE_CACHE_TTL_MS {
+            .Some(entry.result.clone())
+        } else {
+            entries.remove(key)
+            .None
+        }
+    }
+}
+
+/// `force_refresh` drops the in-memory resolved link first, so a new one is requested. Callers
+/// that ask for the same link at the same time share one request.
+pub fn DirectDebridPlaybackResolver.resolve(
+    r: DirectDebridPlaybackResolver,
+    settings: DebridSettings,
+    stream: nuvio.streams.StreamItem,
+    season: Option<i32>,
+    episode: Option<i32>,
+    force_refresh: bool,
+) -> DirectDebridResolveResult needs { http.Client, std.sys.Clock } {
+    if !should_resolve_to_playable_stream(settings, stream) { return .Stale }
+    let .Some(key) = cache_key(settings, stream, season, episode) else {
+        return resolve_uncached(r.apis, settings, stream, season, episode)
+    }
+    if force_refresh {
+        r.cache.with { mut entries => entries.remove(key) }
+    }
+    if r.cached(key) is .Some(found) { return found.clone() }
+    try {
+        let outcome = r.flights.run_cloned(key.clone(), { =>
+            let result = resolve_uncached(r.apis, settings, stream, season, episode)
+            if result is .Success { .. } {
+                let entry = CachedResolve { result: result.clone(), cached_at: nuvio.core.now_millis() }
+                r.cache.with { mut entries => entries.insert(key.clone(), entry.clone()) }
+            }
+            .Ok(result)
+        })?
+        match outcome {
+            .Ok(result) => result.clone(),
+            .Err(_) => .Error,
+        }
+    } catch {
+        _ => .Error
+    }
+}
+
+pub fn DirectDebridPlaybackResolver.cached_playable_stream(
+    r: DirectDebridPlaybackResolver,
+    settings: DebridSettings,
+    stream: nuvio.streams.StreamItem,
+    season: Option<i32>,
+    episode: Option<i32>,
+) -> Option<nuvio.streams.StreamItem> needs { std.sys.Clock } {
+    if !should_resolve_to_playable_stream(settings, stream) { return .None }
+    let .Some(key) = cache_key(settings, stream, season, episode) else { return .None }
+    let .Some(result) = r.cached(key) else { return .None }
+    .Some(with_resolved_debrid_url(stream, result))
+}
+
+pub fn DirectDebridPlaybackResolver.resolve_to_playable_stream(
+    r: DirectDebridPlaybackResolver,
+    settings: DebridSettings,
+    stream: nuvio.streams.StreamItem,
+    season: Option<i32>,
+    episode: Option<i32>,
+    force_refresh: bool,
+) -> DirectDebridPlayableResult needs { http.Client, std.sys.Clock } {
+    if !should_resolve_to_playable_stream(settings, stream) { return .Success(stream.clone()) }
+    let result = r.resolve(settings, stream, season, episode, force_refresh)
+    match result {
+        .Success { .. } => .Success(with_resolved_debrid_url(stream, result)),
+        .MissingApiKey => .MissingApiKey,
+        .NotCached => .NotCached,
+        .Stale => .Stale,
+        .Error => .Error,
+    }
+}
+
+pub fn should_resolve_to_playable_stream(settings: DebridSettings, stream: nuvio.streams.StreamItem) -> bool {
+    if !settings.can_resolve_playable_links() { return false }
+    if stream.needs_local_debrid_resolve() {
+        return stream.is_installed_addon_stream() && local_torrent_resolve_credential(settings).is_some()
+    }
+    if !stream.is_installed_addon_stream() || !stream.is_direct_debrid_stream() || stream.playable_direct_url().is_some() {
+        return false
+    }
+    let service: Option<str> = match stream.client_resolve {
+        .Some(c) => c.service.clone(),
+        .None => .None,
+    }
+    let .Some(provider) = provider_by_id(service) else { return false }
+    let id: str = provider.id.clone()
+    settings.active_resolver_provider_id() == .Some(id.clone())
+        && !nuvio.content.is_blank(settings.api_key_for(.Some(id.clone())))
+        && debrid_api_for(.Some(id)).is_some()
+}
+
+priv fn local_torrent_resolve_credential(settings: DebridSettings) -> Option<DebridServiceCredential> {
+    let .Some(c) = settings.active_resolver_credential() else { return .None }
+    if !c.provider.supports(DebridProviderCapability.LocalTorrentResolve) { return .None }
+    .Some(c.clone())
+}
+
+/// The text, unless it is absent or only white space.
+priv fn kept(value: Option<str>) -> Option<str> {
+    let .Some(v) = value else { return .None }
+    if nuvio.content.is_blank(v) { .None } else { .Some(v.clone()) }
+}
+
+priv fn trimmed_lower(value: str) -> str { std.text.lower(nuvio.content.uni_trim(value)) }
+
+priv fn number_text(value: Option<i32>) -> str {
+    match value {
+        .Some(i) => "$i",
+        .None => "",
+    }
+}
+
+priv fn either_text(a: Option<str>, b: Option<str>) -> Option<str> {
+    if a.is_some() { a.clone() } else { b.clone() }
+}
+
+priv fn either_number(a: Option<i32>, b: Option<i32>) -> Option<i32> {
+    if a.is_some() { a } else { b }
+}
+
+pub fn cache_key(settings: DebridSettings, stream: nuvio.streams.StreamItem, season: Option<i32>, episode: Option<i32>) -> Option<str> {
+    let parts: Vec<str> = []
+    match stream.client_resolve {
+        .None => {
+            if !stream.needs_local_debrid_resolve() { return .None }
+            let .Some(account) = local_torrent_resolve_credential(settings) else { return .None }
+            let api_key = nuvio.content.uni_trim(account.api_key)
+            if api_key.is_empty() { return .None }
+            let identity = either_text(either_text(stream.info_hash, stream.torrent_magnet_uri()), stream.behavior_hints.filename)
+            let .Some(identity_text) = identity else { return .None }
+            parts.push(account.provider.id.clone())
+            parts.push(stable_fingerprint(api_key))
+            parts.push(trimmed_lower(identity_text))
+            parts.push(number_text(stream.file_idx))
+            parts.push(trimmed_lower(stream.behavior_hints.filename.clone() ?? ""))
+            parts.push(number_text(season))
+            parts.push(number_text(episode))
+        },
+        .Some(resolve) => {
+            let .Some(provider) = provider_by_id(resolve.service) else { return .None }
+            let id: str = provider.id.clone()
+            if settings.active_resolver_provider_id() != .Some(id.clone()) { return .None }
+            let api_key = nuvio.content.uni_trim(settings.api_key_for(.Some(id.clone())))
+            if api_key.is_empty() { return .None }
+            let identity = either_text(either_text(either_text(resolve.info_hash, resolve.magnet_uri), resolve.torrent_name), resolve.filename)
+            let .Some(identity_text) = identity else { return .None }
+            let filename = either_text(resolve.filename, stream.behavior_hints.filename)
+            parts.push(id)
+            parts.push(stable_fingerprint(api_key))
+            parts.push(trimmed_lower(identity_text))
+            parts.push(number_text(resolve.file_idx))
+            parts.push(trimmed_lower(filename ?? ""))
+            parts.push(number_text(either_number(season, resolve.season)))
+            parts.push(number_text(either_number(episode, resolve.episode)))
+        },
+    }
+    .Some(std.text.join(parts, "|"))
+}
+
+/// Hex of the Kotlin hash over the UTF-16 units, so the raw key is never part of a cache key.
+pub fn stable_fingerprint(value: str) -> str {
+    let hash: u64 = 1125899906842597
+    for c in value.chars() {
+        let u: u32 = c
+        if u < 65536 {
+            hash = hash.wrapping_mul(31).wrapping_add(u.to_u64())
+        } else {
+            let rest = (u - 65536).to_u64()
+            hash = hash.wrapping_mul(31).wrapping_add(55296 + rest / 1024)
+            hash = hash.wrapping_mul(31).wrapping_add(56320 + rest % 1024)
+        }
+    }
+    hex_text(hash)
+}
+
+priv fn hex_text(value: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let shift: u64 = 60
+    loop {
+        let nibble = (value >> shift) & 15
+        if nibble != 0 || !out.is_empty() || shift == 0 { out.push(digits[nibble..nibble + 1]) }
+        if shift == 0 { break }
+        shift -= 4
+    }
+    out
+}
+
+pub fn with_resolved_debrid_url(stream: nuvio.streams.StreamItem, result: DirectDebridResolveResult) -> nuvio.streams.StreamItem {
+    let out = stream.clone()
+    if result is .Success { url, filename, video_size } {
+        out.url = .Some(url.clone())
+        out.external_url = .None
+        out.behavior_hints.filename = either_text(filename, out.behavior_hints.filename)
+        if video_size.is_some() { out.behavior_hints.video_size = video_size }
+        out.debrid_resolved = true
+    }
+    out
+}
+
+priv fn resolve_torbox_torrent(
+    apis: DebridProviderApis,
+    api_key: str,
+    magnet: str,
+    resolve: nuvio.streams.StreamClientResolve,
+    season: Option<i32>,
+    episode: Option<i32>,
+    fallback_filename: Option<str>,
+    fallback_size: Option<i64>,
+) -> DirectDebridResolveResult needs { http.Client } {
+    try {
+        torbox_torrent_link(apis, api_key, magnet, resolve, season, episode, fallback_filename, fallback_size)?
+    } catch {
+        _ => .Error
+    }
+}
+
+priv fn torbox_torrent_link(
+    apis: DebridProviderApis,
+    api_key: str,
+    magnet: str,
+    resolve: nuvio.streams.StreamClientResolve,
+    season: Option<i32>,
+    episode: Option<i32>,
+    fallback_filename: Option<str>,
+    fallback_size: Option<i64>,
+) -> DirectDebridResolveResult needs { http.Client } fails { nuvio.core.HttpError } {
+    let create = apis.torbox.create_torrent(api_key, magnet)?
+    let found: Option<i32> = .None
+    if create.body is .Some(body) && body.success != .Some(false) {
+        if body.data is .Some(data) { found = data.resolved_torrent_id() }
+    }
+    let .Some(torrent_id) = found else {
+        if create.status == 401 || create.status == 403 { return .Error }
+        if create.status == 409 { return .NotCached }
+        return .Stale
+    }
+    let torrent = apis.torbox.get_torrent(api_key, torrent_id)?
+    if !torrent.is_successful() { return .Stale }
+    let files: Vec<TorboxTorrentFileDto> = []
+    if torrent.body is .Some(body) {
+        if body.data is .Some(data) {
+            if data.files is .Some(list) {
+                for i in 0..list.len() {
+                    files.push(list[i].clone())
+                }
+            }
+        }
+    }
+    let .Some(file) = select_torbox_file(files, resolve, season, episode) else { return .Stale }
+    let .Some(file_id) = file.id else { return .Stale }
+    let link = apis.torbox.request_download_link(api_key, torrent_id, .Some(file_id))?
+    if !link.is_successful() { return .Stale }
+    let data: Option<str> = match link.body {
+        .Some(b) => b.data.clone(),
+        .None => .None,
+    }
+    let .Some(url) = kept(data) else { return .Stale }
+    .Success {
+        url: url.clone(),
+        filename: either_text(kept(.Some(file.display_name())), fallback_filename),
+        video_size: if file.size.is_some() { file.size } else { fallback_size },
+    }
+}
+
+priv fn resolve_premiumize_direct_download(
+    apis: DebridProviderApis,
+    api_key: str,
+    source: str,
+    resolve: nuvio.streams.StreamClientResolve,
+    season: Option<i32>,
+    episode: Option<i32>,
+    fallback_filename: Option<str>,
+    fallback_size: Option<i64>,
+) -> DirectDebridResolveResult needs { http.Client } {
+    let source = nuvio.content.uni_trim(source)
+    if source.is_empty() { return .Stale }
+    try {
+        let response = apis.premiumize.direct_download(api_key, source)?
+        if !response.is_successful() {
+            return if response.status == 401 || response.status == 403 { .Error } else { .Stale }
+        }
+        let .Some(body) = response.body else { return .Stale }
+        if body.status is .Some(status) && std.text.eq_ignore_ascii_case(status, "error") {
+            let said: Vec<str> = []
+            if body.message is .Some(m) { said.push(m.clone()) }
+            if body.code is .Some(c) { said.push(c.clone()) }
+            let message = std.text.lower(std.text.join(said, " "))
+            return if message.contains("cache") || message.contains("not found") { .NotCached } else { .Stale }
+        }
+        let files: Vec<PremiumizeDirectDownloadFileDto> = []
+        if body.content is .Some(list) {
+            for i in 0..list.len() {
+                files.push(list[i].clone())
+            }
+        }
+        let .Some(file) = select_premiumize_file(files, resolve, season, episode) else { return .Stale }
+        let .Some(url) = kept(file.link) else { return .Stale }
+        .Success {
+            url: url.clone(),
+            filename: either_text(kept(.Some(file.display_name())), fallback_filename),
+            video_size: if file.size.is_some() { file.size } else { fallback_size },
+        }
+    } catch {
+        _ => .Error
+    }
+}
+
+/// Kotlin `LocalDebridAddonStreamResolver`.
+priv fn resolve_local_addon_stream(
+    apis: DebridProviderApis,
+    settings: DebridSettings,
+    stream: nuvio.streams.StreamItem,
+    season: Option<i32>,
+    episode: Option<i32>,
+) -> DirectDebridResolveResult needs { http.Client } {
+    let .Some(account) = local_torrent_resolve_credential(settings) else { return .MissingApiKey }
+    let api_key = nuvio.content.uni_trim(account.api_key)
+
+    let hash: str = trimmed_lower(stream.info_hash.clone() ?? "")
+    let state: Option<nuvio.streams.StreamDebridCacheState> = match stream.debrid_cache_status {
+        .Some(s) => .Some(s.state),
+        .None => .None,
+    }
+    let not_cached = state == .Some(nuvio.streams.StreamDebridCacheState.NotCached)
+    let known_cached = state == .Some(nuvio.streams.StreamDebridCacheState.Cached)
+    if not_cached { return .NotCached }
+    if !hash.is_empty() && !known_cached && account.provider.supports(DebridProviderCapability.LocalTorrentCacheCheck) {
+        if is_cached(apis, account, hash) == .Some(false) { return .NotCached }
+    }
+
+    let .Some(magnet) = magnet_from_stream(stream) else { return .Stale }
+    let resolve = nuvio.streams.StreamClientResolve {
+        type_: .Some("torrent"),
+        info_hash: stream.info_hash.clone(),
+        file_idx: stream.file_idx,
+        magnet_uri: stream.torrent_magnet_uri(),
+        sources: stream.sources.clone(),
+        filename: stream.behavior_hints.filename.clone(),
+        season: season,
+        episode: episode,
+        service: .Some(account.provider.id.clone()),
+        is_cached: .Some(known_cached),
+    }
+    let size = stream.behavior_hints.video_size
+    if account.provider.id == TORBOX_ID {
+        let filename = kept(stream.behavior_hints.filename)
+        resolve_torbox_torrent(apis, api_key, magnet, resolve, season, episode, filename, size)
+    } else if account.provider.id == PREMIUMIZE_ID {
+        resolve_premiumize_direct_download(apis, api_key, magnet, resolve, season, episode, stream.behavior_hints.filename, size)
+    } else {
+        .Error
+    }
+}
+
+/// Kotlin `DebridProviderApi.resolveClientStream`.
+priv fn resolve_client_stream(
+    apis: DebridProviderApis,
+    provider_id: str,
+    stream: nuvio.streams.StreamItem,
+    api_key: str,
+    season: Option<i32>,
+    episode: Option<i32>,
+) -> DirectDebridResolveResult needs { http.Client } {
+    let .Some(resolve) = stream.client_resolve else { return .Error }
+    let magnet: Option<str> = match kept(resolve.magnet_uri) {
+        .Some(m) => .Some(m.clone()),
+        .None => match kept(resolve.info_hash) {
+            .Some(hash) => .Some(build_magnet(hash, resolve.sources, .None)),
+            .None => .None,
+        },
+    }
+    if provider_id == TORBOX_ID {
+        let .Some(link) = magnet else { return .Stale }
+        resolve_torbox_torrent(apis, api_key, link, resolve, season, episode, .None, .None)
+    } else if provider_id == PREMIUMIZE_ID {
+        let .Some(source) = either_text(magnet, kept(stream.playable_direct_url())) else { return .Stale }
+        resolve_premiumize_direct_download(apis, api_key, source, resolve, season, episode, stream.behavior_hints.filename, stream.behavior_hints.video_size)
+    } else {
+        .Error
+    }
+}
+
+priv fn resolve_uncached(
+    apis: DebridProviderApis,
+    settings: DebridSettings,
+    stream: nuvio.streams.StreamItem,
+    season: Option<i32>,
+    episode: Option<i32>,
+) -> DirectDebridResolveResult needs { http.Client } {
+    if stream.needs_local_debrid_resolve() {
+        return resolve_local_addon_stream(apis, settings, stream, season, episode)
+    }
+    let service: Option<str> = match stream.client_resolve {
+        .Some(c) => c.service.clone(),
+        .None => .None,
+    }
+    let .Some(provider) = provider_by_id(service) else { return .Error }
+    let id: str = provider.id.clone()
+    if settings.active_resolver_provider_id() != .Some(id.clone()) { return .Stale }
+    let api_key = nuvio.content.uni_trim(settings.api_key_for(.Some(id.clone())))
+    if api_key.is_empty() { return .MissingApiKey }
+    resolve_client_stream(apis, id, stream, api_key, season, episode)
+}

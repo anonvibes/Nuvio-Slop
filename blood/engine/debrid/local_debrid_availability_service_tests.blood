@@ -1,0 +1,23 @@
+namespace nuvio.debrid
+
+fn item(name: str) -> LocalDebridCachedItem { LocalDebridCachedItem { name: .Some(name.clone()), size: .Some(1i64) } }
+
+test "torbox_alias_hits_are_mapped_back_to_the_requested_hash" {
+    let cached: std.BTreeMap<str, LocalDebridCachedItem> = std.BTreeMap.new()
+    cached.insert("canonical", item("one"))
+    let one: Vec<str> = ["asked"]
+    let resolved = resolve_torbox_alias_matches(move cached, one, { _ => .None })
+    assert resolved.len() == 1 && resolved.get_cloned("asked").is_some()
+
+    let mixed: std.BTreeMap<str, LocalDebridCachedItem> = std.BTreeMap.new()
+    mixed.insert("a", item("a"))
+    mixed.insert("canonical", item("b"))
+    let two: Vec<str> = ["a", "b"]
+    let both = resolve_torbox_alias_matches(move mixed, two, { hash =>
+        let found: std.BTreeMap<str, LocalDebridCachedItem> = std.BTreeMap.new()
+        found.insert("canonical", item(hash))
+        .Some(move found)
+    })
+    assert both.get_cloned("b") == .Some(item("b"))
+    assert both.get_cloned("a") == .Some(item("a"))
+}

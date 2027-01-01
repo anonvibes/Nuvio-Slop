@@ -1,0 +1,303 @@
+namespace nuvio.debrid
+
+// Port of local_debrid_availability_service.rs. The settings are passed in (the caller reads them
+// from `DebridSettingsRepository`); the clients come from `DebridProviderApis`.
+
+@derive(std.Eq)
+pub struct LocalDebridCachedItem {
+    pub name: Option<str>,
+    pub size: Option<i64>,
+}
+
+/// Kotlin `object LocalDebridService`. `.None` when the service could not say.
+pub fn check_cached(apis: DebridProviderApis, account: DebridServiceCredential, hashes: [str]) -> Option<std.BTreeMap<str, LocalDebridCachedItem>>
+    needs { http.Client } {
+    if account.provider.id == TORBOX_ID {
+        check_torbox_cached(apis, account.api_key, hashes)
+    } else if account.provider.id == PREMIUMIZE_ID {
+        check_premiumize_cached(apis, account.api_key, hashes)
+    } else {
+        .None
+    }
+}
+
+pub fn is_cached(apis: DebridProviderApis, account: DebridServiceCredential, hash: str) -> Option<bool>
+    needs { http.Client } {
+    let normalized = nuvio.content.uni_trim(hash).lower()
+    if normalized.is_empty() { return .None }
+    let hashes: Vec<str> = [normalized.clone()]
+    let .Some(cached) = check_cached(apis, account, hashes) else { return .None }
+    .Some(cached.get_cloned(normalized).is_some())
+}
+
+priv fn check_torbox_cached(apis: DebridProviderApis, api_key: str, hashes: [str]) -> Option<std.BTreeMap<str, LocalDebridCachedItem>>
+    needs { http.Client } {
+    let .Some(cached) = request_torbox_cached(apis, api_key, hashes) else { return .None }
+    // Rust asks for the unmatched hashes side by side; here one after another, with the same result.
+    .Some(resolve_torbox_alias_matches(move cached, hashes, { hash =>
+        let one: Vec<str> = [hash.clone()]
+        request_torbox_cached(apis, api_key, one)
+    }))
+}
+
+priv fn request_torbox_cached(apis: DebridProviderApis, api_key: str, hashes: [str]) -> Option<std.BTreeMap<str, LocalDebridCachedItem>>
+    needs { http.Client } {
+    try {
+        let response = apis.torbox.check_cached(api_key, hashes)?
+        if !response.is_successful() { return .None }
+        let out: std.BTreeMap<str, LocalDebridCachedItem> = std.BTreeMap.new()
+        if response.body is .Some(envelope) {
+            if envelope.success == .Some(false) { return .None }
+            if envelope.data is .Some(data) {
+                for (key, value) in data.entries_cloned() {
+                    out.insert(key.lower(), LocalDebridCachedItem { name: value.name.clone(), size: value.size })
+                }
+            }
+        }
+        .Some(move out)
+    } catch {
+        _ => .None
+    }
+}
+
+priv fn as_long(value: std.json.Value) -> Option<i64> {
+    if value.as_i64() is .Some(n) { return .Some(n) }
+    let .Some(text) = value.as_str() else { return .None }
+    try {
+        .Some(std.text.parse_i64(text)?)
+    } catch {
+        _ => .None
+    }
+}
+
+priv fn check_premiumize_cached(apis: DebridProviderApis, api_key: str, hashes: [str]) -> Option<std.BTreeMap<str, LocalDebridCachedItem>>
+    needs { http.Client } {
+    let sources: Vec<str> = []
+    for i in 0..hashes.len() {
+        let h = hashes[i].clone()
+        sources.push("magnet:?xt=urn:btih:$h")
+    }
+    try {
+        let response = apis.premiumize.check_cache(api_key, sources)?
+        if !response.is_successful() { return .None }
+        let out: std.BTreeMap<str, LocalDebridCachedItem> = std.BTreeMap.new()
+        let .Some(body) = response.body else { return .Some(move out) }
+        if body.status is .Some(status) && std.text.eq_ignore_ascii_case(status, "error") { return .None }
+        let .Some(flags) = body.response else { return .Some(move out) }
+        for i in 0..hashes.len() {
+            if i >= flags.len() || !flags[i] { continue }
+            let name: Option<str> = match body.filename {
+                .Some(names) => if i < names.len() { names[i].clone() } else { .None },
+                .None => .None,
+            }
+            let size: Option<i64> = match body.filesize {
+                .Some(sizes) => if i < sizes.len() { as_long(sizes[i]) } else { .None },
+                .None => .None,
+            }
+            out.insert(hashes[i].clone(), LocalDebridCachedItem { name: name, size: size })
+        }
+        .Some(move out)
+    } catch {
+        _ => .None
+    }
+}
+
+priv fn first_of(map: std.BTreeMap<str, LocalDebridCachedItem>) -> Option<LocalDebridCachedItem> {
+    for (_, item) in map.entries_cloned() {
+        return .Some(item.clone())
+    }
+    .None
+}
+
+priv fn contains_text(list: [str], value: str) -> bool {
+    for i in 0..list.len() {
+        if list[i] == value { return true }
+    }
+    false
+}
+
+/// TorBox matches hashes through its alternative-hash index and answers with the canonical hash as
+/// key, so an alias hit would otherwise read as a cache miss.
+pub fn resolve_torbox_alias_matches(
+    move cached: std.BTreeMap<str, LocalDebridCachedItem>,
+    requested_hashes: [str],
+    fetch_cached: str -> Option<std.BTreeMap<str, LocalDebridCachedItem>>,
+) -> std.BTreeMap<str, LocalDebridCachedItem> {
+    let all_requested = true
+    for (key, _) in cached.entries_cloned() {
+        if !contains_text(requested_hashes, key) { all_requested = false }
+    }
+    if all_requested { return cached }
+    // One requested hash: every returned entry can only be its match.
+    if requested_hashes.len() == 1 {
+        let .Some(item) = first_of(cached) else { return cached }
+        let out: std.BTreeMap<str, LocalDebridCachedItem> = std.BTreeMap.new()
+        out.insert(requested_hashes[0].clone(), item)
+        return out
+    }
+    let pending: Vec<str> = []
+    for i in 0..requested_hashes.len() {
+        if cached.get_cloned(requested_hashes[i]).is_none() { pending.push(requested_hashes[i].clone()) }
+    }
+    let resolved = move cached
+    for i in 0..pending.len() {
+        let .Some(found) = fetch_cached(pending[i].clone()) else { continue }
+        if first_of(found) is .Some(item) { resolved.insert(pending[i].clone(), item.clone()) }
+    }
+    resolved
+}
+
+priv fn is_final(stream: nuvio.streams.StreamItem) -> bool {
+    match stream.debrid_cache_status {
+        .Some(s) => s.state == nuvio.streams.StreamDebridCacheState.Cached || s.state == nuvio.streams.StreamDebridCacheState.NotCached,
+        .None => false,
+    }
+}
+
+pub fn local_availability_hash(stream: nuvio.streams.StreamItem) -> Option<str> {
+    let .Some(raw) = stream.info_hash else { return .None }
+    let hash = nuvio.content.uni_trim(raw).lower()
+    if stream.is_installed_addon_stream() && stream.needs_local_debrid_resolve() && !hash.is_empty() { .Some(hash) } else { .None }
+}
+
+priv fn eligible(group: nuvio.streams.AddonStreamGroup, ids: Option<Vec<str>>) -> bool {
+    match ids {
+        .Some(list) => contains_text(list, group.addon_id),
+        .None => true,
+    }
+}
+
+priv fn update_availability_status(
+    groups: [nuvio.streams.AddonStreamGroup],
+    ids: Option<Vec<str>>,
+    transform: (move nuvio.streams.StreamItem) -> nuvio.streams.StreamItem,
+) -> Vec<nuvio.streams.AddonStreamGroup> {
+    let out: Vec<nuvio.streams.AddonStreamGroup> = []
+    for i in 0..groups.len() {
+        let group = groups[i].clone()
+        if eligible(group, ids) {
+            let streams: Vec<nuvio.streams.StreamItem> = []
+            for j in 0..group.streams.len() {
+                streams.push(transform(group.streams[j].clone()))
+            }
+            group.streams = move streams
+        }
+        out.push(move group)
+    }
+    out
+}
+
+priv fn with_status(
+    move stream: nuvio.streams.StreamItem,
+    account: DebridServiceCredential,
+    state: nuvio.streams.StreamDebridCacheState,
+    item: Option<LocalDebridCachedItem>,
+) -> nuvio.streams.StreamItem {
+    let cached_name: Option<str> = match item {
+        .Some(i) => i.name.clone(),
+        .None => .None,
+    }
+    let cached_size: Option<i64> = match item {
+        .Some(i) => i.size,
+        .None => .None,
+    }
+    let out = move stream
+    out.debrid_cache_status = .Some(nuvio.streams.StreamDebridCacheStatus {
+        provider_id: account.provider.id.clone(),
+        provider_name: account.provider.display_name.clone(),
+        state: state,
+        cached_name: cached_name,
+        cached_size: cached_size,
+    })
+    out
+}
+
+priv fn cache_check_account(settings: DebridSettings) -> Option<DebridServiceCredential> {
+    if !settings.can_resolve_playable_links() { return .None }
+    let .Some(account) = settings.active_resolver_credential() else { return .None }
+    if !account.provider.supports(DebridProviderCapability.LocalTorrentCacheCheck) { return .None }
+    .Some(account.clone())
+}
+
+// `LocalDebridAvailabilityService`: it holds nothing of its own, so these are plain functions.
+
+pub fn has_pending_cache_check(settings: DebridSettings, groups: [nuvio.streams.AddonStreamGroup], eligible_group_ids: Option<Vec<str>>) -> bool {
+    if cache_check_account(settings).is_none() { return false }
+    for i in 0..groups.len() {
+        if !eligible(groups[i], eligible_group_ids) { continue }
+        for j in 0..groups[i].streams.len() {
+            if local_availability_hash(groups[i].streams[j]).is_some() && !is_final(groups[i].streams[j]) { return true }
+        }
+    }
+    false
+}
+
+pub fn mark_checking(settings: DebridSettings, groups: [nuvio.streams.AddonStreamGroup], eligible_group_ids: Option<Vec<str>>) -> Vec<nuvio.streams.AddonStreamGroup> {
+    let .Some(account) = cache_check_account(settings) else {
+        let same: Vec<nuvio.streams.AddonStreamGroup> = []
+        for i in 0..groups.len() {
+            same.push(groups[i].clone())
+        }
+        return same
+    }
+    update_availability_status(groups, eligible_group_ids, { move stream =>
+        let cached = match stream.debrid_cache_status {
+            .Some(s) => s.state == nuvio.streams.StreamDebridCacheState.Cached,
+            .None => false,
+        }
+        if local_availability_hash(stream).is_none() || cached {
+            stream
+        } else {
+            with_status(move stream, account, nuvio.streams.StreamDebridCacheState.Checking, .None)
+        }
+    })
+}
+
+pub fn annotate_cached_availability(
+    apis: DebridProviderApis,
+    settings: DebridSettings,
+    move groups: Vec<nuvio.streams.AddonStreamGroup>,
+    eligible_group_ids: Option<Vec<str>>,
+) -> Vec<nuvio.streams.AddonStreamGroup> needs { http.Client } {
+    let .Some(account) = cache_check_account(settings) else { return groups }
+    let hashes: Vec<str> = []
+    for i in 0..groups.len() {
+        if !eligible(groups[i], eligible_group_ids) { continue }
+        for j in 0..groups[i].streams.len() {
+            if is_final(groups[i].streams[j]) { continue }
+            if local_availability_hash(groups[i].streams[j]) is .Some(hash) && !contains_text(hashes, hash) {
+                hashes.push(hash.clone())
+            }
+        }
+    }
+    if hashes.is_empty() { return groups }
+    let .Some(cached) = check_cached(apis, account, hashes) else {
+        return update_availability_status(groups, eligible_group_ids, { move stream =>
+            if local_availability_hash(stream).is_none() {
+                stream
+            } else {
+                with_status(move stream, account, nuvio.streams.StreamDebridCacheState.Unknown, .None)
+            }
+        })
+    }
+    update_availability_status(groups, eligible_group_ids, { move stream =>
+        match local_availability_hash(stream) {
+            .None => stream,
+            .Some(hash) => if is_final(stream) {
+                stream
+            } else {
+                let item = cached.get_cloned(hash)
+                let state = if item.is_none() { nuvio.streams.StreamDebridCacheState.NotCached } else { nuvio.streams.StreamDebridCacheState.Cached }
+                with_status(move stream, account, state, item)
+            },
+        }
+    })
+}
+
+/// Identifies the account used for cache checks, without the raw key, so a source search checked
+/// with another account or none is not reused.
+pub fn cache_check_configuration(settings: DebridSettings) -> str {
+    let .Some(account) = cache_check_account(settings) else { return "none" }
+    let hash = java_string_hash(account.api_key)
+    "${account.provider.id}:$hash"
+}

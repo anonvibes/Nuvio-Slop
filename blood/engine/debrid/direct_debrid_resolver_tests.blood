@@ -1,0 +1,58 @@
+namespace nuvio.debrid
+
+// The Rust file has no tests of its own; these pin the behaviour with a stub service.
+
+fn resolver_settings() -> DebridSettings {
+    let keys: std.BTreeMap<str, str> = std.BTreeMap.new()
+    keys.insert(TORBOX_ID.clone(), "key")
+    DebridSettings { enabled: true, provider_api_keys: move keys }
+}
+
+fn torrent_stream(hash: str) -> nuvio.streams.StreamItem {
+    nuvio.streams.StreamItem { addon_name: "A", addon_id: "addon:a", info_hash: .Some(hash.clone()) }
+}
+
+fn resolver_stub(create_status: u16) -> http.ClientStubConfig {
+    let created: str = if create_status == 200 { "{\"success\":true,\"data\":{\"torrent_id\":5}}" } else { "{\"success\":false}" }
+    http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Post, http.StubMatch.Url("https://api.torbox.app/v1/api/torrents/checkcached?format=object"), 200, "{\"success\":true,\"data\":{\"abc\":{}}}"))
+        .with_route(http.StubRoute.text(.Post, http.StubMatch.Url("https://api.torbox.app/v1/api/torrents/createtorrent"), create_status, created))
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url("https://api.torbox.app/v1/api/torrents/mylist?id=5&bypass_cache=true"), 200, "{\"success\":true,\"data\":{\"files\":[{\"id\":2,\"name\":\"movie.mkv\",\"size\":9}]}}"))
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url("https://api.torbox.app/v1/api/torrents/requestdl?token=key&torrent_id=5&file_id=2&zip_link=false&redirect=false&append_name=false"), 200, "{\"success\":true,\"data\":\"https://cdn.example/movie.mkv\"}"))
+}
+
+test "fingerprint_matches_the_kotlin_hash" {
+    assert stable_fingerprint("") == "3ffffffffffe5"
+    assert stable_fingerprint("a") != stable_fingerprint("b")
+}
+
+test "a_torrent_stream_resolves_to_a_link_and_is_remembered" {
+    let config = resolver_stub(200)
+    provide { http.Client.Stub(move config), std.sys.Clock.Fixed } {
+        let resolver = DirectDebridPlaybackResolver.new(DebridProviderApis {})
+        defer resolver.close()
+        let settings = resolver_settings()
+        let stream = torrent_stream("ABC")
+        assert resolver.cached_playable_stream(settings, stream, .None, .None).is_none()
+        let result = resolver.resolve_to_playable_stream(settings, stream, .None, .None, false)
+        let url: Option<str> = match result {
+            .Success(s) => s.url.clone(),
+            _ => .None,
+        }
+        assert url == .Some("https://cdn.example/movie.mkv")
+        assert resolver.cached_playable_stream(settings, stream, .None, .None).is_some()
+    }
+}
+
+test "a_refused_torrent_reads_as_not_cached" {
+    let config = resolver_stub(409)
+    provide { http.Client.Stub(move config), std.sys.Clock.Fixed } {
+        let resolver = DirectDebridPlaybackResolver.new(DebridProviderApis {})
+        defer resolver.close()
+        let settings = resolver_settings()
+        let stream = torrent_stream("abc")
+        assert resolver.resolve(settings, stream, .None, .None, false) == DirectDebridResolveResult.NotCached
+        let shown = resolver.resolve_to_playable_stream(settings, stream, .None, .None, true)
+        assert shown.toast_message() == .Some("Not cached on Torbox.")
+    }
+}
