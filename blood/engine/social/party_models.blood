@@ -1,0 +1,322 @@
+namespace nuvio.social
+
+// Port of party_models.rs (Kotlin features/party/PartyModels.kt). Empty optional fields are left out
+// of what is sent, as the Rust engine does.
+
+@derive(std.Eq, std.Json)
+pub struct PartySource {
+    @std.Json(omit_empty)
+    pub info_hash: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub file_idx: Option<i32> = .None,
+    @std.Json(omit_empty)
+    pub filename: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub video_size: Option<i64> = .None,
+    @std.Json(omit_empty)
+    pub binge_group: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub addon_id: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub name: Option<str> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct PartyMedia {
+    @std.Json(rename: "type")
+    pub type_: str,
+    pub meta_id: str,
+    pub meta_type: str,
+    @std.Json(omit_empty)
+    pub video_id: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub season: Option<i32> = .None,
+    @std.Json(omit_empty)
+    pub episode: Option<i32> = .None,
+    pub title: str = "",
+    @std.Json(omit_empty)
+    pub episode_title: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub description: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub poster: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub background: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub logo: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub source: Option<PartySource> = .None,
+}
+
+pub fn PartyMedia.key(m: PartyMedia) -> str {
+    party_media_key(m.meta_type, m.meta_id, m.season, m.episode)
+}
+
+@derive(std.Eq, std.Json)
+pub struct PartyStream {
+    pub media_key: str,
+    pub url: str,
+    pub headers: std.BTreeMap<str, str> = std.BTreeMap.new(),
+    pub response_headers: std.BTreeMap<str, str> = std.BTreeMap.new(),
+    @std.Json(omit_empty)
+    pub name: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub description: Option<str> = .None,
+    pub addon_name: str = "",
+    pub addon_id: str = "",
+    @std.Json(omit_empty)
+    pub addon_logo: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub filename: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub video_size: Option<i64> = .None,
+    @std.Json(omit_empty)
+    pub binge_group: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub stream_type: Option<str> = .None,
+    pub badges: Vec<nuvio.streams.StreamBadge> = [],
+    @std.Json(omit_empty)
+    pub clear_keys: Option<str> = .None,
+}
+
+pub fn PartyStream.to_stream_item(s: PartyStream) -> nuvio.streams.StreamItem {
+    let clear_keys: Option<str> = .None
+    if s.clear_keys is .Some(keys) {
+        clear_keys = nuvio.streams.to_stream_clear_keys(std.json.Value.Str { value: keys.clone() })
+    }
+    nuvio.streams.StreamItem {
+        name: s.name.clone(),
+        description: s.description.clone(),
+        url: .Some(s.url.clone()),
+        addon_name: s.addon_name.clone(),
+        addon_id: s.addon_id.clone(),
+        addon_logo: s.addon_logo.clone(),
+        stream_type: s.stream_type.clone(),
+        behavior_hints: nuvio.streams.StreamBehaviorHints {
+            binge_group: s.binge_group.clone(),
+            not_web_ready: false,
+            video_hash: .None,
+            video_size: s.video_size,
+            filename: s.filename.clone(),
+            proxy_headers: .Some(nuvio.streams.StreamProxyHeaders {
+                request: .Some(s.headers.clone()),
+                response: .Some(s.response_headers.clone()),
+            }),
+            clear_keys,
+        },
+        badges: s.badges.clone(),
+    }
+}
+
+/// A web link that other people's computers can reach (not one served from this computer).
+pub fn is_shareable_stream_url(url: str) -> bool {
+    let lower = std.text.lower(url)
+    let rest: str = if lower.starts_with("https://") {
+        lower[8..lower.len()].clone()
+    } else if lower.starts_with("http://") {
+        lower[7..lower.len()].clone()
+    } else {
+        return false
+    }
+    if rest.starts_with("localhost") || rest.starts_with("127.") || rest.starts_with("0.0.0.0") || rest.starts_with("[::1]") {
+        return false
+    }
+    for c in rest.chars() {
+        let u: u32 = c
+        return u != 47 && u != 32 && (u < 9 || u > 13)
+    }
+    false
+}
+
+pub fn party_media_key(meta_type: str, meta_id: str, season: Option<i32>, episode: Option<i32>) -> str {
+    let se = match season { .Some(v) => "$v", .None => "" }
+    let ep = match episode { .Some(v) => "$v", .None => "" }
+    "${std.text.lower(meta_type)}|$meta_id|$se|$ep"
+}
+
+@derive(std.Eq, std.Json)
+pub struct PartyPlayback {
+    pub seq: i64,
+    @std.Json(omit_empty)
+    pub member_id: Option<str> = .None,
+    pub paused: bool,
+    pub position_ms: i64,
+    pub rate: f32 = 1.0,
+    pub at: i64,
+    @std.Json(omit_empty)
+    pub media_key: Option<str> = .None,
+    pub waiting: bool = false,
+}
+
+@derive(std.Eq, std.Json)
+pub struct PartyMember {
+    pub id: str,
+    pub display_name: str,
+    @std.Json(omit_empty)
+    pub avatar_url: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub avatar_color: Option<str> = .None,
+}
+
+@derive(std.Eq, std.Json, Copy)
+pub enum PartyMemberStatus {
+    @std.Json(rename: "browsing")
+    Browsing,
+    @std.Json(rename: "loading")
+    Loading,
+    @std.Json(rename: "buffering")
+    Buffering,
+    @std.Json(rename: "ready")
+    Ready,
+    @std.Json(rename: "behind")
+    Behind,
+}
+
+@derive(std.Eq, std.Json)
+pub struct PartyPresence {
+    pub member_id: str,
+    pub status: PartyMemberStatus = .Browsing,
+    @std.Json(omit_empty)
+    pub media_key: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub behind_ms: Option<i64> = .None,
+}
+
+@derive(std.Eq, std.Json, Copy)
+pub enum PartyError {
+    NotFound,
+    Full,
+    Removed,
+    Ended,
+    RateLimited,
+    SignInRequired,
+    Unavailable,
+    Network,
+}
+
+pub fn party_error_of(code: Option<str>) -> Option<PartyError> {
+    let .Some(text) = code else { return .None }
+    let error: PartyError = match text {
+        "party_not_found" => .NotFound,
+        "party_full" => .Full,
+        "removed" | "not_member" => .Removed,
+        "party_ended" => .Ended,
+        "rate_limited" => .RateLimited,
+        "unavailable" => .Unavailable,
+        _ => .Network,
+    }
+    .Some(error)
+}
+
+pub struct ActiveParty {
+    pub id: str,
+    pub code: str,
+    pub member_id: str,
+    pub host_member_id: Option<str>,
+    pub members: Vec<PartyMember>,
+    pub presence: Map<str, PartyPresence>,
+    pub media: PartyMedia,
+    pub max_members: i32,
+    pub connected: bool,
+    pub host_only: bool,
+    pub sharing: bool,
+}
+
+pub fn ActiveParty.is_host(p: ActiveParty) -> bool {
+    if p.host_member_id is .Some(host) { return host == p.member_id }
+    false
+}
+
+pub fn ActiveParty.can_control(p: ActiveParty) -> bool {
+    !p.host_only || p.is_host()
+}
+
+pub fn ActiveParty.member(p: ActiveParty, id: Option<str>) -> Option<PartyMember> {
+    let .Some(wanted) = id else { return .None }
+    for m in p.members {
+        if m.id == wanted {
+            return .Some(PartyMember {
+                id: m.id.clone(),
+                display_name: m.display_name.clone(),
+                avatar_url: m.avatar_url.clone(),
+                avatar_color: m.avatar_color.clone(),
+            })
+        }
+    }
+    .None
+}
+
+pub struct PartyUiState {
+    pub party: Option<ActiveParty> = .None,
+    pub busy: bool = false,
+}
+
+pub enum PartyEvent {
+    MemberJoined { name: str },
+    MemberLeft { name: str },
+    Removed,
+    Ended,
+    MediaChanged { media: PartyMedia },
+    ControlChanged { host_only: bool },
+}
+
+@derive(std.Eq, Copy)
+pub enum PartyAction {
+    Paused,
+    Resumed,
+    Seeked,
+    Speed,
+}
+
+@derive(std.Eq)
+pub struct PartyNotice {
+    pub name: str,
+    pub action: PartyAction,
+    pub position_ms: i64,
+    pub rate: f32,
+}
+
+@derive(std.Eq, std.Json)
+pub struct PartyInfo {
+    pub id: str,
+    pub code: str,
+    pub host_member_id: Option<str> = .None,
+    pub host_only: bool = false,
+    pub media: PartyMedia,
+    pub playback: Option<PartyPlayback> = .None,
+    pub max_members: i32 = 3,
+}
+
+@derive(std.Eq, std.Json)
+pub struct PartySnapshot {
+    pub party: Option<PartyInfo> = .None,
+    pub members: Vec<PartyMember> = [],
+    pub member_id: Option<str> = .None,
+    pub server_time_ms: Option<i64> = .None,
+    pub error: Option<str> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct PartyChatPayload {
+    pub id: i64,
+    pub member_id: str,
+    pub name: str = "",
+    pub avatar_url: Option<str> = .None,
+    pub avatar_color: Option<str> = .None,
+    pub body: str,
+    pub client_id: Option<str> = .None,
+    pub sent_at: i64 = 0,
+    pub mine: bool = false,
+}
+
+@derive(std.Eq, std.Json)
+pub struct PartyChatSendResult {
+    pub message: Option<PartyChatPayload> = .None,
+    pub error: Option<str> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct PartyChatHistory {
+    pub messages: Vec<PartyChatPayload> = [],
+    pub error: Option<str> = .None,
+}

@@ -1,0 +1,68 @@
+namespace nuvio.social
+
+test "only remote web links can be shared" {
+    assert is_shareable_stream_url("https://cdn.example.com/movie.mkv")
+    assert is_shareable_stream_url("http://192.168.1.20:8096/video")
+    let bad: Vec<str> = [
+        "http://127.0.0.1:11470/stream", "http://localhost:8080/video", "http://[::1]:8080/video",
+        "http://0.0.0.0/video", "file:///data/movie.mkv", "magnet:?xt=urn:btih:abc", "http://", "https:///x",
+    ]
+    for url in bad {
+        assert !is_shareable_stream_url(url.clone())
+    }
+}
+
+fn shared_stream() -> Option<PartyStream> {
+    let text = r#"{"media_key":"movie|tt1||","url":"https://cdn.example.com/movie.mkv","headers":{"Referer":"https://example.com"},"response_headers":{"Content-Type":"video/x-matroska"},"name":"TB HD","description":"Movie 2017\n1.5 GB","addon_name":"Torrentio","addon_id":"addon:torrentio","addon_logo":"https://example.com/logo.png","filename":"movie.mkv","video_size":1500000000,"binge_group":"torrentio|720p","badges":[{"name":"HDR","imageURL":"https://example.com/hdr.png"}]}"#
+    let read: Option<PartyStream> = try std.json.decode<PartyStream>(text)
+    read
+}
+
+test "a shared stream keeps card details and headers" {
+    let .Some(stream) = shared_stream() else {
+        assert false
+        return
+    }
+    let item = stream.to_stream_item()
+    assert (item.playable_direct_url() ?? "") == "https://cdn.example.com/movie.mkv"
+    assert item.stream_label() == "TB HD"
+    assert item.addon_name == "Torrentio"
+    assert (item.addon_logo ?? "") == "https://example.com/logo.png"
+    assert item.behavior_hints.video_size == .Some(1500000000)
+    assert (item.behavior_hints.filename ?? "") == "movie.mkv"
+    assert item.badges.len() == 1 && item.badges[0].name == "HDR"
+    assert !item.is_torrent_stream()
+}
+
+test "guests get the host clear keys and the stream survives the wire" {
+    let keys = "00112233445566778899aabbccddeeff:ffeeddccbbaa99887766554433221100"
+    let .Some(stream) = shared_stream() else {
+        assert false
+        return
+    }
+    let plain: Option<PartyStream> = try std.json.decode<PartyStream>(std.json.encode(stream))
+    let .Some(back) = plain else {
+        assert false
+        return
+    }
+    assert back == stream
+    stream.clear_keys = .Some(keys.clone())
+    let payload = std.json.encode(stream)
+    assert payload.contains("\"clear_keys\"")
+    let read: Option<PartyStream> = try std.json.decode<PartyStream>(payload)
+    let .Some(decoded) = read else {
+        assert false
+        return
+    }
+    assert (decoded.to_stream_item().behavior_hints.clear_keys ?? "") == keys
+}
+
+test "the media key, sent form and server codes" {
+    let media = PartyMedia { type_: "series", meta_id: "tt1", meta_type: "Series", season: .Some(1), episode: .Some(2) }
+    assert media.key() == "series|tt1|1|2"
+    assert std.json.encode(media) == r#"{"type":"series","meta_id":"tt1","meta_type":"Series","season":1,"episode":2,"title":""}"#
+    assert std.json.encode(PartyPresence { member_id: "m", status: .Ready }) == r#"{"member_id":"m","status":"ready"}"#
+    assert party_error_of(.Some("not_member")) == .Some(.Removed)
+    assert party_error_of(.Some("anything")) == .Some(.Network)
+    assert party_error_of(.None).is_none()
+}
