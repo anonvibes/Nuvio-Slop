@@ -1,0 +1,21 @@
+namespace nuvio.servers
+
+test "a connection keeps the stored shape" {
+    let text = r#"{"id":"c1","providerId":"plex","name":"Home","address":"http://h:32400","remoteServerId":"s","remoteUserId":"u","userName":"me","credentialRef":"k"}"#
+    let connection = decode_server_connection(text)?
+    assert connection.enabled
+    assert !connection.use_catalog_metadata
+    assert connection.libraries.len() == 0
+    assert encode_server_connection(connection) == text
+}
+
+test "flags and libraries are written only when they differ" {
+    let text = r#"{"id":"c1","providerId":"plex","name":"Home","address":"a","remoteServerId":"s","remoteUserId":"u","userName":"me","credentialRef":"k","libraries":[{"id":"1","name":"Films","kind":"MOVIE"},{"id":"2","name":"All","kind":"MIXED","selected":false}],"enabled":false,"useCatalogMetadata":true,"importWatchState":true}"#
+    let connection = decode_server_connection(text)?
+    assert !connection.enabled
+    assert connection.libraries.len() == 2
+    assert connection.selected_libraries_all().len() == 1
+    assert connection.selected_libraries(.Movie).len() == 1
+    assert connection.selected_libraries(.Series).len() == 0
+    assert encode_server_connection(connection) == text
+}

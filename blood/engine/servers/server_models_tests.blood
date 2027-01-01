@@ -1,0 +1,49 @@
+namespace nuvio.servers
+
+fn item_ref(connection: str, id: str) -> ServerItemRef {
+    ServerItemRef { connection_id: connection.clone(), item_id: id.clone() }
+}
+
+test "opaque ids round trip" {
+    let ids: Vec<str> = ["5f1c0d2e9a8b4c3d", "12345", "a:b%c", "movie/42"]
+    for id in ids {
+        let reference = item_ref("c1a2b3", id)
+        let encoded = reference.encode()
+        assert ServerItemRef.parse(.Some(encoded.clone())) == .Some(reference)
+    }
+    assert item_ref("c111", "42").encode() != item_ref("c222", "42").encode()
+}
+
+test "non server ids are ignored" {
+    let ids: Vec<str> = ["tt0111161", "tmdb:550", "srv1:", "srv1:c1:"]
+    for id in ids {
+        assert ServerItemRef.parse(.Some(id.clone())) == .None
+    }
+    assert !ServerItemRef.is_server_id(.Some("tt0111161"))
+    assert ServerItemRef.is_server_id(.Some(item_ref("c1", "x").encode()))
+}
+
+test "content types map to kinds" {
+    assert ServerMediaKind.from_content_type(.Some(" Film ")) == .Some(.Movie)
+    assert ServerMediaKind.from_content_type(.Some("TV")) == .Some(.Series)
+    assert ServerMediaKind.from_content_type(.Some("collection")) == .None
+    assert ServerMediaKind.from_content_type(.None) == .None
+}
+
+test "model json matches the rust engine" {
+    let target = ServerPlaybackTarget { item: item_ref("c1", "9"), media_source_id: .None }
+    assert std.json.encode(target) == r#"{"item":{"connectionId":"c1","itemId":"9"},"mediaSourceId":null}"#
+    let kind: ServerMediaKind = .Mixed
+    assert std.json.encode(kind) == r#""MIXED""#
+    let failure: ServerFailure = .RemotePlaybackBlocked
+    assert std.json.encode(failure) == r#""REMOTE_PLAYBACK_BLOCKED""#
+}
+
+test "messages and transcode reasons" {
+    assert server_playback_message(.None) == "Could not start playback from the server."
+    assert server_playback_message(.Some(ServerException.new(.NotFound, .None))) == "This item is no longer available on the server."
+    assert server_message(.None) == .None
+    assert ServerException.new(.Forbidden, .None).message == "FORBIDDEN"
+    assert readable_transcode_reason("VideoCodecNotSupported") == "Video codec not supported"
+    assert readable_transcode_reason("") == ""
+}

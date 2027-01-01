@@ -1,0 +1,86 @@
+namespace nuvio.servers
+
+// Port of server_messages.rs (English strings copied from the Kotlin resources).
+// `error` is `.None` for any failure that is not a ServerException.
+
+/// Kotlin `Throwable.serverFailure()`.
+pub fn server_failure(error: Option<ServerException>) -> ServerFailure {
+    match error {
+        .Some(e) => e.failure,
+        .None => .Failed,
+    }
+}
+
+/// Kotlin `Throwable.serverMessage()`.
+pub fn server_message(error: Option<ServerException>) -> Option<str> {
+    match error {
+        .Some(e) => .Some(failure_message(e.failure)),
+        .None => .None,
+    }
+}
+
+/// Kotlin `Throwable.serverPlaybackMessage()`.
+pub fn server_playback_message(error: Option<ServerException>) -> str {
+    let failure = server_failure(error)
+    if failure == .Failed {
+        "Could not start playback from the server."
+    } else {
+        failure_message(failure)
+    }
+}
+
+/// Kotlin `ServerFailure.message()` (resolved English text).
+pub fn failure_message(failure: ServerFailure) -> str {
+    match failure {
+        .AuthRequired => "Sign in to this server again in Settings.",
+        .Unreachable => "The server is unavailable.",
+        .NotFound => "This item is no longer available on the server.",
+        .Incomplete => "Still checking this server's library. Try again in a moment.",
+        .Forbidden => "This user does not have access.",
+        .Unsupported => "The server doesn't support this item.",
+        .RemotePlaybackBlocked => "Plex only allows playback from this server away from its home network with Plex Pass or a Remote Watch Pass.",
+        .Failed => "Could not connect to the server.",
+    }
+}
+
+/// Kotlin `ServerPlayMethod.label()` (resolved English text).
+pub fn play_method_label(method: ServerPlayMethod) -> str {
+    match method {
+        .DirectPlay => "Direct play",
+        .DirectStream => "Direct stream",
+        .Transcode => "Transcoding",
+    }
+}
+
+/// A space at every lower-to-upper boundary, lower case, first letter capital.
+pub fn readable_transcode_reason(reason: str) -> str {
+    let spaced = std.bytes.Bytes.with_capacity(reason.len() + 8)
+    let previous_lower = false
+    let at: u64 = 0
+    let source = std.bytes.of_str(reason)
+    while at < source.len() {
+        let b = source[at]
+        if previous_lower && b >= 'A' && b <= 'Z' {
+            spaced.push_byte(' ')
+        }
+        previous_lower = b >= 'a' && b <= 'z'
+        spaced.push_byte(b)
+        at += 1
+    }
+    let text = spaced.to_str() catch { std.Malformed { .. } => reason.clone() }
+    capitalized(std.text.lower(text))
+}
+
+fn capitalized(text: str) -> str {
+    if text.is_empty() {
+        return ""
+    }
+    let end: u64 = 1
+    while end < text.len() && !text.is_char_boundary(end) {
+        end += 1
+    }
+    let first = std.text.upper(text[0..end])
+    let out = first.clone()
+    out.push(text[end..text.len()])
+    out
+}

@@ -1,0 +1,112 @@
+namespace nuvio.servers
+
+// The stored shape of ServerLibrary and ServerConnection. serde leaves `selected` and `enabled` out
+// when true and the other flags out when false; an Option that is only set otherwise does the same.
+
+@derive(std.Json)
+struct ServerLibraryWire {
+    id: str,
+    name: str,
+    kind: ServerMediaKind,
+    @std.Json(omit_empty)
+    selected: Option<bool>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct ServerConnectionWire {
+    id: str,
+    provider_id: str,
+    name: str,
+    address: str,
+    remote_server_id: str,
+    remote_user_id: str,
+    user_name: str,
+    credential_ref: str,
+    @std.Json(omit_empty)
+    libraries: Vec<ServerLibraryWire>,
+    @std.Json(omit_empty)
+    enabled: Option<bool>,
+    @std.Json(omit_empty)
+    use_catalog_metadata: Option<bool>,
+    @std.Json(omit_empty)
+    import_watch_state: Option<bool>,
+}
+
+fn unless_true(value: bool) -> Option<bool> {
+    if value {
+        .None
+    } else {
+        .Some(false)
+    }
+}
+
+fn unless_false(value: bool) -> Option<bool> {
+    if value {
+        .Some(true)
+    } else {
+        .None
+    }
+}
+
+fn library_wire(l: ServerLibrary) -> ServerLibraryWire {
+    ServerLibraryWire { id: l.id.clone(), name: l.name.clone(), kind: l.kind, selected: unless_true(l.selected) }
+}
+
+fn library_from_wire(w: ServerLibraryWire) -> ServerLibrary {
+    ServerLibrary { id: w.id.clone(), name: w.name.clone(), kind: w.kind, selected: w.selected ?? true }
+}
+
+fn connection_wire(c: ServerConnection) -> ServerConnectionWire {
+    let libraries: Vec<ServerLibraryWire> = []
+    for l in c.libraries {
+        libraries.push(library_wire(l))
+    }
+    ServerConnectionWire {
+        id: c.id.clone(),
+        provider_id: c.provider_id.clone(),
+        name: c.name.clone(),
+        address: c.address.clone(),
+        remote_server_id: c.remote_server_id.clone(),
+        remote_user_id: c.remote_user_id.clone(),
+        user_name: c.user_name.clone(),
+        credential_ref: c.credential_ref.clone(),
+        libraries,
+        enabled: unless_true(c.enabled),
+        use_catalog_metadata: unless_false(c.use_catalog_metadata),
+        import_watch_state: unless_false(c.import_watch_state),
+    }
+}
+
+fn connection_from_wire(w: ServerConnectionWire) -> ServerConnection {
+    let libraries: Vec<ServerLibrary> = []
+    for l in w.libraries {
+        libraries.push(library_from_wire(l))
+    }
+    ServerConnection {
+        id: w.id.clone(),
+        provider_id: w.provider_id.clone(),
+        name: w.name.clone(),
+        address: w.address.clone(),
+        remote_server_id: w.remote_server_id.clone(),
+        remote_user_id: w.remote_user_id.clone(),
+        user_name: w.user_name.clone(),
+        credential_ref: w.credential_ref.clone(),
+        libraries,
+        enabled: w.enabled ?? true,
+        use_catalog_metadata: w.use_catalog_metadata ?? false,
+        import_watch_state: w.import_watch_state ?? false,
+    }
+}
+
+pub fn encode_server_library(l: ServerLibrary) -> str {
+    std.json.encode(library_wire(l))
+}
+
+pub fn encode_server_connection(c: ServerConnection) -> str {
+    std.json.encode(connection_wire(c))
+}
+
+pub fn decode_server_connection(text: str) -> ServerConnection fails { std.json.Bad } {
+    connection_from_wire(std.json.decode<ServerConnectionWire>(text)?)
+}

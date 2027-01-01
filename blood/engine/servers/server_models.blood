@@ -1,0 +1,293 @@
+namespace nuvio.servers
+
+// Port of server_models.rs. ServerTitle, ServerItemDetails and ServerPlaybackSession wait for the
+// home, content and streams areas (see blood/status/servers.md).
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ServerMediaKind {
+    @std.Json(rename: "MOVIE")
+    Movie,
+    @std.Json(rename: "SERIES")
+    Series,
+    @std.Json(rename: "COLLECTION")
+    Collection,
+    @std.Json(rename: "MIXED")
+    Mixed,
+}
+
+pub fn ServerMediaKind.content_type(k: ServerMediaKind) -> str {
+    match k {
+        .Movie => "movie",
+        .Series => "series",
+        .Collection => "collection",
+        .Mixed => "mixed",
+    }
+}
+
+pub fn ServerMediaKind.from_content_type(kind: Option<str>) -> Option<ServerMediaKind> {
+    let .Some(raw) = kind else {
+        return .None
+    }
+    match std.text.lower(raw.trim()) {
+        "movie" | "film" => .Some(.Movie),
+        "series" | "show" | "tv" => .Some(.Series),
+        _ => .None,
+    }
+}
+
+// `selected` is left out when true, which the derived codec cannot say: server_json.blood writes it.
+pub struct ServerLibrary {
+    pub id: str,
+    pub name: str,
+    pub kind: ServerMediaKind,
+    pub selected: bool = true,
+}
+
+pub fn ServerLibrary.holds(l: ServerLibrary, kind: ServerMediaKind) -> bool {
+    l.kind == kind || (l.kind == .Mixed && kind != .Collection)
+}
+
+pub struct ServerConnection {
+    pub id: str,
+    pub provider_id: str,
+    pub name: str,
+    pub address: str,
+    pub remote_server_id: str,
+    pub remote_user_id: str,
+    pub user_name: str,
+    pub credential_ref: str,
+    pub libraries: Vec<ServerLibrary> = [],
+    pub enabled: bool = true,
+    pub use_catalog_metadata: bool = false,
+    pub import_watch_state: bool = false,
+}
+
+/// Kotlin `val selectedLibraries`.
+pub fn ServerConnection.selected_libraries_all(c: ServerConnection) -> Vec<ServerLibrary> {
+    let out: Vec<ServerLibrary> = []
+    for l in c.libraries {
+        if l.selected {
+            out.push(l.clone())
+        }
+    }
+    out
+}
+
+/// Kotlin `fun selectedLibraries(kind)`.
+pub fn ServerConnection.selected_libraries(c: ServerConnection, kind: ServerMediaKind) -> Vec<ServerLibrary> {
+    let out: Vec<ServerLibrary> = []
+    for l in c.libraries {
+        if l.selected && l.holds(kind) {
+            out.push(l.clone())
+        }
+    }
+    out
+}
+
+// Holds a token: never derive Show.
+pub struct ServerSession {
+    pub connection: ServerConnection,
+    pub token: str,
+}
+
+pub fn ServerSession.describe(s: ServerSession) -> str {
+    "ServerSession(connection=${s.connection.id})"
+}
+
+// Holds a token: never derive Show.
+pub struct ServerSignIn {
+    pub address: str,
+    pub server_name: str,
+    pub server_id: str,
+    pub user_id: str,
+    pub user_name: str,
+    pub token: str,
+}
+
+pub fn ServerSignIn.describe(s: ServerSignIn) -> str {
+    "ServerSignIn(serverId=${s.server_id})"
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ServerItemRef {
+    pub connection_id: str,
+    pub item_id: str,
+}
+
+pub const SERVER_ITEM_PREFIX: str = "srv1:"
+
+pub fn ServerItemRef.encode(r: ServerItemRef) -> str {
+    let item = r.item_id.replace("%", "%25").replace(":", "%3A")
+    "$SERVER_ITEM_PREFIX${r.connection_id}:$item"
+}
+
+pub fn ServerItemRef.is_server_id(id: Option<str>) -> bool {
+    let .Some(id) = id else {
+        return false
+    }
+    id.starts_with(SERVER_ITEM_PREFIX)
+}
+
+pub fn ServerItemRef.parse(id: Option<str>) -> Option<ServerItemRef> {
+    let .Some(id) = id else {
+        return .None
+    }
+    if !id.starts_with(SERVER_ITEM_PREFIX) {
+        return .None
+    }
+    let body = id[SERVER_ITEM_PREFIX.len()..id.len()]
+    let .Some(separator) = position(body, ":") else {
+        return .None
+    }
+    if separator == 0 || separator == body.len() - 1 {
+        return .None
+    }
+    let item = body[separator + 1..body.len()].clone()
+    if item.contains(":") {
+        return .None
+    }
+    let item_id = item.replace("%3A", ":").replace("%3a", ":").replace("%25", "%")
+    .Some(ServerItemRef { connection_id: body[0..separator].clone(), item_id })
+}
+
+/// Byte position of the first `needle`.
+pub fn position(text: str, needle: str) -> Option<u64> {
+    let at: Option<u64> = try text.find(needle)
+    at
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct ServerPlaybackTarget {
+    pub item: ServerItemRef,
+    pub media_source_id: Option<str>,
+}
+
+pub struct ServerPage<T> {
+    pub items: Vec<T>,
+    pub total_count: Option<i32>,
+}
+
+@derive(Eq, Show)
+pub struct ServerUserState {
+    pub video_id: str,
+    pub position_ms: i64,
+    pub duration_ms: i64,
+    pub played: bool,
+    pub last_played_epoch_ms: Option<i64>,
+    pub season: Option<i32>,
+    pub episode: Option<i32>,
+    pub title: Option<str>,
+}
+
+@derive(Eq, Show)
+pub struct ServerCandidate {
+    pub target: ServerPlaybackTarget,
+    pub title: str,
+    pub description: Option<str>,
+    pub filename: Option<str>,
+    pub size_bytes: Option<i64>,
+}
+
+@derive(Copy, Eq, Show)
+pub struct ServerPlayerCapabilities {
+    pub allow_direct_play: bool,
+}
+
+@derive(Eq, Show)
+pub struct ServerPlaybackRequest {
+    pub target: ServerPlaybackTarget,
+    pub capabilities: ServerPlayerCapabilities,
+    pub audio_stream_index: Option<i32>,
+    pub subtitle_stream_index: Option<i32>,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ServerPlayMethod {
+    DirectPlay,
+    DirectStream,
+    Transcode,
+}
+
+pub fn ServerPlayMethod.wire_name(m: ServerPlayMethod) -> str {
+    match m {
+        .DirectPlay => "DirectPlay",
+        .DirectStream => "DirectStream",
+        .Transcode => "Transcode",
+    }
+}
+
+@derive(Eq, Show)
+pub struct ServerTrack {
+    pub index: i32,
+    pub label: str,
+    pub language: Option<str>,
+    pub selected: bool,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ServerPlaybackEventType {
+    Start,
+    Progress,
+    Pause,
+    Resume,
+    Stop,
+}
+
+@derive(Eq, Show)
+pub struct ServerPlaybackEvent {
+    pub kind: ServerPlaybackEventType,
+    pub position_ms: i64,
+    pub is_paused: bool,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "SCREAMING_SNAKE_CASE")
+pub enum ServerFailure {
+    AuthRequired,
+    Forbidden,
+    Unreachable,
+    Unsupported,
+    NotFound,
+    Incomplete,
+    RemotePlaybackBlocked,
+    Failed,
+}
+
+/// Kotlin enum `name`.
+pub fn ServerFailure.name(f: ServerFailure) -> str {
+    match f {
+        .AuthRequired => "AUTH_REQUIRED",
+        .Forbidden => "FORBIDDEN",
+        .Unreachable => "UNREACHABLE",
+        .Unsupported => "UNSUPPORTED",
+        .NotFound => "NOT_FOUND",
+        .Incomplete => "INCOMPLETE",
+        .RemotePlaybackBlocked => "REMOTE_PLAYBACK_BLOCKED",
+        .Failed => "FAILED",
+    }
+}
+
+/// Marks an answer that belongs to another server list (Kotlin's CancellationException): callers drop it.
+pub const SCOPE_CHANGED: str = "Server scope changed"
+
+@derive(Eq, Show)
+pub struct ServerException {
+    pub failure: ServerFailure,
+    pub message: str,
+    /// Silo error code carried along (Kotlin extension `siloCode`).
+    pub silo_code: Option<str> = .None,
+}
+
+pub fn ServerException.new(failure: ServerFailure, message: Option<str>) -> ServerException {
+    let text = match message {
+        .Some(m) => m.clone(),
+        .None => failure.name(),
+    }
+    ServerException { failure, message: text }
+}
+
+pub fn ServerException.is_scope_changed(e: ServerException) -> bool {
+    e.message == SCOPE_CHANGED
+}
