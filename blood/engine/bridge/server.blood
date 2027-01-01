@@ -377,7 +377,7 @@ fn print_logs(app: nuvio.App) needs { std.sys.Stdio } {
 
 /// Hands finished work and new events to their connections.
 fn deliver(app: nuvio.App, q: Queues, token: str, mut s: Server, mut poll: std.sys.Poller)
-    needs { std.sys.Net, std.sys.Poll } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let checked = std.bytes.Bytes.new()
     loop (turn: u64 = 0) {
         let next: Option<Done> = match q.done.try_recv() {
@@ -425,7 +425,7 @@ fn deliver(app: nuvio.App, q: Queues, token: str, mut s: Server, mut poll: std.s
         let _ = q.beside.try_send(Job.Events { events: held })
     } else {
         for i in 0..events.len() {
-            push_frame(mut frames, 1u8, std.bytes.of_str(app.bridge.event_json(events[i].topic, events[i].data)).view_of())
+            push_frame(mut frames, 1u8, std.bytes.of_str(app.bridge.event_json(events[i].topic, nuvio.servers.links_for_screens(app, events[i].data))).view_of())
         }
     }
     if frames.len() == 0 { return }
@@ -557,6 +557,7 @@ pub fn serve(app: nuvio.App, token: str, move listener: std.os.Fd)
     fails { std.sys.IoError } {
     defer std.sys.Net.close_quiet(move listener)
     let poll = std.sys.Poll.open()?
+    nuvio.servers.start_art(app, std.sys.Net.local_port(listener)?)
     let q = Queues.new()
     let outcome: Option<std.sys.IoError> = .None
     scope {

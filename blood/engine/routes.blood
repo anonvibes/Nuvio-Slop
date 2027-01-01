@@ -108,11 +108,20 @@ pub fn startup(app: App)
 }
 
 // Rules applied to every call and event (Rust `BridgeFilters`). The Kids checks are the account area's;
-// Plex art links pass through until the servers area adds theirs.
+// then server picture links are pointed at this engine.
 
 /// Before a handler runs; a failure refuses the call.
 pub fn filter_request(app: App, move call: nuvio.bridge.Call) -> nuvio.bridge.Call
     needs { std.sys.Fs, std.sys.Clock, http.Client } fails { nuvio.bridge.BridgeError } {
+    let raw = std.json.encode(call.params)
+    let plain = nuvio.servers.links_from_screens(app, raw)
+    let call = if plain == raw {
+        move call
+    } else {
+        let nuvio.bridge.Call { id, method, epoch, params } = move call
+        let params = std.json.decode<std.json.Value>(plain) catch { _ => params.clone() }
+        nuvio.bridge.Call { id: move id, method: move method, epoch, params: move params }
+    }
     nuvio.account.kids_authorize(app, call.method, call.params)?
     call
 }
@@ -120,13 +129,13 @@ pub fn filter_request(app: App, move call: nuvio.bridge.Call) -> nuvio.bridge.Ca
 /// A handler's answer, made safe for the profile.
 pub fn filter_reply(app: App, method: str, move result: str) -> str
     needs { std.sys.Fs, std.sys.Clock, http.Client } {
-    nuvio.account.kids_sanitize_reply(app, method, result)
+    nuvio.servers.links_for_screens(app, nuvio.account.kids_sanitize_reply(app, method, result))
 }
 
 /// An event's data; None drops the event.
 pub fn filter_event(app: App, topic: str, move data: str) -> Option<str>
     needs { std.sys.Fs, std.sys.Clock, http.Client } {
-    .Some(nuvio.account.kids_sanitize_topic(app, topic, data))
+    .Some(nuvio.servers.links_for_screens(app, nuvio.account.kids_sanitize_topic(app, topic, data)))
 }
 
 /// Runs after a handler succeeded, before the reply (`beside` = the call ran beside others).
@@ -136,5 +145,5 @@ pub fn after_call(app: App, method: str, beside: bool)
 /// Extra plain GET routes on the same port, NOT behind the bearer token (Rust `add_routes`, "/plex-art").
 pub fn http_get(app: App, path: str, query: str) -> Option<nuvio.bridge.HttpReply>
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client, std.tasks.Tasks } {
-    .None
+    nuvio.servers.art_get(app, path, query)
 }

@@ -1,0 +1,21 @@
+namespace nuvio.servers
+
+test "screens get local addresses and send the plain links back" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        start_art(app, 4321u16)
+        let original = r#"{"poster":"http://192.168.1.20:32400/photo/:/transcode?width=400&url=%2Fa%2Fthumb#nuvio-plex=c1","background":"https://image.tmdb.org/a.jpg","year":2001,"name":"a \"quoted\" é","expired":"https://silo.example/a.jpg?exp=-100#nuvio-silo=c1.movie-1.poster","current":"https://silo.example/b.jpg?exp=99999999999#nuvio-silo=c1.movie-2.poster"}"#
+        let shown = links_for_screens(app, original)
+        assert shown.contains("\"poster\":\"http://127.0.0.1:4321/plex-art?key=")
+        assert shown.contains("\"expired\":\"http://127.0.0.1:4321/silo-art?key=")
+        assert shown.contains("\"background\":\"https://image.tmdb.org/a.jpg\"")
+        assert shown.contains("\"current\":\"https://silo.example/b.jpg?exp=99999999999#nuvio-silo=c1.movie-2.poster\"")
+        assert links_from_screens(app, shown) == original
+        // Without this run's key the picture routes answer nothing.
+        let refused = art_get(app, "/plex-art", "key=wrong&url=x")
+        let status = match refused { .Some(reply) => reply.status, .None => 0u16 }
+        assert status == 403u16
+        assert art_get(app, "/other", "") is .None
+    }
+}

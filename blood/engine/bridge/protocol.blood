@@ -9,6 +9,8 @@ pub struct HttpReply {
     pub status: u16
     pub content_type: str
     pub body: Vec<u8>
+    /// Anything beyond type and length (the picture routes).
+    pub headers: Vec<Header> = []
 }
 
 pub fn HttpReply.json(status: u16, body: str) -> HttpReply {
@@ -95,6 +97,8 @@ fn status_text(status: u16) -> str {
     else if status == 411 { "Length Required" }
     else if status == 413 { "Payload Too Large" }
     else if status == 426 { "Upgrade Required" }
+    else if status == 302u16 { "Found" }
+    else if status == 502u16 { "Bad Gateway" }
     else { "Status" }
 }
 
@@ -106,6 +110,12 @@ pub fn push_reply(mut out: std.bytes.Bytes, reply: HttpReply) {
     if !reply.content_type.is_empty() {
         out.push_str("\r\ncontent-type: ")
         out.push_str(reply.content_type)
+    }
+    for header in reply.headers {
+        out.push_str("\r\n")
+        out.push_str(header.name)
+        out.push_str(": ")
+        out.push_str(header.value)
     }
     out.push_str("\r\ncontent-length: ")
     out.push_u64(reply.body.len())

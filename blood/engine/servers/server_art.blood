@@ -1,0 +1,213 @@
+namespace nuvio.servers
+
+// Port of plex_art_proxy.rs. Plex pictures need the server token, which the app's links do not carry, and
+// Silo's signed picture links run out after a few hours. The screens get an address on this engine instead, and
+// it is turned back into the plain link when they send it here, so neither the token nor this run's address is
+// saved or synced. Profile backgrounds (the third route in Rust) have no downloader in this port.
+
+const ART_CACHE: str = "private, max-age=86400"
+
+/// One title's fresh Silo links.
+pub struct ArtLinks {
+    connection_id: str,
+    content_id: str,
+    links: Vec<(nuvio.servers.silo.SiloArtworkKind, str)>,
+    until_ms: i64,
+}
+
+/// Called once the port is known: this run's key, so other local programs cannot use the picture routes.
+pub fn start_art(app: nuvio.App, port: u16) needs { std.sys.Random } {
+    let made: Option<str> = try new_server_id("")
+    let .Some(key) = made else { return }
+    app.servers.art_key.with { mut k => k = key.clone() }
+    app.servers.port.store(port.to_u64(), .SeqCst)
+}
+
+fn art_prefix(app: nuvio.App, route: str) -> str {
+    let port = app.servers.port.load(.SeqCst)
+    let key: str = app.servers.art_key.with { mut k => k.clone() }
+    "http://127.0.0.1:$port/$route?key=$key&url="
+}
+
+/// `text` with every JSON string that `change` answers replaced; all other bytes stay as they were.
+fn map_json_strings(text: str, change: str -> Option<str>) -> str {
+    let bytes = std.bytes.of_str(text)
+    let out = std.bytes.Bytes.new()
+    let copied: u64 = 0
+    let at: u64 = 0
+    while at < bytes.len() {
+        if bytes[at] != 34u8 {
+            at += 1
+            continue
+        }
+        let end = at + 1
+        while end < bytes.len() && bytes[end] != 34u8 {
+            end += if bytes[end] == 92u8 { 2u64 } else { 1u64 }
+        }
+        if end >= bytes.len() { break }
+        let literal: str = text[at..end + 1].clone()
+        let decoded: Option<str> = try std.json.decode<str>(literal)
+        if decoded is .Some(value) && change(value) is .Some(replacement) {
+            out.push_str(text[copied..at])
+            std.json.push_str(mut out, replacement)
+            copied = end + 1
+        }
+        at = end + 1
+    }
+    if copied == 0 { return text.clone() }
+    out.push_str(text[copied..text.len()])
+    out.to_str() catch { _ => text.clone() }
+}
+
+/// Outgoing JSON: every Plex and expired Silo link, pointed at this engine.
+pub fn links_for_screens(app: nuvio.App, data: str) -> str needs { std.sys.Clock } {
+    if !data.contains("nuvio-plex=") && !data.contains("nuvio-silo=") { return data.clone() }
+    if app.servers.port.load(.SeqCst) == 0 { return data.clone() }
+    let plex = art_prefix(app, "plex-art")
+    let silo = art_prefix(app, "silo-art")
+    let now = nuvio.core.now_millis()
+    map_json_strings(data, { text =>
+        if nuvio.servers.plex.needs_token(text) {
+            let encoded = encode_parameter(text)
+            .Some("$plex$encoded")
+        } else if nuvio.servers.silo.is_expired(text, now) {
+            let encoded = encode_parameter(text)
+            .Some("$silo$encoded")
+        } else {
+            .None
+        }
+    })
+}
+
+/// Request parameters: local picture addresses back to the plain links.
+pub fn links_from_screens(app: nuvio.App, data: str) -> str {
+    if !data.contains("/plex-art?key=") && !data.contains("/silo-art?key=") { return data.clone() }
+    let plex = art_prefix(app, "plex-art")
+    let silo = art_prefix(app, "silo-art")
+    map_json_strings(data, { text =>
+        if text.starts_with(plex) {
+            .Some(percent_decode(text[plex.len()..text.len()]))
+        } else if text.starts_with(silo) {
+            .Some(percent_decode(text[silo.len()..text.len()]))
+        } else {
+            .None
+        }
+    })
+}
+
+fn art_field(query: str, name: str) -> Option<str> {
+    for field in query.split("&") {
+        if before(field, "=") is .Some(key) && key == name {
+            return .Some(percent_decode(after(field, "=") ?? ""))
+        }
+    }
+    .None
+}
+
+fn art_reply(status: u16) -> nuvio.bridge.HttpReply { nuvio.bridge.HttpReply.empty(status) }
+
+fn art_header(name: str, value: str) -> nuvio.bridge.Header {
+    nuvio.bridge.Header { name: name.clone(), value: value.clone() }
+}
+
+/// The picture routes; None for any other path.
+pub fn art_get(app: nuvio.App, path: str, query: str) -> Option<nuvio.bridge.HttpReply>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    if path != "/plex-art" && path != "/silo-art" { return .None }
+    let key: str = app.servers.art_key.with { mut k => k.clone() }
+    if key.is_empty() || (art_field(query, "key") ?? "") != key { return .Some(art_reply(403u16)) }
+    if kids_closed(app) { return .Some(art_reply(404u16)) }
+    let url = art_field(query, "url") ?? ""
+    .Some(if path == "/plex-art" { plex_art(app, url) } else { silo_art(app, url) })
+}
+
+fn plex_art(app: nuvio.App, url: str) -> nuvio.bridge.HttpReply needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    let .Some(connection_id) = nuvio.servers.plex.connection_id(url) else { return art_reply(404u16) }
+    let profile_id = nuvio.watch.active_profile_id(app)
+    let .Some(session) = app.servers.session(app.core, profile_id, connection_id) else { return art_reply(404u16) }
+    if session.connection.provider_id != "plex" { return art_reply(404u16) }
+    let .Some(target) = nuvio.servers.plex.signed(url, session.connection.address, session.token) else {
+        return art_reply(404u16)
+    }
+    // The link carries the token: nothing here may log it.
+    try {
+        let request = http.ClientRequest.get(target).with_timeout(
+            http.ClientTimeout { connect_ms: 10000, headers_ms: 30000, total_ms: 30000 })
+        let response = http.execute_with_redirects(request, http.RedirectConfig {})?
+        let kind: str = response.headers.get("content-type") ?? ""
+        if response.status != 200u16 || !std.text.ascii_lower_str(kind).starts_with("image/") { return art_reply(502u16) }
+        nuvio.bridge.HttpReply { status: 200u16, content_type: kind.clone(), body: response.body.clone(),
+            headers: [art_header("access-control-allow-origin", "*"), art_header("cache-control", ART_CACHE)] }
+    } catch {
+        _ => art_reply(502u16)
+    }
+}
+
+/// Sends the screen on to a fresh Silo link, or to the old one when there is none.
+fn silo_art(app: nuvio.App, url: str) -> nuvio.bridge.HttpReply
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    let now = nuvio.core.now_millis()
+    if !nuvio.servers.silo.is_expired(url, now) { return art_reply(404u16) }
+    let .Some(mark) = nuvio.servers.silo.parse_mark(url) else { return art_reply(404u16) }
+    let fresh = fresh_silo_link(app, mark, now) ?? url.clone()
+    // A line break would add headers of its own.
+    let location = nuvio.servers.silo.without_mark(fresh)
+    if location.contains("\r") || location.contains("\n") { return art_reply(502u16) }
+    nuvio.bridge.HttpReply { status: 302u16, content_type: "", body: [],
+        headers: [art_header("access-control-allow-origin", "*"), art_header("location", location)] }
+}
+
+fn fresh_silo_link(app: nuvio.App, mark: nuvio.servers.silo.SiloArtworkMark, now: i64) -> Option<str>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } {
+    let kept: Option<Option<str>> = app.servers.art.with { mut all =>
+        let found: Option<Option<str>> = .None
+        for entry in all {
+            if entry.connection_id == mark.connection_id && entry.content_id == mark.content_id && entry.until_ms > now {
+                found = .Some(picked(entry.links.view_of(), mark.kind))
+            }
+        }
+        found
+    }
+    if kept is .Some(link) { return link.clone() }
+    let profile_id = nuvio.watch.active_profile_id(app)
+    let links: Vec<(nuvio.servers.silo.SiloArtworkKind, str)> = []
+    let until = now + nuvio.servers.silo.RETRY_AFTER_MS
+    try {
+        let answer = app.servers.call(app.core, profile_id, mark.connection_id,
+            Ask.SiloArtwork { content_id: mark.content_id.clone() })?
+        if answer is .Artwork { links: found } {
+            links = found.clone()
+            let first: Option<i64> = .None
+            for link in found {
+                if nuvio.servers.silo.expires_at(link.1) is .Some(at) && (first is .None || at < (first ?? 0i64)) {
+                    first = .Some(at)
+                }
+            }
+            until = nuvio.servers.silo.kept_until(first, now)
+        }
+    } catch {
+        _ => {}
+    }
+    let result = picked(links.view_of(), mark.kind)
+    let entry = ArtLinks { connection_id: mark.connection_id.clone(), content_id: mark.content_id.clone(),
+        links: move links, until_ms: until }
+    app.servers.art.with { mut all =>
+        let kept_entries: Vec<ArtLinks> = []
+        for old in all {
+            if old.until_ms > now && kept_entries.len() + 1 < nuvio.servers.silo.MAX_TITLES
+                && !(old.connection_id == entry.connection_id && old.content_id == entry.content_id) {
+                kept_entries.push(old.clone())
+            }
+        }
+        kept_entries.push(entry.clone())
+        all = move kept_entries
+    }
+    result
+}
+
+fn picked(links: [(nuvio.servers.silo.SiloArtworkKind, str)], kind: nuvio.servers.silo.SiloArtworkKind) -> Option<str> {
+    for link in links {
+        if link.0 == kind { return .Some(link.1.clone()) }
+    }
+    .None
+}
