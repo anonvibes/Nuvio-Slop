@@ -366,6 +366,14 @@ pub fn switch_to_profile(app: nuvio.App, index: i32)
     app.account.want_profile_data()
 }
 
+/// True once something else has changed the sign-in or profile. The load is then asked for again,
+/// because not every such change (a refused profile switch, for one) asks for it itself.
+priv fn overtaken(app: nuvio.App, epoch: u64) -> bool {
+    if epoch == app.bridge.epoch() { return false }
+    app.account.want_profile_data()
+    true
+}
+
 /// The active profile's add-ons, history, library and Home rows, brought up to date with the account.
 /// Runs beside the calls: the screens are sent each part as it arrives.
 pub fn load_profile_data(app: nuvio.App)
@@ -374,16 +382,21 @@ pub fn load_profile_data(app: nuvio.App)
     let profile = app.account.active_profile_id()
     let epoch = app.bridge.epoch()
     app.content.addons.pull_from_server(app.core, app.bridge, profile)
-    if epoch != app.bridge.epoch() { return }
+    if overtaken(app, epoch) { return }
+    // A new guest profile starts with the built-in catalogue add-on; this does nothing for an account.
+    app.content.addons.seed_default_addons_if_empty(app.core, app.bridge, profile)
+    if overtaken(app, epoch) { return }
     publish(app, "addons")
     nuvio.watch.pull_all(app, profile)
-    if epoch != app.bridge.epoch() { return }
+    if overtaken(app, epoch) { return }
     publish(app, "watched")
     nuvio.library.pull_all(app, profile)
-    if epoch != app.bridge.epoch() { return }
+    if overtaken(app, epoch) { return }
     publish(app, "library")
     publish(app, "libraryExtras")
     app.home.home.refresh(app, true, { => publish(app, "home") })
+    if overtaken(app, epoch) { return }
+    app.home.home.load_hero_metas(app, { => publish(app, "home") })
 }
 
 // ---- the sign-in changed -------------------------------------------------------------------------

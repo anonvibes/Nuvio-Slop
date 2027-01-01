@@ -57,3 +57,22 @@ Differs from Rust or missing:
 - No player lookup or speech model in `playbackSettings.snapshot`.
 - No periodic re-sync; member avatars are not downloaded; profile errors are not logged.
 - Playback does not check Kids rules yet (`streams.load` does, once it exists).
+
+### Compare run, 2027-01-02 (`tools/compare.mjs`)
+
+119 replies identical, 11 different, 1 missing (the deliberate unknown method). Blood has 137 of 303 Rust method names; 82 were compared.
+
+Fixed after the first run: a new guest now gets the built-in catalogue add-on; Home settings list one row per
+catalogue (collection rows still not); banner titles get their details; a data load cancelled by another
+sign-in or profile change is asked for again.
+
+Still different:
+- Home loads catalogues one at a time, so it says "loading" much longer than Rust (which loads them together).
+- `playbackSettings.snapshot`: no speech model or external players; the topic is not sent at start.
+- `about.snapshot` and `session.guest`: timing of membership and status in the first reply.
+- The Kids part of the script is **not** a real comparison: Rust answers "Profile does not exist" when asked to
+  pick the Kids profile after signing in again, so the replies after it differ for that reason. Not investigated.
+- Topics not sent at start: playbackSettings, discover, catalog, party, homeExtras, homeWatched, servers, plugins.
+- After several calls Blood sends a different set of updates than Rust (run the script for the list).
+
+The script lets both engines fetch the public catalogue add-on (catalog.nuvio.tv); no account is used.

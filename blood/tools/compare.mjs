@@ -272,14 +272,14 @@ const steps = [
   ["watched.snapshot"], ["watched.setSort", { sort: "title_asc" }], ["watched.loadMore"],
   ["downloads.snapshot"], ["downloads.pause", { id: "none" }], ["downloads.filter.setMaxSizeBytes", { bytes: -1 }],
   ["downloads.filter.setDataUse", { preset: "low" }], ["downloads.filter.reset"],
-  ["addons.snapshot"], ["addons.toggle", {}], ["home.snapshot"],
+  ["addons.snapshot"], ["addons.toggle", {}], ["home.snapshot"], { wait: 30000 }, ["home.snapshot"],
   ["tmdb.snapshot"], ["debrid.snapshot"], ["simkl.snapshot"], ["trackingSettings.snapshot"], ["trackingSettings.set", {}],
   // A setting changed on one profile must not follow to another.
   ["profiles.select", { id: 2, pin: "1234" }], ["continueWatching.setStyle", { style: "poster" }], ["appearance.setTheme", { theme: "rose" }],
   ["profiles.select", { id: 1 }], ["appearance.snapshot"], ["settings.snapshot"], ["library.snapshot"],
   // The same profile as a Kids profile.
   ["session.signOut"], { kids: true },
-  ["session.signIn", { email: "a@example.test", password: "right" }, "quiet"], { settle: "signedIn" },
+  ["session.signIn", { email: "a@example.test", password: "right" }, "quiet"], { settle: "signedIn" }, { wait: 5000 },
   ["profiles.select", { id: 2, pin: "1234" }], { wait: 1500 },
   ["home.snapshot"], ["library.snapshot"], ["search.historySnapshot"],
   ["details.load", { type: "movie", id: "tt3" }], ["library.remove", { type: "movie", id: "tt3" }],

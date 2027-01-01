@@ -27,3 +27,8 @@ Evidence: `blood test engine/core engine/bridge` all pass (native; `--engine vm`
 
 Blood limits: worker threads cannot use Stdio or Env; a trap in a handler ends the process (Rust catches
 panics); `blood check` misses that thread rule, so run `blood build` before pushing.
+
+## Note from account wiring (2027-01-02)
+
+`routes.filter_event` now runs only on the snapshots sent to a new screen. Live events go through the Kids path
+in `bridge/server.blood`, so a later filter on live events (servers area) must be added there too.

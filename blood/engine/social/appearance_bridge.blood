@@ -327,7 +327,7 @@ pub fn appearance_topic(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock
     for option in nuvio.account.all_app_icons() {
         options.push(nuvio.account.app_icon_key(option))
     }
-    "{\"theme\":${quoted(theme)},\"customThemeColors\":${quoted_list(colors)},\"customThemeGradientEnabled\":${yes_no(gradient)},\"amoledEnabled\":${yes_no(saved.amoled_enabled)},\"navigationLayout\":${quoted(layout)},\"navBarStyle\":${quoted(nuvio.account.nav_bar_style_key(saved.nav_bar_style))},\"navBarGlowEnabled\":${yes_no(saved.nav_bar_glow_enabled)},\"posters\":${posters_json(app, profile_id)},\"home\":${nuvio.home.home_preferences_json(app.core.storage, profile_id)},\"continueWatching\":${continue_watching_json(app, profile_id)},\"cardStyle\":${card_style_json(app, profile_id)},\"cardDepth\":${card_depth_json(app, profile_id)},\"appIcon\":{\"selected\":${quoted(icon)},\"options\":${quoted_list(options)}}}"
+    "{\"theme\":${quoted(theme)},\"customThemeColors\":${quoted_list(colors)},\"customThemeGradientEnabled\":${yes_no(gradient)},\"amoledEnabled\":${yes_no(saved.amoled_enabled)},\"navigationLayout\":${quoted(layout)},\"navBarStyle\":${quoted(nuvio.account.nav_bar_style_key(saved.nav_bar_style))},\"navBarGlowEnabled\":${yes_no(saved.nav_bar_glow_enabled)},\"posters\":${posters_json(app, profile_id)},\"home\":${nuvio.home.home_preferences_json(app, profile_id)},\"continueWatching\":${continue_watching_json(app, profile_id)},\"cardStyle\":${card_style_json(app, profile_id)},\"cardDepth\":${card_depth_json(app, profile_id)},\"appIcon\":{\"selected\":${quoted(icon)},\"options\":${quoted_list(options)}}}"
 }
 
 // ---- changes -------------------------------------------------------------------------------------
@@ -578,7 +578,7 @@ pub fn appearance_handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
     } else {
         let enabled: bool = if call.method == "homePreferences.reset" { false } else { flag_of(call, "enabled")? }
         nuvio.home.change_home_preference(app.core.storage, profile_id, call.method, enabled)
-        reply = nuvio.home.home_preferences_json(app.core.storage, profile_id)
+        reply = nuvio.home.home_preferences_json(app, profile_id)
     }
     // What the Rust runtime sends after these calls, before the reply.
     app.bridge.emit("appearance", appearance_topic(app))

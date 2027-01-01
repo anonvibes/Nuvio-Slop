@@ -66,3 +66,18 @@ test "screen snapshots have the Rust shapes" {
     assert profiles_snapshot_json(profiles, [test_avatar("a", "a.png", .None, false)], backgrounds, "https://s.example") == "{\"items\":[{\"id\":1,\"name\":\"\",\"avatarColorHex\":\"#1E88E5\",\"avatarId\":null,\"avatarUrl\":null,\"backgroundId\":null,\"backgroundUrl\":null,\"kidsEnabled\":false,\"kidsMaxRating\":\"G\",\"kidsServiceUrl\":null,\"locked\":false,\"usesPrimaryAddons\":false,\"usesPrimaryPlugins\":false,\"addonSyncProfileId\":null,\"primaryAddonsAllowlist\":null}],\"activeProfile\":1,\"rememberLastProfileEnabled\":false,\"avatars\":[{\"id\":\"a\",\"name\":\"\",\"category\":\"character\",\"color\":null,\"url\":\"https://s.example/storage/v1/object/public/avatars/a.png\",\"memberOnly\":false}],\"backgrounds\":[{\"id\":\"bg\",\"name\":\"B\",\"url\":\"nuvio-profile-background:2:bg\"}]}"
     assert device_link_screen_json(.AwaitingApproval { code: "ABC", web_url: "u" }) == "{\"status\":\"waiting\",\"code\":\"ABC\",\"verificationUrl\":\"u\",\"completing\":false}"
 }
+
+test "a new guest profile gets the built-in add-on once" {
+    let manifest = "{\"id\":\"cat\",\"version\":\"1.0.0\",\"name\":\"Catalog\",\"resources\":[\"catalog\"],\"types\":[\"movie\"],\"catalogs\":[]}"
+    let stub = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 200u16, body: std.bytes.of_str(manifest) })
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(stub), std.tasks.PoolTasks } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        sign_in_anonymously(app)?
+        load_profile_data(app)
+        assert app.content.addons.ui_state().addons.len() == 1
+        app.content.addons.remove_addon(app.core, app.bridge, "https://catalog.nuvio.tv/manifest.json")
+        load_profile_data(app)
+        assert app.content.addons.ui_state().addons.is_empty()
+    }
+}

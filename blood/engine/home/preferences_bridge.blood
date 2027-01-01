@@ -1,7 +1,7 @@
 namespace nuvio.home
 
 // The saved Home choices and search history the screens read at start (the parts of home/bridge.rs and
-// appearance_bridge.rs that need no add-ons). Home rows need the add-on lists, so none are listed.
+// appearance_bridge.rs).
 
 priv fn settings_key(profile_id: i32) -> str { nuvio.core.profile_key("home_catalog_settings", profile_id) }
 
@@ -11,13 +11,73 @@ priv fn stored_settings(storage: nuvio.core.Storage, profile_id: i32) -> HomeCat
     settings
 }
 
-pub fn home_preferences_json(storage: nuvio.core.Storage, profile_id: i32) -> str needs { std.sys.Fs } {
-    let state = stored_settings(storage, profile_id).ui_state()
+/// The settings screen's Home choices, with one row per catalogue of the enabled add-ons. The rows are
+/// worked out for the reply only; nothing is saved here. Collection rows are not ported yet.
+pub fn home_preferences_json(app: nuvio.App, profile_id: i32) -> str needs { std.sys.Fs } {
+    let settings = stored_settings(app.core.storage, profile_id)
+    let addons_state = app.content.addons.ui_state()
+    let enabled = nuvio.content.enabled_addons(addons_state.addons.view_of())
+    let loading = false
+    let error: str = "null"
+    for a in enabled {
+        if a.is_refreshing { loading = true }
+        if error == "null" && a.manifest.is_none() {
+            if a.error_message is .Some(message) { if !nuvio.content.is_blank(message) { error = std.json.encode(message.clone()) } }
+        }
+    }
+    let active = nuvio.account.for_kids_catalogs(move enabled, app.account.active_profile())
+    let definitions = build_home_catalog_definitions(active.view_of())
+    let collections: Vec<Collection> = []
+    let _ = settings.sync_catalogs(definitions, active, collections, 0)
+    let state = settings.ui_state()
+    let items: Vec<str> = []
+    for item in state.items {
+        let row = PreferenceRow {
+            key: item.key.clone(),
+            title: item.display_title(),
+            default_title: item.default_title.clone(),
+            addon_name: item.addon_name.clone(),
+            is_pinned_to_top: item.is_pinned_to_top,
+            custom_title: item.custom_title.clone(),
+            enabled: item.enabled,
+            hero_source_enabled: item.hero_source_enabled,
+            order: item.order,
+            is_collection: item.is_collection,
+            collection_id: match item.collection_id { .Some(id) => .Some(id.clone()), .None => .None },
+            can_reorder: item.can_reorder,
+        }
+        items.push(std.json.encode(row))
+    }
     let hero = if state.hero_enabled { "true" } else { "false" }
     let kind = if state.show_catalog_type { "true" } else { "false" }
     let unreleased = if state.hide_unreleased_content { "true" } else { "false" }
     let follow = if state.follow_addons_order { "true" } else { "false" }
-    "{\"heroEnabled\":$hero,\"showCatalogType\":$kind,\"hideUnreleasedContent\":$unreleased,\"followAddonsOrder\":$follow,\"isCatalogLoading\":false,\"catalogErrorMessage\":null,\"heroSourceSelectionLimit\":${HERO_SOURCE_SELECTION_LIMIT},\"items\":[]}"
+    let busy = if loading { "true" } else { "false" }
+    "{\"heroEnabled\":$hero,\"showCatalogType\":$kind,\"hideUnreleasedContent\":$unreleased,\"followAddonsOrder\":$follow,\"isCatalogLoading\":$busy,\"catalogErrorMessage\":$error,\"heroSourceSelectionLimit\":${HERO_SOURCE_SELECTION_LIMIT},\"items\":[${std.text.join(items, ",")}]}"
+}
+
+@derive(std.Json)
+priv struct PreferenceRow {
+    key: str
+    title: str
+    @std.Json(rename: "defaultTitle")
+    default_title: str
+    @std.Json(rename: "addonName")
+    addon_name: str
+    @std.Json(rename: "isPinnedToTop")
+    is_pinned_to_top: bool
+    @std.Json(rename: "customTitle")
+    custom_title: str
+    enabled: bool
+    @std.Json(rename: "heroSourceEnabled")
+    hero_source_enabled: bool
+    order: i32
+    @std.Json(rename: "isCollection")
+    is_collection: bool
+    @std.Json(rename: "collectionId")
+    collection_id: Option<str>
+    @std.Json(rename: "canReorder")
+    can_reorder: bool
 }
 
 /// The four switches and reset of `homePreferences.*`.
