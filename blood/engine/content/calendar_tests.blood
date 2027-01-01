@@ -1,0 +1,69 @@
+namespace nuvio.content
+
+// 2026-07-05T00:00:00Z
+const NOW: i64 = 1783209600000
+
+fn aired(n: i32, released: str) -> CalendarEpisode {
+    CalendarEpisode { video_id: "v$n", season: 1, episode: n, released: released.clone() }
+}
+
+test "retries double up to a day" {
+    assert calendar_retry_at(1, 0) == 1800000
+    assert calendar_retry_at(2, 0) == 3600000
+    assert calendar_retry_at(20, 0) == 86400000
+}
+
+test "video ids name their show" {
+    assert video_series_id("tt123:1:2") == .Some("tt123")
+    assert video_series_id("kitsu:44:3") == .Some("kitsu:44")
+    assert video_series_id("kitsu:44") == .None
+    assert video_series_id("other:44:3") == .None
+    assert release_start_year(.Some("2019-2021")) == .Some(2019i32)
+}
+
+test "ambiguous siblings are ignored" {
+    let siblings: Map<str, Vec<str>> = []
+    siblings.insert("a", ["b", "c"])
+    siblings.insert("c", ["__ambiguous__"])
+    assert std.text.join(valid_sibling_ids(siblings, "a"), ",") == "a,b"
+    assert std.text.join(valid_sibling_ids(siblings, "c"), ",") == "c"
+}
+
+test "a schedule is trimmed, refreshed and shown by day" {
+    provide { std.sys.Clock.Fixed } {
+        let episodes: Vec<CalendarEpisode> = [aired(3, "2026-07-10"), aired(1, "2026-01-01"), aired(2, "2026-07-01")]
+        let kept = trim_calendar_episodes(episodes, NOW)
+        assert kept.len() == 2
+        assert kept[0].episode == 2
+        assert next_calendar_refresh_at(kept, NOW, false) > NOW
+
+        let target = CalendarTarget { content_id: "show", content_type: "series", name: "Show" }
+        let found: Vec<CalendarResult> = [CalendarResult { target: target.clone(), result: .Found(EpisodeSchedule { episodes: episodes.clone() }) }]
+        let failed: Vec<CalendarResult> = [CalendarResult { target: target.clone(), result: .Failed }]
+        let stored = snapshot_with_results(snapshot_with_results(CalendarSnapshot {}, failed, NOW), failed, NOW)
+        assert stored.retries.contains_str("show")
+        let loaded = snapshot_with_results(stored, found, NOW)
+        assert !loaded.retries.contains_str("show")
+        assert loaded.series.len() == 1
+        let days = build_calendar_days(loaded.series, calendar_today(NOW) - 7, calendar_today(NOW) + 120)
+        assert days.len() == 2
+        assert days[1].date() == "2026-07-10"
+        let nothing: Vec<str> = []
+        assert snapshot_pruned(loaded, nothing, NOW + 61 * 86400000).series.is_empty()
+    }
+}
+
+test "recent history is followed before saved shows and dropped ones are left out" {
+    let library: Vec<nuvio.library.LibraryItem> = [
+        nuvio.library.LibraryItem { id: "saved", type_: "series", name: "Saved", saved_at_epoch_ms: 5 },
+        nuvio.library.LibraryItem { id: "gone", type_: "series", name: "Gone", saved_at_epoch_ms: 9 },
+        nuvio.library.LibraryItem { id: "film", type_: "movie", name: "Film", saved_at_epoch_ms: 10 },
+    ]
+    let watched: Vec<nuvio.watch.WatchedItem> = []
+    let progress: Vec<nuvio.watch.WatchProgressEntry> = []
+    let siblings: Map<str, Vec<str>> = []
+    let upcoming: Vec<str> = []
+    let targets = calendar_targets(library, progress, NOW, { id => id == "gone" }, watched, siblings, upcoming)
+    assert targets.len() == 1
+    assert targets[0].content_id == "saved"
+}

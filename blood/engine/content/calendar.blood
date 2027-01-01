@@ -1,0 +1,631 @@
+namespace nuvio.content
+
+// features/calendar/*.kt: which shows are followed, what is stored about their episodes and how the days
+// are built. The repository (loading, fetching, watching for changes) is not ported yet.
+
+pub const CALENDAR_PAST_DAYS: i64 = 7
+pub const CALENDAR_FUTURE_DAYS: i64 = 120
+pub const CALENDAR_MAX_EPISODES: u64 = 60
+pub const CALENDAR_MAX_TARGETS: u64 = 150
+pub const CALENDAR_MAX_PREMIERE_CANDIDATES: u64 = 50
+
+const HOUR_MS: i64 = 3600000
+const DAY_MS: i64 = 86400000
+const PAST_WINDOW_MS: i64 = 62 * DAY_MS
+const STALE_MS: i64 = 60 * DAY_MS
+const AFTER_AIR_MS: i64 = 3 * HOUR_MS
+const MAX_WAIT_MS: i64 = 7 * DAY_MS
+const AIRING_RECHECK_MS: i64 = 2 * DAY_MS
+const RECENT_AIR_MS: i64 = 14 * DAY_MS
+const IDLE_RECHECK_MS: i64 = 14 * DAY_MS
+const ENDED_RECHECK_MS: i64 = 30 * DAY_MS
+const FIRST_RETRY_MS: i64 = 30 * 60000
+const MAX_RETRY_MS: i64 = DAY_MS
+const RECENT_PROGRESS_MS: i64 = 90 * DAY_MS
+const AMBIGUOUS_SIBLING: str = "__ambiguous__"
+
+@derive(std.Json, std.Eq)
+pub struct CalendarEpisode {
+    pub video_id: str
+    pub season: i32
+    pub episode: i32
+    pub title: Option<str> = .None
+    pub released: str
+}
+
+@derive(std.Json, std.Eq)
+pub struct CalendarSeries {
+    pub content_id: str
+    pub content_type: str
+    pub name: str = ""
+    pub poster: Option<str> = .None
+    pub episodes: Vec<CalendarEpisode> = []
+    pub fetched_at: i64
+    pub next_refresh_at: i64
+}
+
+@derive(std.Eq)
+pub struct CalendarTarget {
+    pub content_id: str
+    pub content_type: str
+    pub name: str
+    pub poster: Option<str> = .None
+}
+
+@derive(std.Eq)
+pub struct EpisodeSchedule {
+    pub name: Option<str> = .None
+    pub poster: Option<str> = .None
+    pub episodes: Vec<CalendarEpisode> = []
+}
+
+@derive(std.Eq)
+pub enum EpisodeScheduleResult { Found(EpisodeSchedule), Failed }
+
+pub struct CalendarResult {
+    pub target: CalendarTarget
+    pub result: EpisodeScheduleResult
+}
+
+@derive(std.Eq)
+pub struct CalendarEntry {
+    pub content_id: str
+    pub content_type: str
+    pub name: str
+    pub poster: Option<str>
+    pub episode: CalendarEpisode
+    pub released_at: i64
+}
+
+@derive(std.Eq)
+pub struct CalendarDay {
+    pub epoch_day: i64
+    pub entries: Vec<CalendarEntry>
+}
+
+fn iso_date_of_day(epoch_day: i64) -> str { std.time.format_date(std.time.civil_from_days(epoch_day)) }
+
+pub fn CalendarDay.date(d: CalendarDay) -> str { iso_date_of_day(d.epoch_day) }
+
+@derive(std.Json, std.Eq)
+pub struct CalendarRetry {
+    pub failures: i32
+    pub retry_at: i64
+}
+
+/// `retries` is a `BTreeMap` in Rust: kept in key order.
+@derive(std.Json, std.Eq)
+pub struct CalendarSnapshot {
+    pub series: Vec<CalendarSeries> = []
+    pub retries: Map<str, CalendarRetry> = []
+}
+
+pub struct CalendarWatched {
+    pub watched_keys: Vec<str> = []
+    pub completed_episodes: Vec<str> = []
+}
+
+/// The account's marks only; the repository adds the Simkl anime fallback.
+pub fn CalendarWatched.contains(w: CalendarWatched, entry: CalendarEntry) -> bool {
+    let season = entry.episode.season
+    let episode = entry.episode.episode
+    for key in nuvio.watch.watched_item_keys(entry.content_type, entry.content_id, .Some(season), .Some(episode)) {
+        if w.watched_keys.contains(key) { return true }
+    }
+    w.completed_episodes.contains(calendar_episode_key(entry.content_id, season, episode))
+}
+
+fn non_blank(value: Option<str>) -> Option<str> {
+    let .Some(text) = value else { return .None }
+    let cut = uni_trim(text)
+    if cut.is_empty() { return .None }
+    .Some(move cut)
+}
+
+fn to_calendar_episode(video: MetaVideo) -> Option<CalendarEpisode> {
+    let .Some(video_id) = non_blank(.Some(video.id.clone())) else { return .None }
+    let season: i32 = video.season ?? 0
+    let episode: i32 = video.episode ?? 0
+    if season <= 0 || episode <= 0 { return .None }
+    let .Some(released) = non_blank(video.released.clone()) else { return .None }
+    .Some(CalendarEpisode {
+        video_id: video_id.clone(),
+        season,
+        episode,
+        released: released.clone(),
+        title: non_blank(.Some(video.title.clone())),
+    })
+}
+
+pub fn to_episode_schedule(meta: MetaDetails) -> EpisodeSchedule {
+    let episodes: Vec<CalendarEpisode> = []
+    for video in meta.videos {
+        if to_calendar_episode(video) is .Some(e) { episodes.push(e.clone()) }
+    }
+    EpisodeSchedule { name: non_blank(.Some(meta.name.clone())), poster: non_blank(meta.poster.clone()), episodes: move episodes }
+}
+
+fn retries_with(retries: Map<str, CalendarRetry>, id: str, replacement: Option<CalendarRetry>) -> Map<str, CalendarRetry> {
+    let ids: Vec<str> = []
+    for (key, _) in retries.entries() {
+        if key != id { ids.push(key.clone()) }
+    }
+    if replacement.is_some() { ids.push(id.clone()) }
+    ids.sort()
+    let out: Map<str, CalendarRetry> = []
+    for key in ids {
+        if key == id {
+            if replacement is .Some(r) { out.insert(key.clone(), r.clone()) }
+        } else {
+            out.insert(key.clone(), (retries.get(key) ?? CalendarRetry { failures: 0, retry_at: 0 }).clone())
+        }
+    }
+    out
+}
+
+pub fn snapshot_with_results(snapshot: CalendarSnapshot, results: [CalendarResult], now_ms: i64) -> CalendarSnapshot needs { std.sys.Clock } {
+    let series = snapshot.series.clone()
+    let retries = snapshot.retries.clone()
+    for item in results {
+        let id = item.target.content_id.clone()
+        match item.result {
+            .Found(schedule) => {
+                let episodes = trim_calendar_episodes(schedule.episodes, now_ms)
+                let has_older = false
+                if episodes.is_empty() {
+                    for e in schedule.episodes {
+                        if nuvio.core.parse_episode_release_epoch_ms(e.released).is_some() { has_older = true }
+                    }
+                }
+                let next_refresh_at = next_calendar_refresh_at(episodes, now_ms, has_older)
+                let name: str = schedule.name.clone() ?? item.target.name.clone()
+                let poster: Option<str> = if schedule.poster.is_some() { schedule.poster.clone() } else { item.target.poster.clone() }
+                let entry = CalendarSeries {
+                    content_id: id.clone(),
+                    content_type: item.target.content_type.clone(),
+                    name: move name,
+                    poster: move poster,
+                    episodes: move episodes,
+                    fetched_at: now_ms,
+                    next_refresh_at,
+                }
+                let found = false
+                for i in 0..series.len() {
+                    if series[i].content_id == id {
+                        series[i] = entry.clone()
+                        found = true
+                        break
+                    }
+                }
+                if !found { series.push(move entry) }
+                retries = retries_with(retries, id, .None)
+            },
+            .Failed => {
+                let failures: i32 = 1
+                if retries.contains_str(id) {
+                    failures = (retries.get(id) ?? CalendarRetry { failures: 0, retry_at: 0 }).failures + 1
+                }
+                let retry = CalendarRetry { failures, retry_at: calendar_retry_at(failures, now_ms) }
+                retries = retries_with(retries, id, .Some(retry))
+            },
+        }
+    }
+    CalendarSnapshot { series: move series, retries: move retries }
+}
+
+pub fn snapshot_pruned(snapshot: CalendarSnapshot, tracked_ids: Vec<str>, now_ms: i64) -> CalendarSnapshot {
+    let series: Vec<CalendarSeries> = []
+    for s in snapshot.series {
+        if tracked_ids.contains(s.content_id) || !is_calendar_stale(s, now_ms) { series.push(s.clone()) }
+    }
+    let retries: Map<str, CalendarRetry> = []
+    for (key, value) in snapshot.retries.entries() {
+        if tracked_ids.contains(key) { retries.insert(key.clone(), value.clone()) }
+    }
+    CalendarSnapshot { series: move series, retries: move retries }
+}
+
+pub fn calendar_today(now_ms: i64) -> i64 needs { std.sys.Clock } {
+    nuvio.core.iso_epoch_day(nuvio.core.local_iso_date_at_epoch_ms(now_ms))
+}
+
+pub fn build_calendar_days(series: [CalendarSeries], from: i64, to: i64) -> Vec<CalendarDay> needs { std.sys.Clock } {
+    let found: Vec<(i64, CalendarEntry)> = []
+    let seen: Vec<str> = []
+    for show in series {
+        for episode in show.episodes {
+            let .Some(date) = nuvio.core.parse_episode_release_local_date(episode.released) else { continue }
+            let epoch_day = nuvio.core.iso_epoch_day(date)
+            if epoch_day < from || epoch_day > to { continue }
+            let .Some(released_at) = nuvio.core.parse_episode_release_epoch_ms(episode.released) else { continue }
+            let mark = "${show.name.lower()}|${episode.season}|${episode.episode}|${episode.released}"
+            if seen.contains(mark) { continue }
+            seen.push(move mark)
+            let name: str = if is_blank(show.name) { show.content_id.clone() } else { show.name.clone() }
+            found.push((epoch_day, CalendarEntry {
+                content_id: show.content_id.clone(),
+                content_type: show.content_type.clone(),
+                name: move name,
+                poster: show.poster.clone(),
+                episode: episode.clone(),
+                released_at,
+            }))
+        }
+    }
+    found.sort_by { a, b =>
+        a.0.cmp(b.0)
+            .then(a.1.released_at.cmp(b.1.released_at))
+            .then(a.1.name.lower().cmp(b.1.name.lower()))
+            .then(a.1.episode.season.cmp(b.1.episode.season))
+            .then(a.1.episode.episode.cmp(b.1.episode.episode))
+    }
+    let days: Vec<CalendarDay> = []
+    for i in 0..found.len() {
+        let epoch_day = found[i].0
+        if days.is_empty() || days[days.len() - 1].epoch_day != epoch_day {
+            let entries: Vec<CalendarEntry> = []
+            days.push(CalendarDay { epoch_day, entries: move entries })
+        }
+        let last = days.len() - 1
+        days[last].entries.push(found[i].1.clone())
+    }
+    days
+}
+
+fn is_iso_day_before(value: str, day: str) -> bool {
+    value.len() >= day.len() && value.byte(4) == '-' && value.byte(7) == '-' && value < day
+}
+
+// Floor division: days before 1970 are negative.
+fn day_of_ms(ms: i64) -> i64 {
+    let day = ms / DAY_MS
+    if ms % DAY_MS < 0 { day - 1 } else { day }
+}
+
+/// The episodes of the last two months and the coming ones, at most `CALENDAR_MAX_EPISODES`.
+pub fn trim_calendar_episodes(episodes: [CalendarEpisode], now_ms: i64) -> Vec<CalendarEpisode> needs { std.sys.Clock } {
+    let cutoff = now_ms - PAST_WINDOW_MS
+    let skip_before = iso_date_of_day(day_of_ms(cutoff - DAY_MS))
+    let dated: Vec<(i64, CalendarEpisode)> = []
+    for e in episodes {
+        if is_iso_day_before(e.released, skip_before) { continue }
+        let .Some(released_at) = nuvio.core.parse_episode_release_epoch_ms(e.released) else { continue }
+        if released_at >= cutoff { dated.push((released_at, e.clone())) }
+    }
+    dated.sort_by { a, b => a.0.cmp(b.0) }
+    let seen: Vec<str> = []
+    let kept: Vec<(i64, CalendarEpisode)> = []
+    for i in 0..dated.len() {
+        let mark = "${dated[i].1.season}:${dated[i].1.episode}"
+        if seen.contains(mark) { continue }
+        seen.push(move mark)
+        kept.push((dated[i].0, dated[i].1.clone()))
+    }
+    let split = kept.len()
+    for i in 0..kept.len() {
+        if kept[i].0 > now_ms {
+            split = i
+            break
+        }
+    }
+    let half = CALENDAR_MAX_EPISODES / 2
+    let room: u64 = if split < CALENDAR_MAX_EPISODES { CALENDAR_MAX_EPISODES - split } else { 0u64 }
+    let upcoming_cap: u64 = if half > room { half } else { room }
+    let upcoming: u64 = kept.len() - split
+    if upcoming > upcoming_cap { upcoming = upcoming_cap }
+    let aired: u64 = split
+    if aired > CALENDAR_MAX_EPISODES - upcoming { aired = CALENDAR_MAX_EPISODES - upcoming }
+    let out: Vec<CalendarEpisode> = []
+    for i in split - aired..split + upcoming {
+        out.push(kept[i].1.clone())
+    }
+    out
+}
+
+pub fn next_calendar_refresh_at(episodes: [CalendarEpisode], now_ms: i64, has_older_episodes: bool) -> i64 needs { std.sys.Clock } {
+    let upcoming: Option<i64> = .None
+    let latest_aired: Option<i64> = .None
+    for e in episodes {
+        let .Some(released_at) = nuvio.core.parse_episode_release_epoch_ms(e.released) else { continue }
+        if released_at > now_ms {
+            let earlier: bool = match upcoming { .Some(u) => released_at < u, .None => true }
+            if earlier { upcoming = .Some(released_at) }
+        } else {
+            let later: bool = match latest_aired { .Some(l) => released_at > l, .None => true }
+            if later { latest_aired = .Some(released_at) }
+        }
+    }
+    if upcoming is .Some(next) {
+        let after = next + AFTER_AIR_MS
+        let cap = now_ms + MAX_WAIT_MS
+        return if after < cap { after } else { cap }
+    }
+    if latest_aired is .Some(latest) {
+        return if latest >= now_ms - RECENT_AIR_MS { now_ms + AIRING_RECHECK_MS } else { now_ms + MAX_WAIT_MS }
+    }
+    if has_older_episodes { now_ms + ENDED_RECHECK_MS } else { now_ms + IDLE_RECHECK_MS }
+}
+
+/// Half an hour after the first failure, doubling up to a day.
+pub fn calendar_retry_at(failures: i32, now_ms: i64) -> i64 {
+    let wait = FIRST_RETRY_MS
+    let step: i32 = 1
+    while step < failures && step < 7 {
+        wait *= 2
+        step += 1
+    }
+    if wait > MAX_RETRY_MS { wait = MAX_RETRY_MS }
+    now_ms + wait
+}
+
+pub fn is_calendar_due(series: Option<CalendarSeries>, retry_at: Option<i64>, now_ms: i64) -> bool {
+    if retry_at is .Some(r) && r > now_ms { return false }
+    match series {
+        .Some(s) => s.next_refresh_at <= now_ms,
+        .None => true,
+    }
+}
+
+pub fn is_calendar_stale(series: CalendarSeries, now_ms: i64) -> bool { series.fetched_at < now_ms - STALE_MS }
+
+/// The first four digits in a row.
+pub fn release_start_year(release_info: Option<str>) -> Option<i32> {
+    let .Some(info) = release_info else { return .None }
+    let run: u64 = 0
+    for i in 0..info.len() {
+        let b = info.byte(i)
+        if b >= '0' && b <= '9' {
+            run += 1
+            if run == 4 { return parse_i32(info[i - 3..i + 1].clone()) }
+        } else {
+            run = 0
+        }
+    }
+    .None
+}
+
+fn is_ambiguous(siblings: Map<str, Vec<str>>, id: str) -> bool {
+    if !siblings.contains_str(id) { return false }
+    let none: Vec<str> = []
+    (siblings.get(id) ?? none).contains(AMBIGUOUS_SIBLING)
+}
+
+/// The ids known to be the same show, in order. An ambiguous link counts for nothing.
+pub fn valid_sibling_ids(siblings: Map<str, Vec<str>>, id: str) -> Vec<str> {
+    let out: Vec<str> = [id.clone()]
+    if !siblings.contains_str(id) || is_ambiguous(siblings, id) { return out }
+    let none: Vec<str> = []
+    for other in (siblings.get(id) ?? none).clone() {
+        if !is_ambiguous(siblings, other) && !out.contains(other) { out.push(other.clone()) }
+    }
+    out.sort()
+    out
+}
+
+/// The show a video id belongs to, when the id says so.
+pub fn video_series_id(video_id: str) -> Option<str> {
+    let parts: Vec<str> = []
+    for part in video_id.split(":") {
+        parts.push(part.clone())
+    }
+    if parts.len() < 2 || parts[0].is_empty() { return .None }
+    let head = parts[0].clone()
+    if head.starts_with("tt") && head.len() > 2 {
+        let digits = true
+        for i in 2..head.len() {
+            if head.byte(i) < '0' || head.byte(i) > '9' { digits = false }
+        }
+        if digits { return .Some(move head) }
+    }
+    if parts.len() < 3 || parts[1].is_empty() { return .None }
+    for name in ["kitsu", "mal", "anilist", "anidb", "tmdb", "tvdb", "trakt", "simkl"] {
+        if std.text.eq_ignore_ascii_case(head, name) {
+            let second = parts[1].clone()
+            return .Some("$head:$second")
+        }
+    }
+    .None
+}
+
+fn calendar_episode_key(content_id: str, season: i32, episode: i32) -> str { "$content_id|$season|$episode" }
+
+pub fn completed_calendar_episodes(entries: [nuvio.watch.WatchProgressEntry]) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in entries {
+        if !e.is_effectively_completed() { continue }
+        let .Some(season) = e.season_number else { continue }
+        let .Some(episode) = e.episode_number else { continue }
+        let key = calendar_episode_key(e.parent_meta_id, season, episode)
+        if !out.contains(key) { out.push(move key) }
+    }
+    out
+}
+
+fn is_series_type(content_type: str) -> bool {
+    let low = uni_trim(content_type).lower()
+    low == "tv" || low == "show" || low == "series" || low == "tvshow"
+}
+
+fn is_trackable(id: str) -> bool { !is_blank(id) && !nuvio.servers.ServerItemRef.is_server_id(.Some(id.clone())) }
+
+// MdbList dynamic, external and liked lists are read-only.
+fn is_followed_list(item: nuvio.library.LibraryItem) -> bool {
+    if item.list_keys.is_empty() { return true }
+    for key in item.list_keys {
+        if !key.starts_with("mdblist:dynamic:") && !key.starts_with("mdblist:external:") && !key.starts_with("mdblist:liked:") {
+            return true
+        }
+    }
+    false
+}
+
+fn simkl_status(item: nuvio.library.LibraryItem) -> Option<nuvio.tracking.TrackingListStatus> {
+    let definitions = nuvio.tracking.simkl.simkl_library_status_definitions()
+    for key in item.list_keys {
+        for i in 0..definitions.len() {
+            if definitions[i].key == key { return .Some(definitions[i].status) }
+        }
+    }
+    .None
+}
+
+fn is_paused_or_dropped(item: nuvio.library.LibraryItem) -> bool {
+    match simkl_status(item) {
+        .Some(status) => match status {
+            .Dropped | .OnHold => true,
+            _ => false,
+        },
+        .None => false,
+    }
+}
+
+fn is_finished(item: nuvio.library.LibraryItem) -> bool {
+    match simkl_status(item) {
+        .Some(status) => match status {
+            .Completed => true,
+            _ => false,
+        },
+        .None => false,
+    }
+}
+
+fn follow_rank(item: nuvio.library.LibraryItem) -> i32 {
+    match simkl_status(item) {
+        .Some(status) => match status {
+            .Watching => 0,
+            .PlanToWatch => 2,
+            _ => 3,
+        },
+        .None => 1,
+    }
+}
+
+fn library_target(item: nuvio.library.LibraryItem) -> CalendarTarget {
+    CalendarTarget { content_id: item.id.clone(), content_type: item.type_.clone(), name: item.name.clone(), poster: item.poster.clone() }
+}
+
+// Adds the show unless it (or a sibling id) is already followed.
+fn follow(mut targets: Vec<CalendarTarget>, mut followed: Vec<str>, siblings: Map<str, Vec<str>>, target: CalendarTarget) {
+    let ids = valid_sibling_ids(siblings, target.content_id)
+    for id in ids {
+        if followed.contains(id) { return }
+    }
+    for id in ids {
+        followed.push(id.clone())
+    }
+    targets.push(target.clone())
+}
+
+pub fn calendar_targets(
+    library: [nuvio.library.LibraryItem],
+    progress: [nuvio.watch.WatchProgressEntry],
+    now_ms: i64,
+    is_dropped: str -> bool,
+    watched: [nuvio.watch.WatchedItem],
+    siblings: Map<str, Vec<str>>,
+    upcoming_ids: Vec<str>,
+) -> Vec<CalendarTarget> {
+    let targets: Vec<CalendarTarget> = []
+    let followed: Vec<str> = []
+    let recent_cutoff = now_ms - RECENT_PROGRESS_MS
+    let dropped_in_library: Vec<str> = []
+    for item in library {
+        if is_paused_or_dropped(item) { dropped_in_library.push(item.id.clone()) }
+    }
+
+    let history: Vec<(i64, CalendarTarget)> = []
+    for e in progress {
+        if !is_series_type(e.parent_meta_type) || !is_trackable(e.parent_meta_id) { continue }
+        if is_dropped(e.parent_meta_id) || dropped_in_library.contains(e.parent_meta_id) { continue }
+        history.push((e.last_updated_epoch_ms, CalendarTarget {
+            content_id: e.parent_meta_id.clone(),
+            content_type: e.parent_meta_type.clone(),
+            name: e.title.clone(),
+            poster: e.poster.clone(),
+        }))
+    }
+    for w in watched {
+        if !is_series_type(w.type_) || !is_trackable(w.id) { continue }
+        if is_dropped(w.id) || dropped_in_library.contains(w.id) { continue }
+        history.push((w.marked_at_epoch_ms, CalendarTarget {
+            content_id: w.id.clone(),
+            content_type: w.type_.clone(),
+            name: w.name.clone(),
+            poster: w.poster.clone(),
+        }))
+    }
+    history.sort_by { a, b => b.0.cmp(a.0) }
+    for i in 0..history.len() {
+        if history[i].0 >= recent_cutoff { follow(mut targets, mut followed, siblings, history[i].1) }
+    }
+
+    let saved: Vec<nuvio.library.LibraryItem> = []
+    for i in library {
+        if !is_series_type(i.type_) || !is_trackable(i.id) || !is_followed_list(i) { continue }
+        if is_dropped(i.id) || is_paused_or_dropped(i) { continue }
+        saved.push(i.clone())
+    }
+    saved.sort_by { a, b => follow_rank(a).cmp(follow_rank(b)).then(b.saved_at_epoch_ms.cmp(a.saved_at_epoch_ms)) }
+    for item in saved {
+        if !is_finished(item) {
+            let target = library_target(item)
+            follow(mut targets, mut followed, siblings, target)
+        }
+    }
+    for i in 0..history.len() {
+        follow(mut targets, mut followed, siblings, history[i].1)
+    }
+    for item in saved {
+        if is_finished(item) {
+            let target = library_target(item)
+            follow(mut targets, mut followed, siblings, target)
+        }
+    }
+
+    if targets.len() <= CALENDAR_MAX_TARGETS { return targets }
+    let limited: Vec<CalendarTarget> = []
+    for i in 0..targets.len() {
+        let keep = i < CALENDAR_MAX_TARGETS
+        if !keep {
+            for id in valid_sibling_ids(siblings, targets[i].content_id) {
+                if upcoming_ids.contains(id) { keep = true }
+            }
+        }
+        if keep { limited.push(targets[i].clone()) }
+    }
+    limited
+}
+
+/// Saved shows not started yet that are new enough to have a premiere coming.
+pub fn calendar_premiere_candidates(
+    library: [nuvio.library.LibraryItem],
+    progress_content_ids: Vec<str>,
+    progress_series_ids: Vec<str>,
+    watched_content_ids: Vec<str>,
+    siblings: Map<str, Vec<str>>,
+    is_dropped: str -> bool,
+    current_year: i32,
+) -> Vec<CalendarTarget> {
+    let seen: Vec<str> = []
+    let items: Vec<nuvio.library.LibraryItem> = []
+    for i in library {
+        if !is_series_type(i.type_) || !is_trackable(i.id) || !is_followed_list(i) { continue }
+        if release_start_year(i.release_info.clone()) is .Some(year) && year < current_year - 1 { continue }
+        if progress_series_ids.contains(i.id) { continue }
+        let started = false
+        for id in valid_sibling_ids(siblings, i.id) {
+            if progress_content_ids.contains(id) || watched_content_ids.contains(id) { started = true }
+        }
+        if started || is_dropped(i.id) || is_paused_or_dropped(i) { continue }
+        if seen.contains(i.id) { continue }
+        seen.push(i.id.clone())
+        items.push(i.clone())
+    }
+    items.sort_by { a, b => b.saved_at_epoch_ms.cmp(a.saved_at_epoch_ms) }
+    let out: Vec<CalendarTarget> = []
+    for i in items {
+        if out.len() >= CALENDAR_MAX_PREMIERE_CANDIDATES { break }
+        out.push(library_target(i))
+    }
+    out
+}
