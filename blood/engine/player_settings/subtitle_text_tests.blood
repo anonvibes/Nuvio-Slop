@@ -1,0 +1,46 @@
+namespace nuvio.player_settings
+
+// `subtitle_cue_parsing` of tests_selection.rs, plus the filter and matching behaviour.
+
+priv fn shown(text: str, name: str) -> str {
+    let cues = parse_player_subtitle_cues(text, .Some(name.clone()))
+    let parts: Vec<str> = []
+    for i in 0..cues.len() {
+        parts.push("${cues[i].start_time_ms}-${cues[i].end_time_ms}:${cues[i].text}")
+    }
+    std.text.join(parts, "|")
+}
+
+test "subtitle_cue_parsing" {
+    let srt = "1\n00:00:01,000 --> 00:00:04,500\nHello world!\nSecond line\n\n2\n00:00:05,000 --> 00:00:08,000\nTesting sub"
+    assert shown(srt, "sub.srt") == "1000-4500:Hello world!\nSecond line|5000-8000:Testing sub"
+
+    let vtt = "WEBVTT\n\nSTYLE\n::cue {\n  color: yellow;\n}\n\nNOTE This is a comment\n\n00:01.000 --> 00:04.000\nVTT Cue Text"
+    assert shown(vtt, "sub.vtt") == "1000-4000:VTT Cue Text"
+
+    let zero = "1\n00:00:01,000 --> 00:00:01,000\nZero duration cue\n\n2\n00:00:02,000 --> 00:00:05,000\nValid cue"
+    assert shown(zero, "test.srt") == "2000-5000:Valid cue"
+
+    let ttml = "<tt>\n  <body>\n    <div>\n      <p begin=\"00:00:01.000\" end=\"00:00:04.500\">\n        Hello<br/>world\n      </p>\n    </div>\n  </body>\n</tt>"
+    assert shown(ttml, "sub.ttml") == "1000-4500:Hello\nworld"
+
+    let ass = "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,{\\i1}Two, parts\\Nnext"
+    assert shown(ass, "a.ass") == "2000-3000:Two, parts\nnext"
+}
+
+test "hearing_impaired_notes_are_removed" {
+    assert filter_sdh("[door slams]\nJOHN: Hello (sighs) there") == .Some("Hello there")
+    assert filter_sdh("(music)\n- [Bob]: Yes (1999)") == .Some("- Yes (1999)")
+    assert filter_sdh("[thunder]").is_none()
+}
+
+test "language_matching_follows_kotlin" {
+    assert match_normalize_language_code("Castellano") == "es-419"
+    assert match_normalize_language_code("POR") == "pt"
+    assert matches_language_code(.Some("en-US"), "eng")
+    assert !matches_language_code(.Some("pt-br"), "pt")
+    assert language_code_appears_in_haystack("track en forced", "en")
+    assert !language_code_appears_in_haystack("french", "en")
+    assert detect_track_language_variant(.Some("por"), .Some("Portuguese Brazil"), .None) == "pt-br"
+    assert subtitle_file_extension("WEBVTT\n", "x") == "vtt"
+}

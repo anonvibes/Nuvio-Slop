@@ -1,0 +1,919 @@
+namespace nuvio.player_settings
+
+// Port of subtitle_text.rs: cue parsing, the SDH filter and subtitle language matching.
+// The language tables were generated from the Rust file.
+
+pub fn brazilian_tags() -> Vec<str> {
+    let out: Vec<str> = ["pt-br", "pt_br", "pob", "brazilian", "brazil", "brasil", "brasileiro", " br", "(br)"]
+    out
+}
+
+pub fn european_pt_tags() -> Vec<str> {
+    let out: Vec<str> = ["pt-pt", "pt_pt", "iberian", "european", "portugal", "europeu", " eu", "(eu)"]
+    out
+}
+
+pub fn latino_tags() -> Vec<str> {
+    let out: Vec<str> = ["es-419", "es_419", "es-la", "es-lat", "latino", "latinoamerica", "latinoamericano", "latam", "lat am", "latin america"]
+    out
+}
+
+pub fn castilian_tags() -> Vec<str> {
+    let out: Vec<str> = ["es-es", "es_es", "castilian", "castellano", "spain", "españa", "espana", "iberian"]
+    out
+}
+
+pub fn indonesian_tags() -> Vec<str> {
+    let out: Vec<str> = ["indonesia", "indonesian", "bahasa indonesia"]
+    out
+}
+
+priv fn language_override(key: str) -> Option<str> {
+    match key {
+        "pt" => .Some("pt"),
+        "pt-pt" => .Some("pt"),
+        "es-es" => .Some("es"),
+        "es_es" => .Some("es"),
+        "pt_pt" => .Some("pt"),
+        "por" => .Some("pt"),
+        "pt-br" => .Some("pt-br"),
+        "pt_br" => .Some("pt-br"),
+        "br" => .Some("pt-br"),
+        "pob" => .Some("pt-br"),
+        "fre" => .Some("fr"),
+        "ger" => .Some("de"),
+        "deu" => .Some("de"),
+        "dut" => .Some("nl"),
+        "nld" => .Some("nl"),
+        "chi" => .Some("zh"),
+        "zho" => .Some("zh"),
+        "jpn" => .Some("ja"),
+        "kor" => .Some("ko"),
+        "ara" => .Some("ar"),
+        "hin" => .Some("hi"),
+        "rus" => .Some("ru"),
+        "pol" => .Some("pl"),
+        "spa" => .Some("es"),
+        "spl" => .Some("es-419"),
+        "es-419" => .Some("es-419"),
+        "es_419" => .Some("es-419"),
+        "es-la" => .Some("es-419"),
+        "es-lat" => .Some("es-419"),
+        "fra" => .Some("fr"),
+        "ita" => .Some("it"),
+        "eng" => .Some("en"),
+        "swe" => .Some("sv"),
+        "nor" => .Some("no"),
+        "dan" => .Some("da"),
+        "fin" => .Some("fi"),
+        "tur" => .Some("tr"),
+        "ell" => .Some("el"),
+        "gre" => .Some("el"),
+        "heb" => .Some("he"),
+        "tha" => .Some("th"),
+        "vie" => .Some("vi"),
+        "ind" => .Some("id"),
+        "msa" => .Some("ms"),
+        "may" => .Some("ms"),
+        "ces" => .Some("cs"),
+        "cze" => .Some("cs"),
+        "hun" => .Some("hu"),
+        "ron" => .Some("ro"),
+        "rum" => .Some("ro"),
+        "ukr" => .Some("uk"),
+        "bul" => .Some("bg"),
+        "hrv" => .Some("hr"),
+        "srp" => .Some("sr"),
+        "slk" => .Some("sk"),
+        "slo" => .Some("sk"),
+        "slv" => .Some("sl"),
+        "zht" => .Some("zh-tw"),
+        "zhs" => .Some("zh-cn"),
+        "chi-tw" => .Some("zh-tw"),
+        "chi-cn" => .Some("zh-cn"),
+        "zh-tw" => .Some("zh-tw"),
+        "zh_tw" => .Some("zh-tw"),
+        "zh-cn" => .Some("zh-cn"),
+        "zh_cn" => .Some("zh-cn"),
+        "cat" => .Some("ca"),
+        "alb" => .Some("sq"),
+        "sqi" => .Some("sq"),
+        "bos" => .Some("bs"),
+        "mac" => .Some("mk"),
+        "mkd" => .Some("mk"),
+        "lav" => .Some("lv"),
+        "lit" => .Some("lt"),
+        "est" => .Some("et"),
+        "isl" => .Some("is"),
+        "ice" => .Some("is"),
+        "glg" => .Some("gl"),
+        "baq" => .Some("eu"),
+        "eus" => .Some("eu"),
+        "wel" => .Some("cy"),
+        "cym" => .Some("cy"),
+        "gle" => .Some("ga"),
+        "ben" => .Some("bn"),
+        "tam" => .Some("ta"),
+        "tel" => .Some("te"),
+        "mal" => .Some("ml"),
+        "kan" => .Some("kn"),
+        "mar" => .Some("mr"),
+        "pan" => .Some("pa"),
+        "guj" => .Some("gu"),
+        "urd" => .Some("ur"),
+        "fas" => .Some("fa"),
+        "per" => .Some("fa"),
+        "amh" => .Some("am"),
+        "swa" => .Some("sw"),
+        "zul" => .Some("zu"),
+        "afr" => .Some("af"),
+        "mlt" => .Some("mt"),
+        "bel" => .Some("be"),
+        "geo" => .Some("ka"),
+        "kat" => .Some("ka"),
+        "arm" => .Some("hy"),
+        "hye" => .Some("hy"),
+        "aze" => .Some("az"),
+        "kaz" => .Some("kk"),
+        "uzb" => .Some("uz"),
+        "mon" => .Some("mn"),
+        "khm" => .Some("km"),
+        "lao" => .Some("lo"),
+        "mya" => .Some("my"),
+        "bur" => .Some("my"),
+        "sin" => .Some("si"),
+        "nep" => .Some("ne"),
+        "tgl" => .Some("tl"),
+        "fil" => .Some("tl"),
+        _ => .None,
+    }
+}
+
+priv fn language_name(key: str) -> Option<str> {
+    match key {
+        "af" => .Some("afrikaans"),
+        "sq" => .Some("albanian"),
+        "am" => .Some("amharic"),
+        "ar" => .Some("arabic"),
+        "hy" => .Some("armenian"),
+        "az" => .Some("azerbaijani"),
+        "eu" => .Some("basque"),
+        "be" => .Some("belarusian"),
+        "bn" => .Some("bengali"),
+        "bs" => .Some("bosnian"),
+        "bg" => .Some("bulgarian"),
+        "my" => .Some("burmese"),
+        "ca" => .Some("catalan"),
+        "zh" => .Some("chinese"),
+        "zh-cn" => .Some("chinese"),
+        "zh-tw" => .Some("chinese"),
+        "hr" => .Some("croatian"),
+        "cs" => .Some("czech"),
+        "da" => .Some("danish"),
+        "nl" => .Some("dutch"),
+        "en" => .Some("english"),
+        "et" => .Some("estonian"),
+        "tl" => .Some("filipino"),
+        "fi" => .Some("finnish"),
+        "fr" => .Some("french"),
+        "gl" => .Some("galician"),
+        "ka" => .Some("georgian"),
+        "de" => .Some("german"),
+        "el" => .Some("greek"),
+        "gu" => .Some("gujarati"),
+        "he" => .Some("hebrew"),
+        "hi" => .Some("hindi"),
+        "hu" => .Some("hungarian"),
+        "is" => .Some("icelandic"),
+        "id" => .Some("indonesian"),
+        "ga" => .Some("irish"),
+        "it" => .Some("italian"),
+        "ja" => .Some("japanese"),
+        "kn" => .Some("kannada"),
+        "kk" => .Some("kazakh"),
+        "km" => .Some("khmer"),
+        "ko" => .Some("korean"),
+        "lo" => .Some("lao"),
+        "lv" => .Some("latvian"),
+        "lt" => .Some("lithuanian"),
+        "mk" => .Some("macedonian"),
+        "ms" => .Some("malay"),
+        "ml" => .Some("malayalam"),
+        "mt" => .Some("maltese"),
+        "mr" => .Some("marathi"),
+        "mn" => .Some("mongolian"),
+        "ne" => .Some("nepali"),
+        "no" => .Some("norwegian"),
+        "pa" => .Some("punjabi"),
+        "fa" => .Some("persian"),
+        "pl" => .Some("polish"),
+        "pt" => .Some("portuguese"),
+        "pt-br" => .Some("portuguese"),
+        "ro" => .Some("romanian"),
+        "ru" => .Some("russian"),
+        "sr" => .Some("serbian"),
+        "si" => .Some("sinhala"),
+        "sk" => .Some("slovak"),
+        "sl" => .Some("slovenian"),
+        "es" => .Some("spanish"),
+        "es-419" => .Some("spanish"),
+        "sw" => .Some("swahili"),
+        "sv" => .Some("swedish"),
+        "ta" => .Some("tamil"),
+        "te" => .Some("telugu"),
+        "th" => .Some("thai"),
+        "tr" => .Some("turkish"),
+        "uk" => .Some("ukrainian"),
+        "ur" => .Some("urdu"),
+        "uz" => .Some("uzbek"),
+        "vi" => .Some("vietnamese"),
+        "cy" => .Some("welsh"),
+        "zu" => .Some("zulu"),
+        _ => .None,
+    }
+}
+
+@derive(Copy, std.Eq)
+priv enum SubtitleFormatHint { Srt, WebVtt, Ass, Ttml }
+
+priv const DEFAULT_ASS_FORMAT_FIELDS: u64 = 10
+
+priv fn pattern(text: str) -> regex.Matcher fails { regex.Refused } {
+    regex.Matcher.compile(text, regex.CompileOptions { ucp: false, budget: .Runtime })?
+}
+
+/// Every match replaced by `with` (plain text).
+priv fn replaced(m: regex.Matcher, text: str, with: str) -> str {
+    let found = regex.find_all(m, text)
+    let out = ""
+    let copied: u64 = 0
+    for i in 0..found.len() {
+        let span = found[i]
+        out.push(text[copied..span.lo])
+        out.push(with)
+        copied = span.hi
+    }
+    out.push(text[copied..text.len()])
+    out
+}
+
+priv fn group_text(text: str, found: regex.Captures, group: u64) -> Option<str> {
+    match found.get(group) {
+        .Some(span) => .Some(text[span.lo..span.hi].clone()),
+        .None => .None,
+    }
+}
+
+priv fn trimmed(value: str) -> str { nuvio.content.uni_trim(value) }
+
+/// Spaces and tabs only.
+priv fn skip_blanks(text: str, from: u64) -> u64 {
+    let bytes = std.bytes.of_str(text)
+    let at = from
+    while at < bytes.len() && (bytes[at] == 32 || bytes[at] == 9) {
+        at += 1
+    }
+    at
+}
+
+priv fn is_continuation_byte(b: u8) -> bool { b >= 128 && b < 192 }
+
+priv fn alphanumeric_before(text: str, at: u64) -> bool {
+    if at == 0 { return false }
+    let bytes = std.bytes.of_str(text)
+    let prev = at - 1
+    while prev > 0 && is_continuation_byte(bytes[prev]) {
+        prev -= 1
+    }
+    std.text.is_alphanumeric(std.text.decode_char(text, prev).c)
+}
+
+priv fn alphanumeric_at(text: str, at: u64) -> bool {
+    at < text.len() && std.text.is_alphanumeric(std.text.decode_char(text, at).c)
+}
+
+/// At most `limit` characters from the start.
+priv fn first_chars(text: str, limit: u64) -> str {
+    let at: u64 = 0
+    let count: u64 = 0
+    while at < text.len() && count < limit {
+        at += std.text.decode_char(text, at).len
+        count += 1
+    }
+    text[0..at].clone()
+}
+
+priv fn clean_text(raw: str) -> str {
+    raw.replace("\u{feff}", "").replace("\r\n", "\n").replace("\r", "\n")
+}
+
+priv fn ends_with_any(path: str, suffixes: [str]) -> bool {
+    for i in 0..suffixes.len() {
+        if path.ends_with(suffixes[i]) { return true }
+    }
+    false
+}
+
+priv fn detect_subtitle_format(source_url: Option<str>, text: str) -> SubtitleFormatHint fails { regex.Refused } {
+    let path = ""
+    if source_url is .Some(url) {
+        let no_query: str = url.split("?")[0].clone()
+        let no_fragment: str = no_query.split("#")[0].clone()
+        path = std.text.lower(no_fragment)
+    }
+    let sample = std.text.lower(first_chars(text, 4096))
+    let head = first_chars(text, 512)
+    if ends_with_any(path, [".vtt", ".webvtt"]) || trimmed(text).starts_with("WEBVTT") {
+        .WebVtt
+    } else if ends_with_any(path, [".ass", ".ssa"]) || (sample.contains("[events]") && sample.contains("dialogue:")) {
+        .Ass
+    } else if ends_with_any(path, [".ttml", ".dfxp", ".xml"]) || regex.is_match(pattern(r"(?i)<tt[\s>]")?, head) {
+        .Ttml
+    } else {
+        .Srt
+    }
+}
+
+priv fn cue(start: i64, end: i64, text: str) -> nuvio.subsync_load.SubtitleSyncCue {
+    nuvio.subsync_load.SubtitleSyncCue.new(start, end, text)
+}
+
+priv fn number_or_zero(text: Option<str>) -> i64 {
+    let .Some(digits) = text else { return 0i64 }
+    try {
+        std.text.parse_i64(digits)?
+    } catch {
+        _ => 0i64
+    }
+}
+
+priv fn parse_timestamp_ms(raw: str) -> Option<i64> fails { regex.Refused } {
+    let clock = pattern(r"^(?:([0-9]+):)?([0-9]{1,2}):([0-9]{2})([.,]([0-9]+))?$")?
+    let text = trimmed(raw)
+    let .Some(found) = clock.captures(text) else { return .None }
+    let hours = number_or_zero(group_text(text, found, 1))
+    let minutes = number_or_zero(group_text(text, found, 2))
+    let seconds = number_or_zero(group_text(text, found, 3))
+    let fraction: str = group_text(text, found, 5) ?? ""
+    let millis: i64 = match fraction.len() {
+        0 => 0i64,
+        1 => number_or_zero(.Some(fraction.clone())) * 100i64,
+        2 => number_or_zero(.Some(fraction.clone())) * 10i64,
+        _ => number_or_zero(.Some(fraction[0..3].clone())),
+    }
+    let total = hours.saturating_mul(3600i64).saturating_add(minutes * 60i64 + seconds)
+    .Some(total.saturating_mul(1000i64).saturating_add(millis))
+}
+
+priv fn first_word(text: str) -> str { trimmed(text).split(" ")[0].clone() }
+
+priv struct CueTimes { start: i64, end: i64 }
+
+priv fn parse_start_end_time_ms(timing: str) -> Option<CueTimes> fails { regex.Refused } {
+    let parts = timing.split("-->")
+    if parts.len() != 2 { return .None }
+    let .Some(start) = parse_timestamp_ms(first_word(parts[0]))? else { return .None }
+    let .Some(end) = parse_timestamp_ms(first_word(parts[1]))? else { return .None }
+    .Some(CueTimes { start: start, end: end })
+}
+
+priv fn normalize_cue_text(text: str) -> str fails { regex.Refused } {
+    let stamps = pattern(r"<(?:[0-9]+:)?[0-9]{1,2}:[0-9]{2}(?:[.,][0-9]+)?>")?
+    let tags = pattern(r"</?[a-zA-Z0-9._-]+(?: [^>]*)?>")?
+    let spaces = pattern(r"[ \t]+")?
+    let plain = replaced(tags, replaced(stamps, text, ""), "")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+    let lines = plain.split("\n")
+    let out: Vec<str> = []
+    for i in 0..lines.len() {
+        let line = trimmed(replaced(spaces, lines[i], " "))
+        if !line.is_empty() { out.push(line) }
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn all_numeric(text: str) -> bool {
+    for c in text.chars() {
+        let u: u32 = c
+        if u < 48 || u > 57 { return false }
+    }
+    true
+}
+
+priv fn parse_srt(text: str) -> Vec<nuvio.subsync_load.SubtitleSyncCue> fails { regex.Refused } {
+    let cues: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    let gap = pattern(r"\n\s*\n")?
+    let gaps = regex.find_all(gap, text)
+    let from: u64 = 0
+    for g in 0..gaps.len() + 1 {
+        let to: u64 = if g < gaps.len() { gaps[g].lo } else { text.len() }
+        let block = text[from..to].clone()
+        if g < gaps.len() { from = gaps[g].hi }
+        let raw = block.split("\n")
+        let lines: Vec<str> = []
+        for i in 0..raw.len() {
+            let line = trimmed(raw[i])
+            if !line.is_empty() { lines.push(line) }
+        }
+        if lines.is_empty() { continue }
+        let index: u64 = 0
+        if all_numeric(lines[0]) && lines.len() > 1 { index = 1 }
+        if index >= lines.len() || !lines[index].contains("-->") { continue }
+        let .Some(times) = parse_start_end_time_ms(lines[index])? else { continue }
+        if times.end - times.start <= 0i64 { continue }
+        let rest: Vec<str> = []
+        for i in index + 1..lines.len() {
+            rest.push(lines[i].clone())
+        }
+        let body = normalize_cue_text(std.text.join(rest, "\n"))?
+        if trimmed(body).is_empty() { continue }
+        cues.push(cue(times.start, times.end, body))
+    }
+    cues
+}
+
+priv fn line_at(lines: [str], index: u64) -> str {
+    if index < lines.len() { trimmed(lines[index]) } else { "" }
+}
+
+priv fn is_web_vtt_metadata_block_header(line: str) -> bool {
+    line == "STYLE" || line == "REGION" || line == "NOTE" || line.starts_with("NOTE ") || line.starts_with("NOTE\t")
+}
+
+priv fn skip_web_vtt_block(lines: [str], start: u64) -> u64 {
+    let cursor = start
+    while cursor < lines.len() && !line_at(lines, cursor).is_empty() {
+        cursor += 1
+    }
+    if cursor < lines.len() { cursor + 1 } else { cursor }
+}
+
+priv fn parse_vtt(text: str) -> Vec<nuvio.subsync_load.SubtitleSyncCue> fails { regex.Refused } {
+    let lines = text.split("\n")
+    let cues: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    let cursor: u64 = 0
+    while cursor < lines.len() {
+        let line = line_at(lines, cursor)
+        if line.is_empty() || line.starts_with("WEBVTT") {
+            cursor += 1
+            continue
+        }
+        if is_web_vtt_metadata_block_header(line) {
+            let next = line_at(lines, cursor + 1)
+            if next.is_empty() || !next.contains("-->") {
+                cursor = skip_web_vtt_block(lines, cursor + 1)
+                continue
+            }
+        }
+        let timing = line.clone()
+        let text_start = cursor + 1
+        if !timing.contains("-->") {
+            timing = line_at(lines, cursor + 1)
+            text_start = cursor + 2
+        }
+        if !timing.contains("-->") {
+            cursor += 1
+            continue
+        }
+        let .Some(times) = parse_start_end_time_ms(timing)? else {
+            cursor += 1
+            continue
+        }
+        if times.end - times.start <= 0i64 {
+            cursor += 1
+            continue
+        }
+        let parts: Vec<str> = []
+        let i = text_start
+        while i < lines.len() && !line_at(lines, i).is_empty() {
+            parts.push(line_at(lines, i))
+            i += 1
+        }
+        let body = normalize_cue_text(std.text.join(parts, "\n"))?
+        if !trimmed(body).is_empty() { cues.push(cue(times.start, times.end, body)) }
+        cursor = i + 1
+    }
+    cues
+}
+
+priv fn starts_ignoring_case(line: str, prefix: str) -> bool {
+    nuvio.subsync_load.starts_with_ignore_case(line, prefix)
+}
+
+/// `splitn(limit, ',')` with every part trimmed.
+priv fn comma_parts(payload: str, limit: u64) -> Vec<str> {
+    let all = payload.split(",")
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < all.len() && out.len() + 1 < limit {
+        out.push(trimmed(all[i]))
+        i += 1
+    }
+    if i < all.len() {
+        let rest: Vec<str> = []
+        for j in i..all.len() {
+            rest.push(all[j].clone())
+        }
+        out.push(trimmed(std.text.join(rest, ",")))
+    }
+    out
+}
+
+priv fn field_index(fields: [str], name: str, fallback: u64) -> u64 {
+    for i in 0..fields.len() {
+        if std.text.eq_ignore_ascii_case(fields[i], name) { return i }
+    }
+    fallback
+}
+
+priv fn parse_ass_dialogue(payload: str, fields: [str]) -> Option<nuvio.subsync_load.SubtitleSyncCue> fails { regex.Refused } {
+    let limit: u64 = if fields.is_empty() { DEFAULT_ASS_FORMAT_FIELDS } else { fields.len() }
+    let parts = comma_parts(payload, limit)
+    let start_index = field_index(fields, "Start", 1)
+    let end_index = field_index(fields, "End", 2)
+    let text_index = field_index(fields, "Text", 9)
+    if parts.len() <= start_index || parts.len() <= text_index { return .None }
+    let .Some(start) = parse_timestamp_ms(parts[start_index])? else { return .None }
+    let end: i64 = start + 3000i64
+    if end_index < parts.len() {
+        if parse_timestamp_ms(parts[end_index])? is .Some(found) { end = found }
+    }
+    if end - start <= 0i64 { return .None }
+    let overrides = pattern(r"\{[^}]*\}")?
+    let body = replaced(overrides, parts[text_index], "").replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ")
+    let text = normalize_cue_text(body)?
+    if trimmed(text).is_empty() { return .None }
+    .Some(cue(start, end, text))
+}
+
+priv fn by_start_time(move cues: Vec<nuvio.subsync_load.SubtitleSyncCue>) -> Vec<nuvio.subsync_load.SubtitleSyncCue> {
+    let out = move cues
+    out.sort_by_key { c => c.start_time_ms }
+    out
+}
+
+priv fn parse_ass(text: str) -> Vec<nuvio.subsync_load.SubtitleSyncCue> fails { regex.Refused } {
+    let in_events = false
+    let fields: Vec<str> = []
+    let cues: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    let lines = text.split("\n")
+    for n in 0..lines.len() {
+        let line = trimmed(lines[n])
+        let colon: u64 = line.find_from(":", 0) ?? line.len()
+        let after_colon: str = if colon < line.len() { line[colon + 1..line.len()].clone() } else { line.clone() }
+        if std.text.eq_ignore_ascii_case(line, "[Events]") {
+            in_events = true
+        } else if line.starts_with("[") && line.ends_with("]") {
+            in_events = false
+        } else if in_events && starts_ignoring_case(line, "Format:") {
+            let names = after_colon.split(",")
+            fields = []
+            for i in 0..names.len() {
+                fields.push(trimmed(names[i]))
+            }
+        } else if in_events && starts_ignoring_case(line, "Dialogue:") {
+            if parse_ass_dialogue(after_colon, fields)? is .Some(found) {
+                cues.push(nuvio.subsync_load.copy_cue(found))
+            }
+        }
+    }
+    by_start_time(move cues)
+}
+
+priv fn attribute_value(attrs: str, name: str) -> Option<str> fails { regex.Refused } {
+    // `name` is "begin", "start" or "end": nothing to escape.
+    let m = pattern("(?i)(?-u:\\b)${name}\\s*=\\s*[\"']([^\"']+)[\"']")?
+    let .Some(found) = m.captures(attrs) else { return .None }
+    let .Some(value) = group_text(attrs, found, 1) else { return .None }
+    if trimmed(value).is_empty() { .None } else { .Some(value.clone()) }
+}
+
+/// A TTML offset time such as `1.5s` or `250ms`, in milliseconds.
+pub fn parse_ttml_offset_time(cleaned: str) -> Option<i64> fails { regex.Refused } {
+    let m = pattern(r"(?i)^([0-9]+(?:\.[0-9]+)?)(ms|h|m|s)$")?
+    let .Some(found) = m.captures(cleaned) else { return .None }
+    let number: str = group_text(cleaned, found, 1) ?? ""
+    let .Some(value) = (try std.num.parse_f64(number)).ok() else { return .None }
+    let multiplier: f64 = match std.text.lower(group_text(cleaned, found, 2) ?? "") {
+        "h" => 3600000.0,
+        "m" => 60000.0,
+        "s" => 1000.0,
+        "ms" => 1.0,
+        _ => { return .None },
+    }
+    .Some(std.num.max((value * multiplier).to_i64(), 0i64))
+}
+
+priv fn whole_number(text: str) -> Option<i64> {
+    try {
+        .Some(std.text.parse_i64(text)?)
+    } catch {
+        _ => .None
+    }
+}
+
+priv fn parse_clock_time_with_frames(raw: str) -> Option<i64> {
+    let parts = raw.split(":")
+    if parts.len() != 4 { return .None }
+    let .Some(hours) = whole_number(parts[0]) else { return .None }
+    let .Some(minutes) = whole_number(parts[1]) else { return .None }
+    let .Some(seconds) = whole_number(parts[2]) else { return .None }
+    let .Some(frames) = whole_number(parts[3].split(".")[0]) else { return .None }
+    let total = hours.saturating_mul(3600000i64)
+        .saturating_add(minutes.saturating_mul(60000i64))
+        .saturating_add(seconds.saturating_mul(1000i64))
+        .saturating_add(frames.saturating_mul(1000i64) / 30i64)
+    .Some(std.num.max(total, 0i64))
+}
+
+priv fn parse_ttml_timestamp(raw: str) -> Option<i64> fails { regex.Refused } {
+    let cleaned = first_word(raw)
+    if cleaned.is_empty() { return .None }
+    if parse_clock_time_with_frames(cleaned) is .Some(value) { return .Some(value) }
+    if parse_timestamp_ms(cleaned)? is .Some(value) { return .Some(value) }
+    parse_ttml_offset_time(cleaned)?
+}
+
+priv fn parse_ttml(text: str) -> Vec<nuvio.subsync_load.SubtitleSyncCue> fails { regex.Refused } {
+    let paragraph = pattern(r"(?is)<p(?-u:\b)([^>]*)>(.*?)</p>")?
+    let line_break = pattern(r"(?i)<br\s*/?>")?
+    let found = paragraph.captures_all(text)
+    let cues: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+    for i in 0..found.len() {
+        let attrs: str = group_text(text, found[i], 1) ?? ""
+        let start_raw: Option<str> = match attribute_value(attrs, "begin")? {
+            .Some(v) => .Some(v.clone()),
+            .None => attribute_value(attrs, "start")?,
+        }
+        let .Some(begin) = start_raw else { continue }
+        let end_raw = attribute_value(attrs, "end")?
+        let .Some(start) = parse_ttml_timestamp(begin)? else { continue }
+        let end: i64 = start + 3000i64
+        if end_raw is .Some(raw) {
+            if parse_ttml_timestamp(raw)? is .Some(value) { end = value }
+        }
+        if end - start <= 0i64 { continue }
+        let inner: str = group_text(text, found[i], 2) ?? ""
+        let body = normalize_cue_text(replaced(line_break, inner, "\n"))?
+        if !trimmed(body).is_empty() { cues.push(cue(start, end, body)) }
+    }
+    by_start_time(move cues)
+}
+
+/// Kotlin `PlayerSubtitleCueParser.parse`.
+pub fn parse_player_subtitle_cues(text: str, source_url: Option<str>) -> Vec<nuvio.subsync_load.SubtitleSyncCue> {
+    let cleaned = clean_text(text)
+    try {
+        match detect_subtitle_format(source_url, cleaned)? {
+            .WebVtt => parse_vtt(cleaned)?,
+            .Ass => parse_ass(cleaned)?,
+            .Ttml => parse_ttml(cleaned)?,
+            .Srt => parse_srt(cleaned)?,
+        }
+    } catch {
+        _ => {
+            // Unreachable: the patterns are constants.
+            let none: Vec<nuvio.subsync_load.SubtitleSyncCue> = []
+            none
+        }
+    }
+}
+
+/// Kotlin `PlayerSubtitleCueParser.fileExtension`.
+pub fn subtitle_file_extension(text: str, source_url: str) -> str {
+    try {
+        match detect_subtitle_format(.Some(source_url.clone()), clean_text(text))? {
+            .Srt => "srt",
+            .WebVtt => "vtt",
+            .Ass => "ass",
+            .Ttml => "ttml",
+        }
+    } catch {
+        _ => "srt"
+    }
+}
+
+priv fn position_of(text: str, needle: str, from: u64) -> Option<u64> {
+    let at = text.find_from(needle, from) ?? text.len()
+    if at < text.len() { .Some(at) } else { .None }
+}
+
+priv fn allowed_in_note(c: std.text.Char) -> bool {
+    let u: u32 = c
+    (u >= 97 && u <= 122) || (u >= 65 && u <= 90) || (u >= 48 && u <= 57)
+        || u == 32 || u == 39 || u == 35 || u == 46 || u == 44 || u == 34 || u == 92 || u == 45 || u == 13 || u == 10
+}
+
+priv fn is_removable_note(content: str) -> bool {
+    let digits_only = true
+    for c in content.chars() {
+        if !allowed_in_note(c) { return false }
+        let u: u32 = c
+        if u < 48 || u > 57 { digits_only = false }
+    }
+    !digits_only
+}
+
+/// Removes `(...)` and full-width notes made of plain text, but not bare numbers.
+priv fn strip_parentheses(text: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let len = std.text.decode_char(text, at).len
+        let c = text[at..at + len].clone()
+        let close: str = if c == "(" { ")" } else if c == "\u{ff08}" { "\u{ff09}" } else { "" }
+        if !close.is_empty() {
+            if position_of(text, close, at + len) is .Some(end) && is_removable_note(text[at + len..end]) {
+                at = skip_blanks(text, end + close.len())
+                continue
+            }
+        }
+        out.push(c)
+        at += len
+    }
+    out
+}
+
+priv fn keeps_something(line: str) -> bool {
+    for c in line.chars() {
+        let u: u32 = c
+        if !std.text.is_whitespace(c) && u != 45 { return true }
+    }
+    false
+}
+
+priv fn followed_by_space_or_end(text: str, at: u64) -> bool {
+    if at >= text.len() { return true }
+    let b = std.bytes.of_str(text)[at]
+    b == 32 || b == 9 || b == 10 || b == 12 || b == 13
+}
+
+priv fn sdh_filtered(text: str) -> Option<str> fails { regex.Refused } {
+    let speaker = pattern(r"(?m)^([ \t]*-[ \t]*)?(?:[A-Za-z0-9 ()'#.,]+|\[[^\]\r\n]*\]):")?
+    let found = speaker.captures_all(text)
+    let without_speakers = ""
+    let copied: u64 = 0
+    for i in 0..found.len() {
+        let .Some(whole) = found[i].get(0) else { continue }
+        if whole.lo < copied || !followed_by_space_or_end(text, whole.hi) { continue }
+        without_speakers.push(text[copied..whole.lo])
+        let dash: str = group_text(text, found[i], 1) ?? ""
+        without_speakers.push(dash)
+        copied = skip_blanks(text, whole.hi)
+    }
+    without_speakers.push(text[copied..text.len()])
+    let brackets = pattern(r"\[[^\]]*\][ \t]*")?
+    let filtered = strip_parentheses(replaced(brackets, without_speakers, ""))
+    let lines = filtered.replace("\r", "\n").split("\n")
+    let kept: Vec<str> = []
+    for i in 0..lines.len() {
+        if keeps_something(lines[i]) { kept.push(lines[i].clone()) }
+    }
+    let joined = std.text.join(kept, "\n")
+    if trimmed(joined).is_empty() { .None } else { .Some(joined) }
+}
+
+/// Kotlin `SubtitleSdhFilter.filter`: `.None` when nothing but hearing-impaired notes was there.
+pub fn filter_sdh(text: str) -> Option<str> {
+    try {
+        sdh_filtered(text)?
+    } catch {
+        // Unreachable: the patterns are constants.
+        _ => .Some(text.clone())
+    }
+}
+
+priv fn squeezed_words(value: str) -> str {
+    let spaced = value.replace("-", " ").replace(".", " ").replace("/", " ").replace("\t", " ").replace("\n", " ").replace("\r", " ")
+    let parts = spaced.split(" ")
+    let words: Vec<str> = []
+    for i in 0..parts.len() {
+        if !parts[i].is_empty() { words.push(parts[i].clone()) }
+    }
+    std.text.join(words, " ")
+}
+
+priv fn mentions(text: str, values: [str]) -> bool {
+    for i in 0..values.len() {
+        if text.contains(values[i]) { return true }
+    }
+    false
+}
+
+/// Kotlin `PlayerSubtitleMatching.normalizeLanguageCode` (not the preference one).
+pub fn match_normalize_language_code(lang: str) -> str {
+    let code = std.text.lower(trimmed(lang))
+    if code.is_empty() { return "" }
+    let normalized = code.replace("_", "-")
+    let tokenized = squeezed_words(normalized)
+    if mentions(tokenized, ["portuguese", "portugues"]) {
+        return if mentions(tokenized, ["brazil", "brasil", "brazilian", "brasileiro", "pt br", "ptbr", "pob", "(br)"]) { "pt-br" } else { "pt" }
+    }
+    if mentions(tokenized, ["spanish", "espanol", "español", "castellano"]) {
+        // "la" also matches "castellano", as in Kotlin.
+        let latin = mentions(tokenized, ["latin", "latino", "latinoamerica", "latinoamericano", "lat am", "latam", "es 419", "es419", "la", "(419)"])
+        return if latin { "es-419" } else { "es" }
+    }
+    if mentions(tokenized, ["bahasa indonesia", "indonesian", "indonesia"]) { return "id" }
+    if mentions(tokenized, ["bahasa malaysia", "bahasa melayu", "malaysian"]) { return "ms" }
+    language_override(code) ?? normalized
+}
+
+priv fn matches_normalized(language: str, target: str) -> bool {
+    if target == "pt" || target == "es" { return language == target }
+    language == target || language.starts_with("$target-")
+}
+
+priv fn character_count(text: str) -> u64 {
+    let count: u64 = 0
+    for _ in text.chars() {
+        count += 1
+    }
+    count
+}
+
+pub fn matches_language_code(language: Option<str>, target: str) -> bool {
+    let .Some(given) = language else { return false }
+    if trimmed(given).is_empty() { return false }
+    let normalized = match_normalize_language_code(given)
+    let wanted = match_normalize_language_code(target)
+    if matches_normalized(normalized, wanted) { return true }
+    let lowered = std.text.lower(trimmed(given)).replace("_", "-")
+    let spaced = lowered.replace("-", " ").replace(".", " ").replace("/", " ")
+    let parts = spaced.split(" ")
+    let subtags: Vec<str> = []
+    for i in 0..parts.len() {
+        let part = trimmed(parts[i])
+        if !part.is_empty() { subtags.push(part) }
+    }
+    for i in 1..subtags.len() {
+        if character_count(subtags[i]) == 3 && matches_normalized(match_normalize_language_code(subtags[i]), wanted) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn haystack(name: Option<str>, language: Option<str>, track_id: Option<str>) -> str {
+    let parts: Vec<str> = []
+    if name is .Some(v) { parts.push(v.clone()) }
+    if language is .Some(v) { parts.push(v.clone()) }
+    if track_id is .Some(v) { parts.push(v.clone()) }
+    std.text.lower(std.text.join(parts, " "))
+}
+
+pub fn detect_track_language_variant(language: Option<str>, name: Option<str>, track_id: Option<str>) -> str {
+    let base = match_normalize_language_code(language.clone() ?? "")
+    let text = haystack(name, language, track_id)
+    if base == "pt" || base == "por" {
+        let brazilian = mentions(text, brazilian_tags())
+        let european = mentions(text, european_pt_tags())
+        if brazilian && !european { return "pt-br" }
+        if european && !brazilian { return "pt" }
+    } else if base == "es" || base == "spa" {
+        let latino = mentions(text, latino_tags())
+        let castilian = mentions(text, castilian_tags())
+        if latino && !castilian { return "es-419" }
+        if castilian && !latino { return "es" }
+    } else if (base == "ms" || base == "msa" || base == "may") && mentions(text, indonesian_tags()) {
+        return "id"
+    }
+    base
+}
+
+pub fn language_code_to_name(code: str) -> str {
+    let normalized = match_normalize_language_code(code)
+    if normalized == "none" { return "none" }
+    if normalized == "und" || normalized == "unknown" || normalized == "unk" { return "unknown" }
+    if language_name(normalized) is .Some(name) { return name.clone() }
+    let base: str = normalized.split("-")[0].clone()
+    language_name(base) ?? normalized
+}
+
+pub fn language_code_appears_in_haystack(text: str, normalized_target: str) -> bool {
+    if trimmed(normalized_target).is_empty() { return false }
+    let from: u64 = 0
+    while from < text.len() {
+        let .Some(start) = position_of(text, normalized_target, from) else { return false }
+        let end = start + normalized_target.len()
+        if !alphanumeric_before(text, start) && !alphanumeric_at(text, end) { return true }
+        from = start + std.text.decode_char(text, start).len
+    }
+    false
+}
+
+pub fn track_matches_language(name: Option<str>, language: Option<str>, track_id: Option<str>, target: str) -> bool {
+    if matches_language_code(language, target) { return true }
+    let normalized = match_normalize_language_code(target)
+    let target_name = language_code_to_name(target)
+    let text = haystack(name, language, track_id)
+    language_code_appears_in_haystack(text, normalized) || (!trimmed(target_name).is_empty() && text.contains(target_name))
+}
+
+pub fn subtitle_has_any_tag(name: Option<str>, language: Option<str>, track_id: Option<str>, tags: [str]) -> bool {
+    mentions(haystack(name, language, track_id), tags)
+}
