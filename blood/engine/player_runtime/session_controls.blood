@@ -1,0 +1,493 @@
+namespace nuvio.player_runtime
+
+// Port of session_controls.rs: the controls payload. Key set and order follow toControlsJson: scalar
+// fields, then the arrays, then "party". Values are kept as JSON text so the bytes are serde's.
+
+/// Field name -> JSON text, in payload order.
+pub struct ControlFields {
+    pub scalars: std.Map<str, str>
+    pub arrays: std.Map<str, str>
+    pub party: PlayerControlPartyState
+    pub last_sent_key: Option<str> = .None
+}
+
+pub fn ControlFields.new(app_language: str) -> ControlFields {
+    ControlFields {
+        scalars: controls_defaults(app_language),
+        arrays: controls_default_arrays(),
+        party: PlayerControlPartyState {},
+    }
+}
+
+pub fn json_text(text: str) -> str { std.json.encode(text) }
+
+pub fn json_bool(value: bool) -> str { if value { "true" } else { "false" } }
+
+pub fn json_int(value: i64) -> str { "$value" }
+
+pub fn json_strings(items: [str]) -> str {
+    let parts: Vec<str> = []
+    for i in 0..items.len() { parts.push(json_text(items[i])) }
+    json_array(parts)
+}
+
+/// An array of already encoded values.
+pub fn json_array(items: [str]) -> str { "[${std.text.join(items.to_vec(), ",")}]" }
+
+pub fn ControlFields.scalar(c: ControlFields, key: str) -> Option<str> { c.scalars.lookup(key) }
+
+pub fn ControlFields.set(mut c: ControlFields, key: str, json: str) { c.scalars.insert(key.clone(), json.clone()) }
+
+pub fn ControlFields.set_text(mut c: ControlFields, key: str, value: str) { c.scalars.insert(key.clone(), json_text(value)) }
+
+pub fn ControlFields.set_bool(mut c: ControlFields, key: str, value: bool) { c.scalars.insert(key.clone(), json_bool(value)) }
+
+pub fn ControlFields.set_int(mut c: ControlFields, key: str, value: i64) { c.scalars.insert(key.clone(), json_int(value)) }
+
+pub fn ControlFields.set_array(mut c: ControlFields, key: str, json: str) { c.arrays.insert(key.clone(), json.clone()) }
+
+pub fn ControlFields.int(c: ControlFields, key: str) -> i64 {
+    let .Some(text) = c.scalars.lookup(key) else { return 0i64 }
+    let parsed: Option<i64> = try std.num.parse_i64(text)
+    parsed ?? 0i64
+}
+
+/// Adds one to a token the overlay watches for changes.
+pub fn ControlFields.bump_token(mut c: ControlFields, key: str) {
+    let next = c.int(key) + 1i64
+    c.set_int(key, next)
+}
+
+/// The player's own toast (`playerNotificationMessage`).
+pub fn ControlFields.notify(mut c: ControlFields, message: str) {
+    c.set_text("notificationMessage", message)
+    c.bump_token("notificationToken")
+}
+
+/// appendJsonField(Float?): null for none/NaN/inf, holdToSpeedValue clamped to 1..4, others to 0..1.
+pub fn float_field(name: str, value: Option<f32>) -> str {
+    let .Some(v) = value else { return "null" }
+    // NaN and the infinities are the values whose difference with themselves is not zero.
+    if v - v != 0.0f32 { return "null" }
+    let low: f32 = if name == "holdToSpeedValue" { 1.0f32 } else { 0.0f32 }
+    let high: f32 = if name == "holdToSpeedValue" { 4.0f32 } else { 1.0f32 }
+    let clamped: f32 = if v < low { low } else if v > high { high } else { v }
+    std.json.Value.from_f64(clamped.to_f64()).encode()
+}
+
+/// appendSubtitleStyleJson
+pub fn subtitle_style_json(style: nuvio.player_settings.SubtitleStyleState) -> str {
+    let text = "{\"textColor\":${json_text(style.text_color.to_storage_hex_string())}"
+    text.push(",\"outlineColor\":${json_text(style.outline_color.to_storage_hex_string())}")
+    text.push(",\"backgroundColor\":${json_text(style.background_color.to_storage_hex_string())}")
+    text.push(",\"outlineEnabled\":${json_bool(style.outline_enabled)}")
+    text.push(",\"bold\":${json_bool(style.bold)}")
+    text.push(",\"fontSizeSp\":${style.font_size_sp}")
+    text.push(",\"bottomOffset\":${style.bottom_offset}")
+    text.push(",\"fontId\":${json_text(style.appearance.font_id)}")
+    text.push(",\"shadowEnabled\":${json_bool(style.appearance.shadow_enabled)}")
+    text.push(",\"shadowOpacity\":${style.appearance.shadow_opacity}")
+    text.push(",\"shadowSize\":${style.appearance.shadow_size}}")
+    text
+}
+
+/// Thousandths as the shortest decimal, without a trailing zero or point.
+fn thousandths_text(value: u64) -> str {
+    let whole = value / 1000
+    let rest = value % 1000
+    if rest == 0 { return "$whole" }
+    let digits = "${rest + 1000}"
+    let end: u64 = 4
+    while end > 1 && digits.byte(end - 1) == '0' { end -= 1 }
+    "$whole.${digits[1..end]}"
+}
+
+/// Color.toCssColorString(). Compose keeps sRGB alpha in 8 bits, so 0.24 reads back as 0.239.
+pub fn css_color(rgb: u32, alpha: f32) -> str {
+    let a: f32 = if alpha < 0.0f32 { 0.0f32 } else if alpha > 1.0f32 { 1.0f32 } else { alpha }
+    let stored: u32 = (a * 255.0f32 + 0.5f32).to_u32()
+    let thousandths: u64 = (stored.to_f32() / 255.0f32 * 1000.0f32 + 0.5f32).to_u64()
+    "rgba(${(rgb >> 16u32) & 255u32}, ${(rgb >> 8u32) & 255u32}, ${rgb & 255u32}, ${thousandths_text(thousandths)})"
+}
+
+/// The theme's colour tokens (`color_palette` of the desktop bridge).
+pub struct ThemePalette {
+    pub secondary: u32
+    pub secondary_variant: u32
+    pub on_secondary: u32
+    pub focus_ring: u32
+    pub background_elevated: u32
+    pub background_card: u32
+    pub accent_gradient: Vec<u32> = []
+}
+
+/// The theme fields of PlayerScreenRuntimeUi.kt, and the accent gradient (empty for a single colour).
+pub fn ControlFields.apply_theme(mut c: ControlFields, p: ThemePalette) {
+    let accent = p.secondary
+    c.set_text("themeAccentColor", css_color(accent, 1.0f32))
+    c.set_text("themeAccentStrongColor", css_color(p.secondary_variant, 1.0f32))
+    c.set_text("themeOnAccentColor", css_color(p.on_secondary, 1.0f32))
+    c.set_text("themeFocusColor", css_color(p.focus_ring, 1.0f32))
+    c.set_text("themeSelectedSurfaceColor", css_color(accent, 0.24f32))
+    c.set_text("themeSelectedSurfaceHoverColor", css_color(accent, 0.34f32))
+    c.set_text("themeTimelineFillColor", css_color(accent, 1.0f32))
+    c.set_text("themeTimelineTrackColor", css_color(0xFFFFFFu32, 0.30f32))
+    c.set_text("themeBufferingTrackColor", css_color(accent, 0.35f32))
+    c.set_text("themeControlForegroundColor", css_color(0xFFFFFFu32, 1.0f32))
+    c.set_text("themeSurfaceElevatedColor", css_color(p.background_elevated, 1.0f32))
+    c.set_text("themeSurfaceCardColor", css_color(p.background_card, 1.0f32))
+    c.set_text("themeSurfacePopoverColor", css_color(p.background_card, 1.0f32))
+    c.set_text("themeTextPrimaryColor", css_color(0xF5F7F8u32, 1.0f32))
+    c.set_text("themeTextSecondaryColor", css_color(0xB8BEC5u32, 1.0f32))
+    c.set_text("themeTextMutedColor", css_color(0x969CA3u32, 1.0f32))
+    c.set_text("themeBorderDefaultColor", css_color(0x252A2Au32, 1.0f32))
+    c.set_text("themeDangerColor", css_color(0xE36A8Au32, 1.0f32))
+    let gradient: Vec<str> = []
+    if p.accent_gradient.len() > 1 {
+        for i in 0..p.accent_gradient.len() { gradient.push(css_color(p.accent_gradient[i], 1.0f32)) }
+    }
+    c.set_array("themeAccentGradientColors", json_strings(gradient))
+}
+
+/// PlayerControlParty.kt
+pub struct PlayerControlPartyMember {
+    pub id: str = ""
+    pub name: str = ""
+    pub initial: str = ""
+    pub image_url: str = ""
+    pub color: str = ""
+    pub is_host: bool = false
+    pub status: str = ""
+    pub presence: str = ""
+    pub can_remove: bool = false
+    pub remove_title: str = ""
+}
+
+pub struct PlayerControlChatMessage {
+    pub key: str = ""
+    pub name: str = ""
+    pub initial: str = ""
+    pub image_url: str = ""
+    pub color: str = ""
+    pub body: str = ""
+    pub time: str = ""
+    pub mine: bool = false
+    pub sent: bool = false
+    pub failed: bool = false
+    pub starts_group: bool = false
+    pub ends_group: bool = false
+    pub show_time: bool = false
+}
+
+pub struct PlayerControlChatState {
+    pub unread: i32 = 0
+    pub ready: bool = false
+    pub messages: Vec<PlayerControlChatMessage> = []
+}
+
+pub struct PlayerControlPartyState {
+    pub available: bool = false
+    pub active: bool = false
+    pub synced: bool = false
+    pub panel_token: i64 = 0i64
+    pub busy: bool = false
+    pub start_note: str = ""
+    pub profile: PlayerControlPartyMember = PlayerControlPartyMember {}
+    pub code: str = ""
+    pub connected: bool = false
+    pub is_host: bool = false
+    pub host_only: bool = false
+    pub sharing: bool = false
+    pub share_note: str = ""
+    pub can_end: bool = false
+    pub seats_label: str = ""
+    pub max_members: i32 = 0
+    pub members: Vec<PlayerControlPartyMember> = []
+    pub behind_title: str = ""
+    pub now_watching: str = ""
+    pub switch_label: str = ""
+    pub switch_message: str = ""
+    pub pill_message: str = ""
+    pub pill_pinned: bool = false
+    pub message: str = ""
+    pub message_token: i64 = 0i64
+    pub labels: std.BTreeMap<str, str> = std.BTreeMap.new()
+    pub chat: PlayerControlChatState = PlayerControlChatState {}
+}
+
+fn member_json(m: PlayerControlPartyMember) -> str {
+    let text = "{\"id\":${json_text(m.id)},\"name\":${json_text(m.name)},\"initial\":${json_text(m.initial)}"
+    text.push(",\"imageUrl\":${json_text(m.image_url)},\"color\":${json_text(m.color)},\"isHost\":${json_bool(m.is_host)}")
+    text.push(",\"status\":${json_text(m.status)},\"presence\":${json_text(m.presence)}")
+    text.push(",\"canRemove\":${json_bool(m.can_remove)},\"removeTitle\":${json_text(m.remove_title)}}")
+    text
+}
+
+fn chat_message_json(m: PlayerControlChatMessage) -> str {
+    let text = "{\"key\":${json_text(m.key)},\"name\":${json_text(m.name)},\"initial\":${json_text(m.initial)}"
+    text.push(",\"imageUrl\":${json_text(m.image_url)},\"color\":${json_text(m.color)},\"body\":${json_text(m.body)}")
+    text.push(",\"time\":${json_text(m.time)},\"mine\":${json_bool(m.mine)},\"sent\":${json_bool(m.sent)}")
+    text.push(",\"failed\":${json_bool(m.failed)},\"startsGroup\":${json_bool(m.starts_group)}")
+    text.push(",\"endsGroup\":${json_bool(m.ends_group)},\"showTime\":${json_bool(m.show_time)}}")
+    text
+}
+
+pub fn party_json(p: PlayerControlPartyState) -> str {
+    let members: Vec<str> = []
+    for i in 0..p.members.len() { members.push(member_json(p.members[i])) }
+    let messages: Vec<str> = []
+    for i in 0..p.chat.messages.len() { messages.push(chat_message_json(p.chat.messages[i])) }
+    let labels: Vec<str> = []
+    p.labels.for_each { k, v => labels.push("${json_text(k)}:${json_text(v)}") }
+    let text = "{\"available\":${json_bool(p.available)},\"active\":${json_bool(p.active)},\"synced\":${json_bool(p.synced)}"
+    text.push(",\"panelToken\":${p.panel_token},\"busy\":${json_bool(p.busy)},\"startNote\":${json_text(p.start_note)}")
+    text.push(",\"profile\":${member_json(p.profile)},\"code\":${json_text(p.code)},\"connected\":${json_bool(p.connected)}")
+    text.push(",\"isHost\":${json_bool(p.is_host)},\"hostOnly\":${json_bool(p.host_only)},\"sharing\":${json_bool(p.sharing)}")
+    text.push(",\"shareNote\":${json_text(p.share_note)},\"canEnd\":${json_bool(p.can_end)},\"seatsLabel\":${json_text(p.seats_label)}")
+    text.push(",\"maxMembers\":${p.max_members},\"members\":${json_array(members)},\"behindTitle\":${json_text(p.behind_title)}")
+    text.push(",\"nowWatching\":${json_text(p.now_watching)},\"switchLabel\":${json_text(p.switch_label)}")
+    text.push(",\"switchMessage\":${json_text(p.switch_message)},\"pillMessage\":${json_text(p.pill_message)}")
+    text.push(",\"pillPinned\":${json_bool(p.pill_pinned)},\"message\":${json_text(p.message)},\"messageToken\":${p.message_token}")
+    text.push(",\"labels\":{${std.text.join(labels, ",")}},\"chat\":{\"unread\":${p.chat.unread}")
+    text.push(",\"ready\":${json_bool(p.chat.ready)},\"messages\":${json_array(messages)}}}")
+    text
+}
+
+/// toControlsJson: scalars, arrays, then party.
+pub fn ControlFields.to_json(c: ControlFields) -> str {
+    let parts: Vec<str> = []
+    c.scalars.for_each { k, v => parts.push("${json_text(k)}:$v") }
+    c.arrays.for_each { k, v => parts.push("${json_text(k)}:$v") }
+    parts.push("\"party\":${party_json(c.party)}")
+    "{${std.text.join(parts, ",")}}"
+}
+
+/// PlayerLayout.kt formatPlaybackSpeedLabel
+pub fn format_playback_speed_label(speed: f32) -> str {
+    let text = "$speed"
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == '0' { end -= 1 }
+    while end > 0 && text.byte(end - 1) == '.' { end -= 1 }
+    "${text[0..end]}x"
+}
+
+/// The array fields with their defaults (empty, except the fixed colour swatches).
+pub fn controls_default_arrays() -> std.Map<str, str> {
+    let m: std.Map<str, str> = std.Map.new()
+    for key in ["subtitleFonts", "themeAccentGradientColors", "parentalWarnings", "sourceFilters", "sourceItems",
+        "episodeItems", "episodeSeasons", "episodeStreamFilters", "episodeStreamItems", "subtitleLanguageItems",
+        "subtitleOptionItems", "subtitleAutoSyncCues"] {
+        m.insert(key.clone(), "[]")
+    }
+    let swatches: Vec<str> = []
+    let colors = nuvio.player_settings.subtitle_color_swatches()
+    for i in 0..colors.len() { swatches.push(colors[i].to_storage_hex_string()) }
+    m.insert("subtitleColorSwatches", json_strings(swatches))
+    for key in ["badges", "chapters", "streamInfoSections"] { m.insert(key.clone(), "[]") }
+    m
+}
+
+/// The scalar fields of PlayerControlsState with their Kotlin defaults, in toControlsJson order.
+/// `app_language` is the device's first language tag, "en-US" when there is none.
+pub fn controls_defaults(app_language: str) -> std.Map<str, str> {
+    let m: std.Map<str, str> = std.Map.new()
+    m.insert("title", "\"\"")
+    m.insert("episodeText", "\"\"")
+    m.insert("streamTitle", "\"\"")
+    m.insert("providerName", "\"\"")
+    m.insert("pauseOverlayEnabled", "true")
+    m.insert("pauseOverlayWatchingLabel", "\"You're watching\"")
+    m.insert("pauseOverlayLogo", "\"\"")
+    m.insert("pauseOverlayEpisodeInfo", "\"\"")
+    m.insert("pauseOverlayEpisodeTitle", "\"\"")
+    m.insert("pauseOverlayDescription", "\"\"")
+    m.insert("resizeModeLabel", "\"Fit\"")
+    m.insert("playbackSpeedLabel", "\"1x\"")
+    m.insert("holdToSpeedEnabled", "true")
+    m.insert("holdToSpeedValue", float_field("holdToSpeedValue", .Some(2.0f32)))
+    m.insert("isFullscreen", "false")
+    m.insert("volumeLevel", "null")
+    m.insert("subtitlesLabel", "\"Subs\"")
+    m.insert("audioLabel", "\"Audio\"")
+    m.insert("sourcesLabel", "\"Sources\"")
+    m.insert("episodesLabel", "\"Episodes\"")
+    m.insert("playLabel", "\"Play\"")
+    m.insert("pauseLabel", "\"Pause\"")
+    m.insert("closeLabel", "\"Close player\"")
+    m.insert("appLanguage", json_text(app_language))
+    m.insert("mutedLabel", "\"Muted\"")
+    m.insert("muteLabel", "\"Mute\"")
+    m.insert("unmuteLabel", "\"Unmute\"")
+    m.insert("showRemainingTimeLabel", "\"Show remaining time\"")
+    m.insert("showElapsedTimeLabel", "\"Show elapsed time\"")
+    m.insert("showEndTimeLabel", "\"Show end time\"")
+    m.insert("timeEndsAtTemplate", "\"Ends {time}\"")
+    m.insert("volumeLevelLabelFormat", "\"Volume %s\"")
+    m.insert("submitIntroLabel", "\"Submit Intro\"")
+    m.insert("playbackErrorTitle", "\"Playback error\"")
+    m.insert("playbackErrorMessage", "\"\"")
+    m.insert("playbackErrorActionLabel", "\"Go back\"")
+    m.insert("sourcesPanelTitle", "\"Sources\"")
+    m.insert("episodesPanelTitle", "\"Episodes\"")
+    m.insert("streamsPanelTitle", "\"Streams\"")
+    m.insert("allFilterLabel", "\"All\"")
+    m.insert("reloadLabel", "\"Reload\"")
+    m.insert("backLabel", "\"Back\"")
+    m.insert("panelCloseLabel", "\"Close\"")
+    m.insert("cancelLabel", "\"Cancel\"")
+    m.insert("playingLabel", "\"Playing\"")
+    m.insert("noStreamsLabel", "\"No streams found\"")
+    m.insert("noEpisodesLabel", "\"No episodes available\"")
+    m.insert("submitIntroPanelTitle", "\"Submit Timestamps\"")
+    m.insert("submitIntroSegmentTypeLabel", "\"SEGMENT TYPE\"")
+    m.insert("submitIntroSegmentIntroLabel", "\"Intro\"")
+    m.insert("submitIntroSegmentRecapLabel", "\"Recap\"")
+    m.insert("submitIntroSegmentOutroLabel", "\"Outro\"")
+    m.insert("submitIntroStartTimeLabel", "\"START TIME (MM:SS)\"")
+    m.insert("submitIntroEndTimeLabel", "\"END TIME (MM:SS)\"")
+    m.insert("submitIntroCaptureLabel", "\"Capture\"")
+    m.insert("submitIntroSubmitLabel", "\"Submit\"")
+    m.insert("speedPanelTitle", "\"Playback speed\"")
+    m.insert("audioTracksPanelTitle", "\"Audio Tracks\"")
+    m.insert("noAudioTracksLabel", "\"No audio tracks available\"")
+    m.insert("subtitlesPanelTitle", "\"Subtitles\"")
+    m.insert("subtitleLanguagesLabel", "\"Languages\"")
+    m.insert("subtitleStyleTabLabel", "\"Style\"")
+    m.insert("customSubtitleStyleLabel", "\"Customize ASS/SSA styling\"")
+    m.insert("noneLabel", "\"None\"")
+    m.insert("noSubtitlesLabel", "\"No subtitles found\"")
+    m.insert("subtitleDelayLabel", "\"Subtitle Delay\"")
+    m.insert("resetLabel", "\"Reset\"")
+    m.insert("autoSyncLabel", "\"Auto Sync\"")
+    m.insert("reloadSmallLabel", "\"Reload\"")
+    m.insert("captureLineLabel", "\"Capture\"")
+    m.insert("selectAddonSubtitleFirstLabel", "\"Select an addon subtitle first\"")
+    m.insert("loadingSubtitleLinesLabel", "\"Loading subtitle lines...\"")
+    m.insert("fontSizeLabel", "\"Font Size\"")
+    m.insert("outlineLabel", "\"Outline\"")
+    m.insert("boldLabel", "\"Bold\"")
+    m.insert("bottomOffsetLabel", "\"Bottom Offset\"")
+    m.insert("colorLabel", "\"Color\"")
+    m.insert("textOpacityLabel", "\"Text Opacity\"")
+    m.insert("outlineColorLabel", "\"Outline Color\"")
+    m.insert("fontLabel", "\"Font\"")
+    m.insert("backgroundColorLabel", "\"Background Color\"")
+    m.insert("backgroundOpacityLabel", "\"Background opacity\"")
+    m.insert("fontImportLabel", "\"Import font\"")
+    m.insert("fontImportHint", "\"Choose a .ttf or .otf file, up to 10 MB. Imported fonts stay on this device.\"")
+    m.insert("fontImportError", "\"Could not import this font. Choose a valid .ttf or .otf file under 10 MB.\"")
+    m.insert("doneLabel", "\"Done\"")
+    m.insert("fontRemoveLabel", "\"Remove {name}\"")
+    m.insert("subtitleFontImportFailed", "false")
+    m.insert("shadowLabel", "\"Drop shadow\"")
+    m.insert("shadowOpacityLabel", "\"Shadow opacity\"")
+    m.insert("shadowSizeLabel", "\"Shadow size\"")
+    m.insert("noSubtitleLinesFoundLabel", "\"No subtitle lines found\"")
+    m.insert("resetDefaultsLabel", "\"Reset appearance\"")
+    m.insert("onLabel", "\"On\"")
+    m.insert("offLabel", "\"Off\"")
+    m.insert("themeAccentColor", "\"#2f6fed\"")
+    m.insert("themeAccentStrongColor", "\"#3c7bff\"")
+    m.insert("themeOnAccentColor", "\"#ffffff\"")
+    m.insert("themeFocusColor", "\"#9ecaff\"")
+    m.insert("themeSelectedSurfaceColor", "\"#26384f\"")
+    m.insert("themeSelectedSurfaceHoverColor", "\"#2d4565\"")
+    m.insert("themeTimelineFillColor", "\"#ffffff\"")
+    m.insert("themeTimelineTrackColor", "\"rgba(255, 255, 255, .3)\"")
+    m.insert("themeBufferingTrackColor", "\"rgba(255, 255, 255, .35)\"")
+    m.insert("themeControlForegroundColor", "\"#ffffff\"")
+    m.insert("themeSurfaceElevatedColor", "\"#16171d\"")
+    m.insert("themeSurfaceCardColor", "\"rgba(255, 255, 255, .08)\"")
+    m.insert("themeSurfacePopoverColor", "\"rgba(255, 255, 255, .08)\"")
+    m.insert("themeTextPrimaryColor", "\"#ffffff\"")
+    m.insert("themeTextSecondaryColor", "\"rgba(255, 255, 255, .72)\"")
+    m.insert("themeTextMutedColor", "\"rgba(255, 255, 255, .60)\"")
+    m.insert("themeBorderDefaultColor", "\"rgba(255, 255, 255, .12)\"")
+    m.insert("themeDangerColor", "\"#e5484d\"")
+    m.insert("isPlaying", "false")
+    m.insert("isLoading", "false")
+    m.insert("pipLabel", "\"Picture in picture\"")
+    m.insert("lockLabel", "\"Lock player controls\"")
+    m.insert("unlockLabel", "\"Unlock player controls\"")
+    m.insert("isInPip", "false")
+    m.insert("controlsVisible", "true")
+    m.insert("showParentalGuide", "false")
+    m.insert("showOpeningOverlay", "false")
+    m.insert("openingArtwork", "\"\"")
+    m.insert("openingLogo", "\"\"")
+    m.insert("openingTitle", "\"\"")
+    m.insert("openingMessage", "\"\"")
+    m.insert("skipPromptVisible", "false")
+    m.insert("skipPromptLabel", "\"Skip\"")
+    m.insert("skipPromptStartMs", "0")
+    m.insert("skipPromptEndMs", "0")
+    m.insert("skipPromptDismissed", "false")
+    m.insert("nextEpisodeVisible", "false")
+    m.insert("nextEpisodeHeaderLabel", "\"Next episode\"")
+    m.insert("nextEpisodeTitle", "\"\"")
+    m.insert("nextEpisodeThumbnail", "\"\"")
+    m.insert("nextEpisodeThumbnailBlurred", "false")
+    m.insert("nextEpisodeStatus", "\"\"")
+    m.insert("nextEpisodeActionLabel", "\"Play\"")
+    m.insert("nextEpisodePlayable", "false")
+    m.insert("nextEpisodeExitLabel", "\"\"")
+    m.insert("showSubmitIntro", "false")
+    m.insert("showSources", "false")
+    m.insert("showEpisodes", "false")
+    m.insert("durationMs", "0")
+    m.insert("positionMs", "0")
+    m.insert("bufferedPositionMs", "0")
+    m.insert("sourceIsLoading", "false")
+    m.insert("episodeStreamsVisible", "false")
+    m.insert("episodeStreamsIsLoading", "false")
+    m.insert("selectedEpisodeLabel", "\"\"")
+    m.insert("blurUnwatchedEpisodes", "false")
+    m.insert("submitIntroSegmentType", "\"intro\"")
+    m.insert("submitIntroContentKey", "\"\"")
+    m.insert("submitIntroStartTime", "\"00:00\"")
+    m.insert("submitIntroEndTime", "\"00:00\"")
+    m.insert("isSubmitIntroSubmitting", "false")
+    m.insert("submitIntroStatusMessage", "\"\"")
+    m.insert("selectedSubtitleLanguageKey", "\"__off__\"")
+    m.insert("selectedSubtitleOptionId", "\"\"")
+    m.insert("isLoadingAddonSubtitles", "false")
+    m.insert("showCustomSubtitleStyleToggle", "false")
+    m.insert("customSubtitleStylingEnabled", "false")
+    m.insert("subtitleDelayMs", "0")
+    m.insert("hasSelectedAddonSubtitle", "false")
+    m.insert("subtitleAutoSyncCapturedPositionMs", "-1")
+    m.insert("subtitleAutoSyncIsLoading", "false")
+    m.insert("subtitleAutoSyncErrorMessage", "\"\"")
+    m.insert("subtitleStyle", subtitle_style_json(nuvio.player_settings.SubtitleStyleState {}))
+    m.insert("closeModalsToken", "0")
+    m.insert("submitIntroSuccessToken", "0")
+    m.insert("notificationMessage", "\"\"")
+    m.insert("notificationToken", "0")
+    m.insert("chapterTitleEnabled", "true")
+    m.insert("seekPreviewThumbnails", "false")
+    m.insert("chaptersLabel", "\"Chapters\"")
+    m.insert("chaptersPanelTitle", "\"Chapters\"")
+    m.insert("chapterRemainingTemplate", "\"{time} left\"")
+    m.insert("autoSyncedLabel", "\"Auto synced\"")
+    m.insert("subtitleSyncState", "\"\"")
+    m.insert("subtitleSyncStateLabel", "\"\"")
+    m.insert("subtitleSyncStatusTitle", "\"Auto sync status\"")
+    m.insert("streamInfoLabel", "\"Stream info\"")
+    m.insert("sleepTimerLabel", "\"Sleep timer\"")
+    m.insert("sleepTimerPanelTitle", "\"Sleep timer\"")
+    m.insert("sleepTimerOffLabel", "\"Off\"")
+    m.insert("sleepTimer15Label", "\"15 minutes\"")
+    m.insert("sleepTimer30Label", "\"30 minutes\"")
+    m.insert("sleepTimer45Label", "\"45 minutes\"")
+    m.insert("sleepTimer60Label", "\"60 minutes\"")
+    m.insert("sleepTimer90Label", "\"90 minutes\"")
+    m.insert("sleepTimerEndLabel", "\"End of episode\"")
+    m.insert("sleepTimerStopAfterLabel", "\"Stop after this episode\"")
+    m.insert("sleepTimerShortcutLabel", "\"Sleep timer (Z)\"")
+    m.insert("sleepTimerOption", "\"off\"")
+    m.insert("sleepTimerStopAfter", "false")
+    m.insert("sleepTimerRemainingLabel", "\"\"")
+    m.insert("sleepTimerFading", "false")
+    m.insert("sleepTimerActive", "false")
+    m
+}

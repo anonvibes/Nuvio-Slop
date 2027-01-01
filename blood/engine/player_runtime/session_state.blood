@@ -1,0 +1,277 @@
+namespace nuvio.player_runtime
+
+// Port of session_state.rs: what is playing now, which changes with every in-place source or episode
+// switch. Also the launch arguments of session.rs.
+
+/// The PlayerScreen parameters NativePlayback.kt passes.
+pub struct PlaybackArgs {
+    pub profile_id: i32 = 0
+    pub title: str = ""
+    pub source_url: str = ""
+    pub source_headers: Vec<(str, str)> = []
+    pub source_response_headers: Vec<(str, str)> = []
+    pub clear_keys: Option<str> = .None
+    pub external_subtitles: Vec<nuvio.streams.StreamSubtitle> = []
+    pub stream_type: Option<str> = .None
+    pub provider_name: Option<str> = .None
+    pub provider_addon_id: Option<str> = .None
+    pub stream_title: Option<str> = .None
+    pub stream_subtitle: Option<str> = .None
+    pub initial_binge_group: Option<str> = .None
+    pub parent_meta_id: str = ""
+    pub parent_meta_type: str = ""
+    pub content_type: str = ""
+    pub video_id: str = ""
+    pub logo: Option<str> = .None
+    pub poster: Option<str> = .None
+    pub background: Option<str> = .None
+    pub season_number: Option<i32> = .None
+    pub episode_number: Option<i32> = .None
+    pub episode_title: Option<str> = .None
+    pub episode_thumbnail: Option<str> = .None
+    pub pause_description: str = ""
+    pub initial_position_ms: i64 = 0i64
+    pub initial_progress_fraction: Option<f32> = .None
+    pub content_language: Option<str> = .None
+    pub source_from_link_cache: bool = false
+    pub source_auto_selected: bool = false
+    /// The picked stream (Kotlin `activeStream`).
+    pub stream: Option<nuvio.streams.StreamItem> = .None
+}
+
+pub struct ActiveSource {
+    pub url: str = ""
+    pub headers: Vec<(str, str)> = []
+    pub response_headers: Vec<(str, str)> = []
+    pub clear_keys: Option<str> = .None
+    pub external_subtitles: Vec<nuvio.streams.StreamSubtitle> = []
+    pub stream_type: Option<str> = .None
+    pub provider_name: Option<str> = .None
+    pub provider_addon_id: Option<str> = .None
+    pub stream_title: Option<str> = .None
+    pub stream_subtitle: Option<str> = .None
+    pub binge_group: Option<str> = .None
+    pub filename: Option<str> = .None
+    pub info_hash: Option<str> = .None
+    pub identity_key: Option<str> = .None
+    /// Kotlin `activeStream` (None for a downloaded file).
+    pub stream: Option<nuvio.streams.StreamItem> = .None
+    pub subtitle_extras: Option<nuvio.player_settings.SubtitleRequestExtras> = .None
+    pub video_id: str = ""
+    pub season: Option<i32> = .None
+    pub episode: Option<i32> = .None
+    pub episode_title: Option<str> = .None
+    pub episode_thumbnail: Option<str> = .None
+    pub pause_description: str = ""
+    pub initial_position_ms: i64 = 0i64
+    pub initial_progress_fraction: Option<f32> = .None
+}
+
+pub fn ActiveSource.from_args(args: PlaybackArgs) -> ActiveSource {
+    let filename: Option<str> = .None
+    let extras: Option<nuvio.player_settings.SubtitleRequestExtras> = .None
+    let identity: Option<str> = .None
+    let info_hash: Option<str> = .None
+    if args.stream is .Some(s) {
+        filename = s.behavior_hints.filename.clone()
+        extras = nuvio.player_settings.SubtitleRequestExtras.from_hints(s.behavior_hints, .Some(args.source_url.clone()))
+        identity = player_source_identity_key(s)
+        info_hash = s.info_hash.clone()
+    }
+    if filename.is_none() { filename = source_filename_from_url(args.source_url) }
+    if identity.is_none() {
+        let key = "url:${nuvio.content.uni_trim(args.source_url)}"
+        if key.len() > 4 { identity = .Some(key) }
+    }
+    ActiveSource {
+        url: args.source_url.clone(),
+        headers: args.source_headers.clone(),
+        response_headers: args.source_response_headers.clone(),
+        clear_keys: args.clear_keys.clone(),
+        external_subtitles: args.external_subtitles.clone(),
+        stream_type: args.stream_type.clone(),
+        provider_name: args.provider_name.clone(),
+        provider_addon_id: args.provider_addon_id.clone(),
+        stream_title: args.stream_title.clone(),
+        stream_subtitle: args.stream_subtitle.clone(),
+        binge_group: args.initial_binge_group.clone(),
+        filename: move filename,
+        info_hash: move info_hash,
+        identity_key: move identity,
+        stream: args.stream.clone(),
+        subtitle_extras: move extras,
+        video_id: args.video_id.clone(),
+        season: args.season_number,
+        episode: args.episode_number,
+        episode_title: args.episode_title.clone(),
+        episode_thumbnail: args.episode_thumbnail.clone(),
+        pause_description: args.pause_description.clone(),
+        initial_position_ms: args.initial_position_ms,
+        initial_progress_fraction: args.initial_progress_fraction,
+    }
+}
+
+pub fn ActiveSource.is_server_source(a: ActiveSource) -> bool {
+    if a.provider_addon_id is .Some(id) { return id.starts_with("server:") }
+    false
+}
+
+/// Request headers of the stream's own subtitle at `url` (the last entry for a URL wins).
+pub fn ActiveSource.external_subtitle_headers(a: ActiveSource, url: str) -> std.BTreeMap<str, str> {
+    let out: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for i in 0..a.external_subtitles.len() {
+        if a.external_subtitles[i].url == url { out = a.external_subtitles[i].headers.clone() ?? std.BTreeMap.new() }
+    }
+    out
+}
+
+pub fn source_filename_from_url(url: str) -> Option<str> {
+    let parts = url.split("?")
+    let path: str = if parts.is_empty() { url.clone() } else { parts[0].clone() }
+    let segments = path.split("/")
+    if segments.is_empty() { return .None }
+    let name: str = segments[segments.len() - 1].clone()
+    if nuvio.content.is_blank(name) || !name.contains(".") { return .None }
+    .Some(name)
+}
+
+fn non_blank_trimmed(value: Option<str>) -> Option<str> {
+    let .Some(v) = value else { return .None }
+    let t: str = nuvio.content.uni_trim(v)
+    if t.is_empty() { .None } else { .Some(t) }
+}
+
+fn joined_parts(parts: [str]) -> Option<str> {
+    let trimmed: Vec<str> = []
+    let any = false
+    for i in 0..parts.len() {
+        let t: str = nuvio.content.uni_trim(parts[i])
+        if !t.is_empty() { any = true }
+        trimmed.push(t)
+    }
+    if any { .Some(std.text.join(trimmed, "|")) } else { .None }
+}
+
+fn number_text(value: Option<i64>) -> str {
+    if value is .Some(n) { return "$n" }
+    ""
+}
+
+fn small_number_text(value: Option<i32>) -> str {
+    if value is .Some(n) { return "$n" }
+    ""
+}
+
+/// `playerSourceIdentityKey`
+pub fn player_source_identity_key(stream: nuvio.streams.StreamItem) -> Option<str> {
+    if stream.server_target is .Some(target) {
+        return .Some("server:${target.item.encode()}:${target.media_source_id.clone() ?? ""}")
+    }
+    // The same release before and after an NZB link was opened.
+    if non_blank_trimmed(stream.nzb_url.clone()) is .Some(nzb) {
+        return .Some("nzb:$nzb:${stream.file_must_include.clone() ?? ""}")
+    }
+    if stream.p2p_info_hash() is .Some(raw) {
+        let hash: str = std.text.lower(nuvio.content.uni_trim(raw))
+        if !hash.is_empty() { return .Some("torrent:$hash:${stream.p2p_file_idx() ?? -1i32}") }
+    }
+    let label: str = stream.stream_label()
+    let subtitle: str = stream.stream_subtitle() ?? ""
+    if stream.client_resolve is .Some(resolve) {
+        let raw_torrent = ""
+        let raw_filename = ""
+        let raw_size = ""
+        if resolve.stream is .Some(s) {
+            if s.raw is .Some(raw) {
+                raw_torrent = raw.torrent_name.clone() ?? ""
+                raw_filename = raw.filename.clone() ?? ""
+                raw_size = number_text(raw.size)
+            }
+        }
+        let parts: Vec<str> = [
+            stream.addon_id.clone(),
+            resolve.service.clone() ?? "",
+            small_number_text(resolve.service_index),
+            std.text.lower(nuvio.content.uni_trim(resolve.info_hash.clone() ?? "")),
+            small_number_text(resolve.file_idx),
+            resolve.magnet_uri.clone() ?? "",
+            resolve.torrent_name.clone() ?? "",
+            resolve.filename.clone() ?? "",
+            move raw_torrent,
+            move raw_filename,
+            move raw_size,
+            stream.behavior_hints.filename.clone() ?? "",
+            number_text(stream.behavior_hints.video_size),
+            label.clone(),
+            subtitle.clone(),
+        ]
+        if joined_parts(parts) is .Some(joined) { return .Some("resolve:$joined") }
+    }
+    if non_blank_trimmed(stream.behavior_hints.video_hash.clone()) is .Some(hash) {
+        let size = number_text(stream.behavior_hints.video_size)
+        let filename: str = stream.behavior_hints.filename.clone() ?? ""
+        return .Some("hash:${stream.addon_id}:$hash:$size:$filename")
+    }
+    if non_blank_trimmed(stream.playable_direct_url()) is .Some(url) { return .Some("url:$url") }
+    let parts: Vec<str> = [
+        stream.addon_id.clone(),
+        stream.addon_name.clone(),
+        move label,
+        move subtitle,
+        stream.behavior_hints.filename.clone() ?? "",
+        number_text(stream.behavior_hints.video_size),
+        stream.source_name.clone() ?? "",
+        std.text.join(stream.sources, ","),
+    ]
+    if joined_parts(parts) is .Some(joined) { return .Some("meta:$joined") }
+    .None
+}
+
+/// Kotlin `contentType ?: parentMetaType`.
+pub fn PlaybackArgs.playing_content_type(args: PlaybackArgs) -> str {
+    if args.content_type.is_empty() { args.parent_meta_type.clone() } else { args.content_type.clone() }
+}
+
+pub fn PlaybackArgs.is_series(args: PlaybackArgs) -> bool { args.parent_meta_type == "series" }
+
+/// The saved-link key of the video now playing; none while there is no video.
+pub fn active_stream_cache_key(args: PlaybackArgs, active: ActiveSource) -> Option<str> {
+    if nuvio.content.is_blank(active.video_id) { return .None }
+    .Some(nuvio.streams.stream_content_key(args.playing_content_type(), active.video_id,
+        .Some(args.parent_meta_id.clone()), active.season, active.episode))
+}
+
+fn non_empty(text: str) -> Option<str> {
+    if text.is_empty() { .None } else { .Some(text.clone()) }
+}
+
+/// PlayerScreenRuntimePlaybackActions.kt `playbackSession`.
+pub fn playback_session(args: PlaybackArgs, a: ActiveSource) -> nuvio.watch.WatchProgressPlaybackSession {
+    let video_id: str = if nuvio.content.is_blank(a.video_id) {
+        nuvio.watch.build_playback_video_id(args.parent_meta_id, a.season, a.episode, .Some(a.video_id.clone()))
+    } else {
+        a.video_id.clone()
+    }
+    let last_url: Option<str> = if a.is_server_source() { .None } else { .Some(a.url.clone()) }
+    nuvio.watch.WatchProgressPlaybackSession {
+        profile_id: args.profile_id,
+        content_type: args.playing_content_type(),
+        parent_meta_id: args.parent_meta_id.clone(),
+        parent_meta_type: args.parent_meta_type.clone(),
+        video_id: move video_id,
+        title: args.title.clone(),
+        logo: args.logo.clone(),
+        poster: args.poster.clone(),
+        background: args.background.clone(),
+        season_number: a.season,
+        episode_number: a.episode,
+        episode_title: a.episode_title.clone(),
+        episode_thumbnail: a.episode_thumbnail.clone(),
+        provider_name: a.provider_name.clone(),
+        provider_addon_id: a.provider_addon_id.clone(),
+        last_stream_title: a.stream_title.clone(),
+        last_stream_subtitle: a.stream_subtitle.clone(),
+        pause_description: non_empty(a.pause_description),
+        last_source_url: move last_url,
+    }
+}

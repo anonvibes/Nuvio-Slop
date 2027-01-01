@@ -1,0 +1,52 @@
+namespace nuvio.player_runtime
+
+// PlayerSourceIdentityTest.kt and the subtitle extras case of PlayerScreenRuntimeStateTest.kt.
+
+fn test_stream(extra: str) -> nuvio.streams.StreamItem {
+    let head = "{\"name\":\"1080p\",\"addonName\":\"Provider\",\"addonId\":\"provider\""
+    let text: str = if extra.is_empty() { "$head}" } else { "$head,$extra}" }
+    try { std.json.decode<nuvio.streams.StreamItem>(text)? } catch {
+        std.json.Bad { .. } => nuvio.streams.StreamItem { addon_name: "bad", addon_id: "bad" }
+    }
+}
+
+fn source_of(extra: Option<str>, url: str) -> ActiveSource {
+    let stream: Option<nuvio.streams.StreamItem> = .None
+    if extra is .Some(e) { stream = .Some(test_stream(e)) }
+    ActiveSource.from_args(PlaybackArgs { stream: move stream, source_url: url.clone() })
+}
+
+test "a resolved debrid source keeps its original identity" {
+    let selected = "\"clientResolve\":{\"service\":\"debrid\",\"filename\":\"selected.mkv\"}"
+    let other = "\"clientResolve\":{\"service\":\"debrid\",\"filename\":\"other.mkv\"}"
+    let key = source_of(.Some(selected.clone()), "https://cdn.example/resolved").identity_key
+    assert key == player_source_identity_key(test_stream(selected))
+    assert key != player_source_identity_key(test_stream(other))
+}
+
+test "direct streams match their entry in a reloaded list" {
+    let one = "\"url\":\"https://example/movie\",\"behaviorHints\":{\"videoHash\":\"video-hash\",\"filename\":\"movie.mkv\"}"
+    let two = "\"url\":\"https://example/movie\",\"behaviorHints\":{\"videoHash\":\"other-hash\",\"filename\":\"movie.mkv\"}"
+    let key = source_of(.Some(one.clone()), "https://example/movie").identity_key
+    assert key == player_source_identity_key(test_stream(one))
+    assert key != player_source_identity_key(test_stream(two))
+}
+
+test "a source without a stream is known by its url" {
+    assert source_of(.None, "https://example/movie").identity_key == .Some("url:https://example/movie")
+    assert source_of(.None, "").identity_key == .None
+}
+
+test "the subtitle request extras come from the picked stream" {
+    let picked = "\"behaviorHints\":{\"filename\":\"Movie.2024.mkv\",\"videoSize\":42}"
+    let extras = source_of(.Some(picked), "https://example/movie").subtitle_extras
+    let .Some(e) = extras else { assert false
+        return }
+    assert e.filename == .Some("Movie.2024.mkv") && e.video_size == .Some(42i64) && e.video_hash == .None
+    assert source_of(.None, "https://example/movie").subtitle_extras.is_none()
+}
+
+test "a file name is taken from the url path" {
+    assert source_filename_from_url("https://a/b/movie.mkv?x=1.2") == .Some("movie.mkv")
+    assert source_filename_from_url("https://a/b/stream") == .None
+}

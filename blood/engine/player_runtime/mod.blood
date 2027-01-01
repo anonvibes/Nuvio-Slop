@@ -1,0 +1,63 @@
+namespace nuvio.player_runtime
+
+// Port of mod.rs and the shared types of session.rs. Calls into the native player go through the
+// `Player` service; the native area provides the layer.
+
+/// PlayerScreenSupport.kt
+pub const PLAYBACK_PROGRESS_PERSIST_INTERVAL_MS: i64 = 60000
+/// PlayerScreenSupport.kt
+pub const PLAYER_SEEK_PROGRESS_SYNC_DEBOUNCE_MS: u64 = 700
+
+/// `PlayerPlaybackSnapshot` (player_models.rs).
+pub struct PlayerPlaybackSnapshot {
+    pub is_loading: bool = true
+    /// The engine is still opening the source and has not read its tracks yet.
+    pub is_opening: bool = true
+    pub is_playing: bool = false
+    pub is_ended: bool = false
+    pub duration_ms: i64 = 0i64
+    pub position_ms: i64 = 0i64
+    pub buffered_position_ms: i64 = 0i64
+    pub playback_speed: f32 = 1.0f32
+}
+
+pub fn PlayerPlaybackSnapshot.duplicate(s: PlayerPlaybackSnapshot) -> PlayerPlaybackSnapshot {
+    PlayerPlaybackSnapshot {
+        is_loading: s.is_loading,
+        is_opening: s.is_opening,
+        is_playing: s.is_playing,
+        is_ended: s.is_ended,
+        duration_ms: s.duration_ms,
+        position_ms: s.position_ms,
+        buffered_position_ms: s.buffered_position_ms,
+        playback_speed: s.playback_speed,
+    }
+}
+
+/// The engine controller of the playing source (`PlayerEngineController`) and the player calls around it.
+pub service Player {
+    fn audio_tracks() -> Vec<nuvio.player_settings.AudioTrack>;
+    fn subtitle_tracks() -> Vec<nuvio.player_settings.SubtitleTrack>;
+    fn apply_audio_language_preferences(languages: [str]);
+    fn select_audio_track(index: i32);
+    fn select_subtitle_track(index: i32);
+    fn clear_external_subtitle_and_select(index: i32);
+    fn set_subtitle_uri(url: str);
+    fn set_subtitle_uri_with_auto_sync(url: str);
+    fn set_subtitle_uri_with_restored_auto_sync(url: str);
+    fn set_subtitle_uri_with_selected_auto_sync(url: str);
+    fn set_subtitle_visible(visible: bool);
+    fn set_subtitle_delay_ms(delay_ms: i32);
+    fn cancel_for_manual_subtitle_delay();
+    fn apply_subtitle_style(style: nuvio.player_settings.SubtitleStyleState);
+    fn renders_ass_natively() -> bool;
+    fn supports_ass_style_customization() -> bool;
+    fn play();
+    fn pause();
+    fn seek_to(position_ms: i64);
+    fn seek_by(offset_ms: i64);
+    fn set_playback_speed(speed: f32);
+    fn volume() -> f32;
+    fn is_picture_in_picture_active() -> bool;
+    fn update_controls(payload: str);
+}
