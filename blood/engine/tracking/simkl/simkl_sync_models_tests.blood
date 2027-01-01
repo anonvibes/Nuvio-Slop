@@ -1,0 +1,53 @@
+namespace nuvio.tracking.simkl
+
+test "a snapshot keeps defaults and leaves nulls out" {
+    assert std.json.encode(SimklSyncSnapshot {}) == r#"{"isInitialized":false,"entries":[],"playback":[]}"#
+    let entry = SimklLibraryEntry { media_type: .Movies }
+    assert std.json.encode(entry) == r#"{"mediaType":"movies","watched_episodes_count":0,"seasons":[]}"#
+}
+
+test "entries keep id order and read every id shape" {
+    let text = r#"{"mediaType":"anime","status":"hold","watched_episodes_count":2,"movie":{"title":"A","ids":{"tmdb":12,"imdb":" tt1 ","simkl_id":"7","x":null}},"anime_type":"movie","seasons":[]}"#
+    let entry: SimklLibraryEntry = std.json.decode<SimklLibraryEntry>(text)?
+    assert entry.is_movie_entry()
+    assert entry.stable_key() == .Some("anime:simkl:7")
+    let .Some(media) = entry.media() else {
+        assert false
+        return
+    }
+    assert id_value(media.ids, "tmdb") == .Some("12")
+    assert id_value(media.ids, "imdb") == .Some("tt1")
+    assert id_value(media.ids, "x") == .None
+    assert std.json.encode(media) == r#"{"title":"A","ids":{"tmdb":12,"imdb":" tt1 ","simkl_id":"7","x":null}}"#
+}
+
+test "all items take the type of their bucket" {
+    let response: SimklAllItemsResponse = std.json.decode<SimklAllItemsResponse>(r#"{"anime":[{}],"movies":[]}"#)?
+    assert response.present_types().len() == 2
+    let anime = response.entries_for(.Anime)
+    assert anime.len() == 1
+    assert anime[0].media_type == SimklMediaType.Anime
+    assert response.entries_for(.Shows).is_empty()
+}
+
+test "library statuses" {
+    let all = simkl_library_status_definitions()
+    assert all.len() == 5
+    assert all[2].key == "simkl:status:hold"
+    assert !all[3].is_membership_destination
+}
+
+test "settings are fetched only when they moved" {
+    let mark: Option<str> = .Some("v1")
+    let blank: Option<str> = .Some("  ")
+    let fetched = SimklStoredAuthState { has_fetched_user_settings: true }
+    assert simkl_settings_refresh_action(fetched, mark) == SimklSettingsRefreshAction.RecordWatermark
+    assert simkl_settings_refresh_action(fetched, blank) == SimklSettingsRefreshAction.None
+    let fresh = SimklStoredAuthState {}
+    assert simkl_settings_refresh_action(fresh, mark) == SimklSettingsRefreshAction.Fetch
+    let held = SimklStoredAuthState { settings_activity_watermark: .Some("v1") }
+    assert simkl_settings_refresh_action(held, mark) == SimklSettingsRefreshAction.None
+    assert !fresh.has_pending_pin_authorization()
+    let saved: Option<str> = .Some("KITSU")
+    assert simkl_anime_id_preference_from_storage(saved) == SimklAnimeIdPreference.Kitsu
+}

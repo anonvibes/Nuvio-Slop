@@ -1,0 +1,32 @@
+namespace nuvio.tracking.simkl
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum SimklAnimeIdPreference {
+    @std.Json(rename: "IMDB")
+    Imdb,
+    @std.Json(rename: "MAL")
+    Mal,
+    @std.Json(rename: "KITSU")
+    Kitsu,
+    @std.Json(rename: "TVDB")
+    Tvdb,
+}
+
+pub fn SimklAnimeIdPreference.name(p: SimklAnimeIdPreference) -> str {
+    match p {
+        .Imdb => "IMDB",
+        .Mal => "MAL",
+        .Kitsu => "KITSU",
+        .Tvdb => "TVDB",
+    }
+}
+
+pub fn simkl_anime_id_preference_from_storage(value: Option<str>) -> SimklAnimeIdPreference {
+    let .Some(v) = value else { return .Imdb }
+    match v {
+        "MAL" => .Mal,
+        "KITSU" => .Kitsu,
+        "TVDB" => .Tvdb,
+        _ => .Imdb,
+    }
+}

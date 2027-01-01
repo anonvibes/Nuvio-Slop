@@ -1,0 +1,80 @@
+namespace nuvio.tracking.simkl
+
+// Port of engine-rs/src/tracking/simkl/simkl_auth_models.rs.
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum SimklConnectionMode {
+    @std.Json(rename: "DISCONNECTED")
+    Disconnected,
+    @std.Json(rename: "AWAITING_APPROVAL")
+    AwaitingApproval,
+    @std.Json(rename: "CONNECTED")
+    Connected,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum SimklAuthError {
+    @std.Json(rename: "MISSING_CLIENT_ID")
+    MissingClientId,
+    @std.Json(rename: "AUTHORIZATION_EXPIRED")
+    AuthorizationExpired,
+    @std.Json(rename: "TOKEN_EXCHANGE_FAILED")
+    TokenExchangeFailed,
+    @std.Json(rename: "INVALID_TOKEN_RESPONSE")
+    InvalidTokenResponse,
+    @std.Json(rename: "AUTHORIZATION_REVOKED")
+    AuthorizationRevoked,
+}
+
+@derive(std.Eq)
+pub struct SimklAuthUiState {
+    pub mode: SimklConnectionMode = .Disconnected,
+    pub credentials_configured: bool = false,
+    pub is_loading: bool = false,
+    pub username: Option<str> = .None,
+    pub pending_pin_user_code: Option<str> = .None,
+    pub pending_pin_verification_url: Option<str> = .None,
+    pub error: Option<SimklAuthError> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct SimklStoredAuthState {
+    pub username: Option<str> = .None,
+    @std.Json(rename: "accountId")
+    pub account_id: Option<i64> = .None,
+    @std.Json(rename: "hasFetchedUserSettings")
+    pub has_fetched_user_settings: bool = false,
+    @std.Json(rename: "settingsActivityWatermark")
+    pub settings_activity_watermark: Option<str> = .None,
+    @std.Json(rename: "pendingPinUserCode")
+    pub pending_pin_user_code: Option<str> = .None,
+    @std.Json(rename: "pendingPinVerificationUrl")
+    pub pending_pin_verification_url: Option<str> = .None,
+    @std.Json(rename: "pendingPinIntervalSeconds")
+    pub pending_pin_interval_seconds: Option<i32> = .None,
+    @std.Json(rename: "pendingPinExpiresAtEpochMs")
+    pub pending_pin_expires_at_epoch_ms: Option<i64> = .None,
+}
+
+fn filled(v: Option<str>) -> bool {
+    if v is .Some(s) { !s.trim().is_empty() } else { false }
+}
+
+pub fn SimklStoredAuthState.has_pending_pin_authorization(s: SimklStoredAuthState) -> bool {
+    filled(s.pending_pin_user_code) && filled(s.pending_pin_verification_url) && s.pending_pin_interval_seconds.is_some() && s.pending_pin_expires_at_epoch_ms.is_some()
+}
+
+@derive(Copy, Eq, Show)
+pub enum SimklSettingsRefreshAction { None, RecordWatermark, Fetch }
+
+pub fn simkl_settings_refresh_action(state: SimklStoredAuthState, activity_watermark: Option<str>) -> SimklSettingsRefreshAction {
+    let .Some(watermark) = activity_watermark else { return .None }
+    if watermark.trim().is_empty() { return .None }
+    if state.settings_activity_watermark is .Some(held) {
+        if held == watermark { .None } else { .Fetch }
+    } else if state.has_fetched_user_settings {
+        .RecordWatermark
+    } else {
+        .Fetch
+    }
+}

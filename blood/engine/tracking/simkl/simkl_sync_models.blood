@@ -1,0 +1,326 @@
+namespace nuvio.tracking.simkl
+
+// Port of engine-rs/src/tracking/simkl/simkl_sync_models.rs.
+// The snapshot JSON is Kotlin's: defaults written, nulls left out.
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum SimklMediaType {
+    @std.Json(rename: "shows")
+    Shows,
+    @std.Json(rename: "movies")
+    Movies,
+    @std.Json(rename: "anime")
+    Anime,
+}
+
+pub fn simkl_media_types() -> Vec<SimklMediaType> {
+    [.Shows, .Movies, .Anime]
+}
+
+pub fn SimklMediaType.api_value(t: SimklMediaType) -> str {
+    match t {
+        .Shows => "shows",
+        .Movies => "movies",
+        .Anime => "anime",
+    }
+}
+
+pub fn empty_ids() -> std.json.Value {
+    .Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() }
+}
+
+@derive(std.Eq, std.Json)
+pub struct SimklMedia {
+    @std.Json(omit_empty)
+    pub title: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub poster: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub year: Option<i32> = .None,
+    @std.Json(omit_empty)
+    pub runtime: Option<i32> = .None,
+    pub ids: std.json.Value = empty_ids(),
+}
+
+@derive(std.Eq, std.Json)
+pub struct SimklEpisodeMapping {
+    @std.Json(omit_empty)
+    pub season: Option<i32> = .None,
+    @std.Json(omit_empty)
+    pub episode: Option<i32> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct SimklEpisode {
+    @std.Json(omit_empty)
+    pub number: Option<i32> = .None,
+    @std.Json(rename: "watched_at", omit_empty)
+    pub watched_at: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub tvdb: Option<SimklEpisodeMapping> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct SimklSeason {
+    @std.Json(omit_empty)
+    pub number: Option<i32> = .None,
+    pub episodes: Vec<SimklEpisode> = [],
+}
+
+@derive(std.Eq, std.Json)
+pub struct SimklLibraryEntry {
+    @std.Json(rename: "mediaType")
+    pub media_type: SimklMediaType = .Shows,
+    @std.Json(rename: "localPosterUrl", omit_empty)
+    pub local_poster_url: Option<str> = .None,
+    @std.Json(rename: "added_to_watchlist_at", omit_empty)
+    pub added_to_watchlist_at: Option<str> = .None,
+    @std.Json(rename: "last_watched_at", omit_empty)
+    pub last_watched_at: Option<str> = .None,
+    @std.Json(rename: "user_rated_at", omit_empty)
+    pub user_rated_at: Option<str> = .None,
+    @std.Json(rename: "user_rating", omit_empty)
+    pub user_rating: Option<i32> = .None,
+    @std.Json(omit_empty)
+    pub status: Option<nuvio.tracking.TrackingListStatus> = .None,
+    @std.Json(rename: "watched_episodes_count")
+    pub watched_episodes_count: i32 = 0,
+    @std.Json(omit_empty)
+    pub show: Option<SimklMedia> = .None,
+    @std.Json(omit_empty)
+    pub movie: Option<SimklMedia> = .None,
+    @std.Json(rename: "anime_type", omit_empty)
+    pub anime_type: Option<str> = .None,
+    pub seasons: Vec<SimklSeason> = [],
+}
+
+/// Kotlin `idValue`. A JSON null counts as absent.
+pub fn id_value(ids: std.json.Value, key: str) -> Option<str> {
+    let .Some(found) = ids.get_view(key) else { return .None }
+    let text = match found {
+        .Str { value } => value.clone(),
+        .Number { .. } => found.encode(),
+        .Bool { value } => if value { "true" } else { "false" },
+        _ => { return .None }
+    }
+    let trimmed = text.trim()
+    if trimmed.is_empty() { .None } else { .Some(trimmed.clone()) }
+}
+
+pub fn simkl_id_value(ids: std.json.Value) -> Option<str> {
+    let first = id_value(ids, "simkl")
+    if first.is_some() { first } else { id_value(ids, "simkl_id") }
+}
+
+fn stable_media_id(ids: std.json.Value) -> Option<str> {
+    if simkl_id_value(ids) is .Some(id) { return .Some("simkl:$id") }
+    let keys: Vec<str> = ["imdb", "tmdb", "tvdb", "mal", "anidb", "anilist", "kitsu"]
+    for key in keys {
+        if id_value(ids, key) is .Some(value) { return .Some("$key:$value") }
+    }
+    .None
+}
+
+pub fn SimklLibraryEntry.media(e: SimklLibraryEntry) -> Option<SimklMedia> {
+    if e.movie.is_some() { e.movie.clone() } else { e.show.clone() }
+}
+
+pub fn SimklLibraryEntry.stable_key(e: SimklLibraryEntry) -> Option<str> {
+    let .Some(media) = e.media() else { return .None }
+    let .Some(id) = stable_media_id(media.ids) else { return .None }
+    let type_name = e.media_type.api_value()
+    .Some("$type_name:$id")
+}
+
+/// A regular movie or an anime movie.
+pub fn SimklLibraryEntry.is_movie_entry(e: SimklLibraryEntry) -> bool {
+    if e.media_type == SimklMediaType.Movies { return true }
+    if e.media_type == SimklMediaType.Anime {
+        if e.anime_type is .Some(kind) { return kind == "movie" }
+    }
+    false
+}
+
+@derive(std.Eq, std.Json)
+pub struct SimklAllItemsResponse {
+    pub shows: Option<Vec<SimklLibraryEntry>> = .None,
+    pub movies: Option<Vec<SimklLibraryEntry>> = .None,
+    pub anime: Option<Vec<SimklLibraryEntry>> = .None,
+}
+
+fn SimklAllItemsResponse.bucket(r: SimklAllItemsResponse, media_type: SimklMediaType) -> Option<Vec<SimklLibraryEntry>> {
+    match media_type {
+        .Shows => r.shows.clone(),
+        .Movies => r.movies.clone(),
+        .Anime => r.anime.clone(),
+    }
+}
+
+pub fn SimklAllItemsResponse.entries_for(r: SimklAllItemsResponse, media_type: SimklMediaType) -> Vec<SimklLibraryEntry> {
+    let .Some(entries) = r.bucket(media_type) else { return [] }
+    for entry in mut entries {
+        entry.media_type = media_type
+    }
+    entries
+}
+
+pub fn SimklAllItemsResponse.present_types(r: SimklAllItemsResponse) -> Vec<SimklMediaType> {
+    let out: Vec<SimklMediaType> = []
+    if r.shows.is_some() { out.push(.Shows) }
+    if r.movies.is_some() { out.push(.Movies) }
+    if r.anime.is_some() { out.push(.Anime) }
+    out
+}
+
+@derive(std.Eq, std.Json)
+pub struct SimklActivitySettings {
+    @std.Json(omit_empty)
+    pub all: Option<str> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct SimklActivityDomain {
+    @std.Json(omit_empty)
+    pub all: Option<str> = .None,
+    @std.Json(rename: "rated_at", omit_empty)
+    pub rated_at: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub playback: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub plantowatch: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub watching: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub completed: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub hold: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub dropped: Option<str> = .None,
+    @std.Json(rename: "removed_from_list", omit_empty)
+    pub removed_from_list: Option<str> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct SimklActivities {
+    @std.Json(omit_empty)
+    pub all: Option<str> = .None,
+    pub settings: SimklActivitySettings = SimklActivitySettings {},
+    @std.Json(rename: "tv_shows")
+    pub tv_shows: SimklActivityDomain = SimklActivityDomain {},
+    pub movies: SimklActivityDomain = SimklActivityDomain {},
+    pub anime: SimklActivityDomain = SimklActivityDomain {},
+}
+
+pub fn SimklActivities.domain(a: SimklActivities, media_type: SimklMediaType) -> SimklActivityDomain {
+    match media_type {
+        .Shows => a.tv_shows.clone(),
+        .Movies => a.movies.clone(),
+        .Anime => a.anime.clone(),
+    }
+}
+
+@derive(std.Eq, std.Json)
+pub struct SimklPlaybackEpisode {
+    @std.Json(omit_empty)
+    pub season: Option<i32> = .None,
+    @std.Json(omit_empty)
+    pub number: Option<i32> = .None,
+    @std.Json(omit_empty)
+    pub title: Option<str> = .None,
+    @std.Json(rename: "tvdb_season", omit_empty)
+    pub tvdb_season: Option<i32> = .None,
+    @std.Json(rename: "tvdb_number", omit_empty)
+    pub tvdb_number: Option<i32> = .None,
+}
+
+@derive(std.Eq, std.Json)
+pub struct SimklPlaybackSession {
+    @std.Json(omit_empty)
+    pub id: Option<i64> = .None,
+    pub progress: f64 = 0.0,
+    @std.Json(rename: "paused_at", omit_empty)
+    pub paused_at: Option<str> = .None,
+    @std.Json(rename: "watched_at", omit_empty)
+    pub watched_at: Option<str> = .None,
+    @std.Json(rename: "type", omit_empty)
+    pub session_type: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub episode: Option<SimklPlaybackEpisode> = .None,
+    @std.Json(omit_empty)
+    pub show: Option<SimklMedia> = .None,
+    @std.Json(omit_empty)
+    pub anime: Option<SimklMedia> = .None,
+    @std.Json(omit_empty)
+    pub movie: Option<SimklMedia> = .None,
+}
+
+pub fn SimklPlaybackSession.media(s: SimklPlaybackSession) -> Option<SimklMedia> {
+    if s.movie.is_some() { return s.movie.clone() }
+    if s.anime.is_some() { return s.anime.clone() }
+    s.show.clone()
+}
+
+pub fn SimklPlaybackSession.media_type(s: SimklPlaybackSession) -> SimklMediaType {
+    if s.movie.is_some() {
+        .Movies
+    } else if s.anime.is_some() {
+        .Anime
+    } else {
+        .Shows
+    }
+}
+
+@derive(std.Eq, std.Json)
+pub struct SimklSyncSnapshot {
+    @std.Json(rename: "isInitialized")
+    pub is_initialized: bool = false,
+    @std.Json(omit_empty)
+    pub watermark: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub activities: Option<SimklActivities> = .None,
+    pub entries: Vec<SimklLibraryEntry> = [],
+    pub playback: Vec<SimklPlaybackSession> = [],
+    @std.Json(rename: "lastSyncedAtEpochMs", omit_empty)
+    pub last_synced_at_epoch_ms: Option<i64> = .None,
+    @std.Json(rename: "lastCheckedAtEpochMs", omit_empty)
+    pub last_checked_at_epoch_ms: Option<i64> = .None,
+}
+
+pub struct SimklSyncUiState {
+    pub snapshot: SimklSyncSnapshot = SimklSyncSnapshot {},
+    pub is_loading: bool = false,
+    pub has_loaded: bool = false,
+    pub error_message: Option<str> = .None,
+    pub projection_version: i64 = 0,
+}
+
+pub struct SimklLibraryStatusDefinition {
+    pub status: nuvio.tracking.TrackingListStatus,
+    pub key: str,
+    pub title: str,
+    pub supported_content_types: Vec<str>,
+    pub is_membership_destination: bool,
+}
+
+fn definition(status: nuvio.tracking.TrackingListStatus, title: str, movies: bool, destination: bool) -> SimklLibraryStatusDefinition {
+    let wire = status.wire_value()
+    let types: Vec<str> = if movies { ["movie", "series", "anime"] } else { ["series", "anime"] }
+    SimklLibraryStatusDefinition {
+        status,
+        key: "simkl:status:$wire",
+        title: title.clone(),
+        supported_content_types: types,
+        is_membership_destination: destination,
+    }
+}
+
+/// Kotlin `simklLibraryStatusDefinitions`.
+pub fn simkl_library_status_definitions() -> Vec<SimklLibraryStatusDefinition> {
+    [
+        definition(.Watching, "Watching", false, true),
+        definition(.PlanToWatch, "Plan to Watch", true, true),
+        definition(.OnHold, "On Hold", false, true),
+        definition(.Completed, "Completed", true, false),
+        definition(.Dropped, "Dropped", true, true),
+    ]
+}
