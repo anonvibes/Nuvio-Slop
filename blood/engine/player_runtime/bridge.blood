@@ -130,6 +130,18 @@ pub fn prepare_start(app: nuvio.App, call: nuvio.bridge.Call) -> Launch
     }
     nuvio.account.kids_require_media(app, kind, title_id)?
     let start_from_beginning = call.opt_bool("startFromBeginning") ?? false
+    // Kotlin `KidsBridge.requireMedia`: the same check "library.add" makes.
+    let kids_type: str = record.kind.clone()
+    let kids_id: str = record.content_id.clone()
+    if kids_id.is_empty() {
+        if record.meta is .Some(m) {
+            kids_type = m.type_.clone()
+            kids_id = m.id.clone()
+        }
+    }
+    let checked = "{\"type\":${json_text(kids_type)},\"id\":${json_text(kids_id)}}"
+    let params: std.json.Value = std.json.Value.parse(checked) catch { _ => std.json.Value.Null }
+    nuvio.account.kids_authorize(app, "library.add", params)?
     // Streams listed before the title's details arrived: look once more.
     let meta = copy_meta(record.meta)
     if meta.is_none() && !record.content_id.is_empty() {

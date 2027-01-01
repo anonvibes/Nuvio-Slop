@@ -1,0 +1,91 @@
+namespace nuvio.streams
+
+// `streams.load` and the streams.* methods against stand-in servers; no account, no real service.
+
+const SEARCH_MANIFEST: str = "{\"id\":\"a\",\"name\":\"Alpha\",\"description\":\"d\",\"version\":\"1.0.0\",\"resources\":[\"stream\"],\"types\":[\"movie\"],\"catalogs\":[]}"
+
+const FOUND: str = "{\"streams\":[{\"url\":\"https://cdn.example/one.mkv\",\"name\":\"One 1080p\",\"description\":\"see https://secret.example/x token=abc\"},{\"url\":\"https://cdn.example/two.mkv\",\"name\":\"Two 720p\"}]}"
+
+fn search_server() -> http.ClientStubConfig {
+    http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url("https://one.example/manifest.json"), 200, SEARCH_MANIFEST.clone()))
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url("https://one.example/stream/movie/tt1.json"), 200, FOUND.clone()))
+}
+
+fn search_call(method: str, params: str) -> nuvio.bridge.Call {
+    let value = std.json.Value.parse(params) catch { _ => std.json.Value.Null }
+    nuvio.bridge.Call { id: "r1", method: method.clone(), epoch: 0u64, params: move value }
+}
+
+/// The ids listed in a "streams" payload, in order (each row's id is written twice).
+fn listed(payload: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let seen: Set<str> = []
+    while from + 6u64 < payload.len() {
+        if payload[from..from + 6u64] == "\"id\":\"" && payload[from + 6u64..].starts_with("s-") {
+            let end = from + 6u64
+            while payload[end..end + 1u64] != "\"" { end += 1 }
+            let id: str = payload[from + 6u64..end].clone()
+            if seen.insert(id.clone()) { out.push(id) }
+        }
+        from += 1
+    }
+    out
+}
+
+test "a search lists what an add-on has, without addresses, and each row can be played" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(search_server()), std.tasks.PoolTasks } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        app.content.addons.initialize(app.core)
+        let _ = app.content.addons.add_addon(app.core, app.bridge, "https://one.example/manifest.json")
+
+        let first = handle(app, search_call("streams.load", "{\"type\":\"movie\",\"videoId\":\"tt1\",\"manualSelection\":true}"))?
+        assert first.contains("\"requestId\":\"r1\"")
+        assert first.contains("\"loading\":true")
+        while run_one_source(app) {}
+        let done = publish_streams(app)
+        assert done.contains("\"loading\":false")
+        assert done.contains("One 1080p") && done.contains("Two 720p")
+        // Stream links never go out; only the add-on's own description text is passed on as it is (as in Rust).
+        assert !done.contains("cdn.example")
+        assert done.contains("\"description\":\"see\",\"providerLogo\"")
+
+        let ids = listed(done)
+        assert ids.len() == 2
+        assert ids[0].starts_with("s-r1-")
+        let found = app.player.stream(ids[0])
+        assert found.is_some()
+        if found is .Some(record) {
+            assert record.video_id == .Some("tt1")
+            assert record.stream.url == .Some("https://cdn.example/one.mkv")
+        }
+
+        let refused = try handle(app, search_call("streams.filter.set", "{\"addonId\":\"nobody\"}"))
+        assert refused is .Err(_)
+        let saver = handle(app, search_call("streams.downloadFilter.set", "{\"mode\":\"data_saver\"}"))?
+        assert saver.contains("\"downloadFilterMode\":\"data_saver\"")
+        let badges = handle(app, search_call("streams.badges.setPlacement", "{\"placement\":\"top\"}"))?
+        assert badges.contains("\"placement\":\"top\"")
+        let consumed = handle(app, search_call("streams.autoplay.consume", "{}"))?
+        assert consumed.contains("\"autoPlayStreamId\":null")
+        let skipped = handle(app, search_call("streams.autoplay.skip", "{\"streamId\":${std.json.encode(ids[0].clone())}}"))?
+        assert skipped.contains("\"autoPlayStreamId\":null")
+    }
+}
+
+test "a kids profile cannot search a title that cannot be checked" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let text = "{\"profile_index\":1,\"name\":\"Kid\",\"kids_enabled\":true,\"kids_max_rating\":\"PG\",\"kids_service_url\":\"http://127.0.0.1:1\",\"kids_config_id\":\"cfg\"}"
+        let read: Option<nuvio.account.NuvioProfile> = try nuvio.account.profile_from_json(text)
+        let repo = app.account.repo()
+        if read is .Some(profile) { repo.state.active_profile = .Some(nuvio.account.copy_profile(profile)) }
+        app.account.store_repo(move repo)
+        let call = search_call("streams.load", "{\"type\":\"movie\",\"videoId\":\"tt1\"}")
+        let refused = try nuvio.filter_request(app, move call)
+        assert refused is .Err(_)
+    }
+}

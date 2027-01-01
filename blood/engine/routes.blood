@@ -16,6 +16,7 @@ pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
     if nuvio.social.data_saver_method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.home.search_history_method_options(method) is .Some(o) { return .Some(o) }
     if nuvio.player_runtime.method_options(method) is .Some(o) { return .Some(o) }
+    if nuvio.streams.method_options(method) is .Some(o) { return .Some(o) }
     .None
 }
 
@@ -34,6 +35,7 @@ pub fn dispatch(app: App, call: nuvio.bridge.Call) -> str
     if nuvio.social.data_saver_method_options(call.method).is_some() { return nuvio.social.data_saver_handle(app, call)? }
     if nuvio.home.search_history_method_options(call.method).is_some() { return nuvio.home.search_history_handle(app, call)? }
     if nuvio.player_runtime.method_options(call.method).is_some() { return nuvio.player_runtime.handle(app, call)? }
+    if nuvio.streams.method_options(call.method).is_some() { return nuvio.streams.handle(app, call)? }
     fail nuvio.bridge.BridgeError.failed("Unknown method: ${call.method}")
 }
 

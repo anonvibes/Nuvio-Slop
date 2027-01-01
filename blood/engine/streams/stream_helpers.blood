@@ -366,7 +366,7 @@ pub fn title_rules() -> TitleRules fails { regex.Refused } {
 }
 
 /// `replace_all` with a plain replacement text.
-priv fn replace_matches(m: regex.Matcher, text: str, with: str) -> str {
+pub fn replace_matches(m: regex.Matcher, text: str, with: str) -> str {
     let out = ""
     let done: u64 = 0
     let spans = regex.find_all(m, text)

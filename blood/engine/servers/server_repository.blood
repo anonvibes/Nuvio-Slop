@@ -466,3 +466,20 @@ pub fn ServerRepository.mark_pushed(mut r: ServerRepository, storage: nuvio.core
     r.sync_state = ServerSyncState { pending_push: r.sync_state.pending_push && r.local_version != snapshot.version, synced_keys: .Some(move keys) }
     persist_sync_state(r, storage)
 }
+
+/// Saves a renewed token, only while the connection still holds `previous`. `changes_account` when the
+/// account's copy of the sign-in must be updated too.
+pub fn ServerRepository.replace_token(mut r: ServerRepository, storage: nuvio.core.Storage, connection: ServerConnection,
+    previous: str, token: str, changes_account: bool) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let current: str = r.token(storage, connection.credential_ref) ?? ""
+    if current != previous { return false }
+    // Memory changes only once the new token is on disk.
+    if !try_write_server_value(storage, credential_key(connection.credential_ref), .Some(token.clone())) { return false }
+    r.tokens.insert(connection.credential_ref.clone(), token.clone())
+    if changes_account {
+        r.sync_state.pending_push = true
+        r.local_version += 1
+        persist_sync_state(r, storage)
+    }
+    true
+}

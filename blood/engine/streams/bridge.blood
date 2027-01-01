@@ -1,0 +1,415 @@
+namespace nuvio.streams
+
+// StreamSelectionBridge (stream_bridges.rs) and the runtime's `streams.load` with its "streams" and
+// "streamSelection" topics (desktop_bridge_runtime.rs).
+
+const MAX_SHOWN_TEXT_UNITS: u64 = 240
+
+pub fn method_options(method: str) -> Option<nuvio.bridge.MethodOptions> {
+    match method {
+        "streams.load" | "streams.snapshot" | "streams.badges.setFileSizeEnabled" | "streams.badges.setInPlayer"
+            | "streams.badges.setPlayerSource" | "streams.badges.setAddonLogoEnabled" | "streams.badges.setPlacement"
+            | "streams.badges.setBackgroundMode" | "streams.badges.rules.importFromUrl" | "streams.badges.rules.setActive"
+            | "streams.badges.rules.remove" | "streams.filter.set" | "streams.downloadFilter.set"
+            | "streams.autoplay.consume" | "streams.autoplay.skip" => .Some(nuvio.bridge.MethodOptions.serial()),
+        _ => .None,
+    }
+}
+
+// ---- what a screen may see ---------------------------------------------------------------------
+
+struct Cleaner {
+    urls: regex.Matcher,
+    secrets: regex.Matcher,
+    breaks: regex.Matcher,
+    color: regex.Matcher,
+}
+
+fn cleaner() -> Cleaner fails { regex.Refused } {
+    Cleaner {
+        urls: unicode_regex(r"(?i)\b(?:https?|magnet|torrent)://\S+")?,
+        secrets: unicode_regex(r"(?i)\b(?:token|apikey|api_key|password|authorization)=\S+")?,
+        breaks: unicode_regex(r"[\r\n\t]+")?,
+        color: unicode_regex(r"^#?(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")?,
+    }
+}
+
+/// Text without addresses or secrets, cut to 240 UTF-16 units.
+fn safe_text(c: Cleaner, value: str) -> str {
+    let cleaned = replace_matches(c.urls, value, "")
+    cleaned = replace_matches(c.secrets, cleaned, "")
+    cleaned = replace_matches(c.breaks, cleaned, " ")
+    let out = ""
+    let units: u64 = 0
+    for ch in nuvio.content.uni_trim(cleaned).chars() {
+        let u: u32 = ch
+        units += if u >= 65536 { 2u64 } else { 1u64 }
+        if units > MAX_SHOWN_TEXT_UNITS { break }
+        std.text.push_char(mut out, ch)
+    }
+    out
+}
+
+/// Badge sets write eight digits as AARRGGBB; CSS reads RRGGBBAA.
+fn safe_color(c: Cleaner, value: str) -> str {
+    let trimmed: str = nuvio.content.uni_trim(value).clone()
+    if !regex.is_match(c.color, trimmed) { return "" }
+    let digits: str = if trimmed.starts_with("#") { trimmed[1..trimmed.len()].clone() } else { trimmed.clone() }
+    if digits.len() == 8 { return "#${digits[2..8]}${digits[0..2]}" }
+    "#$digits"
+}
+
+fn is_https(value: str) -> bool {
+    value.len() >= 8 && std.text.eq_ignore_ascii_case(value[0..8], "https://")
+}
+
+fn json_text(value: str) -> str { std.json.encode(value.clone()) }
+
+fn json_opt(value: Option<str>) -> str {
+    if value is .Some(v) { return json_text(v) }
+    "null"
+}
+
+fn json_flag(value: bool) -> str { if value { "true" } else { "false" } }
+
+fn json_list(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+
+fn shown_text(c: Cleaner, value: Option<str>) -> str {
+    if value is .Some(v) { return json_text(safe_text(c, v)) }
+    "null"
+}
+
+fn shown_list(c: Cleaner, values: [str]) -> str {
+    let out: Vec<str> = []
+    for i in 0..values.len() { out.push(json_text(safe_text(c, values[i]))) }
+    json_list(out)
+}
+
+/// UI-safe metadata of one stream: never URLs, headers or credentials.
+fn presentation_json(c: Cleaner, stream_id: str, stream: StreamItem, resolving: bool) -> str {
+    let badges: Vec<str> = []
+    for i in 0..stream.badges.len() {
+        let image: str = if is_https(stream.badges[i].image_url) { stream.badges[i].image_url.clone() } else { "" }
+        badges.push("{\"name\":${json_text(safe_text(c, stream.badges[i].name))},\"imageUrl\":${json_text(image)},\"tagColor\":${json_text(safe_color(c, stream.badges[i].tag_color))},\"tagStyle\":${json_text(safe_text(c, stream.badges[i].tag_style))},\"textColor\":${json_text(safe_color(c, stream.badges[i].text_color))},\"borderColor\":${json_text(safe_color(c, stream.badges[i].border_color))}}")
+    }
+    let metadata = "null"
+    if stream.client_resolve is .Some(resolve) {
+        if resolve.stream is .Some(inner) {
+            if inner.raw is .Some(raw) {
+                if raw.parsed is .Some(p) {
+                    let year: str = match p.year { .Some(y) => "$y", .None => "null" }
+                    metadata = "{\"resolution\":${shown_text(c, p.resolution)},\"quality\":${shown_text(c, p.quality)},\"codec\":${shown_text(c, p.codec)},\"hdr\":${shown_list(c, p.hdr)},\"audio\":${shown_list(c, p.audio)},\"channels\":${shown_list(c, p.channels)},\"year\":$year}"
+                }
+            }
+        }
+    }
+    let subtitle: str = "null"
+    if stream.stream_subtitle() is .Some(s) { subtitle = json_text(safe_text(c, s)) }
+    let logo: str = "null"
+    if stream.addon_logo is .Some(l) {
+        if is_https(l) { logo = json_text(l) }
+    }
+    let size: str = match stream.behavior_hints.video_size { .Some(v) => "$v", .None => "null" }
+    "{\"id\":${json_text(stream_id)},\"name\":${json_text(safe_text(c, stream.stream_label()))},\"description\":$subtitle,\"providerLogo\":$logo,\"resolvingDebrid\":${json_flag(resolving)},\"fileSizeBytes\":$size,\"badges\":${json_list(badges)},\"metadata\":$metadata}"
+}
+
+/// Whether a row offers Play and Download. A media server row has no link until it is played.
+fn row_actions(stream: StreamItem, debrid: bool) -> (bool, bool) {
+    let playable = stream.playable_direct_url().is_some() || debrid || stream.server_target.is_some()
+        || stream.you_tube_id_to_resolve().is_some() || stream.should_open_externally()
+    let downloadable = (stream.p2p_info_hash().is_none() || debrid) && !stream.needs_server_preparation()
+    (playable, downloadable)
+}
+
+/// The id a screen knows a stream by: the same stream of the same search keeps its id.
+fn record_id(request_id: Option<str>, stream: StreamItem, epoch: u64) -> str {
+    let digest = plugin_digest_hex("SHA256", std.json.encode(stream)) catch { _ => "000000000000000000000000" }
+    let short: str = digest[0..24].clone()
+    let scope: str = request_id.clone() ?? "$epoch"
+    "s-$scope-$short"
+}
+
+fn record_of(shown: Shown, id: str, stream: StreamItem) -> nuvio.player_runtime.StreamRecord {
+    let kind = ""
+    let content_id = ""
+    if shown.authorized is .Some(pair) {
+        let (a, b) = pair
+        kind = a.clone()
+        content_id = b.clone()
+    } else if shown.meta is .Some(m) {
+        kind = m.type_.clone()
+        content_id = m.id.clone()
+    }
+    nuvio.player_runtime.StreamRecord { id: id.clone(), stream: stream.clone(),
+        meta: nuvio.player_runtime.copy_meta(shown.meta), video_id: shown.video_id.clone(), kind: move kind,
+        content_id: move content_id }
+}
+
+/// The stream's id; the first time in a listing it is also noted for `playback.start`.
+fn register(mut records: Vec<nuvio.player_runtime.StreamRecord>, mut ids: Vec<(StreamItem, str)>, mut seen: Set<str>,
+    shown: Shown, stream: StreamItem, epoch: u64) -> str {
+    let id = record_id(shown.request_id, stream, epoch)
+    if seen.insert(id.clone()) {
+        records.push(record_of(shown, id, stream))
+        ids.push((stream.clone(), id.clone()))
+    }
+    id
+}
+
+/// The "streams" payload, with the streams it lists registered for `playback.start`.
+fn listing(app: nuvio.App, shown: Shown) -> (str, Vec<nuvio.player_runtime.StreamRecord>, Vec<(StreamItem, str)>)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let epoch = app.bridge.epoch()
+    let profile_id = nuvio.watch.active_profile_id(app)
+    let debrid = app.tracking.debrid.snapshot(app.core.storage, profile_id)
+    let records: Vec<nuvio.player_runtime.StreamRecord> = []
+    let ids: Vec<(StreamItem, str)> = []
+    let seen: Set<str> = []
+    let found = try cleaner()
+    let groups: Vec<str> = []
+    let .Ok(c) = move found else {
+        return ("{\"requestId\":${json_opt(shown.request_id)},\"loading\":false,\"error\":\"Could not display stream results. Please try again.\",\"groups\":[]}", records, ids)
+    }
+    let state = shown.ui
+    // Auto-play picks from every result, while Data Saver lists only what its rules allow: the pick
+    // and its fallbacks are registered even when hidden.
+    if state.auto_play_stream is .Some(picked) { let _ = register(mut records, mut ids, mut seen, shown, picked, epoch) }
+    for i in 0..state.auto_play_candidates.len() { let _ = register(mut records, mut ids, mut seen, shown, state.auto_play_candidates[i], epoch) }
+
+    let saving = state.download_filter_mode == .DATA_SAVER
+    let rules: Option<nuvio.library.DownloadFilterConfig> = .None
+    let runtime: Option<i64> = .None
+    let classifier: Option<nuvio.library.QualityClassifier> = .None
+    if saving {
+        rules = .Some(nuvio.social.data_saver_stream_list_rules(app.core, profile_id))
+        runtime = nuvio.library.download_runtime_seconds(nuvio.player_runtime.copy_meta(shown.meta), shown.video_id.clone())
+        let built = try nuvio.library.QualityClassifier.new()
+        if move built is .Ok(q) { classifier = .Some(move q) }
+    }
+    for g in 0..state.groups.len() {
+        let rows: Vec<str> = []
+        for i in 0..state.groups[g].streams.len() {
+            let stream = state.groups[g].streams[i].clone()
+            if rules is .Some(config) {
+                if classifier is .Some(q) {
+                    if !q.allows(config, quality_stream_of(stream), runtime) { continue }
+                }
+            }
+            let id = register(mut records, mut ids, mut seen, shown, stream, epoch)
+            let resolving = nuvio.debrid.should_resolve_to_playable_stream(debrid, stream)
+            let (playable, downloadable) = row_actions(stream, resolving)
+            let description: str = stream.description.clone() ?? ""
+            rows.push("{\"id\":${json_text(id)},\"name\":${json_text(stream.stream_label())},\"description\":${json_text(description)},\"url\":null,\"source\":${json_text(stream.addon_name)},\"headers\":{},\"playable\":${json_flag(playable)},\"downloadable\":${json_flag(downloadable)},\"presentation\":${presentation_json(c, id, stream, resolving)}}")
+        }
+        groups.push("{\"id\":${json_text(state.groups[g].addon_id)},\"name\":${json_text(state.groups[g].addon_name)},\"loading\":${json_flag(state.groups[g].is_loading)},\"error\":${json_opt(state.groups[g].error)},\"streams\":${json_list(rows)}}")
+    }
+    let request: str = shown.request_id.clone() ?? "idle-$epoch"
+    ("{\"requestId\":${json_text(request)},\"loading\":${json_flag(state.is_any_loading)},\"error\":null,\"groups\":${json_list(groups)}}",
+        move records, move ids)
+}
+
+fn badge_rules_json(rules: StreamBadgeRules) -> str {
+    let imports: Vec<str> = []
+    for import in rules.imports {
+        let filters: Vec<str> = []
+        for f in import.filters {
+            filters.push("{\"id\":${json_text(f.id)},\"groupId\":${json_text(f.group_id)},\"name\":${json_text(f.name)},\"pattern\":${json_text(f.pattern)},\"imageURL\":${json_text(f.image_url)},\"isEnabled\":${json_flag(f.is_enabled)},\"tagColor\":${json_text(f.tag_color)},\"tagStyle\":${json_text(f.tag_style)},\"textColor\":${json_text(f.text_color)},\"borderColor\":${json_text(f.border_color)}}")
+        }
+        let groups: Vec<str> = []
+        for g in import.groups {
+            groups.push("{\"id\":${json_text(g.id)},\"name\":${json_text(g.name)},\"color\":${json_text(g.color)},\"isExpanded\":${json_flag(g.is_expanded)}}")
+        }
+        imports.push("{\"sourceUrl\":${json_text(import.source_url)},\"filters\":${json_list(filters)},\"groups\":${json_list(groups)},\"isActive\":${json_flag(import.is_active)}}")
+    }
+    "{\"imports\":${json_list(imports)}}"
+}
+
+/// StreamSelectionBridge.snapshot() with the id of the auto-play pick.
+pub fn selection_json(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let shown = app.streams.shown()
+    let badges = load_badge_settings(app.core, nuvio.watch.active_profile_id(app))
+    let picked = "null"
+    if shown.ui.auto_play_stream is .Some(stream) {
+        if app.streams.listed_id(stream) is .Some(id) { picked = json_text(id) }
+    }
+    let mode: str = if shown.ui.download_filter_mode == .DATA_SAVER { "data_saver" } else { "best_quality" }
+    let placement: str = if badges.badge_placement == .TOP { "top" } else { "bottom" }
+    let background: str = if badges.background_mode == .Cinematic { "cinematic" } else { "normal" }
+    "{\"selectedAddonId\":${json_opt(shown.ui.selected_filter)},\"downloadFilterMode\":\"$mode\",\"autoPlay\":{\"overlayVisible\":${json_flag(shown.ui.show_direct_auto_play_overlay)}},\"badges\":{\"showFileSize\":${json_flag(badges.show_file_size_badges)},\"showAddonLogo\":${json_flag(badges.show_addon_logo)},\"showInPlayer\":${json_flag(badges.show_in_player)},\"playerBadgeSource\":${json_text(badges.player_badge_source)},\"placement\":\"$placement\",\"backgroundMode\":\"$background\",\"rules\":${badge_rules_json(badges.rules.normalized())}},\"autoPlayStreamId\":$picked}"
+}
+
+// ---- publishing ----------------------------------------------------------------------------------
+
+/// Sends the screens the list as it is now, unless a newer one already went out. Answers the payload.
+pub fn publish_streams(app: nuvio.App) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let shown = app.streams.shown()
+    let (payload, records, ids) = listing(app, shown)
+    let first = app.streams.accept_listing(app, shown.version, move records, move ids, payload)
+    if first { app.bridge.emit(SELECTION_TOPIC, selection_json(app)) }
+    payload
+}
+
+/// The publisher thread: auto-play timers, the "streams" topic after every change, and forgetting the
+/// search when the profile or sign-in changes.
+pub fn publish(app: nuvio.App) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let sent: u64 = 0
+    let epoch = app.bridge.epoch()
+    loop {
+        if app.bridge.shutdown_requested() { break }
+        if app.bridge.epoch() != epoch {
+            epoch = app.bridge.epoch()
+            app.streams.clear()
+            app.player.replace_listed([])
+        }
+        nuvio.streams.tick(app, nuvio.core.now_millis())
+        let version = app.streams.version()
+        if version != sent {
+            sent = version
+            if app.streams.has_request() { let _ = publish_streams(app) }
+        }
+        try { std.tasks.sleep(std.time.millis(IDLE_STEP_MS))? } catch { std.tasks.Cancelled { .. } => break }
+    }
+}
+
+// ---- methods -------------------------------------------------------------------------------------
+
+/// A JSON string parameter.
+fn string_param(call: nuvio.bridge.Call, key: str) -> str fails { nuvio.bridge.BridgeError } {
+    let .Some(value) = call.params.get_view(key) else { fail nuvio.bridge.BridgeError.invalid("$key is required") }
+    match value {
+        .Str { value } => value.clone(),
+        _ => { fail nuvio.bridge.BridgeError.invalid("$key must be a string") },
+    }
+}
+
+fn flag_param(call: nuvio.bridge.Call, key: str) -> bool fails { nuvio.bridge.BridgeError } {
+    if call.params.get_view(key) is .Some(value) {
+        match value {
+            .Bool { value } => { return value },
+            .Str { value } => {
+                if std.text.eq_ignore_ascii_case(value, "true") { return true }
+                if std.text.eq_ignore_ascii_case(value, "false") { return false }
+            },
+            _ => {},
+        }
+    }
+    fail nuvio.bridge.BridgeError.invalid("$key must be a boolean")
+}
+
+fn unsupported_value() -> nuvio.bridge.BridgeError { nuvio.bridge.BridgeError.invalid("Unsupported value.") }
+
+fn load(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock, http.Client } fails { nuvio.bridge.BridgeError } {
+    let kind = call.str_param("type")?
+    let video_id = call.str_param("videoId")?
+    let parent = call.opt_str("parentMetaId")
+    let meta: Option<nuvio.content.MetaDetails> = .None
+    if parent is .Some(id) {
+        meta = app.content.details.peek(kind, id)
+        if meta.is_none() { meta = app.content.details.fetch(app, kind, id, true) }
+    }
+    let season: Option<i32> = .None
+    let episode: Option<i32> = .None
+    if meta is .Some(m) {
+        for i in 0..m.videos.len() {
+            if m.videos[i].id == video_id {
+                season = m.videos[i].season
+                episode = m.videos[i].episode
+                break
+            }
+        }
+    }
+    if call.opt_i64("season") is .Some(n) { season = .Some(n.to_i32()) }
+    if call.opt_i64("episode") is .Some(n) { episode = .Some(n.to_i32()) }
+    start_search(app, LoadRequest { request_id: call.id.clone(), kind: kind.clone(), video_id: video_id.clone(),
+        parent_meta_id: parent.clone(), season, episode, manual_selection: call.opt_bool("manualSelection") ?? false,
+        meta: move meta })
+    publish_streams(app)
+}
+
+pub fn handle(app: nuvio.App, call: nuvio.bridge.Call) -> str
+    needs { std.sys.Fs, std.sys.Clock, http.Client } fails { nuvio.bridge.BridgeError } {
+    if call.method == "streams.load" { return load(app, call)? }
+    let profile_id = nuvio.watch.active_profile_id(app)
+    match call.method {
+        "streams.snapshot" => {},
+        "streams.badges.setFileSizeEnabled" => change_badge_setting(app.core, profile_id,
+            .ShowFileSizeBadges { enabled: flag_param(call, "enabled")? }),
+        "streams.badges.setInPlayer" => change_badge_setting(app.core, profile_id,
+            .ShowInPlayer { enabled: flag_param(call, "enabled")? }),
+        "streams.badges.setPlayerSource" => {
+            let source = string_param(call, "url")?
+            if !source.is_empty() {
+                let known = false
+                for import in load_badge_settings(app.core, profile_id).rules.imports {
+                    if import.source_url == source { known = true }
+                }
+                if !known { fail nuvio.bridge.BridgeError.invalid("Select an imported badge set.") }
+            }
+            change_badge_setting(app.core, profile_id, .PlayerBadgeSource { source: source.clone() })
+        },
+        "streams.badges.setAddonLogoEnabled" => change_badge_setting(app.core, profile_id,
+            .ShowAddonLogo { enabled: flag_param(call, "enabled")? }),
+        "streams.badges.setPlacement" => {
+            let text = string_param(call, "placement")?
+            let placement: StreamBadgePlacement = if std.text.eq_ignore_ascii_case(text, "TOP") {
+                .TOP
+            } else if std.text.eq_ignore_ascii_case(text, "BOTTOM") {
+                .BOTTOM
+            } else {
+                fail unsupported_value()
+            }
+            change_badge_setting(app.core, profile_id, .Placement { placement })
+        },
+        "streams.badges.setBackgroundMode" => {
+            let text = string_param(call, "mode")?
+            let mode: StreamBackgroundMode = if std.text.eq_ignore_ascii_case(text, "Normal") {
+                .Normal
+            } else if std.text.eq_ignore_ascii_case(text, "Cinematic") {
+                .Cinematic
+            } else {
+                fail unsupported_value()
+            }
+            change_badge_setting(app.core, profile_id, .Background { mode })
+        },
+        "streams.badges.rules.importFromUrl" => {
+            let url = string_param(call, "url")?
+            if import_badge_rules_from_url(app.core, profile_id, url) is .Err(message) {
+                fail nuvio.bridge.BridgeError.invalid(message)
+            }
+        },
+        "streams.badges.rules.setActive" => set_active_badge_source(app.core, profile_id, string_param(call, "url")?),
+        "streams.badges.rules.remove" => delete_badge_source(app.core, profile_id, string_param(call, "url")?),
+        "streams.filter.set" => {
+            let addon_id: Option<str> = .None
+            if call.get("addonId").is_some() { addon_id = .Some(string_param(call, "addonId")?) }
+            if !app.streams.select_filter(addon_id) {
+                fail nuvio.bridge.BridgeError.of("NOT_FOUND", "The selected stream provider is no longer available.")
+            }
+        },
+        "streams.downloadFilter.set" => {
+            let text = string_param(call, "mode")?
+            let mode: nuvio.library.DownloadStreamFilterMode = if std.text.eq_ignore_ascii_case(text, "BEST_QUALITY") {
+                .BEST_QUALITY
+            } else if std.text.eq_ignore_ascii_case(text, "DATA_SAVER") {
+                .DATA_SAVER
+            } else {
+                fail unsupported_value()
+            }
+            app.streams.set_download_filter_mode(mode)
+        },
+        "streams.autoplay.consume" => app.streams.consume_auto_play(),
+        "streams.autoplay.skip" => {
+            let id = string_param(call, "streamId")?
+            let .Some(record) = app.player.stream(id)
+                else { fail nuvio.bridge.BridgeError.of("NOT_FOUND", "The selected stream is no longer available.") }
+            // A saved link that cannot start is forgotten, so the next play searches as usual.
+            if app.streams.skip_auto_play(record.stream) is .Some(key) { remove_stream_link(app.core, profile_id, key) }
+        },
+        _ => { fail nuvio.bridge.BridgeError.failed("Unknown method: ${call.method}") },
+    }
+    // Sent before the reply, with the chosen auto-play stream.
+    let reply = selection_json(app)
+    app.bridge.emit(SELECTION_TOPIC, reply)
+    reply
+}

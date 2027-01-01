@@ -60,7 +60,7 @@ pub fn DirectDebridStreamPreparer.prepare(
     player_settings: nuvio.player_settings.PlayerSettingsUiState,
     installed_addon_names: [str],
     on_prepared: (nuvio.streams.StreamItem, nuvio.streams.StreamItem) -> (),
-) needs { http.Client, std.sys.Clock, std.sys.Stdio } {
+) needs { http.Client, std.sys.Clock } {
     let limit = settings.instant_playback_preparation_limit
     if !settings.can_resolve_playable_links() || limit <= 0 { return }
     let resolvable: Vec<nuvio.streams.StreamItem> = []
@@ -77,7 +77,7 @@ pub fn DirectDebridStreamPreparer.prepare(
         let now = nuvio.core.now_millis()
         let allowed = p.budget.with { mut b => b.consume(now) }
         if !allowed {
-            nuvio.core.log_line("DirectDebridPreparer", "Skipping instant playback preparation; local debrid budget reached")
+            // The budget is spent: the remaining links are fetched when they are played.
             return
         }
         if resolver.resolve_to_playable_stream(settings, stream, season, episode, false) is .Success(prepared) {

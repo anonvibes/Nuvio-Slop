@@ -15,6 +15,7 @@ pub struct App {
     pub home: nuvio.home.Service
     pub account: nuvio.account.Service
     pub player: nuvio.player_runtime.Runtime
+    pub streams: nuvio.streams.Service
 }
 
 pub fn App.new(move core: nuvio.core.Core) -> App {
@@ -22,7 +23,8 @@ pub fn App.new(move core: nuvio.core.Core) -> App {
         watch: nuvio.watch.Service.new(), library: nuvio.library.Service.new(), content: nuvio.content.Service.new(),
         tracking: nuvio.tracking.Service.new(), metadata: nuvio.metadata.Service.new(),
         home: nuvio.home.Service.new(), account: nuvio.account.Service.new(),
-        player: nuvio.player_runtime.Runtime.new() }
+        player: nuvio.player_runtime.Runtime.new(),
+        streams: nuvio.streams.Service.new() }
 }
 
 /// What must be in place before the server accepts calls: the saved sign-in and profiles. No network.
@@ -34,7 +36,8 @@ pub fn App.initialize(app: App) needs { std.sys.Fs, std.sys.Clock } {
 }
 
 pub fn App.close(move app: App) needs { std.sys.Fs } {
-    let App { core, bridge, player_settings, watch, library, content, tracking, metadata, home, account, player } = move app
+    let App { core, bridge, player_settings, watch, library, content, tracking, metadata, home, account, player, streams } = move app
+    nuvio.streams.Service.close(move streams)
     nuvio.player_runtime.Runtime.close(move player)
     nuvio.home.Service.close(move home)
     nuvio.metadata.Service.close(move metadata)

@@ -1,0 +1,7 @@
+namespace nuvio.streams
+
+/// Runs one provider for a title. The JavaScript runtime is not built in yet.
+pub fn run_plugin_scraper(app: nuvio.App, profile_id: i32, scraper: PluginScraper, video_id: str, kind: str,
+    season: Option<i32>, episode: Option<i32>) -> Result<Vec<PluginRuntimeResult>, str> {
+    .Err("Plugin providers cannot run yet.")
+}

@@ -270,6 +270,31 @@ pub fn Runtime.register_stream(r: Runtime, stream: nuvio.streams.StreamItem,
     id
 }
 
+/// Replaces every stream the search screen listed before (their ids start with "s-"); ids the player
+/// panels registered stay.
+pub fn Runtime.replace_listed(r: Runtime, move records: Vec<StreamRecord>) {
+    let carried: Vec<Vec<StreamRecord>> = []
+    carried.push(move records)
+    r.shared.with { mut s =>
+        let i: u64 = 0
+        while i < s.streams.len() {
+            if s.streams[i].id.starts_with("s-") {
+                let _ = try s.streams.remove(i)
+            } else {
+                i += 1
+            }
+        }
+        let next: Option<Vec<StreamRecord>> = try carried.pop()
+        if move next is .Some(found) {
+            let list = move found
+            while !list.is_empty() {
+                let first: Option<StreamRecord> = try list.remove(0u64)
+                if move first is .Some(record) { s.streams.push(move record) }
+            }
+        }
+    }
+}
+
 pub fn copy_meta(meta: Option<nuvio.content.MetaDetails>) -> Option<nuvio.content.MetaDetails> {
     let .Some(found) = meta else { return .None }
     let copied: Option<nuvio.content.MetaDetails> =

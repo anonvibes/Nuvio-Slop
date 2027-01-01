@@ -7,6 +7,8 @@ namespace nuvio.bridge
 // turn, others run the slow lookups and snapshots beside it.
 
 const BESIDE_WORKERS: u64 = 4
+/// Stream sources asked at once.
+const STREAM_WORKERS: u64 = 8
 /// Downloads running at once; further ones wait their turn.
 const DOWNLOAD_WORKERS: u64 = 3
 /// How often the sign-in is checked for renewal.
@@ -554,6 +556,10 @@ pub fn serve(app: nuvio.App, token: str, move listener: std.os.Fd)
         }
         workers.push_linear(fork { nuvio.player_runtime.drive(app) })
         workers.push_linear(fork { nuvio.player_runtime.work(app) })
+        for i in 0..STREAM_WORKERS {
+            workers.push_linear(fork { nuvio.streams.fetch(app) })
+        }
+        workers.push_linear(fork { nuvio.streams.publish(app) })
         outcome = try {
             event_loop(app, q, token, listener, mut poll)?
             .None

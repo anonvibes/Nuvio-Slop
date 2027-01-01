@@ -1,13 +1,13 @@
 namespace nuvio.streams
 
 // The rules of streams_repository.rs that need no running search: which sources answer, how their
-// results are shown, and the screen state. The search itself (sessions, timeouts, debrid, auto play,
-// server sources) is not ported.
+// results are shown, and the screen state. The search itself is in stream_search.blood.
 
 pub struct InstalledStreamAddonTarget {
     pub addon_name: str,
     pub addon_id: str,
     pub manifest_url: str,
+    pub logo: Option<str> = .None,
 }
 
 pub struct PluginProviderGroup {
@@ -24,7 +24,10 @@ pub fn stream_addon_targets(installed: [nuvio.content.ManagedAddon], kind: str, 
             if !manifest.supports_resource("stream", kind, video_id) { continue }
             let title = installed[i].display_title()
             let name: str = if nuvio.content.is_blank(title) { manifest.name.clone() } else { title.clone() }
+            let logo: Option<str> = .None
+            if manifest.logo_url is .Some(found) { logo = .Some(found.clone()) }
             out.push(InstalledStreamAddonTarget {
+                logo,
                 addon_name: name,
                 addon_id: stream_addon_instance_id(installed[i], manifest.id),
                 manifest_url: installed[i].manifest_url.clone(),

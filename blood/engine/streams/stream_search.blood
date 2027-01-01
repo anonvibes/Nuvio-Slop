@@ -1,0 +1,889 @@
+namespace nuvio.streams
+
+// The running stream search (streams_repository.rs). Rust runs each source as its own task; here
+// `streams.load` queues one job per source, fetch threads (`fetch`) take them and a publisher thread
+// (`publish`) runs the auto-play timers and sends the screens every change. A newer search raises the
+// generation: jobs and answers of an older one are dropped.
+
+/// How long auto-play waits for slower add-ons once another has returned a playable stream.
+pub const AUTO_PLAY_STRAGGLER_GRACE_MS: i64 = 10000
+const AUTO_PLAY_FALLBACK_MS: i64 = 60000
+const IDLE_STEP_MS: i64 = 25
+
+pub const STREAMS_TOPIC: str = "streams"
+pub const SELECTION_TOPIC: str = "streamSelection"
+
+/// One source of the current search, waiting for a fetch thread.
+enum SourceJob {
+    Addon { target: InstalledStreamAddonTarget },
+    Server { source: nuvio.servers.ServerStreamSource },
+    Plugin { addon_id: str, addon_name: str, scraper: PluginScraper },
+}
+
+/// What auto-play needs to decide for one search.
+struct AutoPlay {
+    player: nuvio.player_settings.PlayerSettingsUiState,
+    debrid: nuvio.debrid.DebridSettings,
+    data_saver_targets: Option<nuvio.social.DataSaverPlaybackConfig> = .None,
+    max_resolution: nuvio.library.StreamResolutionTier = .FHD_1080,
+    installed_names: Vec<str> = [],
+    installed_ids: Vec<str> = [],
+    binge_group: Option<str> = .None,
+    filename: Option<str> = .None,
+    info_hash: Option<str> = .None,
+    content_title: Option<str> = .None,
+    season: Option<i32> = .None,
+    episode: Option<i32> = .None,
+    runtime_seconds: Option<i64> = .None,
+    direct_flow: bool = false,
+    triggered: bool = false,
+    timeout_elapsed: bool = false,
+    bounded_at: Option<i64> = .None,
+    fallback_at: Option<i64> = .None,
+    straggler_at: Option<i64> = .None,
+    straggler_started: bool = false,
+}
+
+struct ProviderCount {
+    addon_id: str,
+    remaining: u64,
+    first_error: Option<str> = .None,
+}
+
+/// The current search.
+struct Run {
+    kind: str,
+    video_id: str,
+    profile_id: i32,
+    auto: AutoPlay,
+    rules: StreamBadgeRules,
+    installed_order: Vec<str> = [],
+    preferred: Vec<str> = [],
+    providers: Vec<ProviderCount> = [],
+    /// Sources that have not answered yet.
+    remaining: u64 = 0u64,
+}
+
+struct Search {
+    generation: u64 = 0u64,
+    ui: StreamsUiState = StreamsUiState {},
+    /// The `streams.load` call the screens are showing.
+    request_id: Option<str> = .None,
+    meta: Option<nuvio.content.MetaDetails> = .None,
+    video_id: Option<str> = .None,
+    /// (type, id) the kids check approved for these streams.
+    authorized: Option<(str, str)> = .None,
+    /// The saved link offered to the current search, and the key it is saved under.
+    reused: Option<(StreamItem, str)> = .None,
+    jobs: Vec<SourceJob> = [],
+    /// None or one.
+    runs: Vec<Run> = [],
+    /// Grows with every change the screens have to see.
+    version: u64 = 0u64,
+}
+
+/// The ids of the streams last listed, and what was last sent.
+struct Listed {
+    version: u64 = 0u64,
+    ids: Vec<(StreamItem, str)> = [],
+}
+
+pub struct Service {
+    priv search: std.sync.Mutex<Search>,
+    priv listed: std.sync.Mutex<Listed>,
+    pub servers: nuvio.servers.ServerStreams,
+    pub preparer: nuvio.debrid.DirectDebridStreamPreparer,
+}
+
+pub fn Service.new() -> Service {
+    Service { search: std.sync.Mutex.new(Search {}), listed: std.sync.Mutex.new(Listed {}),
+        servers: nuvio.servers.ServerStreams.new(), preparer: nuvio.debrid.DirectDebridStreamPreparer.new() }
+}
+
+pub fn Service.close(move s: Service) {
+    let Service { search, listed, servers, preparer } = move s
+    let _ = std.sync.Mutex.into_inner(move search)
+    let _ = std.sync.Mutex.into_inner(move listed)
+    nuvio.servers.ServerStreams.close(move servers)
+    nuvio.debrid.DirectDebridStreamPreparer.close(move preparer)
+}
+
+fn set_of_texts(values: [str]) -> Set<str> {
+    let out: Set<str> = []
+    for i in 0..values.len() { let _ = out.insert(values[i].clone()) }
+    out
+}
+
+// ---- pure rules --------------------------------------------------------------------------------
+
+/// Applies the change to the group of `addon_id`, then reorders the list and updates its loading state.
+fn with_group_updated(mut ui: StreamsUiState, installed_order: [str], preferred: [str]) {
+    let updated = order_addon_streams(ui.groups, installed_order, set_of_texts(preferred))
+    let loading = false
+    for i in 0..updated.len() {
+        if updated[i].is_loading { loading = true }
+    }
+    ui.empty_state_reason = to_empty_state_reason(updated, loading)
+    ui.groups = move updated
+    ui.is_any_loading = loading
+}
+
+fn all_streams(ui: StreamsUiState) -> Vec<StreamItem> {
+    let out: Vec<StreamItem> = []
+    for g in 0..ui.groups.len() {
+        for i in 0..ui.groups[g].streams.len() { out.push(ui.groups[g].streams[i].clone()) }
+    }
+    out
+}
+
+fn evaluate(ui: StreamsUiState, auto: AutoPlay, binge_group_only: bool) -> StreamAutoPlayEvaluation {
+    let streams = all_streams(ui)
+    evaluate_auto_play_stream(streams, StreamAutoPlayRequest {
+        mode: auto.player.stream_auto_play_mode,
+        regex_pattern: auto.player.stream_auto_play_regex.clone(),
+        source: auto.player.stream_auto_play_source,
+        installed_addon_names: set_of_texts(auto.installed_names),
+        selected_addons: set_of_texts(auto.player.stream_auto_play_selected_addons),
+        selected_plugins: set_of_texts(auto.player.stream_auto_play_selected_plugins),
+        preferred_binge_group: auto.binge_group.clone(),
+        prefer_binge_group_in_selection: auto.binge_group.is_some(),
+        binge_group_only,
+        debrid_enabled: auto.debrid.can_resolve_playable_links(),
+        active_resolver_provider_id: auto.debrid.active_resolver_provider_id(),
+        content_title: auto.content_title.clone(),
+        prefer_matching_release_titles: auto.debrid.stream_preferences.prefer_matching_release_titles,
+        data_saver_targets: auto.data_saver_targets.clone(),
+        runtime_seconds: auto.runtime_seconds,
+        data_saver_max_resolution: auto.max_resolution,
+    })
+}
+
+fn settle(mut ui: StreamsUiState, mut auto: AutoPlay, move evaluation: StreamAutoPlayEvaluation) {
+    if auto.triggered { return }
+    auto.triggered = true
+    if evaluation.stream is .Some(stream) {
+        ui.auto_play_stream = .Some(stream.clone())
+        ui.auto_play_candidates = copy_streams(evaluation.ready_streams)
+    } else {
+        ui.auto_play_stream = .None
+        ui.auto_play_candidates = []
+        ui.is_direct_auto_play_flow = false
+        ui.show_direct_auto_play_overlay = false
+    }
+}
+
+fn settle_remembered(mut ui: StreamsUiState, mut auto: AutoPlay, stream: StreamItem) {
+    // Retries after the remembered release follow the normal auto-play rules.
+    let ready: Vec<StreamItem> = [stream.clone()]
+    let normal = evaluate(ui, auto, false)
+    for i in 0..normal.ready_streams.len() {
+        if normal.ready_streams[i] != stream { ready.push(normal.ready_streams[i].clone()) }
+    }
+    settle(mut ui, mut auto, StreamAutoPlayEvaluation { stream: .Some(stream.clone()), ready_streams: move ready })
+}
+
+/// The stream of the remembered release: by file name of the next episode first, then by info hash.
+fn remembered_stream(ui: StreamsUiState, auto: AutoPlay, group: str) -> Option<StreamItem> {
+    let all = all_streams(ui)
+    if auto.filename is .Some(filename) {
+        let next = next_filename(filename, auto.season, auto.episode ?? 0)
+        for i in 0..all.len() {
+            let binge: str = all[i].behavior_hints.binge_group.clone() ?? ""
+            if all[i].behavior_hints.binge_group.is_some() && binge == group
+                && filename_matches(all[i].behavior_hints.filename, .Some(next.clone()))
+            {
+                return .Some(all[i].clone())
+            }
+        }
+    }
+    if auto.info_hash is .Some(hash) {
+        for i in 0..all.len() {
+            let binge: str = all[i].behavior_hints.binge_group.clone() ?? ""
+            let mine: str = all[i].info_hash.clone() ?? ""
+            if all[i].behavior_hints.binge_group.is_some() && binge == group && all[i].info_hash.is_some()
+                && std.text.eq_ignore_ascii_case(mine, hash)
+            {
+                return .Some(all[i].clone())
+            }
+        }
+    }
+    .None
+}
+
+fn after_streams_changed(mut ui: StreamsUiState, mut auto: AutoPlay, now: i64) {
+    if !auto.direct_flow || auto.triggered { return }
+    if auto.binge_group is .Some(group) && !auto.timeout_elapsed {
+        if remembered_stream(ui, auto, group) is .Some(stream) {
+            settle_remembered(mut ui, mut auto, stream)
+            return
+        }
+    }
+    let early: Option<StreamAutoPlayEvaluation> = .None
+    if auto.timeout_elapsed {
+        early = .Some(evaluate(ui, auto, false))
+    } else if auto.binge_group.is_some() {
+        early = .Some(evaluate(ui, auto, true))
+    }
+    if move early is .Some(found) && found.stream.is_some() {
+        settle(mut ui, mut auto, move found)
+        return
+    }
+    if are_auto_play_sources_loaded(ui.groups, auto.player.stream_auto_play_source, set_of_texts(auto.installed_ids)) {
+        let found = evaluate(ui, auto, false)
+        settle(mut ui, mut auto, move found)
+        return
+    }
+    // An add-on that hangs must not hold auto-play when another already returned a stream.
+    if !auto.straggler_started {
+        for i in 0..ui.groups.len() {
+            if !ui.groups[i].is_loading && !ui.groups[i].streams.is_empty() {
+                auto.straggler_started = true
+                auto.straggler_at = .Some(now + AUTO_PLAY_STRAGGLER_GRACE_MS)
+            }
+        }
+    }
+}
+
+fn run_timers(mut ui: StreamsUiState, mut auto: AutoPlay, now: i64) -> bool {
+    let fired = false
+    if auto.bounded_at is .Some(at) && now >= at {
+        auto.bounded_at = .None
+        auto.timeout_elapsed = true
+        fired = true
+        if !auto.triggered && !all_streams(ui).is_empty() {
+            let found = evaluate(ui, auto, false)
+            if found.stream.is_some() || !found.has_pending_debrid_candidate { settle(mut ui, mut auto, move found) }
+        }
+    }
+    if auto.fallback_at is .Some(at) && now >= at {
+        auto.fallback_at = .None
+        fired = true
+        if !auto.triggered {
+            let found = evaluate(ui, auto, false)
+            settle(mut ui, mut auto, move found)
+        }
+    }
+    if auto.straggler_at is .Some(at) && now >= at {
+        auto.straggler_at = .None
+        let loading = false
+        for i in 0..ui.groups.len() {
+            if ui.groups[i].is_loading { loading = true }
+        }
+        if !auto.triggered && loading {
+            let found = evaluate(ui, auto, false)
+            if found.stream.is_some() {
+                fired = true
+                settle(mut ui, mut auto, move found)
+            }
+        }
+    }
+    fired
+}
+
+/// Badges and debrid details, as a group is shown.
+pub fn present_stream_group(
+    group: AddonStreamGroup,
+    rules: StreamBadgeRules,
+    debrid: nuvio.debrid.DebridSettings,
+    content_title: Option<str>,
+) -> AddonStreamGroup {
+    let one: Vec<AddonStreamGroup> = [group.clone()]
+    let badged = apply_stream_badges(one, rules)
+    let shown = nuvio.debrid.present_debrid_streams(badged, debrid, content_title)
+    if shown.is_empty() { return badged[0].clone() }
+    shown[0].clone()
+}
+
+// ---- starting a search -------------------------------------------------------------------------
+
+fn fresh_state(core: nuvio.core.Core, profile_id: i32) -> StreamsUiState needs { std.sys.Fs } {
+    let state = StreamsUiState {}
+    if nuvio.social.load_data_saver_playback(core, profile_id).enabled { state.download_filter_mode = .DATA_SAVER }
+    state
+}
+
+/// The plugin list of the active profile (`plugins.initialize`).
+fn plugin_state_of(core: nuvio.core.Core, profile_id: i32) -> PluginsUiState needs { std.sys.Fs, std.sys.Clock } {
+    load_plugins_state(core, profile_id)
+}
+
+/// What one `streams.load` asks for.
+pub struct LoadRequest {
+    pub request_id: str,
+    pub kind: str,
+    pub video_id: str,
+    pub parent_meta_id: Option<str> = .None,
+    pub season: Option<i32> = .None,
+    pub episode: Option<i32> = .None,
+    pub manual_selection: bool = false,
+    pub meta: Option<nuvio.content.MetaDetails> = .None,
+}
+
+fn copied_pair(value: Option<(str, str)>) -> Option<(str, str)> {
+    let .Some(pair) = value else { return .None }
+    let (a, b) = pair
+    .Some((a.clone(), b.clone()))
+}
+
+/// Replaces the search on screen. The sources are queued for the fetch threads.
+pub fn start_search(app: nuvio.App, move request: LoadRequest) needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    let profile_id = nuvio.watch.active_profile_id(app)
+    let kind: str = request.kind.clone()
+    let video_id: str = request.video_id.clone()
+    let season = request.season
+    let episode = request.episode
+    let title: Option<str> = .None
+    if request.meta is .Some(m) { title = .Some(m.name.clone()) }
+    let token = stream_request_token(kind, video_id, season, episode, request.manual_selection)
+    let player = nuvio.player_runtime.player_settings_of(app, profile_id)
+    let debrid = app.tracking.debrid.snapshot(app.core.storage, profile_id)
+    let rules = load_badge_settings(app.core, profile_id).rules.clone()
+    let mode = player.stream_auto_play_mode
+    let auto_enabled = !request.manual_selection && mode != .MANUAL
+        && !(mode == .REGEX_MATCH && !is_regex_selection_configured(player.stream_auto_play_regex))
+
+    // The persisted binge group, when both settings are enabled.
+    let binge: Option<str> = .None
+    let filename: Option<str> = .None
+    let info_hash: Option<str> = .None
+    if request.parent_meta_id is .Some(parent)
+        && player.stream_auto_play_prefer_binge_group && player.stream_auto_play_reuse_binge_group
+    {
+        binge = binge_group(app.core, profile_id, parent)
+        if binge.is_some() {
+            filename = binge_group_filename(app.core, profile_id, parent)
+            info_hash = binge_group_info_hash(app.core, profile_id, parent)
+        }
+    }
+    let binge_direct = !request.manual_selection && binge.is_some() && mode == .MANUAL
+    let direct_flow = auto_enabled || binge_direct
+
+    let authorized: Option<(str, str)> = .None
+    if request.parent_meta_id is .Some(parent) { authorized = .Some((kind.clone(), parent.clone())) }
+
+    let base = fresh_state(app.core, profile_id)
+    base.request_token = .Some(token.clone())
+    let jobs: Vec<SourceJob> = []
+    let runs: Vec<Run> = []
+    let reused: Option<(StreamItem, str)> = .None
+
+    let embedded = app.content.details.find_embedded_streams(video_id)
+    if !embedded.is_empty() {
+        app.bridge.log("StreamsRepo", "Using ${embedded.len()} embedded streams for type=$kind id=$video_id")
+        let group = AddonStreamGroup { addon_name: embedded[0].addon_name.clone(), addon_id: "embedded",
+            streams: order_by_title(embedded, title, debrid.stream_preferences.prefer_matching_release_titles) }
+        let one: Vec<AddonStreamGroup> = [move group]
+        base.groups = apply_stream_badges(one, rules)
+    } else {
+        let native = nuvio.servers.is_server_video(video_id)
+        let sources = nuvio.servers.server_stream_sources(app.core, profile_id, kind, video_id, season, episode,
+            known_parent(app, kind, video_id))
+        let preferred: Vec<str> = []
+        for i in 0..sources.len() {
+            if sources[i].preferred { preferred.push(sources[i].addon_id.clone()) }
+        }
+        let installed: Vec<nuvio.content.ManagedAddon> = []
+        let groups_of_plugins: Vec<PluginProviderGroup> = []
+        if !native {
+            app.content.addons.initialize(app.core)
+            installed = nuvio.content.enabled_addons(app.content.addons.ui_state().addons)
+            let plugins = plugin_state_of(app.core, profile_id)
+            let scrapers = enabled_scrapers_for_type(plugins, kind)
+            groups_of_plugins = to_plugin_provider_groups(scrapers, plugins.repositories, plugins.group_streams_by_repository)
+        }
+        let targets = stream_addon_targets(installed, kind, video_id)
+        if installed.is_empty() && groups_of_plugins.is_empty() && sources.is_empty() {
+            base.empty_state_reason = .Some(.NoAddonsInstalled)
+        } else if targets.is_empty() && groups_of_plugins.is_empty() && sources.is_empty() {
+            base.empty_state_reason = .Some(.NoCompatibleAddons)
+        } else {
+            let order: Vec<str> = []
+            let ids: Vec<str> = []
+            let groups: Vec<AddonStreamGroup> = []
+            for i in 0..targets.len() {
+                order.push(targets[i].addon_name.clone())
+                ids.push(targets[i].addon_id.clone())
+                groups.push(AddonStreamGroup { addon_name: targets[i].addon_name.clone(),
+                    addon_id: targets[i].addon_id.clone(), streams: [], is_loading: true })
+            }
+            for i in 0..groups_of_plugins.len() {
+                groups.push(AddonStreamGroup { addon_name: groups_of_plugins[i].addon_name.clone(),
+                    addon_id: groups_of_plugins[i].addon_id.clone(), streams: [], is_loading: true })
+            }
+            for i in 0..sources.len() {
+                groups.push(AddonStreamGroup { addon_name: sources[i].addon_name.clone(),
+                    addon_id: sources[i].addon_id.clone(), streams: [], is_loading: true })
+            }
+            base.groups = order_addon_streams(groups, order, set_of_texts(preferred))
+            base.is_any_loading = true
+            // A saved link plays at once; the search still runs so the list is there if it fails.
+            if !request.manual_selection && player.stream_reuse_last_link_enabled {
+                let key = stream_content_key(kind, video_id, request.parent_meta_id, season, episode)
+                let max_age = player.stream_reuse_last_link_cache_hours.to_i64() * 60 * 60 * 1000
+                if valid_stream_link(app.core, profile_id, key, max_age) is .Some(link) {
+                    if link.to_stream_item() is .Some(stream) { reused = .Some((stream.clone(), key.clone())) }
+                }
+            }
+            base.is_direct_auto_play_flow = direct_flow || reused.is_some()
+            base.show_direct_auto_play_overlay = direct_flow || reused.is_some()
+            if reused is .Some(pair) {
+                let (stream, _) = pair
+                base.auto_play_stream = .Some(stream.clone())
+                base.auto_play_candidates = [stream.clone()]
+            }
+
+            let now = nuvio.core.now_millis()
+            let bounded: Option<i64> = .None
+            let fallback: Option<i64> = .None
+            let elapsed = false
+            // Timeout: 0 = choose on each answer; 1-30 = wait that long first; unlimited = choose on
+            // each answer, and give up to the list after a minute.
+            if direct_flow {
+                let seconds = player.stream_auto_play_timeout_seconds
+                if seconds <= 0 || seconds == 2147483647 {
+                    elapsed = true
+                    if seconds == 2147483647 { fallback = .Some(now + AUTO_PLAY_FALLBACK_MS) }
+                } else {
+                    bounded = .Some(now + seconds.to_i64() * 1000)
+                }
+            }
+            let runtime_id: str = request.parent_meta_id.clone() ?? video_id.clone()
+            let runtime = nuvio.library.download_runtime_seconds(app.content.details.peek(kind, runtime_id),
+                .Some(video_id.clone()))
+            let targets_now: Option<nuvio.social.DataSaverPlaybackConfig> = .None
+            let saver = nuvio.social.load_data_saver_playback(app.core, profile_id)
+            if saver.enabled { targets_now = .Some(saver.clone()) }
+
+            let remaining = targets.len() + sources.len()
+            let counts: Vec<ProviderCount> = []
+            for i in 0..targets.len() { jobs.push(SourceJob.Addon { target: targets[i].clone() }) }
+            for i in 0..sources.len() { jobs.push(SourceJob.Server { source: sources[i].clone() }) }
+            for i in 0..groups_of_plugins.len() {
+                counts.push(ProviderCount { addon_id: groups_of_plugins[i].addon_id.clone(),
+                    remaining: groups_of_plugins[i].scrapers.len() })
+                for n in 0..groups_of_plugins[i].scrapers.len() {
+                    remaining += 1
+                    jobs.push(SourceJob.Plugin { addon_id: groups_of_plugins[i].addon_id.clone(),
+                        addon_name: groups_of_plugins[i].addon_name.clone(), scraper: groups_of_plugins[i].scrapers[n].clone() })
+                }
+            }
+            let auto = AutoPlay {
+                player: player.clone(),
+                debrid: debrid.clone(),
+                data_saver_targets: move targets_now,
+                max_resolution: nuvio.social.load_data_saver_filter(app.core, profile_id).max_resolution,
+                installed_names: order.clone(),
+                installed_ids: move ids,
+                binge_group: move binge,
+                filename: move filename,
+                info_hash: move info_hash,
+                content_title: title.clone(),
+                season,
+                episode,
+                runtime_seconds: runtime,
+                direct_flow,
+                triggered: reused.is_some(),
+                timeout_elapsed: elapsed,
+                bounded_at: bounded,
+                fallback_at: fallback,
+            }
+            after_streams_changed(mut base, mut auto, now)
+            runs.push(Run { kind: kind.clone(), video_id: video_id.clone(), profile_id, auto: move auto,
+                rules: rules.clone(), installed_order: move order, preferred: move preferred, providers: move counts,
+                remaining })
+            app.bridge.log("StreamsRepo", "Stream search started: type=$kind video=$video_id sources=${base.groups.len()}")
+        }
+    }
+
+    let LoadRequest { request_id, kind: _, video_id: wanted, parent_meta_id: _, season: _, episode: _,
+        manual_selection: _, meta } = move request
+    let carried: Vec<Search> = []
+    carried.push(Search { ui: move base, request_id: .Some(move request_id), meta: move meta, video_id: .Some(move wanted),
+        authorized: move authorized, reused: move reused, jobs: move jobs, runs: move runs })
+    app.streams.search.with { mut s =>
+        let next: Option<Search> = try carried.pop()
+        if move next is .Some(ready) {
+            let generation = s.generation + 1
+            let version = s.version + 1
+            let replacement = move ready
+            replacement.generation = generation
+            replacement.version = version
+            s = move replacement
+        }
+    }
+}
+
+/// What is already known about the parent of a video id (for searching media servers by name).
+fn known_parent(app: nuvio.App, kind: str, video_id: str) -> Option<nuvio.content.MetaDetails> {
+    app.content.details.peek(kind, nuvio.servers.parent_id_of(video_id))
+}
+
+// ---- the fetch threads -------------------------------------------------------------------------
+
+/// What one add-on answered.
+fn fetch_addon(target: InstalledStreamAddonTarget, kind: str, video_id: str) -> AddonStreamGroup needs { http.Client } {
+    let streams: Vec<StreamItem> = []
+    let error: Option<str> = .None
+    let url = nuvio.content.build_addon_resource_url(target.manifest_url, "stream", kind, video_id, .None)
+    let payload: Option<str> = try { .Some(nuvio.content.addon_get_text(url, true)?) } catch {
+        _ => .None
+    }
+    if payload is .Some(text) {
+        let parsed: Option<Vec<StreamItem>> = try parse_streams(text, target.addon_name, target.addon_id, target.logo)
+        if parsed is .Some(found) {
+            streams = copy_streams(found)
+        } else {
+            error = .Some("Could not load streams from this source. Please try again.")
+        }
+    } else {
+        error = .Some("Could not load streams from this source. Please try again.")
+    }
+    AddonStreamGroup { addon_name: target.addon_name.clone(), addon_id: target.addon_id.clone(),
+        streams: move streams, error: move error }
+}
+
+/// Which torrents of an add-on are cached with the debrid service.
+fn with_debrid_availability(app: nuvio.App, debrid: nuvio.debrid.DebridSettings, move group: AddonStreamGroup)
+    -> AddonStreamGroup needs { http.Client } {
+    if group.streams.is_empty() { return group }
+    let eligible: Vec<str> = [group.addon_id.clone()]
+    let one: Vec<AddonStreamGroup> = [move group]
+    if !nuvio.debrid.has_pending_cache_check(debrid, one, .Some(eligible.clone())) { return one[0].clone() }
+    let checking = nuvio.debrid.mark_checking(debrid, one, .Some(eligible.clone()))
+    let checked = nuvio.debrid.annotate_cached_availability(app.player.debrid.apis, debrid, move checking, .Some(eligible.clone()))
+    checked[0].clone()
+}
+
+struct JobContext {
+    generation: u64,
+    kind: str,
+    video_id: str,
+    profile_id: i32,
+    debrid: nuvio.debrid.DebridSettings,
+    rules: StreamBadgeRules,
+    content_title: Option<str>,
+    season: Option<i32>,
+    episode: Option<i32>,
+}
+
+fn take_job(app: nuvio.App) -> Option<(SourceJob, JobContext)> {
+    app.streams.search.with { mut s =>
+        let found: Option<(SourceJob, JobContext)> = .None
+        if !s.jobs.is_empty() {
+            if !s.runs.is_empty() {
+                let first: Option<SourceJob> = try s.jobs.remove(0u64)
+                if move first is .Some(job) {
+                    found = .Some((move job, JobContext { generation: s.generation, kind: s.runs[0].kind.clone(),
+                        video_id: s.runs[0].video_id.clone(), profile_id: s.runs[0].profile_id,
+                        debrid: s.runs[0].auto.debrid.clone(), rules: s.runs[0].rules.clone(),
+                        content_title: s.runs[0].auto.content_title.clone(), season: s.runs[0].auto.season,
+                        episode: s.runs[0].auto.episode }))
+                }
+            }
+        }
+        move found
+    }
+}
+
+/// Puts one source's answer on screen. True when it was the last one of the current search.
+fn apply_group(app: nuvio.App, generation: u64, move group: AddonStreamGroup, now: i64) -> bool {
+    let carried: Vec<AddonStreamGroup> = [move group]
+    app.streams.search.with { mut s =>
+        if s.generation != generation { return false }
+        let last = false
+        if !s.runs.is_empty() {
+            let next: Option<AddonStreamGroup> = try carried.pop()
+            if move next is .Some(ready) {
+                for i in 0..s.ui.groups.len() {
+                    if s.ui.groups[i].addon_id == ready.addon_id {
+                        s.ui.groups[i] = ready.clone()
+                        break
+                    }
+                }
+                with_group_updated(mut s.ui, s.runs[0].installed_order, s.runs[0].preferred)
+                last = finish_source(mut s.ui, mut s.runs[0], now)
+            }
+        }
+        s.version += 1
+        last
+    }
+}
+
+fn finish_source(mut ui: StreamsUiState, mut run: Run, now: i64) -> bool {
+    after_streams_changed(mut ui, mut run.auto, now)
+    if run.remaining > 0 { run.remaining -= 1 }
+    if run.remaining > 0 { return false }
+    if run.auto.direct_flow && !run.auto.triggered {
+        let found = evaluate(ui, run.auto, false)
+        settle(mut ui, mut run.auto, move found)
+    }
+    true
+}
+
+/// Adds one plugin provider's answer to its group (`PluginResultMerger`).
+fn apply_plugin(app: nuvio.App, generation: u64, addon_id: str, streams: [StreamItem], error: Option<str>, now: i64) -> bool {
+    app.streams.search.with { mut s =>
+        if s.generation != generation { return false }
+        let last = false
+        if !s.runs.is_empty() {
+            let left: u64 = 0
+            let first_error: Option<str> = .None
+            for i in 0..s.runs[0].providers.len() {
+                if s.runs[0].providers[i].addon_id != addon_id { continue }
+                if s.runs[0].providers[i].remaining > 0 { s.runs[0].providers[i].remaining -= 1 }
+                left = s.runs[0].providers[i].remaining
+                if s.runs[0].providers[i].first_error.is_none() && !is_blank_opt(error) { s.runs[0].providers[i].first_error = error.clone() }
+                first_error = s.runs[0].providers[i].first_error.clone()
+            }
+            for i in 0..s.ui.groups.len() {
+                if s.ui.groups[i].addon_id != addon_id { continue }
+                let group = s.ui.groups[i].clone()
+                if !streams.is_empty() {
+                    let all = copy_streams(group.streams)
+                    for n in 0..streams.len() { all.push(streams[n].clone()) }
+                    group.streams = sorted_for_grouped_display(all)
+                }
+                group.is_loading = left > 0
+                group.error = if group.streams.is_empty() && left == 0 { first_error.clone() } else { .None }
+                s.ui.groups[i] = present_stream_group(group, s.runs[0].rules, s.runs[0].auto.debrid, s.runs[0].auto.content_title)
+                break
+            }
+            with_group_updated(mut s.ui, s.runs[0].installed_order, s.runs[0].preferred)
+            last = finish_source(mut s.ui, mut s.runs[0], now)
+        }
+        s.version += 1
+        last
+    }
+}
+
+/// Gets links for the best debrid streams ahead of time and swaps each into the list.
+fn prepare_debrid(app: nuvio.App, generation: u64) needs { http.Client, std.sys.Clock } {
+    let found: Option<(Vec<StreamItem>, AutoPlay)> = app.streams.search.with { mut s =>
+        let out: Option<(Vec<StreamItem>, AutoPlay)> = .None
+        if s.generation == generation {
+            if !s.runs.is_empty() {
+                let streams: Vec<StreamItem> = []
+                for g in 0..s.ui.groups.len() {
+                    if !s.runs[0].auto.installed_ids.contains(s.ui.groups[g].addon_id) { continue }
+                    for i in 0..s.ui.groups[g].streams.len() { streams.push(s.ui.groups[g].streams[i].clone()) }
+                }
+                out = .Some((move streams, AutoPlay { player: s.runs[0].auto.player.clone(), debrid: s.runs[0].auto.debrid.clone(),
+                    installed_names: s.runs[0].auto.installed_names.clone(), installed_ids: s.runs[0].auto.installed_ids.clone(),
+                    season: s.runs[0].auto.season, episode: s.runs[0].auto.episode }))
+            }
+        }
+        move out
+    }
+    let .Some(pair) = move found else { return }
+    let (streams, auto) = move pair
+    app.streams.preparer.prepare(app.player.debrid, auto.debrid, streams, auto.season, auto.episode, auto.player,
+        auto.installed_names, { original, prepared =>
+            app.streams.search.with { mut s =>
+                if s.generation != generation { return }
+                s.ui.groups = nuvio.debrid.replace_prepared_stream(s.ui.groups, original, prepared, .Some(auto.installed_ids.clone()))
+                s.version += 1
+            }
+        })
+}
+
+/// Runs the oldest waiting source. False when there is none.
+pub fn run_one_source(app: nuvio.App) -> bool
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let .Some(taken) = take_job(app) else { return false }
+    let (job, context) = move taken
+    let generation = context.generation
+    match move job {
+        .Addon { target } => {
+            let group = fetch_addon(target, context.kind, context.video_id)
+            let failed = group.error.is_some()
+            app.bridge.log("StreamSearch", "Stream response: video=${context.video_id} source=${group.addon_name} count=${group.streams.len()} failed=$failed")
+            let checked = with_debrid_availability(app, context.debrid, move group)
+            let shown = present_stream_group(checked, context.rules, context.debrid, context.content_title)
+            if apply_group(app, generation, move shown, nuvio.core.now_millis()) { prepare_debrid(app, generation) }
+        },
+        .Server { source } => {
+            let group = app.streams.servers.load(app, context.profile_id, source)
+            let shown = present_stream_group(group, context.rules, context.debrid, context.content_title)
+            if apply_group(app, generation, move shown, nuvio.core.now_millis()) { prepare_debrid(app, generation) }
+        },
+        .Plugin { addon_id, addon_name, scraper } => {
+            let streams: Vec<StreamItem> = []
+            let error: Option<str> = .None
+            match move run_plugin_scraper(app, context.profile_id, scraper, context.video_id, context.kind,
+                context.season, context.episode) {
+                .Ok(results) => {
+                    for i in 0..results.len() {
+                        streams.push(plugin_result_to_stream_item(results[i], scraper, addon_name, addon_id, false))
+                    }
+                },
+                .Err(message) => {
+                    app.bridge.log("StreamSearch", "Plugin scraper failed: ${scraper.name}")
+                    error = .Some(message.clone())
+                },
+            }
+            if apply_plugin(app, generation, addon_id, streams.view_of(), error, nuvio.core.now_millis()) {
+                prepare_debrid(app, generation)
+            }
+        },
+    }
+    true
+}
+
+/// A fetch thread: runs until the app shuts down.
+pub fn fetch(app: nuvio.App) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    loop {
+        if app.bridge.shutdown_requested() { break }
+        if !run_one_source(app) {
+            try { std.tasks.sleep(std.time.millis(IDLE_STEP_MS))? } catch { std.tasks.Cancelled { .. } => break }
+        }
+    }
+}
+
+/// Runs the auto-play timers that are due.
+pub fn tick(app: nuvio.App, now: i64) {
+    app.streams.search.with { mut s =>
+        let fired = false
+        if !s.runs.is_empty() && s.runs[0].remaining > 0 { fired = run_timers(mut s.ui, mut s.runs[0].auto, now) }
+        if fired { s.version += 1 }
+    }
+}
+
+// ---- what the screen methods change ------------------------------------------------------------
+
+/// Changes whenever the list on screen does.
+pub fn Service.version(s: Service) -> u64 { s.search.with { q => q.version } }
+
+/// False when no group has this id ("party-shared" is the host's link, added to the list elsewhere).
+pub fn Service.select_filter(s: Service, addon_id: Option<str>) -> bool {
+    s.search.with { mut q =>
+        if addon_id is .Some(id) && id != "party-shared" {
+            let known = false
+            for i in 0..q.ui.groups.len() {
+                if q.ui.groups[i].addon_id == id { known = true }
+            }
+            if !known { return false }
+        }
+        q.ui.selected_filter = addon_id.clone()
+        q.version += 1
+        true
+    }
+}
+
+pub fn Service.set_download_filter_mode(s: Service, mode: nuvio.library.DownloadStreamFilterMode) {
+    s.search.with { mut q =>
+        q.ui.download_filter_mode = mode
+        q.version += 1
+    }
+}
+
+pub fn Service.consume_auto_play(s: Service) {
+    s.search.with { mut q =>
+        q.ui.auto_play_stream = .None
+        q.ui.auto_play_candidates = []
+        q.ui.is_direct_auto_play_flow = false
+        q.ui.show_direct_auto_play_overlay = false
+        q.version += 1
+    }
+}
+
+/// Moves auto-play past `stream`. Answers the key of the saved link to forget when that stream was it.
+pub fn Service.skip_auto_play(s: Service, stream: StreamItem) -> Option<str> {
+    s.search.with { mut q =>
+        let saved: Option<str> = .None
+        if q.reused is .Some(pair) {
+            let (offered, key) = pair
+            if offered == stream { saved = .Some(key.clone()) }
+        }
+        let skip: u64 = 1
+        for i in 0..q.ui.auto_play_candidates.len() {
+            if q.ui.auto_play_candidates[i] == stream {
+                skip = i + 1
+                break
+            }
+        }
+        let remaining: Vec<StreamItem> = []
+        for i in skip..q.ui.auto_play_candidates.len() { remaining.push(q.ui.auto_play_candidates[i].clone()) }
+        let more = !remaining.is_empty()
+        q.ui.auto_play_stream = if more { .Some(remaining[0].clone()) } else { .None }
+        q.ui.auto_play_candidates = move remaining
+        q.ui.is_direct_auto_play_flow = more
+        q.ui.show_direct_auto_play_overlay = more
+        q.version += 1
+        saved
+    }
+}
+
+/// A copy of what the screen shows.
+pub struct Shown {
+    pub ui: StreamsUiState,
+    pub request_id: Option<str>,
+    pub meta: Option<nuvio.content.MetaDetails>,
+    pub video_id: Option<str>,
+    pub authorized: Option<(str, str)>,
+    pub version: u64,
+}
+
+pub fn Service.shown(s: Service) -> Shown {
+    s.search.with { q =>
+        Shown { ui: q.ui.clone(), request_id: q.request_id.clone(), meta: nuvio.player_runtime.copy_meta(q.meta),
+            video_id: q.video_id.clone(), authorized: copied_pair(q.authorized), version: q.version }
+    }
+}
+
+/// Whether this is a saved link offered to the current search.
+pub fn Service.is_reused_link(s: Service, stream: StreamItem) -> bool {
+    s.search.with { q =>
+        let found = false
+        if q.reused is .Some(pair) {
+            let (offered, _) = pair
+            found = offered == stream
+        }
+        found
+    }
+}
+
+// ---- what was last listed ----------------------------------------------------------------------
+
+/// Registers the listed streams with the player and sends "streams", unless a newer list already went.
+pub fn Service.accept_listing(s: Service, app: nuvio.App, version: u64, move records: Vec<nuvio.player_runtime.StreamRecord>,
+    move ids: Vec<(StreamItem, str)>, payload: str) -> bool {
+    let carried: Vec<(Vec<nuvio.player_runtime.StreamRecord>, Vec<(StreamItem, str)>)> = []
+    carried.push((move records, move ids))
+    s.listed.with { mut l =>
+        if version < l.version { return false }
+        let next: Option<(Vec<nuvio.player_runtime.StreamRecord>, Vec<(StreamItem, str)>)> = try carried.pop()
+        let .Some(pair) = move next else { return false }
+        let (list, known) = move pair
+        l.version = version
+        l.ids = move known
+        app.player.replace_listed(move list)
+        app.bridge.emit(STREAMS_TOPIC, payload)
+        true
+    }
+}
+
+pub fn Service.listed_id(s: Service, stream: StreamItem) -> Option<str> {
+    s.listed.with { l =>
+        let found: Option<str> = .None
+        for i in 0..l.ids.len() {
+            let (listed, id) = l.ids[i].clone()
+            if listed == stream {
+                found = .Some(id.clone())
+                break
+            }
+        }
+        found
+    }
+}
+
+pub fn Service.has_request(s: Service) -> bool { s.search.with { q => q.request_id.is_some() } }
+
+/// Forgets the search (`StreamsRepository.clear`).
+pub fn Service.clear(s: Service) {
+    s.search.with { mut q =>
+        let generation = q.generation + 1
+        let version = q.version + 1
+        q = Search { generation, version }
+    }
+    s.listed.with { mut l => l.ids = [] }
+}

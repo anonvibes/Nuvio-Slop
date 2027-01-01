@@ -24,11 +24,10 @@ Nothing here has driven a real player or been run against a real service.
 | the `playback.*` bridge methods | bridge.blood, playback.blood | in driver | start, stop, restoreFromPip, hostFullscreenChanged |
 | crate::native calls | host.blood, native_host.blood | fake in driver_tests | Windows only; not run on Windows |
 
-## Play does not work from the screens yet
+## Playing from the screens
 
-The screens list streams with `streams.load`, which is not ported (streams area). Whoever ports it must call
-`app.player.register_stream(stream, meta, video_id, kind, content_id)` for every stream and send the returned
-id to the screen; `playback.start` only accepts those ids.
+`streams.load` registers every listed stream with the player, so `playback.start` accepts its id. A Kids
+profile is also checked in `playback.start`. Playing a media-server stream is not ported yet.
 
 ## Left out
 
