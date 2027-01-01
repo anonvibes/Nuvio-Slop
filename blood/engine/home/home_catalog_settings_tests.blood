@@ -1,0 +1,145 @@
+namespace nuvio.home
+
+// Ports of HomeCatalogAddonsOrderTest.kt and HomeCollectionDefinitionsTest.kt, plus the stored shape.
+
+fn order_keys(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if text.is_empty() { return out }
+    for k in text.split(" ") {
+        out.push(k.clone())
+    }
+    out
+}
+
+fn order_set(text: str) -> Set<str> {
+    let out: Set<str> = []
+    for k in order_keys(text) {
+        out.insert(k.clone())
+    }
+    out
+}
+
+fn test_owners() -> Map<str, str> {
+    let out: Map<str, str> = []
+    for k in order_keys("a1 a2 a3 b1 b2 c1") {
+        out.insert(k.clone(), k[0..1].clone())
+    }
+    out
+}
+
+fn followed(collections: str, reference: str) -> str {
+    std.text.join(follow_addons_order_keys(order_keys("a1 a2 a3 b1 b2 c1"), order_keys(collections), order_keys(reference), test_owners()), " ")
+}
+
+fn stepped(order: str, key: str, direction: i32, collections: str, pinned: str) -> str {
+    match move_collection_across_addon_block(order_keys(order), key, direction, order_set(collections), order_set(pinned), test_owners()) {
+        .Some(v) => std.text.join(v, " "),
+        .None => "none",
+    }
+}
+
+fn dragged(order: str, key: str, target: str, collections: str) -> str {
+    match drag_collection_over_addon_block(order_keys(order), key, target, order_set(collections), order_set(""), test_owners()) {
+        .Some(v) => std.text.join(v, " "),
+        .None => "none",
+    }
+}
+
+test "catalogs follow the addons and collections keep their boundaries" {
+    assert followed("X", "") == "a1 a2 a3 b1 b2 c1 X"
+    assert followed("", "c1 b2 a1 b1 a3 a2") == "a1 a2 a3 b1 b2 c1"
+    assert followed("X", "a1 a2 a3 X b1 b2 c1") == "a1 a2 a3 X b1 b2 c1"
+    assert followed("X", "a1 X a2 a3 b1 b2 c1") == "a1 a2 a3 X b1 b2 c1"
+    assert followed("X", "X b1 a1") == "X a1 a2 a3 b1 b2 c1"
+}
+
+test "a collection moves over whole addons" {
+    assert stepped("a1 a2 a3 X b1 b2 c1", "X", 1, "X", "") == "a1 a2 a3 b1 b2 X c1"
+    assert stepped("a1 a2 a3 X b1 b2 c1", "X", -1, "X", "") == "X a1 a2 a3 b1 b2 c1"
+    assert dragged("X a1 a2 a3 b1", "X", "a1", "X") == "a1 a2 a3 X b1"
+    assert dragged("a1 a2 a3 X b1", "X", "a3", "X") == "X a1 a2 a3 b1"
+    assert dragged("a1 a2 a3 b1 b2 X c1", "X", "c1", "X") == "a1 a2 a3 b1 b2 c1 X"
+    assert dragged("a1 X Y b1", "X", "Y", "X Y") == "a1 Y X b1"
+    assert stepped("P a1 a2 X b1", "a1", 1, "P X", "P") == "none"
+    assert stepped("P a1 a2 X b1", "P", 1, "P X", "P") == "none"
+    assert stepped("X a1", "X", -1, "P X", "") == "none"
+}
+
+test "visible collections ignore duplicate ids and empty ones" {
+    let list = std.json.decode<Vec<Collection>>("[{\"id\":\"d\",\"title\":\"First\",\"folders\":[{\"id\":\"f\",\"title\":\"F\"}]},{\"id\":\"e\",\"title\":\"Empty\"},{\"id\":\"d\",\"title\":\"Second\",\"folders\":[{\"id\":\"f\",\"title\":\"F\"}]},{\"id\":\"o\",\"title\":\"Other\",\"folders\":[{\"id\":\"f\",\"title\":\"F\"}]}]")?
+    let shown = visible_collections_with_unique_ids(list)
+    assert shown.len() == 2
+    assert shown[0].title == "First"
+    assert shown[1].id == "o"
+}
+
+fn test_definition(key: str, url: str) -> HomeCatalogDefinition {
+    HomeCatalogDefinition {
+        key: key.clone(),
+        default_title: key.clone(),
+        catalog_name: key.clone(),
+        addon_name: "A",
+        manifest_url: url.clone(),
+        type_: "movie",
+        catalog_id: key.clone(),
+        supports_pagination: false,
+        descriptor_signature: "s",
+    }
+}
+
+fn synced() -> HomeCatalogSettings {
+    let s = HomeCatalogSettings {}
+    let definitions: Vec<HomeCatalogDefinition> = [test_definition("one", "a"), test_definition("two", "a"), test_definition("three", "b")]
+    let addons: Vec<nuvio.content.ManagedAddon> = [nuvio.content.ManagedAddon { manifest_url: "a" }]
+    let pinned: Option<Vec<Collection>> = try std.json.decode<Vec<Collection>>("[{\"id\":\"p\",\"title\":\"P\",\"pinToTop\":true,\"folders\":[{\"id\":\"f\",\"title\":\"F\"}]}]")
+    let list: Vec<Collection> = pinned ?? []
+    assert s.sync_catalogs(definitions, addons, list, 1)
+    s
+}
+
+fn shown_keys(s: HomeCatalogSettings) -> str {
+    let keys: Vec<str> = []
+    for i in s.ui_state().items {
+        keys.push(i.key.clone())
+    }
+    std.text.join(keys, " ")
+}
+
+test "a sync orders rows, pins collections and picks two hero sources" {
+    let s = synced()
+    assert shown_keys(s) == "collection_p one two three"
+    let items = s.ui_state().items
+    assert items[1].hero_source_enabled
+    assert items[2].hero_source_enabled
+    assert !items[3].hero_source_enabled
+    assert !s.set_hero_source_enabled("three", true)
+    assert s.set_hero_source_enabled("one", false)
+    assert s.set_hero_source_enabled("three", true)
+    assert !s.move_by_index(0, 2)
+    assert s.move_by_index(3, 1)
+    assert shown_keys(s) == "collection_p three one two"
+    assert s.set_custom_title("one", "Mine")
+    assert s.ui_state().items[2].display_title() == "Mine"
+}
+
+test "the stored text matches and reloads" {
+    let s = synced()
+    let .Some(text) = s.persist() else { return }
+    assert text.starts_with("{\"heroEnabled\":true,\"showCatalogType\":true,\"hideUnreleasedContent\":false,\"followAddonsOrder\":false,\"items\":[{\"key\":\"collection_p\",\"customTitle\":\"\",\"enabled\":true,\"heroSourceEnabled\":false,\"order\":0,\"heroAutoPicked\":false},")
+    assert s.persist().is_none()
+    let again = HomeCatalogSettings {}
+    again.load(text)
+    assert again.persist().is_none()
+    assert again.set_hero_enabled(false)
+    assert again.persist().is_some()
+}
+
+test "a remote order replaces the local one" {
+    let s = synced()
+    let payload = std.json.decode<SyncHomeCatalogPayload>("{\"items\":[{\"addon_id\":\"\",\"type\":\"\",\"catalog_id\":\"\",\"key\":\"two\",\"order\":0,\"enabled\":false},{\"addon_id\":\"\",\"type\":\"\",\"catalog_id\":\"\",\"key\":\"one\",\"order\":1}]}")?
+    s.apply_from_remote(payload)
+    let items = s.ui_state().items
+    assert items[0].key == "two"
+    assert !items[0].enabled
+    assert s.snapshot().preferences.len() == 4
+}

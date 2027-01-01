@@ -1,0 +1,865 @@
+namespace nuvio.home
+
+// HomeCatalogSettingsRepository.kt, HomeCatalogAddonsOrder.kt and the sync shapes of
+// HomeCatalogSettingsSyncService.kt. `HomeCatalogSettings` is the repository's state: the caller stores
+// what `persist` hands back, and does the server call.
+
+pub const HOME_CATALOG_SETTINGS_STORE: str = "nuvio_home_catalog_settings"
+pub const HERO_SOURCE_SELECTION_LIMIT: u64 = 2
+const ORDER_LAST: i32 = 2147483647
+
+@derive(std.Eq)
+pub struct HomeCatalogSettingsItem {
+    pub key: str
+    pub default_title: str
+    pub addon_name: str
+    pub custom_title: str
+    pub enabled: bool
+    pub hero_source_enabled: bool
+    pub order: i32
+    pub is_collection: bool
+    pub collection_id: Option<str>
+    pub is_pinned_to_top: bool
+    pub can_reorder: bool
+    pub addon_key: Option<str>
+}
+
+pub fn HomeCatalogSettingsItem.display_title(i: HomeCatalogSettingsItem) -> str {
+    if nuvio.content.is_blank(i.custom_title) { i.default_title.clone() } else { i.custom_title.clone() }
+}
+
+@derive(std.Eq)
+pub struct HomeCatalogSettingsUiState {
+    pub hero_enabled: bool = true
+    pub show_catalog_type: bool = true
+    pub hide_unreleased_content: bool = false
+    pub follow_addons_order: bool = false
+    pub items: Vec<HomeCatalogSettingsItem> = []
+}
+
+@derive(std.Json, std.Eq)
+pub struct SyncCatalogItem {
+    pub addon_id: str
+    @std.Json(rename: "type")
+    pub type_: str
+    pub catalog_id: str
+    pub enabled: bool = true
+    pub order: i32 = 0
+    pub custom_title: str = ""
+    pub is_collection: bool = false
+    pub collection_id: str = ""
+    pub key: str = ""
+}
+
+@derive(std.Json, std.Eq)
+pub struct SyncHomeCatalogPayload {
+    pub show_catalog_type: bool = true
+    pub hide_unreleased_content: bool = false
+    pub items: Vec<SyncCatalogItem> = []
+}
+
+@derive(std.Json)
+pub struct SupabaseHomeCatalogSettingsBlob {
+    pub settings_json: std.json.Value = std.json.Value.Null
+}
+
+@derive(std.Eq)
+pub struct HomeCatalogPreference {
+    pub custom_title: str
+    pub enabled: bool
+    pub hero_source_enabled: bool
+    pub order: i32
+}
+
+pub struct HomeCatalogSettingsSnapshot {
+    pub hero_enabled: bool = true
+    pub show_catalog_type: bool = true
+    pub hide_unreleased_content: bool = false
+    pub preferences: Map<str, HomeCatalogPreference> = []
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "camelCase")
+struct StoredPreference {
+    key: str
+    custom_title: str = ""
+    enabled: bool = true
+    hero_source_enabled: bool = true
+    order: i32 = 0
+    /// Stands in only until a source the user chose is available again.
+    hero_auto_picked: bool = false
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct StoredCatalogSettings {
+    hero_enabled: bool = true
+    show_catalog_type: bool = true
+    hide_unreleased_content: bool = false
+    follow_addons_order: bool = false
+    items: Vec<StoredPreference> = []
+}
+
+priv struct CollectionDefinition {
+    key: str
+    collection_id: str
+    title: str
+    subtitle: str
+    is_pinned_to_top: bool
+}
+
+pub fn visible_collections_with_unique_ids(collections: [Collection]) -> Vec<Collection> {
+    let seen: Set<str> = []
+    let out: Vec<Collection> = []
+    for c in collections {
+        if !c.folders.is_empty() && seen.insert(c.id.clone()) { out.push(c.clone()) }
+    }
+    out
+}
+
+fn build_collection_definitions(collections: [Collection]) -> Vec<CollectionDefinition> {
+    let out: Vec<CollectionDefinition> = []
+    for c in visible_collections_with_unique_ids(collections) {
+        out.push(CollectionDefinition {
+            key: "collection_${c.id}",
+            collection_id: c.id.clone(),
+            title: c.title.clone(),
+            subtitle: "${c.folders.len()} folder(s)",
+            is_pinned_to_top: c.pin_to_top,
+        })
+    }
+    out
+}
+
+fn catalog_addon_key(definition: HomeCatalogDefinition) -> str {
+    match definition.server_connection_id {
+        .Some(id) => id.clone(),
+        .None => definition.manifest_url.clone(),
+    }
+}
+
+/// Preferences keep Kotlin's map order (insertion order), which decides ties in the saved order.
+fn preference_at(list: Vec<StoredPreference>, key: str) -> Option<u64> {
+    for i in 0..list.len() {
+        if list[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+fn preference_of(list: Vec<StoredPreference>, key: str) -> Option<StoredPreference> {
+    let .Some(i) = preference_at(list, key) else { return .None }
+    .Some(list[i].clone())
+}
+
+fn put_preference(mut list: Vec<StoredPreference>, value: StoredPreference) {
+    if preference_at(list, value.key) is .Some(i) {
+        list[i] = value.clone()
+    } else {
+        list.push(value.clone())
+    }
+}
+
+/// The positions of `orders` from lowest to highest; equal ones keep their places.
+fn stable_order(orders: [i32]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..orders.len() {
+        out.push(i)
+        let at = out.len() - 1
+        while at > 0 && orders[out[at - 1]] > orders[i] {
+            out[at] = out[at - 1]
+            at -= 1
+        }
+        out[at] = i
+    }
+    out
+}
+
+pub struct HomeCatalogSettings {
+    priv last_persisted_payload: Option<str> = .None
+    priv definitions: Vec<HomeCatalogDefinition> = []
+    priv collection_definitions: Vec<CollectionDefinition> = []
+    /// Add-ons, collections and server revision of the last catalog sync.
+    priv synced_addons: Option<Vec<nuvio.content.ManagedAddon>> = .None
+    priv synced_collections: Vec<Collection> = []
+    priv synced_revision: i32 = 0
+    priv last_collection_sync: Option<Vec<Collection>> = .None
+    priv preferences: Vec<StoredPreference> = []
+    priv hero_enabled: bool = true
+    priv show_catalog_type: bool = true
+    priv hide_unreleased_content: bool = false
+    priv follow_addons_order: bool = false
+}
+
+/// What the repository does with the stored text when it first loads.
+pub fn HomeCatalogSettings.load(mut s: HomeCatalogSettings, stored: str) {
+    let payload = nuvio.content.uni_trim(stored)
+    if payload.is_empty() { return }
+    let items: Vec<StoredPreference> = []
+    let parsed: Option<StoredCatalogSettings> = try std.json.decode<StoredCatalogSettings>(payload)
+    if parsed is .Some(p) {
+        s.last_persisted_payload = .Some(payload.clone())
+        s.hero_enabled = p.hero_enabled
+        s.show_catalog_type = p.show_catalog_type
+        s.hide_unreleased_content = p.hide_unreleased_content
+        s.follow_addons_order = p.follow_addons_order
+        items = p.items.clone()
+    } else {
+        // The legacy format was the bare list.
+        let legacy: Option<Vec<StoredPreference>> = try std.json.decode<Vec<StoredPreference>>(payload)
+        if legacy is .Some(list) { items = list.clone() }
+    }
+    let preferences: Vec<StoredPreference> = []
+    for item in items {
+        put_preference(mut preferences, item)
+    }
+    s.preferences = preferences.clone()
+}
+
+fn HomeCatalogSettings.catalog_keys(s: HomeCatalogSettings) -> Set<str> {
+    let out: Set<str> = []
+    for d in s.definitions {
+        out.insert(d.key.clone())
+    }
+    out
+}
+
+fn HomeCatalogSettings.selected_hero_source_count(s: HomeCatalogSettings, excluding: str) -> u64 {
+    let keys = s.catalog_keys()
+    let count: u64 = 0
+    for p in s.preferences {
+        if p.key != excluding && keys.contains(p.key) && p.hero_source_enabled { count += 1 }
+    }
+    count
+}
+
+fn HomeCatalogSettings.all_ordered_keys(s: HomeCatalogSettings) -> Vec<str> {
+    let keys: Vec<str> = []
+    for d in s.definitions {
+        keys.push(d.key.clone())
+    }
+    for c in s.collection_definitions {
+        keys.push(c.key.clone())
+    }
+    let orders: Vec<i32> = []
+    for k in keys {
+        let order: i32 = match preference_of(s.preferences, k) {
+            .Some(p) => p.order,
+            .None => ORDER_LAST,
+        }
+        orders.push(order)
+    }
+    let out: Vec<str> = []
+    for i in stable_order(orders) {
+        out.push(keys[i].clone())
+    }
+    out
+}
+
+fn HomeCatalogSettings.pinned_keys(s: HomeCatalogSettings) -> Set<str> {
+    let out: Set<str> = []
+    for c in s.collection_definitions {
+        if c.is_pinned_to_top { out.insert(c.key.clone()) }
+    }
+    out
+}
+
+fn HomeCatalogSettings.collection_keys(s: HomeCatalogSettings) -> Set<str> {
+    let out: Set<str> = []
+    for c in s.collection_definitions {
+        out.insert(c.key.clone())
+    }
+    out
+}
+
+fn HomeCatalogSettings.owners(s: HomeCatalogSettings) -> Map<str, str> {
+    let out: Map<str, str> = []
+    for d in s.definitions {
+        out.insert(d.key.clone(), catalog_addon_key(d))
+    }
+    out
+}
+
+fn HomeCatalogSettings.effective_ordered_keys(s: HomeCatalogSettings) -> Vec<str> {
+    let ordered = s.all_ordered_keys()
+    if !s.follow_addons_order { return ordered }
+    let pinned = s.pinned_keys()
+    let addon_keys: Vec<str> = []
+    for d in s.definitions {
+        addon_keys.push(d.key.clone())
+    }
+    let collection_keys: Vec<str> = []
+    for c in s.collection_definitions {
+        if !pinned.contains(c.key) { collection_keys.push(c.key.clone()) }
+    }
+    let reference: Vec<str> = []
+    let out: Vec<str> = []
+    for k in ordered {
+        if pinned.contains(k) { out.push(k.clone()) } else { reference.push(k.clone()) }
+    }
+    for k in follow_addons_order_keys(addon_keys, collection_keys, reference, s.owners()) {
+        out.push(k.clone())
+    }
+    out
+}
+
+fn HomeCatalogSettings.apply_order(mut s: HomeCatalogSettings, keys: Vec<str>) {
+    for index in 0..keys.len() {
+        if preference_at(s.preferences, keys[index]) is .Some(i) {
+            s.preferences[i].order = index.to_i64().to_i32()
+        }
+    }
+}
+
+fn HomeCatalogSettings.normalize_preferences(mut s: HomeCatalogSettings) {
+    let current = s.preferences.clone()
+    let keys: Vec<str> = []
+    let collection: Vec<bool> = []
+    for d in s.definitions {
+        keys.push(d.key.clone())
+        collection.push(false)
+    }
+    for c in s.collection_definitions {
+        keys.push(c.key.clone())
+        collection.push(true)
+    }
+    let known: Set<str> = []
+    for k in keys {
+        known.insert(k.clone())
+    }
+    let highest: i32 = -1
+    for p in current {
+        if p.order > highest { highest = p.order }
+    }
+    let next_order: i32 = highest + 1
+    // Saved order first; keys without one keep their default order after them (the sort is stable).
+    let orders: Vec<i32> = []
+    for k in keys {
+        let order: i32 = match preference_of(current, k) {
+            .Some(p) => p.order,
+            .None => ORDER_LAST,
+        }
+        orders.push(order)
+    }
+    let ordered = stable_order(orders)
+    let normalized: Vec<StoredPreference> = []
+    for p in current {
+        if !known.contains(p.key) { normalized.push(p.clone()) }
+    }
+    let has_chosen = false
+    for i in ordered {
+        if collection[i] { continue }
+        if preference_of(current, keys[i]) is .Some(p) && p.hero_source_enabled && !p.hero_auto_picked {
+            has_chosen = true
+        }
+    }
+    let enabled_hero: u64 = 0
+    for i in ordered {
+        let stored = preference_of(current, keys[i])
+        let wanted = true
+        let auto_picked = false
+        let enabled = true
+        let custom_title = ""
+        let order: i32 = 0
+        if stored is .Some(p) {
+            wanted = p.hero_source_enabled
+            auto_picked = p.hero_auto_picked
+            enabled = p.enabled
+            custom_title = p.custom_title.clone()
+            order = p.order
+        } else {
+            order = next_order
+            next_order += 1
+        }
+        let hero = !collection[i] && wanted && !(auto_picked && has_chosen) && enabled_hero < HERO_SOURCE_SELECTION_LIMIT
+        if hero { enabled_hero += 1 }
+        put_preference(mut normalized, StoredPreference {
+            key: keys[i].clone(),
+            custom_title: custom_title.clone(),
+            enabled,
+            hero_source_enabled: hero,
+            order,
+            hero_auto_picked: hero && auto_picked,
+        })
+    }
+    s.preferences = normalized.clone()
+}
+
+fn HomeCatalogSettings.enforce_pinned_collections_at_top(mut s: HomeCatalogSettings) {
+    let ordered = s.all_ordered_keys()
+    let pinned = s.pinned_keys()
+    let reordered: Vec<str> = []
+    for k in ordered {
+        if pinned.contains(k) { reordered.push(k.clone()) }
+    }
+    for k in ordered {
+        if !pinned.contains(k) { reordered.push(k.clone()) }
+    }
+    if reordered != ordered { s.apply_order(reordered) }
+}
+
+/// After the add-on catalogs change, an empty hero selection would leave the carousel empty: pick the
+/// first catalog in Home order.
+fn HomeCatalogSettings.select_first_hero_source_if_none(mut s: HomeCatalogSettings) {
+    if s.selected_hero_source_count("") > 0 { return }
+    let keys = s.catalog_keys()
+    let first: Option<u64> = .None
+    for i in 0..s.preferences.len() {
+        if !keys.contains(s.preferences[i].key) { continue }
+        let better = match first {
+            .Some(f) => s.preferences[i].order < s.preferences[f].order,
+            .None => true,
+        }
+        if better { first = .Some(i) }
+    }
+    if first is .Some(i) {
+        s.preferences[i].hero_source_enabled = true
+        s.preferences[i].hero_auto_picked = true
+    }
+}
+
+/// `definitions` come from `build_home_catalog_definitions` plus the media servers' rows. False when
+/// nothing changed since the last sync; otherwise publish and persist.
+pub fn HomeCatalogSettings.sync_catalogs(
+    mut s: HomeCatalogSettings,
+    definitions: Vec<HomeCatalogDefinition>,
+    addons: Vec<nuvio.content.ManagedAddon>,
+    collections: Vec<Collection>,
+    revision: i32,
+) -> bool {
+    if s.synced_addons is .Some(before) && before == addons && s.synced_collections == collections && s.synced_revision == revision {
+        return false
+    }
+    s.definitions = definitions.clone()
+    s.collection_definitions = build_collection_definitions(collections)
+    s.synced_addons = .Some(addons.clone())
+    s.synced_collections = collections.clone()
+    s.synced_revision = revision
+    if s.last_collection_sync is .Some(c) && c != collections { s.last_collection_sync = .None }
+    if s.definitions.is_empty() && s.collection_definitions.is_empty() { return true }
+    s.normalize_preferences()
+    s.enforce_pinned_collections_at_top()
+    s.select_first_hero_source_if_none()
+    true
+}
+
+/// `definitions` are used only while no catalog sync has supplied any.
+pub fn HomeCatalogSettings.sync_collections(mut s: HomeCatalogSettings, collections: Vec<Collection>, definitions: Vec<HomeCatalogDefinition>) -> bool {
+    if s.last_collection_sync is .Some(c) && c == collections { return false }
+    if s.definitions.is_empty() { s.definitions = definitions.clone() }
+    s.collection_definitions = build_collection_definitions(collections)
+    if s.synced_collections != collections { s.synced_addons = .None }
+    s.last_collection_sync = .Some(collections.clone())
+    s.normalize_preferences()
+    s.enforce_pinned_collections_at_top()
+    true
+}
+
+pub fn HomeCatalogSettings.set_hero_enabled(mut s: HomeCatalogSettings, enabled: bool) -> bool {
+    if s.hero_enabled == enabled { return false }
+    s.hero_enabled = enabled
+    true
+}
+
+pub fn HomeCatalogSettings.set_show_catalog_type(mut s: HomeCatalogSettings, enabled: bool) -> bool {
+    if s.show_catalog_type == enabled { return false }
+    s.show_catalog_type = enabled
+    true
+}
+
+pub fn HomeCatalogSettings.set_hide_unreleased_content(mut s: HomeCatalogSettings, enabled: bool) -> bool {
+    if s.hide_unreleased_content == enabled { return false }
+    s.hide_unreleased_content = enabled
+    true
+}
+
+pub fn HomeCatalogSettings.set_follow_addons_order(mut s: HomeCatalogSettings, enabled: bool) -> bool {
+    if s.follow_addons_order == enabled { return false }
+    s.follow_addons_order = enabled
+    true
+}
+
+pub fn HomeCatalogSettings.set_hero_source_enabled(mut s: HomeCatalogSettings, key: str, enabled: bool) -> bool {
+    let .Some(i) = preference_at(s.preferences, key) else { return false }
+    let updated = s.preferences[i].clone()
+    if !enabled {
+        updated.hero_source_enabled = false
+        updated.hero_auto_picked = false
+    } else if s.selected_hero_source_count(key) < HERO_SOURCE_SELECTION_LIMIT {
+        updated.hero_source_enabled = true
+        updated.hero_auto_picked = false
+    }
+    if updated == s.preferences[i] { return false }
+    s.preferences[i] = updated.clone()
+    true
+}
+
+pub fn HomeCatalogSettings.set_enabled(mut s: HomeCatalogSettings, key: str, enabled: bool) -> bool {
+    let .Some(i) = preference_at(s.preferences, key) else { return false }
+    if s.preferences[i].enabled == enabled { return false }
+    s.preferences[i].enabled = enabled
+    true
+}
+
+pub fn HomeCatalogSettings.set_custom_title(mut s: HomeCatalogSettings, key: str, title: str) -> bool {
+    let .Some(i) = preference_at(s.preferences, key) else { return false }
+    if s.preferences[i].custom_title == title { return false }
+    s.preferences[i].custom_title = title.clone()
+    true
+}
+
+pub fn HomeCatalogSettings.reset_to_defaults(mut s: HomeCatalogSettings) {
+    s.hero_enabled = true
+    s.show_catalog_type = true
+    s.hide_unreleased_content = false
+    s.follow_addons_order = false
+    s.preferences.clear()
+    s.normalize_preferences()
+    s.enforce_pinned_collections_at_top()
+}
+
+pub fn HomeCatalogSettings.move_by_index(mut s: HomeCatalogSettings, from_index: i32, to_index: i32) -> bool {
+    let keys = s.effective_ordered_keys()
+    if from_index < 0 || to_index < 0 || from_index == to_index { return false }
+    let from = from_index.to_i64().to_u64()
+    let to = to_index.to_i64().to_u64()
+    if from >= keys.len() || to >= keys.len() { return false }
+    let pinned = s.pinned_keys()
+    if pinned.contains(keys[from]) || pinned.contains(keys[to]) { return false }
+    if s.follow_addons_order {
+        let moved = drag_collection_over_addon_block(keys, keys[from], keys[to], s.collection_keys(), pinned, s.owners())
+        let .Some(order) = moved else { return false }
+        s.apply_order(order)
+    } else {
+        s.apply_order(moved_key(keys, from, to))
+    }
+    true
+}
+
+pub fn HomeCatalogSettings.apply_from_remote(mut s: HomeCatalogSettings, payload: SyncHomeCatalogPayload) {
+    s.show_catalog_type = payload.show_catalog_type
+    s.hide_unreleased_content = payload.hide_unreleased_content
+    if payload.items.is_empty() { return }
+    let remote: Vec<StoredPreference> = []
+    for item in payload.items {
+        let key: str = if !nuvio.content.is_blank(item.key) {
+            item.key.clone()
+        } else if item.is_collection {
+            "collection_${item.collection_id}"
+        } else {
+            "${item.addon_id}:${item.type_}:${item.catalog_id}"
+        }
+        let hero = true
+        let auto_picked = false
+        if preference_of(s.preferences, key) is .Some(existing) {
+            hero = existing.hero_source_enabled
+            auto_picked = existing.hero_auto_picked
+        }
+        put_preference(mut remote, StoredPreference {
+            key: key.clone(),
+            custom_title: item.custom_title.clone(),
+            enabled: item.enabled,
+            hero_source_enabled: hero,
+            order: item.order,
+            hero_auto_picked: auto_picked,
+        })
+    }
+    // Keys only this device knows (or that need the explicit sync key) are kept.
+    let known = s.catalog_keys()
+    for c in s.collection_definitions {
+        known.insert(c.key.clone())
+    }
+    let preserved: Vec<StoredPreference> = []
+    for p in s.preferences {
+        let explicit = !p.key.starts_with("collection_") && p.key.split(":").len() > 3
+        if preference_at(remote, p.key).is_none() && (known.contains(p.key) || explicit) { preserved.push(p.clone()) }
+    }
+    for p in remote {
+        preserved.push(p.clone())
+    }
+    s.preferences = preserved.clone()
+    s.normalize_preferences()
+}
+
+/// The order shown: the saved one, or the add-ons' when that choice is on.
+fn HomeCatalogSettings.shown_orders(s: HomeCatalogSettings) -> Map<str, i32> {
+    let out: Map<str, i32> = []
+    for p in s.preferences {
+        out.insert(p.key.clone(), p.order)
+    }
+    if s.follow_addons_order {
+        let keys = s.effective_ordered_keys()
+        for i in 0..keys.len() {
+            out.insert(keys[i].clone(), i.to_i64().to_i32())
+        }
+    }
+    out
+}
+
+pub fn HomeCatalogSettings.snapshot(s: HomeCatalogSettings) -> HomeCatalogSettingsSnapshot {
+    let orders = s.shown_orders()
+    let preferences: Map<str, HomeCatalogPreference> = []
+    for p in s.preferences {
+        let order: i32 = orders.lookup(p.key) ?? 0
+        preferences.insert(p.key.clone(), HomeCatalogPreference {
+            custom_title: p.custom_title.clone(),
+            enabled: p.enabled,
+            hero_source_enabled: p.hero_source_enabled,
+            order,
+        })
+    }
+    HomeCatalogSettingsSnapshot {
+        hero_enabled: s.hero_enabled,
+        show_catalog_type: s.show_catalog_type,
+        hide_unreleased_content: s.hide_unreleased_content,
+        preferences: preferences.clone(),
+    }
+}
+
+pub fn HomeCatalogSettings.ui_state(s: HomeCatalogSettings) -> HomeCatalogSettingsUiState {
+    let orders = s.shown_orders()
+    let items: Vec<HomeCatalogSettingsItem> = []
+    for definition in s.definitions {
+        let custom_title = ""
+        let enabled = true
+        let hero = true
+        if preference_of(s.preferences, definition.key) is .Some(p) {
+            custom_title = p.custom_title.clone()
+            enabled = p.enabled
+            hero = p.hero_source_enabled
+        }
+        let order: i32 = orders.lookup(definition.key) ?? 0
+        items.push(HomeCatalogSettingsItem {
+            key: definition.key.clone(),
+            default_title: definition.default_title.clone(),
+            addon_name: definition.addon_name.clone(),
+            custom_title: custom_title.clone(),
+            enabled,
+            hero_source_enabled: hero,
+            order,
+            is_collection: false,
+            collection_id: .None,
+            is_pinned_to_top: false,
+            can_reorder: !s.follow_addons_order,
+            addon_key: .Some(catalog_addon_key(definition)),
+        })
+    }
+    for definition in s.collection_definitions {
+        let custom_title = ""
+        let enabled = true
+        if preference_of(s.preferences, definition.key) is .Some(p) {
+            custom_title = p.custom_title.clone()
+            enabled = p.enabled
+        }
+        let order: i32 = orders.lookup(definition.key) ?? 0
+        items.push(HomeCatalogSettingsItem {
+            key: definition.key.clone(),
+            default_title: definition.title.clone(),
+            addon_name: definition.subtitle.clone(),
+            custom_title: custom_title.clone(),
+            enabled,
+            hero_source_enabled: false,
+            order,
+            is_collection: true,
+            collection_id: .Some(definition.collection_id.clone()),
+            is_pinned_to_top: definition.is_pinned_to_top,
+            can_reorder: true,
+            addon_key: .None,
+        })
+    }
+    let by_order: Vec<i32> = []
+    for i in items {
+        by_order.push(i.order)
+    }
+    let sorted: Vec<HomeCatalogSettingsItem> = []
+    for i in stable_order(by_order) {
+        sorted.push(items[i].clone())
+    }
+    HomeCatalogSettingsUiState {
+        hero_enabled: s.hero_enabled,
+        show_catalog_type: s.show_catalog_type,
+        hide_unreleased_content: s.hide_unreleased_content,
+        follow_addons_order: s.follow_addons_order,
+        items: sorted.clone(),
+    }
+}
+
+/// The text to store now, or None when it is what storage already has.
+pub fn HomeCatalogSettings.persist(mut s: HomeCatalogSettings) -> Option<str> {
+    let orders: Vec<i32> = []
+    for p in s.preferences {
+        orders.push(p.order)
+    }
+    let items: Vec<StoredPreference> = []
+    for i in stable_order(orders) {
+        items.push(s.preferences[i].clone())
+    }
+    let payload = std.json.encode(StoredCatalogSettings {
+        hero_enabled: s.hero_enabled,
+        show_catalog_type: s.show_catalog_type,
+        hide_unreleased_content: s.hide_unreleased_content,
+        follow_addons_order: s.follow_addons_order,
+        items: items.clone(),
+    })
+    if s.last_persisted_payload is .Some(last) && last == payload { return .None }
+    s.last_persisted_payload = .Some(payload.clone())
+    .Some(payload)
+}
+
+// HomeCatalogAddonsOrder.kt
+
+fn moved_key(order: Vec<str>, from: u64, to: u64) -> Vec<str> {
+    let rest: Vec<str> = []
+    for i in 0..order.len() {
+        if i != from { rest.push(order[i].clone()) }
+    }
+    let out: Vec<str> = []
+    for i in 0..rest.len() {
+        if i == to { out.push(order[from].clone()) }
+        out.push(rest[i].clone())
+    }
+    if to >= rest.len() { out.push(order[from].clone()) }
+    out
+}
+
+pub fn follow_addons_order_keys(addon_keys: Vec<str>, collection_keys: Vec<str>, reference: Vec<str>, owners: Map<str, str>) -> Vec<str> {
+    let result: Vec<str> = []
+    if reference.is_empty() {
+        for k in addon_keys {
+            result.push(k.clone())
+        }
+        for k in collection_keys {
+            result.push(k.clone())
+        }
+        return result
+    }
+    let collections: Set<str> = []
+    for k in collection_keys {
+        collections.insert(k.clone())
+    }
+    let index: Map<str, u64> = []
+    for i in 0..addon_keys.len() {
+        index.insert(addon_keys[i].clone(), i)
+    }
+    let added: Set<str> = []
+    let pointer: u64 = 0
+    for key in reference {
+        if collections.contains(key) {
+            if added.insert(key.clone()) { result.push(key.clone()) }
+            continue
+        }
+        let .Some(target) = index.lookup(key) else { continue }
+        while pointer <= target {
+            if added.insert(addon_keys[pointer].clone()) { result.push(addon_keys[pointer].clone()) }
+            pointer += 1
+        }
+    }
+    for i in pointer..addon_keys.len() {
+        if added.insert(addon_keys[i].clone()) { result.push(addon_keys[i].clone()) }
+    }
+    for k in collection_keys {
+        if added.insert(k.clone()) { result.push(k.clone()) }
+    }
+    move_collections_to_addon_boundaries(result, collections, owners)
+}
+
+fn owner_at(order: Vec<str>, index: i64, owners: Map<str, str>) -> Option<str> {
+    if index < 0 || index.to_u64() >= order.len() { return .None }
+    owners.lookup(order[index.to_u64()])
+}
+
+/// Whether there is a catalog row (not a collection) of `owner` at `index`.
+fn is_catalog_of(order: Vec<str>, index: i64, collection_keys: Set<str>, owners: Map<str, str>, owner: str) -> bool {
+    if index < 0 || index.to_u64() >= order.len() { return false }
+    if collection_keys.contains(order[index.to_u64()]) { return false }
+    match owner_at(order, index, owners) {
+        .Some(o) => o == owner,
+        .None => false,
+    }
+}
+
+fn position_of(order: Vec<str>, key: str) -> Option<u64> {
+    for i in 0..order.len() {
+        if order[i] == key { return .Some(i) }
+    }
+    .None
+}
+
+pub fn move_collection_across_addon_block(
+    order: Vec<str>,
+    key: str,
+    direction: i32,
+    collection_keys: Set<str>,
+    pinned_keys: Set<str>,
+    owners: Map<str, str>,
+) -> Option<Vec<str>> {
+    if !collection_keys.contains(key) || pinned_keys.contains(key) || direction == 0 { return .None }
+    let .Some(current) = position_of(order, key) else { return .None }
+    let step: i64 = if direction < 0 { -1 } else { 1 }
+    let count = order.len().to_i64()
+    let scan = current.to_i64() + step
+    while scan >= 0 && scan < count && collection_keys.contains(order[scan.to_u64()]) {
+        scan += step
+    }
+    let .Some(owner) = owner_at(order, scan, owners) else { return .None }
+    while is_catalog_of(order, scan + step, collection_keys, owners, owner) {
+        scan += step
+    }
+    let target = scan.to_u64()
+    if target == current || pinned_keys.contains(order[target]) { return .None }
+    .Some(moved_key(order, current, target))
+}
+
+pub fn drag_collection_over_addon_block(
+    order: Vec<str>,
+    key: str,
+    target_key: str,
+    collection_keys: Set<str>,
+    pinned_keys: Set<str>,
+    owners: Map<str, str>,
+) -> Option<Vec<str>> {
+    if !collection_keys.contains(key) || pinned_keys.contains(key) || pinned_keys.contains(target_key) { return .None }
+    let .Some(from) = position_of(order, key) else { return .None }
+    let .Some(target) = position_of(order, target_key) else { return .None }
+    if from == target { return .None }
+    if collection_keys.contains(target_key) { return .Some(moved_key(order, from, target)) }
+    let direction: i32 = if target > from { 1 } else { -1 }
+    move_collection_across_addon_block(order, key, direction, collection_keys, pinned_keys, owners)
+}
+
+/// The owner of the first catalog row from `index` going `step`.
+fn nearest_owner(order: Vec<str>, index: u64, step: i64, collection_keys: Set<str>, owners: Map<str, str>) -> Option<str> {
+    let scan = index.to_i64() + step
+    while scan >= 0 && scan < order.len().to_i64() {
+        let key = order[scan.to_u64()].clone()
+        if !collection_keys.contains(key) { return owners.lookup(key) }
+        scan += step
+    }
+    .None
+}
+
+fn move_collections_to_addon_boundaries(move result: Vec<str>, collection_keys: Set<str>, owners: Map<str, str>) -> Vec<str> {
+    let changed = true
+    while changed {
+        changed = false
+        let index: u64 = 0
+        while index < result.len() {
+            if !collection_keys.contains(result[index]) {
+                index += 1
+                continue
+            }
+            let previous = nearest_owner(result, index, -1, collection_keys, owners)
+            if previous is .Some(owner) && previous == nearest_owner(result, index, 1, collection_keys, owners) {
+                let insert_at = index
+                while insert_at + 1 < result.len() && is_catalog_of(result, insert_at.to_i64() + 1, collection_keys, owners, owner) {
+                    insert_at += 1
+                }
+                if insert_at != index {
+                    result = moved_key(result, index, insert_at)
+                    changed = true
+                }
+            }
+            index += 1
+        }
+    }
+    result
+}

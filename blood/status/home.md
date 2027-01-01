@@ -13,3 +13,7 @@ Left out, and why:
 checks. Left out: storage, repositories, sync, editor, folder detail and the TMDB resolver (need core and
 the metadata service). `CollectionFolder.mobile_focus_gif_enabled` (never stored) is not in the struct
 because std.Json has no way to skip a field. The "Invalid JSON: ..." detail differs from serde's.
+
+`home_catalog_settings`: ported as a state object (`HomeCatalogSettings`). Left out: reading/writing the
+stored file, the active-profile key, publishing to Home and the server pull (need core and account). The
+caller passes row definitions in and stores what `persist` returns.
