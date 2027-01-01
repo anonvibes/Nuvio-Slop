@@ -1,0 +1,19 @@
+namespace nuvio.debrid
+
+test "p2p_settings_are_kept_per_profile" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let storage = nuvio.core.Storage.at("/p2p/data", "/p2p/cache")?
+        let repository = P2pSettingsRepository.new()
+        repository.set_p2p_enabled(storage, 1, true)
+        repository.set_enable_upload(storage, 1, false)
+        repository.set_hide_torrent_stats(storage, 1, true)
+        repository.on_profile_changed(storage, 2)
+        assert repository.ui_state() == P2pSettingsUiState {}
+        repository.on_profile_changed(storage, 1)
+        assert repository.ui_state() == P2pSettingsUiState { p2p_enabled: true, enable_upload: false, hide_torrent_stats: true }
+        repository.clear_local_state()
+        assert repository.ui_state() == P2pSettingsUiState {}
+        P2pSettingsRepository.close(move repository)
+        nuvio.core.Storage.close(move storage)
+    }
+}

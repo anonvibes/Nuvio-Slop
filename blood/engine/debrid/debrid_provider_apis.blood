@@ -1,0 +1,193 @@
+namespace nuvio.debrid
+
+// `DebridProviderApis` and the device sign-in answers of direct_debrid_resolver.rs.
+
+// Kotlin `PremiumizeConfig.CLIENT_ID` (public default from composeApp/build.gradle.kts).
+pub const PREMIUMIZE_CLIENT_ID: str = "350574336"
+
+@derive(std.Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct DebridDeviceAuthorization {
+    pub provider_id: str,
+    pub device_code: str,
+    pub user_code: str,
+    pub verification_url: str,
+    pub friendly_verification_url: str,
+    pub interval_seconds: i32,
+    pub expires_at: Option<str>,
+}
+
+@derive(std.Eq)
+pub enum DebridDeviceAuthorizationTokenResult {
+    Authorized(str),
+    Pending,
+    Expired,
+    Unsupported,
+    Failed(Option<str>),
+}
+
+/// The text, unless it is absent or only white space.
+priv fn filled(value: Option<str>) -> Option<str> {
+    let .Some(v) = value else { return .None }
+    if nuvio.content.is_blank(v) { .None } else { .Some(v.clone()) }
+}
+
+priv fn interval_of(value: Option<i32>) -> i32 {
+    match value {
+        .Some(i) => std.num.max(i, 1),
+        .None => 5,
+    }
+}
+
+pub fn premiumize_device_authorization_from_response(response: DebridApiResponse<PremiumizeDeviceAuthorizationDto>, provider_id: str) -> Option<DebridDeviceAuthorization> {
+    if !response.is_successful() { return .None }
+    let .Some(data) = response.body else { return .None }
+    let .Some(device_code) = filled(data.device_code) else { return .None }
+    let .Some(user_code) = filled(data.user_code) else { return .None }
+    let .Some(verification_url) = filled(data.verification_uri) else { return .None }
+    let friendly: str = filled(data.verification_uri_complete) ?? verification_url.clone()
+    let expires_at: Option<str> = match data.expires_in {
+        .Some(e) => if e > 0 { .Some("${e}s") } else { .None },
+        .None => .None,
+    }
+    .Some(DebridDeviceAuthorization {
+        provider_id: provider_id.clone(),
+        device_code: device_code.clone(),
+        user_code: user_code.clone(),
+        verification_url: verification_url.clone(),
+        friendly_verification_url: friendly,
+        interval_seconds: interval_of(data.interval),
+        expires_at: expires_at,
+    })
+}
+
+pub fn torbox_device_authorization_from_response(response: DebridApiResponse<TorboxEnvelopeDto<TorboxDeviceAuthorizationDto>>) -> Option<DebridDeviceAuthorization> {
+    if !response.is_successful() { return .None }
+    let .Some(envelope) = response.body else { return .None }
+    if envelope.success == .Some(false) { return .None }
+    let .Some(data) = envelope.data else { return .None }
+    let .Some(device_code) = filled(data.device_code) else { return .None }
+    let .Some(user_code) = filled(data.code) else { return .None }
+    let .Some(verification_url) = filled(data.verification_url) else { return .None }
+    let friendly: str = filled(data.friendly_verification_url) ?? verification_url.clone()
+    .Some(DebridDeviceAuthorization {
+        provider_id: TORBOX_ID,
+        device_code: device_code.clone(),
+        user_code: user_code.clone(),
+        verification_url: verification_url.clone(),
+        friendly_verification_url: friendly,
+        interval_seconds: interval_of(data.interval),
+        expires_at: filled(data.expires_at),
+    })
+}
+
+pub fn torbox_device_authorization_token_result(response: DebridApiResponse<TorboxEnvelopeDto<TorboxDeviceTokenDto>>) -> DebridDeviceAuthorizationTokenResult {
+    let success: Option<bool> = .None
+    let token: Option<str> = .None
+    let error: Option<str> = .None
+    let detail: Option<str> = .None
+    if response.body is .Some(envelope) {
+        success = envelope.success
+        if envelope.data is .Some(data) { token = data.access_token.clone() }
+        error = envelope.error.clone()
+        detail = envelope.detail.clone()
+    }
+    if response.is_successful() && success != .Some(false) {
+        if filled(token) is .Some(t) { return .Authorized(t.clone()) }
+    }
+    let parts: Vec<str> = []
+    if error is .Some(e) { parts.push(e.clone()) }
+    if detail is .Some(d) { parts.push(d.clone()) }
+    parts.push(response.raw_body.clone())
+    let message = std.text.lower(std.text.join(parts, " "))
+    for word in ["pending", "not authorized", "not been used", "not used yet", "scan the code"] {
+        if message.contains(word) { return .Pending }
+    }
+    if message.contains("expired") {
+        .Expired
+    } else if response.status == 404 || response.status == 409 || response.status == 425 {
+        .Pending
+    } else if response.status == 410 {
+        .Expired
+    } else if detail.is_some() {
+        .Failed(detail.clone())
+    } else {
+        .Failed(error.clone())
+    }
+}
+
+pub fn premiumize_device_authorization_token_result(response: DebridApiResponse<PremiumizeDeviceTokenDto>) -> DebridDeviceAuthorizationTokenResult {
+    let token: Option<str> = .None
+    let error: Option<str> = .None
+    let description: Option<str> = .None
+    if response.body is .Some(body) {
+        token = body.access_token.clone()
+        error = body.error.clone()
+        description = body.error_description.clone()
+    }
+    if response.is_successful() {
+        if filled(token) is .Some(t) { return .Authorized(t.clone()) }
+    }
+    let code: str = std.text.lower(error.clone() ?? "")
+    if code == "authorization_pending" || code == "slow_down" { return .Pending }
+    if code == "invalid_grant" || code == "expired_token" { return .Expired }
+    if code == "access_denied" { return .Failed(description.clone()) }
+    if response.status == 400 && nuvio.content.is_blank(code) { return .Pending }
+    if description.is_some() {
+        .Failed(description.clone())
+    } else if error.is_some() {
+        .Failed(error.clone())
+    } else {
+        .Failed(.Some(response.raw_body.clone()))
+    }
+}
+
+/// Kotlin `object DebridProviderApis` (+ `DebridProviderApi` implementations).
+pub struct DebridProviderApis {
+    pub torbox: TorboxApiClient = TorboxApiClient {},
+    pub premiumize: PremiumizeApiClient = PremiumizeApiClient {},
+    pub premiumize_client_id: str = PREMIUMIZE_CLIENT_ID,
+}
+
+/// Whether Kotlin `apiFor(providerId)` has an implementation; returns the canonical id.
+pub fn debrid_api_for(provider_id: Option<str>) -> Option<str> {
+    let .Some(p) = provider_by_id(provider_id) else { return .None }
+    if p.id == TORBOX_ID || p.id == PREMIUMIZE_ID { .Some(p.id.clone()) } else { .None }
+}
+
+pub fn DebridProviderApis.validate_api_key(a: DebridProviderApis, provider_id: str, api_key: str) -> bool needs { http.Client } {
+    let id: str = debrid_api_for(.Some(provider_id.clone())) ?? ""
+    if id == TORBOX_ID {
+        a.torbox.validate_api_key(api_key)
+    } else if id == PREMIUMIZE_ID {
+        a.premiumize.validate_api_key(api_key)
+    } else {
+        false
+    }
+}
+
+pub fn DebridProviderApis.start_device_authorization(a: DebridProviderApis, provider_id: str, app_name: str) -> Option<DebridDeviceAuthorization>
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    let id: str = debrid_api_for(.Some(provider_id.clone())) ?? ""
+    if id == TORBOX_ID {
+        torbox_device_authorization_from_response(a.torbox.start_device_authorization(app_name)?)
+    } else if id == PREMIUMIZE_ID {
+        premiumize_device_authorization_from_response(a.premiumize.start_device_authorization(a.premiumize_client_id)?, PREMIUMIZE_ID)
+    } else {
+        .None
+    }
+}
+
+/// A failed request is an error (Kotlin throws).
+pub fn DebridProviderApis.try_redeem_device_authorization(a: DebridProviderApis, provider_id: str, device_code: str) -> DebridDeviceAuthorizationTokenResult
+    needs { http.Client } fails { nuvio.core.HttpError } {
+    let normalized = nuvio.content.uni_trim(device_code)
+    let id: str = debrid_api_for(.Some(provider_id.clone())) ?? ""
+    if id.is_empty() { return .Unsupported }
+    if normalized.is_empty() { return .Failed(.None) }
+    if id == TORBOX_ID {
+        torbox_device_authorization_token_result(a.torbox.redeem_device_authorization(normalized)?)
+    } else {
+        premiumize_device_authorization_token_result(a.premiumize.redeem_device_authorization(a.premiumize_client_id, normalized)?)
+    }
+}

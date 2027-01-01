@@ -1,0 +1,169 @@
+namespace nuvio.debrid
+
+// Port of debrid_device_auth_flow.rs (desktop-bridge DebridDeviceAuthFlow.kt). Device codes stay in
+// the engine and share the stored pending session.
+//
+// The clock and the active profile are arguments: `active_profile` is asked again after each network
+// call, so a profile switch made meanwhile is seen.
+
+pub const DEVICE_AUTH_LIFETIME_MS: i64 = 900000
+pub const DEVICE_AUTH_APP_NAME: str = "Nuvio"
+
+struct PendingSignIn {
+    authorization: DebridDeviceAuthorization,
+    next_poll: i64,
+    deadline: i64,
+}
+
+struct DeviceSessions {
+    sessions: std.Map<str, PendingSignIn> = std.Map.new(),
+    profile_id: Option<i32> = .None,
+}
+
+pub struct DebridDeviceAuthFlow {
+    priv state: std.sync.Mutex<DeviceSessions>,
+    pub apis: DebridProviderApis = DebridProviderApis {},
+}
+
+pub fn DebridDeviceAuthFlow.new() -> DebridDeviceAuthFlow {
+    DebridDeviceAuthFlow { state: std.sync.Mutex.new(DeviceSessions {}) }
+}
+
+pub fn DebridDeviceAuthFlow.close(move f: DebridDeviceAuthFlow) {
+    let DebridDeviceAuthFlow { state, apis } = move f
+    let _ = std.sync.Mutex.into_inner(move state)
+}
+
+/// Drops the sessions of another profile.
+priv fn DebridDeviceAuthFlow.select_scope(f: DebridDeviceAuthFlow, profile: i32) {
+    f.state.with { mut s => {
+        if s.profile_id != .Some(profile) {
+            s.sessions = std.Map.new()
+            s.profile_id = .Some(profile)
+        }
+    } }
+}
+
+pub fn DebridDeviceAuthFlow.reset(f: DebridDeviceAuthFlow) {
+    f.state.with { mut s => { s.sessions = std.Map.new() } }
+}
+
+priv fn DebridDeviceAuthFlow.pending(f: DebridDeviceAuthFlow, provider_id: str) -> Option<PendingSignIn> {
+    f.state.with { mut s => s.sessions.get_cloned(provider_id.clone()) }
+}
+
+pub fn DebridDeviceAuthFlow.cancel(f: DebridDeviceAuthFlow, storage: nuvio.core.Storage, profile_id: i32, provider_id: str)
+    needs { std.sys.Fs, std.sys.Clock } {
+    f.select_scope(profile_id)
+    f.state.with { mut s => { let _ = s.sessions.remove(provider_id.clone()) } }
+    DebridSettingsStorage { profile_id: profile_id }.clear_pending_device_authorization(storage, provider_id)
+}
+
+pub fn DebridDeviceAuthFlow.next_poll(f: DebridDeviceAuthFlow, profile_id: i32, provider_id: str) -> Option<i64> {
+    f.select_scope(profile_id)
+    match f.pending(provider_id) {
+        .Some(p) => .Some(p.next_poll),
+        .None => .None,
+    }
+}
+
+priv fn interval_millis(authorization: DebridDeviceAuthorization) -> i64 {
+    std.num.max(authorization.interval_seconds, 1).to_i64() * 1000
+}
+
+priv fn usable(a: DebridDeviceAuthorization, provider_id: str) -> bool {
+    a.provider_id == provider_id && !nuvio.content.is_blank(a.device_code) && !nuvio.content.is_blank(a.user_code)
+}
+
+priv fn cached_authorization(text: Option<str>, provider_id: str) -> Option<DebridDeviceAuthorization> {
+    let .Some(saved) = text else { return .None }
+    let parsed: Result<DebridDeviceAuthorization, std.json.Bad> = try std.json.decode<DebridDeviceAuthorization>(saved)
+    match move parsed {
+        .Ok(a) => if usable(a, provider_id) { .Some(move a) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+priv fn invalid_authorization() -> () fails { nuvio.bridge.BridgeError } {
+    fail nuvio.bridge.BridgeError.of("DEVICE_AUTH_INVALID_RESPONSE", "Invalid authorization response")
+}
+
+priv fn profile_changed() -> () fails { nuvio.bridge.BridgeError } {
+    fail nuvio.bridge.BridgeError.failed("Sign-in profile changed")
+}
+
+priv fn request_authorization(apis: DebridProviderApis, provider_id: str) -> Option<DebridDeviceAuthorization>
+    needs { http.Client } {
+    try {
+        apis.start_device_authorization(provider_id, DEVICE_AUTH_APP_NAME)?
+    } catch {
+        _ => .None
+    }
+}
+
+pub fn DebridDeviceAuthFlow.start(f: DebridDeviceAuthFlow, storage: nuvio.core.Storage, active_profile: () -> i32, now: i64, provider_id: str, restart: bool) -> DebridDeviceAuthorization
+    needs { std.sys.Fs, std.sys.Clock, http.Client } fails { nuvio.bridge.BridgeError } {
+    let expected = active_profile()
+    f.select_scope(expected)
+    if restart { f.cancel(storage, expected, provider_id) }
+    if f.pending(provider_id) is .Some(p) { return p.authorization.clone() }
+    let store = DebridSettingsStorage { profile_id: expected }
+    let found: Option<DebridDeviceAuthorization> = cached_authorization(store.load_pending_device_authorization(storage, provider_id), provider_id)
+    if found.is_none() { found = request_authorization(f.apis, provider_id) }
+    let .Some(authorization) = move found else {
+        fail nuvio.bridge.BridgeError.of("DEVICE_AUTH_START_FAILED", "Could not start sign-in.")
+    }
+    if !usable(authorization, provider_id) { invalid_authorization()? }
+    if active_profile() != expected { profile_changed()? }
+    store.save_pending_device_authorization(storage, provider_id, std.json.encode(authorization.clone()))
+    let pending = PendingSignIn {
+        authorization: authorization.clone(),
+        next_poll: now + interval_millis(authorization),
+        deadline: now + DEVICE_AUTH_LIFETIME_MS,
+    }
+    f.state.with { mut s => { s.sessions.insert(provider_id.clone(), pending.clone()) } }
+    authorization
+}
+
+/// "pending", "authorized", "expired" or "failed".
+pub fn DebridDeviceAuthFlow.poll(f: DebridDeviceAuthFlow, storage: nuvio.core.Storage, repository: DebridSettingsRepository, active_profile: () -> i32, now: i64, provider_id: str) -> str
+    needs { std.sys.Fs, std.sys.Clock, http.Client } fails { nuvio.bridge.BridgeError } {
+    let expected = active_profile()
+    f.select_scope(expected)
+    let found = f.pending(provider_id)
+    let .Some(pending) = move found else {
+        fail nuvio.bridge.BridgeError.of("DEVICE_AUTH_NOT_FOUND", "No pending sign-in")
+    }
+    if now < pending.next_poll { return "pending" }
+    let next = now + interval_millis(pending.authorization)
+    f.state.with { mut s => {
+        s.sessions.insert(provider_id.clone(), PendingSignIn { authorization: pending.authorization.clone(), next_poll: next, deadline: pending.deadline })
+    } }
+    let result: Option<DebridDeviceAuthorizationTokenResult> = .None
+    try {
+        result = .Some(f.apis.try_redeem_device_authorization(provider_id, pending.authorization.device_code)?)
+    } catch {
+        _ => {}
+    }
+    if active_profile() != expected { profile_changed()? }
+    let answer: str = "failed"
+    match result {
+        .None => {
+            if now < pending.deadline { return "pending" }
+        },
+        .Some(outcome) => match outcome {
+            .Authorized(token) => {
+                if !nuvio.content.is_blank(token) {
+                    // The flow has no way to record the edit for credential sync; see blood/status/debrid.md.
+                    let _ = repository.set_provider_api_key(storage, expected, provider_id, token)
+                    answer = "authorized"
+                }
+            },
+            .Pending => return "pending",
+            .Expired => answer = "expired",
+            .Unsupported | .Failed(_) => {},
+        },
+    }
+    f.cancel(storage, expected, provider_id)
+    answer
+}

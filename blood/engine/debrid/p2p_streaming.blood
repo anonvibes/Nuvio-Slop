@@ -1,0 +1,99 @@
+namespace nuvio.debrid
+
+// Port of p2p_streaming.rs: saved peer-to-peer settings only. Torrent playback was removed; account
+// sync still carries these values so that the owner's other devices keep theirs.
+
+@derive(Copy, std.Eq)
+pub struct P2pSettingsUiState {
+    pub p2p_enabled: bool = false,
+    pub enable_upload: bool = true,
+    pub hide_torrent_stats: bool = false,
+}
+
+pub const P2P_SETTINGS_STORE: str = "torrent_settings"
+
+struct P2pState {
+    loaded: bool = false,
+    ui: P2pSettingsUiState = P2pSettingsUiState {},
+}
+
+/// Kotlin `object P2pSettingsRepository` (with `P2pSettingsStorage`).
+pub struct P2pSettingsRepository {
+    priv state: std.sync.Mutex<P2pState>,
+}
+
+pub fn P2pSettingsRepository.new() -> P2pSettingsRepository {
+    P2pSettingsRepository { state: std.sync.Mutex.new(P2pState {}) }
+}
+
+pub fn P2pSettingsRepository.close(move r: P2pSettingsRepository) {
+    let P2pSettingsRepository { state } = move r
+    let _ = std.sync.Mutex.into_inner(move state)
+}
+
+pub fn P2pSettingsRepository.ui_state(r: P2pSettingsRepository) -> P2pSettingsUiState {
+    r.state.with { mut s => s.ui }
+}
+
+pub fn P2pSettingsRepository.ensure_loaded(r: P2pSettingsRepository, storage: nuvio.core.Storage, profile_id: i32) needs { std.sys.Fs } {
+    let loaded: bool = r.state.with { mut s => s.loaded }
+    if !loaded { r.on_profile_changed(storage, profile_id) }
+}
+
+priv fn p2p_boolean(storage: nuvio.core.Storage, profile_id: i32, key: str, fallback: bool) -> bool needs { std.sys.Fs } {
+    storage.get_boolean(P2P_SETTINGS_STORE, nuvio.core.profile_key(key, profile_id)) ?? fallback
+}
+
+pub fn P2pSettingsRepository.on_profile_changed(r: P2pSettingsRepository, storage: nuvio.core.Storage, profile_id: i32) needs { std.sys.Fs } {
+    let ui = P2pSettingsUiState {
+        p2p_enabled: p2p_boolean(storage, profile_id, "p2p_enabled", false),
+        enable_upload: p2p_boolean(storage, profile_id, "enable_upload", true),
+        hide_torrent_stats: p2p_boolean(storage, profile_id, "hide_torrent_stats", false),
+    }
+    r.state.with { mut s => {
+        s.loaded = true
+        s.ui = ui
+    } }
+}
+
+pub fn P2pSettingsRepository.clear_local_state(r: P2pSettingsRepository) {
+    r.state.with { mut s => {
+        s.loaded = false
+        s.ui = P2pSettingsUiState {}
+    } }
+}
+
+priv fn P2pSettingsRepository.publish(r: P2pSettingsRepository, ui: P2pSettingsUiState) {
+    r.state.with { mut s => { s.ui = ui } }
+}
+
+priv fn save_p2p(storage: nuvio.core.Storage, profile_id: i32, key: str, value: bool) needs { std.sys.Fs, std.sys.Clock } {
+    storage.put_boolean(P2P_SETTINGS_STORE, nuvio.core.profile_key(key, profile_id), value)
+}
+
+pub fn P2pSettingsRepository.set_p2p_enabled(r: P2pSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, enabled: bool) needs { std.sys.Fs, std.sys.Clock } {
+    r.ensure_loaded(storage, profile_id)
+    let ui = r.ui_state()
+    if ui.p2p_enabled == enabled { return }
+    ui.p2p_enabled = enabled
+    r.publish(ui)
+    save_p2p(storage, profile_id, "p2p_enabled", enabled)
+}
+
+pub fn P2pSettingsRepository.set_enable_upload(r: P2pSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, enabled: bool) needs { std.sys.Fs, std.sys.Clock } {
+    r.ensure_loaded(storage, profile_id)
+    let ui = r.ui_state()
+    if ui.enable_upload == enabled { return }
+    ui.enable_upload = enabled
+    r.publish(ui)
+    save_p2p(storage, profile_id, "enable_upload", enabled)
+}
+
+pub fn P2pSettingsRepository.set_hide_torrent_stats(r: P2pSettingsRepository, storage: nuvio.core.Storage, profile_id: i32, enabled: bool) needs { std.sys.Fs, std.sys.Clock } {
+    r.ensure_loaded(storage, profile_id)
+    let ui = r.ui_state()
+    if ui.hide_torrent_stats == enabled { return }
+    ui.hide_torrent_stats = enabled
+    r.publish(ui)
+    save_p2p(storage, profile_id, "hide_torrent_stats", enabled)
+}

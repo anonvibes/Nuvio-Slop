@@ -1,0 +1,137 @@
+namespace nuvio.debrid
+
+const START_URL: str = "https://api.torbox.app/v1/api/user/auth/device/start?app=Nuvio"
+const TOKEN_URL: str = "https://api.torbox.app/v1/api/user/auth/device/token"
+
+const START_ANSWER: str = "{\"success\":true,\"data\":{\"device_code\":\"private-device-code\",\"code\":\"ABCD\",\"verification_url\":\"https://example.test/approve\",\"friendly_verification_url\":\"example.test\",\"interval\":2}}"
+
+const AUTHORIZED_ANSWER: str = "{\"success\":true,\"data\":{\"access_token\":\"private-access-token\"}}"
+
+fn auth_stub(status: u16, answer: str) -> http.ClientStubConfig {
+    http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url(START_URL), 200, START_ANSWER))
+        .with_route(http.StubRoute.text(.Post, http.StubMatch.Url(TOKEN_URL), status, answer))
+}
+
+fn offline_stub() -> http.ClientStubConfig {
+    http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, http.StubMatch.Url(START_URL), 200, START_ANSWER))
+}
+
+fn profile_one() -> i32 { 1 }
+
+fn expected_authorization() -> DebridDeviceAuthorization {
+    DebridDeviceAuthorization {
+        provider_id: "torbox",
+        device_code: "private-device-code",
+        user_code: "ABCD",
+        verification_url: "https://example.test/approve",
+        friendly_verification_url: "example.test",
+        interval_seconds: 2,
+        expires_at: .None,
+    }
+}
+
+fn saved_sign_in(storage: nuvio.core.Storage, profile_id: i32) -> Option<str> needs { std.sys.Fs } {
+    DebridSettingsStorage { profile_id: profile_id }.load_pending_device_authorization(storage, "torbox")
+}
+
+fn saved_key(repository: DebridSettingsRepository, storage: nuvio.core.Storage, profile_id: i32) -> str needs { std.sys.Fs, std.sys.Clock } {
+    repository.snapshot(storage, profile_id).provider_api_keys.get_cloned("torbox") ?? ""
+}
+
+test "sign_in_resumes_polls_on_time_and_stores_the_credential" {
+    let config = auth_stub(200, AUTHORIZED_ANSWER)
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(move config) } {
+        let storage = nuvio.core.Storage.at("/auth/data", "/auth/cache")?
+        defer nuvio.core.Storage.close(move storage)
+        let repository = DebridSettingsRepository.new()
+        defer DebridSettingsRepository.close(move repository)
+        let first = DebridDeviceAuthFlow.new()
+        defer DebridDeviceAuthFlow.close(move first)
+        assert first.start(storage, profile_one, 0, "torbox", false)? == expected_authorization()
+
+        // A second flow (the app restarted) resumes the saved code.
+        let flow = DebridDeviceAuthFlow.new()
+        defer DebridDeviceAuthFlow.close(move flow)
+        assert flow.start(storage, profile_one, 0, "torbox", false)? == expected_authorization()
+        assert saved_sign_in(storage, 1).is_some()
+        assert flow.poll(storage, repository, profile_one, 0, "torbox")? == "pending"
+        assert flow.poll(storage, repository, profile_one, 2000, "torbox")? == "authorized"
+        assert saved_key(repository, storage, 1) == "private-access-token"
+        assert saved_sign_in(storage, 1).is_none()
+        assert flow.next_poll(1, "torbox").is_none()
+    }
+}
+
+test "a_network_failure_keeps_polling_until_the_deadline" {
+    let config = offline_stub()
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(move config) } {
+        let storage = nuvio.core.Storage.at("/auth/data", "/auth/cache")?
+        defer nuvio.core.Storage.close(move storage)
+        let repository = DebridSettingsRepository.new()
+        defer DebridSettingsRepository.close(move repository)
+        let flow = DebridDeviceAuthFlow.new()
+        defer DebridDeviceAuthFlow.close(move flow)
+        let _ = flow.start(storage, profile_one, 0, "torbox", false)?
+        assert flow.poll(storage, repository, profile_one, 2000, "torbox")? == "pending"
+        assert flow.next_poll(1, "torbox") == .Some(4000)
+        assert flow.poll(storage, repository, profile_one, 900000, "torbox")? == "failed"
+        assert saved_sign_in(storage, 1).is_none()
+        assert saved_key(repository, storage, 1).is_empty()
+    }
+}
+
+test "expired_codes_clear_the_session" {
+    let config = auth_stub(410, "{}")
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(move config) } {
+        let storage = nuvio.core.Storage.at("/auth/data", "/auth/cache")?
+        defer nuvio.core.Storage.close(move storage)
+        let repository = DebridSettingsRepository.new()
+        defer DebridSettingsRepository.close(move repository)
+        let flow = DebridDeviceAuthFlow.new()
+        defer DebridDeviceAuthFlow.close(move flow)
+        let _ = flow.start(storage, profile_one, 0, "torbox", false)?
+        assert flow.poll(storage, repository, profile_one, 2000, "torbox")? == "expired"
+        assert saved_sign_in(storage, 1).is_none()
+        let _ = flow.start(storage, profile_one, 2000, "torbox", true)?
+        assert flow.next_poll(1, "torbox") == .Some(4000)
+    }
+}
+
+test "a_profile_switch_during_a_request_saves_nothing_into_either_profile" {
+    let config = auth_stub(200, AUTHORIZED_ANSWER)
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(move config) } {
+        let storage = nuvio.core.Storage.at("/auth/data", "/auth/cache")?
+        defer nuvio.core.Storage.close(move storage)
+        let repository = DebridSettingsRepository.new()
+        defer DebridSettingsRepository.close(move repository)
+        let flow = DebridDeviceAuthFlow.new()
+        defer DebridDeviceAuthFlow.close(move flow)
+
+        // Answers 1 when first asked and 2 afterwards.
+        let during_start = std.sync.Atomic.new(0u64)
+        let started = try flow.start(storage, { => if during_start.fetch_add(1u64, .SeqCst) == 0 { 1i32 } else { 2i32 } }, 0, "torbox", false)
+        assert started.is_err()
+        assert saved_sign_in(storage, 1).is_none() && saved_sign_in(storage, 2).is_none()
+
+        let _ = flow.start(storage, profile_one, 0, "torbox", false)?
+        let original = saved_sign_in(storage, 1)
+        let during_poll = std.sync.Atomic.new(0u64)
+        let polled = try flow.poll(storage, repository, { => if during_poll.fetch_add(1u64, .SeqCst) == 0 { 1i32 } else { 2i32 } }, 2000, "torbox")
+        assert polled.is_err()
+        assert saved_key(repository, storage, 1).is_empty()
+        assert saved_key(repository, storage, 2).is_empty()
+        assert saved_sign_in(storage, 1) == original
+        assert flow.next_poll(2, "torbox").is_none()
+    }
+}
+
+test "token_answers_are_read_like_the_desktop_app" {
+    let response: DebridApiResponse<PremiumizeDeviceTokenDto> = DebridApiResponse { status: 400, body: .None, raw_body: "" }
+    assert premiumize_device_authorization_token_result(response) == .Pending
+    let denied: DebridApiResponse<PremiumizeDeviceTokenDto> = DebridApiResponse { status: 400, body: .Some(PremiumizeDeviceTokenDto { error: .Some("access_denied"), error_description: .Some("no") }), raw_body: "" }
+    assert premiumize_device_authorization_token_result(denied) == .Failed(.Some("no"))
+    let waiting: DebridApiResponse<TorboxEnvelopeDto<TorboxDeviceTokenDto>> = DebridApiResponse { status: 400, body: .None, raw_body: "Code has not been used yet" }
+    assert torbox_device_authorization_token_result(waiting) == .Pending
+}
