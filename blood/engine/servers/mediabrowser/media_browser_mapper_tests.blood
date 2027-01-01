@@ -1,0 +1,46 @@
+namespace nuvio.servers.mediabrowser
+
+const ITEM: str = r#"{"Id":"i1","Name":"The Matrix","Type":"Movie","ProductionYear":1999,"CommunityRating":8.7,"RunTimeTicks":81600000000,"PremiereDate":"1999-03-31T00:00:00.0000000Z","Genres":["Action"],"ProviderIds":{"Imdb":"tt0133093","Tmdb":"603","MyAnimeList":"1","Other":null},"ImageTags":{"Primary":"abc"},"UserData":{"PlaybackPositionTicks":50000000,"Played":false},"MediaSources":[{"Id":"s1","Name":"main","Container":"mkv","Path":"/films/m.mkv","Size":9,"MediaStreams":[{"Type":"Video","Width":3840,"DisplayTitle":"4K HEVC"},{"Type":"Audio","DisplayTitle":"TrueHD 7.1"}]}],"Unknown":{"a":null}}"#
+
+fn sample_item() -> BaseItem fails { nuvio.servers.ServerException } {
+    nuvio.servers.parse_answer<BaseItem>(ITEM)?
+}
+
+fn sample_mapper() -> Mapper {
+    Mapper { base_url: "http://h:8096", connection_id: "c1" }
+}
+
+test "maps a jellyfin title" {
+    let item = sample_item()?
+    let mapper = sample_mapper()
+    if mapper.title(item) is .Some(t) {
+        assert t.preview.id == "srv1:c1:i1"
+        assert t.preview.poster == .Some("http://h:8096/Items/i1/Images/Primary?tag=abc&maxHeight=600&quality=90")
+        assert t.preview.raw_release_date == .Some("1999-03-31")
+        assert t.external_ids == nuvio.tracking.TrackingExternalIds { imdb: .Some("tt0133093"), tmdb: .Some(603), mal: .Some(1) }
+    } else {
+        assert false
+    }
+    assert mapper.details(item, []).runtime == .Some("136 min")
+    if mapper.user_state(item) is .Some(state) {
+        assert state.position_ms == 5000
+        assert state.duration_ms == 8160000
+    } else {
+        assert false
+    }
+}
+
+test "describes a jellyfin version" {
+    let found = sample_mapper().candidates(sample_item()?)
+    assert found.len() == 1
+    assert found[0].title == "4K"
+    assert found[0].description == .Some("4K HEVC \u{2022} TrueHD 7.1 \u{2022} MKV")
+    assert found[0].filename == .Some("m.mkv")
+}
+
+test "library kinds" {
+    assert library_kind(.Some("Movies"), .None) == .Some(.Movie)
+    assert library_kind(.None, .Some("CollectionFolder")) == .Some(.Mixed)
+    assert library_kind(.None, .Some("Folder")) == .None
+    assert library_kind(.Some("music"), .Some("CollectionFolder")) == .None
+}

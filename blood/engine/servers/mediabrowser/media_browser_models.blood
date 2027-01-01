@@ -1,0 +1,132 @@
+namespace nuvio.servers.mediabrowser
+
+// The wire types of media_browser_provider.rs.
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct PublicInfo {
+    pub server_name: Option<str> = .None,
+    pub version: Option<str> = .None,
+    pub product_name: Option<str> = .None,
+    pub id: Option<str> = .None,
+    @std.Json(rename: "aiostreams")
+    pub aio_streams: Option<std.json.Value> = .None,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct UserInfo {
+    pub id: str,
+    pub name: Option<str> = .None,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct AuthResult {
+    pub user: Option<UserInfo> = .None,
+    pub access_token: Option<str> = .None,
+    pub server_id: Option<str> = .None,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct PersonInfo {
+    pub id: Option<str> = .None,
+    pub name: Option<str> = .None,
+    pub role: Option<str> = .None,
+    @std.Json(rename: "Type")
+    pub kind: Option<str> = .None,
+    pub primary_image_tag: Option<str> = .None,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct UserItemData {
+    pub playback_position_ticks: Option<i64> = .None,
+    pub played: bool = false,
+    pub last_played_date: Option<str> = .None,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct MediaStream {
+    @std.Json(rename: "Type")
+    pub kind: Option<str> = .None,
+    pub index: Option<i32> = .None,
+    pub language: Option<str> = .None,
+    pub display_title: Option<str> = .None,
+    pub width: Option<i32> = .None,
+    pub height: Option<i32> = .None,
+    pub delivery_method: Option<str> = .None,
+    pub delivery_url: Option<str> = .None,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct MediaSource {
+    pub id: str = "",
+    @std.Json(rename: "Type")
+    pub kind: Option<str> = .None,
+    pub name: Option<str> = .None,
+    pub path: Option<str> = .None,
+    pub container: Option<str> = .None,
+    pub size: Option<i64> = .None,
+    @std.Json(rename: "ETag")
+    pub e_tag: Option<str> = .None,
+    pub supports_direct_play: bool = false,
+    pub supports_direct_stream: bool = false,
+    pub transcoding_url: Option<str> = .None,
+    pub default_audio_stream_index: Option<i32> = .None,
+    pub media_streams: Vec<MediaStream> = [],
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct BaseItem {
+    pub id: str = "",
+    pub name: Option<str> = .None,
+    @std.Json(rename: "Type")
+    pub kind: Option<str> = .None,
+    pub collection_type: Option<str> = .None,
+    pub overview: Option<str> = .None,
+    pub production_year: Option<i32> = .None,
+    pub premiere_date: Option<str> = .None,
+    pub end_date: Option<str> = .None,
+    pub status: Option<str> = .None,
+    pub community_rating: Option<f64> = .None,
+    pub official_rating: Option<str> = .None,
+    pub run_time_ticks: Option<i64> = .None,
+    pub genres: Vec<str> = [],
+    pub people: Vec<PersonInfo> = [],
+    pub provider_ids: Option<std.json.Value> = .None,
+    pub image_tags: Map<str, str> = [],
+    pub backdrop_image_tags: Vec<str> = [],
+    pub parent_backdrop_item_id: Option<str> = .None,
+    pub parent_backdrop_image_tags: Vec<str> = [],
+    pub parent_logo_item_id: Option<str> = .None,
+    pub parent_logo_image_tag: Option<str> = .None,
+    pub series_id: Option<str> = .None,
+    pub series_name: Option<str> = .None,
+    pub series_primary_image_tag: Option<str> = .None,
+    pub index_number: Option<i32> = .None,
+    pub index_number_end: Option<i32> = .None,
+    pub parent_index_number: Option<i32> = .None,
+    pub location_type: Option<str> = .None,
+    pub user_data: Option<UserItemData> = .None,
+    pub media_sources: Vec<MediaSource> = [],
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct ItemsResult {
+    pub items: Vec<BaseItem> = [],
+    pub total_record_count: Option<i32> = .None,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct PlaybackInfoResult {
+    pub media_sources: Vec<MediaSource> = [],
+    pub play_session_id: Option<str> = .None,
+    pub error_code: Option<str> = .None,
+}

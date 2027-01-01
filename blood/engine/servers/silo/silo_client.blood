@@ -65,16 +65,12 @@ pub const FORM_FACTOR: str = "desktop"
 /// The name the server shows for this device in its list of signed-in devices.
 pub const DEVICE_NAME: str = "Nuvio on Windows"
 
-pub struct Header {
-    pub name: str,
-    pub value: str,
-}
 
-pub fn device_headers(device_id: str, app_version: str) -> Vec<Header> {
+pub fn device_headers(device_id: str, app_version: str) -> Vec<nuvio.servers.Header> {
     [
-        Header { name: "X-Device-ID", value: device_id.clone() },
-        Header { name: "X-Silo-Device-Id", value: device_id.clone() },
-        Header { name: "X-Client-Name", value: "Nuvio" },
-        Header { name: "X-Client-Version", value: nuvio.servers.first_chars(app_version, 64) },
+        nuvio.servers.Header { name: "X-Device-ID", value: device_id.clone() },
+        nuvio.servers.Header { name: "X-Silo-Device-Id", value: device_id.clone() },
+        nuvio.servers.Header { name: "X-Client-Name", value: "Nuvio" },
+        nuvio.servers.Header { name: "X-Client-Version", value: nuvio.servers.first_chars(app_version, 64) },
     ]
 }

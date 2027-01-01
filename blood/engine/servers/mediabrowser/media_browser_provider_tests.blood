@@ -1,0 +1,102 @@
+namespace nuvio.servers.mediabrowser
+
+test "addresses are normalized and bad ones refused" {
+    assert normalize_server_address("192.168.1.10:8096", "") == .Some("http://192.168.1.10:8096")
+    assert normalize_server_address(" https://media.example.com/jellyfin/ ", "") == .Some("https://media.example.com/jellyfin")
+    assert normalize_server_address("https://media.example.com/jellyfin/web/index.html", "") == .Some("https://media.example.com/jellyfin")
+    assert normalize_server_address("http://host:8096/web/?x=1#/home", "") == .Some("http://host:8096")
+    assert normalize_server_address("https://media.example.com/emby", "") == .Some("https://media.example.com/emby")
+    assert normalize_server_address("https://media.example.com/emby/web/index.html", "/emby") == .Some("https://media.example.com")
+    assert normalize_server_address("http://host:8096/EMBY/", "/emby") == .Some("http://host:8096")
+    assert normalize_server_address("", "") == .None
+    assert normalize_server_address("ftp://host", "") == .None
+    assert normalize_server_address("https://user:secret@host", "") == .None
+}
+
+test "old servers are refused" {
+    assert is_supported_version(.Jellyfin, .Some("10.9.0"))
+    assert is_supported_version(.Jellyfin, .Some("11"))
+    assert !is_supported_version(.Jellyfin, .Some("10.8.13"))
+    assert is_supported_version(.Emby, .Some("4.8.0.0"))
+    assert !is_supported_version(.Emby, .None)
+    assert !is_supported_server(.Emby, PublicInfo { version: .Some("10.9"), product_name: .Some("Jellyfin Server") })
+}
+
+test "the authorization header" {
+    assert authorization_value("Windows", "1.2", "d\"1", .Some("t")) == "MediaBrowser Client=\"Nuvio\", Device=\"Windows\", DeviceId=\"d1\", Version=\"1.2\", Token=\"t\""
+    assert with_api_key("http://h/v?a=1", "t") == "http://h/v?a=1&api_key=t"
+    assert with_api_key("http://h/v?ApiKey=1", "t") == "http://h/v?ApiKey=1"
+}
+
+fn sample_session() -> nuvio.servers.ServerSession {
+    nuvio.servers.ServerSession {
+        connection: nuvio.servers.ServerConnection { id: "c1", provider_id: "emby", name: "E", address: "http://h", remote_server_id: "s", remote_user_id: "u 1", user_name: "n", credential_ref: "k" },
+        token: "tok",
+    }
+}
+
+fn sample_request(direct: bool) -> nuvio.servers.ServerPlaybackRequest {
+    nuvio.servers.ServerPlaybackRequest {
+        target: nuvio.servers.ServerPlaybackTarget { item: nuvio.servers.ServerItemRef { connection_id: "c1", item_id: "i1" }, media_source_id: .Some("s1") },
+        capabilities: nuvio.servers.ServerPlayerCapabilities { allow_direct_play: direct },
+        audio_stream_index: .None,
+        subtitle_stream_index: .None,
+    }
+}
+
+test "a conversion is played from the server's link" {
+    let info = PlaybackInfoResult {
+        media_sources: [MediaSource {
+            id: "s1",
+            transcoding_url: .Some("/videos/i1/master.m3u8?AudioStreamIndex=1&TranscodeReasons=A%2C%20B"),
+            media_streams: [
+                MediaStream { kind: .Some("Audio"), index: .Some(1), language: .Some("eng") },
+                MediaStream { kind: .Some("Subtitle"), index: .Some(2), delivery_method: .Some("External"), delivery_url: .Some("/subs/2.vtt") },
+            ],
+        }],
+    }
+    let playback = playback_session(.Emby, sample_session(), sample_request(false), info, "dev")?
+    assert playback.url == "http://h/emby/videos/i1/master.m3u8?AudioStreamIndex=1&TranscodeReasons=A%2C%20B&api_key=tok"
+    assert playback.play_method == .Transcode
+    assert playback.audio_tracks[0].selected
+    assert playback.audio_tracks[0].label == "eng"
+    assert playback.subtitles[0].url == "http://h/emby/subs/2.vtt?api_key=tok"
+    assert playback.subtitles[0].language == "und"
+    assert playback.transcode_reasons.len() == 2
+    let event = nuvio.servers.ServerPlaybackEvent { kind: .Pause, position_ms: 10, is_paused: true }
+    assert report_body(playback, event) == r#"{"ItemId":"i1","MediaSourceId":"s1","PositionTicks":100000,"IsPaused":true,"PlayMethod":"Transcode","CanSeek":true,"EventName":"Pause"}"#
+}
+
+test "the playback question" {
+    let text = std.json.encode(playback_info_request("u1", sample_request(true)))
+    assert text.starts_with(r#"{"UserId":"u1","MediaSourceId":"s1","MaxStreamingBitrate":1000000000,"EnableDirectPlay":true,"EnableDirectStream":true,"#)
+    assert text.contains(r#""DeviceProfile":{"Name":"Nuvio","MaxStreamingBitrate":1000000000,"DirectPlayProfiles":[{"Type":"Video"}],"#)
+    assert text.contains(r#""MinSegments":1,"BreakOnNonKeyFrames":false}]"#)
+}
+
+test "a library page asks emby under its own path" {
+    let reply = http.StubReply.Ok { status: 200u16, body: std.bytes.of_str(r#"{"Items":[{"Id":"1","Name":"A","Type":"Movie"}],"TotalRecordCount":1}"#) }
+    let config = http.ClientStubConfig.empty().with_default_reply(move reply)
+    provide { http.Client.Stub(move config) } {
+        let provider = MediaBrowserProvider { flavor: .Emby, device_id: "d", platform: "Windows", version: "1" }
+        let memory = MediaBrowserMemory.new()
+        let library = nuvio.servers.ServerLibrary { id: "l", name: "Films", kind: .Movie }
+        let page = provider.library_page(mut memory, sample_session(), library, 0, 10)?
+        assert page.total_count == .Some(1)
+        assert page.items[0].preview.id == "srv1:c1:1"
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "a refused request carries what the status means" {
+    let reply = http.StubReply.Ok { status: 401u16, body: std.bytes.of_str("") }
+    let config = http.ClientStubConfig.empty().with_default_reply(move reply)
+    provide { http.Client.Stub(move config) } {
+        let provider = MediaBrowserProvider { flavor: .Jellyfin, device_id: "d", platform: "Windows", version: "1" }
+        let failed = try provider.libraries(sample_session())
+        match failed {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.failure == .AuthRequired && e.message == "HTTP 401",
+        }
+    }
+}

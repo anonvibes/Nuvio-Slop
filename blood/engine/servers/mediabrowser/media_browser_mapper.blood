@@ -1,0 +1,454 @@
+namespace nuvio.servers.mediabrowser
+
+// The mapper of media_browser_provider.rs: Jellyfin and Emby replies to the app's titles.
+
+pub const TICKS_PER_MS: i64 = 10000
+
+/// `value` is `expected`, ignoring ASCII case.
+pub fn is_word(value: Option<str>, expected: str) -> bool {
+    match value {
+        .Some(v) => std.text.eq_ignore_ascii_case(v, expected),
+        .None => false,
+    }
+}
+
+pub fn item_type(kind: nuvio.servers.ServerMediaKind) -> str {
+    match kind {
+        .Movie => "Movie",
+        .Series => "Series",
+        .Collection => "BoxSet",
+        .Mixed => "Movie,Series",
+    }
+}
+
+pub fn media_kind(item: BaseItem) -> Option<nuvio.servers.ServerMediaKind> {
+    if is_word(item.kind, "Movie") {
+        .Some(.Movie)
+    } else if is_word(item.kind, "Series") {
+        .Some(.Series)
+    } else if is_word(item.kind, "BoxSet") || is_word(item.kind, "Folder") {
+        .Some(.Collection)
+    } else {
+        .None
+    }
+}
+
+pub fn item_ids(item: BaseItem) -> nuvio.tracking.TrackingExternalIds {
+    let ids = nuvio.tracking.TrackingExternalIds {}
+    if item.provider_ids is .Some(found) {
+        if found is .Object { keys, values } {
+            for i in 0..keys.len() {
+                let .Some(text) = values.get(i).as_str() else {
+                    continue
+                }
+                let id = nuvio.content.uni_trim(text)
+                if id.is_empty() {
+                    continue
+                }
+                let name = std.text.lower(keys.get(i).trim())
+                let space: str = if name == "myanimelist" { "mal" } else { name.clone() }
+                ids = ids.merge_missing(nuvio.tracking.parse_tracking_external_ids(.Some("$space:$id")))
+            }
+        }
+    }
+    let real = match ids.imdb {
+        .Some(v) => v.starts_with("tt"),
+        .None => false,
+    }
+    if !real {
+        ids.imdb = .None
+    }
+    ids
+}
+
+pub fn library_kind(collection_type: Option<str>, kind: Option<str>) -> Option<nuvio.servers.ServerMediaKind> {
+    let name: str = match collection_type {
+        .Some(c) => std.text.lower(c),
+        .None => "",
+    }
+    match name {
+        "movies" => .Some(.Movie),
+        "tvshows" => .Some(.Series),
+        "boxsets" => .Some(.Collection),
+        "" | "mixed" => {
+            if is_word(kind, "CollectionFolder") {
+                .Some(.Mixed)
+            } else {
+                .None
+            }
+        },
+        _ => .None,
+    }
+}
+
+fn ticks_to_minutes(ticks: i64) -> i32 {
+    (ticks / TICKS_PER_MS / 60000).to_i32()
+}
+
+pub fn resolution_label(stream: MediaStream) -> Option<str> {
+    let width = stream.width ?? 0i32
+    let height = stream.height ?? 0i32
+    if width >= 3200 || height >= 2000 {
+        .Some("4K")
+    } else if width >= 1800 || height >= 1000 {
+        .Some("1080p")
+    } else if width >= 1200 || height >= 700 {
+        .Some("720p")
+    } else if height > 0 {
+        .Some("${height}p")
+    } else {
+        .None
+    }
+}
+
+pub struct Mapper {
+    pub base_url: str,
+    pub connection_id: str,
+}
+
+fn item_reference(m: Mapper, item_id: str) -> str {
+    nuvio.servers.ServerItemRef { connection_id: m.connection_id.clone(), item_id: item_id.clone() }.encode()
+}
+
+struct ImageBound {
+    width: Option<i32>,
+    height: Option<i32>,
+}
+
+fn wide(width: i32) -> ImageBound {
+    ImageBound { width: .Some(width), height: .None }
+}
+
+fn tall(height: i32) -> ImageBound {
+    ImageBound { width: .None, height: .Some(height) }
+}
+
+fn number_param(value: Option<i32>) -> Option<str> {
+    match value {
+        .Some(v) => .Some("$v"),
+        .None => .None,
+    }
+}
+
+fn image_url(m: Mapper, item_id: str, kind: str, tag: str, bound: ImageBound) -> Option<str> {
+    let query: Vec<nuvio.servers.QueryPair> = [
+        nuvio.servers.query_pair("tag", tag),
+        nuvio.servers.optional_pair("maxWidth", number_param(bound.width)),
+        nuvio.servers.optional_pair("maxHeight", number_param(bound.height)),
+        nuvio.servers.query_pair("quality", "90"),
+    ]
+    let segment = nuvio.servers.path_segment(item_id)
+    let built: Option<str> = try nuvio.servers.build_url(m.base_url, "/Items/$segment/Images/$kind", query)
+    built
+}
+
+fn tagged_image(m: Mapper, item_id: str, kind: str, tag: Option<str>, bound: ImageBound) -> Option<str> {
+    let .Some(t) = tag else {
+        return .None
+    }
+    image_url(m, item_id, kind, t, bound)
+}
+
+fn primary_image(m: Mapper, item: BaseItem) -> Option<str> {
+    tagged_image(m, item.id, "Primary", item.image_tags.lookup("Primary"), tall(600))
+}
+
+fn backdrop_image(m: Mapper, item: BaseItem) -> Option<str> {
+    if !item.backdrop_image_tags.is_empty() {
+        return image_url(m, item.id, "Backdrop/0", item.backdrop_image_tags[0], wide(1920))
+    }
+    let .Some(parent) = item.parent_backdrop_item_id else {
+        return .None
+    }
+    if item.parent_backdrop_image_tags.is_empty() {
+        return .None
+    }
+    image_url(m, parent, "Backdrop/0", item.parent_backdrop_image_tags[0], wide(1920))
+}
+
+fn logo_image(m: Mapper, item: BaseItem) -> Option<str> {
+    if item.image_tags.lookup("Logo") is .Some(tag) {
+        return image_url(m, item.id, "Logo", tag, wide(800))
+    }
+    let .Some(parent) = item.parent_logo_item_id else {
+        return .None
+    }
+    tagged_image(m, parent, "Logo", item.parent_logo_image_tag, wide(800))
+}
+
+fn year_text(year: Option<i32>) -> Option<str> {
+    match year {
+        .Some(y) => .Some("$y"),
+        .None => .None,
+    }
+}
+
+fn release_text(item: BaseItem, kind: nuvio.servers.ServerMediaKind) -> Option<str> {
+    let .Some(start) = item.production_year else {
+        return .None
+    }
+    if kind != .Series {
+        return .Some("$start")
+    }
+    if is_word(item.status, "Continuing") {
+        return .Some("$start\u{2013}")
+    }
+    let end: Option<i32> = match item.end_date {
+        .Some(d) => nuvio.content.parse_i32(nuvio.servers.first_chars(d, 4)),
+        .None => .None,
+    }
+    match end {
+        .Some(e) => {
+            if e != start {
+                .Some("$start\u{2013}$e")
+            } else {
+                .Some("$start")
+            }
+        },
+        .None => .Some("$start"),
+    }
+}
+
+fn rating_text(value: Option<f64>) -> Option<str> {
+    match value {
+        .Some(v) => .Some(nuvio.servers.format_rating(v)),
+        .None => .None,
+    }
+}
+
+pub fn Mapper.preview(m: Mapper, item: BaseItem) -> Option<nuvio.home.MetaPreview> {
+    let .Some(kind) = media_kind(item) else {
+        return .None
+    }
+    let date: Option<str> = match item.premiere_date {
+        .Some(d) => .Some(nuvio.servers.first_chars(d, 10)),
+        .None => .None,
+    }
+    let name = nuvio.servers.text_or_empty(item.name)
+    .Some(nuvio.home.MetaPreview {
+        id: item_reference(m, item.id),
+        type_: kind.content_type(),
+        name: move name,
+        poster: primary_image(m, item),
+        banner: backdrop_image(m, item),
+        logo: logo_image(m, item),
+        description: item.overview.clone(),
+        release_info: year_text(item.production_year),
+        raw_release_date: move date,
+        imdb_rating: rating_text(item.community_rating),
+        genres: item.genres.clone(),
+    })
+}
+
+pub fn Mapper.title(m: Mapper, item: BaseItem) -> Option<nuvio.servers.ServerTitle> {
+    let .Some(preview) = m.preview(item) else {
+        return .None
+    }
+    .Some(nuvio.servers.ServerTitle { preview: move preview, external_ids: item_ids(item) })
+}
+
+pub fn Mapper.resume_title(m: Mapper, item: BaseItem) -> Option<nuvio.servers.ServerTitle> {
+    if !is_word(item.kind, "Episode") {
+        return m.title(item)
+    }
+    let .Some(series_id) = item.series_id else {
+        return .None
+    }
+    let name: str = match item.series_name {
+        .Some(n) => n.clone(),
+        .None => nuvio.servers.text_or_empty(item.name),
+    }
+    let series_kind: nuvio.servers.ServerMediaKind = .Series
+    let preview = nuvio.home.MetaPreview {
+        id: item_reference(m, series_id),
+        type_: series_kind.content_type(),
+        name: move name,
+        poster: tagged_image(m, series_id, "Primary", item.series_primary_image_tag, tall(600)),
+        banner: backdrop_image(m, item),
+        logo: logo_image(m, item),
+        description: item.overview.clone(),
+    }
+    .Some(nuvio.servers.ServerTitle { preview, external_ids: nuvio.tracking.TrackingExternalIds {} })
+}
+
+fn people_named(item: BaseItem, role: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in item.people {
+        if is_word(p.kind, role) {
+            if p.name is .Some(n) {
+                out.push(n.clone())
+            }
+        }
+    }
+    out
+}
+
+pub fn Mapper.details(m: Mapper, item: BaseItem, episodes: Vec<BaseItem>) -> nuvio.content.MetaDetails {
+    let kind: nuvio.servers.ServerMediaKind = media_kind(item) ?? nuvio.servers.ServerMediaKind.Movie
+    let cast: Vec<nuvio.content.MetaPerson> = []
+    for person in item.people {
+        let name = nuvio.servers.text_or_empty(person.name)
+        if name.trim().is_empty() || !is_word(person.kind, "Actor") {
+            continue
+        }
+        let photo: Option<str> = .None
+        if person.id is .Some(id) {
+            photo = tagged_image(m, id, "Primary", person.primary_image_tag, tall(300))
+        }
+        cast.push(nuvio.content.MetaPerson { name: move name, role: person.role.clone(), photo, tmdb_id: .None })
+    }
+    let videos: Vec<nuvio.content.MetaVideo> = []
+    for episode in episodes {
+        videos.push(m.video(episode))
+    }
+    let runtime: Option<str> = .None
+    if item.run_time_ticks is .Some(t) {
+        let mins = ticks_to_minutes(t)
+        runtime = .Some("$mins min")
+    }
+    let name = nuvio.servers.text_or_empty(item.name)
+    let ids = item_ids(item)
+    nuvio.content.MetaDetails {
+        id: item_reference(m, item.id),
+        type_: kind.content_type(),
+        name: move name,
+        imdb_id: ids.imdb.clone(),
+        poster: primary_image(m, item),
+        background: backdrop_image(m, item),
+        logo: logo_image(m, item),
+        description: item.overview.clone(),
+        release_info: release_text(item, kind),
+        status: item.status.clone(),
+        imdb_rating: rating_text(item.community_rating),
+        age_rating: item.official_rating.clone(),
+        runtime: move runtime,
+        genres: item.genres.clone(),
+        director: people_named(item, "Director"),
+        writer: people_named(item, "Writer"),
+        cast,
+        videos,
+    }
+}
+
+pub fn Mapper.user_state(m: Mapper, item: BaseItem) -> Option<nuvio.servers.ServerUserState> {
+    let .Some(data) = item.user_data else {
+        return .None
+    }
+    let last_played: Option<i64> = match data.last_played_date {
+        .Some(d) => nuvio.core.iso_to_millis(d),
+        .None => .None,
+    }
+    .Some(nuvio.servers.ServerUserState {
+        video_id: item_reference(m, item.id),
+        position_ms: (data.playback_position_ticks ?? 0i64) / TICKS_PER_MS,
+        duration_ms: (item.run_time_ticks ?? 0i64) / TICKS_PER_MS,
+        played: data.played,
+        last_played_epoch_ms: last_played,
+        season: item.parent_index_number,
+        episode: item.index_number,
+        title: item.name.clone(),
+    })
+}
+
+pub fn Mapper.video(m: Mapper, item: BaseItem) -> nuvio.content.MetaVideo {
+    let runtime: Option<i32> = .None
+    if item.run_time_ticks is .Some(t) {
+        runtime = .Some(ticks_to_minutes(t))
+    }
+    let name = nuvio.servers.text_or_empty(item.name)
+    nuvio.content.MetaVideo {
+        id: item_reference(m, item.id),
+        title: move name,
+        released: item.premiere_date.clone(),
+        available: !is_word(item.location_type, "Virtual"),
+        thumbnail: tagged_image(m, item.id, "Primary", item.image_tags.lookup("Primary"), wide(640)),
+        season_poster: .None,
+        season: item.parent_index_number,
+        episode: item.index_number,
+        overview: item.overview.clone(),
+        runtime,
+        rating: item.community_rating,
+        imdb_id: .None,
+        imdb_season: .None,
+        imdb_episode: .None,
+    }
+}
+
+fn first_stream(source: MediaSource, kind: str) -> Option<MediaStream> {
+    for s in source.media_streams {
+        if is_word(s.kind, kind) {
+            return .Some(s.clone())
+        }
+    }
+    .None
+}
+
+pub fn Mapper.candidates(m: Mapper, item: BaseItem) -> Vec<nuvio.servers.ServerCandidate> {
+    let out: Vec<nuvio.servers.ServerCandidate> = []
+    if is_word(item.location_type, "Virtual") {
+        return out
+    }
+    let usable: u64 = 0
+    for source in item.media_sources {
+        if !is_word(source.kind, "Placeholder") {
+            usable += 1
+        }
+    }
+    for source in item.media_sources {
+        if is_word(source.kind, "Placeholder") {
+            continue
+        }
+        let video = first_stream(source, "Video")
+        let parts: Vec<str> = []
+        if video is .Some(v) {
+            if v.display_title is .Some(t) {
+                parts.push(t.clone())
+            }
+        }
+        if first_stream(source, "Audio") is .Some(a) {
+            if a.display_title is .Some(t) {
+                parts.push(t.clone())
+            }
+        }
+        if source.container is .Some(c) {
+            parts.push(std.text.upper(c))
+        }
+        let description = std.text.join(parts, " \u{2022} ")
+        let named = nuvio.servers.text_or_empty(source.name)
+        let resolution: Option<str> = .None
+        if video is .Some(v) {
+            resolution = resolution_label(v)
+        }
+        let title: str = if !named.trim().is_empty() && usable > 1 {
+            named.clone()
+        } else {
+            match resolution {
+                .Some(r) => r.clone(),
+                .None => named.clone(),
+            }
+        }
+        let filename: Option<str> = match source.path {
+            .Some(p) => .Some(path_basename(p)),
+            .None => .None,
+        }
+        out.push(nuvio.servers.ServerCandidate {
+            target: nuvio.servers.ServerPlaybackTarget { item: nuvio.servers.ServerItemRef { connection_id: m.connection_id.clone(), item_id: item.id.clone() }, media_source_id: .Some(source.id.clone()) },
+            title: move title,
+            description: if description.trim().is_empty() { .None } else { .Some(description.clone()) },
+            filename: move filename,
+            size_bytes: source.size,
+        })
+    }
+    out
+}
+
+/// What follows the last slash of either kind.
+fn path_basename(path: str) -> str {
+    let start: u64 = 0
+    for i in 0..path.len() {
+        if path.byte(i) == '/' || path.byte(i) == '\\' {
+            start = i + 1
+        }
+    }
+    path[start..path.len()].clone()
+}

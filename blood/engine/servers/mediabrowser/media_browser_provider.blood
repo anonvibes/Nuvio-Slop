@@ -1,0 +1,1076 @@
+namespace nuvio.servers.mediabrowser
+
+// Port of media_browser_provider.rs (Jellyfin and Emby). Wire types and the mapper are in the two files beside.
+// Differences: the searches of several libraries run one after another, and the passwords and tokens are not
+// registered with the log (core has no `add_secret`; nothing here logs them).
+
+pub const JELLYFIN_PROVIDER_ID: str = "jellyfin"
+pub const EMBY_PROVIDER_ID: str = "emby"
+
+const API_KEY: str = "api_key"
+const MAX_STREAMING_BITRATE: i64 = 1000000000
+const TITLE_LOOKUP_LIMIT: i32 = 20
+const LIST_FIELDS: str = "Overview,Genres,ProviderIds,PremiereDate"
+const DETAIL_FIELDS: str = "Overview,Genres,ProviderIds,People,PremiereDate,EndDate"
+
+/// What a refused request's HTTP status means.
+pub fn server_failure_for(status: u16) -> nuvio.servers.ServerFailure {
+    match status {
+        401 => .AuthRequired,
+        403 => .Forbidden,
+        404 => .NotFound,
+        _ => {
+            if status >= 500 && status <= 599 {
+                .Unreachable
+            } else {
+                .Failed
+            }
+        },
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum MediaBrowserFlavor {
+    Jellyfin,
+    Emby,
+}
+
+// Addresses.
+
+fn drop_suffix(text: str, suffix: str) -> str {
+    if text.ends_with(suffix) {
+        text[0..text.len() - suffix.len()].clone()
+    } else {
+        text.clone()
+    }
+}
+
+pub fn normalize_server_address(input: str, api_path: str) -> Option<str> {
+    let value = nuvio.servers.trim_trailing_slashes(nuvio.content.uni_trim(input))
+    if value.is_empty() {
+        return .None
+    }
+    if !value.contains("://") {
+        value = "http://$value"
+    }
+    let .Some(url) = nuvio.servers.web_url(value) else {
+        return .None
+    }
+    // userinfo is "user", ":password" or "user:password".
+    if url.host.is_empty() || !(url.userinfo.is_empty() || url.userinfo == ":") {
+        return .None
+    }
+    let path = nuvio.servers.trim_trailing_slashes(url.path)
+    path = drop_suffix(path, "/web/index.html")
+    path = nuvio.servers.trim_trailing_slashes(drop_suffix(path, "/web"))
+    if !api_path.is_empty() && path.len() >= api_path.len() {
+        let cut = path.len() - api_path.len()
+        if path.is_char_boundary(cut) && std.text.eq_ignore_ascii_case(path[cut..path.len()], api_path) {
+            path = path[0..cut].clone()
+        }
+    }
+    let root = nuvio.servers.origin(url)
+    .Some(nuvio.servers.trim_trailing_slashes("$root$path"))
+}
+
+fn quoted_value(value: str) -> str {
+    value.replace("\"", "").replace("\r", "").replace("\n", "")
+}
+
+pub fn authorization_value(platform: str, version: str, device_id: str, token: Option<str>) -> str {
+    let device = quoted_value(device_id)
+    let shown_platform = quoted_value(platform)
+    let shown_version = quoted_value(version)
+    let value = "MediaBrowser Client=\"Nuvio\", Device=\"$shown_platform\", DeviceId=\"$device\", Version=\"$shown_version\""
+    if token is .Some(t) {
+        let shown = quoted_value(t)
+        value.push(", Token=\"$shown\"")
+    }
+    value
+}
+
+pub fn with_api_key(url: str, token: str) -> str {
+    if nuvio.servers.query_value(url, API_KEY).is_some() || nuvio.servers.query_value(url, "ApiKey").is_some() {
+        return url.clone()
+    }
+    let separator: str = if url.contains("?") { "&" } else { "?" }
+    "$url$separator$API_KEY=$token"
+}
+
+// Requests.
+
+pub struct Endpoint {
+    pub path: str,
+    pub query: Vec<nuvio.servers.QueryPair>,
+}
+
+fn plain_endpoint(path: str) -> Endpoint {
+    Endpoint { path: path.clone(), query: [] }
+}
+
+fn user_endpoint(path: str, user_id: str) -> Endpoint {
+    Endpoint { path: path.clone(), query: [nuvio.servers.query_pair("userId", user_id)] }
+}
+
+fn jellyfin_like(flavor: MediaBrowserFlavor) -> bool {
+    flavor == .Jellyfin
+}
+
+pub fn views_endpoint(flavor: MediaBrowserFlavor, user: str) -> Endpoint {
+    if jellyfin_like(flavor) {
+        user_endpoint("/UserViews", user)
+    } else {
+        let u = nuvio.servers.path_segment(user)
+        plain_endpoint("/Users/$u/Views")
+    }
+}
+
+pub fn items_endpoint(flavor: MediaBrowserFlavor, user: str) -> Endpoint {
+    if jellyfin_like(flavor) {
+        user_endpoint("/Items", user)
+    } else {
+        let u = nuvio.servers.path_segment(user)
+        plain_endpoint("/Users/$u/Items")
+    }
+}
+
+pub fn item_endpoint(flavor: MediaBrowserFlavor, user: str, item: str) -> Endpoint {
+    let i = nuvio.servers.path_segment(item)
+    if jellyfin_like(flavor) {
+        user_endpoint("/Items/$i", user)
+    } else {
+        let u = nuvio.servers.path_segment(user)
+        plain_endpoint("/Users/$u/Items/$i")
+    }
+}
+
+pub fn resume_endpoint(flavor: MediaBrowserFlavor, user: str) -> Endpoint {
+    if jellyfin_like(flavor) {
+        user_endpoint("/UserItems/Resume", user)
+    } else {
+        let u = nuvio.servers.path_segment(user)
+        plain_endpoint("/Users/$u/Items/Resume")
+    }
+}
+
+pub fn played_endpoint(flavor: MediaBrowserFlavor, user: str, item: str) -> Endpoint {
+    let i = nuvio.servers.path_segment(item)
+    if jellyfin_like(flavor) {
+        user_endpoint("/UserPlayedItems/$i", user)
+    } else {
+        let u = nuvio.servers.path_segment(user)
+        plain_endpoint("/Users/$u/PlayedItems/$i")
+    }
+}
+
+pub struct LookupFilter {
+    pub name: str,
+    pub value: str,
+}
+
+fn trimmed(value: Option<str>) -> str {
+    match value {
+        .Some(v) => nuvio.content.uni_trim(v),
+        .None => "",
+    }
+}
+
+/// Jellyfin searches by name; Emby by any of the ids. None when there is nothing to search by.
+pub fn title_lookup_filter(flavor: MediaBrowserFlavor, query: nuvio.servers.ServerTitleQuery) -> Option<LookupFilter> {
+    if jellyfin_like(flavor) {
+        let name = trimmed(query.name)
+        if name.is_empty() {
+            return .None
+        }
+        return .Some(LookupFilter { name: "searchTerm", value: move name })
+    }
+    let ids: Vec<str> = []
+    if query.ids.imdb is .Some(v) {
+        ids.push("imdb.$v")
+    }
+    if query.ids.tmdb is .Some(v) {
+        ids.push("tmdb.$v")
+    }
+    if query.ids.tvdb is .Some(v) {
+        ids.push("tvdb.$v")
+    }
+    if ids.is_empty() {
+        return .None
+    }
+    .Some(LookupFilter { name: "anyProviderIdEquals", value: std.text.join(ids, ",") })
+}
+
+/// Jellyfin again with the original name, when it differs.
+pub fn title_retry_filter(flavor: MediaBrowserFlavor, query: nuvio.servers.ServerTitleQuery) -> Option<LookupFilter> {
+    if !jellyfin_like(flavor) {
+        return .None
+    }
+    let original = trimmed(query.original_name)
+    if original.is_empty() {
+        return .None
+    }
+    if query.name.is_some() && std.text.lower(trimmed(query.name)) == std.text.lower(original) {
+        return .None
+    }
+    .Some(LookupFilter { name: "searchTerm", value: move original })
+}
+
+fn leading_number_of(part: str) -> Option<i32> {
+    let digits = nuvio.servers.silo.leading_digits(part)
+    let .Some(d) = digits else {
+        return .None
+    }
+    nuvio.content.parse_i32(d)
+}
+
+/// Jellyfin 10.9 or newer, Emby 4.7 or newer.
+pub fn is_supported_version(flavor: MediaBrowserFlavor, version: Option<str>) -> bool {
+    let .Some(v) = version else {
+        return false
+    }
+    let parts = v.split(".")
+    if parts.is_empty() || leading_number_of(parts[0]).is_none() {
+        return false
+    }
+    let minimum: Vec<i32> = match flavor {
+        .Jellyfin => [10, 9],
+        .Emby => [4, 7],
+    }
+    for index in 0..minimum.len() {
+        let actual: i32 = if index < parts.len() { leading_number_of(parts[index]) ?? 0i32 } else { 0 }
+        if actual != minimum[index] {
+            return actual > minimum[index]
+        }
+    }
+    true
+}
+
+pub fn is_supported_server(flavor: MediaBrowserFlavor, info: PublicInfo) -> bool {
+    if !jellyfin_like(flavor) {
+        if info.product_name is .Some(p) {
+            if std.text.lower(p).contains("jellyfin") {
+                return false
+            }
+        }
+    }
+    is_supported_version(flavor, info.version)
+}
+
+// Bodies.
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+struct DirectPlayProfile {
+    @std.Json(rename: "Type")
+    kind: str,
+    @std.Json(omit_empty)
+    container: Option<str> = .None,
+    @std.Json(omit_empty)
+    video_codec: Option<str> = .None,
+    @std.Json(omit_empty)
+    audio_codec: Option<str> = .None,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+struct TranscodingProfile {
+    @std.Json(rename: "Type")
+    kind: str,
+    container: str,
+    video_codec: str,
+    audio_codec: str,
+    protocol: str,
+    context: str,
+    max_audio_channels: str,
+    min_segments: i32,
+    break_on_non_key_frames: bool,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+struct SubtitleProfile {
+    format: str,
+    method: str,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct DeviceProfile {
+    pub name: str,
+    pub max_streaming_bitrate: i64,
+    pub direct_play_profiles: Vec<DirectPlayProfile>,
+    pub transcoding_profiles: Vec<TranscodingProfile>,
+    pub subtitle_profiles: Vec<SubtitleProfile>,
+}
+
+pub fn device_profile(capabilities: nuvio.servers.ServerPlayerCapabilities) -> DeviceProfile {
+    let direct: Vec<DirectPlayProfile> = []
+    if capabilities.allow_direct_play {
+        direct.push(DirectPlayProfile { kind: "Video" })
+    } else {
+        direct.push(DirectPlayProfile { kind: "Video", container: .Some("mp4,m4v,mkv,webm,mov"), video_codec: .Some("h264,hevc,vp8,vp9,av1"), audio_codec: .Some("aac,mp3,ac3,eac3,flac,opus,vorbis") })
+    }
+    let text_formats: Vec<str> = ["srt", "subrip", "ass", "ssa", "vtt", "webvtt"]
+    let image_formats: Vec<str> = ["pgssub", "dvdsub", "dvbsub"]
+    let subtitles: Vec<SubtitleProfile> = []
+    for f in text_formats {
+        subtitles.push(SubtitleProfile { format: f.clone(), method: "Embed" })
+    }
+    subtitles.push(SubtitleProfile { format: "mov_text", method: "Embed" })
+    for f in image_formats {
+        subtitles.push(SubtitleProfile { format: f.clone(), method: "Embed" })
+    }
+    for f in text_formats {
+        subtitles.push(SubtitleProfile { format: f.clone(), method: "External" })
+    }
+    for f in image_formats {
+        subtitles.push(SubtitleProfile { format: f.clone(), method: "Encode" })
+    }
+    DeviceProfile {
+        name: "Nuvio",
+        max_streaming_bitrate: MAX_STREAMING_BITRATE,
+        direct_play_profiles: direct,
+        transcoding_profiles: [TranscodingProfile { kind: "Video", container: "ts", video_codec: "hevc,h264", audio_codec: "aac,mp3,ac3", protocol: "hls", context: "Streaming", max_audio_channels: "6", min_segments: 1, break_on_non_key_frames: false }],
+        subtitle_profiles: subtitles,
+    }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct PlaybackInfoRequest {
+    pub user_id: str,
+    @std.Json(omit_empty)
+    pub media_source_id: Option<str>,
+    @std.Json(omit_empty)
+    pub audio_stream_index: Option<i32>,
+    @std.Json(omit_empty)
+    pub subtitle_stream_index: Option<i32>,
+    pub max_streaming_bitrate: i64,
+    pub enable_direct_play: bool,
+    pub enable_direct_stream: bool,
+    pub enable_transcoding: bool,
+    pub allow_video_stream_copy: bool,
+    pub allow_audio_stream_copy: bool,
+    pub auto_open_live_stream: bool,
+    pub is_playback: bool,
+    pub device_profile: DeviceProfile,
+}
+
+pub fn playback_info_request(user_id: str, request: nuvio.servers.ServerPlaybackRequest) -> PlaybackInfoRequest {
+    PlaybackInfoRequest {
+        user_id: user_id.clone(),
+        media_source_id: request.target.media_source_id.clone(),
+        audio_stream_index: request.audio_stream_index,
+        subtitle_stream_index: request.subtitle_stream_index,
+        max_streaming_bitrate: MAX_STREAMING_BITRATE,
+        enable_direct_play: request.capabilities.allow_direct_play,
+        enable_direct_stream: true,
+        enable_transcoding: true,
+        allow_video_stream_copy: true,
+        allow_audio_stream_copy: true,
+        auto_open_live_stream: false,
+        is_playback: true,
+        device_profile: device_profile(request.capabilities),
+    }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+struct PlaybackReport {
+    item_id: str,
+    media_source_id: str,
+    @std.Json(omit_empty)
+    play_session_id: Option<str>,
+    position_ticks: i64,
+    is_paused: bool,
+    play_method: str,
+    can_seek: bool,
+    @std.Json(omit_empty)
+    event_name: Option<str>,
+}
+
+pub fn report_path(kind: nuvio.servers.ServerPlaybackEventType) -> str {
+    match kind {
+        .Start => "/Sessions/Playing",
+        .Stop => "/Sessions/Playing/Stopped",
+        .Progress | .Pause | .Resume => "/Sessions/Playing/Progress",
+    }
+}
+
+pub fn report_body(playback: nuvio.servers.ServerPlaybackSession, event: nuvio.servers.ServerPlaybackEvent) -> str {
+    let event_name: Option<str> = match event.kind {
+        .Pause => .Some("Pause"),
+        .Resume => .Some("Unpause"),
+        .Progress => .Some("TimeUpdate"),
+        .Start | .Stop => .None,
+    }
+    let position = std.num.clamp(event.position_ms, 0i64, 922337203685477i64)
+    std.json.encode(PlaybackReport {
+        item_id: playback.target.item.item_id.clone(),
+        media_source_id: playback.media_source_id.clone(),
+        play_session_id: playback.play_session_id.clone(),
+        position_ticks: position * TICKS_PER_MS,
+        is_paused: event.is_paused,
+        play_method: playback.play_method.wire_name(),
+        can_seek: true,
+        event_name: move event_name,
+    })
+}
+
+// Playback.
+
+/// The server's link under the API root; Emby's answers may already start with /emby.
+fn resolve_link(flavor: MediaBrowserFlavor, address: str, server_url: str) -> str {
+    let api = api_path(flavor)
+    if !api.is_empty() && server_url.len() >= api.len() && server_url.is_char_boundary(api.len()) && std.text.eq_ignore_ascii_case(server_url[0..api.len()], api) {
+        "$address$server_url"
+    } else {
+        "$address$api$server_url"
+    }
+}
+
+pub fn api_path(flavor: MediaBrowserFlavor) -> str {
+    match flavor {
+        .Jellyfin => "",
+        .Emby => "/emby",
+    }
+}
+
+fn server_track(stream: MediaStream, selected: Option<i32>) -> Option<nuvio.servers.ServerTrack> {
+    let .Some(index) = stream.index else {
+        return .None
+    }
+    let label: str = match stream.display_title {
+        .Some(t) => t.clone(),
+        .None => match stream.language {
+            .Some(l) => l.clone(),
+            .None => "$index",
+        },
+    }
+    let chosen = match selected {
+        .Some(s) => s == index,
+        .None => false,
+    }
+    .Some(nuvio.servers.ServerTrack { index, label: move label, language: stream.language.clone(), selected: chosen })
+}
+
+fn query_index(url: str, name: str) -> Option<i32> {
+    let .Some(value) = nuvio.servers.query_value(url, name) else {
+        return .None
+    }
+    nuvio.content.parse_i32(value)
+}
+
+pub fn playback_session(flavor: MediaBrowserFlavor, session: nuvio.servers.ServerSession, request: nuvio.servers.ServerPlaybackRequest, info: PlaybackInfoResult, device_id: str) -> nuvio.servers.ServerPlaybackSession fails { nuvio.servers.ServerException } {
+    let item_id = request.target.item.item_id.clone()
+    if info.error_code is .Some(code) {
+        if code == "NotAllowed" {
+            fail nuvio.servers.ServerException.new(.Forbidden, .None)
+        }
+        fail nuvio.servers.ServerException.new(.Unsupported, .Some(code.clone()))
+    }
+    let found: Option<u64> = .None
+    for i in 0..info.media_sources.len() {
+        if request.target.media_source_id is .Some(wanted) {
+            if info.media_sources[i].id == wanted {
+                found = .Some(i)
+                break
+            }
+        }
+    }
+    if found.is_none() {
+        for i in 0..info.media_sources.len() {
+            if !is_word(info.media_sources[i].kind, "Placeholder") {
+                found = .Some(i)
+                break
+            }
+        }
+    }
+    let .Some(at) = found else {
+        fail nuvio.servers.ServerException.new(.NotFound, .None)
+    }
+    let source = info.media_sources[at].clone()
+    let address = session.connection.address.clone()
+    let api = api_path(flavor)
+    let url = ""
+    let method: nuvio.servers.ServerPlayMethod = .Transcode
+    if source.supports_direct_play && request.capabilities.allow_direct_play {
+        let segment = nuvio.servers.path_segment(item_id)
+        let query: Vec<nuvio.servers.QueryPair> = [
+            nuvio.servers.query_pair("static", "true"),
+            nuvio.servers.query_pair("mediaSourceId", source.id),
+            nuvio.servers.optional_pair("playSessionId", info.play_session_id),
+            nuvio.servers.query_pair("deviceId", device_id),
+            nuvio.servers.optional_pair("tag", source.e_tag),
+            nuvio.servers.query_pair(API_KEY, session.token),
+        ]
+        url = nuvio.servers.build_url("$address$api", "/Videos/$segment/stream", query)?
+        method = .DirectPlay
+    } else if source.transcoding_url is .Some(transcoding) {
+        url = with_api_key(resolve_link(flavor, address, transcoding), session.token)
+        method = if source.supports_direct_stream { .DirectStream } else { .Transcode }
+    } else {
+        fail nuvio.servers.ServerException.new(.Unsupported, .None)
+    }
+    let subtitles: Vec<nuvio.streams.StreamSubtitle> = []
+    for stream in source.media_streams {
+        if !is_word(stream.kind, "Subtitle") || !is_word(stream.delivery_method, "External") {
+            continue
+        }
+        if stream.delivery_url is .Some(delivery) {
+            let language: str = match stream.language {
+                .Some(l) => l.clone(),
+                .None => "und",
+            }
+            subtitles.push(nuvio.streams.StreamSubtitle { url: with_api_key(resolve_link(flavor, address, delivery), session.token), language: move language, name: stream.display_title.clone() })
+        }
+    }
+    let selected_audio = query_index(url, "AudioStreamIndex")
+    if selected_audio.is_none() {
+        selected_audio = request.audio_stream_index
+    }
+    if selected_audio.is_none() {
+        selected_audio = source.default_audio_stream_index
+    }
+    let selected_subtitle = query_index(url, "SubtitleStreamIndex")
+    let audio_tracks: Vec<nuvio.servers.ServerTrack> = []
+    let burn_in: Vec<nuvio.servers.ServerTrack> = []
+    for stream in source.media_streams {
+        if is_word(stream.kind, "Audio") {
+            if server_track(stream, selected_audio) is .Some(t) {
+                audio_tracks.push(t.clone())
+            }
+        } else if is_word(stream.kind, "Subtitle") && is_word(stream.delivery_method, "Encode") {
+            if server_track(stream, selected_subtitle) is .Some(t) {
+                burn_in.push(t.clone())
+            }
+        }
+    }
+    let reasons: Vec<str> = []
+    if nuvio.servers.query_value(url, "TranscodeReasons") is .Some(raw) {
+        for part in nuvio.servers.percent_decode(raw).split(",") {
+            let reason = nuvio.content.uni_trim(part)
+            if !reason.is_empty() {
+                reasons.push(move reason)
+            }
+        }
+    }
+    let headers: std.BTreeMap<str, str> = std.BTreeMap.new()
+    nuvio.servers.ServerPlaybackSession {
+        target: request.target.clone(),
+        media_source_id: source.id.clone(),
+        url: move url,
+        headers,
+        subtitles,
+        play_session_id: info.play_session_id.clone(),
+        play_method: method,
+        audio_tracks,
+        burn_in_subtitles: burn_in,
+        transcode_reasons: reasons,
+    }
+}
+
+// The provider.
+
+pub struct MediaBrowserProvider {
+    pub flavor: MediaBrowserFlavor,
+    /// `sync_client_identity` through the server repository's per-profile device id.
+    pub device_id: str,
+    pub platform: str,
+    pub version: str,
+}
+
+/// What the provider has learnt about servers while running. Kept by the caller (Rust keeps it inside).
+pub struct MediaBrowserMemory {
+    pub aio_streams_servers: Map<str, bool>,
+    pub library_genres: Map<str, str>,
+}
+
+pub fn MediaBrowserMemory.new() -> MediaBrowserMemory {
+    MediaBrowserMemory { aio_streams_servers: Map.new(), library_genres: Map.new() }
+}
+
+pub fn MediaBrowserProvider.id(p: MediaBrowserProvider) -> str {
+    match p.flavor {
+        .Jellyfin => JELLYFIN_PROVIDER_ID,
+        .Emby => EMBY_PROVIDER_ID,
+    }
+}
+
+pub fn MediaBrowserProvider.display_name(p: MediaBrowserProvider) -> str {
+    match p.flavor {
+        .Jellyfin => "Jellyfin",
+        .Emby => "Emby",
+    }
+}
+
+fn api_root(p: MediaBrowserProvider, session: nuvio.servers.ServerSession) -> str {
+    let address = session.connection.address.clone()
+    let api = api_path(p.flavor)
+    "$address$api"
+}
+
+fn execute(p: MediaBrowserProvider, method: http.Method, base_url: str, path: str, token: Option<str>, query: Vec<nuvio.servers.QueryPair>, body: Option<str>, allow_redirect: bool) -> nuvio.servers.ApiResponse needs { http.Client } fails { nuvio.servers.ServerException } {
+    let url = nuvio.servers.build_url(base_url, path, query)?
+    let header_name: str = if jellyfin_like(p.flavor) { "Authorization" } else { "X-Emby-Authorization" }
+    let headers: Vec<nuvio.servers.Header> = [
+        nuvio.servers.header("Accept", "application/json"),
+        nuvio.servers.header(header_name, authorization_value(p.platform, p.version, p.device_id, token)),
+    ]
+    if body.is_some() {
+        headers.push(nuvio.servers.header("Content-Type", "application/json"))
+    }
+    let response = nuvio.servers.send_request(method, url, headers, body)?
+    if allow_redirect && response.status >= 300 && response.status < 400 {
+        return response
+    }
+    if response.status < 200 || response.status >= 300 {
+        let status = response.status
+        fail nuvio.servers.ServerException.new(server_failure_for(status), .Some("HTTP $status"))
+    }
+    response
+}
+
+/// GET under the API root with the session's token: the endpoint's own query first.
+fn fetch_body(p: MediaBrowserProvider, session: nuvio.servers.ServerSession, move endpoint: Endpoint, move query: Vec<nuvio.servers.QueryPair>) -> str needs { http.Client } fails { nuvio.servers.ServerException } {
+    let all = endpoint.query.clone()
+    for pair in query {
+        all.push(pair.clone())
+    }
+    let response = execute(p, .Get, api_root(p, session), endpoint.path, .Some(session.token.clone()), all, .None, false)?
+    response.body.clone()
+}
+
+fn fetch_items(p: MediaBrowserProvider, session: nuvio.servers.ServerSession, move endpoint: Endpoint, move query: Vec<nuvio.servers.QueryPair>) -> ItemsResult needs { http.Client } fails { nuvio.servers.ServerException } {
+    nuvio.servers.parse_answer<ItemsResult>(fetch_body(p, session, move endpoint, move query)?)?
+}
+
+pub struct PublicAnswer {
+    /// The address that answered: the redirect's target when the server moved.
+    pub base_url: str,
+    pub info: PublicInfo,
+}
+
+pub fn MediaBrowserProvider.public_info(p: MediaBrowserProvider, base_url: str) -> PublicAnswer needs { http.Client } fails { nuvio.servers.ServerException } {
+    let path = "/System/Info/Public"
+    let api = api_path(p.flavor)
+    let none: Vec<nuvio.servers.QueryPair> = []
+    let response = execute(p, .Get, "$base_url$api", path, .None, none, .None, true)?
+    if response.status >= 300 && response.status < 400 {
+        let redirected: Option<str> = match response.location {
+            .Some(l) => normalize_server_address(nuvio.servers.before(l, "$api$path") ?? l.clone(), api),
+            .None => .None,
+        }
+        let .Some(target) = redirected else {
+            fail nuvio.servers.ServerException.new(.Failed, .None)
+        }
+        if target == base_url {
+            fail nuvio.servers.ServerException.new(.Failed, .None)
+        }
+        let again: Vec<nuvio.servers.QueryPair> = []
+        let retried = execute(p, .Get, "$target$api", path, .None, again, .None, false)?
+        let info = nuvio.servers.parse_answer<PublicInfo>(retried.body)?
+        return PublicAnswer { base_url: target.clone(), info }
+    }
+    PublicAnswer { base_url: base_url.clone(), info: nuvio.servers.parse_answer<PublicInfo>(response.body)? }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+struct SignInBody {
+    username: str,
+    pw: str,
+}
+
+pub fn MediaBrowserProvider.sign_in(p: MediaBrowserProvider, address: str, username: str, password: str) -> nuvio.servers.ServerSignIn needs { http.Client } fails { nuvio.servers.ServerException } {
+    let .Some(normalized) = normalize_server_address(address, api_path(p.flavor)) else {
+        fail nuvio.servers.ServerException.new(.NotFound, .None)
+    }
+    let answer = p.public_info(normalized)?
+    if !is_supported_server(p.flavor, answer.info) {
+        fail nuvio.servers.ServerException.new(.Unsupported, .None)
+    }
+    let base_url = answer.base_url.clone()
+    let api = api_path(p.flavor)
+    let body = std.json.encode(SignInBody { username: username.clone(), pw: password.clone() })
+    let none: Vec<nuvio.servers.QueryPair> = []
+    let response = execute(p, .Post, "$base_url$api", "/Users/AuthenticateByName", .None, none, .Some(body.clone()), false)?
+    let result = nuvio.servers.parse_answer<AuthResult>(response.body)?
+    let .Some(user) = result.user else {
+        fail nuvio.servers.ServerException.new(.AuthRequired, .None)
+    }
+    let token = nuvio.servers.text_or_empty(result.access_token)
+    if token.trim().is_empty() {
+        fail nuvio.servers.ServerException.new(.AuthRequired, .None)
+    }
+    let server_id: Option<str> = if result.server_id.is_some() { result.server_id.clone() } else { answer.info.id.clone() }
+    let .Some(id) = server_id else {
+        fail nuvio.servers.ServerException.new(.Failed, .None)
+    }
+    let server_name = nuvio.servers.text_or_empty(answer.info.server_name)
+    if server_name.trim().is_empty() {
+        server_name = match nuvio.servers.web_url(base_url) {
+            .Some(url) => url.host.clone(),
+            .None => "",
+        }
+    }
+    nuvio.servers.ServerSignIn {
+        address: base_url.clone(),
+        server_name: move server_name,
+        server_id: id.clone(),
+        user_id: user.id.clone(),
+        user_name: match user.name {
+            .Some(n) => n.clone(),
+            .None => username.clone(),
+        },
+        token: move token,
+    }
+}
+
+pub fn MediaBrowserProvider.sign_out(p: MediaBrowserProvider, session: nuvio.servers.ServerSession) needs { http.Client } fails { nuvio.servers.ServerException } {
+    let none: Vec<nuvio.servers.QueryPair> = []
+    let _ = execute(p, .Post, api_root(p, session), "/Sessions/Logout", .Some(session.token.clone()), none, .None, false)?
+}
+
+pub fn MediaBrowserProvider.libraries(p: MediaBrowserProvider, session: nuvio.servers.ServerSession) -> Vec<nuvio.servers.ServerLibrary> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let none: Vec<nuvio.servers.QueryPair> = []
+    let result = fetch_items(p, session, views_endpoint(p.flavor, session.connection.remote_user_id), move none)?
+    let out: Vec<nuvio.servers.ServerLibrary> = []
+    for view in result.items {
+        if library_kind(view.collection_type, view.kind) is .Some(kind) {
+            let name = nuvio.servers.text_or_empty(view.name)
+            out.push(nuvio.servers.ServerLibrary { id: view.id.clone(), name: move name, kind })
+        }
+    }
+    out
+}
+
+fn flag(name: str, value: bool) -> nuvio.servers.QueryPair {
+    nuvio.servers.query_pair(name, if value { "true" } else { "false" })
+}
+
+fn library_items(p: MediaBrowserProvider, session: nuvio.servers.ServerSession, library: nuvio.servers.ServerLibrary, start: i32, limit: i32, genre_id: str) -> ItemsResult needs { http.Client } fails { nuvio.servers.ServerException } {
+    let collection = library.kind == .Collection
+    let types: Option<str> = if collection { .None } else { .Some(item_type(library.kind)) }
+    let genre: Option<str> = if genre_id.is_empty() { .None } else { .Some(genre_id.clone()) }
+    let query: Vec<nuvio.servers.QueryPair> = [
+        nuvio.servers.query_pair("parentId", library.id),
+        flag("recursive", !collection),
+        nuvio.servers.optional_pair("includeItemTypes", types),
+        nuvio.servers.query_pair("fields", LIST_FIELDS),
+        nuvio.servers.query_pair("imageTypeLimit", "1"),
+        nuvio.servers.query_pair("enableImageTypes", "Primary,Backdrop,Logo"),
+        nuvio.servers.optional_pair("genreIds", genre),
+        nuvio.servers.query_pair("sortBy", if collection { "SortName" } else { "DateCreated,SortName" }),
+        nuvio.servers.query_pair("sortOrder", if collection { "Ascending" } else { "Descending" }),
+        nuvio.servers.query_pair("startIndex", "$start"),
+        nuvio.servers.query_pair("limit", "$limit"),
+        nuvio.servers.query_pair("enableTotalRecordCount", "true"),
+    ]
+    fetch_items(p, session, items_endpoint(p.flavor, session.connection.remote_user_id), move query)?
+}
+
+fn titles_of(p: MediaBrowserProvider, session: nuvio.servers.ServerSession, result: ItemsResult) -> nuvio.servers.ServerPage<nuvio.servers.ServerTitle> {
+    let mapper = Mapper { base_url: api_root(p, session), connection_id: session.connection.id.clone() }
+    let items: Vec<nuvio.servers.ServerTitle> = []
+    for item in result.items {
+        if mapper.title(item) is .Some(title) {
+            items.push(title.clone())
+        }
+    }
+    nuvio.servers.ServerPage { items, total_count: result.total_record_count }
+}
+
+pub fn MediaBrowserProvider.library_page(p: MediaBrowserProvider, mut memory: MediaBrowserMemory, session: nuvio.servers.ServerSession, library: nuvio.servers.ServerLibrary, start: i32, limit: i32) -> nuvio.servers.ServerPage<nuvio.servers.ServerTitle> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let connection = session.connection.id.clone()
+    let key = "$connection:${library.id}"
+    let known = memory.library_genres.lookup(key)
+    let genre = nuvio.servers.text_or_empty(known)
+    let result = library_items(p, session, library, start, limit, genre)?
+    if result.items.is_empty() && start == 0 && known.is_none() && library.kind != .Collection {
+        let query: Vec<nuvio.servers.QueryPair> = [
+            nuvio.servers.query_pair("parentId", library.id),
+            nuvio.servers.query_pair("userId", session.connection.remote_user_id),
+            nuvio.servers.query_pair("limit", "1"),
+        ]
+        let genres = fetch_items(p, session, plain_endpoint("/Genres"), move query)?
+        let first: str = if genres.items.is_empty() { "" } else { genres.items[0].id.clone() }
+        memory.library_genres.insert(key.clone(), first.clone())
+        if !first.is_empty() {
+            result = library_items(p, session, library, start, limit, first)?
+        }
+    }
+    titles_of(p, session, result)
+}
+
+pub fn MediaBrowserProvider.collection_page(p: MediaBrowserProvider, session: nuvio.servers.ServerSession, collection_id: str, start: i32, limit: i32) -> nuvio.servers.ServerPage<nuvio.servers.ServerTitle> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let query: Vec<nuvio.servers.QueryPair> = [
+        nuvio.servers.query_pair("parentId", collection_id),
+        nuvio.servers.query_pair("fields", LIST_FIELDS),
+        nuvio.servers.query_pair("imageTypeLimit", "1"),
+        nuvio.servers.query_pair("enableImageTypes", "Primary,Backdrop,Logo"),
+        nuvio.servers.query_pair("startIndex", "$start"),
+        nuvio.servers.query_pair("limit", "$limit"),
+        nuvio.servers.query_pair("enableTotalRecordCount", "true"),
+    ]
+    let result = fetch_items(p, session, items_endpoint(p.flavor, session.connection.remote_user_id), move query)?
+    titles_of(p, session, result)
+}
+
+fn is_aio_streams(p: MediaBrowserProvider, mut memory: MediaBrowserMemory, session: nuvio.servers.ServerSession) -> bool needs { http.Client } {
+    let root = api_root(p, session)
+    if memory.aio_streams_servers.lookup(root) is .Some(known) {
+        return known
+    }
+    try {
+        let answer = p.public_info(session.connection.address)?
+        let detected = match answer.info.aio_streams {
+            .Some(v) => !v.is_null(),
+            .None => false,
+        }
+        memory.aio_streams_servers.insert(root.clone(), detected)
+        detected
+    } catch {
+        _ => false
+    }
+}
+
+pub fn MediaBrowserProvider.search(p: MediaBrowserProvider, mut memory: MediaBrowserMemory, session: nuvio.servers.ServerSession, kind: nuvio.servers.ServerMediaKind, libraries: Vec<nuvio.servers.ServerLibrary>, text: str, limit: i32) -> Vec<nuvio.servers.ServerTitle> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let scopes: Vec<Option<str>> = []
+    if is_aio_streams(p, mut memory, session) {
+        scopes.push(.None)
+    } else {
+        for library in libraries {
+            scopes.push(.Some(library.id.clone()))
+        }
+    }
+    let seen: Set<str> = Set.new()
+    let out: Vec<nuvio.servers.ServerTitle> = []
+    for parent in scopes {
+        let query: Vec<nuvio.servers.QueryPair> = [
+            nuvio.servers.optional_pair("parentId", parent),
+            nuvio.servers.query_pair("recursive", "true"),
+            nuvio.servers.query_pair("includeItemTypes", item_type(kind)),
+            nuvio.servers.query_pair("searchTerm", text),
+            nuvio.servers.query_pair("limit", "$limit"),
+            nuvio.servers.query_pair("fields", LIST_FIELDS),
+            nuvio.servers.query_pair("imageTypeLimit", "1"),
+            nuvio.servers.query_pair("enableImageTypes", "Primary,Backdrop,Logo"),
+        ]
+        let result = fetch_items(p, session, items_endpoint(p.flavor, session.connection.remote_user_id), move query)?
+        let page = titles_of(p, session, result)
+        for title in page.items {
+            if out.len() < std.num.max(limit, 0i32).to_u64() && seen.insert(title.preview.id.clone()) {
+                out.push(title.clone())
+            }
+        }
+    }
+    out
+}
+
+pub fn MediaBrowserProvider.resume_items(p: MediaBrowserProvider, session: nuvio.servers.ServerSession, limit: i32) -> Vec<nuvio.servers.ServerTitle> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let query: Vec<nuvio.servers.QueryPair> = [
+        nuvio.servers.query_pair("limit", "$limit"),
+        nuvio.servers.query_pair("mediaTypes", "Video"),
+        nuvio.servers.query_pair("fields", LIST_FIELDS),
+        nuvio.servers.query_pair("imageTypeLimit", "1"),
+        nuvio.servers.query_pair("enableImageTypes", "Primary,Backdrop,Logo,Thumb"),
+    ]
+    let result = fetch_items(p, session, resume_endpoint(p.flavor, session.connection.remote_user_id), move query)?
+    let libraries = session.connection.selected_libraries_all()
+    let mapper = Mapper { base_url: api_root(p, session), connection_id: session.connection.id.clone() }
+    let seen: Set<str> = Set.new()
+    let out: Vec<nuvio.servers.ServerTitle> = []
+    for item in result.items {
+        if mapper.resume_title(item) is .Some(title) {
+            let .Some(kind) = nuvio.servers.ServerMediaKind.from_content_type(.Some(title.preview.type_.clone())) else {
+                continue
+            }
+            let held = false
+            for library in libraries {
+                if library.holds(kind) {
+                    held = true
+                }
+            }
+            if held && seen.insert(title.preview.id.clone()) {
+                out.push(title.clone())
+            }
+        }
+    }
+    out
+}
+
+fn fetch_item(p: MediaBrowserProvider, session: nuvio.servers.ServerSession, item_id: str, fields: str) -> BaseItem needs { http.Client } fails { nuvio.servers.ServerException } {
+    let query: Vec<nuvio.servers.QueryPair> = [nuvio.servers.query_pair("fields", fields)]
+    let body = fetch_body(p, session, item_endpoint(p.flavor, session.connection.remote_user_id, item_id), move query)?
+    nuvio.servers.parse_answer<BaseItem>(body)?
+}
+
+pub fn MediaBrowserProvider.details(p: MediaBrowserProvider, session: nuvio.servers.ServerSession, item_id: str) -> nuvio.servers.ServerItemDetails needs { http.Client } fails { nuvio.servers.ServerException } {
+    let item = fetch_item(p, session, item_id, DETAIL_FIELDS)?
+    let episodes: Vec<BaseItem> = []
+    if media_kind(item) is .Some(kind) {
+        if kind == .Series {
+            let segment = nuvio.servers.path_segment(item_id)
+            let query: Vec<nuvio.servers.QueryPair> = [
+                nuvio.servers.query_pair("userId", session.connection.remote_user_id),
+                nuvio.servers.query_pair("fields", "Overview,ProviderIds"),
+                nuvio.servers.query_pair("enableUserData", "true"),
+            ]
+            let result = fetch_items(p, session, plain_endpoint("/Shows/$segment/Episodes"), move query)?
+            episodes = result.items.clone()
+        }
+    }
+    let mapper = Mapper { base_url: api_root(p, session), connection_id: session.connection.id.clone() }
+    let states: Vec<nuvio.servers.ServerUserState> = []
+    if episodes.is_empty() {
+        if mapper.user_state(item) is .Some(state) {
+            states.push(state.clone())
+        }
+    } else {
+        for episode in episodes {
+            if mapper.user_state(episode) is .Some(state) {
+                states.push(state.clone())
+            }
+        }
+    }
+    nuvio.servers.ServerItemDetails { meta: mapper.details(item, episodes), external_ids: item_ids(item), user_states: states }
+}
+
+pub fn MediaBrowserProvider.candidates(p: MediaBrowserProvider, session: nuvio.servers.ServerSession, item_id: str) -> Vec<nuvio.servers.ServerCandidate> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let item = fetch_item(p, session, item_id, "MediaSources")?
+    let mapper = Mapper { base_url: api_root(p, session), connection_id: session.connection.id.clone() }
+    mapper.candidates(item)
+}
+
+pub fn MediaBrowserProvider.set_played(p: MediaBrowserProvider, session: nuvio.servers.ServerSession, item_id: str, played: bool) needs { http.Client } fails { nuvio.servers.ServerException } {
+    let endpoint = played_endpoint(p.flavor, session.connection.remote_user_id, item_id)
+    let method: http.Method = if played { .Post } else { .Delete }
+    let _ = execute(p, method, api_root(p, session), endpoint.path, .Some(session.token.clone()), endpoint.query, .None, false)?
+}
+
+fn index_entries(items: Vec<BaseItem>, with_year: bool) -> Vec<nuvio.servers.ServerIndexEntry> {
+    let out: Vec<nuvio.servers.ServerIndexEntry> = []
+    for i in items {
+        let year: Option<i32> = if with_year { i.production_year } else { .None }
+        out.push(nuvio.servers.ServerIndexEntry { item_id: i.id.clone(), ids: item_ids(i), year })
+    }
+    out
+}
+
+pub fn MediaBrowserProvider.external_id_index(p: MediaBrowserProvider, session: nuvio.servers.ServerSession, library: nuvio.servers.ServerLibrary, start: i32, limit: i32) -> nuvio.servers.ServerPage<nuvio.servers.ServerIndexEntry> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let query: Vec<nuvio.servers.QueryPair> = [
+        nuvio.servers.query_pair("parentId", library.id),
+        nuvio.servers.query_pair("recursive", "true"),
+        nuvio.servers.query_pair("includeItemTypes", item_type(library.kind)),
+        nuvio.servers.query_pair("fields", "ProviderIds"),
+        nuvio.servers.query_pair("enableImages", "false"),
+        nuvio.servers.query_pair("enableUserData", "false"),
+        nuvio.servers.query_pair("startIndex", "$start"),
+        nuvio.servers.query_pair("limit", "$limit"),
+        nuvio.servers.query_pair("enableTotalRecordCount", "true"),
+    ]
+    let result = fetch_items(p, session, items_endpoint(p.flavor, session.connection.remote_user_id), move query)?
+    nuvio.servers.ServerPage { items: index_entries(result.items, false), total_count: result.total_record_count }
+}
+
+fn title_entries(p: MediaBrowserProvider, session: nuvio.servers.ServerSession, library: nuvio.servers.ServerLibrary, filter: LookupFilter) -> Vec<nuvio.servers.ServerIndexEntry> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let query: Vec<nuvio.servers.QueryPair> = [
+        nuvio.servers.query_pair("parentId", library.id),
+        nuvio.servers.query_pair("recursive", "true"),
+        nuvio.servers.query_pair("includeItemTypes", item_type(library.kind)),
+        nuvio.servers.query_pair("fields", "ProviderIds,ProductionYear"),
+        nuvio.servers.query_pair("enableImages", "false"),
+        nuvio.servers.query_pair("enableUserData", "false"),
+        nuvio.servers.query_pair("limit", "$TITLE_LOOKUP_LIMIT"),
+        nuvio.servers.query_pair(filter.name, filter.value),
+    ]
+    let result = fetch_items(p, session, items_endpoint(p.flavor, session.connection.remote_user_id), move query)?
+    index_entries(result.items, true)
+}
+
+/// None when there is nothing to search by.
+pub fn MediaBrowserProvider.lookup_title(p: MediaBrowserProvider, session: nuvio.servers.ServerSession, library: nuvio.servers.ServerLibrary, query: nuvio.servers.ServerTitleQuery) -> Option<Vec<nuvio.servers.ServerIndexEntry>> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let .Some(filter) = title_lookup_filter(p.flavor, query) else {
+        return .None
+    }
+    let found = title_entries(p, session, library, filter)?
+    if !nuvio.servers.verified_title_matches(found, query).is_empty() {
+        return .Some(found)
+    }
+    if title_retry_filter(p.flavor, query) is .Some(retry) {
+        for entry in title_entries(p, session, library, retry)? {
+            found.push(entry.clone())
+        }
+    }
+    .Some(found)
+}
+
+/// The one real episode with this number; none when several claim it.
+pub fn MediaBrowserProvider.find_episode(p: MediaBrowserProvider, session: nuvio.servers.ServerSession, series_item_id: str, season: i32, episode: i32) -> Option<nuvio.servers.ServerEpisode> needs { http.Client } fails { nuvio.servers.ServerException } {
+    let segment = nuvio.servers.path_segment(series_item_id)
+    let query: Vec<nuvio.servers.QueryPair> = [
+        nuvio.servers.query_pair("userId", session.connection.remote_user_id),
+        nuvio.servers.query_pair("season", "$season"),
+        nuvio.servers.query_pair("fields", "PremiereDate"),
+        nuvio.servers.query_pair("enableImages", "false"),
+        nuvio.servers.query_pair("enableUserData", "false"),
+    ]
+    let result = fetch_items(p, session, plain_endpoint("/Shows/$segment/Episodes"), move query)?
+    let count: u64 = 0
+    let found: Option<nuvio.servers.ServerEpisode> = .None
+    for item in result.items {
+        let numbered = match item.parent_index_number {
+            .Some(n) => n == season,
+            .None => false,
+        }
+        let matching = match item.index_number {
+            .Some(n) => n == episode,
+            .None => false,
+        }
+        let single = match item.index_number_end {
+            .Some(n) => n == episode,
+            .None => true,
+        }
+        if numbered && matching && single && !is_word(item.location_type, "Virtual") {
+            count += 1
+            found = .Some(nuvio.servers.ServerEpisode { item_id: item.id.clone(), premiere_date: item.premiere_date.clone() })
+        }
+    }
+    if count != 1 {
+        return .None
+    }
+    found
+}
+
+pub fn MediaBrowserProvider.prepare_playback(p: MediaBrowserProvider, session: nuvio.servers.ServerSession, request: nuvio.servers.ServerPlaybackRequest) -> nuvio.servers.ServerPlaybackSession needs { http.Client } fails { nuvio.servers.ServerException } {
+    let body = playback_info_request(session.connection.remote_user_id, request)
+    let audio: Option<str> = number_text_of(body.audio_stream_index)
+    let subtitle: Option<str> = number_text_of(body.subtitle_stream_index)
+    let query: Vec<nuvio.servers.QueryPair> = [
+        nuvio.servers.query_pair("userId", session.connection.remote_user_id),
+        nuvio.servers.optional_pair("mediaSourceId", body.media_source_id),
+        nuvio.servers.optional_pair("audioStreamIndex", audio),
+        nuvio.servers.optional_pair("subtitleStreamIndex", subtitle),
+        nuvio.servers.query_pair("maxStreamingBitrate", "$MAX_STREAMING_BITRATE"),
+        flag("enableDirectPlay", body.enable_direct_play),
+    ]
+    let segment = nuvio.servers.path_segment(request.target.item.item_id)
+    let text = std.json.encode(body)
+    let response = execute(p, .Post, api_root(p, session), "/Items/$segment/PlaybackInfo", .Some(session.token.clone()), query, .Some(text.clone()), false)?
+    let info = nuvio.servers.parse_answer<PlaybackInfoResult>(response.body)?
+    playback_session(p.flavor, session, request, info, p.device_id)?
+}
+
+fn number_text_of(value: Option<i32>) -> Option<str> {
+    match value {
+        .Some(v) => .Some("$v"),
+        .None => .None,
+    }
+}
+
+pub fn MediaBrowserProvider.report(p: MediaBrowserProvider, session: nuvio.servers.ServerSession, playback: nuvio.servers.ServerPlaybackSession, event: nuvio.servers.ServerPlaybackEvent) needs { http.Client } fails { nuvio.servers.ServerException } {
+    let body = report_body(playback, event)
+    let none: Vec<nuvio.servers.QueryPair> = []
+    let _ = execute(p, .Post, api_root(p, session), report_path(event.kind), .Some(session.token.clone()), none, .Some(body.clone()), false)?
+}
