@@ -1,0 +1,79 @@
+namespace nuvio.home
+
+// Ports of CollectionCatalogResolverTest.kt and parts of CollectionSourceSerializationTest.kt.
+
+fn test_addon(id: str, url: str, catalogs: str, enabled: bool) -> nuvio.content.ManagedAddon {
+    let text = "{\"id\":\"$id\",\"name\":\"$id\",\"description\":\"\",\"version\":\"1.0.0\",\"resources\":[],\"types\":[\"movie\"],\"catalogs\":$catalogs,\"transportUrl\":\"$url\"}"
+    let parsed: Option<nuvio.content.AddonManifest> = try std.json.decode<nuvio.content.AddonManifest>(text)
+    nuvio.content.ManagedAddon { manifest_url: url.clone(), manifest: parsed.clone(), enabled }
+}
+
+const POPULAR: str = "[{\"type\":\"movie\",\"id\":\"tmdb.top\",\"name\":\"Popular\"}]"
+
+fn test_source(addon_id: str, catalog_id: str) -> CollectionCatalogSource {
+    CollectionCatalogSource { addon_id: addon_id.clone(), type_: "movie", catalog_id: catalog_id.clone(), genre: .None }
+}
+
+fn resolved_name(addons: [nuvio.content.ManagedAddon], source: CollectionCatalogSource) -> str {
+    match find_collection_catalog(addons, source) {
+        .Some(r) => "${r.addon.manifest_url} ${r.catalog.id} ${r.catalog.name}",
+        .None => "",
+    }
+}
+
+test "catalogs resolve to the manifest entry or the declared addon" {
+    let addons: Vec<nuvio.content.ManagedAddon> = [
+        test_addon("other", "https://other/manifest.json", "[]", true),
+        test_addon("aio-metadata", "https://aio/manifest.json", POPULAR, true),
+    ]
+    assert resolved_name(addons, test_source("aio-metadata", "tmdb.top")) == "https://aio/manifest.json tmdb.top Popular"
+    assert resolved_name(addons, test_source("aio-metadata", "streaming.nfx")) == "https://aio/manifest.json streaming.nfx Netflix"
+    let off: Vec<nuvio.content.ManagedAddon> = [test_addon("aio-metadata", "https://aio/manifest.json", "[]", false)]
+    assert resolved_name(off, test_source("aio-metadata", "streaming.nfx")) == ""
+}
+
+test "unnamed catalog ids become readable names" {
+    let cases: Vec<str> = [
+        "streaming.nfx=Netflix",
+        "streaming.dnp=Disney+",
+        "streaming.xyz=Streaming Xyz",
+        "tmdb.discover.movie.action_movies.28=Action Movies",
+        "tmdb.discover.tv.action_adventure_shows.10759=Action Adventure Shows",
+        "flixpatrol.netflix.world.movie=FlixPatrol Netflix World",
+        "tmdb.top=Top",
+        "tmdb.movie=Tmdb",
+        "28=28",
+        "tmdb.discover.movie.dreamworks.mp42jyh6=Dreamworks",
+        "tmdb.discover.tv.warner_bros.k3x9q2=Warner Bros",
+        "tmdb.discover.movie.best_movies_of_80s.mlyccp2c=Best Movies Of 80s",
+        "tmdb.discover.tv.best_tv_shows_of_the_80s.mp44ukea=Best TV Shows Of The 80s",
+        "tmdb.discover.movie.classics.abcdefg1=Classics",
+        "imdb.top250=Top250",
+        "tmdb.4k_movies=4k Movies",
+    ]
+    for line in cases {
+        let parts = line.split("=")
+        assert readable_catalog_name(parts[0]) == parts[1]
+    }
+}
+
+test "saving keeps fields this app does not know" {
+    let raw = "[{\"id\":\"c\",\"extra\":1,\"title\":\"Old\",\"folders\":[{\"id\":\"f\",\"title\":\"F\",\"own\":true,\"catalogSources\":[{\"addonId\":\"a\",\"type\":\"movie\",\"catalogId\":\"t\",\"kept\":\"yes\"}]}]}]"
+    let edited = std.json.decode<Vec<Collection>>(raw)?
+    edited[0].title = "New"
+    let original: Option<std.json.Value> = try std.json.Value.parse(raw)
+    let text = merge_collections_json(original, edited)
+    assert text.starts_with("[{\"id\":\"c\",\"extra\":1,\"title\":\"New\",\"folders\":[{\"id\":\"f\",\"title\":\"F\",\"own\":true,\"catalogSources\":[{\"addonId\":\"a\",\"type\":\"movie\",\"catalogId\":\"t\",\"kept\":\"yes\",\"genre\":null}]")
+    assert text.contains("\"sources\":[{\"provider\":\"addon\",\"addonId\":\"a\"")
+    assert text.contains("\"viewMode\":\"TABBED_GRID\"")
+    assert std.json.decode<Vec<Collection>>(text)?.len() == 1
+}
+
+test "import checks name the problem" {
+    assert validate_collections_json(" ").error == .Some("JSON is empty.")
+    assert validate_collections_json("[{\"id\":\"a\",\"title\":\"A\"},{\"id\":\"a\",\"title\":\"B\"}]").error == .Some("Collection id 'a' is used more than once.")
+    assert validate_collections_json("[{\"id\":\"a\",\"title\":\"A\",\"folders\":[{\"id\":\"f\",\"title\":\"F\",\"sources\":[{\"provider\":\"tmdb\"}]}]}]").error == .Some("Source 1 in folder 'F' has blank fields.")
+    assert validate_collections_json("[{\"id\":\"a\",\"title\":\"A\"}]").valid
+    assert !validate_collections_json("{").valid
+    assert deduplicated_by_id(std.json.decode<Vec<Collection>>("[{\"id\":\"a\",\"title\":\"1\"},{\"id\":\"a\",\"title\":\"2\"}]")?)[0].title == "2"
+}

@@ -8,3 +8,8 @@ Left out, and why:
 - `catalog`: fetching, the repository and `watched_catalog_state` (need core, library and watch).
 - `CatalogTarget.Watched.sort_option` is the option's name as text until the library area has the type;
   `CatalogTarget.Addon.supports_pagination` is called `paginates`.
+
+`collection`: done are the models, catalog resolving and naming, the save-preserving merge and the import
+checks. Left out: storage, repositories, sync, editor, folder detail and the TMDB resolver (need core and
+the metadata service). `CollectionFolder.mobile_focus_gif_enabled` (never stored) is not in the struct
+because std.Json has no way to skip a field. The "Invalid JSON: ..." detail differs from serde's.

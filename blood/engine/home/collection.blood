@@ -1,0 +1,649 @@
+namespace nuvio.home
+
+// features/collection: CollectionModels.kt, CollectionCatalogResolver.kt, CollectionJsonPreserver.kt and
+// the pure parts of CollectionRepository.kt.
+
+@derive(std.Eq, Copy)
+pub enum FolderViewMode { TabbedGrid, Rows, FollowLayout }
+
+pub fn FolderViewMode.from_string(value: str) -> FolderViewMode {
+    if std.text.eq_ignore_ascii_case(value, "FOLLOW_LAYOUT") {
+        .FollowLayout
+    } else if std.text.eq_ignore_ascii_case(value, "ROWS") {
+        .Rows
+    } else {
+        .TabbedGrid
+    }
+}
+
+pub fn FolderViewMode.name(m: FolderViewMode) -> str {
+    match m {
+        .TabbedGrid => "TABBED_GRID",
+        .Rows => "ROWS",
+        .FollowLayout => "FOLLOW_LAYOUT",
+    }
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "camelCase")
+pub struct CollectionCatalogSource {
+    pub addon_id: str
+    @std.Json(rename: "type")
+    pub type_: str
+    pub catalog_id: str
+    pub genre: Option<str>
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "camelCase")
+pub struct TmdbCollectionFilters {
+    pub with_genres: Option<str> = .None
+    pub without_genres: Option<str> = .None
+    pub release_date_gte: Option<str> = .None
+    pub release_date_lte: Option<str> = .None
+    pub vote_average_gte: Option<f64> = .None
+    pub vote_average_lte: Option<f64> = .None
+    pub vote_count_gte: Option<i32> = .None
+    pub with_original_language: Option<str> = .None
+    pub with_origin_country: Option<str> = .None
+    pub with_keywords: Option<str> = .None
+    pub without_keywords: Option<str> = .None
+    pub with_companies: Option<str> = .None
+    pub without_companies: Option<str> = .None
+    pub with_networks: Option<str> = .None
+    pub year: Option<i32> = .None
+    pub watch_region: Option<str> = .None
+    pub with_watch_providers: Option<str> = .None
+    pub without_watch_providers: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "camelCase")
+pub struct CollectionSource {
+    pub provider: str = "addon"
+    pub addon_id: Option<str> = .None
+    @std.Json(rename: "type")
+    pub type_: Option<str> = .None
+    pub catalog_id: Option<str> = .None
+    pub genre: Option<str> = .None
+    pub tmdb_source_type: Option<str> = .None
+    pub title: Option<str> = .None
+    pub tmdb_id: Option<i32> = .None
+    pub trakt_list_id: Option<i64> = .None
+    pub media_type: Option<str> = .None
+    pub sort_by: Option<str> = .None
+    pub sort_how: Option<str> = .None
+    pub filters: Option<TmdbCollectionFilters> = .None
+}
+
+pub fn CollectionSource.is_tmdb(s: CollectionSource) -> bool {
+    std.text.eq_ignore_ascii_case(s.provider, "tmdb")
+}
+
+/// A list from a service this app no longer reads. Kept and synced as saved, never loaded.
+pub fn CollectionSource.is_unsupported(s: CollectionSource) -> bool {
+    std.text.eq_ignore_ascii_case(s.provider, "trakt")
+}
+
+fn present_text(v: Option<str>) -> Option<str> {
+    let .Some(t) = v else { return .None }
+    if nuvio.content.is_blank(t) { return .None }
+    .Some(t.clone())
+}
+
+pub fn normalized_optional_genre(value: Option<str>) -> Option<str> {
+    let .Some(v) = value else { return .None }
+    let t = nuvio.content.uni_trim(v)
+    if t.is_empty() || std.text.eq_ignore_ascii_case(t, "none") { return .None }
+    .Some(t.clone())
+}
+
+pub fn CollectionSource.addon_catalog_source(s: CollectionSource) -> Option<CollectionCatalogSource> {
+    if s.is_tmdb() || s.is_unsupported() { return .None }
+    let .Some(addon_id) = present_text(s.addon_id) else { return .None }
+    let .Some(type_) = present_text(s.type_) else { return .None }
+    let .Some(catalog_id) = present_text(s.catalog_id) else { return .None }
+    .Some(CollectionCatalogSource {
+        addon_id: addon_id.clone(),
+        type_: type_.clone(),
+        catalog_id: catalog_id.clone(),
+        genre: normalized_optional_genre(s.genre),
+    })
+}
+
+fn or_null(v: Option<str>) -> str { v.clone() ?? "null" }
+
+/// Kotlin `CollectionSource.catalogRouteKey()`. In-memory only (the filters hash is not Kotlin's).
+pub fn CollectionSource.catalog_route_key(s: CollectionSource) -> str {
+    if s.is_tmdb() {
+        let filters: str = match s.filters {
+            .Some(f) => {
+                let h: i64 = SIGNATURE_SEED
+                signature_text(mut h, std.json.encode(f))
+                signature_value(h)
+            },
+            .None => "0",
+        }
+        let id: str = match s.tmdb_id {
+            .Some(n) => "$n",
+            .None => "null",
+        }
+        "tmdb_${or_null(s.tmdb_source_type)}_${id}_${or_null(s.media_type)}_${or_null(s.sort_by)}_$filters"
+    } else if s.is_unsupported() {
+        let list: str = match s.trakt_list_id {
+            .Some(n) => "$n",
+            .None => "null",
+        }
+        "${s.provider}_${list}_${or_null(s.media_type)}_${or_null(s.sort_by)}_${or_null(s.sort_how)}"
+    } else {
+        let genre: str = s.genre.clone() ?? ""
+        "addon_${or_null(s.addon_id)}_${or_null(s.type_)}_${or_null(s.catalog_id)}_$genre"
+    }
+}
+
+@derive(std.Eq, Copy)
+pub enum TmdbCollectionSourceType { List, Collection, Company, Network, Discover, Person, Director }
+
+@derive(std.Eq, Copy)
+pub enum TmdbCollectionMediaType { Movie, Tv }
+
+pub fn TmdbCollectionMediaType.value(m: TmdbCollectionMediaType) -> str {
+    match m {
+        .Movie => "movie",
+        .Tv => "tv",
+    }
+}
+
+pub fn TmdbCollectionMediaType.from_string(value: Option<str>) -> TmdbCollectionMediaType {
+    let .Some(v) = value else { return .Movie }
+    let low = nuvio.content.uni_trim(v).lower()
+    if low == "tv" || low == "series" { .Tv } else { .Movie }
+}
+
+/// `mobile_focus_gif_enabled` (never written or read in Rust) is not here; see blood/status/home.md.
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "camelCase")
+pub struct CollectionFolder {
+    pub id: str
+    pub title: str
+    pub cover_image_url: Option<str> = .None
+    pub focus_gif_url: Option<str> = .None
+    pub focus_gif_enabled: bool = true
+    pub cover_emoji: Option<str> = .None
+    pub tile_shape: str = "poster"
+    pub hide_title: bool = false
+    pub sources: Vec<CollectionSource> = []
+    pub catalog_sources: Vec<CollectionCatalogSource> = []
+    pub hero_backdrop_url: Option<str> = .None
+    pub hero_video_url: Option<str> = .None
+    pub title_logo_url: Option<str> = .None
+}
+
+pub fn CollectionFolder.resolved_sources(f: CollectionFolder) -> Vec<CollectionSource> {
+    if !f.sources.is_empty() { return f.sources.clone() }
+    let out: Vec<CollectionSource> = []
+    for source in f.catalog_sources {
+        out.push(CollectionSource {
+            addon_id: .Some(source.addon_id.clone()),
+            type_: .Some(source.type_.clone()),
+            catalog_id: .Some(source.catalog_id.clone()),
+            genre: normalized_optional_genre(source.genre),
+        })
+    }
+    out
+}
+
+pub fn CollectionFolder.resolved_catalog_sources(f: CollectionFolder) -> Vec<CollectionCatalogSource> {
+    let out: Vec<CollectionCatalogSource> = []
+    for source in f.resolved_sources() {
+        if source.addon_catalog_source() is .Some(c) { out.push(c.clone()) }
+    }
+    out
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(rename_all: "camelCase")
+pub struct Collection {
+    pub id: str
+    pub title: str
+    pub backdrop_image_url: Option<str> = .None
+    pub pin_to_top: bool = false
+    pub view_mode: str = "TABBED_GRID"
+    pub show_all_tab: bool = true
+    pub folders: Vec<CollectionFolder> = []
+}
+
+pub fn Collection.folder_view_mode(c: Collection) -> FolderViewMode {
+    FolderViewMode.from_string(c.view_mode)
+}
+
+@derive(std.Eq)
+pub struct AvailableCatalog {
+    pub addon_id: str
+    pub addon_name: str
+    pub type_: str
+    pub catalog_id: str
+    pub catalog_name: str
+    pub genre_options: Vec<str>
+    pub genre_required: bool
+    pub default_genre: Option<str>
+}
+
+@derive(std.Eq)
+pub struct ValidationResult {
+    pub valid: bool
+    pub error: Option<str>
+}
+
+// CollectionCatalogResolver.kt
+
+pub struct ResolvedCollectionCatalog {
+    pub addon: nuvio.content.ManagedAddon
+    pub catalog: nuvio.content.AddonCatalog
+}
+
+fn exact_catalog(catalogs: [nuvio.content.AddonCatalog], id: str, type_: str) -> Option<nuvio.content.AddonCatalog> {
+    for c in catalogs {
+        if c.id == id && c.type_ == type_ { return .Some(c.clone()) }
+    }
+    .None
+}
+
+fn resolved_catalog(addon: nuvio.content.ManagedAddon, catalog: nuvio.content.AddonCatalog) -> ResolvedCollectionCatalog {
+    ResolvedCollectionCatalog { addon: addon.clone(), catalog: catalog.clone() }
+}
+
+fn before_comma(text: str) -> str {
+    let at: Option<u64> = try text.find(",")
+    match at {
+        .Some(i) => text[0..i].clone(),
+        .None => text.clone(),
+    }
+}
+
+/// Kotlin `List<ManagedAddon>.findCollectionCatalog(source)`.
+pub fn find_collection_catalog(addons: [nuvio.content.ManagedAddon], source: CollectionCatalogSource) -> Option<ResolvedCollectionCatalog> {
+    let active = nuvio.content.enabled_addons(addons)
+    let declared: Option<u64> = .None
+    for i in 0..active.len() {
+        if active[i].manifest is .Some(m) && m.id == source.addon_id {
+            declared = .Some(i)
+            break
+        }
+    }
+    if declared is .Some(i) && active[i].manifest is .Some(manifest) {
+        let found = exact_catalog(manifest.catalogs, source.catalog_id, source.type_)
+        if found.is_none() {
+            found = exact_catalog(manifest.catalogs, before_comma(source.catalog_id), source.type_)
+        }
+        if found is .Some(catalog) { return .Some(resolved_catalog(active[i], catalog)) }
+    }
+    for addon in active {
+        let .Some(manifest) = addon.manifest else { continue }
+        if exact_catalog(manifest.catalogs, source.catalog_id, source.type_) is .Some(catalog) {
+            return .Some(resolved_catalog(addon, catalog))
+        }
+    }
+    // The declared addon is installed but its manifest doesn't list this catalog. Addons such as
+    // AIOMetadata still serve catalogs left out of a user's manifest, so ask it directly.
+    let .Some(i) = declared else { return .None }
+    let made = nuvio.content.AddonCatalog {
+        type_: source.type_.clone(),
+        id: source.catalog_id.clone(),
+        name: readable_catalog_name(source.catalog_id),
+        extra: [],
+        extra_required: [],
+        show_in_home: .None,
+    }
+    .Some(resolved_catalog(active[i], made))
+}
+
+/// Streaming-service codes used by AIOMetadata's `streaming.<code>` catalogs.
+fn streaming_service_name(code: str) -> Option<str> {
+    match code {
+        "nfx" => .Some("Netflix"),
+        "nfk" => .Some("Netflix Kids"),
+        "hbm" => .Some("HBO Max"),
+        "dnp" => .Some("Disney+"),
+        "amp" => .Some("Prime Video"),
+        "atp" => .Some("Apple TV+"),
+        "pmp" => .Some("Paramount+"),
+        "pcp" => .Some("Peacock"),
+        "hlu" => .Some("Hulu"),
+        "cru" => .Some("Crunchyroll"),
+        "cts" => .Some("Curiosity Stream"),
+        "mgl" => .Some("MagellanTV"),
+        "hay" => .Some("hayu"),
+        "clv" => .Some("Claro Video"),
+        "gop" => .Some("Globoplay"),
+        "hst" => .Some("Hotstar"),
+        "zee" => .Some("ZEE5"),
+        "nlz" => .Some("NLZIET"),
+        "vil" => .Some("Videoland"),
+        "sst" => .Some("SkyShowtime"),
+        "blv" => .Some("BluTV"),
+        "cpd" => .Some("Canal+"),
+        "dpe" => .Some("Discovery+"),
+        "mbi" => .Some("MUBI"),
+        "stz" => .Some("Starz"),
+        _ => .None,
+    }
+}
+
+fn is_noise_segment(segment: str) -> bool {
+    let low = segment.lower()
+    match low {
+        "discover" | "movie" | "movies" | "series" | "tv" | "show" | "shows" | "anime" | "" => true,
+        _ => false,
+    }
+}
+
+fn is_provider_segment(segment: str) -> bool {
+    let low = segment.lower()
+    match low {
+        "tmdb" | "tvdb" | "mal" | "imdb" | "trakt" | "tvmaze" | "aiom" => true,
+        _ => false,
+    }
+}
+
+fn all_digits(text: str) -> bool {
+    for i in 0..text.len() {
+        if !std.text.is_ascii_digit(text.byte(i)) { return false }
+    }
+    true
+}
+
+/// A display name for a catalog the add-on's manifest doesn't name (only its ID is known).
+pub fn readable_catalog_name(catalog_id: str) -> str {
+    let segments: Vec<str> = []
+    for part in before_comma(catalog_id).split(".") {
+        let t = nuvio.content.uni_trim(part)
+        if !t.is_empty() { segments.push(t.clone()) }
+    }
+    if segments.is_empty() { return catalog_id.clone() }
+    if segments.len() == 2 && std.text.eq_ignore_ascii_case(segments[0], "streaming") {
+        if streaming_service_name(segments[1].lower()) is .Some(name) { return name.clone() }
+    }
+    let meaningful: Vec<str> = []
+    for s in segments {
+        if !(all_digits(s) || is_noise_segment(s) || is_generated_id_code(s)) { meaningful.push(s.clone()) }
+    }
+    if meaningful.is_empty() { return catalog_id.clone() }
+    let without: Vec<str> = []
+    for s in meaningful {
+        if !is_provider_segment(s) { without.push(s.clone()) }
+    }
+    let kept: Vec<str> = if without.is_empty() { meaningful.clone() } else { without.clone() }
+    let words: Vec<str> = []
+    for s in kept {
+        for word in s.replace("-", "_").split("_") {
+            if nuvio.content.is_blank(word) { continue }
+            let low = word.lower()
+            let shown: str = match low {
+                "flixpatrol" => "FlixPatrol",
+                "tv" => "TV",
+                "us" => "US",
+                "uk" => "UK",
+                _ => capitalized(word),
+            }
+            words.push(shown.clone())
+        }
+    }
+    let name = std.text.join(words, " ")
+    if nuvio.content.is_blank(name) { catalog_id.clone() } else { name }
+}
+
+/// AIOMetadata suffixes custom discover catalogs with a random code (`dreamworks.mp42jyh6`).
+fn is_generated_id_code(text: str) -> bool {
+    let count: u64 = 0
+    let letters = false
+    let numbers = false
+    let lower_or_number = true
+    let switches: u64 = 0
+    let last = false
+    for c in text.chars() {
+        if !std.text.is_alphanumeric(c) { return false }
+        let u: u32 = c
+        let letter = std.text.is_alphabetic(c)
+        let number = !letter
+        if letter { letters = true }
+        if number { numbers = true }
+        if !(number || (u >= 97 && u <= 122)) { lower_or_number = false }
+        if count > 0 && number != last { switches += 1 }
+        last = number
+        count += 1
+    }
+    if count < 6 || !letters || !numbers { return false }
+    if count == 8 && lower_or_number { return true }
+    switches >= 2
+}
+
+// CollectionJsonPreserver.kt
+
+priv struct JsonMember {
+    key: str
+    value: std.json.Value
+}
+
+/// The members of an object in serde's order: a repeated key keeps its first place and last value.
+fn json_members(value: Option<std.json.Value>) -> Vec<JsonMember> {
+    let out: Vec<JsonMember> = []
+    let .Some(v) = value else { return out }
+    match v {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                put_member(mut out, keys.get(i), values.get(i))
+            }
+        },
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .List { .. } => {},
+    }
+    out
+}
+
+fn put_member(mut members: Vec<JsonMember>, key: str, value: std.json.Value) {
+    for i in 0..members.len() {
+        if members[i].key == key {
+            members[i] = JsonMember { key: key.clone(), value: value.clone() }
+            return
+        }
+    }
+    members.push(JsonMember { key: key.clone(), value: value.clone() })
+}
+
+fn parsed_json(text: str) -> std.json.Value {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(text)
+    parsed ?? std.json.Value.Null
+}
+
+/// The text of `raw` with `encoded`'s members written over it; `overrides` are ready JSON texts.
+fn merged_object(raw: Option<std.json.Value>, encoded: str, overrides: Map<str, str>) -> str {
+    let members = json_members(raw)
+    for m in json_members(.Some(parsed_json(encoded))) {
+        put_member(mut members, m.key, m.value)
+    }
+    let parts: Vec<str> = []
+    for m in members {
+        let value: str = match overrides.lookup(m.key) {
+            .Some(text) => text.clone(),
+            .None => m.value.encode(),
+        }
+        parts.push("${std.json.encode(m.key.clone())}:$value")
+    }
+    "{${std.text.join(parts, ",")}}"
+}
+
+fn member_text(object: std.json.Value, key: str) -> Option<str> {
+    nuvio.content.json_string(object, key)
+}
+
+@derive(std.Eq, Copy)
+priv enum PreserverKey { ById, BySource, ByUnifiedSource }
+
+fn source_identity(object: std.json.Value) -> Option<str> {
+    let .Some(addon) = member_text(object, "addonId") else { return .None }
+    let .Some(type_) = member_text(object, "type") else { return .None }
+    let .Some(catalog) = member_text(object, "catalogId") else { return .None }
+    .Some("$addon|$type_|$catalog")
+}
+
+fn unified_source_identity(object: std.json.Value) -> Option<str> {
+    let provider: str = member_text(object, "provider") ?? "addon"
+    if std.text.eq_ignore_ascii_case(provider, "tmdb") {
+        let .Some(kind) = member_text(object, "tmdbSourceType") else { return .None }
+        let id: str = member_text(object, "tmdbId") ?? ""
+        let media: str = member_text(object, "mediaType") ?? ""
+        let sort: str = member_text(object, "sortBy") ?? ""
+        return .Some("$provider|$kind|$id|$media|$sort")
+    }
+    if std.text.eq_ignore_ascii_case(provider, "trakt") {
+        let .Some(list) = member_text(object, "traktListId") else { return .None }
+        let media: str = member_text(object, "mediaType") ?? ""
+        let sort: str = member_text(object, "sortBy") ?? ""
+        let how: str = member_text(object, "sortHow") ?? ""
+        return .Some("$provider|$list|$media|$sort|$how")
+    }
+    let .Some(identity) = source_identity(object) else { return .None }
+    .Some("$provider|$identity")
+}
+
+fn identity_of(object: std.json.Value, kind: PreserverKey) -> Option<str> {
+    match kind {
+        .ById => member_text(object, "id"),
+        .BySource => source_identity(object),
+        .ByUnifiedSource => unified_source_identity(object),
+    }
+}
+
+/// The last object of `array` with this identity.
+fn object_by(array: Option<std.json.Value>, kind: PreserverKey, identity: Option<str>) -> Option<std.json.Value> {
+    let found: Option<std.json.Value> = .None
+    let .Some(want) = identity else { return found }
+    let .Some(list) = array else { return found }
+    match list {
+        .List { items } => {
+            for i in 0..items.len() {
+                let item = items.get(i)
+                if !item.is_object() { continue }
+                if identity_of(item, kind) is .Some(k) && k == want { found = .Some(item.clone()) }
+            }
+        },
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .Object { .. } => {},
+    }
+    found
+}
+
+fn child(object: Option<std.json.Value>, key: str) -> Option<std.json.Value> {
+    let .Some(o) = object else { return .None }
+    let .Some(found) = o.get_view(key) else { return .None }
+    .Some(found.to_owned())
+}
+
+fn json_array_text(parts: Vec<str>) -> str {
+    "[${std.text.join(parts, ",")}]"
+}
+
+fn merge_folder(raw: Option<std.json.Value>, folder: CollectionFolder) -> str {
+    let raw_unified = child(raw, "sources")
+    let unified: Vec<str> = []
+    for source in folder.resolved_sources() {
+        let element = std.json.encode(source)
+        let before = object_by(raw_unified, .ByUnifiedSource, unified_source_identity(parsed_json(element)))
+        let none: Map<str, str> = []
+        unified.push(merged_object(before, element, none))
+    }
+    let raw_catalog = child(raw, "catalogSources")
+    let catalog: Vec<str> = []
+    for source in folder.resolved_catalog_sources() {
+        let element = std.json.encode(source)
+        let before = object_by(raw_catalog, .BySource, source_identity(parsed_json(element)))
+        let none: Map<str, str> = []
+        catalog.push(merged_object(before, element, none))
+    }
+    let overrides: Map<str, str> = []
+    overrides.insert("sources", json_array_text(unified))
+    overrides.insert("catalogSources", json_array_text(catalog))
+    merged_object(raw, std.json.encode(folder), overrides)
+}
+
+/// Merges edited collections into the original JSON so unknown fields survive. Answers the JSON text.
+pub fn merge_collections_json(original_json: Option<std.json.Value>, collections: [Collection]) -> str {
+    let merged: Vec<str> = []
+    for collection in collections {
+        let raw = object_by(original_json, .ById, .Some(collection.id.clone()))
+        let raw_folders = child(raw, "folders")
+        let folders: Vec<str> = []
+        for f in collection.folders {
+            folders.push(merge_folder(object_by(raw_folders, .ById, .Some(f.id.clone())), f))
+        }
+        let overrides: Map<str, str> = []
+        overrides.insert("folders", json_array_text(folders))
+        merged.push(merged_object(raw, std.json.encode(collection), overrides))
+    }
+    json_array_text(merged)
+}
+
+// CollectionRepository.kt
+
+/// Last write per id wins, in first-seen order.
+pub fn deduplicated_by_id(collections: [Collection]) -> Vec<Collection> {
+    let out: Vec<Collection> = []
+    for collection in collections {
+        let replaced = false
+        for i in 0..out.len() {
+            if out[i].id == collection.id {
+                out[i] = collection.clone()
+                replaced = true
+                break
+            }
+        }
+        if !replaced { out.push(collection.clone()) }
+    }
+    out
+}
+
+fn is_missing(v: Option<str>) -> bool {
+    match v {
+        .Some(t) => nuvio.content.is_blank(t),
+        .None => true,
+    }
+}
+
+pub fn validate_import_model(collections: [Collection]) -> Option<str> {
+    let ids: Set<str> = []
+    for ci in 0..collections.len() {
+        let c = collections[ci].clone()
+        if nuvio.content.is_blank(c.id) { return .Some("Collection ${ci + 1} has blank id.") }
+        if !ids.insert(c.id.clone()) { return .Some("Collection id '${c.id}' is used more than once.") }
+        if nuvio.content.is_blank(c.title) { return .Some("Collection '${c.id}' has blank title.") }
+        let folder_ids: Set<str> = []
+        for fi in 0..c.folders.len() {
+            let f = c.folders[fi].clone()
+            if nuvio.content.is_blank(f.id) { return .Some("Folder ${fi + 1} in '${c.title}' has blank id.") }
+            if !folder_ids.insert(f.id.clone()) {
+                return .Some("Folder id '${f.id}' is used more than once in '${c.title}'.")
+            }
+            if nuvio.content.is_blank(f.title) { return .Some("Folder '${f.id}' in '${c.title}' has blank title.") }
+            let sources = f.resolved_sources()
+            for si in 0..sources.len() {
+                let s = sources[si].clone()
+                let bad_addon = !s.is_tmdb() && !s.is_unsupported()
+                    && (is_missing(s.addon_id) || is_missing(s.type_) || is_missing(s.catalog_id))
+                let bad_tmdb = s.is_tmdb() && is_missing(s.tmdb_source_type)
+                if bad_addon || bad_tmdb { return .Some("Source ${si + 1} in folder '${f.title}' has blank fields.") }
+            }
+        }
+    }
+    .None
+}
+
+pub fn validate_collections_json(json_string: str) -> ValidationResult {
+    if nuvio.content.is_blank(json_string) { return ValidationResult { valid: false, error: .Some("JSON is empty.") } }
+    let parsed: Result<Vec<Collection>, std.json.Bad> = try std.json.decode<Vec<Collection>>(json_string)
+    match parsed {
+        .Ok(collections) => match validate_import_model(collections) {
+            .Some(error) => ValidationResult { valid: false, error: .Some(error.clone()) },
+            .None => ValidationResult { valid: true, error: .None },
+        },
+        .Err(e) => ValidationResult { valid: false, error: .Some("Invalid JSON: ${e.format()}") },
+    }
+}
