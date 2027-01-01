@@ -1,0 +1,30 @@
+namespace nuvio.metadata
+
+test "settings load with their defaults and survive a sync round trip" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let app = nuvio.App.new(nuvio.core.Core.for_tests(.None)?)
+        defer nuvio.App.close(move app)
+        let fresh = load_tmdb_settings(app.core.storage, 1, false)
+        std.test.assert_eq("off", fresh.enabled, false)
+        std.test.assert_eq("credits", fresh.use_credits, true)
+        let child = load_tmdb_settings(app.core.storage, 1, true)
+        std.test.assert_eq("kids on", child.enabled, true)
+        std.test.assert_eq("kids credits", child.use_credits, false)
+
+        save_pending_tmdb_api_key(app.core.storage, 1, "abc")
+        clear_pending_tmdb_api_key(app.core.storage, 1, "other")
+        std.test.assert_eq("kept", app.core.storage.get_string(TMDB_STORE_NAME, "tmdb_pending_api_key_1") ?? "", "abc")
+        app.core.storage.put_string(TMDB_STORE_NAME, "tmdb_language_1", .Some("de"))
+        app.core.storage.put_boolean(TMDB_STORE_NAME, "tmdb_use_artwork_1", false)
+
+        let payload = export_tmdb_sync_payload(app.core.storage, 1)
+        std.test.assert_eq("payload", payload.encode(),
+            "{\"tmdb_language\":{\"type\":\"string\",\"value\":\"de\"},\"tmdb_use_artwork\":{\"type\":\"boolean\",\"value\":false}}")
+        app.core.storage.put_boolean(TMDB_STORE_NAME, "tmdb_use_details_2", false)
+        replace_tmdb_from_sync_payload(app.core.storage, 2, payload)
+        let copied = load_tmdb_settings(app.core.storage, 2, false)
+        std.test.assert_eq("language", copied.language, "de")
+        std.test.assert_eq("artwork", copied.use_artwork, false)
+        std.test.assert_eq("removed", copied.use_details, true)
+    }
+}

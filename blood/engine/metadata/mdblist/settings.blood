@@ -1,6 +1,6 @@
 namespace nuvio.metadata.mdblist
 
-// MdbListSettings and the storage keys. The repository waits on core.
+// MdbListSettings and the storage keys. Storage is in settings_storage.blood.
 
 pub const SETTINGS_STORE: str = "nuvio_mdblist_settings"
 pub const ENABLED_KEY: str = "mdblist_enabled"

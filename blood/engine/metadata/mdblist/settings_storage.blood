@@ -1,0 +1,63 @@
+namespace nuvio.metadata.mdblist
+
+// MdbListSettingsStorage and the reading of MdbListSettingsRepository.load_from_disk. The caller passes
+// the active profile, holds the loaded value, and hides the key from the log.
+
+fn mdblist_flag(storage: nuvio.core.Storage, profile_id: i32, key: str, default: bool) -> bool needs { std.sys.Fs } {
+    storage.get_boolean(SETTINGS_STORE, nuvio.core.profile_key(key, profile_id)) ?? default
+}
+
+pub fn load_mdblist_settings(storage: nuvio.core.Storage, profile_id: i32) -> MdbListSettings needs { std.sys.Fs } {
+    let api_key = ""
+    if storage.get_string(SETTINGS_STORE, nuvio.core.profile_key(API_KEY_KEY, profile_id)) is .Some(k) {
+        api_key = nuvio.metadata.unicode_trim(k).clone()
+    }
+    MdbListSettings {
+        enabled: mdblist_flag(storage, profile_id, "mdblist_enabled", false),
+        api_key: move api_key,
+        use_imdb: mdblist_flag(storage, profile_id, "mdblist_use_imdb", true),
+        use_tmdb: mdblist_flag(storage, profile_id, "mdblist_use_tmdb", true),
+        use_tomatoes: mdblist_flag(storage, profile_id, "mdblist_use_tomatoes", true),
+        use_metacritic: mdblist_flag(storage, profile_id, "mdblist_use_metacritic", true),
+        use_trakt: mdblist_flag(storage, profile_id, "mdblist_use_trakt", true),
+        use_letterboxd: mdblist_flag(storage, profile_id, "mdblist_use_letterboxd", true),
+        use_audience: mdblist_flag(storage, profile_id, "mdblist_use_audience", true),
+        use_mal: mdblist_flag(storage, profile_id, "mdblist_use_mal", true),
+        show_on_hero: mdblist_flag(storage, profile_id, "mdblist_show_on_hero", false),
+    }
+}
+
+pub fn export_mdblist_sync_payload(storage: nuvio.core.Storage, profile_id: i32) -> std.json.Value
+    needs { std.sys.Fs } {
+    let out = std.json.object()
+    for key in mdblist_sync_keys() {
+        let scoped = nuvio.core.profile_key(key, profile_id)
+        if key == API_KEY_KEY {
+            if storage.get_string(SETTINGS_STORE, scoped) is .Some(v) {
+                out.push(key, nuvio.account.encode_sync_string(v))
+            }
+        } else {
+            if storage.get_boolean(SETTINGS_STORE, scoped) is .Some(v) {
+                out.push(key, nuvio.account.encode_sync_boolean(v))
+            }
+        }
+    }
+    out.finish()
+}
+
+pub fn replace_mdblist_from_sync_payload(storage: nuvio.core.Storage, profile_id: i32, payload: std.json.Value)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let changes: Vec<nuvio.core.Change> = []
+    for key in mdblist_sync_keys() {
+        let value: Option<str> = .None
+        if key == API_KEY_KEY {
+            value = nuvio.account.decode_sync_string(payload, key)
+        } else {
+            if nuvio.account.decode_sync_boolean(payload, key) is .Some(v) {
+                value = .Some(if v { "true" } else { "false" })
+            }
+        }
+        changes.push(nuvio.core.Change { key: nuvio.core.profile_key(key, profile_id), value: move value })
+    }
+    storage.put_strings(SETTINGS_STORE, changes.view_of())
+}

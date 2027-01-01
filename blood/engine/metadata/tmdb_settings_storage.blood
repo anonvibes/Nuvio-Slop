@@ -1,0 +1,101 @@
+namespace nuvio.metadata
+
+// TmdbSettingsStorage and the reading of TmdbSettingsRepository.load_from_disk. The caller passes the
+// active profile, holds the loaded value and emits; account and content state are theirs.
+
+pub fn load_tmdb_settings(storage: nuvio.core.Storage, profile_id: i32, kids: bool) -> TmdbSettings
+    needs { std.sys.Fs } {
+    let store = TMDB_STORE_NAME
+    let api_key = ""
+    if storage.get_string(store, nuvio.core.profile_key(TMDB_API_KEY_KEY, profile_id)) is .Some(k) {
+        api_key = unicode_trim(k).clone()
+    }
+    let language = "en"
+    if storage.get_string(store, nuvio.core.profile_key(TMDB_LANGUAGE_KEY, profile_id)) is .Some(l) {
+        language = normalize_language(.Some(l.clone()))
+    }
+    TmdbSettings {
+        enabled: tmdb_flag(storage, profile_id, "tmdb_enabled", kids),
+        api_key: move api_key,
+        language: move language,
+        use_trailers: tmdb_flag(storage, profile_id, "tmdb_use_trailers", true),
+        use_artwork: tmdb_flag(storage, profile_id, "tmdb_use_artwork", true),
+        use_basic_info: tmdb_flag(storage, profile_id, "tmdb_use_basic_info", true),
+        use_details: tmdb_flag(storage, profile_id, "tmdb_use_details", true),
+        use_credits: tmdb_flag(storage, profile_id, "tmdb_use_credits", !kids),
+        use_productions: tmdb_flag(storage, profile_id, "tmdb_use_productions", !kids),
+        use_networks: tmdb_flag(storage, profile_id, "tmdb_use_networks", !kids),
+        use_episodes: tmdb_flag(storage, profile_id, "tmdb_use_episodes", true),
+        use_season_posters: tmdb_flag(storage, profile_id, "tmdb_use_season_posters", true),
+        use_more_like_this: tmdb_flag(storage, profile_id, "tmdb_use_more_like_this", true),
+        use_collections: tmdb_flag(storage, profile_id, "tmdb_use_collections", true),
+    }
+}
+
+fn tmdb_flag(storage: nuvio.core.Storage, profile_id: i32, key: str, default: bool) -> bool needs { std.sys.Fs } {
+    storage.get_boolean(TMDB_STORE_NAME, nuvio.core.profile_key(key, profile_id)) ?? default
+}
+
+// The kids setup: turns enrichment on, and credits, companies and networks off.
+pub fn save_kids_tmdb_settings(storage: nuvio.core.Storage, profile_id: i32, enable_by_default: bool)
+    needs { std.sys.Fs, std.sys.Clock } {
+    if !enable_by_default { return }
+    storage.put_boolean(TMDB_STORE_NAME, nuvio.core.profile_key("tmdb_enabled", profile_id), true)
+    storage.put_boolean(TMDB_STORE_NAME, nuvio.core.profile_key("tmdb_use_credits", profile_id), false)
+    storage.put_boolean(TMDB_STORE_NAME, nuvio.core.profile_key("tmdb_use_productions", profile_id), false)
+    storage.put_boolean(TMDB_STORE_NAME, nuvio.core.profile_key("tmdb_use_networks", profile_id), false)
+}
+
+// A key typed on this PC is kept as pending until sync has sent it.
+pub fn save_pending_tmdb_api_key(storage: nuvio.core.Storage, profile_id: i32, api_key: str)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let changes: Vec<nuvio.core.Change> = [
+        nuvio.core.Change { key: nuvio.core.profile_key(TMDB_API_KEY_KEY, profile_id), value: .Some(api_key.clone()) },
+        nuvio.core.Change { key: nuvio.core.profile_key(TMDB_PENDING_API_KEY_KEY, profile_id), value: .Some(api_key.clone()) },
+    ]
+    storage.put_strings(TMDB_STORE_NAME, changes.view_of())
+}
+
+pub fn clear_pending_tmdb_api_key(storage: nuvio.core.Storage, profile_id: i32, expected: str)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let key = nuvio.core.profile_key(TMDB_PENDING_API_KEY_KEY, profile_id)
+    if storage.get_string(TMDB_STORE_NAME, key) is .Some(held) {
+        if held == expected { storage.put_string(TMDB_STORE_NAME, key, .None) }
+    }
+}
+
+pub fn export_tmdb_sync_payload(storage: nuvio.core.Storage, profile_id: i32) -> std.json.Value
+    needs { std.sys.Fs } {
+    let out = std.json.object()
+    for key in tmdb_sync_keys() {
+        let scoped = nuvio.core.profile_key(key, profile_id)
+        if key == TMDB_LANGUAGE_KEY {
+            if storage.get_string(TMDB_STORE_NAME, scoped) is .Some(v) {
+                out.push(key, nuvio.account.encode_sync_string(v))
+            }
+        } else {
+            if storage.get_boolean(TMDB_STORE_NAME, scoped) is .Some(v) {
+                out.push(key, nuvio.account.encode_sync_boolean(v))
+            }
+        }
+    }
+    out.finish()
+}
+
+// Replaces every synced setting of the profile in one save; a missing one is removed.
+pub fn replace_tmdb_from_sync_payload(storage: nuvio.core.Storage, profile_id: i32, payload: std.json.Value)
+    needs { std.sys.Fs, std.sys.Clock } {
+    let changes: Vec<nuvio.core.Change> = []
+    for key in tmdb_sync_keys() {
+        let value: Option<str> = .None
+        if key == TMDB_LANGUAGE_KEY {
+            value = nuvio.account.decode_sync_string(payload, key)
+        } else {
+            if nuvio.account.decode_sync_boolean(payload, key) is .Some(v) {
+                value = .Some(if v { "true" } else { "false" })
+            }
+        }
+        changes.push(nuvio.core.Change { key: nuvio.core.profile_key(key, profile_id), value: move value })
+    }
+    storage.put_strings(TMDB_STORE_NAME, changes.view_of())
+}
