@@ -1,0 +1,42 @@
+namespace nuvio.tracking
+
+test "removed or unset choices fall back to the defaults" {
+    let saved: Vec<Option<str>> = [.Some("TRAKT"), .None, .Some(""), .Some("not-a-source")]
+    for value in saved {
+        assert watch_progress_source_from_storage(value) == WatchProgressSource.NuvioSync
+        assert more_like_this_source_from_storage(value) == MoreLikeThisSourcePreference.Tmdb
+    }
+    let trakt: Option<str> = .Some("trakt")
+    assert tracking_provider_id_from_storage(trakt) == .None
+    let simkl: Option<str> = .Some("SIMKL")
+    assert watch_progress_source_from_storage(simkl) == WatchProgressSource.Simkl
+    let sync: Option<str> = .Some("NUVIO_SYNC")
+    assert watch_progress_source_from_storage(sync) == WatchProgressSource.NuvioSync
+    let spaced: Option<str> = .Some(" MDBList ")
+    assert tracking_provider_id_from_storage(spaced) == .Some(.Mdblist)
+}
+
+test "a disconnected provider falls back to the local progress source" {
+    assert effective_watch_progress_source(.Simkl) { _id => false } == WatchProgressSource.NuvioSync
+    assert effective_watch_progress_source(.Simkl) { id => id == TrackingProviderId.Simkl } == WatchProgressSource.Simkl
+    let source = WatchProgressSource.NuvioSync
+    assert source.provider_id() == .None
+}
+
+test "list statuses read their wire values" {
+    let hold: Option<str> = .Some("HOLD")
+    assert tracking_list_status_from_wire_value(hold) == .Some(.OnHold)
+    let nope: Option<str> = .Some("plan")
+    assert tracking_list_status_from_wire_value(nope) == .None
+    assert std.json.encode(TrackingListStatus.PlanToWatch) == r#""plantowatch""#
+    let result = TrackingMutationResult { attempted_count: 2, resolutions: [TrackingMutationResolution { list_status: .Some(.Dropped) }, TrackingMutationResolution {}] }
+    assert result.resolved_list_statuses().len() == 1
+    assert result.is_complete()
+}
+
+test "library tabs default to a membership destination" {
+    let tab: TrackingLibraryTab = std.json.decode<TrackingLibraryTab>(r#"{"key":"k","title":"T","providerId":null,"kind":"STATUS","supportedContentTypes":["Movie"]}"#)?
+    assert tab.is_membership_destination
+    assert tab.supports_content_type("movie")
+    assert !tab.supports_content_type("series")
+}

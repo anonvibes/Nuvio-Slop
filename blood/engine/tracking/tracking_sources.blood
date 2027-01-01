@@ -1,0 +1,67 @@
+namespace nuvio.tracking
+
+// Port of engine-rs/src/tracking/tracking_sources.rs (watch progress source).
+// The library source mode needs the library area's `LibrarySourceMode`.
+
+/// Default is NUVIO_SYNC (Kotlin DEFAULT_WATCH_PROGRESS_SOURCE).
+@derive(Copy, Eq, Show, std.Json)
+pub enum WatchProgressSource {
+    @std.Json(rename: "SIMKL")
+    Simkl,
+    @std.Json(rename: "NUVIO_SYNC")
+    NuvioSync,
+    @std.Json(rename: "MDBLIST")
+    Mdblist,
+}
+
+pub fn WatchProgressSource.name(s: WatchProgressSource) -> str {
+    match s {
+        .Simkl => "SIMKL",
+        .NuvioSync => "NUVIO_SYNC",
+        .Mdblist => "MDBLIST",
+    }
+}
+
+pub fn WatchProgressSource.provider_id(s: WatchProgressSource) -> Option<TrackingProviderId> {
+    match s {
+        .Simkl => .Some(.Simkl),
+        .Mdblist => .Some(.Mdblist),
+        .NuvioSync => .None,
+    }
+}
+
+pub fn watch_progress_source_from_storage(value: Option<str>) -> WatchProgressSource {
+    let .Some(v) = value else { return .NuvioSync }
+    match v {
+        "SIMKL" => .Simkl,
+        "MDBLIST" => .Mdblist,
+        _ => .NuvioSync,
+    }
+}
+
+pub fn effective_watch_progress_source(requested: WatchProgressSource, is_provider_authenticated: TrackingProviderId -> bool) -> WatchProgressSource {
+    if requested.provider_id() is .Some(id) {
+        if is_provider_authenticated(id) { return requested }
+    }
+    .NuvioSync
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum MoreLikeThisSourcePreference {
+    @std.Json(rename: "TMDB")
+    Tmdb,
+    @std.Json(rename: "SIMKL")
+    Simkl,
+}
+
+pub fn MoreLikeThisSourcePreference.name(s: MoreLikeThisSourcePreference) -> str {
+    match s {
+        .Tmdb => "TMDB",
+        .Simkl => "SIMKL",
+    }
+}
+
+pub fn more_like_this_source_from_storage(value: Option<str>) -> MoreLikeThisSourcePreference {
+    let .Some(v) = value else { return .Tmdb }
+    if v == "SIMKL" { .Simkl } else { .Tmdb }
+}

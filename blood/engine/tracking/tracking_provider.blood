@@ -1,0 +1,78 @@
+namespace nuvio.tracking
+
+// Port of engine-rs/src/tracking/tracking_provider.rs (ids and descriptor).
+// The provider registry is a service and is listed in blood/status/tracking.md.
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum TrackingProviderId {
+    @std.Json(rename: "SIMKL")
+    Simkl,
+    @std.Json(rename: "MDBLIST")
+    Mdblist,
+}
+
+pub fn tracking_provider_ids() -> Vec<TrackingProviderId> {
+    [.Simkl, .Mdblist]
+}
+
+pub fn TrackingProviderId.storage_id(p: TrackingProviderId) -> str {
+    match p {
+        .Simkl => "simkl",
+        .Mdblist => "mdblist",
+    }
+}
+
+pub fn TrackingProviderId.display_name(p: TrackingProviderId) -> str {
+    match p {
+        .Simkl => "Simkl",
+        .Mdblist => "MDBList",
+    }
+}
+
+/// Kotlin enum `name`.
+pub fn TrackingProviderId.name(p: TrackingProviderId) -> str {
+    match p {
+        .Simkl => "SIMKL",
+        .Mdblist => "MDBLIST",
+    }
+}
+
+pub fn tracking_provider_id_from_storage(value: Option<str>) -> Option<TrackingProviderId> {
+    let .Some(raw) = value else { return .None }
+    let v = raw.trim()
+    for p in tracking_provider_ids() {
+        if std.text.eq_ignore_ascii_case(p.storage_id(), v) || std.text.eq_ignore_ascii_case(p.name(), v) {
+            return .Some(p)
+        }
+    }
+    .None
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum TrackingCapability {
+    @std.Json(rename: "AUTHENTICATION")
+    Authentication,
+    @std.Json(rename: "LIBRARY_READ")
+    LibraryRead,
+    @std.Json(rename: "LIBRARY_WRITE")
+    LibraryWrite,
+    @std.Json(rename: "WATCHED_READ")
+    WatchedRead,
+    @std.Json(rename: "WATCHED_WRITE")
+    WatchedWrite,
+    @std.Json(rename: "PROGRESS_READ")
+    ProgressRead,
+    @std.Json(rename: "PROGRESS_WRITE")
+    ProgressWrite,
+    @std.Json(rename: "SCROBBLE")
+    Scrobble,
+    @std.Json(rename: "RECOMMENDATIONS")
+    Recommendations,
+    @std.Json(rename: "RATINGS")
+    Ratings,
+}
+
+pub struct TrackingProviderDescriptor {
+    pub id: TrackingProviderId,
+    pub capabilities: Vec<TrackingCapability>,
+}

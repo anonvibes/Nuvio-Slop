@@ -1,0 +1,81 @@
+namespace nuvio.tracking
+
+// Small types from tracking_list_manager.rs, tracking_library_membership.rs and tracking_reads.rs.
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum LibraryListPrivacy {
+    @std.Json(rename: "PRIVATE")
+    Private,
+    @std.Json(rename: "LINK")
+    Link,
+    @std.Json(rename: "FRIENDS")
+    Friends,
+    @std.Json(rename: "PUBLIC")
+    Public,
+}
+
+@derive(Copy, Eq, Show)
+pub enum TrackingMembershipRemovalImpact { WatchedHistory, Rating }
+
+/// `impacts` is a set: each impact appears at most once.
+pub struct TrackingMembershipRemovalConfirmation {
+    pub provider_id: TrackingProviderId,
+    pub impacts: Vec<TrackingMembershipRemovalImpact>,
+}
+
+pub struct TrackingMembershipApplyResult {
+    pub required_removal_confirmations: Vec<TrackingMembershipRemovalConfirmation> = [],
+}
+
+pub fn TrackingMembershipApplyResult.requires_removal_confirmation(r: TrackingMembershipApplyResult) -> bool {
+    !r.required_removal_confirmations.is_empty()
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum TrackingLibraryTabKind {
+    @std.Json(rename: "WATCHLIST")
+    Watchlist,
+    @std.Json(rename: "PERSONAL")
+    Personal,
+    @std.Json(rename: "STATUS")
+    Status,
+    @std.Json(rename: "EXTERNAL")
+    External,
+}
+
+@derive(std.Eq, std.Json)
+pub struct TrackingLibraryTab {
+    pub key: str,
+    pub title: str,
+    @std.Json(rename: "providerId")
+    pub provider_id: Option<TrackingProviderId>,
+    pub kind: TrackingLibraryTabKind,
+    @std.Json(rename: "supportedContentTypes")
+    pub supported_content_types: Option<Vec<str>> = .None,
+    @std.Json(rename: "isMembershipDestination")
+    pub is_membership_destination: bool = true,
+    pub description: Option<str> = .None,
+    pub privacy: Option<LibraryListPrivacy> = .None,
+}
+
+pub fn TrackingLibraryTab.supports_content_type(t: TrackingLibraryTab, content_type: str) -> bool {
+    let .Some(types) = t.supported_content_types else { return true }
+    let wanted = std.text.lower(content_type)
+    for candidate in types {
+        if std.text.lower(candidate) == wanted { return true }
+    }
+    false
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum TrackingRefreshIntent {
+    @std.Json(rename: "AUTOMATIC")
+    Automatic,
+    @std.Json(rename: "USER_INITIATED")
+    UserInitiated,
+    @std.Json(rename: "INVALIDATED")
+    Invalidated,
+}
+
+@derive(Copy, Eq, Show)
+pub enum TrackingRefreshGateOutcome { Coalesced, Executed, FreshnessSkipped }

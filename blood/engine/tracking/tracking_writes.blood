@@ -1,0 +1,96 @@
+namespace nuvio.tracking
+
+// Port of engine-rs/src/tracking/tracking_writes.rs (types; the writer traits are services).
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum TrackingListStatus {
+    @std.Json(rename: "watching")
+    Watching,
+    @std.Json(rename: "plantowatch")
+    PlanToWatch,
+    @std.Json(rename: "hold")
+    OnHold,
+    @std.Json(rename: "completed")
+    Completed,
+    @std.Json(rename: "dropped")
+    Dropped,
+}
+
+pub fn tracking_list_statuses() -> Vec<TrackingListStatus> {
+    [.Watching, .PlanToWatch, .OnHold, .Completed, .Dropped]
+}
+
+pub fn TrackingListStatus.wire_value(s: TrackingListStatus) -> str {
+    match s {
+        .Watching => "watching",
+        .PlanToWatch => "plantowatch",
+        .OnHold => "hold",
+        .Completed => "completed",
+        .Dropped => "dropped",
+    }
+}
+
+pub fn tracking_list_status_from_wire_value(value: Option<str>) -> Option<TrackingListStatus> {
+    let .Some(v) = value else { return .None }
+    for status in tracking_list_statuses() {
+        if std.text.eq_ignore_ascii_case(status.wire_value(), v) { return .Some(status) }
+    }
+    .None
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum TrackingScrobbleAction {
+    @std.Json(rename: "start")
+    Start,
+    @std.Json(rename: "pause")
+    Pause,
+    @std.Json(rename: "stop")
+    Stop,
+}
+
+pub fn TrackingScrobbleAction.wire_value(a: TrackingScrobbleAction) -> str {
+    match a {
+        .Start => "start",
+        .Pause => "pause",
+        .Stop => "stop",
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum TrackingSeekScrobblePolicy { None, StopAndRestart }
+
+@derive(std.Eq)
+pub struct TrackingHistoryItem {
+    pub media: TrackingMediaReference,
+    pub watched_at_epoch_ms: Option<i64> = .None,
+}
+
+@derive(std.Eq)
+pub struct TrackingScrobbleEvent {
+    pub media: TrackingMediaReference,
+    pub progress_percent: f64,
+}
+
+@derive(Copy, Eq)
+pub struct TrackingMutationResolution {
+    pub list_status: Option<TrackingListStatus> = .None,
+}
+
+@derive(std.Eq)
+pub struct TrackingMutationResult {
+    pub attempted_count: i32 = 0,
+    pub not_found_count: i32 = 0,
+    pub resolutions: Vec<TrackingMutationResolution> = [],
+}
+
+pub fn TrackingMutationResult.resolved_list_statuses(r: TrackingMutationResult) -> Vec<TrackingListStatus> {
+    let out: Vec<TrackingListStatus> = []
+    for resolution in r.resolutions {
+        if resolution.list_status is .Some(s) { out.push(s) }
+    }
+    out
+}
+
+pub fn TrackingMutationResult.is_complete(r: TrackingMutationResult) -> bool {
+    r.not_found_count == 0
+}
